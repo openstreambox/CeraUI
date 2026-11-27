@@ -20107,7 +20107,7 @@
 		"apps/backend/src/modules/wifi/wifi-interfaces.ts": "029b3eb10bd5119cd00835d3eda3df7e670a4ba89a39ad0435e63e8a1f65306e",
 		"apps/backend/src/modules/wifi/wifi.ts": "7e40b4dfdb8736c4b02486c97a740d73d565b5adc6b7194a0f22b67b458e04c9",
 		"apps/backend/src/rpc/compat.ts": "72b36615b97ab0a66ff668280a088fcef088de4dbf9c4546bd8694bf0373969c",
-		"apps/backend/src/rpc/config-broadcast.ts": "57ee4d91c4ebc82e7351c448b3b4f7ecb2e9951f610c4b1005a7b9903a0ba974",
+		"apps/backend/src/rpc/config-broadcast.ts": "42dfc95573d9eedad94a28483e09095ac021cccb298e1c15f8a95da3a1447085",
 		"apps/backend/src/rpc/procedures/network.procedure.ts": "a44dfdcbe37ac32f9c65392671072332b072e50b841344e13dc467954d207640",
 		"apps/backend/src/rpc/procedures/streaming.procedure.ts": "f66b2bfae192b2576049936392f3bb0d3e16d1a997ecbedf8c2bca5992dbfb08",
 		"bun.lock": "311175002287ebf799cc23dabe3e294949bc3e12c86b409a1436c747f87a7fd2",
