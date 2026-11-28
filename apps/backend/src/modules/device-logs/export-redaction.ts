@@ -133,7 +133,9 @@ export function exportCredentialPolicy(): CredentialPolicy {
 			project(record) {
 				const entry = toLogEntry(record);
 				const raw = journalTextBeforeCut(record);
-				const message = raw?.message ?? entry.message;
+				// Secret keys are found on the original text, before held values
+				// are replaced, so a replaced value can't hide the key beside it.
+				const message = exact.keys(raw?.message ?? entry.message).text;
 				const cleanUnit = known(entry.unit);
 				const cleanMessage = known(message);
 				const joined = known(entry.unit + message);

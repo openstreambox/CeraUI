@@ -85,6 +85,22 @@ describe("secret text lexer", () => {
 			expect(mask(text)).toBe(text);
 	});
 
+	test("a fragment that starts inside an escaped string is read at its own level", () => {
+		const once = JSON.stringify({
+			preview: JSON.stringify({ a: 1, ssh_pass: SECRET, b: "x" }),
+		});
+		const twice = JSON.stringify({ msg: once });
+		for (const fragment of [
+			once.slice(once.indexOf('\\"ssh_pass')),
+			twice.slice(twice.indexOf("ssh_pass") - 4),
+			once.slice(once.indexOf('\\"ssh_pass'), once.indexOf(SECRET) + 6),
+		])
+			expect(mask(fragment)).not.toContain(SECRET.slice(0, 6));
+		// An escaped quote inside an ordinary value is no fragment.
+		const plain = `{"ok":"a\\"b","max_br":5000}`;
+		expect(mask(plain)).toBe(plain);
+	});
+
 	test("JSON-only rules leave key= assignments to the caller", () => {
 		const jsonOnly = { ...RULES, assignments: false };
 		expect(

@@ -291,8 +291,57 @@ export function secretValueSpans(
 	)
 		return [];
 	const spans: SecretSpan[] = [];
-	readView(sourceView(input), rules, spans);
-	return spans;
+	const view = sourceView(input);
+	readView(view, rules, spans);
+	readFragment(view, rules, spans, 0);
+	return mergeSpans(spans);
+}
+
+const FRAGMENT_MAX_DEPTH = 4;
+
+/** Index of the first quote in `text` that no backslash escapes, or -1. */
+function firstUnescapedQuote(text: string): number {
+	for (let index = 0; index < text.length; index++) {
+		if (text[index] === "\\") index++;
+		else if (text[index] === '"') return index;
+	}
+	return -1;
+}
+
+/**
+ * A record that journald split can start inside a string whose opening quote
+ * went to the previous piece: `\"ssh_pass\":\"…` with nothing before it. The
+ * text up to its first unescaped quote is then read once more as that string's
+ * content, and so on for each escaping level it still shows.
+ */
+function readFragment(
+	view: View,
+	rules: SecretTextRules,
+	spans: SecretSpan[],
+	depth: number,
+): void {
+	if (depth >= FRAGMENT_MAX_DEPTH) return;
+	const close = firstUnescapedQuote(view.text);
+	const head = close === -1 ? view.text : view.text.slice(0, close);
+	if (!head.includes('\\"')) return;
+	const { content } = decodeString(view, -1);
+	readView(content, rules, spans);
+	readFragment(content, rules, spans, depth + 1);
+}
+
+/** Spans in source order; overlapping ones become one span over both. */
+function mergeSpans(spans: SecretSpan[]): SecretSpan[] {
+	if (spans.length < 2) return spans;
+	const sorted = [...spans].sort((a, b) => a.start - b.start || b.end - a.end);
+	const merged: SecretSpan[] = [];
+	for (const span of sorted) {
+		const previous = merged.at(-1);
+		if (previous && span.start < previous.end) {
+			if (span.end > previous.end)
+				merged[merged.length - 1] = { ...previous, end: span.end };
+		} else merged.push(span);
+	}
+	return merged;
 }
 
 /** `input` with every span from {@link secretValueSpans} replaced. */

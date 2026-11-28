@@ -326,8 +326,9 @@ export function isSensitiveKey(key: string): boolean {
  * the bundle), which keeps the `[REDACTED:srt_passphrase]` markers and the
  * bundle's counts.
  */
+/** Every secret key, SRT passphrases included: what the logger writes and the viewer shows. */
 const TEXT_RULES: SecretTextRules = {
-	isSecretKey: (key) => isSensitiveKey(key) && !/passphrase/i.test(key),
+	isSecretKey: isSensitiveKey,
 	marker: () => REDACTED,
 };
 
@@ -342,13 +343,20 @@ export function redactKeyValueText(text: string): string {
 	return maskSecretValues(text, TEXT_RULES);
 }
 
-const JSON_TEXT_RULES: SecretTextRules = { ...TEXT_RULES, assignments: false };
+/**
+ * JSON fields only, SRT passphrase fields left out: the export and the bundle
+ * mask those, and `key=` assignments, themselves with typed markers, which a
+ * generic marker written first would pre-empt.
+ */
+const JSON_TEXT_RULES: SecretTextRules = {
+	isSecretKey: (key) => isSensitiveKey(key) && !/passphrase/i.test(key),
+	marker: () => REDACTED,
+	assignments: false,
+};
 
 /**
- * {@link redactKeyValueText} for JSON fields only. The journal read side uses
- * it on every record: the export and the bundle mask `key=` assignments of
- * held secrets themselves with typed markers, which a generic marker written
- * first would pre-empt.
+ * {@link redactKeyValueText} for the journal read side, which runs on every
+ * record before the export, the bundle and the viewer; see {@link JSON_TEXT_RULES}.
  */
 export function redactJsonKeyValueText(text: string): string {
 	return maskSecretValues(text, JSON_TEXT_RULES);
@@ -477,7 +485,9 @@ function redactValue(value: unknown): unknown {
 	if (typeof value === "string") {
 		return looksSecret(value)
 			? REDACTED
-			: redactKeyValueText(redactStreamIdText(redactSrtPassphrases(value)));
+			: // The lexer first: the older SRT field patterns can end a value at an
+				// escaped quote inside it, and would leave the rest for nobody.
+				redactStreamIdText(redactSrtPassphrases(redactKeyValueText(value)));
 	}
 	if (Array.isArray(value)) {
 		return value.map(redactValue);

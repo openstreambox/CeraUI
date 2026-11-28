@@ -35,6 +35,14 @@ const staleFrameKey = "stale-frame-remote-key-47";
 const staleSrtPass = "stale-srt-uri-pass-58";
 const staleAddonValue = "stale-addon-setting-72";
 const staleClaimCode = "stale-claim-code-83";
+const staleFragment = "stale-fragment-pass-29";
+const staleRelay = "stale-relay-pass-37";
+const staleProsePass = "stale-prose-ssh-46";
+const staleProseKey = "stale-prose-key-53";
+const staleLabelled = "stale-labelled-val-64";
+// A held credential whose value is a key's own name: replacing it must not
+// hide that key from the key rules.
+const heldLabel = "remote_key";
 const leaked = [
 	staleSshPass,
 	sshPassHash,
@@ -44,6 +52,11 @@ const leaked = [
 	staleSrtPass,
 	staleAddonValue,
 	staleClaimCode,
+	staleFragment,
+	staleRelay,
+	staleProsePass,
+	staleProseKey,
+	staleLabelled,
 ];
 
 // The exact record shape a 5.1 to 6.2 build writes on every start.
@@ -138,7 +151,10 @@ beforeEach(() => {
 		spyOn(bootFat, "readBootFatFault").mockResolvedValue({ state: "absent" }),
 	);
 	restore(
-		spyOn(config, "getConfig").mockReturnValue({ ssh_pass: currentSshPass }),
+		spyOn(config, "getConfig").mockReturnValue({
+			ssh_pass: currentSshPass,
+			password: heldLabel,
+		}),
 	);
 	fixture.scan.mockImplementation(
 		journal([
@@ -148,6 +164,18 @@ beforeEach(() => {
 			record(4, { MESSAGE: legacyFramePreview }),
 			record(5, { MESSAGE: legacySrtUri }),
 			record(6, { MESSAGE: legacyPairingTrace }),
+			// journald split an escaped record: this piece starts inside the
+			// string whose opening quote went to the previous piece.
+			record(7, {
+				MESSAGE: `\\"ssh_pass\\":\\"${staleFragment}\\",\\"x\\":1}"}`,
+			}),
+			// A passphrase field the older SRT patterns don't name.
+			record(8, { MESSAGE: `cfg {"relay_passphrase":"${staleRelay}"}` }),
+			// Prose assignments.
+			record(9, {
+				MESSAGE: `restart ssh_pass=${staleProsePass} remote_key=${staleProseKey} done`,
+			}),
+			record(10, { MESSAGE: `{"remote_key":"${staleLabelled}"}` }),
 		]),
 	);
 });
@@ -178,7 +206,7 @@ test("the log view export carries no credential an older build logged", async ()
 	// The split record's cut-off value, too.
 	expect(text).not.toContain("stale-remote");
 	expect(text).toContain("config loaded");
-	expect(text).toEndWith("# complete: 6 entries\n");
+	expect(text).toEndWith("# complete: 10 entries\n");
 });
 
 test("the support bundle carries no credential an older build logged", async () => {

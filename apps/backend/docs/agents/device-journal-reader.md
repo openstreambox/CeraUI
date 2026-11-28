@@ -50,18 +50,31 @@ metadata first gets the write-time rules an older build lacked (a `config
 loaded` record keeps only the allowlisted config fields; an RPC trace of a
 procedure whose arguments are never logged loses them), then goes through
 `redactSensitiveKeys` (key rules only, no held-value matchers, so a scan stays
-within its budget). Every message text, split or unparseable records and other
-units' lines included, goes through `redactJsonKeyValueText`: the shared lexer
-in `helpers/secret-text-lexer.ts`, reading JSON fields only. It decodes each
-string with its own escapes, recursively, and masks a sensitive key's string or
-number value, to the end of the text when the value is cut off. URI and prose
-`key=` assignments are left to the next stage, so the export's and the
-bundle's typed held-secret markers aren't pre-empted. The viewer (query,
-around, follow) projects with `toViewerEntry`, which adds the logger's typed
-SRT passphrase and stream-id scrubbers and the full text rule, assignments
-included, once per record. Not covered: a split piece that starts inside a
-value, and an object or array under a sensitive key in unparsed text. Both are
-rare at journald's 48 KiB line limit.
+within its budget). All text rules use the shared lexer in
+`helpers/secret-text-lexer.ts` with the logger's `isSensitiveKey`. It decodes
+each string with its own escapes, recursively, and masks a sensitive key's JSON
+string or number value, URI query assignment or prose assignment, to the end of
+the text when the value is cut off; only exactly a marker counts as already
+masked. A record that journald split can start inside an escaped string whose
+opening quote went to the previous piece; the text up to its first unescaped
+quote is then read again as that string's content.
+
+- `parseRecord` reads every message's JSON fields with
+  `redactJsonKeyValueText`, SRT passphrase fields left out.
+- The export (`export-redaction.ts`) and the bundle (`bundle-body.ts`) run
+  `Redactor.keys` on each message's original text before their held-value and
+  pattern rules: JSON fields and `key=` assignments of every secret key except
+  SRT passphrases, which keep their typed rules. A value that is exactly one
+  held secret keeps that secret's typed marker, and a held value that crosses a
+  key's value is masked with it.
+- The viewer (query, around, follow) projects with `toViewerEntry`: the full
+  text rule first, then the logger's typed SRT passphrase and stream-id
+  scrubbers. The logger writes in the same order, because the older SRT field
+  patterns can end a value at an escaped quote inside it.
+
+Not covered: a split piece that starts inside a value, and an object or array
+under a sensitive key in unparsed text. Both are rare at journald's 48 KiB line
+limit.
 Classifier fields `messageId`, `unitField` and `pid` stay internal;
 `toLogEntry` removes them at the wire boundary.
 

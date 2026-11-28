@@ -1,5 +1,10 @@
 import { isIPv6 } from "node:net";
 import type { LogBundleFailureReason } from "@ceraui/rpc/schemas";
+import { isSensitiveKey, REDACTED } from "../../helpers/logger.ts";
+import {
+	type SecretTextRules,
+	secretValueSpans,
+} from "../../helpers/secret-text-lexer.ts";
 
 export class BundleReadError extends Error {
 	readonly code: "READ_FAILED" | "BUSY";
@@ -57,11 +62,26 @@ interface Redactor {
 	structured(value: string | number | boolean | null): void;
 	/** Held secrets and SRT passphrase fields, without identifier and address patterns. */
 	known(value: string): { readonly text: string; readonly redactions: number };
+	/**
+	 * Values of secret keys in a journal message (JSON fields, URI and prose
+	 * `key=` assignments, at any depth), found on the original text before any
+	 * other rule rewrites it, so a value an older build logged stays out even
+	 * when it is no longer held. A value that is exactly one held secret keeps
+	 * that secret's typed marker. SRT passphrase fields are left to
+	 * {@link known} and {@link text}, which mask them with their own marker.
+	 */
+	keys(value: string): { readonly text: string; readonly redactions: number };
 	text(
 		value: string,
 		exempt?: { readonly boot: TextSpan; readonly numeric?: TextSpan },
 	): { readonly text: string; readonly redactions: number };
 }
+
+/** Secret keys in journal message text; SRT passphrase fields have their own rules here. */
+const MESSAGE_KEY_RULES: SecretTextRules = {
+	isSecretKey: (key) => isSensitiveKey(key) && !/passphrase/i.test(key),
+	marker: () => REDACTED,
+};
 
 export function buildRedactor(
 	secrets: readonly { readonly kind: string; readonly value: string }[],
@@ -129,6 +149,44 @@ export function buildRedactor(
 			if (exact === null || value === null) return;
 			exact.lastIndex = 0;
 			if (exact.test(String(value))) throw new BundleReadError("collision");
+		},
+		keys(value: string) {
+			const spans = secretValueSpans(value, MESSAGE_KEY_RULES);
+			if (spans.length === 0) return { text: value, redactions: 0 };
+			const held =
+				exact === null
+					? []
+					: [...value.matchAll(exact)].map((match) => ({
+							start: match.index,
+							end: match.index + match[0].length,
+							marker: literals.get(percentCase(match[0])) ?? REDACTED,
+						}));
+			let text = "";
+			let position = 0;
+			for (const span of spans) {
+				let { start, end } = span;
+				let marker = span.marker;
+				const source = value.slice(start, end);
+				const quote = /^(?:\\*"|')/.exec(source)?.[0] ?? "";
+				const content = {
+					start: start + quote.length,
+					end: source.endsWith(quote) && quote ? end - quote.length : end,
+				};
+				const whole = held.find(
+					(match) => match.start === content.start && match.end === content.end,
+				);
+				if (whole) marker = marker.replace(REDACTED, whole.marker);
+				// A held value that crosses the span's edge is masked with it whole.
+				for (const match of held)
+					if (match.start < end && match.end > start) {
+						start = Math.min(start, match.start);
+						end = Math.max(end, match.end);
+					}
+				start = Math.max(start, position);
+				text += value.slice(position, start) + marker;
+				position = Math.max(position, end);
+			}
+			return { text: text + value.slice(position), redactions: spans.length };
 		},
 		known(value: string) {
 			let redactions = 0;

@@ -7,7 +7,10 @@ import {
 	configLogView,
 	LOGGABLE_CONFIG_FIELDS,
 } from "../helpers/config-log-view.ts";
-import type { RuntimeConfig } from "../helpers/config-schemas.ts";
+import {
+	RUNTIME_CONFIG_DEFAULTS,
+	type RuntimeConfig,
+} from "../helpers/config-schemas.ts";
 import {
 	isSensitiveKey,
 	logger,
@@ -17,13 +20,19 @@ import {
 	redactKeyValueText,
 } from "../helpers/logger.ts";
 import {
+	getConfig,
 	getConfigFilePath,
 	loadConfig,
 	setConfigFilePath,
 } from "../modules/config.ts";
 import { parseRecord } from "../modules/device-logs/parse.ts";
+import {
+	getSshPasswordHash,
+	setSshPasswordHash,
+} from "../modules/system/ssh.ts";
 import { parseMessage } from "../rpc/adapter.ts";
 import { logRpcCall } from "../rpc/rpc-logging.ts";
+import { getPasswordHash, setPasswordHash } from "../rpc/state/password.ts";
 import type { AppWebSocket } from "../rpc/types.ts";
 import { journalObject } from "./helpers/device-journal-record.ts";
 
@@ -226,6 +235,25 @@ describe("key rules on JSON that is already text", () => {
 	});
 });
 
+describe("write time: the shared lexer runs before the older SRT patterns", () => {
+	test("an escaped quote inside a once-escaped passphrase value doesn't end it", () => {
+		const note = JSON.stringify({
+			msg: JSON.stringify({ passphrase: `ab"${SRT_PASSPHRASE}-tail` }),
+		});
+		const out = logRedact({ note }) as { note: string };
+		expect(out.note).not.toContain(SRT_PASSPHRASE);
+		expect(out.note).not.toContain("-tail");
+	});
+
+	test("a passphrase field the older patterns don't name is masked", () => {
+		const out = logRedact({
+			note: `cfg {"relay_passphrase":"${SRT_PASSPHRASE}"} next`,
+		}) as { note: string };
+		expect(out.note).not.toContain(SRT_PASSPHRASE);
+		expect(out.note).toContain("next");
+	});
+});
+
 describe("RPC traces: procedures whose credentials have generic names", () => {
 	test.each([
 		[["pairing", "completePairing"], { code: "fixture-claim-code" }],
@@ -255,22 +283,74 @@ describe("RPC traces: procedures whose credentials have generic names", () => {
 
 describe("config loaded: allowlisted fields only", () => {
 	let dir = "";
-	let priorPath = "";
+	let prior: {
+		readonly path: string;
+		readonly config: RuntimeConfig | undefined;
+		readonly passwordHash: string | undefined;
+		readonly sshPasswordHash: string | undefined;
+	};
 
 	beforeEach(() => {
-		priorPath = getConfigFilePath();
+		let config: RuntimeConfig | undefined;
+		try {
+			config = structuredClone(getConfig());
+		} catch {
+			config = undefined;
+		}
+		prior = {
+			path: getConfigFilePath(),
+			config,
+			passwordHash: getPasswordHash(),
+			sshPasswordHash: getSshPasswordHash(),
+		};
 	});
 
-	afterEach(async () => {
-		// loadConfig replaced the runtime config and both held hashes; leave an
-		// empty config behind, not this fixture's credentials.
+	/** loadConfig replaces the runtime config and both held hashes: put the prior ones back. */
+	async function restorePrior(): Promise<void> {
 		if (dir) {
-			writeFileSync(join(dir, "config.json"), "{}", { mode: 0o600 });
+			writeFileSync(
+				join(dir, "config.json"),
+				JSON.stringify(prior.config ?? {}),
+				{ mode: 0o600 },
+			);
+			setConfigFilePath(join(dir, "config.json"));
 			await loadConfig();
+			setPasswordHash(prior.passwordHash);
+			setSshPasswordHash(prior.sshPasswordHash);
 		}
-		setConfigFilePath(priorPath);
+		setConfigFilePath(prior.path);
+	}
+
+	afterEach(async () => {
+		await restorePrior();
 		if (dir) rmSync(dir, { recursive: true, force: true });
 		dir = "";
+	});
+
+	test("the teardown puts the runtime config and both hashes from before back", async () => {
+		dir = mkdtempSync(join(tmpdir(), "config-loaded-restore-"));
+		writeFileSync(
+			join(dir, "config.json"),
+			JSON.stringify({
+				password_hash: UI_PASSWORD_HASH,
+				ssh_pass_hash: SSH_PASS_HASH,
+				max_br: 4321,
+			}),
+			{ mode: 0o600 },
+		);
+		setConfigFilePath(join(dir, "config.json"));
+		await loadConfig();
+		expect(getSshPasswordHash()).toBe(SSH_PASS_HASH);
+
+		await restorePrior();
+
+		expect(getConfigFilePath()).toBe(prior.path);
+		expect(getPasswordHash()).toBe(prior.passwordHash);
+		expect(getSshPasswordHash()).toBe(prior.sshPasswordHash);
+		expect(getConfig().max_br).not.toBe(4321);
+		expect(getConfig().max_br).toBe(
+			prior.config?.max_br ?? RUNTIME_CONFIG_DEFAULTS.max_br,
+		);
 	});
 
 	test("the boot-time record carries no credential from config.json", async () => {

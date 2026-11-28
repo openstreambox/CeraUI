@@ -209,7 +209,7 @@ export function toLogEntry(record: RawJournalRecord): LogEntry {
 export function toViewerEntry(record: RawJournalRecord): LogEntry {
 	const entry = toLogEntry(record);
 	const message = clipJournalMessage(
-		redactKeyValueText(redactStreamIdText(redactSrtPassphrases(entry.message))),
+		redactStreamIdText(redactSrtPassphrases(redactKeyValueText(entry.message))),
 	);
 	return message === entry.message ? entry : { ...entry, message };
 }
