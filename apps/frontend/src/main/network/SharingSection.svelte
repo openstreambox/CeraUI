@@ -82,6 +82,11 @@ const view = $derived(
 	}),
 );
 
+/** Device names from the uplink records, so the policy names a link as its health row does. */
+const policyDisplayNames = $derived(
+	Object.fromEntries(view.rows.flatMap((row) => (row.displayName ? [[row.iface, row.displayName]] : []))),
+);
+
 /** Friendly name per uplink row; undefined keeps the bare kernel name. */
 const rowNames = $derived(
 	new Map(view.rows.map((row) => [row.iface, resolveLinkName(row.iface, linkName, row.displayName)])),
@@ -131,7 +136,12 @@ const SUMMARY =
 		{/each}
 	{/if}
 
-	<SharingPolicyControl interfaces={uplinks?.map(link => link.iface) ?? []} {linkName} />
+	<SharingPolicyControl
+		interfaces={uplinks?.map(link => link.iface) ?? []}
+		{linkName}
+		displayNames={policyDisplayNames}
+		{steering}
+	/>
 
 	<!-- ── the ONE headline: sharing off / nowhere to send / not steered / active ── -->
 	<div

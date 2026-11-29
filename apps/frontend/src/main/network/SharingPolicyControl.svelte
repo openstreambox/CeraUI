@@ -10,6 +10,7 @@
 -->
 <script lang="ts">
 import { m } from '@ceraui/i18n/svelte';
+import type { UplinkSteeringStatus } from '@ceraui/rpc/schemas';
 import {
 	ArrowDown,
 	ArrowUp,
@@ -49,9 +50,18 @@ import {
 let {
 	interfaces = [],
 	linkName = undefined,
-}: { interfaces?: string[]; linkName?: (ifname: string) => string } = $props();
+	displayNames = {},
+	steering = undefined,
+}: {
+	interfaces?: string[];
+	linkName?: (ifname: string) => string;
+	/** Device names from the uplink records, the same fallback the health rows use. */
+	displayNames?: Readonly<Record<string, string>>;
+	/** Whether steering could apply the last policy; a saved policy is not proof of routing. */
+	steering?: UplinkSteeringStatus;
+} = $props();
 
-const nameOf = (iface: string) => resolveLinkName(iface, linkName) ?? iface;
+const nameOf = (iface: string) => resolveLinkName(iface, linkName, displayNames[iface]) ?? iface;
 
 const uid = $props.id();
 
@@ -59,10 +69,11 @@ let loaded = $state<PolicyDraft>();
 let draft = $state<PolicyDraft>();
 let busy = $state(false);
 let failed = $state(false);
-let applied = $state(false);
+let saved = $state(false);
 let announcement = $state('');
 let dragging = $state<UplinkKind>();
 let rows = $state<Record<string, HTMLElement | undefined>>({});
+let list = $state<HTMLElement>();
 
 const MODES: readonly SharingMode[] = ['automatic', 'wired-only', 'cellular-only'];
 
@@ -82,7 +93,10 @@ const modeName = (mode: SharingMode) =>
 
 const modeHelp = (mode: SharingMode) =>
 	({
-		automatic: m['network.sharing.policy.automaticHelp'],
+		automatic:
+			groups.length > 1
+				? m['network.sharing.policy.automaticHelpOrdered']
+				: m['network.sharing.policy.automaticHelp'],
 		'wired-only': m['network.sharing.policy.wiredHelp'],
 		'cellular-only': m['network.sharing.policy.cellularHelp'],
 	})[mode]();
@@ -123,7 +137,7 @@ const summaryText = $derived.by(() => {
 
 async function load() {
 	busy = true;
-	applied = false;
+	saved = false;
 	try {
 		loaded = draftFromPolicy(await rpc.network.getSharingPolicy());
 		draft = loaded;
@@ -146,7 +160,7 @@ async function save(event: SubmitEvent) {
 	try {
 		loaded = draftFromPolicy(await rpc.network.setSharingPolicy(policyFromDraft(draft)));
 		draft = loaded;
-		applied = true;
+		saved = true;
 	} catch {
 		failed = true;
 	} finally {
@@ -156,7 +170,7 @@ async function save(event: SubmitEvent) {
 
 function edit(next: PolicyDraft) {
 	draft = next;
-	applied = false;
+	saved = false;
 }
 
 function setMode(mode: SharingMode) {
@@ -171,8 +185,34 @@ function setLinkAllowed(iface: string, allowed: boolean) {
 	edit({ ...draft, down: [...down].sort() });
 }
 
-function setShared(index: number, shares: boolean) {
-	if (draft) edit({ ...draft, ...setShare(draft, index, shares) });
+/** A live region repeats nothing; clear it first so the same sentence is read again. */
+async function announce(text: string) {
+	announcement = '';
+	await tick();
+	announcement = text;
+}
+
+function groupOf(order: PolicyDraft, kind: UplinkKind) {
+	const landed = tiers(order);
+	return tierName(
+		landed.findIndex((group) => group.kinds.includes(kind)),
+		landed.length,
+	);
+}
+
+/** Split before (shares false) or join with the group above (true); focus lands on the opposite action. */
+async function setShared(index: number, shares: boolean) {
+	if (!draft) return;
+	const kind = draft.kinds[index];
+	if (!kind) return;
+	const next = { ...draft, ...setShare(draft, index, shares) };
+	edit(next);
+	void announce(m['network.sharing.policy.moved']({ kind: kindName(kind), group: groupOf(next, kind) }));
+	await tick();
+	const target = shares
+		? rows[kind]?.querySelector<HTMLButtonElement>('[data-focus="split"]')
+		: list?.querySelector<HTMLButtonElement>(`[data-focus="combine-${index}"]`);
+	(target ?? rows[kind]?.querySelector<HTMLButtonElement>('[data-focus="handle"]'))?.focus();
 }
 
 async function move(kind: UplinkKind, to: number, focus?: 'up' | 'down' | 'handle') {
@@ -181,12 +221,7 @@ async function move(kind: UplinkKind, to: number, focus?: 'up' | 'down' | 'handl
 	const next = moveKind(draft, from, to);
 	if (next === draft) return;
 	edit({ ...draft, ...next });
-	const landed = tiers(next);
-	const tier = landed.findIndex((group) => group.kinds.includes(kind));
-	announcement = m['network.sharing.policy.moved']({
-		kind: kindName(kind),
-		group: tierName(tier, landed.length),
-	});
+	void announce(m['network.sharing.policy.moved']({ kind: kindName(kind), group: groupOf({ ...draft, ...next }, kind) }));
 	if (!focus) return;
 	await tick();
 	const row = rows[kind];
@@ -205,13 +240,27 @@ function onHandleKey(event: KeyboardEvent, kind: UplinkKind, index: number) {
 	}
 }
 
+/*
+  Dragging listens on the window, not on the handle: a link that crosses into
+  another group is drawn anew, and pointer capture on the old handle would end
+  the drag there.
+*/
 function onHandleDown(event: PointerEvent, kind: UplinkKind) {
 	if (event.button !== 0) return;
-	(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+	event.preventDefault();
 	dragging = kind;
+	const end = () => {
+		dragging = undefined;
+		window.removeEventListener('pointermove', onDragMove);
+		window.removeEventListener('pointerup', end);
+		window.removeEventListener('pointercancel', end);
+	};
+	window.addEventListener('pointermove', onDragMove);
+	window.addEventListener('pointerup', end);
+	window.addEventListener('pointercancel', end);
 }
 
-function onHandleMove(event: PointerEvent) {
+function onDragMove(event: PointerEvent) {
 	if (!dragging || !draft) return;
 	const midpoints = draft.kinds.map((kind) => {
 		const rect = rows[kind]?.getBoundingClientRect();
@@ -220,12 +269,6 @@ function onHandleMove(event: PointerEvent) {
 	const from = draft.kinds.indexOf(dragging);
 	const to = dropIndex(event.clientY, midpoints, from);
 	if (to !== from) void move(dragging, to);
-}
-
-function onHandleUp(event: PointerEvent) {
-	const target = event.currentTarget as HTMLElement;
-	if (target.hasPointerCapture(event.pointerId)) target.releasePointerCapture(event.pointerId);
-	dragging = undefined;
 }
 
 const SUMMARY =
@@ -243,6 +286,7 @@ const SUMMARY =
 					class="text-muted-foreground min-h-[var(--touch-target-min)]"
 					aria-label={m['network.sharing.policy.splitLabel']({ kind: kindName(kind) })}
 					data-testid="sharing-policy-split-{kind}"
+					data-focus="split"
 					onclick={() => setShared(i, false)}
 				>
 					<Unlink aria-hidden="true" />
@@ -264,9 +308,6 @@ const SUMMARY =
 			aria-label={m['network.sharing.policy.reorder']({ kind: kindName(kind) })}
 			aria-describedby="{uid}-reorder-hint"
 			onpointerdown={(event) => onHandleDown(event, kind)}
-			onpointermove={onHandleMove}
-			onpointerup={onHandleUp}
-			onpointercancel={onHandleUp}
 			onkeydown={(event) => onHandleKey(event, kind, i)}
 		>
 			<GripVertical aria-hidden="true" class="size-4" />
@@ -309,7 +350,7 @@ const SUMMARY =
 	{/if}
 {/snippet}
 
-<details class="group/policy bg-background mb-3 rounded-lg border" data-testid="sharing-policy">
+<details class="group/policy bg-background mb-3 rounded-lg border" data-testid="sharing-policy" data-touch-region>
 	<summary class={cn(SUMMARY, 'px-3 py-2.5')} data-testid="sharing-policy-toggle">
 		<span class="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
 			<span class="text-muted-foreground text-sm">{m['network.sharing.policy.label']()}</span>
@@ -382,7 +423,7 @@ const SUMMARY =
 								</div>
 								<fieldset disabled={draft.mode !== 'automatic'} class="min-w-0 disabled:opacity-60">
 									<legend class="sr-only">{m['network.sharing.policy.order']()}</legend>
-									<div class="flex flex-col" data-testid="sharing-policy-order">
+									<div class="flex flex-col" data-testid="sharing-policy-order" bind:this={list}>
 										{#each groups as group, g (group.start)}
 											{#if g > 0}
 												<div class="flex justify-center py-1">
@@ -395,6 +436,7 @@ const SUMMARY =
 															above: tierName(g - 1, groups.length),
 														})}
 														data-testid="sharing-policy-combine-{g}"
+														data-focus="combine-{group.start}"
 														onclick={() => setShared(group.start, true)}
 													>
 														<Link2 aria-hidden="true" />
@@ -471,13 +513,18 @@ const SUMMARY =
 						</div>
 					</details>
 
+					{#if steering?.state === 'steering_unavailable'}
+						<p class="text-status-warning text-xs" role="status" data-testid="sharing-policy-not-applied">
+							{m['network.sharing.policy.notApplied']()}
+						</p>
+					{/if}
 					<div class="flex flex-wrap items-center gap-2">
 						<Button variant="ghost" size="sm" onclick={load}>
 							<RotateCw aria-hidden="true" />
 							{m['network.sharing.policy.load']()}
 						</Button>
 						<span class="ms-auto flex items-center gap-2">
-							{#if applied && !dirty}
+							{#if saved && !dirty && steering?.state !== 'steering_unavailable'}
 								<span class="text-muted-foreground flex items-center gap-1 text-xs" role="status">
 									<Check aria-hidden="true" class="text-status-success size-3.5" />
 									{m['network.sharing.policy.applied']()}

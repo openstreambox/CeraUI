@@ -71,7 +71,7 @@ it("submits a forced mode and a link switched off for clients", async () => {
 		}),
 	);
 	await waitFor(() => expect(summary(view)).toBe("Cellular only · eth0 off"));
-	expect(view.getByRole("status").textContent).toContain("Applied");
+	expect(view.getByRole("status").textContent).toContain("Done");
 });
 
 it("reorders with the arrow buttons and writes the order as numbers", async () => {
@@ -230,6 +230,101 @@ it("names links as the rest of the app does, with the kernel name below", async 
 	expect(
 		view.getByTestId("sharing-policy-link-wwan0").getAttribute("aria-checked"),
 	).toBe("false");
+});
+
+it("says a saved policy is not in effect while steering is unavailable", async () => {
+	get.mockResolvedValue(structuredClone(shared));
+	const view = render(SharingPolicyControl, {
+		interfaces: ["eth0"],
+		steering: { state: "steering_unavailable", reason: "mark_collision" },
+	});
+	await waitFor(() =>
+		expect(view.container.querySelector("form")).not.toBeNull(),
+	);
+	await fireEvent.click(view.getByLabelText("Ethernet only"));
+	await fireEvent.click(view.getByRole("button", { name: "Apply" }));
+	await waitFor(() => expect(set).toHaveBeenCalled());
+	expect(view.getByTestId("sharing-policy-not-applied").textContent).toContain(
+		"isn't in effect yet",
+	);
+	expect(view.queryByText("Done")).toBeNull();
+});
+
+it("describes Automatic by the order once there is one", async () => {
+	const view = await mount(shared);
+	const help = () => view.getByTestId("sharing-policy-mode-help").textContent;
+	expect(help()).toContain("Uses every working link");
+	await fireEvent.click(
+		view.getByRole("button", { name: "Split before Cellular" }),
+	);
+	expect(help()).toContain("in the order set under Advanced");
+});
+
+it("keeps keyboard focus on the opposite action after Split and Use together", async () => {
+	const view = await mount(shared);
+	await fireEvent.click(
+		view.getByRole("button", { name: "Split before Cellular" }),
+	);
+	const combine = view.getByRole("button", {
+		name: "Use together: merge Backup into Used first",
+	});
+	await waitFor(() => expect(document.activeElement).toBe(combine));
+	const live = view.container.querySelector("[aria-live=polite]");
+	await waitFor(() =>
+		expect(live?.textContent).toBe("Cellular is now in Backup."),
+	);
+
+	await fireEvent.click(combine);
+	await waitFor(() =>
+		expect(document.activeElement).toBe(
+			view.getByRole("button", { name: "Split before Cellular" }),
+		),
+	);
+	await waitFor(() =>
+		expect(live?.textContent).toBe("Cellular is now in Used together."),
+	);
+});
+
+it("falls back to the uplink's device name, as the health row does", async () => {
+	get.mockResolvedValue({ ...shared, administrativelyDown: ["wwan0"] });
+	const view = render(SharingPolicyControl, {
+		interfaces: ["wwan0"],
+		linkName: (iface: string) => (iface === "wwan0" ? "Modem 1" : iface),
+		displayNames: { wwan0: "Quectel RM520N-GL" },
+	});
+	await waitFor(() =>
+		expect(view.container.querySelector("form")).not.toBeNull(),
+	);
+	expect(summary(view)).toBe(
+		"Automatic · all working links · Quectel RM520N-GL off",
+	);
+});
+
+it("keeps dragging when the row is redrawn in another group", async () => {
+	const view = await mount({
+		...shared,
+		priorities: { wired: 0, wifi: 10, cellular: 20 },
+	});
+	const handle = view.getByRole("button", { name: "Reorder Cellular" });
+	await fireEvent.pointerDown(handle, {
+		button: 0,
+		pointerId: 1,
+		clientY: 100,
+	});
+	// jsdom lays every row out at 0, so any pointer above 0 is past all rows
+	// and any below is before them.
+	await fireEvent.pointerMove(window, { pointerId: 1, clientY: -1 });
+	await waitFor(() =>
+		expect(order(view)).toEqual(["cellular", "wired", "wifi"]),
+	);
+	await fireEvent.pointerMove(window, { pointerId: 1, clientY: 1 });
+	await waitFor(() =>
+		expect(order(view)).toEqual(["wired", "wifi", "cellular"]),
+	);
+	await fireEvent.pointerUp(window, { pointerId: 1 });
+	await fireEvent.pointerMove(window, { pointerId: 1, clientY: -1 });
+	expect(order(view)).toEqual(["wired", "wifi", "cellular"]);
+	expect(view.container.querySelector(".ring-2")).toBeNull();
 });
 
 it("reports a failed apply and keeps the edit", async () => {

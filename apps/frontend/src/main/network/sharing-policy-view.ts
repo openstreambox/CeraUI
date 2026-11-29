@@ -14,7 +14,7 @@ import { interfaceLabel } from "$lib/helpers/link-names";
 export type UplinkKind = keyof SharingPolicy["priorities"];
 export type SharingMode = SharingPolicy["mode"];
 
-/** Tie-break for equal numbers: the backend ranks wired, then Wi-Fi, then cellular. */
+/** Display order for equal numbers. Steering does not rank equal kinds; they share. */
 export const KIND_ORDER: readonly UplinkKind[] = ["wired", "wifi", "cellular"];
 const TIER_STEP = 10;
 
