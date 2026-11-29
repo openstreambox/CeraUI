@@ -179,12 +179,43 @@ describe("resolveAutoAsrc rule 3 asks the engine's list too", () => {
 				captureCapableCardIds,
 			}).reason,
 		).toBe("hdmi");
-		expect(engineListedCardIdsOf([])).toBeUndefined();
+		expect(engineListedCardIdsOf([HDMI], undefined, new Map())).toBeUndefined();
 		expect(
-			engineListedCardIdsOf([
-				{ input_id: "x", display_name: "x", device_path: "x" },
-			] as never),
+			engineListedCardIdsOf(
+				[HDMI],
+				[{ input_id: "x", display_name: "x", device_path: "x" }] as never,
+				new Map(),
+			),
 		).toBeUndefined();
+	});
+
+	test("an answered empty list is evidence, not an unknown", () => {
+		expect(engineListedCardIdsOf([HDMI, ANALOG], [], new Map())).toEqual(
+			new Set(),
+		);
+	});
+
+	// The PipeWire arm names a card by its PCM id, not its kernel card id.
+	test("a card the engine names by its PCM alias counts as listed", () => {
+		const pcm = "fddf8000.i2s-i2s-hifi i2s-hifi-0";
+		const aliases = new Map([
+			[HDMI, new Set([HDMI, pcm])],
+			[ANALOG, new Set([ANALOG])],
+		]);
+		expect(
+			engineListedCardIdsOf(
+				[HDMI, ANALOG],
+				[
+					{
+						input_id: "pw:42",
+						display_name: "HDMI",
+						device_path: "pw:42",
+						alsa_card_id: pcm,
+					},
+				] as never,
+				aliases,
+			),
+		).toEqual(new Set([HDMI]));
 	});
 });
 
@@ -281,6 +312,66 @@ describe("ensureHdmiAudioCard at Start", () => {
 		expect(b.triggers).toHaveLength(2);
 	});
 
+	test("a fresh ask the engine does not answer is no evidence, so nothing is touched", async () => {
+		const b = board({
+			engineCardIds: async (fresh) => (fresh ? undefined : new Set([ANALOG])),
+		});
+		expect(await ensureHdmiAudioCard("start", b.deps)).toBe("not-applicable");
+		expect(b.triggers).toEqual([]);
+	});
+
+	test("a card that comes back before the remove is left alone", async () => {
+		let asks = 0;
+		const b = board({
+			engineCardIds: async () => {
+				asks += 1;
+				return new Set(asks > 1 ? [ANALOG, HDMI] : [ANALOG]);
+			},
+		});
+		expect(await ensureHdmiAudioCard("start", b.deps)).toBe("listed");
+		expect(b.triggers).toEqual([]);
+	});
+
+	test("a change always follows an issued remove, and is retried once", async () => {
+		const calls: string[] = [];
+		let changeFailures = 1;
+		const b = board({
+			listedAfter: 0,
+			udevadm: async (args) => {
+				const action = args[1] ?? "";
+				calls.push(action);
+				if (action === "--action=remove") throw new Error("remove failed");
+				if (changeFailures > 0) {
+					changeFailures -= 1;
+					throw new Error("change failed");
+				}
+			},
+			engineCardIds: async () => new Set([ANALOG]),
+		});
+		expect(await ensureHdmiAudioCard("start", b.deps)).toBe("absent");
+		expect(calls).toEqual([
+			"--action=remove",
+			"--action=change",
+			"--action=change",
+		]);
+	});
+
+	test("seeing the card again does not start a new episode", async () => {
+		let listed = false;
+		const b = board({
+			engineCardIds: async () => new Set(listed ? [ANALOG, HDMI] : [ANALOG]),
+		});
+		for (let i = 0; i < 3; i += 1) {
+			await ensureHdmiAudioCard("start", b.deps);
+			listed = true;
+			await ensureHdmiAudioCard("start", b.deps);
+			listed = false;
+			b.advance(HDMI_AUDIO_REPROBE_INTERVAL_MS);
+		}
+		await ensureHdmiAudioCard("start", b.deps);
+		expect(b.triggers).toHaveLength(6);
+	});
+
 	test("a failing udevadm is reported absent, never thrown", async () => {
 		const b = board({
 			udevadm: async () => {
@@ -334,6 +425,19 @@ describe("ensureHdmiAudioCard on the signal recheck", () => {
 		}
 		expect(b.triggers).toHaveLength(6);
 		expect(signalReads).toBe(0);
+	});
+
+	test("never probes when a stream started while it was deciding", async () => {
+		let streaming = false;
+		const b = board({
+			isStreaming: () => streaming,
+			engineCardIds: async (fresh) => {
+				if (fresh) streaming = true;
+				return new Set([ANALOG]);
+			},
+		});
+		expect(await ensureHdmiAudioCard("signal", b.deps)).toBe("absent");
+		expect(b.triggers).toEqual([]);
 	});
 
 	test("never probes while a stream runs", async () => {
@@ -444,6 +548,29 @@ describe("startStream with the HDMI audio card parked", () => {
 			return "absent";
 		}).catch(() => undefined);
 		expect(origins).toEqual(["start"]);
+	});
+
+	test("a pipeline with the source's own audio never asks for the HDMI card", async () => {
+		const origins: string[] = [];
+		getConfig().asrc = hdmiKey();
+		const result = await startStream(
+			{ ...hdmiPipeline, source: "rtmp", audio_kind: "embedded" } as Pipeline,
+			"192.0.2.10",
+			5000,
+			"sid",
+			{
+				networkEmbeddedAudio: true,
+				ensureHdmiAudio: async (origin) => {
+					origins.push(origin);
+					return "absent";
+				},
+			},
+			"att_embedded",
+			undefined,
+			acceptStartAudio(),
+		).catch((error: unknown) => error);
+		expect(origins).toEqual([]);
+		expect(result).not.toBeInstanceOf(StreamStartFailure);
 	});
 
 	test("another explicit input never waits for the HDMI card", async () => {

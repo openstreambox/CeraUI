@@ -54,14 +54,26 @@ import { AUDIO_SOURCE_AUTO } from "@ceraui/rpc/schemas";
 import type { RuntimeConfig } from "../../helpers/config-schemas.ts";
 import { getConfig } from "../config.ts";
 import { broadcastMsg } from "../ui/websocket-server.ts";
-import { getAudioCaptureCardIds, getAudioDevices } from "./audio.ts";
+import {
+	getAudioCaptureCardIds,
+	getAudioCardAliases,
+	getAudioDevices,
+} from "./audio.ts";
+import {
+	type CardAliases,
+	engineAudioDeviceForCard,
+} from "./audio-card-vocabulary.ts";
 import type { EngineAudioDevice } from "./audio-naming.ts";
 import { getLastCapabilities } from "./capabilities.ts";
 import {
 	resetCapturePresence,
 	resolveSelectedSourceWithGrace,
 } from "./capture-presence.ts";
-import { getEngineAudioDevices, getSourcesMessage } from "./sources.ts";
+import {
+	getEngineAudioDevices,
+	getObservedEngineAudioDevices,
+	getSourcesMessage,
+} from "./sources.ts";
 import { getIsStreaming } from "./streaming.ts";
 
 // ─── Resolver contract ───────────────────────────────────────────────────────
@@ -157,9 +169,10 @@ export interface ResolveAutoAsrcInput {
 	 */
 	captureCapableCardIds?: ReadonlySet<string>;
 	/**
-	 * The card ids the engine's `list-devices` names, or `undefined` when the
-	 * engine has not named any card (no answer yet, or an engine without the
-	 * `alsa_card_id` join key). FAIL-OPEN like `captureCapableCardIds`.
+	 * CeraUI's card ids (kernel ids) that the engine's `list-devices` names,
+	 * joined through the alias index ({@link engineListedCardIdsOf}), or
+	 * `undefined` when the engine has given no evidence. FAIL-OPEN like
+	 * `captureCapableCardIds`.
 	 */
 	engineListedCardIds?: ReadonlySet<string> | undefined;
 }
@@ -304,18 +317,29 @@ function absentFromEngine(
 }
 
 /**
- * The card ids an engine audio list names, or `undefined` when it names none, so
- * an engine that has not answered (or predates the join key) is never evidence.
+ * Which of CeraUI's cards (kernel card ids) the engine's audio list names, joined
+ * through the board's alias index, because the PipeWire arm names a card by its
+ * PCM id (`audio-card-vocabulary.ts`). `undefined` means no evidence: the engine
+ * has not answered for the current card scan, or it answered with rows that carry
+ * no `alsa_card_id` (an engine without the join key). An answered EMPTY list is
+ * evidence: the engine lists none of the cards.
  */
 export function engineListedCardIdsOf(
-	engineAudio: readonly EngineAudioDevice[],
+	cardIds: Iterable<string>,
+	engineAudio: readonly EngineAudioDevice[] | undefined,
+	aliases: CardAliases,
 ): ReadonlySet<string> | undefined {
+	if (engineAudio === undefined) return undefined;
+	const keyed = engineAudio.filter(
+		(entry) => entry.alsa_card_id !== undefined && entry.alsa_card_id !== "",
+	);
+	if (engineAudio.length > 0 && keyed.length === 0) return undefined;
 	const ids = new Set<string>();
-	for (const entry of engineAudio) {
-		if (entry.alsa_card_id !== undefined && entry.alsa_card_id !== "")
-			ids.add(entry.alsa_card_id);
+	for (const cardId of cardIds) {
+		if (engineAudioDeviceForCard(cardId, keyed, aliases) !== undefined)
+			ids.add(cardId);
 	}
-	return ids.size === 0 ? undefined : ids;
+	return ids;
 }
 
 /** Has the scan PROVEN this card cannot capture? An unasked question has not. */
@@ -492,14 +516,18 @@ export function resolveAutoAsrcFromLiveState(
 ): AutoAsrcResolution {
 	const sources = getSourcesMessage().sources;
 	const source = resolveSelectedSourceWithGrace(sourceId, sources);
-	const engineAudio = getEngineAudioDevices();
+	const audioDevices = getAudioDevices();
 	return resolveAutoAsrc({
 		source,
-		audioDevices: getAudioDevices(),
-		engineAudio,
+		audioDevices,
+		engineAudio: getEngineAudioDevices(),
 		networkEmbeddedAudio: getLastCapabilities()?.network_embedded_audio,
 		captureCapableCardIds: getAudioCaptureCardIds(),
-		engineListedCardIds: engineListedCardIdsOf(engineAudio),
+		engineListedCardIds: engineListedCardIdsOf(
+			Object.values(audioDevices),
+			getObservedEngineAudioDevices(),
+			getAudioCardAliases(),
+		),
 	});
 }
 

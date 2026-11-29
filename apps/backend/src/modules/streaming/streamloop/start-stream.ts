@@ -281,10 +281,22 @@ export async function startStream(
 	// A parked HDMI audio card is re-probed before Auto resolves or an explicit
 	// HDMI pick launches. Auto then binds it or starts video-only; an explicit
 	// pick never falls back to another input, it fails with its own reason.
-	const hdmiAudioPick = isHdmiAudioCardKey(config.asrc, getAudioDevices());
+	// A pipeline that takes no capture audio (none, or the source's embedded
+	// track) never needs the card, so a retained HDMI pick cannot refuse it.
+	const capturesAudio =
+		pipeline.supportsAudio &&
+		!embeddedAudioActive(
+			pipeline.audio_kind,
+			audioDeps.networkEmbeddedAudio ??
+				getLastCapabilities()?.network_embedded_audio,
+		);
+	const hdmiAudioPick =
+		capturesAudio && isHdmiAudioCardKey(config.asrc, getAudioDevices());
 	if (
 		hdmiAudioPick ||
-		(pipeline.source === "hdmi" && config.asrc === AUDIO_SOURCE_AUTO)
+		(capturesAudio &&
+			pipeline.source === "hdmi" &&
+			config.asrc === AUDIO_SOURCE_AUTO)
 	) {
 		const hdmiAudio = await (audioDeps.ensureHdmiAudio ?? ensureHdmiAudioCard)(
 			"start",
