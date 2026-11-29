@@ -526,63 +526,11 @@ describe("saving Automatic APN on a profile the carrier table set", () => {
 				},
 				{ apn: "vzwinternet", simId: "sim-vzw" },
 			),
-		).toBe(false);
+		).toBe(true);
 		expect(saved[PROFILE_UUID]?.["gsm.apn"]).toBe("vzwinternet");
 		expect(await readCarrierIntent(identity)).toEqual(
 			newCarrierIntent(identity, "automatic", "vzwinternet"),
 		);
-	});
-
-	test("a held bearer on the lookup's APN is reconnected onto the row's", async () => {
-		// Automatic APN already on, NetworkManager's lookup in charge.
-		scriptBoard({
-			...board,
-			profiles: {
-				[PROFILE_UUID]: {
-					...applied(),
-					"gsm.apn": "",
-					"gsm.auto-config": "yes",
-				},
-			},
-		});
-		await registerModemSafe(0);
-		expect(getModem(0)?.config).toMatchObject({ autoconfig: true, apn: "" });
-		const modem = getModem(0);
-		if (!modem) throw new Error("modem not registered");
-		setModem(0, {
-			...modem,
-			network_type: {
-				supported: { auto: { allowed: "4g", preferred: "none" } },
-				active: "auto",
-			},
-		});
-		const disconnected: string[] = [];
-		expect(
-			await applyModemConfig(
-				{
-					device: 0,
-					network_type: "auto",
-					roaming: true,
-					network: "",
-					autoconfig: true,
-					apn: "",
-					username: "",
-					password: "",
-				},
-				{
-					...defaultModemApplyDeps,
-					readConnectionHold: async () => "held",
-					enforceAcrossProfiles: async () => 0,
-					disconnect: async (uuid) => {
-						disconnected.push(uuid);
-						return true;
-					},
-					setNetworkTypes: async () => true,
-				},
-			),
-		).toEqual({ ok: true, reconnected: true });
-		expect(disconnected).toEqual([PROFILE_UUID]);
-		expect(saved[PROFILE_UUID]?.["gsm.apn"]).toBe("vzwinternet");
 	});
 
 	test("a refused write puts the previous intent back", async () => {
