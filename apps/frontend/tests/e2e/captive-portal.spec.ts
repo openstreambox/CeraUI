@@ -7,18 +7,24 @@ import { ensureAuthenticated, navigateTo } from './helpers/index.js';
 
 const OPT_IN = 'Wi-Fi sign-in (experimental)';
 
-// The card lists only Wi-Fi stations whose uplink reads captive. Uplink health is
-// real-device only, so a mock worker never publishes it: mark the mock's connected
-// stations captive at the socket boundary and keep every other frame real.
+// The card lists only connected Wi-Fi stations whose uplink reads captive. A mock
+// worker publishes neither: its radio rows carry no mode and uplink health is
+// real-device only. At the socket boundary, connected rows become stations and
+// their uplinks read captive; every other frame stays real.
 async function markStationsCaptive(page: Page) {
+ type Radio = {ifname?: string; mode?: string; conn?: unknown};
  await page.routeWebSocket(isBackendSocket, (ws) => {
   const server = ws.connectToServer();
   ws.onMessage((message) => server.send(message));
   server.onMessage((message) => {
-   ws.send(message);
-   if (typeof message !== 'string') return;
-   const wifi = (JSON.parse(message) as {wifi?: Record<string, {ifname?: string; mode?: string; conn?: unknown}>}).wifi;
-   if (!wifi) return;
+   const frame = typeof message === 'string' ? (JSON.parse(message) as {status?: {wifi?: Record<string, Radio>}}) : undefined;
+   const wifi = frame?.status?.wifi;
+   if (!frame || !wifi) {
+    ws.send(message);
+    return;
+   }
+   for (const radio of Object.values(wifi)) if (radio.conn && radio.mode === undefined) radio.mode = 'station';
+   ws.send(JSON.stringify(frame));
    const now = Date.now();
    const uplinks = Object.values(wifi).filter((r) => r.mode === 'station' && r.conn && r.ifname).map((r) => ({
     iface: r.ifname, kind: 'wifi', state: 'degraded', reason: 'captive_portal', weight: 0,
@@ -64,6 +70,6 @@ for (const width of [390, 1280]) {
   await card.getByRole('button', {name: "Open the hotel's page"}).click();
   // Mock mode refuses host routing rather than pretending to sign a radio in.
   await expect(card.getByRole('status')).toContainText("Join the box's own Wi-Fi");
-  await expect(card).toContainText('The sign-in window closes after ten minutes');
+  await expect(card).toContainText('The box keeps the sign-in window open for up to ten minutes');
  });
 }
