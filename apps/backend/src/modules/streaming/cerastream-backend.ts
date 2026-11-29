@@ -1531,17 +1531,14 @@ export class CerastreamBackend implements StreamingBackend {
 			if (ownsProbe() && status !== undefined && runtimeState === "unknown")
 				uncertainStatus();
 			const stillSilent = () => !heard && ownsProbe();
-			if (
-				status === undefined &&
-				timedOut &&
-				stillSilent() &&
-				silenceShowsNoSession(
-					await askEngineSession(client),
-					client.hello.schema_version,
-				) &&
-				stillSilent()
-			)
-				silent();
+			if (status === undefined && timedOut && stillSilent()) {
+				const reply = await askEngineSession(client);
+				if (
+					silenceShowsNoSession(reply, client.hello.schema_version) &&
+					stillSilent()
+				)
+					silent(reply === "none" ? "empty_snapshot" : "no_report");
+			}
 			if (ownsProbe() && status !== undefined && runtimeState === "streaming") {
 				beginCapabilitiesEpoch();
 				this.client = client;

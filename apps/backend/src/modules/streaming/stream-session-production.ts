@@ -209,12 +209,13 @@ export const streamSessionProductionDeps: StreamSessionOrchestratorDeps = {
 	unmarkStreamingForOta: clearOtaStreamingMarker,
 	confirmStreamingForOta: adoptOtaStreamingMarker,
 	awaitsIdleWitness: otaMarkerAwaitsIdleWitness,
-	silenceSettlesUnconfirmed: async () =>
-		!shouldUseMocks() &&
-		engineStartedAfterMarker(
-			await engineMainStartedAt(),
-			otaStreamMarkerWrittenAt(),
-		),
+	silenceSettlesUnconfirmed: async () => {
+		if (shouldUseMocks()) return false;
+		// Without the stream's marker there is nothing to compare: no spawn.
+		const written = otaStreamMarkerWrittenAt();
+		if (written === undefined) return false;
+		return engineStartedAfterMarker(await engineMainStartedAt(), written);
+	},
 	engineStopped: () => engineUnitStopped(),
 	onStreamStopped: (cause) => {
 		noteStreamStopped(cause);

@@ -1200,38 +1200,39 @@ export function createStreamSessionOrchestrator(
 			stopFlight !== undefined;
 		runtimeObservations++;
 		let runtimeState: EngineRuntimeState = "unknown";
-		let engineReplaced: boolean | undefined;
-		const witnessApplies = async (): Promise<boolean> => {
-			if (deps.awaitsIdleWitness?.() === true) return true;
-			if (!unconfirmed || deps.silenceSettlesUnconfirmed === undefined)
-				return false;
-			engineReplaced ??= await deps
-				.silenceSettlesUnconfirmed()
-				.catch(() => false);
-			return engineReplaced && !superseded();
-		};
+		// Asked again for every query: each one must come from an engine that
+		// started after the stream's marker was last written.
+		const engineReplaced = async (): Promise<boolean> =>
+			unconfirmed &&
+			deps.silenceSettlesUnconfirmed !== undefined &&
+			(await deps.silenceSettlesUnconfirmed().catch(() => false)) &&
+			!superseded();
 		try {
 			for (let silentQueries = 0; ; ) {
 				let silent = false;
+				let emptySnapshot = false;
 				runtimeState = await withRuntimeObservationOwner(
 					ownsObservation,
 					deps.queryRuntime,
 					ownership.protect,
-					() => {
+					(proof) => {
 						silent = true;
+						emptySnapshot = proof === "empty_snapshot";
 					},
 				).catch(() => "unknown" as const);
-				if (
-					runtimeState !== "unknown" ||
-					superseded() ||
-					!(await witnessApplies())
-				)
+				if (runtimeState !== "unknown" || superseded()) break;
+				if (deps.awaitsIdleWitness?.() === true) {
+					const noSession =
+						silent ||
+						((await deps.engineStopped?.().catch(() => false)) === true &&
+							!superseded());
+					if (!noSession) break;
+				} else if (!emptySnapshot || !(await engineReplaced())) {
+					// Beside the stream's own marker only a replaced engine's valid
+					// answer naming no session counts: no stopped-unit shortcut and
+					// no answer that reports nothing.
 					break;
-				const noSession =
-					silent ||
-					((await deps.engineStopped?.().catch(() => false)) === true &&
-						!superseded());
-				if (!noSession) break;
+				}
 				if (++silentQueries < SILENT_WITNESS_QUERIES) continue;
 				runtimeState = "idle";
 				break;

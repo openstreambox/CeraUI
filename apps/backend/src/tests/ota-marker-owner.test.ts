@@ -417,7 +417,7 @@ test("content near the line is not the line", () => {
 	}
 });
 
-test("only the stream's own marker reports when it was written, and a carrying change keeps that time", () => {
+test("only the stream's own marker reports when it was written; carrying keeps that time, a commit refreshes it", () => {
 	const { fs, disk } = memoryFs();
 	let mtime = 1_000;
 	const stat = fs.lstatSync;
@@ -427,6 +427,9 @@ test("only the stream's own marker reports when it was written, and a carrying c
 		writeFileSync: (...args: Parameters<typeof fs.writeFileSync>) => {
 			mtime += 1_000;
 			fs.writeFileSync(...args);
+		},
+		utimesSync: () => {
+			mtime += 1_000;
 		},
 	};
 	const owner = createOtaMarkerOwner({
@@ -448,9 +451,10 @@ test("only the stream's own marker reports when it was written, and a carrying c
 	owner.setCarrying(true);
 	expect(disk.files.get(PATH)).toBe("");
 	expect(owner.streamWrittenAt()).toBe(launched);
-	// Neither does an adoption of the same marker.
+	// A commit to streaming (launched or adopted) touches it, content unchanged.
 	owner.adoptStream();
-	expect(owner.streamWrittenAt()).toBe(launched);
+	expect(disk.files.get(PATH)).toBe("");
+	expect(owner.streamWrittenAt()).toBe((launched ?? 0) + 1_000);
 	owner.releaseEncoder();
 	expect(owner.streamWrittenAt()).toBeUndefined();
 });
