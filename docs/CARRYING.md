@@ -82,7 +82,22 @@ agrees: two separate status subscriptions that are accepted and hear nothing
 (an idle engine is silent, a running session reports status about every two
 seconds) commit `idle`; a running session makes the file the stream's and stays
 unconfirmed (`reconciling`, protected) until an operator Stop, because a
-restarted backend does not own that session's sender. Engine silence without the line keeps its old meaning (unknown).
+restarted backend does not own that session's sender. Engine silence without the line keeps its old meaning (unknown), with one exception.
+
+The exception is a stream's marker whose engine is gone. When the session is
+already unconfirmed (`reconciling` or `stop_failed`: after a lost engine
+connection, a Stop the engine did not confirm, or a boot that found the
+stream's marker) and the engine running now started after the marker was last
+written (systemd's `ExecMainStartTimestamp` for `cerastream.service`, more than
+two seconds after the marker's mtime), the same two-query witness applies. A
+session lives inside one engine process, and the marker is only written when a
+stream is launched or adopted, so the stream it stands for ran on an engine
+that no longer exists. This is the case after the engine's watchdog kills it
+under a stream: the restarted engine is idle and silent, and without the
+exception the device showed the dead stream as live and refused Start and
+updates until an operator Stop. The idle commit still needs no `srtla_send`
+anywhere and none of this process's session processes left; a confirmed
+`idle` or `streaming` state never uses silence.
 
 "Heard nothing" is proven, not assumed. After a silent window the query sends
 `list-switch-targets` on the same connection, and only a reply with still
