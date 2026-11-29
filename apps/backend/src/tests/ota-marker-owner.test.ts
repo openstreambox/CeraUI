@@ -458,3 +458,26 @@ test("only the stream's own marker reports when it was written; carrying keeps t
 	owner.releaseEncoder();
 	expect(owner.streamWrittenAt()).toBeUndefined();
 });
+
+test("only the stream's own marker is dated by a touch", () => {
+	const { fs, disk } = memoryFs();
+	const touched: string[] = [];
+	const owner = createOtaMarkerOwner({
+		path: () => PATH,
+		fs: { ...fs, utimesSync: (path: string) => touched.push(path) } as never,
+		setShutdownProtection: () => true,
+		quiet: true,
+	});
+	// No file, then the carrying line: nothing of the stream's to date.
+	expect(owner.touchStream()).toBe(false);
+	owner.setCarrying(true);
+	expect(disk.files.get(PATH)).toBe(LINE);
+	expect(owner.touchStream()).toBe(false);
+	expect(touched).toEqual([]);
+	expect(owner.claimForLaunch()).toBe(true);
+	expect(owner.touchStream()).toBe(true);
+	expect(touched).toEqual([PATH]);
+	owner.releaseEncoder();
+	expect(owner.touchStream()).toBe(false);
+	expect(touched).toEqual([PATH]);
+});

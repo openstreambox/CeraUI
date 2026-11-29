@@ -1203,7 +1203,7 @@ export function createStreamSessionOrchestrator(
 		runtimeObservations++;
 		let runtimeState: EngineRuntimeState = "unknown";
 		// Asked again for every query: each one must come from an engine that
-		// started after the stream's marker was last written.
+		// started after the stream's marker was last dated.
 		const engineReplaced = async (): Promise<boolean> =>
 			unconfirmed &&
 			deps.silenceSettlesUnconfirmed !== undefined &&

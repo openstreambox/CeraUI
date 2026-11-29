@@ -28,6 +28,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	ATTEMPT_SCOPED_START_FEATURE,
 	connect,
 	rpcRequestSchema,
 	SCHEMA_VERSION,
@@ -97,6 +98,10 @@ async function liveStreamOnEngine(
 		readonly onConnect?: () => void;
 		/** The marker's mtime as the engine receives `start`. */
 		readonly onStart?: (markerMtimeMs: number) => void;
+		/** The engine takes attempt-scoped Starts (`prepare-start` first). */
+		readonly scoped?: boolean;
+		/** Every RPC method the engine was asked, in order. */
+		readonly methods?: string[];
 	} = {},
 ): Promise<Field> {
 	const dir = await mkdtemp(join(tmpdir(), "elsr"));
@@ -146,8 +151,15 @@ async function liveStreamOnEngine(
 				const current = peer.data.engine;
 				for (const line of lines) {
 					const request = rpcRequestSchema.parse(JSON.parse(line));
+					hooks.methods?.push(request.method);
 					let result: unknown;
 					switch (request.method) {
+						case "prepare-start":
+							result = {
+								attempt_id: "40cc1000-7013-42ca-8994-6808596684eb",
+								expires_in_ms: 30_000,
+							};
+							break;
 						case "hello":
 							result = {
 								protocol: "cerastream-ipc/1",
@@ -159,7 +171,12 @@ async function liveStreamOnEngine(
 							result = { subscribed: ["status"] };
 							break;
 						case "get-capabilities":
-							result = MINIMAL_SAFE_CAPABILITIES;
+							result = hooks.scoped
+								? {
+										...MINIMAL_SAFE_CAPABILITIES,
+										features: [ATTEMPT_SCOPED_START_FEATURE],
+									}
+								: MINIMAL_SAFE_CAPABILITIES;
 							break;
 						case "list-devices":
 							result = { devices: [] };
@@ -184,7 +201,17 @@ async function liveStreamOnEngine(
 							hooks.onStart?.(statSync(otaStreamingMarkerPath()).mtimeMs);
 							mutations.push("start");
 							current.streaming = true;
-							result = { session_id: "cs-1", state: "streaming" };
+							result = {
+								session_id: "cs-1",
+								state: "streaming",
+								...((request.params as { attempt_id?: string } | undefined)
+									?.attempt_id === undefined
+									? {}
+									: {
+											attempt_id: (request.params as { attempt_id: string })
+												.attempt_id,
+										}),
+							};
 							break;
 						case "stop":
 							mutations.push("stop");
@@ -497,19 +524,26 @@ test("a replaced engine that cannot report its session keeps the session protect
  * rollback failed, the backend died first), only a date set as the Start goes
  * out keeps the marker younger than the engine that may now run it.
  */
-test("the marker is dated as each Start goes out to the engine", async () => {
-	const longAgo = new Date(Date.now() - 600_000);
-	const seen: number[] = [];
-	let connected = 0;
-	await liveStreamOnEngine({
-		onConnect: () => {
-			// The admission write happened long before this engine came up.
-			if (connected++ === 0 && existsSync(otaStreamingMarkerPath()))
-				utimesSync(otaStreamingMarkerPath(), longAgo, longAgo);
-		},
-		onStart: (mtime) => seen.push(mtime),
-	});
-	expect(seen).toHaveLength(1);
-	expect(seen[0]).toBeGreaterThan(longAgo.getTime() + 60_000);
-	expect(await stopStreamSession("operator")).toEqual({ result: "stopped" });
-});
+test.each(["legacy", "attempt-scoped"] as const)(
+	"the marker is dated as each Start goes out to the engine (%s)",
+	async (kind) => {
+		const longAgo = new Date(Date.now() - 600_000);
+		const seen: number[] = [];
+		const methods: string[] = [];
+		let connected = 0;
+		await liveStreamOnEngine({
+			scoped: kind === "attempt-scoped",
+			methods,
+			onConnect: () => {
+				// The admission write happened long before this engine came up.
+				if (connected++ === 0 && existsSync(otaStreamingMarkerPath()))
+					utimesSync(otaStreamingMarkerPath(), longAgo, longAgo);
+			},
+			onStart: (mtime) => seen.push(mtime),
+		});
+		expect(methods.includes("prepare-start")).toBe(kind === "attempt-scoped");
+		expect(seen).toHaveLength(1);
+		expect(seen[0]).toBeGreaterThan(longAgo.getTime() + 60_000);
+		expect(await stopStreamSession("operator")).toEqual({ result: "stopped" });
+	},
+);

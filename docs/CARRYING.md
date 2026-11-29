@@ -90,9 +90,10 @@ connection, a Stop the engine did not confirm, or a boot that found the
 stream's marker) and the engine running now started after the marker was last
 written (systemd's `ExecMainStartTimestamp` for `cerastream.service`, more than
 two seconds after the marker's mtime), a stricter form of the two-query witness
-applies. A session lives inside one engine process, and every commit to
-streaming, launched or adopted, touches the marker after the engine answered,
-so the stream it stands for ran on an engine that no longer exists. Each of the
+applies. A session lives inside one engine process, and the marker is touched
+right before every Start is dispatched (on the connection the engine answered,
+retries included) and at every commit to streaming, launched or adopted, so the
+stream it stands for ran on an engine that no longer exists. Each of the
 two queries must be silent, must be followed by the engine's valid answer
 naming no session (an answer that reports nothing does not count, nor does a
 stopped unit), and must come from an engine that passes the same start-time
@@ -104,7 +105,10 @@ this process does not supervise and none of this process's encoder-session
 processes left; a confirmed `idle` or `streaming` state never uses silence.
 Limits: the comparison is in wall-clock time, so a backwards clock step between
 the engine's start and the commit that touched the marker could make that same
-engine look newer, and a touch that fails leaves an older time. Either needs the
+engine look newer, a touch that fails leaves an older time, and a marker written
+by an older backend (before an upgrade within the same boot) has no dispatch
+date. CeraUI's own update path needs a confirmed idle first, so that last case
+needs an install outside it. Each needs the
 engine to be silent with a session running and to report no session as well
 before anything commits idle.
 
