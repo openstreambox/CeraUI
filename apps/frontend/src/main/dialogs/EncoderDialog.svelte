@@ -121,13 +121,13 @@ import {
 	axisCeiling,
 	bitrateBoundsFromCaps,
 	clampBitrateToBounds,
+	deliversAutomaticMode,
 	type FramerateOption,
 	framerateOptionsForResolution,
 	offeredAxes,
 	platformCapsForHardware,
 	resolutionOptions,
 	STREAMING_MODE,
-	saveAcceptsDeviceMode,
 	seededAxisSelection,
 } from '$lib/components/streaming/ValidationAdapter';
 import { Button } from '$lib/components/ui/button';
@@ -521,28 +521,36 @@ const framerateFallback = $derived(
 		storedFramerate === undefined &&
 		frameratePairsOnDevice,
 );
-// The backend refuses the WHOLE save when the pair the device would end up with
-// is not one the source delivers, so a fallback the operator never chose must
-// never be what takes their edit down. It is checked by the save path's own rule
-// over the same ladder, and held back when the source reports no ladder at all
-// (a receiver without signal), since nothing then vouches for it.
-const fallbackAccepted = $derived.by(() => {
-	if (!resolutionFallback && !framerateFallback) return true;
-	const writesResolution = (allowResolution && resolutionMoved) || resolutionFallback;
-	const writesFramerate = (allowFramerate && framerateMoved) || framerateFallback;
-	return (
-		saveAcceptsDeviceMode(activeSource, savedConfig?.input_mode, {
+// A fallback the operator never chose must be a mode the source really delivers,
+// paired with the companion the device ends up with (`deliversAutomaticMode`):
+// the backend refuses the WHOLE save otherwise, taking the operator's own edit
+// down with it, and a camera negotiates only what it enumerates. Both fallbacks
+// together are tried first, then each alone, so a deliverable resolution is
+// still written when the fallback framerate beside it is not.
+const acceptedFallbacks = $derived.by((): { resolution: boolean; framerate: boolean } => {
+	const attempts = [
+		{ resolution: resolutionFallback, framerate: framerateFallback },
+		{ resolution: resolutionFallback, framerate: false },
+		{ resolution: false, framerate: framerateFallback },
+	];
+	for (const attempt of attempts) {
+		if (!attempt.resolution && !attempt.framerate) continue;
+		const writesResolution = (allowResolution && resolutionMoved) || attempt.resolution;
+		const writesFramerate = (allowFramerate && framerateMoved) || attempt.framerate;
+		const target = {
 			resolution: writesResolution ? localResolution : storedResolution,
 			framerate: writesFramerate ? localFramerate : storedFramerate,
-		}) === true
-	);
+		};
+		if (deliversAutomaticMode(activeSource, savedConfig?.input_mode, target)) return attempt;
+	}
+	return { resolution: false, framerate: false };
 });
 // What Save writes for each axis: the operator moved it, or an accepted fallback.
 const resolutionUnsaved = $derived(
-	allowResolution && (resolutionMoved || (resolutionFallback && fallbackAccepted)),
+	allowResolution && (resolutionMoved || acceptedFallbacks.resolution),
 );
 const framerateUnsaved = $derived(
-	allowFramerate && (framerateMoved || (framerateFallback && fallbackAccepted)),
+	allowFramerate && (framerateMoved || acceptedFallbacks.framerate),
 );
 
 // Restart-required edits made mid-stream → "applies on next start" badges. The

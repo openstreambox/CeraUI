@@ -573,72 +573,118 @@ describe("EncoderDialog — a missing axis is written only with the companion th
 		expect(await saveRequest(onSave)).toEqual({ balancer: "fixed" });
 	});
 
-	it("keeps a fallback out that the save path would refuse", async () => {
-		// H.264 delivers 1080p only at 60 fps and MJPEG 720p only at 30 fps. With
-		// H.264 selected the save path checks the exact H.264 pair, so a fallback
-		// of 1080p30 would take the balancer edit down with it.
-		const dualFormat: CaptureStreamSource = {
+	// A camera with an H.264 and an MJPEG ladder, H.264 selected.
+	function dualFormat(
+		h264: CaptureStreamSource["modes"],
+		mjpeg: CaptureStreamSource["modes"],
+	): CaptureStreamSource {
+		return {
 			...CAMERA,
 			id: "cam-dual",
 			pipelineId: "libuvch264",
 			kind: "uvc_h264",
-			modes: [
-				{
-					width: 1920,
-					height: 1080,
-					framerates: [60],
-					media_type: "video/x-h264",
-				},
-				{
-					width: 1280,
-					height: 720,
-					framerates: [30],
-					media_type: "image/jpeg",
-				},
-			],
+			modes: [...h264, ...mjpeg],
 			inputModes: [
 				{
 					inputMode: "uvc_h264",
 					mediaType: "video/x-h264",
 					pipelineId: "libuvch264",
-					modes: [
-						{
-							width: 1920,
-							height: 1080,
-							framerates: [60],
-							media_type: "video/x-h264",
-						},
-					],
+					modes: [...h264],
 				},
 				{
 					inputMode: "mjpeg",
 					mediaType: "image/jpeg",
 					pipelineId: "usb_mjpeg",
-					modes: [
-						{
-							width: 1280,
-							height: 720,
-							framerates: [30],
-							media_type: "image/jpeg",
-						},
-					],
+					modes: [...mjpeg],
 				},
 			],
 			selectedInputMode: "uvc_h264",
 		};
+	}
+
+	async function balancerOnlySave(source: CaptureStreamSource) {
 		reactiveSources.value = {
 			hardware: "rk3588",
-			sources: [dualFormat],
+			sources: [source],
 		} as SourcesMessage;
 		reactiveConfig.value = {
-			source: "cam-dual",
-			pipeline: "libuvch264",
+			source: source.id,
+			pipeline: source.pipelineId,
 			max_br: 6000,
 			bitrate_overlay: false,
 		} as never;
 		const onSave = mount();
 		await fireEvent.click(q("encoder-adaptive"));
-		expect(await saveRequest(onSave)).toEqual({ balancer: "fixed" });
+		return saveRequest(onSave);
+	}
+
+	it("keeps a fallback pair out that the save path would refuse", async () => {
+		// H.264 delivers 1080p only at 60 fps. The save path checks the exact H.264
+		// pair, so a fallback of 1080p30 would take the balancer edit down with it;
+		// 1080p alone is delivered and stays.
+		const request = await balancerOnlySave(
+			dualFormat(
+				[
+					{
+						width: 1920,
+						height: 1080,
+						framerates: [60],
+						media_type: "video/x-h264",
+					},
+				],
+				[
+					{
+						width: 1280,
+						height: 720,
+						framerates: [30],
+						media_type: "image/jpeg",
+					},
+				],
+			),
+		);
+		expect(request).toEqual({ balancer: "fixed", resolution: "1080p" });
+	});
+
+	it("checks a fallback against the selected format's ladder, not every format", async () => {
+		// MJPEG offers 1080p30; H.264, the selected format, does not.
+		const request = await balancerOnlySave(
+			dualFormat(
+				[
+					{
+						width: 1920,
+						height: 1080,
+						framerates: [60],
+						media_type: "video/x-h264",
+					},
+				],
+				[
+					{
+						width: 1920,
+						height: 1080,
+						framerates: [30],
+						media_type: "image/jpeg",
+					},
+				],
+			),
+		);
+		expect(request).toEqual({ balancer: "fixed", resolution: "1080p" });
+	});
+
+	it("writes no fallback rate a single-mode camera does not enumerate", async () => {
+		// One reported mode is a ceiling only for an HDMI receiver; a camera
+		// negotiates what it enumerates, so 30 fps is not written for a 60-only one.
+		const request = await balancerOnlySave({
+			...CAMERA,
+			modes: [
+				{
+					width: 1920,
+					height: 1080,
+					framerates: [60],
+					media_type: "video/x-h265",
+				},
+			],
+		});
+		expect(request).toEqual({ balancer: "fixed", resolution: "1080p" });
 	});
 
 	it("keeps the fallback out for a receiver that reports no ladder yet", async () => {
