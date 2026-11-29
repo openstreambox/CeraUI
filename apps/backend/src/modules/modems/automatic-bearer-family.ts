@@ -21,8 +21,6 @@ import {
 	subscriptionEvidenceFromModem,
 } from "./subscription-policy.ts";
 
-export { automaticBearerFamilyEligible };
-
 const FAMILY_FIELDS = [
 	"ipv4.method",
 	"ipv6.method",

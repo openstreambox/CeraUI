@@ -77,6 +77,8 @@ type Board = {
 	profiles?: Record<string, Record<string, string>>;
 	/** nmcli's reply is lost after it committed the profile. */
 	lostReply?: boolean;
+	/** nmcli picks its own uuid instead of honouring `connection.uuid`. */
+	ignoreUuid?: boolean;
 };
 
 /** Script mmcli and nmcli for modem 0; returns the fields of each add. */
@@ -116,7 +118,7 @@ modem.generic.ports.value[1] : wwan0 (net)`;
 				}
 				added.push(fields);
 				const uuid =
-					fields["connection.uuid"] ||
+					(!board.ignoreUuid && fields["connection.uuid"]) ||
 					(added.length === 1 ? NEW_UUID : `${NEW_UUID}-${added.length}`);
 				saved[uuid] = {
 					"gsm.sim-operator-id": "",
@@ -382,6 +384,29 @@ describe("a new profile for a SIM the carrier table knows", () => {
 		});
 	});
 
+	test("a profile nmcli files under another uuid keeps its carrier record", async () => {
+		const added = scriptBoard({
+			simHome: "311480",
+			serving: "311480",
+			...DELL,
+			ignoreUuid: true,
+		});
+		await registerModemSafe(0);
+		const planned = added[0]?.["connection.uuid"] ?? "";
+		expect(planned).not.toBe("");
+		expect(getModem(0)?.config?.conn).toBe(NEW_UUID);
+		const at = (uuid: string) =>
+			readCarrierIntent({ uuid, deviceId: DEVICE_ID, simId: "sim-new" });
+		expect(await at(NEW_UUID)).toEqual(
+			newCarrierIntent(
+				{ uuid: NEW_UUID, deviceId: DEVICE_ID, simId: "sim-new" },
+				"automatic",
+				"vzwinternet",
+			),
+		);
+		expect(await at(planned)).toBeUndefined();
+	});
+
 	test("a generic AT&T SIM on a modem no adapter admits keeps the lookup", async () => {
 		const added = scriptBoard({
 			simHome: "310410",
@@ -437,6 +462,36 @@ describe("saving Automatic APN on a profile the carrier table set", () => {
 			"gsm.apn": "vzwinternet",
 			"gsm.auto-config": "no",
 			"gsm.home-only": "yes",
+		});
+	});
+
+	test("an applied intent for another APN than the profile's is not kept", async () => {
+		// Someone changed the APN outside CeraUI after the table applied one.
+		await writeCarrierIntent(
+			identity,
+			newCarrierIntent(identity, "automatic", "vzwinternet"),
+		);
+		scriptBoard({
+			...board,
+			profiles: {
+				[PROFILE_UUID]: { ...applied(), "gsm.apn": "custom.example" },
+			},
+		});
+		await registerModemSafe(0);
+		expect(
+			await defaultModemApplyDeps.writeConnection(PROFILE_UUID, {
+				autoconfig: true,
+				apn: "",
+				username: "",
+				password: "",
+				roaming: true,
+				network: "",
+			}),
+		).toBe(true);
+		// No carrier answer and no matching record: the ordinary save.
+		expect(saved[PROFILE_UUID]).toMatchObject({
+			"gsm.apn": "",
+			"gsm.auto-config": "yes",
 		});
 	});
 
