@@ -1051,6 +1051,8 @@
 	"live.startFailure.action.restartBox": "बॉक्स रीस्टार्ट करें",
 	"live.startFailure.action.openSetup": "स्ट्रीम सेटअप खोलें",
 	"live.startFailure.action.openNetwork": "नेटवर्क खोलें",
+	"live.startFailure.action.useNoAudio": "कोई ऑडियो नहीं का उपयोग करें",
+	"live.startFailure.hdmiAudioNotDetected": "HDMI ऑडियो का पता नहीं चला। अगर कैमरा जुड़ा है और ऑडियो भेज रहा है, तो यह स्टार्ट-अप की एक जानी-पहचानी समस्या है जिसे ठीक किया जा रहा है।",
 	"live.startStream": "स्ट्रीम शुरू करें",
 	"live.starting": "शुरू हो रहा है…",
 	"live.stopStream": "स्ट्रीम रोकें",

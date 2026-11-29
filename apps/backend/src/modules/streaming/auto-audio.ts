@@ -98,7 +98,11 @@ import { getIsStreaming } from "./streaming.ts";
  * board reporting more than one resolves deterministically and a vendor-6.1
  * board behaves byte-identically to before this list existed.
  */
-const HDMI_CARD_IDS: readonly string[] = ["rockchiphdmiin", "hdmirx", "HDMIIN"];
+export const HDMI_CARD_IDS: readonly string[] = [
+	"rockchiphdmiin",
+	"hdmirx",
+	"HDMIIN",
+];
 
 /** The ALSA card id rule 4 keys off (the resolver's contract). */
 const CAMLINK_CARD_ID = "C4K";
@@ -152,6 +156,12 @@ export interface ResolveAutoAsrcInput {
 	 * evidence — the rules bind exactly as they did before this gate existed.
 	 */
 	captureCapableCardIds?: ReadonlySet<string>;
+	/**
+	 * The card ids the engine's `list-devices` names, or `undefined` when the
+	 * engine has not named any card (no answer yet, or an engine without the
+	 * `alsa_card_id` join key). FAIL-OPEN like `captureCapableCardIds`.
+	 */
+	engineListedCardIds?: ReadonlySet<string> | undefined;
 }
 
 /**
@@ -275,6 +285,39 @@ function noCaptureAudio(): AutoAsrcResolution {
 	};
 }
 
+/**
+ * Has the engine left this card out of its device list? An unasked question has not.
+ *
+ * The kernel can list a capture PCM the engine still cannot open. On the RK3588
+ * HDMI-RX under a mainline kernel, WirePlumber probes the card while the receiver
+ * has no link yet, parks it with only the `off` and `pro-audio` profiles, and
+ * never probes it again, so `list-devices` omits `hw:CARD=HDMIIN` although
+ * `pcmC3D0c` exists. Binding it made the engine refuse every Auto start with
+ * `audio-device-unavailable`. Rule 5 asks the same question implicitly.
+ */
+function absentFromEngine(
+	cardId: string,
+	engineListedCardIds: ReadonlySet<string> | undefined,
+): boolean {
+	if (engineListedCardIds === undefined) return false;
+	return !engineListedCardIds.has(cardId);
+}
+
+/**
+ * The card ids an engine audio list names, or `undefined` when it names none, so
+ * an engine that has not answered (or predates the join key) is never evidence.
+ */
+export function engineListedCardIdsOf(
+	engineAudio: readonly EngineAudioDevice[],
+): ReadonlySet<string> | undefined {
+	const ids = new Set<string>();
+	for (const entry of engineAudio) {
+		if (entry.alsa_card_id !== undefined && entry.alsa_card_id !== "")
+			ids.add(entry.alsa_card_id);
+	}
+	return ids.size === 0 ? undefined : ids;
+}
+
 /** Has the scan PROVEN this card cannot capture? An unasked question has not. */
 function provenIncapableOfCapture(
 	cardId: string,
@@ -291,7 +334,9 @@ function provenIncapableOfCapture(
  *   1. network origin + embedded cap → embedded (engine omits `audio.device`).
  *   2. network w/o cap, OR the virtual (test-pattern) source → pipeline default.
  *   3. HDMI capture → the HDMI-RX audio card, when it is enumerated, under
- *      whichever of its kernel-track spellings this board reports.
+ *      whichever of its kernel-track spellings this board reports; video-only
+ *      (`no-capture-audio`) when that card cannot capture or the engine does
+ *      not list it.
  *   4. Cam Link capture → the `C4K` card, when it is enumerated.
  *   5. USB/UVC capture → the camera's OWN audio, identified by `physical_group_id`
  *      equality (cerastream ADR-0008), and NOTHING else:
@@ -318,6 +363,7 @@ export function resolveAutoAsrc(
 		engineAudio,
 		networkEmbeddedAudio,
 		captureCapableCardIds,
+		engineListedCardIds,
 	} = input;
 
 	// Rule 1 — a network source whose muxed audio the engine can route itself.
@@ -339,7 +385,10 @@ export function resolveAutoAsrc(
 		if (source.kind === "hdmi") {
 			const hdmi = findEnumeratedCard(audioDevices, HDMI_CARD_IDS);
 			if (hdmi !== undefined) {
-				if (provenIncapableOfCapture(hdmi.cardId, captureCapableCardIds)) {
+				if (
+					provenIncapableOfCapture(hdmi.cardId, captureCapableCardIds) ||
+					absentFromEngine(hdmi.cardId, engineListedCardIds)
+				) {
 					return noCaptureAudio();
 				}
 				return { asrcKey: hdmi.asrcKey, cardId: hdmi.cardId, reason: "hdmi" };
@@ -443,12 +492,14 @@ export function resolveAutoAsrcFromLiveState(
 ): AutoAsrcResolution {
 	const sources = getSourcesMessage().sources;
 	const source = resolveSelectedSourceWithGrace(sourceId, sources);
+	const engineAudio = getEngineAudioDevices();
 	return resolveAutoAsrc({
 		source,
 		audioDevices: getAudioDevices(),
-		engineAudio: getEngineAudioDevices(),
+		engineAudio,
 		networkEmbeddedAudio: getLastCapabilities()?.network_embedded_audio,
 		captureCapableCardIds: getAudioCaptureCardIds(),
+		engineListedCardIds: engineListedCardIdsOf(engineAudio),
 	});
 }
 

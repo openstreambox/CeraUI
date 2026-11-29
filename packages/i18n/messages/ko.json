@@ -951,6 +951,8 @@
 	"live.startFailure.action.restartBox": "장치 재시작",
 	"live.startFailure.action.openSetup": "스트림 설정 열기",
 	"live.startFailure.action.openNetwork": "네트워크 열기",
+	"live.startFailure.action.useNoAudio": "오디오 없음 사용",
+	"live.startFailure.hdmiAudioNotDetected": "HDMI 오디오가 감지되지 않습니다. 카메라가 연결되어 오디오를 보내고 있다면 현재 수정 중인 알려진 시작 문제입니다.",
 	"live.startStream": "스트림 시작",
 	"live.starting": "시작 중...",
 	"live.stopStream": "스트림 중지",

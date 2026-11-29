@@ -2086,4 +2086,11 @@ async function runSignalRecheck(
 		probe.selectionToken,
 	);
 	broadcastSourcesIfChanged();
+	// A signal that arrives after the boot probe parked the HDMI audio card gets
+	// it re-probed here, so the meter shows HDMI audio before Start.
+	void import("./hdmi-audio-reprobe.ts")
+		.then(({ ensureHdmiAudioCard }) => ensureHdmiAudioCard("signal"))
+		.catch((err) =>
+			logger.debug("sources: hdmi audio re-probe check failed", { err }),
+		);
 }

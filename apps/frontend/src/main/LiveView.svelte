@@ -371,8 +371,8 @@ function startFailedMessage(code: string): string {
 // state); fall back to the legacy code-string reason. A terminal revert sets
 // both, so the typed branch wins and only one toast fires per failure.
 // A refusal with a decided next step carries it as the toast's button (Try
-// again, Restart box, Open stream setup, Open destination, Open Network) and
-// keeps View logs beside it for a helper; the rest keep View logs alone.
+// again, Restart box, Open stream setup, Open destination, Open Network, Use No
+// audio) and keeps View logs beside it for a helper; the rest keep View logs alone.
 // An engine refusal that comes back after Try again on an engine refusal
 // offers Restart box instead of another Try again.
 let viewMounted = true;
@@ -460,6 +460,9 @@ function startFailureToast(failure: NonNullable<typeof streamingStartFailure>) {
 					} else if (step === 'openNetwork') {
 						requestMutationBlockReveal();
 						void handleManageLinks();
+					} else if (step === 'useNoAudio') {
+						if (!canActInSession()) return false;
+						handleSelectAudioSource(AUDIO_SOURCE_NO_AUDIO);
 					} else if (!handleOpenSetup()) {
 						return false;
 					}

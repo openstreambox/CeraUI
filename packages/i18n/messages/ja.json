@@ -951,6 +951,8 @@
 	"live.startFailure.action.restartBox": "本体を再起動",
 	"live.startFailure.action.openSetup": "配信設定を開く",
 	"live.startFailure.action.openNetwork": "ネットワークを開く",
+	"live.startFailure.action.useNoAudio": "音声なしを使用",
+	"live.startFailure.hdmiAudioNotDetected": "HDMI音声が検出されません。カメラが接続されて音声を送っている場合、これは修正中の既知の起動時の問題です。",
 	"live.startStream": "ストリーム開始",
 	"live.starting": "開始中...",
 	"live.stopStream": "ストリーム停止",
