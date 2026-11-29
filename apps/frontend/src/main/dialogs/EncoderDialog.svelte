@@ -288,6 +288,13 @@ let bitrateClamped = $state(false);
 // restart-required field changed mid-stream can be badged "applies on next start".
 let seededResolution = $state<Resolution>('1080p');
 let seededFramerate = $state<Framerate>(30);
+// Whether the seed came from a STORED value. With nothing stored the dialog opens
+// on a fallback the device never received: the engine falls back to its own
+// default, which need not match what the dialog shows. Save must write the shown
+// value, or a device without a stored resolution can never get one by picking
+// the rung the dialog already shows.
+let resolutionStored = $state(true);
+let framerateStored = $state(true);
 // The rest of the open-time snapshot: Save writes a setting only when the operator
 // moved it away from what the dialog showed at open.
 let seededBitrate = $state<number>(BITRATE_DEFAULT_MIN);
@@ -310,20 +317,26 @@ function seedDraft(fromSaved: boolean): void {
 		// Re-seed from the NEW active config (getConfig): the operator switched
 		// source in the Source section, so the bound draft is stale — the device
 		// config is the truth for the new input.
-		({ resolution: localResolution, framerate: localFramerate } = seededAxisSelection(axes, {
+		const stored = {
 			resolution: savedConfig?.resolution,
 			framerate: savedConfig?.framerate,
-		}));
+		};
+		resolutionStored = stored.resolution !== undefined;
+		framerateStored = stored.framerate !== undefined;
+		({ resolution: localResolution, framerate: localFramerate } = seededAxisSelection(axes, stored));
 		const seedBitrate = savedConfig?.max_br ?? BITRATE.defaultMin;
 		localBitrate = Number.isFinite(seedBitrate) ? seedBitrate : BITRATE.defaultMin;
 		localOverlay = savedConfig?.bitrate_overlay ?? false;
 		seedFormat();
 		localFailoverPolicy = savedConfig?.failover_rate_policy ?? 'retime';
 	} else {
-		({ resolution: localResolution, framerate: localFramerate } = seededAxisSelection(axes, {
+		const stored = {
 			resolution: config?.resolution ?? savedConfig?.resolution,
 			framerate: config?.framerate ?? savedConfig?.framerate,
-		}));
+		};
+		resolutionStored = stored.resolution !== undefined;
+		framerateStored = stored.framerate !== undefined;
+		({ resolution: localResolution, framerate: localFramerate } = seededAxisSelection(axes, stored));
 		const seedBitrate = config?.bitrate ?? savedConfig?.max_br ?? BITRATE.defaultMin;
 		localBitrate = Number.isFinite(seedBitrate) ? seedBitrate : BITRATE.defaultMin;
 		localOverlay = config?.bitrateOverlay ?? savedConfig?.bitrate_overlay ?? false;
@@ -468,21 +481,35 @@ function sourceIcon(source: StreamSource) {
 	return Video;
 }
 
+// Resolution/framerate stay capability-gated against the active source's override
+// support; when no source is known (federated mount) they pass through and the
+// consumer re-gates on the pipeline.
+const allowResolution = $derived(activeSource?.supportsResolutionOverride ?? true);
+const allowFramerate = $derived(activeSource?.supportsFramerateOverride ?? true);
+// What Save writes for each axis: the operator moved it, or nothing is stored yet.
+const resolutionUnsaved = $derived(
+	allowResolution && (localResolution !== seededResolution || !resolutionStored),
+);
+const framerateUnsaved = $derived(
+	allowFramerate && (localFramerate !== seededFramerate || !framerateStored),
+);
+
 // Restart-required edits made mid-stream → "applies on next start" badges. The
-// edit test is against the open-time seed so an untouched field stays quiet.
+// edit test is against the open-time seed so an untouched field stays quiet; an
+// axis with nothing stored is written on Save, so it is badged like an edit.
 const resolutionAppliesNextStart = $derived(
-	appliesOnNextStart('resolution', isStreaming, localResolution !== seededResolution),
+	appliesOnNextStart('resolution', isStreaming, resolutionUnsaved),
 );
 const framerateAppliesNextStart = $derived(
-	appliesOnNextStart('framerate', isStreaming, localFramerate !== seededFramerate),
+	appliesOnNextStart('framerate', isStreaming, framerateUnsaved),
 );
 
 // A restart-requiring edit while live is the ONLY case that gets a choice. The
 // default stays 'nextStart' so a save can never surprise a live broadcast.
 const choiceRequired = $derived(
 	restartChoiceRequired(isStreaming, [
-		...(localResolution !== seededResolution ? ['resolution'] : []),
-		...(localFramerate !== seededFramerate ? ['framerate'] : []),
+		...(resolutionUnsaved ? ['resolution'] : []),
+		...(framerateUnsaved ? ['framerate'] : []),
 	]),
 );
 let applyMode = $state<'nextStart' | 'now'>('nextStart');
@@ -585,17 +612,14 @@ function handleSave() {
 
 	// Persist the encoding selection into the draft LiveView owns + feeds the start
 	// flow. This dialog is pure encoding: it NEVER writes `source`/`pipeline` (the
-	// Source section owns the active input). Resolution/framerate stay capability-
-	// gated against the active source's override support; when no source is known
-	// (federated mount) they pass through and the consumer re-gates on the pipeline.
-	const allowResolution = activeSource?.supportsResolutionOverride ?? true;
-	const allowFramerate = activeSource?.supportsFramerateOverride ?? true;
-	// Only what the operator changed in this session: an untouched Save carries
-	// nothing, so no saved value is rewritten.
+	// Source section owns the active input). Resolution/framerate are gated by
+	// `allowResolution`/`allowFramerate` inside the `*Unsaved` predicates.
+	// Only what the operator changed in this session, plus an axis with nothing
+	// stored yet (the dialog showed a fallback): an untouched Save over a fully
+	// stored config carries nothing, so no saved value is rewritten.
 	const next: EncoderConfig = {
-		resolution:
-			allowResolution && localResolution !== seededResolution ? localResolution : undefined,
-		framerate: allowFramerate && localFramerate !== seededFramerate ? localFramerate : undefined,
+		resolution: resolutionUnsaved ? localResolution : undefined,
+		framerate: framerateUnsaved ? localFramerate : undefined,
 		bitrate: bitrateChanged ? normalized : undefined,
 		bitrateOverlay: localOverlay !== seededOverlay ? localOverlay : undefined,
 		...(localCodec !== seededCodec ? { codec: localCodec ?? null } : {}),
