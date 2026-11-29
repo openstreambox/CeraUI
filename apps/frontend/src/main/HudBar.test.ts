@@ -797,3 +797,51 @@ it.each(["streaming", "unknown"] as const)(
 		).toContain("Healthy");
 	},
 );
+
+describe("stream-health info control in the status sheet", () => {
+	beforeEach(() => {
+		state.hud = makeHud({ isStreaming: true, bitrateKbps: 4100 });
+		state.health = "healthy";
+		state.rollup = healthyRollup();
+	});
+
+	it("opening the sheet leaves the explainer closed, even with focus on its trigger", async () => {
+		render(HudBar);
+		const dialog = await openSheet();
+		const info = within(dialog).getByTestId("stream-health-info");
+		// The sheet moves focus to its first control on open; model that focus
+		// explicitly so the check does not depend on jsdom's tabbable detection.
+		info.focus();
+		await fireEvent.focus(info);
+		expect(document.activeElement).toBe(info);
+		// Outlast a tooltip's default 700 ms open delay.
+		await new Promise((resolve) => setTimeout(resolve, 800));
+		expect(info.getAttribute("aria-expanded")).toBe("false");
+		expect(screen.queryByTestId("stream-health-info-content")).toBeNull();
+		expect(screen.queryByText(/Encoder process not running/)).toBeNull();
+	});
+
+	it("Enter on the focused trigger opens the explainer and Escape closes it", async () => {
+		render(HudBar);
+		const dialog = await openSheet();
+		const info = within(dialog).getByTestId("stream-health-info");
+		info.focus();
+		await fireEvent.keyDown(info, { key: "Enter" });
+		const content = await screen.findByTestId("stream-health-info-content");
+		expect(info.getAttribute("aria-expanded")).toBe("true");
+		expect(content.textContent).toContain("Healthy");
+		await fireEvent.keyDown(content, { key: "Escape" });
+		await waitFor(() =>
+			expect(screen.queryByTestId("stream-health-info-content")).toBeNull(),
+		);
+	});
+
+	it("a tap or click on the trigger opens the explainer", async () => {
+		render(HudBar);
+		const dialog = await openSheet();
+		await fireEvent.click(within(dialog).getByTestId("stream-health-info"));
+		expect(
+			await screen.findByTestId("stream-health-info-content"),
+		).toBeTruthy();
+	});
+});
