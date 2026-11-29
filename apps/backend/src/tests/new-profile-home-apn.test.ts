@@ -21,7 +21,10 @@ import {
 	readCarrierIntent,
 	writeCarrierIntent,
 } from "../modules/modems/automatic-carrier-intent.ts";
-import { resetGsmAutoconfigProbe } from "../modules/modems/gsm-autoconfig.ts";
+import {
+	getProbedGsmAutoconfigSupport,
+	resetGsmAutoconfigProbe,
+} from "../modules/modems/gsm-autoconfig.ts";
 import { resetGsmConnections } from "../modules/modems/gsm-connections.ts";
 import { registerModemSafe } from "../modules/modems/modem-registration.ts";
 import {
@@ -30,11 +33,15 @@ import {
 } from "../modules/modems/modem-wire-adapters.ts";
 import { withConnectionConfig } from "../modules/modems/modem-wire-producer.ts";
 import { resolveWireConfig } from "../modules/modems/modem-wire-projection.ts";
-import { defaultModemApplyDeps } from "../modules/modems/modems.ts";
+import {
+	applyModemConfig,
+	defaultModemApplyDeps,
+} from "../modules/modems/modems.ts";
 import {
 	getModem,
 	getModemIds,
 	removeModem,
+	setModem,
 } from "../modules/modems/modems-state.ts";
 import { resetProviderDatabaseCache } from "../modules/modems/provider-apn.ts";
 
@@ -115,6 +122,8 @@ type ScriptedModem = {
 	firmware?: string;
 	deviceId?: string;
 	iccid?: string;
+	/** `sim.properties.operator-name`, the SPN. */
+	spn?: string;
 };
 
 /** Every profile the scripted NetworkManager holds, by uuid. */
@@ -134,6 +143,8 @@ function scriptBoard(
 		ignoreUuid?: boolean;
 		/** nmcli's reply is lost, after committing the profile or before. */
 		lostReply?: "committed" | "not-committed";
+		/** nmcli refuses an add that turns Automatic APN on. */
+		refuseAutoConfig?: boolean;
 	},
 ): Array<Record<string, string>> {
 	saved = { ...(opts.profiles ?? {}) };
@@ -146,7 +157,9 @@ function scriptBoard(
 			const index = args[2];
 			if (args[1] === "-i")
 				return `sim.properties.iccid : ${modem.iccid ?? "sim-new"}
-sim.properties.operator-code : ${modem.simHome}`;
+sim.properties.operator-code : ${modem.simHome}${
+					modem.spn ? `\nsim.properties.operator-name : ${modem.spn}` : ""
+				}`;
 			if (args[1] === "-m")
 				return `modem.generic.model : ${modem.model ?? "Example modem"}
 modem.generic.revision : ${modem.firmware ?? "1.0"}
@@ -172,6 +185,10 @@ modem.generic.ports.value[1] : wwan${index} (net)`;
 					if (field !== undefined && value !== undefined) fields[field] = value;
 				}
 				added.push(fields);
+				if (opts.refuseAutoConfig && fields["gsm.auto-config"] === "yes")
+					throw new Error(
+						"Error: invalid <setting>.<property> 'gsm.auto-config'.",
+					);
 				if (opts.lostReply === "not-committed")
 					throw new Error("nmcli timed out");
 				const planned = fields["connection.uuid"];
@@ -294,14 +311,42 @@ test("a SIM on its home network gets the same profile as before", async () => {
 	await registerModemSafe(0);
 
 	expect(added).toHaveLength(1);
-	// Unprobed board: Automatic APN is not claimed, so the old default is written.
+	// The first profile on a fresh image: the add itself answers whether
+	// NetworkManager knows Automatic APN, so it is not written as a manual
+	// profile with the "internet" placeholder.
 	expect(added[0]).toMatchObject({
-		"gsm.apn": "internet",
-		"gsm.auto-config": "no",
+		"gsm.apn": "",
+		"gsm.auto-config": "yes",
 	});
+	expect(getProbedGsmAutoconfigSupport()).toBe(true);
+	expect(getModem(0)?.config).toMatchObject({ autoconfig: true, apn: "" });
 	const modem = getModem(0);
 	const source = modem && fromMmcliModem(0, modem).config;
 	expect(source && "apn_source" in resolveWireConfig(source, true)).toBe(false);
+});
+
+test("a refused first add claims nothing and the next pass writes the manual profile", async () => {
+	const added = scriptBoard({
+		simHome: "26202",
+		serving: "26202",
+		refuseAutoConfig: true,
+	});
+
+	await registerModemSafe(0);
+	// Refused, so nothing was created and the capability is not claimed.
+	expect(added).toHaveLength(1);
+	expect(getModem(0)?.config?.conn).toBeUndefined();
+	expect(getProbedGsmAutoconfigSupport()).toBe(false);
+
+	resetGsmConnections();
+	removeModem(0);
+	await registerModemSafe(0);
+	expect(added).toHaveLength(2);
+	expect(added[1]).toMatchObject({
+		"gsm.apn": "internet",
+		"gsm.auto-config": "no",
+	});
+	expect(getModem(0)?.config?.conn).toBe(`${NEW_UUID}-2`);
 });
 
 test("an automatic template for the same operator does not hand over the wrong choice", async () => {
@@ -675,5 +720,142 @@ test("an add that never committed is retried under the same uuid and records", a
 	expect(await records(planned)).toMatchObject({
 		intent: { pendingApn: "web" },
 		provenance: { origin: "provider-database" },
+	});
+});
+
+describe("turning Automatic APN on for a SIM the carrier table knows", () => {
+	/** Image 6's first-boot profile: `internet`, lookup off, no CeraUI record. */
+	function imageSixProfile(iccid: string, home: string) {
+		return {
+			"gsm.device-id": DEVICE_ID,
+			"gsm.sim-id": iccid,
+			"gsm.sim-operator-id": home,
+			"gsm.apn": "internet",
+			"gsm.username": "",
+			"gsm.password": "",
+			"gsm.home-only": "no",
+			"gsm.network-id": "",
+			"gsm.auto-config": "no",
+			"connection.autoconnect": "yes",
+			"connection.timestamp": "0",
+		};
+	}
+
+	async function saveAutomatic() {
+		const modem = getModem(0);
+		if (!modem) throw new Error("modem not registered");
+		setModem(0, {
+			...modem,
+			network_type: {
+				supported: { auto: { allowed: "4g", preferred: "none" } },
+				active: "auto",
+			},
+		});
+		return applyModemConfig(
+			{
+				device: 0,
+				network_type: "auto",
+				roaming: true,
+				network: "",
+				autoconfig: true,
+				apn: "",
+				username: "",
+				password: "",
+			},
+			{
+				...defaultModemApplyDeps,
+				readConnectionHold: async () => "held",
+				enforceAcrossProfiles: async () => 0,
+				disconnect: async () => true,
+				setNetworkTypes: async () => true,
+			},
+		);
+	}
+
+	const cases = [
+		{
+			name: "Verizon on a DW5821e no adapter admits",
+			board: {
+				simHome: "311480",
+				serving: "311480",
+				spn: "US  Mobile",
+				model: "DW5821e Snapdragon X20 LTE",
+				firmware: "T77W968.F1.0.0.5.2.GC.013",
+				iccid: "sim-vzw",
+			},
+			// NetworkManager's lookup would dial Verizon's IMS APN.
+			apn: "vzwinternet",
+		},
+		{
+			name: "Dark Star on an FM350",
+			board: {
+				simHome: "310280",
+				serving: "310410",
+				spn: "Dark Star",
+				model: "FM350-GL",
+				firmware: "81600.0000.00.29.18.01",
+				iccid: "sim-darkstar",
+			},
+			// NetworkManager's lookup would dial another MVNO's NXTGENPHONE.
+			apn: "ereseller",
+		},
+	];
+
+	for (const c of cases)
+		test(`${c.name} dials ${c.apn}, not NetworkManager's lookup`, async () => {
+			scriptBoard({
+				...c.board,
+				profiles: {
+					[TEMPLATE_UUID]: imageSixProfile(c.board.iccid, c.board.simHome),
+				},
+			});
+			await registerModemSafe(0);
+			expect(getModem(0)?.config).toMatchObject({
+				conn: TEMPLATE_UUID,
+				autoconfig: false,
+				apn: "internet",
+			});
+
+			expect(await saveAutomatic()).toEqual({ ok: true, reconnected: true });
+
+			expect(saved[TEMPLATE_UUID]).toMatchObject({
+				"gsm.apn": c.apn,
+				"gsm.auto-config": "no",
+			});
+			const identity = {
+				uuid: TEMPLATE_UUID,
+				deviceId: DEVICE_ID,
+				simId: c.board.iccid,
+			};
+			const intent = await readCarrierIntent(identity);
+			expect(intent).toEqual(newCarrierIntent(identity, "automatic", c.apn));
+			// Still Automatic APN to the operator, and after a restart too.
+			expect(getModem(0)?.config).toMatchObject({
+				autoconfig: true,
+				apn: c.apn,
+			});
+			resetGsmConnections();
+			removeModem(0);
+			await registerModemSafe(0);
+			expect(getModem(0)?.config).toMatchObject({
+				conn: TEMPLATE_UUID,
+				autoconfig: true,
+				apn: c.apn,
+			});
+		});
+
+	test("a SIM no row knows keeps NetworkManager's lookup", async () => {
+		scriptBoard({
+			simHome: "26202",
+			serving: "26202",
+			iccid: "sim-de",
+			profiles: { [TEMPLATE_UUID]: imageSixProfile("sim-de", "26202") },
+		});
+		await registerModemSafe(0);
+		expect(await saveAutomatic()).toEqual({ ok: true, reconnected: true });
+		expect(saved[TEMPLATE_UUID]).toMatchObject({
+			"gsm.apn": "",
+			"gsm.auto-config": "yes",
+		});
 	});
 });

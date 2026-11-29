@@ -48,6 +48,7 @@ import {
 	nmConnSetFields,
 	nmConnsGet,
 } from "../network/network-manager.ts";
+import { setup } from "../setup.ts";
 import { modemTac } from "../system/support-export.ts";
 import {
 	databaseApnIntent,
@@ -66,6 +67,10 @@ import {
 	convergeBearerIpFamily,
 	resolveBearerIpFamily,
 } from "./bearer-ip-family.ts";
+import {
+	getProbedGsmAutoconfigSupport,
+	recordGsmAutoconfigProbe,
+} from "./gsm-autoconfig.ts";
 import { getGsmConnections, resetGsmConnections } from "./gsm-connections.ts";
 import {
 	defaultGsmReconcileDeps,
@@ -463,6 +468,17 @@ async function addConnectionForModem(
 		}
 	}
 	const written = planned !== undefined && config.apn_hint !== undefined;
+	// Whether NetworkManager knows `gsm.auto-config` is read off an existing
+	// gsm profile (`gsm-connections.ts`), so on a fresh image the first profile
+	// was created before anything could answer. The fail-closed answer then
+	// wrote it as a manual profile with the "internet" placeholder, and that
+	// placeholder stayed the APN for good. The add itself is the probe: a
+	// NetworkManager without the property refuses it, and nothing is created.
+	const probeAutoconfig =
+		!written &&
+		config.autoconfig &&
+		typeof setup.has_gsm_autoconfig !== "boolean" &&
+		getProbedGsmAutoconfigSupport() === undefined;
 
 	// The NM connection doesn't exist yet, create it
 	//const autoconnect = (modemInfo['modem.3gpp.registration-state'] != 'idle') ? 'yes' : 'no';
@@ -482,13 +498,21 @@ async function addConnectionForModem(
 						autoconfig: false,
 					}),
 				}
-			: sanitizeModemConfigForNetworkManager(config)),
+			: probeAutoconfig
+				? sanitizeModemConfigForNetworkManager({ ...config }, true)
+				: sanitizeModemConfigForNetworkManager(config)),
 	};
 	if (operatorId) {
 		nmConfig["gsm.sim-operator-id"] = operatorId;
 	}
 
 	let uuid = await nmConnAdd(nmConfig);
+	if (probeAutoconfig) {
+		// A refusal leaves no profile; the next registration pass creates the
+		// manual one, as before. A later successful read still overrides this.
+		recordGsmAutoconfigProbe(uuid !== undefined);
+		if (uuid !== undefined) sanitizeModemConfigForNetworkManager(config, true);
+	}
 	if (written && hint?.source === "provider-database" && planned) {
 		const identity = { uuid: planned, deviceId: modemId, simId };
 		if (uuid === undefined) {
