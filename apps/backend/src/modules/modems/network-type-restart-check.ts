@@ -40,7 +40,7 @@ interface Expectation {
 	 * always comes back under a new index, so the old object (still listed
 	 * while ModemManager catches up) never answers for the restarted one.
 	 */
-	readonly previousId?: number;
+	previousId?: number;
 }
 
 export type NetworkTypeCheck =
@@ -73,10 +73,21 @@ export function expectNetworkTypeAfterRestart(
  * Called when a modem is listed again. Answers once per expectation, and
  * nothing for a modem no restart was waiting on.
  */
+/**
+ * The pre-restart object is gone from the roster, so its index is free again:
+ * ModemManager may give the restarted modem the same one (after its own
+ * restart, a single modem comes back at 0), and that reading then counts.
+ */
+export function notePreRestartModemGone(id: number): void {
+	for (const entry of expected.values()) {
+		if (entry.previousId === id) delete entry.previousId;
+	}
+}
+
 export function checkNetworkTypeAfterRestart(
 	stableKey: string | undefined,
 	active: string | null,
-	id?: number,
+	id: number | undefined,
 	now: number = Date.now(),
 ): NetworkTypeCheck | undefined {
 	if (stableKey === undefined) return undefined;

@@ -26,6 +26,7 @@ import {
 	checkNetworkTypeAfterRestart,
 	expectNetworkTypeAfterRestart,
 	NETWORK_TYPE_CHECK_BOUND_MS,
+	notePreRestartModemGone,
 	resetNetworkTypeRestartChecksForTest,
 } from "../modules/modems/network-type-restart-check.ts";
 import {
@@ -333,6 +334,18 @@ describe("the network type a restarted modem comes back with", () => {
 		expect(checkNetworkTypeAfterRestart(KEY, "4g", 1, 80_000)).toEqual({
 			kind: "applied",
 			label: "FM350-GL",
+		});
+	});
+
+	test("counts the same index again once the pre-restart object left the roster", () => {
+		// After its own restart ModemManager can hand a single modem index 0 again.
+		expectNetworkTypeAfterRestart(KEY, "4g", "FM350-GL", 0, 0);
+		notePreRestartModemGone(0);
+		expect(checkNetworkTypeAfterRestart(KEY, "5g4g3g", 0, 80_000)).toEqual({
+			kind: "not-applied",
+			label: "FM350-GL",
+			requested: "4g",
+			active: "5g4g3g",
 		});
 	});
 

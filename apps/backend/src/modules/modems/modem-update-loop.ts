@@ -94,7 +94,10 @@ import {
 import { getModem, getModemIds, removeModem } from "./modems-state.ts";
 import { reconcileReturnedMutationBlocks } from "./mutation-blocks.ts";
 import { modemStableKeyForId } from "./mutation-identity.ts";
-import { checkNetworkTypeAfterRestart } from "./network-type-restart-check.ts";
+import {
+	checkNetworkTypeAfterRestart,
+	notePreRestartModemGone,
+} from "./network-type-restart-check.ts";
 import { maybeAutoUnlockSimPins } from "./sim-autounlock.ts";
 import {
 	type ModemDiffEntry,
@@ -298,6 +301,9 @@ async function reconcileModemPresenceLocked(
 	const modemList = await presenceDeps.listModems();
 
 	if (modemList === undefined) {
+		// The roster shown stays as it was, but nothing may look lost on a read
+		// that failed: a modem could be returning right now.
+		noteModemRosterIncomplete();
 		for (const id of getModemIds()) {
 			await presenceDeps.refreshStatus(id);
 		}
@@ -492,6 +498,11 @@ export async function initModemUpdateLoop(
 		}
 		// Added, and also changed: the returning modem's first reading may not
 		// carry its modes yet, and the check waits for one that does.
+		// A removed object frees its index: if ModemManager hands the same index
+		// to the restarted modem, that reading counts.
+		for (const entry of diff.removed) {
+			notePreRestartModemGone(entry.id);
+		}
 		for (const entry of [...diff.added, ...diff.changed]) {
 			reportNetworkTypeAfterRestart(entry.id);
 		}

@@ -255,8 +255,12 @@ describe("a restart that was refused", () => {
 		await flush();
 		expect(lookups).toHaveLength(1);
 		expect(restarts).toEqual([]);
-		// Something asks again on its own, even on a quiet roster.
-		expect(scheduled).toContain(LOST_MODEM_REFUSED_RETRY_MS + 1_000);
+		// Something asks again on its own, even on a quiet roster: a second
+		// timer beside the grace timer the row's first sighting set.
+		expect(scheduled).toEqual([
+			LOST_MODEM_GRACE_MS + 1_000,
+			LOST_MODEM_REFUSED_RETRY_MS + 1_000,
+		]);
 
 		advance(LOST_MODEM_REFUSED_RETRY_MS - 1);
 		rows.read(claimedDell);
