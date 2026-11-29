@@ -239,7 +239,17 @@ describe("CellularSection — a modem that stopped responding", () => {
 				availability_reason: "modem_initializing",
 			},
 			netif: {
-				enx000011121314: { tp: 0, enabled: true, ip: "192.0.2.7" },
+				enx000011121314: {
+					tp: 0,
+					enabled: true,
+					ip: "192.0.2.7",
+					usb_modem_net: {
+						vendor: "Fibocom Wireless Inc.",
+						model: "FM350-GL",
+						vid_pid: "0e8d:7127",
+						kind: "modem-net",
+					},
+				},
 			},
 		});
 		expect(

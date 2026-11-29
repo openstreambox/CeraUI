@@ -4,6 +4,7 @@ import { PROVISIONAL_AVAILABILITY_REASON } from "../cellular/udev-provisional-ca
 import {
 	LOST_MODEM_AUTO_RESTART_COOLDOWN_MS,
 	LOST_MODEM_GRACE_MS,
+	LOST_MODEM_REFUSED_RETRY_MS,
 	type LostModemDeps,
 	LostModemRows,
 	NOT_RESPONDING_AVAILABILITY_REASON,
@@ -235,6 +236,50 @@ describe("a lost modem with no measured restart", () => {
 			await flush();
 		}
 		expect(lookups).toEqual([KEY]);
+	});
+});
+
+describe("a restart that was refused", () => {
+	test("is asked again after a short wait, not the long cooldown", async () => {
+		let refuse = true;
+		const { rows, advance, restarts, lookups } = harness({
+			restart: async (target) => {
+				if (refuse) return { kind: "refused", why: "guard" };
+				restarts.push(target);
+				return { kind: "dispatched" };
+			},
+		});
+		rows.read(claimedDell);
+		advance(LOST_MODEM_GRACE_MS);
+		rows.read(claimedDell);
+		await flush();
+		expect(lookups).toHaveLength(1);
+		expect(restarts).toEqual([]);
+
+		advance(LOST_MODEM_REFUSED_RETRY_MS - 1);
+		rows.read(claimedDell);
+		await flush();
+		expect(lookups).toHaveLength(1);
+
+		refuse = false;
+		advance(1);
+		rows.read(claimedDell);
+		await flush();
+		expect(restarts.map((target) => target.stableKey)).toEqual([KEY]);
+	});
+});
+
+describe("an interface only a roster not yet on the wire names", () => {
+	test("is listed as waiting and never restarted", async () => {
+		const { rows, advance, lookups } = harness();
+		const waiting = new Set(["enx000011121314"]);
+		const [row] = rows.read(claimedDell, waiting, waiting);
+		expect(row?.ifname).toBe("enx000011121314");
+		expect(reasonOf([row] as never)).toBe(PROVISIONAL_AVAILABILITY_REASON);
+		advance(LOST_MODEM_GRACE_MS * 2);
+		rows.read(claimedDell, waiting, waiting);
+		await flush();
+		expect(lookups).toEqual([]);
 	});
 });
 

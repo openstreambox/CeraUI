@@ -88,6 +88,7 @@ import {
 	installLostModemRows,
 	noteAuthoritativeModemCycle,
 	refreshModemIdPaths,
+	setPendingNetworkTypeCheck,
 } from "./modem-wire-producer.ts";
 import { getModem, getModemIds, removeModem } from "./modems-state.ts";
 import { reconcileReturnedMutationBlocks } from "./mutation-blocks.ts";
@@ -333,7 +334,10 @@ async function reconcileModemPresenceLocked(
 		await presenceDeps.refreshIdPaths();
 	}
 
-	noteAuthoritativeModemCycle();
+	// Complete only when every modem ModemManager listed was also read: a modem
+	// whose detail read failed is absent from the state while still listed, and
+	// must never look lost because of it.
+	noteAuthoritativeModemCycle(modemList.every((id) => getModem(id)));
 	publishModemsSnapshot();
 }
 
@@ -472,6 +476,11 @@ export async function initModemUpdateLoop(
 
 	// Reconcile diffs drive everything observable: presence changes invalidate
 	// the cached NM gsm connections, and every non-empty diff broadcasts.
+	// A mode-only refresh produces no diff, so the post-restart check also runs
+	// on every completed roster cycle.
+	setPendingNetworkTypeCheck(() => {
+		for (const id of getModemIds()) reportNetworkTypeAfterRestart(id);
+	});
 	unsubModemsChange = onModemsChange((diff) => {
 		for (const entry of [...diff.added, ...diff.removed]) {
 			triggerGsmConnectionsReset(entry.id);
@@ -593,6 +602,7 @@ export function stopModemUpdateLoop(): void {
 	unsubProvisional?.();
 	unsubLostModems?.();
 	unsubLostModems = null;
+	setPendingNetworkTypeCheck(undefined);
 	unsubModemsChange = null;
 	unsubGsmReset = null;
 	unsubDbusViews = null;

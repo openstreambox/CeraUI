@@ -107,6 +107,7 @@ import {
 	type UsbRestartAdmission,
 	type UsbRestartClaim,
 	type UsbRestartTarget,
+	usbDeviceReadable,
 } from "./usb-modem-restart.ts";
 
 type ModemConfigMessage = {
@@ -414,6 +415,11 @@ export interface NetworkTypeRestartDeps {
 		stableKey: string | undefined,
 	) => Promise<UsbRestartTarget | undefined>;
 	/**
+	 * Whether this interface's USB device reads at all: a device that reads with
+	 * another id has no qualified restart, one that does not read is unknown.
+	 */
+	readonly readable: (ifname: string) => Promise<boolean>;
+	/**
 	 * Take the restart slot BEFORE the write. It is held until the restart ran,
 	 * so no other restart can take it during the write (about 30 s on a hang).
 	 */
@@ -434,6 +440,7 @@ const realNetworkTypeRestartDeps: NetworkTypeRestartDeps = {
 	// one, so their bindings are read at call time, never at module init.
 	stableKeyFor: (id) => modemStableKeyForId(id),
 	resolve: (ifname, stableKey) => resolveUsbRestartTarget(ifname, stableKey),
+	readable: (ifname) => usbDeviceReadable(ifname),
 	claim: (target) => claimUsbRestart(target),
 	expect: (stableKey, requested, label) =>
 		expectNetworkTypeAfterRestart(stableKey, requested, label),
@@ -569,9 +576,15 @@ export async function applyModemConfig(
 			restart.stableKeyFor(msg.device),
 		);
 		if (target === undefined) {
+			// This build hangs on the write. A restart that cannot be resolved is
+			// refused, never skipped: a transient sysfs failure must not turn into
+			// a hung modem. (Its USB mode reading with another id is the same
+			// answer: no measured restart, so no write either.)
+			const readable = await restart.readable(modem.ifname);
 			logger.warn(
-				`Modem ${msg.device}: its network type change needs a restart, but its USB device has no qualified one; writing without it`,
+				`Refusing a network type change on modem ${msg.device}: it needs a restart, and ${readable ? "its USB device has no qualified one" : "its USB device could not be read"}`,
 			);
+			return { ok: false, reason: "restart_unavailable" };
 		} else {
 			const taken = restart.claim(target);
 			if (!taken.ok) {

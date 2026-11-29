@@ -242,10 +242,6 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 		"); it may stay unresponsive until it is replugged",
 	],
 	["Modem ", " removed"],
-	[
-		"Modem ",
-		": its network type change needs a restart, but its USB device has no qualified one; writing without it",
-	],
 	["Modem config"],
 	["Modem update already in progress, coalescing trailing run"],
 	["NM keyfile restoration failed"],
@@ -326,6 +322,14 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 		"Refusing a network type change on modem ",
 		": it needs a restart that cannot start now (",
 		")",
+	],
+	[
+		"Refusing a network type change on modem ",
+		": it needs a restart, and its USB device could not be read",
+	],
+	[
+		"Refusing a network type change on modem ",
+		": it needs a restart, and its USB device has no qualified one",
 	],
 	["Registered modem"],
 	["Removed ", " superseded hotspot connection profile(s) after starting ", ""],

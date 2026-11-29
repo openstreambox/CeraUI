@@ -83,6 +83,7 @@ beforeEach(async () => {
 			vidPid: "0e8d:7127",
 			device: "1:19",
 		}),
+		readable: async () => true,
 		claim: () => ({
 			ok: true,
 			claim: {

@@ -154,11 +154,15 @@ describe("restarting it", () => {
 		expect(writes).toHaveLength(4);
 	});
 
-	test("gives the authorisation back even when taking it away failed", async () => {
-		const { deps, writes } = sysfs(undefined, { "0": 2 });
+	test("gives the authorisation back even when taking it away failed, and never retries taking it", async () => {
+		// A failed take-away may mean the device just left; a retry could hit the
+		// next device at the same path.
+		const failWrites = { "0": 2 };
+		const { deps, writes } = sysfs(undefined, failWrites);
 		expect(await restartUsbModem(TARGET, "not-responding", deps)).toEqual({
 			kind: "failed",
 		});
+		expect(failWrites["0"]).toBe(1);
 		expect(writes).toEqual([[`${USB}/authorized`, "1"]]);
 	});
 

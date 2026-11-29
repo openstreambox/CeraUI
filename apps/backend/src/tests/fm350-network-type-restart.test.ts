@@ -116,6 +116,7 @@ function harness(
 						ok: false,
 						why: opts.admission as Exclude<UsbRestartAdmission, "ok">,
 					},
+		readable: async () => true,
 		expect: (stableKey, requested, label) => {
 			expected.push([stableKey, requested, label]);
 		},
@@ -197,15 +198,17 @@ describe("a network-type change on an FM350", () => {
 		}
 	});
 
-	test("keeps the plain write when its USB device has no qualified restart", async () => {
+	test("is refused before anything is written when its restart cannot be resolved", async () => {
+		// A transient sysfs failure, or a USB mode with no measured restart: this
+		// build hangs on the write either way, so nothing is written.
 		const { deps, calls } = harness({ target: undefined });
 
 		expect(await applyModemConfig(MSG, deps)).toEqual({
-			ok: true,
-			reconnected: false,
+			ok: false,
+			reason: "restart_unavailable",
 		});
-		expect(calls).toContain("setNetworkTypes:4g");
-		expect(calls.some((call) => call.startsWith("restart:"))).toBe(false);
+		expect(calls).not.toContain("setNetworkTypes:4g");
+		expect(calls).not.toContain("writeConnection");
 	});
 
 	test("holds the restart slot through the write, so no other restart can take it", async () => {

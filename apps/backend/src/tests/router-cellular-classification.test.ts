@@ -14,16 +14,20 @@ import { deriveModemStableKey } from "@ceraui/rpc/schemas";
 
 import { initCellularStack } from "../modules/cellular/cellular-stack.ts";
 import { getUdevProvisionalCache } from "../modules/cellular/udev-provisional-cache.ts";
+import { getConfig } from "../modules/config.ts";
 import {
 	buildProjectedModemsMessage,
+	lostModemClaims,
+	lostModemStillLost,
+	noteAuthoritativeModemCycle,
 	resetModemWireProducer,
 } from "../modules/modems/modem-wire-producer.ts";
+import { removeModem, setModem } from "../modules/modems/modems-state.ts";
 import {
 	defaultEthernetRoleDeps,
 	type EthernetRoleTransitionDeps,
 	setEthernetRole,
 } from "../modules/network/ethernet-role-transition.ts";
-
 import {
 	getNetworkInterfaces,
 	isEthernetRoleWithheld,
@@ -46,6 +50,7 @@ import {
 	classifyUsbNetDevice,
 	type UsbNetDevice,
 } from "../modules/network/usb-net-classifier.ts";
+import { setForwardActive } from "../modules/streaming/forward-activity.ts";
 
 // ── Captured hardware ───────────────────────────────────────────────────────
 
@@ -1008,5 +1013,111 @@ eth0: flags=4163<UP,BROADCAST,RUNNING,MULTICAST>  mtu 1500
 		expect(netIfBuildMsg().enx000011121314?.ethRole).toBeUndefined();
 		// The board's own port is not USB and keeps its role.
 		expect(isEthernetRoleWithheld("eth0")).toBe(false);
+	});
+
+	describe("the automatic restart's write-time check", () => {
+		const idPath = "platform-xhci-hcd.1.auto-usb-0:1.2:1.0";
+		const key = deriveModemStableKey(idPath) as string;
+		const tree = {
+			...BENCH_TREE_2026_08_17,
+			enx000011121314: {
+				...BENCH_TREE_2026_08_17.enx000011121314,
+				udev: { ID_VENDOR_FROM_DATABASE: "MediaTek Inc.", ID_PATH: idPath },
+			},
+		} as typeof BENCH_TREE_2026_08_17;
+
+		async function lostFm350(): Promise<void> {
+			await initCellularStack({ backend: "mmcli" });
+			resetModemWireProducer();
+			processIfconfigOutput(FM350_AND_ETH0);
+			await refreshUsbNetMarkers(
+				["enx000011121314", "eth0"],
+				fixtureDeps(tree),
+			);
+			noteAuthoritativeModemCycle(true);
+		}
+
+		function cleanup(): void {
+			setForwardActive(false);
+			delete getConfig().fm350_internal_calls;
+			removeModem(7);
+			resetModemWireProducer();
+		}
+
+		it("allows a restart of a lost, idle, unclaimed FM350", async () => {
+			await lostFm350();
+			try {
+				expect(lostModemStillLost("enx000011121314", key)).toBe(true);
+			} finally {
+				cleanup();
+			}
+		});
+
+		it("refuses while a stream is being forwarded", async () => {
+			await lostFm350();
+			try {
+				setForwardActive(true);
+				expect(lostModemStillLost("enx000011121314", key)).toBe(false);
+			} finally {
+				cleanup();
+			}
+		});
+
+		it("refuses once the interface has an address, IPv6 included", async () => {
+			await lostFm350();
+			try {
+				const enx = getNetworkInterfaces().enx000011121314;
+				if (enx === undefined) throw new Error("fixture interface missing");
+				enx.ipv6 = "2001:db8::7";
+				expect(lostModemStillLost("enx000011121314", key)).toBe(false);
+			} finally {
+				cleanup();
+			}
+		});
+
+		it("refuses a modem held out of ModemManager on purpose", async () => {
+			await lostFm350();
+			try {
+				getConfig().fm350_internal_calls = { [key]: true };
+				expect(lostModemStillLost("enx000011121314", key)).toBe(false);
+			} finally {
+				cleanup();
+			}
+		});
+
+		it("refuses after a roster cycle in which a listed modem could not be read", async () => {
+			await lostFm350();
+			try {
+				noteAuthoritativeModemCycle(false);
+				expect(lostModemStillLost("enx000011121314", key)).toBe(false);
+			} finally {
+				cleanup();
+			}
+		});
+
+		it("counts a modem only the mmcli state names as claimed, never lost", async () => {
+			await lostFm350();
+			try {
+				setModem(7, {
+					ifname: "enx000011121314",
+					name: "FM350-GL",
+					sim_network: "",
+					network_type: { supported: {}, active: null },
+				});
+				const claims = lostModemClaims([]);
+				expect(claims.ifnames.has("enx000011121314")).toBe(true);
+				expect(claims.mmcliOnlyIfnames.has("enx000011121314")).toBe(true);
+				expect(lostModemStillLost("enx000011121314", key)).toBe(false);
+				// Listed as waiting, so it does not vanish from both sections.
+				const rows = Object.values(buildProjectedModemsMessage()).filter(
+					(row) => row.ifname === "enx000011121314",
+				);
+				expect(rows.map((row) => row.availability_reason)).toEqual([
+					"modem_initializing",
+				]);
+			} finally {
+				cleanup();
+			}
+		});
 	});
 });

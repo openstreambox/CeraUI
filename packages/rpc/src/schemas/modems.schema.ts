@@ -2101,10 +2101,11 @@ export type ModemConfigApplied = z.infer<typeof modemConfigAppliedSchema>;
  */
 export const modemConfigRefusalSchema = z.enum([
 	'device_busy',
-	// A network-type change on a modem that applies it only after a restart
+	// A network-type change on a build that applies it only after a restart
 	// (`networkTypeChangeRestartsModem`) was refused before anything was written,
-	// because that restart could not be started now (another restart, a recent
-	// one, or a device the restart is not qualified for).
+	// because that restart cannot run: another restart is running or ran
+	// recently, or the modem's USB device could not be read or has no qualified
+	// restart. Without the restart the write would leave the modem hung.
 	'restart_unavailable',
 	'unknown_modem',
 	'unconfigured_modem',

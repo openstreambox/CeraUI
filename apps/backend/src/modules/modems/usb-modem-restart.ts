@@ -178,6 +178,28 @@ export async function resolveUsbRestartTarget(
 	return undefined;
 }
 
+/** Whether the USB device behind this interface reads at all, whatever its id. */
+export async function usbDeviceReadable(
+	ifname: string,
+	deps: UsbRestartDeps = defaultUsbRestartDeps,
+): Promise<boolean> {
+	if (!IFNAME_RE.test(ifname)) return false;
+	const devices = join(deps.sysfsRoot, "sys/devices");
+	let dir: string;
+	try {
+		dir = await deps.realpath(
+			join(deps.sysfsRoot, "sys/class/net", ifname, "device"),
+		);
+	} catch {
+		return false;
+	}
+	while (dir.startsWith(`${devices}/`)) {
+		if ((await readUsbId(dir, deps)) !== undefined) return true;
+		dir = dirname(dir);
+	}
+	return false;
+}
+
 /** Whether a restart of this modem may start now, without taking it. */
 export function usbRestartAdmission(
 	target: Pick<UsbRestartTarget, "stableKey" | "vidPid">,
@@ -237,12 +259,18 @@ export function claimUsbRestart(
 	};
 }
 
+/**
+ * Write `authorized`. Only giving it BACK is retried: a failed take-away may
+ * mean the device just left, and a retry could hit whatever enumerates at the
+ * same path next, without the identity check the first write had.
+ */
 async function writeAuthorized(
 	path: string,
 	value: "0" | "1",
 	deps: UsbRestartDeps,
 ): Promise<boolean> {
-	for (let attempt = 0; attempt < 2; attempt++) {
+	const attempts = value === "1" ? 2 : 1;
+	for (let attempt = 0; attempt < attempts; attempt++) {
 		try {
 			await deps.writeFile(path, value);
 			return true;
@@ -250,7 +278,7 @@ async function writeAuthorized(
 			logger.error(`usb modem restart: writing authorized=${value} failed`, {
 				error,
 			});
-			if (attempt === 0) await deps.sleep(1_000);
+			if (attempt + 1 < attempts) await deps.sleep(1_000);
 		}
 	}
 	return false;

@@ -2312,8 +2312,12 @@ export function isModemDataInterface(name: string): boolean {
  */
 export function isEthernetRoleWithheld(name: string): boolean {
 	if (isModemDataInterface(name)) return true;
+	if (shouldUseMocks()) return false;
+	const entry = netif[name];
+	// A bus that could not be read may be USB: unknown is not "not a modem".
 	return (
-		!shouldUseMocks() && netif[name]?.usb === true && !usbNetScanCovers(name)
+		entry?.busUnreadable === true ||
+		(entry?.usb === true && !usbNetScanCovers(name))
 	);
 }
 

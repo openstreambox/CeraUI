@@ -73,6 +73,11 @@ export const RESTARTING_AVAILABILITY_REASON = "modem_restarting";
 export const LOST_MODEM_GRACE_MS = 120_000;
 /** No automatic restart of the same modem within this window. */
 export const LOST_MODEM_AUTO_RESTART_COOLDOWN_MS = 30 * 60_000;
+/**
+ * A restart that was refused (a stream starting, another change of the modem,
+ * the slot busy) is asked again after this, not after the long cooldown.
+ */
+export const LOST_MODEM_REFUSED_RETRY_MS = 2 * 60_000;
 
 export interface LostModemMarker {
 	readonly vendor: string;
@@ -93,8 +98,8 @@ export interface LostModemDeps {
 	readonly stableKey: (ifname: string) => string | undefined;
 	/** Any address the link could carry traffic on, the translator's included. */
 	readonly hasAddress: (ifname: string) => boolean;
-	/** Deliberately absent from ModemManager (internal-call inhibition). */
-	readonly heldOut: (stableKey: string) => boolean;
+	/** Deliberately absent from ModemManager (internal-call inhibition, a hold). */
+	readonly heldOut: (stableKey: string, ifname: string) => boolean;
 	/** The USB ids a restart is qualified for. */
 	readonly qualified: (vidPid: string) => boolean;
 	readonly now: () => number;
@@ -141,6 +146,7 @@ export class LostModemRows {
 	read(
 		claimed: ReadonlySet<string>,
 		claimedIfnames: ReadonlySet<string> = new Set(),
+		waitingIfnames: ReadonlySet<string> = new Set(),
 	): readonly ProjectedModemSource[] {
 		const deps = this.#deps;
 		if (!deps.enabled()) {
@@ -151,14 +157,28 @@ export class LostModemRows {
 		const seen = new Set<string>();
 		const rows: ProjectedModemSource[] = [];
 		for (const ifname of deps.netdevs()) {
+			const marker = deps.marker(ifname);
+			if (marker === undefined) continue;
+			// Named only by a roster that is not on the wire yet: never lost, but
+			// listed as waiting, so the interface cannot vanish from both sections.
+			if (waitingIfnames.has(ifname)) {
+				rows.push(
+					this.#row(
+						ifname,
+						undefined,
+						`lost:${ifname}`,
+						marker,
+						PROVISIONAL_AVAILABILITY_REASON,
+					),
+				);
+				continue;
+			}
 			// An interface a row already names is that row's, whatever key it was
 			// derived under: a working modem never gets a second, "lost" row.
 			if (claimedIfnames.has(ifname)) continue;
-			const marker = deps.marker(ifname);
-			if (marker === undefined) continue;
 			const stableKey = deps.stableKey(ifname);
 			if (stableKey !== undefined) {
-				if (claimed.has(stableKey) || deps.heldOut(stableKey)) continue;
+				if (claimed.has(stableKey) || deps.heldOut(stableKey, ifname)) continue;
 				if (seen.has(stableKey)) continue;
 			}
 			// Without a stable key the row is still listed, so the interface never
@@ -235,7 +255,18 @@ export class LostModemRows {
 			try {
 				const target = await deps.resolveTarget(ifname, stableKey);
 				if (target === undefined || target.vidPid !== marker.vid_pid) return;
-				await deps.restart(target, () => deps.stillLost(ifname, stableKey));
+				const result = await deps.restart(target, () =>
+					deps.stillLost(ifname, stableKey),
+				);
+				if (result.kind === "refused") {
+					// Nothing was written: ask again soon, not after the long cooldown.
+					this.#attempted.set(
+						stableKey,
+						now -
+							LOST_MODEM_AUTO_RESTART_COOLDOWN_MS +
+							LOST_MODEM_REFUSED_RETRY_MS,
+					);
+				}
 			} catch {
 				// Logged where it happened; the row simply reads not responding.
 			} finally {
@@ -271,9 +302,10 @@ export class LostModemRows {
 	signature(
 		claimed: ReadonlySet<string>,
 		claimedIfnames: ReadonlySet<string>,
+		waitingIfnames: ReadonlySet<string> = new Set(),
 	): string {
 		return JSON.stringify(
-			this.read(claimed, claimedIfnames).map((row) => [
+			this.read(claimed, claimedIfnames, waitingIfnames).map((row) => [
 				row.allocationKey,
 				row.ifname,
 				row.additive?.availability_reason,
