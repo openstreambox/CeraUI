@@ -440,6 +440,61 @@ describe("ensureHdmiAudioCard on the signal recheck", () => {
 		expect(b.triggers).toEqual([]);
 	});
 
+	test("a signal loss ends the episode even while the card is listed", async () => {
+		let signal = true;
+		let listed = false;
+		const b = board({
+			engineVideoDevices: () => [hdmiVideo(signal)],
+			engineCardIds: async () => new Set(listed ? [ANALOG, HDMI] : [ANALOG]),
+		});
+		for (let i = 0; i < 3; i += 1) {
+			await ensureHdmiAudioCard("signal", b.deps);
+			b.advance(HDMI_AUDIO_REPROBE_INTERVAL_MS);
+		}
+		expect(b.triggers).toHaveLength(6);
+		listed = true;
+		signal = false;
+		await ensureHdmiAudioCard("signal", b.deps);
+		signal = true;
+		listed = false;
+		await ensureHdmiAudioCard("signal", b.deps);
+		expect(b.triggers).toHaveLength(8);
+	});
+
+	test("a signal lost while it was deciding stops the probe", async () => {
+		let signal = true;
+		const b = board({
+			engineVideoDevices: () => [hdmiVideo(signal)],
+			engineCardIds: async (fresh) => {
+				if (fresh) signal = false;
+				return new Set([ANALOG]);
+			},
+		});
+		expect(await ensureHdmiAudioCard("signal", b.deps)).toBe("absent");
+		expect(b.triggers).toEqual([]);
+	});
+
+	test("a probe that finished while another caller was deciding counts against the interval", async () => {
+		let release: (() => void) | undefined;
+		let freshAsks = 0;
+		const b = board({
+			engineCardIds: async (fresh) => {
+				// Hold the first caller at its last ask before the remove.
+				if (fresh && ++freshAsks === 2)
+					await new Promise<void>((resolve) => {
+						release = resolve;
+					});
+				return new Set([ANALOG]);
+			},
+		});
+		const slow = ensureHdmiAudioCard("start", b.deps);
+		await new Promise((resolve) => setImmediate(resolve));
+		await ensureHdmiAudioCard("start", b.deps);
+		release?.();
+		await slow;
+		expect(b.triggers).toHaveLength(2);
+	});
+
 	test("never probes while a stream runs", async () => {
 		const b = board({ isStreaming: () => true });
 		expect(await ensureHdmiAudioCard("signal", b.deps)).toBe("absent");
