@@ -319,11 +319,13 @@ export async function runForwardAttempt(
 				});
 				return refresh;
 			});
-			// The writer's own repair of the files reloads this sender too, paying
-			// any reload still owed, without waiting for another netif change.
-			const unwatch = deps.onBondRepublished(() => {
+			// The writer's own repair of the files reloads this sender too: a changed
+			// list always, an unchanged one when a reload is still owed, without
+			// waiting for another netif change.
+			const unwatch = deps.onBondRepublished((changed) => {
 				refresh = refresh.then(() => {
 					if (
+						(!changed && !hupOwed) ||
 						retired ||
 						sender.proc.exitCode !== null ||
 						sender.proc.signalCode !== null

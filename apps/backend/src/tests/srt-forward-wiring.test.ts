@@ -108,7 +108,7 @@ test.each([
 	let stopped = 0;
 	const signals: string[] = [];
 	let refresh: (() => void | Promise<void>) | undefined;
-	let republished: (() => void) | undefined;
+	let republished: ((changed: boolean) => void) | undefined;
 	let empty = false;
 	let changedNext: boolean | undefined;
 	let writeFails = false;
@@ -225,9 +225,17 @@ test.each([
 				await refresh();
 				expect(signals).not.toContain("SIGHUP");
 				writeFails = false;
-				republished?.();
+				// An unchanged repair pays the owed reload ...
+				republished?.(false);
 				await Bun.sleep(5);
 				expect(signals).toEqual(["SIGHUP"]);
+				// ... and, with nothing owed, signals nothing.
+				republished?.(false);
+				await Bun.sleep(5);
+				expect(signals).toEqual(["SIGHUP"]);
+				republished?.(true);
+				await Bun.sleep(5);
+				expect(signals).toEqual(["SIGHUP", "SIGHUP"]);
 			} finally {
 				guard.mockRestore();
 			}
