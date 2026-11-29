@@ -480,21 +480,41 @@ const allowFramerate = $derived(activeSource?.supportsFramerateOverride ?? true)
 // shows a fallback the device never received, and the engine encodes its own
 // default, which need not match it, so Save must write the shown value. The bound
 // draft is not evidence (it keeps a value whose save was refused), and a value
-// another session saves while the dialog is open counts as soon as it arrives. A
-// hosted mount has no device config of its own, so the host's values stand in.
-const storedAxes = $derived(savedConfig ?? config);
-const resolutionStored = $derived(storedAxes?.resolution !== undefined);
-const framerateStored = $derived(storedAxes?.framerate !== undefined);
+// another session saves while the dialog is open counts as soon as it arrives.
+const storedResolution = $derived(savedConfig?.resolution);
+const storedFramerate = $derived(savedConfig?.framerate);
+// The fallback rule needs a connected source: its override support and its modes
+// are then real, rather than the pass-through default above or the empty ladder
+// of an unplugged camera.
+const sourcePresent = $derived(activeSource?.available === true);
+const resolutionMoved = $derived(localResolution !== seededResolution);
+const framerateMoved = $derived(localFramerate !== seededFramerate);
+// The backend pairs a written axis with the companion the device keeps unless
+// that companion is written too. A fallback was picked against the companion the
+// dialog shows, so it is written only when the device will pair it with exactly
+// that one: otherwise (another session stored a different companion, or the
+// draft holds a refused one) it could ask for a mode the source does not offer.
+const resolutionPairsOnDevice = $derived(
+	storedFramerate === undefined ||
+		storedFramerate === localFramerate ||
+		(allowFramerate && framerateMoved),
+);
+const frameratePairsOnDevice = $derived(
+	storedResolution === undefined ||
+		storedResolution === localResolution ||
+		(allowResolution && resolutionMoved),
+);
 // What Save writes for each axis: the operator moved it, or the device stores
-// nothing for it yet. The second half needs a known source, whose override
-// support is then real rather than the pass-through default above.
+// nothing for it yet and the fallback pairs with what the device keeps.
 const resolutionUnsaved = $derived(
 	allowResolution &&
-		(localResolution !== seededResolution || (activeSource !== undefined && !resolutionStored)),
+		(resolutionMoved ||
+			(sourcePresent && storedResolution === undefined && resolutionPairsOnDevice)),
 );
 const framerateUnsaved = $derived(
 	allowFramerate &&
-		(localFramerate !== seededFramerate || (activeSource !== undefined && !framerateStored)),
+		(framerateMoved ||
+			(sourcePresent && storedFramerate === undefined && frameratePairsOnDevice)),
 );
 
 // Restart-required edits made mid-stream → "applies on next start" badges. The

@@ -400,11 +400,15 @@ describe("EncoderDialog — an axis with nothing stored is written on Save", () 
 		} as SourcesMessage;
 		reactiveConfig.value = { ...HDMI_SAVED } as never;
 		const onSave = mount();
-		expect(
-			document.body.querySelector(
-				'[data-testid="resolution-applies-next-start"]',
-			),
-		).toBeNull();
+		for (const testid of [
+			"resolution-applies-next-start",
+			"framerate-applies-next-start",
+			"encoder-apply-choice",
+		]) {
+			expect(
+				document.body.querySelector(`[data-testid="${testid}"]`),
+			).toBeNull();
+		}
 		expect(await liveViewRequest(onSave)).toEqual({});
 	});
 
@@ -507,5 +511,65 @@ describe("EncoderDialog — an axis with nothing stored is written on Save", () 
 		expect(
 			document.body.querySelector('[data-testid="encoder-apply-choice"]'),
 		).toBeNull();
+	});
+
+	it("writes nothing for an unplugged camera with neither axis stored", async () => {
+		reactiveSources.value = {
+			hardware: "rk3588",
+			sources: [{ ...HDMI_RX, modes: [], available: false, lost: true }],
+		} as SourcesMessage;
+		reactiveConfig.value = { ...HDMI_SAVED } as never;
+		const onSave = mount();
+		expect(await liveViewRequest(onSave)).toEqual({});
+	});
+});
+
+// A camera whose menu pairs 1080p only with 30 fps and 720p only with 60 fps.
+const MENU_CAMERA: CaptureStreamSource = {
+	...CAMERA,
+	modes: [
+		{ width: 1920, height: 1080, framerates: [30], media_type: "video/x-h265" },
+		{ width: 1280, height: 720, framerates: [60], media_type: "video/x-h265" },
+	],
+};
+
+describe("EncoderDialog — a missing axis is written only with the companion the device keeps", () => {
+	beforeEach(() => {
+		reactiveSources.value = {
+			hardware: "rk3588",
+			sources: [MENU_CAMERA],
+		} as SourcesMessage;
+	});
+
+	const STORED_1080 = {
+		source: "cam-h265",
+		pipeline: "libuvch265",
+		resolution: "1080p",
+		max_br: 6000,
+		bitrate_overlay: false,
+	};
+
+	it("writes the missing framerate that pairs with the stored resolution", async () => {
+		reactiveConfig.value = { ...STORED_1080 } as never;
+		const onSave = mount();
+		expect(await saveRequest(onSave)).toEqual({ framerate: 30 });
+	});
+
+	it("keeps the fallback out when another session stores a different resolution", async () => {
+		reactiveConfig.value = { ...STORED_1080 } as never;
+		const onSave = mount();
+		reactiveConfig.value = { ...STORED_1080, resolution: "720p" } as never;
+		flushSync();
+		await fireEvent.click(q("encoder-adaptive"));
+		expect(await saveRequest(onSave)).toEqual({ balancer: "fixed" });
+	});
+
+	it("keeps the fallback out when the draft shows a refused resolution", async () => {
+		reactiveConfig.value = { ...STORED_1080 } as never;
+		const onSave = mount({
+			config: { ...FIRST_OPEN_DRAFT, resolution: "720p", framerate: 60 },
+		});
+		await fireEvent.click(q("encoder-adaptive"));
+		expect(await saveRequest(onSave)).toEqual({ balancer: "fixed" });
 	});
 });
