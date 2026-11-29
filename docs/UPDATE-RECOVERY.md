@@ -57,7 +57,22 @@ version must match the running system; its target must be the actual inactive
 rootfs, this boot's healthy record must identify the actual running rootfs, and
 RAUC must report exactly those two rootfs slots good. Missing, older, malformed,
 wrong-slot/version receipts, a running or currently failed unit, or any uncertain
-read retain the original failure. No automatic mirror retry or mark-good is issued.
+read retain the original failure. No mark-good is issued.
+
+**Transient mirror failures are retried.** `slot-sync-unit-absent` and
+`slot-sync-incomplete` say nothing about the mirror itself: a clean unit without
+this run's receipt is most often a run started just before a reboot, whose job and
+refusal died with the boot. When no later mirror is proven for them, the same
+recovery (same locks, persisted-equality check and both positively clean probes;
+an unreadable proof counts as unproven for these two reasons only) applies
+`SYNC_FAILURE_RETRY_SCHEDULED`: idle, failure cleared, and a fresh mirror due
+after the refusal back-off (15 minutes doubling to a six-hour cap, counted in
+`slotSync.consecutiveRefusals`). A successful or superseding mirror resets the
+count. The number of attempts is not capped; each failed one records its own
+`update_failed`. A running, failed, refused or unloaded unit keeps the failure,
+and `slot-sync failed/refused (exit N)` still needs a proven mirror. Manual
+"Check now" runs this recovery before its busy check, so a released box checks
+at once.
 Wall-clock ambiguity conservatively retains failure; timestamps alone never
 establish slot identity. `SYNC_FAILURE_SUPERSEDED` returns directly to idle without
 replaying mirror cleanup or removing quarantine.
