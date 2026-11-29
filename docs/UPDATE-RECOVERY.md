@@ -64,8 +64,8 @@ or unloaded unit keeps every one of them failed. No mark-good is ever issued.
    wall-clock ambiguity, never supersede; timestamps alone never establish slot
    identity. Superseding returns directly to idle with a recovered notice and the
    retry count reset, without replaying mirror cleanup or removing quarantine.
-   For numbered failures and refusals it is the only way out: without that proof
-   they stay failed.
+   For numbered failures and refusals other than the historical exit 75 below, it
+   is the only way out: without that proof they stay failed.
 2. **Historical exit-75 release** (`SYNC_REFUSAL_RELEASED`): an exact recorded
    `slot-sync refused (exit 75)`, persisted by an older build, returns to idle
    with its mirror due now, without proof reads, a receipt or a recovered notice.
