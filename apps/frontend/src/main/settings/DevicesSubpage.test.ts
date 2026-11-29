@@ -47,6 +47,7 @@ describe("Settings › Devices, Back", () => {
 		await vi.waitFor(() =>
 			expect(navigateToDestination).toHaveBeenCalledExactlyOnceWith(origin),
 		);
-		expect(onClose).toHaveBeenCalledOnce();
+		// Leaving Settings: the Settings row must not take focus first.
+		expect(onClose).toHaveBeenCalledExactlyOnceWith(false);
 	});
 });

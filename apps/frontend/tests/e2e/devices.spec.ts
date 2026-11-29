@@ -35,6 +35,29 @@ test.describe("Settings devices page", () => {
 		await expect(back).toHaveText("Network");
 		await back.click();
 		await expect(page.getByTestId("open-devices")).toBeVisible();
+		await expect(page.locator("#main-content")).toBeFocused();
+	});
+
+	test("recovers from a Devices chunk that failed to load by reloading", async ({
+		page,
+	}) => {
+		await page.goto("/");
+		await ensureAuthenticated(page);
+		// An update can remove the chunk an open tab still points at.
+		const missing = /DevicesSubpage/;
+		await page.route(missing, (route) => route.abort());
+		await navigateTo(page, "settings");
+		await page.getByTestId("settings-entry-devices").click();
+		await expect(page.getByTestId("settings-devices-failed")).toBeVisible();
+		await page.unroute(missing);
+		await Promise.all([
+			page.waitForEvent("load"),
+			page.getByRole("button", { name: "Try again" }).click(),
+		]);
+		await ensureAuthenticated(page);
+		await navigateTo(page, "settings");
+		await page.getByTestId("settings-entry-devices").click();
+		await expect(page.getByTestId("devices-ports")).toBeVisible();
 	});
 
 	test("lives in Settings' Device group and returns there", async ({ page }) => {

@@ -182,14 +182,14 @@ function openDevices(origin: DevicesOrigin): void {
 }
 // Each row's button, by entry key, so closing Devices can hand focus back.
 const entryButtons: Record<string, HTMLButtonElement | undefined> = $state({});
-async function closeDevices(): Promise<void> {
+// `toIndex` is false when Back leaves Settings: the page it goes to takes focus.
+async function closeDevices(toIndex = true): Promise<void> {
 	devicesOrigin = null;
 	await tick();
 	const page = document.scrollingElement;
 	if (page) page.scrollTop = indexScroll;
-	// Back to the index lands on the Devices row. A Back that leaves Settings
-	// navigates on after this, and the destination takes focus from here.
-	entryButtons.devices?.focus();
+	// Back to the index lands on the Devices row.
+	if (toIndex) entryButtons.devices?.focus();
 }
 $effect(() => {
 	const origin = consumeDevicesOpen();
@@ -395,7 +395,7 @@ let now = $state(Date.now());
 			<p class="text-muted-foreground text-sm">{m['errorBoundary.description']()}</p>
 			<div class="flex flex-wrap gap-2">
 				<Button variant="outline" onclick={reloadApp}>{m['errorBoundary.retry']()}</Button>
-				<Button variant="ghost" onclick={closeDevices}>{m['navigation.settings']()}</Button>
+				<Button variant="ghost" onclick={() => closeDevices()}>{m['navigation.settings']()}</Button>
 			</div>
 		</section>
 	{:else if DevicesSubpage.pending}
