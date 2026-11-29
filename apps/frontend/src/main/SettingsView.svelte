@@ -60,6 +60,7 @@ import PhoneBoxHealth from './PhoneBoxHealth.svelte';
 import DeviceStatsSection from './settings/DeviceStatsSection.svelte';
 import PortalSetting from './settings/PortalSetting.svelte';
 import RemoteControlStatus from './settings/RemoteControlStatus.svelte';
+import { reloadApp } from './settings/reload-app';
 import ThermalNotice from './settings/ThermalNotice.svelte';
 
 // Every settings surface below opens as a dialog, so none of them is on the
@@ -179,16 +180,16 @@ function openDevices(origin: DevicesOrigin): void {
 	devicesOrigin = origin;
 	if (page) page.scrollTop = 0;
 }
+// Each row's button, by entry key, so closing Devices can hand focus back.
+const entryButtons: Record<string, HTMLButtonElement | undefined> = $state({});
 async function closeDevices(): Promise<void> {
-	const fromIndex = devicesOrigin === 'settings';
 	devicesOrigin = null;
 	await tick();
 	const page = document.scrollingElement;
 	if (page) page.scrollTop = indexScroll;
-	// Back from the page lands on the row that opened it.
-	if (fromIndex) {
-		document.querySelector<HTMLElement>('[data-testid="settings-entry-devices"]')?.focus();
-	}
+	// Back to the index lands on the Devices row. A Back that leaves Settings
+	// navigates on after this, and the destination takes focus from here.
+	entryButtons.devices?.focus();
 }
 $effect(() => {
 	const origin = consumeDevicesOpen();
@@ -393,7 +394,7 @@ let now = $state(Date.now());
 			<p class="text-sm font-semibold">{m['errorBoundary.title']()}</p>
 			<p class="text-muted-foreground text-sm">{m['errorBoundary.description']()}</p>
 			<div class="flex flex-wrap gap-2">
-				<Button variant="outline" onclick={() => DevicesSubpage.retry()}>{m['errorBoundary.retry']()}</Button>
+				<Button variant="outline" onclick={reloadApp}>{m['errorBoundary.retry']()}</Button>
 				<Button variant="ghost" onclick={closeDevices}>{m['navigation.settings']()}</Button>
 			</div>
 		</section>
@@ -503,6 +504,7 @@ let now = $state(Date.now());
 									'hover:bg-muted/50 focus-visible:bg-muted/50 focus-visible:ring-ring/50 focus-visible:ring-2 focus-visible:outline-none',
 								)}
 								data-testid={`settings-entry-${entry.key}`}
+								bind:this={entryButtons[entry.key]}
 								onclick={() => openEntry(entry)}
 							>
 								<span

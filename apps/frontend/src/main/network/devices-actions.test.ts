@@ -2,7 +2,11 @@ import { describe, expect, it } from "vitest";
 
 import { helperActionButtons, helperActionNote } from "./devices-actions";
 
-const row = { kind: "modem" as const, helperTypec: true, speedClass: "usb3" };
+const row = {
+	kind: "modem" as const,
+	helperTypec: true,
+	speedClass: "usb3" as const,
+};
 
 describe("helper action buttons", () => {
 	it("hides both actions when the units are absent", () => {
@@ -43,7 +47,7 @@ describe("helper action buttons", () => {
 		expect(helperActionButtons(offer, row).usb2).toBe(true);
 		// The M.2 slot, a modem behind a USB 2 hub, one the box already moved,
 		// and one whose speed is not known: nothing to switch.
-		for (const speedClass of ["usb2", "full", "unknown", null]) {
+		for (const speedClass of ["usb2", "full", "unknown", null] as const) {
 			expect(helperActionButtons(offer, { ...row, speedClass }).usb2).toBe(
 				false,
 			);

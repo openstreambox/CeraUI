@@ -1,3 +1,5 @@
+import type { UsbDeviceWireNode } from "@ceraui/rpc/schemas";
+
 /** What the local helper offer says the image can do. Absent means hidden. */
 export type HelperActionOffer = {
 	readonly retryPort: boolean;
@@ -28,7 +30,7 @@ export function helperActionButtons(
 	row: {
 		readonly kind: string | null;
 		readonly helperTypec: boolean;
-		readonly speedClass: string | null;
+		readonly speedClass: UsbDeviceWireNode["speedClass"] | null;
 	},
 ): HelperActionButtons {
 	if (offer == null) return HIDDEN;

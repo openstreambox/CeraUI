@@ -6,7 +6,10 @@
 import { fireEvent, render, screen } from "@testing-library/svelte";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { consumeDevicesOpen } from "./network/devices-open.svelte";
+import {
+	consumeDevicesOpen,
+	requestDevicesOpen,
+} from "./network/devices-open.svelte";
 import SettingsView from "./SettingsView.svelte";
 
 const noop = vi.hoisted(
@@ -30,6 +33,8 @@ vi.mock("./settings/RemoteControlStatus.svelte", noop);
 vi.mock("./settings/DevicesSubpage.svelte", () => {
 	throw new Error("chunk fetch failed");
 });
+const reloadApp = vi.hoisted(() => vi.fn());
+vi.mock("./settings/reload-app", () => ({ reloadApp }));
 vi.mock("$lib/components/custom/LocaleSelector.svelte", noop);
 vi.mock("$lib/components/custom/LowDiskBanner.svelte", noop);
 vi.mock("$lib/components/custom/mode-toggle.svelte", noop);
@@ -65,17 +70,19 @@ beforeEach(() => {
 });
 
 describe("Settings › Devices, chunk failure", () => {
-	it("states the failure and leads back to Settings", async () => {
+	it("states the failure, reloads on Try again and leads back to the Devices row", async () => {
 		const error = vi
 			.spyOn(console, "error")
 			.mockImplementation(() => undefined);
+		requestDevicesOpen("network");
 		render(SettingsView);
-		await fireEvent.click(screen.getByTestId("settings-entry-devices"));
 		const failed = await screen.findByTestId("settings-devices-failed");
 		expect(failed.textContent).toContain("Something went wrong");
-		expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+		await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+		expect(reloadApp).toHaveBeenCalledOnce();
 		await fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-		expect(await screen.findByTestId("settings-entry-devices")).toBeTruthy();
+		const row = await screen.findByTestId("settings-entry-devices");
+		await vi.waitFor(() => expect(document.activeElement).toBe(row));
 		expect(error).toHaveBeenCalled();
 		error.mockRestore();
 	});
