@@ -16,6 +16,8 @@ import {
 	existsSync,
 	readFileSync,
 	rmSync,
+	statSync,
+	utimesSync,
 	writeFileSync,
 } from "node:fs";
 import { dirname } from "node:path";
@@ -64,14 +66,16 @@ type MarkerModule = typeof bootMarker;
  * (unreachable, error), `silent` a reachable engine that sent no status
  * before the query gave up, which is how an idle engine behaves.
  */
-type Engine = EngineRuntimeState | "silent";
+type Engine = EngineRuntimeState | "silent" | "silent-no-report";
 const engineQuery =
 	(engine: () => Engine, counted: () => void = () => undefined) =>
 	async (): Promise<EngineRuntimeState> => {
 		counted();
 		const now = engine();
-		if (now !== "silent") return now;
-		currentRuntimeObservationSilence()();
+		if (now === "silent") currentRuntimeObservationSilence()("empty_snapshot");
+		else if (now === "silent-no-report")
+			currentRuntimeObservationSilence()("no_report");
+		else return now;
 		return "unknown";
 	};
 const markerDeps = (marker: MarkerModule) => ({
@@ -971,4 +975,102 @@ test("a confirmed stream is never settled by silence", async () => {
 	expect(markerPresent()).toBe(true);
 	expect(inhibitorHeld).toBe(true);
 	expect(await session.stop("operator")).toEqual({ result: "stopped" });
+});
+
+test("a replaced engine whose answer reports nothing does not settle a stream's marker", async () => {
+	setOtaStreamingMarker();
+	const restarted = await restartBackend();
+	const session = createStreamSessionOrchestrator({
+		...streamSessionProductionDeps,
+		...markerDeps(restarted),
+		silenceSettlesUnconfirmed: engineSince(restarted, 60_000),
+		// Even a stopped unit is no shortcut beside the stream's marker.
+		engineStopped: async () => true,
+		createAttemptId: () => "no-report",
+		setStreamingStatus: () => undefined,
+		getStreamingStatus: () => false,
+		seedLifecycleState: () => undefined,
+		setLifecycleState: () => undefined,
+		queryRuntime: engineQuery(() => "silent-no-report"),
+		stopRuntime: async () => undefined,
+		onStreamStopped: () => undefined,
+	});
+	expect(await session.reconcile()).toBe("reconciling");
+	expect(markerLine()).toBe("");
+	expect(await session.stop("operator")).toEqual({ result: "stopped" });
+});
+
+/**
+ * Review regression (spec r1 P1): admission claims the marker before the
+ * engine is asked, and a retry reuses it. An engine that restarted in between
+ * and accepted the Start is the stream's own engine, so the commit must make
+ * the marker younger than it.
+ */
+test("the engine that accepted the Start never looks newer than the marker", async () => {
+	const claimedAt = new Date(Date.now() - 120_000);
+	// The engine came up after the claim, then took the Start.
+	const engineStart = Date.now() - 60_000;
+	let launches = 0;
+	const session = createStreamSessionOrchestrator({
+		...streamSessionProductionDeps,
+		...markerDeps(bootMarker),
+		claimLaunchMarker: bootMarker.claimOtaMarkerForLaunch,
+		canReconcileStreaming: () => true,
+		createAttemptId: () => "claimed-early",
+		setStreamingStatus: () => undefined,
+		getStreamingStatus: () => launches > 0,
+		seedLifecycleState: () => undefined,
+		setLifecycleState: () => undefined,
+		queryRuntime: engineQuery(() => "idle"),
+		stopRuntime: async () => undefined,
+		onStreamStopped: () => undefined,
+		onStreamCommitted: undefined,
+		onStreamArmed: undefined,
+		admitLifecycle: undefined,
+		admitUpdate: undefined,
+		awaitRecovery: undefined,
+		recoveryPending: undefined,
+		blockingMutation: undefined,
+		pendingGateRemainingMs: () => 0,
+	});
+	expect(
+		await session.start({
+			origin: "ui",
+			launch: async () => {
+				// Admission wrote the marker before this; a retry waited out an
+				// engine restart, so that write is older than the engine.
+				expect(markerLine()).toBe("");
+				utimesSync(otaStreamingMarkerPath(), claimedAt, claimedAt);
+				launches++;
+			},
+		}),
+	).toMatchObject({ result: "started" });
+	expect(markerLine()).toBe("");
+	expect(statSync(otaStreamingMarkerPath()).mtimeMs).toBeGreaterThan(
+		engineStart,
+	);
+
+	// The backend restarts beside that same engine, which now says nothing.
+	const restarted = await restartBackend();
+	const next = createStreamSessionOrchestrator({
+		...streamSessionProductionDeps,
+		...markerDeps(restarted),
+		silenceSettlesUnconfirmed: async () =>
+			engineStartedAfterMarker(
+				engineStart,
+				restarted.otaStreamMarkerWrittenAt(),
+			),
+		createAttemptId: () => "same-engine-after-restart",
+		setStreamingStatus: () => undefined,
+		getStreamingStatus: () => false,
+		seedLifecycleState: () => undefined,
+		setLifecycleState: () => undefined,
+		queryRuntime: engineQuery(() => "silent"),
+		stopRuntime: async () => undefined,
+		onStreamStopped: () => undefined,
+	});
+	expect(await next.reconcile()).toBe("reconciling");
+	expect(markerLine()).toBe("");
+	expect(await next.stop("operator")).toEqual({ result: "stopped" });
+	await session.stop("operator");
 });

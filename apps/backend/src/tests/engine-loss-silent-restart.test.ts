@@ -65,6 +65,8 @@ type Engine = {
 	silent: boolean;
 	/** What `list-switch-targets` reports. */
 	session?: string;
+	/** An engine without `list-switch-targets`: it answers with an RPC error. */
+	noSnapshot?: boolean;
 };
 
 type Field = {
@@ -154,6 +156,16 @@ async function liveStreamOnEngine(): Promise<Field> {
 							result = { devices: [] };
 							break;
 						case "list-switch-targets":
+							if (current.noSnapshot) {
+								peer.write(
+									`${JSON.stringify({
+										jsonrpc: "2.0",
+										id: request.id,
+										error: { code: -32601, message: "Method not found" },
+									})}\n`,
+								);
+								continue;
+							}
 							result =
 								current.session === undefined
 									? { switch_targets: [] }
@@ -210,10 +222,12 @@ async function liveStreamOnEngine(): Promise<Field> {
 		spyOn(cerastreamBackend, "reconcileRuntimeState").mockImplementation(
 			backend.reconcileRuntimeState.bind(backend),
 		),
-		// The host's systemctl is never asked: this is the engine unit's start.
+		// The host's systemctl is never asked: this is the engine unit's start,
+		// and its unit always has a process.
 		spyOn(engineUnit, "engineMainStartedAt").mockImplementation(
 			async () => startedAt,
 		),
+		spyOn(engineUnit, "engineUnitStopped").mockResolvedValue(false),
 	];
 	let launches = 0;
 	let observed:
@@ -332,12 +346,15 @@ function writeDeadSenderLifetime(): void {
 }
 
 /** A `srtla_send` this process does not own, in the census's process table. */
-function foreignSender(): void {
+function foreignSender(): () => void {
 	const root = process.env.CERALIVE_SENDER_CENSUS_PROC_ROOT;
 	if (root === undefined) throw new Error("test preload sets the root");
 	mkdirSync(join(root, "424242"), { recursive: true });
 	writeFileSync(join(root, "424242", "comm"), "srtla_send\n");
-	onTestFinished(() => rmSync(join(root, "424242"), { recursive: true }));
+	const gone = () =>
+		rmSync(join(root, "424242"), { recursive: true, force: true });
+	onTestFinished(gone);
+	return gone;
 }
 
 const afterTheMarker = () => Date.now() + 60_000;
@@ -432,7 +449,7 @@ test("an engine that names a session is never settled by its silence", async () 
 
 test("a sender this process does not own keeps the session protected", async () => {
 	const field = await liveStreamOnEngine();
-	foreignSender();
+	const senderGone = foreignSender();
 	await field.restart(
 		{ streaming: false, silent: true },
 		afterTheMarker(),
@@ -444,4 +461,21 @@ test("a sender this process does not own keeps the session protected", async () 
 	expect(getStreamSessionSnapshot().state).not.toBe("idle");
 	expect(existsSync(otaStreamingMarkerPath())).toBe(true);
 	expect(field.launches()).toBe(0);
+	senderGone();
+	await stopStreamSession("operator");
+});
+
+test("a replaced engine that cannot report its session keeps the session protected", async () => {
+	const field = await liveStreamOnEngine();
+	await field.restart(
+		{ streaming: false, silent: true, noSnapshot: true },
+		afterTheMarker(),
+		"unknown",
+	);
+	await field.restored();
+	await reconcileLostStreamSession(() => true);
+
+	expect(getStreamSessionSnapshot().state).toBe("reconciling");
+	expect(existsSync(otaStreamingMarkerPath())).toBe(true);
+	expect(await stopStreamSession("operator")).toEqual({ result: "stopped" });
 });

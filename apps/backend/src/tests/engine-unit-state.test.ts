@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import * as runModule from "../helpers/run.ts";
 import {
 	ENGINE_RESTART_MARGIN_MS,
 	ENGINE_UNIT,
@@ -150,14 +151,22 @@ test("only a running unit with a main process has a start time", () => {
 });
 
 test("the start time is read as unix seconds from the engine unit", async () => {
-	let asked = "";
-	expect(
-		await engineMainStartedAt(async () => {
-			asked = ENGINE_UNIT;
-			return show(running);
-		}),
-	).toBe(1_795_986_612_000);
-	expect(asked).toBe("cerastream.service");
+	const ran = spyOn(runModule, "run").mockResolvedValue(show(running));
+	try {
+		expect(await engineMainStartedAt()).toBe(1_795_986_612_000);
+		expect(ran).toHaveBeenCalledTimes(1);
+		const [command, args] = ran.mock.calls[0] ?? [];
+		expect(command).toBe("systemctl");
+		expect(args).toEqual([
+			"show",
+			"cerastream.service",
+			"--timestamp=unix",
+			"--property=LoadState,ActiveState,SubState,MainPID,ExecMainStartTimestamp",
+		]);
+	} finally {
+		ran.mockRestore();
+	}
+	expect(ENGINE_UNIT).toBe("cerastream.service");
 	expect(
 		await engineMainStartedAt(async () => {
 			throw new Error("systemctl missing");

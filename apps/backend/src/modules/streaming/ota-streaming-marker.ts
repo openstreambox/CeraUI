@@ -62,7 +62,12 @@ const CARRYING_ONLY = "carrying\n";
 
 type MarkerFs = Pick<
 	typeof fs,
-	"lstatSync" | "readFileSync" | "writeFileSync" | "renameSync" | "rmSync"
+	| "lstatSync"
+	| "readFileSync"
+	| "writeFileSync"
+	| "renameSync"
+	| "rmSync"
+	| "utimesSync"
 >;
 const isEnoent = (error: unknown) =>
 	error instanceof Error && "code" in error && error.code === "ENOENT";
@@ -208,10 +213,11 @@ export function createOtaMarkerOwner(io: {
 		 */
 		awaitsIdleWitness: (): boolean => inherited && !encoder,
 		/**
-		 * When the stream's marker was last written (its mtime), or undefined
-		 * when the file is not the stream's or cannot be read. Writes skip
-		 * content already on disk, so a restarted backend or a carrying change
-		 * leaves the time of the launch or adoption that wrote it.
+		 * When the stream's marker was last written or touched (its mtime), or
+		 * undefined when the file is not the stream's or cannot be read. Every
+		 * commit to streaming, launched or adopted, touches it after the engine
+		 * answered, and nothing else does (writes skip content already on
+		 * disk), so a restarted backend or a carrying change keeps that time.
 		 */
 		streamWrittenAt: (): number | undefined => {
 			if (!encoder || inherited) return undefined;
@@ -260,6 +266,15 @@ export function createOtaMarkerOwner(io: {
 			encoder = true;
 			explained = false;
 			const written = sync();
+			// Content already on disk is not rewritten, so the time is set here:
+			// the marker's mtime then postdates the engine process that runs the
+			// stream (see `streamWrittenAt`). A failed touch leaves an older time,
+			// which only a later engine could appear to be newer than.
+			if (written)
+				attempt(() => {
+					const now = new Date();
+					io.fs.utimesSync(io.path(), now, now);
+				}, setFailed);
 			return shutdownProtected && written;
 		},
 		/** Cleared after confirmed idle/cleanup or a failed launch that never went
