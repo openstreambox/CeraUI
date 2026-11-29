@@ -415,20 +415,17 @@ async function addConnectionForModem(
 			// lookup back to NetworkManager so the profile never reads as manual.
 			if (await recordCarrierApn({ ...identity, uuid }, carrierApn))
 				await forgetCarrierApn(identity);
-			else if (
-				await nmConnSetFields(uuid, {
-					"gsm.auto-config": "yes",
-					"gsm.apn": "",
-					"gsm.username": "",
-					"gsm.password": "",
-				})
-			)
-				handedBack = true;
 			else {
-				logger.warn("new gsm profile left without its APN record", {
-					module: "modems",
+				// The row's APN stays with the lookup off, read as a manual
+				// profile: handing it back would dial the lookup's choice.
+				await forgetCarrierApn(identity);
+				Object.assign(config, {
+					autoconfig: false,
+					apn: carrierApn,
+					username: "",
+					password: "",
 				});
-				uuid = undefined;
+				handedBack = true;
 			}
 		}
 		if (uuid !== undefined) {
