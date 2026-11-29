@@ -172,6 +172,13 @@ export function createOtaMarkerOwner(io: {
 	const claimFromAbsence = () => {
 		if (!encoder && !inherited && presence() === "idle") explained = true;
 	};
+	/** A failed touch leaves an older time, which only makes a later engine
+	 * look newer: the witness beside the stream's marker still has to agree. */
+	const touch = (): boolean =>
+		attempt(() => {
+			const now = new Date();
+			io.fs.utimesSync(io.path(), now, now);
+		}, setFailed);
 	/** The one place the file changes. */
 	const sync = (): boolean => {
 		if (encoder) return put("");
@@ -215,9 +222,9 @@ export function createOtaMarkerOwner(io: {
 		/**
 		 * When the stream's marker was last written or touched (its mtime), or
 		 * undefined when the file is not the stream's or cannot be read. Every
-		 * commit to streaming, launched or adopted, touches it after the engine
-		 * answered, and nothing else does (writes skip content already on
-		 * disk), so a restarted backend or a carrying change keeps that time.
+		 * Start dispatch and every commit to streaming, launched or adopted,
+		 * touches it, and nothing else changes it (writes skip content already
+		 * on disk), so a restarted backend or a carrying change keeps that time.
 		 */
 		streamWrittenAt: (): number | undefined => {
 			if (!encoder || inherited) return undefined;
@@ -266,17 +273,18 @@ export function createOtaMarkerOwner(io: {
 			encoder = true;
 			explained = false;
 			const written = sync();
-			// Content already on disk is not rewritten, so the time is set here:
-			// the marker's mtime then postdates the engine process that runs the
-			// stream (see `streamWrittenAt`). A failed touch leaves an older time,
-			// which only a later engine could appear to be newer than.
-			if (written)
-				attempt(() => {
-					const now = new Date();
-					io.fs.utimesSync(io.path(), now, now);
-				}, setFailed);
+			// Content already on disk is not rewritten, so the time is set here.
+			if (written) touch();
 			return shutdownProtected && written;
 		},
+		/**
+		 * Date the stream's marker now. Called right before every Start is
+		 * dispatched to the engine it connected to, and at every commit to
+		 * streaming, so the mtime postdates the engine process that may run the
+		 * stream (see `streamWrittenAt`) even when that Start is never
+		 * committed. False when the file is not the stream's or the touch failed.
+		 */
+		touchStream: (): boolean => (encoder && !inherited ? touch() : false),
 		/** Cleared after confirmed idle/cleanup or a failed launch that never went
 		 * live. Stop intent disarms restoration separately; parked/failed/unknown
 		 * media stops retain this OTA guard. */
@@ -328,3 +336,4 @@ export const claimOtaMarkerForLaunch = owner.claimForLaunch;
 export const adoptOtaStreamingMarker = owner.adoptStream;
 export const otaMarkerAwaitsIdleWitness = owner.awaitsIdleWitness;
 export const otaStreamMarkerWrittenAt = owner.streamWrittenAt;
+export const touchOtaStreamMarker = owner.touchStream;

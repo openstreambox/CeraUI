@@ -297,13 +297,15 @@ export type StreamSessionOrchestratorDeps = {
 	 * after a lost engine connection, a Stop the engine did not confirm, or a
 	 * boot that found the stream's marker) ran on an engine process that is
 	 * gone: production reads that the engine running now started after the
-	 * stream's marker was last written. A restarted cerastream sends no status
-	 * while idle, so without this every query stays `unknown` and the device
-	 * shows a dead stream as live until an operator Stop. With it, the same
-	 * witness as an inherited carrying line applies: each query must be
-	 * silent and get a valid engine answer naming no session, and the idle
-	 * commit still needs no `srtla_send` anywhere and none of this process's
-	 * session processes left.
+	 * stream's marker was last dated (every Start dispatch and every commit to
+	 * streaming touch it). A restarted cerastream sends no status while idle,
+	 * so without this every query stays `unknown` and the device shows a dead
+	 * stream as live until an operator Stop. With it, a stricter form of the
+	 * carrying-line witness applies: asked again for each of the two queries,
+	 * each query silent and followed by the engine's valid answer naming no
+	 * session (an answer that reports nothing, or a stopped unit, does not
+	 * count); the idle commit still needs no unsupervised `srtla_send` and
+	 * none of this process's encoder-session processes left.
 	 */
 	readonly silenceSettlesUnconfirmed?: () => Promise<boolean>;
 	/**

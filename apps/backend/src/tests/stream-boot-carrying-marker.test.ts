@@ -10,7 +10,7 @@
  * actions refused, the shutdown inhibitor stayed held and the image deferred
  * armed activations until an operator stop.
  */
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import {
 	chmodSync,
 	existsSync,
@@ -22,6 +22,7 @@ import {
 } from "node:fs";
 import { dirname } from "node:path";
 import { currentRuntimeObservationSilence } from "../modules/streaming/engine-runtime-observation.ts";
+import * as engineUnit from "../modules/streaming/engine-unit-state.ts";
 import { engineStartedAfterMarker } from "../modules/streaming/engine-unit-state.ts";
 import * as bootMarker from "../modules/streaming/ota-streaming-marker.ts";
 import {
@@ -856,10 +857,15 @@ test("a stream's marker left by a replaced engine settles on a silent engine", a
 	const restarted = await restartBackend();
 	let queries = 0;
 	let stops = 0;
+	let replacementChecks = 0;
+	const replaced = engineSince(restarted, 60_000);
 	const session = createStreamSessionOrchestrator({
 		...streamSessionProductionDeps,
 		...markerDeps(restarted),
-		silenceSettlesUnconfirmed: engineSince(restarted, 60_000),
+		silenceSettlesUnconfirmed: () => {
+			replacementChecks++;
+			return replaced();
+		},
 		createAttemptId: () => "replaced-engine",
 		setStreamingStatus: () => undefined,
 		getStreamingStatus: () => false,
@@ -880,6 +886,8 @@ test("a stream's marker left by a replaced engine settles on a silent engine", a
 	expect(session.snapshot().state).toBe("reconciling");
 	expect(await session.reconcile()).toBe("idle");
 	expect(queries).toBe(SILENT_WITNESS_QUERIES);
+	// Every query is checked against the engine running then.
+	expect(replacementChecks).toBe(SILENT_WITNESS_QUERIES);
 	expect(stops).toBe(0);
 	// The startup hold keeps its own line, then nothing is left.
 	expect(markerLine()).toBe("carrying\n");
@@ -1073,4 +1081,22 @@ test("the engine that accepted the Start never looks newer than the marker", asy
 	expect(markerLine()).toBe("");
 	expect(await next.stop("operator")).toEqual({ result: "stopped" });
 	await session.stop("operator");
+});
+
+test("without the stream's marker the engine unit is not asked", async () => {
+	const started = spyOn(engineUnit, "engineMainStartedAt");
+	try {
+		expect(markerPresent()).toBe(false);
+		expect(
+			await streamSessionProductionDeps.silenceSettlesUnconfirmed?.(),
+		).toBe(false);
+		setCarryingOtaProtection(true);
+		// A carrying line is not the stream's marker either.
+		expect(
+			await streamSessionProductionDeps.silenceSettlesUnconfirmed?.(),
+		).toBe(false);
+		expect(started).not.toHaveBeenCalled();
+	} finally {
+		started.mockRestore();
+	}
 });

@@ -40,7 +40,9 @@ export function classifyRuntimeState(
  * The engine was reachable, accepted the status subscription and said nothing
  * at all before the query gave up. The answer stays `unknown`: silence alone
  * is not idle. It only counts together with other evidence (the carrying line
- * an earlier backend left), because a running session reports its status.
+ * an earlier backend left, or, with an `empty_snapshot` proof only, an engine
+ * that started after the stream's marker was dated), because a running
+ * session reports its status.
  */
 export function currentRuntimeObservationSilence(): (
 	proof?: SilenceProof,
