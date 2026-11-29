@@ -1354,6 +1354,13 @@ export interface EngineDeviceCacheDeps {
 
 /** Counts audio-list commits, so a slower refresh never replaces a newer one. */
 let engineAudioCommits = 0;
+/** Has the engine answered since the last kernel card scan? */
+let engineAudioEvidence = false;
+
+/** A new kernel card scan needs a new engine answer before it counts. */
+export function forgetEngineAudioEvidence(): void {
+	engineAudioEvidence = false;
+}
 
 const defaultEngineDeviceCacheDeps: EngineDeviceCacheDeps = {
 	fetchEngineDevices: defaultFetchEngineDevices,
@@ -1362,6 +1369,13 @@ const defaultEngineDeviceCacheDeps: EngineDeviceCacheDeps = {
 /** The last-known engine device list (synchronous read; may be empty). */
 export function getEngineDeviceCache(): CaptureDevice[] {
 	return engineDeviceCache;
+}
+
+/** The engine's audio list once it has answered for the current card scan. */
+export function getObservedEngineAudioDevices():
+	| readonly EngineAudioDevice[]
+	| undefined {
+	return engineAudioEvidence ? engineAudioDeviceCache : undefined;
 }
 
 /** The last-known engine `list-devices` AUDIO entries (synchronous; may be empty). */
@@ -1557,6 +1571,7 @@ function commitEngineDevices(
 	let audioChanged = false;
 	if (audio !== undefined) {
 		engineAudioCommits += 1;
+		engineAudioEvidence = true;
 		const next = JSON.stringify(audio);
 		audioChanged = next !== JSON.stringify(engineAudioDeviceCache);
 		engineAudioDeviceCache = [...audio];
@@ -1570,21 +1585,25 @@ function commitEngineDevices(
 }
 
 /**
- * Ask the engine for its audio list again without replacing the video view.
- * A commit that lands while this probe is in flight wins: its answer may be
- * newer, and the next recheck or re-list brings this one's answer anyway.
+ * Ask the engine for its audio list again without replacing the video view, and
+ * resolve whether the engine answered, so a caller never reads a retained list
+ * as a fresh one. A commit that lands while this probe is in flight wins: its
+ * answer may be newer, and the next recheck or re-list brings this one's anyway.
  */
 export async function refreshEngineAudioDevices(
 	deps: EngineDeviceCacheDeps = defaultEngineDeviceCacheDeps,
-): Promise<void> {
+): Promise<boolean> {
 	const seen = engineAudioCommits;
 	const probe = await probeEngineDevices(deps);
-	if (probe === undefined || engineAudioCommits !== seen) return;
+	if (probe === undefined) return false;
+	if (engineAudioCommits !== seen) return true;
 	engineAudioCommits += 1;
+	engineAudioEvidence = true;
 	const changed =
 		JSON.stringify(probe.audio) !== JSON.stringify(engineAudioDeviceCache);
 	engineAudioDeviceCache = [...probe.audio];
 	if (changed) engineAudioChangeHandler(() => true);
+	return true;
 }
 
 /**
@@ -1630,6 +1649,8 @@ export async function refreshEngineDeviceCache(
 export function resetEngineDeviceCache(): void {
 	engineDeviceCache = [];
 	engineAudioDeviceCache = [];
+	engineAudioCommits = 0;
+	engineAudioEvidence = false;
 	sessionSeenDeviceSnapshots.clear();
 	lastEngineVideoDevices.clear();
 	lastBroadcastSources = undefined;

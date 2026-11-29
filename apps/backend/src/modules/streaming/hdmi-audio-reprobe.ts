@@ -50,11 +50,12 @@ import {
 	type ScannedAlsaCard,
 	scanAlsaCards,
 } from "./alsa-card-scan.ts";
+import { getAudioCardAliases, getAudioDevices } from "./audio.ts";
 import { engineListedCardIdsOf, HDMI_CARD_IDS } from "./auto-audio.ts";
 import { readHdmiVideoSignal } from "./hdmi-audio-signal.ts";
 import {
-	getEngineAudioDevices,
 	getEngineDeviceCache,
+	getObservedEngineAudioDevices,
 	refreshEngineAudioDevices,
 } from "./sources.ts";
 import { getIsStreaming } from "./streaming.ts";
@@ -81,7 +82,11 @@ export type HdmiAudioReprobeOrigin = "start" | "signal";
 
 export interface HdmiAudioReprobeDeps {
 	scanCards: () => Promise<readonly ScannedAlsaCard[]>;
-	/** The engine's listed card ids; `fresh` asks the engine again first. */
+	/**
+	 * The kernel card ids the engine lists, alias-joined; `fresh` asks the engine
+	 * again first. `undefined` when there is no evidence, including a fresh ask
+	 * the engine did not answer: a retained list is never read as a new one.
+	 */
 	engineCardIds: (fresh: boolean) => Promise<ReadonlySet<string> | undefined>;
 	/** The engine's last video view, for the cheap signal answer. */
 	engineVideoDevices: () => readonly CaptureDevice[];
@@ -96,8 +101,12 @@ export interface HdmiAudioReprobeDeps {
 const defaultDeps: HdmiAudioReprobeDeps = {
 	scanCards: () => scanAlsaCards(CANONICAL_SOUND_CLASS_DIR),
 	engineCardIds: async (fresh) => {
-		if (fresh) await refreshEngineAudioDevices();
-		return engineListedCardIdsOf(getEngineAudioDevices());
+		if (fresh && !(await refreshEngineAudioDevices())) return undefined;
+		return engineListedCardIdsOf(
+			Object.values(getAudioDevices()),
+			getObservedEngineAudioDevices(),
+			getAudioCardAliases(),
+		);
 	},
 	engineVideoDevices: getEngineDeviceCache,
 	hdmiVideoSignal: readHdmiVideoSignal,
@@ -152,19 +161,33 @@ async function probeCard(
 		sysname,
 		probe: probesThisEpisode,
 	});
+	const trigger = (action: "remove" | "change") =>
+		deps.udevadm([
+			"trigger",
+			`--action=${action}`,
+			"--subsystem-match=sound",
+			`--sysname-match=${sysname}`,
+		]);
+	// A `remove` that was issued must always be followed by a `change`, even
+	// when udevadm reported an error: the session manager only re-creates the
+	// card on `change`.
+	let failed = false;
 	try {
-		for (const action of ["remove", "change"] as const) {
-			await deps.udevadm([
-				"trigger",
-				`--action=${action}`,
-				"--subsystem-match=sound",
-				`--sysname-match=${sysname}`,
-			]);
-		}
+		await trigger("remove");
 	} catch (error) {
+		failed = true;
 		logger.warn("hdmi audio: re-probe trigger failed", { error });
-		return "absent";
 	}
+	let changed = false;
+	for (let attempt = 0; attempt < 2 && !changed; attempt += 1) {
+		try {
+			await trigger("change");
+			changed = true;
+		} catch (error) {
+			logger.warn("hdmi audio: re-probe trigger failed", { error });
+		}
+	}
+	if (failed || !changed) return "absent";
 	for (
 		let waited = 0;
 		waited < HDMI_AUDIO_RELIST_WAIT_MS;
@@ -175,7 +198,6 @@ async function probeCard(
 			logger.info("hdmi audio: the HDMI audio card is available again", {
 				card: card.id,
 			});
-			endEpisode();
 			return "listed";
 		}
 	}
@@ -204,10 +226,7 @@ export async function ensureHdmiAudioCard(
 		if (!fresh) {
 			const cached = await deps.engineCardIds(false);
 			if (cached === undefined) return "not-applicable";
-			if (HDMI_CARD_IDS.some((id) => cached.has(id))) {
-				endEpisode();
-				return "listed";
-			}
+			if (HDMI_CARD_IDS.some((id) => cached.has(id))) return "listed";
 			const signal = engineSeesHdmiSignal(deps.engineVideoDevices());
 			if (signal !== true) {
 				if (signal === false) endEpisode();
@@ -219,10 +238,7 @@ export async function ensureHdmiAudioCard(
 		if (card === undefined) return "not-applicable";
 		const listed = await deps.engineCardIds(fresh);
 		if (listed === undefined) return "not-applicable";
-		if (listed.has(card.id)) {
-			endEpisode();
-			return "listed";
-		}
+		if (listed.has(card.id)) return "listed";
 		// The recheck's engine view has already answered the signal question;
 		// only a Start asks the receiver, so a parked card that stays parked
 		// costs the idle recheck no process every tick.
@@ -240,6 +256,14 @@ export async function ensureHdmiAudioCard(
 			probesThisEpisode >= HDMI_AUDIO_REPROBES_PER_EPISODE
 		)
 			return "absent";
+		// Everything above awaited, so ask the engine once more right before the
+		// `remove`: the card may have come back (an image-side helper for the same
+		// race), and on the recheck a stream may have started meanwhile.
+		const latest = await deps.engineCardIds(true);
+		if (latest === undefined) return "not-applicable";
+		if (latest.has(card.id)) return "listed";
+		if (!fresh && deps.isStreaming()) return "absent";
+		if (probeInFlight !== undefined) return await probeInFlight;
 		probeInFlight = probeCard(card, deps);
 		try {
 			return await probeInFlight;

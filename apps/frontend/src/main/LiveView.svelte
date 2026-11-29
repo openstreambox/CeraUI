@@ -444,7 +444,7 @@ function startFailureToast(failure: NonNullable<typeof streamingStartFailure>) {
 						void handleManageLinks();
 					} else if (step === 'useNoAudio') {
 						if (!canActInSession()) return false;
-						void handleSelectAudioSource('No audio');
+						void useNoAudio();
 					} else if (!handleOpenSetup()) {
 						return false;
 					}
@@ -909,6 +909,22 @@ async function handleSelectAudioSource(selection: string) {
 		// A refused mix (a saved input since unplugged) must not lose the pick;
 		// Start still sends the new main input first.
 		if (!result.success) await rpc.streaming.setConfig({ asrc });
+	} catch {
+		toast.error(m["notifications.saveFailed"]());
+	} finally {
+		onRpcResolved('asrc');
+	}
+}
+
+// "Use No audio" from a start refusal silences the whole stream, so the saved
+// mix goes with the pick instead of sending its other inputs.
+async function useNoAudio() {
+	const asrc = 'No audio';
+	handleAudioSelectionApplied(asrc);
+	markPending('asrc', asrc);
+	try {
+		const result = await rpc.streaming.setConfig({ asrc, audio_inputs: null });
+		if (!result.success) toast.error(m["notifications.saveFailed"]());
 	} catch {
 		toast.error(m["notifications.saveFailed"]());
 	} finally {
