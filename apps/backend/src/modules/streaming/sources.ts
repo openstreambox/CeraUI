@@ -1565,6 +1565,16 @@ function commitEngineDevices(
 	if (audioChanged) engineAudioChangeHandler(current);
 }
 
+/** Ask the engine for its audio list again without replacing the video view. */
+export async function refreshEngineAudioDevices(): Promise<void> {
+	const probe = await probeEngineDevices(defaultEngineDeviceCacheDeps);
+	if (probe === undefined) return;
+	const changed =
+		JSON.stringify(probe.audio) !== JSON.stringify(engineAudioDeviceCache);
+	engineAudioDeviceCache = [...probe.audio];
+	if (changed) engineAudioChangeHandler(() => true);
+}
+
 /**
  * Refresh the engine-device cache from a fresh `list-devices` probe, reporting
  * whether the probe actually answered. A throwing fetch (engine unavailable)
@@ -2028,4 +2038,11 @@ async function runSignalRecheck(
 		probe.selectionToken,
 	);
 	broadcastSourcesIfChanged();
+	// A signal that arrives after the boot probe parked the HDMI audio card gets
+	// it re-probed here, so the meter shows HDMI audio before Start.
+	void import("./hdmi-audio-reprobe.ts")
+		.then(({ ensureHdmiAudioCard }) => ensureHdmiAudioCard("signal"))
+		.catch((err) =>
+			logger.debug("sources: hdmi audio re-probe check failed", { err }),
+		);
 }
