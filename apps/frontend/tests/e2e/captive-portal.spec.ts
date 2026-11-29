@@ -9,17 +9,28 @@ const OPT_IN = 'Wi-Fi sign-in (experimental)';
 
 // The card lists only connected Wi-Fi stations whose uplink reads captive. A mock
 // worker publishes neither: its radio rows carry no mode and uplink health is
-// real-device only. At the socket boundary, connected rows become stations and
-// their uplinks read captive; every other frame stays real.
+// real-device only (its login snapshot holds an empty uplinks list). At the socket
+// boundary the backend's own uplinks frames are dropped, connected rows become
+// stations, and their uplinks read captive; every other frame stays real.
 async function markStationsCaptive(page: Page) {
  type Radio = {ifname?: string; mode?: string; conn?: unknown};
+ type Frame = {uplinks?: unknown; status?: {wifi?: Record<string, Radio>}};
  await page.routeWebSocket(isBackendSocket, (ws) => {
   const server = ws.connectToServer();
   ws.onMessage((message) => server.send(message));
   server.onMessage((message) => {
-   const frame = typeof message === 'string' ? (JSON.parse(message) as {status?: {wifi?: Record<string, Radio>}}) : undefined;
-   const wifi = frame?.status?.wifi;
-   if (!frame || !wifi) {
+   const frame = typeof message === 'string' ? (JSON.parse(message) as Frame) : undefined;
+   if (!frame) {
+    ws.send(message);
+    return;
+   }
+   if ('uplinks' in frame) {
+    delete frame.uplinks;
+    if (Object.keys(frame).length > 0) ws.send(JSON.stringify(frame));
+    return;
+   }
+   const wifi = frame.status?.wifi;
+   if (!wifi) {
     ws.send(message);
     return;
    }
