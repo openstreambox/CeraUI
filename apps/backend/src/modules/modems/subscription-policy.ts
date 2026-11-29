@@ -31,6 +31,16 @@ export interface CarrierRow {
 	readonly spn?: string;
 	readonly apn: string;
 	readonly qualified: boolean;
+	/**
+	 * The row's APN also applies where its IP family does not: on every
+	 * transport, and for a row that is not qualified (`carrier-profile-scope.ts`).
+	 * Only rows that beat NetworkManager's lookup for every SIM they match carry
+	 * it: the US Mobile rows, matched on GID1 or SPN, and Verizon, where the
+	 * lookup's `vzwims` never carries data. The generic AT&T and T-Mobile rows
+	 * match other MVNOs' SIMs on the network code alone, so they stay where
+	 * they are qualified.
+	 */
+	readonly anyTransport?: true;
 }
 
 /**
@@ -43,25 +53,6 @@ export interface CarrierPolicy extends CarrierRow {
 
 const ATT = ["310280", "310410"];
 const TMO = ["310240", "310260"];
-const VERIZON = [
-	"310010",
-	"310011",
-	"310012",
-	"310590",
-	"310890",
-	"311270",
-	"311480",
-	"311481",
-	"311482",
-	"311483",
-	"311484",
-	"311485",
-	"311486",
-	"311487",
-	"311488",
-	"311489",
-	"312770",
-];
 export const CARRIER_POLICIES: readonly CarrierRow[] = [
 	{
 		key: "us-mobile-att",
@@ -69,6 +60,7 @@ export const CARRIER_POLICIES: readonly CarrierRow[] = [
 		gid1: "20FF",
 		apn: "ereseller",
 		qualified: true,
+		anyTransport: true,
 	},
 	{
 		key: "us-mobile-tmo",
@@ -76,6 +68,7 @@ export const CARRIER_POLICIES: readonly CarrierRow[] = [
 		gid1: "6910",
 		apn: "fast.t-mobile.com",
 		qualified: true,
+		anyTransport: true,
 	},
 	{
 		key: "us-mobile-att-spn",
@@ -83,6 +76,7 @@ export const CARRIER_POLICIES: readonly CarrierRow[] = [
 		spn: "usmobile",
 		apn: "ereseller",
 		qualified: true,
+		anyTransport: true,
 	},
 	// US Mobile's AT&T network is sold as "Dark Star", and its SIMs carry that
 	// name as their SPN rather than "US Mobile" (board read, 29 Nov 2026).
@@ -92,14 +86,14 @@ export const CARRIER_POLICIES: readonly CarrierRow[] = [
 		spn: "darkstar",
 		apn: "ereseller",
 		qualified: true,
+		anyTransport: true,
 	},
 	{
 		key: "verizon",
-		// The mapped home networks plus every one the provider database files
-		// under Verizon, which is where NetworkManager's lookup picks `vzwims`.
-		plmns: VERIZON,
+		plmns: ["310590", "310890", "311270", "311480", "312770"],
 		apn: "vzwinternet",
 		qualified: false,
+		anyTransport: true,
 	},
 	{
 		key: "t-mobile",

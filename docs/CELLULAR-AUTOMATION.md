@@ -10,14 +10,20 @@ other changes to that modem, and verifies the settings after the write. Manual p
 subscriptions are preserved; unqualified carriers and unknown transport firmware keep their IP family.
 The profile must match both device and SIM; an operator-only match is insufficient.
 
-The APN of a carrier table row applies to every automatic profile whose SIM the
-row recognizes, on any modem and also for a row that is not qualified (Verizon):
-only the IP family needs an admitted transport and a qualified row. Without it,
+The APN of the US Mobile rows (matched on GID1 or SPN; Dark Star SIMs by their
+SPN) and of the Verizon row applies to every automatic profile whose SIM they
+recognize, on any modem, and also while the Verizon row is not qualified: only
+the IP family needs an admitted transport and a qualified row. Without it,
 NetworkManager's own lookup takes the first internet APN the provider database
 lists for the serving network, which is `vzwims`, Verizon's IMS APN, for every
-Verizon SIM, and another provider's phone APN on AT&T. Turning Automatic APN on
-in the modem dialog applies the row's APN in the same save. Manual profiles are
-never changed. US Mobile's Dark Star SIMs are recognized by their SPN.
+Verizon SIM, and another provider's phone APN on AT&T. A new profile for such a
+SIM is created with the row's APN, so its first connection already uses it, and
+turning Automatic APN on in the modem dialog applies the row's APN in the same
+save. The generic AT&T and T-Mobile rows match any SIM on their network code,
+so they stay on admitted modems. Manual profiles are never changed. A box that
+boots an older build reads these profiles as automatic and keeps their APN,
+except on an admitted modem with a Dark Star SIM, where the older table's AT&T
+row writes `broadband` until the newer build returns.
 
 Automatic intent is stored privately for the exact profile, device and SIM,
 separately from NetworkManager's `gsm.auto-config` switch. NetworkManager must
@@ -197,16 +203,22 @@ los perfiles manuales y las suscripciones desconocidas; los operadores sin
 calificar y el firmware no admitido conservan su familia IP. El perfil debe
 coincidir con el dispositivo y con la SIM; coincidir solo con el operador no basta.
 
-El APN de una fila de la tabla de operadores se aplica a todo perfil automático
-cuya SIM la fila reconoce, en cualquier módem y también para una fila sin
-calificar (Verizon): solo la familia IP requiere un transporte admitido y una
-fila calificada. Sin eso, la búsqueda propia de NetworkManager toma el primer APN
-de internet que la base de datos de proveedores lista para la red en la que está
+El APN de las filas de US Mobile (reconocidas por GID1 o SPN; las SIM Dark Star
+por su SPN) y de la fila de Verizon se aplica a todo perfil automático cuya SIM
+reconocen, en cualquier módem, y también mientras la fila de Verizon no está
+calificada: solo la familia IP requiere un transporte admitido y una fila
+calificada. Sin eso, la búsqueda propia de NetworkManager toma el primer APN de
+internet que la base de datos de proveedores lista para la red en la que está
 registrado el módem, que es `vzwims`, el APN de IMS de Verizon, para toda SIM de
-Verizon, y el APN de teléfono de otro proveedor en AT&T. Activar el APN
-automático en el diálogo del módem aplica el APN de la fila en el mismo
-guardado. Los perfiles manuales nunca cambian. Las SIM Dark Star de US Mobile se
-reconocen por su SPN.
+Verizon, y el APN de teléfono de otro proveedor en AT&T. Un perfil nuevo para
+esa SIM se crea con el APN de la fila, así que su primera conexión ya lo usa, y
+activar el APN automático en el diálogo del módem aplica el APN de la fila en el
+mismo guardado. Las filas genéricas de AT&T y T-Mobile reconocen cualquier SIM
+por su código de red, así que siguen solo en módems admitidos. Los perfiles
+manuales nunca cambian. Un equipo que arranca una versión anterior lee estos
+perfiles como automáticos y conserva su APN, salvo en un módem admitido con una
+SIM Dark Star, donde la fila de AT&T de la tabla anterior escribe `broadband`
+hasta que vuelve la versión nueva.
 
 El modo automático se guarda de forma privada para el perfil, el dispositivo y
 la SIM, por separado de `gsm.auto-config` de NetworkManager. Ese ajuste debe

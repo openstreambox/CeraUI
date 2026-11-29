@@ -21,10 +21,7 @@ import {
 	readCarrierIntent,
 	writeCarrierIntent,
 } from "../modules/modems/automatic-carrier-intent.ts";
-import {
-	getProbedGsmAutoconfigSupport,
-	resetGsmAutoconfigProbe,
-} from "../modules/modems/gsm-autoconfig.ts";
+import { resetGsmAutoconfigProbe } from "../modules/modems/gsm-autoconfig.ts";
 import { resetGsmConnections } from "../modules/modems/gsm-connections.ts";
 import { registerModemSafe } from "../modules/modems/modem-registration.ts";
 import {
@@ -143,8 +140,6 @@ function scriptBoard(
 		ignoreUuid?: boolean;
 		/** nmcli's reply is lost, after committing the profile or before. */
 		lostReply?: "committed" | "not-committed";
-		/** nmcli refuses an add that turns Automatic APN on. */
-		refuseAutoConfig?: boolean;
 	},
 ): Array<Record<string, string>> {
 	saved = { ...(opts.profiles ?? {}) };
@@ -185,10 +180,6 @@ modem.generic.ports.value[1] : wwan${index} (net)`;
 					if (field !== undefined && value !== undefined) fields[field] = value;
 				}
 				added.push(fields);
-				if (opts.refuseAutoConfig && fields["gsm.auto-config"] === "yes")
-					throw new Error(
-						"Error: invalid <setting>.<property> 'gsm.auto-config'.",
-					);
 				if (opts.lostReply === "not-committed")
 					throw new Error("nmcli timed out");
 				const planned = fields["connection.uuid"];
@@ -311,42 +302,14 @@ test("a SIM on its home network gets the same profile as before", async () => {
 	await registerModemSafe(0);
 
 	expect(added).toHaveLength(1);
-	// The first profile on a fresh image: the add itself answers whether
-	// NetworkManager knows Automatic APN, so it is not written as a manual
-	// profile with the "internet" placeholder.
+	// Unprobed board: Automatic APN is not claimed, so the old default is written.
 	expect(added[0]).toMatchObject({
-		"gsm.apn": "",
-		"gsm.auto-config": "yes",
-	});
-	expect(getProbedGsmAutoconfigSupport()).toBe(true);
-	expect(getModem(0)?.config).toMatchObject({ autoconfig: true, apn: "" });
-	const modem = getModem(0);
-	const source = modem && fromMmcliModem(0, modem).config;
-	expect(source && "apn_source" in resolveWireConfig(source, true)).toBe(false);
-});
-
-test("a refused first add claims nothing and the next pass writes the manual profile", async () => {
-	const added = scriptBoard({
-		simHome: "26202",
-		serving: "26202",
-		refuseAutoConfig: true,
-	});
-
-	await registerModemSafe(0);
-	// Refused, so nothing was created and the capability is not claimed.
-	expect(added).toHaveLength(1);
-	expect(getModem(0)?.config?.conn).toBeUndefined();
-	expect(getProbedGsmAutoconfigSupport()).toBe(false);
-
-	resetGsmConnections();
-	removeModem(0);
-	await registerModemSafe(0);
-	expect(added).toHaveLength(2);
-	expect(added[1]).toMatchObject({
 		"gsm.apn": "internet",
 		"gsm.auto-config": "no",
 	});
-	expect(getModem(0)?.config?.conn).toBe(`${NEW_UUID}-2`);
+	const modem = getModem(0);
+	const source = modem && fromMmcliModem(0, modem).config;
+	expect(source && "apn_source" in resolveWireConfig(source, true)).toBe(false);
 });
 
 test("an automatic template for the same operator does not hand over the wrong choice", async () => {
@@ -857,5 +820,195 @@ describe("turning Automatic APN on for a SIM the carrier table knows", () => {
 			"gsm.apn": "",
 			"gsm.auto-config": "yes",
 		});
+	});
+});
+
+describe("a new profile for a SIM the carrier table knows", () => {
+	const DELL = {
+		model: "DW5821e Snapdragon X20 LTE",
+		firmware: "T77W968.F1.0.0.5.2.GC.013",
+	};
+
+	test("is created with the row's APN, its record on disk before the add", async () => {
+		const added = scriptBoard({
+			simHome: "310280",
+			serving: "310410",
+			spn: "Dark Star",
+			model: "FM350-GL",
+			firmware: "81600.0000.00.29.18.01",
+		});
+		await registerModemSafe(0);
+
+		expect(added).toHaveLength(1);
+		// The first activation dials ereseller, never the lookup's NXTGENPHONE.
+		expect(added[0]).toMatchObject({
+			"gsm.apn": "ereseller",
+			"gsm.auto-config": "no",
+		});
+		const uuid = added[0]?.["connection.uuid"] ?? "";
+		const identity = { uuid, deviceId: DEVICE_ID, simId: "sim-new" };
+		expect(atAdd).toEqual([
+			{
+				intent: newCarrierIntent(identity, "automatic", "ereseller"),
+				provenance: undefined,
+			},
+		]);
+		expect(getModem(0)?.config).toMatchObject({
+			conn: uuid,
+			autoconfig: true,
+			apn: "ereseller",
+		});
+	});
+
+	test("Verizon gets vzwinternet on a modem no adapter admits", async () => {
+		const added = scriptBoard({
+			simHome: "311480",
+			serving: "311480",
+			spn: "US  Mobile",
+			...DELL,
+		});
+		await registerModemSafe(0);
+		expect(added[0]).toMatchObject({
+			"gsm.apn": "vzwinternet",
+			"gsm.auto-config": "no",
+		});
+		expect(getModem(0)?.config).toMatchObject({
+			autoconfig: true,
+			apn: "vzwinternet",
+		});
+	});
+
+	test("a lost nmcli reply adopts the committed profile with its record", async () => {
+		const added = scriptBoard({
+			simHome: "311480",
+			serving: "311480",
+			...DELL,
+			lostReply: "committed",
+		});
+		await registerModemSafe(0);
+		const uuid = added[0]?.["connection.uuid"] ?? "";
+		expect(getModem(0)?.config).toMatchObject({
+			conn: uuid,
+			autoconfig: true,
+			apn: "vzwinternet",
+		});
+		expect((await records(uuid)).intent).toEqual(
+			newCarrierIntent(
+				{ uuid, deviceId: DEVICE_ID, simId: "sim-new" },
+				"automatic",
+				"vzwinternet",
+			),
+		);
+	});
+
+	test("a generic AT&T SIM on a modem no adapter admits keeps the lookup", async () => {
+		// The generic row matches other MVNOs' SIMs on the network code alone.
+		const added = scriptBoard({
+			simHome: "310410",
+			serving: "310410",
+			...DELL,
+		});
+		await registerModemSafe(0);
+		expect(added[0]?.["gsm.apn"]).not.toBe("broadband");
+		expect(added[0]?.["connection.uuid"]).toBeUndefined();
+	});
+});
+
+describe("saving Automatic APN on a profile the carrier table set", () => {
+	const board = {
+		simHome: "311480",
+		serving: "311480",
+		model: "DW5821e Snapdragon X20 LTE",
+		firmware: "T77W968.F1.0.0.5.2.GC.013",
+		iccid: "sim-vzw",
+	};
+	const identity = {
+		uuid: TEMPLATE_UUID,
+		deviceId: DEVICE_ID,
+		simId: "sim-vzw",
+	};
+	function applied() {
+		return {
+			"gsm.device-id": DEVICE_ID,
+			"gsm.sim-id": "sim-vzw",
+			"gsm.sim-operator-id": "311480",
+			"gsm.apn": "vzwinternet",
+			"gsm.username": "",
+			"gsm.password": "",
+			"gsm.home-only": "no",
+			"gsm.network-id": "",
+			"gsm.auto-config": "no",
+			"connection.autoconnect": "yes",
+			"connection.timestamp": "0",
+		};
+	}
+
+	test("keeps its APN when the SIM can't be read for the save", async () => {
+		await writeCarrierIntent(
+			identity,
+			newCarrierIntent(identity, "automatic", "vzwinternet"),
+		);
+		scriptBoard({ ...board, profiles: { [TEMPLATE_UUID]: applied() } });
+		await registerModemSafe(0);
+		expect(getModem(0)?.config).toMatchObject({
+			autoconfig: true,
+			apn: "vzwinternet",
+		});
+		const config = {
+			autoconfig: true,
+			apn: "",
+			username: "",
+			password: "",
+			roaming: false,
+			network: "",
+		};
+		// No carrier answer: the save only turns roaming off.
+		expect(
+			await defaultModemApplyDeps.writeConnection(TEMPLATE_UUID, config),
+		).toBe(true);
+		expect(saved[TEMPLATE_UUID]).toMatchObject({
+			"gsm.apn": "vzwinternet",
+			"gsm.auto-config": "no",
+			"gsm.home-only": "yes",
+		});
+		expect(await readCarrierIntent(identity)).toEqual(
+			newCarrierIntent(identity, "automatic", "vzwinternet"),
+		);
+	});
+
+	test("a refused write puts the previous intent back", async () => {
+		const before = newCarrierIntent(identity, "manual");
+		await writeCarrierIntent(identity, before);
+		scriptBoard({
+			...board,
+			profiles: {
+				[TEMPLATE_UUID]: { ...applied(), "gsm.apn": "internet" },
+			},
+		});
+		await registerModemSafe(0);
+		const run = runner.run;
+		const scripted = spyOn(runner, "run");
+		const inner = scripted.getMockImplementation();
+		scripted.mockImplementation(async (binary, args) => {
+			if (binary === "nmcli" && args[0] === "con" && args[1] === "modify")
+				throw new Error("nmcli refused");
+			return inner ? inner(binary, args) : run(binary, args);
+		});
+		const config = {
+			autoconfig: true,
+			apn: "",
+			username: "",
+			password: "",
+			roaming: true,
+			network: "",
+		};
+		expect(
+			await defaultModemApplyDeps.writeConnection(TEMPLATE_UUID, config, {
+				apn: "vzwinternet",
+				simId: "sim-vzw",
+			}),
+		).toBe(false);
+		expect(await readCarrierIntent(identity)).toEqual(before);
+		expect(saved[TEMPLATE_UUID]?.["gsm.apn"]).toBe("internet");
 	});
 });

@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { requiresClat, selectSubscription } from "./subscription-policy.ts";
+import {
+	CARRIER_POLICIES,
+	requiresClat,
+	selectSubscription,
+} from "./subscription-policy.ts";
 import {
 	decideInitialEps,
 	parseInternalIpv4Grant,
@@ -100,13 +104,17 @@ describe("subscription policy", () => {
 				policy: { apn: "ereseller" },
 			});
 	});
-	test("every network the provider database files under Verizon is Verizon's row", () => {
-		// NetworkManager's lookup gives `vzwims` for each of these.
-		for (const homePlmn of ["310010", "310011", "310012", "311481", "311489"])
-			expect(selectSubscription({ homePlmn })).toMatchObject({
-				state: "not-qualified",
-				policy: { key: "verizon", apn: "vzwinternet" },
-			});
+	test("only rows that beat the lookup for every SIM they match apply anywhere", () => {
+		const anywhere = CARRIER_POLICIES.filter((row) => row.anyTransport).map(
+			(row) => row.key,
+		);
+		expect(anywhere).toEqual([
+			"us-mobile-att",
+			"us-mobile-tmo",
+			"us-mobile-att-spn",
+			"us-mobile-att-darkstar",
+			"verizon",
+		]);
 	});
 	test("Verizon recognition is explicitly unqualified", () => {
 		for (const homePlmn of ["310590", "310890", "311270", "311480", "312770"]) {

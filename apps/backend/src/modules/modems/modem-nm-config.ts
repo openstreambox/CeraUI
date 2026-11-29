@@ -3,13 +3,10 @@ import type { NetworkManagerConnectionModemConfig } from "../network/network-man
 import { resolveGsmAutoconfigSupport } from "./gsm-autoconfig.ts";
 import type { ModemConfig } from "./modems-state.ts";
 
-export function sanitizeModemConfigForNetworkManager(
-	config: ModemConfig,
-	autoconfigSupported: boolean = resolveGsmAutoconfigSupport(),
-) {
+export function sanitizeModemConfigForNetworkManager(config: ModemConfig) {
 	Object.assign(
 		config,
-		normalizeModemConnectionFields(config, autoconfigSupported),
+		normalizeModemConnectionFields(config, resolveGsmAutoconfigSupport()),
 	);
 
 	const fields: NetworkManagerConnectionModemConfig = {
