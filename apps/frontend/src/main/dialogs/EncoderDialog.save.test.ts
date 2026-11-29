@@ -572,4 +572,83 @@ describe("EncoderDialog — a missing axis is written only with the companion th
 		await fireEvent.click(q("encoder-adaptive"));
 		expect(await saveRequest(onSave)).toEqual({ balancer: "fixed" });
 	});
+
+	it("keeps a fallback out that the save path would refuse", async () => {
+		// H.264 delivers 1080p only at 60 fps and MJPEG 720p only at 30 fps. With
+		// H.264 selected the save path checks the exact H.264 pair, so a fallback
+		// of 1080p30 would take the balancer edit down with it.
+		const dualFormat: CaptureStreamSource = {
+			...CAMERA,
+			id: "cam-dual",
+			pipelineId: "libuvch264",
+			kind: "uvc_h264",
+			modes: [
+				{
+					width: 1920,
+					height: 1080,
+					framerates: [60],
+					media_type: "video/x-h264",
+				},
+				{
+					width: 1280,
+					height: 720,
+					framerates: [30],
+					media_type: "image/jpeg",
+				},
+			],
+			inputModes: [
+				{
+					inputMode: "uvc_h264",
+					mediaType: "video/x-h264",
+					pipelineId: "libuvch264",
+					modes: [
+						{
+							width: 1920,
+							height: 1080,
+							framerates: [60],
+							media_type: "video/x-h264",
+						},
+					],
+				},
+				{
+					inputMode: "mjpeg",
+					mediaType: "image/jpeg",
+					pipelineId: "usb_mjpeg",
+					modes: [
+						{
+							width: 1280,
+							height: 720,
+							framerates: [30],
+							media_type: "image/jpeg",
+						},
+					],
+				},
+			],
+			selectedInputMode: "uvc_h264",
+		};
+		reactiveSources.value = {
+			hardware: "rk3588",
+			sources: [dualFormat],
+		} as SourcesMessage;
+		reactiveConfig.value = {
+			source: "cam-dual",
+			pipeline: "libuvch264",
+			max_br: 6000,
+			bitrate_overlay: false,
+		} as never;
+		const onSave = mount();
+		await fireEvent.click(q("encoder-adaptive"));
+		expect(await saveRequest(onSave)).toEqual({ balancer: "fixed" });
+	});
+
+	it("keeps the fallback out for a receiver that reports no ladder yet", async () => {
+		reactiveSources.value = {
+			hardware: "rk3588",
+			sources: [{ ...HDMI_RX, modes: [] }],
+		} as SourcesMessage;
+		reactiveConfig.value = { ...HDMI_SAVED, balancer: "adaptive" } as never;
+		const onSave = mount();
+		await fireEvent.click(q("encoder-adaptive"));
+		expect(await liveViewRequest(onSave)).toEqual({ balancer: "fixed" });
+	});
 });

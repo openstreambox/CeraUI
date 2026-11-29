@@ -1,5 +1,6 @@
 import {
 	activeMediaTypeForModes,
+	evaluateDeviceMode,
 	intersectCaps,
 	MEDIA_TYPE_H264,
 	MEDIA_TYPE_H265,
@@ -547,6 +548,32 @@ function activeCaptureKind(
 ): string | undefined {
 	if (source?.origin !== "capture") return undefined;
 	return governingInputMode(source, inputMode) ?? source.kind;
+}
+
+/**
+ * Whether the save path would accept this encode target for the active source:
+ * the backend's own rule (`device-mode-guard.ts` `verifySaveDeviceMode`) over the
+ * same ladder and governing kind. `undefined` when the source reports no ladder,
+ * because the save path then checks nothing and so cannot vouch for anything.
+ * An absent axis is not checked, exactly as on the save path.
+ */
+export function saveAcceptsDeviceMode(
+	source: StreamSource | undefined,
+	inputMode: InputMode | undefined,
+	target: {
+		resolution: Resolution | undefined;
+		framerate: Framerate | undefined;
+	},
+): boolean | undefined {
+	if (source === undefined || source.modes.length === 0) return undefined;
+	return evaluateDeviceMode({
+		modes: source.modes,
+		kind: activeCaptureKind(source, inputMode),
+		...(target.resolution !== undefined
+			? { resolution: target.resolution }
+			: {}),
+		...(target.framerate !== undefined ? { framerate: target.framerate } : {}),
+	}).supported;
 }
 
 /**

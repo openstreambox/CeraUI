@@ -127,6 +127,7 @@ import {
 	platformCapsForHardware,
 	resolutionOptions,
 	STREAMING_MODE,
+	saveAcceptsDeviceMode,
 	seededAxisSelection,
 } from '$lib/components/streaming/ValidationAdapter';
 import { Button } from '$lib/components/ui/button';
@@ -504,17 +505,44 @@ const frameratePairsOnDevice = $derived(
 		storedResolution === localResolution ||
 		(allowResolution && resolutionMoved),
 );
-// What Save writes for each axis: the operator moved it, or the device stores
-// nothing for it yet and the fallback pairs with what the device keeps.
-const resolutionUnsaved = $derived(
+// A fallback Save would write: the device stores nothing for the axis, and the
+// fallback pairs with what the device keeps.
+const resolutionFallback = $derived(
 	allowResolution &&
-		(resolutionMoved ||
-			(sourcePresent && storedResolution === undefined && resolutionPairsOnDevice)),
+		!resolutionMoved &&
+		sourcePresent &&
+		storedResolution === undefined &&
+		resolutionPairsOnDevice,
+);
+const framerateFallback = $derived(
+	allowFramerate &&
+		!framerateMoved &&
+		sourcePresent &&
+		storedFramerate === undefined &&
+		frameratePairsOnDevice,
+);
+// The backend refuses the WHOLE save when the pair the device would end up with
+// is not one the source delivers, so a fallback the operator never chose must
+// never be what takes their edit down. It is checked by the save path's own rule
+// over the same ladder, and held back when the source reports no ladder at all
+// (a receiver without signal), since nothing then vouches for it.
+const fallbackAccepted = $derived.by(() => {
+	if (!resolutionFallback && !framerateFallback) return true;
+	const writesResolution = (allowResolution && resolutionMoved) || resolutionFallback;
+	const writesFramerate = (allowFramerate && framerateMoved) || framerateFallback;
+	return (
+		saveAcceptsDeviceMode(activeSource, savedConfig?.input_mode, {
+			resolution: writesResolution ? localResolution : storedResolution,
+			framerate: writesFramerate ? localFramerate : storedFramerate,
+		}) === true
+	);
+});
+// What Save writes for each axis: the operator moved it, or an accepted fallback.
+const resolutionUnsaved = $derived(
+	allowResolution && (resolutionMoved || (resolutionFallback && fallbackAccepted)),
 );
 const framerateUnsaved = $derived(
-	allowFramerate &&
-		(framerateMoved ||
-			(sourcePresent && storedFramerate === undefined && frameratePairsOnDevice)),
+	allowFramerate && (framerateMoved || (framerateFallback && fallbackAccepted)),
 );
 
 // Restart-required edits made mid-stream → "applies on next start" badges. The
