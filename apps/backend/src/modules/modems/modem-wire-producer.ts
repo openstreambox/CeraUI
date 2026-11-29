@@ -489,7 +489,12 @@ let lastAuthoritativeCycleAt: number | undefined;
 /** ModemManager is answering when a full roster read succeeded this recently. */
 const SERVICE_ANSWERING_MS = 90_000;
 
-export function noteAuthoritativeModemCycle(complete = true): void {
+/** A cycle listed a modem it has not read yet: nothing may look lost meanwhile. */
+export function noteModemRosterIncomplete(): void {
+	lastAuthoritativeCycleAt = undefined;
+}
+
+export function noteAuthoritativeModemCycle(complete: boolean): void {
 	const wasAnswering = lostModemServiceAnswering();
 	if (complete) lastAuthoritativeCycleAt = Date.now();
 	else lastAuthoritativeCycleAt = undefined;
@@ -575,7 +580,7 @@ function lostModemServiceAnswering(): boolean {
 function lostModemStableKey(ifname: string): string | undefined {
 	const descriptor = getUsbPhysicalDescriptor(ifname);
 	return deriveModemStableKey(
-		descriptor?.idPath ?? getModemIdPath(ifname) ?? descriptor?.usbParent,
+		descriptor?.idPath ?? descriptor?.usbParent ?? getModemIdPath(ifname),
 	);
 }
 

@@ -242,7 +242,7 @@ describe("a lost modem with no measured restart", () => {
 describe("a restart that was refused", () => {
 	test("is asked again after a short wait, not the long cooldown", async () => {
 		let refuse = true;
-		const { rows, advance, restarts, lookups } = harness({
+		const { rows, advance, restarts, lookups, scheduled } = harness({
 			restart: async (target) => {
 				if (refuse) return { kind: "refused", why: "guard" };
 				restarts.push(target);
@@ -255,6 +255,8 @@ describe("a restart that was refused", () => {
 		await flush();
 		expect(lookups).toHaveLength(1);
 		expect(restarts).toEqual([]);
+		// Something asks again on its own, even on a quiet roster.
+		expect(scheduled).toContain(LOST_MODEM_REFUSED_RETRY_MS + 1_000);
 
 		advance(LOST_MODEM_REFUSED_RETRY_MS - 1);
 		rows.read(claimedDell);

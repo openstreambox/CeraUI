@@ -1540,7 +1540,7 @@
 	"network.modem.password": "비밀번호",
 	"network.modem.reconnectNoticeBody": "이 모뎀은 연결되어 있습니다. 이 설정을 적용하면 데이터 연결을 다시 맺으므로 잠시 끊김이 발생합니다.",
 	"network.modem.reconnectNoticeTitle": "적용을 위해 재연결됩니다",
-	"network.modem.refusal.restartUnavailable": "이 모뎀은 네트워크 유형을 바꿀 때 다시 시작하는데 지금은 다시 시작할 수 없어 아무것도 변경되지 않았습니다. 몇 분 후에 다시 시도해 주세요.",
+	"network.modem.refusal.restartUnavailable": "이 모뎀은 네트워크 유형을 바꿀 때 다시 시작하는데 지금은 다시 시작할 수 없어 아무것도 변경되지 않았습니다.",
 	"network.modem.refusal.unsupported": "이 모뎀은 해당 기능을 지원하지 않아 아무것도 변경되지 않았습니다. 다른 모뎀은 가능할 수 있습니다.",
 	"network.modem.refusal.blockedByState": "모뎀이 아직 준비되지 않았습니다. 시작이 끝날 때까지 기다린 뒤 다시 시도하세요.",
 	"network.modem.refusal.credentialNotRequired": "이 기기는 로그인이 필요 없어 아무것도 저장하지 않았습니다.",

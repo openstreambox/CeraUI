@@ -87,6 +87,7 @@ import { broadcastModems } from "./modem-status.ts";
 import {
 	installLostModemRows,
 	noteAuthoritativeModemCycle,
+	noteModemRosterIncomplete,
 	refreshModemIdPaths,
 	setPendingNetworkTypeCheck,
 } from "./modem-wire-producer.ts";
@@ -167,6 +168,7 @@ function reportNetworkTypeAfterRestart(id: ModemId): void {
 	const check = checkNetworkTypeAfterRestart(
 		modemStableKeyForId(id),
 		getModem(id)?.network_type.active ?? null,
+		id,
 	);
 	if (check?.kind !== "not-applied") return;
 	notificationBroadcast(
@@ -305,6 +307,9 @@ async function reconcileModemPresenceLocked(
 
 	const present = new Set<ModemId>(modemList);
 	let presenceChanged = false;
+	// A listed modem not read yet (a new object ModemManager is still probing)
+	// makes the roster incomplete NOW, before its read, which may stall.
+	if (modemList.some((id) => !getModem(id))) noteModemRosterIncomplete();
 
 	for (const id of getModemIds()) {
 		if (!present.has(id)) {

@@ -1540,7 +1540,7 @@
 	"network.modem.password": "パスワード",
 	"network.modem.reconnectNoticeBody": "このモデムは接続中です。これらの設定を適用するとデータ接続を張り直すため、短時間の中断が発生します。",
 	"network.modem.reconnectNoticeTitle": "適用のため再接続します",
-	"network.modem.refusal.restartUnavailable": "このモデムはネットワークの種類を変更するときに再起動しますが、今は再起動できないため、何も変更されていません。数分後にもう一度お試しください。",
+	"network.modem.refusal.restartUnavailable": "このモデムはネットワークの種類を変更するときに再起動しますが、今は再起動できないため、何も変更されていません。",
 	"network.modem.refusal.unsupported": "このモデムはそれに対応していないため、何も変更されませんでした。別のモデムなら可能な場合があります。",
 	"network.modem.refusal.blockedByState": "モデムはまだその準備ができていません。起動が終わるまで待ってから、もう一度お試しください。",
 	"network.modem.refusal.credentialNotRequired": "このデバイスにログインは不要なため、何も保存されませんでした。",

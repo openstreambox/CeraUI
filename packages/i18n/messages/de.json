@@ -1655,7 +1655,7 @@
 	"network.modem.password": "Passwort",
 	"network.modem.reconnectNoticeBody": "Dieses Modem ist verbunden. Diese Einstellungen anzuwenden baut seine Datenverbindung neu auf — rechne mit einer kurzen Unterbrechung.",
 	"network.modem.reconnectNoticeTitle": "Neuverbindung zum Anwenden",
-	"network.modem.refusal.restartUnavailable": "Dieses Modem startet neu, um den Netztyp zu ändern, und kann gerade nicht neu starten. Es wurde nichts geändert. Versuch es in ein paar Minuten noch einmal.",
+	"network.modem.refusal.restartUnavailable": "Dieses Modem startet neu, um den Netztyp zu ändern, und dieser Neustart ist gerade nicht möglich. Es wurde nichts geändert.",
 	"network.modem.refusal.unsupported": "Dieses Modem unterstützt das nicht, es wurde also nichts geändert. Ein anderes Modem kann es vielleicht.",
 	"network.modem.refusal.blockedByState": "Das Modem ist dafür noch nicht bereit. Warte, bis es hochgefahren ist, und versuche es erneut.",
 	"network.modem.refusal.credentialNotRequired": "Dieses Gerät braucht keine Anmeldung, es wurde also keine gespeichert.",

@@ -1687,7 +1687,7 @@
 	"network.modem.password": "كلمة المرور",
 	"network.modem.reconnectNoticeBody": "هذا المودم متصل. تطبيق هذه الإعدادات يعيد إنشاء اتصال البيانات، لذا توقّع انقطاعًا قصيرًا.",
 	"network.modem.reconnectNoticeTitle": "سيُعاد الاتصال لتطبيق التغييرات",
-	"network.modem.refusal.restartUnavailable": "يُعاد تشغيل هذا المودم لتغيير نوع الشبكة، ولا يمكن إعادة تشغيله الآن، لذا لم يتغير شيء. حاول مرة أخرى بعد بضع دقائق.",
+	"network.modem.refusal.restartUnavailable": "يُعاد تشغيل هذا المودم لتغيير نوع الشبكة، ولا يمكن إعادة تشغيله الآن، لذا لم يتغير شيء.",
 	"network.modem.refusal.unsupported": "لا يدعم هذا المودم ذلك، لذا لم يتغيّر شيء. قد يدعمه مودم آخر.",
 	"network.modem.refusal.blockedByState": "المودم ليس جاهزًا لذلك بعد. انتظر حتى ينتهي من الإقلاع ثم حاول مرة أخرى.",
 	"network.modem.refusal.credentialNotRequired": "لا يحتاج هذا الجهاز إلى تسجيل دخول، لذا لم يُحفظ أي منها.",

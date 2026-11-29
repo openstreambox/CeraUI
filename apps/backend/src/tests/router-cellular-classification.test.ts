@@ -8,7 +8,7 @@
  * someone made up could not have caught the case this suite exists for.
  */
 
-import { beforeEach, describe, expect, it } from "bun:test";
+import { beforeEach, describe, expect, it, spyOn } from "bun:test";
 
 import { deriveModemStableKey } from "@ceraui/rpc/schemas";
 
@@ -16,11 +16,19 @@ import { initCellularStack } from "../modules/cellular/cellular-stack.ts";
 import { getUdevProvisionalCache } from "../modules/cellular/udev-provisional-cache.ts";
 import { getConfig } from "../modules/config.ts";
 import {
+	discoverModems,
+	setModemPresenceDepsForTest,
+} from "../modules/modems/modem-update-loop.ts";
+import {
 	buildProjectedModemsMessage,
+	installLostModemRows,
 	lostModemClaims,
 	lostModemStillLost,
 	noteAuthoritativeModemCycle,
+	refreshModemIdPaths,
 	resetModemWireProducer,
+	setModemIdPathReader,
+	setPendingNetworkTypeCheck,
 } from "../modules/modems/modem-wire-producer.ts";
 import { removeModem, setModem } from "../modules/modems/modems-state.ts";
 import {
@@ -51,6 +59,7 @@ import {
 	type UsbNetDevice,
 } from "../modules/network/usb-net-classifier.ts";
 import { setForwardActive } from "../modules/streaming/forward-activity.ts";
+import { setMutationBlocks } from "../modules/streaming/lifecycle-admission.ts";
 
 // ── Captured hardware ───────────────────────────────────────────────────────
 
@@ -1039,6 +1048,10 @@ eth0: flags=4163<UP,BROADCAST,RUNNING,MULTICAST>  mtu 1500
 
 		function cleanup(): void {
 			setForwardActive(false);
+			setMutationBlocks([]);
+			setModemPresenceDepsForTest(null);
+			setPendingNetworkTypeCheck(undefined);
+			setModemIdPathReader(null);
 			delete getConfig().fm350_internal_calls;
 			removeModem(7);
 			resetModemWireProducer();
@@ -1093,6 +1106,120 @@ eth0: flags=4163<UP,BROADCAST,RUNNING,MULTICAST>  mtu 1500
 			} finally {
 				cleanup();
 			}
+		});
+
+		it("refuses for a key that is no longer this interface's", async () => {
+			await lostFm350();
+			try {
+				expect(lostModemStillLost("enx000011121314", `${key}-other`)).toBe(
+					false,
+				);
+			} finally {
+				cleanup();
+			}
+		});
+
+		it("refuses while a block for this device holds it, even under another key", async () => {
+			await lostFm350();
+			try {
+				setMutationBlocks([
+					{
+						stableKey: "usb:elsewhere",
+						unitLinkId: "lnk-elsewhere",
+						deviceVidPid: "0e8d:7127",
+						refusal: "mutation_blocked",
+						blocksStreaming: false,
+					},
+				]);
+				expect(lostModemStillLost("enx000011121314", key)).toBe(false);
+			} finally {
+				cleanup();
+			}
+		});
+
+		it("refuses as soon as a roster read lists a modem it has not read yet", async () => {
+			await lostFm350();
+			let duringRead: boolean | undefined;
+			try {
+				setModemPresenceDepsForTest({
+					listModems: async () => [3],
+					// The new object's detail read stalls or fails.
+					registerModem: async () => {
+						duringRead = lostModemStillLost("enx000011121314", key);
+					},
+					refreshStatus: async () => {},
+					refreshIdPaths: async () => {},
+				});
+				await discoverModems();
+				expect(duringRead).toBe(false);
+				expect(lostModemStillLost("enx000011121314", key)).toBe(false);
+			} finally {
+				cleanup();
+			}
+		});
+
+		it("runs the post-restart network-type check on every completed cycle", async () => {
+			await lostFm350();
+			let checks = 0;
+			try {
+				setPendingNetworkTypeCheck(() => {
+					checks++;
+				});
+				noteAuthoritativeModemCycle(true);
+				noteAuthoritativeModemCycle(true);
+				expect(checks).toBe(2);
+			} finally {
+				cleanup();
+			}
+		});
+
+		it("re-evaluates waiting rows when the modem service answers again", async () => {
+			await lostFm350();
+			const clock = spyOn(Date, "now");
+			let now = Date.now();
+			clock.mockImplementation(() => now);
+			let broadcasts = 0;
+			try {
+				installLostModemRows(() => {
+					broadcasts++;
+				})();
+				buildProjectedModemsMessage();
+				noteAuthoritativeModemCycle(false);
+				now += 10 * 60_000;
+				buildProjectedModemsMessage();
+				const before = broadcasts;
+				// The service answers again: rows that waited through it re-evaluate
+				// without any other change to the roster or the interfaces.
+				noteAuthoritativeModemCycle(true);
+				expect(broadcasts).toBeGreaterThan(before);
+			} finally {
+				clock.mockRestore();
+				cleanup();
+			}
+		});
+
+		it("keys the interface by the sweep's own reading, not a stale cached map", async () => {
+			await lostFm350();
+			try {
+				setModemIdPathReader(
+					async () =>
+						new Map([["enx000011121314", "platform-old-device-usb-0:9"]]),
+				);
+				await refreshModemIdPaths();
+				expect(lostModemStillLost("enx000011121314", key)).toBe(true);
+			} finally {
+				cleanup();
+			}
+		});
+
+		it("withholds the port role while the bus could not be read", async () => {
+			processIfconfigOutput(FM350_AND_ETH0);
+			await refreshUsbNetMarkers(["eth0"], fixtureDeps(BENCH_TREE_2026_08_17));
+			const enx = getNetworkInterfaces().enx000011121314;
+			if (enx === undefined) throw new Error("fixture interface missing");
+			enx.usb = false;
+			enx.busUnreadable = true;
+			expect(isEthernetRoleWithheld("enx000011121314")).toBe(true);
 		});
 
 		it("counts a modem only the mmcli state names as claimed, never lost", async () => {

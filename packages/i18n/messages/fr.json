@@ -1663,7 +1663,7 @@
 	"network.modem.password": "Mot de passe",
 	"network.modem.reconnectNoticeBody": "Ce modem est connecté. Appliquer ces réglages rétablit sa connexion de données ; attendez-vous à une brève interruption.",
 	"network.modem.reconnectNoticeTitle": "Reconnexion pour appliquer",
-	"network.modem.refusal.restartUnavailable": "Ce modem redémarre pour changer de type de réseau et ne peut pas redémarrer pour le moment : rien n'a été modifié. Réessayez dans quelques minutes.",
+	"network.modem.refusal.restartUnavailable": "Ce modem redémarre pour changer de type de réseau, et ce redémarrage n'est pas possible pour le moment : rien n'a été modifié.",
 	"network.modem.refusal.unsupported": "Ce modem ne prend pas cela en charge, rien n'a donc été modifié. Un autre modem le pourra peut-être.",
 	"network.modem.refusal.blockedByState": "Le modem n'est pas encore prêt pour cela. Attendez la fin de son démarrage, puis réessayez.",
 	"network.modem.refusal.credentialNotRequired": "Cet appareil n'a besoin d'aucune connexion, aucune n'a donc été enregistrée.",

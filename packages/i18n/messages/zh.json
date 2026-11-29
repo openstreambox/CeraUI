@@ -1540,7 +1540,7 @@
 	"network.modem.password": "密码",
 	"network.modem.reconnectNoticeBody": "此调制解调器已连接。应用这些设置会重新建立数据连接，因此会出现短暂中断。",
 	"network.modem.reconnectNoticeTitle": "将重新连接以应用设置",
-	"network.modem.refusal.restartUnavailable": "此调制解调器更改网络类型时需要重启，但现在无法重启，因此未做任何更改。请几分钟后重试。",
+	"network.modem.refusal.restartUnavailable": "此调制解调器更改网络类型时需要重启，但现在无法重启，因此未做任何更改。",
 	"network.modem.refusal.unsupported": "此调制解调器不支持该操作，因此未做任何更改。换一个调制解调器也许可以。",
 	"network.modem.refusal.blockedByState": "调制解调器尚未就绪。请等待其启动完成后重试。",
 	"network.modem.refusal.credentialNotRequired": "此设备无需登录，因此未保存任何登录信息。",

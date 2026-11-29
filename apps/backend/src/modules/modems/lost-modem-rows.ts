@@ -259,12 +259,17 @@ export class LostModemRows {
 					deps.stillLost(ifname, stableKey),
 				);
 				if (result.kind === "refused") {
-					// Nothing was written: ask again soon, not after the long cooldown.
+					// Nothing was written: ask again soon, not after the long cooldown,
+					// and make sure something asks, also on a quiet roster.
 					this.#attempted.set(
 						stableKey,
 						now -
 							LOST_MODEM_AUTO_RESTART_COOLDOWN_MS +
 							LOST_MODEM_REFUSED_RETRY_MS,
+					);
+					deps.schedule(
+						() => deps.rebroadcast(),
+						LOST_MODEM_REFUSED_RETRY_MS + 1_000,
 					);
 				}
 			} catch {

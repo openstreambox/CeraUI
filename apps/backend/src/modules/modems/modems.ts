@@ -432,6 +432,7 @@ export interface NetworkTypeRestartDeps {
 		stableKey: string,
 		requested: string,
 		label: string,
+		previousId: number,
 	) => void;
 }
 
@@ -442,8 +443,14 @@ const realNetworkTypeRestartDeps: NetworkTypeRestartDeps = {
 	resolve: (ifname, stableKey) => resolveUsbRestartTarget(ifname, stableKey),
 	readable: (ifname) => usbDeviceReadable(ifname),
 	claim: (target) => claimUsbRestart(target),
-	expect: (stableKey, requested, label) =>
-		expectNetworkTypeAfterRestart(stableKey, requested, label),
+	expect: (stableKey, requested, label, previousId) =>
+		expectNetworkTypeAfterRestart(
+			stableKey,
+			requested,
+			label,
+			Date.now(),
+			previousId,
+		),
 };
 
 let defaultNetworkTypeRestartDeps: NetworkTypeRestartDeps =
@@ -760,6 +767,7 @@ async function applyModemConfigClaimed(
 					restartPlan.target.stableKey,
 					msg.network_type,
 					modem.model?.trim() || modem.name,
+					msg.device,
 				);
 				restarting = true;
 			} else {

@@ -289,19 +289,23 @@ describe("every other modem keeps the plain write", () => {
 describe("the network type a restarted modem comes back with", () => {
 	test("is reported as applied when it matches the request", () => {
 		expectNetworkTypeAfterRestart(KEY, "4g", "FM350-GL", 0);
-		expect(checkNetworkTypeAfterRestart(KEY, "4g", 80_000)).toEqual({
+		expect(checkNetworkTypeAfterRestart(KEY, "4g", undefined, 80_000)).toEqual({
 			kind: "applied",
 			label: "FM350-GL",
 		});
 		// Answered once.
-		expect(checkNetworkTypeAfterRestart(KEY, "4g", 90_000)).toBeUndefined();
+		expect(
+			checkNetworkTypeAfterRestart(KEY, "4g", undefined, 90_000),
+		).toBeUndefined();
 	});
 
 	test("is reported as not applied when the module kept its previous modes", () => {
 		// Measured: the timed-out write was not stored, and the FM350 came back on
 		// 3G/4G/5G with 4G preferred.
 		expectNetworkTypeAfterRestart(KEY, "4g", "FM350-GL", 0);
-		expect(checkNetworkTypeAfterRestart(KEY, "5g4g3g", 73_000)).toEqual({
+		expect(
+			checkNetworkTypeAfterRestart(KEY, "5g4g3g", undefined, 73_000),
+		).toEqual({
 			kind: "not-applied",
 			label: "FM350-GL",
 			requested: "4g",
@@ -311,20 +315,37 @@ describe("the network type a restarted modem comes back with", () => {
 
 	test("waits for a reading that has a mode, rather than calling the first one", () => {
 		expectNetworkTypeAfterRestart(KEY, "4g", "FM350-GL", 0);
-		expect(checkNetworkTypeAfterRestart(KEY, null, 70_000)).toBeUndefined();
-		expect(checkNetworkTypeAfterRestart(KEY, "4g", 80_000)).toEqual({
+		expect(
+			checkNetworkTypeAfterRestart(KEY, null, undefined, 70_000),
+		).toBeUndefined();
+		expect(checkNetworkTypeAfterRestart(KEY, "4g", undefined, 80_000)).toEqual({
+			kind: "applied",
+			label: "FM350-GL",
+		});
+	});
+
+	test("ignores the pre-restart modem object, which may still be listed", () => {
+		// A module restart always comes back under a new ModemManager index.
+		expectNetworkTypeAfterRestart(KEY, "4g", "FM350-GL", 0, 0);
+		expect(
+			checkNetworkTypeAfterRestart(KEY, "5g4g3g", 0, 20_000),
+		).toBeUndefined();
+		expect(checkNetworkTypeAfterRestart(KEY, "4g", 1, 80_000)).toEqual({
 			kind: "applied",
 			label: "FM350-GL",
 		});
 	});
 
 	test("says nothing for a modem no restart was waiting on, or one long gone", () => {
-		expect(checkNetworkTypeAfterRestart(KEY, "4g", 0)).toBeUndefined();
+		expect(
+			checkNetworkTypeAfterRestart(KEY, "4g", undefined, 0),
+		).toBeUndefined();
 		expectNetworkTypeAfterRestart(KEY, "4g", "FM350-GL", 0);
 		expect(
 			checkNetworkTypeAfterRestart(
 				KEY,
 				"5g4g3g",
+				undefined,
 				NETWORK_TYPE_CHECK_BOUND_MS + 1,
 			),
 		).toBeUndefined();

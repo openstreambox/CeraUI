@@ -35,6 +35,12 @@ interface Expectation {
 	readonly requested: string;
 	readonly label: string;
 	readonly at: number;
+	/**
+	 * ModemManager's index for the modem before the restart. A module restart
+	 * always comes back under a new index, so the old object (still listed
+	 * while ModemManager catches up) never answers for the restarted one.
+	 */
+	readonly previousId?: number;
 }
 
 export type NetworkTypeCheck =
@@ -53,8 +59,14 @@ export function expectNetworkTypeAfterRestart(
 	requested: string,
 	label: string,
 	now: number = Date.now(),
+	previousId?: number,
 ): void {
-	expected.set(stableKey, { requested, label, at: now });
+	expected.set(stableKey, {
+		requested,
+		label,
+		at: now,
+		...(previousId !== undefined ? { previousId } : {}),
+	});
 }
 
 /**
@@ -64,6 +76,7 @@ export function expectNetworkTypeAfterRestart(
 export function checkNetworkTypeAfterRestart(
 	stableKey: string | undefined,
 	active: string | null,
+	id?: number,
 	now: number = Date.now(),
 ): NetworkTypeCheck | undefined {
 	if (stableKey === undefined) return undefined;
@@ -73,8 +86,11 @@ export function checkNetworkTypeAfterRestart(
 		expected.delete(stableKey);
 		return undefined;
 	}
-	// A first read that has no mode yet decides nothing; a later one will.
+	// A first read that has no mode yet decides nothing; a later one will. The
+	// pre-restart object decides nothing either.
 	if (active === null) return undefined;
+	if (entry.previousId !== undefined && id === entry.previousId)
+		return undefined;
 	expected.delete(stableKey);
 	if (active === entry.requested) {
 		logger.info("modem came back on the requested network type", {

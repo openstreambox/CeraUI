@@ -1694,7 +1694,7 @@
 	"network.modem.password": "Contraseña",
 	"network.modem.reconnectNoticeBody": "Este módem está conectado. Aplicar estos ajustes restablece su conexión de datos, así que espera una breve interrupción.",
 	"network.modem.reconnectNoticeTitle": "Se reconectará para aplicar",
-	"network.modem.refusal.restartUnavailable": "Este módem se reinicia para cambiar su tipo de red y ahora no puede reiniciarse, así que no se cambió nada. Inténtalo de nuevo en unos minutos.",
+	"network.modem.refusal.restartUnavailable": "Este módem se reinicia para cambiar su tipo de red y ese reinicio no es posible ahora, así que no se cambió nada.",
 	"network.modem.refusal.unsupported": "Este módem no admite eso, así que no se cambió nada. Puede que otro módem sí.",
 	"network.modem.refusal.blockedByState": "El módem todavía no está listo para eso. Espera a que termine de arrancar e inténtalo de nuevo.",
 	"network.modem.refusal.credentialNotRequired": "Este dispositivo no necesita inicio de sesión, así que no se guardó ninguno.",
