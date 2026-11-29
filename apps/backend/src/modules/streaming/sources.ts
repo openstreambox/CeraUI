@@ -1352,14 +1352,18 @@ export interface EngineDeviceCacheDeps {
 	fetchEngineDevices: () => Promise<ListDevicesResult>;
 }
 
-/** Counts audio-list commits, so a slower refresh never replaces a newer one. */
-let engineAudioCommits = 0;
-/** Has the engine answered since the last kernel card scan? */
-let engineAudioEvidence = false;
+// Audio-list ordering and provenance. Each probe is numbered when it is
+// DISPATCHED and records the kernel card scan it began under, so a reply that
+// arrives late never replaces a newer one, and a reply begun before a new card
+// scan never becomes that scan's evidence.
+let audioProbeSequence = 0;
+let appliedAudioSequence = 0;
+let audioCardScan = 0;
+let observedAudioCardScan = -1;
 
 /** A new kernel card scan needs a new engine answer before it counts. */
 export function forgetEngineAudioEvidence(): void {
-	engineAudioEvidence = false;
+	audioCardScan += 1;
 }
 
 const defaultEngineDeviceCacheDeps: EngineDeviceCacheDeps = {
@@ -1375,7 +1379,9 @@ export function getEngineDeviceCache(): CaptureDevice[] {
 export function getObservedEngineAudioDevices():
 	| readonly EngineAudioDevice[]
 	| undefined {
-	return engineAudioEvidence ? engineAudioDeviceCache : undefined;
+	return observedAudioCardScan === audioCardScan
+		? engineAudioDeviceCache
+		: undefined;
 }
 
 /** The last-known engine `list-devices` AUDIO entries (synchronous; may be empty). */
@@ -1387,6 +1393,8 @@ export function getEngineAudioDevices(): EngineAudioDevice[] {
 interface EngineDeviceProbe {
 	devices: CaptureDevice[];
 	audio: EngineAudioDevice[];
+	audioSequence: number;
+	audioScan: number;
 	// The operator-write token as it stood when this probe was DISPATCHED, so a
 	// round-trip that was already in flight when a selection was saved commits a
 	// view that is correctly marked older than that selection.
@@ -1405,6 +1413,9 @@ async function probeEngineDevices(
 	current: () => boolean = () => true,
 ): Promise<EngineDeviceProbe | undefined> {
 	const selectionToken = sourceSelectionToken;
+	audioProbeSequence += 1;
+	const audioSequence = audioProbeSequence;
+	const audioScan = audioCardScan;
 	try {
 		const result = await deps.fetchEngineDevices();
 		// A caller torn down while the probe was in flight keeps nothing, not
@@ -1427,6 +1438,8 @@ async function probeEngineDevices(
 		return {
 			devices,
 			selectionToken,
+			audioSequence,
+			audioScan,
 			// Parallel AUDIO cache (T4): an EXPLICIT field copy of the audio entries
 			// that preserves the producer-owned join keys verbatim. It is NOT routed
 			// through the video whitelist copy above or `fromEngineDevice()`, both of
@@ -1561,21 +1574,14 @@ export function setEngineAudioChangeHandler(
  */
 function commitEngineDevices(
 	devices: readonly CaptureDevice[],
-	audio?: readonly EngineAudioDevice[],
+	audio?: Pick<EngineDeviceProbe, "audio" | "audioSequence" | "audioScan">,
 	viewSelectionToken: number = sourceSelectionToken,
 	// The committing caller's guard, carried into the queued audio re-resolve.
 	current: () => boolean = () => true,
 ): void {
 	engineDeviceCache = [...devices];
 	engineViewSelectionToken = viewSelectionToken;
-	let audioChanged = false;
-	if (audio !== undefined) {
-		engineAudioCommits += 1;
-		engineAudioEvidence = true;
-		const next = JSON.stringify(audio);
-		audioChanged = next !== JSON.stringify(engineAudioDeviceCache);
-		engineAudioDeviceCache = [...audio];
-	}
+	const audioChanged = audio !== undefined && commitEngineAudioDevices(audio);
 	recordObservedDevices(engineDeviceCache);
 	// Deliberately on EVERY commit, not only a changed one: a transient
 	// `timing is invalid` dmesg line raises the notification while the engine's
@@ -1593,17 +1599,32 @@ function commitEngineDevices(
 export async function refreshEngineAudioDevices(
 	deps: EngineDeviceCacheDeps = defaultEngineDeviceCacheDeps,
 ): Promise<boolean> {
-	const seen = engineAudioCommits;
 	const probe = await probeEngineDevices(deps);
 	if (probe === undefined) return false;
-	if (engineAudioCommits !== seen) return true;
-	engineAudioCommits += 1;
-	engineAudioEvidence = true;
+	if (commitEngineAudioDevices(probe)) engineAudioChangeHandler(() => true);
+	return true;
+}
+
+/**
+ * Apply an answered audio list unless a later-dispatched one already applied, or
+ * the current card scan already has evidence and this reply began before it.
+ * Resolves whether the applied list changed.
+ */
+function commitEngineAudioDevices(
+	probe: Pick<EngineDeviceProbe, "audio" | "audioSequence" | "audioScan">,
+): boolean {
+	const hadEvidence = observedAudioCardScan === audioCardScan;
+	if (
+		probe.audioSequence < appliedAudioSequence ||
+		(hadEvidence && probe.audioScan !== audioCardScan)
+	)
+		return false;
+	appliedAudioSequence = probe.audioSequence;
+	observedAudioCardScan = probe.audioScan;
 	const changed =
 		JSON.stringify(probe.audio) !== JSON.stringify(engineAudioDeviceCache);
 	engineAudioDeviceCache = [...probe.audio];
-	if (changed) engineAudioChangeHandler(() => true);
-	return true;
+	return changed;
 }
 
 /**
@@ -1621,12 +1642,7 @@ export async function tryRefreshEngineDeviceCache(
 	const probe = await probeEngineDevices(deps, current);
 	// A caller torn down while the probe was in flight commits nothing.
 	if (probe === undefined || !current()) return false;
-	commitEngineDevices(
-		probe.devices,
-		probe.audio,
-		probe.selectionToken,
-		current,
-	);
+	commitEngineDevices(probe.devices, probe, probe.selectionToken, current);
 	return true;
 }
 
@@ -1649,8 +1665,8 @@ export async function refreshEngineDeviceCache(
 export function resetEngineDeviceCache(): void {
 	engineDeviceCache = [];
 	engineAudioDeviceCache = [];
-	engineAudioCommits = 0;
-	engineAudioEvidence = false;
+	appliedAudioSequence = audioProbeSequence;
+	observedAudioCardScan = -1;
 	sessionSeenDeviceSnapshots.clear();
 	lastEngineVideoDevices.clear();
 	lastBroadcastSources = undefined;
@@ -2002,7 +2018,7 @@ export async function refreshSourcesForHotplug(
 	}
 	commitEngineDevices(
 		mergeObservedWithProbe(observed, probe.devices),
-		probe.audio,
+		probe,
 		probe.selectionToken,
 	);
 	broadcastSources();
@@ -2067,7 +2083,7 @@ async function runSignalRecheck(
 	if (probe === undefined) return;
 	commitEngineDevices(
 		mergeObservedWithProbe(observed, probe.devices),
-		probe.audio,
+		probe,
 		probe.selectionToken,
 	);
 	broadcastSourcesIfChanged();

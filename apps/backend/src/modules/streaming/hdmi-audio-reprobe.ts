@@ -145,6 +145,15 @@ function engineSeesHdmiSignal(
 	return hdmi.some((device) => (device.caps?.length ?? 0) > 0);
 }
 
+/** Is a probe now outside the interval or the episode budget? */
+function throttled(deps: HdmiAudioReprobeDeps): boolean {
+	return (
+		(lastProbeAt !== undefined &&
+			deps.now() - lastProbeAt < HDMI_AUDIO_REPROBE_INTERVAL_MS) ||
+		probesThisEpisode >= HDMI_AUDIO_REPROBES_PER_EPISODE
+	);
+}
+
 function endEpisode(): void {
 	probesThisEpisode = 0;
 }
@@ -224,15 +233,13 @@ export async function ensureHdmiAudioCard(
 		if (probeInFlight !== undefined) return await probeInFlight;
 		const fresh = origin === "start";
 		if (!fresh) {
+			// A signal loss ends the episode whether or not the card is listed.
+			const signal = engineSeesHdmiSignal(deps.engineVideoDevices());
+			if (signal === false) endEpisode();
 			const cached = await deps.engineCardIds(false);
 			if (cached === undefined) return "not-applicable";
 			if (HDMI_CARD_IDS.some((id) => cached.has(id))) return "listed";
-			const signal = engineSeesHdmiSignal(deps.engineVideoDevices());
-			if (signal !== true) {
-				if (signal === false) endEpisode();
-				return "absent";
-			}
-			if (deps.isStreaming()) return "absent";
+			if (signal !== true || deps.isStreaming()) return "absent";
 		}
 		const card = recordableHdmiCard(await deps.scanCards());
 		if (card === undefined) return "not-applicable";
@@ -249,21 +256,23 @@ export async function ensureHdmiAudioCard(
 		}
 		// A probe another caller started meanwhile answers this one too.
 		if (probeInFlight !== undefined) return await probeInFlight;
-		const now = deps.now();
-		if (
-			(lastProbeAt !== undefined &&
-				now - lastProbeAt < HDMI_AUDIO_REPROBE_INTERVAL_MS) ||
-			probesThisEpisode >= HDMI_AUDIO_REPROBES_PER_EPISODE
-		)
-			return "absent";
+		if (throttled(deps)) return "absent";
 		// Everything above awaited, so ask the engine once more right before the
 		// `remove`: the card may have come back (an image-side helper for the same
 		// race), and on the recheck a stream may have started meanwhile.
 		const latest = await deps.engineCardIds(true);
 		if (latest === undefined) return "not-applicable";
 		if (latest.has(card.id)) return "listed";
-		if (!fresh && deps.isStreaming()) return "absent";
 		if (probeInFlight !== undefined) return await probeInFlight;
+		// The same three answers again, after the last await: the budget, a
+		// stream that started, and (on the recheck) the signal.
+		if (throttled(deps)) return "absent";
+		if (
+			!fresh &&
+			(deps.isStreaming() ||
+				engineSeesHdmiSignal(deps.engineVideoDevices()) !== true)
+		)
+			return "absent";
 		probeInFlight = probeCard(card, deps);
 		try {
 			return await probeInFlight;

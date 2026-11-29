@@ -918,13 +918,15 @@ async function handleSelectAudioSource(selection: string) {
 
 // "Use No audio" from a start refusal silences the whole stream, so the saved
 // mix goes with the pick instead of sending its other inputs.
+// The pick shows only once saved: a failed save leaves the previous pick in
+// view, so a retried Start never shows "No audio" over a different saved pick.
 async function useNoAudio() {
 	const asrc = 'No audio';
-	handleAudioSelectionApplied(asrc);
 	markPending('asrc', asrc);
 	try {
 		const result = await rpc.streaming.setConfig({ asrc, audio_inputs: null });
-		if (!result.success) toast.error(m["notifications.saveFailed"]());
+		if (result.success) handleAudioSelectionApplied(asrc);
+		else toast.error(m["notifications.saveFailed"]());
 	} catch {
 		toast.error(m["notifications.saveFailed"]());
 	} finally {
