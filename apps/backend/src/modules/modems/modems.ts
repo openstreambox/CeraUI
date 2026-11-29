@@ -74,7 +74,11 @@ import {
 import { broadcastModems } from "./modem-status.ts";
 import { getModem, type Modem, type ModemConfig } from "./modems-state.ts";
 import { tryClaimNetworkModeWrite } from "./network-mode-slot.ts";
-import type { RequestedFamily } from "./subscription-policy.ts";
+import {
+	type RequestedFamily,
+	selectSubscription,
+	subscriptionEvidenceFromModem,
+} from "./subscription-policy.ts";
 import type { InitialEpsSettings } from "./transport-policy.ts";
 import {
 	type InternalContext,
@@ -116,9 +120,24 @@ export type ModemsMessage = {
 	modems: ModemConfigMessage | ModemScanMessage;
 };
 
+/** The carrier table's APN for the SIM a modem holds right now. */
+export type CarrierApn = { readonly apn: string; readonly simId: string };
+
+async function readCarrierApn(device: number): Promise<CarrierApn | undefined> {
+	const sim = await readReadyModemSim(device);
+	if (sim === undefined || sim === "unreadable") return undefined;
+	const choice = selectSubscription(subscriptionEvidenceFromModem(sim));
+	if (choice.state === "unknown") return undefined;
+	return {
+		apn: choice.policy.apn,
+		simId: sim.simInfo["sim.properties.iccid"],
+	};
+}
+
 async function updateModemConnection(
 	connectionUuid: ConnectionUUID,
 	config: ModemConfig,
+	carrier?: CarrierApn,
 ) {
 	// The profile write already runs under the caller's lifecycle lease/journal.
 	const connections = await getGsmConnections();
@@ -134,6 +153,45 @@ async function updateModemConnection(
 				}
 			: undefined;
 	const before = identity ? await readCarrierIntent(identity) : undefined;
+	// Automatic APN on a SIM the carrier table knows: CeraUI applies the row's
+	// APN itself, exactly as the carrier takeover would on its next pass
+	// (`automatic-carrier-profile.ts`, scope "apn"), so the reconnect this save
+	// may cause never dials NetworkManager's own lookup (`vzwims` on Verizon).
+	if (
+		identity &&
+		config.autoconfig &&
+		carrier !== undefined &&
+		carrier.simId === identity.simId &&
+		resolveGsmAutoconfigSupport()
+	) {
+		const carrierConfig = {
+			...sanitizeModemConfigForNetworkManager({
+				...config,
+				autoconfig: false,
+				apn: carrier.apn,
+				username: "",
+				password: "",
+			}),
+			...(await automaticProfileConnectionFlags(identity, true)),
+		};
+		await writeCarrierIntent(
+			identity,
+			newCarrierIntent(identity, "automatic", carrier.apn),
+		);
+		try {
+			const written = await nmConnSetFields(connectionUuid, carrierConfig);
+			if (!written) {
+				await writeCarrierIntent(identity, before);
+				return false;
+			}
+			Object.assign(config, { apn: carrier.apn, username: "", password: "" });
+			resetGsmConnections();
+			return true;
+		} catch (error) {
+			await writeCarrierIntent(identity, before);
+			throw error;
+		}
+	}
 	const nmConfig = {
 		...sanitizeModemConfigForNetworkManager(config),
 		...(identity
@@ -215,6 +273,7 @@ export type ModemApplyDeps = {
 	readonly writeConnection: (
 		connectionUuid: ConnectionUUID,
 		config: ModemConfig,
+		carrier?: CarrierApn,
 	) => Promise<boolean>;
 	readonly readConnectionHold: (
 		connectionUuid: ConnectionUUID,
@@ -230,6 +289,8 @@ export type ModemApplyDeps = {
 		preferred: string,
 	) => Promise<unknown>;
 	readonly autoconfigSupported: () => boolean;
+	/** The carrier table's APN for the modem's SIM; absent: none is applied. */
+	readonly carrierApn?: (device: number) => Promise<CarrierApn | undefined>;
 };
 
 export const defaultModemApplyDeps: ModemApplyDeps = {
@@ -239,6 +300,7 @@ export const defaultModemApplyDeps: ModemApplyDeps = {
 	disconnect: nmDisconnect,
 	setNetworkTypes: mmSetNetworkTypes,
 	autoconfigSupported: resolveGsmAutoconfigSupport,
+	carrierApn: readCarrierApn,
 };
 
 /**
@@ -409,7 +471,12 @@ async function applyModemConfigClaimed(
 		updatedConfig,
 		autoconfigSupported,
 	);
-	const written = await deps.writeConnection(connUuid, updatedConfig);
+	// Read before the write, so the write itself never waits on mmcli.
+	const carrier =
+		nextFields.autoconfig && deps.carrierApn
+			? await deps.carrierApn(msg.device).catch(() => undefined)
+			: undefined;
+	const written = await deps.writeConnection(connUuid, updatedConfig, carrier);
 	if (written) {
 		// This preserves the 'conn' UUID value
 		Object.assign(modemConfig, updatedConfig);

@@ -92,6 +92,22 @@ describe("subscription policy", () => {
 			}
 		}
 	});
+	test("a Dark Star SIM, whose SPN is the network's name, gets ereseller", () => {
+		// Board read, 29 Nov 2026: US Mobile's AT&T SIM reports "Dark Star".
+		for (const homePlmn of ["310280", "310410"])
+			expect(selectSubscription({ homePlmn, spn: "Dark Star" })).toMatchObject({
+				state: "recognized",
+				policy: { apn: "ereseller" },
+			});
+	});
+	test("every network the provider database files under Verizon is Verizon's row", () => {
+		// NetworkManager's lookup gives `vzwims` for each of these.
+		for (const homePlmn of ["310010", "310011", "310012", "311481", "311489"])
+			expect(selectSubscription({ homePlmn })).toMatchObject({
+				state: "not-qualified",
+				policy: { key: "verizon", apn: "vzwinternet" },
+			});
+	});
 	test("Verizon recognition is explicitly unqualified", () => {
 		for (const homePlmn of ["310590", "310890", "311270", "311480", "312770"]) {
 			expect(selectSubscription({ homePlmn })).toMatchObject({

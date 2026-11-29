@@ -173,14 +173,36 @@ export async function restoreAutomaticCarrierProfile(
 	return sameCarrierIntent(intent, inverse.intent) ? "restored" : "failed";
 }
 
+/**
+ * How much of a carrier row a profile takes.
+ *
+ * - `apn-and-family`: the row's APN and its bearer family, for a qualified row
+ *   on a transport an adapter admits (`automaticBearerFamilyEligible`).
+ * - `apn`: the row's APN only, on every other transport and for a row that is
+ *   not qualified. The APN is a fact about the subscription, not the modem,
+ *   and the alternative is NetworkManager's own lookup, which takes the first
+ *   "internet" APN the provider database files under the serving network:
+ *   `vzwims` (Verizon's IMS APN) for every Verizon SIM, and another MVNO's
+ *   phone APN (`NXTGENPHONE`) on AT&T's 310410. Neither carries data. The IP
+ *   family stays as the profile has it, because only an admitted transport has
+ *   a measured family to write.
+ */
+export type CarrierProfileScope = "apn-and-family" | "apn";
+
 export async function reconcileAutomaticCarrierProfile(
 	key: string,
 	identity: CarrierIntentIdentity,
 	policy: CarrierPolicy,
 	current: () => Promise<boolean>,
 	deps: CarrierProfileDeps = defaultCarrierProfileDeps,
+	scope: CarrierProfileScope = "apn-and-family",
 ): Promise<"unchanged" | "updated" | "preserved" | "refused" | "failed"> {
-	if (!key || !policy.qualified || !(await current())) return "refused";
+	if (
+		!key ||
+		(scope === "apn-and-family" && !policy.qualified) ||
+		!(await current())
+	)
+		return "refused";
 	const before = await readProfile(identity, deps);
 	if (!before) return "refused";
 	const oldIntent = await deps.readIntent(identity);
@@ -195,11 +217,17 @@ export async function reconcileAutomaticCarrierProfile(
 	const wanted = {
 		"gsm.apn": policy.apn,
 		"gsm.auto-config": "no",
-		...bearerIpFamilyFields(policy.requestFamily),
+		...(scope === "apn-and-family"
+			? bearerIpFamilyFields(policy.requestFamily)
+			: {}),
 	} as Record<string, string>;
 	const applied = newCarrierIntent(identity, "automatic", policy.apn);
 	if (matches(wanted, before) && sameCarrierIntent(oldIntent, applied))
 		return "unchanged";
+	// Only the APN is this scope's to set: a profile that already dials the
+	// row's APN with NetworkManager's lookup off keeps whatever records put it
+	// there (a provider-database APN keeps its provenance and dialog note).
+	if (scope === "apn" && matches(wanted, before)) return "unchanged";
 	if (!(await deps.pairPresent(key, identity))) return "refused";
 	const inverse = {
 		format: FORMAT,
@@ -267,10 +295,16 @@ export async function reconcileAutomaticCarrierProfile(
 	return result.ok ? result.value : "refused";
 }
 
-function policyFor(sim: ReadyModemSim): CarrierPolicy | undefined {
-	if (!automaticBearerFamilyEligible(sim)) return undefined;
+/** The carrier row a SIM's profile takes, and how much of it (see the scope). */
+export function selectCarrierProfile(
+	sim: ReadyModemSim,
+): { policy: CarrierPolicy; scope: CarrierProfileScope } | undefined {
 	const choice = selectSubscription(subscriptionEvidenceFromModem(sim));
-	return choice.state === "recognized" ? choice.policy : undefined;
+	if (choice.state === "unknown") return undefined;
+	return {
+		policy: choice.policy,
+		scope: automaticBearerFamilyEligible(sim) ? "apn-and-family" : "apn",
+	};
 }
 export async function runAutomaticCarrierProfiles(
 	skip: readonly number[] = [],
@@ -284,8 +318,9 @@ export async function runAutomaticCarrierProfiles(
 		try {
 			const sim = await readReadyModemSim(id);
 			if (!sim || sim === "unreadable") continue;
-			const policy = policyFor(sim);
-			if (!policy) continue;
+			const selected = selectCarrierProfile(sim);
+			if (!selected) continue;
+			const { policy, scope } = selected;
 			const identity = {
 				uuid: config.conn,
 				deviceId: sim.modemInfo["modem.generic.device-identifier"],
@@ -305,7 +340,8 @@ export async function runAutomaticCarrierProfiles(
 					fresh.modemInfo["modem.generic.device-identifier"] ===
 						identity.deviceId &&
 					fresh.simInfo["sim.properties.iccid"] === identity.simId &&
-					policyFor(fresh)?.key === policy.key
+					selectCarrierProfile(fresh)?.policy.key === policy.key &&
+					selectCarrierProfile(fresh)?.scope === scope
 				);
 			};
 			const result = await reconcileAutomaticCarrierProfile(
@@ -313,6 +349,8 @@ export async function runAutomaticCarrierProfiles(
 				identity,
 				policy,
 				current,
+				defaultCarrierProfileDeps,
+				scope,
 			);
 			if (result === "updated") {
 				const modem = getModem(id);
