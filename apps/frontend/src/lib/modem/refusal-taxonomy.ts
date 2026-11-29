@@ -154,6 +154,7 @@ export const REFUSAL_CLASSES = [
 	"credential-not-required",
 	"no-credential-stored",
 	"device-busy",
+	"restart-unavailable",
 	"admission-refused",
 	"reconciliation-required",
 	"identity-unresolved",
@@ -209,6 +210,8 @@ export function refusalCopyKey(refusalClass: RefusalClass): string {
 			return `${REFUSAL_COPY_PREFIX}.noCredentialStored`;
 		case "device-busy":
 			return `${REFUSAL_COPY_PREFIX}.deviceBusy`;
+		case "restart-unavailable":
+			return `${REFUSAL_COPY_PREFIX}.restartUnavailable`;
 		case "admission-refused":
 			return `${REFUSAL_COPY_PREFIX}.admissionRefused`;
 		case "reconciliation-required":
@@ -277,6 +280,10 @@ export const REFUSAL_CLASS_OF = {
 	mutation_in_progress: "device-busy",
 	already_scanning: "device-busy",
 	recovery_pending: "device-busy",
+	// A network-type change that needs a modem restart, refused before anything
+	// was written because the restart could not start now. Not `device-busy`:
+	// the cause can also be a restart that just ran, and the sentence says so.
+	restart_unavailable: "restart-unavailable",
 
 	// ── A stream holds the admission lease; stop it first ───────────────────
 	streaming_active: "admission-refused",

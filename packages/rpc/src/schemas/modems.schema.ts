@@ -2098,6 +2098,11 @@ export type ModemConfigApplied = z.infer<typeof modemConfigAppliedSchema>;
  */
 export const modemConfigRefusalSchema = z.enum([
 	'device_busy',
+	// A network-type change on a modem that applies it only after a restart
+	// (`networkTypeChangeRestartsModem`) was refused before anything was written,
+	// because that restart could not be started now (another restart, a recent
+	// one, or a device the restart is not qualified for).
+	'restart_unavailable',
 	'unknown_modem',
 	'unconfigured_modem',
 	'invalid_config',
@@ -2133,8 +2138,27 @@ export const modemConfigOutputSchema = z.object({
 	// exactly as badly as the reverse, so this reports what actually happened
 	// rather than what the dialog predicted.
 	reconnected: z.boolean().optional(),
+	// The save restarted the modem to apply its network type: it is offline for
+	// about two minutes, and the type it comes back with is checked then.
+	restarting: z.boolean().optional(),
 });
 export type ModemConfigOutput = z.infer<typeof modemConfigOutputSchema>;
+
+/**
+ * Modems whose firmware hangs its AT port on a network-type write.
+ *
+ * Measured on the Fibocom FM350-GL (firmware 81600.0000.00.29.18.01, USB mode
+ * 41): every `AT+GTACT` write, which is what ModemManager's allowed-modes
+ * change sends, left the AT port silent until a module restart, and
+ * ModemManager then dropped the modem as invalid. So a network-type change on
+ * such a modem is a change that needs a restart: the dialog says so before the
+ * save, and the device restarts the module right after the write.
+ */
+const NETWORK_TYPE_RESTART_MODELS: ReadonlySet<string> = new Set(['FM350-GL']);
+
+export function networkTypeChangeRestartsModem(model: string | undefined): boolean {
+	return model !== undefined && NETWORK_TYPE_RESTART_MODELS.has(model.trim());
+}
 
 // Modem scan input schema
 export const modemScanInputSchema = z.object({

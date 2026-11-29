@@ -46,7 +46,11 @@ import type {
 	ModemFiveGPreference,
 	RouterAdmin,
 } from "@ceraui/rpc/schemas";
-import { deriveModemStableKey, mayRenderModule } from "@ceraui/rpc/schemas";
+import {
+	deriveModemStableKey,
+	mayRenderModule,
+	networkTypeChangeRestartsModem,
+} from "@ceraui/rpc/schemas";
 import { logger } from "../../helpers/logger.ts";
 import { shouldUseMocks } from "../../mocks/mock-service.ts";
 import { getCellularStack } from "../cellular/cellular-stack.ts";
@@ -627,6 +631,9 @@ function projectFiveGPreference(
 	const found = modemEntryForStableKey(stableKey);
 	if (found === undefined) return undefined;
 	const [id, modem] = found;
+	// The network-type selector owns this modem's mode writes: they need a
+	// restart there, which this control does not offer.
+	if (networkTypeChangeRestartsModem(modem.model)) return undefined;
 	return {
 		...buildFiveGPreferenceView(modem.radio_modes),
 		// The saved choice is keyed by the modem's own identity, not the port,

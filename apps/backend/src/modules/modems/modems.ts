@@ -31,6 +31,7 @@ import {
 	decideModemReactivation,
 	diffModemConnectionFields,
 	type ModemConnectionHold,
+	networkTypeChangeRestartsModem,
 	normalizeModemConnectionFields,
 } from "@ceraui/rpc/schemas";
 import type WebSocket from "ws";
@@ -79,7 +80,9 @@ import {
 } from "./modem-registration.ts";
 import { broadcastModems } from "./modem-status.ts";
 import { getModem, type Modem, type ModemConfig } from "./modems-state.ts";
+import { modemStableKeyForId } from "./mutation-identity.ts";
 import { tryClaimNetworkModeWrite } from "./network-mode-slot.ts";
+import { expectNetworkTypeAfterRestart } from "./network-type-restart-check.ts";
 import type { RequestedFamily } from "./subscription-policy.ts";
 import type { InitialEpsSettings } from "./transport-policy.ts";
 import {
@@ -98,6 +101,14 @@ import {
 	parseQmapAutoConnect,
 	resolveTransportQuirk,
 } from "./transport-policy.ts";
+import {
+	resolveUsbRestartTarget,
+	restartUsbModem,
+	type UsbRestartAdmission,
+	type UsbRestartResult,
+	type UsbRestartTarget,
+	usbRestartAdmission,
+} from "./usb-modem-restart.ts";
 
 type ModemConfigMessage = {
 	config: {
@@ -389,6 +400,38 @@ export type ModemApplyDeps = {
 	readonly autoconfigSupported: () => boolean;
 	/** The carrier table's APN for the modem's SIM; absent: none is applied. */
 	readonly carrierApn?: (device: number) => Promise<CarrierApn | undefined>;
+	/**
+	 * The restart a network-type change needs on a modem whose firmware hangs
+	 * on that write (`networkTypeChangeRestartsModem`). Optional so a harness
+	 * that never touches such a modem need not name it.
+	 */
+	readonly networkTypeRestart?: NetworkTypeRestartDeps;
+};
+
+export interface NetworkTypeRestartDeps {
+	readonly stableKeyFor: (id: number) => string | undefined;
+	readonly resolve: (
+		ifname: string,
+		stableKey: string | undefined,
+	) => Promise<UsbRestartTarget | undefined>;
+	readonly admission: (target: UsbRestartTarget) => UsbRestartAdmission;
+	readonly restart: (target: UsbRestartTarget) => Promise<UsbRestartResult>;
+	readonly expect: (
+		stableKey: string,
+		requested: string,
+		label: string,
+	) => void;
+}
+
+const defaultNetworkTypeRestartDeps: NetworkTypeRestartDeps = {
+	// Lambdas, not references: these modules sit in an import cycle with this
+	// one, so their bindings are read at call time, never at module init.
+	stableKeyFor: (id) => modemStableKeyForId(id),
+	resolve: (ifname, stableKey) => resolveUsbRestartTarget(ifname, stableKey),
+	admission: (target) => usbRestartAdmission(target),
+	restart: (target) => restartUsbModem(target, "network-type"),
+	expect: (stableKey, requested, label) =>
+		expectNetworkTypeAfterRestart(stableKey, requested, label),
 };
 
 export const defaultModemApplyDeps: ModemApplyDeps = {
@@ -408,6 +451,7 @@ export const defaultModemApplyDeps: ModemApplyDeps = {
  */
 export type ModemConfigRefusal =
 	| "device_busy"
+	| "restart_unavailable"
 	| "unknown_modem"
 	| "unconfigured_modem"
 	| "invalid_config"
@@ -416,7 +460,7 @@ export type ModemConfigRefusal =
 	| "write_failed";
 
 export type ModemConfigOutcome =
-	| { ok: true; reconnected: boolean }
+	| { ok: true; reconnected: boolean; restarting?: true }
 	| { ok: false; reason: ModemConfigRefusal };
 
 /**
@@ -493,6 +537,29 @@ export async function applyModemConfig(
 	// anything is written, so two mode writes never race and a busy slot is an
 	// honest "busy" with nothing changed — not a half-applied save.
 	const writesMode = msg.network_type !== modem.network_type.active;
+
+	// A modem whose firmware hangs on this write is restarted right after it,
+	// so the restart is resolved and admitted BEFORE anything is written: a
+	// write that cannot be followed by its restart would leave the modem hung.
+	let restartTarget: UsbRestartTarget | undefined;
+	if (writesMode && networkTypeChangeRestartsModem(modem.model)) {
+		const restart = deps.networkTypeRestart ?? defaultNetworkTypeRestartDeps;
+		restartTarget = await restart.resolve(
+			modem.ifname,
+			restart.stableKeyFor(msg.device),
+		);
+		const admission =
+			restartTarget === undefined
+				? "unqualified"
+				: restart.admission(restartTarget);
+		if (admission !== "ok") {
+			logger.warn(
+				`Refusing a network type change on modem ${msg.device}: it needs a restart that cannot start now (${admission})`,
+			);
+			return { ok: false, reason: "restart_unavailable" };
+		}
+	}
+
 	const releaseModeSlot = writesMode ? tryClaimNetworkModeWrite() : undefined;
 	if (writesMode && releaseModeSlot === undefined) {
 		return { ok: false, reason: "device_busy" };
@@ -514,6 +581,7 @@ export async function applyModemConfig(
 			connUuid,
 			networkType,
 			deps,
+			restartTarget,
 		);
 	} finally {
 		releaseModeSlot?.();
@@ -538,6 +606,7 @@ async function applyModemConfigClaimed(
 	connUuid: ConnectionUUID,
 	networkType: NetworkType,
 	deps: ModemApplyDeps,
+	restartTarget?: UsbRestartTarget,
 ): Promise<ModemConfigOutcome> {
 	// If a new network is selected, write it to the GSM operators cache
 	const newNetwork =
@@ -625,13 +694,36 @@ async function applyModemConfigClaimed(
 	// echo parrots the REQUEST, so a mode the modem rejected reached the operator
 	// as "Saved" with the requested value locked into the dialog.
 	let networkTypeWritten = true;
+	let restarting = false;
 	if (msg.network_type !== modem.network_type.active) {
 		const result = await deps.setNetworkTypes(
 			msg.device,
 			networkType.allowed,
 			networkType.preferred,
 		);
-		if (result) {
+		if (restartTarget !== undefined) {
+			// Whatever mmcli answered, the AT port is hung now (a timeout is the
+			// usual answer), so the module is restarted. Whether it stored the new
+			// type is read when it comes back, never claimed here.
+			const restart = deps.networkTypeRestart ?? defaultNetworkTypeRestartDeps;
+			logger.info(
+				`Restarting modem ${msg.device} to apply network type ${msg.network_type} (write ${result ? "confirmed" : "unconfirmed"})`,
+			);
+			const outcome = await restart.restart(restartTarget);
+			if (outcome.kind === "dispatched") {
+				restart.expect(
+					restartTarget.stableKey,
+					msg.network_type,
+					modem.model?.trim() || modem.name,
+				);
+				restarting = true;
+			} else {
+				networkTypeWritten = false;
+				logger.error(
+					`Modem ${msg.device} could not be restarted after a network type write (${outcome.kind}); it may stay unresponsive until it is replugged`,
+				);
+			}
+		} else if (result) {
 			const before = readFiveGPreference(modem.radio_modes);
 			modem.network_type.active = msg.network_type;
 			// The saved 5G/LTE choice follows this write, so the two controls
@@ -655,6 +747,9 @@ async function applyModemConfigClaimed(
 
 	if (!written || !networkTypeWritten) {
 		return { ok: false, reason: "write_failed" };
+	}
+	if (restarting) {
+		return { ok: true, reconnected: true, restarting: true };
 	}
 	return { ok: true, reconnected: decision.reactivate };
 }

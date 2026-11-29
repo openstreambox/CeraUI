@@ -62,6 +62,7 @@ import type {
 	StateDiff,
 } from "../network/state-types.ts";
 import { applyJitter } from "../streaming/constants.ts";
+import { notificationBroadcast } from "../ui/notifications.ts";
 import { runAutomaticCarrierProfiles } from "./automatic-carrier-profile.ts";
 import { runCellularPreparation } from "./cellular-preparation.ts";
 import {
@@ -90,6 +91,8 @@ import {
 } from "./modem-wire-producer.ts";
 import { getModem, getModemIds, removeModem } from "./modems-state.ts";
 import { reconcileReturnedMutationBlocks } from "./mutation-blocks.ts";
+import { modemStableKeyForId } from "./mutation-identity.ts";
+import { checkNetworkTypeAfterRestart } from "./network-type-restart-check.ts";
 import { maybeAutoUnlockSimPins } from "./sim-autounlock.ts";
 import {
 	type ModemDiffEntry,
@@ -153,6 +156,26 @@ function broadcastFromDiff(diff: StateDiff<ModemDiffEntry>): void {
 		fullState[entry.id] = true;
 	}
 	broadcastModems(fullState);
+}
+
+/**
+ * A modem that restarted to apply a network type is listed again: say so if
+ * the type did not apply. A quiet success needs no notice; the row shows it.
+ */
+function reportNetworkTypeAfterRestart(id: ModemId): void {
+	const check = checkNetworkTypeAfterRestart(
+		modemStableKeyForId(id),
+		getModem(id)?.network_type.active ?? null,
+	);
+	if (check?.kind !== "not-applied") return;
+	notificationBroadcast(
+		`modem_network_type_restart_${id}`,
+		"warning",
+		`${check.label} restarted, but kept its previous network type. The change didn't apply.`,
+		0,
+		false,
+		true,
+	);
 }
 
 function findModemIdByIfname(ifname: string): ModemId | undefined {
@@ -452,6 +475,9 @@ export async function initModemUpdateLoop(
 	unsubModemsChange = onModemsChange((diff) => {
 		for (const entry of [...diff.added, ...diff.removed]) {
 			triggerGsmConnectionsReset(entry.id);
+		}
+		for (const entry of diff.added) {
+			reportNetworkTypeAfterRestart(entry.id);
 		}
 		broadcastFromDiff(diff);
 	});
