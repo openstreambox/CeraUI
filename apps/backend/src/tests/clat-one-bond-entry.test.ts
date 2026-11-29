@@ -38,6 +38,7 @@ import {
 	getNetworkInterfaces,
 	handleNetif,
 	isBondCandidate,
+	netIfBuildMsg,
 	parseIpAddrShow,
 	processIfconfigOutput,
 	resetNetifSnapshotForTest,
@@ -472,11 +473,12 @@ test("a real device refuses to disable a translated modem that is the last uplin
 		const tun = interfaces.clat2;
 		expect(wwan && isBondCandidate("wwan0", wwan)).toBe(true);
 		expect(tun && isBondCandidate("clat2", tun)).toBe(true);
+		// The dialog echoes the address the wire showed it: the translator's.
 		const outcome = handleNetif(makeRpcContext(sent).ws, {
 			name: "wwan0",
-			ip: wwan?.ip,
+			ip: netIfBuildMsg().wwan0?.ip ?? "",
 			enabled: false,
-		} as Parameters<typeof handleNetif>[1]);
+		});
 		expect(outcome).toEqual({ ok: false, reason: "disable_all_refused" });
 		expect(wwan && isBondCandidate("wwan0", wwan)).toBe(true);
 		expect(tun && isBondCandidate("clat2", tun)).toBe(true);

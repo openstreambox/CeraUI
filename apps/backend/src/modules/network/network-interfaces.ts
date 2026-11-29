@@ -2504,6 +2504,21 @@ function notifyDisableAll(conn: WebSocket): void {
 	);
 }
 
+/**
+ * The IPv4 `netIfBuildMsg` shows for this interface: its own address, or for
+ * an IPv6-only modem the address of the translator that carries its IPv4.
+ */
+function projectedNetifIpv4(name: string): string | undefined {
+	const own = netif[name]?.ip;
+	if (own !== undefined) return own;
+	for (const [tun, entry] of Object.entries(netif)) {
+		if (!isClatTunName(tun)) continue;
+		const translation = clatTranslationFor(tun, entry.ip);
+		if (translation?.parent === name) return translation.ipv4;
+	}
+	return undefined;
+}
+
 export function handleNetif(
 	conn: WebSocket,
 	msg: NetworkInterfaceMessage["netif"],
@@ -2516,7 +2531,10 @@ export function handleNetif(
 		});
 	}
 
-	if (int.ip !== msg.ip) {
+	// The echo is the address the dialog was SHOWN, so it is compared with the
+	// same projection the wire carries, and "no IPv4" reads the same on both
+	// sides: the RPC layer sends an address-less view as "".
+	if ((projectedNetifIpv4(msg.name) ?? "") !== (msg.ip ?? "")) {
 		return finishBondMutation(msg, {
 			ok: false,
 			reason: "stale_address",
@@ -2529,7 +2547,8 @@ export function handleNetif(
 		// band) is deliberately left standing: the link is still unusable for a
 		// generic source-IP operation, which is a different claim.
 		if (isDupIpOnly(int)) {
-			if (msg.enabled && !isBondLinkMappable(msg.name, int.ip)) {
+			// A duplicate flag is only ever raised on an addressed link.
+			if (msg.enabled && !isBondLinkMappable(msg.name, int.ip ?? "")) {
 				return finishBondMutation(msg, {
 					ok: false,
 					reason: "bond_unmappable",
