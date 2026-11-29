@@ -207,6 +207,21 @@ export function createOtaMarkerOwner(io: {
 		 * with that line is, because a running session reports its status.
 		 */
 		awaitsIdleWitness: (): boolean => inherited && !encoder,
+		/**
+		 * When the stream's marker was last written (its mtime), or undefined
+		 * when the file is not the stream's or cannot be read. Writes skip
+		 * content already on disk, so a restarted backend or a carrying change
+		 * leaves the time of the launch or adoption that wrote it.
+		 */
+		streamWrittenAt: (): number | undefined => {
+			if (!encoder || inherited) return undefined;
+			try {
+				const { mtimeMs } = io.fs.lstatSync(io.path());
+				return Number.isFinite(mtimeMs) ? mtimeMs : undefined;
+			} catch {
+				return undefined;
+			}
+		},
 		setCarrying: (protectedNow: boolean): boolean => {
 			carrying = protectedNow;
 			if (protectedNow) {
@@ -297,3 +312,4 @@ export const clearOtaStreamingMarker = owner.releaseEncoder;
 export const claimOtaMarkerForLaunch = owner.claimForLaunch;
 export const adoptOtaStreamingMarker = owner.adoptStream;
 export const otaMarkerAwaitsIdleWitness = owner.awaitsIdleWitness;
+export const otaStreamMarkerWrittenAt = owner.streamWrittenAt;

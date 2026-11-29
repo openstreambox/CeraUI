@@ -293,6 +293,20 @@ export type StreamSessionOrchestratorDeps = {
 	 */
 	readonly awaitsIdleWitness?: () => boolean;
 	/**
+	 * True when a session left unconfirmed (`reconciling` or `stop_failed`,
+	 * after a lost engine connection, a Stop the engine did not confirm, or a
+	 * boot that found the stream's marker) ran on an engine process that is
+	 * gone: production reads that the engine running now started after the
+	 * stream's marker was last written. A restarted cerastream sends no status
+	 * while idle, so without this every query stays `unknown` and the device
+	 * shows a dead stream as live until an operator Stop. With it, the same
+	 * witness as an inherited carrying line applies: each query must be
+	 * silent and get a valid engine answer naming no session, and the idle
+	 * commit still needs no `srtla_send` anywhere and none of this process's
+	 * session processes left.
+	 */
+	readonly silenceSettlesUnconfirmed?: () => Promise<boolean>;
+	/**
 	 * True only when the engine provably has no process (its unit is stopped,
 	 * failed or waiting to restart, with no main process). Asked only while an
 	 * inherited line waits and the engine could not be heard, so an engine
@@ -1166,6 +1180,10 @@ export function createStreamSessionOrchestrator(
 			ownership.state !== "stop_failed"
 		)
 			return ownership.state;
+		// Read before this reconcile commits `reconciling` itself: from a
+		// confirmed `idle` or `streaming`, silence keeps proving nothing.
+		const unconfirmed =
+			ownership.state === "reconciling" || ownership.state === "stop_failed";
 		const owner = ownership.invalidate();
 		if (!ownership.commit(owner, "reconciling", "unknown"))
 			return ownership.state;
@@ -1182,6 +1200,16 @@ export function createStreamSessionOrchestrator(
 			stopFlight !== undefined;
 		runtimeObservations++;
 		let runtimeState: EngineRuntimeState = "unknown";
+		let engineReplaced: boolean | undefined;
+		const witnessApplies = async (): Promise<boolean> => {
+			if (deps.awaitsIdleWitness?.() === true) return true;
+			if (!unconfirmed || deps.silenceSettlesUnconfirmed === undefined)
+				return false;
+			engineReplaced ??= await deps
+				.silenceSettlesUnconfirmed()
+				.catch(() => false);
+			return engineReplaced && !superseded();
+		};
 		try {
 			for (let silentQueries = 0; ; ) {
 				let silent = false;
@@ -1196,7 +1224,7 @@ export function createStreamSessionOrchestrator(
 				if (
 					runtimeState !== "unknown" ||
 					superseded() ||
-					deps.awaitsIdleWitness?.() !== true
+					!(await witnessApplies())
 				)
 					break;
 				const noSession =

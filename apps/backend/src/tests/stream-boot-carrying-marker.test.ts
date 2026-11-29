@@ -20,6 +20,7 @@ import {
 } from "node:fs";
 import { dirname } from "node:path";
 import { currentRuntimeObservationSilence } from "../modules/streaming/engine-runtime-observation.ts";
+import { engineStartedAfterMarker } from "../modules/streaming/engine-unit-state.ts";
 import * as bootMarker from "../modules/streaming/ota-streaming-marker.ts";
 import {
 	clearOtaStreamingMarker,
@@ -81,6 +82,8 @@ const markerDeps = (marker: MarkerModule) => ({
 	awaitsIdleWitness: marker.otaMarkerAwaitsIdleWitness,
 	// The engine unit runs unless a test stops it; never the host's systemctl.
 	engineStopped: async () => false,
+	// Nor is its start time read from the host: no proof unless a test gives it.
+	silenceSettlesUnconfirmed: async () => false,
 });
 
 /** The production session with only the engine and status sinks replaced. */
@@ -826,4 +829,146 @@ test("a stopped engine unit does not settle a stream's empty marker", async () =
 	expect(markerLine()).toBe("");
 	expect(inhibitorHeld).toBe(true);
 	restarted.clearOtaStreamingMarker();
+});
+
+/**
+ * Field regression: the engine was killed by its watchdog under
+ * a stream, and the backend was restarted afterwards. The stream's marker
+ * survived in /run, the restarted engine was idle and silent, and every boot
+ * stayed `reconciling` with Start and updates refused until an operator Stop.
+ * An engine that started after the marker was last written did not run the
+ * stream the marker stands for.
+ */
+function engineSince(marker: MarkerModule, offsetMs: number) {
+	return async () =>
+		engineStartedAfterMarker(
+			Date.now() + offsetMs,
+			marker.otaStreamMarkerWrittenAt(),
+		);
+}
+
+test("a stream's marker left by a replaced engine settles on a silent engine", async () => {
+	setOtaStreamingMarker();
+	const restarted = await restartBackend();
+	let queries = 0;
+	let stops = 0;
+	const session = createStreamSessionOrchestrator({
+		...streamSessionProductionDeps,
+		...markerDeps(restarted),
+		silenceSettlesUnconfirmed: engineSince(restarted, 60_000),
+		createAttemptId: () => "replaced-engine",
+		setStreamingStatus: () => undefined,
+		getStreamingStatus: () => false,
+		seedLifecycleState: () => undefined,
+		setLifecycleState: () => undefined,
+		queryRuntime: engineQuery(
+			() => "silent",
+			() => {
+				queries++;
+			},
+		),
+		stopRuntime: async () => {
+			stops++;
+		},
+		onStreamStopped: () => undefined,
+	});
+	restarted.setCarryingOtaProtection(true);
+	expect(session.snapshot().state).toBe("reconciling");
+	expect(await session.reconcile()).toBe("idle");
+	expect(queries).toBe(SILENT_WITNESS_QUERIES);
+	expect(stops).toBe(0);
+	// The startup hold keeps its own line, then nothing is left.
+	expect(markerLine()).toBe("carrying\n");
+	restarted.setCarryingOtaProtection(false);
+	expect(markerPresent()).toBe(false);
+	expect(inhibitorHeld).toBe(false);
+});
+
+test("a stream's marker beside an engine older than it stays protected", async () => {
+	setOtaStreamingMarker();
+	const restarted = await restartBackend();
+	const session = createStreamSessionOrchestrator({
+		...streamSessionProductionDeps,
+		...markerDeps(restarted),
+		silenceSettlesUnconfirmed: engineSince(restarted, -60_000),
+		createAttemptId: () => "same-engine",
+		setStreamingStatus: () => undefined,
+		getStreamingStatus: () => false,
+		seedLifecycleState: () => undefined,
+		setLifecycleState: () => undefined,
+		queryRuntime: engineQuery(() => "silent"),
+		stopRuntime: async () => undefined,
+		onStreamStopped: () => undefined,
+	});
+	expect(await session.reconcile()).toBe("reconciling");
+	expect(markerLine()).toBe("");
+	expect(inhibitorHeld).toBe(true);
+	expect(await session.stop("operator")).toEqual({ result: "stopped" });
+	expect(markerPresent()).toBe(false);
+});
+
+test("a replaced engine that cannot be heard proves nothing", async () => {
+	setOtaStreamingMarker();
+	const restarted = await restartBackend();
+	const session = createStreamSessionOrchestrator({
+		...streamSessionProductionDeps,
+		...markerDeps(restarted),
+		silenceSettlesUnconfirmed: engineSince(restarted, 60_000),
+		createAttemptId: () => "unreachable",
+		setStreamingStatus: () => undefined,
+		getStreamingStatus: () => false,
+		seedLifecycleState: () => undefined,
+		setLifecycleState: () => undefined,
+		// No answer at all: not the witness's silence.
+		queryRuntime: engineQuery(() => "unknown"),
+		stopRuntime: async () => undefined,
+		onStreamStopped: () => undefined,
+	});
+	expect(await session.reconcile()).toBe("reconciling");
+	expect(markerLine()).toBe("");
+	expect(await session.stop("operator")).toEqual({ result: "stopped" });
+});
+
+test("a confirmed stream is never settled by silence", async () => {
+	let engine: Engine = "streaming";
+	let launches = 0;
+	const session = createStreamSessionOrchestrator({
+		...streamSessionProductionDeps,
+		...markerDeps(bootMarker),
+		claimLaunchMarker: bootMarker.claimOtaMarkerForLaunch,
+		// Even a proof that would settle an unconfirmed session.
+		silenceSettlesUnconfirmed: async () => true,
+		canReconcileStreaming: () => true,
+		createAttemptId: () => "confirmed",
+		setStreamingStatus: () => undefined,
+		getStreamingStatus: () => launches > 0,
+		seedLifecycleState: () => undefined,
+		setLifecycleState: () => undefined,
+		queryRuntime: engineQuery(() => engine),
+		stopRuntime: async () => undefined,
+		onStreamStopped: () => undefined,
+		onStreamCommitted: undefined,
+		onStreamArmed: undefined,
+		admitLifecycle: undefined,
+		admitUpdate: undefined,
+		awaitRecovery: undefined,
+		recoveryPending: undefined,
+		blockingMutation: undefined,
+		pendingGateRemainingMs: () => 0,
+	});
+	expect(
+		await session.start({
+			origin: "ui",
+			launch: async () => {
+				launches++;
+			},
+		}),
+	).toMatchObject({ result: "started" });
+	expect(session.snapshot().state).toBe("streaming");
+	engine = "silent";
+	// From a confirmed stream, silence is no answer.
+	expect(await session.reconcile()).not.toBe("idle");
+	expect(markerPresent()).toBe(true);
+	expect(inhibitorHeld).toBe(true);
+	expect(await session.stop("operator")).toEqual({ result: "stopped" });
 });
