@@ -320,6 +320,22 @@ describe("ensureHdmiAudioCard on the signal recheck", () => {
 		expect({ scans, signalReads }).toEqual({ scans: 0, signalReads: 0 });
 	});
 
+	test("never queries the receiver, even once the episode's probes are used up", async () => {
+		let signalReads = 0;
+		const b = board({
+			hdmiVideoSignal: async () => {
+				signalReads += 1;
+				return true;
+			},
+		});
+		for (let i = 0; i < 6; i += 1) {
+			await ensureHdmiAudioCard("signal", b.deps);
+			b.advance(HDMI_AUDIO_REPROBE_INTERVAL_MS);
+		}
+		expect(b.triggers).toHaveLength(6);
+		expect(signalReads).toBe(0);
+	});
+
 	test("never probes while a stream runs", async () => {
 		const b = board({ isStreaming: () => true });
 		expect(await ensureHdmiAudioCard("signal", b.deps)).toBe("absent");
