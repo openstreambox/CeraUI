@@ -55,7 +55,9 @@ async function change(next: boolean) {
 }
 
 function returnFocus() {
-	if (document.activeElement !== region) return;
+	// Only into a dialog that is still open, and only if the body still holds the
+	// focus it was given: a closing sheet or a user who moved on keeps theirs.
+	if (!open || document.activeElement !== region) return;
 	region?.querySelector<HTMLElement>('[role="switch"]:not([disabled])')?.focus({ preventScroll: true });
 }
 </script>
