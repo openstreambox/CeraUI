@@ -17,7 +17,7 @@ beforeEach(() => {
 });
 it("starts disabled and saves an explicit experimental opt-in", async () => {
 	state.portal.mockResolvedValue({ phase: "idle" });
-	const view = render(PortalSetting);
+	const view = render(PortalSetting, { props: { open: true } });
 	const control = view.getByRole("switch", {
 		name: "Wi-Fi sign-in (experimental)",
 	});
@@ -43,7 +43,7 @@ it("starts disabled and saves an explicit experimental opt-in", async () => {
 it("leaves a failed opt-in disabled and explains the failure", async () => {
 	state.portal.mockRejectedValue(new Error("disk full"));
 	vi.spyOn(console, "error").mockImplementation(() => {});
-	const view = render(PortalSetting);
+	const view = render(PortalSetting, { props: { open: true } });
 	const control = view.getByRole("switch");
 	await fireEvent.click(control);
 	await waitFor(() =>
@@ -60,7 +60,7 @@ it("retries the same requested value after a failed save", async () => {
 		.mockRejectedValueOnce(new Error("disk full"))
 		.mockResolvedValue({ phase: "idle" });
 	vi.spyOn(console, "error").mockImplementation(() => {});
-	const view = render(PortalSetting);
+	const view = render(PortalSetting, { props: { open: true } });
 	await fireEvent.click(view.getByRole("switch"));
 	await waitFor(() =>
 		expect(view.getByRole("status").textContent).toContain(
