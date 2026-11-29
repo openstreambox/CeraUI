@@ -114,7 +114,13 @@ async function eventually(condition: () => boolean, withinMs = 2_000) {
 	}
 }
 
-const notStreaming = { isStreaming: async () => false, retryDelayMs: 0 };
+// The rows here are synthetic: no netdev holds them, so none can be replaced.
+const syntheticBond = Object.assign(() => true, { rows: () => true });
+const notStreaming = {
+	isStreaming: async () => false,
+	retryDelayMs: 0,
+	current: syntheticBond,
+};
 
 let errors: Mock<(...args: unknown[]) => unknown>;
 let infos: Mock<(...args: unknown[]) => unknown>;

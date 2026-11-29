@@ -75,7 +75,7 @@ describe("SRTLA IP-list launch preparation", () => {
 				entry("192.168.8.100", "eth1"),
 			],
 			bondedList: () => [],
-			writeList: async (entries, localReceiver) => {
+			writeList: async (entries, _current, localReceiver) => {
 				published = entries;
 				receiver = localReceiver;
 				return PUBLISHED;
