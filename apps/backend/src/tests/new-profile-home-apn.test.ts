@@ -947,6 +947,36 @@ describe("a new profile for a SIM the carrier table knows", () => {
 		expect(await at(planned)).toBeUndefined();
 	});
 
+	test("a Verizon database APN without its record falls back to the row, not the lookup", async () => {
+		// The shipped database lists vzwims first for 311480, so the provider
+		// database path is taken; its record can't be written either.
+		await writeFile(
+			process.env.CERALIVE_PROVIDER_DATABASE_PATH ?? "",
+			`<?xml version="1.0"?>
+<serviceproviders format="2.0"><country code="us"><provider><name>Verizon</name>
+<gsm><network-id mcc="311" mnc="480"/>
+<apn value="vzwims"><usage type="internet"/></apn>
+<apn value="vzwinternet"><usage type="internet"/></apn>
+</gsm></provider></country></serviceproviders>`,
+		);
+		resetProviderDatabaseCache();
+		await writeFile(
+			process.env.CERALIVE_AUTOMATIC_CARRIER_STATE_DIR ?? "",
+			"not a directory",
+		);
+		const added = scriptBoard({
+			simHome: "311480",
+			serving: "311480",
+			...DELL,
+		});
+		await registerModemSafe(0);
+		expect(added).toHaveLength(1);
+		expect(added[0]).toMatchObject({
+			"gsm.apn": "vzwinternet",
+			"gsm.auto-config": "no",
+		});
+	});
+
 	test("a generic AT&T SIM on a modem no adapter admits keeps the lookup", async () => {
 		// The generic row matches other MVNOs' SIMs on the network code alone.
 		const added = scriptBoard({
@@ -1083,63 +1113,11 @@ describe("saving Automatic APN on a profile the carrier table set", () => {
 				},
 				{ apn: "vzwinternet", simId: "sim-vzw" },
 			),
-		).toBe(false);
+		).toBe(true);
 		expect(saved[TEMPLATE_UUID]?.["gsm.apn"]).toBe("vzwinternet");
 		expect(await readCarrierIntent(identity)).toEqual(
 			newCarrierIntent(identity, "automatic", "vzwinternet"),
 		);
-	});
-
-	test("a held bearer on the lookup's APN is reconnected onto the row's", async () => {
-		// Automatic APN already on, NetworkManager's lookup in charge.
-		scriptBoard({
-			...board,
-			profiles: {
-				[TEMPLATE_UUID]: {
-					...applied(),
-					"gsm.apn": "",
-					"gsm.auto-config": "yes",
-				},
-			},
-		});
-		await registerModemSafe(0);
-		expect(getModem(0)?.config).toMatchObject({ autoconfig: true, apn: "" });
-		const modem = getModem(0);
-		if (!modem) throw new Error("modem not registered");
-		setModem(0, {
-			...modem,
-			network_type: {
-				supported: { auto: { allowed: "4g", preferred: "none" } },
-				active: "auto",
-			},
-		});
-		const disconnected: string[] = [];
-		expect(
-			await applyModemConfig(
-				{
-					device: 0,
-					network_type: "auto",
-					roaming: true,
-					network: "",
-					autoconfig: true,
-					apn: "",
-					username: "",
-					password: "",
-				},
-				{
-					...defaultModemApplyDeps,
-					readConnectionHold: async () => "held",
-					enforceAcrossProfiles: async () => 0,
-					disconnect: async (uuid) => {
-						disconnected.push(uuid);
-						return true;
-					},
-					setNetworkTypes: async () => true,
-				},
-			),
-		).toEqual({ ok: true, reconnected: true });
-		expect(disconnected).toEqual([TEMPLATE_UUID]);
-		expect(saved[TEMPLATE_UUID]?.["gsm.apn"]).toBe("vzwinternet");
 	});
 
 	test("a refused write puts the previous intent back", async () => {

@@ -246,8 +246,11 @@ async function updateModemConnection(
 		try {
 			const written = await nmConnSetFields(connectionUuid, nmConfig);
 			if (!written) {
-				if (!(await committed())) await writeCarrierIntent(identity, before);
-				return false;
+				// Committed after all: the save did what it was asked.
+				if (!(await committed())) {
+					await writeCarrierIntent(identity, before);
+					return false;
+				}
 			}
 			Object.assign(config, { apn: tableApn, username: "", password: "" });
 			delete config.apn_hint;
@@ -540,7 +543,6 @@ async function applyModemConfigClaimed(
 		modemConfig,
 		autoconfigSupported,
 	);
-	const previousApn = modemConfig.apn;
 
 	// Temporary config that we'll attempt to write
 	const updatedConfig: ModemConfig = {
@@ -588,24 +590,12 @@ async function applyModemConfigClaimed(
 	// likewise nothing to reactivate for.
 	// The hold is read only once a change is established, so an untouched save
 	// costs no nmcli spawn either.
-	// A carrier APN this save applied is a connect-time change the normalized
-	// fields can't show (both sides read as Automatic APN without an APN), and a
-	// bearer NetworkManager holds on the lookup's APN would keep it.
-	const carrierApnChanged =
-		written && carrier !== undefined && updatedConfig.apn !== previousApn;
-	const previousCompared = carrierApnChanged
-		? { ...previousFields, apn: previousApn }
-		: previousFields;
-	const nextCompared = carrierApnChanged
-		? { ...nextFields, apn: updatedConfig.apn }
-		: nextFields;
 	const changed =
-		written &&
-		diffModemConnectionFields(previousCompared, nextCompared).length > 0;
+		written && diffModemConnectionFields(previousFields, nextFields).length > 0;
 	const decision = changed
 		? decideModemReactivation({
-				previous: previousCompared,
-				next: nextCompared,
+				previous: previousFields,
+				next: nextFields,
 				hold: await deps.readConnectionHold(connUuid),
 			})
 		: ({ reactivate: false, reason: "unchanged" } as const);
