@@ -4,7 +4,6 @@ import {
 	nmConnGetFields,
 	nmConnSetFields,
 } from "../network/network-manager.ts";
-import { automaticBearerFamilyEligible } from "./automatic-bearer-family.ts";
 import {
 	type CarrierIntent,
 	type CarrierIntentIdentity,
@@ -16,21 +15,20 @@ import {
 	writeCarrierIntent,
 } from "./automatic-carrier-intent.ts";
 import { bearerIpFamilyFields } from "./bearer-ip-family.ts";
+import {
+	type CarrierProfileScope,
+	selectCarrierProfile,
+} from "./carrier-profile-scope.ts";
 import { resetGsmConnections } from "./gsm-connections.ts";
 import {
 	isModemPairAtStableKey,
-	type ReadyModemSim,
 	readReadyModemSim,
 } from "./modem-registration.ts";
 import { getModem, getModemIds, setModem } from "./modems-state.ts";
 import { modemStableKeyForId } from "./mutation-identity.ts";
 import { withJournaledModemMutation } from "./mutation-lease.ts";
 import { registerModemConfigInverse } from "./mutation-rollback.ts";
-import {
-	type CarrierPolicy,
-	selectSubscription,
-	subscriptionEvidenceFromModem,
-} from "./subscription-policy.ts";
+import type { CarrierPolicy } from "./subscription-policy.ts";
 
 const FORMAT = "automatic-carrier-profile-v1";
 const FIELDS = [
@@ -173,22 +171,6 @@ export async function restoreAutomaticCarrierProfile(
 	return sameCarrierIntent(intent, inverse.intent) ? "restored" : "failed";
 }
 
-/**
- * How much of a carrier row a profile takes.
- *
- * - `apn-and-family`: the row's APN and its bearer family, for a qualified row
- *   on a transport an adapter admits (`automaticBearerFamilyEligible`).
- * - `apn`: the row's APN only, on every other transport and for a row that is
- *   not qualified. The APN is a fact about the subscription, not the modem,
- *   and the alternative is NetworkManager's own lookup, which takes the first
- *   "internet" APN the provider database files under the serving network:
- *   `vzwims` (Verizon's IMS APN) for every Verizon SIM, and another MVNO's
- *   phone APN (`NXTGENPHONE`) on AT&T's 310410. Neither carries data. The IP
- *   family stays as the profile has it, because only an admitted transport has
- *   a measured family to write.
- */
-export type CarrierProfileScope = "apn-and-family" | "apn";
-
 export async function reconcileAutomaticCarrierProfile(
 	key: string,
 	identity: CarrierIntentIdentity,
@@ -295,17 +277,14 @@ export async function reconcileAutomaticCarrierProfile(
 	return result.ok ? result.value : "refused";
 }
 
-/** The carrier row a SIM's profile takes, and how much of it (see the scope). */
-export function selectCarrierProfile(
-	sim: ReadyModemSim,
-): { policy: CarrierPolicy; scope: CarrierProfileScope } | undefined {
-	const choice = selectSubscription(subscriptionEvidenceFromModem(sim));
-	if (choice.state === "unknown") return undefined;
-	return {
-		policy: choice.policy,
-		scope: automaticBearerFamilyEligible(sim) ? "apn-and-family" : "apn",
-	};
+function sameSelection(
+	fresh: ReturnType<typeof selectCarrierProfile>,
+	policy: CarrierPolicy,
+	scope: CarrierProfileScope,
+): boolean {
+	return fresh?.policy.key === policy.key && fresh.scope === scope;
 }
+
 export async function runAutomaticCarrierProfiles(
 	skip: readonly number[] = [],
 ): Promise<readonly number[]> {
@@ -340,8 +319,7 @@ export async function runAutomaticCarrierProfiles(
 					fresh.modemInfo["modem.generic.device-identifier"] ===
 						identity.deviceId &&
 					fresh.simInfo["sim.properties.iccid"] === identity.simId &&
-					selectCarrierProfile(fresh)?.policy.key === policy.key &&
-					selectCarrierProfile(fresh)?.scope === scope
+					sameSelection(selectCarrierProfile(fresh), policy, scope)
 				);
 			};
 			const result = await reconcileAutomaticCarrierProfile(
@@ -369,6 +347,8 @@ export async function runAutomaticCarrierProfiles(
 	}
 	return changed;
 }
+export { type CarrierProfileScope, selectCarrierProfile };
+
 registerModemConfigInverse(FORMAT, {
 	rollback: restoreAutomaticCarrierProfile,
 });

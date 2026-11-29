@@ -492,4 +492,13 @@ test("every transport gets the carrier row's APN; only an admitted one its famil
 	});
 	// No row: NetworkManager keeps the choice (and #266 judges new profiles).
 	expect(pick(rm520, "qmi", { home: "26201" })).toBeUndefined();
+	// The generic AT&T row matches any SIM on the network code: only where an
+	// adapter admits the transport. A Dark Star read without its SPN is such a
+	// SIM, so it never turns an applied ereseller into broadband.
+	expect(pick(dell, "mbim", { home: "310410" })).toBeUndefined();
+	expect(pick(fm350, "rndis", { home: "310280" })).toBeUndefined();
+	expect(pick(rm520, "qmi", { home: "310410" })).toEqual({
+		apn: "broadband",
+		scope: "apn-and-family",
+	});
 });

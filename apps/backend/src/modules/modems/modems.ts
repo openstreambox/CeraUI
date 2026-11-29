@@ -55,6 +55,7 @@ import {
 	readCarrierIntent,
 	writeCarrierIntent,
 } from "./automatic-carrier-intent.ts";
+import { selectCarrierProfile } from "./carrier-profile-scope.ts";
 import { automaticProfileConnectionFlags } from "./cellular-preparation.ts";
 import { readFiveGPreference } from "./five-g-preference.ts";
 import { fm350InternalCallEnabled } from "./fm350-internal-call-gate.ts";
@@ -74,11 +75,7 @@ import {
 import { broadcastModems } from "./modem-status.ts";
 import { getModem, type Modem, type ModemConfig } from "./modems-state.ts";
 import { tryClaimNetworkModeWrite } from "./network-mode-slot.ts";
-import {
-	type RequestedFamily,
-	selectSubscription,
-	subscriptionEvidenceFromModem,
-} from "./subscription-policy.ts";
+import type { RequestedFamily } from "./subscription-policy.ts";
 import type { InitialEpsSettings } from "./transport-policy.ts";
 import {
 	type InternalContext,
@@ -126,8 +123,8 @@ export type CarrierApn = { readonly apn: string; readonly simId: string };
 async function readCarrierApn(device: number): Promise<CarrierApn | undefined> {
 	const sim = await readReadyModemSim(device);
 	if (sim === undefined || sim === "unreadable") return undefined;
-	const choice = selectSubscription(subscriptionEvidenceFromModem(sim));
-	if (choice.state === "unknown") return undefined;
+	const choice = selectCarrierProfile(sim);
+	if (choice === undefined) return undefined;
 	return {
 		apn: choice.policy.apn,
 		simId: sim.simInfo["sim.properties.iccid"],
@@ -155,20 +152,31 @@ async function updateModemConnection(
 	const before = identity ? await readCarrierIntent(identity) : undefined;
 	// Automatic APN on a SIM the carrier table knows: CeraUI applies the row's
 	// APN itself, exactly as the carrier takeover would on its next pass
-	// (`automatic-carrier-profile.ts`, scope "apn"), so the reconnect this save
-	// may cause never dials NetworkManager's own lookup (`vzwims` on Verizon).
+	// (`automatic-carrier-profile.ts`), so the reconnect this save may cause
+	// never dials NetworkManager's own lookup (`vzwims` on Verizon). When the
+	// SIM can't be read for this save, an APN the table already applied to this
+	// profile stays: a roaming toggle must not hand the profile to the lookup.
+	const tableApn =
+		carrier?.simId === identity?.simId
+			? carrier?.apn
+			: carrier === undefined &&
+					before?.mode === "automatic" &&
+					before.phase === "applied" &&
+					before.appliedApn !== undefined &&
+					before.appliedApn === selected.apn
+				? before.appliedApn
+				: undefined;
 	if (
 		identity &&
 		config.autoconfig &&
-		carrier !== undefined &&
-		carrier.simId === identity.simId &&
+		tableApn !== undefined &&
 		resolveGsmAutoconfigSupport()
 	) {
 		const carrierConfig = {
 			...sanitizeModemConfigForNetworkManager({
 				...config,
 				autoconfig: false,
-				apn: carrier.apn,
+				apn: tableApn,
 				username: "",
 				password: "",
 			}),
@@ -176,7 +184,7 @@ async function updateModemConnection(
 		};
 		await writeCarrierIntent(
 			identity,
-			newCarrierIntent(identity, "automatic", carrier.apn),
+			newCarrierIntent(identity, "automatic", tableApn),
 		);
 		try {
 			const written = await nmConnSetFields(connectionUuid, carrierConfig);
@@ -184,7 +192,7 @@ async function updateModemConnection(
 				await writeCarrierIntent(identity, before);
 				return false;
 			}
-			Object.assign(config, { apn: carrier.apn, username: "", password: "" });
+			Object.assign(config, { apn: tableApn, username: "", password: "" });
 			resetGsmConnections();
 			return true;
 		} catch (error) {
