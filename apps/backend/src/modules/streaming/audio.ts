@@ -69,7 +69,7 @@ import {
 } from "./bluetooth-audio.ts";
 import { AUDIO_PROBE_TIMEOUT_MS } from "./constants.ts";
 import { reportActiveAudioSource } from "./lifecycle-indicators.ts";
-import { getEngineAudioDevices } from "./sources.ts";
+import { forgetEngineAudioEvidence, getEngineAudioDevices } from "./sources.ts";
 import { getStreamLifecycleState } from "./stream-lifecycle-status.ts";
 import { getIsStreaming } from "./streaming.ts";
 import { getStreamingProcesses } from "./streamloop/process-runner.ts";
@@ -756,6 +756,7 @@ export async function reresolveAudioForEngineChange(
  * sound cards instead.
  */
 export async function updateAudioDevices(dir?: string) {
+	forgetEngineAudioEvidence();
 	// Ignore the onboard audio cards
 	const exclude = [
 		"tegrahda",

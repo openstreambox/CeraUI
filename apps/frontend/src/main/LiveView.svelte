@@ -362,8 +362,8 @@ function startFailedMessage(code: string): string {
 // state); fall back to the legacy code-string reason. A terminal revert sets
 // both, so the typed branch wins and only one toast fires per failure.
 // A refusal with a decided next step carries it as the toast's button (Try
-// again, Restart box, Open stream setup, Open destination, Open Network) and
-// keeps View logs beside it for a helper; the rest keep View logs alone.
+// again, Restart box, Open stream setup, Open destination, Open Network, Use No
+// audio) and keeps View logs beside it for a helper; the rest keep View logs alone.
 // An engine refusal that comes back after Try again on an engine refusal
 // offers Restart box instead of another Try again.
 let viewMounted = true;
@@ -442,6 +442,9 @@ function startFailureToast(failure: NonNullable<typeof streamingStartFailure>) {
 						return false;
 					} else if (step === 'openNetwork') {
 						void handleManageLinks();
+					} else if (step === 'useNoAudio') {
+						if (!canActInSession()) return false;
+						void useNoAudio();
 					} else if (!handleOpenSetup()) {
 						return false;
 					}
@@ -906,6 +909,24 @@ async function handleSelectAudioSource(selection: string) {
 		// A refused mix (a saved input since unplugged) must not lose the pick;
 		// Start still sends the new main input first.
 		if (!result.success) await rpc.streaming.setConfig({ asrc });
+	} catch {
+		toast.error(m["notifications.saveFailed"]());
+	} finally {
+		onRpcResolved('asrc');
+	}
+}
+
+// "Use No audio" from a start refusal silences the whole stream, so the saved
+// mix goes with the pick instead of sending its other inputs. The pick applies
+// at once: a Start pressed while the save is pending, or after it failed,
+// carries "No audio" itself rather than the refused HDMI pick.
+async function useNoAudio() {
+	const asrc = 'No audio';
+	handleAudioSelectionApplied(asrc);
+	markPending('asrc', asrc);
+	try {
+		const result = await rpc.streaming.setConfig({ asrc, audio_inputs: null });
+		if (!result.success) toast.error(m["notifications.saveFailed"]());
 	} catch {
 		toast.error(m["notifications.saveFailed"]());
 	} finally {

@@ -20,7 +20,7 @@
 // wires srtla per-uplink telemetry, then starts the engine session over the
 // StreamingBackend seam.
 
-import type { StartFailureClass } from "@ceraui/rpc/schemas";
+import { AUDIO_SOURCE_AUTO, type StartFailureClass } from "@ceraui/rpc/schemas";
 import { buildSrtlaSendArgs } from "@ceraui/srtla-send/sender";
 import type { RuntimeConfig } from "../../../helpers/config-schemas.ts";
 import { logger } from "../../../helpers/logger.ts";
@@ -31,7 +31,7 @@ import {
 	resetActiveEncodeLiveness,
 	resetActivePassthrough,
 } from "../active-passthrough.ts";
-import { asrcProbe, isPseudoAudioSource } from "../audio.ts";
+import { asrcProbe, getAudioDevices, isPseudoAudioSource } from "../audio.ts";
 import {
 	defaultBindMapSpawnDeps,
 	resolveBindMapArgs,
@@ -49,6 +49,11 @@ import type { Lifetime } from "../continuity-records.ts";
 import { deviceRegistry } from "../devices.ts";
 import { embeddedAudioActive } from "../embedded-audio.ts";
 import {
+	ensureHdmiAudioCard,
+	type HdmiAudioCardState,
+	isHdmiAudioCardKey,
+} from "../hdmi-audio-reprobe.ts";
+import {
 	isOnboardHdmiInput,
 	readHdmiVideoSignal,
 } from "../hdmi-audio-signal.ts";
@@ -62,7 +67,10 @@ import {
 	relaySessionKey,
 } from "../recent-relay-session.ts";
 import { getLastPublishedBond } from "../srtla.ts";
-import { StreamStartFailure } from "../start-failure-taxonomy.ts";
+import {
+	StreamStartFailure,
+	typedStartFailure,
+} from "../start-failure-taxonomy.ts";
 import { assertStreamLaunchOwnership } from "../stream-launch-ownership.ts";
 import { getStreamingBackend } from "../streaming-engine.ts";
 import { srtlaSendExec } from "./exec-paths.ts";
@@ -106,11 +114,14 @@ export function setStartStreamDepsForTest(
 
 export interface AudioProbeDeps {
 	hdmiVideoSignal?: () => Promise<boolean | undefined>;
+	ensureHdmiAudio?: (origin: "start") => Promise<HdmiAudioCardState>;
 	probe?: (asrc: string) => Promise<string>;
 	networkEmbeddedAudio?: boolean;
 }
 
 export const AUDIO_SOURCE_PROBE_FAILED = "audio_source_probe_failed";
+/** The `code` of an explicit HDMI audio pick the engine does not list. */
+export const HDMI_AUDIO_NOT_DETECTED = "hdmi_audio_not_detected";
 export const IP_LIST_READ_FAILED = "ip_list_read_failed";
 export const PREVIEW_ENCODE_REPLAY_FAILED = "preview_encode_replay_failed";
 
@@ -230,6 +241,40 @@ export async function startStream(
 		};
 	}
 
+	// A parked HDMI audio card is re-probed before Auto resolves or an explicit
+	// HDMI pick launches. Auto then binds it or starts video-only; an explicit
+	// pick never falls back to another input, it fails with its own reason.
+	// A pipeline that takes no capture audio (none, or the source's embedded
+	// track) never needs the card, so a retained HDMI pick cannot refuse it.
+	const capturesAudio =
+		pipeline.supportsAudio &&
+		!embeddedAudioActive(
+			pipeline.audio_kind,
+			audioDeps.networkEmbeddedAudio ??
+				getLastCapabilities()?.network_embedded_audio,
+		);
+	const hdmiAudioPick =
+		capturesAudio && isHdmiAudioCardKey(config.asrc, getAudioDevices());
+	if (
+		hdmiAudioPick ||
+		(capturesAudio &&
+			pipeline.source === "hdmi" &&
+			config.asrc === AUDIO_SOURCE_AUTO)
+	) {
+		const hdmiAudio = await (audioDeps.ensureHdmiAudio ?? ensureHdmiAudioCard)(
+			"start",
+		);
+		assertStreamLaunchOwnership();
+		if (hdmiAudioPick && hdmiAudio === "absent")
+			throw new StreamStartFailure(
+				typedStartFailure(
+					attemptId,
+					"params",
+					"audio_source_unavailable",
+					HDMI_AUDIO_NOT_DETECTED,
+				),
+			);
+	}
 	const launchConfig = resolveLaunchConfig(config);
 	startStreamDeps.getStreamingBackend().setBitrate(launchConfig);
 

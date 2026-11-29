@@ -173,3 +173,25 @@ result, not a failure — the orchestrator's cancellation check runs ahead of
 classification. Coverage: `tests/audio-probe-start-classification.test.ts`,
 `tests/audio-probe-failure-reason.test.ts`.
 
+
+**LISTED BY THE KERNEL IS NOT LISTED BY THE ENGINE — the parked HDMI-RX card.**
+On a mainline-kernel RK3588 the HDMI-RX card registers before the receiver has a
+link. WirePlumber probes it, gets ENOLINK, parks it with only `off` and
+`pro-audio`, and never probes it again, so the kernel keeps `pcmC<N>D0c` while
+`list-devices` omits the card. Rule 3 therefore also asks the ENGINE:
+`engineListedCardIds` (`engineListedCardIdsOf`, alias-joined through
+`audio-card-vocabulary.ts` because the PipeWire arm names a card by its PCM id)
+refuses an HDMI card the engine does not list with `no-capture-audio`. It is
+FAIL-OPEN only for missing evidence (no engine answer for the current scan, or
+rows without `alsa_card_id`); an answered empty list is evidence.
+`hdmi-audio-reprobe.ts` (`ensureHdmiAudioCard`) re-probes ONLY that card with a
+udev `remove` then `change` (an `add` lacks `SOUND_INITIALIZED` and loses the
+card) when HDMI video has a signal and the engine does not list it: before Start
+resolves audio for Auto on the HDMI pipeline or for an explicit HDMI pick, and
+from the idle signal recheck (`sources.ts` `runSignalRecheck`). At most once per
+30 s and three times per signal episode; the engine is asked again right before
+the `remove`, and the recheck never probes while streaming. An explicit HDMI pick
+that stays unlisted fails `audio_source_unavailable` with code
+`hdmi_audio_not_detected` (the UI offers "Use No audio"); it never switches to
+another input. A pipeline that takes no capture audio skips all of it. Coverage:
+`tests/hdmi-audio-reprobe.test.ts`, `tests/audio-meter-auto-hdmi.test.ts`.
