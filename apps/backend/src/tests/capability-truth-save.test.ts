@@ -406,6 +406,61 @@ describe("streaming.setConfig — device-truth validation (todo 11a)", () => {
 		});
 	});
 
+	// ── Fill-only axes (`unset_only`) ─────────────────────────────────────────
+	describe("unset_only fills an axis only while the device stores none", () => {
+		test("an absent resolution is filled", async () => {
+			applyObservedEngineDevices([HDMI_RX]);
+			const config = getConfig();
+			config.source = "video0";
+			config.framerate = 59.94;
+
+			const result = await call(
+				setConfigProcedure,
+				{ resolution: "1080p", unset_only: ["resolution"] },
+				{ context: makeContext() },
+			);
+			expect(result.success).toBe(true);
+			expect(config.resolution).toBe("1080p");
+		});
+
+		test("a stored resolution is never replaced, and the rest of the save lands", async () => {
+			applyObservedEngineDevices([HDMI_RX]);
+			const config = getConfig();
+			config.source = "video0";
+			config.resolution = "720p";
+			const priorBalancer = config.balancer;
+
+			const result = await call(
+				setConfigProcedure,
+				{ resolution: "1080p", balancer: "fixed", unset_only: ["resolution"] },
+				{ context: makeContext() },
+			);
+			expect(result.success).toBe(true);
+			expect(config.resolution).toBe("720p");
+			expect(config.balancer).toBe("fixed");
+			config.balancer = priorBalancer;
+		});
+
+		test("the device-mode gate judges the save that is really written", async () => {
+			// A fill the device could not deliver is dropped before the gate, because
+			// a resolution is already stored, so it cannot refuse the save.
+			applyObservedEngineDevices([HDMI_RX]);
+			const config = getConfig();
+			config.source = "video0";
+			config.resolution = "720p";
+			config.framerate = 30;
+
+			const result = await call(
+				setConfigProcedure,
+				{ resolution: "2160p", framerate: 25, unset_only: ["resolution"] },
+				{ context: makeContext() },
+			);
+			expect(result.success).toBe(true);
+			expect(config.resolution).toBe("720p");
+			expect(config.framerate).toBe(25);
+		});
+	});
+
 	// ── The half-save case ────────────────────────────────────────────────────
 	test("a framerate-only save is checked against the PERSISTED resolution", async () => {
 		applyObservedEngineDevices([OSMO_H264]);

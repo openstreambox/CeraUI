@@ -77,6 +77,34 @@ describe("buildEncoderSetConfig", () => {
 		});
 	});
 
+	describe("automatic axes ride as unset_only", () => {
+		it("marks a forwarded automatic axis fill-only", () => {
+			const out = buildEncoderSetConfig(
+				makeDraft({ automaticAxes: ["resolution"] }),
+				bothOverrides,
+			);
+			expect(out.unset_only).toEqual(["resolution"]);
+			expect(out.resolution).toBe("1080p");
+		});
+
+		it("drops a marker whose axis the gate removed", () => {
+			const out = buildEncoderSetConfig(
+				makeDraft({ automaticAxes: ["resolution", "framerate"] }),
+				framerateOnly,
+			);
+			expect(out.unset_only).toEqual(["framerate"]);
+			expect("resolution" in out).toBe(false);
+		});
+
+		it("sends no marker when the dialog filled nothing in", () => {
+			const out = buildEncoderSetConfig(
+				makeDraft({ automaticAxes: [] }),
+				bothOverrides,
+			);
+			expect("unset_only" in out).toBe(false);
+		});
+	});
+
 	describe("resolution capability gating", () => {
 		it("includes resolution when supportsResolutionOverride === true", () => {
 			const out = buildEncoderSetConfig(makeDraft(), resolutionOnly);

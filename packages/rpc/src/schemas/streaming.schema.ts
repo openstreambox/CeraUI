@@ -559,6 +559,11 @@ export type StreamingConfigInput = z.infer<typeof streamingConfigInputSchema>;
  */
 export const streamingSetConfigInputSchema = streamingConfigInputSchema.extend({
 	apply_now: z.boolean().optional(),
+	// Encode axes this save writes only while the device stores none for them. A
+	// value the operator never chose (the encoder dialog's fallback) must not
+	// overwrite one another session stored first. A directive like `apply_now`:
+	// never persisted, never echoed.
+	unset_only: z.array(z.enum(['resolution', 'framerate'])).optional(),
 });
 export type StreamingSetConfigInput = z.infer<typeof streamingSetConfigInputSchema>;
 

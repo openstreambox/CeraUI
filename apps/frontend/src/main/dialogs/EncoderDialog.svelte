@@ -85,6 +85,10 @@ export interface EncoderConfig {
 	// mid-stream. Absent/false is the unchanged "apply on next start" default —
 	// a mid-broadcast restart is never implied by the save alone.
 	applyNow?: boolean;
+	// The axes on this draft the dialog filled in itself (a fallback for an axis
+	// the device stores nothing for), as opposed to ones the operator chose. They
+	// are written only while the device still stores none.
+	automaticAxes?: readonly ('resolution' | 'framerate')[];
 }
 </script>
 
@@ -525,13 +529,12 @@ const framerateFallback = $derived(
 // paired with the companion the device ends up with (`deliversAutomaticMode`):
 // the backend refuses the WHOLE save otherwise, taking the operator's own edit
 // down with it, and a camera negotiates only what it enumerates. Both fallbacks
-// together are tried first, then each alone, so a deliverable resolution is
-// still written when the fallback framerate beside it is not.
+// together are tried first, then the resolution alone, so a deliverable
+// resolution is still written when the fallback framerate beside it is not.
 const acceptedFallbacks = $derived.by((): { resolution: boolean; framerate: boolean } => {
 	const attempts = [
 		{ resolution: resolutionFallback, framerate: framerateFallback },
 		{ resolution: resolutionFallback, framerate: false },
-		{ resolution: false, framerate: framerateFallback },
 	];
 	for (const attempt of attempts) {
 		if (!attempt.resolution && !attempt.framerate) continue;
@@ -687,6 +690,10 @@ function handleSave() {
 			? { failoverRatePolicy: localFailoverPolicy }
 			: {}),
 		applyNow: choiceRequired && applyMode === 'now',
+		automaticAxes: [
+			...(resolutionUnsaved && acceptedFallbacks.resolution ? (['resolution'] as const) : []),
+			...(framerateUnsaved && acceptedFallbacks.framerate ? (['framerate'] as const) : []),
+		],
 	};
 	config = next;
 

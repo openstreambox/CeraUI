@@ -820,7 +820,9 @@ async function handleEncoderSave(saved: EncoderConfig) {
 	if (Object.keys(input).length === 0) return;
 	// `apply_now` is a directive, not a config field — locking it would leave a
 	// pending field the server never echoes back.
-	const fields = Object.entries(input).filter(([field]) => field !== 'apply_now');
+	const fields = Object.entries(input).filter(
+		([field]) => field !== 'apply_now' && field !== 'unset_only',
+	);
 	for (const [field, value] of fields) markPending(field, value);
 	try {
 		// A refusal RESOLVES with `{success:false}` — it does not throw. Reporting

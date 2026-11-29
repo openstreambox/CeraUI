@@ -819,6 +819,13 @@ export const setConfigProcedure = liveWriteProcedure
 	.output(streamingSetConfigOutputSchema)
 	.handler(async ({ input }) => {
 		const config = getConfig();
+		// Fill-only axes resolve FIRST and synchronously, against the config this
+		// save runs on, so every gate below judges the save that is really written
+		// and a value another session stored is never replaced by a fallback.
+		for (const axis of input.unset_only ?? []) {
+			if (config[axis] !== undefined) delete input[axis];
+		}
+		delete input.unset_only;
 		if (input.srt_passphrase !== "" && srtEncryptionUnavailable(input)) {
 			return {
 				success: false,

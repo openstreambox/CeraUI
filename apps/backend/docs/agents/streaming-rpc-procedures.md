@@ -84,6 +84,14 @@ saved settings does not rewrite values, and runtime defaults and start assembly
 are unchanged. Coverage: `streaming-format-settings.test.ts` and the unedited
 `on-air-baseline.test.ts`.
 
+`unset_only: ["resolution" | "framerate"]` marks axes a save writes only while
+the device stores none for them. The encoder dialog sends it for a value it
+filled in itself when nothing was stored, so a value another session saved
+first is never replaced. The handler drops such an axis from the input before
+any gate runs, so the device-mode check judges the save that is really written.
+Like `apply_now` it is a directive: never persisted, never echoed. Coverage:
+`capability-truth-save.test.ts`.
+
 ### Audio inputs [EXISTS]
 
 `setConfig({ audio_inputs })` stores picker ids, tracks, gain in dB, mute and

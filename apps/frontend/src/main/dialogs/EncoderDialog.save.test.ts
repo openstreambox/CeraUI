@@ -332,7 +332,10 @@ describe("EncoderDialog — an axis with nothing stored is written on Save", () 
 		) as HTMLElement;
 		expect(trigger.textContent).toContain("1080p");
 
-		expect(await liveViewRequest(onSave)).toEqual({ resolution: "1080p" });
+		expect(await liveViewRequest(onSave)).toEqual({
+			resolution: "1080p",
+			unset_only: ["resolution"],
+		});
 	});
 
 	it("saves both axes the dialog shows when config has neither", async () => {
@@ -344,6 +347,7 @@ describe("EncoderDialog — an axis with nothing stored is written on Save", () 
 		expect(request).toEqual({
 			resolution: "1080p",
 			framerate: expect.any(Number),
+			unset_only: ["resolution", "framerate"],
 		});
 		expect(shownRate).toContain(String(request.framerate));
 	});
@@ -383,7 +387,10 @@ describe("EncoderDialog — an axis with nothing stored is written on Save", () 
 				'[data-testid="resolution-applies-next-start"]',
 			),
 		).not.toBeNull();
-		expect(await liveViewRequest(onSave)).toEqual({ resolution: "1080p" });
+		expect(await liveViewRequest(onSave)).toEqual({
+			resolution: "1080p",
+			unset_only: ["resolution"],
+		});
 	});
 
 	it("shows no badge while live for a source that cannot take an override", async () => {
@@ -419,7 +426,10 @@ describe("EncoderDialog — an axis with nothing stored is written on Save", () 
 		const onSave = mount({
 			config: { ...FIRST_OPEN_DRAFT, resolution: "1080p" },
 		});
-		expect(await liveViewRequest(onSave)).toEqual({ resolution: "1080p" });
+		expect(await liveViewRequest(onSave)).toEqual({
+			resolution: "1080p",
+			unset_only: ["resolution"],
+		});
 	});
 
 	it("does not overwrite a resolution another session stores while open", async () => {
@@ -456,7 +466,10 @@ describe("EncoderDialog — an axis with nothing stored is written on Save", () 
 		reactiveConfig.value = { ...HDMI_SAVED, framerate: 59.94 } as never;
 		flushSync();
 		expect(q("encoder-source-changed-note")).not.toBeNull();
-		expect(await liveViewRequest(onSave)).toEqual({ resolution: "1080p" });
+		expect(await liveViewRequest(onSave)).toEqual({
+			resolution: "1080p",
+			unset_only: ["resolution"],
+		});
 	});
 
 	it("offers the apply timing while live and keeps next start as the default", async () => {
@@ -467,7 +480,10 @@ describe("EncoderDialog — an axis with nothing stored is written on Save", () 
 		expect((q("encoder-apply-next-start") as HTMLInputElement).checked).toBe(
 			true,
 		);
-		expect(await liveViewRequest(onSave)).toEqual({ resolution: "1080p" });
+		expect(await liveViewRequest(onSave)).toEqual({
+			resolution: "1080p",
+			unset_only: ["resolution"],
+		});
 	});
 
 	it("sends apply now only when chosen, and a Cancel drops the choice", async () => {
@@ -486,7 +502,10 @@ describe("EncoderDialog — an axis with nothing stored is written on Save", () 
 		expect((q("encoder-apply-next-start") as HTMLInputElement).checked).toBe(
 			true,
 		);
-		expect(await liveViewRequest(onSave)).toEqual({ resolution: "1080p" });
+		expect(await liveViewRequest(onSave)).toEqual({
+			resolution: "1080p",
+			unset_only: ["resolution"],
+		});
 
 		onSave.mockClear();
 		await fireEvent.click(q("encoder-apply-now"));
@@ -495,7 +514,11 @@ describe("EncoderDialog — an axis with nothing stored is written on Save", () 
 		const pipeline = pipelinesFromSources(reactiveSources.value)?.["hdmi"];
 		expect(
 			buildEncoderSetConfig(onSave.mock.calls[0][0] as EncoderConfig, pipeline),
-		).toEqual({ resolution: "1080p", apply_now: true });
+		).toEqual({
+			resolution: "1080p",
+			apply_now: true,
+			unset_only: ["resolution"],
+		});
 	});
 
 	it("shows no badge or timing choice while live before sources arrive", () => {
@@ -552,7 +575,10 @@ describe("EncoderDialog — a missing axis is written only with the companion th
 	it("writes the missing framerate that pairs with the stored resolution", async () => {
 		reactiveConfig.value = { ...STORED_1080 } as never;
 		const onSave = mount();
-		expect(await saveRequest(onSave)).toEqual({ framerate: 30 });
+		expect(await saveRequest(onSave)).toEqual({
+			framerate: 30,
+			unset_only: ["framerate"],
+		});
 	});
 
 	it("keeps the fallback out when another session stores a different resolution", async () => {
@@ -642,7 +668,11 @@ describe("EncoderDialog — a missing axis is written only with the companion th
 				],
 			),
 		);
-		expect(request).toEqual({ balancer: "fixed", resolution: "1080p" });
+		expect(request).toEqual({
+			balancer: "fixed",
+			resolution: "1080p",
+			unset_only: ["resolution"],
+		});
 	});
 
 	it("checks a fallback against the selected format's ladder, not every format", async () => {
@@ -667,7 +697,11 @@ describe("EncoderDialog — a missing axis is written only with the companion th
 				],
 			),
 		);
-		expect(request).toEqual({ balancer: "fixed", resolution: "1080p" });
+		expect(request).toEqual({
+			balancer: "fixed",
+			resolution: "1080p",
+			unset_only: ["resolution"],
+		});
 	});
 
 	it("writes no fallback rate a single-mode camera does not enumerate", async () => {
@@ -684,7 +718,11 @@ describe("EncoderDialog — a missing axis is written only with the companion th
 				},
 			],
 		});
-		expect(request).toEqual({ balancer: "fixed", resolution: "1080p" });
+		expect(request).toEqual({
+			balancer: "fixed",
+			resolution: "1080p",
+			unset_only: ["resolution"],
+		});
 	});
 
 	it("keeps the fallback out for a receiver that reports no ladder yet", async () => {
