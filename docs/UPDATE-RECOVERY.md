@@ -54,8 +54,8 @@ both positively clean (`succeeded` or `inactive-clean`). A running, failed, refu
 or unloaded unit keeps every one of them failed. No mark-good is ever issued.
 
 1. **Superseded by a later proven mirror** (`SYNC_FAILURE_SUPERSEDED`): available
-   for exact `slot-sync failed (exit N)`, `slot-sync refused (exit N)`,
-   `slot-sync-incomplete` and `slot-sync-unit-absent`. The receipt's completion
+   for exact `slot-sync failed (exit N)`, `slot-sync refused (exit N)` other than
+   exit 75, `slot-sync-incomplete` and `slot-sync-unit-absent`. The receipt's completion
    must be strictly later than the recorded failure and no later than now. Its dpkg
    digest, build and OS version must match the running system; its target must be
    the actual inactive rootfs, this boot's healthy record must identify the actual
@@ -64,11 +64,13 @@ or unloaded unit keeps every one of them failed. No mark-good is ever issued.
    wall-clock ambiguity, never supersede; timestamps alone never establish slot
    identity. Superseding returns directly to idle with a recovered notice and the
    retry count reset, without replaying mirror cleanup or removing quarantine.
-   For numbered failures and refusals other than the two cases below, it is the
-   only way out: without that proof they stay failed.
+   For numbered failures and refusals it is the only way out: without that proof
+   they stay failed.
 2. **Historical exit-75 release** (`SYNC_REFUSAL_RELEASED`): an exact recorded
    `slot-sync refused (exit 75)`, persisted by an older build, returns to idle
-   with its mirror due now, without a receipt or a recovered notice.
+   with its mirror due now, without proof reads, a receipt or a recovered notice.
+   It is never superseded; a current build records a refusal as idle with a
+   back-off instead.
 3. **Transient retry** (`SYNC_FAILURE_RETRY_SCHEDULED`): `slot-sync-unit-absent`
    and `slot-sync-incomplete` say nothing about the mirror itself. A clean unit
    without this run's receipt is most often a run started just before a reboot,
@@ -78,10 +80,13 @@ or unloaded unit keeps every one of them failed. No mark-good is ever issued.
    fresh mirror due after the refusal back-off: 15 minutes doubling to a six-hour
    cap, counted in `slotSync.consecutiveRefusals` and reset by a successful or
    superseding mirror. The number of attempts is not capped, and each failed one
-   records its own `update_failed`. Manual "Check now" runs this recovery before
+   records its own `update_failed`. Like the exit-75 release it clears any
+   recovered notice and raises none. Manual "Check now" runs this recovery before
    its busy check, so a released box checks at once.
 
-Both transitions persist a small optional `recoveredNotice` intent and use the
+The two notice-producing transitions, package-commit settlement
+(`COMMIT_RESUME_SETTLED_CONSISTENT`) and mirror supersession
+(`SYNC_FAILURE_SUPERSEDED`), persist a small optional `recoveredNotice` intent and use the
 existing persistent, dismissible update notification mechanism. Startup rehydrates
 the same keyed notice without duplicating it. Package copy asks the operator to run
 Check again, not to assume the interrupted install succeeded. All ten catalogs
