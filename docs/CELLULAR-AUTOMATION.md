@@ -6,9 +6,18 @@ For an existing automatic profile on an admitted modem/firmware transport,
 recognized subscription evidence selects a stored APN. The IP family request is
 the one the box already uses for that SIM (IPv4v6 on carriers known to be
 IPv6-only, otherwise the IPv4 request it always made). The box records the previous settings before applying the change, holds off
-other changes to that modem, and verifies the settings after the write. Manual profiles, unknown
-subscriptions, unqualified carriers and unknown transport firmware are preserved.
+other changes to that modem, and verifies the settings after the write. Manual profiles and unknown
+subscriptions are preserved; unqualified carriers and unknown transport firmware keep their IP family.
 The profile must match both device and SIM; an operator-only match is insufficient.
+
+The APN of a carrier table row applies to every automatic profile whose SIM the
+row recognizes, on any modem and also for a row that is not qualified (Verizon):
+only the IP family needs an admitted transport and a qualified row. Without it,
+NetworkManager's own lookup takes the first internet APN the provider database
+lists for the serving network, which is `vzwims`, Verizon's IMS APN, for every
+Verizon SIM, and another provider's phone APN on AT&T. Turning Automatic APN on
+in the modem dialog applies the row's APN in the same save. Manual profiles are
+never changed. US Mobile's Dark Star SIMs are recognized by their SPN.
 
 Automatic intent is stored privately for the exact profile, device and SIM,
 separately from NetworkManager's `gsm.auto-config` switch. NetworkManager must
@@ -184,9 +193,20 @@ reconoce y el transporte del módem y su firmware están admitidos. La familia I
 que solicita es la que el equipo ya usa para esa SIM (IPv4v6 en operadores que
 solo ofrecen IPv6; si no, la solicitud IPv4 de siempre). El equipo guarda los ajustes anteriores antes de aplicar el cambio, aplaza
 otros cambios en ese módem y verifica los valores escritos. Conserva
-los perfiles manuales, las suscripciones desconocidas, los operadores sin
-calificar y el firmware no admitido. El perfil debe coincidir con el dispositivo
-y con la SIM; coincidir solo con el operador no basta.
+los perfiles manuales y las suscripciones desconocidas; los operadores sin
+calificar y el firmware no admitido conservan su familia IP. El perfil debe
+coincidir con el dispositivo y con la SIM; coincidir solo con el operador no basta.
+
+El APN de una fila de la tabla de operadores se aplica a todo perfil automático
+cuya SIM la fila reconoce, en cualquier módem y también para una fila sin
+calificar (Verizon): solo la familia IP requiere un transporte admitido y una
+fila calificada. Sin eso, la búsqueda propia de NetworkManager toma el primer APN
+de internet que la base de datos de proveedores lista para la red en la que está
+registrado el módem, que es `vzwims`, el APN de IMS de Verizon, para toda SIM de
+Verizon, y el APN de teléfono de otro proveedor en AT&T. Activar el APN
+automático en el diálogo del módem aplica el APN de la fila en el mismo
+guardado. Los perfiles manuales nunca cambian. Las SIM Dark Star de US Mobile se
+reconocen por su SPN.
 
 El modo automático se guarda de forma privada para el perfil, el dispositivo y
 la SIM, por separado de `gsm.auto-config` de NetworkManager. Ese ajuste debe
