@@ -288,13 +288,6 @@ let bitrateClamped = $state(false);
 // restart-required field changed mid-stream can be badged "applies on next start".
 let seededResolution = $state<Resolution>('1080p');
 let seededFramerate = $state<Framerate>(30);
-// Whether the seed came from a STORED value. With nothing stored the dialog opens
-// on a fallback the device never received: the engine falls back to its own
-// default, which need not match what the dialog shows. Save must write the shown
-// value, or a device without a stored resolution can never get one by picking
-// the rung the dialog already shows.
-let resolutionStored = $state(true);
-let framerateStored = $state(true);
 // The rest of the open-time snapshot: Save writes a setting only when the operator
 // moved it away from what the dialog showed at open.
 let seededBitrate = $state<number>(BITRATE_DEFAULT_MIN);
@@ -317,26 +310,20 @@ function seedDraft(fromSaved: boolean): void {
 		// Re-seed from the NEW active config (getConfig): the operator switched
 		// source in the Source section, so the bound draft is stale — the device
 		// config is the truth for the new input.
-		const stored = {
+		({ resolution: localResolution, framerate: localFramerate } = seededAxisSelection(axes, {
 			resolution: savedConfig?.resolution,
 			framerate: savedConfig?.framerate,
-		};
-		resolutionStored = stored.resolution !== undefined;
-		framerateStored = stored.framerate !== undefined;
-		({ resolution: localResolution, framerate: localFramerate } = seededAxisSelection(axes, stored));
+		}));
 		const seedBitrate = savedConfig?.max_br ?? BITRATE.defaultMin;
 		localBitrate = Number.isFinite(seedBitrate) ? seedBitrate : BITRATE.defaultMin;
 		localOverlay = savedConfig?.bitrate_overlay ?? false;
 		seedFormat();
 		localFailoverPolicy = savedConfig?.failover_rate_policy ?? 'retime';
 	} else {
-		const stored = {
+		({ resolution: localResolution, framerate: localFramerate } = seededAxisSelection(axes, {
 			resolution: config?.resolution ?? savedConfig?.resolution,
 			framerate: config?.framerate ?? savedConfig?.framerate,
-		};
-		resolutionStored = stored.resolution !== undefined;
-		framerateStored = stored.framerate !== undefined;
-		({ resolution: localResolution, framerate: localFramerate } = seededAxisSelection(axes, stored));
+		}));
 		const seedBitrate = config?.bitrate ?? savedConfig?.max_br ?? BITRATE.defaultMin;
 		localBitrate = Number.isFinite(seedBitrate) ? seedBitrate : BITRATE.defaultMin;
 		localOverlay = config?.bitrateOverlay ?? savedConfig?.bitrate_overlay ?? false;
@@ -346,6 +333,9 @@ function seedDraft(fromSaved: boolean): void {
 	}
 	seededResolution = localResolution;
 	seededFramerate = localFramerate;
+	// Every open decides its own apply timing: a choice made before a Cancel must
+	// never ride a later Save.
+	applyMode = 'nextStart';
 	seededBitrate = localBitrate;
 	seededOverlay = localOverlay;
 	seededFailoverPolicy = localFailoverPolicy;
@@ -486,12 +476,25 @@ function sourceIcon(source: StreamSource) {
 // consumer re-gates on the pipeline.
 const allowResolution = $derived(activeSource?.supportsResolutionOverride ?? true);
 const allowFramerate = $derived(activeSource?.supportsFramerateOverride ?? true);
-// What Save writes for each axis: the operator moved it, or nothing is stored yet.
+// Whether the DEVICE stores each axis, read live. With nothing stored the dialog
+// shows a fallback the device never received, and the engine encodes its own
+// default, which need not match it, so Save must write the shown value. The bound
+// draft is not evidence (it keeps a value whose save was refused), and a value
+// another session saves while the dialog is open counts as soon as it arrives. A
+// hosted mount has no device config of its own, so the host's values stand in.
+const storedAxes = $derived(savedConfig ?? config);
+const resolutionStored = $derived(storedAxes?.resolution !== undefined);
+const framerateStored = $derived(storedAxes?.framerate !== undefined);
+// What Save writes for each axis: the operator moved it, or the device stores
+// nothing for it yet. The second half needs a known source, whose override
+// support is then real rather than the pass-through default above.
 const resolutionUnsaved = $derived(
-	allowResolution && (localResolution !== seededResolution || !resolutionStored),
+	allowResolution &&
+		(localResolution !== seededResolution || (activeSource !== undefined && !resolutionStored)),
 );
 const framerateUnsaved = $derived(
-	allowFramerate && (localFramerate !== seededFramerate || !framerateStored),
+	allowFramerate &&
+		(localFramerate !== seededFramerate || (activeSource !== undefined && !framerateStored)),
 );
 
 // Restart-required edits made mid-stream → "applies on next start" badges. The

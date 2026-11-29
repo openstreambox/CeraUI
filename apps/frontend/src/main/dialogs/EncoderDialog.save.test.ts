@@ -407,4 +407,105 @@ describe("EncoderDialog — an axis with nothing stored is written on Save", () 
 		).toBeNull();
 		expect(await liveViewRequest(onSave)).toEqual({});
 	});
+
+	it("keeps writing the resolution after a refused save left it on the draft", async () => {
+		// LiveView keeps the draft of a save the device refused; the device still
+		// stores no resolution, so the next untouched Save must try again.
+		reactiveConfig.value = { ...HDMI_SAVED, framerate: 59.94 } as never;
+		const onSave = mount({
+			config: { ...FIRST_OPEN_DRAFT, resolution: "1080p" },
+		});
+		expect(await liveViewRequest(onSave)).toEqual({ resolution: "1080p" });
+	});
+
+	it("does not overwrite a resolution another session stores while open", async () => {
+		reactiveSources.value = {
+			hardware: "rk3588",
+			sources: [
+				{
+					...HDMI_RX,
+					modes: [
+						{ width: 1920, height: 1080, framerates: [59.94] },
+						{ width: 1280, height: 720, framerates: [59.94] },
+					],
+				},
+			],
+		} as SourcesMessage;
+		reactiveConfig.value = { ...HDMI_SAVED, framerate: 59.94 } as never;
+		const onSave = mount();
+		reactiveConfig.value = {
+			...HDMI_SAVED,
+			framerate: 59.94,
+			resolution: "720p",
+		} as never;
+		flushSync();
+		expect(await liveViewRequest(onSave)).toEqual({});
+	});
+
+	it("writes the resolution after a source switch to a device with none stored", async () => {
+		reactiveSources.value = {
+			hardware: "rk3588",
+			sources: [CAMERA, HDMI_RX],
+		} as SourcesMessage;
+		reactiveConfig.value = { ...SAVED } as never;
+		const onSave = mount();
+		reactiveConfig.value = { ...HDMI_SAVED, framerate: 59.94 } as never;
+		flushSync();
+		expect(q("encoder-source-changed-note")).not.toBeNull();
+		expect(await liveViewRequest(onSave)).toEqual({ resolution: "1080p" });
+	});
+
+	it("offers the apply timing while live and keeps next start as the default", async () => {
+		live.streaming = true;
+		reactiveConfig.value = { ...HDMI_SAVED, framerate: 59.94 } as never;
+		const onSave = mount();
+		expect(q("encoder-apply-choice")).not.toBeNull();
+		expect((q("encoder-apply-next-start") as HTMLInputElement).checked).toBe(
+			true,
+		);
+		expect(await liveViewRequest(onSave)).toEqual({ resolution: "1080p" });
+	});
+
+	it("sends apply now only when chosen, and a Cancel drops the choice", async () => {
+		live.streaming = true;
+		reactiveConfig.value = { ...HDMI_SAVED, framerate: 59.94 } as never;
+		const onSave = vi.fn();
+		const view = render(EncoderDialog, {
+			props: { open: true, config: { ...FIRST_OPEN_DRAFT }, onSave },
+		});
+		flushSync();
+		await fireEvent.click(q("encoder-apply-now"));
+		await view.rerender({ open: false });
+		flushSync();
+		await view.rerender({ open: true });
+		flushSync();
+		expect((q("encoder-apply-next-start") as HTMLInputElement).checked).toBe(
+			true,
+		);
+		expect(await liveViewRequest(onSave)).toEqual({ resolution: "1080p" });
+
+		onSave.mockClear();
+		await fireEvent.click(q("encoder-apply-now"));
+		await fireEvent.click(saveButton());
+		expect(onSave).toHaveBeenCalledTimes(1);
+		const pipeline = pipelinesFromSources(reactiveSources.value)?.["hdmi"];
+		expect(
+			buildEncoderSetConfig(onSave.mock.calls[0][0] as EncoderConfig, pipeline),
+		).toEqual({ resolution: "1080p", apply_now: true });
+	});
+
+	it("shows no badge or timing choice while live before sources arrive", () => {
+		live.streaming = true;
+		reactiveSources.value = { hardware: "rk3588", sources: [] } as never;
+		reactiveConfig.value = { ...HDMI_SAVED, framerate: 59.94 } as never;
+		mount();
+		expect(
+			document.body.querySelector(
+				'[data-testid="resolution-applies-next-start"]',
+			),
+		).toBeNull();
+		expect(
+			document.body.querySelector('[data-testid="encoder-apply-choice"]'),
+		).toBeNull();
+	});
 });

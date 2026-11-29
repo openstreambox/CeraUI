@@ -581,7 +581,8 @@ describe("EncoderDialog — pure-encoding source-tolerant axes", () => {
 		expect(onSave).toHaveBeenCalledTimes(1);
 		const saved = onSave.mock.calls[0]?.[0] as EncoderConfig;
 		expect(saved.resolution).toBe("720p");
-		expect(saved.framerate).toBeUndefined();
+		// The device stores no framerate, so Save writes the one the dialog shows.
+		expect(saved.framerate).toBe(30);
 	});
 
 	it("a receiver's live signal still blocks an encode target ABOVE it (no upscale)", async () => {
