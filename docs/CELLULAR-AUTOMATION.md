@@ -20,10 +20,10 @@ Verizon SIM, and another provider's phone APN on AT&T. A new profile for such a
 SIM is created with the row's APN, so its first connection already uses it, and
 turning Automatic APN on in the modem dialog applies the row's APN in the same
 save. The generic AT&T and T-Mobile rows match any SIM on their network code,
-so they stay on admitted modems. Manual profiles are never changed. A box that
-boots an older build reads these profiles as automatic and keeps their APN,
-except on an admitted modem with a Dark Star SIM, where the older table's AT&T
-row writes `broadband` until the newer build returns.
+so they stay on admitted modems. The Dark Star SPN match only sets the APN: on an
+admitted modem such a SIM keeps the row it was prepared for. Manual profiles are
+never changed. A box that boots an older build reads these profiles as automatic
+and keeps their APN.
 
 Automatic intent is stored privately for the exact profile, device and SIM,
 separately from NetworkManager's `gsm.auto-config` switch. NetworkManager must
@@ -214,11 +214,11 @@ Verizon, y el APN de teléfono de otro proveedor en AT&T. Un perfil nuevo para
 esa SIM se crea con el APN de la fila, así que su primera conexión ya lo usa, y
 activar el APN automático en el diálogo del módem aplica el APN de la fila en el
 mismo guardado. Las filas genéricas de AT&T y T-Mobile reconocen cualquier SIM
-por su código de red, así que siguen solo en módems admitidos. Los perfiles
-manuales nunca cambian. Un equipo que arranca una versión anterior lee estos
-perfiles como automáticos y conserva su APN, salvo en un módem admitido con una
-SIM Dark Star, donde la fila de AT&T de la tabla anterior escribe `broadband`
-hasta que vuelve la versión nueva.
+por su código de red, así que siguen solo en módems admitidos. Reconocer una SIM
+Dark Star por su SPN solo fija el APN: en un módem admitido esa SIM conserva la
+fila para la que se preparó. Los perfiles manuales nunca cambian. Un equipo que
+arranca una versión anterior lee estos perfiles como automáticos y conserva su
+APN.
 
 El modo automático se guarda de forma privada para el perfil, el dispositivo y
 la SIM, por separado de `gsm.auto-config` de NetworkManager. Ese ajuste debe
