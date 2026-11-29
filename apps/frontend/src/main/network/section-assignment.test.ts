@@ -151,8 +151,16 @@ describe("an MM-managed modem's own data function is not a second device", () =>
 		expect(wiredNames(ALL_THREE_CLAIMED)).not.toContain("enx000011121314");
 	});
 
-	it("keeps it in Ethernet until that row exists, so it can never vanish", () => {
-		expect(wiredNames(new Set<string>())).toContain("enx000011121314");
+	// A modem the modem service has lost keeps this interface. It is still a
+	// cellular data function, so it must never be offered as an Ethernet port
+	// with a bond toggle and a shared-LAN role: the backend lists it under
+	// Cellular as not responding instead (`lost-modem-rows.ts`).
+	it("never lists it under Ethernet, also while no modem row claims it", () => {
+		expect(wiredNames(new Set<string>())).not.toContain("enx000011121314");
+	});
+
+	it("lets the Cellular row read it whether or not a modem row claims it yet", () => {
+		expect(modemRowEntry("enx000011121314", BENCH)).toBe(BENCH.enx000011121314);
 	});
 
 	// The marker is what makes the claim safe to act on: without it a modem row

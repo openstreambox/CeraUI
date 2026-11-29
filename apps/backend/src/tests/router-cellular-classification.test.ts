@@ -10,7 +10,21 @@
 
 import { beforeEach, describe, expect, it } from "bun:test";
 
+import { deriveModemStableKey } from "@ceraui/rpc/schemas";
+
+import { initCellularStack } from "../modules/cellular/cellular-stack.ts";
 import {
+	buildProjectedModemsMessage,
+	resetModemWireProducer,
+} from "../modules/modems/modem-wire-producer.ts";
+import {
+	defaultEthernetRoleDeps,
+	type EthernetRoleTransitionDeps,
+	setEthernetRole,
+} from "../modules/network/ethernet-role-transition.ts";
+
+import {
+	isModemDataInterface,
 	netIfBuildMsg,
 	processIfconfigOutput,
 	resetDongleMarkerTracking,
@@ -847,5 +861,97 @@ eth0: flags=4163<UP,BROADCAST,RUNNING,MULTICAST>  mtu 1500
 
 		const after = netIfBuildMsg();
 		expect("usb_modem_net" in (after.enx000011121314 ?? {})).toBe(false);
+	});
+
+	// A modem's data function is cellular by lineage, also once ModemManager
+	// has lost the modem: it is never offered as an Ethernet port.
+	const FM350_AND_ETH0 = `enx000011121314: flags=4163<UP,BROADCAST,RUNNING,MULTICAST>  mtu 1500
+        RX packets 0  bytes 0
+        TX packets 3  bytes 657
+
+eth0: flags=4163<UP,BROADCAST,RUNNING,MULTICAST>  mtu 1500
+        inet 192.168.78.132  netmask 255.255.255.0
+        RX packets 10  bytes 1000
+        TX packets 10  bytes 2000
+`;
+
+	it("gives a modem's data function no Ethernet port role on the wire", async () => {
+		processIfconfigOutput(FM350_AND_ETH0);
+		await refreshUsbNetMarkers(
+			["enx000011121314", "eth0"],
+			fixtureDeps(BENCH_TREE_2026_08_17),
+		);
+
+		expect(isModemDataInterface("enx000011121314")).toBe(true);
+		const msg = netIfBuildMsg();
+		expect(msg.enx000011121314?.ethRole).toBeUndefined();
+		expect(msg.enx000011121314?.ethRoleOp).toBeUndefined();
+		// An ordinary wired port keeps its role control.
+		expect(msg.eth0?.ethRole).toBe("uplink");
+	});
+
+	it("refuses a shared-LAN role for a modem's data function before touching anything", async () => {
+		processIfconfigOutput(FM350_AND_ETH0);
+		await refreshUsbNetMarkers(
+			["enx000011121314", "eth0"],
+			fixtureDeps(BENCH_TREE_2026_08_17),
+		);
+		const touched: string[] = [];
+		const touch =
+			(name: string) =>
+			(..._args: unknown[]): never => {
+				touched.push(name);
+				throw new Error(`${name} must not run`);
+			};
+		const deps: EthernetRoleTransitionDeps = {
+			...defaultEthernetRoleDeps,
+			resolveConnection: touch("resolveConnection"),
+			readProfile: touch("readProfile"),
+			addConnection: touch("addConnection"),
+			setFields: touch("setFields"),
+			activate: touch("activate"),
+			persistRole: touch("persistRole"),
+			restoreRole: touch("restoreRole"),
+			refreshInterfaces: touch("refreshInterfaces"),
+			networkChangeTouches: async () => false,
+			publishOutcome: () => {},
+		};
+
+		expect(
+			await setEthernetRole("enx000011121314", "shared-lan", deps),
+		).toEqual({ success: false, error: "not_ethernet" });
+		expect(touched).toEqual([]);
+	});
+
+	it("lists a lost modem's data interface under Cellular, keyed like its modem row", async () => {
+		// Measured: ModemManager marked the FM350 invalid, its RNDIS
+		// interface stayed up, and nothing else describes it.
+		const idPath = "platform-xhci-hcd.1.auto-usb-0:1.2:1.0";
+		const tree = {
+			...BENCH_TREE_2026_08_17,
+			enx000011121314: {
+				...BENCH_TREE_2026_08_17.enx000011121314,
+				udev: { ID_VENDOR_FROM_DATABASE: "MediaTek Inc.", ID_PATH: idPath },
+			},
+		} as typeof BENCH_TREE_2026_08_17;
+		await initCellularStack({ backend: "mmcli" });
+		resetModemWireProducer();
+		try {
+			processIfconfigOutput(FM350_AND_ETH0);
+			await refreshUsbNetMarkers(
+				["enx000011121314", "eth0"],
+				fixtureDeps(tree),
+			);
+
+			const rows = Object.values(buildProjectedModemsMessage()).filter(
+				(row) => row.ifname === "enx000011121314",
+			);
+			expect(rows).toHaveLength(1);
+			expect(rows[0]?.stable_key).toBe(deriveModemStableKey(idPath));
+			expect(rows[0]?.availability_reason).toBe("modem_initializing");
+			expect(rows[0]?.name).toBe("Fibocom Wireless Inc. FM350-GL");
+		} finally {
+			resetModemWireProducer();
+		}
 	});
 });

@@ -215,6 +215,8 @@ const STATE_ICON = {
 	disabling: Hourglass,
 	initializing: Hourglass,
 	undriveable: CircleAlert,
+	'not-responding': CircleAlert,
+	restarting: Hourglass,
 	disabled: CircleOff,
 	failed: CircleAlert,
 	locked: Lock,

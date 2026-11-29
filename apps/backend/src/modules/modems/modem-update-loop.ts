@@ -53,6 +53,7 @@ import { logger } from "../../helpers/logger.ts";
 import { getDbusModemCache } from "../cellular/dbus-modem-cache.ts";
 import { getUdevProvisionalCache } from "../cellular/udev-provisional-cache.ts";
 import { createMonitorManager } from "../network/monitor/monitor-manager.ts";
+import { onNetworkInterfacesChange } from "../network/network-interfaces.ts";
 import { withModemUpdateLock } from "../network/state/device-lock.ts";
 import type {
 	IMonitorEmitter,
@@ -83,6 +84,7 @@ import {
 } from "./modem-registration.ts";
 import { broadcastModems } from "./modem-status.ts";
 import {
+	installLostModemRows,
 	noteAuthoritativeModemCycle,
 	refreshModemIdPaths,
 } from "./modem-wire-producer.ts";
@@ -395,6 +397,7 @@ let unsubModemsChange: (() => void) | null = null;
 let unsubGsmReset: (() => void) | null = null;
 let unsubDbusViews: (() => void) | null = null;
 let unsubProvisional: (() => void) | null = null;
+let unsubLostModems: (() => void) | null = null;
 
 // Serializes async work kicked off by sync monitor callbacks so callers (and
 // tests) can await the loop reaching a quiescent state.
@@ -478,6 +481,24 @@ export async function initModemUpdateLoop(
 		}
 	});
 
+	// A modem the modem service lost keeps its data interface, so the netif
+	// sweep is what sees it come, change and go; its Cellular row follows.
+	const broadcastSafely = (): void => {
+		try {
+			broadcastModems();
+		} catch (error) {
+			logger.warn("lost modem broadcast failed", { error });
+		}
+	};
+	const checkLostModems = installLostModemRows(broadcastSafely);
+	unsubLostModems = onNetworkInterfacesChange(() => {
+		try {
+			checkLostModems();
+		} catch (error) {
+			logger.warn("lost modem check failed", { error });
+		}
+	});
+
 	const monitor =
 		options.monitor ??
 		createMonitorManager(() => {
@@ -542,6 +563,8 @@ export function stopModemUpdateLoop(): void {
 	unsubGsmReset?.();
 	unsubDbusViews?.();
 	unsubProvisional?.();
+	unsubLostModems?.();
+	unsubLostModems = null;
 	unsubModemsChange = null;
 	unsubGsmReset = null;
 	unsubDbusViews = null;

@@ -2204,7 +2204,11 @@ export function netIfBuildMsg() {
 		// Explicit on every ethernet row, `uplink` included — a role published
 		// only when shared could be raised and never lowered by the consumer
 		// merge, so a flip back would leave the row claiming `shared-lan`.
-		const ethRole = ethernetRoleForWire(i);
+		// A modem's own data function is cellular, whatever its name says: it gets
+		// no port role, so no shared-LAN control is ever drawn for it.
+		const ethRole = isModemDataInterface(i)
+			? undefined
+			: ethernetRoleForWire(i);
 		if (ethRole !== undefined) {
 			entry.ethRole = ethRole;
 			entry.ethRoleOp = true;
@@ -2286,6 +2290,19 @@ let lastModemNetMarked = new Set<string>();
 /** Drop the retraction bookkeeping (test isolation). */
 export function resetModemNetTracking(): void {
 	lastModemNetMarked = new Set();
+}
+
+/**
+ * Whether this interface is the data function of a USB device with a modem
+ * control port: a cellular link by lineage, also once the modem service has
+ * lost the modem, and never an Ethernet port.
+ */
+export function isModemDataInterface(name: string): boolean {
+	return (
+		(shouldUseMocks()
+			? getMockModemNetMarker(name)
+			: getModemNetMarker(name)) !== undefined
+	);
 }
 
 /**

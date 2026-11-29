@@ -52,10 +52,15 @@ import { shouldUseMocks } from "../../mocks/mock-service.ts";
 import { getCellularStack } from "../cellular/cellular-stack.ts";
 import { getDbusModemCache } from "../cellular/dbus-modem-cache.ts";
 import { getUdevProvisionalCache } from "../cellular/udev-provisional-cache.ts";
+import { getConfig } from "../config.ts";
 import { getDongleRecords } from "../network/dongle-metadata.ts";
 import { getNetworkInterfaces } from "../network/network-interfaces.ts";
 import { getRouterCellularAdmin } from "../network/router-cellular-admin.ts";
-import { getRouterCellularMarkers } from "../network/router-cellular-scan.ts";
+import {
+	getModemNetMarker,
+	getRouterCellularMarkers,
+	getUsbPhysicalDescriptor,
+} from "../network/router-cellular-scan.ts";
 import { carrierSupportRows } from "../system/support-export.ts";
 
 import { IMPLEMENTED_MODEM_CAPABILITY_MODULES } from "./capability-evidence.ts";
@@ -65,6 +70,7 @@ import {
 } from "./capability-gates.ts";
 import { buildFiveGPreferenceView } from "./five-g-preference.ts";
 import { resolveGsmAutoconfigSupport } from "./gsm-autoconfig.ts";
+import { LostModemRows, realLostModemRestartDeps } from "./lost-modem-rows.ts";
 import { savedChoiceWireFields } from "./mode-choice-saved.ts";
 import { projectModemCredential } from "./modem-credentials.ts";
 import { readModemIdPaths } from "./modem-id-path-source.ts";
@@ -484,7 +490,68 @@ function collectSources(): ProjectedModemSource[] {
 	// enrich or delay a real observation. Appending rather than interleaving also
 	// keeps the existing rows' order byte-identical.
 	sources.push(...readProvisionalSources(claimedIdentityKeys(sources)));
+	// Last of all: a modem data interface nothing above describes is a modem the
+	// modem service lost while its USB device stayed (`lost-modem-rows.ts`).
+	sources.push(
+		...lostModemRows.read(
+			claimedIdentityKeys(sources),
+			claimedInterfaceNames(sources),
+		),
+	);
 	return sources;
+}
+
+function claimedInterfaceNames(
+	sources: readonly ProjectedModemSource[],
+): ReadonlySet<string> {
+	return new Set(
+		sources.map((source) => source.ifname).filter((name) => name !== ""),
+	);
+}
+
+let rebroadcastLostModems: () => void = () => {
+	// Until the update loop installs the real broadcast.
+};
+
+const lostModemRows = new LostModemRows({
+	enabled: () => !shouldUseMocks() && getCellularStack().ready,
+	netdevs: () => Object.keys(getNetworkInterfaces()),
+	marker: getModemNetMarker,
+	stableKey: (ifname) =>
+		deriveModemStableKey(
+			getModemIdPath(ifname) ?? getUsbPhysicalDescriptor(ifname)?.idPath,
+		),
+	hasIpv4: (ifname) => Boolean(getNetworkInterfaces()[ifname]?.ip),
+	heldOut: (stableKey) =>
+		getConfig().fm350_internal_calls?.[stableKey] === true,
+	now: () => Date.now(),
+	schedule: (run, ms) => {
+		setTimeout(run, ms).unref?.();
+	},
+	rebroadcast: () => rebroadcastLostModems(),
+	...realLostModemRestartDeps,
+});
+
+/**
+ * Let the lost-modem rows republish the roster on their own: when their grace
+ * runs out, when a restart ends, and (via the returned check) when the netif
+ * set changes in a way that changes them.
+ */
+export function installLostModemRows(rebroadcast: () => void): () => void {
+	rebroadcastLostModems = rebroadcast;
+	let last = "";
+	return () => {
+		const sources = [...collectAuthoritativeSources()];
+		sources.push(...readProvisionalSources(claimedIdentityKeys(sources)));
+		const next = lostModemRows.signature(
+			claimedIdentityKeys(sources),
+			claimedInterfaceNames(sources),
+		);
+		if (next !== last) {
+			last = next;
+			rebroadcast();
+		}
+	};
 }
 
 /**
@@ -631,6 +698,7 @@ function projectUsagePolicy(
 
 /** Drop the caches, the retained allocation, and both injected readers. */
 export function resetModemWireProducer(): void {
+	lostModemRows.reset();
 	idPaths = new Map();
 	retainedSyntheticIds = new Map();
 	routerCellularIfnames.clear();
