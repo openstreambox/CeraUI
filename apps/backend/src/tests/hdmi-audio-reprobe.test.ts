@@ -36,6 +36,12 @@ import {
 	resetHdmiAudioReprobeState,
 } from "../modules/streaming/hdmi-audio-reprobe.ts";
 import type { Pipeline } from "../modules/streaming/pipelines.ts";
+import {
+	getEngineAudioDevices,
+	refreshEngineAudioDevices,
+	refreshEngineDeviceCache,
+	resetEngineDeviceCache,
+} from "../modules/streaming/sources.ts";
 import { StreamStartFailure } from "../modules/streaming/start-failure-taxonomy.ts";
 import {
 	AUDIO_SOURCE_PROBE_FAILED,
@@ -455,5 +461,50 @@ describe("startStream with the HDMI audio card parked", () => {
 		});
 		expect(origins).toEqual([]);
 		expect(result).toMatchObject({ error: AUDIO_SOURCE_PROBE_FAILED });
+	});
+});
+
+describe("the audio-only engine refresh", () => {
+	const audio = (id: string) => ({
+		input_id: `hw:CARD=${id}`,
+		device_path: `hw:CARD=${id}`,
+		display_name: id,
+		media_class: "audio" as const,
+		kind: "audio" as const,
+		alsa_card_id: id,
+	});
+	afterEach(() => resetEngineDeviceCache());
+
+	test("never replaces a list committed while its probe was in flight", async () => {
+		let answer: (() => void) | undefined;
+		const slow = refreshEngineAudioDevices({
+			fetchEngineDevices: () =>
+				new Promise((resolve) => {
+					answer = () => resolve({ devices: [audio(ANALOG)] });
+				}),
+		});
+		await refreshEngineDeviceCache({
+			fetchEngineDevices: async () => ({
+				devices: [audio(ANALOG), audio(HDMI)],
+			}),
+		});
+		answer?.();
+		await slow;
+		expect(getEngineAudioDevices().map((d) => d.alsa_card_id)).toEqual([
+			ANALOG,
+			HDMI,
+		]);
+	});
+
+	test("updates the audio list when nothing else committed", async () => {
+		await refreshEngineAudioDevices({
+			fetchEngineDevices: async () => ({
+				devices: [audio(ANALOG), audio(HDMI)],
+			}),
+		});
+		expect(getEngineAudioDevices().map((d) => d.alsa_card_id)).toEqual([
+			ANALOG,
+			HDMI,
+		]);
 	});
 });

@@ -1352,6 +1352,9 @@ export interface EngineDeviceCacheDeps {
 	fetchEngineDevices: () => Promise<ListDevicesResult>;
 }
 
+/** Counts audio-list commits, so a slower refresh never replaces a newer one. */
+let engineAudioCommits = 0;
+
 const defaultEngineDeviceCacheDeps: EngineDeviceCacheDeps = {
 	fetchEngineDevices: defaultFetchEngineDevices,
 };
@@ -1553,6 +1556,7 @@ function commitEngineDevices(
 	engineViewSelectionToken = viewSelectionToken;
 	let audioChanged = false;
 	if (audio !== undefined) {
+		engineAudioCommits += 1;
 		const next = JSON.stringify(audio);
 		audioChanged = next !== JSON.stringify(engineAudioDeviceCache);
 		engineAudioDeviceCache = [...audio];
@@ -1565,10 +1569,18 @@ function commitEngineDevices(
 	if (audioChanged) engineAudioChangeHandler(current);
 }
 
-/** Ask the engine for its audio list again without replacing the video view. */
-export async function refreshEngineAudioDevices(): Promise<void> {
-	const probe = await probeEngineDevices(defaultEngineDeviceCacheDeps);
-	if (probe === undefined) return;
+/**
+ * Ask the engine for its audio list again without replacing the video view.
+ * A commit that lands while this probe is in flight wins: its answer may be
+ * newer, and the next recheck or re-list brings this one's answer anyway.
+ */
+export async function refreshEngineAudioDevices(
+	deps: EngineDeviceCacheDeps = defaultEngineDeviceCacheDeps,
+): Promise<void> {
+	const seen = engineAudioCommits;
+	const probe = await probeEngineDevices(deps);
+	if (probe === undefined || engineAudioCommits !== seen) return;
+	engineAudioCommits += 1;
 	const changed =
 		JSON.stringify(probe.audio) !== JSON.stringify(engineAudioDeviceCache);
 	engineAudioDeviceCache = [...probe.audio];
