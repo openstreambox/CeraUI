@@ -1127,6 +1127,40 @@ describe("saving Automatic APN on a profile the carrier table set", () => {
 		);
 	});
 
+	test("a refused roaming change on a fixed profile is not taken as saved", async () => {
+		// Already on the row's APN; the save only turns roaming off, and nmcli
+		// refuses it before committing anything.
+		await writeCarrierIntent(
+			identity,
+			newCarrierIntent(identity, "automatic", "vzwinternet"),
+		);
+		scriptBoard({ ...board, profiles: { [TEMPLATE_UUID]: applied() } });
+		await registerModemSafe(0);
+		const scripted = spyOn(runner, "run");
+		const inner = scripted.getMockImplementation();
+		scripted.mockImplementation(async (binary, args) => {
+			if (binary === "nmcli" && args[0] === "con" && args[1] === "modify")
+				throw new Error("nmcli refused");
+			if (!inner) throw new Error("not scripted");
+			return inner(binary, args);
+		});
+		expect(
+			await defaultModemApplyDeps.writeConnection(
+				TEMPLATE_UUID,
+				{
+					autoconfig: true,
+					apn: "",
+					username: "",
+					password: "",
+					roaming: false,
+					network: "",
+				},
+				{ apn: "vzwinternet", simId: "sim-vzw" },
+			),
+		).toBe(false);
+		expect(saved[TEMPLATE_UUID]?.["gsm.home-only"]).toBe("no");
+	});
+
 	test("a refused write puts the previous intent back", async () => {
 		const before = newCarrierIntent(identity, "manual");
 		await writeCarrierIntent(identity, before);

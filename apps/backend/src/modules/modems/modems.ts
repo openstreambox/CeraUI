@@ -235,13 +235,25 @@ async function updateModemConnection(
 		);
 		// A write whose reply was lost may still have committed: then the
 		// applied intent is the one that describes the profile, and putting the
-		// old one back would make it read as a manual profile.
+		// old one back would make it read as a manual profile. It counts as
+		// committed only when NetworkManager holds every field this save wrote.
 		const committed = async () => {
-			const now = await nmConnGetFields(connectionUuid, [
-				"gsm.apn",
-				"gsm.auto-config",
-			] as const).catch(() => undefined);
-			return now?.[0] === tableApn && now[1] === "no";
+			// Secrets and their flags read back in another form; not compared.
+			const names = Object.keys(nmConfig).filter(
+				(name) => !name.startsWith("gsm.password"),
+			);
+			const now = await nmConnGetFields(connectionUuid, names).catch(
+				() => undefined,
+			);
+			return (
+				now !== undefined &&
+				now.length === names.length &&
+				names.every(
+					(name, i) =>
+						(now[i] ?? "") ===
+						String((nmConfig as Record<string, unknown>)[name]),
+				)
+			);
 		};
 		try {
 			const written = await nmConnSetFields(connectionUuid, nmConfig);
