@@ -176,6 +176,7 @@ import {
 	createLaunchTransaction,
 	type LaunchTransaction,
 } from "./launch-transaction.ts";
+import { touchOtaStreamMarker } from "./ota-streaming-marker.ts";
 import { asRawRequestClient } from "./raw-request.ts";
 import {
 	classifyStartFailure,
@@ -258,6 +259,11 @@ export interface CerastreamLogger {
 /** Injected collaborators; defaults wire the real CeraUI modules. */
 export interface CerastreamBackendDeps {
 	connect: (options?: ConnectOptions) => Promise<CerastreamClient>;
+	/**
+	 * Dates the stream's OTA marker right before a Start goes to the engine
+	 * that answered on this connection (`touchOtaStreamMarker`).
+	 */
+	touchStreamMarker: () => void;
 	connectOptions: ConnectOptions;
 	getConfig: () => RuntimeConfig;
 	saveConfig: () => void;
@@ -677,6 +683,9 @@ function defaultCerastreamBackendDeps(
 		cancelTimeout: (timer) => clearTimeout(timer),
 		onSessionConnectionLost,
 		onConfigChangePhase: defaultOnConfigChangePhase,
+		touchStreamMarker: () => {
+			touchOtaStreamMarker();
+		},
 		onEngineStatus: (event, current) => {
 			void import("./stream-session-orchestrator.ts")
 				.then(({ noteStreamSessionEngineStatus }) => {
@@ -1116,15 +1125,21 @@ export class CerastreamBackend implements StreamingBackend {
 					"start-rpc",
 					async () => {
 						assertStreamLaunchOwnership();
+						// This engine answered on this connection, so it runs now: the
+						// stream's marker must not look older than it, even if this Start
+						// is never committed (a lost reply, a failed rollback, a backend
+						// that dies first).
 						if (scoped) {
 							attempt = await client.prepareStart();
 							assertStreamLaunchOwnership();
+							this.deps.touchStreamMarker();
 							dispatched = true;
 							return client.start({
 								...startParams,
 								attempt_id: attempt.attempt_id,
 							});
 						}
+						this.deps.touchStreamMarker();
 						dispatched = true;
 						registerLaunchRollback({
 							kind: "legacy-dispatched",
@@ -1531,17 +1546,14 @@ export class CerastreamBackend implements StreamingBackend {
 			if (ownsProbe() && status !== undefined && runtimeState === "unknown")
 				uncertainStatus();
 			const stillSilent = () => !heard && ownsProbe();
-			if (
-				status === undefined &&
-				timedOut &&
-				stillSilent() &&
-				silenceShowsNoSession(
-					await askEngineSession(client),
-					client.hello.schema_version,
-				) &&
-				stillSilent()
-			)
-				silent();
+			if (status === undefined && timedOut && stillSilent()) {
+				const reply = await askEngineSession(client);
+				if (
+					silenceShowsNoSession(reply, client.hello.schema_version) &&
+					stillSilent()
+				)
+					silent(reply === "none" ? "empty_snapshot" : "no_report");
+			}
 			if (ownsProbe() && status !== undefined && runtimeState === "streaming") {
 				beginCapabilitiesEpoch();
 				this.client = client;
