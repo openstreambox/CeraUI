@@ -47,40 +47,39 @@ automation and cellular gates. A crash before the idle write leaves a recoverabl
 failed state, even if pending-plan clearance already completed. A crash after the
 write reloads idle and its notice intent; it does not reconstruct an old outcome.
 
-**Interrupted slot mirror.** Exact recorded `slot-sync failed/refused (exit N)`,
-`slot-sync-incomplete` and `slot-sync-unit-absent` failures can be superseded by a
-later proven mirror, never merely by resetting the unit. Two exceptions release
-without that proof, both under the same locks, persisted-equality check and clean
-probes: an exact historical `slot-sync refused (exit 75)` returns to idle with its
-mirror due now (`SYNC_REFUSAL_RELEASED`), and the two transient reasons are
-retried as described below. Everything else in this paragraph applies to
-superseding. Fresh probes before and
-after the receipt/RAUC/version reads must both be positively clean
-(`succeeded` or `inactive-clean`). The receipt's completion must be strictly later
-than the recorded failure and no later than now. Its dpkg digest, build and OS
-version must match the running system; its target must be the actual inactive
-rootfs, this boot's healthy record must identify the actual running rootfs, and
-RAUC must report exactly those two rootfs slots good. Missing, older, malformed,
-wrong-slot/version receipts, a running or currently failed unit, or any uncertain
-read retain the original failure. No mark-good is issued.
+**Interrupted slot mirror.** A recorded slot-sync failure leaves `failed` in one of
+three ways, all under the held CONTROL and update locks, a persisted state equal to
+the one in memory, and fresh unit probes before and after any proof reads that are
+both positively clean (`succeeded` or `inactive-clean`). A running, failed, refused
+or unloaded unit keeps every one of them failed. No mark-good is ever issued.
 
-**Transient mirror failures are retried.** `slot-sync-unit-absent` and
-`slot-sync-incomplete` say nothing about the mirror itself: a clean unit without
-this run's receipt is most often a run started just before a reboot, whose job and
-refusal died with the boot. When no later mirror is proven for them, the same
-recovery (same locks, persisted-equality check and both positively clean probes;
-an unreadable proof counts as unproven for these two reasons only) applies
-`SYNC_FAILURE_RETRY_SCHEDULED`: idle, failure cleared, and a fresh mirror due
-after the refusal back-off (15 minutes doubling to a six-hour cap, counted in
-`slotSync.consecutiveRefusals`). A successful or superseding mirror resets the
-count. The number of attempts is not capped; each failed one records its own
-`update_failed`. A running, failed, refused or unloaded unit keeps the failure,
-and `slot-sync failed/refused (exit N)` still needs a proven mirror. Manual
-"Check now" runs this recovery before its busy check, so a released box checks
-at once.
-Wall-clock ambiguity conservatively retains failure; timestamps alone never
-establish slot identity. `SYNC_FAILURE_SUPERSEDED` returns directly to idle without
-replaying mirror cleanup or removing quarantine.
+1. **Superseded by a later proven mirror** (`SYNC_FAILURE_SUPERSEDED`): available
+   for exact `slot-sync failed (exit N)`, `slot-sync refused (exit N)`,
+   `slot-sync-incomplete` and `slot-sync-unit-absent`. The receipt's completion
+   must be strictly later than the recorded failure and no later than now. Its dpkg
+   digest, build and OS version must match the running system; its target must be
+   the actual inactive rootfs, this boot's healthy record must identify the actual
+   running rootfs, and RAUC must report exactly those two rootfs slots good.
+   Missing, older, future-dated, malformed or wrong-slot/version receipts, and
+   wall-clock ambiguity, never supersede; timestamps alone never establish slot
+   identity. Superseding returns directly to idle with a recovered notice and the
+   retry count reset, without replaying mirror cleanup or removing quarantine.
+   For numbered failures and refusals other than the two cases below, it is the
+   only way out: without that proof they stay failed.
+2. **Historical exit-75 release** (`SYNC_REFUSAL_RELEASED`): an exact recorded
+   `slot-sync refused (exit 75)`, persisted by an older build, returns to idle
+   with its mirror due now, without a receipt or a recovered notice.
+3. **Transient retry** (`SYNC_FAILURE_RETRY_SCHEDULED`): `slot-sync-unit-absent`
+   and `slot-sync-incomplete` say nothing about the mirror itself. A clean unit
+   without this run's receipt is most often a run started just before a reboot,
+   whose job and refusal died with the boot. When no later mirror supersedes them
+   (a missing, future-dated or unreadable proof counts as not superseding, for
+   these two reasons only), they return to idle with the failure cleared and a
+   fresh mirror due after the refusal back-off: 15 minutes doubling to a six-hour
+   cap, counted in `slotSync.consecutiveRefusals` and reset by a successful or
+   superseding mirror. The number of attempts is not capped, and each failed one
+   records its own `update_failed`. Manual "Check now" runs this recovery before
+   its busy check, so a released box checks at once.
 
 Both transitions persist a small optional `recoveredNotice` intent and use the
 existing persistent, dismissible update notification mechanism. Startup rehydrates
