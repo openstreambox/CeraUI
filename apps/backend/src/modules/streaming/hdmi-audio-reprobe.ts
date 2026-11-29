@@ -190,9 +190,9 @@ async function probeCard(
  *
  * A Start (`origin: "start"`) asks the engine again before it decides and may
  * probe while `is_streaming` has already flipped. The signal recheck
- * (`origin: "signal"`) reads the engine view it has just refreshed, decides on
- * cached state first so its steady state costs no process, and never probes
- * while a stream runs. Never rejects.
+ * (`origin: "signal"`) reads the engine view it has just refreshed, including
+ * its signal answer, so it never starts a process to decide, and it never
+ * probes while a stream runs. Never rejects.
  */
 export async function ensureHdmiAudioCard(
 	origin: HdmiAudioReprobeOrigin,
@@ -223,7 +223,10 @@ export async function ensureHdmiAudioCard(
 			endEpisode();
 			return "listed";
 		}
-		const signal = await deps.hdmiVideoSignal();
+		// The recheck's engine view has already answered the signal question;
+		// only a Start asks the receiver, so a parked card that stays parked
+		// costs the idle recheck no process every tick.
+		const signal = fresh ? await deps.hdmiVideoSignal() : true;
 		if (signal !== true) {
 			if (signal === false) endEpisode();
 			return "absent";
