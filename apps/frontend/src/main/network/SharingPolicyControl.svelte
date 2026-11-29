@@ -24,7 +24,7 @@ import {
 	Unlink,
 	Wifi,
 } from '@lucide/svelte';
-import { onMount, tick } from 'svelte';
+import { onDestroy, onMount, tick } from 'svelte';
 
 import { Button } from '$lib/components/ui/button';
 import { Switch } from '$lib/components/ui/switch';
@@ -243,22 +243,35 @@ function onHandleKey(event: KeyboardEvent, kind: UplinkKind, index: number) {
 /*
   Dragging listens on the window, not on the handle: a link that crosses into
   another group is drawn anew, and pointer capture on the old handle would end
-  the drag there.
+  the drag there. Only the pointer that started the drag moves or ends it.
 */
+let dragPointer: number | undefined;
+let endDrag: (() => void) | undefined;
+
 function onHandleDown(event: PointerEvent, kind: UplinkKind) {
-	if (event.button !== 0) return;
+	if (event.button !== 0 || dragging) return;
 	event.preventDefault();
 	dragging = kind;
-	const end = () => {
+	dragPointer = event.pointerId;
+	const ours = (handler: (event: PointerEvent) => void) => (event: PointerEvent) => {
+		if (event.pointerId === dragPointer) handler(event);
+	};
+	const move = ours(onDragMove);
+	const end = ours(() => endDrag?.());
+	endDrag = () => {
 		dragging = undefined;
-		window.removeEventListener('pointermove', onDragMove);
+		dragPointer = undefined;
+		endDrag = undefined;
+		window.removeEventListener('pointermove', move);
 		window.removeEventListener('pointerup', end);
 		window.removeEventListener('pointercancel', end);
 	};
-	window.addEventListener('pointermove', onDragMove);
+	window.addEventListener('pointermove', move);
 	window.addEventListener('pointerup', end);
 	window.addEventListener('pointercancel', end);
 }
+
+onDestroy(() => endDrag?.());
 
 function onDragMove(event: PointerEvent) {
 	if (!dragging || !draft) return;
@@ -355,6 +368,11 @@ const SUMMARY =
 		<span class="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
 			<span class="text-muted-foreground text-sm">{m['network.sharing.policy.label']()}</span>
 			<span class="text-sm font-medium" data-testid="sharing-policy-summary">{summaryText}</span>
+			{#if loaded && steering?.state === 'steering_unavailable'}
+				<span class="text-status-warning text-xs" data-testid="sharing-policy-summary-pending">
+					{m['network.sharing.policy.summaryNotInEffect']()}
+				</span>
+			{/if}
 		</span>
 		<span class="text-muted-foreground flex shrink-0 items-center gap-1 text-xs">
 			{m['network.sharing.policy.change']()}

@@ -248,6 +248,43 @@ it("says a saved policy is not in effect while steering is unavailable", async (
 		"isn't in effect yet",
 	);
 	expect(view.queryByText("Done")).toBeNull();
+	// The closed line says so too, not only the open panel.
+	expect(
+		view.getByTestId("sharing-policy-summary-pending").textContent?.trim(),
+	).toBe("Not in effect yet");
+});
+
+it("marks nothing as pending while steering works", async () => {
+	get.mockResolvedValue(structuredClone(shared));
+	const view = render(SharingPolicyControl, {
+		steering: { state: "available" },
+	});
+	await waitFor(() =>
+		expect(view.container.querySelector("form")).not.toBeNull(),
+	);
+	expect(view.queryByTestId("sharing-policy-summary-pending")).toBeNull();
+	expect(view.queryByTestId("sharing-policy-not-applied")).toBeNull();
+});
+
+it("lets only the pointer that started a drag move or end it", async () => {
+	const view = await mount({
+		...shared,
+		priorities: { wired: 0, wifi: 10, cellular: 20 },
+	});
+	const handle = view.getByRole("button", { name: "Reorder Cellular" });
+	await fireEvent.pointerDown(handle, {
+		button: 0,
+		pointerId: 1,
+		clientY: 100,
+	});
+	await fireEvent.pointerMove(window, { pointerId: 2, clientY: -1 });
+	expect(order(view)).toEqual(["wired", "wifi", "cellular"]);
+	await fireEvent.pointerUp(window, { pointerId: 2 });
+	await fireEvent.pointerMove(window, { pointerId: 1, clientY: -1 });
+	await waitFor(() =>
+		expect(order(view)).toEqual(["cellular", "wired", "wifi"]),
+	);
+	await fireEvent.pointerUp(window, { pointerId: 1 });
 });
 
 it("describes Automatic by the order once there is one", async () => {
