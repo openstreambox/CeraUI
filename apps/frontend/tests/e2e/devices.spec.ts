@@ -2,11 +2,12 @@ import { expect, test } from "./fixtures/index.js";
 import { ensureAuthenticated, navigateTo } from "./helpers/index.js";
 
 /**
- * Network › Devices, against the mock backend's fixture tree.
+ * Settings › Devices, against the mock backend's fixture tree.
  * The empty USB-C row is presence, so it must not read as an unknown device.
+ * Network's Devices card still leads there, and Back returns to Network.
  */
-test.describe("Network devices page", () => {
-	test("opens from Network and shows the ports", async ({ page }) => {
+test.describe("Settings devices page", () => {
+	test("opens from Network's card and shows the ports", async ({ page }) => {
 		await page.goto("/");
 		await ensureAuthenticated(page);
 		await navigateTo(page, "network");
@@ -30,7 +31,34 @@ test.describe("Network devices page", () => {
 			"Kept at USB 2 on purpose",
 		);
 		await expect(page.getByText("No serial numbers or addresses.")).toBeVisible();
-		await page.getByTestId("devices-back").click();
+		const back = page.getByTestId("devices-back");
+		await expect(back).toHaveText("Network");
+		await back.click();
+		await expect(page.getByTestId("open-devices")).toBeVisible();
+	});
+
+	test("lives in Settings' Device group and returns there", async ({ page }) => {
+		await page.goto("/");
+		await ensureAuthenticated(page);
+		await navigateTo(page, "settings");
+		const entry = page.getByTestId("settings-entry-devices");
+		await expect(entry).toContainText("Devices");
+		await entry.click();
+		await expect(page.getByRole("heading", { name: "Devices" })).toBeVisible();
+		await expect(page.getByTestId("devices-ports")).toBeVisible();
+		const back = page.getByTestId("devices-back");
+		await expect(back).toBeInViewport();
+		await expect(back).toHaveText("Settings");
+		await back.click();
+		await expect(entry).toBeVisible();
+	});
+
+	test("leads a device turned off by hand to Network", async ({ page }) => {
+		await page.goto("/");
+		await ensureAuthenticated(page);
+		await navigateTo(page, "settings");
+		await page.getByTestId("settings-entry-devices").click();
+		await page.getByTestId("device-open-network").first().click();
 		await expect(page.getByTestId("open-devices")).toBeVisible();
 	});
 

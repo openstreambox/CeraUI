@@ -28,9 +28,10 @@ import {
 	Rocket,
 	ScrollText,
 	SquareTerminal,
+	Usb,
 	Waypoints,
 } from '@lucide/svelte';
-import { type Component, onDestroy, onMount } from 'svelte';
+import { type Component, onDestroy, onMount, tick } from 'svelte';
 import { MediaQuery } from 'svelte/reactivity';
 
 import AsyncSwitch from '$lib/components/custom/async-switch.svelte';
@@ -49,6 +50,9 @@ import {
 } from '$lib/stores/dialog-request.svelte';
 import { currentNavigation } from '$lib/stores/navigation.svelte';
 import { cn } from '$lib/utils';
+import { deviceCountSentence } from './network/device-counts';
+import { devicesSummary } from './network/devices-model';
+import { consumeDevicesOpen, type DevicesOrigin } from './network/devices-open.svelte';
 import PhoneBoxHealth from './PhoneBoxHealth.svelte';
 
 import DeviceStatsSection from './settings/DeviceStatsSection.svelte';
@@ -74,6 +78,8 @@ const WifiCountryDialog = lazyDialog(() => import('./dialogs/WifiCountryDialog.s
 const ModemCapabilitiesDialog = lazyDialog(
 	() => import('./dialogs/ModemCapabilitiesDialog.svelte'),
 );
+// Devices is a page, not a dialog: it replaces the index while open.
+const loadDevicesSubpage = () => import('./settings/DevicesSubpage.svelte');
 
 interface Entry {
 	key: string;
@@ -157,6 +163,33 @@ async function handleAutostartChange(next: boolean) {
 // Mobile-only (mirrors AppDialog's `(min-width: 1024px)` query / Tailwind `lg`).
 const isDesktop = new MediaQuery('(min-width: 1024px)');
 
+// Settings › Devices. Network's Devices card and Live's calm line open it from
+// elsewhere; the origin decides where its Back leads.
+// The page replaces the index, so it opens at the top and Back returns to the
+// row it was opened from.
+let devicesOrigin = $state<DevicesOrigin | null>(null);
+let indexScroll = 0;
+function openDevices(origin: DevicesOrigin): void {
+	const page = document.scrollingElement;
+	indexScroll = page?.scrollTop ?? 0;
+	devicesOrigin = origin;
+	if (page) page.scrollTop = 0;
+}
+async function closeDevices(): Promise<void> {
+	devicesOrigin = null;
+	await tick();
+	const page = document.scrollingElement;
+	if (page) page.scrollTop = indexScroll;
+}
+$effect(() => {
+	const origin = consumeDevicesOpen();
+	if (origin !== null) openDevices(origin);
+});
+const devicesDesc = $derived.by(() => {
+	const counts = devicesSummary(getStatus()?.usb_devices, getStatus()?.device_calm);
+	return counts === null ? m['network.devices.lede']() : deviceCountSentence(counts);
+});
+
 // Logical grouping (not alphabetical): least-destructive first, power last.
 const groups = $derived<Group[]>([
 	{
@@ -227,6 +260,10 @@ const groups = $derived<Group[]>([
 				desc: m["settings.index.deviceHealthDesc"](),
 				icon: Gauge,
 			},
+			// Remote status drops the USB tree, as Network drops its Devices card.
+			...(getStatus()?.remote_status === true
+				? []
+				: [{ key: 'devices', title: m['network.devices.open'](), desc: devicesDesc, icon: Usb }]),
 			{ key: 'power', title: m["settings.index.power"](), desc: m["settings.index.powerDesc"](), icon: Power, destructive: true },
 			{ key: 'versions', title: m["settings.index.versions"](), desc: m["settings.index.versionsDesc"](), icon: Info },
 		],
@@ -305,6 +342,9 @@ function openEntry(entry: Entry) {
 		case 'modemCapabilities':
 			modemCapabilitiesOpen = true;
 			return;
+		case 'devices':
+			openDevices('settings');
+			return;
 		default:
 			active = entry;
 			open = true;
@@ -335,6 +375,13 @@ let now = $state(Date.now());
  });
 </script>
 
+{#if devicesOrigin !== null}
+<div class="mx-auto w-full max-w-5xl space-y-3 p-4 sm:px-6 sm:py-5" data-testid="settings-devices">
+	{#await loadDevicesSubpage() then { default: DevicesSubpage }}
+		<DevicesSubpage origin={devicesOrigin} onClose={closeDevices} />
+	{/await}
+</div>
+{:else}
 <div class="flex-col md:flex">
 {#if getStatus()?.phone_box}<PhoneBoxHealth settingsSummary reachable={getIsConnected()} health={getStatus()?.box_health} carrying={getStatus()?.carrying?.state} links={(getUplinks()??[]).filter(l=>l.staleAt>now).map(l=>({label:l.displayName??l.iface,internet:l.state==='up'?'yes':'unknown'}))} onrestart={()=>powerOpen=true}/>{/if}
 	<div class="container mx-auto max-w-3xl flex-1 space-y-8 p-4 pt-6 sm:p-8">
@@ -470,6 +517,7 @@ let now = $state(Date.now());
 		</div>
 	</div>
 </div>
+{/if}
 
 <!-- Shared, reused dialog: title/description/icon driven by the active entry. -->
 <AppDialog
