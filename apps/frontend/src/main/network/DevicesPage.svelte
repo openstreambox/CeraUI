@@ -44,6 +44,7 @@ function actionsFor(row: DeviceRow) {
 	return helperActionButtons(offer, {
 		kind: row.kind,
 		helperTypec: row.helper?.typec != null,
+		speedClass: row.speedClass,
 	});
 }
 

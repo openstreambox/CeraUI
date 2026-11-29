@@ -170,9 +170,30 @@ describe("Devices page", () => {
 		expect(absent.queryByTestId("helper-rearm-exhausted")).toBeNull();
 		absent.unmount();
 
-		const view = render(DevicesPage, {
+		// The fixture modem is on USB 2 already: no USB 2 button for it.
+		const onUsb2 = render(DevicesPage, {
 			props: {
 				wire: WIRE,
+				helper,
+				offer: { retryPort: true, rearmExhausted: false, usb2: true },
+				onBack: () => undefined,
+			},
+		});
+		expect(onUsb2.getByTestId("helper-retry")).toBeTruthy();
+		expect(onUsb2.queryByTestId("helper-usb2")).toBeNull();
+		onUsb2.unmount();
+
+		const atUsb3: UsbDevicesWire = {
+			...WIRE,
+			nodes: WIRE.nodes.map((node) =>
+				node.key === "modem"
+					? { ...node, speedClass: "usb3", superspeedCapable: true }
+					: node,
+			),
+		};
+		const view = render(DevicesPage, {
+			props: {
+				wire: atUsb3,
 				helper,
 				offer: { retryPort: true, rearmExhausted: false, usb2: true },
 				onBack: () => undefined,
