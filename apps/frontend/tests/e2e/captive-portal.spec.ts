@@ -2,9 +2,32 @@ import type { Page } from '@playwright/test';
 
 import { expect, test } from './fixtures/index.js';
 import { closeDialog } from './helpers/aria.js';
-import { navigateTo } from './helpers/index.js';
+import { isBackendSocket } from './helpers/backend-socket.js';
+import { ensureAuthenticated, navigateTo } from './helpers/index.js';
 
 const OPT_IN = 'Wi-Fi sign-in (experimental)';
+
+// The card lists only Wi-Fi stations whose uplink reads captive. Uplink health is
+// real-device only, so a mock worker never publishes it: mark the mock's connected
+// stations captive at the socket boundary and keep every other frame real.
+async function markStationsCaptive(page: Page) {
+ await page.routeWebSocket(isBackendSocket, (ws) => {
+  const server = ws.connectToServer();
+  ws.onMessage((message) => server.send(message));
+  server.onMessage((message) => {
+   ws.send(message);
+   if (typeof message !== 'string') return;
+   const wifi = (JSON.parse(message) as {wifi?: Record<string, {ifname?: string; mode?: string; conn?: unknown}>}).wifi;
+   if (!wifi) return;
+   const now = Date.now();
+   const uplinks = Object.values(wifi).filter((r) => r.mode === 'station' && r.conn && r.ifname).map((r) => ({
+    iface: r.ifname, kind: 'wifi', state: 'degraded', reason: 'captive_portal', weight: 0,
+    lastTransition: now, staleAt: now + 3_600_000, probes: {successes: 0, failures: 1}, signals: {activeAt: now},
+   }));
+   ws.send(JSON.stringify({uplinks}));
+  });
+ });
+}
 
 // The opt-in is one Settings row that opens its own dialog; the row reads the saved state.
 async function setOptIn(page: Page, want: boolean) {
@@ -21,8 +44,11 @@ async function setOptIn(page: Page, want: boolean) {
 }
 
 for (const width of [390, 1280]) {
- test(`sign-in window explains local admission at ${width}px`, async ({ authedPage: page }) => {
+ test(`sign-in window explains local admission at ${width}px`, async ({ page }) => {
+  await markStationsCaptive(page);
   await page.setViewportSize({width, height: 900});
+  await page.goto('/');
+  await ensureAuthenticated(page);
   await setOptIn(page, false);
   await navigateTo(page, 'network');
   await expect(page.getByRole('region', {name: 'Sign the box in'})).toHaveCount(0);
