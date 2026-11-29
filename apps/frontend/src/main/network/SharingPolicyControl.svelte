@@ -9,7 +9,7 @@
   together" and "Split" join or separate groups. See sharing-policy-view.ts.
 -->
 <script lang="ts">
-import { m } from '@ceraui/i18n/svelte';
+import { getLocale, m } from '@ceraui/i18n/svelte';
 import type { UplinkSteeringStatus } from '@ceraui/rpc/schemas';
 import {
 	ArrowDown,
@@ -117,17 +117,17 @@ const listed = $derived(listedInterfaces(interfaces, draft?.down ?? []));
 
 /** The closed line. It speaks for what is applied, never for an unsaved edit. */
 const summaryText = $derived.by(() => {
-	if (!loaded) return failed ? m['network.sharing.policy.unknown']() : m['network.sharing.policy.reading']();
+	if (!loaded) return failed ? m['network.sharing.policy.unknown']() : '…';
 	const summary = summarize(loaded);
 	let text: string;
 	if (summary.kind === 'all') text = m['network.sharing.policy.summaryAll']();
 	else if (summary.kind === 'ordered') {
-		// Three kinds in two or more groups: the first group holds one kind or two.
-		const [a, b] = summary.groups[0] ?? [];
-		text =
-			a && b
-				? m['network.sharing.policy.summaryPairFirst']({ a: kindName(a), b: kindName(b) })
-				: m['network.sharing.policy.summaryFirst']({ first: a ? kindName(a) : '' });
+		// Three kinds in two or more groups: the first group holds one kind or two,
+		// joined the way the locale joins a list ("Ethernet and Wi-Fi").
+		const first = new Intl.ListFormat(getLocale(), { type: 'conjunction' }).format(
+			(summary.groups[0] ?? []).map(kindName),
+		);
+		text = m['network.sharing.policy.summaryFirst']({ first });
 	} else text = modeName(summary.kind);
 	if (summary.down.length > 0) {
 		text += ` · ${m['network.sharing.policy.summaryDown']({ names: summary.down.map(nameOf).join(', ') })}`;
@@ -425,7 +425,7 @@ const SUMMARY =
 								aria-hidden="true"
 								class="text-muted-foreground size-4 transition-transform group-open/adv:rotate-90 rtl:rotate-180 rtl:group-open/adv:rotate-90"
 							/>
-							{m['network.sharing.policy.advanced']()}
+							{m['network.modem.advanced.title']()}
 						</summary>
 
 						<div class="flex flex-col gap-5 pt-2 ps-6">
@@ -491,15 +491,13 @@ const SUMMARY =
 								<p class="sr-only" aria-live="polite">{announcement}</p>
 							</section>
 
-							<!-- Links clients may use -->
+							<!-- Links clients may use; absent until any link is reported -->
+							{#if listed.length > 0}
 							<section class="flex flex-col gap-2" aria-labelledby="{uid}-links">
 								<div>
 									<h3 id="{uid}-links" class="text-sm font-medium">{m['network.sharing.policy.links']()}</h3>
 									<p class="text-muted-foreground text-xs">{m['network.sharing.policy.linksHelp']()}</p>
 								</div>
-								{#if listed.length === 0}
-									<p class="text-muted-foreground text-sm">{m['network.sharing.policy.noLinks']()}</p>
-								{:else}
 									<ul class="divide-y rounded-md border">
 										{#each listed as iface (iface)}
 											<li class="flex min-h-[max(2.5rem,var(--touch-target-min))] items-center justify-between gap-3 px-3 py-1">
@@ -524,8 +522,8 @@ const SUMMARY =
 											</li>
 										{/each}
 									</ul>
-								{/if}
 							</section>
+							{/if}
 
 							<p class="text-muted-foreground text-xs">{m['network.sharing.policy.runtimeNote']()}</p>
 						</div>
@@ -533,27 +531,27 @@ const SUMMARY =
 
 					{#if steering?.state === 'steering_unavailable'}
 						<p class="text-status-warning text-xs" role="status" data-testid="sharing-policy-not-applied">
-							{m['network.sharing.policy.notApplied']()}
+							{m['network.sharing.policy.summaryNotInEffect']()}
 						</p>
 					{/if}
 					<div class="flex flex-wrap items-center gap-2">
 						<Button variant="ghost" size="sm" onclick={load}>
 							<RotateCw aria-hidden="true" />
-							{m['network.sharing.policy.load']()}
+							{m['network.modem.sms.refresh']()}
 						</Button>
 						<span class="ms-auto flex items-center gap-2">
 							{#if saved && !dirty && steering?.state !== 'steering_unavailable'}
 								<span class="text-muted-foreground flex items-center gap-1 text-xs" role="status">
 									<Check aria-hidden="true" class="text-status-success size-3.5" />
-									{m['network.sharing.policy.applied']()}
+									{m['network.os.done']()}
 								</span>
 							{/if}
 							{#if dirty}
 								<Button variant="outline" size="sm" onclick={() => loaded && edit(loaded)}>
-									{m['network.sharing.policy.discard']()}
+									{m['network.esim.cancel']()}
 								</Button>
 							{/if}
-							<Button type="submit" size="sm" disabled={!dirty}>{m['network.sharing.policy.apply']()}</Button>
+							<Button type="submit" size="sm" disabled={!dirty}>{m['network.modem.fiveG.apply']()}</Button>
 						</span>
 					</div>
 				</fieldset>
@@ -562,7 +560,7 @@ const SUMMARY =
 			<div>
 				<Button variant="outline" size="sm" onclick={load} disabled={busy}>
 					<RotateCw aria-hidden="true" />
-					{m['network.sharing.policy.load']()}
+					{m['network.modem.sms.refresh']()}
 				</Button>
 			</div>
 		{/if}

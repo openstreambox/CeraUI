@@ -356,7 +356,7 @@ within one second. This is not a device recovery-time guarantee. On apply failur
 the desired policy remains set for reconciliation, and `uplink-steering` reports
 unavailable; the returned policy alone is not proof of applied egress, and the
 control then says the setting is not in effect yet. Check that status and verify
-a fresh client request. **Reload** reads changes made through another session.
+a fresh client request. **Refresh** reads changes made through another session.
 Concurrent writes serialize; the last write wins.
 
 The policy is deliberately **runtime-only**: backend restart returns to automatic,

@@ -251,7 +251,7 @@ test.describe('Internet-Sharing surface', () => {
 		await expect(line).toHaveText(/^Ethernet only · Wi-Fi.* off$/);
 
 		// The backend owns the applied policy: a reload reads the same back.
-		await policy.getByRole('button', { name: 'Reload' }).click();
+		await policy.getByRole('button', { name: 'Refresh' }).click();
 		await expect(line).toHaveText(/^Ethernet only · Wi-Fi.* off$/);
 		await expect(wlan).toHaveAttribute(
 			'aria-checked',

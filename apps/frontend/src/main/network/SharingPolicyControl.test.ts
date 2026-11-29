@@ -181,11 +181,11 @@ it("moves a link into the group above with the arrow button", async () => {
 	);
 });
 
-it("discards an edit back to the applied policy", async () => {
+it("cancels an edit back to the applied policy", async () => {
 	const view = await mount(shared);
 	await fireEvent.click(view.getByLabelText("Ethernet only"));
-	await fireEvent.click(view.getByRole("button", { name: "Discard" }));
-	expect(view.queryByRole("button", { name: "Discard" })).toBeNull();
+	await fireEvent.click(view.getByRole("button", { name: "Cancel" }));
+	expect(view.queryByRole("button", { name: "Cancel" })).toBeNull();
 	expect((view.getByLabelText("Automatic") as HTMLInputElement).checked).toBe(
 		true,
 	);
@@ -244,9 +244,9 @@ it("says a saved policy is not in effect while steering is unavailable", async (
 	await fireEvent.click(view.getByLabelText("Ethernet only"));
 	await fireEvent.click(view.getByRole("button", { name: "Apply" }));
 	await waitFor(() => expect(set).toHaveBeenCalled());
-	expect(view.getByTestId("sharing-policy-not-applied").textContent).toContain(
-		"isn't in effect yet",
-	);
+	expect(
+		view.getByTestId("sharing-policy-not-applied").textContent?.trim(),
+	).toBe("Not in effect yet");
 	expect(view.queryByText("Done")).toBeNull();
 	// The closed line says so too, not only the open panel.
 	expect(
@@ -379,7 +379,7 @@ it("reports a failed apply and keeps the edit", async () => {
 it("reloads the applied policy on request", async () => {
 	const view = await mount(shared);
 	get.mockResolvedValue({ ...shared, mode: "wired-only" });
-	await fireEvent.click(view.getByRole("button", { name: "Reload" }));
+	await fireEvent.click(view.getByRole("button", { name: "Refresh" }));
 	await waitFor(() => expect(summary(view)).toBe("Ethernet only"));
 });
 
@@ -389,5 +389,5 @@ it("reports a failed read without inventing automatic state", async () => {
 	await waitFor(() => expect(view.getByRole("alert")).toBeTruthy());
 	expect(view.container.querySelector("form")).toBeNull();
 	expect(summary(view)).toBe("Setting not read");
-	expect(view.getByRole("button", { name: "Reload" })).toBeTruthy();
+	expect(view.getByRole("button", { name: "Refresh" })).toBeTruthy();
 });

@@ -81,7 +81,7 @@ El cambio solicita inmediatamente al coordinador de direccionamiento existente,
 sin esperar una consulta de NetworkManager. Usa los plazos de comandos existentes
 y reintentos de 100/500 ms. Si falla al aplicar, conserva la política deseada y
 publica `steering_unavailable`; recibir la política no confirma la salida real.
-Revisa el estado y prueba una solicitud nueva del cliente. **Recargar** lee
+Revisa el estado y prueba una solicitud nueva del cliente. **Actualizar** lee
 cambios de otra sesión. Las escrituras se serializan; gana la
 última. No se guarda en disco: al reiniciar el backend vuelve a automático, con
 prioridades iguales y sin bajas administrativas. Revisa los nombres de interfaz
