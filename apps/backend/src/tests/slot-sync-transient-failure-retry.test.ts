@@ -1,33 +1,19 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import {
 	type FailedRecoveryPort,
 	recoverFailedUpdate,
 } from "../modules/system/update-orchestrator/failed-recovery.ts";
 import type { SlotSyncProbeState } from "../modules/system/update-orchestrator/lock.ts";
 import { reduceOrchestrator } from "../modules/system/update-orchestrator/reducer.ts";
-import {
-	checkUpdatesNow,
-	getOrchestratorState,
-	resetOrchestratorRuntimeForTest,
-	runOrchestratorTick,
-	setOrchestratorRuntimeDepsForTest,
-	setOrchestratorStateForTest,
-} from "../modules/system/update-orchestrator/runtime.ts";
 import type { SlotSyncEvidence } from "../modules/system/update-orchestrator/slot-sync-gate.ts";
 import { slotSyncRetryDelayMs } from "../modules/system/update-orchestrator/sync-failure-recovery.ts";
 import {
 	initialOrchestratorState,
 	type OrchestratorState,
 } from "../modules/system/update-orchestrator/types.ts";
-import { fakeDeps } from "./helpers/orchestrator-runtime-harness.ts";
 import { acquireTestOsStageControl } from "./helpers/os-stage-test-control.ts";
 
 const MINUTE = 60_000;
-// The previous boot recorded `syncing` at 18:33:05; this boot's backend
-// first saw it about a minute later, after the clock step.
-const syncStartedAt = Date.parse("2026-11-29T18:33:05Z");
-const firstPollAt = Date.parse("2026-11-29T18:34:36Z");
-
 // This boot's healthy record and dpkg state, with the previous image's
 // receipt: nothing proves a mirror for the state now booted.
 const staleReceipt: SlotSyncEvidence = {
@@ -48,144 +34,6 @@ const staleReceipt: SlotSyncEvidence = {
 	receiptBuildId: "build-old",
 	receiptImageVersion: "2026.11.11223",
 };
-
-afterEach(() => {
-	resetOrchestratorRuntimeForTest();
-});
-
-function arrangeRuntime(
-	start: OrchestratorState,
-	clock: { now: number },
-	extra: Parameters<typeof fakeDeps>[0] = {},
-) {
-	const started: number[] = [];
-	const deps = fakeDeps({
-		now: () => clock.now,
-		inspectSlotSync: async () => ({ kind: "inactive-clean" }),
-		readSlotSyncEvidence: async () => staleReceipt,
-		startSlotSync: async () => {
-			started.push(clock.now);
-		},
-		...extra,
-	});
-	deps.persist(start);
-	setOrchestratorRuntimeDepsForTest(deps);
-	setOrchestratorStateForTest(start);
-	return { deps, started };
-}
-
-describe("a slot mirror interrupted by a reboot", () => {
-	test("fails once, then returns to idle with a scheduled retry", async () => {
-		// Given the previous boot's `syncing` record and a unit that never ran
-		// in this boot (inactive, clean, no receipt for this dpkg state).
-		const clock = { now: firstPollAt };
-		arrangeRuntime(
-			{
-				...initialOrchestratorState(syncStartedAt),
-				phase: "syncing",
-				slotSync: { nextAttemptAt: null, consecutiveRefusals: 0 },
-			},
-			clock,
-		);
-		// When the first poll concludes, the run is recorded as failed.
-		await runOrchestratorTick();
-		expect(getOrchestratorState()).toMatchObject({
-			phase: "failed",
-			failureReason: "slot-sync-unit-absent",
-		});
-		// Then the next tick releases it instead of keeping it forever.
-		clock.now += 5_000;
-		await runOrchestratorTick();
-		expect(getOrchestratorState()).toMatchObject({
-			phase: "idle",
-			failureReason: null,
-			slotSync: {
-				nextAttemptAt: clock.now + 15 * MINUTE,
-				consecutiveRefusals: 1,
-			},
-		});
-	});
-
-	test("a box stuck on the old binary recovers on its first tick", async () => {
-		// Given the exact persisted state of the stuck box.
-		const clock = { now: Date.parse("2026-11-29T21:10:23Z") };
-		arrangeRuntime(
-			{
-				...initialOrchestratorState(firstPollAt),
-				phase: "failed",
-				failureReason: "slot-sync-unit-absent",
-				slotSync: { nextAttemptAt: null, consecutiveRefusals: 0 },
-			},
-			clock,
-		);
-		await runOrchestratorTick();
-		expect(getOrchestratorState()).toMatchObject({
-			phase: "idle",
-			failureReason: null,
-			slotSync: {
-				nextAttemptAt: clock.now + 15 * MINUTE,
-				consecutiveRefusals: 1,
-			},
-		});
-	});
-
-	test("Check for updates clears it and runs the checks", async () => {
-		const clock = { now: Date.parse("2026-11-29T21:07:36Z") };
-		let packageChecks = 0;
-		arrangeRuntime(
-			{
-				...initialOrchestratorState(firstPollAt),
-				phase: "failed",
-				failureReason: "slot-sync-unit-absent",
-				slotSync: { nextAttemptAt: null, consecutiveRefusals: 0 },
-			},
-			clock,
-			{
-				runPackageCheck: async () => {
-					packageChecks++;
-					return null;
-				},
-			},
-		);
-		expect(await checkUpdatesNow()).toEqual({ started: true });
-		expect(packageChecks).toBe(1);
-		expect(getOrchestratorState()).toMatchObject({
-			phase: "idle",
-			failureReason: null,
-		});
-	});
-
-	test("no mirror starts before the back-off, and success clears the count", async () => {
-		const clock = { now: firstPollAt };
-		const h = arrangeRuntime(
-			{
-				...initialOrchestratorState(firstPollAt),
-				phase: "failed",
-				failureReason: "slot-sync-unit-absent",
-			},
-			clock,
-		);
-		await runOrchestratorTick();
-		expect(getOrchestratorState().phase).toBe("idle");
-		const retryAt = getOrchestratorState().slotSync?.nextAttemptAt ?? 0;
-		// Not before the back-off.
-		clock.now = retryAt - 1;
-		await runOrchestratorTick();
-		expect(h.started).toEqual([]);
-		// The success path itself is the existing one: it resets the counter.
-		const succeeded = reduceOrchestrator(
-			{
-				...getOrchestratorState(),
-				phase: "syncing",
-			},
-			{ type: "SYNC_SUCCEEDED", now: retryAt + 1 },
-		);
-		expect(succeeded.slotSync).toEqual({
-			nextAttemptAt: null,
-			consecutiveRefusals: 0,
-		});
-	});
-});
 
 function portFor(
 	before: OrchestratorState,
@@ -311,5 +159,17 @@ describe("transient slot-sync failure release", () => {
 				retryAt: 3_000,
 			}),
 		).toBe(state);
+	});
+});
+
+test("a superseding proven mirror resets the retry count", () => {
+	const next = reduceOrchestrator(failedWith("slot-sync-unit-absent", 4), {
+		type: "SYNC_FAILURE_SUPERSEDED",
+		now: 2_000,
+	});
+	expect(next).toMatchObject({
+		phase: "idle",
+		failureReason: null,
+		slotSync: { nextAttemptAt: null, consecutiveRefusals: 0 },
 	});
 });

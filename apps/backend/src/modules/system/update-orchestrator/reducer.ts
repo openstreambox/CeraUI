@@ -790,10 +790,12 @@ function reduceFailed(
 		}
 		case "SYNC_FAILURE_SUPERSEDED":
 			if (!isRecordedSyncFailure(state.failureReason)) return state;
+			// A proven later mirror is a success: retries start over.
 			return enter(state, event.now, {
 				phase: "idle",
 				progress: null,
 				failureReason: null,
+				slotSync: { nextAttemptAt: null, consecutiveRefusals: 0 },
 				recoveredNotice: {
 					kind: "slot-sync-recovered",
 					id: `sync:${state.enteredAt}`,
