@@ -458,7 +458,9 @@ const marks = $derived({
 	</button>
 	<header class="flex items-center gap-2.5">
 		<Usb aria-hidden="true" class="text-primary size-5 shrink-0" />
-		<h1 class="text-xl font-semibold tracking-tight">{m['network.devices.title']()}</h1>
+		<h1 class="text-xl font-semibold tracking-tight focus:outline-none" tabindex="-1" data-testid="devices-title">
+			{m['network.devices.title']()}
+		</h1>
 	</header>
 	<p class="text-muted-foreground text-sm">{m['network.devices.lede']()}</p>
 

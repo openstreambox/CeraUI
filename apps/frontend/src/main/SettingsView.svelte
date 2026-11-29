@@ -39,6 +39,8 @@ import LowDiskBanner from '$lib/components/custom/LowDiskBanner.svelte';
 import LocaleSelector from '$lib/components/custom/locale-selector.svelte';
 import ModeToggle from '$lib/components/custom/mode-toggle.svelte';
 import { AppDialog, LazyDialog, lazyDialog } from '$lib/components/dialogs';
+import { Button } from '$lib/components/ui/button';
+import { Skeleton } from '$lib/components/ui/skeleton';
 import { osCommand } from '$lib/rpc/async-operation.svelte';
 import { rpc } from '$lib/rpc/client';
 import { getConfig, getIsConnected, getKiosk, getStatus, getTailscale, getUplinks } from '$lib/rpc/subscriptions.svelte';
@@ -78,8 +80,9 @@ const WifiCountryDialog = lazyDialog(() => import('./dialogs/WifiCountryDialog.s
 const ModemCapabilitiesDialog = lazyDialog(
 	() => import('./dialogs/ModemCapabilitiesDialog.svelte'),
 );
-// Devices is a page, not a dialog: it replaces the index while open.
-const loadDevicesSubpage = () => import('./settings/DevicesSubpage.svelte');
+// Devices is a page, not a dialog: it replaces the index while open. The same
+// registry caches its chunk and reports a slow or failed fetch.
+const DevicesSubpage = lazyDialog(() => import('./settings/DevicesSubpage.svelte'));
 
 interface Entry {
 	key: string;
@@ -172,14 +175,20 @@ let indexScroll = 0;
 function openDevices(origin: DevicesOrigin): void {
 	const page = document.scrollingElement;
 	indexScroll = page?.scrollTop ?? 0;
+	DevicesSubpage.request();
 	devicesOrigin = origin;
 	if (page) page.scrollTop = 0;
 }
 async function closeDevices(): Promise<void> {
+	const fromIndex = devicesOrigin === 'settings';
 	devicesOrigin = null;
 	await tick();
 	const page = document.scrollingElement;
 	if (page) page.scrollTop = indexScroll;
+	// Back from the page lands on the row that opened it.
+	if (fromIndex) {
+		document.querySelector<HTMLElement>('[data-testid="settings-entry-devices"]')?.focus();
+	}
 }
 $effect(() => {
 	const origin = consumeDevicesOpen();
@@ -377,9 +386,24 @@ let now = $state(Date.now());
 
 {#if devicesOrigin !== null}
 <div class="mx-auto w-full max-w-5xl space-y-3 p-4 sm:px-6 sm:py-5" data-testid="settings-devices">
-	{#await loadDevicesSubpage() then { default: DevicesSubpage }}
-		<DevicesSubpage origin={devicesOrigin} onClose={closeDevices} />
-	{/await}
+	{#if DevicesSubpage.current}
+		<DevicesSubpage.current origin={devicesOrigin} onClose={closeDevices} />
+	{:else if DevicesSubpage.failed}
+		<section class="bg-card space-y-3 rounded-xl border p-4" role="alert" data-testid="settings-devices-failed">
+			<p class="text-sm font-semibold">{m['errorBoundary.title']()}</p>
+			<p class="text-muted-foreground text-sm">{m['errorBoundary.description']()}</p>
+			<div class="flex flex-wrap gap-2">
+				<Button variant="outline" onclick={() => DevicesSubpage.retry()}>{m['errorBoundary.retry']()}</Button>
+				<Button variant="ghost" onclick={closeDevices}>{m['navigation.settings']()}</Button>
+			</div>
+		</section>
+	{:else if DevicesSubpage.pending}
+		<section class="space-y-3" aria-busy="true" aria-label={m['common.loading']()}>
+			<Skeleton class="h-6 w-40" />
+			<Skeleton class="h-24 w-full rounded-xl" />
+			<Skeleton class="h-48 w-full rounded-xl" />
+		</section>
+	{/if}
 </div>
 {:else}
 <div class="flex-col md:flex">

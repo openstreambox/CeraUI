@@ -38,8 +38,9 @@ vi.mock("$lib/components/custom/LocaleSelector.svelte", noop);
 vi.mock("$lib/components/custom/LowDiskBanner.svelte", noop);
 vi.mock("$lib/components/custom/mode-toggle.svelte", noop);
 
+const status = vi.hoisted(() => ({ remote: false }));
 vi.mock("$lib/rpc/subscriptions.svelte", () => ({
-	getStatus: () => undefined,
+	getStatus: () => (status.remote ? { remote_status: true } : undefined),
 	getUplinks: () => undefined,
 	getConfig: () => ({ autostart: false }),
 	getKiosk: () => undefined,
@@ -63,6 +64,7 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
+	status.remote = false;
 	consumeDevicesOpen();
 });
 
@@ -79,7 +81,15 @@ describe("Settings › Devices", () => {
 		expect(page.dataset.origin).toBe("settings");
 		expect(screen.queryByTestId("settings-entry-devices")).toBeNull();
 		await fireEvent.click(screen.getByTestId("devices-subpage-close"));
-		expect(screen.getByTestId("settings-entry-devices")).toBeTruthy();
+		const back = await screen.findByTestId("settings-entry-devices");
+		await vi.waitFor(() => expect(document.activeElement).toBe(back));
+	});
+
+	it("leaves Devices out under remote status, which carries no USB tree", () => {
+		status.remote = true;
+		render(SettingsView);
+		expect(screen.queryByTestId("settings-entry-devices")).toBeNull();
+		expect(screen.getByTestId("settings-entry-deviceHealth")).toBeTruthy();
 	});
 
 	it("opens Devices straight away when Network asked for it", async () => {

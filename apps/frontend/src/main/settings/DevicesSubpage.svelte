@@ -67,6 +67,9 @@ async function loadHelperOffer(): Promise<void> {
 
 onMount(() => {
 	void loadHelperOffer();
+	// The page replaced what had focus; start a keyboard or screen reader user
+	// at its title.
+	document.querySelector<HTMLElement>('[data-testid="devices-title"]')?.focus();
 });
 
 async function go(destination: 'network' | 'live'): Promise<void> {

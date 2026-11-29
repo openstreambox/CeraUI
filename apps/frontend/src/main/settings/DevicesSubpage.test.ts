@@ -24,6 +24,9 @@ describe("Settings › Devices, Back", () => {
 		const view = render(DevicesSubpage, {
 			props: { origin: "settings", onClose },
 		});
+		await vi.waitFor(() =>
+			expect(document.activeElement).toBe(view.getByTestId("devices-title")),
+		);
 		const back = view.getByTestId("devices-back");
 		expect(back.textContent?.trim()).toBe("Settings");
 		await fireEvent.click(back);
