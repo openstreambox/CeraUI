@@ -96,13 +96,18 @@ describe("subscription policy", () => {
 			}
 		}
 	});
-	test("a Dark Star SIM, whose SPN is the network's name, gets ereseller", () => {
+	test("a Dark Star SIM, whose SPN is the network's name, gets ereseller for the APN only", () => {
 		// Board read, 29 Nov 2026: US Mobile's AT&T SIM reports "Dark Star".
-		for (const homePlmn of ["310280", "310410"])
+		for (const homePlmn of ["310280", "310410"]) {
+			expect(
+				selectSubscription({ homePlmn, spn: "Dark Star" }, { apnOnly: true }),
+			).toMatchObject({ policy: { apn: "ereseller", anyTransport: true } });
+			// The takeover and preparation keep the row they had before.
 			expect(selectSubscription({ homePlmn, spn: "Dark Star" })).toMatchObject({
 				state: "recognized",
-				policy: { apn: "ereseller" },
+				policy: { key: "att" },
 			});
+		}
 	});
 	test("only rows that beat the lookup for every SIM they match apply anywhere", () => {
 		const anywhere = CARRIER_POLICIES.filter((row) => row.anyTransport).map(

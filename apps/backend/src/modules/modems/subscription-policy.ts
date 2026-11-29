@@ -41,6 +41,13 @@ export interface CarrierRow {
 	 * they are qualified.
 	 */
 	readonly anyTransport?: true;
+	/**
+	 * Matched only for the APN-only scope, never by the takeover, preparation
+	 * or the bearer family. Such a SIM keeps whatever row an admitted modem
+	 * already prepared it for, because changing the row there would change the
+	 * initial EPS APN that preparation spent its one write on.
+	 */
+	readonly apnOnly?: true;
 }
 
 /**
@@ -85,8 +92,9 @@ export const CARRIER_POLICIES: readonly CarrierRow[] = [
 		plmns: ATT,
 		spn: "darkstar",
 		apn: "ereseller",
-		qualified: true,
+		qualified: false,
 		anyTransport: true,
+		apnOnly: true,
 	},
 	{
 		key: "verizon",
@@ -132,6 +140,7 @@ function servingIsHome(registration: string | undefined): boolean {
  */
 export function selectSubscription(
 	evidence: SubscriptionEvidence,
+	options: { readonly apnOnly?: boolean } = {},
 ): SubscriptionDecision {
 	const home = evidence.homePlmn?.trim();
 	const hasHome = home !== undefined && home !== "" && home !== "--";
@@ -146,6 +155,7 @@ export function selectSubscription(
 	const gid = evidence.gid1?.trim().toUpperCase() ?? "";
 	const row = CARRIER_POLICIES.find(
 		(row) =>
+			(options.apnOnly === true || row.apnOnly !== true) &&
 			row.plmns.includes(plmn) &&
 			(row.gid1 === undefined || gid.startsWith(row.gid1)) &&
 			(row.spn === undefined || spn === row.spn),

@@ -361,6 +361,9 @@ async function addConnectionForModem(
 		if (written) plannedCarrierUuids.set(pairKey, planned);
 		else plannedCarrierUuids.delete(pairKey);
 	}
+	// Without its record the row's APN is still what this SIM must dial, never
+	// the lookup's: the profile then reads as a manual one with that APN.
+	const carrierUnrecorded = carrierApn !== undefined && !written;
 
 	// The NM connection doesn't exist yet, create it
 	//const autoconnect = (modemInfo['modem.3gpp.registration-state'] != 'idle') ? 'yes' : 'no';
@@ -383,7 +386,16 @@ async function addConnectionForModem(
 						password: "",
 					}),
 				}
-			: sanitizeModemConfigForNetworkManager(config)),
+			: carrierUnrecorded
+				? sanitizeModemConfigForNetworkManager(
+						Object.assign(config, {
+							autoconfig: false,
+							apn: carrierApn ?? config.apn,
+							username: "",
+							password: "",
+						}),
+					)
+				: sanitizeModemConfigForNetworkManager(config)),
 	};
 	if (operatorId) {
 		nmConfig["gsm.sim-operator-id"] = operatorId;
