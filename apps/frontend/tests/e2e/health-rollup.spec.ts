@@ -173,7 +173,7 @@ test.describe("stream-health rollup + info popover (dev.emit driven)", () => {
 		record("pointer-opened sheet: focus on the info control, nothing opens ✓");
 
 		// Keyboard open: Enter on the HUD strip lands on the same control.
-		await page.locator("[data-hud-region] button").first().focus();
+		await page.locator("[data-hud-region]").first().getByRole("button").first().focus();
 		await page.keyboard.press("Enter");
 		await expect(page.getByRole("dialog", { name: "Status" })).toBeVisible();
 		await expect(info).toBeFocused();

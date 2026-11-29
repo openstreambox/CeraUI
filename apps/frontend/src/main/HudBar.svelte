@@ -535,18 +535,19 @@ $effect(() => {
 							{m["hud.streamHealth"]()}
 							<!-- A click/tap/Enter/Space popover, not a tooltip: the sheet moves focus to
 							     its first control on open, a tooltip opens on that focus, and a tooltip
-							     never opens on touch and closes again on Enter. -->
+							     never opens on touch and closes again on Enter. The `::after` overlay
+							     gives the 14px glyph a 44px hit area without growing the row. -->
 							<Popover.Root>
 								<Popover.Trigger
 									aria-label={m["hud.streamHealth"]()}
-									class="text-muted-foreground/70 hover:text-foreground focus-visible:ring-ring/50 relative inline-flex rounded-full transition-colors focus-visible:ring-2 focus-visible:outline-none"
+									class="text-muted-foreground/70 hover:text-foreground focus-visible:ring-ring/50 relative inline-flex rounded-full transition-colors after:absolute after:-inset-[15px] after:content-[''] focus-visible:ring-2 focus-visible:outline-none"
 									data-testid="stream-health-info"
 									data-touch-target="hit-area"
 									type="button"
 								>
 									<InfoIcon class="size-3.5" aria-hidden="true" />
 								</Popover.Trigger>
-								<Popover.Content align="start" class="max-w-72" data-testid="stream-health-info-content">
+								<Popover.Content align="start" aria-label={m["hud.streamHealth"]()} class="max-w-72" data-testid="stream-health-info-content" role="dialog">
 									<ul class="flex flex-col gap-1.5 text-xs">
 										<li class="flex items-start gap-1.5">
 											<CircleCheckIcon class="text-status-success mt-0.5 size-3.5 shrink-0" aria-hidden="true" />

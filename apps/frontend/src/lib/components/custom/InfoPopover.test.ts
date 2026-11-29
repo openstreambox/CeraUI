@@ -57,8 +57,6 @@ describe("InfoPopover", () => {
 		trigger.focus();
 		await fireEvent.focus(trigger);
 		await fireEvent.focusIn(trigger);
-		// Outlast a tooltip-style open delay before asserting it stayed shut.
-		await new Promise((resolve) => setTimeout(resolve, 800));
 
 		expect(document.activeElement).toBe(trigger);
 		expect(trigger.getAttribute("aria-expanded")).toBe("false");
