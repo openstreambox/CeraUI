@@ -49,7 +49,12 @@ write reloads idle and its notice intent; it does not reconstruct an old outcome
 
 **Interrupted slot mirror.** Exact recorded `slot-sync failed/refused (exit N)`,
 `slot-sync-incomplete` and `slot-sync-unit-absent` failures can be superseded by a
-later proven mirror, never merely by resetting the unit. Fresh probes before and
+later proven mirror, never merely by resetting the unit. Two exceptions release
+without that proof, both under the same locks, persisted-equality check and clean
+probes: an exact historical `slot-sync refused (exit 75)` returns to idle with its
+mirror due now (`SYNC_REFUSAL_RELEASED`), and the two transient reasons are
+retried as described below. Everything else in this paragraph applies to
+superseding. Fresh probes before and
 after the receipt/RAUC/version reads must both be positively clean
 (`succeeded` or `inactive-clean`). The receipt's completion must be strictly later
 than the recorded failure and no later than now. Its dpkg digest, build and OS
