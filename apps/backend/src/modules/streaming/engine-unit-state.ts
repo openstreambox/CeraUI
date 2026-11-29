@@ -117,10 +117,11 @@ export const ENGINE_RESTART_MARGIN_MS = 2_000;
 
 /**
  * True only when the engine process running now started after the stream's
- * marker was last written. A session lives inside one engine process, and the
- * marker is written when a stream is launched or adopted (it is not rewritten
- * while its content stays the same), so the stream it stands for ran on an
- * engine that is gone. Unknown either way proves nothing.
+ * marker was last dated. A session lives inside one engine process, and the
+ * marker is touched right before every Start dispatch and at every commit to
+ * streaming (its content is not rewritten while it stays the same), so the
+ * stream it stands for ran on an engine that is gone. Unknown either way
+ * proves nothing.
  */
 export function engineStartedAfterMarker(
 	engineStartedAtMs: number | undefined,

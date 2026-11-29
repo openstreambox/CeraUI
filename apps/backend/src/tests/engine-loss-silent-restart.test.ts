@@ -20,6 +20,8 @@ import {
 	mkdirSync,
 	readFileSync,
 	rmSync,
+	statSync,
+	utimesSync,
 	writeFileSync,
 } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -89,7 +91,14 @@ type Field = {
 	>;
 };
 
-async function liveStreamOnEngine(): Promise<Field> {
+async function liveStreamOnEngine(
+	hooks: {
+		/** Runs as each control connection opens (the Start's among them). */
+		readonly onConnect?: () => void;
+		/** The marker's mtime as the engine receives `start`. */
+		readonly onStart?: (markerMtimeMs: number) => void;
+	} = {},
+): Promise<Field> {
 	const dir = await mkdtemp(join(tmpdir(), "elsr"));
 	const socketPath = join(dir, "s");
 	const previousConfig = getConfigFilePath();
@@ -172,6 +181,7 @@ async function liveStreamOnEngine(): Promise<Field> {
 									: { session_id: current.session, switch_targets: [] };
 							break;
 						case "start":
+							hooks.onStart?.(statSync(otaStreamingMarkerPath()).mtimeMs);
 							mutations.push("start");
 							current.streaming = true;
 							result = { session_id: "cs-1", state: "streaming" };
@@ -198,6 +208,7 @@ async function liveStreamOnEngine(): Promise<Field> {
 	const backend = new CerastreamBackend({
 		connect: async (options) => {
 			const client = await connect({ ...options, socketPath });
+			hooks.onConnect?.();
 			const status = sendStatus;
 			const subscribe = client.subscribeEvents.bind(client);
 			client.subscribeEvents = async (params, handler) => {
@@ -477,5 +488,28 @@ test("a replaced engine that cannot report its session keeps the session protect
 
 	expect(getStreamSessionSnapshot().state).toBe("reconciling");
 	expect(existsSync(otaStreamingMarkerPath())).toBe(true);
+	expect(await stopStreamSession("operator")).toEqual({ result: "stopped" });
+});
+
+/**
+ * Review regression (spec r2 P1): admission dates the marker before the
+ * engine is asked. If that Start is never committed (its reply lost, the
+ * rollback failed, the backend died first), only a date set as the Start goes
+ * out keeps the marker younger than the engine that may now run it.
+ */
+test("the marker is dated as each Start goes out to the engine", async () => {
+	const longAgo = new Date(Date.now() - 600_000);
+	const seen: number[] = [];
+	let connected = 0;
+	await liveStreamOnEngine({
+		onConnect: () => {
+			// The admission write happened long before this engine came up.
+			if (connected++ === 0 && existsSync(otaStreamingMarkerPath()))
+				utimesSync(otaStreamingMarkerPath(), longAgo, longAgo);
+		},
+		onStart: (mtime) => seen.push(mtime),
+	});
+	expect(seen).toHaveLength(1);
+	expect(seen[0]).toBeGreaterThan(longAgo.getTime() + 60_000);
 	expect(await stopStreamSession("operator")).toEqual({ result: "stopped" });
 });
