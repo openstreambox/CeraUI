@@ -52,6 +52,7 @@ import {
 	resetSrtlaReloadForTest,
 	restartSrtla,
 } from "../modules/streaming/srtla.ts";
+import * as processRunner from "../modules/streaming/streamloop/process-runner.ts";
 
 const IPS = "/tmp/recovery-ips";
 const MAP = "/tmp/recovery-map";
@@ -538,6 +539,64 @@ describe("a repair after uncertain disk state", () => {
 				changed: true,
 			});
 		}
+	});
+});
+
+describe("a bond replaced after the writer's last check", () => {
+	test("the next written list reloads, even unchanged and unmappable", async () => {
+		const fs = memoryFs();
+		// An unmappable row: no linkId, so the list publishes without a sidecar.
+		const rows: BondEntry[] = [{ ip: "192.0.2.7", iface: "eth0" }];
+		let netdevCurrent = true;
+		const check = Object.assign(() => netdevCurrent, {
+			rows: () => netdevCurrent,
+		});
+		const signals = spyOn(processRunner, "signalSenders").mockReturnValue(1);
+		quiet.push(signals as unknown as Mock<(...args: unknown[]) => unknown>);
+		srtla.noteSenderLaunchBond();
+		const first = await publishSrtlaBond(
+			rows,
+			{
+				...fs.deps,
+				// Runs at settlement, after every writer check and before srtla's own.
+				onSettled: () => {
+					netdevCurrent = false;
+				},
+			},
+			{ ...notStreaming, current: check },
+		);
+		expect(first).toMatchObject({ ok: false, reason: "unmappable" });
+		// The record is what is on disk, and its check refuses guarded effects.
+		expect(srtla.getLastPublishedBond()?.current?.()).toBe(false);
+		// A reread whose IP list does not land keeps the stale list's failing check:
+		// the launch's owed reload is refused by the production delivery.
+		const failed = await publishSrtlaBond(
+			rows,
+			{
+				...fs.deps,
+				renameFile: async () => {
+					throw new Error("EIO");
+				},
+			},
+			notStreaming,
+		);
+		expect(failed).toMatchObject({ ok: false, reason: "ips_write_failed" });
+		expect(srtla.getLastPublishedBond()?.current?.()).toBe(false);
+		expect(
+			await srtla.reloadOwedAtLaunchCommit(() => true, undefined, notStreaming),
+		).toBe(false);
+		expect(signals).not.toHaveBeenCalled();
+		// The reread that lands publishes the same rows on the netdev now holding
+		// the name, reports changed, and the launch then reloads.
+		const reread = await publishSrtlaBond(rows, fs.deps, notStreaming);
+		expect(reread).toMatchObject({ reason: "unmappable", changed: true });
+		expect(
+			await srtla.reloadOwedAtLaunchCommit(() => true, undefined, notStreaming),
+		).toBe(true);
+		expect(signals).toHaveBeenCalledTimes(1);
+		expect((await publishSrtlaBond(rows, fs.deps, notStreaming)).changed).toBe(
+			false,
+		);
 	});
 });
 
