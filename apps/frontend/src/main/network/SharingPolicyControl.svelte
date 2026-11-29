@@ -3,9 +3,10 @@
 
   Closed, it is one line: "Clients use: Automatic · all working links". Open,
   it offers the three modes. The preferred order and which links clients may
-  use sit behind "Advanced". The backend's per-kind numbers are shown as an
-  order (drag handle, or the up and down buttons) in which a kind may share
-  its place with the one above; see sharing-policy-view.ts.
+  use sit behind "Advanced". The backend's per-kind numbers are shown as up to
+  three groups ("Used first", "Backup", ...): links in one group are used
+  together. Links move with a drag handle or the up and down buttons; "Use
+  together" and "Split" join or separate groups. See sharing-policy-view.ts.
 -->
 <script lang="ts">
 import { m } from '@ceraui/i18n/svelte';
@@ -16,14 +17,15 @@ import {
 	ChevronRight,
 	EthernetPort,
 	GripVertical,
+	Link2,
 	RadioTower,
 	RotateCw,
+	Unlink,
 	Wifi,
 } from '@lucide/svelte';
 import { onMount, tick } from 'svelte';
 
 import { Button } from '$lib/components/ui/button';
-import { Checkbox } from '$lib/components/ui/checkbox';
 import { Switch } from '$lib/components/ui/switch';
 import { rpc } from '$lib/rpc/client';
 import { cn } from '$lib/utils';
@@ -34,16 +36,22 @@ import {
 	listedInterfaces,
 	moveKind,
 	type PolicyDraft,
-	placeNumbers,
 	policyFromDraft,
+	resolveLinkName,
 	type SharingMode,
 	sameDraft,
 	setShare,
 	summarize,
+	tiers,
 	type UplinkKind,
 } from './sharing-policy-view';
 
-let { interfaces = [] }: { interfaces?: string[] } = $props();
+let {
+	interfaces = [],
+	linkName = undefined,
+}: { interfaces?: string[]; linkName?: (ifname: string) => string } = $props();
+
+const nameOf = (iface: string) => resolveLinkName(iface, linkName) ?? iface;
 
 const uid = $props.id();
 
@@ -80,8 +88,17 @@ const modeHelp = (mode: SharingMode) =>
 	})[mode]();
 
 const dirty = $derived(!!draft && !!loaded && !sameDraft(draft, loaded));
-/** 1-based place per row; rows that share a place show the same number. */
-const places = $derived(draft ? placeNumbers(draft) : []);
+/** The order as groups: links in one group are used together. */
+const groups = $derived(draft ? tiers(draft) : []);
+
+const tierName = (index: number, count: number) =>
+	count === 1
+		? m['network.sharing.policy.tierAll']()
+		: [
+				m['network.sharing.policy.tierFirst'],
+				m['network.sharing.policy.tierBackup'],
+				m['network.sharing.policy.tierSecondBackup'],
+			][index]?.() ?? '';
 const listed = $derived(listedInterfaces(interfaces, draft?.down ?? []));
 
 /** The closed line. It speaks for what is applied, never for an unsaved edit. */
@@ -91,7 +108,7 @@ const summaryText = $derived.by(() => {
 	let text: string;
 	if (summary.kind === 'all') text = m['network.sharing.policy.summaryAll']();
 	else if (summary.kind === 'ordered') {
-		// Three kinds in two or more places: the first place holds one kind or two.
+		// Three kinds in two or more groups: the first group holds one kind or two.
 		const [a, b] = summary.groups[0] ?? [];
 		text =
 			a && b
@@ -99,7 +116,7 @@ const summaryText = $derived.by(() => {
 				: m['network.sharing.policy.summaryFirst']({ first: a ? kindName(a) : '' });
 	} else text = modeName(summary.kind);
 	if (summary.down.length > 0) {
-		text += ` · ${m['network.sharing.policy.summaryDown']({ names: summary.down.join(', ') })}`;
+		text += ` · ${m['network.sharing.policy.summaryDown']({ names: summary.down.map(nameOf).join(', ') })}`;
 	}
 	return text;
 });
@@ -164,9 +181,11 @@ async function move(kind: UplinkKind, to: number, focus?: 'up' | 'down' | 'handl
 	const next = moveKind(draft, from, to);
 	if (next === draft) return;
 	edit({ ...draft, ...next });
+	const landed = tiers(next);
+	const tier = landed.findIndex((group) => group.kinds.includes(kind));
 	announcement = m['network.sharing.policy.moved']({
 		kind: kindName(kind),
-		position: String(next.kinds.indexOf(kind) + 1),
+		group: tierName(tier, landed.length),
 	});
 	if (!focus) return;
 	await tick();
@@ -212,6 +231,73 @@ function onHandleUp(event: PointerEvent) {
 const SUMMARY =
 	'flex min-h-[var(--touch-target-min)] cursor-pointer list-none items-center gap-2 select-none [&::-webkit-details-marker]:hidden';
 </script>
+
+{#snippet orderRow(kind: UplinkKind, i: number, splittable: boolean)}
+	<li bind:this={rows[kind]} data-kind={kind} class="flex flex-col">
+		{#if splittable}
+			<div class="flex items-center gap-2 ps-10 pe-2">
+				<span class="bg-border h-px flex-1"></span>
+				<Button
+					variant="ghost"
+					size="xs"
+					class="text-muted-foreground min-h-[var(--touch-target-min)]"
+					aria-label={m['network.sharing.policy.splitLabel']({ kind: kindName(kind) })}
+					data-testid="sharing-policy-split-{kind}"
+					onclick={() => setShared(i, false)}
+				>
+					<Unlink aria-hidden="true" />
+					{m['network.sharing.policy.split']()}
+				</Button>
+				<span class="bg-border h-px flex-1"></span>
+			</div>
+		{/if}
+		<div
+			class={cn(
+				'flex items-center gap-2 rounded-md py-1 ps-1 pe-1',
+				dragging === kind && 'bg-background ring-ring/50 shadow-md ring-2',
+			)}
+		>
+		<button
+			type="button"
+			data-focus="handle"
+			class="text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 flex size-8 min-h-[var(--touch-target-min)] min-w-[var(--touch-target-min)] cursor-grab touch-none items-center justify-center rounded-md outline-none focus-visible:ring-3 active:cursor-grabbing disabled:cursor-not-allowed"
+			aria-label={m['network.sharing.policy.reorder']({ kind: kindName(kind) })}
+			aria-describedby="{uid}-reorder-hint"
+			onpointerdown={(event) => onHandleDown(event, kind)}
+			onpointermove={onHandleMove}
+			onpointerup={onHandleUp}
+			onpointercancel={onHandleUp}
+			onkeydown={(event) => onHandleKey(event, kind, i)}
+		>
+			<GripVertical aria-hidden="true" class="size-4" />
+		</button>
+		{@render kindIcon(kind)}
+		<span class="min-w-0 flex-1 truncate text-sm">{kindName(kind)}</span>
+		<Button
+			variant="ghost"
+			size="icon-sm"
+			data-focus="up"
+			class="min-h-[var(--touch-target-min)] min-w-[var(--touch-target-min)]"
+			disabled={i === 0}
+			aria-label={m['network.sharing.policy.moveUp']({ kind: kindName(kind) })}
+			onclick={() => move(kind, i - 1, 'up')}
+		>
+			<ArrowUp aria-hidden="true" />
+		</Button>
+		<Button
+			variant="ghost"
+			size="icon-sm"
+			data-focus="down"
+			class="min-h-[var(--touch-target-min)] min-w-[var(--touch-target-min)]"
+			disabled={i === (draft?.kinds.length ?? 0) - 1}
+			aria-label={m['network.sharing.policy.moveDown']({ kind: kindName(kind) })}
+			onclick={() => move(kind, i + 1, 'down')}
+		>
+			<ArrowDown aria-hidden="true" />
+		</Button>
+		</div>
+	</li>
+{/snippet}
 
 {#snippet kindIcon(kind: UplinkKind)}
 	{#if kind === 'wired'}
@@ -296,77 +382,50 @@ const SUMMARY =
 								</div>
 								<fieldset disabled={draft.mode !== 'automatic'} class="min-w-0 disabled:opacity-60">
 									<legend class="sr-only">{m['network.sharing.policy.order']()}</legend>
-									<ol class="flex flex-col" data-testid="sharing-policy-order">
-										{#each draft.kinds as kind, i (kind)}
-											<li bind:this={rows[kind]} data-kind={kind} class="flex flex-col">
-												{#if i > 0}
-													<label
-														for="{uid}-share-{kind}"
-														class="text-muted-foreground flex min-h-[max(1.75rem,var(--touch-target-min))] cursor-pointer items-center gap-2 ps-10 text-xs"
-													>
-														<Checkbox
-															id="{uid}-share-{kind}"
-															checked={draft.sharesWithAbove[i]}
-															onCheckedChange={(value) => setShared(i, value)}
-															data-testid="sharing-policy-share-{kind}"
-														/>
-														{m['network.sharing.policy.share']({ kind: kindName(draft.kinds[i - 1] ?? kind) })}
-													</label>
-												{/if}
-												<div
-													class={cn(
-														'bg-card flex items-center gap-2 rounded-md border py-1 ps-1 pe-1',
-														dragging === kind && 'ring-ring/50 shadow-md ring-2',
-													)}
-												>
-													<button
-														type="button"
-														data-focus="handle"
-														class="text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 flex size-8 min-h-[var(--touch-target-min)] min-w-[var(--touch-target-min)] cursor-grab touch-none items-center justify-center rounded-md outline-none focus-visible:ring-3 active:cursor-grabbing disabled:cursor-not-allowed"
-														aria-label={m['network.sharing.policy.reorder']({ kind: kindName(kind) })}
-														aria-describedby="{uid}-reorder-hint"
-														onpointerdown={(event) => onHandleDown(event, kind)}
-														onpointermove={onHandleMove}
-														onpointerup={onHandleUp}
-														onpointercancel={onHandleUp}
-														onkeydown={(event) => onHandleKey(event, kind, i)}
-													>
-														<GripVertical aria-hidden="true" class="size-4" />
-													</button>
-													<span
-														class="text-muted-foreground w-4 text-center text-xs tabular-nums"
-														data-testid="sharing-policy-place-{kind}"
-													>
-														{places[i]}
-													</span>
-													{@render kindIcon(kind)}
-													<span class="min-w-0 flex-1 truncate text-sm">{kindName(kind)}</span>
+									<div class="flex flex-col" data-testid="sharing-policy-order">
+										{#each groups as group, g (group.start)}
+											{#if g > 0}
+												<div class="flex justify-center py-1">
 													<Button
 														variant="ghost"
-														size="icon-sm"
-														data-focus="up"
-														class="min-h-[var(--touch-target-min)] min-w-[var(--touch-target-min)]"
-														disabled={i === 0}
-														aria-label={m['network.sharing.policy.moveUp']({ kind: kindName(kind) })}
-														onclick={() => move(kind, i - 1, 'up')}
+														size="xs"
+														class="text-muted-foreground min-h-[var(--touch-target-min)]"
+														aria-label={m['network.sharing.policy.combineLabel']({
+															group: tierName(g, groups.length),
+															above: tierName(g - 1, groups.length),
+														})}
+														data-testid="sharing-policy-combine-{g}"
+														onclick={() => setShared(group.start, true)}
 													>
-														<ArrowUp aria-hidden="true" />
-													</Button>
-													<Button
-														variant="ghost"
-														size="icon-sm"
-														data-focus="down"
-														class="min-h-[var(--touch-target-min)] min-w-[var(--touch-target-min)]"
-														disabled={i === draft.kinds.length - 1}
-														aria-label={m['network.sharing.policy.moveDown']({ kind: kindName(kind) })}
-														onclick={() => move(kind, i + 1, 'down')}
-													>
-														<ArrowDown aria-hidden="true" />
+														<Link2 aria-hidden="true" />
+														{m['network.sharing.policy.combine']()}
 													</Button>
 												</div>
-											</li>
+											{/if}
+											<section
+												class="bg-card rounded-lg border"
+												aria-labelledby="{uid}-tier-{g}"
+												data-testid="sharing-policy-tier-{g}"
+											>
+												<h4
+													id="{uid}-tier-{g}"
+													class="text-muted-foreground px-3 pt-2 text-xs font-medium"
+												>
+													{tierName(g, groups.length)}
+												</h4>
+												<ul class="flex flex-col px-1 pb-1">
+													{#each group.kinds as kind, r (kind)}
+														{@render orderRow(kind, group.start + r, r > 0)}
+													{/each}
+												</ul>
+												{#if group.kinds.length > 1}
+													<p class="text-muted-foreground px-3 pb-2 text-xs">
+														{m['network.sharing.policy.spread']()}
+													</p>
+												{/if}
+											</section>
 										{/each}
-									</ol>
+									</div>
 								</fieldset>
 								<p id="{uid}-reorder-hint" class="sr-only">{m['network.sharing.policy.reorderHint']()}</p>
 								<p class="sr-only" aria-live="polite">{announcement}</p>
@@ -383,8 +442,19 @@ const SUMMARY =
 								{:else}
 									<ul class="divide-y rounded-md border">
 										{#each listed as iface (iface)}
-											<li class="flex min-h-[max(2.5rem,var(--touch-target-min))] items-center justify-between gap-3 px-3">
-												<label for="{uid}-link-{iface}" class="font-mono text-sm">{iface}</label>
+											<li class="flex min-h-[max(2.5rem,var(--touch-target-min))] items-center justify-between gap-3 px-3 py-1">
+												<label
+													for="{uid}-link-{iface}"
+													class={cn(
+														'flex min-w-0 flex-col text-sm leading-tight wrap-anywhere',
+														nameOf(iface) === iface && 'font-mono',
+													)}
+												>
+													{nameOf(iface)}
+													{#if nameOf(iface) !== iface}
+														<span class="text-muted-foreground font-mono text-[10px] break-all" dir="ltr">{iface}</span>
+													{/if}
+												</label>
 												<Switch
 													id="{uid}-link-{iface}"
 													checked={!draft.down.includes(iface)}

@@ -35,7 +35,7 @@ const summary = (view: Awaited<ReturnType<typeof mount>>) =>
 const order = (view: Awaited<ReturnType<typeof mount>>) =>
 	[
 		...view.container.querySelectorAll(
-			"[data-testid=sharing-policy-order] > li",
+			"[data-testid=sharing-policy-order] li[data-kind]",
 		),
 	].map((li) => li.getAttribute("data-kind"));
 
@@ -93,7 +93,7 @@ it("reorders with the arrow buttons and writes the order as numbers", async () =
 	await fireEvent.click(view.getByRole("button", { name: "Move Cellular up" }));
 	expect(order(view)).toEqual(["cellular", "wired", "wifi"]);
 	expect(view.container.querySelector("[aria-live=polite]")?.textContent).toBe(
-		"Cellular moved to place 1.",
+		"Cellular is now in Used first.",
 	);
 
 	await fireEvent.click(view.getByRole("button", { name: "Apply" }));
@@ -111,22 +111,39 @@ it("moves a row with the arrow keys on its drag handle", async () => {
 		...shared,
 		priorities: { wired: 0, wifi: 10, cellular: 20 },
 	});
-	const handle = view.getByRole("button", { name: "Reorder Wi-Fi" });
-	await fireEvent.keyDown(handle, { key: "ArrowDown" });
+	// A row that changes group is drawn anew; focus follows it to the new handle.
+	const handle = () => view.getByRole("button", { name: "Reorder Wi-Fi" });
+	const press = async (key: string) => {
+		await fireEvent.keyDown(handle(), { key });
+		await waitFor(() => expect(document.activeElement).toBe(handle()));
+	};
+	await press("ArrowDown");
 	expect(order(view)).toEqual(["wired", "cellular", "wifi"]);
-	await fireEvent.keyDown(handle, { key: "ArrowUp" });
-	await fireEvent.keyDown(handle, { key: "ArrowUp" });
+	await press("ArrowUp");
+	await press("ArrowUp");
 	expect(order(view)).toEqual(["wifi", "wired", "cellular"]);
 });
 
-it("lets kinds share a place, and splits them again", async () => {
+it("shows groups, splits one into first and backup, and joins them again", async () => {
 	const view = await mount(shared);
-	const cellularShare = view.getByTestId("sharing-policy-share-cellular");
-	expect(cellularShare.getAttribute("aria-checked")).toBe("true");
-	await fireEvent.click(cellularShare);
+	const groupNames = () =>
+		[
+			...view.container.querySelectorAll(
+				"[data-testid^=sharing-policy-tier-] h4",
+			),
+		].map((h) => h.textContent?.trim());
+	expect(groupNames()).toEqual(["Used together"]);
 	expect(
-		view.getByTestId("sharing-policy-place-cellular").textContent?.trim(),
-	).toBe("2");
+		view.getByText("New connections are spread across these."),
+	).toBeTruthy();
+
+	await fireEvent.click(
+		view.getByRole("button", { name: "Split before Cellular" }),
+	);
+	expect(groupNames()).toEqual(["Used first", "Backup"]);
+	expect(view.getByTestId("sharing-policy-tier-1").textContent).toContain(
+		"Cellular",
+	);
 
 	await fireEvent.click(view.getByRole("button", { name: "Apply" }));
 	await waitFor(() =>
@@ -137,6 +154,30 @@ it("lets kinds share a place, and splits them again", async () => {
 	);
 	await waitFor(() =>
 		expect(summary(view)).toBe("Automatic · Ethernet and Wi-Fi first"),
+	);
+
+	await fireEvent.click(
+		view.getByRole("button", {
+			name: "Use together: merge Backup into Used first",
+		}),
+	);
+	expect(groupNames()).toEqual(["Used together"]);
+});
+
+it("moves a link into the group above with the arrow button", async () => {
+	const view = await mount({
+		...shared,
+		priorities: { wired: 0, wifi: 0, cellular: 10 },
+	});
+	await fireEvent.click(view.getByRole("button", { name: "Move Cellular up" }));
+	expect(view.getByTestId("sharing-policy-tier-0").textContent).toContain(
+		"Cellular",
+	);
+	expect(view.getByTestId("sharing-policy-tier-1").textContent).toContain(
+		"Wi-Fi",
+	);
+	expect(view.container.querySelector("[aria-live=polite]")?.textContent).toBe(
+		"Cellular is now in Used first.",
 	);
 });
 
@@ -168,6 +209,27 @@ it("keeps a switched-off link listed after it is gone, so it can be switched bac
 	await fireEvent.click(toggle);
 	await fireEvent.click(view.getByRole("button", { name: "Apply" }));
 	await waitFor(() => expect(set).toHaveBeenCalledWith(shared));
+});
+
+it("names links as the rest of the app does, with the kernel name below", async () => {
+	get.mockResolvedValue({ ...shared, administrativelyDown: ["wwan0"] });
+	const view = render(SharingPolicyControl, {
+		interfaces: ["wwan0", "wlan0"],
+		linkName: (iface: string) =>
+			({ wwan0: "T-Mobile · RM520N", wlan0: "Wi-Fi · Venue" })[iface] ?? iface,
+	});
+	await waitFor(() =>
+		expect(view.container.querySelector("form")).not.toBeNull(),
+	);
+	expect(summary(view)).toBe(
+		"Automatic · all working links · T-Mobile · RM520N off",
+	);
+	const label = view.container.querySelector('label[for$="-link-wwan0"]');
+	expect(label?.textContent).toContain("T-Mobile · RM520N");
+	expect(label?.querySelector(".font-mono")?.textContent).toBe("wwan0");
+	expect(
+		view.getByTestId("sharing-policy-link-wwan0").getAttribute("aria-checked"),
+	).toBe("false");
 });
 
 it("reports a failed apply and keeps the edit", async () => {

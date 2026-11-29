@@ -226,9 +226,12 @@ test.describe('Internet-Sharing surface', () => {
 		await expect(policy.getByTestId('sharing-policy-order')).toBeHidden();
 
 		await policy.getByText('Advanced', { exact: true }).click();
-		const rows = policy.getByTestId('sharing-policy-order').locator(':scope > li');
+		const rows = policy.getByTestId('sharing-policy-order').locator('li[data-kind]');
 		await expect(rows).toHaveCount(3);
-		await policy.getByTestId('sharing-policy-share-cellular').click();
+		// All three start in one group; split Ethernet off as the one used first.
+		await expect(policy.getByTestId('sharing-policy-tier-0')).toContainText('Used together');
+		await policy.getByRole('button', { name: 'Split before Wi-Fi' }).click();
+		await expect(policy.getByTestId('sharing-policy-tier-1')).toContainText('Backup');
 		await policy.getByRole('button', { name: 'Move Cellular up' }).click();
 		await policy.getByRole('button', { name: 'Move Cellular up' }).click();
 		await expect(rows.first()).toHaveAttribute('data-kind', 'cellular');
@@ -238,14 +241,19 @@ test.describe('Internet-Sharing surface', () => {
 		await expect(policy.getByRole('button', { name: 'Apply' })).toBeDisabled();
 
 		await policy.getByText('Ethernet only', { exact: true }).click();
-		await policy.getByRole('switch', { name: 'wlan0' }).click();
+		// Links go by the names the rest of the app uses, the kernel name below.
+		const wlan = policy.getByTestId('sharing-policy-link-wlan0');
+		await expect(policy.locator('label[for]').filter({ hasText: 'wlan0' })).toContainText(
+			'Wi-Fi',
+		);
+		await wlan.click();
 		await policy.getByRole('button', { name: 'Apply' }).click();
-		await expect(line).toHaveText('Ethernet only · wlan0 off');
+		await expect(line).toHaveText(/^Ethernet only · Wi-Fi.* off$/);
 
 		// The backend owns the applied policy: a reload reads the same back.
 		await policy.getByRole('button', { name: 'Reload' }).click();
-		await expect(line).toHaveText('Ethernet only · wlan0 off');
-		await expect(policy.getByRole('switch', { name: 'wlan0' })).toHaveAttribute(
+		await expect(line).toHaveText(/^Ethernet only · Wi-Fi.* off$/);
+		await expect(wlan).toHaveAttribute(
 			'aria-checked',
 			'false',
 		);

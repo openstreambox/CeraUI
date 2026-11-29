@@ -6,12 +6,13 @@ import {
 	listedInterfaces,
 	moveKind,
 	orderFromPriorities,
-	placeNumbers,
 	policyFromDraft,
 	prioritiesFromOrder,
+	resolveLinkName,
 	sameDraft,
 	setShare,
 	summarize,
+	tiers,
 } from "./sharing-policy-view";
 
 describe("order from the backend numbers", () => {
@@ -64,30 +65,28 @@ describe("numbers from the order", () => {
 	});
 });
 
-describe("moving and sharing", () => {
+describe("moving and grouping", () => {
 	const ordered = {
 		kinds: ["wired", "wifi", "cellular"] as const,
 		sharesWithAbove: [false, false, false],
 	};
+	const partial = {
+		kinds: ordered.kinds,
+		sharesWithAbove: [false, true, false],
+	};
 
-	it("moves a kind and gives it its own place", () => {
-		const shared = {
-			kinds: ordered.kinds,
-			sharesWithAbove: [false, true, true],
-		};
-		expect(moveKind(shared, 2, 0)).toEqual({
-			kinds: ["cellular", "wired", "wifi"],
-			sharesWithAbove: [false, false, true],
+	it("keeps the group slots where they are and moves the kinds through them", () => {
+		// Ethernet + Wi-Fi used first, Cellular as backup. Moving Cellular up puts
+		// it in the first group and Wi-Fi drops into the backup slot.
+		expect(moveKind(partial, 2, 1)).toEqual({
+			kinds: ["wired", "cellular", "wifi"],
+			sharesWithAbove: [false, true, false],
 		});
 	});
 
-	it("clears the tie of a row that becomes the top", () => {
-		const tied = {
-			kinds: ordered.kinds,
-			sharesWithAbove: [false, true, false],
-		};
-		expect(moveKind(tied, 0, 2)).toEqual({
-			kinds: ["wifi", "cellular", "wired"],
+	it("swaps single-link groups", () => {
+		expect(moveKind(ordered, 2, 0)).toEqual({
+			kinds: ["cellular", "wired", "wifi"],
 			sharesWithAbove: [false, false, false],
 		});
 	});
@@ -97,7 +96,7 @@ describe("moving and sharing", () => {
 		expect(moveKind(ordered, 2, 3)).toBe(ordered);
 	});
 
-	it("sets a share only below the top", () => {
+	it("joins or splits only below the top", () => {
 		expect(setShare(ordered, 0, true)).toBe(ordered);
 		expect(setShare(ordered, 1, true).sharesWithAbove).toEqual([
 			false,
@@ -106,13 +105,12 @@ describe("moving and sharing", () => {
 		]);
 	});
 
-	it("numbers places, shared rows alike", () => {
-		expect(
-			placeNumbers({
-				kinds: ordered.kinds,
-				sharesWithAbove: [false, true, false],
-			}),
-		).toEqual([1, 1, 2]);
+	it("lists the groups with their start index", () => {
+		expect(tiers(partial)).toEqual([
+			{ start: 0, kinds: ["wired", "wifi"] },
+			{ start: 2, kinds: ["cellular"] },
+		]);
+		expect(tiers(ordered).map((tier) => tier.start)).toEqual([0, 1, 2]);
 	});
 });
 
@@ -196,5 +194,38 @@ describe("helpers", () => {
 		expect(dropIndex(35, mids, 0)).toBe(1);
 		expect(dropIndex(60, mids, 0)).toBe(2);
 		expect(dropIndex(20, mids, 1)).toBe(1);
+	});
+});
+
+describe("link names", () => {
+	const shared = (names: Record<string, string>) => (iface: string) =>
+		names[iface] ?? iface;
+
+	it("prefers the shared name the rest of the app uses", () => {
+		expect(
+			resolveLinkName(
+				"wwan0",
+				shared({ wwan0: "T-Mobile · RM520N" }),
+				"Quectel RM520N-GL",
+			),
+		).toBe("T-Mobile · RM520N");
+	});
+
+	it("takes the uplink's own device name over a generic label", () => {
+		expect(
+			resolveLinkName(
+				"wwan0",
+				shared({ wwan0: "Modem 1" }),
+				"Quectel RM520N-GL",
+			),
+		).toBe("Quectel RM520N-GL");
+	});
+
+	it("falls back to the generic label, and to nothing when only the kernel name is known", () => {
+		expect(resolveLinkName("wwan0", shared({ wwan0: "Modem 1" }))).toBe(
+			"Modem 1",
+		);
+		expect(resolveLinkName("odd0", shared({}))).toBeUndefined();
+		expect(resolveLinkName("wwan0")).toBeUndefined();
 	});
 });

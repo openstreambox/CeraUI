@@ -4,10 +4,12 @@
  * The backend policy keeps one number per uplink kind (0-100). Steering uses
  * only two facts about those numbers: which kind has the lowest one, and which
  * kinds are equal (equal kinds share new client connections). The control
- * therefore shows them as an ordered list in which a kind may share its place
- * with the one above, and writes the numbers back as tiers 0, 10, 20.
+ * therefore shows them as an ordered list cut into groups (links in one group
+ * are used together), and writes the numbers back as tiers 0, 10, 20.
  */
 import type { SharingPolicy } from "@ceraui/rpc/schemas";
+
+import { interfaceLabel } from "$lib/helpers/link-names";
 
 export type UplinkKind = keyof SharingPolicy["priorities"];
 export type SharingMode = SharingPolicy["mode"];
@@ -87,9 +89,10 @@ export function sameDraft(a: PolicyDraft, b: PolicyDraft): boolean {
 }
 
 /**
- * Moves the kind at `from` to `to`. A moved kind keeps no tie: it lands on its
- * own place, and the kind that took its old place keeps its own tie flag
- * except at the top, where nothing is above.
+ * Moves the kind at `from` to `to`. Groups are slots in the list: the group
+ * boundaries stay where they are and the kinds move through them, so moving a
+ * kind up into the first group makes it used first, and the kind it passed
+ * takes its old slot.
  */
 export function moveKind(
 	order: PolicyOrder,
@@ -100,14 +103,10 @@ export function moveKind(
 	const target = Math.max(0, Math.min(last, to));
 	if (from === target || from < 0 || from > last) return order;
 	const kinds = [...order.kinds];
-	const ties = [...order.sharesWithAbove];
 	const [kind] = kinds.splice(from, 1);
 	if (kind === undefined) return order;
-	ties.splice(from, 1);
 	kinds.splice(target, 0, kind);
-	ties.splice(target, 0, false);
-	ties[0] = false;
-	return { kinds, sharesWithAbove: ties };
+	return { kinds, sharesWithAbove: order.sharesWithAbove };
 }
 
 export function setShare(
@@ -173,11 +172,38 @@ export function dropIndex(
 	return midpoints.filter((mid, i) => i !== dragged && mid < pointerY).length;
 }
 
-/** 1-based place of each row; a row that shares with the one above shows the same place. */
-export function placeNumbers(order: PolicyOrder): number[] {
-	let place = 0;
-	return order.kinds.map((_, i) => {
-		if (i === 0 || !order.sharesWithAbove[i]) place += 1;
-		return place;
+export interface Tier {
+	/** List index of the tier's first kind. */
+	readonly start: number;
+	readonly kinds: readonly UplinkKind[];
+}
+
+/** The groups as slots of the list, with their start index. */
+export function tiers(order: PolicyOrder): Tier[] {
+	const out: { start: number; kinds: UplinkKind[] }[] = [];
+	order.kinds.forEach((kind, i) => {
+		const current = out.at(-1);
+		if (current && i > 0 && order.sharesWithAbove[i]) current.kinds.push(kind);
+		else out.push({ start: i, kinds: [kind] });
 	});
+	return out;
+}
+
+/**
+ * The name a link goes by on every surface, or undefined when nothing better
+ * than the kernel name is known. The shared link-name projection (carrier and
+ * model, Wi-Fi network) wins, so this card names a link as the status bar and
+ * the other Network sections do; a device name from the uplink record comes
+ * next; the generic "Modem 1" style label is the last resort.
+ */
+export function resolveLinkName(
+	iface: string,
+	linkName?: (ifname: string) => string,
+	displayName?: string,
+): string | undefined {
+	const shared = linkName?.(iface);
+	if (shared && shared !== iface && shared !== interfaceLabel(iface))
+		return shared;
+	if (displayName) return displayName;
+	return shared && shared !== iface ? shared : undefined;
 }
