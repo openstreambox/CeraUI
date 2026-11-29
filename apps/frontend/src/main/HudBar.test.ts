@@ -797,3 +797,80 @@ it.each(["streaming", "unknown"] as const)(
 		).toContain("Healthy");
 	},
 );
+
+/** The sequential (Tab) focus order inside `root`, in DOM order. */
+function tabStops(root: HTMLElement): HTMLElement[] {
+	return [
+		...root.querySelectorAll<HTMLElement>(
+			"a[href], button, input, select, textarea, [tabindex]",
+		),
+	].filter(
+		(el) =>
+			el.getAttribute("tabindex") !== "-1" &&
+			!(el as HTMLButtonElement).disabled &&
+			!el.closest("[hidden], [inert]"),
+	);
+}
+
+describe("stream-health info control in the status sheet", () => {
+	beforeEach(() => {
+		state.hud = makeHud({ isStreaming: true, bitrateKbps: 4100 });
+		state.health = "healthy";
+		state.rollup = healthyRollup();
+	});
+
+	it("opening the sheet leaves the explainer closed, even with focus on its trigger", async () => {
+		render(HudBar);
+		const dialog = await openSheet();
+		const info = within(dialog).getByTestId("stream-health-info");
+		// The sheet moves focus to its first control on open; model that focus
+		// explicitly so the check does not depend on jsdom's tabbable detection.
+		info.focus();
+		await fireEvent.focus(info);
+		expect(document.activeElement).toBe(info);
+		expect(info.getAttribute("aria-expanded")).toBe("false");
+		expect(screen.queryByTestId("stream-health-info-content")).toBeNull();
+		expect(screen.queryByText(/Encoder process not running/)).toBeNull();
+	});
+
+	it("Tab reaches the trigger without opening it; Enter opens the explainer and Escape closes it", async () => {
+		render(HudBar);
+		const dialog = await openSheet();
+		const info = within(dialog).getByTestId("stream-health-info");
+		// jsdom has no Tab navigation, so walk the sheet's sequential focus order:
+		// the trigger must be in it (a `tabindex="-1"` trigger fails here), and
+		// landing on it by Tab or Shift+Tab must open nothing.
+		const stops = tabStops(dialog);
+		const at = stops.indexOf(info);
+		expect(at).toBeGreaterThanOrEqual(0);
+		expect(stops.length).toBeGreaterThan(1);
+		const next = stops[(at + 1) % stops.length];
+		next.focus();
+		await fireEvent.keyDown(next, { key: "Tab", shiftKey: true });
+		info.focus();
+		await fireEvent.focus(info);
+		expect(document.activeElement).toBe(info);
+		expect(info.getAttribute("aria-expanded")).toBe("false");
+		expect(screen.queryByTestId("stream-health-info-content")).toBeNull();
+
+		await fireEvent.keyDown(info, { key: "Enter" });
+		const content = await screen.findByTestId("stream-health-info-content");
+		expect(info.getAttribute("aria-expanded")).toBe("true");
+		expect(content.getAttribute("role")).toBe("dialog");
+		expect(content.getAttribute("aria-label")).toBe("Stream health");
+		expect(content.textContent).toContain("Healthy");
+		await fireEvent.keyDown(content, { key: "Escape" });
+		await waitFor(() =>
+			expect(screen.queryByTestId("stream-health-info-content")).toBeNull(),
+		);
+	});
+
+	it("a tap or click on the trigger opens the explainer", async () => {
+		render(HudBar);
+		const dialog = await openSheet();
+		await fireEvent.click(within(dialog).getByTestId("stream-health-info"));
+		expect(
+			await screen.findByTestId("stream-health-info-content"),
+		).toBeTruthy();
+	});
+});
