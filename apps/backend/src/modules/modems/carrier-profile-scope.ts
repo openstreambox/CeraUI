@@ -49,10 +49,16 @@ export function automaticBearerFamilyEligible(sim: ReadyModemSim): boolean {
 export function selectCarrierProfile(
 	sim: ReadyModemSim,
 ): { policy: CarrierPolicy; scope: CarrierProfileScope } | undefined {
-	const choice = selectSubscription(subscriptionEvidenceFromModem(sim));
+	const evidence = subscriptionEvidenceFromModem(sim);
+	if (automaticBearerFamilyEligible(sim)) {
+		// Exactly the takeover's row before APN-only rows existed.
+		const full = selectSubscription(evidence);
+		return full.state === "unknown"
+			? undefined
+			: { policy: full.policy, scope: "apn-and-family" };
+	}
+	const choice = selectSubscription(evidence, { apnOnly: true });
 	if (choice.state === "unknown") return undefined;
-	if (automaticBearerFamilyEligible(sim))
-		return { policy: choice.policy, scope: "apn-and-family" };
 	return choice.policy.anyTransport
 		? { policy: choice.policy, scope: "apn" }
 		: undefined;

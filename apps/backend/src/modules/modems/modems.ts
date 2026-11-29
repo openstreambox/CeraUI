@@ -233,10 +233,20 @@ async function updateModemConnection(
 			identity,
 			newCarrierIntent(identity, "automatic", tableApn),
 		);
+		// A write whose reply was lost may still have committed: then the
+		// applied intent is the one that describes the profile, and putting the
+		// old one back would make it read as a manual profile.
+		const committed = async () => {
+			const now = await nmConnGetFields(connectionUuid, [
+				"gsm.apn",
+				"gsm.auto-config",
+			] as const).catch(() => undefined);
+			return now?.[0] === tableApn && now[1] === "no";
+		};
 		try {
 			const written = await nmConnSetFields(connectionUuid, nmConfig);
 			if (!written) {
-				await writeCarrierIntent(identity, before);
+				if (!(await committed())) await writeCarrierIntent(identity, before);
 				return false;
 			}
 			Object.assign(config, { apn: tableApn, username: "", password: "" });
@@ -250,7 +260,7 @@ async function updateModemConnection(
 			resetGsmConnections();
 			return true;
 		} catch (error) {
-			await writeCarrierIntent(identity, before);
+			if (!(await committed())) await writeCarrierIntent(identity, before);
 			throw error;
 		}
 	}
@@ -530,6 +540,7 @@ async function applyModemConfigClaimed(
 		modemConfig,
 		autoconfigSupported,
 	);
+	const previousApn = modemConfig.apn;
 
 	// Temporary config that we'll attempt to write
 	const updatedConfig: ModemConfig = {
@@ -577,12 +588,24 @@ async function applyModemConfigClaimed(
 	// likewise nothing to reactivate for.
 	// The hold is read only once a change is established, so an untouched save
 	// costs no nmcli spawn either.
+	// A carrier APN this save applied is a connect-time change the normalized
+	// fields can't show (both sides read as Automatic APN without an APN), and a
+	// bearer NetworkManager holds on the lookup's APN would keep it.
+	const carrierApnChanged =
+		written && carrier !== undefined && updatedConfig.apn !== previousApn;
+	const previousCompared = carrierApnChanged
+		? { ...previousFields, apn: previousApn }
+		: previousFields;
+	const nextCompared = carrierApnChanged
+		? { ...nextFields, apn: updatedConfig.apn }
+		: nextFields;
 	const changed =
-		written && diffModemConnectionFields(previousFields, nextFields).length > 0;
+		written &&
+		diffModemConnectionFields(previousCompared, nextCompared).length > 0;
 	const decision = changed
 		? decideModemReactivation({
-				previous: previousFields,
-				next: nextFields,
+				previous: previousCompared,
+				next: nextCompared,
 				hold: await deps.readConnectionHold(connUuid),
 			})
 		: ({ reactivate: false, reason: "unchanged" } as const);

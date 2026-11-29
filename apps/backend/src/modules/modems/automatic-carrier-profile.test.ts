@@ -501,4 +501,10 @@ test("every transport gets the carrier row's APN; only an admitted one its famil
 		apn: "broadband",
 		scope: "apn-and-family",
 	});
+	// An admitted modem keeps the row it was prepared for: a Dark Star SIM
+	// there stays on the generic AT&T takeover, as before the SPN row.
+	expect(pick(rm520, "qmi", { home: "310410", spn: "Dark Star" })).toEqual({
+		apn: "broadband",
+		scope: "apn-and-family",
+	});
 });

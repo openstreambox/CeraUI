@@ -484,7 +484,10 @@ async function addConnectionForModem(
 			{ uuid: planned, deviceId: modemId, simId },
 			carrierApn,
 		));
-	if (planned !== undefined && carrierApn !== undefined && !fromCarrier)
+	// Without its record the row's APN is still what this SIM must dial, never
+	// the lookup's: the profile then reads as a manual one with that APN.
+	const carrierUnrecorded = carrierApn !== undefined && !fromCarrier;
+	if (planned !== undefined && carrierUnrecorded)
 		plannedDatabaseUuids.delete(pairKey);
 	const written =
 		planned !== undefined &&
@@ -518,7 +521,16 @@ async function addConnectionForModem(
 							: {}),
 					}),
 				}
-			: sanitizeModemConfigForNetworkManager(config)),
+			: carrierUnrecorded
+				? sanitizeModemConfigForNetworkManager(
+						Object.assign(config, {
+							autoconfig: false,
+							apn: carrierApn ?? config.apn,
+							username: "",
+							password: "",
+						}),
+					)
+				: sanitizeModemConfigForNetworkManager(config)),
 	};
 	if (operatorId) {
 		nmConfig["gsm.sim-operator-id"] = operatorId;
