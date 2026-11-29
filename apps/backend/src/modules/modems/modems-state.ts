@@ -63,6 +63,7 @@ export type Modem = {
 	home_network?: string | undefined;
 	model?: string; // raw mmcli model, e.g. "RM520N-GL" — undefined if mmcli has no data
 	manufacturer?: string; // raw mmcli manufacturer, e.g. "Quectel" — undefined if absent
+	firmware?: string; // raw mmcli revision — undefined if absent
 	network_type: {
 		supported: Record<string, NetworkType>; // e.g. { '2g': '2g', '3g': '3g', '3g4g': '3g4g', '4g': '4g' }
 		active: string | null; // e.g. '3g4g'

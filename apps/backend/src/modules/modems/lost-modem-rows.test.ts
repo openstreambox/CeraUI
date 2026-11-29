@@ -12,6 +12,7 @@ import {
 import type { UsbRestartTarget } from "./usb-modem-restart.ts";
 
 const FM350 = { vendor: "Fibocom", model: "FM350-GL", vid_pid: "0e8d:7127" };
+const DELL = { vendor: "Dell", model: "DW5821e", vid_pid: "413c:81d7" };
 const KEY = "usb:4-1.2";
 
 /**
@@ -22,17 +23,19 @@ const KEY = "usb:4-1.2";
 function harness(over: Partial<LostModemDeps> = {}) {
 	let clock = 0;
 	const restarts: UsbRestartTarget[] = [];
+	const lookups: string[] = [];
 	const scheduled: number[] = [];
 	let broadcasts = 0;
 	let lastRestart: number | undefined;
 	const deps: LostModemDeps = {
 		enabled: () => true,
+		serviceAnswering: () => true,
 		netdevs: () => ["eth0", "enx000011121314", "wwu1u4c2"],
 		marker: (ifname) =>
 			ifname === "enx000011121314"
 				? FM350
 				: ifname === "wwu1u4c2"
-					? { vendor: "Dell", model: "DW5821e", vid_pid: "413c:81d7" }
+					? DELL
 					: undefined,
 		stableKey: (ifname) =>
 			ifname === "enx000011121314"
@@ -40,24 +43,31 @@ function harness(over: Partial<LostModemDeps> = {}) {
 				: ifname === "wwu1u4c2"
 					? "usb:3-1.4"
 					: undefined,
-		hasIpv4: () => false,
+		hasAddress: () => false,
 		heldOut: () => false,
+		qualified: (vidPid) => vidPid === "0e8d:7127",
 		now: () => clock,
 		schedule: (_run, ms) => scheduled.push(ms),
 		rebroadcast: () => {
 			broadcasts++;
 		},
-		resolveTarget: async (ifname, stableKey) => ({
-			stableKey,
-			ifname,
-			usbDir: "/sys/devices/x/4-1.2",
-			vidPid: "0e8d:7127",
-		}),
-		restart: async (target) => {
+		resolveTarget: async (ifname, stableKey) => {
+			lookups.push(stableKey);
+			return {
+				stableKey,
+				ifname,
+				usbDir: "/sys/devices/x/4-1.2",
+				vidPid: "0e8d:7127",
+				device: "4:3",
+			};
+		},
+		restart: async (target, guard) => {
+			if (!guard()) return { kind: "refused", why: "guard" };
 			restarts.push(target);
 			lastRestart = clock;
 			return { kind: "dispatched" };
 		},
+		stillLost: () => true,
 		lastRestartAt: () => lastRestart,
 		restartingSince: () => undefined,
 		...over,
@@ -65,6 +75,7 @@ function harness(over: Partial<LostModemDeps> = {}) {
 	return {
 		rows: new LostModemRows(deps),
 		restarts,
+		lookups,
 		scheduled,
 		broadcasts: () => broadcasts,
 		advance: (ms: number) => {
@@ -75,6 +86,8 @@ function harness(over: Partial<LostModemDeps> = {}) {
 
 const claimedDell = new Set(["usb:3-1.4"]);
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+const reasonOf = (rows: ReturnType<LostModemRows["read"]>) =>
+	rows[0]?.additive?.availability_reason;
 
 describe("a modem the modem service lost while its USB device stayed", () => {
 	test("is a Cellular row on its own data interface, never an unclaimed Ethernet port", () => {
@@ -93,22 +106,34 @@ describe("a modem the modem service lost while its USB device stayed", () => {
 
 	test("waits for the modem service first, then reads as not responding", () => {
 		const { rows, advance, scheduled } = harness({
-			restart: async () => ({ kind: "refused", why: "cooldown" }),
 			resolveTarget: async () => undefined,
 		});
-		expect(rows.read(claimedDell)[0]?.additive?.availability_reason).toBe(
+		expect(reasonOf(rows.read(claimedDell))).toBe(
 			PROVISIONAL_AVAILABILITY_REASON,
 		);
 		// The row has to change on its own when the grace runs out.
 		expect(scheduled).toEqual([LOST_MODEM_GRACE_MS + 1_000]);
 		advance(LOST_MODEM_GRACE_MS - 1);
-		expect(rows.read(claimedDell)[0]?.additive?.availability_reason).toBe(
+		expect(reasonOf(rows.read(claimedDell))).toBe(
 			PROVISIONAL_AVAILABILITY_REASON,
 		);
 		advance(1);
-		expect(rows.read(claimedDell)[0]?.additive?.availability_reason).toBe(
+		expect(reasonOf(rows.read(claimedDell))).toBe(
 			RESTARTING_AVAILABILITY_REASON,
 		);
+	});
+
+	test("keeps waiting, and restarts nothing, while ModemManager is not answering", async () => {
+		const { rows, advance, lookups } = harness({
+			serviceAnswering: () => false,
+		});
+		rows.read(claimedDell);
+		advance(LOST_MODEM_GRACE_MS * 3);
+		expect(reasonOf(rows.read(claimedDell))).toBe(
+			PROVISIONAL_AVAILABILITY_REASON,
+		);
+		await flush();
+		expect(lookups).toEqual([]);
 	});
 
 	test("is restarted once, and then reported as not responding if it stays lost", async () => {
@@ -122,7 +147,7 @@ describe("a modem the modem service lost while its USB device stayed", () => {
 
 		// Back on USB, still not described by the modem service.
 		advance(LOST_MODEM_GRACE_MS);
-		expect(rows.read(claimedDell)[0]?.additive?.availability_reason).toBe(
+		expect(reasonOf(rows.read(claimedDell))).toBe(
 			NOT_RESPONDING_AVAILABILITY_REASON,
 		);
 		await flush();
@@ -134,22 +159,31 @@ describe("a modem the modem service lost while its USB device stayed", () => {
 		expect(restarts).toHaveLength(2);
 	});
 
+	test("is left alone when it came back or got an address by the time of the write", async () => {
+		const { rows, advance, restarts } = harness({ stillLost: () => false });
+		rows.read(claimedDell);
+		advance(LOST_MODEM_GRACE_MS);
+		rows.read(claimedDell);
+		await flush();
+		expect(restarts).toEqual([]);
+	});
+
 	test("reads as restarting while a restart this backend dispatched is in bound", () => {
 		const { rows } = harness({ restartingSince: () => 0 });
-		expect(rows.read(claimedDell)[0]?.additive?.availability_reason).toBe(
+		expect(reasonOf(rows.read(claimedDell))).toBe(
 			RESTARTING_AVAILABILITY_REASON,
 		);
 	});
 
-	test("is never restarted while its interface holds an IPv4", async () => {
-		const { rows, advance, restarts } = harness({ hasIpv4: () => true });
+	test("is never restarted while its interface holds an address", async () => {
+		const { rows, advance, lookups } = harness({ hasAddress: () => true });
 		rows.read(claimedDell);
 		advance(LOST_MODEM_GRACE_MS);
-		expect(rows.read(claimedDell)[0]?.additive?.availability_reason).toBe(
+		expect(reasonOf(rows.read(claimedDell))).toBe(
 			NOT_RESPONDING_AVAILABILITY_REASON,
 		);
 		await flush();
-		expect(restarts).toEqual([]);
+		expect(lookups).toEqual([]);
 	});
 
 	test("is not restarted when the device behind the interface is another one", async () => {
@@ -159,6 +193,7 @@ describe("a modem the modem service lost while its USB device stayed", () => {
 				ifname,
 				usbDir: "/sys/devices/x/4-1.2",
 				vidPid: "2c7c:0801",
+				device: "4:3",
 			}),
 		});
 		rows.read(claimedDell);
@@ -166,6 +201,40 @@ describe("a modem the modem service lost while its USB device stayed", () => {
 		rows.read(claimedDell);
 		await flush();
 		expect(restarts).toEqual([]);
+	});
+});
+
+describe("a lost modem with no measured restart", () => {
+	test("reads as not responding without any lookup, also on every later broadcast", async () => {
+		// A lost DW5821e: no restart is qualified for it, so nothing may loop on
+		// lookups and rebroadcasts.
+		const { rows, advance, lookups, broadcasts } = harness();
+		rows.read(new Set([KEY]));
+		advance(LOST_MODEM_GRACE_MS);
+		for (let i = 0; i < 5; i++) {
+			expect(reasonOf(rows.read(new Set([KEY])))).toBe(
+				NOT_RESPONDING_AVAILABILITY_REASON,
+			);
+			await flush();
+		}
+		expect(lookups).toEqual([]);
+		expect(broadcasts()).toBe(0);
+	});
+
+	test("a lookup that found nothing is not repeated inside the cooldown", async () => {
+		const { rows, advance, lookups } = harness({
+			resolveTarget: async (_ifname, stableKey) => {
+				lookups.push(stableKey);
+				return undefined;
+			},
+		});
+		rows.read(claimedDell);
+		advance(LOST_MODEM_GRACE_MS);
+		for (let i = 0; i < 5; i++) {
+			rows.read(claimedDell);
+			await flush();
+		}
+		expect(lookups).toEqual([KEY]);
 	});
 });
 
@@ -197,8 +266,22 @@ describe("what is never reported as lost", () => {
 		advance(LOST_MODEM_GRACE_MS - 10);
 		rows.read(new Set([...claimedDell, KEY]));
 		advance(20);
-		expect(rows.read(claimedDell)[0]?.additive?.availability_reason).toBe(
+		expect(reasonOf(rows.read(claimedDell))).toBe(
 			PROVISIONAL_AVAILABILITY_REASON,
 		);
+	});
+});
+
+describe("an interface with no ID_PATH at all", () => {
+	test("is still listed, so it never vanishes from both sections, and never restarted", async () => {
+		const { rows, advance, lookups } = harness({ stableKey: () => undefined });
+		const [row] = rows.read(new Set());
+		expect(row?.ifname).toBe("enx000011121314");
+		expect(row?.stableKey).toBeUndefined();
+		expect(row?.allocationKey).toBe("lost:enx000011121314");
+		advance(LOST_MODEM_GRACE_MS);
+		rows.read(new Set());
+		await flush();
+		expect(lookups).toEqual([]);
 	});
 });

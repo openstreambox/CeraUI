@@ -143,6 +143,9 @@ export async function configureModem(
 	return {
 		success: true,
 		reconnected: state.outcome.reconnected,
+		// The modem is restarting to apply its network type: no echo will confirm
+		// this save, and `applied` still names the type it had before.
+		...(state.outcome.restarting ? { restarting: true } : {}),
 		applied: {
 			...state.applied,
 			...(policy.policy.cycleDay !== undefined

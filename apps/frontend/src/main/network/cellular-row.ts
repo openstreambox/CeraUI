@@ -630,6 +630,11 @@ export function bondDisabledReasonKey(
 	if (isSimlessModem(modem)) return "network.view.noSimBond";
 	const uncontrollable = uncontrollableReasonKey(modem);
 	if (uncontrollable !== undefined) return uncontrollable;
+	// A data interface still waiting for the modem service (a lost-modem row in
+	// its grace) is not offered to the bond, whatever address it still holds.
+	if (modem.availability_reason === PROVISIONAL_REASON && modem.ifname) {
+		return "network.cellular.reason.initializing";
+	}
 
 	if (band === "router-ethernet") {
 		if (state === "router-acquiring") return "network.dongle.blockedAcquiring";

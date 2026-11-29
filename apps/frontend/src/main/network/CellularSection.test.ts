@@ -229,6 +229,25 @@ describe("CellularSection — a modem that stopped responding", () => {
 		expect(container.textContent).not.toContain("network.cellular");
 	});
 
+	it("does not offer the bond while it waits, whatever address it still holds", () => {
+		const { container } = renderSection({
+			modem: {
+				ifname: "enx000011121314",
+				name: "Fibocom Wireless Inc. FM350-GL",
+				network_type: { supported: [], active: null },
+				status: undefined,
+				availability_reason: "modem_initializing",
+			},
+			netif: {
+				enx000011121314: { tp: 0, enabled: true, ip: "192.0.2.7" },
+			},
+		});
+		expect(
+			container.querySelector<HTMLButtonElement>('button[role="switch"]')
+				?.disabled,
+		).toBe(true);
+	});
+
 	it("says it is restarting while a restart is in progress", () => {
 		const { container, getByTestId } = lost("modem_restarting");
 

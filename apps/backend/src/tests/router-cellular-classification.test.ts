@@ -13,6 +13,7 @@ import { beforeEach, describe, expect, it } from "bun:test";
 import { deriveModemStableKey } from "@ceraui/rpc/schemas";
 
 import { initCellularStack } from "../modules/cellular/cellular-stack.ts";
+import { getUdevProvisionalCache } from "../modules/cellular/udev-provisional-cache.ts";
 import {
 	buildProjectedModemsMessage,
 	resetModemWireProducer,
@@ -24,6 +25,8 @@ import {
 } from "../modules/network/ethernet-role-transition.ts";
 
 import {
+	getNetworkInterfaces,
+	isEthernetRoleWithheld,
 	isModemDataInterface,
 	netIfBuildMsg,
 	processIfconfigOutput,
@@ -953,5 +956,57 @@ eth0: flags=4163<UP,BROADCAST,RUNNING,MULTICAST>  mtu 1500
 		} finally {
 			resetModemWireProducer();
 		}
+	});
+
+	it("does not let an attach-time row for the same device hide the lost one", async () => {
+		const idPath = "platform-xhci-hcd.1.auto-usb-0:1.2:1.0";
+		const tree = {
+			...BENCH_TREE_2026_08_17,
+			enx000011121314: {
+				...BENCH_TREE_2026_08_17.enx000011121314,
+				udev: { ID_VENDOR_FROM_DATABASE: "MediaTek Inc.", ID_PATH: idPath },
+			},
+		} as typeof BENCH_TREE_2026_08_17;
+		await initCellularStack({ backend: "mmcli" });
+		resetModemWireProducer();
+		const provisional = getUdevProvisionalCache();
+		try {
+			processIfconfigOutput(FM350_AND_ETH0);
+			await refreshUsbNetMarkers(
+				["enx000011121314", "eth0"],
+				fixtureDeps(tree),
+			);
+			// udev still remembers the device from its attach, with no interface.
+			provisional.noteAttach({
+				idPath,
+				vid: "0e8d",
+				pid: "7127",
+				evidence: "fixture",
+				strength: "strong",
+			});
+
+			const rows = Object.values(buildProjectedModemsMessage()).filter(
+				(row) => row.stable_key === deriveModemStableKey(idPath),
+			);
+			expect(rows).toHaveLength(1);
+			expect(rows[0]?.ifname).toBe("enx000011121314");
+		} finally {
+			provisional.clear();
+			resetModemWireProducer();
+		}
+	});
+
+	it("withholds the port role from a USB interface the sweep has not classified yet", async () => {
+		processIfconfigOutput(FM350_AND_ETH0);
+		await refreshUsbNetMarkers(["eth0"], fixtureDeps(BENCH_TREE_2026_08_17));
+		const enx = getNetworkInterfaces().enx000011121314;
+		if (enx === undefined) throw new Error("fixture interface missing");
+		enx.usb = true;
+
+		// No sweep has covered it: it could still be a modem's data function.
+		expect(isEthernetRoleWithheld("enx000011121314")).toBe(true);
+		expect(netIfBuildMsg().enx000011121314?.ethRole).toBeUndefined();
+		// The board's own port is not USB and keeps its role.
+		expect(isEthernetRoleWithheld("eth0")).toBe(false);
 	});
 });

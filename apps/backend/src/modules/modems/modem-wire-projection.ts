@@ -202,6 +202,8 @@ export interface ProjectedModemSource {
 	readonly ifname: string;
 	readonly name: string;
 	readonly model?: string;
+	/** A network-type change restarts this modem (`networkTypeChangeRestartsModem`). */
+	readonly networkTypeRestart?: true;
 	readonly manufacturer?: string;
 	readonly networkType: {
 		readonly supported: readonly string[];
@@ -254,6 +256,7 @@ export type WireModemEntry = {
 	model?: string;
 	manufacturer?: string;
 	network_type?: { supported: string[]; active: string | null };
+	network_type_restart?: true;
 	config?: WireModemConfig;
 	no_sim?: true;
 	sim_presence?: SimPresence;
@@ -531,6 +534,9 @@ function buildWireEntry(
 		supported: [...source.networkType.supported],
 		active: source.networkType.active,
 	};
+	if (source.networkTypeRestart === true) {
+		entry.network_type_restart = true;
+	}
 
 	// Both slot keys are for a device whose SIM CeraUI can see. An opaque device
 	// emits NONE of them rather than guessing which lie to tell — its slot is not

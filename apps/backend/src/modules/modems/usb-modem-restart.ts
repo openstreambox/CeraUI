@@ -68,14 +68,40 @@ export interface UsbRestartTarget {
 	readonly usbDir: string;
 	/** Lowercase `vvvv:pppp`. */
 	readonly vidPid: string;
+	/**
+	 * `busnum:devnum` when resolved. A re-enumeration gives a new device number,
+	 * so a device that left and came back since is never the one restarted.
+	 */
+	readonly device: string;
 }
 
 export type UsbRestartReason = "network-type" | "not-responding";
 export type UsbRestartAdmission = "ok" | "busy" | "cooldown" | "unqualified";
 export type UsbRestartResult =
 	| { readonly kind: "dispatched" }
-	| { readonly kind: "refused"; readonly why: UsbRestartAdmission | "changed" }
+	| {
+			readonly kind: "refused";
+			readonly why: UsbRestartAdmission | "changed" | "guard";
+	  }
 	| { readonly kind: "failed" };
+
+/**
+ * The right to restart one modem, held from before the write that needs it
+ * until the restart ran. While it is held no other restart can start, so a
+ * caller that admitted a restart before a 30 s mmcli write still has it after.
+ */
+export interface UsbRestartClaim {
+	/**
+	 * Restart now. `guard` is asked immediately before the sysfs write (after the
+	 * device is re-read), so a modem that came back or started carrying traffic
+	 * in the meantime is left alone.
+	 */
+	run(
+		reason: UsbRestartReason,
+		guard?: () => boolean | Promise<boolean>,
+	): Promise<UsbRestartResult>;
+	release(): void;
+}
 
 export interface UsbRestartDeps {
 	readonly readFile: (path: string) => Promise<string>;
@@ -96,7 +122,7 @@ export const defaultUsbRestartDeps: UsbRestartDeps = {
 	sysfsRoot: "/",
 };
 
-const IFNAME_RE = /^[a-zA-Z0-9_.-]{1,15}$/;
+const IFNAME_RE = /^(?!\.{1,2}$)[a-zA-Z0-9_.-]{1,15}$/;
 
 let inFlight = false;
 /** Last attempt per stable key, whatever its result. */
@@ -105,13 +131,15 @@ const lastAttempt = new Map<string, number>();
 async function readUsbId(
 	usbDir: string,
 	deps: UsbRestartDeps,
-): Promise<string | undefined> {
+): Promise<{ vidPid: string; device: string } | undefined> {
 	try {
 		const vid = (await deps.readFile(join(usbDir, "idVendor"))).trim();
 		const pid = (await deps.readFile(join(usbDir, "idProduct"))).trim();
-		return /^[0-9a-fA-F]{4}$/.test(vid) && /^[0-9a-fA-F]{4}$/.test(pid)
-			? `${vid}:${pid}`.toLowerCase()
-			: undefined;
+		if (!/^[0-9a-fA-F]{4}$/.test(vid) || !/^[0-9a-fA-F]{4}$/.test(pid))
+			return undefined;
+		const bus = (await deps.readFile(join(usbDir, "busnum"))).trim();
+		const dev = (await deps.readFile(join(usbDir, "devnum"))).trim();
+		return { vidPid: `${vid}:${pid}`.toLowerCase(), device: `${bus}:${dev}` };
 	} catch {
 		return undefined;
 	}
@@ -139,10 +167,10 @@ export async function resolveUsbRestartTarget(
 		return undefined;
 	}
 	while (dir.startsWith(`${devices}/`)) {
-		const vidPid = await readUsbId(dir, deps);
-		if (vidPid !== undefined) {
-			return USB_RESTART_QUALIFIED_IDS.has(vidPid)
-				? { stableKey, ifname, usbDir: dir, vidPid }
+		const id = await readUsbId(dir, deps);
+		if (id !== undefined) {
+			return USB_RESTART_QUALIFIED_IDS.has(id.vidPid)
+				? { stableKey, ifname, usbDir: dir, ...id }
 				: undefined;
 		}
 		dir = dirname(dir);
@@ -150,7 +178,7 @@ export async function resolveUsbRestartTarget(
 	return undefined;
 }
 
-/** Whether a restart of this modem may start now. */
+/** Whether a restart of this modem may start now, without taking it. */
 export function usbRestartAdmission(
 	target: Pick<UsbRestartTarget, "stableKey" | "vidPid">,
 	deps: Pick<UsbRestartDeps, "now"> = defaultUsbRestartDeps,
@@ -177,63 +205,118 @@ export function lastModemRestartAt(stableKey: string): number | undefined {
 	return lastAttempt.get(stableKey);
 }
 
+/** Take the one restart slot for this modem, or say why not. */
+export function claimUsbRestart(
+	target: UsbRestartTarget,
+	deps: UsbRestartDeps = defaultUsbRestartDeps,
+):
+	| { readonly ok: true; readonly claim: UsbRestartClaim }
+	| { readonly ok: false; readonly why: UsbRestartAdmission } {
+	const admission = usbRestartAdmission(target, deps);
+	if (admission !== "ok") return { ok: false, why: admission };
+	inFlight = true;
+	let open = true;
+	const release = () => {
+		if (!open) return;
+		open = false;
+		inFlight = false;
+	};
+	return {
+		ok: true,
+		claim: {
+			release,
+			run: async (reason, guard) => {
+				if (!open) return { kind: "refused", why: "busy" };
+				try {
+					return await dispatch(target, reason, guard, deps);
+				} finally {
+					release();
+				}
+			},
+		},
+	};
+}
+
+async function writeAuthorized(
+	path: string,
+	value: "0" | "1",
+	deps: UsbRestartDeps,
+): Promise<boolean> {
+	for (let attempt = 0; attempt < 2; attempt++) {
+		try {
+			await deps.writeFile(path, value);
+			return true;
+		} catch (error) {
+			logger.error(`usb modem restart: writing authorized=${value} failed`, {
+				error,
+			});
+			if (attempt === 0) await deps.sleep(1_000);
+		}
+	}
+	return false;
+}
+
+async function dispatch(
+	target: UsbRestartTarget,
+	reason: UsbRestartReason,
+	guard: (() => boolean | Promise<boolean>) | undefined,
+	deps: UsbRestartDeps,
+): Promise<UsbRestartResult> {
+	// Re-read at the exact directory: a swapped or re-enumerated device is never
+	// the one this request was made for.
+	const now = await readUsbId(target.usbDir, deps);
+	if (now?.vidPid !== target.vidPid || now.device !== target.device) {
+		logger.warn("usb modem restart refused: device changed", {
+			stable_key: target.stableKey,
+			reason,
+		});
+		return { kind: "refused", why: "changed" };
+	}
+	if (guard !== undefined && !(await guard())) {
+		logger.info("usb modem restart refused: no longer needed or not safe", {
+			stable_key: target.stableKey,
+			reason,
+		});
+		return { kind: "refused", why: "guard" };
+	}
+	lastAttempt.set(target.stableKey, deps.now());
+	logger.warn("restarting modem by USB re-authorisation", {
+		stable_key: target.stableKey,
+		ifname: target.ifname,
+		usb_id: target.vidPid,
+		reason,
+	});
+	const authorized = join(target.usbDir, "authorized");
+	const deauthorised = await writeAuthorized(authorized, "0", deps);
+	if (deauthorised) await deps.sleep(USB_RESTART_HOLD_MS);
+	// Always given back: a device left deauthorised is gone until a reboot.
+	const reauthorised = await writeAuthorized(authorized, "1", deps);
+	if (!reauthorised) {
+		logger.error("usb modem restart left the device deauthorised", {
+			stable_key: target.stableKey,
+		});
+		return { kind: "failed" };
+	}
+	return deauthorised ? { kind: "dispatched" } : { kind: "failed" };
+}
+
+/** Claim, run and release in one go (a caller with nothing to do in between). */
 export async function restartUsbModem(
 	target: UsbRestartTarget,
 	reason: UsbRestartReason,
 	deps: UsbRestartDeps = defaultUsbRestartDeps,
+	guard?: () => boolean | Promise<boolean>,
 ): Promise<UsbRestartResult> {
-	const admission = usbRestartAdmission(target, deps);
-	if (admission !== "ok") {
+	const taken = claimUsbRestart(target, deps);
+	if (!taken.ok) {
 		logger.info("usb modem restart refused", {
 			stable_key: target.stableKey,
 			reason,
-			why: admission,
+			why: taken.why,
 		});
-		return { kind: "refused", why: admission };
+		return { kind: "refused", why: taken.why };
 	}
-	inFlight = true;
-	try {
-		// Re-read at the exact directory: a swapped or re-enumerated device is
-		// never the one this request was made for.
-		if ((await readUsbId(target.usbDir, deps)) !== target.vidPid) {
-			logger.warn("usb modem restart refused: device changed", {
-				stable_key: target.stableKey,
-				reason,
-			});
-			return { kind: "refused", why: "changed" };
-		}
-		lastAttempt.set(target.stableKey, deps.now());
-		logger.warn("restarting modem by USB re-authorisation", {
-			stable_key: target.stableKey,
-			ifname: target.ifname,
-			usb_id: target.vidPid,
-			reason,
-		});
-		const authorized = join(target.usbDir, "authorized");
-		try {
-			await deps.writeFile(authorized, "0");
-			await deps.sleep(USB_RESTART_HOLD_MS);
-		} catch (error) {
-			logger.error("usb modem restart: deauthorisation failed", {
-				stable_key: target.stableKey,
-				error,
-			});
-			return { kind: "failed" };
-		} finally {
-			// Always given back: a device left deauthorised is gone until a reboot.
-			try {
-				await deps.writeFile(authorized, "1");
-			} catch (error) {
-				logger.error("usb modem restart: reauthorisation failed", {
-					stable_key: target.stableKey,
-					error,
-				});
-			}
-		}
-		return { kind: "dispatched" };
-	} finally {
-		inFlight = false;
-	}
+	return taken.claim.run(reason, guard);
 }
 
 export function resetUsbModemRestartForTest(): void {

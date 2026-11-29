@@ -717,12 +717,18 @@ describe("an FM350 has no 5G control of its own", () => {
 	});
 
 	test("publishes no 5G block", () => {
-		seedModem(QUECTEL_CATALOG).model = "FM350-GL";
+		Object.assign(seedModem(QUECTEL_CATALOG), {
+			model: "FM350-GL",
+			firmware: "81600.0000.00.29.18.01",
+		});
 		expect(buildModemsWireMessage()["0"]?.five_g_preference).toBeUndefined();
 	});
 
 	test("refuses the write before anything reaches the radio", async () => {
-		seedModem(QUECTEL_CATALOG).model = "FM350-GL";
+		Object.assign(seedModem(QUECTEL_CATALOG), {
+			model: "FM350-GL",
+			firmware: "81600.0000.00.29.18.01",
+		});
 		const { writes, deps } = scriptedDevice({ landsOn: undefined });
 		expect(await applyFiveGPreference("0", "prefer-4g", deps)).toEqual({
 			success: false,

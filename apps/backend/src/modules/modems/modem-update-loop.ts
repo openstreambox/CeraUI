@@ -476,7 +476,9 @@ export async function initModemUpdateLoop(
 		for (const entry of [...diff.added, ...diff.removed]) {
 			triggerGsmConnectionsReset(entry.id);
 		}
-		for (const entry of diff.added) {
+		// Added, and also changed: the returning modem's first reading may not
+		// carry its modes yet, and the check waits for one that does.
+		for (const entry of [...diff.added, ...diff.changed]) {
 			reportNetworkTypeAfterRestart(entry.id);
 		}
 		broadcastFromDiff(diff);

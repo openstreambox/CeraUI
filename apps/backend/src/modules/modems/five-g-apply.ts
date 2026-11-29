@@ -173,7 +173,7 @@ async function applyFiveGPreferenceLocked(
 	// This writes the same allowed modes as the network-type selector, and on a
 	// modem whose firmware hangs on that write only the selector's restart path
 	// may make it.
-	if (networkTypeChangeRestartsModem(modem.model)) {
+	if (networkTypeChangeRestartsModem(modem.model, modem.firmware)) {
 		return { success: false, error: "not_offered" };
 	}
 

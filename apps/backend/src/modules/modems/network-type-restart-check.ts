@@ -69,8 +69,13 @@ export function checkNetworkTypeAfterRestart(
 	if (stableKey === undefined) return undefined;
 	const entry = expected.get(stableKey);
 	if (entry === undefined) return undefined;
+	if (now - entry.at > NETWORK_TYPE_CHECK_BOUND_MS) {
+		expected.delete(stableKey);
+		return undefined;
+	}
+	// A first read that has no mode yet decides nothing; a later one will.
+	if (active === null) return undefined;
 	expected.delete(stableKey);
-	if (now - entry.at > NETWORK_TYPE_CHECK_BOUND_MS) return undefined;
 	if (active === entry.requested) {
 		logger.info("modem came back on the requested network type", {
 			stable_key: stableKey,

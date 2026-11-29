@@ -2206,7 +2206,7 @@ export function netIfBuildMsg() {
 		// merge, so a flip back would leave the row claiming `shared-lan`.
 		// A modem's own data function is cellular, whatever its name says: it gets
 		// no port role, so no shared-LAN control is ever drawn for it.
-		const ethRole = isModemDataInterface(i)
+		const ethRole = isEthernetRoleWithheld(i)
 			? undefined
 			: ethernetRoleForWire(i);
 		if (ethRole !== undefined) {
@@ -2302,6 +2302,18 @@ export function isModemDataInterface(name: string): boolean {
 		(shouldUseMocks()
 			? getMockModemNetMarker(name)
 			: getModemNetMarker(name)) !== undefined
+	);
+}
+
+/**
+ * Whether this interface may not (yet) be given an Ethernet port role: it is a
+ * modem's data function, or a USB interface the USB sweep has not classified
+ * yet, which could still turn out to be one.
+ */
+export function isEthernetRoleWithheld(name: string): boolean {
+	if (isModemDataInterface(name)) return true;
+	return (
+		!shouldUseMocks() && netif[name]?.usb === true && !usbNetScanCovers(name)
 	);
 }
 

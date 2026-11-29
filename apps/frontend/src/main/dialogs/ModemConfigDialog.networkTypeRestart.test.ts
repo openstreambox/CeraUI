@@ -69,7 +69,12 @@ function modem(
 }
 
 function fm350(): Modem {
-	return { ...modem("connected"), name: "FM350-GL", model: "FM350-GL" };
+	return {
+		...modem("connected"),
+		name: "FM350-GL",
+		model: "FM350-GL",
+		network_type_restart: true,
+	};
 }
 
 function mount(value: Modem) {

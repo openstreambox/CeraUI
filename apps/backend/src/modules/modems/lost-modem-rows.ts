@@ -39,11 +39,16 @@
  *
  * A not-responding modem whose USB id has a measured restart is restarted
  * ONCE (`usb-modem-restart.ts`), and not again for a long cooldown, so a module
- * that does not recover stays visible as not responding instead of cycling.
+ * that does not recover stays visible as not responding instead of cycling. The
+ * restart runs under the modem's own background lease (so never during a
+ * stream launch, journal replay or another change of that modem), and right
+ * before the write it checks again that the interface is still unclaimed,
+ * carries no address and is not held out.
  *
  * Interfaces deliberately held out of ModemManager (the per-device FM350
  * internal-call opt-in holds an inhibition for the whole call) are never
  * reported, and nothing is reported while the cellular stack itself is not up.
+ * While ModemManager is not answering roster reads, rows keep waiting.
  */
 
 import { PROVISIONAL_AVAILABILITY_REASON } from "../cellular/udev-provisional-cache.ts";
@@ -52,7 +57,7 @@ import {
 	lastModemRestartAt,
 	modemRestartingSince,
 	resolveUsbRestartTarget,
-	restartUsbModem,
+	USB_RESTART_QUALIFIED_IDS,
 	type UsbRestartResult,
 	type UsbRestartTarget,
 } from "./usb-modem-restart.ts";
@@ -77,13 +82,21 @@ export interface LostModemMarker {
 
 export interface LostModemDeps {
 	readonly enabled: () => boolean;
+	/**
+	 * ModemManager answered a full roster read recently. While it does not, an
+	 * unclaimed modem says nothing about that modem, so the row keeps waiting
+	 * and nothing is restarted.
+	 */
+	readonly serviceAnswering: () => boolean;
 	readonly netdevs: () => readonly string[];
 	readonly marker: (ifname: string) => LostModemMarker | undefined;
 	readonly stableKey: (ifname: string) => string | undefined;
-	/** An IPv4 on the interface: it may carry traffic, so it is never restarted. */
-	readonly hasIpv4: (ifname: string) => boolean;
+	/** Any address the link could carry traffic on, the translator's included. */
+	readonly hasAddress: (ifname: string) => boolean;
 	/** Deliberately absent from ModemManager (internal-call inhibition). */
 	readonly heldOut: (stableKey: string) => boolean;
+	/** The USB ids a restart is qualified for. */
+	readonly qualified: (vidPid: string) => boolean;
 	readonly now: () => number;
 	readonly schedule: (run: () => void, ms: number) => void;
 	readonly rebroadcast: () => void;
@@ -91,7 +104,16 @@ export interface LostModemDeps {
 		ifname: string,
 		stableKey: string,
 	) => Promise<UsbRestartTarget | undefined>;
-	readonly restart: (target: UsbRestartTarget) => Promise<UsbRestartResult>;
+	/**
+	 * Restart under the modem's own background lease, asking `guard` right
+	 * before the write.
+	 */
+	readonly restart: (
+		target: UsbRestartTarget,
+		guard: () => boolean,
+	) => Promise<UsbRestartResult>;
+	/** Whether the interface is still a lost, idle modem (re-read at write time). */
+	readonly stillLost: (ifname: string, stableKey: string) => boolean;
 	readonly lastRestartAt: (stableKey: string) => number | undefined;
 	readonly restartingSince: (
 		stableKey: string,
@@ -104,6 +126,8 @@ export class LostModemRows {
 	/** First moment each key was seen unclaimed, while it stays unclaimed. */
 	readonly #since = new Map<string, number>();
 	readonly #restartPending = new Set<string>();
+	/** Last automatic attempt per key, whatever came of it (lookup included). */
+	readonly #attempted = new Map<string, number>();
 
 	constructor(deps: LostModemDeps) {
 		this.#deps = deps;
@@ -111,8 +135,8 @@ export class LostModemRows {
 
 	/**
 	 * The rows for every unclaimed modem interface, as wire sources. Called in
-	 * the synchronous wire build, after every other source, with the keys those
-	 * sources already occupy.
+	 * the synchronous wire build, after the authoritative sources, with the keys
+	 * and interface names those sources already occupy.
 	 */
 	read(
 		claimed: ReadonlySet<string>,
@@ -133,15 +157,21 @@ export class LostModemRows {
 			const marker = deps.marker(ifname);
 			if (marker === undefined) continue;
 			const stableKey = deps.stableKey(ifname);
-			if (stableKey === undefined || claimed.has(stableKey)) continue;
-			if (deps.heldOut(stableKey) || seen.has(stableKey)) continue;
-			seen.add(stableKey);
+			if (stableKey !== undefined) {
+				if (claimed.has(stableKey) || deps.heldOut(stableKey)) continue;
+				if (seen.has(stableKey)) continue;
+			}
+			// Without a stable key the row is still listed, so the interface never
+			// vanishes from both sections; nothing keyed (grace, restart) applies.
+			const key = stableKey ?? `lost:${ifname}`;
+			seen.add(key);
 			rows.push(
 				this.#row(
 					ifname,
 					stableKey,
+					key,
 					marker,
-					this.#reason(ifname, stableKey, marker, now),
+					this.#reason(ifname, stableKey, key, marker, now),
 				),
 			);
 		}
@@ -153,28 +183,32 @@ export class LostModemRows {
 
 	#reason(
 		ifname: string,
-		stableKey: string,
+		stableKey: string | undefined,
+		key: string,
 		marker: LostModemMarker,
 		now: number,
 	): string {
 		const deps = this.#deps;
 		if (
-			this.#restartPending.has(stableKey) ||
-			deps.restartingSince(stableKey, now) !== undefined
+			stableKey !== undefined &&
+			(this.#restartPending.has(stableKey) ||
+				deps.restartingSince(stableKey, now) !== undefined)
 		)
 			return RESTARTING_AVAILABILITY_REASON;
-		let since = this.#since.get(stableKey);
+		let since = this.#since.get(key);
 		if (since === undefined) {
 			since = now;
-			this.#since.set(stableKey, now);
+			this.#since.set(key, now);
 			// The row has to change on its own once the grace runs out, even if
 			// nothing else broadcasts the roster in between.
 			deps.schedule(() => deps.rebroadcast(), LOST_MODEM_GRACE_MS + 1_000);
 		}
-		if (now - since < LOST_MODEM_GRACE_MS)
+		// A modem service that is not answering says nothing about this modem.
+		if (now - since < LOST_MODEM_GRACE_MS || !deps.serviceAnswering())
 			return PROVISIONAL_AVAILABILITY_REASON;
-		this.#maybeRestart(ifname, stableKey, marker, now);
-		return this.#restartPending.has(stableKey)
+		if (stableKey !== undefined)
+			this.#maybeRestart(ifname, stableKey, marker, now);
+		return stableKey !== undefined && this.#restartPending.has(stableKey)
 			? RESTARTING_AVAILABILITY_REASON
 			: NOT_RESPONDING_AVAILABILITY_REASON;
 	}
@@ -186,16 +220,24 @@ export class LostModemRows {
 		now: number,
 	): void {
 		const deps = this.#deps;
-		if (this.#restartPending.has(stableKey) || deps.hasIpv4(ifname)) return;
-		const last = deps.lastRestartAt(stableKey);
-		if (last !== undefined && now - last < LOST_MODEM_AUTO_RESTART_COOLDOWN_MS)
-			return;
+		if (this.#restartPending.has(stableKey)) return;
+		if (!deps.qualified(marker.vid_pid) || deps.hasAddress(ifname)) return;
+		const last = Math.max(
+			deps.lastRestartAt(stableKey) ?? Number.NEGATIVE_INFINITY,
+			this.#attempted.get(stableKey) ?? Number.NEGATIVE_INFINITY,
+		);
+		if (now - last < LOST_MODEM_AUTO_RESTART_COOLDOWN_MS) return;
+		// Recorded before anything runs: a lookup that finds nothing, a refusal
+		// and a dispatch all count, so nothing here can loop.
+		this.#attempted.set(stableKey, now);
 		this.#restartPending.add(stableKey);
 		void (async () => {
 			try {
 				const target = await deps.resolveTarget(ifname, stableKey);
 				if (target === undefined || target.vidPid !== marker.vid_pid) return;
-				await deps.restart(target);
+				await deps.restart(target, () => deps.stillLost(ifname, stableKey));
+			} catch {
+				// Logged where it happened; the row simply reads not responding.
 			} finally {
 				this.#restartPending.delete(stableKey);
 				deps.rebroadcast();
@@ -205,15 +247,16 @@ export class LostModemRows {
 
 	#row(
 		ifname: string,
-		stableKey: string,
+		stableKey: string | undefined,
+		allocationKey: string,
 		marker: LostModemMarker,
 		reason: string,
 	): ProjectedModemSource {
 		return {
 			kind: "unmanaged",
 			runtimeId: null,
-			stableKey,
-			allocationKey: stableKey,
+			...(stableKey !== undefined ? { stableKey } : {}),
+			allocationKey,
 			ifname,
 			name: `${marker.vendor} ${marker.model}`.trim() || ifname,
 			networkType: { supported: [], active: null },
@@ -231,7 +274,7 @@ export class LostModemRows {
 	): string {
 		return JSON.stringify(
 			this.read(claimed, claimedIfnames).map((row) => [
-				row.stableKey,
+				row.allocationKey,
 				row.ifname,
 				row.additive?.availability_reason,
 			]),
@@ -241,17 +284,18 @@ export class LostModemRows {
 	reset(): void {
 		this.#since.clear();
 		this.#restartPending.clear();
+		this.#attempted.clear();
 	}
 }
 
 /** Real restart wiring, kept apart so tests inject their own. */
 export const realLostModemRestartDeps: Pick<
 	LostModemDeps,
-	"resolveTarget" | "restart" | "lastRestartAt" | "restartingSince"
+	"resolveTarget" | "lastRestartAt" | "restartingSince" | "qualified"
 > = {
 	resolveTarget: (ifname, stableKey) =>
 		resolveUsbRestartTarget(ifname, stableKey),
-	restart: (target) => restartUsbModem(target, "not-responding"),
 	lastRestartAt: lastModemRestartAt,
 	restartingSince: modemRestartingSince,
+	qualified: (vidPid) => USB_RESTART_QUALIFIED_IDS.has(vidPid),
 };

@@ -119,7 +119,6 @@ import type {
 import {
 	BAND_ANY,
 	diffModemConnectionFields,
-	networkTypeChangeRestartsModem,
 	normalizeModemConnectionFields,
 	SMS_INBOX_CAP,
 } from '@ceraui/rpc/schemas';
@@ -331,8 +330,9 @@ const activeNetworkType = $derived(
 
 const supportedNetworkModes = $derived(modem.network_type?.supported ?? []);
 // This modem's firmware hangs on a network-type write, so the device restarts
-// it right after one. Said before the save, not discovered after it.
-const networkTypeRestarts = $derived(networkTypeChangeRestartsModem(modem.model));
+// it right after one (the device decides, per model and firmware). Said before
+// the save, not discovered after it.
+const networkTypeRestarts = $derived(modem.network_type_restart === true);
 
 function networkModeLabel(mode: string): string {
 	return networkModeOperatorLabel(

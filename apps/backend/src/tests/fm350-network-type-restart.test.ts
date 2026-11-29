@@ -28,10 +28,13 @@ import {
 	NETWORK_TYPE_CHECK_BOUND_MS,
 	resetNetworkTypeRestartChecksForTest,
 } from "../modules/modems/network-type-restart-check.ts";
-import type {
-	UsbRestartAdmission,
-	UsbRestartResult,
-	UsbRestartTarget,
+import {
+	claimUsbRestart,
+	resetUsbModemRestartForTest,
+	type UsbRestartAdmission,
+	type UsbRestartResult,
+	type UsbRestartTarget,
+	usbRestartAdmission,
 } from "../modules/modems/usb-modem-restart.ts";
 
 const KEY = "usb:platform-xhci-hcd.1.auto-usb-0:1.2";
@@ -40,13 +43,15 @@ const TARGET: UsbRestartTarget = {
 	ifname: "enx000011121314",
 	usbDir: "/sys/devices/platform/usb4/4-1/4-1.2",
 	vidPid: "0e8d:7127",
+	device: "4:3",
 };
 
-function fm350(model = "FM350-GL"): Modem {
+function fm350(model = "FM350-GL", firmware = "81600.0000.00.29.18.01"): Modem {
 	return {
 		ifname: "enx000011121314",
 		name: "FM350-GL",
 		model,
+		firmware,
 		sim_network: "T-Mobile",
 		network_type: {
 			supported: {
@@ -84,6 +89,7 @@ function harness(
 		target?: UsbRestartTarget | undefined;
 		admission?: UsbRestartAdmission;
 		restart?: UsbRestartResult;
+		duringWrite?: () => void;
 	} = {},
 ) {
 	const calls: string[] = [];
@@ -94,11 +100,22 @@ function harness(
 			calls.push(`resolve:${ifname}:${stableKey}`);
 			return "target" in opts ? opts.target : TARGET;
 		},
-		admission: () => opts.admission ?? "ok",
-		restart: async (target) => {
-			calls.push(`restart:${target.usbDir}`);
-			return opts.restart ?? { kind: "dispatched" };
-		},
+		claim: (target) =>
+			(opts.admission ?? "ok") === "ok"
+				? {
+						ok: true,
+						claim: {
+							release: () => calls.push("release"),
+							run: async () => {
+								calls.push(`restart:${target.usbDir}`);
+								return opts.restart ?? { kind: "dispatched" };
+							},
+						},
+					}
+				: {
+						ok: false,
+						why: opts.admission as Exclude<UsbRestartAdmission, "ok">,
+					},
 		expect: (stableKey, requested, label) => {
 			expected.push([stableKey, requested, label]);
 		},
@@ -116,6 +133,7 @@ function harness(
 		},
 		setNetworkTypes: async (_id, allowed) => {
 			calls.push(`setNetworkTypes:${allowed}`);
+			opts.duringWrite?.();
 			return "write" in opts ? opts.write : true;
 		},
 		autoconfigSupported: () => true,
@@ -132,6 +150,7 @@ beforeEach(() => {
 afterEach(() => {
 	for (const id of Object.keys(getModems())) removeModem(Number(id));
 	resetNetworkTypeRestartChecksForTest();
+	resetUsbModemRestartForTest();
 });
 
 describe("a network-type change on an FM350", () => {
@@ -148,6 +167,7 @@ describe("a network-type change on an FM350", () => {
 			"writeConnection",
 			"setNetworkTypes:4g",
 			`restart:${TARGET.usbDir}`,
+			"release",
 		]);
 		// What it comes back with is checked then, never claimed now.
 		expect(expected).toEqual([[KEY, "4g", "FM350-GL"]]);
@@ -177,15 +197,49 @@ describe("a network-type change on an FM350", () => {
 		}
 	});
 
-	test("is refused before anything is written when its USB device cannot be found", async () => {
+	test("keeps the plain write when its USB device has no qualified restart", async () => {
 		const { deps, calls } = harness({ target: undefined });
 
 		expect(await applyModemConfig(MSG, deps)).toEqual({
-			ok: false,
-			reason: "restart_unavailable",
+			ok: true,
+			reconnected: false,
 		});
-		expect(calls).not.toContain("setNetworkTypes:4g");
-		expect(calls).not.toContain("writeConnection");
+		expect(calls).toContain("setNetworkTypes:4g");
+		expect(calls.some((call) => call.startsWith("restart:"))).toBe(false);
+	});
+
+	test("holds the restart slot through the write, so no other restart can take it", async () => {
+		// A second FM350's automatic restart arriving during this modem's 30 s
+		// write must find the slot taken, or this one would be left hung.
+		const other = { ...TARGET, stableKey: "other", usbDir: "/sys/devices/b" };
+		let seen: UsbRestartAdmission | undefined;
+		const real = harness({
+			duringWrite: () => (seen = usbRestartAdmission(other)),
+		});
+		const deps = {
+			...real.deps,
+			networkTypeRestart: {
+				...(real.deps.networkTypeRestart as NetworkTypeRestartDeps),
+				claim: (target: UsbRestartTarget) => {
+					const taken = claimUsbRestart(target);
+					if (!taken.ok) return taken;
+					return {
+						ok: true as const,
+						claim: {
+							release: taken.claim.release,
+							run: async () => {
+								taken.claim.release();
+								return { kind: "dispatched" as const };
+							},
+						},
+					};
+				},
+			},
+		};
+
+		await applyModemConfig(MSG, deps);
+		expect(seen).toBe("busy");
+		expect(usbRestartAdmission(other)).toBe("ok");
 	});
 
 	test("fails the save when the restart could not be dispatched", async () => {
@@ -210,17 +264,23 @@ describe("a network-type change on an FM350", () => {
 });
 
 describe("every other modem keeps the plain write", () => {
-	test("no restart is resolved or dispatched", async () => {
-		setModem(0, fm350("RM520N-GL"));
-		const { deps, calls } = harness();
+	for (const [label, modem] of [
+		["another model", fm350("RM520N-GL")],
+		// The rule is per build: an FM350 on other firmware has its own evidence.
+		["an FM350 on other firmware", fm350("FM350-GL", "81600.0000.00.29.22.19")],
+	] as const) {
+		test(`${label}: no restart is resolved or dispatched`, async () => {
+			setModem(0, modem);
+			const { deps, calls } = harness();
 
-		expect(await applyModemConfig(MSG, deps)).toEqual({
-			ok: true,
-			reconnected: false,
+			expect(await applyModemConfig(MSG, deps)).toEqual({
+				ok: true,
+				reconnected: false,
+			});
+			expect(calls).toEqual(["writeConnection", "setNetworkTypes:4g"]);
+			expect(getModem(0)?.network_type.active).toBe("4g");
 		});
-		expect(calls).toEqual(["writeConnection", "setNetworkTypes:4g"]);
-		expect(getModem(0)?.network_type.active).toBe("4g");
-	});
+	}
 });
 
 describe("the network type a restarted modem comes back with", () => {
@@ -243,6 +303,15 @@ describe("the network type a restarted modem comes back with", () => {
 			label: "FM350-GL",
 			requested: "4g",
 			active: "5g4g3g",
+		});
+	});
+
+	test("waits for a reading that has a mode, rather than calling the first one", () => {
+		expectNetworkTypeAfterRestart(KEY, "4g", "FM350-GL", 0);
+		expect(checkNetworkTypeAfterRestart(KEY, null, 70_000)).toBeUndefined();
+		expect(checkNetworkTypeAfterRestart(KEY, "4g", 80_000)).toEqual({
+			kind: "applied",
+			label: "FM350-GL",
 		});
 	});
 

@@ -78,7 +78,10 @@ import type {
 	RouterAdmin,
 	UsbCompositionMode,
 } from "@ceraui/rpc/schemas";
-import { deriveModemStableKey } from "@ceraui/rpc/schemas";
+import {
+	deriveModemStableKey,
+	networkTypeChangeRestartsModem,
+} from "@ceraui/rpc/schemas";
 import type {
 	DongleMetadata,
 	DongleState,
@@ -182,6 +185,9 @@ export function fromMmcliModem(
 	}
 	if (modem.model !== undefined) {
 		source.model = modem.model;
+	}
+	if (networkTypeChangeRestartsModem(modem.model, modem.firmware)) {
+		source.networkTypeRestart = true;
 	}
 	if (modem.manufacturer !== undefined) {
 		source.manufacturer = modem.manufacturer;
@@ -436,6 +442,9 @@ export function fromDbusView(view: DbusModemView): ProjectedModemSource {
 	}
 	if (view.model !== undefined) {
 		source.model = view.model;
+	}
+	if (networkTypeChangeRestartsModem(view.model, view.firmwareRevision)) {
+		source.networkTypeRestart = true;
 	}
 	if (view.manufacturer !== undefined) {
 		source.manufacturer = view.manufacturer;
