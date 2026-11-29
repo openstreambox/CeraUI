@@ -351,8 +351,6 @@ export async function runAutomaticCarrierProfiles(
 	}
 	return changed;
 }
-export { type CarrierProfileScope, selectCarrierProfile };
-
 registerModemConfigInverse(FORMAT, {
 	rollback: restoreAutomaticCarrierProfile,
 });

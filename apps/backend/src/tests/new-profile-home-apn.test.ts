@@ -924,6 +924,29 @@ describe("a new profile for a SIM the carrier table knows", () => {
 		});
 	});
 
+	test("a profile nmcli files under another uuid keeps its carrier record", async () => {
+		const added = scriptBoard({
+			simHome: "311480",
+			serving: "311480",
+			...DELL,
+			ignoreUuid: true,
+		});
+		await registerModemSafe(0);
+		const planned = added[0]?.["connection.uuid"] ?? "";
+		expect(planned).not.toBe("");
+		expect(getModem(0)?.config?.conn).toBe(NEW_UUID);
+		const at = (uuid: string) =>
+			readCarrierIntent({ uuid, deviceId: DEVICE_ID, simId: "sim-new" });
+		expect(await at(NEW_UUID)).toEqual(
+			newCarrierIntent(
+				{ uuid: NEW_UUID, deviceId: DEVICE_ID, simId: "sim-new" },
+				"automatic",
+				"vzwinternet",
+			),
+		);
+		expect(await at(planned)).toBeUndefined();
+	});
+
 	test("a generic AT&T SIM on a modem no adapter admits keeps the lookup", async () => {
 		// The generic row matches other MVNOs' SIMs on the network code alone.
 		const added = scriptBoard({
@@ -997,6 +1020,36 @@ describe("saving Automatic APN on a profile the carrier table set", () => {
 		expect(await readCarrierIntent(identity)).toEqual(
 			newCarrierIntent(identity, "automatic", "vzwinternet"),
 		);
+	});
+
+	test("an applied intent for another APN than the profile's is not kept", async () => {
+		// Someone changed the APN outside CeraUI after the table applied one.
+		await writeCarrierIntent(
+			identity,
+			newCarrierIntent(identity, "automatic", "vzwinternet"),
+		);
+		scriptBoard({
+			...board,
+			profiles: {
+				[TEMPLATE_UUID]: { ...applied(), "gsm.apn": "custom.example" },
+			},
+		});
+		await registerModemSafe(0);
+		expect(
+			await defaultModemApplyDeps.writeConnection(TEMPLATE_UUID, {
+				autoconfig: true,
+				apn: "",
+				username: "",
+				password: "",
+				roaming: true,
+				network: "",
+			}),
+		).toBe(true);
+		// No carrier answer and no matching record: the ordinary save.
+		expect(saved[TEMPLATE_UUID]).toMatchObject({
+			"gsm.apn": "",
+			"gsm.auto-config": "yes",
+		});
 	});
 
 	test("a lost reply after the write committed keeps the applied intent", async () => {

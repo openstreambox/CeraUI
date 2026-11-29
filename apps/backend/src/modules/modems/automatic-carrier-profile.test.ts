@@ -8,8 +8,8 @@ import {
 	type CarrierProfileDeps,
 	reconcileAutomaticCarrierProfile,
 	restoreAutomaticCarrierProfile,
-	selectCarrierProfile,
 } from "./automatic-carrier-profile.ts";
+import { selectCarrierProfile } from "./carrier-profile-scope.ts";
 import type { ReadyModemSim } from "./modem-registration.ts";
 import {
 	type CarrierPolicy,
