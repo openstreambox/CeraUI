@@ -21,7 +21,10 @@ import {
 	readCarrierIntent,
 	writeCarrierIntent,
 } from "../modules/modems/automatic-carrier-intent.ts";
-import { resetGsmAutoconfigProbe } from "../modules/modems/gsm-autoconfig.ts";
+import {
+	recordGsmAutoconfigProbe,
+	resetGsmAutoconfigProbe,
+} from "../modules/modems/gsm-autoconfig.ts";
 import { resetGsmConnections } from "../modules/modems/gsm-connections.ts";
 import { registerModemSafe } from "../modules/modems/modem-registration.ts";
 import {
@@ -902,6 +905,8 @@ describe("a new profile for a SIM the carrier table knows", () => {
 	});
 
 	test("without its record the profile still dials the row's APN, as a manual one", async () => {
+		// A board that knows Automatic APN, so the lookup could be armed.
+		recordGsmAutoconfigProbe(true);
 		// The intent store cannot be written: a file where its directory goes.
 		await writeFile(
 			process.env.CERALIVE_AUTOMATIC_CARRIER_STATE_DIR ?? "",
@@ -948,6 +953,8 @@ describe("a new profile for a SIM the carrier table knows", () => {
 	});
 
 	test("a Verizon database APN without its record falls back to the row, not the lookup", async () => {
+		// A board that knows Automatic APN, so the lookup could be armed.
+		recordGsmAutoconfigProbe(true);
 		// The shipped database lists vzwims first for 311480, so the provider
 		// database path is taken; its record can't be written either.
 		await writeFile(
