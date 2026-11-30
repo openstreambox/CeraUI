@@ -101,7 +101,7 @@ const totalStale = $derived(
 			<InfoPopover
 				class="-my-2 ms-auto sm:my-0"
 				testId="bonded-links-readings-info"
-				title={m["network.view.linkReadingsTitle"]()}
+				title={m["network.view.bondedLinks"]()}
 				body={m["network.view.linkReadingsBody"]()}
 			/>
 		{/if}

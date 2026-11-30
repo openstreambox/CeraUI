@@ -22,7 +22,7 @@ const { iface = undefined, class: className = undefined }: Props = $props();
 <span
 	data-testid="link-standby"
 	data-iface={iface}
-	title={m["network.view.standbyHint"]()}
+	title={m["network.view.linkReadingsBody"]()}
 	class={cn(
 		'bg-secondary/60 text-muted-foreground inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-xs whitespace-nowrap',
 		className,

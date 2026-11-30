@@ -310,7 +310,7 @@ function exportCsv(): void {
 			<InfoPopover
 				class="-my-2 sm:my-0"
 				testId="ingest-readings-info"
-				title={m["network.view.linkReadingsTitle"]()}
+				title={m["live.ingest.title"]()}
 				body={m["network.view.linkReadingsBody"]()}
 			/>
 		{/if}

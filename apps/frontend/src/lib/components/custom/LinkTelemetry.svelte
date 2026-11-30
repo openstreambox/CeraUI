@@ -45,6 +45,14 @@ const rtt = $derived(hasData ? `${entry?.rtt_ms} ${m["units.ms"]()}` : PLACEHOLD
 const nak = $derived(hasData ? String(entry?.nak_count) : PLACEHOLDER);
 const shareText = $derived(hasData && share !== null ? `${share}%` : PLACEHOLDER);
 const headroom = $derived(hasData ? `${entry?.weight_percent}%` : PLACEHOLDER);
+
+// One cell template for all four readings. `known` greys a placeholder.
+const cells = $derived([
+	{ id: 'rtt', label: m["network.view.rtt"](), value: rtt, known: hasData },
+	{ id: 'nak', label: m["network.view.nak"](), value: nak, known: hasData },
+	{ id: 'share', label: m["network.view.share"](), value: shareText, known: hasData && share !== null },
+	{ id: 'weight', label: m["network.view.headroom"](), value: headroom, known: hasData },
+]);
 </script>
 
 <dl
@@ -59,77 +67,28 @@ const headroom = $derived(hasData ? `${entry?.weight_percent}%` : PLACEHOLDER);
 	)}
 	aria-label={loading ? m["network.view.telemetryLoading"]() : m["network.view.telemetry"]()}
 >
-	<div class="flex min-w-0 flex-col">
-		<dt class="text-muted-foreground text-[10px] uppercase tracking-wide">
-			{m["network.view.rtt"]()}
-		</dt>
-		{#if loading}
-			<dd aria-busy="true"><Skeleton class="mt-0.5 h-3.5 w-10" data-testid="link-telemetry-skeleton" /></dd>
-		{:else}
-			{#key rtt}
-				<dd
-					data-testid="link-rtt"
-					class={cn('value font-mono text-xs tabular-nums', hasData ? 'text-foreground' : 'text-muted-foreground')}
-				>
-					{rtt}
+	{#each cells as cell (cell.id)}
+		<div class="flex min-w-0 flex-col">
+			<dt class="text-muted-foreground text-[10px] uppercase tracking-wide">{cell.label}</dt>
+			{#if loading}
+				<dd aria-busy="true">
+					<Skeleton
+						class="mt-0.5 h-3.5 w-10"
+						data-testid={cell.id === 'rtt' ? 'link-telemetry-skeleton' : undefined}
+					/>
 				</dd>
-			{/key}
-		{/if}
-	</div>
-
-	<div class="flex min-w-0 flex-col">
-		<dt class="text-muted-foreground text-[10px] uppercase tracking-wide">
-			{m["network.view.nak"]()}
-		</dt>
-		{#if loading}
-			<dd aria-busy="true"><Skeleton class="mt-0.5 h-3.5 w-10" /></dd>
-		{:else}
-			{#key nak}
-				<dd
-					data-testid="link-nak"
-					class={cn('value font-mono text-xs tabular-nums', hasData ? 'text-foreground' : 'text-muted-foreground')}
-				>
-					{nak}
-				</dd>
-			{/key}
-		{/if}
-	</div>
-
-	<div class="flex min-w-0 flex-col">
-		<dt class="text-muted-foreground text-[10px] uppercase tracking-wide">
-			{m["network.view.share"]()}
-		</dt>
-		{#if loading}
-			<dd aria-busy="true"><Skeleton class="mt-0.5 h-3.5 w-10" /></dd>
-		{:else}
-			{#key shareText}
-				<dd
-					data-testid="link-share"
-					class={cn('value font-mono text-xs tabular-nums', hasData && share !== null ? 'text-foreground' : 'text-muted-foreground')}
-				>
-					{shareText}
-				</dd>
-			{/key}
-		{/if}
-	</div>
-
-	<div class="flex min-w-0 flex-col">
-		<dt class="text-muted-foreground text-[10px] uppercase tracking-wide">
-			{m["network.view.headroom"]()}
-		</dt>
-		{#if loading}
-			<dd aria-busy="true"><Skeleton class="mt-0.5 h-3.5 w-10" /></dd>
-		{:else}
-			{#key headroom}
-				<dd
-					data-testid="link-weight"
-					class={cn('value font-mono text-xs tabular-nums', hasData ? 'text-foreground' : 'text-muted-foreground')}
-				>
-					{headroom}
-				</dd>
-			{/key}
-		{/if}
-	</div>
+			{:else}
+				{#key cell.value}
+					<dd
+						data-testid={`link-${cell.id}`}
+						class={cn('value font-mono text-xs tabular-nums', cell.known ? 'text-foreground' : 'text-muted-foreground')}
+					>
+						{cell.value}
+					</dd>
+				{/key}
+			{/if}
+		</div>
+	{/each}
 
 	{#if stale}
 		<div class="col-span-4 mt-0.5">
