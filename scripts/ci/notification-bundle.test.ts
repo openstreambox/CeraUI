@@ -15,6 +15,8 @@ describe('backend notification key extraction', () => {
 			const recovered = 'notifications.updateSlotSyncRecovered';
 			const available = \`notifications.updatesAvailableMessage\`;
 			const busy = "network.os.deviceBusy";
+			const receiver = "live.startFailure.class.receiver_unreachable";
+			const other = "live.startFailure.class.engine_internal";
 			// "notifications.commentOnly"
 			import { notificationSend } from "./notifications";
 			notificationSend(notices[kind].key);
@@ -23,6 +25,7 @@ describe('backend notification key extraction', () => {
 		const keys = notificationKeys(source);
 		// Then dynamic selection does not hide any complete literal key
 		expect(keys).toEqual([
+			'live.startFailure.class.receiver_unreachable',
 			'network.os.deviceBusy',
 			'notifications.updateInstalled',
 			'notifications.updateSlotSyncRecovered',

@@ -79,6 +79,9 @@ export const DETAILS: { readonly [C in EventCode]: Detail<C> | null } = {
 	stream_start_failed: (params) => {
 		if (params.class === "attempt_capacity")
 			return { key: "notifications.streamStartAttemptCapacity" };
+		// The Live line already names the receiver; `live` loads at boot.
+		if (params.class === "receiver_unreachable")
+			return { key: "live.startFailure.class.receiver_unreachable" };
 		return params.captureCause === undefined
 			? variant("stream_start_failed", params.class)
 			: { key: `timeline.stream_start_failed.capture.${params.captureCause}` };

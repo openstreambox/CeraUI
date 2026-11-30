@@ -390,7 +390,7 @@ require — each row is a site that was found and mapped.
 | 16 | start-RPC `-32602` params.invalid | `errors.js:75` | `start-rpc` | `start_invalid` | no |
 | 17 | start-RPC `-32002` already_streaming | `errors.js:77` | `start-rpc` | `engine_internal`; no rollback Stop and liveness unknown when `data.code` is `cerastream.state.already_streaming` or absent (`startRefusedBeforeAdmission`; see [Session ownership](#session-ownership-state-machine-exists-host-proof-board-qualification-owed) and [Failed Start rollback connection](#failed-start-rollback-connection)) | no |
 | 18 | start-RPC `-32003` device.not_found | `errors.js:78` | `start-rpc` | `start_invalid` | no |
-| 19 | start-RPC `-32603` internal | `errors.js:82` | `start-rpc` | `engine_internal` | no |
+| 19 | start-RPC `-32603` internal | `errors.js:82` | `start-rpc` | `engine_internal`, except `receiver_unreachable` when the message ends `transport connect: SRT connect failed (reason 16)` (an SRT handshake timeout: the relay server or receiver did not answer) | no |
 | 20 | client **request timeout** (10s) on the `start` RPC | client `client.js:9` (`requestTimeoutMs: 10_000`) | `start-rpc` | `start_timeout` | no |
 | 21 | **PLAYING wait** timeout | (see note) | `playing-wait` | `start_timeout` | no |
 | 22 | any **unmapped/opaque** shape | fallback in `classifyStartFailure` | *(caller phase)* | `engine_internal` | no |

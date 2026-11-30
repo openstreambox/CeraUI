@@ -200,10 +200,16 @@ export function reduceHealth(
  *     never contradict the dot beside it;
  *   - `advancing` must be EXACTLY `false`. `null` means "no frame telemetry this
  *     window" (the cold-start branch), and an unknown is not an outage.
+ *
+ * Frames also stop when nothing leaves the box. When the backend names that
+ * cause (`receiver`: the engine's output is backed up because the far end
+ * takes nothing), the source is fine and "check the cable" would send the
+ * operator to the wrong end.
  */
 export function isVideoSignalLost(rollup: HealthRollup | null): boolean {
 	if (rollup === null) return false;
 	if (rollup.state === "healthy" || rollup.state === "idle") return false;
+	if (rollup.reason?.component === "receiver") return false;
 	return rollup.frames.advancing === false;
 }
 
@@ -230,7 +236,35 @@ const DEGRADED_CAUSE_COPY: Readonly<
 		key: "notifications.streamHealthLinksDegraded",
 		msg: "Some bonded links are down",
 	},
+	receiver: {
+		key: "notifications.streamHealthReceiverUnreachable",
+		msg: "Your stream isn't reaching the relay server or receiver",
+	},
 };
+
+/** Causes whose toasts send the operator to opposite ends of the stream. */
+const SOURCE_OR_RECEIVER: ReadonlySet<string> = new Set(["frames", "receiver"]);
+
+/**
+ * The toast for a `degraded` rollup whose cause moved between the source and
+ * the receiver without the state changing: frames often stall a moment before
+ * the engine reports its output backed up, and a "check the cable" toast left
+ * on screen would contradict the banner. Same toast name, so it replaces.
+ */
+export function notificationForCauseChange(
+	previous: HealthIndicator,
+	current: HealthIndicator,
+	previousCause: string | undefined,
+	reason?: HealthReason | undefined,
+): Notification | null {
+	if (previous !== "degraded" || current !== "degraded") return null;
+	const cause = reason?.component;
+	if (cause === undefined || cause === previousCause) return null;
+	if (!SOURCE_OR_RECEIVER.has(cause)) return null;
+	if (previousCause === undefined || !SOURCE_OR_RECEIVER.has(previousCause))
+		return null;
+	return notificationForTransition("healthy", "degraded", reason);
+}
 
 /**
  * The toast (if any) to raise for a `previous → current` transition. Returns
@@ -318,6 +352,8 @@ function createStreamHealthStore(): StreamHealthStore {
 	let snapshot = $state<HealthSnapshot>(initialHealthSnapshot());
 	let rollup = $state<HealthRollup | null>(null);
 	let lastConfirmed: HealthIndicator = "unknown";
+	/** The cause the last degraded toast named, whatever came between. */
+	let lastToastCause: string | undefined;
 
 	const ingest = (data: unknown): void => {
 		const nextRollup = parseHealthRollup(data);
@@ -326,11 +362,12 @@ function createStreamHealthStore(): StreamHealthStore {
 		// Silence is neither recovery nor a new outage. Keep the confirmed
 		// state for notifications, while showing the operator the latest detail.
 		if (next !== "unknown") {
-			const notification = notificationForTransition(
-				lastConfirmed,
-				next,
-				reason,
-			);
+			const notification =
+				notificationForTransition(lastConfirmed, next, reason) ??
+				notificationForCauseChange(lastConfirmed, next, lastToastCause, reason);
+			if (notification?.name === "stream-health-degraded")
+				lastToastCause = reason?.component;
+			else if (next !== "degraded") lastToastCause = undefined;
 			lastConfirmed = next;
 			if (notification) pushNotification(notification);
 		}
@@ -342,6 +379,7 @@ function createStreamHealthStore(): StreamHealthStore {
 		snapshot = initialHealthSnapshot();
 		rollup = null;
 		lastConfirmed = "unknown";
+		lastToastCause = undefined;
 	};
 	return {
 		ingest,

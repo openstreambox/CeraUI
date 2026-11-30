@@ -74,6 +74,7 @@ import {
 import { getSensors } from "../../modules/system/sensors.ts";
 import {
 	aptUpdatesEnabled,
+	manualCheckWaitsOnlyForStream,
 	readSoftwareUpdateOutcome,
 	startSoftwareUpdate,
 	triggerManualUpdateCheck,
@@ -84,6 +85,7 @@ import {
 	startStopSsh,
 } from "../../modules/system/ssh.ts";
 import { sshDisruptiveResponse } from "../../modules/system/ssh-disruptive-response.ts";
+import { isHeldOnlyByCarryingStartup } from "../../modules/system/stream-liveness-source.ts";
 import {
 	joinTailscaleResult,
 	logoutTailscale,
@@ -340,7 +342,9 @@ export const getUpdateDetailsProcedure = authedProcedure
 
 /**
  * Manual "check for updates now". Runs the same discovery the periodic loop
- * uses; success:false when skipped (streaming/updating/apt busy).
+ * uses; success:false when skipped (streaming/updating/apt busy). A refusal
+ * caused only by the carrying hold after a backend restart says so
+ * (`restart_hold`), since nothing is streaming or installing then.
  */
 export const checkForUpdatesProcedure = authedProcedure
 	.output(successResponseSchema)
@@ -353,6 +357,10 @@ export const checkForUpdatesProcedure = authedProcedure
 		if (!aptUpdatesEnabled()) {
 			logger.info("System: software update check refused (updates_disabled)");
 			return { success: false, error: "updates_disabled" };
+		}
+		if (isHeldOnlyByCarryingStartup() && manualCheckWaitsOnlyForStream()) {
+			logger.info("System: software update check refused (restart_hold)");
+			return { success: false, error: "restart_hold" };
 		}
 		return { success: false, error: "check_unavailable" };
 	});
