@@ -144,9 +144,17 @@ same projection the HUD and Network use. Row identity uses the published
 `link_id`; colors reserve the current HUD slots before assigning any remaining
 slots in stable identity order. Link bars show
 shares of reported, measured SRTLA wire traffic (`bitrate_bps`); measured zero
-has no fill. Allocation weight is a separate diagnostic, not a traffic reading.
-A fresh positive rate means sending; fresh zero means idle; missing rate is
-unknown. Waiting for a watcher's first snapshot, an explicit empty roster,
+has no fill. Headroom (the sender's `weight_percent`) is its score for where it
+can send next, not a traffic reading. On a fresh feed the glance judges each
+row with the Standby test from `$lib/streaming/link-standby` that Ingest stats
+uses: a row the sender counts as connected that moves under 2% of the bond
+while others carry shows the Standby badge in place of its rate. A row that
+is not on standby reads as carrying no data when its rate is zero, when the
+backend saw its byte counter stand still (`carrying: false`), or when the
+sender scores it 0 and it moves under 2% (keepalives only). Verdict order: any
+such row gives "A link has no stream data"; every row carrying gives
+sending; carrying and standby rows only give "Sending, standby ready" with the
+green dot; a missing rate is unknown. Waiting for a watcher's first snapshot, an explicit empty roster,
 stale sender data (the whole feed, not a single link), telemetry unavailable
 (including non-bonded transports) and a lost device connection have distinct
 copy. A replaced control socket must deliver new evidence before readings can
@@ -167,7 +175,7 @@ the live per-link table use `text-xs` as well, so no text in the card is 10 px.
 Link names are never clipped. Each line of the live table wraps on its own
 content, not on a breakpoint: the link cell never shrinks below its longest
 unbreakable word (a 15-character interface name such as `enx0c5b8f279a64` is
-108 px), and RTT, NAK and Allocation keep fixed tracks at the line's end. When
+108 px), and its readings keep fixed tracks at the line's end. When
 both no longer fit side by side, that line's readings drop below its name and
 stay in the header's columns. Long carrier names wrap rather than clamp. Below
 the session tiles, the per-link header and its rows share one card rule: from a
