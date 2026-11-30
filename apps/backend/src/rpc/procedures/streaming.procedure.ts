@@ -1414,7 +1414,8 @@ export const setConfigProcedure = liveWriteProcedure
 				applied: publicStreamIds(applied, getConfig(), false),
 				configChange: { result: "busy" },
 			};
-		const staged = marker.candidate;
+		// The restart runs on the fills too; whether they are SAVED is the commit's call.
+		const staged = { ...marker.candidate, ...marker.fills };
 		const outcome = await getApplyNowGate()
 			.dispatch({
 				...(staged.resolution == null ? {} : { resolution: staged.resolution }),

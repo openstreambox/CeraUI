@@ -49,10 +49,18 @@ const inflightMarkerSchema = z.object({
 	startedAt: z.number(),
 	candidate: stagedFieldsSchema,
 	previous: previousFieldsSchema,
-	// Candidate axes the operator never chose (`unset_only` fills). They are
-	// written only while the device still stores what it did when they were
-	// staged, so a value another session saved meanwhile is never replaced.
-	fills: z.array(z.enum(["resolution", "framerate"])).optional(),
+	// Axes the operator never chose (`unset_only` fills), kept OUT of the
+	// candidate: the restart applies them, but they are written only while the
+	// device still stores what it did when they were staged, so a value another
+	// session saved meanwhile is never replaced. Apart from the candidate, a
+	// backend that predates them commits the operator's axes alone, and the
+	// recovery verdict is judged on those axes only.
+	fills: z
+		.object({
+			resolution: z.string().optional(),
+			framerate: z.number().optional(),
+		})
+		.optional(),
 });
 export type InflightConfigMarker = z.infer<typeof inflightMarkerSchema>;
 

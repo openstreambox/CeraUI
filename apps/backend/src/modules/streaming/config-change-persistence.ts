@@ -18,24 +18,29 @@ import { noteSourceSelectionWrite } from "./sources.ts";
 type MutableConfig = Record<string, unknown>;
 
 /**
- * The candidate fields this marker may write now. Its fills keep the rule they
- * were sent with: all or nothing, and only while the device still stores the
- * source and encode axes it did when they were staged. Otherwise another
- * session saved since, and its value is kept for the next start.
+ * The fields this marker may write now: the candidate, plus its fills. The
+ * fills keep the rule they were sent with: all or nothing, and only while the
+ * device still stores the source, capture mode, pipeline and encode axes it did
+ * when they were staged. Otherwise another session saved since (a value, a
+ * source or a mode the fill was never checked against), and the fills are left
+ * out; the running stream keeps them until the next start.
  */
 function fieldsToWrite(marker: InflightConfigMarker): StagedConfigFields {
-	const fills = marker.fills ?? [];
-	if (fills.length === 0) return marker.candidate;
+	const fills = marker.fills ?? {};
+	const axes = (["resolution", "framerate"] as const).filter(
+		(axis) => fills[axis] !== undefined,
+	);
+	if (axes.length === 0) return marker.candidate;
 	const config = getConfig();
+	const { previous } = marker;
 	const unchanged =
-		config.source === marker.previous.source &&
-		config.resolution === marker.previous.resolution &&
-		config.framerate === marker.previous.framerate &&
-		fills.every((axis) => config[axis] === undefined);
-	if (unchanged) return marker.candidate;
-	const fields = { ...marker.candidate };
-	for (const axis of fills) delete fields[axis];
-	return fields;
+		config.source === previous.source &&
+		config.input_mode === previous.input_mode &&
+		config.pipeline === previous.pipeline &&
+		config.resolution === previous.resolution &&
+		config.framerate === previous.framerate &&
+		axes.every((axis) => config[axis] === undefined);
+	return unchanged ? { ...marker.candidate, ...fills } : marker.candidate;
 }
 
 function writeFields(fields: StagedConfigFields): void {

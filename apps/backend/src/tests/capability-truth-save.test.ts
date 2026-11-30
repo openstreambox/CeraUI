@@ -44,7 +44,10 @@ import {
 } from "../mocks/mock-service.ts";
 import { getConfig } from "../modules/config.ts";
 import { setApplyNowGateForTest } from "../modules/streaming/config-change-bridge.ts";
-import { clearStagedConfigChange } from "../modules/streaming/config-change-staging.ts";
+import {
+	clearStagedConfigChange,
+	getStagedConfigChange,
+} from "../modules/streaming/config-change-staging.ts";
 import {
 	initPipelines,
 	setMockHardware,
@@ -567,6 +570,83 @@ describe("streaming.setConfig — device-truth validation (todo 11a)", () => {
 				expect(config.framerate).toBe(30);
 				expect(result.applied?.framerate).toBe(30);
 				expect(result.applied).not.toHaveProperty("resolution");
+			});
+
+			test("a capture mode switched during the restart keeps the fill out", async () => {
+				// The fill was checked against the H.264 ladder; another session's
+				// mode switch commits first, so the fill was never checked there.
+				applyObservedEngineDevices([HDMI_RX]);
+				const config = getConfig();
+				config.source = "video0";
+				liveGate(() => {
+					config.input_mode = "mjpeg";
+				});
+
+				const result = await call(
+					setConfigProcedure,
+					{
+						framerate: 30,
+						apply_now: true,
+						unset_only: {
+							resolution: "1080p",
+							seen: { source: "video0", resolution: null, framerate: null },
+						},
+					},
+					{ context: makeContext() },
+				);
+				expect(result.success).toBe(true);
+				expect(config.resolution).toBeUndefined();
+				expect(config.framerate).toBe(30);
+				config.input_mode = undefined;
+			});
+
+			test("the fill stays out of the candidate an older backend would commit", async () => {
+				applyObservedEngineDevices([HDMI_RX]);
+				const config = getConfig();
+				config.source = "video0";
+				let marker: ReturnType<typeof getStagedConfigChange>;
+				const deltas = liveGate(() => {
+					marker = getStagedConfigChange();
+				});
+
+				await call(
+					setConfigProcedure,
+					{
+						framerate: 30,
+						apply_now: true,
+						unset_only: {
+							resolution: "1080p",
+							seen: { source: "video0", resolution: null, framerate: null },
+						},
+					},
+					{ context: makeContext() },
+				);
+				expect(deltas).toEqual([{ resolution: "1080p", framerate: 30 }]);
+				expect(marker?.candidate).toEqual({ framerate: 30 });
+				expect(marker?.fills).toEqual({ resolution: "1080p" });
+			});
+
+			test("a fill alone with apply_now is an ordinary next-start save", async () => {
+				applyObservedEngineDevices([HDMI_RX]);
+				const config = getConfig();
+				config.source = "video0";
+				const deltas = liveGate();
+
+				const result = await call(
+					setConfigProcedure,
+					{
+						apply_now: true,
+						unset_only: {
+							resolution: "1080p",
+							seen: { source: "video0", resolution: null, framerate: null },
+						},
+					},
+					{ context: makeContext() },
+				);
+				expect(result.success).toBe(true);
+				expect(result.configChange).toBeUndefined();
+				expect(deltas).toEqual([]);
+				expect(config.resolution).toBe("1080p");
 			});
 		});
 

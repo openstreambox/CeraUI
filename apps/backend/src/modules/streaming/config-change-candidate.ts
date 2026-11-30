@@ -58,11 +58,15 @@ export function stageApplyNowFields({
 	fills = [],
 }: StageApplyNowFieldsInput): InflightConfigMarker | undefined {
 	if (input.apply_now !== true) return undefined;
+	// Only the operator's own restart-requiring edit makes this a live change; a
+	// save whose only such axes are fills is an ordinary next-start save.
+	const isFill = (field: string) =>
+		(fills as readonly string[]).includes(field);
 	if (
 		!APPLY_NOW_FIELDS.some((field) =>
 			field === "video_codec"
 				? input.video_codec != null
-				: input[field] !== undefined,
+				: input[field] !== undefined && !isFill(field),
 		)
 	)
 		return undefined;
@@ -132,12 +136,22 @@ export function stageApplyNowFields({
 	for (const field of Object.keys(candidate))
 		Reflect.deleteProperty(input, field);
 
-	const stagedFills = fills.filter((axis) => candidate[axis] != null);
+	// The fills ride the restart but leave the candidate, which is what a crash
+	// recovery judges and what an older backend commits wholesale.
+	const stagedFills: NonNullable<InflightConfigMarker["fills"]> = {};
+	if (isFill("resolution") && typeof candidate.resolution === "string") {
+		stagedFills.resolution = candidate.resolution;
+		delete candidate.resolution;
+	}
+	if (isFill("framerate") && typeof candidate.framerate === "number") {
+		stagedFills.framerate = candidate.framerate;
+		delete candidate.framerate;
+	}
 	return {
 		attemptId: newAttemptId(),
 		startedAt: Date.now(),
 		candidate,
 		previous,
-		...(stagedFills.length === 0 ? {} : { fills: stagedFills }),
+		...(Object.keys(stagedFills).length === 0 ? {} : { fills: stagedFills }),
 	};
 }
