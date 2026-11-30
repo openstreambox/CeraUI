@@ -28,7 +28,7 @@
 <script lang="ts">
 import { m } from '@ceraui/i18n/svelte';
 import type { WifiInterface } from '@ceraui/rpc/schemas';
-import { ChevronRight, CircleOff, Router, Users } from '@lucide/svelte';
+import { Check, ChevronRight, CircleOff, Router, Users } from '@lucide/svelte';
 import InfoPopover from '$lib/components/custom/InfoPopover.svelte';
 import { Button } from '$lib/components/ui/button';
 import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
@@ -92,24 +92,26 @@ const CATEGORY_PROBE_PERCENT = { excellent: 80, good: 60, fair: 40, weak: 10 } a
 					{/snippet}
 				</DropdownMenu.Trigger>
 				<DropdownMenu.Content align="end" class="min-w-48">
-					<DropdownMenu.Label>{m["network.view.hotspotRadio"]()}</DropdownMenu.Label>
-					<DropdownMenu.RadioGroup value={hotspotTarget?.[0] ?? ''}>
-						{#each capableRadios as [id, radio] (id)}
-							<DropdownMenu.RadioItem
-								class="min-h-11 sm:min-h-8"
-								data-testid="hotspot-radio-{id}"
-								disabled={!radio.incarnation}
-								onSelect={() => { onSelect?.(id); onSetup(); }}
-								value={id}
-							>
-								<span class="min-w-0 flex-1 truncate">{hotspotRadioLabel(radio)}</span>
-								{#if hotspotIsActive(radio)}
-									<!-- The same words the card's row uses for this AP. -->
-									<span class="text-muted-foreground text-xs">{radio.transition === "activating" ? m["network.hotspot.steeringPending"]() : m["network.view.active"]()}</span>
-								{/if}
-							</DropdownMenu.RadioItem>
-						{/each}
-					</DropdownMenu.RadioGroup>
+					<!-- Plain items with a check, not RadioItem/Label: those would add
+					     menu parts nothing else in the app loads to the shared chunks. -->
+					<div class="text-muted-foreground px-1.5 py-1 text-xs font-medium" role="presentation">{m["network.view.hotspotRadio"]()}</div>
+					{#each capableRadios as [id, radio] (id)}
+						{const checked = hotspotTarget?.[0] === id}
+						<DropdownMenu.Item
+							aria-current={checked ? 'true' : undefined}
+							class="min-h-11 sm:min-h-8"
+							data-testid="hotspot-radio-{id}"
+							disabled={!radio.incarnation}
+							onSelect={() => { onSelect?.(id); onSetup(); }}
+						>
+							<span class="min-w-0 flex-1 truncate">{hotspotRadioLabel(radio)}</span>
+							{#if hotspotIsActive(radio)}
+								<!-- The same words the card's row uses for this AP. -->
+								<span class="text-muted-foreground text-xs">{radio.transition === "activating" ? m["network.hotspot.steeringPending"]() : m["network.view.active"]()}</span>
+							{/if}
+							<Check aria-hidden="true" class={checked ? 'size-4' : 'invisible size-4'} />
+						</DropdownMenu.Item>
+					{/each}
 				</DropdownMenu.Content>
 			</DropdownMenu.Root>
 		{:else}

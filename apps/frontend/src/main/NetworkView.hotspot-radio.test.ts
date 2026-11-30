@@ -62,8 +62,8 @@ async function openMenu(): Promise<HTMLElement> {
 async function checkedRadio(): Promise<string | undefined> {
 	const menu = await openMenu();
 	const checked = within(menu)
-		.queryAllByRole("menuitemradio")
-		.find((item) => item.getAttribute("aria-checked") === "true");
+		.queryAllByRole("menuitem")
+		.find((item) => item.getAttribute("aria-current") === "true");
 	await fireEvent.keyDown(menu, { key: "Escape" });
 	await vi.waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
 	return checked?.dataset.testid?.replace("hotspot-radio-", "");

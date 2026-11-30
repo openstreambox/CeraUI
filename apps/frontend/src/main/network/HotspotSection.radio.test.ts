@@ -44,9 +44,9 @@ it("asks for the radio in Set up, by row id, and opens the setup for it", async 
 	// The card itself carries no radio control; Set up asks.
 	expect(view.container.querySelector("select")).toBeNull();
 	const menu = await openRadioMenu(view);
-	const items = within(menu).getAllByRole("menuitemradio");
+	const items = within(menu).getAllByRole("menuitem");
 	// The current target is the checked one.
-	expect(items[0]?.getAttribute("aria-checked")).toBe("true");
+	expect(items[0]?.getAttribute("aria-current")).toBe("true");
 	expect(items).toHaveLength(2);
 	expect(items[1]?.textContent).toContain("wlan1");
 	// The label never prints a hardware address.

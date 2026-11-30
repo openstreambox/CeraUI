@@ -417,8 +417,8 @@ describe("the hotspot card's radio pick", () => {
 		});
 		const menu = await screen.findByRole("menu");
 		const checked = [
-			...menu.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
-		].find((item) => item.getAttribute("aria-checked") === "true");
+			...menu.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+		].find((item) => item.getAttribute("aria-current") === "true");
 		await fireEvent.keyDown(menu, { key: "Escape" });
 		await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
 		return checked?.dataset.testid?.replace("hotspot-radio-", "");
