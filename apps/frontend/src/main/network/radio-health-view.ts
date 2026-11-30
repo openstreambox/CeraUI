@@ -114,47 +114,134 @@ export function bandLabel(value: RadioMetric["value"]): string | null {
 		.replace(/\bNR\s+(?=n\d)/g, "");
 }
 
-export type SignalLevel = "high" | "medium" | "low";
+/** One word for a reading: the same three steps for signal and quality. */
+export type Grade = "good" | "fair" | "poor";
 
 /**
  * A rough guide on RSRP in dBm, the same for LTE and NR. It picks the bars and
- * the word in the readings dialog; it never produces a finding.
+ * the word; it never produces a finding.
  */
-export function signalLevel(dbm: number): SignalLevel {
-	if (dbm >= -90) return "high";
-	if (dbm >= -105) return "medium";
-	return "low";
+export function signalGrade(dbm: number): Grade {
+	if (dbm >= -90) return "good";
+	if (dbm >= -105) return "fair";
+	return "poor";
 }
 
+/** SINR or SNR in dB: 13 dB and up is good, below 0 dB is poor. */
+export function sinrGrade(db: number): Grade {
+	if (db >= 13) return "good";
+	if (db >= 0) return "fair";
+	return "poor";
+}
+
+/** RSRQ in dB: -10 dB and up is good, below -15 dB is poor. */
+export function rsrqGrade(db: number): Grade {
+	if (db >= -10) return "good";
+	if (db >= -15) return "fair";
+	return "poor";
+}
+
+export type Layer = "lte" | "nr" | "other";
+
 export interface SignalReading {
-	tech: "lte" | "nr" | "other";
+	tech: Layer;
 	dbm: number;
-	level: SignalLevel;
+	level: Grade;
+}
+
+function numberIn(
+	radio: RadioHealth,
+	unit: string,
+	...keys: string[]
+): { key: string; value: number } | undefined {
+	for (const key of keys) {
+		const metric = radio.metrics[key];
+		if (metric && typeof metric.value === "number" && metric.unit === unit)
+			return { key, value: metric.value };
+	}
+	return undefined;
+}
+
+/** Keys without an LTE or NR prefix: ModemManager's, QMI's headerless ones. */
+function genericKeys(radio: RadioHealth, name: string): string[] {
+	return Object.keys(radio.metrics).filter((key) => {
+		const [prefix, rest] = key.includes(".") ? key.split(".", 2) : ["", key];
+		return rest === name && prefix !== "lte" && prefix !== "nr";
+	});
 }
 
 /** RSRP per layer, preferring the serving-cell read over ModemManager's. */
 export function signalReadings(radio: RadioHealth): SignalReading[] {
-	const pick = (...keys: string[]): number | undefined => {
-		for (const key of keys) {
-			const metric = radio.metrics[key];
-			if (metric && typeof metric.value === "number" && metric.unit === "dBm")
-				return metric.value;
-		}
-		return undefined;
-	};
 	const out: SignalReading[] = [];
-	const lte = pick("lte.rsrp");
-	const nr = pick("nr.rsrp");
-	if (lte !== undefined)
-		out.push({ tech: "lte", dbm: lte, level: signalLevel(lte) });
-	if (nr !== undefined)
-		out.push({ tech: "nr", dbm: nr, level: signalLevel(nr) });
+	for (const tech of ["lte", "nr"] as const) {
+		const hit = numberIn(radio, "dBm", `${tech}.rsrp`);
+		if (hit) out.push({ tech, dbm: hit.value, level: signalGrade(hit.value) });
+	}
 	if (out.length === 0) {
-		const any = pick("mm.rsrp", "rsrp");
-		if (any !== undefined)
-			out.push({ tech: "other", dbm: any, level: signalLevel(any) });
+		const hit = numberIn(radio, "dBm", ...genericKeys(radio, "rsrp"));
+		if (hit)
+			out.push({
+				tech: "other",
+				dbm: hit.value,
+				level: signalGrade(hit.value),
+			});
 	}
 	return out;
+}
+
+export interface QualityReading {
+	tech: Layer;
+	db: number;
+	level: Grade;
+	/** The metric behind the word, for the readings list. */
+	key: string;
+}
+
+/**
+ * One quality figure per layer: SINR (or SNR) in dB when the modem gives it,
+ * else RSRQ. A raw, unscaled value never gets a word; it stays in the readings.
+ */
+export function qualityReadings(radio: RadioHealth): QualityReading[] {
+	const pick = (keys: {
+		sinr: string[];
+		rsrq: string[];
+	}): Omit<QualityReading, "tech"> | undefined => {
+		const sinr = numberIn(radio, "dB", ...keys.sinr);
+		if (sinr)
+			return { db: sinr.value, level: sinrGrade(sinr.value), key: sinr.key };
+		const rsrq = numberIn(radio, "dB", ...keys.rsrq);
+		if (rsrq)
+			return { db: rsrq.value, level: rsrqGrade(rsrq.value), key: rsrq.key };
+		return undefined;
+	};
+	const out: QualityReading[] = [];
+	for (const tech of ["lte", "nr"] as const) {
+		const hit = pick({
+			sinr: [`${tech}.sinr`, `${tech}.snr`],
+			rsrq: [`${tech}.rsrq`],
+		});
+		if (hit) out.push({ tech, ...hit });
+	}
+	if (out.length === 0) {
+		const hit = pick({
+			sinr: [...genericKeys(radio, "sinr"), ...genericKeys(radio, "snr")],
+			rsrq: genericKeys(radio, "rsrq"),
+		});
+		if (hit) out.push({ tech: "other", ...hit });
+	}
+	return out;
+}
+
+/** The modem's LTE transmit power in dBm, when it reports one. */
+export function transmitPower(radio: RadioHealth): number | null {
+	return numberIn(radio, "dBm", "lteTxPower")?.value ?? null;
+}
+
+/** The best signal across layers: the one word the status line uses. */
+export function bestSignal(radio: RadioHealth): Grade | null {
+	const order: Grade[] = ["good", "fair", "poor"];
+	const levels = signalReadings(radio).map((reading) => reading.level);
+	return order.find((grade) => levels.includes(grade)) ?? null;
 }
 
 /**
@@ -204,4 +291,23 @@ export function formatValue(metric: RadioMetric): string | null {
 	if (typeof metric.value === "number" && metric.unit && metric.unit !== "band")
 		return `${metric.value} ${metric.unit}`;
 	return String(metric.value);
+}
+
+/**
+ * A source string as the readings list shows it: anything after ";" is a note
+ * for whoever reads the backend code ("interface tx_bytes delta; zero payload
+ * is not radio silence"), not part of where the value came from.
+ */
+export function plainSource(source: string): string {
+	return source.split(";", 1)[0]?.trim() ?? source;
+}
+
+/**
+ * A reading worth a row: one with a value, or one that could not be read for a
+ * stated reason. A slot nothing reported (`not-observed`, or a null value with
+ * no reason) is left out and only named in the "not reported" line.
+ */
+export function isObserved(metric: RadioMetric): boolean {
+	if (metric.value !== null) return true;
+	return splitSourceReason(metric.source).reason !== null;
 }
