@@ -15,8 +15,9 @@
  *   shows it installed at or above its offered version (the readback
  *   `system.updateOutcome` uses);
  * - when a complete check finds none pending (dpkg showing any stored offer
- *   installed) or exactly the set the user dismissed: then no copy any tab
- *   holds can be of another pending offer.
+ *   installed, or apt's own candidate for each of its packages no longer the
+ *   offered version) or exactly the set the user dismissed: then no copy any
+ *   tab holds can be of another pending offer.
  * Unknown always keeps the offer. Only a check writes the record. Contract:
  * apps/backend/docs/agents/a-persistent-notification-must-be-retractable.md.
  */
@@ -442,6 +443,7 @@ function readRecord(path: string) {
  */
 export async function reconcileCeraliveUpdateNotice(
 	verdict: CeraliveVerdict,
+	run?: AptRun,
 ): Promise<void> {
 	if (verdict === "unknown") {
 		logger.warn("CeraLive update notice unchanged: check not complete");
@@ -449,9 +451,21 @@ export async function reconcileCeraliveUpdateNotice(
 	}
 	if (verdict.length === 0) {
 		const standing = latest?.offer;
-		// "None pending" proves nothing about an offer dpkg does not show installed
-		// (held back, pinned away, withdrawn from the archive): it stays.
-		if (standing && !(await provenInstalled(standing))) return;
+		// "None pending" alone proves nothing about an offer dpkg does not show
+		// installed. It retires only on apt's own word that Install no longer
+		// takes it (pinned to another version, held at the installed one,
+		// withdrawn from the archive); without that it stays.
+		if (
+			standing &&
+			!(await provenInstalled(standing, false)) &&
+			!(await provenNotOffered(standing, run))
+		) {
+			logger.info(
+				"CeraLive update notice kept: dpkg does not show the offer and apt still offers it",
+				{ offer: dismissalKey(standing) },
+			);
+			return;
+		}
 		if (!persist(null)) return;
 		// Sent on every complete check, so a connected tab that missed one still hears it.
 		withdraw("a complete check found none pending");
@@ -491,6 +505,7 @@ function showing(offer: readonly OfferedPackage[]): boolean {
 // version, and `offer` is still the current one. Never throws.
 async function provenInstalled(
 	offer: readonly OfferedPackage[],
+	logKept = true,
 ): Promise<boolean> {
 	let proven = false;
 	try {
@@ -502,12 +517,49 @@ async function provenInstalled(
 			error: error instanceof Error ? error.message : String(error),
 		});
 	}
-	if (!proven)
+	if (!proven && logKept)
 		logger.info("CeraLive update notice kept: dpkg does not show the offer", {
 			offer: dismissalKey(offer),
 		});
 	// A check that recorded a newer verdict while dpkg was read wins.
 	return proven && latest?.offer === offer;
+}
+
+/**
+ * apt's own candidate for every instance of `offer` is another version, or
+ * none: Install no longer takes the offer. Read-only `apt-cache policy`, run
+ * by the check that found none pending; a failed or unparsable read, or one
+ * instance still the candidate, is no proof. `offer` must still be the current
+ * one. Never throws.
+ */
+async function provenNotOffered(
+	offer: readonly OfferedPackage[],
+	run: AptRun | undefined,
+): Promise<boolean> {
+	if (run === undefined) return false;
+	try {
+		for (const { name, arch, version } of offer) {
+			const policy = await run([
+				"/usr/bin/apt-cache",
+				"policy",
+				arch === "all" ? name : `${name}:${arch}`,
+			]);
+			const candidate = /^\s*Candidate:\s*(\S+)/m.exec(policy.stdout)?.[1];
+			if (
+				policy.exitCode !== 0 ||
+				candidate === undefined ||
+				candidate === version
+			)
+				return false;
+		}
+	} catch (error) {
+		logger.warn("CeraLive update notice: apt candidate unreadable", {
+			error: error instanceof Error ? error.message : String(error),
+		});
+		return false;
+	}
+	// A check that recorded a newer verdict while apt was read wins.
+	return latest?.offer === offer;
 }
 
 /**

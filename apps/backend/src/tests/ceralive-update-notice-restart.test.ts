@@ -2532,15 +2532,17 @@ test(
 			await backend.close();
 		}
 		// Control: the record is read. Under a check that finds nothing pending while dpkg shows
-		// cerastream 1, a refused record holds no offer, so "none" withdraws; the valid record's
-		// offer of 2 is not installed, so it stays.
+		// cerastream 1 and apt's candidate is still 2, a refused record holds no offer, so "none"
+		// withdraws; the valid record's offer of 2 is neither installed nor gone, so it stays.
 		for (const [kind, text, expected] of [
 			["corrupt", "{", [[], []]],
 			["valid", JSON.stringify(valid), [[NOTICE], [NOTICE]]],
 		] as const) {
 			await writeFile(record, text);
 			const control = await olderBackendTabs();
-			const backend = await Backend.start({ apt: settled("1") });
+			const backend = await Backend.start({
+				apt: { installed: [cerastream("1", "2")] },
+			});
 			await reconnect(backend, control);
 			expect([kind, removals(control)]).toEqual([kind, [0, 0]]);
 			await backend.check();

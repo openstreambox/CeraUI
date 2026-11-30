@@ -826,6 +826,7 @@ async function getCapableUpdateSize(
 					keptBackNames(simulation.stdout),
 					result.withheld,
 				),
+				(argv) => runAptCommand(argv, APT_DISCOVERY_TIMEOUT_MS),
 			);
 		return null;
 	} catch (error) {
@@ -1175,6 +1176,7 @@ async function getSoftwareUpdateSize(
 				refresh,
 				(argv) => runAptCommand(argv, APT_DISCOVERY_TIMEOUT_MS),
 			),
+			(argv) => runAptCommand(argv, APT_DISCOVERY_TIMEOUT_MS),
 		);
 
 	return null;

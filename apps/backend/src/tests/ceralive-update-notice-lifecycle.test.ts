@@ -1302,8 +1302,8 @@ const incomplete: readonly [
 		"both",
 	],
 	[
-		"nothing pending while dpkg shows the offered package still below the offer",
-		{ installed: [cerastream("1", { installed: "1" })] },
+		"nothing pending while dpkg shows the offered package still below the offer and apt's candidate is still the offer",
+		{ installed: [cerastream("2", { installed: "1" })] },
 		"both",
 	],
 	[
@@ -1540,6 +1540,9 @@ for (const capable of [false, true])
 			offerB: () => check({ upgradable: [cerastream("3")] }),
 			noneInstalled: () => check(installedRelease),
 			noneBelow: () =>
+				check({ installed: [cerastream("2", { installed: "1" })] }),
+			// A pin holds cerastream at the installed 1: apt's candidate is no longer the offer.
+			noneHeld: () =>
 				check({ installed: [cerastream("1", { installed: "1" })] }),
 			failingRefresh: () =>
 				check({
@@ -1654,9 +1657,15 @@ for (const capable of [false, true])
 				"kept",
 			],
 			[
-				"nothing pending while dpkg shows the offer below",
+				"nothing pending while dpkg shows the offer below and apt still offers it",
 				["offerA", "noneBelow"],
 				"kept",
+				"kept",
+			],
+			[
+				"nothing pending while a pin holds the installed version",
+				["offerA", "noneHeld"],
+				"removed",
 				"kept",
 			],
 			[
@@ -1757,4 +1766,79 @@ for (const capable of [false, true])
 					state(legacyTab(replayFrames(), [NOTICE])),
 				]).toEqual([connected, connected, login, login]);
 			});
+	});
+
+for (const capable of [false, true])
+	describe(`${capable ? "capable" : "legacy"} image: an offer apt no longer takes`, () => {
+		beforeEach(async () => {
+			if (capable) await useCapableImage();
+		});
+
+		test("a pin holding the installed version retires the offer on the next complete check", async () => {
+			// Given cerastream 2 offered, shown and recorded.
+			await check({ upgradable: [cerastream("2")] });
+			expect(notificationExists(NOTICE)?.dismissalKey).toBe(
+				"update:cerastream:arm64=2",
+			);
+			// When a pin holds cerastream at the installed 1, so apt offers nothing.
+			await check({ installed: [cerastream("1", { installed: "1" })] });
+			// Then apt's own candidate was read for that exact instance, the offer is
+			// withdrawn from connected tabs and the record says none.
+			expect(seen).toContainEqual([
+				"/usr/bin/apt-cache",
+				"policy",
+				"cerastream:arm64",
+			]);
+			expect(liveRemovals()).toEqual([NOTICE]);
+			expect(notificationExists(NOTICE)).toBeUndefined();
+			expect(await recorded()).toEqual({ version: 8, offer: null });
+		});
+
+		test("an offer withdrawn from the archive retires it", async () => {
+			await check({ upgradable: [cerastream("2")] });
+			// When the archive no longer carries any cerastream candidate.
+			await check({ installed: [cerastream("(none)", { installed: "1" })] });
+			expect(liveRemovals()).toEqual([NOTICE]);
+			expect(await recorded()).toEqual({ version: 8, offer: null });
+		});
+
+		test("apt's candidate still the offered version keeps it", async () => {
+			await check({ upgradable: [cerastream("2")] });
+			const before = await readFile(join(dir, "offer.json"), "utf8");
+			// When nothing is pending, dpkg shows 1, and apt's candidate is still 2.
+			await check({ installed: [cerastream("2", { installed: "1" })] });
+			expect(liveRemovals()).toEqual([]);
+			expect(notificationExists(NOTICE)?.dismissalKey).toBe(
+				"update:cerastream:arm64=2",
+			);
+			expect(await readFile(join(dir, "offer.json"), "utf8")).toBe(before);
+		});
+
+		test("a candidate read that fails is no proof and keeps the offer", async () => {
+			await check({ upgradable: [cerastream("2")] });
+			const before = await readFile(join(dir, "offer.json"), "utf8");
+			await check({
+				installed: [cerastream("1", { installed: "1" })],
+				policyFails: ["cerastream:arm64"],
+			});
+			expect(liveRemovals()).toEqual([]);
+			expect(notificationExists(NOTICE)?.dismissalKey).toBe(
+				"update:cerastream:arm64=2",
+			);
+			expect(await readFile(join(dir, "offer.json"), "utf8")).toBe(before);
+		});
+
+		test("one instance of a two-package offer still the candidate keeps the whole offer", async () => {
+			await check(bothPending);
+			const before = await readFile(join(dir, "offer.json"), "utf8");
+			// When cerastream is held at 1 but srtla 1.1 is still apt's candidate, not installed.
+			await check({
+				installed: [
+					cerastream("1", { installed: "1" }),
+					srtla("1.1", { installed: "1.0" }),
+				],
+			});
+			expect(liveRemovals()).toEqual([]);
+			expect(await readFile(join(dir, "offer.json"), "utf8")).toBe(before);
+		});
 	});
