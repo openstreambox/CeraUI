@@ -87,8 +87,6 @@ import { collectMemory, type MemoryStats } from "./collectors/memory.ts";
 import { recordDeviceStatsSnapshot } from "./device-stats-snapshot.ts";
 import { getSensors } from "./sensors.ts";
 
-export { type NetDevCounters, parseProcNetDev };
-
 /** Broadcast cadence for the `device-stats` event. */
 export const DEVICE_STATS_INTERVAL_MS = 5000;
 

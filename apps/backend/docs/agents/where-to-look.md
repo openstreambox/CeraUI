@@ -85,7 +85,7 @@ Retirement (image-building-pipeline PR #115): the dispatcher rules and policy-ro
 | **Network-ingest operator enable/disable (topology-aware desired-state + systemctl apply + boot reconcile)** | `modules/network/network-ingest-control.ts` |
 | Gateway-active probe seam (blocks rtmp/srt `streaming.start` until the gateway is up; fail-safe default) | `modules/streaming/gateway-availability.ts` |
 | Same-subnet detection (`same_subnet_group`, informational, AP-excluded) | `modules/network/network-interfaces.ts` (`netIfBuildMsg`) |
-| Measured per-interface throughput (`tx_bps`/`rx_bps`, bits/s) | `modules/network/network-interfaces.ts` (`computeInterfaceRate`, `processIfconfigOutput`) |
+| Measured per-interface throughput (`tx_bps`/`rx_bps`, bits/s) | `modules/network/network-interfaces.ts` (`computeInterfaceRate`, `processIfconfigOutput`); counters from `/proc/net/dev` via `modules/network/netdev-counters.ts` |
 | WiFi AP-vs-client classification (`isApMode`, `activeConn`/`activeMode`) | `modules/wifi/wifi-hotspot-types.ts` + `modules/wifi/wifi-interfaces.ts` |
 | **The ONE per-adapter WiFi lock key (permanent MAC) every mutation acquires — RPC layer AND hotspot transactions** | `modules/wifi/wifi-adapter-lock.ts` (`wifiAdapterLockKey`, `wifiAdapterLockKeyForDeviceId`, `wifiAdapterLockKeyForConnectionUuid`, `withWifiAdapterLock`); contract below → EVERY WIFI MUTATION SHARES ONE ADAPTER LOCK |
 | WiFi scan coalescing + Forget removing EVERY same-SSID profile | `modules/wifi/wifi-connections.ts` (`wifiRescan`) + `modules/wifi/wifi.ts` (`savedAll`, `wifiSiblingConnections`, `wifiForget`); contract below → A SCAN IS COALESCED, AND FORGET REMOVES THE NETWORK |

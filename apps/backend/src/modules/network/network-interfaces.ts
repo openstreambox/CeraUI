@@ -963,6 +963,7 @@ function syncNetifState(): void {
 			up: i.enabled,
 			tp: i.tp,
 			txb: i.txb,
+			rxb: i.rxb,
 			error: i.error,
 		};
 	}
@@ -1524,6 +1525,13 @@ async function readNetifSample(generation: number) {
 		}
 	}
 	const entries = parseIfconfigEntries(await run("ifconfig", ["-a"]));
+	// A name first seen here gets its bracket before the counter read, so
+	// counters read from a netdev that is replaced meanwhile are never kept.
+	for (const { name } of entries) {
+		if (!isNetifRosterName(name) || before.has(name)) continue;
+		before.set(name, readNetdevWitness(name));
+		lifetimes.set(name, netdevLifetime(name));
+	}
 	const counters = await netdevCounterSource.read();
 	// A superseded sample observes nothing: a newer poll may already have
 	// handled what this one saw.
@@ -1740,10 +1748,11 @@ function publishIfconfigEntries(
 				usbObservedNames.add(name);
 			polledNames.add(name);
 			const previous = replaced ? undefined : current;
-			// Counters from a different source are no baseline: ifconfig's 0 and
-			// the kernel's total would read as a reset or a multi-gigabit spike.
+			// Only a sample from the same counter source is a baseline: ifconfig's 0
+			// and the kernel's total would read as a reset or a multi-gigabit spike,
+			// and a monitor placeholder's 0 was never sampled at all.
 			const baseline =
-				previous &&
+				previous?.sampledAt !== undefined &&
 				(previous.kernelCounters === true) === (kernel !== undefined)
 					? previous
 					: undefined;

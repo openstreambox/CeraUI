@@ -10,6 +10,8 @@ export type NetifState = Record<
 		up: boolean;
 		tp: number;
 		txb: number;
+		/** RX byte counter, so a change in received traffic alone is published. */
+		rxb?: number;
 		error: number;
 	}
 >;

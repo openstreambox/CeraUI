@@ -13,26 +13,33 @@ import { afterEach, expect, jest, spyOn, test } from "bun:test";
 
 import { netdevCounterSource } from "../modules/network/netdev-counters.ts";
 import {
+	getNetworkInterfaces,
+	handleNetifMonitorEvent,
 	netIfBuildMsg,
 	resetNetifSnapshotForTest,
 	updateNetif,
 } from "../modules/network/network-interfaces.ts";
 import { resetUsbNetMarkers } from "../modules/network/router-cellular-scan.ts";
+import { reconcileNetif } from "../modules/network/state/netif-state.ts";
 import { stopWifiUpdateLoopForTest } from "../modules/wifi/wifi-interfaces.ts";
 import { firstSightScan } from "./helpers/bond-first-sight-fixture.ts";
 
 // A full-length MAC-derived name, as the kernel gives a USB RNDIS netdev.
 const LONG = "enx000011121314";
-// What net-tools prints for that name, whatever the kernel's counters say.
-const LONG_IFCONFIG = [
-	`${LONG}: flags=4163<UP,BROADCAST,RUNNING,MULTICAST>  mtu 1500`,
-	"        inet 10.64.12.34  netmask 255.255.255.0  broadcast 10.64.12.255",
-	"        ether 00:00:11:12:13:14  txqueuelen 1000  (Ethernet)",
-	"        RX packets 0  bytes 0 (0.0 B)",
-	"        RX errors 0  dropped 0  overruns 0  frame 0",
-	"        TX packets 0  bytes 0 (0.0 B)",
-	"        TX errors 0  dropped 0 overruns 0  carrier 0  collisions 0",
-].join("\n");
+// An ifconfig stanza for that name. net-tools prints zero counters for it,
+// whatever the kernel's say; other values test the fallback.
+function longIfconfig(txBytes = 0, rxBytes = 0): string {
+	return [
+		`${LONG}: flags=4163<UP,BROADCAST,RUNNING,MULTICAST>  mtu 1500`,
+		"        inet 10.64.12.34  netmask 255.255.255.0  broadcast 10.64.12.255",
+		"        ether 00:00:11:12:13:14  txqueuelen 1000  (Ethernet)",
+		`        RX packets 1  bytes ${rxBytes} (0.0 B)`,
+		"        RX errors 0  dropped 0  overruns 0  frame 0",
+		`        TX packets 1  bytes ${txBytes} (0.0 B)`,
+		"        TX errors 0  dropped 0 overruns 0  carrier 0  collisions 0",
+	].join("\n");
+}
+const LONG_IFCONFIG = longIfconfig();
 
 afterEach(() => {
 	stopWifiUpdateLoopForTest();
@@ -44,10 +51,19 @@ afterEach(() => {
 function kernelCounters() {
 	const counters = new Map<string, { rx: number; tx: number }>();
 	let readable = true;
-	spyOn(netdevCounterSource, "read").mockImplementation(async () =>
-		readable ? new Map(counters) : undefined,
-	);
+	let duringRead: (() => void) | undefined;
+	spyOn(netdevCounterSource, "read").mockImplementation(async () => {
+		const snapshot = readable ? new Map(counters) : undefined;
+		const hook = duringRead;
+		duringRead = undefined;
+		hook?.();
+		return snapshot;
+	});
 	return {
+		/** Run once while the next counter read is in flight. */
+		duringRead: (hook: () => void) => {
+			duringRead = hook;
+		},
 		set: (name: string, tx: number, rx: number) =>
 			counters.set(name, { tx, rx }),
 		setReadable: (value: boolean) => {
@@ -56,8 +72,8 @@ function kernelCounters() {
 	};
 }
 
-async function polledFixture() {
-	const scan = firstSightScan(LONG_IFCONFIG, {
+async function polledFixture(output = LONG_IFCONFIG) {
+	const scan = firstSightScan(output, {
 		blocked: [],
 		buses: { [LONG]: "usb" },
 		indexed: true,
@@ -117,16 +133,76 @@ test("a counter source change starts a new baseline instead of a spike", async (
 
 test("a name missing from the kernel counters falls back to ifconfig's text", async () => {
 	const kernel = kernelCounters();
-	const scan = await polledFixture();
+	const scan = await polledFixture(longIfconfig(5_000, 1_000));
 
 	// Readable, but the netdev is absent from this snapshot (a removal race).
 	await updateNetif();
 	scan.clock.now += 1_000;
+	scan.setOutput(longIfconfig(130_000, 26_000));
 	await updateNetif();
-	expect(netIfBuildMsg()[LONG]?.tx_bps).toBe(0);
+	expect(netIfBuildMsg()[LONG]?.tp).toBe(125_000);
+	expect(netIfBuildMsg()[LONG]?.tx_bps).toBe(1_000_000);
+	expect(netIfBuildMsg()[LONG]?.rx_bps).toBe(200_000);
 
+	// The kernel's counters return: a new baseline, then their own rate.
 	kernel.set(LONG, 467_000_000, 21_000_000);
 	scan.clock.now += 1_000;
 	await updateNetif();
+	expect(netIfBuildMsg()[LONG]?.tp).toBe(0);
 	expect(netIfBuildMsg()[LONG]?.tx_bps).toBe(0);
+	kernel.set(LONG, 467_250_000, 21_000_000);
+	scan.clock.now += 1_000;
+	await updateNetif();
+	expect(netIfBuildMsg()[LONG]?.tx_bps).toBe(2_000_000);
+});
+
+test("a monitor placeholder is no baseline for the first poll's delta", async () => {
+	kernelCounters();
+	const scan = await polledFixture(longIfconfig(467_000_000, 21_000_000));
+	scan.setIndex(LONG, 7);
+
+	// The netdev comes up before the first poll; the kernel snapshot misses it.
+	handleNetifMonitorEvent({
+		type: "device-state",
+		device: LONG,
+		state: "connected",
+	});
+	expect(getNetworkInterfaces()[LONG]?.txb).toBe(0);
+	scan.clock.now += 1_000;
+	await updateNetif();
+
+	expect(netIfBuildMsg()[LONG]?.tp).toBe(0);
+	expect(netIfBuildMsg()[LONG]?.tx_bps).toBe(0);
+});
+
+test("counters read while a first-seen name is replaced are not kept", async () => {
+	const kernel = kernelCounters();
+	const scan = await polledFixture();
+	// No address listing: the name is first seen in ifconfig's output.
+	scan.setIpUnavailable();
+	scan.setIndex(LONG, 7);
+
+	// The first read still sees the old netdev's counters; the name then
+	// belongs to a new netdev, which the retried sample reads.
+	kernel.set(LONG, 1_000, 0);
+	kernel.duringRead(() => {
+		scan.setNode(LONG, 99);
+		kernel.set(LONG, 80_000_000, 0);
+	});
+	await updateNetif();
+	expect(getNetworkInterfaces()[LONG]?.txb).toBe(80_000_000);
+
+	scan.clock.now += 1_000;
+	kernel.set(LONG, 80_125_000, 0);
+	await updateNetif();
+	expect(netIfBuildMsg()[LONG]?.tx_bps).toBe(1_000_000);
+});
+
+test("a change in received bytes alone is published", () => {
+	const row = { up: true, tp: 0, txb: 1_000, error: 0 };
+	const diff = reconcileNetif(
+		{ [LONG]: { ...row, rxb: 26_000 } },
+		{ [LONG]: { ...row, rxb: 1_000 } },
+	);
+	expect(diff.changed.map((entry) => entry.name)).toEqual([LONG]);
 });
