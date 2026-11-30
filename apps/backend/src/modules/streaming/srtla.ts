@@ -426,6 +426,11 @@ export async function publishSrtlaBond(
 			entries,
 			{
 				...writerDeps,
+				onReplaced: () => {
+					writerDeps.onReplaced?.();
+					noteBondRowsInDoubt();
+					requestBondReread();
+				},
 				prepareEntries: async (submitted) => {
 					const prepared =
 						(await writerDeps.prepareEntries?.(submitted)) ?? submitted;

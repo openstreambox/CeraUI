@@ -154,6 +154,77 @@ const logged = (spy: Mock<(...args: unknown[]) => unknown>, text: string) =>
 	spy.mock.calls.some(([message]) => String(message).includes(text));
 
 describe("a publication that stays stale", () => {
+	test("an ordinary rename failure removes its staged temp", async () => {
+		const fs = memoryFs();
+		const removed: string[] = [];
+		const deps = {
+			...fs.deps,
+			renameFile: async (from: string) => {
+				throw Object.assign(new Error(`EIO ${from}`), { code: "EIO" });
+			},
+			removeFile: async (path: string) => {
+				removed.push(path);
+				await fs.deps.removeFile(path);
+			},
+		};
+		expect(await publishBondMapping(link("eth0"), deps)).toMatchObject({
+			ok: false,
+			reason: "ips_write_failed",
+		});
+		expect(removed.some((path) => path.endsWith(".tmp"))).toBe(true);
+		expect(
+			[...fs.files.keys()].filter((path) => path.endsWith(".tmp")),
+		).toEqual([]);
+	});
+
+	test("a republication whose netdev was replaced is not retried and asks for a reread", async () => {
+		const fs = memoryFs();
+		await publishBondMapping(link("eth0", "192.0.2.1"), fs.deps);
+		let replaced = false;
+		let rereads = 0;
+		let renames = 0;
+		let stalls = 1;
+		const deps = {
+			...fs.deps,
+			retryDelaysMs: [10],
+			onReplaced: () => {
+				rereads += 1;
+			},
+			writeFile: async (path: string, bytes: string) => {
+				if (stalls > 0 && path.startsWith(IPS)) {
+					stalls -= 1;
+					await Bun.sleep(60); // past the deadline: the caller hears timed_out
+				}
+				await fs.deps.writeFile(path, bytes);
+			},
+			renameFile: async (from: string, to: string) => {
+				renames += 1;
+				await fs.deps.renameFile(from, to);
+			},
+		};
+		const receipt = publishBondMapping(
+			link("eth0", "192.0.2.2"),
+			deps,
+			() => !replaced,
+		);
+		expect(await receipt).toMatchObject({ ok: false, reason: "timed_out" });
+		// The netdev is replaced before the writer's own republication renames.
+		replaced = true;
+		await eventually(() => rereads > 0);
+		const after = renames;
+		await Bun.sleep(80);
+		expect(rereads).toBe(1);
+		expect(renames).toBe(after);
+		expect(getBindMapPublicationHealth()).toMatchObject({
+			stale: true,
+			retryScheduled: false,
+		});
+		// No staged temp outlives the refused attempt.
+		expect(
+			[...fs.files.keys()].filter((path) => path.endsWith(".tmp")),
+		).toEqual([]);
+	});
+
 	test("a republication that also times out is retried until the newest snapshot lands", async () => {
 		const fs = memoryFs();
 		// What the previous session left on disk.
