@@ -178,6 +178,15 @@ describe("notificationForTransition — names the cause behind `degraded`", () =
 		expect(n?.key).toBe("notifications.streamHealthLinksDegraded");
 	});
 
+	it("names the receiver, not the camera, when the box's output is backed up", () => {
+		const n = notificationForTransition("healthy", "degraded", {
+			component: "receiver",
+			detail: "Nothing is reaching the relay server or receiver",
+		});
+		expect(n?.key).toBe("notifications.streamHealthReceiverUnreachable");
+		expect(n?.name).toBe("stream-health-degraded");
+	});
+
 	it("keeps ONE toast name across causes so a frames→links flap replaces, never stacks", () => {
 		const frames = notificationForTransition("healthy", "degraded", {
 			component: "frames",
@@ -273,6 +282,30 @@ describe("isVideoSignalLost", () => {
 
 	it("stays silent before the first broadcast", () => {
 		expect(isVideoSignalLost(null)).toBe(false);
+	});
+
+	it("stays silent when the backend says nothing reaches the receiver", () => {
+		// The field case: the far end stopped taking data, the engine spooled
+		// its output and the frame counter stopped behind it. The source is
+		// fine, so "check the cable" would point at the wrong end.
+		expect(
+			isVideoSignalLost(
+				rollup({
+					reason: {
+						component: "receiver",
+						detail: "Nothing is reaching the relay server or receiver",
+					},
+					bond: { linkCount: 2, activeLinks: 0, activity_unknown: true },
+				}),
+			),
+		).toBe(false);
+		expect(
+			isVideoSignalLost(
+				rollup({
+					reason: { component: "frames", detail: "No frames advancing" },
+				}),
+			),
+		).toBe(true);
 	});
 });
 

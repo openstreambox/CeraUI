@@ -38,6 +38,16 @@ export async function readClientUploadCounters(
 	return counters;
 }
 
+/**
+ * The startup hold after this backend restarted within a boot: nothing was
+ * seen yet, the box only waits out the evidence the previous process lost.
+ * The same line answers a Software Updates check the hold refuses.
+ */
+export const CARRYING_RESTART_HOLD = {
+	key: "notifications.clientCarryingRestartHold",
+	msg: "CeraUI just restarted; updates, restarts and power-off resume in about 2 minutes.",
+} as const;
+
 let published: string | undefined;
 let markerProtected: boolean | undefined;
 function publishCarrying(): void {
@@ -57,14 +67,18 @@ function publishCarrying(): void {
 	const key =
 		state === "streaming"
 			? "notifications.clientCarrying"
-			: setup.engine === "none" && startup
-				? "live.phone.carryingChecking"
+			: startup
+				? setup.engine === "none"
+					? "live.phone.carryingChecking"
+					: CARRYING_RESTART_HOLD.key
 				: "notifications.clientCarryingUnknown";
 	const message =
 		state === "streaming"
 			? "The box is carrying client traffic. Updates, restarts, power-off and idle link changes will wait."
-			: setup.engine === "none" && startup
-				? "The box is checking whether a device is sending through it. Updates and restarts wait; you can power off after confirming the interruption."
+			: startup
+				? setup.engine === "none"
+					? "The box is checking whether a device is sending through it. Updates and restarts wait; you can power off after confirming the interruption."
+					: CARRYING_RESTART_HOLD.msg
 				: "The box is checking client activity. Updates, restarts, power-off and idle link changes will wait.";
 	notificationBroadcast(
 		"client-carrying",

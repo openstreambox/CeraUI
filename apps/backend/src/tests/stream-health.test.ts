@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 
 import { call } from "@orpc/server";
 import {
 	broadcastHealthIfChanged,
+	collectLivenessSources,
 	deriveFramesAdvancing,
 	deriveStreamHealth,
 	HEALTH_EVENT_TYPE,
@@ -10,6 +11,8 @@ import {
 	resetHealthBroadcastState,
 	setLivenessSourcesForTest,
 } from "../modules/streaming/health.ts";
+import * as streaming from "../modules/streaming/streaming.ts";
+import * as engine from "../modules/streaming/streaming-engine.ts";
 import { addClient, removeClient } from "../rpc/events.ts";
 import { streamHealthProcedure } from "../rpc/procedures/streaming.procedure.ts";
 import type { AppWebSocket, RPCContext } from "../rpc/types.ts";
@@ -112,6 +115,56 @@ describe("deriveStreamHealth — tri-state derivation", () => {
 		expect(h.state).toBe("degraded");
 		expect(h.process.alive).toBe(true);
 		expect(h.frames.advancing).toBe(false);
+	});
+
+	test("stalled frames name the cable only when nothing says the output is backed up", () => {
+		expect(deriveStreamHealth(FRAME_STALL).reason).toEqual({
+			component: "frames",
+			detail: "No frames advancing",
+		});
+		// The engine spools its output while the relay server or receiver
+		// takes nothing, and its encoder stalls behind it: the source is fine.
+		const blocked = deriveStreamHealth({
+			...FRAME_STALL,
+			bondActivityUnknown: true,
+			egressBlocked: true,
+		});
+		expect(blocked.state).toBe("degraded");
+		expect(blocked.reason).toEqual({
+			component: "receiver",
+			detail: "Nothing is reaching the relay server or receiver",
+		});
+		// Frames that still advance are not stalled behind the output.
+		expect(deriveStreamHealth({ ...HEALTHY, egressBlocked: true }).state).toBe(
+			"healthy",
+		);
+		// A lost source still wins over a backed-up output.
+		expect(
+			deriveStreamHealth({
+				...FRAME_STALL,
+				captureState: "standby",
+				egressBlocked: true,
+			}).reason?.component,
+		).toBe("capture");
+	});
+
+	test("the engine's store-and-forward report reaches the live sources", () => {
+		let buffering: unknown = { active: true, spooled_bytes: 32_100 };
+		const live = spyOn(streaming, "getIsStreaming").mockReturnValue(true);
+		const backend = spyOn(engine, "getStreamingBackend").mockReturnValue({
+			getTelemetry: () => ({ buffering }),
+		} as unknown as ReturnType<typeof engine.getStreamingBackend>);
+		try {
+			expect(collectLivenessSources().egressBlocked).toBe(true);
+			buffering = { active: false };
+			expect(collectLivenessSources().egressBlocked).toBeUndefined();
+			// An engine without the feature reports nothing.
+			buffering = undefined;
+			expect(collectLivenessSources().egressBlocked).toBeUndefined();
+		} finally {
+			backend.mockRestore();
+			live.mockRestore();
+		}
 	});
 
 	test("degraded when one bond link is down", () => {

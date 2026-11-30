@@ -32,7 +32,10 @@ test("a backend restart stays protected and repeated reports do not rewrite the 
 		).toHaveLength(1);
 		expect(
 			broadcast.mock.calls.find(([name]) => name === "client-carrying")?.[7],
-		).toBe("notifications.clientCarryingUnknown");
+		).toBe("notifications.clientCarryingRestartHold");
+		expect(
+			broadcast.mock.calls.find(([name]) => name === "client-carrying")?.[2],
+		).toContain("just restarted");
 		expect(getCarryingLiveness()).toBe("unknown");
 		await tickCarrying();
 		expect(getCarryingLiveness()).not.toBe("idle");
@@ -55,6 +58,12 @@ test("a backend restart stays protected and repeated reports do not rewrite the 
 				"status",
 				{ carrying: { state: "unknown", startup: false } },
 			]);
+			// Past the hold, an unknown is no longer explained by the restart.
+			expect(
+				broadcast.mock.calls
+					.filter(([name]) => name === "client-carrying")
+					.at(-1)?.[7],
+			).toBe("notifications.clientCarryingUnknown");
 		} finally {
 			carryingTracker.session("unconfirmed-client", false, performance.now());
 			clock.mockRestore();

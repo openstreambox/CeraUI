@@ -1,0 +1,110 @@
+/**
+ * The carrying startup hold after a backend restart refuses an update check
+ * for about two minutes. Nothing is streaming or installing then, so the
+ * refusal says the box just restarted (`restart_hold`) instead of the generic
+ * "busy streaming or installing" (`check_unavailable`). Its own file: the
+ * tracker's hold cannot be cleared once started, so it must not leak into
+ * other suites.
+ */
+
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { call } from "@orpc/server";
+
+import { setup } from "../modules/setup.ts";
+import { updateStreamLifecycleState } from "../modules/streaming/stream-lifecycle-status.ts";
+import { updateStatus } from "../modules/streaming/streaming.ts";
+import { carryingTracker } from "../modules/system/carrying.ts";
+import {
+	resetSoftwareUpdateCheckRunner,
+	setSoftwareUpdateCheckRunner,
+} from "../modules/system/software-updates.ts";
+import { isHeldOnlyByCarryingStartup } from "../modules/system/stream-liveness-source.ts";
+import { setStreamReconciliationCompletedForTest } from "../modules/system/stream-reconciliation-latch.ts";
+import { checkForUpdatesProcedure } from "../rpc/procedures/system.procedure.ts";
+import type { AppWebSocket, RPCContext } from "../rpc/types.ts";
+
+function makeContext(): RPCContext {
+	const ws = {
+		send: () => {},
+		data: { isAuthenticated: true, lastActive: Date.now() },
+	} as unknown as AppWebSocket;
+	return {
+		ws,
+		isAuthenticated: () => true,
+		authenticate: () => {},
+		deauthenticate: () => {},
+		markActive: () => {},
+		getLastActive: () => 0,
+		setSenderId: () => {},
+		getSenderId: () => undefined,
+		clearSenderId: () => {},
+	};
+}
+
+const check = () =>
+	call(checkForUpdatesProcedure, undefined, { context: makeContext() });
+
+describe("an update check refused by the restart hold says so", () => {
+	let dir = "";
+	const savedMarker = process.env.CERALIVE_STREAMING_MARKER;
+	const savedApt = setup.apt_update_enabled;
+
+	beforeAll(() => {
+		dir = mkdtempSync(join(tmpdir(), "restart-hold-"));
+		process.env.CERALIVE_STREAMING_MARKER = join(dir, "streaming");
+		setup.apt_update_enabled = true;
+		setStreamReconciliationCompletedForTest(true);
+		updateStatus(false);
+		updateStreamLifecycleState("idle");
+		const now = performance.now();
+		carryingTracker.start(now); // a backend restart within the boot
+		carryingTracker.upload(now, { wlan0: 0 });
+		// The runner refuses, as it does while the stream does not read idle.
+		setSoftwareUpdateCheckRunner(() => false);
+	});
+
+	afterAll(() => {
+		resetSoftwareUpdateCheckRunner();
+		setup.apt_update_enabled = savedApt;
+		setStreamReconciliationCompletedForTest(true);
+		if (savedMarker === undefined) delete process.env.CERALIVE_STREAMING_MARKER;
+		else process.env.CERALIVE_STREAMING_MARKER = savedMarker;
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	test("only the hold: the refusal names the restart", async () => {
+		expect(carryingTracker.startupChecking(performance.now())).toBe(true);
+		expect(isHeldOnlyByCarryingStartup()).toBe(true);
+		expect(await check()).toEqual({ success: false, error: "restart_hold" });
+	});
+
+	test("an unconfirmed stream of the box's own keeps the generic refusal", async () => {
+		setStreamReconciliationCompletedForTest(false);
+		try {
+			expect(isHeldOnlyByCarryingStartup()).toBe(false);
+			expect(await check()).toEqual({
+				success: false,
+				error: "check_unavailable",
+			});
+		} finally {
+			setStreamReconciliationCompletedForTest(true);
+		}
+	});
+
+	test("client traffic seen during the hold keeps the generic refusal", async () => {
+		// Last: the evidence holds for two minutes.
+		carryingTracker.session("rtmp-ingest", true, performance.now());
+		try {
+			expect(isHeldOnlyByCarryingStartup()).toBe(false);
+			expect(await check()).toEqual({
+				success: false,
+				error: "check_unavailable",
+			});
+		} finally {
+			carryingTracker.session("rtmp-ingest", false, performance.now());
+		}
+	});
+});

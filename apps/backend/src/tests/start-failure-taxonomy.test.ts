@@ -246,6 +246,41 @@ describe("classifyStartFailure — table over every known failure site", () => {
 		expect(warnings.length).toBe(1);
 	});
 
+	test("an SRT handshake timeout is the receiver not answering, not an engine fault", () => {
+		const message =
+			"internal engine error: transport connect: SRT connect failed (reason 16)";
+		expect(
+			classifyStartFailure(
+				"start-rpc",
+				new CerastreamRpcError(-32603, message, "cerastream.internal"),
+				"att_srt",
+			),
+		).toMatchObject({
+			class: "receiver_unreachable",
+			code: -32603,
+			message,
+			retriable: false,
+		});
+	});
+
+	test.each([
+		"SRT connect failed (reason 1000)",
+		"SRT connect failed (reason 1)",
+		"SRT connect failed (reason 160)",
+	])("another SRT connect failure (%s) stays engine_internal", (detail) => {
+		expect(
+			classifyStartFailure(
+				"start-rpc",
+				new CerastreamRpcError(
+					-32603,
+					`internal engine error: transport connect: ${detail}`,
+					"cerastream.internal",
+				),
+				"att_srt_other",
+			).class,
+		).toBe("engine_internal");
+	});
+
 	test("an engine RPC code outside the known table falls to engine_internal", () => {
 		const failure = classifyStartFailure(
 			"start-rpc",

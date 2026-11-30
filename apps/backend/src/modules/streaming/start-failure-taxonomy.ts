@@ -100,6 +100,15 @@ const RPC_CODE_TO_CLASS: Record<number, StartFailureClass> = {
 };
 
 /**
+ * The engine's own wording for an SRT handshake that timed out (SRT reject
+ * reason 16, SRT_REJ_TIMEOUT), which it reports as `cerastream.internal`, for
+ * example "internal engine error: transport connect: SRT connect failed
+ * (reason 16)". The relay session check (`recent-relay-session.ts`) reads the
+ * same message for reason 1000.
+ */
+const SRT_HANDSHAKE_TIMEOUT = /SRT connect failed \(reason 16\)/;
+
+/**
  * The engine's own typed capture verdict, read ONLY from the structured
  * `error.data.capture_causes` the binding parses — never from the human message,
  * whose wording is not a contract. A cause this build does not know is DROPPED:
@@ -266,6 +275,13 @@ function classifyClass(
 				code: error.code,
 				message: error.message,
 				captureCause,
+			};
+		}
+		if (SRT_HANDSHAKE_TIMEOUT.test(error.message)) {
+			return {
+				cls: "receiver_unreachable",
+				code: error.code,
+				message: error.message,
 			};
 		}
 		const mapped = RPC_CODE_TO_CLASS[error.code];

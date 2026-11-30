@@ -241,6 +241,25 @@ describe("UpdatesDialog — a refused check names itself", () => {
 		expect(checkButton().getAttribute("aria-busy")).toBe("false");
 	});
 
+	it("says the box just restarted when only the restart hold refused it", async () => {
+		reactiveUpdateState.value = { kind: "idle" };
+		checkForUpdates.mockResolvedValueOnce({
+			success: false,
+			error: "restart_hold",
+		});
+		render(UpdatesDialog, { open: true });
+
+		await fireEvent.click(checkButton());
+
+		await waitFor(() => {
+			const reason = document.querySelector(
+				'[data-testid="update-check-refused-reason"]',
+			)?.textContent;
+			expect(reason).toContain("just restarted");
+			expect(reason).not.toContain("busy streaming or installing");
+		});
+	});
+
 	it("falls back to a generic reason when the device names none", async () => {
 		reactiveUpdateState.value = { kind: "idle" };
 		checkForUpdates.mockResolvedValueOnce({ success: false });

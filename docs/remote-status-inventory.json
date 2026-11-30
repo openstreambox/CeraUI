@@ -20282,7 +20282,7 @@
 		"apps/backend/src/modules/streaming/stream-reconnect.ts": "74aeef9c2e5d6825bb432608bad0923abb56fadae48d820aac7b4c0d3408e4ec",
 		"apps/backend/src/modules/streaming/streaming.ts": "23c15756441476805f27bd156c71445554ef038417d0c869405e2888c4290147",
 		"apps/backend/src/modules/system/apt-progress.ts": "d7813bc7d07cef5c4e0c0c8199272a5e3ebe0d7c8f6a8c197c30a50b30dc7a8a",
-		"apps/backend/src/modules/system/carrying-runtime.ts": "5cd7325e6a2f1d12187c73bf699a01618666b3330b3b8517c25648690e184d6c",
+		"apps/backend/src/modules/system/carrying-runtime.ts": "78f3cabba1422ad2878689ca314260d3bc184ec7d63e7197911a549aa1a46af1",
 		"apps/backend/src/modules/system/carrying.ts": "2ebddf550a97b1d7a2978afe98cca50423daf8e779b30dc1112c99e05adb539c",
 		"apps/backend/src/modules/system/collectors/cpufreq.ts": "9d47ec1f943ad148334baa4629d58f5ab140337071e5eba1c584f738e0d5f5a8",
 		"apps/backend/src/modules/system/collectors/ddr.ts": "04b912ca2207f7921fb597005a83de98cdc78c724b542b97d5f28ca2b8d09a15",

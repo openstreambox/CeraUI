@@ -11,6 +11,7 @@ import { reportAllLinksDown } from "./lifecycle-indicators.ts";
 import { buildLinkTelemetry } from "./link-telemetry.ts";
 import { genSrtlaIpList } from "./srtla.ts";
 import { getIsStreaming } from "./streaming.ts";
+import { getStreamingBackend } from "./streaming-engine.ts";
 
 /**
  * Real device-health signals. `isStreaming` gates the IDLE posture: while a
@@ -31,6 +32,11 @@ export interface LivenessSources {
 	linkCount: number;
 	activeLinks: number;
 	bondActivityUnknown?: true;
+	/**
+	 * The engine says its output is backed up (store and forward active): the
+	 * relay server or receiver is not taking what the box sends.
+	 */
+	egressBlocked?: true;
 }
 
 export const HEALTH_EVENT_TYPE = "health";
@@ -89,6 +95,16 @@ function deriveReason(s: LivenessSources): StreamHealthReason | undefined {
 		};
 	}
 	if (s.framesAdvancing !== true) {
+		// The frame counter also stops when nothing leaves the box: the engine
+		// spools its output while the far end takes nothing, and the encoder
+		// stalls behind it. Then the source is fine, and the cause is the path
+		// to the receiver: say that, not "no video".
+		if (s.egressBlocked) {
+			return {
+				component: "receiver",
+				detail: "Nothing is reaching the relay server or receiver",
+			};
+		}
 		return { component: "frames", detail: "No frames advancing" };
 	}
 	if (s.bondActivityUnknown) {
@@ -257,6 +273,7 @@ function collectRealLiveness(): LivenessSources {
 	return {
 		isStreaming: true,
 		...(captureState !== undefined ? { captureState } : {}),
+		...(engineEgressBlocked() ? { egressBlocked: true } : {}),
 		processAlive,
 		framesAdvancing,
 		frameCount,
@@ -264,6 +281,16 @@ function collectRealLiveness(): LivenessSources {
 		reconnectCount: 0,
 		...bond,
 	};
+}
+
+/** The engine's last store-and-forward report for this session. */
+function engineEgressBlocked(): boolean {
+	const buffering = getStreamingBackend().getTelemetry?.()?.buffering;
+	return (
+		typeof buffering === "object" &&
+		buffering !== null &&
+		(buffering as { readonly active?: unknown }).active === true
+	);
 }
 
 export function collectLivenessSources(): LivenessSources {

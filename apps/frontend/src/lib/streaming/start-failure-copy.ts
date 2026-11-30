@@ -52,6 +52,8 @@ function startFailureNextStep(
 		case "engine_internal":
 			if (!admitted || failure.code === -32002) return "blockedEngine";
 			return repeated ? "restartBox" : "tryAgain";
+		case "receiver_unreachable":
+			return "tryAgain";
 		case "start_invalid":
 			return "openSetup";
 		case "mutation_blocked":

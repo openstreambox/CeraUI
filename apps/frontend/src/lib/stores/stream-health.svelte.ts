@@ -200,10 +200,16 @@ export function reduceHealth(
  *     never contradict the dot beside it;
  *   - `advancing` must be EXACTLY `false`. `null` means "no frame telemetry this
  *     window" (the cold-start branch), and an unknown is not an outage.
+ *
+ * Frames also stop when nothing leaves the box. When the backend names that
+ * cause (`receiver`: the engine's output is backed up because the far end
+ * takes nothing), the source is fine and "check the cable" would send the
+ * operator to the wrong end.
  */
 export function isVideoSignalLost(rollup: HealthRollup | null): boolean {
 	if (rollup === null) return false;
 	if (rollup.state === "healthy" || rollup.state === "idle") return false;
+	if (rollup.reason?.component === "receiver") return false;
 	return rollup.frames.advancing === false;
 }
 
@@ -229,6 +235,10 @@ const DEGRADED_CAUSE_COPY: Readonly<
 	links: {
 		key: "notifications.streamHealthLinksDegraded",
 		msg: "Some bonded links are down",
+	},
+	receiver: {
+		key: "notifications.streamHealthReceiverUnreachable",
+		msg: "Your stream isn't reaching the relay server or receiver",
 	},
 };
 
