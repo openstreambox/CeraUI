@@ -1880,6 +1880,19 @@ for (const capable of [false, true])
 				expect(await readFile(join(dir, "offer.json"), "utf8")).toBe(before);
 			});
 
+		test("a two-package offer with one installed and the other pinned away retires", async () => {
+			await check(bothPending);
+			// When cerastream 2 was installed and srtla is held at 1.0.
+			await check({
+				installed: [
+					cerastream("2", { installed: "2" }),
+					srtla("1.0", { installed: "1.0" }),
+				],
+			});
+			expect(liveRemovals()).toEqual([NOTICE]);
+			expect(await recorded()).toEqual({ version: 8, offer: null });
+		});
+
 		test("one instance of a two-package offer still the candidate keeps the whole offer", async () => {
 			await check(bothPending);
 			const before = await readFile(join(dir, "offer.json"), "utf8");

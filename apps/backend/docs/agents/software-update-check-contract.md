@@ -51,7 +51,7 @@ Install post-acceptance limits: D8 Known gaps (c). Check wire reference:
   inventory; and every first-party candidate must be verified. Any other check
   changes nothing, not even to show a verified subset. "None pending" withdraws
   only with #664's dpkg readback showing any stored offer installed, or with
-  apt's own `apt-cache policy` answer for every offered instance naming another
+  apt's own `apt-cache policy` answer for each instance not installed naming another
   candidate, none, or no such package (exactly one record of that package; a
   failed or malformed read keeps the offer). Besides such a
   check, only that readback in the update's own result step, for the offer the

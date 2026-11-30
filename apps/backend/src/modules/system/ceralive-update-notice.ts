@@ -452,14 +452,10 @@ export async function reconcileCeraliveUpdateNotice(
 	if (verdict.length === 0) {
 		const standing = latest?.offer;
 		// "None pending" alone proves nothing about an offer dpkg does not show
-		// installed. It retires only on apt's own word that Install no longer
-		// takes it (pinned to another version, held at the installed one,
-		// withdrawn from the archive); without that it stays.
-		if (
-			standing &&
-			!(await provenInstalled(standing, false)) &&
-			!(await provenNotOffered(standing, run))
-		) {
+		// installed. It retires only when each instance is installed or apt's
+		// own word is that Install no longer takes it (pinned to another
+		// version, held at the installed one, withdrawn from the archive).
+		if (standing && !(await offerGone(standing, run))) {
 			logger.info(
 				"CeraLive update notice kept: dpkg does not show the offer and apt still offers it",
 				{ offer: dismissalKey(standing) },
@@ -506,6 +502,7 @@ function showing(offer: readonly OfferedPackage[]): boolean {
 async function provenInstalled(
 	offer: readonly OfferedPackage[],
 	logKept = true,
+	current: readonly OfferedPackage[] = offer,
 ): Promise<boolean> {
 	let proven = false;
 	try {
@@ -522,7 +519,7 @@ async function provenInstalled(
 			offer: dismissalKey(offer),
 		});
 	// A check that recorded a newer verdict while dpkg was read wins.
-	return proven && latest?.offer === offer;
+	return proven && latest?.offer === current;
 }
 
 /**
@@ -559,37 +556,56 @@ export function policyCandidate(
 }
 
 /**
- * apt's own candidate for every instance of `offer` is another version, or
- * none, or apt no longer knows the package: Install no longer takes the offer.
- * Read-only `apt-cache policy`, run by the check that found none pending; a
- * failed read, an answer that is not exactly that package's record, or one
- * instance still the candidate, is no proof. `offer` must still be the current
- * one. Never throws.
+ * The instances of `offer` apt still offers at the offered version: apt's own
+ * candidate for every other one is another version, or none, or apt no longer
+ * knows the package, so Install would not take it. Read-only `apt-cache
+ * policy`, run by the check that found none pending. `undefined` (no proof)
+ * for a failed read or an answer that is not exactly that package's record.
+ * Never throws.
  */
-async function provenNotOffered(
+async function stillOffered(
 	offer: readonly OfferedPackage[],
 	run: AptRun | undefined,
-): Promise<boolean> {
-	if (run === undefined) return false;
+): Promise<readonly OfferedPackage[] | undefined> {
+	if (run === undefined) return undefined;
+	const offered: OfferedPackage[] = [];
 	try {
-		for (const { name, arch, version } of offer) {
+		for (const instance of offer) {
+			const { name, arch, version } = instance;
 			const policy = await run([
 				"/usr/bin/apt-cache",
 				"policy",
 				arch === "all" ? name : `${name}:${arch}`,
 			]);
-			if (policy.exitCode !== 0) return false;
+			if (policy.exitCode !== 0) return undefined;
 			const candidate = policyCandidate(policy.stdout, name, arch);
-			if (candidate === undefined || candidate === version) return false;
+			if (candidate === undefined) return undefined;
+			if (candidate === version) offered.push(instance);
 		}
 	} catch (error) {
 		logger.warn("CeraLive update notice: apt candidate unreadable", {
 			error: error instanceof Error ? error.message : String(error),
 		});
-		return false;
+		return undefined;
 	}
+	return offered;
+}
+
+/**
+ * Every instance of the stored offer is either installed at or above its
+ * version (dpkg) or no longer apt's candidate, and the offer is still the
+ * current one. Never throws.
+ */
+async function offerGone(
+	standing: readonly OfferedPackage[],
+	run: AptRun | undefined,
+): Promise<boolean> {
+	if (await provenInstalled(standing, false)) return true;
+	const offered = await stillOffered(standing, run);
+	if (offered === undefined) return false;
 	// A check that recorded a newer verdict while apt was read wins.
-	return latest?.offer === offer;
+	if (offered.length === 0) return latest?.offer === standing;
+	return provenInstalled(offered, false, standing);
 }
 
 /**
