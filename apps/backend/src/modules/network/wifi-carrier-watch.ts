@@ -45,7 +45,10 @@
   link is not operational, it binds the netdev's ifindex, a deleted netdev
   drops it, and a 5 s check clears any mark whose link sysfs reports
   operational again, so a dropped monitor line cannot strand a link outside
-  the bond. A dead child clears every mark it set; the poll covers the gap.
+  the bond. A dead child's marks stay: the restarted child's first up line
+  for the link, or the 5 s check, readmits it the usual way (settled, with its
+  addresses back, counted as a readmission); unmarked tracks are forgotten
+  and learned again.
 
   NOT A BLIP. A carrier that returns within the hold cancels it, so a
   short blip changes nothing. A roam within one network also takes the
@@ -643,28 +646,50 @@ export class WifiCarrierWatch {
 		}, MARK_CHECK_MS);
 	}
 
-	/**
-	 * `readmitted`: the mark goes while the link may well be back (a dead
-	 * child: its state is no longer known), so a live sender reloads in case
-	 * the link lost its socket while it was out. A deleted or replaced netdev
-	 * and a stop are no readmission.
-	 */
-	#forget(ifname: string, track: LinkTrack, readmitted = false): void {
-		// The netdev went or changed, or the watch lost it: its quiet window too.
+	/** A deleted or replaced netdev, or a stop: its mark goes, no readmission. */
+	#forget(ifname: string, track: LinkTrack): void {
+		// The netdev went or changed: its quiet window too.
 		track.early = false;
 		this.#earlyReadmittedAt.delete(ifname);
 		if (track.hold !== undefined) this.deps.clearTimeout(track.hold);
 		if (track.settle !== undefined) this.deps.clearTimeout(track.settle);
 		track.hold = undefined;
 		track.settle = undefined;
-		this.#unmark(ifname, track, readmitted);
+		this.#unmark(ifname, track);
 		this.deps.setDown(ifname, false);
 		this.#links.delete(ifname);
 	}
 
-	#forgetAll(readmitted = false): void {
-		for (const [ifname, track] of [...this.#links])
-			this.#forget(ifname, track, readmitted);
+	/**
+	 * The child died. A marked link may still be out or already back; either
+	 * way it is readmitted only through the usual paths (the next child's up
+	 * line and the settle, or the 5 s check), which wait for its addresses
+	 * and count the readmission, so a link that lost its socket while it was
+	 * out is bound again when it really is back. Every other track is
+	 * forgotten and learned again from the next child's lines.
+	 */
+	#keepMarksForRestart(): void {
+		for (const [ifname, track] of [...this.#links]) {
+			if (!track.marked) {
+				this.#forget(ifname, track);
+				continue;
+			}
+			if (track.hold !== undefined) this.deps.clearTimeout(track.hold);
+			if (track.settle !== undefined) this.deps.clearTimeout(track.settle);
+			track.hold = undefined;
+			track.settle = undefined;
+			// Treated as down until a line or sysfs says otherwise; a pending
+			// sysfs answer belongs to the dead child's edge.
+			track.running = false;
+			track.edges++;
+			track.downSince ??= this.deps.now();
+			this.deps.setDown(ifname, true, track.ifindex);
+		}
+		this.#armMarkCheck();
+	}
+
+	#forgetAll(): void {
+		for (const [ifname, track] of [...this.#links]) this.#forget(ifname, track);
 		this.#earlyReadmittedAt.clear();
 		if (this.#markCheck !== undefined) {
 			this.deps.clearTimeout(this.#markCheck);
@@ -689,8 +714,7 @@ export class WifiCarrierWatch {
 			this.#handle = undefined;
 			// A new child reports only later edges: the states it missed are
 			// learned again, and the backstop poll covers the gap meanwhile.
-			// The marks it drops may belong to links that are back.
-			this.#forgetAll(true);
+			this.#keepMarksForRestart();
 			this.#scheduleRestart(this.deps.now() - startedAt >= HEALTHY_CHILD_MS);
 		});
 	}

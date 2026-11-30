@@ -1142,35 +1142,23 @@ describe("WifiCarrierWatch child lifetime", () => {
 		h.watch.stop();
 	});
 
-	test("a dead child's marks clear as readmissions; a stop's do not", async () => {
-		const h = harness();
-		const readmitted: boolean[] = [];
+	/** A watch whose clears record whether they count as a readmission. */
+	function counting(h: ReturnType<typeof harness>) {
+		const cleared: boolean[] = [];
 		const watch = new WifiCarrierWatch({
 			...h.deps,
 			setLost: (ifname, value, ifindex, back) => {
 				h.deps.setLost(ifname, value, ifindex);
-				if (!value) readmitted.push(back === true);
+				if (!value) cleared.push(back === true);
 			},
 		});
-		watch.start();
-		h.carrier.set("wlan0", false);
-		watch.handleLine(linkLine("wlan0", ASSOCIATED, "UP"));
-		watch.handleLine(linkLine("wlan0", NO_CARRIER, "DORMANT"));
-		h.advance(CARRIER_LOSS_HOLD_MS);
-		h.children[0]?.end();
-		await h.flush();
-		expect(readmitted).toEqual([true]);
-		h.advance(RESTART_MIN_MS);
-		watch.handleLine(linkLine("wlan0", ASSOCIATED, "UP"));
-		watch.handleLine(linkLine("wlan0", NO_CARRIER, "DORMANT"));
-		h.advance(CARRIER_LOSS_HOLD_MS);
-		watch.stop();
-		expect(readmitted).toEqual([true, false]);
-	});
+		return { watch, cleared };
+	}
 
-	test("a dead child clears its marks and restarts with a growing delay", async () => {
+	test("a dead child keeps its marks; the next child's up line readmits, counted", async () => {
 		const h = harness();
-		h.watch.start();
+		const { watch, cleared } = counting(h);
+		watch.start();
 		const first = h.children[0];
 		if (!first) throw new Error("no child");
 		h.carrier.set("wlan0", false);
@@ -1181,8 +1169,88 @@ describe("WifiCarrierWatch child lifetime", () => {
 		expect(h.lost.has("wlan0")).toBe(true);
 		first.end();
 		await h.flush();
-		expect(h.watch.running).toBe(false);
+		// Still out: the radio may be down, or back without its address.
+		expect(h.lost.has("wlan0")).toBe(true);
+		expect(cleared).toEqual([]);
+		h.advance(RESTART_MIN_MS);
+		const second = h.children[1];
+		if (!second) throw new Error("no second child");
+		// Back, but its address is not yet.
+		h.noAddress.add("wlan0");
+		h.carrier.set("wlan0", true);
+		second.push(`${linkLine("wlan0", ASSOCIATED, "UP")}\n`);
+		await h.flush();
+		h.advance(READMIT_SETTLE_MS + READMIT_ADDRESS_RETRY_MS);
+		expect(h.lost.has("wlan0")).toBe(true);
+		h.noAddress.delete("wlan0");
+		h.advance(READMIT_ADDRESS_RETRY_MS);
 		expect(h.lost.has("wlan0")).toBe(false);
+		expect(cleared).toEqual([true]);
+		watch.stop();
+	});
+
+	test("a dead child's mark on a link already back is readmitted by the sysfs check", async () => {
+		const h = harness();
+		const { watch, cleared } = counting(h);
+		watch.start();
+		const first = h.children[0];
+		if (!first) throw new Error("no child");
+		h.carrier.set("wlan0", false);
+		first.push(`${linkLine("wlan0", ASSOCIATED, "UP")}\n`);
+		first.push(`${linkLine("wlan0", NO_CARRIER, "DORMANT")}\n`);
+		await h.flush();
+		h.advance(CARRIER_LOSS_HOLD_MS);
+		// It comes back while no child is reading.
+		first.end();
+		await h.flush();
+		h.carrier.set("wlan0", true);
+		h.advance(MARK_CHECK_MS);
+		expect(h.lost.has("wlan0")).toBe(false);
+		expect(cleared).toEqual([true]);
+		watch.stop();
+	});
+
+	test("the sysfs check counts a station that is back, not one that stopped being a station", () => {
+		const h = harness();
+		const { watch, cleared } = counting(h);
+		watch.start();
+		h.carrier.set("wlan0", false);
+		watch.handleLine(linkLine("wlan0", ASSOCIATED, "UP"));
+		watch.handleLine(linkLine("wlan0", NO_CARRIER, "DORMANT"));
+		h.advance(CARRIER_LOSS_HOLD_MS);
+		// The up line was lost.
+		h.carrier.set("wlan0", true);
+		h.advance(MARK_CHECK_MS);
+		expect(cleared).toEqual([true]);
+		// wlan1 is marked, then becomes a hotspot.
+		h.carrier.set("wlan1", false);
+		watch.handleLine(linkLine("wlan1", ASSOCIATED, "UP", 4));
+		watch.handleLine(linkLine("wlan1", NO_CARRIER, "DORMANT", 4));
+		h.advance(CARRIER_LOSS_HOLD_MS);
+		h.stations.splice(h.stations.indexOf("wlan1"), 1);
+		h.advance(MARK_CHECK_MS);
+		expect(cleared).toEqual([true, false]);
+		watch.stop();
+	});
+
+	test("a stop clears marks without counting a readmission", () => {
+		const h = harness();
+		const { watch, cleared } = counting(h);
+		watch.start();
+		h.carrier.set("wlan0", false);
+		watch.handleLine(linkLine("wlan0", ASSOCIATED, "UP"));
+		watch.handleLine(linkLine("wlan0", NO_CARRIER, "DORMANT"));
+		h.advance(CARRIER_LOSS_HOLD_MS);
+		watch.stop();
+		expect(cleared).toEqual([false]);
+	});
+
+	test("a dead child restarts with a growing delay", async () => {
+		const h = harness();
+		h.watch.start();
+		h.children[0]?.end();
+		await h.flush();
+		expect(h.watch.running).toBe(false);
 		h.advance(RESTART_MIN_MS);
 		expect(h.spawned).toHaveLength(2);
 		h.children[1]?.end();
