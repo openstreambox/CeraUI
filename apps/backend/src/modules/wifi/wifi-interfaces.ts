@@ -49,11 +49,6 @@ import {
 	getHotspotCredentials,
 	getPendingHotspotCreation,
 } from "./hotspot-credentials.ts";
-import {
-	capturePortalBinding,
-	type PortalBindingReaders,
-	type PortalCapture,
-} from "./captive-portal-session.ts";
 import { getDerivedApChannels, refreshHotspotChannels } from "./regdomain.ts";
 import {
 	broadcastWifiState,
