@@ -118,9 +118,11 @@ interface Props {
 	 * which may already be withholding its token for a restart.
 	 */
 	openedIncarnation?: string;
+	/** Where focus goes on close when the control that opened the dialog is gone. */
+	returnFocus?: () => HTMLElement | null;
 }
 
-let { open = $bindable(false), deviceId, iface, openedIncarnation }: Props = $props();
+let { open = $bindable(false), deviceId, iface, openedIncarnation, returnFocus }: Props = $props();
 
 const bounds = networkConstraints.hotspot;
 
@@ -749,6 +751,7 @@ async function copyPassword() {
 	description={m["hotspotConfigurator.help.description"]()}
 	hideFooter={confirmingStart}
 	icon={Router}
+	{returnFocus}
 	title={m["hotspotConfigurator.dialog.configHotspot"]()}
 >
 	<div class="space-y-5">

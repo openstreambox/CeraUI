@@ -366,6 +366,28 @@ it.each([
 	},
 );
 
+it("returns focus to Set up when the setup opened from an expired pick closes", async () => {
+	await push(liveRow("radio-A"));
+	await openEditor();
+	await push(liveRow("radio-B"));
+	await closedWithNotice();
+
+	// One radio after an expired pick: Set up asks, and the pick replaces the
+	// menu button with a direct one, so the opener is gone when the setup closes.
+	await pickInSetup("0");
+	const dialog = await screen.findByRole("dialog");
+	await fireEvent.keyDown(dialog, { key: "Escape" });
+	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+	await waitFor(() =>
+		expect(document.activeElement).toBe(
+			screen.getByTestId("open-hotspot-dialog"),
+		),
+	);
+	expect(
+		screen.getByTestId("open-hotspot-dialog").getAttribute("aria-haspopup"),
+	).toBeNull();
+});
+
 describe("the hotspot card's radio pick", () => {
 	const other: WifiInterface = { ...liveRow("radio-Z"), ifname: "wlan1" };
 

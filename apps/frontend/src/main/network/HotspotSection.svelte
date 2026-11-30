@@ -34,6 +34,7 @@ import { Button } from '$lib/components/ui/button';
 import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
 import { signalTextClass } from '$lib/helpers/signal';
 import { getOperationPhase, getOperationTarget } from '$lib/rpc/async-operation.svelte';
+import { hotspotIsActive } from '$lib/rpc/os-toggle-predicates';
 import { getWifiAdapterModeEntry } from '$lib/rpc/wifi-adapter-modes.svelte';
 import { deriveHotspotClientsView, formatClientRatePair } from './hotspot-clients-view';
 import { hotspotCapableRadios, hotspotRadioLabel } from './hotspot-radio-target';
@@ -84,7 +85,7 @@ const CATEGORY_PROBE_PERCENT = { excellent: 80, good: 60, fair: 40, weak: 10 } a
 			<DropdownMenu.Root>
 				<DropdownMenu.Trigger>
 					{#snippet child({ props })}
-						<Button {...props} class="ms-auto h-8 gap-1 px-2.5" data-testid="open-hotspot-dialog" size="sm" variant="ghost">
+						<Button {...props} class="ms-auto h-8 gap-1 px-2.5" data-hotspot-setup data-testid="open-hotspot-dialog" size="sm" variant="ghost">
 							{m["network.view.setup"]()}
 							<ChevronRight class="size-3.5 rtl:rotate-180" />
 						</Button>
@@ -102,8 +103,9 @@ const CATEGORY_PROBE_PERCENT = { excellent: 80, good: 60, fair: 40, weak: 10 } a
 								value={id}
 							>
 								<span class="min-w-0 flex-1 truncate">{hotspotRadioLabel(radio)}</span>
-								{#if radio.hotspot}
-									<span class="text-muted-foreground text-xs">{m["network.view.active"]()}</span>
+								{#if hotspotIsActive(radio)}
+									<!-- The same words the card's row uses for this AP. -->
+									<span class="text-muted-foreground text-xs">{radio.transition === "activating" ? m["network.hotspot.steeringPending"]() : m["network.view.active"]()}</span>
 								{/if}
 							</DropdownMenu.RadioItem>
 						{/each}
@@ -113,6 +115,7 @@ const CATEGORY_PROBE_PERCENT = { excellent: 80, good: 60, fair: 40, weak: 10 } a
 		{:else}
 			<Button
 				class="ms-auto h-8 gap-1 px-2.5"
+				data-hotspot-setup
 				data-testid="open-hotspot-dialog"
 				size="sm"
 				variant="ghost"

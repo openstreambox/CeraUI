@@ -56,6 +56,31 @@ it("asks for the radio in Set up, by row id, and opens the setup for it", async 
 	expect(setup).toHaveBeenCalledOnce();
 });
 
+it("names a radio's AP in the menu with the card's words", async () => {
+	const ap = { name: "ap", password: "password", channel: "auto" };
+	const view = render(HotspotSection, {
+		hotspotInterfaces: [],
+		hotspotTarget: undefined,
+		radios: [
+			[
+				"0",
+				{ ...onboard, mode: "hotspot", hotspot: ap, transition: "activating" },
+			],
+			["1", { ...usb, mode: "hotspot", hotspot: ap }],
+		],
+		onSelect: vi.fn(),
+		onSetup: vi.fn(),
+	});
+	await openRadioMenu(view);
+	expect(view.getByTestId("hotspot-radio-0").textContent).toContain(
+		"Steering pending",
+	);
+	expect(view.getByTestId("hotspot-radio-0").textContent).not.toContain(
+		"Active",
+	);
+	expect(view.getByTestId("hotspot-radio-1").textContent).toContain("Active");
+});
+
 it("opens the setup directly for a single radio", async () => {
 	const setup = vi.fn();
 	const view = render(HotspotSection, {
