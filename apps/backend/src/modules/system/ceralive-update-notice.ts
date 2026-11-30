@@ -526,9 +526,43 @@ async function provenInstalled(
 }
 
 /**
+ * `apt-cache policy <name>[:<arch>]`'s answer for one instance: its candidate
+ * version, `null` when apt has no candidate or does not know the package at all
+ * (exit 0 with no output), or `undefined` when the answer is not exactly one
+ * record for that package with one well-formed candidate line. A name APT
+ * resolved as a pattern answers with other packages' records: no answer.
+ */
+export function policyCandidate(
+	stdout: string,
+	name: string,
+	arch: string,
+): string | null | undefined {
+	if (stdout.trim() === "") return null;
+	const lines = stdout.split("\n");
+	const headers = lines.filter((line) => /^\S/.test(line));
+	if (
+		headers.length !== 1 ||
+		(headers[0] !== `${name}:` && headers[0] !== `${name}:${arch}:`)
+	)
+		return undefined;
+	const candidates = lines.flatMap((line) => {
+		const match = /^ {2}Candidate: (\S+)$/.exec(line);
+		return match?.[1] === undefined ? [] : [match[1]];
+	});
+	const [candidate] = candidates;
+	if (candidates.length !== 1 || candidate === undefined) return undefined;
+	if (candidate === "(none)") return null;
+	return APT_SIMULATION_VERSION_RE.test(candidate) &&
+		candidate.length <= OFFER_VERSION_LIMIT
+		? candidate
+		: undefined;
+}
+
+/**
  * apt's own candidate for every instance of `offer` is another version, or
- * none: Install no longer takes the offer. Read-only `apt-cache policy`, run
- * by the check that found none pending; a failed or unparsable read, or one
+ * none, or apt no longer knows the package: Install no longer takes the offer.
+ * Read-only `apt-cache policy`, run by the check that found none pending; a
+ * failed read, an answer that is not exactly that package's record, or one
  * instance still the candidate, is no proof. `offer` must still be the current
  * one. Never throws.
  */
@@ -544,13 +578,9 @@ async function provenNotOffered(
 				"policy",
 				arch === "all" ? name : `${name}:${arch}`,
 			]);
-			const candidate = /^\s*Candidate:\s*(\S+)/m.exec(policy.stdout)?.[1];
-			if (
-				policy.exitCode !== 0 ||
-				candidate === undefined ||
-				candidate === version
-			)
-				return false;
+			if (policy.exitCode !== 0) return false;
+			const candidate = policyCandidate(policy.stdout, name, arch);
+			if (candidate === undefined || candidate === version) return false;
 		}
 	} catch (error) {
 		logger.warn("CeraLive update notice: apt candidate unreadable", {

@@ -28,6 +28,7 @@ import { setup } from "../modules/setup.ts";
 import { isFirstPartyPackage } from "../modules/system/apt-all-packages.ts";
 import {
 	initCeraliveUpdateNotice,
+	policyCandidate,
 	standingCeraliveOffer,
 	withdrawCeraliveOfferIfInstalled,
 } from "../modules/system/ceralive-update-notice.ts";
@@ -1828,6 +1829,57 @@ for (const capable of [false, true])
 			expect(await readFile(join(dir, "offer.json"), "utf8")).toBe(before);
 		});
 
+		test("a package apt no longer knows at all retires it", async () => {
+			await check({ upgradable: [cerastream("2")] });
+			// When cerastream vanished from the indexes and dpkg has no record of it.
+			await check({ unknownToApt: ["cerastream:arm64"] });
+			expect(seen).toContainEqual([
+				"/usr/bin/apt-cache",
+				"policy",
+				"cerastream:arm64",
+			]);
+			expect(liveRemovals()).toEqual([NOTICE]);
+			expect(await recorded()).toEqual({ version: 8, offer: null });
+		});
+
+		test("an architecture-independent offer is read by its bare name and retired", async () => {
+			await check({ upgradable: [cerastream("2", { arch: "all" })] });
+			await check({
+				installed: [cerastream("1", { installed: "1", arch: "all" })],
+			});
+			expect(seen).toContainEqual([
+				"/usr/bin/apt-cache",
+				"policy",
+				"cerastream",
+			]);
+			expect(liveRemovals()).toEqual([NOTICE]);
+		});
+
+		for (const [label, text] of [
+			[
+				"a blank candidate line",
+				"cerastream:\n  Installed: 1\n  Candidate:\n  Version table:\n     2 990\n",
+			],
+			[
+				"another package's record for a name read as a pattern",
+				"cerastream-tools:\n  Installed: (none)\n  Candidate: 9\n",
+			],
+			[
+				"two records",
+				"cerastream:\n  Candidate: 1\ncerastream:armhf:\n  Candidate: 1\n",
+			],
+		] as const)
+			test(`${label} is no proof and keeps the offer`, async () => {
+				await check({ upgradable: [cerastream("2")] });
+				const before = await readFile(join(dir, "offer.json"), "utf8");
+				await check({
+					installed: [cerastream("1", { installed: "1" })],
+					policyText: { "cerastream:arm64": text },
+				});
+				expect(liveRemovals()).toEqual([]);
+				expect(await readFile(join(dir, "offer.json"), "utf8")).toBe(before);
+			});
+
 		test("one instance of a two-package offer still the candidate keeps the whole offer", async () => {
 			await check(bothPending);
 			const before = await readFile(join(dir, "offer.json"), "utf8");
@@ -1842,3 +1894,38 @@ for (const capable of [false, true])
 			expect(await readFile(join(dir, "offer.json"), "utf8")).toBe(before);
 		});
 	});
+
+describe("policyCandidate", () => {
+	const record = (header: string, candidate: string) =>
+		`${header}\n  Installed: 1\n  Candidate: ${candidate}\n  Version table:\n`;
+
+	test("reads the one record's candidate, native or arch-qualified", () => {
+		expect(
+			policyCandidate(record("cerastream:", "2"), "cerastream", "arm64"),
+		).toBe("2");
+		expect(
+			policyCandidate(record("cerastream:armhf:", "2"), "cerastream", "armhf"),
+		).toBe("2");
+	});
+
+	test("no candidate and an unknown package both mean none", () => {
+		expect(
+			policyCandidate(record("cerastream:", "(none)"), "cerastream", "arm64"),
+		).toBeNull();
+		expect(policyCandidate("", "cerastream", "arm64")).toBeNull();
+		expect(policyCandidate("\n", "cerastream", "arm64")).toBeNull();
+	});
+
+	test("anything but exactly that package's one well-formed record is no answer", () => {
+		for (const text of [
+			"cerastream:\n  Candidate:\n  Version table:\n",
+			"cerastream:\n  Installed: 1\n",
+			record("srtla:", "2"),
+			record("cerastream:armhf:", "2"),
+			`${record("cerastream:", "2")}${record("cerastream:armhf:", "2")}`,
+			record("cerastream:", "not a version"),
+			`cerastream:\n  Candidate: 2\n  Candidate: 3\n`,
+		])
+			expect(policyCandidate(text, "cerastream", "arm64")).toBeUndefined();
+	});
+});

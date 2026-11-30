@@ -32,6 +32,10 @@ export type AptScript = {
 	// A package's `apt-cache show --no-all-versions` text, instead of its candidate's record.
 	readonly records?: Readonly<Record<string, string>>;
 	readonly policyFails?: readonly string[];
+	// `apt-cache policy <name>` answers exactly this text instead of the package's record.
+	readonly policyText?: Readonly<Record<string, string>>;
+	// Names apt does not know at all: `apt-cache policy` exits 0 with no output.
+	readonly unknownToApt?: readonly string[];
 	readonly inventory?: string;
 	// Installed with nothing pending (candidate equals installed).
 	readonly installed?: readonly AptPackage[];
@@ -386,6 +390,9 @@ function answer(script: AptScript) {
 			if (name === undefined) return ok(script.inventory ?? INVENTORY);
 			if (script.policyFails?.includes(name))
 				return { exitCode: 100, stdout: "", stderr: `E: ${name}\n` };
+			const text = script.policyText?.[name];
+			if (text !== undefined) return ok(text);
+			if (script.unknownToApt?.includes(name)) return ok("");
 			// A package by name, or one instance by name:arch.
 			const pkg = present.find(
 				(candidate) =>
