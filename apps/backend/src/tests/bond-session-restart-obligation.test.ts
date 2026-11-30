@@ -17,6 +17,7 @@ import {
 } from "../modules/network/router-cellular-scan.ts";
 import { setup } from "../modules/setup.ts";
 import {
+	getBindMapPublicationHealth,
 	resetBindMapWriter,
 	whenBindMapWriterIdle,
 } from "../modules/streaming/bind-map-writer.ts";
@@ -76,7 +77,10 @@ afterEach(async () => {
 	await new Promise<void>((resolve) => setImmediate(resolve));
 	// A publication still in flight writes its continuity reservation under the
 	// worker's temp root; resetting the writer would only orphan those writes.
+	// An attempt abandoned at its deadline keeps its file I/O running too.
 	await whenBindMapWriterIdle();
+	while (getBindMapPublicationHealth().abandonedUnsettled > 0)
+		await Bun.sleep(5);
 	process.off("unhandledRejection", onUnhandled);
 	console.log("SESSION_UNHANDLED", unhandled.length);
 	expect(unhandled).toEqual([]);
