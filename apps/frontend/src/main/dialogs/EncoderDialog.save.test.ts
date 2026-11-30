@@ -335,6 +335,7 @@ describe("EncoderDialog — an axis with nothing stored is written on Save", () 
 		expect(await liveViewRequest(onSave)).toEqual({
 			resolution: "1080p",
 			unset_only: ["resolution"],
+			encode_seen: { resolution: null, framerate: 59.94 },
 		});
 	});
 
@@ -348,6 +349,7 @@ describe("EncoderDialog — an axis with nothing stored is written on Save", () 
 			resolution: "1080p",
 			framerate: expect.any(Number),
 			unset_only: ["resolution", "framerate"],
+			encode_seen: { resolution: null, framerate: null },
 		});
 		expect(shownRate).toContain(String(request.framerate));
 	});
@@ -390,6 +392,7 @@ describe("EncoderDialog — an axis with nothing stored is written on Save", () 
 		expect(await liveViewRequest(onSave)).toEqual({
 			resolution: "1080p",
 			unset_only: ["resolution"],
+			encode_seen: { resolution: null, framerate: 59.94 },
 		});
 	});
 
@@ -429,6 +432,7 @@ describe("EncoderDialog — an axis with nothing stored is written on Save", () 
 		expect(await liveViewRequest(onSave)).toEqual({
 			resolution: "1080p",
 			unset_only: ["resolution"],
+			encode_seen: { resolution: null, framerate: 59.94 },
 		});
 	});
 
@@ -469,55 +473,73 @@ describe("EncoderDialog — an axis with nothing stored is written on Save", () 
 		expect(await liveViewRequest(onSave)).toEqual({
 			resolution: "1080p",
 			unset_only: ["resolution"],
+			encode_seen: { resolution: null, framerate: 59.94 },
 		});
 	});
 
-	it("offers the apply timing while live and keeps next start as the default", async () => {
+	it("offers no apply-now choice for a fill-in alone and saves it for the next start", async () => {
 		live.streaming = true;
 		reactiveConfig.value = { ...HDMI_SAVED, framerate: 59.94 } as never;
 		const onSave = mount();
-		expect(q("encoder-apply-choice")).not.toBeNull();
-		expect((q("encoder-apply-next-start") as HTMLInputElement).checked).toBe(
-			true,
-		);
+		expect(
+			document.body.querySelector('[data-testid="encoder-apply-choice"]'),
+		).toBeNull();
 		expect(await liveViewRequest(onSave)).toEqual({
 			resolution: "1080p",
 			unset_only: ["resolution"],
+			encode_seen: { resolution: null, framerate: 59.94 },
 		});
 	});
 
+	async function pickResolution(label: RegExp) {
+		const trigger = document.body.querySelector(
+			"#encoder-resolution",
+		) as HTMLElement;
+		await fireEvent.keyDown(trigger, { key: "ArrowDown" });
+		const option = await screen.findByRole("option", { name: label });
+		await fireEvent.pointerUp(option);
+		await fireEvent.click(option);
+		flushSync();
+	}
+
 	it("sends apply now only when chosen, and a Cancel drops the choice", async () => {
 		live.streaming = true;
-		reactiveConfig.value = { ...HDMI_SAVED, framerate: 59.94 } as never;
+		reactiveConfig.value = {
+			...HDMI_SAVED,
+			resolution: "1080p",
+			framerate: 59.94,
+		} as never;
 		const onSave = vi.fn();
 		const view = render(EncoderDialog, {
 			props: { open: true, config: { ...FIRST_OPEN_DRAFT }, onSave },
 		});
 		flushSync();
+		await pickResolution(/720p/);
 		await fireEvent.click(q("encoder-apply-now"));
 		await view.rerender({ open: false });
 		flushSync();
 		await view.rerender({ open: true });
 		flushSync();
+		await pickResolution(/720p/);
 		expect((q("encoder-apply-next-start") as HTMLInputElement).checked).toBe(
 			true,
 		);
-		expect(await liveViewRequest(onSave)).toEqual({
-			resolution: "1080p",
-			unset_only: ["resolution"],
-		});
-
-		onSave.mockClear();
 		await fireEvent.click(q("encoder-apply-now"));
-		await fireEvent.click(saveButton());
-		expect(onSave).toHaveBeenCalledTimes(1);
-		const pipeline = pipelinesFromSources(reactiveSources.value)?.["hdmi"];
-		expect(
-			buildEncoderSetConfig(onSave.mock.calls[0][0] as EncoderConfig, pipeline),
-		).toEqual({
-			resolution: "1080p",
+		expect(await liveViewRequest(onSave)).toEqual({
+			resolution: "720p",
 			apply_now: true,
-			unset_only: ["resolution"],
+		});
+	});
+
+	it("leaves a fill-in for a later save when the operator applies an edit now", async () => {
+		live.streaming = true;
+		reactiveConfig.value = { ...HDMI_SAVED, resolution: "1080p" } as never;
+		const onSave = mount();
+		await pickResolution(/720p/);
+		await fireEvent.click(q("encoder-apply-now"));
+		expect(await liveViewRequest(onSave)).toEqual({
+			resolution: "720p",
+			apply_now: true,
 		});
 	});
 
@@ -578,6 +600,7 @@ describe("EncoderDialog — a missing axis is written only with the companion th
 		expect(await saveRequest(onSave)).toEqual({
 			framerate: 30,
 			unset_only: ["framerate"],
+			encode_seen: { resolution: "1080p", framerate: null },
 		});
 	});
 
@@ -672,6 +695,7 @@ describe("EncoderDialog — a missing axis is written only with the companion th
 			balancer: "fixed",
 			resolution: "1080p",
 			unset_only: ["resolution"],
+			encode_seen: { resolution: null, framerate: null },
 		});
 	});
 
@@ -701,6 +725,7 @@ describe("EncoderDialog — a missing axis is written only with the companion th
 			balancer: "fixed",
 			resolution: "1080p",
 			unset_only: ["resolution"],
+			encode_seen: { resolution: null, framerate: null },
 		});
 	});
 
@@ -722,6 +747,7 @@ describe("EncoderDialog — a missing axis is written only with the companion th
 			balancer: "fixed",
 			resolution: "1080p",
 			unset_only: ["resolution"],
+			encode_seen: { resolution: null, framerate: null },
 		});
 	});
 

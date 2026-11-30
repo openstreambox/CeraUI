@@ -819,13 +819,27 @@ export const setConfigProcedure = liveWriteProcedure
 	.output(streamingSetConfigOutputSchema)
 	.handler(async ({ input }) => {
 		const config = getConfig();
-		// Fill-only axes resolve FIRST and synchronously, against the config this
-		// save runs on, so every gate below judges the save that is really written
-		// and a value another session stored is never replaced by a fallback.
-		for (const axis of input.unset_only ?? []) {
-			if (config[axis] !== undefined) delete input[axis];
-		}
+		// Fill-in axes resolve FIRST and synchronously, against the config this
+		// save runs on, so every gate below judges the save that is really written.
+		// They are all or nothing, and survive only a plain save over exactly the
+		// encode axes the dialog saw: then no other session stored either axis in
+		// between, the fill replaces nothing, and the pair the dialog checked is the
+		// pair the gates judge. Never behind `apply_now`: a staged fill commits
+		// later, after a value another session may have stored meanwhile.
+		const fills = input.unset_only ?? [];
+		const seen = input.encode_seen;
 		delete input.unset_only;
+		delete input.encode_seen;
+		if (fills.length > 0) {
+			const unchanged =
+				seen !== undefined &&
+				(config.resolution ?? null) === seen.resolution &&
+				(config.framerate ?? null) === seen.framerate &&
+				fills.every((axis) => config[axis] === undefined);
+			if (input.apply_now === true || !unchanged) {
+				for (const axis of fills) delete input[axis];
+			}
+		}
 		if (input.srt_passphrase !== "" && srtEncryptionUnavailable(input)) {
 			return {
 				success: false,

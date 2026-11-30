@@ -84,12 +84,16 @@ saved settings does not rewrite values, and runtime defaults and start assembly
 are unchanged. Coverage: `streaming-format-settings.test.ts` and the unedited
 `on-air-baseline.test.ts`.
 
-`unset_only: ["resolution" | "framerate"]` marks axes a save writes only while
-the device stores none for them. The encoder dialog sends it for a value it
-filled in itself when nothing was stored, so a value another session saved
-first is never replaced. The handler drops such an axis from the input before
-any gate runs, so the device-mode check judges the save that is really written.
-Like `apply_now` it is a directive: never persisted, never echoed. Coverage:
+`unset_only: ["resolution" | "framerate"]` with `encode_seen: { resolution,
+framerate }` (each `null` when unset) marks axes a save fills in: the encoder
+dialog sends them for values it chose itself because the device stored none.
+The handler resolves them first and synchronously: they are all or nothing, and
+are kept only on a save without `apply_now` whose config still holds exactly
+the `encode_seen` axes with the filled ones unset. Otherwise every filled axis
+is dropped from the input before any gate runs, so a value another session
+stored is never replaced, the device-mode check judges the save that is really
+written, and a fill never commits later through an apply-now transaction. Like
+`apply_now` they are directives: never persisted, never echoed. Coverage:
 `capability-truth-save.test.ts`.
 
 ### Audio inputs [EXISTS]

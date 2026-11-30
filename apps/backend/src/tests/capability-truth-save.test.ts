@@ -406,8 +406,8 @@ describe("streaming.setConfig — device-truth validation (todo 11a)", () => {
 		});
 	});
 
-	// ── Fill-only axes (`unset_only`) ─────────────────────────────────────────
-	describe("unset_only fills an axis only while the device stores none", () => {
+	// ── Fill-in axes (`unset_only` + `encode_seen`) ──────────────────────────
+	describe("unset_only fills axes only over the encode axes the dialog saw", () => {
 		test("an absent resolution is filled", async () => {
 			applyObservedEngineDevices([HDMI_RX]);
 			const config = getConfig();
@@ -416,7 +416,11 @@ describe("streaming.setConfig — device-truth validation (todo 11a)", () => {
 
 			const result = await call(
 				setConfigProcedure,
-				{ resolution: "1080p", unset_only: ["resolution"] },
+				{
+					resolution: "1080p",
+					unset_only: ["resolution"],
+					encode_seen: { resolution: null, framerate: 59.94 },
+				},
 				{ context: makeContext() },
 			);
 			expect(result.success).toBe(true);
@@ -432,13 +436,80 @@ describe("streaming.setConfig — device-truth validation (todo 11a)", () => {
 
 			const result = await call(
 				setConfigProcedure,
-				{ resolution: "1080p", balancer: "fixed", unset_only: ["resolution"] },
+				{
+					resolution: "1080p",
+					balancer: "fixed",
+					unset_only: ["resolution"],
+					encode_seen: { resolution: null, framerate: null },
+				},
 				{ context: makeContext() },
 			);
 			expect(result.success).toBe(true);
 			expect(config.resolution).toBe("720p");
 			expect(config.balancer).toBe("fixed");
 			config.balancer = priorBalancer;
+		});
+
+		test("a companion stored since the dialog saw it drops every fill, and the rest lands", async () => {
+			// Both axes were unset when the dialog paired 1080p60; another session has
+			// since stored 720p. Neither fill survives, so the balancer edit is judged
+			// on its own and lands instead of being refused for 720p60.
+			applyObservedEngineDevices([OSMO_H264]);
+			const config = getConfig();
+			config.source = "video1";
+			config.resolution = "720p";
+			const priorBalancer = config.balancer;
+
+			const result = await call(
+				setConfigProcedure,
+				{
+					resolution: "1080p",
+					framerate: 60,
+					balancer: "fixed",
+					unset_only: ["resolution", "framerate"],
+					encode_seen: { resolution: null, framerate: null },
+				},
+				{ context: makeContext() },
+			);
+			expect(result.success).toBe(true);
+			expect(config.resolution).toBe("720p");
+			expect(config.framerate).toBeUndefined();
+			expect(config.balancer).toBe("fixed");
+			config.balancer = priorBalancer;
+		});
+
+		test("a fill never rides apply_now", async () => {
+			applyObservedEngineDevices([HDMI_RX]);
+			const config = getConfig();
+			config.source = "video0";
+			config.framerate = 59.94;
+
+			const result = await call(
+				setConfigProcedure,
+				{
+					resolution: "1080p",
+					apply_now: true,
+					unset_only: ["resolution"],
+					encode_seen: { resolution: null, framerate: 59.94 },
+				},
+				{ context: makeContext() },
+			);
+			expect(result.success).toBe(true);
+			expect(config.resolution).toBeUndefined();
+		});
+
+		test("a fill without the snapshot is dropped", async () => {
+			applyObservedEngineDevices([HDMI_RX]);
+			const config = getConfig();
+			config.source = "video0";
+
+			const result = await call(
+				setConfigProcedure,
+				{ resolution: "1080p", unset_only: ["resolution"] },
+				{ context: makeContext() },
+			);
+			expect(result.success).toBe(true);
+			expect(config.resolution).toBeUndefined();
 		});
 
 		test("the device-mode gate judges the save that is really written", async () => {
@@ -452,7 +523,12 @@ describe("streaming.setConfig — device-truth validation (todo 11a)", () => {
 
 			const result = await call(
 				setConfigProcedure,
-				{ resolution: "2160p", framerate: 25, unset_only: ["resolution"] },
+				{
+					resolution: "2160p",
+					framerate: 25,
+					unset_only: ["resolution"],
+					encode_seen: { resolution: null, framerate: 30 },
+				},
 				{ context: makeContext() },
 			);
 			expect(result.success).toBe(true);

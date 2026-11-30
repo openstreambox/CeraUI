@@ -87,8 +87,10 @@ export interface EncoderConfig {
 	applyNow?: boolean;
 	// The axes on this draft the dialog filled in itself (a fallback for an axis
 	// the device stores nothing for), as opposed to ones the operator chose. They
-	// are written only while the device still stores none.
+	// are written only while the device still stores none, and `encodeSeen` holds
+	// the encode axes the device stored when the dialog chose them.
 	automaticAxes?: readonly ('resolution' | 'framerate')[];
+	encodeSeen?: { resolution: Resolution | null; framerate: Framerate | null };
 }
 </script>
 
@@ -548,13 +550,28 @@ const acceptedFallbacks = $derived.by((): { resolution: boolean; framerate: bool
 	}
 	return { resolution: false, framerate: false };
 });
-// What Save writes for each axis: the operator moved it, or an accepted fallback.
-const resolutionUnsaved = $derived(
-	allowResolution && (resolutionMoved || acceptedFallbacks.resolution),
+// A restart-requiring edit while live is the ONLY case that gets a choice. The
+// default stays 'nextStart' so a save can never surprise a live broadcast. A
+// filled-in axis never rides an apply-now save (the backend drops it there
+// too): its staged commit would land after a value another session may have
+// stored meanwhile. So only the operator's own moves offer the choice, and
+// choosing "now" leaves the fills for a later save.
+const choiceRequired = $derived(
+	restartChoiceRequired(isStreaming, [
+		...(allowResolution && resolutionMoved ? ['resolution'] : []),
+		...(allowFramerate && framerateMoved ? ['framerate'] : []),
+	]),
 );
-const framerateUnsaved = $derived(
-	allowFramerate && (framerateMoved || acceptedFallbacks.framerate),
-);
+let applyMode = $state<'nextStart' | 'now'>('nextStart');
+$effect(() => {
+	if (!choiceRequired) applyMode = 'nextStart';
+});
+const applyNowChosen = $derived(choiceRequired && applyMode === 'now');
+const resolutionFilled = $derived(acceptedFallbacks.resolution && !applyNowChosen);
+const framerateFilled = $derived(acceptedFallbacks.framerate && !applyNowChosen);
+// What Save writes for each axis: the operator moved it, or a fill-in.
+const resolutionUnsaved = $derived(allowResolution && (resolutionMoved || resolutionFilled));
+const framerateUnsaved = $derived(allowFramerate && (framerateMoved || framerateFilled));
 
 // Restart-required edits made mid-stream → "applies on next start" badges. The
 // edit test is against the open-time seed so an untouched field stays quiet; an
@@ -565,19 +582,6 @@ const resolutionAppliesNextStart = $derived(
 const framerateAppliesNextStart = $derived(
 	appliesOnNextStart('framerate', isStreaming, framerateUnsaved),
 );
-
-// A restart-requiring edit while live is the ONLY case that gets a choice. The
-// default stays 'nextStart' so a save can never surprise a live broadcast.
-const choiceRequired = $derived(
-	restartChoiceRequired(isStreaming, [
-		...(resolutionUnsaved ? ['resolution'] : []),
-		...(framerateUnsaved ? ['framerate'] : []),
-	]),
-);
-let applyMode = $state<'nextStart' | 'now'>('nextStart');
-$effect(() => {
-	if (!choiceRequired) applyMode = 'nextStart';
-});
 
 // Capability-gated axes: platform ∩ active source ∩ that source's Tier-2 device
 // modes (source-keyed — T16). The StreamSource carries its own `modes`, so a
@@ -679,6 +683,8 @@ function handleSave() {
 	// Only what the operator changed in this session, plus an axis with nothing
 	// stored yet (the dialog showed a fallback): an untouched Save over a fully
 	// stored config carries nothing, so no saved value is rewritten.
+	const fillResolution = resolutionFilled;
+	const fillFramerate = framerateFilled;
 	const next: EncoderConfig = {
 		resolution: resolutionUnsaved ? localResolution : undefined,
 		framerate: framerateUnsaved ? localFramerate : undefined,
@@ -689,13 +695,20 @@ function handleSave() {
 		...(failoverPolicyOffered && localFailoverPolicy !== seededFailoverPolicy
 			? { failoverRatePolicy: localFailoverPolicy }
 			: {}),
-		applyNow: choiceRequired && applyMode === 'now',
+		applyNow: applyNowChosen,
 		automaticAxes: [
-			...(resolutionUnsaved && acceptedFallbacks.resolution ? (['resolution'] as const) : []),
-			...(framerateUnsaved && acceptedFallbacks.framerate ? (['framerate'] as const) : []),
+			...(fillResolution ? (['resolution'] as const) : []),
+			...(fillFramerate ? (['framerate'] as const) : []),
 		],
+		encodeSeen: { resolution: storedResolution ?? null, framerate: storedFramerate ?? null },
 	};
-	config = next;
+	// The bound draft keeps only what the operator chose: a filled-in value the
+	// server may decline must not seed the next open over the device's own.
+	config = {
+		...next,
+		...(fillResolution ? { resolution: undefined } : {}),
+		...(fillFramerate ? { framerate: undefined } : {}),
+	};
 
 	// Apply a changed bitrate live; no-op unless currently streaming.
 	if (bitrateChanged) updateMaxBitrate(normalized, isStreaming);
