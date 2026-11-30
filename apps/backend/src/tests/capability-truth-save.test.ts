@@ -409,7 +409,7 @@ describe("streaming.setConfig — device-truth validation (todo 11a)", () => {
 		});
 	});
 
-	// ── Fill-in axes (`unset_only` + `encode_seen`) ──────────────────────────
+	// ── Fill-in axes (`unset_only`) ──────────────────────────────────────────
 	describe("unset_only fills axes only over the encode axes the dialog saw", () => {
 		test("an absent resolution is filled", async () => {
 			applyObservedEngineDevices([HDMI_RX]);
@@ -420,9 +420,10 @@ describe("streaming.setConfig — device-truth validation (todo 11a)", () => {
 			const result = await call(
 				setConfigProcedure,
 				{
-					resolution: "1080p",
-					unset_only: ["resolution"],
-					encode_seen: { source: "video0", resolution: null, framerate: 59.94 },
+					unset_only: {
+						resolution: "1080p",
+						seen: { source: "video0", resolution: null, framerate: 59.94 },
+					},
 				},
 				{ context: makeContext() },
 			);
@@ -440,10 +441,11 @@ describe("streaming.setConfig — device-truth validation (todo 11a)", () => {
 			const result = await call(
 				setConfigProcedure,
 				{
-					resolution: "1080p",
 					balancer: "fixed",
-					unset_only: ["resolution"],
-					encode_seen: { source: "video0", resolution: null, framerate: null },
+					unset_only: {
+						resolution: "1080p",
+						seen: { source: "video0", resolution: null, framerate: null },
+					},
 				},
 				{ context: makeContext() },
 			);
@@ -466,11 +468,12 @@ describe("streaming.setConfig — device-truth validation (todo 11a)", () => {
 			const result = await call(
 				setConfigProcedure,
 				{
-					resolution: "1080p",
-					framerate: 30,
 					balancer: "fixed",
-					unset_only: ["resolution", "framerate"],
-					encode_seen: { source: "video1", resolution: null, framerate: null },
+					unset_only: {
+						resolution: "1080p",
+						framerate: 30,
+						seen: { source: "video1", resolution: null, framerate: null },
+					},
 				},
 				{ context: makeContext() },
 			);
@@ -513,13 +516,14 @@ describe("streaming.setConfig — device-truth validation (todo 11a)", () => {
 					setConfigProcedure,
 					{
 						framerate: 30,
-						resolution: "1080p",
 						apply_now: true,
-						unset_only: ["resolution"],
-						encode_seen: {
-							source: "video0",
-							resolution: null,
-							framerate: null,
+						unset_only: {
+							resolution: "1080p",
+							seen: {
+								source: "video0",
+								resolution: null,
+								framerate: null,
+							},
 						},
 					},
 					{ context: makeContext() },
@@ -546,13 +550,14 @@ describe("streaming.setConfig — device-truth validation (todo 11a)", () => {
 					setConfigProcedure,
 					{
 						framerate: 30,
-						resolution: "1080p",
 						apply_now: true,
-						unset_only: ["resolution"],
-						encode_seen: {
-							source: "video0",
-							resolution: null,
-							framerate: null,
+						unset_only: {
+							resolution: "1080p",
+							seen: {
+								source: "video0",
+								resolution: null,
+								framerate: null,
+							},
 						},
 					},
 					{ context: makeContext() },
@@ -565,17 +570,18 @@ describe("streaming.setConfig — device-truth validation (todo 11a)", () => {
 			});
 		});
 
-		test("a fill without the snapshot is dropped", async () => {
+		test("a fill without the snapshot is refused, and nothing is written", async () => {
 			applyObservedEngineDevices([HDMI_RX]);
 			const config = getConfig();
 			config.source = "video0";
 
-			const result = await call(
-				setConfigProcedure,
-				{ resolution: "1080p", unset_only: ["resolution"] },
-				{ context: makeContext() },
-			);
-			expect(result.success).toBe(true);
+			await expect(
+				call(
+					setConfigProcedure,
+					{ unset_only: { resolution: "1080p" } } as never,
+					{ context: makeContext() },
+				),
+			).rejects.toThrow();
 			expect(config.resolution).toBeUndefined();
 		});
 
@@ -588,10 +594,11 @@ describe("streaming.setConfig — device-truth validation (todo 11a)", () => {
 			const result = await call(
 				setConfigProcedure,
 				{
-					resolution: "1080p",
 					max_br: 7000,
-					unset_only: ["resolution"],
-					encode_seen: { source: "video0", resolution: null, framerate: null },
+					unset_only: {
+						resolution: "1080p",
+						seen: { source: "video0", resolution: null, framerate: null },
+					},
 				},
 				{ context: makeContext() },
 			);
@@ -609,10 +616,11 @@ describe("streaming.setConfig — device-truth validation (todo 11a)", () => {
 			const result = await call(
 				setConfigProcedure,
 				{
-					resolution: "1080p",
 					balancer: "fixed",
-					unset_only: ["resolution"],
-					encode_seen: { source: "video0", resolution: null, framerate: null },
+					unset_only: {
+						resolution: "1080p",
+						seen: { source: "video0", resolution: null, framerate: null },
+					},
 				},
 				{ context: makeContext() },
 			);
@@ -634,10 +642,11 @@ describe("streaming.setConfig — device-truth validation (todo 11a)", () => {
 			const result = await call(
 				setConfigProcedure,
 				{
-					resolution: "1080p",
 					max_br: 7000,
-					unset_only: ["resolution"],
-					encode_seen: { source: "video0", resolution: null, framerate: null },
+					unset_only: {
+						resolution: "1080p",
+						seen: { source: "video0", resolution: null, framerate: null },
+					},
 				},
 				{ context: makeContext() },
 			);
@@ -658,10 +667,11 @@ describe("streaming.setConfig — device-truth validation (todo 11a)", () => {
 			const result = await call(
 				setConfigProcedure,
 				{
-					resolution: "2160p",
 					framerate: 25,
-					unset_only: ["resolution"],
-					encode_seen: { source: "video0", resolution: null, framerate: 30 },
+					unset_only: {
+						resolution: "2160p",
+						seen: { source: "video0", resolution: null, framerate: 30 },
+					},
 				},
 				{ context: makeContext() },
 			);

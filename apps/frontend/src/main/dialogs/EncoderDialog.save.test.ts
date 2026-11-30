@@ -333,12 +333,13 @@ describe("EncoderDialog — an axis with nothing stored is written on Save", () 
 		expect(trigger.textContent).toContain("1080p");
 
 		expect(await liveViewRequest(onSave)).toEqual({
-			resolution: "1080p",
-			unset_only: ["resolution"],
-			encode_seen: {
-				source: "/dev/video0",
-				resolution: null,
-				framerate: 59.94,
+			unset_only: {
+				resolution: "1080p",
+				seen: {
+					source: "/dev/video0",
+					resolution: null,
+					framerate: 59.94,
+				},
 			},
 		});
 	});
@@ -350,12 +351,13 @@ describe("EncoderDialog — an axis with nothing stored is written on Save", () 
 			document.body.querySelector("#encoder-framerate")?.textContent;
 		const request = await liveViewRequest(onSave);
 		expect(request).toEqual({
-			resolution: "1080p",
-			framerate: expect.any(Number),
-			unset_only: ["resolution", "framerate"],
-			encode_seen: { source: "/dev/video0", resolution: null, framerate: null },
+			unset_only: {
+				resolution: "1080p",
+				framerate: expect.any(Number),
+				seen: { source: "/dev/video0", resolution: null, framerate: null },
+			},
 		});
-		expect(shownRate).toContain(String(request.framerate));
+		expect(shownRate).toContain(String(request.unset_only?.framerate));
 	});
 
 	it("still sends nothing once both axes are stored", async () => {
@@ -394,12 +396,13 @@ describe("EncoderDialog — an axis with nothing stored is written on Save", () 
 			),
 		).not.toBeNull();
 		expect(await liveViewRequest(onSave)).toEqual({
-			resolution: "1080p",
-			unset_only: ["resolution"],
-			encode_seen: {
-				source: "/dev/video0",
-				resolution: null,
-				framerate: 59.94,
+			unset_only: {
+				resolution: "1080p",
+				seen: {
+					source: "/dev/video0",
+					resolution: null,
+					framerate: 59.94,
+				},
 			},
 		});
 	});
@@ -438,12 +441,13 @@ describe("EncoderDialog — an axis with nothing stored is written on Save", () 
 			config: { ...FIRST_OPEN_DRAFT, resolution: "1080p" },
 		});
 		expect(await liveViewRequest(onSave)).toEqual({
-			resolution: "1080p",
-			unset_only: ["resolution"],
-			encode_seen: {
-				source: "/dev/video0",
-				resolution: null,
-				framerate: 59.94,
+			unset_only: {
+				resolution: "1080p",
+				seen: {
+					source: "/dev/video0",
+					resolution: null,
+					framerate: 59.94,
+				},
 			},
 		});
 	});
@@ -483,12 +487,13 @@ describe("EncoderDialog — an axis with nothing stored is written on Save", () 
 		flushSync();
 		expect(q("encoder-source-changed-note")).not.toBeNull();
 		expect(await liveViewRequest(onSave)).toEqual({
-			resolution: "1080p",
-			unset_only: ["resolution"],
-			encode_seen: {
-				source: "/dev/video0",
-				resolution: null,
-				framerate: 59.94,
+			unset_only: {
+				resolution: "1080p",
+				seen: {
+					source: "/dev/video0",
+					resolution: null,
+					framerate: 59.94,
+				},
 			},
 		});
 	});
@@ -501,12 +506,13 @@ describe("EncoderDialog — an axis with nothing stored is written on Save", () 
 			document.body.querySelector('[data-testid="encoder-apply-choice"]'),
 		).toBeNull();
 		expect(await liveViewRequest(onSave)).toEqual({
-			resolution: "1080p",
-			unset_only: ["resolution"],
-			encode_seen: {
-				source: "/dev/video0",
-				resolution: null,
-				framerate: 59.94,
+			unset_only: {
+				resolution: "1080p",
+				seen: {
+					source: "/dev/video0",
+					resolution: null,
+					framerate: 59.94,
+				},
 			},
 		});
 	});
@@ -564,16 +570,17 @@ describe("EncoderDialog — an axis with nothing stored is written on Save", () 
 		const request = await liveViewRequest(onSave);
 		expect(request).toEqual({
 			resolution: "720p",
-			framerate: expect.any(Number),
 			apply_now: true,
-			unset_only: ["framerate"],
-			encode_seen: {
-				source: "/dev/video0",
-				resolution: "1080p",
-				framerate: null,
+			unset_only: {
+				framerate: expect.any(Number),
+				seen: {
+					source: "/dev/video0",
+					resolution: "1080p",
+					framerate: null,
+				},
 			},
 		});
-		expect(shownRate).toContain(String(request.framerate));
+		expect(shownRate).toContain(String(request.unset_only?.framerate));
 	});
 
 	it("shows no badge or timing choice while live before sources arrive", () => {
@@ -601,9 +608,10 @@ describe("EncoderDialog — an axis with nothing stored is written on Save", () 
 		reactiveConfig.value = { ...SAVED, resolution: undefined } as never;
 		const onSave = mount();
 		expect(await saveRequest(onSave)).toEqual({
-			resolution: "1080p",
-			unset_only: ["resolution"],
-			encode_seen: { source: "cam-h265", resolution: null, framerate: 30 },
+			unset_only: {
+				resolution: "1080p",
+				seen: { source: "cam-h265", resolution: null, framerate: 30 },
+			},
 		});
 	});
 
@@ -647,9 +655,10 @@ describe("EncoderDialog — a missing axis is written only with the companion th
 		reactiveConfig.value = { ...STORED_1080 } as never;
 		const onSave = mount();
 		expect(await saveRequest(onSave)).toEqual({
-			framerate: 30,
-			unset_only: ["framerate"],
-			encode_seen: { source: "cam-h265", resolution: "1080p", framerate: null },
+			unset_only: {
+				framerate: 30,
+				seen: { source: "cam-h265", resolution: "1080p", framerate: null },
+			},
 		});
 	});
 
@@ -742,9 +751,10 @@ describe("EncoderDialog — a missing axis is written only with the companion th
 		);
 		expect(request).toEqual({
 			balancer: "fixed",
-			resolution: "1080p",
-			unset_only: ["resolution"],
-			encode_seen: { source: "cam-dual", resolution: null, framerate: null },
+			unset_only: {
+				resolution: "1080p",
+				seen: { source: "cam-dual", resolution: null, framerate: null },
+			},
 		});
 	});
 
@@ -772,9 +782,10 @@ describe("EncoderDialog — a missing axis is written only with the companion th
 		);
 		expect(request).toEqual({
 			balancer: "fixed",
-			resolution: "1080p",
-			unset_only: ["resolution"],
-			encode_seen: { source: "cam-dual", resolution: null, framerate: null },
+			unset_only: {
+				resolution: "1080p",
+				seen: { source: "cam-dual", resolution: null, framerate: null },
+			},
 		});
 	});
 
@@ -794,9 +805,10 @@ describe("EncoderDialog — a missing axis is written only with the companion th
 		});
 		expect(request).toEqual({
 			balancer: "fixed",
-			resolution: "1080p",
-			unset_only: ["resolution"],
-			encode_seen: { source: "cam-h265", resolution: null, framerate: null },
+			unset_only: {
+				resolution: "1080p",
+				seen: { source: "cam-h265", resolution: null, framerate: null },
+			},
 		});
 	});
 

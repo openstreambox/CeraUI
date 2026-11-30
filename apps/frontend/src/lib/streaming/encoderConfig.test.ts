@@ -1,4 +1,4 @@
-import type { Pipeline } from "@ceraui/rpc/schemas";
+import { type Pipeline, streamingConfigInputSchema } from "@ceraui/rpc/schemas";
 import { describe, expect, it } from "vitest";
 
 import type { EncoderConfig } from "$main/dialogs/EncoderDialog.svelte";
@@ -77,21 +77,35 @@ describe("buildEncoderSetConfig", () => {
 		});
 	});
 
-	describe("automatic axes ride as unset_only", () => {
+	describe("automatic axes ride inside unset_only", () => {
 		const encodeSeen = {
 			source: "/dev/video0",
 			resolution: null,
 			framerate: 59.94,
 		} as const;
 
-		it("marks a forwarded automatic axis fill-only, with what the dialog saw", () => {
+		it("moves a forwarded automatic axis into the directive, with what the dialog saw", () => {
 			const out = buildEncoderSetConfig(
 				makeDraft({ automaticAxes: ["resolution"], encodeSeen }),
 				bothOverrides,
 			);
-			expect(out.unset_only).toEqual(["resolution"]);
-			expect(out.encode_seen).toEqual(encodeSeen);
-			expect(out.resolution).toBe("1080p");
+			expect(out.unset_only).toEqual({ resolution: "1080p", seen: encodeSeen });
+			expect("resolution" in out).toBe(false);
+			expect(out.framerate).toBe(30);
+		});
+
+		it("keeps the filled values inside the directive, so an older parser drops them with it", () => {
+			// A backend that predates the directive parses with the plain config
+			// schema, which strips the keys it does not know. A fill-in left beside
+			// the directive would reach it as the operator's own choice.
+			const out = buildEncoderSetConfig(
+				makeDraft({ automaticAxes: ["resolution"], encodeSeen }),
+				bothOverrides,
+			);
+			const older = streamingConfigInputSchema.parse(out);
+			expect(older).not.toHaveProperty("resolution");
+			expect(older.framerate).toBe(30);
+			expect(older.max_br).toBe(7000);
 		});
 
 		it("drops a marker whose axis the gate removed", () => {
@@ -99,8 +113,9 @@ describe("buildEncoderSetConfig", () => {
 				makeDraft({ automaticAxes: ["resolution", "framerate"], encodeSeen }),
 				framerateOnly,
 			);
-			expect(out.unset_only).toEqual(["framerate"]);
+			expect(out.unset_only).toEqual({ framerate: 30, seen: encodeSeen });
 			expect("resolution" in out).toBe(false);
+			expect("framerate" in out).toBe(false);
 		});
 
 		it("drops automatic axes that carry no snapshot", () => {
@@ -119,7 +134,6 @@ describe("buildEncoderSetConfig", () => {
 				bothOverrides,
 			);
 			expect("unset_only" in out).toBe(false);
-			expect("encode_seen" in out).toBe(false);
 		});
 	});
 

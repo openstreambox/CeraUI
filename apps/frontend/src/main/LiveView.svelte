@@ -812,16 +812,12 @@ async function handleEncoderSave(saved: EncoderConfig) {
 	const input = buildEncoderSetConfig(saved, effectivePipelineData);
 	// An untouched Save carries nothing: send no request, so no saved key is rewritten.
 	if (Object.keys(input).length === 0) return;
-	// `apply_now` is a directive, not a config field — locking it would leave a
-	// pending field the server never echoes back.
-	// A filled-in axis is not locked either: the server may keep another
-	// session's value instead, and that echo must show at once.
+	// `apply_now` and `unset_only` are directives, not config fields — locking
+	// them would leave a pending field the server never echoes back. The
+	// filled-in values inside `unset_only` stay unlocked too: the server may keep
+	// another session's value instead, and that echo must show at once.
 	const fields = Object.entries(input).filter(
-		([field]) =>
-			field !== 'apply_now' &&
-			field !== 'unset_only' &&
-			field !== 'encode_seen' &&
-			!(input.unset_only ?? []).some((axis) => axis === field),
+		([field]) => field !== 'apply_now' && field !== 'unset_only',
 	);
 	for (const [field, value] of fields) markPending(field, value);
 	try {

@@ -560,17 +560,22 @@ export type StreamingConfigInput = z.infer<typeof streamingConfigInputSchema>;
 export const streamingSetConfigInputSchema = streamingConfigInputSchema.extend({
 	apply_now: z.boolean().optional(),
 	// Encode axes this save fills in only while the device stores none for them:
-	// values the operator never chose (the encoder dialog's fallback). They are
-	// all or nothing, written only when the source and both encode axes are still
-	// exactly what `encode_seen` says the dialog saw (checked again when an
-	// `apply_now` change commits), and never when they would make the save
-	// refused. Directives like `apply_now`: never persisted, never echoed.
-	unset_only: z.array(z.enum(['resolution', 'framerate'])).optional(),
-	encode_seen: z
+	// values the operator never chose (the encoder dialog's fallback). The values
+	// ride INSIDE the directive, so a backend that predates it strips them along
+	// with it rather than storing them as the operator's choice. They are all or
+	// nothing, written only when the source and both encode axes are still exactly
+	// what `seen` says the dialog saw (checked again when an `apply_now` change
+	// commits), and never when they would make the save refused. A directive like
+	// `apply_now`: never persisted, never echoed.
+	unset_only: z
 		.object({
-			source: z.string().nullable(),
-			resolution: resolutionSchema.nullable(),
-			framerate: framerateSchema.nullable(),
+			resolution: resolutionSchema.optional(),
+			framerate: framerateSchema.optional(),
+			seen: z.object({
+				source: z.string().nullable(),
+				resolution: resolutionSchema.nullable(),
+				framerate: framerateSchema.nullable(),
+			}),
 		})
 		.optional(),
 });

@@ -867,19 +867,23 @@ export const setConfigProcedure = liveWriteProcedure
 		// switched the source in between, and the fill replaces nothing. Behind
 		// `apply_now` they ride the restart, so it runs on the values the dialog
 		// showed, and the commit checks the same rule again before writing them.
-		const fills = input.unset_only ?? [];
-		const seen = input.encode_seen;
+		const fill = input.unset_only;
 		delete input.unset_only;
-		delete input.encode_seen;
-		if (fills.length > 0) {
+		let fills: ("resolution" | "framerate")[] = [];
+		if (fill !== undefined) {
+			const { seen } = fill;
+			const offered = (["resolution", "framerate"] as const).filter(
+				(axis) => fill[axis] !== undefined && input[axis] === undefined,
+			);
 			const unchanged =
-				seen !== undefined &&
 				(config.source ?? null) === seen.source &&
 				(config.resolution ?? null) === seen.resolution &&
 				(config.framerate ?? null) === seen.framerate &&
-				fills.every((axis) => config[axis] === undefined);
-			if (!unchanged) {
-				for (const axis of fills) delete input[axis];
+				offered.every((axis) => config[axis] === undefined);
+			if (unchanged) {
+				if (offered.includes("resolution")) input.resolution = fill.resolution;
+				if (offered.includes("framerate")) input.framerate = fill.framerate;
+				fills = offered;
 			}
 		}
 		if (input.srt_passphrase !== "" && srtEncryptionUnavailable(input)) {
