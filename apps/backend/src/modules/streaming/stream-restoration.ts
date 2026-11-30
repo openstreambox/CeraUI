@@ -369,6 +369,8 @@ async function defaultLaunch(
 	if (!current()) return { ok: false, reason: "start_cancelled" };
 	const starting = startStreamSession({
 		origin: "restoration",
+		// Asked again at admission, after any wait for a link teardown.
+		stillWanted: current,
 		...(options.quiet === true ? { quietTerminalFailure: true } : {}),
 		launch: async ({ attemptId }) => {
 			const srtlaAddr = await resolveSrtla(resolved.srtlaAddr);
@@ -609,6 +611,9 @@ async function handToReconnect(
 	current: () => boolean,
 	failure: RestorationFailure,
 ): Promise<boolean> {
+	// Each retry resolves the snapshot again (a relay can move); the window
+	// judges links for what the latest launch dialled.
+	let dialled = receiver;
 	const start: RestorationRetry = async (stillWanted) => {
 		try {
 			const launched = await deps.launch(
@@ -617,6 +622,7 @@ async function handToReconnect(
 				{ quiet: true },
 			);
 			if (launched.ok) return { result: "started" };
+			if (launched.receiver !== undefined) dialled = launched.receiver;
 			return failureCause(launched) === "local"
 				? { result: launched.reason, local: true }
 				: { result: launched.reason };
@@ -628,7 +634,7 @@ async function handToReconnect(
 		return await deps.reconnect(
 			{
 				start,
-				receiver,
+				receiver: () => dialled,
 				// "Keep trying" asks for this stream again: the same snapshot.
 				rearm: () => {
 					armStreamRestoration({
@@ -665,6 +671,10 @@ async function runOnce(
 		if (deps.reconnectWindowOpen())
 			return { result: "blocked", reason: "reconnect_window" };
 		const runtimeState = await deps.runtimeState();
+		// A window may have opened during that read: it owns the retries, and
+		// a give-up here would spend the marker beside it.
+		if (deps.reconnectWindowOpen())
+			return { result: "blocked", reason: "reconnect_window" };
 		const marker = readArmedStreamMarker(deps.marker);
 		if (marker !== undefined && !current())
 			return { result: "blocked", reason: "start_cancelled" };

@@ -88,6 +88,13 @@ export type StreamStartRequest = {
 	 * recorded, but raise no start notice.
 	 */
 	readonly quietTerminalFailure?: boolean;
+	/**
+	 * Asked once more at the admission point, after any wait for a link
+	 * teardown: false refuses the start as cancelled. For a caller whose start
+	 * stops being wanted for its own reasons (restoration, when a reconnect
+	 * window took over meanwhile).
+	 */
+	readonly stillWanted?: () => boolean;
 };
 
 export type StreamSessionSnapshot = {
@@ -561,6 +568,8 @@ export function createStreamSessionOrchestrator(
 		}
 
 		if (!currentIntent()) return { result: "cancelled", attemptId };
+		if (request.stillWanted?.() === false)
+			return { result: "cancelled", attemptId };
 		if (
 			ownership.state !== "idle" ||
 			ownership.streamLiveness() !== "idle" ||

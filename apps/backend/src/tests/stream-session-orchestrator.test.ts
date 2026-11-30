@@ -139,6 +139,37 @@ describe("stream session orchestrator", () => {
 		expect(terminal).toEqual([]);
 	});
 
+	test("a start no longer wanted at admission is cancelled before it launches", async () => {
+		let launches = 0;
+		const orchestrator = createStreamSessionOrchestrator({
+			createAttemptId: attemptIds(),
+			setStreamingStatus: () => {},
+			stopRuntime: async () => {},
+			queryRuntime: async () => "idle",
+		});
+		const result = await orchestrator.start({
+			origin: "restoration",
+			stillWanted: () => false,
+			launch: async () => {
+				launches += 1;
+			},
+		});
+		expect(result).toEqual({ result: "cancelled", attemptId: "attempt-1" });
+		expect(launches).toBe(0);
+		expect(
+			(
+				await orchestrator.start({
+					origin: "restoration",
+					stillWanted: () => true,
+					launch: async () => {
+						launches += 1;
+					},
+				})
+			).result,
+		).toBe("started");
+		expect(launches).toBe(1);
+	});
+
 	test("a quiet start keeps its retry diagnostics but asks for no retry notice", async () => {
 		// The reconnect window says what is happening itself.
 		const retries: Array<{ notify: boolean | undefined }> = [];

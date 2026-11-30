@@ -171,8 +171,8 @@ export async function reconnectAfterRestartFailure(
 /** What restoration hands the window: its launch and its snapshot's receiver. */
 export type RestorationHandOver = {
 	readonly start: ReconnectStart;
-	/** The receiver the launch dials, as resolved from the snapshot. */
-	readonly receiver: string | undefined;
+	/** The receiver the latest launch dialled, as resolved from the snapshot. */
+	readonly receiver: () => string | undefined;
 	/** Rearms restoration with the same snapshot. */
 	readonly rearm: () => void;
 };
@@ -192,7 +192,7 @@ export async function reconnectAfterRestorationFailure(
 	return reconnect.afterRestorationFailed(
 		{
 			start: handOver.start,
-			linkSources: () => linkSourcesFor(handOver.receiver),
+			linkSources: () => linkSourcesFor(handOver.receiver()),
 			rearm: handOver.rearm,
 		},
 		failure,

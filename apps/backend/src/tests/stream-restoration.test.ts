@@ -432,7 +432,7 @@ type RunHarness = {
 	/** What the reconnect window was handed, with the run's `current`. */
 	readonly handed: Array<{
 		retry: RestorationRetry;
-		receiver: string | undefined;
+		receiver: () => string | undefined;
 		rearm: () => void;
 		current: () => boolean;
 		cause: string;
@@ -451,6 +451,7 @@ function harness(options: {
 	reconnect?: boolean | (() => Promise<boolean>);
 	windowOpen?: boolean;
 	onLaunch?: () => void;
+	onRuntimeState?: () => void;
 }): RunHarness {
 	const launches: ArmedStreamConfig[] = [];
 	const launchCurrent: boolean[] = [];
@@ -477,10 +478,12 @@ function harness(options: {
 		},
 		deps: {
 			marker: markerDeps(),
-			runtimeState: async () =>
-				(runtimeStates.length > 1
-					? runtimeStates.shift()
-					: runtimeStates[0]) as EngineRuntimeState,
+			runtimeState: async () => {
+				options.onRuntimeState?.();
+				return (
+					runtimeStates.length > 1 ? runtimeStates.shift() : runtimeStates[0]
+				) as EngineRuntimeState;
+			},
 			lifecycleState: () =>
 				(lifecycleStates.length > 1
 					? lifecycleStates.shift()
@@ -793,14 +796,14 @@ describe("a failed attempt goes on in the reconnect window", () => {
 		});
 		await runStreamRestoration(h.deps);
 		// A selected relay overrides the snapshot's own address.
-		expect(h.handed[0]?.receiver).toBe("relay.example.net");
+		expect(h.handed[0]?.receiver()).toBe("relay.example.net");
 		plant();
 		const unresolved = harness({
 			launchOutcome: { ok: false, reason: "start_failed" },
 			reconnect: true,
 		});
 		await runStreamRestoration(unresolved.deps);
-		expect(unresolved.handed[0]?.receiver).toBe(SAMPLE_CONFIG.srtla_addr);
+		expect(unresolved.handed[0]?.receiver()).toBe(SAMPLE_CONFIG.srtla_addr);
 		// The window disarmed restoration when it ran out; Keep trying rearms.
 		clearArmedStreamMarker(markerDeps());
 		h.handed[0]?.rearm();
@@ -822,6 +825,38 @@ describe("a failed attempt goes on in the reconnect window", () => {
 		// The window closed (the stream is back or the streamer stopped it).
 		h.setWindowOpen(false);
 		expect((await runStreamRestoration(h.deps)).result).toBe("recovered");
+	});
+
+	test("each retry's resolved receiver is what the window judges links for next", async () => {
+		plant();
+		const h = harness({
+			launchOutcomes: [
+				{ ok: false, reason: "start_failed", receiver: "relay-a.example.net" },
+				{ ok: false, reason: "start_failed", receiver: "relay-b.example.net" },
+			],
+			reconnect: true,
+		});
+		await runStreamRestoration(h.deps);
+		const handed = h.handed[0];
+		expect(handed?.receiver()).toBe("relay-a.example.net");
+		await (handed?.retry as RestorationRetry)(() => true);
+		expect(handed?.receiver()).toBe("relay-b.example.net");
+	});
+
+	test("a window that opens while the run reads the engine wins: nothing is spent or published", async () => {
+		plant();
+		const h = harness({
+			runtimeStates: ["unknown"],
+			reconnect: true,
+			onRuntimeState: () => h.setWindowOpen(true),
+		});
+		expect(await runStreamRestoration(h.deps)).toEqual({
+			result: "blocked",
+			reason: "reconnect_window",
+		});
+		expect(h.launches).toHaveLength(0);
+		expect(h.published).toEqual([]);
+		expect(onDisk()?.attempt).toBeUndefined();
 	});
 
 	test("a window that opens during the run's own launch fences it, and the run stands down", async () => {
