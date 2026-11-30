@@ -1,6 +1,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import type { DeviceEvent } from "@ceraui/rpc/schemas";
 import * as events from "../modules/events/emit.ts";
+import { cerastreamBackend } from "../modules/streaming/cerastream-backend.ts";
 import {
 	initEngineConnection,
 	settleEngineReconnect,
@@ -22,9 +23,20 @@ import {
 import * as hardware from "../modules/system/hardware-kind.ts";
 
 const restores: (() => void)[] = [];
-afterEach(() => {
+afterEach(async () => {
 	stopEngineReconnect();
 	for (const restore of restores.splice(0).reverse()) restore();
+	// The real reconnect marked the production owner lost while its reconcile was
+	// redirected to the harness session; settle it idle for the next file.
+	const runtime = spyOn(
+		cerastreamBackend,
+		"reconcileRuntimeState",
+	).mockResolvedValue("idle");
+	try {
+		await owner.reconcileStreamSession();
+	} finally {
+		runtime.mockRestore();
+	}
 	events.resetEventEmitterForTest();
 	resetLifecycleIndicatorState();
 	updateStatus(false);
