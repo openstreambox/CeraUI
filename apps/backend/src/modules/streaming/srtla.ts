@@ -58,6 +58,7 @@ import {
 	defaultBindMapWriterDeps,
 	defaultSidecarPath,
 	invalidateBindMapReuse,
+	isBindMapIpListUncertain,
 	oweBindMapReload,
 	publishBondMapping,
 } from "./bind-map-writer.ts";
@@ -449,7 +450,7 @@ export async function publishSrtlaBond(
 						noteBondRowsInDoubt();
 						// These rows are on disk: record them, so every guarded effect
 						// refuses until the reread publishes, and that publication reloads.
-						if (wroteIpList(publication)) {
+						if (landedIpList(publication)) {
 							lastBond = { entries: [...published], publication, current };
 							invalidateBindMapReuse();
 							oweBindMapReload();
@@ -474,21 +475,21 @@ export async function publishSrtlaBond(
 						entries: [...published],
 						publication,
 						// The sender reads the list on disk: a write that did not land
-						// keeps that list's check, failing or not.
+						// keeps that list's check, failing or not. An IP rename that landed
+						// before its publication timed out put this list there.
 						current:
-							wroteIpList(publication) || lastBond === undefined
+							landedIpList(publication) || lastBond === undefined
 								? current
 								: (lastBond.current ?? current),
 					};
 					if (wroteIpList(publication) && publication.changed)
 						publicationSequence += 1;
-					if (
-						origin.republished &&
-						wroteIpList(publication) &&
-						publication.changed
-					) {
-						void reloadIfStreaming(publication, options);
-						notifyBondRepublished();
+					// Every landed repair is announced, changed or not: a sender whose
+					// reload was refused still owes it, with stable interfaces too.
+					if (origin.republished && wroteIpList(publication)) {
+						if (publication.changed)
+							void reloadIfStreaming(publication, options);
+						notifyBondRepublished(publication.changed);
 					}
 				},
 			},
@@ -512,6 +513,12 @@ const wroteIpList = (publication: BindMapPublication) =>
 	publication.ok ||
 	publication.reason === "unmappable" ||
 	publication.reason === "sidecar_write_failed";
+
+/** The publication's IP list is on disk, including one whose rename landed
+ * before the publication timed out. */
+const landedIpList = (publication: BindMapPublication) =>
+	wroteIpList(publication) ||
+	(!publication.ok && publication.ipListLanded === true);
 
 /**
  * Counts publications that owe the sender a reload. A launch notes the count
@@ -669,7 +676,7 @@ export const SRTLA_RELOAD_DELIVERY_DEADLINE_MS = 5_000;
 
 /** Deliver through the supervised sender handles. */
 const signalSupervisedSenders = supervisedSenderDelivery(() =>
-	runWithCurrentBond(lastBond, () => signalSenders("SIGHUP")),
+	runWithPublishedBond(() => signalSenders("SIGHUP")),
 );
 
 /**
@@ -705,10 +712,65 @@ export function resetSrtlaReloadForTest(): void {
 	launchSequence = undefined;
 }
 
+const bondRepublishedListeners = new Set<(changed: boolean) => void>();
+
+/**
+ * Told whenever the writer's own republication puts a list on disk, with
+ * whether that list owes every sender a reload (`changed`). A sender whose
+ * reload was refused still owes it and pays it on an unchanged repair too.
+ */
+export function onBondRepublished(
+	listener: (changed: boolean) => void,
+): () => void {
+	bondRepublishedListeners.add(listener);
+	return () => {
+		bondRepublishedListeners.delete(listener);
+	};
+}
+
+function notifyBondRepublished(changed: boolean): void {
+	for (const listener of bondRepublishedListeners) {
+		try {
+			listener(changed);
+		} catch (error) {
+			logger.warn("bond republication observer failed", { error });
+		}
+	}
+}
+
+/**
+ * Run a reload on the sender only while the last published bond is current and
+ * the IP list on disk is known to be the one it describes. A refused reload is
+ * owed: the next list that lands reports `changed`, so its publisher reloads.
+ */
+export function runWithPublishedBond<T>(effect: () => T): T {
+	const bond = lastBond;
+	let uncertain = false;
+	try {
+		return interfaceEffect(() => {
+			uncertain = isBindMapIpListUncertain();
+			return (
+				!uncertain &&
+				(bond === undefined ||
+					(bond === lastBond && bond.current?.() !== false))
+			);
+		}, effect);
+	} catch (error) {
+		if (error instanceof InterfaceReplacedError) {
+			oweBindMapReload();
+			// The writer repairs an uncertain list itself; a stale bond is reread.
+			if (!uncertain) requestBondReread();
+		}
+		throw error;
+	}
+}
+
 /**
  * Ask the sender to reload its IP list and bind map (SIGHUP), and say whether
  * the signal was delivered. Delivered is not applied: only the sender's
- * applied receipt proves that.
+ * applied receipt proves that. The default delivery runs through
+ * `runWithPublishedBond`, so it refuses while the bond is not current or the
+ * list on disk is uncertain; that reload stays owed to the next landed list.
  *
  * One delivery runs at a time. Requests made while one is in flight share a
  * single follow-up delivery, because the in-flight signal may predate the
@@ -717,34 +779,6 @@ export function resetSrtlaReloadForTest(): void {
  * stream is still live: a publication made during the failed delivery may
  * have been a no-op that requested nothing.
  */
-const bondRepublishedListeners = new Set<() => void>();
-
-/**
- * Told when the writer's own republication puts a changed list on disk. Every
- * sender reading that list owes a reload, not only the encoder session's.
- */
-export function onBondRepublished(listener: () => void): () => void {
-	bondRepublishedListeners.add(listener);
-	return () => {
-		bondRepublishedListeners.delete(listener);
-	};
-}
-
-function notifyBondRepublished(): void {
-	for (const listener of bondRepublishedListeners) {
-		try {
-			listener();
-		} catch (error) {
-			logger.warn("bond republication observer failed", { error });
-		}
-	}
-}
-
-/** Run an effect on the sender only while the last published bond is current. */
-export function runWithPublishedBond<T>(effect: () => T): T {
-	return runWithCurrentBond(lastBond, effect);
-}
-
 export function restartSrtla(
 	deliver: () => Promise<boolean> = signalSupervisedSenders,
 	options: SrtlaReloadOptions = {},
