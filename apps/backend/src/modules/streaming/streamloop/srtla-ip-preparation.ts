@@ -22,7 +22,6 @@ import { isIP } from "node:net";
 
 import { isLocalIp } from "../../../helpers/ip-addresses.ts";
 import { logger } from "../../../helpers/logger.ts";
-import { addressBindable } from "../../network/kernel-addresses.ts";
 import { netdevPresence } from "../../network/netdev-lifetime.ts";
 import {
 	wifiCarrierDownState,
@@ -69,12 +68,6 @@ export type SrtlaIpPreparationDeps = {
 	readonly now?: () => number;
 	/** The writer has nothing in flight, waiting or stale (`isBindMapWriterSettled`). */
 	readonly writerSettled?: () => boolean;
-	/**
-	 * A marked entry's address is bindable on its interface now
-	 * (`kernel-addresses.ts`); decides which marked entries a family without
-	 * a survivor keeps.
-	 */
-	readonly addressBindable?: (entry: BondEntry) => boolean;
 	/** Every interface on the receiver's subnet, bonded or not. */
 	readonly onSubnet?: (address: string) => string[];
 	/** Told when a private receiver gets the whole bond (launch only). */
@@ -124,11 +117,7 @@ const defaultSrtlaIpPreparationDeps: SrtlaIpPreparationDeps = {
   with only links the receiver cannot be reached over, would make the sender
   drop its last usable connection, and radios that lost one access point
   together usually re-associate within a second or two with their sockets
-  intact. Of a family's marked entries it keeps those whose address the
-  sender can bind now (`kernel-addresses.ts`: on the interface, and for IPv6
-  not tentative), and all of them only when none can: a fresh bind to a gone
-  or tentative address fails, and the entry is published again when its mark
-  clears. (A working CLAT backup therefore does not displace a marked radio:
+  intact. (A working CLAT backup therefore does not displace a marked radio:
   the conservative choice, as before this rule.)
 
   Each entry's state is read once per publication, so one refresh cannot judge
@@ -193,7 +182,6 @@ function withoutDeafWifi(
 	carryingIfaces: () => ReadonlySet<string>,
 	now: number,
 	writerSettled: () => boolean,
-	addressBindable: (entry: BondEntry) => boolean,
 ): BondEntry[] {
 	const state = new Map(
 		entries.map((entry) => [
@@ -225,17 +213,7 @@ function withoutDeafWifi(
 			})
 			.map(family),
 	);
-	// A family without a survivor keeps its marked entries whose address the
-	// sender can bind now; only if none can, all of them, as before. An entry
-	// whose address is gone or tentative would only fail its fresh bind, and
-	// it is published again once its mark clears.
-	const orphans = deaf.filter((entry) => !carriers.has(family(entry)));
-	const bindable = new Set(orphans.filter((entry) => addressBindable(entry)));
-	const kept = orphans.filter(
-		(entry) =>
-			bindable.has(entry) ||
-			![...bindable].some((other) => family(other) === family(entry)),
-	);
+	const kept = deaf.filter((entry) => !carriers.has(family(entry)));
 	if (kept.length > 0) {
 		logger.info("Wi-Fi links without carrier kept: no other bond link", {
 			ifnames: kept.map((entry) => entry.iface),
@@ -316,8 +294,6 @@ export async function prepareSrtlaIpAddresses(
 						(() => carryingIfacesFrom(buildLinkTelemetry())),
 					at,
 					deps.writerSettled ?? isBindMapWriterSettled,
-					deps.addressBindable ??
-						((entry) => addressBindable(entry.iface, entry.ip)),
 				)
 			: collected;
 	if (purpose === "launch" && entries.length === 0) {

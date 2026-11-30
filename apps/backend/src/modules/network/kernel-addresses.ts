@@ -114,10 +114,17 @@ export function addressBindable(
 	source: KernelAddresses = kernel,
 ): boolean {
 	const family = isIP(address);
-	if (family === 4)
-		return (source.ipv4(ifname) ?? []).some(
+	if (family === 4) {
+		let listed: readonly NetworkInterfaceInfo[] | undefined;
+		try {
+			listed = source.ipv4(ifname);
+		} catch {
+			return true;
+		}
+		return (listed ?? []).some(
 			(info) => info.family === "IPv4" && info.address === address,
 		);
+	}
 	if (family !== 6) return true;
 	const wanted = expandIpv6(address);
 	const table = source.inet6();

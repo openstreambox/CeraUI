@@ -20,6 +20,8 @@
 */
 
 const lost = new Map<string, number | undefined>();
+/** Marks cleared so far: a live session reloads its sender on a change. */
+let readmissions = 0;
 const down = new Map<string, number | undefined>();
 const listeners = new Set<() => void>();
 
@@ -36,11 +38,23 @@ export function setWifiCarrierLost(
 	if (ifname === "") return;
 	if (!value) {
 		if (!lost.delete(ifname)) return;
+		readmissions++;
 	} else {
 		if (lost.has(ifname) && lost.get(ifname) === ifindex) return;
 		lost.set(ifname, ifindex);
 	}
 	for (const listener of listeners) listener();
+}
+
+/**
+ * How many marks have cleared. A link that comes back may have failed its
+ * fresh bind while it was out (its address briefly gone), and a list that
+ * ends up unchanged owes the sender no reload by itself; the stream
+ * session's refresh reloads when this count moved, so the sender binds the
+ * returning link again.
+ */
+export function wifiCarrierReadmissions(): number {
+	return readmissions;
 }
 
 /** The mark on `ifname`, with the ifindex it was set on, if any. */

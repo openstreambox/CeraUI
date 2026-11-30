@@ -1398,9 +1398,12 @@ completed association and a missing feed keep the hold. A radio readmitted from
 such an early mark within `EARLY_MARK_QUIET_MS` waits the hold on its next loss.
 Any mark is cleared only once the interface holds every address its bond row
 lists, bindable (`network/kernel-addresses.ts`: IPv4 on the interface, IPv6 on
-it and neither tentative nor DAD-failed). When a family has no survivor, its
-marked entries are kept only if their address is bindable, and all of them only
-when none is. Coverage adds `network/kernel-addresses.test.ts`.
+it and neither tentative nor DAD-failed). Every cleared mark counts a
+readmission (`wifiCarrierReadmissions`), and the stream session's live refresh
+reloads the sender when that count moved, even if the list is unchanged: a link
+that failed its fresh bind while its address was briefly gone is bound again.
+Coverage adds `network/kernel-addresses.test.ts` and
+`tests/sender-reload-session.test.ts`.
 Coverage: `network/wifi-carrier-watch.test.ts`, `network/wifi-supplicant-state.test.ts`.
 
 ### THE DUPLICATE-IP POLICY SPLIT

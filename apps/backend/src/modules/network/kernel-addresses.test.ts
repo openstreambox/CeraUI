@@ -79,6 +79,16 @@ describe("kernel addresses", () => {
 		expect(addressBindable("wlan1", "2001:db8::20", kernel)).toBe(false);
 	});
 
+	test("IPv4 addresses that cannot be read count as bindable", () => {
+		const failing: KernelAddresses = {
+			ipv4: () => {
+				throw new Error("getifaddrs failed");
+			},
+			inet6: () => [],
+		};
+		expect(addressBindable("wlan0", "192.168.178.20", failing)).toBe(true);
+	});
+
 	test("an IPv6 table that cannot be read counts as bindable", () => {
 		expect(addressBindable("wlan0", "2001:db8::99", source({}, null))).toBe(
 			true,
