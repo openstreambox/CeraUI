@@ -259,8 +259,11 @@ type LinkTrack = {
 	hold: Timer | undefined;
 	settle: Timer | undefined;
 	marked: boolean;
-	/** Counts every line for the link, repeats included. */
-	lines: number;
+	/**
+	 * Set when the child died: the next child's first line, or the restart's
+	 * sysfs reading, whichever lands first, re-arms what the exit cancelled.
+	 */
+	resync: boolean;
 	/** The mark was set on the supplicant's word, before the hold ran out. */
 	early: boolean;
 };
@@ -331,16 +334,24 @@ export class WifiCarrierWatch {
 				hold: undefined,
 				settle: undefined,
 				marked: false,
-				lines: 0,
+				resync: false,
 				early: false,
 			};
 			this.#links.set(ifname, track);
 			this.#armMarkCheck();
 		}
+		// The new child's first word on a link after a restart stands, even a
+		// repeat: it re-arms the hold or settle the exit cancelled.
+		if (track.resync) {
+			track.resync = false;
+			if (track.running === running) {
+				if (running) this.#onCarrierUp(ifname, track);
+				else this.#onCarrierDown(ifname, track);
+				return;
+			}
+		}
 		// Wireless events, statistics and flag changes that keep the state
-		// repeat the same line: only an edge does anything. Any line is news
-		// a reconcile must not overrule.
-		track.lines++;
+		// repeat the same line: only an edge does anything.
 		if (track.running === running) return;
 		this.#applyEdge(ifname, track, running);
 	}
@@ -584,6 +595,12 @@ export class WifiCarrierWatch {
 					this.#applyEdge(ifname, track, false);
 					return;
 				}
+				// Another netdev may hold the name by now: retired, not readmitted.
+				const now = this.deps.netdevNow?.(ifname);
+				if (now === false || (now !== undefined && now !== track.ifindex)) {
+					this.#forget(ifname, track);
+					return;
+				}
 				// The address may have gone while sysfs answered.
 				if (!this.#addressesHeld(ifname)) {
 					this.#armSettle(ifname, track, READMIT_ADDRESS_RETRY_MS, true);
@@ -612,6 +629,7 @@ export class WifiCarrierWatch {
 			track.settle = undefined;
 			// A pending sysfs answer belongs to the dead child's edge.
 			track.edges++;
+			track.resync = true;
 			if (track.marked && track.running !== false) {
 				track.running = false;
 				track.downSince ??= this.deps.now();
@@ -636,11 +654,11 @@ export class WifiCarrierWatch {
 				continue;
 			}
 			const edges = track.edges;
-			const lines = track.lines;
 			this.#withOperational(ifname, (operational) => {
 				if (!this.#current(ifname, track) || track.edges !== edges) return;
 				// The new child spoke for the link first: its line stands.
-				if (track.lines !== lines) return;
+				if (!track.resync) return;
+				track.resync = false;
 				if (!this.deps.isWifiStation(ifname)) return;
 				if (track.running !== operational) {
 					this.#applyEdge(ifname, track, operational);

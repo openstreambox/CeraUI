@@ -1374,6 +1374,68 @@ describe("WifiCarrierWatch child lifetime", () => {
 		for (const answer of answers.splice(0)) answer(true);
 		await h.flush();
 		expect(h.down.has("wlan1")).toBe(true);
+		// The repeated line re-armed the hold the exit cancelled.
+		h.advance(CARRIER_LOSS_HOLD_MS);
+		for (const answer of answers.splice(0)) answer(false);
+		await h.flush();
+		expect(h.lost.has("wlan1")).toBe(true);
+		watch.stop();
+	});
+
+	test("a repeated up line after a restart re-arms a marked radio's settle", async () => {
+		const h = harness();
+		const answers: Array<(value: boolean) => void> = [];
+		let asyncSysfs = false;
+		const watch = new WifiCarrierWatch({
+			...h.deps,
+			isOperational: (ifname) =>
+				asyncSysfs
+					? new Promise<boolean>((resolve) => answers.push(resolve))
+					: h.deps.isOperational(ifname),
+		});
+		const first = await markedThenDead(h, watch);
+		h.carrier.set("wlan0", true);
+		first.push(`${linkLine("wlan0", ASSOCIATED, "UP")}\n`);
+		await h.flush();
+		first.end();
+		await h.flush();
+		asyncSysfs = true;
+		h.advance(RESTART_MIN_MS);
+		// The exit treated it as down; the new child's line says up (an edge).
+		h.children[1]?.push(`${linkLine("wlan0", ASSOCIATED, "UP")}\n`);
+		await h.flush();
+		for (const answer of answers.splice(0)) answer(true);
+		await h.flush();
+		h.advance(READMIT_SETTLE_MS);
+		for (const answer of answers.splice(0)) answer(true);
+		await h.flush();
+		expect(h.lost.has("wlan0")).toBe(false);
+		watch.stop();
+	});
+
+	test("the settle retires a netdev another one replaced meanwhile", async () => {
+		const h = harness();
+		let index = 3;
+		const cleared: boolean[] = [];
+		const watch = new WifiCarrierWatch({
+			...h.deps,
+			netdevNow: () => index,
+			setLost: (ifname, value, ifindex, back) => {
+				h.deps.setLost(ifname, value, ifindex);
+				if (!value) cleared.push(back === true);
+			},
+		});
+		watch.start();
+		h.carrier.set("wlan0", false);
+		watch.handleLine(linkLine("wlan0", ASSOCIATED, "UP"));
+		watch.handleLine(linkLine("wlan0", NO_CARRIER, "DORMANT"));
+		h.advance(CARRIER_LOSS_HOLD_MS);
+		h.carrier.set("wlan0", true);
+		watch.handleLine(linkLine("wlan0", ASSOCIATED, "UP"));
+		index = 9;
+		h.advance(READMIT_SETTLE_MS);
+		expect(h.lost.has("wlan0")).toBe(false);
+		expect(cleared).toEqual([false]);
 		watch.stop();
 	});
 
