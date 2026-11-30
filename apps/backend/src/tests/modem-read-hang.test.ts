@@ -272,6 +272,22 @@ function broadcastSignals(id: ModemId): number[] {
 	return seen;
 }
 
+/** Carrier work that takes 45 s per run; counts how many run at once. */
+function slowCarrierWork(): { peak: number } {
+	const runs = { now: 0, peak: 0 };
+	carrierWork.mockImplementation(() => {
+		runs.now++;
+		runs.peak = Math.max(runs.peak, runs.now);
+		return new Promise((resolve) => {
+			setTimeout(() => {
+				runs.now--;
+				resolve([]);
+			}, 45_000);
+		});
+	});
+	return runs;
+}
+
 /** Step fake time one second at a time until `until` (absolute fake ms). */
 async function walkTo(until: number): Promise<void> {
 	while (now < until) await advance(STEP_MS);
@@ -452,12 +468,7 @@ describe("one modem's mmcli reads time out next to two working modems", () => {
 		async () => {
 			// The steps after the status read run outside the lock and can outlast
 			// a tick: their own reads of the hung modem have no short budget.
-			carrierWork.mockImplementation(
-				() =>
-					new Promise((resolve) => {
-						setTimeout(() => resolve([]), 45_000);
-					}),
-			);
+			const carrierRuns = slowCarrierWork();
 			await walkTo(5 * 60_000);
 
 			for (const id of [WORKING_A, WORKING_C]) {
@@ -468,9 +479,49 @@ describe("one modem's mmcli reads time out next to two working modems", () => {
 				}
 			}
 			// …and the slow work itself never runs twice at once.
-			expect(carrierWork.mock.calls.length).toBeLessThan(
-				(harness.answered.get(WORKING_A) ?? []).length,
+			expect(carrierRuns.peak).toBe(1);
+			expect(carrierWork.mock.calls.length).toBeGreaterThan(1);
+		},
+		TEST_TIMEOUT_MS,
+	);
+
+	test(
+		"a roster read that throws beside slow carrier work is handled, and the poll goes on",
+		async () => {
+			// A tick whose status half starts while the previous tick's carrier work
+			// still runs: its failure must be handled when it happens, not only once
+			// the earlier work settles.
+			slowCarrierWork();
+			let lists = 0;
+			setModemPresenceDepsForTest({
+				registerModem: async () => {},
+				refreshIdPaths: async () => {},
+				listModems: async () => {
+					lists++;
+					if (lists === 2) throw new Error("roster read failed");
+					return [...ROSTER];
+				},
+			});
+			const unhandled: unknown[] = [];
+			const onUnhandled = (reason: unknown) => {
+				unhandled.push(reason);
+			};
+			process.on("unhandledRejection", onUnhandled);
+			try {
+				while (now < 3 * 60_000) {
+					await advance(STEP_MS);
+					// A real event-loop turn, where an unhandled rejection is reported.
+					await new Promise<void>((resolve) => setImmediate(resolve));
+				}
+			} finally {
+				process.off("unhandledRejection", onUnhandled);
+			}
+			expect(lists).toBeGreaterThan(2);
+			expect(unhandled).toEqual([]);
+			const later = (harness.answered.get(WORKING_A) ?? []).filter(
+				(t) => t > 3 * POLL_MS,
 			);
+			expect(later.length).toBeGreaterThan(0);
 		},
 		TEST_TIMEOUT_MS,
 	);

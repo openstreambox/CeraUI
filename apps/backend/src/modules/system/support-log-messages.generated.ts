@@ -248,6 +248,7 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	["Modem ", " is not responding to status reads"],
 	["Modem ", " removed"],
 	["Modem config"],
+	["Modem status poll failed"],
 	["Modem update already in progress, coalescing trailing run"],
 	["NM keyfile restoration failed"],
 	["NM profile rollback could not be verified"],

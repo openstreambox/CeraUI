@@ -648,7 +648,13 @@ export async function initModemUpdateLoop(
 		const inFlight: PollInFlight = { reconcile: false, followUps: false };
 		const scheduleStatusPoll = (): void => {
 			statusPollTimer = setTimeout(() => {
-				trackWork(runStatusPollTick(inFlight));
+				// Handled here, when it fails: `trackWork` only reaches this tick once
+				// the earlier work it is chained behind has settled, and a tick can
+				// start while an earlier tick's carrier work still runs.
+				const tick = runStatusPollTick(inFlight).catch((error: unknown) => {
+					logger.error("Modem status poll failed", { error });
+				});
+				trackWork(tick);
 				scheduleStatusPoll();
 			}, applyJitter(STATUS_POLL_INTERVAL_MS));
 		};
