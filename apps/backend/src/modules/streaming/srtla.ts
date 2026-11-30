@@ -65,6 +65,7 @@ import {
 	isBondLinkMappable,
 	setBondIdentityResolverForTest,
 } from "./bond-entry.ts";
+import { noteBondRowsInDoubt, noteBondRowsWritten } from "./bond-row-age.ts";
 import { registerSrtlaBond } from "./link-telemetry.ts";
 import { signalSenders } from "./streamloop/process-runner.ts";
 
@@ -382,7 +383,7 @@ export async function publishSrtlaBond(
 	let written: readonly BondEntry[] = entries;
 	const current: InterfaceCheck = () => captured.rows(written);
 	try {
-		return await publishBondMapping(
+		const publication = await publishBondMapping(
 			entries,
 			{
 				...writerDeps,
@@ -401,6 +402,7 @@ export async function publishSrtlaBond(
 					// The netdevs changed after the write: the reread publishes the
 					// ones now holding the names, and this bond is never current.
 					if (current() === false) {
+						noteBondRowsInDoubt();
 						requestBondReread();
 						return;
 					}
@@ -411,6 +413,9 @@ export async function publishSrtlaBond(
 					// write the sender still reads the previous list.
 					if (wroteIpList(publication)) {
 						(options.registerBond ?? registerSrtlaBond)(published);
+						noteBondRowsWritten(published, { restart: origin.republished });
+					} else {
+						noteBondRowsInDoubt();
 					}
 					lastBond = { entries: [...published], publication, current };
 					if (wroteIpList(publication) && publication.changed)
@@ -426,8 +431,16 @@ export async function publishSrtlaBond(
 			},
 			current,
 		);
+		// A timed-out caller is answered before its abandoned attempt settles (if it
+		// ever does), so the writer's observer never sees it: the list it leaves
+		// behind may still land, and the next written list restarts every row age.
+		if (!wroteIpList(publication)) noteBondRowsInDoubt();
+		return publication;
 	} catch (error) {
-		if (error instanceof InterfaceReplacedError) requestBondReread();
+		if (error instanceof InterfaceReplacedError) {
+			noteBondRowsInDoubt();
+			requestBondReread();
+		}
 		throw error;
 	}
 }
