@@ -681,7 +681,9 @@ describe("computeSessionRollup: measured share, never the sender's score", () =>
 		expect(share).toEqual({ eth0: 75, wlan0: 25 });
 	});
 
-	it("continues a link back after an absence within one sender", () => {
+	it("has no share when a link returns after an absence, even within one sender", () => {
+		// An IP-list reload can recreate a link with a fresh counter while the
+		// bond's total keeps rising; nothing tells that from a continued link.
 		const rollup = computeSessionRollup([
 			bonded(0, 2_000, [
 				counted("eth0", 1_000, 50),
@@ -693,10 +695,7 @@ describe("computeSessionRollup: measured share, never the sender's score", () =>
 				counted("wlan0", 2_000, 50),
 			]),
 		]);
-		const share = Object.fromEntries(
-			rollup.links.map((l) => [l.iface, l.contribution]),
-		);
-		expect(share).toEqual({ eth0: 67, wlan0: 33 });
+		expect(rollup.links.map((l) => l.contribution)).toEqual([null, null]);
 	});
 
 	it("has no share when a returning link's continuity cannot be shown", () => {

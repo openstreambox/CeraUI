@@ -120,8 +120,8 @@ function asCumulativeBytes(value: unknown): number | undefined {
  * counter at the join, so its first value is all it sent. A counter that went
  * backwards restarted, so its new value is what it sent since; when the bond's
  * own counter goes backwards the sender restarted, and every link counts from
- * zero. A link back after an absence keeps its baseline only when the bond's
- * counter shows one sender throughout; otherwise there is no share. Every link must
+ * zero. A link back after an absence may have been recreated with a fresh
+ * counter, so the session then has no share. Every link must
  * report a counter in every sample it appears in, or the shares would compare
  * unlike things: then, as with nothing sent, there is no share (`null`).
  */
@@ -141,15 +141,15 @@ function sessionShares(
 	let prevKeys = new Set(last.keys());
 	for (const s of samples) {
 		const bond = s.bytesSentTotal;
-		const known = bond !== undefined && prevBond !== undefined;
 		// The bond's counter went backwards: a new sender, every link from zero.
 		if (bond !== undefined && prevBond !== undefined && bond < prevBond)
 			last.clear();
 		for (const l of s.links) {
 			const key = sessionLinkKey(l);
-			// A link back after an absence continues its counter only within one
-			// sender; without the bond's counter that cannot be shown.
-			if (!known && last.has(key) && !prevKeys.has(key)) {
+			// A link back after an absence may have been recreated with a fresh
+			// counter (an IP-list reload), even within one sender, and nothing in
+			// the telemetry tells the two apart.
+			if (last.has(key) && !prevKeys.has(key)) {
 				return new Map(keys.map((k) => [k, null]));
 			}
 			const bytes = l.bytes as number;
