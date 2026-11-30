@@ -398,3 +398,127 @@ describe("BondedLinksSection — scanning label", () => {
 		expect(card.textContent).not.toContain("Scanning");
 	});
 });
+
+// A two-link run: Ethernet carries the stream; the modem is
+// registered and kept in reserve, and the sender's score for it is 96 %.
+describe("BondedLinksSection: share, headroom and standby", () => {
+	const telemetry: LinkTelemetryMessage = {
+		links: [
+			{
+				conn_id: "0",
+				iface: "eth0",
+				rtt_ms: 127,
+				nak_count: 133,
+				weight_percent: 4,
+				bitrate_bps: 2_663_000,
+				stale: false,
+			},
+			{
+				conn_id: "1",
+				iface: "usb0",
+				rtt_ms: 162,
+				nak_count: 478,
+				weight_percent: 96,
+				bitrate_bps: 26_000,
+				stale: false,
+			},
+		],
+		not_carrying_ifaces: ["usb0"],
+	};
+
+	function renderPair(standby: boolean) {
+		const links = [
+			linkFor("eth0", 0),
+			{ ...linkFor("usb0", 1), ...(standby ? { isStandby: true } : {}) },
+		];
+		return render(BondedLinksSection, {
+			props: {
+				links,
+				modemEntries: [],
+				linkTelemetry: telemetry,
+				streaming: true,
+			},
+		});
+	}
+
+	it("shows each link's measured share beside the sender's headroom score", () => {
+		setLocale("en");
+		const { container } = renderPair(true);
+		const eth = within(cardFor(container, "eth0"));
+		const modem = within(cardFor(container, "usb0"));
+		expect(eth.getByTestId("link-share").textContent?.trim()).toBe("99%");
+		expect(eth.getByTestId("link-weight").textContent?.trim()).toBe("4%");
+		expect(modem.getByTestId("link-share").textContent?.trim()).toBe("1%");
+		expect(modem.getByTestId("link-weight").textContent?.trim()).toBe("96%");
+		expect(container.textContent).toContain("Headroom");
+		expect(container.textContent).not.toContain("Weight");
+		expect(
+			container.querySelector('[data-testid="bonded-links-readings-info"]'),
+		).not.toBeNull();
+	});
+
+	it("says Standby instead of a rate and of 'No stream data' for a link kept in reserve", () => {
+		setLocale("en");
+		const { container } = renderPair(true);
+		const modem = cardFor(container, "usb0");
+		expect(within(modem).getByTestId("link-standby").textContent?.trim()).toBe(
+			"Standby",
+		);
+		expect(
+			modem.querySelector('[data-testid="link-carrying-nothing"]'),
+		).toBeNull();
+		expect(
+			cardFor(container, "eth0").querySelector('[data-testid="link-standby"]'),
+		).toBeNull();
+	});
+
+	it("joins a CLAT translator's row to its modem's card, a native row first", () => {
+		setLocale("en");
+		const clat = {
+			...telemetry.links[1],
+			iface: "clat0",
+			device_iface: "usb0",
+			weight_percent: 70,
+		} as LinkTelemetryMessage["links"][number];
+		const links = [linkFor("eth0", 0), linkFor("usb0", 1)];
+		const translatorOnly = render(BondedLinksSection, {
+			props: {
+				links,
+				modemEntries: [],
+				linkTelemetry: { links: [telemetry.links[0], clat] },
+				streaming: true,
+			},
+		});
+		expect(
+			within(cardFor(translatorOnly.container, "usb0"))
+				.getByTestId("link-weight")
+				.textContent?.trim(),
+		).toBe("70%");
+		translatorOnly.unmount();
+		const both = render(BondedLinksSection, {
+			props: {
+				links,
+				modemEntries: [],
+				linkTelemetry: {
+					links: [telemetry.links[0], clat, telemetry.links[1]],
+				},
+				streaming: true,
+			},
+		});
+		expect(
+			within(cardFor(both.container, "usb0"))
+				.getByTestId("link-weight")
+				.textContent?.trim(),
+		).toBe("96%");
+	});
+
+	it("keeps 'No stream data' for a link that is not on standby", () => {
+		setLocale("en");
+		const { container } = renderPair(false);
+		const modem = cardFor(container, "usb0");
+		expect(modem.querySelector('[data-testid="link-standby"]')).toBeNull();
+		expect(
+			modem.querySelector('[data-testid="link-carrying-nothing"]'),
+		).not.toBeNull();
+	});
+});

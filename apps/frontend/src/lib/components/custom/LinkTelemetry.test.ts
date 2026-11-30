@@ -24,8 +24,8 @@ describe("LinkTelemetry — loading skeleton", () => {
 		const dl = screen.getByTestId("link-telemetry");
 		expect(dl.getAttribute("data-loading")).toBe("true");
 		expect(dl.getAttribute("aria-busy")).toBe("true");
-		// One skeleton per value cell (RTT / NAK / weight); no value cells yet.
-		expect(skeletons(dl)).toBe(3);
+		// One skeleton per value cell (RTT / NAK / share / headroom); no value cells yet.
+		expect(skeletons(dl)).toBe(4);
 		expect(screen.queryByTestId("link-rtt")).toBeNull();
 	});
 
@@ -53,5 +53,28 @@ describe("LinkTelemetry — loading skeleton", () => {
 		expect(screen.getByTestId("link-rtt").textContent).toContain("12");
 		expect(screen.getByTestId("link-nak").textContent).toContain("3");
 		expect(screen.getByTestId("link-weight").textContent).toContain("100");
+	});
+});
+
+describe("LinkTelemetry: share and headroom", () => {
+	const entry = {
+		conn_id: "1",
+		iface: "usb0",
+		rtt_ms: 162,
+		nak_count: 478,
+		weight_percent: 96,
+		bitrate_bps: 26_000,
+		stale: false,
+	};
+
+	it("renders the measured share and the sender's score as headroom", () => {
+		render(LinkTelemetry, { props: { entry, share: 1 } });
+		expect(screen.getByTestId("link-share").textContent?.trim()).toBe("1%");
+		expect(screen.getByTestId("link-weight").textContent?.trim()).toBe("96%");
+	});
+
+	it("renders -- for an unknown share, never the score in its place", () => {
+		render(LinkTelemetry, { props: { entry, share: null } });
+		expect(screen.getByTestId("link-share").textContent?.trim()).toBe("--");
 	});
 });

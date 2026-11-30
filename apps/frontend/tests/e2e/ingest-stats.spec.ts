@@ -43,6 +43,7 @@ type TelemetryEntry = {
 	rtt_ms: number;
 	nak_count: number;
 	weight_percent: number;
+	bitrate_bps?: number;
 	stale: boolean;
 };
 
@@ -68,8 +69,8 @@ function writeEvidence(fileName: string, lines: string[]): void {
 }
 
 const TWO_LINKS: TelemetryEntry[] = [
-	{ conn_id: "0", iface: "eth0", rtt_ms: 18, nak_count: 2, weight_percent: 60, stale: false },
-	{ conn_id: "1", iface: "wlan0", rtt_ms: 47, nak_count: 5, weight_percent: 40, stale: false },
+	{ conn_id: "0", iface: "eth0", rtt_ms: 18, nak_count: 2, weight_percent: 60, bitrate_bps: 3_000_000, stale: false },
+	{ conn_id: "1", iface: "wlan0", rtt_ms: 47, nak_count: 5, weight_percent: 40, bitrate_bps: 1_000_000, stale: false },
 ];
 
 test.describe("Task 21 — ingest stats panel", () => {
@@ -165,7 +166,7 @@ test.describe("Task 21 — ingest stats panel", () => {
 		});
 	}
 
-	test("populated: two link rows render with totals summing to 100%", async ({
+	test("populated: two link rows render share, headroom and the NAK total", async ({
 		page,
 	}) => {
 		pushTelemetry(TWO_LINKS);
@@ -178,13 +179,16 @@ test.describe("Task 21 — ingest stats panel", () => {
 		await expect(rows).toHaveCount(2);
 		record("ingest-stats panel rendered with 2 link rows");
 
-		// Each RTT cell reads "<n> ms"; NAK is a bare integer; weight a percentage.
+		// Each RTT cell reads "<n> ms"; NAK is a bare integer; share and headroom percentages.
 		const rtts = panel.getByTestId("ingest-rtt");
 		await expect(rtts.nth(0)).toHaveText(/^\d+\s*ms$/);
 		await expect(rtts.nth(1)).toHaveText(/^\d+\s*ms$/);
 
+		// Headroom is the sender's score as sent; Share is the measured split.
 		await expect(panel.getByTestId("ingest-weight").nth(0)).toHaveText("60%");
 		await expect(panel.getByTestId("ingest-weight").nth(1)).toHaveText("40%");
+		await expect(panel.getByTestId("ingest-share").nth(0)).toHaveText("75%");
+		await expect(panel.getByTestId("ingest-share").nth(1)).toHaveText("25%");
 
 		// Interfaces are surfaced per row. Scope to the row element — the
 		// sparkline and health glyphs also carry data-iface, so a bare
@@ -196,10 +200,10 @@ test.describe("Task 21 — ingest stats panel", () => {
 			panel.locator('[data-testid="ingest-row"][data-iface="wlan0"]'),
 		).toBeVisible();
 
-		// Weight cells sum to ~100%; the totals footer confirms it.
-		await expect(panel.getByTestId("ingest-total-weight")).toHaveText("100%");
+		// The footer totals NAKs only: a summed headroom score means nothing.
+		await expect(panel.getByTestId("ingest-total-weight")).toHaveCount(0);
 		await expect(panel.getByTestId("ingest-total-nak")).toHaveText("7");
-		record("RTT matches /\\d+ ms/, weights 60%+40%=100% total, NAK total=7 ✓");
+		record("RTT matches /\\d+ ms/, headroom 60%/40%, share 75%/25%, NAK total=7, no headroom total ✓");
 
 		// No row is stale in the happy path.
 		await expect(rows.nth(0)).toHaveAttribute("data-stale", "false");

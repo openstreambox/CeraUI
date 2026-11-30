@@ -809,6 +809,11 @@
 		"locales": ["ar", "de", "es", "fr", "hi", "ja", "ko", "pt-BR", "zh"],
 		"reason": "Round-trip-time statistic acronym used by the network diagnostics."
 	},
+	"network.view.standby": {
+		"value": "Standby",
+		"locales": ["de"],
+		"reason": "Standby is the German loanword (Duden) for equipment kept ready in reserve, the word German device UIs use for this state; a bonded link that is connected but kept in reserve."
+	},
 	"network.wifi.ssid": {
 		"value": "SSID",
 		"locales": ["ar", "de", "es", "fr", "hi", "ja", "ko", "pt-BR", "zh"],

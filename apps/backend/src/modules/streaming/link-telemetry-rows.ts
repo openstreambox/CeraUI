@@ -77,6 +77,8 @@ export interface LinkTelemetryEntry {
 	identity_state?: BondLinkIdentityState;
 	/** Human interface name — the sender's own, or the backend-owned IP list's. */
 	iface: string;
+	/** A CLAT translator's modem, when this row's traffic belongs to it (`link-telemetry.ts`). */
+	device_iface?: string;
 	/** Physical port this link's device sits in — what separates two twins. */
 	port_label?: string;
 	/** Present ONLY when the device reports one. The HiLink twins do not. */

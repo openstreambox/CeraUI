@@ -19,7 +19,7 @@ src/
 │   │   │                      #     (`TD-unmounted-source-shims`)
 │   ├── NetworkView.svelte     # Network destination: bonded links, WiFi, modems, Ethernet, hotspot, Bluetooth
 │   │   └── network/CollisionBands.svelte  # same-subnet info band + policy-route warning band [EXISTS]
-│   │   └── network/BondedLinksSection.svelte  # SOLE owner of live per-link telemetry (RTT/NAK/weight) [EXISTS]
+│   │   └── network/BondedLinksSection.svelte  # SOLE owner of live per-link telemetry (RTT/NAK/share/headroom) [EXISTS]
 │   │   └── network/BluetoothSection.svelte  # BlueZ card: pessimistic enable, scan, pair/trust/forget/connect [EXISTS]
 │   ├── SettingsView.svelte    # Settings destination: grouped config entry points (all via dialogs)
 │   ├── HudBar.svelte          # Persistent HUD bar — bitrate, per-link signals, SoC telemetry, tap-to-expand Sheet
