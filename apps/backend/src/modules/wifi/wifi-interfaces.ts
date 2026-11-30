@@ -1351,7 +1351,8 @@ async function discoverWifiDevices() {
 										"GENERAL.VENDOR,GENERAL.PRODUCT,WIFI-PROPERTIES.AP,WIFI-PROPERTIES.5GHZ,WIFI-PROPERTIES.2GHZ",
 									),
 								);
-								if (signal.aborted) return;
+								// AP metadata belongs to the netdev the discovery admitted.
+								if (signal.aborted || !stillAdmitted()) return;
 								if (!parsedProps.ok) logParseError(parsedProps);
 								else if (
 									radioSupportsAp(
@@ -1360,12 +1361,17 @@ async function discoverWifiDevices() {
 										parsedProps.value.supportsAp,
 									)
 								) {
+									const supportsConcurrency =
+										isQualifiedNmManagedHybrid(ifname) &&
+										(await supportsApStaConcurrency(ifname));
+									if (signal.aborted || !stillAdmitted()) return;
 									if (
 										!(await attachHotspot(
 											wifiInterface,
 											ifname,
 											parsedProps.value,
 											signal,
+											supportsConcurrency,
 										))
 									)
 										return;
