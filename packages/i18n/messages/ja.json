@@ -2866,7 +2866,7 @@
 	"network.radio.notReported": "今回報告なし: {names}。",
 	"network.radio.grade.good": "良好",
 	"network.radio.grade.fair": "普通",
-	"network.radio.grade.poor": "弱い",
+	"network.radio.grade.poor": "悪い",
 	"network.radio.next.sim": "プランと残りのデータ量を確認するか、SIM を別のモデムで試してください。",
 	"network.radio.next.data": "このモデムを抜いて、もう一度差し込んでください。約 1 分間オフラインになります。",
 	"network.radio.next.disturbed": "アンテナまたはモデム同士をもっと離してください。",

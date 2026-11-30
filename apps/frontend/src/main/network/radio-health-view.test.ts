@@ -6,6 +6,7 @@ import {
 	isObserved,
 	plainSource,
 	qualityReadings,
+	readingState,
 	rsrqGrade,
 	signalReadings,
 	sinrGrade,
@@ -131,14 +132,27 @@ describe("sources and observation", () => {
 		expect(plainSource("QENG servingcell")).toBe("QENG servingcell");
 	});
 
-	test("observed means a value, or a read that failed for a stated reason", () => {
-		expect(isObserved(metric(-90, "dBm"))).toBe(true);
-		expect(isObserved(metric(null, "dBm", "not-observed"))).toBe(false);
-		expect(isObserved(metric(null, "dB", "ModemManager"))).toBe(false);
+	test("a slot nothing reported is the only reading without a row", () => {
+		expect(readingState(metric(-90, "dBm"))).toBe("value");
 		expect(
-			isObserved(
+			readingState(
 				metric(null, "", "QENG servingcell · not available: not-released"),
 			),
-		).toBe(true);
+		).toBe("refused");
+		// The read ran and returned nothing: its source and time still count.
+		expect(readingState(metric(null, "dBm", "QMI NAS tx-rx-info"))).toBe(
+			"attempted",
+		);
+		expect(readingState(metric(null, "dBm", "not-observed"))).toBe(
+			"not-observed",
+		);
+		expect(
+			readingState({
+				...metric(null, "dB", "ModemManager"),
+				reason: "not-observed",
+			}),
+		).toBe("not-observed");
+		expect(isObserved(metric(null, "dBm", "QMI NAS tx-rx-info"))).toBe(true);
+		expect(isObserved(metric(null, "dBm", "not-observed"))).toBe(false);
 	});
 });

@@ -2911,7 +2911,7 @@
 	"network.radio.quality": "Calidad",
 	"network.radio.txPower": "Potencia de transmisión",
 	"network.radio.sources": "Lecturas y fuentes",
-	"network.radio.notReported": "No informado esta vez: {names}.",
+	"network.radio.notReported": "Sin datos esta vez: {names}.",
 	"network.radio.grade.good": "Buena",
 	"network.radio.grade.fair": "Regular",
 	"network.radio.grade.poor": "Mala",

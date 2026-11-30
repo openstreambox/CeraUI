@@ -2923,7 +2923,7 @@
 	"network.radio.notReported": "لم يُبلَّغ عنها هذه المرة: {names}.",
 	"network.radio.grade.good": "جيدة",
 	"network.radio.grade.fair": "متوسطة",
-	"network.radio.grade.poor": "ضعيفة",
+	"network.radio.grade.poor": "سيئة",
 	"network.radio.next.sim": "تحقق من الباقة والبيانات المتبقية، أو جرّب الشريحة في مودم آخر.",
 	"network.radio.next.data": "افصل هذا المودم ثم أعد توصيله. يبقى غير متصل لنحو دقيقة.",
 	"network.radio.next.disturbed": "أبعد الهوائيات أو المودمات عن بعضها.",

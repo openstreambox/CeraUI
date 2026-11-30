@@ -303,11 +303,24 @@ export function plainSource(source: string): string {
 }
 
 /**
- * A reading worth a row: one with a value, or one that could not be read for a
- * stated reason. A slot nothing reported (`not-observed`, or a null value with
- * no reason) is left out and only named in the "not reported" line.
+ * What became of one reading slot: a value; a read that failed for a stated
+ * reason; a read that ran and returned nothing (its source and time still say
+ * so); or a slot nothing reported at all (`not-observed`).
+ */
+export type ReadingState = "value" | "refused" | "attempted" | "not-observed";
+
+export function readingState(metric: RadioMetric): ReadingState {
+	if (metric.value !== null) return "value";
+	if (splitSourceReason(metric.source).reason !== null) return "refused";
+	if (metric.source === "not-observed" || metric.reason === "not-observed")
+		return "not-observed";
+	return "attempted";
+}
+
+/**
+ * A reading worth a row under Readings and sources: everything but a slot
+ * nothing reported, which is only named in the "not reported" line.
  */
 export function isObserved(metric: RadioMetric): boolean {
-	if (metric.value !== null) return true;
-	return splitSourceReason(metric.source).reason !== null;
+	return readingState(metric) !== "not-observed";
 }

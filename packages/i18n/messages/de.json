@@ -2911,7 +2911,7 @@
 	"network.radio.notReported": "Diesmal nicht gemeldet: {names}.",
 	"network.radio.grade.good": "Gut",
 	"network.radio.grade.fair": "Mittel",
-	"network.radio.grade.poor": "Schwach",
+	"network.radio.grade.poor": "Schlecht",
 	"network.radio.next.sim": "Tarif und Restdatenvolumen prüfen oder die SIM in einem anderen Modem testen.",
 	"network.radio.next.data": "Modem abziehen und wieder einstecken. Es ist etwa eine Minute offline.",
 	"network.radio.next.disturbed": "Antennen oder Modems weiter auseinander stellen.",

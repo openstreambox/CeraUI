@@ -9,7 +9,7 @@
   controls.
 -->
 <script lang="ts">
-import { m } from '@ceraui/i18n/svelte';
+import { getLocale, m } from '@ceraui/i18n/svelte';
 import type { RadioHealth, RadioMetric } from '@ceraui/rpc/schemas';
 import {
 	ArrowRight,
@@ -323,6 +323,14 @@ const allRows = $derived<{ key: string; name: string; metric: RadioMetric }[]>([
 			metric,
 		})),
 ]);
+// The locale's own list separators ("، " in Arabic, "、" in Japanese).
+const listText = (names: string[]) => {
+	try {
+		return new Intl.ListFormat(getLocale(), { type: 'unit' }).format(names);
+	} catch {
+		return names.join(', ');
+	}
+};
 const readingRows = $derived(allRows.filter((row) => isObserved(row.metric)));
 const notReported = $derived(
 	allRows.filter((row) => !isObserved(row.metric)).map((row) => row.name),
@@ -433,7 +441,11 @@ const history = $derived<HistoryRow[]>(
 		aria-haspopup="dialog"
 		aria-label={m['network.radio.showDetails']({ modem: modemName(id) })}
 		data-testid="radio-health-open"
-		onclick={() => (detailsOpen = true)}
+		onclick={() => {
+			// Each opening starts with the sources folded away.
+			sourcesOpen = false;
+			detailsOpen = true;
+		}}
 	></button>
 </section>
 
@@ -443,7 +455,7 @@ const history = $derived<HistoryRow[]>(
 	description={modemName(id)}
 	hideFooter
 >
-	<!-- svelte-ignore a11y_no_noninteractive_tabindex (This read-only scroll region needs keyboard focus; Close is the dialog's only other tab stop.) -->
+	<!-- svelte-ignore a11y_no_noninteractive_tabindex (This read-only scroll region needs keyboard focus; Close and the Readings and sources toggle are its other tab stops.) -->
 	<!-- biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users need to focus this named read-only region to scroll the dialog body. -->
 	<section tabindex="0"
 		class="space-y-4 rounded-md text-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
@@ -555,16 +567,19 @@ const history = $derived<HistoryRow[]>(
 			</div>
 		{/if}
 		<Collapsible.Root bind:open={sourcesOpen} class="border-t pt-3">
-			<Collapsible.Trigger
-				class="hover:text-foreground focus-visible:ring-ring flex min-h-9 w-full cursor-pointer items-center justify-between gap-2 rounded-md text-sm font-medium focus-visible:ring-2 focus-visible:outline-none"
-				data-testid="radio-health-sources-toggle"
-			>
-				{m['network.radio.sources']()}
-				<ChevronDown
-					aria-hidden="true"
-					class={cn('text-muted-foreground size-4 transition-transform', sourcesOpen && 'rotate-180')}
-				/>
-			</Collapsible.Trigger>
+			<!-- A heading like its sibling sections, so heading navigation finds it. -->
+			<h4>
+				<Collapsible.Trigger
+					class="hover:text-foreground focus-visible:ring-ring flex min-h-9 w-full cursor-pointer items-center justify-between gap-2 rounded-md text-sm font-medium focus-visible:ring-2 focus-visible:outline-none"
+					data-testid="radio-health-sources-toggle"
+				>
+					{m['network.radio.sources']()}
+					<ChevronDown
+						aria-hidden="true"
+						class={cn('text-muted-foreground size-4 transition-transform', sourcesOpen && 'rotate-180')}
+					/>
+				</Collapsible.Trigger>
+			</h4>
 			<Collapsible.Content class="space-y-2 pt-2">
 				<dl class="divide-y" data-testid="radio-health-raw">
 					{#each readingRows as { key, name, metric } (key)}
@@ -582,32 +597,43 @@ const history = $derived<HistoryRow[]>(
 									<span class="font-mono tabular-nums" dir="ltr">{shown}</span>
 								{/if}
 								<span class="text-muted-foreground block break-words text-(length:--text-micro)" dir="ltr">
-									{plainSource(origin.source)}{#if origin.reason}{' · '}{origin.reason}{/if}{#if at && shown !== null}{' · '}{at}{/if}
+									{plainSource(origin.source)}{#if at}{' · '}{at}{/if}
 								</span>
 							</dd>
 						</div>
 					{/each}
 					{#each seenNeighbours as neighbour (neighbour.id)}
 						{const band = $derived(formatValue(neighbour.band))}
+						{const bandAt = $derived(time(neighbour.band.capturedAt))}
 						{const at = $derived(time(neighbour.capturedAt))}
 						<div class="grid grid-cols-[minmax(0,8rem)_1fr] gap-x-3 py-1" data-testid="radio-health-raw-neighbour">
 							<dt class="text-muted-foreground">{modemName(neighbour.id)}</dt>
-							<dd class="min-w-0">
-								<span class="font-mono" dir="ltr"
-									>{[neighbour.transmitting === 'yes' ? m['network.radio.sending']() : null, band]
-										.filter(Boolean)
-										.join(' · ')}</span
-								>
-								<span class="text-muted-foreground block break-words text-(length:--text-micro)" dir="ltr">
-									{plainSource(neighbour.source)}{#if at}{' · '}{at}{/if}
-								</span>
+							<dd class="min-w-0 space-y-1">
+								<!-- Each fact keeps its own source and time: the band comes
+								     from that modem's radio read, sending from its byte counter. -->
+								{#if band !== null}
+									<span class="block">
+										<span class="font-mono" dir="ltr">{band}</span>
+										<span class="text-muted-foreground block break-words text-(length:--text-micro)" dir="ltr">
+											{plainSource(neighbour.band.source)}{#if bandAt}{' · '}{bandAt}{/if}
+										</span>
+									</span>
+								{/if}
+								{#if neighbour.transmitting === 'yes'}
+									<span class="block">
+										{m['network.radio.sending']()}
+										<span class="text-muted-foreground block break-words text-(length:--text-micro)" dir="ltr">
+											{plainSource(neighbour.source)}{#if at}{' · '}{at}{/if}
+										</span>
+									</span>
+								{/if}
 							</dd>
 						</div>
 					{/each}
 				</dl>
 				{#if notReported.length > 0}
 					<p class="text-muted-foreground" data-testid="radio-health-not-reported">
-						{m['network.radio.notReported']({ names: notReported.join(', ') })}
+						{m['network.radio.notReported']({ names: listText(notReported) })}
 					</p>
 				{/if}
 			</Collapsible.Content>
