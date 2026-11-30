@@ -84,6 +84,7 @@ beforeEach(async () => {
 			device: "1:19",
 		}),
 		readable: async () => true,
+		sameModem: async () => true,
 		claim: () => ({
 			ok: true,
 			claim: {

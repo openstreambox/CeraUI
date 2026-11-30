@@ -91,6 +91,7 @@ function harness(
 		admission?: UsbRestartAdmission;
 		restart?: UsbRestartResult;
 		duringWrite?: () => void;
+		sameModem?: boolean;
 	} = {},
 ) {
 	const calls: string[] = [];
@@ -118,6 +119,7 @@ function harness(
 						why: opts.admission as Exclude<UsbRestartAdmission, "ok">,
 					},
 		readable: async () => true,
+		sameModem: async () => opts.sameModem ?? true,
 		expect: (stableKey, requested, label) => {
 			expected.push([stableKey, requested, label]);
 		},
@@ -244,6 +246,18 @@ describe("a network-type change on an FM350", () => {
 		await applyModemConfig(MSG, deps);
 		expect(seen).toBe("busy");
 		expect(usbRestartAdmission(other)).toBe("ok");
+	});
+
+	test("is refused when ModemManager no longer names this interface for the index", async () => {
+		// After a ModemManager restart two FM350s can trade indices: the mode
+		// write and the restart must never reach two different modems.
+		const { deps, calls } = harness({ sameModem: false });
+
+		expect(await applyModemConfig(MSG, deps)).toEqual({
+			ok: false,
+			reason: "restart_unavailable",
+		});
+		expect(calls).toEqual([`resolve:enx000011121314:${KEY}`]);
 	});
 
 	test("fails the save when the restart could not be dispatched", async () => {

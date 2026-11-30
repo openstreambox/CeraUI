@@ -69,7 +69,12 @@ import { resolveGsmAutoconfigSupport } from "./gsm-autoconfig.ts";
 import { getGsmConnections, resetGsmConnections } from "./gsm-connections.ts";
 import { reconcileDuplicateGsmProfiles } from "./gsm-duplicate-reconcile.ts";
 import { setGsmOperatorName } from "./gsm-operators-cache.ts";
-import { mmcliBinary, mmSetNetworkTypes, type NetworkType } from "./mmcli.ts";
+import {
+	mmcliBinary,
+	mmGetModem,
+	mmSetNetworkTypes,
+	type NetworkType,
+} from "./mmcli.ts";
 import { noteModeSetInModemSettings } from "./mode-choice-saved.ts";
 import { modemNetworkScan } from "./modem-network-scan.ts";
 import { sanitizeModemConfigForNetworkManager } from "./modem-nm-config.ts";
@@ -420,6 +425,13 @@ export interface NetworkTypeRestartDeps {
 	 */
 	readonly readable: (ifname: string) => Promise<boolean>;
 	/**
+	 * Whether ModemManager, asked now, names this interface as the net port of
+	 * this index. The mode write goes to the index and the restart to the
+	 * interface's USB device; after a ModemManager restart two modems can trade
+	 * indices, and both must be the same modem.
+	 */
+	readonly sameModem: (id: number, ifname: string) => Promise<boolean>;
+	/**
 	 * Take the restart slot BEFORE the write. It is held until the restart ran,
 	 * so no other restart can take it during the write (about 30 s on a hang).
 	 */
@@ -442,6 +454,13 @@ const realNetworkTypeRestartDeps: NetworkTypeRestartDeps = {
 	stableKeyFor: (id) => modemStableKeyForId(id),
 	resolve: (ifname, stableKey) => resolveUsbRestartTarget(ifname, stableKey),
 	readable: (ifname) => usbDeviceReadable(ifname),
+	sameModem: async (id, ifname) => {
+		const info = await mmGetModem(id);
+		const net = info?.["modem.generic.ports"]?.filter((port) =>
+			port.endsWith(" (net)"),
+		);
+		return net?.length === 1 && net[0] === `${ifname} (net)`;
+	},
 	claim: (target) => claimUsbRestart(target),
 	expect: (stableKey, requested, label, previousId) =>
 		expectNetworkTypeAfterRestart(
@@ -590,6 +609,11 @@ export async function applyModemConfig(
 			const readable = await restart.readable(modem.ifname);
 			logger.warn(
 				`Refusing a network type change on modem ${msg.device}: it needs a restart, and ${readable ? "its USB device has no qualified one" : "its USB device could not be read"}`,
+			);
+			return { ok: false, reason: "restart_unavailable" };
+		} else if (!(await restart.sameModem(msg.device, modem.ifname))) {
+			logger.warn(
+				`Refusing a network type change on modem ${msg.device}: ModemManager no longer names ${modem.ifname} for it`,
 			);
 			return { ok: false, reason: "restart_unavailable" };
 		} else {

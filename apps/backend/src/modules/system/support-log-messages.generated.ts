@@ -320,6 +320,11 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	["Recording the Wi-Fi network choice failed: ", ""],
 	[
 		"Refusing a network type change on modem ",
+		": ModemManager no longer names ",
+		" for it",
+	],
+	[
+		"Refusing a network type change on modem ",
 		": it needs a restart that cannot start now (",
 		")",
 	],
