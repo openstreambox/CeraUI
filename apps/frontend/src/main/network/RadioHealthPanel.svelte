@@ -40,7 +40,6 @@ import {
 	type Grade,
 	isObserved,
 	type Layer,
-	metricLabel,
 	networkType,
 	plainSource,
 	qualityReadings,
@@ -48,6 +47,7 @@ import {
 	type RadioStatusKind,
 	type RadioTone,
 	radioStatus,
+	readingLabel,
 	registrationWord,
 	secondsToNextReading,
 	signalReadings,
@@ -319,7 +319,7 @@ const allRows = $derived<{ key: string; name: string; metric: RadioMetric }[]>([
 		)
 		.map(([key, metric]) => ({
 			key,
-			name: key === 'servingCell' ? m['network.radio.servingCell']() : metricLabel(key),
+			name: key === 'servingCell' ? m['network.radio.servingCell']() : readingLabel(key, metric),
 			metric,
 		})),
 ]);

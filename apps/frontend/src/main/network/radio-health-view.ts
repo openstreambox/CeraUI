@@ -268,6 +268,26 @@ export function metricLabel(key: string): string {
 	return `${layer}${(name ?? key).toUpperCase()}`;
 }
 
+/** The technology a reading names: "lte" → "LTE", "nr" → "5G"; else none. */
+const TECHNOLOGY_LABEL: Readonly<Record<string, string>> = {
+	lte: "LTE",
+	nr: "5G",
+	"5gnr": "5G",
+};
+
+/**
+ * A reading's name in "Readings and sources". A key that names no layer
+ * ("mm.rsrp", ModemManager's) carries the technology its source reported:
+ * "RSRP · LTE". "LTE RSRP" stays the serving-cell read's own name, and a
+ * technology nobody reported adds nothing.
+ */
+export function readingLabel(key: string, metric: RadioMetric): string {
+	const label = metricLabel(key);
+	if (key === "lteTxPower" || /^(lte|nr)\./.test(key)) return label;
+	const technology = TECHNOLOGY_LABEL[metric.technology.toLowerCase()];
+	return technology ? `${label} · ${technology}` : label;
+}
+
 /**
  * A serving-cell field the AT lease could not read carries a fixed reason in
  * its source: "QENG servingcell · not available: not-released". Split it so

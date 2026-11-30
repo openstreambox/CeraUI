@@ -608,12 +608,20 @@ test("every lease and read reason reads as words, never a bare token", async () 
 });
 
 test("two sources with the same label both list, keyed by their metric id", async () => {
+	// Neither names a technology: a headerless QMI line, and ModemManager
+	// without a cell read.
 	const view = show(
 		radio({
 			...registered,
 			metrics: {
-				"unknown.rsrq": known(-11, "dB", "QMI NAS signal-info"),
-				"mm.rsrq": known(-12, "dB", "ModemManager Signal rsrq"),
+				"unknown.rsrq": {
+					...known(-11, "dB", "QMI NAS signal-info"),
+					technology: "unknown",
+				},
+				"mm.rsrq": {
+					...known(-12, "dB", "ModemManager Signal rsrq"),
+					technology: "unknown",
+				},
 			},
 		}),
 	);
@@ -625,6 +633,35 @@ test("two sources with the same label both list, keyed by their metric id", asyn
 	const raw = part("radio-health-raw")?.textContent ?? "";
 	expect(raw).toContain("-11 dB");
 	expect(raw).toContain("-12 dB");
+});
+
+test("a ModemManager reading names the technology its source reported", async () => {
+	const view = show(
+		radio({
+			...registered,
+			metrics: {
+				"mm.rsrp": known(-97, "dBm", "ModemManager Signal rsrp"),
+				"mm.sinr": {
+					...known(12, "dB", "ModemManager Signal sinr"),
+					technology: "nr",
+				},
+				"mm.rsrq": {
+					...known(-12, "dB", "ModemManager Signal rsrq"),
+					technology: "unknown",
+				},
+			},
+		}),
+	);
+	const { part } = await openSources(view);
+	const rows = Array.from(
+		part("radio-health-raw")?.querySelectorAll("dt") ?? [],
+		(dt) => dt.textContent?.trim(),
+	);
+	expect(rows).toEqual(
+		expect.arrayContaining(["RSRP · LTE", "SINR · 5G", "RSRQ"]),
+	);
+	view.unmount();
+	document.body.innerHTML = "";
 });
 
 describe("the dialog in plain words", () => {

@@ -6,6 +6,7 @@ import {
 	isObserved,
 	plainSource,
 	qualityReadings,
+	readingLabel,
 	readingState,
 	rsrqGrade,
 	signalReadings,
@@ -154,5 +155,32 @@ describe("sources and observation", () => {
 		).toBe("not-observed");
 		expect(isObserved(metric(null, "dBm", "QMI NAS tx-rx-info"))).toBe(true);
 		expect(isObserved(metric(null, "dBm", "not-observed"))).toBe(false);
+	});
+});
+
+describe("reading names", () => {
+	test("a key without a layer names its reported technology", () => {
+		expect(readingLabel("mm.rsrp", metric(-97, "dBm"))).toBe("RSRP · LTE");
+		expect(
+			readingLabel("mm.sinr", { ...metric(12, "dB"), technology: "nr" }),
+		).toBe("SINR · 5G");
+	});
+
+	test("a layer key or an unreported technology adds nothing", () => {
+		expect(readingLabel("lte.rsrp", metric(-97, "dBm"))).toBe("LTE RSRP");
+		expect(
+			readingLabel("nr.sinr", { ...metric(12, "dB"), technology: "nr" }),
+		).toBe("5G SINR");
+		expect(readingLabel("lteTxPower", metric(20, "dBm"))).toBe("LTE TX");
+		expect(
+			readingLabel("unknown.rsrq", {
+				...metric(-11, "dB"),
+				technology: "unknown",
+			}),
+		).toBe("RSRQ");
+		// A technology outside the schema's set is not printed raw.
+		expect(
+			readingLabel("mm.rsrq", { ...metric(-11, "dB"), technology: "gsm" }),
+		).toBe("RSRQ");
 	});
 });
