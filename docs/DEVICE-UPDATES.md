@@ -609,7 +609,8 @@ gaps for overlap with the independent legacy launcher. Transition table from
 | `failed` | `RESET` | `idle` |
 | `failed` with exact `commit_unit_absent_on_resume` | root-only `HISTORICAL_COMMIT_ADJUDICATED` after durable receipt and plan archive | `idle` |
 | `failed` with exact `commit_unit_absent_on_resume` and recorded attempt boot/slot | `COMMIT_RESUME_SETTLED_CONSISTENT`, fresh absence/process/lock/dpkg and reboot-or-fallback proof | `idle`, old pending plan cleared, package check due immediately, recovered notice |
-| `failed` with a recorded slot-sync failure | `SYNC_FAILURE_SUPERSEDED`, later matching receipt, clean unit and both rootfs slots good | `idle`, recovered notice, no mirror/cleanup replay |
+| `failed` with a recorded slot-sync failure | `SYNC_FAILURE_SUPERSEDED`, later matching receipt, clean unit and both rootfs slots good | `idle`, recovered notice, retry count reset, no mirror/cleanup replay |
+| `failed` with exact `slot-sync-unit-absent` or `slot-sync-incomplete`, no later proven mirror | `SYNC_FAILURE_RETRY_SCHEDULED`, clean unit on both probes, persisted state unchanged | `idle`, mirror due after the refusal back-off, `consecutiveRefusals` + 1 |
 | `failed` with a settled `unsafe` OS record (`activeAttemptId:null`), reason matching `failureReason` and exactly `rauc_recovery_unproven` or `os_stage_outcome_unknown_after_restart` | `OS_STAGE_RECOVERY_CONFIRMED` from a manual check, after positive OS evidence | `idle`, OS check due now, next round operator-only; notice cleared only on acceptance |
 | `failed` with exact `rauc_install_failed` and no recovery record (persisted by an older build) | `OS_STAGE_LEGACY_FAILURE_MIGRATED`, after positive OS evidence | `idle`, OS check due in 15 min |
 | `failed` with settled confirmable unsafe OS record and persisted attempt identity | `OS_UNLAUNCHED_STAGE_SETTLED`, exact current-boot/candidate/attempt witness plus fresh readiness | `os-available`, failed-round count unchanged, `rauc_install_failed` / operator-only; matching unresolved notice replaced |
@@ -2282,8 +2283,9 @@ Not proven, and not claimed:
   the narrowly evidenced historical-state migration above. An interrupted package
   commit with recorded boot/slot provenance, and a recorded slot-sync failure
   superseded by a later proven mirror, now return to idle by themselves under the
-  proof rules in the transition table above; anything those rules cannot prove
-  stays failed. Other exceptions are root-only
+  proof rules in the transition table above, and a transient slot-sync failure
+  (`slot-sync-unit-absent`, `slot-sync-incomplete`) returns to idle with a mirror
+  retry; anything those rules cannot prove stays failed. Other exceptions are root-only
   `commit_unit_absent_on_resume` adjudication through the local recovery CLI
   described above (it preserves a durable receipt and requires a fresh
   discovery) and the two OS staging exits above, which need positive OS
