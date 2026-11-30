@@ -7,7 +7,7 @@
  * and the distinct "disabled with reason" band renders only when a `reason` is
  * supplied (so it never reads like a "coming soon" future).
  */
-import { render, screen, within } from "@testing-library/svelte";
+import { fireEvent, render, screen, within } from "@testing-library/svelte";
 import { tick } from "svelte";
 import { describe, expect, it } from "vitest";
 
@@ -48,6 +48,30 @@ describe("InfoPopover", () => {
 
 		expect(await screen.findByText(BASE.body)).toBeTruthy();
 		expect(screen.getByText(BASE.title)).toBeTruthy();
+	});
+
+	it("never opens on focus alone, so a dialog's initial focus cannot open it", async () => {
+		render(InfoPopover, { props: { ...BASE, testId: "info-x" } });
+		const trigger = screen.getByTestId("info-x");
+
+		trigger.focus();
+		await fireEvent.focus(trigger);
+		await fireEvent.focusIn(trigger);
+
+		expect(document.activeElement).toBe(trigger);
+		expect(trigger.getAttribute("aria-expanded")).toBe("false");
+		expect(screen.queryByText(BASE.body)).toBeNull();
+	});
+
+	it.each(["Enter", " "])("opens from the keyboard with %j", async (key) => {
+		render(InfoPopover, { props: { ...BASE, testId: "info-x" } });
+		const trigger = screen.getByTestId("info-x");
+
+		trigger.focus();
+		await fireEvent.keyDown(trigger, { key });
+
+		expect(await screen.findByText(BASE.body)).toBeTruthy();
+		expect(trigger.getAttribute("aria-expanded")).toBe("true");
 	});
 
 	it("shows the distinct reason band only when a reason is supplied", async () => {

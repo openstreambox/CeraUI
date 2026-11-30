@@ -235,6 +235,37 @@ test.describe("Engine audio backend selector (functional)", () => {
 		await expect(dialog.getByTestId("audio-backend-pipewire")).toHaveCount(0);
 	});
 
+	// ── A "?" info trigger never opens from the dialog's initial focus ────────
+	test("opening the dialog opens no info popover; Tab to its ? and Enter opens it", async ({
+		page,
+	}) => {
+		baseConfig();
+		sendSources();
+		sendCapabilities();
+
+		const dialog = await openAudioDialog(page);
+		const info = dialog.getByTestId("info-audio-source");
+		const panels = page.locator("[data-slot='popover-content'], [data-slot='tooltip-content']");
+		await expect(info).toBeVisible();
+		await expect(info).toHaveAttribute("aria-expanded", "false");
+		await expect(panels).toHaveCount(0);
+
+		// Reach the trigger from the keyboard; each focus stop opens nothing.
+		for (let step = 0; step < 12; step++) {
+			if (await info.evaluate((el) => el === document.activeElement)) break;
+			await page.keyboard.press("Tab");
+			await expect(panels).toHaveCount(0);
+		}
+		await expect(info).toBeFocused();
+
+		await page.keyboard.press("Enter");
+		await expect(info).toHaveAttribute("aria-expanded", "true");
+		await expect(panels).toHaveCount(1);
+		await page.keyboard.press("Escape");
+		await expect(panels).toHaveCount(0);
+		await expect(dialog).toBeVisible();
+	});
+
 	test("the selector remains reachable before a codec and delay pipeline is selected", async ({
 		page,
 	}) => {
