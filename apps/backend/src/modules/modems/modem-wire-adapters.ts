@@ -223,6 +223,16 @@ export function fromMmcliModem(
 				? "himi_ufi_router"
 				: "";
 	}
+	// A modem whose status reads stopped answering keeps its row and its last
+	// reading, and says so; `""` clears the reason in a status-only frame.
+	if (modem.not_responding === true) {
+		additive.availability_reason = "modem_not_responding";
+	} else if (
+		modem.not_responding === false &&
+		additive.availability_reason === undefined
+	) {
+		additive.availability_reason = "";
+	}
 	if (modem.status.registration_rejection !== undefined) {
 		additive.registration_rejection = modem.status.registration_rejection;
 	}
