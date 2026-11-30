@@ -34,11 +34,13 @@ export function setWifiCarrierLost(
 	ifname: string,
 	value: boolean,
 	ifindex?: number,
+	readmitted = false,
 ): void {
 	if (ifname === "") return;
 	if (!value) {
 		if (!lost.delete(ifname)) return;
-		readmissions++;
+		// Only a link that is back counts; a netdev that went does not.
+		if (readmitted) readmissions++;
 	} else {
 		if (lost.has(ifname) && lost.get(ifname) === ifindex) return;
 		lost.set(ifname, ifindex);
@@ -47,7 +49,8 @@ export function setWifiCarrierLost(
 }
 
 /**
- * How many marks have cleared. A link that comes back may have failed its
+ * How many marks have cleared because their link came back (not because
+ * its netdev went or the watch stopped). A link that comes back may have failed its
  * fresh bind while it was out (its address briefly gone), and a list that
  * ends up unchanged owes the sender no reload by itself; the stream
  * session's refresh reloads when this count moved, so the sender binds the

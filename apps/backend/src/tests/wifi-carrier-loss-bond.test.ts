@@ -447,7 +447,16 @@ describe("Wi-Fi carrier loss: survivors that come and go", () => {
 		b.setCarrier(RADIO_B.name, true);
 		b.advance(READMIT_SETTLE_MS);
 		expect(wifiCarrierReadmissions()).toBe(before + 1);
+		// A marked radio unplugged, or the watch stopping, is no readmission.
+		b.setCarrier(RADIO_A.name, false);
+		b.advance(CARRIER_LOSS_HOLD_MS);
+		b.watch.handleLine(
+			`Deleted 3: ${RADIO_A.name}: <BROADCAST,MULTICAST> mtu 1500 qdisc noqueue state DOWN mode DEFAULT group default`,
+		);
+		b.setCarrier(RADIO_B.name, false);
+		b.advance(CARRIER_LOSS_HOLD_MS);
 		b.watch.stop();
+		expect(wifiCarrierReadmissions()).toBe(before + 1);
 	});
 
 	test("another netdev under a down radio's name counts as a survivor", async () => {

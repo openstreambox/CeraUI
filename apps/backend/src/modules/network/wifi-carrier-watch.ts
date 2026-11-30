@@ -211,7 +211,16 @@ export type WifiCarrierWatchDeps = {
 	readonly isWifiStation: (ifname: string) => boolean;
 	/** sysfs says the link is operational ({@link sysfsOperational}). */
 	readonly isOperational: (ifname: string) => boolean | Promise<boolean>;
-	readonly setLost: (ifname: string, lost: boolean, ifindex?: number) => void;
+	/**
+	 * Set or clear a mark. `readmitted`: the mark clears because the link is
+	 * back (not because its netdev went or the watch stopped).
+	 */
+	readonly setLost: (
+		ifname: string,
+		lost: boolean,
+		ifindex?: number,
+		readmitted?: boolean,
+	) => void;
 	readonly setDown: (ifname: string, down: boolean, ifindex?: number) => void;
 	/**
 	 * The interface holds every address its bond row lists, bindable, right
@@ -556,7 +565,7 @@ export class WifiCarrierWatch {
 			logger.info("Wi-Fi station carrier is back; returning it to the bond", {
 				ifname,
 			});
-			this.#unmark(ifname, track);
+			this.#unmark(ifname, track, true);
 		}, ms);
 	}
 
@@ -578,12 +587,12 @@ export class WifiCarrierWatch {
 		this.deps.setDown(ifname, false);
 	}
 
-	#unmark(ifname: string, track: LinkTrack): void {
+	#unmark(ifname: string, track: LinkTrack, readmitted = false): void {
 		if (!track.marked) return;
 		track.marked = false;
 		if (track.early) this.#earlyReadmittedAt.set(ifname, this.deps.now());
 		track.early = false;
-		this.deps.setLost(ifname, false);
+		this.deps.setLost(ifname, false, undefined, readmitted);
 	}
 
 	/**
@@ -618,7 +627,9 @@ export class WifiCarrierWatch {
 					logger.info("Wi-Fi carrier mark cleared by the sysfs check", {
 						ifname,
 					});
-					this.#unmark(ifname, track);
+					// A station back up is a readmission; one that stopped being
+					// a station is not.
+					this.#unmark(ifname, track, needsAddress);
 					// The up line was lost: the next down line is a real edge.
 					this.#markRunning(ifname, track);
 				};
