@@ -1237,6 +1237,33 @@ describe("WifiCarrierWatch child lifetime", () => {
 		watch.stop();
 	});
 
+	test("a dead child during the address wait: the wait runs on and readmits, counted", async () => {
+		const h = harness();
+		const { watch, cleared } = counting(h);
+		watch.start();
+		const first = h.children[0];
+		if (!first) throw new Error("no child");
+		h.carrier.set("wlan0", false);
+		first.push(`${linkLine("wlan0", ASSOCIATED, "UP")}\n`);
+		first.push(`${linkLine("wlan0", NO_CARRIER, "DORMANT")}\n`);
+		await h.flush();
+		h.advance(CARRIER_LOSS_HOLD_MS);
+		h.noAddress.add("wlan0");
+		h.carrier.set("wlan0", true);
+		first.push(`${linkLine("wlan0", ASSOCIATED, "UP")}\n`);
+		await h.flush();
+		h.advance(READMIT_SETTLE_MS + READMIT_ADDRESS_RETRY_MS);
+		first.end();
+		await h.flush();
+		expect(h.lost.has("wlan0")).toBe(true);
+		// The address returns; no child prints anything for an unchanged link.
+		h.noAddress.delete("wlan0");
+		h.advance(READMIT_ADDRESS_RETRY_MS);
+		expect(h.lost.has("wlan0")).toBe(false);
+		expect(cleared).toEqual([true]);
+		watch.stop();
+	});
+
 	test("a dead child's mark on a link already back is readmitted by the sysfs check", async () => {
 		const h = harness();
 		const { watch, cleared } = counting(h);

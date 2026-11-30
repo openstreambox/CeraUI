@@ -1398,10 +1398,14 @@ completed association and a missing feed keep the hold. A radio readmitted from
 such an early mark within `EARLY_MARK_QUIET_MS` waits the hold on its next loss.
 Any mark is cleared only once the interface holds every address its bond row
 lists, bindable (`network/kernel-addresses.ts`: IPv4 on the interface, IPv6 on
-it and neither tentative nor DAD-failed). Every cleared mark counts a
-readmission (`wifiCarrierReadmissions`), and the stream session's live refresh
-reloads the sender when that count moved, even if the list is unchanged: a link
-that failed its fresh bind while its address was briefly gone is bound again.
+it and neither tentative nor DAD-failed). A mark that clears because its link
+is back (the settle, or the 5 s check for a station) counts a readmission
+(`wifiCarrierReadmissions`); a deleted or replaced netdev, a link that stopped
+being a station and a stop do not. The stream session's live refresh reloads
+the sender when that count moved, even if the list is unchanged, so a link that
+failed its fresh bind while its address was briefly gone is bound again. A dead
+link-monitor child changes no track: holds, settles, down states and marks run
+on, and the next child's lines continue them.
 Coverage adds `network/kernel-addresses.test.ts` and
 `tests/sender-reload-session.test.ts`.
 Coverage: `network/wifi-carrier-watch.test.ts`, `network/wifi-supplicant-state.test.ts`.
