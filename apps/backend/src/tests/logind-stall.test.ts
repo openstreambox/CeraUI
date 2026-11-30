@@ -33,16 +33,16 @@ for (const mode of ["acquire", "init"] as const) {
 				"../helpers/systemd-watchdog.ts",
 				import.meta.url,
 			).pathname;
-			// Per gap between timer callbacks, wall time minus on-CPU and run-queue
-			// time (schedstat) is time the loop slept although a timer was due:
-			// a blocking call shows there, a starved or preempted host does not.
+			// Per gap between timer callbacks, wall time minus run-queue time
+			// (schedstat) is time the loop ran or slept although a timer was due:
+			// a blocking call or a busy spin shows there, a starved host does not.
 			const program = `import { acquireLogindInhibitor } from ${JSON.stringify(native)};
    import { initShutdownProtection, setShutdownProtection } from ${JSON.stringify(protection)};
    import { startServiceWatchdog } from ${JSON.stringify(watchdog)};
    import { readFileSync } from "node:fs";
-   const sched=()=>{ try { const [cpu,wait]=readFileSync('/proc/thread-self/schedstat','utf8').split(' ').map(Number); return (cpu+wait)/1e6; } catch { return Number.NaN; } };
-   let mark=null, maxSleep=0;
-   const sample=()=>{ const now={t:performance.now(),s:sched()}; if (mark) maxSleep=Math.max(maxSleep,(now.t-mark.t)-(now.s-mark.s)); if (mark) mark=now; };
+   const sched=()=>{ try { const wait=Number(readFileSync('/proc/thread-self/schedstat','utf8').split(' ')[1]); return wait/1e6; } catch { return Number.NaN; } };
+   let mark=null, maxStall=0;
+   const sample=()=>{ const now={t:performance.now(),s:sched()}; if (mark) maxStall=Math.max(maxStall,(now.t-mark.t)-(now.s-mark.s)); if (mark) mark=now; };
    let ticks=0, pulses=0; const timer=setInterval(()=>{ ticks++; sample(); },10);
    const stop=startServiceWatchdog({env:{NODE_ENV:'production',NOTIFY_SOCKET:'/unused',WATCHDOG_USEC:'40000'},notify:()=>pulses++});
    const start=performance.now(), ticksBefore=ticks, pulsesBefore=pulses; let failed=false, error='';
@@ -51,7 +51,7 @@ for (const mode of ["acquire", "init"] as const) {
    else { try { const close=await acquireLogindInhibitor(); close(); } catch (cause) { failed=true; error=String(cause?.message ?? cause); } }
    sample(); const schedstat=Number.isFinite(mark.s); mark=null;
    const elapsed=performance.now()-start, ticksDuring=ticks-ticksBefore, pulsesDuring=pulses-pulsesBefore;
-   stop(); clearInterval(timer); console.log(JSON.stringify({ticks,pulses,ticksDuring,pulsesDuring,maxSleep,schedstat,elapsed,failed,error}));`;
+   stop(); clearInterval(timer); console.log(JSON.stringify({ticks,pulses,ticksDuring,pulsesDuring,maxStall,schedstat,elapsed,failed,error}));`;
 			const child = Bun.spawn([process.execPath, "-e", program], {
 				env: {
 					...process.env,
@@ -83,7 +83,7 @@ for (const mode of ["acquire", "init"] as const) {
 				expect(result.ticksDuring).toBeGreaterThanOrEqual(2);
 				expect(result.pulsesDuring).toBeGreaterThanOrEqual(1);
 				// No blocking stretch may reach the 40 ms watchdog window.
-				if (result.schedstat) expect(result.maxSleep).toBeLessThan(40);
+				if (result.schedstat) expect(result.maxStall).toBeLessThan(40);
 			} finally {
 				child.kill();
 				await child.exited;
