@@ -9,16 +9,14 @@ import {
 	runOrchestratorTick,
 } from "../modules/system/update-orchestrator/runtime.ts";
 import type { OrchestratorState } from "../modules/system/update-orchestrator/types.ts";
-import { UPDATE_ADMISSION_DEADLINE_MS } from "../modules/system/update-orchestrator/update-admission-deadline.ts";
 import { lifecycleFixture } from "./helpers/os-attempt-lifecycle-fixture.ts";
 import { manifest } from "./helpers/os-stage-unlaunched-fixture.ts";
 
-// Each case runs dozens of synchronous fsyncs on the suite's temp disk, and a
-// gate host's disk can stall for seconds. The product allows a single admission
-// observation 10 s of loaded-storage headroom, and each case goes through several;
-// Bun's 5 s default would fail them on latency the product is specified to
-// tolerate. Hangs still fail, and every assertion is about state, not time.
-const DURABLE_STORAGE_BUDGET_MS = 3 * UPDATE_ADMISSION_DEADLINE_MS;
+// Each case runs dozens of synchronous fsyncs on the suite's temp disk. A busy
+// gate host's disk has stalled for seconds, and Bun's 5 s default turned that
+// into a failure although every assertion here is about state, not time. This
+// budget only bounds hangs, as for the suite's other slow I/O cases.
+const DURABLE_IO_TIMEOUT_MS = 30_000;
 
 const fixtures: ReturnType<typeof lifecycleFixture>[] = [];
 afterEach(() => {
@@ -60,7 +58,7 @@ test(
 		await f.restart();
 		expect(getOrchestratorState().phase).toBe("os-staged");
 	},
-	DURABLE_STORAGE_BUDGET_MS,
+	DURABLE_IO_TIMEOUT_MS,
 );
 
 test(
@@ -96,7 +94,7 @@ test(
 		await f.restart(observe);
 		expect(getOrchestratorState().phase).toBe("idle");
 	},
-	DURABLE_STORAGE_BUDGET_MS,
+	DURABLE_IO_TIMEOUT_MS,
 );
 
 test(
@@ -131,5 +129,5 @@ test(
 		await f.restart();
 		expect(f.intentStore.read()).toBeNull();
 	},
-	DURABLE_STORAGE_BUDGET_MS,
+	DURABLE_IO_TIMEOUT_MS,
 );
