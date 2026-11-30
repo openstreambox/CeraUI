@@ -112,6 +112,7 @@ import {
 import { reconcileIngestDesiredState } from "./modules/network/network-ingest-control.ts";
 import {
 	bondDisableSimulationSelected,
+	getNetworkInterfaces,
 	handleNetifMonitorEvent,
 	initNetworkInterfaceMonitoring,
 	isWifiApInterface,
@@ -132,9 +133,9 @@ import {
 } from "./modules/network/wifi-carrier-lost.ts";
 import {
 	forgetWifiSupplicantStates,
-	interfaceHasUsableAddress,
 	noteWifiSupplicantDisconnectReason,
 	noteWifiSupplicantState,
+	rowAddressesHeld,
 	startWifiCarrierWatch,
 	stopWifiCarrierWatch,
 	sysfsOperational,
@@ -713,7 +714,8 @@ if (!shouldUseMocks()) {
 		isOperational: sysfsOperational,
 		setLost: setWifiCarrierLost,
 		setDown: setWifiCarrierDown,
-		hasUsableAddress: interfaceHasUsableAddress,
+		rowAddressesHeld: (ifname) =>
+			rowAddressesHeld(ifname, getNetworkInterfaces()[ifname]),
 		netdevNow: (ifname) =>
 			netdevPresence.inSysfs(ifname) === false
 				? false

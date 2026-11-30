@@ -56,9 +56,9 @@ export function wifiCarrierLostIfnames(): readonly string[] {
 
 /**
  * The carrier is down right now (inside the hold or past it), bound to the
- * netdev's ifindex like a mark. Both edges are notified while another link
- * holds a mark: going down, so a marked link that this one replaced as a
- * survivor is published again; coming back up, so a marked link that kept its
+ * netdev's ifindex like a mark. Going down is not notified: it only stops such
+ * a link from counting as a survivor when a mark changes. Coming back up is
+ * notified while another link holds a mark, so a marked link that kept its
  * place only because this one was down is left out again.
  */
 export function setWifiCarrierDown(
@@ -67,12 +67,7 @@ export function setWifiCarrierDown(
 	ifindex?: number,
 ): void {
 	if (value) {
-		const fresh = !(down.has(ifname) && down.get(ifname) === ifindex);
 		down.set(ifname, ifindex);
-		// A link counted as another one's survivor may have kept that one out:
-		// with this one down too, the bond is judged again.
-		if (fresh && [...lost.keys()].some((name) => name !== ifname))
-			for (const listener of listeners) listener();
 		return;
 	}
 	if (!down.delete(ifname)) return;

@@ -314,7 +314,7 @@ describe("WifiSupplicantStateFeed", () => {
 		await h.feed.stop();
 	});
 
-	test("a signalled DisconnectReason is handed on before its State", async () => {
+	test("a signalled DisconnectReason is handed on after its State", async () => {
 		const h = harness((bus) => {
 			bus.ifaces.set(path(0), { ifname: "wlan0", state: "completed" });
 		});
@@ -325,8 +325,8 @@ describe("WifiSupplicantStateFeed", () => {
 		h.bus.setReason(0, -4);
 		h.bus.setState(0, "scanning");
 		expect(h.log).toEqual([
-			"wlan0!3",
 			"wlan0=disconnected",
+			"wlan0!3",
 			"wlan0!-4",
 			"wlan0=scanning",
 		]);
@@ -340,7 +340,7 @@ describe("WifiSupplicantStateFeed", () => {
 		h.bus.ifaces.set(path(9), { ifname: "wlan2", state: "disconnected" });
 		h.bus.setState(9, "disconnected", undefined, 3);
 		await h.flush();
-		expect(h.log).toEqual(["wlan2!3", "wlan2=disconnected"]);
+		expect(h.log).toEqual(["wlan2=disconnected", "wlan2!3"]);
 		await h.feed.stop();
 	});
 

@@ -56,9 +56,8 @@
   its AP a second and more of originals sent into nothing. wpa_supplicant knows
   the difference: a roam starts authenticating with the next AP before the
   carrier drops and never passes through `disconnected`, while an AP that is
-  switched off deauthenticates its stations with reason 3 ("AP leaving") and
-  mac80211 that gives up on an AP's beacons or probes disconnects locally with
-  reason 4; the supplicant then reports `disconnected` and `scanning` (logged
+  switched off deauthenticates its stations with reason 3 ("AP leaving"), and
+  the supplicant then reports `disconnected` and `scanning` (logged
   80-150 ms after the carrier loss on rtw89 and rtw88). So a down carrier whose
   supplicant reports one of {@link SUPPLICANT_NO_AP_STATES} after a
   disconnection with one of {@link EARLY_MARK_REASONS} is marked at once,
@@ -66,7 +65,8 @@
   a break while sysfs answered. Every other case keeps the hold: a roam, a
   supplicant passing through `disconnected` into a retry (an SAE retry after a
   rejected PMKID, a failed handshake, NetworkManager reconnecting), which
-  brings another reason or none, and no word from the supplicant at all
+  brings another reason or none, a beacon loss (local reason 4, which can
+  recover within the hold), and no word from the supplicant at all
   (`wifi-supplicant-state.ts` not running, its bus gone, a new owner).
 
   NO THRASH. A radio readmitted from such an early mark less than
@@ -76,9 +76,10 @@
 
   READMISSION. The carrier back for the settle, which for a station means the
   supplicant has completed the association and handshake (it sets the
-  operational state UP only then), and the interface holding a usable address
-  again ({@link WifiCarrierWatchDeps.hasUsableAddress}), so the sender is not
-  handed a row whose address is gone for the moment. A station that
+  operational state UP only then), and the interface holding every address its
+  bond row lists again ({@link WifiCarrierWatchDeps.rowAddressesHeld}), so the
+  sender is not handed a row whose address is gone for the moment (an IPv4
+  lease still pending behind an IPv6 one included). A station that
   re-associates to another subnet's AP keeps its old address until
   NetworkManager's DHCP renewal replaces it, with or without a mark.
 
@@ -111,11 +112,13 @@ export const SUPPLICANT_NO_AP_STATES: ReadonlySet<string> = new Set([
 ]);
 /**
  * `DisconnectReason` values (negative: generated locally) that mean the AP is
- * gone: 3, the AP deauthenticated its stations because it is leaving (what
- * hostapd sends when it stops); -4, mac80211 disconnected after the AP
- * stopped answering beacons or probes (DISASSOC_DUE_TO_INACTIVITY).
+ * gone: 3 sent by the AP, which deauthenticates its stations because it is
+ * leaving (what hostapd sends when it stops). A local 4 (mac80211 gave up on
+ * the AP's beacons or probes) is left to the hold: a fade can recover and the
+ * station rejoin the same AP within it, and by then the beacon loss has
+ * already cost seconds that an earlier mark cannot win back.
  */
-export const EARLY_MARK_REASONS: ReadonlySet<number> = new Set([3, -4]);
+export const EARLY_MARK_REASONS: ReadonlySet<number> = new Set([3]);
 /** A radio readmitted from an early mark this recently waits the hold again. */
 export const EARLY_MARK_QUIET_MS = 30_000;
 /** How long a returned carrier settles before the mark goes. */
@@ -202,22 +205,29 @@ export async function sysfsOperational(ifname: string): Promise<boolean> {
 }
 
 /**
- * An address the sender can bind and be answered on: not loopback, not IPv4
- * link-local (169.254/16) and not IPv6 link-local (fe80::/10).
+ * Every address a bond row lists (`ip`, `ipv6`) is on the interface now, as
+ * getifaddrs reports it. No row, or a row without addresses, has nothing to
+ * wait for: the bond does not list it.
  */
-export function hasUsableAddressIn(
-	addresses: readonly NetworkInterfaceInfo[] | undefined,
+export function rowAddressesHeldIn(
+	row: { readonly ip?: string; readonly ipv6?: string } | undefined,
+	kernel: readonly NetworkInterfaceInfo[] | undefined,
 ): boolean {
-	return (addresses ?? []).some((info) => {
-		if (info.internal) return false;
-		if (info.family === "IPv4") return !info.address.startsWith("169.254.");
-		return !/^fe[89ab]/i.test(info.address);
-	});
+	const wanted = [row?.ip, row?.ipv6].filter(
+		(address): address is string => address !== undefined && address !== "",
+	);
+	const held = new Set(
+		(kernel ?? []).map((info) => info.address.toLowerCase()),
+	);
+	return wanted.every((address) => held.has(address.toLowerCase()));
 }
 
-/** The kernel's addresses for `ifname` now (getifaddrs). */
-export function interfaceHasUsableAddress(ifname: string): boolean {
-	return hasUsableAddressIn(networkInterfaces()[ifname]);
+/** {@link rowAddressesHeldIn} against the kernel's addresses for `ifname`. */
+export function rowAddressesHeld(
+	ifname: string,
+	row: { readonly ip?: string; readonly ipv6?: string } | undefined,
+): boolean {
+	return rowAddressesHeldIn(row, networkInterfaces()[ifname]);
 }
 
 type Timer = ReturnType<typeof setTimeout> | number;
@@ -231,10 +241,10 @@ export type WifiCarrierWatchDeps = {
 	readonly setLost: (ifname: string, lost: boolean, ifindex?: number) => void;
 	readonly setDown: (ifname: string, down: boolean, ifindex?: number) => void;
 	/**
-	 * The interface holds an address the sender can bind (a global IPv4 or
-	 * IPv6 address) right now. A marked radio is readmitted only then.
+	 * The interface holds every address its bond row lists right now
+	 * ({@link rowAddressesHeld}). A marked radio is readmitted only then.
 	 */
-	readonly hasUsableAddress?: (ifname: string) => boolean;
+	readonly rowAddressesHeld?: (ifname: string) => boolean;
 	/**
 	 * The netdev under `ifname` now: `false` when sysfs says it is gone, its
 	 * ifindex when readable, `undefined` when unreadable. Lets the periodic
@@ -562,9 +572,9 @@ export class WifiCarrierWatch {
 			track.settle = undefined;
 			if (!this.#current(ifname, track) || track.running !== true) return;
 			if (!track.marked) return;
-			if (!this.#hasUsableAddress(ifname)) {
+			if (!this.#addressesHeld(ifname)) {
 				if (!waited)
-					logger.debug("Wi-Fi station is back without an address; waiting", {
+					logger.debug("Wi-Fi station is back without its address; waiting", {
 						ifname,
 					});
 				this.#armSettle(ifname, track, READMIT_ADDRESS_RETRY_MS, true);
@@ -577,11 +587,11 @@ export class WifiCarrierWatch {
 		}, ms);
 	}
 
-	/** Unknown or unreadable counts as usable, as before the check existed. */
-	#hasUsableAddress(ifname: string): boolean {
-		if (!this.deps.hasUsableAddress) return true;
+	/** Unknown or unreadable counts as held, as before the check existed. */
+	#addressesHeld(ifname: string): boolean {
+		if (!this.deps.rowAddressesHeld) return true;
 		try {
-			return this.deps.hasUsableAddress(ifname);
+			return this.deps.rowAddressesHeld(ifname);
 		} catch {
 			return true;
 		}
@@ -631,7 +641,7 @@ export class WifiCarrierWatch {
 					if (!this.#current(ifname, track) || track.edges !== edges) return;
 					if (track.running !== false) return;
 					// Back without an address: the next check looks again.
-					if (needsAddress && !this.#hasUsableAddress(ifname)) return;
+					if (needsAddress && !this.#addressesHeld(ifname)) return;
 					logger.info("Wi-Fi carrier mark cleared by the sysfs check", {
 						ifname,
 					});

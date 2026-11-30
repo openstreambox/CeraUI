@@ -1388,17 +1388,16 @@ netif rows or toggles; a mark change republishes through
 reads wpa_supplicant's interface `State`, and the `DisconnectReason` signalled
 with it, off the system bus (only `GetNameOwner` and `Properties.Get`, never a
 stored reason, signals only from the name's current owner) and feeds them to
-the carrier watch. A down carrier whose supplicant reports `disconnected`,
-`scanning`, `inactive` or `interface_disabled` after a disconnection with reason
-3 from the AP (leaving) or a local reason 4 (mac80211 gave up on beacons or
-probes) is marked at once, after the same sysfs check, and only if the
-supplicant said so without a break while sysfs answered (else the hold resumes
-for the time it had left). Every other reason, a roam, a reason from before the
-last completed association and a missing feed keep the hold. A radio readmitted
-from such an early mark within `EARLY_MARK_QUIET_MS` waits the hold on its next
-loss. Any mark is cleared only once the radio holds a usable address again
-(`hasUsableAddress`), and a survivor's own carrier loss republishes while
-another link holds a mark.
+the carrier watch, the state before the reason. A down carrier whose supplicant
+reports `disconnected`, `scanning`, `inactive` or `interface_disabled` after the
+AP deauthenticated it with reason 3 (leaving) is marked at once, after the same
+sysfs check, and only if the supplicant said so without a break while sysfs
+answered (else the hold resumes for the time it had left). Every other reason
+(a beacon loss's local 4 included), a roam, a reason from before the last
+completed association and a missing feed keep the hold. A radio readmitted from
+such an early mark within `EARLY_MARK_QUIET_MS` waits the hold on its next loss.
+Any mark is cleared only once the interface holds every address its bond row
+lists (`rowAddressesHeld`).
 Coverage: `network/wifi-carrier-watch.test.ts`, `network/wifi-supplicant-state.test.ts`.
 
 ### THE DUPLICATE-IP POLICY SPLIT

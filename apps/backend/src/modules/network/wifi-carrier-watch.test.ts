@@ -25,12 +25,12 @@ import {
 	CARRIER_LOSS_HOLD_MS,
 	EARLY_MARK_QUIET_MS,
 	HEALTHY_CHILD_MS,
-	hasUsableAddressIn,
 	MARK_CHECK_MS,
 	parseLinkStateLine,
 	READMIT_ADDRESS_RETRY_MS,
 	READMIT_SETTLE_MS,
 	RESTART_MIN_MS,
+	rowAddressesHeldIn,
 	sysfsOperational,
 	WifiCarrierWatch,
 	type WifiCarrierWatchDeps,
@@ -145,7 +145,7 @@ function harness(options: { stations?: string[] } = {}) {
 	const markIndex = new Map<string, number | undefined>();
 	const lost = new Set<string>();
 	const down = new Set<string>();
-	/** Interfaces the kernel has no usable address on right now. */
+	/** Interfaces that do not hold their bond row's addresses right now. */
 	const noAddress = new Set<string>();
 	const children: Child[] = [];
 
@@ -202,7 +202,7 @@ function harness(options: { stations?: string[] } = {}) {
 		},
 		isWifiStation: (ifname) => stations.includes(ifname),
 		isOperational: (ifname) => carrier.get(ifname) !== false,
-		hasUsableAddress: (ifname) => !noAddress.has(ifname),
+		rowAddressesHeld: (ifname) => !noAddress.has(ifname),
 		setLost: (ifname, value, ifindex) => {
 			marks.push([ifname, value]);
 			markIndex.set(ifname, ifindex);
@@ -663,11 +663,11 @@ describe("WifiCarrierWatch marks", () => {
 */
 type Harness = ReturnType<typeof harness>;
 
-/** The supplicant reports a disconnection: reason first, then the state. */
+/** The supplicant reports a disconnection: the state, then its reason (the feed's order). */
 function disconnected(h: Harness, ifname: string, reason?: number): void {
+	h.watch.noteSupplicantState(ifname, "disconnected");
 	if (reason !== undefined)
 		h.watch.noteSupplicantDisconnectReason(ifname, reason);
-	h.watch.noteSupplicantState(ifname, "disconnected");
 }
 
 describe("WifiCarrierWatch and the supplicant's state", () => {
@@ -689,13 +689,32 @@ describe("WifiCarrierWatch and the supplicant's state", () => {
 		h.watch.stop();
 	});
 
-	test("an AP that stopped answering marks a down link at once", () => {
+	test("the reason arriving after the state still marks at once", () => {
+		const h = harness();
+		h.watch.start();
+		h.edge("wlan0", true);
+		h.edge("wlan0", false);
+		h.watch.noteSupplicantState("wlan0", "disconnected");
+		expect(h.marks).toEqual([]);
+		h.watch.noteSupplicantDisconnectReason("wlan0", 3);
+		expect(h.marks).toEqual([["wlan0", true]]);
+		h.watch.stop();
+	});
+
+	test("a beacon loss keeps the hold, so a fade that recovers marks nothing", () => {
 		const h = harness();
 		h.watch.start();
 		h.edge("wlan0", true);
 		h.edge("wlan0", false);
 		disconnected(h, "wlan0", -4);
-		expect(h.marks).toEqual([["wlan0", true]]);
+		h.watch.noteSupplicantState("wlan0", "scanning");
+		h.advance(500);
+		h.watch.noteSupplicantState("wlan0", "authenticating");
+		h.advance(300);
+		h.watch.noteSupplicantState("wlan0", "completed");
+		h.edge("wlan0", true);
+		h.advance(CARRIER_LOSS_HOLD_MS * 2);
+		expect(h.marks).toEqual([]);
 		h.watch.stop();
 	});
 
@@ -733,7 +752,7 @@ describe("WifiCarrierWatch and the supplicant's state", () => {
 	});
 
 	test("a pass through disconnected into a retry keeps the hold", () => {
-		for (const reason of [undefined, -3, 15, -15, 1, 2]) {
+		for (const reason of [undefined, -3, 15, -15, 1, 2, -4, 4]) {
 			const h = harness();
 			h.watch.start();
 			h.edge("wlan0", true);
@@ -818,8 +837,8 @@ describe("WifiCarrierWatch and the supplicant's state", () => {
 		watch.handleLine(linkLine("wlan0", ASSOCIATED, "UP"));
 		watch.handleLine(linkLine("wlan0", NO_CARRIER, "DORMANT"));
 		h.advance(100);
-		watch.noteSupplicantDisconnectReason("wlan0", 3);
 		watch.noteSupplicantState("wlan0", "disconnected");
+		watch.noteSupplicantDisconnectReason("wlan0", 3);
 		// The bus drops, and a new owner's census says scanning (no reason).
 		watch.forgetSupplicantStates();
 		watch.noteSupplicantState("wlan0", "scanning");
@@ -836,14 +855,29 @@ describe("WifiCarrierWatch and the supplicant's state", () => {
 		watch.stop();
 	});
 
+	test("moving on from disconnected to scanning while sysfs answers keeps the early mark", async () => {
+		const h = harness();
+		const { watch, answer } = asyncSysfs(h);
+		watch.start();
+		watch.handleLine(linkLine("wlan0", ASSOCIATED, "UP"));
+		watch.handleLine(linkLine("wlan0", NO_CARRIER, "DORMANT"));
+		watch.noteSupplicantState("wlan0", "disconnected");
+		watch.noteSupplicantDisconnectReason("wlan0", 3);
+		watch.noteSupplicantState("wlan0", "scanning");
+		answer(false);
+		await h.flush();
+		expect(h.marks).toEqual([["wlan0", true]]);
+		watch.stop();
+	});
+
 	test("a break in the supplicant's word while sysfs answers hands the loss back to the hold", async () => {
 		const h = harness();
 		const { watch, answer } = asyncSysfs(h);
 		watch.start();
 		watch.handleLine(linkLine("wlan0", ASSOCIATED, "UP"));
 		watch.handleLine(linkLine("wlan0", NO_CARRIER, "DORMANT"));
-		watch.noteSupplicantDisconnectReason("wlan0", 3);
 		watch.noteSupplicantState("wlan0", "disconnected");
+		watch.noteSupplicantDisconnectReason("wlan0", 3);
 		// A retry starts and fails again before sysfs answers.
 		watch.noteSupplicantState("wlan0", "authenticating");
 		watch.noteSupplicantState("wlan0", "scanning");
@@ -917,6 +951,26 @@ describe("WifiCarrierWatch and the supplicant's state", () => {
 		h.watch.stop();
 	});
 
+	test("a replaced netdev starts without the old one's quiet window", () => {
+		const h = harness();
+		h.watch.start();
+		h.edge("wlan0", true);
+		h.edge("wlan0", false);
+		disconnected(h, "wlan0", 3);
+		h.watch.noteSupplicantState("wlan0", "completed");
+		h.edge("wlan0", true);
+		h.advance(READMIT_SETTLE_MS);
+		expect(h.marks).toHaveLength(2);
+		// Readmitted from an early mark, then replugged under the same name.
+		h.edge("wlan0", true, "UP", 9);
+		h.advance(5_000);
+		h.edge("wlan0", false, "DORMANT", 9);
+		disconnected(h, "wlan0", 3);
+		expect(h.marks.at(-1)).toEqual(["wlan0", true]);
+		expect(h.marks).toHaveLength(3);
+		h.watch.stop();
+	});
+
 	test("a replaced netdev's mark going is no readmission", () => {
 		const h = harness();
 		h.watch.start();
@@ -985,7 +1039,7 @@ describe("WifiCarrierWatch and the supplicant's state", () => {
 });
 
 describe("WifiCarrierWatch readmission needs an address", () => {
-	test("a radio back without an address stays out until it has one", () => {
+	test("a radio back without its row's addresses stays out until it holds them", () => {
 		const h = harness();
 		h.watch.start();
 		h.edge("wlan0", true);
@@ -1041,20 +1095,34 @@ describe("WifiCarrierWatch readmission needs an address", () => {
 		h.watch.stop();
 	});
 
-	test("usable addresses exclude loopback and link-local ones", () => {
-		const v4 = (address: string, internal = false) =>
-			({ address, family: "IPv4", internal }) as never;
-		const v6 = (address: string) =>
-			({ address, family: "IPv6", internal: false }) as never;
-		expect(hasUsableAddressIn(undefined)).toBe(false);
-		expect(hasUsableAddressIn([])).toBe(false);
-		expect(hasUsableAddressIn([v4("169.254.89.96")])).toBe(false);
-		expect(hasUsableAddressIn([v6("fe80::1")])).toBe(false);
-		expect(hasUsableAddressIn([v4("127.0.0.1", true)])).toBe(false);
-		expect(hasUsableAddressIn([v6("fe80::1"), v4("192.168.178.20")])).toBe(
-			true,
+	test("a row's addresses are held only when the kernel lists every one", () => {
+		const at = (...addresses: string[]) =>
+			addresses.map((address) => ({ address }) as never);
+		// No row or no address: nothing to wait for.
+		expect(rowAddressesHeldIn(undefined, undefined)).toBe(true);
+		expect(rowAddressesHeldIn({}, at())).toBe(true);
+		expect(rowAddressesHeldIn({ ip: "192.168.178.20" }, undefined)).toBe(false);
+		// IPv4 lease still pending behind a SLAAC address.
+		expect(
+			rowAddressesHeldIn(
+				{ ip: "192.168.178.20", ipv6: "2001:db8::20" },
+				at("2001:db8::20"),
+			),
+		).toBe(false);
+		expect(
+			rowAddressesHeldIn(
+				{ ip: "192.168.178.20", ipv6: "2001:DB8::20" },
+				at("fe80::1", "2001:db8::20", "192.168.178.20"),
+			),
+		).toBe(true);
+		// A link-local row is held like any other.
+		expect(
+			rowAddressesHeldIn({ ip: "169.254.89.96" }, at("169.254.89.96")),
+		).toBe(true);
+		// Another address than the row's is not the row's.
+		expect(rowAddressesHeldIn({ ip: "192.168.178.20" }, at("10.0.0.5"))).toBe(
+			false,
 		);
-		expect(hasUsableAddressIn([v6("2001:db8::20")])).toBe(true);
 	});
 });
 

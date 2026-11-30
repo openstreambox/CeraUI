@@ -80,7 +80,7 @@ export type SupplicantStateSink = {
 	readonly state: (ifname: string, state: string | undefined) => void;
 	/**
 	 * A `DisconnectReason` the supplicant signalled for `ifname` (negative:
-	 * generated locally), always before the `State` that came with it.
+	 * generated locally), always after the `State` that came with it.
 	 * Never read with `Get`: a stored value may belong to an old disconnection.
 	 */
 	readonly reason: (ifname: string, reason: number) => void;
@@ -411,15 +411,20 @@ export class WifiSupplicantStateFeed {
 		this.#handOn(entry.ifname, entry, state !== undefined);
 	}
 
-	/** The pending reason first, then the state, if this signal carried one. */
+	/**
+	 * The state, if this signal carried one, then the pending reason. The
+	 * supplicant sets the reason before it leaves the association, and a
+	 * batch can still carry the `completed` state queued just before: that
+	 * state must not clear the reason that ends it.
+	 */
 	#handOn(ifname: string, entry: PathEntry, withState: boolean): void {
+		if (withState && entry.state !== undefined)
+			this.deps.sink.state(ifname, entry.state);
 		if (entry.reason !== undefined) {
 			const reason = entry.reason;
 			entry.reason = undefined;
 			this.deps.sink.reason(ifname, reason);
 		}
-		if (withState && entry.state !== undefined)
-			this.deps.sink.state(ifname, entry.state);
 	}
 
 	/** Learn a path's interface name and, unless a signal said it, its state. */
