@@ -2147,7 +2147,6 @@
 	"network.view.hotspotClientsNone": "Aucun appareil connecté",
 	"network.view.hotspotNoBond": "Le point d'accès ne peut pas être agrégé",
 	"network.view.hotspotRadio": "Radio point d'accès",
-	"network.view.hotspotRadioChoose": "Choisir une radio",
 	"network.view.hotspotRadioLost": "La radio choisie a changé ou a été déconnectée. Choisissez à nouveau la radio du point d'accès.",
 	"network.view.hotspotOff": "Le hotspot est désactivé",
 	"network.view.hotspotOffHint": "Partagez la connexion de cet appareil via WiFi.",

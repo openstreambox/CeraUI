@@ -2147,7 +2147,6 @@
 	"network.view.hotspotClientsNone": "Nenhum dispositivo conectado",
 	"network.view.hotspotNoBond": "O hotspot não pode entrar no agrupamento",
 	"network.view.hotspotRadio": "Rádio hotspot",
-	"network.view.hotspotRadioChoose": "Escolha um rádio",
 	"network.view.hotspotRadioLost": "O rádio escolhido mudou ou foi desconectado. Escolha o rádio do ponto de acesso novamente.",
 	"network.view.hotspotOff": "O hotspot está desligado",
 	"network.view.hotspotOffHint": "Compartilhe a conexão deste dispositivo por WiFi.",

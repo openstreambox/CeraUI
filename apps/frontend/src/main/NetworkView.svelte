@@ -481,6 +481,7 @@ function openModemConfig(id: string) {
 		deviceId={hotspotDialogTarget[0]}
 		iface={hotspotDialogIface}
 		openedIncarnation={hotspotDialogTarget[1]}
+		returnFocus={() => document.querySelector<HTMLElement>('[data-hotspot-setup]')}
 	/>
 {/if}
 
