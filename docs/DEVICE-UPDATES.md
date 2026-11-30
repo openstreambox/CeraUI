@@ -1588,7 +1588,10 @@ positive `pending` refuses: a flashed image has no install stamps and reads
 `unknown`, and an unreadable RAUC is left to the unit as before. The
 `activation-armed` marker is not consulted, because the activation hook leaves
 it in place when nothing is pending. The read happens only when every other
-check passed, so a settled box does not pay for it.
+check passed, so a settled box does not pay for it. Both the eligibility and
+the start preflight ask, so an arm that lands between them still holds the
+mirror. An install that is never armed or activated keeps this skip for good;
+it is warned once per change, not per tick.
 
 `readSlotSyncEvidence()` reads the image-owned
 `/data/ceralive/update-state/healthy-state.json` and `sync-receipt.json`, and
@@ -1666,10 +1669,12 @@ failed for lack of an identity.
 A `syncing` phase this process resumed from `agent.json` instead of starting
 itself belongs to an earlier process, usually an earlier boot. A reboot within
 seconds of the start takes the unit's refusal or exit status with it, so a
-clean unit without that run's receipt says nothing about the mirror: the run
-is released to `idle` on the refusal back-off (`SYNC_REFUSED`) rather than
-failed as `slot-sync-unit-absent`. A run this process started keeps the
-failure verdict above.
+clean unit without that run's receipt says nothing about the mirror: when the
+re-probe after the grace reads `inactive-clean` and the receipt still does not
+match, the run is released to `idle` on the refusal back-off (`SYNC_REFUSED`)
+rather than failed as `slot-sync-unit-absent`. A retained `succeeded` still
+waits, and an `absent` probe still fails, for resumed runs as for any other. A
+run this process started keeps the failure verdict above.
 The parser's `running`, `failed` and `refused` verdicts are kept unchanged; a
 failed unit is retained and read from systemd.
 

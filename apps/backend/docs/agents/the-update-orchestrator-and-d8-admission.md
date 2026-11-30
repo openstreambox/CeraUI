@@ -656,7 +656,9 @@ rule in the maintenance probes.
   documented in UPDATE-RECOVERY.md), unless the process that reads it resumed
   the `syncing` phase from disk instead of starting it: such a run, whose
   result a reboot or restart cut off, is released to idle on the refusal
-  back-off (`SYNC_REFUSED`) without a failure. Before starting a mirror the
+  back-off (`SYNC_REFUSED`) without a failure when its post-grace re-probe
+  reads `inactive-clean` with no matching receipt (a retained `succeeded`
+  still waits, an `absent` probe still fails). Before starting a mirror the
   runtime also asks RAUC whether the other slot holds an install still waiting
   for activation (`activationPendingGate()`), which an install armed outside
   the updater leaves behind with the phase `idle`; a positive `pending` holds

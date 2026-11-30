@@ -2498,8 +2498,12 @@ margin) is a defensive bound for any delayed start job, not a measured wait. Eve
 job may have started or finished while the receipt was read: `running` waits,
 `failed`/`refused` keep their verdicts, and a clean re-probe re-reads the
 receipt and judges that fresh copy, leaving a now-matching receipt to the next
-poll. Only a clean re-probe with a still non-matching receipt fails as
-`slot-sync-unit-absent`.
+poll. After the grace the outcomes are: a re-probe that reads `succeeded`
+keeps waiting (a retained exit 0); an `absent` probe, first or re-probe, fails
+as `slot-sync-unit-absent`; and an `inactive-clean` re-probe with a still
+non-matching receipt fails as `slot-sync-unit-absent` for a run this process
+started, or is released to `idle` on the refusal back-off (`SYNC_REFUSED`, no
+`update_failed`) for a `syncing` phase this process resumed from disk.
 Hardware basis: both bench boards recorded `slot-sync-unit-absent` 1-3 s
 after a successful mirror had written its receipt and marked the other slot good.
 

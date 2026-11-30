@@ -631,6 +631,7 @@ let slotIdentityUnknownWarned = false;
 // The persisted `syncing` this process started from: its run belongs to an
 // earlier process, usually an earlier boot. Cleared by this process's own start.
 let slotSyncInherited = false;
+let activationPendingWarned = false;
 const slotSyncTargetCache = new SlotSyncTargetCache();
 let legacyOsFailureWarned = false;
 let consumedReceiptWarned = false;
@@ -807,6 +808,7 @@ export function resetOrchestratorRuntimeForTest(): void {
 	slotSyncUndecidedReason = null;
 	slotIdentityUnknownWarned = false;
 	slotSyncInherited = false;
+	activationPendingWarned = false;
 	slotSyncTargetCache.reset();
 	legacyOsFailureWarned = false;
 	recoveryPersistenceValid = true;
@@ -854,6 +856,8 @@ export function isDisruptiveUpdateAuthoritySettled(): boolean {
 setDisruptiveUpdateBusySource(getOrchestratorDisruptionBusyReasons);
 
 export function setOrchestratorStateForTest(next: OrchestratorState): void {
+	// An injected state is this process's own, never one resumed from disk.
+	slotSyncInherited = false;
 	adoptState(next);
 }
 
@@ -1914,6 +1918,14 @@ async function checkSlotSyncGate(): Promise<SlotSyncGate> {
 	const activation = await activationPendingGate(deps.readStagedActivation);
 	if (stateGeneration !== generation)
 		return { allowed: false, reason: "update-busy" };
+	// An install never armed or activated keeps this skip for good, so it is
+	// warned once per change rather than hidden at debug level.
+	if (!activation.allowed && !activationPendingWarned)
+		logger.warn(
+			"update-orchestrator: slot-sync held, another slot's install is waiting for activation",
+			{ reason: activation.reason },
+		);
+	activationPendingWarned = !activation.allowed;
 	return activation;
 }
 

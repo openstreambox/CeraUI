@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { logger } from "../helpers/logger.ts";
 import {
 	saveOrchestratorState,
 	setOrchestratorStateFilePathForTest,
@@ -78,6 +79,51 @@ describe("a RAUC install armed outside the updater", () => {
 		expect(getOrchestratorState().phase).toBe("syncing");
 	});
 
+	test("the start preflight asks again and holds a mirror armed in between", async () => {
+		// Eligibility reads consumed; the arm lands before the start preflight.
+		const answers: StagedActivation[] = ["consumed", "pending"];
+		const h = fixture({
+			readStagedActivation: async () => answers.shift() ?? "pending",
+		});
+		setOrchestratorStateForTest(idle(2_000));
+		await runOrchestratorTick();
+		expect(answers).toEqual([]);
+		expect(h.commands).toEqual([]);
+		expect(getOrchestratorState().phase).toBe("idle");
+	});
+
+	test("a lasting pending activation is warned once, not every tick", async () => {
+		const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+		try {
+			const clock = { now: 2_000 };
+			let activation: StagedActivation = "pending";
+			fixture({
+				now: () => clock.now,
+				readStagedActivation: async () => activation,
+			});
+			setOrchestratorStateForTest(idle(clock.now));
+			const held = () =>
+				warn.mock.calls.filter(([message]) =>
+					String(message).includes("waiting for activation"),
+				).length;
+			for (let tick = 0; tick < 3; tick++) {
+				await runOrchestratorTick();
+				clock.now += MINUTE;
+			}
+			expect(held()).toBe(1);
+
+			// Cleared once RAUC no longer reports it; a new pending warns again.
+			activation = "consumed";
+			await runOrchestratorTick();
+			setOrchestratorStateForTest(idle(clock.now));
+			activation = "pending";
+			await runOrchestratorTick();
+			expect(held()).toBe(2);
+		} finally {
+			warn.mockRestore();
+		}
+	});
+
 	test.each([
 		["a flashed image without install stamps", async () => "unknown" as const],
 		[
@@ -146,6 +192,8 @@ describe("a mirror whose verdict died with the previous boot", () => {
 		const phases: string[] = [];
 		const h = fixture({
 			now: () => clock.now,
+			// Startup's package provenance would otherwise ask the host's RAUC.
+			readPackageAttempt: async () => undefined,
 			persist: (next) => {
 				phases.push(next.phase);
 				saveOrchestratorState(next);
@@ -188,7 +236,10 @@ describe("a mirror whose verdict died with the previous boot", () => {
 		root = await mkdtemp(join(tmpdir(), "ceraui-slot-sync-own-"));
 		setOrchestratorStateFilePathForTest(join(root, "agent.json"));
 		const clock = { now: syncStartedAt };
-		const h = fixture({ now: () => clock.now });
+		const h = fixture({
+			now: () => clock.now,
+			readPackageAttempt: async () => undefined,
+		});
 		// A fresh start finds the mirror due and starts it itself.
 		await startUpdateOrchestrator(h.deps);
 		expect(h.commands).toEqual([MIRROR]);
