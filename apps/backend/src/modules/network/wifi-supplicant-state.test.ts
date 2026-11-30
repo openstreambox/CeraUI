@@ -24,6 +24,7 @@ import {
 } from "@ceralive/modem-control/transport";
 
 import {
+	OWNER_RETRY_MIN_MS,
 	RESTART_MIN_MS,
 	WifiSupplicantStateFeed,
 } from "./wifi-supplicant-state.ts";
@@ -48,6 +49,7 @@ function fakeBus() {
 	let nextSub = 1;
 	let connected = false;
 	let connectFails = false;
+	let ownerQueryFails = false;
 	/** Calls held back until `release()`, to order replies against signals. */
 	let holdCalls = false;
 	const held: Array<() => void> = [];
@@ -55,6 +57,7 @@ function fakeBus() {
 
 	const answer = (call: MethodCall): MethodReply => {
 		if (call.member === "GetNameOwner") {
+			if (ownerQueryFails) throw new Error("timed out");
 			if (owner === undefined) throw new Error("NameHasNoOwner");
 			return { signature: "s", body: [owner] };
 		}
@@ -126,7 +129,7 @@ function fakeBus() {
 		for (const { spec, listener } of [...subs.values()]) {
 			if (spec.interface !== iface || spec.member !== member) continue;
 			if (spec.path !== undefined && spec.path !== at) continue;
-			if (spec.sender !== undefined && spec.sender !== sender) continue;
+			// No sender filter here: the feed's own check is what is tested.
 			listener({
 				path: at,
 				interface: iface,
@@ -150,6 +153,9 @@ function fakeBus() {
 		},
 		set connectFails(value: boolean) {
 			connectFails = value;
+		},
+		set ownerQueryFails(value: boolean) {
+			ownerQueryFails = value;
 		},
 		set holdCalls(value: boolean) {
 			holdCalls = value;
@@ -448,6 +454,71 @@ describe("WifiSupplicantStateFeed", () => {
 		expect(h.states.size).toBe(0);
 		await h.advance(RESTART_MIN_MS * 4);
 		expect(h.bus.transports).toBe(1);
+	});
+
+	test("a failed owner query is asked again until it answers", async () => {
+		const h = harness((bus) => {
+			bus.ifaces.set(path(0), { ifname: "wlan0", state: "completed" });
+			bus.ownerQueryFails = true;
+		});
+		h.feed.start();
+		await h.flush();
+		expect(h.feed.connected).toBe(true);
+		expect(h.states.size).toBe(0);
+		await h.advance(OWNER_RETRY_MIN_MS);
+		expect(h.states.size).toBe(0);
+		h.bus.ownerQueryFails = false;
+		// The second wait is twice as long.
+		await h.advance(OWNER_RETRY_MIN_MS * 2);
+		expect(h.states.get("wlan0")).toBe("completed");
+		const asked = h.bus.calls.filter((c) => c.member === "GetNameOwner");
+		await h.advance(OWNER_RETRY_MIN_MS * 20);
+		expect(h.bus.calls.filter((c) => c.member === "GetNameOwner")).toEqual(
+			asked,
+		);
+		await h.feed.stop();
+	});
+
+	test("stopping while the census is in flight leaves nothing behind", async () => {
+		const h = harness((bus) => {
+			bus.ifaces.set(path(0), { ifname: "wlan0", state: "completed" });
+		});
+		h.bus.holdCalls = true;
+		h.feed.start();
+		await h.flush();
+		h.bus.release(); // GetNameOwner
+		await h.flush();
+		const stopped = h.feed.stop();
+		h.bus.release(); // Interfaces, answered after the stop
+		await stopped;
+		await h.flush();
+		h.bus.release();
+		await h.flush();
+		expect(h.states.size).toBe(0);
+		expect(h.bus.subs.size).toBe(0);
+		h.bus.setState(0, "disconnected");
+		expect(h.states.size).toBe(0);
+	});
+
+	test("an owner change while the census is in flight drops the old answer", async () => {
+		const h = harness((bus) => {
+			bus.ifaces.set(path(0), { ifname: "wlan0", state: "completed" });
+		});
+		h.bus.holdCalls = true;
+		h.feed.start();
+		await h.flush();
+		h.bus.release(); // GetNameOwner
+		await h.flush();
+		// The supplicant restarts while the Interfaces Get is pending.
+		h.bus.ifaces.set(path(0), { ifname: "wlan0", state: "scanning" });
+		h.bus.ownerChanged(":1.50");
+		await h.flush();
+		for (let i = 0; i < 6; i++) {
+			h.bus.release();
+			await h.flush();
+		}
+		expect(h.states.get("wlan0")).toBe("scanning");
+		await h.feed.stop();
 	});
 
 	test("malformed paths, names and states are ignored", async () => {

@@ -1388,10 +1388,13 @@ netif rows or toggles; a mark change republishes through
 reads wpa_supplicant's interface `State` off the system bus (only
 `GetNameOwner` and `Properties.Get`, signals only from the name's current
 owner) and feeds it to the carrier watch. A down carrier whose supplicant
-reports `disconnected`, `scanning`, `inactive` or `interface_disabled` is marked
-at once, after the same sysfs check; a roam (`authenticating` through the
-handshakes) and a missing feed keep the hold. A radio readmitted from such an
-early mark within `EARLY_MARK_QUIET_MS` waits the hold on its next loss.
+keeps reporting `disconnected`, `scanning`, `inactive` or `interface_disabled`
+for `EARLY_MARK_DWELL_MS` is marked then, after the same sysfs check and only if
+the supplicant still says so when sysfs answers (else the hold resumes for the
+time it had left). A roam (`authenticating` through the handshakes), a retry
+inside the dwell and a missing feed keep the hold. A radio readmitted from such
+an early mark within `EARLY_MARK_QUIET_MS` waits the hold on its next loss.
+Readmission and the readmitted address are as for any mark.
 Coverage: `network/wifi-carrier-watch.test.ts`, `network/wifi-supplicant-state.test.ts`.
 
 ### THE DUPLICATE-IP POLICY SPLIT

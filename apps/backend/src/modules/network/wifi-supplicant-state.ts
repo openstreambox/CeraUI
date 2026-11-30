@@ -67,6 +67,9 @@ const MAX_INTERFACES = 64;
 export const CALL_TIMEOUT_MS = 2_000;
 export const RESTART_MIN_MS = 1_000;
 export const RESTART_MAX_MS = 60_000;
+/** First and longest wait before `GetNameOwner` is asked again. */
+export const OWNER_RETRY_MIN_MS = 5_000;
+export const OWNER_RETRY_MAX_MS = 60_000;
 /** A connection that lived this long resets the restart delay. */
 export const HEALTHY_FEED_MS = 30_000;
 
@@ -106,6 +109,9 @@ type Session = {
 	readonly subs: Subscription[];
 	readonly startedAt: number;
 	closed: boolean;
+	/** Asks `GetNameOwner` again after a failed answer. */
+	ownerRetry: Timer | undefined;
+	ownerRetryMs: number;
 };
 
 function stringOf(value: DbusValue | undefined): string | undefined {
@@ -180,6 +186,8 @@ export class WifiSupplicantStateFeed {
 			subs: [],
 			startedAt: this.deps.now(),
 			closed: false,
+			ownerRetry: undefined,
+			ownerRetryMs: OWNER_RETRY_MIN_MS,
 		};
 		this.#session = session;
 		const onDisconnected = () => {
@@ -207,24 +215,47 @@ export class WifiSupplicantStateFeed {
 				),
 			);
 			if (!this.#live(session)) return;
-			const reply = await this.#call(session, {
-				destination: DBUS,
-				path: DBUS_PATH,
-				interface: DBUS,
-				member: "GetNameOwner",
-				signature: "s",
-				args: [SERVICE],
-			}).catch(() => undefined);
-			if (!this.#live(session)) return;
-			// No owner yet: NetworkManager starts the supplicant on demand, and
-			// NameOwnerChanged says when.
-			const owner =
-				reply?.signature === "s" ? stringOf(reply.body[0]) : undefined;
-			await this.#adopt(session, owner);
+			await this.#queryOwner(session);
 		} catch (err) {
 			logger.debug(`wifi supplicant feed: connect failed: ${err}`);
 			await this.#lost(session, "connect failed");
 		}
+	}
+
+	/**
+	 * Ask who owns the supplicant's name. No answer (no owner: NetworkManager
+	 * starts the supplicant on demand; or a call that failed on a busy bus) is
+	 * asked again with a growing delay until an owner is known, besides
+	 * NameOwnerChanged announcing one.
+	 */
+	async #queryOwner(session: Session): Promise<void> {
+		if (!this.#live(session)) return;
+		const epoch = session.epoch;
+		const reply = await this.#call(session, {
+			destination: DBUS,
+			path: DBUS_PATH,
+			interface: DBUS,
+			member: "GetNameOwner",
+			signature: "s",
+			args: [SERVICE],
+		}).catch(() => undefined);
+		// NameOwnerChanged said something newer meanwhile.
+		if (!this.#current(session, epoch)) return;
+		const owner =
+			reply?.signature === "s" ? stringOf(reply.body[0]) : undefined;
+		if (owner !== undefined && UNIQUE_NAME_RE.test(owner)) {
+			session.ownerRetryMs = OWNER_RETRY_MIN_MS;
+			if (owner !== session.owner) await this.#adopt(session, owner);
+			return;
+		}
+		if (session.owner !== undefined) await this.#adopt(session, undefined);
+		if (!this.#live(session) || session.ownerRetry !== undefined) return;
+		const delay = session.ownerRetryMs;
+		session.ownerRetryMs = Math.min(delay * 2, OWNER_RETRY_MAX_MS);
+		session.ownerRetry = this.deps.setTimeout(() => {
+			session.ownerRetry = undefined;
+			if (session.owner === undefined) void this.#queryOwner(session);
+		}, delay);
 	}
 
 	/** The supplicant has a new owner (or none): start over for it. */
@@ -426,6 +457,10 @@ export class WifiSupplicantStateFeed {
 		if (session.closed) return;
 		session.closed = true;
 		session.epoch++;
+		if (session.ownerRetry !== undefined) {
+			this.deps.clearTimeout(session.ownerRetry);
+			session.ownerRetry = undefined;
+		}
 		const subs = [...session.ownerSubs, ...session.subs];
 		session.ownerSubs = [];
 		session.subs.length = 0;

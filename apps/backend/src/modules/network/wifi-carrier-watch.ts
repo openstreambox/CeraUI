@@ -58,19 +58,29 @@
   carrier drops and never passes through `disconnected`, while an AP that
   deauthenticates the station or stops answering takes it to `disconnected`
   and then `scanning` (logged 80-150 ms after the carrier loss on rtw89 and
-  rtw88). So a down carrier whose supplicant reports one of
-  {@link SUPPLICANT_NO_AP_STATES} is marked at once, after the same sysfs
-  check; every other state, or no word from the supplicant at all
+  rtw88). So a down carrier whose supplicant stays in one of
+  {@link SUPPLICANT_NO_AP_STATES} for {@link EARLY_MARK_DWELL_MS} is marked
+  then, after the same sysfs check and with the supplicant still saying so
+  when sysfs answers. Every other state, or no word from the supplicant at all
   (`wifi-supplicant-state.ts` not running, its bus gone), keeps the hold.
 
-  NO THRASH. A radio readmitted from such an early mark less than
-  {@link EARLY_MARK_QUIET_MS} ago waits the full hold again, so an access
-  point that keeps kicking a station which re-associates at once costs at most
-  one extra withdrawal per quiet window. Readmission needs the carrier back,
-  which for a station means the supplicant has completed the association and
-  handshake (it sets the operational state UP only then), and the bond
-  publication only lists links that hold an address, so a radio still waiting
-  for DHCP is not handed to the sender either.
+  NO THRASH. The dwell absorbs a supplicant that passes through `disconnected`
+  on its way to retrying the same or the next AP (an SAE retry after a
+  rejected PMKID, a failed handshake it retries at once): any other state
+  inside the dwell cancels the early mark and leaves the hold to decide. It
+  also lets a second radio on the same AP report its own carrier loss (seen up
+  to 140 ms apart), so that radio is not taken for a survivor. A radio
+  readmitted from an early mark less than {@link EARLY_MARK_QUIET_MS} ago
+  waits the full hold again, so an access point that keeps kicking a station
+  which re-associates at once costs at most one extra withdrawal per quiet
+  window.
+
+  READMISSION is unchanged: the carrier back for the settle, which for a
+  station means the supplicant has completed the association and handshake (it
+  sets the operational state UP only then). Its address is whatever the netif
+  rows hold, exactly as for a link that was never marked: a station that
+  re-associates to another subnet's AP keeps its old address in the bond until
+  NetworkManager's DHCP renewal replaces it, with or without a mark.
 
   ONLY WI-FI STATIONS. Cellular modems, Ethernet, tunnels, a hotspot's own AP
   interface and the concurrent-AP netdev are ignored.
@@ -97,6 +107,8 @@ export const SUPPLICANT_NO_AP_STATES: ReadonlySet<string> = new Set([
 	"scanning",
 	"interface_disabled",
 ]);
+/** How long the supplicant must keep reporting no AP before an early mark. */
+export const EARLY_MARK_DWELL_MS = 150;
 /** A radio readmitted from an early mark this recently waits the hold again. */
 export const EARLY_MARK_QUIET_MS = 30_000;
 /** How long a returned carrier settles before the mark goes. */
@@ -210,6 +222,8 @@ type LinkTrack = {
 	hold: Timer | undefined;
 	settle: Timer | undefined;
 	marked: boolean;
+	/** The dwell before an early mark, while the supplicant reports no AP. */
+	dwell: Timer | undefined;
 	/** The mark was set on the supplicant's word, before the hold ran out. */
 	early: boolean;
 };
@@ -280,6 +294,7 @@ export class WifiCarrierWatch {
 				hold: undefined,
 				settle: undefined,
 				marked: false,
+				dwell: undefined,
 				early: false,
 			};
 			this.#links.set(ifname, track);
@@ -319,25 +334,41 @@ export class WifiCarrierWatch {
 	 */
 	noteSupplicantState(ifname: string, state: string | undefined): void {
 		if (!this.#wanted || ifname === "") return;
-		if (state === undefined) {
-			this.#supplicant.delete(ifname);
-			return;
-		}
-		this.#supplicant.set(ifname, state);
+		if (state === undefined) this.#supplicant.delete(ifname);
+		else this.#supplicant.set(ifname, state);
 		const track = this.#links.get(ifname);
-		if (track) this.#maybeMarkEarly(ifname, track);
+		if (!track) return;
+		if (!this.#saysNoAp(ifname)) this.#cancelDwell(track);
+		else this.#maybeMarkEarly(ifname, track);
 	}
 
 	/** The supplicant feed lost the bus or the supplicant: no state is known. */
 	forgetSupplicantStates(): void {
 		this.#supplicant.clear();
+		for (const track of this.#links.values()) this.#cancelDwell(track);
+	}
+
+	#saysNoAp(ifname: string): boolean {
+		const state = this.#supplicant.get(ifname);
+		return state !== undefined && SUPPLICANT_NO_AP_STATES.has(state);
+	}
+
+	#cancelDwell(track: LinkTrack): void {
+		if (track.dwell === undefined) return;
+		this.deps.clearTimeout(track.dwell);
+		track.dwell = undefined;
 	}
 
 	#maybeMarkEarly(ifname: string, track: LinkTrack): void {
-		if (track.running !== false || track.marked || track.hold === undefined)
+		if (
+			track.running !== false ||
+			track.marked ||
+			track.hold === undefined ||
+			track.dwell !== undefined
+		)
 			return;
+		if (!this.#saysNoAp(ifname)) return;
 		const state = this.#supplicant.get(ifname);
-		if (state === undefined || !SUPPLICANT_NO_AP_STATES.has(state)) return;
 		const readmitted = this.#earlyReadmittedAt.get(ifname);
 		if (
 			readmitted !== undefined &&
@@ -349,9 +380,15 @@ export class WifiCarrierWatch {
 			});
 			return;
 		}
-		this.deps.clearTimeout(track.hold);
-		track.hold = undefined;
-		this.#confirmAndMark(ifname, track, true);
+		track.dwell = this.deps.setTimeout(() => {
+			track.dwell = undefined;
+			if (!this.#current(ifname, track)) return;
+			if (track.running !== false || track.marked) return;
+			if (track.hold === undefined || !this.#saysNoAp(ifname)) return;
+			this.deps.clearTimeout(track.hold);
+			track.hold = undefined;
+			this.#confirmAndMark(ifname, track, true);
+		}, EARLY_MARK_DWELL_MS);
 	}
 
 	#confirmAndMark(ifname: string, track: LinkTrack, early: boolean): void {
@@ -367,8 +404,27 @@ export class WifiCarrierWatch {
 				this.#markRunning(ifname, track);
 				return;
 			}
+			// The supplicant's word may have gone while sysfs answered (a
+			// retry began, its feed was reset): the hold decides again, for
+			// the time it had left.
+			if (early && !this.#saysNoAp(ifname)) {
+				this.#rearmHold(ifname, track);
+				return;
+			}
 			this.#setMark(ifname, track, early);
 		});
+	}
+
+	#rearmHold(ifname: string, track: LinkTrack): void {
+		if (track.hold !== undefined) return;
+		const downFor = this.deps.now() - (track.downSince ?? this.deps.now());
+		track.hold = this.deps.setTimeout(
+			() => {
+				track.hold = undefined;
+				this.#confirmAndMark(ifname, track, false);
+			},
+			Math.max(0, CARRIER_LOSS_HOLD_MS - downFor),
+		);
 	}
 
 	#setMark(ifname: string, track: LinkTrack, early: boolean): void {
@@ -404,6 +460,7 @@ export class WifiCarrierWatch {
 	}
 
 	#onCarrierUp(ifname: string, track: LinkTrack): void {
+		this.#cancelDwell(track);
 		if (track.hold !== undefined) {
 			this.deps.clearTimeout(track.hold);
 			track.hold = undefined;
@@ -485,6 +542,9 @@ export class WifiCarrierWatch {
 	}
 
 	#forget(ifname: string, track: LinkTrack): void {
+		this.#cancelDwell(track);
+		// Not a readmission: the netdev went or changed, its quiet window too.
+		track.early = false;
 		if (track.hold !== undefined) this.deps.clearTimeout(track.hold);
 		if (track.settle !== undefined) this.deps.clearTimeout(track.settle);
 		track.hold = undefined;
