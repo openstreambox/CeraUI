@@ -22,6 +22,7 @@ import { isLocalIp } from "../../../helpers/ip-addresses.ts";
 import type { BondEntry } from "../bind-map.ts";
 import type { BindMapPublication } from "../bind-map-writer.ts";
 import {
+	type BondCheck,
 	captureBond,
 	genSrtlaBondEntries,
 	genSrtlaBondEntriesForLocalIpAddress,
@@ -34,7 +35,7 @@ export type SrtlaIpPreparationDeps = {
 	readonly bondedList: () => BondEntry[];
 	readonly writeList: (
 		entries: readonly BondEntry[],
-		current: ReturnType<typeof captureBond>,
+		current: BondCheck,
 	) => Promise<BindMapPublication>;
 };
 
@@ -42,25 +43,27 @@ const defaultSrtlaIpPreparationDeps: SrtlaIpPreparationDeps = {
 	isLocal: isLocalIp,
 	localList: genSrtlaBondEntriesForLocalIpAddress,
 	bondedList: genSrtlaBondEntries,
-	writeList: publishSrtlaBond,
+	writeList: (entries, current) =>
+		publishSrtlaBond(entries, undefined, { current }),
 };
 
 /**
- * Publish the bond for a launch, and refuse the launch when there is none.
+ * Publish the launch or live bond. A launch requires at least one link.
  *
  * The returned publication is what tells the caller whether a SIGHUP is owed and
- * whether the spawn may carry `--bind-map`; a bond with no links throws before
- * anything reaches disk.
+ * whether the spawn may carry `--bind-map`. A live refresh publishes an empty
+ * set to withdraw the last link.
  */
 export async function prepareSrtlaIpAddresses(
 	srtlaAddr: string,
 	deps: SrtlaIpPreparationDeps = defaultSrtlaIpPreparationDeps,
+	purpose: "launch" | "refresh" = "launch",
 ): Promise<BindMapPublication> {
 	const eligible = deps.isLocal(srtlaAddr)
 		? () => deps.localList(srtlaAddr)
 		: deps.bondedList;
 	const entries = eligible();
-	if (entries.length === 0) {
+	if (purpose === "launch" && entries.length === 0) {
 		throw new Error("no_available_network_connections");
 	}
 	return deps.writeList(entries, captureBond(entries, eligible));
