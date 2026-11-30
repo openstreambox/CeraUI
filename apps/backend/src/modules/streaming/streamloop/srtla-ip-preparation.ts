@@ -266,6 +266,20 @@ function selectReceiverLinks(
 }
 
 /**
+ * The source addresses a launch toward `srtlaAddr` would bond right now, by
+ * the same selection the launch makes (a private receiver's subnet links, or
+ * the whole bond). Read-only: it publishes and logs nothing.
+ */
+export function receiverLinkSources(
+	srtlaAddr: string,
+	deps: SrtlaIpPreparationDeps = defaultSrtlaIpPreparationDeps,
+): string[] {
+	return selectReceiverLinks(srtlaAddr, deps, "refresh").entries.map(
+		(entry) => entry.ip,
+	);
+}
+
+/**
  * Publish the launch or live bond. A launch requires at least one link.
  *
  * The returned publication is what tells the caller whether a SIGHUP is owed and

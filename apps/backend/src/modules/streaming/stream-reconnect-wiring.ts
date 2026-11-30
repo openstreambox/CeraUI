@@ -49,8 +49,8 @@ const EXPIRED_MESSAGES: Record<
 async function build(): Promise<StreamReconnect> {
 	const [
 		{ getConfig },
-		{ genSrtlaIpList, genSrtlaIpListForLocalIpAddress },
-		{ isLocalIp },
+		{ genSrtlaIpList },
+		{ receiverLinkSources },
 		{ onNetworkInterfaceSourcesChange },
 		{ onUsbNetScanCommitted },
 		{ onOperatorStopIntent },
@@ -64,7 +64,7 @@ async function build(): Promise<StreamReconnect> {
 	] = await Promise.all([
 		import("../config.ts"),
 		import("./srtla.ts"),
-		import("../../helpers/ip-addresses.ts"),
+		import("./streamloop/srtla-ip-preparation.ts"),
 		import("../network/network-interfaces.ts"),
 		import("../network/router-cellular-scan.ts"),
 		import("./operator-stop-intent.ts"),
@@ -76,12 +76,11 @@ async function build(): Promise<StreamReconnect> {
 		import("./armed-stream-marker.ts"),
 		import("./stream-restoration.ts"),
 	]);
-	// The same list a launch would bond: a receiver on a local subnet takes
-	// its own links (prepareSrtlaIpAddresses), any other the bond.
+	// The same list a launch would bond, by the launch's own selection: a
+	// private receiver takes its subnet links, or the whole bond when none is
+	// on its subnet; any other receiver the bond.
 	linkSourcesFor = (receiver) =>
-		receiver !== undefined && isLocalIp(receiver)
-			? genSrtlaIpListForLocalIpAddress(receiver)
-			: genSrtlaIpList();
+		receiver === undefined ? genSrtlaIpList() : receiverLinkSources(receiver);
 	return createStreamReconnect({
 		now: Date.now,
 		schedule: (run, ms) => {
@@ -172,7 +171,7 @@ export async function reconnectAfterRestartFailure(
 /** What restoration hands the window: its launch and its snapshot's receiver. */
 export type RestorationHandOver = {
 	readonly start: ReconnectStart;
-	/** The receiver the snapshot dials (`srtla_addr`). */
+	/** The receiver the launch dials, as resolved from the snapshot. */
 	readonly receiver: string | undefined;
 	/** Rearms restoration with the same snapshot. */
 	readonly rearm: () => void;

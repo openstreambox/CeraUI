@@ -36,6 +36,7 @@ import {
 import {
 	maskMacDerivedIfname,
 	prepareSrtlaIpAddresses,
+	receiverLinkSources,
 	type SrtlaIpPreparationDeps,
 } from "../modules/streaming/streamloop/srtla-ip-preparation.ts";
 import { resetBondFixture } from "./helpers/bond-toggle-fixture.ts";
@@ -274,5 +275,45 @@ describe("public receiver", () => {
 		expect(result.ifaces).toEqual(["wlan0", "wlx0", "enx0"]);
 		expect(result.localReceiver).toBeUndefined();
 		expect(result.warnings).toEqual([]);
+	});
+});
+
+describe("the reconnect window's link list uses the launch's selection", () => {
+	const selection = (receiver: string): SrtlaIpPreparationDeps => ({
+		isLocal: isLocalIp,
+		localList: genSrtlaBondEntriesForLocalIpAddress,
+		bondedList: genSrtlaBondEntries,
+		writeList: async () => PUBLISHED,
+		onSubnet: interfacesOnSubnet,
+		warnWholeBond: () => {
+			throw new Error(`no warning for a read: ${receiver}`);
+		},
+	});
+
+	test("a routed private receiver gets the whole bond, as its launch does", async () => {
+		seedBench();
+		const receiver = "172.16.9.20";
+		const launched = await prepare(receiver);
+		expect(launched.ifaces.length).toBeGreaterThan(0);
+		const ips = receiverLinkSources(receiver, selection(receiver));
+		expect(ips).toEqual(
+			genSrtlaBondEntries()
+				.filter((entry) => launched.ifaces.includes(entry.iface))
+				.map((entry) => entry.ip),
+		);
+	});
+
+	test("a same-subnet private receiver gets its subnet links, and a public one the bond", () => {
+		seedBench();
+		expect(
+			receiverLinkSources("192.168.50.20", selection("192.168.50.20")).sort(),
+		).toEqual(["192.168.50.11", "192.168.50.12", "192.168.50.13"]);
+		expect(
+			receiverLinkSources("203.0.113.5", selection("203.0.113.5")).sort(),
+		).toEqual(
+			genSrtlaBondEntries()
+				.map((entry) => entry.ip)
+				.sort(),
+		);
 	});
 });

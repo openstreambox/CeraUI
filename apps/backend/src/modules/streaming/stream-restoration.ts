@@ -40,10 +40,15 @@
  * config, a modem switching mode), and a launch refused as busy or cancelled,
  * keep the one-shot failure notice, as a connection restart does (A997).
  *
- * WHILE A WINDOW IS OPEN, THE RUN STANDS DOWN. The window owns the retries
- * (and "Keep trying" rearms the marker with the window's own snapshot), so a
- * run that a heal or an engine loss starts meanwhile launches nothing and
- * leaves the marker as it is.
+ * WHILE A WINDOW IS OPEN, THE RUN STANDS DOWN. The window owns the retries, so
+ * a run that a heal or an engine loss starts meanwhile launches nothing and
+ * leaves the marker as it is, and the run's own launch is fenced the same way
+ * up to the session's admission.
+ *
+ * THE ONE EXCEPTION TO ONE-SHOT: "Keep trying" after the window ran out is the
+ * streamer asking for this stream again, so it rearms the marker, unspent, with
+ * the window's own snapshot. A backend restart after that may restore once
+ * more; the window itself is in memory and does not survive it.
  *
  * A RUNNING ENGINE ALWAYS BEATS RESTORATION. The runtime-state check runs first
  * and short-circuits, so a backend-only restart against a still-streaming engine
@@ -217,6 +222,8 @@ export type RestorationLaunchOutcome =
 			readonly failureCode?: number | string;
 			/** Refused before the start because no link was left to bond. */
 			readonly noLink?: true;
+			/** The receiver the launch resolved from the snapshot, once it did. */
+			readonly receiver?: string;
 	  };
 
 export type RestorationRunOutcome =
@@ -334,8 +341,10 @@ async function defaultLaunch(
 		...startAudio.config,
 	};
 	let resolved: Awaited<ReturnType<typeof validateConfig>>;
+	let receiver: string | undefined;
 	try {
 		resolved = await validateConfig(launchConfig, startAudio);
+		receiver = resolved.srtlaAddr;
 		if (!current()) return { ok: false, reason: "start_cancelled" };
 		await prepareSrtlaIpAddresses(resolved.srtlaAddr);
 	} catch (error) {
@@ -344,7 +353,12 @@ async function defaultLaunch(
 			error.message === "no_available_network_connections"
 		) {
 			defaultLogger.warn("stream restoration: no link left to bond");
-			return { ok: false, reason: "config_invalid", noLink: true };
+			return {
+				ok: false,
+				reason: "config_invalid",
+				noLink: true,
+				...(receiver === undefined ? {} : { receiver }),
+			};
 		}
 		defaultLogger.warn("stream restoration: the saved config is not usable", {
 			error,
@@ -391,6 +405,7 @@ async function defaultLaunch(
 	return {
 		ok: false,
 		reason: "start_failed",
+		receiver: resolved.srtlaAddr,
 		failureClass: result.failure.class,
 		...(result.failure.code === undefined
 			? {}
@@ -575,7 +590,10 @@ function failureCause(
 	// Refused before the start for any other reason: the snapshot itself.
 	if (launched.reason === "config_invalid") return "local";
 	if (
-		launched.failureCode === PREVIEW_MODE_REFUSED ||
+		// The same code also stands for an engine it could not reach, which a
+		// retry may well find back (`engine_unavailable`).
+		(launched.failureCode === PREVIEW_MODE_REFUSED &&
+			launched.failureClass === "engine_internal") ||
 		(launched.failureClass !== undefined &&
 			LOCAL_START_FAILURES.has(launched.failureClass))
 	)
@@ -587,6 +605,7 @@ function failureCause(
 async function handToReconnect(
 	deps: StreamRestorationDeps,
 	config: ArmedStreamConfig,
+	receiver: string | undefined,
 	current: () => boolean,
 	failure: RestorationFailure,
 ): Promise<boolean> {
@@ -609,7 +628,7 @@ async function handToReconnect(
 		return await deps.reconnect(
 			{
 				start,
-				receiver: config.srtla_addr,
+				receiver,
 				// "Keep trying" asks for this stream again: the same snapshot.
 				rearm: () => {
 					armStreamRestoration({
@@ -705,8 +724,16 @@ async function runOnce(
 
 		if (marker === undefined) return { result: "blocked", reason: "no_marker" };
 
-		const launched = await deps.launch(marker.config, current);
+		// Fenced to the session's admission: the launch checks this after its
+		// last await, so a window that opened meanwhile (a connection restart's)
+		// stays the only one starting the stream.
+		const launched = await deps.launch(
+			marker.config,
+			() => current() && !deps.reconnectWindowOpen(),
+		);
 		if (!current()) return { result: "blocked", reason: "start_cancelled" };
+		if (!launched.ok && deps.reconnectWindowOpen())
+			return { result: "blocked", reason: "reconnect_window" };
 		const attemptElapsedMs = deps.now() - startedAt;
 		if (launched.ok) {
 			recordAttempt(deps, marker, "recovered", attemptElapsedMs);
@@ -727,9 +754,13 @@ async function runOnce(
 		recordAttempt(deps, marker, "failed", attemptElapsedMs, launched.reason);
 		const reconnecting =
 			RETRIED_FAILURES.has(launched.reason) &&
-			(await handToReconnect(deps, marker.config, current, {
-				cause: failureCause(launched),
-			}));
+			(await handToReconnect(
+				deps,
+				marker.config,
+				launched.receiver ?? marker.config.srtla_addr,
+				current,
+				{ cause: failureCause(launched) },
+			));
 		if (!current()) return { result: "blocked", reason: "start_cancelled" };
 		deps.logger.warn("stream restoration attempt failed", {
 			module: "streaming",

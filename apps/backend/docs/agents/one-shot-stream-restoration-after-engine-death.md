@@ -141,7 +141,12 @@ as does a launch refused as busy or cancelled. A later attempt failing for a loc
 cause ends an automatic window. The run's own attempt reports its failure as
 before; the window's attempts are quiet (no start-failure or retry notice). While
 any window is open, a run started by a heal or an engine loss stands down
-(`blocked`, `reconnect_window`) and leaves the marker alone. Typed events:
+(`blocked`, `reconnect_window`) and leaves the marker alone, and the run's own
+launch is fenced the same way up to the session's admission. The one exception
+to one-shot: Keep trying after the window ran out is the streamer asking for the
+stream again, so it rearms the marker, unspent, with the window's snapshot; a
+backend restart after that may restore once more (the window itself lives in
+memory). Typed events:
 `stream_recovered` / `stream_recovery_failed` (keyed operator copy in all 10
 locales; the machine-readable `reason` rides `params` and is never interpolated
 into operator text). Only the engine-loss trigger knows the streaming engine

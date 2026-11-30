@@ -781,14 +781,26 @@ describe("a failed attempt goes on in the reconnect window", () => {
 		expect(invalid.handed.map((handed) => handed.cause)).toEqual(["local"]);
 	});
 
-	test("the window gets the snapshot's receiver and rearms with the snapshot, not the saved config", async () => {
+	test("the window gets the receiver the launch resolved, and rearms with the snapshot, not the saved config", async () => {
 		plant();
 		const h = harness({
-			launchOutcome: { ok: false, reason: "start_failed" },
+			launchOutcome: {
+				ok: false,
+				reason: "start_failed",
+				receiver: "relay.example.net",
+			},
 			reconnect: true,
 		});
 		await runStreamRestoration(h.deps);
-		expect(h.handed[0]?.receiver).toBe(SAMPLE_CONFIG.srtla_addr);
+		// A selected relay overrides the snapshot's own address.
+		expect(h.handed[0]?.receiver).toBe("relay.example.net");
+		plant();
+		const unresolved = harness({
+			launchOutcome: { ok: false, reason: "start_failed" },
+			reconnect: true,
+		});
+		await runStreamRestoration(unresolved.deps);
+		expect(unresolved.handed[0]?.receiver).toBe(SAMPLE_CONFIG.srtla_addr);
 		// The window disarmed restoration when it ran out; Keep trying rearms.
 		clearArmedStreamMarker(markerDeps());
 		h.handed[0]?.rearm();
@@ -810,6 +822,50 @@ describe("a failed attempt goes on in the reconnect window", () => {
 		// The window closed (the stream is back or the streamer stopped it).
 		h.setWindowOpen(false);
 		expect((await runStreamRestoration(h.deps)).result).toBe("recovered");
+	});
+
+	test("a window that opens during the run's own launch fences it, and the run stands down", async () => {
+		plant();
+		const h = harness({
+			launchOutcome: { ok: false, reason: "start_cancelled" },
+			reconnect: true,
+			// A connection restart's window opens while the launch prepares.
+			onLaunch: () => h.setWindowOpen(true),
+		});
+		expect(await runStreamRestoration(h.deps)).toEqual({
+			result: "blocked",
+			reason: "reconnect_window",
+		});
+		// The launch was told not to start, after its last await.
+		expect(h.launchCurrent).toEqual([false]);
+		expect(h.handed).toHaveLength(0);
+		expect(h.published).toEqual([]);
+		expect(onDisk()?.attempt).toBeUndefined();
+	});
+
+	test("an engine the preview replay could not reach is not a cause on the box", async () => {
+		plant();
+		const h = harness({
+			launchOutcomes: [
+				{
+					ok: false,
+					reason: "start_failed",
+					failureClass: "engine_unavailable",
+					failureCode: "preview_encode_replay_failed",
+				},
+				{
+					ok: false,
+					reason: "start_failed",
+					failureClass: "engine_unavailable",
+					failureCode: "preview_encode_replay_failed",
+				},
+			],
+			reconnect: true,
+		});
+		await runStreamRestoration(h.deps);
+		expect(h.handed.map((handed) => handed.cause)).toEqual(["remote"]);
+		const retry = h.handed[0]?.retry as RestorationRetry;
+		expect(await retry(() => true)).toEqual({ result: "start_failed" });
 	});
 
 	test("a retry that fails for a cause on the box says so, so the window stops on its own", async () => {
