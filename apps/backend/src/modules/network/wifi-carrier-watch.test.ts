@@ -1382,7 +1382,7 @@ describe("WifiCarrierWatch child lifetime", () => {
 		watch.stop();
 	});
 
-	test("a repeated up line after a restart re-arms a marked radio's settle", async () => {
+	test("after a restart, the new child's up line readmits a marked radio through its settle", async () => {
 		const h = harness();
 		const answers: Array<(value: boolean) => void> = [];
 		let asyncSysfs = false;
