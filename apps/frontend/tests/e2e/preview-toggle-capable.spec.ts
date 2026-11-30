@@ -76,7 +76,7 @@ test.describe('preview hardware encode — capable board', () => {
 		await expect(page.getByTestId('preview-encode-fallback')).toHaveCount(0);
 	});
 
-	test('on a phone the settings button is a 44 px target 8 px clear of Start preview', async ({
+	test('on a phone the settings button is a 44 px target 8 px clear of Start preview and the summary', async ({
 		page,
 	}) => {
 		await page.setViewportSize({ width: 390, height: 844 });
@@ -90,5 +90,9 @@ test.describe('preview hardware encode — capable board', () => {
 		// contract), so no tap meant for one lands on the other.
 		const gearRight = gear?.overlay?.right ?? Number.POSITIVE_INFINITY;
 		expect((toggle?.x ?? 0) - gearRight).toBeGreaterThanOrEqual(8 - 0.5);
+		// And 8 px below the Preview summary, which is a tap target of its own.
+		const summary = await page.getByTestId('preview-disclosure').locator('summary').boundingBox();
+		const summaryBottom = (summary?.y ?? 0) + (summary?.height ?? 0);
+		expect((gear?.overlay?.top ?? Number.NEGATIVE_INFINITY) - summaryBottom).toBeGreaterThanOrEqual(8 - 0.5);
 	});
 });

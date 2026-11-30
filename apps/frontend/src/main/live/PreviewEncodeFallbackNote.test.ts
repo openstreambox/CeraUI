@@ -76,9 +76,13 @@ describe("PreviewEncodeFallbackNote", () => {
 		expect(region?.textContent?.trim()).toBe("");
 	});
 
-	it("says the preview fell back, and why, without opening anything", () => {
+	it("says the preview fell back, and why, without opening anything", async () => {
 		setHarnessRealized(FALLBACK);
 		const { container } = render(PreviewEncodeFallbackNote);
+		// Mounted empty, then filled, so a fallback present at mount is announced.
+		expect(note(container)?.textContent?.trim()).toBe("");
+		await new Promise((resolve) => setTimeout(resolve));
+		flushSync();
 		const text = note(container)?.textContent ?? "";
 		expect(text).toMatch(/fell back to software/i);
 		expect(text).toMatch(/rejected a setting/i);
@@ -90,8 +94,10 @@ describe("PreviewEncodeFallbackNote", () => {
 		expect(note(container)).toBeNull();
 	});
 
-	it("fills the region that was already mounted when a fallback arrives, and empties it after", () => {
+	it("fills the region that was already mounted when a fallback arrives, and empties it after", async () => {
 		const { container } = render(PreviewEncodeFallbackNote);
+		await new Promise((resolve) => setTimeout(resolve));
+		flushSync();
 		const region = note(container);
 		expect(region?.textContent?.trim()).toBe("");
 

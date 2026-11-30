@@ -90,7 +90,8 @@ function handleToggle(event: Event & { currentTarget: HTMLDetailsElement }) {
 			class="text-muted-foreground size-4 shrink-0 transition-transform group-open:rotate-180 motion-reduce:transition-none"
 		/>
 	</summary>
-	<div class="px-4 pb-4">
+	<!-- pt-2: the row's compact touch overlays stop 8 px below the summary. -->
+	<div class="px-4 pt-2 pb-4">
 		<PreviewCanvas
 			{actions}
 			compact

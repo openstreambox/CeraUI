@@ -1,5 +1,5 @@
 <!--
-  PreviewCanvasStub.svelte — PreviewCanvas without the preview socket.
+  PreviewCanvasStub.svelte: PreviewCanvas without the preview socket.
 
   Renders only the host's `actions` (the preview settings), so a page-level test
   can reach controls the host puts in the preview row without dialling a preview.

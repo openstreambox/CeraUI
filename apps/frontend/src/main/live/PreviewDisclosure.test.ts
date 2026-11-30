@@ -146,7 +146,7 @@ describe("PreviewDisclosure — the operator's stored choice", () => {
 	});
 });
 
-describe("PreviewDisclosure — the card head", () => {
+describe("PreviewDisclosure: the card head", () => {
 	it("says Preview once, with a chevron that shows it folds", () => {
 		stubViewport(1024);
 		const { container } = render(PreviewDisclosure);
