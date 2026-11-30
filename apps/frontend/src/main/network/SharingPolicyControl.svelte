@@ -310,7 +310,7 @@ const SUMMARY =
 		{/if}
 		<div
 			class={cn(
-				'flex items-center gap-2 rounded-md py-1 ps-1 pe-1',
+				'flex items-center gap-1 rounded-md py-1 ps-0.5 pe-0.5 sm:gap-2 sm:ps-1 sm:pe-1',
 				dragging === kind && 'bg-background ring-ring/50 shadow-md ring-2',
 			)}
 		>
@@ -428,7 +428,7 @@ const SUMMARY =
 							{m['network.modem.advanced.title']()}
 						</summary>
 
-						<div class="flex flex-col gap-5 pt-2 ps-6">
+						<div class="flex flex-col gap-5 pt-2 sm:ps-6">
 							<!-- Preferred order -->
 							<section class="flex flex-col gap-2" aria-labelledby="{uid}-order">
 								<div>
@@ -473,7 +473,7 @@ const SUMMARY =
 												>
 													{tierName(g, groups.length)}
 												</h4>
-												<ul class="flex flex-col px-1 pb-1">
+												<ul class="flex flex-col px-0.5 pb-1 sm:px-1">
 													{#each group.kinds as kind, r (kind)}
 														{@render orderRow(kind, group.start + r, r > 0)}
 													{/each}
