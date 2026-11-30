@@ -45,9 +45,10 @@
   link is not operational, it binds the netdev's ifindex, a deleted netdev
   drops it, and a 5 s check clears any mark whose link sysfs reports
   operational again, so a dropped monitor line cannot strand a link outside
-  the bond. A dead child changes no track: the restarted child's lines
-  continue them, and a mark is readmitted the usual way (settled, with its
-  addresses back, counted as a readmission).
+  the bond. While no child reads, no hold or settle decides; marks and down
+  states stay, and the next child starts by reconciling every track with
+  sysfs through the usual rules. The settle itself asks sysfs before it
+  readmits a link.
 
   NOT A BLIP. A carrier that returns within the hold cancels it, so a
   short blip changes nothing. A roam within one network also takes the
@@ -336,6 +337,10 @@ export class WifiCarrierWatch {
 		// Wireless events, statistics and flag changes that keep the state
 		// repeat the same line: only an edge does anything.
 		if (track.running === running) return;
+		this.#applyEdge(ifname, track, running);
+	}
+
+	#applyEdge(ifname: string, track: LinkTrack, running: boolean): void {
 		track.running = running;
 		track.edges++;
 		this.deps.setDown(ifname, !running, track.ifindex);
@@ -564,11 +569,68 @@ export class WifiCarrierWatch {
 				this.#armSettle(ifname, track, READMIT_ADDRESS_RETRY_MS, true);
 				return;
 			}
-			logger.info("Wi-Fi station carrier is back; returning it to the bond", {
-				ifname,
+			// The kernel must still say the link is up: a down edge may have
+			// been missed (no child was reading).
+			const edges = track.edges;
+			this.#withOperational(ifname, (operational) => {
+				if (!this.#current(ifname, track) || track.edges !== edges) return;
+				if (track.running !== true || !track.marked) return;
+				if (!operational) {
+					this.#applyEdge(ifname, track, false);
+					return;
+				}
+				logger.info("Wi-Fi station carrier is back; returning it to the bond", {
+					ifname,
+				});
+				this.#unmark(ifname, track, true);
 			});
-			this.#unmark(ifname, track, true);
 		}, ms);
+	}
+
+	/**
+	 * The child died: no timer decides while nobody reads the links. Holds
+	 * and settles are cancelled; marks and down states stay, and a marked
+	 * link counts as down, so only the 5 s check (which asks sysfs) can
+	 * readmit it meanwhile. {@link #reconcile} picks every track up again
+	 * when the next child runs.
+	 */
+	#suspend(): void {
+		for (const [ifname, track] of this.#links) {
+			if (track.hold !== undefined) this.deps.clearTimeout(track.hold);
+			if (track.settle !== undefined) this.deps.clearTimeout(track.settle);
+			track.hold = undefined;
+			track.settle = undefined;
+			// A pending sysfs answer belongs to the dead child's edge.
+			track.edges++;
+			if (track.marked && track.running !== false) {
+				track.running = false;
+				track.downSince ??= this.deps.now();
+				this.deps.setDown(ifname, true, track.ifindex);
+			}
+		}
+		this.#armMarkCheck();
+	}
+
+	/**
+	 * A new child runs: each track takes the kernel's state now, through the
+	 * usual edge rules. A link that is down gets a fresh hold (or the early
+	 * path); a marked link that is up goes through the settle. A line from
+	 * the new child that lands first wins.
+	 */
+	#reconcile(): void {
+		for (const [ifname, track] of [...this.#links]) {
+			const edges = track.edges;
+			this.#withOperational(ifname, (operational) => {
+				if (!this.#current(ifname, track) || track.edges !== edges) return;
+				if (!this.deps.isWifiStation(ifname)) return;
+				if (track.running !== operational) {
+					this.#applyEdge(ifname, track, operational);
+					return;
+				}
+				if (operational) this.#onCarrierUp(ifname, track);
+				else this.#onCarrierDown(ifname, track);
+			});
+		}
 	}
 
 	/** Unknown or unreadable counts as held, as before the check existed. */
@@ -680,17 +742,14 @@ export class WifiCarrierWatch {
 		}
 		this.#handle = handle;
 		const startedAt = this.deps.now();
+		this.#reconcile();
 		void this.#read(handle).finally(() => {
 			if (this.#handle !== handle) return;
 			this.#handle = undefined;
-			// The tracks stay as they are: holds and settles run on (each
-			// re-checks sysfs before it acts), down states stay, and marks are
-			// readmitted only the usual way, by the next child's up line and the
-			// settle or by the 5 s check, so a link that lost its socket while
-			// it was out is reloaded when it really is back. The next child
-			// repeats unchanged states, which change nothing, and an edge missed
-			// in between is caught by those checks or the backstop poll.
-			this.#armMarkCheck();
+			// Marks and down states stay; nothing decides until the next child
+			// runs and the tracks are reconciled with sysfs. A mark is readmitted
+			// only the usual way (settled, addresses back, counted).
+			this.#suspend();
 			this.#scheduleRestart(this.deps.now() - startedAt >= HEALTHY_CHILD_MS);
 		});
 	}

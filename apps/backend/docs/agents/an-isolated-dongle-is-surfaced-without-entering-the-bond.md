@@ -1403,9 +1403,10 @@ is back (the settle, or the 5 s check for a station) counts a readmission
 (`wifiCarrierReadmissions`); a deleted or replaced netdev, a link that stopped
 being a station and a stop do not. The stream session's live refresh reloads
 the sender when that count moved, even if the list is unchanged, so a link that
-failed its fresh bind while its address was briefly gone is bound again. A dead
-link-monitor child changes no track: holds, settles, down states and marks run
-on, and the next child's lines continue them.
+failed its fresh bind while its address was briefly gone is bound again. While
+no link-monitor child reads, no hold or settle decides (marks and down states
+stay; only the sysfs-based 5 s check can readmit), and the next child starts by
+reconciling every track with sysfs. The settle asks sysfs before it readmits.
 Coverage adds `network/kernel-addresses.test.ts` and
 `tests/sender-reload-session.test.ts`.
 Coverage: `network/wifi-carrier-watch.test.ts`, `network/wifi-supplicant-state.test.ts`.
