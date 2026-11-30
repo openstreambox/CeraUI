@@ -3573,6 +3573,8 @@
 	"settings.portal.experimentalDescription": "Désactivée par défaut. Ouvrez CeraLive en local et en IPv4 depuis le Wi-Fi du boîtier pour terminer la connexion du boîtier sur la page de l'hôtel. Doit encore être testée sur de vrais réseaux. La désactiver empêche d'ouvrir de nouvelles fenêtres ; celles déjà ouvertes se ferment d'ici dix minutes.",
 	"network.portal.experimentalDisabled": "Activez la connexion Wi-Fi expérimentale dans les paramètres pour utiliser cette fonction.",
 	"settings.portal.experimentalSaveError": "Le réglage n'a pas pu être enregistré.",
+	"settings.portal.stateOn": "Activée",
+	"settings.portal.stateOff": "Désactivée",
 	"network.portal.privacyHint": "Si la page n'apparaît pas, mettez temporairement en pause le VPN, le Relais privé ou le DNS privé / DNS sécurisé de l'appareil que vous utilisez, puis rouvrez-la. Réactivez-les une fois terminé.",
 	"live.audioMixer.label": "Entrées audio",
 	"live.audioMixer.primary": "Entrée principale · toujours dans le mix",

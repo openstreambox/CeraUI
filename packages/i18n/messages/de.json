@@ -3610,6 +3610,8 @@
 	"settings.portal.experimentalDescription": "Standardmäßig aus. Um die Box im Hotel-WLAN anzumelden, verbinde dich mit dem eigenen WLAN der Box und öffne CeraLive dort lokal über IPv4. Muss noch in echten Netzen getestet werden. Ausschalten verhindert neue Zeitfenster; offene schließen innerhalb von zehn Minuten.",
 	"network.portal.experimentalDisabled": "Aktiviere die experimentelle WLAN-Anmeldung in den Einstellungen, um diese Funktion zu nutzen.",
 	"settings.portal.experimentalSaveError": "Die Einstellung konnte nicht gespeichert werden.",
+	"settings.portal.stateOn": "Ein",
+	"settings.portal.stateOff": "Aus",
 	"network.portal.privacyHint": "Wenn die Seite nicht erscheint, pausiere auf dem Gerät, das du gerade benutzt, kurz VPN, Privat-Relay oder privates DNS / sicheres DNS und öffne sie dann erneut. Schalte alles danach wieder ein.",
 	"live.audioMixer.label": "Audioeingänge",
 	"live.audioMixer.primary": "Haupteingang · immer im Mix",
