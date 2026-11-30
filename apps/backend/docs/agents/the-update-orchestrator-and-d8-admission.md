@@ -653,8 +653,15 @@ rule in the maintenance probes.
   90 s is a defensive bound; it is wall-clock, so an NTP step forward can
   shorten it, and a backend crash between persisting `SYNC_STARTED` and
   `systemctl start` fails as `slot-sync-unit-absent` after it (both
-  documented in UPDATE-RECOVERY.md). So does a run whose result a reboot cut
-  off. `slot-sync-unit-absent` and `slot-sync-incomplete` are transient: the
+  documented in UPDATE-RECOVERY.md), unless the process that reads it resumed
+  the `syncing` phase from disk instead of starting it: such a run, whose
+  result a reboot or restart cut off, is released to idle on the refusal
+  back-off (`SYNC_REFUSED`) without a failure. Before starting a mirror the
+  runtime also asks RAUC whether the other slot holds an install still waiting
+  for activation (`activationPendingGate()`), which an install armed outside
+  the updater leaves behind with the phase `idle`; a positive `pending` holds
+  the mirror back as `os-install-pending`. `slot-sync-unit-absent` and
+  `slot-sync-incomplete` are transient: the
   failed-state recovery releases them to idle with a mirror retry on the
   refusal back-off below (`SYNC_FAILURE_RETRY_SCHEDULED`). An `absent` CONFIRMATION probe (the second read,
   after a matching receipt) gives no verdict; the next poll's first probe

@@ -2512,9 +2512,12 @@ Known limitations of the grace, recorded rather than fixed:
 - `SYNC_STARTED` is persisted before `systemctl start --no-block` runs. A
   backend that dies between the two leaves a persisted `syncing` phase with no
   job ever queued, so after the grace the unit still reads its previous
-  unloaded shape and the mirror fails as `slot-sync-unit-absent`. That failure
-  stays failed unless a later successful mirror supplies every proof in the
-  interrupted-failure recovery section above. No mirror is inferred to have run.
+  unloaded shape. The restarted backend resumed that `syncing` phase rather
+  than starting it, so a clean unit without the run's receipt releases it to
+  `idle` on the refusal back-off (`SYNC_REFUSED`), as it does for a run whose
+  result a reboot cut off. A run the current process started still fails as
+  `slot-sync-unit-absent` and takes the transient retry above. No mirror is
+  inferred to have run.
 
 On confirmed success the phase becomes `synced` *before* four independent,
 best-effort effects: reuse bounded `apt-get clean`, remove leftovers from
