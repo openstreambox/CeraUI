@@ -15,6 +15,16 @@
   retry on its own; it goes straight to the end state below, where the streamer
   can still choose "Keep trying".
 
+  It also opens when stream restoration's one attempt fails
+  (stream-restoration.ts) with links up: the streaming engine restarted under
+  a running stream, most often because the receiver stopped taking data, so
+  the stream stays wanted until the receiver comes back. A cause on the box
+  itself (a capture input gone) is the exception, as above, but there
+  restoration keeps its own failure notice. A launch refused before its start
+  opens it only when no link is left. Its attempts run the restoration's own
+  launch, from the configuration the stream was running, not the restart's
+  Start.
+
   WHEN IT TRIES. On an edge, not on a clock: a link source the last attempt did
   not have (netif `sourcesChange`, which a Wi-Fi carrier mark clearing and a
   modem bearer getting its address both raise, or a committed USB-net scan)
@@ -121,12 +131,27 @@ export type RestartFailure = {
 	readonly totalLoss: boolean;
 };
 
+export type RestorationFailure = {
+	/**
+	 * `remote`: the start ran and failed between the box and the receiver (or
+	 * in the engine). `local`: the start ran and failed on the box itself (a
+	 * capture input gone). `refused`: the launch stopped before its start,
+	 * which is how "no link left" reads, but also an unusable config.
+	 */
+	readonly cause: "remote" | "local" | "refused";
+};
+
+/** An attempt's Start, with the contract of `StreamReconnectDeps.start`. */
+export type ReconnectStart = StreamReconnectDeps["start"];
+
 type Episode = {
 	/** This run of the window; Keep trying starts a new one. */
 	token: string;
 	phase: "reconnecting" | "expired";
 	/** Keep trying: the streamer's own window, which the off switch leaves alone. */
 	manual: boolean;
+	/** What every attempt starts: the restart's Start, or restoration's launch. */
+	readonly start: ReconnectStart;
 	/** Set when the window ran out: what was missing then. */
 	reason: StreamReconnectExpiry;
 	deadline: number;
@@ -237,7 +262,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		ep.lastAttemptStartedAt = deps.now();
 		ep.attempts++;
 		deps.log("attempt", { attempt: ep.attempts, links: sources.length });
-		void deps
+		void ep
 			.start(() => episode === ep && ep.phase === "reconnecting")
 			.then(
 				(outcome) => outcome.result,
@@ -343,11 +368,12 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		else arm(ep);
 	};
 
-	const open = (): Episode => {
+	const open = (start: ReconnectStart = deps.start): Episode => {
 		const ep: Episode = {
 			token: deps.token(),
 			phase: "reconnecting",
 			manual: false,
+			start,
 			reason: "no_link",
 			deadline: deps.now(),
 			closing: false,
@@ -396,6 +422,47 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			}
 			deps.log("window opened", { maxMs: deps.settings().maxMs });
 			run(ep, false);
+		},
+
+		/**
+		 * Stream restoration's one attempt did not start the stream. With the
+		 * window on, it opens for a remote cause, or for a refused launch with
+		 * no link left, and every attempt runs `start`; with it off, the end
+		 * state stands at once. False when nothing opened. A window already
+		 * open (a connection restart's) stays as it is, and counts as taken.
+		 */
+		afterRestorationFailed(
+			start: ReconnectStart,
+			failure: RestorationFailure,
+		): boolean {
+			if (episode !== undefined) return true;
+			if (deps.isStreaming()) return false;
+			const noLink = deps.linkSources().length === 0;
+			if (
+				failure.cause === "local" ||
+				(failure.cause === "refused" && !noLink)
+			) {
+				deps.log("not reconnecting: the cause is on the box", {
+					restoration: true,
+					cause: failure.cause,
+				});
+				return false;
+			}
+			const ep = open(start);
+			if (!deps.settings().enabled) {
+				deps.log("not reconnecting on its own", {
+					enabled: false,
+					restoration: true,
+				});
+				expire(ep);
+				return true;
+			}
+			deps.log("window opened", {
+				maxMs: deps.settings().maxMs,
+				restoration: true,
+			});
+			run(ep, false);
+			return true;
 		},
 
 		/**

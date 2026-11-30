@@ -12,7 +12,9 @@ import { logger } from "../../helpers/logger.ts";
 import {
 	createStreamReconnect,
 	type KeepTryingResult,
+	type ReconnectStart,
 	type RestartFailure,
+	type RestorationFailure,
 	reconnectSettings,
 	type StreamReconnect,
 	type StreamReconnectExpiry,
@@ -163,6 +165,21 @@ export async function reconnectAfterRestartFailure(
 	const reconnect = await streamReconnect();
 	// An operator Stop while the window was being built: nothing opens.
 	if (stillWanted()) reconnect.afterRestartStartFailed(failure);
+}
+
+/**
+ * Stream restoration's attempt failed: the window retries its launch. False
+ * when an operator Stop came first, the stream runs again, or a cause on the
+ * box leaves nothing to retry on its own.
+ */
+export async function reconnectAfterRestorationFailure(
+	start: ReconnectStart,
+	stillWanted: () => boolean,
+	failure: RestorationFailure,
+): Promise<boolean> {
+	const reconnect = await streamReconnect();
+	if (!stillWanted()) return false;
+	return reconnect.afterRestorationFailed(start, failure);
 }
 
 export async function keepReconnecting(
