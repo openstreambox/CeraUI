@@ -77,17 +77,16 @@
   READMISSION. The carrier back for the settle, which for a station means the
   supplicant has completed the association and handshake (it sets the
   operational state UP only then), and the interface holding every address its
-  bond row lists again ({@link WifiCarrierWatchDeps.rowAddressesHeld}), so the
-  sender is not handed a row whose address is gone for the moment (an IPv4
-  lease still pending behind an IPv6 one included). A station that
+  bond row lists again, bindable ({@link WifiCarrierWatchDeps.rowAddressesHeld}),
+  so the sender is not handed a row whose address is gone for the moment (an
+  IPv4 lease still pending behind an IPv6 one, an IPv6 address still in
+  duplicate address detection after the carrier returned). A station that
   re-associates to another subnet's AP keeps its old address until
   NetworkManager's DHCP renewal replaces it, with or without a mark.
 
   ONLY WI-FI STATIONS. Cellular modems, Ethernet, tunnels, a hotspot's own AP
   interface and the concurrent-AP netdev are ignored.
 */
-
-import { type NetworkInterfaceInfo, networkInterfaces } from "node:os";
 
 import { logger } from "../../helpers/logger.ts";
 import {
@@ -204,32 +203,6 @@ export async function sysfsOperational(ifname: string): Promise<boolean> {
 	return isRunningState(true, operstate, () => carrier);
 }
 
-/**
- * Every address a bond row lists (`ip`, `ipv6`) is on the interface now, as
- * getifaddrs reports it. No row, or a row without addresses, has nothing to
- * wait for: the bond does not list it.
- */
-export function rowAddressesHeldIn(
-	row: { readonly ip?: string; readonly ipv6?: string } | undefined,
-	kernel: readonly NetworkInterfaceInfo[] | undefined,
-): boolean {
-	const wanted = [row?.ip, row?.ipv6].filter(
-		(address): address is string => address !== undefined && address !== "",
-	);
-	const held = new Set(
-		(kernel ?? []).map((info) => info.address.toLowerCase()),
-	);
-	return wanted.every((address) => held.has(address.toLowerCase()));
-}
-
-/** {@link rowAddressesHeldIn} against the kernel's addresses for `ifname`. */
-export function rowAddressesHeld(
-	ifname: string,
-	row: { readonly ip?: string; readonly ipv6?: string } | undefined,
-): boolean {
-	return rowAddressesHeldIn(row, networkInterfaces()[ifname]);
-}
-
 type Timer = ReturnType<typeof setTimeout> | number;
 
 export type WifiCarrierWatchDeps = {
@@ -241,8 +214,8 @@ export type WifiCarrierWatchDeps = {
 	readonly setLost: (ifname: string, lost: boolean, ifindex?: number) => void;
 	readonly setDown: (ifname: string, down: boolean, ifindex?: number) => void;
 	/**
-	 * The interface holds every address its bond row lists right now
-	 * ({@link rowAddressesHeld}). A marked radio is readmitted only then.
+	 * The interface holds every address its bond row lists, bindable, right
+	 * now (`kernel-addresses.ts`). A marked radio is readmitted only then.
 	 */
 	readonly rowAddressesHeld?: (ifname: string) => boolean;
 	/**

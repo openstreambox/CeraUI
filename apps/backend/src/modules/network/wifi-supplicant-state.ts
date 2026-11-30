@@ -459,6 +459,11 @@ export class WifiSupplicantStateFeed {
 				const state = validState(stringOf(reply.body[0]));
 				if (state !== undefined) entry.state = state;
 			}
+			// A reason signalled before the name was known follows the state
+			// read here. Should the station have completed a new association
+			// within that round trip, the reason outlives it until its next
+			// disconnection signals its own: a window of milliseconds, and an
+			// early mark still needs the kernel's carrier down and sysfs.
 			if (entry.ifname !== undefined) this.#handOn(entry.ifname, entry, true);
 		} catch (err) {
 			logger.debug(`wifi supplicant feed: ${path}: ${err}`);

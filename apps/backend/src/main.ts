@@ -98,6 +98,7 @@ import {
 	stopGatewayRoutes,
 } from "./modules/network/gateway-route-lifecycle.ts";
 import { UPDATE_GW_INT, updateGwWrapper } from "./modules/network/gateways.ts";
+import { rowAddressesBindable } from "./modules/network/kernel-addresses.ts";
 import {
 	createMonitorManager,
 	NmcliMonitorManager,
@@ -135,7 +136,6 @@ import {
 	forgetWifiSupplicantStates,
 	noteWifiSupplicantDisconnectReason,
 	noteWifiSupplicantState,
-	rowAddressesHeld,
 	startWifiCarrierWatch,
 	stopWifiCarrierWatch,
 	sysfsOperational,
@@ -715,7 +715,7 @@ if (!shouldUseMocks()) {
 		setLost: setWifiCarrierLost,
 		setDown: setWifiCarrierDown,
 		rowAddressesHeld: (ifname) =>
-			rowAddressesHeld(ifname, getNetworkInterfaces()[ifname]),
+			rowAddressesBindable(ifname, getNetworkInterfaces()[ifname]),
 		netdevNow: (ifname) =>
 			netdevPresence.inSysfs(ifname) === false
 				? false

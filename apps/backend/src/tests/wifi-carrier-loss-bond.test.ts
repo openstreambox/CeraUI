@@ -151,6 +151,8 @@ function bench() {
 	};
 	/** The links the sender's telemetry shows carrying (all, unless a test says). */
 	const carrying = new Set(ALL.map((link) => link.name));
+	/** Links whose address the sender cannot bind right now (none, unless a test says). */
+	const unbindable = new Set<string>();
 	/** What a live refresh would hand the sender for `receiver`. */
 	const published = async (
 		receiver = RECEIVER,
@@ -165,6 +167,7 @@ function bench() {
 				bondedList: genSrtlaBondEntries,
 				writerSettled: () => true,
 				carryingIfaces: () => carrying,
+				addressBindable: (entry) => !unbindable.has(entry.iface),
 				// Every row has been held for longer than the carrying window.
 				now: () => clock + SURVIVOR_ROW_AGE_MS,
 				writeList: async (entries) => {
@@ -186,7 +189,7 @@ function bench() {
 	setBondRowClockForTest(null);
 	watch.start();
 	for (const link of ALL) watch.handleLine(linkLine(link.name, true));
-	return { watch, advance, setCarrier, published, carrying };
+	return { watch, advance, setCarrier, published, carrying, unbindable };
 }
 
 beforeEach(() => {
@@ -427,6 +430,25 @@ describe("Wi-Fi carrier loss: survivors that come and go", () => {
 		b.setCarrier(RADIO_B.name, false);
 		b.watch.noteSupplicantState(RADIO_B.name, "disconnected");
 		b.watch.noteSupplicantDisconnectReason(RADIO_B.name, 3);
+		expect(await b.published()).toEqual(["wlan0", "wlan1"]);
+		b.watch.stop();
+	});
+
+	test("without a survivor, a marked radio whose address cannot be bound stays out", async () => {
+		setBondOptOut(MODEM.name, true);
+		const b = bench();
+		b.setCarrier(RADIO_A.name, false);
+		b.setCarrier(RADIO_B.name, false);
+		b.advance(CARRIER_LOSS_HOLD_MS);
+		// wlan0's address is gone or tentative; wlan1 still holds its own.
+		b.unbindable.add(RADIO_A.name);
+		expect(await b.published()).toEqual(["wlan1"]);
+		// Once it can be bound, it is the last link again.
+		b.unbindable.delete(RADIO_A.name);
+		expect(await b.published()).toEqual(["wlan0", "wlan1"]);
+		// None can be bound: all of them, rather than nothing.
+		b.unbindable.add(RADIO_A.name);
+		b.unbindable.add(RADIO_B.name);
 		expect(await b.published()).toEqual(["wlan0", "wlan1"]);
 		b.watch.stop();
 	});

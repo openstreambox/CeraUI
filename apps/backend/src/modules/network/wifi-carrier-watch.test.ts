@@ -30,7 +30,6 @@ import {
 	READMIT_ADDRESS_RETRY_MS,
 	READMIT_SETTLE_MS,
 	RESTART_MIN_MS,
-	rowAddressesHeldIn,
 	sysfsOperational,
 	WifiCarrierWatch,
 	type WifiCarrierWatchDeps,
@@ -1093,36 +1092,6 @@ describe("WifiCarrierWatch readmission needs an address", () => {
 		h.advance(MARK_CHECK_MS);
 		expect(h.lost.has("wlan0")).toBe(false);
 		h.watch.stop();
-	});
-
-	test("a row's addresses are held only when the kernel lists every one", () => {
-		const at = (...addresses: string[]) =>
-			addresses.map((address) => ({ address }) as never);
-		// No row or no address: nothing to wait for.
-		expect(rowAddressesHeldIn(undefined, undefined)).toBe(true);
-		expect(rowAddressesHeldIn({}, at())).toBe(true);
-		expect(rowAddressesHeldIn({ ip: "192.168.178.20" }, undefined)).toBe(false);
-		// IPv4 lease still pending behind a SLAAC address.
-		expect(
-			rowAddressesHeldIn(
-				{ ip: "192.168.178.20", ipv6: "2001:db8::20" },
-				at("2001:db8::20"),
-			),
-		).toBe(false);
-		expect(
-			rowAddressesHeldIn(
-				{ ip: "192.168.178.20", ipv6: "2001:DB8::20" },
-				at("fe80::1", "2001:db8::20", "192.168.178.20"),
-			),
-		).toBe(true);
-		// A link-local row is held like any other.
-		expect(
-			rowAddressesHeldIn({ ip: "169.254.89.96" }, at("169.254.89.96")),
-		).toBe(true);
-		// Another address than the row's is not the row's.
-		expect(rowAddressesHeldIn({ ip: "192.168.178.20" }, at("10.0.0.5"))).toBe(
-			false,
-		);
 	});
 });
 
