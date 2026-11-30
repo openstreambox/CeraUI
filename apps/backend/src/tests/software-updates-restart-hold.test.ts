@@ -3,8 +3,9 @@
  * for about two minutes. Nothing is streaming or installing then, so the
  * refusal says the box just restarted (`restart_hold`) instead of the generic
  * "busy streaming or installing" (`check_unavailable`). Its own file: the
- * tracker's hold cannot be cleared once started, so it must not leak into
- * other suites.
+ * tracker's hold cannot be cleared once started. That keeps other suites clean
+ * only under the repo runner's file isolation (`--parallel`); in one shared
+ * process, carrying evidence another suite left behind also changes this one.
  */
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
@@ -24,7 +25,10 @@ import {
 	setSoftwareUpdateCheckRunner,
 } from "../modules/system/software-updates.ts";
 import { isHeldOnlyByCarryingStartup } from "../modules/system/stream-liveness-source.ts";
-import { setStreamReconciliationCompletedForTest } from "../modules/system/stream-reconciliation-latch.ts";
+import {
+	isStreamReconciliationCompleted,
+	setStreamReconciliationCompletedForTest,
+} from "../modules/system/stream-reconciliation-latch.ts";
 import { checkForUpdatesProcedure } from "../rpc/procedures/system.procedure.ts";
 import type { AppWebSocket, RPCContext } from "../rpc/types.ts";
 
@@ -53,11 +57,13 @@ describe("an update check refused by the restart hold says so", () => {
 	let dir = "";
 	const savedMarker = process.env.CERALIVE_STREAMING_MARKER;
 	const savedApt = setup.apt_update_enabled;
+	let savedReconciled = true;
 
 	beforeAll(() => {
 		dir = mkdtempSync(join(tmpdir(), "restart-hold-"));
 		process.env.CERALIVE_STREAMING_MARKER = join(dir, "streaming");
 		setup.apt_update_enabled = true;
+		savedReconciled = isStreamReconciliationCompleted();
 		setStreamReconciliationCompletedForTest(true);
 		updateStatus(false);
 		updateStreamLifecycleState("idle");
@@ -71,7 +77,7 @@ describe("an update check refused by the restart hold says so", () => {
 	afterAll(() => {
 		resetSoftwareUpdateCheckRunner();
 		setup.apt_update_enabled = savedApt;
-		setStreamReconciliationCompletedForTest(true);
+		setStreamReconciliationCompletedForTest(savedReconciled);
 		if (savedMarker === undefined) delete process.env.CERALIVE_STREAMING_MARKER;
 		else process.env.CERALIVE_STREAMING_MARKER = savedMarker;
 		rmSync(dir, { recursive: true, force: true });

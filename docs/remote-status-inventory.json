@@ -20328,7 +20328,7 @@
 		"packages/rpc/src/schemas/sources-visibility.schema.ts": "254330ea41e6a19f57b8f1959e1bec7f996d7283dc7deb75f740fcbed4659313",
 		"packages/rpc/src/schemas/sources.schema.ts": "7ba666e38cfd64c5627aa8d5bbf7013bec162ae43f9c4dcdfb7cbe3c7f75eb88",
 		"packages/rpc/src/schemas/status.schema.ts": "2d957e30a2acca336931bc3d6c08697e55a04a8fc7850afc130e5b90a939ab72",
-		"packages/rpc/src/schemas/streaming.schema.ts": "fabf55fc0fbaf7a3b07d19201564cc747bc5a19a4c4e8a6622c74530b8086467",
+		"packages/rpc/src/schemas/streaming.schema.ts": "ed727f12f6295306f02aa5d2dca0a8154ee70435267d2c4c671bfbaf92f3783a",
 		"packages/rpc/src/schemas/system.schema.ts": "4e49336d181f1f6638e6c053e0fd83e28caeea7d70bf69041ac6d001260ef9c3",
 		"packages/rpc/src/schemas/update-orchestrator.schema.ts": "ac5e6859c7723d4381f1502246d9778262c663d80d06b5b2eb5aaf1796da5613",
 		"packages/rpc/src/schemas/usb-devices.schema.ts": "0d840933a0d31877d51fd2bf6b91469ec890e96103714c2ee9bf4aaa539cdb7c",

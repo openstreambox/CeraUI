@@ -6,7 +6,8 @@ executes emitted JavaScript; do not point it at an untrusted bundle.
 
 The TypeScript parser collects complete `notifications.*` literals from backend
 production source, including constants and event/reason tables. It also covers
-the existing out-of-namespace notification `network.os.deviceBusy`. Tests and
+the listed out-of-namespace notifications `network.os.deviceBusy` and
+`live.startFailure.class.receiver_unreachable` (`OUT_OF_NAMESPACE_KEYS`). Tests and
 mocks do not define the production requirement. Computed notification template
 or concatenation families are refused: enumerate their complete keys instead.
 New non-notification-namespace emissions need an explicit scanner extension.

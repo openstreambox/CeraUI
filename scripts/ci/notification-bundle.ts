@@ -10,6 +10,16 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
 	return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+/**
+ * Backend notices that render a key from another namespace, each listed on
+ * purpose. Its namespace must load with the app shell.
+ */
+const OUT_OF_NAMESPACE_KEYS: ReadonlySet<string> = new Set([
+	'network.os.deviceBusy',
+	// A start the relay server or receiver did not answer: the Live line.
+	'live.startFailure.class.receiver_unreachable',
+]);
+
 /** Tables and constants count too: notification keys need not occur in a call. */
 export function notificationKeys(source: string): readonly string[] {
 	const keys = new Set<string>();
@@ -26,7 +36,7 @@ export function notificationKeys(source: string): readonly string[] {
 		if (ts.isStringLiteralLike(node)) {
 			if (
 				/^notifications\.[A-Za-z][A-Za-z0-9]*$/.test(node.text) ||
-				node.text === 'network.os.deviceBusy'
+				OUT_OF_NAMESPACE_KEYS.has(node.text)
 			) {
 				keys.add(node.text);
 			}
