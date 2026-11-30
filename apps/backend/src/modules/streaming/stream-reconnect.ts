@@ -59,9 +59,10 @@
   restart-failed notice offers "Keep trying", and stream restoration is
   disarmed, so a later reboot does not bring the stream back on its own either.
   "Keep trying" (the notice or the Live banner) restarts the full window in
-  either state (A1004 A), with a new token; it is the streamer's own request, so
-  it runs even with the automatic window switched off, and it rearms
-  restoration.
+  either state, with a new token: each press buys one more bounded window, never
+  an open-ended retry, so the maximum retry time still limits how long the box
+  keeps trying without the streamer. It is the streamer's own request, so it
+  runs even with the automatic window switched off, and it rearms restoration.
 */
 
 /** What the reconnect window publishes; `null` when there is none. */
