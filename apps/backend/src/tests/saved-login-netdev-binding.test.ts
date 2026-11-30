@@ -43,7 +43,7 @@ function savedLogin(
 ) {
 	const posts: string[] = [];
 	const deps: CredentialVerifyDeps = {
-		isRealDevice: async () => true,
+		canManageModems: async () => true,
 		resolveTarget: () => ({
 			ifname: IFNAME,
 			adminUrl: "http://192.168.8.1",
