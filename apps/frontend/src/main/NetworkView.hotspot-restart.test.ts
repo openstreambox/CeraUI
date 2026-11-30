@@ -288,10 +288,7 @@ it("settles a detached Save after Setup is reopened on the replacement radio", a
 	await push(liveRow("radio-B"));
 	await closedWithNotice();
 
-	const select = document.querySelector<HTMLSelectElement>("#hotspot-radio");
-	if (!select) throw new Error("missing radio picker");
-	await fireEvent.change(select, { target: { value: "0" } });
-	await fireEvent.click(screen.getByTestId("open-hotspot-dialog"));
+	await pickInSetup("0");
 	await screen.findByTestId("hotspot-status");
 	expect(getOperationPhase(original)).toBe("pending");
 
@@ -307,12 +304,17 @@ it("settles a detached Save after Setup is reopened on the replacement radio", a
 	expect(configure).toHaveBeenCalledTimes(1);
 });
 
+/** Pick the radio in Set up's menu, which opens its setup. */
+async function pickInSetup(id: string) {
+	await fireEvent.keyDown(screen.getByTestId("open-hotspot-dialog"), {
+		key: "Enter",
+	});
+	await fireEvent.click(await screen.findByTestId(`hotspot-radio-${id}`));
+}
+
 /** Setup again on the radio now on screen: a fresh pick, then the editor. */
 async function reopen() {
-	const select = document.querySelector<HTMLSelectElement>("#hotspot-radio");
-	if (!select) throw new Error("missing radio picker");
-	await fireEvent.change(select, { target: { value: "0" } });
-	await fireEvent.click(screen.getByTestId("open-hotspot-dialog"));
+	await pickInSetup("0");
 	await screen.findByTestId("hotspot-status");
 }
 it.each([
@@ -378,18 +380,26 @@ describe("the hotspot card's radio pick", () => {
 		const { default: NetworkView } = await import("./NetworkView.svelte");
 		render(NetworkView);
 		await tick();
-		await fireEvent.change(picker(), { target: { value: "0" } });
-		expect(setup().disabled).toBe(false);
+		await pickInSetup("0");
+		// The pick opened the setup; close it to read the card's target.
+		const opened = await screen.findByRole("dialog");
+		await fireEvent.keyDown(opened, { key: "Escape" });
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		expect(await checkedRadio()).toBe("0");
 	}
 
-	function picker(): HTMLSelectElement {
-		const select = document.querySelector<HTMLSelectElement>("#hotspot-radio");
-		if (!select) throw new Error("missing radio picker");
-		return select;
-	}
-
-	function setup(): HTMLButtonElement {
-		return screen.getByTestId("open-hotspot-dialog") as HTMLButtonElement;
+	/** The radio Set up's menu shows as the current target, then closes it. */
+	async function checkedRadio(): Promise<string | undefined> {
+		await fireEvent.keyDown(screen.getByTestId("open-hotspot-dialog"), {
+			key: "Enter",
+		});
+		const menu = await screen.findByRole("menu");
+		const checked = [
+			...menu.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
+		].find((item) => item.getAttribute("aria-checked") === "true");
+		await fireEvent.keyDown(menu, { key: "Escape" });
+		await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+		return checked?.dataset.testid?.replace("hotspot-radio-", "");
 	}
 
 	it.each([
@@ -403,8 +413,7 @@ describe("the hotspot card's radio pick", () => {
 			await frame(withheld(marker));
 			expect(screen.queryByTestId("hotspot-radio-lost")).toBeNull();
 			await frame(liveRow("radio-A"));
-			expect(picker().value).toBe("0");
-			expect(setup().disabled).toBe(false);
+			expect(await checkedRadio()).toBe("0");
 			expect(screen.queryByTestId("hotspot-radio-lost")).toBeNull();
 		},
 	);
@@ -413,16 +422,15 @@ describe("the hotspot card's radio pick", () => {
 		await pick();
 		await frame(withheld({ transition: "activating" }));
 		await frame(liveRow("radio-B"));
-		expect(picker().value).toBe("");
-		expect(setup().disabled).toBe(true);
 		expect(screen.getByTestId("hotspot-radio-lost")).toBeTruthy();
+		expect(await checkedRadio()).toBeUndefined();
 	});
 
 	it("expires its pick when the token is gone outside a transition", async () => {
 		await pick();
 		await frame(liveRow());
 		await frame(liveRow("radio-A"));
-		expect(picker().value).toBe("");
 		expect(screen.getByTestId("hotspot-radio-lost")).toBeTruthy();
+		expect(await checkedRadio()).toBeUndefined();
 	});
 });
