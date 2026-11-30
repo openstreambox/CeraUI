@@ -340,6 +340,21 @@ export function createKernelRuntime(port: KernelRuntimePort) {
 			// A policy change removes update offers, not persisted recovery authority.
 			// Inspect a possible writer first; retain its attempt, record and overlay.
 			candidate = null;
+			// The persisted owner's recoverer is a writer too: while it runs, the
+			// stage stays held so power and restart keep their interlock.
+			const recovering =
+				attempt?.deb && matching && record && attempt.id === record.attempt
+					? attempt
+					: null;
+			// Observed whatever the capabilities now declare: a withdrawn
+			// declaration does not stop a recoverer that is already running.
+			if (
+				recovering &&
+				(await effects.inspectRecovery(recovering)).kind === "running"
+			) {
+				publish("kernel-staging");
+				return true;
+			}
 			if (phase.startsWith("kernel-")) publish("idle");
 			return false;
 		}
