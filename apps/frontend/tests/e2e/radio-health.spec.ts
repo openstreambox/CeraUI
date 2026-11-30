@@ -33,7 +33,7 @@ test('cached radio observations appear in modem details and open their readings 
  await expect(details).toBeFocused();
  // Page Down then scrolls the overflowing body.
  const scroller=async()=>details.evaluate((el)=>{
-  for(let node:HTMLElement|null=el;node;node=node.parentElement){
+  for(let node:Element|null=el;node;node=node.parentElement){
    const style=getComputedStyle(node);
    if(/(auto|scroll)/.test(style.overflowY)&&node.scrollHeight>node.clientHeight) return {top:node.scrollTop,room:node.scrollHeight-node.clientHeight};
   }
