@@ -102,7 +102,13 @@ async function requestMode(hardware: boolean): Promise<void> {
 				></span>
 			{/if}
 		</Popover.Trigger>
-		<Popover.Content align="end" class="w-80 max-w-[calc(100vw-2rem)]" collisionPadding={16}>
+		<Popover.Content
+			align="end"
+			aria-label={m["live.preview.settings"]()}
+			class="w-80 max-w-[calc(100vw-2rem)]"
+			collisionPadding={16}
+			role="dialog"
+		>
 			<div data-testid="preview-encode-control">
 				<div class="flex items-center justify-between gap-3">
 					<div class="min-w-0">

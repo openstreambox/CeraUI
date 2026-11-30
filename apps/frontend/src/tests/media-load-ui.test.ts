@@ -390,6 +390,9 @@ describe("media load — the Live page keeps the encoder bars", () => {
 		});
 		const wrapper = screen.getByTestId("encoder-bars-with-details");
 		expect(wrapper.getAttribute("data-stale")).toBe("true");
+		// Only the pips and rails dim; the labels keep their contrast.
+		expect(wrapper.innerHTML).not.toContain("opacity-60");
+		expect(wrapper.querySelector('[class*="data-marker=rail"]')).not.toBeNull();
 		expect(screen.getByTestId("encoder-bars-stale").textContent).toBe(
 			"Last reading · not updating",
 		);

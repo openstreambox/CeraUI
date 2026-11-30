@@ -53,7 +53,8 @@ $effect(() => { if (watching) return acquireHealthClock(); });
 	     media snapshot's: an aged or disconnected sample is muted and says so,
 	     as the table does. -->
 	<div class="min-w-0 space-y-1" data-stale={stale} data-testid="encoder-bars-with-details">
-		<div class={cn(stale && 'opacity-60')}>
+		<!-- Only the graphics dim; every label keeps its contrast. -->
+		<div class={cn(stale && '[&_[data-marker=pip]]:opacity-40 [&_[data-marker=rail]]:opacity-40')}>
 			<LegacyEncoderStatus {reading} {density} {compact} {headerAside} {showDecoders} />
 		</div>
 		<div class="flex items-center justify-end gap-3">

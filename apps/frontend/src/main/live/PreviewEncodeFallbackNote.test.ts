@@ -10,19 +10,24 @@ import type {
 	PreviewEncoderRealized,
 } from "@ceraui/rpc/schemas";
 import { cleanup, render } from "@testing-library/svelte";
+import { flushSync } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 let currentCaps: CapabilitiesMessage | undefined;
-let currentStatus:
-	| { preview_encoder_realized?: PreviewEncoderRealized | null }
-	| undefined;
 let currentConfig: ConfigMessage | undefined;
 
-vi.mock("$lib/rpc/subscriptions.svelte", () => ({
-	getCapabilities: () => currentCaps,
-	getStatus: () => currentStatus,
-	getConfig: () => currentConfig,
-}));
+vi.mock("$lib/rpc/subscriptions.svelte", async () => {
+	const harness = await import(
+		"../../tests/fixtures/preview-encode-status-harness.svelte"
+	);
+	return {
+		getCapabilities: () => currentCaps,
+		getStatus: () => harness.getHarnessStatus(),
+		getConfig: () => currentConfig,
+	};
+});
+
+import { setHarnessRealized } from "../../tests/fixtures/preview-encode-status-harness.svelte";
 
 import PreviewEncodeFallbackNote from "./PreviewEncodeFallbackNote.svelte";
 
@@ -43,6 +48,13 @@ const CAPABLE: CapabilitiesMessage = {
 	preview: { enabled: true, bound: true, preview_hw_capability: true },
 };
 
+const FALLBACK: PreviewEncoderRealized = {
+	selected_element: "mpph264enc",
+	realized_element: "x264enc",
+	mode: "software",
+	fallback_reason: { code: "property-failure", property: "bps" },
+};
+
 function note(container: HTMLElement): HTMLElement | null {
 	return container.querySelector<HTMLElement>(
 		'[data-testid="preview-encode-fallback-note"]',
@@ -51,7 +63,7 @@ function note(container: HTMLElement): HTMLElement | null {
 
 beforeEach(() => {
 	currentCaps = CAPABLE;
-	currentStatus = undefined;
+	setHarnessRealized(undefined);
 	currentConfig = { previewEncode: "hardware" } as ConfigMessage;
 });
 afterEach(() => cleanup());
@@ -65,14 +77,7 @@ describe("PreviewEncodeFallbackNote", () => {
 	});
 
 	it("says the preview fell back, and why, without opening anything", () => {
-		currentStatus = {
-			preview_encoder_realized: {
-				selected_element: "mpph264enc",
-				realized_element: "x264enc",
-				mode: "software",
-				fallback_reason: { code: "property-failure", property: "bps" },
-			},
-		};
+		setHarnessRealized(FALLBACK);
 		const { container } = render(PreviewEncodeFallbackNote);
 		const text = note(container)?.textContent ?? "";
 		expect(text).toMatch(/fell back to software/i);
@@ -83,5 +88,22 @@ describe("PreviewEncodeFallbackNote", () => {
 		currentCaps = BASE_CAPS;
 		const { container } = render(PreviewEncodeFallbackNote);
 		expect(note(container)).toBeNull();
+	});
+
+	it("fills the region that was already mounted when a fallback arrives, and empties it after", () => {
+		const { container } = render(PreviewEncodeFallbackNote);
+		const region = note(container);
+		expect(region?.textContent?.trim()).toBe("");
+
+		setHarnessRealized(FALLBACK);
+		flushSync();
+		// The same element, so assistive tech announces the change.
+		expect(note(container)).toBe(region);
+		expect(region?.textContent ?? "").toMatch(/fell back to software/i);
+
+		setHarnessRealized(null);
+		flushSync();
+		expect(note(container)).toBe(region);
+		expect(region?.textContent?.trim()).toBe("");
 	});
 });

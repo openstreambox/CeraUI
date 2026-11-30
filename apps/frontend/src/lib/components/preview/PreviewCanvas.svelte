@@ -1101,8 +1101,9 @@ const tierLabel = $derived.by(() => {
 		{:else if !enabled}
 			<p data-testid="preview-off" class="text-muted-foreground text-sm">{m["live.preview.offShort"]()}</p>
 		{/if}
-		<!-- gap-2: a compact action's 44 px touch overlay stops at the toggle. -->
-		<div class="ms-auto flex items-center gap-2">
+		<!-- gap-4: a compact action's touch overlay reaches 8 px past its box,
+		     which still leaves 8 px of clearance before the toggle. -->
+		<div class="ms-auto flex items-center gap-4">
 			{@render actions?.()}
 			<Button
 				class="gap-1.5 transition"

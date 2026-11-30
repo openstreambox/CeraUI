@@ -76,7 +76,7 @@ test.describe('preview hardware encode — capable board', () => {
 		await expect(page.getByTestId('preview-encode-fallback')).toHaveCount(0);
 	});
 
-	test('on a phone the settings button is a 44 px target that stops short of Start preview', async ({
+	test('on a phone the settings button is a 44 px target 8 px clear of Start preview', async ({
 		page,
 	}) => {
 		await page.setViewportSize({ width: 390, height: 844 });
@@ -86,9 +86,9 @@ test.describe('preview hardware encode — capable board', () => {
 		const toggle = await page.getByTestId('preview-toggle').boundingBox();
 		expect(gear).toBeDefined();
 		expect(Math.min(gear?.hitWidth ?? 0, gear?.hitHeight ?? 0)).toBeGreaterThanOrEqual(44);
-		// The overlay ends at or before the toggle's edge: no tap meant for Start
-		// preview lands on the settings button.
+		// 8 px clear between the settings overlay and Start preview (Live touch
+		// contract), so no tap meant for one lands on the other.
 		const gearRight = gear?.overlay?.right ?? Number.POSITIVE_INFINITY;
-		expect(gearRight).toBeLessThanOrEqual((toggle?.x ?? 0) + 0.5);
+		expect((toggle?.x ?? 0) - gearRight).toBeGreaterThanOrEqual(8 - 0.5);
 	});
 });
