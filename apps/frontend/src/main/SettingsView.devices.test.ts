@@ -46,6 +46,7 @@ vi.mock("$lib/rpc/subscriptions.svelte", () => ({
 	getKiosk: () => undefined,
 	getDeviceStats: () => ({ socTemp: null }),
 	getTailscale: () => undefined,
+	getSsh: () => undefined,
 }));
 
 beforeAll(() => {
