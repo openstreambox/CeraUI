@@ -88,6 +88,7 @@ import {
 	installLostModemRows,
 	noteAuthoritativeModemCycle,
 	noteModemRosterIncomplete,
+	noteModemRosterReadStarted,
 	refreshModemIdPaths,
 	setPendingNetworkTypeCheck,
 } from "./modem-wire-producer.ts";
@@ -298,6 +299,9 @@ export function setModemPresenceDepsForTest(
 async function reconcileModemPresenceLocked(
 	alwaysRefreshIdPaths: boolean,
 ): Promise<void> {
+	// No automatic restart while this read (with its retries) is unresolved:
+	// a modem could be returning right now. The shown roster is unaffected.
+	noteModemRosterReadStarted();
 	const modemList = await presenceDeps.listModems();
 
 	if (modemList === undefined) {

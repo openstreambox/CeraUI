@@ -1158,6 +1158,27 @@ eth0: flags=4163<UP,BROADCAST,RUNNING,MULTICAST>  mtu 1500
 			}
 		});
 
+		it("refuses while a roster read is still unresolved, retries included", async () => {
+			await lostFm350();
+			let duringList: boolean | undefined;
+			try {
+				setModemPresenceDepsForTest({
+					listModems: async () => {
+						duringList = lostModemStillLost("enx000011121314", key);
+						return [];
+					},
+					refreshStatus: async () => {},
+					refreshIdPaths: async () => {},
+				});
+				await discoverModems();
+				expect(duringList).toBe(false);
+				// A completed read with nothing unread restores eligibility.
+				expect(lostModemStillLost("enx000011121314", key)).toBe(true);
+			} finally {
+				cleanup();
+			}
+		});
+
 		it("refuses after a roster read that failed outright", async () => {
 			await lostFm350();
 			try {

@@ -492,9 +492,21 @@ const SERVICE_ANSWERING_MS = 90_000;
 /** A cycle listed a modem it has not read yet: nothing may look lost meanwhile. */
 export function noteModemRosterIncomplete(): void {
 	lastAuthoritativeCycleAt = undefined;
+	rosterReadInFlight = false;
 }
 
+/**
+ * A roster read started. Until it completes, the automatic restart's
+ * write-time check refuses; the rows keep showing what the last read said.
+ */
+export function noteModemRosterReadStarted(): void {
+	rosterReadInFlight = true;
+}
+
+let rosterReadInFlight = false;
+
 export function noteAuthoritativeModemCycle(complete: boolean): void {
+	rosterReadInFlight = false;
 	const wasAnswering = lostModemServiceAnswering();
 	if (complete) lastAuthoritativeCycleAt = Date.now();
 	else lastAuthoritativeCycleAt = undefined;
@@ -609,6 +621,7 @@ export function lostModemStillLost(ifname: string, stableKey: string): boolean {
 		!shouldUseMocks() &&
 		getCellularStack().ready &&
 		lostModemServiceAnswering() &&
+		!rosterReadInFlight &&
 		getModemNetMarker(ifname) !== undefined &&
 		lostModemStableKey(ifname) === stableKey &&
 		!claims.keys.has(stableKey) &&
@@ -832,6 +845,7 @@ function projectUsagePolicy(
 export function resetModemWireProducer(): void {
 	lostModemRows.reset();
 	lastAuthoritativeCycleAt = undefined;
+	rosterReadInFlight = false;
 	idPaths = new Map();
 	retainedSyntheticIds = new Map();
 	routerCellularIfnames.clear();
