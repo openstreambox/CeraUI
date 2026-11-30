@@ -52,6 +52,11 @@ const fallbackMessage = $derived(
 		: m["live.preview.encode.fallbackFactoryMissing"](),
 );
 
+// Closing the popover unmounts the switch and its own pending lock, so the write
+// in flight is tracked here, where the control stays mounted: a switch reopened
+// before the reply stays disabled and cannot send a second write.
+let writing = $state(false);
+
 // The fallback is the one state worth noticing with the popover closed: the dot
 // shows it, and the button's name says it.
 const triggerLabel = $derived(
@@ -66,9 +71,14 @@ const triggerLabel = $derived(
  */
 async function requestMode(hardware: boolean): Promise<void> {
 	const previewEncode: PreviewEncodeMode = hardware ? 'hardware' : 'software';
-	const result = await rpc.streaming.setConfig({ previewEncode });
-	if (!result?.success || result.applied?.previewEncode !== previewEncode) {
-		throw new Error('preview_encode_not_applied');
+	writing = true;
+	try {
+		const result = await rpc.streaming.setConfig({ previewEncode });
+		if (!result?.success || result.applied?.previewEncode !== previewEncode) {
+			throw new Error('preview_encode_not_applied');
+		}
+	} finally {
+		writing = false;
 	}
 }
 </script>
@@ -109,6 +119,7 @@ async function requestMode(hardware: boolean): Promise<void> {
 						aria-label={m["live.preview.encode.label"]()}
 						checked={view.requested === 'hardware'}
 						data-testid="preview-encode-switch"
+						disabled={writing}
 						onCheckedChange={requestMode}
 					/>
 				</div>

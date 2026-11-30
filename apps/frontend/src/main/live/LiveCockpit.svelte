@@ -526,7 +526,7 @@ const BAND_ICON_CLASS = 'text-status-warning mt-0.5 size-4 shrink-0';
 	>
 		<!-- In the summary window the heading names the summary, with its close
 		     button beside it, next to what it closes. -->
-		<div class="flex min-h-8 items-center justify-between gap-2">
+		<div class="flex min-h-8 items-center justify-between gap-2" data-touch-region>
 			<h2 class="text-muted-foreground text-xs font-medium" id="live-telemetry-card-title">
 				{summaryMode ? m["live.ingest.summaryTitle"]() : m["live.telemetryCard.title"]()}
 			</h2>
@@ -535,10 +535,11 @@ const BAND_ICON_CLASS = 'text-status-warning mt-0.5 size-4 shrink-0';
 					type="button"
 					variant="ghost"
 					size="icon"
-					class="text-muted-foreground"
+					class="text-muted-foreground relative"
 					aria-label={m["live.ingest.closeSummary"]()}
 					title={m["live.ingest.closeSummary"]()}
 					data-testid="summary-close"
+					data-touch-target="hit-area"
 					onclick={() => onCloseSummary?.()}
 				>
 					<X aria-hidden={true} />

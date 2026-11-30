@@ -1,4 +1,5 @@
 import { expect, test } from './fixtures/index.js';
+import { measureHitAreas } from './helpers/hit-area.js';
 import { bootstrapPreviewEncode } from './preview-encode-fixture.js';
 
 /**
@@ -73,5 +74,21 @@ test.describe('preview hardware encode — capable board', () => {
 		await expect(active).toContainText('mpph264enc');
 		await expect(page.getByTestId('preview-encode-switch')).toHaveAttribute('aria-checked', 'true');
 		await expect(page.getByTestId('preview-encode-fallback')).toHaveCount(0);
+	});
+
+	test('on a phone the settings button is a 44 px target that stops short of Start preview', async ({
+		page,
+	}) => {
+		await page.setViewportSize({ width: 390, height: 844 });
+		await bootstrapPreviewEncode(page, { capability: true });
+		await page.keyboard.press('Escape');
+		const [gear] = await measureHitAreas(page, '[data-testid="preview-settings"]');
+		const toggle = await page.getByTestId('preview-toggle').boundingBox();
+		expect(gear).toBeDefined();
+		expect(Math.min(gear?.hitWidth ?? 0, gear?.hitHeight ?? 0)).toBeGreaterThanOrEqual(44);
+		// The overlay ends at or before the toggle's edge: no tap meant for Start
+		// preview lands on the settings button.
+		const gearRight = gear?.overlay?.right ?? Number.POSITIVE_INFINITY;
+		expect(gearRight).toBeLessThanOrEqual((toggle?.x ?? 0) + 0.5);
 	});
 });

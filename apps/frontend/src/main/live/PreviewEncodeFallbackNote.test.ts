@@ -1,0 +1,87 @@
+// @vitest-environment jsdom
+/**
+ * The hardware-preview fallback stays in view with the settings popover closed:
+ * a status region under the preview row, on a capable board only, carrying the
+ * fallback title and reason, and empty while there is no fallback.
+ */
+import type {
+	CapabilitiesMessage,
+	ConfigMessage,
+	PreviewEncoderRealized,
+} from "@ceraui/rpc/schemas";
+import { cleanup, render } from "@testing-library/svelte";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+let currentCaps: CapabilitiesMessage | undefined;
+let currentStatus:
+	| { preview_encoder_realized?: PreviewEncoderRealized | null }
+	| undefined;
+let currentConfig: ConfigMessage | undefined;
+
+vi.mock("$lib/rpc/subscriptions.svelte", () => ({
+	getCapabilities: () => currentCaps,
+	getStatus: () => currentStatus,
+	getConfig: () => currentConfig,
+}));
+
+import PreviewEncodeFallbackNote from "./PreviewEncodeFallbackNote.svelte";
+
+const BASE_CAPS: CapabilitiesMessage = {
+	platform: {
+		supports_h265: true,
+		hardware_accelerated: true,
+		max_resolution: "3840x2160",
+	},
+	encoder: {
+		codecs: ["H264"],
+		bitrate_range: { min: 500, max: 12000, unit: "kbps" },
+	},
+	sources: [],
+};
+const CAPABLE: CapabilitiesMessage = {
+	...BASE_CAPS,
+	preview: { enabled: true, bound: true, preview_hw_capability: true },
+};
+
+function note(container: HTMLElement): HTMLElement | null {
+	return container.querySelector<HTMLElement>(
+		'[data-testid="preview-encode-fallback-note"]',
+	);
+}
+
+beforeEach(() => {
+	currentCaps = CAPABLE;
+	currentStatus = undefined;
+	currentConfig = { previewEncode: "hardware" } as ConfigMessage;
+});
+afterEach(() => cleanup());
+
+describe("PreviewEncodeFallbackNote", () => {
+	it("keeps an empty status region mounted on a capable board", () => {
+		const { container } = render(PreviewEncodeFallbackNote);
+		const region = note(container);
+		expect(region?.getAttribute("role")).toBe("status");
+		expect(region?.textContent?.trim()).toBe("");
+	});
+
+	it("says the preview fell back, and why, without opening anything", () => {
+		currentStatus = {
+			preview_encoder_realized: {
+				selected_element: "mpph264enc",
+				realized_element: "x264enc",
+				mode: "software",
+				fallback_reason: { code: "property-failure", property: "bps" },
+			},
+		};
+		const { container } = render(PreviewEncodeFallbackNote);
+		const text = note(container)?.textContent ?? "";
+		expect(text).toMatch(/fell back to software/i);
+		expect(text).toMatch(/rejected a setting/i);
+	});
+
+	it("renders nothing on a board without the capability", () => {
+		currentCaps = BASE_CAPS;
+		const { container } = render(PreviewEncodeFallbackNote);
+		expect(note(container)).toBeNull();
+	});
+});

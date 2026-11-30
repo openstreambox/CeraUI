@@ -107,6 +107,7 @@ describe("visibility — capability is the only gate", () => {
 	] as const)("renders NOTHING for %s", (_label, preview) => {
 		currentCaps = { ...BASE_CAPS, preview };
 		const { container } = render(PreviewEncodeControl);
+		expect(testid(container, "preview-settings")).toBeNull();
 		expect(
 			container.querySelectorAll('[data-testid="preview-encode-control"]'),
 		).toHaveLength(0);
@@ -118,6 +119,7 @@ describe("visibility — capability is the only gate", () => {
 	it("renders NOTHING when the preview block is absent entirely", () => {
 		currentCaps = BASE_CAPS;
 		const { container } = render(PreviewEncodeControl);
+		expect(testid(container, "preview-settings")).toBeNull();
 		expect(
 			container.querySelectorAll('[data-testid="preview-encode-control"]'),
 		).toHaveLength(0);
@@ -126,6 +128,7 @@ describe("visibility — capability is the only gate", () => {
 	it("renders NOTHING before any capability snapshot has arrived", () => {
 		currentCaps = undefined;
 		const { container } = render(PreviewEncodeControl);
+		expect(testid(container, "preview-settings")).toBeNull();
 		expect(
 			container.querySelectorAll('[data-testid="preview-encode-control"]'),
 		).toHaveLength(0);
@@ -336,5 +339,47 @@ describe("the settings trigger", () => {
 			testid(container, "preview-settings")?.getAttribute("data-fallback"),
 		).toBe("false");
 		expect(testid(container, "preview-settings-attention")).toBeNull();
+	});
+});
+
+describe("a write in flight survives closing the popover", () => {
+	it("keeps the reopened switch disabled until the reply, so no second write is sent", async () => {
+		let settle: (value: unknown) => void = () => undefined;
+		setConfig.mockImplementation(
+			() =>
+				new Promise((resolve) => {
+					settle = resolve;
+				}),
+		);
+		const body = await renderOpen();
+		testid(body, "preview-encode-switch")?.click();
+		await tick();
+		expect(setConfig).toHaveBeenCalledTimes(1);
+
+		// Close (Escape) and reopen while the write is still pending.
+		document.dispatchEvent(
+			new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+		);
+		await tick();
+		await tick();
+		const trigger = testid(body, "preview-settings");
+		if (trigger?.getAttribute("aria-expanded") !== "true") trigger?.click();
+		await tick();
+		await tick();
+		const reopened = testid(body, "preview-encode-switch");
+		expect(
+			reopened?.hasAttribute("disabled") ||
+				reopened?.getAttribute("data-disabled") !== null,
+		).toBe(true);
+		reopened?.click();
+		await tick();
+		expect(setConfig).toHaveBeenCalledTimes(1);
+
+		settle({ success: true, applied: { previewEncode: "hardware" } });
+		await tick();
+		await tick();
+		expect(
+			testid(body, "preview-encode-switch")?.hasAttribute("disabled"),
+		).toBe(false);
 	});
 });

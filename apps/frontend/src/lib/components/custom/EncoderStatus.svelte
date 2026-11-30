@@ -17,6 +17,7 @@ import { getIsConnected } from '$lib/rpc/subscriptions.svelte';
 import { acquireHealthClock, getHealthClockTick } from '$lib/stores/device-health-history.svelte';
 import { type EncoderLoadReading, isEncoderLoadInstrumented } from '$lib/streaming/encoder-load';
 import { isMediaLoadStale } from '$lib/streaming/media-load';
+import { cn } from '$lib/utils';
 import LegacyEncoderStatus from './LegacyEncoderStatus.svelte';
 import MediaLoadHint from './MediaLoadHint.svelte';
 
@@ -48,9 +49,17 @@ $effect(() => { if (watching) return acquireHealthClock(); });
 </script>
 
 {#if barsOnly}
-	<div class="min-w-0 space-y-1" data-testid="encoder-bars-with-details">
-		<LegacyEncoderStatus {reading} {density} {compact} {headerAside} {showDecoders} />
-		<div class="flex justify-end">
+	<!-- The bars come from the legacy view, but the age of the reading is the
+	     media snapshot's: an aged or disconnected sample is muted and says so,
+	     as the table does. -->
+	<div class="min-w-0 space-y-1" data-stale={stale} data-testid="encoder-bars-with-details">
+		<div class={cn(stale && 'opacity-60')}>
+			<LegacyEncoderStatus {reading} {density} {compact} {headerAside} {showDecoders} />
+		</div>
+		<div class="flex items-center justify-end gap-3">
+			{#if stale}
+				<span class="text-muted-foreground text-xs" data-testid="encoder-bars-stale">{m['settings.mediaLoad.stale']()}</span>
+			{/if}
 			<Button
 				variant="ghost"
 				size="sm"

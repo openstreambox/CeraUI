@@ -22,7 +22,8 @@
  * this host rather than off the canvas: it is a config + status surface with no
  * involvement in the socket, the token mint or the delivery-tier ladder, so it
  * goes into that row as a settings popover, and it renders nothing at all unless
- * the board published `preview_hw_capability`.
+ * the board published `preview_hw_capability`. A reported fallback also shows as
+ * a short note under the row (`PreviewEncodeFallbackNote`), outside the popover.
  *
  * While it is open and the cockpit hands in a `placement`, `LayoutDesigner` is
  * drawn over the picture so the second input can be placed on it. The open
@@ -36,6 +37,7 @@ import PreviewCanvas from '$lib/components/preview/PreviewCanvas.svelte';
 
 import LayoutDesigner from './LayoutDesigner.svelte';
 import PreviewEncodeControl from './PreviewEncodeControl.svelte';
+import PreviewEncodeFallbackNote from './PreviewEncodeFallbackNote.svelte';
 import { previewDisclosure } from './previewDisclosure.svelte';
 
 interface Props {
@@ -92,6 +94,7 @@ function handleToggle(event: Event & { currentTarget: HTMLDetailsElement }) {
 		<PreviewCanvas
 			{actions}
 			compact
+			{notice}
 			hostActive={open}
 			overlay={open && placement !== undefined ? designer : undefined}
 			titled={false}
@@ -101,6 +104,10 @@ function handleToggle(event: Event & { currentTarget: HTMLDetailsElement }) {
 
 {#snippet actions()}
 	<PreviewEncodeControl />
+{/snippet}
+
+{#snippet notice()}
+	<PreviewEncodeFallbackNote />
 {/snippet}
 
 {#snippet designer(picture: { width: number; height: number })}

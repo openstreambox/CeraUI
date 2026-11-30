@@ -125,6 +125,15 @@ describe("LiveCockpit — closing the post-stream summary", () => {
 		expect(onCloseSummary).toHaveBeenCalledTimes(1);
 	});
 
+	it("gives the close button a full touch target", () => {
+		const { getByTestId } = cockpit({ summaryMode: true });
+		const close = getByTestId("summary-close");
+		// The hit-area overlay lifts both axes to 44 px in touch layouts and
+		// phone-width touch regions; the row is such a region.
+		expect(close.getAttribute("data-touch-target")).toBe("hit-area");
+		expect(close.closest("[data-touch-region]")).not.toBeNull();
+	});
+
 	it("makes Done the bar's primary action, not a grey secondary", () => {
 		const { getByTestId } = cockpit({ summaryMode: true });
 		const done = getByTestId("summary-done");

@@ -382,6 +382,33 @@ describe("media load — the Live page keeps the encoder bars", () => {
 		expect(screen.queryByTestId("encoder-bars-with-details")).toBeNull();
 	});
 
+	it("mutes aged bars and says the reading is not updating, like the table", () => {
+		render(EncoderStatus, {
+			reading: { ...withLegacy, simulated: false, updatedAt: 1234 - 7_000 },
+			density: "inline",
+			encodersOnly: true,
+		});
+		const wrapper = screen.getByTestId("encoder-bars-with-details");
+		expect(wrapper.getAttribute("data-stale")).toBe("true");
+		expect(screen.getByTestId("encoder-bars-stale").textContent).toBe(
+			"Last reading · not updating",
+		);
+	});
+
+	it("shows no stale notice on a fresh device reading", () => {
+		render(EncoderStatus, {
+			reading: { ...withLegacy, simulated: false, updatedAt: 1234 },
+			density: "inline",
+			encodersOnly: true,
+		});
+		expect(
+			screen
+				.getByTestId("encoder-bars-with-details")
+				.getAttribute("data-stale"),
+		).toBe("false");
+		expect(screen.queryByTestId("encoder-bars-stale")).toBeNull();
+	});
+
 	it("leaves the other mount sites on the per-block table", () => {
 		render(EncoderStatus, { reading: withLegacy, density: "inline" });
 		expect(screen.getByTestId("media-load-hint")).toBeTruthy();

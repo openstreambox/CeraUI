@@ -4,6 +4,7 @@ import type { BitrateOutput, LinkTelemetryEntry, StatusResponse } from "@ceraui/
 import type { Page, WebSocketRoute } from "@playwright/test";
 
 import { expect, test } from "./fixtures/index.js";
+import { measureHitAreas } from "./helpers/hit-area.js";
 import { endStream, ensureAuthenticated, evidencePath, navigateTo, openLiveDetails } from "./helpers/index.js";
 
 /**
@@ -805,6 +806,10 @@ test.describe("Telemetry lifecycle (clears on stop)", () => {
 		await expect(page.getByTestId("ingest-summary")).toBeVisible();
 		const close = live.getByRole("button", { name: "Close summary" });
 		await expect(close).toBeVisible();
+		// On a phone the X is a full 44 px target on both axes.
+		await page.setViewportSize({ width: 390, height: 844 });
+		const [hit] = await measureHitAreas(page, '[data-testid="summary-close"]');
+		expect(Math.min(hit?.hitWidth ?? 0, hit?.hitHeight ?? 0)).toBeGreaterThanOrEqual(44);
 		await close.click();
 		await expect(page.getByTestId("idle-cockpit")).toBeVisible({ timeout: 1_000 });
 		await expect(page.getByTestId("live-cockpit")).toHaveCount(0);

@@ -30,7 +30,11 @@ below it (`preview-encode-active` with `data-mode`), plus an honest fallback
 row (`preview-encode-fallback`) keyed on `fallback_reason.code`
 (`factory-missing` | `property-failure`, the latter naming the refused property
 verbatim). While a fallback is reported the settings button carries a warning
-dot and names the fallback, so it stays visible with the popover closed. A
+dot and names the fallback, and `PreviewEncodeFallbackNote.svelte` shows the
+fallback title and reason under the preview row in a mounted status region, so
+it stays visible and announced with the popover closed. The write in flight is
+tracked by the always-mounted control, so a switch reopened before the reply
+stays disabled. A
 start-choke-point FENCE (`streamloop/start-stream.ts`, the sole `start()`
 dispatch site) replays the persisted `previewEncode` mode to the engine before
 every stream start —

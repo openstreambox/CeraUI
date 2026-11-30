@@ -84,6 +84,8 @@ interface Props {
 	titled?: boolean;
 	/** Extra controls at the end of the toggle row (e.g. the host's settings). */
 	actions?: Snippet;
+	/** A short note under the toggle row, from the host (e.g. a reported fallback). */
+	notice?: Snippet;
 }
 
 const {
@@ -93,6 +95,7 @@ const {
 	overlay = undefined,
 	titled = true,
 	actions = undefined,
+	notice = undefined,
 }: Props = $props();
 
 type PreviewStatus =
@@ -1098,7 +1101,8 @@ const tierLabel = $derived.by(() => {
 		{:else if !enabled}
 			<p data-testid="preview-off" class="text-muted-foreground text-sm">{m["live.preview.offShort"]()}</p>
 		{/if}
-		<div class="ms-auto flex items-center gap-1">
+		<!-- gap-2: a compact action's 44 px touch overlay stops at the toggle. -->
+		<div class="ms-auto flex items-center gap-2">
 			{@render actions?.()}
 			<Button
 				class="gap-1.5 transition"
@@ -1119,6 +1123,8 @@ const tierLabel = $derived.by(() => {
 			</Button>
 		</div>
 	</div>
+
+	{@render notice?.()}
 
 	{#if enabled}
 		{#if previewUnavailable}
