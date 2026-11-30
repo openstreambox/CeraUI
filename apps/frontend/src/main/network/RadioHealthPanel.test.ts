@@ -33,13 +33,26 @@ beforeAll(() => {
 /** Opens the readings dialog and returns its body (portalled to document.body). */
 async function openDetails(view: { getByTestId: (id: string) => HTMLElement }) {
 	await fireEvent.click(view.getByTestId("radio-health-open"));
-	const details = document.body.querySelector<HTMLElement>(
-		'[data-testid="radio-health-details"]',
-	);
+	// The newest dialog: a portalled one from an earlier test can linger.
+	const details = Array.from(
+		document.body.querySelectorAll<HTMLElement>(
+			'[data-testid="radio-health-details"]',
+		),
+	).at(-1);
 	if (!details) throw new Error("readings dialog did not open");
 	const part = (id: string) =>
 		details.querySelector<HTMLElement>(`[data-testid="${id}"]`);
 	return { details, part };
+}
+
+/** Opens the dialog and its closed "Readings and sources" section. */
+async function openSources(view: { getByTestId: (id: string) => HTMLElement }) {
+	const opened = await openDetails(view);
+	const toggle = opened.part("radio-health-sources-toggle");
+	if (!toggle) throw new Error("no Readings and sources toggle");
+	await fireEvent.click(toggle);
+	await tick();
+	return opened;
 }
 
 const at = 1_700_000_000_000;
@@ -50,6 +63,15 @@ const absent: RadioMetric = {
 	technology: "unknown",
 	capturedAt: 1000,
 };
+/** A slot nothing reported, the way the backend marks it. */
+const notObserved = (unit = ""): RadioMetric => ({
+	value: null,
+	source: "not-observed",
+	unit,
+	technology: "unknown",
+	capturedAt: 0,
+	reason: "not-observed",
+});
 const known = (
 	value: number | string,
 	unit = "",
@@ -101,12 +123,15 @@ function show(record: RadioHealth, props: Record<string, unknown> = {}) {
 	};
 }
 
-test("unavailable readings and words remain visible without modem action controls", () => {
-	const { container, panel, status, chip, summary } = show(radio());
+test("readings nothing reported get no row, and nothing acts on the modem", () => {
+	const { container, panel, status, chip, summary, queryByTestId } = show(
+		radio(),
+	);
 	expect(status).toBe("unchecked");
 	expect(chip).toBe("Not checked");
 	expect(summary).toBe("Couldn’t check this time.");
-	expect(panel.textContent).toContain("Unavailable");
+	expect(panel.textContent).not.toContain("Unavailable");
+	expect(queryByTestId("radio-health-readings")).toBeNull();
 	// The one button opens the readings; nothing acts on the modem.
 	expect(container.querySelectorAll("input,select").length).toBe(0);
 	const buttons = container.querySelectorAll("button");
@@ -120,8 +145,31 @@ describe("status first", () => {
 		const { status, chip, summary, next } = show(radio(registered));
 		expect(status).toBe("ok");
 		expect(chip).toBe("OK");
-		expect(summary).toBe("No problems found.");
+		// RSRP -95 dBm on LTE and -112 dBm on 5G: the best layer is fair.
+		expect(summary).toBe("Connected. Signal fair.");
 		expect(next).toBeUndefined();
+	});
+
+	test("the OK line says the signal in one word, or that there is none yet", () => {
+		const line = (metrics: RadioHealth["metrics"]) => {
+			const view = show(radio({ ...registered, metrics }));
+			view.unmount();
+			return view.summary;
+		};
+		expect(line({ "lte.rsrp": known(-80, "dBm") })).toBe(
+			"Connected. Signal good.",
+		);
+		expect(line({ "lte.rsrp": known(-118, "dBm") })).toBe(
+			"Connected. Signal poor.",
+		);
+		expect(line({ rsrp: absent })).toBe("Connected. No signal reading yet.");
+	});
+
+	test("no reading at all says so; a failed check says it could not check", () => {
+		const none = show(radio({ capturedAt: 0 }));
+		expect(none.summary).toBe("No reading yet.");
+		none.unmount();
+		expect(show(radio()).summary).toBe("Couldn’t check this time.");
 	});
 
 	test("a refused SIM names the network and the next step", () => {
@@ -254,7 +302,7 @@ test("the card opens every raw reading and the history in a dialog", async () =>
 	expect(
 		document.body.querySelector('[data-testid="radio-health-details"]'),
 	).toBeNull();
-	const { part } = await openDetails(view);
+	const { part } = await openSources(view);
 	expect(part("radio-health-raw")?.textContent).toContain("QENG servingcell");
 	expect(part("radio-health-raw")?.textContent).toContain("LTE RSRP");
 	expect(part("radio-health-history")?.textContent).toContain("USB reset");
@@ -267,7 +315,7 @@ test("an empty generic slot is dropped once a layer reports that metric", async 
 			metrics: { rsrp: absent, ...registered.metrics },
 		}),
 	);
-	const { part } = await openDetails(view);
+	const { part } = await openSources(view);
 	const names = Array.from(
 		part("radio-health-raw")?.querySelectorAll("dt") ?? [],
 		(dt) => dt.textContent?.trim(),
@@ -337,13 +385,25 @@ describe("round two: honest status", () => {
 	});
 });
 
-test("an unavailable network value keeps the page direction", () => {
-	const { getByTestId } = show(radio());
+test("registration in words keeps the page direction; the network reads left to right", () => {
+	const { getByTestId } = show(radio(registered));
 	const cells = getByTestId("radio-health-readings").querySelectorAll("dd");
-	for (const cell of cells) expect(cell.getAttribute("dir")).toBeNull();
-	expect(
-		getByTestId("radio-health-readings").querySelector('[dir="ltr"]'),
-	).toBeNull();
+	expect(cells[0]?.textContent?.trim()).toBe("Home network");
+	expect(cells[0]?.getAttribute("dir")).toBeNull();
+	expect(cells[1]?.querySelector('[dir="ltr"]')?.textContent).toBe(
+		"5G NSA · B3 + n78",
+	);
+});
+
+test("only the readings that were taken get a row on the card", () => {
+	const view = show(
+		radio({ registration: known("home", "state", "ModemManager 3GPP") }),
+	);
+	const terms = Array.from(
+		view.getByTestId("radio-health-readings").querySelectorAll("dt"),
+		(dt) => dt.textContent?.trim(),
+	);
+	expect(terms).toEqual(["Registration"]);
 });
 
 test("details keep neighbour band, source and time, and finding evidence", async () => {
@@ -371,12 +431,12 @@ test("details keep neighbour band, source and time, and finding evidence", async
 			],
 		}),
 	);
-	const { part } = await openDetails(view);
+	const { part } = await openSources(view);
 	const neighbours = part("radio-health-neighbours")?.textContent ?? "";
 	expect(neighbours).toContain("Modem 2");
-	expect(neighbours).toContain("Sending");
-	expect(neighbours).toContain("B7");
-	expect(neighbours).toContain("tx_bytes");
+	expect(neighbours).toContain("Sending · B7");
+	expect(neighbours).not.toContain("tx_bytes");
+	expect(part("radio-health-raw")?.textContent).toContain("tx_bytes");
 	expect(part("radio-health-history")?.textContent).toContain(
 		"two-failed-path-probes",
 	);
@@ -422,17 +482,17 @@ test("the dialog leads with RSRP per layer, with bars and a word", async () => {
 	expect(signal?.textContent).toContain("-95 dBm");
 	expect(signal?.textContent).toContain("Fair");
 	expect(signal?.textContent).toContain("-112 dBm");
-	expect(signal?.textContent).toContain("Weak");
+	expect(signal?.textContent).toContain("Poor");
 	expect(signal?.querySelectorAll("svg").length).toBe(2);
 	expect(part("radio-health-timing")?.textContent).toContain("Last reading");
 });
 
 test("signal level cut-offs are inclusive at -90 and -105 dBm", async () => {
-	const { signalLevel } = await import("./radio-health-view");
-	expect(signalLevel(-90)).toBe("high");
-	expect(signalLevel(-90.5)).toBe("medium");
-	expect(signalLevel(-105)).toBe("medium");
-	expect(signalLevel(-105.5)).toBe("low");
+	const { signalGrade } = await import("./radio-health-view");
+	expect(signalGrade(-90)).toBe("good");
+	expect(signalGrade(-90.5)).toBe("fair");
+	expect(signalGrade(-105)).toBe("fair");
+	expect(signalGrade(-105.5)).toBe("poor");
 });
 
 test("limited registrations are named, never OK and never not registered", () => {
@@ -500,12 +560,14 @@ test("a serving-cell read the lease refused names its reason in words", async ()
 			},
 		}),
 	);
-	const { part } = await openDetails(view);
+	const { part } = await openSources(view);
 	const raw = part("radio-health-raw")?.textContent ?? "";
 	expect(raw).toContain(
 		"Unavailable: the modem's second AT port isn't released",
 	);
-	expect(raw).toContain("QENG servingcell · not-released");
+	// The reason is said once, in words; the source keeps its capture time.
+	expect(raw).toContain("QENG servingcell · ");
+	expect(raw).not.toContain("not-released");
 });
 
 test("every lease and read reason reads as words, never a bare token", async () => {
@@ -532,7 +594,7 @@ test("every lease and read reason reads as words, never a bare token", async () 
 				},
 			}),
 		);
-		const { part } = await openDetails(view);
+		const { part } = await openSources(view);
 		const row = Array.from(
 			part("radio-health-raw")?.querySelectorAll("dt") ?? [],
 		).find((dt) => dt.textContent?.trim() === "Serving cell")?.parentElement;
@@ -546,16 +608,24 @@ test("every lease and read reason reads as words, never a bare token", async () 
 });
 
 test("two sources with the same label both list, keyed by their metric id", async () => {
+	// Neither names a technology: a headerless QMI line, and ModemManager
+	// without a cell read.
 	const view = show(
 		radio({
 			...registered,
 			metrics: {
-				"unknown.rsrq": known(-11, "dB", "QMI NAS signal-info"),
-				"mm.rsrq": known(-12, "dB", "ModemManager Signal rsrq"),
+				"unknown.rsrq": {
+					...known(-11, "dB", "QMI NAS signal-info"),
+					technology: "unknown",
+				},
+				"mm.rsrq": {
+					...known(-12, "dB", "ModemManager Signal rsrq"),
+					technology: "unknown",
+				},
 			},
 		}),
 	);
-	const { part } = await openDetails(view);
+	const { part } = await openSources(view);
 	const rows = [
 		...(part("radio-health-raw")?.querySelectorAll("dt") ?? []),
 	].map((dt) => dt.textContent?.trim());
@@ -563,4 +633,201 @@ test("two sources with the same label both list, keyed by their metric id", asyn
 	const raw = part("radio-health-raw")?.textContent ?? "";
 	expect(raw).toContain("-11 dB");
 	expect(raw).toContain("-12 dB");
+});
+
+test("a ModemManager reading names the technology its source reported", async () => {
+	const view = show(
+		radio({
+			...registered,
+			metrics: {
+				"mm.rsrp": known(-97, "dBm", "ModemManager Signal rsrp"),
+				"mm.sinr": {
+					...known(12, "dB", "ModemManager Signal sinr"),
+					technology: "nr",
+				},
+				"mm.rsrq": {
+					...known(-12, "dB", "ModemManager Signal rsrq"),
+					technology: "unknown",
+				},
+			},
+		}),
+	);
+	const { part } = await openSources(view);
+	const rows = Array.from(
+		part("radio-health-raw")?.querySelectorAll("dt") ?? [],
+		(dt) => dt.textContent?.trim(),
+	);
+	expect(rows).toEqual(
+		expect.arrayContaining(["RSRP · LTE", "SINR · 5G", "RSRQ"]),
+	);
+	view.unmount();
+	document.body.innerHTML = "";
+});
+
+describe("the dialog in plain words", () => {
+	// Portalled dialogs from earlier tests stay in the body; start clean.
+	beforeEach(() => {
+		document.body.innerHTML = "";
+	});
+	const nsa = {
+		...registered,
+		metrics: {
+			rsrp: absent,
+			lteTxPower: known(9, "dBm", "QMI NAS tx-rx-info"),
+			"lte.rsrp": known(-89, "dBm"),
+			"lte.rsrq": known(-10, "dB"),
+			"lte.sinr": known(17, "raw"),
+			"nr.rsrp": known(-97, "dBm"),
+			"nr.sinr": known(14, "dB"),
+		},
+		neighbours: [
+			{
+				id: "2",
+				band: absent,
+				transmitting: "unknown" as const,
+				source: "interface tx_bytes delta; zero payload is not radio silence",
+				capturedAt: at,
+			},
+		],
+	} satisfies Partial<RadioHealth>;
+
+	test("signal, quality and transmit power carry units, a word and the layer", async () => {
+		const view = show(radio(nsa));
+		const { part } = await openDetails(view);
+		const signal = part("radio-health-signal")?.textContent ?? "";
+		expect(signal).toContain("-89 dBm");
+		expect(signal).toContain("Good");
+		expect(signal).toContain("-97 dBm");
+		expect(signal).toContain("Fair");
+		// LTE SINR is raw here, so LTE quality falls back to RSRQ.
+		const quality = part("radio-health-quality")?.textContent ?? "";
+		expect(quality).toMatch(/-10 dB\s*Good\s*LTE/);
+		expect(quality).toMatch(/14 dB\s*Good\s*5G/);
+		expect(quality).not.toContain("raw");
+		expect(part("radio-health-tx")?.textContent).toContain("9 dBm");
+		for (const raw of ["RSRP", "RSRQ", "SINR", "LTE TX"])
+			expect(signal).not.toContain(raw);
+	});
+
+	test("the body names no source until Readings and sources opens", async () => {
+		const view = show(radio(nsa));
+		const { part } = await openDetails(view);
+		// Closed content is either not rendered or rendered hidden.
+		const hidden = () => {
+			const raw = part("radio-health-raw");
+			return raw === null || raw.closest("[hidden]") !== null;
+		};
+		const toggle = part("radio-health-sources-toggle");
+		expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+		expect(hidden()).toBe(true);
+		for (const id of ["radio-health-signal", "radio-health-network"])
+			expect(part(id)?.textContent).not.toContain("QENG");
+		if (toggle) await fireEvent.click(toggle);
+		await tick();
+		expect(toggle?.getAttribute("aria-expanded")).toBe("true");
+		expect(hidden()).toBe(false);
+		expect(part("radio-health-raw")?.textContent).toContain("QENG servingcell");
+	});
+
+	test("an other modem with nothing seen is not listed, and no internal note shows", async () => {
+		const view = show(radio(nsa));
+		const { details, part } = await openSources(view);
+		expect(part("radio-health-neighbours")).toBeNull();
+		expect(details.textContent).not.toContain("zero payload");
+		expect(details.textContent).not.toContain("Unknown");
+		expect(part("radio-health-raw-neighbour")).toBeNull();
+		expect(part("radio-health-not-reported")).toBeNull();
+	});
+
+	test("readings nothing reported are named once, not listed as rows", async () => {
+		const view = show(
+			radio({
+				registration: known("home", "state", "ModemManager 3GPP"),
+				layer: notObserved(),
+				band: notObserved("band"),
+				metrics: { rsrq: notObserved("dB"), lteTxPower: notObserved("dBm") },
+			}),
+		);
+		const { details, part } = await openSources(view);
+		expect(details.textContent).not.toContain("Unavailable");
+		const rows = Array.from(
+			part("radio-health-raw")?.querySelectorAll("dt") ?? [],
+			(dt) => dt.textContent?.trim(),
+		);
+		expect(rows).toEqual(["Registration"]);
+		expect(part("radio-health-not-reported")?.textContent).toBe(
+			"Not reported this time: Network type, Band, RSRQ, LTE TX.",
+		);
+		expect(part("radio-health-signal")).toBeNull();
+		expect(part("radio-health-history")).toBeNull();
+	});
+
+	test("a read that ran and returned nothing keeps its source and time", async () => {
+		const view = show(
+			radio({
+				...registered,
+				metrics: {
+					...registered.metrics,
+					lteTxPower: {
+						value: null,
+						source: "QMI NAS tx-rx-info",
+						unit: "dBm",
+						technology: "lte",
+						capturedAt: at,
+					},
+				},
+			}),
+		);
+		const { part } = await openSources(view);
+		expect(part("radio-health-tx")).toBeNull();
+		const row = Array.from(
+			part("radio-health-raw")?.querySelectorAll("dt") ?? [],
+		).find((dt) => dt.textContent?.trim() === "LTE TX")?.parentElement;
+		expect(row?.textContent).toContain("Unavailable");
+		expect(row?.textContent).toMatch(/QMI NAS tx-rx-info · \S/);
+		expect(part("radio-health-not-reported")).toBeNull();
+	});
+
+	test("a neighbour's band and sending each keep their own source", async () => {
+		const view = show(
+			radio({
+				...registered,
+				neighbours: [
+					{
+						id: "2",
+						band: known("LTE B7", "band", "QENG servingcell"),
+						transmitting: "yes",
+						source:
+							"interface tx_bytes delta; zero payload is not radio silence",
+						capturedAt: at,
+					},
+				],
+			}),
+		);
+		const { part } = await openSources(view);
+		const facts = Array.from(
+			part("radio-health-raw-neighbour")?.querySelectorAll("dd > span") ?? [],
+			(span) => span.textContent?.replace(/\s+/g, " ").trim(),
+		);
+		expect(facts).toHaveLength(2);
+		expect(facts[0]).toMatch(/^LTE B7 QENG servingcell · /);
+		expect(facts[1]).toMatch(/^Sending interface tx_bytes delta · /);
+		expect(facts.join(" ")).not.toContain("zero payload");
+	});
+
+	test("each opening of the dialog starts with the sources closed", async () => {
+		const view = show(radio(registered));
+		const first = await openSources(view);
+		const toggle = () => first.part("radio-health-sources-toggle");
+		expect(toggle()?.getAttribute("aria-expanded")).toBe("true");
+		// Reopen from the card: the stretched button sits above the dialog.
+		await fireEvent.click(view.getByTestId("radio-health-open"));
+		await tick();
+		const again = Array.from(
+			document.body.querySelectorAll<HTMLElement>(
+				'[data-testid="radio-health-sources-toggle"]',
+			),
+		).at(-1);
+		expect(again?.getAttribute("aria-expanded")).toBe("false");
+	});
 });

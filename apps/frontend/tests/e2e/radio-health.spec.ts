@@ -7,7 +7,9 @@ test('cached radio observations appear in modem details and open their readings 
  const panel=page.getByTestId('radio-health').first();
  await expect(panel).toBeVisible({timeout:65000});
  await expect(panel).toContainText('Radio health');
- await expect(panel).toContainText('Unavailable');
+ await expect(panel.getByTestId('radio-health-summary')).not.toBeEmpty();
+ // A reading nothing reported gets no row on the card.
+ await expect(panel).not.toContainText('Unavailable');
  // One button opens the readings; nothing in the panel acts on the modem.
  await expect(panel.locator('input,select')).toHaveCount(0);
  await expect(panel.locator('button')).toHaveCount(1);
@@ -18,6 +20,10 @@ test('cached radio observations appear in modem details and open their readings 
  await open.click();
  const details=page.getByTestId('radio-health-details');
  await expect(details).toBeVisible();
+ // Sources stay behind their own disclosure until asked for.
+ await expect(details.getByTestId('radio-health-raw')).toBeHidden();
+ await details.getByTestId('radio-health-sources-toggle').click();
+ await expect(details.getByTestId('radio-health-raw')).toBeVisible();
  // The read-only body is a tab stop: the keyboard reaches it with Tab.
  let tabs=0;
  do {
@@ -27,7 +33,7 @@ test('cached radio observations appear in modem details and open their readings 
  await expect(details).toBeFocused();
  // Page Down then scrolls the overflowing body.
  const scroller=async()=>details.evaluate((el)=>{
-  for(let node:HTMLElement|null=el;node;node=node.parentElement){
+  for(let node:Element|null=el;node;node=node.parentElement){
    const style=getComputedStyle(node);
    if(/(auto|scroll)/.test(style.overflowY)&&node.scrollHeight>node.clientHeight) return {top:node.scrollTop,room:node.scrollHeight-node.clientHeight};
   }
