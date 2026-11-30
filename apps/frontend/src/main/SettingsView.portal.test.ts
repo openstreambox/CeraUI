@@ -46,6 +46,7 @@ vi.mock("$lib/rpc/subscriptions.svelte", () => ({
 	getConfig: () => ({ autostart: false, captive_portal_enabled: feed.enabled }),
 	getKiosk: () => undefined,
 	getTailscale: () => undefined,
+	getSsh: () => undefined,
 	getDeviceStats: () => undefined,
 }));
 
