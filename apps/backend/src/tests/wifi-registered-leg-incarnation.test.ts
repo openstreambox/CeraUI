@@ -258,7 +258,7 @@ function ingestAcross(at: ReturnType<typeof boundaryGate>) {
 	return refreshNetworkIngestInfo({
 		...defaultNetworkIngestDeps,
 		shouldUseMocks: () => false,
-		isRealDevice: async () => true,
+		canManageIngest: async () => true,
 		getSourceKinds: () => new Set(["rtmp"]),
 		probeMediamtxSrt: async () => false,
 		probeServiceActive: async (unit) => {
