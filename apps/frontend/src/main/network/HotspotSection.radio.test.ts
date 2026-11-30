@@ -57,7 +57,12 @@ it("asks for the radio in Set up, by row id, and opens the setup for it", async 
 });
 
 it("names a radio's AP in the menu with the card's words", async () => {
-	const ap = { name: "ap", password: "password", channel: "auto" };
+	const ap = {
+		name: "ap",
+		password: "password",
+		channel: "auto",
+		available_channels: { auto: { name: "Automatic" } },
+	};
 	const view = render(HotspotSection, {
 		hotspotInterfaces: [],
 		hotspotTarget: undefined,

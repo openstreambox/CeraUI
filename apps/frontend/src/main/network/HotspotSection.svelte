@@ -105,11 +105,14 @@ const CATEGORY_PROBE_PERCENT = { excellent: 80, good: 60, fair: 40, weak: 10 } a
 							disabled={!radio.incarnation}
 							onSelect={() => { onSelect?.(id); onSetup(); }}
 						>
-							<span class="min-w-0 flex-1 truncate">{hotspotRadioLabel(radio)}</span>
-							{#if hotspotIsActive(radio)}
-								<!-- The same words the card's row uses for this AP. -->
-								<span class="text-muted-foreground text-xs">{radio.transition === "activating" ? m["network.hotspot.steeringPending"]() : m["network.view.active"]()}</span>
-							{/if}
+							<span class="flex min-w-0 flex-1 flex-col">
+								<span class="truncate">{hotspotRadioLabel(radio)}</span>
+								{#if hotspotIsActive(radio)}
+									<!-- The card row's words for this AP, under the name so a long
+									     translation never squeezes the radio out. -->
+									<span class="text-muted-foreground text-xs">{radio.transition === "activating" ? m["network.hotspot.steeringPending"]() : m["network.view.active"]()}</span>
+								{/if}
+							</span>
 							<Check aria-hidden="true" class={checked ? 'size-4' : 'invisible size-4'} />
 						</DropdownMenu.Item>
 					{/each}
