@@ -669,7 +669,8 @@ rule in the maintenance probes.
   after a matching receipt) gives no verdict; the next poll's first probe
   decides. An `inactive-clean` read without this run's receipt waits out
   the same grace and is then re-probed, and the receipt re-read, before it
-  fails. The parser's `running`,
+  fails (or, for a resumed `syncing`, is released as above); a retained
+  `succeeded` re-probe keeps waiting. The parser's `running`,
   `failed` and `refused` verdicts are kept (exit 75 is `refused` on either
   lifecycle). A refusal dispatches `SYNC_REFUSED`, returning idle with persisted
   `slotSync.nextAttemptAt` and `consecutiveRefusals` before `reset-failed`.

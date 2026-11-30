@@ -2459,7 +2459,9 @@ RAUC cannot be read or reports another shape or status, there is no verdict
 this poll: the phase stays `syncing`, a warning is logged once per change of
 reason, and the next poll asks again. If RAUC shows that the receipt names the
 booted slot, the receipt is not evidence for this run and is handled like a
-non-matching one (grace, re-probe, then `slot-sync-unit-absent`); re-reading
+non-matching one (grace, re-probe, then the post-grace outcomes below:
+`slot-sync-unit-absent` for a run this process started, a release on the
+refusal back-off for a resumed one); re-reading
 that same receipt cannot defer the verdict again. The healthy record's slot
 identifies the booted slot only when its `boot_id` is this boot's. After a
 reboot with the phase still `syncing`, the new boot's healthcheck rewrites that
