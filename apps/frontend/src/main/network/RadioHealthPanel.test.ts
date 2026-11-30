@@ -543,6 +543,65 @@ test("the dialog shows the retained history, not only the broadcast sample", asy
 	expect(getRadioHealth).toHaveBeenCalled();
 });
 
+test("a reset record never shows the previous identity's retained history", async () => {
+	const sample = (offset: number) => ({
+		at: at - offset,
+		finding: {
+			kind: "unknown" as const,
+			confidence: "unknown" as const,
+			evidence: [],
+		},
+	});
+	// The retained store still holds the swapped-out SIM's history until the
+	// next poll; the broadcast already carries the reset.
+	getRadioHealth.mockResolvedValue({
+		"1": radio({
+			...registered,
+			timeline: [sample(90_000), sample(60_000), sample(30_000)],
+		}),
+	});
+	const view = show(radio({ capturedAt: 0 }));
+	const { part } = await openDetails(view);
+	await tick();
+	await Promise.resolve();
+	expect(getRadioHealth).not.toHaveBeenCalled();
+	expect(part("radio-health-history")?.querySelectorAll("li").length ?? 0).toBe(
+		0,
+	);
+});
+
+test("a swap while the dialog is open drops the history it already showed", async () => {
+	const sample = (offset: number) => ({
+		at: at - offset,
+		finding: {
+			kind: "unknown" as const,
+			confidence: "unknown" as const,
+			evidence: [],
+		},
+	});
+	getRadioHealth.mockResolvedValue({
+		"1": radio({
+			...registered,
+			timeline: [sample(90_000), sample(60_000), sample(30_000)],
+		}),
+	});
+	const open = show(radio({ ...registered, timeline: [sample(30_000)] }));
+	const opened = await openDetails(open);
+	await vi.waitFor(() =>
+		expect(
+			opened.part("radio-health-history")?.querySelectorAll("li").length,
+		).toBe(3),
+	);
+	getRadioHealth.mockClear();
+	await open.rerender({ radio: radio({ capturedAt: 0 }) });
+	await tick();
+	await Promise.resolve();
+	expect(getRadioHealth).not.toHaveBeenCalled();
+	expect(
+		opened.part("radio-health-history")?.querySelectorAll("li").length ?? 0,
+	).toBe(0);
+});
+
 test("a serving-cell read the lease refused names its reason in words", async () => {
 	const view = show(
 		radio({

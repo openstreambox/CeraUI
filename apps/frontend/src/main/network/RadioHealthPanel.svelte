@@ -94,9 +94,13 @@ let retained = $state<RadioHealth['timeline']>([]);
 $effect(() => {
 	// An identity change (a SIM or device swap) resets the record to an
 	// explicit unknown; never keep showing the previous identity's history.
-	if (radio.capturedAt === 0) retained = [];
+	// The retained store can still hold that history until the next poll, so
+	// it is not asked while the record is a reset.
+	if (radio.capturedAt === 0) {
+		retained = [];
+		return;
+	}
 	if (!detailsOpen) return;
-	void radio.capturedAt;
 	let cancelled = false;
 	rpc.modems
 		.getRadioHealth()
