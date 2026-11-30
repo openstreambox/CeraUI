@@ -1077,6 +1077,9 @@ function wifiNew(conn: MessageSocket, msg: WifiNewMessage["new"]) {
 			sameInterface() &&
 			getWifiInterfaceByMacAddress(macAddress) === wifiInterface &&
 			wifiInterface.ifname === ifname;
+		// The diversity check leaves this radio alone from the open AP's
+		// verification scan until the join has settled.
+		const choice = beginWifiOperatorChoice(macAddress);
 		return planOpenWifiJoin(msg.ssid, ifname, msg.bssid)
 			.then((open) => {
 				if (!current()) {
@@ -1090,7 +1093,8 @@ function wifiNew(conn: MessageSocket, msg: WifiNewMessage["new"]) {
 					macAddress,
 					open,
 					senderId,
-					undefined,
+					choice,
+					wifiInterface.saved[msg.ssid],
 					current,
 				);
 			})
@@ -1099,7 +1103,8 @@ function wifiNew(conn: MessageSocket, msg: WifiNewMessage["new"]) {
 				scheduleWifiDiscoveryRetry();
 				refreshRetainedJoinProfiles();
 				refuse();
-			});
+			})
+			.finally(choice.release);
 	}
 
 	// The diversity check leaves this radio alone until the join has settled
