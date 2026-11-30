@@ -13,7 +13,6 @@ import { cleanup, render } from "@testing-library/svelte";
 import { flushSync } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-let currentCaps: CapabilitiesMessage | undefined;
 let currentConfig: ConfigMessage | undefined;
 
 vi.mock("$lib/rpc/subscriptions.svelte", async () => {
@@ -21,13 +20,16 @@ vi.mock("$lib/rpc/subscriptions.svelte", async () => {
 		"../../tests/fixtures/preview-encode-status-harness.svelte"
 	);
 	return {
-		getCapabilities: () => currentCaps,
+		getCapabilities: () => harness.getHarnessCapabilities(),
 		getStatus: () => harness.getHarnessStatus(),
 		getConfig: () => currentConfig,
 	};
 });
 
-import { setHarnessRealized } from "../../tests/fixtures/preview-encode-status-harness.svelte";
+import {
+	setHarnessCapabilities,
+	setHarnessRealized,
+} from "../../tests/fixtures/preview-encode-status-harness.svelte";
 
 import PreviewEncodeFallbackNote from "./PreviewEncodeFallbackNote.svelte";
 
@@ -62,7 +64,7 @@ function note(container: HTMLElement): HTMLElement | null {
 }
 
 beforeEach(() => {
-	currentCaps = CAPABLE;
+	setHarnessCapabilities(CAPABLE);
 	setHarnessRealized(undefined);
 	currentConfig = { previewEncode: "hardware" } as ConfigMessage;
 });
@@ -89,7 +91,7 @@ describe("PreviewEncodeFallbackNote", () => {
 	});
 
 	it("renders nothing on a board without the capability", () => {
-		currentCaps = BASE_CAPS;
+		setHarnessCapabilities(BASE_CAPS);
 		const { container } = render(PreviewEncodeFallbackNote);
 		expect(note(container)).toBeNull();
 	});
@@ -111,5 +113,25 @@ describe("PreviewEncodeFallbackNote", () => {
 		flushSync();
 		expect(note(container)).toBe(region);
 		expect(region?.textContent?.trim()).toBe("");
+	});
+
+	it("announces a fallback already present when the capability arrives late", async () => {
+		// Status hydrates before capabilities: the fallback is known first.
+		setHarnessCapabilities(undefined);
+		setHarnessRealized(FALLBACK);
+		const { container } = render(PreviewEncodeFallbackNote);
+		await new Promise((resolve) => setTimeout(resolve));
+		flushSync();
+		expect(note(container)).toBeNull();
+
+		setHarnessCapabilities(CAPABLE);
+		flushSync();
+		// The region appears empty, then fills, so the change is announced.
+		expect(note(container)?.textContent?.trim()).toBe("");
+		await new Promise((resolve) => setTimeout(resolve));
+		flushSync();
+		expect(note(container)?.textContent ?? "").toMatch(
+			/fell back to software/i,
+		);
 	});
 });

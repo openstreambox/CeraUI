@@ -208,7 +208,8 @@ test.describe("Live on a phone", { tag: "@desktop-only" }, () => {
 					return {
 						offCentre: [lands(x, y - 21), lands(x, y + 21), lands(x - 21, y), lands(x + 21, y)],
 						heading: title ? lands(title.left + title.width / 2, title.top + title.height / 2) : null,
-						summary: row && summary ? summary.contains(document.elementFromPoint(x, row.getBoundingClientRect().top - 1)) : null,
+						// The summary keeps its own bottom pixel: the row's targets take none of it.
+						summary: summary ? summary.contains(document.elementFromPoint(x, summary.getBoundingClientRect().bottom - 1)) : null,
 					};
 				});
 				expect.soft(taps, where).toEqual({ offCentre: [true, true, true, true], heading: false, summary: true });
