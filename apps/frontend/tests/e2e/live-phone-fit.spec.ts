@@ -195,8 +195,8 @@ test.describe("Live on a phone", { tag: "@desktop-only" }, () => {
 				expect.soft(await pageOverflow(page), where).toBeLessThanOrEqual(0);
 				const [target] = await measureHitAreas(page, '[data-testid="live-cockpit"] [data-testid="preview-toggle"]');
 				expect.soft(Math.min(target?.hitWidth ?? 0, target?.hitHeight ?? 0), where).toBeGreaterThanOrEqual(44);
-				// A tap 21 px off centre on either axis lands on the toggle; the heading beside
-				// it and the summary 1 px above its row keep theirs.
+				// A tap 21 px off centre on either axis lands on the toggle; the Off label
+				// beside it and the summary's own bottom pixel, 8 px above the row, keep theirs.
 				const taps = await toggle.evaluate((el) => {
 					el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
 					const box = el.getBoundingClientRect();
