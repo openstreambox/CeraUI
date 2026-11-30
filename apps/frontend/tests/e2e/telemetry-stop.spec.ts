@@ -787,6 +787,34 @@ test.describe("Telemetry lifecycle (clears on stop)", () => {
 		});
 	});
 
+	test("SUMMARY CLOSE: the X beside the summary heading returns to IdleCockpit like Done", async ({
+		page,
+	}) => {
+		await setWindowNumber(page, "__ceraSummaryWindowMs", 20_000);
+
+		sendConfig();
+		desiredStreaming = true;
+		pushStatus({ is_streaming: true, linkTelemetry: { links: TWO_LINKS } });
+
+		const live = page.getByTestId("live-cockpit");
+		await expect(live).toBeVisible({ timeout: 15_000 });
+
+		desiredStreaming = false;
+		pushStatus({ is_streaming: false, linkTelemetry: null });
+
+		await expect(page.getByTestId("ingest-summary")).toBeVisible();
+		const close = live.getByRole("button", { name: "Close summary" });
+		await expect(close).toBeVisible();
+		await close.click();
+		await expect(page.getByTestId("idle-cockpit")).toBeVisible({ timeout: 1_000 });
+		await expect(page.getByTestId("live-cockpit")).toHaveCount(0);
+
+		t13Evidence.push({
+			case: "summary-x-closes",
+			result: "X beside the summary heading → idle within 1s",
+		});
+	});
+
 	test.afterAll(() => {
 		// The T13 Done-close gate evidence (separate named file from the T0 ledger).
 		const t13File = evidencePath("ler-t13.json");

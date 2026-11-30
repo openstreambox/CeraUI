@@ -17,10 +17,12 @@
  * reveals the surface: `PreviewCanvas` stays off (no engine dial) until its own
  * toggle is pressed.
  *
- * `PreviewEncodeControl` hangs off this host rather than off the canvas: it is a
- * config + status surface with no involvement in the socket, the token mint or
- * the delivery-tier ladder, and it renders nothing at all unless the board
- * published `preview_hw_capability`.
+ * The summary is the card's one "Preview" heading, so the canvas inside runs
+ * untitled: its row says "Off" beside Start preview. `PreviewEncodeControl` hangs off
+ * this host rather than off the canvas: it is a config + status surface with no
+ * involvement in the socket, the token mint or the delivery-tier ladder, so it
+ * goes into that row as a settings popover, and it renders nothing at all unless
+ * the board published `preview_hw_capability`.
  *
  * While it is open and the cockpit hands in a `placement`, `LayoutDesigner` is
  * drawn over the picture so the second input can be placed on it. The open
@@ -28,6 +30,7 @@
  */
 import { m } from '@ceraui/i18n/svelte';
 import type { CompositionConfig } from '@ceraui/rpc/schemas';
+import { ChevronDown } from '@lucide/svelte';
 
 import PreviewCanvas from '$lib/components/preview/PreviewCanvas.svelte';
 
@@ -71,19 +74,34 @@ function handleToggle(event: Event & { currentTarget: HTMLDetailsElement }) {
 
 <details
 	bind:open
-	class="bg-card rounded-xl border"
+	class="group bg-card rounded-xl border"
 	data-streaming={streaming ? 'true' : 'false'}
 	data-testid="preview-disclosure"
 	ontoggle={handleToggle}
 >
-	<summary class="cursor-pointer list-none px-4 py-3 text-base font-semibold select-none">
+	<summary
+		class="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 text-base font-semibold select-none [&::-webkit-details-marker]:hidden"
+	>
 		{m["live.modes.preview"]()}
+		<ChevronDown
+			aria-hidden="true"
+			class="text-muted-foreground size-4 shrink-0 transition-transform group-open:rotate-180 motion-reduce:transition-none"
+		/>
 	</summary>
 	<div class="px-4 pb-4">
-		<PreviewCanvas compact hostActive={open} overlay={open && placement !== undefined ? designer : undefined} />
-		<PreviewEncodeControl />
+		<PreviewCanvas
+			{actions}
+			compact
+			hostActive={open}
+			overlay={open && placement !== undefined ? designer : undefined}
+			titled={false}
+		/>
 	</div>
 </details>
+
+{#snippet actions()}
+	<PreviewEncodeControl />
+{/snippet}
 
 {#snippet designer(picture: { width: number; height: number })}
 	{#if placement !== undefined}

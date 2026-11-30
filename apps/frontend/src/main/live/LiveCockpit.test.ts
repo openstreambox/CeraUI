@@ -107,3 +107,38 @@ describe("LiveCockpit — post-stream Done button", () => {
 		expect(onCloseSummary).toHaveBeenCalledTimes(2);
 	});
 });
+
+describe("LiveCockpit — closing the post-stream summary", () => {
+	it("puts a named close button beside the summary heading", async () => {
+		const onCloseSummary = vi.fn();
+		const { getByTestId, getByRole } = cockpit({
+			summaryMode: true,
+			onCloseSummary,
+		});
+
+		const heading = getByRole("heading", { name: "Summary" });
+		const close = getByTestId("summary-close");
+		expect(close.getAttribute("aria-label")).toBe("Close summary");
+		expect(heading.parentElement?.contains(close)).toBe(true);
+
+		await fireEvent.click(close);
+		expect(onCloseSummary).toHaveBeenCalledTimes(1);
+	});
+
+	it("makes Done the bar's primary action, not a grey secondary", () => {
+		const { getByTestId } = cockpit({ summaryMode: true });
+		const done = getByTestId("summary-done");
+		expect(done.className).toContain("bg-primary");
+		expect(done.className).not.toContain("bg-secondary");
+	});
+
+	it("has no close button and keeps the Telemetry heading while live", () => {
+		const { queryByTestId, getByRole } = cockpit({
+			summaryMode: false,
+			isStreaming: true,
+			optimismState: "streaming" as StreamingOptimismState,
+		});
+		expect(queryByTestId("summary-close")).toBeNull();
+		expect(getByRole("heading", { name: "Telemetry" })).toBeTruthy();
+	});
+});

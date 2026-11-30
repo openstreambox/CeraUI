@@ -45,13 +45,15 @@ test.describe('preview hardware encode — capable board', () => {
 		await bootstrapPreviewEncode(page, { capability: true });
 		const active = page.getByTestId('preview-encode-active');
 
-		// Nothing realized → the control says so. Absent is NOT "software".
-		await expect(active).toHaveAttribute('data-mode', 'none');
+		// Nothing realized → no active line at all. Absent is NOT "software", and
+		// the popover does not spell out "not encoding" either.
+		await expect(active).toHaveCount(0);
+		await expect(page.getByTestId('preview-encode-control')).not.toContainText(/not encoding/i);
 
 		await page.getByTestId('preview-encode-switch').click();
 		await expect(page.getByTestId('preview-encode-switch')).toHaveAttribute('aria-checked', 'true');
 
-		await expect(active).toHaveAttribute('data-mode', 'none');
+		await expect(active).toHaveCount(0);
 		await expect(page.getByTestId('preview-encode-fallback')).toHaveCount(0);
 	});
 

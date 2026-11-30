@@ -183,7 +183,9 @@ test.describe("Live on a phone", { tag: "@desktop-only" }, () => {
 			// Opened by default at the 1280 px the cockpit mounts at.
 			await expect(disclosure).toHaveJSProperty("open", true);
 			const preview = disclosure.getByTestId("preview");
-			const heading = preview.getByRole("heading", { level: 2, name: copy["live.preview.title"], exact: true });
+			// The card head names the preview; the row inside says Off and Start preview.
+			const heading = disclosure.locator("summary");
+			await expect(heading).toHaveText(copy["live.modes.preview"]);
 			const toggle = preview.getByTestId("preview-toggle");
 			await expect(toggle).toHaveText(copy["live.preview.start"]);
 			for (const viewport of PHONES) {
@@ -198,8 +200,8 @@ test.describe("Live on a phone", { tag: "@desktop-only" }, () => {
 				const taps = await toggle.evaluate((el) => {
 					el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
 					const box = el.getBoundingClientRect();
-					const row = el.parentElement;
-					const title = row?.querySelector("h2")?.getBoundingClientRect();
+					const row = el.closest("[data-touch-region]");
+					const title = row?.querySelector('[data-testid="preview-off"]')?.getBoundingClientRect();
 					const summary = el.closest("details")?.querySelector("summary");
 					const lands = (x: number, y: number) => el.contains(document.elementFromPoint(x, y));
 					const [x, y] = [box.left + box.width / 2, box.top + box.height / 2];
@@ -225,7 +227,7 @@ test.describe("Live on a phone", { tag: "@desktop-only" }, () => {
 					"resize",
 					() =>
 						requestAnimationFrame(async () => {
-							const row = document.querySelector('[data-testid="preview-toggle"]')?.parentElement;
+							const row = document.querySelector('[data-testid="preview-toggle"]')?.closest("[data-touch-region]");
 							if (!row) return reject(new Error("Missing preview row"));
 							window.scrollTo(0, Math.ceil(window.scrollY + row.getBoundingClientRect().bottom + 1));
 							const put = window.scrollY;
