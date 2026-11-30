@@ -36,11 +36,11 @@ afterEach(async () => {
 		await owner.reconcileStreamSession();
 	} finally {
 		runtime.mockRestore();
+		events.resetEventEmitterForTest();
+		resetLifecycleIndicatorState();
+		updateStatus(false);
 	}
 	expect(owner.streamLiveness()).toBe("idle");
-	events.resetEventEmitterForTest();
-	resetLifecycleIndicatorState();
-	updateStatus(false);
 });
 
 function harness(
