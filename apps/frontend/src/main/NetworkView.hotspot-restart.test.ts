@@ -376,6 +376,10 @@ it("returns focus to Set up when the setup opened from an expired pick closes", 
 	// menu button with a direct one, so the opener is gone when the setup closes.
 	await pickInSetup("0");
 	const dialog = await screen.findByRole("dialog");
+	// The pick hands focus to the setup, not back to the vanished menu.
+	await waitFor(() =>
+		expect(dialog.contains(document.activeElement)).toBe(true),
+	);
 	await fireEvent.keyDown(dialog, { key: "Escape" });
 	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 	await waitFor(() =>

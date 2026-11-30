@@ -91,10 +91,11 @@ const CATEGORY_PROBE_PERCENT = { excellent: 80, good: 60, fair: 40, weak: 10 } a
 						</Button>
 					{/snippet}
 				</DropdownMenu.Trigger>
-				<DropdownMenu.Content align="end" class="min-w-48">
+				<DropdownMenu.Content align="end" aria-label={m["network.view.hotspotRadio"]()} class="min-w-48">
 					<!-- Plain items with a check, not RadioItem/Label: those would add
-					     menu parts nothing else in the app loads to the shared chunks. -->
-					<div class="text-muted-foreground px-1.5 py-1 text-xs font-medium" role="presentation">{m["network.view.hotspotRadio"]()}</div>
+					     menu parts nothing else in the app loads to the shared chunks.
+					     The menu carries the name; the visible heading is decoration. -->
+					<div aria-hidden="true" class="text-muted-foreground px-1.5 py-1 text-xs font-medium">{m["network.view.hotspotRadio"]()}</div>
 					{#each capableRadios as [id, radio] (id)}
 						{const checked = hotspotTarget?.[0] === id}
 						<DropdownMenu.Item

@@ -81,6 +81,47 @@ it("names a radio's AP in the menu with the card's words", async () => {
 	expect(view.getByTestId("hotspot-radio-1").textContent).toContain("Active");
 });
 
+it("names the menu and picks with the keyboard", async () => {
+	const select = vi.fn();
+	const setup = vi.fn();
+	const view = render(HotspotSection, {
+		hotspotInterfaces: [],
+		hotspotTarget: undefined,
+		radios: [
+			["0", onboard],
+			["1", usb],
+		],
+		onSelect: select,
+		onSetup: setup,
+	});
+	const menu = await openRadioMenu(view);
+	expect(menu.getAttribute("aria-label")).toBe("Hotspot radio");
+	await fireEvent.keyDown(view.getByTestId("hotspot-radio-1"), {
+		key: "Enter",
+	});
+	expect(select).toHaveBeenCalledWith("1");
+	expect(setup).toHaveBeenCalledOnce();
+});
+
+it("lists a radio without an incarnation but does not let it be picked", async () => {
+	const select = vi.fn();
+	const view = render(HotspotSection, {
+		hotspotInterfaces: [],
+		hotspotTarget: undefined,
+		radios: [
+			["0", onboard],
+			["1", { ...usb, incarnation: undefined }],
+		],
+		onSelect: select,
+		onSetup: vi.fn(),
+	});
+	await openRadioMenu(view);
+	const item = view.getByTestId("hotspot-radio-1");
+	expect(item.getAttribute("aria-disabled")).toBe("true");
+	await fireEvent.click(item);
+	expect(select).not.toHaveBeenCalled();
+});
+
 it("opens the setup directly for a single radio", async () => {
 	const setup = vi.fn();
 	const view = render(HotspotSection, {
