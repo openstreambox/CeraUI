@@ -2,11 +2,14 @@
 /**
  * LiveView's encoder save with values the dialog filled in (an axis the device
  * stores nothing for). The fills are never locked as pending edits, so another
- * session's value for that axis shows as soon as it arrives.
+ * session's value for that axis shows as soon as it arrives. And when the
+ * device keeps a fill out, the operator is told the shown value was not stored.
  */
 import type { StreamingSetConfigOutput } from "@ceraui/rpc/schemas";
 import { cleanup, fireEvent, render } from "@testing-library/svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { en } from "./helpers/catalog";
 
 const toast = vi.hoisted(() => ({
 	success: vi.fn(),
@@ -150,5 +153,58 @@ describe("LiveView: an encoder save with filled-in axes", () => {
 			success: true,
 			applied: { max_br: 5000, resolution: "1080p", framerate: 30 },
 		});
+	});
+
+	it("reports Saved when the device stored the filled-in values", async () => {
+		setConfig.mockResolvedValue({
+			success: true,
+			applied: { max_br: 5000, resolution: "1080p", framerate: 30 },
+		});
+		await save();
+
+		await expect
+			.poll(() => toast.success.mock.calls[0])
+			.toEqual([en.notifications.saved]);
+		expect(toast.warning).not.toHaveBeenCalled();
+	});
+
+	it("says the shown values were not stored when the device kept them out", async () => {
+		setConfig.mockResolvedValue({ success: true, applied: { max_br: 5000 } });
+		await save();
+
+		await expect
+			.poll(() => toast.warning.mock.calls[0])
+			.toEqual([en.live.encoder.fillSkipped.both]);
+		expect(toast.success).not.toHaveBeenCalled();
+	});
+
+	it("adds nothing to a change the device reverted, which stored nothing by design", async () => {
+		setConfig.mockResolvedValue({
+			success: true,
+			applied: { max_br: 5000 },
+			configChange: {
+				result: "reverted",
+				attemptId: "a1",
+				reason: "change_rejected",
+			},
+		});
+		await save();
+
+		await expect.poll(() => toast.warning.mock.calls.length).toBe(1);
+		expect(toast.warning.mock.calls[0]?.[0]).toBe(
+			`${en.live.encoder.applyPhase.reverted} ${en.live.encoder.applyPhase.reasonRejected}`,
+		);
+	});
+
+	it("names only the axis the device kept out", async () => {
+		setConfig.mockResolvedValue({
+			success: true,
+			applied: { max_br: 5000, resolution: "1080p" },
+		});
+		await save();
+
+		await expect
+			.poll(() => toast.warning.mock.calls[0])
+			.toEqual([en.live.encoder.fillSkipped.framerate]);
 	});
 });

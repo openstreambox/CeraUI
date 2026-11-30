@@ -29,7 +29,11 @@
  * Pure (no runes, no RPC, no Svelte) so it can be imported by the view and
  * unit-tested without side effects.
  */
-import type { Pipeline, StreamingSetConfigInput } from "@ceraui/rpc/schemas";
+import type {
+	Pipeline,
+	StreamingSetConfigInput,
+	StreamingSetConfigOutput,
+} from "@ceraui/rpc/schemas";
 
 import type { EncoderConfig } from "$main/dialogs/EncoderDialog.svelte";
 
@@ -119,4 +123,21 @@ export function buildEncoderSetConfig(
 	if (draft.applyNow === true) input.apply_now = true;
 
 	return input;
+}
+
+/**
+ * The filled-in axes a save sent that the device did not store. The backend
+ * echoes in `applied` every axis it wrote, so a fill missing there was kept out:
+ * another session stored a value first, the source or its signal changed, or
+ * the backend predates the directive and dropped it.
+ */
+export function fillsLeftOut(
+	input: StreamingSetConfigInput,
+	applied: StreamingSetConfigOutput["applied"],
+): ("resolution" | "framerate")[] {
+	const fill = input.unset_only;
+	if (fill === undefined) return [];
+	return (["resolution", "framerate"] as const).filter(
+		(axis) => fill[axis] !== undefined && applied?.[axis] === undefined,
+	);
 }
