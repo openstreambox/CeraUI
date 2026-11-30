@@ -1189,6 +1189,54 @@ describe("WifiCarrierWatch child lifetime", () => {
 		watch.stop();
 	});
 
+	test("a dead child leaves a radio inside its hold down, and the hold runs on", async () => {
+		const h = harness();
+		h.watch.start();
+		const first = h.children[0];
+		if (!first) throw new Error("no child");
+		first.push(`${linkLine("wlan1", ASSOCIATED, "UP", 4)}\n`);
+		await h.flush();
+		h.carrier.set("wlan1", false);
+		first.push(`${linkLine("wlan1", NO_CARRIER, "DORMANT", 4)}\n`);
+		await h.flush();
+		h.advance(CARRIER_LOSS_HOLD_MS / 2);
+		first.end();
+		await h.flush();
+		// Still down: it is no survivor for another radio's mark.
+		expect(h.down.has("wlan1")).toBe(true);
+		h.advance(CARRIER_LOSS_HOLD_MS / 2);
+		expect(h.lost.has("wlan1")).toBe(true);
+		h.watch.stop();
+	});
+
+	test("a dead child leaves a settling radio to its settle", async () => {
+		const h = harness();
+		const { watch, cleared } = counting(h);
+		watch.start();
+		const first = h.children[0];
+		if (!first) throw new Error("no child");
+		h.carrier.set("wlan0", false);
+		first.push(`${linkLine("wlan0", ASSOCIATED, "UP")}\n`);
+		first.push(`${linkLine("wlan0", NO_CARRIER, "DORMANT")}\n`);
+		await h.flush();
+		h.advance(CARRIER_LOSS_HOLD_MS);
+		h.carrier.set("wlan0", true);
+		first.push(`${linkLine("wlan0", ASSOCIATED, "UP")}\n`);
+		await h.flush();
+		h.advance(READMIT_SETTLE_MS / 2);
+		first.end();
+		await h.flush();
+		h.advance(READMIT_SETTLE_MS / 2);
+		expect(h.lost.has("wlan0")).toBe(false);
+		expect(cleared).toEqual([true]);
+		// The next child repeats the state: nothing changes.
+		h.advance(RESTART_MIN_MS);
+		h.children[1]?.push(`${linkLine("wlan0", ASSOCIATED, "UP")}\n`);
+		await h.flush();
+		expect(h.marks).toHaveLength(2);
+		watch.stop();
+	});
+
 	test("a dead child's mark on a link already back is readmitted by the sysfs check", async () => {
 		const h = harness();
 		const { watch, cleared } = counting(h);
