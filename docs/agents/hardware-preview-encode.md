@@ -34,10 +34,9 @@ dot and names the fallback, and `PreviewEncodeFallbackNote.svelte` shows the
 fallback title and reason under the preview row in a mounted status region, so
 it stays visible and announced with the popover closed. The write in flight is
 tracked by the always-mounted control, so a switch reopened before the reply
-stays disabled. A
-start-choke-point FENCE (`streamloop/start-stream.ts`, the sole `start()`
-dispatch site) replays the persisted `previewEncode` mode to the engine before
-every stream start —
+stays disabled. A start-choke-point FENCE
+(`streamloop/start-stream.ts`, the sole `start()` dispatch site) replays the
+persisted `previewEncode` mode to the engine before every stream start —
 stateless, not a dirty flag, so an engine restarted mid-idle by systemd still
 gets re-told the operator's preference on the next start.
 
