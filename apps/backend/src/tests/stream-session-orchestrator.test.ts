@@ -139,28 +139,51 @@ describe("stream session orchestrator", () => {
 		expect(terminal).toEqual([]);
 	});
 
-	test("a start no longer wanted at admission is cancelled before it launches", async () => {
+	test("a start that stops being wanted during the link-teardown wait is cancelled at admission", async () => {
 		let launches = 0;
+		let wanted = true;
+		let release: () => void = () => {};
+		let teardown: Promise<void> | undefined = new Promise<void>((resolve) => {
+			release = () => {
+				teardown = undefined;
+				resolve();
+			};
+		});
 		const orchestrator = createStreamSessionOrchestrator({
 			createAttemptId: attemptIds(),
 			setStreamingStatus: () => {},
 			stopRuntime: async () => {},
 			queryRuntime: async () => "idle",
+			linkTeardown: {
+				settled: () => teardown,
+				beginWait: () => () => {},
+				budgetMs: 10_000,
+			},
 		});
-		const result = await orchestrator.start({
+		const starting = orchestrator.start({
 			origin: "restoration",
-			stillWanted: () => false,
+			stillWanted: () => wanted,
 			launch: async () => {
 				launches += 1;
 			},
 		});
-		expect(result).toEqual({ result: "cancelled", attemptId: "attempt-1" });
+		await settleMicrotasks();
+		// Wanted when the start was asked; a reconnect window takes over while
+		// the start waits for the teardown.
+		wanted = false;
+		release();
+		expect(await starting).toEqual({
+			result: "cancelled",
+			attemptId: "attempt-1",
+		});
 		expect(launches).toBe(0);
+		// Still wanted at admission: it starts.
+		wanted = true;
 		expect(
 			(
 				await orchestrator.start({
 					origin: "restoration",
-					stillWanted: () => true,
+					stillWanted: () => wanted,
 					launch: async () => {
 						launches += 1;
 					},

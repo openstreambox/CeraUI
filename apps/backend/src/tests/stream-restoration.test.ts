@@ -838,17 +838,24 @@ describe("a failed attempt goes on in the reconnect window", () => {
 		});
 		await runStreamRestoration(h.deps);
 		const handed = h.handed[0];
-		expect(handed?.receiver()).toBe("relay-a.example.net");
-		await (handed?.retry as RestorationRetry)(() => true);
-		expect(handed?.receiver()).toBe("relay-b.example.net");
+		if (handed === undefined) throw new Error("nothing was handed over");
+		expect(handed.receiver()).toBe("relay-a.example.net");
+		await handed.retry(() => true);
+		expect(handed.receiver()).toBe("relay-b.example.net");
 	});
 
-	test("a window that opens while the run reads the engine wins: nothing is spent or published", async () => {
+	test("a window that opens during the read that reaches the deadline wins: nothing is spent or published", async () => {
 		plant();
+		let reads = 0;
 		const h = harness({
 			runtimeStates: ["unknown"],
 			reconnect: true,
-			onRuntimeState: () => h.setWindowOpen(true),
+			// pollIntervalMs 1 s, unknownDeadlineMs 10 s, one second per wait:
+			// the eleventh read is the one a give-up would follow.
+			onRuntimeState: () => {
+				reads += 1;
+				if (reads === 11) h.setWindowOpen(true);
+			},
 		});
 		expect(await runStreamRestoration(h.deps)).toEqual({
 			result: "blocked",
