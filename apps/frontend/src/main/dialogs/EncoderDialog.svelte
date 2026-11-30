@@ -174,6 +174,7 @@ import {
 	routeCopy,
 	routeReasonKey,
 } from '$lib/streaming/outputFormat';
+import { findSourceById } from '$lib/streaming/sourceSummary';
 import {
 	probedCapsFromSources,
 	uvcH265SourcesFromSources,
@@ -388,9 +389,9 @@ $effect(() => {
 // drives the read-only context line AND the capability axes below. When no source
 // is set (config lacking `source`/`pipeline`, e.g. a federated mount) it is
 // undefined and the axes fall back to the platform-coarse offering — no throw.
-const activeSource = $derived(
-	sourcesMessage?.sources.find((source) => source.id === savedConfig?.source),
-);
+// A camera a replug renumbered is still found through the ids the backend proved
+// it answered to before (`previousIds`), as the save path resolves it.
+const activeSource = $derived(findSourceById(savedConfig?.source, sourcesMessage?.sources));
 
 // ── The route line: what the device does with the picture ───────────────────
 // Live it reports the engine's own answer; before start it follows the saved

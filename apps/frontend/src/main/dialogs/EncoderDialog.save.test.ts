@@ -578,6 +578,22 @@ describe("EncoderDialog — an axis with nothing stored is written on Save", () 
 		).toBeNull();
 	});
 
+	it("writes the resolution for a camera that came back under a new id", async () => {
+		// A replug renumbered the camera; the backend publishes the stored id as an
+		// alias on the new row and resolves the save through it.
+		reactiveSources.value = {
+			hardware: "rk3588",
+			sources: [{ ...CAMERA, id: "cam-h265-b", previousIds: ["cam-h265"] }],
+		} as SourcesMessage;
+		reactiveConfig.value = { ...SAVED, resolution: undefined } as never;
+		const onSave = mount();
+		expect(await saveRequest(onSave)).toEqual({
+			resolution: "1080p",
+			unset_only: ["resolution"],
+			encode_seen: { source: "cam-h265", resolution: null, framerate: 30 },
+		});
+	});
+
 	it("writes nothing for an unplugged camera with neither axis stored", async () => {
 		reactiveSources.value = {
 			hardware: "rk3588",
