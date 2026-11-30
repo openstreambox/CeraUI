@@ -127,7 +127,9 @@ const {
 			<p class="text-muted-foreground text-xs font-medium tracking-wide uppercase">
 				{m["hud.encoder"]()}
 			</p>
-			<EncoderStatus density="inline" reading={encoderLoad} />
+			<!-- The Live page keeps the two encoder bars; the per-block media table
+			     opens from Media details. -->
+			<EncoderStatus density="inline" encodersOnly reading={encoderLoad} />
 		</div>
 	{/if}
 </section>
