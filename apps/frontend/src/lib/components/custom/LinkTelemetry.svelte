@@ -1,13 +1,17 @@
 <!--
-  LinkTelemetry.svelte — per-link srtla_send telemetry (RTT / NAK / weight).
+  LinkTelemetry.svelte — per-link srtla_send telemetry (RTT / NAK / share /
+  headroom).
 
-  Renders the three values for one bonded link, sourced from the backend's
-  `status.linkTelemetry` feed (see link-telemetry.ts). Three states:
+  Renders the four values for one bonded link, sourced from the backend's
+  `status.linkTelemetry` feed (see link-telemetry.ts). Share is the link's
+  measured part of the bytes sent (`$lib/streaming/link-standby`); headroom is
+  the sender's `weight_percent`, its score for where it can send next, which is
+  high on an idle link and is never the traffic split. Three states:
     • live   — fresh values, a brief phosphor-lime pulse on each change
     • stale  — dimmed values + a stale Badge marker
     • nodata — `entry` is null/absent: every value reads "--", same row height
 
-  The three cells are ALWAYS rendered (placeholder "--" when no data) so the
+  The four cells are ALWAYS rendered (placeholder "--" when no data) so the
   card height never shifts between the empty and populated states.
 -->
 <script lang="ts">
@@ -20,23 +24,27 @@ import { cn } from '$lib/utils';
 
 interface Props {
 	entry: LinkTelemetryEntry | undefined;
+	/** The link's measured share of the bond's bytes, percent; `null` when unknown. */
+	share?: number | null;
 	/** The telemetry FEED has not arrived yet — render a skeleton, not a "--" flicker. */
 	loading?: boolean;
 	class?: string;
 }
 
-const { entry, loading = false, class: className = undefined }: Props = $props();
+const { entry, share = null, loading = false, class: className = undefined }: Props = $props();
 
 const PLACEHOLDER = '--';
 
 const hasData = $derived(entry != null);
 const stale = $derived(entry?.stale === true);
 
-// weight_percent is a normalized share (0-100; 100 only for a lone link), and
-// rtt_ms=0 is valid — render every real value as-is, never coerce to "--".
+// weight_percent is the sender's normalized score (0-100; 100 only for a lone
+// link), and rtt_ms=0 is valid — render every real value as-is, never coerce
+// to "--". Share is "--" whenever it is unknown (no rate, stale, silent bond).
 const rtt = $derived(hasData ? `${entry?.rtt_ms} ${m["units.ms"]()}` : PLACEHOLDER);
 const nak = $derived(hasData ? String(entry?.nak_count) : PLACEHOLDER);
-const weight = $derived(hasData ? `${entry?.weight_percent}%` : PLACEHOLDER);
+const shareText = $derived(hasData && share !== null ? `${share}%` : PLACEHOLDER);
+const headroom = $derived(hasData ? `${entry?.weight_percent}%` : PLACEHOLDER);
 </script>
 
 <dl
@@ -45,7 +53,7 @@ const weight = $derived(hasData ? `${entry?.weight_percent}%` : PLACEHOLDER);
 	data-loading={loading ? 'true' : 'false'}
 	aria-busy={loading}
 	class={cn(
-		'grid grid-cols-3 gap-x-3 gap-y-0.5 transition-opacity',
+		'grid grid-cols-4 gap-x-3 gap-y-0.5 transition-opacity',
 		stale && 'opacity-50',
 		className,
 	)}
@@ -89,24 +97,42 @@ const weight = $derived(hasData ? `${entry?.weight_percent}%` : PLACEHOLDER);
 
 	<div class="flex min-w-0 flex-col">
 		<dt class="text-muted-foreground text-[10px] uppercase tracking-wide">
-			{m["network.view.weight"]()}
+			{m["network.view.share"]()}
 		</dt>
 		{#if loading}
 			<dd aria-busy="true"><Skeleton class="mt-0.5 h-3.5 w-10" /></dd>
 		{:else}
-			{#key weight}
+			{#key shareText}
+				<dd
+					data-testid="link-share"
+					class={cn('value font-mono text-xs tabular-nums', hasData && share !== null ? 'text-foreground' : 'text-muted-foreground')}
+				>
+					{shareText}
+				</dd>
+			{/key}
+		{/if}
+	</div>
+
+	<div class="flex min-w-0 flex-col">
+		<dt class="text-muted-foreground text-[10px] uppercase tracking-wide">
+			{m["network.view.headroom"]()}
+		</dt>
+		{#if loading}
+			<dd aria-busy="true"><Skeleton class="mt-0.5 h-3.5 w-10" /></dd>
+		{:else}
+			{#key headroom}
 				<dd
 					data-testid="link-weight"
 					class={cn('value font-mono text-xs tabular-nums', hasData ? 'text-foreground' : 'text-muted-foreground')}
 				>
-					{weight}
+					{headroom}
 				</dd>
 			{/key}
 		{/if}
 	</div>
 
 	{#if stale}
-		<div class="col-span-3 mt-0.5">
+		<div class="col-span-4 mt-0.5">
 			<Badge variant="stale" data-stale-interface={entry?.iface} />
 		</div>
 	{/if}

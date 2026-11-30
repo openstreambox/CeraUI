@@ -26,8 +26,15 @@ export interface SessionSampleLink {
 	rtt: number;
 	/** Cumulative NAK counter at sample time (monotonic per link). */
 	nak: number;
-	/** Bond weight share at sample time, percent. */
+	/**
+	 * The sender's `weight_percent` at sample time: its score for where it can
+	 * send next (high on an idle link), not a traffic share.
+	 */
 	weight: number;
+	/** The link's cumulative wire bytes at sample time; absent when unknown. */
+	bytes?: number;
+	/** The link's measured wire rate at sample time, bits/s; absent when unknown. */
+	bitrate?: number;
 }
 
 /** One sampled instant of a streaming session. */
@@ -56,8 +63,13 @@ export interface SessionLinkRollup {
 	link_id?: string | undefined;
 	/** Percent of samples the link was present and fresh (0–100, integer). */
 	uptimePercent: number;
-	/** Mean bond weight share while the link was present (0–100, integer). */
-	contribution: number;
+	/**
+	 * The link's measured share of the bytes the bond sent this session
+	 * (0–100, integer), from the per-link byte counters, else from the summed
+	 * per-second rates. `null` when the session reported neither: the
+	 * sender's score is never a stand-in for it.
+	 */
+	contribution: number | null;
 	/** Total NAKs observed (peak of the monotonic cumulative counter). */
 	nakTotal: number;
 	/** Mean RTT while the link was present, ms (rounded). */
@@ -104,6 +116,86 @@ function asCumulativeBytes(value: unknown): number | undefined {
 		: undefined;
 }
 
+/** A measured rate, or `undefined` when it is genuinely unknown. */
+function asRate(value: unknown): number | undefined {
+	return typeof value === "number" && Number.isFinite(value) && value >= 0
+		? value
+		: undefined;
+}
+
+function withKnown<K extends string>(
+	key: K,
+	value: number | undefined,
+): { [P in K]?: number } {
+	return (value === undefined ? {} : { [key]: value }) as { [P in K]?: number };
+}
+
+/**
+ * Each link's measured share of what the bond sent this session, percent.
+ *
+ * Bytes first: per link, the growth of its cumulative counter between
+ * consecutive samples it appears in (a counter that went backwards restarted,
+ * so its new value is what it sent since). That needs every link to report a
+ * counter in every sample it appears in, else the shares would compare unlike
+ * things. Otherwise each link's part of the summed per-second rates, over
+ * samples whose every fresh link reports a rate (time-weighted, like bytes).
+ * Neither: no share (`null`).
+ */
+function sessionShares(
+	samples: ReadonlyArray<SessionSample>,
+	keys: readonly string[],
+): Map<string, number | null> {
+	const shares = new Map<string, number | null>(keys.map((k) => [k, null]));
+
+	const counted = samples.every((s) =>
+		s.links.every((l) => l.bytes !== undefined),
+	);
+	if (counted) {
+		const sent = new Map<string, number>();
+		const last = new Map<string, number>();
+		for (const s of samples) {
+			for (const l of s.links) {
+				const key = sessionLinkKey(l);
+				const bytes = l.bytes as number;
+				const prev = last.get(key);
+				if (prev !== undefined) {
+					sent.set(
+						key,
+						(sent.get(key) ?? 0) + (bytes >= prev ? bytes - prev : bytes),
+					);
+				}
+				last.set(key, bytes);
+			}
+		}
+		const total = [...sent.values()].reduce((a, b) => a + b, 0);
+		if (total > 0) {
+			for (const key of keys) {
+				shares.set(key, Math.round(((sent.get(key) ?? 0) / total) * 100));
+			}
+			return shares;
+		}
+	}
+
+	const sums = new Map<string, number>();
+	let total = 0;
+	for (const s of samples) {
+		const fresh = s.links.filter((l) => !l.stale);
+		if (fresh.length === 0 || fresh.some((l) => l.bitrate === undefined))
+			continue;
+		for (const l of fresh) {
+			const key = sessionLinkKey(l);
+			const bps = l.bitrate as number;
+			sums.set(key, (sums.get(key) ?? 0) + bps);
+			total += bps;
+		}
+	}
+	if (total <= 0) return shares;
+	for (const key of keys) {
+		shares.set(key, Math.round(((sums.get(key) ?? 0) / total) * 100));
+	}
+	return shares;
+}
+
 /**
  * Build a {@link SessionSample} from measured bitrate and a telemetry frame's
  * link diagnostics. Missing rates and byte counts never collapse to zero.
@@ -120,6 +212,8 @@ export function createSample(
 					| "rtt_ms"
 					| "nak_count"
 					| "weight_percent"
+					| "bytes_sent_total"
+					| "bitrate_bps"
 				>
 		  >
 		| undefined,
@@ -143,6 +237,8 @@ export function createSample(
 			rtt: asCount(l.rtt_ms),
 			nak: asCount(l.nak_count),
 			weight: asCount(l.weight_percent),
+			...withKnown("bytes", asCumulativeBytes(l.bytes_sent_total)),
+			...withKnown("bitrate", asRate(l.bitrate_bps)),
 		})),
 	};
 }
@@ -207,12 +303,13 @@ export function computeSessionRollup(
 		}
 	}
 
+	const shares = sessionShares(samples, [...observed.keys()]);
+
 	let dropCount = 0;
 	const links: SessionLinkRollup[] = Array.from(observed, ([key, latest]) => {
 		let upSamples = 0;
 		let wasUp = false;
 		let presentSamples = 0;
-		let weightSum = 0;
 		let rttSum = 0;
 		let nakTotal = 0;
 		for (let i = 0; i < samples.length; i++) {
@@ -227,7 +324,6 @@ export function computeSessionRollup(
 
 			if (link !== undefined) {
 				presentSamples++;
-				weightSum += asCount(link.weight);
 				rttSum += asCount(link.rtt);
 				if (link.nak > nakTotal) nakTotal = asCount(link.nak);
 			}
@@ -236,8 +332,7 @@ export function computeSessionRollup(
 			iface: latest.iface,
 			...(latest.link_id ? { link_id: latest.link_id } : {}),
 			uptimePercent: Math.round((upSamples / sampleCount) * 100),
-			contribution:
-				presentSamples > 0 ? Math.round(weightSum / presentSamples) : 0,
+			contribution: shares.get(key) ?? null,
 			nakTotal,
 			avgRtt: presentSamples > 0 ? Math.round(rttSum / presentSamples) : 0,
 		};
@@ -288,7 +383,7 @@ export function rollupToCsv(rollup: SessionRollup): string {
 		"iface,uptime_percent,contribution_percent,nak_total,avg_rtt_ms",
 		...rollup.links.map(
 			(l) =>
-				`${csvField(l.iface)},${csvField(l.uptimePercent)},${csvField(l.contribution)},${csvField(l.nakTotal)},${csvField(l.avgRtt)}`,
+				`${csvField(l.iface)},${csvField(l.uptimePercent)},${csvField(l.contribution ?? "")},${csvField(l.nakTotal)},${csvField(l.avgRtt)}`,
 		),
 	];
 	return lines.join("\n");

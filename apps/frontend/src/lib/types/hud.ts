@@ -67,6 +67,12 @@ export interface LinkSignal {
 	isConnected: boolean;
 	isStale: boolean;
 	/**
+	 * The sender counts the link as connected but keeps it in reserve: it sends
+	 * almost none of the stream while other links carry it
+	 * (`$lib/streaming/link-standby`). Only while streaming.
+	 */
+	isStandby?: boolean;
+	/**
 	 * Stream-gated throughput in kbps — zeroed while idle so the HUD never
 	 * persists a bitrate from the last session (Live-Data Discipline, T6).
 	 */

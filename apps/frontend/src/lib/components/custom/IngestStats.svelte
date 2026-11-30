@@ -21,6 +21,7 @@ import { Activity, AlertTriangle, Clock, Download, TrendingUp, Upload } from '@l
 import { untrack } from 'svelte';
 
 import Badge from '$lib/components/custom/Badge.svelte';
+import InfoPopover from '$lib/components/custom/InfoPopover.svelte';
 import {
 	createLinkViewCache,
 	type IngestLink,
@@ -33,8 +34,10 @@ import {
 	SPARK_W,
 } from '$lib/components/custom/ingest-link-view';
 import LinkCarryingNote from '$lib/components/custom/LinkCarryingNote.svelte';
+import LinkStandbyBadge from '$lib/components/custom/LinkStandbyBadge.svelte';
 import { Button } from '$lib/components/ui/button';
 import { createSessionLinkNames } from '$lib/helpers/session-link-names';
+import { isStandbyRow, linkSharePercent } from '$lib/streaming/link-standby';
 import {
 	computeSessionRollup,
 	createSample,
@@ -74,9 +77,10 @@ const links = $derived<LinkTelemetryEntry[]>(telemetry?.links ?? []);
 const projected = $derived(rows ?? projectIngestLinks(links, [], linkName ? { label: linkName } : undefined));
 const hasLinks = $derived(links.length > 0);
 
-// Bond-level rollups across every reported uplink.
+// Bond-level rollups across every reported uplink. Headroom (the sender's
+// `weight_percent`, its score for where it can send next) has no total: summed
+// it only ever reads 100 %, which looked like a traffic split it never was.
 const totalNak = $derived(links.reduce((sum, link) => sum + link.nak_count, 0));
-const totalWeight = $derived(links.reduce((sum, link) => sum + link.weight_percent, 0));
 
 // The sender's own cumulative byte counter, NOT a sum over `links` — a link
 // dropped by an IP-list reload leaves the array while its bytes stay counted,
@@ -99,10 +103,11 @@ const transferred = $derived(
 // cell keeps its flex minimum, its longest unbreakable word (a 15-character
 // interface name is 108 px at text-xs), so when it and the three fixed reading
 // tracks no longer fit side by side, the readings drop below the name and stay
-// in their columns at the line's end. Allocation is 5rem for ALLOCATION (74 px).
+// in their columns at the line's end. Share is 4rem for PARCELA (60 px),
+// Headroom 5rem for SPIELRAUM and HEADROOM (about 74 px).
 const LIVE_LINE = 'flex flex-wrap items-center gap-x-3 gap-y-1';
 const LINK_CELL = 'flex-1';
-const READINGS = 'ms-auto grid shrink-0 grid-cols-[3.5rem_3rem_5rem] gap-x-3 text-end';
+const READINGS = 'ms-auto grid shrink-0 grid-cols-[3.5rem_3rem_4rem_5rem] gap-x-3 text-end';
 
 // Per-link RTT-trend derivation — constants, math, and the memoizing cache — lives
 // in `ingest-link-view.ts` (pure + unit-testable). RING_CAPACITY bounds the ring
@@ -300,6 +305,14 @@ function exportCsv(): void {
 			>
 				{m["live.ingest.linkCount"]({ count: links.length })}
 			</span>
+			<!-- One explanation for the whole table: Headroom is the sender's score,
+			     high on an idle link, and reads as the traffic split otherwise. -->
+			<InfoPopover
+				class="-my-2 sm:my-0"
+				testId="ingest-readings-info"
+				title={m["network.view.linkReadingsTitle"]()}
+				body={m["network.view.linkReadingsBody"]()}
+			/>
 		{/if}
 	</div>
 
@@ -456,7 +469,7 @@ function exportCsv(): void {
 							>
 								<div
 									class="bg-primary h-full rounded-full"
-									style={`width:${link.contribution}%`}
+									style={`width:${link.contribution ?? 0}%`}
 								></div>
 							</div>
 							<span
@@ -532,7 +545,8 @@ function exportCsv(): void {
 			<span class={READINGS}>
 				<span>{m["live.ingest.rtt"]()}</span>
 				<span>{m["live.ingest.nak"]()}</span>
-				<span>{m["live.ingest.allocation"]()}</span>
+				<span>{m["network.view.share"]()}</span>
+				<span>{m["network.view.headroom"]()}</span>
 			</span>
 		</div>
 
@@ -541,10 +555,13 @@ function exportCsv(): void {
 		<ul role="list">
 			{#each linkViews as view (view.key)}
 				{const link = $derived(view.link)}
+				{const standby = $derived(isStandbyRow(link, telemetry))}
+				{const share = $derived(linkSharePercent(link, telemetry))}
 				<li
 					data-testid="ingest-row"
 					data-iface={link.iface}
 					data-stale={link.stale ? 'true' : 'false'}
+					data-standby={standby ? 'true' : 'false'}
 					data-health={view.degraded ? 'degraded' : 'healthy'}
 					class={cn(
 						'border-b py-2 transition-opacity last:border-b-0',
@@ -576,6 +593,12 @@ function exportCsv(): void {
 							<span data-testid="ingest-nak" class="text-foreground truncate font-mono tabular-nums">
 								{link.nak_count}
 							</span>
+							<span
+								data-testid="ingest-share"
+								class={cn('truncate font-mono tabular-nums', share === null ? 'text-muted-foreground' : 'text-foreground')}
+							>
+								{share === null ? EM_DASH : `${share}%`}
+							</span>
 							<span data-testid="ingest-weight" class="text-foreground truncate font-mono tabular-nums">
 								{link.weight_percent}%
 							</span>
@@ -583,7 +606,7 @@ function exportCsv(): void {
 					</div>
 					<LinkCarryingNote
 						class="mt-1 ps-4"
-						show={link.carrying === false && !link.stale}
+						show={!standby && link.carrying === false && !link.stale}
 						iface={link.iface}
 					/>
 
@@ -633,8 +656,10 @@ function exportCsv(): void {
 						</svg>
 						<!-- The trend pill judges round trips; with nothing going out on
 						     the link, "Stable" would be the wrong word, so the line above
-						     speaks for it. -->
-						{#if link.carrying !== false || link.stale}
+						     speaks for it, or Standby for a link kept in reserve. -->
+						{#if standby}
+							<LinkStandbyBadge class="font-mono uppercase tracking-wide" iface={link.iface} />
+						{:else if link.carrying !== false || link.stale}
 							<span
 								data-testid="ingest-health"
 								data-iface={link.iface}
@@ -673,9 +698,8 @@ function exportCsv(): void {
 				<span data-testid="ingest-total-nak" class="text-foreground font-mono font-bold tabular-nums">
 					{totalNak}
 				</span>
-				<span data-testid="ingest-total-weight" class="text-foreground font-mono font-bold tabular-nums">
-					{totalWeight}%
-				</span>
+				<span aria-hidden="true">&nbsp;</span>
+				<span aria-hidden="true">&nbsp;</span>
 			</span>
 		</div>
 

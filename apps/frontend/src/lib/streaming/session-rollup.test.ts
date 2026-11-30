@@ -17,8 +17,8 @@ import {
  *
  * Drives a deterministic mock session (a known sequence of telemetry samples),
  * stops it (computeSessionRollup), and asserts the summary metrics — including
- * the T7 diagnostic fold: session duration plus per-link contribution (avg
- * weight share), NAK total, and average RTT. Then locks the JSON/CSV export
+ * the T7 diagnostic fold: session duration plus per-link contribution (the
+ * measured share of what the bond sent), NAK total, and average RTT. Then locks the JSON/CSV export
  * shape, and finally guards that neither the rollup module nor its consumer
  * component reaches for any cloud/platform network surface.
  */
@@ -28,9 +28,11 @@ function link(
 	stale: boolean,
 	rtt: number,
 	nak: number,
-	weight: number,
+	share: number,
 ): SessionSampleLink {
-	return { iface, stale, rtt, nak, weight };
+	// The measured rate carries the share; the sender's score runs the other
+	// way (high on an idle link), so a rollup that read it would fail here.
+	return { iface, stale, rtt, nak, weight: 100 - share, bitrate: share * 1000 };
 }
 
 function sample(
@@ -79,14 +81,14 @@ describe("computeSessionRollup — mock session", () => {
 		expect(rollup.dropCount).toBe(1);
 	});
 
-	it("folds per-link contribution (avg weight share), NAK total, and avg RTT", () => {
+	it("folds per-link contribution (measured share), NAK total, and avg RTT", () => {
 		const rollup = computeSessionRollup(SESSION);
 
 		expect(rollup.links).toEqual([
 			{
 				iface: "eth0",
 				uptimePercent: 100,
-				// weight avg (50+50+100+100)/4 = 75; rtt avg (10+12+14+16)/4 = 13.
+				// rates 50+50+100+100 of 400 sent = 75; rtt avg (10+12+14+16)/4 = 13.
 				contribution: 75,
 				nakTotal: 1,
 				avgRtt: 13,
@@ -94,7 +96,8 @@ describe("computeSessionRollup — mock session", () => {
 			{
 				iface: "wlan0",
 				uptimePercent: 50,
-				// weight avg (50+50+0+0)/4 = 25; rtt avg (20+24+40+50)/4 = 33.5 → 34.
+				// rates 50+50 of 400 (stale samples send nothing) = 25; rtt avg
+				// (20+24+40+50)/4 = 33.5 → 34.
 				contribution: 25,
 				nakTotal: 5,
 				avgRtt: 34,
@@ -103,8 +106,9 @@ describe("computeSessionRollup — mock session", () => {
 	});
 
 	it("averages contribution/RTT only over samples the link was present", () => {
-		// wlan0 is absent for the middle sample: its contribution + avgRtt are the
-		// mean over the two present samples, not diluted by the absence. avgRtt
+		// wlan0 is absent for the middle sample: its avgRtt is the mean over the
+		// two present samples, not diluted by the absence; its share is what it
+		// sent (30+10) of everything sent (70+80+90+30+10) = 14 %. avgRtt
 		// (41+60)/2 = 50.5 rounds to 51 (guards the Math.round at the RTT boundary).
 		const diag: SessionSample[] = [
 			sample(5000, 1000, [
@@ -124,14 +128,14 @@ describe("computeSessionRollup — mock session", () => {
 			{
 				iface: "eth0",
 				uptimePercent: 100,
-				contribution: 80,
+				contribution: 86,
 				nakTotal: 7,
 				avgRtt: 25,
 			},
 			{
 				iface: "wlan0",
 				uptimePercent: 67,
-				contribution: 20,
+				contribution: 14,
 				nakTotal: 4,
 				avgRtt: 51,
 			},
@@ -167,14 +171,14 @@ describe("computeSessionRollup — mock session", () => {
 			{
 				iface: "wlan0",
 				uptimePercent: 50,
-				contribution: 60,
+				contribution: 100,
 				nakTotal: 0,
 				avgRtt: 30,
 			},
 			{
 				iface: "lte0",
 				uptimePercent: 0,
-				contribution: 40,
+				contribution: 0,
 				nakTotal: 0,
 				avgRtt: 60,
 			},
@@ -252,14 +256,14 @@ describe("computeSessionRollup — edge cases", () => {
 			{
 				iface: "eth0",
 				uptimePercent: 100,
-				contribution: 50,
+				contribution: 100,
 				nakTotal: 0,
 				avgRtt: 10,
 			},
 			{
 				iface: "wlan0",
 				uptimePercent: 0,
-				contribution: 50,
+				contribution: 0,
 				nakTotal: 3,
 				avgRtt: 20,
 			},
@@ -268,8 +272,8 @@ describe("computeSessionRollup — edge cases", () => {
 
 	it("reports 0% uptime and no drops when every link is stale all session", () => {
 		// A link that is never up cannot transition up→down, so dropCount stays 0
-		// even though both links carry the whole session stale. Contribution/RTT
-		// still fold over presence (present-but-stale still counts as present).
+		// even though both links carry the whole session stale. RTT still folds
+		// over presence; a share needs a fresh measured rate, so there is none.
 		const allStale: SessionSample[] = [
 			sample(3000, 0, [
 				link("eth0", true, 5, 0, 50),
@@ -293,14 +297,14 @@ describe("computeSessionRollup — edge cases", () => {
 			{
 				iface: "eth0",
 				uptimePercent: 0,
-				contribution: 50,
+				contribution: null,
 				nakTotal: 0,
 				avgRtt: 5,
 			},
 			{
 				iface: "wlan0",
 				uptimePercent: 0,
-				contribution: 50,
+				contribution: null,
 				nakTotal: 0,
 				avgRtt: 5,
 			},
@@ -369,14 +373,14 @@ describe("computeSessionRollup — edge cases", () => {
 			{
 				iface: "eth0",
 				uptimePercent: 33,
-				contribution: 50,
+				contribution: 33,
 				nakTotal: 0,
 				avgRtt: 20,
 			},
 			{
 				iface: "wlan0",
 				uptimePercent: 67,
-				contribution: 50,
+				contribution: 67,
 				nakTotal: 0,
 				avgRtt: 50,
 			},
@@ -593,5 +597,120 @@ describe("computeSessionRollup — cumulative session bytes", () => {
 
 		expect(rollupToCsv(rollup)).toContain("bytes_sent_total,\n");
 		expect(rollupToCsv(rollup)).not.toContain("bytes_sent_total,0");
+	});
+});
+
+describe("computeSessionRollup: measured share, never the sender's score", () => {
+	// A two-link run: Ethernet carried the stream while the
+	// sender's score sat at 96 % for the idle modem and 4 % for Ethernet.
+	function counted(
+		iface: string,
+		bytes: number,
+		weight: number,
+		bitrate?: number,
+	): SessionSampleLink {
+		return {
+			iface,
+			stale: false,
+			rtt: 100,
+			nak: 0,
+			weight,
+			bytes,
+			...(bitrate === undefined ? {} : { bitrate }),
+		};
+	}
+
+	it("splits by the bytes each link sent, whatever the score says", () => {
+		const rollup = computeSessionRollup([
+			sample(2700, 0, [
+				counted("eth0", 75_000_000, 4),
+				counted("modem", 6_500_000, 96),
+			]),
+			sample(2700, 28_000, [
+				counted("eth0", 83_500_000, 4),
+				counted("modem", 6_700_000, 96),
+			]),
+		]);
+		const share = Object.fromEntries(
+			rollup.links.map((l) => [l.iface, l.contribution]),
+		);
+		// eth0 sent 8 500 000 B, the modem 200 000 B: 98 % and 2 %.
+		expect(share).toEqual({ eth0: 98, modem: 2 });
+	});
+
+	it("counts a restarted counter from its new value", () => {
+		const rollup = computeSessionRollup([
+			sample(1000, 0, [
+				counted("eth0", 1_000, 50),
+				counted("wlan0", 5_000, 50),
+			]),
+			// wlan0's counter went backwards: the sender rebuilt the link.
+			sample(1000, 1000, [
+				counted("eth0", 4_000, 50),
+				counted("wlan0", 1_000, 50),
+			]),
+		]);
+		const share = Object.fromEntries(
+			rollup.links.map((l) => [l.iface, l.contribution]),
+		);
+		expect(share).toEqual({ eth0: 75, wlan0: 25 });
+	});
+
+	it("falls back to rates when a link reports no counter", () => {
+		const noCounter: SessionSampleLink = {
+			iface: "wlan0",
+			stale: false,
+			rtt: 20,
+			nak: 0,
+			weight: 90,
+			bitrate: 1_000_000,
+		};
+		const rollup = computeSessionRollup([
+			sample(4000, 0, [counted("eth0", 1_000, 10, 3_000_000), noCounter]),
+			sample(4000, 1000, [counted("eth0", 9_000, 10, 3_000_000), noCounter]),
+		]);
+		const share = Object.fromEntries(
+			rollup.links.map((l) => [l.iface, l.contribution]),
+		);
+		expect(share).toEqual({ eth0: 75, wlan0: 25 });
+	});
+
+	it("has no share without counters or rates", () => {
+		const rollup = computeSessionRollup([
+			sample(4000, 0, [
+				{ iface: "eth0", stale: false, rtt: 10, nak: 0, weight: 100 },
+			]),
+		]);
+		expect(rollup.links[0]?.contribution).toBeNull();
+		expect(rollupToCsv(rollup)).toContain("eth0,100,,0,10");
+	});
+
+	it("samples each link's counter and rate from the telemetry entry", () => {
+		const s = createSample(
+			2700,
+			[
+				{
+					iface: "eth0",
+					stale: false,
+					rtt_ms: 127,
+					nak_count: 133,
+					weight_percent: 4,
+					bitrate_bps: 2_680_000,
+					bytes_sent_total: 75_000_000,
+				},
+			],
+			1000,
+		);
+		expect(s.links).toEqual([
+			{
+				iface: "eth0",
+				stale: false,
+				rtt: 127,
+				nak: 133,
+				weight: 4,
+				bytes: 75_000_000,
+				bitrate: 2_680_000,
+			},
+		]);
 	});
 });
