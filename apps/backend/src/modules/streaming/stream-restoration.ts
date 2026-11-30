@@ -26,9 +26,29 @@
  * ONE-SHOT IS THE FEATURE, NOT A LIMITATION. Both outcomes — recovered and
  * failed — write a terminal attempted-state onto the marker before anything
  * else, so the answer to "what happens if the backend restarts again" is always
- * "nothing". There is no retry, no backoff, and no second chance; a device that
- * cannot restore its stream lands in an honest `idle` with a published reason
- * rather than in a loop nobody asked for.
+ * "nothing". The run itself never retries.
+ *
+ * A FAILED ATTEMPT GOES ON IN THE RECONNECT WINDOW. When the launch did not
+ * start the stream (it failed, or found no link) and no operator Stop came in
+ * between, the reconnect window (stream-reconnect.ts) takes it over before
+ * anything is published: the same maximum retry time, "Keep trying" and Stop as
+ * after every link was lost, retrying this launch with the marker's snapshot.
+ * The engine most often restarted because the receiver stopped taking data, so
+ * one attempt seconds later usually meets the same outage. With reconnecting
+ * switched off, the window's end state (with "Keep trying") stands at once.
+ * A cause on the box itself (a capture or audio input gone, an unusable
+ * config, a modem switching mode), and a launch refused as busy or cancelled,
+ * keep the one-shot failure notice, as a connection restart does (A997).
+ *
+ * WHILE A WINDOW IS OPEN, THE RUN STANDS DOWN. The window owns the retries, so
+ * a run that a heal or an engine loss starts meanwhile launches nothing and
+ * leaves the marker as it is, and the run's own launch is fenced the same way
+ * up to the session's admission.
+ *
+ * THE ONE EXCEPTION TO ONE-SHOT: "Keep trying" after the window ran out is the
+ * streamer asking for this stream again, so it rearms the marker, unspent, with
+ * the window's own snapshot. A backend restart after that may restore once
+ * more; the window itself is in memory and does not survive it.
  *
  * A RUNNING ENGINE ALWAYS BEATS RESTORATION. The runtime-state check runs first
  * and short-circuits, so a backend-only restart against a still-streaming engine
@@ -45,7 +65,7 @@
  * is what makes a repeatedly-firing reconnect hook harmless.
  */
 
-import type { LifecycleState } from "@ceraui/rpc/schemas";
+import type { LifecycleState, StartFailureClass } from "@ceraui/rpc/schemas";
 
 import { logger as defaultLogger } from "../../helpers/logger.ts";
 import { getConfig } from "../config.ts";
@@ -75,6 +95,11 @@ import {
 } from "./armed-stream-marker.ts";
 import { captureOperatorStopIntent } from "./operator-stop-intent.ts";
 import { awaitRecoveryBarrier } from "./recovery-barrier.ts";
+import type { RestorationFailure } from "./stream-reconnect.ts";
+import {
+	getStreamReconnectStatus,
+	type RestorationHandOver,
+} from "./stream-reconnect-wiring.ts";
 import {
 	getStreamSessionSnapshot,
 	reconcileStreamSession,
@@ -188,17 +213,43 @@ export function armStreamRestoration(
 
 export type RestorationLaunchOutcome =
 	| { readonly ok: true }
-	| { readonly ok: false; readonly reason: RecoveryFailureReason };
+	| {
+			readonly ok: false;
+			readonly reason: RecoveryFailureReason;
+			/** The start's own failure class, when the start ran and failed. */
+			readonly failureClass?: StartFailureClass;
+			/** The start's own failure code, when the start ran and failed. */
+			readonly failureCode?: number | string;
+			/** Refused before the start because no link was left to bond. */
+			readonly noLink?: true;
+			/** The receiver the launch resolved from the snapshot, once it did. */
+			readonly receiver?: string;
+	  };
 
 export type RestorationRunOutcome =
 	| { readonly result: "adopted" }
 	| { readonly result: "blocked"; readonly reason: string }
 	| { readonly result: "recovered"; readonly elapsedMs: number }
 	| {
-			readonly result: "failed";
+			/** `reconnecting`: the attempt failed and the reconnect window took over. */
+			readonly result: "failed" | "reconnecting";
 			readonly reason: RecoveryFailureReason;
 			readonly elapsedMs: number;
 	  };
+
+export type RestorationLaunchOptions = {
+	/**
+	 * The reconnect window's attempts: a failure raises no start-failure
+	 * notice, since the window's status and end state say what happened.
+	 */
+	readonly quiet?: boolean;
+};
+
+/**
+ * The reconnect window's Start: `started`, or why not, and `local` for a cause
+ * on the box. Never rejects.
+ */
+export type RestorationRetry = RestorationHandOver["start"];
 
 /**
  * What started the run, for operator copy only. Only the engine-loss seam knows
@@ -219,7 +270,20 @@ export interface StreamRestorationDeps {
 	readonly launch: (
 		config: ArmedStreamConfig,
 		current: () => boolean,
+		options?: RestorationLaunchOptions,
 	) => Promise<RestorationLaunchOutcome>;
+	/**
+	 * The attempt failed: hand the retry to the reconnect window. True when
+	 * the window took over (or already runs); false when an operator Stop came
+	 * first, the stream runs again, or the cause is on the box.
+	 */
+	readonly reconnect: (
+		handOver: RestorationHandOver,
+		current: () => boolean,
+		failure: RestorationFailure,
+	) => Promise<boolean>;
+	/** A reconnect window is open: it owns the retries, so the run stands down. */
+	readonly reconnectWindowOpen: () => boolean;
 	readonly publish: (
 		outcome: RestorationRunOutcome,
 		trigger: RestorationTrigger,
@@ -240,7 +304,8 @@ export interface StreamRestorationDeps {
 }
 
 /**
- * Launch the single restart attempt with the marker's snapshot.
+ * Launch a restart with the marker's snapshot: the run's one attempt, and each
+ * of the reconnect window's after it (`quiet`).
  *
  * Every collaborator is imported lazily for the module-ordering reason the rest
  * of this graph documents: the launch path reaches `sources.ts`, which is
@@ -249,6 +314,7 @@ export interface StreamRestorationDeps {
 async function defaultLaunch(
 	config: ArmedStreamConfig,
 	current: () => boolean,
+	options: RestorationLaunchOptions = {},
 ): Promise<RestorationLaunchOutcome> {
 	const [
 		{ validateConfig },
@@ -279,11 +345,25 @@ async function defaultLaunch(
 		...startAudio.config,
 	};
 	let resolved: Awaited<ReturnType<typeof validateConfig>>;
+	let receiver: string | undefined;
 	try {
 		resolved = await validateConfig(launchConfig, startAudio);
+		receiver = resolved.srtlaAddr;
 		if (!current()) return { ok: false, reason: "start_cancelled" };
 		await prepareSrtlaIpAddresses(resolved.srtlaAddr);
 	} catch (error) {
+		if (
+			error instanceof Error &&
+			error.message === "no_available_network_connections"
+		) {
+			defaultLogger.warn("stream restoration: no link left to bond");
+			return {
+				ok: false,
+				reason: "config_invalid",
+				noLink: true,
+				...(receiver === undefined ? {} : { receiver }),
+			};
+		}
 		defaultLogger.warn("stream restoration: the saved config is not usable", {
 			error,
 		});
@@ -293,6 +373,9 @@ async function defaultLaunch(
 	if (!current()) return { ok: false, reason: "start_cancelled" };
 	const starting = startStreamSession({
 		origin: "restoration",
+		// Asked again at admission, after any wait for a link teardown.
+		stillWanted: current,
+		...(options.quiet === true ? { quietTerminalFailure: true } : {}),
 		launch: async ({ attemptId, generation }) => {
 			const srtlaAddr = await resolveSrtla(resolved.srtlaAddr);
 			// Without this a restored stream never adds a network plugged in later.
@@ -331,7 +414,15 @@ async function defaultLaunch(
 	if (result.result === "busy") return { ok: false, reason: "start_busy" };
 	if (result.result === "cancelled")
 		return { ok: false, reason: "start_cancelled" };
-	return { ok: false, reason: "start_failed" };
+	return {
+		ok: false,
+		reason: "start_failed",
+		receiver: resolved.srtlaAddr,
+		failureClass: result.failure.class,
+		...(result.failure.code === undefined
+			? {}
+			: { failureCode: result.failure.code }),
+	};
 }
 
 const RESTORATION_COPY = {
@@ -382,12 +473,14 @@ function defaultPublish(
 		);
 		return;
 	}
-	if (outcome.result !== "failed") return;
+	if (outcome.result !== "failed" && outcome.result !== "reconnecting") return;
 	try {
 		emitEvent("stream_restore_failed", { reason: outcome.reason });
 	} catch {
 		// Event history must not alter stream control.
 	}
+	// The reconnect window's status and end state say the rest.
+	if (outcome.result === "reconnecting") return;
 	notificationBroadcast(
 		"stream_recovery_failed",
 		"error",
@@ -410,6 +503,13 @@ function defaultDeps(): StreamRestorationDeps {
 		},
 		lifecycleState: () => getStreamSessionSnapshot().state,
 		launch: defaultLaunch,
+		reconnect: async (handOver, current, failure) => {
+			const { reconnectAfterRestorationFailure } = await import(
+				"./stream-reconnect-wiring.ts"
+			);
+			return reconnectAfterRestorationFailure(handOver, current, failure);
+		},
+		reconnectWindowOpen: () => getStreamReconnectStatus() !== null,
 		publish: defaultPublish,
 		wait: (ms) =>
 			new Promise((resolve) => {
@@ -459,6 +559,113 @@ function recordAttempt(
 	);
 }
 
+/**
+ * The launch failures the reconnect window may take: the start failed, or the
+ * launch was refused before it, which includes "no link left"
+ * (`no_available_network_connections` from the link preparation). A busy or
+ * cancelled launch means another start or a Stop owns the session now.
+ */
+const RETRIED_FAILURES: ReadonlySet<RecoveryFailureReason> = new Set([
+	"start_failed",
+	"config_invalid",
+]);
+
+/**
+ * Start failures whose cause is on the box, not between it and the receiver: a
+ * capture or audio input gone, a refused or incompatible request, an update, a
+ * modem switching mode or still replaying its recovery. As after a connection
+ * restart (A997), they do not retry on their own.
+ */
+const LOCAL_START_FAILURES: ReadonlySet<StartFailureClass> = new Set([
+	"audio_source_unavailable",
+	"capture_source_unavailable",
+	"start_invalid",
+	"protocol_incompatible",
+	"update_in_progress",
+	"mutation_blocked",
+	"modem_transition_active",
+	"recovery_pending",
+]);
+
+/**
+ * The engine refused the operator's preview encoder mode before the start
+ * (`PREVIEW_ENCODE_REPLAY_FAILED` in streamloop/start-stream.ts, which this
+ * module may not import eagerly). It is reported as `engine_internal`, but no
+ * retry changes the answer.
+ */
+const PREVIEW_MODE_REFUSED = "preview_encode_replay_failed";
+
+function failureCause(
+	launched: Extract<RestorationLaunchOutcome, { ok: false }>,
+): RestorationFailure["cause"] {
+	if (launched.noLink === true) return "no_link";
+	// Refused before the start for any other reason: the snapshot itself.
+	if (launched.reason === "config_invalid") return "local";
+	if (
+		// The same code also stands for an engine it could not reach, which a
+		// retry may well find back (`engine_unavailable`).
+		(launched.failureCode === PREVIEW_MODE_REFUSED &&
+			launched.failureClass === "engine_internal") ||
+		(launched.failureClass !== undefined &&
+			LOCAL_START_FAILURES.has(launched.failureClass))
+	)
+		return "local";
+	return "remote";
+}
+
+/** Never rejects: a window that could not open leaves the one-shot failure. */
+async function handToReconnect(
+	deps: StreamRestorationDeps,
+	config: ArmedStreamConfig,
+	receiver: string | undefined,
+	current: () => boolean,
+	failure: RestorationFailure,
+): Promise<boolean> {
+	// Each retry resolves the snapshot again (a relay can move); the window
+	// judges links for what the latest launch dialled.
+	let dialled = receiver;
+	const start: RestorationRetry = async (stillWanted) => {
+		try {
+			const launched = await deps.launch(
+				config,
+				() => current() && stillWanted(),
+				{ quiet: true },
+			);
+			if (launched.ok) return { result: "started" };
+			if (launched.receiver !== undefined) dialled = launched.receiver;
+			return failureCause(launched) === "local"
+				? { result: launched.reason, local: true }
+				: { result: launched.reason };
+		} catch {
+			return { result: "failed" };
+		}
+	};
+	try {
+		return await deps.reconnect(
+			{
+				start,
+				receiver: () => dialled,
+				// "Keep trying" asks for this stream again: the same snapshot.
+				rearm: () => {
+					armStreamRestoration({
+						marker: deps.marker,
+						captureConfig: () => config,
+						now: deps.now,
+					});
+				},
+			},
+			current,
+			failure,
+		);
+	} catch (err) {
+		deps.logger.warn("stream restoration: the reconnect window did not open", {
+			module: "streaming",
+			err,
+		});
+		return false;
+	}
+}
+
 let inflight: Promise<RestorationRunOutcome> | undefined;
 
 async function runOnce(
@@ -469,7 +676,15 @@ async function runOnce(
 	await deps.awaitRecovery();
 	const startedAt = deps.now();
 	for (;;) {
+		// The window owns the retries: nothing here may launch beside it, and
+		// the marker stays as the window left it.
+		if (deps.reconnectWindowOpen())
+			return { result: "blocked", reason: "reconnect_window" };
 		const runtimeState = await deps.runtimeState();
+		// A window may have opened during that read: it owns the retries, and
+		// a give-up here would spend the marker beside it.
+		if (deps.reconnectWindowOpen())
+			return { result: "blocked", reason: "reconnect_window" };
 		const marker = readArmedStreamMarker(deps.marker);
 		if (marker !== undefined && !current())
 			return { result: "blocked", reason: "start_cancelled" };
@@ -529,8 +744,16 @@ async function runOnce(
 
 		if (marker === undefined) return { result: "blocked", reason: "no_marker" };
 
-		const launched = await deps.launch(marker.config, current);
+		// Fenced to the session's admission: the launch checks this after its
+		// last await, so a window that opened meanwhile (a connection restart's)
+		// stays the only one starting the stream.
+		const launched = await deps.launch(
+			marker.config,
+			() => current() && !deps.reconnectWindowOpen(),
+		);
 		if (!current()) return { result: "blocked", reason: "start_cancelled" };
+		if (!launched.ok && deps.reconnectWindowOpen())
+			return { result: "blocked", reason: "reconnect_window" };
 		const attemptElapsedMs = deps.now() - startedAt;
 		if (launched.ok) {
 			recordAttempt(deps, marker, "recovered", attemptElapsedMs);
@@ -549,13 +772,24 @@ async function runOnce(
 		}
 
 		recordAttempt(deps, marker, "failed", attemptElapsedMs, launched.reason);
+		const reconnecting =
+			RETRIED_FAILURES.has(launched.reason) &&
+			(await handToReconnect(
+				deps,
+				marker.config,
+				launched.receiver ?? marker.config.srtla_addr,
+				current,
+				{ cause: failureCause(launched) },
+			));
+		if (!current()) return { result: "blocked", reason: "start_cancelled" };
 		deps.logger.warn("stream restoration attempt failed", {
 			module: "streaming",
 			reason: launched.reason,
 			elapsedMs: attemptElapsedMs,
+			reconnecting,
 		});
 		const outcome = {
-			result: "failed",
+			result: reconnecting ? "reconnecting" : "failed",
 			reason: launched.reason,
 			elapsedMs: attemptElapsedMs,
 		} as const;

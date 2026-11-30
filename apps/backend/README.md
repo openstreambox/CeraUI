@@ -634,7 +634,10 @@ waits for the modem replay barrier like autostart) cannot launch parallel engine
 sessions. While a supervised connection restart runs, `status.connection_restarting`
 is `true`, so the gap between its Stop and Start reads as a restart, not as a stop. A restart
 whose Start does not start the new session hands it to the reconnect window
-(`stream-reconnect.ts`) before that flag drops. After every link was lost (a total-loss
+(`stream-reconnect.ts`) before that flag drops. Stream restoration hands it a failed
+attempt the same way, links up or not, unless the cause is on the box; the window then
+retries restoration's launch with the snapshot the stream was running, and restoration
+stands down while any window is open. After every link was lost (a total-loss
 restart, or no link left), until an operator Stop, it starts the
 stream again when a link source appears (netif `sourcesChange`, which a Wi-Fi carrier
 mark clearing and a modem bearer getting its address raise, or a committed USB-net scan),
