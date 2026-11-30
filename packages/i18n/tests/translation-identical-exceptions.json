@@ -104,11 +104,6 @@
 		"locales": ["de", "pt-BR"],
 		"reason": "de devtools.screenshotUtilityDescription says \"Offline-Modus\"; offline is a standard German adjective; pt-BR devtools.screenshotCount reads \"... + Offline (2 temas)\", keeping the term untranslated."
 	},
-	"general.pageTitle": {
-		"value": "Dashboard",
-		"locales": ["de"],
-		"reason": "de settings.dialogs.getYourKey reads \"Cloud-Dashboard öffnen\"."
-	},
 	"general.port": {
 		"value": "Port",
 		"locales": ["de", "fr"],
