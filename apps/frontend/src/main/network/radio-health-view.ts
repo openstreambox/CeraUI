@@ -269,11 +269,11 @@ export function metricLabel(key: string): string {
 }
 
 /** The technology a reading names: "lte" → "LTE", "nr" → "5G"; else none. */
-const TECHNOLOGY_LABEL: Readonly<Record<string, string>> = {
-	lte: "LTE",
-	nr: "5G",
-	"5gnr": "5G",
-};
+const TECHNOLOGY_LABEL: ReadonlyMap<string, string> = new Map([
+	["lte", "LTE"],
+	["nr", "5G"],
+	["5gnr", "5G"],
+]);
 
 /**
  * A reading's name in "Readings and sources". A key that names no layer
@@ -284,7 +284,7 @@ const TECHNOLOGY_LABEL: Readonly<Record<string, string>> = {
 export function readingLabel(key: string, metric: RadioMetric): string {
 	const label = metricLabel(key);
 	if (key === "lteTxPower" || /^(lte|nr)\./.test(key)) return label;
-	const technology = TECHNOLOGY_LABEL[metric.technology.toLowerCase()];
+	const technology = TECHNOLOGY_LABEL.get(metric.technology.toLowerCase());
 	return technology ? `${label} · ${technology}` : label;
 }
 

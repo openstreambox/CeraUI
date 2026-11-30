@@ -178,9 +178,11 @@ describe("reading names", () => {
 				technology: "unknown",
 			}),
 		).toBe("RSRQ");
-		// A technology outside the schema's set is not printed raw.
-		expect(
-			readingLabel("mm.rsrq", { ...metric(-11, "dB"), technology: "gsm" }),
-		).toBe("RSRQ");
+		// A technology outside the schema's set is not printed raw, nor is a
+		// name every object inherits.
+		for (const technology of ["gsm", "constructor", "__proto__", "toString"])
+			expect(
+				readingLabel("mm.rsrq", { ...metric(-11, "dB"), technology }),
+			).toBe("RSRQ");
 	});
 });
