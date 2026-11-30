@@ -22,7 +22,7 @@ import type {
 	ConfigMessage,
 	PreviewEncoderRealized,
 } from "@ceraui/rpc/schemas";
-import { cleanup, render } from "@testing-library/svelte";
+import { cleanup, render, waitFor } from "@testing-library/svelte";
 import { tick } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -302,6 +302,13 @@ describe("the settings trigger", () => {
 		expect(testid(document.body, "preview-encode-control")).toBeNull();
 	});
 
+	it("opens a named dialog panel", async () => {
+		const body = await renderOpen();
+		const panel = body.querySelector<HTMLElement>('[role="dialog"]');
+		expect(panel?.getAttribute("aria-label")).toBe("Preview settings");
+		expect(panel?.contains(testid(body, "preview-encode-switch"))).toBe(true);
+	});
+
 	it("is absent with the control on a board without the capability", () => {
 		currentCaps = BASE_CAPS;
 		const { container } = render(PreviewEncodeControl);
@@ -356,16 +363,23 @@ describe("a write in flight survives closing the popover", () => {
 		await tick();
 		expect(setConfig).toHaveBeenCalledTimes(1);
 
-		// Close (Escape) and reopen while the write is still pending.
+		// Close (Escape) and reopen while the write is still pending. The popover
+		// must really close, unmounting the switch and its own pending lock.
+		const pending = testid(body, "preview-encode-switch");
 		document.dispatchEvent(
 			new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
 		);
 		await tick();
 		await tick();
 		const trigger = testid(body, "preview-settings");
-		if (trigger?.getAttribute("aria-expanded") !== "true") trigger?.click();
+		expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+		await waitFor(() =>
+			expect(testid(body, "preview-encode-switch")).toBeNull(),
+		);
+		trigger?.click();
 		await tick();
 		await tick();
+		expect(testid(body, "preview-encode-switch")).not.toBe(pending);
 		const reopened = testid(body, "preview-encode-switch");
 		expect(
 			reopened?.hasAttribute("disabled") ||
