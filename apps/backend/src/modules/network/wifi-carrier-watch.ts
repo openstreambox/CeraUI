@@ -345,6 +345,8 @@ export class WifiCarrierWatch {
 		if (track.resync) {
 			track.resync = false;
 			if (track.running === running) {
+				// Fences every sysfs answer asked before this line.
+				track.edges++;
 				if (running) this.#onCarrierUp(ifname, track);
 				else this.#onCarrierDown(ifname, track);
 				return;
@@ -725,6 +727,12 @@ export class WifiCarrierWatch {
 					if (track.running !== false) return;
 					// Back without an address: the next check looks again.
 					if (needsAddress && !this.#addressesHeld(ifname)) return;
+					// Another netdev may hold the name by now: retired, not counted.
+					const now = this.deps.netdevNow?.(ifname);
+					if (now === false || (now !== undefined && now !== track.ifindex)) {
+						this.#forget(ifname, track);
+						return;
+					}
 					logger.info("Wi-Fi carrier mark cleared by the sysfs check", {
 						ifname,
 					});

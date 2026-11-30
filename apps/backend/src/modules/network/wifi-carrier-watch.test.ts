@@ -1413,6 +1413,66 @@ describe("WifiCarrierWatch child lifetime", () => {
 		watch.stop();
 	});
 
+	test("a repeated down line after a restart fences a late sysfs-check answer", async () => {
+		const h = harness();
+		const answers: Array<(value: boolean) => void> = [];
+		let asyncSysfs = false;
+		const watch = new WifiCarrierWatch({
+			...h.deps,
+			isOperational: (ifname) =>
+				asyncSysfs
+					? new Promise<boolean>((resolve) => answers.push(resolve))
+					: h.deps.isOperational(ifname),
+		});
+		const first = await markedThenDead(h, watch);
+		first.end();
+		await h.flush();
+		asyncSysfs = true;
+		// The restart's reading and the 5 s check both ask sysfs; the link is up
+		// when they ask, down again when the new child speaks.
+		h.advance(MARK_CHECK_MS);
+		h.children.at(-1)?.push(`${linkLine("wlan0", NO_CARRIER, "DORMANT")}\n`);
+		await h.flush();
+		for (const answer of answers.splice(0)) answer(true);
+		await h.flush();
+		expect(h.lost.has("wlan0")).toBe(true);
+		expect(h.down.has("wlan0")).toBe(true);
+		watch.stop();
+	});
+
+	test("the sysfs check retires a netdev another one replaced while sysfs answered", async () => {
+		const h = harness();
+		let index = 3;
+		const answers: Array<(value: boolean) => void> = [];
+		let asyncSysfs = false;
+		const cleared: boolean[] = [];
+		const watch = new WifiCarrierWatch({
+			...h.deps,
+			netdevNow: () => index,
+			isOperational: (ifname) =>
+				asyncSysfs
+					? new Promise<boolean>((resolve) => answers.push(resolve))
+					: h.deps.isOperational(ifname),
+			setLost: (ifname, value, ifindex, back) => {
+				h.deps.setLost(ifname, value, ifindex);
+				if (!value) cleared.push(back === true);
+			},
+		});
+		watch.start();
+		h.carrier.set("wlan0", false);
+		watch.handleLine(linkLine("wlan0", ASSOCIATED, "UP"));
+		watch.handleLine(linkLine("wlan0", NO_CARRIER, "DORMANT"));
+		h.advance(CARRIER_LOSS_HOLD_MS);
+		asyncSysfs = true;
+		h.advance(MARK_CHECK_MS);
+		index = 9;
+		for (const answer of answers.splice(0)) answer(true);
+		await h.flush();
+		expect(h.lost.has("wlan0")).toBe(false);
+		expect(cleared).toEqual([false]);
+		watch.stop();
+	});
+
 	test("the settle retires a netdev another one replaced meanwhile", async () => {
 		const h = harness();
 		let index = 3;
