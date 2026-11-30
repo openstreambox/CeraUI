@@ -27,18 +27,22 @@ test("a backend restart stays protected and repeated reports do not rewrite the 
 			{ carrying: { state: "unknown", startup: true } },
 		]);
 
-		expect(
-			broadcast.mock.calls.filter(([name]) => name === "client-carrying"),
-		).toHaveLength(1);
-		expect(
-			broadcast.mock.calls.find(([name]) => name === "client-carrying")?.[7],
-		).toBe("notifications.clientCarryingRestartHold");
-		expect(
-			broadcast.mock.calls.find(([name]) => name === "client-carrying")?.[2],
-		).toContain("just restarted");
+		const carryingNotices = () =>
+			broadcast.mock.calls.filter(([name]) => name === "client-carrying");
+		// Nothing is sampled yet: the client counters are unknown too.
+		expect(carryingNotices()).toHaveLength(1);
+		expect(carryingNotices()[0]?.[7]).toBe(
+			"notifications.clientCarryingUnknown",
+		);
 		expect(getCarryingLiveness()).toBe("unknown");
 		await tickCarrying();
 		expect(getCarryingLiveness()).not.toBe("idle");
+		// Sampled and quiet: only the restart hold is left, and it says so.
+		expect(carryingNotices()).toHaveLength(2);
+		expect(carryingNotices()[1]?.[7]).toBe(
+			"notifications.clientCarryingRestartHold",
+		);
+		expect(carryingNotices()[1]?.[2]).toContain("just restarted");
 		for (let i = 0; i < 5; i++)
 			carryingTracker.session("rtmp-ingest", false, performance.now());
 		// The line is written once, directly or through its renamed sibling.

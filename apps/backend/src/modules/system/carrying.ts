@@ -92,6 +92,12 @@ export class CarryingTracker {
 		return { state: this.read(now), startup: this.startupChecking(now) };
 	}
 
+	/** Only the restart hold keeps the reading from idle: no session, traffic
+	 * or unreadable counter of its own says unknown. */
+	onlyStartupHold(now: number): boolean {
+		return this.startupChecking(now) && this.read(now, true) === "idle";
+	}
+
 	startupChecking(now: number): boolean {
 		return (
 			this.startedUntil !== null &&

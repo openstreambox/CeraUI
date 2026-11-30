@@ -74,7 +74,7 @@ import {
 import { getSensors } from "../../modules/system/sensors.ts";
 import {
 	aptUpdatesEnabled,
-	isUpdating,
+	manualCheckWaitsOnlyForStream,
 	readSoftwareUpdateOutcome,
 	startSoftwareUpdate,
 	triggerManualUpdateCheck,
@@ -358,7 +358,7 @@ export const checkForUpdatesProcedure = authedProcedure
 			logger.info("System: software update check refused (updates_disabled)");
 			return { success: false, error: "updates_disabled" };
 		}
-		if (isHeldOnlyByCarryingStartup() && !isUpdating()) {
+		if (isHeldOnlyByCarryingStartup() && manualCheckWaitsOnlyForStream()) {
 			logger.info("System: software update check refused (restart_hold)");
 			return { success: false, error: "restart_hold" };
 		}

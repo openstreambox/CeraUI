@@ -311,7 +311,7 @@ export const START_FAILURE_RETRIABILITY: Record<
 	},
 	receiver_unreachable: {
 		retriablePhases: [],
-		why: 'The handshake already waited out its own timeout. A far end that is down or unreachable does not come back within the start retry budget, and the engine accepted the start before it failed, so the operator is told to check the receiver instead.',
+		why: 'The handshake already timed out; tell the operator to check the receiver.',
 	},
 };
 

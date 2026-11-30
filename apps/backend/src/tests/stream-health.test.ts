@@ -6,9 +6,11 @@ import {
 	collectLivenessSources,
 	deriveFramesAdvancing,
 	deriveStreamHealth,
+	FRAMES_FRESHNESS_MS,
 	HEALTH_EVENT_TYPE,
 	type LivenessSources,
 	resetHealthBroadcastState,
+	setHealthClockForTest,
 	setLivenessSourcesForTest,
 } from "../modules/streaming/health.ts";
 import * as streaming from "../modules/streaming/streaming.ts";
@@ -148,14 +150,24 @@ describe("deriveStreamHealth — tri-state derivation", () => {
 		).toBe("capture");
 	});
 
-	test("the engine's store-and-forward report reaches the live sources", () => {
+	test("only a current store-and-forward report of this session reaches the live sources", () => {
+		const now = 1_000_000;
+		setHealthClockForTest(() => now);
 		let buffering: unknown = { active: true, spooled_bytes: 32_100 };
+		let at: unknown = now - 2_000;
 		const live = spyOn(streaming, "getIsStreaming").mockReturnValue(true);
 		const backend = spyOn(engine, "getStreamingBackend").mockReturnValue({
-			getTelemetry: () => ({ buffering }),
+			getTelemetry: () => ({ buffering, buffering_at: at }),
 		} as unknown as ReturnType<typeof engine.getStreamingBackend>);
 		try {
 			expect(collectLivenessSources().egressBlocked).toBe(true);
+			// Older than the frame freshness window: it explains nothing now.
+			at = now - FRAMES_FRESHNESS_MS - 1;
+			expect(collectLivenessSources().egressBlocked).toBeUndefined();
+			// Undated (a report the session boundary did not date).
+			at = undefined;
+			expect(collectLivenessSources().egressBlocked).toBeUndefined();
+			at = now;
 			buffering = { active: false };
 			expect(collectLivenessSources().egressBlocked).toBeUndefined();
 			// An engine without the feature reports nothing.
@@ -164,6 +176,7 @@ describe("deriveStreamHealth — tri-state derivation", () => {
 		} finally {
 			backend.mockRestore();
 			live.mockRestore();
+			setHealthClockForTest(null);
 		}
 	});
 

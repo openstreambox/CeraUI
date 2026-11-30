@@ -106,7 +106,8 @@ const RPC_CODE_TO_CLASS: Record<number, StartFailureClass> = {
  * (reason 16)". The relay session check (`recent-relay-session.ts`) reads the
  * same message for reason 1000.
  */
-const SRT_HANDSHAKE_TIMEOUT = /SRT connect failed \(reason 16\)/;
+const SRT_HANDSHAKE_TIMEOUT =
+	/transport connect: SRT connect failed \(reason 16\)$/;
 
 /**
  * The engine's own typed capture verdict, read ONLY from the structured
@@ -277,7 +278,13 @@ function classifyClass(
 				captureCause,
 			};
 		}
-		if (SRT_HANDSHAKE_TIMEOUT.test(error.message)) {
+		// Only the Start RPC dials the receiver; any other phase or code that
+		// merely quotes the text keeps its own class.
+		if (
+			phase === "start-rpc" &&
+			error.code === -32603 &&
+			SRT_HANDSHAKE_TIMEOUT.test(error.message)
+		) {
 			return {
 				cls: "receiver_unreachable",
 				code: error.code,

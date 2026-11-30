@@ -135,7 +135,7 @@ function terminalFallbackMessage(
 // untranslated fallback — the generic one points at the in-app log viewer.
 const TERMINAL_FALLBACK_MESSAGES: Partial<Record<StartFailureClass, string>> = {
 	receiver_unreachable:
-		"The relay server or receiver didn't answer. Check that it's running and that the server address is right.",
+		"The relay server or receiver didn't answer. Check it's running and the address is right.",
 	audio_source_unavailable:
 		"Stream failed to start: the selected audio input is not available. Reconnect it or choose another audio source.",
 	modem_transition_active:

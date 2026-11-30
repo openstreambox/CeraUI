@@ -2057,6 +2057,24 @@ function runPeriodicSoftwareUpdateCheck(): void {
 	}
 }
 
+/**
+ * Every gate a manual check passes, other than the stream reading idle, is
+ * open right now. A refused check was then refused by the stream's liveness
+ * alone. Refusal copy reads it; it admits nothing and has no side effects.
+ */
+export function manualCheckWaitsOnlyForStream(): boolean {
+	return (
+		aptUpdatesEnabled() &&
+		!pendingPackageSuccess.pending &&
+		!isSoftwareUpdateRecoveryInconclusive() &&
+		!isUpdating() &&
+		!aptGetUpdating &&
+		!aptDiscoveryRunning &&
+		!launchFence.draining() &&
+		!(imageAptSourceInUse() && !imageClockUsable())
+	);
+}
+
 export function triggerManualUpdateCheck(): boolean {
 	if (!aptUpdatesEnabled()) return false;
 	if (pendingPackageSuccess.pending) return false;

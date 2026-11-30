@@ -53,10 +53,13 @@ let markerProtected: boolean | undefined;
 function publishCarrying(): void {
 	const carrying = getCarryingStatus();
 	const { state, startup } = carrying;
+	// The restart line only while the hold is all there is: unreadable
+	// counters or traffic still qualifying keep the generic line.
+	const restartHold = carryingTracker.onlyStartupHold(performance.now());
 	const protect = state !== "idle";
 	if (markerProtected !== protect && setCarryingOtaProtection(protect))
 		markerProtected = protect;
-	const signature = `${state}:${startup}`;
+	const signature = `${state}:${startup}:${restartHold}`;
 	if (signature === published) return;
 	published = signature;
 	broadcastMsg("status", { carrying });
@@ -67,19 +70,19 @@ function publishCarrying(): void {
 	const key =
 		state === "streaming"
 			? "notifications.clientCarrying"
-			: startup
-				? setup.engine === "none"
-					? "live.phone.carryingChecking"
-					: CARRYING_RESTART_HOLD.key
-				: "notifications.clientCarryingUnknown";
+			: setup.engine === "none" && startup
+				? "live.phone.carryingChecking"
+				: restartHold
+					? CARRYING_RESTART_HOLD.key
+					: "notifications.clientCarryingUnknown";
 	const message =
 		state === "streaming"
 			? "The box is carrying client traffic. Updates, restarts, power-off and idle link changes will wait."
-			: startup
-				? setup.engine === "none"
-					? "The box is checking whether a device is sending through it. Updates and restarts wait; you can power off after confirming the interruption."
-					: CARRYING_RESTART_HOLD.msg
-				: "The box is checking client activity. Updates, restarts, power-off and idle link changes will wait.";
+			: setup.engine === "none" && startup
+				? "The box is checking whether a device is sending through it. Updates and restarts wait; you can power off after confirming the interruption."
+				: restartHold
+					? CARRYING_RESTART_HOLD.msg
+					: "The box is checking client activity. Updates, restarts, power-off and idle link changes will wait.";
 	notificationBroadcast(
 		"client-carrying",
 		"info",

@@ -7,7 +7,7 @@
  * other suites.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,6 +17,8 @@ import { setup } from "../modules/setup.ts";
 import { updateStreamLifecycleState } from "../modules/streaming/stream-lifecycle-status.ts";
 import { updateStatus } from "../modules/streaming/streaming.ts";
 import { carryingTracker } from "../modules/system/carrying.ts";
+import * as imageApt from "../modules/system/image-apt-source.ts";
+import * as recovery from "../modules/system/software-update-recovery.ts";
 import {
 	resetSoftwareUpdateCheckRunner,
 	setSoftwareUpdateCheckRunner,
@@ -79,6 +81,48 @@ describe("an update check refused by the restart hold says so", () => {
 		expect(carryingTracker.startupChecking(performance.now())).toBe(true);
 		expect(isHeldOnlyByCarryingStartup()).toBe(true);
 		expect(await check()).toEqual({ success: false, error: "restart_hold" });
+	});
+
+	test("another gate that would refuse the check keeps the generic refusal", async () => {
+		for (const closeGate of [
+			() => [
+				spyOn(imageApt, "imageAptSourceInUse").mockReturnValue(true),
+				spyOn(imageApt, "imageClockUsable").mockReturnValue(false),
+			],
+			() => [
+				spyOn(recovery, "isSoftwareUpdateRecoveryInconclusive").mockReturnValue(
+					true,
+				),
+			],
+		]) {
+			const spies = closeGate();
+			try {
+				expect(isHeldOnlyByCarryingStartup()).toBe(true);
+				expect(await check()).toEqual({
+					success: false,
+					error: "check_unavailable",
+				});
+			} finally {
+				for (const spy of spies) spy.mockRestore();
+			}
+		}
+		expect(await check()).toEqual({ success: false, error: "restart_hold" });
+	});
+
+	test("unreadable client counters during the hold are not the hold", async () => {
+		const now = performance.now();
+		carryingTracker.upload(now, null);
+		try {
+			expect(carryingTracker.onlyStartupHold(performance.now())).toBe(false);
+			expect(isHeldOnlyByCarryingStartup()).toBe(false);
+			expect(await check()).toEqual({
+				success: false,
+				error: "check_unavailable",
+			});
+		} finally {
+			carryingTracker.upload(performance.now(), { wlan0: 0 });
+		}
+		expect(carryingTracker.onlyStartupHold(performance.now())).toBe(true);
 	});
 
 	test("an unconfirmed stream of the box's own keeps the generic refusal", async () => {

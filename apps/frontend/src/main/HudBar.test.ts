@@ -632,6 +632,25 @@ describe("HudBar strip — the health reason is visible at EVERY width", () => {
 		expect(classes).not.toContain("sm:inline");
 	});
 
+	it("names a receiver cause in the operator's language, not the backend's English detail", () => {
+		state.health = "degraded";
+		state.rollup = {
+			...degradedRollup("Nothing is reaching the relay server or receiver"),
+			reason: {
+				component: "receiver",
+				detail: "Nothing is reaching the relay server or receiver",
+			},
+		};
+		state.hud = makeHud({ isStreaming: true, bitrateKbps: 4100 });
+		render(HudBar);
+
+		const reason = screen.getByTestId("stream-health-reason");
+		expect(reason.textContent?.trim()).toBe(
+			"Your stream isn't reaching the relay server or receiver.",
+		);
+		expect(reason.getAttribute("title")).toBe(reason.textContent?.trim());
+	});
+
 	it("stacks it UNDER the badge below `sm` and returns it inline from `sm` up", () => {
 		state.health = "degraded";
 		state.rollup = degradedRollup();

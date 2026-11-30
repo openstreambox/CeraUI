@@ -1956,12 +1956,21 @@ export class CerastreamBackend implements StreamingBackend {
 				delete carried.active_encode;
 				delete carried.bitrate;
 				delete carried.preview_encoder_realized;
+				// Store and forward describes this session's output: it ends with
+				// the session, and `buffering_at` dates the report it came in, so
+				// health can tell a current backlog from an old one.
+				if (!event.streaming) {
+					delete carried.buffering;
+					delete carried.buffering_at;
+				}
 				this.telemetry = {
 					...carried,
 					state: event.state,
 					streaming: event.streaming,
 					...(event.active_input ? { active_input: event.active_input } : {}),
-					...(buffering ? { buffering } : {}),
+					...(buffering && event.streaming
+						? { buffering, buffering_at: Date.now() }
+						: {}),
 					...(nextEncode ? { active_encode: nextEncode } : {}),
 					...(nextBitrate ? { bitrate: nextBitrate } : {}),
 					...(nextPreview ? { preview_encoder_realized: nextPreview } : {}),

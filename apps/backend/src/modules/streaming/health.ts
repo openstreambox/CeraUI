@@ -283,13 +283,21 @@ function collectRealLiveness(): LivenessSources {
 	};
 }
 
-/** The engine's last store-and-forward report for this session. */
+/**
+ * The engine's store-and-forward report for this session says its output is
+ * backed up, and the report is current: dated within the same freshness
+ * window as the frame counter, so an old backlog cannot explain a new stall.
+ */
 function engineEgressBlocked(): boolean {
-	const buffering = getStreamingBackend().getTelemetry?.()?.buffering;
+	const telemetry = getStreamingBackend().getTelemetry?.();
+	const buffering = telemetry?.buffering;
+	const at = telemetry?.buffering_at;
 	return (
 		typeof buffering === "object" &&
 		buffering !== null &&
-		(buffering as { readonly active?: unknown }).active === true
+		(buffering as { readonly active?: unknown }).active === true &&
+		typeof at === "number" &&
+		nowFn() - at <= FRAMES_FRESHNESS_MS
 	);
 }
 

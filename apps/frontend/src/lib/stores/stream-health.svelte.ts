@@ -242,6 +242,30 @@ const DEGRADED_CAUSE_COPY: Readonly<
 	},
 };
 
+/** Causes whose toasts send the operator to opposite ends of the stream. */
+const SOURCE_OR_RECEIVER: ReadonlySet<string> = new Set(["frames", "receiver"]);
+
+/**
+ * The toast for a `degraded` rollup whose cause moved between the source and
+ * the receiver without the state changing: frames often stall a moment before
+ * the engine reports its output backed up, and a "check the cable" toast left
+ * on screen would contradict the banner. Same toast name, so it replaces.
+ */
+export function notificationForCauseChange(
+	previous: HealthIndicator,
+	current: HealthIndicator,
+	previousCause: string | undefined,
+	reason?: HealthReason | undefined,
+): Notification | null {
+	if (previous !== "degraded" || current !== "degraded") return null;
+	const cause = reason?.component;
+	if (cause === undefined || cause === previousCause) return null;
+	if (!SOURCE_OR_RECEIVER.has(cause)) return null;
+	if (previousCause === undefined || !SOURCE_OR_RECEIVER.has(previousCause))
+		return null;
+	return notificationForTransition("healthy", "degraded", reason);
+}
+
 /**
  * The toast (if any) to raise for a `previous → current` transition. Returns
  * `null` when no notification is warranted:
@@ -328,6 +352,7 @@ function createStreamHealthStore(): StreamHealthStore {
 	let snapshot = $state<HealthSnapshot>(initialHealthSnapshot());
 	let rollup = $state<HealthRollup | null>(null);
 	let lastConfirmed: HealthIndicator = "unknown";
+	let lastCause: string | undefined;
 
 	const ingest = (data: unknown): void => {
 		const nextRollup = parseHealthRollup(data);
@@ -336,12 +361,11 @@ function createStreamHealthStore(): StreamHealthStore {
 		// Silence is neither recovery nor a new outage. Keep the confirmed
 		// state for notifications, while showing the operator the latest detail.
 		if (next !== "unknown") {
-			const notification = notificationForTransition(
-				lastConfirmed,
-				next,
-				reason,
-			);
+			const notification =
+				notificationForTransition(lastConfirmed, next, reason) ??
+				notificationForCauseChange(lastConfirmed, next, lastCause, reason);
 			lastConfirmed = next;
+			lastCause = reason?.component;
 			if (notification) pushNotification(notification);
 		}
 		snapshot = reduceHealth(snapshot, next);
@@ -352,6 +376,7 @@ function createStreamHealthStore(): StreamHealthStore {
 		snapshot = initialHealthSnapshot();
 		rollup = null;
 		lastConfirmed = "unknown";
+		lastCause = undefined;
 	};
 	return {
 		ingest,

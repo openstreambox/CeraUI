@@ -26,6 +26,7 @@ import {
 	ingestStreamHealth,
 	initialHealthSnapshot,
 	isVideoSignalLost,
+	notificationForCauseChange,
 	notificationForTransition,
 	parseHealthRollup,
 	parseHealthState,
@@ -185,6 +186,32 @@ describe("notificationForTransition — names the cause behind `degraded`", () =
 		});
 		expect(n?.key).toBe("notifications.streamHealthReceiverUnreachable");
 		expect(n?.name).toBe("stream-health-degraded");
+	});
+
+	it("replaces the cable toast when the cause turns out to be the receiver, and back", () => {
+		const receiver = {
+			component: "receiver",
+			detail: "Nothing is reaching the relay server or receiver",
+		};
+		const frames = { component: "frames", detail: "No frames advancing" };
+		expect(
+			notificationForCauseChange("degraded", "degraded", "frames", receiver)
+				?.key,
+		).toBe("notifications.streamHealthReceiverUnreachable");
+		expect(
+			notificationForCauseChange("degraded", "degraded", "receiver", frames)
+				?.key,
+		).toBe("notifications.streamHealthNoVideo");
+		// The same cause, another cause pair, or a state change: no extra toast.
+		expect(
+			notificationForCauseChange("degraded", "degraded", "receiver", receiver),
+		).toBeNull();
+		expect(
+			notificationForCauseChange("degraded", "degraded", "links", receiver),
+		).toBeNull();
+		expect(
+			notificationForCauseChange("healthy", "degraded", "frames", receiver),
+		).toBeNull();
 	});
 
 	it("keeps ONE toast name across causes so a frames→links flap replaces, never stacks", () => {
