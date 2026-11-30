@@ -152,8 +152,12 @@ while others carry shows the Standby badge in place of its rate. A row that
 is not on standby reads as carrying no data when its rate is zero, when the
 backend saw its byte counter stand still (`carrying: false`), or, when the
 backend says nothing either way, when the sender scores it 0 and it moves
-under 2% (a guess at keepalives only: a score can round to 0, so
-`carrying: true` always counts as sending). Verdict order: any
+under 2% (an inference from the low share: a score can round to 0, so a row
+with `carrying: true` is never put there by it, and with a non-zero rate it
+reads as carrying, as on Network and Ingest stats; Standby still comes first).
+A row at a rounded score of 0 can never be Standby, so a held-out link that
+moves only probe copies and that the backend reports as carrying reads as
+carrying here too: the telemetry cannot tell those probes from a small share. Verdict order: any
 such row gives "A link has no stream data"; every row carrying gives
 sending; carrying and standby rows only give "Sending, standby ready" with the
 green dot; a missing rate is unknown. Waiting for a watcher's first snapshot, an explicit empty roster,
