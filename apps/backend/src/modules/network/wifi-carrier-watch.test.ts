@@ -23,6 +23,7 @@ import type {
 } from "../../helpers/spawn-policy.ts";
 import {
 	CARRIER_LOSS_HOLD_MS,
+	EARLY_MARK_QUIET_MS,
 	HEALTHY_CHILD_MS,
 	MARK_CHECK_MS,
 	parseLinkStateLine,
@@ -643,6 +644,210 @@ describe("WifiCarrierWatch marks", () => {
 		h.watch.stop();
 		expect(h.lost.size).toBe(0);
 		expect(h.pending()).toEqual([]);
+	});
+});
+
+/*
+  The supplicant tells a lost access point from a roam. Measured on rtw89 and
+  rtw88 (T3U Plus) against an AP switched off: the kernel drops the carrier,
+  and wpa_supplicant reports `disconnected` (deauthenticated, reason 3) 80-150
+  ms later, then `scanning`. A forced roam starts `authenticating` with the
+  next AP about a millisecond before the carrier drops and never reports
+  `disconnected`; its carrier is back after 0.41-0.95 s.
+*/
+describe("WifiCarrierWatch and the supplicant's state", () => {
+	test("a supplicant disconnect marks a down link without waiting for the hold", () => {
+		const h = harness();
+		h.watch.start();
+		h.watch.noteSupplicantState("wlan0", "completed");
+		h.edge("wlan0", true);
+		h.edge("wlan0", false);
+		h.advance(120);
+		expect(h.marks).toEqual([]);
+		h.watch.noteSupplicantState("wlan0", "disconnected");
+		expect(h.marks).toEqual([["wlan0", true]]);
+		expect(h.markIndex.get("wlan0")).toBe(3);
+		// The hold it replaced never fires a second mark.
+		h.advance(CARRIER_LOSS_HOLD_MS * 2);
+		expect(h.marks).toEqual([["wlan0", true]]);
+		h.watch.stop();
+	});
+
+	test("a disconnect reported before the kernel's line marks on the carrier edge", () => {
+		const h = harness();
+		h.watch.start();
+		h.edge("wlan0", true);
+		h.watch.noteSupplicantState("wlan0", "scanning");
+		expect(h.marks).toEqual([]);
+		h.edge("wlan0", false);
+		expect(h.marks).toEqual([["wlan0", true]]);
+		h.watch.stop();
+	});
+
+	test("a roam keeps the hold, so a carrier back within it marks nothing", () => {
+		const h = harness();
+		h.watch.start();
+		h.watch.noteSupplicantState("wlan0", "completed");
+		h.edge("wlan0", true);
+		for (let roam = 0; roam < 12; roam++) {
+			h.watch.noteSupplicantState("wlan0", "authenticating");
+			h.edge("wlan0", false);
+			h.advance(400);
+			h.watch.noteSupplicantState("wlan0", "associating");
+			h.watch.noteSupplicantState("wlan0", "associated");
+			h.advance(500);
+			h.watch.noteSupplicantState("wlan0", "completed");
+			h.edge("wlan0", true);
+			h.advance(5_000);
+		}
+		expect(h.marks).toEqual([]);
+		expect(h.work()).toEqual([]);
+		h.watch.stop();
+	});
+
+	test("a roam that fails and leaves the supplicant disconnected marks at once", () => {
+		const h = harness();
+		h.watch.start();
+		h.edge("wlan0", true);
+		h.watch.noteSupplicantState("wlan0", "authenticating");
+		h.edge("wlan0", false);
+		h.advance(600);
+		expect(h.marks).toEqual([]);
+		h.watch.noteSupplicantState("wlan0", "disconnected");
+		expect(h.marks).toEqual([["wlan0", true]]);
+		h.watch.stop();
+	});
+
+	test("a disconnect on a link whose carrier is up marks nothing", () => {
+		const h = harness();
+		h.watch.start();
+		h.edge("wlan0", true);
+		h.watch.noteSupplicantState("wlan0", "disconnected");
+		h.watch.noteSupplicantState("wlan1", "disconnected");
+		h.advance(CARRIER_LOSS_HOLD_MS * 3);
+		expect(h.marks).toEqual([]);
+		h.watch.stop();
+	});
+
+	test("sysfs must agree before an early mark", () => {
+		const h = harness();
+		h.watch.start();
+		h.edge("wlan0", true);
+		h.edge("wlan0", false);
+		// The up line was lost: the kernel already reports the link operational.
+		h.carrier.set("wlan0", true);
+		h.watch.noteSupplicantState("wlan0", "disconnected");
+		expect(h.marks).toEqual([]);
+		expect(h.down.has("wlan0")).toBe(false);
+		h.advance(CARRIER_LOSS_HOLD_MS * 2);
+		expect(h.marks).toEqual([]);
+		h.watch.stop();
+	});
+
+	test("a link readmitted from an early mark waits the hold on its next loss", () => {
+		const h = harness();
+		h.watch.start();
+		h.edge("wlan0", true);
+		// An AP that kicks the station, which joins again at once.
+		h.edge("wlan0", false);
+		h.watch.noteSupplicantState("wlan0", "disconnected");
+		expect(h.marks).toEqual([["wlan0", true]]);
+		h.advance(300);
+		h.watch.noteSupplicantState("wlan0", "completed");
+		h.edge("wlan0", true);
+		h.advance(READMIT_SETTLE_MS);
+		expect(h.marks).toEqual([
+			["wlan0", true],
+			["wlan0", false],
+		]);
+		// Kicked again ten seconds later: no early mark, and back within the
+		// hold, nothing at all.
+		h.advance(10_000);
+		h.edge("wlan0", false);
+		h.watch.noteSupplicantState("wlan0", "disconnected");
+		h.advance(300);
+		h.watch.noteSupplicantState("wlan0", "completed");
+		h.edge("wlan0", true);
+		h.advance(CARRIER_LOSS_HOLD_MS * 2);
+		expect(h.marks).toHaveLength(2);
+		// A real loss inside the quiet window is still marked after the hold.
+		h.edge("wlan0", false);
+		h.watch.noteSupplicantState("wlan0", "disconnected");
+		h.advance(CARRIER_LOSS_HOLD_MS - 1);
+		expect(h.marks).toHaveLength(2);
+		h.advance(1);
+		expect(h.marks.at(-1)).toEqual(["wlan0", true]);
+		h.edge("wlan0", true);
+		h.advance(READMIT_SETTLE_MS);
+		// Quiet long enough: the next loss is marked early again.
+		h.advance(EARLY_MARK_QUIET_MS);
+		h.edge("wlan0", false);
+		h.watch.noteSupplicantState("wlan0", "disconnected");
+		expect(h.marks.at(-1)).toEqual(["wlan0", true]);
+		expect(h.marks).toHaveLength(5);
+		h.watch.stop();
+	});
+
+	test("the quiet window is per radio", () => {
+		const h = harness();
+		h.watch.start();
+		h.edge("wlan0", true);
+		h.edge("wlan1", true, "UP", 4);
+		h.edge("wlan0", false);
+		h.watch.noteSupplicantState("wlan0", "disconnected");
+		h.edge("wlan0", true);
+		h.advance(READMIT_SETTLE_MS);
+		h.edge("wlan1", false, "DORMANT", 4);
+		h.watch.noteSupplicantState("wlan1", "disconnected");
+		expect(h.marks.at(-1)).toEqual(["wlan1", true]);
+		h.watch.stop();
+	});
+
+	test("without the supplicant's word the hold applies", () => {
+		const h = harness();
+		h.watch.start();
+		h.edge("wlan0", true);
+		h.watch.noteSupplicantState("wlan0", "disconnected");
+		h.watch.forgetSupplicantStates();
+		h.edge("wlan0", false);
+		h.advance(CARRIER_LOSS_HOLD_MS - 1);
+		expect(h.marks).toEqual([]);
+		h.advance(1);
+		expect(h.marks).toEqual([["wlan0", true]]);
+		h.watch.stop();
+	});
+
+	test("an interface the supplicant dropped has no state", () => {
+		const h = harness();
+		h.watch.start();
+		h.edge("wlan0", true);
+		h.watch.noteSupplicantState("wlan0", "disconnected");
+		h.watch.noteSupplicantState("wlan0", undefined);
+		h.edge("wlan0", false);
+		h.advance(CARRIER_LOSS_HOLD_MS - 1);
+		expect(h.marks).toEqual([]);
+		h.watch.stop();
+	});
+
+	test("an interface that is not a station is never marked early", () => {
+		const h = harness({ stations: ["wlan0"] });
+		h.watch.start();
+		h.watch.noteSupplicantState("ap0", "disconnected");
+		h.edge("ap0", true);
+		h.edge("ap0", false);
+		h.advance(CARRIER_LOSS_HOLD_MS * 2);
+		expect(h.marks).toEqual([]);
+		h.watch.stop();
+	});
+
+	test("states fed while stopped are ignored", () => {
+		const h = harness();
+		h.watch.noteSupplicantState("wlan0", "disconnected");
+		h.watch.start();
+		h.edge("wlan0", true);
+		h.edge("wlan0", false);
+		expect(h.marks).toEqual([]);
+		h.watch.stop();
 	});
 });
 

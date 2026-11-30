@@ -52,6 +52,26 @@
   carrier down, for the authentication and association with the next AP; the
   hold is sized from measured roams on the radios this runs on.
 
+  THE SUPPLICANT SAYS WHICH ONE IT IS. The hold costs a radio that really lost
+  its AP a second and more of originals sent into nothing. wpa_supplicant knows
+  the difference: a roam starts authenticating with the next AP before the
+  carrier drops and never passes through `disconnected`, while an AP that
+  deauthenticates the station or stops answering takes it to `disconnected`
+  and then `scanning` (logged 80-150 ms after the carrier loss on rtw89 and
+  rtw88). So a down carrier whose supplicant reports one of
+  {@link SUPPLICANT_NO_AP_STATES} is marked at once, after the same sysfs
+  check; every other state, or no word from the supplicant at all
+  (`wifi-supplicant-state.ts` not running, its bus gone), keeps the hold.
+
+  NO THRASH. A radio readmitted from such an early mark less than
+  {@link EARLY_MARK_QUIET_MS} ago waits the full hold again, so an access
+  point that keeps kicking a station which re-associates at once costs at most
+  one extra withdrawal per quiet window. Readmission needs the carrier back,
+  which for a station means the supplicant has completed the association and
+  handshake (it sets the operational state UP only then), and the bond
+  publication only lists links that hold an address, so a radio still waiting
+  for DHCP is not handed to the sender either.
+
   ONLY WI-FI STATIONS. Cellular modems, Ethernet, tunnels, a hotspot's own AP
   interface and the concurrent-AP netdev are ignored.
 */
@@ -65,6 +85,20 @@ import {
 
 /** How long a station's carrier must stay down before its link is marked. */
 export const CARRIER_LOSS_HOLD_MS = 1200;
+/**
+ * wpa_supplicant `State` values that mean the station has no access point and
+ * is not in the middle of joining one: a down carrier in one of them is a
+ * loss, not a roam. A roam goes `authenticating`, `associating`,
+ * `associated`, the handshakes and back to `completed`.
+ */
+export const SUPPLICANT_NO_AP_STATES: ReadonlySet<string> = new Set([
+	"disconnected",
+	"inactive",
+	"scanning",
+	"interface_disabled",
+]);
+/** A radio readmitted from an early mark this recently waits the hold again. */
+export const EARLY_MARK_QUIET_MS = 30_000;
 /** How long a returned carrier settles before the mark goes. */
 export const READMIT_SETTLE_MS = 250;
 /** How often marked links are checked against sysfs. */
@@ -176,6 +210,8 @@ type LinkTrack = {
 	hold: Timer | undefined;
 	settle: Timer | undefined;
 	marked: boolean;
+	/** The mark was set on the supplicant's word, before the hold ran out. */
+	early: boolean;
 };
 
 export class WifiCarrierWatch {
@@ -185,6 +221,10 @@ export class WifiCarrierWatch {
 	#markCheck: Timer | undefined;
 	#restartDelayMs = RESTART_MIN_MS;
 	readonly #links = new Map<string, LinkTrack>();
+	/** The supplicant's last reported state per interface, while its feed is up. */
+	readonly #supplicant = new Map<string, string>();
+	/** When a radio last came back from an early mark. */
+	readonly #earlyReadmittedAt = new Map<string, number>();
 
 	constructor(private readonly deps: WifiCarrierWatchDeps) {}
 
@@ -206,6 +246,7 @@ export class WifiCarrierWatch {
 			this.#restartTimer = undefined;
 		}
 		this.#forgetAll();
+		this.#supplicant.clear();
 		const handle = this.#handle;
 		this.#handle = undefined;
 		handle?.abort();
@@ -239,6 +280,7 @@ export class WifiCarrierWatch {
 				hold: undefined,
 				settle: undefined,
 				marked: false,
+				early: false,
 			};
 			this.#links.set(ifname, track);
 			this.#armMarkCheck();
@@ -263,28 +305,79 @@ export class WifiCarrierWatch {
 		if (track.marked || track.hold !== undefined) return;
 		track.hold = this.deps.setTimeout(() => {
 			track.hold = undefined;
-			if (!this.#wanted || track.running !== false) return;
-			if (!this.deps.isWifiStation(ifname)) return;
-			// The monitor said down; the kernel must still agree. If it does
-			// not, a line was lost: take the kernel's word for the state.
-			const edges = track.edges;
-			this.#withOperational(ifname, (operational) => {
-				if (!this.#current(ifname, track) || track.edges !== edges) return;
-				if (track.running !== false) return;
-				if (operational) {
-					this.#markRunning(ifname, track);
-					return;
-				}
-				this.#setMark(ifname, track);
-			});
+			this.#confirmAndMark(ifname, track, false);
 		}, CARRIER_LOSS_HOLD_MS);
+		// The supplicant may have reported the loss before the kernel's line.
+		this.#maybeMarkEarly(ifname, track);
 	}
 
-	#setMark(ifname: string, track: LinkTrack): void {
+	/**
+	 * Feed one wpa_supplicant `State` for `ifname` (`undefined`: the
+	 * supplicant no longer has the interface). A state that means "no access
+	 * point" on a station whose carrier is down marks it without waiting for
+	 * the rest of the hold.
+	 */
+	noteSupplicantState(ifname: string, state: string | undefined): void {
+		if (!this.#wanted || ifname === "") return;
+		if (state === undefined) {
+			this.#supplicant.delete(ifname);
+			return;
+		}
+		this.#supplicant.set(ifname, state);
+		const track = this.#links.get(ifname);
+		if (track) this.#maybeMarkEarly(ifname, track);
+	}
+
+	/** The supplicant feed lost the bus or the supplicant: no state is known. */
+	forgetSupplicantStates(): void {
+		this.#supplicant.clear();
+	}
+
+	#maybeMarkEarly(ifname: string, track: LinkTrack): void {
+		if (track.running !== false || track.marked || track.hold === undefined)
+			return;
+		const state = this.#supplicant.get(ifname);
+		if (state === undefined || !SUPPLICANT_NO_AP_STATES.has(state)) return;
+		const readmitted = this.#earlyReadmittedAt.get(ifname);
+		if (
+			readmitted !== undefined &&
+			this.deps.now() - readmitted < EARLY_MARK_QUIET_MS
+		) {
+			logger.debug("Wi-Fi station lost its AP again soon after; holding", {
+				ifname,
+				state,
+			});
+			return;
+		}
+		this.deps.clearTimeout(track.hold);
+		track.hold = undefined;
+		this.#confirmAndMark(ifname, track, true);
+	}
+
+	#confirmAndMark(ifname: string, track: LinkTrack, early: boolean): void {
+		if (!this.#wanted || track.running !== false) return;
+		if (!this.deps.isWifiStation(ifname)) return;
+		// The monitor said down; the kernel must still agree. If it does
+		// not, a line was lost: take the kernel's word for the state.
+		const edges = track.edges;
+		this.#withOperational(ifname, (operational) => {
+			if (!this.#current(ifname, track) || track.edges !== edges) return;
+			if (track.running !== false || track.marked) return;
+			if (operational) {
+				this.#markRunning(ifname, track);
+				return;
+			}
+			this.#setMark(ifname, track, early);
+		});
+	}
+
+	#setMark(ifname: string, track: LinkTrack, early: boolean): void {
 		track.marked = true;
+		track.early = early;
 		logger.info("Wi-Fi station lost its carrier; leaving it out of the bond", {
 			ifname,
 			down_ms: this.deps.now() - (track.downSince ?? this.deps.now()),
+			...(early ? { supplicant: this.#supplicant.get(ifname) } : {}),
 		});
 		this.deps.setLost(ifname, true, track.ifindex);
 		this.#armMarkCheck();
@@ -342,6 +435,8 @@ export class WifiCarrierWatch {
 	#unmark(ifname: string, track: LinkTrack): void {
 		if (!track.marked) return;
 		track.marked = false;
+		if (track.early) this.#earlyReadmittedAt.set(ifname, this.deps.now());
+		track.early = false;
 		this.deps.setLost(ifname, false);
 	}
 
@@ -401,6 +496,7 @@ export class WifiCarrierWatch {
 
 	#forgetAll(): void {
 		for (const [ifname, track] of [...this.#links]) this.#forget(ifname, track);
+		this.#earlyReadmittedAt.clear();
 		if (this.#markCheck !== undefined) {
 			this.deps.clearTimeout(this.#markCheck);
 			this.#markCheck = undefined;
@@ -501,6 +597,18 @@ export function startWifiCarrierWatch(
 		...deps,
 	});
 	watcher.start();
+}
+
+/** The supplicant feed's sink (`wifi-supplicant-state.ts`). */
+export function noteWifiSupplicantState(
+	ifname: string,
+	state: string | undefined,
+): void {
+	watcher?.noteSupplicantState(ifname, state);
+}
+
+export function forgetWifiSupplicantStates(): void {
+	watcher?.forgetSupplicantStates();
 }
 
 /** Shutdown hook: kill the child with the backend and clear its marks. */

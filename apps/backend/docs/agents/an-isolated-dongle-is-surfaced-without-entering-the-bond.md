@@ -1384,6 +1384,16 @@ refresh would bring a link left out there back. Marks never touch membership,
 netif rows or toggles; a mark change republishes through
 `triggerNetworkInterfacesChange`. Coverage: `tests/wifi-carrier-loss-bond.test.ts`.
 
+**The supplicant tells a loss from a roam.** `network/wifi-supplicant-state.ts`
+reads wpa_supplicant's interface `State` off the system bus (only
+`GetNameOwner` and `Properties.Get`, signals only from the name's current
+owner) and feeds it to the carrier watch. A down carrier whose supplicant
+reports `disconnected`, `scanning`, `inactive` or `interface_disabled` is marked
+at once, after the same sysfs check; a roam (`authenticating` through the
+handshakes) and a missing feed keep the hold. A radio readmitted from such an
+early mark within `EARLY_MARK_QUIET_MS` waits the hold on its next loss.
+Coverage: `network/wifi-carrier-watch.test.ts`, `network/wifi-supplicant-state.test.ts`.
+
 ### THE DUPLICATE-IP POLICY SPLIT
 
 **Wire projection:** `netifEntrySchema.error` is an optional string.
