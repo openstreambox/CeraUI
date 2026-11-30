@@ -151,8 +151,11 @@ test("a link kept in reserve reads Standby, with Share beside Headroom", async (
 		const standby = sheet.getByTestId("link-standby");
 		await expect(standby).toHaveText("Standby");
 		await expect(standby).toHaveAttribute("data-iface", reserve);
-		await page.keyboard.press("Escape");
-		await expect(sheet).toBeHidden();
+		// The first Escape may only close a tooltip inside the sheet.
+		await expect(async () => {
+			await page.keyboard.press("Escape");
+			await expect(sheet).toBeHidden({ timeout: 1_000 });
+		}).toPass({ timeout: 10_000 });
 
 		// Live → Ingest stats.
 		await navigateTo(page, "live");

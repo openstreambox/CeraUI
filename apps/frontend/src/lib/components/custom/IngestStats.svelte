@@ -104,12 +104,14 @@ const transferred = $derived(
 // interface name is 108 px at text-xs), so when it and the three fixed reading
 // tracks no longer fit side by side, the readings drop below the name and stay
 // in their columns at the line's end. The four tracks fit the widest label
-// and reading in every catalog (PARCELA 53 px, HEADROOM 69 px, "1234 ms" 50 px
-// at text-xs): 244 px in all, inside a 320 px phone's card and narrow enough
-// that a 15-character interface name keeps them beside it on a desktop card.
+// and reading in every catalog (PARCELA 53 px, HEADROOM 69 px, "1234 ms" 50 px,
+// "99999" 36 px at text-xs): 232 px in all, inside the 238 px a 320 px phone
+// leaves in the card, and narrow enough that a 15-character interface name
+// keeps them beside it on a desktop card.
 const LIVE_LINE = 'flex flex-wrap items-center gap-x-3 gap-y-1';
 const LINK_CELL = 'flex-1';
-const READINGS = 'ms-auto grid shrink-0 grid-cols-[3.25rem_2.5rem_3.5rem_4.5rem] gap-x-2 text-end';
+const READINGS =
+	'ms-auto grid shrink-0 grid-cols-[3.25rem_2.375rem_3.375rem_4.375rem] gap-x-1.5 text-end';
 
 // Per-link RTT-trend derivation — constants, math, and the memoizing cache — lives
 // in `ingest-link-view.ts` (pure + unit-testable). RING_CAPACITY bounds the ring
