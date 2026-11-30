@@ -1726,8 +1726,8 @@ of another pending offer. That happens when the update's own successful result s
 finds dpkg showing installed the offer this process shows (the same read
 `system.updateOutcome` uses, above), and when a complete check finds nothing
 pending (dpkg showing any stored offer installed, or apt's candidate for each
-offered instance not installed another version, none, or no such package; a failed or
-malformed read keeps it) or exactly the dismissed set.
+offered instance not installed another version or none; a failed read, a
+warning, no output or a malformed answer keeps it) or exactly the dismissed set.
 Conclusive means the refresh hit or fetched every CeraLive source of the check's own
 inventory, and the discovery was clean and complete. Complete also means APT
 reports no package left unfinished (an interrupted or failed setup: `N not fully

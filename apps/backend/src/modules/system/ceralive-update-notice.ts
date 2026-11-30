@@ -16,7 +16,7 @@
  *   `system.updateOutcome` uses);
  * - when a complete check finds none pending (dpkg showing any stored offer
  *   installed, or apt's own candidate for each of its packages no longer the
- *   offered version) or exactly the set the user dismissed: then no copy any
+ *   offered version; per package, either proof) or exactly the set the user dismissed: then no copy any
  *   tab holds can be of another pending offer.
  * Unknown always keeps the offer. Only a check writes the record. Contract:
  * apps/backend/docs/agents/a-persistent-notification-must-be-retractable.md.
@@ -524,17 +524,17 @@ async function provenInstalled(
 
 /**
  * `apt-cache policy <name>[:<arch>]`'s answer for one instance: its candidate
- * version, `null` when apt has no candidate or does not know the package at all
- * (exit 0 with no output), or `undefined` when the answer is not exactly one
- * record for that package with one well-formed candidate line. A name APT
- * resolved as a pattern answers with other packages' records: no answer.
+ * version, `null` when apt names no candidate (`(none)`), or `undefined` when
+ * the answer is not exactly one record for that package with exactly one
+ * well-formed candidate line. No output at all is no answer: apt prints nothing
+ * both for a package it does not know and for a cache it could not read. A name
+ * APT resolved as a pattern answers with other packages' records: no answer.
  */
 export function policyCandidate(
 	stdout: string,
 	name: string,
 	arch: string,
 ): string | null | undefined {
-	if (stdout.trim() === "") return null;
 	const lines = stdout.split("\n");
 	const headers = lines.filter((line) => /^\S/.test(line));
 	if (
@@ -542,12 +542,9 @@ export function policyCandidate(
 		(headers[0] !== `${name}:` && headers[0] !== `${name}:${arch}:`)
 	)
 		return undefined;
-	const candidates = lines.flatMap((line) => {
-		const match = /^ {2}Candidate: (\S+)$/.exec(line);
-		return match?.[1] === undefined ? [] : [match[1]];
-	});
-	const [candidate] = candidates;
-	if (candidates.length !== 1 || candidate === undefined) return undefined;
+	const fields = lines.filter((line) => /^\s*Candidate:/.test(line));
+	const candidate = /^ {2}Candidate: (\S+)$/.exec(fields[0] ?? "")?.[1];
+	if (fields.length !== 1 || candidate === undefined) return undefined;
 	if (candidate === "(none)") return null;
 	return APT_SIMULATION_VERSION_RE.test(candidate) &&
 		candidate.length <= OFFER_VERSION_LIMIT
@@ -556,56 +553,53 @@ export function policyCandidate(
 }
 
 /**
- * The instances of `offer` apt still offers at the offered version: apt's own
- * candidate for every other one is another version, or none, or apt no longer
- * knows the package, so Install would not take it. Read-only `apt-cache
- * policy`, run by the check that found none pending. `undefined` (no proof)
- * for a failed read or an answer that is not exactly that package's record.
+ * apt's own candidate for `instance` is another version, or none: Install
+ * would not take it. Read-only `apt-cache policy`, run by the check that found
+ * none pending. A failed read, any warning on stderr (an unreadable source or
+ * cache), or an answer that is not exactly that package's record is no proof.
  * Never throws.
  */
-async function stillOffered(
-	offer: readonly OfferedPackage[],
-	run: AptRun | undefined,
-): Promise<readonly OfferedPackage[] | undefined> {
-	if (run === undefined) return undefined;
-	const offered: OfferedPackage[] = [];
+async function aptNoLongerOffers(
+	instance: OfferedPackage,
+	run: AptRun,
+): Promise<boolean> {
+	const { name, arch, version } = instance;
 	try {
-		for (const instance of offer) {
-			const { name, arch, version } = instance;
-			const policy = await run([
-				"/usr/bin/apt-cache",
-				"policy",
-				arch === "all" ? name : `${name}:${arch}`,
-			]);
-			if (policy.exitCode !== 0) return undefined;
-			const candidate = policyCandidate(policy.stdout, name, arch);
-			if (candidate === undefined) return undefined;
-			if (candidate === version) offered.push(instance);
-		}
+		const policy = await run([
+			"/usr/bin/apt-cache",
+			"policy",
+			arch === "all" ? name : `${name}:${arch}`,
+		]);
+		if (policy.exitCode !== 0 || policy.stderr.trim() !== "") return false;
+		const candidate = policyCandidate(policy.stdout, name, arch);
+		return candidate !== undefined && candidate !== version;
 	} catch (error) {
 		logger.warn("CeraLive update notice: apt candidate unreadable", {
 			error: error instanceof Error ? error.message : String(error),
 		});
-		return undefined;
+		return false;
 	}
-	return offered;
 }
 
 /**
- * Every instance of the stored offer is either installed at or above its
- * version (dpkg) or no longer apt's candidate, and the offer is still the
- * current one. Never throws.
+ * Every instance of the stored offer is installed at or above its version
+ * (dpkg), or else no longer apt's candidate, and the offer is still the current
+ * one. dpkg is read first for the whole offer, so an installed offer runs no apt
+ * command; apt is asked only when that fails, and dpkg again for the instances
+ * apt gives no proof for. Never throws.
  */
 async function offerGone(
 	standing: readonly OfferedPackage[],
 	run: AptRun | undefined,
 ): Promise<boolean> {
 	if (await provenInstalled(standing, false)) return true;
-	const offered = await stillOffered(standing, run);
-	if (offered === undefined) return false;
+	const unproven: OfferedPackage[] = [];
+	for (const instance of standing)
+		if (run === undefined || !(await aptNoLongerOffers(instance, run)))
+			unproven.push(instance);
 	// A check that recorded a newer verdict while apt was read wins.
-	if (offered.length === 0) return latest?.offer === standing;
-	return provenInstalled(offered, false, standing);
+	if (unproven.length === 0) return latest?.offer === standing;
+	return provenInstalled(unproven, false, standing);
 }
 
 /**

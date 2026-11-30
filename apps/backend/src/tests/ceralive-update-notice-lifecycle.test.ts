@@ -1829,15 +1829,45 @@ for (const capable of [false, true])
 			expect(await readFile(join(dir, "offer.json"), "utf8")).toBe(before);
 		});
 
-		test("a package apt no longer knows at all retires it", async () => {
+		test("no output from apt is no proof: a vanished package keeps the offer", async () => {
 			await check({ upgradable: [cerastream("2")] });
-			// When cerastream vanished from the indexes and dpkg has no record of it.
+			const before = await readFile(join(dir, "offer.json"), "utf8");
+			// apt prints nothing both for a package it does not know and for a cache it
+			// could not read, and dpkg has no record of cerastream either.
 			await check({ unknownToApt: ["cerastream:arm64"] });
 			expect(seen).toContainEqual([
 				"/usr/bin/apt-cache",
 				"policy",
 				"cerastream:arm64",
 			]);
+			expect(liveRemovals()).toEqual([]);
+			expect(await readFile(join(dir, "offer.json"), "utf8")).toBe(before);
+		});
+
+		test("a warning from apt is no proof, even with a candidate that moved", async () => {
+			await check({ upgradable: [cerastream("2")] });
+			const before = await readFile(join(dir, "offer.json"), "utf8");
+			await check({
+				installed: [cerastream("1", { installed: "1" })],
+				policyStderr: {
+					"cerastream:arm64":
+						"W: Unable to read /etc/apt/sources.list.d/ - DirectoryExists (13: Permission denied)\n",
+				},
+			});
+			expect(liveRemovals()).toEqual([]);
+			expect(await readFile(join(dir, "offer.json"), "utf8")).toBe(before);
+		});
+
+		test("a package apt gives no proof for still retires when dpkg shows it installed", async () => {
+			await check(bothPending);
+			// When cerastream 2 is installed but its policy read fails, and srtla is pinned at 1.0.
+			await check({
+				installed: [
+					cerastream("2", { installed: "2" }),
+					srtla("1.0", { installed: "1.0" }),
+				],
+				policyFails: ["cerastream:arm64"],
+			});
 			expect(liveRemovals()).toEqual([NOTICE]);
 			expect(await recorded()).toEqual({ version: 8, offer: null });
 		});
@@ -1863,6 +1893,10 @@ for (const capable of [false, true])
 			[
 				"another package's record for a name read as a pattern",
 				"cerastream-tools:\n  Installed: (none)\n  Candidate: 9\n",
+			],
+			[
+				"a second, blank candidate field",
+				"cerastream:\n  Installed: 1\n  Candidate: 1\n  Candidate:\n",
 			],
 			[
 				"two records",
@@ -1921,12 +1955,12 @@ describe("policyCandidate", () => {
 		).toBe("2");
 	});
 
-	test("no candidate and an unknown package both mean none", () => {
+	test("no candidate means none; no output at all is no answer", () => {
 		expect(
 			policyCandidate(record("cerastream:", "(none)"), "cerastream", "arm64"),
 		).toBeNull();
-		expect(policyCandidate("", "cerastream", "arm64")).toBeNull();
-		expect(policyCandidate("\n", "cerastream", "arm64")).toBeNull();
+		expect(policyCandidate("", "cerastream", "arm64")).toBeUndefined();
+		expect(policyCandidate("\n", "cerastream", "arm64")).toBeUndefined();
 	});
 
 	test("anything but exactly that package's one well-formed record is no answer", () => {
@@ -1938,6 +1972,8 @@ describe("policyCandidate", () => {
 			`${record("cerastream:", "2")}${record("cerastream:armhf:", "2")}`,
 			record("cerastream:", "not a version"),
 			`cerastream:\n  Candidate: 2\n  Candidate: 3\n`,
+			`cerastream:\n  Candidate: 2\n  Candidate:\n`,
+			`cerastream:\n  Candidate: 2\n  Candidate:  \n`,
 		])
 			expect(policyCandidate(text, "cerastream", "arm64")).toBeUndefined();
 	});
