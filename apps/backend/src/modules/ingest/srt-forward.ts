@@ -8,6 +8,7 @@ import {
 	superviseWorker,
 } from "../../helpers/spawn-policy.ts";
 import { getConfig } from "../config.ts";
+import { InterfaceReplacedError } from "../network/interface-effect.ts";
 import { onNetworkInterfacesChange } from "../network/network-interfaces.ts";
 import { getRelays } from "../remote/remote-relays.ts";
 import { setup } from "../setup.ts";
@@ -27,7 +28,13 @@ import {
 	awaitRecoveryBarrier,
 	isRecoveryPending,
 } from "../streaming/recovery-barrier.ts";
-import { getLastPublishedBond, resolveSrtla } from "../streaming/srtla.ts";
+import {
+	getLastPublishedBond,
+	onBondRepublished,
+	resolveSrtla,
+	runWithCurrentBond,
+	runWithPublishedBond,
+} from "../streaming/srtla.ts";
 import { getStreamLifecycleState } from "../streaming/stream-lifecycle-status.ts";
 import { getIsStreaming } from "../streaming/streaming.ts";
 import { srtlaSendExec } from "../streaming/streamloop/exec-paths.ts";
@@ -113,6 +120,7 @@ const runtime = {
 	resolveBindMapArgs,
 	spawnForwardLoop,
 	onNetworkInterfacesChange,
+	onBondRepublished,
 	startLinkTelemetry,
 	stopLinkTelemetry,
 	superviseWorker,
@@ -242,9 +250,10 @@ export async function runForwardAttempt(
 		start: async () => {
 			address = await deps.resolveSrtla(endpoint.srtlaAddr);
 			await deps.prepareSrtlaIpAddresses(address);
+			const admittedBond = getLastPublishedBond();
 			const bind = await deps.resolveBindMapArgs(
 				srtlaSendExec,
-				defaultBindMapSpawnDeps(getLastPublishedBond),
+				defaultBindMapSpawnDeps(() => admittedBond),
 			);
 			const refreshPurpose = bind.includes("--allow-empty-bond")
 				? "refresh"
@@ -252,25 +261,30 @@ export async function runForwardAttempt(
 			const stats = srtlaStatsFile(FORWARD_PORT);
 			const socket = controlSocketPath(FORWARD_PORT);
 			const ips = await deps.readIps();
-			const sender = deps.spawnForwardLoop(
-				srtlaSendExec,
-				[
-					...buildSrtlaSendArgs({
-						listenPort: FORWARD_PORT,
-						srtlaHost: address,
-						srtlaPort: endpoint.srtlaPort,
-						ipsFile: setup.ips_file,
-						statsFile: stats,
-						controlSocket: socket,
-						execPath: setup.srtla_path,
-					}),
-					...bind,
-				],
-				() => {
-					/* Raw stderr may contain credentials; lifecycle observes process exit. */
-				},
+			// The sender starts only on the bond whose netdevs were published.
+			const sender = runWithCurrentBond(admittedBond, () =>
+				deps.spawnForwardLoop(
+					srtlaSendExec,
+					[
+						...buildSrtlaSendArgs({
+							listenPort: FORWARD_PORT,
+							srtlaHost: address,
+							srtlaPort: endpoint.srtlaPort,
+							ipsFile: setup.ips_file,
+							statsFile: stats,
+							controlSocket: socket,
+							execPath: setup.srtla_path,
+						}),
+						...bind,
+					],
+					() => {
+						/* Raw stderr may contain credentials; lifecycle observes process exit. */
+					},
+				),
 			);
 			let retired = false;
+			// A reload the bond check refused is still owed to this sender.
+			let hupOwed = false;
 			let refresh = Promise.resolve();
 			const remove = deps.onNetworkInterfacesChange(() => {
 				refresh = refresh.then(async () => {
@@ -281,18 +295,50 @@ export async function runForwardAttempt(
 							undefined,
 							refreshPurpose,
 						);
+						// An owed reload is paid only by a list that reached disk.
+						const wroteList =
+							publication.ok ||
+							publication.reason === "unmappable" ||
+							publication.reason === "sidecar_write_failed";
 						if (
 							!retired &&
-							publication.changed &&
+							(publication.changed || (hupOwed && wroteList)) &&
 							sender.proc.exitCode === null &&
 							sender.proc.signalCode === null
-						)
-							sender.proc.kill("SIGHUP");
-					} catch {
+						) {
+							hupOwed = true;
+							runWithPublishedBond(() => sender.proc.kill("SIGHUP"));
+							hupOwed = false;
+						}
+					} catch (error) {
+						// A replaced netdev is reread; that netif change refreshes again
+						// and delivers any reload still owed.
+						if (error instanceof InterfaceReplacedError) return;
 						if (!retired) reset();
 					}
 				});
 				return refresh;
+			});
+			// The writer's own repair of the files reloads this sender too, paying
+			// any reload still owed, without waiting for another netif change.
+			const unwatch = deps.onBondRepublished(() => {
+				refresh = refresh.then(() => {
+					if (
+						retired ||
+						sender.proc.exitCode !== null ||
+						sender.proc.signalCode !== null
+					)
+						return;
+					try {
+						hupOwed = true;
+						runWithPublishedBond(() => sender.proc.kill("SIGHUP"));
+						hupOwed = false;
+					} catch (error) {
+						// Refused: still owed, paid by the next written refresh or repair.
+						if (error instanceof InterfaceReplacedError) return;
+						if (!retired) reset();
+					}
+				});
 			});
 			sender.exitListeners.push(() => {
 				if (!retired) reset();
@@ -306,6 +352,7 @@ export async function runForwardAttempt(
 			} catch (error) {
 				retired = true;
 				remove();
+				unwatch();
 				await refresh;
 				deps.stopLinkTelemetry(true);
 				await stopProcessAndWait(sender);
@@ -315,6 +362,7 @@ export async function runForwardAttempt(
 				stop: async () => {
 					retired = true;
 					remove();
+					unwatch();
 					await refresh;
 					deps.stopLinkTelemetry(true);
 					await stopProcessAndWait(sender);
