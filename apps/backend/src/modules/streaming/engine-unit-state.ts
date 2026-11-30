@@ -59,3 +59,77 @@ export async function engineUnitStopped(
 		return false;
 	}
 }
+
+/**
+ * When the engine unit's running main process started, in epoch milliseconds,
+ * or undefined unless the unit is loaded, active and running with a main
+ * process. Read as `systemctl show --timestamp=unix` (`@<seconds>`).
+ */
+export function parseEngineMainStartedAt(stdout: string): number | undefined {
+	const rows = new Map<string, string>();
+	for (const line of stdout.split("\n")) {
+		const at = line.indexOf("=");
+		if (at > 0) rows.set(line.slice(0, at), line.slice(at + 1).trim());
+	}
+	const pid = rows.get("MainPID");
+	if (
+		rows.get("LoadState") !== "loaded" ||
+		rows.get("ActiveState") !== "active" ||
+		rows.get("SubState") !== "running" ||
+		pid === undefined ||
+		!/^[1-9]\d*$/.test(pid)
+	)
+		return undefined;
+	const stamp = /^@(\d+)$/.exec(rows.get("ExecMainStartTimestamp") ?? "");
+	if (stamp === null) return undefined;
+	const seconds = Number(stamp[1]);
+	return Number.isSafeInteger(seconds) && seconds > 0
+		? seconds * 1000
+		: undefined;
+}
+
+export async function engineMainStartedAt(
+	show: () => Promise<string> = () =>
+		run(
+			"systemctl",
+			[
+				"show",
+				ENGINE_UNIT,
+				"--timestamp=unix",
+				"--property=LoadState,ActiveState,SubState,MainPID,ExecMainStartTimestamp",
+			],
+			{ timeout: 3_000, maxBuffer: 4096 },
+		),
+): Promise<number | undefined> {
+	try {
+		return parseEngineMainStartedAt(await show());
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * Clock resolution plus slack: the start time is whole seconds, the marker's
+ * mtime is sub-second. An engine counts as started after the marker only when
+ * its start is later by more than this.
+ */
+export const ENGINE_RESTART_MARGIN_MS = 2_000;
+
+/**
+ * True only when the engine process running now started after the stream's
+ * marker was last dated. A session lives inside one engine process, and the
+ * marker is touched right before every Start dispatch and at every commit to
+ * streaming (its content is not rewritten while it stays the same), so the
+ * stream it stands for ran on an engine that is gone. Unknown either way
+ * proves nothing.
+ */
+export function engineStartedAfterMarker(
+	engineStartedAtMs: number | undefined,
+	markerWrittenAtMs: number | undefined,
+): boolean {
+	return (
+		engineStartedAtMs !== undefined &&
+		markerWrittenAtMs !== undefined &&
+		engineStartedAtMs > markerWrittenAtMs + ENGINE_RESTART_MARGIN_MS
+	);
+}

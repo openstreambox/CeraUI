@@ -302,6 +302,22 @@ export type StreamSessionOrchestratorDeps = {
 	 */
 	readonly awaitsIdleWitness?: () => boolean;
 	/**
+	 * True when a session left unconfirmed (`reconciling` or `stop_failed`,
+	 * after a lost engine connection, a Stop the engine did not confirm, or a
+	 * boot that found the stream's marker) ran on an engine process that is
+	 * gone: production reads that the engine running now started after the
+	 * stream's marker was last dated (every Start dispatch and every commit to
+	 * streaming touch it). A restarted cerastream sends no status while idle,
+	 * so without this every query stays `unknown` and the device shows a dead
+	 * stream as live until an operator Stop. With it, a stricter form of the
+	 * carrying-line witness applies: asked again for each of the two queries,
+	 * each query silent and followed by the engine's valid answer naming no
+	 * session (an answer that reports nothing, or a stopped unit, does not
+	 * count); the idle commit still needs no unsupervised `srtla_send` and
+	 * none of this process's encoder-session processes left.
+	 */
+	readonly silenceSettlesUnconfirmed?: () => Promise<boolean>;
+	/**
 	 * True only when the engine provably has no process (its unit is stopped,
 	 * failed or waiting to restart, with no main process). Asked only while an
 	 * inherited line waits and the engine could not be heard, so an engine
@@ -1182,6 +1198,10 @@ export function createStreamSessionOrchestrator(
 			ownership.state !== "stop_failed"
 		)
 			return ownership.state;
+		// Read before this reconcile commits `reconciling` itself: from a
+		// confirmed `idle` or `streaming`, silence keeps proving nothing.
+		const unconfirmed =
+			ownership.state === "reconciling" || ownership.state === "stop_failed";
 		const owner = ownership.invalidate();
 		if (!ownership.commit(owner, "reconciling", "unknown"))
 			return ownership.state;
@@ -1198,28 +1218,39 @@ export function createStreamSessionOrchestrator(
 			stopFlight !== undefined;
 		runtimeObservations++;
 		let runtimeState: EngineRuntimeState = "unknown";
+		// Asked again for every query: each one must come from an engine that
+		// started after the stream's marker was last dated.
+		const engineReplaced = async (): Promise<boolean> =>
+			unconfirmed &&
+			deps.silenceSettlesUnconfirmed !== undefined &&
+			(await deps.silenceSettlesUnconfirmed().catch(() => false)) &&
+			!superseded();
 		try {
 			for (let silentQueries = 0; ; ) {
 				let silent = false;
+				let emptySnapshot = false;
 				runtimeState = await withRuntimeObservationOwner(
 					ownsObservation,
 					deps.queryRuntime,
 					ownership.protect,
-					() => {
+					(proof) => {
 						silent = true;
+						emptySnapshot = proof === "empty_snapshot";
 					},
 				).catch(() => "unknown" as const);
-				if (
-					runtimeState !== "unknown" ||
-					superseded() ||
-					deps.awaitsIdleWitness?.() !== true
-				)
+				if (runtimeState !== "unknown" || superseded()) break;
+				if (deps.awaitsIdleWitness?.() === true) {
+					const noSession =
+						silent ||
+						((await deps.engineStopped?.().catch(() => false)) === true &&
+							!superseded());
+					if (!noSession) break;
+				} else if (!emptySnapshot || !(await engineReplaced())) {
+					// Beside the stream's own marker only a replaced engine's valid
+					// answer naming no session counts: no stopped-unit shortcut and
+					// no answer that reports nothing.
 					break;
-				const noSession =
-					silent ||
-					((await deps.engineStopped?.().catch(() => false)) === true &&
-						!superseded());
-				if (!noSession) break;
+				}
 				if (++silentQueries < SILENT_WITNESS_QUERIES) continue;
 				runtimeState = "idle";
 				break;
