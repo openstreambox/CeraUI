@@ -91,7 +91,7 @@ async function prepare(
 		isLocal: isLocalIp,
 		localList: genSrtlaBondEntriesForLocalIpAddress,
 		bondedList: genSrtlaBondEntries,
-		writeList: async (entries, receiverForRevalidation) => {
+		writeList: async (entries, _current, receiverForRevalidation) => {
 			writes += 1;
 			published = entries;
 			localReceiver = receiverForRevalidation;
