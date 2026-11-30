@@ -85,6 +85,8 @@ const coordinator = new UplinkSteeringCoordinator({
 	},
 	verifyApplied: async (next) => {
 		await verifySteeringState(next);
+	},
+	publishReady: (next) => {
 		publishSteeringReadiness(
 			next.clientZones,
 			verificationEntries.get(next),
