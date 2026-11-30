@@ -375,13 +375,16 @@ test.each([
 				: scenario.result === "failed" || scenario.result === "reconnecting"
 					? [["stream_restore_failed", { reason: scenario.reason }]]
 					: [];
-		expect(emit.mock.calls).toEqual(expected);
-		// Handed to the reconnect window, the one-shot failure notice stays
-		// away: the window's status and end state say what happens next.
-		expect(Boolean(notificationExists("stream_recovery_failed"))).toBe(
-			scenario.result === "failed",
-		);
-		notificationRemove("stream_recovery_failed");
+		try {
+			expect(emit.mock.calls).toEqual(expected);
+			// Handed to the reconnect window, the one-shot failure notice stays
+			// away: the window's status and end state say what happens next.
+			expect(Boolean(notificationExists("stream_recovery_failed"))).toBe(
+				scenario.result === "failed",
+			);
+		} finally {
+			notificationRemove("stream_recovery_failed");
+		}
 	},
 );
 

@@ -297,7 +297,9 @@ goes on:
 #### Reconnecting after every link was lost [EXISTS]
 
 When a connection restart's Start fails after every link was lost (the restart
-was for a total loss, or no link is left), the device keeps reconnecting
+was for a total loss, or no link is left), or stream restoration's one attempt
+fails after the streaming engine restarted (links up or not, unless the cause is
+on the box), the device keeps reconnecting
 (`status.stream_reconnect`, backend `modules/streaming/stream-reconnect.ts`)
 for the box's maximum retry time (Settings, Streaming: "Reconnect after losing
 every link", default on, two minutes). A restart that failed for another reason
