@@ -122,7 +122,6 @@ export function setSenderReloadTimingForTest(
 const observationFailures = createObservationFailureLog();
 
 async function respondToStaleSource(
-	conn: WebSocket,
 	generation: number,
 	stale: readonly string[],
 	ifaceFor: (ip: string) => string | undefined,
@@ -180,15 +179,128 @@ async function respondToStaleSource(
 }
 
 /**
+ * Check that the sender adopts each published link list, and answer a source
+ * it keeps using after the list dropped it (an offer, or a restart when
+ * nothing else carries). Returns the check's close, which is idempotent.
+ */
+function checkSenderReloads(
+	generation: number,
+	ownsLaunch: () => boolean,
+): () => void {
+	let sessionOpen = true;
+	const reloads = createReloadQueue();
+	const ownsSession = () =>
+		sessionOpen && sessionResources?.generation === generation && ownsLaunch();
+	// Which interface each source belonged to in this session, so a stale (no
+	// longer published) source can still be named by its link.
+	const ifaceBySource = new Map<string, string>();
+	const rememberBond = () => {
+		for (const entry of getLastPublishedBond()?.entries ?? [])
+			ifaceBySource.set(entry.ip, entry.iface);
+	};
+	rememberBond();
+	const removeReloadObserver = observeSenderReload((delivery) => {
+		const deliveredPromise = delivery;
+		const bond = getLastPublishedBond();
+		const publication = bond?.publication;
+		if (!bond || !publication) return;
+		rememberBond();
+		const sources = bond.entries.map((entry) => entry.ip);
+		reloads.enqueue(JSON.stringify([publication, sources]), async (signal) => {
+			const delivered = await deliveredPromise;
+			let first = true;
+			const sender = () =>
+				getStreamingProcesses().find((p) => p.spawnfile === srtlaSendExec);
+			const log = (_event: string, meta: Record<string, unknown>) =>
+				logger.info("sender reload", meta);
+			// Watches the other links over the same ~20 s, so a stuck link's cost
+			// is judged on what was actually carried.
+			const carrying = createCarryTracker(Date.now, reloadTiming.carryWindowMs);
+			const result = await verifySenderReload(
+				publication.ok ? publication.generation : undefined,
+				sources,
+				{
+					signal,
+					now: Date.now,
+					wait: (ms) => waitForReload(ms, signal),
+					windowMs: reloadTiming.windowMs,
+					pollMs: reloadTiming.pollMs,
+					hup: async () => {
+						if (first) {
+							first = false;
+							return delivered;
+						}
+						const owned = sender();
+						if (!owned || !ownsSession()) return false;
+						// The re-signal follows the same bond check as every reload.
+						try {
+							runWithPublishedBond(() => owned.proc.kill("SIGHUP"));
+						} catch (error) {
+							if (error instanceof InterfaceReplacedError) return false;
+							throw error;
+						}
+						logger.info("sender reload signal delivered", {
+							pid: owned.proc.pid,
+						});
+						return true;
+					},
+					read: async () => {
+						carrying.sample(buildLinkTelemetry());
+						const owned = sender();
+						if (!owned || !ownsSession()) return undefined;
+						return { sources: await senderSocketSources(owned.proc.pid) };
+					},
+					log,
+					observationFailed: (error) => observationFailures.report(error, log),
+				},
+			);
+			if (signal.aborted || !ownsSession()) return;
+			if (result.outcome === "adopted") staleLinkNotice.retract(generation);
+			if (result.outcome === "stale")
+				await respondToStaleSource(
+					generation,
+					result.stale,
+					(ip) => ifaceBySource.get(ip),
+					carrying.judge(
+						result.stale.map((ip) => ifaceBySource.get(ip)),
+						bond.entries.map((entry) => entry.iface),
+					),
+					() => !signal.aborted && ownsSession(),
+					// The publication being checked withdrew the last link.
+					sources.length === 0,
+				);
+		});
+	});
+
+	const closeReloadCheck = () => {
+		sessionOpen = false;
+		reloads.close();
+		removeReloadObserver();
+		staleLinkNotice.retract(generation);
+	};
+	return closeReloadCheck;
+}
+
+/**
  * Republish the link list, and reload the sender, when the networks change.
- * Lasts until `generation` is retired or its launch fails.
+ * Lasts until `generation` is retired or its launch fails. Start also checks
+ * that the sender adopts each list (`checkAdoption`); a restored stream only
+ * follows the networks, because the check's automatic restart would relaunch
+ * from the saved settings rather than from the restored snapshot.
  */
 export function followNetworkChanges(
 	srtlaAddr: string,
 	generation: number,
+	{ checkAdoption = false }: { readonly checkAdoption?: boolean } = {},
 ): void {
 	const ownsLaunch = currentStreamLaunchOwner();
 	sessionResources?.removeNetworkInterfacesChangeListener();
+	const closeReloadCheck = checkAdoption
+		? checkSenderReloads(generation, ownsLaunch)
+		: () => {
+				// No adoption check runs, so there is nothing to close.
+			};
+
 	let refreshing = Promise.resolve();
 	const refreshSrtlaIpAddresses = () => {
 		refreshing = refreshing.then(refreshBond);
@@ -201,22 +313,28 @@ export function followNetworkChanges(
 			// from one interface to another leaves the IP bytes byte-identical, so a
 			// SIGHUP keyed on the list alone would skip the very reload that carries
 			// the new mapping.
-			const publication = await prepareSrtlaIpAddresses(srtlaAddr);
+			const publication = await prepareSrtlaIpAddresses(
+				srtlaAddr,
+				undefined,
+				"refresh",
+				// The Wi-Fi carrier rule: this sender is reloaded right after the write.
+				{ carrierRule: true },
+			);
 			if (sessionResources?.generation !== generation || !ownsLaunch()) return;
-			if (publication.changed && getIsStreaming()) restartSrtla();
+			if (publication.changed && getIsStreaming()) void restartSrtla();
 		} catch (error) {
 			logger.warn("Failed to refresh SRTLA IP addresses", { error });
 		}
 	};
-	const removeNetifListener = onNetworkInterfacesChange(
+	const removeNetifListener = onNetworkInterfaceSourcesChange(
 		refreshSrtlaIpAddresses,
 	);
 	const removeScanListener = onUsbNetScanCommitted(refreshSrtlaIpAddresses);
 	sessionResources = {
 		generation,
-		// The train's start() runs the address-adoption check; this listener has none.
-		closeReloadCheck: () => {},
+		closeReloadCheck,
 		removeNetworkInterfacesChangeListener: () => {
+			closeReloadCheck();
 			removeNetifListener();
 			removeScanListener();
 		},
@@ -301,138 +419,7 @@ export async function start(
 			}),
 		);
 	}
-	const ownsLaunch = currentStreamLaunchOwner();
-	let sessionOpen = true;
-	const reloads = createReloadQueue();
-	const ownsSession = () =>
-		sessionOpen && sessionResources?.generation === generation && ownsLaunch();
-	// Which interface each source belonged to in this session, so a stale (no
-	// longer published) source can still be named by its link.
-	const ifaceBySource = new Map<string, string>();
-	const rememberBond = () => {
-		for (const entry of getLastPublishedBond()?.entries ?? [])
-			ifaceBySource.set(entry.ip, entry.iface);
-	};
-	rememberBond();
-	const removeReloadObserver = observeSenderReload((delivery) => {
-		const deliveredPromise = delivery;
-		const bond = getLastPublishedBond();
-		const publication = bond?.publication;
-		if (!bond || !publication) return;
-		rememberBond();
-		const sources = bond.entries.map((entry) => entry.ip);
-		reloads.enqueue(JSON.stringify([publication, sources]), async (signal) => {
-			const delivered = await deliveredPromise;
-			let first = true;
-			const sender = () =>
-				getStreamingProcesses().find((p) => p.spawnfile === srtlaSendExec);
-			const log = (_event: string, meta: Record<string, unknown>) =>
-				logger.info("sender reload", meta);
-			// Watches the other links over the same ~20 s, so a stuck link's cost
-			// is judged on what was actually carried.
-			const carrying = createCarryTracker(Date.now, reloadTiming.carryWindowMs);
-			const result = await verifySenderReload(
-				publication.ok ? publication.generation : undefined,
-				sources,
-				{
-					signal,
-					now: Date.now,
-					wait: (ms) => waitForReload(ms, signal),
-					windowMs: reloadTiming.windowMs,
-					pollMs: reloadTiming.pollMs,
-					hup: async () => {
-						if (first) {
-							first = false;
-							return delivered;
-						}
-						const owned = sender();
-						if (!owned || !ownsSession()) return false;
-						// The re-signal follows the same bond check as every reload.
-						try {
-							runWithPublishedBond(() => owned.proc.kill("SIGHUP"));
-						} catch (error) {
-							if (error instanceof InterfaceReplacedError) return false;
-							throw error;
-						}
-						logger.info("sender reload signal delivered", {
-							pid: owned.proc.pid,
-						});
-						return true;
-					},
-					read: async () => {
-						carrying.sample(buildLinkTelemetry());
-						const owned = sender();
-						if (!owned || !ownsSession()) return undefined;
-						return { sources: await senderSocketSources(owned.proc.pid) };
-					},
-					log,
-					observationFailed: (error) => observationFailures.report(error, log),
-				},
-			);
-			if (signal.aborted || !ownsSession()) return;
-			if (result.outcome === "adopted") staleLinkNotice.retract(generation);
-			if (result.outcome === "stale")
-				await respondToStaleSource(
-					conn,
-					generation,
-					result.stale,
-					(ip) => ifaceBySource.get(ip),
-					carrying.judge(
-						result.stale.map((ip) => ifaceBySource.get(ip)),
-						bond.entries.map((entry) => entry.iface),
-					),
-					() => !signal.aborted && ownsSession(),
-					// The publication being checked withdrew the last link.
-					sources.length === 0,
-				);
-		});
-	});
-
-	const closeReloadCheck = () => {
-		sessionOpen = false;
-		reloads.close();
-		removeReloadObserver();
-		staleLinkNotice.retract(generation);
-	};
-
-	let refreshing = Promise.resolve();
-	const refreshSrtlaIpAddresses = () => {
-		refreshing = refreshing.then(refreshBond);
-		return refreshing;
-	};
-	const refreshBond = async () => {
-		if (sessionResources?.generation !== generation || !ownsLaunch()) return;
-		try {
-			// `changed` is true for a MAPPING-ONLY republication too — moving a link
-			// from one interface to another leaves the IP bytes byte-identical, so a
-			// SIGHUP keyed on the list alone would skip the very reload that carries
-			// the new mapping.
-			const publication = await prepareSrtlaIpAddresses(
-				c.srtlaAddr,
-				undefined,
-				"refresh",
-				// The Wi-Fi carrier rule: this sender is reloaded right after the write.
-				{ carrierRule: true },
-			);
-			if (sessionResources?.generation !== generation || !ownsLaunch()) return;
-			if (publication.changed && getIsStreaming()) void restartSrtla();
-		} catch (error) {
-			logger.warn("Failed to refresh SRTLA IP addresses", { error });
-		}
-	};
-	const removeNetifListener = onNetworkInterfaceSourcesChange(
-		refreshSrtlaIpAddresses,
-	);
-	const removeScanListener = onUsbNetScanCommitted(refreshSrtlaIpAddresses);
-	sessionResources = {
-		generation,
-		closeReloadCheck,
-		removeNetworkInterfacesChangeListener: () => {
-			closeReloadCheck();
-			removeNetifListener();
-			removeScanListener();
-		},
-	};
+	followNetworkChanges(c.srtlaAddr, generation, { checkAdoption: true });
 
 	let result: StartStreamResult;
 	try {
