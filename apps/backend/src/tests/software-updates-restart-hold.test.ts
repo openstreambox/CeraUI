@@ -136,11 +136,11 @@ describe("an update check refused by the restart hold says so", () => {
 	});
 
 	test("the notice says the box just restarted only while the hold is all there is", async () => {
-		const broadcast = spyOn(notifications, "notificationBroadcast");
+		const broadcast = spyOn(notifications, "notificationSend");
 		const lastKey = () =>
 			broadcast.mock.calls
-				.filter(([name]) => name === "client-carrying")
-				.at(-1)?.[7];
+				.filter(([, name]) => name === "client-carrying")
+				.at(-1)?.[8];
 		try {
 			initCarrying(false);
 			await tickCarrying();
@@ -152,6 +152,43 @@ describe("an update check refused by the restart hold says so", () => {
 		} finally {
 			setStreamReconciliationCompletedForTest(true);
 			broadcast.mockRestore();
+		}
+	});
+
+	test("a line the once-a-second limit held back is sent again on the next tick", async () => {
+		let hold = false;
+		const sent: unknown[] = [];
+		const send = spyOn(notifications, "notificationSend").mockImplementation(
+			(_conn, name, ...rest) => {
+				if (name !== "client-carrying") return true;
+				if (hold) {
+					hold = false;
+					return undefined;
+				}
+				sent.push(rest[6]);
+				return true;
+			},
+		);
+		try {
+			initCarrying(false);
+			await tickCarrying();
+			expect(sent.at(-1)).toBe("notifications.clientCarryingRestartHold");
+			const before = sent.length;
+			// The copy changes within the limit, and is held back.
+			hold = true;
+			setStreamReconciliationCompletedForTest(false);
+			await tickCarrying();
+			expect(sent).toHaveLength(before);
+			// Nothing else changes: the next tick still sends it, once.
+			await tickCarrying();
+			expect(sent.slice(before)).toEqual([
+				"notifications.clientCarryingUnknown",
+			]);
+			await tickCarrying();
+			expect(sent).toHaveLength(before + 1);
+		} finally {
+			setStreamReconciliationCompletedForTest(true);
+			send.mockRestore();
 		}
 	});
 

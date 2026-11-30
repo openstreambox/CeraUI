@@ -8,10 +8,7 @@ import {
 } from "../network/network-interfaces.ts";
 import { setup } from "../setup.ts";
 import { setCarryingOtaProtection } from "../streaming/ota-streaming-marker.ts";
-import {
-	notificationBroadcast,
-	notificationRemove,
-} from "../ui/notifications.ts";
+import { notificationRemove, notificationSend } from "../ui/notifications.ts";
 import { broadcastMsg } from "../ui/websocket-server.ts";
 import { isConcurrentApIfname } from "../wifi/wifi-concurrent-interface.ts";
 import { carryingTracker, getCarryingStatus } from "./carrying.ts";
@@ -85,7 +82,10 @@ function publishCarrying(): void {
 				: restartHold
 					? CARRYING_RESTART_HOLD.msg
 					: "The box is checking client activity. Updates, restarts, power-off and idle link changes will wait.";
-	notificationBroadcast(
+	// `notificationSend` says whether anything went out; a persistent notice
+	// changed within a second of its last send is stored but not sent.
+	const delivered = notificationSend(
+		undefined,
 		"client-carrying",
 		"info",
 		message,
@@ -95,6 +95,10 @@ function publishCarrying(): void {
 		true,
 		key,
 	);
+	// Held back by the once-a-second limit: connected clients still show the
+	// previous line (the restart line's "about 2 minutes", say). Forget the
+	// signature so the next tick sends it again.
+	if (delivered !== true) published = undefined;
 }
 let enabled = false;
 let sampling = false;
