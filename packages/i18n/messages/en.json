@@ -2138,7 +2138,7 @@
 	"network.view.share": "Share",
 	"network.view.headroom": "Headroom",
 	"network.view.standby": "Standby",
-	"network.view.linkReadingsBody": "Share: this link's part of the data sent. Headroom: the sender's score for its next pick, high on an idle link. Standby: connected, kept in reserve.",
+	"network.view.linkReadingsBody": "Share: part of the data sent. Headroom: the sender's pick score, high on an idle link. Standby: connected, in reserve.",
 	"network.view.disableBond": "Disable Bond",
 	"network.view.disconnected": "Disconnected",
 	"network.view.enableBond": "Enable Bond",

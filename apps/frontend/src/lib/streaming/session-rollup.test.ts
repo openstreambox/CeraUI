@@ -645,6 +645,76 @@ describe("computeSessionRollup: measured share, never the sender's score", () =>
 		expect(share).toEqual({ eth0: 75, wlan0: 25 });
 	});
 
+	function bonded(
+		capturedAt: number,
+		bond: number | undefined,
+		links: SessionSampleLink[],
+	): SessionSample {
+		return {
+			bitrateKbps: 1000,
+			capturedAt,
+			...(bond === undefined ? {} : { bytesSentTotal: bond }),
+			links,
+		};
+	}
+
+	it("counts every link from zero after the sender restarted", () => {
+		const rollup = computeSessionRollup([
+			bonded(0, 2_000, [
+				counted("eth0", 1_000, 50),
+				counted("wlan0", 1_000, 50),
+			]),
+			bonded(1000, 4_000, [
+				counted("eth0", 3_000, 50),
+				counted("wlan0", 1_000, 50),
+			]),
+			// The bond's counter went backwards: a new sender.
+			bonded(2000, 2_000, [
+				counted("eth0", 1_000, 50),
+				counted("wlan0", 1_000, 50),
+			]),
+		]);
+		const share = Object.fromEntries(
+			rollup.links.map((l) => [l.iface, l.contribution]),
+		);
+		// eth0 sent 2 000 + 1 000 B, wlan0 0 + 1 000 B.
+		expect(share).toEqual({ eth0: 75, wlan0: 25 });
+	});
+
+	it("continues a link back after an absence within one sender", () => {
+		const rollup = computeSessionRollup([
+			bonded(0, 2_000, [
+				counted("eth0", 1_000, 50),
+				counted("wlan0", 1_000, 50),
+			]),
+			bonded(1000, 3_000, [counted("eth0", 2_000, 50)]),
+			bonded(2000, 5_000, [
+				counted("eth0", 3_000, 50),
+				counted("wlan0", 2_000, 50),
+			]),
+		]);
+		const share = Object.fromEntries(
+			rollup.links.map((l) => [l.iface, l.contribution]),
+		);
+		expect(share).toEqual({ eth0: 67, wlan0: 33 });
+	});
+
+	it("has no share when a returning link's continuity cannot be shown", () => {
+		const rollup = computeSessionRollup([
+			sample(1000, 0, [
+				counted("eth0", 1_000, 50),
+				counted("wlan0", 1_000, 50),
+			]),
+			sample(1000, 1000, [counted("eth0", 2_000, 50)]),
+			// Recreated and already past its old value; no bond counter to tell.
+			sample(1000, 2000, [
+				counted("eth0", 3_000, 50),
+				counted("wlan0", 1_500, 50),
+			]),
+		]);
+		expect(rollup.links.map((l) => l.contribution)).toEqual([null, null]);
+	});
+
 	it("has no share when a link reports no counter", () => {
 		const noCounter: SessionSampleLink = {
 			iface: "wlan0",

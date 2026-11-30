@@ -2151,7 +2151,7 @@
 	"network.view.share": "الحصة",
 	"network.view.headroom": "الهامش",
 	"network.view.standby": "احتياطي",
-	"network.view.linkReadingsBody": "الحصة: جزء البيانات المرسلة عبر هذا الرابط. الهامش: تقييم المُرسِل لاختياره التالي، مرتفع على الرابط الخامل. احتياطي: متصل ومحفوظ احتياطيًا.",
+	"network.view.linkReadingsBody": "الحصة: جزء البيانات المرسلة. الهامش: تقييم اختيار المُرسِل، مرتفع على الرابط الخامل. احتياطي: متصل، في الاحتياط.",
 	"network.view.disableBond": "إزالة من التجميع",
 	"network.view.disconnected": "غير متصل",
 	"network.view.enableBond": "إضافة إلى التجميع",

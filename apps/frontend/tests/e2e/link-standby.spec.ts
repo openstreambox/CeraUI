@@ -30,7 +30,8 @@ function rows({ carrier, reserve }: Ids) {
 			conn_id: "0",
 			iface: carrier,
 			rtt_ms: 127,
-			nak_count: 133,
+			// A long lossy session: the widest NAK count the table must hold.
+			nak_count: 999_999,
 			weight_percent: 4,
 			bitrate_bps: 2_663_000,
 			carrying: true,
@@ -108,9 +109,11 @@ async function expectInside(card: Locator, cells: Locator) {
 	for (const cell of await cells.all()) {
 		const b = await cell.boundingBox();
 		if (!b || !box) continue;
-		const detail = JSON.stringify({ text: await cell.textContent(), cell: b, card: box });
+		const overflow = await cell.evaluate((el) => el.scrollWidth - el.clientWidth);
+		const detail = JSON.stringify({ text: await cell.textContent(), cell: b, card: box, overflow });
 		expect(b.x + b.width, detail).toBeLessThanOrEqual(box.x + box.width + 1);
 		expect(b.x, detail).toBeGreaterThanOrEqual(box.x - 1);
+		expect(overflow, detail).toBeLessThanOrEqual(1);
 	}
 }
 
@@ -162,8 +165,7 @@ test("a link kept in reserve reads Standby, with Share beside Headroom", async (
 		await openLiveDetails(page);
 		const ingest = page.getByTestId("ingest-stats");
 		const reserveRow = ingest.locator(`[data-testid="ingest-row"][data-iface="${reserve}"]`);
-		await expect(reserveRow).toHaveAttribute("data-standby", "true", { timeout: 15_000 });
-		await expect(reserveRow.getByTestId("link-standby")).toHaveText("Standby");
+		await expect(reserveRow.getByTestId("link-standby")).toHaveText("Standby", { timeout: 15_000 });
 		await expect(reserveRow.getByTestId("link-carrying-nothing")).toHaveCount(0);
 		await expect(reserveRow.getByTestId("ingest-share")).toHaveText("1%");
 		await expect(reserveRow.getByTestId("ingest-weight")).toHaveText("96%");
@@ -172,6 +174,9 @@ test("a link kept in reserve reads Standby, with Share beside Headroom", async (
 		await expect(ingest.getByTestId("ingest-total-weight")).toHaveCount(0);
 		await expectInside(ingest, header.locator("span span"));
 		await expectInside(ingest, reserveRow.locator("[data-testid^='ingest-']"));
+		const carrierRow = ingest.locator(`[data-testid="ingest-row"][data-iface="${carrier}"]`);
+		await expect(carrierRow.getByTestId("ingest-nak")).toHaveText("999999");
+		await expectInside(ingest, carrierRow.locator("[data-testid^='ingest-']"));
 
 		const geometry = await page.evaluate(() => ({
 			viewport: document.documentElement.clientWidth,

@@ -118,7 +118,10 @@ function asCumulativeBytes(value: unknown): number | undefined {
  * from the per-link cumulative byte counters. A link present in the first
  * sample starts from its first value; a link that joins later started its
  * counter at the join, so its first value is all it sent. A counter that went
- * backwards restarted, so its new value is what it sent since. Every link must
+ * backwards restarted, so its new value is what it sent since; when the bond's
+ * own counter goes backwards the sender restarted, and every link counts from
+ * zero. A link back after an absence keeps its baseline only when the bond's
+ * counter shows one sender throughout; otherwise there is no share. Every link must
  * report a counter in every sample it appears in, or the shares would compare
  * unlike things: then, as with nothing sent, there is no share (`null`).
  */
@@ -134,9 +137,21 @@ function sessionShares(
 	const last = new Map<string, number>();
 	for (const l of samples[0]?.links ?? [])
 		last.set(sessionLinkKey(l), l.bytes as number);
+	let prevBond: number | undefined;
+	let prevKeys = new Set(last.keys());
 	for (const s of samples) {
+		const bond = s.bytesSentTotal;
+		const known = bond !== undefined && prevBond !== undefined;
+		// The bond's counter went backwards: a new sender, every link from zero.
+		if (bond !== undefined && prevBond !== undefined && bond < prevBond)
+			last.clear();
 		for (const l of s.links) {
 			const key = sessionLinkKey(l);
+			// A link back after an absence continues its counter only within one
+			// sender; without the bond's counter that cannot be shown.
+			if (!known && last.has(key) && !prevKeys.has(key)) {
+				return new Map(keys.map((k) => [k, null]));
+			}
 			const bytes = l.bytes as number;
 			const prev = last.get(key) ?? 0;
 			sent.set(
@@ -145,6 +160,8 @@ function sessionShares(
 			);
 			last.set(key, bytes);
 		}
+		prevBond = bond;
+		prevKeys = new Set(s.links.map(sessionLinkKey));
 	}
 	const total = [...sent.values()].reduce((a, b) => a + b, 0);
 	if (total <= 0) return shares;

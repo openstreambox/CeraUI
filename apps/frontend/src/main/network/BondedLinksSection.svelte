@@ -55,12 +55,17 @@ const showTelemetry = $derived(streaming || (linkTelemetry?.links.length ?? 0) >
 // its own values. `link.id` is the kernel ifname, which the backend resolves per
 // link from the id the bind-map writer published (link-telemetry.ts) rather than
 // from the shared source address — twins share an IP, so an address-resolved
-// name pointed BOTH of their rows at one interface. No match -> "--".
-const telemetryByIface = $derived(
-	new Map<string, LinkTelemetryEntry>(
-		(linkTelemetry?.links ?? []).map((entry) => [entry.iface, entry]),
-	),
-);
+// name pointed BOTH of their rows at one interface. A CLAT translator's row
+// names its modem in `device_iface` and joins that card, unless the modem has
+// a native row of its own, which wins. No match -> "--".
+const telemetryByIface = $derived.by(() => {
+	const rows = new Map<string, LinkTelemetryEntry>();
+	for (const entry of linkTelemetry?.links ?? []) {
+		const id = entry.device_iface ?? entry.iface;
+		if (!rows.has(id) || !entry.device_iface) rows.set(id, entry);
+	}
+	return rows;
+});
 
 // Two units of one model render identical labels; only then is the extra
 // identity line worth its noise.

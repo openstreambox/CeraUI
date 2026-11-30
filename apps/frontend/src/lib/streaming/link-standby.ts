@@ -110,37 +110,28 @@ export function isStandbyRow(row: Row, feed: Feed | null | undefined): boolean {
 }
 
 /**
- * Interfaces whose fresh rows the sender counts as connected. While one is, a
- * row on the interface is current data about that link, whatever its kernel
- * counters look like.
+ * Two device sets from one feed. `members`: devices with a fresh row the
+ * sender counts as connected; while one is, a row on it is current data about
+ * that link, whatever its kernel counters look like. `standby`: devices with a
+ * standby row and no row that carries or is unknown. One row of a device that
+ * carries (a CLAT translator beside its modem, say) keeps it off standby; an
+ * idle row the sender does not count as connected neither adds nor blocks.
  */
-export function liveMemberIfaces(feed: Feed | null | undefined): Set<string> {
-	const ifaces = new Set<string>();
-	for (const row of feed?.links ?? []) {
-		if (isFresh(row, feed) && row.weight_percent > 0) ifaces.add(deviceOf(row));
-	}
-	return ifaces;
-}
-
-/**
- * Interfaces that are on standby as a device: at least one fresh row of the
- * interface is a standby row and none carries or is unknown. One row of a
- * device that carries (a CLAT translator beside its modem, say) keeps the
- * device off the list; an idle row the sender does not count as connected
- * neither adds nor blocks.
- */
-export function standbyIfaces(feed: Feed | null | undefined): Set<string> {
+export function linkDevices(feed: Feed | null | undefined): {
+	members: Set<string>;
+	standby: Set<string>;
+} {
+	const members = new Set<string>();
 	const standby = new Set<string>();
 	const carrying = new Set<string>();
 	for (const row of feed?.links ?? []) {
 		if (!isFresh(row, feed)) continue;
-		if (isStandbyRow(row, feed)) {
-			standby.add(deviceOf(row));
-			continue;
-		}
+		const device = deviceOf(row);
+		if (row.weight_percent > 0) members.add(device);
 		const share = linkShare(row, feed);
-		if (share === null || share >= STANDBY_SHARE) carrying.add(deviceOf(row));
+		if (isStandbyRow(row, feed)) standby.add(device);
+		else if (share === null || share >= STANDBY_SHARE) carrying.add(device);
 	}
-	for (const iface of carrying) standby.delete(iface);
-	return standby;
+	for (const device of carrying) standby.delete(device);
+	return { members, standby };
 }

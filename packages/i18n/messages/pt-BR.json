@@ -2118,7 +2118,7 @@
 	"network.view.share": "Parcela",
 	"network.view.headroom": "Folga",
 	"network.view.standby": "Em espera",
-	"network.view.linkReadingsBody": "Parcela: a parte dos dados enviada por este link. Folga: a pontuação do emissor para a próxima escolha, alta em um link ocioso. Em espera: conectado, mantido de reserva.",
+	"network.view.linkReadingsBody": "Parcela: parte dos dados enviados. Folga: pontuação de escolha do emissor, alta em link ocioso. Em espera: conectado, de reserva.",
 	"network.view.disableBond": "Remover da agregação",
 	"network.view.disconnected": "Desconectado",
 	"network.view.enableBond": "Incluir na agregação",

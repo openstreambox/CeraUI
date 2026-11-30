@@ -2118,7 +2118,7 @@
 	"network.view.share": "Part",
 	"network.view.headroom": "Marge",
 	"network.view.standby": "En réserve",
-	"network.view.linkReadingsBody": "Part : la part des données envoyées par ce lien. Marge : le score de l'émetteur pour son prochain choix, élevé sur un lien inactif. En réserve : connecté, gardé en réserve.",
+	"network.view.linkReadingsBody": "Part : part des données envoyées. Marge : score de choix de l'émetteur, élevé sur un lien inactif. En réserve : connecté, en attente.",
 	"network.view.disableBond": "Retirer de l'agrégation",
 	"network.view.disconnected": "Déconnecté",
 	"network.view.enableBond": "Ajouter à l'agrégation",

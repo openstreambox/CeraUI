@@ -13,7 +13,7 @@ import type {
 	SensorsStatus,
 	UpdatingStatus,
 } from "@ceraui/rpc/schemas";
-import { liveMemberIfaces, standbyIfaces } from "$lib/streaming/link-standby";
+import { linkDevices } from "$lib/streaming/link-standby";
 import type { HudSources, HudState, HudTimestamps } from "$lib/types/hud";
 import { legacyInstallRunning } from "$lib/updates/legacy-install";
 import { STALE_THRESHOLD_MS } from "./constants";
@@ -132,8 +132,7 @@ export function deriveHudState(
 	// sender is still reporting it every second.
 	const liveTelemetry =
 		sources.isStreaming && isConnected ? sources.linkTelemetry : null;
-	const members = liveMemberIfaces(liveTelemetry);
-	const standby = standbyIfaces(liveTelemetry);
+	const { members, standby } = linkDevices(liveTelemetry);
 	const linkStaleIds =
 		members.size === 0
 			? staleInterfaces

@@ -1290,7 +1290,6 @@ describe("IngestStats — share, headroom and standby", () => {
 		});
 		const panel = panelOf(container);
 		const modem = rowOf(panel, "usb0");
-		expect(modem.getAttribute("data-standby")).toBe("true");
 		expect(within(modem).getByTestId("link-standby").textContent?.trim()).toBe(
 			"Standby",
 		);
@@ -1299,7 +1298,7 @@ describe("IngestStats — share, headroom and standby", () => {
 		).toBeNull();
 		expect(modem.querySelector('[data-testid="ingest-health"]')).toBeNull();
 		const eth = rowOf(panel, "eth0");
-		expect(eth.getAttribute("data-standby")).toBe("false");
+		expect(eth.querySelector('[data-testid="link-standby"]')).toBeNull();
 		expect(eth.querySelector('[data-testid="ingest-health"]')).not.toBeNull();
 	});
 
@@ -1314,7 +1313,6 @@ describe("IngestStats — share, headroom and standby", () => {
 			props: { telemetry: dead, isStreaming: true },
 		});
 		const modem = rowOf(panelOf(container), "usb0");
-		expect(modem.getAttribute("data-standby")).toBe("false");
 		expect(modem.querySelector('[data-testid="link-standby"]')).toBeNull();
 		expect(
 			modem.querySelector('[data-testid="link-carrying-nothing"]'),
@@ -1332,7 +1330,7 @@ describe("IngestStats — share, headroom and standby", () => {
 		expect(within(eth).getByTestId("ingest-share").textContent?.trim()).toBe(
 			"—",
 		);
-		expect(eth.getAttribute("data-standby")).toBe("false");
+		expect(eth.querySelector('[data-testid="link-standby"]')).toBeNull();
 	});
 });
 

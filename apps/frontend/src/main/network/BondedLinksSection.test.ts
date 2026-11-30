@@ -472,6 +472,46 @@ describe("BondedLinksSection: share, headroom and standby", () => {
 		).toBeNull();
 	});
 
+	it("joins a CLAT translator's row to its modem's card, a native row first", () => {
+		setLocale("en");
+		const clat = {
+			...telemetry.links[1],
+			iface: "clat0",
+			device_iface: "usb0",
+			weight_percent: 70,
+		} as LinkTelemetryMessage["links"][number];
+		const links = [linkFor("eth0", 0), linkFor("usb0", 1)];
+		const translatorOnly = render(BondedLinksSection, {
+			props: {
+				links,
+				modemEntries: [],
+				linkTelemetry: { links: [telemetry.links[0], clat] },
+				streaming: true,
+			},
+		});
+		expect(
+			within(cardFor(translatorOnly.container, "usb0"))
+				.getByTestId("link-weight")
+				.textContent?.trim(),
+		).toBe("70%");
+		translatorOnly.unmount();
+		const both = render(BondedLinksSection, {
+			props: {
+				links,
+				modemEntries: [],
+				linkTelemetry: {
+					links: [telemetry.links[0], clat, telemetry.links[1]],
+				},
+				streaming: true,
+			},
+		});
+		expect(
+			within(cardFor(both.container, "usb0"))
+				.getByTestId("link-weight")
+				.textContent?.trim(),
+		).toBe("96%");
+	});
+
 	it("keeps 'No stream data' for a link that is not on standby", () => {
 		setLocale("en");
 		const { container } = renderPair(false);

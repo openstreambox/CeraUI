@@ -2,11 +2,10 @@ import { describe, expect, it } from "vitest";
 
 import {
 	isStandbyRow,
+	linkDevices,
 	linkShare,
 	linkSharePercent,
-	liveMemberIfaces,
 	STANDBY_SHARE,
-	standbyIfaces,
 } from "./link-standby";
 
 // A two-link run: Ethernet carries the stream, the modem is registered (the
@@ -99,11 +98,11 @@ describe("isStandbyRow", () => {
 	});
 });
 
-describe("standbyIfaces / liveMemberIfaces", () => {
+describe("linkDevices", () => {
 	it("lists the standby device and every connected one", () => {
 		const feed = { links: [eth, modem] };
-		expect([...standbyIfaces(feed)]).toEqual(["wwan0"]);
-		expect([...liveMemberIfaces(feed)].sort()).toEqual(["eth0", "wwan0"]);
+		expect([...linkDevices(feed).standby]).toEqual(["wwan0"]);
+		expect([...linkDevices(feed).members].sort()).toEqual(["eth0", "wwan0"]);
 	});
 
 	it("counts a CLAT translator's row for its modem", () => {
@@ -115,26 +114,26 @@ describe("standbyIfaces / liveMemberIfaces", () => {
 			bitrate_bps: 26_000,
 		};
 		const feed = { links: [eth, clat] };
-		expect([...standbyIfaces(feed)]).toEqual(["wwan0"]);
-		expect(liveMemberIfaces(feed).has("wwan0")).toBe(true);
-		expect(liveMemberIfaces(feed).has("clat0")).toBe(false);
+		expect([...linkDevices(feed).standby]).toEqual(["wwan0"]);
+		expect(linkDevices(feed).members.has("wwan0")).toBe(true);
+		expect(linkDevices(feed).members.has("clat0")).toBe(false);
 		// The modem's own row carrying keeps the device off standby.
 		const own = { ...modem, bitrate_bps: 2_000_000 };
-		expect(standbyIfaces({ links: [eth, own, clat] }).size).toBe(0);
+		expect(linkDevices({ links: [eth, own, clat] }).standby.size).toBe(0);
 	});
 
 	it("keeps a device off standby when another of its rows carries", () => {
 		const clat = { ...modem, weight_percent: 50, bitrate_bps: 2_000_000 };
 		const feed = { links: [eth, modem, clat] };
-		expect(standbyIfaces(feed).has("wwan0")).toBe(false);
+		expect(linkDevices(feed).standby.has("wwan0")).toBe(false);
 	});
 
 	it("lets an idle unregistered sibling row neither add nor block", () => {
 		const unregistered = { ...modem, weight_percent: 0, bitrate_bps: 0 };
 		expect(
-			standbyIfaces({ links: [eth, modem, unregistered] }).has("wwan0"),
+			linkDevices({ links: [eth, modem, unregistered] }).standby.has("wwan0"),
 		).toBe(true);
-		expect(standbyIfaces({ links: [eth, unregistered] }).size).toBe(0);
+		expect(linkDevices({ links: [eth, unregistered] }).standby.size).toBe(0);
 	});
 
 	it("leaves out stale rows and weight-0 rows from live members", () => {
@@ -144,8 +143,8 @@ describe("standbyIfaces / liveMemberIfaces", () => {
 				{ ...modem, weight_percent: 0 },
 			],
 		};
-		expect(liveMemberIfaces(feed).size).toBe(0);
-		expect(liveMemberIfaces({ stale: true, links: [eth] }).size).toBe(0);
-		expect(liveMemberIfaces(null).size).toBe(0);
+		expect(linkDevices(feed).members.size).toBe(0);
+		expect(linkDevices({ stale: true, links: [eth] }).members.size).toBe(0);
+		expect(linkDevices(null).members.size).toBe(0);
 	});
 });
