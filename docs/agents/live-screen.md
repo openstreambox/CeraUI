@@ -150,8 +150,10 @@ row with the Standby test from `$lib/streaming/link-standby` that Ingest stats
 uses: a row the sender counts as connected that moves under 2% of the bond
 while others carry shows the Standby badge in place of its rate. A row that
 is not on standby reads as carrying no data when its rate is zero, when the
-backend saw its byte counter stand still (`carrying: false`), or when the
-sender scores it 0 and it moves under 2% (keepalives only). Verdict order: any
+backend saw its byte counter stand still (`carrying: false`), or, when the
+backend says nothing either way, when the sender scores it 0 and it moves
+under 2% (a guess at keepalives only: a score can round to 0, so
+`carrying: true` always counts as sending). Verdict order: any
 such row gives "A link has no stream data"; every row carrying gives
 sending; carrying and standby rows only give "Sending, standby ready" with the
 green dot; a missing rate is unknown. Waiting for a watcher's first snapshot, an explicit empty roster,

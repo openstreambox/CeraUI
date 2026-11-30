@@ -165,6 +165,21 @@ describe("LiveGlance", () => {
 		expect(container.textContent).not.toContain(en.live.glance.standbyReady);
 	});
 
+	it("a low-share link the backend reports as carrying is sending, even at a rounded-down score of 0", () => {
+		render(LiveGlance, {
+			props: {
+				feed: "fresh",
+				rows: telemetry([
+					{ iface: "usb0", weight: 100, bps: 4_000_000, carrying: true },
+					{ iface: "wlan0", weight: 0, bps: 40_000, carrying: true },
+				]),
+			},
+		});
+		expect(screen.getByRole("status").textContent?.trim()).toBe(
+			en.live.glance.allSending,
+		);
+	});
+
 	it("a link whose counter stood still reads as carrying no data, as on Network", () => {
 		render(LiveGlance, {
 			props: {

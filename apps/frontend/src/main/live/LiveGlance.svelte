@@ -35,11 +35,13 @@ const { bitrateKbps, bitrateMeasured = false, rows, feed }: Props = $props();
 const bond = $derived({ links: rows.map((row) => row.link) });
 const standby = $derived(feed === 'fresh' ? rows.map(({ link }) => isStandbyRow(link, bond)) : []);
 // Not standby and sending no stream data, as Network's "No stream data" line: the backend
-// saw its counter stand still, or it moves nothing, or only keepalives while the sender
-// does not count it as connected.
+// saw its counter stand still, or it moves nothing. Without the backend's word either way,
+// a link the sender scores 0 that moves under the standby share is taken as keepalives only;
+// that is a guess (a score can round to 0), so an explicit `carrying: true` wins.
 const noData = $derived(rows.map(({ link }, i) => !standby[i] && (
 	link.bitrate_bps === 0 || link.carrying === false ||
-	(link.weight_percent <= 0 && (linkShare(link, bond) ?? 1) < STANDBY_SHARE))));
+	(link.carrying !== true && link.weight_percent <= 0 &&
+		(linkShare(link, bond) ?? 1) < STANDBY_SHARE))));
 const carrying = $derived(rows.map(({ link }, i) =>
 	!standby[i] && !noData[i] && (link.bitrate_bps ?? 0) > 0));
 const sending = $derived(feed === 'fresh' && rows.length > 0 && carrying.every(Boolean));
