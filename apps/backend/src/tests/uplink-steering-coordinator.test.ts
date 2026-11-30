@@ -17,6 +17,49 @@ import {
 import { prepared, uplink } from "./uplink-steering-test-fixtures.ts";
 
 describe("UplinkSteeringCoordinator", () => {
+	test("a readback that crosses a replacement rereads and publishes no readiness or failure", async () => {
+		const state = prepared([uplink("a", "wwan0", 100)]);
+		let current = true;
+		let reads = 0;
+		const ready: PreparedSteeringState[] = [];
+		const statuses: SteeringAvailability[] = [];
+		const rereads: Array<() => Promise<void>> = [];
+		const coordinator = new UplinkSteeringCoordinator({
+			readDesiredState: async () => {
+				reads++;
+				return state;
+			},
+			apply: async () => {},
+			verifyApplied: async () => {
+				if (reads === 1) {
+					// The planned uplink is replaced while the ruleset is read back.
+					current = false;
+					throw new Error("readback found a foreign route");
+				}
+			},
+			isCurrent: () => current,
+			publishReady: (verified) => {
+				ready.push(verified);
+			},
+			publishAvailability: (status) => {
+				statuses.push(status);
+			},
+			schedule: (fire) => {
+				rereads.push(fire);
+				return () => {};
+			},
+		});
+		await coordinator.requestReconcile();
+		// Neither readiness nor a ruleset failure for the replaced state; one reread.
+		expect(ready).toEqual([]);
+		expect(statuses).toEqual([]);
+		expect(rereads).toHaveLength(1);
+		current = true;
+		await rereads[0]?.();
+		expect(ready).toEqual([state]);
+		expect(statuses).toEqual([{ available: true }]);
+	});
+
 	test("pending preserves identical-failure backoff and performs no cleanup or availability update", async () => {
 		const failed = prepared([uplink("a", "wwan0", 100)]);
 		let pending = false;
