@@ -108,7 +108,7 @@ describe("LiveCockpit — post-stream Done button", () => {
 	});
 });
 
-describe("LiveCockpit — closing the post-stream summary", () => {
+describe("LiveCockpit: closing the post-stream summary", () => {
 	it("puts a named close button beside the summary heading", async () => {
 		const onCloseSummary = vi.fn();
 		const { getByTestId, getByRole } = cockpit({
