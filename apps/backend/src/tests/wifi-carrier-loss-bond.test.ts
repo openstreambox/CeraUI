@@ -415,6 +415,30 @@ describe("Wi-Fi carrier loss: survivors that come and go", () => {
 		}
 	});
 
+	test("a survivor losing its own carrier republishes the marked radio at once", async () => {
+		setBondOptOut(MODEM.name, true);
+		const b = bench();
+		let refreshes = 0;
+		const unsubscribe = onNetworkInterfaceSourcesChange(() => {
+			refreshes++;
+		});
+		try {
+			// Both radios on one AP that leaves: wlan0 is marked first, early.
+			b.setCarrier(RADIO_A.name, false);
+			b.watch.noteSupplicantDisconnectReason(RADIO_A.name, 3);
+			b.watch.noteSupplicantState(RADIO_A.name, "disconnected");
+			expect(await b.published()).toEqual(["wlan1"]);
+			// wlan1's own deauthentication lands later.
+			const before = refreshes;
+			b.setCarrier(RADIO_B.name, false);
+			expect(refreshes).toBe(before + 1);
+			expect(await b.published()).toEqual(["wlan0", "wlan1"]);
+		} finally {
+			unsubscribe();
+			b.watch.stop();
+		}
+	});
+
 	test("another netdev under a down radio's name counts as a survivor", async () => {
 		setBondOptOut(MODEM.name, true);
 		const b = bench();

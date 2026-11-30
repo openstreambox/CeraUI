@@ -132,6 +132,8 @@ import {
 } from "./modules/network/wifi-carrier-lost.ts";
 import {
 	forgetWifiSupplicantStates,
+	interfaceHasUsableAddress,
+	noteWifiSupplicantDisconnectReason,
 	noteWifiSupplicantState,
 	startWifiCarrierWatch,
 	stopWifiCarrierWatch,
@@ -711,13 +713,18 @@ if (!shouldUseMocks()) {
 		isOperational: sysfsOperational,
 		setLost: setWifiCarrierLost,
 		setDown: setWifiCarrierDown,
+		hasUsableAddress: interfaceHasUsableAddress,
 		netdevNow: (ifname) =>
 			netdevPresence.inSysfs(ifname) === false
 				? false
 				: netdevPresence.ifindex(ifname),
 	});
 	startWifiSupplicantStateFeed(
-		{ state: noteWifiSupplicantState, reset: forgetWifiSupplicantStates },
+		{
+			state: noteWifiSupplicantState,
+			reason: noteWifiSupplicantDisconnectReason,
+			reset: forgetWifiSupplicantStates,
+		},
 		resolveSystemBusAddress(),
 	);
 }

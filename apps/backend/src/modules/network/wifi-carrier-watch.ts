@@ -55,36 +55,38 @@
   THE SUPPLICANT SAYS WHICH ONE IT IS. The hold costs a radio that really lost
   its AP a second and more of originals sent into nothing. wpa_supplicant knows
   the difference: a roam starts authenticating with the next AP before the
-  carrier drops and never passes through `disconnected`, while an AP that
-  deauthenticates the station or stops answering takes it to `disconnected`
-  and then `scanning` (logged 80-150 ms after the carrier loss on rtw89 and
-  rtw88). So a down carrier whose supplicant stays in one of
-  {@link SUPPLICANT_NO_AP_STATES} for {@link EARLY_MARK_DWELL_MS} is marked
-  then, after the same sysfs check and with the supplicant still saying so
-  when sysfs answers. Every other state, or no word from the supplicant at all
-  (`wifi-supplicant-state.ts` not running, its bus gone), keeps the hold.
+  carrier drops and never passes through `disconnected`, while an AP that is
+  switched off deauthenticates its stations with reason 3 ("AP leaving") and
+  mac80211 that gives up on an AP's beacons or probes disconnects locally with
+  reason 4; the supplicant then reports `disconnected` and `scanning` (logged
+  80-150 ms after the carrier loss on rtw89 and rtw88). So a down carrier whose
+  supplicant reports one of {@link SUPPLICANT_NO_AP_STATES} after a
+  disconnection with one of {@link EARLY_MARK_REASONS} is marked at once,
+  after the same sysfs check, and only if the supplicant has said so without
+  a break while sysfs answered. Every other case keeps the hold: a roam, a
+  supplicant passing through `disconnected` into a retry (an SAE retry after a
+  rejected PMKID, a failed handshake, NetworkManager reconnecting), which
+  brings another reason or none, and no word from the supplicant at all
+  (`wifi-supplicant-state.ts` not running, its bus gone, a new owner).
 
-  NO THRASH. The dwell absorbs a supplicant that passes through `disconnected`
-  on its way to retrying the same or the next AP (an SAE retry after a
-  rejected PMKID, a failed handshake it retries at once): any other state
-  inside the dwell cancels the early mark and leaves the hold to decide. It
-  also lets a second radio on the same AP report its own carrier loss (seen up
-  to 140 ms apart), so that radio is not taken for a survivor. A radio
-  readmitted from an early mark less than {@link EARLY_MARK_QUIET_MS} ago
-  waits the full hold again, so an access point that keeps kicking a station
-  which re-associates at once costs at most one extra withdrawal per quiet
-  window.
+  NO THRASH. A radio readmitted from such an early mark less than
+  {@link EARLY_MARK_QUIET_MS} ago waits the full hold again, so an access
+  point that keeps sending a station away which re-associates at once costs at
+  most one extra withdrawal per quiet window.
 
-  READMISSION is unchanged: the carrier back for the settle, which for a
-  station means the supplicant has completed the association and handshake (it
-  sets the operational state UP only then). Its address is whatever the netif
-  rows hold, exactly as for a link that was never marked: a station that
-  re-associates to another subnet's AP keeps its old address in the bond until
+  READMISSION. The carrier back for the settle, which for a station means the
+  supplicant has completed the association and handshake (it sets the
+  operational state UP only then), and the interface holding a usable address
+  again ({@link WifiCarrierWatchDeps.hasUsableAddress}), so the sender is not
+  handed a row whose address is gone for the moment. A station that
+  re-associates to another subnet's AP keeps its old address until
   NetworkManager's DHCP renewal replaces it, with or without a mark.
 
   ONLY WI-FI STATIONS. Cellular modems, Ethernet, tunnels, a hotspot's own AP
   interface and the concurrent-AP netdev are ignored.
 */
+
+import { type NetworkInterfaceInfo, networkInterfaces } from "node:os";
 
 import { logger } from "../../helpers/logger.ts";
 import {
@@ -107,12 +109,19 @@ export const SUPPLICANT_NO_AP_STATES: ReadonlySet<string> = new Set([
 	"scanning",
 	"interface_disabled",
 ]);
-/** How long the supplicant must keep reporting no AP before an early mark. */
-export const EARLY_MARK_DWELL_MS = 150;
+/**
+ * `DisconnectReason` values (negative: generated locally) that mean the AP is
+ * gone: 3, the AP deauthenticated its stations because it is leaving (what
+ * hostapd sends when it stops); -4, mac80211 disconnected after the AP
+ * stopped answering beacons or probes (DISASSOC_DUE_TO_INACTIVITY).
+ */
+export const EARLY_MARK_REASONS: ReadonlySet<number> = new Set([3, -4]);
 /** A radio readmitted from an early mark this recently waits the hold again. */
 export const EARLY_MARK_QUIET_MS = 30_000;
 /** How long a returned carrier settles before the mark goes. */
 export const READMIT_SETTLE_MS = 250;
+/** How often a settled radio without a usable address is checked again. */
+export const READMIT_ADDRESS_RETRY_MS = 500;
 /** How often marked links are checked against sysfs. */
 export const MARK_CHECK_MS = 5_000;
 
@@ -192,6 +201,25 @@ export async function sysfsOperational(ifname: string): Promise<boolean> {
 	return isRunningState(true, operstate, () => carrier);
 }
 
+/**
+ * An address the sender can bind and be answered on: not loopback, not IPv4
+ * link-local (169.254/16) and not IPv6 link-local (fe80::/10).
+ */
+export function hasUsableAddressIn(
+	addresses: readonly NetworkInterfaceInfo[] | undefined,
+): boolean {
+	return (addresses ?? []).some((info) => {
+		if (info.internal) return false;
+		if (info.family === "IPv4") return !info.address.startsWith("169.254.");
+		return !/^fe[89ab]/i.test(info.address);
+	});
+}
+
+/** The kernel's addresses for `ifname` now (getifaddrs). */
+export function interfaceHasUsableAddress(ifname: string): boolean {
+	return hasUsableAddressIn(networkInterfaces()[ifname]);
+}
+
 type Timer = ReturnType<typeof setTimeout> | number;
 
 export type WifiCarrierWatchDeps = {
@@ -203,6 +231,11 @@ export type WifiCarrierWatchDeps = {
 	readonly setLost: (ifname: string, lost: boolean, ifindex?: number) => void;
 	readonly setDown: (ifname: string, down: boolean, ifindex?: number) => void;
 	/**
+	 * The interface holds an address the sender can bind (a global IPv4 or
+	 * IPv6 address) right now. A marked radio is readmitted only then.
+	 */
+	readonly hasUsableAddress?: (ifname: string) => boolean;
+	/**
 	 * The netdev under `ifname` now: `false` when sysfs says it is gone, its
 	 * ifindex when readable, `undefined` when unreadable. Lets the periodic
 	 * check retire a track whose deletion line was lost.
@@ -211,6 +244,15 @@ export type WifiCarrierWatchDeps = {
 	readonly now: () => number;
 	readonly setTimeout: (callback: () => void, ms: number) => Timer;
 	readonly clearTimeout: (timer: Timer) => void;
+};
+
+/** What the supplicant last said about one interface. */
+type SupplicantWord = {
+	state: string | undefined;
+	/** The reason of the disconnection since the last completed association. */
+	reason: number | undefined;
+	/** Counts unbroken runs of no-AP states, so a break is seen. */
+	noApSpell: number;
 };
 
 type LinkTrack = {
@@ -222,8 +264,6 @@ type LinkTrack = {
 	hold: Timer | undefined;
 	settle: Timer | undefined;
 	marked: boolean;
-	/** The dwell before an early mark, while the supplicant reports no AP. */
-	dwell: Timer | undefined;
 	/** The mark was set on the supplicant's word, before the hold ran out. */
 	early: boolean;
 };
@@ -236,7 +276,7 @@ export class WifiCarrierWatch {
 	#restartDelayMs = RESTART_MIN_MS;
 	readonly #links = new Map<string, LinkTrack>();
 	/** The supplicant's last reported state per interface, while its feed is up. */
-	readonly #supplicant = new Map<string, string>();
+	readonly #supplicant = new Map<string, SupplicantWord>();
 	/** When a radio last came back from an early mark. */
 	readonly #earlyReadmittedAt = new Map<string, number>();
 
@@ -294,7 +334,6 @@ export class WifiCarrierWatch {
 				hold: undefined,
 				settle: undefined,
 				marked: false,
-				dwell: undefined,
 				early: false,
 			};
 			this.#links.set(ifname, track);
@@ -328,47 +367,79 @@ export class WifiCarrierWatch {
 
 	/**
 	 * Feed one wpa_supplicant `State` for `ifname` (`undefined`: the
-	 * supplicant no longer has the interface). A state that means "no access
-	 * point" on a station whose carrier is down marks it without waiting for
-	 * the rest of the hold.
+	 * supplicant no longer has the interface). A down station whose
+	 * supplicant reports no AP after a disconnect that means the AP is gone
+	 * ({@link EARLY_MARK_REASONS}) is marked without waiting for the rest of
+	 * the hold.
 	 */
 	noteSupplicantState(ifname: string, state: string | undefined): void {
 		if (!this.#wanted || ifname === "") return;
-		if (state === undefined) this.#supplicant.delete(ifname);
-		else this.#supplicant.set(ifname, state);
+		if (state === undefined) {
+			this.#supplicant.delete(ifname);
+			return;
+		}
+		const word: SupplicantWord = this.#supplicant.get(ifname) ?? {
+			state: undefined,
+			reason: undefined,
+			noApSpell: 0,
+		};
+		const wasNoAp =
+			word.state !== undefined && SUPPLICANT_NO_AP_STATES.has(word.state);
+		// Each unbroken run of no-AP states is one spell.
+		if (SUPPLICANT_NO_AP_STATES.has(state) && !wasNoAp) word.noApSpell++;
+		word.state = state;
+		// A reason belongs to the disconnection it came with: an association
+		// that completed ends it.
+		if (state === "completed") word.reason = undefined;
+		this.#supplicant.set(ifname, word);
 		const track = this.#links.get(ifname);
-		if (!track) return;
-		if (!this.#saysNoAp(ifname)) this.#cancelDwell(track);
-		else this.#maybeMarkEarly(ifname, track);
+		if (track) this.#maybeMarkEarly(ifname, track);
 	}
 
-	/** The supplicant feed lost the bus or the supplicant: no state is known. */
+	/**
+	 * The supplicant's `DisconnectReason` for `ifname`, as it signalled it
+	 * (negative: generated locally). Kept until the next completed
+	 * association, so an old disconnection never vouches for a new one.
+	 */
+	noteSupplicantDisconnectReason(ifname: string, reason: number): void {
+		if (!this.#wanted || ifname === "" || !Number.isInteger(reason)) return;
+		const word = this.#supplicant.get(ifname);
+		if (!word) {
+			this.#supplicant.set(ifname, {
+				state: undefined,
+				reason,
+				noApSpell: 0,
+			});
+			return;
+		}
+		word.reason = reason;
+		const track = this.#links.get(ifname);
+		if (track) this.#maybeMarkEarly(ifname, track);
+	}
+
+	/** The supplicant feed lost the bus or the supplicant: nothing is known. */
 	forgetSupplicantStates(): void {
 		this.#supplicant.clear();
-		for (const track of this.#links.values()) this.#cancelDwell(track);
 	}
 
-	#saysNoAp(ifname: string): boolean {
-		const state = this.#supplicant.get(ifname);
-		return state !== undefined && SUPPLICANT_NO_AP_STATES.has(state);
-	}
-
-	#cancelDwell(track: LinkTrack): void {
-		if (track.dwell === undefined) return;
-		this.deps.clearTimeout(track.dwell);
-		track.dwell = undefined;
+	/** The supplicant says the AP is gone: no AP now, after such a reason. */
+	#apGone(ifname: string): SupplicantWord | undefined {
+		const word = this.#supplicant.get(ifname);
+		if (
+			word?.state === undefined ||
+			!SUPPLICANT_NO_AP_STATES.has(word.state) ||
+			word.reason === undefined ||
+			!EARLY_MARK_REASONS.has(word.reason)
+		)
+			return undefined;
+		return word;
 	}
 
 	#maybeMarkEarly(ifname: string, track: LinkTrack): void {
-		if (
-			track.running !== false ||
-			track.marked ||
-			track.hold === undefined ||
-			track.dwell !== undefined
-		)
+		if (track.running !== false || track.marked || track.hold === undefined)
 			return;
-		if (!this.#saysNoAp(ifname)) return;
-		const state = this.#supplicant.get(ifname);
+		const word = this.#apGone(ifname);
+		if (!word) return;
 		const readmitted = this.#earlyReadmittedAt.get(ifname);
 		if (
 			readmitted !== undefined &&
@@ -376,22 +447,20 @@ export class WifiCarrierWatch {
 		) {
 			logger.debug("Wi-Fi station lost its AP again soon after; holding", {
 				ifname,
-				state,
+				state: word.state,
 			});
 			return;
 		}
-		track.dwell = this.deps.setTimeout(() => {
-			track.dwell = undefined;
-			if (!this.#current(ifname, track)) return;
-			if (track.running !== false || track.marked) return;
-			if (track.hold === undefined || !this.#saysNoAp(ifname)) return;
-			this.deps.clearTimeout(track.hold);
-			track.hold = undefined;
-			this.#confirmAndMark(ifname, track, true);
-		}, EARLY_MARK_DWELL_MS);
+		this.deps.clearTimeout(track.hold);
+		track.hold = undefined;
+		this.#confirmAndMark(ifname, track, { word, spell: word.noApSpell });
 	}
 
-	#confirmAndMark(ifname: string, track: LinkTrack, early: boolean): void {
+	#confirmAndMark(
+		ifname: string,
+		track: LinkTrack,
+		early: { readonly word: SupplicantWord; readonly spell: number } | false,
+	): void {
 		if (!this.#wanted || track.running !== false) return;
 		if (!this.deps.isWifiStation(ifname)) return;
 		// The monitor said down; the kernel must still agree. If it does
@@ -404,14 +473,18 @@ export class WifiCarrierWatch {
 				this.#markRunning(ifname, track);
 				return;
 			}
-			// The supplicant's word may have gone while sysfs answered (a
-			// retry began, its feed was reset): the hold decides again, for
-			// the time it had left.
-			if (early && !this.#saysNoAp(ifname)) {
+			// The supplicant must still say what it said, without a break
+			// (a retry, a feed reset, a new owner) while sysfs answered; else
+			// the hold decides again, for the time it had left.
+			if (
+				early &&
+				(this.#apGone(ifname) !== early.word ||
+					early.word.noApSpell !== early.spell)
+			) {
 				this.#rearmHold(ifname, track);
 				return;
 			}
-			this.#setMark(ifname, track, early);
+			this.#setMark(ifname, track, early !== false);
 		});
 	}
 
@@ -433,7 +506,12 @@ export class WifiCarrierWatch {
 		logger.info("Wi-Fi station lost its carrier; leaving it out of the bond", {
 			ifname,
 			down_ms: this.deps.now() - (track.downSince ?? this.deps.now()),
-			...(early ? { supplicant: this.#supplicant.get(ifname) } : {}),
+			...(early
+				? {
+						supplicant: this.#supplicant.get(ifname)?.state,
+						reason: this.#supplicant.get(ifname)?.reason,
+					}
+				: {}),
 		});
 		this.deps.setLost(ifname, true, track.ifindex);
 		this.#armMarkCheck();
@@ -460,7 +538,6 @@ export class WifiCarrierWatch {
 	}
 
 	#onCarrierUp(ifname: string, track: LinkTrack): void {
-		this.#cancelDwell(track);
 		if (track.hold !== undefined) {
 			this.deps.clearTimeout(track.hold);
 			track.hold = undefined;
@@ -471,14 +548,43 @@ export class WifiCarrierWatch {
 		}
 		track.downSince = undefined;
 		if (!track.marked || track.settle !== undefined) return;
+		this.#armSettle(ifname, track, READMIT_SETTLE_MS, false);
+	}
+
+	/** Readmit once the carrier has settled and the radio has an address. */
+	#armSettle(
+		ifname: string,
+		track: LinkTrack,
+		ms: number,
+		waited: boolean,
+	): void {
 		track.settle = this.deps.setTimeout(() => {
 			track.settle = undefined;
-			if (!this.#wanted || track.running !== true) return;
+			if (!this.#current(ifname, track) || track.running !== true) return;
+			if (!track.marked) return;
+			if (!this.#hasUsableAddress(ifname)) {
+				if (!waited)
+					logger.debug("Wi-Fi station is back without an address; waiting", {
+						ifname,
+					});
+				this.#armSettle(ifname, track, READMIT_ADDRESS_RETRY_MS, true);
+				return;
+			}
 			logger.info("Wi-Fi station carrier is back; returning it to the bond", {
 				ifname,
 			});
 			this.#unmark(ifname, track);
-		}, READMIT_SETTLE_MS);
+		}, ms);
+	}
+
+	/** Unknown or unreadable counts as usable, as before the check existed. */
+	#hasUsableAddress(ifname: string): boolean {
+		if (!this.deps.hasUsableAddress) return true;
+		try {
+			return this.deps.hasUsableAddress(ifname);
+		} catch {
+			return true;
+		}
 	}
 
 	/** The kernel reports the link operational although no up line came. */
@@ -521,9 +627,11 @@ export class WifiCarrierWatch {
 				// An up line was seen: its settle decides, not this check.
 				if (track.running !== false) continue;
 				const edges = track.edges;
-				const clear = () => {
+				const clear = (needsAddress: boolean) => {
 					if (!this.#current(ifname, track) || track.edges !== edges) return;
 					if (track.running !== false) return;
+					// Back without an address: the next check looks again.
+					if (needsAddress && !this.#hasUsableAddress(ifname)) return;
 					logger.info("Wi-Fi carrier mark cleared by the sysfs check", {
 						ifname,
 					});
@@ -531,10 +639,10 @@ export class WifiCarrierWatch {
 					// The up line was lost: the next down line is a real edge.
 					this.#markRunning(ifname, track);
 				};
-				if (!this.deps.isWifiStation(ifname)) clear();
+				if (!this.deps.isWifiStation(ifname)) clear(false);
 				else
 					this.#withOperational(ifname, (operational) => {
-						if (operational) clear();
+						if (operational) clear(true);
 					});
 			}
 			if (anyLeft) this.#armMarkCheck();
@@ -542,9 +650,9 @@ export class WifiCarrierWatch {
 	}
 
 	#forget(ifname: string, track: LinkTrack): void {
-		this.#cancelDwell(track);
 		// Not a readmission: the netdev went or changed, its quiet window too.
 		track.early = false;
+		this.#earlyReadmittedAt.delete(ifname);
 		if (track.hold !== undefined) this.deps.clearTimeout(track.hold);
 		if (track.settle !== undefined) this.deps.clearTimeout(track.settle);
 		track.hold = undefined;
@@ -665,6 +773,13 @@ export function noteWifiSupplicantState(
 	state: string | undefined,
 ): void {
 	watcher?.noteSupplicantState(ifname, state);
+}
+
+export function noteWifiSupplicantDisconnectReason(
+	ifname: string,
+	reason: number,
+): void {
+	watcher?.noteSupplicantDisconnectReason(ifname, reason);
 }
 
 export function forgetWifiSupplicantStates(): void {

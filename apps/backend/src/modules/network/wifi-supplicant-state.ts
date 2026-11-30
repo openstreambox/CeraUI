@@ -25,8 +25,10 @@
   the supplicant over the same system bus, so the property is there on every
   box that has Wi-Fi.
 
-  This follows that property and nothing else. It calls only `GetNameOwner`
-  and `Properties.Get` (`Interfaces`, `Ifname`, `State`); it never calls a
+  This follows that property and the `DisconnectReason` signalled with it,
+  and nothing else. It calls only `GetNameOwner` and `Properties.Get`
+  (`Interfaces`, `Ifname`, `State`; never `DisconnectReason`, whose stored
+  value may belong to an old disconnection); it never calls a
   supplicant method, so it cannot change what the supplicant or
   NetworkManager does. Signals are taken only from the bus name's current
   owner, a restarted supplicant (new owner) starts over from a fresh census,
@@ -76,6 +78,12 @@ export const HEALTHY_FEED_MS = 30_000;
 export type SupplicantStateSink = {
 	/** The supplicant's `State` for `ifname`; `undefined`: it dropped the interface. */
 	readonly state: (ifname: string, state: string | undefined) => void;
+	/**
+	 * A `DisconnectReason` the supplicant signalled for `ifname` (negative:
+	 * generated locally), always before the `State` that came with it.
+	 * Never read with `Get`: a stored value may belong to an old disconnection.
+	 */
+	readonly reason: (ifname: string, reason: number) => void;
 	/** Nothing the feed said before is known to hold any more. */
 	readonly reset: () => void;
 };
@@ -95,6 +103,8 @@ type PathEntry = {
 	/** Bumped by every signalled state; a `Get` asked before it is stale. */
 	signals: number;
 	state: string | undefined;
+	/** A signalled reason not yet handed on (the name was still unknown). */
+	reason: number | undefined;
 	resolving: boolean;
 };
 
@@ -130,6 +140,16 @@ function dictEntry(
 			return item[1];
 	}
 	return undefined;
+}
+
+/** An IEEE 802.11 reason code as the supplicant reports it, or nothing. */
+function reasonOf(value: DbusValue | undefined): number | undefined {
+	if (value !== undefined && isVariant(value)) return reasonOf(value.value);
+	return typeof value === "number" &&
+		Number.isInteger(value) &&
+		Math.abs(value) <= 0xffff
+		? value
+		: undefined;
 }
 
 function validState(value: string | undefined): string | undefined {
@@ -296,8 +316,10 @@ export class WifiSupplicantStateFeed {
 				if (body[0] !== IFACE || !INTERFACE_PATH_RE.test(path)) return;
 				const state = validState(stringOf(dictEntry(body[1], "State")));
 				const ifname = stringOf(dictEntry(body[1], "Ifname"));
-				if (state === undefined && ifname === undefined) return;
-				this.#signalled(session, epoch, path, state, ifname);
+				const reason = reasonOf(dictEntry(body[1], "DisconnectReason"));
+				if (state === undefined && ifname === undefined && reason === undefined)
+					return;
+				this.#signalled(session, epoch, path, state, ifname, reason);
 			});
 			await subscribe(ROOT, SERVICE, "InterfaceAdded", (_path, body) => {
 				const path = stringOf(body[0]);
@@ -309,6 +331,7 @@ export class WifiSupplicantStateFeed {
 					path,
 					state,
 					stringOf(dictEntry(body[1], "Ifname")),
+					undefined,
 				);
 			});
 			await subscribe(ROOT, SERVICE, "InterfaceRemoved", (_path, body) => {
@@ -353,6 +376,7 @@ export class WifiSupplicantStateFeed {
 				ifname: undefined,
 				signals: 0,
 				state: undefined,
+				reason: undefined,
 				resolving: false,
 			};
 			session.paths.set(path, entry);
@@ -366,8 +390,10 @@ export class WifiSupplicantStateFeed {
 		path: string,
 		state: string | undefined,
 		ifname: string | undefined,
+		reason: number | undefined,
 	): void {
 		const entry = this.#entry(session, path);
+		if (reason !== undefined) entry.reason = reason;
 		if (
 			ifname !== undefined &&
 			isSafeIfname(ifname) &&
@@ -382,8 +408,18 @@ export class WifiSupplicantStateFeed {
 			void this.#resolve(session, epoch, path);
 			return;
 		}
-		if (entry.state !== undefined)
-			this.deps.sink.state(entry.ifname, entry.state);
+		this.#handOn(entry.ifname, entry, state !== undefined);
+	}
+
+	/** The pending reason first, then the state, if this signal carried one. */
+	#handOn(ifname: string, entry: PathEntry, withState: boolean): void {
+		if (entry.reason !== undefined) {
+			const reason = entry.reason;
+			entry.reason = undefined;
+			this.deps.sink.reason(ifname, reason);
+		}
+		if (withState && entry.state !== undefined)
+			this.deps.sink.state(ifname, entry.state);
 	}
 
 	/** Learn a path's interface name and, unless a signal said it, its state. */
@@ -418,8 +454,7 @@ export class WifiSupplicantStateFeed {
 				const state = validState(stringOf(reply.body[0]));
 				if (state !== undefined) entry.state = state;
 			}
-			if (entry.ifname !== undefined && entry.state !== undefined)
-				this.deps.sink.state(entry.ifname, entry.state);
+			if (entry.ifname !== undefined) this.#handOn(entry.ifname, entry, true);
 		} catch (err) {
 			logger.debug(`wifi supplicant feed: ${path}: ${err}`);
 		} finally {

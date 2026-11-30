@@ -168,15 +168,31 @@ function fakeBus() {
 		},
 		transport,
 		/** The supplicant changes an interface's state and signals it. */
-		setState: (n: number, state: string, sender = owner ?? "") => {
+		setState: (
+			n: number,
+			state: string,
+			sender = owner ?? "",
+			reason?: number,
+		) => {
 			const iface = ifaces.get(path(n));
 			if (iface && sender === owner) iface.state = state;
 			emit(sender, path(n), PROPS, "PropertiesChanged", [
 				IFACE,
-				[["State", variant("s", state)]],
+				[
+					...(reason === undefined
+						? []
+						: [["DisconnectReason", variant("i", reason)] as DbusValue]),
+					["State", variant("s", state)],
+				],
 				[],
 			]);
 		},
+		setReason: (n: number, reason: number) =>
+			emit(owner ?? "", path(n), PROPS, "PropertiesChanged", [
+				IFACE,
+				[["DisconnectReason", variant("i", reason)]],
+				[],
+			]),
 		addIface: (n: number, ifname: string, state: string) => {
 			ifaces.set(path(n), { ifname, state });
 			emit(owner ?? "", "/fi/w1/wpa_supplicant1", SERVICE, "InterfaceAdded", [
@@ -231,6 +247,9 @@ function harness(setup?: (bus: ReturnType<typeof fakeBus>) => void) {
 				log.push(`${ifname}=${state ?? "-"}`);
 				if (state === undefined) states.delete(ifname);
 				else states.set(ifname, state);
+			},
+			reason: (ifname, reason) => {
+				log.push(`${ifname}!${reason}`);
 			},
 			reset: () => {
 				resets++;
@@ -295,6 +314,36 @@ describe("WifiSupplicantStateFeed", () => {
 		await h.feed.stop();
 	});
 
+	test("a signalled DisconnectReason is handed on before its State", async () => {
+		const h = harness((bus) => {
+			bus.ifaces.set(path(0), { ifname: "wlan0", state: "completed" });
+		});
+		h.feed.start();
+		await h.flush();
+		h.log.length = 0;
+		h.bus.setState(0, "disconnected", undefined, 3);
+		h.bus.setReason(0, -4);
+		h.bus.setState(0, "scanning");
+		expect(h.log).toEqual([
+			"wlan0!3",
+			"wlan0=disconnected",
+			"wlan0!-4",
+			"wlan0=scanning",
+		]);
+		await h.feed.stop();
+	});
+
+	test("a reason from a path not met yet is handed on once its name is known", async () => {
+		const h = harness();
+		h.feed.start();
+		await h.flush();
+		h.bus.ifaces.set(path(9), { ifname: "wlan2", state: "disconnected" });
+		h.bus.setState(9, "disconnected", undefined, 3);
+		await h.flush();
+		expect(h.log).toEqual(["wlan2!3", "wlan2=disconnected"]);
+		await h.feed.stop();
+	});
+
 	test("never calls anything but GetNameOwner and Properties.Get", async () => {
 		const h = harness((bus) => {
 			bus.ifaces.set(path(0), { ifname: "wlan0", state: "completed" });
@@ -311,6 +360,8 @@ describe("WifiSupplicantStateFeed", () => {
 				call.member === "GetNameOwner" ||
 					(call.member === "Get" && call.interface === PROPS),
 			).toBe(true);
+			// A stored reason may belong to an old disconnection.
+			expect(call.args?.[1]).not.toBe("DisconnectReason");
 		}
 		await h.feed.stop();
 	});

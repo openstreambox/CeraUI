@@ -23,11 +23,12 @@ import type {
 } from "../../helpers/spawn-policy.ts";
 import {
 	CARRIER_LOSS_HOLD_MS,
-	EARLY_MARK_DWELL_MS,
 	EARLY_MARK_QUIET_MS,
 	HEALTHY_CHILD_MS,
+	hasUsableAddressIn,
 	MARK_CHECK_MS,
 	parseLinkStateLine,
+	READMIT_ADDRESS_RETRY_MS,
 	READMIT_SETTLE_MS,
 	RESTART_MIN_MS,
 	sysfsOperational,
@@ -144,6 +145,8 @@ function harness(options: { stations?: string[] } = {}) {
 	const markIndex = new Map<string, number | undefined>();
 	const lost = new Set<string>();
 	const down = new Set<string>();
+	/** Interfaces the kernel has no usable address on right now. */
+	const noAddress = new Set<string>();
 	const children: Child[] = [];
 
 	const deps: WifiCarrierWatchDeps = {
@@ -199,6 +202,7 @@ function harness(options: { stations?: string[] } = {}) {
 		},
 		isWifiStation: (ifname) => stations.includes(ifname),
 		isOperational: (ifname) => carrier.get(ifname) !== false,
+		hasUsableAddress: (ifname) => !noAddress.has(ifname),
 		setLost: (ifname, value, ifindex) => {
 			marks.push([ifname, value]);
 			markIndex.set(ifname, ifindex);
@@ -259,6 +263,7 @@ function harness(options: { stations?: string[] } = {}) {
 		markIndex,
 		lost,
 		down,
+		noAddress,
 		children,
 		advance,
 		flush,
@@ -651,42 +656,57 @@ describe("WifiCarrierWatch marks", () => {
 /*
   The supplicant tells a lost access point from a roam. Measured on rtw89 and
   rtw88 (T3U Plus) against an AP switched off: the kernel drops the carrier,
-  and wpa_supplicant reports `disconnected` (deauthenticated, reason 3) 80-150
-  ms later, then `scanning`. A forced roam starts `authenticating` with the
-  next AP about a millisecond before the carrier drops and never reports
+  and wpa_supplicant reports `disconnected` with reason 3 (the AP is leaving)
+  80-150 ms later, then `scanning`. A forced roam starts `authenticating` with
+  the next AP about a millisecond before the carrier drops and never reports
   `disconnected`; its carrier is back after 0.41-0.95 s.
 */
+type Harness = ReturnType<typeof harness>;
+
+/** The supplicant reports a disconnection: reason first, then the state. */
+function disconnected(h: Harness, ifname: string, reason?: number): void {
+	if (reason !== undefined)
+		h.watch.noteSupplicantDisconnectReason(ifname, reason);
+	h.watch.noteSupplicantState(ifname, "disconnected");
+}
+
 describe("WifiCarrierWatch and the supplicant's state", () => {
-	test("a supplicant that keeps reporting no AP marks a down link after the dwell", () => {
+	test("an AP that leaves marks a down link at once", () => {
 		const h = harness();
 		h.watch.start();
 		h.watch.noteSupplicantState("wlan0", "completed");
 		h.edge("wlan0", true);
 		h.edge("wlan0", false);
 		h.advance(120);
-		h.watch.noteSupplicantState("wlan0", "disconnected");
-		h.advance(EARLY_MARK_DWELL_MS - 1);
 		expect(h.marks).toEqual([]);
-		// It moves on to scanning: still no AP, the dwell runs on.
-		h.watch.noteSupplicantState("wlan0", "scanning");
-		h.advance(1);
+		disconnected(h, "wlan0", 3);
 		expect(h.marks).toEqual([["wlan0", true]]);
 		expect(h.markIndex.get("wlan0")).toBe(3);
 		// The hold it replaced never fires a second mark.
+		h.watch.noteSupplicantState("wlan0", "scanning");
 		h.advance(CARRIER_LOSS_HOLD_MS * 2);
 		expect(h.marks).toEqual([["wlan0", true]]);
 		h.watch.stop();
 	});
 
-	test("a disconnect reported before the kernel's line starts the dwell on the carrier edge", () => {
+	test("an AP that stopped answering marks a down link at once", () => {
 		const h = harness();
 		h.watch.start();
 		h.edge("wlan0", true);
+		h.edge("wlan0", false);
+		disconnected(h, "wlan0", -4);
+		expect(h.marks).toEqual([["wlan0", true]]);
+		h.watch.stop();
+	});
+
+	test("a loss reported before the kernel's line marks on the carrier edge", () => {
+		const h = harness();
+		h.watch.start();
+		h.edge("wlan0", true);
+		disconnected(h, "wlan0", 3);
 		h.watch.noteSupplicantState("wlan0", "scanning");
-		h.advance(EARLY_MARK_DWELL_MS * 2);
 		expect(h.marks).toEqual([]);
 		h.edge("wlan0", false);
-		h.advance(EARLY_MARK_DWELL_MS);
 		expect(h.marks).toEqual([["wlan0", true]]);
 		h.watch.stop();
 	});
@@ -712,53 +732,44 @@ describe("WifiCarrierWatch and the supplicant's state", () => {
 		h.watch.stop();
 	});
 
-	test("a supplicant that passes through disconnected into a retry marks nothing", () => {
+	test("a pass through disconnected into a retry keeps the hold", () => {
+		for (const reason of [undefined, -3, 15, -15, 1, 2]) {
+			const h = harness();
+			h.watch.start();
+			h.edge("wlan0", true);
+			// A rejected PMKID, a failed handshake or NetworkManager
+			// reconnecting: disconnected for a while, then joined again.
+			h.watch.noteSupplicantState("wlan0", "authenticating");
+			h.edge("wlan0", false);
+			h.advance(200);
+			disconnected(h, "wlan0", reason);
+			h.watch.noteSupplicantState("wlan0", "scanning");
+			h.advance(300);
+			h.watch.noteSupplicantState("wlan0", "authenticating");
+			h.advance(300);
+			h.watch.noteSupplicantState("wlan0", "completed");
+			h.edge("wlan0", true);
+			h.advance(CARRIER_LOSS_HOLD_MS * 2);
+			expect(h.marks).toEqual([]);
+			expect(h.work()).toEqual([]);
+			h.watch.stop();
+		}
+	});
+
+	test("a reason from an earlier disconnection never vouches for a later one", () => {
 		const h = harness();
 		h.watch.start();
 		h.edge("wlan0", true);
-		// A rejected PMKID: disassociated, then SAE again with the same AP.
-		h.watch.noteSupplicantState("wlan0", "authenticating");
-		h.edge("wlan0", false);
-		h.advance(200);
-		h.watch.noteSupplicantState("wlan0", "disconnected");
-		h.advance(EARLY_MARK_DWELL_MS - 50);
-		h.watch.noteSupplicantState("wlan0", "authenticating");
-		h.advance(EARLY_MARK_DWELL_MS);
-		expect(h.marks).toEqual([]);
-		h.advance(400);
+		disconnected(h, "wlan0", 3);
 		h.watch.noteSupplicantState("wlan0", "completed");
-		h.edge("wlan0", true);
-		h.advance(CARRIER_LOSS_HOLD_MS * 2);
-		expect(h.marks).toEqual([]);
-		expect(h.work()).toEqual([]);
-		h.watch.stop();
-	});
-
-	test("a roam that fails and leaves the supplicant disconnected marks after the dwell", () => {
-		const h = harness();
-		h.watch.start();
-		h.edge("wlan0", true);
+		// Later: a roam that fails into disconnected brings no new reason.
 		h.watch.noteSupplicantState("wlan0", "authenticating");
 		h.edge("wlan0", false);
-		h.advance(600);
-		expect(h.marks).toEqual([]);
 		h.watch.noteSupplicantState("wlan0", "disconnected");
-		h.advance(EARLY_MARK_DWELL_MS);
+		h.advance(CARRIER_LOSS_HOLD_MS - 1);
+		expect(h.marks).toEqual([]);
+		h.advance(1);
 		expect(h.marks).toEqual([["wlan0", true]]);
-		h.watch.stop();
-	});
-
-	test("the carrier back inside the dwell marks nothing", () => {
-		const h = harness();
-		h.watch.start();
-		h.edge("wlan0", true);
-		h.edge("wlan0", false);
-		h.watch.noteSupplicantState("wlan0", "disconnected");
-		h.advance(EARLY_MARK_DWELL_MS - 1);
-		h.edge("wlan0", true);
-		h.advance(CARRIER_LOSS_HOLD_MS * 2);
-		expect(h.marks).toEqual([]);
-		expect(h.work()).toEqual([]);
 		h.watch.stop();
 	});
 
@@ -766,8 +777,8 @@ describe("WifiCarrierWatch and the supplicant's state", () => {
 		const h = harness();
 		h.watch.start();
 		h.edge("wlan0", true);
-		h.watch.noteSupplicantState("wlan0", "disconnected");
-		h.watch.noteSupplicantState("wlan1", "disconnected");
+		disconnected(h, "wlan0", 3);
+		disconnected(h, "wlan1", 3);
 		h.advance(CARRIER_LOSS_HOLD_MS * 3);
 		expect(h.marks).toEqual([]);
 		h.watch.stop();
@@ -780,8 +791,7 @@ describe("WifiCarrierWatch and the supplicant's state", () => {
 		h.edge("wlan0", false);
 		// The up line was lost: the kernel already reports the link operational.
 		h.carrier.set("wlan0", true);
-		h.watch.noteSupplicantState("wlan0", "disconnected");
-		h.advance(EARLY_MARK_DWELL_MS);
+		disconnected(h, "wlan0", 3);
 		expect(h.marks).toEqual([]);
 		expect(h.down.has("wlan0")).toBe(false);
 		h.advance(CARRIER_LOSS_HOLD_MS * 2);
@@ -789,29 +799,35 @@ describe("WifiCarrierWatch and the supplicant's state", () => {
 		h.watch.stop();
 	});
 
-	test("a feed reset while sysfs answers hands the loss back to the hold", async () => {
-		const h = harness();
-		let answer!: (value: boolean) => void;
+	function asyncSysfs(h: Harness) {
+		const answers: Array<(value: boolean) => void> = [];
 		const watch = new WifiCarrierWatch({
 			...h.deps,
 			isOperational: () =>
 				new Promise<boolean>((resolve) => {
-					answer = resolve;
+					answers.push(resolve);
 				}),
 		});
+		return { watch, answer: (value: boolean) => answers.shift()?.(value) };
+	}
+
+	test("a feed reset while sysfs answers hands the loss back to the hold", async () => {
+		const h = harness();
+		const { watch, answer } = asyncSysfs(h);
 		watch.start();
 		watch.handleLine(linkLine("wlan0", ASSOCIATED, "UP"));
 		watch.handleLine(linkLine("wlan0", NO_CARRIER, "DORMANT"));
 		h.advance(100);
+		watch.noteSupplicantDisconnectReason("wlan0", 3);
 		watch.noteSupplicantState("wlan0", "disconnected");
-		h.advance(EARLY_MARK_DWELL_MS);
-		// The bus drops before sysfs answers.
+		// The bus drops, and a new owner's census says scanning (no reason).
 		watch.forgetSupplicantStates();
+		watch.noteSupplicantState("wlan0", "scanning");
 		answer(false);
 		await h.flush();
 		expect(h.marks).toEqual([]);
 		// The hold runs out where it would have without the supplicant.
-		h.advance(CARRIER_LOSS_HOLD_MS - 100 - EARLY_MARK_DWELL_MS - 1);
+		h.advance(CARRIER_LOSS_HOLD_MS - 100 - 1);
 		expect(h.marks).toEqual([]);
 		h.advance(1);
 		answer(false);
@@ -820,29 +836,34 @@ describe("WifiCarrierWatch and the supplicant's state", () => {
 		watch.stop();
 	});
 
-	test("a feed reset inside the dwell keeps the hold", () => {
+	test("a break in the supplicant's word while sysfs answers hands the loss back to the hold", async () => {
 		const h = harness();
-		h.watch.start();
-		h.edge("wlan0", true);
-		h.edge("wlan0", false);
-		h.watch.noteSupplicantState("wlan0", "disconnected");
-		h.advance(EARLY_MARK_DWELL_MS / 2);
-		h.watch.forgetSupplicantStates();
-		h.advance(CARRIER_LOSS_HOLD_MS - EARLY_MARK_DWELL_MS / 2 - 1);
+		const { watch, answer } = asyncSysfs(h);
+		watch.start();
+		watch.handleLine(linkLine("wlan0", ASSOCIATED, "UP"));
+		watch.handleLine(linkLine("wlan0", NO_CARRIER, "DORMANT"));
+		watch.noteSupplicantDisconnectReason("wlan0", 3);
+		watch.noteSupplicantState("wlan0", "disconnected");
+		// A retry starts and fails again before sysfs answers.
+		watch.noteSupplicantState("wlan0", "authenticating");
+		watch.noteSupplicantState("wlan0", "scanning");
+		answer(false);
+		await h.flush();
 		expect(h.marks).toEqual([]);
-		h.advance(1);
+		h.advance(CARRIER_LOSS_HOLD_MS);
+		answer(false);
+		await h.flush();
 		expect(h.marks).toEqual([["wlan0", true]]);
-		h.watch.stop();
+		watch.stop();
 	});
 
 	test("a link readmitted from an early mark waits the hold on its next loss", () => {
 		const h = harness();
 		h.watch.start();
 		h.edge("wlan0", true);
-		// An AP that kicks the station, which joins again shortly after.
+		// An AP that leaves, and the station joins another one shortly after.
 		h.edge("wlan0", false);
-		h.watch.noteSupplicantState("wlan0", "disconnected");
-		h.advance(EARLY_MARK_DWELL_MS);
+		disconnected(h, "wlan0", 3);
 		expect(h.marks).toEqual([["wlan0", true]]);
 		h.advance(300);
 		h.watch.noteSupplicantState("wlan0", "completed");
@@ -852,11 +873,11 @@ describe("WifiCarrierWatch and the supplicant's state", () => {
 			["wlan0", true],
 			["wlan0", false],
 		]);
-		// Kicked again ten seconds later: no early mark, and back within the
-		// hold, nothing at all.
+		// Sent away again ten seconds later: no early mark, and back within
+		// the hold, nothing at all.
 		h.advance(10_000);
 		h.edge("wlan0", false);
-		h.watch.noteSupplicantState("wlan0", "disconnected");
+		disconnected(h, "wlan0", 3);
 		h.advance(500);
 		h.watch.noteSupplicantState("wlan0", "completed");
 		h.edge("wlan0", true);
@@ -864,18 +885,18 @@ describe("WifiCarrierWatch and the supplicant's state", () => {
 		expect(h.marks).toHaveLength(2);
 		// A real loss inside the quiet window is still marked after the hold.
 		h.edge("wlan0", false);
-		h.watch.noteSupplicantState("wlan0", "disconnected");
+		disconnected(h, "wlan0", 3);
 		h.advance(CARRIER_LOSS_HOLD_MS - 1);
 		expect(h.marks).toHaveLength(2);
 		h.advance(1);
 		expect(h.marks.at(-1)).toEqual(["wlan0", true]);
+		h.watch.noteSupplicantState("wlan0", "completed");
 		h.edge("wlan0", true);
 		h.advance(READMIT_SETTLE_MS);
 		// Quiet long enough: the next loss is marked early again.
 		h.advance(EARLY_MARK_QUIET_MS);
 		h.edge("wlan0", false);
-		h.watch.noteSupplicantState("wlan0", "disconnected");
-		h.advance(EARLY_MARK_DWELL_MS);
+		disconnected(h, "wlan0", 3);
 		expect(h.marks.at(-1)).toEqual(["wlan0", true]);
 		expect(h.marks).toHaveLength(5);
 		h.watch.stop();
@@ -887,13 +908,11 @@ describe("WifiCarrierWatch and the supplicant's state", () => {
 		h.edge("wlan0", true);
 		h.edge("wlan1", true, "UP", 4);
 		h.edge("wlan0", false);
-		h.watch.noteSupplicantState("wlan0", "disconnected");
-		h.advance(EARLY_MARK_DWELL_MS);
+		disconnected(h, "wlan0", 3);
 		h.edge("wlan0", true);
 		h.advance(READMIT_SETTLE_MS);
 		h.edge("wlan1", false, "DORMANT", 4);
-		h.watch.noteSupplicantState("wlan1", "disconnected");
-		h.advance(EARLY_MARK_DWELL_MS);
+		disconnected(h, "wlan1", 3);
 		expect(h.marks.at(-1)).toEqual(["wlan1", true]);
 		h.watch.stop();
 	});
@@ -903,14 +922,12 @@ describe("WifiCarrierWatch and the supplicant's state", () => {
 		h.watch.start();
 		h.edge("wlan0", true);
 		h.edge("wlan0", false);
-		h.watch.noteSupplicantState("wlan0", "disconnected");
-		h.advance(EARLY_MARK_DWELL_MS);
+		disconnected(h, "wlan0", 3);
 		expect(h.marks).toEqual([["wlan0", true]]);
 		// Replugged under the same name: a new netdev, loses its AP soon after.
 		h.edge("wlan0", true, "UP", 9);
 		h.advance(5_000);
 		h.edge("wlan0", false, "DORMANT", 9);
-		h.advance(EARLY_MARK_DWELL_MS);
 		expect(h.marks).toEqual([
 			["wlan0", true],
 			["wlan0", false],
@@ -923,7 +940,7 @@ describe("WifiCarrierWatch and the supplicant's state", () => {
 		const h = harness();
 		h.watch.start();
 		h.edge("wlan0", true);
-		h.watch.noteSupplicantState("wlan0", "disconnected");
+		disconnected(h, "wlan0", 3);
 		h.watch.forgetSupplicantStates();
 		h.edge("wlan0", false);
 		h.advance(CARRIER_LOSS_HOLD_MS - 1);
@@ -937,7 +954,7 @@ describe("WifiCarrierWatch and the supplicant's state", () => {
 		const h = harness();
 		h.watch.start();
 		h.edge("wlan0", true);
-		h.watch.noteSupplicantState("wlan0", "disconnected");
+		disconnected(h, "wlan0", 3);
 		h.watch.noteSupplicantState("wlan0", undefined);
 		h.edge("wlan0", false);
 		h.advance(CARRIER_LOSS_HOLD_MS - 1);
@@ -948,7 +965,7 @@ describe("WifiCarrierWatch and the supplicant's state", () => {
 	test("an interface that is not a station is never marked early", () => {
 		const h = harness({ stations: ["wlan0"] });
 		h.watch.start();
-		h.watch.noteSupplicantState("ap0", "disconnected");
+		disconnected(h, "ap0", 3);
 		h.edge("ap0", true);
 		h.edge("ap0", false);
 		h.advance(CARRIER_LOSS_HOLD_MS * 2);
@@ -958,13 +975,86 @@ describe("WifiCarrierWatch and the supplicant's state", () => {
 
 	test("states fed while stopped are ignored", () => {
 		const h = harness();
-		h.watch.noteSupplicantState("wlan0", "disconnected");
+		disconnected(h, "wlan0", 3);
 		h.watch.start();
 		h.edge("wlan0", true);
 		h.edge("wlan0", false);
-		h.advance(EARLY_MARK_DWELL_MS);
 		expect(h.marks).toEqual([]);
 		h.watch.stop();
+	});
+});
+
+describe("WifiCarrierWatch readmission needs an address", () => {
+	test("a radio back without an address stays out until it has one", () => {
+		const h = harness();
+		h.watch.start();
+		h.edge("wlan0", true);
+		h.edge("wlan0", false);
+		h.advance(CARRIER_LOSS_HOLD_MS);
+		expect(h.lost.has("wlan0")).toBe(true);
+		// Associated again; the address is gone for the moment (DHCP).
+		h.noAddress.add("wlan0");
+		h.edge("wlan0", true);
+		h.advance(READMIT_SETTLE_MS + READMIT_ADDRESS_RETRY_MS * 4);
+		expect(h.lost.has("wlan0")).toBe(true);
+		h.noAddress.delete("wlan0");
+		h.advance(READMIT_ADDRESS_RETRY_MS);
+		expect(h.marks).toEqual([
+			["wlan0", true],
+			["wlan0", false],
+		]);
+		expect(h.work()).toEqual([]);
+		h.watch.stop();
+	});
+
+	test("waiting for the address ends with the carrier lost again", () => {
+		const h = harness();
+		h.watch.start();
+		h.edge("wlan0", true);
+		h.edge("wlan0", false);
+		h.advance(CARRIER_LOSS_HOLD_MS);
+		h.noAddress.add("wlan0");
+		h.edge("wlan0", true);
+		h.advance(READMIT_SETTLE_MS + READMIT_ADDRESS_RETRY_MS);
+		h.edge("wlan0", false);
+		h.noAddress.delete("wlan0");
+		h.advance(READMIT_ADDRESS_RETRY_MS * 4);
+		expect(h.lost.has("wlan0")).toBe(true);
+		expect(h.marks).toEqual([["wlan0", true]]);
+		h.watch.stop();
+	});
+
+	test("the sysfs check clears a lost up line's mark only with an address", () => {
+		const h = harness();
+		h.watch.start();
+		h.edge("wlan0", true);
+		h.edge("wlan0", false);
+		h.advance(CARRIER_LOSS_HOLD_MS);
+		// The up line is lost; the kernel reports the link up, address gone.
+		h.carrier.set("wlan0", true);
+		h.noAddress.add("wlan0");
+		h.advance(MARK_CHECK_MS * 2);
+		expect(h.lost.has("wlan0")).toBe(true);
+		h.noAddress.delete("wlan0");
+		h.advance(MARK_CHECK_MS);
+		expect(h.lost.has("wlan0")).toBe(false);
+		h.watch.stop();
+	});
+
+	test("usable addresses exclude loopback and link-local ones", () => {
+		const v4 = (address: string, internal = false) =>
+			({ address, family: "IPv4", internal }) as never;
+		const v6 = (address: string) =>
+			({ address, family: "IPv6", internal: false }) as never;
+		expect(hasUsableAddressIn(undefined)).toBe(false);
+		expect(hasUsableAddressIn([])).toBe(false);
+		expect(hasUsableAddressIn([v4("169.254.89.96")])).toBe(false);
+		expect(hasUsableAddressIn([v6("fe80::1")])).toBe(false);
+		expect(hasUsableAddressIn([v4("127.0.0.1", true)])).toBe(false);
+		expect(hasUsableAddressIn([v6("fe80::1"), v4("192.168.178.20")])).toBe(
+			true,
+		);
+		expect(hasUsableAddressIn([v6("2001:db8::20")])).toBe(true);
 	});
 });
 
