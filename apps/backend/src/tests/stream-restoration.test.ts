@@ -37,6 +37,7 @@ import {
 } from "../modules/streaming/armed-stream-marker.ts";
 import { noteOperatorStopIntent } from "../modules/streaming/operator-stop-intent.ts";
 import * as srtla from "../modules/streaming/srtla.ts";
+import { StreamStartFailure } from "../modules/streaming/start-failure-taxonomy.ts";
 import {
 	armStreamRestoration,
 	type RestorationLaunchOutcome,
@@ -153,10 +154,12 @@ describe("a restored stream keeps following network changes", () => {
 				spyOn(streaming, "getIsStreaming").mockReturnValue(true),
 				spyOn(streaming, "validateConfig").mockResolvedValue({
 					pipeline: {} as never,
-					srtlaAddr: "203.0.113.1",
+					srtlaAddr: "receiver.example",
 					srtlaPort: 5000,
 					streamid: "constructed",
 				}),
+				// The receiver name resolves to a private address; the sender gets it.
+				spyOn(srtla, "resolveSrtla").mockResolvedValue("10.20.30.40"),
 				spyOn(launch, "startStream").mockResolvedValue(
 					outcome === "refused"
 						? {
@@ -169,17 +172,25 @@ describe("a restored stream keeps following network changes", () => {
 				),
 				spyOn(orchestrator, "startStreamSession").mockImplementation(
 					async (request) => {
-						await request
+						const refusal = await request
 							.launch({ attemptId: "restore", generation: 91 } as never)
-							.catch(() => {});
+							.then(
+								() => undefined,
+								(error: unknown) => error,
+							);
+						if (outcome !== "refused") return { result: "started" } as never;
+						// The launcher refuses with a typed failure, as the orchestrator reports it.
+						expect(refusal).toBeInstanceOf(StreamStartFailure);
 						return {
-							result: outcome === "refused" ? "failed" : "started",
+							result: "failed",
+							attemptId: "restore",
+							failure: (refusal as StreamStartFailure).failure,
 						} as never;
 					},
 				),
 			];
 			try {
-				await runStreamRestoration({
+				const restored = await runStreamRestoration({
 					marker: markerDeps(),
 					runtimeState: async () => "idle",
 					lifecycleState: () => "idle",
@@ -187,6 +198,11 @@ describe("a restored stream keeps following network changes", () => {
 					publish: () => {},
 					now: () => 1_000,
 				});
+				expect(restored).toMatchObject(
+					outcome === "refused"
+						? { result: "failed", reason: "start_failed" }
+						: { result: "recovered" },
+				);
 				if (outcome === "retired") {
 					await session.retireGenerationResources(91);
 				}
@@ -198,6 +214,9 @@ describe("a restored stream keeps following network changes", () => {
 				const follows = outcome === "live" ? 1 : 0;
 				expect(prepare).toHaveBeenCalledTimes(follows);
 				expect(reload).toHaveBeenCalledTimes(follows);
+				// The follower refreshes for the endpoint the sender was given.
+				for (const [address] of prepare.mock.calls)
+					expect(address).toBe("10.20.30.40");
 			} finally {
 				await session.retireGenerationResources(91);
 				for (const spy of spies) spy.mockRestore();
