@@ -84,8 +84,8 @@ export type StreamStartRequest = {
 	readonly launch: (context: StreamLaunchContext) => Promise<void>;
 	/**
 	 * The caller says what a failed start means (the connection restart and
-	 * the reconnect window): the terminal failure is logged and recorded, but
-	 * raises no start-failure notice.
+	 * the reconnect window): its retries and terminal failure are logged and
+	 * recorded, but raise no start notice.
 	 */
 	readonly quietTerminalFailure?: boolean;
 };
@@ -192,7 +192,10 @@ export type StreamSessionOrchestratorDeps = {
 	 */
 	readonly lossStopWindowMs?: number;
 	readonly suppressionContext?: () => SuppressionContext;
-	readonly reportRetry?: (diagnostic: StartRetryDiagnostic) => void;
+	readonly reportRetry?: (
+		diagnostic: StartRetryDiagnostic,
+		options?: { readonly notify?: boolean },
+	) => void;
 	readonly reportTerminalFailure?: (
 		diagnostic: StartRetryDiagnostic,
 		options?: { readonly notify?: boolean },
@@ -779,7 +782,13 @@ export function createStreamSessionOrchestrator(
 				? { suppressionContext: deps.suppressionContext }
 				: {}),
 			...(deps.reportRetry !== undefined
-				? { reportRetry: deps.reportRetry }
+				? {
+						reportRetry:
+							request.quietTerminalFailure === true
+								? (diagnostic: StartRetryDiagnostic) =>
+										deps.reportRetry?.(diagnostic, { notify: false })
+								: deps.reportRetry,
+					}
 				: {}),
 			...(deps.reportTerminalFailure !== undefined
 				? {

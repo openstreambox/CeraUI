@@ -16,14 +16,21 @@
   can still choose "Keep trying".
 
   It also opens when stream restoration's one attempt fails
-  (stream-restoration.ts) with links up: the streaming engine restarted under
-  a running stream, most often because the receiver stopped taking data, so
-  the stream stays wanted until the receiver comes back. A cause on the box
-  itself (a capture input gone) is the exception, as above, but there
-  restoration keeps its own failure notice. A launch refused before its start
-  opens it only when no link is left. Its attempts run the restoration's own
-  launch, from the configuration the stream was running, not the restart's
-  Start.
+  (stream-restoration.ts), links up or not: the streaming engine restarted
+  under a running stream, most often because the receiver stopped taking data,
+  so the stream stays wanted until the receiver or a link comes back. A cause
+  on the box itself (a capture input gone, a modem switching mode) is the
+  exception, as above, but there restoration keeps its own failure notice.
+  Such an episode runs restoration's own launch, judges links for the receiver
+  that launch dials, and rearms restoration from the same snapshot, all from
+  the configuration the stream was running rather than the saved one. While
+  any window is open, restoration itself stands down: the window owns the
+  retries.
+
+  A BOX-SIDE FAILURE ENDS AN AUTOMATIC WINDOW. An attempt whose Start says its
+  cause is on the box (`local`) moves the window to its end state at once,
+  where "Keep trying" still waits for the streamer; a window the streamer
+  asked for keeps trying.
 
   WHEN IT TRIES. On an edge, not on a clock: a link source the last attempt did
   not have (netif `sourcesChange`, which a Wi-Fi carrier mark clearing and a
@@ -106,11 +113,12 @@ export type StreamReconnectDeps = {
 	/**
 	 * A full, supervised Start of the session that stopped. It checks
 	 * `stillWanted` after its last await, before the supervisor takes it, and
-	 * does not start when it says no. Never rejects.
+	 * does not start when it says no. Never rejects. `local`: it failed for a
+	 * cause on the box, which no automatic retry fixes.
 	 */
 	readonly start: (
 		stillWanted: () => boolean,
-	) => Promise<{ readonly result: string }>;
+	) => Promise<{ readonly result: string; readonly local?: boolean }>;
 	readonly publish: (status: StreamReconnectStatus | null) => void;
 	readonly announceReconnected: () => void;
 	readonly announceExpired: (
@@ -133,12 +141,21 @@ export type RestartFailure = {
 
 export type RestorationFailure = {
 	/**
-	 * `remote`: the start ran and failed between the box and the receiver (or
-	 * in the engine). `local`: the start ran and failed on the box itself (a
-	 * capture input gone). `refused`: the launch stopped before its start,
-	 * which is how "no link left" reads, but also an unusable config.
+	 * `remote`: the start failed between the box and the receiver, or in the
+	 * engine. `no_link`: no link was left to bond. `local`: a cause on the box
+	 * itself (a capture input gone, an unusable config, a modem switching mode).
 	 */
-	readonly cause: "remote" | "local" | "refused";
+	readonly cause: "remote" | "no_link" | "local";
+};
+
+/** What a restoration episode does differently from a restart's. */
+export type RestorationEpisode = {
+	/** Restoration's launch with the snapshot the stream was running. */
+	readonly start: ReconnectStart;
+	/** The links that launch would bond, for the receiver it dials. */
+	readonly linkSources: () => readonly string[];
+	/** "Keep trying" rearms restoration with that same snapshot. */
+	readonly rearm: () => void;
 };
 
 /** An attempt's Start, with the contract of `StreamReconnectDeps.start`. */
@@ -152,6 +169,8 @@ type Episode = {
 	manual: boolean;
 	/** What every attempt starts: the restart's Start, or restoration's launch. */
 	readonly start: ReconnectStart;
+	readonly linkSources: () => readonly string[];
+	readonly rearm: () => void;
 	/** Set when the window ran out: what was missing then. */
 	reason: StreamReconnectExpiry;
 	deadline: number;
@@ -218,7 +237,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 	const overdue = (ep: Episode) => deps.now() >= ep.deadline;
 
 	const nextDue = (ep: Episode): number =>
-		deps.linkSources().length > 0
+		ep.linkSources().length > 0
 			? ep.nextAt
 			: Math.max(ep.nextAt, ep.lastAttemptStartedAt + ep.probeMs);
 
@@ -234,7 +253,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		if (episode !== ep || ep.phase !== "reconnecting") return;
 		ep.phase = "expired";
 		ep.closing = false;
-		ep.reason = deps.linkSources().length > 0 ? "start_failed" : "no_link";
+		ep.reason = ep.linkSources().length > 0 ? "start_failed" : "no_link";
 		stopTrying(ep);
 		deps.log("window ran out", { attempts: ep.attempts, reason: ep.reason });
 		// Nothing retries now, a reboot included.
@@ -253,7 +272,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 	};
 
 	const attempt = (ep: Episode) => {
-		const sources = deps.linkSources();
+		const sources = ep.linkSources();
 		ep.cancelTimer?.();
 		ep.cancelTimer = undefined;
 		ep.inFlight = true;
@@ -265,10 +284,10 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		void ep
 			.start(() => episode === ep && ep.phase === "reconnecting")
 			.then(
-				(outcome) => outcome.result,
-				() => "failed",
+				(outcome) => outcome,
+				() => ({ result: "failed" }) as { result: string; local?: boolean },
 			)
-			.then((result) => {
+			.then(({ result, local }) => {
 				if (episode !== ep) return;
 				ep.inFlight = false;
 				ep.lastAttemptEndedAt = deps.now();
@@ -284,7 +303,12 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 				ep.nextAt = deps.now() + backoff;
 				deps.log("attempt failed", { attempt: ep.attempts, result, backoff });
 				if (ep.phase !== "reconnecting") return;
-				if (ep.closing || overdue(ep) || automaticOff(ep)) {
+				if (
+					ep.closing ||
+					overdue(ep) ||
+					automaticOff(ep) ||
+					(local === true && !ep.manual)
+				) {
 					expire(ep);
 					return;
 				}
@@ -311,7 +335,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			return false;
 		}
 		if (!mayAttempt(ep)) return false;
-		const fresh = deps
+		const fresh = ep
 			.linkSources()
 			.some((source) => !ep.lastSources.has(source));
 		if (!fresh) return false;
@@ -363,17 +387,20 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		ep.cancelDeadline = deps.schedule(() => onDeadline(ep), maxMs);
 		publish();
 		if (ep.inFlight) return;
-		if (immediately && deps.linkSources().length > 0 && !deps.isStreaming())
+		if (immediately && ep.linkSources().length > 0 && !deps.isStreaming())
 			attempt(ep);
 		else arm(ep);
 	};
 
-	const open = (start: ReconnectStart = deps.start): Episode => {
+	const open = (restoration?: RestorationEpisode): Episode => {
+		const linkSources = restoration?.linkSources ?? deps.linkSources;
 		const ep: Episode = {
 			token: deps.token(),
 			phase: "reconnecting",
 			manual: false,
-			start,
+			start: restoration?.start ?? deps.start,
+			linkSources,
+			rearm: restoration?.rearm ?? deps.rearmRestoration,
 			reason: "no_link",
 			deadline: deps.now(),
 			closing: false,
@@ -382,7 +409,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			failures: 0,
 			inFlight: false,
 			edgePending: false,
-			lastSources: new Set(deps.linkSources()),
+			lastSources: new Set(linkSources()),
 			lastAttemptStartedAt: deps.now(),
 			lastAttemptEndedAt: deps.now(),
 			nextAt: deps.now() + BACKOFF_MIN_MS,
@@ -426,29 +453,24 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 
 		/**
 		 * Stream restoration's one attempt did not start the stream. With the
-		 * window on, it opens for a remote cause, or for a refused launch with
-		 * no link left, and every attempt runs `start`; with it off, the end
-		 * state stands at once. False when nothing opened. A window already
-		 * open (a connection restart's) stays as it is, and counts as taken.
+		 * window on, it opens unless the cause is on the box, and runs the
+		 * episode's launch; with it off, the end state stands at once. False
+		 * when nothing opened. A window already open (a connection restart's)
+		 * stays as it is, and counts as taken.
 		 */
 		afterRestorationFailed(
-			start: ReconnectStart,
+			restoration: RestorationEpisode,
 			failure: RestorationFailure,
 		): boolean {
 			if (episode !== undefined) return true;
 			if (deps.isStreaming()) return false;
-			const noLink = deps.linkSources().length === 0;
-			if (
-				failure.cause === "local" ||
-				(failure.cause === "refused" && !noLink)
-			) {
+			if (failure.cause === "local") {
 				deps.log("not reconnecting: the cause is on the box", {
 					restoration: true,
-					cause: failure.cause,
 				});
 				return false;
 			}
-			const ep = open(start);
+			const ep = open(restoration);
 			if (!deps.settings().enabled) {
 				deps.log("not reconnecting on its own", {
 					enabled: false,
@@ -460,6 +482,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			deps.log("window opened", {
 				maxMs: deps.settings().maxMs,
 				restoration: true,
+				cause: failure.cause,
 			});
 			run(ep, false);
 			return true;
@@ -479,7 +502,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			const expired = ep.phase === "expired";
 			if (expired) {
 				deps.clearExpired();
-				deps.rearmRestoration();
+				ep.rearm();
 				ep.failures = 0;
 				ep.lastSources = new Set();
 				ep.nextAt = deps.now();

@@ -139,6 +139,48 @@ describe("stream session orchestrator", () => {
 		expect(terminal).toEqual([]);
 	});
 
+	test("a quiet start keeps its retry diagnostics but asks for no retry notice", async () => {
+		// The reconnect window says what is happening itself.
+		const retries: Array<{ notify: boolean | undefined }> = [];
+		for (const quiet of [true, false]) {
+			const retryCallbacks: Array<() => void> = [];
+			let launches = 0;
+			const orchestrator = createStreamSessionOrchestrator({
+				createAttemptId: attemptIds(),
+				setStreamingStatus: () => {},
+				stopRuntime: async () => {},
+				queryRuntime: async () => "idle",
+				now: () => 0,
+				scheduleTimeout: (callback) => {
+					retryCallbacks.push(callback);
+					return retryCallbacks.length;
+				},
+				cancelTimeout: () => {},
+				suppressionContext: () => ({
+					softwareUpdateActive: false,
+					engineRestartWindow: false,
+					bootWindow: false,
+					cancelledByStop: false,
+				}),
+				reportRetry: (_diagnostic, options) =>
+					retries.push({ notify: options?.notify }),
+				reportTerminalFailure: () => {},
+			});
+			const resultPromise = orchestrator.start({
+				origin: "link-recovery",
+				...(quiet ? { quietTerminalFailure: true } : {}),
+				launch: async ({ attemptId }) => {
+					launches += 1;
+					if (launches < 2) throw retriableFailure(attemptId);
+				},
+			});
+			await settleMicrotasks();
+			retryCallbacks.shift()?.();
+			expect((await resultPromise).result).toBe("started");
+		}
+		expect(retries).toEqual([{ notify: false }, { notify: undefined }]);
+	});
+
 	test("budget exhaustion reports one terminal diagnostic with the attempt count", async () => {
 		// Given a three-attempt policy and an engine that remains unavailable.
 		const retryCallbacks: Array<() => void> = [];
