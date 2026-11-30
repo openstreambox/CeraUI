@@ -1,16 +1,16 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { randomUUID } from "node:crypto";
 
 for (const mode of ["acquire", "init"] as const) {
 	test.skipIf(process.platform !== "linux")(
 		`stuck bus keeps timers and watchdog alive during ${mode}`,
 		async () => {
-			const dir = mkdtempSync(join(tmpdir(), "inhibitor-"));
+			// Abstract socket: a path under a long TMPDIR can exceed sun_path, and
+			// sd-bus then fails at once instead of meeting a stuck bus.
+			const bus = `ceraui-logind-stall-${process.pid}-${randomUUID()}`;
 			const sockets = new Set<import("bun").Socket>();
 			const server = Bun.listen({
-				unix: join(dir, "bus"),
+				unix: `\0${bus}`,
 				socket: {
 					open(socket) {
 						sockets.add(socket);
@@ -38,14 +38,15 @@ for (const mode of ["acquire", "init"] as const) {
    import { startServiceWatchdog } from ${JSON.stringify(watchdog)};
    let ticks=0, pulses=0; const timer=setInterval(()=>ticks++,10);
    const stop=startServiceWatchdog({env:{NODE_ENV:'production',NOTIFY_SOCKET:'/unused',WATCHDOG_USEC:'40000'},notify:()=>pulses++});
-   const start=performance.now(); let failed=false;
+   const start=performance.now(), ticksBefore=ticks, pulsesBefore=pulses; let failed=false, error='';
    if (${JSON.stringify(mode)}==='init') { setShutdownProtection('encoder',true); await initShutdownProtection(); await Bun.sleep(350); }
-   else { try { const close=await acquireLogindInhibitor(); close(); } catch { failed=true; } }
-   stop(); clearInterval(timer); console.log(JSON.stringify({ticks,pulses,elapsed:performance.now()-start,failed}));`;
+   else { try { const close=await acquireLogindInhibitor(); close(); } catch (cause) { failed=true; error=String(cause?.message ?? cause); } }
+   const elapsed=performance.now()-start, ticksDuring=ticks-ticksBefore, pulsesDuring=pulses-pulsesBefore;
+   stop(); clearInterval(timer); console.log(JSON.stringify({ticks,pulses,ticksDuring,pulsesDuring,elapsed,failed,error}));`;
 			const child = Bun.spawn([process.execPath, "-e", program], {
 				env: {
 					...process.env,
-					DBUS_SYSTEM_BUS_ADDRESS: `unix:path=${dir}/bus`,
+					DBUS_SYSTEM_BUS_ADDRESS: `unix:abstract=${bus}`,
 				},
 				stdout: "pipe",
 				stderr: "pipe",
@@ -61,15 +62,26 @@ for (const mode of ["acquire", "init"] as const) {
 						"",
 				);
 				expect(result.elapsed).toBeLessThan(1000);
-				expect(result.ticks).toBeGreaterThan(5);
-				expect(result.pulses).toBeGreaterThan(3);
-				if (mode === "acquire") expect(result.failed).toBe(true);
+				if (mode === "acquire") {
+					// The stuck bus, not a connect error, must end the attempt.
+					expect(result).toMatchObject({
+						failed: true,
+						error: "Shutdown protection acquisition timed out",
+					});
+					// A blocking exchange runs no timer until it returns. Counting
+					// callbacks inside the 200 ms window measures that, while a
+					// floor tied to the nominal rate would measure scheduler load.
+					expect(result.ticksDuring).toBeGreaterThanOrEqual(2);
+					expect(result.pulsesDuring).toBeGreaterThanOrEqual(1);
+				} else {
+					expect(result.ticks).toBeGreaterThan(5);
+					expect(result.pulses).toBeGreaterThan(3);
+				}
 			} finally {
 				child.kill();
 				await child.exited;
 				for (const socket of sockets) socket.terminate();
 				server.stop(true);
-				rmSync(dir, { recursive: true, force: true });
 			}
 		},
 		5000,
