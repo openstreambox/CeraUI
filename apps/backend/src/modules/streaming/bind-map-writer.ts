@@ -123,6 +123,11 @@ export interface BindMapWriterDeps {
 		publication: BindMapPublication,
 		origin: BindMapPublicationOrigin,
 	) => void;
+	/**
+	 * Called when a republication the writer started itself finds a captured
+	 * netdev replaced: no caller waits to reread, so its owner does.
+	 */
+	readonly onReplaced?: () => void;
 }
 
 /**
@@ -459,10 +464,10 @@ async function publishAtomically(
 			interfaceEffect(current, () => deps.renameFile(temp, target)),
 		);
 	} catch (error) {
-		if (error instanceof InterfaceReplacedError)
-			await deps.removeFile(temp).catch(() => {
-				// A temp left behind is harmless; nothing renames it.
-			});
+		// Refused, failed or abandoned: no temp outlives its attempt.
+		await deps.removeFile(temp).catch(() => {
+			// A temp left behind is harmless; nothing renames it.
+		});
 		throw error;
 	}
 }
@@ -614,6 +619,15 @@ function start(submission: Submission): void {
 			if (attempt.landed) {
 				markDiskUncertain();
 				invalidateBindMapReuse();
+			}
+			// Nothing current is left to republish until the reread submits again.
+			if (newest === submission.snapshot) newest = undefined;
+			if (submission.waiters.length === 0) {
+				try {
+					submission.snapshot.deps.onReplaced?.();
+				} catch (error) {
+					logger.error("bind-map: replacement observer failed", { error });
+				}
 			}
 			finish(submission, result);
 		} else {
