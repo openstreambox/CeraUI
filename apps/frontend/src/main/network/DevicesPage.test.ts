@@ -170,9 +170,30 @@ describe("Devices page", () => {
 		expect(absent.queryByTestId("helper-rearm-exhausted")).toBeNull();
 		absent.unmount();
 
-		const view = render(DevicesPage, {
+		// The fixture modem is on USB 2 already: no USB 2 button for it.
+		const onUsb2 = render(DevicesPage, {
 			props: {
 				wire: WIRE,
+				helper,
+				offer: { retryPort: true, rearmExhausted: false, usb2: true },
+				onBack: () => undefined,
+			},
+		});
+		expect(onUsb2.getByTestId("helper-retry")).toBeTruthy();
+		expect(onUsb2.queryByTestId("helper-usb2")).toBeNull();
+		onUsb2.unmount();
+
+		const atUsb3: UsbDevicesWire = {
+			...WIRE,
+			nodes: WIRE.nodes.map((node) =>
+				node.key === "modem"
+					? { ...node, speedClass: "usb3", superspeedCapable: true }
+					: node,
+			),
+		};
+		const view = render(DevicesPage, {
+			props: {
+				wire: atUsb3,
 				helper,
 				offer: { retryPort: true, rearmExhausted: false, usb2: true },
 				onBack: () => undefined,
@@ -348,6 +369,56 @@ describe("Devices page", () => {
 				expect(part.className).toContain("col-start-2");
 			}
 		}
+	});
+
+	it("names where Back leads, Settings unless the page was opened elsewhere", async () => {
+		let backs = 0;
+		const view = render(DevicesPage, {
+			props: { wire: WIRE, onBack: () => (backs += 1) },
+		});
+		const back = view.getByTestId("devices-back");
+		expect(back.textContent?.trim()).toBe("Settings");
+		await fireEvent.click(back);
+		expect(backs).toBe(1);
+		await view.rerender({
+			wire: WIRE,
+			backLabel: "Network",
+			onBack: () => undefined,
+		});
+		expect(view.getByTestId("devices-back").textContent?.trim()).toBe(
+			"Network",
+		);
+	});
+
+	it("leads a device turned off by hand to Network, where it is turned on again", async () => {
+		const off: UsbDevicesWire = {
+			...WIRE,
+			nodes: WIRE.nodes.map((node) =>
+				node.key === "modem"
+					? {
+							...node,
+							displayState: "off",
+							reasonKey: "turned-off",
+							clock: "12:40",
+						}
+					: node,
+			),
+		};
+		const view = render(DevicesPage, {
+			props: { wire: off, onBack: () => undefined },
+		});
+		expect(view.getByText(/You turned it off at 12:40/)).toBeTruthy();
+		expect(view.queryByTestId("device-open-network")).toBeNull();
+		let opened = 0;
+		await view.rerender({
+			wire: off,
+			onBack: () => undefined,
+			onOpenNetwork: () => (opened += 1),
+		});
+		const link = view.getByTestId("device-open-network");
+		expect(link.textContent?.trim()).toBe("Turn it on in Network");
+		await fireEvent.click(link);
+		expect(opened).toBe(1);
 	});
 
 	it("says the tree is still being read", () => {

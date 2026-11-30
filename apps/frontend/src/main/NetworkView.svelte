@@ -1,11 +1,10 @@
 <script lang="ts">
 import { m } from '@ceraui/i18n/svelte';
-import type { Modem, NetifEntry, NetifMessage, UsbHelperWire, WifiInterface, WifiStatus } from '@ceraui/rpc/schemas';
+import type { Modem, NetifEntry, NetifMessage, WifiInterface, WifiStatus } from '@ceraui/rpc/schemas';
 import { ChevronRight, Network as NetworkIcon, Usb } from '@lucide/svelte';
-import { onMount, untrack } from 'svelte';
+import { untrack } from 'svelte';
 import { LazyDialog, lazyDialog } from '$lib/components/dialogs';
 import { Skeleton } from '$lib/components/ui/skeleton';
-import { rpc } from '$lib/rpc/client';
 import { hotspotIsActive } from '$lib/rpc/os-toggle-predicates';
 import { getRestoredSessions } from '$lib/rpc/session-epoch.svelte';
 import {
@@ -34,35 +33,9 @@ import CaptivePortal from './network/CaptivePortal.svelte';
 import CellularSection from './network/CellularSection.svelte';
 import CollisionBands from './network/CollisionBands.svelte';
 import { activeSimLock, isBlockingSimLock } from './network/cellular-row';
-import DevicesPage from './network/DevicesPage.svelte';
 import { deviceCountSentence } from './network/device-counts';
-import type { HelperActionOffer } from './network/devices-actions';
 import { devicesSummary } from './network/devices-model';
-import { consumeDevicesOpen } from './network/devices-open.svelte';
-
-// Development captures swap the helper fixture without touching a real box.
-// Production builds drop this: import.meta.env.DEV is folded to false.
-const FIXTURE_KEY = 'cera-usb-helper-fixture';
-let fixtureHelper = $state<UsbHelperWire | undefined>();
-
-onMount(() => {
-	if (!import.meta.env.DEV) return;
-	const readFixture = () => {
-		const raw = localStorage.getItem(FIXTURE_KEY);
-		if (!raw) {
-			fixtureHelper = undefined;
-			return;
-		}
-		try {
-			fixtureHelper = JSON.parse(raw) as UsbHelperWire;
-		} catch {
-			fixtureHelper = undefined;
-		}
-	};
-	readFixture();
-	window.addEventListener(FIXTURE_KEY, readFixture);
-	return () => window.removeEventListener(FIXTURE_KEY, readFixture);
-});
+import { openDevicesFrom } from './network/devices-open.svelte';
 
 import EthernetSection from './network/EthernetSection.svelte';
 import HotspotSection from './network/HotspotSection.svelte';
@@ -158,38 +131,6 @@ function openHotspotDialog() {
 	hotspotDialogOpen = true;
 }
 let wifiCountryOpen = $state(false);
-let devicesOpen = $state(false);
-let helperOffer = $state<HelperActionOffer | null>(null);
-let offerGeneration = 0;
-
-async function loadHelperOffer(): Promise<void> {
-	const generation = ++offerGeneration;
-	try {
-		const result = await rpc.devices.helperOffer();
-		if (generation !== offerGeneration) return;
-		helperOffer = result.ok
-			? {
-					retryPort: result.retryPort,
-					rearmExhausted: result.rearmExhausted,
-					usb2: result.usb2,
-					tokens: result.tokens,
-				}
-			: null;
-	} catch {
-		if (generation !== offerGeneration) return;
-		helperOffer = null;
-	}
-}
-
-$effect(() => {
-	if (consumeDevicesOpen()) devicesOpen = true;
-});
-
-$effect(() => {
-	if (!devicesOpen) return;
-	void loadHelperOffer();
-});
-
 const deviceCounts = $derived(devicesSummary(getStatus()?.usb_devices, getStatus()?.device_calm));
 
 function entryCounts(): string {
@@ -352,17 +293,6 @@ function openModemConfig(id: string) {
 	frames are what separate the cards.
 -->
 <div class="mx-auto w-full max-w-5xl space-y-3 p-4 sm:px-6 sm:py-5">
-	{#if devicesOpen}
-		<DevicesPage
-			wire={getStatus()?.usb_devices}
-			events={getStatus()?.usb_events}
-			calm={getStatus()?.device_calm}
-			helper={import.meta.env.DEV && fixtureHelper ? fixtureHelper : getStatus()?.usb_helper}
-			offer={helperOffer}
-			onSettled={loadHelperOffer}
-			onBack={() => (devicesOpen = false)}
-		/>
-	{:else}
 	<!-- Destination header -->
 	<header class="flex items-center gap-2.5">
 		<NetworkIcon aria-hidden="true" class="text-primary size-5 shrink-0" />
@@ -436,7 +366,7 @@ function openModemConfig(id: string) {
 			type="button"
 			data-testid="open-devices"
 			class="bg-card hover:bg-accent focus-visible:ring-ring flex min-h-11 w-full items-center gap-3 rounded-xl border p-4 text-left focus-visible:ring-2 focus-visible:outline-none"
-			onclick={() => (devicesOpen = true)}
+			onclick={() => void openDevicesFrom('network')}
 		>
 			<Usb aria-hidden="true" class="text-primary size-5 shrink-0" />
 			<span class="min-w-0 flex-1">
@@ -453,7 +383,6 @@ function openModemConfig(id: string) {
 			</span>
 			<ChevronRight aria-hidden="true" class="text-muted-foreground size-4 shrink-0" />
 		</button>
-	{/if}
 	{/if}
 </div>
 
