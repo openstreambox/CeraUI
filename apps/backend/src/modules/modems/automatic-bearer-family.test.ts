@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 import {
 	type AutomaticFamilyDeps,
-	automaticBearerFamilyEligible,
 	reconcileAutomaticBearerFamily,
 	restoreAutomaticBearerFamily,
 } from "./automatic-bearer-family.ts";
+import { automaticBearerFamilyEligible } from "./carrier-profile-scope.ts";
 import type { ReadyModemSim } from "./modem-registration.ts";
 
 function fixture() {
