@@ -425,12 +425,15 @@ export interface NetworkTypeRestartDeps {
 	 */
 	readonly readable: (ifname: string) => Promise<boolean>;
 	/**
-	 * Whether ModemManager, asked now, names this interface as the net port of
-	 * this index. The mode write goes to the index and the restart to the
-	 * interface's USB device; after a ModemManager restart two modems can trade
-	 * indices, and both must be the same modem.
+	 * Whether this index, asked now, is still the physical device the restart
+	 * targets: ModemManager names exactly one net port for it, and that port's
+	 * USB device is the target's (same sysfs directory, same bus and device
+	 * number). The mode write goes to the index and the restart to the device;
+	 * after a ModemManager restart two modems can trade indices, so this is
+	 * asked before the slot is taken AND again right before the mode command,
+	 * since other reads (a carrier lookup, the profile write) sit in between.
 	 */
-	readonly sameModem: (id: number, ifname: string) => Promise<boolean>;
+	readonly bound: (id: number, target: UsbRestartTarget) => Promise<boolean>;
 	/**
 	 * Take the restart slot BEFORE the write. It is held until the restart ran,
 	 * so no other restart can take it during the write (about 30 s on a hang).
@@ -454,12 +457,22 @@ const realNetworkTypeRestartDeps: NetworkTypeRestartDeps = {
 	stableKeyFor: (id) => modemStableKeyForId(id),
 	resolve: (ifname, stableKey) => resolveUsbRestartTarget(ifname, stableKey),
 	readable: (ifname) => usbDeviceReadable(ifname),
-	sameModem: async (id, ifname) => {
+	bound: async (id, target) => {
 		const info = await mmGetModem(id);
 		const net = info?.["modem.generic.ports"]?.filter((port) =>
 			port.endsWith(" (net)"),
 		);
-		return net?.length === 1 && net[0] === `${ifname} (net)`;
+		if (net?.length !== 1 || net[0] === undefined) return false;
+		const now = await resolveUsbRestartTarget(
+			net[0].slice(0, -" (net)".length),
+			target.stableKey,
+		);
+		return (
+			now !== undefined &&
+			now.usbDir === target.usbDir &&
+			now.device === target.device &&
+			now.vidPid === target.vidPid
+		);
 	},
 	claim: (target) => claimUsbRestart(target),
 	expect: (stableKey, requested, label, previousId) =>
@@ -611,9 +624,9 @@ export async function applyModemConfig(
 				`Refusing a network type change on modem ${msg.device}: it needs a restart, and ${readable ? "its USB device has no qualified one" : "its USB device could not be read"}`,
 			);
 			return { ok: false, reason: "restart_unavailable" };
-		} else if (!(await restart.sameModem(msg.device, modem.ifname))) {
+		} else if (!(await restart.bound(msg.device, target))) {
 			logger.warn(
-				`Refusing a network type change on modem ${msg.device}: ModemManager no longer names ${modem.ifname} for it`,
+				`Refusing a network type change on modem ${msg.device}: it is no longer the USB device behind ${modem.ifname}`,
 			);
 			return { ok: false, reason: "restart_unavailable" };
 		} else {
@@ -771,7 +784,23 @@ async function applyModemConfigClaimed(
 	// as "Saved" with the requested value locked into the dialog.
 	let networkTypeWritten = true;
 	let restarting = false;
-	if (msg.network_type !== modem.network_type.active) {
+	// Asked again right before the mode command: everything since the first
+	// check (a carrier lookup, the profile write, a disconnect) took time, and
+	// a ModemManager restart in between can hand this index to another modem.
+	// Then nothing reaches the radio and nothing is restarted.
+	const stillBound =
+		restartPlan === undefined ||
+		msg.network_type === modem.network_type.active ||
+		(await (deps.networkTypeRestart ?? defaultNetworkTypeRestartDeps).bound(
+			msg.device,
+			restartPlan.target,
+		));
+	if (!stillBound) {
+		networkTypeWritten = false;
+		logger.warn(
+			`Not writing network type ${msg.network_type} to modem ${msg.device}: its index no longer names the USB device the restart targets`,
+		);
+	} else if (msg.network_type !== modem.network_type.active) {
 		const result = await deps.setNetworkTypes(
 			msg.device,
 			networkType.allowed,

@@ -91,11 +91,15 @@ function harness(
 		admission?: UsbRestartAdmission;
 		restart?: UsbRestartResult;
 		duringWrite?: () => void;
-		sameModem?: boolean;
+		/** Successive answers of the index-to-device check; then true. */
+		bound?: boolean[];
+		/** ModemManager hands the index to another modem during the carrier read. */
+		moveIndexDuringCarrierRead?: boolean;
 	} = {},
 ) {
 	const calls: string[] = [];
 	const expected: Array<[string, string, string]> = [];
+	const moved = { index: false };
 	const restart: NetworkTypeRestartDeps = {
 		stableKeyFor: () => KEY,
 		resolve: async (ifname, stableKey) => {
@@ -119,7 +123,11 @@ function harness(
 						why: opts.admission as Exclude<UsbRestartAdmission, "ok">,
 					},
 		readable: async () => true,
-		sameModem: async () => opts.sameModem ?? true,
+		bound: async () => {
+			calls.push("bound");
+			if (moved.index) return false;
+			return opts.bound?.shift() ?? true;
+		},
 		expect: (stableKey, requested, label) => {
 			expected.push([stableKey, requested, label]);
 		},
@@ -128,6 +136,14 @@ function harness(
 		writeConnection: async () => {
 			calls.push("writeConnection");
 			return true;
+		},
+		// The carrier lookup before the profile write (Automatic APN): it can
+		// wait up to 30 s, and a ModemManager restart there can hand this
+		// index to another modem.
+		carrierApn: async () => {
+			calls.push("carrierApn");
+			if (opts.moveIndexDuringCarrierRead) moved.index = true;
+			return undefined;
 		},
 		readConnectionHold: async () => "idle",
 		enforceAcrossProfiles: async () => 0,
@@ -168,7 +184,10 @@ describe("a network-type change on an FM350", () => {
 		});
 		expect(calls).toEqual([
 			`resolve:enx000011121314:${KEY}`,
+			"bound",
+			"carrierApn",
 			"writeConnection",
+			"bound",
 			"setNetworkTypes:4g",
 			`restart:${TARGET.usbDir}`,
 			"release",
@@ -197,7 +216,7 @@ describe("a network-type change on an FM350", () => {
 				ok: false,
 				reason: "restart_unavailable",
 			});
-			expect(calls).toEqual([`resolve:enx000011121314:${KEY}`]);
+			expect(calls).toEqual([`resolve:enx000011121314:${KEY}`, "bound"]);
 		}
 	});
 
@@ -248,16 +267,40 @@ describe("a network-type change on an FM350", () => {
 		expect(usbRestartAdmission(other)).toBe("ok");
 	});
 
-	test("is refused when ModemManager no longer names this interface for the index", async () => {
+	test("is refused when the index no longer names the device the restart targets", async () => {
 		// After a ModemManager restart two FM350s can trade indices: the mode
 		// write and the restart must never reach two different modems.
-		const { deps, calls } = harness({ sameModem: false });
+		const { deps, calls } = harness({ bound: [false] });
 
 		expect(await applyModemConfig(MSG, deps)).toEqual({
 			ok: false,
 			reason: "restart_unavailable",
 		});
-		expect(calls).toEqual([`resolve:enx000011121314:${KEY}`]);
+		expect(calls).toEqual([`resolve:enx000011121314:${KEY}`, "bound"]);
+	});
+
+	test("writes nothing to the radio and restarts nothing when the index moves during the carrier read", async () => {
+		// The carrier lookup (and the profile write) sit between the first check
+		// and the mode command, each up to 30 s. A ModemManager restart there
+		// can hand this index to the other FM350: the index is asked again
+		// right before the mode command.
+		const { deps, calls, expected } = harness({
+			moveIndexDuringCarrierRead: true,
+		});
+
+		expect(await applyModemConfig(MSG, deps)).toEqual({
+			ok: false,
+			reason: "write_failed",
+		});
+		expect(calls).toEqual([
+			`resolve:enx000011121314:${KEY}`,
+			"bound",
+			"carrierApn",
+			"writeConnection",
+			"bound",
+			"release",
+		]);
+		expect(expected).toEqual([]);
 	});
 
 	test("fails the save when the restart could not be dispatched", async () => {
@@ -295,7 +338,11 @@ describe("every other modem keeps the plain write", () => {
 				ok: true,
 				reconnected: false,
 			});
-			expect(calls).toEqual(["writeConnection", "setNetworkTypes:4g"]);
+			expect(calls).toEqual([
+				"carrierApn",
+				"writeConnection",
+				"setNetworkTypes:4g",
+			]);
 			expect(getModem(0)?.network_type.active).toBe("4g");
 		});
 	}

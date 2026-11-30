@@ -263,6 +263,11 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	],
 	["No healthy update transport"],
 	["Not probing internet connectivity via ", " (", "): ", ""],
+	[
+		"Not writing network type ",
+		" to modem ",
+		": its index no longer names the USB device the restart targets",
+	],
 	["Notification deferred: dismissal store unavailable"],
 	[
 		"One or more Wifi interfaces are still unavailable. Retrying in 3 seconds...",
@@ -320,8 +325,8 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	["Recording the Wi-Fi network choice failed: ", ""],
 	[
 		"Refusing a network type change on modem ",
-		": ModemManager no longer names ",
-		" for it",
+		": it is no longer the USB device behind ",
+		"",
 	],
 	[
 		"Refusing a network type change on modem ",
