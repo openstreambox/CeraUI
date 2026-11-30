@@ -23,6 +23,7 @@
 import type WebSocket from "ws";
 import { logger } from "../../../helpers/logger.ts";
 import { getConfig } from "../../config.ts";
+import { InterfaceReplacedError } from "../../network/interface-effect.ts";
 import { onNetworkInterfaceSourcesChange } from "../../network/network-interfaces.ts";
 import { onUsbNetScanCommitted } from "../../network/router-cellular-scan.ts";
 import { isUpdating } from "../../system/software-updates.ts";
@@ -56,6 +57,7 @@ import {
 	getLastPublishedBond,
 	observeSenderReload,
 	restartSrtla,
+	runWithPublishedBond,
 } from "../srtla.ts";
 import { staleLinkNotice, staleSourceResponse } from "../stale-link-notice.ts";
 import { acceptStartAudio } from "../start-audio.ts";
@@ -345,7 +347,13 @@ export async function start(
 						}
 						const owned = sender();
 						if (!owned || !ownsSession()) return false;
-						owned.proc.kill("SIGHUP");
+						// The re-signal follows the same bond check as every reload.
+						try {
+							runWithPublishedBond(() => owned.proc.kill("SIGHUP"));
+						} catch (error) {
+							if (error instanceof InterfaceReplacedError) return false;
+							throw error;
+						}
 						logger.info("sender reload signal delivered", {
 							pid: owned.proc.pid,
 						});
