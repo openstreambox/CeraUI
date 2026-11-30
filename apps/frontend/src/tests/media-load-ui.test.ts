@@ -348,7 +348,7 @@ describe("media load hint — the layout contract", () => {
 	});
 });
 
-describe("media load — the Live page keeps the encoder bars", () => {
+describe("media load: the Live page keeps the encoder bars", () => {
 	const withLegacy: EncoderLoad = {
 		...reading,
 		source: "mpp-service",

@@ -1,6 +1,6 @@
 <script lang="ts">
 /**
- * EncoderStatus — routes an encoder-load reading to its renderer.
+ * EncoderStatus: routes an encoder-load reading to its renderer.
  *
  * A reading with media blocks normally shows the per-block `MediaLoadHint`
  * table. `encodersOnly` (the Live page) keeps the two-core encoder bars from the
