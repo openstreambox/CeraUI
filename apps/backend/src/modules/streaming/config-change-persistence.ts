@@ -5,6 +5,7 @@ import {
 	clearStagedConfigChange,
 	defaultStagingDeps,
 	type EngineEncodeSnapshot,
+	engineShowsFills,
 	getStagedConfigChange,
 	type InflightConfigMarker,
 	judgeInflightMarker,
@@ -25,12 +26,18 @@ type MutableConfig = Record<string, unknown>;
  * source or a mode the fill was never checked against), and the fills are left
  * out; the running stream keeps them until the next start.
  */
-function fieldsToWrite(marker: InflightConfigMarker): StagedConfigFields {
+function fieldsToWrite(
+	marker: InflightConfigMarker,
+	engine?: EngineEncodeSnapshot,
+): StagedConfigFields {
 	const fills = marker.fills ?? {};
 	const axes = (["resolution", "framerate"] as const).filter(
 		(axis) => fills[axis] !== undefined,
 	);
 	if (axes.length === 0) return marker.candidate;
+	// After a crash only the engine's own reading proves the fills went live.
+	if (engine !== undefined && !engineShowsFills(fills, engine))
+		return marker.candidate;
 	const config = getConfig();
 	const { previous } = marker;
 	const unchanged =
@@ -128,7 +135,7 @@ export function reconcileInflightConfigChange(
 	// per crashed transaction and is the only record that a config write was
 	// completed (or deliberately not) on the operator's behalf.
 	if (verdict.action === "persist_candidate") {
-		writeFields(fieldsToWrite(marker));
+		writeFields(fieldsToWrite(marker, engine));
 		broadcastConfig(getConfig());
 		logger.warn("config-change marker resolved — candidate persisted", {
 			module: "streaming",

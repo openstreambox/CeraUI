@@ -160,7 +160,9 @@ and a backend that predates `fills` commits the candidate wholesale. On
 `applied`, and on a recovery that persists the candidate, the fills are written
 only if `source`, `input_mode`, `pipeline`, `resolution` and `framerate` still
 equal the marker's `previous` and the fill axes are still unset; otherwise
-another session saved meanwhile and its value is kept. This is the one case
+another session saved meanwhile and its value is kept. A recovery also needs
+the engine snapshot to show every fill (`engineShowsFills`): the verdict is
+judged on the operator's axes, so a fill is never completed on their evidence. This is the one case
 where the running engine and `config.json` differ after `applied`: the stream
 keeps the fill until the next start, which then uses the stored value. The
 `applied` echo names only what was written. A save whose only restart axes are
