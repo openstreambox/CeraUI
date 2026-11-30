@@ -44,6 +44,8 @@ type StageApplyNowFieldsInput = {
 	readonly sources: readonly StreamSource[];
 	/** Overrides the destination pipeline cannot honor; the candidate clears them. */
 	readonly derivedClears: readonly PipelineOverrideField[];
+	/** Axes on `input` that are fills, not the operator's choice. */
+	readonly fills?: readonly ("resolution" | "framerate")[];
 };
 
 export function stageApplyNowFields({
@@ -53,6 +55,7 @@ export function stageApplyNowFields({
 	inputMode,
 	sources,
 	derivedClears,
+	fills = [],
 }: StageApplyNowFieldsInput): InflightConfigMarker | undefined {
 	if (input.apply_now !== true) return undefined;
 	if (
@@ -129,10 +132,12 @@ export function stageApplyNowFields({
 	for (const field of Object.keys(candidate))
 		Reflect.deleteProperty(input, field);
 
+	const stagedFills = fills.filter((axis) => candidate[axis] != null);
 	return {
 		attemptId: newAttemptId(),
 		startedAt: Date.now(),
 		candidate,
 		previous,
+		...(stagedFills.length === 0 ? {} : { fills: stagedFills }),
 	};
 }

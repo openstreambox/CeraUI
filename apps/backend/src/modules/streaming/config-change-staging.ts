@@ -49,6 +49,10 @@ const inflightMarkerSchema = z.object({
 	startedAt: z.number(),
 	candidate: stagedFieldsSchema,
 	previous: previousFieldsSchema,
+	// Candidate axes the operator never chose (`unset_only` fills). They are
+	// written only while the device still stores what it did when they were
+	// staged, so a value another session saved meanwhile is never replaced.
+	fills: z.array(z.enum(["resolution", "framerate"])).optional(),
 });
 export type InflightConfigMarker = z.infer<typeof inflightMarkerSchema>;
 

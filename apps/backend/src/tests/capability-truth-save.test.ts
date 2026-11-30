@@ -43,6 +43,8 @@ import {
 	stopMockService,
 } from "../mocks/mock-service.ts";
 import { getConfig } from "../modules/config.ts";
+import { setApplyNowGateForTest } from "../modules/streaming/config-change-bridge.ts";
+import { clearStagedConfigChange } from "../modules/streaming/config-change-staging.ts";
 import {
 	initPipelines,
 	setMockHardware,
@@ -51,6 +53,7 @@ import {
 	applyObservedEngineDevices,
 	resetEngineDeviceCache,
 } from "../modules/streaming/sources.ts";
+import type { StreamConfigChangeDelta } from "../modules/streaming/stream-session-orchestrator.ts";
 import { updateStatus } from "../modules/streaming/streaming.ts";
 import { setConfigProcedure } from "../rpc/procedures/streaming.procedure.ts";
 import type { AppWebSocket, RPCContext } from "../rpc/types.ts";
@@ -478,24 +481,88 @@ describe("streaming.setConfig — device-truth validation (todo 11a)", () => {
 			config.balancer = priorBalancer;
 		});
 
-		test("a fill never rides apply_now", async () => {
-			applyObservedEngineDevices([HDMI_RX]);
-			const config = getConfig();
-			config.source = "video0";
-			config.framerate = 59.94;
+		describe("a fill rides an apply-now edit", () => {
+			afterEach(() => {
+				setApplyNowGateForTest(null);
+				clearStagedConfigChange();
+			});
 
-			const result = await call(
-				setConfigProcedure,
-				{
+			/** A live session whose engine applies the change, after `during`. */
+			function liveGate(during: () => void = () => {}) {
+				const deltas: StreamConfigChangeDelta[] = [];
+				setApplyNowGateForTest({
+					isStreamLive: () => true,
+					dispatch: async (delta) => {
+						deltas.push(delta);
+						during();
+						return { result: "applied", attemptId: "a1" };
+					},
+				});
+				return deltas;
+			}
+
+			test("the restart runs on the filled resolution, which is then saved", async () => {
+				// Live HDMI with nothing stored: the operator applies 30 fps now. The
+				// restart must not fall back to the engine's own default resolution.
+				applyObservedEngineDevices([HDMI_RX]);
+				const config = getConfig();
+				config.source = "video0";
+				const deltas = liveGate();
+
+				const result = await call(
+					setConfigProcedure,
+					{
+						framerate: 30,
+						resolution: "1080p",
+						apply_now: true,
+						unset_only: ["resolution"],
+						encode_seen: {
+							source: "video0",
+							resolution: null,
+							framerate: null,
+						},
+					},
+					{ context: makeContext() },
+				);
+				expect(result.success).toBe(true);
+				expect(deltas).toEqual([{ resolution: "1080p", framerate: 30 }]);
+				expect(config.resolution).toBe("1080p");
+				expect(config.framerate).toBe(30);
+				expect(result.applied).toMatchObject({
 					resolution: "1080p",
-					apply_now: true,
-					unset_only: ["resolution"],
-					encode_seen: { source: "video0", resolution: null, framerate: 59.94 },
-				},
-				{ context: makeContext() },
-			);
-			expect(result.success).toBe(true);
-			expect(config.resolution).toBeUndefined();
+					framerate: 30,
+				});
+			});
+
+			test("a value another session stores during the restart is kept", async () => {
+				applyObservedEngineDevices([HDMI_RX]);
+				const config = getConfig();
+				config.source = "video0";
+				liveGate(() => {
+					config.resolution = "720p";
+				});
+
+				const result = await call(
+					setConfigProcedure,
+					{
+						framerate: 30,
+						resolution: "1080p",
+						apply_now: true,
+						unset_only: ["resolution"],
+						encode_seen: {
+							source: "video0",
+							resolution: null,
+							framerate: null,
+						},
+					},
+					{ context: makeContext() },
+				);
+				expect(result.success).toBe(true);
+				expect(config.resolution).toBe("720p");
+				expect(config.framerate).toBe(30);
+				expect(result.applied?.framerate).toBe(30);
+				expect(result.applied).not.toHaveProperty("resolution");
+			});
 		});
 
 		test("a fill without the snapshot is dropped", async () => {

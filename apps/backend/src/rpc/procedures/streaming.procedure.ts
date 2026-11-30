@@ -862,11 +862,11 @@ export const setConfigProcedure = liveWriteProcedure
 		const config = getConfig();
 		// Fill-in axes resolve FIRST and synchronously, against the config this
 		// save runs on, so every gate below judges the save that is really written.
-		// They are all or nothing, and survive only a plain save over exactly the
-		// source and encode axes the dialog saw: then no other session stored
-		// either axis or switched the source in between, and the fill replaces
-		// nothing. Never behind `apply_now`: a staged fill commits later, after a
-		// value another session may have stored meanwhile.
+		// They are all or nothing, and survive only over exactly the source and
+		// encode axes the dialog saw: then no other session stored either axis or
+		// switched the source in between, and the fill replaces nothing. Behind
+		// `apply_now` they ride the restart, so it runs on the values the dialog
+		// showed, and the commit checks the same rule again before writing them.
 		const fills = input.unset_only ?? [];
 		const seen = input.encode_seen;
 		delete input.unset_only;
@@ -878,7 +878,7 @@ export const setConfigProcedure = liveWriteProcedure
 				(config.resolution ?? null) === seen.resolution &&
 				(config.framerate ?? null) === seen.framerate &&
 				fills.every((axis) => config[axis] === undefined);
-			if (input.apply_now === true || !unchanged) {
+			if (!unchanged) {
 				for (const axis of fills) delete input[axis];
 			}
 		}
@@ -1137,6 +1137,7 @@ export const setConfigProcedure = liveWriteProcedure
 			inputMode: effectiveInputMode,
 			sources: sourcesSnapshot,
 			derivedClears: staleOverrides,
+			fills,
 		});
 		// A capture-selection clear and a custom placement must be authorized by
 		// the engine running the session, not by a snapshot that may predate it.
@@ -1449,7 +1450,9 @@ export const setConfigProcedure = liveWriteProcedure
 			};
 		}
 
-		commitStagedConfigChange(marker.attemptId);
+		// A fill another session's value outranked at commit is not written, and
+		// so not echoed: the echo is what the client reads to tell.
+		const written = commitStagedConfigChange(marker.attemptId) ?? staged;
 		const persisted = getConfig();
 		if (staged.composition !== undefined) {
 			applied.composition = persisted.composition ?? null;
@@ -1458,9 +1461,10 @@ export const setConfigProcedure = liveWriteProcedure
 		}
 		broadcastConfig(persisted);
 		// Post-clamp echo for the staged half, same rule as the merge above.
-		if (staged.resolution !== undefined)
+		if (written.resolution !== undefined)
 			applied.resolution = persisted.resolution;
-		if (staged.framerate !== undefined) applied.framerate = persisted.framerate;
+		if (written.framerate !== undefined)
+			applied.framerate = persisted.framerate;
 		if (staged.video_codec !== undefined)
 			applied.video_codec = persisted.video_codec;
 		if (staged.input_mode !== undefined) {

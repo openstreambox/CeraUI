@@ -551,16 +551,29 @@ describe("EncoderDialog — an axis with nothing stored is written on Save", () 
 		});
 	});
 
-	it("leaves a fill-in for a later save when the operator applies an edit now", async () => {
+	it("carries a fill-in along when the operator applies an edit now", async () => {
+		// The restart then runs on the framerate the dialog shows, not on the
+		// engine's own default for an axis nothing was sent for.
 		live.streaming = true;
 		reactiveConfig.value = { ...HDMI_SAVED, resolution: "1080p" } as never;
 		const onSave = mount();
+		const shownRate =
+			document.body.querySelector("#encoder-framerate")?.textContent;
 		await pickResolution(/720p/);
 		await fireEvent.click(q("encoder-apply-now"));
-		expect(await liveViewRequest(onSave)).toEqual({
+		const request = await liveViewRequest(onSave);
+		expect(request).toEqual({
 			resolution: "720p",
+			framerate: expect.any(Number),
 			apply_now: true,
+			unset_only: ["framerate"],
+			encode_seen: {
+				source: "/dev/video0",
+				resolution: "1080p",
+				framerate: null,
+			},
 		});
+		expect(shownRate).toContain(String(request.framerate));
 	});
 
 	it("shows no badge or timing choice while live before sources arrive", () => {

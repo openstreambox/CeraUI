@@ -556,11 +556,11 @@ const acceptedFallbacks = $derived.by((): { resolution: boolean; framerate: bool
 	return { resolution: false, framerate: false };
 });
 // A restart-requiring edit while live is the ONLY case that gets a choice. The
-// default stays 'nextStart' so a save can never surprise a live broadcast. A
-// filled-in axis never rides an apply-now save (the backend drops it there
-// too): its staged commit would land after a value another session may have
-// stored meanwhile. So only the operator's own moves offer the choice, and
-// choosing "now" leaves the fills for a later save.
+// default stays 'nextStart' so a save can never surprise a live broadcast. Only
+// the operator's own moves offer the choice, but choosing "now" carries the
+// fills along, so the restart runs on the pair the dialog shows rather than on
+// the engine's default for an axis nothing was sent for. The backend writes a
+// fill at commit only if no other session stored that axis meanwhile.
 const choiceRequired = $derived(
 	restartChoiceRequired(isStreaming, [
 		...(allowResolution && resolutionMoved ? ['resolution'] : []),
@@ -572,8 +572,8 @@ $effect(() => {
 	if (!choiceRequired) applyMode = 'nextStart';
 });
 const applyNowChosen = $derived(choiceRequired && applyMode === 'now');
-const resolutionFilled = $derived(acceptedFallbacks.resolution && !applyNowChosen);
-const framerateFilled = $derived(acceptedFallbacks.framerate && !applyNowChosen);
+const resolutionFilled = $derived(acceptedFallbacks.resolution);
+const framerateFilled = $derived(acceptedFallbacks.framerate);
 // What Save writes for each axis: the operator moved it, or a fill-in.
 const resolutionUnsaved = $derived(allowResolution && (resolutionMoved || resolutionFilled));
 const framerateUnsaved = $derived(allowFramerate && (framerateMoved || framerateFilled));

@@ -468,6 +468,44 @@ describe("crash-window reconciliation through the real writer", () => {
 		config.resolution = priorResolution;
 	});
 
+	test("a staged fill is completed only over the encode axes it was staged on", () => {
+		// Given a crash after `applied`, where the candidate's resolution was a
+		// fill and another session has stored 720p since it was staged.
+		const config = getConfig();
+		const prior = {
+			resolution: config.resolution,
+			framerate: config.framerate,
+		};
+		config.resolution = "720p";
+		config.framerate = 59.94;
+		const deps = memoryDeps({
+			attemptId: "a1",
+			startedAt: 1,
+			candidate: { resolution: "1080p", framerate: 30 },
+			previous: { framerate: 59.94 },
+			fills: ["resolution"],
+		});
+
+		// When the engine is found live on the candidate.
+		const verdict = reconcileInflightConfigChange(
+			{
+				streaming: true,
+				resolution: "1080p",
+				framerate: 30,
+				pipelinePlaying: true,
+				framesEmitted: 500,
+			},
+			deps,
+		);
+
+		// Then the operator's own framerate is completed, the stored value kept.
+		expect(verdict).toBe("persisted_candidate");
+		expect(getConfig().resolution).toBe("720p");
+		expect(getConfig().framerate).toBe(30);
+		config.resolution = prior.resolution;
+		config.framerate = prior.framerate;
+	});
+
 	test("marker present + engine on the PREVIOUS params ⇒ old values retained", () => {
 		// Given the same crash but the change never took.
 		const config = getConfig();
