@@ -162,6 +162,15 @@ test("a link kept in reserve reads Standby, with Share beside Headroom", async (
 
 		// Live → Ingest stats.
 		await navigateTo(page, "live");
+		if (phone) {
+			// Live → the phone glance: the same word, and a calm verdict.
+			const glance = page.getByRole("region", { name: "Stream", exact: true });
+			await expect(glance.getByRole("status")).toHaveText("Sending, standby ready", { timeout: 15_000 });
+			const badge = glance.getByTestId("link-standby");
+			await expect(badge).toHaveText("Standby");
+			await expect(badge).toHaveAttribute("data-iface", reserve);
+			await expectInside(glance, glance.getByRole("listitem"));
+		}
 		await openLiveDetails(page);
 		const ingest = page.getByTestId("ingest-stats");
 		const reserveRow = ingest.locator(`[data-testid="ingest-row"][data-iface="${reserve}"]`);
