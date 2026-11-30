@@ -360,8 +360,10 @@ describe("ADR-003 publication protocol", () => {
 				.pathname,
 			"utf8",
 		);
-		expect(session).toContain(
-			"if (publication.changed && getIsStreaming()) void restartSrtla();",
+		// A cleared Wi-Fi mark also reloads (`wifiCarrierReadmissions`), so a
+		// link whose fresh bind failed while it was out is bound again.
+		expect(session.replace(/\s+/g, " ")).toContain(
+			"if ((publication.changed || readmitted) && getIsStreaming()) void restartSrtla();",
 		);
 	});
 });

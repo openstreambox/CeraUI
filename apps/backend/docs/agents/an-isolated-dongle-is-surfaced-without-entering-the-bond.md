@@ -1429,6 +1429,33 @@ refresh would bring a link left out there back. Marks never touch membership,
 netif rows or toggles; a mark change republishes through
 `triggerNetworkInterfacesChange`. Coverage: `tests/wifi-carrier-loss-bond.test.ts`.
 
+**The supplicant tells a loss from a roam.** `network/wifi-supplicant-state.ts`
+reads wpa_supplicant's interface `State`, and the `DisconnectReason` signalled
+with it, off the system bus (only `GetNameOwner` and `Properties.Get`, never a
+stored reason, signals only from the name's current owner) and feeds them to
+the carrier watch, the state before the reason. A down carrier whose supplicant
+reports `disconnected`, `scanning`, `inactive` or `interface_disabled` after the
+AP deauthenticated it with reason 3 (leaving) is marked at once, after the same
+sysfs check, and only if the supplicant said so without a break while sysfs
+answered (else the hold resumes for the time it had left). Every other reason
+(a beacon loss's local 4 included), a roam, a reason from before the last
+completed association and a missing feed keep the hold. A radio readmitted from
+such an early mark within `EARLY_MARK_QUIET_MS` waits the hold on its next loss.
+Any mark is cleared only once the interface holds every address its bond row
+lists, bindable (`network/kernel-addresses.ts`: IPv4 on the interface, IPv6 on
+it and neither tentative nor DAD-failed). A mark that clears because its link
+is back (the settle, or the 5 s check for a station) counts a readmission
+(`wifiCarrierReadmissions`); a deleted or replaced netdev, a link that stopped
+being a station and a stop do not. The stream session's live refresh reloads
+the sender when that count moved, even if the list is unchanged, so a link that
+failed its fresh bind while its address was briefly gone is bound again. While
+no link-monitor child reads, no hold or settle decides (marks and down states
+stay; only the sysfs-based 5 s check can readmit), and the next child starts by
+reconciling every track with sysfs. The settle asks sysfs before it readmits.
+Coverage adds `network/kernel-addresses.test.ts` and
+`tests/sender-reload-session.test.ts`.
+Coverage: `network/wifi-carrier-watch.test.ts`, `network/wifi-supplicant-state.test.ts`.
+
 ### THE DUPLICATE-IP POLICY SPLIT
 
 **Wire projection:** `netifEntrySchema.error` is an optional string.

@@ -64,6 +64,7 @@ import {
 	getMockPreviewEncoderRealized,
 } from "./mocks/providers/streaming.ts";
 import { runAddonReconciler } from "./modules/addons/reconciler.ts";
+import { resolveSystemBusAddress } from "./modules/bluetooth/bluetooth-constants.ts";
 import { initBluetooth } from "./modules/bluetooth/bluetooth-runtime.ts";
 import { initCellularStack } from "./modules/cellular/cellular-stack.ts";
 import { startModemShadowIfEnabled } from "./modules/cellular/shadow.ts";
@@ -97,6 +98,7 @@ import {
 	stopGatewayRoutes,
 } from "./modules/network/gateway-route-lifecycle.ts";
 import { UPDATE_GW_INT, updateGwWrapper } from "./modules/network/gateways.ts";
+import { rowAddressesBindable } from "./modules/network/kernel-addresses.ts";
 import {
 	createMonitorManager,
 	NmcliMonitorManager,
@@ -111,6 +113,7 @@ import {
 import { reconcileIngestDesiredState } from "./modules/network/network-ingest-control.ts";
 import {
 	bondDisableSimulationSelected,
+	getNetworkInterfaces,
 	handleNetifMonitorEvent,
 	initNetworkInterfaceMonitoring,
 	isWifiApInterface,
@@ -130,6 +133,9 @@ import {
 	setWifiCarrierLost,
 } from "./modules/network/wifi-carrier-lost.ts";
 import {
+	forgetWifiSupplicantStates,
+	noteWifiSupplicantDisconnectReason,
+	noteWifiSupplicantState,
 	startWifiCarrierWatch,
 	stopWifiCarrierWatch,
 	sysfsOperational,
@@ -138,6 +144,10 @@ import {
 	initWifiRoaming,
 	stopWifiRoaming,
 } from "./modules/network/wifi-roaming/runtime.ts";
+import {
+	startWifiSupplicantStateFeed,
+	stopWifiSupplicantStateFeed,
+} from "./modules/network/wifi-supplicant-state.ts";
 import {
 	getRemoteWebSocket,
 	initRemote,
@@ -692,8 +702,9 @@ wifiStateInit(networkMonitor, undefined, {
 if (!shouldUseMocks()) startWifiNetworkDiversity();
 
 // A radio that loses its access point stops carrying on the kernel's carrier
-// edge instead of at the next netif poll; the bond publication decides.
-if (!shouldUseMocks())
+// edge instead of at the next netif poll; the bond publication decides. The
+// supplicant's state tells a lost AP from a roam, so a loss skips the hold.
+if (!shouldUseMocks()) {
 	startWifiCarrierWatch({
 		isWifiStation: (ifname) =>
 			isSupportedWifiIfname(ifname) &&
@@ -703,11 +714,22 @@ if (!shouldUseMocks())
 		isOperational: sysfsOperational,
 		setLost: setWifiCarrierLost,
 		setDown: setWifiCarrierDown,
+		rowAddressesHeld: (ifname) =>
+			rowAddressesBindable(ifname, getNetworkInterfaces()[ifname]),
 		netdevNow: (ifname) =>
 			netdevPresence.inSysfs(ifname) === false
 				? false
 				: netdevPresence.ifindex(ifname),
 	});
+	startWifiSupplicantStateFeed(
+		{
+			state: noteWifiSupplicantState,
+			reason: noteWifiSupplicantDisconnectReason,
+			reset: forgetWifiSupplicantStates,
+		},
+		resolveSystemBusAddress(),
+	);
+}
 
 // Hotspot NM-confirmation: flips station↔hotspot once NM reports the switch
 networkMonitor.on("monitor-event", handleHotspotMonitorEvent);
@@ -892,6 +914,7 @@ const termination = terminationHandlers({
 		stopWifiAdapterModeRestore();
 		stopProvisioningMarkerWatch();
 		stopHotspotStationEvents();
+		void stopWifiSupplicantStateFeed();
 		stopWifiCarrierWatch();
 		stopWifiNetworkDiversity();
 		wifiRadioObservation.terminate();
