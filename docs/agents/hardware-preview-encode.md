@@ -21,15 +21,19 @@ readings" rule for the full statement):
    fallback_reason? }`. `mode` is the ACTIVE mode; there is no `requested`
    field here on purpose.
 
-`apps/frontend/src/main/live/PreviewEncodeControl.svelte`, mounted inside the
-collapsed Preview `<details>` (`PreviewDisclosure.svelte`), renders the toggle
-only when capability is `=== true`. It shows the persisted request above a
-divider and the realized state below it (`preview-encode-active` with
-`data-mode`), plus an honest fallback row (`preview-encode-fallback`) keyed on
-`fallback_reason.code` (`factory-missing` | `property-failure`, the latter
-naming the refused property verbatim). A start-choke-point FENCE
-(`streamloop/start-stream.ts`, the sole `start()` dispatch site) replays the
-persisted `previewEncode` mode to the engine before every stream start —
+`apps/frontend/src/main/live/PreviewEncodeControl.svelte`, mounted in the
+preview row of the collapsed Preview `<details>` (`PreviewDisclosure.svelte`),
+renders a settings button (`preview-settings`) only when capability is
+`=== true`; the toggle opens in its popover. It shows the persisted request
+above a divider and, only while a preview encoder runs, the realized state
+below it (`preview-encode-active` with `data-mode`), plus an honest fallback
+row (`preview-encode-fallback`) keyed on `fallback_reason.code`
+(`factory-missing` | `property-failure`, the latter naming the refused property
+verbatim). While a fallback is reported the settings button carries a warning
+dot and names the fallback, so it stays visible with the popover closed. A
+start-choke-point FENCE (`streamloop/start-stream.ts`, the sole `start()`
+dispatch site) replays the persisted `previewEncode` mode to the engine before
+every stream start —
 stateless, not a dirty flag, so an engine restarted mid-idle by systemd still
 gets re-told the operator's preference on the next start.
 
