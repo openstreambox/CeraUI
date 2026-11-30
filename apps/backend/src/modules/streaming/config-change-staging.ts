@@ -49,6 +49,18 @@ const inflightMarkerSchema = z.object({
 	startedAt: z.number(),
 	candidate: stagedFieldsSchema,
 	previous: previousFieldsSchema,
+	// Axes the operator never chose (`unset_only` fills), kept OUT of the
+	// candidate: the restart applies them, but they are written only while the
+	// device still stores what it did when they were staged, so a value another
+	// session saved meanwhile is never replaced. Apart from the candidate, a
+	// backend that predates them commits the operator's axes alone, and the
+	// recovery verdict is judged on those axes only.
+	fills: z
+		.object({
+			resolution: z.string().optional(),
+			framerate: z.number().optional(),
+		})
+		.optional(),
 });
 export type InflightConfigMarker = z.infer<typeof inflightMarkerSchema>;
 
@@ -184,6 +196,34 @@ const framerateMatches = (candidate: number, actual: number): boolean => {
 	const rung = normalizeFramerateToRung(candidate);
 	return rung !== undefined && rung === normalizeFramerateToRung(actual);
 };
+
+/**
+ * Whether a running engine shows every fill a recovered marker carries. The
+ * verdict is judged on the operator's axes alone, so a fill is completed after a
+ * crash only on this positive evidence: an absent or different reading leaves it
+ * out, exactly as a fill another session's value outranks.
+ */
+export function engineShowsFills(
+	fills: InflightConfigMarker["fills"],
+	engine: EngineEncodeSnapshot,
+): boolean {
+	if (fills === undefined) return true;
+	if (fills.resolution !== undefined) {
+		if (
+			engine.resolution === undefined ||
+			!resolutionMatches(fills.resolution, engine.resolution)
+		)
+			return false;
+	}
+	if (fills.framerate !== undefined) {
+		if (
+			engine.framerate === undefined ||
+			!framerateMatches(fills.framerate, engine.framerate)
+		)
+			return false;
+	}
+	return true;
+}
 
 function paramsMatch(
 	fields: PreviousConfigFields,

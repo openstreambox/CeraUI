@@ -151,6 +151,25 @@ immediately, unchanged. `config.json` is written ONLY on `applied`
 leave the persisted values byte-identical, because those values are still the
 ones the engine is running.
 
+**Encoder fill-ins ride the restart, not the candidate.** An `unset_only` fill
+(an axis the device stores nothing for, filled in by the encoder dialog) that
+survives the save-time checks goes to the engine with the operator's edit, so
+the restart runs on the pair the dialog showed. The marker keeps it in its own
+`fills` field, never in `candidate`: crash recovery judges the candidate alone,
+and a backend that predates `fills` commits the candidate wholesale. On
+`applied`, and on a recovery that persists the candidate, the fills are written
+only if `source`, `input_mode`, `pipeline`, `resolution` and `framerate` still
+equal the marker's `previous` and the fill axes are still unset; otherwise
+another session saved meanwhile and its value is kept. A recovery also needs
+the engine snapshot to show every fill (`engineShowsFills`): the verdict is
+judged on the operator's axes, so a fill is never completed on their evidence. This is the one case
+where the running engine and `config.json` differ after `applied`: the stream
+keeps the fill until the next start, which then uses the stored value. The
+`applied` echo names only what was written. A save whose only restart axes are
+fills is an ordinary next-start save. Coverage: `tests/capability-truth-save.test.ts`
+("a fill rides an apply-now edit") and the fill cases in
+`tests/config-change-persistence.test.ts`.
+
 The same candidate owns the **source-derived override residue**. A switch to a
 non-override ingest pipeline makes the running source's saved
 `resolution`/`framerate` residue (`unsupportedPipelineOverrides`), and the

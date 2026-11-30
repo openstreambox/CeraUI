@@ -5,7 +5,9 @@ import {
 	clearStagedConfigChange,
 	defaultStagingDeps,
 	type EngineEncodeSnapshot,
+	engineShowsFills,
 	getStagedConfigChange,
+	type InflightConfigMarker,
 	judgeInflightMarker,
 	readInflightMarker,
 	releaseStagedConfigChange,
@@ -15,6 +17,38 @@ import {
 import { noteSourceSelectionWrite } from "./sources.ts";
 
 type MutableConfig = Record<string, unknown>;
+
+/**
+ * The fields this marker may write now: the candidate, plus its fills. The
+ * fills keep the rule they were sent with: all or nothing, and only while the
+ * device still stores the source, capture mode, pipeline and encode axes it did
+ * when they were staged. Otherwise another session saved since (a value, a
+ * source or a mode the fill was never checked against), and the fills are left
+ * out; the running stream keeps them until the next start.
+ */
+function fieldsToWrite(
+	marker: InflightConfigMarker,
+	engine?: EngineEncodeSnapshot,
+): StagedConfigFields {
+	const fills = marker.fills ?? {};
+	const axes = (["resolution", "framerate"] as const).filter(
+		(axis) => fills[axis] !== undefined,
+	);
+	if (axes.length === 0) return marker.candidate;
+	// After a crash only the engine's own reading proves the fills went live.
+	if (engine !== undefined && !engineShowsFills(fills, engine))
+		return marker.candidate;
+	const config = getConfig();
+	const { previous } = marker;
+	const unchanged =
+		config.source === previous.source &&
+		config.input_mode === previous.input_mode &&
+		config.pipeline === previous.pipeline &&
+		config.resolution === previous.resolution &&
+		config.framerate === previous.framerate &&
+		axes.every((axis) => config[axis] === undefined);
+	return unchanged ? { ...marker.candidate, ...fills } : marker.candidate;
+}
 
 function writeFields(fields: StagedConfigFields): void {
 	const config = getConfig() as unknown as MutableConfig;
@@ -41,8 +75,9 @@ export function commitStagedConfigChange(
 ): StagedConfigFields | undefined {
 	const marker = getStagedConfigChange();
 	if (marker?.attemptId !== attemptId) return undefined;
+	const fields = fieldsToWrite(marker);
 	try {
-		writeFields(marker.candidate);
+		writeFields(fields);
 	} catch (err) {
 		// The engine already runs the candidate and the in-memory config holds it;
 		// only the disk write failed. The finished attempt must not keep the stage,
@@ -51,7 +86,7 @@ export function commitStagedConfigChange(
 		throw err;
 	}
 	clearStagedConfigChange();
-	return marker.candidate;
+	return fields;
 }
 
 export function abandonStagedConfigChange(attemptId: string): void {
@@ -100,7 +135,7 @@ export function reconcileInflightConfigChange(
 	// per crashed transaction and is the only record that a config write was
 	// completed (or deliberately not) on the operator's behalf.
 	if (verdict.action === "persist_candidate") {
-		writeFields(marker.candidate);
+		writeFields(fieldsToWrite(marker, engine));
 		broadcastConfig(getConfig());
 		logger.warn("config-change marker resolved — candidate persisted", {
 			module: "streaming",

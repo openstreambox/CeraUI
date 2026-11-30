@@ -468,6 +468,171 @@ describe("crash-window reconciliation through the real writer", () => {
 		config.resolution = priorResolution;
 	});
 
+	test("a staged fill is completed only over the encode axes it was staged on", () => {
+		// Given a crash after `applied`, where the candidate's resolution was a
+		// fill and another session has stored 720p since it was staged.
+		const config = getConfig();
+		const prior = {
+			resolution: config.resolution,
+			framerate: config.framerate,
+		};
+		config.resolution = "720p";
+		config.framerate = 59.94;
+		const deps = memoryDeps({
+			attemptId: "a1",
+			startedAt: 1,
+			candidate: { framerate: 30 },
+			previous: { framerate: 59.94 },
+			fills: { resolution: "1080p" },
+		});
+
+		// When the engine is found live on the candidate.
+		const verdict = reconcileInflightConfigChange(
+			{
+				streaming: true,
+				resolution: "1080p",
+				framerate: 30,
+				pipelinePlaying: true,
+				framesEmitted: 500,
+			},
+			deps,
+		);
+
+		// Then the operator's own framerate is completed, the stored value kept.
+		expect(verdict).toBe("persisted_candidate");
+		expect(getConfig().resolution).toBe("720p");
+		expect(getConfig().framerate).toBe(30);
+		config.resolution = prior.resolution;
+		config.framerate = prior.framerate;
+	});
+
+	test("a staged fill is completed when the device is unchanged since staging", () => {
+		// Given a crash after `applied` with nothing saved since the fill was staged.
+		const config = getConfig();
+		const prior = {
+			resolution: config.resolution,
+			framerate: config.framerate,
+		};
+		config.resolution = undefined;
+		config.framerate = 59.94;
+		const deps = memoryDeps({
+			attemptId: "a1",
+			startedAt: 1,
+			candidate: { framerate: 30 },
+			previous: {
+				...(config.source === undefined ? {} : { source: config.source }),
+				...(config.pipeline === undefined ? {} : { pipeline: config.pipeline }),
+				...(config.input_mode === undefined
+					? {}
+					: { input_mode: config.input_mode }),
+				framerate: 59.94,
+			},
+			fills: { resolution: "1080p" },
+		});
+
+		// When the engine is found live on the candidate.
+		const verdict = reconcileInflightConfigChange(
+			{
+				streaming: true,
+				resolution: "1080p",
+				framerate: 30,
+				pipelinePlaying: true,
+				framesEmitted: 500,
+			},
+			deps,
+		);
+
+		// Then both the operator's framerate and the fill are written.
+		expect(verdict).toBe("persisted_candidate");
+		expect(getConfig().resolution).toBe("1080p");
+		expect(getConfig().framerate).toBe(30);
+		config.resolution = prior.resolution;
+		config.framerate = prior.framerate;
+	});
+
+	test("a recovered fill is written only when the engine shows it", () => {
+		// Given a crash during a 2160p to 1080p change that carried a 30 fps fill,
+		// with nothing else saved since it was staged.
+		const config = getConfig();
+		const prior = {
+			resolution: config.resolution,
+			framerate: config.framerate,
+		};
+		config.resolution = "2160p";
+		config.framerate = undefined;
+		const deps = memoryDeps({
+			attemptId: "a1",
+			startedAt: 1,
+			candidate: { resolution: "1080p" },
+			previous: {
+				...(config.source === undefined ? {} : { source: config.source }),
+				...(config.pipeline === undefined ? {} : { pipeline: config.pipeline }),
+				...(config.input_mode === undefined
+					? {}
+					: { input_mode: config.input_mode }),
+				resolution: "2160p",
+			},
+			fills: { framerate: 30 },
+		});
+
+		// When the engine runs the operator's 1080p, but at 60 fps.
+		const verdict = reconcileInflightConfigChange(
+			{
+				streaming: true,
+				resolution: "1080p",
+				framerate: 60,
+				pipelinePlaying: true,
+				framesEmitted: 500,
+			},
+			deps,
+		);
+
+		// Then the operator's resolution is completed and the fill is not.
+		expect(verdict).toBe("persisted_candidate");
+		expect(getConfig().resolution).toBe("1080p");
+		expect(getConfig().framerate).toBeUndefined();
+		config.resolution = prior.resolution;
+		config.framerate = prior.framerate;
+	});
+
+	test("a fill never makes a reverted change undecidable", () => {
+		// Given a crash during a 1080p to 720p change that carried a 30 fps fill,
+		// with no framerate saved before it.
+		const config = getConfig();
+		const prior = {
+			resolution: config.resolution,
+			framerate: config.framerate,
+		};
+		config.resolution = "1080p";
+		config.framerate = undefined;
+		const deps = memoryDeps({
+			attemptId: "a1",
+			startedAt: 1,
+			candidate: { resolution: "720p" },
+			previous: { resolution: "1080p" },
+			fills: { framerate: 30 },
+		});
+
+		// When the engine is found live on the previous resolution.
+		const verdict = reconcileInflightConfigChange(
+			{
+				streaming: true,
+				resolution: "1080p",
+				framerate: 25,
+				pipelinePlaying: true,
+				framesEmitted: 500,
+			},
+			deps,
+		);
+
+		// Then it is judged on the operator's axis, and nothing is written.
+		expect(verdict).toBe("retained_previous");
+		expect(getConfig().resolution).toBe("1080p");
+		expect(getConfig().framerate).toBeUndefined();
+		config.resolution = prior.resolution;
+		config.framerate = prior.framerate;
+	});
+
 	test("marker present + engine on the PREVIOUS params ⇒ old values retained", () => {
 		// Given the same crash but the change never took.
 		const config = getConfig();

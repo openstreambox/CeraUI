@@ -29,7 +29,11 @@
  * Pure (no runes, no RPC, no Svelte) so it can be imported by the view and
  * unit-tested without side effects.
  */
-import type { Pipeline, StreamingSetConfigInput } from "@ceraui/rpc/schemas";
+import type {
+	Pipeline,
+	StreamingSetConfigInput,
+	StreamingSetConfigOutput,
+} from "@ceraui/rpc/schemas";
 
 import type { EncoderConfig } from "$main/dialogs/EncoderDialog.svelte";
 
@@ -94,16 +98,24 @@ export function buildEncoderSetConfig(
 	}
 	// Axes the dialog filled in itself are written only while the device stores
 	// none and both encode axes are still what the dialog saw, so a value another
-	// session saved first is never overwritten. Without that snapshot they go.
-	const unsetOnly = (draft.automaticAxes ?? []).filter(
+	// session saved first is never overwritten. Their values ride inside the
+	// directive, so a backend that predates it drops them along with it. Without
+	// that snapshot they go.
+	const automatic = (draft.automaticAxes ?? []).filter(
 		(axis) => input[axis] !== undefined,
 	);
-	if (unsetOnly.length > 0 && draft.encodeSeen !== undefined) {
-		input.unset_only = unsetOnly;
-		input.encode_seen = draft.encodeSeen;
-	} else {
-		for (const axis of unsetOnly) delete input[axis];
+	if (automatic.length > 0 && draft.encodeSeen !== undefined) {
+		input.unset_only = {
+			...(automatic.includes("resolution")
+				? { resolution: input.resolution }
+				: {}),
+			...(automatic.includes("framerate")
+				? { framerate: input.framerate }
+				: {}),
+			seen: draft.encodeSeen,
+		};
 	}
+	for (const axis of automatic) delete input[axis];
 
 	// The apply-now directive rides the same payload but is NEVER persisted —
 	// it only chooses whether the already-validated save restarts the stream now
@@ -111,4 +123,21 @@ export function buildEncoderSetConfig(
 	if (draft.applyNow === true) input.apply_now = true;
 
 	return input;
+}
+
+/**
+ * The filled-in axes a save sent that the device did not store. The backend
+ * echoes in `applied` every axis it wrote, so a fill missing there was kept out:
+ * another session stored a value first, the source or its signal changed, or
+ * the backend predates the directive and dropped it.
+ */
+export function fillsLeftOut(
+	input: StreamingSetConfigInput,
+	applied: StreamingSetConfigOutput["applied"],
+): ("resolution" | "framerate")[] {
+	const fill = input.unset_only;
+	if (fill === undefined) return [];
+	return (["resolution", "framerate"] as const).filter(
+		(axis) => fill[axis] !== undefined && applied?.[axis] === undefined,
+	);
 }

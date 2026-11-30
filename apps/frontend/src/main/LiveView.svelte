@@ -85,7 +85,7 @@ import {
 	resolveValidationEndpoint,
 } from '$lib/streaming/destination-validation.svelte';
 import { dispatchStart } from '$lib/streaming/dispatch-start';
-import { buildEncoderSetConfig } from '$lib/streaming/encoderConfig';
+import { buildEncoderSetConfig, fillsLeftOut } from '$lib/streaming/encoderConfig';
 import { encoderSaveErrorMessage } from '$lib/streaming/encoderSaveError';
 import { canLiveSwitchInput, isAudioInputId } from '$lib/streaming/liveAudioSwitch';
 import { expectedOutputCodec, resolveRoute, routeCopy } from '$lib/streaming/outputFormat';
@@ -812,16 +812,12 @@ async function handleEncoderSave(saved: EncoderConfig) {
 	const input = buildEncoderSetConfig(saved, effectivePipelineData);
 	// An untouched Save carries nothing: send no request, so no saved key is rewritten.
 	if (Object.keys(input).length === 0) return;
-	// `apply_now` is a directive, not a config field — locking it would leave a
-	// pending field the server never echoes back.
-	// A filled-in axis is not locked either: the server may keep another
-	// session's value instead, and that echo must show at once.
+	// `apply_now` and `unset_only` are directives, not config fields — locking
+	// them would leave a pending field the server never echoes back. The
+	// filled-in values inside `unset_only` stay unlocked too: the server may keep
+	// another session's value instead, and that echo must show at once.
 	const fields = Object.entries(input).filter(
-		([field]) =>
-			field !== 'apply_now' &&
-			field !== 'unset_only' &&
-			field !== 'encode_seen' &&
-			!(input.unset_only ?? []).some((axis) => axis === field),
+		([field]) => field !== 'apply_now' && field !== 'unset_only',
 	);
 	for (const [field, value] of fields) markPending(field, value);
 	try {
@@ -829,6 +825,22 @@ async function handleEncoderSave(saved: EncoderConfig) {
 		// success without reading that flag is how a device-rejected combo used to
 		// toast "Saved" over a config the device never accepted.
 		const result = await rpc.streaming.setConfig(input);
+		// A value the dialog showed but the device kept out (another session
+		// stored one first, or the source changed) is named, so the operator
+		// does not take the shown value for the stored one. Only a save that
+		// landed is checked: a reverted change wrote nothing by design.
+		const landed =
+			result.success &&
+			(result.configChange === undefined || result.configChange.result === 'applied');
+		const leftOut = landed ? fillsLeftOut(input, result.applied) : [];
+		const leftOutMessage =
+			leftOut.length === 2
+				? m["live.encoder.fillSkipped.both"]()
+				: leftOut[0] === 'resolution'
+					? m["live.encoder.fillSkipped.resolution"]()
+					: leftOut[0] === 'framerate'
+						? m["live.encoder.fillSkipped.framerate"]()
+						: undefined;
 		// An apply-now save reports the TRANSACTION outcome, not just the save:
 		// a `reverted` change is an accepted save whose stream never changed, so
 		// "Saved" alone would be a lie.
@@ -837,8 +849,10 @@ async function handleEncoderSave(saved: EncoderConfig) {
 			if (report.level === 'success') toast.success(report.message);
 			else if (report.level === 'warning') toast.warning(report.message, viewLogsToast(report.reasonKey));
 			else toast.error(report.message, viewLogsToast(report.reasonKey));
-		} else if (result.success) toast.success(m["notifications.saved"]());
-		else toast.error(encoderSaveErrorMessage(result.error, m));
+		} else if (result.success) {
+			if (leftOutMessage === undefined) toast.success(m["notifications.saved"]());
+		} else toast.error(encoderSaveErrorMessage(result.error, m));
+		if (leftOutMessage !== undefined) toast.warning(leftOutMessage);
 	} catch {
 		toast.error(m["notifications.saveFailed"]());
 	} finally {

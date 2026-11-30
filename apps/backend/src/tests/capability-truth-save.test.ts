@@ -43,6 +43,11 @@ import {
 	stopMockService,
 } from "../mocks/mock-service.ts";
 import { getConfig } from "../modules/config.ts";
+import { setApplyNowGateForTest } from "../modules/streaming/config-change-bridge.ts";
+import {
+	clearStagedConfigChange,
+	getStagedConfigChange,
+} from "../modules/streaming/config-change-staging.ts";
 import {
 	initPipelines,
 	setMockHardware,
@@ -51,6 +56,7 @@ import {
 	applyObservedEngineDevices,
 	resetEngineDeviceCache,
 } from "../modules/streaming/sources.ts";
+import type { StreamConfigChangeDelta } from "../modules/streaming/stream-session-orchestrator.ts";
 import { updateStatus } from "../modules/streaming/streaming.ts";
 import { setConfigProcedure } from "../rpc/procedures/streaming.procedure.ts";
 import type { AppWebSocket, RPCContext } from "../rpc/types.ts";
@@ -406,7 +412,7 @@ describe("streaming.setConfig — device-truth validation (todo 11a)", () => {
 		});
 	});
 
-	// ── Fill-in axes (`unset_only` + `encode_seen`) ──────────────────────────
+	// ── Fill-in axes (`unset_only`) ──────────────────────────────────────────
 	describe("unset_only fills axes only over the encode axes the dialog saw", () => {
 		test("an absent resolution is filled", async () => {
 			applyObservedEngineDevices([HDMI_RX]);
@@ -417,9 +423,10 @@ describe("streaming.setConfig — device-truth validation (todo 11a)", () => {
 			const result = await call(
 				setConfigProcedure,
 				{
-					resolution: "1080p",
-					unset_only: ["resolution"],
-					encode_seen: { source: "video0", resolution: null, framerate: 59.94 },
+					unset_only: {
+						resolution: "1080p",
+						seen: { source: "video0", resolution: null, framerate: 59.94 },
+					},
 				},
 				{ context: makeContext() },
 			);
@@ -437,10 +444,11 @@ describe("streaming.setConfig — device-truth validation (todo 11a)", () => {
 			const result = await call(
 				setConfigProcedure,
 				{
-					resolution: "1080p",
 					balancer: "fixed",
-					unset_only: ["resolution"],
-					encode_seen: { source: "video0", resolution: null, framerate: null },
+					unset_only: {
+						resolution: "1080p",
+						seen: { source: "video0", resolution: null, framerate: null },
+					},
 				},
 				{ context: makeContext() },
 			);
@@ -463,11 +471,12 @@ describe("streaming.setConfig — device-truth validation (todo 11a)", () => {
 			const result = await call(
 				setConfigProcedure,
 				{
-					resolution: "1080p",
-					framerate: 30,
 					balancer: "fixed",
-					unset_only: ["resolution", "framerate"],
-					encode_seen: { source: "video1", resolution: null, framerate: null },
+					unset_only: {
+						resolution: "1080p",
+						framerate: 30,
+						seen: { source: "video1", resolution: null, framerate: null },
+					},
 				},
 				{ context: makeContext() },
 			);
@@ -478,37 +487,181 @@ describe("streaming.setConfig — device-truth validation (todo 11a)", () => {
 			config.balancer = priorBalancer;
 		});
 
-		test("a fill never rides apply_now", async () => {
-			applyObservedEngineDevices([HDMI_RX]);
-			const config = getConfig();
-			config.source = "video0";
-			config.framerate = 59.94;
+		describe("a fill rides an apply-now edit", () => {
+			afterEach(() => {
+				setApplyNowGateForTest(null);
+				clearStagedConfigChange();
+			});
 
-			const result = await call(
-				setConfigProcedure,
-				{
+			/** A live session whose engine applies the change, after `during`. */
+			function liveGate(during: () => void = () => {}) {
+				const deltas: StreamConfigChangeDelta[] = [];
+				setApplyNowGateForTest({
+					isStreamLive: () => true,
+					dispatch: async (delta) => {
+						deltas.push(delta);
+						during();
+						return { result: "applied", attemptId: "a1" };
+					},
+				});
+				return deltas;
+			}
+
+			test("the restart runs on the filled resolution, which is then saved", async () => {
+				// Live HDMI with nothing stored: the operator applies 30 fps now. The
+				// restart must not fall back to the engine's own default resolution.
+				applyObservedEngineDevices([HDMI_RX]);
+				const config = getConfig();
+				config.source = "video0";
+				const deltas = liveGate();
+
+				const result = await call(
+					setConfigProcedure,
+					{
+						framerate: 30,
+						apply_now: true,
+						unset_only: {
+							resolution: "1080p",
+							seen: {
+								source: "video0",
+								resolution: null,
+								framerate: null,
+							},
+						},
+					},
+					{ context: makeContext() },
+				);
+				expect(result.success).toBe(true);
+				expect(deltas).toEqual([{ resolution: "1080p", framerate: 30 }]);
+				expect(config.resolution).toBe("1080p");
+				expect(config.framerate).toBe(30);
+				expect(result.applied).toMatchObject({
 					resolution: "1080p",
-					apply_now: true,
-					unset_only: ["resolution"],
-					encode_seen: { source: "video0", resolution: null, framerate: 59.94 },
-				},
-				{ context: makeContext() },
-			);
-			expect(result.success).toBe(true);
-			expect(config.resolution).toBeUndefined();
+					framerate: 30,
+				});
+			});
+
+			test("a value another session stores during the restart is kept", async () => {
+				applyObservedEngineDevices([HDMI_RX]);
+				const config = getConfig();
+				config.source = "video0";
+				liveGate(() => {
+					config.resolution = "720p";
+				});
+
+				const result = await call(
+					setConfigProcedure,
+					{
+						framerate: 30,
+						apply_now: true,
+						unset_only: {
+							resolution: "1080p",
+							seen: {
+								source: "video0",
+								resolution: null,
+								framerate: null,
+							},
+						},
+					},
+					{ context: makeContext() },
+				);
+				expect(result.success).toBe(true);
+				expect(config.resolution).toBe("720p");
+				expect(config.framerate).toBe(30);
+				expect(result.applied?.framerate).toBe(30);
+				expect(result.applied).not.toHaveProperty("resolution");
+			});
+
+			test("a capture mode switched during the restart keeps the fill out", async () => {
+				// The fill was checked against the H.264 ladder; another session's
+				// mode switch commits first, so the fill was never checked there.
+				applyObservedEngineDevices([HDMI_RX]);
+				const config = getConfig();
+				config.source = "video0";
+				liveGate(() => {
+					config.input_mode = "mjpeg";
+				});
+
+				const result = await call(
+					setConfigProcedure,
+					{
+						framerate: 30,
+						apply_now: true,
+						unset_only: {
+							resolution: "1080p",
+							seen: { source: "video0", resolution: null, framerate: null },
+						},
+					},
+					{ context: makeContext() },
+				);
+				expect(result.success).toBe(true);
+				expect(config.resolution).toBeUndefined();
+				expect(config.framerate).toBe(30);
+				config.input_mode = undefined;
+			});
+
+			test("the fill stays out of the candidate an older backend would commit", async () => {
+				applyObservedEngineDevices([HDMI_RX]);
+				const config = getConfig();
+				config.source = "video0";
+				let marker: ReturnType<typeof getStagedConfigChange>;
+				const deltas = liveGate(() => {
+					marker = getStagedConfigChange();
+				});
+
+				await call(
+					setConfigProcedure,
+					{
+						framerate: 30,
+						apply_now: true,
+						unset_only: {
+							resolution: "1080p",
+							seen: { source: "video0", resolution: null, framerate: null },
+						},
+					},
+					{ context: makeContext() },
+				);
+				expect(deltas).toEqual([{ resolution: "1080p", framerate: 30 }]);
+				expect(marker?.candidate).toEqual({ framerate: 30 });
+				expect(marker?.fills).toEqual({ resolution: "1080p" });
+			});
+
+			test("a fill alone with apply_now is an ordinary next-start save", async () => {
+				applyObservedEngineDevices([HDMI_RX]);
+				const config = getConfig();
+				config.source = "video0";
+				const deltas = liveGate();
+
+				const result = await call(
+					setConfigProcedure,
+					{
+						apply_now: true,
+						unset_only: {
+							resolution: "1080p",
+							seen: { source: "video0", resolution: null, framerate: null },
+						},
+					},
+					{ context: makeContext() },
+				);
+				expect(result.success).toBe(true);
+				expect(result.configChange).toBeUndefined();
+				expect(deltas).toEqual([]);
+				expect(config.resolution).toBe("1080p");
+			});
 		});
 
-		test("a fill without the snapshot is dropped", async () => {
+		test("a fill without the snapshot is refused, and nothing is written", async () => {
 			applyObservedEngineDevices([HDMI_RX]);
 			const config = getConfig();
 			config.source = "video0";
 
-			const result = await call(
-				setConfigProcedure,
-				{ resolution: "1080p", unset_only: ["resolution"] },
-				{ context: makeContext() },
-			);
-			expect(result.success).toBe(true);
+			await expect(
+				call(
+					setConfigProcedure,
+					{ unset_only: { resolution: "1080p" } } as never,
+					{ context: makeContext() },
+				),
+			).rejects.toThrow();
 			expect(config.resolution).toBeUndefined();
 		});
 
@@ -521,10 +674,11 @@ describe("streaming.setConfig — device-truth validation (todo 11a)", () => {
 			const result = await call(
 				setConfigProcedure,
 				{
-					resolution: "1080p",
 					max_br: 7000,
-					unset_only: ["resolution"],
-					encode_seen: { source: "video0", resolution: null, framerate: null },
+					unset_only: {
+						resolution: "1080p",
+						seen: { source: "video0", resolution: null, framerate: null },
+					},
 				},
 				{ context: makeContext() },
 			);
@@ -542,10 +696,11 @@ describe("streaming.setConfig — device-truth validation (todo 11a)", () => {
 			const result = await call(
 				setConfigProcedure,
 				{
-					resolution: "1080p",
 					balancer: "fixed",
-					unset_only: ["resolution"],
-					encode_seen: { source: "video0", resolution: null, framerate: null },
+					unset_only: {
+						resolution: "1080p",
+						seen: { source: "video0", resolution: null, framerate: null },
+					},
 				},
 				{ context: makeContext() },
 			);
@@ -567,10 +722,11 @@ describe("streaming.setConfig — device-truth validation (todo 11a)", () => {
 			const result = await call(
 				setConfigProcedure,
 				{
-					resolution: "1080p",
 					max_br: 7000,
-					unset_only: ["resolution"],
-					encode_seen: { source: "video0", resolution: null, framerate: null },
+					unset_only: {
+						resolution: "1080p",
+						seen: { source: "video0", resolution: null, framerate: null },
+					},
 				},
 				{ context: makeContext() },
 			);
@@ -591,10 +747,11 @@ describe("streaming.setConfig — device-truth validation (todo 11a)", () => {
 			const result = await call(
 				setConfigProcedure,
 				{
-					resolution: "2160p",
 					framerate: 25,
-					unset_only: ["resolution"],
-					encode_seen: { source: "video0", resolution: null, framerate: 30 },
+					unset_only: {
+						resolution: "2160p",
+						seen: { source: "video0", resolution: null, framerate: 30 },
+					},
 				},
 				{ context: makeContext() },
 			);
