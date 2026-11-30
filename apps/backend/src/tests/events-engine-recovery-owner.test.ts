@@ -37,6 +37,7 @@ afterEach(async () => {
 	} finally {
 		runtime.mockRestore();
 	}
+	expect(owner.streamLiveness()).toBe("idle");
 	events.resetEventEmitterForTest();
 	resetLifecycleIndicatorState();
 	updateStatus(false);
