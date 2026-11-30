@@ -249,12 +249,16 @@ export function buildBond(
 			unbondedCount += 1;
 			continue;
 		}
+		// A modem's own data function is cellular by USB lineage, also when no
+		// modem row describes it (the modem service lost it, or holds it out):
+		// it is never an "Ethernet" link named after its interface.
+		const modemData = entry.usb_modem_net ?? undefined;
 		links.push({
 			id: ifname,
-			type: "ethernet",
+			type: modemData ? "modem" : "ethernet",
 			linkIndex: 0,
 			signal: null,
-			label: names.label(ifname),
+			label: modemData?.model.trim() || names.label(ifname),
 			isConnected: true,
 			isStale: fullyStale || staleIds.has(ifname),
 			throughputKbps: throughputFor(ifname),

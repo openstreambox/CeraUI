@@ -356,21 +356,28 @@ second time as a mystery adapter.
   claim and KEEPS the row (the interface is still enumerated; it merely stopped
   classifying). Publishing it true-only would repeat the `policy_route_missing`
   latch.
-- **The marker is what makes the claim SAFE to act on.** The frontend rule is
-  "claimed by a modem row AND carrying a cellular-device marker", so a modem row
-  naming an ordinary NIC can never take the board's management link off the
-  Ethernet list. Frontend half: `apps/frontend/AGENTS.md` → "An MM-managed modem's
-  data function".
-- **Nothing is hidden.** The row is not suppressed — it is REPRESENTED, by the
-  Cellular row for the same device, which carries the modem's state, its bond
-  toggle and its whole configuration surface. In the handover window before that
-  row exists (the two broadcasts are independent), the Ethernet row stays and is
-  NAMED from the same descriptors (`Fibocom Wireless Inc. FM350-GL · 0e8d:7127`)
-  plus a sentence saying which modem it belongs to.
+- **A `usb_modem_net` interface is never an Ethernet port.** Unlike
+  `router_cellular`, the frontend does not wait for a modem row's claim: the
+  marker alone takes the interface out of the Ethernet list, and the device
+  withholds its `ethRole` (and refuses `setEthernetRole`) for it, and for a USB
+  interface the sweep has not classified yet. A modem row naming an ordinary NIC
+  still cannot take the management link off the list, because that NIC carries
+  no marker.
+- **Nothing is hidden.** The interface is REPRESENTED by a Cellular row: the
+  modem's own row while ModemManager lists it, and otherwise a lost-modem row
+  from `modems/lost-modem-rows.ts` (2026-11): ModemManager marks a modem invalid
+  when its control port stops answering but leaves the USB device and this
+  interface, so the roster lists every marked interface no modem row claims,
+  "waiting for the modem service" for two minutes and "not responding" after.
+  An FM350 (`0e8d:7127`) that stays lost is restarted once by USB
+  re-authorisation (`modems/usb-modem-restart.ts`). Before this, such an
+  interface was listed under Ethernet as "Ethernet (1314)", with a bond toggle
+  and a shared-LAN role.
 
 Coverage: `tests/router-cellular-classification.test.ts` — the FM350 fixture, the
-disjoint-sets assertion across the whole roster, and the wire stamp + one-frame
-retraction.
+disjoint-sets assertion across the whole roster, the wire stamp + one-frame
+retraction, the withheld role and the lost-modem roster row;
+`modems/lost-modem-rows.test.ts` and `modems/usb-modem-restart.test.ts`.
 
 ## …AND IT IS LISTED AS A MODEM, WITH THE ONLY SURFACE IT REALLY HAS [EXISTS]
 

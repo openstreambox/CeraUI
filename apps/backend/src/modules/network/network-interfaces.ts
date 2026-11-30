@@ -2204,7 +2204,11 @@ export function netIfBuildMsg() {
 		// Explicit on every ethernet row, `uplink` included — a role published
 		// only when shared could be raised and never lowered by the consumer
 		// merge, so a flip back would leave the row claiming `shared-lan`.
-		const ethRole = ethernetRoleForWire(i);
+		// A modem's own data function is cellular, whatever its name says: it gets
+		// no port role, so no shared-LAN control is ever drawn for it.
+		const ethRole = isEthernetRoleWithheld(i)
+			? undefined
+			: ethernetRoleForWire(i);
 		if (ethRole !== undefined) {
 			entry.ethRole = ethRole;
 			entry.ethRoleOp = true;
@@ -2286,6 +2290,35 @@ let lastModemNetMarked = new Set<string>();
 /** Drop the retraction bookkeeping (test isolation). */
 export function resetModemNetTracking(): void {
 	lastModemNetMarked = new Set();
+}
+
+/**
+ * Whether this interface is the data function of a USB device with a modem
+ * control port: a cellular link by lineage, also once the modem service has
+ * lost the modem, and never an Ethernet port.
+ */
+export function isModemDataInterface(name: string): boolean {
+	return (
+		(shouldUseMocks()
+			? getMockModemNetMarker(name)
+			: getModemNetMarker(name)) !== undefined
+	);
+}
+
+/**
+ * Whether this interface may not (yet) be given an Ethernet port role: it is a
+ * modem's data function, or a USB interface the USB sweep has not classified
+ * yet, which could still turn out to be one.
+ */
+export function isEthernetRoleWithheld(name: string): boolean {
+	if (isModemDataInterface(name)) return true;
+	if (shouldUseMocks()) return false;
+	const entry = netif[name];
+	// A bus that could not be read may be USB: unknown is not "not a modem".
+	return (
+		entry?.busUnreadable === true ||
+		(entry?.usb === true && !usbNetScanCovers(name))
+	);
 }
 
 /**
@@ -2504,6 +2537,21 @@ function notifyDisableAll(conn: WebSocket): void {
 	);
 }
 
+/**
+ * The IPv4 `netIfBuildMsg` shows for this interface: its own address, or for
+ * an IPv6-only modem the address of the translator that carries its IPv4.
+ */
+function projectedNetifIpv4(name: string): string | undefined {
+	const own = netif[name]?.ip;
+	if (own !== undefined) return own;
+	for (const [tun, entry] of Object.entries(netif)) {
+		if (!isClatTunName(tun)) continue;
+		const translation = clatTranslationFor(tun, entry.ip);
+		if (translation?.parent === name) return translation.ipv4;
+	}
+	return undefined;
+}
+
 export function handleNetif(
 	conn: WebSocket,
 	msg: NetworkInterfaceMessage["netif"],
@@ -2516,7 +2564,10 @@ export function handleNetif(
 		});
 	}
 
-	if (int.ip !== msg.ip) {
+	// The echo is the address the dialog was SHOWN, so it is compared with the
+	// same projection the wire carries, and "no IPv4" reads the same on both
+	// sides: the RPC layer sends an address-less view as "".
+	if ((projectedNetifIpv4(msg.name) ?? "") !== (msg.ip ?? "")) {
 		return finishBondMutation(msg, {
 			ok: false,
 			reason: "stale_address",
@@ -2529,7 +2580,8 @@ export function handleNetif(
 		// band) is deliberately left standing: the link is still unusable for a
 		// generic source-IP operation, which is a different claim.
 		if (isDupIpOnly(int)) {
-			if (msg.enabled && !isBondLinkMappable(msg.name, int.ip)) {
+			// A duplicate flag is only ever raised on an addressed link.
+			if (msg.enabled && !isBondLinkMappable(msg.name, int.ip ?? "")) {
 				return finishBondMutation(msg, {
 					ok: false,
 					reason: "bond_unmappable",

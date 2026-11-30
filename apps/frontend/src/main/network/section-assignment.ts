@@ -41,10 +41,15 @@ const WIFI_IFNAME_PREFIX = "wl";
  *
  * Each marker says "this interface is a cellular device's", from a different side:
  *  - `router_cellular`: a control-port-less router dongle's own netdev;
- *  - `usb_modem_net`: an MM-managed modem's data function, which ModemManager
- *    names itself, so the bench FM350-GL's RNDIS port is an `enx…` that no
- *    prefix can reach (`wwan*` is excluded by prefix above);
  *  - `dongle`: the host side (`dg<N>h`) of an isolated router dongle's veth.
+ *
+ * `usb_modem_net` is the exception to the claim rule. It marks the data
+ * function of a USB device with a modem control port, so the bench FM350-GL's
+ * RNDIS port is an `enx…` that no prefix can reach (`wwan*` is excluded by
+ * prefix above). That is cellular by lineage, also when ModemManager has lost
+ * the modem and no row of its own claims the interface: the backend then lists
+ * it under Cellular as not responding. So Ethernet never lists it at all, and
+ * never offers it a bond toggle or a port role.
  *
  * `modemRowEntry` asks the same question from the Cellular side, so an interface
  * has one listing and one bond switch.
@@ -57,9 +62,8 @@ export function isWiredSectionEntry(
 	if (name === "lo") return false;
 	if (name.startsWith(MODEM_IFNAME_PREFIX)) return false;
 	if (name.startsWith(WIFI_IFNAME_PREFIX)) return false;
-	const cellularDevice = Boolean(
-		iface.router_cellular || iface.usb_modem_net || iface.dongle,
-	);
+	if (iface.usb_modem_net) return false;
+	const cellularDevice = Boolean(iface.router_cellular || iface.dongle);
 	return !(cellularDevice && claimedByModem.has(name));
 }
 
