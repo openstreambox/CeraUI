@@ -41,9 +41,14 @@ interface Props {
 	clock?: UpdateCheckClockSummary;
 	autoEnabled?: boolean;
 	aptTransport?: UpdateTransportSummary;
+	/**
+	 * The System section's check is shown too. It runs this package check before
+	 * the system image check, so this button says it checks packages only.
+	 */
+	systemCheck?: boolean;
 }
 
-let { surface, clock, autoEnabled, aptTransport }: Props = $props();
+let { surface, clock, autoEnabled, aptTransport, systemCheck = false }: Props = $props();
 
 const updateState = $derived(getUpdateState());
 const actionableCount = $derived(actionableCountOf(availableOf(updateState)));
@@ -300,9 +305,13 @@ $effect(() => () => clearTimeout(checkTimeout));
 					</span>
 				</Button>
 			{/if}
-			<Button aria-busy={checking} class="w-full gap-2" disabled={checking} onclick={doCheck} variant="outline">
+			<Button aria-busy={checking} class="w-full gap-2" data-testid="update-packages-check" disabled={checking} onclick={doCheck} variant="outline">
 				<RefreshCw class="size-4 {checking ? 'motion-safe:animate-spin' : ''}" />
-				{checking ? m["general.checkingForUpdates"]() : m["general.checkForUpdates"]()}
+				{checking
+					? m["general.checkingForUpdates"]()
+					: systemCheck
+						? m['settings.updates.packages.checkOnly']()
+						: m["general.checkForUpdates"]()}
 			</Button>
 		{/if}
 	{/if}

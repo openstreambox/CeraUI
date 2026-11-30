@@ -29,7 +29,7 @@ import { AppDialog } from '$lib/components/dialogs';
 import { Button } from '$lib/components/ui/button';
 import { Progress } from '$lib/components/ui/progress';
 import { Skeleton } from '$lib/components/ui/skeleton';
-import { getUpdateOrchestratorState } from '$lib/rpc/subscriptions.svelte';
+import { getUpdateOrchestratorState, getUpdateState } from '$lib/rpc/subscriptions.svelte';
 import { transportCredentialsRejected } from '$lib/updates/update-bands';
 import { followDeviceState } from '$lib/updates/update-device-follow.svelte';
 import { dialogActivityPhase } from '$lib/updates/update-dialog-view';
@@ -63,6 +63,8 @@ const orchestrator = $derived(getUpdateOrchestratorState());
 const view = $derived(updateCapabilityView(surface.capabilities));
 const settings = $derived(surface.settings);
 const details = $derived(surface.details);
+const updateState = $derived(getUpdateState());
+const reachability = $derived(updateState && 'reachability' in updateState ? updateState.reachability : undefined);
 
 // Read on every OPEN: the dialog stays mounted, and every one of these facts
 // can change between two openings. The read and the reset write only the
@@ -168,6 +170,7 @@ const activityEta = $derived(activityPhase ? etaMinutes(orchestrator?.progress?.
 			aptTransport={details?.aptTransport ?? (details?.transport?.profile === 'apt' ? details.transport : undefined)}
 			clock={details?.checks.packages}
 			autoEnabled={settings?.packagesAuto}
+			systemCheck={surface.loaded && view.system}
 			{surface}
 		/>
 
@@ -242,7 +245,7 @@ const activityEta = $derived(activityPhase ? etaMinutes(orchestrator?.progress?.
 			{/if}
 
 			{#if details}
-				<ConnectionSection credentials={details.credentials} transport={details.transport} />
+				<ConnectionSection credentials={details.credentials} {reachability} transport={details.transport} />
 			{/if}
 		{/if}
 	</div>
