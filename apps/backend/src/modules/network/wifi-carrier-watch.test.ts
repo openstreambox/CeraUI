@@ -1401,6 +1401,30 @@ describe("WifiCarrierWatch child lifetime", () => {
 		watch.stop();
 	});
 
+	test("a hold's sysfs answer that lands after the child died marks nothing", async () => {
+		const h = harness();
+		const answers: Array<(value: boolean) => void> = [];
+		const watch = new WifiCarrierWatch({
+			...h.deps,
+			isOperational: () =>
+				new Promise<boolean>((resolve) => answers.push(resolve)),
+		});
+		watch.start();
+		const first = h.children[0];
+		if (!first) throw new Error("no child");
+		first.push(`${linkLine("wlan1", ASSOCIATED, "UP", 4)}\n`);
+		first.push(`${linkLine("wlan1", NO_CARRIER, "DORMANT", 4)}\n`);
+		await h.flush();
+		h.advance(CARRIER_LOSS_HOLD_MS);
+		// The hold asked sysfs; the child dies before the answer.
+		first.end();
+		await h.flush();
+		answers.shift()?.(false);
+		await h.flush();
+		expect(h.lost.has("wlan1")).toBe(false);
+		watch.stop();
+	});
+
 	test("the settle re-checks the addresses after sysfs answers", async () => {
 		const h = harness();
 		const answers: Array<(value: boolean) => void> = [];
