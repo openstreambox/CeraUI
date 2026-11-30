@@ -259,6 +259,8 @@ type LinkTrack = {
 	hold: Timer | undefined;
 	settle: Timer | undefined;
 	marked: boolean;
+	/** Counts every line for the link, repeats included. */
+	lines: number;
 	/** The mark was set on the supplicant's word, before the hold ran out. */
 	early: boolean;
 };
@@ -329,13 +331,16 @@ export class WifiCarrierWatch {
 				hold: undefined,
 				settle: undefined,
 				marked: false,
+				lines: 0,
 				early: false,
 			};
 			this.#links.set(ifname, track);
 			this.#armMarkCheck();
 		}
 		// Wireless events, statistics and flag changes that keep the state
-		// repeat the same line: only an edge does anything.
+		// repeat the same line: only an edge does anything. Any line is news
+		// a reconcile must not overrule.
+		track.lines++;
 		if (track.running === running) return;
 		this.#applyEdge(ifname, track, running);
 	}
@@ -579,6 +584,11 @@ export class WifiCarrierWatch {
 					this.#applyEdge(ifname, track, false);
 					return;
 				}
+				// The address may have gone while sysfs answered.
+				if (!this.#addressesHeld(ifname)) {
+					this.#armSettle(ifname, track, READMIT_ADDRESS_RETRY_MS, true);
+					return;
+				}
 				logger.info("Wi-Fi station carrier is back; returning it to the bond", {
 					ifname,
 				});
@@ -619,9 +629,18 @@ export class WifiCarrierWatch {
 	 */
 	#reconcile(): void {
 		for (const [ifname, track] of [...this.#links]) {
+			// Another netdev under the name now: retired, never readmitted.
+			const now = this.deps.netdevNow?.(ifname);
+			if (now === false || (now !== undefined && now !== track.ifindex)) {
+				this.#forget(ifname, track);
+				continue;
+			}
 			const edges = track.edges;
+			const lines = track.lines;
 			this.#withOperational(ifname, (operational) => {
 				if (!this.#current(ifname, track) || track.edges !== edges) return;
+				// The new child spoke for the link first: its line stands.
+				if (track.lines !== lines) return;
 				if (!this.deps.isWifiStation(ifname)) return;
 				if (track.running !== operational) {
 					this.#applyEdge(ifname, track, operational);

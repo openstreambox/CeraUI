@@ -1346,6 +1346,98 @@ describe("WifiCarrierWatch child lifetime", () => {
 		watch.stop();
 	});
 
+	test("a reconcile answer is overruled by the new child's line, even a repeated one", async () => {
+		const h = harness();
+		const answers: Array<(value: boolean) => void> = [];
+		let asyncSysfs = false;
+		const watch = new WifiCarrierWatch({
+			...h.deps,
+			isOperational: (ifname) =>
+				asyncSysfs
+					? new Promise<boolean>((resolve) => answers.push(resolve))
+					: h.deps.isOperational(ifname),
+		});
+		watch.start();
+		const first = h.children[0];
+		if (!first) throw new Error("no child");
+		first.push(`${linkLine("wlan1", ASSOCIATED, "UP", 4)}\n`);
+		h.carrier.set("wlan1", false);
+		first.push(`${linkLine("wlan1", NO_CARRIER, "DORMANT", 4)}\n`);
+		await h.flush();
+		first.end();
+		await h.flush();
+		asyncSysfs = true;
+		h.advance(RESTART_MIN_MS);
+		// The new child reports it down before the reconcile's answer (up) lands.
+		h.children[1]?.push(`${linkLine("wlan1", NO_CARRIER, "DORMANT", 4)}\n`);
+		await h.flush();
+		for (const answer of answers.splice(0)) answer(true);
+		await h.flush();
+		expect(h.down.has("wlan1")).toBe(true);
+		watch.stop();
+	});
+
+	test("a netdev replaced while no child ran is retired at the restart, not readmitted", async () => {
+		const h = harness();
+		let index = 3;
+		const cleared: boolean[] = [];
+		const watch = new WifiCarrierWatch({
+			...h.deps,
+			netdevNow: () => index,
+			setLost: (ifname, value, ifindex, back) => {
+				h.deps.setLost(ifname, value, ifindex);
+				if (!value) cleared.push(back === true);
+			},
+		});
+		await markedThenDead(h, watch);
+		h.children[0]?.end();
+		await h.flush();
+		// Replaced by another netdev under the name, which is up.
+		index = 9;
+		h.carrier.set("wlan0", true);
+		h.advance(RESTART_MIN_MS + READMIT_SETTLE_MS);
+		expect(h.lost.has("wlan0")).toBe(false);
+		expect(cleared).toEqual([false]);
+		watch.stop();
+	});
+
+	test("the settle re-checks the addresses after sysfs answers", async () => {
+		const h = harness();
+		const answers: Array<(value: boolean) => void> = [];
+		const cleared: boolean[] = [];
+		const watch = new WifiCarrierWatch({
+			...h.deps,
+			isOperational: () =>
+				new Promise<boolean>((resolve) => answers.push(resolve)),
+			setLost: (ifname, value, ifindex, back) => {
+				h.deps.setLost(ifname, value, ifindex);
+				if (!value) cleared.push(back === true);
+			},
+		});
+		watch.start();
+		watch.handleLine(linkLine("wlan0", ASSOCIATED, "UP"));
+		watch.handleLine(linkLine("wlan0", NO_CARRIER, "DORMANT"));
+		h.advance(CARRIER_LOSS_HOLD_MS);
+		answers.shift()?.(false);
+		await h.flush();
+		expect(h.lost.has("wlan0")).toBe(true);
+		watch.handleLine(linkLine("wlan0", ASSOCIATED, "UP"));
+		h.advance(READMIT_SETTLE_MS);
+		// DHCP drops the address while sysfs answers.
+		h.noAddress.add("wlan0");
+		answers.shift()?.(true);
+		await h.flush();
+		expect(h.lost.has("wlan0")).toBe(true);
+		expect(cleared).toEqual([]);
+		h.noAddress.delete("wlan0");
+		h.advance(READMIT_ADDRESS_RETRY_MS);
+		answers.shift()?.(true);
+		await h.flush();
+		expect(h.lost.has("wlan0")).toBe(false);
+		expect(cleared).toEqual([true]);
+		watch.stop();
+	});
+
 	test("the settle asks sysfs: a missed down line keeps the mark", () => {
 		const h = harness();
 		const { watch, cleared } = counting(h);
