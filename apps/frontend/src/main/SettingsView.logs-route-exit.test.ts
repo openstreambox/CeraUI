@@ -99,6 +99,7 @@ vi.mock("$lib/rpc/subscriptions.svelte", async () => ({
 	getKiosk: () => undefined,
 	getStatus: () => undefined,
 	getTailscale: () => undefined,
+	getSsh: () => undefined,
 	getDeviceStats: () => undefined,
 	getUplinks: () => undefined,
 	setLogFollowListener: vi.fn(),

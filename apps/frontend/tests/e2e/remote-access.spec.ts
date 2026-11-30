@@ -37,7 +37,8 @@ test.describe('Remote access', () => {
 		await new SettingsPage(page).open();
 		const entry = page.getByTestId('settings-entry-remoteAccess');
 		await expect(entry).toBeVisible();
-		await expect(entry).toContainText('Reach this device from anywhere over Tailscale');
+		// Its second line is the current state, whatever an earlier attempt left behind.
+		await expect(entry).toContainText(/Off|Needs a key|Waiting for approval|Joining|Connected|Not responding/);
 		await expect(page.getByTestId('settings-entry-ssh').locator('xpath=following-sibling::*[1]')).toHaveAttribute(
 			'data-testid',
 			'settings-entry-remoteAccess',

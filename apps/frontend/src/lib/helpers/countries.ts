@@ -304,6 +304,22 @@ export function findCountryName(
 	return options.find((o) => o.code === code)?.name;
 }
 
+/**
+ * The saved country as one line: its name and code ("United States (US)"), or
+ * the world domain's name alone, since its "00" means nothing to a reader. A
+ * code the list does not hold is shown as it is.
+ */
+export function countryLabel(
+	options: readonly CountryOption[],
+	code: string,
+): string {
+	const name = findCountryName(options, code);
+	if (name === undefined) return code;
+	return code === WORLD_REGULATORY_DOMAIN || name === code
+		? name
+		: `${name} (${code})`;
+}
+
 /** Case- and accent-insensitive match on either the name or the code. */
 export function filterCountries(
 	options: readonly CountryOption[],

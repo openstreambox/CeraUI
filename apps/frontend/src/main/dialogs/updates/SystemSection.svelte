@@ -208,7 +208,7 @@ const installable = $derived(activation === 'os-available' && !os?.boardNotOffer
 			variant="outline"
 		>
 			<RefreshCw class="size-4 {checking ? 'motion-safe:animate-spin' : ''}" />
-			{checking ? m['general.checkingForUpdates']() : m['settings.updates.system.checkNow']()}
+			{checking ? m['general.checkingForUpdates']() : m['settings.updates.system.checkAll']()}
 		</Button>
 	</div>
 </section>
