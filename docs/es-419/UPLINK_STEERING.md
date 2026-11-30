@@ -45,20 +45,30 @@ de red aislado crea tablas ausentes con el planificador y gestor de producción.
 
 ## Política temporal de enlaces para clientes
 
-En Red → Compartir internet, abre **Enlaces de internet para clientes**. Elige
-**Solo cable**, **Solo celular** o **Automático**. En automático gana el número
-menor (0–100); los enlaces sanos con la misma prioridad comparten los flujos
-nuevos según sus pesos de salud. Por defecto todas las prioridades son cero.
-Wi-Fi participa en automático. `wl*` identifica Wi-Fi, `ww*`/`ppp*`/`usb*`
-celular y `eth*`/`en*` cable, según las clases de interfaces ya admitidas.
+En Red → Compartir internet, la línea **Los clientes usan** muestra la política
+actual; ábrela para cambiarla. Elige **Automático**, **Solo Ethernet** o **Solo
+celular**. En **Avanzado**, **Orden preferido** muestra las prioridades por tipo
+como grupos: los clientes usan el grupo de arriba (**Se usan primero**) y el
+siguiente (**Respaldo**, luego **Segundo respaldo**) toma el relevo cuando ningún
+enlace de un grupo superior tiene peso de salud positivo. Los enlaces de un mismo
+grupo comparten los flujos nuevos según sus pesos de salud; con todos los tipos
+en un grupo (**Usados juntos**, el valor por defecto) es la selección automática
+ponderada. **Separar** y **Usar juntos** dividen o unen grupos; el asa de
+arrastre o las flechas mueven un tipo entre ellos. La interfaz escribe los grupos
+como prioridades 0, 10 y 20; la API acepta de 0 a 100 y solo importan el orden y
+la igualdad. Wi-Fi participa en automático. `wl*` identifica Wi-Fi,
+`ww*`/`ppp*`/`usb*` celular y `eth*`/`en*` cable, según las clases de interfaces
+ya admitidas.
 
-Marca una interfaz en **Dar de baja para clientes compartidos** para retirarla
-solo del tráfico de clientes. No desconecta la interfaz, la administración ni la
-agregación. Desmarca para permitir su retorno, sujeto a salud y selección. Los
-modos forzados no usan otros tipos como respaldo. Sin enlaces permitidos, se
-mantiene el bloqueo de reenvío; DHCP, DNS y la interfaz local siguen accesibles.
-El DNS hacia el proveedor sigue las rutas del equipo: esta política selecciona
-el reenvío IPv4, no el transporte del resolutor DNS ni IPv6.
+En **Enlaces que pueden usar los clientes**, desactiva el interruptor de un
+enlace para retirarlo solo del tráfico de clientes. Los enlaces aparecen con los
+nombres que usa el resto de la interfaz y el nombre de interfaz del kernel debajo.
+No desconecta la interfaz, la administración ni la agregación. Actívalo para
+permitir su retorno, sujeto a salud y selección. Los modos forzados no usan otros
+tipos como respaldo. Sin enlaces permitidos, se mantiene el bloqueo de reenvío;
+DHCP, DNS y la interfaz local siguen accesibles. El DNS hacia el proveedor sigue
+las rutas del equipo: esta política selecciona el reenvío IPv4, no el transporte
+del resolutor DNS ni IPv6.
 
 Las API autenticadas `network.getSharingPolicy` y `network.setSharingPolicy`
 leen y reemplazan la política deseada completa. Ejemplo:
@@ -71,8 +81,8 @@ El cambio solicita inmediatamente al coordinador de direccionamiento existente,
 sin esperar una consulta de NetworkManager. Usa los plazos de comandos existentes
 y reintentos de 100/500 ms. Si falla al aplicar, conserva la política deseada y
 publica `steering_unavailable`; recibir la política no confirma la salida real.
-Revisa el estado y prueba una solicitud nueva del cliente. **Recargar política
-de clientes** lee cambios de otra sesión. Las escrituras se serializan; gana la
+Revisa el estado y prueba una solicitud nueva del cliente. **Actualizar** lee
+cambios de otra sesión. Las escrituras se serializan; gana la
 última. No se guarda en disco: al reiniciar el backend vuelve a automático, con
 prioridades iguales y sin bajas administrativas. Revisa los nombres de interfaz
 tras reconectar hardware; las marcas de flujo conservan la identidad física.

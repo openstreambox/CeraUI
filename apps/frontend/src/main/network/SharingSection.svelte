@@ -41,6 +41,7 @@ import Badge from '$lib/components/custom/Badge.svelte';
 import { cn } from '$lib/utils';
 
 import SharingPolicyControl from './SharingPolicyControl.svelte';
+import { resolveLinkName } from './sharing-policy-view';
 
 import { deriveSharingSection, ipv6OnlyWanNames } from './sharing-section-view';
 
@@ -54,6 +55,8 @@ interface Props {
 	hotspotInterfaces: [string, WifiInterface][];
 	/** Injected so the staleness verdict is drivable in a test without a clock. */
 	now?: number;
+	/** The shared link-name projection, so a link is named as on every other surface. */
+	linkName?: (ifname: string) => string;
 }
 
 const {
@@ -64,6 +67,7 @@ const {
 	netif,
 	hotspotInterfaces,
 	now = undefined,
+	linkName = undefined,
 }: Props = $props();
 
 const view = $derived(
@@ -76,6 +80,16 @@ const view = $derived(
 		hotspotInterfaces: hotspotInterfaces.map(([, iface]) => iface),
 		now: now ?? Date.now(),
 	}),
+);
+
+/** Device names from the uplink records, so the policy names a link as its health row does. */
+const policyDisplayNames = $derived(
+	Object.fromEntries(view.rows.flatMap((row) => (row.displayName ? [[row.iface, row.displayName]] : []))),
+);
+
+/** Friendly name per uplink row; undefined keeps the bare kernel name. */
+const rowNames = $derived(
+	new Map(view.rows.map((row) => [row.iface, resolveLinkName(row.iface, linkName, row.displayName)])),
 );
 
 const STATE_VARIANT = {
@@ -122,7 +136,12 @@ const SUMMARY =
 		{/each}
 	{/if}
 
-	<SharingPolicyControl interfaces={uplinks?.map(link => link.iface) ?? []} />
+	<SharingPolicyControl
+		interfaces={uplinks?.map(link => link.iface) ?? []}
+		{linkName}
+		displayNames={policyDisplayNames}
+		{steering}
+	/>
 
 	<!-- ── the ONE headline: sharing off / nowhere to send / not steered / active ── -->
 	<div
@@ -188,12 +207,12 @@ const SUMMARY =
 							     step quieter, and a row the device could not name renders
 							     byte-identically to before this metadata existed. -->
 							<span class="flex min-w-0 flex-[1_1_7rem] flex-col leading-tight">
-								{#if row.displayName}
+								{#if rowNames.get(row.iface)}
 									<span
 										class="text-xs font-medium wrap-anywhere"
 										data-testid="sharing-uplink-name-{row.iface}"
 									>
-										{row.displayName}
+										{rowNames.get(row.iface)}
 									</span>
 									<span
 										class="text-muted-foreground font-mono text-[10px] break-all"
