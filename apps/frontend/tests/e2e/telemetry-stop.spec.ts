@@ -469,7 +469,12 @@ test.describe("Telemetry lifecycle (clears on stop)", () => {
 
 		const rows = panel.getByTestId("ingest-row");
 		await expect(rows).toHaveCount(2);
-		await expect(panel.getByTestId("ingest-total-weight")).toHaveText("100%");
+		// wlan0 sends nothing while eth0 carries: its share reads 0% and it is on
+		// standby; the footer has no summed headroom.
+		await expect(panel.getByTestId("ingest-share")).toHaveText(["100%", "0%"]);
+		await expect(panel.getByTestId("ingest-weight")).toHaveText(["60%", "40%"]);
+		await expect(panel.getByTestId("ingest-total-nak")).toHaveText("7");
+		await expect(panel.getByTestId("ingest-total-weight")).toHaveCount(0);
 
 		// The persistent HUD shows a real, live bitrate (never a stale number, never
 		// a dash) while streaming with a configured ceiling.

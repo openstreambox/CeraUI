@@ -242,6 +242,11 @@ describe("one answer per device", () => {
 				{ iface: "clat0", bytes_sent_total: 0 },
 			]);
 			expect(buildLinkTelemetry()?.not_carrying_ifaces).toEqual(["wwan1"]);
+			// The row names its modem, so a per-device view (the HUD) joins it.
+			expect(
+				buildLinkTelemetry()?.links.find((l) => l.iface === "clat0")
+					?.device_iface,
+			).toBe("wwan1");
 		} finally {
 			resetClatTranslationStateForTest();
 		}
