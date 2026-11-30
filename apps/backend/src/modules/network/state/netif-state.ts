@@ -116,7 +116,8 @@ function netifEntryEquals(
 		a.up === b.up &&
 		a.tp === b.tp &&
 		a.txb === b.txb &&
-		a.rxb === b.rxb &&
+		a.tx_bps === b.tx_bps &&
+		a.rx_bps === b.rx_bps &&
 		a.error === b.error
 	);
 }

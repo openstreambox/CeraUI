@@ -20,7 +20,7 @@ import {
 	updateNetif,
 } from "../modules/network/network-interfaces.ts";
 import { resetUsbNetMarkers } from "../modules/network/router-cellular-scan.ts";
-import { reconcileNetif } from "../modules/network/state/netif-state.ts";
+import { onNetifChange } from "../modules/network/state/netif-state.ts";
 import { stopWifiUpdateLoopForTest } from "../modules/wifi/wifi-interfaces.ts";
 import { firstSightScan } from "./helpers/bond-first-sight-fixture.ts";
 
@@ -198,11 +198,25 @@ test("counters read while a first-seen name is replaced are not kept", async () 
 	expect(netIfBuildMsg()[LONG]?.tx_bps).toBe(1_000_000);
 });
 
-test("a change in received bytes alone is published", () => {
-	const row = { up: true, tp: 0, txb: 1_000, error: 0 };
-	const diff = reconcileNetif(
-		{ [LONG]: { ...row, rxb: 26_000 } },
-		{ [LONG]: { ...row, rxb: 1_000 } },
-	);
-	expect(diff.changed.map((entry) => entry.name)).toEqual([LONG]);
+test("received traffic alone publishes its start and its end", async () => {
+	const kernel = kernelCounters();
+	const scan = await polledFixture();
+	const published: (number | undefined)[] = [];
+	const stop = onNetifChange((diff) => {
+		for (const entry of [...diff.added, ...diff.changed])
+			if (entry.name === LONG) published.push(entry.data.rx_bps);
+	});
+	try {
+		// TX never moves; RX carries one second of 200 kbit/s, then nothing.
+		kernel.set(LONG, 5_000, 1_000);
+		await updateNetif();
+		for (const rx of [26_000, 26_000, 26_000]) {
+			scan.clock.now += 1_000;
+			kernel.set(LONG, 5_000, rx);
+			await updateNetif();
+		}
+	} finally {
+		stop();
+	}
+	expect(published).toEqual([0, 200_000, 0]);
 });

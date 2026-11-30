@@ -35,7 +35,8 @@ output gets its netdev witness before the counter read, so counters of a
 netdev replaced during the read are discarded with the sample. The test
 preload stubs `netdevCounterSource.read` to return nothing, so suites never
 see the host's interfaces; inject counters with `spyOn`. The published
-`NetifState` carries `rxb`, so received traffic alone also broadcasts.
+`NetifState` carries `tx_bps`/`rx_bps` and its diff compares them, so a link
+that only starts or stops receiving traffic also broadcasts.
 
 These are kernel counters, so they are meaningful whether or not a stream is
 running — that is the point. This does NOT relax the Live-Data Discipline rule

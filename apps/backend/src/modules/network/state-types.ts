@@ -10,8 +10,12 @@ export type NetifState = Record<
 		up: boolean;
 		tp: number;
 		txb: number;
-		/** RX byte counter, so a change in received traffic alone is published. */
-		rxb?: number;
+		/**
+		 * Measured rates, so a link that only receives traffic, or stops
+		 * receiving it, is published too.
+		 */
+		tx_bps?: number;
+		rx_bps?: number;
 		error: number;
 	}
 >;

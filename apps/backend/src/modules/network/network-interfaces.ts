@@ -963,7 +963,8 @@ function syncNetifState(): void {
 			up: i.enabled,
 			tp: i.tp,
 			txb: i.txb,
-			rxb: i.rxb,
+			...(i.tx_bps !== undefined ? { tx_bps: i.tx_bps } : {}),
+			...(i.rx_bps !== undefined ? { rx_bps: i.rx_bps } : {}),
 			error: i.error,
 		};
 	}
