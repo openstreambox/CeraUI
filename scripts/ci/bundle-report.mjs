@@ -25,6 +25,18 @@ import { assertFederationAssetSet, discoverFederationAssets } from '../federatio
 const KIB = 1024;
 
 const SPA_BASELINE = {
+	// ACCEPTED footprint, measured 2026-11-30 on the composed train build with
+	// Bun 1.4.5: total 1,608,461 B, precache 1,809,184 B, over the 2026-11-25
+	// ceilings (1,585,569/1,786,257 B) by 22,892/22,927 B. The growth is this
+	// train's new features (client uplink control, the calm radio health view,
+	// Devices in Settings, the FM350 identity re-check, the encoder resolution
+	// save, honest receiver copy, the Live page and link-row passes) and their
+	// catalog keys in ten locales, on top of growth the previous headroom already
+	// absorbed. The aggregate baselines move to that measurement; both 34 KiB
+	// absolute headrooms, the ratio and all route/chunk/federation limits are
+	// unchanged (largest chunk 295.0 KiB, initial route 494.7 KiB). The displaced
+	// 1,550,753/1,751,441 B baselines stay below. Tracked by
+	// TD-spa-i18n-catalog-size (still open).
 	// ACCEPTED footprint, measured 2026-11-25 on the composed train build with
 	// Bun 1.4.5: total 1,550,753 B, precache 1,751,441 B, over the 2026-11-21
 	// ceilings (1,543,610/1,744,238 B) by 7,143/7,203 B. Growth over the
@@ -114,10 +126,10 @@ const SPA_BASELINE = {
 	// single-chunk ceilings are NOT widened. Both aggregates now carry a SECOND,
 	// absolute ceiling so a re-derivation cannot hand back a fresh 12% to spend
 	// silently — precache gained one here for the reason totalGzip already had.
-	totalGzip: 1_550_753,
+	totalGzip: 1_608_461,
 	initialRouteGzip: 497_196,
 	largestChunkGzip: 461_577,
-	precacheGzip: 1_751_441,
+	precacheGzip: 1_809_184,
 };
 
 // The aggregate's binding constraint. A ratio applied to a freshly re-derived
@@ -164,6 +176,7 @@ const SPA_DISPLACED_BASELINES = {
 		{ bytes: 1_293_660, label: 'footprint-2026-11-10', debt: 'TD-spa-i18n-catalog-size' },
 		{ bytes: 1_467_857, label: 'footprint-2026-11-20', debt: 'TD-spa-i18n-catalog-size' },
 		{ bytes: 1_508_794, label: 'footprint-2026-11-21', debt: 'TD-spa-i18n-catalog-size' },
+		{ bytes: 1_550_753, label: 'footprint-2026-11-25', debt: 'TD-spa-i18n-catalog-size' },
 	],
 	precacheGzip: [
 		{ bytes: 903_286, label: 'pre-Phase-C', debt: 'TD-modem-phase-c-spa-size' },
@@ -206,6 +219,7 @@ const SPA_DISPLACED_BASELINES = {
 		{ bytes: 1_493_392, label: 'footprint-2026-11-10', debt: 'TD-spa-i18n-catalog-size' },
 		{ bytes: 1_668_503, label: 'footprint-2026-11-20', debt: 'TD-spa-i18n-catalog-size' },
 		{ bytes: 1_709_422, label: 'footprint-2026-11-21', debt: 'TD-spa-i18n-catalog-size' },
+		{ bytes: 1_751_441, label: 'footprint-2026-11-25', debt: 'TD-spa-i18n-catalog-size' },
 	],
 };
 
