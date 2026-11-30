@@ -814,11 +814,74 @@ function staysOnTheSameDevice(
 	return anchor !== undefined && anchor === config.source_stable_id;
 }
 
+/**
+ * Whether the save as it stands, fills included, passes the override and
+ * device-mode gates `setConfig` applies below. It asks them with exactly the
+ * inputs they will see, so a fill is dropped precisely when it would be refused.
+ */
+function fillsPassSaveGates(
+	input: Pick<
+		StreamingSetConfigInput,
+		"pipeline" | "source" | "resolution" | "framerate"
+	>,
+	config: ReturnType<typeof getConfig>,
+	sources: readonly StreamSource[],
+	inputMode: InputMode | undefined,
+): boolean {
+	const pipeline = searchPipelines(input.pipeline ?? config.pipeline ?? "");
+	if (pipeline) {
+		try {
+			validatePipelineOverrides(pipeline, {
+				...(input.resolution !== undefined
+					? { resolution: input.resolution }
+					: {}),
+				...(input.framerate !== undefined
+					? { framerate: input.framerate }
+					: {}),
+			});
+		} catch (err) {
+			if (err instanceof PipelineOverrideError) return false;
+			throw err;
+		}
+	}
+	return verifySaveDeviceMode(
+		{
+			sourceId: input.source ?? config.source,
+			resolution: input.resolution ?? config.resolution,
+			framerate: input.framerate ?? config.framerate,
+			inputMode,
+		},
+		{ sources, lastSeenDevices: config.last_seen_devices },
+	).supported;
+}
+
 export const setConfigProcedure = liveWriteProcedure
 	.input(streamingSetConfigInputSchema)
 	.output(streamingSetConfigOutputSchema)
 	.handler(async ({ input }) => {
 		const config = getConfig();
+		// Fill-in axes resolve FIRST and synchronously, against the config this
+		// save runs on, so every gate below judges the save that is really written.
+		// They are all or nothing, and survive only a plain save over exactly the
+		// source and encode axes the dialog saw: then no other session stored
+		// either axis or switched the source in between, and the fill replaces
+		// nothing. Never behind `apply_now`: a staged fill commits later, after a
+		// value another session may have stored meanwhile.
+		const fills = input.unset_only ?? [];
+		const seen = input.encode_seen;
+		delete input.unset_only;
+		delete input.encode_seen;
+		if (fills.length > 0) {
+			const unchanged =
+				seen !== undefined &&
+				(config.source ?? null) === seen.source &&
+				(config.resolution ?? null) === seen.resolution &&
+				(config.framerate ?? null) === seen.framerate &&
+				fills.every((axis) => config[axis] === undefined);
+			if (input.apply_now === true || !unchanged) {
+				for (const axis of fills) delete input[axis];
+			}
+		}
 		if (input.srt_passphrase !== "" && srtEncryptionUnavailable(input)) {
 			return {
 				success: false,
@@ -886,6 +949,18 @@ export const setConfigProcedure = liveWriteProcedure
 				return { success: false, error: routed.error, applied: {} };
 			}
 			input.pipeline = routed.pipeline;
+		}
+
+		// A fill never makes a save refused: it is the dialog's choice, not the
+		// operator's, and the hardware may have changed since the dialog checked it
+		// (another signal on the cable, a mode picked elsewhere). So the two gates
+		// below are asked about the fills first, with the same inputs, and the
+		// fills are dropped rather than refusing the operator's own edit.
+		if (
+			fills.some((axis) => input[axis] !== undefined) &&
+			!fillsPassSaveGates(input, config, sourcesSnapshot, effectiveInputMode)
+		) {
+			for (const axis of fills) delete input[axis];
 		}
 
 		// Validate pipeline overrides at save time (QW-I)
