@@ -71,21 +71,17 @@ for (const mode of ["acquire", "init"] as const) {
 						"",
 				);
 				expect(result.elapsed).toBeLessThan(1000);
-				if (mode === "acquire") {
-					// The stuck bus, not a connect error, must end the attempt.
+				// The stuck bus, not a connect error, must end the attempt.
+				if (mode === "acquire")
 					expect(result).toMatchObject({
 						failed: true,
 						error: "Shutdown protection acquisition timed out",
 					});
-					// A blocking exchange runs no timer until it returns. Counting
-					// callbacks inside the 200 ms window measures that, while a
-					// floor tied to the nominal rate would measure scheduler load.
-					expect(result.ticksDuring).toBeGreaterThanOrEqual(2);
-					expect(result.pulsesDuring).toBeGreaterThanOrEqual(1);
-				} else {
-					expect(result.ticks).toBeGreaterThan(5);
-					expect(result.pulses).toBeGreaterThan(3);
-				}
+				// A blocking exchange runs no timer until it returns. Counting
+				// callbacks inside the window measures that, while a floor tied
+				// to the nominal rate would measure scheduler load.
+				expect(result.ticksDuring).toBeGreaterThanOrEqual(2);
+				expect(result.pulsesDuring).toBeGreaterThanOrEqual(1);
 				// No blocking stretch may reach the 40 ms watchdog window.
 				if (result.schedstat) expect(result.maxSleep).toBeLessThan(40);
 			} finally {
