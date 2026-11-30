@@ -78,7 +78,11 @@ describe("buildEncoderSetConfig", () => {
 	});
 
 	describe("automatic axes ride as unset_only", () => {
-		const encodeSeen = { resolution: null, framerate: 59.94 } as const;
+		const encodeSeen = {
+			source: "/dev/video0",
+			resolution: null,
+			framerate: 59.94,
+		} as const;
 
 		it("marks a forwarded automatic axis fill-only, with what the dialog saw", () => {
 			const out = buildEncoderSetConfig(

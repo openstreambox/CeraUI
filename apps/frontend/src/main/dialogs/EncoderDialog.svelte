@@ -90,7 +90,11 @@ export interface EncoderConfig {
 	// are written only while the device still stores none, and `encodeSeen` holds
 	// the encode axes the device stored when the dialog chose them.
 	automaticAxes?: readonly ('resolution' | 'framerate')[];
-	encodeSeen?: { resolution: Resolution | null; framerate: Framerate | null };
+	encodeSeen?: {
+		source: string | null;
+		resolution: Resolution | null;
+		framerate: Framerate | null;
+	};
 }
 </script>
 
@@ -700,7 +704,11 @@ function handleSave() {
 			...(fillResolution ? (['resolution'] as const) : []),
 			...(fillFramerate ? (['framerate'] as const) : []),
 		],
-		encodeSeen: { resolution: storedResolution ?? null, framerate: storedFramerate ?? null },
+		encodeSeen: {
+			source: savedConfig?.source ?? null,
+			resolution: storedResolution ?? null,
+			framerate: storedFramerate ?? null,
+		},
 	};
 	// The bound draft keeps only what the operator chose: a filled-in value the
 	// server may decline must not seed the next open over the device's own.

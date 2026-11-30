@@ -419,7 +419,7 @@ describe("streaming.setConfig — device-truth validation (todo 11a)", () => {
 				{
 					resolution: "1080p",
 					unset_only: ["resolution"],
-					encode_seen: { resolution: null, framerate: 59.94 },
+					encode_seen: { source: "video0", resolution: null, framerate: 59.94 },
 				},
 				{ context: makeContext() },
 			);
@@ -440,7 +440,7 @@ describe("streaming.setConfig — device-truth validation (todo 11a)", () => {
 					resolution: "1080p",
 					balancer: "fixed",
 					unset_only: ["resolution"],
-					encode_seen: { resolution: null, framerate: null },
+					encode_seen: { source: "video0", resolution: null, framerate: null },
 				},
 				{ context: makeContext() },
 			);
@@ -451,9 +451,9 @@ describe("streaming.setConfig — device-truth validation (todo 11a)", () => {
 		});
 
 		test("a companion stored since the dialog saw it drops every fill, and the rest lands", async () => {
-			// Both axes were unset when the dialog paired 1080p60; another session has
-			// since stored 720p. Neither fill survives, so the balancer edit is judged
-			// on its own and lands instead of being refused for 720p60.
+			// Both axes were unset when the dialog paired 1080p30; another session has
+			// since stored 720p. Neither fill survives, so the stored 720p is kept and
+			// the balancer edit lands on its own.
 			applyObservedEngineDevices([OSMO_H264]);
 			const config = getConfig();
 			config.source = "video1";
@@ -464,10 +464,10 @@ describe("streaming.setConfig — device-truth validation (todo 11a)", () => {
 				setConfigProcedure,
 				{
 					resolution: "1080p",
-					framerate: 60,
+					framerate: 30,
 					balancer: "fixed",
 					unset_only: ["resolution", "framerate"],
-					encode_seen: { resolution: null, framerate: null },
+					encode_seen: { source: "video1", resolution: null, framerate: null },
 				},
 				{ context: makeContext() },
 			);
@@ -490,7 +490,7 @@ describe("streaming.setConfig — device-truth validation (todo 11a)", () => {
 					resolution: "1080p",
 					apply_now: true,
 					unset_only: ["resolution"],
-					encode_seen: { resolution: null, framerate: 59.94 },
+					encode_seen: { source: "video0", resolution: null, framerate: 59.94 },
 				},
 				{ context: makeContext() },
 			);
@@ -512,6 +512,73 @@ describe("streaming.setConfig — device-truth validation (todo 11a)", () => {
 			expect(config.resolution).toBeUndefined();
 		});
 
+		test("an unmarked companion stored since the dialog saw it drops the fill", async () => {
+			applyObservedEngineDevices([HDMI_RX]);
+			const config = getConfig();
+			config.source = "video0";
+			config.framerate = 30;
+
+			const result = await call(
+				setConfigProcedure,
+				{
+					resolution: "1080p",
+					max_br: 7000,
+					unset_only: ["resolution"],
+					encode_seen: { source: "video0", resolution: null, framerate: null },
+				},
+				{ context: makeContext() },
+			);
+			expect(result.success).toBe(true);
+			expect(config.resolution).toBeUndefined();
+			expect(config.max_br).toBe(7000);
+		});
+
+		test("a source switched since the dialog saw it drops the fill", async () => {
+			applyObservedEngineDevices([HDMI_RX, OSMO_H264]);
+			const config = getConfig();
+			config.source = "video1";
+			const priorBalancer = config.balancer;
+
+			const result = await call(
+				setConfigProcedure,
+				{
+					resolution: "1080p",
+					balancer: "fixed",
+					unset_only: ["resolution"],
+					encode_seen: { source: "video0", resolution: null, framerate: null },
+				},
+				{ context: makeContext() },
+			);
+			expect(result.success).toBe(true);
+			expect(config.resolution).toBeUndefined();
+			expect(config.balancer).toBe("fixed");
+			config.balancer = priorBalancer;
+		});
+
+		test("a fill the hardware no longer delivers is dropped, not refused", async () => {
+			// The cable now carries 720p, so a 1080p fill is above the signal. The
+			// operator's bitrate edit must land without it.
+			applyObservedEngineDevices([
+				device("video0", "hdmi", [cap(1280, 720, "60/1")]),
+			]);
+			const config = getConfig();
+			config.source = "video0";
+
+			const result = await call(
+				setConfigProcedure,
+				{
+					resolution: "1080p",
+					max_br: 7000,
+					unset_only: ["resolution"],
+					encode_seen: { source: "video0", resolution: null, framerate: null },
+				},
+				{ context: makeContext() },
+			);
+			expect(result.success).toBe(true);
+			expect(config.resolution).toBeUndefined();
+			expect(config.max_br).toBe(7000);
+		});
+
 		test("the device-mode gate judges the save that is really written", async () => {
 			// A fill the device could not deliver is dropped before the gate, because
 			// a resolution is already stored, so it cannot refuse the save.
@@ -527,7 +594,7 @@ describe("streaming.setConfig — device-truth validation (todo 11a)", () => {
 					resolution: "2160p",
 					framerate: 25,
 					unset_only: ["resolution"],
-					encode_seen: { resolution: null, framerate: 30 },
+					encode_seen: { source: "video0", resolution: null, framerate: 30 },
 				},
 				{ context: makeContext() },
 			);

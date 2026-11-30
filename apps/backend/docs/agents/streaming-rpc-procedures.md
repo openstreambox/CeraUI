@@ -84,16 +84,17 @@ saved settings does not rewrite values, and runtime defaults and start assembly
 are unchanged. Coverage: `streaming-format-settings.test.ts` and the unedited
 `on-air-baseline.test.ts`.
 
-`unset_only: ["resolution" | "framerate"]` with `encode_seen: { resolution,
-framerate }` (each `null` when unset) marks axes a save fills in: the encoder
-dialog sends them for values it chose itself because the device stored none.
-The handler resolves them first and synchronously: they are all or nothing, and
-are kept only on a save without `apply_now` whose config still holds exactly
-the `encode_seen` axes with the filled ones unset. Otherwise every filled axis
-is dropped from the input before any gate runs, so a value another session
-stored is never replaced, the device-mode check judges the save that is really
-written, and a fill never commits later through an apply-now transaction. Like
-`apply_now` they are directives: never persisted, never echoed. Coverage:
+`unset_only: ["resolution" | "framerate"]` with `encode_seen: { source,
+resolution, framerate }` (each `null` when unset) marks axes a save fills in:
+the encoder dialog sends them for values it chose itself because the device
+stored none. They are all or nothing. The handler first keeps them only on a
+save without `apply_now` whose config still holds exactly the `encode_seen`
+source and axes, with the filled ones unset. Just before the override and
+device-mode gates it asks those gates about the save with the fills, and drops
+the fills if either would refuse. So a value another session stored is never
+replaced, a fill never commits later through an apply-now transaction, and a
+fill never makes the operator's own edit refused. Like `apply_now` these are
+directives: never persisted, never echoed. Coverage:
 `capability-truth-save.test.ts`.
 
 ### Audio inputs [EXISTS]

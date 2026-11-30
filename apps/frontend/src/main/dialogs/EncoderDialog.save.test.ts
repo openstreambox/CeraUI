@@ -335,7 +335,11 @@ describe("EncoderDialog — an axis with nothing stored is written on Save", () 
 		expect(await liveViewRequest(onSave)).toEqual({
 			resolution: "1080p",
 			unset_only: ["resolution"],
-			encode_seen: { resolution: null, framerate: 59.94 },
+			encode_seen: {
+				source: "/dev/video0",
+				resolution: null,
+				framerate: 59.94,
+			},
 		});
 	});
 
@@ -349,7 +353,7 @@ describe("EncoderDialog — an axis with nothing stored is written on Save", () 
 			resolution: "1080p",
 			framerate: expect.any(Number),
 			unset_only: ["resolution", "framerate"],
-			encode_seen: { resolution: null, framerate: null },
+			encode_seen: { source: "/dev/video0", resolution: null, framerate: null },
 		});
 		expect(shownRate).toContain(String(request.framerate));
 	});
@@ -392,7 +396,11 @@ describe("EncoderDialog — an axis with nothing stored is written on Save", () 
 		expect(await liveViewRequest(onSave)).toEqual({
 			resolution: "1080p",
 			unset_only: ["resolution"],
-			encode_seen: { resolution: null, framerate: 59.94 },
+			encode_seen: {
+				source: "/dev/video0",
+				resolution: null,
+				framerate: 59.94,
+			},
 		});
 	});
 
@@ -432,7 +440,11 @@ describe("EncoderDialog — an axis with nothing stored is written on Save", () 
 		expect(await liveViewRequest(onSave)).toEqual({
 			resolution: "1080p",
 			unset_only: ["resolution"],
-			encode_seen: { resolution: null, framerate: 59.94 },
+			encode_seen: {
+				source: "/dev/video0",
+				resolution: null,
+				framerate: 59.94,
+			},
 		});
 	});
 
@@ -473,7 +485,11 @@ describe("EncoderDialog — an axis with nothing stored is written on Save", () 
 		expect(await liveViewRequest(onSave)).toEqual({
 			resolution: "1080p",
 			unset_only: ["resolution"],
-			encode_seen: { resolution: null, framerate: 59.94 },
+			encode_seen: {
+				source: "/dev/video0",
+				resolution: null,
+				framerate: 59.94,
+			},
 		});
 	});
 
@@ -487,7 +503,11 @@ describe("EncoderDialog — an axis with nothing stored is written on Save", () 
 		expect(await liveViewRequest(onSave)).toEqual({
 			resolution: "1080p",
 			unset_only: ["resolution"],
-			encode_seen: { resolution: null, framerate: 59.94 },
+			encode_seen: {
+				source: "/dev/video0",
+				resolution: null,
+				framerate: 59.94,
+			},
 		});
 	});
 
@@ -600,7 +620,7 @@ describe("EncoderDialog — a missing axis is written only with the companion th
 		expect(await saveRequest(onSave)).toEqual({
 			framerate: 30,
 			unset_only: ["framerate"],
-			encode_seen: { resolution: "1080p", framerate: null },
+			encode_seen: { source: "cam-h265", resolution: "1080p", framerate: null },
 		});
 	});
 
@@ -695,7 +715,7 @@ describe("EncoderDialog — a missing axis is written only with the companion th
 			balancer: "fixed",
 			resolution: "1080p",
 			unset_only: ["resolution"],
-			encode_seen: { resolution: null, framerate: null },
+			encode_seen: { source: "cam-dual", resolution: null, framerate: null },
 		});
 	});
 
@@ -725,7 +745,7 @@ describe("EncoderDialog — a missing axis is written only with the companion th
 			balancer: "fixed",
 			resolution: "1080p",
 			unset_only: ["resolution"],
-			encode_seen: { resolution: null, framerate: null },
+			encode_seen: { source: "cam-dual", resolution: null, framerate: null },
 		});
 	});
 
@@ -747,7 +767,7 @@ describe("EncoderDialog — a missing axis is written only with the companion th
 			balancer: "fixed",
 			resolution: "1080p",
 			unset_only: ["resolution"],
-			encode_seen: { resolution: null, framerate: null },
+			encode_seen: { source: "cam-h265", resolution: null, framerate: null },
 		});
 	});
 

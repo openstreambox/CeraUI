@@ -561,12 +561,14 @@ export const streamingSetConfigInputSchema = streamingConfigInputSchema.extend({
 	apply_now: z.boolean().optional(),
 	// Encode axes this save fills in only while the device stores none for them:
 	// values the operator never chose (the encoder dialog's fallback). They are
-	// all or nothing, written only when both encode axes are still exactly what
-	// `encode_seen` says the dialog saw, and never through `apply_now`. Directives
+	// all or nothing, written only when the source and both encode axes are still
+	// exactly what `encode_seen` says the dialog saw, never through `apply_now`,
+	// and never when they would make the save refused. Directives
 	// like `apply_now`: never persisted, never echoed.
 	unset_only: z.array(z.enum(['resolution', 'framerate'])).optional(),
 	encode_seen: z
 		.object({
+			source: z.string().nullable(),
 			resolution: resolutionSchema.nullable(),
 			framerate: framerateSchema.nullable(),
 		})
