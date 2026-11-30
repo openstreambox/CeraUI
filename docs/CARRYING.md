@@ -163,7 +163,8 @@ The idle clock includes carrying and its last hold boundary. Updates retain all
 existing control leases and final admission checks. A persistent informational
 notice explains why updates, reboot, power-off and idle link changes wait, without
 asserting whether a platform broadcast has ended. While the startup hold after a
-backend restart is the only reason (`CarryingTracker.onlyStartupHold`), the notice
+backend restart is the only reason (`isHeldOnlyByCarryingStartup`: the box's own
+stream reads idle, and client carrying would with the hold waived), the notice
 says CeraUI just restarted and things resume in about 2 minutes, and a Software
 Updates check refused for that reason alone returns `restart_hold` with the same
 line.

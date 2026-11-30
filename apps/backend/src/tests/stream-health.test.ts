@@ -10,7 +10,7 @@ import {
 	HEALTH_EVENT_TYPE,
 	type LivenessSources,
 	resetHealthBroadcastState,
-	setHealthClockForTest,
+	setHealthMonotonicClockForTest,
 	setLivenessSourcesForTest,
 } from "../modules/streaming/health.ts";
 import * as streaming from "../modules/streaming/streaming.ts";
@@ -152,7 +152,7 @@ describe("deriveStreamHealth — tri-state derivation", () => {
 
 	test("only a current store-and-forward report of this session reaches the live sources", () => {
 		const now = 1_000_000;
-		setHealthClockForTest(() => now);
+		setHealthMonotonicClockForTest(() => now);
 		let buffering: unknown = { active: true, spooled_bytes: 32_100 };
 		let at: unknown = now - 2_000;
 		const live = spyOn(streaming, "getIsStreaming").mockReturnValue(true);
@@ -167,6 +167,9 @@ describe("deriveStreamHealth — tri-state derivation", () => {
 			// Undated (a report the session boundary did not date).
 			at = undefined;
 			expect(collectLivenessSources().egressBlocked).toBeUndefined();
+			// Dated after now: never trusted (the report cannot be from the future).
+			at = now + 1_000;
+			expect(collectLivenessSources().egressBlocked).toBeUndefined();
 			at = now;
 			buffering = { active: false };
 			expect(collectLivenessSources().egressBlocked).toBeUndefined();
@@ -176,7 +179,7 @@ describe("deriveStreamHealth — tri-state derivation", () => {
 		} finally {
 			backend.mockRestore();
 			live.mockRestore();
-			setHealthClockForTest(null);
+			setHealthMonotonicClockForTest(null);
 		}
 	});
 

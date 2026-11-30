@@ -18,6 +18,10 @@ import { setup } from "../modules/setup.ts";
 import { updateStreamLifecycleState } from "../modules/streaming/stream-lifecycle-status.ts";
 import { updateStatus } from "../modules/streaming/streaming.ts";
 import { carryingTracker } from "../modules/system/carrying.ts";
+import {
+	initCarrying,
+	tickCarrying,
+} from "../modules/system/carrying-runtime.ts";
 import * as imageApt from "../modules/system/image-apt-source.ts";
 import * as recovery from "../modules/system/software-update-recovery.ts";
 import {
@@ -29,6 +33,7 @@ import {
 	isStreamReconciliationCompleted,
 	setStreamReconciliationCompletedForTest,
 } from "../modules/system/stream-reconciliation-latch.ts";
+import * as notifications from "../modules/ui/notifications.ts";
 import { checkForUpdatesProcedure } from "../rpc/procedures/system.procedure.ts";
 import type { AppWebSocket, RPCContext } from "../rpc/types.ts";
 
@@ -119,7 +124,6 @@ describe("an update check refused by the restart hold says so", () => {
 		const now = performance.now();
 		carryingTracker.upload(now, null);
 		try {
-			expect(carryingTracker.onlyStartupHold(performance.now())).toBe(false);
 			expect(isHeldOnlyByCarryingStartup()).toBe(false);
 			expect(await check()).toEqual({
 				success: false,
@@ -128,7 +132,27 @@ describe("an update check refused by the restart hold says so", () => {
 		} finally {
 			carryingTracker.upload(performance.now(), { wlan0: 0 });
 		}
-		expect(carryingTracker.onlyStartupHold(performance.now())).toBe(true);
+		expect(isHeldOnlyByCarryingStartup()).toBe(true);
+	});
+
+	test("the notice says the box just restarted only while the hold is all there is", async () => {
+		const broadcast = spyOn(notifications, "notificationBroadcast");
+		const lastKey = () =>
+			broadcast.mock.calls
+				.filter(([name]) => name === "client-carrying")
+				.at(-1)?.[7];
+		try {
+			initCarrying(false);
+			await tickCarrying();
+			expect(lastKey()).toBe("notifications.clientCarryingRestartHold");
+			// The box's own stream is not confirmed: its own reason, not the hold.
+			setStreamReconciliationCompletedForTest(false);
+			await tickCarrying();
+			expect(lastKey()).toBe("notifications.clientCarryingUnknown");
+		} finally {
+			setStreamReconciliationCompletedForTest(true);
+			broadcast.mockRestore();
+		}
 	});
 
 	test("an unconfirmed stream of the box's own keeps the generic refusal", async () => {

@@ -352,7 +352,8 @@ function createStreamHealthStore(): StreamHealthStore {
 	let snapshot = $state<HealthSnapshot>(initialHealthSnapshot());
 	let rollup = $state<HealthRollup | null>(null);
 	let lastConfirmed: HealthIndicator = "unknown";
-	let lastCause: string | undefined;
+	/** The cause the last degraded toast named, whatever came between. */
+	let lastToastCause: string | undefined;
 
 	const ingest = (data: unknown): void => {
 		const nextRollup = parseHealthRollup(data);
@@ -363,9 +364,11 @@ function createStreamHealthStore(): StreamHealthStore {
 		if (next !== "unknown") {
 			const notification =
 				notificationForTransition(lastConfirmed, next, reason) ??
-				notificationForCauseChange(lastConfirmed, next, lastCause, reason);
+				notificationForCauseChange(lastConfirmed, next, lastToastCause, reason);
+			if (notification?.name === "stream-health-degraded")
+				lastToastCause = reason?.component;
+			else if (next !== "degraded") lastToastCause = undefined;
 			lastConfirmed = next;
-			lastCause = reason?.component;
 			if (notification) pushNotification(notification);
 		}
 		snapshot = reduceHealth(snapshot, next);
@@ -376,7 +379,7 @@ function createStreamHealthStore(): StreamHealthStore {
 		snapshot = initialHealthSnapshot();
 		rollup = null;
 		lastConfirmed = "unknown";
-		lastCause = undefined;
+		lastToastCause = undefined;
 	};
 	return {
 		ingest,

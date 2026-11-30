@@ -454,6 +454,26 @@ describe("stream-health store (reactive API)", () => {
 		expect(recovered?.type).toBe("success");
 	});
 
+	it("replaces the cable toast with the receiver one, even with another degraded cause between", () => {
+		const degraded = (component: string) =>
+			ingestStreamHealth({
+				state: "degraded",
+				reason: { component, detail: component },
+			});
+		ingestStreamHealth({ state: "healthy" });
+		degraded("frames");
+		degraded("links");
+		const before = getActive().find((n) => n.name === "stream-health-degraded");
+		expect(before?.key).toBe("notifications.streamHealthNoVideo");
+		degraded("receiver");
+		const after = getActive().filter(
+			(n) => n.name === "stream-health-degraded",
+		);
+		expect(after.map((n) => n.key)).toEqual([
+			"notifications.streamHealthReceiverUnreachable",
+		]);
+	});
+
 	it("replaces lost bond detail without toasting until fresh recovery", () => {
 		const bond = { linkCount: 2, activeLinks: 0 };
 		ingestStreamHealth({

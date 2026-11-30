@@ -49,10 +49,19 @@ export const HEALTH_EVENT_TYPE = "health";
 export const FRAMES_FRESHNESS_MS = 5000;
 
 let nowFn: () => number = Date.now;
+/** The clock `buffering_at` is dated with: monotonic, never stepped. */
+let monotonicFn: () => number = () => performance.now();
 
 /** Test seam: pin the freshness clock (null restores Date.now). */
 export function setHealthClockForTest(fn: (() => number) | null): void {
 	nowFn = fn ?? Date.now;
+}
+
+/** Test seam: pin the monotonic clock the buffering report is dated with. */
+export function setHealthMonotonicClockForTest(
+	fn: (() => number) | null,
+): void {
+	monotonicFn = fn ?? (() => performance.now());
 }
 
 /**
@@ -292,12 +301,13 @@ function engineEgressBlocked(): boolean {
 	const telemetry = getStreamingBackend().getTelemetry?.();
 	const buffering = telemetry?.buffering;
 	const at = telemetry?.buffering_at;
+	const age = typeof at === "number" ? monotonicFn() - at : Number.NaN;
 	return (
 		typeof buffering === "object" &&
 		buffering !== null &&
 		(buffering as { readonly active?: unknown }).active === true &&
-		typeof at === "number" &&
-		nowFn() - at <= FRAMES_FRESHNESS_MS
+		age >= 0 &&
+		age <= FRAMES_FRESHNESS_MS
 	);
 }
 

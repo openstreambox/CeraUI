@@ -154,7 +154,7 @@ describe("CerastreamBackend buffering bridge", () => {
 				buffering?: BufferingStatus;
 				buffering_at?: number;
 			};
-		const before = Date.now();
+		const before = performance.now();
 		backend.handleEvent({
 			type: "status",
 			seq: 3,
@@ -183,6 +183,31 @@ describe("CerastreamBackend buffering bridge", () => {
 		} as Parameters<CerastreamBackend["handleEvent"]>[0]);
 		expect(cached().buffering).toBeUndefined();
 		expect(cached().buffering_at).toBeUndefined();
+	});
+
+	test("an operator Stop retires the report with the rest of the session's telemetry", () => {
+		const { backend } = makeBackend();
+		backend.handleEvent({
+			type: "status",
+			seq: 6,
+			state: "streaming",
+			streaming: true,
+			buffering: true,
+		} as Parameters<CerastreamBackend["handleEvent"]>[0]);
+		// A session this backend runs (set as a Start would; no engine needed).
+		(backend as unknown as { active: boolean }).active = true;
+		expect(
+			backend.stop(
+				() => {},
+				() => {},
+			),
+		).toBe(true);
+		const telemetry = backend.getTelemetry() as {
+			buffering?: BufferingStatus;
+			buffering_at?: number;
+		};
+		expect(telemetry.buffering).toBeUndefined();
+		expect(telemetry.buffering_at).toBeUndefined();
 	});
 
 	test("a plain status event (no buffering) never broadcasts buffering (capability absent)", () => {

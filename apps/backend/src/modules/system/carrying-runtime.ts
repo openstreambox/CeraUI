@@ -15,6 +15,7 @@ import {
 import { broadcastMsg } from "../ui/websocket-server.ts";
 import { isConcurrentApIfname } from "../wifi/wifi-concurrent-interface.ts";
 import { carryingTracker, getCarryingStatus } from "./carrying.ts";
+import { isHeldOnlyByCarryingStartup } from "./stream-liveness-source.ts";
 
 /** RX on client-facing ports excludes the box's own uplink traffic. It also
  * works before a streaming shaper root exists and with NM's sharing floor. */
@@ -54,8 +55,9 @@ function publishCarrying(): void {
 	const carrying = getCarryingStatus();
 	const { state, startup } = carrying;
 	// The restart line only while the hold is all there is: unreadable
-	// counters or traffic still qualifying keep the generic line.
-	const restartHold = carryingTracker.onlyStartupHold(performance.now());
+	// counters, traffic still qualifying, or the box's own stream live or
+	// unconfirmed keep the generic line.
+	const restartHold = isHeldOnlyByCarryingStartup();
 	const protect = state !== "idle";
 	if (markerProtected !== protect && setCarryingOtaProtection(protect))
 		markerProtected = protect;
