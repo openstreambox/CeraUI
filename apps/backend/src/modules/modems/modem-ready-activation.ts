@@ -91,9 +91,36 @@ const defaultDeps: ModemReadyActivationDeps = {
 
 let deps = defaultDeps;
 const intents = new Map<ModemId, ActivationIntent>();
+interface DialStamp {
+	readonly at: number;
+	/** NetworkManager reported this dial's activation as successful. */
+	connected: boolean;
+}
 // Physical identities outlive MM indices and authoritative remove/re-add edges.
-const lastDispatch = new Map<string, number>();
+const lastDispatch = new Map<string, DialStamp>();
+/*
+  The first activation of a new registration waits COOLDOWN_MS after the last
+  dial on the same physical modem, so a modem that drops off USB because of a
+  dial is not dialled again on every re-enumeration. When that last dial
+  connected, the dial did not take the modem down: a module that restarted by
+  itself afterwards (a firmware reset, an attach refusal the modem recovered
+  from) only waits COOLDOWN_AFTER_CONNECTED_MS. A failed dial, a dial whose
+  outcome is unknown (dead-bearer reconnect) and a takeover keep COOLDOWN_MS.
+*/
 const COOLDOWN_MS = 300_000;
+const COOLDOWN_AFTER_CONNECTED_MS = 30_000;
+
+function stampDial(key: string): DialStamp {
+	const stamp = { at: deps.now(), connected: false };
+	lastDispatch.set(key, stamp);
+	return stamp;
+}
+
+function activationCooldown(key: string, takeover: boolean): number {
+	return !takeover && lastDispatch.get(key)?.connected === true
+		? COOLDOWN_AFTER_CONNECTED_MS
+		: COOLDOWN_MS;
+}
 
 /*
   REDIAL A PREPARED AUTOMATIC PROFILE AFTER IT DROPS.
@@ -155,10 +182,10 @@ export function setModemReadyActivationDepsForTest(
  * redial, dead-bearer reconnect), in this module's monotonic time base.
  */
 export function lastModemDialAt(key: string): number | undefined {
-	return lastDispatch.get(key);
+	return lastDispatch.get(key)?.at;
 }
 export function noteModemDial(key: string): void {
-	lastDispatch.set(key, deps.now());
+	stampDial(key);
 }
 export function modemDialClock(): number {
 	return deps.now();
@@ -399,7 +426,7 @@ async function redialAutomaticProfile(
 	}
 	if (now - state.disconnectedSince < REDIAL_DWELL_MS) return;
 	const spaced = (): boolean => {
-		const previous = lastDispatch.get(key);
+		const previous = lastDispatch.get(key)?.at;
 		return (
 			previous === undefined ||
 			deps.now() - previous >= redialDelay(state.failures)
@@ -413,10 +440,11 @@ async function redialAutomaticProfile(
 		if ((await deps.readAutoconnect(uuid))?.trim() !== "no") return;
 		if (!(await deps.automaticReady(uuid))) return;
 		if (!redialEligible(id, uuid, key) || !spaced()) return;
-		lastDispatch.set(key, deps.now());
+		const stamp = stampDial(key);
 		state.failures += 1;
 		delete state.disconnectedSince;
 		const result = await deps.connect(uuid, 45);
+		if (result === true) stamp.connected = true;
 		const currentModem = getModem(id);
 		if (
 			result === false &&
@@ -557,10 +585,11 @@ async function takeOver(
 		if (!current()) return { confirmed: true, value: undefined };
 		// No await between consumption and dispatch; failure never rearms it.
 		intent.state = "consumed";
-		lastDispatch.set(key, deps.now());
+		const stamp = stampDial(key);
 		const result = await deps
 			.connect(uuid, 45, undefined, undefined, device)
 			.catch(() => false);
+		if (result === true) stamp.connected = true;
 		const settled =
 			result === true
 				? "settled"
@@ -680,12 +709,16 @@ export async function runModemReadyActivations(
 			if (!key) continue;
 			const readiness = await readReadiness(id, intent, uuid);
 			if (readiness !== "ready" && readiness !== "takeover") continue;
+			const takeover = readiness === "takeover";
 			const cooledDown = (): boolean => {
-				const previous = lastDispatch.get(key);
-				return previous === undefined || deps.now() - previous >= COOLDOWN_MS;
+				const previous = lastDispatch.get(key)?.at;
+				return (
+					previous === undefined ||
+					deps.now() - previous >= activationCooldown(key, takeover)
+				);
 			};
 			if (!cooledDown()) continue;
-			if (readiness === "takeover") {
+			if (takeover) {
 				await takeOver(id, intent, uuid, key, cooledDown, configured);
 				continue;
 			}
@@ -700,8 +733,9 @@ export async function runModemReadyActivations(
 					return;
 				// No await between consumption and dispatch; failure never rearms it.
 				intent.state = "consumed";
-				lastDispatch.set(key, deps.now());
+				const stamp = stampDial(key);
 				const result = await deps.connect(uuid, 45);
+				if (result === true) stamp.connected = true;
 				const currentModem = getModem(id);
 				if (
 					result === false &&

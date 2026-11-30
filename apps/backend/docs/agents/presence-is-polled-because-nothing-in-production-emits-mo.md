@@ -26,10 +26,13 @@ reads leave it pending; resolving by available connection UUID also covers an
 idle `cdc-wdm*` device with an empty IP-IFACE.
 
 The physical identity lease rechecks this registration's intent, identity,
-profile, eligibility and 300 s cooldown before consuming intent and stamping the
+profile, eligibility and cooldown before consuming intent and stamping the
 physical key synchronously, immediately before `nmConnect(config.conn, 45)`.
 Failure is consumed too: there is no retry until a new registration, and MM index
-changes do not reset the cooldown. Identity/lease refusals keep intent pending.
+changes do not reset the cooldown. The cooldown is 300 s after the physical key's
+last dial, or 30 s when that dial connected: a modem that restarted by itself
+after a working dial comes back quickly, while one that drops off after failed
+dials is still dialled at most every 300 s. Identity/lease refusals keep intent pending.
 This lease-only exception changes no profile settings or NM retry count.
 
 A SIM unreadable during registration leaves config absent. The retained poll

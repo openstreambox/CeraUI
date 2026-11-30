@@ -17,6 +17,7 @@ import { resetGsmAutoconfigProbe } from "../modules/modems/gsm-autoconfig.ts";
 import { resetGsmConnections } from "../modules/modems/gsm-connections.ts";
 import {
 	forgetModemReadyActivation,
+	noteModemDial,
 	runModemReadyActivations,
 	setModemReadyActivationDepsForTest,
 } from "../modules/modems/modem-ready-activation.ts";
@@ -974,7 +975,8 @@ test("searching then registered after 301 seconds does not rearm", async () => {
 	expect(activations()).toHaveLength(1);
 });
 
-test("remove and re-add with a new MM index preserves the physical cooldown", async () => {
+test("remove and re-add with a new MM index preserves the physical cooldown after a failed dial", async () => {
+	activationFails = true;
 	await runModemStatusPoll();
 	roster = [];
 	await runModemStatusPoll();
@@ -985,6 +987,75 @@ test("remove and re-add with a new MM index preserves the physical cooldown", as
 	now = 300_000;
 	await runModemStatusPoll();
 	expect(activations()).toHaveLength(2);
+});
+
+test("a modem back on a new registration after a dial that connected is dialled after 30 s", async () => {
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(1);
+	// The module restarts on its own: a new MM index for the same USB port.
+	roster = [];
+	await runModemStatusPoll();
+	roster = [9];
+	now = 29_999;
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(1);
+	now = 30_000;
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(2);
+});
+
+test("a modem that keeps coming back after connected dials is dialled at most every 30 s", async () => {
+	const dialTimes: number[] = [];
+	onConnect = async () => {
+		dialTimes.push(now);
+	};
+	for (let index = 0; index < 6; index++) {
+		roster = [10 + index];
+		await runModemStatusPoll();
+		roster = [];
+		await runModemStatusPoll();
+		now += 10_000;
+	}
+	const gaps = dialTimes.slice(1).map((time, index) => time - dialTimes[index]);
+	expect(dialTimes.length).toBeGreaterThan(1);
+	for (const gap of gaps) expect(gap).toBeGreaterThanOrEqual(30_000);
+});
+
+test("a reconnect noted after a connected dial restores the full cooldown", async () => {
+	await runModemStatusPoll();
+	now = 10_000;
+	noteModemDial(KEY);
+	roster = [];
+	await runModemStatusPoll();
+	roster = [9];
+	now = 309_999;
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(1);
+	now = 310_000;
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(2);
+});
+
+test("a takeover after a dial that connected still waits the full cooldown", async () => {
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(1);
+	roster = [];
+	await runModemStatusPoll();
+	modemIccid = SIM_ID;
+	nmState = "100 (connected)";
+	mmState = "connected";
+	activeUuid = OTHER_UUID;
+	activeSimId = OTHER_SIM_ID;
+	roster = [9];
+	now = 60_000;
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(1);
+	now = 300_000;
+	await runModemStatusPoll();
+	expect(activations()).toEqual([
+		["nmcli", "-w", "45", "conn", "up", UUID],
+		TAKEOVER_DIAL,
+	]);
 });
 
 for (const guard of [
