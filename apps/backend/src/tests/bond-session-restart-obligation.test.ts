@@ -16,7 +16,10 @@ import {
 	resetUsbNetMarkers,
 } from "../modules/network/router-cellular-scan.ts";
 import { setup } from "../modules/setup.ts";
-import { resetBindMapWriter } from "../modules/streaming/bind-map-writer.ts";
+import {
+	resetBindMapWriter,
+	whenBindMapWriterIdle,
+} from "../modules/streaming/bind-map-writer.ts";
 import {
 	identityForIface,
 	resetBondIdentities,
@@ -71,6 +74,9 @@ afterEach(async () => {
 	});
 	await session.stopGeneration(GENERATION);
 	await new Promise<void>((resolve) => setImmediate(resolve));
+	// A publication still in flight writes its continuity reservation under the
+	// worker's temp root; resetting the writer would only orphan those writes.
+	await whenBindMapWriterIdle();
 	process.off("unhandledRejection", onUnhandled);
 	console.log("SESSION_UNHANDLED", unhandled.length);
 	expect(unhandled).toEqual([]);
