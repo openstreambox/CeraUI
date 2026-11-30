@@ -31,6 +31,23 @@ export interface CarrierRow {
 	readonly spn?: string;
 	readonly apn: string;
 	readonly qualified: boolean;
+	/**
+	 * The row's APN also applies where its IP family does not: on every
+	 * transport, and for a row that is not qualified (`carrier-profile-scope.ts`).
+	 * Only rows that beat NetworkManager's lookup for every SIM they match carry
+	 * it: the US Mobile rows, matched on GID1 or SPN, and Verizon, where the
+	 * lookup's `vzwims` never carries data. The generic AT&T and T-Mobile rows
+	 * match other MVNOs' SIMs on the network code alone, so they stay where
+	 * they are qualified.
+	 */
+	readonly anyTransport?: true;
+	/**
+	 * Matched only for the APN-only scope, never by the takeover, preparation
+	 * or the bearer family. Such a SIM keeps whatever row an admitted modem
+	 * already prepared it for, because changing the row there would change the
+	 * initial EPS APN that preparation spent its one write on.
+	 */
+	readonly apnOnly?: true;
 }
 
 /**
@@ -50,6 +67,7 @@ export const CARRIER_POLICIES: readonly CarrierRow[] = [
 		gid1: "20FF",
 		apn: "ereseller",
 		qualified: true,
+		anyTransport: true,
 	},
 	{
 		key: "us-mobile-tmo",
@@ -57,6 +75,7 @@ export const CARRIER_POLICIES: readonly CarrierRow[] = [
 		gid1: "6910",
 		apn: "fast.t-mobile.com",
 		qualified: true,
+		anyTransport: true,
 	},
 	{
 		key: "us-mobile-att-spn",
@@ -64,12 +83,25 @@ export const CARRIER_POLICIES: readonly CarrierRow[] = [
 		spn: "usmobile",
 		apn: "ereseller",
 		qualified: true,
+		anyTransport: true,
+	},
+	// US Mobile's AT&T network is sold as "Dark Star", and its SIMs carry that
+	// name as their SPN rather than "US Mobile" (board read, 29 Nov 2026).
+	{
+		key: "us-mobile-att-darkstar",
+		plmns: ATT,
+		spn: "darkstar",
+		apn: "ereseller",
+		qualified: false,
+		anyTransport: true,
+		apnOnly: true,
 	},
 	{
 		key: "verizon",
 		plmns: ["310590", "310890", "311270", "311480", "312770"],
 		apn: "vzwinternet",
 		qualified: false,
+		anyTransport: true,
 	},
 	{
 		key: "t-mobile",
@@ -108,6 +140,7 @@ function servingIsHome(registration: string | undefined): boolean {
  */
 export function selectSubscription(
 	evidence: SubscriptionEvidence,
+	options: { readonly apnOnly?: boolean } = {},
 ): SubscriptionDecision {
 	const home = evidence.homePlmn?.trim();
 	const hasHome = home !== undefined && home !== "" && home !== "--";
@@ -122,6 +155,7 @@ export function selectSubscription(
 	const gid = evidence.gid1?.trim().toUpperCase() ?? "";
 	const row = CARRIER_POLICIES.find(
 		(row) =>
+			(options.apnOnly === true || row.apnOnly !== true) &&
 			row.plmns.includes(plmn) &&
 			(row.gid1 === undefined || gid.startsWith(row.gid1)) &&
 			(row.spn === undefined || spn === row.spn),

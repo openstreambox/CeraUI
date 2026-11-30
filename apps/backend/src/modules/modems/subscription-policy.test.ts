@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { requiresClat, selectSubscription } from "./subscription-policy.ts";
+import {
+	CARRIER_POLICIES,
+	requiresClat,
+	selectSubscription,
+} from "./subscription-policy.ts";
 import {
 	decideInitialEps,
 	parseInternalIpv4Grant,
@@ -91,6 +95,31 @@ describe("subscription policy", () => {
 				}
 			}
 		}
+	});
+	test("a Dark Star SIM, whose SPN is the network's name, gets ereseller for the APN only", () => {
+		// Board read, 29 Nov 2026: US Mobile's AT&T SIM reports "Dark Star".
+		for (const homePlmn of ["310280", "310410"]) {
+			expect(
+				selectSubscription({ homePlmn, spn: "Dark Star" }, { apnOnly: true }),
+			).toMatchObject({ policy: { apn: "ereseller", anyTransport: true } });
+			// The takeover and preparation keep the row they had before.
+			expect(selectSubscription({ homePlmn, spn: "Dark Star" })).toMatchObject({
+				state: "recognized",
+				policy: { key: "att" },
+			});
+		}
+	});
+	test("only rows that beat the lookup for every SIM they match apply anywhere", () => {
+		const anywhere = CARRIER_POLICIES.filter((row) => row.anyTransport).map(
+			(row) => row.key,
+		);
+		expect(anywhere).toEqual([
+			"us-mobile-att",
+			"us-mobile-tmo",
+			"us-mobile-att-spn",
+			"us-mobile-att-darkstar",
+			"verizon",
+		]);
 	});
 	test("Verizon recognition is explicitly unqualified", () => {
 		for (const homePlmn of ["310590", "310890", "311270", "311480", "312770"]) {
