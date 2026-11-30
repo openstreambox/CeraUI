@@ -307,9 +307,15 @@ async function reconcileModemPresenceLocked(
 	const modemList = await presenceDeps.listModems();
 
 	// Status reads run side by side: one modem whose reads hang costs the poll
-	// one bounded read, not a delay for every modem listed after it.
-	const refreshAll = (ids: Iterable<ModemId>) =>
-		Promise.all([...ids].map((id) => presenceDeps.refreshStatus(id)));
+	// one bounded read, not a delay for every modem listed after it. Every read
+	// settles before the lock is released, even when one of them throws.
+	const refreshAll = async (ids: Iterable<ModemId>): Promise<void> => {
+		const results = await Promise.allSettled(
+			[...ids].map((id) => presenceDeps.refreshStatus(id)),
+		);
+		const failed = results.find((result) => result.status === "rejected");
+		if (failed) throw failed.reason;
+	};
 
 	if (modemList === undefined) {
 		// The roster shown stays as it was, but nothing may look lost on a read
@@ -401,6 +407,46 @@ export async function discoverModems(): Promise<void> {
 export async function runModemStatusPoll(): Promise<void> {
 	recordModeEvaluations();
 	await withModemUpdateLock(() => reconcileModemPresenceLocked(false));
+	await runModemPollFollowUps();
+}
+
+/** What the retained poll is still running from earlier ticks. */
+interface PollInFlight {
+	reconcile: boolean;
+	followUps: boolean;
+}
+
+/**
+ * One tick of the retained poll: {@link runModemStatusPoll}, with each half
+ * skipped while an earlier tick's run of it is still going.
+ *
+ * The status read is skipped only behind the previous status read. Queued
+ * behind it, it would take the modem update lock's single trailing slot and
+ * replace whatever a configuration save or SIM unlock had queued there. The
+ * carrier, bearer and radio steps after it run outside the lock and can take
+ * longer than a tick (their own reads of a hung modem have no short budget), so
+ * they are skipped on their own, without delaying the next status read.
+ */
+async function runStatusPollTick(inFlight: PollInFlight): Promise<void> {
+	if (inFlight.reconcile) return;
+	inFlight.reconcile = true;
+	try {
+		recordModeEvaluations();
+		await withModemUpdateLock(() => reconcileModemPresenceLocked(false));
+	} finally {
+		inFlight.reconcile = false;
+	}
+	if (inFlight.followUps) return;
+	inFlight.followUps = true;
+	try {
+		await runModemPollFollowUps();
+	} finally {
+		inFlight.followUps = false;
+	}
+}
+
+/** The poll's steps after the status read, outside the modem update lock. */
+async function runModemPollFollowUps(): Promise<void> {
 	// The USB 2 switch is a transport fix for any SIM, so it comes before the
 	// carrier-dependent steps and does not wait for registration.
 	const reset = await runUsbSpeedPreparation();
@@ -599,21 +645,10 @@ export async function initModemUpdateLoop(
 		// Self-rescheduling jittered timeout (not setInterval) so a fleet of
 		// devices de-correlates its 30s polls instead of all hitting mmcli — and,
 		// downstream, the modems broadcast — on the same wall-clock boundary.
-		//
-		// A tick that finds the previous poll still running is skipped. Queued
-		// behind it, it would take the modem update lock's single trailing slot,
-		// replacing whatever a configuration save or SIM unlock had queued there,
-		// and run its carrier and bearer steps alongside the previous poll's.
-		let pollRunning = false;
+		const inFlight: PollInFlight = { reconcile: false, followUps: false };
 		const scheduleStatusPoll = (): void => {
 			statusPollTimer = setTimeout(() => {
-				if (!pollRunning) {
-					pollRunning = true;
-					const poll = runModemStatusPoll().finally(() => {
-						pollRunning = false;
-					});
-					trackWork(poll);
-				}
+				trackWork(runStatusPollTick(inFlight));
 				scheduleStatusPoll();
 			}, applyJitter(STATUS_POLL_INTERVAL_MS));
 		};

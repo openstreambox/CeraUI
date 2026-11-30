@@ -18,6 +18,7 @@ import * as bearer from "../modules/modems/dead-bearer-recovery.ts";
 import type { Modem, ModemId } from "../modules/modems/mmcli.ts";
 import { mmcliBinary } from "../modules/modems/mmcli.ts";
 import * as activation from "../modules/modems/modem-ready-activation.ts";
+import * as registration from "../modules/modems/modem-registration.ts";
 import * as status from "../modules/modems/modem-status.ts";
 import {
 	buildModemsWireMessage,
@@ -29,6 +30,7 @@ import {
 	stopModemUpdateLoop,
 	whenModemUpdatesSettled,
 } from "../modules/modems/modem-update-loop.ts";
+import { fromMmcliModem } from "../modules/modems/modem-wire-adapters.ts";
 import {
 	getModem,
 	getModemIds,
@@ -79,9 +81,13 @@ const POLL_MS = 30_000;
 const RUN_DEFAULT_TIMEOUT_MS = 30_000;
 /**
  * The most one status read may hold the poll (`STATUS_READ_TIMEOUT_MS`): a
- * `-K -m` read is ModemManager answering from its own modem object.
+ * `-K -m` read is ModemManager answering from its own modem object. Stated
+ * here, and checked against the module below, so this file also runs on code
+ * that has neither constant.
  */
 const STATUS_READ_TIMEOUT_MS = 10_000;
+/** Failed reads in a row before the row says so (`NOT_RESPONDING_AFTER_FAILED_READS`). */
+const NOT_RESPONDING_AFTER_FAILED_READS = 2;
 /** One fake second per step, so every gap below is measured to the second. */
 const STEP_MS = 1_000;
 
@@ -155,6 +161,10 @@ interface Harness {
 	hangInFlightMax: number;
 	/** Signal value the last answered read of each modem carried. */
 	lastSignal: Map<ModemId, number>;
+	/** Every signal value each modem's answered reads carried, in order. */
+	signals: Map<ModemId, number[]>;
+	/** Every answered read carries the seeded signal, so only the reason moves. */
+	steady: boolean;
 	/** The hanging modem answers again from here on. */
 	answering: boolean;
 	/** Teardown: fail every pending read of the hanging modem now, and later ones at once. */
@@ -165,6 +175,9 @@ interface Harness {
 let now = 0;
 let harness: Harness;
 let stubbed: Array<{ mockRestore(): void }> = [];
+let carrierWork: ReturnType<
+	typeof spyOn<typeof carrier, "runAutomaticCarrierProfiles">
+>;
 
 type WireRow = {
 	ifname?: string;
@@ -217,8 +230,11 @@ function installMmcli(): void {
 				if (harness.released) fail();
 			});
 		}
-		const signal = (nextSignal.get(id) ?? 50) + 1;
+		const signal = harness.steady
+			? SEEDED_SIGNAL
+			: (nextSignal.get(id) ?? 50) + 1;
 		nextSignal.set(id, signal);
+		harness.signals.set(id, [...(harness.signals.get(id) ?? []), signal]);
 		const list = harness.answered.get(id) ?? [];
 		list.push(now);
 		harness.answered.set(id, list);
@@ -227,15 +243,38 @@ function installMmcli(): void {
 	}) as typeof runner.run);
 }
 
+const SEEDED_SIGNAL = 30;
+
+/** Forget the failed-read streaks the status refresh keeps per modem id. */
+function forgetReadStreaks(): void {
+	for (const id of ROSTER) registration.forgetModemStatusReads?.(id);
+}
+
 function seedRoster(): void {
 	for (const id of getModemIds()) removeModem(id);
+	forgetReadStreaks();
 	const snapshot: Record<number, Modem> = {};
 	for (const id of ROSTER) {
-		const modem = seededModem(id, 30);
+		const modem = seededModem(id, SEEDED_SIGNAL);
 		setModem(id, modem);
 		snapshot[id] = modem;
 	}
 	setModemsState(snapshot);
+}
+
+/** The distinct signal values the broadcast frames carried for one row, in order. */
+function broadcastSignals(id: ModemId): number[] {
+	const seen: number[] = [];
+	for (const frame of frames) {
+		const signal = frame[String(id)]?.status?.signal;
+		if (signal !== undefined && seen.at(-1) !== signal) seen.push(signal);
+	}
+	return seen;
+}
+
+/** Step fake time one second at a time until `until` (absolute fake ms). */
+async function walkTo(until: number): Promise<void> {
+	while (now < until) await advance(STEP_MS);
 }
 
 /** The rows a client pulls (`modems.getAll`). */
@@ -265,6 +304,8 @@ describe("one modem's mmcli reads time out next to two working modems", () => {
 			hangInFlight: 0,
 			hangInFlightMax: 0,
 			lastSignal: new Map(),
+			signals: new Map(),
+			steady: false,
 			answering: false,
 			released: false,
 			pendingHangs: new Set(),
@@ -275,9 +316,13 @@ describe("one modem's mmcli reads time out next to two working modems", () => {
 		// The poll's later steps (carrier profiles, bearer recovery, radio
 		// diagnostics…) are not under test and read real files and sysfs, which
 		// fake time cannot drain. They settle at once here.
+		carrierWork = spyOn(
+			carrier,
+			"runAutomaticCarrierProfiles",
+		).mockResolvedValue([]);
 		stubbed = [
 			spyOn(usbSpeed, "runUsbSpeedPreparation").mockResolvedValue([]),
-			spyOn(carrier, "runAutomaticCarrierProfiles").mockResolvedValue([]),
+			carrierWork,
 			spyOn(preparation, "runCellularPreparation").mockResolvedValue(),
 			spyOn(activation, "runModemReadyActivations").mockResolvedValue([]),
 			spyOn(bearer, "runDeadBearerRecovery").mockResolvedValue([]),
@@ -331,6 +376,7 @@ describe("one modem's mmcli reads time out next to two working modems", () => {
 
 	afterAll(() => {
 		for (const id of getModemIds()) removeModem(id);
+		forgetReadStreaks();
 		setModemsState({});
 	});
 
@@ -343,6 +389,11 @@ describe("one modem's mmcli reads time out next to two working modems", () => {
 			);
 			expect(wireRows().map((row) => row.ifname)).toEqual(
 				expect.arrayContaining(OUR_IFNAMES),
+			);
+			// The constants this file states are the module's own.
+			expect(registration.STATUS_READ_TIMEOUT_MS).toBe(STATUS_READ_TIMEOUT_MS);
+			expect(registration.NOT_RESPONDING_AFTER_FAILED_READS).toBe(
+				NOT_RESPONDING_AFTER_FAILED_READS,
 			);
 		},
 		TEST_TIMEOUT_MS,
@@ -383,11 +434,43 @@ describe("one modem's mmcli reads time out next to two working modems", () => {
 				for (const gap of gaps(times)) {
 					expect(gap).toBeLessThanOrEqual(POLL_MS + STEP_MS);
 				}
-				// …and every answer reaches the wire, not only the registry.
+				// …and every answer reaches clients, in order, not only the registry.
+				// The poll publishes once all its reads settled, so an answer goes out
+				// at most one status budget after it came in.
+				await walkTo(now + STATUS_READ_TIMEOUT_MS + STEP_MS);
+				expect(broadcastSignals(id)).toEqual(harness.signals.get(id) ?? []);
 				expect(rowFor(IFNAME[id] as string)?.status?.signal).toBe(
 					harness.lastSignal.get(id),
 				);
 			}
+		},
+		TEST_TIMEOUT_MS,
+	);
+
+	test(
+		"carrier work slower than a tick does not slow the status reads",
+		async () => {
+			// The steps after the status read run outside the lock and can outlast
+			// a tick: their own reads of the hung modem have no short budget.
+			carrierWork.mockImplementation(
+				() =>
+					new Promise((resolve) => {
+						setTimeout(() => resolve([]), 45_000);
+					}),
+			);
+			await walkTo(5 * 60_000);
+
+			for (const id of [WORKING_A, WORKING_C]) {
+				const times = harness.answered.get(id) ?? [];
+				expect(times.length).toBeGreaterThanOrEqual(9);
+				for (const gap of gaps(times)) {
+					expect(gap).toBeLessThanOrEqual(POLL_MS + STEP_MS);
+				}
+			}
+			// …and the slow work itself never runs twice at once.
+			expect(carrierWork.mock.calls.length).toBeLessThan(
+				(harness.answered.get(WORKING_A) ?? []).length,
+			);
 		},
 		TEST_TIMEOUT_MS,
 	);
@@ -432,12 +515,28 @@ describe("one modem's mmcli reads time out next to two working modems", () => {
 		"the hanging modem's row says it is not responding, and clears when it answers",
 		async () => {
 			const hungRow = () => rowFor(IFNAME[HANGING] as string);
-			// First poll: one failed read is not yet a claim.
-			await advance(POLL_MS + STATUS_READ_TIMEOUT_MS + STEP_MS);
+			// Every answered read repeats the seeded signal, so a frame below can
+			// only come from the reason itself changing.
+			harness.steady = true;
+			// Ticks at 30 s and 60 s; each read of the hung modem fails after the
+			// status budget, at 40 s and 70 s.
+			const firstFailure = POLL_MS + STATUS_READ_TIMEOUT_MS;
+			const secondFailure = 2 * POLL_MS + STATUS_READ_TIMEOUT_MS;
+			await walkTo(firstFailure + STEP_MS);
+			expect(harness.hangSpawns).toHaveLength(1);
+			// One failed read is not yet a claim.
 			expect(hungRow()?.availability_reason).toBeUndefined();
-			// Second failed read in a row: the row stays and says so.
-			await advance(POLL_MS);
+			await walkTo(secondFailure - STEP_MS);
+			expect(hungRow()?.availability_reason).toBeUndefined();
+			const framesBefore = frames.length;
+			// The second failed read in a row: the row stays and says so.
+			await walkTo(secondFailure + STEP_MS);
+			expect(harness.hangSpawns).toHaveLength(
+				NOT_RESPONDING_AFTER_FAILED_READS,
+			);
 			expect(hungRow()?.availability_reason).toBe("modem_not_responding");
+			expect(hungRow()?.status?.signal).toBe(SEEDED_SIGNAL);
+			expect(frames.length).toBe(framesBefore + 1);
 			expect(frames.at(-1)?.[String(HANGING)]?.availability_reason).toBe(
 				"modem_not_responding",
 			);
@@ -449,16 +548,17 @@ describe("one modem's mmcli reads time out next to two working modems", () => {
 				undefined,
 			);
 
-			// ModemManager answers for it again: the next poll clears the claim, and
+			// ModemManager answers for it again: the 90 s tick clears the claim, and
 			// the frame that carries the change clears it in a status-only row too.
 			harness.answering = true;
-			await advance(POLL_MS + STEP_MS);
+			const framesMarked = frames.length;
+			await walkTo(3 * POLL_MS + STEP_MS);
 			expect(hungRow()?.availability_reason ?? "").toBe("");
-			expect(hungRow()?.status?.signal).toBe(harness.lastSignal.get(HANGING));
+			expect(frames.length).toBe(framesMarked + 1);
 			const last = frames.at(-1)?.[String(HANGING)];
 			expect(last).toBeDefined();
-			expect(last?.availability_reason ?? "").toBe("");
 			expect(last && "availability_reason" in last).toBe(true);
+			expect(last?.availability_reason).toBe("");
 		},
 		TEST_TIMEOUT_MS,
 	);
@@ -476,4 +576,35 @@ describe("one modem's mmcli reads time out next to two working modems", () => {
 		},
 		TEST_TIMEOUT_MS,
 	);
+});
+
+describe("the not-responding reason beside the HiMi router reason", () => {
+	function himi(notResponding: boolean | undefined): Modem {
+		const modem = seededModem(HANGING, SEEDED_SIGNAL);
+		return {
+			...modem,
+			status: {
+				...modem.status,
+				himi_ufi_router: true,
+				connection: "disconnected",
+			},
+			data_connection_failed: true,
+			...(notResponding !== undefined ? { not_responding: notResponding } : {}),
+		} as unknown as Modem;
+	}
+	const reason = (modem: Modem) =>
+		fromMmcliModem(HANGING, modem).additive?.availability_reason;
+
+	test("a modem that stopped answering says so, whatever it last reported", () => {
+		expect(reason(himi(undefined))).toBe("himi_ufi_router");
+		expect(reason(himi(true))).toBe("modem_not_responding");
+	});
+
+	test("once it answers again, the last reported reason stands", () => {
+		expect(reason(himi(false))).toBe("himi_ufi_router");
+		expect(reason(seededModem(HANGING, SEEDED_SIGNAL))).toBeUndefined();
+		expect(
+			reason({ ...seededModem(HANGING, SEEDED_SIGNAL), not_responding: false }),
+		).toBe("");
+	});
 });

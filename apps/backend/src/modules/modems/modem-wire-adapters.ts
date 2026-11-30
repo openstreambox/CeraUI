@@ -87,6 +87,7 @@ import type {
 	DongleState,
 } from "../network/dongle-metadata.ts";
 import { modemTac } from "../system/support-export.ts";
+import { NOT_RESPONDING_AVAILABILITY_REASON } from "./lost-modem-rows.ts";
 import { isHimiUfiRouter, modemHardwareName } from "./modem-identity.ts";
 import type {
 	ProjectedModemAdditive,
@@ -224,9 +225,11 @@ export function fromMmcliModem(
 				: "";
 	}
 	// A modem whose status reads stopped answering keeps its row and its last
-	// reading, and says so; `""` clears the reason in a status-only frame.
+	// reading, and says so; `""` clears the reason in a status-only frame. It
+	// outranks the HiMi data-connection reason: that one is about a link the
+	// device last reported, and nothing it reports is current any more.
 	if (modem.not_responding === true) {
-		additive.availability_reason = "modem_not_responding";
+		additive.availability_reason = NOT_RESPONDING_AVAILABILITY_REASON;
 	} else if (
 		modem.not_responding === false &&
 		additive.availability_reason === undefined
