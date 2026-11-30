@@ -88,6 +88,8 @@ export function deps(
 		isStreamLive: () => false,
 		readSlotSyncEvidence: async () => matching,
 		readRootSlots: async () => raucSlots("A"),
+		// No RAUC install waits for activation unless a case says so.
+		readStagedActivation: async () => "consumed" as const,
 		startSlotSync: async () => {
 			// Poll fixtures must not dispatch a host mirror.
 		},
