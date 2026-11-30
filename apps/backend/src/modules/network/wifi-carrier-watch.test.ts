@@ -1142,6 +1142,32 @@ describe("WifiCarrierWatch child lifetime", () => {
 		h.watch.stop();
 	});
 
+	test("a dead child's marks clear as readmissions; a stop's do not", async () => {
+		const h = harness();
+		const readmitted: boolean[] = [];
+		const watch = new WifiCarrierWatch({
+			...h.deps,
+			setLost: (ifname, value, ifindex, back) => {
+				h.deps.setLost(ifname, value, ifindex);
+				if (!value) readmitted.push(back === true);
+			},
+		});
+		watch.start();
+		h.carrier.set("wlan0", false);
+		watch.handleLine(linkLine("wlan0", ASSOCIATED, "UP"));
+		watch.handleLine(linkLine("wlan0", NO_CARRIER, "DORMANT"));
+		h.advance(CARRIER_LOSS_HOLD_MS);
+		h.children[0]?.end();
+		await h.flush();
+		expect(readmitted).toEqual([true]);
+		h.advance(RESTART_MIN_MS);
+		watch.handleLine(linkLine("wlan0", ASSOCIATED, "UP"));
+		watch.handleLine(linkLine("wlan0", NO_CARRIER, "DORMANT"));
+		h.advance(CARRIER_LOSS_HOLD_MS);
+		watch.stop();
+		expect(readmitted).toEqual([true, false]);
+	});
+
 	test("a dead child clears its marks and restarts with a growing delay", async () => {
 		const h = harness();
 		h.watch.start();

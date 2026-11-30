@@ -805,3 +805,26 @@ test("a readmission while the stream is not live owes no reload later", async ()
 	await refresh();
 	expect(reloads).toHaveBeenCalledTimes(0);
 });
+
+test("a readmission whose refresh fails is still owed by the next one", async () => {
+	let readmissions = 0;
+	spyOn(carrierLost, "wifiCarrierReadmissions").mockImplementation(
+		() => readmissions,
+	);
+	await startLive();
+	const prepare = spyOn(preparation, "prepareSrtlaIpAddresses");
+	prepare.mockRejectedValueOnce(new Error("write failed"));
+	prepare.mockResolvedValue({ changed: false } as never);
+	const reloads = spyOn(srtla, "restartSrtla").mockImplementation(() =>
+		Promise.resolve(true),
+	);
+	const refresh = async () => {
+		for (const listener of [...sourceListeners]) listener();
+		await settle(20);
+	};
+	readmissions = 1;
+	await refresh();
+	expect(reloads).toHaveBeenCalledTimes(0);
+	await refresh();
+	expect(reloads).toHaveBeenCalledTimes(1);
+});
