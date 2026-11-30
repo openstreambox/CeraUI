@@ -36,6 +36,7 @@ export type SrtlaIpPreparationDeps = {
 	readonly writeList: (
 		entries: readonly BondEntry[],
 		current: BondCheck,
+		localReceiver?: string,
 	) => Promise<BindMapPublication>;
 };
 
@@ -43,8 +44,11 @@ const defaultSrtlaIpPreparationDeps: SrtlaIpPreparationDeps = {
 	isLocal: isLocalIp,
 	localList: genSrtlaBondEntriesForLocalIpAddress,
 	bondedList: genSrtlaBondEntries,
-	writeList: (entries, current) =>
-		publishSrtlaBond(entries, undefined, { current }),
+	writeList: (entries, current, localReceiver) =>
+		publishSrtlaBond(entries, undefined, {
+			current,
+			...(localReceiver === undefined ? {} : { localReceiver }),
+		}),
 };
 
 /**
@@ -59,12 +63,15 @@ export async function prepareSrtlaIpAddresses(
 	deps: SrtlaIpPreparationDeps = defaultSrtlaIpPreparationDeps,
 	purpose: "launch" | "refresh" = "launch",
 ): Promise<BindMapPublication> {
-	const eligible = deps.isLocal(srtlaAddr)
-		? () => deps.localList(srtlaAddr)
-		: deps.bondedList;
+	const local = deps.isLocal(srtlaAddr);
+	const eligible = local ? () => deps.localList(srtlaAddr) : deps.bondedList;
 	const entries = eligible();
 	if (purpose === "launch" && entries.length === 0) {
 		throw new Error("no_available_network_connections");
 	}
-	return deps.writeList(entries, captureBond(entries, eligible));
+	return deps.writeList(
+		entries,
+		captureBond(entries, eligible),
+		local ? srtlaAddr : undefined,
+	);
 }
