@@ -174,7 +174,9 @@ export function deriveHudState(
 		links,
 		unbondedLinkCount: bond.unbondedCount,
 
-		staleInterfaces: linkStaleIds,
+		// The interface panels judge their own data (signal, SSID) by the full
+		// set; only the bond rows above read the sender's word on top of it.
+		staleInterfaces,
 
 		temperature: parseSensorNumber(sensors?.["SoC temperature"]),
 		voltage: parseVolts(sensors?.["SoC voltage"]),

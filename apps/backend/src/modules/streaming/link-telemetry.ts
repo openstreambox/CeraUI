@@ -171,11 +171,13 @@ export function setTelemetryClockForTest(fn: (() => number) | null): void {
 	nowFn = fn ?? Date.now;
 }
 
+/** The modem a CLAT translator's row carries traffic for; undefined otherwise. */
+const clatParent = (iface: string): string | undefined =>
+	isClatTunName(iface) ? clatTranslationForTun(iface)?.parent : undefined;
+
 // Per-link progress, fed once per fresh snapshot (never per broadcast, which
 // would compare a snapshot with itself). Dwell times are monotonic.
-const carrying = new LinkProgressTracker((iface) =>
-	isClatTunName(iface) ? clatTranslationForTun(iface)?.parent : undefined,
-);
+const carrying = new LinkProgressTracker(clatParent);
 const monotonicNow = (): number => performance.now();
 let carryingNowFn: () => number = monotonicNow;
 // The sender's own stamp of the last snapshot fed to the tracker. The file poll
@@ -508,7 +510,10 @@ export function buildLinkTelemetry(): LinkTelemetryMessage | null {
 	const stale = snapshotStale(lastSnapshot);
 	const now = carryingNowFn();
 	const links = buildLinkRows(lastSnapshot, stale, isBondMappingActive()).map(
-		(row) => {
+		(built) => {
+			// A CLAT translator's row names its modem, so a per-device view joins it.
+			const parent = clatParent(built.iface);
+			const row = parent ? { ...built, device_iface: parent } : built;
 			if (row.stale) return row;
 			const state = carrying.stateFor(row, now);
 			return state === "unknown"

@@ -1947,7 +1947,7 @@
 	"network.view.share": "割合",
 	"network.view.headroom": "余裕",
 	"network.view.standby": "待機中",
-	"network.view.linkReadingsBody": "割合：このリンクが現在送っているデータの割合。余裕：送信側が次の送り先を決める値で、使われていないリンクほど高くなります。待機中：接続済みで準備ができており、配信はほかのリンクが担っています。",
+	"network.view.linkReadingsBody": "割合：このリンクが送ったデータの割合。余裕：送信側が次の送り先を選ぶ値で、使われていないリンクほど高くなります。待機中：接続済みで予備として待機。",
 	"network.view.disableBond": "ボンディングから除外",
 	"network.view.disconnected": "切断済み",
 	"network.view.enableBond": "ボンディングに追加",

@@ -4,11 +4,12 @@
 
   The caller decides from `$lib/streaming/link-standby`. It replaces a rate that
   would read "0 kbps" (keepalives and ACKs only) and the stale greying, both of
-  which made a ready link look dead. Muted, never a warning: nothing is wrong.
+  which made a ready link look dead. The shared neutral Badge: nothing is wrong.
 -->
 <script lang="ts">
 import { m } from '@ceraui/i18n/svelte';
 
+import Badge from '$lib/components/custom/Badge.svelte';
 import { cn } from '$lib/utils';
 
 interface Props {
@@ -19,15 +20,13 @@ interface Props {
 const { iface = undefined, class: className = undefined }: Props = $props();
 </script>
 
-<span
+<Badge
+	variant="neutral"
 	data-testid="link-standby"
 	data-iface={iface}
 	title={m["network.view.linkReadingsBody"]()}
-	class={cn(
-		'bg-secondary/60 text-muted-foreground inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-xs whitespace-nowrap',
-		className,
-	)}
+	class={cn('shrink-0 whitespace-nowrap', className)}
 >
-	<span aria-hidden="true" class="bg-muted-foreground size-1.5 shrink-0 rounded-full"></span>
+	<span aria-hidden="true" class="size-1.5 shrink-0 rounded-full bg-current"></span>
 	{m["network.view.standby"]()}
-</span>
+</Badge>

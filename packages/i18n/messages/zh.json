@@ -1947,7 +1947,7 @@
 	"network.view.share": "占比",
 	"network.view.headroom": "余量",
 	"network.view.standby": "待命",
-	"network.view.linkReadingsBody": "占比：此链路当前发送的数据比例。余量：发送端决定下一步发往哪里的分数，空闲链路较高。待命：已连接并就绪，其他链路正在承载推流。",
+	"network.view.linkReadingsBody": "占比：此链路发送的数据比例。余量：发送端选择下一条链路的分数，空闲链路较高。待命：已连接，作为备用。",
 	"network.view.disableBond": "移出绑定",
 	"network.view.disconnected": "已断开",
 	"network.view.enableBond": "加入绑定",

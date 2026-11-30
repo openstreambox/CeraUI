@@ -103,11 +103,13 @@ const transferred = $derived(
 // cell keeps its flex minimum, its longest unbreakable word (a 15-character
 // interface name is 108 px at text-xs), so when it and the three fixed reading
 // tracks no longer fit side by side, the readings drop below the name and stay
-// in their columns at the line's end. Share is 4rem for PARCELA (60 px),
-// Headroom 5rem for SPIELRAUM and HEADROOM (about 74 px).
+// in their columns at the line's end. The four tracks fit the widest label
+// and reading in every catalog (PARCELA 53 px, HEADROOM 69 px, "1234 ms" 50 px
+// at text-xs): 244 px in all, inside a 320 px phone's card and narrow enough
+// that a 15-character interface name keeps them beside it on a desktop card.
 const LIVE_LINE = 'flex flex-wrap items-center gap-x-3 gap-y-1';
 const LINK_CELL = 'flex-1';
-const READINGS = 'ms-auto grid shrink-0 grid-cols-[3.5rem_3rem_4rem_5rem] gap-x-3 text-end';
+const READINGS = 'ms-auto grid shrink-0 grid-cols-[3.25rem_2.5rem_3.5rem_4.5rem] gap-x-2 text-end';
 
 // Per-link RTT-trend derivation — constants, math, and the memoizing cache — lives
 // in `ingest-link-view.ts` (pure + unit-testable). RING_CAPACITY bounds the ring
@@ -463,14 +465,27 @@ function exportCsv(): void {
 								></span>
 								<span class="min-w-0 font-medium break-words" data-session-link-name title={link.iface}>{sessionNameOf(key, link.iface)}</span>
 							</div>
-							<div
-								aria-hidden="true"
-								class="bg-secondary/60 relative h-1.5 flex-1 overflow-hidden rounded-full"
-							>
+							<!-- The bar draws the share; the figure beside it says it, and says
+							     "—" when the byte counters did not cover the session. -->
+							<div class="flex min-w-0 flex-1 items-center gap-2">
 								<div
-									class="bg-primary h-full rounded-full"
-									style={`width:${link.contribution ?? 0}%`}
-								></div>
+									aria-hidden="true"
+									class="bg-secondary/60 relative h-1.5 min-w-0 flex-1 overflow-hidden rounded-full"
+								>
+									<div
+										class="bg-primary h-full rounded-full"
+										style={`width:${link.contribution ?? 0}%`}
+									></div>
+								</div>
+								<span
+									data-testid="ingest-link-share"
+									class={cn(
+										'w-9 shrink-0 text-end font-mono tabular-nums',
+										link.contribution === null ? 'text-muted-foreground' : 'text-foreground',
+									)}
+								>
+									{link.contribution === null ? EM_DASH : `${link.contribution}%`}
+								</span>
 							</div>
 							<span
 								data-testid="ingest-link-nak"

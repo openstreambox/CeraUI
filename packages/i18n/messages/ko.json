@@ -1947,7 +1947,7 @@
 	"network.view.share": "비율",
 	"network.view.headroom": "여유",
 	"network.view.standby": "대기",
-	"network.view.linkReadingsBody": "비율: 이 링크가 지금 보내는 데이터의 비율. 여유: 송신기가 다음 전송 위치를 정하는 값으로, 쓰이지 않는 링크일수록 높습니다. 대기: 연결되어 준비된 상태이며 다른 링크가 스트림을 전송합니다.",
+	"network.view.linkReadingsBody": "비율: 이 링크가 보낸 데이터의 비율. 여유: 송신기가 다음 링크를 고르는 점수로, 쓰이지 않는 링크일수록 높습니다. 대기: 연결됨, 예비로 유지.",
 	"network.view.disableBond": "본딩에서 제외",
 	"network.view.disconnected": "연결 해제됨",
 	"network.view.enableBond": "본딩에 추가",

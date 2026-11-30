@@ -106,6 +106,23 @@ describe("standbyIfaces / liveMemberIfaces", () => {
 		expect([...liveMemberIfaces(feed)].sort()).toEqual(["eth0", "wwan0"]);
 	});
 
+	it("counts a CLAT translator's row for its modem", () => {
+		const clat = {
+			iface: "clat0",
+			device_iface: "wwan0",
+			stale: false,
+			weight_percent: 96,
+			bitrate_bps: 26_000,
+		};
+		const feed = { links: [eth, clat] };
+		expect([...standbyIfaces(feed)]).toEqual(["wwan0"]);
+		expect(liveMemberIfaces(feed).has("wwan0")).toBe(true);
+		expect(liveMemberIfaces(feed).has("clat0")).toBe(false);
+		// The modem's own row carrying keeps the device off standby.
+		const own = { ...modem, bitrate_bps: 2_000_000 };
+		expect(standbyIfaces({ links: [eth, own, clat] }).size).toBe(0);
+	});
+
 	it("keeps a device off standby when another of its rows carries", () => {
 		const clat = { ...modem, weight_percent: 50, bitrate_bps: 2_000_000 };
 		const feed = { links: [eth, modem, clat] };

@@ -546,7 +546,6 @@ function bonded(stale: boolean): LinkTelemetryMessage {
 				rtt_ms: 18,
 				nak_count: 0,
 				weight_percent: 50,
-				bitrate_bps: 2_000_000,
 				stale: false,
 			},
 			{
@@ -555,7 +554,6 @@ function bonded(stale: boolean): LinkTelemetryMessage {
 				rtt_ms: 30,
 				nak_count: 0,
 				weight_percent: 50,
-				bitrate_bps: 2_000_000,
 				stale,
 			},
 		],
@@ -785,15 +783,15 @@ describe("IngestStats — session summary + export (device-local)", () => {
 			{
 				iface: "eth0",
 				uptimePercent: 100,
-				// eth0 sent 2 + 2 Mbit/s of the 6 sent (wlan0's stale frame counts nothing).
-				contribution: 67,
+				// The frames carry no per-link byte counters, so there is no share.
+				contribution: null,
 				nakTotal: 0,
 				avgRtt: 18,
 			},
 			{
 				iface: "wlan0",
 				uptimePercent: 50,
-				contribution: 33,
+				contribution: null,
 				nakTotal: 0,
 				avgRtt: 30,
 			},
@@ -1335,5 +1333,64 @@ describe("IngestStats — share, headroom and standby", () => {
 			"—",
 		);
 		expect(eth.getAttribute("data-standby")).toBe("false");
+	});
+});
+
+describe("IngestStats: the session summary's share", () => {
+	function session(bytes: [number, number][]): HTMLElement {
+		const frame = (i: number): LinkTelemetryMessage => ({
+			links: [
+				{
+					conn_id: "0",
+					iface: "eth0",
+					rtt_ms: 18,
+					nak_count: 0,
+					weight_percent: 10,
+					bytes_sent_total: bytes[i]?.[0],
+					stale: false,
+				},
+				{
+					conn_id: "1",
+					iface: "wlan0",
+					rtt_ms: 30,
+					nak_count: 0,
+					weight_percent: 90,
+					bytes_sent_total: bytes[i]?.[1],
+					stale: false,
+				},
+			] as LinkTelemetryMessage["links"],
+		});
+		const { container, rerender } = render(IngestStats, {
+			props: { telemetry: frame(0), isStreaming: true, bitrateKbps: 4000 },
+		});
+		flushSync();
+		rerender({ telemetry: frame(1), isStreaming: true, bitrateKbps: 4000 });
+		flushSync();
+		rerender({
+			telemetry: { links: [] },
+			isStreaming: false,
+			bitrateKbps: 4000,
+		});
+		flushSync();
+		return panelOf(container);
+	}
+
+	function shares(panel: HTMLElement): string[] {
+		return [...panel.querySelectorAll('[data-testid="ingest-link-share"]')].map(
+			(el) => el.textContent?.trim() ?? "",
+		);
+	}
+
+	it("says each link's measured share, not the sender's score", () => {
+		const panel = session([
+			[1_000, 1_000],
+			[10_000, 2_000],
+		]);
+		expect(shares(panel)).toEqual(["90%", "10%"]);
+	});
+
+	it("says a dash, not 0%, when the counters did not cover the session", () => {
+		const panel = session([]);
+		expect(shares(panel)).toEqual(["\u2014", "\u2014"]);
 	});
 });

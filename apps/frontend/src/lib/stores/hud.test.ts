@@ -1676,7 +1676,8 @@ describe("per-interface staleness threads onto one link, not its siblings", () =
 		const modem = state.links.find((l) => l.id === "wwan0");
 		expect(modem?.isStale).toBe(false);
 		expect(modem?.isStandby).toBe(true);
-		expect(state.staleInterfaces.has("wwan0")).toBe(false);
+		// The interface panels still see their own data as stale.
+		expect(state.staleInterfaces.has("wwan0")).toBe(true);
 		expect(
 			state.links.find((l) => l.id === "wlan0")?.isStandby,
 		).toBeUndefined();

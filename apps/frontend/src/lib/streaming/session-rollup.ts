@@ -33,8 +33,6 @@ export interface SessionSampleLink {
 	weight: number;
 	/** The link's cumulative wire bytes at sample time; absent when unknown. */
 	bytes?: number;
-	/** The link's measured wire rate at sample time, bits/s; absent when unknown. */
-	bitrate?: number;
 }
 
 /** One sampled instant of a streaming session. */
@@ -65,9 +63,8 @@ export interface SessionLinkRollup {
 	uptimePercent: number;
 	/**
 	 * The link's measured share of the bytes the bond sent this session
-	 * (0–100, integer), from the per-link byte counters, else from the summed
-	 * per-second rates. `null` when the session reported neither: the
-	 * sender's score is never a stand-in for it.
+	 * (0–100, integer), from the per-link byte counters. `null` when they do
+	 * not cover the session: the sender's score is never a stand-in for it.
 	 */
 	contribution: number | null;
 	/** Total NAKs observed (peak of the monotonic cumulative counter). */
@@ -116,82 +113,43 @@ function asCumulativeBytes(value: unknown): number | undefined {
 		: undefined;
 }
 
-/** A measured rate, or `undefined` when it is genuinely unknown. */
-function asRate(value: unknown): number | undefined {
-	return typeof value === "number" && Number.isFinite(value) && value >= 0
-		? value
-		: undefined;
-}
-
-function withKnown<K extends string>(
-	key: K,
-	value: number | undefined,
-): { [P in K]?: number } {
-	return (value === undefined ? {} : { [key]: value }) as { [P in K]?: number };
-}
-
 /**
- * Each link's measured share of what the bond sent this session, percent.
- *
- * Bytes first: per link, the growth of its cumulative counter between
- * consecutive samples it appears in (a counter that went backwards restarted,
- * so its new value is what it sent since). That needs every link to report a
- * counter in every sample it appears in, else the shares would compare unlike
- * things. Otherwise each link's part of the summed per-second rates, over
- * samples whose every fresh link reports a rate (time-weighted, like bytes).
- * Neither: no share (`null`).
+ * Each link's measured share of what the bond sent this session, percent,
+ * from the per-link cumulative byte counters. A link present in the first
+ * sample starts from its first value; a link that joins later started its
+ * counter at the join, so its first value is all it sent. A counter that went
+ * backwards restarted, so its new value is what it sent since. Every link must
+ * report a counter in every sample it appears in, or the shares would compare
+ * unlike things: then, as with nothing sent, there is no share (`null`).
  */
 function sessionShares(
 	samples: ReadonlyArray<SessionSample>,
 	keys: readonly string[],
 ): Map<string, number | null> {
 	const shares = new Map<string, number | null>(keys.map((k) => [k, null]));
-
-	const counted = samples.every((s) =>
-		s.links.every((l) => l.bytes !== undefined),
-	);
-	if (counted) {
-		const sent = new Map<string, number>();
-		const last = new Map<string, number>();
-		for (const s of samples) {
-			for (const l of s.links) {
-				const key = sessionLinkKey(l);
-				const bytes = l.bytes as number;
-				const prev = last.get(key);
-				if (prev !== undefined) {
-					sent.set(
-						key,
-						(sent.get(key) ?? 0) + (bytes >= prev ? bytes - prev : bytes),
-					);
-				}
-				last.set(key, bytes);
-			}
-		}
-		const total = [...sent.values()].reduce((a, b) => a + b, 0);
-		if (total > 0) {
-			for (const key of keys) {
-				shares.set(key, Math.round(((sent.get(key) ?? 0) / total) * 100));
-			}
-			return shares;
-		}
+	if (!samples.every((s) => s.links.every((l) => l.bytes !== undefined))) {
+		return shares;
 	}
-
-	const sums = new Map<string, number>();
-	let total = 0;
+	const sent = new Map<string, number>();
+	const last = new Map<string, number>();
+	for (const l of samples[0]?.links ?? [])
+		last.set(sessionLinkKey(l), l.bytes as number);
 	for (const s of samples) {
-		const fresh = s.links.filter((l) => !l.stale);
-		if (fresh.length === 0 || fresh.some((l) => l.bitrate === undefined))
-			continue;
-		for (const l of fresh) {
+		for (const l of s.links) {
 			const key = sessionLinkKey(l);
-			const bps = l.bitrate as number;
-			sums.set(key, (sums.get(key) ?? 0) + bps);
-			total += bps;
+			const bytes = l.bytes as number;
+			const prev = last.get(key) ?? 0;
+			sent.set(
+				key,
+				(sent.get(key) ?? 0) + (bytes >= prev ? bytes - prev : bytes),
+			);
+			last.set(key, bytes);
 		}
 	}
+	const total = [...sent.values()].reduce((a, b) => a + b, 0);
 	if (total <= 0) return shares;
 	for (const key of keys) {
-		shares.set(key, Math.round(((sums.get(key) ?? 0) / total) * 100));
+		shares.set(key, Math.round(((sent.get(key) ?? 0) / total) * 100));
 	}
 	return shares;
 }
@@ -213,7 +171,6 @@ export function createSample(
 					| "nak_count"
 					| "weight_percent"
 					| "bytes_sent_total"
-					| "bitrate_bps"
 				>
 		  >
 		| undefined,
@@ -230,16 +187,18 @@ export function createSample(
 				: null,
 		capturedAt,
 		...(cumulative === undefined ? {} : { bytesSentTotal: cumulative }),
-		links: (links ?? []).map((l) => ({
-			iface: l.iface,
-			...(l.link_id ? { link_id: l.link_id } : {}),
-			stale: l.stale === true,
-			rtt: asCount(l.rtt_ms),
-			nak: asCount(l.nak_count),
-			weight: asCount(l.weight_percent),
-			...withKnown("bytes", asCumulativeBytes(l.bytes_sent_total)),
-			...withKnown("bitrate", asRate(l.bitrate_bps)),
-		})),
+		links: (links ?? []).map((l) => {
+			const bytes = asCumulativeBytes(l.bytes_sent_total);
+			return {
+				iface: l.iface,
+				...(l.link_id ? { link_id: l.link_id } : {}),
+				stale: l.stale === true,
+				rtt: asCount(l.rtt_ms),
+				nak: asCount(l.nak_count),
+				weight: asCount(l.weight_percent),
+				...(bytes === undefined ? {} : { bytes }),
+			};
+		}),
 	};
 }
 

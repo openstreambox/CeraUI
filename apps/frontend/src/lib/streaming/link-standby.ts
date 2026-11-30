@@ -11,13 +11,17 @@
  *    link with a full window scores HIGH. It is the sender's score for where it
  *    can send next, never the traffic split, and summing it means nothing.
  *  - **Standby**: the sender counts the link as connected (`weight_percent > 0`
- *    exactly when the link is registered and has heard the receiver within the
- *    connection timeout) and the row is fresh, yet the link sends under
+ *    only when the link is registered and has heard the receiver within the
+ *    connection timeout; a connected link whose score or rounded share is 0
+ *    also reads 0) and the row is fresh, yet the link sends under
  *    {@link STANDBY_SHARE} of the bond's bytes while other links carry the
  *    stream. Such a link still moves keepalives and ACKs, and the odd probe
- *    copy, so it is ready, not dead. A link the sender does not count as
- *    connected (weight 0) is never called standby: that is the failure
- *    signature the "No stream data" line speaks for.
+ *    copy, so it is ready, not dead. A link at weight 0 is never called
+ *    standby: that includes the failure case the "No stream data" line speaks
+ *    for.
+ *
+ * Device sets key on `device_iface` when a row has one, so a CLAT
+ * translator's row (`clat0`) counts for its modem, as the HUD lists it.
  */
 import type {
 	LinkTelemetryEntry,
@@ -34,11 +38,16 @@ export const STANDBY_SHARE = 0.02;
 
 type Row = Pick<
 	LinkTelemetryEntry,
-	"iface" | "stale" | "weight_percent" | "bitrate_bps"
+	"iface" | "device_iface" | "stale" | "weight_percent" | "bitrate_bps"
 >;
 type Feed = Pick<LinkTelemetryMessage, "stale"> & {
 	links: readonly Row[];
 };
+
+/** The device a row's traffic belongs to: a CLAT translator's row names its modem. */
+function deviceOf(row: Row): string {
+	return row.device_iface ?? row.iface;
+}
 
 function isFresh(row: Row, feed: Feed | null | undefined): boolean {
 	return feed?.stale !== true && row.stale !== true;
@@ -108,7 +117,7 @@ export function isStandbyRow(row: Row, feed: Feed | null | undefined): boolean {
 export function liveMemberIfaces(feed: Feed | null | undefined): Set<string> {
 	const ifaces = new Set<string>();
 	for (const row of feed?.links ?? []) {
-		if (isFresh(row, feed) && row.weight_percent > 0) ifaces.add(row.iface);
+		if (isFresh(row, feed) && row.weight_percent > 0) ifaces.add(deviceOf(row));
 	}
 	return ifaces;
 }
@@ -126,11 +135,11 @@ export function standbyIfaces(feed: Feed | null | undefined): Set<string> {
 	for (const row of feed?.links ?? []) {
 		if (!isFresh(row, feed)) continue;
 		if (isStandbyRow(row, feed)) {
-			standby.add(row.iface);
+			standby.add(deviceOf(row));
 			continue;
 		}
 		const share = linkShare(row, feed);
-		if (share === null || share >= STANDBY_SHARE) carrying.add(row.iface);
+		if (share === null || share >= STANDBY_SHARE) carrying.add(deviceOf(row));
 	}
 	for (const iface of carrying) standby.delete(iface);
 	return standby;
