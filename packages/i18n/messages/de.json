@@ -2120,7 +2120,7 @@
 	"network.view.share": "Anteil",
 	"network.view.headroom": "Spielraum",
 	"network.view.standby": "Standby",
-	"network.view.linkReadingsBody": "Anteil: Teil der gesendeten Daten. Spielraum: Wahlwertung des Senders, hoch bei ungenutzter Verbindung. Standby: verbunden, in Reserve.",
+	"network.view.linkReadingsBody": "Anteil: Teil der gesendeten Daten. Spielraum: Auswahlwert des Senders, hoch bei ungenutzter Verbindung. Standby: verbunden, in Reserve.",
 	"network.view.disableBond": "Aus Bond entfernen",
 	"network.view.disconnected": "Getrennt",
 	"network.view.enableBond": "Zum Bond hinzufügen",

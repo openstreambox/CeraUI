@@ -17,7 +17,7 @@
 import { m } from '@ceraui/i18n/svelte';
 import type { IngestLink } from '$lib/components/custom/ingest-link-view';
 import LinkStandbyBadge from '$lib/components/custom/LinkStandbyBadge.svelte';
-import { isStandbyRow } from '$lib/streaming/link-standby';
+import { isStandbyRow, linkShare, STANDBY_SHARE } from '$lib/streaming/link-standby';
 
 import { formatBitrate } from './bitrate-display';
 import CompactRate from './CompactRate.svelte';
@@ -32,10 +32,16 @@ interface Props {
 const { bitrateKbps, bitrateMeasured = false, rows, feed }: Props = $props();
 
 // Standby only on a fresh feed: the stale and waiting states keep their own verdict.
-const standby = $derived(feed === 'fresh'
-	? rows.map(({ link }) => isStandbyRow(link, { links: rows.map((row) => row.link) }))
-	: []);
-const carrying = $derived(rows.map(({ link }, i) => !standby[i] && (link.bitrate_bps ?? 0) > 0));
+const bond = $derived({ links: rows.map((row) => row.link) });
+const standby = $derived(feed === 'fresh' ? rows.map(({ link }) => isStandbyRow(link, bond)) : []);
+// Not standby and sending no stream data, as Network's "No stream data" line: the backend
+// saw its counter stand still, or it moves nothing, or only keepalives while the sender
+// does not count it as connected.
+const noData = $derived(rows.map(({ link }, i) => !standby[i] && (
+	link.bitrate_bps === 0 || link.carrying === false ||
+	(link.weight_percent <= 0 && (linkShare(link, bond) ?? 1) < STANDBY_SHARE))));
+const carrying = $derived(rows.map(({ link }, i) =>
+	!standby[i] && !noData[i] && (link.bitrate_bps ?? 0) > 0));
 const sending = $derived(feed === 'fresh' && rows.length > 0 && carrying.every(Boolean));
 // A standby link is ready, not a fault: the stream sends and the dot stays green.
 const sendingWithStandby = $derived(!sending && feed === 'fresh' && rows.length > 0 &&
@@ -49,7 +55,7 @@ const verdict = $derived.by(() => {
 		case 'fresh':
 			if (rows.length === 0) return m["live.glance.empty"]();
 			if (sending) return rows.length === 1 ? m["live.glance.linkSending"]() : m["live.glance.allSending"]();
-			if (rows.some(({ link }, i) => !standby[i] && link.bitrate_bps === 0)) return m["live.glance.linkNoData"]();
+			if (noData.some(Boolean)) return m["live.glance.linkNoData"]();
 			if (sendingWithStandby) return m["live.glance.standbyReady"]();
 			return m["live.glance.down"]();
 	}

@@ -1960,7 +1960,7 @@
 	"network.view.share": "비중",
 	"network.view.headroom": "여유",
 	"network.view.standby": "대기",
-	"network.view.linkReadingsBody": "비중: 보낸 데이터에서 차지하는 비율. 여유: 송신기의 선택 점수로, 쓰이지 않는 링크일수록 높음. 대기: 연결됨, 예비로 대기 중.",
+	"network.view.linkReadingsBody": "비중: 보낸 데이터에서 차지하는 비율. 여유: 송신기의 선택 점수로, 쓰이지 않는 링크일수록 높음. 대기: 연결되어 있고 언제든 쓸 수 있는 예비 링크.",
 	"network.view.disableBond": "본딩에서 제외",
 	"network.view.disconnected": "연결 해제됨",
 	"network.view.enableBond": "본딩에 추가",

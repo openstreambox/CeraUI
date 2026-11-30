@@ -493,7 +493,7 @@
 	"live.ingest.alert": "Latência crescente em um ou mais links",
 	"live.ingest.ariaLabel": "Estatísticas de ingestão",
 	"live.ingest.avg": "Méd",
-	"live.ingest.contribution": "Contribuição",
+	"live.ingest.contribution": "Parcela",
 	"live.ingest.degraded": "Degradando",
 	"live.ingest.done": "Concluído",
 	"live.ingest.drops": "Quedas",

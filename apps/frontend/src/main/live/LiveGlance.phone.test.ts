@@ -21,7 +21,13 @@ import LiveGlance from "./LiveGlance.svelte";
 import PhoneBitrateControl from "./PhoneBitrateControl.svelte";
 
 function telemetry(
-	links: { iface: string; weight: number; bps?: number; stale?: boolean }[],
+	links: {
+		iface: string;
+		weight: number;
+		bps?: number;
+		stale?: boolean;
+		carrying?: boolean;
+	}[],
 ) {
 	const frame: LinkTelemetryMessage = {
 		links: links.map((l, i) => ({
@@ -33,6 +39,7 @@ function telemetry(
 			weight_percent: l.weight,
 			bitrate_bps: l.bps,
 			stale: l.stale ?? false,
+			...(l.carrying === undefined ? {} : { carrying: l.carrying }),
 		})),
 	};
 	return projectIngestLinks(frame.links);
@@ -138,6 +145,39 @@ describe("LiveGlance", () => {
 		);
 		expect(container.querySelector("[data-testid=link-standby]")).toBeNull();
 		expect(screen.getAllByRole("listitem")[1]?.textContent).toContain("0 kbps");
+	});
+
+	it("keepalives on a link the sender does not count as connected are not sending", () => {
+		const { container } = render(LiveGlance, {
+			props: {
+				feed: "fresh",
+				rows: telemetry([
+					{ iface: "usb0", weight: 60, bps: 4_000_000 },
+					{ iface: "wlan0", weight: 40, bps: 20_000 },
+					{ iface: "eth0", weight: 0, bps: 320 },
+				]),
+			},
+		});
+		expect(screen.getByRole("status").textContent?.trim()).toBe(
+			en.live.glance.linkNoData,
+		);
+		expect(container.textContent).not.toContain(en.live.glance.allSending);
+		expect(container.textContent).not.toContain(en.live.glance.standbyReady);
+	});
+
+	it("a link whose counter stood still reads as carrying no data, as on Network", () => {
+		render(LiveGlance, {
+			props: {
+				feed: "fresh",
+				rows: telemetry([
+					{ iface: "usb0", weight: 50, bps: 3_000_000 },
+					{ iface: "wlan0", weight: 50, bps: 900_000, carrying: false },
+				]),
+			},
+		});
+		expect(screen.getByRole("status").textContent?.trim()).toBe(
+			en.live.glance.linkNoData,
+		);
 	});
 
 	it("a no-data link outranks a reserve link in the verdict", () => {
