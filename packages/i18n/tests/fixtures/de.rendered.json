@@ -906,7 +906,7 @@
 	"network.view.staleHint": "Kürzlich keine Aktualisierung empfangen",
 	"network.view.telemetry": "Verbindungstelemetrie",
 	"network.view.telemetryLoading": "Link-Telemetrie wird geladen…",
-	"network.view.totalBandwidth": "Gesamtbandbreite",
+	"network.view.totalBandwidth": "Gesamter Verkehr",
 	"network.view.wifi": "WLAN",
 	"network.view.wiredDisableBody": "Damit wird die Verbindung nur aus dem Bonding-Pool entfernt. Die Schnittstelle bleibt verbunden – Geräteverwaltung, SSH und LAN-Zugriff funktionieren weiterhin. Läuft gerade ein Stream, sinkt dessen verfügbare Bandbreite.",
 	"network.view.wiredDisableTitle": "Ethernet aus dem Bonding ausschließen?",

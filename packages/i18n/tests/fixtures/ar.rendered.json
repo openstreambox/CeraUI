@@ -906,7 +906,7 @@
 	"network.view.staleHint": "لم يتم استلام تحديث مؤخرًا",
 	"network.view.telemetry": "قياس عن بعد للرابط",
 	"network.view.telemetryLoading": "جارٍ تحميل قياسات الروابط…",
-	"network.view.totalBandwidth": "إجمالي النطاق الترددي",
+	"network.view.totalBandwidth": "كل حركة البيانات",
 	"network.view.wifi": "WiFi",
 	"network.view.wiredDisableBody": "هذا يزيل الوصلة من مجموعة التجميع فقط. تبقى الواجهة متصلة — وتستمر إدارة الجهاز وSSH والوصول إلى الشبكة المحلية في العمل. وإذا كان هناك بث جارٍ، فسينخفض عرض النطاق المتاح له.",
 	"network.view.wiredDisableTitle": "استبعاد إيثرنت من التجميع؟",
