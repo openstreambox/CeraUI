@@ -329,6 +329,10 @@ const activeNetworkType = $derived(
 );
 
 const supportedNetworkModes = $derived(modem.network_type?.supported ?? []);
+// This modem's firmware hangs on a network-type write, so the device restarts
+// it right after one (the device decides, per model and firmware). Said before
+// the save, not discovered after it.
+const networkTypeRestarts = $derived(modem.network_type_restart === true);
 
 function networkModeLabel(mode: string): string {
 	return networkModeOperatorLabel(
@@ -691,6 +695,16 @@ async function handleSave() {
 		saveExpected = undefined;
 		saveRefusal = result.error ?? 'write_failed';
 		saveRefusedAt = Date.now();
+		return;
+	}
+	// The device restarted the modem to apply its network type. It leaves the
+	// roster for about two minutes, so no echo will confirm this save; the type
+	// it comes back with is checked by the device, which says if it differs.
+	if (result?.restarting) {
+		saveExpected = undefined;
+		confirmOperation(configKey);
+		toast.success(m["network.modem.networkTypeRestarting"]());
+		open = false;
 		return;
 	}
 	// Release the echo baseline to the server-APPLIED (post-clamp) config, never
@@ -1644,6 +1658,13 @@ const powerReading = $derived(radioPowerReading(modem.radio_power));
 					</Select.Root>
 				{/snippet}
 			</CapabilitySection>
+			{#if networkTypeRestarts}
+				<p
+					class="text-muted-foreground -mt-2 text-xs"
+					data-testid="modem-network-type-restart-note">
+					{m["network.modem.networkTypeRestart"]()}
+				</p>
+			{/if}
 
 			<!-- ── Roaming toggle ──────────────────────────────────────────────── -->
 			<div class="bg-muted/40 flex items-center justify-between gap-3 rounded-lg border p-3">

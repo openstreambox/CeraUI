@@ -1408,6 +1408,9 @@ async function registerModem(id: number) {
 		home_network: simInfo?.["sim.properties.operator-code"],
 		...(model !== undefined ? { model } : {}),
 		...(manufacturer !== undefined ? { manufacturer } : {}),
+		...(modemInfo["modem.generic.revision"]?.trim()
+			? { firmware: modemInfo["modem.generic.revision"].trim() }
+			: {}),
 		network_type: networkType,
 		...(radioModes !== undefined ? { radio_modes: radioModes } : {}),
 		...(simPresence !== "unknown" ? { sim_presence: simPresence } : {}),

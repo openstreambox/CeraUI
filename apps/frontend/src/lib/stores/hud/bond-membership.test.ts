@@ -159,3 +159,27 @@ it("a translated IPv6-only modem renders as one modem with its own signal and ra
 	});
 	expect(result.unbondedCount).toBe(0);
 });
+
+describe("a modem's data function nobody describes is still a modem link", () => {
+	it("is never typed or named as Ethernet", () => {
+		// Measured: ModemManager lost the FM350, its RNDIS interface
+		// stayed, and the HUD read it as "Ethernet (1314)".
+		const netif: NetifMessage = {
+			enx000011121314: {
+				ip: "192.0.2.7",
+				enabled: true,
+				tp: 0,
+				usb_modem_net: {
+					vendor: "Fibocom Wireless Inc.",
+					model: "FM350-GL",
+					vid_pid: "0e8d:7127",
+					kind: "modem-net",
+				},
+			},
+		};
+		const bond = buildBond(undefined, undefined, netif, false, false, false);
+		expect(
+			bond.links.map(({ id, type, label }) => ({ id, type, label })),
+		).toEqual([{ id: "enx000011121314", type: "modem", label: "FM350-GL" }]);
+	});
+});
