@@ -136,7 +136,7 @@ import {
 } from "./disruptive-action-reservation.ts";
 import {
 	activeImageAptSource,
-	dpkgJournalPending,
+	dpkgInterrupted,
 	imageAptSourceArgs,
 	imageAptSourceInUse,
 	imageAptSourceMode,
@@ -1460,7 +1460,7 @@ let dpkgInterruptedLogged = false;
  * would refuse the transaction and the installed state is not settled.
  */
 function imageSourceDpkgInterrupted(): boolean {
-	if (activeImageAptSource() === undefined || !dpkgJournalPending()) {
+	if (activeImageAptSource() === undefined || !dpkgInterrupted()) {
 		dpkgInterruptedLogged = false;
 		return false;
 	}
@@ -1528,7 +1528,7 @@ export type SoftwareUpdateError =
 	| "discovery_failed"
 	| "captive_portal"
 	// An image with its own apt source: the refresh did not reach both suites,
-	// or dpkg's journal holds an unfinished run.
+	// or an earlier dpkg run was left unfinished.
 	| "refresh_failed"
 	| "dpkg_interrupted"
 	| true
@@ -1653,7 +1653,7 @@ function checkForSoftwareUpdates(
 				return;
 			}
 			if (imageSourceDpkgInterrupted()) {
-				failCurrentCheck("discovery_failed");
+				failCurrentCheck("dpkg_interrupted");
 				deliver("dpkg_interrupted", aptGetUpdateFailures);
 				return;
 			}
@@ -1862,7 +1862,7 @@ export async function runUpdateDiscoveryAndReport(
 			return "discovery_failed";
 		}
 		if (imageSourceDpkgInterrupted()) {
-			failCurrentCheck("discovery_failed");
+			failCurrentCheck("dpkg_interrupted");
 			return "dpkg_interrupted";
 		}
 		// Never discovery over cached lists on an image with its own source.

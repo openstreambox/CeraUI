@@ -2851,6 +2851,7 @@
 	"settings.updates.checkFailed.repos_unreachable": "O dispositivo não conseguiu acessar todos os servidores de pacotes por nenhuma conexão, então não iniciou a verificação. Verifique a conexão de rede e tente novamente.",
 	"settings.updates.checkFailed.whatFailed": "{ifname} {family}: {host}, {state}",
 	"settings.updates.checkFailed.captive_portal": "Esta rede pede login primeiro. Abra a página de login dela em um navegador, conclua o login e verifique de novo.",
+	"settings.updates.checkFailed.dpkg_interrupted": "Uma instalação de pacotes anterior não terminou, então o dispositivo não consegue procurar atualizações. Reinicie o dispositivo para concluí-la e verifique novamente.",
 	"settings.updates.reachability.ipv4Only": "Os repositórios responderam apenas por IPv4.",
 	"settings.updates.reachability.ipv6Only": "Os repositórios responderam apenas por IPv6.",
 	"settings.updates.reachability.captivePortal": "Uma página de login respondeu no lugar dos repositórios de pacotes.",

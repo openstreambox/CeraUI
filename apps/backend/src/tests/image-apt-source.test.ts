@@ -22,6 +22,7 @@ import {
 import {
 	activeImageAptSource,
 	dpkgJournalPending,
+	dpkgPackagesUnfinished,
 	IMAGE_APT_SOURCE_POLICY,
 	IMAGE_APT_TOKEN_MIN,
 	imageAptSourceIndexes,
@@ -791,6 +792,49 @@ describe("clock and dpkg state", () => {
 		expect(dpkgJournalPending()).toBe(true);
 	});
 
+	it("sees a package dpkg --audit lists in dpkg's status file", async () => {
+		const dir = await tempDir();
+		setDpkgUpdatesDirForTest(path.join(dir, "updates"));
+		const status = path.join(dir, "status");
+		// No status file (not a dpkg system) is not an unfinished run.
+		expect(dpkgPackagesUnfinished()).toBe(false);
+		const stanza = (name: string, state: string) =>
+			`Package: ${name}\nStatus: ${state}\nVersion: 1\n`;
+		await writeFile(
+			status,
+			[
+				stanza("done", "install ok installed"),
+				stanza("held", "hold ok installed"),
+				stanza("removed", "deinstall ok config-files"),
+				stanza("purged", "purge ok not-installed"),
+			].join("\n"),
+		);
+		expect(dpkgPackagesUnfinished()).toBe(false);
+		for (const state of [
+			"install ok unpacked",
+			"install ok half-installed",
+			"install ok half-configured",
+			"install ok triggers-pending",
+			"install ok triggers-awaited",
+			"install reinstreq installed",
+		]) {
+			await writeFile(
+				status,
+				[stanza("done", "install ok installed"), stanza("left", state)].join(
+					"\n",
+				),
+			);
+			expect({ state, unfinished: dpkgPackagesUnfinished() }).toEqual({
+				state,
+				unfinished: true,
+			});
+		}
+		// An unreadable status file counts as unfinished.
+		await rm(status);
+		await mkdir(status);
+		expect(dpkgPackagesUnfinished()).toBe(true);
+	});
+
 	it("knows when a refresh reached both suites", () => {
 		useImageSource();
 		const source = activeImageAptSource();
@@ -1236,13 +1280,51 @@ W: Some index files failed to download. They have been ignored, or old ones used
 				"dpkg_interrupted",
 			);
 			expect(box.commands).toEqual([]);
-			expect(getUpdateState()).toMatchObject({ kind: "check_failed" });
+			expect(getUpdateState()).toMatchObject({
+				kind: "check_failed",
+				reason: "dpkg_interrupted",
+			});
 			expect(warn.mock.calls.map(([message]) => message)).toContain(
 				"Package updates refused: an earlier dpkg run was interrupted; run dpkg --configure -a",
 			);
 			// `dpkg --configure -a` empties the journal: the next check runs.
 			await rm(path.join(box.dir, "updates", "0001"));
 			expect(await quietly(() => runSoftwareUpdateCheck())).toBe(null);
+		} finally {
+			warn.mockRestore();
+			box.cleanup();
+		}
+	});
+
+	it("refuses over a package an interrupted run left unpacked, with an empty journal", async () => {
+		useImageSource();
+		const box = await capableBox({ nothing: true });
+		await mkdir(path.join(box.dir, "updates"));
+		const status = path.join(box.dir, "status");
+		const libfoo = (state: string) =>
+			writeFile(status, `Package: libfoo\nStatus: ${state}\nVersion: 2\n`);
+		const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+		try {
+			await libfoo("install ok installed");
+			expect(await quietly(() => runSoftwareUpdateCheck())).toBe(null);
+			expect(getUpdateState()).toMatchObject({ kind: "idle" });
+			// dpkg was stopped after unpacking: its journal is empty again, and
+			// only the status file shows the package still waits to be configured.
+			box.commands.length = 0;
+			await libfoo("install ok unpacked");
+			expect(await runSoftwareUpdateCheck()).toBe("dpkg_interrupted");
+			expect(await runUpdateDiscoveryAndReport(REFRESH)).toBe(
+				"dpkg_interrupted",
+			);
+			expect(box.commands).toEqual([]);
+			expect(getUpdateState()).toMatchObject({
+				kind: "check_failed",
+				reason: "dpkg_interrupted",
+			});
+			// `dpkg --configure -a` configures it: the next check runs.
+			await libfoo("install ok installed");
+			expect(await quietly(() => runSoftwareUpdateCheck())).toBe(null);
+			expect(getUpdateState()).toMatchObject({ kind: "idle" });
 		} finally {
 			warn.mockRestore();
 			box.cleanup();
