@@ -40,6 +40,8 @@ interface ActivationIntent {
 	simReadable: boolean;
 	lateConfigPending: boolean;
 	lateConfigRunning: boolean;
+	/** When this registration appeared (`deps.now()` time base). */
+	armedAt: number;
 }
 
 export interface ModemReadyActivationDeps {
@@ -92,34 +94,67 @@ const defaultDeps: ModemReadyActivationDeps = {
 let deps = defaultDeps;
 const intents = new Map<ModemId, ActivationIntent>();
 interface DialStamp {
+	/** When the dial started (`deps.now()` time base). */
 	readonly at: number;
 	/** NetworkManager reported this dial's activation as successful. */
 	connected: boolean;
+	/** Registrations in a row that appeared within COOLDOWN_MS of a dial. */
+	readonly quickReturns: number;
 }
 // Physical identities outlive MM indices and authoritative remove/re-add edges.
 const lastDispatch = new Map<string, DialStamp>();
 /*
-  The first activation of a new registration waits COOLDOWN_MS after the last
-  dial on the same physical modem, so a modem that drops off USB because of a
-  dial is not dialled again on every re-enumeration. When that last dial
-  connected, the dial did not take the modem down: a module that restarted by
-  itself afterwards (a firmware reset, an attach refusal the modem recovered
-  from) only waits COOLDOWN_AFTER_CONNECTED_MS. A failed dial, a dial whose
-  outcome is unknown (dead-bearer reconnect) and a takeover keep COOLDOWN_MS.
+  WAIT BEFORE THE FIRST ACTIVATION OF A NEW REGISTRATION.
+
+  The first activation waits COOLDOWN_MS after the start of the last dial on
+  the same physical modem, so a modem that drops off USB because of a dial is
+  not dialled again on every re-enumeration.
+
+  When that last dial connected, the modem was usable after it, so a module
+  that restarted afterwards (a firmware reset, an attach refusal it recovered
+  from) waits RETURN_DELAYS_MS instead: 30 s, then 60, 120, 240 and 300 s for
+  each further registration that appears within COOLDOWN_MS of the previous
+  dial. A modem that drops seconds after every connected dial (for example a
+  brownout once it transmits) is back at 300 s after four quick returns, and
+  stays there while it keeps returning that fast. A registration that appears
+  COOLDOWN_MS or more after the last dial starts the ladder again.
+
+  A failed dial, a dial whose outcome is unknown (nmcli timed out, a
+  dead-bearer reconnect) and a takeover keep COOLDOWN_MS.
 */
 const COOLDOWN_MS = 300_000;
-const COOLDOWN_AFTER_CONNECTED_MS = 30_000;
+const RETURN_DELAYS_MS = [
+	30_000,
+	60_000,
+	120_000,
+	240_000,
+	COOLDOWN_MS,
+] as const;
 
-function stampDial(key: string): DialStamp {
-	const stamp = { at: deps.now(), connected: false };
+/** Stamp a dial; a first activation passes its registration's arm time. */
+function stampDial(key: string, armedAt?: number): DialStamp {
+	const previous = lastDispatch.get(key);
+	const quickReturns =
+		previous === undefined
+			? 0
+			: armedAt === undefined
+				? previous.quickReturns
+				: armedAt - previous.at < COOLDOWN_MS
+					? previous.quickReturns + 1
+					: 0;
+	const stamp = { at: deps.now(), connected: false, quickReturns };
 	lastDispatch.set(key, stamp);
 	return stamp;
 }
 
 function activationCooldown(key: string, takeover: boolean): number {
-	return !takeover && lastDispatch.get(key)?.connected === true
-		? COOLDOWN_AFTER_CONNECTED_MS
-		: COOLDOWN_MS;
+	const previous = lastDispatch.get(key);
+	if (takeover || previous?.connected !== true) return COOLDOWN_MS;
+	return (
+		RETURN_DELAYS_MS[
+			Math.min(previous.quickReturns, RETURN_DELAYS_MS.length - 1)
+		] ?? COOLDOWN_MS
+	);
 }
 
 /*
@@ -202,6 +237,7 @@ export function armModemReadyActivation(id: ModemId): void {
 		simReadable: false,
 		lateConfigPending: false,
 		lateConfigRunning: false,
+		armedAt: deps.now(),
 	});
 }
 
@@ -585,7 +621,7 @@ async function takeOver(
 		if (!current()) return { confirmed: true, value: undefined };
 		// No await between consumption and dispatch; failure never rearms it.
 		intent.state = "consumed";
-		const stamp = stampDial(key);
+		const stamp = stampDial(key, intent.armedAt);
 		const result = await deps
 			.connect(uuid, 45, undefined, undefined, device)
 			.catch(() => false);
@@ -733,7 +769,7 @@ export async function runModemReadyActivations(
 					return;
 				// No await between consumption and dispatch; failure never rearms it.
 				intent.state = "consumed";
-				const stamp = stampDial(key);
+				const stamp = stampDial(key, intent.armedAt);
 				const result = await deps.connect(uuid, 45);
 				if (result === true) stamp.connected = true;
 				const currentModem = getModem(id);
