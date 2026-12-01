@@ -951,6 +951,12 @@ html[data-theme='eink'] *::after {
 	background-color: var(--primary-foreground);
 }
 
+/* Mirror the size-specific checked offset from the CLI-managed switch.
+   This unlayered rule takes precedence over its Tailwind utilities. */
+[data-slot='switch-thumb'][data-state='checked']:dir(rtl) {
+	translate: calc(-100% + 2px) 0;
+}
+
 [data-slot='checkbox'][data-state='unchecked'] {
 	border-color: var(--switch-off);
 	background-color: color-mix(in oklab, var(--switch-off) 14%, transparent);
