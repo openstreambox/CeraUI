@@ -327,7 +327,10 @@ const SUMMARY =
 			<GripVertical aria-hidden="true" class="size-4" />
 		</button>
 		{@render kindIcon(kind)}
-		<span class="min-w-0 flex-1 truncate text-sm">{kindName(kind)}</span>
+		<!-- Wraps, never truncates: on a 320 px phone the row leaves the name about
+		     70 px, and the arrows stack below 15rem of list width to give it that. -->
+		<span class="min-w-0 flex-1 text-sm wrap-break-word">{kindName(kind)}</span>
+		<div class="flex shrink-0 @max-[15rem]/policy-order:flex-col">
 		<Button
 			variant="ghost"
 			size="icon-sm"
@@ -350,6 +353,7 @@ const SUMMARY =
 		>
 			<ArrowDown aria-hidden="true" />
 		</Button>
+		</div>
 		</div>
 	</li>
 {/snippet}
@@ -474,7 +478,7 @@ const SUMMARY =
 												>
 													{tierName(g, groups.length)}
 												</h4>
-												<ul class="flex flex-col px-0.5 pb-1 sm:px-1">
+												<ul class="@container/policy-order flex flex-col px-0.5 pb-1 sm:px-1">
 													{#each group.kinds as kind, r (kind)}
 														{@render orderRow(kind, group.start + r, r > 0)}
 													{/each}
