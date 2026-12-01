@@ -209,13 +209,17 @@ export async function updateGw(
 			return false;
 		}
 	};
+	// The netdev and address a candidate was read with. Eligibility and probe
+	// exclusions are the roster's question, admitted once at the first route write.
+	const sameNetdev = (candidate: (typeof candidates)[number]) =>
+		deps.interfaces()[candidate.name]?.ip === candidate.ip &&
+		netdevs.get(candidate.name)?.() === true;
 	const isCurrent = (candidate: (typeof candidates)[number]) => {
-		const live = deps.interfaces()[candidate.name];
 		const current =
-			live?.ip === candidate.ip &&
-			deviceBoundProbeExclusionReason(live) === undefined &&
-			eligibleNow(candidate.name) &&
-			netdevs.get(candidate.name)?.() === true;
+			sameNetdev(candidate) &&
+			deviceBoundProbeExclusionReason(deps.interfaces()[candidate.name]) ===
+				undefined &&
+			eligibleNow(candidate.name);
 		if (!current) invalidated = true;
 		return current;
 	};
@@ -300,8 +304,12 @@ export async function updateGw(
 		if (!current()) return replaced();
 		try {
 			const family = election.family ?? 4;
+			// Admitted once on the roster, the route transaction and its rollback
+			// stop only for a replaced netdev, not for a later eligibility change.
 			await interfaceEffect(current, () =>
-				deps.installRoute(goodIf, family, currentRoster, current),
+				deps.installRoute(goodIf, family, currentRoster, () =>
+					sameNetdev(elected),
+				),
 			);
 			if (deps.routeRunner)
 				await naturalUplinkRecovery(deps.routeRunner).observeOwnership();
