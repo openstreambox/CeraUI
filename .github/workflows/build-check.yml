@@ -4,7 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    # osb/integration: fork PRs get the same functional E2E and visual subset
+    # as upstream PRs, so browser-test drift shows up on the PR that causes it.
+    branches: [main, osb/integration]
 
 env:
   NODE_VERSION: "26"
