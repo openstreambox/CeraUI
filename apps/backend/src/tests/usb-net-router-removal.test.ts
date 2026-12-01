@@ -704,7 +704,7 @@ test("discarding a retired dongle's pending NetworkManager gateway leaves the re
 	const gateway = Promise.withResolvers<string>();
 	const transfers: string[] = [];
 	const deps: RouterAdminProbeDeps = {
-		isRealDevice: async () => true,
+		canManageModems: async () => true,
 		runIpRouteShowDefault: async () => "default via 192.168.1.1 dev eth0",
 		readInterfaceGateway: (ifname) => {
 			started.resolve(ifname);
