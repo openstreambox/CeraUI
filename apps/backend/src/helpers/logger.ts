@@ -13,7 +13,7 @@ import {
 } from "./srt-secret-redaction.ts";
 import {
 	isStreamIdKey,
-	redactLabelledStreamIds,
+	labelledStreamIdLineSpans,
 	retainedStreamIdSpans,
 } from "./stream-id-secret.ts";
 
@@ -350,18 +350,20 @@ export function redactKeyValueText(text: string): string {
 
 /**
  * Every text rule, so nothing is left behind. Held values (SRT passphrases,
- * stream IDs) and secret-key values (the shared lexer) are both found on the
- * original text and replaced as one set of spans: a held value with a space
- * in it isn't cut by a key rule, and a held value that happens to be a key's
- * name can't hide that key. The labelled stream-ID lines and the older SRT
- * field patterns run after, on text whose values the lexer already masked
- * (those patterns can end a value at an escaped quote or a line break inside
- * it). The logger writes with this and the log viewer reads with it.
+ * stream IDs), labelled stream-ID lines and their continuations, and
+ * secret-key values (the shared lexer) are all found on the original text and
+ * replaced as one set of spans: a held value with a space in it isn't cut by a
+ * key rule, a held value that happens to be a key's name can't hide that key,
+ * and a line-ending opener is still seen when its continuation lines are
+ * decided. The older SRT field patterns run after, on text whose values the
+ * lexer already masked (they can end a value at an escaped quote inside it).
+ * The logger writes with this and the log viewer reads with it.
  */
 export function redactTextSecrets(text: string): string {
 	const held = [
 		...retainedSrtPassphraseSpans(text),
 		...retainedStreamIdSpans(text),
+		...labelledStreamIdLineSpans(text),
 	].map((span) => ({ ...span, marker: REDACTED, key: false }));
 	const keys = secretValueSpans(text, TEXT_RULES).map((span) => ({
 		...span,
@@ -394,7 +396,7 @@ export function redactTextSecrets(text: string): string {
 	}
 	flush();
 	out += text.slice(position);
-	return redactNamedSrtPassphrases(redactLabelledStreamIds(out));
+	return redactNamedSrtPassphrases(out);
 }
 
 /**

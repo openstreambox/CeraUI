@@ -153,7 +153,9 @@ function tokenQuote(text: string, index: number): string | undefined {
 function endsValue(text: string, at: number, uri: boolean): boolean {
 	const char = text.charAt(at);
 	if (/\s/.test(char) || (uri && char === "#")) return true;
-	return char === "&" && /^&[\w.-]+=/.test(text.slice(at, at + 130));
+	// A parameter name may be percent-encoded (`display%20mode`); an entity
+	// (`&#45;`, `&amp;`) has no `=` before its `;`.
+	return char === "&" && /^&[^\s&=#;]{1,128}=/.test(text.slice(at, at + 131));
 }
 
 /** A `key=` value at `start`; returns where reading resumes. */
@@ -169,6 +171,19 @@ function readAssignment(
 	const { text } = view;
 	const marker = rules.marker(key);
 	const delimiter = { test: (at: number) => endsValue(text, at, uri) };
+	// A value quoted with escaped quotes (`key=\"one two\"`, prose inside a
+	// string the record was not split from) runs to its escaped closing quote.
+	if (text.startsWith('\\"', start)) {
+		const close = text.indexOf('\\"', start + 2);
+		const end = close === -1 ? text.length : close + 2;
+		const content = text.slice(start + 2, close === -1 ? end : close);
+		if (close !== -1 && MASKED_VALUE.test(content)) return end;
+		spans.push({
+			...sourceOf(view, start, end),
+			marker: close === -1 ? `\\"${marker}` : `\\"${marker}\\"`,
+		});
+		return end;
+	}
 	if (text[start] === '"' || text[start] === "'") {
 		let close = -1;
 		let content = "";
@@ -210,6 +225,19 @@ function readAssignment(
 }
 
 /**
+ * The secret key `name` names, if any: the name itself, or its last dotted
+ * segment (`cfg.streamid`, `wifi.psk`), which is the field the value belongs to.
+ */
+function secretKey(rules: SecretTextRules, name: string): string | undefined {
+	if (name === "") return undefined;
+	if (rules.isSecretKey(name)) return name;
+	const last = name.slice(name.lastIndexOf(".") + 1);
+	return last !== name && last !== "" && rules.isSecretKey(last)
+		? last
+		: undefined;
+}
+
+/**
  * `assignments` applies to this level only: strings decoded inside it are read
  * with the rules' own setting again.
  */
@@ -226,8 +254,14 @@ function readView(
 			let keyStart = index;
 			while (keyStart > 0 && /[\w.-]/.test(text.charAt(keyStart - 1)))
 				keyStart--;
-			const key = text.slice(keyStart, index);
-			if (key !== "" && rules.isSecretKey(key)) {
+			// A key right after an escape such as `\n` (a split message's serialized
+			// line break) doesn't include the escape's letter.
+			const raw = text.slice(keyStart, index);
+			const key =
+				text.charAt(keyStart - 1) === "\\" && /^[nrtbf]./.test(raw)
+					? (secretKey(rules, raw) ?? secretKey(rules, raw.slice(1)))
+					: secretKey(rules, raw);
+			if (key !== undefined) {
 				const uri = keyStart > 0 && "?&".includes(text.charAt(keyStart - 1));
 				index = readAssignment(
 					view,
@@ -251,8 +285,8 @@ function readView(
 			return;
 		}
 		const next = string.close + 1;
-		const key = string.content.text;
-		if (rules.isSecretKey(key)) {
+		const key = secretKey(rules, string.content.text);
+		if (key !== undefined) {
 			// A JSON field: any JSON whitespace around the colon, then a value.
 			let cursor = next;
 			while (/[ \t\n\r]/.test(text.charAt(cursor))) cursor++;

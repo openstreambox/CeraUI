@@ -73,11 +73,13 @@ quote is then read again as that string's content.
   that crosses a key's value is masked with it as one span.
 - The viewer (query, around, follow) projects with `toViewerEntry`, which runs
   the logger's text rules (`redactTextSecrets`); the logger writes with the
-  same function. Held values (SRT passphrases, stream IDs) and the lexer's
-  secret-key values are found on the original text and replaced as one set of
-  spans, so a held value with a space in it isn't cut and a held value that is
-  a key's name can't hide that key. The labelled stream-ID lines and the older
-  SRT field patterns run after, on text the lexer already masked.
+  same function. Held values (SRT passphrases, stream IDs), labelled stream-ID
+  lines with their continuations, and the lexer's secret-key values are all
+  found on the original text and replaced as one set of spans: a held value
+  with a space in it isn't cut, a held value that is the name of a key the
+  lexer reads (`key=`, `"key":`) can't hide that key, and a line-ending opener
+  (`streamid={`) still marks its continuation lines. The older SRT field
+  patterns run after, on text the lexer already masked.
 - The fragment pass starts when the text before the first unescaped quote holds
   an escaped quote, and follows up to 32 escaping levels. At a fragment's own
   level it reads JSON fields only, not `key=` assignments, so decoding text that
@@ -87,9 +89,14 @@ quote is then read again as that string's content.
 
 Not covered: a split piece that starts inside a value, and an object or array
 under a sensitive key in unparsed text. Both are rare at journald's 48 KiB line
-limit. A held secret whose value is literally a marker word (`REDACTED`) makes
-the bundle refuse with `collision` once any marker is written; that fails
-closed.
+limit.
+Accepted, all over-masking or failing closed rather than leaking: a key right
+after `\n`, `\t` or another escape letter is read without that letter, so a
+literal path such as `C:\npsk=x` has its `x` masked exactly like a split
+message's serialized line break; literal text that only looks escaped
+(`path=\"C:\\qpsk=x\"`) can have a value masked after decoding; and a held
+secret whose value is literally a marker word (`REDACTED`) makes the bundle
+refuse with `collision` once any marker is written.
 Classifier fields `messageId`, `unitField` and `pid` stay internal;
 `toLogEntry` removes them at the wire boundary.
 

@@ -94,13 +94,9 @@ function namesFieldOnly(line: string, journal: boolean): boolean {
 	);
 }
 
-function redactLabelled(
-	text: string,
-	journal: boolean,
-	retained = true,
-): string {
+function redactLabelled(text: string, journal: boolean): string {
 	let continuation = false;
-	return (retained ? redactRetainedStreamIds(text) : text)
+	return redactRetainedStreamIds(text)
 		.split("\n")
 		.map((line) => {
 			// A pretty-printed labelled value can span the rest of the record.
@@ -141,11 +137,30 @@ function redactRetainedStreamIds(text: string): string {
 	return result;
 }
 /**
- * Only the labelled-record rule of {@link redactStreamIdText}, for callers that
- * replace retained IDs themselves (see {@link retainedStreamIdSpans}).
+ * The lines {@link redactStreamIdText}'s labelled-record rule would blank,
+ * decided on `text` as it is, for callers that replace retained IDs and other
+ * secrets themselves and merge these spans with theirs: the decision then sees
+ * every line-ending opener and continuation before anything is rewritten.
  */
-export function redactLabelledStreamIds(text: string): string {
-	return redactLabelled(text, false, false);
+export function labelledStreamIdLineSpans(
+	text: string,
+): Array<{ readonly start: number; readonly end: number }> {
+	const spans: Array<{ start: number; end: number }> = [];
+	let continuation = false;
+	let offset = 0;
+	for (const line of text.split("\n")) {
+		const start = offset;
+		offset += line.length + 1;
+		if (/^\s*at\s/.test(line)) continuation = false;
+		let blank: boolean;
+		if (LABEL.test(line) && !FRAME.test(line)) {
+			blank = continuation || !namesFieldOnly(line, false);
+			continuation = /[:[({]\s*$/.test(line);
+		} else blank = continuation;
+		if (blank && line.length > 0)
+			spans.push({ start, end: start + line.length });
+	}
+	return spans;
 }
 
 /** Where retained stream IDs occur in `text`, matched as whole tokens. */

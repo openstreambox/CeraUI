@@ -109,7 +109,7 @@ describe("secret text lexer", () => {
 	});
 
 	test("an escaped quote without an escaped key is no fragment", () => {
-		const text = String.raw`path=C:\npsk=ready label=\"OK\" done`;
+		const text = String.raw`path=C:\qpsk=ready label=\"OK\" done`;
 		expect(mask(text)).toBe(text);
 	});
 
@@ -119,7 +119,7 @@ describe("secret text lexer", () => {
 	});
 
 	test("an unrelated escaped field makes no prose out of a fragment", () => {
-		const text = String.raw`path=C:\npsk=ready label=\"OK\" cfg={\"mode\":\"OK\"}`;
+		const text = String.raw`path=C:\qpsk=ready label=\"OK\" cfg={\"mode\":\"OK\"}`;
 		expect(mask(text)).toBe(text);
 	});
 
@@ -138,6 +138,29 @@ describe("secret text lexer", () => {
 		);
 		expect(mask("srt://h?api_key=a1&mode=c")).toBe(
 			"srt://h?api_key=[M]&mode=c",
+		);
+	});
+
+	test("a key right after a serialized line break is read without the escape", () => {
+		expect(mask(String.raw`note\npsk=fixture-psk-2 next`)).not.toContain(
+			"fixture-psk-2",
+		);
+	});
+
+	test("a dotted key is read by its last segment", () => {
+		expect(mask(`cfg.streamid=${SECRET} next`)).toBe("cfg.streamid=[M] next");
+		expect(mask(`{"wifi.psk":"${SECRET}"}`)).toBe('{"wifi.psk":"[M]"}');
+	});
+
+	test("a percent-encoded parameter name after & stays its own parameter", () => {
+		expect(mask("srt://f?token=fixture-v&display%20mode=caller")).toBe(
+			"srt://f?token=[M]&display%20mode=caller",
+		);
+	});
+
+	test("a value in escaped quotes runs to the escaped closing quote", () => {
+		expect(mask(String.raw`cfg ssh_pass=\"fixture one two\" end`)).toBe(
+			String.raw`cfg ssh_pass=\"[M]\" end`,
 		);
 	});
 

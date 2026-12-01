@@ -20,6 +20,7 @@ import {
 	redactKeyValueText,
 } from "../helpers/logger.ts";
 import { setSrtPassphraseRedactionSource } from "../helpers/srt-secret-redaction.ts";
+import { setStreamIdRedactionSource } from "../helpers/stream-id-secret.ts";
 import {
 	getConfig,
 	getConfigFilePath,
@@ -295,6 +296,29 @@ describe("write time: the shared lexer runs before the older SRT patterns", () =
 		}) as { note: string };
 		expect(out.note).not.toContain("fixture-head");
 		expect(out.note).not.toContain("fixture-tail");
+	});
+
+	test("labelled stream-ID continuation lines are masked", () => {
+		for (const note of [
+			"streamid={\n  fixture-sid-tail\n}",
+			"cfg srt_streamid=[\n  'fixture-sid-list'\n]",
+			'cfg.streamid="fixture-sid-head\nfixture-sid-tail" ok',
+		]) {
+			const out = logRedact({ note }) as { note: string };
+			expect(out.note).not.toContain("fixture-sid");
+		}
+	});
+
+	test("a held stream ID equal to a label doesn't hide the labelled line", () => {
+		const previous = setStreamIdRedactionSource(() => ["streamid"]);
+		try {
+			const out = logRedact({ note: "cfg streamid: stale-sid-4" }) as {
+				note: string;
+			};
+			expect(out.note).not.toContain("stale-sid-4");
+		} finally {
+			setStreamIdRedactionSource(previous);
+		}
 	});
 
 	test("a passphrase field the older patterns don't name is masked", () => {
