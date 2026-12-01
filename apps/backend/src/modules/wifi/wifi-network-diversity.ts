@@ -86,7 +86,6 @@ import {
 	nmConnGetFields,
 	nmConnSetFields,
 	nmcliParseSep,
-	nmDeviceProp,
 	nmDevices,
 	nmScanDevice,
 } from "../network/network-manager.ts";
@@ -106,6 +105,7 @@ import {
 	getWifiInterfacesByMacAddress,
 	wifiScheduleScanRefresh,
 } from "./wifi-connections.ts";
+import { waitForWifiDeviceSettled } from "./wifi-device-settled.ts";
 import { isApMode, isConcurrentHotspot } from "./wifi-hotspot-types.ts";
 import type { SSID, WifiInterface } from "./wifi-interfaces.ts";
 import {
@@ -478,7 +478,15 @@ export class WifiNetworkDiversity {
 	}
 
 	private async writePriority(uuid: ConnectionUUID, priority: number) {
-		const ok = await this.deps.setPriority(uuid, priority);
+		// Choices recorded late (a busy radio, mid-discovery) and migration
+		// marks change a profile too.
+		const writing = noteWifiMutation("diversity-mark");
+		let ok: boolean;
+		try {
+			ok = await this.deps.setPriority(uuid, priority);
+		} finally {
+			writing();
+		}
 		const old = this.profiles.get(uuid);
 		if (ok && old) this.profiles.set(uuid, { ...old, priority });
 		return ok;
@@ -1075,39 +1083,6 @@ export function createLiveWifiNetworkDiversity(
 		now: () => Date.now(),
 		...overrides,
 	});
-}
-
-/** NetworkManager device states between "disconnected" and "activated", and "deactivating". */
-function deviceChanging(state: number): boolean {
-	return (state >= 40 && state <= 90) || state === 110;
-}
-
-/**
- * Resolves once NetworkManager reports `ifname` neither activating nor
- * deactivating, or once `maxMs` has passed, or when its state cannot be read.
- */
-export async function waitForWifiDeviceSettled(
-	ifname: string,
-	{
-		pollMs = 1_000,
-		maxMs = 60_000,
-		readState = async (name: string) => {
-			const fields = await nmDeviceProp(name, "GENERAL.STATE");
-			return Number.parseInt(fields?.[0] ?? "", 10);
-		},
-	}: {
-		pollMs?: number;
-		maxMs?: number;
-		readState?: (ifname: string) => Promise<number>;
-	} = {},
-): Promise<void> {
-	const deadline = Date.now() + maxMs;
-	for (;;) {
-		const state = await readState(ifname);
-		if (Number.isNaN(state) || !deviceChanging(state)) return;
-		if (Date.now() >= deadline) return;
-		await new Promise((resolve) => setTimeout(resolve, pollMs));
-	}
 }
 
 /**

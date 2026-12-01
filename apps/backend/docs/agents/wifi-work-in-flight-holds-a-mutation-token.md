@@ -29,12 +29,19 @@ still does that.
   borrowed AP leg's hand-back), superseded by a new transition or replaced.
   This covers starts from the procedure, the mode change and the boot restore.
 - **Automated actors take one only at the step that changes something**: the
-  diversity check's move and restore (and, when nmcli gives up, until
-  NetworkManager settles the device, at most 60 s), the reconciler's profile
-  actions and pending teardowns, the automated hybrid AP stop after a station
-  roam, and the boot restore's dispatched start. A pass that only reads, or a
-  restore that waits (setup marker, streaming), takes none: a token on every
-  discovery pass would make Wi-Fi look busy all the time.
+  diversity check's move, restore and priority marks (also a choice written
+  late because the radio was busy), the reconciler's profile actions and
+  pending teardowns, the automated hybrid AP stop after a station roam, the
+  boot restore's dispatched start, and the limited restore from its first
+  change (creating the AP interface, or its Up). A pass that only reads, or a
+  restore that waits (setup marker, streaming) or is refused before its Up,
+  takes none: a token on every discovery pass would make Wi-Fi look busy all
+  the time.
+- **When nmcli gives up, NetworkManager does not.** A diversity activation or
+  a limited restore Up that nmcli abandoned keeps a token until
+  `waitForWifiDeviceSettled` (`wifi-device-settled.ts`) sees the device
+  neither activating nor deactivating, at most 60 s on the monotonic clock. An
+  unreadable state keeps waiting.
 
 **Rules.** Take the token synchronously before the first await of the work it
 covers. Release it from a `finally` or a settlement callback, never on a

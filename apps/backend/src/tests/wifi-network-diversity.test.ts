@@ -45,7 +45,6 @@ import {
 	WIFI_DIVERSITY,
 	WIFI_DIVERSITY_TICK_MS,
 	WifiNetworkDiversity,
-	waitForWifiDeviceSettled,
 } from "../modules/wifi/wifi-network-diversity.ts";
 import { seedWifiRadios } from "./helpers/wifi-verified-radios.ts";
 
@@ -109,6 +108,8 @@ class World {
 	failPriority = new Set<string>();
 	/** Runs after each accepted priority write. */
 	afterPriority: (uuid: string) => void = () => {};
+	/** Runs inside each priority write, before it answers; it may hold it. */
+	duringPriority: (uuid: string) => void | Promise<void> = () => {};
 	/** Runs inside each activation, before it answers; it may hold the answer. */
 	duringActivate: (uuid: string) => void | Promise<void> = () => {};
 	diversity: WifiNetworkDiversity;
@@ -130,6 +131,7 @@ class World {
 			readLinks: async () => new Map(this.links),
 			readProfile: async (uuid) => this.profiles.get(uuid),
 			setPriority: async (uuid, priority) => {
+				await this.duringPriority(uuid);
 				if (this.failPriority.delete(uuid)) {
 					this.log.push(`failed priority ${uuid} ${priority}`);
 					return false;
@@ -288,7 +290,7 @@ describe("moving a radio back", () => {
 		await fallenBack(w);
 		w.onAir({ [N1]: 70, [N2]: 70 });
 		w.activateOk = false;
-		while (w.activations().length === 0) {
+		for (let i = 0; i < 30 && w.activations().length === 0; i++) {
 			await w.run(WIFI_DIVERSITY_TICK_MS);
 		}
 		expect(w.activations()).toEqual([
@@ -390,30 +392,34 @@ describe("moving a radio back", () => {
 		}
 	});
 
-	test("a device counts as settled once it is neither activating nor deactivating, or at the bound", async () => {
-		const states = [50, 70, 110, 100];
-		const seen: number[] = [];
-		await waitForWifiDeviceSettled("wlA", {
-			pollMs: 1,
-			readState: async () => {
-				const state = states.shift() ?? 100;
-				seen.push(state);
-				return state;
-			},
-		});
-		expect(seen).toEqual([50, 70, 110, 100]);
+	test("a choice written after the radio was busy holds a Wi-Fi mutation token for the write", async () => {
+		resetWifiMutationTokensForTests();
+		const open = () =>
+			wifiMutationSnapshot().outstanding.map((token) => token.source);
+		const during: [string, WifiMutationSource[]][] = [];
+		try {
+			const w = new World();
+			w.duringPriority = async (uuid) => {
+				await Promise.resolve();
+				await Promise.resolve();
+				during.push([uuid, open()]);
+			};
+			w.busyLock = true;
+			await w.diversity.recordChoice(A, A2);
+			// Deferred: nothing written yet, nothing counted.
+			expect(during).toEqual([]);
+			expect(wifiMutationSnapshot().generation).toBe(0);
 
-		let reads = 0;
-		await waitForWifiDeviceSettled("wlA", {
-			pollMs: 1,
-			maxMs: 5,
-			readState: async () => {
-				reads += 1;
-				return 50;
-			},
-		});
-		expect(reads).toBeGreaterThan(0);
-		expect(reads).toBeLessThan(1_000);
+			w.busyLock = false;
+			await w.run(WIFI_DIVERSITY_TICK_MS);
+			expect(during.length).toBeGreaterThan(0);
+			for (const [, sources] of during)
+				expect(sources).toEqual(["diversity-mark"]);
+			expect(w.profiles.get(A2)?.priority).toBe(MARK);
+			expect(open()).toEqual([]);
+		} finally {
+			resetWifiMutationTokensForTests();
+		}
 	});
 });
 

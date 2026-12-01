@@ -49,6 +49,7 @@ import {
 	reconcileWifiAdapterModes,
 	setWifiAdapterMode,
 } from "../modules/wifi/wifi-adapter-mode-transition.ts";
+import { cancelWifiAdapterReconciliation } from "../modules/wifi/wifi-adapter-reconcile-retry.ts";
 import { startHotspotForInterface } from "../modules/wifi/wifi-hotspot-activation.ts";
 import type { HotspotOutcomePublisher } from "../modules/wifi/wifi-hotspot-outcome.ts";
 import { advanceHotspotOperation } from "../modules/wifi/wifi-hotspot-readiness.ts";
@@ -57,6 +58,7 @@ import type {
 	WifiInterfaceWithHotspot,
 } from "../modules/wifi/wifi-hotspot-types.ts";
 import type { WifiInterface } from "../modules/wifi/wifi-interfaces.ts";
+import { clearWifiDiscoveryRetry } from "../modules/wifi/wifi-interfaces.ts";
 import {
 	resetWifiMutationTokensForTests,
 	wifiMutationSnapshot,
@@ -767,6 +769,8 @@ describe("boot reconciliation is idempotent and fail-soft", () => {
 
 	test("a restore holds a Wi-Fi mutation token while its start runs, and only then", async () => {
 		resetWifiMutationTokensForTests();
+		let restore: Promise<void> | undefined;
+		const answer = Promise.withResolvers<{ success: true }>();
 		const open = () =>
 			wifiMutationSnapshot().outstanding.map((token) => token.source);
 		try {
@@ -778,7 +782,6 @@ describe("boot reconciliation is idempotent and fail-soft", () => {
 
 			persistWifiAdapterMode(MAC, "hybrid");
 			const started = Promise.withResolvers<void>();
-			const answer = Promise.withResolvers<{ success: true }>();
 			const { deps } = makeDeps(
 				{ [MAC]: makeIface({ supportsApStaConcurrency: true }) },
 				{
@@ -788,7 +791,7 @@ describe("boot reconciliation is idempotent and fail-soft", () => {
 					},
 				},
 			);
-			const restore = reconcileWifiAdapterModes(deps, () => ({
+			restore = reconcileWifiAdapterModes(deps, () => ({
 				[MAC]: "hybrid",
 			}));
 			await started.promise;
@@ -798,6 +801,12 @@ describe("boot reconciliation is idempotent and fail-soft", () => {
 			await restore;
 			expect(open()).toEqual([]);
 		} finally {
+			// Drain the held start even when an assertion failed.
+			answer.resolve({ success: true });
+			await restore;
+			// The fake start leaves the row in station mode, which arms a retry.
+			cancelWifiAdapterReconciliation();
+			clearWifiDiscoveryRetry();
 			resetWifiMutationTokensForTests();
 		}
 	});

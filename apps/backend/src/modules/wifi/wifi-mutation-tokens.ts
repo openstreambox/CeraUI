@@ -22,11 +22,11 @@
   synchronously before the first await of every Wi-Fi command (Connect, the
   password and open joins, Disconnect, Forget, hotspot start, prepare, stop and
   configure, the adapter mode change and the regulatory country), and by the
-  automated actors at the step where they act: the diversity check's move and
-  its restore, the hotspot reconciler's profile actions and pending teardowns,
-  the mode restore's activation, and a hotspot activation that is still waiting
-  for NetworkManager's confirmation. A pass that only reads and finds nothing to
-  do takes none.
+  automated actors at the step where they act: the diversity check's move, its
+  restore and its priority marks, the hotspot reconciler's profile actions,
+  pending teardowns and roam stop, the mode restore's dispatched start, and a
+  hotspot activation that is still waiting for NetworkManager's confirmation.
+  A pass that only reads, or a restore that waits, takes none.
 
   A token is released when the work it covers has settled, not when the RPC
   handler returns: a join that the handler answered early holds its token until
@@ -55,6 +55,7 @@ export type WifiMutationSource =
 	| "wifi-country"
 	| "diversity-move"
 	| "diversity-restore"
+	| "diversity-mark"
 	| "hotspot-reconcile"
 	| "mode-restore"
 	| "hotspot-activation";

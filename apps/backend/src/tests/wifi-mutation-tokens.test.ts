@@ -36,6 +36,7 @@ import {
 	reconcileWifiAdapterTeardownLocked,
 	registerWifiAdapterTeardownLocked,
 } from "../modules/wifi/wifi-adapter-reconcile-retry.ts";
+import * as wifiBinding from "../modules/wifi/wifi-binding.ts";
 import * as wifiConnections from "../modules/wifi/wifi-connections.ts";
 import { addWifiInterface } from "../modules/wifi/wifi-connections.ts";
 import * as wifiCountry from "../modules/wifi/wifi-country.ts";
@@ -346,6 +347,27 @@ describe("command procedures", () => {
 
 		applied.resolve({ success: true, applied: "DE" });
 		await reply;
+	});
+
+	test("guard G24: a request is visible while its admission is still running", async () => {
+		const decided = wifiMutationSnapshot();
+		const admitted = held({ success: false, error: "DEVICE_BUSY" } as const);
+		const bind = spy(wifiBinding, "resolveWifiBinding", () => admitted.promise);
+
+		const reply = call(
+			hotspotStartProcedure,
+			{ device: DEVICE_ID },
+			{ context: makeContext() },
+		);
+		await until(() => bind.mock.calls.length > 0);
+		expect(wifiMutationSnapshot().generation).toBeGreaterThan(
+			decided.generation,
+		);
+		expect(sources()).toEqual(["hotspot-start"]);
+
+		admitted.resolve({ success: false, error: "DEVICE_BUSY" });
+		expect((await reply).success).toBe(false);
+		expect(settled()).toBe(true);
 	});
 
 	test("guard G24: a Connect answered at once is still open when a coordinator looks", async () => {

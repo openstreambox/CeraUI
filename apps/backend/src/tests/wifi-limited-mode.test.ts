@@ -41,6 +41,7 @@ import * as connections from "../modules/wifi/wifi-connections.ts";
 import { addWifiInterface } from "../modules/wifi/wifi-connections.ts";
 import { reconcileHotspotChannels } from "../modules/wifi/wifi-country.ts";
 import * as devices from "../modules/wifi/wifi-device-list.ts";
+import * as deviceSettled from "../modules/wifi/wifi-device-settled.ts";
 import {
 	defaultHotspotDeps,
 	wifiHotspotPrepare,
@@ -654,6 +655,58 @@ test("a limited restore holds a Wi-Fi mutation token through its Up, and a refus
 		await reconcileWifiAdapterModes();
 		expect(during).toEqual([["mode-restore"]]);
 		expect(open()).toEqual([]);
+	} finally {
+		resetWifiMutationTokensForTests();
+	}
+});
+
+test("a limited restore whose Up nmcli gave up on keeps its token until the device settles", async () => {
+	resetWifiMutationTokensForTests();
+	const open = () =>
+		wifiMutationSnapshot().outstanding.map((token) => token.source);
+	const settled = Promise.withResolvers<void>();
+	const waited: string[] = [];
+	const settle = spyOn(
+		deviceSettled,
+		"waitForWifiDeviceSettled",
+	).mockImplementation(async (ifname) => {
+		waited.push(ifname);
+		await settled.promise;
+	});
+	try {
+		spyOn(nm, "nmConnect").mockRestore();
+		const cli = spyOn(runner, "run");
+		const read = cli.getMockImplementation();
+		if (!read) throw new Error("Missing test CLI");
+		cli.mockImplementation(async (binary, args) => {
+			if (binary === "nmcli" && args.includes("up"))
+				throw Object.assign(new Error("Timeout expired"), { code: 3 });
+			return read(binary, args);
+		});
+		await reconcileWifiAdapterModes();
+		expect(waited).toEqual(["wlan0"]);
+		expect(open()).toEqual(["mode-restore"]);
+		settled.resolve();
+		await settled.promise;
+		await Promise.resolve();
+		expect(open()).toEqual([]);
+	} finally {
+		settled.resolve();
+		settle.mockRestore();
+		resetWifiMutationTokensForTests();
+	}
+});
+
+test("a limited restore refused at Up dispatch takes no token", async () => {
+	resetWifiMutationTokensForTests();
+	try {
+		spyOn(credentials, "getHotspotCredentialOwners").mockImplementation(() => {
+			addWifiInterface("limited:4:1", radio(1));
+			return [];
+		});
+		await reconcileWifiAdapterModes();
+		expect(effects).toEqual([]);
+		expect(wifiMutationSnapshot().generation).toBe(0);
 	} finally {
 		resetWifiMutationTokensForTests();
 	}

@@ -29,6 +29,7 @@ import {
 	revalidateConcurrentApInterface,
 	selectConcurrentApInterface,
 } from "./wifi-concurrent-interface.ts";
+import { waitForWifiDeviceSettled } from "./wifi-device-settled.ts";
 import {
 	type NmActivationReceipt,
 	nmDisconnectActivation,
@@ -49,6 +50,7 @@ import {
 } from "./wifi-hybrid-target-diagnostics.ts";
 import {
 	noteWifiMutation,
+	noteWifiMutationUntil,
 	type WifiMutationRelease,
 } from "./wifi-mutation-tokens.ts";
 import { sampleWifiOperationRadio } from "./wifi-operation-binding.ts";
@@ -296,10 +298,10 @@ export async function restoreLimitedHotspot(
 				})
 			);
 		};
-		// From here the restore can create an AP interface and activate the AP.
-		restoring = noteWifiMutation("mode-restore");
 		if (desired === "hybrid") {
 			let targetRefusal: HybridTargetRefusal | undefined;
+			// Selection can create the AP interface: the first change.
+			restoring ??= noteWifiMutation("mode-restore");
 			target = await selectConcurrentApInterface(
 				row.ifname,
 				admitted,
@@ -379,24 +381,34 @@ export async function restoreLimitedHotspot(
 					const runId = target ? await nmRunId() : undefined;
 					if (!(await profileCurrent(target?.ifname ?? fields[3])))
 						return false;
-					return (
-						(await radioStillCurrent()) &&
-						(!target ||
-							((await readHybridTargetIdentity(ifname, target.ifname)) ===
-								targetIdentity &&
-								(await stationStillCurrent()))) &&
-						// admitted() reads the setup marker last, right before dispatch.
-						admitted() &&
-						nmConnect(
-							restoreUuid,
-							HOTSPOT_UP_TO,
-							(path) => {
-								if (runId && target)
-									activation = { path, runId, ifname: target.ifname };
-							},
-							undefined,
-							target?.ifname ?? ifname,
+					if (
+						!(
+							(await radioStillCurrent()) &&
+							(!target ||
+								((await readHybridTargetIdentity(ifname, target.ifname)) ===
+									targetIdentity &&
+									(await stationStillCurrent()))) &&
+							// admitted() reads the setup marker last, right before dispatch.
+							admitted()
 						)
+					)
+						return false;
+					restoring ??= noteWifiMutation("mode-restore");
+					const upIfname = target?.ifname ?? ifname;
+					return nmConnect(
+						restoreUuid,
+						HOTSPOT_UP_TO,
+						(path) => {
+							if (runId && target)
+								activation = { path, runId, ifname: target.ifname };
+						},
+						// nmcli gave up; NetworkManager may still bring the AP up.
+						() =>
+							noteWifiMutationUntil(
+								"mode-restore",
+								waitForWifiDeviceSettled(upIfname),
+							),
+						upIfname,
 					);
 				},
 			})
