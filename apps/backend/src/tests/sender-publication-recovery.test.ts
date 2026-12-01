@@ -7,7 +7,10 @@
  *   submission supersedes it; the stale state is visible while it lasts;
  * - storage that hangs for good holds at most two abandoned attempts' file
  *   operations, and every caller still gets an answer within its deadline;
- * - a writer repair after uncertain disk state always reports `changed`;
+ * - a writer repair after uncertain disk state always reports `changed`, and
+ *   reloads refuse while the IP list on disk is uncertain (a timeout, a failed
+ *   sync after the rename); a refused reload is owed to the next landed list,
+ *   and every landed repair is announced, changed or not;
  * - a timed-out publication never registers rows that were not written;
  * - a reload delivery that never settles cannot wedge later reloads;
  * - a publication that lands after the launch read its bond, but before the
@@ -24,6 +27,7 @@ import {
 } from "bun:test";
 import { createHash } from "node:crypto";
 import { logger } from "../helpers/logger.ts";
+import { InterfaceReplacedError } from "../modules/network/interface-effect.ts";
 import type { BondEntry } from "../modules/streaming/bind-map.ts";
 import {
 	defaultBindMapSpawnDeps,
@@ -34,6 +38,8 @@ import {
 	type BindMapPublication,
 	type BindMapWriterDeps,
 	getBindMapPublicationHealth,
+	isBindMapIpListUncertain,
+	oweBindMapReload,
 	publishBondMapping,
 	resetBindMapWriter,
 } from "../modules/streaming/bind-map-writer.ts";
@@ -668,6 +674,418 @@ describe("a bond replaced after the writer's last check", () => {
 		expect((await publishSrtlaBond(rows, fs.deps, notStreaming)).changed).toBe(
 			false,
 		);
+	});
+});
+
+describe("an IP list whose landing is uncertain", () => {
+	test("a list that landed before its publication timed out carries its own check, and reloads wait for the repair", async () => {
+		const fs = memoryFs();
+		let previousCurrent = true;
+		const previous = Object.assign(() => previousCurrent, {
+			rows: () => previousCurrent,
+		});
+		await publishSrtlaBond(link("eth0", "192.0.2.1"), fs.deps, {
+			...notStreaming,
+			current: previous,
+		});
+		let release = () => {};
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let stalled = true;
+		const deps = {
+			...fs.deps,
+			retryDelaysMs: [5],
+			writeFile: async (path: string, bytes: string) => {
+				// The sidecar's temp write hangs past the deadline; the IP list lands.
+				if (stalled && path.startsWith(`${MAP}.`)) await gate;
+				await fs.deps.writeFile(path, bytes);
+			},
+		};
+		const receipt = await publishSrtlaBond(
+			link("eth0", "192.0.2.2"),
+			deps,
+			notStreaming,
+		);
+		expect(receipt).toMatchObject({
+			ok: false,
+			reason: "timed_out",
+			ipListLanded: true,
+		});
+		expect(fs.files.get(IPS)).toContain("192.0.2.2");
+		// The record checks the list on disk, not the previous bond's.
+		previousCurrent = false;
+		expect(srtla.getLastPublishedBond()?.current?.()).toBe(true);
+		// Until a repair lands, a reload refuses although that check passes.
+		expect(isBindMapIpListUncertain()).toBe(true);
+		const signals = spyOn(processRunner, "signalSenders").mockReturnValue(1);
+		quiet.push(signals as unknown as Mock<(...args: unknown[]) => unknown>);
+		expect(() => srtla.runWithPublishedBond(() => 1)).toThrow(
+			InterfaceReplacedError,
+		);
+		expect(await restartSrtla(undefined, notStreaming)).toBe(false);
+		expect(signals).not.toHaveBeenCalled();
+		stalled = false;
+		release();
+		await eventually(
+			() => !getBindMapPublicationHealth().stale && !isBindMapIpListUncertain(),
+		);
+		expect(srtla.runWithPublishedBond(() => 1)).toBe(1);
+	});
+
+	test("an IP rename whose directory sync fails refuses reloads until a later list lands, and that list reloads", async () => {
+		const fs = memoryFs();
+		await publishSrtlaBond(link("eth0", "192.0.2.1"), fs.deps, notStreaming);
+		const repairs: boolean[] = [];
+		const unwatch = srtla.onBondRepublished((changed) => {
+			repairs.push(changed);
+		});
+		let syncFailures = 1;
+		const deps = {
+			...fs.deps,
+			retryDelaysMs: [5],
+			renameFile: async (from: string, to: string) => {
+				await fs.deps.renameFile(from, to);
+				if (to === IPS && syncFailures-- > 0)
+					throw Object.assign(new Error("EIO fsync"), { code: "EIO" });
+			},
+		};
+		try {
+			expect(
+				await publishSrtlaBond(link("eth0", "192.0.2.2"), deps, notStreaming),
+			).toMatchObject({ ok: false, reason: "ips_write_failed" });
+			// The rename landed: the new list is readable, but nobody knows that.
+			expect(fs.files.get(IPS)).toContain("192.0.2.2");
+			expect(isBindMapIpListUncertain()).toBe(true);
+			expect(() => srtla.runWithPublishedBond(() => 1)).toThrow(
+				InterfaceReplacedError,
+			);
+			await eventually(() => repairs.length > 0);
+			expect(repairs).toEqual([true]);
+			expect(isBindMapIpListUncertain()).toBe(false);
+			expect(srtla.runWithPublishedBond(() => 1)).toBe(1);
+		} finally {
+			unwatch();
+		}
+	});
+
+	test("a landed repair is announced when its list is unchanged too", async () => {
+		const fs = memoryFs();
+		// Unmappable rows (no linkId): a repair of the same list owes no reload.
+		const rows: BondEntry[] = [{ ip: "192.0.2.7", iface: "eth0" }];
+		await publishSrtlaBond(rows, fs.deps, notStreaming);
+		const repairs: boolean[] = [];
+		const unwatch = srtla.onBondRepublished((changed) => {
+			repairs.push(changed);
+		});
+		let failures = 1;
+		const deps = {
+			...fs.deps,
+			retryDelaysMs: [5],
+			writeFile: async (path: string, bytes: string) => {
+				// The temp write fails, so nothing was renamed and the disk is known.
+				if (path.startsWith(`${IPS}.`) && failures-- > 0)
+					throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+				await fs.deps.writeFile(path, bytes);
+			},
+		};
+		try {
+			expect(await publishSrtlaBond(rows, deps, notStreaming)).toMatchObject({
+				ok: false,
+				reason: "ips_write_failed",
+			});
+			expect(isBindMapIpListUncertain()).toBe(false);
+			await eventually(() => repairs.length > 0);
+			expect(repairs).toEqual([false]);
+		} finally {
+			unwatch();
+		}
+	});
+
+	test("an abandoned IP rename that rejects late closes reloads before cleanup, and its repair does not wait for that cleanup", async () => {
+		const fs = memoryFs();
+		await publishSrtlaBond(link("eth0", "192.0.2.1"), fs.deps, notStreaming);
+		let releaseRename = () => {};
+		const renameGate = new Promise<void>((resolve) => {
+			releaseRename = resolve;
+		});
+		let first: string | undefined;
+		let uncertainAtCleanup: boolean | undefined;
+		const deps = {
+			...fs.deps,
+			retryDelaysMs: [60_000],
+			renameFile: async (from: string, to: string) => {
+				if (to === IPS && first === undefined) {
+					first = from;
+					await renameGate;
+					// The rename lands, then the directory sync fails.
+					await fs.deps.renameFile(from, to);
+					throw Object.assign(new Error("EIO fsync"), { code: "EIO" });
+				}
+				await fs.deps.renameFile(from, to);
+			},
+			removeFile: async (path: string) => {
+				if (path === first) {
+					uncertainAtCleanup = isBindMapIpListUncertain();
+					// The abandoned attempt's temp cleanup never returns.
+					await new Promise(() => {});
+				}
+				await fs.deps.removeFile(path);
+			},
+		};
+		expect(
+			await publishSrtlaBond(link("eth0", "192.0.2.2"), deps, notStreaming),
+		).toMatchObject({ ok: false, reason: "timed_out" });
+		// The writer's own retry lands the list; the abandoned rename is still out.
+		await eventually(() => !getBindMapPublicationHealth().stale);
+		expect(isBindMapIpListUncertain()).toBe(true);
+		expect(() => srtla.runWithPublishedBond(() => 1)).toThrow(
+			InterfaceReplacedError,
+		);
+		releaseRename();
+		// Rejected after it may have landed: uncertain before its cleanup starts.
+		await eventually(() => uncertainAtCleanup !== undefined);
+		expect(uncertainAtCleanup).toBe(true);
+		// The repair runs while that cleanup still hangs, and lands.
+		await eventually(
+			() => !getBindMapPublicationHealth().stale && !isBindMapIpListUncertain(),
+		);
+		expect(getBindMapPublicationHealth().abandonedUnsettled).toBe(1);
+		expect(fs.files.get(IPS)).toContain("192.0.2.2");
+		expect(srtla.runWithPublishedBond(() => 1)).toBe(1);
+	});
+
+	test("the reload guard opens in the same turn that installs the landed list's check", async () => {
+		const fs = memoryFs();
+		await publishSrtlaBond(link("eth0", "192.0.2.1"), fs.deps, notStreaming);
+		// A rename that fails without telling whether it landed: the list is uncertain.
+		expect(
+			await publishSrtlaBond(
+				link("eth0", "192.0.2.1"),
+				{
+					...fs.deps,
+					retryDelaysMs: [60_000],
+					renameFile: async () => {
+						throw Object.assign(new Error("EIO"), { code: "EIO" });
+					},
+				},
+				notStreaming,
+			),
+		).toMatchObject({ ok: false, reason: "ips_write_failed" });
+		expect(isBindMapIpListUncertain()).toBe(true);
+		// While the next list settles, no turn may open the guard on a check that
+		// describes a different list than the one on disk.
+		let violations = 0;
+		const probe = (turns: number) => {
+			const bond = srtla.getLastPublishedBond();
+			const onDisk = fs.files.get(IPS) ?? "";
+			if (
+				!isBindMapIpListUncertain() &&
+				bond !== undefined &&
+				!bond.entries.every((entry) => onDisk.includes(entry.ip))
+			)
+				violations += 1;
+			if (turns > 0) queueMicrotask(() => probe(turns - 1));
+		};
+		const deps = {
+			...fs.deps,
+			renameFile: async (from: string, to: string) => {
+				await fs.deps.renameFile(from, to);
+				probe(200);
+			},
+		};
+		expect(
+			await publishSrtlaBond(link("eth0", "192.0.2.3"), deps, notStreaming),
+		).toMatchObject({ ok: true, changed: true });
+		await Bun.sleep(5);
+		expect(violations).toBe(0);
+		expect(isBindMapIpListUncertain()).toBe(false);
+	});
+
+	test("a late sidecar-only effect leaves the repaired IP list's reloads open", async () => {
+		const fs = memoryFs();
+		// Unmappable rows: the publication retires the sidecar after its IP list.
+		const rows = (ip: string): BondEntry[] => [{ ip, iface: "eth0" }];
+		await publishSrtlaBond(rows("192.0.2.1"), fs.deps, notStreaming);
+		let stalls = 1;
+		let sawUncertain = false;
+		const watch = (turns: number) => {
+			if (isBindMapIpListUncertain()) sawUncertain = true;
+			if (turns > 0) queueMicrotask(() => watch(turns - 1));
+		};
+		let lateUnlinkDone = false;
+		const deps = {
+			...fs.deps,
+			removeFile: async (path: string) => {
+				if (path === MAP && stalls > 0) {
+					stalls -= 1;
+					await Bun.sleep(60); // past the deadline, after the IP list landed
+					await fs.deps.removeFile(path);
+					lateUnlinkDone = true;
+					watch(200);
+					return;
+				}
+				await fs.deps.removeFile(path);
+			},
+		};
+		expect(
+			await publishSrtlaBond(rows("192.0.2.2"), deps, notStreaming),
+		).toMatchObject({ ok: false, reason: "timed_out", ipListLanded: true });
+		// The immediate repair lands the same list.
+		await eventually(() => !isBindMapIpListUncertain());
+		await eventually(() => lateUnlinkDone);
+		await eventually(
+			() => getBindMapPublicationHealth().abandonedUnsettled === 0,
+		);
+		await Bun.sleep(5);
+		// The late unlink could only touch the sidecar: the IP guard stayed open.
+		expect(sawUncertain).toBe(false);
+		expect(srtla.runWithPublishedBond(() => 1)).toBe(1);
+	});
+
+	test("a repaired IP list opens reloads again while its sidecar keeps failing", async () => {
+		const fs = memoryFs();
+		await publishSrtlaBond(link("eth0", "192.0.2.1"), fs.deps, notStreaming);
+		const repairs: boolean[] = [];
+		const unwatch = srtla.onBondRepublished((changed) => {
+			repairs.push(changed);
+		});
+		let sidecarWrites = 0;
+		const deps = {
+			...fs.deps,
+			retryDelaysMs: [1_000],
+			writeFile: async (path: string, bytes: string) => {
+				if (path.startsWith(`${MAP}.`)) {
+					sidecarWrites += 1;
+					// The first hangs past the deadline, every later one fails.
+					if (sidecarWrites === 1) await Bun.sleep(60);
+					else throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+				}
+				await fs.deps.writeFile(path, bytes);
+			},
+		};
+		try {
+			expect(
+				await publishSrtlaBond(link("eth0", "192.0.2.2"), deps, notStreaming),
+			).toMatchObject({ ok: false, reason: "timed_out", ipListLanded: true });
+			await eventually(() => repairs.length > 0);
+			expect(repairs).toEqual([true]);
+			expect(srtla.getLastPublishedBond()?.publication).toMatchObject({
+				reason: "sidecar_write_failed",
+			});
+			// The sidecar is still stale, but the list the sender reads is known.
+			expect(getBindMapPublicationHealth().stale).toBe(true);
+			expect(isBindMapIpListUncertain()).toBe(false);
+			expect(srtla.runWithPublishedBond(() => 1)).toBe(1);
+		} finally {
+			unwatch();
+		}
+	});
+
+	test("a reload owed while a write is in flight is paid by that write", async () => {
+		const fs = memoryFs();
+		const rows: BondEntry[] = [{ ip: "192.0.2.7", iface: "eth0" }];
+		await publishBondMapping(rows, fs.deps);
+		let release = () => {};
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const deps = {
+			...fs.deps,
+			deadlineMs: 1_000,
+			writeFile: async (path: string, bytes: string) => {
+				if (path.startsWith(`${IPS}.`)) await gate;
+				await fs.deps.writeFile(path, bytes);
+			},
+		};
+		const receipt = publishBondMapping(rows, deps);
+		await Bun.sleep(5);
+		// A reload refused now owes the list this write is about to land.
+		oweBindMapReload();
+		release();
+		expect(await receipt).toMatchObject({
+			reason: "unmappable",
+			changed: true,
+		});
+		expect((await publishBondMapping(rows, fs.deps)).changed).toBe(false);
+	});
+
+	test("a late sidecar-only effect while the repair is settling leaves that repair's IP list known", async () => {
+		const fs = memoryFs();
+		const rows = (ip: string): BondEntry[] => [{ ip, iface: "eth0" }];
+		await publishSrtlaBond(rows("192.0.2.1"), fs.deps, notStreaming);
+		let releaseLate = () => {};
+		const lateGate = new Promise<void>((resolve) => {
+			releaseLate = resolve;
+		});
+		let releaseRepair = () => {};
+		const repairGate = new Promise<void>((resolve) => {
+			releaseRepair = resolve;
+		});
+		let retirements = 0;
+		const deps = {
+			...fs.deps,
+			retryDelaysMs: [60_000],
+			removeFile: async (path: string) => {
+				if (path === MAP) {
+					retirements += 1;
+					// The first retirement hangs past the deadline; the repair's waits.
+					await (retirements === 1 ? lateGate : repairGate);
+				}
+				await fs.deps.removeFile(path);
+			},
+		};
+		expect(
+			await publishSrtlaBond(rows("192.0.2.2"), deps, notStreaming),
+		).toMatchObject({ ok: false, reason: "timed_out", ipListLanded: true });
+		// The immediate repair has landed its IP list and is retiring the sidecar.
+		await eventually(() => retirements === 2);
+		// The abandoned unlink settles first, while the repair is still out.
+		releaseLate();
+		await eventually(
+			() => getBindMapPublicationHealth().abandonedUnsettled === 0,
+		);
+		releaseRepair();
+		await eventually(() =>
+			Boolean(
+				srtla
+					.getLastPublishedBond()
+					?.entries.some((entry) => entry.ip === "192.0.2.2") &&
+					srtla.getLastPublishedBond()?.publication.changed,
+			),
+		);
+		await Bun.sleep(5);
+		// The repair's IP list and check are current: reloads are open again,
+		// although the sidecar state waits for the next retry.
+		expect(isBindMapIpListUncertain()).toBe(false);
+		expect(srtla.runWithPublishedBond(() => 1)).toBe(1);
+	});
+
+	test("a refused reload is owed to the next list that lands, unchanged rows included", async () => {
+		const fs = memoryFs();
+		let netdevCurrent = true;
+		const check = Object.assign(() => netdevCurrent, {
+			rows: () => netdevCurrent,
+		});
+		const options = { ...notStreaming, current: check };
+		expect(
+			(await publishSrtlaBond(link("eth0"), fs.deps, options)).changed,
+		).toBe(true);
+		expect(
+			(await publishSrtlaBond(link("eth0"), fs.deps, options)).changed,
+		).toBe(false);
+		netdevCurrent = false;
+		expect(() => srtla.runWithPublishedBond(() => 1)).toThrow(
+			InterfaceReplacedError,
+		);
+		netdevCurrent = true;
+		expect(
+			(await publishSrtlaBond(link("eth0"), fs.deps, options)).changed,
+		).toBe(true);
+		expect(srtla.runWithPublishedBond(() => 1)).toBe(1);
+		expect(
+			(await publishSrtlaBond(link("eth0"), fs.deps, options)).changed,
+		).toBe(false);
 	});
 });
 
