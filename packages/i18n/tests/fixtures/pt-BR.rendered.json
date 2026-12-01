@@ -1007,7 +1007,6 @@
 	"network.view.telemetry": "Telemetria do link",
 	"network.view.telemetryLoading": "Carregando telemetria dos links…",
 	"network.view.totalBandwidth": "Largura de banda total",
-	"network.view.weight": "Peso",
 	"network.view.wifi": "WiFi",
 	"network.view.wiredDisableBody": "Isso apenas remove o link do grupo de agregação. A interface continua conectada — o gerenciamento do dispositivo, o SSH e o acesso à rede local continuam funcionando. Se houver uma transmissão em andamento, a largura de banda disponível diminui.",
 	"network.view.wiredDisableTitle": "Remover a Ethernet da agregação?",
