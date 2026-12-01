@@ -62,6 +62,9 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	["Can not update hotspot connection, interface not found"],
 	["Capable APT update refused"],
 	["Carrier support summary unavailable during log export."],
+	[
+		"CeraLive update notice kept: dpkg does not show the offer and apt still offers it",
+	],
 	["CeraLive update notice kept: dpkg does not show the offer"],
 	["CeraLive update notice not retired"],
 	["CeraLive update notice unchanged: check not complete"],
@@ -70,6 +73,7 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	["CeraLive update notice unchanged: verdict not persisted"],
 	["CeraLive update notice verdict"],
 	["CeraLive update notice withdrawn"],
+	["CeraLive update notice: apt candidate unreadable"],
 	["CeraLive update notice: dpkg unreadable"],
 	["CeraLive update offer record ignored"],
 	["Cleaned up orphaned temp file: ", ""],

@@ -92,7 +92,7 @@ const SOC_TEMP_SENSOR_KEY = "SoC temperature";
 /** Filesystem whose usage we report. */
 const DATA_MOUNT = "/data";
 
-export type DiskType = "SSD" | "HDD" | "eMMC" | "unknown";
+export type DiskType = "SSD" | "HDD" | "eMMC" | "SD" | "unknown";
 
 export type DiskStat = {
 	/** Bytes used on the /data filesystem. */
@@ -218,14 +218,22 @@ export function blockDeviceFromSource(source: string): string | null {
 
 /**
  * Classify backing media from the block device name + its
- * `queue/rotational` flag ("0" non-rotational, "1" spinning).
+ * `queue/rotational` flag ("0" non-rotational, "1" spinning). An `mmcblk`
+ * device is an SD card or eMMC; the MMC core's own `device/type` ("SD",
+ * "MMC") tells them apart, and without that answer the media is unknown.
  */
 export function classifyDiskType(
 	blockDev: string | null,
 	rotational: string | null,
+	mmcType: string | null = null,
 ): DiskType {
 	if (blockDev === null) return "unknown";
-	if (blockDev.startsWith("mmcblk")) return "eMMC";
+	if (blockDev.startsWith("mmcblk")) {
+		const t = mmcType?.trim();
+		if (t === "SD") return "SD";
+		if (t === "MMC") return "eMMC";
+		return "unknown";
+	}
 	if (blockDev.startsWith("nvme")) return "SSD";
 	if (rotational === null) return "unknown";
 	const r = rotational.trim();
@@ -391,22 +399,25 @@ async function collectDisk(deps: DeviceStatsDeps): Promise<DiskStat | null> {
 		if (!df) return null;
 
 		const blockDev = blockDeviceFromSource(df.source);
-		let rotational: string | null = null;
-		if (blockDev) {
+		// A missing sysfs flag only loses the media classification (→
+		// "unknown"); the disk signal itself is still valid, so no WARN.
+		const readFlag = async (path: string): Promise<string | null> => {
 			try {
-				rotational = await deps.readText(
-					`/sys/block/${blockDev}/queue/rotational`,
-				);
+				return await deps.readText(path);
 			} catch {
-				// Missing rotational flag only loses the media classification (→
-				// "unknown"); the disk signal itself is still valid, so no WARN.
-				rotational = null;
+				return null;
 			}
-		}
+		};
+		const rotational = blockDev
+			? await readFlag(`/sys/block/${blockDev}/queue/rotational`)
+			: null;
+		const mmcType = blockDev?.startsWith("mmcblk")
+			? await readFlag(`/sys/block/${blockDev}/device/type`)
+			: null;
 		return {
 			used: df.used,
 			total: df.total,
-			type: classifyDiskType(blockDev, rotational),
+			type: classifyDiskType(blockDev, rotational, mmcType),
 		};
 	} catch (err) {
 		warnDegraded("disk", err);
