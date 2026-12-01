@@ -161,11 +161,62 @@ the file writes nothing), and a late sender connection is closed unread. A
 file operation the kernel already has can still complete after the deadline;
 nothing after it runs.
 
+## The actuator (`nm-actuator.ts`, not loaded yet)
+
+The `steer` level will need one way to keep a radio on an access point:
+NetworkManager's `802-11-wireless.bssid`, changed on a live station with
+`Reapply`. Stock NetworkManager refuses that change; a downstream patch
+allows it behind a private flag and reports each request's outcome.
+`nm-actuator.ts` is the caller's side of that patch. Nothing loads it yet, and
+on a stock NetworkManager it does nothing: the patch's `Version` property
+does not exist there, and the stock daemon refuses the flag with nothing
+changed.
+
+What it calls, and nothing else: `GetNameOwner` (NetworkManager's unique
+name; every other call goes to that name, so a call meant for a daemon that
+has restarted fails at the bus), `GetDevices`, property reads,
+`GetAppliedConnection(0)` (no secrets), `RequestScan` with one SSID at most
+every 8 s per radio, and `Reapply`.
+
+- **Binding.** The radio's sysfs ifindex is read before and after
+  NetworkManager's reads and must be the admitted one; the device's
+  `Interface` and `PermHwAddress` must be the radio's; the device's active
+  connection must be the same before and after the applied connection is
+  read.
+- **One wire format.** Every request changes the BSSID (a lock where the
+  radio is, a move, or a clear of a locked radio that is `COMPLETED`). It
+  carries the version id read with the settings (never 0), flags
+  `PRESERVE_EXTERNAL_IP | EXPECT_BSSID` (`0x40000001`), and in `user.data`
+  the marker `v1:<instance>:<seq>`, `org.openstreambox.expect-bssid` (the
+  BSSID the radio was read on, checked again by the patch when it commits and
+  when the supplicant acts) and `org.openstreambox.not-after` (CLOCK_BOOTTIME
+  ms, send time plus 1 s; a request that arrives later is refused). The caller's
+  last checks run in the same synchronous step as the send.
+- **Ownership** comes from the applied connection: no BSSID is free; a BSSID
+  with this instance's marker is its own; with another instance's marker it
+  is foreign and may only be cleared; without a marker it is an operator's
+  and is never touched.
+- **Settlement.** A request is settled by a received refusal, by a received
+  success followed by its entry in the patch's `Results` (same unique name,
+  device, active connection and base version id), by `Busy` read false on the
+  same bus connection after the request (no entry is taken then unless the
+  success reply was received; the radio is re-read), or by NetworkManager's
+  unique name or the radio's activation changing. After a bus reconnect the
+  order is gone, so that read must be sent at least 1 s past the request's
+  `not-after`. One unsettled request per radio; one unsettled for 14 s is
+  reported stuck and stays pending.
+
+Tests: `nm-actuator.test.ts` runs it against a model of the patched daemon
+(`src/tests/helpers/nm-bssid-lock-model.ts`) with restarts, replugs,
+self-roams, activations, other writers, lost replies and reconnects at every
+step. `src/tests/wifi-roaming-actuator-guards.test.ts` holds its reach to the
+calls above, with an injected change for each rule.
+
 ## Guards
 
-`src/tests/wifi-roaming-observe-guards.test.ts` checks every file here,
-nested ones and every script kind included, in every literal and import
-style:
+`src/tests/wifi-roaming-observe-guards.test.ts` checks every file here but
+the actuator, nested ones and every script kind included, in every literal
+and import style:
 - no command word that changes a radio, a profile or the network;
 - no NetworkManager or Wi-Fi client member, sender control, exec or lock;
 - no secret;
@@ -181,5 +232,5 @@ not reference this module, and only `main.ts` loads it.
 ## Tests
 
 ```sh
-bun test apps/backend/src/modules/network/wifi-roaming/ apps/backend/src/tests/wifi-roaming-observe-guards.test.ts apps/backend/src/tests/wifi-roaming-observe-boot.test.ts
+bun test apps/backend/src/modules/network/wifi-roaming/ apps/backend/src/tests/wifi-roaming-observe-guards.test.ts apps/backend/src/tests/wifi-roaming-observe-boot.test.ts apps/backend/src/tests/wifi-roaming-actuator-guards.test.ts
 ```
