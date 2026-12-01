@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { UpdateCapabilities } from "@ceraui/rpc/schemas";
 import { SpawnTimeoutError } from "../helpers/bounded-spawn.ts";
 import { logger } from "../helpers/logger.ts";
+import { defaultDeviceDetectionDeps } from "../modules/system/device-detection.ts";
 import {
 	defaultKernelEffects,
 	KERNEL_RECOVERY_RETRY_MS,
@@ -458,6 +459,46 @@ test("backend startup reconciliation launches the recovery for a persisted inter
 		runtime.cleanup();
 	}
 });
+
+test.each([
+	["keeps the recovery capability", recoverable.features],
+	["withdraws the recovery capability too", ["apt-all-packages"]],
+] as const)(
+	"a board policy that withdraws updates and %s keeps a running recoverer's stage held",
+	async (_, after) => {
+		const caps: { mode: "capable"; features: string[] } = {
+			mode: "capable",
+			features: [...recoverable.features],
+		};
+		await using device = await producer(caps as UpdateCapabilities);
+		adopt(device);
+		await runOrchestratorTick();
+		expect(device.recoveries).toEqual([owner.id]);
+		expect(getOrchestratorState().phase).toBe("kernel-staging");
+		caps.features = [...after];
+		// The release file now names the board but no update source.
+		const release = spyOn(
+			defaultDeviceDetectionDeps,
+			"readCeraliveRelease",
+		).mockResolvedValue(
+			'ID=ceralive\nBOARD=example\nFAMILY=rk3588\nCAPABILITIES="os-updates"\n',
+		);
+		try {
+			await runOrchestratorTick();
+			expect(getOrchestratorState().phase).toBe("kernel-staging");
+			expect(await installUpdatesNow({ scope: "kernel" })).toEqual({
+				started: false,
+				reason: "busy",
+			});
+			expect(device.recoveries).toEqual([owner.id]);
+			await device.settle();
+			await runOrchestratorTick();
+			expect(getOrchestratorState().phase).toBe("idle");
+		} finally {
+			release.mockRestore();
+		}
+	},
+);
 
 test.each([
 	new KernelUpdateError("kernel_stage_ownership_unknown"),
