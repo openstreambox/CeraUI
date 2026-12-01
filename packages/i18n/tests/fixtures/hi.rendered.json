@@ -906,7 +906,7 @@
 	"network.view.staleHint": "हाल ही में कोई अपडेट नहीं मिला",
 	"network.view.telemetry": "लिंक टेलीमेट्री",
 	"network.view.telemetryLoading": "लिंक टेलीमेट्री लोड हो रही है…",
-	"network.view.totalBandwidth": "पूरा ट्रैफ़िक",
+	"network.view.totalBandwidth": "कुल ट्रैफ़िक",
 	"network.view.wifi": "WiFi",
 	"network.view.wiredDisableBody": "इससे लिंक केवल बॉन्डिंग पूल से हटता है। इंटरफ़ेस जुड़ा रहता है — डिवाइस प्रबंधन, SSH और LAN एक्सेस काम करते रहते हैं। यदि कोई स्ट्रीम चल रही है, तो उसकी उपलब्ध बैंडविड्थ घट जाएगी।",
 	"network.view.wiredDisableTitle": "ईथरनेट को बॉन्डिंग से हटाएँ?",
