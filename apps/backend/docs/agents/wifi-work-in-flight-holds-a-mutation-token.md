@@ -39,9 +39,10 @@ still does that.
   the time.
 - **When nmcli gives up, NetworkManager does not.** A diversity activation or
   a limited restore Up that nmcli abandoned keeps a token until
-  `waitForWifiDeviceSettled` (`wifi-device-settled.ts`) sees the device
-  neither activating nor deactivating, at most 60 s on the monotonic clock. An
-  unreadable state keeps waiting.
+  `waitForWifiDeviceSettled` (`wifi-device-settled.ts`) reads a state that
+  ends an activation (unmanaged, unavailable, disconnected, activated or
+  failed), at most 60 s on the monotonic clock. An unreadable or "unknown"
+  state keeps waiting.
 
 **Rules.** Take the token synchronously before the first await of the work it
 covers. Release it from a `finally` or a settlement callback, never on a

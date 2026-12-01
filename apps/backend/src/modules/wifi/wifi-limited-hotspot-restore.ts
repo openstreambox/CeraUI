@@ -300,8 +300,6 @@ export async function restoreLimitedHotspot(
 		};
 		if (desired === "hybrid") {
 			let targetRefusal: HybridTargetRefusal | undefined;
-			// Selection can create the AP interface: the first change.
-			restoring ??= noteWifiMutation("mode-restore");
 			target = await selectConcurrentApInterface(
 				row.ifname,
 				admitted,
@@ -311,10 +309,15 @@ export async function restoreLimitedHotspot(
 				},
 				{
 					preserveDevicePolicy: true,
-					beforeCreate: async () =>
-						(await stationStillCurrent()) &&
-						(await profileCurrent(fields[3])) &&
-						(await radioStillCurrent()),
+					beforeCreate: async () => {
+						const create =
+							(await stationStillCurrent()) &&
+							(await profileCurrent(fields[3])) &&
+							(await radioStillCurrent());
+						// Creating the AP interface is the restore's first change.
+						if (create) restoring ??= noteWifiMutation("mode-restore");
+						return create;
+					},
 				},
 			);
 			if (!admitted()) return undefined;

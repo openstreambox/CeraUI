@@ -33,6 +33,7 @@ import {
 import { setWifiJoinNmcliRunner } from "../modules/wifi/wifi.ts";
 import * as modeTransition from "../modules/wifi/wifi-adapter-mode-transition.ts";
 import {
+	cancelWifiAdapterReconciliation,
 	reconcileWifiAdapterTeardownLocked,
 	registerWifiAdapterTeardownLocked,
 } from "../modules/wifi/wifi-adapter-reconcile-retry.ts";
@@ -48,13 +49,19 @@ import {
 	settlePending,
 } from "../modules/wifi/wifi-hotspot-monitor.ts";
 import type { WifiInterfaceWithHotspot } from "../modules/wifi/wifi-hotspot-types.ts";
-import { getWifiIdToMacAddress } from "../modules/wifi/wifi-interfaces.ts";
+import { stampWifiRowIncarnation } from "../modules/wifi/wifi-interface-creation.ts";
+import {
+	clearWifiDiscoveryRetry,
+	getWifiIdToMacAddress,
+} from "../modules/wifi/wifi-interfaces.ts";
 import {
 	resetWifiMutationTokensForTests,
 	type WifiMutationSource,
 	WifiMutationTokens,
 	wifiMutationSnapshot,
 } from "../modules/wifi/wifi-mutation-tokens.ts";
+import * as diversity from "../modules/wifi/wifi-network-diversity.ts";
+import * as stationSecurity from "../modules/wifi/wifi-station-security.ts";
 import {
 	hotspotConfigureProcedure,
 	hotspotPrepareProcedure,
@@ -412,6 +419,90 @@ describe("command procedures", () => {
 		expect(wifiMutationSnapshot().lastReleaseMs).toBeDefined();
 	});
 
+	test("a saved Connect on a tracked radio holds its token until the choice is written", async () => {
+		const written = held(undefined);
+		const recording = gate<void>();
+		spy(networkManager, "nmConnect", async () => true);
+		spy(diversity, "beginWifiOperatorChoice", () => ({
+			release: () => {},
+			record: () => {
+				recording.resolve();
+				return written.promise;
+			},
+		}));
+
+		await call(
+			wifiConnectProcedure,
+			{ uuid: UUID },
+			{ context: makeContext() },
+		);
+		await recording.promise;
+		await until(radioFree);
+		// The lock is gone and the frame may be out; the priority write is not.
+		expect(sources()).toEqual(["wifi-connect"]);
+
+		written.resolve(undefined);
+		await until(settled);
+	});
+
+	test("a verified open join holds its token until its choice is written", async () => {
+		const row = wifiConnections.getWifiInterfacesByMacAddress()[MAC];
+		if (!row) throw new Error("missing fixture row");
+		stampWifiRowIncarnation(row);
+		const JOINED = "8091a2b3-c4d5-4e6f-8071-8293a4b5c6d7";
+		const BSSID = "02:00:00:00:0a:01";
+		spy(stationSecurity, "planOpenWifiJoin", async () => ({
+			mode: "open",
+			addArgs: ["connection", "add", "type", "wifi", "ifname", IFNAME],
+			ifname: IFNAME,
+			bssid: BSSID,
+		}));
+		setWifiJoinNmcliRunner(async (args) =>
+			args.includes("add")
+				? {
+						stdout: `Connection 'OpenNet' (${JOINED}) successfully added.`,
+						stderr: "",
+						exitCode: 0,
+					}
+				: {
+						stdout:
+							"Connection successfully activated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/11)",
+						stderr: "",
+						exitCode: 0,
+					},
+		);
+		spy(networkManager, "nmConnGetFields", async () => undefined);
+		spy(networkManager, "nmConnSetWifiMacAddress", async () => true);
+		const written = held(undefined);
+		const recording = gate<string>();
+		spy(diversity, "beginWifiOperatorChoice", () => ({
+			release: () => {},
+			record: (uuid: string) => {
+				recording.resolve(uuid);
+				return written.promise;
+			},
+		}));
+
+		const reply = await call(
+			wifiConnectNewProcedure,
+			{
+				device: DEVICE_ID,
+				ssid: "OpenNet",
+				password: "",
+				security: "",
+				bssid: BSSID,
+			},
+			{ context: makeContext() },
+		);
+		expect(reply).toEqual({ success: true });
+		expect(await recording.promise).toBe(JOINED);
+		await until(radioFree);
+		expect(sources()).toEqual(["wifi-connect-new"]);
+
+		written.resolve(undefined);
+		await until(settled);
+	});
+
 	test("a password join keeps its token after the reply, until nmcli has answered", async () => {
 		const joined = held(undefined);
 		setWifiJoinNmcliRunner(async () => {
@@ -668,10 +759,18 @@ describe("automated actors", () => {
 		reported.mockRestore();
 
 		const pass = reconcileWifiAdapterTeardownLocked(owner);
-		expect(sources()).toEqual(["hotspot-reconcile"]);
-		torndown.resolve({ complete: true, stopped: true });
-		expect(await pass).toEqual({ complete: true, stopped: true });
-		expect(settled()).toBe(true);
+		try {
+			expect(sources()).toEqual(["hotspot-reconcile"]);
+			torndown.resolve({ complete: true, stopped: true });
+			expect(await pass).toEqual({ complete: true, stopped: true });
+			expect(settled()).toBe(true);
+		} finally {
+			// A completed teardown clears its retry; drain it even on failure.
+			torndown.resolve({ complete: true, stopped: true });
+			await pass;
+			cancelWifiAdapterReconciliation();
+			clearWifiDiscoveryRetry();
+		}
 	});
 
 	test("a reconcile pass with no pending teardown takes no token", async () => {

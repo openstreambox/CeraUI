@@ -1839,3 +1839,57 @@ test("regulatory change stops a limited live AP without profile or intent writes
 	expect(warnings[0]).toContain("limited");
 	expect(getConfig().wifi_modes).toEqual(before);
 });
+
+test("a hybrid limited restore refused before its Up takes no token; a cold one holds one while it creates its leg", async () => {
+	resetWifiMutationTokensForTests();
+	const open = () =>
+		wifiMutationSnapshot().outstanding.map((token) => token.source);
+	try {
+		getConfig().wifi_modes = { [MAC]: "hybrid" };
+		profileIfname = "clap-wlan0";
+		let checkingUp = false;
+		atUpPreflight(() => {
+			checkingUp = true;
+		});
+		const station = spyOn(
+			concurrent,
+			"readHybridStationChannel",
+		).mockImplementation(async () => {
+			if (checkingUp) profileIfname = "unrelated-leg";
+			return {
+				identity: "station",
+				frequency: 2412,
+				fields: {},
+				sameChannelOnly: true,
+			};
+		});
+		await reconcileWifiAdapterModes({
+			...defaultAdapterModeDeps,
+			readCapabilities: () => ({ staApCombo: { supported: true } }),
+		});
+		expect(effects).toEqual([]);
+		expect(wifiMutationSnapshot().generation).toBe(0);
+		station.mockRestore();
+		spyOn(profileOperations, "runHotspotProfileOperation").mockRestore();
+
+		profileIfname = "clap-wlan0";
+		if (!limitedKernel) throw new Error("Missing hybrid fixture");
+		const kernel = limitedKernel;
+		await kernel.cold();
+		const during: string[][] = [];
+		const push = kernel.calls.push.bind(kernel.calls);
+		kernel.calls.push = (...items) => {
+			if (items.some((args) => args.includes("add"))) during.push(open());
+			return push(...items);
+		};
+		await reconcileWifiAdapterModes({
+			...defaultAdapterModeDeps,
+			readCapabilities: () => ({ staApCombo: { supported: true } }),
+		});
+		expect(effects).toContain(`up:${UUID}`);
+		expect(during).toEqual([["mode-restore"]]);
+		expect(open()).toEqual([]);
+	} finally {
+		resetWifiMutationTokensForTests();
+	}
+});
