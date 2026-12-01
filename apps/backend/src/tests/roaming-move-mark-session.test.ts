@@ -20,14 +20,17 @@ import * as netif from "../modules/network/network-interfaces.ts";
 import {
 	applyRoamingMoveMarks,
 	cancelRoamingMoveMark,
+	MOVE_READMIT_RETRY_MS,
 	noteRoamingDeliveryReport,
 	resetRoamingMoveMarkForTest,
 	roamingMoveMarkState,
 	roamingReadmissionHold,
 	setRoamingMoveMark,
 	setRoamingMoveMarkDepsForTest,
+	tickRoamingMoveMarks,
 } from "../modules/network/roaming-move-mark.ts";
 import type { BindMapPublication } from "../modules/streaming/bind-map-writer.ts";
+import { autoRestart } from "../modules/streaming/connection-restart.ts";
 import * as sockets from "../modules/streaming/sender-sockets.ts";
 import * as srtla from "../modules/streaming/srtla.ts";
 import { staleLinkNotice } from "../modules/streaming/stale-link-notice.ts";
@@ -208,9 +211,11 @@ test("a restored stream's sender that keeps the link gets no notice and no resta
 	publishMarked(2);
 	// The sender keeps its socket for the mover.
 	bound = [MOVER.ip, PARTNER.ip];
+	const restarts = spyOn(autoRestart, "request");
 	observer?.(Promise.resolve(true));
 	await settle(150);
 	expect(shown).toEqual([]);
+	expect(restarts).not.toHaveBeenCalled();
 	expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
 		withdrawal: "out",
 	});
@@ -248,6 +253,11 @@ test("a readmission retry reloads the sender with an unchanged list", async () =
 	expect(reloads).toHaveBeenCalledTimes(1);
 	await refresh();
 	expect(reloads).toHaveBeenCalledTimes(1);
+	// Not back yet after 5 s: the retry reloads it again, list unchanged.
+	clock += MOVE_READMIT_RETRY_MS;
+	tickRoamingMoveMarks();
+	await refresh();
+	expect(reloads).toHaveBeenCalledTimes(2);
 });
 
 test("the session's end takes its readmission holds along", () => {

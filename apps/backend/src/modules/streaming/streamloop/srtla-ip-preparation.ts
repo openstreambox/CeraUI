@@ -73,10 +73,12 @@ export type SrtlaIpPreparationDeps = {
 	readonly onSubnet?: (address: string) => string[];
 	/**
 	 * The roaming-move rule on the final list (`network/roaming-move-mark.ts`):
-	 * the entries to write, and what to record once the write settled.
+	 * the entries to write, whether the marks it applied still hold, and what
+	 * to record once the write settled.
 	 */
 	readonly roamingMoveRule?: (entries: BondEntry[]) => {
 		readonly entries: BondEntry[];
+		readonly holds: () => boolean;
 		readonly settle: (publication: BindMapPublication) => void;
 	};
 	/** Told when a private receiver gets the whole bond (launch only). */
@@ -333,16 +335,23 @@ export async function prepareSrtlaIpAddresses(
 	if (purpose === "launch" && entries.length === 0) {
 		throw new Error("no_available_network_connections");
 	}
-	const publication = await deps.writeList(
+	const bond = captureBond(
 		entries,
-		captureBond(
-			entries,
-			localReceiver === undefined
-				? deps.bondedList
-				: () => deps.localList(srtlaAddr),
-		),
-		localReceiver,
+		localReceiver === undefined
+			? deps.bondedList
+			: () => deps.localList(srtlaAddr),
 	);
+	// A list that leaves a link out for a roaming move is renamed into place,
+	// and the sender told to reload it, only while that mark still holds: a
+	// mark that ended during the write has its reversal queued behind it.
+	const current: BondCheck =
+		moves === undefined
+			? bond
+			: Object.assign(() => bond() && moves.holds(), {
+					rows: (rows: readonly BondEntry[]) =>
+						bond.rows(rows) && moves.holds(),
+				});
+	const publication = await deps.writeList(entries, current, localReceiver);
 	moves?.settle(publication);
 	return publication;
 }

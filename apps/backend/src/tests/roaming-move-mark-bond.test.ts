@@ -25,6 +25,7 @@ import {
 } from "../modules/network/network-interfaces.ts";
 import {
 	beginRoamingMoveSession,
+	cancelRoamingMoveMark,
 	noteRoamingDeliveryReport,
 	resetRoamingMoveMarkForTest,
 	roamingMoveMarkState,
@@ -262,5 +263,40 @@ describe("G19: a roaming-move mark on the published bond", () => {
 		expect(roamingMoveMarkState("wlan0")).toMatchObject({
 			reason: "netdev-gone",
 		});
+	});
+
+	test("a list whose mark ends during the write is not renamed into place", async () => {
+		report({ wlan0: { ack: 50 }, wlan1: { ack: 50 }, wwan0: { ack: 50 } });
+		setRoamingMoveMark("wlan0", { ifindex: 3 });
+		const atRename: boolean[] = [];
+		await prepareSrtlaIpAddresses(
+			RECEIVER,
+			{
+				isLocal: () => false,
+				localList: genSrtlaBondEntriesForLocalIpAddress,
+				bondedList: genSrtlaBondEntries,
+				writerSettled: () => true,
+				carryingIfaces: () => new Set(ALL.map((link) => link.name)),
+				now: () => SURVIVOR_ROW_AGE_MS,
+				writeList: async (entries, current) => {
+					expect(entries.map((entry) => entry.iface).sort()).toEqual([
+						"wlan1",
+						"wwan0",
+					]);
+					atRename.push(current());
+					// The survivors stop delivering while the list is written.
+					cancelRoamingMoveMark("wlan0");
+					atRename.push(current(), current.rows(entries));
+					return {
+						ok: false,
+						reason: "interface_replaced",
+						changed: false,
+					} as unknown as BindMapPublication;
+				},
+			},
+			"refresh",
+			{ carrierRule: true },
+		);
+		expect(atRename).toEqual([true, false, false]);
 	});
 });
