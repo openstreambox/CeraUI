@@ -23,6 +23,7 @@ const ALLOWED_MEMBERS = [
 	"Get",
 	"GetAll",
 	"GetAppliedConnection",
+	"GetConnectionUnixProcessID",
 	"GetDevices",
 	"GetNameOwner",
 	"Reapply",

@@ -13,8 +13,12 @@
  * What it may call, and nothing else (the guard test holds this list):
  * - `GetNameOwner` on the bus, to bind NetworkManager's unique name. Every
  *   other call goes to that unique name, so a call meant for a daemon that
- *   has since restarted fails at the bus instead of reaching the new one. A
- *   name change drops every binding.
+ *   has since restarted fails at the bus instead of reaching the new one.
+ * - `GetConnectionUnixProcessID` on the bus, with the process's start time
+ *   from `/proc`, read again whenever the name or the bus connection
+ *   changes: a restarted bus can hand the same unique name to a new daemon,
+ *   so the daemon is the name and the process together. A change of either
+ *   drops every binding.
  * - `GetDevices` and property reads (`Get`, `GetAll`) of devices, access
  *   points and the lock interface.
  * - `GetAppliedConnection(0)`: the applied settings, without secrets, and
@@ -107,6 +111,7 @@ const REAPPLY_TIMEOUT_MS = 25_000;
 /** Every NetworkManager and bus member this module calls. */
 const MEMBERS = {
 	nameOwner: { iface: BUS, member: "GetNameOwner" },
+	processId: { iface: BUS, member: "GetConnectionUnixProcessID" },
 	devices: { iface: NM_SERVICE, member: "GetDevices" },
 	get: { iface: PROPERTIES, member: "Get" },
 	getAll: { iface: PROPERTIES, member: "GetAll" },
@@ -448,11 +453,16 @@ export interface R7BackendDeps {
 	readonly boottimeMs: () => number | undefined;
 	/** The sysfs ifindex of an interface name, or null. */
 	readonly readIfindex: (ifname: string) => number | null;
+	/** A process's start time (`/proc/<pid>/stat` field 22), or null. */
+	readonly readProcessStart: (pid: number) => string | null;
 }
 
 export interface R7Backend extends BssidLockBackend<R7State, R7Observation> {
 	readonly instance: string;
-	/** Read NetworkManager's unique name; a change drops every binding. */
+	/**
+	 * Read which daemon owns NetworkManager's name: the unique name and its
+	 * process. A change drops every binding. Null when absent or unreadable.
+	 */
 	bindOwner(): Promise<string | null>;
 }
 
@@ -464,6 +474,23 @@ export function readBoottimeMs(): number | undefined {
 	} catch {
 		return undefined;
 	}
+}
+
+export function readProcessStart(pid: number): string | null {
+	if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+	try {
+		const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+		const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+		const start = fields[19];
+		return start !== undefined && /^\d+$/.test(start) ? start : null;
+	} catch {
+		return null;
+	}
+}
+
+/** The unique bus name inside a daemon token (`<name>@<pid>:<start>`). */
+function busOf(daemon: string): string {
+	return daemon.slice(0, daemon.indexOf("@"));
 }
 
 export function readSysfsIfindex(ifname: string): number | null {
@@ -484,7 +511,10 @@ function propValue(reply: MethodReply): DbusValue | undefined {
 export function createR7Backend(deps: R7BackendDeps): R7Backend {
 	if (!INSTANCE_RE.test(deps.instance)) throw new Error("bad instance id");
 	const { transport, instance } = deps;
+	/** The daemon token `<unique name>@<pid>:<start>`, or null. */
 	let owner: string | null = null;
+	/** The (connection epoch, unique name) the token was checked under. */
+	let checkedUnder = "";
 	let epoch = 0;
 	let seq = 0;
 	let markerSeq = 0;
@@ -544,18 +574,38 @@ export function createR7Backend(deps: R7BackendDeps): R7Backend {
 	}
 
 	async function bindOwner(): Promise<string | null> {
+		const startEpoch = epoch;
+		let name: string | null;
 		try {
 			const r = await call("nameOwner", BUS, "/org/freedesktop/DBus", "s", [
 				NM_SERVICE,
 			]).reply;
-			const name = r.body[0];
-			setOwner(typeof name === "string" && name.startsWith(":") ? name : null);
+			const v = r.body[0];
+			name = typeof v === "string" && /^:[\d.]+$/.test(v) ? v : null;
 		} catch (e) {
 			const parts = dbusErrorParts(e);
-			if (parts?.name === "org.freedesktop.DBus.Error.NameHasNoOwner")
-				setOwner(null);
-			else throw e;
+			if (parts?.name !== "org.freedesktop.DBus.Error.NameHasNoOwner") throw e;
+			name = null;
 		}
+		if (name === null) {
+			setOwner(null);
+			return null;
+		}
+		const under = `${startEpoch}\n${name}`;
+		if (owner !== null && under === checkedUnder && busOf(owner) === name)
+			return owner;
+		const r = await call("processId", BUS, "/org/freedesktop/DBus", "s", [name])
+			.reply;
+		const pid = r.body[0];
+		const start = typeof pid === "number" ? deps.readProcessStart(pid) : null;
+		if (start === null || epoch !== startEpoch) {
+			// Unreadable, or the connection changed meanwhile: fail closed.
+			checkedUnder = "";
+			setOwner(null);
+			return null;
+		}
+		checkedUnder = under;
+		setOwner(`${name}@${pid}:${start}`);
 		return owner;
 	}
 
@@ -583,11 +633,12 @@ export function createR7Backend(deps: R7BackendDeps): R7Backend {
 		const permMac = normalizeBssid(identity.permMac);
 		if (permMac === null) return fail("identity-mismatch", "permanent MAC");
 		try {
-			const at = await bindOwner();
-			if (at === null) return fail("nm-absent");
+			const daemon = await bindOwner();
+			if (daemon === null) return fail("nm-absent");
+			const at = busOf(daemon);
 			if (deps.readIfindex(identity.ifname) !== identity.ifindex)
 				return fail("ifindex-changed");
-			const key = `${at}\n${identity.ifname}\n${identity.ifindex}`;
+			const key = `${daemon}\n${identity.ifname}\n${identity.ifindex}`;
 			let path = bindings.get(key) ?? null;
 			if (path === null) {
 				path = await findDevice(at, identity.ifname);
@@ -631,7 +682,7 @@ export function createR7Backend(deps: R7BackendDeps): R7Backend {
 				return fail("activation-changed");
 			if (deps.readIfindex(identity.ifname) !== identity.ifindex)
 				return fail("ifindex-changed");
-			if (owner !== at) return fail("nm-absent", "owner changed");
+			if (owner !== daemon) return fail("nm-absent", "owner changed");
 			// The radio is where the caller chose; the expectation sent with the
 			// request fences what happens after this read.
 			if (
@@ -646,7 +697,7 @@ export function createR7Backend(deps: R7BackendDeps): R7Backend {
 				ok: true,
 				read: {
 					identity,
-					daemon: at,
+					daemon,
 					device: path,
 					activation: activeConnection,
 					apBssid,
@@ -672,7 +723,12 @@ export function createR7Backend(deps: R7BackendDeps): R7Backend {
 	async function probe(r: R7State): Promise<Probe> {
 		if (r.daemon !== owner) return "unsupported";
 		try {
-			const v = await get(r.daemon, r.device, BSSID_LOCK_INTERFACE, "Version");
+			const v = await get(
+				busOf(r.daemon),
+				r.device,
+				BSSID_LOCK_INTERFACE,
+				"Version",
+			);
 			if (v === 1) return "patched";
 			if (v === 0) return "supplicant-unpatched";
 			return "unsupported";
@@ -686,7 +742,7 @@ export function createR7Backend(deps: R7BackendDeps): R7Backend {
 		try {
 			const out: AccessPointRead[] = [];
 			for (const path of r.accessPointPaths) {
-				const ap = await getAll(r.daemon, path, NM_ACCESS_POINT);
+				const ap = await getAll(busOf(r.daemon), path, NM_ACCESS_POINT);
 				const bssid = normalizeBssid(asString(ap.get("HwAddress")));
 				const ssid = ap.get("Ssid");
 				if (bssid === null || !(ssid instanceof Uint8Array)) continue;
@@ -724,7 +780,7 @@ export function createR7Backend(deps: R7BackendDeps): R7Backend {
 		if (last !== undefined && now - last < SCAN_SPACING_MS) return "spacing";
 		lastScan.set(r.device, now);
 		try {
-			await call("scan", r.daemon, r.device, "a{sv}", [
+			await call("scan", busOf(r.daemon), r.device, "a{sv}", [
 				[["ssids", variant("aay", [ssid])]],
 			]).reply;
 			return "requested";
@@ -737,7 +793,7 @@ export function createR7Backend(deps: R7BackendDeps): R7Backend {
 		r: Pick<R7State, "daemon" | "device">,
 	): Promise<R7Observation | null> {
 		if (r.daemon !== owner) return null;
-		const sent = call("getAll", r.daemon, r.device, "s", [
+		const sent = call("getAll", busOf(r.daemon), r.device, "s", [
 			BSSID_LOCK_INTERFACE,
 		]);
 		try {
@@ -782,7 +838,7 @@ export function createR7Backend(deps: R7BackendDeps): R7Backend {
 		markerSeq += 1;
 		const sent = call(
 			"reapply",
-			r.daemon,
+			busOf(r.daemon),
 			r.device,
 			"a{sa{sv}}tu",
 			[settings as unknown as DbusValue, r.versionId, REAPPLY_FLAGS],

@@ -41,7 +41,7 @@ const C = "0A:00:00:00:00:0C";
 const DEV0 = "/org/freedesktop/NetworkManager/Devices/4";
 type Actuator = NmActuator<R7State, R7Observation>;
 const KEY0 = {
-	daemon: ":1.7",
+	daemon: ":1.7@812:4711",
 	device: "/org/freedesktop/NetworkManager/Devices/4",
 };
 const DEV1 = "/org/freedesktop/NetworkManager/Devices/5";
@@ -59,6 +59,7 @@ const ID1: RadioIdentity = {
 /** Every member the actuator may call. */
 const ALLOWED = new Set([
 	"org.freedesktop.DBus.GetNameOwner",
+	"org.freedesktop.DBus.GetConnectionUnixProcessID",
 	"org.freedesktop.NetworkManager.GetDevices",
 	"org.freedesktop.DBus.Properties.Get",
 	"org.freedesktop.DBus.Properties.GetAll",
@@ -96,6 +97,7 @@ function setup(): void {
 		instance: INSTANCE,
 		boottimeMs: () => nm.now,
 		readIfindex: (n) => nm.sysfsIfindex(n),
+		readProcessStart: (pid) => nm.processStarts.get(pid) ?? null,
 	});
 	act = createNmActuator({ backend, boottimeMs: () => nm.now });
 }
@@ -116,6 +118,7 @@ function otherActuator(): Actuator {
 			instance: OTHER,
 			boottimeMs: () => nm.now,
 			readIfindex: (n) => nm.sysfsIfindex(n),
+			readProcessStart: (pid) => nm.processStarts.get(pid) ?? null,
 		}),
 		boottimeMs: () => nm.now,
 	});
@@ -159,16 +162,18 @@ const reapplySettings = (c: MethodCall) =>
 describe("binding to the admitted radio", () => {
 	test("reads a radio at NetworkManager's unique name, bound by ifindex, name and permanent MAC", async () => {
 		const r = await mustRead();
-		expect(r.daemon).toBe(":1.7");
+		expect(r.daemon).toBe(":1.7@812:4711");
 		expect(r.device).toBe(DEV0);
 		expect(r.apBssid).toBe(A);
 		expect(r.lock).toBeNull();
 		expect(r.ownership).toBe("free");
 		expect(r.versionId).toBe(dev0.versionId);
-		// Every call but the owner lookup goes to the unique name.
+		// Every call but the two bus lookups goes to the unique name.
 		for (const c of nm.calls)
 			expect(c.destination).toBe(
-				c.member === "GetNameOwner" ? "org.freedesktop.DBus" : ":1.7",
+				c.member === "GetNameOwner" || c.member === "GetConnectionUnixProcessID"
+					? "org.freedesktop.DBus"
+					: ":1.7",
 			);
 		const applied = nm.calls.find((c) => c.member === "GetAppliedConnection");
 		expect(applied?.args).toEqual([0]);
@@ -214,7 +219,7 @@ describe("binding to the admitted radio", () => {
 			const s = act.send(r.read, { kind: "lock" });
 			if (!s.ok) continue;
 			const reply = await s.pending.reply;
-			if (r.read.daemon !== nm.owner) {
+			if (!r.read.daemon.startsWith(`${nm.owner}@`)) {
 				// Addressed to the old name: the bus refuses it, nothing lands.
 				expect(reply.kind).toBe("refused");
 				expect(appliedBssid(dev0.applied)).toBeNull();
@@ -774,6 +779,21 @@ describe("settlement", () => {
 		await backend.bindOwner();
 		expect(act.settle(p)).toEqual({ state: "ended", why: "nm-restarted" });
 		// A read from before the restart cannot be sent.
+		expect(act.send(r, { kind: "lock" })).toEqual({
+			ok: false,
+			reason: "daemon-changed",
+		});
+	});
+
+	test("a restarted bus that hands the same name to a new daemon is a new daemon", async () => {
+		const r = await mustRead();
+		const p = mustSend(r, { kind: "move", target: B });
+		await p.reply;
+		nm.busRestart();
+		expect(nm.owner).toBe(":1.7");
+		await backend.bindOwner();
+		expect(backend.daemon()).not.toBe(r.daemon);
+		expect(act.settle(p)).toEqual({ state: "ended", why: "nm-restarted" });
 		expect(act.send(r, { kind: "lock" })).toEqual({
 			ok: false,
 			reason: "daemon-changed",

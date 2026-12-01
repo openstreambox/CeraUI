@@ -194,6 +194,9 @@ export class NmBssidLockModel {
 	/** CLOCK_BOOTTIME in ms, as both the daemon and the caller read it. */
 	now = 100_000;
 	owner: string | null = ":1.7";
+	/** The daemon's process id and its start time, as `/proc` shows them. */
+	pid = 812;
+	processStarts = new Map<number, string>([[812, "4711"]]);
 	/** `Version`: 1 patched pair, 0 stock supplicant, null stock daemon. */
 	version: 0 | 1 | null = 1;
 	readonly devices = new Map<string, ModelDevice>();
@@ -334,6 +337,7 @@ export class NmBssidLockModel {
 	 */
 	restart(): void {
 		this.owner = `:1.${++this.ownerCounter * 10}`;
+		this.newProcess();
 		this.versionCounter = 0n;
 		for (const d of this.devices.values()) {
 			d.activeConnection = this.newActiveConnection();
@@ -343,6 +347,22 @@ export class NmBssidLockModel {
 			d.busy = false;
 			d.open = null;
 		}
+	}
+
+	/**
+	 * The bus itself restarts and hands NetworkManager's new process the same
+	 * unique name; the caller's connection drops and comes back.
+	 */
+	busRestart(): void {
+		const name = this.owner;
+		this.restart();
+		this.owner = name;
+		this.transport.bounce();
+	}
+
+	private newProcess(): void {
+		this.pid += 1;
+		this.processStarts.set(this.pid, String(4711 + this.pid));
 	}
 
 	/** The open move's supplicant work ends; the lock follows where it ended. */
@@ -455,6 +475,14 @@ export class NmBssidLockModel {
 
 	private handle(call: MethodCall): MethodReply {
 		if (call.destination === "org.freedesktop.DBus") {
+			if (call.member === "GetConnectionUnixProcessID") {
+				if (this.owner === null || call.args?.[0] !== this.owner)
+					throw dbusError(
+						"org.freedesktop.DBus.Error.NameHasNoOwner",
+						"no such name",
+					);
+				return { signature: "u", body: [this.pid] };
+			}
 			if (call.member === "GetNameOwner" && call.args?.[0] === NM) {
 				if (this.owner === null)
 					throw dbusError(
