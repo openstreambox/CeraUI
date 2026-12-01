@@ -141,19 +141,33 @@ export class UplinkSteeringApplier {
 
 			if (excluded.length > 0 && previous !== undefined) {
 				// Keep a retiring route's flow support until its own transition retires it.
-				const base =
-					removedRoutes.length > 0 && canRestorePrevious()
-						? transitionState(previous, next, removedRoutes)
-						: next;
-				await this.#deps.applyRuleset(
-					buildShareRuleset({
-						clientZones: base.clientZones,
-						uplinks: [
-							...base.uplinks,
-							...excluded.map((u) => ({ ...u, selectable: false, weight: 0 })),
-						],
-					}),
-					"reload",
+				const retiring = removedRoutes.length > 0 && canRestorePrevious();
+				const base = retiring
+					? transitionState(previous, next, removedRoutes)
+					: next;
+				// The reload names the same netdevs as the transition or next state.
+				const exclusionCurrent = retiring
+					? () => current() && previousCurrent()
+					: current;
+				// Withdraw even a partly published reload if the apply fails.
+				transitionPublished = true;
+				await interfaceEffect(exclusionCurrent, () =>
+					this.#deps.applyRuleset(
+						buildShareRuleset({
+							clientZones: base.clientZones,
+							uplinks: [
+								...base.uplinks,
+								...excluded.map((u) => ({
+									...u,
+									selectable: false,
+									weight: 0,
+								})),
+							],
+						}),
+						"reload",
+						exclusionCurrent,
+						canRestorePrevious,
+					),
 				);
 				for (const uplink of excluded) {
 					await this.#deps.flushConntrack(uplink.mark);
