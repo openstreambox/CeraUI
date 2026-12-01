@@ -26,6 +26,7 @@ import {
 } from '@lucide/svelte';
 import { onDestroy, onMount, tick } from 'svelte';
 
+import { RTL_SWITCH_THUMB } from '$lib/components/custom/rtl-switch';
 import { Button } from '$lib/components/ui/button';
 import { Switch } from '$lib/components/ui/switch';
 import { rpc } from '$lib/rpc/client';
@@ -516,6 +517,7 @@ const SUMMARY =
 												<Switch
 													id="{uid}-link-{iface}"
 													checked={!draft.down.includes(iface)}
+													class={RTL_SWITCH_THUMB}
 													onCheckedChange={(value) => setLinkAllowed(iface, value)}
 													data-testid="sharing-policy-link-{iface}"
 												/>
