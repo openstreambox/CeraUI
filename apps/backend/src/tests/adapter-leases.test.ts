@@ -25,6 +25,7 @@ import {
 	captureAdapterLeases,
 	closeAdapterLeases,
 	confirmAdapterLeases,
+	HeldAdapter,
 	setAdapterKindResolverForTest,
 	setAdapterProcDirForTest,
 	verifiedLinkKind,
@@ -500,6 +501,71 @@ describe("adapter leases", () => {
 		} finally {
 			// Let the blocked open return so its worker thread is free again.
 			closeSync(openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK));
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}, 15_000);
+
+	test("a recapture in a new session never starts a second open of a hung entry", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "adapters-"));
+		const fifo = join(dir, "lo");
+		expect(Bun.spawnSync(["mkfifo", fifo]).exitCode).toBe(0);
+		setAdapterProcDirForTest(dir);
+		const row = {
+			ip: "127.0.0.1",
+			iface: "lo",
+			linkId: mintLinkId("ifname:lo"),
+		};
+		const opened = spyOn(HeldAdapter, "capture");
+		try {
+			const capturing = captureAdapterLeases(1, [row]);
+			await Bun.sleep(100);
+			await closeAdapterLeases();
+			await capturing;
+			// A fresh session asks for the same entry while the first open hangs.
+			const started = performance.now();
+			await captureAdapterLeases(1, [row]);
+			expect(performance.now() - started).toBeLessThan(500);
+			expect(opened).toHaveBeenCalledTimes(2);
+			expect(await opened.mock.results[1]?.value).toBeUndefined();
+		} finally {
+			opened.mockRestore();
+			closeSync(openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK));
+			await closeAdapterLeases();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}, 15_000);
+
+	test("an earlier step settling late does not end a later step's stall", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "adapters-"));
+		const first = join(dir, "lo");
+		const second = join(dir, "lo2");
+		for (const fifo of [first, second])
+			expect(Bun.spawnSync(["mkfifo", fifo]).exitCode).toBe(0);
+		writeFileSync(join(dir, "lo3"), "");
+		setAdapterProcDirForTest(dir);
+		const row = (iface: string) => ({
+			ip: "127.0.0.1",
+			iface,
+			linkId: mintLinkId(`ifname:${iface}`),
+		});
+		let secondOpen = false;
+		try {
+			// Both steps are queued before either caller's budget runs out.
+			await Promise.all([
+				captureAdapterLeases(1, [row("lo")]),
+				captureAdapterLeases(2, [row("lo2")]),
+			]);
+			// The first open returns; the second step then starts its own hung open.
+			closeSync(openSync(first, constants.O_WRONLY | constants.O_NONBLOCK));
+			await Bun.sleep(100);
+			secondOpen = true;
+			const started = performance.now();
+			await captureAdapterLeases(3, [row("lo3")]);
+			expect(performance.now() - started).toBeLessThan(500);
+		} finally {
+			if (secondOpen)
+				closeSync(openSync(second, constants.O_WRONLY | constants.O_NONBLOCK));
+			await closeAdapterLeases();
 			rmSync(dir, { recursive: true, force: true });
 		}
 	}, 15_000);
