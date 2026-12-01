@@ -27,6 +27,7 @@ export interface UplinkSteeringCoordinatorDeps {
 		next: PreparedSteeringState,
 	): Promise<void>;
 	publishAvailability(status: SteeringAvailability): void;
+	verifyApplied?(state: PreparedSteeringState): Promise<void>;
 	/** Whether an applied state still names the netdevs it was built from. */
 	isCurrent?(state: PreparedSteeringState): boolean;
 	waitBeforeRetry?(delayMs: number): Promise<void>;
@@ -39,6 +40,7 @@ export class UplinkSteeringCoordinator {
 	readonly #deps: UplinkSteeringCoordinatorDeps;
 	#applied: PreparedSteeringState | undefined;
 	#dirty = false;
+	#applyUncertain = false;
 	#cancelReread: (() => void) | undefined;
 	#needsApply = false;
 	// From a detected replacement until the one ready on settled inputs.
@@ -149,6 +151,7 @@ export class UplinkSteeringCoordinator {
 						this.#deps.isCurrent?.(this.#applied) === false;
 					const current = () => this.#deps.isCurrent?.(desired) !== false;
 					if (
+						this.#applyUncertain ||
 						this.#needsApply ||
 						stale ||
 						stateKey(this.#applied) !== desiredKey
@@ -157,7 +160,9 @@ export class UplinkSteeringCoordinator {
 							this.#deps.apply(this.#applied, desired),
 						);
 					}
+					await this.#deps.verifyApplied?.(desired);
 					interfaceEffect(current, () => {
+						this.#applyUncertain = false;
 						this.#applied = desired;
 						this.#needsApply = false;
 						this.#lastFailure = undefined;
@@ -184,6 +189,8 @@ export class UplinkSteeringCoordinator {
 					this.#reread();
 					return;
 				}
+				// A partial apply can leave the live ruleset unlike the last completed state.
+				this.#applyUncertain = true;
 				const reason =
 					error instanceof SteeringUnavailableError
 						? error.reason
