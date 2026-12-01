@@ -3616,6 +3616,8 @@
 	"settings.portal.experimentalDescription": "Desactivado de forma predeterminada. Para iniciar sesión para el equipo en el Wi-Fi de un hotel, conéctate al Wi-Fi del equipo y abre CeraLive en local por IPv4. Aún requiere pruebas con redes reales. Desactivarlo impide nuevas ventanas; las abiertas se cierran en un máximo de diez minutos.",
 	"network.portal.experimentalDisabled": "Activa el inicio de sesión Wi-Fi experimental en Ajustes para usar esta función.",
 	"settings.portal.experimentalSaveError": "No se pudo guardar el ajuste.",
+	"settings.portal.stateOn": "Activado",
+	"settings.portal.stateOff": "Desactivado",
 	"network.portal.privacyHint": "Si la página no aparece, pausa temporalmente la VPN, Private Relay o DNS seguro del dispositivo que estás usando y vuelve a abrirla. Reactívalos al terminar.",
 	"network.modem.fiveG.option.auto": "Automático (decide el módem)",
 	"network.modem.fiveG.option.lteOnly": "Solo LTE",

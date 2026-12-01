@@ -3621,6 +3621,8 @@
 	"settings.portal.experimentalDescription": "متوقف افتراضيًا. اتصل بشبكة Wi-Fi الخاصة بالجهاز وافتح CeraLive محليًا عبر IPv4 لتسجيل دخول الجهاز إلى شبكة الفندق. لا تزال هذه الميزة بحاجة إلى اختبار على شبكات فعلية. عند إيقافها، لا تُفتح فترات تسجيل دخول جديدة، وتنتهي الفترات الجارية خلال عشر دقائق.",
 	"network.portal.experimentalDisabled": "فعّل تسجيل الدخول التجريبي إلى Wi-Fi في الإعدادات لاستخدام هذه الميزة.",
 	"settings.portal.experimentalSaveError": "تعذّر حفظ الإعداد.",
+	"settings.portal.stateOn": "مفعّل",
+	"settings.portal.stateOff": "معطّل",
 	"network.portal.privacyHint": "إذا لم تظهر الصفحة، فأوقف مؤقتًا VPN أو Private Relay أو DNS الخاص / DNS الآمن لديك، ثم افتحها مجددًا. أعد تشغيلها عند الانتهاء.",
 	"live.audioMixer.label": "مدخلات الصوت",
 	"live.audioMixer.primary": "المدخل الرئيسي · دائمًا ضمن المزج",
