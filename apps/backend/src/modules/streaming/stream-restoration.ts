@@ -394,7 +394,8 @@ async function defaultLaunch(
 			await recaptureAdapterLeases();
 			const srtlaAddr = await resolveSrtla(resolved.srtlaAddr);
 			// Without this a restored stream never adds a network plugged in later.
-			followNetworkChanges(resolved.srtlaAddr, generation);
+			// It follows the endpoint the sender is given, as Start's follower does.
+			followNetworkChanges(srtlaAddr, generation);
 			const launched = await startStream(
 				resolved.pipeline,
 				srtlaAddr,
