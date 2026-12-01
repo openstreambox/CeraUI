@@ -19,7 +19,7 @@
  * enumerated, and every behavioural assertion below is the original one.
  */
 import { describe, expect, test } from "bun:test";
-
+import { parseProcNetDev } from "../modules/network/netdev-counters.ts";
 import {
 	blockDeviceFromSource,
 	classifyDiskType,
@@ -30,7 +30,6 @@ import {
 	type DeviceStatsState,
 	parseDfOutput,
 	parseLoadAvg,
-	parseProcNetDev,
 	parseRaucSlot,
 	parseSocTemp,
 } from "../modules/system/device-stats.ts";
