@@ -951,6 +951,8 @@
 	"live.startFailure.action.restartBox": "重启设备",
 	"live.startFailure.action.openSetup": "打开直播设置",
 	"live.startFailure.action.openNetwork": "打开网络",
+	"live.startFailure.action.useNoAudio": "使用无音频",
+	"live.startFailure.hdmiAudioNotDetected": "未检测到 HDMI 音频。如果摄像机已连接并在发送音频，这是一个正在修复的已知启动问题。",
 	"live.startStream": "开始直播",
 	"live.starting": "正在开始...",
 	"live.stopStream": "停止直播",
