@@ -978,4 +978,27 @@ describe("addresses, families and clocks at the edges", () => {
 			state: "marked",
 		});
 	});
+
+	test("G20: a list republished under a second generation still retires older ones", () => {
+		noteRoamingDeliveryReport(
+			stats([fresh(MOVER), fresh(PARTNER), fresh(MODEM)]),
+		);
+		setRoamingMoveMark(MOVER.iface);
+		applyRoamingMoveMarks([MOVER, PARTNER], live).settle({ ok: false });
+		applyRoamingMoveMarks([MOVER, PARTNER, MODEM], live).settle({
+			ok: true,
+			generation: 6,
+		});
+		// An older rename settles late; the writer republishes the newest list.
+		noteRoamingListLanded([PARTNER, MODEM], 8);
+		noteRoamingListAdopted(8);
+		noteRoamingDeliveryReport(
+			stats([fresh(PARTNER, { gate: "latched" }), fresh(MODEM)], {
+				sampleAgeMs: 0,
+			}),
+		);
+		expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
+			state: "marked",
+		});
+	});
 });

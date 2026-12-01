@@ -259,13 +259,14 @@ type Mark = {
 	outGenerations: Set<number>;
 	/**
 	 * Every list that left the link out and that the sender may still read:
-	 * its writer generation once written, `undefined` while unsettled or
-	 * failed (it may still have landed).
+	 * every writer generation it was written under (the caller's write and
+	 * any republication of the same rows); none while unsettled or failed
+	 * (it may still have landed).
 	 */
 	lists: {
 		/** Judging order, across every list the live refresh judged. */
 		seq: number;
-		gen: number | undefined;
+		gens: Set<number>;
 		rows: readonly ListEntry[];
 	}[];
 	/** The rows all of `lists` kept: whichever the sender reads, it holds these. */
@@ -461,11 +462,10 @@ export function noteRoamingListLanded(
 		return own.size === landed.size && [...own].every((key) => landed.has(key));
 	};
 	for (const mark of marks.values()) {
-		const match = mark.lists
-			.filter((list) => list.gen === undefined && same(list.rows))
-			.at(-1);
+		// The newest list with these rows: a republication writes the newest.
+		const match = mark.lists.filter((list) => same(list.rows)).at(-1);
 		if (match === undefined) continue;
-		match.gen = generation;
+		match.gens.add(generation);
 		mark.outGenerations.add(generation);
 	}
 }
@@ -664,7 +664,7 @@ export function noteRoamingListAdopted(generation: number): void {
 		mark.adoptedAt ??= now;
 		// Every list judged before the adopted one is behind the sender, written
 		// or not: the writer never lands an older list after a newer one.
-		const adopted = mark.lists.find((list) => list.gen === generation);
+		const adopted = mark.lists.find((list) => list.gens.has(generation));
 		if (adopted !== undefined)
 			mark.lists = mark.lists.filter((list) => list.seq >= adopted.seq);
 		mark.survivors = intersect(mark.lists);
@@ -789,7 +789,7 @@ export function applyRoamingMoveMarks<E extends ListEntry>(
 	const judged = outEnds;
 	const list = {
 		seq: ++judgedLists,
-		gen: undefined as number | undefined,
+		gens: new Set<number>(),
 		rows: written,
 	};
 	for (const mark of out) {
@@ -810,7 +810,7 @@ export function applyRoamingMoveMarks<E extends ListEntry>(
 		settle: (publication) => {
 			noteWritten(judged, publication.ok);
 			if (!publication.ok || publication.generation === undefined) return;
-			list.gen = publication.generation;
+			list.gens.add(publication.generation);
 			for (const mark of out)
 				if (marks.get(mark.ifname) === mark)
 					mark.outGenerations.add(publication.generation);
