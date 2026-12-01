@@ -58,6 +58,7 @@ import {
 } from "./apn-provenance.ts";
 import {
 	type CarrierIntentIdentity,
+	newCarrierIntent,
 	writeCarrierIntent,
 } from "./automatic-carrier-intent.ts";
 import {
@@ -66,6 +67,7 @@ import {
 	convergeBearerIpFamily,
 	resolveBearerIpFamily,
 } from "./bearer-ip-family.ts";
+import { selectCarrierProfile } from "./carrier-profile-scope.ts";
 import { getGsmConnections, resetGsmConnections } from "./gsm-connections.ts";
 import {
 	defaultGsmReconcileDeps,
@@ -441,7 +443,7 @@ async function addConnectionForModem(
 	// One planned uuid per modem and SIM for this process: an add whose outcome
 	// stayed unknown is retried under the same uuid and records, not new ones.
 	const pairKey = JSON.stringify([modemId, simId]);
-	const planned = fromDatabase
+	let planned = fromDatabase
 		? (plannedDatabaseUuids.get(pairKey) ?? randomUUID())
 		: undefined;
 	if (planned !== undefined) plannedDatabaseUuids.set(pairKey, planned);
@@ -462,7 +464,44 @@ async function addConnectionForModem(
 			delete config.apn_hint;
 		}
 	}
-	const written = planned !== undefined && config.apn_hint !== undefined;
+	const databaseWritten = fromDatabase && config.apn_hint !== undefined;
+	// Otherwise a carrier row's APN for this SIM is applied the same way, so the
+	// profile's first activation already dials it and never NetworkManager's
+	// lookup (`carrier-profile-scope.ts`). Its applied automatic intent says
+	// the carrier table chose it, as the takeover's would. That includes a
+	// database APN whose record could not be written: for a Verizon SIM the
+	// lookup it would fall back to is `vzwims`.
+	const carrierRow =
+		!databaseWritten && config.autoconfig
+			? selectCarrierProfile({ modemInfo, simInfo })?.policy.apn
+			: undefined;
+	const carrierApn =
+		carrierRow !== undefined && recordableApn(carrierRow)
+			? carrierRow
+			: undefined;
+	if (carrierApn !== undefined && planned === undefined) {
+		planned = plannedDatabaseUuids.get(pairKey) ?? randomUUID();
+		plannedDatabaseUuids.set(pairKey, planned);
+	}
+	const fromCarrier =
+		planned !== undefined &&
+		carrierApn !== undefined &&
+		(await recordCarrierApn(
+			{ uuid: planned, deviceId: modemId, simId },
+			carrierApn,
+		));
+	// Without its record the row's APN is still what this SIM must dial, never
+	// the lookup's: the profile then reads as a manual one with that APN.
+	const carrierUnrecorded = carrierApn !== undefined && !fromCarrier;
+	const written = planned !== undefined && (fromCarrier || databaseWritten);
+	if (planned !== undefined && !written) plannedDatabaseUuids.delete(pairKey);
+	/** Records the planned APN for `identity`, whichever chose it. */
+	const record = (identity: CarrierIntentIdentity) =>
+		fromCarrier && carrierApn !== undefined
+			? recordCarrierApn(identity, carrierApn)
+			: hint?.source === "provider-database"
+				? recordDatabaseApn(identity, hint)
+				: Promise.resolve(false);
 
 	// The NM connection doesn't exist yet, create it
 	//const autoconnect = (modemInfo['modem.3gpp.registration-state'] != 'idle') ? 'yes' : 'no';
@@ -476,20 +515,33 @@ async function addConnectionForModem(
 		"gsm.sim-id": simId,
 		...(written
 			? {
-					"connection.uuid": planned,
+					...(planned !== undefined ? { "connection.uuid": planned } : {}),
 					...sanitizeModemConfigForNetworkManager({
 						...config,
 						autoconfig: false,
+						...(fromCarrier && carrierApn !== undefined
+							? { apn: carrierApn, username: "", password: "" }
+							: {}),
 					}),
 				}
-			: sanitizeModemConfigForNetworkManager(config)),
+			: carrierUnrecorded
+				? sanitizeModemConfigForNetworkManager(
+						Object.assign(config, {
+							autoconfig: false,
+							apn: carrierApn ?? config.apn,
+							username: "",
+							password: "",
+						}),
+					)
+				: sanitizeModemConfigForNetworkManager(config)),
 	};
 	if (operatorId) {
 		nmConfig["gsm.sim-operator-id"] = operatorId;
 	}
 
 	let uuid = await nmConnAdd(nmConfig);
-	if (written && hint?.source === "provider-database" && planned) {
+	let handedBack = false;
+	if (written && planned) {
 		const identity = { uuid: planned, deviceId: modemId, simId };
 		if (uuid === undefined) {
 			// No reply proves no profile: nmcli can commit it and still time out,
@@ -501,9 +553,21 @@ async function addConnectionForModem(
 			// nmcli filed it under another uuid (it honours `connection.uuid`, so
 			// only a stand-in does this): record it there, or hand the lookup back
 			// to NetworkManager so the profile never reads as someone's manual APN.
-			const recorded = await recordDatabaseApn({ ...identity, uuid }, hint);
+			const recorded = await record({ ...identity, uuid });
 			if (recorded) await forgetDatabaseApn(identity);
-			else if (
+			else if (fromCarrier && carrierApn !== undefined) {
+				// The row's APN stays with the lookup off, read as a manual
+				// profile: handing it back would dial the lookup's choice.
+				await forgetDatabaseApn(identity);
+				Object.assign(config, {
+					autoconfig: false,
+					apn: carrierApn,
+					username: "",
+					password: "",
+				});
+				delete config.apn_hint;
+				handedBack = true;
+			} else if (
 				await nmConnSetFields(uuid, {
 					"gsm.auto-config": "yes",
 					"gsm.apn": "",
@@ -518,6 +582,7 @@ async function addConnectionForModem(
 					password: "",
 				});
 				delete config.apn_hint;
+				handedBack = true;
 			} else {
 				// Neither recorded nor handed back: not a profile to adopt.
 				logger.warn("new gsm profile left without its APN record", {
@@ -527,10 +592,40 @@ async function addConnectionForModem(
 			}
 		}
 		if (uuid !== undefined) plannedDatabaseUuids.delete(pairKey);
+		// Still the carrier's profile (not handed back above): the APN in effect.
+		if (uuid !== undefined && fromCarrier && !handedBack) {
+			Object.assign(config, { apn: carrierApn, username: "", password: "" });
+			// No "not listed" note: the carrier table chose this APN.
+			delete config.apn_hint;
+		}
 	}
 	if (uuid) {
 		config.conn = uuid;
 		logger.debug(`Created NM connection ${uuid} for ${modemId}`, config);
+	}
+}
+
+/**
+ * The applied automatic intent of a carrier row's APN for a profile about to
+ * be created: what the carrier takeover records once it has applied a row.
+ */
+async function recordCarrierApn(
+	identity: CarrierIntentIdentity,
+	apn: string,
+): Promise<boolean> {
+	try {
+		await writeCarrierIntent(
+			identity,
+			newCarrierIntent(identity, "automatic", apn),
+		);
+		return true;
+	} catch (error) {
+		logger.warn("carrier table APN could not be recorded", {
+			module: "modems",
+			error,
+		});
+		await forgetDatabaseApn(identity);
+		return false;
 	}
 }
 
