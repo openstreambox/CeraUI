@@ -330,7 +330,7 @@ describe("the reconnect window after every link was lost", () => {
 		expect(f.reconnect.status()?.state).toBe("expired");
 	});
 
-	test("Keep trying while reconnecting restarts the full window with a new token, so every client sees the new countdown (A1004 A)", async () => {
+	test("Keep trying while reconnecting restarts the full window with a new token, so every client sees the new countdown", async () => {
 		const f = fixture({ maxMs: 120_000 });
 		f.lose();
 		expect(f.published.at(-1)).toMatchObject({ remaining_ms: 120_000 });
