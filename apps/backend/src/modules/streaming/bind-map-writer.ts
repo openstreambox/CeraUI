@@ -150,6 +150,14 @@ export interface BindMapWriterDeps {
 export const BIND_MAP_PUBLICATION_DEADLINE_MS = 10_000;
 
 /**
+ * How long a publication waits for the adapter capture. A capture still
+ * running then is left behind: a stalled proof costs the verified link
+ * classes, never the publication or the writer's retries queued behind it.
+ * Capped at a quarter of the publication deadline.
+ */
+export const ADAPTER_CAPTURE_BUDGET_MS = 2_000;
+
+/**
  * While the newest snapshot is not on disk (a timeout, a failed write, or a
  * late effect of an abandoned write), the writer republishes it on this
  * schedule until one publication lands or a newer submission supersedes it.
@@ -959,11 +967,28 @@ async function publishBondMappingSerial(
 	// rename; the capture only skips it, so a failing write keeps its own outcome.
 	if (mappable && deps.captureAdapterProof && current?.() !== false) {
 		if (!identical) reservedGeneration = nextGeneration;
-		try {
-			await deps.captureAdapterProof(nextGeneration, entries);
-		} catch (error) {
-			logger.debug("bind-map: adapter proof unavailable", { error });
-		}
+		const captured = deps.captureAdapterProof(nextGeneration, entries).then(
+			() => true,
+			(error: unknown) => {
+				logger.debug("bind-map: adapter proof unavailable", { error });
+				return true;
+			},
+		);
+		let budget: ReturnType<typeof setTimeout> | undefined;
+		const settled = await Promise.race([
+			captured,
+			new Promise<false>((resolve) => {
+				budget = setTimeout(
+					() => resolve(false),
+					Math.min(ADAPTER_CAPTURE_BUDGET_MS, deadlineOf(deps) / 4),
+				);
+			}),
+		]);
+		clearTimeout(budget);
+		if (!settled)
+			logger.debug("bind-map: adapter proof unavailable", {
+				error: "capture timed out",
+			});
 		if (!isLive(attempt)) throw new AbandonedPublication();
 	}
 	try {
