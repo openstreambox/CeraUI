@@ -2,8 +2,8 @@
   Level `observe` acts on nothing. These guards hold that over every file in
   the roaming module, nested ones included, and every literal and import
   style, so a later change that adds an effect has to change a guard on
-  purpose. The one exception is the actuator (`nm-actuator.ts` and its daemon
-  backend `nm-bssid-lock-r7.ts`), which has its own guards
+  purpose. The one exception is the actuator (`nm-actuator.ts` and its rules
+  `actuator-rules.ts`), which has its own guards
   (`wifi-roaming-actuator-guards.test.ts`); no observer file may load it.
 */
 import { describe, expect, test } from "bun:test";
@@ -34,7 +34,7 @@ function walk(dir: string): string[] {
 	});
 }
 /** The effect files, guarded on their own and loaded by no observer file. */
-const ACTUATOR = ["nm-actuator.ts", "nm-bssid-lock-r7.ts"];
+const ACTUATOR = ["actuator-rules.ts", "nm-actuator.ts"];
 
 const everything = walk(DIR).sort();
 /** Source files of any script kind, tests excluded. */
@@ -258,6 +258,7 @@ describe("the roaming observer acts on nothing", () => {
 	test("no observer file loads the actuator, by any name", () => {
 		for (const file of sources) {
 			expect(code(read(file))).not.toContain("nm-actuator");
+			expect(code(read(file))).not.toContain("actuator-rules");
 			expect(code(read(file))).not.toContain("nm-bssid-lock");
 		}
 	});

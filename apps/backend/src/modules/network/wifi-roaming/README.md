@@ -164,48 +164,59 @@ nothing after it runs.
 ## The actuator (not loaded yet)
 
 The `steer` level will need one way to keep a radio on an access point. Stock
-NetworkManager has none on a live station; a downstream patch adds one, and
-its interface is still being settled. So the actuator is two files:
+NetworkManager refuses a BSSID change on a live station; a patched build
+accepts one through stock `Reapply` and passes it to the Wi-Fi client. The
+actuator is two files:
 
-- **`nm-actuator.ts`**, the caller's contract, which talks to nothing:
-  - every request changes the lock (a lock where the radio is, a move, or a
-    clear of a locked radio the supplicant reports `COMPLETED`), and carries
-    the BSSID the radio was read on and a `not-after` time (CLOCK_BOOTTIME
-    ms, send time plus 1 s), so a radio that roamed after the read, or a
-    request that arrives late, changes nothing;
-  - an operator's lock (no coordinator marker) is never touched; another
-    instance's lock may only be cleared;
-  - one unsettled request per radio. A newer intent waits in a slot of depth
-    one and replaces an older waiting one; after the running request settles
-    the caller takes it, reads the radio again and sends a fresh request;
-  - a request is settled by a received refusal, by a received success and
-    then the backend's matching outcome, by an observation that the daemon is
-    quiet on that radio made after the request on the same bus connection (or
-    sent at least 1 s past `not-after` after a reconnect), or by the daemon or
-    the radio's activation changing. A backend's outcome is only looked for
-    after the success reply arrived. A request unsettled for 14 s is reported
-    stuck and stays pending.
-- **`nm-bssid-lock-r7.ts`**, the backend for the patch's current design, the
-  only file that speaks to the daemon for a lock: `GetNameOwner` (every other
-  call goes to NetworkManager's unique name, so a call meant for a restarted
-  daemon fails at the bus), `GetDevices`, property reads,
-  `GetAppliedConnection(0)` (no secrets), `RequestScan` with one SSID at most
-  every 8 s per radio, and `Reapply` with the version id read with the settings
-  (never 0), flags `0x40000001`, and in `user.data` the marker
-  `v1:<instance>:<seq>` and the patch's `expect-bssid` and `not-after` keys.
-  It binds the radio by sysfs ifindex before and after its reads,
-  `Interface`, `PermHwAddress` and the same active connection around the
-  applied read. On a stock NetworkManager the patch's `Version` property does
-  not exist and the flag is refused with nothing changed. A different daemon
-  design replaces this file, not the contract.
+- **`actuator-rules.ts`**, pure rules that talk to nothing:
+  - the wire: a write changes only `802-11-wireless.bssid` and a marker in
+    `user.data` (`v1:<instance>:<seq>:<BSSID or none>`); a fence changes only
+    its nonce; every `Reapply` carries the version id read with the settings
+    (never 0, never an empty connection) and only `PRESERVE_EXTERNAL_IP`;
+  - settlement: a station sample is five reads in order (the kernel's
+    station table, the applied connection, the client's `State` and its
+    network's `bssid`, the applied connection again, the station table
+    again). It is settled only on one authorized association that did not
+    change between the two kernel reads, with both applied reads on one
+    version. An applied lock the client does not hold is a mismatch;
+  - admission: a lock names where the radio is; a move goes only from the
+    caller's origin and only from an unlocked radio or a lock this instance
+    owns; a clear only of an owned lock. An operator's lock is never touched;
+  - provenance: before each write the actuator ticks a dummy counter
+    connection and reads its version id P. NetworkManager hands out version
+    ids from one counter, so a write whose marker reads back at P + 1 is
+    proven, as is one where every id in between is held by another active
+    connection. Anything else is ambiguous. A timeout fence takes its own
+    tick and its own nonce on every retry, and is proven only against its
+    own tick;
+  - the owned file (`/run/ceralive/wifi-roaming/owned.json`, 0600) is bound
+    to NetworkManager's unique name, process start and boot id, so a record
+    from an earlier instance owns nothing.
+- **`nm-actuator.ts`**, the only file that makes calls: `GetNameOwner` and
+  `GetConnectionUnixProcessID` on the bus (every other call goes to a unique
+  name, so a call meant for a restarted daemon fails at the bus),
+  NetworkManager's `GetDevices`, property reads, `GetAppliedConnection(0)`
+  (no secrets), `RequestScan` with one SSID at most every 8 s per radio and
+  `Reapply`; the Wi-Fi client's properties only (`Interfaces`, `Ifname`,
+  `Networks`, `State`, `Scanning`, a network's `Properties`); and
+  `iw dev <radio> station dump`. It binds one activation by sysfs ifindex,
+  permanent MAC and active connection, and refuses a second write on a radio
+  until the first one's outcome has been read. The send step runs the
+  caller's re-check and the `Reapply` without awaiting in between.
 
-Tests: `nm-actuator.test.ts` checks the contract against a scripted backend;
-`nm-bssid-lock-r7.test.ts` runs both files against a model of the patched
-daemon (`src/tests/helpers/nm-bssid-lock-model.ts`) with restarts, replugs,
-self-roams, activations, other writers, lost replies and reconnects at every
-step. `src/tests/wifi-roaming-actuator-guards.test.ts` holds the backend to
-the calls above and the contract to no calls at all, with an injected change
-for each rule.
+It runs only on a build whose `Version` ends in `+ceralive.N` with the counter
+connection active. A wrong-version probe tells the builds apart without
+changing anything: stock answers `IncompatibleConnection`, the patched build
+`VersionIdMismatch`.
+
+Tests: `actuator-rules.test.ts` checks the rules on their own;
+`nm-actuator.test.ts` runs the actuator against a model of the patched
+daemon (`src/tests/helpers/nm-v1-model.ts`) with restarts, a bus that reuses
+a name, self-roams, other writers, failed activations, lost and dropped
+replies and fence retries. `src/tests/wifi-roaming-actuator-guards.test.ts`
+holds the actuator to the calls above and the rules to no calls at all, with
+an injected change for each rule. An end-to-end run against two simulated
+radios waits for the patched packages.
 
 ## Guards
 

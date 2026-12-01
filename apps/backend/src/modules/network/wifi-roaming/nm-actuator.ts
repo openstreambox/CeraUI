@@ -1,57 +1,194 @@
 /**
- * The roaming coordinator's actuator: the caller's contract for keeping a
- * Wi-Fi station on one access point, apart from how NetworkManager exposes
- * it. Nothing in CeraUI loads this file yet; the `steer` level wires it in.
+ * The roaming actuator: the one place `steer` reads and writes a radio's
+ * lock. The rules (what a write may change, when a station is settled, what
+ * proves a commit) are in `actuator-rules.ts`; this file makes the calls.
  *
- * The daemon side is still being shaped, so everything that speaks to the
- * daemon lives in one backend module (`nm-bssid-lock-r7.ts` for the current
- * patch design). This file holds what does not depend on that shape:
+ * Nothing in CeraUI loads it yet. It needs NetworkManager with the BSSID
+ * reapply change and the fork's Wi-Fi client; on a stock NetworkManager the
+ * wrong-version probe answers `IncompatibleConnection` and nothing is written.
  *
- * - **The request rules.** A request locks the radio where it is, moves it
- *   to another BSS and locks it there, or clears a lock. It always changes
- *   the lock. It always carries the expectation (the BSSID the radio was
- *   read on) and `not-after` (CLOCK_BOOTTIME ms, send time + 1 s), so a
- *   radio that roamed after the read, or a request that arrives late,
- *   changes nothing. A clear goes only to a locked radio that the
- *   supplicant reports `COMPLETED` on that BSS. An operator's lock (no
- *   marker of any coordinator) is never touched; another instance's lock
- *   may only be cleared. The caller's last checks run in the same
- *   synchronous step as the send.
- * - **One request at a time per radio, latest wins.** While a radio has an
- *   unsettled request, a newer intent waits in a slot of depth one and
- *   replaces any older waiting intent. The slot holds intent only, never a
- *   built request: after the running request settles, the caller takes the
- *   newest intent, reads the radio again and sends a fresh request.
- * - **Settlement.** A request is settled by a received refusal; by a
- *   received success and then the backend's matching outcome; by an
- *   observation that the daemon is quiet on that radio, made after the
- *   request on the same bus connection (or, after a reconnect, sent at
- *   least 1 s past the request's `not-after`); or by the daemon or the
- *   radio's activation changing. An outcome is taken as this request's own
- *   only after its success reply was received, because another writer can
- *   win from the same state. Settled without an outcome means: read the
- *   radio again. Unsettled for 14 s is reported stuck and stays pending.
+ * What it may call, and nothing else (the guard test holds these lists):
+ * - On the bus: `GetNameOwner` for NetworkManager and the Wi-Fi client, and
+ *   `GetConnectionUnixProcessID` with the process's start time from `/proc`,
+ *   because a restarted bus can hand a unique name to a new process. Every
+ *   other call goes to a unique name, so a call meant for a daemon that has
+ *   since restarted fails at the bus instead of reaching the new one.
+ * - NetworkManager: `GetDevices`, property reads (`Get`, `GetAll`),
+ *   `GetAppliedConnection(0)` (no secrets), `RequestScan` with one SSID at
+ *   most every 8 s per radio, and stock `Reapply` with the version id read
+ *   with the settings (never 0, except the probe's deliberately wrong one)
+ *   and only `PRESERVE_EXTERNAL_IP`.
+ * - The Wi-Fi client: property reads only, of its interface list, an
+ *   interface's `Ifname`, `Networks`, `State` and `Scanning`, and a network's
+ *   `Properties` for its `bssid`.
+ * - The kernel: `iw dev <radio> station dump`, read-only.
+ *
+ * Every BSSID write is four steps: the caller's admission read (a `Sample`),
+ * a tick on the counter connection and a read of its version id P, the write
+ * (a compare-and-swap on the admission's version id), and a read of the
+ * station that proves the commit or leaves it ambiguous. A write is refused
+ * while the same radio has an earlier write between its send and its
+ * provenance read.
+ *
+ * The owned file keeps proven pairs per device for one NetworkManager
+ * instance (its unique name, process and boot id), so a record from an
+ * earlier instance owns nothing. It is written before the caller acts on the
+ * next read.
  */
 
-// ─── Constants ───────────────────────────────────────────────────────────────
+import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 
-/** `not-after` is the send time plus this, the window a send decision holds for. */
-export const NOT_AFTER_MS = 1_000;
-/** Past `not-after`, an observation on any connection orders after the request. */
-export const FENCE_MARGIN_MS = 1_000;
-/** The daemon's 9 s operation bound plus 5 s: past this a request is reported stuck. */
-export const SETTLE_BOUND_MS = 14_000;
+import type {
+	DbusTransport,
+	DbusValue,
+	MethodReply,
+} from "@ceralive/modem-control/transport";
+import { variant } from "@ceralive/modem-control/transport";
 
-const MAC_RE = /^([0-9A-F]{2}:){5}[0-9A-F]{2}$/;
+import { argMatch, ID_RE } from "../../../helpers/run.ts";
+import {
+	type AdmittedWrite,
+	type Applied,
+	admitWrite,
+	appliedOf,
+	buildBssidWrite,
+	buildFence,
+	buildProbe,
+	buildTick,
+	COUNTER_CONNECTION_ID,
+	type Confirmation,
+	classifyReply,
+	commitOf,
+	confirmWrite,
+	dbusErrorParts,
+	type FenceAttempt,
+	GONE_BUS_ERRORS,
+	isInstanceId,
+	isNonce,
+	type KernelEntry,
+	type NmInstance,
+	normalizeBssid,
+	type OwnedFile,
+	type OwnedPair,
+	ownedPairOf,
+	PROBE_VERSION_ID,
+	type ProbeAnswer,
+	parseOwned,
+	parseSettings,
+	parseStationDump,
+	probeAnswer,
+	provenBy,
+	qualifiedBuild,
+	type ReplyOutcome,
+	reapplyArgs,
+	type Sample,
+	type SentWrite,
+	sameInstance,
+	serializeOwned,
+	type WriteRefusal,
+	type WriteRequest,
+} from "./actuator-rules.ts";
 
-/** Upper-case, colon-separated, or null when not a MAC. */
-export function normalizeBssid(text: string | null | undefined): string | null {
-	if (typeof text !== "string") return null;
-	const up = text.trim().toUpperCase();
-	return MAC_RE.test(up) ? up : null;
+// ─── Names ───────────────────────────────────────────────────────────────────
+
+const BUS = "org.freedesktop.DBus";
+const BUS_PATH = "/org/freedesktop/DBus";
+const NM_SERVICE = "org.freedesktop.NetworkManager";
+const NM_PATH = "/org/freedesktop/NetworkManager";
+const PROPERTIES = "org.freedesktop.DBus.Properties";
+const NM_DEVICE = "org.freedesktop.NetworkManager.Device";
+const NM_WIRELESS = "org.freedesktop.NetworkManager.Device.Wireless";
+const NM_ACCESS_POINT = "org.freedesktop.NetworkManager.AccessPoint";
+const NM_ACTIVE = "org.freedesktop.NetworkManager.Connection.Active";
+const CLIENT_SERVICE = "fi.w1.wpa_supplicant1";
+const CLIENT_PATH = "/fi/w1/wpa_supplicant1";
+const CLIENT_INTERFACE = "fi.w1.wpa_supplicant1.Interface";
+const CLIENT_NETWORK = "fi.w1.wpa_supplicant1.Network";
+
+/** Every bus and NetworkManager member this module calls. */
+const MEMBERS = {
+	nameOwner: { iface: BUS, member: "GetNameOwner" },
+	processId: { iface: BUS, member: "GetConnectionUnixProcessID" },
+	devices: { iface: NM_SERVICE, member: "GetDevices" },
+	get: { iface: PROPERTIES, member: "Get" },
+	getAll: { iface: PROPERTIES, member: "GetAll" },
+	applied: { iface: NM_DEVICE, member: "GetAppliedConnection" },
+	reapply: { iface: NM_DEVICE, member: "Reapply" },
+	scan: { iface: NM_WIRELESS, member: "RequestScan" },
+} as const;
+type Member = keyof typeof MEMBERS;
+
+/** The only Wi-Fi client properties it reads, each a `Get`. */
+const CLIENT_READS = {
+	interfaces: { iface: CLIENT_SERVICE, property: "Interfaces" },
+	ifname: { iface: CLIENT_INTERFACE, property: "Ifname" },
+	networks: { iface: CLIENT_INTERFACE, property: "Networks" },
+	state: { iface: CLIENT_INTERFACE, property: "State" },
+	scanning: { iface: CLIENT_INTERFACE, property: "Scanning" },
+	network: { iface: CLIENT_NETWORK, property: "Properties" },
+} as const;
+type ClientRead = keyof typeof CLIENT_READS;
+
+/** The owned file, 0600 in a 0700 directory. */
+export const OWNED_DIR = "/run/ceralive/wifi-roaming";
+
+/** NetworkManager's own limit on explicit scans while activated. */
+export const SCAN_SPACING_MS = 8_000;
+/** D-Bus's default timeout, after which a reapply's reply counts as lost. */
+export const REAPPLY_TIMEOUT_MS = 25_000;
+const READ_TIMEOUT_MS = 2_000;
+const IW_TIMEOUT_MS = 2_000;
+
+const NM_STATE_ACTIVATED = 100;
+const NM_ACTIVE_ACTIVATED = 2;
+const NM_DEVICE_TYPE_WIFI = 2;
+const NM_802_11_MODE_INFRA = 2;
+
+// ─── Values ──────────────────────────────────────────────────────────────────
+
+function isVariantValue(x: unknown): x is { value: DbusValue } {
+	return (
+		typeof x === "object" &&
+		x !== null &&
+		!Array.isArray(x) &&
+		!(x instanceof Uint8Array) &&
+		typeof (x as { signature?: unknown }).signature === "string" &&
+		"value" in (x as object)
+	);
 }
 
-// ─── The radio as a backend reads it ────────────────────────────────────────
+function unwrap(x: DbusValue | undefined): DbusValue | undefined {
+	return isVariantValue(x) ? x.value : x;
+}
+
+function asBigint(x: DbusValue | undefined): bigint | null {
+	if (typeof x === "bigint") return x;
+	if (typeof x === "number" && Number.isSafeInteger(x)) return BigInt(x);
+	return null;
+}
+
+function asString(x: DbusValue | undefined): string | null {
+	return typeof x === "string" ? x : null;
+}
+
+function asPaths(x: DbusValue | undefined): string[] {
+	return Array.isArray(x)
+		? x.filter((p): p is string => typeof p === "string" && p !== "/")
+		: [];
+}
+
+function dict(x: DbusValue | undefined): Map<string, DbusValue> {
+	const out = new Map<string, DbusValue>();
+	if (!Array.isArray(x)) return out;
+	for (const pair of x)
+		if (Array.isArray(pair) && typeof pair[0] === "string") {
+			const val = unwrap(pair[1] as DbusValue);
+			if (val !== undefined) out.set(pair[0], val);
+		}
+	return out;
+}
+
+// ─── Types ───────────────────────────────────────────────────────────────────
 
 /** The admitted radio: its name, sysfs ifindex and permanent MAC. */
 export interface RadioIdentity {
@@ -60,47 +197,69 @@ export interface RadioIdentity {
 	readonly permMac: string;
 }
 
-/** Whose lock the radio carries, read from the daemon on every read. */
-export type Ownership = "free" | "own" | "foreign" | "operator";
-
-/** One read of a radio before a request. Backends add their own fields. */
-export interface RadioState {
+/** A station bound for one activation under both daemons' unique names. */
+export interface Station {
 	readonly identity: RadioIdentity;
-	/** The daemon instance (its unique bus name); a restart changes it. */
-	readonly daemon: string;
-	/** The radio's device object at that daemon. */
+	readonly nm: NmInstance;
+	/** The Wi-Fi client's unique name. */
+	readonly client: string;
 	readonly device: string;
-	/** The radio's current activation; a reconnect changes it. */
-	readonly activation: string;
-	/** The BSS the daemon has the radio on, or null. */
-	readonly apBssid: string | null;
-	/** The BSSID the radio is locked to, or null. */
-	readonly lock: string | null;
-	readonly ownership: Ownership;
-	readonly readAtMs: number;
+	readonly activeConnection: string;
+	readonly clientInterface: string;
+	/** The client network NetworkManager created for this activation. */
+	readonly network: string;
 }
 
-export type ReadFailure =
+export type Failure =
 	| "nm-absent"
+	| "client-absent"
 	| "ifindex-changed"
 	| "no-device"
 	| "identity-mismatch"
 	| "not-wifi"
+	| "not-infrastructure"
 	| "not-activated"
-	| "activation-changed"
-	| "state-unreadable"
-	| "expect-mismatch"
+	| "client-interface-unknown"
+	| "client-network-unknown"
+	| "teardown"
+	| "unreadable"
 	| "bus-error";
 
-export type ReadResult<S extends RadioState> =
-	| { readonly ok: true; readonly read: S }
-	| {
-			readonly ok: false;
-			readonly reason: ReadFailure;
-			readonly detail?: string;
-	  };
+export type Result<T> =
+	| { readonly ok: true; readonly value: T }
+	| { readonly ok: false; readonly reason: Failure; readonly detail?: string };
 
-export type Probe = "patched" | "supplicant-unpatched" | "unsupported";
+export type WriteFailure =
+	| WriteRefusal
+	| "barrier"
+	| "no-counter"
+	| "tick-conflict"
+	| "prechecked-out"
+	| "station-changed";
+
+export type Sent<T> =
+	| ({ readonly ok: true } & T)
+	| { readonly ok: false; readonly reason: WriteFailure };
+
+/** A sent BSSID write: the wire values and its reply. */
+export interface PendingWrite extends SentWrite {
+	readonly device: string;
+	/** The admission's association (O, T0), for a lock or move. */
+	readonly origin: AdmittedWrite["origin"];
+	readonly reply: Promise<ReplyOutcome>;
+}
+
+export interface PendingFence {
+	readonly attempt: FenceAttempt;
+	readonly reply: Promise<ReplyOutcome>;
+}
+
+export interface ClientView {
+	readonly state: string;
+	/** The client network's `bssid`, null when unset. */
+	readonly readback: string | null;
+	readonly scanning: boolean;
+}
 
 export interface AccessPointRead {
 	readonly path: string;
@@ -108,413 +267,797 @@ export interface AccessPointRead {
 	readonly ssid: Uint8Array;
 	readonly strength: number;
 	readonly frequency: number;
-	/** CLOCK_BOOTTIME seconds; -1 never seen. */
+	/** CLOCK_BOOTTIME s of the last sighting, -1 never. */
 	readonly lastSeen: number;
-	readonly flags: number;
-	readonly wpaFlags: number;
-	readonly rsnFlags: number;
 }
 
-// ─── Requests ────────────────────────────────────────────────────────────────
+export type Runner = (
+	bin: string,
+	args: string[],
+	opts?: { timeout?: number; quiet?: boolean },
+) => Promise<string>;
 
-export type ActuatorRequest =
-	/** Lock the radio where it is (the target is the expectation). */
-	| { readonly kind: "lock" }
-	/** Move the radio to `target` and lock it there. */
-	| { readonly kind: "move"; readonly target: string }
-	/**
-	 * Clear a lock. `completed` is the supplicant feed's word that the radio
-	 * is `COMPLETED` on the BSS it was read on; a clear goes only then.
-	 */
-	| { readonly kind: "clear"; readonly completed: boolean };
-
-export type RequestKind = ActuatorRequest["kind"];
-
-/** What a backend sends, already checked against the rules above. */
-export interface WireRequest {
-	readonly kind: RequestKind;
-	/** The new lock; null clears. */
-	readonly target: string | null;
-	/** The BSSID the radio was read on; the daemon must still see it there. */
-	readonly expect: string;
-	/** CLOCK_BOOTTIME ms; the daemon must not act after it. */
-	readonly notAfterMs: number;
+export interface OwnedStore {
+	read(): Promise<string | null>;
+	write(text: string): Promise<void>;
 }
 
-/** Where a call left in the backend's one bus connection. */
-export interface SendStamp {
-	/** Increases with every call the backend sends. */
-	readonly seq: number;
-	/** Changes when the bus connection is replaced. */
-	readonly epoch: number;
-	/** CLOCK_BOOTTIME ms at the send, the lower end of the reading. */
-	readonly sentAtMs: number;
+export interface ActuatorDeps {
+	/** One bus connection, used for nothing else. */
+	readonly transport: DbusTransport;
+	/** This instance's id: 8–32 lower-case hex, new per start. */
+	readonly instance: string;
+	/** Runs `iw` read-only. */
+	readonly run: Runner;
+	/** CLOCK_BOOTTIME ms; undefined if unreadable. */
+	readonly boottimeMs: () => number | undefined;
+	readonly readIfindex: (ifname: string) => number | null;
+	/** A process's start time (`/proc/<pid>/stat` field 22), or null. */
+	readonly readProcessStart: (pid: number) => string | null;
+	readonly readBootId: () => string | null;
+	readonly owned: OwnedStore;
+	/** A fresh random nonce, 32 lower-case hex. */
+	readonly nonce: () => string;
 }
 
-/** What a refusal asks of the caller. */
-export type RefusalClass =
-	| "hold-target"
-	| "retry"
-	| "reserved"
-	| "reread"
-	| "bug"
-	| "nm-gone";
+// ─── Production helpers ──────────────────────────────────────────────────────
 
-export interface Refusal {
-	readonly class: RefusalClass;
-	readonly reason: string;
-	readonly error: string;
-}
-
-export type ReplyOutcome =
-	| { readonly kind: "success" }
-	| { readonly kind: "refused"; readonly refusal: Refusal }
-	| { readonly kind: "lost"; readonly detail: string };
-
-/** What a request's outcome means for the caller. */
-export type Verdict =
-	| "done"
-	| "not-moved"
-	| "target-failed"
-	| "reserved"
-	| "reread";
-
-export interface MatchedOutcome {
-	readonly verdict: Verdict;
-	/** The backend's own record, for status and journal. */
-	readonly detail: Readonly<Record<string, unknown>>;
-}
-
-/** A backend's look at one radio, stamped with its send. */
-export interface Observation {
-	readonly daemon: string;
-	readonly device: string;
-	/** No request of any caller is open on the radio. */
-	readonly quiet: boolean;
-	readonly stamp: SendStamp;
-}
-
-/** A request on the wire. */
-export interface PendingRequest {
-	readonly kind: RequestKind;
-	readonly daemon: string;
-	readonly device: string;
-	readonly activation: string;
-	readonly target: string | null;
-	readonly expect: string;
-	readonly notAfterMs: number;
-	readonly stamp: SendStamp;
-	/** The backend's key for finding this request's outcome. */
-	readonly correlation: unknown;
-	/** Resolves when the reply is in; never rejects. */
-	readonly reply: Promise<ReplyOutcome>;
-	/** The reply, or null while it is awaited. */
-	replyOutcome(): ReplyOutcome | null;
-}
-
-/** One sent request, as a backend reports it. */
-export interface Submitted {
-	readonly stamp: SendStamp;
-	readonly correlation: unknown;
-	/** Never rejects. */
-	readonly reply: Promise<ReplyOutcome>;
-}
-
-/**
- * Everything that speaks to the daemon. One module implements it per daemon
- * design; nothing else in CeraUI calls the daemon for a lock.
- */
-export interface BssidLockBackend<S extends RadioState, O extends Observation> {
-	/** The daemon instance as last read; null when absent or unread. */
-	daemon(): string | null;
-	read(
-		identity: RadioIdentity,
-		opts?: { expectAp?: string },
-	): Promise<ReadResult<S>>;
-	probe(state: S): Promise<Probe>;
-	accessPoints(state: S): Promise<AccessPointRead[] | null>;
-	requestScan(
-		state: S,
-		ssid: Uint8Array,
-	): Promise<"requested" | "spacing" | "refused">;
-	/** Build and send one request, synchronously; null when it cannot be built. */
-	submit(state: S, wire: WireRequest): Submitted | null;
-	observe(state: Pick<S, "daemon" | "device">): Promise<O | null>;
-	/**
-	 * This request's outcome in the observation, if the backend finds it.
-	 * The actuator asks only after the request's success reply was received.
-	 */
-	match(
-		observation: O,
-		request: PendingRequest,
-	): MatchedOutcome | "mismatch" | null;
-	dispose(): void;
-}
-
-export type SendRefusal =
-	| "daemon-changed"
-	| "queued"
-	| "guarded"
-	| "operator-lock"
-	| "foreign-lock"
-	| "not-locked"
-	| "no-access-point"
-	| "not-completed"
-	| "no-change"
-	| "bad-target"
-	| "unbuildable"
-	| "clock-unreadable";
-
-export type SendResult =
-	| { readonly ok: true; readonly pending: PendingRequest }
-	| {
-			readonly ok: false;
-			readonly reason: SendRefusal;
-			/** For `queued`: an older waiting intent was replaced. */
-			readonly replaced?: boolean;
-	  };
-
-export type Settlement =
-	| { readonly state: "pending"; readonly stuck: boolean }
-	| { readonly state: "refused"; readonly refusal: Refusal }
-	| { readonly state: "outcome"; readonly outcome: MatchedOutcome }
-	| {
-			readonly state: "unknown";
-			readonly why: "reply-lost" | "outcome-missing" | "outcome-mismatch";
-	  }
-	| {
-			readonly state: "ended";
-			readonly why: "nm-restarted" | "activation-changed";
-	  };
-
-/** What settles a request, besides its reply. */
-export interface SettlementEvidence {
-	/** The daemon instance now, as last read. */
-	readonly daemon: string | null;
-	readonly observation?: Observation;
-	/** The backend's match, computed only after a received success. */
-	readonly matched?: MatchedOutcome | "mismatch" | null;
-	/** The radio's activation, if read at the request's daemon. */
-	readonly activation?: string;
-	readonly nowMs: number;
-}
-
-/** The settlement predicate; pure. */
-export function settlementOf(
-	req: PendingRequest,
-	ev: SettlementEvidence,
-): Settlement {
-	const reply = req.replyOutcome();
-	if (reply?.kind === "refused")
-		return { state: "refused", refusal: reply.refusal };
-	if (ev.daemon !== req.daemon) return { state: "ended", why: "nm-restarted" };
-	const obs = ev.observation;
-	if (obs && obs.daemon === req.daemon && obs.device === req.device) {
-		const after = obs.stamp.seq > req.stamp.seq;
-		if (reply?.kind === "success" && after) {
-			if (ev.matched === "mismatch")
-				return { state: "unknown", why: "outcome-mismatch" };
-			if (ev.matched) return { state: "outcome", outcome: ev.matched };
-		}
-		const ordered = after && obs.stamp.epoch === req.stamp.epoch;
-		const fenced =
-			after && obs.stamp.sentAtMs >= req.notAfterMs + FENCE_MARGIN_MS;
-		if (obs.quiet && (ordered || fenced))
-			return {
-				state: "unknown",
-				why: reply?.kind === "success" ? "outcome-missing" : "reply-lost",
-			};
-	}
-	if (ev.activation !== undefined && ev.activation !== req.activation)
-		return { state: "ended", why: "activation-changed" };
+/** The owned file on disk: 0700 directory, 0600 file, replaced atomically. */
+export function ownedFileStore(dir = OWNED_DIR): OwnedStore {
+	const file = `${dir}/owned.json`;
 	return {
-		state: "pending",
-		stuck: ev.nowMs - req.stamp.sentAtMs > SETTLE_BOUND_MS,
-	};
-}
-
-/** The request rules on one read; pure. The wire request, or why there is none. */
-export function wireRequestFor(
-	state: RadioState,
-	request: ActuatorRequest,
-	nowMs: number,
-):
-	| { readonly ok: true; readonly wire: WireRequest }
-	| { readonly ok: false; readonly reason: SendRefusal } {
-	const no = (reason: SendRefusal) => ({ ok: false as const, reason });
-	if (state.ownership === "operator") return no("operator-lock");
-	if (state.apBssid === null) return no("no-access-point");
-	let target: string | null;
-	if (request.kind === "clear") {
-		if (state.lock === null) return no("not-locked");
-		if (!request.completed) return no("not-completed");
-		target = null;
-	} else {
-		if (state.ownership === "foreign") return no("foreign-lock");
-		target =
-			request.kind === "lock" ? state.apBssid : normalizeBssid(request.target);
-		if (target === null) return no("bad-target");
-		if (request.kind === "move" && target === state.apBssid)
-			return no("bad-target");
-		if (target === state.lock) return no("no-change");
-	}
-	return {
-		ok: true,
-		wire: {
-			kind: request.kind,
-			target,
-			expect: state.apBssid,
-			notAfterMs: nowMs + NOT_AFTER_MS,
+		async read() {
+			try {
+				return await readFile(file, "utf8");
+			} catch {
+				return null;
+			}
+		},
+		async write(text: string) {
+			await mkdir(dir, { recursive: true, mode: 0o700 });
+			await chmod(dir, 0o700);
+			const tmp = `${file}.tmp`;
+			await writeFile(tmp, text, { mode: 0o600 });
+			await chmod(tmp, 0o600);
+			await rename(tmp, file);
 		},
 	};
+}
+
+export function randomNonce(): string {
+	const bytes = new Uint8Array(16);
+	crypto.getRandomValues(bytes);
+	return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 // ─── The actuator ────────────────────────────────────────────────────────────
 
-export interface NmActuator<S extends RadioState, O extends Observation> {
-	readonly backend: BssidLockBackend<S, O>;
-	read(
-		identity: RadioIdentity,
-		opts?: { expectAp?: string },
-	): Promise<ReadResult<S>>;
-	probe(state: S): Promise<Probe>;
-	accessPoints(state: S): Promise<AccessPointRead[] | null>;
+export interface NmActuator {
+	readonly instance: string;
+	/** A qualified build, and the counter connection active. */
+	qualification(): Promise<{
+		readonly version: string | null;
+		readonly qualified: boolean;
+		readonly counter: boolean;
+	}>;
+	bind(identity: RadioIdentity): Promise<Result<Station>>;
+	/** The five reads of `settled(L, lock)`, in order. */
+	sample(s: Station): Promise<Result<Sample>>;
+	/** One applied-connection read, checked against the binding. */
+	applied(s: Station): Promise<Result<Applied>>;
+	/** The client's `State`, its network's `bssid` and `Scanning`. */
+	client(s: Station): Promise<Result<ClientView>>;
+	/** The pair this instance owns on the station, from the owned file. */
+	owned(s: Station): OwnedPair | null;
+	/** Record a proven pair; resolves once the owned file is written. */
+	record(s: Station, pair: OwnedPair): Promise<void>;
+	/** Drop the station's pair; resolves once the owned file is written. */
+	forget(s: Station): Promise<void>;
+	/**
+	 * A BSSID write: tick, then `precheck` and the reapply in one synchronous
+	 * step. `precheck` returning false sends nothing; the tick changes nothing.
+	 */
+	write(
+		s: Station,
+		req: WriteRequest,
+		admission: Sample,
+		precheck: () => boolean,
+	): Promise<Sent<{ readonly write: PendingWrite }>>;
+	/** What a station read says about a sent write; ends the barrier once known. */
+	commit(w: PendingWrite, a: Applied): ReturnType<typeof commitOf>;
+	/** Proven (V = P + 1 or a witnessed gap) or ambiguous. */
+	prove(w: PendingWrite, a: Applied): Promise<"proven" | "ambiguous">;
+	/** The bracketed read-back of a proven write. */
+	confirm(
+		s: Station,
+		w: PendingWrite,
+		proven: bigint,
+	): Promise<Result<Confirmation>>;
+	/**
+	 * A fence: a new nonce, the BSSID and marker unchanged, compare-and-swap
+	 * on `base`'s version id. A timeout fence takes its own tick first; a
+	 * restart fence takes none and claims nothing.
+	 */
+	fence(
+		s: Station,
+		mode: "restart" | "timeout",
+		base: Applied,
+	): Promise<Sent<{ readonly fence: PendingFence }>>;
+	/** Every version id held by an active connection now. */
+	held(): Promise<ReadonlySet<bigint>>;
+	/** The wrong-version probe, only on an `ACTIVATED` station. */
+	probe(s: Station): Promise<ProbeAnswer>;
+	accessPoints(s: Station): Promise<AccessPointRead[] | null>;
 	requestScan(
-		state: S,
+		s: Station,
 		ssid: Uint8Array,
 	): Promise<"requested" | "spacing" | "refused">;
-	observe(state: Pick<S, "daemon" | "device">): Promise<O | null>;
-	/**
-	 * Check the rules and send one request, synchronously. `guard` runs last,
-	 * just before the send. A radio with an unsettled request takes the
-	 * intent into its slot instead (`queued`).
-	 */
-	send(state: S, request: ActuatorRequest, guard?: () => boolean): SendResult;
-	/** Evaluate the predicate; a settled request frees its radio. */
-	settle(
-		req: PendingRequest,
-		evidence?: { observation?: O; activation?: string },
-	): Settlement;
-	/** This instance's unsettled request on a radio, if any. */
-	unsettled(
-		radio: Pick<RadioState, "daemon" | "device">,
-	): PendingRequest | null;
-	/** The newest waiting intent, once the radio's request has settled; taken. */
-	takeQueued(
-		radio: Pick<RadioState, "daemon" | "device">,
-	): ActuatorRequest | null;
-	/** Drop a waiting intent (stop, a user command). */
-	dropQueued(radio: Pick<RadioState, "daemon" | "device">): void;
 	dispose(): void;
 }
 
-export interface NmActuatorDeps<S extends RadioState, O extends Observation> {
-	readonly backend: BssidLockBackend<S, O>;
-	/** CLOCK_BOOTTIME ms, the lower end of its reading; undefined if unreadable. */
-	readonly boottimeMs: () => number | undefined;
-}
+export function createNmActuator(deps: ActuatorDeps): NmActuator {
+	if (!isInstanceId(deps.instance)) throw new Error("bad instance id");
+	const { transport, instance } = deps;
+	let epoch = 0;
+	let nm: NmInstance | null = null;
+	let nmUnder = "";
+	let ownedFile: OwnedFile | null = null;
+	let markerSeq = 0;
+	let tickSeq = 0;
+	/** device → the write between its send and its provenance read. */
+	const barrier = new Map<string, PendingWrite>();
+	const lastScan = new Map<string, number>();
 
-export function createNmActuator<S extends RadioState, O extends Observation>(
-	deps: NmActuatorDeps<S, O>,
-): NmActuator<S, O> {
-	const { backend } = deps;
-	/** Radio → this instance's unsettled request (the local barrier). */
-	const inflight = new Map<string, PendingRequest>();
-	/** Radio → the newest waiting intent (depth one, latest wins). */
-	const slot = new Map<string, ActuatorRequest>();
-	const key = (r: Pick<RadioState, "daemon" | "device">) =>
-		`${r.daemon}\n${r.device}`;
+	const bump = () => {
+		epoch += 1;
+	};
+	transport.on("disconnected", bump);
+	transport.on("reconnected", bump);
+	transport.on("connected", bump);
 
-	function send(
-		state: S,
-		request: ActuatorRequest,
-		guard?: () => boolean,
-	): SendResult {
-		if (state.daemon !== backend.daemon())
-			return { ok: false, reason: "daemon-changed" };
-		const k = key(state);
-		if (inflight.has(k)) {
-			const replaced = slot.has(k);
-			slot.set(k, request);
-			return { ok: false, reason: "queued", replaced };
-		}
-		const now = deps.boottimeMs();
-		if (now === undefined) return { ok: false, reason: "clock-unreadable" };
-		const rule = wireRequestFor(state, request, now);
-		if (!rule.ok) return rule;
-		// The caller's last checks, in this synchronous step, then the send.
-		if (guard && !guard()) return { ok: false, reason: "guarded" };
-		const sent = backend.submit(state, rule.wire);
-		if (sent === null) return { ok: false, reason: "unbuildable" };
-		let outcome: ReplyOutcome | null = null;
-		const reply = sent.reply.then((o) => {
-			outcome = o;
-			return o;
+	/** The one place a call leaves. */
+	function call(
+		which: Member,
+		destination: string,
+		path: string,
+		signature: string,
+		args: DbusValue[],
+		timeoutMs = READ_TIMEOUT_MS,
+	): Promise<MethodReply> {
+		const { iface, member } = MEMBERS[which];
+		return transport.callMethod({
+			destination,
+			path,
+			interface: iface,
+			member,
+			signature,
+			args,
+			timeoutMs,
 		});
-		const pending: PendingRequest = {
-			kind: rule.wire.kind,
-			daemon: state.daemon,
-			device: state.device,
-			activation: state.activation,
-			target: rule.wire.target,
-			expect: rule.wire.expect,
-			notAfterMs: rule.wire.notAfterMs,
-			stamp: sent.stamp,
-			correlation: sent.correlation,
-			reply,
-			replyOutcome: () => outcome,
-		};
-		inflight.set(k, pending);
-		return { ok: true, pending };
 	}
 
-	function settle(
-		req: PendingRequest,
-		evidence: { observation?: O; activation?: string } = {},
-	): Settlement {
-		const obs = evidence.observation;
-		// An outcome is looked for only after a received success.
-		const matched =
-			obs !== undefined &&
-			obs.stamp.seq > req.stamp.seq &&
-			req.replyOutcome()?.kind === "success"
-				? backend.match(obs, req)
-				: null;
-		const s = settlementOf(req, {
-			...evidence,
-			daemon: backend.daemon(),
-			matched,
-			nowMs: deps.boottimeMs() ?? req.stamp.sentAtMs,
+	async function get(at: string, path: string, iface: string, name: string) {
+		return unwrap((await call("get", at, path, "ss", [iface, name])).body[0]);
+	}
+	async function getAll(at: string, path: string, iface: string) {
+		return dict((await call("getAll", at, path, "s", [iface])).body[0]);
+	}
+	async function clientGet(at: string, path: string, which: ClientRead) {
+		const { iface, property } = CLIENT_READS[which];
+		return get(at, path, iface, property);
+	}
+
+	async function nameOwner(service: string): Promise<string | null> {
+		try {
+			const r = await call("nameOwner", BUS, BUS_PATH, "s", [service]);
+			const name = r.body[0];
+			return typeof name === "string" && /^:[\d.]+$/.test(name) ? name : null;
+		} catch (e) {
+			if (
+				dbusErrorParts(e)?.name === "org.freedesktop.DBus.Error.NameHasNoOwner"
+			)
+				return null;
+			throw e;
+		}
+	}
+
+	/** NetworkManager's instance: unique name, process and boot id. */
+	async function bindNm(): Promise<NmInstance | null> {
+		const startEpoch = epoch;
+		const name = await nameOwner(NM_SERVICE);
+		if (name === null) {
+			nm = null;
+			return null;
+		}
+		if (nm !== null && nmUnder === `${startEpoch}\n${name}` && nm.name === name)
+			return nm;
+		const pid = (await call("processId", BUS, BUS_PATH, "s", [name])).body[0];
+		const start = typeof pid === "number" ? deps.readProcessStart(pid) : null;
+		const bootId = deps.readBootId();
+		if (start === null || bootId === null || epoch !== startEpoch) {
+			// Unreadable, or the connection changed meanwhile: fail closed.
+			nm = null;
+			nmUnder = "";
+			return null;
+		}
+		const next: NmInstance = { name, process: `${pid}:${start}`, bootId };
+		if (nm === null || !sameInstance(nm, next)) {
+			barrier.clear();
+			lastScan.clear();
+		}
+		nm = next;
+		nmUnder = `${startEpoch}\n${name}`;
+		if (ownedFile === null || !sameInstance(ownedFile.nm, next)) {
+			const file = parseOwned(await deps.owned.read());
+			ownedFile =
+				file !== null && sameInstance(file.nm, next)
+					? file
+					: { nm: next, devices: {} };
+		}
+		return nm;
+	}
+
+	function failed<T>(reason: Failure, detail?: string): Result<T> {
+		return detail === undefined
+			? { ok: false, reason }
+			: { ok: false, reason, detail };
+	}
+
+	function busFailure<T>(e: unknown): Result<T> {
+		const parts = dbusErrorParts(e);
+		if (
+			parts &&
+			(GONE_BUS_ERRORS.has(parts.name) ||
+				parts.name === "org.freedesktop.DBus.Error.UnknownObject")
+		)
+			return failed("teardown", parts.name);
+		return failed("bus-error", parts?.name ?? String(e));
+	}
+
+	async function findDevice(at: string, ifname: string) {
+		const r = await call("devices", at, NM_PATH, "", []);
+		for (const p of asPaths(r.body[0]))
+			if ((await get(at, p, NM_DEVICE, "Interface")) === ifname) return p;
+		return null;
+	}
+
+	async function bind(identity: RadioIdentity): Promise<Result<Station>> {
+		const permMac = normalizeBssid(identity.permMac);
+		if (permMac === null) return failed("identity-mismatch", "permanent MAC");
+		try {
+			const inst = await bindNm();
+			if (inst === null) return failed("nm-absent");
+			const at = inst.name;
+			if (deps.readIfindex(identity.ifname) !== identity.ifindex)
+				return failed("ifindex-changed");
+			const device = await findDevice(at, identity.ifname);
+			if (device === null) return failed("no-device");
+			const dev = await getAll(at, device, NM_DEVICE);
+			if (dev.get("Interface") !== identity.ifname)
+				return failed("identity-mismatch", "interface");
+			if (dev.get("DeviceType") !== NM_DEVICE_TYPE_WIFI)
+				return failed("not-wifi");
+			const wifi = await getAll(at, device, NM_WIRELESS);
+			if (normalizeBssid(asString(wifi.get("PermHwAddress"))) !== permMac)
+				return failed("identity-mismatch", "permanent MAC");
+			if (wifi.get("Mode") !== NM_802_11_MODE_INFRA)
+				return failed("not-infrastructure");
+			if (dev.get("State") !== NM_STATE_ACTIVATED)
+				return failed("not-activated");
+			const activeConnection = asString(dev.get("ActiveConnection"));
+			if (activeConnection === null || activeConnection === "/")
+				return failed("not-activated");
+			const client = await nameOwner(CLIENT_SERVICE);
+			if (client === null) return failed("client-absent");
+			let clientInterface: string | null = null;
+			for (const p of asPaths(
+				await clientGet(client, CLIENT_PATH, "interfaces"),
+			))
+				if ((await clientGet(client, p, "ifname")) === identity.ifname)
+					clientInterface = p;
+			if (clientInterface === null) return failed("client-interface-unknown");
+			// NetworkManager adds one network per activation; anything else is
+			// not the object it writes to.
+			const networks = asPaths(
+				await clientGet(client, clientInterface, "networks"),
+			);
+			if (networks.length !== 1) return failed("client-network-unknown");
+			const after = await getAll(at, device, NM_DEVICE);
+			if (
+				after.get("ActiveConnection") !== activeConnection ||
+				after.get("State") !== NM_STATE_ACTIVATED
+			)
+				return failed("teardown", "activation changed");
+			if (deps.readIfindex(identity.ifname) !== identity.ifindex)
+				return failed("ifindex-changed");
+			if (nm === null || !sameInstance(nm, inst))
+				return failed("teardown", "NetworkManager changed");
+			return {
+				ok: true,
+				value: {
+					identity,
+					nm: inst,
+					client,
+					device,
+					activeConnection,
+					clientInterface,
+					network: networks[0] as string,
+				},
+			};
+		} catch (e) {
+			return busFailure(e);
+		}
+	}
+
+	/** The applied connection, then the device's activation, for one device. */
+	async function appliedOn(
+		at: string,
+		device: string,
+		activeConnection: string,
+	): Promise<Result<Applied>> {
+		const r = await call("applied", at, device, "u", [0]);
+		const settings = parseSettings(r.body[0]);
+		const v = asBigint(r.body[1]);
+		if (settings === null || v === null || v === 0n)
+			return failed("unreadable", "applied connection");
+		const now = asString(await get(at, device, NM_DEVICE, "ActiveConnection"));
+		if (now !== activeConnection)
+			return failed("teardown", "activation changed");
+		return { ok: true, value: appliedOf(settings, v, activeConnection) };
+	}
+
+	async function applied(s: Station): Promise<Result<Applied>> {
+		try {
+			return await appliedOn(s.nm.name, s.device, s.activeConnection);
+		} catch (e) {
+			return busFailure(e);
+		}
+	}
+
+	async function kernel(s: Station): Promise<KernelEntry[] | null> {
+		try {
+			const out = await deps.run(
+				"iw",
+				["dev", argMatch(ID_RE, s.identity.ifname), "station", "dump"],
+				{ timeout: IW_TIMEOUT_MS, quiet: true },
+			);
+			return parseStationDump(out);
+		} catch {
+			return null;
+		}
+	}
+
+	/** The client network's `bssid`: null unset, undefined unreadable. */
+	async function readback(s: Station): Promise<string | null | undefined> {
+		const props = dict(await clientGet(s.client, s.network, "network"));
+		const raw = props.get("bssid");
+		if (raw === undefined) return null;
+		return normalizeBssid(asString(raw)) ?? undefined;
+	}
+
+	function stillBound(s: Station): boolean {
+		return (
+			nm !== null &&
+			sameInstance(nm, s.nm) &&
+			deps.readIfindex(s.identity.ifname) === s.identity.ifindex
+		);
+	}
+
+	async function sample(s: Station): Promise<Result<Sample>> {
+		if (!stillBound(s)) return failed("teardown", "binding changed");
+		try {
+			const k1 = await kernel(s);
+			if (k1 === null) return failed("unreadable", "station table");
+			const a1 = await appliedOn(s.nm.name, s.device, s.activeConnection);
+			if (!a1.ok) return a1;
+			// The client is read only after A1's reply: NetworkManager sent every
+			// write up to A1's version to it before answering.
+			const state = asString(
+				await clientGet(s.client, s.clientInterface, "state"),
+			);
+			if (state === null) return failed("unreadable", "client state");
+			const back = await readback(s);
+			if (back === undefined) return failed("unreadable", "client bssid");
+			const a2 = await appliedOn(s.nm.name, s.device, s.activeConnection);
+			if (!a2.ok) return a2;
+			const k2 = await kernel(s);
+			if (k2 === null) return failed("unreadable", "station table");
+			if (!stillBound(s)) return failed("teardown", "binding changed");
+			return {
+				ok: true,
+				value: { k1, a1: a1.value, state, readback: back, a2: a2.value, k2 },
+			};
+		} catch (e) {
+			return busFailure(e);
+		}
+	}
+
+	async function client(s: Station): Promise<Result<ClientView>> {
+		try {
+			const state = asString(
+				await clientGet(s.client, s.clientInterface, "state"),
+			);
+			const back = await readback(s);
+			const scanning = await clientGet(s.client, s.clientInterface, "scanning");
+			if (state === null || back === undefined || typeof scanning !== "boolean")
+				return failed("unreadable", "client");
+			return { ok: true, value: { state, readback: back, scanning } };
+		} catch (e) {
+			return busFailure(e);
+		}
+	}
+
+	/** The counter connection: its device and applied connection, or null. */
+	async function counter(
+		at: string,
+	): Promise<{ device: string; applied: Applied } | null> {
+		const actives = asPaths(
+			await get(at, NM_PATH, NM_SERVICE, "ActiveConnections"),
+		);
+		const found: { device: string; active: string }[] = [];
+		for (const p of actives) {
+			const a = await getAll(at, p, NM_ACTIVE);
+			if (
+				a.get("Id") === COUNTER_CONNECTION_ID &&
+				a.get("Type") === "dummy" &&
+				a.get("State") === NM_ACTIVE_ACTIVATED
+			) {
+				const devs = asPaths(a.get("Devices"));
+				if (devs.length === 1)
+					found.push({ device: devs[0] as string, active: p });
+			}
+		}
+		const only = found.length === 1 ? found[0] : undefined;
+		if (only === undefined) return null;
+		const r = await appliedOn(at, only.device, only.active);
+		return r.ok ? { device: only.device, applied: r.value } : null;
+	}
+
+	/** Tick the counter connection, then read its version id P. */
+	async function tick(
+		at: string,
+	): Promise<{ ok: true; p: bigint } | { ok: false; reason: WriteFailure }> {
+		const c = await counter(at);
+		if (c === null) return { ok: false, reason: "no-counter" };
+		tickSeq += 1;
+		const settings = buildTick(c.applied.settings, {
+			instance,
+			seq: tickSeq,
+			bssid: null,
 		});
-		const k = key(req);
-		if (s.state !== "pending" && inflight.get(k) === req) inflight.delete(k);
-		return s;
+		try {
+			await call(
+				"reapply",
+				at,
+				c.device,
+				"a{sa{sv}}tu",
+				reapplyArgs(settings, c.applied.v, "write"),
+				REAPPLY_TIMEOUT_MS,
+			);
+		} catch (e) {
+			const o = classifyReply(e);
+			return {
+				ok: false,
+				reason:
+					o.kind === "refused" && o.reason === "version-mismatch"
+						? "tick-conflict"
+						: "no-counter",
+			};
+		}
+		const after = await counter(at);
+		if (after === null) return { ok: false, reason: "no-counter" };
+		return { ok: true, p: after.applied.v };
+	}
+
+	async function held(): Promise<ReadonlySet<bigint>> {
+		const out = new Set<bigint>();
+		const inst = nm;
+		if (inst === null) return out;
+		const at = inst.name;
+		for (const p of asPaths(
+			await get(at, NM_PATH, NM_SERVICE, "ActiveConnections"),
+		)) {
+			const a = await getAll(at, p, NM_ACTIVE);
+			for (const d of asPaths(a.get("Devices"))) {
+				try {
+					const v = asBigint((await call("applied", at, d, "u", [0])).body[1]);
+					if (v !== null && v !== 0n) out.add(v);
+				} catch {
+					// A device without an applied connection holds no id.
+				}
+			}
+		}
+		return out;
+	}
+
+	function sendReapply(s: Station, args: DbusValue[]): Promise<ReplyOutcome> {
+		return call(
+			"reapply",
+			s.nm.name,
+			s.device,
+			"a{sa{sv}}tu",
+			args,
+			REAPPLY_TIMEOUT_MS,
+		).then(
+			(): ReplyOutcome => ({ kind: "success" }),
+			(e: unknown) => classifyReply(e),
+		);
+	}
+
+	async function write(
+		s: Station,
+		req: WriteRequest,
+		admission: Sample,
+		precheck: () => boolean,
+	): Promise<Sent<{ readonly write: PendingWrite }>> {
+		const no = (reason: WriteFailure) => ({ ok: false as const, reason });
+		if (!stillBound(s)) return no("station-changed");
+		if (barrier.has(s.device)) return no("barrier");
+		if (admission.a2.activeConnection !== s.activeConnection)
+			return no("station-changed");
+		const admitted = admitWrite(
+			req,
+			admission,
+			ownedPairOf(ownedFile, s.nm, s.device),
+		);
+		if (typeof admitted === "string") return no(admitted);
+		let p: bigint;
+		try {
+			const t = await tick(s.nm.name);
+			if (!t.ok) return no(t.reason);
+			p = t.p;
+		} catch {
+			return no("no-counter");
+		}
+		// From here to the send nothing awaits: the checks and the write are
+		// one step.
+		if (!stillBound(s) || barrier.has(s.device)) return no("station-changed");
+		if (!precheck()) return no("prechecked-out");
+		const seq = markerSeq + 1;
+		const settings = buildBssidWrite(admitted.settings, {
+			target: admitted.target,
+			marker: { instance, seq, bssid: admitted.target },
+		});
+		const args = reapplyArgs(settings, admitted.va, "write");
+		markerSeq = seq;
+		const reply = sendReapply(s, args);
+		const w: PendingWrite = {
+			kind: admitted.kind,
+			target: admitted.target,
+			va: admitted.va,
+			activeConnection: admitted.activeConnection,
+			instance,
+			seq,
+			p,
+			device: s.device,
+			origin: admitted.origin,
+			reply,
+		};
+		barrier.set(s.device, w);
+		// A refusal commits nothing: the barrier ends with it.
+		void reply.then((o) => {
+			if (o.kind === "refused" && barrier.get(s.device) === w)
+				barrier.delete(s.device);
+		});
+		return { ok: true, write: w };
+	}
+
+	function commit(w: PendingWrite, a: Applied) {
+		const c = commitOf(w, a);
+		if (c !== "pending" && barrier.get(w.device) === w)
+			barrier.delete(w.device);
+		return c;
+	}
+
+	async function prove(
+		w: PendingWrite,
+		a: Applied,
+	): Promise<"proven" | "ambiguous"> {
+		if (commitOf(w, a) !== "ours") return "ambiguous";
+		if (a.v === w.p + 1n) return "proven";
+		try {
+			// The witness read is taken after the read that showed V.
+			return provenBy(w.p, a.v, await held()) ? "proven" : "ambiguous";
+		} catch {
+			return "ambiguous";
+		}
+	}
+
+	async function confirm(
+		s: Station,
+		w: PendingWrite,
+		proven: bigint,
+	): Promise<Result<Confirmation>> {
+		try {
+			const a1 = await appliedOn(s.nm.name, s.device, s.activeConnection);
+			if (!a1.ok) return a1;
+			const back = await readback(s);
+			if (back === undefined) return failed("unreadable", "client bssid");
+			const a2 = await appliedOn(s.nm.name, s.device, s.activeConnection);
+			if (!a2.ok) return a2;
+			return {
+				ok: true,
+				value: confirmWrite(w, proven, a1.value, back, a2.value),
+			};
+		} catch (e) {
+			return busFailure(e);
+		}
+	}
+
+	async function fence(
+		s: Station,
+		mode: "restart" | "timeout",
+		base: Applied,
+	): Promise<Sent<{ readonly fence: PendingFence }>> {
+		const no = (reason: WriteFailure) => ({ ok: false as const, reason });
+		if (!stillBound(s) || base.activeConnection !== s.activeConnection)
+			return no("station-changed");
+		let p: bigint | null = null;
+		if (mode === "timeout") {
+			try {
+				const t = await tick(s.nm.name);
+				if (!t.ok) return no(t.reason);
+				p = t.p;
+			} catch {
+				return no("no-counter");
+			}
+			if (!stillBound(s)) return no("station-changed");
+		}
+		const nonce = deps.nonce();
+		if (!isNonce(nonce)) return no("prechecked-out");
+		const args = reapplyArgs(buildFence(base.settings, nonce), base.v, "write");
+		const attempt: FenceAttempt = {
+			nonce,
+			p,
+			va: base.v,
+			activeConnection: base.activeConnection,
+			bssid: base.bssid,
+			markerText: base.markerText,
+		};
+		return { ok: true, fence: { attempt, reply: sendReapply(s, args) } };
+	}
+
+	async function probe(s: Station): Promise<ProbeAnswer> {
+		if (!stillBound(s)) return "unknown";
+		try {
+			const dev = await getAll(s.nm.name, s.device, NM_DEVICE);
+			if (
+				dev.get("State") !== NM_STATE_ACTIVATED ||
+				dev.get("ActiveConnection") !== s.activeConnection
+			)
+				return "unknown";
+			const a = await appliedOn(s.nm.name, s.device, s.activeConnection);
+			if (!a.ok) return "unknown";
+			let target: string | null = null;
+			if (a.value.bssid === null) {
+				const ap = asString(
+					await get(s.nm.name, s.device, NM_WIRELESS, "ActiveAccessPoint"),
+				);
+				if (ap === null || ap === "/") return "unknown";
+				target = normalizeBssid(
+					asString(await get(s.nm.name, ap, NM_ACCESS_POINT, "HwAddress")),
+				);
+				if (target === null) return "unknown";
+			}
+			const args = reapplyArgs(
+				buildProbe(a.value.settings, target),
+				PROBE_VERSION_ID,
+				"probe",
+			);
+			return probeAnswer(await sendReapply(s, args));
+		} catch {
+			return "unknown";
+		}
+	}
+
+	async function persist(next: OwnedFile): Promise<void> {
+		await deps.owned.write(serializeOwned(next));
+		ownedFile = next;
+	}
+
+	async function accessPoints(s: Station): Promise<AccessPointRead[] | null> {
+		if (!stillBound(s)) return null;
+		try {
+			const paths = asPaths(
+				await get(s.nm.name, s.device, NM_WIRELESS, "AccessPoints"),
+			);
+			const out: AccessPointRead[] = [];
+			for (const path of paths) {
+				const ap = await getAll(s.nm.name, path, NM_ACCESS_POINT);
+				const bssid = normalizeBssid(asString(ap.get("HwAddress")));
+				const ssid = ap.get("Ssid");
+				if (bssid === null || !(ssid instanceof Uint8Array)) continue;
+				const num = (k: string) => {
+					const x = ap.get(k);
+					return typeof x === "number" ? x : -1;
+				};
+				out.push({
+					path,
+					bssid,
+					ssid,
+					strength: num("Strength"),
+					frequency: num("Frequency"),
+					lastSeen: num("LastSeen"),
+				});
+			}
+			return stillBound(s) ? out : null;
+		} catch {
+			return null;
+		}
+	}
+
+	async function requestScan(
+		s: Station,
+		ssid: Uint8Array,
+	): Promise<"requested" | "spacing" | "refused"> {
+		if (!stillBound(s) || ssid.length === 0 || ssid.length > 32)
+			return "refused";
+		const now = deps.boottimeMs();
+		if (now === undefined) return "refused";
+		const last = lastScan.get(s.device);
+		if (last !== undefined && now - last < SCAN_SPACING_MS) return "spacing";
+		lastScan.set(s.device, now);
+		try {
+			await call("scan", s.nm.name, s.device, "a{sv}", [
+				[["ssids", variant("aay", [ssid])]],
+			]);
+			return "requested";
+		} catch {
+			return "refused";
+		}
 	}
 
 	return {
-		backend,
-		read: (identity, opts) => backend.read(identity, opts),
-		probe: (state) => backend.probe(state),
-		accessPoints: (state) => backend.accessPoints(state),
-		requestScan: (state, ssid) => backend.requestScan(state, ssid),
-		observe: (state) => backend.observe(state),
-		send,
-		settle,
-		unsettled: (r) => inflight.get(key(r)) ?? null,
-		takeQueued(r) {
-			const k = key(r);
-			if (inflight.has(k)) return null;
-			const next = slot.get(k) ?? null;
-			slot.delete(k);
-			return next;
+		instance,
+		async qualification() {
+			try {
+				const inst = await bindNm();
+				if (inst === null)
+					return { version: null, qualified: false, counter: false };
+				const version = asString(
+					await get(inst.name, NM_PATH, NM_SERVICE, "Version"),
+				);
+				return {
+					version,
+					qualified: qualifiedBuild(version),
+					counter: (await counter(inst.name)) !== null,
+				};
+			} catch {
+				return { version: null, qualified: false, counter: false };
+			}
 		},
-		dropQueued(r) {
-			slot.delete(key(r));
+		bind,
+		sample,
+		applied,
+		client,
+		owned: (s) => ownedPairOf(ownedFile, s.nm, s.device),
+		async record(s, pair) {
+			if (ownedFile === null || !sameInstance(ownedFile.nm, s.nm))
+				throw new Error("owned file of another NetworkManager instance");
+			await persist({
+				nm: s.nm,
+				devices: { ...ownedFile.devices, [s.device]: pair },
+			});
 		},
+		async forget(s) {
+			if (ownedFile === null || !sameInstance(ownedFile.nm, s.nm)) return;
+			const devices = { ...ownedFile.devices };
+			delete devices[s.device];
+			await persist({ nm: s.nm, devices });
+		},
+		write,
+		commit,
+		prove,
+		confirm,
+		fence,
+		held,
+		probe,
+		accessPoints,
+		requestScan,
 		dispose() {
-			inflight.clear();
-			slot.clear();
-			backend.dispose();
+			transport.off("disconnected", bump);
+			transport.off("reconnected", bump);
+			transport.off("connected", bump);
 		},
 	};
 }
