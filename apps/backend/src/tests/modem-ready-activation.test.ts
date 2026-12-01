@@ -1516,6 +1516,44 @@ for (const [outcome, fails, waitMs] of [
 	});
 }
 
+test("a redial keeps the quick-return count it found for the next registration", async () => {
+	autoconnect = "no";
+	setModemReadyActivationDepsForTest({
+		...baseDeps,
+		automaticReady: async () => automaticGrant,
+	});
+	await runModemStatusPoll();
+	// One quick return first: the next wait after a connected dial is 60 s.
+	roster = [];
+	await runModemStatusPoll();
+	now = 10_000;
+	roster = [9];
+	await runModemStatusPoll();
+	now = 30_000;
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(2);
+	nmState = "100 (connected)";
+	now = 40_000;
+	await runModemStatusPoll();
+	nmState = "30 (disconnected)";
+	now = 60_000;
+	await runModemStatusPoll();
+	now = 80_000;
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(3);
+	roster = [];
+	await runModemStatusPoll();
+	now = 100_000;
+	roster = [10];
+	await runModemStatusPoll();
+	now = 139_999;
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(3);
+	now = 140_000;
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(4);
+});
+
 test("redials that keep failing are spaced 30, 60, 120, 240, 300 s, then 30 min apart", async () => {
 	await connectAutomaticProfile();
 	nmState = "30 (disconnected)";

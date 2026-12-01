@@ -33,9 +33,11 @@ changes do not reset the cooldown. The cooldown is 300 s after the start of the
 physical key's last dial. When that dial connected it is 30 s, rising to 60, 120,
 240 and 300 s for each further registration that appears within 300 s of the
 previous dial, and starting again after a registration 300 s or more after it:
-a modem that restarted by itself after a working dial comes back quickly, while
-one that drops off after failed dials, or right after every connected dial, is
-dialled at most every 300 s. Identity/lease refusals keep intent pending.
+a modem that restarted by itself after a working dial comes back quickly. One
+that drops off after failed dials is dialled at most every 300 s; one that drops
+right after every connected dial is dialled 30, 60, 120 and 240 s apart, then at
+most every 300 s while it keeps returning within 300 s of a dial. A redial or
+dead-bearer reconnect keeps the count it found. Identity/lease refusals keep intent pending.
 This lease-only exception changes no profile settings or NM retry count.
 
 A SIM unreadable during registration leaves config absent. The retained poll
