@@ -38,6 +38,7 @@ import {
 } from "./wifi-hotspot-profile-operation.ts";
 import { canHotspot } from "./wifi-hotspot-types.ts";
 import { isSupportedWifiIfname } from "./wifi-interface-creation.ts";
+import { noteWifiMutation } from "./wifi-mutation-tokens.ts";
 import { sampleWifiOperationRadio } from "./wifi-operation-binding.ts";
 import {
 	normalizeMacAddress,
@@ -129,21 +130,27 @@ export async function applyHotspotProfilePolicy(
 		const failedFirstStart =
 			profile.firstStart && intent !== "hotspot" && intent !== "hybrid";
 		let creationInstance = getPendingHotspotCreationInstance(owner);
+		// Every action here changes the profile or its activation.
 		const act = async (
 			operation: HotspotProfileOperation,
 		): Promise<boolean | undefined> => {
-			const result = await runHotspotProfileOperation(
-				operation,
-				profile.firstStart
-					? {
-							instance: creationInstance,
-							readProfileInstance: readNmProfileInstance,
-							owner,
-						}
-					: undefined,
-			);
-			creationInstance = result.instance ?? undefined;
-			return result.checked ? result.success : undefined;
+			const settled = noteWifiMutation("hotspot-reconcile");
+			try {
+				const result = await runHotspotProfileOperation(
+					operation,
+					profile.firstStart
+						? {
+								instance: creationInstance,
+								readProfileInstance: readNmProfileInstance,
+								owner,
+							}
+						: undefined,
+				);
+				creationInstance = result.instance ?? undefined;
+				return result.checked ? result.success : undefined;
+			} finally {
+				settled();
+			}
 		};
 		if (failedFirstStart && !resolved)
 			return {

@@ -30,6 +30,11 @@ import {
 	type WifiInterface,
 } from "../modules/wifi/wifi-interfaces.ts";
 import {
+	resetWifiMutationTokensForTests,
+	type WifiMutationSource,
+	wifiMutationSnapshot,
+} from "../modules/wifi/wifi-mutation-tokens.ts";
+import {
 	type DiversityProfile,
 	type DiversityRadio,
 	diversityRadioOf,
@@ -101,6 +106,8 @@ class World {
 	failPriority = new Set<string>();
 	/** Runs after each accepted priority write. */
 	afterPriority: (uuid: string) => void = () => {};
+	/** Runs inside each activation, before it answers. */
+	duringActivate: (uuid: string) => void = () => {};
 	diversity: WifiNetworkDiversity;
 
 	constructor(
@@ -138,6 +145,7 @@ class World {
 			},
 			activate: async (uuid, ifname) => {
 				this.log.push(`activate ${uuid} ${ifname}`);
+				this.duringActivate(uuid);
 				if (!this.activateOk) return false;
 				this.links.set(ifname, uuid);
 				return true;
@@ -286,6 +294,42 @@ describe("moving a radio back", () => {
 		]);
 		await w.run(WIFI_DIVERSITY.moveBackoffMs - WIFI_DIVERSITY_TICK_MS);
 		expect(w.activations()).toHaveLength(2);
+	});
+
+	test("the move and its restore hold Wi-Fi mutation tokens until each activation answers", async () => {
+		resetWifiMutationTokensForTests();
+		const open = () =>
+			wifiMutationSnapshot().outstanding.map((token) => token.source);
+		const during: [string, WifiMutationSource[]][] = [];
+		try {
+			const w = new World();
+			w.duringActivate = (uuid) => during.push([uuid, open()]);
+			await fallenBack(w);
+			const quiet = wifiMutationSnapshot().generation;
+			w.onAir({ [N1]: 70, [N2]: 70 });
+			w.activateOk = false;
+			while (w.activations().length === 0) {
+				await w.run(WIFI_DIVERSITY_TICK_MS);
+			}
+			expect(during).toEqual([
+				[A1, ["diversity-move"]],
+				[A2, ["diversity-move", "diversity-restore"]],
+			]);
+			expect(open()).toEqual([]);
+			// Scans and the confirmations before the move took none.
+			expect(wifiMutationSnapshot().generation).toBe(quiet + 2);
+
+			// A move that holds releases its token too.
+			during.length = 0;
+			w.activateOk = true;
+			while (during.length === 0) {
+				await w.run(WIFI_DIVERSITY_TICK_MS);
+			}
+			expect(during).toEqual([[A1, ["diversity-move"]]]);
+			expect(open()).toEqual([]);
+		} finally {
+			resetWifiMutationTokensForTests();
+		}
 	});
 });
 

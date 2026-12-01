@@ -150,6 +150,10 @@ import {
 } from "./wifi-interfaces.ts";
 import { projectWifiModeWitness } from "./wifi-mode-witness.ts";
 import {
+	noteWifiMutation,
+	type WifiMutationSource,
+} from "./wifi-mutation-tokens.ts";
+import {
 	beginWifiOperatorChoice,
 	type WifiOperatorChoice,
 } from "./wifi-network-diversity.ts";
@@ -1202,6 +1206,30 @@ async function settleAbandonedStationActivation(
 	return undefined;
 }
 
+/*
+  An operator's join or connect: the diversity check's hold on the radio, and
+  a Wi-Fi mutation token, both released once the choice is recorded. That
+  write comes after the adapter lock is released (and after the procedure's
+  own token), so the procedure alone would not cover it.
+*/
+function beginOperatorChange(
+	macAddress: string,
+	source: WifiMutationSource,
+): WifiOperatorChoice {
+	const choice = beginWifiOperatorChoice(macAddress);
+	const settled = noteWifiMutation(source);
+	return {
+		record: choice.record,
+		release: () => {
+			try {
+				choice.release();
+			} finally {
+				settled();
+			}
+		},
+	};
+}
+
 /** The station profile `uuid` names the requested network on this radio. */
 const requestedStationSsid =
 	(ssid: string) =>
@@ -1267,7 +1295,7 @@ function wifiNew(conn: MessageSocket, msg: WifiNewMessage["new"]) {
 			wifiInterface.ifname === ifname;
 		// The diversity check leaves this radio alone from the open AP's
 		// verification scan until the join has settled.
-		const choice = beginWifiOperatorChoice(macAddress);
+		const choice = beginOperatorChange(macAddress, "wifi-connect-new");
 		return (async () => {
 			let handedOff = false;
 			try {
@@ -1310,7 +1338,7 @@ function wifiNew(conn: MessageSocket, msg: WifiNewMessage["new"]) {
 
 	// The diversity check leaves this radio alone until the join has settled
 	// and the operator's choice is recorded.
-	const choice = beginWifiOperatorChoice(macAddress);
+	const choice = beginOperatorChange(macAddress, "wifi-connect-new");
 	return runWifiNew(
 		conn,
 		msg,
@@ -1541,7 +1569,7 @@ async function wifiConnect(conn: MessageSocket, uuid: ConnectionUUID) {
 	const senderId = getSocketSenderId(conn);
 	// The diversity check leaves this radio alone until the connect has settled
 	// and the operator's choice is recorded.
-	const choice = beginWifiOperatorChoice(macAddress);
+	const choice = beginOperatorChange(macAddress, "wifi-connect");
 	let success = false;
 	try {
 		let abandoned = false;

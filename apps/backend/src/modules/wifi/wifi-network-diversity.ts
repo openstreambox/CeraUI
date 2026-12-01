@@ -107,6 +107,7 @@ import {
 } from "./wifi-connections.ts";
 import { isApMode, isConcurrentHotspot } from "./wifi-hotspot-types.ts";
 import type { SSID, WifiInterface } from "./wifi-interfaces.ts";
+import { noteWifiMutation } from "./wifi-mutation-tokens.ts";
 import { normalizeMacAddress } from "./wifi-permanent-mac.ts";
 
 /** Marks the operator's chosen network on a radio; a reserved odd value. */
@@ -884,31 +885,40 @@ export class WifiNetworkDiversity {
 			logger.info(
 				`Wi-Fi diversity: moving ${radio.mac} back to its own network ${JSON.stringify(target.ssid)} (signal ${signal})`,
 			);
-			const ok = await this.deps.activate(target.uuid, s.radio.ifname);
-			const after = this.deps.now();
-			if (ok) {
-				t.moved = { uuid: target.uuid, at: after, signal };
-				// The episode ended; a later fallback starts with a full scan budget.
-				t.scans = 0;
-				t.nextScanAt = 0;
-				t.lastCandidateAt = undefined;
-				// We know the link changed; a revert before the next tick still counts.
-				t.uuid = target.uuid;
-				t.since = after;
-				return;
-			}
-			logger.warn(
-				`Wi-Fi diversity: could not move ${radio.mac} to ${JSON.stringify(target.ssid)}; restoring its previous link`,
-			);
-			this.backoff(t, after);
-			if (!(await this.confirmed(radio))) return;
-			if (
-				s.uuid !== null &&
-				!(await this.deps.activate(s.uuid, s.radio.ifname))
-			) {
+			// The move and, if it fails, the restore are Wi-Fi changes until the
+			// last activation has answered.
+			const moving = noteWifiMutation("diversity-move");
+			try {
+				const ok = await this.deps.activate(target.uuid, s.radio.ifname);
+				const after = this.deps.now();
+				if (ok) {
+					t.moved = { uuid: target.uuid, at: after, signal };
+					// The episode ended; a later fallback starts with a full scan budget.
+					t.scans = 0;
+					t.nextScanAt = 0;
+					t.lastCandidateAt = undefined;
+					// We know the link changed; a revert before the next tick still counts.
+					t.uuid = target.uuid;
+					t.since = after;
+					return;
+				}
 				logger.warn(
-					`Wi-Fi diversity: could not restore ${radio.mac}'s previous link; NetworkManager's autoconnect has to recover it`,
+					`Wi-Fi diversity: could not move ${radio.mac} to ${JSON.stringify(target.ssid)}; restoring its previous link`,
 				);
+				this.backoff(t, after);
+				if (!(await this.confirmed(radio)) || s.uuid === null) return;
+				const restoring = noteWifiMutation("diversity-restore");
+				try {
+					if (!(await this.deps.activate(s.uuid, s.radio.ifname))) {
+						logger.warn(
+							`Wi-Fi diversity: could not restore ${radio.mac}'s previous link; NetworkManager's autoconnect has to recover it`,
+						);
+					}
+				} finally {
+					restoring();
+				}
+			} finally {
+				moving();
 			}
 		});
 	}
