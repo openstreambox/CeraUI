@@ -269,6 +269,34 @@ describe("write time: the shared lexer runs before the older SRT patterns", () =
 		}
 	});
 
+	test("a held value that is a key's name doesn't hide the key", () => {
+		const previous = setSrtPassphraseRedactionSource(() => ["remote_key"]);
+		try {
+			for (const note of [
+				"cfg remote_key=fixture-stale-17 ok",
+				'{"remote_key":"fixture-stale-17"}',
+			]) {
+				const out = logRedact({ note }) as { note: string };
+				expect(out.note).not.toContain("fixture-stale-17");
+				const record = parseRecord(
+					journalObject({ _SYSTEMD_UNIT: "srtla.service", MESSAGE: note }),
+				);
+				if (!record) throw new Error("fixture record");
+				expect(toViewerEntry(record).message).not.toContain("fixture-stale-17");
+			}
+		} finally {
+			setSrtPassphraseRedactionSource(previous);
+		}
+	});
+
+	test("a stream id over two lines is masked whole", () => {
+		const out = logRedact({
+			note: 'start streamid="fixture-head\nfixture-tail" ok',
+		}) as { note: string };
+		expect(out.note).not.toContain("fixture-head");
+		expect(out.note).not.toContain("fixture-tail");
+	});
+
 	test("a passphrase field the older patterns don't name is masked", () => {
 		const out = logRedact({
 			note: `cfg {"relay_passphrase":"${SRT_PASSPHRASE}"} next`,

@@ -144,6 +144,18 @@ function tokenQuote(text: string, index: number): string | undefined {
 	return first === "'" ? first : undefined;
 }
 
+/**
+ * Whether the character at `at` ends an unquoted `key=` value: whitespace,
+ * `#` in a URI, or an `&` that starts the next `name=` assignment. An `&` that
+ * doesn't (an HTML entity such as `&#45;`, a literal ampersand) stays in the
+ * value, so an encoded credential isn't cut in two.
+ */
+function endsValue(text: string, at: number, uri: boolean): boolean {
+	const char = text.charAt(at);
+	if (/\s/.test(char) || (uri && char === "#")) return true;
+	return char === "&" && /^&[\w.-]+=/.test(text.slice(at, at + 130));
+}
+
 /** A `key=` value at `start`; returns where reading resumes. */
 function readAssignment(
 	view: View,
@@ -156,7 +168,7 @@ function readAssignment(
 ): number {
 	const { text } = view;
 	const marker = rules.marker(key);
-	const delimiter = uri ? /[\s&#]/ : /[\s&]/;
+	const delimiter = { test: (at: number) => endsValue(text, at, uri) };
 	if (text[start] === '"' || text[start] === "'") {
 		let close = -1;
 		let content = "";
@@ -171,8 +183,7 @@ function readAssignment(
 		if (close !== -1) {
 			let end = close + 1;
 			// A URI value runs to its delimiter even past a quote; prose ends there.
-			if (uri)
-				while (end < text.length && !delimiter.test(text.charAt(end))) end++;
+			if (uri) while (end < text.length && !delimiter.test(end)) end++;
 			if (end === close + 1 && MASKED_VALUE.test(content)) return end;
 			spans.push({
 				...sourceOf(view, start, end),
@@ -185,7 +196,7 @@ function readAssignment(
 		}
 	}
 	let end = start;
-	while (end < text.length && !delimiter.test(text.charAt(end))) end++;
+	while (end < text.length && !delimiter.test(end)) end++;
 	// The argument's own closing quote stays outside the value.
 	if (closer !== undefined && end > start && text.charAt(end - 1) === closer)
 		end--;
@@ -198,15 +209,20 @@ function readAssignment(
 	return end;
 }
 
+/**
+ * `assignments` applies to this level only: strings decoded inside it are read
+ * with the rules' own setting again.
+ */
 function readView(
 	view: View,
 	rules: SecretTextRules,
 	spans: SecretSpan[],
+	assignments = rules.assignments !== false,
 ): void {
 	const { text } = view;
 	let index = 0;
 	while (index < text.length) {
-		if (text[index] === "=" && rules.assignments !== false) {
+		if (text[index] === "=" && assignments) {
 			let keyStart = index;
 			while (keyStart > 0 && /[\w.-]/.test(text.charAt(keyStart - 1)))
 				keyStart--;
@@ -304,9 +320,6 @@ export function secretValueSpans(
  */
 const FRAGMENT_MAX_DEPTH = 32;
 
-/** An escaped JSON key, `\"name\":` at any escaping level, which is what marks a fragment. */
-const ESCAPED_KEY = /\\+"[^"\\]{1,128}\\+"\s*:/;
-
 /** Index of the first quote in `text` that no backslash escapes, or -1. */
 function firstUnescapedQuote(text: string): number {
 	for (let index = 0; index < text.length; index++) {
@@ -319,9 +332,12 @@ function firstUnescapedQuote(text: string): number {
 /**
  * A record that journald split can start inside a string whose opening quote
  * went to the previous piece: `\"ssh_pass\":\"…` with nothing before it. When
- * the text up to its first unescaped quote holds an escaped JSON key, that text
- * is read once more as the string's content, and so on for each escaping level
- * it still shows. An escaped quote alone (`label=\"OK\"`) is no fragment.
+ * the text up to its first unescaped quote holds an escaped quote, that text is
+ * read once more as the string's content, and so on for each escaping level it
+ * still shows. At a fragment's own level only JSON fields count, not `key=`
+ * assignments: decoding text that was never a string (a Windows path's `\n`)
+ * would otherwise make prose out of it. Strings decoded inside the fragment are
+ * read with the full rules.
  */
 function readFragment(
 	view: View,
@@ -332,9 +348,9 @@ function readFragment(
 	for (let depth = 0; depth < FRAGMENT_MAX_DEPTH; depth++) {
 		const close = firstUnescapedQuote(current.text);
 		const head = close === -1 ? current.text : current.text.slice(0, close);
-		if (!ESCAPED_KEY.test(head)) return;
+		if (!head.includes('\\"')) return;
 		current = decodeString(current, -1).content;
-		readView(current, rules, spans);
+		readView(current, rules, spans, false);
 	}
 }
 

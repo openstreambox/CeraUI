@@ -84,3 +84,24 @@ test("a held value across two keys is one typed mask, counted once", () => {
 		expect(result.redactions).toBe(1);
 	}
 });
+
+test("a URI passphrase the older pattern reads past # keeps its typed marker", () => {
+	const out = buildRedactor([]).text(
+		"srt://fixture?passphrase=fixture-value#note",
+		undefined,
+		{ keys: true },
+	).text;
+	expect(out).toContain("[REDACTED:srt_passphrase]");
+	expect(out).not.toContain("fixture-value");
+});
+
+test("two keys' values widened over one held value are one span", () => {
+	const redactor = buildRedactor([{ kind: "ssh", value: "held-a secret=cd" }]);
+	for (const result of [
+		redactor.keys("token=held-a secret=cdXY tail"),
+		redactor.text("token=held-a secret=cdXY tail", undefined, { keys: true }),
+	]) {
+		expect(result.text).toBe("token=[REDACTED] tail");
+		expect(result.redactions).toBe(1);
+	}
+});

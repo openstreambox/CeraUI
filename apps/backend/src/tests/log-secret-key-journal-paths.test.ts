@@ -229,5 +229,6 @@ test("the support bundle carries no credential an older build logged", async () 
 	for (const secret of leaked) expect(text).not.toContain(secret);
 	// The split record's cut-off value, too.
 	expect(text).not.toContain("stale-remote");
+	expect(text).not.toContain("ssh-pass-31");
 	expect(text).toContain("config loaded");
 });

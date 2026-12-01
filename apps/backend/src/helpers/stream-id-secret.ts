@@ -94,9 +94,13 @@ function namesFieldOnly(line: string, journal: boolean): boolean {
 	);
 }
 
-function redactLabelled(text: string, journal: boolean): string {
+function redactLabelled(
+	text: string,
+	journal: boolean,
+	retained = true,
+): string {
 	let continuation = false;
-	return redactRetainedStreamIds(text)
+	return (retained ? redactRetainedStreamIds(text) : text)
 		.split("\n")
 		.map((line) => {
 			// A pretty-printed labelled value can span the rest of the record.
@@ -135,6 +139,34 @@ function redactRetainedStreamIds(text: string): string {
 			"[REDACTED]",
 		);
 	return result;
+}
+/**
+ * Only the labelled-record rule of {@link redactStreamIdText}, for callers that
+ * replace retained IDs themselves (see {@link retainedStreamIdSpans}).
+ */
+export function redactLabelledStreamIds(text: string): string {
+	return redactLabelled(text, false, false);
+}
+
+/** Where retained stream IDs occur in `text`, matched as whole tokens. */
+export function retainedStreamIdSpans(
+	text: string,
+): Array<{ readonly start: number; readonly end: number }> {
+	const spans: Array<{ start: number; end: number }> = [];
+	const variants = new Set(
+		retainedValues()
+			.filter((value): value is string => Boolean(value))
+			.flatMap(secretVariants),
+	);
+	for (const encoded of variants)
+		for (const match of text.matchAll(
+			new RegExp(
+				`(?<![\\p{L}\\p{N}_])${encoded.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}_])`,
+				"gu",
+			),
+		))
+			spans.push({ start: match.index, end: match.index + match[0].length });
+	return spans;
 }
 /** As redactStreamIdText, but a labelled value never runs past its record. */
 export function redactStreamIdJournal(text: string): string {

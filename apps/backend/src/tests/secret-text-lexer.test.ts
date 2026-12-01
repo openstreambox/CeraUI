@@ -113,6 +113,34 @@ describe("secret text lexer", () => {
 		expect(mask(text)).toBe(text);
 	});
 
+	test("a fragment with escaped whitespace before its colon is read", () => {
+		const fragment = JSON.stringify(`"ssh_pass"\n:"${SECRET}"}`).slice(1, -1);
+		expect(mask(fragment)).not.toContain(SECRET.slice(0, 6));
+	});
+
+	test("an unrelated escaped field makes no prose out of a fragment", () => {
+		const text = String.raw`path=C:\npsk=ready label=\"OK\" cfg={\"mode\":\"OK\"}`;
+		expect(mask(text)).toBe(text);
+	});
+
+	test("long backslash runs are read in linear time", () => {
+		for (const run of [48_000, 47_999]) {
+			const text = `${"\\".repeat(run)}"`;
+			const started = performance.now();
+			mask(text);
+			expect(performance.now() - started).toBeLessThan(500);
+		}
+	});
+
+	test("an & that starts no assignment stays in the value", () => {
+		expect(mask("retry token=fixture&#45;tail-31 done")).toBe(
+			"retry token=[M] done",
+		);
+		expect(mask("srt://h?api_key=a1&mode=c")).toBe(
+			"srt://h?api_key=[M]&mode=c",
+		);
+	});
+
 	test("JSON-only rules leave key= assignments to the caller", () => {
 		const jsonOnly = { ...RULES, assignments: false };
 		expect(

@@ -2,12 +2,20 @@
 import { Writable } from "node:stream";
 import winston from "winston";
 import { isDevelopment } from "../mocks/mock-config.ts";
-import { maskSecretValues, type SecretTextRules } from "./secret-text-lexer.ts";
+import {
+	maskSecretValues,
+	type SecretTextRules,
+	secretValueSpans,
+} from "./secret-text-lexer.ts";
 import {
 	redactNamedSrtPassphrases,
-	redactRetainedSrtPassphrases,
+	retainedSrtPassphraseSpans,
 } from "./srt-secret-redaction.ts";
-import { isStreamIdKey, redactStreamIdText } from "./stream-id-secret.ts";
+import {
+	isStreamIdKey,
+	redactLabelledStreamIds,
+	retainedStreamIdSpans,
+} from "./stream-id-secret.ts";
 
 /**
  * Bounded on-disk log retention for non-production runs.
@@ -341,17 +349,52 @@ export function redactKeyValueText(text: string): string {
 }
 
 /**
- * Every text rule, in the order that leaves nothing behind: held values whole
- * first (a held passphrase or stream id with a space in it would otherwise be
- * cut by the key rules and lose its tail), then the shared lexer, then the
- * older SRT field patterns, which can end a value at an escaped quote inside
- * it and so must only ever see values the lexer already masked. The logger
- * writes with this and the log viewer reads with it.
+ * Every text rule, so nothing is left behind. Held values (SRT passphrases,
+ * stream IDs) and secret-key values (the shared lexer) are both found on the
+ * original text and replaced as one set of spans: a held value with a space
+ * in it isn't cut by a key rule, and a held value that happens to be a key's
+ * name can't hide that key. The labelled stream-ID lines and the older SRT
+ * field patterns run after, on text whose values the lexer already masked
+ * (those patterns can end a value at an escaped quote or a line break inside
+ * it). The logger writes with this and the log viewer reads with it.
  */
 export function redactTextSecrets(text: string): string {
-	return redactNamedSrtPassphrases(
-		redactKeyValueText(redactStreamIdText(redactRetainedSrtPassphrases(text))),
+	const held = [
+		...retainedSrtPassphraseSpans(text),
+		...retainedStreamIdSpans(text),
+	].map((span) => ({ ...span, marker: REDACTED, key: false }));
+	const keys = secretValueSpans(text, TEXT_RULES).map((span) => ({
+		...span,
+		key: true,
+	}));
+	const spans = [...held, ...keys].sort(
+		(a, b) => a.start - b.start || b.end - a.end,
 	);
+	let out = "";
+	let position = 0;
+	let current: { start: number; end: number; marker: string } | undefined;
+	const flush = () => {
+		if (!current) return;
+		out += text.slice(position, current.start) + current.marker;
+		position = current.end;
+		current = undefined;
+	};
+	for (const span of spans) {
+		if (current && span.start < current.end) {
+			// A key's value keeps its own marker (quotes and all) only while it
+			// covers everything it overlaps.
+			if (span.end > current.end) {
+				current.end = span.end;
+				current.marker = REDACTED;
+			}
+			continue;
+		}
+		flush();
+		current = { start: span.start, end: span.end, marker: span.marker };
+	}
+	flush();
+	out += text.slice(position);
+	return redactNamedSrtPassphrases(redactLabelledStreamIds(out));
 }
 
 /**

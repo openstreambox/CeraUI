@@ -161,7 +161,7 @@ export function buildRedactor(
 	 */
 	const keySpans = (value: string) => {
 		const held = heldSpans(value);
-		return secretValueSpans(value, MESSAGE_KEY_RULES).map((span) => {
+		const spans = secretValueSpans(value, MESSAGE_KEY_RULES).map((span) => {
 			let { start, end } = span;
 			const source = value.slice(start, end);
 			const quote = /^(?:\\*"|')/.exec(source)?.[0] ?? "";
@@ -187,6 +187,19 @@ export function buildRedactor(
 			if (widened) marker = same({ start, end })?.marker ?? REDACTED;
 			return { start, end, marker };
 		});
+		// Widened spans can now overlap: one span each, the marker kept only
+		// when both agree.
+		const merged: Array<{ start: number; end: number; marker: string }> = [];
+		for (const span of spans.sort((a, b) => a.start - b.start)) {
+			const previous = merged.at(-1);
+			if (previous && span.start < previous.end) {
+				if (span.end > previous.end) {
+					previous.end = span.end;
+					if (span.marker !== previous.marker) previous.marker = REDACTED;
+				}
+			} else merged.push({ ...span });
+		}
+		return merged;
 	};
 	const exactBoot = bootForms.length
 		? new RegExp(`(?=(${bootForms.join("|")}))`, "gi")
@@ -396,8 +409,9 @@ export function buildRedactor(
 					}
 					previous.end = Math.max(previous.end, span.end);
 					if (previous.named || span.named) {
-						// A key's value and another match that only partly overlap.
-						previous.marker = REDACTED;
+						// A key's value and another match that only partly overlap:
+						// one span, with their marker if they agree on one.
+						if (span.marker !== previous.marker) previous.marker = REDACTED;
 						previous.named = false;
 					} else if (span.known && !previous.known) {
 						previous.marker = span.marker;

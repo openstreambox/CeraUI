@@ -28,6 +28,28 @@ export function redactRetainedSrtPassphrases(text: string): string {
 	return result;
 }
 
+/** Where the passphrases held now occur in `text`, in every encoding. */
+export function retainedSrtPassphraseSpans(
+	text: string,
+): Array<{ readonly start: number; readonly end: number }> {
+	const spans: Array<{ start: number; end: number }> = [];
+	const variants = new Set<string>();
+	for (const value of retainedValues()) {
+		if (!value) continue;
+		for (const variant of secretVariants(value)) variants.add(variant);
+	}
+	for (const variant of variants) {
+		if (variant === "") continue;
+		for (
+			let index = text.indexOf(variant);
+			index !== -1;
+			index = text.indexOf(variant, index + 1)
+		)
+			spans.push({ start: index, end: index + variant.length });
+	}
+	return spans;
+}
+
 /** Passphrase fields by name, whatever their value. */
 export function redactNamedSrtPassphrases(text: string): string {
 	return text
