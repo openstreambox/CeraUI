@@ -1,5 +1,6 @@
 import {
 	activeMediaTypeForModes,
+	evaluateDeviceMode,
 	intersectCaps,
 	MEDIA_TYPE_H264,
 	MEDIA_TYPE_H265,
@@ -547,6 +548,66 @@ function activeCaptureKind(
 ): string | undefined {
 	if (source?.origin !== "capture") return undefined;
 	return governingInputMode(source, inputMode) ?? source.kind;
+}
+
+/**
+ * Whether an encode target Save would write WITHOUT the operator choosing it is
+ * one the active source really delivers.
+ *
+ * Two checks, both required. The save path's own rule (`device-mode-guard.ts`
+ * `verifySaveDeviceMode`: the shared evaluator over the same ladder and governing
+ * kind) must accept it, or the backend refuses the whole save. And the source
+ * must offer it outright: the shared rule reads ANY single reported mode as a
+ * ceiling, which is true of an HDMI receiver (one signal on the cable, scaled and
+ * rate-converted by the capture leg) but not of a camera, which negotiates only
+ * the modes it enumerates. So an `hdmi` source reporting one signal keeps the
+ * ceiling, and every other source needs an advertised mode pairing the target's
+ * axes in its governing ladder.
+ *
+ * `false` when the source reports no ladder: nothing then vouches for anything.
+ * An absent axis is not checked, exactly as on the save path.
+ */
+export function deliversAutomaticMode(
+	source: StreamSource | undefined,
+	inputMode: InputMode | undefined,
+	target: {
+		resolution: Resolution | undefined;
+		framerate: Framerate | undefined;
+	},
+): boolean {
+	if (source === undefined || source.modes.length === 0) return false;
+	const kind = activeCaptureKind(source, inputMode);
+	const accepted = evaluateDeviceMode({
+		modes: source.modes,
+		kind,
+		...(target.resolution !== undefined
+			? { resolution: target.resolution }
+			: {}),
+		...(target.framerate !== undefined ? { framerate: target.framerate } : {}),
+	}).supported;
+	if (!accepted) return false;
+	if (
+		source.origin === "capture" &&
+		source.kind === "hdmi" &&
+		singleModeSourceCeiling(source.modes) !== undefined
+	) {
+		return true;
+	}
+	const ladder =
+		scopeModesToMediaType(
+			source.modes,
+			activeMediaTypeForModes(source.modes, kind),
+		) ?? source.modes;
+	return ladder.some(
+		(mode) =>
+			(target.resolution === undefined ||
+				normalizeResolutionToRung(`${mode.width}x${mode.height}`) ===
+					target.resolution) &&
+			(target.framerate === undefined ||
+				mode.framerates.some(
+					(rate) => normalizeFramerateToRung(rate) === target.framerate,
+				)),
+	);
 }
 
 /**
