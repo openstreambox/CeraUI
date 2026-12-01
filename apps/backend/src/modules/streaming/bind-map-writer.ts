@@ -132,6 +132,14 @@ export interface BindMapWriterDeps {
 	 * netdev replaced: no caller waits to reread, so its owner does.
 	 */
 	readonly onReplaced?: () => void;
+	/**
+	 * Holds every mapped adapter before either new file is visible. It gets the
+	 * generation the sidecar will carry; a failure only costs the proof.
+	 */
+	readonly captureAdapterProof?: (
+		generation: number,
+		entries: readonly BondEntry[],
+	) => Promise<void>;
 }
 
 /**
@@ -140,6 +148,14 @@ export interface BindMapWriterDeps {
  * publication wait behind it otherwise.
  */
 export const BIND_MAP_PUBLICATION_DEADLINE_MS = 10_000;
+
+/**
+ * How long a publication waits for the adapter capture. A capture still
+ * running then is left behind: a stalled proof costs the verified link
+ * classes, never the publication or the writer's retries queued behind it.
+ * Capped at a quarter of the publication deadline.
+ */
+export const ADAPTER_CAPTURE_BUDGET_MS = 2_000;
 
 /**
  * While the newest snapshot is not on disk (a timeout, a failed write, or a
@@ -237,8 +253,12 @@ export function defaultSidecarPath(ipsFile: string): string {
  * replaced callers resolve with the receipt of the publication that replaced
  * them. A flapping link therefore costs two publications, not one per event.
  * The writer's own retries use the same queue; they are never a second one.
+ *
+ * A generation handed to the adapter capture is reserved: a publication that
+ * fails after the capture never hands the same number to another map.
  */
 let generation = 0;
+let reservedGeneration = 0;
 let tempCounter = 0;
 /** Bumped by a reset; work from an older session never touches state again. */
 let session = 0;
@@ -386,6 +406,7 @@ function cancelRetry(): void {
 export function resetBindMapWriter(): void {
 	session += 1;
 	generation = 0;
+	reservedGeneration = 0;
 	tempCounter = 0;
 	diskUncertain = false;
 	ipListUncertain = false;
@@ -902,7 +923,7 @@ async function publishBondMappingSerial(
 	// Reserve before either publication. Failure is diagnostic only; publication keeps its normal authority.
 	await observeSafely(() =>
 		(deps.reserve ?? (async () => undefined))(
-			generation + 1,
+			Math.max(reservedGeneration, generation) + 1,
 			createHash("sha256")
 				.update(renderIpsFile(snapshot.entries), "utf8")
 				.digest("hex"),
@@ -937,6 +958,42 @@ async function publishBondMappingSerial(
 			(mappable && !identical);
 
 	const { current } = snapshot;
+	// The generation this publication's sidecar carries. A new one is reserved
+	// before the capture, so an attempt that fails after it never reuses it.
+	const nextGeneration = identical
+		? generation
+		: Math.max(reservedGeneration, generation) + 1;
+	// A replaced netdev is refused where this writer checks it, at the IP-list
+	// rename; the capture only skips it, so a failing write keeps its own outcome.
+	if (mappable && deps.captureAdapterProof && current?.() !== false) {
+		if (!identical) reservedGeneration = nextGeneration;
+		// A hook that throws before it returns a promise costs the proof too.
+		const captured = Promise.resolve()
+			.then(() => deps.captureAdapterProof?.(nextGeneration, entries))
+			.then(
+				() => true,
+				(error: unknown) => {
+					logger.debug("bind-map: adapter proof unavailable", { error });
+					return true;
+				},
+			);
+		let budget: ReturnType<typeof setTimeout> | undefined;
+		const settled = await Promise.race([
+			captured,
+			new Promise<false>((resolve) => {
+				budget = setTimeout(
+					() => resolve(false),
+					Math.min(ADAPTER_CAPTURE_BUDGET_MS, deadlineOf(deps) / 4),
+				);
+			}),
+		]);
+		clearTimeout(budget);
+		if (!settled)
+			logger.debug("bind-map: adapter proof unavailable", {
+				error: "capture timed out",
+			});
+		if (!isLive(attempt)) throw new AbandonedPublication();
+	}
 	try {
 		await publishAtomically(deps, attempt, deps.ipsFile, ipsContent, current);
 	} catch (error) {
@@ -964,7 +1021,7 @@ async function publishBondMappingSerial(
 		return { ok: false, reason: "unmappable", changed };
 	}
 
-	if (!identical) generation += 1;
+	generation = nextGeneration;
 	const publishedGeneration = generation;
 	const document = buildBindMapDocument(entries, publishedGeneration, digest);
 

@@ -106,6 +106,7 @@ import {
 	onLinkTeardownPendingChange,
 } from "./link-teardown-pending.ts";
 import { shouldUseMockMonitor } from "./monitor/mock-monitor.ts";
+import { type NetDevCounters, netdevCounterSource } from "./netdev-counters.ts";
 import {
 	hasNetdevWitness,
 	type NetdevWitness,
@@ -174,6 +175,8 @@ export type NetworkInterface = {
 	rxb: number;
 	/** Clock reading of the sample that produced `txb`/`rxb`; absent until sampled. */
 	sampledAt?: number;
+	/** `txb`/`rxb` are the kernel's counters rather than ifconfig's text. */
+	kernelCounters?: true;
 	/** Measured interface throughput in BITS per second over the last window. */
 	tx_bps?: number;
 	rx_bps?: number;
@@ -311,10 +314,10 @@ function installScanSettlement(): void {
 			// continuity), whether or not the retiring observer fences the poll: a
 			// monitor removal of a witness-less row is held too. Other removed names
 			// re-read their bus through the new
-			// lifetime instead. Wi-Fi names are held too: the radio's own lifetime
-			// (T1615) is judged when the successor is published with wireless
-			// evidence that continues its validated witness, never from a name-only
-			// lookup here, which could describe a different radio.
+			// lifetime instead. Wi-Fi names are held too: the radio's own lifetime,
+			// not its interface name's, is judged when the successor is published
+			// with wireless evidence that continues its validated witness, never
+			// from a name-only lookup here, which could describe a different radio.
 			const live =
 				replaced || retired === undefined ? undefined : readNetdevWitness(name);
 			const replacedByLive =
@@ -960,6 +963,8 @@ function syncNetifState(): void {
 			up: i.enabled,
 			tp: i.tp,
 			txb: i.txb,
+			...(i.tx_bps !== undefined ? { tx_bps: i.tx_bps } : {}),
+			...(i.rx_bps !== undefined ? { rx_bps: i.rx_bps } : {}),
 			error: i.error,
 		};
 	}
@@ -1286,7 +1291,7 @@ export function updateNetif() {
 // carries both an RFC-3927 link-local (169.254/16) and a real DHCP lease it can
 // surface the link-local as THE address. `ip addr show` lists every address
 // with a `scope`, letting us prefer the routable global-scope lease. ifconfig
-// still drives throughput, RUNNING flags, and the WiFi device list; a missing or
+// still drives RUNNING flags and the WiFi device list; a missing or
 // failing `ip` degrades to ifconfig-only (the prior single-address behavior).
 async function resolveIpAddrOverrides(
 	ifindices: Map<string, number>,
@@ -1310,7 +1315,7 @@ async function refreshNetifFromOs(): Promise<void> {
 		if (!sample && generation === netifRefreshGeneration)
 			sample = await readNetifSample(generation);
 		if (!sample || generation !== netifRefreshGeneration) return;
-		const { entries, ipOverrides, ifnames, witnesses } = sample;
+		const { entries, ipOverrides, ifnames, witnesses, counters } = sample;
 		const replaced = new Set<string>();
 		// A replacement an earlier sample saw is retired by this completed one,
 		// only while the name still has the lifetime that sample read.
@@ -1494,6 +1499,7 @@ async function refreshNetifFromOs(): Promise<void> {
 			buses,
 			undefined,
 			replaced,
+			counters,
 		);
 	} catch (error: unknown) {
 		const message = error instanceof Error ? error.message : String(error);
@@ -1520,6 +1526,14 @@ async function readNetifSample(generation: number) {
 		}
 	}
 	const entries = parseIfconfigEntries(await run("ifconfig", ["-a"]));
+	// A name first seen here gets its bracket before the counter read, so
+	// counters read from a netdev that is replaced meanwhile are never kept.
+	for (const { name } of entries) {
+		if (!isNetifRosterName(name) || before.has(name)) continue;
+		before.set(name, readNetdevWitness(name));
+		lifetimes.set(name, netdevLifetime(name));
+	}
+	const counters = await netdevCounterSource.read();
 	// A superseded sample observes nothing: a newer poll may already have
 	// handled what this one saw.
 	if (generation !== netifRefreshGeneration) return undefined;
@@ -1564,7 +1578,7 @@ async function readNetifSample(generation: number) {
 			mac: block.match(/ether ([0-9a-f:]+)/)?.[1],
 		});
 	}
-	return { entries, ipOverrides, ifnames, witnesses };
+	return { entries, ipOverrides, ifnames, witnesses, counters };
 }
 
 function observePollWitness(name: string, witness: NetdevWitness): boolean {
@@ -1612,6 +1626,7 @@ function publishIfconfigEntries(
 	buses?: ReadonlyMap<string, NetdevBusEvidence>,
 	ifindices?: ReadonlyMap<string, number>,
 	pollReplacements?: ReadonlySet<string>,
+	kernelCounters?: ReadonlyMap<string, NetDevCounters>,
 ) {
 	installScanSettlement();
 	const previousNetif = netif;
@@ -1657,16 +1672,17 @@ function publishIfconfigEntries(
 				continue;
 			}
 
+			// ifconfig's counters read 0 for a full-length (15 character) name,
+			// so the kernel's are preferred whenever the poll could read them.
+			const kernel = kernelCounters?.get(name);
 			const txBytesMatch = int.match(/TX packets \d+ {2}bytes \d+/);
-			const txBytes = Number.parseInt(
-				(txBytesMatch?.[0] ?? "").split(" ").pop() ?? "0",
-				10,
-			);
+			const txBytes =
+				kernel?.tx ??
+				Number.parseInt((txBytesMatch?.[0] ?? "").split(" ").pop() ?? "0", 10);
 			const rxBytesMatch = int.match(/RX packets \d+ {2}bytes \d+/);
-			const rxBytes = Number.parseInt(
-				(rxBytesMatch?.[0] ?? "").split(" ").pop() ?? "0",
-				10,
-			);
+			const rxBytes =
+				kernel?.rx ??
+				Number.parseInt((rxBytesMatch?.[0] ?? "").split(" ").pop() ?? "0", 10);
 
 			const ifindex = ifindices?.get(name);
 			const publishedMac = publishedMacs.get(name);
@@ -1715,7 +1731,7 @@ function publishIfconfigEntries(
 				confirmNonUsbReplacement(name)
 			)
 				intsChanged = true;
-			// A Wi-Fi radio's lifetime is the radio's own (T1615). The rule is
+			// A Wi-Fi radio's lifetime is the radio's own, not its name's. The rule is
 			// judged when the successor is seen, because a removed radio has no
 			// wireless sysfs left: a held name that now shows it leaves the hold.
 			if (
@@ -1733,15 +1749,23 @@ function publishIfconfigEntries(
 				usbObservedNames.add(name);
 			polledNames.add(name);
 			const previous = replaced ? undefined : current;
+			// Only a sample from the same counter source is a baseline: ifconfig's 0
+			// and the kernel's total would read as a reset or a multi-gigabit spike,
+			// and a monitor placeholder's 0 was never sampled at all.
+			const baseline =
+				previous?.sampledAt !== undefined &&
+				(previous.kernelCounters === true) === (kernel !== undefined)
+					? previous
+					: undefined;
 			let tp = 0;
-			if (previous) {
-				tp = txBytes - previous.txb;
+			if (baseline) {
+				tp = txBytes - baseline.txb;
 			}
 
 			const elapsedMs =
-				previous?.sampledAt !== undefined ? now - previous.sampledAt : 0;
-			const txBps = computeInterfaceRate(txBytes, previous?.txb, elapsedMs);
-			const rxBps = computeInterfaceRate(rxBytes, previous?.rxb, elapsedMs);
+				baseline?.sampledAt !== undefined ? now - baseline.sampledAt : 0;
+			const txBps = computeInterfaceRate(txBytes, baseline?.txb, elapsedMs);
+			const rxBps = computeInterfaceRate(rxBytes, baseline?.rxb, elapsedMs);
 
 			const enabled = !previous || previous.enabled;
 			const error = previous ? previous.error : 0;
@@ -1760,6 +1784,7 @@ function publishIfconfigEntries(
 				txb: txBytes,
 				rxb: rxBytes,
 				sampledAt: now,
+				...(kernel !== undefined ? { kernelCounters: true as const } : {}),
 				tx_bps: txBps,
 				rx_bps: rxBps,
 				tp,

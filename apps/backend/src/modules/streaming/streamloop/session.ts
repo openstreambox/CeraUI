@@ -30,6 +30,7 @@ import { wifiCarrierReadmissions } from "../../network/wifi-carrier-lost.ts";
 import { isUpdating } from "../../system/software-updates.ts";
 import { sendStatus } from "../../ui/status.ts";
 import { getSocketSenderId } from "../../ui/websocket-server.ts";
+import { closeAdapterLeases } from "../adapter-leases.ts";
 import { clearAsrcProbeReject, isAsrcProbeRejectResolved } from "../audio.ts";
 import { setPendingAudioFollowAsrc } from "../auto-audio.ts";
 import { clearBindMapReport } from "../bind-map-disposition.ts";
@@ -421,6 +422,8 @@ export async function start(
 		await prepareSrtlaIpAddresses(c.srtlaAddr);
 		assertStreamLaunchOwnership();
 	} catch (error) {
+		// Publication opened adapter holders that no sender will ever use.
+		await closeAdapterLeases();
 		throw new StreamStartFailure(
 			classifyStartFailure("params", error, attemptId, {
 				warn: (message, meta) => logger.warn(message, meta),
@@ -442,7 +445,10 @@ export async function start(
 			startAudio,
 		);
 	} catch (err) {
-		stopFollowingNetworkChanges(generation);
+		if (sessionResources?.generation === generation) {
+			stopFollowingNetworkChanges(generation);
+			await closeAdapterLeases();
+		}
 		if (err instanceof StreamStartFailure) throw err;
 		if (typeof err === "string") {
 			startError(conn, err, senderId);
@@ -458,7 +464,10 @@ export async function start(
 		};
 	}
 
-	if (!result.success) stopFollowingNetworkChanges(generation);
+	if (!result.success && sessionResources?.generation === generation) {
+		stopFollowingNetworkChanges(generation);
+		await closeAdapterLeases();
+	}
 	return result;
 }
 

@@ -167,9 +167,10 @@ const cellularInitializing = $derived(getStatus()?.cellular_initializing === tru
 // RNDIS data function alike. The rule lives in `section-assignment.ts` so it can
 // be tested without mounting this view.
 const claimedByModem = $derived(modemClaimedIfnames(modemEntries));
+const claimedByWifi = $derived(new Set(wifiEntries.map(([, radio]) => radio.ifname)));
 const wiredEntries = $derived(
 	Object.entries(netif ?? {}).filter(([name, iface]) =>
-		isWiredSectionEntry(name, iface, claimedByModem),
+		isWiredSectionEntry(name, iface, claimedByModem, claimedByWifi),
 	) as [string, NetifEntry][],
 );
 
@@ -317,6 +318,8 @@ function openModemConfig(id: string) {
 		<CollisionBands {netif} bondMapping={getStatus()?.bond_mapping ?? null} />
 		<UnclaimedAdaptersBand adapters={getStatus()?.unclaimed_adapters} />
 		<SharingSection
+			wifiRadioLabel={getLinkNames().wifiRadioLabel}
+			{claimedByWifi}
 			uplinks={getUplinks()}
 			diag={getSharingDiag()}
 			steering={getUplinkSteering()}
@@ -356,6 +359,7 @@ function openModemConfig(id: string) {
 		<HotspotSection
 			{hotspotInterfaces}
 			{hotspotTarget}
+			wifiRadioLabel={getLinkNames().wifiRadioLabel}
 			radios={wifiEntries}
 			selectionLost={hotspotRadioChoice.lost === true}
 			onSelect={(id) => { hotspotRadioChoice = pickHotspotRadio(wifiEntries, id); }}
@@ -411,6 +415,7 @@ function openModemConfig(id: string) {
 		deviceId={hotspotDialogTarget[0]}
 		iface={hotspotDialogIface}
 		openedIncarnation={hotspotDialogTarget[1]}
+		radioLabel={hotspotDialogIface ? getLinkNames().wifiRadioLabel?.(hotspotDialogIface.ifname) : undefined}
 		returnFocus={() => document.querySelector<HTMLElement>('[data-hotspot-setup]')}
 	/>
 {/if}

@@ -23,6 +23,10 @@ export async function fakeShadowSysfs(radios: () => readonly RadioFixture[]) {
 		if (!radio || radio.devicePath === null) return undefined;
 		return radio.devicePath ?? `platform-equivalence-phy${radio.phy}`;
 	});
+	const udev = spyOn(
+		radioIdentityReaders,
+		"readUdevProperties",
+	).mockReturnValue(undefined);
 	const text = spyOn(radioIdentityReaders, "readText").mockImplementation(
 		async (path) => {
 			const radio = radios().find(
@@ -55,6 +59,7 @@ export async function fakeShadowSysfs(radios: () => readonly RadioFixture[]) {
 		realpath.mockRestore();
 		text.mockRestore();
 		devicePath.mockRestore();
+		udev.mockRestore();
 		inventory.mockRestore();
 	};
 }

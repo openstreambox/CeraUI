@@ -37,9 +37,15 @@ export async function hybridFixture(
 	first = false,
 	recordDiscovery = true,
 	distinctSentinel = false,
+	parentIfname = "wlan0",
 ) {
-	const frame = await wifiFrameFixture(false);
-	const target = await targetFixture({ recordDiscovery, distinctSentinel });
+	const frame = await wifiFrameFixture(false, true, parentIfname);
+	const target = await targetFixture({
+		recordDiscovery,
+		distinctSentinel,
+		parentIfname,
+	});
+	const legIfname = `clap-${parentIfname}`;
 	frame.row.conn = "station-uuid";
 	frame.row.activeConn = "station-uuid";
 	// NetworkManager's inventory: the station is an ordinary profile, not one
@@ -111,13 +117,13 @@ export async function hybridFixture(
 			}
 			if (exclusive) return true;
 			const profile = readSavedProfile ? readSavedProfile(uuid) : fields;
-			const leg = target.objects.get("clap-wlan0");
+			const leg = target.objects.get(legIfname);
 			const connected =
 				profile?.["802-11-wireless.band"] === "bg" &&
 				profile["802-11-wireless.channel"] === "1" &&
 				(!readSavedProfile ||
 					(leg !== undefined &&
-						ifname === "clap-wlan0" &&
+						ifname === legIfname &&
 						profile["connection.interface-name"] === ifname &&
 						profile["802-11-wireless.mode"] === "ap"));
 			if (connected) {
@@ -132,7 +138,7 @@ export async function hybridFixture(
 			effects.push(`down:${uuid}`);
 			target.active("");
 			target.state("30 (disconnected)");
-			const leg = target.objects.get("clap-wlan0");
+			const leg = target.objects.get(legIfname);
 			if (leg) leg.type = "managed";
 			return true;
 		},
@@ -245,7 +251,7 @@ export async function hybridFixture(
 			return observe();
 		},
 		restore: async () => {
-			await settlePending("wlan0", false);
+			await settlePending(parentIfname, false);
 			resetConcurrentInterfaceDepsForTest();
 			resetApStaCapabilityStateForTest();
 			stopWifiUpdateLoopForTest();

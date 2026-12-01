@@ -58,11 +58,13 @@ export function isWiredSectionEntry(
 	name: string,
 	iface: NetifEntry,
 	claimedByModem: ReadonlySet<string>,
+	claimedByWifi?: ReadonlySet<string>,
 ): boolean {
 	if (name === "lo") return false;
 	if (name.startsWith(MODEM_IFNAME_PREFIX)) return false;
 	if (name.startsWith(WIFI_IFNAME_PREFIX)) return false;
 	if (iface.usb_modem_net) return false;
+	if (claimedByWifi?.has(name)) return false;
 	const cellularDevice = Boolean(iface.router_cellular || iface.dongle);
 	return !(cellularDevice && claimedByModem.has(name));
 }

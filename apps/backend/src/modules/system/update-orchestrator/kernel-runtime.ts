@@ -7,6 +7,8 @@ import type {
 	UpdateDetails,
 	UpdateSettings,
 } from "@ceraui/rpc/schemas";
+import { ZodError } from "zod";
+import { logger } from "../../../helpers/logger.ts";
 import { boardUpdateAdmissionAllowed } from "../board-update-admission.ts";
 import { readBoardUpdates } from "../board-updates.ts";
 import {
@@ -15,6 +17,7 @@ import {
 	readUpdateCapabilityFile,
 } from "../update-capabilities.ts";
 import { createSystemCellularConsentRead } from "../update-settings.ts";
+import { reportNoticeSafely } from "./download-paused-notices.ts";
 import { ensureHealthyStateForStage } from "./healthy-state-refresh.ts";
 import {
 	downloadKernelPackage,
@@ -35,7 +38,9 @@ import {
 } from "./kernel-stage-job.ts";
 import {
 	acknowledgeKernelState,
+	baseInstalledImageSchema,
 	KernelUpdateError,
+	kernelIdentityMatches,
 	kernelPending,
 	readKernelQuarantine,
 	readKernelState,
@@ -43,6 +48,7 @@ import {
 } from "./kernel-state.ts";
 import { notifyUpdate } from "./notifications.ts";
 import { decideCellularGate } from "./schedule.ts";
+import { AuthorityJsonError } from "./strict-authority-json.ts";
 import type { OrchestratorPhase, OrchestratorState } from "./types.ts";
 
 export const KERNEL_ACTIVATION_ESCALATION_MS = 7 * 24 * 60 * 60_000;
@@ -128,8 +134,10 @@ export function createKernelRuntime(port: KernelRuntimePort) {
 	let candidate: KernelPackageRecord | null = null;
 	let flight: AbortController | null = null;
 	let record: Awaited<ReturnType<KernelEffects["readState"]>> = null;
+	let conflictingJournal = false;
 	let forced: string | null = null;
 	let reconciling: Promise<boolean> | null = null;
+	let cleanedRefusal: string | undefined;
 	let failure: { readonly attemptId: string; readonly reason: string } | null =
 		null;
 	let recovery: { readonly attemptId: string; readonly at: number } | null =
@@ -165,6 +173,8 @@ export function createKernelRuntime(port: KernelRuntimePort) {
 		if (!boardUpdateAdmissionAllowed()) return false;
 		if (
 			flight ||
+			reconciling ||
+			conflictingJournal ||
 			port.busy() ||
 			!["idle", "available", "os-available"].includes(port.state().phase)
 		)
@@ -202,6 +212,8 @@ export function createKernelRuntime(port: KernelRuntimePort) {
 		}
 		if (
 			flight ||
+			reconciling ||
+			conflictingJournal ||
 			port.busy() ||
 			!["idle", "available", "os-available"].includes(port.state().phase)
 		)
@@ -305,7 +317,8 @@ export function createKernelRuntime(port: KernelRuntimePort) {
 	): Promise<boolean> {
 		const last = recovery?.attemptId === attempt.id ? recovery.at : null;
 		if (
-			(unit.kind === "terminal" && unit.exitCode === 0) ||
+			// Even a failed unit owns this name until systemd collects it.
+			unit.kind !== "absent" ||
 			port.busy() ||
 			(last !== null && port.now() - last < KERNEL_RECOVERY_RETRY_MS)
 		) {
@@ -325,40 +338,95 @@ export function createKernelRuntime(port: KernelRuntimePort) {
 	async function reconcile(): Promise<boolean> {
 		if (flight) return true;
 		const effects = port.effects();
-		record = await effects.readState();
-		const phase = port.state().phase;
-		const attempt = port.state().kernelAttempt;
-		const matching = record && (!attempt || record.attempt === attempt.id);
+		const { phase, kernelAttempt: attempt } = port.state();
+		const ownsAttempt = () => {
+			const current = port.state();
+			return current.phase === phase && current.kernelAttempt === attempt;
+		};
 		const observation = attempt?.deb
-			? await effects.inspect(attempt)
+			? await effects.inspect(attempt).catch(async (error: unknown) => {
+					// A unit that cannot be inspected must still hold the lane.
+					record = await effects.readState();
+					throw error;
+				})
 			: { kind: "absent" as const };
+		if (!ownsAttempt()) return true;
+		// A terminal observation can arrive after the writer commits its record.
+		const persisted = await effects.readState();
+		if (!ownsAttempt()) return true;
+		record = persisted;
 		if (observation.kind === "running") {
+			conflictingJournal = false;
 			publish("kernel-staging");
 			return true;
 		}
 		if ((await readBoardUpdates()) === null) {
+			if (!ownsAttempt()) return true;
 			// A policy change removes update offers, not persisted recovery authority.
 			// Inspect a possible writer first; retain its attempt, record and overlay.
 			candidate = null;
 			// The persisted owner's recoverer is a writer too: while it runs, the
 			// stage stays held so power and restart keep their interlock.
 			const recovering =
-				attempt?.deb && matching && record && attempt.id === record.attempt
+				attempt?.deb && record && attempt.id === record.attempt
 					? attempt
 					: null;
 			// Observed whatever the capabilities now declare: a withdrawn
 			// declaration does not stop a recoverer that is already running.
-			if (
-				recovering &&
-				(await effects.inspectRecovery(recovering)).kind === "running"
-			) {
-				publish("kernel-staging");
+			if (recovering) {
+				const unit = await effects
+					.inspectRecovery(recovering)
+					.catch((error: unknown) => {
+						reportNoticeSafely(() =>
+							logger.warn(
+								"update-orchestrator: kernel recovery unit probe failed",
+								{ error },
+							),
+						);
+						return { kind: "unknown" as const };
+					});
+				if (!ownsAttempt()) return true;
+				// A probe that failed cannot prove the recoverer stopped.
+				if (unit.kind === "unknown") {
+					publish("kernel-staging", "kernel_stage_ownership_unknown");
+					return true;
+				}
+				if (unit.kind === "running") {
+					publish("kernel-staging");
+					return true;
+				}
+			}
+			// A same-attempt journal naming another package is not settled by a
+			// policy change either: it keeps admission closed, as below.
+			const contradiction =
+				attempt !== undefined &&
+				record !== null &&
+				record.attempt === attempt.id &&
+				!kernelIdentityMatches(record, attempt) &&
+				hasKernelStageRecover(await port.capabilities());
+			if (!ownsAttempt()) return true;
+			conflictingJournal = contradiction;
+			if (contradiction) {
+				if (phase.startsWith("kernel-") || !port.busy())
+					publish("kernel-failed", "kernel_identity_mismatch");
 				return true;
 			}
 			if (phase.startsWith("kernel-")) publish("idle");
 			return false;
 		}
-		if (!matching || !record) {
+		if (!record || (attempt && record.attempt !== attempt.id)) {
+			conflictingJournal = false;
+			if (
+				attempt?.deb &&
+				observation.kind === "terminal" &&
+				cleanedRefusal !== attempt.id &&
+				(phase === "kernel-staging" || phase === "kernel-failed")
+			) {
+				// The writer has settled; do not reopen admission if removal fails.
+				await effects.removeDownload(attempt);
+				if (!ownsAttempt()) return true;
+				cleanedRefusal = attempt.id;
+			}
 			if (openPhases.includes(phase))
 				publish(
 					"kernel-failed",
@@ -374,43 +442,87 @@ export function createKernelRuntime(port: KernelRuntimePort) {
 				);
 			return openPhases.includes(port.state().phase);
 		}
+		const identityMismatch =
+			attempt !== undefined && !kernelIdentityMatches(record, attempt);
+		const holdConflict =
+			identityMismatch && hasKernelStageRecover(await port.capabilities());
+		if (!ownsAttempt()) return true;
+		conflictingJournal = holdConflict;
+		if (conflictingJournal) {
+			// A same-UUID contradiction is neither a missing record nor a settled attempt.
+			if (phase.startsWith("kernel-") || !port.busy())
+				publish("kernel-failed", "kernel_identity_mismatch");
+			return true;
+		}
 		if (record.acknowledged && !kernelPending(record)) {
 			if (phase.startsWith("kernel-")) publish("idle");
 			return false;
 		}
 		if (!phase.startsWith("kernel-") && port.busy())
 			return kernelPending(record);
-		const overlay = await effects.readOverlay(record.target_slot);
+		const recoveryOwner =
+			!identityMismatch &&
+			attempt?.deb &&
+			(record.state === "staging" || record.state === "staged") &&
+			hasKernelStageRecover(await port.capabilities())
+				? attempt
+				: null;
+		if (!ownsAttempt()) return true;
+		const checkStagedOverlay =
+			recoveryOwner !== null && record.state === "staged";
+		const overlay = await effects
+			.readOverlay(record.target_slot)
+			.catch((error: unknown) => {
+				// Parsed damage cannot authorize activation. The producer rechecks it under the lock.
+				if (
+					checkStagedOverlay &&
+					(error instanceof AuthorityJsonError || error instanceof ZodError)
+				)
+					return null;
+				throw error;
+			});
 		const verdict = judgeKernelState(
 			record,
 			await port.bootedSlot(),
 			await effects.readBooted(),
-			overlay,
+			checkStagedOverlay &&
+				overlay?.status === "pending" &&
+				!baseInstalledImageSchema.safeParse(overlay.base_bundle_identity)
+					.success
+				? null
+				: overlay,
 		);
+		if (!ownsAttempt()) return true;
 		const staleExit =
 			observation.kind === "terminal" && observation.exitCode !== 0;
-		// Only the persisted owner's unit was inspected, so only its absence or exit is proven.
-		const owner =
-			attempt?.deb && attempt.id === record.attempt ? attempt : null;
-		if (
-			owner &&
-			(record.state === "staging" || record.state === "staged") &&
-			hasKernelStageRecover(await port.capabilities())
-		) {
-			const unit = await effects.inspectRecovery(owner);
+		if (recoveryOwner) {
+			const unit = await effects
+				.inspectRecovery(recoveryOwner)
+				.catch((error: unknown) => {
+					reportNoticeSafely(() =>
+						logger.warn(
+							"update-orchestrator: kernel recovery unit probe failed",
+							{ error },
+						),
+					);
+					return { kind: "unknown" as const };
+				});
+			if (!ownsAttempt()) return true;
+			if (unit.kind === "unknown") {
+				publish("kernel-staging", "kernel_stage_ownership_unknown");
+				return true;
+			}
 			if (unit.kind === "running") {
 				publish("kernel-staging");
 				return true;
 			}
 			if (record.state === "staging")
-				return recover(owner, unit, "kernel_interrupted");
-			if (verdict.phase !== "kernel-staged")
+				return recover(recoveryOwner, unit, "kernel_interrupted_reconnect");
+			if (verdict.phase === "kernel-failed")
 				return recover(
-					owner,
+					recoveryOwner,
 					unit,
-					staleExit
-						? "kernel_staging_failed"
-						: (verdict.reason ?? "kernel_identity_mismatch"),
+					staleExit ? "kernel_staging_failed" : verdict.reason,
 				);
 			// A validated pending commit outranks the stage unit's stale exit.
 		} else {
@@ -465,6 +577,7 @@ export function createKernelRuntime(port: KernelRuntimePort) {
 			if (alreadyTerminal) {
 				effects.acknowledge(record.attempt);
 				if (attempt) await effects.removeDownload(attempt);
+				if (!ownsAttempt()) return true;
 				publish("idle");
 				return false;
 			}
@@ -487,6 +600,7 @@ export function createKernelRuntime(port: KernelRuntimePort) {
 		},
 		busy: () =>
 			flight !== null ||
+			conflictingJournal ||
 			kernelPending(record) ||
 			openPhases.includes(port.state().phase),
 		summary: async (): Promise<NonNullable<UpdateDetails["kernel"]>> => {
@@ -534,7 +648,9 @@ export function createKernelRuntime(port: KernelRuntimePort) {
 			flight = null;
 			candidate = null;
 			record = null;
+			conflictingJournal = false;
 			forced = null;
+			cleanedRefusal = undefined;
 			failure = null;
 			recovery = null;
 		},

@@ -163,6 +163,7 @@ test("cleanup debt keeps all legacy Wi-Fi status bytes without relocking local p
 			conn,
 			hw,
 			saved,
+			addressSuffix: "bbc0",
 			incarnation: f.before,
 			...presentation,
 		};
@@ -319,6 +320,7 @@ test("profile rejection keeps ordered legacy status bytes but retires the local 
 			conn,
 			hw,
 			saved,
+			addressSuffix: "bbc0",
 			incarnation: f.before,
 			...rest,
 		};

@@ -17,9 +17,11 @@ import { untrack } from 'svelte';
 import { toast } from 'svelte-sonner';
 import Badge from '$lib/components/custom/Badge.svelte';
 import BondToggle from '$lib/components/custom/BondToggle.svelte';
+import WifiInterfaceDetails from '$lib/components/custom/WifiInterfaceDetails.svelte';
 import { LazyDialog, lazyDialog } from '$lib/components/dialogs';
 import { Button } from '$lib/components/ui/button';
 import * as Popover from '$lib/components/ui/popover';
+import { wifiLinkNames } from '$lib/helpers/wifi-link-names';
 import {
 	getOperationPhase,
 	getOperationReason,
@@ -73,6 +75,7 @@ interface Props {
 
 const { wifiRadios, linkName, netif, isFullyStale, staleInterfaces, onConnect, onOpenCountry }: Props =
 	$props();
+const radioLabels = $derived(wifiLinkNames(wifiRadios.map(([, iface]) => iface)).radios);
 
 function activeWifiNetwork(iface: WifiInterface) {
 	return iface.available?.find((network) => network.active);
@@ -165,6 +168,7 @@ $effect(() => {
 			</div>
 		{:else}
 			{#each wifiRadios as [id, iface] (id)}
+				{const radioLabel = $derived(radioLabels.get(iface.ifname) ?? m["networking.types.wifi"]())}
 				{const entry = $derived(netif?.[iface.ifname])}
 				{const isSwitching = $derived(isOperationPending(wifiHotspotOpKey(id, iface.incarnation)))}
 				<!-- ONE derivation per adapter. The row's identity line, its selector,
@@ -221,9 +225,9 @@ $effect(() => {
 				>
 					{#snippet heading()}
 						{#if isHotspot}
-							{iface.hotspot?.name || iface.ifname}
+							{iface.hotspot?.name || radioLabel}
 						{:else}
-							{linkName?.(iface.ifname) ?? iface.ifname}
+							{linkName?.(iface.ifname) ?? radioLabel}
 						{/if}
 					{/snippet}
 					<!-- The mode is a property of the RADIO, so its badge rides the radio's
@@ -241,7 +245,7 @@ $effect(() => {
 							>
 								{#if isHotspot}
 									<Router class="text-status-info size-3.5 shrink-0" aria-hidden="true" />
-									<span class="text-foreground font-medium">{m["network.view.hotspot"]()}</span>{' · '}{iface.ifname}
+									<span class="text-foreground font-medium">{m["network.view.hotspot"]()}</span>{' · '}{radioLabel}
 								{:else if connected && net}
 									<Check class="text-status-success size-3.5 shrink-0" aria-hidden="true" />
 									<span class="text-foreground font-medium">{m["network.view.connected"]()}</span>{#if !linkName}{' · '}{net.ssid}{/if}
@@ -460,6 +464,7 @@ $effect(() => {
 						{/if}
 					{/snippet}
 					{#snippet details()}
+					<div class="ps-5"><WifiInterfaceDetails ifname={iface.ifname} /></div>
 					<!-- WHAT THE RADIO CAN DO, ON REQUEST. Every chip here is a §2 tier-5
 					     hardware tag — a ceiling that changes only when the hardware or the
 					     regulatory domain does — so at rest it is noise stacked under a row
@@ -615,5 +620,6 @@ $effect(() => {
 		deviceId={hotspotDialogTarget.id}
 		iface={hotspotIface}
 		openedIncarnation={hotspotDialogTarget.incarnation}
+		radioLabel={hotspotIface ? radioLabels.get(hotspotIface.ifname) : undefined}
 	/>
 {/if}

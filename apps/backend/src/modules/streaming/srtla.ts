@@ -51,6 +51,7 @@ import {
 	isConcurrentApIfname,
 	isToolCreatedWifiIfname,
 } from "../wifi/wifi-interface-creation.ts";
+import { adapterCaptureHook } from "./adapter-leases.ts";
 import type { BondEntry } from "./bind-map.ts";
 import {
 	type BindMapPublication,
@@ -427,6 +428,8 @@ export async function publishSrtlaBond(
 			entries,
 			{
 				...writerDeps,
+				captureAdapterProof:
+					writerDeps.captureAdapterProof ?? adapterCaptureHook(),
 				onReplaced: () => {
 					writerDeps.onReplaced?.();
 					noteBondRowsInDoubt();

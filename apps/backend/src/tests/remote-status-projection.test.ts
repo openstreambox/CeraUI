@@ -109,3 +109,34 @@ test("usb_devices is absent from both serialized remote frames", () => {
 	expect(socket).not.toContain("fc000000");
 	expect(socket).toContain("is_streaming");
 });
+
+test("the local verified link class never reaches remote status, with or without Wi-Fi", () => {
+	const link = { conn_id: "0", link_id: "lnk_a", iface: "wlan0", rtt_ms: 1 };
+	const linkTelemetry = {
+		links: [
+			{ ...link, verified_kind: "wifi" },
+			{ ...link, conn_id: "1" },
+			{ ...link, conn_id: "2", verified_kind: null },
+		],
+		lastReadMs: 5,
+	};
+	for (const local of [
+		{ linkTelemetry },
+		{ linkTelemetry, wifi: remoteStatusCases[0]?.local },
+	]) {
+		const original = structuredClone(local);
+		const remote = projectRemoteStatus(local) as Record<string, unknown>;
+		const projected = remote.linkTelemetry as {
+			links: Record<string, unknown>[];
+			lastReadMs: unknown;
+		};
+		expect(projected.lastReadMs).toBe(5);
+		expect(projected.links).toHaveLength(3);
+		for (const row of projected.links) {
+			expect(row).not.toHaveProperty("verified_kind");
+			expect(row.rtt_ms).toBe(1);
+		}
+		expect(JSON.stringify(remote)).not.toContain("verified_kind");
+		expect(local).toStrictEqual(original);
+	}
+});

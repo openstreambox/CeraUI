@@ -38,7 +38,8 @@
  * switched off, the window's end state (with "Keep trying") stands at once.
  * A cause on the box itself (a capture or audio input gone, an unusable
  * config, a modem switching mode), and a launch refused as busy or cancelled,
- * keep the one-shot failure notice, as a connection restart does (A997).
+ * keep the one-shot failure notice, as a connection restart does: waiting
+ * for a link does not fix a cause on the box, so the streamer sees it at once.
  *
  * WHILE A WINDOW IS OPEN, THE RUN STANDS DOWN. The window owns the retries, so
  * a run that a heal or an engine loss starts meanwhile launches nothing and
@@ -66,7 +67,6 @@
  */
 
 import type { LifecycleState, StartFailureClass } from "@ceraui/rpc/schemas";
-
 import { logger as defaultLogger } from "../../helpers/logger.ts";
 import { getConfig } from "../config.ts";
 import { emitEvent } from "../events/emit.ts";
@@ -74,6 +74,10 @@ import {
 	notificationBroadcast,
 	notificationRemove,
 } from "../ui/notifications.ts";
+import {
+	closeAdapterLeases,
+	recaptureAdapterLeases,
+} from "./adapter-leases.ts";
 import {
 	type ArmedStreamConfig,
 	type ArmedStreamMarker,
@@ -303,6 +307,11 @@ export interface StreamRestorationDeps {
 	readonly awaitRecovery: () => Promise<void>;
 }
 
+// A newer start has left idle before it publishes, and owns the holders from then.
+async function releaseUnownedHolders(): Promise<void> {
+	if (getStreamSessionSnapshot().state === "idle") await closeAdapterLeases();
+}
+
 /**
  * Launch a restart with the marker's snapshot: the run's one attempt, and each
  * of the reconnect window's after it (`quiet`).
@@ -367,16 +376,23 @@ async function defaultLaunch(
 		defaultLogger.warn("stream restoration: the saved config is not usable", {
 			error,
 		});
+		await releaseUnownedHolders();
 		return { ok: false, reason: "config_invalid" };
 	}
 
-	if (!current()) return { ok: false, reason: "start_cancelled" };
+	if (!current()) {
+		await releaseUnownedHolders();
+		return { ok: false, reason: "start_cancelled" };
+	}
 	const starting = startStreamSession({
 		origin: "restoration",
 		// Asked again at admission, after any wait for a link teardown.
 		stillWanted: current,
 		...(options.quiet === true ? { quietTerminalFailure: true } : {}),
 		launch: async ({ attemptId, generation }) => {
+			// A refused attempt rolls link telemetry back, releasing the holders.
+			// Reopened without rewriting the map: labels must not risk the bond.
+			await recaptureAdapterLeases();
 			const srtlaAddr = await resolveSrtla(resolved.srtlaAddr);
 			// Without this a restored stream never adds a network plugged in later.
 			// It follows the endpoint the sender is given, as Start's follower does.
@@ -412,7 +428,9 @@ async function defaultLaunch(
 
 	const result = await startAudio.whileInFlight(starting);
 	if (result.result === "started") return { ok: true };
+	// Busy means another session owns the holders.
 	if (result.result === "busy") return { ok: false, reason: "start_busy" };
+	await releaseUnownedHolders();
 	if (result.result === "cancelled")
 		return { ok: false, reason: "start_cancelled" };
 	return {
@@ -575,7 +593,7 @@ const RETRIED_FAILURES: ReadonlySet<RecoveryFailureReason> = new Set([
  * Start failures whose cause is on the box, not between it and the receiver: a
  * capture or audio input gone, a refused or incompatible request, an update, a
  * modem switching mode or still replaying its recovery. As after a connection
- * restart (A997), they do not retry on their own.
+ * restart, they do not retry on their own: a returning link cannot fix them.
  */
 const LOCAL_START_FAILURES: ReadonlySet<StartFailureClass> = new Set([
 	"audio_source_unavailable",

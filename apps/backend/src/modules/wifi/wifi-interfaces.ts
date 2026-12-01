@@ -132,6 +132,7 @@ import {
 } from "./wifi-radio-identity.ts";
 import { wifiRadioObservation } from "./wifi-radio-observation.ts";
 import {
+	captureWifiRadioPublication,
 	invalidateWifiRadioRow,
 	notifyWifiRadioPublication,
 	projectWifiRadioIncarnation,
@@ -875,14 +876,9 @@ async function discoverWifiDevices() {
 			},
 		]),
 	);
-	const wireBefore = new Map(
-		Object.values(getWifiInterfacesByMacAddress()).map((row) => [
-			row,
-			projectWifiRadioIncarnation(
-				row,
-				wifiRadioIdentity.state.rows.get(row.ifname),
-			),
-		]),
+	const publicationChanged = captureWifiRadioPublication(
+		Object.values(getWifiInterfacesByMacAddress()),
+		previousIdentities,
 	);
 	let observation: number | undefined;
 	try {
@@ -1795,13 +1791,9 @@ async function discoverWifiDevices() {
 		// flag, including clearing it when the AP stops.
 		broadcastWifiState();
 	} else if (
-		Object.values(getWifiInterfacesByMacAddress()).some(
-			(row) =>
-				wireBefore.get(row) !==
-				projectWifiRadioIncarnation(
-					row,
-					wifiRadioIdentity.state.rows.get(row.ifname),
-				),
+		publicationChanged(
+			Object.values(getWifiInterfacesByMacAddress()),
+			wifiRadioIdentity.state.rows,
 		)
 	) {
 		notifyWifiRadioPublication();

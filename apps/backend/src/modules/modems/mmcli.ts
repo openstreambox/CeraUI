@@ -707,7 +707,19 @@ export async function mmList() {
 	return undefined;
 }
 
-export async function mmGetModem(id: ModemId) {
+/** One `mmcli -K -m` read: the record, or why there is none. */
+export type ModemReadResult =
+	| { readonly ok: true; readonly info: ModemInfo }
+	| { readonly ok: false; readonly reason: "timed_out" | "failed" };
+
+/**
+ * Read one modem, saying whether a failed read ran out of time. `timeoutMs`
+ * bounds the mmcli process (the `run` default when omitted).
+ */
+export async function mmReadModem(
+	id: ModemId,
+	opts: { readonly timeoutMs?: number } = {},
+): Promise<ModemReadResult> {
 	try {
 		// Check for mock mode
 		if (shouldMockModems()) {
@@ -716,23 +728,35 @@ export async function mmGetModem(id: ModemId) {
 				const mocked = parseModemInfo(mmcliParseSep(mockOutput));
 				if (!mocked.ok) {
 					logParseError(mocked);
-					return;
+					return { ok: false, reason: "failed" };
 				}
-				return mocked.value;
+				return { ok: true, info: mocked.value };
 			}
 		}
 
-		const stdout = await run(mmcliBinary, ["-K", "-m", String(id)]);
+		const args = ["-K", "-m", String(id)];
+		const stdout =
+			opts.timeoutMs === undefined
+				? await run(mmcliBinary, args)
+				: await run(mmcliBinary, args, { timeout: opts.timeoutMs });
 		const parsed = parseModemInfo(mmcliParseSep(stdout));
 		if (!parsed.ok) {
 			logParseError(parsed);
-			return;
+			return { ok: false, reason: "failed" };
 		}
-		return parsed.value;
+		return { ok: true, info: parsed.value };
 	} catch (err) {
 		logger.error(`mmGetModem err: ${describeCliError(err)}`);
+		return {
+			ok: false,
+			reason: err instanceof RunTimeoutError ? "timed_out" : "failed",
+		};
 	}
-	return undefined;
+}
+
+export async function mmGetModem(id: ModemId) {
+	const read = await mmReadModem(id);
+	return read.ok ? read.info : undefined;
 }
 
 export async function mmGetSim(id: number) {
