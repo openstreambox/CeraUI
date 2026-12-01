@@ -30,7 +30,9 @@ import {
 	endRoamingMoveSession,
 	noteRoamingListAdopted,
 	roamingMoveCarriedBy,
+	roamingMoveListsHold,
 	roamingMoveReloads,
+	tickRoamingMoveMarks,
 } from "../../network/roaming-move-mark.ts";
 import { onUsbNetScanCommitted } from "../../network/router-cellular-scan.ts";
 import { wifiCarrierReadmissions } from "../../network/wifi-carrier-lost.ts";
@@ -250,6 +252,14 @@ function checkSenderReloads(
 						}
 						const owned = sender();
 						if (!owned || !ownsSession()) return false;
+						// A list that leaves a link out for a roaming move can be on disk
+						// before its publication is recorded: never signal while such a
+						// mark no longer holds. Its end queues the list that puts the link
+						// back, which supersedes this check.
+						if (!roamingMoveListsHold()) {
+							tickRoamingMoveMarks();
+							return false;
+						}
 						// The re-signal follows the same bond check as every reload.
 						try {
 							runWithPublishedBond(() => owned.proc.kill("SIGHUP"));

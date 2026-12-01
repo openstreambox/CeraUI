@@ -144,41 +144,17 @@ export type ListEntry = Readonly<{
 	parentIface?: string | undefined;
 }>;
 
-/** Which interfaces each source address belongs to in a judged list. */
-type AddressOwners = ReadonlyMap<string, ReadonlySet<string>>;
-
-function addressOwners(list: readonly ListEntry[]): AddressOwners {
-	const owners = new Map<string, Set<string>>();
-	for (const entry of list) {
-		const set = owners.get(entry.ip) ?? new Set<string>();
-		set.add(entry.iface);
-		owners.set(entry.ip, set);
-	}
-	return owners;
-}
-
 /**
- * A report link surely leaves from `ifname`: it names that interface, or it
- * names none and its address belongs to `ifname` alone in the judged list.
+ * The one report link for `entry`: it names the entry's interface and
+ * carries its address. A link that names no interface never vouches: its
+ * address could be shared, and its ACK could be the mover's.
  */
-function surelyFrom(
-	link: DeliveryLink,
-	ifname: string,
-	owners: AddressOwners,
-): boolean {
-	if (link.iface !== undefined) return link.iface === ifname;
-	const set = link.ip === undefined ? undefined : owners.get(link.ip);
-	return set !== undefined && set.size === 1 && set.has(ifname);
-}
-
-/** The one report link for `entry`, or `undefined` if none or several. */
 function linkFor(
 	entry: ListEntry,
 	report: DeliveryReport,
-	owners: AddressOwners,
 ): DeliveryLink | undefined {
 	const matches = report.links.filter(
-		(link) => link.ip === entry.ip && surelyFrom(link, entry.iface, owners),
+		(link) => link.iface === entry.iface && link.ip === entry.ip,
 	);
 	return matches.length === 1 ? matches[0] : undefined;
 }
@@ -188,11 +164,10 @@ function survives(
 	entry: ListEntry,
 	report: DeliveryReport | undefined,
 	now: number | undefined,
-	owners: AddressOwners,
 ): boolean {
 	if (report === undefined || now === undefined) return false;
 	if (entry.parentIface !== undefined) return false;
-	const link = linkFor(entry, report, owners);
+	const link = linkFor(entry, report);
 	return link !== undefined && deliversFreshly(link, report, now);
 }
 
@@ -205,14 +180,12 @@ function survivorsCover(
 	others: readonly ListEntry[],
 	report: DeliveryReport | undefined,
 	now: number | undefined,
-	owners: AddressOwners,
 ): boolean {
 	if (families.size === 0) return false;
 	for (const family of families) {
 		if (
 			!others.some(
-				(entry) =>
-					isIP(entry.ip) === family && survives(entry, report, now, owners),
+				(entry) => isIP(entry.ip) === family && survives(entry, report, now),
 			)
 		)
 			return false;
@@ -284,10 +257,11 @@ type Mark = {
 	firstOutAt: number | undefined;
 	/** The writer generations of lists that left the link out. */
 	outGenerations: Set<number>;
-	/** The final list of the last publication that left the link out. */
+	/**
+	 * The entries every list that left the link out has kept, so whichever
+	 * of those lists the sender holds, it holds these.
+	 */
 	survivors: readonly ListEntry[];
-	/** Address owners in the last list judged, the mover's entries included. */
-	owners: AddressOwners;
 	adoptedAt: number | undefined;
 	withdrawnAt: number | undefined;
 	readySince: number | undefined;
@@ -297,7 +271,6 @@ type Readmission = {
 	readonly ifname: string;
 	readonly generation: number;
 	readonly ips: ReadonlySet<string>;
-	readonly owners: AddressOwners;
 	readonly incarnations: ReadonlySet<number>;
 	/** The sender session the link went out under. */
 	readonly session: string;
@@ -404,7 +377,6 @@ function end(mark: Mark, reason: MoveMarkEnd, publish = true): void {
 			ifname: mark.ifname,
 			generation: mark.generation,
 			ips: new Set(mark.ips),
-			owners: mark.owners,
 			incarnations: mark.incarnations,
 			session: mark.session,
 			withdrawn: mark.withdrawnAt !== undefined,
@@ -432,7 +404,13 @@ export function setRoamingMoveMark(
 	if (marks.size > 0) return { ok: false, reason: "busy" };
 	if (readmissions.size > 0) return { ok: false, reason: "readmission-hold" };
 	const now = deps.now();
-	if (report === undefined || now === undefined)
+	// Every link must name its interface (the sender does with a bind map):
+	// a link that names none can be neither a survivor nor the radio's return.
+	if (
+		report === undefined ||
+		now === undefined ||
+		report.links.some((link) => link.iface === undefined)
+	)
 		return { ok: false, reason: "no-sender-receipts" };
 	const incarnations = new Set<number>();
 	const ips = new Set<string>();
@@ -455,7 +433,6 @@ export function setRoamingMoveMark(
 		firstOutAt: undefined,
 		outGenerations: new Set(),
 		survivors: [],
-		owners: new Map(),
 		adoptedAt: undefined,
 		withdrawnAt: undefined,
 		readySince: undefined,
@@ -604,19 +581,35 @@ export type RoamingMoveDecision = Readonly<{
 	settle(publication: { ok: boolean; generation?: number }): void;
 }>;
 
-/** `mark` is still set, under its session, with a survivor for each family. */
-function stillOut(mark: Mark, now: number | undefined): boolean {
+/** `mark` is still set, under its session, with a survivor in `list`. */
+function stillOut(
+	mark: Mark,
+	list: readonly ListEntry[],
+	now: number | undefined,
+): boolean {
 	return (
 		marks.get(mark.ifname) === mark &&
 		report?.session === mark.session &&
 		survivorsCover(
 			mark.families,
-			mark.survivors.filter((entry) => !belongsTo(entry, mark.ifname)),
+			list.filter((entry) => !belongsTo(entry, mark.ifname)),
 			report,
 			now,
-			mark.owners,
 		)
 	);
+}
+
+/**
+ * Every published mark still holds in every list that left its link out.
+ * The adoption check asks before it signals the sender again: a list can be
+ * on disk before its publication is recorded.
+ */
+export function roamingMoveListsHold(): boolean {
+	const now = deps.now();
+	for (const mark of marks.values())
+		if (mark.firstOutAt !== undefined && !stillOut(mark, mark.survivors, now))
+			return false;
+	return true;
 }
 
 /**
@@ -651,7 +644,6 @@ export function applyRoamingMoveMarks<E extends ListEntry>(
 	const isMarked = (entry: ListEntry) =>
 		marked.some((mark) => belongsTo(entry, mark.ifname));
 	const others = entries.filter((entry) => !isMarked(entry));
-	const owners = addressOwners(entries);
 	const out: Mark[] = [];
 	for (const mark of marked) {
 		const mover = entries.filter((entry) => belongsTo(entry, mark.ifname));
@@ -669,12 +661,10 @@ export function applyRoamingMoveMarks<E extends ListEntry>(
 				if (link.incarnation !== undefined)
 					mark.incarnations.add(link.incarnation);
 		// A link with no known family has nothing a survivor could cover.
-		if (!survivorsCover(mark.families, others, report, now, owners)) {
+		if (!survivorsCover(mark.families, others, report, now)) {
 			end(mark, mark.out ? "survivor-lost" : "no-survivor", false);
 			continue;
 		}
-		mark.out = true;
-		mark.owners = owners;
 		out.push(mark);
 	}
 	const kept = entries.filter(
@@ -683,19 +673,28 @@ export function applyRoamingMoveMarks<E extends ListEntry>(
 	// Out from the moment the writer gets the list: a write that fails or
 	// lands late may still reach the sender, so the withdrawal bound and the
 	// survivor checks run from here, whatever the write's outcome.
+	const written: ListEntry[] = kept.map(({ ip, iface, parentIface }) => ({
+		ip,
+		iface,
+		parentIface,
+	}));
+	const key = (entry: ListEntry) => `${entry.iface} ${entry.ip}`;
 	for (const mark of out) {
-		mark.survivors = kept.map(({ ip, iface, parentIface }) => ({
-			ip,
-			iface,
-			parentIface,
-		}));
+		// Only rows every such list kept count, whichever one the sender holds.
+		const inThis = new Set(written.map(key));
+		mark.survivors = mark.out
+			? mark.survivors.filter((entry) => inThis.has(key(entry)))
+			: written;
+		mark.out = true;
 		if (now !== undefined) mark.firstOutAt ??= now;
 	}
 	return {
 		entries: kept,
+		// Judged on the rows every list that left the link out kept, so a
+		// later list never lends its survivors to this one.
 		holds: () => {
 			const at = deps.now();
-			return out.every((mark) => stillOut(mark, at));
+			return out.every((mark) => stillOut(mark, mark.survivors, at));
 		},
 		settle: (publication) => {
 			if (!publication.ok || publication.generation === undefined) return;
@@ -718,7 +717,7 @@ export function tickRoamingMoveMarks(): void {
 			end(mark, "expired");
 			continue;
 		}
-		if (mark.firstOutAt !== undefined && !stillOut(mark, now)) {
+		if (mark.firstOutAt !== undefined && !stillOut(mark, mark.survivors, now)) {
 			end(mark, "survivor-lost");
 			continue;
 		}
@@ -763,7 +762,7 @@ export function tickRoamingMoveMarks(): void {
 			report.sampledMs <= now &&
 			report.links.some(
 				(link) =>
-					surelyFrom(link, r.ifname, r.owners) &&
+					link.iface === r.ifname &&
 					(!r.withdrawn ||
 						report?.session !== r.session ||
 						(link.incarnation !== undefined &&

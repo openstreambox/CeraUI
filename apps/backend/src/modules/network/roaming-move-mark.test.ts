@@ -598,6 +598,7 @@ describe("readmission after the move", () => {
 		const reloads = roamingMoveReloads();
 		notified = 0;
 		// Back with its old incarnation: the sender never re-registered it.
+		clock += 100;
 		noteRoamingDeliveryReport(
 			stats([fresh(MOVER, { incarnation: 3 }), fresh(PARTNER)], {
 				sampleAgeMs: 0,
@@ -663,27 +664,71 @@ describe("addresses, families and clocks at the edges", () => {
 		ip,
 	});
 
-	test("G19: an unnamed link whose address two interfaces share vouches for neither", () => {
-		// The mover and a sibling carry the same address; the ACK may be the mover's.
-		const sibling: ListEntry = { iface: "wlan2", ip: MOVER.ip };
-		noteRoamingDeliveryReport(stats([fresh(unnamed(MOVER.ip))]));
-		setRoamingMoveMark(MOVER.iface);
-		expect(publish([MOVER, sibling])).toEqual(names([MOVER, sibling]));
-		expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
-			reason: "no-survivor",
+	test("G19: a report with a link that names no interface offers no mark", () => {
+		// Its address could be shared, and its ACK could be the mover's.
+		noteRoamingDeliveryReport(
+			stats([fresh(MOVER), fresh(PARTNER), fresh(unnamed(MODEM.ip))]),
+		);
+		expect(setRoamingMoveMark(MOVER.iface)).toEqual({
+			ok: false,
+			reason: "no-sender-receipts",
 		});
 	});
 
-	test("G19: an unnamed link with an address of its own does vouch", () => {
+	test("G19: a link vouches only for its own interface and address", () => {
+		// A link named wlan2 that carries the partner's address is not wlan1's.
 		noteRoamingDeliveryReport(
-			stats([fresh(MOVER), fresh(unnamed(PARTNER.ip))]),
+			stats([fresh(MOVER), fresh({ iface: "wlan2", ip: PARTNER.ip })]),
 		);
 		setRoamingMoveMark(MOVER.iface);
-		expect(publish([MOVER, PARTNER])).toEqual(names([PARTNER]));
+		expect(publish([MOVER, PARTNER])).toEqual(names([MOVER, PARTNER]));
+	});
+
+	test("G19: a later write does not lend its survivors to an earlier one", () => {
+		noteRoamingDeliveryReport(
+			stats([fresh(MOVER), fresh(PARTNER), fresh(MODEM)]),
+		);
+		setRoamingMoveMark(MOVER.iface);
+		const first = applyRoamingMoveMarks([MOVER, PARTNER], live);
+		const second = applyRoamingMoveMarks([MOVER, PARTNER, MODEM], live);
+		// The partner stops delivering; only the modem, in the second list, does.
+		noteRoamingDeliveryReport(
+			stats([fresh(PARTNER, { gate: "latched" }), fresh(MODEM)], {
+				sampleAgeMs: 0,
+			}),
+		);
+		// The tick ended the mark: the first list may be what the sender holds.
+		expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
+			reason: "survivor-lost",
+		});
+		expect(first.holds()).toBe(false);
+		expect(second.holds()).toBe(false);
+	});
+
+	test("readmission: the link back under a new address confirms", () => {
+		withdrawn();
+		cancelRoamingMoveMark(MOVER.iface);
+		clock += 100;
+		noteRoamingDeliveryReport(
+			stats(
+				[
+					fresh(
+						{ iface: MOVER.iface, ip: "192.168.180.31" },
+						{ incarnation: 4 },
+					),
+					fresh(PARTNER),
+				],
+				{ sampleAgeMs: 0 },
+			),
+		);
+		expect(roamingReadmissionHold()).toBe(false);
 	});
 
 	test("G19/G20: a later list without the mover keeps its families", () => {
-		markedOut();
+		// The report has no link of the mover yet: its family comes from the list.
+		noteRoamingDeliveryReport(stats([fresh(PARTNER), fresh(MODEM)]));
+		setRoamingMoveMark(MOVER.iface);
+		expect(publish([MOVER, PARTNER, MODEM])).toEqual(names([PARTNER, MODEM]));
 		// The carrier rule took the mover out of this list as well.
 		expect(publish([PARTNER, MODEM], 2)).toEqual(names([PARTNER, MODEM]));
 		noteRoamingDeliveryReport(
@@ -697,6 +742,34 @@ describe("addresses, families and clocks at the edges", () => {
 		});
 	});
 
+	test("readmission: an incarnation seen before the link went out is not new", () => {
+		noteRoamingDeliveryReport(
+			stats([fresh(MOVER, { incarnation: 3 }), fresh(PARTNER)]),
+		);
+		setRoamingMoveMark(MOVER.iface);
+		// The radio re-registered before the first list left it out.
+		clock += 100;
+		noteRoamingDeliveryReport(
+			stats([fresh(MOVER, { incarnation: 4 }), fresh(PARTNER)], {
+				sampleAgeMs: 0,
+			}),
+		);
+		expect(publish([MOVER, PARTNER], 5)).toEqual(names([PARTNER]));
+		noteRoamingListAdopted(5);
+		clock += 100;
+		noteRoamingDeliveryReport(stats([fresh(PARTNER)], { sampleAgeMs: 0 }));
+		expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
+			withdrawal: "withdrawn",
+		});
+		cancelRoamingMoveMark(MOVER.iface);
+		clock += 100;
+		noteRoamingDeliveryReport(
+			stats([fresh(MOVER, { incarnation: 4 }), fresh(PARTNER)], {
+				sampleAgeMs: 0,
+			}),
+		);
+		expect(roamingReadmissionHold()).toBe(true);
+	});
 	test("G19: a mark with no known address family is never published", () => {
 		// The report has no link of the mover, and the list has no entry of it.
 		noteRoamingDeliveryReport(stats([fresh(PARTNER)]));
@@ -717,34 +790,6 @@ describe("addresses, families and clocks at the edges", () => {
 			state: "ended",
 			reason: "no-withdrawal",
 		});
-	});
-
-	test("readmission: an unnamed link's old incarnation is no readmission", () => {
-		noteRoamingDeliveryReport(
-			stats([fresh(unnamed(MOVER.ip), { incarnation: 3 }), fresh(PARTNER)]),
-		);
-		setRoamingMoveMark(MOVER.iface);
-		expect(publish([MOVER, PARTNER], 5)).toEqual(names([PARTNER]));
-		noteRoamingListAdopted(5);
-		noteRoamingDeliveryReport(stats([fresh(PARTNER)], { sampleAgeMs: 0 }));
-		expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
-			withdrawal: "withdrawn",
-		});
-		cancelRoamingMoveMark(MOVER.iface);
-		clock += 100;
-		noteRoamingDeliveryReport(
-			stats([fresh(unnamed(MOVER.ip), { incarnation: 3 }), fresh(PARTNER)], {
-				sampleAgeMs: 0,
-			}),
-		);
-		expect(roamingReadmissionHold()).toBe(true);
-		clock += 100;
-		noteRoamingDeliveryReport(
-			stats([fresh(unnamed(MOVER.ip), { incarnation: 4 }), fresh(PARTNER)], {
-				sampleAgeMs: 0,
-			}),
-		);
-		expect(roamingReadmissionHold()).toBe(false);
 	});
 
 	test("readmission: a sample from the future confirms nothing", () => {

@@ -282,3 +282,20 @@ test("the session's end takes its marks along", () => {
 		reason: "no-session",
 	});
 });
+
+test("the adoption check signals no retry while a published mark no longer holds (G19)", async () => {
+	session.followNetworkChanges("203.0.113.1", GENERATION, {
+		checkAdoption: true,
+	});
+	publishMarked(2);
+	// The sender has not adopted the list yet: the check would signal again.
+	bound = [MOVER.ip, PARTNER.ip];
+	// Meanwhile the survivor's evidence runs out.
+	clock += 2_000;
+	observer?.(Promise.resolve(true));
+	await settle(150);
+	expect(hups).toBe(0);
+	expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
+		reason: "survivor-lost",
+	});
+});
