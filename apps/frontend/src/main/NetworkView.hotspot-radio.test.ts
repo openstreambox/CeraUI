@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 /**
- * The hotspot radio pick is an expiring `[id, incarnation]` target: it clears on
- * a backend restart or replug, several radios need an explicit pick, and an
- * open hotspot dialog keeps the radio it was opened for.
+ * The hotspot radio pick is an expiring `[id, incarnation]` target, made in Set
+ * up's radio menu: it clears on a backend restart or replug, several radios need
+ * an explicit pick, and an open hotspot dialog keeps the radio it was opened for.
  */
 import type { WifiInterface } from "@ceraui/rpc/schemas";
-import { fireEvent, render, screen } from "@testing-library/svelte";
+import { fireEvent, render, screen, within } from "@testing-library/svelte";
 import { flushSync, tick } from "svelte";
 import { afterEach, expect, it, vi } from "vitest";
 import { reactiveWifi } from "../tests/fixtures/reactive-wifi.svelte";
@@ -49,32 +49,50 @@ async function mount() {
 	await tick();
 }
 
-function picker(): HTMLSelectElement {
-	const select = document.querySelector<HTMLSelectElement>("#hotspot-radio");
-	if (!select) throw new Error("missing radio picker");
-	return select;
-}
-
 function setup(): HTMLButtonElement {
 	return screen.getByTestId("open-hotspot-dialog") as HTMLButtonElement;
+}
+
+async function openMenu(): Promise<HTMLElement> {
+	await fireEvent.keyDown(setup(), { key: "Enter" });
+	return vi.waitFor(() => screen.getByRole("menu"));
+}
+
+/** The radio Set up's menu shows as the current target, then closes it. */
+async function checkedRadio(): Promise<string | undefined> {
+	const menu = await openMenu();
+	const checked = within(menu)
+		.queryAllByRole("menuitem")
+		.find((item) => item.getAttribute("aria-current") === "true");
+	await fireEvent.keyDown(menu, { key: "Escape" });
+	await vi.waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+	return checked?.dataset.testid?.replace("hotspot-radio-", "");
+}
+
+async function pick(id: string) {
+	await openMenu();
+	await fireEvent.click(screen.getByTestId(`hotspot-radio-${id}`));
+}
+
+function dialog(): HTMLElement {
+	return screen.getByTestId("hotspot-dialog-stub");
 }
 
 afterEach(() => {
 	reactiveWifi.reset();
 });
 
-it("requires a pick with several radios and clears it on restart", async () => {
+it("asks for the radio with several radios and clears the pick on restart", async () => {
 	reactiveWifi.value = {
 		"0": radio("wlan0", "a-1"),
 		"1": radio("wlan1", "b-1"),
 	};
 	await mount();
-	expect(picker().value).toBe("");
-	expect(setup().disabled).toBe(true);
+	expect(await checkedRadio()).toBeUndefined();
 
-	await fireEvent.change(picker(), { target: { value: "1" } });
-	expect(picker().value).toBe("1");
-	expect(setup().disabled).toBe(false);
+	await pick("1");
+	await vi.waitFor(() => expect(dialog().dataset.device).toBe("1"));
+	expect(await checkedRadio()).toBe("1");
 
 	// Backend restart: same ids, new incarnations. The pick expires, nothing
 	// else is chosen in its place.
@@ -84,9 +102,8 @@ it("requires a pick with several radios and clears it on restart", async () => {
 	};
 	flushSync();
 	await tick();
-	expect(picker().value).toBe("");
-	expect(setup().disabled).toBe(true);
 	expect(screen.getByTestId("hotspot-radio-lost")).toBeTruthy();
+	expect(await checkedRadio()).toBeUndefined();
 });
 
 it("does not move to the remaining radio when the picked one is unplugged", async () => {
@@ -95,16 +112,18 @@ it("does not move to the remaining radio when the picked one is unplugged", asyn
 		"1": radio("wlan1", "b-1"),
 	};
 	await mount();
-	await fireEvent.change(picker(), { target: { value: "1" } });
+	await pick("1");
 
 	reactiveWifi.value = { "0": radio("wlan0", "a-1") };
 	flushSync();
 	await tick();
-	expect(picker().value).toBe("");
-	expect(setup().disabled).toBe(true);
+	expect(screen.getByTestId("hotspot-radio-lost")).toBeTruthy();
+	// One radio left, but the expired pick is asked for again, not assumed.
+	expect(await checkedRadio()).toBeUndefined();
 
-	await fireEvent.change(picker(), { target: { value: "0" } });
-	expect(setup().disabled).toBe(false);
+	await pick("0");
+	await vi.waitFor(() => expect(dialog().dataset.device).toBe("0"));
+	expect(screen.queryByTestId("hotspot-radio-lost")).toBeNull();
 });
 
 it("keeps an open dialog on the radio it was opened for", async () => {
@@ -113,12 +132,8 @@ it("keeps an open dialog on the radio it was opened for", async () => {
 		"1": radio("wlan1", "b-1"),
 	};
 	await mount();
-	await fireEvent.change(picker(), { target: { value: "1" } });
-	await fireEvent.click(setup());
-	const dialog = await vi.waitFor(() =>
-		screen.getByTestId("hotspot-dialog-stub"),
-	);
-	expect(dialog.dataset.device).toBe("1");
+	await pick("1");
+	await vi.waitFor(() => expect(dialog().dataset.device).toBe("1"));
 
 	// The pick expires under the open dialog; it is not retargeted to radio 0.
 	reactiveWifi.value = {
@@ -127,33 +142,27 @@ it("keeps an open dialog on the radio it was opened for", async () => {
 	};
 	flushSync();
 	await tick();
-	expect(picker().value).toBe("");
-	const still = screen.getByTestId("hotspot-dialog-stub");
-	expect(still.dataset.device).toBe("1");
+	expect(dialog().dataset.device).toBe("1");
 	// It is never handed the replacement row; the dialog then closes itself.
-	expect(still.dataset.incarnation).toBe("");
+	expect(dialog().dataset.incarnation).toBe("");
 });
 
 it("expires the only radio's pick when its incarnation changes under the same id", async () => {
 	reactiveWifi.value = { "0": radio("wlan0", "old") };
 	await mount();
-	// A single radio is preselected; opening Setup confirms it as the target.
-	expect(picker().value).toBe("0");
+	// A single radio needs no menu; opening Setup confirms it as the target.
 	await fireEvent.click(setup());
-	await vi.waitFor(() => screen.getByTestId("hotspot-dialog-stub"));
+	expect(screen.queryByRole("menu")).toBeNull();
+	await vi.waitFor(() => dialog());
 
 	reactiveWifi.value = { "0": radio("wlan0", "new") };
 	flushSync();
 	await tick();
-	expect(picker().value).toBe("");
-	expect(setup().disabled).toBe(true);
 	expect(screen.getByTestId("hotspot-radio-lost")).toBeTruthy();
-	expect(screen.getByTestId("hotspot-dialog-stub").dataset.incarnation).toBe(
-		"",
-	);
+	expect(dialog().dataset.incarnation).toBe("");
 
-	await fireEvent.change(picker(), { target: { value: "0" } });
-	expect(setup().disabled).toBe(false);
+	await pick("0");
+	await vi.waitFor(() => expect(dialog().dataset.incarnation).toBe("new"));
 });
 
 it("does not offer a radio without an incarnation as the target", async () => {

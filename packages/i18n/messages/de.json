@@ -2137,7 +2137,6 @@
 	"network.view.hotspotClientsNone": "Keine Geräte verbunden",
 	"network.view.hotspotNoBond": "Hotspot kann nicht gebündelt werden",
 	"network.view.hotspotRadio": "Hotspot-Radio",
-	"network.view.hotspotRadioChoose": "Radio auswählen",
 	"network.view.hotspotRadioLost": "Das gewählte Radio hat sich geändert oder wurde getrennt. Wählen Sie das Hotspot-Radio erneut aus.",
 	"network.view.hotspotOff": "Hotspot ist aus",
 	"network.view.hotspotOffHint": "Teilen Sie die Verbindung dieses Geräts über WLAN.",
