@@ -340,6 +340,8 @@ let judgedLists = 0;
  * link may still be what the sender would read on a signal.
  */
 let reversalAfter: number | undefined;
+/** The links the pending reversal must put back. */
+const reversalMovers = new Set<string>();
 const marks = new Map<string, Mark>();
 const ended = new Map<string, MoveMarkEnd>();
 const readmissions = new Map<string, Readmission>();
@@ -402,7 +404,10 @@ function end(mark: Mark, reason: MoveMarkEnd, publish = true): void {
 			lastTriggerAt: now,
 		});
 	}
-	if (mark.out) reversalAfter = ++outEnds;
+	if (mark.out) {
+		reversalAfter = ++outEnds;
+		reversalMovers.add(mark.ifname);
+	}
 	syncTicker();
 	if (publish && mark.out) {
 		reloads++;
@@ -413,7 +418,56 @@ function end(mark: Mark, reason: MoveMarkEnd, publish = true): void {
 /** Lists judged at `judged` (an `outEnds` value) were written: `ok` or not. */
 function noteWritten(judged: number, ok: boolean): void {
 	if (ok && reversalAfter !== undefined && judged >= reversalAfter)
-		reversalAfter = undefined;
+		releaseReversal();
+}
+
+function releaseReversal(): void {
+	reversalAfter = undefined;
+	reversalMovers.clear();
+}
+
+const rowKey = (entry: ListEntry) => `${entry.iface} ${entry.ip}`;
+
+/** The rows that identify a list: translator rows may be dropped at write time. */
+function rowsOf(rows: readonly ListEntry[]): Set<string> {
+	return new Set(
+		rows.filter((entry) => entry.parentIface === undefined).map(rowKey),
+	);
+}
+
+/**
+ * An IP list reached disk (`srtla.ts`), from the live refresh or from the
+ * writer's own repair. A list that holds every link a pending reversal must
+ * put back releases the retry guard. A written list with the rows of a list
+ * that left a link out gives that list its generation, so the sender's
+ * adoption of it retires older lists.
+ */
+export function noteRoamingListLanded(
+	entries: readonly ListEntry[],
+	generation: number | undefined,
+): void {
+	if (
+		reversalAfter !== undefined &&
+		reversalMovers.size > 0 &&
+		[...reversalMovers].every((ifname) =>
+			entries.some((entry) => belongsTo(entry, ifname)),
+		)
+	)
+		releaseReversal();
+	if (generation === undefined) return;
+	const landed = rowsOf(entries);
+	const same = (rows: readonly ListEntry[]) => {
+		const own = rowsOf(rows);
+		return own.size === landed.size && [...own].every((key) => landed.has(key));
+	};
+	for (const mark of marks.values()) {
+		const match = mark.lists
+			.filter((list) => list.gen === undefined && same(list.rows))
+			.at(-1);
+		if (match === undefined) continue;
+		match.gen = generation;
+		mark.outGenerations.add(generation);
+	}
 }
 
 /** The rows every list in `lists` kept. */
@@ -586,7 +640,7 @@ export function endRoamingMoveSession(generation: number): void {
 	for (const r of [...readmissions.values()])
 		if (r.generation === generation) readmissions.delete(r.ifname);
 	// Its sender is retired with it; the next launch starts mark-free.
-	reversalAfter = undefined;
+	releaseReversal();
 	syncTicker();
 }
 
@@ -829,10 +883,6 @@ export function tickRoamingMoveMarks(): void {
 			);
 		if (back) {
 			readmissions.delete(r.ifname);
-			// The sender holds the link again: whatever list put it back (the
-			// refresh's or the writer's own repair), the old one is behind it.
-			if (readmissions.size === 0 && marks.size === 0)
-				reversalAfter = undefined;
 			continue;
 		}
 		if (now - r.lastTriggerAt >= MOVE_READMIT_RETRY_MS) {
@@ -865,6 +915,6 @@ export function resetRoamingMoveMarkForTest(): void {
 	session = undefined;
 	outEnds = 0;
 	judgedLists = 0;
-	reversalAfter = undefined;
+	releaseReversal();
 	addressesHeld = () => true;
 }

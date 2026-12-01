@@ -26,6 +26,7 @@ import {
 	MOVE_WITHDRAWAL_MS,
 	noteRoamingDeliveryReport,
 	noteRoamingListAdopted,
+	noteRoamingListLanded,
 	onRoamingMoveMarkChange,
 	releaseRoamingMoveMark,
 	renewRoamingMoveMark,
@@ -933,21 +934,48 @@ describe("addresses, families and clocks at the edges", () => {
 		});
 	});
 
-	test("G19: the sender showing the link back releases the retry guard", () => {
+	test("G19: only a landed list that holds the link releases the retry guard", () => {
 		markedOut(5);
 		cancelRoamingMoveMark(MOVER.iface);
-		// The refresh that puts the link back fails; the writer repairs it alone.
+		// The refresh that puts the link back fails.
 		applyRoamingMoveMarks([MOVER, PARTNER, MODEM], live).settle({
 			ok: false,
 		});
-		expect(roamingMoveListsHold()).toBe(false);
+		// A sample with the link still bound is no proof: the list without it
+		// may be on disk, waiting for its sidecar.
 		clock += 100;
 		noteRoamingDeliveryReport(
 			stats([fresh(MOVER, { incarnation: 3 }), fresh(PARTNER)], {
 				sampleAgeMs: 0,
 			}),
 		);
-		expect(roamingReadmissionHold()).toBe(false);
+		expect(roamingMoveListsHold()).toBe(false);
+		// A list without the link landing (an older write) changes nothing.
+		noteRoamingListLanded([PARTNER, MODEM], 6);
+		expect(roamingMoveListsHold()).toBe(false);
+		// The writer's own repair lands the list with the link.
+		noteRoamingListLanded([MOVER, PARTNER, MODEM], 7);
 		expect(roamingMoveListsHold()).toBe(true);
+	});
+
+	test("G20: a list the writer repaired on its own retires older ones on adoption", () => {
+		noteRoamingDeliveryReport(
+			stats([fresh(MOVER), fresh(PARTNER), fresh(MODEM)]),
+		);
+		setRoamingMoveMark(MOVER.iface);
+		applyRoamingMoveMarks([MOVER, PARTNER], live).settle({ ok: false });
+		// The caller sees this one fail too; the writer republishes it later.
+		applyRoamingMoveMarks([MOVER, PARTNER, MODEM], live).settle({ ok: false });
+		noteRoamingListLanded([PARTNER, MODEM], 7);
+		expect(roamingMoveCarriedBy(7)).toBe(true);
+		noteRoamingListAdopted(7);
+		noteRoamingDeliveryReport(
+			stats([fresh(PARTNER, { gate: "latched" }), fresh(MODEM)], {
+				sampleAgeMs: 0,
+			}),
+		);
+		expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
+			state: "marked",
+		});
 	});
 });
