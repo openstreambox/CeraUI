@@ -562,12 +562,14 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	["band lock lost registration within the bound; restoring"],
 	["band rollback: the modem refused the restore"],
 	["bind-map: adapter proof unavailable"],
+	["bind-map: an abandoned IP-list rename settled late"],
 	["bind-map: an abandoned publication landed late"],
 	["bind-map: failed to publish the IP list"],
 	["bind-map: failed to publish the sidecar"],
 	["bind-map: identity resolution failed for a bonded link"],
 	["bind-map: publication did not settle before its deadline"],
 	["bind-map: publication observer failed"],
+	["bind-map: replacement observer failed"],
 	["bind-map: republishing the newest mapping"],
 	[
 		"bind-map: the files on disk are stale; republishing the newest mapping until it lands",
@@ -632,6 +634,7 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	["bluetooth: unreadable is-active for ", " (", ": ", ")"],
 	["bluetooth: unreadable is-enabled for ", " (", ": ", ")"],
 	["bluetooth: unsubscribe failed: ", ""],
+	["bond republication observer failed"],
 	['boot: CRITICAL init "', '" failed; aborting boot'],
 	[
 		'boot: non-critical init "',
