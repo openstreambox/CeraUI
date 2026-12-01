@@ -12,6 +12,7 @@ import { InterfaceReplacedError } from "../network/interface-effect.ts";
 import { onNetworkInterfacesChange } from "../network/network-interfaces.ts";
 import { getRelays } from "../remote/remote-relays.ts";
 import { setup } from "../setup.ts";
+import { closeAdapterLeases } from "../streaming/adapter-leases.ts";
 import {
 	defaultBindMapSpawnDeps,
 	resolveBindMapArgs,
@@ -249,39 +250,52 @@ export async function runForwardAttempt(
 		},
 		start: async () => {
 			address = await deps.resolveSrtla(endpoint.srtlaAddr);
-			await deps.prepareSrtlaIpAddresses(address);
+			// Publication holds the bonded adapters for the verified link classes.
+			// Until link telemetry owns them, a failed start releases them here.
+			const released = async (error: unknown): Promise<never> => {
+				await closeAdapterLeases();
+				throw error;
+			};
+			await deps.prepareSrtlaIpAddresses(address).catch(released);
 			const admittedBond = getLastPublishedBond();
-			const bind = await deps.resolveBindMapArgs(
-				srtlaSendExec,
-				defaultBindMapSpawnDeps(() => admittedBond),
-			);
+			const bind = await deps
+				.resolveBindMapArgs(
+					srtlaSendExec,
+					defaultBindMapSpawnDeps(() => admittedBond),
+				)
+				.catch(released);
 			const refreshPurpose = bind.includes("--allow-empty-bond")
 				? "refresh"
 				: "launch";
 			const stats = srtlaStatsFile(FORWARD_PORT);
 			const socket = controlSocketPath(FORWARD_PORT);
-			const ips = await deps.readIps();
+			const ips = await deps.readIps().catch(released);
 			// The sender starts only on the bond whose netdevs were published.
-			const sender = runWithCurrentBond(admittedBond, () =>
-				deps.spawnForwardLoop(
-					srtlaSendExec,
-					[
-						...buildSrtlaSendArgs({
-							listenPort: FORWARD_PORT,
-							srtlaHost: address,
-							srtlaPort: endpoint.srtlaPort,
-							ipsFile: setup.ips_file,
-							statsFile: stats,
-							controlSocket: socket,
-							execPath: setup.srtla_path,
-						}),
-						...bind,
-					],
-					() => {
-						/* Raw stderr may contain credentials; lifecycle observes process exit. */
-					},
-				),
-			);
+			let sender: ReturnType<typeof deps.spawnForwardLoop>;
+			try {
+				sender = runWithCurrentBond(admittedBond, () =>
+					deps.spawnForwardLoop(
+						srtlaSendExec,
+						[
+							...buildSrtlaSendArgs({
+								listenPort: FORWARD_PORT,
+								srtlaHost: address,
+								srtlaPort: endpoint.srtlaPort,
+								ipsFile: setup.ips_file,
+								statsFile: stats,
+								controlSocket: socket,
+								execPath: setup.srtla_path,
+							}),
+							...bind,
+						],
+						() => {
+							/* Raw stderr may contain credentials; lifecycle observes process exit. */
+						},
+					),
+				);
+			} catch (error) {
+				return released(error);
+			}
 			let retired = false;
 			// A reload the bond check refused is still owed to this sender.
 			let hupOwed = false;
@@ -348,6 +362,8 @@ export async function runForwardAttempt(
 			try {
 				deps.startLinkTelemetry(stats, ips.split("\n"), {
 					controlSocket: socket,
+					// Only the sender this attempt launched may confirm a held adapter.
+					senderPid: sender.proc.pid,
 				});
 				await Bun.sleep(0);
 				if (sender.proc.exitCode !== null) throw Error("sender_start_failed");

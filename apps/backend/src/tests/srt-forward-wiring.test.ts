@@ -52,6 +52,7 @@ test("ingest startup never name-signals an unowned surviving sender", () => {
 import { runForwardAttempt } from "../modules/ingest/srt-forward.ts";
 import { InterfaceReplacedError } from "../modules/network/interface-effect.ts";
 import { setup } from "../modules/setup.ts";
+import * as leases from "../modules/streaming/adapter-leases.ts";
 import {
 	currentLifecycleHolder,
 	resetLifecycleInterlock,
@@ -82,6 +83,7 @@ test.each([
 	"capable empty refresh",
 	"owed reload",
 	"writer repair",
+	"ips unreadable",
 ])("production wiring recovers: %s", async (scenario) => {
 	const tracker = new CarryingTracker();
 	const session = spyOn(carryingTracker, "session").mockImplementation(
@@ -113,6 +115,7 @@ test.each([
 	let changedNext: boolean | undefined;
 	let writeFails = false;
 	const fakeProc = {
+		pid: 4242,
 		exitCode: null,
 		signalCode: null,
 		kill: (signal: string) => {
@@ -131,6 +134,9 @@ test.each([
 	};
 	let sender: { exitListeners: Array<() => void> } | undefined;
 	let spawned = 0;
+	let telemetryOptions: unknown;
+	// A start that fails after publication releases the adapters it held.
+	const released = spyOn(leases, "closeAdapterLeases");
 	const deps: Parameters<typeof runForwardAttempt>[1] = {
 		getConfig: () => ({
 			srtla_addr: "127.0.0.1",
@@ -167,7 +173,9 @@ test.each([
 				republished = undefined;
 			};
 		},
-		startLinkTelemetry: () => {},
+		startLinkTelemetry: (_stats, _ips, options) => {
+			telemetryOptions = options;
+		},
 		stopLinkTelemetry: () => {},
 		superviseWorker: () =>
 			({
@@ -188,7 +196,10 @@ test.each([
 		getStreamLifecycleState: () => "idle",
 		admitAndPrepareStreamStart: async () => ({ allowed: true }) as never,
 		isRecoveryPending: () => false,
-		readIps: async () => "127.0.0.1\n",
+		readIps: async () => {
+			if (scenario === "ips unreadable") throw Error("ips unreadable");
+			return "127.0.0.1\n";
+		},
 	};
 	const emit = (line: string) =>
 		stderr.enqueue(new TextEncoder().encode(`${line}\n`));
@@ -295,9 +306,13 @@ test.each([
 			expect(spawned).toBe(0);
 			expect(stopped).toBe(1);
 			expect(currentLifecycleHolder()).toBeUndefined();
+			if (scenario === "ips unreadable") expect(released).toHaveBeenCalled();
 			return;
 		}
 		while (!spawned) await Bun.sleep(1);
+		// Only the sender this attempt launched may confirm a held adapter.
+		expect(telemetryOptions).toMatchObject({ senderPid: 4242 });
+		expect(released).not.toHaveBeenCalled();
 		expect(getCarryingLiveness()).not.toBe("streaming");
 		expect(currentLifecycleHolder()).toBe("streaming");
 		emit("SRT target connected");
@@ -329,6 +344,7 @@ test.each([
 		setup.srt_forward = previous;
 		resetLifecycleInterlock();
 		session.mockRestore();
+		released.mockRestore();
 		read.mockRestore();
 	}
 });
