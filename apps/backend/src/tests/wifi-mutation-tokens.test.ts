@@ -421,12 +421,12 @@ describe("command procedures", () => {
 
 	test("a saved Connect on a tracked radio holds its token until the choice is written", async () => {
 		const written = held(undefined);
-		const recording = gate<void>();
+		let recording = false;
 		spy(networkManager, "nmConnect", async () => true);
 		spy(diversity, "beginWifiOperatorChoice", () => ({
 			release: () => {},
 			record: () => {
-				recording.resolve();
+				recording = true;
 				return written.promise;
 			},
 		}));
@@ -436,7 +436,7 @@ describe("command procedures", () => {
 			{ uuid: UUID },
 			{ context: makeContext() },
 		);
-		await recording.promise;
+		await until(() => recording);
 		await until(radioFree);
 		// The lock is gone and the frame may be out; the priority write is not.
 		expect(sources()).toEqual(["wifi-connect"]);
@@ -474,11 +474,11 @@ describe("command procedures", () => {
 		spy(networkManager, "nmConnGetFields", async () => undefined);
 		spy(networkManager, "nmConnSetWifiMacAddress", async () => true);
 		const written = held(undefined);
-		const recording = gate<string>();
+		let recorded: string | undefined;
 		spy(diversity, "beginWifiOperatorChoice", () => ({
 			release: () => {},
 			record: (uuid: string) => {
-				recording.resolve(uuid);
+				recorded = uuid;
 				return written.promise;
 			},
 		}));
@@ -495,7 +495,8 @@ describe("command procedures", () => {
 			{ context: makeContext() },
 		);
 		expect(reply).toEqual({ success: true });
-		expect(await recording.promise).toBe(JOINED);
+		await until(() => recorded !== undefined);
+		expect(recorded).toBe(JOINED);
 		await until(radioFree);
 		expect(sources()).toEqual(["wifi-connect-new"]);
 
@@ -767,7 +768,7 @@ describe("automated actors", () => {
 		} finally {
 			// A completed teardown clears its retry; drain it even on failure.
 			torndown.resolve({ complete: true, stopped: true });
-			await pass;
+			await pass.catch(() => undefined);
 			cancelWifiAdapterReconciliation();
 			clearWifiDiscoveryRetry();
 		}

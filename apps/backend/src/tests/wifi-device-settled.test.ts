@@ -82,6 +82,8 @@ test("a device that settles on the first read leaves no timer running", async ()
 		expect(created.size).toBe(1);
 		for (const timer of created) expect(cleared.has(timer)).toBe(true);
 	} finally {
+		for (const timer of created)
+			clearTimeout(timer as ReturnType<typeof setTimeout>);
 		set.mockRestore();
 		clear.mockRestore();
 	}

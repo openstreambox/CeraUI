@@ -309,14 +309,13 @@ export async function restoreLimitedHotspot(
 				},
 				{
 					preserveDevicePolicy: true,
-					beforeCreate: async () => {
-						const create =
-							(await stationStillCurrent()) &&
-							(await profileCurrent(fields[3])) &&
-							(await radioStillCurrent());
-						// Creating the AP interface is the restore's first change.
-						if (create) restoring ??= noteWifiMutation("mode-restore");
-						return create;
+					beforeCreate: async () =>
+						(await stationStillCurrent()) &&
+						(await profileCurrent(fields[3])) &&
+						(await radioStillCurrent()),
+					// Creating the AP interface is the restore's first change.
+					onCreate: () => {
+						restoring ??= noteWifiMutation("mode-restore");
 					},
 				},
 			);
