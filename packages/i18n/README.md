@@ -319,3 +319,20 @@ bun run --filter @ceraui/i18n generate:i18n
 cd packages/i18n
 bun test --timeout 30000 ./tests/translation-quality.test.ts
 ```
+
+## OpenStreamBox catalog overlay
+
+Generation and catalog tests read the union of `messages/<locale>.json` and
+the optional `messages-osb/<locale>.json`. Keep the same message key set in
+all ten merged catalogs. The overlay holds fork-only additions and omits the
+base file's `$schema` metadata. Duplicate JSON members and keys present in
+both layers fail generation.
+
+The compiler stages the merged catalogs in `.catalog-build/`. It shares the
+plugin cache in `project.inlang/cache/` with the original project for offline
+builds. To read catalog entries in a test or build script, use
+`scripts/catalog-overlay.ts` or the test helper that wraps it.
+
+Put new fork-only tests in separate `osb-*.test.ts` files alongside the
+upstream suites. This keeps future upstream updates from conflicting with
+fork-specific assertions.

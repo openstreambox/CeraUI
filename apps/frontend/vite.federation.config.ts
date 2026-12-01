@@ -8,6 +8,7 @@ import { persistPlugin } from "svelte-persistent-runes/plugins";
 import { defineConfig, normalizePath } from "vite";
 
 import { BUILD_BRAND } from "./brand.config.ts";
+import { catalogOverlayPlugin, STAGED_PARAGLIDE_PROJECT } from "./vite.catalog-overlay.ts";
 import {
 	FEDERATION_CATALOG_MODE_ENV,
 	federationCatalogPlugin,
@@ -16,11 +17,7 @@ import {
 	FEDERATION_PARAGLIDE_OUTDIR,
 	federationI18nPlugin,
 } from "./vite.federation-i18n.ts";
-import {
-	federationExcludedI18nNamespacePlugin,
-	PARAGLIDE_PROJECT,
-	PARAGLIDE_STRATEGY,
-} from "./vite.i18n.ts";
+import { federationExcludedI18nNamespacePlugin, PARAGLIDE_STRATEGY } from "./vite.i18n.ts";
 import { PERSIST_RUNTIME_ALIAS } from "./vite.persist.ts";
 import { VARIANTS_ALIAS } from "./vite.variants.ts";
 
@@ -67,6 +64,7 @@ export default defineConfig({
 	// Load .env from monorepo root for unified configuration (matches the SPA build).
 	envDir: path.resolve(__dirname, "../.."),
 	plugins: [
+		catalogOverlayPlugin(),
 		// The entire catalog is static here. Grouping functions by locale compresses
 		// that graph better than per-message modules without omitting any messages.
 		federationI18nPlugin(),
@@ -78,7 +76,7 @@ export default defineConfig({
 			mode: process.env[FEDERATION_CATALOG_MODE_ENV],
 		}),
 		paraglideVitePlugin({
-			project: PARAGLIDE_PROJECT,
+			project: STAGED_PARAGLIDE_PROJECT,
 			outdir: FEDERATION_PARAGLIDE_OUTDIR,
 			outputStructure: "locale-modules",
 			strategy: [...PARAGLIDE_STRATEGY],
