@@ -86,6 +86,7 @@ import {
 	mmGetModem,
 	mmGetSim,
 	mmList,
+	mmReadModem,
 	type NetworkType,
 	parseMmcliModel,
 	parseModemUnlockInfo,
@@ -1144,6 +1145,57 @@ async function mmGetModemWithRetry(
 	});
 }
 
+/**
+ * Budget for one status read in the retained poll. A `-K -m` read is
+ * ModemManager answering from its own modem object, normally well under a
+ * second; ten seconds without an answer means it is stuck on this modem. With
+ * the 30 s `run` default and three attempts, one hung modem held the poll, and
+ * the modem update lock with it, for about 90 s of every 30 s tick.
+ */
+export const STATUS_READ_TIMEOUT_MS = 10_000;
+
+/** Failed status reads in a row before the row says the modem stopped responding. */
+export const NOT_RESPONDING_AFTER_FAILED_READS = 2;
+
+const failedStatusReads = new Map<ModemId, number>();
+
+class StatusReadTimedOut extends Error {
+	constructor(id: ModemId) {
+		super(`mmGetModem(${id}) timed out`);
+		this.name = "StatusReadTimedOut";
+	}
+}
+
+/**
+ * The poll's status read: bounded, and a read that ran out of time is not
+ * retried, because the next attempt waits on the same stuck modem. Other
+ * failures keep the usual short backoff.
+ */
+async function readModemStatus(id: ModemId): Promise<ModemInfo | undefined> {
+	return pollWithBackoff(
+		async () => {
+			const read = await mmReadModem(id, { timeoutMs: STATUS_READ_TIMEOUT_MS });
+			if (read.ok) return read.info;
+			if (read.reason === "timed_out") throw new StatusReadTimedOut(id);
+			return undefined;
+		},
+		{
+			...MMCLI_RETRY,
+			shouldRetry: (err) => !(err instanceof StatusReadTimedOut),
+			emptyResultError: () => new Error(`mmGetModem(${id}) returned no info`),
+			onExhausted: (err) =>
+				logger.error(
+					`Failed to get modem info for modem ${id} after retries: ${String(err)}`,
+				),
+		},
+	);
+}
+
+/** Forget a modem's failed-read count (it left the roster). */
+export function forgetModemStatusReads(id: ModemId): void {
+	failedStatusReads.delete(id);
+}
+
 /** List modem ids with a bounded backoff retry for transient mmcli failures. */
 export async function mmListWithRetry(): Promise<Array<ModemId> | undefined> {
 	return pollWithBackoff(() => mmList(), {
@@ -1459,15 +1511,35 @@ export async function refreshModemStatus(id: ModemId): Promise<void> {
 		return;
 	}
 
-	const modemInfo = await mmGetModemWithRetry(id);
+	const modemInfo = await readModemStatus(id);
 	const registrationCapturedAt = Date.now();
 	// Late SIM resolution can update configuration while this read is in flight.
 	const modem = getModem(id);
-	if (!modemInfo || !modem) {
+	if (!modem) {
 		return;
 	}
+	if (!modemInfo) {
+		// The row stays, with its last reading; after a second failed read in a
+		// row it says the modem is not responding, until a read answers again.
+		const failed = (failedStatusReads.get(id) ?? 0) + 1;
+		failedStatusReads.set(id, failed);
+		if (
+			failed >= NOT_RESPONDING_AFTER_FAILED_READS &&
+			modem.not_responding !== true
+		) {
+			logger.warn(`Modem ${id} is not responding to status reads`);
+			setModem(id, { ...modem, not_responding: true });
+		}
+		return;
+	}
+	failedStatusReads.delete(id);
 
-	const updated = mergeRefreshedModem(modem, modemInfo);
+	const merged = mergeRefreshedModem(modem, modemInfo);
+	// `false`, not absent: a status-only frame has to carry the cleared reason.
+	const updated =
+		merged.not_responding === true
+			? { ...merged, not_responding: false }
+			: merged;
 	recordRadioRegistration(updated, {
 		value: modemInfo["modem.3gpp.registration-state"],
 		capturedAt: registrationCapturedAt,

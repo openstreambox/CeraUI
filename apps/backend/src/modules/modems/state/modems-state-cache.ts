@@ -67,6 +67,9 @@ function statusSignature(modem: Modem): string {
 	}
 	return JSON.stringify({
 		sim_presence: modem.sim_presence,
+		// Its status reads stopped (or started again) answering: the reading did
+		// not move, but the row's claim about it did.
+		not_responding: modem.not_responding,
 		connection: status.connection,
 		signal: status.signal,
 		roaming: status.roaming,
