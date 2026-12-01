@@ -1472,6 +1472,22 @@ function imageSourceDpkgInterrupted(): boolean {
 	return true;
 }
 
+/**
+ * A check refused over an unfinished dpkg run. The offer an earlier check found
+ * was planned against packages dpkg has since left half set up, so it goes:
+ * the check's failure shows in its place, and the next check that runs finds
+ * the offer again.
+ */
+function failCheckOverInterruptedDpkg(): void {
+	pendingPackageSuccess.assertEffectsAllowed();
+	actionableAppPackages = [];
+	actionableAllPackages = [];
+	discoveredPackages = [];
+	availableUpdates = null;
+	availableIdentity = null;
+	failCurrentCheck("dpkg_interrupted");
+}
+
 // Any other image: every refresh counts as before.
 function imageRefreshConclusive(result: SpawnWithTimeoutResult): boolean {
 	const source = activeImageAptSource();
@@ -1653,7 +1669,7 @@ function checkForSoftwareUpdates(
 				return;
 			}
 			if (imageSourceDpkgInterrupted()) {
-				failCurrentCheck("dpkg_interrupted");
+				failCheckOverInterruptedDpkg();
 				deliver("dpkg_interrupted", aptGetUpdateFailures);
 				return;
 			}
@@ -1862,7 +1878,7 @@ export async function runUpdateDiscoveryAndReport(
 			return "discovery_failed";
 		}
 		if (imageSourceDpkgInterrupted()) {
-			failCurrentCheck("dpkg_interrupted");
+			failCheckOverInterruptedDpkg();
 			return "dpkg_interrupted";
 		}
 		// Never discovery over cached lists on an image with its own source.

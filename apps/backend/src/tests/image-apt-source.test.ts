@@ -1296,6 +1296,37 @@ W: Some index files failed to download. They have been ignored, or old ones used
 		}
 	});
 
+	it("drops an earlier offer when dpkg left a package unfinished, so the failure shows", async () => {
+		useImageSource();
+		const box = await capableBox({});
+		await mkdir(path.join(box.dir, "updates"));
+		const status = path.join(box.dir, "status");
+		const libfoo = (state: string) =>
+			writeFile(status, `Package: libfoo\nStatus: ${state}\nVersion: 2\n`);
+		const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+		try {
+			await libfoo("install ok installed");
+			expect(await quietly(() => runSoftwareUpdateCheck())).toBe(null);
+			expect(getUpdateState()).toMatchObject({ kind: "available" });
+			await libfoo("install ok unpacked");
+			expect(await runSoftwareUpdateCheck()).toBe("dpkg_interrupted");
+			expect(await runUpdateDiscoveryAndReport(REFRESH)).toBe(
+				"dpkg_interrupted",
+			);
+			expect(getUpdateState()).toMatchObject({
+				kind: "check_failed",
+				reason: "dpkg_interrupted",
+			});
+			// Once configured, the next check finds the offer again.
+			await libfoo("install ok installed");
+			expect(await quietly(() => runSoftwareUpdateCheck())).toBe(null);
+			expect(getUpdateState()).toMatchObject({ kind: "available" });
+		} finally {
+			warn.mockRestore();
+			box.cleanup();
+		}
+	});
+
 	it("refuses over a package an interrupted run left unpacked, with an empty journal", async () => {
 		useImageSource();
 		const box = await capableBox({ nothing: true });

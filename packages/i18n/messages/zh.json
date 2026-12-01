@@ -2616,7 +2616,7 @@
 	"settings.updates.checkFailed.repos_unreachable": "设备无法通过任何连接访问所有软件包服务器，因此没有开始检查。请检查网络连接后重试。",
 	"settings.updates.checkFailed.whatFailed": "{ifname} {family}：{host}，{state}",
 	"settings.updates.checkFailed.captive_portal": "此网络需要先登录。请在浏览器中打开它的登录页面，完成登录后重新检查。",
-	"settings.updates.checkFailed.dpkg_interrupted": "之前的软件包安装未完成，因此设备无法检查更新。请重启设备以完成安装，然后再次检查。",
+	"settings.updates.checkFailed.dpkg_interrupted": "之前的软件包安装未完成，因此设备无法检查更新。请重启设备，然后再次检查。",
 	"settings.updates.reachability.ipv4Only": "软件源仅通过 IPv4 响应。",
 	"settings.updates.reachability.ipv6Only": "软件源仅通过 IPv6 响应。",
 	"settings.updates.reachability.captivePortal": "响应的是登录页面，而不是软件源。",

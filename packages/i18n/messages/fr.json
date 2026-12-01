@@ -2851,7 +2851,7 @@
 	"settings.updates.checkFailed.repos_unreachable": "L'appareil n'a pu joindre tous les serveurs de paquets via aucune connexion et n'a donc pas lancé la vérification. Vérifie la connexion réseau, puis réessaie.",
 	"settings.updates.checkFailed.whatFailed": "{ifname} {family} : {host}, {state}",
 	"settings.updates.checkFailed.captive_portal": "Ce réseau demande d'abord une connexion. Ouvre sa page d'authentification dans un navigateur, termine la connexion, puis relance la vérification.",
-	"settings.updates.checkFailed.dpkg_interrupted": "Une installation de paquets précédente ne s'est pas terminée ; l'appareil ne peut donc pas rechercher de mises à jour. Redémarre l'appareil pour la terminer, puis vérifie à nouveau.",
+	"settings.updates.checkFailed.dpkg_interrupted": "Une installation de paquets précédente ne s'est pas terminée ; l'appareil ne peut donc pas rechercher de mises à jour. Redémarre l'appareil, puis vérifie à nouveau.",
 	"settings.updates.reachability.ipv4Only": "Les dépôts ont répondu uniquement en IPv4.",
 	"settings.updates.reachability.ipv6Only": "Les dépôts ont répondu uniquement en IPv6.",
 	"settings.updates.reachability.captivePortal": "Une page d'authentification a répondu à la place des dépôts de paquets.",
