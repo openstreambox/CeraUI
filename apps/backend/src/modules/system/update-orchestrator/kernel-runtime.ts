@@ -9,6 +9,8 @@ import type {
 } from "@ceraui/rpc/schemas";
 import { ZodError } from "zod";
 import { logger } from "../../../helpers/logger.ts";
+import { boardUpdateAdmissionAllowed } from "../board-update-admission.ts";
+import { readBoardUpdates } from "../board-updates.ts";
 import {
 	hasKernelAptStage,
 	hasKernelStageRecover,
@@ -56,7 +58,8 @@ export const defaultKernelEffects = {
 	readOverlay: readSlotOverlay,
 	readBooted: readBootedKernel,
 	discover: async (caps: UpdateCapabilities) => {
-		if (!hasKernelAptStage(caps)) return null;
+		if (!hasKernelAptStage(caps) || (await readBoardUpdates()) === null)
+			return null;
 		return selectKernelPackage(
 			caps,
 			await readAuthenticatedKernelPackages(),
@@ -158,6 +161,7 @@ export function createKernelRuntime(port: KernelRuntimePort) {
 			});
 	};
 	async function check(): Promise<void> {
+		if (!boardUpdateAdmissionAllowed()) return;
 		const before = port.state();
 		const caps = await port.capabilities();
 		const found = hasKernelAptStage(caps)
@@ -166,6 +170,7 @@ export function createKernelRuntime(port: KernelRuntimePort) {
 		if (port.state() === before) candidate = found;
 	}
 	async function install(manual: boolean): Promise<boolean> {
+		if (!boardUpdateAdmissionAllowed()) return false;
 		if (
 			flight ||
 			reconciling ||
@@ -354,6 +359,14 @@ export function createKernelRuntime(port: KernelRuntimePort) {
 			conflictingJournal = false;
 			publish("kernel-staging");
 			return true;
+		}
+		if ((await readBoardUpdates()) === null) {
+			if (!ownsAttempt()) return true;
+			// A policy change removes update offers, not persisted recovery authority.
+			// Inspect a possible writer first; retain its attempt, record and overlay.
+			candidate = null;
+			if (phase.startsWith("kernel-")) publish("idle");
+			return false;
 		}
 		if (!record || (attempt && record.attempt !== attempt.id)) {
 			conflictingJournal = false;
