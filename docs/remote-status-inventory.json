@@ -8364,12 +8364,274 @@
 					"decision": "not needed remotely: withhold local network identity, account or management detail"
 				},
 				{
-					"path": "wifi.*.usb",
-					"types": ["undefined", "false", "true"],
+					"path": "wifi.*.available[].active",
+					"types": ["false", "true"],
 					"decision": "not needed remotely: withhold local network identity, account or management detail"
 				},
 				{
-					"path": "wifi.*.addressSuffix",
+					"path": "wifi.*.available[].ssid",
+					"types": ["string"],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "wifi.*.available[].bssid",
+					"types": ["string"],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "wifi.*.available[].signal",
+					"types": ["number"],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "wifi.*.available[].security",
+					"types": ["string"],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "wifi.*.available[].freq",
+					"types": ["number"],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "wifi.*.saved_key_mgmt",
+					"types": ["undefined"],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "wifi.*.saved_key_mgmt.*",
+					"types": ["string"],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "wifi.*.hotspot.name",
+					"types": ["string"],
+					"decision": "hotspot distinction needed; configured name not needed: fixed Hotspot label"
+				},
+				{
+					"path": "wifi.*.hotspot.password",
+					"types": ["string"],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "wifi.*.hotspot.channel",
+					"types": ["\"auto\"", "\"auto_24\"", "\"auto_50\"", "`ch_${number}`"],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "wifi.*.hotspot.security",
+					"types": ["\"wpa2\"", "\"wpa3-sae\""],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "wifi.*.hotspot.available_channels.*.name",
+					"types": ["string"],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "wifi.*.hotspot.available_security.*.name",
+					"types": ["string"],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "wifi.*.hotspot.max_width_mhz.2.4",
+					"types": ["undefined", "number"],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "wifi.*.hotspot.max_width_mhz.5",
+					"types": ["undefined", "number"],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "wifi.*.hotspot.clients.count",
+					"types": ["number"],
+					"decision": "needed: typed radio state"
+				},
+				{
+					"path": "wifi.*.hotspot.clients.stations[].mac",
+					"types": ["string"],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "wifi.*.hotspot.clients.stations[].signal_dbm",
+					"types": ["undefined", "number"],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "wifi.*.hotspot.clients.stations[].tx_bitrate_mbps",
+					"types": ["undefined", "number"],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "wifi.*.hotspot.clients.stations[].rx_bitrate_mbps",
+					"types": ["undefined", "number"],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "wifi.*.hotspot.warnings[]",
+					"types": ["string"],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "wifi.*.supports_hotspot",
+					"types": ["true"],
+					"decision": "needed: typed radio state"
+				},
+				{
+					"path": "wifi.*.supports_ap_sta_concurrency",
+					"types": ["true"],
+					"decision": "needed: typed radio state"
+				},
+				{
+					"path": "wifi.*.mode",
+					"types": ["\"hotspot\"", "\"station\""],
+					"decision": "needed: typed radio state"
+				},
+				{
+					"path": "wifi.*.observed_mode",
+					"types": ["undefined", "null", "\"hotspot\"", "\"station\"", "\"hybrid\""],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "wifi.*.leaving",
+					"types": ["undefined", "null", "\"hotspot\"", "\"station\"", "\"hybrid\""],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "wifi.*.transition",
+					"types": ["\"activating\"", "\"deactivating\""],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "wifi.*.degraded_reason",
+					"types": [
+						"undefined",
+						"\"unavailable\"",
+						"\"operational-mac-missing\"",
+						"\"permanent-mac-unresolved\""
+					],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "wifi.*.capabilities.phy",
+					"types": ["string"],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "wifi.*.capabilities.generation",
+					"types": ["\"wifi4\"", "\"wifi5\"", "\"wifi6\"", "\"wifi6e\"", "\"wifi7\""],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "wifi.*.capabilities.bands[]",
+					"types": ["\"5\"", "\"6\"", "\"2.4\""],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "wifi.*.capabilities.maxWidthMhz.2.4",
+					"types": ["undefined", "number"],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "wifi.*.capabilities.maxWidthMhz.5",
+					"types": ["undefined", "number"],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "wifi.*.capabilities.maxWidthMhz.6",
+					"types": ["undefined", "number"],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "wifi.*.capabilities.apModes[]",
+					"types": ["\"5\"", "\"6\"", "\"2.4\""],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "wifi.*.capabilities.staApCombo.supported",
+					"types": ["false", "true"],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "wifi.*.capabilities.staApCombo.sameChannelOnly",
+					"types": ["false", "true"],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "wifi.*.capabilities.wpa3Sae",
+					"types": ["\"unknown\"", "\"unsupported\"", "\"supported\""],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "wifi.*.capabilities.regulatory.country",
+					"types": ["string"],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "wifi.*.capabilities.regulatory.is6GhzLegal",
+					"types": ["false", "true"],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "wifi.*.capabilities.regulatory.self_managed",
+					"types": ["false", "true"],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "wifi.*.link.generation",
+					"types": ["\"wifi4\"", "\"wifi5\"", "\"wifi6\"", "\"wifi6e\"", "\"wifi7\""],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "wifi.*.link.bitrateMbps",
+					"types": ["number"],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "wifi.*.link.channelWidthMhz",
+					"types": ["undefined", "number"],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "wifi.*.scanGeneration",
+					"types": ["number"],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "wifi.*.scanAt",
+					"types": ["number"],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				}
+			]
+		},
+		{
+			"source": "apps/backend/src/modules/wifi/wifi.ts",
+			"call": "broadcastMsg",
+			"message": "\"status\"",
+			"fields": [
+				{
+					"path": "wifi.*.ifname",
+					"types": ["string"],
+					"decision": "distinction needed; original identity not needed: substitute neutral session label"
+				},
+				{
+					"path": "wifi.*.hw",
+					"types": ["string"],
+					"decision": "distinction needed; original identity not needed: substitute neutral session label"
+				},
+				{
+					"path": "wifi.*.saved.*",
+					"types": ["string"],
+					"decision": "saved profile distinction needed; names and UUIDs not needed: substitute session labels"
+				},
+				{
+					"path": "wifi.*.conn",
+					"types": ["string"],
+					"decision": "distinction needed; original identity not needed: substitute neutral session label"
+				},
+				{
+					"path": "wifi.*.incarnation",
 					"types": ["undefined", "string"],
 					"decision": "not needed remotely: withhold local network identity, account or management detail"
 				},
@@ -8646,16 +8908,6 @@
 					"decision": "not needed remotely: withhold local network identity, account or management detail"
 				},
 				{
-					"path": "wifi.*.usb",
-					"types": ["undefined", "false", "true"],
-					"decision": "not needed remotely: withhold local network identity, account or management detail"
-				},
-				{
-					"path": "wifi.*.addressSuffix",
-					"types": ["undefined", "string"],
-					"decision": "not needed remotely: withhold local network identity, account or management detail"
-				},
-				{
 					"path": "wifi.*.available[].active",
 					"types": ["false", "true"],
 					"decision": "not needed remotely: withhold local network identity, account or management detail"
@@ -8924,16 +9176,6 @@
 				},
 				{
 					"path": "wifi.*.incarnation",
-					"types": ["undefined", "string"],
-					"decision": "not needed remotely: withhold local network identity, account or management detail"
-				},
-				{
-					"path": "wifi.*.usb",
-					"types": ["undefined", "false", "true"],
-					"decision": "not needed remotely: withhold local network identity, account or management detail"
-				},
-				{
-					"path": "wifi.*.addressSuffix",
 					"types": ["undefined", "string"],
 					"decision": "not needed remotely: withhold local network identity, account or management detail"
 				},
@@ -12066,11 +12308,6 @@
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
-					"path": "linkTelemetry.links[].verified_kind",
-					"types": ["null", "\"cellular\"", "\"other\"", "\"wifi\"", "\"ethernet\""],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
 					"path": "linkTelemetry.links[].rtt_ms",
 					"types": ["number"],
 					"decision": "needed: typed diagnostic"
@@ -12645,16 +12882,6 @@
 				},
 				{
 					"path": "wifi.*.incarnation",
-					"types": ["undefined", "string"],
-					"decision": "not needed remotely: withhold local network identity, account or management detail"
-				},
-				{
-					"path": "wifi.*.usb",
-					"types": ["undefined", "false", "true"],
-					"decision": "not needed remotely: withhold local network identity, account or management detail"
-				},
-				{
-					"path": "wifi.*.addressSuffix",
 					"types": ["undefined", "string"],
 					"decision": "not needed remotely: withhold local network identity, account or management detail"
 				},
@@ -17233,11 +17460,6 @@
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
-					"path": "linkTelemetry.links[].verified_kind",
-					"types": ["null", "\"cellular\"", "\"other\"", "\"wifi\"", "\"ethernet\""],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
 					"path": "linkTelemetry.links[].rtt_ms",
 					"types": ["number"],
 					"decision": "needed: typed diagnostic"
@@ -19151,16 +19373,6 @@
 					"decision": "saved profile distinction needed; names and UUIDs not needed: substitute session labels"
 				},
 				{
-					"path": "wifi.*.usb",
-					"types": ["undefined", "false", "true"],
-					"decision": "not needed remotely: withhold local network identity, account or management detail"
-				},
-				{
-					"path": "wifi.*.addressSuffix",
-					"types": ["undefined", "string"],
-					"decision": "not needed remotely: withhold local network identity, account or management detail"
-				},
-				{
 					"path": "wifi.*.incarnation",
 					"types": ["undefined", "string"],
 					"decision": "not needed remotely: withhold local network identity, account or management detail"
@@ -20055,13 +20267,13 @@
 		"apps/backend/src/modules/streaming/audio.ts": "9afba6dca4f9a5e538d72df06f5c417e9e67b983355cd6cd29c8f9858f9286e5",
 		"apps/backend/src/modules/streaming/auto-audio.ts": "187bb2e9df6f02a3b67b074749e71d21912b711326fc32bd564a67c69dda3bab",
 		"apps/backend/src/modules/streaming/capabilities.ts": "4ef50d3ab986628b127be8bb2a548438e3f60dc6b76a580ef586d8b8455adc3e",
-		"apps/backend/src/modules/streaming/cerastream-backend.ts": "981102db74c5171776c03accbc039d8882b5a79d9b9db78dc4b9a3a0dc1a30af",
+		"apps/backend/src/modules/streaming/cerastream-backend.ts": "cb7f2f803db19277df704c793bc0f84c7b8fec52539bfd5236ecbefcfe4724d0",
 		"apps/backend/src/modules/streaming/config-change-bridge.ts": "c69aa207a8a9f7c642a19e65a91f1422f9b4e078c6f3384a9de31bc8ad1b7468",
 		"apps/backend/src/modules/streaming/connection-restarting.ts": "61efbdeb6bfa9a171a1225473cd0b0eaa43679033ffee7496fe8c47f4ca82c25",
 		"apps/backend/src/modules/streaming/devices.ts": "7bf9595dc19aaebd65a43f789f74d245319e1af6c1efb8cf33d95ceb8fa790ce",
 		"apps/backend/src/modules/streaming/engine-reconnect.ts": "8e7d9c8ab923af922f5caa0d474b0941ce860f96fe9acf8f72b7291039185fc2",
-		"apps/backend/src/modules/streaming/link-telemetry-rows.ts": "5621dcbe38acef07a51ad16b3f5fe5df5e3a5a9938aea2adedc5e975d361cf24",
-		"apps/backend/src/modules/streaming/link-telemetry.ts": "ace7e68293b07cf0adf166e76244e2bac41f638b10e944db7ab1e67105a60237",
+		"apps/backend/src/modules/streaming/link-telemetry-rows.ts": "b310b30d70ac97aacc33674af41aefd25afd5ba9b8f3eca6f2957c440bc890a6",
+		"apps/backend/src/modules/streaming/link-telemetry.ts": "a818bb77f6bf80a5d1cc6820437b008bd33975d4c0f2c63dc89107608b35a55f",
 		"apps/backend/src/modules/streaming/pipeline-sources.ts": "505bc662c4f18ee63770d0e6e327f69018590056bb06ebdcd19fae838535b1e2",
 		"apps/backend/src/modules/streaming/pipelines.ts": "ae4583ee7b41116e4161e8ef447e5466ba0c024f8a8a2f74f1f843eb9897ef9e",
 		"apps/backend/src/modules/streaming/sources.ts": "bac77a5fe7cbca7b9a4c078498a83ee445157db0f06a55c618e3ba9b3e33425c",
@@ -20070,7 +20282,7 @@
 		"apps/backend/src/modules/streaming/stream-reconnect.ts": "19b95ea0bd29953f15dbaf0e97878e921d22cf4430ab7ce9e252e1773be731d5",
 		"apps/backend/src/modules/streaming/streaming.ts": "23c15756441476805f27bd156c71445554ef038417d0c869405e2888c4290147",
 		"apps/backend/src/modules/system/apt-progress.ts": "d7813bc7d07cef5c4e0c0c8199272a5e3ebe0d7c8f6a8c197c30a50b30dc7a8a",
-		"apps/backend/src/modules/system/carrying-runtime.ts": "5cd7325e6a2f1d12187c73bf699a01618666b3330b3b8517c25648690e184d6c",
+		"apps/backend/src/modules/system/carrying-runtime.ts": "f494f356f2ecbf042ecedaa052325912afb1c0284cf6cdc6d3de1b8a066daf5c",
 		"apps/backend/src/modules/system/carrying.ts": "2ebddf550a97b1d7a2978afe98cca50423daf8e779b30dc1112c99e05adb539c",
 		"apps/backend/src/modules/system/collectors/cpufreq.ts": "9d47ec1f943ad148334baa4629d58f5ab140337071e5eba1c584f738e0d5f5a8",
 		"apps/backend/src/modules/system/collectors/ddr.ts": "04b912ca2207f7921fb597005a83de98cdc78c724b542b97d5f28ca2b8d09a15",
@@ -20084,7 +20296,7 @@
 		"apps/backend/src/modules/system/logs.ts": "8005a72398610c33562bd5b1d681c5656a14479b0c0e71ad3fe8f74433048109",
 		"apps/backend/src/modules/system/readiness.ts": "6c2725aae677f8a4a22d0dcce028b4e0d42a83916d3b4f7ba6b94e67cfe03e22",
 		"apps/backend/src/modules/system/sensors.ts": "321c4fd3072cef066fd34b300b20c52fd1b9ba930bb23a0d5fb363cfbd9b9d2c",
-		"apps/backend/src/modules/system/software-updates.ts": "57f608103e6e298e32888d07cc84f1c63f4ef1057c4a5850b88e48b68fe48eee",
+		"apps/backend/src/modules/system/software-updates.ts": "5eea7d2639ab9cfb93504201ce78ff4821382521d775997bc411a5303012e21c",
 		"apps/backend/src/modules/system/ssh.ts": "9c5d2b773e5cfc4e6c015814bd5d78d64830691e2a6567e1e8cf67e16a598330",
 		"apps/backend/src/modules/system/tailscale.ts": "b2731b7eed6258db2efef8de0187b03dbf66cdeed37cee035f4c5788dc7f2fdf",
 		"apps/backend/src/modules/system/update-orchestrator/runtime.ts": "868103642ad568b0ab3c6730b1e69ae01e84db369363df2710667af5a4836478",
@@ -20094,8 +20306,8 @@
 		"apps/backend/src/modules/wifi/wifi-hotspot-config.ts": "cb8940fc14d1f2a9c4eef782579a601f58c0a984d22dea1ab6e96be0c6221871",
 		"apps/backend/src/modules/wifi/wifi-hotspot-outcome.ts": "8e599c2a0b7b2fc1772892d89ef51346eb88b77371bf458074b8f1da6f96aea7",
 		"apps/backend/src/modules/wifi/wifi-hotspot-types.ts": "b7d3db6ad7d240419f4981f41419c26b271d4cd8fba51c80afa8ec09028846fb",
-		"apps/backend/src/modules/wifi/wifi-interfaces.ts": "0f10268e42f1bf5b45f93a2e75d6256082b763a0a7fd6ed0544ab84fccfe12ce",
-		"apps/backend/src/modules/wifi/wifi.ts": "7e40b4dfdb8736c4b02486c97a740d73d565b5adc6b7194a0f22b67b458e04c9",
+		"apps/backend/src/modules/wifi/wifi-interfaces.ts": "4c8fa7d733737b0cbb2bcf7e8e8dd7abd24ba6c7052e250ed38220b09af3b508",
+		"apps/backend/src/modules/wifi/wifi.ts": "be716841a0c891c52da8ce4d22426e228d340866a1ef5329d2e69b8c126801a5",
 		"apps/backend/src/rpc/compat.ts": "72b36615b97ab0a66ff668280a088fcef088de4dbf9c4546bd8694bf0373969c",
 		"apps/backend/src/rpc/config-broadcast.ts": "57ee4d91c4ebc82e7351c448b3b4f7ecb2e9951f610c4b1005a7b9903a0ba974",
 		"apps/backend/src/rpc/procedures/network.procedure.ts": "a44dfdcbe37ac32f9c65392671072332b072e50b841344e13dc467954d207640",
@@ -20115,12 +20327,12 @@
 		"packages/rpc/src/schemas/relay.schema.ts": "75c9b2c3e5fe91e86fc9a57280c597f9590e35ce2c1a6739c3af6ba4a22453f5",
 		"packages/rpc/src/schemas/sources-visibility.schema.ts": "254330ea41e6a19f57b8f1959e1bec7f996d7283dc7deb75f740fcbed4659313",
 		"packages/rpc/src/schemas/sources.schema.ts": "7ba666e38cfd64c5627aa8d5bbf7013bec162ae43f9c4dcdfb7cbe3c7f75eb88",
-		"packages/rpc/src/schemas/status.schema.ts": "9d15b1c01973d3aaba645ef2cca338a5d06eec61190250f76e6c38455f5179aa",
-		"packages/rpc/src/schemas/streaming.schema.ts": "fabf55fc0fbaf7a3b07d19201564cc747bc5a19a4c4e8a6622c74530b8086467",
+		"packages/rpc/src/schemas/status.schema.ts": "2d957e30a2acca336931bc3d6c08697e55a04a8fc7850afc130e5b90a939ab72",
+		"packages/rpc/src/schemas/streaming.schema.ts": "ed727f12f6295306f02aa5d2dca0a8154ee70435267d2c4c671bfbaf92f3783a",
 		"packages/rpc/src/schemas/system.schema.ts": "4e49336d181f1f6638e6c053e0fd83e28caeea7d70bf69041ac6d001260ef9c3",
 		"packages/rpc/src/schemas/update-orchestrator.schema.ts": "ac5e6859c7723d4381f1502246d9778262c663d80d06b5b2eb5aaf1796da5613",
 		"packages/rpc/src/schemas/usb-devices.schema.ts": "0d840933a0d31877d51fd2bf6b91469ec890e96103714c2ee9bf4aaa539cdb7c",
 		"packages/rpc/src/schemas/usb-helper.schema.ts": "08cbf5027f8a0b6ce74de10472ba28efacdd2dfb873846b7eaacf5aaa28713a0",
-		"packages/rpc/src/schemas/wifi.schema.ts": "534af056676dd8aacb0fb9bc6496b1f6714446b9c289028b16bce7c9f33bd20b"
+		"packages/rpc/src/schemas/wifi.schema.ts": "c2c949e08227d7be2ee3ce9b6bd2db9006df222c2934336ac32c6cf7bb89a8ff"
 	}
 }

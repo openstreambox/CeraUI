@@ -177,6 +177,10 @@ const rollupLabel = $derived(
 // failing subsystem and a short detail (e.g. "1 of 3 links down"). Surfaced as a
 // secondary label so an operator sees WHY at a glance, not just the dot.
 const healthReason = $derived(rollup && rollup.state !== 'healthy' ? rollup.reason : undefined);
+// The backend's detail is English; the receiver cause has a localized line.
+const healthReasonText = $derived(
+	healthReason?.component === 'receiver' ? m["notifications.streamHealthReceiverUnreachable"]() : healthReason?.detail,
+);
 
 // SoC telemetry — temp / voltage / current, already parsed by the store
 // (parseSensorNumber / parseVolts / parseCurrentAmps). Each value routes
@@ -415,9 +419,9 @@ $effect(() => {
 						<span
 							data-testid="stream-health-reason"
 							class="text-muted-foreground max-w-[9rem] min-w-0 truncate text-[0.7rem] leading-tight font-medium lg:max-w-[14rem]"
-							title={healthReason.detail}
+							title={healthReasonText}
 						>
-							{healthReason.detail}
+							{healthReasonText}
 						</span>
 					{/if}
 				</span>
@@ -590,7 +594,7 @@ $effect(() => {
 							<p class="text-muted-foreground text-xs" data-testid="hud-last-seen">{m["hud.lastSeen"]()} {streamingLastSeen}</p>
 						{/if}
 					{:else if rollup && healthReason}
-						<p class="text-status-warning text-xs" data-testid="stream-health-reason-detail">{healthReason.detail}</p>
+						<p class="text-status-warning text-xs" data-testid="stream-health-reason-detail">{healthReasonText}</p>
 					{/if}
 				</div>
 
