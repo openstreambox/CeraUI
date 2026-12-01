@@ -48,6 +48,13 @@ export interface UplinkHealthRuntimeCoreDeps {
 	readonly notify?: (records: readonly UplinkHealthRecord[]) => void;
 	/** The name's netdev lifetime; a probe issued in another lifetime is dropped. */
 	readonly lifetime?: (iface: string) => number | undefined;
+	/**
+	 * Captures the netdev now holding the name; a probe answers only for the
+	 * netdev it was issued on, even before the netif poll sees a replacement.
+	 */
+	readonly capture?: (iface: string) => () => boolean;
+	/** Whether a probe failed because its netdev was replaced; that probe is dropped. */
+	readonly replaced?: (error: unknown) => boolean;
 	/** Subscribes to netdev retirements; called on first tick, released on dispose. */
 	readonly onRetired?: (listener: (iface: string) => void) => () => void;
 	/** Forgets per-name publication state for a retired netdev. */
@@ -58,6 +65,10 @@ export class UplinkHealthRuntimeCore {
 	readonly #engine: UplinkHealthEngine;
 	readonly #deps: UplinkHealthRuntimeCoreDeps;
 	#lastJson = "";
+	// The sender ingestion current when a name's netdev retired. That and any
+	// earlier ingestion predate the netdev now holding the name. Ingestions are
+	// compared by identity, never by clock value, so a stepped clock cannot reorder them.
+	readonly #retiredIngestion = new Map<string, number | undefined>();
 	readonly #recentNaks = new Map<
 		string,
 		{
@@ -99,6 +110,7 @@ export class UplinkHealthRuntimeCore {
 		);
 		this.#unsubscribeRetirement ??= this.#deps.onRetired?.((iface) => {
 			this.#deps.retired?.(iface);
+			this.#retiredIngestion.set(iface, this.#deps.telemetry()?.lastReadMs);
 			queueMicrotask(() => this.#publishIfChanged());
 		});
 		const round = ++this.#round;
@@ -134,6 +146,13 @@ export class UplinkHealthRuntimeCore {
 				this.#samples.get(candidate.name)?.generation,
 			]),
 		);
+		// A probe answers for the netdev it was issued on, even before the netif poll sees a replacement.
+		const netdevs = new Map(
+			active.map((candidate) => [
+				candidate.name,
+				this.#deps.capture?.(candidate.name),
+			]),
+		);
 		// Candidate addresses are primitive snapshots, independent of the mutable
 		// netif entries. A newer observation or completed tick owns later evidence;
 		// merely starting another slow round must not starve current probes.
@@ -146,6 +165,7 @@ export class UplinkHealthRuntimeCore {
 					this.#samples.get(candidate.name)?.generation &&
 				this.#samples.get(candidate.name)?.lifetime ===
 					this.#deps.lifetime?.(candidate.name) &&
+				(netdevs.get(candidate.name)?.() ?? true) &&
 				(entry?.ip ?? entry?.ipv6) === candidate.ip &&
 				this.#deps.exclusionReason(entry) === undefined
 			);
@@ -161,6 +181,10 @@ export class UplinkHealthRuntimeCore {
 			const target = await this.#deps.resolveTarget(family);
 			if (target !== undefined) targets.set(family, target);
 		}
+		const observed: Array<{
+			candidate: ProbeCandidate;
+			outcome: UplinkHealthOutcome;
+		}> = [];
 		if (targets.size > 0) {
 			for (
 				let offset = 0;
@@ -175,26 +199,38 @@ export class UplinkHealthRuntimeCore {
 							targets.has(candidate.ip.includes(":") ? 6 : 4),
 					);
 				const outcomes = await Promise.all(
-					batch.map((candidate) =>
-						this.#deps.probe(
-							candidate,
-							targets.get(candidate.ip.includes(":") ? 6 : 4) as string,
-						),
-					),
+					batch.map(async (candidate) => {
+						try {
+							// Check in the dispatch turn, after the target awaits.
+							if (!isCurrent(candidate)) return undefined;
+							return await this.#deps.probe(
+								candidate,
+								targets.get(candidate.ip.includes(":") ? 6 : 4) as string,
+							);
+						} catch (error) {
+							if (this.#deps.replaced?.(error)) return undefined;
+							throw error;
+						}
+					}),
 				);
 				for (const [index, candidate] of batch.entries()) {
-					if (!isCurrent(candidate)) continue;
-					this.#observe(
-						{
-							iface: candidate.name,
-							...this.#deps.identity(candidate.name),
-							outcome: outcomes[index] ?? "failure",
-							now,
-						},
-						round,
-					);
+					const outcome = outcomes[index];
+					if (outcome) observed.push({ candidate, outcome });
 				}
 			}
+		}
+		// A later batch can await after an earlier one finishes. Check both at publication.
+		for (const { candidate, outcome } of observed) {
+			if (!isCurrent(candidate)) continue;
+			this.#observe(
+				{
+					iface: candidate.name,
+					...this.#deps.identity(candidate.name),
+					outcome,
+					now,
+				},
+				round,
+			);
 		}
 		this.#completedRound = Math.max(this.#completedRound, round);
 		const current = this.#deps.interfaces();
@@ -282,6 +318,12 @@ export class UplinkHealthRuntimeCore {
 		for (const link of telemetry.links) {
 			// Stale sender rows must not recreate pruned missing history.
 			if (!this.#deps.interfaces()[link.iface]) continue;
+			// Until a later ingestion arrives the link is probed actively instead.
+			if (this.#retiredIngestion.has(link.iface)) {
+				if (this.#retiredIngestion.get(link.iface) === telemetry.lastReadMs)
+					continue;
+				this.#retiredIngestion.delete(link.iface);
+			}
 			// Down paths need active recovery; passive degradation resets the streak.
 			if (this.#engine.get(link.iface)?.state === "down") continue;
 			passive.add(link.iface);
