@@ -249,6 +249,10 @@ let softwareUpdateRecoveryRetryTimer: ReturnType<typeof setTimeout> | undefined;
 const SOFTWARE_UPDATE_RECOVERY_RETRY_MS = 3_000;
 const APT_REFRESH_TIMEOUT_MS = 5 * oneMinute;
 const APT_DISCOVERY_TIMEOUT_MS = 2 * oneMinute;
+// One local `apt-cache policy` read of an offered package for the CeraLive
+// notice: a read that stalls this long is no proof, and Install waits on the
+// check, so it is kept short.
+const CERALIVE_POLICY_READ_TIMEOUT_MS = 15_000;
 // A backstop only: apt's own per-connection timeouts end a stalled fetch first.
 const APT_DOWNLOAD_TIMEOUT_MS = 60 * oneMinute;
 
@@ -826,6 +830,7 @@ async function getCapableUpdateSize(
 					keptBackNames(simulation.stdout),
 					result.withheld,
 				),
+				(argv) => runAptCommand(argv, CERALIVE_POLICY_READ_TIMEOUT_MS),
 			);
 		return null;
 	} catch (error) {
@@ -1175,6 +1180,7 @@ async function getSoftwareUpdateSize(
 				refresh,
 				(argv) => runAptCommand(argv, APT_DISCOVERY_TIMEOUT_MS),
 			),
+			(argv) => runAptCommand(argv, CERALIVE_POLICY_READ_TIMEOUT_MS),
 		);
 
 	return null;

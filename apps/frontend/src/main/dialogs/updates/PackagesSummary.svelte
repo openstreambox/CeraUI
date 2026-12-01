@@ -92,15 +92,14 @@ const preflightMessage = $derived(
 	preflightFailed === undefined ? undefined : PREFLIGHT_REASON_COPY[preflightFailed.preflight_reason](),
 );
 
-// One muted line, and only when the answer is not the ordinary healthy one. A
-// captive portal outranks the family verdict: it explains WHY neither reached.
+// One muted line, and only for a sign-in page: it explains why the repositories
+// did not answer. Which address family answered is a connection detail, shown
+// in the Update connection section, not part of this result.
 const reachabilityMessage = $derived.by(() => {
 	if (reachability === undefined) return undefined;
 	if (reachability.ipv4 === 'captive' || reachability.ipv6 === 'captive') {
 		return m["settings.updates.reachability.captivePortal"]();
 	}
-	if (reachability.used === 'ipv4') return m["settings.updates.reachability.ipv4Only"]();
-	if (reachability.used === 'ipv6') return m["settings.updates.reachability.ipv6Only"]();
 	return undefined;
 });
 
