@@ -161,7 +161,7 @@ async function openNetwork(page: Page, locale: string, throughput = 0, collision
 	await expect(page.getByTestId('bluetooth-device')).toBeVisible();
 	await expect(page.getByText(HOTSPOT_SSID).first()).toBeVisible();
 	await expect(page.getByTestId('sharing-uplinks')).toBeVisible();
-	await expect(page.getByText(UPLINK_NAME)).toBeVisible();
+	await expect(page.getByTestId('sharing-uplinks').getByText(UPLINK_NAME)).toBeVisible();
 	await page.evaluate(() => document.fonts.ready.then(() => undefined));
 }
 
