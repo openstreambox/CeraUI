@@ -216,19 +216,17 @@ function readAssignment(
 	if (text.startsWith('\\"', start)) {
 		const close = escapedQuoteClose(text, start + 2);
 		let end = close.end;
-		if (uri && close.closed)
+		// A value that didn't close at its own level (a bare or evenly escaped
+		// quote came first) can't be told apart from one with a stray quote in
+		// it, so it is masked on to the next delimiter, like a URI value is.
+		if (uri || !close.closed)
 			while (end < text.length && !delimiter.test(end)) end++;
 		const content = text.slice(start + 2, close.closed ? close.end - 2 : end);
 		if (close.closed && end === close.end && MASKED_VALUE.test(content))
 			return end;
 		spans.push({
 			...sourceOf(view, start, end),
-			marker:
-				close.closed && end === close.end
-					? `\\"${marker}\\"`
-					: close.closed
-						? marker
-						: `\\"${marker}`,
+			marker: close.closed && end === close.end ? `\\"${marker}\\"` : marker,
 		});
 		return end;
 	}

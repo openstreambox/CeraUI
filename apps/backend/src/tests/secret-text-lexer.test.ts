@@ -204,6 +204,20 @@ describe("secret text lexer", () => {
 		);
 	});
 
+	test("an escaped-quoted value that doesn't close at its level is masked to the delimiter", () => {
+		for (const text of [
+			String.raw`srt://f?token=\"head"${SECRET}&mode=caller`,
+			String.raw`cfg ssh_pass=\"head"${SECRET}\" end`,
+			String.raw`srt://f?token=\"head\\"${SECRET}&mode=caller`,
+		]) {
+			const out = mask(text);
+			expect(out).not.toContain(SECRET.slice(0, 6));
+		}
+		expect(
+			mask(String.raw`srt://f?token=\"head"${SECRET}&mode=caller`),
+		).toEndWith("&mode=caller");
+	});
+
 	test("JSON-only rules leave key= assignments to the caller", () => {
 		const jsonOnly = { ...RULES, assignments: false };
 		expect(
