@@ -577,6 +577,20 @@ describe("SharingSection — an uplink is a DEVICE, keyed on its interface", () 
 		expect(name?.className).not.toContain("font-mono");
 	});
 
+	it("names a link with the shared link name when one is given", () => {
+		const { container } = mount({
+			uplinks: uplinks({ iface: "wwan0", displayName: "Quectel RM520N-GL" }),
+			linkName: (iface: string) =>
+				iface === "wwan0" ? "T-Mobile · RM520N" : iface,
+		});
+		expect(q(container, "sharing-uplink-name-wwan0")?.textContent?.trim()).toBe(
+			"T-Mobile · RM520N",
+		);
+		expect(
+			q(container, "sharing-uplink-iface-wwan0")?.textContent?.trim(),
+		).toBe("wwan0");
+	});
+
 	it("keeps the raw-ifname row byte-identical when no name was resolved", () => {
 		const named = mount({
 			uplinks: uplinks({ iface: "eth0", kind: "ethernet", displayName: "X" }),
