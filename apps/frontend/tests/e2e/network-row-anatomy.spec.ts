@@ -173,7 +173,8 @@ async function atWidth(page: Page, width: number, height = 800): Promise<void> {
 		await Promise.all(
 			document
 				.getAnimations()
-				.filter((a) => a instanceof CSSTransition)
+				// A transition inside a closed <details> never runs: Chromium skips rendering there.
+				.filter((a) => a instanceof CSSTransition && (a.effect as KeyframeEffect | null)?.target?.checkVisibility() !== false)
 				.map((a) => a.finished.catch(() => undefined)),
 		);
 	});
@@ -244,6 +245,8 @@ function truncatedText(): string[] {
 		const cs = getComputedStyle(el);
 		// A 1px clip is a visually hidden copy (`sr-only`), not a cut-off name.
 		if (cs.display === 'none' || cs.visibility === 'hidden' || el.clientWidth <= 1) continue;
+		// Content folded inside a closed <details> is not on screen, whatever width it measures.
+		if (!el.checkVisibility()) continue;
 		if (el.scrollWidth <= el.clientWidth + 1 || cs.overflowX === 'visible') continue;
 		const full = (el.textContent ?? '').trim();
 		if (full === '') continue;
@@ -431,6 +434,8 @@ test('German totals and controls stay inside their cards with real throughput', 
 });
 
 test('names stay whole across the destination at 320 and 390 px', async ({ authedPage: page }) => {
+	// Six locales, each a reload and two widths: 27 s of the default 30 s on a quiet workstation.
+	test.setTimeout(60_000);
 	const violations: string[] = [];
 	for (const locale of ['en', 'de', 'ar', 'fr', 'pt-BR', 'ja']) {
 		await openNetwork(page, locale);
