@@ -155,11 +155,16 @@ function tokenQuote(text: string, index: number): string | undefined {
 function escapedQuoteClose(
 	text: string,
 	from: number,
+	lenient = false,
 ): { readonly end: number; readonly closed: boolean } {
 	let index = from;
 	while (index < text.length) {
 		const char = text[index];
-		if (char === '"') return { end: index, closed: false };
+		if (char === '"') {
+			if (!lenient) return { end: index, closed: false };
+			index++;
+			continue;
+		}
 		if (char !== "\\") {
 			index++;
 			continue;
@@ -168,7 +173,11 @@ function escapedQuoteClose(
 		while (text[index + run] === "\\") run++;
 		const after = index + run;
 		if (text[after] === '"') {
-			if (run % 2 === 0) return { end: after, closed: false };
+			if (run % 2 === 0) {
+				if (!lenient) return { end: after, closed: false };
+				index = after + 1;
+				continue;
+			}
 			if (((run - 1) / 2) % 2 === 0) return { end: after + 1, closed: true };
 			index = after + 1;
 			continue;
@@ -218,7 +227,23 @@ function readAssignment(
 		let end = close.end;
 		// A value that didn't close at its own level (a bare or evenly escaped
 		// quote came first) can't be told apart from one with a stray quote in
-		// it, so it is masked on to the next delimiter, like a URI value is.
+		// it: it is masked on to whichever comes later, the next delimiter or a
+		// closing escaped quote further on (`\"head" tail\"`).
+		if (!close.closed) {
+			const later = escapedQuoteClose(text, start + 2, true);
+			if (later.closed) end = later.end;
+			else {
+				// No close anywhere: whitespace may be inside the value too, so it
+				// runs to the next URI parameter or fragment, or in prose to the
+				// end of the line.
+				const stops = (at: number) =>
+					text[at] === "\n" ||
+					(uri &&
+						(text[at] === "#" ||
+							(text[at] === "&" && endsValue(text, at, true))));
+				while (end < text.length && !stops(end)) end++;
+			}
+		}
 		if (uri || !close.closed)
 			while (end < text.length && !delimiter.test(end)) end++;
 		const content = text.slice(start + 2, close.closed ? close.end - 2 : end);

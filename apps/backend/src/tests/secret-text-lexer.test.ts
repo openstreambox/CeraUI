@@ -209,6 +209,9 @@ describe("secret text lexer", () => {
 			String.raw`srt://f?token=\"head"${SECRET}&mode=caller`,
 			String.raw`cfg ssh_pass=\"head"${SECRET}\" end`,
 			String.raw`srt://f?token=\"head\\"${SECRET}&mode=caller`,
+			String.raw`cfg ssh_pass=\"head" ${SECRET}\" end`,
+			String.raw`srt://f?token=\"head" ${SECRET}&mode=caller`,
+			String.raw`cfg ssh_pass=\"head\\" ${SECRET}\" end`,
 		]) {
 			const out = mask(text);
 			expect(out).not.toContain(SECRET.slice(0, 6));
