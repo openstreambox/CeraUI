@@ -20037,7 +20037,7 @@
 	],
 	"dependencies": {
 		"apps/backend/src/helpers/config-schemas.ts": "84c9b39445b1be1e6a9e01c7db81b7ac4b6e8c1ab7eb4fba90ba7294f1558622",
-		"apps/backend/src/main.ts": "fef1a457357bd90fb8dbd4c3dff66b32258eb5234f6f5f7f541e0f1b197b2ab9",
+		"apps/backend/src/main.ts": "15d4f35088b68efeb511e18ecb2a80703bd4a2adc098c862b80c1d1292bfa7c2",
 		"apps/backend/src/mocks/mock-service.ts": "a63bd3928b5eb26f0532d574ddf45b1930b6608267f659c16f05b389fe4ce7f4",
 		"apps/backend/src/mocks/providers/streaming.ts": "75b66fd2f9522b848218dba5f0338473434c0837c5878bab5d3747c12177c925",
 		"apps/backend/src/mocks/scenario-control.ts": "3eb585b206dc2ed1a2db94313deb3deb0dda251addfc332e9327bcd147c31893",
@@ -20051,7 +20051,7 @@
 		"apps/backend/src/modules/modems/modems-state.ts": "1491f89df400f4e0823daf4ab6e954764699ce71a1da7f3258877f67a26d9c5e",
 		"apps/backend/src/modules/network/ethernet-role-outcome.ts": "e6f3bcb3746f67c700a5618c9ee5a07cbeadce140f83bafd85f1c9429e440a70",
 		"apps/backend/src/modules/network/network-ingest.ts": "17351904bfccff43d6667cf220979afd7e0f8597c60ee4ed851fbd005f25a423",
-		"apps/backend/src/modules/network/network-interfaces.ts": "d9dd8776e09bd912bf54ea13ca496129279c862b44ea7fad267b5eb456742faa",
+		"apps/backend/src/modules/network/network-interfaces.ts": "31bf9af7a21cd534236a88c00fd9512ff93f8382fc97114cbc2b017e3fb36e4c",
 		"apps/backend/src/modules/network/sharing-diag/status.ts": "5c9a70f6835a348e4316a66a51f8af3dfa9c97ffca6cdea3235fd5872a493ef1",
 		"apps/backend/src/modules/network/uplink-health/model.ts": "2221782a8312e2ffddc545a6f4434e62cf53d0f82948d49987a5a9263fe60d26",
 		"apps/backend/src/modules/network/uplink-health/runtime.ts": "558a1eb265a8f3cbc12e3b0d36c8f85e8635573da259f47182681d68fbc6f62d",
