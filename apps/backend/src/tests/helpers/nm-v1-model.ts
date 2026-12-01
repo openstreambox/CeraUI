@@ -215,6 +215,8 @@ export interface ModelClientIface {
 	rejectSet: boolean;
 	/** `CurrentNetwork` when set; otherwise the first network, or "/". */
 	current?: string;
+	/** Runs once, right after the next `CurrentNetwork` read. */
+	afterCurrentRead?: () => void;
 }
 
 export interface PendingRoam {
@@ -403,6 +405,7 @@ export class NmV1Model {
 				[`${WPA_PATH}/Networks/${this.nextNetwork++}`, null],
 			]);
 			c.state = at === null ? "disconnected" : "completed";
+			c.current = at === null ? "/" : undefined;
 			this.kernel.set(
 				d.iface,
 				at === null
@@ -461,6 +464,7 @@ export class NmV1Model {
 	/** The client roams on its own: a new association, no version bump. */
 	selfRoam(d: ModelDevice, bssid: string): void {
 		this.clientOf(d).state = "completed";
+		this.clientOf(d).current = undefined;
 		this.now += 50;
 		this.kernel.set(d.iface, [
 			{ mac: bssid, authorized: true, tdls: false, assocAt: this.now },
@@ -481,6 +485,7 @@ export class NmV1Model {
 		this.now += 50;
 		e.assocAt = this.now;
 		this.clientOf(d).state = "completed";
+		this.clientOf(d).current = undefined;
 	}
 
 	linkLoss(d: ModelDevice): void {
@@ -857,11 +862,13 @@ export class NmV1Model {
 				return { signature: "", body: [variant("b", c.scanning)] };
 			if (name === "Networks")
 				return { signature: "", body: [variant("ao", [...c.networks.keys()])] };
-			if (name === "CurrentNetwork")
-				return {
-					signature: "",
-					body: [variant("o", c.current ?? [...c.networks.keys()][0] ?? "/")],
-				};
+			if (name === "CurrentNetwork") {
+				const current = c.current ?? [...c.networks.keys()][0] ?? "/";
+				const after = c.afterCurrentRead;
+				c.afterCurrentRead = undefined;
+				after?.();
+				return { signature: "", body: [variant("o", current)] };
+			}
 		}
 		for (const cl of this.clients.values())
 			if (

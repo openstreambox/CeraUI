@@ -1056,6 +1056,50 @@ describe("bindings and barriers", () => {
 		expect((await next.sample(s)).ok).toBe(true);
 	});
 
+	test("a client network gone under a kept activation ends the barrier", async () => {
+		for (const gone of ["network", "client"] as const) {
+			const { act, nm, radio } = setup();
+			const s = await bound(act);
+			const sent = await act.write(
+				s,
+				{ kind: "lock" },
+				await sampled(act, s),
+				() => true,
+			);
+			if (!sent.ok) throw new Error(sent.reason);
+			await sent.write.reply;
+			expect(await act.release(sent.write)).toBe(false);
+			if (gone === "network") nm.clientOf(radio).networks.delete(s.network);
+			else nm.restartClientKeepingActivation(radio);
+			expect(radio.active).toBe(s.activeConnection);
+			expect(await act.release(sent.write)).toBe(true);
+			act.dispose();
+		}
+	});
+
+	test("a client network replaced while the current one is read is not bound", async () => {
+		const { act, nm, radio } = setup();
+		nm.linkLoss(radio);
+		const c = nm.clientOf(radio);
+		c.afterCurrentRead = () => {
+			c.networks = new Map([[`${radio.client}/Networks/9`, null]]);
+		};
+		expect(await act.bind(RADIO)).toMatchObject({
+			ok: false,
+			reason: "client-network-unknown",
+		});
+	});
+
+	test("a radio that rejoins after a link loss reads its network as current again", async () => {
+		const { act, nm, radio } = setup();
+		nm.linkLoss(radio);
+		nm.startAttempt(radio, O);
+		nm.finishAttempt(radio);
+		expect(nm.clientOf(radio).current).toBeUndefined();
+		const s = await bound(act);
+		expect((await sampled(act, s)).k1).toHaveLength(1);
+	});
+
 	test("reads through an old binding end after a reconnect", async () => {
 		const { act, nm } = setup();
 		const ended = async (s: Station) => {

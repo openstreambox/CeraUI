@@ -204,20 +204,23 @@ actuator is two files:
   by sysfs ifindex, permanent MAC, active connection and the client's one
   network, which must be its current network or, after a link loss under a
   kept activation, no current network at all (so an owned lock can still be
-  cleared). A reconnect of the bus connection ends every binding, reads
-  included, until the next bind reads NetworkManager's instance again. It
-  refuses a
+  cleared), and the same before and after that read. With no current network
+  the bind cannot tell NetworkManager's network from a sole replacement; the
+  sample's mismatch and the confirmation's takeover rules still apply to it.
+  A reconnect of the bus connection ends every binding, reads included,
+  until the next bind reads NetworkManager's instance again. It refuses a
   second BSSID write on a radio until the first one's outcome has been read,
-  or a live read shows that activation gone (`release`); a client network
-  torn down under a kept activation does not end it. Fences are outside
-  that barrier: each is a compare-and-swap on the version it read, so at most
-  one of them and the request commits. The send step runs the caller's
-  re-check and the `Reapply` without awaiting in between. A tick counts only
-  when the counter's next read shows the same activation and that tick's
-  marker. A later `Reapply` of the counter that keeps the marker would also
-  pass; its id was still issued before the send, which is all the proof
-  needs from P. Owned-file updates, and the read of the file for a new
-  NetworkManager instance, run one at a time.
+  or a live read shows that activation or the client network it was meant
+  for gone (`release`). `Reapply` is a compare-and-swap on the version it
+  read, so a write still queued and the next one cannot both commit on one
+  version. Fences are outside that barrier: each is a compare-and-swap on
+  the version it read, so at most one of them and the request commits. The
+  send step runs the caller's re-check and the `Reapply` without awaiting in
+  between. A tick counts only when the counter's next read shows the same
+  activation and that tick's marker. A later `Reapply` of the counter that
+  keeps the marker would also pass; its id was still issued before the send,
+  which is all the proof needs from P. Owned-file updates, and the read of
+  the file for a new NetworkManager instance, run one at a time.
 
 It runs only on the fork's `network-manager` package (`+ceralive.N`, read
 from dpkg's status, held or not, because the bus `Version` is upstream's

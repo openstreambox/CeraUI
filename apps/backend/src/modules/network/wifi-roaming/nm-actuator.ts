@@ -255,6 +255,10 @@ export type Sent<T> =
 /** A sent BSSID write: the wire values and its reply. */
 export interface PendingWrite extends SentWrite {
 	readonly device: string;
+	/** The client, its interface and the network the write is meant for. */
+	readonly client: string;
+	readonly clientInterface: string;
+	readonly network: string;
 	/** The admission's association (O, T0), for a lock or move. */
 	readonly origin: AdmittedWrite["origin"];
 	readonly reply: Promise<ReplyOutcome>;
@@ -634,13 +638,22 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 			);
 			// After a link loss the client has no current network ("/") while
 			// NetworkManager keeps the activation; it still binds, so an owned
-			// lock can be cleared. Another current network cannot.
+			// lock can be cleared. Another current network cannot, nor a
+			// network list that changed around the read.
 			const current = await clientGet(
 				client,
 				clientInterface,
 				"currentNetwork",
 			);
-			if (networks.length !== 1 || (current !== "/" && current !== networks[0]))
+			const again = asPaths(
+				await clientGet(client, clientInterface, "networks"),
+			);
+			if (
+				networks.length !== 1 ||
+				again.length !== 1 ||
+				again[0] !== networks[0] ||
+				(current !== "/" && current !== networks[0])
+			)
 				return failed("client-network-unknown");
 			const after = await getAll(at, device, NM_DEVICE);
 			if (
@@ -922,6 +935,9 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 			seq,
 			p,
 			device: s.device,
+			client: s.client,
+			clientInterface: s.clientInterface,
+			network: s.network,
 			origin: admitted.origin,
 			reply,
 		};
@@ -957,11 +973,27 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 				if (f.ok || f.reason !== "teardown") return false;
 				now = null;
 			}
-			if (now === w.activeConnection) return false;
+			if (now === w.activeConnection && !(await clientGone(w))) return false;
 			if (barrier.get(w.device) === w) barrier.delete(w.device);
 			return true;
 		} catch {
 			return false;
+		}
+	}
+
+	/**
+	 * The client network the write was meant for is gone: another client
+	 * process, or the network left its interface. A failed read is not.
+	 */
+	async function clientGone(w: PendingWrite): Promise<boolean> {
+		try {
+			if ((await nameOwner(CLIENT_SERVICE)) !== w.client) return true;
+			return !asPaths(
+				await clientGet(w.client, w.clientInterface, "networks"),
+			).includes(w.network);
+		} catch (e) {
+			const f = busFailure(e);
+			return !f.ok && f.reason === "teardown";
 		}
 	}
 
