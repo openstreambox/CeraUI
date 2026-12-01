@@ -1307,7 +1307,9 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	[
 		"update-orchestrator: clearing a refused install's pending list failed; the package check waits",
 	],
-	["update-orchestrator: clearing a refused launch's pending list failed"],
+	[
+		"update-orchestrator: clearing a refused launch's pending list failed; the install is queued again once it is cleared",
+	],
 	[
 		"update-orchestrator: commit-stage probe failed; refusing the stream start rather than stopping the install",
 	],
