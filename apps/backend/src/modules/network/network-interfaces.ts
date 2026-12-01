@@ -872,11 +872,17 @@ function isNetifDownState(state: string): boolean {
 
 function isNetifRosterName(name: string): boolean {
 	return (
-		Boolean(name) &&
-		name !== "lo" &&
-		!/^(?:docker|l4tbr)/.test(name) &&
-		!isToolCreatedWifiIfname(name)
+		Boolean(name) && !isNonUplinkIfname(name) && !isToolCreatedWifiIfname(name)
 	);
+}
+
+/**
+ * Interfaces that are never uplinks: loopback, container bridges, and VPN
+ * tunnels (`tailscale0` when tailscaled runs in kernel mode). A tunnel carries
+ * traffic only to its private network, so bonding over it would break streams.
+ */
+export function isNonUplinkIfname(name: string): boolean {
+	return name === "lo" || /^(?:docker|l4tbr|tailscale)/.test(name);
 }
 
 /**
