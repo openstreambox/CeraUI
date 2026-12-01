@@ -531,6 +531,14 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 			return null;
 		}
 		const next: NmInstance = { name, process: `${pid}:${start}`, bootId };
+		// Behind any owned-file update still running for an older instance,
+		// so that update cannot put its file back over this one.
+		await loadOwned(next);
+		if (epoch !== startEpoch) {
+			nm = null;
+			nmUnder = "";
+			return null;
+		}
 		if (known === null || !sameInstance(known, next)) {
 			barrier.clear();
 			lastScan.clear();
@@ -538,14 +546,26 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 		nm = next;
 		known = next;
 		nmUnder = `${startEpoch}\n${name}`;
-		if (ownedFile === null || !sameInstance(ownedFile.nm, next)) {
+		return nm;
+	}
+
+	/** The owned file for this instance, read once, in the update queue. */
+	function loadOwned(next: NmInstance): Promise<void> {
+		return queueOwned(async () => {
+			if (ownedFile !== null && sameInstance(ownedFile.nm, next)) return;
 			const file = parseOwned(await deps.owned.read());
 			ownedFile =
 				file !== null && sameInstance(file.nm, next)
 					? file
 					: { nm: next, devices: {} };
-		}
-		return nm;
+		});
+	}
+
+	/** Runs one owned-file step after the previous one, failed or not. */
+	function queueOwned(step: () => Promise<void>): Promise<void> {
+		const run = ownedQueue.then(step);
+		ownedQueue = run.catch(() => undefined);
+		return run;
 	}
 
 	function failed<T>(reason: Failure, detail?: string): Result<T> {
@@ -612,11 +632,15 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 			const networks = asPaths(
 				await clientGet(client, clientInterface, "networks"),
 			);
-			if (
-				networks.length !== 1 ||
-				(await clientGet(client, clientInterface, "currentNetwork")) !==
-					networks[0]
-			)
+			// After a link loss the client has no current network ("/") while
+			// NetworkManager keeps the activation; it still binds, so an owned
+			// lock can be cleared. Another current network cannot.
+			const current = await clientGet(
+				client,
+				clientInterface,
+				"currentNetwork",
+			);
+			if (networks.length !== 1 || (current !== "/" && current !== networks[0]))
 				return failed("client-network-unknown");
 			const after = await getAll(at, device, NM_DEVICE);
 			if (
@@ -663,8 +687,11 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 	}
 
 	async function applied(s: Station): Promise<Result<Applied>> {
+		if (!stillBound(s)) return failed("teardown", "binding changed");
 		try {
-			return await appliedOn(s.nm.name, s.device, s.activeConnection);
+			const r = await appliedOn(s.nm.name, s.device, s.activeConnection);
+			if (!stillBound(s)) return failed("teardown", "binding changed");
+			return r;
 		} catch (e) {
 			return busFailure(e);
 		}
@@ -729,6 +756,7 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 	}
 
 	async function client(s: Station): Promise<Result<ClientView>> {
+		if (!stillBound(s)) return failed("teardown", "binding changed");
 		try {
 			const state = asString(
 				await clientGet(s.client, s.clientInterface, "state"),
@@ -737,6 +765,7 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 			const scanning = await clientGet(s.client, s.clientInterface, "scanning");
 			if (state === null || back === undefined || typeof scanning !== "boolean")
 				return failed("unreadable", "client");
+			if (!stillBound(s)) return failed("teardown", "binding changed");
 			return { ok: true, value: { state, readback: back, scanning } };
 		} catch (e) {
 			return busFailure(e);
@@ -964,6 +993,7 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 		} catch (e) {
 			return busFailure(e);
 		}
+		if (!stillBound(s)) return failed("teardown", "binding changed");
 		// A takeover A1 already shows stands whatever the later reads do.
 		const early = takenOver(w, proven, a1);
 		const takeover = (): Result<ConfirmRead> => ({
@@ -986,6 +1016,8 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 		} catch (e) {
 			return early ? takeover() : busFailure(e);
 		}
+		if (!stillBound(s))
+			return early ? takeover() : failed("teardown", "binding changed");
 		return {
 			ok: true,
 			value: {
@@ -1071,7 +1103,7 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 		s: Station,
 		change: (devices: OwnedFile["devices"]) => OwnedFile["devices"] | null,
 	): Promise<void> {
-		const run = ownedQueue.then(async () => {
+		return queueOwned(async () => {
 			if (ownedFile === null || !sameInstance(ownedFile.nm, s.nm))
 				throw new Error("owned file of another NetworkManager instance");
 			const devices = change({ ...ownedFile.devices });
@@ -1080,9 +1112,6 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 			await deps.owned.write(serializeOwned(next));
 			ownedFile = next;
 		});
-		// The next update waits for this one, failed or not.
-		ownedQueue = run.catch(() => undefined);
-		return run;
 	}
 
 	async function accessPoints(s: Station): Promise<AccessPointRead[] | null> {

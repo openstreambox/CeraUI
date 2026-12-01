@@ -423,12 +423,6 @@ export interface Classified {
 }
 
 /**
- * What one sample shows. `settled(L, lock)` needs all five reads to agree:
- * the same single authorized association in K1 and K2, the same version id
- * in A1 and A2, the client `completed`, and its read-back equal to the
- * applied BSSID. A mismatched station never satisfies it.
- */
-/**
  * A bracketed read (A1 and A2 on one version id) whose applied BSSID the
  * client does not hold; null when the client read is missing.
  */
@@ -443,6 +437,12 @@ export function readMismatch(
 	return bracketed && a1.bssid !== readback;
 }
 
+/**
+ * What one sample shows. `settled(L, lock)` needs all five reads to agree:
+ * the same single authorized association in K1 and K2, the same version id
+ * in A1 and A2, the client `completed`, and its read-back equal to the
+ * applied BSSID. A mismatched station never satisfies it.
+ */
 export function classify(s: Sample): Classified {
 	const bracketed =
 		s.a1.v === s.a2.v && s.a1.activeConnection === s.a2.activeConnection;
@@ -723,13 +723,6 @@ export function commitOf(
 
 export type Confirmation = "took" | "rejected" | "set-rejected" | "taken-over";
 
-/**
- * The bracketed read-back of a proven write: A1, the client network's
- * `bssid`, A2. Takeover first: another id, marker or applied BSSID in A1 or
- * A2 is `taken-over`, whatever the client says. Then a lock or move that
- * reads back something else is `rejected` (one clear follows); a clear that
- * reads back a set value is `set-rejected`.
- */
 /** One applied read that no longer shows this proven write. */
 export function takenOver(w: SentWrite, proven: bigint, a: Applied): boolean {
 	return (
@@ -739,6 +732,13 @@ export function takenOver(w: SentWrite, proven: bigint, a: Applied): boolean {
 	);
 }
 
+/**
+ * The bracketed read-back of a proven write: A1, the client network's
+ * `bssid`, A2. Takeover first: another id, marker or applied BSSID in A1 or
+ * A2 is `taken-over`, whatever the client says. Then a lock or move that
+ * reads back something else is `rejected` (one clear follows); a clear that
+ * reads back a set value is `set-rejected`.
+ */
 export function confirmWrite(
 	w: SentWrite,
 	proven: bigint,
@@ -895,22 +895,21 @@ export interface BuildRead {
 	readonly exe: string | null;
 }
 
+/** Where the `network-manager` package installs the daemon. */
+export const NM_EXE = "/usr/sbin/NetworkManager";
+
 /**
  * The NetworkManager builds trusted to hand out version ids from one
  * counter: the fork's `+ceralive.N` packages. The bus reports only the
  * upstream version, so the Debian version comes from dpkg, and the daemon
- * must be running the installed binary (an upgrade without a restart leaves
- * the old one running, its link marked deleted) of the same upstream version.
+ * must be running the package's binary: its path, not one built and started
+ * from elsewhere, and not marked deleted (an upgrade without a restart
+ * leaves the old one running), of the same upstream version.
  */
 export function qualifiedBuild(b: BuildRead): boolean {
-	if (b.daemon === null || b.installed === null || b.exe === null) return false;
+	if (b.daemon === null || b.installed === null) return false;
 	const m = /^(1\.52\.\d+)-[\w.~+]+\+ceralive\.\d+$/.exec(b.installed);
-	return (
-		m !== null &&
-		m[1] === b.daemon &&
-		b.exe.startsWith("/") &&
-		!b.exe.endsWith(" (deleted)")
-	);
+	return m !== null && m[1] === b.daemon && b.exe === NM_EXE;
 }
 
 /** One installed package's version from dpkg's status file, or null. */
@@ -923,7 +922,9 @@ export function dpkgStatusVersion(
 		const field = (name: string) =>
 			new RegExp(`^${name}: *(.+)$`, "m").exec(stanza)?.[1]?.trim() ?? null;
 		if (field("Package") !== pkg) continue;
-		if (field("Status") !== "install ok installed") return null;
+		// Installed, whether or not held at its version.
+		if (!/^(install|hold) ok installed$/.test(field("Status") ?? ""))
+			return null;
 		return field("Version");
 	}
 	return null;

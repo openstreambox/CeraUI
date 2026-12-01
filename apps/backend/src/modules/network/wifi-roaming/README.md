@@ -201,22 +201,29 @@ actuator is two files:
   `Ifname`, `Networks`, `CurrentNetwork`; then `State`, `Scanning` and a
   network's `Properties`); and `iw dev <radio> station dump`, held to those
   exact arguments by the actuator's own guard test. It binds one activation
-  by sysfs ifindex, permanent MAC, active connection and the client's
-  current network. A reconnect of the bus connection ends every binding
-  until the next bind reads NetworkManager's instance again. It refuses a
+  by sysfs ifindex, permanent MAC, active connection and the client's one
+  network, which must be its current network or, after a link loss under a
+  kept activation, no current network at all (so an owned lock can still be
+  cleared). A reconnect of the bus connection ends every binding, reads
+  included, until the next bind reads NetworkManager's instance again. It
+  refuses a
   second BSSID write on a radio until the first one's outcome has been read,
-  or a live read shows that activation gone (`release`). Fences are outside
+  or a live read shows that activation gone (`release`); a client network
+  torn down under a kept activation does not end it. Fences are outside
   that barrier: each is a compare-and-swap on the version it read, so at most
   one of them and the request commits. The send step runs the caller's
   re-check and the `Reapply` without awaiting in between. A tick counts only
   when the counter's next read shows the same activation and that tick's
-  marker. Owned-file updates run one at a time.
+  marker. A later `Reapply` of the counter that keeps the marker would also
+  pass; its id was still issued before the send, which is all the proof
+  needs from P. Owned-file updates, and the read of the file for a new
+  NetworkManager instance, run one at a time.
 
 It runs only on the fork's `network-manager` package (`+ceralive.N`, read
-from dpkg's status, because the bus `Version` is upstream's only) when the
-daemon reports the same upstream version, still runs the installed binary
-(its `/proc/<pid>/exe` is not marked deleted) and the counter connection is
-active. A wrong-version probe tells the builds apart without changing
+from dpkg's status, held or not, because the bus `Version` is upstream's
+only) when the daemon reports the same upstream version, runs the package's
+binary (its `/proc/<pid>/exe` is exactly `/usr/sbin/NetworkManager`, not
+marked deleted) and the counter connection is active. A wrong-version probe tells the builds apart without changing
 anything: stock answers `IncompatibleConnection`, the patched build
 `VersionIdMismatch`.
 

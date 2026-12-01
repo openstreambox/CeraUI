@@ -484,7 +484,11 @@ export class NmV1Model {
 	}
 
 	linkLoss(d: ModelDevice): void {
-		this.clientOf(d).state = "disconnected";
+		const c = this.clientOf(d);
+		c.state = "disconnected";
+		// The client drops its current network; NetworkManager keeps the
+		// activation while it waits for the link to come back.
+		c.current = "/";
 		this.kernel.set(d.iface, []);
 	}
 
@@ -521,6 +525,9 @@ export class NmV1Model {
 		this.counter = 0n;
 		this.pendingRoams = [];
 		this.actives.clear();
+		// Object paths restart too: the new daemon's first activations reuse
+		// the old one's paths.
+		this.nextActive = 1;
 		for (const d of this.devices.values()) {
 			const at = d.kind === "wifi" ? this.position(d) : null;
 			this.now += 50;

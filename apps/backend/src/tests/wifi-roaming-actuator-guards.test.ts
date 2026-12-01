@@ -499,6 +499,8 @@ describe("the roaming actuator's reach", () => {
 		expect(hits.sort()).toEqual([
 			"modules/network/wifi-roaming/actuator-rules.test.ts",
 			"modules/network/wifi-roaming/nm-actuator.test.ts",
+			// Names both files in its bus-transport allowlist; loads neither.
+			"tests/modem-control-projections.test.ts",
 			"tests/wifi-roaming-actuator-guards.test.ts",
 			"tests/wifi-roaming-observe-guards.test.ts",
 		]);

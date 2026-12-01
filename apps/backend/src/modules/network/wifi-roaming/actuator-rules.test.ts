@@ -582,6 +582,10 @@ describe("replies, the probe and the build", () => {
 			qualifiedBuild({ ...ok, exe: "/usr/sbin/NetworkManager (deleted)" }),
 		).toBe(false);
 		expect(qualifiedBuild({ ...ok, exe: null })).toBe(false);
+		// A daemon built and started from elsewhere is not the package's.
+		expect(
+			qualifiedBuild({ ...ok, exe: "/usr/local/sbin/NetworkManager" }),
+		).toBe(false);
 	});
 
 	test("the installed version comes from dpkg's status, installed packages only", () => {
@@ -610,6 +614,14 @@ describe("replies, the probe and the build", () => {
 			"Package: network-manager\nStatus: deinstall ok config-files",
 		);
 		expect(dpkgStatusVersion(removed, "network-manager")).toBeNull();
+		// A package held at its version (apt-mark hold) is still installed.
+		const held = status.replace(
+			"Package: network-manager\nStatus: install ok installed",
+			"Package: network-manager\nStatus: hold ok installed",
+		);
+		expect(dpkgStatusVersion(held, "network-manager")).toBe(
+			"1.52.1-1+ceralive.1",
+		);
 		expect(dpkgStatusVersion(null, "network-manager")).toBeNull();
 	});
 });

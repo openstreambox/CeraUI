@@ -1037,11 +1037,91 @@ describe("bindings and barriers", () => {
 
 	test("a client network that is not the interface's current one is not bound", async () => {
 		const { act, nm, radio } = setup();
-		nm.clientOf(radio).current = "/";
+		nm.clientOf(radio).current = `${radio.client}/Networks/9`;
 		expect(await act.bind(RADIO)).toMatchObject({
 			ok: false,
 			reason: "client-network-unknown",
 		});
+	});
+
+	test("a link loss under a kept activation still binds, so an owned lock can be cleared", async () => {
+		const { act, nm, radio, store } = setup();
+		const { a } = await lockHere(act, await bound(act));
+		nm.linkLoss(radio);
+		act.dispose();
+		const next = actuatorFor(nm, store, "c0ffee02");
+		const s = await bound(next);
+		expect(s.network).toBe(nm.networkOf(radio));
+		expect(next.owned(s)?.versionId).toBe(a.v);
+		expect((await next.sample(s)).ok).toBe(true);
+	});
+
+	test("reads through an old binding end after a reconnect", async () => {
+		const { act, nm } = setup();
+		const ended = async (s: Station) => {
+			expect(await act.applied(s)).toMatchObject({
+				ok: false,
+				reason: "teardown",
+			});
+			expect(await act.client(s)).toMatchObject({
+				ok: false,
+				reason: "teardown",
+			});
+			expect(await act.accessPoints(s)).toBeNull();
+		};
+		// The same daemon: nothing is read until the next bind checks it.
+		const s = await bound(act);
+		nm.transport.emit("reconnected");
+		await ended(s);
+		// A new daemon under the old name, its first paths reused.
+		const s2 = await bound(act);
+		expect((await act.client(s2)).ok).toBe(true);
+		nm.reuseNameWithNewProcess();
+		nm.transport.emit("reconnected");
+		await ended(s2);
+	});
+
+	test("an old NetworkManager's record finishing after a restart leaves the new one's file", async () => {
+		const { nm } = setup();
+		const store = memStore();
+		let open: () => void = () => undefined;
+		const gate = new Promise<void>((r) => {
+			open = r;
+		});
+		let gated = true;
+		const slow: OwnedStore = {
+			read: store.read,
+			write: async (t) => {
+				if (gated) {
+					gated = false;
+					await gate;
+				}
+				await store.write(t);
+			},
+		};
+		const act = actuatorFor(nm, slow, "c0ffee09");
+		const s = await bound(act);
+		const old = act.record(s, {
+			activeConnection: s.activeConnection,
+			versionId: 5n,
+		});
+		nm.restartNm();
+		const rebinding = act.bind(RADIO);
+		await new Promise((r) => setTimeout(r, 5));
+		open();
+		await old;
+		const r = await rebinding;
+		if (!r.ok) throw new Error(r.reason);
+		const s2 = r.value;
+		expect(s2.nm.process).not.toBe(s.nm.process);
+		expect(act.owned(s2)).toBeNull();
+		await act.record(s2, {
+			activeConnection: s2.activeConnection,
+			versionId: 6n,
+		});
+		expect(act.owned(s2)?.versionId).toBe(6n);
+		expect(parseOwned(store.text)?.nm.process).toBe(s2.nm.process);
+		act.dispose();
 	});
 });
 
