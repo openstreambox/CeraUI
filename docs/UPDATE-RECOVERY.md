@@ -2460,7 +2460,9 @@ RAUC cannot be read or reports another shape or status, there is no verdict
 this poll: the phase stays `syncing`, a warning is logged once per change of
 reason, and the next poll asks again. If RAUC shows that the receipt names the
 booted slot, the receipt is not evidence for this run and is handled like a
-non-matching one (grace, re-probe, then `slot-sync-unit-absent`); re-reading
+non-matching one (grace, re-probe, then the post-grace outcomes below:
+`slot-sync-unit-absent` for a run this process started, a release on the
+refusal back-off for a resumed one); re-reading
 that same receipt cannot defer the verdict again. The healthy record's slot
 identifies the booted slot only when its `boot_id` is this boot's. After a
 reboot with the phase still `syncing`, the new boot's healthcheck rewrites that
@@ -2499,8 +2501,12 @@ margin) is a defensive bound for any delayed start job, not a measured wait. Eve
 job may have started or finished while the receipt was read: `running` waits,
 `failed`/`refused` keep their verdicts, and a clean re-probe re-reads the
 receipt and judges that fresh copy, leaving a now-matching receipt to the next
-poll. Only a clean re-probe with a still non-matching receipt fails as
-`slot-sync-unit-absent`.
+poll. After the grace the outcomes are: a re-probe that reads `succeeded`
+keeps waiting (a retained exit 0); an `absent` probe, first or re-probe, fails
+as `slot-sync-unit-absent`; and an `inactive-clean` re-probe with a still
+non-matching receipt fails as `slot-sync-unit-absent` for a run this process
+started, or is released to `idle` on the refusal back-off (`SYNC_REFUSED`, no
+`update_failed`) for a `syncing` phase this process resumed from disk.
 Hardware basis: both bench boards recorded `slot-sync-unit-absent` 1-3 s
 after a successful mirror had written its receipt and marked the other slot good.
 
@@ -2513,9 +2519,12 @@ Known limitations of the grace, recorded rather than fixed:
 - `SYNC_STARTED` is persisted before `systemctl start --no-block` runs. A
   backend that dies between the two leaves a persisted `syncing` phase with no
   job ever queued, so after the grace the unit still reads its previous
-  unloaded shape and the mirror fails as `slot-sync-unit-absent`. That failure
-  stays failed unless a later successful mirror supplies every proof in the
-  interrupted-failure recovery section above. No mirror is inferred to have run.
+  unloaded shape. The restarted backend resumed that `syncing` phase rather
+  than starting it, so a clean unit without the run's receipt releases it to
+  `idle` on the refusal back-off (`SYNC_REFUSED`), as it does for a run whose
+  result a reboot cut off. A run the current process started still fails as
+  `slot-sync-unit-absent` and takes the transient retry above. No mirror is
+  inferred to have run.
 
 On confirmed success the phase becomes `synced` *before* four independent,
 best-effort effects: reuse bounded `apt-get clean`, remove leftovers from
