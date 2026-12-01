@@ -794,7 +794,8 @@ describe("boot reconciliation is idempotent and fail-soft", () => {
 			restore = reconcileWifiAdapterModes(deps, () => ({
 				[MAC]: "hybrid",
 			}));
-			await started.promise;
+			// A restore that returns without dispatching must not hang the test.
+			await Promise.race([started.promise, restore]);
 			await Promise.resolve();
 			expect(open()).toEqual(["mode-restore"]);
 			answer.resolve({ success: true });

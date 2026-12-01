@@ -130,28 +130,34 @@ export async function applyHotspotProfilePolicy(
 		const failedFirstStart =
 			profile.firstStart && intent !== "hotspot" && intent !== "hybrid";
 		let creationInstance = getPendingHotspotCreationInstance(owner);
-		// Every action here changes the profile or its activation.
 		const act = async (
 			operation: HotspotProfileOperation,
 		): Promise<boolean | undefined> => {
+			const result = await runHotspotProfileOperation(
+				operation,
+				profile.firstStart
+					? {
+							instance: creationInstance,
+							readProfileInstance: readNmProfileInstance,
+							owner,
+						}
+					: undefined,
+			);
+			creationInstance = result.instance ?? undefined;
+			return result.checked ? result.success : undefined;
+		};
+		// Only a write or a Down that is really dispatched is a Wi-Fi change:
+		// a permit that refuses leaves nothing counted.
+		const counted = async <T>(dispatch: () => Promise<T>): Promise<T> => {
 			const settled = noteWifiMutation("hotspot-reconcile");
 			try {
-				const result = await runHotspotProfileOperation(
-					operation,
-					profile.firstStart
-						? {
-								instance: creationInstance,
-								readProfileInstance: readNmProfileInstance,
-								owner,
-							}
-						: undefined,
-				);
-				creationInstance = result.instance ?? undefined;
-				return result.checked ? result.success : undefined;
+				return await dispatch();
 			} finally {
 				settled();
 			}
 		};
+		const countedWrite: typeof write = (target, fields, permit) =>
+			counted(() => write(target, fields, permit));
 		if (failedFirstStart && !resolved)
 			return {
 				success: true,
@@ -283,7 +289,12 @@ export async function applyHotspotProfilePolicy(
 						kind: "modify",
 						fields: { "connection.autoconnect": "no" },
 						run: (fields) =>
-							writeHotspotProfileFields(write, uuid, fields, permitDisarm),
+							writeHotspotProfileFields(
+								countedWrite,
+								uuid,
+								fields,
+								permitDisarm,
+							),
 					});
 					if (refusedPins) return skipConflictingPins();
 					if (disabled === undefined && !healthyTwins) return undefined;
@@ -379,18 +390,21 @@ export async function applyHotspotProfilePolicy(
 							kind: "down",
 							run: async () => {
 								const lifetime = observation.identities.get(ifname)?.lifetime;
-								return nmDisconnectActivation(
-									uuid,
-									await observeHotspotActivation(uuid, ifname),
-									undefined,
-									async () =>
-										sameRadioLifetime(
-											lifetime,
-											(await sampleWifiOperationRadio(ifname))?.lifetime,
-										) &&
-										current() &&
-										inventoryCurrent(),
-									requiresInventory ? inventoryCurrent : undefined,
+								const receipt = await observeHotspotActivation(uuid, ifname);
+								return counted(() =>
+									nmDisconnectActivation(
+										uuid,
+										receipt,
+										undefined,
+										async () =>
+											sameRadioLifetime(
+												lifetime,
+												(await sampleWifiOperationRadio(ifname))?.lifetime,
+											) &&
+											current() &&
+											inventoryCurrent(),
+										requiresInventory ? inventoryCurrent : undefined,
+									),
 								);
 							},
 						});
