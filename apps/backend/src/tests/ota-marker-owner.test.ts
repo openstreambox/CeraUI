@@ -416,3 +416,68 @@ test("content near the line is not the line", () => {
 		expect(next.awaitsIdleWitness()).toBe(false);
 	}
 });
+
+test("only the stream's own marker reports when it was written; carrying keeps that time, a commit refreshes it", () => {
+	const { fs, disk } = memoryFs();
+	let mtime = 1_000;
+	const stat = fs.lstatSync;
+	const timed = {
+		...fs,
+		lstatSync: (path: string) => ({ ...stat(path), mtimeMs: mtime }),
+		writeFileSync: (...args: Parameters<typeof fs.writeFileSync>) => {
+			mtime += 1_000;
+			fs.writeFileSync(...args);
+		},
+		utimesSync: () => {
+			mtime += 1_000;
+		},
+	};
+	const owner = createOtaMarkerOwner({
+		path: () => PATH,
+		fs: timed as never,
+		setShutdownProtection: () => true,
+		quiet: true,
+	});
+	expect(owner.streamWrittenAt()).toBeUndefined();
+	owner.setCarrying(true);
+	expect(disk.files.get(PATH)).toBe(LINE);
+	// The carrying line is not a stream's.
+	expect(owner.streamWrittenAt()).toBeUndefined();
+	expect(owner.claimForLaunch()).toBe(true);
+	const launched = owner.streamWrittenAt();
+	expect(launched).toBe(mtime);
+	// Carrying ending and starting again rewrites nothing under the stream.
+	owner.setCarrying(false);
+	owner.setCarrying(true);
+	expect(disk.files.get(PATH)).toBe("");
+	expect(owner.streamWrittenAt()).toBe(launched);
+	// A commit to streaming (launched or adopted) touches it, content unchanged.
+	owner.adoptStream();
+	expect(disk.files.get(PATH)).toBe("");
+	expect(owner.streamWrittenAt()).toBe((launched ?? 0) + 1_000);
+	owner.releaseEncoder();
+	expect(owner.streamWrittenAt()).toBeUndefined();
+});
+
+test("only the stream's own marker is dated by a touch", () => {
+	const { fs, disk } = memoryFs();
+	const touched: string[] = [];
+	const owner = createOtaMarkerOwner({
+		path: () => PATH,
+		fs: { ...fs, utimesSync: (path: string) => touched.push(path) } as never,
+		setShutdownProtection: () => true,
+		quiet: true,
+	});
+	// No file, then the carrying line: nothing of the stream's to date.
+	expect(owner.touchStream()).toBe(false);
+	owner.setCarrying(true);
+	expect(disk.files.get(PATH)).toBe(LINE);
+	expect(owner.touchStream()).toBe(false);
+	expect(touched).toEqual([]);
+	expect(owner.claimForLaunch()).toBe(true);
+	expect(owner.touchStream()).toBe(true);
+	expect(touched).toEqual([PATH]);
+	owner.releaseEncoder();
+	expect(owner.touchStream()).toBe(false);
+	expect(touched).toEqual([PATH]);
+});
