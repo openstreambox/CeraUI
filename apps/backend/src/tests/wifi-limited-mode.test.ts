@@ -58,6 +58,10 @@ import * as interfaces from "../modules/wifi/wifi-interfaces.ts";
 import { getWifiIdToMacAddress } from "../modules/wifi/wifi-interfaces.ts";
 import { restoreLimitedHotspot } from "../modules/wifi/wifi-limited-hotspot-restore.ts";
 import {
+	resetWifiMutationTokensForTests,
+	wifiMutationSnapshot,
+} from "../modules/wifi/wifi-mutation-tokens.ts";
+import {
 	PROVISIONING_AP_CONNECTION_ID,
 	resetProvisioningApForTest,
 } from "../modules/wifi/wifi-provisioning-ap.ts";
@@ -621,6 +625,38 @@ test("D12 sends the saved UUID and the verified interface to NetworkManager", as
 	expect(requests).toEqual([
 		["-w", "30", "conn", "up", "uuid", UUID, "ifname", "wlan0"],
 	]);
+});
+
+test("a limited restore holds a Wi-Fi mutation token through its Up, and a refused one takes none", async () => {
+	resetWifiMutationTokensForTests();
+	const open = () =>
+		wifiMutationSnapshot().outstanding.map((token) => token.source);
+	try {
+		profileIfname = "wlan9";
+		await reconcileWifiAdapterModes();
+		expect(effects).toEqual([]);
+		expect(wifiMutationSnapshot().generation).toBe(0);
+
+		profileIfname = "";
+		spyOn(nm, "nmConnect").mockRestore();
+		const cli = spyOn(runner, "run");
+		const read = cli.getMockImplementation();
+		if (!read) throw new Error("Missing test CLI");
+		const during: string[][] = [];
+		cli.mockImplementation(async (binary, args) => {
+			if (binary === "nmcli" && args.includes("up")) {
+				await Promise.resolve();
+				during.push(open());
+				return "Connection successfully activated";
+			}
+			return read(binary, args);
+		});
+		await reconcileWifiAdapterModes();
+		expect(during).toEqual([["mode-restore"]]);
+		expect(open()).toEqual([]);
+	} finally {
+		resetWifiMutationTokensForTests();
+	}
 });
 
 test("limited exclusive restore rechecks sole-radio eligibility at Up dispatch", async () => {

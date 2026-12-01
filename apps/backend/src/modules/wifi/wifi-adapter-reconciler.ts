@@ -61,7 +61,6 @@ import {
 	isHotspotActive,
 	type WifiInterfaceWithHotspot,
 } from "./wifi-hotspot-types.ts";
-import { noteWifiMutation } from "./wifi-mutation-tokens.ts";
 import {
 	bindingForRow,
 	verifiedWifiPortKey,
@@ -404,9 +403,6 @@ export async function reconcileWifiAdapterRestoreLocked(
 		else retryWifiAdapterReconcile(owner, undefined, "restore");
 	};
 	let accepted = false;
-	// The restore's own activation; a start still awaiting confirmation keeps
-	// its own token after this one is released.
-	const restoring = noteWifiMutation("mode-restore");
 	try {
 		const result = await request.activate(settle, {
 			attempt: attempted.attempts,
@@ -433,8 +429,6 @@ export async function reconcileWifiAdapterRestoreLocked(
 		logger.error(
 			`wifi mode restore failed for ${owner}: ${error instanceof Error ? error.message : String(error)}`,
 		);
-	} finally {
-		restoring();
 	}
 	settle(accepted);
 }

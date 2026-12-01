@@ -18,8 +18,6 @@ import {
 	spyOn,
 	test,
 } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 
 import { call } from "@orpc/server";
 import { logger } from "../helpers/logger.ts";
@@ -33,24 +31,22 @@ import {
 	setWifiState,
 } from "../modules/wifi/state/wifi-state.ts";
 import { setWifiJoinNmcliRunner } from "../modules/wifi/wifi.ts";
+import * as modeTransition from "../modules/wifi/wifi-adapter-mode-transition.ts";
 import {
 	reconcileWifiAdapterTeardownLocked,
 	registerWifiAdapterTeardownLocked,
 } from "../modules/wifi/wifi-adapter-reconcile-retry.ts";
-import { reconcileWifiAdapterRestoreLocked } from "../modules/wifi/wifi-adapter-reconciler.ts";
 import * as wifiConnections from "../modules/wifi/wifi-connections.ts";
 import { addWifiInterface } from "../modules/wifi/wifi-connections.ts";
 import * as wifiCountry from "../modules/wifi/wifi-country.ts";
+import * as hotspotActivation from "../modules/wifi/wifi-hotspot-activation.ts";
 import * as hotspotActivity from "../modules/wifi/wifi-hotspot-activity.ts";
 import * as hotspotConfig from "../modules/wifi/wifi-hotspot-config.ts";
 import {
 	registerPendingConfirmation,
 	settlePending,
 } from "../modules/wifi/wifi-hotspot-monitor.ts";
-import type {
-	HotspotStartResult,
-	WifiInterfaceWithHotspot,
-} from "../modules/wifi/wifi-hotspot-types.ts";
+import type { WifiInterfaceWithHotspot } from "../modules/wifi/wifi-hotspot-types.ts";
 import { getWifiIdToMacAddress } from "../modules/wifi/wifi-interfaces.ts";
 import {
 	resetWifiMutationTokensForTests,
@@ -60,8 +56,10 @@ import {
 } from "../modules/wifi/wifi-mutation-tokens.ts";
 import {
 	hotspotConfigureProcedure,
+	hotspotPrepareProcedure,
 	hotspotStartProcedure,
 	hotspotStopProcedure,
+	setWifiAdapterModeProcedure,
 	setWifiCountryProcedure,
 	wifiConnectNewProcedure,
 	wifiConnectProcedure,
@@ -233,14 +231,14 @@ describe("the token registry", () => {
 	});
 });
 
+const PROCEDURES = await Bun.file(
+	new URL("../rpc/procedures/wifi.procedure.ts", import.meta.url),
+).text();
+
 describe("every Wi-Fi command procedure takes a token at entry", () => {
-	const source = readFileSync(
-		join(import.meta.dir, "../rpc/procedures/wifi.procedure.ts"),
-		"utf8",
-	);
 	const chains = new Map(
 		[
-			...source.matchAll(
+			...PROCEDURES.matchAll(
 				/export const (\w+Procedure) = authedProcedure([\s\S]*?)\.handler\(/g,
 			),
 		].map((m) => [m[1] as string, m[2] as string]),
@@ -272,8 +270,10 @@ describe("every Wi-Fi command procedure takes a token at entry", () => {
 	for (const [name, expected] of Object.entries(mutations)) {
 		test(`${name}: the token comes before any other middleware`, () => {
 			const chain = chains.get(name) ?? "";
-			const first = chain.match(/\.use\(([^)]*\))\)/);
-			expect(first?.[1]).toBe(`wifiMutation("${expected}")`);
+			const first = chain.indexOf(".use(");
+			const token = `.use(wifiMutation("${expected}"))`;
+			expect(first).toBeGreaterThanOrEqual(0);
+			expect(chain.slice(first, first + token.length)).toBe(token);
 		});
 	}
 
@@ -327,8 +327,28 @@ describe("command procedures", () => {
 		}
 	});
 
-	test("guard G24: a Connect that arrives after a decision is visible before any send", async () => {
+	test("guard G24: a command that arrives after a decision is visible before it answers", async () => {
 		// What a coordinator saw when it decided (its O0).
+		const decided = wifiMutationSnapshot();
+		spy(boardCapabilities, "hasCapability", async () => true);
+		const applied = held({ success: true, applied: "DE" } as const);
+		spy(wifiCountry, "setWifiCountry", () => applied.promise);
+
+		const reply = call(
+			setWifiCountryProcedure,
+			{ country: "DE" },
+			{ context: makeContext() },
+		);
+		// At its send step (O3), while the command is still running, it sees a
+		// newer generation and open work.
+		await until(() => wifiMutationSnapshot().generation > decided.generation);
+		expect(sources()).toEqual(["wifi-country"]);
+
+		applied.resolve({ success: true, applied: "DE" });
+		await reply;
+	});
+
+	test("guard G24: a Connect answered at once is still open when a coordinator looks", async () => {
 		const decided = wifiMutationSnapshot();
 		const up = held(true);
 		spy(networkManager, "nmConnect", () => up.promise);
@@ -339,10 +359,9 @@ describe("command procedures", () => {
 			{ context: makeContext() },
 		);
 
-		// At its send step (O3) it sees a newer generation and open work.
 		const now = wifiMutationSnapshot();
 		expect(now.generation).toBeGreaterThan(decided.generation);
-		expect(now.outstanding.length).toBeGreaterThan(0);
+		expect(now.outstanding.map((t) => t.source)).toContain("wifi-connect");
 	});
 
 	test("a saved Connect keeps its token after the reply, until the choice is recorded", async () => {
@@ -491,6 +510,89 @@ describe("command procedures", () => {
 		}
 	});
 
+	test("a successful hotspot start holds its token while the transaction runs", async () => {
+		const started = held({ success: true } as const);
+		const start = spy(
+			hotspotActivation,
+			"wifiHotspotStart",
+			() => started.promise,
+		);
+		const row = wifiConnections.getWifiInterfacesByMacAddress()[MAC];
+		if (!row) throw new Error("missing fixture row");
+		const binding = await wifiRequestBinding(MAC, row);
+		try {
+			const reply = call(
+				hotspotStartProcedure,
+				{ device: DEVICE_ID, incarnation: binding.incarnation },
+				{ context: makeContext() },
+			);
+			await until(() => start.mock.calls.length > 0);
+			expect(sources()).toEqual(["hotspot-start"]);
+
+			started.resolve({ success: true });
+			expect(await reply).toEqual({ success: true, accepted: true });
+			expect(settled()).toBe(true);
+		} finally {
+			await binding.restore();
+		}
+	});
+
+	test("hotspot Prepare holds its token while the credentials are prepared", async () => {
+		const prepared = held({
+			success: true,
+			name: "TOKEN_AP",
+			password: "supersecret",
+		} as const);
+		const prepare = spy(
+			hotspotActivation,
+			"wifiHotspotPrepare",
+			() => prepared.promise,
+		);
+		const row = wifiConnections.getWifiInterfacesByMacAddress()[MAC];
+		if (!row) throw new Error("missing fixture row");
+		const binding = await wifiRequestBinding(MAC, row);
+		try {
+			const reply = call(
+				hotspotPrepareProcedure,
+				{ device: DEVICE_ID, incarnation: binding.incarnation },
+				{ context: makeContext() },
+			);
+			await until(() => prepare.mock.calls.length > 0);
+			expect(sources()).toEqual(["hotspot-prepare"]);
+
+			prepared.resolve({
+				success: true,
+				name: "TOKEN_AP",
+				password: "supersecret",
+			});
+			expect((await reply).success).toBe(true);
+			expect(settled()).toBe(true);
+		} finally {
+			await binding.restore();
+		}
+	});
+
+	test("an adapter mode change holds its token while the transition runs", async () => {
+		const switched = held({ success: true, applied: "station" } as const);
+		const transition = spy(
+			modeTransition,
+			"setWifiAdapterMode",
+			() => switched.promise,
+		);
+
+		const reply = call(
+			setWifiAdapterModeProcedure,
+			{ device: DEVICE_ID, mode: "station" },
+			{ context: makeContext() },
+		);
+		await until(() => transition.mock.calls.length > 0);
+		expect(sources()).toEqual(["adapter-mode"]);
+
+		switched.resolve({ success: true, applied: "station" });
+		expect(await reply).toEqual({ success: true, applied: "station" });
+		expect(settled()).toBe(true);
+	});
+
 	test("a country change holds its token while the regulatory domain is applied", async () => {
 		spy(boardCapabilities, "hasCapability", async () => true);
 		const applied = held({ success: true, applied: "DE" } as const);
@@ -513,26 +615,26 @@ describe("automated actors", () => {
 	beforeEach(() => resetWifiMutationTokensForTests());
 	afterEach(() => resetWifiMutationTokensForTests());
 
-	test("the mode restore holds a token while its activation runs", async () => {
-		const started = gate<HotspotStartResult | undefined>();
-		let during: WifiMutationSource[] = [];
-		const row = makeInterface();
-		const owner = "dc:a6:32:5e:21:09";
-		const restore = reconcileWifiAdapterRestoreLocked(owner, {
-			row,
-			desired: "hotspot",
-			signature: "restore-1",
-			activate: () => {
-				during = sources();
-				return started.promise;
-			},
-		});
-		await until(() => during.length > 0);
-		expect(during).toEqual(["mode-restore"]);
-
-		started.resolve({ success: false, error: "activation-failed" });
-		await restore;
-		expect(settled()).toBe(true);
+	test("a start's profile cleanup after the reply keeps a token until it ends", async () => {
+		const f = await firstAp();
+		const pruned = Promise.withResolvers<void>();
+		let pruning = false;
+		f.deps.pruneHotspotConns = () => {
+			pruning = true;
+			return pruned.promise;
+		};
+		f.deps.publishOutcome = () => {};
+		try {
+			expect(await f.start()).toEqual({ success: true });
+			expect(pruning).toBe(true);
+			expect(sources()).toContain("hotspot-start");
+			pruned.resolve();
+			if (f.row.hotspot.transition) settlePending(f.row.ifname, true);
+			expect(await settledSoon()).toBe(true);
+		} finally {
+			pruned.resolve();
+			await f.restore();
+		}
 	});
 
 	test("a pending hotspot teardown holds a token until it has finished", async () => {

@@ -21,6 +21,7 @@ import * as nm from "../modules/network/network-manager.ts";
 import type { MessageSocket } from "../modules/ui/message-socket.ts";
 import * as websocket from "../modules/ui/websocket-server.ts";
 import { handleWifi, setWifiJoinNmcliRunner } from "../modules/wifi/wifi.ts";
+import * as wifiConnections from "../modules/wifi/wifi-connections.ts";
 import {
 	getWifiInterfacesByMacAddress,
 	handleWifiMonitorEvent,
@@ -35,6 +36,7 @@ import {
 	wifiMutationSnapshot,
 } from "../modules/wifi/wifi-mutation-tokens.ts";
 import {
+	activateDiversityLink,
 	type DiversityProfile,
 	type DiversityRadio,
 	diversityRadioOf,
@@ -43,6 +45,7 @@ import {
 	WIFI_DIVERSITY,
 	WIFI_DIVERSITY_TICK_MS,
 	WifiNetworkDiversity,
+	waitForWifiDeviceSettled,
 } from "../modules/wifi/wifi-network-diversity.ts";
 import { seedWifiRadios } from "./helpers/wifi-verified-radios.ts";
 
@@ -106,8 +109,8 @@ class World {
 	failPriority = new Set<string>();
 	/** Runs after each accepted priority write. */
 	afterPriority: (uuid: string) => void = () => {};
-	/** Runs inside each activation, before it answers. */
-	duringActivate: (uuid: string) => void = () => {};
+	/** Runs inside each activation, before it answers; it may hold the answer. */
+	duringActivate: (uuid: string) => void | Promise<void> = () => {};
 	diversity: WifiNetworkDiversity;
 
 	constructor(
@@ -145,7 +148,7 @@ class World {
 			},
 			activate: async (uuid, ifname) => {
 				this.log.push(`activate ${uuid} ${ifname}`);
-				this.duringActivate(uuid);
+				await this.duringActivate(uuid);
 				if (!this.activateOk) return false;
 				this.links.set(ifname, uuid);
 				return true;
@@ -300,17 +303,24 @@ describe("moving a radio back", () => {
 		resetWifiMutationTokensForTests();
 		const open = () =>
 			wifiMutationSnapshot().outstanding.map((token) => token.source);
+		// Sampled while each activation is still unanswered.
 		const during: [string, WifiMutationSource[]][] = [];
+		const settleMoves = async (w: World, ticks: number) => {
+			for (let i = 0; i < ticks && during.length === 0; i++)
+				await w.run(WIFI_DIVERSITY_TICK_MS);
+		};
 		try {
 			const w = new World();
-			w.duringActivate = (uuid) => during.push([uuid, open()]);
+			w.duringActivate = async (uuid) => {
+				await Promise.resolve();
+				await Promise.resolve();
+				during.push([uuid, open()]);
+			};
 			await fallenBack(w);
 			const quiet = wifiMutationSnapshot().generation;
 			w.onAir({ [N1]: 70, [N2]: 70 });
 			w.activateOk = false;
-			while (w.activations().length === 0) {
-				await w.run(WIFI_DIVERSITY_TICK_MS);
-			}
+			await settleMoves(w, 30);
 			expect(during).toEqual([
 				[A1, ["diversity-move"]],
 				[A2, ["diversity-move", "diversity-restore"]],
@@ -322,14 +332,88 @@ describe("moving a radio back", () => {
 			// A move that holds releases its token too.
 			during.length = 0;
 			w.activateOk = true;
-			while (during.length === 0) {
-				await w.run(WIFI_DIVERSITY_TICK_MS);
-			}
+			await settleMoves(w, 60);
 			expect(during).toEqual([[A1, ["diversity-move"]]]);
 			expect(open()).toEqual([]);
 		} finally {
 			resetWifiMutationTokensForTests();
 		}
+	});
+
+	test("an activation nmcli gave up on keeps its token until NetworkManager settles the device", async () => {
+		resetWifiMutationTokensForTests();
+		const open = () =>
+			wifiMutationSnapshot().outstanding.map((token) => token.source);
+		const timedOut = spyOn(nm, "nmConnect").mockImplementation(
+			async (_uuid, _timeout, _activated, onTimeout) => {
+				onTimeout?.();
+				return false;
+			},
+		);
+		const refresh = spyOn(
+			wifiConnections,
+			"wifiScheduleScanRefresh",
+		).mockImplementation(() => {});
+		const settled = Promise.withResolvers<void>();
+		try {
+			expect(
+				await activateDiversityLink(
+					A1,
+					"wlA",
+					"diversity-move",
+					() => settled.promise,
+				),
+			).toBe(false);
+			// The caller has its answer; NetworkManager may still be activating.
+			expect(open()).toEqual(["diversity-move"]);
+			settled.resolve();
+			await settled.promise;
+			await Promise.resolve();
+			expect(open()).toEqual([]);
+
+			// An activation nmcli answered takes no extra token.
+			timedOut.mockImplementation(async () => true);
+			const before = wifiMutationSnapshot().generation;
+			expect(
+				await activateDiversityLink(
+					A1,
+					"wlA",
+					"diversity-move",
+					() => settled.promise,
+				),
+			).toBe(true);
+			expect(wifiMutationSnapshot().generation).toBe(before);
+		} finally {
+			timedOut.mockRestore();
+			refresh.mockRestore();
+			resetWifiMutationTokensForTests();
+		}
+	});
+
+	test("a device counts as settled once it is neither activating nor deactivating, or at the bound", async () => {
+		const states = [50, 70, 110, 100];
+		const seen: number[] = [];
+		await waitForWifiDeviceSettled("wlA", {
+			pollMs: 1,
+			readState: async () => {
+				const state = states.shift() ?? 100;
+				seen.push(state);
+				return state;
+			},
+		});
+		expect(seen).toEqual([50, 70, 110, 100]);
+
+		let reads = 0;
+		await waitForWifiDeviceSettled("wlA", {
+			pollMs: 1,
+			maxMs: 5,
+			readState: async () => {
+				reads += 1;
+				return 50;
+			},
+		});
+		expect(reads).toBeGreaterThan(0);
+		expect(reads).toBeLessThan(1_000);
 	});
 });
 

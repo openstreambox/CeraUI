@@ -47,6 +47,10 @@ import {
 	logHybridChannelRefusal,
 	logHybridTargetRefusal,
 } from "./wifi-hybrid-target-diagnostics.ts";
+import {
+	noteWifiMutation,
+	type WifiMutationRelease,
+} from "./wifi-mutation-tokens.ts";
 import { sampleWifiOperationRadio } from "./wifi-operation-binding.ts";
 import { wifiAdapterKeyMac, wifiAdapterKeyPort } from "./wifi-permanent-mac.ts";
 import {
@@ -226,6 +230,7 @@ export async function restoreLimitedHotspot(
 	let accepted = false;
 	let activation: NmActivationReceipt | undefined;
 	let keepLeg = false;
+	let restoring: WifiMutationRelease | undefined;
 	const disconnectSelected = async () => {
 		if (!target || !targetIdentity) return false;
 		const result = await runHotspotProfileOperation({
@@ -291,6 +296,8 @@ export async function restoreLimitedHotspot(
 				})
 			);
 		};
+		// From here the restore can create an AP interface and activate the AP.
+		restoring = noteWifiMutation("mode-restore");
 		if (desired === "hybrid") {
 			let targetRefusal: HybridTargetRefusal | undefined;
 			target = await selectConcurrentApInterface(
@@ -426,9 +433,13 @@ export async function restoreLimitedHotspot(
 		logger.warn("hotspot restored on an adapter that could not be identified");
 		return { success: true };
 	} finally {
-		if (!accepted && !keepLeg && target) {
-			await releaseConcurrentApInterface(target.ifname);
-			if (target.created) await releaseCreatedHybridTarget(target);
+		try {
+			if (!accepted && !keepLeg && target) {
+				await releaseConcurrentApInterface(target.ifname);
+				if (target.created) await releaseCreatedHybridTarget(target);
+			}
+		} finally {
+			restoring?.();
 		}
 	}
 }

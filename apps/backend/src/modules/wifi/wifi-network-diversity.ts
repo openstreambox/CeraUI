@@ -86,6 +86,7 @@ import {
 	nmConnGetFields,
 	nmConnSetFields,
 	nmcliParseSep,
+	nmDeviceProp,
 	nmDevices,
 	nmScanDevice,
 } from "../network/network-manager.ts";
@@ -107,7 +108,11 @@ import {
 } from "./wifi-connections.ts";
 import { isApMode, isConcurrentHotspot } from "./wifi-hotspot-types.ts";
 import type { SSID, WifiInterface } from "./wifi-interfaces.ts";
-import { noteWifiMutation } from "./wifi-mutation-tokens.ts";
+import {
+	noteWifiMutation,
+	noteWifiMutationUntil,
+	type WifiMutationSource,
+} from "./wifi-mutation-tokens.ts";
 import { normalizeMacAddress } from "./wifi-permanent-mac.ts";
 
 /** Marks the operator's chosen network on a radio; a reserved odd value. */
@@ -175,7 +180,11 @@ export type WifiNetworkDiversityDeps = {
 	) => Promise<boolean>;
 	/** Fresh scan on this radio only: SSID -> signal, undefined on failure. */
 	readonly scan: (ifname: string) => Promise<Map<SSID, number> | undefined>;
-	readonly activate: (uuid: ConnectionUUID, ifname: string) => Promise<boolean>;
+	readonly activate: (
+		uuid: ConnectionUUID,
+		ifname: string,
+		source: WifiMutationSource,
+	) => Promise<boolean>;
 	/** Runs `fn` under the adapter lock; false when the adapter is busy. */
 	readonly withLock: (
 		key: WifiAdapterLockKey,
@@ -889,7 +898,11 @@ export class WifiNetworkDiversity {
 			// last activation has answered.
 			const moving = noteWifiMutation("diversity-move");
 			try {
-				const ok = await this.deps.activate(target.uuid, s.radio.ifname);
+				const ok = await this.deps.activate(
+					target.uuid,
+					s.radio.ifname,
+					"diversity-move",
+				);
 				const after = this.deps.now();
 				if (ok) {
 					t.moved = { uuid: target.uuid, at: after, signal };
@@ -909,7 +922,13 @@ export class WifiNetworkDiversity {
 				if (!(await this.confirmed(radio)) || s.uuid === null) return;
 				const restoring = noteWifiMutation("diversity-restore");
 				try {
-					if (!(await this.deps.activate(s.uuid, s.radio.ifname))) {
+					if (
+						!(await this.deps.activate(
+							s.uuid,
+							s.radio.ifname,
+							"diversity-restore",
+						))
+					) {
 						logger.warn(
 							`Wi-Fi diversity: could not restore ${radio.mac}'s previous link; NetworkManager's autoconnect has to recover it`,
 						);
@@ -1039,17 +1058,8 @@ export function createLiveWifiNetworkDiversity(
 				"connection.autoconnect-priority": String(priority),
 			}),
 		scan: (ifname) => nmScanDevice(ifname),
-		activate: async (uuid, ifname) => {
-			const ok = await nmConnect(
-				uuid,
-				WIFI_DIVERSITY.activateTimeoutS,
-				undefined,
-				undefined,
-				ifname,
-			);
-			wifiScheduleScanRefresh();
-			return ok;
-		},
+		activate: (uuid, ifname, source) =>
+			activateDiversityLink(uuid, ifname, source),
 		withLock: async (key, fn) => (await withWifiAdapterLock(key, fn)).success,
 		listed: () => {
 			const ssids = new Map<SSID, number>();
@@ -1065,6 +1075,64 @@ export function createLiveWifiNetworkDiversity(
 		now: () => Date.now(),
 		...overrides,
 	});
+}
+
+/** NetworkManager device states between "disconnected" and "activated", and "deactivating". */
+function deviceChanging(state: number): boolean {
+	return (state >= 40 && state <= 90) || state === 110;
+}
+
+/**
+ * Resolves once NetworkManager reports `ifname` neither activating nor
+ * deactivating, or once `maxMs` has passed, or when its state cannot be read.
+ */
+export async function waitForWifiDeviceSettled(
+	ifname: string,
+	{
+		pollMs = 1_000,
+		maxMs = 60_000,
+		readState = async (name: string) => {
+			const fields = await nmDeviceProp(name, "GENERAL.STATE");
+			return Number.parseInt(fields?.[0] ?? "", 10);
+		},
+	}: {
+		pollMs?: number;
+		maxMs?: number;
+		readState?: (ifname: string) => Promise<number>;
+	} = {},
+): Promise<void> {
+	const deadline = Date.now() + maxMs;
+	for (;;) {
+		const state = await readState(ifname);
+		if (Number.isNaN(state) || !deviceChanging(state)) return;
+		if (Date.now() >= deadline) return;
+		await new Promise((resolve) => setTimeout(resolve, pollMs));
+	}
+}
+
+/**
+ * The live activation. When nmcli gives up, NetworkManager can still finish
+ * the activation, so the move's Wi-Fi change is open until the device settles.
+ */
+export async function activateDiversityLink(
+	uuid: ConnectionUUID,
+	ifname: string,
+	source: WifiMutationSource,
+	settled: (ifname: string) => Promise<void> = waitForWifiDeviceSettled,
+): Promise<boolean> {
+	let abandoned = false;
+	const ok = await nmConnect(
+		uuid,
+		WIFI_DIVERSITY.activateTimeoutS,
+		undefined,
+		() => {
+			abandoned = true;
+		},
+		ifname,
+	);
+	if (abandoned) noteWifiMutationUntil(source, settled(ifname));
+	wifiScheduleScanRefresh();
+	return ok;
 }
 
 let live: WifiNetworkDiversity | undefined;

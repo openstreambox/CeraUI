@@ -1,0 +1,42 @@
+## WI-FI WORK IN FLIGHT HOLDS A MUTATION TOKEN [EXISTS]
+
+`modules/wifi/wifi-mutation-tokens.ts` records Wi-Fi changes that are under
+way. Code that must not act on a radio while a person or another part of
+CeraUI is changing Wi-Fi reads `wifiMutationSnapshot()`: the open tokens with
+their source and start time, a `generation` that advances on every token
+taken (so a reader sees work that began and ended since it last looked), and
+`lastReleaseMs` on the monotonic `getms()` clock. Tokens never refuse, delay
+or serialize anything; the adapter lock
+([every-wifi-mutation-shares-one-adapter-lock.md](every-wifi-mutation-shares-one-adapter-lock.md))
+still does that.
+
+**Who takes one, and when it ends.**
+
+- **Every Wi-Fi command procedure**, through `wifiMutation(source)`
+  (`rpc/middleware/wifi-mutation.middleware.ts`), which must be the first
+  `.use` of the chain: before `wifiRequestAdmission` and any handler await. It
+  is released when the handler returns. Read-only procedures (status, scan,
+  adapter modes) take none. A source test fails when a procedure is added
+  without it.
+- **Work that outlives the reply holds a second, overlapping token**, taken
+  in the same step that starts the work, released when the work settles:
+  `runGuardedDetached` (Connect, joins, Forget) until the handler's lock-held
+  work ends; `beginOperatorChange` in `wifi.ts` until the operator's choice is
+  recorded, which happens after the lock is released; hotspot reconfiguration
+  until its transaction ends; a hotspot start's profile prune.
+- **A hotspot activation awaiting confirmation** (`registerPendingConfirmation`)
+  holds `hotspot-activation` until it is confirmed, given up (including a
+  borrowed AP leg's hand-back), superseded by a new transition or replaced.
+  This covers starts from the procedure, the mode change and the boot restore.
+- **Automated actors take one only at the step that changes something**: the
+  diversity check's move and restore (and, when nmcli gives up, until
+  NetworkManager settles the device, at most 60 s), the reconciler's profile
+  actions and pending teardowns, the automated hybrid AP stop after a station
+  roam, and the boot restore's dispatched start. A pass that only reads, or a
+  restore that waits (setup marker, streaming), takes none: a token on every
+  discovery pass would make Wi-Fi look busy all the time.
+
+**Rules.** Take the token synchronously before the first await of the work it
+covers. Release it from a `finally` or a settlement callback, never on a
+reply. A release is idempotent. When adding a Wi-Fi mutation path, add its
+token and a test that fails without it (`tests/wifi-mutation-tokens.test.ts`).
