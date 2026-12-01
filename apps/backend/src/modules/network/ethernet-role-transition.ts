@@ -53,6 +53,7 @@ import type {
 import {
 	applySharedLanBondGate,
 	getNetworkInterfaces,
+	isEthernetRoleWithheld,
 	triggerNetworkInterfacesChange,
 } from "./network-interfaces.ts";
 import {
@@ -101,6 +102,11 @@ export interface EthernetRoleTransitionDeps {
 	 * reconciler skips the port and legacy role writes are refused.
 	 */
 	readonly networkChangeTouches: (ifname: string) => Promise<boolean>;
+	/**
+	 * Whether the port may not be given a role: a modem's own data function (by
+	 * USB lineage), which is cellular, or a USB port not classified yet.
+	 */
+	readonly isModemData?: (ifname: string) => boolean;
 }
 
 function refreshNetifRoleFlags(): void {
@@ -342,7 +348,11 @@ export async function setEthernetRole(
 			deps.publishOutcome(name, { success: false, error, ...correlation });
 			return { success: false, error };
 		};
-		if (!isEthernetRoleCandidate(name)) return refuse("not_ethernet");
+		if (
+			!isEthernetRoleCandidate(name) ||
+			(deps.isModemData ?? isEthernetRoleWithheld)(name)
+		)
+			return refuse("not_ethernet");
 		if (deps.listInterfaces()[name] === undefined)
 			return refuse("unknown_interface");
 		if (await deps.networkChangeTouches(name)) {

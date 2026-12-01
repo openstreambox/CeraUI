@@ -53,6 +53,7 @@ import { logger } from "../../helpers/logger.ts";
 import { getDbusModemCache } from "../cellular/dbus-modem-cache.ts";
 import { getUdevProvisionalCache } from "../cellular/udev-provisional-cache.ts";
 import { createMonitorManager } from "../network/monitor/monitor-manager.ts";
+import { onNetworkInterfacesChange } from "../network/network-interfaces.ts";
 import { withModemUpdateLock } from "../network/state/device-lock.ts";
 import type {
 	IMonitorEmitter,
@@ -61,6 +62,7 @@ import type {
 	StateDiff,
 } from "../network/state-types.ts";
 import { applyJitter } from "../streaming/constants.ts";
+import { notificationBroadcast } from "../ui/notifications.ts";
 import { runAutomaticCarrierProfiles } from "./automatic-carrier-profile.ts";
 import { runCellularPreparation } from "./cellular-preparation.ts";
 import {
@@ -83,11 +85,20 @@ import {
 } from "./modem-registration.ts";
 import { broadcastModems } from "./modem-status.ts";
 import {
+	installLostModemRows,
 	noteAuthoritativeModemCycle,
+	noteModemRosterIncomplete,
+	noteModemRosterReadStarted,
 	refreshModemIdPaths,
+	setPendingNetworkTypeCheck,
 } from "./modem-wire-producer.ts";
 import { getModem, getModemIds, removeModem } from "./modems-state.ts";
 import { reconcileReturnedMutationBlocks } from "./mutation-blocks.ts";
+import { modemStableKeyForId } from "./mutation-identity.ts";
+import {
+	checkNetworkTypeAfterRestart,
+	notePreRestartModemGone,
+} from "./network-type-restart-check.ts";
 import { maybeAutoUnlockSimPins } from "./sim-autounlock.ts";
 import {
 	type ModemDiffEntry,
@@ -151,6 +162,27 @@ function broadcastFromDiff(diff: StateDiff<ModemDiffEntry>): void {
 		fullState[entry.id] = true;
 	}
 	broadcastModems(fullState);
+}
+
+/**
+ * A modem that restarted to apply a network type is listed again: say so if
+ * the type did not apply. A quiet success needs no notice; the row shows it.
+ */
+function reportNetworkTypeAfterRestart(id: ModemId): void {
+	const check = checkNetworkTypeAfterRestart(
+		modemStableKeyForId(id),
+		getModem(id)?.network_type.active ?? null,
+		id,
+	);
+	if (check?.kind !== "not-applied") return;
+	notificationBroadcast(
+		`modem_network_type_restart_${id}`,
+		"warning",
+		`${check.label} restarted, but kept its previous network type. The change didn't apply.`,
+		0,
+		false,
+		true,
+	);
 }
 
 function findModemIdByIfname(ifname: string): ModemId | undefined {
@@ -267,9 +299,15 @@ export function setModemPresenceDepsForTest(
 async function reconcileModemPresenceLocked(
 	alwaysRefreshIdPaths: boolean,
 ): Promise<void> {
+	// No automatic restart while this read (with its retries) is unresolved:
+	// a modem could be returning right now. The shown roster is unaffected.
+	noteModemRosterReadStarted();
 	const modemList = await presenceDeps.listModems();
 
 	if (modemList === undefined) {
+		// The roster shown stays as it was, but nothing may look lost on a read
+		// that failed: a modem could be returning right now.
+		noteModemRosterIncomplete();
 		for (const id of getModemIds()) {
 			await presenceDeps.refreshStatus(id);
 		}
@@ -279,6 +317,9 @@ async function reconcileModemPresenceLocked(
 
 	const present = new Set<ModemId>(modemList);
 	let presenceChanged = false;
+	// A listed modem not read yet (a new object ModemManager is still probing)
+	// makes the roster incomplete NOW, before its read, which may stall.
+	if (modemList.some((id) => !getModem(id))) noteModemRosterIncomplete();
 
 	for (const id of getModemIds()) {
 		if (!present.has(id)) {
@@ -308,7 +349,10 @@ async function reconcileModemPresenceLocked(
 		await presenceDeps.refreshIdPaths();
 	}
 
-	noteAuthoritativeModemCycle();
+	// Complete only when every modem ModemManager listed was also read: a modem
+	// whose detail read failed is absent from the state while still listed, and
+	// must never look lost because of it.
+	noteAuthoritativeModemCycle(modemList.every((id) => getModem(id)));
 	publishModemsSnapshot();
 }
 
@@ -395,6 +439,7 @@ let unsubModemsChange: (() => void) | null = null;
 let unsubGsmReset: (() => void) | null = null;
 let unsubDbusViews: (() => void) | null = null;
 let unsubProvisional: (() => void) | null = null;
+let unsubLostModems: (() => void) | null = null;
 
 // Serializes async work kicked off by sync monitor callbacks so callers (and
 // tests) can await the loop reaching a quiescent state.
@@ -446,9 +491,24 @@ export async function initModemUpdateLoop(
 
 	// Reconcile diffs drive everything observable: presence changes invalidate
 	// the cached NM gsm connections, and every non-empty diff broadcasts.
+	// A mode-only refresh produces no diff, so the post-restart check also runs
+	// on every completed roster cycle.
+	setPendingNetworkTypeCheck(() => {
+		for (const id of getModemIds()) reportNetworkTypeAfterRestart(id);
+	});
 	unsubModemsChange = onModemsChange((diff) => {
 		for (const entry of [...diff.added, ...diff.removed]) {
 			triggerGsmConnectionsReset(entry.id);
+		}
+		// Added, and also changed: the returning modem's first reading may not
+		// carry its modes yet, and the check waits for one that does.
+		// A removed object frees its index: if ModemManager hands the same index
+		// to the restarted modem, that reading counts.
+		for (const entry of diff.removed) {
+			notePreRestartModemGone(entry.id);
+		}
+		for (const entry of [...diff.added, ...diff.changed]) {
+			reportNetworkTypeAfterRestart(entry.id);
 		}
 		broadcastFromDiff(diff);
 	});
@@ -475,6 +535,24 @@ export async function initModemUpdateLoop(
 			broadcastModems();
 		} catch (error) {
 			logger.warn("provisional modem broadcast failed", { error });
+		}
+	});
+
+	// A modem the modem service lost keeps its data interface, so the netif
+	// sweep is what sees it come, change and go; its Cellular row follows.
+	const broadcastSafely = (): void => {
+		try {
+			broadcastModems();
+		} catch (error) {
+			logger.warn("lost modem broadcast failed", { error });
+		}
+	};
+	const checkLostModems = installLostModemRows(broadcastSafely);
+	unsubLostModems = onNetworkInterfacesChange(() => {
+		try {
+			checkLostModems();
+		} catch (error) {
+			logger.warn("lost modem check failed", { error });
 		}
 	});
 
@@ -542,6 +620,9 @@ export function stopModemUpdateLoop(): void {
 	unsubGsmReset?.();
 	unsubDbusViews?.();
 	unsubProvisional?.();
+	unsubLostModems?.();
+	unsubLostModems = null;
+	setPendingNetworkTypeCheck(undefined);
 	unsubModemsChange = null;
 	unsubGsmReset = null;
 	unsubDbusViews = null;
