@@ -911,4 +911,43 @@ describe("addresses, families and clocks at the edges", () => {
 		next.settle({ ok: true, generation: 6 });
 		expect(roamingMoveListsHold()).toBe(true);
 	});
+
+	test("G20: a failed older list is retired by a newer list's adoption too", () => {
+		noteRoamingDeliveryReport(
+			stats([fresh(MOVER), fresh(PARTNER), fresh(MODEM)]),
+		);
+		setRoamingMoveMark(MOVER.iface);
+		applyRoamingMoveMarks([MOVER, PARTNER], live).settle({ ok: false });
+		applyRoamingMoveMarks([MOVER, PARTNER, MODEM], live).settle({
+			ok: true,
+			generation: 2,
+		});
+		noteRoamingListAdopted(2);
+		noteRoamingDeliveryReport(
+			stats([fresh(PARTNER, { gate: "latched" }), fresh(MODEM)], {
+				sampleAgeMs: 0,
+			}),
+		);
+		expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
+			state: "marked",
+		});
+	});
+
+	test("G19: the sender showing the link back releases the retry guard", () => {
+		markedOut(5);
+		cancelRoamingMoveMark(MOVER.iface);
+		// The refresh that puts the link back fails; the writer repairs it alone.
+		applyRoamingMoveMarks([MOVER, PARTNER, MODEM], live).settle({
+			ok: false,
+		});
+		expect(roamingMoveListsHold()).toBe(false);
+		clock += 100;
+		noteRoamingDeliveryReport(
+			stats([fresh(MOVER, { incarnation: 3 }), fresh(PARTNER)], {
+				sampleAgeMs: 0,
+			}),
+		);
+		expect(roamingReadmissionHold()).toBe(false);
+		expect(roamingMoveListsHold()).toBe(true);
+	});
 });

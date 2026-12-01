@@ -262,7 +262,12 @@ type Mark = {
 	 * its writer generation once written, `undefined` while unsettled or
 	 * failed (it may still have landed).
 	 */
-	lists: { gen: number | undefined; rows: readonly ListEntry[] }[];
+	lists: {
+		/** Judging order, across every list the live refresh judged. */
+		seq: number;
+		gen: number | undefined;
+		rows: readonly ListEntry[];
+	}[];
 	/** The rows all of `lists` kept: whichever the sender reads, it holds these. */
 	survivors: readonly ListEntry[];
 	adoptedAt: number | undefined;
@@ -327,6 +332,8 @@ const defaultDeps: RoamingMoveMarkDeps = {
 let deps: RoamingMoveMarkDeps = defaultDeps;
 /** Counts the ends of marks whose link was out. */
 let outEnds = 0;
+/** Counts the lists the live refresh judged with a mark set. */
+let judgedLists = 0;
 /**
  * The `outEnds` value a list must have been judged after to undo the last
  * such end, until that list is written. Meanwhile an older list without the
@@ -601,9 +608,11 @@ export function noteRoamingListAdopted(generation: number): void {
 	for (const mark of marks.values()) {
 		if (!mark.outGenerations.has(generation)) continue;
 		mark.adoptedAt ??= now;
-		mark.lists = mark.lists.filter(
-			(list) => list.gen === undefined || list.gen >= generation,
-		);
+		// Every list judged before the adopted one is behind the sender, written
+		// or not: the writer never lands an older list after a newer one.
+		const adopted = mark.lists.find((list) => list.gen === generation);
+		if (adopted !== undefined)
+			mark.lists = mark.lists.filter((list) => list.seq >= adopted.seq);
 		mark.survivors = intersect(mark.lists);
 	}
 	tickRoamingMoveMarks();
@@ -724,7 +733,11 @@ export function applyRoamingMoveMarks<E extends ListEntry>(
 	}));
 	// After the ends above: this list already puts their links back.
 	const judged = outEnds;
-	const list = { gen: undefined as number | undefined, rows: written };
+	const list = {
+		seq: ++judgedLists,
+		gen: undefined as number | undefined,
+		rows: written,
+	};
 	for (const mark of out) {
 		// Only rows every such list kept count, whichever one the sender holds.
 		mark.lists.push(list);
@@ -816,6 +829,10 @@ export function tickRoamingMoveMarks(): void {
 			);
 		if (back) {
 			readmissions.delete(r.ifname);
+			// The sender holds the link again: whatever list put it back (the
+			// refresh's or the writer's own repair), the old one is behind it.
+			if (readmissions.size === 0 && marks.size === 0)
+				reversalAfter = undefined;
 			continue;
 		}
 		if (now - r.lastTriggerAt >= MOVE_READMIT_RETRY_MS) {
@@ -847,6 +864,7 @@ export function resetRoamingMoveMarkForTest(): void {
 	report = undefined;
 	session = undefined;
 	outEnds = 0;
+	judgedLists = 0;
 	reversalAfter = undefined;
 	addressesHeld = () => true;
 }
