@@ -2,9 +2,9 @@
   Level `observe` acts on nothing. These guards hold that over every file in
   the roaming module, nested ones included, and every literal and import
   style, so a later change that adds an effect has to change a guard on
-  purpose. The one exception is the actuator (`nm-actuator.ts`), which has
-  its own guards (`wifi-roaming-actuator-guards.test.ts`); no observer file
-  may load it.
+  purpose. The one exception is the actuator (`nm-actuator.ts` and its daemon
+  backend `nm-bssid-lock-r7.ts`), which has its own guards
+  (`wifi-roaming-actuator-guards.test.ts`); no observer file may load it.
 */
 import { describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -33,8 +33,8 @@ function walk(dir: string): string[] {
 		return statSync(path).isDirectory() ? walk(path) : [relative(DIR, path)];
 	});
 }
-/** The one effect file, guarded on its own and loaded by no observer file. */
-const ACTUATOR = ["nm-actuator.ts"];
+/** The effect files, guarded on their own and loaded by no observer file. */
+const ACTUATOR = ["nm-actuator.ts", "nm-bssid-lock-r7.ts"];
 
 const everything = walk(DIR).sort();
 /** Source files of any script kind, tests excluded. */
@@ -208,7 +208,7 @@ describe("the roaming observer acts on nothing", () => {
 					!EXPECTED.includes(f) &&
 					!ACTUATOR.includes(f) &&
 					f !== "README.md" &&
-					!/^[a-z-]+\.test\.ts$/.test(f),
+					!/^[a-z0-9-]+\.test\.ts$/.test(f),
 			),
 		).toEqual([]);
 		for (const gone of [
@@ -256,8 +256,10 @@ describe("the roaming observer acts on nothing", () => {
 	});
 
 	test("no observer file loads the actuator, by any name", () => {
-		for (const file of sources)
+		for (const file of sources) {
 			expect(code(read(file))).not.toContain("nm-actuator");
+			expect(code(read(file))).not.toContain("nm-bssid-lock");
+		}
 	});
 
 	test("it loads only reads, the pure modules and its own files, in any import form", () => {

@@ -1,122 +1,48 @@
 /**
- * The roaming coordinator's one actuator: NetworkManager's BSSID lock on a
- * live Wi-Fi station, through the downstream `Reapply` patch.
+ * The roaming coordinator's actuator: the caller's contract for keeping a
+ * Wi-Fi station on one access point, apart from how NetworkManager exposes
+ * it. Nothing in CeraUI loads this file yet; the `steer` level wires it in.
  *
- * Nothing in CeraUI loads this file yet. The `steer` level wires it in; until
- * then it is inert, and on a stock NetworkManager it stays inert: the
- * `Version` probe fails there and no request is ever built for such a radio.
+ * The daemon side is still being shaped, so everything that speaks to the
+ * daemon lives in one backend module (`nm-bssid-lock-r7.ts` for the current
+ * patch design). This file holds what does not depend on that shape:
  *
- * What it may do, and nothing else (the guard test holds this list):
- * - `GetNameOwner` on the bus, to bind NetworkManager's unique name. Every
- *   other call goes to that unique name, so a call meant for a daemon that
- *   has since restarted fails at the bus instead of reaching the new one. A
- *   name change drops every version id this module holds.
- * - `GetDevices` and property reads (`Get`, `GetAll`) of devices, access
- *   points and the lock interface.
- * - `GetAppliedConnection(0)`: the applied settings, without secrets, and
- *   their version id.
- * - `RequestScan` with one SSID, at most once per 8 s per radio.
- * - `Reapply`, in one wire format only: the settings just read with
- *   `802-11-wireless.bssid` set, moved or cleared; the marker
- *   `v1:<instance>:<seq>` in `user.data`; the two keys
- *   `org.openstreambox.expect-bssid` (the BSSID the radio was read on) and
- *   `org.openstreambox.not-after` (CLOCK_BOOTTIME ms, send time + 1 s); the
- *   version id read with them (never 0); flags `PRESERVE_EXTERNAL_IP |
- *   EXPECT_BSSID`. Every request changes the BSSID: a lock from free, a
- *   move, or a clear of a locked radio that is `COMPLETED`.
- *
- * Device binding: the sysfs ifindex of the admitted radio is read before and
- * after NetworkManager's reads and must be the admitted one both times; the
- * device's `Interface` is the name, its `PermHwAddress` the radio's identity,
- * its active connection the same before and after the applied connection is
- * read.
- *
- * Settlement (one predicate). A request is settled by
- * - a received refusal: nothing changed;
- * - a received success, then the request's entry in `Results` (same unique
- *   name, device, active connection and base version id). An entry is taken
- *   as this request's only after its success reply was received: without it,
- *   an entry from the same version may be another writer's;
- * - ordered proof: `Busy` read false on the same bus connection, sent after
- *   the request. The bus keeps one connection's messages in order, so the
- *   daemon had the request before that read, and `Busy` false means it was
- *   refused or its entry is out. No entry is consumed this way unless the
- *   success reply was received; otherwise the radio is re-read. After a
- *   reconnect the order is gone, so the same proof needs a read sent at least
- *   1 s past the request's `not-after`: a request the daemon had not received
- *   by then is refused `expired` with nothing changed;
- * - NetworkManager's unique name or the device's activation changing.
- * A request that none of these settles within 14 s is reported stuck and
- * stays pending; the lock's truth is the applied connection, read again.
+ * - **The request rules.** A request locks the radio where it is, moves it
+ *   to another BSS and locks it there, or clears a lock. It always changes
+ *   the lock. It always carries the expectation (the BSSID the radio was
+ *   read on) and `not-after` (CLOCK_BOOTTIME ms, send time + 1 s), so a
+ *   radio that roamed after the read, or a request that arrives late,
+ *   changes nothing. A clear goes only to a locked radio that the
+ *   supplicant reports `COMPLETED` on that BSS. An operator's lock (no
+ *   marker of any coordinator) is never touched; another instance's lock
+ *   may only be cleared. The caller's last checks run in the same
+ *   synchronous step as the send.
+ * - **One request at a time per radio, latest wins.** While a radio has an
+ *   unsettled request, a newer intent waits in a slot of depth one and
+ *   replaces any older waiting intent. The slot holds intent only, never a
+ *   built request: after the running request settles, the caller takes the
+ *   newest intent, reads the radio again and sends a fresh request.
+ * - **Settlement.** A request is settled by a received refusal; by a
+ *   received success and then the backend's matching outcome; by an
+ *   observation that the daemon is quiet on that radio, made after the
+ *   request on the same bus connection (or, after a reconnect, sent at
+ *   least 1 s past the request's `not-after`); or by the daemon or the
+ *   radio's activation changing. An outcome is taken as this request's own
+ *   only after its success reply was received, because another writer can
+ *   win from the same state. Settled without an outcome means: read the
+ *   radio again. Unsettled for 14 s is reported stuck and stays pending.
  */
 
-import { readFileSync } from "node:fs";
-
-import type {
-	DbusTransport,
-	DbusValue,
-	DbusVariant,
-	MethodReply,
-} from "@ceralive/modem-control/transport";
-import { variant } from "@ceralive/modem-control/transport";
-
-// ─── The contract ────────────────────────────────────────────────────────────
-
-const BUS = "org.freedesktop.DBus";
-export const NM_SERVICE = "org.freedesktop.NetworkManager";
-const NM_PATH = "/org/freedesktop/NetworkManager";
-const PROPERTIES = "org.freedesktop.DBus.Properties";
-const NM_DEVICE = "org.freedesktop.NetworkManager.Device";
-const NM_WIRELESS = "org.freedesktop.NetworkManager.Device.Wireless";
-const NM_ACCESS_POINT = "org.freedesktop.NetworkManager.AccessPoint";
-export const BSSID_LOCK_INTERFACE =
-	"org.openstreambox.NetworkManager.Device.BssidLock";
-
-/** The coordinator's marker in `user.data`. */
-export const MARKER_KEY = "org.openstreambox.roaming";
-/** The patch's expectation key: the BSSID the radio must still be on. */
-export const EXPECT_BSSID_KEY = "org.openstreambox.expect-bssid";
-/** The patch's expiry key: CLOCK_BOOTTIME ms after which nothing may act. */
-export const NOT_AFTER_KEY = "org.openstreambox.not-after";
-
-export const REAPPLY_FLAG_PRESERVE_EXTERNAL_IP = 0x1;
-export const REAPPLY_FLAG_EXPECT_BSSID = 0x40000000;
-/** The one flag word every request carries. */
-export const REAPPLY_FLAGS =
-	REAPPLY_FLAG_PRESERVE_EXTERNAL_IP | REAPPLY_FLAG_EXPECT_BSSID;
+// ─── Constants ───────────────────────────────────────────────────────────────
 
 /** `not-after` is the send time plus this, the window a send decision holds for. */
 export const NOT_AFTER_MS = 1_000;
-/** Past `not-after`, a read on any connection orders after the request. */
+/** Past `not-after`, an observation on any connection orders after the request. */
 export const FENCE_MARGIN_MS = 1_000;
-/** The patch's 9 s operation bound plus 5 s: past this an unsettled request is reported stuck. */
+/** The daemon's 9 s operation bound plus 5 s: past this a request is reported stuck. */
 export const SETTLE_BOUND_MS = 14_000;
-/** NetworkManager's own limit on explicit scans while activated. */
-export const SCAN_SPACING_MS = 8_000;
-
-const NM_STATE_ACTIVATED = 100;
-const NM_DEVICE_TYPE_WIFI = 2;
-const READ_TIMEOUT_MS = 2_000;
-/** Root's reapply is answered promptly; a stalled supplicant may hold it. */
-const REAPPLY_TIMEOUT_MS = 25_000;
-
-/** Every NetworkManager and bus member this module calls. */
-const MEMBERS = {
-	nameOwner: { iface: BUS, member: "GetNameOwner" },
-	devices: { iface: NM_SERVICE, member: "GetDevices" },
-	get: { iface: PROPERTIES, member: "Get" },
-	getAll: { iface: PROPERTIES, member: "GetAll" },
-	applied: { iface: NM_DEVICE, member: "GetAppliedConnection" },
-	reapply: { iface: NM_DEVICE, member: "Reapply" },
-	scan: { iface: NM_WIRELESS, member: "RequestScan" },
-} as const;
-type Member = keyof typeof MEMBERS;
-
-// ─── Values ──────────────────────────────────────────────────────────────────
 
 const MAC_RE = /^([0-9A-F]{2}:){5}[0-9A-F]{2}$/;
-const INSTANCE_RE = /^[0-9a-f]{8,32}$/;
-const MARKER_RE = /^v1:([0-9a-f]{8,32}):(\d{1,15})$/;
 
 /** Upper-case, colon-separated, or null when not a MAC. */
 export function normalizeBssid(text: string | null | undefined): string | null {
@@ -125,105 +51,7 @@ export function normalizeBssid(text: string | null | undefined): string | null {
 	return MAC_RE.test(up) ? up : null;
 }
 
-function bssidFromBytes(bytes: Uint8Array): string | null {
-	if (bytes.length !== 6) return null;
-	return [...bytes]
-		.map((b) => b.toString(16).padStart(2, "0").toUpperCase())
-		.join(":");
-}
-
-function bssidToBytes(bssid: string): Uint8Array {
-	return new Uint8Array(bssid.split(":").map((h) => Number.parseInt(h, 16)));
-}
-
-/** The applied connection as the bus decodes `a{sa{sv}}`. */
-export type AppliedSettings = readonly (readonly [
-	string,
-	readonly (readonly [string, DbusVariant])[],
-])[];
-
-export interface Marker {
-	readonly instance: string;
-	readonly seq: number;
-}
-
-export function parseMarker(text: string | undefined): Marker | null {
-	const m = text === undefined ? null : MARKER_RE.exec(text);
-	return m ? { instance: m[1] as string, seq: Number(m[2]) } : null;
-}
-
-function isVariantValue(v: unknown): v is DbusVariant {
-	return (
-		typeof v === "object" &&
-		v !== null &&
-		typeof (v as DbusVariant).signature === "string" &&
-		"value" in (v as object)
-	);
-}
-
-/** Checks the decoded shape, so nothing below works on a guess. */
-function parseSettings(value: DbusValue | undefined): AppliedSettings | null {
-	if (!Array.isArray(value) || value.length === 0) return null;
-	for (const setting of value) {
-		if (!Array.isArray(setting) || setting.length !== 2) return null;
-		const [name, props] = setting;
-		if (typeof name !== "string" || !Array.isArray(props)) return null;
-		for (const prop of props) {
-			if (!Array.isArray(prop) || prop.length !== 2) return null;
-			if (typeof prop[0] !== "string" || !isVariantValue(prop[1])) return null;
-		}
-	}
-	return value as unknown as AppliedSettings;
-}
-
-function settingProp(
-	s: AppliedSettings,
-	setting: string,
-	key: string,
-): DbusVariant | undefined {
-	return s.find(([n]) => n === setting)?.[1].find(([k]) => k === key)?.[1];
-}
-
-/** `802-11-wireless.bssid` of the applied connection, or null. */
-export function appliedLock(s: AppliedSettings): string | null {
-	const v = settingProp(s, "802-11-wireless", "bssid");
-	if (v?.signature !== "ay" || !(v.value instanceof Uint8Array)) return null;
-	return v.value.length === 0 ? null : bssidFromBytes(v.value);
-}
-
-/** `user.data` of the applied connection. */
-export function appliedUserData(s: AppliedSettings): Map<string, string> {
-	const out = new Map<string, string>();
-	const v = settingProp(s, "user", "data");
-	if (v?.signature !== "a{ss}" || !Array.isArray(v.value)) return out;
-	for (const pair of v.value)
-		if (
-			Array.isArray(pair) &&
-			typeof pair[0] === "string" &&
-			typeof pair[1] === "string"
-		)
-			out.set(pair[0], pair[1]);
-	return out;
-}
-
-export type Ownership = "free" | "own" | "foreign" | "operator";
-
-/**
- * Read from the applied connection: no BSSID is free whatever the
- * marker says (a lock cleared on link loss leaves the marker); a BSSID with this instance's marker is ours, with another
- * instance's marker foreign, and without a marker an operator's.
- */
-export function ownershipOf(
-	lock: string | null,
-	marker: Marker | null,
-	instance: string,
-): Ownership {
-	if (lock === null) return "free";
-	if (marker === null) return "operator";
-	return marker.instance === instance ? "own" : "foreign";
-}
-
-// ─── Reads ───────────────────────────────────────────────────────────────────
+// ─── The radio as a backend reads it ────────────────────────────────────────
 
 /** The admitted radio: its name, sysfs ifindex and permanent MAC. */
 export interface RadioIdentity {
@@ -232,19 +60,22 @@ export interface RadioIdentity {
 	readonly permMac: string;
 }
 
-/** One read of a radio, at one unique name, before a request. */
-export interface RadioRead {
+/** Whose lock the radio carries, read from the daemon on every read. */
+export type Ownership = "free" | "own" | "foreign" | "operator";
+
+/** One read of a radio before a request. Backends add their own fields. */
+export interface RadioState {
 	readonly identity: RadioIdentity;
-	readonly owner: string;
-	readonly devicePath: string;
-	readonly activeConnection: string;
-	/** The access point NetworkManager has the radio on, or null. */
+	/** The daemon instance (its unique bus name); a restart changes it. */
+	readonly daemon: string;
+	/** The radio's device object at that daemon. */
+	readonly device: string;
+	/** The radio's current activation; a reconnect changes it. */
+	readonly activation: string;
+	/** The BSS the daemon has the radio on, or null. */
 	readonly apBssid: string | null;
-	readonly accessPointPaths: readonly string[];
-	readonly versionId: bigint;
-	readonly applied: AppliedSettings;
+	/** The BSSID the radio is locked to, or null. */
 	readonly lock: string | null;
-	readonly marker: Marker | null;
 	readonly ownership: Ownership;
 	readonly readAtMs: number;
 }
@@ -257,17 +88,19 @@ export type ReadFailure =
 	| "not-wifi"
 	| "not-activated"
 	| "activation-changed"
-	| "applied-unreadable"
+	| "state-unreadable"
 	| "expect-mismatch"
 	| "bus-error";
 
-export type ReadResult =
-	| { readonly ok: true; readonly read: RadioRead }
+export type ReadResult<S extends RadioState> =
+	| { readonly ok: true; readonly read: S }
 	| {
 			readonly ok: false;
 			readonly reason: ReadFailure;
 			readonly detail?: string;
 	  };
+
+export type Probe = "patched" | "supplicant-unpatched" | "unsupported";
 
 export interface AccessPointRead {
 	readonly path: string;
@@ -282,80 +115,7 @@ export interface AccessPointRead {
 	readonly rsnFlags: number;
 }
 
-export type Probe = "patched" | "supplicant-unpatched" | "unsupported";
-
-/** One entry of the patch's `Results`. */
-export interface ResultEntry {
-	readonly generation: bigint | null;
-	readonly baseVersionId: bigint | null;
-	readonly versionId: bigint | null;
-	readonly activeConnection: string | null;
-	readonly kind: string;
-	readonly target: string | null;
-	readonly outcome: string;
-	readonly reason: string | null;
-	readonly lock: string | null;
-	readonly bssid: string | null;
-}
-
-/** `Version`, `Busy` and `Results` from one `GetAll`, stamped with its send. */
-export interface LockSnapshot {
-	readonly owner: string;
-	readonly devicePath: string;
-	readonly version: number | null;
-	readonly busy: boolean;
-	readonly results: readonly ResultEntry[];
-	readonly epoch: number;
-	readonly seq: number;
-	readonly sentAtMs: number;
-}
-
-function asBigint(v: DbusValue | undefined): bigint | null {
-	if (typeof v === "bigint") return v;
-	if (typeof v === "number" && Number.isSafeInteger(v)) return BigInt(v);
-	return null;
-}
-
-function asString(v: DbusValue | undefined): string | null {
-	return typeof v === "string" ? v : null;
-}
-
-function dict(value: DbusValue | undefined): Map<string, DbusValue> {
-	const out = new Map<string, DbusValue>();
-	if (!Array.isArray(value)) return out;
-	for (const pair of value)
-		if (Array.isArray(pair) && typeof pair[0] === "string") {
-			const v = pair[1];
-			out.set(
-				pair[0],
-				isVariantValue(v as DbusValue)
-					? (v as DbusVariant).value
-					: (v as DbusValue),
-			);
-		}
-	return out;
-}
-
-export function parseResults(value: DbusValue | undefined): ResultEntry[] {
-	if (!Array.isArray(value)) return [];
-	return value.map((raw) => {
-		const e = dict(raw);
-		return {
-			generation: asBigint(e.get("generation")),
-			baseVersionId: asBigint(e.get("base-version-id")),
-			versionId: asBigint(e.get("version-id")),
-			activeConnection: asString(e.get("active-connection")),
-			kind: asString(e.get("kind")) ?? "",
-			target: normalizeBssid(asString(e.get("target"))),
-			outcome: asString(e.get("outcome")) ?? "",
-			reason: asString(e.get("reason")),
-			lock: normalizeBssid(asString(e.get("lock"))),
-			bssid: normalizeBssid(asString(e.get("bssid"))),
-		};
-	});
-}
-
-// ─── Requests, refusals and entries ─────────────────────────────────────────
+// ─── Requests ────────────────────────────────────────────────────────────────
 
 export type ActuatorRequest =
 	/** Lock the radio where it is (the target is the expectation). */
@@ -368,20 +128,28 @@ export type ActuatorRequest =
 	 */
 	| { readonly kind: "clear"; readonly completed: boolean };
 
-export type SendRefusal =
-	| "owner-changed"
-	| "unsettled"
-	| "guarded"
-	| "operator-lock"
-	| "foreign-lock"
-	| "not-locked"
-	| "no-access-point"
-	| "not-completed"
-	| "no-change"
-	| "bad-target"
-	| "bad-version"
-	| "empty-connection"
-	| "clock-unreadable";
+export type RequestKind = ActuatorRequest["kind"];
+
+/** What a backend sends, already checked against the rules above. */
+export interface WireRequest {
+	readonly kind: RequestKind;
+	/** The new lock; null clears. */
+	readonly target: string | null;
+	/** The BSSID the radio was read on; the daemon must still see it there. */
+	readonly expect: string;
+	/** CLOCK_BOOTTIME ms; the daemon must not act after it. */
+	readonly notAfterMs: number;
+}
+
+/** Where a call left in the backend's one bus connection. */
+export interface SendStamp {
+	/** Increases with every call the backend sends. */
+	readonly seq: number;
+	/** Changes when the bus connection is replaced. */
+	readonly epoch: number;
+	/** CLOCK_BOOTTIME ms at the send, the lower end of the reading. */
+	readonly sentAtMs: number;
+}
 
 /** What a refusal asks of the caller. */
 export type RefusalClass =
@@ -394,7 +162,6 @@ export type RefusalClass =
 
 export interface Refusal {
 	readonly class: RefusalClass;
-	/** The patch's reason, the stock error's last name part, or the bus error. */
 	readonly reason: string;
 	readonly error: string;
 }
@@ -404,129 +171,116 @@ export type ReplyOutcome =
 	| { readonly kind: "refused"; readonly refusal: Refusal }
 	| { readonly kind: "lost"; readonly detail: string };
 
-const LOST_BUS_ERRORS = new Set([
-	"org.freedesktop.DBus.Error.NoReply",
-	"org.freedesktop.DBus.Error.Timeout",
-	"org.freedesktop.DBus.Error.TimedOut",
-	"org.freedesktop.DBus.Error.Disconnected",
-]);
-const GONE_BUS_ERRORS = new Set([
-	"org.freedesktop.DBus.Error.ServiceUnknown",
-	"org.freedesktop.DBus.Error.NameHasNoOwner",
-]);
-
-/** A D-Bus error's name and text, as the bus client surfaces it. */
-export function dbusErrorParts(
-	err: unknown,
-): { name: string; text: string } | null {
-	const e = err as { name?: unknown; message?: unknown } | null;
-	const message = typeof e?.message === "string" ? e.message : "";
-	const m = /^([A-Za-z_][\w]*(?:\.[A-Za-z_][\w]*)+): ?([\s\S]*)$/.exec(message);
-	if (m) return { name: m[1] as string, text: m[2] as string };
-	if (typeof e?.name === "string" && e.name.includes("."))
-		return { name: e.name, text: message };
-	return null;
-}
-
-/** What each reply error means for the request. */
-export function classifyReplyError(err: unknown): ReplyOutcome {
-	const parts = dbusErrorParts(err);
-	if (parts === null)
-		return {
-			kind: "lost",
-			detail: err instanceof Error ? err.message : String(err),
-		};
-	const { name, text } = parts;
-	const error = name;
-	if (LOST_BUS_ERRORS.has(name)) return { kind: "lost", detail: name };
-	if (GONE_BUS_ERRORS.has(name))
-		return {
-			kind: "refused",
-			refusal: { class: "nm-gone", reason: "nm-gone", error },
-		};
-	if (name === `${NM_DEVICE}.IncompatibleConnection`) {
-		const r = /^bssid-reapply: ([a-z0-9-]+):/.exec(text);
-		const reason = r ? (r[1] as string) : "incompatible";
-		const cls: RefusalClass =
-			reason === "target-unknown" || reason === "target-incompatible"
-				? "hold-target"
-				: reason === "busy"
-					? "retry"
-					: reason === "ap-on-phy"
-						? "reserved"
-						: "reread";
-		return { kind: "refused", refusal: { class: cls, reason, error } };
-	}
-	const last = name.slice(name.lastIndexOf(".") + 1);
-	if (name === `${NM_DEVICE}.Failed` || last === "InvalidArgument")
-		return { kind: "refused", refusal: { class: "bug", reason: last, error } };
-	return { kind: "refused", refusal: { class: "reread", reason: last, error } };
-}
-
-/** What an entry means for the caller. */
-export type EntryVerdict =
+/** What a request's outcome means for the caller. */
+export type Verdict =
 	| "done"
 	| "not-moved"
 	| "target-failed"
 	| "reserved"
 	| "reread";
 
-const EXPECTED_OUTCOME = { move: "moved", lock: "locked", clear: "cleared" };
+export interface MatchedOutcome {
+	readonly verdict: Verdict;
+	/** The backend's own record, for status and journal. */
+	readonly detail: Readonly<Record<string, unknown>>;
+}
 
-export function entryVerdict(
-	kind: ActuatorRequest["kind"],
-	entry: ResultEntry,
-): EntryVerdict {
-	if (entry.outcome === EXPECTED_OUTCOME[kind]) return "done";
-	switch (entry.outcome) {
-		case "not-moved":
-			return "not-moved";
-		case "failed":
-			return "target-failed";
-		case "aborted":
-			return entry.reason === "deadline" ? "target-failed" : "reread";
-		case "ap-on-phy":
-			return "reserved";
-		default:
-			return "reread";
-	}
+/** A backend's look at one radio, stamped with its send. */
+export interface Observation {
+	readonly daemon: string;
+	readonly device: string;
+	/** No request of any caller is open on the radio. */
+	readonly quiet: boolean;
+	readonly stamp: SendStamp;
 }
 
 /** A request on the wire. */
 export interface PendingRequest {
-	readonly kind: ActuatorRequest["kind"];
-	readonly owner: string;
-	readonly devicePath: string;
-	readonly activeConnection: string;
-	readonly baseVersionId: bigint;
+	readonly kind: RequestKind;
+	readonly daemon: string;
+	readonly device: string;
+	readonly activation: string;
 	readonly target: string | null;
 	readonly expect: string;
-	readonly marker: string;
 	readonly notAfterMs: number;
-	readonly sentAtMs: number;
-	readonly epoch: number;
-	readonly seq: number;
+	readonly stamp: SendStamp;
+	/** The backend's key for finding this request's outcome. */
+	readonly correlation: unknown;
 	/** Resolves when the reply is in; never rejects. */
 	readonly reply: Promise<ReplyOutcome>;
 	/** The reply, or null while it is awaited. */
 	replyOutcome(): ReplyOutcome | null;
 }
 
+/** One sent request, as a backend reports it. */
+export interface Submitted {
+	readonly stamp: SendStamp;
+	readonly correlation: unknown;
+	/** Never rejects. */
+	readonly reply: Promise<ReplyOutcome>;
+}
+
+/**
+ * Everything that speaks to the daemon. One module implements it per daemon
+ * design; nothing else in CeraUI calls the daemon for a lock.
+ */
+export interface BssidLockBackend<S extends RadioState, O extends Observation> {
+	/** The daemon instance as last read; null when absent or unread. */
+	daemon(): string | null;
+	read(
+		identity: RadioIdentity,
+		opts?: { expectAp?: string },
+	): Promise<ReadResult<S>>;
+	probe(state: S): Promise<Probe>;
+	accessPoints(state: S): Promise<AccessPointRead[] | null>;
+	requestScan(
+		state: S,
+		ssid: Uint8Array,
+	): Promise<"requested" | "spacing" | "refused">;
+	/** Build and send one request, synchronously; null when it cannot be built. */
+	submit(state: S, wire: WireRequest): Submitted | null;
+	observe(state: Pick<S, "daemon" | "device">): Promise<O | null>;
+	/**
+	 * This request's outcome in the observation, if the backend finds it.
+	 * The actuator asks only after the request's success reply was received.
+	 */
+	match(
+		observation: O,
+		request: PendingRequest,
+	): MatchedOutcome | "mismatch" | null;
+	dispose(): void;
+}
+
+export type SendRefusal =
+	| "daemon-changed"
+	| "queued"
+	| "guarded"
+	| "operator-lock"
+	| "foreign-lock"
+	| "not-locked"
+	| "no-access-point"
+	| "not-completed"
+	| "no-change"
+	| "bad-target"
+	| "unbuildable"
+	| "clock-unreadable";
+
 export type SendResult =
 	| { readonly ok: true; readonly pending: PendingRequest }
-	| { readonly ok: false; readonly reason: SendRefusal };
+	| {
+			readonly ok: false;
+			readonly reason: SendRefusal;
+			/** For `queued`: an older waiting intent was replaced. */
+			readonly replaced?: boolean;
+	  };
 
 export type Settlement =
 	| { readonly state: "pending"; readonly stuck: boolean }
 	| { readonly state: "refused"; readonly refusal: Refusal }
-	| {
-			readonly state: "entry";
-			readonly entry: ResultEntry;
-			readonly verdict: EntryVerdict;
-	  }
+	| { readonly state: "outcome"; readonly outcome: MatchedOutcome }
 	| {
 			readonly state: "unknown";
-			readonly why: "reply-lost" | "entry-missing" | "entry-mismatch";
+			readonly why: "reply-lost" | "outcome-missing" | "outcome-mismatch";
 	  }
 	| {
 			readonly state: "ended";
@@ -535,16 +289,17 @@ export type Settlement =
 
 /** What settles a request, besides its reply. */
 export interface SettlementEvidence {
-	/** The unique name NetworkManager has now, as last read. */
-	readonly owner: string | null;
-	/** A lock snapshot of the request's device, if one was read. */
-	readonly snapshot?: LockSnapshot;
-	/** The device's active connection, if read at the request's unique name. */
-	readonly activeConnection?: string;
+	/** The daemon instance now, as last read. */
+	readonly daemon: string | null;
+	readonly observation?: Observation;
+	/** The backend's match, computed only after a received success. */
+	readonly matched?: MatchedOutcome | "mismatch" | null;
+	/** The radio's activation, if read at the request's daemon. */
+	readonly activation?: string;
 	readonly nowMs: number;
 }
 
-/** The settlement predicate (see the file comment); pure. */
+/** The settlement predicate; pure. */
 export function settlementOf(
 	req: PendingRequest,
 	ev: SettlementEvidence,
@@ -552,581 +307,214 @@ export function settlementOf(
 	const reply = req.replyOutcome();
 	if (reply?.kind === "refused")
 		return { state: "refused", refusal: reply.refusal };
-	if (ev.owner !== req.owner) return { state: "ended", why: "nm-restarted" };
-	const snap = ev.snapshot;
-	if (snap && snap.owner === req.owner && snap.devicePath === req.devicePath) {
-		const after = snap.seq > req.seq;
+	if (ev.daemon !== req.daemon) return { state: "ended", why: "nm-restarted" };
+	const obs = ev.observation;
+	if (obs && obs.daemon === req.daemon && obs.device === req.device) {
+		const after = obs.stamp.seq > req.stamp.seq;
 		if (reply?.kind === "success" && after) {
-			const entry = snap.results.find(
-				(e) =>
-					e.baseVersionId === req.baseVersionId &&
-					e.activeConnection === req.activeConnection,
-			);
-			if (entry) {
-				if (entry.kind !== req.kind)
-					return { state: "unknown", why: "entry-mismatch" };
-				if (req.target !== null && entry.target !== req.target)
-					return { state: "unknown", why: "entry-mismatch" };
-				return {
-					state: "entry",
-					entry,
-					verdict: entryVerdict(req.kind, entry),
-				};
-			}
+			if (ev.matched === "mismatch")
+				return { state: "unknown", why: "outcome-mismatch" };
+			if (ev.matched) return { state: "outcome", outcome: ev.matched };
 		}
-		const ordered = after && snap.epoch === req.epoch;
-		const fenced = snap.sentAtMs >= req.notAfterMs + FENCE_MARGIN_MS;
-		if (!snap.busy && (ordered || (after && fenced)))
+		const ordered = after && obs.stamp.epoch === req.stamp.epoch;
+		const fenced =
+			after && obs.stamp.sentAtMs >= req.notAfterMs + FENCE_MARGIN_MS;
+		if (obs.quiet && (ordered || fenced))
 			return {
 				state: "unknown",
-				why: reply?.kind === "success" ? "entry-missing" : "reply-lost",
+				why: reply?.kind === "success" ? "outcome-missing" : "reply-lost",
 			};
 	}
-	if (
-		ev.activeConnection !== undefined &&
-		ev.activeConnection !== req.activeConnection
-	)
+	if (ev.activation !== undefined && ev.activation !== req.activation)
 		return { state: "ended", why: "activation-changed" };
-	return { state: "pending", stuck: ev.nowMs - req.sentAtMs > SETTLE_BOUND_MS };
+	return {
+		state: "pending",
+		stuck: ev.nowMs - req.stamp.sentAtMs > SETTLE_BOUND_MS,
+	};
 }
 
-/**
- * The settings of one request: the applied ones, with the BSSID changed,
- * the marker and the patch's two keys in `user.data`. Throws on a
- * request the wire format does not allow; `send` refuses those first.
- */
-export function buildReapplySettings(
-	applied: AppliedSettings,
-	opts: {
-		readonly target: string | null;
-		readonly marker: string;
-		readonly expect: string;
-		readonly notAfterMs: number;
-	},
-): AppliedSettings {
-	if (applied.length === 0) throw new Error("empty connection");
-	if (!applied.some(([n]) => n === "802-11-wireless"))
-		throw new Error("not a Wi-Fi connection");
-	if (normalizeBssid(opts.expect) === null) throw new Error("bad expectation");
-	if (opts.target !== null && normalizeBssid(opts.target) === null)
-		throw new Error("bad target");
-	if (appliedLock(applied) === opts.target) throw new Error("no change");
-	const data = appliedUserData(applied);
-	data.delete(EXPECT_BSSID_KEY);
-	data.delete(NOT_AFTER_KEY);
-	data.set(MARKER_KEY, opts.marker);
-	data.set(EXPECT_BSSID_KEY, opts.expect);
-	data.set(NOT_AFTER_KEY, String(Math.floor(opts.notAfterMs)));
-	const out: (readonly [
-		string,
-		readonly (readonly [string, DbusVariant])[],
-	])[] = [];
-	for (const [name, props] of applied) {
-		if (name === "user") continue;
-		if (name !== "802-11-wireless") {
-			out.push([name, props]);
-			continue;
-		}
-		const rest = props.filter(([k]) => k !== "bssid");
-		out.push([
-			name,
-			opts.target === null
-				? rest
-				: [...rest, ["bssid", variant("ay", bssidToBytes(opts.target))]],
-		]);
+/** The request rules on one read; pure. The wire request, or why there is none. */
+export function wireRequestFor(
+	state: RadioState,
+	request: ActuatorRequest,
+	nowMs: number,
+):
+	| { readonly ok: true; readonly wire: WireRequest }
+	| { readonly ok: false; readonly reason: SendRefusal } {
+	const no = (reason: SendRefusal) => ({ ok: false as const, reason });
+	if (state.ownership === "operator") return no("operator-lock");
+	if (state.apBssid === null) return no("no-access-point");
+	let target: string | null;
+	if (request.kind === "clear") {
+		if (state.lock === null) return no("not-locked");
+		if (!request.completed) return no("not-completed");
+		target = null;
+	} else {
+		if (state.ownership === "foreign") return no("foreign-lock");
+		target =
+			request.kind === "lock" ? state.apBssid : normalizeBssid(request.target);
+		if (target === null) return no("bad-target");
+		if (request.kind === "move" && target === state.apBssid)
+			return no("bad-target");
+		if (target === state.lock) return no("no-change");
 	}
-	out.push([
-		"user",
-		[
-			[
-				"data",
-				variant(
-					"a{ss}",
-					[...data].map(([k, v]) => [k, v]),
-				),
-			],
-		],
-	]);
-	return out;
+	return {
+		ok: true,
+		wire: {
+			kind: request.kind,
+			target,
+			expect: state.apBssid,
+			notAfterMs: nowMs + NOT_AFTER_MS,
+		},
+	};
 }
 
 // ─── The actuator ────────────────────────────────────────────────────────────
 
-export interface NmActuatorDeps {
-	/** One bus connection, used for nothing else. */
-	readonly transport: DbusTransport;
-	/** This backend instance's id: 8–32 lower-case hex, new per start. */
-	readonly instance: string;
-	/** CLOCK_BOOTTIME ms, the lower end of its reading; undefined if unreadable. */
-	readonly boottimeMs: () => number | undefined;
-	/** The sysfs ifindex of an interface name, or null. */
-	readonly readIfindex: (ifname: string) => number | null;
-}
-
-export interface NmActuator {
-	readonly instance: string;
-	/** NetworkManager's unique name, as last read; null if absent or unread. */
-	owner(): string | null;
-	/** Read NetworkManager's unique name; a change drops every binding. */
-	bindOwner(): Promise<string | null>;
-	/** The patch's `Version` on the radio's device. */
-	probe(read: RadioRead): Promise<Probe>;
-	/** The radio, its device, activation, access point and applied lock. */
+export interface NmActuator<S extends RadioState, O extends Observation> {
+	readonly backend: BssidLockBackend<S, O>;
 	read(
 		identity: RadioIdentity,
 		opts?: { expectAp?: string },
-	): Promise<ReadResult>;
-	accessPoints(read: RadioRead): Promise<AccessPointRead[] | null>;
+	): Promise<ReadResult<S>>;
+	probe(state: S): Promise<Probe>;
+	accessPoints(state: S): Promise<AccessPointRead[] | null>;
 	requestScan(
-		read: RadioRead,
+		state: S,
 		ssid: Uint8Array,
 	): Promise<"requested" | "spacing" | "refused">;
-	/** `Version`, `Busy` and `Results` in one read, ordered after earlier sends. */
-	lockState(
-		read: Pick<RadioRead, "owner" | "devicePath">,
-	): Promise<LockSnapshot | null>;
+	observe(state: Pick<S, "daemon" | "device">): Promise<O | null>;
 	/**
-	 * Build and send one request, synchronously. `guard` runs last,
-	 * just before the send, with no await in between.
+	 * Check the rules and send one request, synchronously. `guard` runs last,
+	 * just before the send. A radio with an unsettled request takes the
+	 * intent into its slot instead (`queued`).
 	 */
-	send(
-		read: RadioRead,
-		request: ActuatorRequest,
-		guard?: () => boolean,
-	): SendResult;
-	/** Evaluate the predicate; a settled request releases its radio. */
+	send(state: S, request: ActuatorRequest, guard?: () => boolean): SendResult;
+	/** Evaluate the predicate; a settled request frees its radio. */
 	settle(
 		req: PendingRequest,
-		evidence?: { snapshot?: LockSnapshot; activeConnection?: string },
+		evidence?: { observation?: O; activation?: string },
 	): Settlement;
-	/** This instance's unsettled request on a device, if any. */
-	unsettled(devicePath: string): PendingRequest | null;
+	/** This instance's unsettled request on a radio, if any. */
+	unsettled(
+		radio: Pick<RadioState, "daemon" | "device">,
+	): PendingRequest | null;
+	/** The newest waiting intent, once the radio's request has settled; taken. */
+	takeQueued(
+		radio: Pick<RadioState, "daemon" | "device">,
+	): ActuatorRequest | null;
+	/** Drop a waiting intent (stop, a user command). */
+	dropQueued(radio: Pick<RadioState, "daemon" | "device">): void;
 	dispose(): void;
 }
 
-/** `/proc/uptime` is CLOCK_BOOTTIME in 10 ms steps; this is the lower end. */
-export function readBoottimeMs(): number | undefined {
-	try {
-		const s = Number(readFileSync("/proc/uptime", "utf8").split(" ")[0]);
-		return Number.isFinite(s)
-			? Math.floor(Math.round(s * 100) * 10)
-			: undefined;
-	} catch {
-		return undefined;
-	}
+export interface NmActuatorDeps<S extends RadioState, O extends Observation> {
+	readonly backend: BssidLockBackend<S, O>;
+	/** CLOCK_BOOTTIME ms, the lower end of its reading; undefined if unreadable. */
+	readonly boottimeMs: () => number | undefined;
 }
 
-export function readSysfsIfindex(ifname: string): number | null {
-	if (!/^[A-Za-z0-9_.-]{1,15}$/.test(ifname)) return null;
-	try {
-		const n = Number(readFileSync(`/sys/class/net/${ifname}/ifindex`, "utf8"));
-		return Number.isSafeInteger(n) && n > 0 ? n : null;
-	} catch {
-		return null;
-	}
-}
-
-function propValue(reply: MethodReply): DbusValue | undefined {
-	const v = reply.body[0];
-	return v !== undefined && isVariantValue(v) ? v.value : v;
-}
-
-export function createNmActuator(deps: NmActuatorDeps): NmActuator {
-	if (!INSTANCE_RE.test(deps.instance)) throw new Error("bad instance id");
-	const { transport, instance } = deps;
-	let owner: string | null = null;
-	let epoch = 0;
-	let seq = 0;
-	let markerSeq = 0;
-	/** (owner, ifname, ifindex) → device path. */
-	const bindings = new Map<string, string>();
-	/** devicePath → this instance's unsettled request (the local barrier). */
+export function createNmActuator<S extends RadioState, O extends Observation>(
+	deps: NmActuatorDeps<S, O>,
+): NmActuator<S, O> {
+	const { backend } = deps;
+	/** Radio → this instance's unsettled request (the local barrier). */
 	const inflight = new Map<string, PendingRequest>();
-	/** devicePath → boottime of the last scan request. */
-	const lastScan = new Map<string, number>();
-
-	const bump = () => {
-		epoch += 1;
-	};
-	transport.on("disconnected", bump);
-	transport.on("reconnected", bump);
-	transport.on("connected", bump);
-
-	/** The one place a call leaves; numbered in send order. */
-	function call(
-		which: Member,
-		destination: string,
-		path: string,
-		signature: string,
-		args: DbusValue[],
-		timeoutMs = READ_TIMEOUT_MS,
-	): {
-		seq: number;
-		epoch: number;
-		sentAtMs: number | undefined;
-		reply: Promise<MethodReply>;
-	} {
-		const { iface, member } = MEMBERS[which];
-		seq += 1;
-		const stamp = { seq, epoch, sentAtMs: deps.boottimeMs() };
-		const reply = transport.callMethod({
-			destination,
-			path,
-			interface: iface,
-			member,
-			signature,
-			args,
-			timeoutMs,
-		});
-		return { ...stamp, reply };
-	}
-
-	async function get(dest: string, path: string, iface: string, prop: string) {
-		return propValue(await call("get", dest, path, "ss", [iface, prop]).reply);
-	}
-	async function getAll(dest: string, path: string, iface: string) {
-		return dict((await call("getAll", dest, path, "s", [iface]).reply).body[0]);
-	}
-
-	function setOwner(next: string | null): void {
-		if (next === owner) return;
-		owner = next;
-		bindings.clear();
-		inflight.clear();
-		lastScan.clear();
-	}
-
-	async function bindOwner(): Promise<string | null> {
-		try {
-			const r = await call("nameOwner", BUS, "/org/freedesktop/DBus", "s", [
-				NM_SERVICE,
-			]).reply;
-			const name = r.body[0];
-			setOwner(typeof name === "string" && name.startsWith(":") ? name : null);
-		} catch (e) {
-			const parts = dbusErrorParts(e);
-			if (parts?.name === "org.freedesktop.DBus.Error.NameHasNoOwner")
-				setOwner(null);
-			else throw e;
-		}
-		return owner;
-	}
-
-	async function findDevice(
-		at: string,
-		ifname: string,
-	): Promise<string | null> {
-		const r = await call("devices", at, NM_PATH, "", []).reply;
-		const paths = Array.isArray(r.body[0]) ? (r.body[0] as DbusValue[]) : [];
-		for (const p of paths) {
-			if (typeof p !== "string") continue;
-			if ((await get(at, p, NM_DEVICE, "Interface")) === ifname) return p;
-		}
-		return null;
-	}
-
-	async function read(
-		identity: RadioIdentity,
-		opts: { expectAp?: string } = {},
-	): Promise<ReadResult> {
-		const fail = (reason: ReadFailure, detail?: string): ReadResult =>
-			detail === undefined
-				? { ok: false, reason }
-				: { ok: false, reason, detail };
-		const permMac = normalizeBssid(identity.permMac);
-		if (permMac === null) return fail("identity-mismatch", "permanent MAC");
-		try {
-			const at = await bindOwner();
-			if (at === null) return fail("nm-absent");
-			if (deps.readIfindex(identity.ifname) !== identity.ifindex)
-				return fail("ifindex-changed");
-			const key = `${at}\n${identity.ifname}\n${identity.ifindex}`;
-			let path = bindings.get(key) ?? null;
-			if (path === null) {
-				path = await findDevice(at, identity.ifname);
-				if (path === null) return fail("no-device");
-				bindings.set(key, path);
-			}
-			const dev = await getAll(at, path, NM_DEVICE);
-			if (dev.get("Interface") !== identity.ifname) {
-				bindings.delete(key);
-				return fail("identity-mismatch", "interface");
-			}
-			if (dev.get("DeviceType") !== NM_DEVICE_TYPE_WIFI)
-				return fail("not-wifi");
-			const wifi = await getAll(at, path, NM_WIRELESS);
-			if (normalizeBssid(asString(wifi.get("PermHwAddress"))) !== permMac) {
-				bindings.delete(key);
-				return fail("identity-mismatch", "permanent MAC");
-			}
-			if (dev.get("State") !== NM_STATE_ACTIVATED) return fail("not-activated");
-			const activeConnection = asString(dev.get("ActiveConnection"));
-			if (activeConnection === null || activeConnection === "/")
-				return fail("not-activated");
-			const apPath = asString(wifi.get("ActiveAccessPoint"));
-			const apBssid =
-				apPath === null || apPath === "/"
-					? null
-					: normalizeBssid(
-							asString(await get(at, apPath, NM_ACCESS_POINT, "HwAddress")),
-						);
-			const appliedReply = await call("applied", at, path, "u", [0]).reply;
-			const applied = parseSettings(appliedReply.body[0]);
-			const versionId = asBigint(appliedReply.body[1]);
-			if (applied === null || versionId === null || versionId === 0n)
-				return fail("applied-unreadable");
-			// The sandwich: the same activation and radio after the applied read.
-			const after = await getAll(at, path, NM_DEVICE);
-			if (
-				after.get("ActiveConnection") !== activeConnection ||
-				after.get("State") !== NM_STATE_ACTIVATED
-			)
-				return fail("activation-changed");
-			if (deps.readIfindex(identity.ifname) !== identity.ifindex)
-				return fail("ifindex-changed");
-			if (owner !== at) return fail("nm-absent", "owner changed");
-			// The radio is where the caller chose; the expectation sent with the
-			// request fences what happens after this read.
-			if (
-				opts.expectAp !== undefined &&
-				normalizeBssid(opts.expectAp) !== apBssid
-			)
-				return fail("expect-mismatch");
-			const lock = appliedLock(applied);
-			const marker = parseMarker(appliedUserData(applied).get(MARKER_KEY));
-			const paths = wifi.get("AccessPoints");
-			return {
-				ok: true,
-				read: {
-					identity,
-					owner: at,
-					devicePath: path,
-					activeConnection,
-					apBssid,
-					accessPointPaths: Array.isArray(paths)
-						? paths.filter((p): p is string => typeof p === "string")
-						: [],
-					versionId,
-					applied,
-					lock,
-					marker,
-					ownership: ownershipOf(lock, marker, instance),
-					readAtMs: deps.boottimeMs() ?? 0,
-				},
-			};
-		} catch (e) {
-			const parts = dbusErrorParts(e);
-			if (parts && GONE_BUS_ERRORS.has(parts.name))
-				return fail("nm-absent", parts.name);
-			return fail("bus-error", parts?.name ?? String(e));
-		}
-	}
-
-	async function probe(r: RadioRead): Promise<Probe> {
-		if (r.owner !== owner) return "unsupported";
-		try {
-			const v = await get(
-				r.owner,
-				r.devicePath,
-				BSSID_LOCK_INTERFACE,
-				"Version",
-			);
-			if (v === 1) return "patched";
-			if (v === 0) return "supplicant-unpatched";
-			return "unsupported";
-		} catch {
-			return "unsupported";
-		}
-	}
-
-	async function accessPoints(r: RadioRead): Promise<AccessPointRead[] | null> {
-		if (r.owner !== owner) return null;
-		try {
-			const out: AccessPointRead[] = [];
-			for (const path of r.accessPointPaths) {
-				const ap = await getAll(r.owner, path, NM_ACCESS_POINT);
-				const bssid = normalizeBssid(asString(ap.get("HwAddress")));
-				const ssid = ap.get("Ssid");
-				if (bssid === null || !(ssid instanceof Uint8Array)) continue;
-				const num = (k: string) => {
-					const v = ap.get(k);
-					return typeof v === "number" ? v : -1;
-				};
-				out.push({
-					path,
-					bssid,
-					ssid,
-					strength: num("Strength"),
-					frequency: num("Frequency"),
-					lastSeen: num("LastSeen"),
-					flags: num("Flags"),
-					wpaFlags: num("WpaFlags"),
-					rsnFlags: num("RsnFlags"),
-				});
-			}
-			return owner === r.owner ? out : null;
-		} catch {
-			return null;
-		}
-	}
-
-	async function requestScan(
-		r: RadioRead,
-		ssid: Uint8Array,
-	): Promise<"requested" | "spacing" | "refused"> {
-		if (r.owner !== owner || ssid.length === 0 || ssid.length > 32)
-			return "refused";
-		const now = deps.boottimeMs();
-		if (now === undefined) return "refused";
-		const last = lastScan.get(r.devicePath);
-		if (last !== undefined && now - last < SCAN_SPACING_MS) return "spacing";
-		lastScan.set(r.devicePath, now);
-		try {
-			await call("scan", r.owner, r.devicePath, "a{sv}", [
-				[["ssids", variant("aay", [ssid])]],
-			]).reply;
-			return "requested";
-		} catch {
-			return "refused";
-		}
-	}
-
-	async function lockState(
-		r: Pick<RadioRead, "owner" | "devicePath">,
-	): Promise<LockSnapshot | null> {
-		if (r.owner !== owner) return null;
-		const sent = call("getAll", r.owner, r.devicePath, "s", [
-			BSSID_LOCK_INTERFACE,
-		]);
-		try {
-			const all = dict((await sent.reply).body[0]);
-			const version = all.get("Version");
-			const busy = all.get("Busy");
-			if (typeof busy !== "boolean") return null;
-			return {
-				owner: r.owner,
-				devicePath: r.devicePath,
-				version: typeof version === "number" ? version : null,
-				busy,
-				results: parseResults(all.get("Results")),
-				epoch: sent.epoch,
-				seq: sent.seq,
-				sentAtMs: sent.sentAtMs ?? Number.NEGATIVE_INFINITY,
-			};
-		} catch {
-			return null;
-		}
-	}
+	/** Radio → the newest waiting intent (depth one, latest wins). */
+	const slot = new Map<string, ActuatorRequest>();
+	const key = (r: Pick<RadioState, "daemon" | "device">) =>
+		`${r.daemon}\n${r.device}`;
 
 	function send(
-		r: RadioRead,
+		state: S,
 		request: ActuatorRequest,
 		guard?: () => boolean,
 	): SendResult {
-		const no = (reason: SendRefusal): SendResult => ({ ok: false, reason });
-		if (r.owner !== owner) return no("owner-changed");
-		if (inflight.has(r.devicePath)) return no("unsettled");
-		if (r.versionId === 0n) return no("bad-version");
-		if (r.applied.length === 0) return no("empty-connection");
-		if (r.ownership === "operator") return no("operator-lock");
-		if (r.apBssid === null) return no("no-access-point");
-		let target: string | null;
-		if (request.kind === "clear") {
-			if (r.lock === null) return no("not-locked");
-			if (!request.completed) return no("not-completed");
-			target = null;
-		} else {
-			if (r.ownership === "foreign") return no("foreign-lock");
-			target =
-				request.kind === "lock" ? r.apBssid : normalizeBssid(request.target);
-			if (target === null) return no("bad-target");
-			if (request.kind === "move" && target === r.apBssid)
-				return no("bad-target");
-			if (target === r.lock) return no("no-change");
+		if (state.daemon !== backend.daemon())
+			return { ok: false, reason: "daemon-changed" };
+		const k = key(state);
+		if (inflight.has(k)) {
+			const replaced = slot.has(k);
+			slot.set(k, request);
+			return { ok: false, reason: "queued", replaced };
 		}
 		const now = deps.boottimeMs();
-		if (now === undefined) return no("clock-unreadable");
-		const marker = `v1:${instance}:${markerSeq + 1}`;
-		const notAfterMs = now + NOT_AFTER_MS;
-		const expect = r.apBssid;
-		const settings = buildReapplySettings(r.applied, {
-			target,
-			marker,
-			expect,
-			notAfterMs,
-		});
+		if (now === undefined) return { ok: false, reason: "clock-unreadable" };
+		const rule = wireRequestFor(state, request, now);
+		if (!rule.ok) return rule;
 		// The caller's last checks, in this synchronous step, then the send.
-		if (guard && !guard()) return no("guarded");
-		markerSeq += 1;
-		const sent = call(
-			"reapply",
-			r.owner,
-			r.devicePath,
-			"a{sa{sv}}tu",
-			[settings as unknown as DbusValue, r.versionId, REAPPLY_FLAGS],
-			REAPPLY_TIMEOUT_MS,
-		);
+		if (guard && !guard()) return { ok: false, reason: "guarded" };
+		const sent = backend.submit(state, rule.wire);
+		if (sent === null) return { ok: false, reason: "unbuildable" };
 		let outcome: ReplyOutcome | null = null;
-		const reply = sent.reply
-			.then(
-				(): ReplyOutcome => ({ kind: "success" }),
-				(e: unknown) => classifyReplyError(e),
-			)
-			.then((o) => {
-				outcome = o;
-				return o;
-			});
+		const reply = sent.reply.then((o) => {
+			outcome = o;
+			return o;
+		});
 		const pending: PendingRequest = {
-			kind: request.kind,
-			owner: r.owner,
-			devicePath: r.devicePath,
-			activeConnection: r.activeConnection,
-			baseVersionId: r.versionId,
-			target,
-			expect,
-			marker,
-			notAfterMs,
-			sentAtMs: now,
-			epoch: sent.epoch,
-			seq: sent.seq,
+			kind: rule.wire.kind,
+			daemon: state.daemon,
+			device: state.device,
+			activation: state.activation,
+			target: rule.wire.target,
+			expect: rule.wire.expect,
+			notAfterMs: rule.wire.notAfterMs,
+			stamp: sent.stamp,
+			correlation: sent.correlation,
 			reply,
 			replyOutcome: () => outcome,
 		};
-		inflight.set(r.devicePath, pending);
+		inflight.set(k, pending);
 		return { ok: true, pending };
 	}
 
 	function settle(
 		req: PendingRequest,
-		evidence: { snapshot?: LockSnapshot; activeConnection?: string } = {},
+		evidence: { observation?: O; activation?: string } = {},
 	): Settlement {
+		const obs = evidence.observation;
+		// An outcome is looked for only after a received success.
+		const matched =
+			obs !== undefined &&
+			obs.stamp.seq > req.stamp.seq &&
+			req.replyOutcome()?.kind === "success"
+				? backend.match(obs, req)
+				: null;
 		const s = settlementOf(req, {
 			...evidence,
-			owner,
-			nowMs: deps.boottimeMs() ?? req.sentAtMs,
+			daemon: backend.daemon(),
+			matched,
+			nowMs: deps.boottimeMs() ?? req.stamp.sentAtMs,
 		});
-		if (s.state !== "pending" && inflight.get(req.devicePath) === req)
-			inflight.delete(req.devicePath);
+		const k = key(req);
+		if (s.state !== "pending" && inflight.get(k) === req) inflight.delete(k);
 		return s;
 	}
 
 	return {
-		instance,
-		owner: () => owner,
-		bindOwner,
-		probe,
-		read,
-		accessPoints,
-		requestScan,
-		lockState,
+		backend,
+		read: (identity, opts) => backend.read(identity, opts),
+		probe: (state) => backend.probe(state),
+		accessPoints: (state) => backend.accessPoints(state),
+		requestScan: (state, ssid) => backend.requestScan(state, ssid),
+		observe: (state) => backend.observe(state),
 		send,
 		settle,
-		unsettled: (devicePath) => inflight.get(devicePath) ?? null,
+		unsettled: (r) => inflight.get(key(r)) ?? null,
+		takeQueued(r) {
+			const k = key(r);
+			if (inflight.has(k)) return null;
+			const next = slot.get(k) ?? null;
+			slot.delete(k);
+			return next;
+		},
+		dropQueued(r) {
+			slot.delete(key(r));
+		},
 		dispose() {
-			transport.off("disconnected", bump);
-			transport.off("reconnected", bump);
-			transport.off("connected", bump);
 			inflight.clear();
+			slot.clear();
+			backend.dispose();
 		},
 	};
 }

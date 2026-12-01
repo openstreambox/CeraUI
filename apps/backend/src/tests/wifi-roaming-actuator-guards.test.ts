@@ -1,10 +1,11 @@
 /*
-  The roaming actuator (`wifi-roaming/nm-actuator.ts`) is the one file of the
-  roaming module that may change anything, and only through the members
-  listed here. It never talks to the Wi-Fi client, names its marker
-  key exactly once, and nothing in the backend loads it until the `steer`
-  level does. Each guard is checked against the real file and against an
-  injected change it must catch.
+  The roaming actuator is two files. `nm-actuator.ts` holds the request rules
+  and settlement and talks to nothing. `nm-bssid-lock-r7.ts` is the one file
+  that speaks to the daemon for a lock, and only through the members listed
+  here. It never talks to the Wi-Fi client and names its marker key exactly
+  once. Nothing in the backend loads either file until the `steer` level
+  does. Each guard is checked against the real file and against an injected
+  change it must catch.
 */
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -12,7 +13,9 @@ import { join, relative } from "node:path";
 import * as ts from "typescript";
 
 const SRC = join(import.meta.dir, "..");
-const FILE = join(SRC, "modules/network/wifi-roaming/nm-actuator.ts");
+const DIR = join(SRC, "modules/network/wifi-roaming");
+const FILE = join(DIR, "nm-bssid-lock-r7.ts");
+const ADAPTER = join(DIR, "nm-actuator.ts");
 const TEXT = readFileSync(FILE, "utf8");
 
 /** The members it may call. */
@@ -66,7 +69,11 @@ const FORBIDDEN = [
 	"Bun.$",
 ];
 
-const ALLOWED_IMPORTS = ["@ceralive/modem-control/transport", "node:fs"];
+const ALLOWED_IMPORTS = [
+	"@ceralive/modem-control/transport",
+	"node:fs",
+	"./nm-actuator.ts",
+];
 
 function code(text: string): string {
 	return text
@@ -171,7 +178,7 @@ describe("the roaming actuator's reach", () => {
 	test("catches an injected nmcli c up and a second way out", () => {
 		const hits = guardHits(
 			inject(
-				"export function createNmActuator(deps: NmActuatorDeps): NmActuator {",
+				"export function createR7Backend(deps: R7BackendDeps): R7Backend {",
 				'	void Bun.spawn(["nmcli", "c", "up", "uuid"]);\n	void deps.transport.callMethod({ destination: "x", path: "/", interface: "x", member: "x" });',
 			),
 		);
@@ -208,20 +215,38 @@ describe("the roaming actuator's reach", () => {
 		).toContain("marker key literals: 2");
 	});
 
-	test("nothing in the backend loads the actuator but its tests and guards", () => {
+	test("the actuator's rules talk to nothing: no import, no bus, no command", () => {
+		const body = code(readFileSync(ADAPTER, "utf8"));
+		expect(/\b(?:from|import|require)\s*\(?\s*["'`]/.test(body)).toBe(false);
+		for (const word of [
+			"callMethod",
+			"transport",
+			"spawn",
+			"nmcli",
+			"fi.w1",
+			"readFileSync",
+		])
+			expect(body).not.toContain(word);
+	});
+
+	test("nothing in the backend loads either file but the backend module and the tests", () => {
 		const hits: string[] = [];
 		const scan = (dir: string) => {
 			for (const name of readdirSync(dir)) {
 				const path = join(dir, name);
 				if (statSync(path).isDirectory()) scan(path);
-				else if (/\.(ts|js|mjs|cjs)$/.test(name) && path !== FILE)
-					if (readFileSync(path, "utf8").includes("nm-actuator"))
+				else if (/\.(ts|js|mjs|cjs)$/.test(name) && path !== ADAPTER) {
+					const text = readFileSync(path, "utf8");
+					if (text.includes("nm-actuator") || text.includes("nm-bssid-lock"))
 						hits.push(relative(SRC, path));
+				}
 			}
 		};
 		scan(SRC);
 		expect(hits.sort()).toEqual([
 			"modules/network/wifi-roaming/nm-actuator.test.ts",
+			"modules/network/wifi-roaming/nm-bssid-lock-r7.test.ts",
+			"modules/network/wifi-roaming/nm-bssid-lock-r7.ts",
 			"tests/wifi-roaming-actuator-guards.test.ts",
 			"tests/wifi-roaming-observe-guards.test.ts",
 		]);

@@ -161,56 +161,51 @@ the file writes nothing), and a late sender connection is closed unread. A
 file operation the kernel already has can still complete after the deadline;
 nothing after it runs.
 
-## The actuator (`nm-actuator.ts`, not loaded yet)
+## The actuator (not loaded yet)
 
-The `steer` level will need one way to keep a radio on an access point:
-NetworkManager's `802-11-wireless.bssid`, changed on a live station with
-`Reapply`. Stock NetworkManager refuses that change; a downstream patch
-allows it behind a private flag and reports each request's outcome.
-`nm-actuator.ts` is the caller's side of that patch. Nothing loads it yet, and
-on a stock NetworkManager it does nothing: the patch's `Version` property
-does not exist there, and the stock daemon refuses the flag with nothing
-changed.
+The `steer` level will need one way to keep a radio on an access point. Stock
+NetworkManager has none on a live station; a downstream patch adds one, and
+its interface is still being settled. So the actuator is two files:
 
-What it calls, and nothing else: `GetNameOwner` (NetworkManager's unique
-name; every other call goes to that name, so a call meant for a daemon that
-has restarted fails at the bus), `GetDevices`, property reads,
-`GetAppliedConnection(0)` (no secrets), `RequestScan` with one SSID at most
-every 8 s per radio, and `Reapply`.
+- **`nm-actuator.ts`**, the caller's contract, which talks to nothing:
+  - every request changes the lock (a lock where the radio is, a move, or a
+    clear of a locked radio the supplicant reports `COMPLETED`), and carries
+    the BSSID the radio was read on and a `not-after` time (CLOCK_BOOTTIME
+    ms, send time plus 1 s), so a radio that roamed after the read, or a
+    request that arrives late, changes nothing;
+  - an operator's lock (no coordinator marker) is never touched; another
+    instance's lock may only be cleared;
+  - one unsettled request per radio. A newer intent waits in a slot of depth
+    one and replaces an older waiting one; after the running request settles
+    the caller takes it, reads the radio again and sends a fresh request;
+  - a request is settled by a received refusal, by a received success and
+    then the backend's matching outcome, by an observation that the daemon is
+    quiet on that radio made after the request on the same bus connection (or
+    sent at least 1 s past `not-after` after a reconnect), or by the daemon or
+    the radio's activation changing. A backend's outcome is only looked for
+    after the success reply arrived. A request unsettled for 14 s is reported
+    stuck and stays pending.
+- **`nm-bssid-lock-r7.ts`**, the backend for the patch's current design, the
+  only file that speaks to the daemon for a lock: `GetNameOwner` (every other
+  call goes to NetworkManager's unique name, so a call meant for a restarted
+  daemon fails at the bus), `GetDevices`, property reads,
+  `GetAppliedConnection(0)` (no secrets), `RequestScan` with one SSID at most
+  every 8 s per radio, and `Reapply` with the version id read with the settings
+  (never 0), flags `0x40000001`, and in `user.data` the marker
+  `v1:<instance>:<seq>` and the patch's `expect-bssid` and `not-after` keys.
+  It binds the radio by sysfs ifindex before and after its reads,
+  `Interface`, `PermHwAddress` and the same active connection around the
+  applied read. On a stock NetworkManager the patch's `Version` property does
+  not exist and the flag is refused with nothing changed. A different daemon
+  design replaces this file, not the contract.
 
-- **Binding.** The radio's sysfs ifindex is read before and after
-  NetworkManager's reads and must be the admitted one; the device's
-  `Interface` and `PermHwAddress` must be the radio's; the device's active
-  connection must be the same before and after the applied connection is
-  read.
-- **One wire format.** Every request changes the BSSID (a lock where the
-  radio is, a move, or a clear of a locked radio that is `COMPLETED`). It
-  carries the version id read with the settings (never 0), flags
-  `PRESERVE_EXTERNAL_IP | EXPECT_BSSID` (`0x40000001`), and in `user.data`
-  the marker `v1:<instance>:<seq>`, `org.openstreambox.expect-bssid` (the
-  BSSID the radio was read on, checked again by the patch when it commits and
-  when the supplicant acts) and `org.openstreambox.not-after` (CLOCK_BOOTTIME
-  ms, send time plus 1 s; a request that arrives later is refused). The caller's
-  last checks run in the same synchronous step as the send.
-- **Ownership** comes from the applied connection: no BSSID is free; a BSSID
-  with this instance's marker is its own; with another instance's marker it
-  is foreign and may only be cleared; without a marker it is an operator's
-  and is never touched.
-- **Settlement.** A request is settled by a received refusal, by a received
-  success followed by its entry in the patch's `Results` (same unique name,
-  device, active connection and base version id), by `Busy` read false on the
-  same bus connection after the request (no entry is taken then unless the
-  success reply was received; the radio is re-read), or by NetworkManager's
-  unique name or the radio's activation changing. After a bus reconnect the
-  order is gone, so that read must be sent at least 1 s past the request's
-  `not-after`. One unsettled request per radio; one unsettled for 14 s is
-  reported stuck and stays pending.
-
-Tests: `nm-actuator.test.ts` runs it against a model of the patched daemon
-(`src/tests/helpers/nm-bssid-lock-model.ts`) with restarts, replugs,
+Tests: `nm-actuator.test.ts` checks the contract against a scripted backend;
+`nm-bssid-lock-r7.test.ts` runs both files against a model of the patched
+daemon (`src/tests/helpers/nm-bssid-lock-model.ts`) with restarts, replugs,
 self-roams, activations, other writers, lost replies and reconnects at every
-step. `src/tests/wifi-roaming-actuator-guards.test.ts` holds its reach to the
-calls above, with an injected change for each rule.
+step. `src/tests/wifi-roaming-actuator-guards.test.ts` holds the backend to
+the calls above and the contract to no calls at all, with an injected change
+for each rule.
 
 ## Guards
 
