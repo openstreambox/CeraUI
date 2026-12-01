@@ -60,7 +60,10 @@ export async function deactivateNmActivation(
 	uuid: string,
 	ifname: string,
 	current?: () => boolean,
-	options?: { readonly pendingOnly?: boolean },
+	options?: {
+		readonly pendingOnly?: boolean;
+		readonly onDispatch?: () => void;
+	},
 ): Promise<boolean> {
 	const bus = nmActivationBus.open();
 	try {
@@ -148,6 +151,7 @@ export async function deactivateNmActivation(
 					(await property(path, ACTIVE, "State")) !== 1
 				)
 					return false;
+				options?.onDispatch?.();
 				await bus.callMethod({
 					destination: owner,
 					path: ROOT,

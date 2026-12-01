@@ -36,7 +36,12 @@ still does that.
   change (creating the AP interface, or its Up). A pass that only reads, or a
   restore that waits (setup marker, streaming) or is refused before its Up,
   takes none: a token on every discovery pass would make Wi-Fi look busy all
-  the time.
+  the time. The reconciler's writes and Downs open their token from the
+  `onDispatch` hook of `nmConnSetFields` and `nmDisconnect`, which runs once
+  the last permit, receipt and state check has passed, right before nmcli or
+  the D-Bus `DeactivateConnection` call, and holds it until that call returns.
+  A refused permit, a missing receipt or a Down that is already done counts
+  nothing, so retries of a step that cannot act do not keep Wi-Fi busy.
 - **When nmcli gives up, NetworkManager does not.** A diversity activation or
   a limited restore Up that nmcli abandoned keeps a token until
   `waitForWifiDeviceSettled` (`wifi-device-settled.ts`) reads a state that

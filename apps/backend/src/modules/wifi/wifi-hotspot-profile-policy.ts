@@ -147,17 +147,23 @@ export async function applyHotspotProfilePolicy(
 			return result.checked ? result.success : undefined;
 		};
 		// Only a write or a Down that is really dispatched is a Wi-Fi change:
-		// a permit that refuses leaves nothing counted.
-		const counted = async <T>(dispatch: () => Promise<T>): Promise<T> => {
-			const settled = noteWifiMutation("hotspot-reconcile");
+		// the writer opens the token after its last check and the token holds
+		// until that call settles, so a refused permit or a missing receipt
+		// leaves nothing counted.
+		const counted = async <T>(
+			dispatch: (onDispatch: () => void) => Promise<T>,
+		): Promise<T> => {
+			let settled: (() => void) | undefined;
 			try {
-				return await dispatch();
+				return await dispatch(() => {
+					settled ??= noteWifiMutation("hotspot-reconcile");
+				});
 			} finally {
-				settled();
+				settled?.();
 			}
 		};
 		const countedWrite: typeof write = (target, fields, permit) =>
-			counted(() => write(target, fields, permit));
+			counted((onDispatch) => write(target, fields, permit, onDispatch));
 		if (failedFirstStart && !resolved)
 			return {
 				success: true,
@@ -391,7 +397,7 @@ export async function applyHotspotProfilePolicy(
 							run: async () => {
 								const lifetime = observation.identities.get(ifname)?.lifetime;
 								const receipt = await observeHotspotActivation(uuid, ifname);
-								return counted(() =>
+								return counted((onDispatch) =>
 									nmDisconnectActivation(
 										uuid,
 										receipt,
@@ -404,6 +410,7 @@ export async function applyHotspotProfilePolicy(
 											current() &&
 											inventoryCurrent(),
 										requiresInventory ? inventoryCurrent : undefined,
+										{ onDispatch },
 									),
 								);
 							},
