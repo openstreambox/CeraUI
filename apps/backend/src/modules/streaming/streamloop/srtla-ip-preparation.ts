@@ -23,6 +23,7 @@ import { isIP } from "node:net";
 import { isLocalIp } from "../../../helpers/ip-addresses.ts";
 import { logger } from "../../../helpers/logger.ts";
 import { netdevPresence } from "../../network/netdev-lifetime.ts";
+import { applyRoamingMoveMarks } from "../../network/roaming-move-mark.ts";
 import {
 	wifiCarrierDownState,
 	wifiCarrierLostMark,
@@ -70,6 +71,14 @@ export type SrtlaIpPreparationDeps = {
 	readonly writerSettled?: () => boolean;
 	/** Every interface on the receiver's subnet, bonded or not. */
 	readonly onSubnet?: (address: string) => string[];
+	/**
+	 * The roaming-move rule on the final list (`network/roaming-move-mark.ts`):
+	 * the entries to write, and what to record once the write settled.
+	 */
+	readonly roamingMoveRule?: (entries: BondEntry[]) => {
+		readonly entries: BondEntry[];
+		readonly settle: (publication: BindMapPublication) => void;
+	};
 	/** Told when a private receiver gets the whole bond (launch only). */
 	readonly warnWholeBond?: (
 		receiver: string,
@@ -150,6 +159,12 @@ const liveCarrierLost = (ifname: string) =>
 	liveFor(ifname, wifiCarrierLostMark);
 const liveCarrierDown = (ifname: string) =>
 	liveFor(ifname, wifiCarrierDownState);
+
+/** A roaming-move mark binds the netdev it was set on, like a carrier mark. */
+const liveRoamingMoveRule = (entries: BondEntry[]) =>
+	applyRoamingMoveMarks(entries, (ifname, ifindex) =>
+		liveFor(ifname, () => ({ ifindex })),
+	);
 
 /** The fresh telemetry rows that are carrying. Stale or missing: none. */
 export function carryingIfacesFrom(
@@ -298,22 +313,27 @@ export async function prepareSrtlaIpAddresses(
 		deps,
 		purpose,
 	);
-	const entries =
-		purpose === "refresh" && options.carrierRule === true
-			? withoutDeafWifi(
-					collected,
-					deps.carrierLost ?? liveCarrierLost,
-					deps.carrierDown ?? liveCarrierDown,
-					deps.carryingIfaces ??
-						(() => carryingIfacesFrom(buildLinkTelemetry())),
-					at,
-					deps.writerSettled ?? isBindMapWriterSettled,
-				)
-			: collected;
+	const liveRefresh = purpose === "refresh" && options.carrierRule === true;
+	const final = liveRefresh
+		? withoutDeafWifi(
+				collected,
+				deps.carrierLost ?? liveCarrierLost,
+				deps.carrierDown ?? liveCarrierDown,
+				deps.carryingIfaces ?? (() => carryingIfacesFrom(buildLinkTelemetry())),
+				at,
+				deps.writerSettled ?? isBindMapWriterSettled,
+			)
+		: collected;
+	// Last, on the list the sender would get: a survivor that another rule
+	// filtered away cannot let a roaming radio go.
+	const moves = liveRefresh
+		? (deps.roamingMoveRule ?? liveRoamingMoveRule)(final)
+		: undefined;
+	const entries = moves?.entries ?? final;
 	if (purpose === "launch" && entries.length === 0) {
 		throw new Error("no_available_network_connections");
 	}
-	return deps.writeList(
+	const publication = await deps.writeList(
 		entries,
 		captureBond(
 			entries,
@@ -323,4 +343,6 @@ export async function prepareSrtlaIpAddresses(
 		),
 		localReceiver,
 	);
+	moves?.settle(publication);
+	return publication;
 }

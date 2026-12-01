@@ -1,0 +1,654 @@
+/**
+ * THE ROAMING-MOVE MARK: its publication rule, the withdrawal receipt, every
+ * way it is reversed, and the readmission that follows.
+ *
+ * The rule is driven through `applyRoamingMoveMarks` on plain list entries,
+ * with the sender's delivery report fed as `get_stats` replies, a fake
+ * CLOCK_MONOTONIC and a hand-driven ticker. The list path through the real
+ * bond collectors is `tests/roaming-move-mark-bond.test.ts`; the session's
+ * adoption check and reloads are `tests/roaming-move-mark-session.test.ts`.
+ */
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import type { SenderStats } from "@ceraui/srtla-send/control";
+
+import {
+	applyRoamingMoveMarks,
+	beginRoamingMoveSession,
+	cancelRoamingMoveMark,
+	clearRoamingMoveMarks,
+	deliveryReportOf,
+	endRoamingMoveSession,
+	type ListEntry,
+	MOVE_MARK_EXPIRY_MS,
+	MOVE_READMIT_RETRY_MS,
+	MOVE_READMIT_SETTLE_MS,
+	MOVE_READMIT_SLOW_MS,
+	MOVE_WITHDRAWAL_MS,
+	noteRoamingDeliveryReport,
+	noteRoamingListAdopted,
+	onRoamingMoveMarkChange,
+	releaseRoamingMoveMark,
+	renewRoamingMoveMark,
+	resetRoamingMoveMarkForTest,
+	roamingMoveCarriedBy,
+	roamingMoveMarkState,
+	roamingMoveReloads,
+	roamingReadmissionHold,
+	roamingReadmissions,
+	setRoamingMoveMark,
+	setRoamingMoveMarkDepsForTest,
+	tickRoamingMoveMarks,
+} from "./roaming-move-mark.ts";
+
+const SESSION = "0123456789abcdef0123456789abcdef";
+const OTHER_SESSION = "fedcba9876543210fedcba9876543210";
+const MOVER: ListEntry = { iface: "wlan0", ip: "192.168.178.31" };
+const PARTNER: ListEntry = { iface: "wlan1", ip: "192.168.179.32" };
+const MODEM: ListEntry = { iface: "wwan0", ip: "10.64.12.7" };
+const MOVER_V6: ListEntry = { iface: "wlan0", ip: "2001:db8::31" };
+const MODEM_V6: ListEntry = { iface: "wwan0", ip: "2001:db8::7" };
+
+type LinkSpec = Readonly<{
+	entry: ListEntry;
+	incarnation?: number;
+	gate?: "open" | "pulled" | "latched";
+	/** `null`: no original ACKed yet in this incarnation. */
+	ackAgeMs?: number | null;
+}>;
+
+let clock = 1_000_000;
+let ticker: (() => void) | undefined;
+let ready = new Map<string, boolean>();
+let notified = 0;
+let removeListener: () => void = () => undefined;
+
+/** A `get_stats` reply sampled `sampleAgeMs` before now on CLOCK_MONOTONIC. */
+function stats(
+	links: readonly LinkSpec[],
+	{
+		sampleAgeMs = 100,
+		session = SESSION,
+		clockName = "monotonic",
+	}: { sampleAgeMs?: number; session?: string; clockName?: string } = {},
+): SenderStats {
+	return {
+		mode: "enhanced",
+		delivery_report: 1,
+		sender_session_id: session,
+		snapshot_mono_ms: clock - sampleAgeMs,
+		snapshot_clock: clockName,
+		links: links.map((link, conn_id) => ({
+			conn_id,
+			iface: link.entry.iface,
+			ip: link.entry.ip,
+			connected: true,
+			timed_out: false,
+			window: 8192,
+			in_flight: 10,
+			rtt_ms: 30,
+			nak_count: 0,
+			bitrate_bytes_per_sec: 100_000,
+			base_score: 81,
+			quality_multiplier: 1,
+			incarnation: link.incarnation ?? 1,
+			payload_gate: link.gate ?? "open",
+			...(link.ackAgeMs === null
+				? {}
+				: { last_original_ack_age_ms: link.ackAgeMs ?? 100 }),
+		})),
+	} as SenderStats;
+}
+
+const fresh = (entry: ListEntry, extra: Partial<LinkSpec> = {}): LinkSpec => ({
+	entry,
+	...extra,
+});
+
+const live = () => true;
+
+/** One live refresh of `entries`, written as `generation`. */
+function publish(entries: readonly ListEntry[], generation = 1): string[] {
+	const decision = applyRoamingMoveMarks(entries, live);
+	decision.settle({ ok: true, generation });
+	return decision.entries.map((entry) => `${entry.iface} ${entry.ip}`);
+}
+
+const names = (entries: readonly ListEntry[]) =>
+	entries.map((entry) => `${entry.iface} ${entry.ip}`);
+
+/** Let `ms` pass in ticks; `feed` stands for the sender's report each tick. */
+function advance(ms: number, feed?: () => SenderStats): void {
+	const until = clock + ms;
+	while (clock + 250 <= until) {
+		clock += 250;
+		if (feed) noteRoamingDeliveryReport(feed());
+		ticker?.();
+	}
+	clock = until;
+}
+
+/** The survivors delivering, the mover gone from the sender. */
+const survivorsOnly = () =>
+	stats([fresh(PARTNER), fresh(MODEM)], { sampleAgeMs: 0 });
+
+/** Out, adopted and withdrawn. */
+function withdrawn(generation = 5): void {
+	markedOut(generation);
+	noteRoamingListAdopted(generation);
+	noteRoamingDeliveryReport(survivorsOnly());
+	expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
+		withdrawal: "withdrawn",
+	});
+}
+
+/** Mark the mover with every other link delivering, and take it out. */
+function markedOut(generation = 1): void {
+	noteRoamingDeliveryReport(
+		stats([fresh(MOVER, { incarnation: 3 }), fresh(PARTNER), fresh(MODEM)]),
+	);
+	expect(setRoamingMoveMark(MOVER.iface)).toEqual({ ok: true });
+	expect(publish([MOVER, PARTNER, MODEM], generation)).toEqual(
+		names([PARTNER, MODEM]),
+	);
+}
+
+beforeEach(() => {
+	resetRoamingMoveMarkForTest();
+	clock = 1_000_000;
+	ticker = undefined;
+	ready = new Map();
+	notified = 0;
+	setRoamingMoveMarkDepsForTest({
+		now: () => clock,
+		setInterval: (callback) => {
+			ticker = callback;
+			return 1;
+		},
+		clearInterval: () => {
+			ticker = undefined;
+		},
+		readmissionReady: (ifname) => ready.get(ifname) ?? true,
+	});
+	removeListener = onRoamingMoveMarkChange(() => {
+		notified++;
+	});
+	beginRoamingMoveSession(7);
+});
+
+afterEach(() => {
+	removeListener();
+	resetRoamingMoveMarkForTest();
+	setRoamingMoveMarkDepsForTest(null);
+});
+
+describe("the sender's delivery report", () => {
+	test("is read only when the sender declares a clock this host shares", () => {
+		expect(deliveryReportOf(stats([fresh(PARTNER)]))).toMatchObject({
+			session: SESSION,
+			sampledMs: clock - 100,
+		});
+		expect(
+			deliveryReportOf(stats([fresh(PARTNER)], { clockName: "process" })),
+		).toBeUndefined();
+		const old = stats([fresh(PARTNER)]);
+		delete (old as { delivery_report?: number }).delivery_report;
+		expect(deliveryReportOf(old)).toBeUndefined();
+	});
+
+	test("no report this host can age: no mark", () => {
+		expect(setRoamingMoveMark(MOVER.iface)).toEqual({
+			ok: false,
+			reason: "no-sender-receipts",
+		});
+		noteRoamingDeliveryReport(
+			stats([fresh(PARTNER)], { clockName: "process" }),
+		);
+		expect(setRoamingMoveMark(MOVER.iface)).toEqual({
+			ok: false,
+			reason: "no-sender-receipts",
+		});
+	});
+
+	test("one mark at a time, and only inside a stream session", () => {
+		noteRoamingDeliveryReport(stats([fresh(PARTNER)]));
+		expect(setRoamingMoveMark(MOVER.iface)).toEqual({ ok: true });
+		expect(setRoamingMoveMark(PARTNER.iface)).toEqual({
+			ok: false,
+			reason: "busy",
+		});
+		endRoamingMoveSession(7);
+		expect(setRoamingMoveMark(PARTNER.iface)).toEqual({
+			ok: false,
+			reason: "no-session",
+		});
+	});
+});
+
+describe("G19: the publication rule on the final list", () => {
+	test("a marked link goes out while another link delivers freshly", () => {
+		markedOut();
+		expect(roamingMoveMarkState(MOVER.iface)).toEqual({
+			state: "marked",
+			phase: "pending",
+			withdrawal: "out",
+		});
+		expect(roamingMoveCarriedBy(1)).toBe(true);
+	});
+
+	test("a backup that transmits but has no confirmed original is no survivor", () => {
+		noteRoamingDeliveryReport(
+			stats([
+				fresh(MOVER),
+				// Blackholed: still sending, nothing ACKed for 3 s.
+				fresh(PARTNER, { ackAgeMs: 3_000 }),
+				fresh(MODEM, { ackAgeMs: null }),
+			]),
+		);
+		setRoamingMoveMark(MOVER.iface);
+		expect(publish([MOVER, PARTNER, MODEM])).toEqual(
+			names([MOVER, PARTNER, MODEM]),
+		);
+		expect(roamingMoveMarkState(MOVER.iface)).toEqual({
+			state: "ended",
+			reason: "no-survivor",
+		});
+	});
+
+	test("the ACK's age counts the sample's own age (CLOCK_MONOTONIC)", () => {
+		// 0.6 s old in a sample taken 0.5 s ago: 1.1 s, too old.
+		noteRoamingDeliveryReport(
+			stats([fresh(MOVER), fresh(PARTNER, { ackAgeMs: 600 })], {
+				sampleAgeMs: 500,
+			}),
+		);
+		setRoamingMoveMark(MOVER.iface);
+		expect(publish([MOVER, PARTNER])).toEqual(names([MOVER, PARTNER]));
+		// 0.5 s plus 0.5 s: exactly the limit, a survivor.
+		noteRoamingDeliveryReport(
+			stats([fresh(MOVER), fresh(PARTNER, { ackAgeMs: 500 })], {
+				sampleAgeMs: 500,
+			}),
+		);
+		setRoamingMoveMark(MOVER.iface);
+		expect(publish([MOVER, PARTNER])).toEqual(names([PARTNER]));
+	});
+
+	test("a sample from the future is no evidence", () => {
+		noteRoamingDeliveryReport(
+			stats([fresh(MOVER), fresh(PARTNER)], { sampleAgeMs: -200 }),
+		);
+		setRoamingMoveMark(MOVER.iface);
+		expect(publish([MOVER, PARTNER])).toEqual(names([MOVER, PARTNER]));
+	});
+
+	test("a pulled or latched survivor does not count", () => {
+		for (const gate of ["pulled", "latched"] as const) {
+			noteRoamingDeliveryReport(
+				stats([fresh(MOVER), fresh(PARTNER, { gate, ackAgeMs: 50 })]),
+			);
+			setRoamingMoveMark(MOVER.iface);
+			expect(publish([MOVER, PARTNER])).toEqual(names([MOVER, PARTNER]));
+		}
+	});
+
+	test("every address family of the link needs its own survivor", () => {
+		noteRoamingDeliveryReport(
+			stats([fresh(MOVER), fresh(MOVER_V6), fresh(PARTNER)]),
+		);
+		setRoamingMoveMark(MOVER.iface);
+		// The IPv6 entry has no IPv6 survivor: the whole link stays.
+		expect(publish([MOVER, MOVER_V6, PARTNER])).toEqual(
+			names([MOVER, MOVER_V6, PARTNER]),
+		);
+		noteRoamingDeliveryReport(
+			stats([fresh(MOVER), fresh(MOVER_V6), fresh(PARTNER), fresh(MODEM_V6)]),
+		);
+		setRoamingMoveMark(MOVER.iface);
+		expect(publish([MOVER, MOVER_V6, PARTNER, MODEM_V6])).toEqual(
+			names([PARTNER, MODEM_V6]),
+		);
+	});
+
+	test("a survivor outside the list (another rule filtered it) does not count", () => {
+		noteRoamingDeliveryReport(stats([fresh(MOVER), fresh(MODEM)]));
+		setRoamingMoveMark(MOVER.iface);
+		// The report has the modem delivering, but this list does not hold it.
+		expect(publish([MOVER])).toEqual(names([MOVER]));
+		expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
+			reason: "no-survivor",
+		});
+	});
+
+	test("a translator row and an ambiguous link are no survivors", () => {
+		const clat: ListEntry = {
+			iface: "clat",
+			ip: "192.0.0.1",
+			parentIface: "wwan0",
+		};
+		noteRoamingDeliveryReport(stats([fresh(MOVER), fresh(clat)]));
+		setRoamingMoveMark(MOVER.iface);
+		expect(publish([MOVER, clat])).toEqual(names([MOVER, clat]));
+		// Two links name the partner's address and no interface.
+		const unnamed = {
+			iface: undefined as unknown as string,
+			ip: PARTNER.ip,
+		};
+		noteRoamingDeliveryReport(
+			stats([fresh(MOVER), fresh(unnamed), fresh(unnamed)]),
+		);
+		setRoamingMoveMark(MOVER.iface);
+		expect(publish([MOVER, PARTNER])).toEqual(names([MOVER, PARTNER]));
+	});
+
+	test("the list is never emptied", () => {
+		noteRoamingDeliveryReport(stats([fresh(MOVER)]));
+		setRoamingMoveMark(MOVER.iface);
+		expect(publish([MOVER])).toEqual(names([MOVER]));
+	});
+
+	test("a sender restarted since the mark is no survivor", () => {
+		noteRoamingDeliveryReport(stats([fresh(MOVER), fresh(PARTNER)]));
+		setRoamingMoveMark(MOVER.iface);
+		noteRoamingDeliveryReport(
+			stats([fresh(MOVER), fresh(PARTNER)], { session: OTHER_SESSION }),
+		);
+		expect(publish([MOVER, PARTNER])).toEqual(names([MOVER, PARTNER]));
+	});
+
+	test("a mark on a netdev that was replaced ends", () => {
+		noteRoamingDeliveryReport(stats([fresh(MOVER), fresh(PARTNER)]));
+		setRoamingMoveMark(MOVER.iface, { ifindex: 4 });
+		const decision = applyRoamingMoveMarks([MOVER, PARTNER], () => false);
+		expect(names(decision.entries)).toEqual(names([MOVER, PARTNER]));
+		expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
+			reason: "netdev-gone",
+		});
+	});
+});
+
+describe("G19a: the withdrawal receipt", () => {
+	test("the adopted list and a report without the link make the receipt", () => {
+		markedOut(5);
+		noteRoamingListAdopted(5);
+		noteRoamingDeliveryReport(
+			stats([fresh(PARTNER), fresh(MODEM)], { sampleAgeMs: 0 }),
+		);
+		expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
+			withdrawal: "withdrawn",
+		});
+	});
+
+	test("the sender keeps the link after the reload: no withdrawal within 5 s", () => {
+		markedOut(5);
+		noteRoamingListAdopted(5);
+		const keeps = () =>
+			stats([fresh(MOVER), fresh(PARTNER), fresh(MODEM)], { sampleAgeMs: 0 });
+		advance(MOVE_WITHDRAWAL_MS - 250, keeps);
+		expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
+			withdrawal: "out",
+		});
+		notified = 0;
+		advance(500, keeps);
+		expect(roamingMoveMarkState(MOVER.iface)).toEqual({
+			state: "ended",
+			reason: "no-withdrawal",
+		});
+		// The link goes back into the list at once.
+		expect(notified).toBe(1);
+		expect(publish([MOVER, PARTNER, MODEM], 6)).toEqual(
+			names([MOVER, PARTNER, MODEM]),
+		);
+	});
+
+	test("a list whose write failed still ends the mark within 5 s", () => {
+		noteRoamingDeliveryReport(
+			stats([fresh(MOVER), fresh(PARTNER), fresh(MODEM)]),
+		);
+		setRoamingMoveMark(MOVER.iface);
+		// The write throws: nothing settles, but the list may still land.
+		applyRoamingMoveMarks([MOVER, PARTNER, MODEM], live);
+		expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
+			withdrawal: "out",
+		});
+		const keeps = () =>
+			stats([fresh(MOVER), fresh(PARTNER), fresh(MODEM)], { sampleAgeMs: 0 });
+		advance(MOVE_WITHDRAWAL_MS + 250, keeps);
+		expect(roamingMoveMarkState(MOVER.iface)).toEqual({
+			state: "ended",
+			reason: "no-withdrawal",
+		});
+		// The sender never dropped the link: its presence confirms it back.
+		expect(roamingReadmissionHold()).toBe(false);
+	});
+
+	test("without adoption, a report without the link is no receipt", () => {
+		markedOut(5);
+		noteRoamingDeliveryReport(
+			stats([fresh(PARTNER), fresh(MODEM)], { sampleAgeMs: 0 }),
+		);
+		expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
+			withdrawal: "out",
+		});
+		// An older list's adoption is not this list's.
+		noteRoamingListAdopted(4);
+		noteRoamingDeliveryReport(
+			stats([fresh(PARTNER), fresh(MODEM)], { sampleAgeMs: 0 }),
+		);
+		expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
+			withdrawal: "out",
+		});
+	});
+
+	test("a report sampled before the adoption is no receipt", () => {
+		markedOut(5);
+		clock += 300;
+		noteRoamingListAdopted(5);
+		noteRoamingDeliveryReport(
+			stats([fresh(PARTNER), fresh(MODEM)], { sampleAgeMs: 200 }),
+		);
+		expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
+			withdrawal: "out",
+		});
+	});
+});
+
+describe("G20: the mark is reversed", () => {
+	test("a survivor that stops delivering puts the link back at once", () => {
+		markedOut();
+		notified = 0;
+		const reloads = roamingMoveReloads();
+		noteRoamingDeliveryReport(
+			stats([
+				fresh(PARTNER, { gate: "latched" }),
+				fresh(MODEM, { ackAgeMs: 2_000 }),
+			]),
+		);
+		expect(roamingMoveMarkState(MOVER.iface)).toEqual({
+			state: "ended",
+			reason: "survivor-lost",
+		});
+		expect(notified).toBe(1);
+		expect(roamingMoveReloads()).toBe(reloads + 1);
+		expect(publish([MOVER, PARTNER, MODEM], 2)).toEqual(
+			names([MOVER, PARTNER, MODEM]),
+		);
+	});
+
+	test("no new report for a second: the survivor's evidence runs out", () => {
+		markedOut();
+		advance(1_000);
+		expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
+			reason: "survivor-lost",
+		});
+	});
+
+	test("one survivor left is enough", () => {
+		markedOut();
+		noteRoamingDeliveryReport(
+			stats([fresh(PARTNER, { gate: "pulled" }), fresh(MODEM)]),
+		);
+		expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
+			state: "marked",
+		});
+	});
+
+	test("the sender restarting ends the mark", () => {
+		markedOut();
+		noteRoamingDeliveryReport(
+			stats([fresh(PARTNER), fresh(MODEM)], { session: OTHER_SESSION }),
+		);
+		expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
+			reason: "survivor-lost",
+		});
+	});
+
+	test("cancel, stop and flag-off end it at once", () => {
+		for (const reason of ["cancelled", "stopped", "flag-off"] as const) {
+			resetRoamingMoveMarkForTest();
+			beginRoamingMoveSession(7);
+			markedOut();
+			notified = 0;
+			if (reason === "cancelled") cancelRoamingMoveMark(MOVER.iface);
+			else clearRoamingMoveMarks(reason);
+			expect(roamingMoveMarkState(MOVER.iface)).toEqual({
+				state: "ended",
+				reason,
+			});
+			expect(notified).toBe(1);
+		}
+	});
+
+	test("it expires 20 s after its last renewal", () => {
+		withdrawn();
+		advance(5_000, survivorsOnly);
+		expect(renewRoamingMoveMark(MOVER.iface)).toBe(true);
+		// Renewed at 5 s: still marked at 24.75 s.
+		advance(MOVE_MARK_EXPIRY_MS - 250, survivorsOnly);
+		expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
+			state: "marked",
+		});
+		advance(500, survivorsOnly);
+		expect(roamingMoveMarkState(MOVER.iface)).toEqual({
+			state: "ended",
+			reason: "expired",
+		});
+	});
+
+	test("a released mark is not renewed", () => {
+		markedOut();
+		ready.set(MOVER.iface, false);
+		releaseRoamingMoveMark(MOVER.iface);
+		expect(renewRoamingMoveMark(MOVER.iface)).toBe(false);
+	});
+
+	test("the end of the stream session ends the mark and its hold", () => {
+		markedOut();
+		endRoamingMoveSession(7);
+		expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
+			reason: "session-ended",
+		});
+		expect(roamingReadmissionHold()).toBe(false);
+	});
+
+	test("a new stream session drops an earlier one's marks and holds", () => {
+		markedOut();
+		cancelRoamingMoveMark(MOVER.iface);
+		expect(roamingReadmissionHold()).toBe(true);
+		beginRoamingMoveSession(8);
+		expect(roamingReadmissionHold()).toBe(false);
+	});
+});
+
+describe("readmission after the move", () => {
+	function released(): void {
+		withdrawn();
+		releaseRoamingMoveMark(MOVER.iface);
+	}
+
+	test("the mark clears only once the radio's carrier has settled", () => {
+		ready.set(MOVER.iface, false);
+		released();
+		advance(2_000, survivorsOnly);
+		expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
+			phase: "released",
+		});
+		ready.set(MOVER.iface, true);
+		notified = 0;
+		advance(250, survivorsOnly);
+		expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
+			state: "marked",
+		});
+		advance(MOVE_READMIT_SETTLE_MS, survivorsOnly);
+		expect(roamingMoveMarkState(MOVER.iface)).toEqual({
+			state: "ended",
+			reason: "released",
+		});
+		expect(notified).toBe(1);
+		expect(publish([MOVER, PARTNER, MODEM], 6)).toEqual(
+			names([MOVER, PARTNER, MODEM]),
+		);
+	});
+
+	test("retried every 5 s until the link is back with a new incarnation", () => {
+		released();
+		advance(MOVE_READMIT_SETTLE_MS);
+		expect(roamingReadmissionHold()).toBe(true);
+		const reloads = roamingMoveReloads();
+		notified = 0;
+		// Back with its old incarnation: the sender never re-registered it.
+		noteRoamingDeliveryReport(
+			stats([fresh(MOVER, { incarnation: 3 }), fresh(PARTNER)], {
+				sampleAgeMs: 0,
+			}),
+		);
+		expect(roamingReadmissionHold()).toBe(true);
+		advance(MOVE_READMIT_RETRY_MS);
+		expect(roamingMoveReloads()).toBe(reloads + 1);
+		expect(notified).toBe(1);
+		expect(roamingReadmissions()).toEqual([{ ifname: "wlan0", slow: false }]);
+		advance(MOVE_READMIT_SLOW_MS - MOVE_READMIT_RETRY_MS);
+		expect(roamingMoveReloads()).toBe(reloads + 2);
+		expect(roamingReadmissions()).toEqual([{ ifname: "wlan0", slow: true }]);
+		noteRoamingDeliveryReport(
+			stats([fresh(MOVER, { incarnation: 4 }), fresh(PARTNER)], {
+				sampleAgeMs: 0,
+			}),
+		);
+		expect(roamingReadmissionHold()).toBe(false);
+		advance(MOVE_READMIT_RETRY_MS);
+		expect(roamingMoveReloads()).toBe(reloads + 2);
+	});
+
+	test("an open readmission holds the next mark", () => {
+		released();
+		advance(MOVE_READMIT_SETTLE_MS);
+		expect(setRoamingMoveMark(PARTNER.iface)).toEqual({
+			ok: false,
+			reason: "readmission-hold",
+		});
+	});
+
+	test("a link the sender never dropped is confirmed by being there", () => {
+		markedOut(5);
+		cancelRoamingMoveMark(MOVER.iface);
+		expect(roamingReadmissionHold()).toBe(true);
+		noteRoamingDeliveryReport(
+			stats([fresh(MOVER, { incarnation: 3 }), fresh(PARTNER)], {
+				sampleAgeMs: 0,
+			}),
+		);
+		expect(roamingReadmissionHold()).toBe(false);
+	});
+
+	test("a mark that never took the link out leaves no hold", () => {
+		noteRoamingDeliveryReport(stats([fresh(MOVER), fresh(PARTNER)]));
+		setRoamingMoveMark(MOVER.iface);
+		releaseRoamingMoveMark(MOVER.iface);
+		expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
+			reason: "released",
+		});
+		expect(roamingReadmissionHold()).toBe(false);
+		tickRoamingMoveMarks();
+		expect(ticker).toBeUndefined();
+	});
+});

@@ -152,6 +152,7 @@ import {
 
 export { netdevPresence } from "./netdev-lifetime.ts";
 
+import { onRoamingMoveMarkChange } from "./roaming-move-mark.ts";
 import { onNetifChange, setNetifState } from "./state/netif-state.ts";
 import type { MonitorEvent, NetifState } from "./state-types.ts";
 import {
@@ -978,6 +979,9 @@ onLinkTeardownPendingChange(() => triggerNetworkInterfacesChange());
 
 // A Wi-Fi link marked or cleared by the carrier watch republishes the bond.
 onWifiCarrierLostChange(() => triggerNetworkInterfacesChange());
+
+// A roaming-move mark set, cleared or retried republishes the bond.
+onRoamingMoveMarkChange(() => triggerNetworkInterfacesChange());
 
 export function triggerNetworkInterfacesChange() {
 	// Reconcile + broadcast on any state mutation (poll, UI toggle, hotspot

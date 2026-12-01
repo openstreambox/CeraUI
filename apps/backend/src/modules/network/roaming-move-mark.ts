@@ -1,0 +1,728 @@
+/*
+  A WI-FI LINK TAKEN OUT OF THE BOND FOR A PLANNED ROAMING MOVE.
+
+  The roaming coordinator moves a radio to another access point of the same
+  network. When the sender's own receipts cannot show that the other links
+  carry the stream with that radio still in the bond, it takes the radio's link
+  out first: it sets a `roaming-move` mark here, and the stream session's live
+  refresh (`streamloop/srtla-ip-preparation.ts`) leaves the marked link out of
+  the list it hands the sender. Nothing else reads the mark: bond membership,
+  the netif rows, the operator's toggles and the carrier marks
+  (`wifi-carrier-lost.ts`) are untouched.
+
+  The publication rule is stricter than the carrier marks': a marked link is
+  left out only while the final list (after the receiver's subnet selection
+  and the carrier marks) still holds another entry of each of its address
+  families whose sender link has its payload gate open and an original that an
+  SRTLA ACK confirmed at most 1 s ago, by the sample's true age (this host's
+  CLOCK_MONOTONIC minus the report's `snapshot_mono_ms`). Transmit progress is
+  no evidence here: a backup that transmits into a dead path still transmits.
+  Without such a survivor the list keeps the link and the mark ends
+  (`no-survivor`, or `survivor-lost` once the link has been out).
+
+  A published mark is checked again on every sender report and every tick: a
+  survivor that loses that evidence ends the mark at once and the link goes
+  back. The mark also ends on cancel, stop, flag-off, the end of the stream
+  session, and 20 s after its last renewal (renewed only while its operation
+  runs). Every end notifies the bond publication, whose session refresh runs
+  serialized and reloads the sender.
+
+  The withdrawal receipt: the session's adoption check reports a list without
+  the link adopted, and a report of the same sender session, sampled after
+  that, shows no link from the radio, within 5 s of the first such list.
+  Otherwise the mark ends `no-withdrawal`.
+
+  After the move's terminal result the operation releases the mark. It is
+  cleared once the carrier has settled and every address of the link's bond row
+  is bindable (the carrier watch's readmission conditions). A link that was out
+  is then readmitted: the sender report must show it again, with a new
+  incarnation. Until it does, a live refresh and sender reload is triggered
+  every 5 s, until the link is confirmed or the stream session ends; from 10 s
+  on it is reported slow. While a readmission is open, planned moves wait
+  (`roamingReadmissionHold`).
+
+  A mark lives in this process only. A launch or a restoration publishes
+  without marks, and a new stream session drops every mark and readmission of
+  an earlier one.
+
+  No imports of the bond or the network modules: the coordinator writes this,
+  the publication and the session read it, and network-interfaces listens.
+*/
+
+import { isIP } from "node:net";
+import type { SenderStats } from "@ceraui/srtla-send/control";
+import { monotonicMs } from "../../helpers/monotonic-clock.ts";
+import {
+	wifiCarrierDownState,
+	wifiCarrierLostMark,
+} from "./wifi-carrier-lost.ts";
+
+/** A survivor's last confirmed original may be at most this old. */
+export const MOVE_FRESH_ACK_MS = 1_000;
+/** From the first list without the link to the withdrawal receipt. */
+export const MOVE_WITHDRAWAL_MS = 5_000;
+/** A mark ends this long after its last renewal. */
+export const MOVE_MARK_EXPIRY_MS = 20_000;
+/** The carrier must hold this long before a released mark clears. */
+export const MOVE_READMIT_SETTLE_MS = 250;
+/** How often an unconfirmed readmission republishes and reloads. */
+export const MOVE_READMIT_RETRY_MS = 5_000;
+/** From here on an unconfirmed readmission is reported slow. */
+export const MOVE_READMIT_SLOW_MS = 10_000;
+/** How often marks and readmissions are checked while any exists. */
+export const MOVE_MARK_TICK_MS = 250;
+
+export type PayloadGate = "open" | "pulled" | "latched";
+
+/** One sender link as the delivery report states it. */
+export type DeliveryLink = Readonly<{
+	iface: string | undefined;
+	ip: string | undefined;
+	incarnation: number | undefined;
+	gate: PayloadGate | undefined;
+	lastOriginalAckAgeMs: number | undefined;
+}>;
+
+/** A sender report this host can age: `snapshot_clock` is `monotonic`. */
+export type DeliveryReport = Readonly<{
+	session: string;
+	/** CLOCK_MONOTONIC ms when the sender sampled it. */
+	sampledMs: number;
+	links: readonly DeliveryLink[];
+}>;
+
+/**
+ * The delivery report of a `get_stats` reply, or `undefined` when the sender
+ * does not declare one this host can trust: contract version, session id,
+ * and a sample time on the host's CLOCK_MONOTONIC.
+ */
+export function deliveryReportOf(
+	stats: SenderStats | null | undefined,
+): DeliveryReport | undefined {
+	if (!stats) return undefined;
+	if (stats.delivery_report === undefined || stats.delivery_report < 1)
+		return undefined;
+	if (stats.sender_session_id === undefined) return undefined;
+	if (stats.snapshot_mono_ms === undefined) return undefined;
+	if (stats.snapshot_clock !== "monotonic") return undefined;
+	return {
+		session: stats.sender_session_id,
+		sampledMs: stats.snapshot_mono_ms,
+		links: stats.links.map((link) => ({
+			iface: link.iface,
+			ip: link.ip,
+			incarnation: link.incarnation,
+			gate: link.payload_gate,
+			lastOriginalAckAgeMs: link.last_original_ack_age_ms,
+		})),
+	};
+}
+
+/** The sample's true age at `now`; a sample from the future has none. */
+function ageOf(report: DeliveryReport, now: number): number | undefined {
+	const age = now - report.sampledMs;
+	return Number.isFinite(age) && age >= 0 ? age : undefined;
+}
+
+/** Gate open and an original confirmed at most 1 s ago, transport included. */
+export function deliversFreshly(
+	link: DeliveryLink,
+	report: DeliveryReport,
+	now: number,
+): boolean {
+	const age = ageOf(report, now);
+	return (
+		age !== undefined &&
+		link.gate === "open" &&
+		link.lastOriginalAckAgeMs !== undefined &&
+		link.lastOriginalAckAgeMs + age <= MOVE_FRESH_ACK_MS
+	);
+}
+
+/** A list entry: the source address and the interface it leaves from. */
+export type ListEntry = Readonly<{
+	ip: string;
+	iface: string;
+	parentIface?: string | undefined;
+}>;
+
+/** The one report link for `entry`, or `undefined` if none or several. */
+function linkFor(
+	entry: ListEntry,
+	report: DeliveryReport,
+): DeliveryLink | undefined {
+	const matches = report.links.filter(
+		(link) =>
+			link.ip === entry.ip &&
+			(link.iface === undefined || link.iface === entry.iface),
+	);
+	return matches.length === 1 ? matches[0] : undefined;
+}
+
+/** `entry` is a survivor: not a translator row, and delivering freshly. */
+function survives(
+	entry: ListEntry,
+	report: DeliveryReport | undefined,
+	now: number | undefined,
+): boolean {
+	if (report === undefined || now === undefined) return false;
+	if (entry.parentIface !== undefined) return false;
+	const link = linkFor(entry, report);
+	return link !== undefined && deliversFreshly(link, report, now);
+}
+
+const belongsTo = (entry: ListEntry, ifname: string) =>
+	entry.iface === ifname || entry.parentIface === ifname;
+
+/** Each of `families` has a survivor among `others`. */
+function survivorsCover(
+	families: ReadonlySet<number>,
+	others: readonly ListEntry[],
+	report: DeliveryReport | undefined,
+	now: number | undefined,
+): boolean {
+	for (const family of families) {
+		if (
+			!others.some(
+				(entry) => isIP(entry.ip) === family && survives(entry, report, now),
+			)
+		)
+			return false;
+	}
+	return true;
+}
+
+/** The report shows a link leaving from `ifname` or one of `ips`. */
+function linksOf(
+	report: DeliveryReport,
+	ifname: string,
+	ips: ReadonlySet<string>,
+): DeliveryLink[] {
+	return report.links.filter((link) =>
+		link.iface !== undefined
+			? link.iface === ifname
+			: link.ip !== undefined && ips.has(link.ip),
+	);
+}
+
+/** Why a mark ended. */
+export type MoveMarkEnd =
+	| "no-survivor"
+	| "survivor-lost"
+	| "no-withdrawal"
+	| "expired"
+	| "released"
+	| "cancelled"
+	| "stopped"
+	| "flag-off"
+	| "netdev-gone"
+	| "session-ended";
+
+export type MoveMarkRefusal =
+	| "no-session"
+	| "busy"
+	| "readmission-hold"
+	| "no-sender-receipts";
+
+export type MoveMarkState =
+	| Readonly<{
+			state: "marked";
+			phase: "pending" | "released";
+			/** `out`: a list without the link was written; `withdrawn`: receipt in. */
+			withdrawal: "not-out" | "out" | "withdrawn";
+	  }>
+	| Readonly<{ state: "ended"; reason: MoveMarkEnd }>;
+
+type Mark = {
+	readonly ifname: string;
+	readonly ifindex: number | undefined;
+	readonly generation: number;
+	/** The sender session the mark was set under. */
+	readonly session: string;
+	/** The radio's incarnations before it went out. */
+	readonly incarnations: ReadonlySet<number>;
+	phase: "pending" | "released";
+	renewedAt: number;
+	/** The link's source addresses, from the report and every list judged. */
+	ips: Set<string>;
+	/** The address families the link had in the last list that left it out. */
+	families: ReadonlySet<number>;
+	/** A list without the link was handed to the writer. */
+	out: boolean;
+	/** When a list without the link first went to the writer. */
+	firstOutAt: number | undefined;
+	/** The writer generations of lists that left the link out. */
+	outGenerations: Set<number>;
+	/** The final list of the last publication that left the link out. */
+	survivors: readonly ListEntry[];
+	adoptedAt: number | undefined;
+	withdrawnAt: number | undefined;
+	readySince: number | undefined;
+};
+
+type Readmission = {
+	readonly ifname: string;
+	readonly generation: number;
+	readonly ips: ReadonlySet<string>;
+	readonly incarnations: ReadonlySet<number>;
+	/** The sender had confirmably dropped the link. */
+	readonly withdrawn: boolean;
+	readonly clearedAt: number;
+	lastTriggerAt: number;
+};
+
+export type RoamingReadmission = Readonly<{
+	ifname: string;
+	/** Unconfirmed for 10 s or more. */
+	slow: boolean;
+}>;
+
+export type RoamingMoveMarkDeps = {
+	/** CLOCK_MONOTONIC in ms; `undefined` when unreadable. */
+	readonly now: () => number | undefined;
+	readonly setInterval: (callback: () => void, ms: number) => unknown;
+	readonly clearInterval: (timer: unknown) => void;
+	/** The carrier watch's readmission conditions hold for `ifname` right now. */
+	readonly readmissionReady: (ifname: string) => boolean;
+};
+
+function readMonotonic(): number | undefined {
+	try {
+		return monotonicMs();
+	} catch {
+		return undefined;
+	}
+}
+
+/** Carrier up and unmarked; the addresses check is wired by `main.ts`. */
+let addressesHeld: (ifname: string) => boolean = () => true;
+
+const defaultDeps: RoamingMoveMarkDeps = {
+	now: readMonotonic,
+	setInterval: (callback, ms) => {
+		const timer = setInterval(callback, ms);
+		(timer as { unref?: () => void }).unref?.();
+		return timer;
+	},
+	clearInterval: (timer) =>
+		clearInterval(timer as ReturnType<typeof setInterval>),
+	readmissionReady: (ifname) =>
+		wifiCarrierDownState(ifname) === undefined &&
+		wifiCarrierLostMark(ifname) === undefined &&
+		addressesHeld(ifname),
+};
+
+let deps: RoamingMoveMarkDeps = defaultDeps;
+const marks = new Map<string, Mark>();
+const ended = new Map<string, MoveMarkEnd>();
+const readmissions = new Map<string, Readmission>();
+const listeners = new Set<() => void>();
+let report: DeliveryReport | undefined;
+let session: number | undefined;
+let reloads = 0;
+let ticker: unknown;
+
+/** `main.ts`: a marked radio is readmitted only with its addresses bindable. */
+export function configureRoamingMoveMark(options: {
+	readonly addressesHeld: (ifname: string) => boolean;
+}): void {
+	addressesHeld = options.addressesHeld;
+}
+
+function notify(): void {
+	for (const listener of listeners) listener();
+}
+
+/** Called after a mark was cleared or a readmission is retried. */
+export function onRoamingMoveMarkChange(listener: () => void): () => void {
+	listeners.add(listener);
+	return () => listeners.delete(listener);
+}
+
+/**
+ * Marks cleared and readmissions retried so far. The stream session's
+ * refresh reloads the sender when this moved, even for an unchanged list.
+ */
+export function roamingMoveReloads(): number {
+	return reloads;
+}
+
+function syncTicker(): void {
+	const busy = marks.size > 0 || readmissions.size > 0;
+	if (busy && ticker === undefined)
+		ticker = deps.setInterval(tickRoamingMoveMarks, MOVE_MARK_TICK_MS);
+	else if (!busy && ticker !== undefined) {
+		deps.clearInterval(ticker);
+		ticker = undefined;
+	}
+}
+
+/** End `mark`; a link that was out is tracked until it is readmitted. */
+function end(mark: Mark, reason: MoveMarkEnd, publish = true): void {
+	if (marks.get(mark.ifname) !== mark) return;
+	marks.delete(mark.ifname);
+	ended.set(mark.ifname, reason);
+	const now = deps.now() ?? Number.NEGATIVE_INFINITY;
+	if (mark.out && reason !== "session-ended") {
+		readmissions.set(mark.ifname, {
+			ifname: mark.ifname,
+			generation: mark.generation,
+			ips: new Set(mark.ips),
+			incarnations: mark.incarnations,
+			withdrawn: mark.withdrawnAt !== undefined,
+			clearedAt: now,
+			lastTriggerAt: now,
+		});
+	}
+	syncTicker();
+	if (publish && mark.out) {
+		reloads++;
+		notify();
+	}
+}
+
+/**
+ * Take `ifname`'s link out of the bond for a planned move. Needs a stream
+ * session that follows the networks, a sender report this host can age, no
+ * other mark and no open readmission.
+ */
+export function setRoamingMoveMark(
+	ifname: string,
+	options: { readonly ifindex?: number } = {},
+): { readonly ok: true } | { readonly ok: false; reason: MoveMarkRefusal } {
+	if (session === undefined) return { ok: false, reason: "no-session" };
+	if (marks.size > 0) return { ok: false, reason: "busy" };
+	if (readmissions.size > 0) return { ok: false, reason: "readmission-hold" };
+	const now = deps.now();
+	if (report === undefined || now === undefined)
+		return { ok: false, reason: "no-sender-receipts" };
+	const incarnations = new Set<number>();
+	for (const link of report.links)
+		if (link.iface === ifname && link.incarnation !== undefined)
+			incarnations.add(link.incarnation);
+	marks.set(ifname, {
+		ifname,
+		ifindex: options.ifindex,
+		generation: session,
+		session: report.session,
+		incarnations,
+		phase: "pending",
+		renewedAt: now,
+		ips: new Set(
+			report.links
+				.filter((link) => link.iface === ifname && link.ip !== undefined)
+				.map((link) => link.ip as string),
+		),
+		families: new Set(),
+		out: false,
+		firstOutAt: undefined,
+		outGenerations: new Set(),
+		survivors: [],
+		adoptedAt: undefined,
+		withdrawnAt: undefined,
+		readySince: undefined,
+	});
+	ended.delete(ifname);
+	syncTicker();
+	notify();
+	return { ok: true };
+}
+
+/** Keep a pending mark alive; a released or ended one is not renewed. */
+export function renewRoamingMoveMark(ifname: string): boolean {
+	const mark = marks.get(ifname);
+	const now = deps.now();
+	if (mark?.phase !== "pending" || now === undefined) return false;
+	mark.renewedAt = now;
+	return true;
+}
+
+/** The move has its terminal result: clear the mark once the link is ready. */
+export function releaseRoamingMoveMark(ifname: string): void {
+	const mark = marks.get(ifname);
+	if (!mark) return;
+	mark.phase = "released";
+	tickRoamingMoveMarks();
+}
+
+/** End one mark at once (cancel, stop, flag-off). */
+export function cancelRoamingMoveMark(
+	ifname: string,
+	reason: "cancelled" | "stopped" | "flag-off" = "cancelled",
+): void {
+	const mark = marks.get(ifname);
+	if (mark) end(mark, reason);
+}
+
+/** End every mark at once (stop, flag-off). */
+export function clearRoamingMoveMarks(
+	reason: "cancelled" | "stopped" | "flag-off",
+): void {
+	for (const mark of [...marks.values()]) end(mark, reason);
+}
+
+export function roamingMoveMarkState(
+	ifname: string,
+): MoveMarkState | undefined {
+	const mark = marks.get(ifname);
+	if (mark)
+		return {
+			state: "marked",
+			phase: mark.phase,
+			withdrawal:
+				mark.withdrawnAt !== undefined
+					? "withdrawn"
+					: mark.firstOutAt !== undefined
+						? "out"
+						: "not-out",
+		};
+	const reason = ended.get(ifname);
+	return reason === undefined ? undefined : { state: "ended", reason };
+}
+
+/** A link out for a move is not confirmed back yet: no planned move starts. */
+export function roamingReadmissionHold(): boolean {
+	return readmissions.size > 0;
+}
+
+export function roamingReadmissions(): readonly RoamingReadmission[] {
+	const now = deps.now();
+	return [...readmissions.values()].map((r) => ({
+		ifname: r.ifname,
+		slow: now !== undefined && now - r.clearedAt >= MOVE_READMIT_SLOW_MS,
+	}));
+}
+
+/** The latest sender report the marks are judged on. */
+export function roamingDeliveryReport(): DeliveryReport | undefined {
+	return report;
+}
+
+/** A sender reply from the owned sender (the roaming observer's poll). */
+export function noteRoamingDeliveryReport(
+	stats: SenderStats | null | undefined,
+): void {
+	const next = deliveryReportOf(stats);
+	if (next === undefined) return;
+	// Replies can overtake each other only within one session.
+	if (
+		report !== undefined &&
+		report.session === next.session &&
+		next.sampledMs < report.sampledMs
+	)
+		return;
+	report = next;
+	if (marks.size > 0 || readmissions.size > 0) tickRoamingMoveMarks();
+}
+
+/**
+ * A stream session starts following the networks. Marks and readmissions of
+ * an earlier session go: its sender, and so its list, are gone.
+ */
+export function beginRoamingMoveSession(generation: number): void {
+	if (session !== undefined && session !== generation)
+		endRoamingMoveSession(session);
+	session = generation;
+}
+
+/** The session stops following the networks: its marks and holds end. */
+export function endRoamingMoveSession(generation: number): void {
+	if (session !== generation) return;
+	session = undefined;
+	for (const mark of [...marks.values()])
+		if (mark.generation === generation) end(mark, "session-ended", false);
+	for (const r of [...readmissions.values()])
+		if (r.generation === generation) readmissions.delete(r.ifname);
+	syncTicker();
+}
+
+/** The current session's live list leaves a marked link out. */
+export function roamingMoveCarriedBy(generation: number): boolean {
+	for (const mark of marks.values())
+		if (mark.outGenerations.has(generation)) return true;
+	return false;
+}
+
+/** The adoption check saw the sender adopt the list of `generation`. */
+export function noteRoamingListAdopted(generation: number): void {
+	const now = deps.now();
+	if (now === undefined) return;
+	for (const mark of marks.values())
+		if (mark.outGenerations.has(generation) && mark.adoptedAt === undefined)
+			mark.adoptedAt = now;
+	tickRoamingMoveMarks();
+}
+
+/** What the live refresh hands the writer, and how to record the result. */
+export type RoamingMoveDecision = Readonly<{
+	entries: ListEntry[];
+	/** After the write: the publication that carried `entries`. */
+	settle(publication: { ok: boolean; generation?: number }): void;
+}>;
+
+/**
+ * THE PUBLICATION RULE, applied by the stream session's live refresh to its
+ * final list. Each marked link is left out only when every address family it
+ * has in the list keeps another entry that delivers freshly (gate open, an
+ * original ACKed within 1 s by the sample's true age). A marked link that
+ * cannot be left out stays and its mark ends. A mark on a netdev that has
+ * been replaced (`live` false) ends.
+ */
+export function applyRoamingMoveMarks<E extends ListEntry>(
+	entries: readonly E[],
+	live: (ifname: string, ifindex: number | undefined) => boolean,
+): Readonly<{ entries: E[]; settle: RoamingMoveDecision["settle"] }> {
+	if (marks.size === 0)
+		return {
+			entries: [...entries],
+			settle: () => {
+				// No mark: nothing to record.
+			},
+		};
+	const now = deps.now();
+	for (const mark of [...marks.values()]) {
+		if (!live(mark.ifname, mark.ifindex)) end(mark, "netdev-gone", false);
+	}
+	const marked = [...marks.values()];
+	const isMarked = (entry: ListEntry) =>
+		marked.some((mark) => belongsTo(entry, mark.ifname));
+	const others = entries.filter((entry) => !isMarked(entry));
+	const out: Mark[] = [];
+	for (const mark of marked) {
+		const mover = entries.filter((entry) => belongsTo(entry, mark.ifname));
+		for (const entry of mover) mark.ips.add(entry.ip);
+		if (mark.session !== report?.session) {
+			end(mark, mark.out ? "survivor-lost" : "no-survivor", false);
+			continue;
+		}
+		const families = new Set(mover.map((entry) => isIP(entry.ip)));
+		if (!survivorsCover(families, others, report, now)) {
+			end(mark, mark.out ? "survivor-lost" : "no-survivor", false);
+			continue;
+		}
+		mark.out = true;
+		mark.families = new Set(mover.map((entry) => isIP(entry.ip)));
+		out.push(mark);
+	}
+	const kept = entries.filter(
+		(entry) => !out.some((mark) => belongsTo(entry, mark.ifname)),
+	);
+	// Out from the moment the writer gets the list: a write that fails or
+	// lands late may still reach the sender, so the withdrawal bound and the
+	// survivor checks run from here, whatever the write's outcome.
+	for (const mark of out) {
+		mark.survivors = kept.map(({ ip, iface, parentIface }) => ({
+			ip,
+			iface,
+			parentIface,
+		}));
+		if (now !== undefined) mark.firstOutAt ??= now;
+	}
+	return {
+		entries: kept,
+		settle: (publication) => {
+			if (!publication.ok || publication.generation === undefined) return;
+			for (const mark of out)
+				if (marks.get(mark.ifname) === mark)
+					mark.outGenerations.add(publication.generation);
+		},
+	};
+}
+
+/** One check of every mark and readmission (the ticker, and every report). */
+export function tickRoamingMoveMarks(): void {
+	const now = deps.now();
+	if (now === undefined) {
+		syncTicker();
+		return;
+	}
+	for (const mark of [...marks.values()]) {
+		if (now - mark.renewedAt > MOVE_MARK_EXPIRY_MS) {
+			end(mark, "expired");
+			continue;
+		}
+		if (mark.firstOutAt !== undefined) {
+			const others = mark.survivors.filter(
+				(entry) => !belongsTo(entry, mark.ifname),
+			);
+			if (
+				report?.session !== mark.session ||
+				!survivorsCover(mark.families, others, report, now)
+			) {
+				end(mark, "survivor-lost");
+				continue;
+			}
+		}
+		if (mark.firstOutAt !== undefined && mark.withdrawnAt === undefined) {
+			if (
+				mark.adoptedAt !== undefined &&
+				report !== undefined &&
+				report.session === mark.session &&
+				report.sampledMs >= mark.adoptedAt &&
+				linksOf(report, mark.ifname, mark.ips).length === 0
+			)
+				mark.withdrawnAt = now;
+			else if (now - mark.firstOutAt > MOVE_WITHDRAWAL_MS) {
+				end(mark, "no-withdrawal");
+				continue;
+			}
+		}
+		if (mark.phase === "released") {
+			// Never out: nothing to wait for.
+			if (!mark.out) {
+				end(mark, "released");
+				continue;
+			}
+			if (!deps.readmissionReady(mark.ifname)) mark.readySince = undefined;
+			else mark.readySince ??= now;
+			if (
+				mark.readySince !== undefined &&
+				now - mark.readySince >= MOVE_READMIT_SETTLE_MS
+			)
+				end(mark, "released");
+		}
+	}
+	for (const r of [...readmissions.values()]) {
+		const back =
+			report !== undefined &&
+			report.sampledMs >= r.clearedAt &&
+			linksOf(report, r.ifname, r.ips).some(
+				(link) =>
+					!r.withdrawn ||
+					(link.incarnation !== undefined &&
+						!r.incarnations.has(link.incarnation)),
+			);
+		if (back) {
+			readmissions.delete(r.ifname);
+			continue;
+		}
+		if (now - r.lastTriggerAt >= MOVE_READMIT_RETRY_MS) {
+			r.lastTriggerAt = now;
+			reloads++;
+			notify();
+		}
+	}
+	syncTicker();
+}
+
+/** Test-only: replace the clock, timers and readiness; `null` restores. */
+export function setRoamingMoveMarkDepsForTest(
+	next: Partial<RoamingMoveMarkDeps> | null,
+): void {
+	if (ticker !== undefined) deps.clearInterval(ticker);
+	ticker = undefined;
+	deps = next === null ? defaultDeps : { ...defaultDeps, ...next };
+	syncTicker();
+}
+
+/** Test-only: forget every mark, report, readmission and session. */
+export function resetRoamingMoveMarkForTest(): void {
+	if (ticker !== undefined) deps.clearInterval(ticker);
+	ticker = undefined;
+	marks.clear();
+	ended.clear();
+	readmissions.clear();
+	report = undefined;
+	session = undefined;
+	addressesHeld = () => true;
+}
