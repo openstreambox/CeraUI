@@ -238,7 +238,6 @@ export type WifiInterfaceResponseMessage = Pick<
 		clients?: HotspotClients;
 		warnings?: string[];
 	};
-	radio_identity?: BaseWifiInterface["radioIdentity"];
 	supports_hotspot?: true;
 	supports_ap_sta_concurrency?: true;
 	mode?: "station" | "hotspot";
@@ -433,8 +432,6 @@ function buildWifiSnapshot(
 		Object.assign(entry, publication);
 		if (legacyTransitions && incarnation !== undefined)
 			entry.incarnation = incarnation;
-		if (wifiInterface.radioIdentity)
-			entry.radio_identity = wifiInterface.radioIdentity;
 		if (wifiInterface.degradedReason !== undefined) {
 			entry.degraded_reason = wifiInterface.degradedReason;
 		}
@@ -454,9 +451,8 @@ function buildWifiSnapshot(
 		ifs[id] = entry;
 
 		if (
-			canHotspot(wifiInterface) &&
-			// A stale Hybrid leg waits for discovery to re-prove it.
-			(!isConcurrentHotspot(wifiInterface) ||
+			isApMode(wifiInterface) ||
+			(isConcurrentHotspot(wifiInterface) &&
 				isVirtualBindingCurrent(wifiInterface))
 		) {
 			// One capability read backs both derivations, so the security the
