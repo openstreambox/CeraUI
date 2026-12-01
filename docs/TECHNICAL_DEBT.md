@@ -947,3 +947,17 @@ the ratio, the initial-route and single-chunk limits and the federation budgets
 are unchanged; the displaced 1,508,794/1,709,422 B baselines are kept in
 `SPA_DISPLACED_BASELINES`. Accepted debt under `TD-spa-i18n-catalog-size`,
 which remains open.
+
+### Bundle footprint acceptance — 2026-11-30
+
+The composed train build measures 1,608,461 B total SPA gzip and 1,809,184 B
+precache gzip, over the 2026-11-25 ceilings by 22,892 B and 22,927 B (57,708 B
+and 57,743 B over the 2026-11-25 baselines). The growth is the train's new
+features: client uplink control, the calm radio health view, Devices in
+Settings, the FM350 identity re-check, the encoder resolution save, honest
+receiver copy, and the Live page and link-row passes, with their catalog keys in
+ten locales. The aggregate baselines move to those measurements. Both 34 KiB
+absolute headrooms, the ratio, the initial-route and single-chunk limits and the
+federation budgets are unchanged; the displaced 1,550,753/1,751,441 B baselines
+are kept in `SPA_DISPLACED_BASELINES`. Accepted debt under
+`TD-spa-i18n-catalog-size`, which remains open.
