@@ -182,6 +182,28 @@ describe("secret text lexer", () => {
 		);
 	});
 
+	test("after a fragment's outer string closes, the line is read aligned", () => {
+		const text = JSON.stringify({
+			diagnostic: 'ssh_pass="fixture-head\\',
+			ssh_pass: SECRET,
+		}).slice('{"diagnostic":"'.length);
+		expect(mask(text)).not.toContain(SECRET.slice(0, 6));
+	});
+
+	test("an HTML-escaped &amp; separates URI parameters", () => {
+		expect(
+			mask(
+				String.raw`srt://f?token=\"fixture-head\"&amp;psk=\"one ${SECRET}\"`,
+			),
+		).not.toContain(SECRET.slice(0, 6));
+	});
+
+	test("a name after a literal percent is still read", () => {
+		expect(mask(`progress=100%username=${SECRET} done`)).toBe(
+			"progress=100%username=[M] done",
+		);
+	});
+
 	test("JSON-only rules leave key= assignments to the caller", () => {
 		const jsonOnly = { ...RULES, assignments: false };
 		expect(

@@ -189,7 +189,11 @@ function endsValue(text: string, at: number, uri: boolean): boolean {
 	if (/\s/.test(char) || (uri && char === "#")) return true;
 	// A parameter name may be percent-encoded (`display%20mode`); an entity
 	// (`&#45;`, `&amp;`) has no `=` before its `;`.
-	return char === "&" && /^&[^\s&=#;]{1,128}=/.test(text.slice(at, at + 131));
+	// `&amp;` is an `&` that went through HTML escaping on its way into the log.
+	return (
+		char === "&" &&
+		/^&(?:amp;)?[^\s&=#;]{1,128}=/.test(text.slice(at, at + 136))
+	);
 }
 
 /** A `key=` value at `start`; returns where reading resumes. */
@@ -309,14 +313,20 @@ function readView(
 			let keyStart = index;
 			while (keyStart > 0 && /[\w.%-]/.test(text.charAt(keyStart - 1)))
 				keyStart--;
-			// A key right after an escape such as `\n` (a split message's serialized
-			// line break) doesn't include the escape's letter, and a
-			// percent-encoded name (`%70sk`) is read decoded.
-			const raw = percentDecoded(text.slice(keyStart, index));
+			// A percent-encoded name (`%70sk`) is read decoded, a name after a
+			// literal percent (`100%username`) by what follows it, and a key right
+			// after an escape such as `\n` (a split message's serialized line
+			// break) without the escape's letter.
+			const name = text.slice(keyStart, index);
+			const afterPercent = name.includes("%")
+				? name.slice(name.lastIndexOf("%") + 1)
+				: "";
 			const key =
-				text.charAt(keyStart - 1) === "\\" && /^[nrtbf]./.test(raw)
-					? (secretKey(rules, raw) ?? secretKey(rules, raw.slice(1)))
-					: secretKey(rules, raw);
+				secretKey(rules, percentDecoded(name)) ??
+				secretKey(rules, afterPercent) ??
+				(text.charAt(keyStart - 1) === "\\" && /^[nrtbf]./.test(name)
+					? secretKey(rules, name.slice(1))
+					: undefined);
 			if (key !== undefined) {
 				const uri = keyStart > 0 && "?&".includes(text.charAt(keyStart - 1));
 				index = readAssignment(
@@ -439,9 +449,25 @@ function readFragment(
 		const close = firstUnescapedQuote(current.text);
 		const head = close === -1 ? current.text : current.text.slice(0, close);
 		if (!head.includes('\\"')) return;
+		// Past the string the fragment started in, the line is read again from
+		// its first unescaped quote on, aligned: reading the whole line from its
+		// start took that quote for an opener and misread every field after it.
+		if (depth === 0 && close !== -1)
+			readView(subView(current, close + 1), rules, spans);
 		current = decodeString(current, -1).content;
 		readView(current, rules, spans, false);
 	}
+}
+
+/** `view` from decoded character `start` on, with the same source offsets. */
+function subView(view: View, start: number): View {
+	return {
+		source: view.source,
+		text: view.text.slice(start),
+		from: (index) => view.from(index + start),
+		to: (index) => view.to(index + start),
+		end: view.end,
+	};
 }
 
 /** Spans in source order; overlapping ones become one span over both. */

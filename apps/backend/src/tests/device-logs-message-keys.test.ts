@@ -112,6 +112,12 @@ test("the lexer's escaped and encoded forms reach both downloads", () => {
 		String.raw`cfg ssh_pass=\"head\\\"fixture-tail\" end`,
 		String.raw`srt://f?token=\"head\"fixture-tail&mode=caller`,
 		"srt://f?token=fixture-v&%70sk=fixture-tail x",
+		JSON.stringify({
+			diagnostic: 'ssh_pass="fixture-head\\',
+			ssh_pass: "fixture-tail",
+		}).slice('{"diagnostic":"'.length),
+		String.raw`srt://f?token=\"fixture-head\"&amp;psk=\"one fixture-tail\"`,
+		"diagnostic progress=100%username=fixture-tail",
 	]) {
 		expect(redactor.keys(line).text).not.toContain("fixture-tail");
 		expect(redactor.text(line, undefined, { keys: true }).text).not.toContain(
