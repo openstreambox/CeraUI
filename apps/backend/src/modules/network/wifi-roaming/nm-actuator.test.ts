@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import {
 	NmV1Model,
@@ -19,8 +22,11 @@ import {
 } from "./actuator-rules.ts";
 import {
 	createNmActuator,
+	installedNmVersion,
 	type NmActuator,
 	type OwnedStore,
+	ownedFileStore,
+	randomNonce,
 	type Station,
 } from "./nm-actuator.ts";
 
@@ -63,6 +69,8 @@ function actuatorFor(nm: NmV1Model, store: OwnedStore, instance = INSTANCE) {
 		readIfindex: (i) => nm.sysfsIfindex(i),
 		readProcessStart: (pid) => nm.processStarts.get(pid) ?? null,
 		readBootId: () => nm.bootId,
+		readProcessExe: (pid) => nm.exe(pid),
+		readInstalledVersion: async () => nm.packageVersion,
 		owned: store,
 		nonce: () => {
 			n += 1;
@@ -276,7 +284,10 @@ describe("writes", () => {
 			phase: "settled",
 			lock: O,
 		});
-		expect(await act.confirm(s, w, a.v)).toEqual({ ok: true, value: "took" });
+		expect(await act.confirm(s, w, a.v)).toEqual({
+			ok: true,
+			value: { result: "took", mismatch: false },
+		});
 	});
 
 	test("a proven lock is recorded for this NetworkManager instance", async () => {
@@ -316,7 +327,7 @@ describe("writes", () => {
 		expect(await act.prove(sent.write, a)).toBe("proven");
 		expect(await act.confirm(s, sent.write, a.v)).toEqual({
 			ok: true,
-			value: "took",
+			value: { result: "took", mismatch: false },
 		});
 		expect(classify(await sampled(act, s))).toMatchObject({
 			phase: "settled",
@@ -353,7 +364,7 @@ describe("writes", () => {
 		expect(await act.prove(sent.write, a)).toBe("proven");
 		expect(await act.confirm(s, sent.write, a.v)).toEqual({
 			ok: true,
-			value: "rejected",
+			value: { result: "rejected", mismatch: true },
 		});
 		expect(classify(await sampled(act, s)).mismatch).toBe(true);
 	});
@@ -376,7 +387,31 @@ describe("writes", () => {
 		expect(nm.operatorReapply(radio, (x) => withBssid(x, Y))).toBe("ok");
 		expect(await act.confirm(s, sent.write, a.v)).toEqual({
 			ok: true,
-			value: "taken-over",
+			value: { result: "taken-over", mismatch: false },
+		});
+	});
+
+	test("a takeover seen at A1 stands when the client cannot be read", async () => {
+		const { act, nm, radio } = setup();
+		const s = await bound(act);
+		const { w, a } = await lockHere(act, s);
+		expect(nm.operatorReapply(radio, (x) => withBssid(x, Y))).toBe("ok");
+		nm.clientOwner = null;
+		expect(await act.confirm(s, w, a.v)).toEqual({
+			ok: true,
+			value: { result: "taken-over", mismatch: null },
+		});
+	});
+
+	test("a takeover whose applied BSSID the client does not hold is also a mismatch", async () => {
+		const { act, nm, radio } = setup();
+		const s = await bound(act);
+		const { w, a } = await lockHere(act, s);
+		expect(nm.operatorReapply(radio, (x) => withBssid(x, Y))).toBe("ok");
+		nm.clientDirect(radio, X);
+		expect(await act.confirm(s, w, a.v)).toEqual({
+			ok: true,
+			value: { result: "taken-over", mismatch: true },
 		});
 	});
 
@@ -621,18 +656,33 @@ describe("read before write", () => {
 });
 
 describe("qualification and the counter", () => {
-	test("the fork's build with the counter active qualifies", async () => {
+	test("the fork's package, running, with the counter active qualifies", async () => {
 		const { act } = setup();
 		expect(await act.qualification()).toEqual({
 			version: "1.52.1-1+ceralive.1",
+			daemon: "1.52.1",
 			qualified: true,
 			counter: true,
 		});
 	});
 
-	test("a stock build does not qualify", async () => {
+	test("a stock package does not qualify", async () => {
 		const { act, nm } = setup();
-		nm.version = "1.52.1-1";
+		nm.packageVersion = "1.52.1-1";
+		expect((await act.qualification()).qualified).toBe(false);
+		nm.packageVersion = null;
+		expect((await act.qualification()).qualified).toBe(false);
+	});
+
+	test("a daemon still running the binary the fork package replaced does not qualify", async () => {
+		const { act, nm } = setup();
+		nm.exeReplaced = true;
+		expect((await act.qualification()).qualified).toBe(false);
+	});
+
+	test("a daemon of another upstream version than the package does not qualify", async () => {
+		const { act, nm } = setup();
+		nm.version = "1.50.0";
 		expect((await act.qualification()).qualified).toBe(false);
 	});
 
@@ -657,6 +707,45 @@ describe("qualification and the counter", () => {
 			if (c.member === "GetAppliedConnection" && c.path === counter?.path) {
 				nm.afterEach = null;
 				nm.operatorReapply(counter, addNote);
+			}
+		};
+		expect(await act.write(s, { kind: "lock" }, adm, () => true)).toEqual({
+			ok: false,
+			reason: "tick-conflict",
+		});
+		expect(radioReapplies(nm, radio.path)).toEqual([]);
+	});
+
+	test("a counter reactivated after the tick proves nothing and nothing is written to the radio", async () => {
+		const { act, nm, radio, counter } = setup();
+		const s = await bound(act);
+		const adm = await sampled(act, s);
+		nm.afterEach = (c) => {
+			if (c.member === "Reapply" && c.path === counter?.path) {
+				nm.afterEach = null;
+				nm.reactivate(counter, "");
+			}
+		};
+		expect(await act.write(s, { kind: "lock" }, adm, () => true)).toEqual({
+			ok: false,
+			reason: "no-counter",
+		});
+		expect(radioReapplies(nm, radio.path)).toEqual([]);
+	});
+
+	test("another tick landing after this one's is a conflict and nothing is written to the radio", async () => {
+		const { act, nm, radio, counter } = setup();
+		const s = await bound(act);
+		const adm = await sampled(act, s);
+		nm.afterEach = (c) => {
+			if (c.member === "Reapply" && c.path === counter?.path) {
+				nm.afterEach = null;
+				nm.operatorReapply(counter, (x) =>
+					withUserData(
+						x,
+						new Map([...userData(x), [MARKER_KEY, `v1:${INSTANCE}:9:none`]]),
+					),
+				);
 			}
 		};
 		expect(await act.write(s, { kind: "lock" }, adm, () => true)).toEqual({
@@ -838,6 +927,124 @@ describe("the owned file across restarts", () => {
 	});
 });
 
+describe("bindings and barriers", () => {
+	test("a reconnect ends every binding until the next bind", async () => {
+		const { act, nm, radio } = setup();
+		const s = await bound(act);
+		const adm = await sampled(act, s);
+		nm.reuseNameWithNewProcess();
+		nm.transport.emit("reconnected");
+		expect(await act.write(s, { kind: "lock" }, adm, () => true)).toEqual({
+			ok: false,
+			reason: "station-changed",
+		});
+		expect(nm.reapplies).toEqual([]);
+		expect(await act.sample(s)).toMatchObject({
+			ok: false,
+			reason: "teardown",
+		});
+		const s2 = await bound(act);
+		expect(s2.activeConnection).toBe(radio.active as string);
+		expect((await act.sample(s2)).ok).toBe(true);
+	});
+
+	test("a reconnect to the same NetworkManager keeps a write's barrier", async () => {
+		const { act, nm } = setup();
+		const s = await bound(act);
+		const sent = await act.write(
+			s,
+			{ kind: "lock" },
+			await sampled(act, s),
+			() => true,
+		);
+		if (!sent.ok) throw new Error(sent.reason);
+		await sent.write.reply;
+		nm.transport.emit("reconnected");
+		const s2 = await bound(act);
+		expect(s2.nm).toEqual(s.nm);
+		expect(
+			await act.write(s2, { kind: "lock" }, await sampled(act, s2), () => true),
+		).toEqual({ ok: false, reason: "barrier" });
+	});
+
+	test("a teardown before the provenance read ends the barrier once a live read shows it", async () => {
+		const { act, nm, radio } = setup();
+		const s = await bound(act);
+		const sent = await act.write(
+			s,
+			{ kind: "lock" },
+			await sampled(act, s),
+			() => true,
+		);
+		if (!sent.ok) throw new Error(sent.reason);
+		await sent.write.reply;
+		expect(await act.release(sent.write)).toBe(false);
+		nm.reactivate(radio, O);
+		expect(await act.applied(s)).toMatchObject({
+			ok: false,
+			reason: "teardown",
+		});
+		const s2 = await bound(act);
+		const adm = await sampled(act, s2);
+		expect(await act.write(s2, { kind: "lock" }, adm, () => true)).toEqual({
+			ok: false,
+			reason: "barrier",
+		});
+		expect(await act.release(sent.write)).toBe(true);
+		expect((await act.write(s2, { kind: "lock" }, adm, () => true)).ok).toBe(
+			true,
+		);
+	});
+
+	test("two radios' records written at once both survive", async () => {
+		const { act, nm } = setup();
+		nm.addWifi({
+			iface: "wlan1",
+			permMac: "02:11:22:33:44:66",
+			ifindex: 4,
+			aps: [O, X, Y],
+			at: X,
+		});
+		let written: string | null = null;
+		const slow: OwnedStore = {
+			read: async () => null,
+			write: async (t) => {
+				await new Promise((r) => setTimeout(r, 1));
+				written = t;
+			},
+		};
+		const two = actuatorFor(nm, slow, "c0ffee09");
+		const s1 = await bound(two);
+		const r2 = await two.bind({
+			ifname: "wlan1",
+			ifindex: 4,
+			permMac: "02:11:22:33:44:66",
+		});
+		if (!r2.ok) throw new Error(r2.reason);
+		const s2 = r2.value;
+		await Promise.all([
+			two.record(s1, { activeConnection: s1.activeConnection, versionId: 7n }),
+			two.record(s2, { activeConnection: s2.activeConnection, versionId: 8n }),
+		]);
+		expect(Object.keys(parseOwned(written)?.devices ?? {}).sort()).toEqual(
+			[s1.device, s2.device].sort(),
+		);
+		expect(two.owned(s1)?.versionId).toBe(7n);
+		expect(two.owned(s2)?.versionId).toBe(8n);
+		two.dispose();
+		act.dispose();
+	});
+
+	test("a client network that is not the interface's current one is not bound", async () => {
+		const { act, nm, radio } = setup();
+		nm.clientOf(radio).current = "/";
+		expect(await act.bind(RADIO)).toMatchObject({
+			ok: false,
+			reason: "client-network-unknown",
+		});
+	});
+});
+
 describe("scans and access points", () => {
 	test("reads the access point list; scans at most every 8 s", async () => {
 		const { act, nm } = setup();
@@ -850,5 +1057,84 @@ describe("scans and access points", () => {
 		nm.now += 1_000;
 		expect(await act.requestScan(s, ssid)).toBe("requested");
 		expect(nm.scans).toHaveLength(2);
+	});
+});
+
+describe("the production helpers", () => {
+	test("the owned file: a 0700 directory, a 0600 file, replaced whole", async () => {
+		const root = await mkdtemp(join(tmpdir(), "roaming-owned-"));
+		try {
+			const dir = join(root, "wifi-roaming");
+			const store = ownedFileStore(dir);
+			expect(await store.read()).toBeNull();
+			await store.write("one");
+			await store.write("two");
+			expect(await store.read()).toBe("two");
+			expect((await stat(dir)).mode & 0o777).toBe(0o700);
+			expect((await stat(join(dir, "owned.json"))).mode & 0o777).toBe(0o600);
+			expect(await readdir(dir)).toEqual(["owned.json"]);
+		} finally {
+			await rm(root, { recursive: true, force: true });
+		}
+	});
+
+	test("two radios recorded at once through the file store both survive", async () => {
+		const root = await mkdtemp(join(tmpdir(), "roaming-owned-"));
+		try {
+			const { nm } = setup();
+			nm.addWifi({
+				iface: "wlan1",
+				permMac: "02:11:22:33:44:66",
+				ifindex: 4,
+				aps: [O, X, Y],
+				at: X,
+			});
+			const store = ownedFileStore(join(root, "wifi-roaming"));
+			const act = actuatorFor(nm, store, "c0ffee0a");
+			const s1 = await bound(act);
+			const r2 = await act.bind({
+				ifname: "wlan1",
+				ifindex: 4,
+				permMac: "02:11:22:33:44:66",
+			});
+			if (!r2.ok) throw new Error(r2.reason);
+			await Promise.all([
+				act.record(s1, {
+					activeConnection: s1.activeConnection,
+					versionId: 7n,
+				}),
+				act.record(r2.value, {
+					activeConnection: r2.value.activeConnection,
+					versionId: 8n,
+				}),
+			]);
+			expect(
+				Object.keys(parseOwned(await store.read())?.devices ?? {}).sort(),
+			).toEqual([s1.device, r2.value.device].sort());
+			act.dispose();
+		} finally {
+			await rm(root, { recursive: true, force: true });
+		}
+	});
+
+	test("nonces are 32 lower-case hex and fresh", () => {
+		const a = randomNonce();
+		expect(a).toMatch(/^[0-9a-f]{32}$/);
+		expect(randomNonce()).not.toBe(a);
+	});
+
+	test("the installed version is read from dpkg's status file", async () => {
+		const root = await mkdtemp(join(tmpdir(), "roaming-dpkg-"));
+		try {
+			const status = join(root, "status");
+			await writeFile(
+				status,
+				"Package: network-manager\nStatus: install ok installed\nVersion: 1.52.1-1+ceralive.1\n\n",
+			);
+			expect(await installedNmVersion(status)).toBe("1.52.1-1+ceralive.1");
+			expect(await installedNmVersion(join(root, "absent"))).toBeNull();
+		} finally {
+			await rm(root, { recursive: true, force: true });
+		}
 	});
 });

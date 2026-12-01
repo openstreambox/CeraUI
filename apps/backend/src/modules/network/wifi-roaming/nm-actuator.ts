@@ -18,10 +18,14 @@
  *   most every 8 s per radio, and stock `Reapply` with the version id read
  *   with the settings (never 0, except the probe's deliberately wrong one)
  *   and only `PRESERVE_EXTERNAL_IP`.
- * - The Wi-Fi client: property reads only, of its interface list, an
- *   interface's `Ifname`, `Networks`, `State` and `Scanning`, and a network's
- *   `Properties` for its `bssid`.
+ * - The Wi-Fi client: property reads only. To bind: its interface list, an
+ *   interface's `Ifname`, `Networks` and `CurrentNetwork`. Then an
+ *   interface's `State` and `Scanning`, and a network's `Properties` for its
+ *   `bssid`.
  * - The kernel: `iw dev <radio> station dump`, read-only.
+ * - Files, through the caller's readers: the daemon's `/proc` start time and
+ *   `exe` link, the boot id, and dpkg's status for the installed
+ *   `network-manager` version (the bus reports upstream's version only).
  *
  * Every BSSID write is four steps: the caller's admission read (a `Sample`),
  * a tick on the counter connection and a read of its version id P, the write
@@ -61,7 +65,9 @@ import {
 	commitOf,
 	confirmWrite,
 	dbusErrorParts,
+	dpkgStatusVersion,
 	type FenceAttempt,
+	formatMarker,
 	GONE_BUS_ERRORS,
 	isInstanceId,
 	isNonce,
@@ -80,11 +86,13 @@ import {
 	provenBy,
 	qualifiedBuild,
 	type ReplyOutcome,
+	readMismatch,
 	reapplyArgs,
 	type Sample,
 	type SentWrite,
 	sameInstance,
 	serializeOwned,
+	takenOver,
 	type WriteRefusal,
 	type WriteRequest,
 } from "./actuator-rules.ts";
@@ -123,6 +131,7 @@ const CLIENT_READS = {
 	interfaces: { iface: CLIENT_SERVICE, property: "Interfaces" },
 	ifname: { iface: CLIENT_INTERFACE, property: "Ifname" },
 	networks: { iface: CLIENT_INTERFACE, property: "Networks" },
+	currentNetwork: { iface: CLIENT_INTERFACE, property: "CurrentNetwork" },
 	state: { iface: CLIENT_INTERFACE, property: "State" },
 	scanning: { iface: CLIENT_INTERFACE, property: "Scanning" },
 	network: { iface: CLIENT_NETWORK, property: "Properties" },
@@ -131,6 +140,8 @@ type ClientRead = keyof typeof CLIENT_READS;
 
 /** The owned file, 0600 in a 0700 directory. */
 export const OWNED_DIR = "/run/ceralive/wifi-roaming";
+/** dpkg's record of installed packages. */
+export const DPKG_STATUS = "/var/lib/dpkg/status";
 
 /** NetworkManager's own limit on explicit scans while activated. */
 export const SCAN_SPACING_MS = 8_000;
@@ -254,6 +265,13 @@ export interface PendingFence {
 	readonly reply: Promise<ReplyOutcome>;
 }
 
+/** A confirmation and whether its bracketed read was also a mismatch. */
+export interface ConfirmRead {
+	readonly result: Confirmation;
+	/** Null when the client could not be read after A1 showed a takeover. */
+	readonly mismatch: boolean | null;
+}
+
 export interface ClientView {
 	readonly state: string;
 	/** The client network's `bssid`, null when unset. */
@@ -295,6 +313,10 @@ export interface ActuatorDeps {
 	/** A process's start time (`/proc/<pid>/stat` field 22), or null. */
 	readonly readProcessStart: (pid: number) => string | null;
 	readonly readBootId: () => string | null;
+	/** A process's `/proc/<pid>/exe` link text, or null. */
+	readonly readProcessExe: (pid: number) => string | null;
+	/** The installed `network-manager` package version, or null. */
+	readonly readInstalledVersion: () => Promise<string | null>;
 	readonly owned: OwnedStore;
 	/** A fresh random nonce, 32 lower-case hex. */
 	readonly nonce: () => string;
@@ -324,6 +346,17 @@ export function ownedFileStore(dir = OWNED_DIR): OwnedStore {
 	};
 }
 
+/** The installed `network-manager` version from dpkg's status file. */
+export async function installedNmVersion(
+	status = DPKG_STATUS,
+): Promise<string | null> {
+	try {
+		return dpkgStatusVersion(await readFile(status, "utf8"), "network-manager");
+	} catch {
+		return null;
+	}
+}
+
 export function randomNonce(): string {
 	const bytes = new Uint8Array(16);
 	crypto.getRandomValues(bytes);
@@ -336,7 +369,10 @@ export interface NmActuator {
 	readonly instance: string;
 	/** A qualified build, and the counter connection active. */
 	qualification(): Promise<{
+		/** The installed package's Debian version. */
 		readonly version: string | null;
+		/** The daemon's `Version` (upstream's). */
+		readonly daemon: string | null;
 		readonly qualified: boolean;
 		readonly counter: boolean;
 	}>;
@@ -365,6 +401,11 @@ export interface NmActuator {
 	): Promise<Sent<{ readonly write: PendingWrite }>>;
 	/** What a station read says about a sent write; ends the barrier once known. */
 	commit(w: PendingWrite, a: Applied): ReturnType<typeof commitOf>;
+	/**
+	 * Ends the barrier of a write whose activation is gone, once a live read
+	 * shows the device on another activation (or gone). True if it ended.
+	 */
+	release(w: PendingWrite): Promise<boolean>;
 	/** Proven (V = P + 1 or a witnessed gap) or ambiguous. */
 	prove(w: PendingWrite, a: Applied): Promise<"proven" | "ambiguous">;
 	/** The bracketed read-back of a proven write. */
@@ -372,7 +413,7 @@ export interface NmActuator {
 		s: Station,
 		w: PendingWrite,
 		proven: bigint,
-	): Promise<Result<Confirmation>>;
+	): Promise<Result<ConfirmRead>>;
 	/**
 	 * A fence: a new nonce, the BSSID and marker unchanged, compare-and-swap
 	 * on `base`'s version id. A timeout fence takes its own tick first; a
@@ -399,8 +440,13 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 	if (!isInstanceId(deps.instance)) throw new Error("bad instance id");
 	const { transport, instance } = deps;
 	let epoch = 0;
+	/** The instance bound on this connection; null after any reconnect. */
 	let nm: NmInstance | null = null;
+	/** The last instance seen, which the barriers and scan times belong to. */
+	let known: NmInstance | null = null;
 	let nmUnder = "";
+	/** Owned-file updates, one at a time. */
+	let ownedQueue: Promise<void> = Promise.resolve();
 	let ownedFile: OwnedFile | null = null;
 	let markerSeq = 0;
 	let tickSeq = 0;
@@ -408,8 +454,12 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 	const barrier = new Map<string, PendingWrite>();
 	const lastScan = new Map<string, number>();
 
+	// A new connection may reach a new daemon under the old unique name:
+	// every binding ends until the next bind reads the instance again.
 	const bump = () => {
 		epoch += 1;
+		nm = null;
+		nmUnder = "";
 	};
 	transport.on("disconnected", bump);
 	transport.on("reconnected", bump);
@@ -481,11 +531,12 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 			return null;
 		}
 		const next: NmInstance = { name, process: `${pid}:${start}`, bootId };
-		if (nm === null || !sameInstance(nm, next)) {
+		if (known === null || !sameInstance(known, next)) {
 			barrier.clear();
 			lastScan.clear();
 		}
 		nm = next;
+		known = next;
 		nmUnder = `${startEpoch}\n${name}`;
 		if (ownedFile === null || !sameInstance(ownedFile.nm, next)) {
 			const file = parseOwned(await deps.owned.read());
@@ -561,7 +612,12 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 			const networks = asPaths(
 				await clientGet(client, clientInterface, "networks"),
 			);
-			if (networks.length !== 1) return failed("client-network-unknown");
+			if (
+				networks.length !== 1 ||
+				(await clientGet(client, clientInterface, "currentNetwork")) !==
+					networks[0]
+			)
+				return failed("client-network-unknown");
 			const after = await getAll(at, device, NM_DEVICE);
 			if (
 				after.get("ActiveConnection") !== activeConnection ||
@@ -690,7 +746,7 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 	/** The counter connection: its device and applied connection, or null. */
 	async function counter(
 		at: string,
-	): Promise<{ device: string; applied: Applied } | null> {
+	): Promise<{ device: string; active: string; applied: Applied } | null> {
 		const actives = asPaths(
 			await get(at, NM_PATH, NM_SERVICE, "ActiveConnections"),
 		);
@@ -710,7 +766,9 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 		const only = found.length === 1 ? found[0] : undefined;
 		if (only === undefined) return null;
 		const r = await appliedOn(at, only.device, only.active);
-		return r.ok ? { device: only.device, applied: r.value } : null;
+		return r.ok
+			? { device: only.device, active: only.active, applied: r.value }
+			: null;
 	}
 
 	/** Tick the counter connection, then read its version id P. */
@@ -720,11 +778,8 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 		const c = await counter(at);
 		if (c === null) return { ok: false, reason: "no-counter" };
 		tickSeq += 1;
-		const settings = buildTick(c.applied.settings, {
-			instance,
-			seq: tickSeq,
-			bssid: null,
-		});
+		const marker = { instance, seq: tickSeq, bssid: null };
+		const settings = buildTick(c.applied.settings, marker);
 		try {
 			await call(
 				"reapply",
@@ -744,9 +799,17 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 						: "no-counter",
 			};
 		}
-		const after = await counter(at);
-		if (after === null) return { ok: false, reason: "no-counter" };
-		return { ok: true, p: after.applied.v };
+		// P counts only from this tick's own commit: the same activation, a
+		// later version and this tick's marker. A reactivated counter or
+		// another tick in between proves nothing.
+		const after = await appliedOn(at, c.device, c.active);
+		if (!after.ok) return { ok: false, reason: "no-counter" };
+		if (
+			after.value.v <= c.applied.v ||
+			after.value.markerText !== formatMarker(marker)
+		)
+			return { ok: false, reason: "tick-conflict" };
+		return { ok: true, p: after.value.v };
 	}
 
 	async function held(): Promise<ReadonlySet<bigint>> {
@@ -849,6 +912,30 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 		return c;
 	}
 
+	async function release(w: PendingWrite): Promise<boolean> {
+		if (barrier.get(w.device) !== w) return true;
+		try {
+			const inst = await bindNm();
+			// A new instance has already dropped every barrier.
+			if (inst === null) return barrier.get(w.device) !== w;
+			let now: string | null;
+			try {
+				now = asString(
+					await get(inst.name, w.device, NM_DEVICE, "ActiveConnection"),
+				);
+			} catch (e) {
+				const f = busFailure(e);
+				if (f.ok || f.reason !== "teardown") return false;
+				now = null;
+			}
+			if (now === w.activeConnection) return false;
+			if (barrier.get(w.device) === w) barrier.delete(w.device);
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
 	async function prove(
 		w: PendingWrite,
 		a: Applied,
@@ -867,21 +954,45 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 		s: Station,
 		w: PendingWrite,
 		proven: bigint,
-	): Promise<Result<Confirmation>> {
+	): Promise<Result<ConfirmRead>> {
+		if (!stillBound(s)) return failed("teardown", "binding changed");
+		let a1: Applied;
 		try {
-			const a1 = await appliedOn(s.nm.name, s.device, s.activeConnection);
-			if (!a1.ok) return a1;
-			const back = await readback(s);
-			if (back === undefined) return failed("unreadable", "client bssid");
-			const a2 = await appliedOn(s.nm.name, s.device, s.activeConnection);
-			if (!a2.ok) return a2;
-			return {
-				ok: true,
-				value: confirmWrite(w, proven, a1.value, back, a2.value),
-			};
+			const r = await appliedOn(s.nm.name, s.device, s.activeConnection);
+			if (!r.ok) return r;
+			a1 = r.value;
 		} catch (e) {
 			return busFailure(e);
 		}
+		// A takeover A1 already shows stands whatever the later reads do.
+		const early = takenOver(w, proven, a1);
+		const takeover = (): Result<ConfirmRead> => ({
+			ok: true,
+			value: { result: "taken-over", mismatch: null },
+		});
+		let back: string | null | undefined;
+		try {
+			back = await readback(s);
+		} catch (e) {
+			return early ? takeover() : busFailure(e);
+		}
+		if (back === undefined)
+			return early ? takeover() : failed("unreadable", "client bssid");
+		let a2: Applied;
+		try {
+			const r = await appliedOn(s.nm.name, s.device, s.activeConnection);
+			if (!r.ok) return early ? takeover() : r;
+			a2 = r.value;
+		} catch (e) {
+			return early ? takeover() : busFailure(e);
+		}
+		return {
+			ok: true,
+			value: {
+				result: confirmWrite(w, proven, a1, back, a2),
+				mismatch: readMismatch(a1, back, a2),
+			},
+		};
 	}
 
 	async function fence(
@@ -944,15 +1055,34 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 				PROBE_VERSION_ID,
 				"probe",
 			);
+			if (!stillBound(s)) return "unknown";
 			return probeAnswer(await sendReapply(s, args));
 		} catch {
 			return "unknown";
 		}
 	}
 
-	async function persist(next: OwnedFile): Promise<void> {
-		await deps.owned.write(serializeOwned(next));
-		ownedFile = next;
+	/**
+	 * One owned-file update at a time, each built from the file as the
+	 * previous update left it, so two radios' records never overwrite each
+	 * other.
+	 */
+	function persist(
+		s: Station,
+		change: (devices: OwnedFile["devices"]) => OwnedFile["devices"] | null,
+	): Promise<void> {
+		const run = ownedQueue.then(async () => {
+			if (ownedFile === null || !sameInstance(ownedFile.nm, s.nm))
+				throw new Error("owned file of another NetworkManager instance");
+			const devices = change({ ...ownedFile.devices });
+			if (devices === null) return;
+			const next: OwnedFile = { nm: s.nm, devices };
+			await deps.owned.write(serializeOwned(next));
+			ownedFile = next;
+		});
+		// The next update waits for this one, failed or not.
+		ownedQueue = run.catch(() => undefined);
+		return run;
 	}
 
 	async function accessPoints(s: Station): Promise<AccessPointRead[] | null> {
@@ -1010,20 +1140,32 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 	return {
 		instance,
 		async qualification() {
+			const none = {
+				version: null,
+				daemon: null,
+				qualified: false,
+				counter: false,
+			};
 			try {
 				const inst = await bindNm();
-				if (inst === null)
-					return { version: null, qualified: false, counter: false };
-				const version = asString(
+				if (inst === null) return none;
+				const daemon = asString(
 					await get(inst.name, NM_PATH, NM_SERVICE, "Version"),
 				);
+				const installed = await deps.readInstalledVersion();
+				const pid = Number(inst.process.split(":")[0]);
+				const exe = Number.isSafeInteger(pid) ? deps.readProcessExe(pid) : null;
+				const hasCounter = (await counter(inst.name)) !== null;
+				// The reads belong to one daemon only if it is still the one bound.
+				const same = nm !== null && sameInstance(nm, inst);
 				return {
-					version,
-					qualified: qualifiedBuild(version),
-					counter: (await counter(inst.name)) !== null,
+					version: installed,
+					daemon,
+					qualified: same && qualifiedBuild({ daemon, installed, exe }),
+					counter: same && hasCounter,
 				};
 			} catch {
-				return { version: null, qualified: false, counter: false };
+				return none;
 			}
 		},
 		bind,
@@ -1031,22 +1173,21 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 		applied,
 		client,
 		owned: (s) => ownedPairOf(ownedFile, s.nm, s.device),
-		async record(s, pair) {
-			if (ownedFile === null || !sameInstance(ownedFile.nm, s.nm))
-				throw new Error("owned file of another NetworkManager instance");
-			await persist({
-				nm: s.nm,
-				devices: { ...ownedFile.devices, [s.device]: pair },
-			});
+		record(s, pair) {
+			return persist(s, (devices) => ({ ...devices, [s.device]: pair }));
 		},
 		async forget(s) {
 			if (ownedFile === null || !sameInstance(ownedFile.nm, s.nm)) return;
-			const devices = { ...ownedFile.devices };
-			delete devices[s.device];
-			await persist({ nm: s.nm, devices });
+			await persist(s, (devices) => {
+				if (!(s.device in devices)) return null;
+				return Object.fromEntries(
+					Object.entries(devices).filter(([d]) => d !== s.device),
+				);
+			});
 		},
 		write,
 		commit,
+		release,
 		prove,
 		confirm,
 		fence,

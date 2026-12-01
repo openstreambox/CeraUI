@@ -428,10 +428,25 @@ export interface Classified {
  * in A1 and A2, the client `completed`, and its read-back equal to the
  * applied BSSID. A mismatched station never satisfies it.
  */
+/**
+ * A bracketed read (A1 and A2 on one version id) whose applied BSSID the
+ * client does not hold; null when the client read is missing.
+ */
+export function readMismatch(
+	a1: Applied,
+	readback: string | null | undefined,
+	a2: Applied,
+): boolean | null {
+	if (readback === undefined) return null;
+	const bracketed =
+		a1.v === a2.v && a1.activeConnection === a2.activeConnection;
+	return bracketed && a1.bssid !== readback;
+}
+
 export function classify(s: Sample): Classified {
 	const bracketed =
 		s.a1.v === s.a2.v && s.a1.activeConnection === s.a2.activeConnection;
-	const mismatch = bracketed && s.a1.bssid !== s.readback;
+	const mismatch = readMismatch(s.a1, s.readback, s.a2) === true;
 	const base = {
 		bracketed,
 		mismatch,
@@ -565,7 +580,7 @@ export type WriteRequest =
 	| {
 			readonly kind: "move";
 			readonly target: string;
-			/** The origin O the operation selected at O0. */
+			/** The origin O the operation selected when it started. */
 			readonly origin: string;
 	  }
 	| { readonly kind: "clear" };
@@ -715,6 +730,15 @@ export type Confirmation = "took" | "rejected" | "set-rejected" | "taken-over";
  * reads back something else is `rejected` (one clear follows); a clear that
  * reads back a set value is `set-rejected`.
  */
+/** One applied read that no longer shows this proven write. */
+export function takenOver(w: SentWrite, proven: bigint, a: Applied): boolean {
+	return (
+		a.v !== proven ||
+		a.activeConnection !== w.activeConnection ||
+		commitOf(w, a) !== "ours"
+	);
+}
+
 export function confirmWrite(
 	w: SentWrite,
 	proven: bigint,
@@ -722,13 +746,7 @@ export function confirmWrite(
 	readback: string | null,
 	a2: Applied,
 ): Confirmation {
-	for (const a of [a1, a2])
-		if (
-			a.v !== proven ||
-			a.activeConnection !== w.activeConnection ||
-			commitOf(w, a) !== "ours"
-		)
-			return "taken-over";
+	if (takenOver(w, proven, a1) || takenOver(w, proven, a2)) return "taken-over";
 	if (readback === w.target) return "took";
 	return w.kind === "clear" ? "set-rejected" : "rejected";
 }
@@ -867,13 +885,46 @@ export function probeAnswer(outcome: ReplyOutcome): ProbeAnswer {
 	return "unknown";
 }
 
+/** What identifies the running NetworkManager build. */
+export interface BuildRead {
+	/** `Version` on the bus: the compile-time upstream version only. */
+	readonly daemon: string | null;
+	/** The installed `network-manager` package's Debian version. */
+	readonly installed: string | null;
+	/** The daemon's `/proc/<pid>/exe` link text. */
+	readonly exe: string | null;
+}
+
 /**
  * The NetworkManager builds trusted to hand out version ids from one
- * counter: the fork's `+ceralive.N` packages, as `Version` reports the Debian
- * version.
+ * counter: the fork's `+ceralive.N` packages. The bus reports only the
+ * upstream version, so the Debian version comes from dpkg, and the daemon
+ * must be running the installed binary (an upgrade without a restart leaves
+ * the old one running, its link marked deleted) of the same upstream version.
  */
-export function qualifiedBuild(version: string | null): boolean {
+export function qualifiedBuild(b: BuildRead): boolean {
+	if (b.daemon === null || b.installed === null || b.exe === null) return false;
+	const m = /^(1\.52\.\d+)-[\w.~+]+\+ceralive\.\d+$/.exec(b.installed);
 	return (
-		version !== null && /^1\.52\.\d+-[\w.~+]+\+ceralive\.\d+$/.test(version)
+		m !== null &&
+		m[1] === b.daemon &&
+		b.exe.startsWith("/") &&
+		!b.exe.endsWith(" (deleted)")
 	);
+}
+
+/** One installed package's version from dpkg's status file, or null. */
+export function dpkgStatusVersion(
+	status: string | null,
+	pkg: string,
+): string | null {
+	if (status === null) return null;
+	for (const stanza of status.split(/\n\s*\n/)) {
+		const field = (name: string) =>
+			new RegExp(`^${name}: *(.+)$`, "m").exec(stanza)?.[1]?.trim() ?? null;
+		if (field("Package") !== pkg) continue;
+		if (field("Status") !== "install ok installed") return null;
+		return field("Version");
+	}
+	return null;
 }

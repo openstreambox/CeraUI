@@ -213,6 +213,8 @@ export interface ModelClientIface {
 	networks: Map<string, string | null>;
 	/** A write of `bssid` fails at the client. */
 	rejectSet: boolean;
+	/** `CurrentNetwork` when set; otherwise the first network, or "/". */
+	current?: string;
 }
 
 export interface PendingRoam {
@@ -236,7 +238,12 @@ export class NmV1Model {
 	pid = 812;
 	processStarts = new Map<number, string>([[812, "4711"]]);
 	bootId = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0";
-	version: string | null = "1.52.1-1+ceralive.1";
+	/** `Version` on the bus: the compile-time project version, never Debian's. */
+	version: string | null = "1.52.1";
+	/** The installed `network-manager` package, as dpkg records it. */
+	packageVersion: string | null = "1.52.1-1+ceralive.1";
+	/** The running daemon's binary was replaced on disk after it started. */
+	exeReplaced = false;
 	/** NetworkManager has the BSSID reapply change. */
 	patched = true;
 
@@ -843,6 +850,11 @@ export class NmV1Model {
 				return { signature: "", body: [variant("b", c.scanning)] };
 			if (name === "Networks")
 				return { signature: "", body: [variant("ao", [...c.networks.keys()])] };
+			if (name === "CurrentNetwork")
+				return {
+					signature: "",
+					body: [variant("o", c.current ?? [...c.networks.keys()][0] ?? "/")],
+				};
 		}
 		for (const cl of this.clients.values())
 			if (
@@ -886,6 +898,12 @@ export class NmV1Model {
 	};
 	iwCalls = 0;
 	afterIw: (() => void) | null = null;
+
+	/** `/proc/<pid>/exe` as readlink shows it. */
+	readonly exe = (pid: number): string | null =>
+		pid === this.pid
+			? `/usr/sbin/NetworkManager${this.exeReplaced ? " (deleted)" : ""}`
+			: null;
 }
 
 function userDataId(profile: Settings): string {

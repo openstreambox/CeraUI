@@ -34,6 +34,7 @@ const ALLOWED_MEMBERS = [
 
 /** The Wi-Fi client properties it may read, each with `Get`. */
 const ALLOWED_CLIENT_PROPERTIES = [
+	"CurrentNetwork",
 	"Ifname",
 	"Interfaces",
 	"Networks",

@@ -197,16 +197,27 @@ actuator is two files:
   name, so a call meant for a restarted daemon fails at the bus),
   NetworkManager's `GetDevices`, property reads, `GetAppliedConnection(0)`
   (no secrets), `RequestScan` with one SSID at most every 8 s per radio and
-  `Reapply`; the Wi-Fi client's properties only (`Interfaces`, `Ifname`,
-  `Networks`, `State`, `Scanning`, a network's `Properties`); and
-  `iw dev <radio> station dump`. It binds one activation by sysfs ifindex,
-  permanent MAC and active connection, and refuses a second write on a radio
-  until the first one's outcome has been read. The send step runs the
-  caller's re-check and the `Reapply` without awaiting in between.
+  `Reapply`; the Wi-Fi client's properties only (to bind: `Interfaces`,
+  `Ifname`, `Networks`, `CurrentNetwork`; then `State`, `Scanning` and a
+  network's `Properties`); and `iw dev <radio> station dump`, held to those
+  exact arguments by the actuator's own guard test. It binds one activation
+  by sysfs ifindex, permanent MAC, active connection and the client's
+  current network. A reconnect of the bus connection ends every binding
+  until the next bind reads NetworkManager's instance again. It refuses a
+  second BSSID write on a radio until the first one's outcome has been read,
+  or a live read shows that activation gone (`release`). Fences are outside
+  that barrier: each is a compare-and-swap on the version it read, so at most
+  one of them and the request commits. The send step runs the caller's
+  re-check and the `Reapply` without awaiting in between. A tick counts only
+  when the counter's next read shows the same activation and that tick's
+  marker. Owned-file updates run one at a time.
 
-It runs only on a build whose `Version` ends in `+ceralive.N` with the counter
-connection active. A wrong-version probe tells the builds apart without
-changing anything: stock answers `IncompatibleConnection`, the patched build
+It runs only on the fork's `network-manager` package (`+ceralive.N`, read
+from dpkg's status, because the bus `Version` is upstream's only) when the
+daemon reports the same upstream version, still runs the installed binary
+(its `/proc/<pid>/exe` is not marked deleted) and the counter connection is
+active. A wrong-version probe tells the builds apart without changing
+anything: stock answers `IncompatibleConnection`, the patched build
 `VersionIdMismatch`.
 
 Tests: `actuator-rules.test.ts` checks the rules on their own;

@@ -15,6 +15,7 @@ import {
 	classifyReply,
 	commitOf,
 	confirmWrite,
+	dpkgStatusVersion,
 	FENCE_KEY,
 	type FenceAttempt,
 	formatMarker,
@@ -30,6 +31,7 @@ import {
 	provenBy,
 	qualifiedBuild,
 	REAPPLY_FLAGS,
+	readMismatch,
 	reapplyArgs,
 	type Sample,
 	type SentWrite,
@@ -249,7 +251,7 @@ describe("read before write", () => {
 		});
 	});
 
-	test("a move goes only from O0's origin, settled(O, O) owned or settled(O, unset)", () => {
+	test("a move goes only from the operation's origin, settled(O, O) owned or settled(O, unset)", () => {
 		expect(
 			admitWrite({ kind: "move", target: X, origin: O }, sample(), null),
 		).toMatchObject({
@@ -263,12 +265,12 @@ describe("read before write", () => {
 			target: X,
 			va: 11n,
 		});
-		// The stayer self-roamed between O0 and the admission read.
+		// The stayer self-roamed before the admission read.
 		const roamed = sample({ k1: [entry(Y, 7000)], k2: [entry(Y, 7000)] });
 		expect(
 			admitWrite({ kind: "move", target: X, origin: O }, roamed, null),
 		).toBe("origin-moved");
-		// An operator's lock, and an ambiguous one, are not R2's to move.
+		// An operator's lock, and an ambiguous one, are not this instance's to move.
 		expect(
 			admitWrite({ kind: "move", target: X, origin: O }, locked, null),
 		).toBe("not-owned");
@@ -417,6 +419,17 @@ describe("provenance", () => {
 		expect(confirmWrite(clear, 21n, cleared, Y, pin)).toBe("taken-over");
 		expect(confirmWrite(clear, 21n, pin, Y, pin)).toBe("taken-over");
 	});
+
+	test("a bracketed read whose applied BSSID the client does not hold is a mismatch", () => {
+		const ours = applied(21n, X, { [MARKER_KEY]: mark(4, X) });
+		const later = applied(22n, Y, { [MARKER_KEY]: mark(9, Y) });
+		expect(readMismatch(ours, X, ours)).toBe(false);
+		expect(readMismatch(ours, O, ours)).toBe(true);
+		expect(readMismatch(later, X, later)).toBe(true);
+		// Not bracketed: the client read belongs to neither version.
+		expect(readMismatch(ours, O, later)).toBe(false);
+		expect(readMismatch(ours, undefined, ours)).toBeNull();
+	});
 });
 
 describe("fences: each attempt proven only by its own nonce and tick", () => {
@@ -539,12 +552,65 @@ describe("replies, the probe and the build", () => {
 	});
 
 	test("only the fork's builds are qualified", () => {
-		expect(qualifiedBuild("1.52.1-1+ceralive.1")).toBe(true);
-		expect(qualifiedBuild("1.52.1-1+deb13u1+ceralive.2")).toBe(true);
-		expect(qualifiedBuild("1.52.1-1")).toBe(false);
-		expect(qualifiedBuild("1.52.1")).toBe(false);
-		expect(qualifiedBuild("1.54.0-1+ceralive.1")).toBe(false);
-		expect(qualifiedBuild(null)).toBe(false);
+		const ok = {
+			daemon: "1.52.1",
+			installed: "1.52.1-1+ceralive.1",
+			exe: "/usr/sbin/NetworkManager",
+		};
+		expect(qualifiedBuild(ok)).toBe(true);
+		expect(
+			qualifiedBuild({ ...ok, installed: "1.52.1-1+deb13u1+ceralive.2" }),
+		).toBe(true);
+		// Stock packages, and the Debian version where the bus has only upstream's.
+		expect(qualifiedBuild({ ...ok, installed: "1.52.1-1" })).toBe(false);
+		expect(qualifiedBuild({ ...ok, installed: null })).toBe(false);
+		expect(qualifiedBuild({ ...ok, daemon: "1.52.1-1+ceralive.1" })).toBe(
+			false,
+		);
+		// Another minor series, or a daemon not of the installed upstream version.
+		expect(
+			qualifiedBuild({
+				daemon: "1.54.0",
+				installed: "1.54.0-1+ceralive.1",
+				exe: ok.exe,
+			}),
+		).toBe(false);
+		expect(qualifiedBuild({ ...ok, daemon: "1.52.0" })).toBe(false);
+		expect(qualifiedBuild({ ...ok, daemon: null })).toBe(false);
+		// The running binary was replaced on disk: the package is not what runs.
+		expect(
+			qualifiedBuild({ ...ok, exe: "/usr/sbin/NetworkManager (deleted)" }),
+		).toBe(false);
+		expect(qualifiedBuild({ ...ok, exe: null })).toBe(false);
+	});
+
+	test("the installed version comes from dpkg's status, installed packages only", () => {
+		const status = [
+			"Package: network-manager-dev",
+			"Status: install ok installed",
+			"Version: 9.9.9-1",
+			"",
+			"Package: network-manager",
+			"Status: install ok installed",
+			"Architecture: arm64",
+			"Version: 1.52.1-1+ceralive.1",
+			"",
+			"Package: wpasupplicant",
+			"Status: install ok installed",
+			"Version: 2:2.10-24",
+			"",
+		].join("\n");
+		expect(dpkgStatusVersion(status, "network-manager")).toBe(
+			"1.52.1-1+ceralive.1",
+		);
+		expect(dpkgStatusVersion(status, "wpasupplicant")).toBe("2:2.10-24");
+		expect(dpkgStatusVersion(status, "absent")).toBeNull();
+		const removed = status.replace(
+			"Package: network-manager\nStatus: install ok installed",
+			"Package: network-manager\nStatus: deinstall ok config-files",
+		);
+		expect(dpkgStatusVersion(removed, "network-manager")).toBeNull();
+		expect(dpkgStatusVersion(null, "network-manager")).toBeNull();
 	});
 });
 
