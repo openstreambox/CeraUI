@@ -29,6 +29,7 @@ import {
 	ScrollText,
 	SquareTerminal,
 	Waypoints,
+	Wifi,
 } from '@lucide/svelte';
 import { type Component, onDestroy, onMount } from 'svelte';
 import { MediaQuery } from 'svelte/reactivity';
@@ -53,7 +54,6 @@ import { cn } from '$lib/utils';
 import PhoneBoxHealth from './PhoneBoxHealth.svelte';
 
 import DeviceStatsSection from './settings/DeviceStatsSection.svelte';
-import PortalSetting from './settings/PortalSetting.svelte';
 import ReconnectSetting from './settings/ReconnectSetting.svelte';
 import RemoteControlStatus from './settings/RemoteControlStatus.svelte';
 import ThermalNotice from './settings/ThermalNotice.svelte';
@@ -73,6 +73,7 @@ const DeviceHealthDialog = lazyDialog(() => import('./dialogs/DeviceHealthDialog
 const OnDeviceDisplaySection = lazyDialog(() => import('./settings/OnDeviceDisplaySection.svelte'));
 const AddonsSection = lazyDialog(() => import('./settings/AddonsSection.svelte'));
 const WifiCountryDialog = lazyDialog(() => import('./dialogs/WifiCountryDialog.svelte'));
+const PortalSetting = lazyDialog(() => import('./settings/PortalSetting.svelte'));
 const ModemCapabilitiesDialog = lazyDialog(
 	() => import('./dialogs/ModemCapabilitiesDialog.svelte'),
 );
@@ -173,6 +174,14 @@ const groups = $derived<Group[]>([
 				desc: m["settings.index.modemCapabilitiesDesc"](),
 				icon: RadioTower,
 			},
+			// Experimental and off by default, so one row with its state; the
+			// switch and its explanation open in their own dialog.
+			{
+				key: 'wifiSignIn',
+				title: m["settings.portal.experimentalTitle"](),
+				desc: getConfig()?.captive_portal_enabled === true ? m["settings.portal.stateOn"]() : m["settings.portal.stateOff"](),
+				icon: Wifi,
+			},
 		],
 	},
 	{
@@ -258,6 +267,7 @@ let displayOpen = $state(false);
 let addonsOpen = $state(false);
 let wifiCountryOpen = $state(false);
 let modemCapabilitiesOpen = $state(false);
+let wifiSignInOpen = $state(false);
 
 // Fallback placeholder dialog for any not-yet-wired entries.
 let open = $state(false);
@@ -306,6 +316,9 @@ function openEntry(entry: Entry) {
 			return;
 		case 'modemCapabilities':
 			modemCapabilitiesOpen = true;
+			return;
+		case 'wifiSignIn':
+			wifiSignInOpen = true;
 			return;
 		default:
 			active = entry;
@@ -397,7 +410,6 @@ let now = $state(Date.now());
 				</section>
 			{/if}
 
-			<PortalSetting />
 			{#each groups as group (group.id)}
 				<section class="space-y-2.5">
 					<h2 class="text-muted-foreground px-1 text-sm font-medium">{group.label}</h2>
@@ -508,3 +520,4 @@ let now = $state(Date.now());
 <LazyDialog dialog={AddonsSection} bind:open={addonsOpen} />
 <LazyDialog dialog={WifiCountryDialog} bind:open={wifiCountryOpen} />
 <LazyDialog dialog={ModemCapabilitiesDialog} bind:open={modemCapabilitiesOpen} />
+<LazyDialog dialog={PortalSetting} bind:open={wifiSignInOpen} />

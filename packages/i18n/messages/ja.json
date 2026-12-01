@@ -3341,6 +3341,8 @@
 	"settings.portal.experimentalDescription": "初期設定ではオフです。ボックス自身の Wi-Fi に接続し、IPv4 でローカルに CeraLive を開いて、ホテルの Wi-Fi でボックスのサインインを行います。実際のネットワークでのテストがまだ必要です。オフにすると新しい受付は始まらず、受付中のものは 10 分以内に終わります。",
 	"network.portal.experimentalDisabled": "この機能を使うには、設定で試験的な Wi-Fi サインインを有効にしてください。",
 	"settings.portal.experimentalSaveError": "設定を保存できませんでした。",
+	"settings.portal.stateOn": "オン",
+	"settings.portal.stateOff": "オフ",
 	"network.portal.privacyHint": "ページが表示されない場合は、お使いの端末の VPN、プライベートリレー、プライベート DNS / セキュア DNS を一時的に止めてから、もう一度開いてください。終わったら元に戻してください。",
 	"live.audioMixer.label": "オーディオ入力",
 	"live.audioMixer.primary": "メイン入力 · 常にミックスに含まれます",
