@@ -26,6 +26,7 @@ import { getConfig } from "../../config.ts";
 import { InterfaceReplacedError } from "../../network/interface-effect.ts";
 import { onNetworkInterfaceSourcesChange } from "../../network/network-interfaces.ts";
 import { onUsbNetScanCommitted } from "../../network/router-cellular-scan.ts";
+import { wifiCarrierReadmissions } from "../../network/wifi-carrier-lost.ts";
 import { isUpdating } from "../../system/software-updates.ts";
 import { sendStatus } from "../../ui/status.ts";
 import { getSocketSenderId } from "../../ui/websocket-server.ts";
@@ -303,6 +304,9 @@ export function followNetworkChanges(
 			};
 
 	let refreshing = Promise.resolve();
+	// A Wi-Fi link readmitted since the last refresh is reloaded even when
+	// the list comes out unchanged (`wifiCarrierReadmissions`).
+	let readmissionsSeen = wifiCarrierReadmissions();
 	const refreshSrtlaIpAddresses = () => {
 		refreshing = refreshing.then(refreshBond);
 		return refreshing;
@@ -314,6 +318,7 @@ export function followNetworkChanges(
 			// from one interface to another leaves the IP bytes byte-identical, so a
 			// SIGHUP keyed on the list alone would skip the very reload that carries
 			// the new mapping.
+			const readmissions = wifiCarrierReadmissions();
 			const publication = await prepareSrtlaIpAddresses(
 				srtlaAddr,
 				undefined,
@@ -322,7 +327,10 @@ export function followNetworkChanges(
 				{ carrierRule: true },
 			);
 			if (sessionResources?.generation !== generation || !ownsLaunch()) return;
-			if (publication.changed && getIsStreaming()) void restartSrtla();
+			const readmitted = readmissions !== readmissionsSeen;
+			readmissionsSeen = readmissions;
+			if ((publication.changed || readmitted) && getIsStreaming())
+				void restartSrtla();
 		} catch (error) {
 			logger.warn("Failed to refresh SRTLA IP addresses", { error });
 		}

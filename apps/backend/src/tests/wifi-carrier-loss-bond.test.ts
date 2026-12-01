@@ -36,6 +36,7 @@ import {
 	setWifiCarrierDown,
 	setWifiCarrierLost,
 	wifiCarrierLostMark,
+	wifiCarrierReadmissions,
 } from "../modules/network/wifi-carrier-lost.ts";
 import {
 	CARRIER_LOSS_HOLD_MS,
@@ -413,6 +414,49 @@ describe("Wi-Fi carrier loss: survivors that come and go", () => {
 			unsubscribe();
 			b.watch.stop();
 		}
+	});
+
+	test("both radios on an AP that leaves: the second one's early mark brings the first back", async () => {
+		setBondOptOut(MODEM.name, true);
+		const b = bench();
+		// wlan0 is deauthenticated first and marked at once.
+		b.setCarrier(RADIO_A.name, false);
+		b.watch.noteSupplicantState(RADIO_A.name, "disconnected");
+		b.watch.noteSupplicantDisconnectReason(RADIO_A.name, 3);
+		expect(await b.published()).toEqual(["wlan1"]);
+		// wlan1's own deauthentication lands a little later.
+		b.setCarrier(RADIO_B.name, false);
+		b.watch.noteSupplicantState(RADIO_B.name, "disconnected");
+		b.watch.noteSupplicantDisconnectReason(RADIO_B.name, 3);
+		expect(await b.published()).toEqual(["wlan0", "wlan1"]);
+		b.watch.stop();
+	});
+
+	test("a mark that clears counts a readmission, so the live sender reloads", async () => {
+		const b = bench();
+		const before = wifiCarrierReadmissions();
+		b.setCarrier(RADIO_A.name, false);
+		b.advance(CARRIER_LOSS_HOLD_MS);
+		expect(wifiCarrierReadmissions()).toBe(before);
+		b.setCarrier(RADIO_A.name, true);
+		b.advance(READMIT_SETTLE_MS);
+		expect(wifiCarrierReadmissions()).toBe(before + 1);
+		// A carrier back within the hold clears no mark and counts nothing.
+		b.setCarrier(RADIO_B.name, false);
+		b.advance(CARRIER_LOSS_HOLD_MS - 1);
+		b.setCarrier(RADIO_B.name, true);
+		b.advance(READMIT_SETTLE_MS);
+		expect(wifiCarrierReadmissions()).toBe(before + 1);
+		// A marked radio unplugged, or the watch stopping, is no readmission.
+		b.setCarrier(RADIO_A.name, false);
+		b.advance(CARRIER_LOSS_HOLD_MS);
+		b.watch.handleLine(
+			`Deleted 3: ${RADIO_A.name}: <BROADCAST,MULTICAST> mtu 1500 qdisc noqueue state DOWN mode DEFAULT group default`,
+		);
+		b.setCarrier(RADIO_B.name, false);
+		b.advance(CARRIER_LOSS_HOLD_MS);
+		b.watch.stop();
+		expect(wifiCarrierReadmissions()).toBe(before + 1);
 	});
 
 	test("another netdev under a down radio's name counts as a survivor", async () => {
