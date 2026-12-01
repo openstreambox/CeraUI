@@ -395,6 +395,7 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	["System: manual update install refused (", ")"],
 	["System: manual update install started (orchestrator)"],
 	["System: one-time cellular override granted (", ")"],
+	["System: software update check refused (restart_hold)"],
 	["System: software update check refused (updates_disabled)"],
 	["System: software update refused (", ")"],
 	["System: software update started"],

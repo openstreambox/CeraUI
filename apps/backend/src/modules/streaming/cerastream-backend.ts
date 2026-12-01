@@ -1497,7 +1497,9 @@ export class CerastreamBackend implements StreamingBackend {
 	// session: a retained `bitrate` renders a stopped stream under a live-looking
 	// rate exactly as a retained `active_encode` renders it under a "Live" badge,
 	// and a retained realized pair leaves a fallback reason on screen explaining a
-	// stream that is no longer running.
+	// stream that is no longer running. The store-and-forward report
+	// (`buffering`, dated by `buffering_at`) is the session's too: a backlog of a
+	// stream that stopped must not explain the next one's stall.
 	private clearSessionScopedTelemetry(): void {
 		this.audioMixInputs = undefined;
 		// Which configured features the session went without is session news too.
@@ -1508,13 +1510,17 @@ export class CerastreamBackend implements StreamingBackend {
 		if (
 			previous.active_encode === undefined &&
 			previous.bitrate === undefined &&
-			previous.preview_encoder_realized === undefined
+			previous.preview_encoder_realized === undefined &&
+			previous.buffering === undefined &&
+			previous.buffering_at === undefined
 		)
 			return;
 		const next = { ...previous };
 		delete next.active_encode;
 		delete next.bitrate;
 		delete next.preview_encoder_realized;
+		delete next.buffering;
+		delete next.buffering_at;
 		this.telemetry = next;
 		this.deps.bridge.broadcastStatus();
 	}
@@ -1956,12 +1962,23 @@ export class CerastreamBackend implements StreamingBackend {
 				delete carried.active_encode;
 				delete carried.bitrate;
 				delete carried.preview_encoder_realized;
+				// Store and forward describes this session's output: it ends with
+				// the session, and `buffering_at` dates the report it came in, so
+				// health can tell a current backlog from an old one.
+				if (!event.streaming) {
+					delete carried.buffering;
+					delete carried.buffering_at;
+				}
 				this.telemetry = {
 					...carried,
 					state: event.state,
 					streaming: event.streaming,
 					...(event.active_input ? { active_input: event.active_input } : {}),
-					...(buffering ? { buffering } : {}),
+					// Monotonic, so a wall-clock step cannot make an old report
+					// look current.
+					...(buffering && event.streaming
+						? { buffering, buffering_at: performance.now() }
+						: {}),
 					...(nextEncode ? { active_encode: nextEncode } : {}),
 					...(nextBitrate ? { bitrate: nextBitrate } : {}),
 					...(nextPreview ? { preview_encoder_realized: nextPreview } : {}),

@@ -1323,7 +1323,8 @@ export const healthStateSchema = z.enum(['healthy', 'degraded', 'dead', 'idle', 
 export type HealthState = z.infer<typeof healthStateSchema>;
 
 // The single most-actionable cause behind a non-healthy state — `component`
-// names the failing subsystem (`process` | `frames` | `links`), `detail` is a
+// names the failing subsystem (`process` | `capture` | `frames` | `receiver` |
+// `links`; `receiver`: frames stopped behind output the far end takes none of), `detail` is a
 // short operator-facing sentence (e.g. "1 of 3 links down"). Present only when
 // the stream is degraded or dead; a healthy stream carries no reason.
 export const streamHealthReasonSchema = z.object({
