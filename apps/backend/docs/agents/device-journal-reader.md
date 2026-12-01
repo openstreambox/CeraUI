@@ -72,13 +72,18 @@ quote is then read again as that string's content.
   exactly one held secret keeps that secret's typed marker, and a held value
   that crosses a key's value is masked with it as one span.
 - The viewer (query, around, follow) projects with `toViewerEntry`, which runs
-  the logger's text rules (`redactTextSecrets`). The logger writes with the
-  same function, in this order: held values whole (SRT passphrases, then
-  stream ids), the shared lexer, then the older SRT field patterns, which can
-  end a value at an escaped quote inside it and so only ever see values the
-  lexer already masked.
-- The fragment pass runs only when the text before the first unescaped quote
-  holds an escaped JSON key (`\"name\":` at any level), up to 32 levels.
+  the logger's text rules (`redactTextSecrets`); the logger writes with the
+  same function. Held values (SRT passphrases, stream IDs) and the lexer's
+  secret-key values are found on the original text and replaced as one set of
+  spans, so a held value with a space in it isn't cut and a held value that is
+  a key's name can't hide that key. The labelled stream-ID lines and the older
+  SRT field patterns run after, on text the lexer already masked.
+- The fragment pass starts when the text before the first unescaped quote holds
+  an escaped quote, and follows up to 32 escaping levels. At a fragment's own
+  level it reads JSON fields only, not `key=` assignments, so decoding text that
+  was never a string doesn't make prose out of it.
+- An unquoted `key=` value ends at whitespace, at `#` in a URI, or at an `&`
+  that starts the next `name=`; an HTML entity such as `&#45;` stays inside it.
 
 Not covered: a split piece that starts inside a value, and an object or array
 under a sensitive key in unparsed text. Both are rare at journald's 48 KiB line
