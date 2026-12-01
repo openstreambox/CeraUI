@@ -57,15 +57,20 @@ import {
 	getLastInstallUnitVerdict,
 	getUpdateState,
 	type InstallUnitVerdict,
+	type InstallUnitWait,
 	imageSourceClockWaits,
+	installUnitWait,
 	isAptAllDiscovery,
+	type PackageLaunchTicket,
 	packageInstallAttempt,
 	packageInstallDraining,
+	proveInstallUnitFree,
 	recoverSoftwareUpdateIfRunning,
 	runSoftwareUpdateCheck,
 	type SoftwareUpdateError,
 	startSoftwareUpdate,
 	takePackageAttemptEnd,
+	takePackageLaunchRefusal,
 	type UpdateStartOutcome,
 } from "../software-updates.ts";
 import { isStreamConfirmedIdle } from "../stream-liveness-source.ts";
@@ -297,7 +302,21 @@ export interface OrchestratorRuntimeDeps {
 	readonly isStreamLive: () => boolean;
 	readonly onlyMeteredCandidateExists: () => Promise<boolean>;
 	readonly runPackageCheck: () => Promise<SoftwareUpdateError>;
-	readonly startPackageInstall: () => UpdateStartOutcome;
+	readonly startPackageInstall: (
+		ticket?: PackageLaunchTicket,
+	) => UpdateStartOutcome;
+	/**
+	 * True once if the install started with `ticket` was refused before its
+	 * unit was submitted (software-updates.ts takePackageLaunchRefusal).
+	 */
+	readonly takePackageLaunchRefusal?: (ticket: PackageLaunchTicket) => boolean;
+	/**
+	 * Proves systemd holds no unit under the install unit's name right before a
+	 * launch. A refused launch then stays a retry instead of a recorded failure.
+	 */
+	readonly installUnitFree?: () => Promise<boolean>;
+	/** Why a queued install waits on the install unit, if it does. */
+	readonly installUnitWait?: () => InstallUnitWait | null;
 	readonly getPackageInstallWireState: () => UpdateState;
 	/**
 	 * Image apt source: the install in progress right after a start was
@@ -454,7 +473,11 @@ export const defaultOrchestratorRuntimeDeps: OrchestratorRuntimeDeps = {
 	isStreamLive: () => !isStreamConfirmedIdle(),
 	onlyMeteredCandidateExists: defaultOnlyMeteredCandidateExists,
 	runPackageCheck: runSoftwareUpdateCheck,
-	startPackageInstall: () => startSoftwareUpdate(notePackageCommitSucceeded),
+	startPackageInstall: (ticket) =>
+		startSoftwareUpdate(notePackageCommitSucceeded, ticket),
+	takePackageLaunchRefusal,
+	installUnitFree: proveInstallUnitFree,
+	installUnitWait,
 	getPackageInstallWireState: getUpdateState,
 	packageInstallAttempt,
 	takePackageAttemptEnd,
@@ -596,6 +619,14 @@ const takeStartedPackageAttemptEnd = (): UpdateState | null =>
 // process (installUpdatesNow); a queued or persisted plan is not one.
 let manualPackageAdmission = false;
 
+// The install this orchestrator launched last, to learn whether its launch was
+// refused before its unit was submitted.
+let startedLaunch: PackageLaunchTicket | null = null;
+let launchRefusalSettling: Promise<boolean> | null = null;
+// A refused launch whose pending list is not cleared yet: it stays
+// `downloading` (nothing of it runs) until the list is gone.
+let refusedPlanPending = false;
+let refusedPlanClearFailing = false;
 let packageHoldAttempt: DownloadInterruption | undefined;
 let updateAdmissionProbe: Promise<boolean> | undefined;
 let osForceActivated = false;
@@ -747,6 +778,10 @@ export function resetOrchestratorRuntimeForTest(): void {
 	startedPackageAttempt = null;
 	deps.downloadNotices?.dispose();
 	packageHoldAttempt = undefined;
+	startedLaunch = null;
+	launchRefusalSettling = null;
+	refusedPlanPending = false;
+	refusedPlanClearFailing = false;
 	resetDisruptiveActionReservationForTest();
 	if (tickTimer) clearTimeout(tickTimer);
 	tickTimer = undefined;
@@ -824,9 +859,21 @@ export function setOrchestratorStateForTest(next: OrchestratorState): void {
 	adoptState(next);
 }
 
+// A queued install's wait reason only means something while it is queued.
+function currentInstallWait(): InstallUnitWait | null {
+	return state.phase === "awaiting-idle"
+		? (deps.installUnitWait?.() ?? null)
+		: null;
+}
+
+// The wait reason the last published wire state carried.
+let publishedInstallWait: InstallUnitWait | null = null;
+
 export function getOrchestratorWireState(): UpdateOrchestratorWireState {
 	const rollbackAttemptId =
 		state.phase === "kernel-rolled-back" ? state.kernelAttempt?.id : undefined;
+	const installWait = currentInstallWait();
+	publishedInstallWait = installWait;
 	return {
 		schema: 1,
 		phase: state.phase,
@@ -834,7 +881,17 @@ export function getOrchestratorWireState(): UpdateOrchestratorWireState {
 		failure_reason: state.failureReason,
 		cellular_override_id: state.cellularOverrideId,
 		...(rollbackAttemptId === undefined ? {} : { rollbackAttemptId }),
+		...(installWait === null ? {} : { install_wait: installWait }),
 	};
+}
+
+/**
+ * The install unit's wait reason changes without a state transition (a
+ * proof, a pin noted by the launcher), so a queued install republishes it
+ * when it moved.
+ */
+function refreshInstallWait(): void {
+	if (currentInstallWait() !== publishedInstallWait) publishWireState();
 }
 
 export type OsUpdateSummary = {
@@ -1014,7 +1071,8 @@ export type ManualInstallOutcome =
 				| "busy"
 				| "not_available"
 				| "stream_active"
-				| "booted_version_unknown";
+				| "booted_version_unknown"
+				| "install_unit_waiting";
 	  };
 
 const PACKAGE_PIPELINE_BUSY_PHASES: readonly OrchestratorState["phase"][] = [
@@ -1131,6 +1189,7 @@ export async function installUpdatesNow(
 		...(scoped ? { isCurrent: () => packageRefusal() === undefined } : {}),
 	});
 	if (launch?.started) return { started: true };
+	refreshInstallWait();
 	if (scoped) {
 		const refusal = packageRefusal();
 		if (refusal) return refusal;
@@ -1140,7 +1199,11 @@ export async function installUpdatesNow(
 		case "streaming":
 			return { started: false, reason: "stream_active" };
 		case "check_unavailable":
-			return { started: false, reason: "not_available" };
+			// Queued, but the install unit's name is not free: say so instead
+			// of "nothing to install".
+			return currentInstallWait() === null
+				? { started: false, reason: "not_available" }
+				: { started: false, reason: "install_unit_waiting" };
 		case "already_updating":
 		case "updates_disabled":
 		case undefined:
@@ -1275,6 +1338,11 @@ export async function admitAndPrepareStreamStart(): Promise<StreamStartUpdateAdm
 	}
 
 	if (state.phase === "downloading") {
+		// A refused launch first: another start's commit on the wire is not
+		// this install's to latch.
+		const refusedFirst = settleRefusedLaunch();
+		if (refusedFirst && (await refusedFirst)) return admitAfterRefusedLaunch();
+		const probedLaunch = startedLaunch;
 		const freshWire = deps.getPackageInstallWireState();
 		packageHoldAttempt ??= packageDownloadAttempt(freshWire);
 		const interruption = packageHoldAttempt;
@@ -1292,6 +1360,20 @@ export async function admitAndPrepareStreamStart(): Promise<StreamStartUpdateAdm
 			return COMMIT_STAGE_REFUSAL;
 		}
 		if (pendingPackageSuccess.pending) return COMMIT_STAGE_REFUSAL;
+		// The probe waited. A launch refused meanwhile (settled here or by the
+		// tick) has no unit to stop: whatever holds the name is not this
+		// install's, and the probe above was its commit guard.
+		const refusedLater = settleRefusedLaunch();
+		if (refusedLater) {
+			await refusedLater;
+			return admitStreamStart(state);
+		}
+		if (state.phase !== "downloading") return admitStreamStart(state);
+		// A launch that replaced the probed one is not what the probe saw:
+		// decide on it afresh.
+		if (startedLaunch !== probedLaunch) return admitAndPrepareStreamStart();
+		// No await from the refusal check to the stop: a refusal recorded now
+		// cannot slip in between.
 		await deps.stopPackageInstallUnit();
 		if (pendingPackageSuccess.pending) return COMMIT_STAGE_REFUSAL;
 		dispatch({ type: "DOWNLOAD_ABORTED_FOR_STREAM", now: deps.now() });
@@ -1576,6 +1658,11 @@ async function maybeStartPackageInstall(opts: {
 		if (!idle) return;
 	}
 	if (state.phase !== "awaiting-idle" || packageInstallStarting) return;
+	// Image apt source: asked again now that the waits above are over. A
+	// request used up meanwhile (Install now's unit proof turned it down while
+	// this tick waited) is not this tick's to act on.
+	if (imageAptSourceInUse() && !manualPackageAdmission)
+		return { started: false, reason: "check_unavailable" };
 	packageInstallStarting = true;
 	try {
 		const available = deps.getPackageInstallWireState();
@@ -1598,6 +1685,18 @@ async function maybeStartPackageInstall(opts: {
 			await deps.quarantine.clearPending();
 			return { started: false, reason: "check_unavailable" };
 		}
+		// A name systemd still holds (a stopped unit an image's drain keeps
+		// loaded) refuses the launch; it must never become DOWNLOAD_FAILED.
+		if (deps.installUnitFree && !(await deps.installUnitFree())) {
+			// Image apt source: a request the install unit's name turns down is
+			// used up. The name can stay held until a restart, so no later tick
+			// installs on its behalf, whatever the offer has become by then; the
+			// owner asks again. (A request that only could not start yet, the
+			// updater busy or the clock gate shut, still stands.)
+			if (imageAptSourceInUse()) manualPackageAdmission = false;
+			await deps.quarantine.clearPending();
+			return { started: false, reason: "check_unavailable" };
+		}
 		const gate = decideCellularGate({
 			onlyMeteredCandidateExists: await deps.onlyMeteredCandidateExists(),
 			kind: "packages",
@@ -1617,7 +1716,8 @@ async function maybeStartPackageInstall(opts: {
 		}
 		if (isDisruptiveActionPending())
 			return { started: false, reason: "already_updating" };
-		const result = deps.startPackageInstall();
+		const ticket: PackageLaunchTicket = {};
+		const result = deps.startPackageInstall(ticket);
 		if (!result.started) {
 			await deps.quarantine.clearPending();
 			return result; // stays awaiting-idle; retried next tick
@@ -1626,6 +1726,9 @@ async function maybeStartPackageInstall(opts: {
 		startedPackageAttempt = imageAptSourceInUse()
 			? deps.packageInstallAttempt()
 			: null;
+		startedLaunch = ticket;
+		refusedPlanPending = false;
+		refusedPlanClearFailing = false;
 		const previousHold = packageHoldAttempt;
 		packageHoldAttempt = packageDownloadAttempt(available);
 		dispatch({
@@ -1651,8 +1754,73 @@ async function maybeStartPackageInstall(opts: {
 	}
 }
 
+/**
+ * The install this orchestrator launched was refused before its unit was
+ * submitted: back to the queue, as a start refused up front. Taken from the
+ * package side for that launch only, never read off the wire: a start of the
+ * Packages card's own, or a check, can change what the wire shows first.
+ */
+function settleRefusedLaunch(): Promise<boolean> | false {
+	// One settlement at a time: a stream start that finds the tick settling
+	// waits for it instead of reading "not refused" and stopping the name.
+	// Nothing to settle answers synchronously, so a caller can act on that
+	// answer in the same turn (the stream start's stop does).
+	if (launchRefusalSettling) return launchRefusalSettling;
+	if (state.phase !== "downloading") return false;
+	if (!refusedPlanPending) {
+		if (startedLaunch === null) return false;
+		if (!(deps.takePackageLaunchRefusal?.(startedLaunch) ?? false))
+			return false;
+		startedLaunch = null;
+		refusedPlanPending = true;
+	}
+	const settling = (async () => {
+		// As a start refused up front: its plan goes with it, and the retry
+		// saves its own. Not queued again while the plan stays on disk: a
+		// later launch from a wire without the offer would keep it, and a
+		// restart now resumes this `downloading` with its unit proven gone,
+		// which goes to `idle` and a fresh check instead.
+		try {
+			await deps.quarantine.clearPending();
+		} catch (error) {
+			if (!refusedPlanClearFailing)
+				logger.warn(
+					"update-orchestrator: clearing a refused launch's pending list failed; the install is queued again once it is cleared",
+					{ error },
+				);
+			refusedPlanClearFailing = true;
+			return true;
+		}
+		refusedPlanPending = false;
+		refusedPlanClearFailing = false;
+		if (state.phase === "downloading")
+			dispatch({ type: "INSTALL_LAUNCH_REFUSED", now: deps.now() });
+		return true;
+	})().finally(() => {
+		launchRefusalSettling = null;
+	});
+	launchRefusalSettling = settling;
+	return settling;
+}
+
+/**
+ * Stream admission once this orchestrator's launch was refused: nothing of
+ * this install's runs, so nothing is stopped. A unit under the name that is
+ * committing (another start's) still refuses the stream, as the commit guard
+ * does for any install in that window.
+ */
+async function admitAfterRefusedLaunch(): Promise<StreamStartUpdateAdmission> {
+	const wire = deps.getPackageInstallWireState();
+	if (wire.kind === "installing" || wire.kind === "success")
+		return COMMIT_STAGE_REFUSAL;
+	if (await commitStageRunning()) return COMMIT_STAGE_REFUSAL;
+	return admitStreamStart(state);
+}
+
 async function pollPackageInstallProgress(): Promise<void> {
 	if (state.phase !== "downloading" && state.phase !== "committing") return;
+	const refused = settleRefusedLaunch();
+	if (refused && (await refused)) return;
 	const wire = deps.getPackageInstallWireState();
 	const now = deps.now();
 	// Image apt source: an install that ended before its unit launched is one
@@ -3172,6 +3340,7 @@ export async function runOrchestratorTick(): Promise<void> {
 		const ticket = besideOfferTicket();
 		if (await maybeCheckOsWhilePackagesWait(await deps.loadSettings(), ticket))
 			await maybeStartPackageInstall({ bypassIdle: false });
+		refreshInstallWait();
 	} else if (state.phase === "downloading" || state.phase === "committing") {
 		await readjudicateDeferredDownload();
 		pendingPackageSuccess.assertEffectsAllowed();

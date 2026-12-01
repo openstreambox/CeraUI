@@ -159,6 +159,7 @@ import {
 	runLegacyPackageEffects,
 } from "./software-update-pending-effects.ts";
 import {
+	DetachedAptLaunchRefusedError,
 	DetachedAptServiceCleanupError,
 	recoverDetachedAptUpgrade,
 	runDetachedAptAll,
@@ -448,6 +449,11 @@ export function resetSoftwareUpdateState(): void {
 	softwareUpdateRecoveryRetryTimer = undefined;
 	resetSoftwareUpdateRecovery();
 	lastInstallUnitVerdict = "not-probed";
+	installUnitPinned = false;
+	installUnitProof = undefined;
+	installUnitProofFailing = false;
+	launchTicket = null;
+	refusedLaunches = new WeakMap();
 	aptDiscoveryRunning = false;
 	softUpdateStatus = null;
 	currentUpdateIdentity = null;
@@ -2269,8 +2275,40 @@ async function simulateMockSoftwareUpdate(): Promise<void> {
 	broadcastUpdateState();
 }
 
+/**
+ * The orchestrator's handle on one install it started. A launch refused before
+ * its unit was submitted is recorded against it, and only the orchestrator
+ * that holds it takes that refusal (takePackageLaunchRefusal), whatever the
+ * wire shows by then.
+ */
+export type PackageLaunchTicket = object;
+
+// The ticket of the install accepted last; null for a start of its own.
+let launchTicket: PackageLaunchTicket | null = null;
+// Refused launches by ticket, with the failure id the wire showed for each.
+let refusedLaunches = new WeakMap<PackageLaunchTicket, string>();
+
+/**
+ * True once, if the install started with `ticket` was refused before its unit
+ * was submitted. The refusal is recorded as soon as the launcher rejects,
+ * before the cache cleanup. Taking it also withdraws that refusal from the
+ * wire when the wire already shows it, so the offer is back and a retry saves
+ * the offer's plan as any launch does.
+ */
+export function takePackageLaunchRefusal(ticket: PackageLaunchTicket): boolean {
+	const failureId = refusedLaunches.get(ticket);
+	if (failureId === undefined) return false;
+	refusedLaunches.delete(ticket);
+	if (lastUpdateFailure?.failure_id === failureId) {
+		lastUpdateFailure = null;
+		broadcastUpdateState();
+	}
+	return true;
+}
+
 export function startSoftwareUpdate(
 	onCommitSucceeded?: () => void,
+	ticket?: PackageLaunchTicket,
 ): UpdateStartOutcome {
 	if (isDisruptiveActionPending()) return refuseUpdateStart("already_updating");
 	if (pendingPackageSuccess.pending)
@@ -2281,7 +2319,24 @@ export function startSoftwareUpdate(
 	// Image apt source: an install that ended still has a wait in flight (a
 	// command, its spool setup). The updater is its until that has returned.
 	if (launchFence.draining()) return refuseUpdateStart("already_updating");
+	// An orchestrator start (it carries a ticket) never joins a start that
+	// already waits for discovery on an image without its own apt source: the
+	// joined launch keeps that start's hooks and ticket, so a refusal of it
+	// could never settle the orchestrator's. It is refused and retried instead.
+	// On an image with its own apt source the launch fence makes a second
+	// start that same attempt, and each refusal is that attempt's own end.
+	if (
+		delayedSoftwareUpdateStart &&
+		ticket !== undefined &&
+		!imageAptSourceInUse()
+	)
+		return refuseUpdateStart("already_updating");
 	if (isSoftwareUpdateRecoveryInconclusive()) {
+		return refuseUpdateStart("check_unavailable");
+	}
+	if (installUnitPinned) {
+		// Asks systemd again, so a later start goes ahead once the name is free.
+		void proveInstallUnitFree();
 		return refuseUpdateStart("check_unavailable");
 	}
 
@@ -2299,6 +2354,10 @@ export function startSoftwareUpdate(
 	lastUpdateSucceeded = false;
 	lastPreflightFailure = null;
 	lastCleanupWarning = undefined;
+	// A start that joins one already waiting for discovery is that install:
+	// the first caller's ticket stays, so a refusal is only ever recorded for
+	// the launch that runs.
+	if (!delayedSoftwareUpdateStart) launchTicket = ticket ?? null;
 
 	if (aptGetUpdating || aptDiscoveryRunning) {
 		// Image apt source: the delayed start is the attempt already. A second
@@ -2319,7 +2378,7 @@ export function startSoftwareUpdate(
 					failBeforeLaunch(attempt, "check_unavailable");
 					return;
 				}
-				const outcome = startSoftwareUpdate(onCommitSucceeded);
+				const outcome = startSoftwareUpdate(onCommitSucceeded, ticket);
 				if (!outcome.started) {
 					const failure = {
 						reason: `Software update could not start after waiting for package discovery: ${outcome.reason}`,
@@ -2391,6 +2450,8 @@ export function createSoftwareUpdateProcessMonitor(
 	launched: Pick<SoftUpdateStatus, "run" | "targets"> = {},
 	// Image apt source: the attempt whose transaction this monitor settles.
 	attempt: InstallAttempt | null = null,
+	// The orchestrator's handle on this install, when it started it.
+	ticket: PackageLaunchTicket | null = null,
 ): SoftwareUpdateProcessMonitor {
 	// The CeraLive offer this update was taken against, fixed when it is taken.
 	const offer = standingCeraliveOffer();
@@ -2455,6 +2516,7 @@ export function createSoftwareUpdateProcessMonitor(
 	};
 
 	const handlers: SoftwareUpdateOutputHandlers = {
+		onUnitPinned: noteInstallUnitPinned,
 		onStdout: (data) => {
 			aptLog += take("stdout", data);
 			publishProgress(false);
@@ -2479,6 +2541,12 @@ export function createSoftwareUpdateProcessMonitor(
 		owned: boolean,
 	): Promise<number> => {
 		let code: number;
+		// Ended before its unit was submitted, for an install the orchestrator
+		// started: the install transaction never ran, so the orchestrator
+		// queues it again instead of recording a failed download. A start of
+		// its own (the Packages card's) keeps the plain failure.
+		let refused = false;
+		const failureId = randomUUID();
 		try {
 			code = await completion;
 			flush();
@@ -2488,6 +2556,17 @@ export function createSoftwareUpdateProcessMonitor(
 			// anything. That end was published where it happened; it is no error
 			// of the transaction.
 			if (isOwnerEnded(err)) return 1;
+			// An image with its own apt source keeps its own end for a launch
+			// that never submitted (failBeforeLaunch below, PACKAGE_INSTALL_REFUSED):
+			// its installs start only on request, so nothing queues them again.
+			refused =
+				ticket !== null &&
+				attempt === null &&
+				err instanceof DetachedAptLaunchRefusedError;
+			// Recorded at once, before the cache cleanup below waits: the
+			// orchestrator (a stream start's admission included) must know
+			// there is no unit of this install's to stop.
+			if (refused && ticket !== null) refusedLaunches.set(ticket, failureId);
 			const message = redactImageAptSecret(
 				err instanceof Error ? err.message : String(err),
 			);
@@ -2533,7 +2612,17 @@ export function createSoftwareUpdateProcessMonitor(
 			await withdrawCeraliveOfferIfInstalled(offer);
 
 		if (softUpdateStatus) {
-			const failure = code === 0 ? null : failed();
+			// The orchestrator took the refusal during the cleanup and queued
+			// the install again already: the offer stays on the wire.
+			const taken = refused && ticket !== null && !refusedLaunches.has(ticket);
+			const failure =
+				code === 0 || taken
+					? null
+					: {
+							...failed(),
+							failure_id: failureId,
+							...(refused ? { retryable: true as const } : {}),
+						};
 			// getUpdateState()-relevant assignments happen FIRST and
 			// unconditionally, before any broadcast/notification call below —
 			// a caller awaiting settle() must observe the real outcome even if
@@ -2545,7 +2634,12 @@ export function createSoftwareUpdateProcessMonitor(
 			const settledStatus = softUpdateStatus;
 			softUpdateStatus = null;
 			try {
-				if (failure) {
+				if (refused) {
+					logger.warn(
+						"Software update did not start; nothing was installed and the install is retried",
+						{ reason: aptErr.trim() },
+					);
+				} else if (failure) {
 					notificationBroadcast(
 						"ceralive_update_failed",
 						"error",
@@ -2566,8 +2660,11 @@ export function createSoftwareUpdateProcessMonitor(
 						},
 					);
 				}
+				// A refusal the orchestrator retries is not a finished install:
+				// the overlay clears without a result, so no tab announces a
+				// failure for it.
 				broadcastMsg("status", {
-					updating: settledStatus,
+					updating: refused ? null : settledStatus,
 					update_state: getUpdateState(),
 				});
 				broadcastUpdateState();
@@ -2940,6 +3037,7 @@ async function prepareSoftwareUpdate(
 			...(targets ? { targets } : {}),
 		},
 		attempt,
+		launchTicket,
 	);
 	const finalFamily = installFamily(network.reachability.verdict);
 	const detachedArgs =
@@ -3096,6 +3194,85 @@ function refuseUnknownPackageInstall(): void {
 export type InstallUnitVerdict = "attached" | "absent" | "not-probed";
 
 let lastInstallUnitVerdict: InstallUnitVerdict = "not-probed";
+
+/**
+ * A stopped install unit that systemd keeps loaded for the rest of this boot
+ * (an image's shutdown drain names it in After=). systemd refuses a new unit by
+ * that name, so a start is refused up front instead of failing after the
+ * orchestrator recorded an install attempt.
+ */
+let installUnitPinned = false;
+
+function noteInstallUnitPinned(): void {
+	if (installUnitPinned) return;
+	installUnitPinned = true;
+	logger.warn(
+		"Software update: the stopped install unit stays loaded until the next boot; installs wait for a restart",
+	);
+}
+
+/** Whether a start would be refused for a pinned install unit right now. */
+export function isInstallUnitPinned(): boolean {
+	return installUnitPinned;
+}
+
+/** Why a queued install cannot launch now, as far as the install unit goes. */
+export type InstallUnitWait = "unit_pinned" | "unit_unreadable";
+
+/**
+ * The install unit's own reason a queued install waits: its name is held by a
+ * stopped unit systemd keeps loaded, or it could not be read. Cleared by a
+ * proof that finds the name free.
+ */
+export function installUnitWait(): InstallUnitWait | null {
+	if (installUnitPinned) return "unit_pinned";
+	if (installUnitProofFailing) return "unit_unreadable";
+	return null;
+}
+
+let installUnitProof: Promise<boolean> | undefined;
+
+/**
+ * True only when systemd answers that no unit by the install unit's name is
+ * loaded; that also clears a pin noted earlier (a temporary reference, such as
+ * a D-Bus client's, has gone). A loaded unit, or no answer, is false: the
+ * caller retries later instead of launching into a refusal.
+ */
+export function proveInstallUnitFree(): Promise<boolean> {
+	if (!aptUpdatesEnabled() || shouldUseMocks()) return Promise.resolve(true);
+	if (!installUnitProof) {
+		const proof = readInstallUnitFree();
+		installUnitProof = proof;
+		void proof.then(() => {
+			if (installUnitProof === proof) installUnitProof = undefined;
+		});
+	}
+	return installUnitProof;
+}
+
+let installUnitProofFailing = false;
+
+async function readInstallUnitFree(): Promise<boolean> {
+	try {
+		const unit = await defaultDetachedAptServiceDeps().inspect();
+		installUnitProofFailing = false;
+		if (unit.kind === "absent" && !unit.loaded) {
+			installUnitPinned = false;
+			return true;
+		}
+		if (unit.kind === "absent") noteInstallUnitPinned();
+		return false;
+	} catch (error) {
+		// Fail closed, but say why installs wait: once per run of failures.
+		if (!installUnitProofFailing)
+			logger.warn(
+				"Software update: the install unit could not be read; installs wait until it can",
+				{ error },
+			);
+		installUnitProofFailing = true;
+		return false;
+	}
+}
 
 export function getLastInstallUnitVerdict(): InstallUnitVerdict {
 	return lastInstallUnitVerdict;

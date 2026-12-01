@@ -360,6 +360,9 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	["Software update capability regime unknown"],
 	["Software update check continuation failed"],
 	["Software update check failed: apt-get dist-upgrade exited ", ""],
+	[
+		"Software update did not start; nothing was installed and the install is retried",
+	],
 	["Software update observer retrying after a local read failure"],
 	["Software update preflight refused"],
 	["Software update reboot submission failed"],
@@ -375,6 +378,12 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	["Software update restart withheld; success persistence failed"],
 	["Software update settle: broadcast failed"],
 	["Software update: reattached to the detached apt transaction"],
+	[
+		"Software update: the install unit could not be read; installs wait until it can",
+	],
+	[
+		"Software update: the stopped install unit stays loaded until the next boot; installs wait for a restart",
+	],
 	["Static file error: ", ""],
 	["Support bundle preparation refused"],
 	["System power submission failed"],
@@ -1299,6 +1308,9 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 		"update-orchestrator: clearing a refused install's pending list failed; the package check waits",
 	],
 	[
+		"update-orchestrator: clearing a refused launch's pending list failed; the install is queued again once it is cleared",
+	],
+	[
 		"update-orchestrator: commit-stage probe failed; refusing the stream start rather than stopping the install",
 	],
 	["update-orchestrator: consumed staged receipt kept"],
@@ -1783,6 +1795,7 @@ export const SUPPORT_ERROR_TEMPLATES: readonly (readonly string[])[] = [
 	["Tailscale enrolment requires a private inbox"],
 	["Target must be a regular file"],
 	["The previous change is still being saved"],
+	["The software update did not start: ", ""],
 	["Transport operation not admitted"],
 	["Transport reset did not retire its generation"],
 	["Trying to register existing modem id ", ""],
@@ -2101,6 +2114,9 @@ export const SUPPORT_ERROR_TEMPLATES: readonly (readonly string[])[] = [
 	["terminal unit probe failed"],
 	["the install's unit"],
 	["the mock BT mic seed is missing"],
+	[
+		"the previous software update's stopped unit is still loaded; restart the device before installing again",
+	],
 	["the uplink's cooldown"],
 	["timeout"],
 	["tls-error"],
@@ -2232,6 +2248,7 @@ export const SUPPORT_REASON_TEMPLATES: readonly (readonly string[])[] = [
 	["identity-unresolved"],
 	["identity_unavailable"],
 	["illegal_lifecycle_transition"],
+	["install_unit_waiting"],
 	["interface-removed"],
 	["invalid-certificate"],
 	["invalid-date"],
