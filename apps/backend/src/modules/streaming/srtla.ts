@@ -59,6 +59,7 @@ import {
 	defaultBindMapWriterDeps,
 	defaultSidecarPath,
 	invalidateBindMapReuse,
+	oweBindMapReload,
 	publishBondMapping,
 } from "./bind-map-writer.ts";
 import {
@@ -444,6 +445,15 @@ export async function publishSrtlaBond(
 					// ones now holding the names, and this bond is never current.
 					if (current() === false) {
 						noteBondRowsInDoubt();
+						// These rows are on disk: record them, so every guarded effect
+						// refuses until the reread publishes, and that publication reloads.
+						if (wroteIpList(publication)) {
+							lastBond = { entries: [...published], publication, current };
+							invalidateBindMapReuse();
+							oweBindMapReload();
+							// The files changed since a launch's spawn read them.
+							if (publication.changed) publicationSequence += 1;
+						}
 						requestBondReread();
 						return;
 					}
@@ -458,7 +468,16 @@ export async function publishSrtlaBond(
 					} else {
 						noteBondRowsInDoubt();
 					}
-					lastBond = { entries: [...published], publication, current };
+					lastBond = {
+						entries: [...published],
+						publication,
+						// The sender reads the list on disk: a write that did not land
+						// keeps that list's check, failing or not.
+						current:
+							wroteIpList(publication) || lastBond === undefined
+								? current
+								: (lastBond.current ?? current),
+					};
 					if (wroteIpList(publication) && publication.changed)
 						publicationSequence += 1;
 					if (
@@ -467,6 +486,7 @@ export async function publishSrtlaBond(
 						publication.changed
 					) {
 						void reloadIfStreaming(publication, options);
+						notifyBondRepublished();
 					}
 				},
 			},
@@ -695,6 +715,34 @@ export function resetSrtlaReloadForTest(): void {
  * stream is still live: a publication made during the failed delivery may
  * have been a no-op that requested nothing.
  */
+const bondRepublishedListeners = new Set<() => void>();
+
+/**
+ * Told when the writer's own republication puts a changed list on disk. Every
+ * sender reading that list owes a reload, not only the encoder session's.
+ */
+export function onBondRepublished(listener: () => void): () => void {
+	bondRepublishedListeners.add(listener);
+	return () => {
+		bondRepublishedListeners.delete(listener);
+	};
+}
+
+function notifyBondRepublished(): void {
+	for (const listener of bondRepublishedListeners) {
+		try {
+			listener();
+		} catch (error) {
+			logger.warn("bond republication observer failed", { error });
+		}
+	}
+}
+
+/** Run an effect on the sender only while the last published bond is current. */
+export function runWithPublishedBond<T>(effect: () => T): T {
+	return runWithCurrentBond(lastBond, effect);
+}
+
 export function restartSrtla(
 	deliver: () => Promise<boolean> = signalSupervisedSenders,
 	options: SrtlaReloadOptions = {},
