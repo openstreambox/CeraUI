@@ -324,6 +324,8 @@ export async function restartStart(
 		return await startStreamSession({
 			origin,
 			quietTerminalFailure: true,
+			// Asked again at admission, after any wait for a link teardown.
+			stillWanted,
 			launch: async ({ attemptId, generation }) => {
 				// Empty params: the start reads the persisted config of the session
 				// that just stopped.
