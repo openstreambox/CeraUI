@@ -967,10 +967,9 @@ async function publishBondMappingSerial(
 	// rename; the capture only skips it, so a failing write keeps its own outcome.
 	if (mappable && deps.captureAdapterProof && current?.() !== false) {
 		if (!identical) reservedGeneration = nextGeneration;
-		const capture = deps.captureAdapterProof;
 		// A hook that throws before it returns a promise costs the proof too.
 		const captured = Promise.resolve()
-			.then(() => capture(nextGeneration, entries))
+			.then(() => deps.captureAdapterProof?.(nextGeneration, entries))
 			.then(
 				() => true,
 				(error: unknown) => {

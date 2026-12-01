@@ -151,10 +151,12 @@ interface Miss {
 }
 
 /**
- * How long one holder step may hold the queue and its caller. Opening a holder
- * is a procfs open that should never block; one that does must not hold the
- * bond publication, a restoration's recapture or the session's release behind
- * it. A late step still checks `closed` before it keeps a holder.
+ * How long a caller waits for its holder step. Opening a holder is a procfs
+ * open that should never block; one that does must not hold the bond
+ * publication, a restoration's recapture or the session's release behind it.
+ * The queue itself stays serial, so one hung open never runs beside another
+ * step, and a session whose queue has stalled drops later steps instead of
+ * queuing them (the proof is lost, never the caller).
  */
 export const ADAPTER_STEP_BUDGET_MS = 2_000;
 
@@ -166,6 +168,8 @@ export class PublicationLeases {
 	// Publications whose capture failed; only these may gain a holder later.
 	private readonly missed = new Map<string, Miss>();
 	private tail: Promise<void> = Promise.resolve();
+	// A step outlived a caller's budget and has not settled yet.
+	private stalled = false;
 	senderPid: number | undefined;
 
 	prepare(
@@ -205,20 +209,28 @@ export class PublicationLeases {
 	}
 
 	private serialize(step: () => Promise<void>): Promise<void> {
+		if (this.stalled) return Promise.resolve();
 		const next = this.tail.then(step);
+		const settle = () => {
+			this.stalled = false;
+		};
+		this.tail = next.then(settle, settle);
+		return this.bounded(next);
+	}
+
+	/** Waits for work at most ADAPTER_STEP_BUDGET_MS; the work itself goes on. */
+	private bounded(work: Promise<void>): Promise<void> {
 		let budget: ReturnType<typeof setTimeout> | undefined;
-		const bounded = Promise.race([
-			next,
+		return Promise.race([
+			work,
 			new Promise<void>((resolve) => {
-				budget = setTimeout(resolve, ADAPTER_STEP_BUDGET_MS);
+				budget = setTimeout(() => {
+					this.stalled = true;
+					resolve();
+				}, ADAPTER_STEP_BUDGET_MS);
 				budget.unref?.();
 			}),
 		]).finally(() => clearTimeout(budget));
-		this.tail = bounded.then(
-			() => undefined,
-			() => undefined,
-		);
-		return bounded;
 	}
 
 	private async recoverNext(row: ObservedRow): Promise<void> {
@@ -311,7 +323,7 @@ export class PublicationLeases {
 		this.closed = true;
 		const held = this.spans.splice(0);
 		await Promise.all(held.map(({ holder }) => holder.close()));
-		await this.tail;
+		await this.bounded(this.tail);
 	}
 }
 

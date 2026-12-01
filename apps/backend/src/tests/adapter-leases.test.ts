@@ -468,24 +468,60 @@ describe("adapter leases", () => {
 		}
 	});
 
-	test("a holder open that never returns holds neither the queue nor its callers", async () => {
+	test("a holder open that never returns holds neither its callers nor the session's release", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "adapters-"));
 		// A FIFO blocks a read-only open until a writer appears: a hung holder open.
 		const fifo = join(dir, "lo");
 		expect(Bun.spawnSync(["mkfifo", fifo]).exitCode).toBe(0);
 		setAdapterProcDirForTest(dir);
+		const row = {
+			ip: "127.0.0.1",
+			iface: "lo",
+			linkId: mintLinkId("ifname:lo"),
+		};
 		try {
-			const started = performance.now();
-			await captureAdapterLeases(1, [
-				{ ip: "127.0.0.1", iface: "lo", linkId: mintLinkId("ifname:lo") },
-			]);
-			await closeAdapterLeases();
-			// Two steps, each bounded once: the capture and the release behind it.
+			let started = performance.now();
+			const capturing = captureAdapterLeases(1, [row]);
+			await capturing;
 			expect(performance.now() - started).toBeLessThan(
-				2 * ADAPTER_STEP_BUDGET_MS + 1_000,
+				ADAPTER_STEP_BUDGET_MS + 1_000,
+			);
+			// The queue stays serial: a later step is dropped while the open hangs,
+			// never started beside it, and its caller does not wait a budget again.
+			started = performance.now();
+			await captureAdapterLeases(2, [row]);
+			expect(performance.now() - started).toBeLessThan(500);
+			// The release does not wait for the hung open beyond one budget.
+			started = performance.now();
+			await closeAdapterLeases();
+			expect(performance.now() - started).toBeLessThan(
+				ADAPTER_STEP_BUDGET_MS + 1_000,
 			);
 		} finally {
 			// Let the blocked open return so its worker thread is free again.
+			closeSync(openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK));
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}, 15_000);
+
+	test("a session closed while its capture hangs releases within one budget", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "adapters-"));
+		const fifo = join(dir, "lo");
+		expect(Bun.spawnSync(["mkfifo", fifo]).exitCode).toBe(0);
+		setAdapterProcDirForTest(dir);
+		try {
+			const started = performance.now();
+			const capturing = captureAdapterLeases(1, [
+				{ ip: "127.0.0.1", iface: "lo", linkId: mintLinkId("ifname:lo") },
+			]);
+			// Let the step reach its blocked open before the session closes.
+			await Bun.sleep(100);
+			await closeAdapterLeases();
+			await capturing;
+			expect(performance.now() - started).toBeLessThan(
+				ADAPTER_STEP_BUDGET_MS + 1_000,
+			);
+		} finally {
 			closeSync(openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK));
 			rmSync(dir, { recursive: true, force: true });
 		}
