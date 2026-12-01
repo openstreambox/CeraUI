@@ -1476,16 +1476,19 @@ function imageSourceDpkgInterrupted(): boolean {
  * A check refused over an unfinished dpkg run. The offer an earlier check found
  * was planned against packages dpkg has since left half set up, so it goes:
  * the check's failure shows in its place, and the next check that runs finds
- * the offer again.
+ * the offer again. Clients keep the last `available_updates` they were sent,
+ * so the cleared offer is sent too.
  */
 function failCheckOverInterruptedDpkg(): void {
 	pendingPackageSuccess.assertEffectsAllowed();
+	const offered = availableUpdates !== null;
 	actionableAppPackages = [];
 	actionableAllPackages = [];
 	discoveredPackages = [];
 	availableUpdates = null;
 	availableIdentity = null;
 	failCurrentCheck("dpkg_interrupted");
+	if (offered) broadcastMsg("status", { available_updates: null });
 }
 
 // Any other image: every refresh counts as before.

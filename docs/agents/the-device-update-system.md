@@ -720,15 +720,18 @@ the shared `failed`, and the legacy loop runs as before.
 
 `dpkg_interrupted` reaches the wire as an install failure's reason and as a
 package check's failure reason. Either means an earlier dpkg run was left
-unfinished: dpkg's journal holds an entry, or its status file lists a package
-in a state `dpkg --audit` reports (half-installed, unpacked, half-configured,
-triggers pending or awaited, or flagged for reinstall). The second case has an
-empty journal and reads as "nothing to upgrade" to apt's own plan, so it is
-checked separately, and a check refused for either drops the offer an earlier
-check found, so the failure shows in its place. The image's boot-time dpkg
-recovery runs `dpkg --configure -a`, so the copy says to restart the device,
-then check again (a package flagged for reinstall may still need more). A frontend older than the value renders the
-check-failure band without a sentence (its `default` arm) until it reloads.
+unfinished: dpkg's journal holds an entry, its status file lists a package in
+a state `dpkg --audit` reports (half-installed, unpacked, half-configured,
+triggers pending or awaited, or flagged for reinstall), or the status file
+exists but can't be read. A run stopped after unpacking, for example, leaves
+the journal empty, and apt's own plan can read as "nothing to upgrade", so the
+status file is checked separately. A check refused this way drops the offer
+an earlier check found (and sends `available_updates: null`), so the failure
+shows in its place. The image's boot-time dpkg recovery runs
+`dpkg --configure -a`, so the copy says to restart the device, then check
+again; a package flagged for reinstall may still need more. A frontend older
+than the value renders the check-failure band without a sentence (its
+`default` arm) until it reloads.
 Package checks themselves (not installs) end
 through `CHECK_FAILED` or `CHECK_SUCCEEDED_*`; a closed clock gate dispatches
 nothing.

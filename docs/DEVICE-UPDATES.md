@@ -1500,8 +1500,10 @@ strictly. With a valid record:
   (`dpkg_interrupted`), and an offer an earlier check found is dropped. That is
   an entry in dpkg's journal (`/var/lib/dpkg/updates`), or a package in dpkg's
   status file in a state `dpkg --audit` reports (half-installed, unpacked,
-  half-configured, triggers pending or awaited, or flagged for reinstall); the
-  second leaves the journal empty and apt's plan reads as "nothing to upgrade".
+  half-configured, triggers pending or awaited, or flagged for reinstall). A
+  status file that exists but can't be read counts too. A run stopped after
+  unpacking, for example, leaves the journal empty and the package unpacked,
+  and apt's plan can then read as "nothing to upgrade".
   The copy says to restart the device: the image's boot-time recovery runs
   `dpkg --configure -a`. CeraUI does not run it, because maintainer scripts may
   restart the backend. The next check after the repair runs normally.
