@@ -3,7 +3,8 @@
 The cellular row's Details disclosure contains a read-only Radio health panel.
 Registration, serving layer and band, per-source RSRP/RSRQ/SNR/SINR, LTE transmit
 power, neighbouring modem bands and payload activity, and USB events are separate
-facts. Missing readings say **Unavailable**. Zero payload bytes never claims
+facts. A reading that failed for a stated reason says **Unavailable** with that
+reason; a slot nothing reported gets no row. Zero payload bytes never claims
 radio silence. Values keep source, technology, units and capture time. QENG LTE
 SINR is raw; QMI SNR is dB. They remain different measurements.
 
@@ -47,19 +48,30 @@ Findings are informational, never admission or recovery commands:
 
 The panel leads with a status chip (icon and word), one short line and the next
 step when there is one. A registered modem whose row is connected, with no
-finding, reads **OK**; registered without a data connection reads
-**Registered**; a missing or unknown registration reads **Not checked** with the
-same countdown; a modem without a SIM or still searching says so without blaming
-the SIM. A missing SIM outranks any cached finding. Registration and network
-type and band follow as label/value rows, plus USB events when there are any;
-the row's own network-type line is left out while the card names the network.
-Signal stays on the row. The whole card opens a dialog that leads with the last
-reading's time, a countdown to the next one (the status poll runs about every 30
-s; at zero it says it is checking) and RSRP per layer with bars and a rough word
-(-90 dBm and above Strong, down to -105 dBm Fair, below that Weak; never a
-finding), followed by every raw reading and its source and time, the other
-modems' bands and whether they were sending data, and the timeline with the
-evidence behind each finding.
+finding, reads **OK**, and the line says the signal in one word ("Connected.
+Signal good.") or that there is no signal reading yet; registered without a data
+connection reads **Registered**; a missing or unknown registration reads **Not
+checked** ("No reading yet." before the first reading) with the same countdown;
+a modem without a SIM or still searching says so without blaming the SIM. A
+missing SIM outranks any cached finding. Registration and network type and band
+follow as label/value rows when they were read, plus USB events when there are
+any; the row's own network-type line is left out while the card names the
+network.
+
+The whole card opens a dialog with the same status line, the last reading's time
+and a countdown to the next one (the status poll runs about every 30 s; at zero
+it says it is checking). Then, only for what was measured: **Signal** (RSRP per
+layer in dBm, with bars and Good at -90 dBm and above, Fair down to -105 dBm,
+Poor below), **Quality** (SINR or SNR in dB when the modem gives it: Good from
+13 dB, Fair from 0 dB, Poor below; otherwise RSRQ: Good from -10 dB, Fair from
+-15 dB, Poor below) and **Transmit power** (LTE, dBm); registration, network
+type and band; other modems that were seen sending or whose band was read, named
+like their rows; and the timeline with the evidence behind each finding. The
+words are a rough guide, never a finding, and a raw (unscaled) value never gets
+one. **Readings and sources**, closed by default, lists every reading with its
+own value, source and capture time, the reason for any that could not be read,
+and one line naming what was not reported this time. A note after a ";" in a
+source string is left out.
 
 The panel uses words and symbols alongside calm suggested actions. It contains
 no modem action controls. Replugging is a suggestion with its expected interruption;
