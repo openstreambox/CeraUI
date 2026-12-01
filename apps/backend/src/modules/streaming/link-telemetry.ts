@@ -58,6 +58,10 @@ import {
 	watchTelemetry,
 } from "@ceraui/srtla-send/telemetry";
 import { logger } from "../../helpers/logger.ts";
+import {
+	clatTranslationForTun,
+	isClatTunName,
+} from "../network/clat-translation.ts";
 import { broadcastMsg } from "../ui/websocket-server.ts";
 import {
 	bindAdapterLeasesToSender,
@@ -83,6 +87,10 @@ import {
 	isBondMappingActive,
 	resetSenderBindMapReport,
 } from "./link-mapping-report.ts";
+import {
+	type LinkCarryingState,
+	LinkProgressTracker,
+} from "./link-progress.ts";
 import {
 	registerBondIdentities,
 	resetBondIdentities,
@@ -168,6 +176,42 @@ let nowFn: () => number = Date.now;
 /** Test seam: pin the staleness clock (null restores Date.now). */
 export function setTelemetryClockForTest(fn: (() => number) | null): void {
 	nowFn = fn ?? Date.now;
+}
+
+// Per-link progress, fed once per fresh snapshot (never per broadcast, which
+// would compare a snapshot with itself). Dwell times are monotonic.
+const carrying = new LinkProgressTracker((iface) =>
+	isClatTunName(iface) ? clatTranslationForTun(iface)?.parent : undefined,
+);
+const monotonicNow = (): number => performance.now();
+let carryingNowFn: () => number = monotonicNow;
+// The sender's own stamp of the last snapshot fed to the tracker. The file poll
+// re-reads an unchanged file every tick until it ages out, and a repeat must
+// not count as another sample.
+let lastFedSnapshotMs: number | undefined;
+
+/** Feed a fresh snapshot to the carrying tracker once, in sender order. */
+function feedCarrying(telemetry: Telemetry): void {
+	const stamp = telemetry.last_updated_ms;
+	if (lastFedSnapshotMs !== undefined && stamp === lastFedSnapshotMs) return;
+	// An older stamp is a restarted sender: its links start over.
+	if (lastFedSnapshotMs !== undefined && stamp < lastFedSnapshotMs)
+		carrying.markGap();
+	lastFedSnapshotMs = stamp;
+	carrying.observe(
+		buildLinkRows(telemetry, false, isBondMappingActive()),
+		carryingNowFn(),
+	);
+}
+
+function resetCarrying(): void {
+	carrying.reset();
+	lastFedSnapshotMs = undefined;
+}
+
+/** Test seam: pin the carrying dwell clock (null restores the monotonic one). */
+export function setCarryingClockForTest(fn: (() => number) | null): void {
+	carryingNowFn = fn ?? monotonicNow;
 }
 
 export interface StartLinkTelemetryOptions {
@@ -263,9 +307,11 @@ function ingestTelemetry(
 		// The sender's own verdict REPLACES the writer's synthesized one, and it
 		// is the only half that can observe a degraded reload.
 		ingestSenderBindMapReport(telemetry);
+		feedCarrying(telemetry);
 		void confirmAdapterLeases(telemetry.connections, liveGetStats);
 	} else {
 		lastTickFresh = false;
+		resetCarrying();
 		if (healthyBond) healthyBond = { at: null, confirmed: false };
 	}
 }
@@ -303,6 +349,7 @@ export function startLinkTelemetry(
 	healthyBond = undefined;
 	lastTickFresh = false;
 	lastReadMs = 0;
+	resetCarrying();
 	bindAdapterLeasesToSender(opts.senderPid);
 
 	if (bindMapReportCleanup) bindMapReportCleanup();
@@ -487,6 +534,7 @@ export function stopLinkTelemetry(forwardOwner = false): void {
 	healthyBond = undefined;
 	lastTickFresh = false;
 	lastReadMs = 0;
+	resetCarrying();
 	resetConnIdRegistry();
 	resetBondIdentities();
 	resetSenderBindMapReport();
@@ -498,6 +546,14 @@ export function isLinkTelemetryActive(): boolean {
 	return handle !== null || subscriptionCleanup !== null;
 }
 
+/** No fresh delivery, or a snapshot older than the sender's freshness window. */
+function snapshotStale(snapshot: Telemetry): boolean {
+	return (
+		!lastTickFresh ||
+		nowFn() - Math.min(lastReadMs, snapshot.last_updated_ms) >
+			SENDER_TELEMETRY_STALE_MS
+	);
+}
 /**
  * Derive the WS `linkTelemetry` payload.
  *
@@ -516,16 +572,20 @@ export function buildLinkTelemetry(): LinkTelemetryMessage | null {
 	// A silent open socket never supplies the null tick which expires a file read.
 	// Check both the delivery and the file timestamp, so rereading a file can't
 	// buy extra lifetime past the sender's freshness window.
-	const stale =
-		!lastTickFresh ||
-		nowFn() - Math.min(lastReadMs, lastSnapshot.last_updated_ms) >
-			SENDER_TELEMETRY_STALE_MS;
+	const stale = snapshotStale(lastSnapshot);
+	const now = carryingNowFn();
 	const links = buildLinkRows(
 		lastSnapshot,
 		stale,
 		isBondMappingActive(),
 		(conn) => wireLinkKind(conn, stale),
-	);
+	).map((row) => {
+		if (row.stale) return row;
+		const state = carrying.stateFor(row, now);
+		return state === "unknown"
+			? row
+			: { ...row, carrying: state === "carrying" };
+	});
 	// Forwarded verbatim, never summed from `links`: the sender's accumulator is
 	// what stays monotonic across a reconnect or an IP-list reload.
 	const bondBytesSentTotal = lastSnapshot.bytes_sent_total;
@@ -536,6 +596,7 @@ export function buildLinkTelemetry(): LinkTelemetryMessage | null {
 			: observedActiveLinks === undefined || healthyBond?.confirmed === false
 				? {}
 				: { active_links: observedActiveLinks }),
+		...(stale ? {} : { not_carrying_ifaces: carrying.notCarryingIfaces(now) }),
 		...(links.every((link) => link.bitrate_bps !== undefined)
 			? {
 					measured_bps: links.reduce(
@@ -549,6 +610,20 @@ export function buildLinkTelemetry(): LinkTelemetryMessage | null {
 			: { bytes_sent_total: bondBytesSentTotal }),
 		lastReadMs,
 	};
+}
+
+/**
+ * Is stream data going out on `iface` right now? The one shared answer for
+ * every consumer that must not treat a listed link as a working one (a modem
+ * recovery veto, a UI line). `unknown` whenever there is no live, fresh
+ * telemetry: callers that act on a dead link must treat it as "do not act".
+ * `iface` is the kernel interface of the device; a CLAT translator's traffic
+ * counts for its modem.
+ */
+export function linkCarryingState(iface: string): LinkCarryingState {
+	if (!isLinkTelemetryActive() || !lastSnapshot || snapshotStale(lastSnapshot))
+		return "unknown";
+	return carrying.stateForIface(iface, carryingNowFn());
 }
 
 /** One status projection for initial, pulled and heartbeat delivery. */
