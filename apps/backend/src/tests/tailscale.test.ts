@@ -1210,4 +1210,9 @@ describe("helpers", () => {
 		expect(isNonUplinkIfname("wwan0")).toBe(false);
 		expect(isNonUplinkIfname("eth0")).toBe(false);
 	});
+
+	test("the roaming counter interface is never an uplink", () => {
+		expect(isNonUplinkIfname("roam-counter")).toBe(true);
+		expect(isNonUplinkIfname("roam-counter2")).toBe(false);
+	});
 });
