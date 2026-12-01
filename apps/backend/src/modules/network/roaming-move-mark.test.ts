@@ -31,6 +31,7 @@ import {
 	renewRoamingMoveMark,
 	resetRoamingMoveMarkForTest,
 	roamingMoveCarriedBy,
+	roamingMoveListsHold,
 	roamingMoveMarkState,
 	roamingMoveReloads,
 	roamingReadmissionHold,
@@ -832,5 +833,82 @@ describe("addresses, families and clocks at the edges", () => {
 		expect(next.holds()).toBe(false);
 		// Without a mark the check never refuses.
 		expect(applyRoamingMoveMarks([MOVER, PARTNER], live).holds()).toBe(true);
+	});
+
+	test("G20: once the sender adopted a newer list, the older one no longer limits survivors", () => {
+		noteRoamingDeliveryReport(
+			stats([fresh(MOVER), fresh(PARTNER), fresh(MODEM)]),
+		);
+		setRoamingMoveMark(MOVER.iface);
+		applyRoamingMoveMarks([MOVER, PARTNER], live).settle({
+			ok: true,
+			generation: 1,
+		});
+		// A modem joined while the radio was out.
+		applyRoamingMoveMarks([MOVER, PARTNER, MODEM], live).settle({
+			ok: true,
+			generation: 2,
+		});
+		noteRoamingListAdopted(2);
+		noteRoamingDeliveryReport(
+			stats([fresh(PARTNER, { gate: "latched" }), fresh(MODEM)], {
+				sampleAgeMs: 0,
+			}),
+		);
+		expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
+			state: "marked",
+		});
+	});
+
+	test("G20: before that adoption, the older list still limits them", () => {
+		noteRoamingDeliveryReport(
+			stats([fresh(MOVER), fresh(PARTNER), fresh(MODEM)]),
+		);
+		setRoamingMoveMark(MOVER.iface);
+		applyRoamingMoveMarks([MOVER, PARTNER], live).settle({
+			ok: true,
+			generation: 1,
+		});
+		applyRoamingMoveMarks([MOVER, PARTNER, MODEM], live).settle({
+			ok: true,
+			generation: 2,
+		});
+		noteRoamingDeliveryReport(
+			stats([fresh(PARTNER, { gate: "latched" }), fresh(MODEM)], {
+				sampleAgeMs: 0,
+			}),
+		);
+		expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
+			reason: "survivor-lost",
+		});
+	});
+
+	test("G19: no retry signal between a mark's end and the list that puts the link back", () => {
+		markedOut(5);
+		expect(roamingMoveListsHold()).toBe(true);
+		cancelRoamingMoveMark(MOVER.iface);
+		// The list without the link may still be what the sender would read.
+		expect(roamingMoveListsHold()).toBe(false);
+		// A refresh judged then, but whose write failed, changes nothing.
+		applyRoamingMoveMarks([MOVER, PARTNER, MODEM], live).settle({
+			ok: false,
+		});
+		expect(roamingMoveListsHold()).toBe(false);
+		applyRoamingMoveMarks([MOVER, PARTNER, MODEM], live).settle({
+			ok: true,
+			generation: 6,
+		});
+		expect(roamingMoveListsHold()).toBe(true);
+	});
+
+	test("G19: a list that itself ends the mark already puts the link back", () => {
+		markedOut(5);
+		// The survivors are gone when the next list is judged.
+		clock += 2_000;
+		const next = applyRoamingMoveMarks([MOVER, PARTNER, MODEM], live);
+		expect(names(next.entries)).toEqual(names([MOVER, PARTNER, MODEM]));
+		expect(roamingMoveListsHold()).toBe(false);
+		next.settle({ ok: true, generation: 6 });
+		expect(roamingMoveListsHold()).toBe(true);
 	});
 });

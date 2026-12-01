@@ -299,3 +299,17 @@ test("the adoption check signals no retry while a published mark no longer holds
 		reason: "survivor-lost",
 	});
 });
+
+test("the adoption check signals no retry after the mark ended, until the list with the link is written (G19)", async () => {
+	session.followNetworkChanges("203.0.113.1", GENERATION, {
+		checkAdoption: true,
+	});
+	publishMarked(2);
+	// The sender has not adopted the list yet: the check would signal again.
+	bound = [MOVER.ip, PARTNER.ip];
+	// The mark ends; the list that puts the link back is not written yet.
+	cancelRoamingMoveMark(MOVER.iface);
+	observer?.(Promise.resolve(true));
+	await settle(150);
+	expect(hups).toBe(0);
+});

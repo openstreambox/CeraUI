@@ -258,9 +258,12 @@ type Mark = {
 	/** The writer generations of lists that left the link out. */
 	outGenerations: Set<number>;
 	/**
-	 * The entries every list that left the link out has kept, so whichever
-	 * of those lists the sender holds, it holds these.
+	 * Every list that left the link out and that the sender may still read:
+	 * its writer generation once written, `undefined` while unsettled or
+	 * failed (it may still have landed).
 	 */
+	lists: { gen: number | undefined; rows: readonly ListEntry[] }[];
+	/** The rows all of `lists` kept: whichever the sender reads, it holds these. */
 	survivors: readonly ListEntry[];
 	adoptedAt: number | undefined;
 	withdrawnAt: number | undefined;
@@ -322,6 +325,14 @@ const defaultDeps: RoamingMoveMarkDeps = {
 };
 
 let deps: RoamingMoveMarkDeps = defaultDeps;
+/** Counts the ends of marks whose link was out. */
+let outEnds = 0;
+/**
+ * The `outEnds` value a list must have been judged after to undo the last
+ * such end, until that list is written. Meanwhile an older list without the
+ * link may still be what the sender would read on a signal.
+ */
+let reversalAfter: number | undefined;
 const marks = new Map<string, Mark>();
 const ended = new Map<string, MoveMarkEnd>();
 const readmissions = new Map<string, Readmission>();
@@ -384,11 +395,29 @@ function end(mark: Mark, reason: MoveMarkEnd, publish = true): void {
 			lastTriggerAt: now,
 		});
 	}
+	if (mark.out) reversalAfter = ++outEnds;
 	syncTicker();
 	if (publish && mark.out) {
 		reloads++;
 		notify();
 	}
+}
+
+/** Lists judged at `judged` (an `outEnds` value) were written: `ok` or not. */
+function noteWritten(judged: number, ok: boolean): void {
+	if (ok && reversalAfter !== undefined && judged >= reversalAfter)
+		reversalAfter = undefined;
+}
+
+/** The rows every list in `lists` kept. */
+function intersect(
+	lists: readonly { readonly rows: readonly ListEntry[] }[],
+): ListEntry[] {
+	const key = (entry: ListEntry) => `${entry.iface} ${entry.ip}`;
+	const [first, ...rest] = lists;
+	if (first === undefined) return [];
+	const sets = rest.map((list) => new Set(list.rows.map(key)));
+	return first.rows.filter((entry) => sets.every((set) => set.has(key(entry))));
 }
 
 /**
@@ -432,6 +461,7 @@ export function setRoamingMoveMark(
 		out: false,
 		firstOutAt: undefined,
 		outGenerations: new Set(),
+		lists: [],
 		survivors: [],
 		adoptedAt: undefined,
 		withdrawnAt: undefined,
@@ -548,6 +578,8 @@ export function endRoamingMoveSession(generation: number): void {
 		if (mark.generation === generation) end(mark, "session-ended", false);
 	for (const r of [...readmissions.values()])
 		if (r.generation === generation) readmissions.delete(r.ifname);
+	// Its sender is retired with it; the next launch starts mark-free.
+	reversalAfter = undefined;
 	syncTicker();
 }
 
@@ -558,13 +590,22 @@ export function roamingMoveCarriedBy(generation: number): boolean {
 	return false;
 }
 
-/** The adoption check saw the sender adopt the list of `generation`. */
+/**
+ * The adoption check saw the sender adopt the list of `generation`. Written
+ * lists older than that are behind the sender now (the writer only ever
+ * republishes its newest list), so their rows no longer limit the survivors.
+ */
 export function noteRoamingListAdopted(generation: number): void {
 	const now = deps.now();
 	if (now === undefined) return;
-	for (const mark of marks.values())
-		if (mark.outGenerations.has(generation) && mark.adoptedAt === undefined)
-			mark.adoptedAt = now;
+	for (const mark of marks.values()) {
+		if (!mark.outGenerations.has(generation)) continue;
+		mark.adoptedAt ??= now;
+		mark.lists = mark.lists.filter(
+			(list) => list.gen === undefined || list.gen >= generation,
+		);
+		mark.survivors = intersect(mark.lists);
+	}
 	tickRoamingMoveMarks();
 }
 
@@ -605,6 +646,9 @@ function stillOut(
  * on disk before its publication is recorded.
  */
 export function roamingMoveListsHold(): boolean {
+	// A mark whose link was out has ended, and the list that puts the link
+	// back is not written yet: the sender could still read the old one.
+	if (reversalAfter !== undefined) return false;
 	const now = deps.now();
 	for (const mark of marks.values())
 		if (mark.firstOutAt !== undefined && !stillOut(mark, mark.survivors, now))
@@ -628,14 +672,14 @@ export function applyRoamingMoveMarks<E extends ListEntry>(
 	holds: RoamingMoveDecision["holds"];
 	settle: RoamingMoveDecision["settle"];
 }> {
-	if (marks.size === 0)
+	if (marks.size === 0) {
+		const judged = outEnds;
 		return {
 			entries: [...entries],
 			holds: () => true,
-			settle: () => {
-				// No mark: nothing to record.
-			},
+			settle: (publication) => noteWritten(judged, publication.ok),
 		};
+	}
 	const now = deps.now();
 	for (const mark of [...marks.values()]) {
 		if (!live(mark.ifname, mark.ifindex)) end(mark, "netdev-gone", false);
@@ -678,13 +722,13 @@ export function applyRoamingMoveMarks<E extends ListEntry>(
 		iface,
 		parentIface,
 	}));
-	const key = (entry: ListEntry) => `${entry.iface} ${entry.ip}`;
+	// After the ends above: this list already puts their links back.
+	const judged = outEnds;
+	const list = { gen: undefined as number | undefined, rows: written };
 	for (const mark of out) {
 		// Only rows every such list kept count, whichever one the sender holds.
-		const inThis = new Set(written.map(key));
-		mark.survivors = mark.out
-			? mark.survivors.filter((entry) => inThis.has(key(entry)))
-			: written;
+		mark.lists.push(list);
+		mark.survivors = intersect(mark.lists);
 		mark.out = true;
 		if (now !== undefined) mark.firstOutAt ??= now;
 	}
@@ -697,7 +741,9 @@ export function applyRoamingMoveMarks<E extends ListEntry>(
 			return out.every((mark) => stillOut(mark, mark.survivors, at));
 		},
 		settle: (publication) => {
+			noteWritten(judged, publication.ok);
 			if (!publication.ok || publication.generation === undefined) return;
+			list.gen = publication.generation;
 			for (const mark of out)
 				if (marks.get(mark.ifname) === mark)
 					mark.outGenerations.add(publication.generation);
@@ -800,5 +846,7 @@ export function resetRoamingMoveMarkForTest(): void {
 	readmissions.clear();
 	report = undefined;
 	session = undefined;
+	outEnds = 0;
+	reversalAfter = undefined;
 	addressesHeld = () => true;
 }
