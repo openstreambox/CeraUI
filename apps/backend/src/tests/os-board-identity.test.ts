@@ -60,7 +60,7 @@ const orangeManifest = {
 	version: "2026.10.6",
 	serial: 5,
 	published_at: "2026-09-28T12:00:00Z",
-	expires_at: "2026-12-28T12:00:00Z",
+	expires_at: "2099-12-28T12:00:00Z",
 	os_version_id: "13",
 	min_ceraui_version: "2026.9.3",
 	bundle: {
