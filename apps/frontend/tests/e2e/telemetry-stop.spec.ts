@@ -303,14 +303,14 @@ test.describe("Telemetry lifecycle (clears on stop)", () => {
 		await expect(page.getByText("Not streaming", { exact: true })).toHaveCount(0);
 	});
 
-	test("Live entry reports measured zero independently of allocation @mobile-only", async ({ page }) => {
+	test("Live entry reports measured zero independently of headroom @mobile-only", async ({ page }) => {
 		sendConfig();
 		desiredStreaming = true;
 		const link = TWO_LINKS[1];
 		pushStatus({ is_streaming: true, linkTelemetry: { links: [link], measured_bps: 0 } });
 		const glance = page.getByRole("region", { name: "Stream", exact: true });
 		await expect(glance).toBeVisible();
-		await expect(glance.getByRole("status")).toHaveText("A link is idle");
+		await expect(glance.getByRole("status")).toHaveText("A link has no stream data");
 		await expect(glance).toContainText("Sending");
 		await expect(glance.getByRole("listitem")).toContainText("0 kbps");
 		await expect(page.getByTestId("ingest-stats")).toBeHidden();

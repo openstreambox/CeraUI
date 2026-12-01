@@ -34,6 +34,7 @@ function telemetry(
 		weight: number;
 		bps?: number;
 		stale?: boolean;
+		carrying?: boolean;
 		kind?: UplinkKind;
 	}[],
 	wifi?: WifiStatus,
@@ -48,6 +49,7 @@ function telemetry(
 			weight_percent: l.weight,
 			bitrate_bps: l.bps,
 			stale: l.stale ?? false,
+			...(l.carrying === undefined ? {} : { carrying: l.carrying }),
 		})),
 	};
 	const names = createLinkNameProjection()({ wifi });
@@ -107,25 +109,153 @@ describe("LiveGlance", () => {
 			expect(row.textContent).toContain("—");
 	});
 
-	it("a fresh link with zero traffic reads idle and draws no fill despite positive allocation", () => {
+	it("a link the sender keeps in reserve reads Standby, and the stream still reads as sending", () => {
+		render(LiveGlance, {
+			props: {
+				bitrateKbps: 2000,
+				feed: "fresh",
+				rows: telemetry([
+					{ iface: "usb0", weight: 4, bps: 2_000_000 },
+					{ iface: "wlan0", weight: 96, bps: 0 },
+				]),
+			},
+		});
+		expect(screen.getByRole("status").textContent?.trim()).toBe(
+			en.live.glance.standbyReady,
+		);
+		const reserve = screen.getAllByRole("listitem")[1];
+		expect(reserve?.querySelector("[data-testid=link-standby]")).not.toBeNull();
+		expect(reserve?.textContent).toContain(en.network.view.standby);
+		expect(reserve?.textContent).not.toContain("kbps");
+		expect(reserve?.querySelector("[style*=width]")).toBeNull();
+		const carrying = screen.getAllByRole("listitem")[0];
+		expect(carrying?.querySelector("[data-testid=link-standby]")).toBeNull();
+		expect(carrying?.textContent).toContain("2 Mbps");
+	});
+
+	it("probe copies on a reserve link do not count as sending", () => {
+		render(LiveGlance, {
+			props: {
+				feed: "fresh",
+				rows: telemetry([
+					{ iface: "usb0", weight: 10, bps: 4_000_000 },
+					{ iface: "wlan0", weight: 90, bps: 20_000 },
+				]),
+			},
+		});
+		expect(screen.getByRole("status").textContent?.trim()).toBe(
+			en.live.glance.standbyReady,
+		);
+		expect(screen.getAllByTestId("link-standby")).toHaveLength(1);
+	});
+
+	it("a link the sender does not count as connected reads as carrying no data, not Standby", () => {
 		const { container } = render(LiveGlance, {
 			props: {
 				bitrateKbps: 2000,
 				feed: "fresh",
 				rows: telemetry([
-					{ iface: "usb0", weight: 60, bps: 2_000_000 },
-					{ iface: "wlan0", weight: 40, bps: 0 },
+					{ iface: "usb0", weight: 100, bps: 2_000_000 },
+					{ iface: "wlan0", weight: 0, bps: 0 },
 				]),
 			},
 		});
 		expect(screen.getByRole("status").textContent?.trim()).toBe(
-			en.live.glance.linkIdle,
+			en.live.glance.linkNoData,
 		);
-		expect(
-			screen.getAllByRole("listitem")[1]?.querySelector("[style*=width]"),
-		).toBeNull();
-		expect(container.textContent).toContain(en.live.glance.linkIdle);
+		expect(container.querySelector("[data-testid=link-standby]")).toBeNull();
+		expect(screen.getAllByRole("listitem")[1]?.textContent).toContain("0 kbps");
+	});
+
+	it("keepalives on a link the sender does not count as connected are not sending", () => {
+		const { container } = render(LiveGlance, {
+			props: {
+				feed: "fresh",
+				rows: telemetry([
+					{ iface: "usb0", weight: 60, bps: 4_000_000 },
+					{ iface: "wlan0", weight: 40, bps: 20_000 },
+					{ iface: "eth0", weight: 0, bps: 320 },
+				]),
+			},
+		});
+		expect(screen.getByRole("status").textContent?.trim()).toBe(
+			en.live.glance.linkNoData,
+		);
 		expect(container.textContent).not.toContain(en.live.glance.allSending);
+		expect(container.textContent).not.toContain(en.live.glance.standbyReady);
+	});
+
+	it("a low-share link the backend reports as carrying is sending, even at a rounded-down score of 0", () => {
+		render(LiveGlance, {
+			props: {
+				feed: "fresh",
+				rows: telemetry([
+					{ iface: "usb0", weight: 100, bps: 4_000_000, carrying: true },
+					{ iface: "wlan0", weight: 0, bps: 40_000, carrying: true },
+				]),
+			},
+		});
+		expect(screen.getByRole("status").textContent?.trim()).toBe(
+			en.live.glance.allSending,
+		);
+	});
+
+	it("a link whose counter stood still reads as carrying no data, as on Network", () => {
+		render(LiveGlance, {
+			props: {
+				feed: "fresh",
+				rows: telemetry([
+					{ iface: "usb0", weight: 50, bps: 3_000_000 },
+					{ iface: "wlan0", weight: 50, bps: 900_000, carrying: false },
+				]),
+			},
+		});
+		expect(screen.getByRole("status").textContent?.trim()).toBe(
+			en.live.glance.linkNoData,
+		);
+	});
+
+	it("a no-data link outranks a reserve link in the verdict", () => {
+		render(LiveGlance, {
+			props: {
+				feed: "fresh",
+				rows: telemetry([
+					{ iface: "usb0", weight: 50, bps: 3_000_000 },
+					{ iface: "wlan0", weight: 50, bps: 0 },
+					{ iface: "eth0", weight: 0, bps: 0 },
+				]),
+			},
+		});
+		expect(screen.getByRole("status").textContent?.trim()).toBe(
+			en.live.glance.linkNoData,
+		);
+		expect(screen.getAllByTestId("link-standby")).toHaveLength(1);
+	});
+
+	it("a lone link at zero is not Standby: nothing else carries the stream", () => {
+		const { container } = render(LiveGlance, {
+			props: {
+				feed: "fresh",
+				rows: telemetry([{ iface: "usb0", weight: 100, bps: 0 }]),
+			},
+		});
+		expect(screen.getByRole("status").textContent?.trim()).toBe(
+			en.live.glance.linkNoData,
+		);
+		expect(container.querySelector("[data-testid=link-standby]")).toBeNull();
+	});
+
+	it("a stale snapshot shows no Standby badge", () => {
+		const { container } = render(LiveGlance, {
+			props: {
+				feed: "stale",
+				rows: telemetry([
+					{ iface: "usb0", weight: 50, bps: 3_000_000 },
+					{ iface: "wlan0", weight: 50, bps: 0 },
+				]),
+			},
+		});
+		expect(container.querySelector("[data-testid=link-standby]")).toBeNull();
 	});
 
 	it("keeps a single intelligible rate for screen readers", () => {
