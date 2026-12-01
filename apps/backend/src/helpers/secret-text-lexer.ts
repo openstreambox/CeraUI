@@ -145,6 +145,40 @@ function tokenQuote(text: string, index: number): string | undefined {
 }
 
 /**
+ * Where a value opened by an escaped quote (`\\"`) ends, read at that escaping
+ * level: a run of k backslashes before a quote decodes to (k - 1) / 2
+ * backslashes and a quote when k is odd, and that quote closes the value only
+ * when it isn't itself escaped, so `\\\\\\"` (an escaped quote inside the
+ * value) doesn't end it. An even run means the outer string ended there, and so
+ * does the value, cut off. `end` is past the closing `\\"` when `closed`.
+ */
+function escapedQuoteClose(
+	text: string,
+	from: number,
+): { readonly end: number; readonly closed: boolean } {
+	let index = from;
+	while (index < text.length) {
+		const char = text[index];
+		if (char === '"') return { end: index, closed: false };
+		if (char !== "\\") {
+			index++;
+			continue;
+		}
+		let run = 0;
+		while (text[index + run] === "\\") run++;
+		const after = index + run;
+		if (text[after] === '"') {
+			if (run % 2 === 0) return { end: after, closed: false };
+			if (((run - 1) / 2) % 2 === 0) return { end: after + 1, closed: true };
+			index = after + 1;
+			continue;
+		}
+		index = after + (after < text.length ? 1 : 0);
+	}
+	return { end: text.length, closed: false };
+}
+
+/**
  * Whether the character at `at` ends an unquoted `key=` value: whitespace,
  * `#` in a URI, or an `&` that starts the next `name=` assignment. An `&` that
  * doesn't (an HTML entity such as `&#45;`, a literal ampersand) stays in the
@@ -172,15 +206,25 @@ function readAssignment(
 	const marker = rules.marker(key);
 	const delimiter = { test: (at: number) => endsValue(text, at, uri) };
 	// A value quoted with escaped quotes (`key=\"one two\"`, prose inside a
-	// string the record was not split from) runs to its escaped closing quote.
+	// string the record was not split from) runs to its escaped closing quote,
+	// read with the escapes of that level; in a URI it then runs on to the
+	// next delimiter, as an ordinary quoted URI value does.
 	if (text.startsWith('\\"', start)) {
-		const close = text.indexOf('\\"', start + 2);
-		const end = close === -1 ? text.length : close + 2;
-		const content = text.slice(start + 2, close === -1 ? end : close);
-		if (close !== -1 && MASKED_VALUE.test(content)) return end;
+		const close = escapedQuoteClose(text, start + 2);
+		let end = close.end;
+		if (uri && close.closed)
+			while (end < text.length && !delimiter.test(end)) end++;
+		const content = text.slice(start + 2, close.closed ? close.end - 2 : end);
+		if (close.closed && end === close.end && MASKED_VALUE.test(content))
+			return end;
 		spans.push({
 			...sourceOf(view, start, end),
-			marker: close === -1 ? `\\"${marker}` : `\\"${marker}\\"`,
+			marker:
+				close.closed && end === close.end
+					? `\\"${marker}\\"`
+					: close.closed
+						? marker
+						: `\\"${marker}`,
 		});
 		return end;
 	}
@@ -224,6 +268,17 @@ function readAssignment(
 	return end;
 }
 
+/** `name` with its percent escapes decoded, or as it is when they don't decode. */
+function percentDecoded(name: string): string {
+	if (!name.includes("%")) return name;
+	try {
+		return decodeURIComponent(name);
+	} catch (error) {
+		if (!(error instanceof URIError)) throw error;
+		return name;
+	}
+}
+
 /**
  * The secret key `name` names, if any: the name itself, or its last dotted
  * segment (`cfg.streamid`, `wifi.psk`), which is the field the value belongs to.
@@ -252,11 +307,12 @@ function readView(
 	while (index < text.length) {
 		if (text[index] === "=" && assignments) {
 			let keyStart = index;
-			while (keyStart > 0 && /[\w.-]/.test(text.charAt(keyStart - 1)))
+			while (keyStart > 0 && /[\w.%-]/.test(text.charAt(keyStart - 1)))
 				keyStart--;
 			// A key right after an escape such as `\n` (a split message's serialized
-			// line break) doesn't include the escape's letter.
-			const raw = text.slice(keyStart, index);
+			// line break) doesn't include the escape's letter, and a
+			// percent-encoded name (`%70sk`) is read decoded.
+			const raw = percentDecoded(text.slice(keyStart, index));
 			const key =
 				text.charAt(keyStart - 1) === "\\" && /^[nrtbf]./.test(raw)
 					? (secretKey(rules, raw) ?? secretKey(rules, raw.slice(1)))

@@ -164,6 +164,24 @@ describe("secret text lexer", () => {
 		);
 	});
 
+	test("an escaped quote inside an escaped-quoted value doesn't end it", () => {
+		const out = mask(String.raw`cfg ssh_pass=\"head\\\"fixture-tail\" end`);
+		expect(out).not.toContain("fixture-tail");
+		expect(out).toEndWith(" end");
+	});
+
+	test("an escaped-quoted URI value runs on to the next parameter", () => {
+		expect(
+			mask(String.raw`srt://f?token=\"head\"fixture-tail&mode=caller`),
+		).toBe("srt://f?token=[M]&mode=caller");
+	});
+
+	test("a percent-encoded parameter name is read decoded", () => {
+		expect(mask("srt://f?token=fixture-v&%70sk=fixture-tail x")).toBe(
+			"srt://f?token=[M]&%70sk=[M] x",
+		);
+	});
+
 	test("JSON-only rules leave key= assignments to the caller", () => {
 		const jsonOnly = { ...RULES, assignments: false };
 		expect(

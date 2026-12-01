@@ -105,3 +105,17 @@ test("two keys' values widened over one held value are one span", () => {
 		expect(result.redactions).toBe(1);
 	}
 });
+
+test("the lexer's escaped and encoded forms reach both downloads", () => {
+	const redactor = buildRedactor([]);
+	for (const line of [
+		String.raw`cfg ssh_pass=\"head\\\"fixture-tail\" end`,
+		String.raw`srt://f?token=\"head\"fixture-tail&mode=caller`,
+		"srt://f?token=fixture-v&%70sk=fixture-tail x",
+	]) {
+		expect(redactor.keys(line).text).not.toContain("fixture-tail");
+		expect(redactor.text(line, undefined, { keys: true }).text).not.toContain(
+			"fixture-tail",
+		);
+	}
+});

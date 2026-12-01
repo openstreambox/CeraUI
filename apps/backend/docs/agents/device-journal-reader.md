@@ -94,7 +94,9 @@ Accepted, all over-masking or failing closed rather than leaking: a key right
 after `\n`, `\t` or another escape letter is read without that letter, so a
 literal path such as `C:\npsk=x` has its `x` masked exactly like a split
 message's serialized line break; literal text that only looks escaped
-(`path=\"C:\\qpsk=x\"`) can have a value masked after decoding; and a held
+(`path=\"C:\\qpsk=x\"`) can have a value masked after decoding; a line whose
+secret value is itself a stream-ID label word (`ssh_pass=streamid mode=x`) is
+blanked whole by the labelled-line rule; and a held
 secret whose value is literally a marker word (`REDACTED`) makes the bundle
 refuse with `collision` once any marker is written.
 Classifier fields `messageId`, `unitField` and `pid` stay internal;
