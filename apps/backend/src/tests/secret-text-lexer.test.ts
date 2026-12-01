@@ -101,6 +101,18 @@ describe("secret text lexer", () => {
 		expect(mask(plain)).toBe(plain);
 	});
 
+	test("a fragment five escaping levels deep is still read", () => {
+		let fragment = `"ssh_pass":"${SECRET}"}`;
+		for (let level = 0; level < 5; level++)
+			fragment = JSON.stringify(fragment).slice(1, -1);
+		expect(mask(fragment)).not.toContain(SECRET.slice(0, 6));
+	});
+
+	test("an escaped quote without an escaped key is no fragment", () => {
+		const text = String.raw`path=C:\npsk=ready label=\"OK\" done`;
+		expect(mask(text)).toBe(text);
+	});
+
 	test("JSON-only rules leave key= assignments to the caller", () => {
 		const jsonOnly = { ...RULES, assignments: false };
 		expect(

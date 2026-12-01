@@ -64,23 +64,28 @@ interface Redactor {
 	known(value: string): { readonly text: string; readonly redactions: number };
 	/**
 	 * Values of secret keys in a journal message (JSON fields, URI and prose
-	 * `key=` assignments, at any depth), found on the original text before any
-	 * other rule rewrites it, so a value an older build logged stays out even
-	 * when it is no longer held. A value that is exactly one held secret keeps
-	 * that secret's typed marker. SRT passphrase fields are left to
-	 * {@link known} and {@link text}, which mask them with their own marker.
+	 * `key=` assignments, at any depth), found on the original text, so a value
+	 * an older build logged stays out even when it is no longer held. A value
+	 * that is exactly one held secret, or a key's value widened over a held
+	 * secret that crosses it, gets that secret's typed marker; SRT passphrase
+	 * fields get theirs. The export applies this before `known`; the bundle
+	 * passes `{ keys: true }` to `text` instead, which merges these spans with
+	 * its other matches on the same original text.
 	 */
 	keys(value: string): { readonly text: string; readonly redactions: number };
 	text(
 		value: string,
 		exempt?: { readonly boot: TextSpan; readonly numeric?: TextSpan },
+		options?: { readonly keys?: boolean },
 	): { readonly text: string; readonly redactions: number };
 }
 
-/** Secret keys in journal message text; SRT passphrase fields have their own rules here. */
+const PASSPHRASE_MARKER = "[REDACTED:srt_passphrase]";
+
+/** Secret keys in journal message text; SRT passphrase fields keep their typed marker. */
 const MESSAGE_KEY_RULES: SecretTextRules = {
-	isSecretKey: (key) => isSensitiveKey(key) && !/passphrase/i.test(key),
-	marker: () => REDACTED,
+	isSecretKey: isSensitiveKey,
+	marker: (key) => (/passphrase/i.test(key) ? PASSPHRASE_MARKER : REDACTED),
 };
 
 export function buildRedactor(
@@ -140,6 +145,49 @@ export function buildRedactor(
 			id.replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-"),
 		]);
 	// A lookahead visits each start so overlapping IDs reach the span merger.
+	/** Held matches on `value`, with their typed markers. */
+	const heldSpans = (value: string) =>
+		exact === null
+			? []
+			: [...value.matchAll(exact)].map((match) => ({
+					start: match.index,
+					end: match.index + match[0].length,
+					marker: literals.get(percentCase(match[0])) ?? REDACTED,
+				}));
+	/**
+	 * Secret-key value spans on the original `value`, each widened over any held
+	 * value that crosses its edge; the marker is the held secret's typed one when
+	 * the value (or the widened range) is exactly one held value.
+	 */
+	const keySpans = (value: string) => {
+		const held = heldSpans(value);
+		return secretValueSpans(value, MESSAGE_KEY_RULES).map((span) => {
+			let { start, end } = span;
+			const source = value.slice(start, end);
+			const quote = /^(?:\\*"|')/.exec(source)?.[0] ?? "";
+			const inner = {
+				start: start + quote.length,
+				end: quote && source.endsWith(quote) ? end - quote.length : end,
+			};
+			const same = (range: { start: number; end: number }) =>
+				held.find(
+					(match) => match.start === range.start && match.end === range.end,
+				);
+			const whole = same(inner);
+			let marker = whole
+				? span.marker.replace(/\[REDACTED(?::[a-z0-9_]+)?\]/, whole.marker)
+				: span.marker;
+			let widened = false;
+			for (const match of held)
+				if (match.start < end && match.end > start) {
+					if (match.start < start || match.end > end) widened = true;
+					start = Math.min(start, match.start);
+					end = Math.max(end, match.end);
+				}
+			if (widened) marker = same({ start, end })?.marker ?? REDACTED;
+			return { start, end, marker };
+		});
+	};
 	const exactBoot = bootForms.length
 		? new RegExp(`(?=(${bootForms.join("|")}))`, "gi")
 		: null;
@@ -151,42 +199,17 @@ export function buildRedactor(
 			if (exact.test(String(value))) throw new BundleReadError("collision");
 		},
 		keys(value: string) {
-			const spans = secretValueSpans(value, MESSAGE_KEY_RULES);
-			if (spans.length === 0) return { text: value, redactions: 0 };
-			const held =
-				exact === null
-					? []
-					: [...value.matchAll(exact)].map((match) => ({
-							start: match.index,
-							end: match.index + match[0].length,
-							marker: literals.get(percentCase(match[0])) ?? REDACTED,
-						}));
 			let text = "";
 			let position = 0;
-			for (const span of spans) {
-				let { start, end } = span;
-				let marker = span.marker;
-				const source = value.slice(start, end);
-				const quote = /^(?:\\*"|')/.exec(source)?.[0] ?? "";
-				const content = {
-					start: start + quote.length,
-					end: source.endsWith(quote) && quote ? end - quote.length : end,
-				};
-				const whole = held.find(
-					(match) => match.start === content.start && match.end === content.end,
-				);
-				if (whole) marker = marker.replace(REDACTED, whole.marker);
-				// A held value that crosses the span's edge is masked with it whole.
-				for (const match of held)
-					if (match.start < end && match.end > start) {
-						start = Math.min(start, match.start);
-						end = Math.max(end, match.end);
-					}
-				start = Math.max(start, position);
-				text += value.slice(position, start) + marker;
-				position = Math.max(position, end);
+			let redactions = 0;
+			for (const span of keySpans(value)) {
+				if (span.end <= position) continue;
+				const start = Math.max(span.start, position);
+				text += value.slice(position, start) + span.marker;
+				position = span.end;
+				redactions++;
 			}
-			return { text: text + value.slice(position), redactions: spans.length };
+			return { text: text + value.slice(position), redactions };
 		},
 		known(value: string) {
 			let redactions = 0;
@@ -205,12 +228,13 @@ export function buildRedactor(
 				});
 			return { text, redactions };
 		},
-		text(value: string, exempt) {
+		text(value: string, exempt, options) {
 			const spans: Array<{
 				start: number;
 				end: number;
 				marker: string;
 				known: boolean;
+				named?: boolean;
 			}> = [];
 			if (exact !== null) {
 				for (const match of value.matchAll(exact))
@@ -351,13 +375,31 @@ export function buildRedactor(
 				() => "[REDACTED:token]",
 			);
 			for (const pattern of NAMED_PASSPHRASES) mask(pattern, namedPassphrase);
-			spans.sort((a, b) => a.start - b.start);
+			// Secret keys, found on the same original text as every match above.
+			if (options?.keys)
+				for (const span of keySpans(value))
+					spans.push({ ...span, known: false, named: true });
+			spans.sort((a, b) => a.start - b.start || b.end - a.end);
 			const merged: typeof spans = [];
 			for (const span of spans) {
 				const previous = merged.at(-1);
 				if (previous && span.start < previous.end) {
+					// A key's value span already chose its marker for what it holds.
+					if (previous.named && span.end <= previous.end) continue;
+					if (
+						span.named &&
+						span.start <= previous.start &&
+						span.end >= previous.end
+					) {
+						merged[merged.length - 1] = { ...span };
+						continue;
+					}
 					previous.end = Math.max(previous.end, span.end);
-					if (span.known && !previous.known) {
+					if (previous.named || span.named) {
+						// A key's value and another match that only partly overlap.
+						previous.marker = REDACTED;
+						previous.named = false;
+					} else if (span.known && !previous.known) {
 						previous.marker = span.marker;
 						previous.known = true;
 					}

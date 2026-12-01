@@ -60,21 +60,31 @@ opening quote went to the previous piece; the text up to its first unescaped
 quote is then read again as that string's content.
 
 - `parseRecord` reads every message's JSON fields with
-  `redactJsonKeyValueText`, SRT passphrase fields left out.
-- The export (`export-redaction.ts`) and the bundle (`bundle-body.ts`) run
-  `Redactor.keys` on each message's original text before their held-value and
-  pattern rules: JSON fields and `key=` assignments of every secret key except
-  SRT passphrases, which keep their typed rules. A value that is exactly one
-  held secret keeps that secret's typed marker, and a held value that crosses a
-  key's value is masked with it.
-- The viewer (query, around, follow) projects with `toViewerEntry`: the full
-  text rule first, then the logger's typed SRT passphrase and stream-id
-  scrubbers. The logger writes in the same order, because the older SRT field
-  patterns can end a value at an escaped quote inside it.
+  `redactJsonKeyValueText`, SRT passphrase fields left out, so a JSON value
+  under a secret key is already the plain marker when a download sees it.
+- The export (`export-redaction.ts`) applies `Redactor.keys` to each message's
+  original text before `known`, unless the held-value rules alone already
+  withhold the whole message (a held value in an encoded form). The bundle
+  (`bundle-body.ts`) passes `{ keys: true }` to `Redactor.text` for messages,
+  which merges the key spans with its other matches (held values, Bearer and
+  identifier patterns) on the same original text. Both cover every secret key:
+  SRT passphrase fields get `[REDACTED:srt_passphrase]`, a `key=` value that is
+  exactly one held secret keeps that secret's typed marker, and a held value
+  that crosses a key's value is masked with it as one span.
+- The viewer (query, around, follow) projects with `toViewerEntry`, which runs
+  the logger's text rules (`redactTextSecrets`). The logger writes with the
+  same function, in this order: held values whole (SRT passphrases, then
+  stream ids), the shared lexer, then the older SRT field patterns, which can
+  end a value at an escaped quote inside it and so only ever see values the
+  lexer already masked.
+- The fragment pass runs only when the text before the first unescaped quote
+  holds an escaped JSON key (`\"name\":` at any level), up to 32 levels.
 
 Not covered: a split piece that starts inside a value, and an object or array
 under a sensitive key in unparsed text. Both are rare at journald's 48 KiB line
-limit.
+limit. A held secret whose value is literally a marker word (`REDACTED`) makes
+the bundle refuse with `collision` once any marker is written; that fails
+closed.
 Classifier fields `messageId`, `unitField` and `pid` stay internal;
 `toLogEntry` removes them at the wire boundary.
 

@@ -3,7 +3,10 @@ import { Writable } from "node:stream";
 import winston from "winston";
 import { isDevelopment } from "../mocks/mock-config.ts";
 import { maskSecretValues, type SecretTextRules } from "./secret-text-lexer.ts";
-import { redactSrtPassphrases } from "./srt-secret-redaction.ts";
+import {
+	redactNamedSrtPassphrases,
+	redactRetainedSrtPassphrases,
+} from "./srt-secret-redaction.ts";
 import { isStreamIdKey, redactStreamIdText } from "./stream-id-secret.ts";
 
 /**
@@ -320,12 +323,6 @@ export function isSensitiveKey(key: string): boolean {
 	);
 }
 
-/**
- * SRT passphrase fields are left to their own typed masking (`redactSrtPassphrases`
- * at write time and in the viewer, the named-passphrase rules of the export and
- * the bundle), which keeps the `[REDACTED:srt_passphrase]` markers and the
- * bundle's counts.
- */
 /** Every secret key, SRT passphrases included: what the logger writes and the viewer shows. */
 const TEXT_RULES: SecretTextRules = {
 	isSecretKey: isSensitiveKey,
@@ -341,6 +338,20 @@ const TEXT_RULES: SecretTextRules = {
  */
 export function redactKeyValueText(text: string): string {
 	return maskSecretValues(text, TEXT_RULES);
+}
+
+/**
+ * Every text rule, in the order that leaves nothing behind: held values whole
+ * first (a held passphrase or stream id with a space in it would otherwise be
+ * cut by the key rules and lose its tail), then the shared lexer, then the
+ * older SRT field patterns, which can end a value at an escaped quote inside
+ * it and so must only ever see values the lexer already masked. The logger
+ * writes with this and the log viewer reads with it.
+ */
+export function redactTextSecrets(text: string): string {
+	return redactNamedSrtPassphrases(
+		redactKeyValueText(redactStreamIdText(redactRetainedSrtPassphrases(text))),
+	);
 }
 
 /**
@@ -483,11 +494,7 @@ function redactValue(value: unknown): unknown {
 		};
 	}
 	if (typeof value === "string") {
-		return looksSecret(value)
-			? REDACTED
-			: // The lexer first: the older SRT field patterns can end a value at an
-				// escaped quote inside it, and would leave the rest for nobody.
-				redactStreamIdText(redactSrtPassphrases(redactKeyValueText(value)));
+		return looksSecret(value) ? REDACTED : redactTextSecrets(value);
 	}
 	if (Array.isArray(value)) {
 		return value.map(redactValue);

@@ -5,11 +5,9 @@ import type { RuntimeConfig } from "../../helpers/config-schemas.ts";
 import {
 	REDACTED,
 	redactJsonKeyValueText,
-	redactKeyValueText,
 	redactSensitiveKeys,
+	redactTextSecrets,
 } from "../../helpers/logger.ts";
-import { redactSrtPassphrases } from "../../helpers/srt-secret-redaction.ts";
-import { redactStreamIdText } from "../../helpers/stream-id-secret.ts";
 import { isSensitiveProcedure } from "../../rpc/rpc-logging.ts";
 import { sourceOfUnit } from "./catalog.ts";
 
@@ -202,14 +200,12 @@ export function toLogEntry(record: RawJournalRecord): LogEntry {
 /**
  * The entry the log viewer shows (query, around, follow). The export and the
  * bundle project records with their own redactors and typed markers; the viewer
- * has no later stage, so the logger's typed SRT passphrase and stream-id
- * scrubbers and the full text rule (URI and prose `key=` assignments too) run
- * here, once per record.
+ * has no later stage, so the logger's text rules (`redactTextSecrets`: held
+ * values, the full key rule with URI and prose assignments, the SRT field
+ * patterns) run here, once per record.
  */
 export function toViewerEntry(record: RawJournalRecord): LogEntry {
 	const entry = toLogEntry(record);
-	const message = clipJournalMessage(
-		redactStreamIdText(redactSrtPassphrases(redactKeyValueText(entry.message))),
-	);
+	const message = clipJournalMessage(redactTextSecrets(entry.message));
 	return message === entry.message ? entry : { ...entry, message };
 }

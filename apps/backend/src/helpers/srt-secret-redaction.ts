@@ -11,6 +11,11 @@ export function setSrtPassphraseRedactionSource(
 
 /** Scrub structured/URI SRT credentials from diagnostic text, including old journal entries. */
 export function redactSrtPassphrases(text: string): string {
+	return redactNamedSrtPassphrases(redactRetainedSrtPassphrases(text));
+}
+
+/** The passphrases held now, in every encoding `secretVariants` knows. */
+export function redactRetainedSrtPassphrases(text: string): string {
 	let result = text;
 	const variants = new Set<string>();
 	for (const value of retainedValues()) {
@@ -20,7 +25,12 @@ export function redactSrtPassphrases(text: string): string {
 	for (const value of [...variants].sort((a, b) => b.length - a.length)) {
 		result = result.replaceAll(value, "[REDACTED]");
 	}
-	return result
+	return result;
+}
+
+/** Passphrase fields by name, whatever their value. */
+export function redactNamedSrtPassphrases(text: string): string {
+	return text
 		.replace(
 			/(\\"(?:srt[_-]?)?passphrase\\"\s*:\s*\\")(?:[^"\\]|\\(?!"))*\\"/gi,
 			'$1[REDACTED]\\"',

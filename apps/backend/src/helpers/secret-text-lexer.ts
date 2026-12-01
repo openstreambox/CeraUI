@@ -293,11 +293,19 @@ export function secretValueSpans(
 	const spans: SecretSpan[] = [];
 	const view = sourceView(input);
 	readView(view, rules, spans);
-	readFragment(view, rules, spans, 0);
+	readFragment(view, rules, spans);
 	return mergeSpans(spans);
 }
 
-const FRAGMENT_MAX_DEPTH = 4;
+/**
+ * Escaping levels a fragment is read through. Each level doubles every
+ * backslash, so 32 levels is far past any record that fits journald's line
+ * limit; the bound only keeps a pathological line from looping.
+ */
+const FRAGMENT_MAX_DEPTH = 32;
+
+/** An escaped JSON key, `\"name\":` at any escaping level, which is what marks a fragment. */
+const ESCAPED_KEY = /\\+"[^"\\]{1,128}\\+"\s*:/;
 
 /** Index of the first quote in `text` that no backslash escapes, or -1. */
 function firstUnescapedQuote(text: string): number {
@@ -310,23 +318,24 @@ function firstUnescapedQuote(text: string): number {
 
 /**
  * A record that journald split can start inside a string whose opening quote
- * went to the previous piece: `\"ssh_pass\":\"…` with nothing before it. The
- * text up to its first unescaped quote is then read once more as that string's
- * content, and so on for each escaping level it still shows.
+ * went to the previous piece: `\"ssh_pass\":\"…` with nothing before it. When
+ * the text up to its first unescaped quote holds an escaped JSON key, that text
+ * is read once more as the string's content, and so on for each escaping level
+ * it still shows. An escaped quote alone (`label=\"OK\"`) is no fragment.
  */
 function readFragment(
 	view: View,
 	rules: SecretTextRules,
 	spans: SecretSpan[],
-	depth: number,
 ): void {
-	if (depth >= FRAGMENT_MAX_DEPTH) return;
-	const close = firstUnescapedQuote(view.text);
-	const head = close === -1 ? view.text : view.text.slice(0, close);
-	if (!head.includes('\\"')) return;
-	const { content } = decodeString(view, -1);
-	readView(content, rules, spans);
-	readFragment(content, rules, spans, depth + 1);
+	let current = view;
+	for (let depth = 0; depth < FRAGMENT_MAX_DEPTH; depth++) {
+		const close = firstUnescapedQuote(current.text);
+		const head = close === -1 ? current.text : current.text.slice(0, close);
+		if (!ESCAPED_KEY.test(head)) return;
+		current = decodeString(current, -1).content;
+		readView(current, rules, spans);
+	}
 }
 
 /** Spans in source order; overlapping ones become one span over both. */

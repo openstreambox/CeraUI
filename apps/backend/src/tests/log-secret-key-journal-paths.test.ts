@@ -176,6 +176,11 @@ beforeEach(() => {
 				MESSAGE: `restart ssh_pass=${staleProsePass} remote_key=${staleProseKey} done`,
 			}),
 			record(10, { MESSAGE: `{"remote_key":"${staleLabelled}"}` }),
+			// The held SSH password in an HTML-entity form: the held-value rules
+			// withhold the whole message, and a key rule first mustn't cut it.
+			record(11, {
+				MESSAGE: `retry ssh_pass=current&#45;ssh-pass-31 done`,
+			}),
 		]),
 	);
 });
@@ -205,8 +210,9 @@ test("the log view export carries no credential an older build logged", async ()
 	for (const secret of leaked) expect(text).not.toContain(secret);
 	// The split record's cut-off value, too.
 	expect(text).not.toContain("stale-remote");
+	expect(text).not.toContain("ssh-pass-31");
 	expect(text).toContain("config loaded");
-	expect(text).toEndWith("# complete: 10 entries\n");
+	expect(text).toEndWith("# complete: 11 entries\n");
 });
 
 test("the support bundle carries no credential an older build logged", async () => {

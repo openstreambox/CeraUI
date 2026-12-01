@@ -46,11 +46,41 @@ test("a held value that is a key's own name doesn't hide the key", () => {
 	expect(redactor.text(keyed).text).not.toContain("fixture-stale-74");
 });
 
-test("SRT passphrase fields are left to their own typed rules", () => {
+test("SRT passphrase fields get their typed marker, at any escaping level", () => {
 	const redactor = buildRedactor([]);
 	const line = 'cfg {"passphrase":"fixture-srt-85"}';
-	expect(redactor.keys(line).text).toBe(line);
-	expect(redactor.known(line).text).toBe(
+	expect(redactor.keys(line).text).toBe(
 		'cfg {"passphrase":"[REDACTED:srt_passphrase]"}',
 	);
+	const deep = JSON.stringify({
+		m: JSON.stringify({ n: JSON.stringify({ passphrase: "fixture-srt-86" }) }),
+	});
+	for (const text of [
+		redactor.keys(deep).text,
+		redactor.text(deep, undefined, { keys: true }).text,
+	])
+		expect(text).not.toContain("fixture-srt-86");
+});
+
+test("a key's value that starts a Bearer token doesn't cut the token's match", () => {
+	const out = buildRedactor([]).text(
+		"token=Bearer fixture-tail-93 end",
+		undefined,
+		{
+			keys: true,
+		},
+	).text;
+	expect(out).not.toContain("fixture-tail-93");
+	expect(out).toEndWith(" end");
+});
+
+test("a held value across two keys is one typed mask, counted once", () => {
+	const redactor = buildRedactor([{ kind: "hotspot", value: "one&token=two" }]);
+	for (const result of [
+		redactor.keys("psk=one&token=two up"),
+		redactor.text("psk=one&token=two up", undefined, { keys: true }),
+	]) {
+		expect(result.text).toBe("psk=[REDACTED:hotspot] up");
+		expect(result.redactions).toBe(1);
+	}
 });

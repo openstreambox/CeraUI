@@ -19,13 +19,14 @@ import {
 	REDACTED,
 	redactKeyValueText,
 } from "../helpers/logger.ts";
+import { setSrtPassphraseRedactionSource } from "../helpers/srt-secret-redaction.ts";
 import {
 	getConfig,
 	getConfigFilePath,
 	loadConfig,
 	setConfigFilePath,
 } from "../modules/config.ts";
-import { parseRecord } from "../modules/device-logs/parse.ts";
+import { parseRecord, toViewerEntry } from "../modules/device-logs/parse.ts";
 import {
 	getSshPasswordHash,
 	setSshPasswordHash,
@@ -243,6 +244,29 @@ describe("write time: the shared lexer runs before the older SRT patterns", () =
 		const out = logRedact({ note }) as { note: string };
 		expect(out.note).not.toContain(SRT_PASSPHRASE);
 		expect(out.note).not.toContain("-tail");
+	});
+
+	test("a held passphrase with a space is masked whole, written and viewed", () => {
+		const previous = setSrtPassphraseRedactionSource(() => [
+			"fixture held tail",
+		]);
+		try {
+			const out = logRedact({
+				note: "start passphrase=fixture held tail now",
+			}) as { note: string };
+			expect(out.note).not.toContain("held tail");
+			expect(out.note).toEndWith(" now");
+			const record = parseRecord(
+				journalObject({
+					_SYSTEMD_UNIT: "srtla.service",
+					MESSAGE: "start passphrase=fixture held tail now",
+				}),
+			);
+			if (!record) throw new Error("fixture record");
+			expect(toViewerEntry(record).message).not.toContain("held tail");
+		} finally {
+			setSrtPassphraseRedactionSource(previous);
+		}
 	});
 
 	test("a passphrase field the older patterns don't name is masked", () => {
