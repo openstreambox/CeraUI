@@ -13,6 +13,7 @@ import {
 	X,
 	Y,
 } from "../../../tests/helpers/steer-rig.ts";
+import { ssidKey } from "./steer-candidates.ts";
 import {
 	FLAG_OFF_MS,
 	ownedLeft,
@@ -39,7 +40,7 @@ async function radiosOf(r: Rig): Promise<RunnerRadio[] | null> {
 			id: x.identity.ifname,
 			identity: x.identity,
 			conn: x.activeConnection,
-			ssid: x.ssid,
+			ssid: ssidKey(x.ssid),
 		})) ?? null
 	);
 }

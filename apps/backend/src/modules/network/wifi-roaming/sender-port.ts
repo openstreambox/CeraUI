@@ -167,8 +167,18 @@ export function createSenderPort(deps: SenderPortDeps): SenderPort {
 	let view: SenderView = UNKNOWN;
 	let closed = false;
 
-	const drop = () => {
+	/** The sender the last reply came from. */
+	let repliedBy: string | null = null;
+
+	/** Says once that the sender which last replied is not the owned one now. */
+	const noteOwner = () => {
+		if (repliedBy === null || deps.owner()?.lifetime === repliedBy) return;
+		repliedBy = null;
 		deps.reply?.(null);
+	};
+
+	const drop = () => {
+		noteOwner();
 		client?.close();
 		client = null;
 		clientLifetime = null;
@@ -185,6 +195,7 @@ export function createSenderPort(deps: SenderPortDeps): SenderPort {
 
 	const read = async () => {
 		try {
+			noteOwner();
 			const owner = deps.owner();
 			if (!owner) {
 				drop();
@@ -231,6 +242,7 @@ export function createSenderPort(deps: SenderPortDeps): SenderPort {
 				drop();
 				return;
 			}
+			repliedBy = clientLifetime;
 			deps.reply?.(stats);
 			const print = fingerprint(stats);
 			const at = print === lastPrint && lastAt !== null ? lastAt : deps.now();

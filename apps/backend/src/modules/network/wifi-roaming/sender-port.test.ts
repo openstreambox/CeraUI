@@ -108,14 +108,39 @@ describe("the sender read port", () => {
 		state.replies.push(first);
 		await port.poll();
 		expect(state.passed).toEqual([first]);
-		// No answer, then no owned sender.
+		// One read without an answer says nothing about the sender.
 		await port.poll();
-		expect(state.passed).toEqual([first, null]);
+		expect(state.passed).toEqual([first]);
+		state.reachable = false;
+		await port.poll();
+		expect(state.passed).toEqual([first]);
+		// No owned sender, said once.
 		state.owner = null;
 		state.replies.push(first);
 		await port.poll();
-		expect(state.passed.at(-1)).toBeNull();
-		expect(state.passed).not.toContain(undefined);
+		await port.poll();
+		expect(state.passed).toEqual([first, null]);
+	});
+
+	test("another sender is never mistaken for the one before", async () => {
+		const { state, port } = fake();
+		const first = stats([link()]);
+		const second = stats([link()]);
+		state.replies.push(first);
+		await port.poll();
+		// Replaced while the connection was already lost.
+		await port.poll();
+		state.owner = { ...OWNER, lifetime: "another" };
+		state.replies.push(second);
+		await port.poll();
+		expect(state.passed).toEqual([first, null, second]);
+		// And replaced during a read.
+		state.statsGate = Promise.resolve().then(() => {
+			state.owner = { ...OWNER, lifetime: "a third" };
+		});
+		state.replies.push(stats([link()]));
+		await port.poll();
+		expect(state.passed).toEqual([first, null, second, null]);
 	});
 
 	test("a reply read while the owned sender changed is not passed on", async () => {

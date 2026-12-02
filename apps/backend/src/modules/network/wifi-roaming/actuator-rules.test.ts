@@ -39,6 +39,7 @@ import {
 	serializeOwned,
 	settingsBssid,
 	settingsUserData,
+	settingsWifi,
 	singleAssociation,
 } from "./actuator-rules.ts";
 
@@ -657,5 +658,65 @@ describe("the owned file", () => {
 				}),
 			),
 		).toBeNull();
+	});
+});
+
+describe("the network an applied connection is for", () => {
+	const wifi = (
+		props: [string, ReturnType<typeof variant>][],
+		security: [string, ReturnType<typeof variant>][] = [],
+		extra: Settings = [],
+	): Settings => [
+		["802-11-wireless", props],
+		["802-11-wireless-security", security],
+		...extra,
+	];
+
+	test("its SSID bytes, band, channel and key management", () => {
+		const ssid = new Uint8Array([0xff, 0x00, 0x41]);
+		expect(
+			settingsWifi(
+				wifi(
+					[
+						["ssid", variant("ay", ssid)],
+						["band", variant("s", "a")],
+						["channel", variant("u", 36)],
+					],
+					[["key-mgmt", variant("s", "sae")]],
+				),
+			),
+		).toEqual({ ssid, band: "a", channel: 36, keyMgmt: "sae", eap: false });
+		expect(settingsWifi(wifi([["band", variant("s", "bg")]])).band).toBe("bg");
+	});
+
+	test("what is unset or of no use reads as unset", () => {
+		const unset = {
+			ssid: new Uint8Array(),
+			band: null,
+			channel: null,
+			keyMgmt: "",
+			eap: false,
+		};
+		expect(settingsWifi([])).toEqual(unset);
+		expect(
+			settingsWifi(
+				wifi([
+					["band", variant("s", "x")],
+					["channel", variant("u", 0)],
+				]),
+			),
+		).toEqual(unset);
+	});
+
+	test("enterprise authentication, by its key management or its setting", () => {
+		for (const k of ["wpa-eap", "wpa-eap-suite-b-192", "ieee8021x"])
+			expect(settingsWifi(wifi([], [["key-mgmt", variant("s", k)]])).eap).toBe(
+				true,
+			);
+		expect(settingsWifi(wifi([], [], [["802-1x", []]])).eap).toBe(true);
+		for (const k of ["wpa-psk", "sae", "owe", "none"])
+			expect(settingsWifi(wifi([], [["key-mgmt", variant("s", k)]])).eap).toBe(
+				false,
+			);
 	});
 });

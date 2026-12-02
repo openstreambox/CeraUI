@@ -175,6 +175,17 @@ export function deliversNow(
 	return linksOn(r, iface).some((l) => delivers(l, now - r.sampledMs));
 }
 
+/** Originals the links on `iface` sent over the shortest receipt window. */
+export function sentOn(history: ReportHistory, iface: string): number {
+	const start = history.before(RECEIPT_MIN_MS);
+	const end = history.newest;
+	if (start === undefined || end === undefined) return 0;
+	return linksOn(end, iface).reduce(
+		(sum, l) => sum + (deltaOn(start, l)?.sent ?? 0),
+		0,
+	);
+}
+
 export type StreamState = "streaming" | "idle" | "unavailable";
 
 export function streamState(
@@ -621,7 +632,8 @@ export function nothingDelivers(
 		sent += d.sent;
 	}
 	if (sent < OUTAGE_SENT) return null;
-	return { ...triggerOf(end, membership), sinceMs: start.sampledMs };
+	// What was sent and what was confirmed count from the same moment.
+	return { ...triggerOf(start, membership), sinceMs: start.sampledMs };
 }
 
 /** A probe by `mover`, or the setup lock before it, may be sent now. */

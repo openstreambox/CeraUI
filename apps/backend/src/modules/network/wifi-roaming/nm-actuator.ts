@@ -92,7 +92,7 @@ import {
 	type SentWrite,
 	sameInstance,
 	serializeOwned,
-	settingsSsid,
+	settingsWifi,
 	takenOver,
 	type WriteRefusal,
 	type WriteRequest,
@@ -155,6 +155,13 @@ const NM_STATE_ACTIVATED = 100;
 const NM_ACTIVE_ACTIVATED = 2;
 const NM_DEVICE_TYPE_WIFI = 2;
 const NM_802_11_MODE_INFRA = 2;
+/** `NM_802_11_AP_FLAGS_PRIVACY`. */
+const AP_FLAG_PRIVACY = 0x1;
+/** How the bus answers for an object that has gone. */
+const OBJECT_GONE: ReadonlySet<string> = new Set([
+	"org.freedesktop.DBus.Error.UnknownObject",
+	"org.freedesktop.DBus.Error.UnknownMethod",
+]);
 
 // ─── Values ──────────────────────────────────────────────────────────────────
 
@@ -304,6 +311,11 @@ export interface AccessPointRead {
 	readonly path: string;
 	readonly bssid: string;
 	readonly ssid: Uint8Array;
+	readonly security: {
+		readonly wpaFlags: number;
+		readonly rsnFlags: number;
+		readonly privacy: boolean;
+	};
 	readonly strength: number;
 	readonly frequency: number;
 	/** CLOCK_BOOTTIME s of the last sighting, -1 never. */
@@ -314,8 +326,8 @@ export interface AccessPointRead {
 export interface WifiRadio {
 	readonly identity: RadioIdentity;
 	readonly activeConnection: string;
-	/** The SSID of its applied connection, as text; "" without one. */
-	readonly ssid: string;
+	/** The SSID of its applied connection; empty without one. */
+	readonly ssid: Uint8Array;
 }
 
 export type Runner = (
@@ -464,6 +476,8 @@ export interface NmActuator {
 	/** The wrong-version probe, only on an `ACTIVATED` station. */
 	probe(s: Station): Promise<ProbeAnswer>;
 	accessPoints(s: Station): Promise<AccessPointRead[] | null>;
+	/** `LastScan`: CLOCK_BOOTTIME ms of the last finished scan, -1 never. */
+	lastScan(s: Station): Promise<number | null>;
 	/** Every activated Wi-Fi station radio; null when they cannot be read. */
 	wifiRadios(): Promise<WifiRadio[] | null>;
 	requestScan(
@@ -489,7 +503,7 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 	let tickSeq = 0;
 	/** device → the write between its send and its provenance read. */
 	const barrier = new Map<string, PendingWrite>();
-	const lastScan = new Map<string, number>();
+	const scannedAt = new Map<string, number>();
 
 	// A new connection may reach a new daemon under the old unique name:
 	// every binding ends until the next bind reads the instance again.
@@ -578,7 +592,7 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 		}
 		if (known === null || !sameInstance(known, next)) {
 			barrier.clear();
-			lastScan.clear();
+			scannedAt.clear();
 		}
 		nm = next;
 		known = next;
@@ -1263,10 +1277,32 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 				out.push({
 					identity: { ifname, ifindex, permMac },
 					activeConnection,
-					ssid: settingsSsid(a.value.settings),
+					ssid: settingsWifi(a.value.settings).ssid,
 				});
 			}
 			return out;
+		} catch {
+			return null;
+		}
+	}
+
+	/** An access point's properties, null when it has left the list since. */
+	async function accessPoint(at: string, path: string) {
+		try {
+			return await getAll(at, path, NM_ACCESS_POINT);
+		} catch (e) {
+			if (OBJECT_GONE.has(dbusErrorParts(e)?.name ?? "")) return null;
+			throw e;
+		}
+	}
+
+	async function lastScan(s: Station): Promise<number | null> {
+		if (!stillBound(s)) return null;
+		try {
+			const x = asBigint(
+				await get(s.nm.name, s.device, NM_WIRELESS, "LastScan"),
+			);
+			return stillBound(s) && x !== null ? Number(x) : null;
 		} catch {
 			return null;
 		}
@@ -1280,7 +1316,8 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 			);
 			const out: AccessPointRead[] = [];
 			for (const path of paths) {
-				const ap = await getAll(s.nm.name, path, NM_ACCESS_POINT);
+				const ap = await accessPoint(s.nm.name, path);
+				if (ap === null) continue;
 				const bssid = normalizeBssid(asString(ap.get("HwAddress")));
 				const ssid = ap.get("Ssid");
 				if (bssid === null || !(ssid instanceof Uint8Array)) continue;
@@ -1292,6 +1329,11 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 					path,
 					bssid,
 					ssid,
+					security: {
+						wpaFlags: num("WpaFlags"),
+						rsnFlags: num("RsnFlags"),
+						privacy: (num("Flags") & AP_FLAG_PRIVACY) !== 0,
+					},
 					strength: num("Strength"),
 					frequency: num("Frequency"),
 					lastSeen: num("LastSeen"),
@@ -1311,9 +1353,9 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 			return "refused";
 		const now = deps.boottimeMs();
 		if (now === undefined) return "refused";
-		const last = lastScan.get(s.device);
+		const last = scannedAt.get(s.device);
 		if (last !== undefined && now - last < SCAN_SPACING_MS) return "spacing";
-		lastScan.set(s.device, now);
+		scannedAt.set(s.device, now);
 		try {
 			await call("scan", s.nm.name, s.device, "a{sv}", [
 				[["ssids", variant("aay", [ssid])]],
@@ -1384,6 +1426,7 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 		held,
 		probe,
 		accessPoints,
+		lastScan,
 		wifiRadios,
 		requestScan,
 		dispose() {

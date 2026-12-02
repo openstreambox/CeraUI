@@ -15,6 +15,7 @@ import {
 	receiptReportOf,
 	rescueFence,
 	type SteerReport,
+	sentOn,
 	setupLockFence,
 	streamState,
 } from "./steer-receipt.ts";
@@ -175,6 +176,34 @@ describe("stream state (G10b)", () => {
 		expect(streamState("streaming", undefined, END)).toBe("unavailable");
 		expect(streamState("starting", r(END), END)).toBe("streaming");
 		expect(streamState("idle", undefined, END)).toBe("idle");
+	});
+});
+
+describe("what a radio's links carried lately", () => {
+	test("counts the last 3 s, both address families, one interface", () => {
+		const h = history(series(20, END, CARRY));
+		expect(sentOn(h, "wlanA")).toBe(60);
+		expect(sentOn(h, "wlanB")).toBe(540);
+		expect(sentOn(h, "usb0")).toBe(0);
+		const two = history(
+			series(20, END, [
+				{ iface: "wlanA", sent: 20 },
+				{ iface: "wlanA", sent: 5, ip: "2001:db8::1" },
+			]),
+		);
+		expect(sentOn(two, "wlanA")).toBe(75);
+	});
+
+	test("without 3 s of reports, or across a rebuilt link, it is 0", () => {
+		expect(sentOn(new ReportHistory(), "wlanA")).toBe(0);
+		expect(sentOn(history(series(2, END, CARRY)), "wlanA")).toBe(0);
+		const rebuilt = series(20, END, CARRY);
+		const last = rebuilt.at(-1) as SteerReport;
+		rebuilt[19] = {
+			...last,
+			links: last.links.map((l) => ({ ...l, incarnation: 2 })),
+		};
+		expect(sentOn(history(rebuilt), "wlanA")).toBe(0);
 	});
 });
 

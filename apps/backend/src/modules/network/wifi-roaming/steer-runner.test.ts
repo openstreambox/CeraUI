@@ -328,6 +328,7 @@ describe("a move", () => {
 		await r.offer(moveOf(r));
 		await r.run(300);
 		expect(r.ended()).toEqual(["not-committed"]);
+		expect(r.policy.holds.active()).toMatchObject([{ net: "net", bssid: X }]);
 		await r.offer(r.intent("lifetime", "clear", "wlan0", null));
 		await r.run(600);
 		expect(r.lock("wlan0")).toBeNull();
@@ -819,6 +820,25 @@ describe("clears", () => {
 		await r.run(600);
 		expect(r.lock("wlan1")).toBe(X);
 		expect(r.ended()).toEqual(["not-committed"]);
+	});
+
+	test("a move refused because someone else wrote first holds nothing against the access point", async () => {
+		const r = await readyToMove();
+		await r.locked("wlan0");
+		r.round();
+		r.nm.afterEach = (c) => {
+			if (c.member === "Reapply" && c.path === r.counter.path) {
+				r.nm.afterEach = null;
+				r.nm.operatorReapply(r.r0, (s) => withBssid(s, Y));
+			}
+		};
+		await r.offer(moveOf(r));
+		await r.run(600);
+		expect(r.last("ended")).toMatchObject({
+			ending: "not-committed",
+			refused: "version-mismatch",
+		});
+		expect(r.policy.holds.active()).toEqual([]);
 	});
 
 	test("the client refuses is final: nothing more is written", async () => {
