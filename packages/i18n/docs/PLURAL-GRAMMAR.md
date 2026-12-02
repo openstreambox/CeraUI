@@ -226,8 +226,7 @@ params (so the fixture shows `<network>` rather than the literal), because the
 oracle's contract is "same key + same params ⇒ same output" and that choice is
 strictly more discriminating: it proves the param survives conversion. The
 underlying copy defect is **out of scope** for the migration — fix it in a
-translation PR, not here. (`wifiSelector.dialog.connectTo` has since been
-removed as unused; `availableNetworks` remains.)
+translation PR, not here.
 
 ---
 

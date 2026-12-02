@@ -247,6 +247,12 @@ budgets are unchanged by this step: a lower baseline is set only by the build
 that measures it. The per-key cost (about 172 B gzip per key across ten
 locales here) is unchanged, so the entry stays open.
 
+**2026-12-02: upstream catalog entries restored.**
+155 of those keys and their applicable fixtures are back. Keeping the upstream
+text and order avoids repeated catalog conflicts when integrating upstream
+translation edits. The four keys that were only in the fork stay removed.
+The per-key catalog size debt stays open.
+
 **2026-11-24: Start-refusal actions (#662), approved cap increase.** Hosted
 main `2475ec5e` measured **1,284,506 B total SPA gzip / 1,484,302 B precache**;
 `efbdcee5` measured **1,287,597 B / 1,487,396 B**, adding **3,091 B / 3,094 B**.
