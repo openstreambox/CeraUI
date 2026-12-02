@@ -111,6 +111,11 @@ export class UplinkSteeringApplier {
 		try {
 			const recoveredRoutes =
 				previous === undefined ? await this.#deps.discoverRoutes() : [];
+			const recoveredPolicyExclusions = recoveredRoutes.filter(
+				(route) =>
+					next.routes.some((candidate) => candidate.mark === route.mark) &&
+					!next.uplinks.some((uplink) => uplink.mark === route.mark),
+			);
 			const staleRecoveredRoutes = recoveredRoutePlans(
 				recoveredRoutes,
 				next.routes,
@@ -127,6 +132,33 @@ export class UplinkSteeringApplier {
 				previous?.routes ?? [],
 				next.routes,
 			);
+			// Policy exclusions retire client conntracks while retaining all
+			// healthy route support, including host source-routing rules.
+			const excluded =
+				previous?.uplinks.filter(
+					(uplink) =>
+						!next.uplinks.some((u) => u.mark === uplink.mark) &&
+						!removedRoutes.some((route) => route.mark === uplink.mark),
+				) ?? [];
+			if (excluded.length > 0 && previous !== undefined) {
+				await this.#deps.applyRuleset(
+					buildShareRuleset({
+						clientZones: next.clientZones,
+						uplinks: [
+							...next.uplinks,
+							...excluded.map((u) => ({ ...u, selectable: false, weight: 0 })),
+						],
+					}),
+					"reload",
+				);
+				for (const uplink of excluded) {
+					await this.#deps.flushConntrack(uplink.mark);
+					this.#deps.publishFlowsReset({
+						iface: uplink.ifname,
+						linkId: uplink.identity,
+					});
+				}
+			}
 			if (removedRoutes.length > 0 && !canRestorePrevious()) {
 				// No authorized transition exists; publish next before retiring stale support.
 				deferredRoutes = removedRoutes;
@@ -192,6 +224,8 @@ export class UplinkSteeringApplier {
 				} else {
 					stateCommitted = true;
 				}
+				for (const route of recoveredPolicyExclusions)
+					await this.#deps.flushConntrack(route.mark);
 				await this.#retireStaleRoutes(staleRecoveredRoutes);
 				if (!wasActive)
 					await interfaceEffect(current, () =>
