@@ -497,7 +497,9 @@ describe("a link that is taken out first", () => {
 			};
 		}
 		expect(s.status().notSent).toMatchObject({ why: "no-session" });
-		expect(b.polls).toBe(0);
+		// Asked for a fresh sample before the mark; every 250 ms would be 96.
+		expect(b.polls).toBeGreaterThan(0);
+		expect(b.polls).toBeLessThan(30);
 	});
 });
 

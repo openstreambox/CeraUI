@@ -242,6 +242,64 @@ describe("what the rules are given", () => {
 		expect(on.every(([, , now]) => now - at >= 1_000)).toBe(true);
 	});
 
+	test("and only what was confirmed since it is there", async () => {
+		for (const [assoc, ackAge, late, counts] of [
+			[999, 100, 0, false],
+			[1_000, 100, 0, true],
+			[1_200, 400, 900, false],
+			[1_300, 400, 900, true],
+		] as const) {
+			const b = await carrying();
+			b.nm.selfRoam(b.r1, Y);
+			const at = b.nm.now;
+			// The sender's sample: the last original was confirmed `ackAge` before it.
+			const { newest } = b.co.sender.history;
+			if (newest === undefined) throw new Error("no report");
+			const links = newest.links.map((l) => ({ ...l, ackAgeMs: ackAge }));
+			const sampledMs = at + assoc - late;
+			const report = { ...newest, sampledMs, links };
+			Object.defineProperty(b.co.sender.history, "newest", {
+				get: () => report,
+			});
+			b.nm.now = at + assoc;
+			const delivered = spyOn(b.co.policy.holds, "delivered");
+			await b.round();
+			expect([
+				assoc,
+				late,
+				delivered.mock.calls.some(([, bssid]) => bssid === Y),
+			]).toEqual([assoc, late, counts]);
+		}
+	});
+
+	test("a report read late in its second says the same", async () => {
+		const b = await carrying();
+		b.dead.add(b.nm.position(b.r1) as string);
+		const worlds = worldsOf(b);
+		const deadAt: number[] = [];
+		for (let i = 0; i < 5; i++) {
+			await b.run(1_000);
+			b.nm.now += 985;
+			await b.round();
+			b.nm.now -= 985;
+			const w = worlds.at(-1);
+			expect(w?.thirdLinkDelivers).toBe(true);
+			if (w?.radios[1]?.dead != null) deadAt.push(i);
+		}
+		expect(deadAt.length).toBeGreaterThan(0);
+	});
+
+	test("delivery counts for where the radio was when it was confirmed", async () => {
+		const b = await carrying();
+		const delivered = spyOn(b.co.policy.holds, "delivered");
+		b.nm.now += 985;
+		await b.round();
+		// Both radios, each on its own access point.
+		expect(new Set(delivered.mock.calls.map(([, bssid]) => bssid)).size).toBe(
+			2,
+		);
+	});
+
 	test("a radio whose lock is not surely ours is not changed", async () => {
 		const b = await split();
 		const locks = async () => (await one(b)).radios.map((r) => r.lock);
