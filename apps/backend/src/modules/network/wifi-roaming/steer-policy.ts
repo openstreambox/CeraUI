@@ -297,7 +297,7 @@ export class SteerPolicy {
 		scans: string[],
 	): SteerIntent | null {
 		if (w.stream === "unavailable") return null;
-		if (!w.steeringOpen || w.wifiBusy || !w.agesReadable) return null;
+		if (!w.steeringOpen || w.wifiBusy) return null;
 		// While one radio's link is dead the other one may be all there is:
 		// nothing is planned on that pair, a lock in place included.
 		const whole = pairs.filter(
@@ -312,7 +312,9 @@ export class SteerPolicy {
 		] as const)
 			for (const pair of on) {
 				const intent = rule(pair);
-				if (intent !== null) return intent;
+				if (intent === null) continue;
+				// The scans asked for so far may make the ages readable again.
+				return w.agesReadable ? intent : null;
 			}
 		return null;
 	}

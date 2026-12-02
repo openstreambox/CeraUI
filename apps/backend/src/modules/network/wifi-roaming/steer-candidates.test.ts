@@ -309,6 +309,23 @@ describe("unreadable AP ages (G14)", () => {
 		h.saw([ap(A, { lastSeenS: -1 })], NOW + 1_000);
 		expect(h.unreadable(NOW + 61_000)).toBe(true);
 	});
+	test("one heard during a long scan is: its age is read, if not current", () => {
+		const h = fresh();
+		h.scanned("r1", 1, NOW);
+		const seen = (ms: number) => ap(A, { lastSeenS: (NOW - ms) / 1000 });
+		expect(currentSighting(seen(15_000), NOW)).toBe(false);
+		h.saw([seen(16_000)], NOW);
+		expect(h.unreadable(NOW + 60_001)).toBe(true);
+		h.saw([seen(15_000)], NOW);
+		expect(h.unreadable(NOW + 60_001)).toBe(false);
+	});
+	test("nor is a time ahead, or none", () => {
+		const h = fresh();
+		h.scanned("r1", 1, 10_000);
+		for (const lastSeenS of [0, -1, 11, Number.NaN])
+			h.saw([ap(A, { lastSeenS })], 10_000);
+		expect(h.unreadable(70_001)).toBe(true);
+	});
 	test("a scan time read again, or another radio's, is no new scan", () => {
 		const h = fresh();
 		h.scanned("r1", 1, NOW);
