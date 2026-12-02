@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import type { SenderStats } from "@ceraui/srtla-send/control";
 import {
+	SILENT_SECONDS,
+	silentLink,
+} from "../../../tests/helpers/silent-link-07eb56f.ts";
+import {
 	deadWhileAssociated,
 	findReceipt,
 	nothingDelivers,
@@ -29,6 +33,8 @@ type Rate = {
 	reason?: string;
 	gateAge?: number;
 	ackAge?: number | null;
+	connected?: boolean;
+	ip?: string;
 };
 
 /** `n` reports one second apart, the last one sampled at `end`. */
@@ -40,7 +46,8 @@ function series(n: number, end: number, links: Rate[], session = SESSION) {
 			sampledMs: at,
 			links: links.map((l) => ({
 				iface: l.iface,
-				ip: `192.0.2.${l.iface.length}`,
+				ip: l.ip ?? `192.0.2.${l.iface.length}`,
+				connected: l.connected ?? true,
 				incarnation: l.inc ?? 1,
 				sent: 1000 + l.sent * i,
 				settled: 900 + (l.settled ?? l.sent) * i,
@@ -85,6 +92,8 @@ describe("the report", () => {
 				{
 					ip: "192.0.2.5",
 					iface: "wlanA",
+					connected: true,
+					timed_out: false,
 					incarnation: 3,
 					originals_sent_total: 7,
 					originals_acked_total: 5,
@@ -105,6 +114,7 @@ describe("the report", () => {
 				{
 					iface: "wlanA",
 					ip: "192.0.2.5",
+					connected: true,
 					incarnation: 3,
 					sent: 7,
 					acked: 5,
@@ -128,7 +138,21 @@ describe("the report", () => {
 		expect(receiptReportOf(raw(over))).toBeUndefined();
 	});
 
-	test("an interface used by two links, or none, is not mapped", () => {
+	test("timed out, or not registered, is not connected", () => {
+		for (const [connected, timed_out, up] of [
+			[true, false, true],
+			[true, true, false],
+			[false, false, false],
+		] as const) {
+			const reply = raw();
+			const links = reply.links.map((l) => ({ ...l, connected, timed_out }));
+			expect(receiptReportOf({ ...reply, links })?.links[0]?.connected).toBe(
+				up,
+			);
+		}
+	});
+
+	test("a link listed twice, or on no interface, is not mapped", () => {
 		const r = receiptReportOf(raw());
 		const link = r?.links[0];
 		if (!r || !link) throw new Error("no report");
@@ -315,8 +339,8 @@ const baseline = (over: Partial<PlannedBaseline> = {}): PlannedBaseline => ({
 	mover: "wlanA",
 	stayers: ["wlanB"],
 	membership: new Map([
-		["wlanA", 1],
-		["wlanB", 1],
+		["wlanA 192.0.2.5", { iface: "wlanA", incarnation: 1 }],
+		["wlanB 192.0.2.5", { iface: "wlanB", incarnation: 1 }],
 	]),
 	...over,
 });
@@ -336,6 +360,13 @@ describe("the send fence, planned (G10)", () => {
 
 	test("a fresh report of the receipt's bond passes", () => {
 		expect(fence(at(END + 1000), END + 1900)).toBeNull();
+	});
+	test("the radio that moves need not deliver", () => {
+		const quiet: Rate[] = [
+			{ iface: "wlanA", sent: 0, ackAge: 60_000 },
+			CARRY[1] as Rate,
+		];
+		expect(fence(at(END + 1000, quiet), END + 1100)).toBeNull();
 	});
 	test("the stayer's ACK age and the report's age add up to 1 s", () => {
 		const old: Rate[] = [
@@ -480,6 +511,349 @@ describe("dead while associated (G16a)", () => {
 	});
 });
 
+type Second = Partial<SteerReport["links"][number]> & { iface: string };
+
+/** One report a second; `links(s)` is what the sender lists in second `s`. */
+function recorded(
+	seconds: number,
+	links: (s: number) => Second[],
+	from = END,
+): SteerReport[] {
+	return Array.from({ length: seconds }, (_, s) => ({
+		session: SESSION,
+		sampledMs: from + s * 1000,
+		links: links(s).map((l) => ({
+			ip: `192.0.2.${l.iface.length}`,
+			incarnation: 1,
+			connected: true,
+			sent: 100 * s,
+			acked: 100 * s,
+			settled: 100 * s,
+			ackAgeMs: 50,
+			gate: "open" as const,
+			gateReason: null,
+			gateAgeMs: 600_000,
+			...l,
+		})),
+	}));
+}
+
+/** Down for the sender, the way it lists a link it cannot register. */
+const DOWN = {
+	connected: false,
+	sent: 0,
+	acked: 0,
+	settled: 0,
+	ackAgeMs: null,
+} as const;
+
+/** The seconds in which the radio on `iface` reads dead. */
+function deadSeconds(reports: SteerReport[], iface = "wlanA"): number[] {
+	const h = new ReportHistory();
+	const out: number[] = [];
+	for (const r of reports) {
+		h.add(r);
+		if (deadWhileAssociated(h, iface, r.sampledMs + 100) !== null)
+			out.push((r.sampledMs - END) / 1000);
+	}
+	return out;
+}
+
+describe("a link the sender gave up on (G16a)", () => {
+	const silent = (s: number): Second => silentLink("wlanA", s);
+	const other: Second = { iface: "wlanB" };
+	const from1to = (n: number) => Array.from({ length: n }, (_, i) => i + 1);
+
+	test("stays dead without a break while the sender rebuilds its socket", () => {
+		expect(
+			deadSeconds(recorded(SILENT_SECONDS, (s) => [silent(s), other])),
+		).toEqual(from1to(30));
+	});
+	test("so does one that sent into the void before the sender gave up", () => {
+		const reports = recorded(15, (s) => [
+			s < 6
+				? { iface: "wlanA", sent: 40 + 10 * s, acked: 40, settled: 40 }
+				: { iface: "wlanA", ...DOWN, incarnation: s },
+			other,
+		]);
+		expect(deadSeconds(reports)).toEqual(
+			Array.from({ length: 13 }, (_, i) => i + 2),
+		);
+	});
+	test("one that just dropped and registers again is not dead", () => {
+		const reports = recorded(12, (s) => [
+			s === 4 || s === 5
+				? { iface: "wlanA", ...DOWN, incarnation: 2 }
+				: s < 4
+					? { iface: "wlanA" }
+					: { iface: "wlanA", incarnation: 3, sent: s, acked: s, settled: s },
+			other,
+		]);
+		expect(deadSeconds(reports)).toEqual([]);
+	});
+	test("dropped without a held gate first: dead 2 s later", () => {
+		const reports = recorded(9, (s) => [
+			s < 4 ? { iface: "wlanA" } : { iface: "wlanA", ...DOWN, incarnation: s },
+			other,
+		]);
+		expect(deadSeconds(reports)).toEqual([6, 7, 8]);
+	});
+	test("back and connected: not dead in that same second", () => {
+		const reports = recorded(12, (s) => [
+			s < 10
+				? silent(s)
+				: { iface: "wlanA", incarnation: 30, sent: 3, acked: 3, settled: 3 },
+			other,
+		]);
+		expect(deadSeconds(reports)).toEqual(from1to(9));
+	});
+	test("that the receiver refuses from the start never worked: no rescue", () => {
+		expect(
+			deadSeconds(
+				recorded(30, (s) => [
+					{ iface: "wlanA", ...DOWN, incarnation: 1 + s },
+					other,
+				]),
+			),
+		).toEqual([]);
+	});
+	test("the proof that it worked is this sender session's, on this interface", () => {
+		// It worked, and the sender restarted.
+		const restarted = [
+			...recorded(6, () => [{ iface: "wlanA" }, other]),
+			...recorded(
+				30,
+				(s) => [{ iface: "wlanA", ...DOWN, incarnation: 90 + s }, other],
+				END + 6000,
+			).map((r) => ({ ...r, session: OTHER })),
+		];
+		expect(deadSeconds(restarted)).toEqual([]);
+		// The other interface worked: proves nothing for this one.
+		expect(
+			deadSeconds(
+				recorded(30, (s) => [
+					{ iface: "wlanA", ...DOWN, incarnation: s },
+					{ iface: "wlanB" },
+					{ iface: "modem" },
+				]),
+			),
+		).toEqual([]);
+	});
+	test("put back after it was taken out, onto a dead access point: after 10 s", () => {
+		const reports = recorded(25, (s) =>
+			s < 4
+				? [{ iface: "wlanA" }, other]
+				: s < 8
+					? [other]
+					: [{ iface: "wlanA", ...DOWN, incarnation: s }, other],
+		);
+		expect(deadSeconds(reports)).toEqual([18, 19, 20, 21, 22, 23, 24]);
+	});
+	test("put back and slow to register: connected before 10 s, never dead", () => {
+		const reports = recorded(25, (s) =>
+			s < 4
+				? [{ iface: "wlanA" }, other]
+				: s < 8
+					? [other]
+					: s < 17
+						? [{ iface: "wlanA", ...DOWN, incarnation: s }, other]
+						: [{ iface: "wlanA", incarnation: 99 }, other],
+		);
+		expect(deadSeconds(reports)).toEqual([]);
+	});
+	test("once connected since it came back, 2 s count again", () => {
+		const reports = recorded(18, (s) =>
+			s < 4
+				? [{ iface: "wlanA" }, other]
+				: s < 8
+					? [other]
+					: s < 11
+						? [{ iface: "wlanA", incarnation: 50 }, other]
+						: [{ iface: "wlanA", ...DOWN, incarnation: 50 + s }, other],
+		);
+		expect(deadSeconds(reports)).toEqual([13, 14, 15, 16, 17]);
+	});
+	test("what a link did under the last sender session does not count", () => {
+		const four = "192.0.2.5";
+		const six = "2001:db8::5";
+		const both = (s: number, up4: boolean, up6: boolean): Second[] => [
+			{ iface: "wlanA", ip: four, ...(up4 ? {} : DOWN), incarnation: s },
+			{ iface: "wlanA", ip: six, ...(up6 ? {} : DOWN), incarnation: s },
+			other,
+		];
+		const reports = [
+			...recorded(4, () => both(1, true, true)),
+			...recorded(16, (s) => both(s, s < 3, false), END + 4000).map((r) => ({
+				...r,
+				session: OTHER,
+			})),
+		];
+		// The second link never registered here: it gets its 10 s.
+		expect(deadSeconds(reports)[0]).toBe(14);
+	});
+	test("a hole in the reports starts the count again", () => {
+		const reports = recorded(16, (s) => [
+			s < 4 ? { iface: "wlanA" } : { iface: "wlanA", ...DOWN, incarnation: s },
+			other,
+		]).filter((_, s) => s < 6 || s > 9);
+		expect(deadSeconds(reports)).toEqual([12, 13, 14, 15]);
+	});
+	test("no other link delivers: not this path's fault", () => {
+		const reports = recorded(SILENT_SECONDS, (s) => [
+			silent(s),
+			s < 3 ? other : { ...other, ackAgeMs: 2000 },
+		]);
+		expect(deadSeconds(reports)).toEqual([1, 2]);
+	});
+	test("a radio with two links is dead only when both are", () => {
+		const four = "192.0.2.5";
+		const six = "2001:db8::5";
+		const pair = (s: number, sixUp: boolean): Second[] => [
+			{ ...silent(s), ip: four },
+			sixUp ? { iface: "wlanA", ip: six } : { ...silent(s), ip: six },
+			other,
+		];
+		expect(deadSeconds(recorded(SILENT_SECONDS, (s) => pair(s, true)))).toEqual(
+			[],
+		);
+		expect(
+			deadSeconds(recorded(SILENT_SECONDS, (s) => pair(s, false))),
+		).toEqual(from1to(30));
+		// One link of the radio dead, its other one idle but connected.
+		const idle = recorded(SILENT_SECONDS, (s) => [
+			{ ...silent(s), ip: four },
+			{ iface: "wlanA", ip: six, sent: 5, acked: 5, settled: 5, ackAgeMs: 9e3 },
+			other,
+		]);
+		expect(deadSeconds(idle)).toEqual([]);
+	});
+
+	const trigger = (upTo: number) => {
+		const h = history(recorded(upTo + 1, (s) => [silent(s), other]));
+		const t = deadWhileAssociated(h, "wlanA", END + upTo * 1000 + 100);
+		if (t === null) throw new Error("not dead");
+		return t;
+	};
+	const fenceAt = (s: number, reports: SteerReport[], t = trigger(5)) =>
+		rescueFence(t, history(reports), END + s * 1000 + 100, lists);
+	test("its socket is rebuilt between the trigger and the send: the rescue goes", () => {
+		const reports = recorded(7, (s) => [silent(s), other]);
+		expect(reports[5]?.links[0]?.incarnation).not.toBe(
+			reports[6]?.links[0]?.incarnation,
+		);
+		expect(fenceAt(6, reports)).toBeNull();
+	});
+	test("it came back, or left the report: the rescue does not go", () => {
+		const back = recorded(7, (s) =>
+			s < 6 ? [silent(s), other] : [{ iface: "wlanA", incarnation: 9 }, other],
+		);
+		expect(fenceAt(6, back)).toBe("recovered");
+		const gone = recorded(7, (s) => (s < 6 ? [silent(s), other] : [other]));
+		expect(fenceAt(6, gone)).toBe("membership");
+	});
+	test("another link changed: the rescue does not go", () => {
+		const changed = recorded(7, (s) => [
+			silent(s),
+			s < 6 ? other : { ...other, incarnation: 2 },
+		]);
+		expect(fenceAt(6, changed)).toBe("membership");
+		const added = recorded(7, (s) =>
+			s < 6 ? [silent(s), other] : [silent(s), other, { iface: "modem" }],
+		);
+		expect(fenceAt(6, added)).toBe("membership");
+		const swapped = recorded(7, (s) =>
+			s < 6
+				? [silent(s), other]
+				: [silent(s), { ...other, ip: "198.51.100.7" }],
+		);
+		expect(fenceAt(6, swapped)).toBe("membership");
+	});
+	test("a planned move is still refused when its mover has a new incarnation", () => {
+		const r = receipt(good());
+		if (!r.ok) throw new Error(r.reason);
+		const next = series(71, END + 1000, CARRY).at(-1) as SteerReport;
+		expect(plannedFence(r.baseline, next, END + 1000, lists)).toBeNull();
+		const rebuilt = {
+			...next,
+			links: next.links.map((l) =>
+				l.iface === "wlanA" ? { ...l, incarnation: 2 } : l,
+			),
+		};
+		expect(plannedFence(r.baseline, rebuilt, END + 1000, lists)).toBe(
+			"membership",
+		);
+	});
+});
+
+describe("a mover that registered again (G7)", () => {
+	const mover = (s: number, at: number): Second => ({
+		iface: "wlanA",
+		incarnation: s < at ? 1 : 2,
+		sent: 20 * (s < at ? s : s - at),
+		acked: 20 * (s < at ? s : s - at),
+		settled: 20 * (s < at ? s : s - at),
+	});
+	test("is refused as `membership`, which takes no link out, then offered again", () => {
+		const reports = recorded(90, (s) => [mover(s, 75), { iface: "wlanB" }]);
+		const at = (s: number) =>
+			findReceipt(history(reports.slice(0, s + 1)), {
+				mover: "wlanA",
+				path: "in-bond",
+			});
+		expect(at(74).ok).toBe(true);
+		for (const s of [75, 76, 77])
+			expect(at(s)).toEqual({ ok: false, reason: "membership" });
+		// The shortest window starts after the change.
+		expect(at(78).ok).toBe(true);
+	});
+});
+
+test("a stayer's gate held at the start of the window is no receipt", () => {
+	const reports = good().map((r, i) =>
+		i < 68
+			? {
+					...r,
+					links: r.links.map((l) =>
+						l.iface === "wlanB" ? { ...l, gate: "pulled" as const } : l,
+					),
+				}
+			: r,
+	);
+	expect(receipt(reports)).toEqual({ ok: false, reason: "gate" });
+});
+
+describe("a radio with two links", () => {
+	const two = (over: Partial<Rate> = {}): Rate[] => [
+		{ iface: "wlanA", sent: 10, ip: "192.0.2.5" },
+		{ iface: "wlanA", sent: 10, ip: "2001:db8::5" },
+		{ iface: "wlanB", sent: 180, ip: "192.0.2.6", ...over },
+	];
+	test("counts as one mover", () => {
+		expect(receipt(series(70, END, two()))).toMatchObject({
+			ok: true,
+			baseline: { stayers: ["wlanB"] },
+		});
+	});
+	test("stays only while each of its links carries", () => {
+		const stay = (over: Partial<Rate>): Rate[] => [
+			{ iface: "wlanA", sent: 20 },
+			{ iface: "wlanB", sent: 90, ip: "192.0.2.6" },
+			{ iface: "wlanB", sent: 90, ip: "2001:db8::6", ...over },
+		];
+		expect(receipt(series(70, END, stay({}))).ok).toBe(true);
+		expect(receipt(series(70, END, stay({ gate: "pulled" })))).toEqual({
+			ok: false,
+			reason: "gate",
+		});
+		const r = receipt(series(70, END, stay({})));
+		if (!r.ok) throw new Error(r.reason);
+		const stale = series(71, END + 1000, stay({ ackAge: 1500 }));
+		expect(plannedFence(r.baseline, stale.at(-1), END + 1000, lists)).toBe(
+			"stayer-stale",
+		);
+	});
+});
+
 describe("the send fence, rescue and probe (G10a)", () => {
 	const deadA: Rate[] = [
 		{ iface: "wlanA", sent: 50, settled: 0 },
@@ -555,15 +929,75 @@ describe("the send fence, rescue and probe (G10a)", () => {
 			history([...series(5, END, none), ...series(1, END + 1000, links)]);
 		const grew = none.map((l) => ({ ...l, sent: 10, ackAge: 5000 }));
 		const h = history(series(6, END + 1000, grew));
-		expect(probeFence(t, h, END + 1000, lists)).toBeNull();
-		expect(probeFence(t, h, END + 1000, { ...lists, pending: true })).toBe(
-			"list",
-		);
+		expect(probeFence(t, "wlanA", h, END + 1000, lists)).toBeNull();
+		expect(
+			probeFence(t, "wlanA", h, END + 1000, { ...lists, pending: true }),
+		).toBe("list");
 		const acked = grew.map((l, i) => ({ ...l, ackAge: i ? 20 : 5000 }));
 		expect(
-			probeFence(t, history(series(6, END + 1000, acked)), END + 1000, lists),
+			probeFence(
+				t,
+				"wlanA",
+				history(series(6, END + 1000, acked)),
+				END + 1000,
+				lists,
+			),
 		).toBe("outage-over");
 		// The originals stopped: nothing more was tried.
-		expect(probeFence(t, next(none), END + 1000, lists)).toBe("outage-over");
+		expect(probeFence(t, "wlanA", next(none), END + 1000, lists)).toBe(
+			"outage-over",
+		);
+	});
+	test("the probe's own link may be rebuilt while it waits, no other one", () => {
+		const t = nothingDelivers(history(series(5, END, none)), END);
+		if (!t) throw new Error("no outage");
+		const rebuilt = (iface: string, sent = 12) =>
+			history([
+				...series(5, END, none),
+				...series(6, END + 1000, none)
+					.slice(-1)
+					.map((r) => ({
+						...r,
+						links: r.links.map((l) =>
+							l.iface === iface
+								? { ...l, incarnation: 2, sent, acked: 0, settled: 0 }
+								: l,
+						),
+					})),
+			]);
+		expect(
+			probeFence(t, "wlanA", rebuilt("wlanA"), END + 1000, lists),
+		).toBeNull();
+		expect(probeFence(t, "wlanA", rebuilt("wlanB"), END + 1000, lists)).toBe(
+			"membership",
+		);
+		// The rebuilt link is the only one that tried.
+		const alone = history([
+			...series(5, END, none),
+			...series(1, END + 1000, none).map((r) => ({
+				...r,
+				links: r.links.map((l) =>
+					l.iface === "wlanA"
+						? { ...l, incarnation: 2, sent: 12, acked: 0, settled: 0 }
+						: { ...l, sent: t.sent.get("wlanB 192.0.2.5") ?? -1 },
+				),
+			})),
+		]);
+		expect(probeFence(t, "wlanA", alone, END + 1000, lists)).toBeNull();
+		// What a rebuilt link sent before does not hide that nothing was tried.
+		const still = history([
+			...series(5, END, none),
+			...series(1, END + 1000, none).map((r) => ({
+				...r,
+				links: r.links.map((l) =>
+					l.iface === "wlanA"
+						? { ...l, incarnation: 2, sent: 0, acked: 0, settled: 0 }
+						: { ...l, sent: t.sent.get("wlanB 192.0.2.5") ?? -1 },
+				),
+			})),
+		]);
+		expect(probeFence(t, "wlanA", still, END + 1000, lists)).toBe(
+			"outage-over",
+		);
 	});
 });

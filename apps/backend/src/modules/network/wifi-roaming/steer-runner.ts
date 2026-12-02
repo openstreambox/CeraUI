@@ -478,10 +478,13 @@ export class SteerRunner {
 					}
 				: { kind: "rescue", epoch, trigger: intent.dead };
 		}
-		if (intent.rule === "probe")
-			return intent.outage === null
-				? "outage-over"
-				: { kind: "probe", epoch, outage: intent.outage };
+		if (intent.rule === "probe") {
+			const { outage } = intent;
+			if (outage === null) return "outage-over";
+			const mover = this.radios.get(intent.mover)?.identity.ifname;
+			if (mover === undefined) return "radio-gone";
+			return { kind: "probe", epoch, outage, mover };
+		}
 		if (marks.holding()) return "readmission-hold";
 		const path = this.deps.movePath();
 		const inBond = sender.receipt({ mover: iface, path: "in-bond" });
