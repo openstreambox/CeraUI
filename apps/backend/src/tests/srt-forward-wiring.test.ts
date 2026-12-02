@@ -50,6 +50,7 @@ test("ingest startup never name-signals an unowned surviving sender", () => {
 });
 
 import { runForwardAttempt } from "../modules/ingest/srt-forward.ts";
+import { InterfaceReplacedError } from "../modules/network/interface-effect.ts";
 import { setup } from "../modules/setup.ts";
 import {
 	currentLifecycleHolder,
@@ -57,6 +58,7 @@ import {
 	tryAcquireLifecycle,
 	tryAcquireModemMutation,
 } from "../modules/streaming/lifecycle-admission.ts";
+import * as srtla from "../modules/streaming/srtla.ts";
 import {
 	getStreamingProcesses,
 	stopAll,
@@ -78,6 +80,8 @@ test.each([
 	"shutdown failure",
 	"legacy empty refresh",
 	"capable empty refresh",
+	"owed reload",
+	"writer repair",
 ])("production wiring recovers: %s", async (scenario) => {
 	const tracker = new CarryingTracker();
 	const session = spyOn(carryingTracker, "session").mockImplementation(
@@ -104,7 +108,10 @@ test.each([
 	let stopped = 0;
 	const signals: string[] = [];
 	let refresh: (() => void | Promise<void>) | undefined;
+	let republished: (() => void) | undefined;
 	let empty = false;
+	let changedNext: boolean | undefined;
+	let writeFails = false;
 	const fakeProc = {
 		exitCode: null,
 		signalCode: null,
@@ -135,7 +142,11 @@ test.each([
 		prepareSrtlaIpAddresses: async (_address, _deps, purpose = "launch") => {
 			if (empty && purpose === "launch")
 				throw Error("no_available_network_connections");
-			return { changed: empty } as never;
+			return (
+				writeFails
+					? { ok: false, reason: "ips_write_failed", changed: false }
+					: { ok: true, changed: changedNext ?? empty }
+			) as never;
 		},
 		resolveBindMapArgs: async () =>
 			scenario === "capable empty refresh" ? ["--allow-empty-bond"] : [],
@@ -148,6 +159,12 @@ test.each([
 			refresh = listener;
 			return () => {
 				refresh = undefined;
+			};
+		},
+		onBondRepublished: (listener) => {
+			republished = listener;
+			return () => {
+				republished = undefined;
 			};
 		},
 		startLinkTelemetry: () => {},
@@ -190,6 +207,60 @@ test.each([
 					srt_streamid: "changed",
 				});
 			emit("Accepted SRT source connection");
+		}
+		if (scenario === "writer repair") {
+			// The check refuses a changed refresh's reload and the next refresh fails
+			// to write; the writer's own repair then reloads this sender, with no
+			// further netif change.
+			while (!refresh || !republished) await Bun.sleep(1);
+			const guard = spyOn(srtla, "runWithPublishedBond").mockImplementationOnce(
+				() => {
+					throw new InterfaceReplacedError();
+				},
+			);
+			try {
+				changedNext = true;
+				await refresh();
+				writeFails = true;
+				await refresh();
+				expect(signals).not.toContain("SIGHUP");
+				writeFails = false;
+				republished?.();
+				await Bun.sleep(5);
+				expect(signals).toEqual(["SIGHUP"]);
+			} finally {
+				guard.mockRestore();
+			}
+			return;
+		}
+		if (scenario === "owed reload") {
+			// The bond check refuses the reload a changed refresh owes; the next
+			// refresh, after the reread, delivers it although its rows are unchanged.
+			while (!refresh) await Bun.sleep(1);
+			const guard = spyOn(srtla, "runWithPublishedBond").mockImplementationOnce(
+				() => {
+					throw new InterfaceReplacedError();
+				},
+			);
+			try {
+				changedNext = true;
+				await refresh();
+				expect(signals).not.toContain("SIGHUP");
+				expect(stopped).toBe(0);
+				changedNext = false;
+				// A reread whose IP list did not reach disk cannot pay the reload.
+				writeFails = true;
+				await refresh();
+				expect(signals).not.toContain("SIGHUP");
+				writeFails = false;
+				await refresh();
+				expect(signals).toEqual(["SIGHUP"]);
+				await refresh();
+				expect(signals).toEqual(["SIGHUP"]);
+			} finally {
+				guard.mockRestore();
+			}
+			return;
 		}
 		if (
 			scenario === "legacy empty refresh" ||

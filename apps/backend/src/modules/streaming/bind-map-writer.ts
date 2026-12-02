@@ -260,6 +260,19 @@ function markDiskUncertain(): void {
 	diskUncertain = true;
 	uncertainEpoch += 1;
 }
+
+/* Reloads owed to the sender whatever the next list holds, and the last one paid. */
+let reloadOwed = 0;
+let reloadPaid = 0;
+
+/**
+ * The sender must reload with the next IP list that reaches disk, even one
+ * identical to the last: its rows' netdevs changed under the published files.
+ * Independent of reuse and of the sidecar, so an unmappable list owes it too.
+ */
+export function oweBindMapReload(): void {
+	reloadOwed += 1;
+}
 let lastPublished: readonly BondEntry[] | undefined;
 let lastSuccessful:
 	| {
@@ -341,6 +354,8 @@ export function resetBindMapWriter(): void {
 	tempCounter = 0;
 	diskUncertain = false;
 	uncertainEpoch = 0;
+	reloadOwed = 0;
+	reloadPaid = 0;
 	lastPublished = undefined;
 	lastSuccessful = undefined;
 	running = false;
@@ -793,6 +808,7 @@ async function publishBondMappingSerial(
 		);
 	if (!isLive(attempt)) throw new AbandonedPublication();
 	const entries = snapshot.entries;
+	const owed = reloadOwed;
 	const ipsContent = renderIpsFile(entries),
 		digest = createHash("sha256").update(ipsContent, "utf8").digest("hex"),
 		mappable = entries.every(isMappableEntry),
@@ -804,6 +820,7 @@ async function publishBondMappingSerial(
 			lastSuccessful.sidecarFile === deps.sidecarFile &&
 			sameMapping(lastSuccessful.entries, entries),
 		changed =
+			owed !== reloadPaid ||
 			diskUncertain ||
 			lastPublished === undefined ||
 			!sameMapping(lastPublished, entries) ||
@@ -836,6 +853,8 @@ async function publishBondMappingSerial(
 		logger.error("bind-map: failed to publish the IP list", { error });
 		return { ok: false, reason: "ips_write_failed", changed: false };
 	}
+	// This list reports changed, so its caller reloads: the owed reload is paid.
+	if (changed) reloadPaid = Math.max(reloadPaid, owed);
 
 	// The IP list is what the legacy path runs on, so it is published even when
 	// the mapping cannot be: an undescribable link still carries traffic, it just
