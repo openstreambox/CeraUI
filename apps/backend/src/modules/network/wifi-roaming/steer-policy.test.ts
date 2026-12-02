@@ -214,6 +214,71 @@ describe("split and hold", () => {
 			{ net: "venue/psk", note: "single" },
 		]);
 	});
+	describe("a hold that has run out, on the access point a radio is on", () => {
+		const asks = (
+			radios: (at: number) => SteerRadio[],
+			after: number,
+			hold: readonly string[] = [X],
+		) => {
+			const p = new SteerPolicy();
+			for (const bssid of hold)
+				p.holds.evidence(
+					"venue",
+					bssid,
+					{ association: "1", kind: "local" },
+					NOW,
+				);
+			const now = NOW + after;
+			const d = p.decide(world(radios(now), { now, stream: "idle" }));
+			return { rule: d.intent?.rule ?? null, scans: d.scans };
+		};
+		/** Both seen a minute ago: nothing here ends the hold by itself. */
+		const apart = () => [
+			radio("a", X, { aps: seen(NOW - 60_000, { [X]: 80, [Y]: 70 }) }),
+			locked("b", Y, { aps: seen(NOW - 60_000, { [X]: 80, [Y]: 70 }) }),
+		];
+
+		test("asks for a scan: nothing else would end it while idle", () => {
+			expect(asks(apart, 10_000)).toEqual({ rule: null, scans: ["a"] });
+		});
+		test("asks for one when its own access point is not listed", () => {
+			const gone = () => [radio("a", X, { aps: [] }), locked("b", Y)];
+			expect(asks(gone, 10_000)).toEqual({ rule: null, scans: ["a"] });
+		});
+		test("asks for none while the hold runs", () => {
+			expect(asks(apart, 9_999)).toEqual({ rule: null, scans: [] });
+		});
+		test("asks for none without a hold", () => {
+			expect(asks(apart, 10_000, [])).toEqual({ rule: "hold", scans: [] });
+		});
+		test("asks for none on a radio that is locked already", () => {
+			const both = () => [locked("a", X), locked("b", Y)];
+			expect(asks(both, 10_000)).toEqual({ rule: null, scans: [] });
+		});
+		test("a scan that hears it lets the lock go out", () => {
+			const heard = (at: number) =>
+				apart().map((r) => ({ ...r, aps: seen(at, { [X]: 80, [Y]: 70 }) }));
+			expect(asks(heard, 10_000)).toEqual({ rule: "hold", scans: [] });
+		});
+		test("a shared access point: the lock before a split asks too", () => {
+			const shared = (at: number) =>
+				["a", "b"].map((id) =>
+					radio(id, X, {
+						aps: [...seen(NOW - 60_000, { [X]: 80 }), ...seen(at, { [Y]: 70 })],
+					}),
+				);
+			expect(asks(shared, 10_000)).toEqual({ rule: null, scans: ["a"] });
+			expect(asks(shared, 9_999)).toEqual({ rule: null, scans: [] });
+		});
+		test("not for a lock given up for a fading signal", () => {
+			const p = new SteerPolicy();
+			const r = apart();
+			p.decide(world(r, { stream: "idle", steeringOpen: false }));
+			p.cleared("a", "lifetime", NOW);
+			const d = p.decide(world(r, { stream: "idle" }));
+			expect([d.intent, d.scans]).toEqual([null, []]);
+		});
+	});
 	test("never locked where it just failed, until the hold has run", () => {
 		const p = new SteerPolicy();
 		p.holds.evidence("venue", Y, { association: "1", kind: "local" }, NOW);
