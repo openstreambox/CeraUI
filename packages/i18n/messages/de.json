@@ -2836,6 +2836,7 @@
 	"settings.updates.checkFailed.repos_unreachable": "Das Gerät konnte über keine Verbindung alle Paketserver erreichen und hat die Prüfung deshalb nicht gestartet. Prüfe die Netzwerkverbindung und versuche es erneut.",
 	"settings.updates.checkFailed.whatFailed": "{ifname} {family}: {host}, {state}",
 	"settings.updates.checkFailed.captive_portal": "Dieses Netzwerk verlangt zuerst eine Anmeldung. Öffne die Anmeldeseite im Browser, melde dich an und prüfe dann erneut.",
+	"settings.updates.checkFailed.dpkg_interrupted": "Eine frühere Paketinstallation wurde nicht abgeschlossen, daher kann das Gerät nicht nach Updates suchen. Starte das Gerät neu und prüfe dann erneut.",
 	"settings.updates.reachability.ipv4Only": "Die Paketquellen haben nur über IPv4 geantwortet.",
 	"settings.updates.reachability.ipv6Only": "Die Paketquellen haben nur über IPv6 geantwortet.",
 	"settings.updates.reachability.captivePortal": "Statt der Paketquellen hat eine Anmeldeseite geantwortet.",

@@ -563,7 +563,7 @@ until one serialized section either submits its unit or ends it:
 | The install's own check cannot start (clock gate shut, a refusal of the check itself): `check_unavailable` | unchanged, no attempt | stays `awaiting-idle`; Install now answers `not_available`, and the request starts on a later tick once the check can run | a start the install's own check cannot begin |
 | Install's own check: refresh, reachability, captive portal, `dpkg_interrupted` | `failed`, the check's own reason (`repos_unreachable`, `captive_portal`, …), one terminal frame | `failed` / `package_install_refused` | install's own check refused (counts every `failed` frame) |
 | Record or capabilities refused at install | `failed`, `discovery_failed` | `failed` / `package_install_refused` | record stops validating |
-| Clock gate or dpkg journal at preparation | `failed`, `check_unavailable` or `dpkg_interrupted` | `failed` / `package_install_refused` | clock gate closes |
+| Clock gate, or dpkg's journal or an unfinished package, at preparation | `failed`, `check_unavailable` or `dpkg_interrupted` | `failed` / `package_install_refused` | clock gate closes |
 | Install-time discovery simulation fails (also when update routing refuses it) | `failed`, `discovery_failed` (the offer is not shown first) | `failed` / `package_install_refused` | discovery simulation fails |
 | Install-time hold query fails | `failed`, `discovery_failed` | `failed` / `package_install_refused` | hold query fails |
 | Install-time source or package policy fails | `failed`, `discovery_failed` | `failed` / `package_install_refused` | package policy read fails |
@@ -718,9 +718,20 @@ consulted, a stream during the download returns the plan to the offer
 (`DOWNLOAD_ABORTED_FOR_STREAM`), install failures keep their own reasons and
 the shared `failed`, and the legacy loop runs as before.
 
-`dpkg_interrupted` reaches the wire as an install failure's reason. A package
-check that finds dpkg's journal reports `discovery_failed`: the check-failure
-field is a closed enum that already shipped frontends parse strictly, so a new
-value there needs a coordinated frontend and copy change. Package checks themselves (not installs) end
+`dpkg_interrupted` reaches the wire as an install failure's reason and as a
+package check's failure reason. Either means an earlier dpkg run was left
+unfinished: dpkg's journal holds an entry, its status file lists a package in
+a state `dpkg --audit` reports (half-installed, unpacked, half-configured,
+triggers pending or awaited, or flagged for reinstall), or the status file
+exists but can't be read. A run stopped after unpacking, for example, leaves
+the journal empty, and apt's own plan can read as "nothing to upgrade", so the
+status file is checked separately. A check refused this way drops the offer
+an earlier check found (and sends `available_updates: null`), so the failure
+shows in its place. The image's boot-time dpkg recovery runs
+`dpkg --configure -a`, so the copy says to restart the device, then check
+again; a package flagged for reinstall may still need more. A frontend older
+than the value renders the check-failure band without a sentence (its
+`default` arm) until it reloads.
+Package checks themselves (not installs) end
 through `CHECK_FAILED` or `CHECK_SUCCEEDED_*`; a closed clock gate dispatches
 nothing.

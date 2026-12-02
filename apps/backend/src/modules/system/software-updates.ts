@@ -136,7 +136,7 @@ import {
 } from "./disruptive-action-reservation.ts";
 import {
 	activeImageAptSource,
-	dpkgJournalPending,
+	dpkgInterrupted,
 	imageAptSourceArgs,
 	imageAptSourceInUse,
 	imageAptSourceMode,
@@ -1460,7 +1460,7 @@ let dpkgInterruptedLogged = false;
  * would refuse the transaction and the installed state is not settled.
  */
 function imageSourceDpkgInterrupted(): boolean {
-	if (activeImageAptSource() === undefined || !dpkgJournalPending()) {
+	if (activeImageAptSource() === undefined || !dpkgInterrupted()) {
 		dpkgInterruptedLogged = false;
 		return false;
 	}
@@ -1470,6 +1470,25 @@ function imageSourceDpkgInterrupted(): boolean {
 		);
 	dpkgInterruptedLogged = true;
 	return true;
+}
+
+/**
+ * A check refused over an unfinished dpkg run. The offer an earlier check found
+ * was planned against packages dpkg has since left half set up, so it goes:
+ * the check's failure shows in its place, and the next check that runs finds
+ * the offer again. Clients keep the last `available_updates` they were sent,
+ * so the cleared offer is sent too.
+ */
+function failCheckOverInterruptedDpkg(): void {
+	pendingPackageSuccess.assertEffectsAllowed();
+	const offered = availableUpdates !== null;
+	actionableAppPackages = [];
+	actionableAllPackages = [];
+	discoveredPackages = [];
+	availableUpdates = null;
+	availableIdentity = null;
+	failCurrentCheck("dpkg_interrupted");
+	if (offered) broadcastMsg("status", { available_updates: null });
 }
 
 // Any other image: every refresh counts as before.
@@ -1528,7 +1547,7 @@ export type SoftwareUpdateError =
 	| "discovery_failed"
 	| "captive_portal"
 	// An image with its own apt source: the refresh did not reach both suites,
-	// or dpkg's journal holds an unfinished run.
+	// or an earlier dpkg run was left unfinished.
 	| "refresh_failed"
 	| "dpkg_interrupted"
 	| true
@@ -1653,7 +1672,7 @@ function checkForSoftwareUpdates(
 				return;
 			}
 			if (imageSourceDpkgInterrupted()) {
-				failCurrentCheck("discovery_failed");
+				failCheckOverInterruptedDpkg();
 				deliver("dpkg_interrupted", aptGetUpdateFailures);
 				return;
 			}
@@ -1862,7 +1881,7 @@ export async function runUpdateDiscoveryAndReport(
 			return "discovery_failed";
 		}
 		if (imageSourceDpkgInterrupted()) {
-			failCurrentCheck("discovery_failed");
+			failCheckOverInterruptedDpkg();
 			return "dpkg_interrupted";
 		}
 		// Never discovery over cached lists on an image with its own source.
