@@ -264,6 +264,22 @@ export interface PendingWrite extends SentWrite {
 	readonly reply: Promise<ReplyOutcome>;
 }
 
+/** One activation and the client objects that belong to it. */
+type ActivationRef = Pick<
+	Station,
+	"device" | "activeConnection" | "client" | "clientInterface" | "network"
+>;
+
+/** Every interface the Wi-Fi client runs, as one read found them. */
+export interface ClientBox {
+	/** The Wi-Fi client's unique name. */
+	readonly client: string;
+	readonly interfaces: readonly {
+		readonly path: string;
+		readonly ifname: string;
+	}[];
+}
+
 export interface PendingFence {
 	readonly attempt: FenceAttempt;
 	readonly reply: Promise<ReplyOutcome>;
@@ -428,6 +444,12 @@ export interface NmActuator {
 		mode: "restart" | "timeout",
 		base: Applied,
 	): Promise<Sent<{ readonly fence: PendingFence }>>;
+	/** A live read shows the binding's activation is over; a failed read does not. */
+	ended(s: Station): Promise<boolean>;
+	/** The Wi-Fi client's interfaces; null when they cannot be read. */
+	clientBox(): Promise<ClientBox | null>;
+	/** The `State` of every one of them now, by name; null when any is unread. */
+	clientStates(box: ClientBox): Promise<ReadonlyMap<string, string> | null>;
 	/** Every version id held by an active connection now. */
 	held(): Promise<ReadonlySet<bigint>>;
 	/** The wrong-version probe, only on an `ACTIVATED` station. */
@@ -785,6 +807,42 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 		}
 	}
 
+	async function clientBox(): Promise<ClientBox | null> {
+		try {
+			const client = await nameOwner(CLIENT_SERVICE);
+			if (client === null) return null;
+			const interfaces: { path: string; ifname: string }[] = [];
+			for (const path of asPaths(
+				await clientGet(client, CLIENT_PATH, "interfaces"),
+			)) {
+				const ifname = asString(await clientGet(client, path, "ifname"));
+				if (ifname === null) return null;
+				interfaces.push({ path, ifname });
+			}
+			return { client, interfaces };
+		} catch {
+			return null;
+		}
+	}
+
+	async function clientStates(
+		box: ClientBox,
+	): Promise<ReadonlyMap<string, string> | null> {
+		try {
+			const out = new Map<string, string>();
+			const { client } = box;
+			await Promise.all(
+				box.interfaces.map(async ({ path, ifname }) => {
+					const state = asString(await clientGet(client, path, "state"));
+					if (state !== null) out.set(ifname, state);
+				}),
+			);
+			return out.size === box.interfaces.length ? out : null;
+		} catch {
+			return null;
+		}
+	}
+
 	/** The counter connection: its device and applied connection, or null. */
 	async function counter(
 		at: string,
@@ -963,19 +1021,39 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 			const inst = await bindNm();
 			// A new instance has already dropped every barrier.
 			if (inst === null) return barrier.get(w.device) !== w;
-			let now: string | null;
-			try {
-				now = asString(
-					await get(inst.name, w.device, NM_DEVICE, "ActiveConnection"),
-				);
-			} catch (e) {
-				const f = busFailure(e);
-				if (f.ok || f.reason !== "teardown") return false;
-				now = null;
-			}
-			if (now === w.activeConnection && !(await clientGone(w))) return false;
+			if (!(await activationGone(inst.name, w))) return false;
 			if (barrier.get(w.device) === w) barrier.delete(w.device);
 			return true;
+		} catch {
+			return false;
+		}
+	}
+
+	/** The device is on another activation (or gone), or its client network is. */
+	async function activationGone(
+		at: string,
+		w: ActivationRef,
+	): Promise<boolean> {
+		let now: string | null;
+		try {
+			now = asString(await get(at, w.device, NM_DEVICE, "ActiveConnection"));
+		} catch (e) {
+			const f = busFailure(e);
+			if (f.ok || f.reason !== "teardown") return false;
+			now = null;
+		}
+		return now !== w.activeConnection || (await clientGone(w));
+	}
+
+	async function ended(s: Station): Promise<boolean> {
+		try {
+			if ((await nameOwner(NM_SERVICE)) === null) return true;
+			const inst = await bindNm();
+			if (inst === null) return false;
+			if (!sameInstance(inst, s.nm)) return true;
+			if (deps.readIfindex(s.identity.ifname) !== s.identity.ifindex)
+				return true;
+			return await activationGone(inst.name, s);
 		} catch {
 			return false;
 		}
@@ -985,7 +1063,7 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 	 * The client network the write was meant for is gone: another client
 	 * process, or the network left its interface. A failed read is not.
 	 */
-	async function clientGone(w: PendingWrite): Promise<boolean> {
+	async function clientGone(w: ActivationRef): Promise<boolean> {
 		try {
 			if ((await nameOwner(CLIENT_SERVICE)) !== w.client) return true;
 			return !asPaths(
@@ -1249,6 +1327,9 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 		write,
 		commit,
 		release,
+		ended,
+		clientBox,
+		clientStates,
 		prove,
 		confirm,
 		fence,

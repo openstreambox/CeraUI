@@ -1,0 +1,995 @@
+/**
+ * Carries out what the policy decided: one lock, move or clear at a time,
+ * from the decision to the read that shows how it ended.
+ *
+ * Until the request goes out nothing has happened, and the preparation can be
+ * dropped at any await. From the send on, only live reads of the radio end
+ * the operation. A radio that loses its link opens an operation of its own,
+ * whatever else is open.
+ */
+
+import {
+	ATTEMPT_STATES,
+	afterFence,
+	classify,
+	owns,
+	type ReplyOutcome,
+	type Sample,
+	type WriteKind,
+} from "./actuator-rules.ts";
+import type {
+	ClientBox,
+	NmActuator,
+	PendingFence,
+	PendingWrite,
+	RadioIdentity,
+	Station,
+} from "./nm-actuator.ts";
+import { type ApSighting, currentSighting } from "./steer-candidates.ts";
+import { type MarkPort, markFirst } from "./steer-mark-first.ts";
+import {
+	type Ending,
+	judge,
+	type Open,
+	openedBy,
+	READ_MS,
+	REPLY_MS,
+	type Undo,
+	waitsFor,
+} from "./steer-operation.ts";
+import type { SteerIntent, SteerPolicy, SteerRule } from "./steer-policy.ts";
+import type { MovePath, ReceiptRefusal } from "./steer-receipt.ts";
+import type { FenceBasis, SteerSender } from "./steer-sender.ts";
+
+/** The last look for a hotspot may be this old when the request goes out. */
+export const LAST_READ_MS = 100;
+/** How long a move may wait for its one scan to show the target. */
+export const TARGET_WAIT_MS = 10_000;
+export const TARGET_READ_MS = 500;
+
+/** A receipt refused for these is tried again with the link out of the bond. */
+const MARK_FIRST_AFTER: ReadonlySet<ReceiptRefusal> = new Set([
+	"settled",
+	"share",
+]);
+
+/** A radio of the last round. */
+export type RunnerRadio = Readonly<{
+	id: string;
+	identity: RadioIdentity;
+	/** Its active connection in that round. */
+	conn: string;
+	/** Its network's SSID, as holds are kept by. */
+	ssid: string;
+}>;
+
+export type RunnerEvent =
+	| Readonly<{
+			event: "sent";
+			radio: string;
+			rule: SteerRule | "link-loss";
+			op: WriteKind;
+			target: string | null;
+			mark: boolean;
+	  }>
+	| Readonly<{ event: "not-sent"; intent: SteerIntent; why: string }>
+	| Readonly<{ event: "superseded"; intent: SteerIntent }>
+	| Readonly<{ event: "watching"; radio: string; lock: string | null }>
+	| Readonly<{ event: "proven"; radio: string; op: WriteKind; replyMs: number }>
+	| Readonly<{ event: "fence"; radio: string; count: number }>
+	| Readonly<{ event: "undo"; radio: string; cause: Undo }>
+	| Readonly<{
+			event: "ended";
+			radio: string;
+			rule: SteerRule | "link-loss";
+			op: WriteKind | "recovery";
+			target: string | null;
+			undo: Undo | null;
+			ending: Ending;
+			at: string | null;
+			/** Where the radio was when the write was admitted. */
+			from: Open["from"];
+			station: Station;
+			afterMs: number;
+	  }>;
+
+type Actuator = Pick<
+	NmActuator,
+	| "applied"
+	| "bind"
+	| "clientBox"
+	| "clientStates"
+	| "commit"
+	| "confirm"
+	| "ended"
+	| "fence"
+	| "held"
+	| "owned"
+	| "prove"
+	| "record"
+	| "release"
+	| "requestScan"
+	| "sample"
+	| "write"
+>;
+
+export interface SteerRunnerDeps {
+	readonly actuator: Actuator;
+	readonly policy: SteerPolicy;
+	readonly sender: Pick<
+		SteerSender,
+		"fence" | "receipt" | "refresh" | "stream"
+	>;
+	readonly marks: MarkPort;
+	readonly movePath: () => MovePath | "auto";
+	/** This process's timers, ms. */
+	readonly now: () => number;
+	readonly boottimeMs: () => number | undefined;
+	readonly monotonicMs: () => number | undefined;
+	readonly wait: (ms: number) => Promise<void>;
+	/** Why no radio of the box may be moved or locked now, or null. */
+	readonly closed: () => string | null;
+	/** The client holds another lock on this radio than NetworkManager. */
+	readonly mismatched: (radio: string) => boolean;
+	/** Wi-Fi work by a person or another part of the box. */
+	readonly wifiWork: () => Readonly<{ quiet: boolean; generation: number }>;
+	/** A fresh look: one of them shares its phy with a hotspot, or may. */
+	readonly reserved: (radios: readonly RunnerRadio[]) => Promise<boolean>;
+	readonly sightings: (s: Station) => Promise<readonly ApSighting[] | null>;
+	readonly journal: (e: RunnerEvent) => void;
+	/** Something ended: decide again now. */
+	readonly changed: () => void;
+}
+
+/** A decision on its way to the send. */
+type Prep = {
+	readonly intent: SteerIntent;
+	readonly generation: number;
+	dropped: string | null;
+	marked: boolean;
+};
+
+/** An operation from its request (or the lost link) on. */
+type Op = {
+	readonly radio: RunnerRadio;
+	readonly station: Station;
+	readonly rule: SteerRule | "link-loss";
+	readonly target: string | null;
+	readonly openedMs: number;
+	readonly from: Open["from"];
+	readonly marked: boolean;
+	kind: WriteKind | "recovery";
+	phase: "commit" | "confirm" | "observe";
+	write: PendingWrite | null;
+	reply: ReplyOutcome | null;
+	sentMs: number;
+	fences: PendingFence[];
+	fencedMs: number;
+	/** The write goes to a lock of ours. */
+	onOwned: boolean;
+	v: bigint;
+	lock: string | null;
+	committedMs: number | null;
+	undo: Undo | null;
+	reading: boolean;
+};
+
+const urgent = (i: SteerIntent) => i.rule === "rescue" || i.rule === "probe";
+
+const same = (a: SteerIntent, b: SteerIntent) =>
+	a.rule === b.rule &&
+	a.op === b.op &&
+	a.radio === b.radio &&
+	a.conn === b.conn &&
+	a.origin === b.origin &&
+	a.target === b.target;
+
+export class SteerRunner {
+	private radios: ReadonlyMap<string, RunnerRadio> = new Map();
+	private prep: Prep | null = null;
+	private readonly ops = new Map<string, Op>();
+	/** Radios whose request is on its way out right now. */
+	private readonly sending = new Set<string>();
+	/** The last decision made for each radio while something was open. */
+	private readonly slots = new Map<string, SteerIntent>();
+	/** Counts clears let through. */
+	private clears = 0;
+	private clearing = false;
+	private stopped: string | null = null;
+	private readonly running = new Set<Promise<unknown>>();
+
+	constructor(private readonly deps: SteerRunnerDeps) {}
+
+	/** The radios of this round. */
+	setRadios(radios: readonly RunnerRadio[]): void {
+		this.radios = new Map(radios.map((r) => [r.id, r]));
+	}
+
+	/** Operations open on the box, a watched recovery included. */
+	get openOn(): readonly string[] {
+		return [...this.ops.keys()];
+	}
+
+	get busy(): boolean {
+		return this.ops.size > 0 || this.sending.size > 0;
+	}
+
+	/** Why this radio's decision waits, for the status. */
+	get preparing(): SteerIntent | null {
+		return this.prep?.intent ?? null;
+	}
+
+	/** Everything started so far has come to rest (tests). */
+	async rest(): Promise<void> {
+		while (this.running.size > 0) await Promise.all([...this.running]);
+	}
+
+	/** This round's decision. */
+	offer(intent: SteerIntent | null): void {
+		if (intent?.op === "clear") {
+			this.track(this.clear(intent));
+			return;
+		}
+		if (this.stopped !== null) return;
+		if (!this.busy && this.prep === null) {
+			// What was kept is sent only if this round decides it again.
+			for (const kept of this.slots.values())
+				if (intent === null || !same(kept, intent)) this.superseded(kept);
+			this.slots.clear();
+			if (intent !== null) this.begin(intent);
+			return;
+		}
+		if (intent === null) return;
+		if (this.prep !== null) {
+			if (same(this.prep.intent, intent)) return;
+			// Nothing of it has been sent, and a dead link cannot wait for it.
+			if (urgent(intent) && !urgent(this.prep.intent)) this.drop("superseded");
+		}
+		const kept = this.slots.get(intent.radio);
+		if (kept !== undefined && !same(kept, intent)) this.superseded(kept);
+		this.slots.set(intent.radio, intent);
+	}
+
+	/** Nothing new is sent from here on but clears. */
+	stop(why: string): void {
+		this.stopped = why;
+		this.cancel(why);
+	}
+
+	/** Give up what has not been sent. */
+	cancel(why: string): void {
+		this.slots.clear();
+		this.drop(why);
+	}
+
+	/** A read of a radio with no operation shows its link is lost. */
+	lost(radio: RunnerRadio, station: Station, s: Sample): void {
+		if (this.ops.has(radio.id) || this.sending.has(radio.id)) return;
+		const { actuator } = this.deps;
+		const what = openedBy(s, {
+			owned: owns(actuator.owned(station), s.a2),
+			closed: this.deps.mismatched(radio.id),
+		});
+		if (what === null) return;
+		if (what === "clear") {
+			this.track(this.clearLost(radio, station, s));
+			return;
+		}
+		this.ops.set(radio.id, {
+			...this.opening(radio, station, "link-loss", null, null),
+			kind: "recovery",
+			phase: "observe",
+			v: s.a2.v,
+			lock: s.a2.bssid,
+		});
+		this.deps.journal({
+			event: "watching",
+			radio: radio.id,
+			lock: s.a2.bssid,
+		});
+	}
+
+	/** Read every radio with an operation once and act on what it shows. */
+	async step(): Promise<void> {
+		await Promise.all([...this.ops.values()].map((op) => this.advance(op)));
+	}
+
+	/** How long until `step` is due again; null with nothing open. */
+	dueMs(): number | null {
+		const now = this.deps.now();
+		let due: number | null = null;
+		for (const op of this.ops.values()) {
+			const ms = op.phase === "observe" ? waitsFor(openOf(op), now) : READ_MS;
+			due = due === null ? ms : Math.min(due, ms);
+		}
+		return due;
+	}
+
+	// ── Preparing ───────────────────────────────────────────────────────────
+
+	private track(p: Promise<unknown>): void {
+		this.running.add(p);
+		void p.finally(() => this.running.delete(p));
+	}
+
+	private superseded(intent: SteerIntent): void {
+		this.deps.journal({ event: "superseded", intent });
+	}
+
+	private drop(why: string): void {
+		const p = this.prep;
+		if (p === null || p.dropped !== null) return;
+		p.dropped = why;
+		if (p.marked) this.deps.marks.cancel(p.intent.iface);
+	}
+
+	private begin(intent: SteerIntent): void {
+		const p: Prep = {
+			intent,
+			generation: this.deps.wifiWork().generation,
+			dropped: null,
+			marked: false,
+		};
+		this.prep = p;
+		this.track(
+			this.prepare(p)
+				.catch((e: unknown) => `error ${String(e)}`)
+				.then((why) => {
+					if (this.prep === p) this.prep = null;
+					if (why === null) return;
+					if (p.marked) this.deps.marks.cancel(intent.iface);
+					this.deps.journal({ event: "not-sent", intent, why });
+					// What it made way for need not wait for the next round.
+					if (p.dropped === "superseded") this.deps.changed();
+				}),
+		);
+	}
+
+	/** Why the preparation is over, or null. */
+	private gone(p: Prep): string | null {
+		if (p.dropped !== null) return p.dropped;
+		const work = this.deps.wifiWork();
+		const busy = work.quiet || work.generation !== p.generation;
+		return busy ? "wifi-busy" : null;
+	}
+
+	/** From the decision to the send; a string says why nothing was sent. */
+	private async prepare(p: Prep): Promise<string | null> {
+		const { actuator, sender } = this.deps;
+		const { intent } = p;
+		const radio = this.radios.get(intent.radio);
+		const other =
+			intent.partner === null ? undefined : this.radios.get(intent.partner);
+		if (radio === undefined || other === undefined) return "radio-gone";
+		const basis = await this.basis(p, radio);
+		if (typeof basis === "string") return basis;
+		if (intent.op === "move") {
+			const why = await this.targetCurrent(p, radio);
+			if (why !== null) return why;
+		}
+		if (basis.kind !== "idle") await sender.refresh();
+		const gone = this.gone(p);
+		if (gone !== null) return gone;
+
+		const clears = this.clears;
+		const box = await actuator.clientBox();
+		if (box === null) return "client-unreadable";
+		const [mine, theirs] = await Promise.all([
+			actuator.bind(radio.identity),
+			actuator.bind(other.identity),
+		]);
+		if (!mine.ok) return mine.reason;
+		if (!theirs.ok) return theirs.reason;
+		if (
+			mine.value.activeConnection !== intent.conn ||
+			theirs.value.activeConnection !== other.conn
+		)
+			return "activation-changed";
+		const [s, o, states] = await Promise.all([
+			actuator.sample(mine.value),
+			actuator.sample(theirs.value),
+			actuator.clientStates(box),
+		]);
+		if (!s.ok) return s.reason;
+		if (!o.ok) return o.reason;
+		if (states === null) return "client-unreadable";
+		if ([...states.values()].some((x) => ATTEMPT_STATES.has(x)))
+			return "attempt";
+		const unfit = this.unfit(intent, basis, {
+			sample: s.value,
+			partner: theirs.value,
+			partnerSample: o.value,
+			partnerIface: other.identity.ifname,
+		});
+		if (unfit !== null) return unfit;
+
+		const readMs = this.deps.now();
+		if (await this.deps.reserved([radio, other])) return "reserved";
+		let refused: string | null = null;
+		const sent = await actuator.write(
+			mine.value,
+			intent.op === "move"
+				? {
+						kind: "move",
+						target: intent.target ?? "",
+						origin: intent.origin ?? "",
+					}
+				: { kind: "lock" },
+			s.value,
+			() => {
+				refused = this.refusal(p, basis, clears, readMs);
+				if (refused !== null) return false;
+				this.sending.add(radio.id);
+				return true;
+			},
+		);
+		this.sending.delete(radio.id);
+		if (!sent.ok) return refused ?? sent.reason;
+		const now = this.deps.now();
+		const op: Op = {
+			...this.opening(
+				radio,
+				mine.value,
+				intent.rule,
+				sent.write.target,
+				sent.write.origin,
+			),
+			kind: intent.op,
+			marked: p.marked,
+			onOwned: owns(actuator.owned(mine.value), s.value.a2),
+		};
+		this.ops.set(radio.id, op);
+		if (this.prep === p) this.prep = null;
+		this.follow(op, sent.write, now);
+		const boot = this.deps.boottimeMs();
+		if (boot !== undefined) this.deps.policy.sent(intent, boot);
+		this.deps.journal({
+			event: "sent",
+			radio: radio.id,
+			rule: intent.rule,
+			op: intent.op,
+			target: sent.write.target,
+			mark: p.marked,
+		});
+		return null;
+	}
+
+	/** The receipt, or what else the request stands on. */
+	private async basis(
+		p: Prep,
+		radio: RunnerRadio,
+	): Promise<FenceBasis | string> {
+		const { intent } = p;
+		const { sender, marks } = this.deps;
+		const { state, epoch } = sender.stream;
+		if (state === "idle") {
+			if (urgent(intent)) return "stream-changed";
+			return { kind: "idle", epoch };
+		}
+		const { iface } = intent;
+		if (intent.rule === "rescue") {
+			if (intent.dead === null) return "recovered";
+			return intent.op === "lock"
+				? {
+						kind: "rescue-setup",
+						epoch,
+						trigger: intent.dead,
+						partner: iface,
+					}
+				: { kind: "rescue", epoch, trigger: intent.dead };
+		}
+		if (intent.rule === "probe")
+			return intent.outage === null
+				? "outage-over"
+				: { kind: "probe", epoch, outage: intent.outage };
+		if (marks.holding()) return "readmission-hold";
+		const path = this.deps.movePath();
+		const inBond = sender.receipt({ mover: iface, path: "in-bond" });
+		if (path !== "mark-first") {
+			if (inBond.ok)
+				return { kind: "planned", epoch, baseline: inBond.baseline };
+			if (path === "in-bond" || !MARK_FIRST_AFTER.has(inBond.reason))
+				return inBond.reason;
+		} else if (!inBond.ok && inBond.reason === "first-minute")
+			return inBond.reason;
+		p.marked = true;
+		const r = await markFirst(
+			{
+				marks,
+				monotonicMs: this.deps.monotonicMs,
+				wait: this.deps.wait,
+				receipt: (want) => sender.receipt(want),
+			},
+			iface,
+			radio.identity.ifindex,
+			() => this.gone(p),
+		);
+		return r.ok ? { kind: "planned", epoch, baseline: r.baseline } : r.why;
+	}
+
+	/** The target was just seen, if need be after the one scan. */
+	private async targetCurrent(
+		p: Prep,
+		radio: RunnerRadio,
+	): Promise<string | null> {
+		const { actuator, marks } = this.deps;
+		const { target } = p.intent;
+		const start = this.deps.now();
+		let asked = false;
+		for (;;) {
+			const gone = this.gone(p) ?? this.markLost(p);
+			if (gone !== null) return gone;
+			const bound = await actuator.bind(radio.identity);
+			if (!bound.ok) return bound.reason;
+			const aps = await this.deps.sightings(bound.value);
+			const boot = this.deps.boottimeMs();
+			if (aps === null || boot === undefined) return "unreadable";
+			const ap = aps.find((x) => x.bssid === target);
+			if (ap !== undefined && currentSighting(ap, boot)) return null;
+			if (!asked) {
+				const own = aps.find((x) => x.bssid === p.intent.origin);
+				const ssid = ap?.ssid ?? own?.ssid;
+				if (ssid === undefined) return "target-gone";
+				asked = (await actuator.requestScan(bound.value, ssid)) === "requested";
+			}
+			if (this.deps.now() - start >= TARGET_WAIT_MS) return "target-stale";
+			if (p.marked) marks.renew(p.intent.iface);
+			await this.deps.wait(TARGET_READ_MS);
+		}
+	}
+
+	private markLost(p: Prep): string | null {
+		if (!p.marked) return null;
+		const m = this.deps.marks.state(p.intent.iface);
+		if (m?.state === "ended") return m.reason;
+		return m?.withdrawal === "withdrawn" ? null : "mark-gone";
+	}
+
+	/** The fresh reads no longer fit the decision. */
+	private unfit(
+		intent: SteerIntent,
+		basis: FenceBasis,
+		r: Readonly<{
+			sample: Sample;
+			partner: Station;
+			partnerSample: Sample;
+			partnerIface: string;
+		}>,
+	): string | null {
+		const { actuator } = this.deps;
+		const mine = classify(r.sample);
+		const theirs = classify(r.partnerSample);
+		// A position is read only on a settled radio.
+		if (mine.position === null) return "not-settled";
+		if (mine.position.bssid !== intent.origin) return "origin-moved";
+		if (theirs.position === null) return "partner-not-settled";
+		const shared = theirs.position.bssid === intent.origin;
+		if (intent.rule === "split" && !shared) return "not-shared";
+		if (intent.rule === "hold" && shared) return "shared";
+		if (intent.op === "lock") return null;
+		if (
+			theirs.lock !== theirs.position.bssid ||
+			!owns(actuator.owned(r.partner), r.partnerSample.a2)
+		)
+			return "partner-not-locked";
+		if (
+			basis.kind === "planned" &&
+			!basis.baseline.stayers.includes(r.partnerIface)
+		)
+			return "partner-not-carrying";
+		return null;
+	}
+
+	/** The last check, in the same step as the send. */
+	private refusal(
+		p: Prep,
+		basis: FenceBasis,
+		clears: number,
+		readMs: number,
+	): string | null {
+		const { policy, marks } = this.deps;
+		const { intent } = p;
+		const gone = this.gone(p);
+		if (gone !== null) return gone;
+		if (this.busy) return "operation-open";
+		const closed = this.deps.closed();
+		if (closed !== null) return closed;
+		if (this.clears !== clears) return "cleared-meanwhile";
+		if (this.deps.now() - readMs > LAST_READ_MS) return "reads-too-old";
+		const boot = this.deps.boottimeMs();
+		if (boot === undefined) return "clock";
+		if (policy.clearDue(intent.radio, boot)) return "clear-due";
+		if (intent.rule !== "rescue" && policy.cutOff(intent.radio, boot))
+			return "cut-off";
+		const kind =
+			intent.op === "lock" ? "lock" : urgent(intent) ? "urgent" : "planned";
+		if (!policy.spacing.allows(intent.radio, kind, boot)) return "spacing";
+		const lost = this.markLost(p);
+		if (lost !== null) return lost;
+		if (basis.kind === "planned" && marks.holding()) return "readmission-hold";
+		return this.deps.sender.fence(basis);
+	}
+
+	// ── Clears ──────────────────────────────────────────────────────────────
+
+	/** A clear goes before whatever relies on that lock and is not sent yet. */
+	private admitClear(radio: string): void {
+		this.clears += 1;
+		const i = this.prep?.intent;
+		if (i?.radio === radio || i?.partner === radio) this.drop("lock-cleared");
+	}
+
+	/** A clear nothing open asked for. */
+	private async clear(intent: SteerIntent): Promise<void> {
+		if (this.clearing) return;
+		this.clearing = true;
+		try {
+			const why = await this.sendClear(intent);
+			if (why !== null) this.deps.journal({ event: "not-sent", intent, why });
+		} catch (e) {
+			this.deps.journal({
+				event: "not-sent",
+				intent,
+				why: `error ${String(e)}`,
+			});
+		} finally {
+			this.clearing = false;
+		}
+	}
+
+	private async sendClear(intent: SteerIntent): Promise<string | null> {
+		const { actuator } = this.deps;
+		if (this.busy) return "operation-open";
+		const radio = this.radios.get(intent.radio);
+		if (radio === undefined) return "radio-gone";
+		const other =
+			intent.partner === null ? undefined : this.radios.get(intent.partner);
+		const bound = await actuator.bind(radio.identity);
+		if (!bound.ok) return bound.reason;
+		if (bound.value.activeConnection !== intent.conn)
+			return "activation-changed";
+		const box: ClientBox | null = await actuator.clientBox();
+		const states = box === null ? null : await actuator.clientStates(box);
+		if (states === null) return "client-unreadable";
+		for (const r of [radio, ...(other === undefined ? [] : [other])])
+			if (ATTEMPT_STATES.has(states.get(r.identity.ifname) ?? ""))
+				return "attempt";
+		const s = await actuator.sample(bound.value);
+		if (!s.ok) return s.reason;
+		const c = classify(s.value);
+		if (
+			intent.rule === "drift" &&
+			(c.position === null || c.position.bssid === c.lock)
+		)
+			return "no-drift";
+		return this.writeClear(radio, bound.value, s.value, intent.rule, () =>
+			this.busy ? "operation-open" : null,
+		);
+	}
+
+	private async clearLost(
+		radio: RunnerRadio,
+		station: Station,
+		s: Sample,
+	): Promise<void> {
+		// Its own operation, beside any other: only this radio's counts.
+		await this.writeClear(radio, station, s, "link-loss", () =>
+			this.ops.has(radio.id) || this.sending.has(radio.id)
+				? "operation-open"
+				: null,
+		).catch(() => "error");
+	}
+
+	private async writeClear(
+		radio: RunnerRadio,
+		station: Station,
+		s: Sample,
+		rule: SteerRule | "link-loss",
+		blocked: () => string | null,
+	): Promise<string | null> {
+		const { actuator } = this.deps;
+		this.admitClear(radio.id);
+		let why: string | null = null;
+		const sent = await actuator.write(station, { kind: "clear" }, s, () => {
+			why = blocked();
+			if (why !== null) return false;
+			this.sending.add(radio.id);
+			return true;
+		});
+		this.sending.delete(radio.id);
+		if (!sent.ok) return why ?? sent.reason;
+		const c = classify(s);
+		const op: Op = {
+			...this.opening(radio, station, rule, null, c.position),
+			kind: "clear",
+			onOwned: true,
+		};
+		this.ops.set(radio.id, op);
+		this.follow(op, sent.write, this.deps.now());
+		const boot = this.deps.boottimeMs();
+		if (boot !== undefined) this.deps.policy.spacing.sent(boot);
+		this.deps.journal({
+			event: "sent",
+			radio: radio.id,
+			rule,
+			op: "clear",
+			target: null,
+			mark: false,
+		});
+		return null;
+	}
+
+	// ── Following an open operation ─────────────────────────────────────────
+
+	private opening(
+		radio: RunnerRadio,
+		station: Station,
+		rule: SteerRule | "link-loss",
+		target: string | null,
+		from: Open["from"],
+	): Op {
+		return {
+			radio,
+			station,
+			rule,
+			target,
+			from,
+			openedMs: this.deps.now(),
+			marked: false,
+			kind: "clear",
+			phase: "commit",
+			write: null,
+			reply: null,
+			sentMs: this.deps.now(),
+			fences: [],
+			fencedMs: 0,
+			onOwned: false,
+			v: 0n,
+			lock: target,
+			committedMs: null,
+			undo: null,
+			reading: false,
+		};
+	}
+
+	/** A request of this operation went out. */
+	private follow(op: Op, w: PendingWrite, now: number): void {
+		op.phase = "commit";
+		op.write = w;
+		op.reply = null;
+		op.sentMs = now;
+		op.fences = [];
+		void w.reply.then((o) => {
+			if (op.write !== w) return;
+			op.reply = o;
+			if (o.kind === "success") op.committedMs ??= this.deps.now();
+		});
+	}
+
+	private async advance(op: Op): Promise<void> {
+		if (op.reading || this.ops.get(op.radio.id) !== op) return;
+		op.reading = true;
+		try {
+			if (op.marked) this.deps.marks.renew(op.radio.identity.ifname);
+			if (op.phase === "commit") await this.commit(op);
+			if (op.phase === "confirm" && this.open(op)) await this.confirm(op);
+			if (op.phase === "observe" && this.open(op)) await this.observe(op);
+		} catch {
+			// A failed read shows nothing: read again.
+		} finally {
+			op.reading = false;
+		}
+	}
+
+	private open(op: Op): boolean {
+		return this.ops.get(op.radio.id) === op;
+	}
+
+	private async commit(op: Op): Promise<void> {
+		const { actuator } = this.deps;
+		const w = op.write;
+		if (w === null) return;
+		if (op.reply?.kind === "refused") {
+			this.refused(op);
+			return;
+		}
+		const r = await actuator.applied(op.station);
+		if (!r.ok) {
+			await this.unreadable(op);
+			return;
+		}
+		const a = r.value;
+		const c = actuator.commit(w, a);
+		if (c === "teardown") return this.close(op, "teardown");
+		if (c === "pending") {
+			await this.fenceWhenDue(op, a);
+			return;
+		}
+		if (c === "ours") {
+			op.committedMs ??= this.deps.now();
+			if ((await actuator.prove(w, a)) !== "proven")
+				return this.close(op, "ambiguous");
+			if (w.kind !== "clear")
+				await actuator.record(op.station, {
+					activeConnection: a.activeConnection,
+					versionId: a.v,
+				});
+			op.v = a.v;
+			op.lock = w.target;
+			op.kind = w.kind;
+			op.phase = "confirm";
+			this.deps.journal({
+				event: "proven",
+				radio: op.radio.id,
+				op: w.kind,
+				replyMs: this.deps.now() - op.sentMs,
+			});
+			return;
+		}
+		const verdict = afterFence(
+			w,
+			op.fences.map((f) => f.attempt),
+			a,
+			await actuator.held(),
+		);
+		if (verdict === "fence-proven") {
+			// Nothing of the request can happen any more; a lock that was ours
+			// still is, under the version the fence gave it.
+			if (op.onOwned)
+				await actuator.record(op.station, {
+					activeConnection: a.activeConnection,
+					versionId: a.v,
+				});
+			return this.close(op, "not-committed");
+		}
+		if (verdict === "fence-unproven")
+			return this.close(op, op.onOwned ? "ambiguous" : "not-committed");
+		this.close(op, "taken-over");
+	}
+
+	/** Without a reply, make the request impossible instead of waiting on. */
+	private async fenceWhenDue(
+		op: Op,
+		a: Parameters<Actuator["fence"]>[2],
+	): Promise<void> {
+		const now = this.deps.now();
+		const since = op.fences.length === 0 ? op.sentMs : op.fencedMs;
+		if (now - since < REPLY_MS) return;
+		const sent = await this.deps.actuator.fence(op.station, "timeout", a);
+		if (!sent.ok) return;
+		op.fences.push(sent.fence);
+		op.fencedMs = now;
+		this.deps.journal({
+			event: "fence",
+			radio: op.radio.id,
+			count: op.fences.length,
+		});
+	}
+
+	private refused(op: Op): void {
+		if (op.undo === null) {
+			this.close(op, "not-committed");
+			return;
+		}
+		// The clear inside this operation did not happen: look again.
+		op.undo = null;
+		op.write = null;
+		op.phase = "observe";
+	}
+
+	private async confirm(op: Op): Promise<void> {
+		const { actuator } = this.deps;
+		const w = op.write;
+		if (w === null) return;
+		const r = await actuator.confirm(op.station, w, op.v);
+		if (!r.ok) {
+			await this.unreadable(op);
+			return;
+		}
+		switch (r.value.result) {
+			case "took":
+				op.phase = "observe";
+				return;
+			case "taken-over":
+			case "set-rejected":
+				return this.close(op, r.value.result);
+			case "rejected": {
+				const s = await actuator.sample(op.station);
+				if (s.ok) await this.undo(op, "rejected", s.value);
+				else await this.unreadable(op);
+			}
+		}
+	}
+
+	private async observe(op: Op): Promise<void> {
+		const r = await this.deps.actuator.sample(op.station);
+		if (!r.ok) {
+			await this.unreadable(op);
+			return;
+		}
+		const j = judge(openOf(op), r.value, this.deps.now());
+		if ("end" in j) return this.close(op, j.end, j.at);
+		if ("clear" in j) await this.undo(op, j.clear, r.value);
+	}
+
+	/** The one clear inside an operation. */
+	private async undo(op: Op, cause: Undo, s: Sample): Promise<void> {
+		const sent = await this.deps.actuator.write(
+			op.station,
+			{ kind: "clear" },
+			s,
+			() => this.open(op),
+		);
+		if (!sent.ok) return;
+		op.undo = cause;
+		op.onOwned = true;
+		this.follow(op, sent.write, this.deps.now());
+		this.deps.journal({ event: "undo", radio: op.radio.id, cause });
+		const boot = this.deps.boottimeMs();
+		if (
+			boot !== undefined &&
+			op.target !== null &&
+			(cause === "link-loss" || cause === "off-target")
+		)
+			this.deps.policy.holds.evidence(
+				op.radio.ssid,
+				op.target,
+				{
+					association: `${op.station.activeConnection} ${op.from?.t ?? 0}`,
+					kind: "failed-move",
+				},
+				boot,
+			);
+	}
+
+	/** A read failed: over only if a live read shows the activation is gone. */
+	private async unreadable(op: Op): Promise<void> {
+		const { actuator } = this.deps;
+		if (!(await actuator.ended(op.station))) return;
+		if (op.write !== null && !(await actuator.release(op.write))) return;
+		this.close(op, "teardown");
+	}
+
+	private close(op: Op, ending: Ending, at?: string): void {
+		if (!this.open(op)) return;
+		this.ops.delete(op.radio.id);
+		const { policy, marks } = this.deps;
+		const boot = this.deps.boottimeMs();
+		if (boot !== undefined) {
+			if (ending === "cleared")
+				policy.cleared(
+					op.radio.id,
+					op.rule === "link-loss" ? null : op.rule,
+					boot,
+				);
+			if (ending === "settled" && op.kind === "move")
+				policy.moved(op.radio.id, boot);
+		}
+		if (op.marked) marks.release(op.radio.identity.ifname);
+		this.deps.journal({
+			event: "ended",
+			radio: op.radio.id,
+			rule: op.rule,
+			op: op.kind,
+			target: op.target,
+			undo: op.undo,
+			ending,
+			at: at ?? null,
+			from: op.from,
+			station: op.station,
+			afterMs: this.deps.now() - op.openedMs,
+		});
+		this.deps.changed();
+	}
+}
+
+function openOf(op: Op): Open {
+	return {
+		kind: op.kind,
+		conn: op.station.activeConnection,
+		v: op.v,
+		lock: op.lock,
+		from: op.from,
+		committedMs: op.committedMs,
+	};
+}

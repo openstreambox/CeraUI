@@ -4,8 +4,9 @@
   and talks to nothing. `nm-actuator.ts` is the one file that speaks to
   NetworkManager, the Wi-Fi client and the kernel, and only through the
   members, client properties and command listed here. The marker key is
-  named exactly once across both. Nothing in the backend loads either file
-  until the `steer` level does. Each guard is checked against the real file
+  named exactly once across both. In the backend only the files that carry
+  out a move name them, and those load the rules and the actuator's types
+  (`wifi-roaming-observe-guards.test.ts`). Each guard is checked against the real file
   and against an injected change it must catch.
 */
 import { describe, expect, test } from "bun:test";
@@ -474,7 +475,7 @@ describe("the roaming actuator's reach", () => {
 		);
 	});
 
-	test("nothing in the backend loads either file but its tests and the guards", () => {
+	test("only the files that carry out a move, the tests and the guards name either file", () => {
 		const hits: string[] = [];
 		const scan = (dir: string) => {
 			for (const name of readdirSync(dir)) {
@@ -499,6 +500,10 @@ describe("the roaming actuator's reach", () => {
 		expect(hits.sort()).toEqual([
 			"modules/network/wifi-roaming/actuator-rules.test.ts",
 			"modules/network/wifi-roaming/nm-actuator.test.ts",
+			"modules/network/wifi-roaming/steer-operation.test.ts",
+			"modules/network/wifi-roaming/steer-operation.ts",
+			"modules/network/wifi-roaming/steer-runner.test.ts",
+			"modules/network/wifi-roaming/steer-runner.ts",
 			// Names both files in its bus-transport allowlist; loads neither.
 			"tests/modem-control-projections.test.ts",
 			"tests/wifi-roaming-actuator-guards.test.ts",

@@ -2,9 +2,11 @@
   Level `observe` acts on nothing. These guards hold that over every file in
   the roaming module, nested ones included, and every literal and import
   style, so a later change that adds an effect has to change a guard on
-  purpose. The one exception is the actuator (`nm-actuator.ts` and its rules
+  purpose. The exceptions are the actuator (`nm-actuator.ts` and its rules
   `actuator-rules.ts`), which has its own guards
-  (`wifi-roaming-actuator-guards.test.ts`); no observer file may load it.
+  (`wifi-roaming-actuator-guards.test.ts`), and the files that carry out a
+  move with it, which are handed the actuator and the link marks and take
+  only their types. No observer file may load either.
 */
 import { describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -40,14 +42,19 @@ function walk(dir: string): string[] {
 /** The effect files, guarded on their own and loaded by no observer file. */
 const ACTUATOR = ["actuator-rules.ts", "nm-actuator.ts"];
 
+/** They carry out moves with an actuator handed to them. */
+const STEER = ["steer-mark-first.ts", "steer-operation.ts", "steer-runner.ts"];
+
 const everything = walk(DIR).sort();
 /** Source files of any script kind, tests excluded. */
 const allSources = everything
 	.filter((f) => /\.(ts|tsx|mts|cts|js|mjs|cjs|jsx)$/.test(f))
 	.filter((f) => !/\.test\.[a-z]+$/.test(f))
 	.sort();
-/** The observer's sources: everything but the actuator. */
-const sources = allSources.filter((f) => !ACTUATOR.includes(f));
+/** The observer's sources: everything but the actuator and what uses it. */
+const sources = allSources.filter(
+	(f) => !ACTUATOR.includes(f) && !STEER.includes(f),
+);
 const read = (file: string) => readFileSync(join(DIR, file), "utf8");
 
 /** Source without comments, so a guard judges code, not prose about it. */
@@ -209,12 +216,13 @@ const sortedEntries = (o: Record<string, Iterable<string>>) =>
 describe("the roaming observer acts on nothing", () => {
 	test("its files are the expected ones, nothing else hides there, and no effect module exists", () => {
 		expect(sources).toEqual(EXPECTED);
-		expect(allSources).toEqual([...EXPECTED, ...ACTUATOR].sort());
+		expect(allSources).toEqual([...EXPECTED, ...ACTUATOR, ...STEER].sort());
 		expect(
 			everything.filter(
 				(f) =>
 					!EXPECTED.includes(f) &&
 					!ACTUATOR.includes(f) &&
+					!STEER.includes(f) &&
 					f !== "README.md" &&
 					!/^[a-z0-9-]+\.test\.ts$/.test(f),
 			),
@@ -233,7 +241,7 @@ describe("the roaming observer acts on nothing", () => {
 
 	test("no literal names a command that changes a radio, a profile or the network", () => {
 		const hits: string[] = [];
-		for (const file of sources)
+		for (const file of [...sources, ...STEER])
 			for (const lit of literals(read(file)))
 				for (const word of lit.split(/[\s"',[\]]+/))
 					if (FORBIDDEN_WORDS.has(word.toLowerCase()))
@@ -243,7 +251,7 @@ describe("the roaming observer acts on nothing", () => {
 
 	test("no NetworkManager or Wi-Fi client member, sender control, exec or lock is named", () => {
 		const hits: string[] = [];
-		for (const file of sources) {
+		for (const file of [...sources, ...STEER]) {
 			const text = code(read(file));
 			for (const name of FORBIDDEN_NAMES) {
 				const escaped = name.replace(/[.$]/g, (c) => `\\${c}`);
@@ -256,7 +264,7 @@ describe("the roaming observer acts on nothing", () => {
 
 	test("no secret is read", () => {
 		const hits: string[] = [];
-		for (const file of sources)
+		for (const file of [...sources, ...STEER])
 			for (const word of ["password", "psk", "secret", "credential"])
 				if (code(read(file)).toLowerCase().includes(word))
 					hits.push(`${file}: ${word}`);
@@ -268,7 +276,59 @@ describe("the roaming observer acts on nothing", () => {
 			expect(code(read(file))).not.toContain("nm-actuator");
 			expect(code(read(file))).not.toContain("actuator-rules");
 			expect(code(read(file))).not.toContain("nm-bssid-lock");
+			for (const user of STEER)
+				expect(code(read(file))).not.toContain(user.replace(/\.ts$/, ""));
 		}
+	});
+
+	test("the files that carry out a move reach nothing but what they are handed", () => {
+		const PURE = new Set([
+			"./actuator-rules.ts",
+			"./steer-candidates.ts",
+			"./steer-mark-first.ts",
+			"./steer-operation.ts",
+			"./steer-receipt.ts",
+		]);
+		const TYPES_ONLY = new Set([
+			"../roaming-move-mark.ts",
+			"./nm-actuator.ts",
+			"./steer-policy.ts",
+			"./steer-receipt.ts",
+			"./steer-sender.ts",
+		]);
+		const bad = (text: string) =>
+			[
+				...code(text).matchAll(/\bimport\b([^;]*?)["'`]([^"'`]+)["'`]/g),
+			].flatMap((m) =>
+				PURE.has(m[2] as string) ||
+				(TYPES_ONLY.has(m[2] as string) && /^\s+type\s*{/.test(m[1] as string))
+					? []
+					: [m[2]],
+			);
+		const reach = (text: string) =>
+			/\bimport\s*\(|\brequire\b|\bexport\b[^;]*\bfrom\b|\bBun\b|\bprocess\b|\bfetch\b|\bglobalThis\b|\bset(?:Timeout|Interval)\b|\bDate\b/.test(
+				// A string may say anything.
+				code(text).replace(/(["'`])(?:\\.|(?!\1)[^\\\n])*\1/g, '""'),
+			);
+		for (const file of STEER) {
+			expect(bad(read(file))).toEqual([]);
+			expect(reach(read(file))).toBe(false);
+		}
+		const runner = read("steer-runner.ts");
+		expect(
+			bad(`${runner}\nimport { run } from "../../../helpers/run.ts";`),
+		).toEqual(["../../../helpers/run.ts"]);
+		expect(
+			bad(`${runner}\nimport { createNmActuator } from "./nm-actuator.ts";`),
+		).toEqual(["./nm-actuator.ts"]);
+		for (const more of [
+			'await import("./nm-actuator.ts")',
+			"Bun.spawn([])",
+			"process.exit()",
+			"setTimeout(() => {}, 1)",
+			"Date.now()",
+		])
+			expect(reach(`${runner}\n${more};`)).toBe(true);
 	});
 
 	test("it loads only reads, the pure modules and its own files, in any import form", () => {

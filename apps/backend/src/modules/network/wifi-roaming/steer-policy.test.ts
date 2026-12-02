@@ -263,6 +263,23 @@ describe("repairs", () => {
 			]),
 		).toBeNull();
 	});
+	test("a clear names the pair's other radio, whose attempt it waits for", () => {
+		const p = new SteerPolicy();
+		const pair = [
+			locked("a", X, { signalDbm: -74, aps: seen(NOW, { [X]: 55 }) }),
+			locked("b", Y),
+		];
+		run(p, pair, 34);
+		expect(run(p, pair, 0, NOW + 35_000)).toMatchObject({
+			rule: "lifetime",
+			radio: "a",
+			partner: "b",
+		});
+		expect(decide([locked("a", X, { steerable: false })])).toMatchObject({
+			rule: "sweep",
+			partner: null,
+		});
+	});
 	test("drift: an owned lock that is not where the radio is (G41)", () => {
 		const drifted = radio("a", Y, { lock: "owned", lockBssid: X });
 		for (const over of [
@@ -676,6 +693,18 @@ describe("probe (G18)", () => {
 			radio: "b",
 			target: X,
 		});
+	});
+	test("not near the end of a lock's life", () => {
+		const p = new SteerPolicy();
+		const faded = { signalDbm: -74, sent: 10 };
+		const alone = seen(NOW, { [X]: 55 });
+		const b = locked("b", X, { sent: 90, aps: alone });
+		run(p, [locked("a", X, { ...faded, aps: alone }), b], 5);
+		const pair = [locked("a", X, faded), b];
+		const at = (now: number) =>
+			p.decide(world(later(pair, now), { now, outage })).intent;
+		expect(at(NOW + 22_000)).toMatchObject({ rule: "probe" });
+		expect(at(NOW + 23_000)).toBeNull();
 	});
 	test("not while the stream is idle", () => {
 		const d = decide(shared(), { outage, stream: "idle" });
