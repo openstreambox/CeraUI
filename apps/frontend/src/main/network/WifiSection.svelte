@@ -619,6 +619,7 @@ $effect(() => {
 		bind:open={hotspotDialogOpen}
 		deviceId={hotspotDialogTarget.id}
 		iface={hotspotIface}
-		radioLabel={radioLabels.get(hotspotIface.ifname)}
+		openedIncarnation={hotspotDialogTarget.incarnation}
+		radioLabel={hotspotIface ? radioLabels.get(hotspotIface.ifname) : undefined}
 	/>
 {/if}
