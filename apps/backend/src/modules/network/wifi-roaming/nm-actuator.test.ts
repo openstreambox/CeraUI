@@ -1288,6 +1288,120 @@ describe("bindings and barriers", () => {
 });
 
 describe("scans and access points", () => {
+	test("the scan we asked for last, with its end; not one refused or out of turn", async () => {
+		const { act, nm } = setup();
+		const s = await bound(act);
+		const w = [...nm.devices.values()].find((d) => d.kind === "wifi");
+		if (!w) throw new Error("no radio");
+		const ssid = new TextEncoder().encode("venue");
+		w.lastScan = 4_000n;
+		expect(await act.ownScan(s)).toBeNull();
+		nm.now = 10_000;
+		expect(await act.requestScan(s, ssid)).toBe("requested");
+		// Still the end of an earlier scan.
+		expect(await act.ownScan(s)).toEqual({ askedMs: 10_000, endedMs: 4_000 });
+		w.lastScan = 15_100n;
+		expect(await act.ownScan(s)).toEqual({ askedMs: 10_000, endedMs: 15_100 });
+		nm.now = 12_000;
+		expect(await act.requestScan(s, ssid)).toBe("spacing");
+		nm.now = 20_000;
+		nm.refuse = (call) => {
+			if (call.member === "RequestScan") throw busError("x.y.Z", "no");
+			return false;
+		};
+		expect(await act.requestScan(s, ssid)).toBe("refused");
+		expect(await act.ownScan(s)).toEqual({ askedMs: 10_000, endedMs: 15_100 });
+	});
+
+	test("no second request while the scan of the first one runs, for at most 15 s", async () => {
+		const { act, nm } = setup();
+		const s = await bound(act);
+		const ssid = new TextEncoder().encode("venue");
+		for (const d of nm.devices.values()) d.lastScan = 9_999n;
+		nm.now = 10_000;
+		expect(await act.requestScan(s, ssid)).toBe("requested");
+		nm.now = 24_999;
+		expect(await act.requestScan(s, ssid)).toBe("spacing");
+		expect(await act.ownScan(s)).toMatchObject({ askedMs: 10_000 });
+		nm.now = 25_000;
+		expect(await act.requestScan(s, ssid)).toBe("requested");
+		expect(await act.ownScan(s)).toMatchObject({ askedMs: 25_000 });
+		// It ended: the plain 8 s again.
+		for (const d of nm.devices.values()) d.lastScan = 25_000n;
+		nm.now = 33_000;
+		expect(await act.requestScan(s, ssid)).toBe("requested");
+		expect(nm.scans).toHaveLength(3);
+		// Two at the same time: one goes out.
+		for (const d of nm.devices.values()) d.lastScan = 33_000n;
+		nm.now = 41_000;
+		const both = [act.requestScan(s, ssid), act.requestScan(s, ssid)];
+		expect(await Promise.all(both)).toEqual(["requested", "spacing"]);
+		// Whether it ended cannot be read: no request.
+		nm.now = 50_000;
+		nm.refuse = (call) => {
+			if (call.member === "Get") throw busError("x.y.Z", "no");
+			return false;
+		};
+		expect(await act.requestScan(s, ssid)).toBe("spacing");
+	});
+
+	test("a scan belongs to its radio, and needs an end that can be read", async () => {
+		const { act, nm, radio } = setup();
+		const second = {
+			ifname: "wlan1",
+			ifindex: 4,
+			permMac: "02:11:22:33:44:66",
+		};
+		nm.addWifi({
+			iface: second.ifname,
+			permMac: second.permMac,
+			ifindex: second.ifindex,
+			aps: [O, X],
+			at: X,
+		});
+		const s = await bound(act);
+		const other = await act.bind(second);
+		if (!other.ok) throw new Error(other.reason);
+		const ssid = new TextEncoder().encode("venue");
+		for (const d of nm.devices.values()) d.lastScan = 9_000n;
+		nm.now = 8_500;
+		expect(await act.requestScan(s, ssid)).toBe("requested");
+		expect(await act.ownScan(s)).not.toBeNull();
+		expect(await act.ownScan(other.value)).toBeNull();
+		nm.refuse = (call) => {
+			if (call.member === "Get") throw busError("x.y.Z", "no");
+			return false;
+		};
+		expect(await act.ownScan(s)).toBeNull();
+		// The radio was replaced while the request was out.
+		nm.now = 20_000;
+		nm.refuse = (call) => {
+			if (call.member === "RequestScan") radio.ifindex = 9;
+			return false;
+		};
+		expect(await act.requestScan(s, ssid)).toBe("requested");
+		nm.refuse = null;
+		radio.ifindex = RADIO.ifindex;
+		expect(await act.ownScan(s)).toEqual({ askedMs: 8_500, endedMs: 9_000 });
+	});
+
+	test("after NetworkManager restarts, no scan of ours counts until a new one", async () => {
+		const { act, nm } = setup();
+		const s = await bound(act);
+		const ssid = new TextEncoder().encode("venue");
+		nm.now = 10_000;
+		expect(await act.requestScan(s, ssid)).toBe("requested");
+		for (const d of nm.devices.values()) d.lastScan = 12_000n;
+		expect(await act.ownScan(s)).not.toBeNull();
+		nm.restartNm();
+		const s2 = await bound(act);
+		for (const d of nm.devices.values()) d.lastScan = 12_000n;
+		expect(await act.ownScan(s2)).toBeNull();
+		expect(await act.ownScan(s)).toBeNull();
+		expect(await act.requestScan(s2, ssid)).toBe("requested");
+		expect(await act.ownScan(s2)).toEqual({ askedMs: nm.now, endedMs: 12_000 });
+	});
+
 	test("reads the access point list; scans at most every 8 s", async () => {
 		const { act, nm } = setup();
 		const s = await bound(act);
@@ -1332,6 +1446,7 @@ describe("scans and access points", () => {
 		expect((await act.accessPoints(s))?.map((a) => a.bssid)).toEqual([O, X, Y]);
 		const ssid = new TextEncoder().encode("venue");
 		expect(await act.requestScan(s, ssid)).toBe("requested");
+		for (const d of nm.devices.values()) d.lastScan = BigInt(nm.now);
 		nm.now += 7_000;
 		expect(await act.requestScan(s, ssid)).toBe("spacing");
 		nm.now += 1_000;

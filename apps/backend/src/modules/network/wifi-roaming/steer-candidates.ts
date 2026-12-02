@@ -10,6 +10,14 @@
 
 /** A sighting's `LastSeen` may be this far behind now. */
 export const CURRENT_MS = 2_000;
+/**
+ * A scan's result comes at its end, and on a connected radio that is seconds
+ * after it heard the access points on its first channels. One heard since our
+ * own request counts this long after that scan ended, ...
+ */
+export const SCAN_ENDED_MS = 4_000;
+/** ... but never when it was heard longer ago than this. */
+export const SCAN_HEARD_MS = 15_000;
 /** After a failure, a sighting counts this long past its whole second. */
 export const AFTER_FAILURE_MS = 2_000;
 /** -70 dBm on NetworkManager's scale. */
@@ -33,6 +41,13 @@ export type ApSecurity = Readonly<{
 	privacy: boolean;
 }>;
 
+/** The last scan this process asked for and NetworkManager took. */
+export type OwnScan = Readonly<{
+	askedMs: number;
+	/** When the radio's last scan ended; before `askedMs`, none has since. */
+	endedMs: number;
+}>;
+
 /** One access point as NetworkManager lists it. */
 export type ApSighting = Readonly<{
 	bssid: string;
@@ -43,6 +58,8 @@ export type ApSighting = Readonly<{
 	frequency: number;
 	/** `LastSeen`: whole seconds of CLOCK_BOOTTIME, -1 for never. */
 	lastSeenS: number;
+	/** The last scan asked for on the radio whose list this is. */
+	scan?: OwnScan | null;
 }>;
 
 /** The network a radio is on, from its applied connection and its own AP. */
@@ -66,10 +83,24 @@ export function sameSecurity(a: ApSecurity, b: ApSecurity): boolean {
 	);
 }
 
-/** Seen at most 2 s ago, by a time that can be one. */
+/**
+ * Seen at most 2 s ago, or heard in a scan of our own that has just ended, by
+ * a time that can be one. That a scan ended proves nothing by itself: the
+ * access point's own time must lie after the request.
+ */
 export function currentSighting(ap: ApSighting, nowMs: number): boolean {
 	const seen = ap.lastSeenS * 1000;
-	return seen > 0 && seen <= nowMs && nowMs - seen <= CURRENT_MS;
+	if (!(seen > 0 && seen <= nowMs)) return false;
+	if (nowMs - seen <= CURRENT_MS) return true;
+	const { scan } = ap;
+	return (
+		scan != null &&
+		scan.endedMs >= scan.askedMs &&
+		scan.endedMs <= nowMs &&
+		nowMs - scan.endedMs <= SCAN_ENDED_MS &&
+		seen >= scan.askedMs &&
+		nowMs - seen <= SCAN_HEARD_MS
+	);
 }
 
 /** Surely seen after the evidence, whatever rounding `LastSeen` went through. */
