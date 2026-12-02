@@ -996,6 +996,122 @@ describe("bindings and barriers", () => {
 		);
 	});
 
+	test("a binding has ended only when a live read shows it", async () => {
+		const cases: [string, (f: ReturnType<typeof setup>) => void, boolean][] = [
+			["nothing", () => {}, false],
+			["link loss", (f) => f.nm.linkLoss(f.radio), false],
+			["bus reconnect", (f) => f.nm.transport.emit("reconnected"), false],
+			["bus down", (f) => void f.nm.transport.disconnect(), false],
+			["new activation", (f) => f.nm.reactivate(f.radio, O), true],
+			[
+				"new activation, the old client network still listed",
+				(f) => {
+					const kept = [...f.nm.clientOf(f.radio).networks];
+					f.nm.reactivate(f.radio, O);
+					for (const [k, v] of kept) f.nm.clientOf(f.radio).networks.set(k, v);
+				},
+				true,
+			],
+			[
+				"activation unread",
+				(f) => {
+					f.nm.dropCall = (c) =>
+						c.member === "Get" && (c.args ?? []).includes("ActiveConnection");
+				},
+				false,
+			],
+			["NetworkManager restart", (f) => f.nm.restartNm(), true],
+			["reused name", (f) => f.nm.reuseNameWithNewProcess(), true],
+			[
+				"reused name and paths, the client network kept",
+				(f) => {
+					const { active } = f.radio;
+					const kept = [...f.nm.clientOf(f.radio).networks];
+					f.nm.reuseNameWithNewProcess();
+					// A name is only reused across a bus restart.
+					f.nm.transport.emit("reconnected");
+					f.radio.active = active;
+					for (const [k, v] of kept) f.nm.clientOf(f.radio).networks.set(k, v);
+				},
+				true,
+			],
+			[
+				"NetworkManager gone",
+				(f) => {
+					f.nm.owner = null;
+				},
+				true,
+			],
+			["device gone", (f) => void f.nm.devices.delete(f.radio.path), true],
+			[
+				"another ifindex",
+				(f) => {
+					f.radio.ifindex = 9;
+				},
+				true,
+			],
+			[
+				"client restart",
+				(f) => f.nm.restartClientKeepingActivation(f.radio),
+				true,
+			],
+			[
+				"client network gone",
+				(f) => f.nm.clientOf(f.radio).networks.clear(),
+				true,
+			],
+			[
+				"process unreadable",
+				(f) => {
+					f.nm.processStarts.clear();
+					f.nm.transport.emit("reconnected");
+				},
+				false,
+			],
+		];
+		for (const [name, change, over] of cases) {
+			const f = setup();
+			const s = await bound(f.act);
+			change(f);
+			expect([name, await f.act.ended(s)]).toEqual([name, over]);
+		}
+	});
+
+	test("reads the state of every client interface, and nothing when one is unread", async () => {
+		const { act, nm, radio } = setup();
+		const two = nm.addWifi({
+			iface: "wlan1",
+			permMac: "02:11:22:33:44:66",
+			ifindex: 4,
+			aps: [O, X, Y],
+			at: X,
+		});
+		const box = await act.clientBox();
+		if (box === null) throw new Error("no box");
+		expect(box.interfaces.map((i) => i.ifname).sort()).toEqual([
+			"wlan0",
+			"wlan1",
+		]);
+		nm.startAttempt(two, O);
+		expect([...((await act.clientStates(box)) ?? [])].sort()).toEqual([
+			["wlan0", "completed"],
+			["wlan1", "authenticating"],
+		]);
+		const client = nm.clientOf(radio);
+		const { state, ifname } = client;
+		client.state = 5 as never;
+		expect(await act.clientStates(box)).toBeNull();
+		client.state = state;
+		client.ifname = 5 as never;
+		expect(await act.clientBox()).toBeNull();
+		client.ifname = ifname;
+		nm.clients.delete(radio.client as string);
+		expect(await act.clientStates(box)).toBeNull();
+		nm.clientOwner = null;
+		expect(await act.clientStates(box)).toBeNull();
+		expect(await act.clientBox()).toBeNull();
+	});
+
 	test("two radios' records written at once both survive", async () => {
 		const { act, nm } = setup();
 		nm.addWifi({
