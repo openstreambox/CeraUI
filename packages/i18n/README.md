@@ -221,7 +221,9 @@ message-format plugin reads.
 ### Catalog source of truth
 
 The hand-edited catalogs in `messages/` and `messages-osb/` are the source of
-truth. Each key belongs to one layer per locale.
+truth. Each key belongs to one layer per locale, and
+[`messages-osb/replacements.json`](#replacing-an-upstream-text) swaps the words of
+an upstream key.
 
 The only never-hand-edited i18n artifacts are the two build outputs Paraglide and
 the registry generator write, `src/paraglide/` and `generated/`. Both are
@@ -332,3 +334,47 @@ The compiler stages the merged catalogs in the root `.build-cache/i18n-catalog/`
 plugin cache in `project.inlang/cache/` with the original project for offline
 builds. To read catalog entries in a test or build script, use
 `scripts/catalog-overlay.ts` or the test helper that wraps it.
+
+### Replacing an upstream text
+
+Do not edit an upstream text in `messages/`. List it in
+`messages-osb/replacements.json` instead, once per locale, next to the upstream
+text it replaces:
+
+```json
+"live.ingest.contribution": {
+	"pt-BR": {
+		"upstream": "Contribuição",
+		"text": "Parcela"
+	}
+}
+```
+
+A locale that is not listed keeps upstream's text. A replacement keeps the key's
+place in the catalog and changes words only: the plain or plural form,
+declarations, selectors, branches and placeholders stay as upstream has them.
+
+Generation fails, and lists every problem at once, when:
+
+- upstream reworded the recorded text. To keep ours, replace the `upstream` line
+  with the one the error prints. To take upstream's text, delete the entry.
+- upstream no longer has the key. Delete the entry, or move its text to
+  `messages-osb/<locale>.json` if a screen still shows it.
+- upstream now has our text. Delete the entry.
+- the form or the placeholders differ, or the same key is also an overlay key.
+
+When a listed text is also in `tests/fixtures/<locale>.rendered.json`, put its
+render in `tests/fixtures-osb/<locale>.rendered.json`. The catalog tests compare
+it exactly, and refuse a missing or extra entry.
+
+The check reads the files of one checkout only. A release line that is behind
+upstream keeps its own catalog and its own records and stays green. A
+replacement cherry-picked to such a line needs the upstream text of that line in
+its `upstream` field.
+
+Generation cannot see an edit made directly in `messages/`. To find one, compare
+with the upstream commit this tree is based on:
+
+```sh
+git diff <upstream commit> -- packages/i18n/messages
+```

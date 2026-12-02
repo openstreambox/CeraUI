@@ -3,6 +3,13 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { LOCALES } from "../src/locale-lifecycle.js";
+import {
+	applyReplacements,
+	REPLACEMENTS_FILE,
+	replacementProblems,
+	replacementStructureProblems,
+	type Replacements,
+} from "./catalog-replacements.js";
 
 export const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const CATALOG_LOCALES = LOCALES.map(({ code }) => code);
@@ -15,7 +22,7 @@ export interface ComplexMessage {
 }
 
 export type CatalogValue = string | [ComplexMessage];
-type Catalog = Record<string, CatalogValue>;
+export type Catalog = Record<string, CatalogValue>;
 
 /** The JSON `number` production and the three literals, anchored at a position. */
 const PRIMITIVE_RE =
@@ -145,15 +152,13 @@ function scanDuplicateKeys(raw: string, source: string): string[] {
 	return duplicates;
 }
 
-function readLayer(layer: (typeof CATALOG_LAYERS)[number], locale: string): Catalog {
-	const path = join(PACKAGE_ROOT, layer, `${locale}.json`);
+/** Read one JSON object file, refusing invalid JSON and repeated members. */
+function readObject(path: string, optional: boolean): Record<string, unknown> {
 	let raw: string;
 	try {
 		raw = readFileSync(path, "utf8");
 	} catch (error) {
-		if (layer === "messages-osb" && (error as NodeJS.ErrnoException).code === "ENOENT") {
-			return {};
-		}
+		if (optional && (error as NodeJS.ErrnoException).code === "ENOENT") return {};
 		throw error;
 	}
 
@@ -171,20 +176,41 @@ function readLayer(layer: (typeof CATALOG_LAYERS)[number], locale: string): Cata
 	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
 		throw new Error(`${path}: expected a JSON object`);
 	}
-	return parsed as Catalog;
+	return parsed as Record<string, unknown>;
 }
 
-/** Read the base catalog and its optional fork additions, including schema metadata. */
+function readLayer(layer: (typeof CATALOG_LAYERS)[number], locale: string): Catalog {
+	const path = join(PACKAGE_ROOT, layer, `${locale}.json`);
+	return readObject(path, layer === "messages-osb") as Catalog;
+}
+
+function failReplacements(problems: string[]): void {
+	if (problems.length === 0) return;
+	throw new Error(
+		`${REPLACEMENTS_FILE}: ${problems.length} problem(s)\n  ${problems.join("\n  ")}`,
+	);
+}
+
+/** The fork's recorded texts for upstream keys. */
+export function readReplacements(): Replacements {
+	const parsed = readObject(join(PACKAGE_ROOT, REPLACEMENTS_FILE), true);
+	failReplacements(replacementStructureProblems(parsed, CATALOG_LOCALES));
+	return parsed as Replacements;
+}
+
+/** Read the base catalog with its fork texts and optional fork additions, including schema metadata. */
 export function readMergedCatalog(locale: string): Catalog {
 	const base = readLayer("messages", locale);
 	const overlay = readLayer("messages-osb", locale);
+	const replacements = readReplacements();
+	failReplacements(replacementProblems(replacements, locale, base, overlay));
 	const collisions = Object.keys(overlay).filter((key) => Object.hasOwn(base, key));
 	if (collisions.length > 0) {
 		throw new Error(
 			`messages-osb/${locale}.json: keys already in base (${collisions.join(", ")}) in messages/${locale}.json`,
 		);
 	}
-	return { ...base, ...overlay };
+	return { ...applyReplacements(replacements, locale, base), ...overlay };
 }
 
 export function messageKeys(catalog: Catalog): string[] {
@@ -193,6 +219,17 @@ export function messageKeys(catalog: Catalog): string[] {
 
 /** Validate the full merged key set before giving any catalog to the compiler. */
 export function readMergedCatalogs(): Map<string, Catalog> {
+	const replacements = readReplacements();
+	failReplacements(
+		CATALOG_LOCALES.flatMap((locale) =>
+			replacementProblems(
+				replacements,
+				locale,
+				readLayer("messages", locale),
+				readLayer("messages-osb", locale),
+			),
+		),
+	);
 	const base = readMergedCatalog("en");
 	const baseKeys = new Set(messageKeys(base));
 	const catalogs = new Map<string, Catalog>([["en", base]]);
