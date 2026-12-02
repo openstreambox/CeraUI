@@ -5,7 +5,10 @@ import {
 	createNotificationPeerRelay,
 	isProtocolValidCloudFrame,
 	NOTIFICATION_SUMMARIES,
+	type NotificationPeerOptions,
 	NotificationRelay,
+	type NotificationSnapshot,
+	type NotificationWirePayload,
 	projectNotification,
 } from "./notification-relay.ts";
 
@@ -140,8 +143,8 @@ test("every reviewed category rejects hostile payload values, including updates 
 /** Record every frame a relay emits through a fake, always-writable peer. */
 function recordingRelay(
 	path: "cloud" | "legacy",
-	snapshot: () => { show: unknown[]; revision: number },
-	options?: { epoch?: string; now?: () => number },
+	snapshot: () => NotificationSnapshot,
+	options?: NotificationPeerOptions,
 ) {
 	const frames: Record<string, unknown>[] = [];
 	const relay = createNotificationPeerRelay(
@@ -336,6 +339,153 @@ function fakeClock(start = 0) {
 			t += ms;
 		},
 	};
+}
+
+for (const path of ["cloud", "legacy"] as const) {
+	test(`${path}: zero snapshot rebuilds over a quiet minute`, () => {
+		const clock = fakeClock();
+		const current = {
+			show: [notice()],
+			revision: 1,
+			nextExpiryAt: Number.POSITIVE_INFINITY,
+		};
+		let rebuilds = 0;
+		const { relay, frames } = recordingRelay(
+			path,
+			() => {
+				rebuilds++;
+				return current;
+			},
+			{ now: clock.now, readRevision: () => current.revision },
+		);
+		relay.flush(true);
+		expect(rebuilds).toBe(1);
+		const initial = rebuilds;
+
+		for (let tick = 0; tick < 240; tick++) {
+			clock.tick(250);
+			relay.flush();
+		}
+
+		expect(rebuilds - initial).toBe(0);
+		expect(frames).toHaveLength(1);
+	});
+
+	test(`${path}: expiry wakes a settled relay and the clear survives throttle and backpressure`, () => {
+		const clock = fakeClock();
+		let nextExpiryAt = 500;
+		let revision = 1;
+		let blocked = false;
+		let rebuilds = 0;
+		const frames: NotificationWirePayload[] = [];
+		const relay = createNotificationPeerRelay(
+			path,
+			() => {
+				rebuilds++;
+				const live = clock.now() < nextExpiryAt;
+				return {
+					show: live ? [notice(revision)] : [],
+					revision,
+					nextExpiryAt: live ? nextExpiryAt : Number.POSITIVE_INFINITY,
+				};
+			},
+			() => ({
+				bufferedAmount: blocked ? 65537 : 0,
+				send(data) {
+					const frame = JSON.parse(data);
+					frames.push(path === "cloud" ? frame.payload : frame.notification);
+				},
+			}),
+			{ now: clock.now, readRevision: () => revision },
+		);
+		relay.flush(true);
+		const shown = frames[0]?.show[0];
+		expect(shown).toBeDefined();
+
+		clock.tick(250);
+		nextExpiryAt = 750;
+		revision++;
+		relay.flush(); // Identical content, with an extended lifetime.
+		expect(rebuilds).toBe(2);
+		expect(frames).toHaveLength(1);
+		clock.tick(250);
+		relay.flush(); // The previous deadline no longer applies.
+		expect(rebuilds).toBe(2);
+
+		clock.tick(250);
+		relay.flush(); // Expiry alone changes the snapshot. The clear is throttled.
+		expect(rebuilds).toBe(3);
+		expect(frames).toHaveLength(1);
+		clock.tick(250);
+		blocked = true;
+		relay.flush();
+		expect(rebuilds).toBe(4);
+		expect(frames).toHaveLength(1);
+
+		clock.tick(250);
+		blocked = false;
+		relay.flush();
+		expect(rebuilds).toBe(5);
+		expect(frames).toHaveLength(2);
+		expect(frames[1]).toMatchObject({
+			full: true,
+			show: [],
+			remove: [{ id: shown?.name, revision }],
+		});
+		relay.flush();
+		expect(rebuilds).toBe(5);
+
+		blocked = true;
+		relay.flush(true); // A reconnect still needs an empty full snapshot.
+		expect(rebuilds).toBe(6);
+		expect(frames).toHaveLength(2);
+		blocked = false;
+		relay.flush();
+		expect(rebuilds).toBe(7);
+		expect(frames).toHaveLength(3);
+		expect(frames[2]).toMatchObject({ full: true, show: [], remove: [] });
+	});
+
+	test(`${path}: overflow settles and refits when the store changes`, () => {
+		const clock = fakeClock();
+		const logs: string[] = [];
+		let show = manyNotices(10, "warning");
+		let revision = 10;
+		let rebuilds = 0;
+		const { relay, frames } = recordingRelay(
+			path,
+			() => {
+				rebuilds++;
+				return { show, revision };
+			},
+			{
+				now: clock.now,
+				readRevision: () => revision,
+				maxPayloadBytes: 700,
+				log: (message) => logs.push(message),
+			},
+		);
+		const bodyKey = path === "cloud" ? "payload" : "notification";
+		relay.flush(true);
+		expect(frames[0]?.[bodyKey]).toMatchObject({
+			show: expect.arrayContaining([
+				expect.objectContaining({ name: "remote-overflow" }),
+			]),
+		});
+		relay.flush();
+		expect(rebuilds).toBe(1);
+
+		clock.tick(1000);
+		show = show.slice(0, 1);
+		revision++;
+		relay.flush();
+		expect(rebuilds).toBe(2);
+		expect(frames).toHaveLength(2);
+		const body = frames[1]?.[bodyKey] as NotificationWirePayload;
+		expect(body.show).toHaveLength(1);
+		expect(body.show[0]?.name).not.toBe("remote-overflow");
+		expect(logs).toHaveLength(1);
+	});
 }
 
 /** Many distinct persistent notices; names are unique so none collapse. */

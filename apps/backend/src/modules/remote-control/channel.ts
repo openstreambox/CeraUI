@@ -59,7 +59,10 @@ import {
 import { createNotificationPeerRelay } from "../remote/notification-relay.ts";
 import { getLastCapabilities } from "../streaming/capabilities.ts";
 import { hasCapability } from "../system/board-capabilities.ts";
-import { getNotificationRelaySnapshot } from "../ui/notifications.ts";
+import {
+	getNotificationRelayRevision,
+	getNotificationRelaySnapshot,
+} from "../ui/notifications.ts";
 import { reportActiveProfile } from "./active-profile-reporter.ts";
 import {
 	COMMAND_REGISTRY,
@@ -321,7 +324,10 @@ const notificationRelay = createNotificationPeerRelay(
 	"cloud",
 	getNotificationRelaySnapshot,
 	() => (state?.connected ? state.socket : undefined),
-	{ sendFrame: (frame) => sendFrame(frame as Frame) },
+	{
+		readRevision: getNotificationRelayRevision,
+		sendFrame: (frame) => sendFrame(frame as Frame),
+	},
 );
 function stopNotificationRelay() {
 	clearInterval(notificationTimer);

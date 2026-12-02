@@ -421,7 +421,16 @@ export function notificationSendPersistent(
 	);
 }
 
-/** Internal relay snapshot; revision orders clears against preceding shows. */
+/** Cheap invalidation for relay peers. Persistent raises and clears advance it. */
+export function getNotificationRelayRevision(): number {
+	return revisionCounter;
+}
+
+/** Persistent notifications live until explicit removal, so there is no expiry deadline. */
 export function getNotificationRelaySnapshot() {
-	return { ...getPersistentNotifications(true), revision: revisionCounter };
+	return {
+		...getPersistentNotifications(true),
+		revision: getNotificationRelayRevision(),
+		nextExpiryAt: Number.POSITIVE_INFINITY,
+	};
 }
