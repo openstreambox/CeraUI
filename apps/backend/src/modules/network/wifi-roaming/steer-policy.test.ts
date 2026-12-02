@@ -1,0 +1,608 @@
+import { describe, expect, test } from "bun:test";
+import type { ApSighting, SteerNetwork } from "./steer-candidates.ts";
+import {
+	type SteerIntent,
+	SteerPolicy,
+	type SteerRadio,
+	type SteerWorld,
+} from "./steer-policy.ts";
+import type { DeadTrigger } from "./steer-receipt.ts";
+
+const NET: SteerNetwork = {
+	ssid: new TextEncoder().encode("venue"),
+	security: { wpaFlags: 0, rsnFlags: 0x188, privacy: true },
+	band: null,
+	channel: null,
+};
+const X = "02:00:00:00:00:0A";
+const Y = "02:00:00:00:00:0B";
+const Z = "02:00:00:00:00:0C";
+const NOW = 1_000_000;
+
+const seen = (now: number, strength: Record<string, number>): ApSighting[] =>
+	Object.entries(strength).map(([bssid, s]) => ({
+		bssid,
+		ssid: NET.ssid,
+		security: NET.security,
+		strength: s,
+		frequency: 5180,
+		lastSeenS: Math.floor(now / 1000),
+	}));
+
+const radio = (
+	id: string,
+	at: string | null,
+	over: Partial<SteerRadio> = {},
+): SteerRadio => ({
+	id,
+	iface: `wlan-${id}`,
+	conn: `/conn/${id}`,
+	net: "venue/psk",
+	network: NET,
+	steerable: true,
+	lock: "free",
+	lockBssid: null,
+	at,
+	aps: seen(NOW, { [X]: 80, [Y]: 70 }),
+	signalDbm: -55,
+	fading: false,
+	sent: 100,
+	dead: null,
+	...over,
+});
+const locked = (id: string, at: string, over: Partial<SteerRadio> = {}) =>
+	radio(id, at, { lock: "owned", lockBssid: at, ...over });
+
+const world = (
+	radios: SteerRadio[],
+	over: Partial<SteerWorld> = {},
+): SteerWorld => ({
+	now: NOW,
+	stream: "streaming",
+	radios,
+	wifiBusy: false,
+	steeringOpen: true,
+	repairsOpen: true,
+	outage: null,
+	thirdLinkDelivers: false,
+	agesReadable: true,
+	...over,
+});
+const decide = (
+	radios: SteerRadio[],
+	over: Partial<SteerWorld> = {},
+	p = new SteerPolicy(),
+): SteerIntent | null => p.decide(world(radios, over)).intent;
+
+/** The same radios later, their access points seen again. */
+const later = (radios: SteerRadio[], now: number) =>
+	radios.map((r) => ({
+		...r,
+		aps: r.aps.map((ap) => ({ ...ap, lastSeenS: Math.floor(now / 1000) })),
+	}));
+/** One decision a second from NOW to NOW + `s`, the last one's result. */
+function run(p: SteerPolicy, radios: SteerRadio[], s: number, from = NOW) {
+	let last: SteerIntent | null = null;
+	for (let i = 0; i <= s; i++) {
+		const now = from + i * 1000;
+		last = p.decide(world(later(radios, now), { now })).intent;
+	}
+	return last;
+}
+
+const trigger = (iface: string): DeadTrigger => ({
+	session: "s",
+	sampledMs: 1,
+	membership: new Map(),
+	sent: 0,
+	iface,
+});
+const dead = (r: SteerRadio): SteerRadio => ({ ...r, dead: trigger(r.iface) });
+
+describe("split and hold", () => {
+	test("a fresh shared pair: the busier radio is locked first", () => {
+		const pair = [radio("a", X, { sent: 10 }), radio("b", X, { sent: 90 })];
+		expect(decide(pair)).toMatchObject({
+			rule: "split",
+			op: "lock",
+			radio: "b",
+			origin: X,
+			target: X,
+			mover: "b",
+		});
+	});
+	test("then the lighter one moves to the other AP", () => {
+		const pair = [radio("a", X, { sent: 10 }), locked("b", X, { sent: 90 })];
+		expect(decide(pair)).toMatchObject({
+			rule: "split",
+			op: "move",
+			radio: "a",
+			origin: X,
+			target: Y,
+		});
+	});
+	test("no candidate: nothing is locked, a scan is asked on the mover", () => {
+		const alone = seen(NOW, { [X]: 80 });
+		const r = new SteerPolicy().decide(
+			world([
+				radio("a", X, { sent: 10, aps: alone }),
+				radio("b", X, { sent: 90, aps: alone }),
+			]),
+		);
+		expect(r.intent).toBeNull();
+		expect(r.scans).toEqual(["a"]);
+		expect(r.notes).toEqual([{ net: "venue/psk", note: "one-bss" }]);
+	});
+	test("on two APs the free one is held where it is; then nothing", () => {
+		expect(decide([locked("a", X), radio("b", Y)])).toMatchObject({
+			rule: "hold",
+			op: "lock",
+			radio: "b",
+			target: Y,
+		});
+		expect(decide([radio("a", X), radio("b", Y)])).toMatchObject({
+			rule: "hold",
+			op: "lock",
+		});
+		const held = new SteerPolicy().decide(
+			world([locked("a", X), locked("b", Y)]),
+		);
+		expect(held).toMatchObject({ intent: null, scans: [] });
+	});
+	test("a radio that is not settled, or fixed by somebody else, is left alone", () => {
+		expect(decide([radio("a", null), radio("b", X)])).toBeNull();
+		expect(
+			decide([radio("a", X, { lock: "fixed", lockBssid: X }), radio("b", X)]),
+		).toBeNull();
+	});
+	test("a radio that is not steerable is nobody's partner", () => {
+		expect(
+			decide([radio("a", X), radio("b", X, { steerable: false })]),
+		).toBeNull();
+	});
+	test("with equal load the locked radio is the one that stays", () => {
+		expect(decide([locked("a", X), radio("b", X)])).toMatchObject({
+			op: "move",
+			radio: "b",
+		});
+		expect(decide([radio("a", X), locked("b", X)])).toMatchObject({
+			op: "move",
+			radio: "a",
+		});
+	});
+	test("the stayer's lock, and a lock in place, wait 2 s after any request", () => {
+		for (const pair of [
+			[radio("a", X, { sent: 10 }), radio("b", X, { sent: 90 })],
+			[locked("a", X), radio("b", Y)],
+		]) {
+			const p = new SteerPolicy();
+			p.spacing.sent(NOW - 1_000);
+			expect(run(p, pair, 0)).toBeNull();
+			expect(run(p, pair, 0, NOW + 1_000)).toMatchObject({ op: "lock" });
+		}
+	});
+	test("a stayer that may not be locked stops the split", () => {
+		const p = new SteerPolicy();
+		p.holds.evidence("venue", X, { association: "1", kind: "local" }, NOW);
+		const pair = [radio("a", X, { sent: 10 }), radio("b", X, { sent: 90 })];
+		expect(run(p, pair, 0)).toBeNull();
+	});
+	test("a third radio is left free and named; one radio is `single`", () => {
+		const r = new SteerPolicy().decide(
+			world([locked("a", X), locked("b", Y), radio("c", X)]),
+		);
+		expect(r.intent).toBeNull();
+		expect(r.notes).toEqual([{ net: "venue/psk", note: "extra-radio" }]);
+		expect(new SteerPolicy().decide(world([radio("a", X)])).notes).toEqual([
+			{ net: "venue/psk", note: "single" },
+		]);
+	});
+	test("never locked where it just failed, until the hold has run", () => {
+		const p = new SteerPolicy();
+		p.holds.evidence("venue", Y, { association: "1", kind: "local" }, NOW);
+		const pair = [locked("a", X), radio("b", Y)];
+		expect(run(p, pair, 9)).toBeNull();
+		const unseen = [locked("a", X), radio("b", Y, { aps: [] })];
+		expect(run(p, unseen, 5)).toBeNull();
+		expect(run(p, pair, 0, NOW + 12_000)).toMatchObject({ rule: "hold" });
+		expect(
+			decide([locked("a", X), dead(radio("b", Y))], { stream: "idle" }),
+		).toBeNull();
+	});
+	test("radios on different networks are no pair", () => {
+		expect(
+			decide([radio("a", X), radio("b", X, { net: "other/psk" })]),
+		).toBeNull();
+	});
+	test("no move while the stream's state is unknown or the gate is shut", () => {
+		const pair = [radio("a", X, { sent: 10 }), radio("b", X, { sent: 90 })];
+		for (const over of [
+			{ stream: "unavailable" as const },
+			{ steeringOpen: false },
+			{ wifiBusy: true },
+			{ agesReadable: false },
+		])
+			expect(decide(pair, over)).toBeNull();
+		expect(decide(pair, { stream: "idle" })).not.toBeNull();
+	});
+	test("20 s between two planned moves of a radio", () => {
+		const p = new SteerPolicy();
+		const pair = [radio("a", X, { sent: 10 }), locked("b", X, { sent: 90 })];
+		const i = p.decide(world(pair)).intent;
+		if (!i) throw new Error("no intent");
+		p.sent(i, NOW);
+		expect(run(p, pair, 19)).toBeNull();
+		expect(run(p, pair, 0, NOW + 20_000)).toMatchObject({ op: "move" });
+	});
+});
+
+describe("repairs", () => {
+	test("sweep: an owned lock on a radio that is not steerable, after quiet", () => {
+		const left = locked("a", X, { steerable: false });
+		expect(decide([left])).toMatchObject({
+			rule: "sweep",
+			op: "clear",
+			radio: "a",
+		});
+		expect(decide([left], { wifiBusy: true })).toBeNull();
+		expect(decide([left], { repairsOpen: false })).toBeNull();
+		// Where it is says nothing while it is not settled.
+		expect(decide([locked("a", X, { at: null }), locked("b", Y)])).toBeNull();
+		expect(
+			decide([
+				radio("a", X, { steerable: false, lock: "fixed", lockBssid: X }),
+			]),
+		).toBeNull();
+	});
+	test("drift: an owned lock that is not where the radio is (G41)", () => {
+		const drifted = radio("a", Y, { lock: "owned", lockBssid: X });
+		for (const over of [
+			{},
+			{ wifiBusy: true },
+			{ stream: "unavailable" as const },
+			{ steeringOpen: false },
+		])
+			expect(decide([drifted, locked("b", X)], over)).toMatchObject({
+				rule: "drift",
+				op: "clear",
+				radio: "a",
+			});
+	});
+	test("a partner gone for 30 s ends the lock (G23)", () => {
+		const p = new SteerPolicy();
+		expect(run(p, [locked("a", X)], 29)).toBeNull();
+		expect(run(p, [locked("a", X)], 0, NOW + 30_000)).toMatchObject({
+			rule: "partner-gone",
+			op: "clear",
+			radio: "a",
+		});
+		const back = new SteerPolicy();
+		run(back, [locked("a", X)], 20);
+		run(back, [locked("a", X), locked("b", Y)], 0, NOW + 21_000);
+		expect(run(back, [locked("a", X)], 28, NOW + 22_000)).toBeNull();
+	});
+	test("a partner somebody else locked is still there", () => {
+		const p = new SteerPolicy();
+		const fixed = radio("b", Y, { lock: "fixed", lockBssid: Y });
+		expect(run(p, [locked("a", X), fixed], 60)).toBeNull();
+		const q = new SteerPolicy();
+		const out = { ...fixed, steerable: false };
+		expect(run(q, [locked("a", X), out], 60)).toBeNull();
+	});
+});
+
+describe("let go (G22)", () => {
+	const fade = { signalDbm: -74 };
+	const APS = { [X]: 55, [Y]: 70, [Z]: 80 };
+	const pair = (over: Partial<SteerRadio> = {}) => [
+		locked("a", X, { ...fade, aps: seen(NOW, APS), ...over }),
+		locked("b", Y),
+	];
+	test("after 5 s at -72 dBm, to an AP at least 6 dB stronger", () => {
+		const p = new SteerPolicy();
+		expect(run(p, pair(), 4)).toBeNull();
+		expect(run(p, pair(), 0, NOW + 5_000)).toMatchObject({
+			rule: "let-go",
+			op: "move",
+			radio: "a",
+			origin: X,
+			target: Z,
+		});
+	});
+	test("4 dB stronger is not enough; a scan is asked below -70", () => {
+		const p = new SteerPolicy();
+		const radios = pair({ aps: seen(NOW, { [X]: 55, [Z]: 62 }) });
+		expect(run(p, radios, 10)).toBeNull();
+		const now = NOW + 11_000;
+		expect(p.decide(world(later(radios, now), { now })).scans).toEqual(["a"]);
+	});
+	test("a dip shorter than 5 s, or a free radio, starts nothing", () => {
+		const p = new SteerPolicy();
+		run(p, pair(), 4);
+		run(p, pair({ signalDbm: -60 }), 0, NOW + 5_000);
+		expect(run(p, pair(), 4, NOW + 6_000)).toBeNull();
+		const free = [
+			radio("a", X, { ...fade, aps: seen(NOW, APS) }),
+			locked("b", Y),
+		];
+		const q = new SteerPolicy();
+		for (let i = 0; i < 40; i++) {
+			const r = run(q, free, 0, NOW + i * 1000);
+			expect(r?.rule).not.toBe("let-go");
+			expect(r?.rule).not.toBe("lifetime");
+		}
+	});
+	test("a weak free radio asks for no scan", () => {
+		const far = seen(NOW, { [X]: 55 });
+		const free = [
+			radio("a", X, { ...fade, aps: far }),
+			locked("b", Y, { aps: far }),
+		];
+		const p = new SteerPolicy();
+		p.holds.evidence("venue", X, { association: "1", kind: "local" }, NOW);
+		expect(p.decide(world(free)).scans).toEqual([]);
+	});
+	test("a steady fall counts like a weak signal", () => {
+		const p = new SteerPolicy();
+		const radios = pair({ signalDbm: -66, fading: true });
+		expect(run(p, radios, 4)).toBeNull();
+		expect(run(p, radios, 0, NOW + 5_000)).toMatchObject({ rule: "let-go" });
+	});
+	const stuck = () => pair({ aps: seen(NOW, { [X]: 55 }) });
+	test("no better AP: cleared 30 s after the dwell, in every state", () => {
+		for (const over of [
+			{},
+			{ wifiBusy: true },
+			{ stream: "unavailable" as const },
+			{ steeringOpen: false },
+		]) {
+			const p = new SteerPolicy();
+			for (let i = 0; i < 35; i++) {
+				const now = NOW + i * 1000;
+				expect(
+					p.decide(world(later(stuck(), now), { now, ...over })).intent,
+				).toBeNull();
+			}
+			const now = NOW + 35_000;
+			expect(
+				p.decide(world(later(stuck(), now), { now, ...over })).intent,
+			).toMatchObject({ rule: "lifetime", op: "clear", radio: "a" });
+		}
+	});
+	test("from 18 s on no planned move of either radio of the pair (G32)", () => {
+		const p = new SteerPolicy();
+		run(p, stuck(), 5);
+		expect(run(p, pair(), 0, NOW + 22_000)).toMatchObject({ rule: "let-go" });
+		expect(run(p, pair(), 0, NOW + 23_000)).toBeNull();
+		expect(p.cutOff("a", NOW + 22_900)).toBe(false);
+		expect(p.cutOff("a", NOW + 23_000)).toBe(true);
+		// The pair's other radio too.
+		expect(p.cutOff("b", NOW + 23_000)).toBe(true);
+	});
+	test("near the end of a lock's life the pair is neither split nor locked", () => {
+		const p = new SteerPolicy();
+		const shared = [
+			locked("a", X, { ...fade, sent: 90, aps: seen(NOW, { [X]: 55 }) }),
+			radio("b", X, { sent: 10 }),
+		];
+		run(p, shared, 5);
+		expect(run(p, shared, 0, NOW + 22_000)).toMatchObject({ rule: "split" });
+		expect(run(p, shared, 0, NOW + 23_000)).toBeNull();
+		const apart = [shared[0] as SteerRadio, radio("b", Y)];
+		const q = new SteerPolicy();
+		q.holds.evidence("venue", Y, { association: "1", kind: "local" }, NOW);
+		run(q, apart, 5);
+		expect(run(q, apart, 0, NOW + 22_000)).toMatchObject({ rule: "hold" });
+		expect(run(q, apart, 0, NOW + 23_000)).toBeNull();
+	});
+	test("a free radio that was weak starts its dwell when it is locked", () => {
+		const p = new SteerPolicy();
+		const aps = seen(NOW, APS);
+		const weak = (over: Partial<SteerRadio>) => [
+			radio("a", X, { ...fade, aps, ...over }),
+			locked("b", Y),
+		];
+		run(p, weak({}), 10);
+		const now = NOW + 11_000;
+		const held = weak({ lock: "owned", lockBssid: X });
+		expect(run(p, held, 4, now)).toBeNull();
+		expect(run(p, held, 0, now + 5_000)).toMatchObject({ rule: "let-go" });
+	});
+	test("20 s after the radio's last move, and beside an owned partner only", () => {
+		const p = new SteerPolicy();
+		p.spacing.moved("a", NOW - 10_000);
+		run(p, pair(), 5);
+		expect(run(p, pair(), 0, NOW + 9_000)).toBeNull();
+		expect(run(p, pair(), 0, NOW + 10_000)).toMatchObject({ rule: "let-go" });
+		const q = new SteerPolicy();
+		q.holds.evidence("venue", Y, { association: "1", kind: "local" }, NOW);
+		const free = [pair()[0] as SteerRadio, radio("b", Y, { aps: [] })];
+		expect(run(q, free, 8)).toBeNull();
+	});
+	test("a signal that comes back does not stop the clock; a move does", () => {
+		const p = new SteerPolicy();
+		run(p, stuck(), 5);
+		const strong = pair({ signalDbm: -50, aps: seen(NOW, { [X]: 55 }) });
+		expect(run(p, strong, 0, NOW + 35_000)).toMatchObject({ rule: "lifetime" });
+		const q = new SteerPolicy();
+		run(q, stuck(), 5);
+		q.moved("a", NOW + 10_000);
+		const there = [locked("a", Z), locked("b", Y)];
+		expect(run(q, there, 40, NOW + 11_000)).toBeNull();
+	});
+	test("once due, the clear goes before anything else on the pair", () => {
+		const p = new SteerPolicy();
+		run(p, stuck(), 5);
+		const [a, b] = stuck() as [SteerRadio, SteerRadio];
+		const now = NOW + 35_000;
+		const i = p.decide(
+			world(later([a, dead({ ...b, aps: seen(NOW, { [Z]: 90 }) })], now), {
+				now,
+				thirdLinkDelivers: true,
+			}),
+		).intent;
+		expect(i).toMatchObject({ rule: "lifetime", radio: "a" });
+	});
+	test("not locked again for 60 s, nor at -70 dBm or below", () => {
+		const p = new SteerPolicy();
+		run(p, stuck(), 5);
+		const i = run(p, stuck(), 0, NOW + 35_000);
+		if (!i) throw new Error("no clear");
+		p.cleared("a", "lifetime", NOW + 36_000);
+		const free = (dbm: number | null) => [
+			radio("a", X, { signalDbm: dbm, aps: seen(NOW, { [X]: 80 }) }),
+			locked("b", Y),
+		];
+		expect(run(p, free(-50), 59, NOW + 36_000)).toBeNull();
+		expect(run(p, free(-70), 0, NOW + 96_000)).toBeNull();
+		expect(run(p, free(null), 0, NOW + 97_000)).toBeNull();
+		expect(run(p, free(-69), 0, NOW + 98_000)).toMatchObject({ op: "lock" });
+	});
+	test("a new activation starts with a clean record", () => {
+		const p = new SteerPolicy();
+		run(p, stuck(), 5);
+		const next = stuck().map((r) => ({ ...r, conn: `${r.conn}2` }));
+		expect(run(p, next, 4, NOW + 34_000)).toBeNull();
+	});
+});
+
+describe("rescue (G16a, G48)", () => {
+	const APS = seen(NOW, { [X]: 80, [Y]: 70, [Z]: 60 });
+	test("a dead radio moves; the partner's AP is the last choice", () => {
+		const pair = [dead(locked("a", X, { aps: APS })), locked("b", Y)];
+		expect(decide(pair)).toMatchObject({
+			rule: "rescue",
+			op: "move",
+			radio: "a",
+			target: Z,
+		});
+		const only = [
+			dead(locked("a", X, { aps: seen(NOW, { [Y]: 70 }) })),
+			locked("b", Y),
+		];
+		expect(decide(only)).toMatchObject({ rule: "rescue", target: Y });
+	});
+	test("a free partner is locked first while a third link delivers", () => {
+		const pair = [dead(locked("a", X, { aps: APS })), radio("b", Y)];
+		expect(decide(pair, { thirdLinkDelivers: true })).toMatchObject({
+			rule: "rescue",
+			op: "lock",
+			radio: "b",
+			target: Y,
+			mover: "a",
+		});
+	});
+	test("never the only link that delivers: the dead lock is cleared instead", () => {
+		const pair = [dead(locked("a", X, { aps: APS })), radio("b", Y)];
+		expect(decide(pair)).toMatchObject({
+			rule: "rescue",
+			op: "clear",
+			radio: "a",
+		});
+		expect(
+			decide([dead(radio("a", X, { aps: APS })), radio("b", Y)]),
+		).toBeNull();
+	});
+	test("a partner that is not settled, or fixed, stops the move", () => {
+		for (const b of [
+			radio("b", null),
+			radio("b", Y, { lock: "fixed", lockBssid: Y }),
+		])
+			expect(
+				decide([dead(radio("a", X, { aps: APS })), b], {
+					thirdLinkDelivers: true,
+				}),
+			).toBeNull();
+	});
+	test("a scan at once; with no candidate 10 s later the lock is cleared", () => {
+		const p = new SteerPolicy();
+		const pair = [
+			dead(locked("a", X, { aps: seen(NOW, { [X]: 80 }) })),
+			locked("b", Y),
+		];
+		const first = p.decide(world(pair));
+		expect(first).toMatchObject({ intent: null, scans: ["a"] });
+		expect(run(p, pair, 9)).toBeNull();
+		expect(run(p, pair, 0, NOW + 10_000)).toMatchObject({
+			rule: "rescue",
+			op: "clear",
+			radio: "a",
+		});
+	});
+	test("at most one per radio in 10 s (G17)", () => {
+		const p = new SteerPolicy();
+		const pair = [dead(locked("a", X, { aps: APS })), locked("b", Y)];
+		const i = p.decide(world(pair)).intent;
+		if (!i) throw new Error("no intent");
+		p.sent(i, NOW);
+		expect(run(p, pair, 0, NOW + 9_000)).toBeNull();
+		expect(run(p, pair, 0, NOW + 10_000)).toMatchObject({ rule: "rescue" });
+	});
+	test("idle or unknown stream: no rescue", () => {
+		const pair = [dead(locked("a", X, { aps: APS })), locked("b", Y)];
+		for (const stream of ["idle", "unavailable"] as const)
+			expect(decide(pair, { stream })).toBeNull();
+	});
+	test("a rescue goes before a split on another network", () => {
+		const other = { net: "a-first/psk" };
+		expect(
+			decide([
+				radio("c", X, other),
+				radio("d", X, other),
+				dead(locked("a", X, { aps: APS })),
+				locked("b", Y),
+			]),
+		).toMatchObject({ rule: "rescue", radio: "a" });
+	});
+});
+
+describe("probe (G18)", () => {
+	const outage = {
+		session: "s",
+		sampledMs: 1,
+		membership: new Map(),
+		sent: 0,
+		sinceMs: 0,
+	};
+	const shared = () => [
+		locked("a", X, { sent: 10 }),
+		locked("b", X, { sent: 90 }),
+	];
+	test("the lighter radio of a shared pair tries another AP", () => {
+		expect(decide(shared(), { outage })).toMatchObject({
+			rule: "probe",
+			op: "move",
+			radio: "a",
+			target: Y,
+		});
+	});
+	test("a free partner is locked first, with nothing else delivering", () => {
+		const [a] = shared() as [SteerRadio, SteerRadio];
+		expect(decide([a, radio("b", X, { sent: 90 })], { outage })).toMatchObject({
+			rule: "probe",
+			op: "lock",
+			radio: "b",
+			mover: "a",
+		});
+	});
+	test("not while the stream is idle", () => {
+		const d = decide(shared(), { outage, stream: "idle" });
+		expect(d?.rule).not.toBe("probe");
+	});
+	test("not on two APs, and once per network per 60 s", () => {
+		expect(decide([locked("a", X), locked("b", Y)], { outage })).toBeNull();
+		const p = new SteerPolicy();
+		const i = p.decide(world(shared(), { outage })).intent;
+		if (!i) throw new Error("no intent");
+		p.sent(i, NOW);
+		for (const s of [10, 30, 59]) {
+			const now = NOW + s * 1000;
+			const d = p.decide(world(later(shared(), now), { now, outage })).intent;
+			expect(d?.rule).not.toBe("probe");
+		}
+		const now = NOW + 60_000;
+		expect(
+			p.decide(world(later(shared(), now), { now, outage })).intent,
+		).toMatchObject({ rule: "probe" });
+	});
+});

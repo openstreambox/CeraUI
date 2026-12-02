@@ -24,6 +24,9 @@ const EXPECTED = [
 	"runtime.ts",
 	"sender-links.ts",
 	"sender-port.ts",
+	"steer-candidates.ts",
+	"steer-policy.ts",
+	"steer-receipt.ts",
 ];
 
 /** Every file under the module, nested ones too, relative to it. */
@@ -150,6 +153,9 @@ const ALLOWED_IMPORTS = new Set([
 	"./radio-port.ts",
 	"./sender-links.ts",
 	"./sender-port.ts",
+	"./steer-candidates.ts",
+	"./steer-policy.ts",
+	"./steer-receipt.ts",
 ]);
 
 /** From each shared module, exactly these symbols. */
