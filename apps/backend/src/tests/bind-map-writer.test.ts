@@ -353,6 +353,33 @@ describe("ADR-003 publication protocol", () => {
 		expect(steps).toEqual(["capture 1 lnk_a", "ips", "sidecar"]);
 	});
 
+	test("a capture that never settles costs only the proof, also for the next publication", async () => {
+		const deps = writerDeps();
+		let captures = 0;
+		const stalled = {
+			...deps,
+			deadlineMs: 400,
+			captureAdapterProof: () => {
+				captures += 1;
+				return new Promise<void>(() => {});
+			},
+		};
+		const first = await publishBondMapping(
+			[entry("10.0.0.1", "eth0", "lnk_a")],
+			stalled,
+		);
+		expect(first.ok && first.generation).toBe(1);
+		const second = await publishBondMapping(
+			[entry("10.0.0.1", "eth9", "lnk_a")],
+			stalled,
+		);
+		expect(second.ok && second.generation).toBe(2);
+		expect(captures).toBe(2);
+		expect(JSON.parse(readFileSync(deps.sidecarFile, "utf8")).generation).toBe(
+			2,
+		);
+	});
+
 	test("unavailable adapter proof still publishes the map", async () => {
 		const deps = writerDeps();
 		const result = await publishBondMapping(
