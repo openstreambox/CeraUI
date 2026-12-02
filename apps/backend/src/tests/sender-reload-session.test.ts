@@ -26,6 +26,7 @@ import WebSocket from "ws";
 
 import * as netif from "../modules/network/network-interfaces.ts";
 import * as usbScan from "../modules/network/router-cellular-scan.ts";
+import * as carrierLost from "../modules/network/wifi-carrier-lost.ts";
 import type { BindMapPublication } from "../modules/streaming/bind-map-writer.ts";
 import * as restart from "../modules/streaming/connection-restart.ts";
 import { autoRestart } from "../modules/streaming/connection-restart.ts";
@@ -751,4 +752,79 @@ test("both cooldowns running: a stuck link nothing else covers still gets the no
 		"notifications.staleLinkAddress",
 	]);
 	expect(staleLinkNotice.current()?.generation).toBe(GENERATION);
+});
+
+test("a Wi-Fi link readmitted since the last refresh reloads the sender even when the list is unchanged", async () => {
+	let readmissions = 0;
+	spyOn(carrierLost, "wifiCarrierReadmissions").mockImplementation(
+		() => readmissions,
+	);
+	await startLive();
+	spyOn(preparation, "prepareSrtlaIpAddresses").mockResolvedValue({
+		changed: false,
+	} as never);
+	const reloads = spyOn(srtla, "restartSrtla").mockImplementation(() =>
+		Promise.resolve(true),
+	);
+	const refresh = async () => {
+		for (const listener of [...sourceListeners]) listener();
+		await settle(20);
+	};
+	// Nothing readmitted and nothing changed: no reload.
+	await refresh();
+	expect(reloads).toHaveBeenCalledTimes(0);
+	// A mark cleared: its link may have failed its fresh bind while it was out.
+	readmissions = 1;
+	await refresh();
+	expect(reloads).toHaveBeenCalledTimes(1);
+	// Owed once, not on every later refresh.
+	await refresh();
+	expect(reloads).toHaveBeenCalledTimes(1);
+});
+
+test("a readmission while the stream is not live owes no reload later", async () => {
+	let readmissions = 0;
+	spyOn(carrierLost, "wifiCarrierReadmissions").mockImplementation(
+		() => readmissions,
+	);
+	await startLive();
+	spyOn(preparation, "prepareSrtlaIpAddresses").mockResolvedValue({
+		changed: false,
+	} as never);
+	const reloads = spyOn(srtla, "restartSrtla").mockImplementation(() =>
+		Promise.resolve(true),
+	);
+	const refresh = async () => {
+		for (const listener of [...sourceListeners]) listener();
+		await settle(20);
+	};
+	live = false;
+	readmissions = 1;
+	await refresh();
+	live = true;
+	await refresh();
+	expect(reloads).toHaveBeenCalledTimes(0);
+});
+
+test("a readmission whose refresh fails is still owed by the next one", async () => {
+	let readmissions = 0;
+	spyOn(carrierLost, "wifiCarrierReadmissions").mockImplementation(
+		() => readmissions,
+	);
+	await startLive();
+	const prepare = spyOn(preparation, "prepareSrtlaIpAddresses");
+	prepare.mockRejectedValueOnce(new Error("write failed"));
+	prepare.mockResolvedValue({ changed: false } as never);
+	const reloads = spyOn(srtla, "restartSrtla").mockImplementation(() =>
+		Promise.resolve(true),
+	);
+	const refresh = async () => {
+		for (const listener of [...sourceListeners]) listener();
+		await settle(20);
+	};
+	readmissions = 1;
+	await refresh();
+	expect(reloads).toHaveBeenCalledTimes(0);
+	await refresh();
+	expect(reloads).toHaveBeenCalledTimes(1);
 });
