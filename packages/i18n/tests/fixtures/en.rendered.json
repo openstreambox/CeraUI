@@ -906,7 +906,7 @@
 	"network.view.staleHint": "No update received recently",
 	"network.view.telemetry": "Link telemetry",
 	"network.view.telemetryLoading": "Loading link telemetry…",
-	"network.view.totalBandwidth": "Total Bandwidth",
+	"network.view.totalBandwidth": "All traffic",
 	"network.view.wifi": "Wi-Fi",
 	"network.view.wiredDisableBody": "This only removes the link from the bonding pool. The interface stays connected — device management, SSH and LAN access keep working. If a stream is running, its available bandwidth drops.",
 	"network.view.wiredDisableTitle": "Exclude Ethernet from bonding?",
