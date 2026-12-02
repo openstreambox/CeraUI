@@ -405,7 +405,8 @@ export class NmV1Model {
 				[`${WPA_PATH}/Networks/${this.nextNetwork++}`, null],
 			]);
 			c.state = at === null ? "disconnected" : "completed";
-			c.current = at === null ? "/" : undefined;
+			if (at === null) c.current = "/";
+			else delete c.current;
 			this.kernel.set(
 				d.iface,
 				at === null
@@ -464,7 +465,7 @@ export class NmV1Model {
 	/** The client roams on its own: a new association, no version bump. */
 	selfRoam(d: ModelDevice, bssid: string): void {
 		this.clientOf(d).state = "completed";
-		this.clientOf(d).current = undefined;
+		delete this.clientOf(d).current;
 		this.now += 50;
 		this.kernel.set(d.iface, [
 			{ mac: bssid, authorized: true, tdls: false, assocAt: this.now },
@@ -485,7 +486,7 @@ export class NmV1Model {
 		this.now += 50;
 		e.assocAt = this.now;
 		this.clientOf(d).state = "completed";
-		this.clientOf(d).current = undefined;
+		delete this.clientOf(d).current;
 	}
 
 	linkLoss(d: ModelDevice): void {
@@ -865,7 +866,7 @@ export class NmV1Model {
 			if (name === "CurrentNetwork") {
 				const current = c.current ?? [...c.networks.keys()][0] ?? "/";
 				const after = c.afterCurrentRead;
-				c.afterCurrentRead = undefined;
+				delete c.afterCurrentRead;
 				after?.();
 				return { signature: "", body: [variant("o", current)] };
 			}
