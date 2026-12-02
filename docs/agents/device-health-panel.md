@@ -62,7 +62,9 @@ retirement. Generic `video-codec` names require compatible-string evidence,
 and RGA publishes neither utilization nor per-core owners, so those are null.
 The source grammar and consumer rules are in [`docs/ENCODER-LOAD.md`](../ENCODER-LOAD.md).
 The frontend consumes those blocks through `EncoderStatus.svelte` →
-`MediaLoadHint.svelte` at all three existing mount sites. The hint remains read-only
+`MediaLoadHint.svelte` at the Device Health and Device Stats mount sites; the
+Live encoder cell keeps the legacy two-core bars while that view is
+instrumented and opens the same dialog from Media details. The hint remains read-only
 and compact; its lazy `MediaLoadDialog.svelte` owns full identities, raw metrics,
 bound-session ownership and RGA limitations. With no blocks, the unchanged
 three-state renderer remains in use. `?health-mock=island` is the illustrative
