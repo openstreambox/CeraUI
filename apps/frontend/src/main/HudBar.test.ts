@@ -1131,6 +1131,10 @@ describe("HUD strip trims", () => {
 		[19900, "19.9", "19.9 Mbps"],
 		[850, "0.9", "850 kbps"],
 		[4000, "4.0", "4 Mbps"],
+		[20, "<0.1", "20 kbps"],
+		[49, "<0.1", "49 kbps"],
+		[50, "0.1", "50 kbps"],
+		[0, "0.0", "0 kbps"],
 	] as const)(
 		"shows %i kbps on phones as an arrow and %s, always in Mbps",
 		(kbps, phone, full) => {
@@ -1172,7 +1176,7 @@ describe("HUD strip trims", () => {
 		expect(chip.getAttribute("aria-label")).toContain("°C");
 	});
 
-	it("counts the link badges that wrapped out of sight", async () => {
+	it("counts the link badges that do not fit and hides them from the compact list", async () => {
 		state.hud = makeHud({
 			isStreaming: true,
 			bitrateKbps: 4100,
@@ -1209,21 +1213,43 @@ describe("HUD strip trims", () => {
 		const spy = vi
 			.spyOn(HTMLElement.prototype, "getBoundingClientRect")
 			.mockImplementation(function (this: HTMLElement) {
-				if (this.dataset.testid === "strip-links") return rect(0, 80);
-				if (this.dataset.linkBadge !== undefined) {
-					const index = [...(this.parentElement?.children ?? [])].indexOf(this);
-					return rect(index < 1 ? 0 : 16, 30);
-				}
+				if (this.dataset.testid === "strip-links-area") return rect(0, 80);
+				if (this.dataset.linkBadge !== undefined) return rect(0, 30);
+				if (
+					this.getAttribute("aria-hidden") === "true" &&
+					this.textContent === "+6"
+				)
+					return rect(0, 14);
 				return rect(0, 0);
 			});
 		try {
 			render(HudBar);
 			const total = compactStrip().querySelectorAll("[data-link-badge]").length;
 			expect(total).toBe(6);
+			// 80 px less the count's 14 leaves room for two 30 px badges.
 			const chip = await screen.findByTestId("strip-links-more");
-			expect(chip.textContent?.trim()).toBe("+5");
-			expect(chip.getAttribute("aria-label")).toBe("Links not shown: 5");
+			expect(chip.textContent?.trim()).toBe("+4");
+			expect(chip.getAttribute("aria-label")).toBe("Links not shown: 4");
 			expect(chip.getAttribute("role")).toBe("img");
+			expect(chip.getAttribute("dir")).toBe("ltr");
+			expect(chip.style.width).toBe("14px");
+			// The badges past the count are invisible, so the compact list names
+			// only the two that show before "Links not shown: 4".
+			const badges = [
+				...compactStrip().querySelectorAll<HTMLElement>("[data-link-badge]"),
+			];
+			expect(badges.map((b) => b.classList.contains("invisible"))).toEqual([
+				false,
+				false,
+				true,
+				true,
+				true,
+				true,
+			]);
+			// While badges are hidden the area keeps the count's room.
+			expect(screen.getByTestId("strip-links-area").style.minWidth).toBe(
+				"14px",
+			);
 		} finally {
 			spy.mockRestore();
 		}

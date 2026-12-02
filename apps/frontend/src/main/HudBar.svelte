@@ -35,7 +35,7 @@ import { getHudState, getSocTelemetry } from '$lib/stores/hud.svelte';
 import { getStreamHealthRollup, getStreamHealthState, type HealthIndicator, type HealthRollup } from '$lib/stores/stream-health.svelte';
 import type { LinkSignal } from '$lib/types/hud';
 import { cn } from '$lib/utils';
-import { hiddenLinkCount } from './hud-links-overflow';
+import { visibleLinkCount } from './hud-links-overflow';
 import { phoneState } from './phone-home';
 
 // Rollup state is coded by ICON SHAPE, not color alone — a check, warning
@@ -107,12 +107,18 @@ const bitrateText = $derived(
 	primaryBitrateKbps != null ? formatBitrate(loc)(primaryBitrateKbps) : '—',
 );
 // Phones show the headline as "19.9" after an upload arrow: always Mbps, one
-// decimal, so the dropped unit cannot be confused with kbps. The accessible
-// name keeps the unit.
+// decimal, so the dropped unit cannot be confused with kbps. A positive rate
+// that would round to "0.0" reads "<0.1", never a measured zero. The accessible
+// name and the details sheet keep the exact value with its unit.
+const PHONE_BITRATE_STEP_KBPS = 100;
+const phoneMbps = (kbps: number) =>
+	(kbps / 1000).toLocaleString(loc, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const phoneBitrateText = $derived(
-	primaryBitrateKbps != null && Number.isFinite(primaryBitrateKbps)
-		? (primaryBitrateKbps / 1000).toLocaleString(loc, { minimumFractionDigits: 1, maximumFractionDigits: 1 })
-		: null,
+	primaryBitrateKbps == null || !Number.isFinite(primaryBitrateKbps)
+		? null
+		: primaryBitrateKbps > 0 && primaryBitrateKbps < PHONE_BITRATE_STEP_KBPS / 2
+			? `<${phoneMbps(PHONE_BITRATE_STEP_KBPS)}`
+			: phoneMbps(primaryBitrateKbps),
 );
 const bitrateHeading = $derived(isBitrateMeasured ? m["hud.bitrate"]() : m["hud.bitrateTarget"]());
 // Marks an unmeasured headline as the setpoint for text surfaces (accessible
@@ -221,23 +227,56 @@ const tempShortText = $derived(
 	soc.temp != null && Number.isFinite(soc.temp) ? `${soc.temp.toLocaleString(loc, { maximumFractionDigits: 1 })}°` : '—',
 );
 
-// Link badges that do not fit wrap onto the strip's hidden second row; a count
-// after the visible ones says how many more Details lists. Measured again when
-// the strip resizes and when the links change.
+// Link badges show whole or not at all, from the first; a count after them
+// says how many more Details lists. One measurement decides which badges show,
+// the count, the room kept for it and what the compact accessibility tree
+// lists (`hud-links-overflow.ts`): the links area and every badge are
+// observed, so a narrower strip, a wider badge or a new link all count again.
+// Telemetry ticks that keep the same links reuse the observer.
+let linksArea = $state<HTMLElement | null>(null);
 let linksEl = $state<HTMLElement | null>(null);
-let hiddenLinks = $state(0);
+let countProbe = $state<HTMLElement | null>(null);
+let visibleLinks = $state<number | null>(null);
+let countWidth = $state(0);
+let countGap = $state(0);
+const shownLinks = $derived(Math.min(visibleLinks ?? hud.links.length, hud.links.length));
+const hiddenLinks = $derived(hud.links.length - shownLinks);
+const linkKeys = $derived(hud.links.map((l) => l.linkIndex).join(','));
 $effect(() => {
+	const area = linksArea;
 	const el = linksEl;
-	void hud.links;
-	if (!el) return;
+	const probe = countProbe;
+	void linkKeys;
+	if (!area || !el) return;
+	const px = (v: string) => Number.parseFloat(v) || 0;
 	const update = () => {
 		const badges = [...el.querySelectorAll<HTMLElement>(':scope > [data-link-badge]')];
-		hiddenLinks = hiddenLinkCount(el.getBoundingClientRect(), badges.map((b) => b.getBoundingClientRect()));
+		const box = area.getBoundingClientRect();
+		const width = Math.ceil(probe?.getBoundingClientRect().width ?? 0);
+		const gap = px(getComputedStyle(area).columnGap);
+		countWidth = width;
+		countGap = gap;
+		visibleLinks = visibleLinkCount({
+			area: { width: box.width, height: box.height },
+			badges: badges.map((b) => b.getBoundingClientRect().width),
+			gap: px(getComputedStyle(el).columnGap),
+			countWidth: width,
+			countGap: gap,
+		});
 	};
-	const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
-	ro?.observe(el);
-	void tick().then(update);
-	return () => ro?.disconnect();
+	if (typeof ResizeObserver === 'undefined') {
+		void tick().then(update);
+		return;
+	}
+	const ro = new ResizeObserver(update);
+	void tick().then(() => {
+		for (const target of [area, probe, ...el.querySelectorAll(':scope > [data-link-badge]')]) {
+			// Border box: padding counts as a wider badge too.
+			if (target) ro.observe(target, { box: 'border-box' });
+		}
+		update();
+	});
+	return () => ro.disconnect();
 });
 
 const linkColor = (link: LinkSignal) => `var(--link-${link.linkIndex + 1})`;
@@ -560,7 +599,7 @@ $effect(() => () => clearTimeout(pendingTransition));
 					{/if}
 					{#if phoneBitrateText}
 						<span class="inline-flex items-center gap-0.5 sm:hidden">
-							<ArrowUpIcon class="size-3 shrink-0" aria-hidden="true" />{phoneBitrateText}
+							<ArrowUpIcon class="size-3 shrink-0" aria-hidden="true" /><span dir="ltr">{phoneBitrateText}</span>
 						</span>
 						<span class="hidden sm:inline">{bitrateText}</span>
 					{:else}
@@ -591,26 +630,32 @@ $effect(() => () => clearTimeout(pendingTransition));
 
 				<span class="bg-border h-5 w-px shrink-0" aria-hidden="true"></span>
 
-				<!-- Bonded link signals. A badge that does not fit wraps onto a second
-				     row that the fixed height hides, so a badge shows whole or not at
-				     all; when not even one fits, the container query hides them all.
-				     The count of hidden badges ends the links area, a small gap after
-				     it rather than a full strip gap. The cluster is a size container,
-				     so the count never widens the strip: with no room even for the
-				     count, it hides too. -->
-				<span class="@container/links flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+				<!-- Bonded link signals, whole or not at all: badges past the measured
+				     count are invisible (out of the accessibility tree too) and wrap
+				     onto a second row that the fixed height hides. The count of hidden
+				     badges ends the links area, a small gap after it rather than a
+				     full strip gap. While badges are hidden the area keeps the count's
+				     width, so the verdict's reason gives way rather than the count. The
+				     count reads left to right in every direction ("+4"); the probe
+				     sizes it for the widest count the links can need. -->
+				<span
+					bind:this={linksArea}
+					data-testid="strip-links-area"
+					class="relative flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden"
+					style:min-width={hiddenLinks > 0 && countWidth > 0 ? `${countWidth + countGap}px` : undefined}
+				>
 					<span
 						bind:this={linksEl}
 						data-testid="strip-links"
-						class="@container flex h-4 min-w-0 flex-1 flex-wrap content-start items-center gap-2.5 overflow-hidden"
+						class="flex h-4 min-w-0 flex-1 flex-wrap content-start items-center gap-2.5 overflow-hidden"
 					>
 						{#if hud.links.length === 0}
 							<span class="text-muted-foreground/60 truncate">{m["hud.noData"]()}</span>
 						{:else}
-							{#each hud.links as link (link.linkIndex)}
+							{#each hud.links as link, i (link.linkIndex)}
 								<span
 									data-link-badge
-									class={cn('inline-flex h-4 shrink-0 items-end gap-1.5 @max-[2.5rem]:hidden', link.isStale && 'opacity-50')}
+									class={cn('inline-flex h-4 shrink-0 items-end gap-1.5', i >= shownLinks && 'invisible', link.isStale && 'opacity-50')}
 									role="img"
 									aria-label={linkLabel(link)}
 								>
@@ -622,13 +667,22 @@ $effect(() => () => clearTimeout(pendingTransition));
 					{#if hiddenLinks > 0}
 						<span
 							data-testid="strip-links-more"
-							class="text-muted-foreground shrink-0 font-mono text-[0.7rem] tabular-nums @max-[1.25rem]/links:hidden"
+							dir="ltr"
+							class="text-muted-foreground shrink-0 font-mono text-[0.7rem] whitespace-nowrap tabular-nums"
+							style:width={countWidth > 0 ? `${countWidth}px` : undefined}
 							role="img"
 							aria-label={m["hud.moreLinks"]({ count: hiddenLinks })}
 							title={m["hud.moreLinks"]({ count: hiddenLinks })}
 						>
 							+{hiddenLinks}
 						</span>
+					{/if}
+					{#if hud.links.length > 0}
+						<span
+							bind:this={countProbe}
+							aria-hidden="true"
+							class="invisible absolute font-mono text-[0.7rem] whitespace-nowrap tabular-nums"
+						>+{hud.links.length}</span>
 					{/if}
 				</span>
 
