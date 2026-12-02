@@ -2,6 +2,7 @@
 import { formatBitrate, formatCurrent, formatRelativeTime, formatTemp, formatVoltage } from '@ceraui/i18n/formatters';
 import { getLocale, m } from '@ceraui/i18n/svelte';
 import ActivityIcon from '@lucide/svelte/icons/activity';
+import ArrowUpIcon from '@lucide/svelte/icons/arrow-up';
 import CircleCheckIcon from '@lucide/svelte/icons/circle-check';
 import CircleDashedIcon from '@lucide/svelte/icons/circle-dashed';
 import CircleDotIcon from '@lucide/svelte/icons/circle-dot';
@@ -16,7 +17,7 @@ import ThermometerIcon from '@lucide/svelte/icons/thermometer';
 import TriangleAlertIcon from '@lucide/svelte/icons/triangle-alert';
 import WifiIcon from '@lucide/svelte/icons/wifi';
 import ZapIcon from '@lucide/svelte/icons/zap';
-import { untrack } from 'svelte';
+import { tick, untrack } from 'svelte';
 import Badge from '$lib/components/custom/Badge.svelte';
 import BondConstellation from '$lib/components/custom/BondConstellation.svelte';
 import BufferingIndicator from '$lib/components/custom/BufferingIndicator.svelte';
@@ -34,6 +35,7 @@ import { getHudState, getSocTelemetry } from '$lib/stores/hud.svelte';
 import { getStreamHealthRollup, getStreamHealthState, type HealthIndicator, type HealthRollup } from '$lib/stores/stream-health.svelte';
 import type { LinkSignal } from '$lib/types/hud';
 import { cn } from '$lib/utils';
+import { hiddenLinkCount } from './hud-links-overflow';
 import { phoneState } from './phone-home';
 
 // Rollup state is coded by ICON SHAPE, not color alone — a check, warning
@@ -104,6 +106,14 @@ const primaryBitrateKbps = $derived(measuredKbps ?? (isLive ? hud.bitrateKbps : 
 const bitrateText = $derived(
 	primaryBitrateKbps != null ? formatBitrate(loc)(primaryBitrateKbps) : '—',
 );
+// Phones show the headline as "19.9" after an upload arrow: always Mbps, one
+// decimal, so the dropped unit cannot be confused with kbps. The accessible
+// name keeps the unit.
+const phoneBitrateText = $derived(
+	primaryBitrateKbps != null && Number.isFinite(primaryBitrateKbps)
+		? (primaryBitrateKbps / 1000).toLocaleString(loc, { minimumFractionDigits: 1, maximumFractionDigits: 1 })
+		: null,
+);
 const bitrateHeading = $derived(isBitrateMeasured ? m["hud.bitrate"]() : m["hud.bitrateTarget"]());
 // Marks an unmeasured headline as the setpoint for text surfaces (accessible
 // name, live region) whose heading cannot carry that distinction visually.
@@ -135,6 +145,12 @@ const buffering = $derived(getBufferingState());
 const health = $derived(getStreamHealthState());
 const HealthIcon = $derived(HEALTH_ICON[health]);
 const healthIconColor = $derived(HEALTH_ICON_COLOR[health]);
+// The verdict's word shows only when it is news: Degraded or Dead. Healthy and
+// Unknown keep their icon (its shape, not just its colour) with the word as
+// title and accessible name. Not live, an Idle or Unknown verdict repeats the
+// lead badge, so it is left out.
+const healthNeedsWord = $derived(health === 'degraded' || health === 'dead');
+const showHealth = $derived(!restarting && (isLive || (health !== 'idle' && health !== 'unknown')));
 const healthLabel = $derived(
 	health === 'healthy'
 		? m["hud.healthHealthy"]()
@@ -200,6 +216,29 @@ const soc = $derived(getSocTelemetry());
 const socUpdatedAt = $derived(hud.lastUpdatedAt.sensors);
 const tempState = $derived<StalenessState>(getStalenessState(soc.temp, socUpdatedAt, soc.isStale));
 const tempText = $derived(soc.temp != null ? formatTemp(loc)(soc.temp) : '—');
+// Phones drop the "C": "45.5°". The chip's accessible name keeps the unit.
+const tempShortText = $derived(
+	soc.temp != null && Number.isFinite(soc.temp) ? `${soc.temp.toLocaleString(loc, { maximumFractionDigits: 1 })}°` : '—',
+);
+
+// Link badges that do not fit wrap onto the strip's hidden second row; a count
+// after the visible ones says how many more Details lists. Measured again when
+// the strip resizes and when the links change.
+let linksEl = $state<HTMLElement | null>(null);
+let hiddenLinks = $state(0);
+$effect(() => {
+	const el = linksEl;
+	void hud.links;
+	if (!el) return;
+	const update = () => {
+		const badges = [...el.querySelectorAll<HTMLElement>(':scope > [data-link-badge]')];
+		hiddenLinks = hiddenLinkCount(el.getBoundingClientRect(), badges.map((b) => b.getBoundingClientRect()));
+	};
+	const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
+	ro?.observe(el);
+	void tick().then(update);
+	return () => ro?.disconnect();
+});
 
 const linkColor = (link: LinkSignal) => `var(--link-${link.linkIndex + 1})`;
 
@@ -333,9 +372,15 @@ $effect(() => () => clearTimeout(pendingTransition));
 	{/if}
 {/snippet}
 
-{#snippet socValue(state: StalenessState, text: string, label: string)}
+{#snippet socValue(state: StalenessState, text: string, label: string, short?: string)}
 	<span class={cn('shrink-0', state === 'stale' && 'opacity-50')} title={label}>
-		{state === 'nodata' ? '—' : text}
+		{#if state === 'nodata'}
+			—
+		{:else if short}
+			<span class="sm:hidden">{short}</span><span class="hidden sm:inline">{text}</span>
+		{:else}
+			{text}
+		{/if}
 	</span>
 {/snippet}
 
@@ -390,7 +435,7 @@ $effect(() => () => clearTimeout(pendingTransition));
 					<button
 						{...props}
 						type="button"
-						aria-labelledby={lifecycle === 'restarting' || (lifecycle === 'idle' && health === 'idle')
+						aria-labelledby={lifecycle === 'restarting' || !showHealth
 							? `${detailsDescriptionId}-lifecycle`
 							: `${detailsDescriptionId}-lifecycle ${detailsDescriptionId}-health`}
 						aria-describedby={detailsDescriptionId}
@@ -456,10 +501,11 @@ $effect(() => () => clearTimeout(pendingTransition));
 								</span>
 							{/if}
 
-							<!-- Stream-health indicator: icon SHAPE + visible label (never color alone).
+							<!-- Stream-health indicator: icon SHAPE (never color alone), with the word
+							     shown for Degraded and Dead and the accessible name and title always.
 							     Withheld during a connection restart, whose own stream is briefly
 							     idle: "Idle" beside "Restarting connection" would read as stopped. -->
-							{#if !restarting}
+							{#if showHealth}
 							<span
 								data-testid="stream-health"
 								data-state={health}
@@ -467,7 +513,7 @@ $effect(() => () => clearTimeout(pendingTransition));
 								title="{m["hud.streamHealth"]()}: {healthLabel}"
 							>
 								<HealthIcon class={cn('size-3.5 shrink-0', healthIconColor)} aria-hidden="true" />
-								<span id={`${detailsDescriptionId}-health`} class="min-w-0 truncate text-[0.7rem] font-semibold">{healthLabel}</span>
+								<span id={`${detailsDescriptionId}-health`} class={healthNeedsWord ? 'min-w-0 truncate text-[0.7rem] font-semibold' : 'sr-only'}>{healthLabel}</span>
 								<span class="sr-only">{m["hud.streamHealth"]()}</span>
 							</span>
 							{/if}
@@ -512,7 +558,14 @@ $effect(() => () => clearTimeout(pendingTransition));
 					{#if bitrateDimmed}
 						<ClockIcon class="size-3 shrink-0" aria-hidden="true" />
 					{/if}
-					{bitrateText}
+					{#if phoneBitrateText}
+						<span class="inline-flex items-center gap-0.5 sm:hidden">
+							<ArrowUpIcon class="size-3 shrink-0" aria-hidden="true" />{phoneBitrateText}
+						</span>
+						<span class="hidden sm:inline">{bitrateText}</span>
+					{:else}
+						{bitrateText}
+					{/if}
 					{#if showTargetQualifier}
 						<!-- Below `sm` the strip shows the headline alone; the target and
 						     the limit stay in the accessible name and the details sheet. -->
@@ -540,23 +593,42 @@ $effect(() => () => clearTimeout(pendingTransition));
 
 				<!-- Bonded link signals. A badge that does not fit wraps onto a second
 				     row that the fixed height hides, so a badge shows whole or not at
-				     all; when not even one fits, the container query hides them all. -->
-				<span
-					data-testid="strip-links"
-					class="@container flex h-4 min-w-0 flex-1 flex-wrap content-start items-center gap-2.5 overflow-hidden"
-				>
-					{#if hud.links.length === 0}
-						<span class="text-muted-foreground/60 truncate">{m["hud.noData"]()}</span>
-					{:else}
-						{#each hud.links as link (link.linkIndex)}
-							<span
-								class={cn('inline-flex h-4 shrink-0 items-end gap-1.5 @max-[2.5rem]:hidden', link.isStale && 'opacity-50')}
-								role="img"
-								aria-label={linkLabel(link)}
-							>
-								<LinkBadge {link} variant="compact" />
-							</span>
-						{/each}
+				     all; when not even one fits, the container query hides them all.
+				     The count of hidden badges ends the links area, a small gap after
+				     it rather than a full strip gap. The cluster is a size container,
+				     so the count never widens the strip: with no room even for the
+				     count, it hides too. -->
+				<span class="@container/links flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+					<span
+						bind:this={linksEl}
+						data-testid="strip-links"
+						class="@container flex h-4 min-w-0 flex-1 flex-wrap content-start items-center gap-2.5 overflow-hidden"
+					>
+						{#if hud.links.length === 0}
+							<span class="text-muted-foreground/60 truncate">{m["hud.noData"]()}</span>
+						{:else}
+							{#each hud.links as link (link.linkIndex)}
+								<span
+									data-link-badge
+									class={cn('inline-flex h-4 shrink-0 items-end gap-1.5 @max-[2.5rem]:hidden', link.isStale && 'opacity-50')}
+									role="img"
+									aria-label={linkLabel(link)}
+								>
+									<LinkBadge {link} variant="compact" />
+								</span>
+							{/each}
+						{/if}
+					</span>
+					{#if hiddenLinks > 0}
+						<span
+							data-testid="strip-links-more"
+							class="text-muted-foreground shrink-0 font-mono text-[0.7rem] tabular-nums @max-[1.25rem]/links:hidden"
+							role="img"
+							aria-label={m["hud.moreLinks"]({ count: hiddenLinks })}
+							title={m["hud.moreLinks"]({ count: hiddenLinks })}
+						>
+							+{hiddenLinks}
+						</span>
 					{/if}
 				</span>
 
@@ -574,7 +646,7 @@ $effect(() => () => clearTimeout(pendingTransition));
 					{:else}
 						<ThermometerIcon class="text-muted-foreground hidden size-3.5 shrink-0 min-[400px]:block" aria-hidden="true" />
 					{/if}
-					{@render socValue(tempState, tempText, m["hud.temperature"]())}
+					{@render socValue(tempState, tempText, m["hud.temperature"](), tempShortText)}
 				</span>
 			</label>
 		{/snippet}

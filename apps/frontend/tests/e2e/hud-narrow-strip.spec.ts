@@ -14,7 +14,9 @@ import { ensureAuthenticated } from "./helpers/index.js";
  *      with no client-traffic payload, then idle, active and checking client
  *      traffic. Idle traffic must cost the links nothing, and on phones neither
  *      may the icon-only Active and Checking pills. At 320 and 375 px the first
- *      row of link badges has a floor.
+ *      row of link badges has a floor. Hidden badges are counted ("+N") before
+ *      the temperature; phones show the bitrate and temperature without units,
+ *      and an idle verdict stays off the strip while not live.
  *   2. A long health reason, live, through the three bitrate forms the strip
  *      can show (short, measured plus target, and the throttled form that adds
  *      the configured limit), with and without client traffic.
@@ -50,10 +52,10 @@ const ICON_PILL = 36;
  * regression that crowds the verdict shows up here first.
  */
 const FLOOR: Record<string, Record<number, { idle: number; live: number }>> = {
-	en: { 320: { idle: 1, live: 0 }, 375: { idle: 2, live: 1 } },
-	de: { 320: { idle: 0, live: 0 }, 375: { idle: 1, live: 1 } },
-	es: { 320: { idle: 0, live: 0 }, 375: { idle: 1, live: 1 } },
-	ar: { 320: { idle: 1, live: 0 }, 375: { idle: 2, live: 1 } },
+	en: { 320: { idle: 3, live: 1 }, 375: { idle: 4, live: 3 } },
+	de: { 320: { idle: 2, live: 1 }, 375: { idle: 3, live: 3 } },
+	es: { 320: { idle: 2, live: 1 }, 375: { idle: 3, live: 3 } },
+	ar: { 320: { idle: 3, live: 1 }, 375: { idle: 4, live: 2 } },
 };
 
 type Case = { locale: string; width: number; height: number; touch?: boolean };
@@ -72,6 +74,10 @@ const CASES: Case[] = [
 
 /** Sub-pixel rounding. */
 const TOL = 1;
+/** The health reason's cap below `lg`, 9rem. */
+const REASON_CAP = 144;
+/** The links container query hides every badge below 2.5rem. */
+const BADGE_ROOM = 40;
 
 type Box = { left: number; right: number; width: number; top: number; bottom: number };
 
@@ -186,7 +192,12 @@ async function measure(page: Page) {
 			verdict: box(q('[data-testid="stream-verdict"]')),
 			bitrate: { ...box(bitrate), clientWidth: bitrate.clientWidth, scrollWidth: bitrate.scrollWidth },
 			bitrateText: text,
-			temp: { ...box(temp), text: temp.textContent ?? "" },
+			temp: { ...box(temp), text: temp.textContent ?? "", shown: temp.innerText.trim() },
+			bitrateShown: bitrate.innerText.trim(),
+			more: (() => {
+				const el = q('[data-testid="strip-links-more"]') as HTMLElement | null;
+				return el ? { ...box(el), text: el.textContent?.trim() ?? "" } : null;
+			})(),
 			links: linksBox,
 			total: links?.children.length ?? 0,
 			// Only the first row shows; a badge that wrapped is clipped away. A badge
@@ -213,7 +224,7 @@ function expectFits(g: Geometry, at: string, links = LINKS) {
 		["health label", g.health],
 		["health reason", g.reason],
 	] as const) {
-		if (part !== "health reason") expect(b, `${part} renders (${at})`).not.toBeNull();
+		if (part === "lifecycle badge") expect(b, `${part} renders (${at})`).not.toBeNull();
 		if (b) {
 			expect(b.right, `${part} ends before the bitrate (${at})`).toBeLessThanOrEqual(
 				(g.bitrate.left ?? 0) + TOL,
@@ -229,11 +240,39 @@ function expectFits(g: Geometry, at: string, links = LINKS) {
 	expect(g.bitrate.scrollWidth, `bitrate is not clipped (${at})`).toBeLessThanOrEqual(g.bitrate.clientWidth + TOL);
 	expect(g.bitrateText.right, `bitrate text fits its box (${at})`).toBeLessThanOrEqual((g.bitrate.right ?? 0) + TOL);
 	if (links) expect(g.total, `six link badges are rendered (${at})`).toBe(links);
+	// Badges that wrapped out of sight are counted after the visible ones.
+	const hidden = g.total - g.badges.length;
+	if (links && hidden > 0) {
+		expect(g.more?.text, `hidden links are counted (${at})`).toBe(`+${hidden}`);
+		const more = g.more as Box;
+		if (more.width > 0) {
+			expect(more.left, `the count follows the links (${at})`).toBeGreaterThanOrEqual((g.links?.left ?? 0) - TOL);
+			expect(more.right, `the count ends before the temperature (${at})`).toBeLessThanOrEqual(
+				(g.temp.left ?? 0) + TOL,
+			);
+		} else {
+			// Squeezed below its own width, the count gives way rather than overlap.
+			expect(g.links?.width ?? 0, `the count hides only where no badge fits (${at})`).toBeLessThan(BADGE_ROOM);
+		}
+	} else if (links) {
+		expect(g.more, `no count while every link shows (${at})`).toBeNull();
+	}
 	for (const badge of g.badges) {
 		expect(
 			badge.left >= (g.links?.left ?? 0) - TOL && badge.right <= (g.links?.right ?? 0) + TOL,
 			`link badge ${JSON.stringify(badge)} is whole inside ${JSON.stringify(g.links)} (${at})`,
 		).toBe(true);
+	}
+}
+
+/** Phones show "19.9" after an arrow and "45.5°"; from `sm` up the units return. */
+function expectUnits(g: Geometry, width: number, live: boolean, at: string) {
+	if (width < 640) {
+		expect(g.bitrateShown, `phone bitrate drops its unit (${at})`).not.toMatch(/bps/);
+		expect(g.temp.shown, `phone temperature drops the C (${at})`).toMatch(/°$/);
+	} else {
+		if (live) expect(g.bitrateShown, `bitrate keeps its unit from sm (${at})`).toMatch(/bps/);
+		expect(g.temp.shown, `temperature keeps °C from sm (${at})`).toMatch(/°C$/);
 	}
 }
 
@@ -305,6 +344,9 @@ for (const c of CASES) {
 				const at = `${name}, ${live ? "live, throttled" : "idle encoder"}, no reason, client traffic ${carrying}`;
 				expect(g.dir, `strip direction (${at})`).toBe(dir);
 				expectFits(g, at);
+				expectUnits(g, c.width, live, at);
+				if (live) expect(g.health, `the verdict shows while live (${at})`).not.toBeNull();
+				else expect(g.health, `an idle verdict is left to the lead badge (${at})`).toBeNull();
 				if (!live && trafficWord(carrying)) expectTrafficPill(g, c.width, at);
 				counts[carrying] = g.badges.length;
 				if (process.env.HUD_STRIP_LOG) {
@@ -340,10 +382,13 @@ for (const c of CASES) {
 				const at = `${name}, ${next} bitrate, client traffic ${traffic}`;
 				expect(g.reason, `health reason renders (${at})`).not.toBeNull();
 				expectFits(g, at);
-				// From `sm` up there is room for links: a long reason must not push them
-				// all out. Fully throttled (three bitrates) they may drop out, but whole.
+				// From `sm` up a long reason must not push the links out unseen: a badge
+				// or their count shows. With the Active add-on and a measured bitrate the
+				// count can take the last badge's room (German, Spanish at 768 px). Fully
+				// throttled (three bitrates) they may drop out, but whole.
 				if (c.width >= 640 && next !== "throttled") {
-					expect(g.badges.length, `at least one link badge shows (${at})`).toBeGreaterThan(0);
+					const seen = g.badges.length + ((g.more?.width ?? 0) > 0 ? 1 : 0);
+					expect(seen, `a link badge or the link count shows (${at})`).toBeGreaterThan(0);
 				}
 			}
 		}
@@ -363,15 +408,19 @@ for (const c of CASES) {
 			}
 			// At 320 px live, the strip has only a few pixels to spare beside the
 			// reason; a wider font or the stale clock icon uses them up. Widen the
-			// bitrate by 16 px so the verdict must shrink: the reason follows it.
+			// bitrate until the verdict must shrink 16 px below the reason's cap:
+			// the reason follows it.
 			if (c.width === 320) {
 				await apply({ form: "short", carrying: "streaming", live: true });
+				const before = await measure(page);
+				const room = (before.links?.width ?? 0) + (before.more?.width ?? 0);
+				const verdictExtra = Math.max(0, (before.verdict?.width ?? 0) - REASON_CAP);
 				const wider = await page.addStyleTag({
-					content: '[data-testid="hud-bitrate"] { padding-inline-start: 16px; }',
+					content: `[data-testid="hud-bitrate"] { padding-inline-start: ${Math.ceil(room + verdictExtra) + 16}px; }`,
 				});
-				const at = `${name}, live, long reason, bitrate 16 px wider`;
+				const at = `${name}, live, long reason, bitrate widened past the strip's room`;
 				const g = await measure(page);
-				expect(g.reason?.width ?? 0, `the reason gives up width (${at})`).toBeLessThan(144);
+				expect(g.reason?.width ?? 0, `the reason gives up width (${at})`).toBeLessThan(REASON_CAP);
 				expectFits(g, at);
 				await wider.evaluate((el) => el.remove());
 			}
