@@ -51,7 +51,7 @@ const WPA_NETWORK = "fi.w1.wpa_supplicant1.Network";
 
 export type Settings = [string, [string, DbusVariant][]][];
 
-export function dbusError(name: string, text: string): Error {
+export function busError(name: string, text: string): Error {
 	return new Error(`${name}: ${text}`);
 }
 
@@ -60,7 +60,13 @@ const bytesOf = (mac: string) =>
 const macOf = (b: Uint8Array) =>
 	[...b].map((x) => x.toString(16).padStart(2, "0").toUpperCase()).join(":");
 
-export function settingBssid(s: Settings): string | null {
+/** Settings as anyone may hold them, the model or the code under test. */
+type AnySettings = readonly (readonly [
+	string,
+	readonly (readonly [string, DbusVariant])[],
+])[];
+
+export function settingBssid(s: AnySettings): string | null {
 	const v = s
 		.find(([n]) => n === "802-11-wireless")?.[1]
 		.find(([k]) => k === "bssid")?.[1];
@@ -69,7 +75,7 @@ export function settingBssid(s: Settings): string | null {
 		: null;
 }
 
-export function userData(s: Settings): Map<string, string> {
+export function userData(s: AnySettings): Map<string, string> {
 	const v = s.find(([n]) => n === "user")?.[1].find(([k]) => k === "data")?.[1];
 	const out = new Map<string, string>();
 	if (v?.signature === "a{ss}" && Array.isArray(v.value))
@@ -170,6 +176,10 @@ export interface ModelAp {
 	readonly bssid: string;
 	strength: number;
 	lastSeen: number;
+	frequency?: number;
+	ssid?: Uint8Array;
+	/** `Flags`, `WpaFlags` and `RsnFlags`; a WPA2 network without them. */
+	flags?: readonly [number, number, number];
 }
 
 export interface KernelEntryModel {
@@ -196,6 +206,8 @@ export interface ModelDevice {
 	client: string | null;
 	/** NetworkManager's `Mode`; a station without one. */
 	mode?: number;
+	/** `LastScan`, CLOCK_BOOTTIME ms; never without one. */
+	lastScan?: bigint;
 }
 
 export interface ModelActive {
@@ -597,7 +609,7 @@ export class NmV1Model {
 		if (this.dropCall?.(m.call)) {
 			this.dropCall = null;
 			m.reject(
-				dbusError(
+				busError(
 					"org.freedesktop.DBus.Error.NoReply",
 					"Did not receive a reply",
 				),
@@ -616,7 +628,7 @@ export class NmV1Model {
 		}
 		this.settle(m, () => {
 			if (this.refuse?.(m.call))
-				throw dbusError(`${DEVICE}.IncompatibleConnection`, "refused");
+				throw busError(`${DEVICE}.IncompatibleConnection`, "refused");
 			return this.handle(m.call, false);
 		});
 		this.afterEach?.(m.call);
@@ -633,7 +645,7 @@ export class NmV1Model {
 		if (this.loseReply?.(m.call)) {
 			this.loseReply = null;
 			m.reject(
-				dbusError(
+				busError(
 					"org.freedesktop.DBus.Error.NoReply",
 					"Did not receive a reply",
 				),
@@ -653,7 +665,7 @@ export class NmV1Model {
 							? this.clientOwner
 							: null;
 				if (who === null)
-					throw dbusError(
+					throw busError(
 						"org.freedesktop.DBus.Error.NameHasNoOwner",
 						"no owner",
 					);
@@ -661,25 +673,25 @@ export class NmV1Model {
 			}
 			if (call.member === "GetConnectionUnixProcessID") {
 				if (args[0] !== this.owner)
-					throw dbusError("org.freedesktop.DBus.Error.NameHasNoOwner", "gone");
+					throw busError("org.freedesktop.DBus.Error.NameHasNoOwner", "gone");
 				return { signature: "", body: [this.pid] };
 			}
-			throw dbusError("org.freedesktop.DBus.Error.UnknownMethod", call.member);
+			throw busError("org.freedesktop.DBus.Error.UnknownMethod", call.member);
 		}
 		if (call.destination === this.clientOwner && this.clientOwner !== null)
 			return this.clientCall(call, args);
 		if (call.destination !== this.owner || this.owner === null)
-			throw dbusError("org.freedesktop.DBus.Error.ServiceUnknown", "gone");
+			throw busError("org.freedesktop.DBus.Error.ServiceUnknown", "gone");
 		if (call.interface === PROPS) return this.nmProps(call, args);
 		if (call.member === "GetDevices")
 			return { signature: "", body: [[...this.devices.keys()]] };
 		const d = this.devices.get(call.path);
 		if (!d)
-			throw dbusError("org.freedesktop.DBus.Error.UnknownObject", call.path);
+			throw busError("org.freedesktop.DBus.Error.UnknownObject", call.path);
 		if (call.member === "GetAppliedConnection") {
 			if (args[0] !== 0) this.violations.push("applied read with flags");
 			if (d.applied === null || d.state !== 100)
-				throw dbusError(`${DEVICE}.NotActive`, "not active");
+				throw busError(`${DEVICE}.NotActive`, "not active");
 			return {
 				signature: "",
 				body: [cloneSettings(d.applied) as unknown as DbusValue, d.v],
@@ -694,7 +706,7 @@ export class NmV1Model {
 			const r = this.reapply(d, settings, BigInt(versionId), flags);
 			if (r === "ok") return { signature: "", body: [] };
 			const [name, text] = r.split("|") as [string, string];
-			throw dbusError(name, text);
+			throw busError(name, text);
 		}
 		if (call.member === "RequestScan") {
 			const opts = new Map(
@@ -706,7 +718,7 @@ export class NmV1Model {
 			this.scans.push({ device: d.path, ssids });
 			return { signature: "", body: [] };
 		}
-		throw dbusError("org.freedesktop.DBus.Error.UnknownMethod", call.member);
+		throw busError("org.freedesktop.DBus.Error.UnknownMethod", call.member);
 	}
 
 	/** Stock `Reapply` with the BSSID change; "ok" or "<error>|<text>". */
@@ -797,10 +809,10 @@ export class NmV1Model {
 				body: [[...all].map(([k, v]) => [k, v] as DbusValue)],
 			};
 		if (call.member !== "Get")
-			throw dbusError("org.freedesktop.DBus.Error.AccessDenied", "read-only");
+			throw busError("org.freedesktop.DBus.Error.AccessDenied", "read-only");
 		const v = all.get(name as string);
 		if (v === undefined)
-			throw dbusError("org.freedesktop.DBus.Error.InvalidArgs", String(name));
+			throw busError("org.freedesktop.DBus.Error.InvalidArgs", String(name));
 		return { signature: "", body: [v] };
 	}
 
@@ -833,6 +845,7 @@ export class NmV1Model {
 		if (d && iface === WIRELESS && d.kind === "wifi") {
 			m.set("PermHwAddress", variant("s", d.permMac));
 			m.set("Mode", variant("u", d.mode ?? 2));
+			m.set("LastScan", variant("x", d.lastScan ?? -1n));
 			m.set("ActiveAccessPoint", variant("o", this.activeAp(d)));
 			m.set(
 				"AccessPoints",
@@ -847,19 +860,26 @@ export class NmV1Model {
 			for (const a of dev.aps)
 				if (a.path === path && iface === AP) {
 					m.set("HwAddress", variant("s", a.bssid));
-					m.set("Ssid", variant("ay", new TextEncoder().encode("venue")));
+					m.set(
+						"Ssid",
+						variant("ay", a.ssid ?? new TextEncoder().encode("venue")),
+					);
 					m.set("Strength", variant("y", a.strength));
-					m.set("Frequency", variant("u", 5180));
+					m.set("Frequency", variant("u", a.frequency ?? 5180));
+					const [flags, wpa, rsn] = a.flags ?? [1, 0, 0x188];
+					m.set("Flags", variant("u", flags));
+					m.set("WpaFlags", variant("u", wpa));
+					m.set("RsnFlags", variant("u", rsn));
 					m.set("LastSeen", variant("i", a.lastSeen));
 					return m;
 				}
-		throw dbusError("org.freedesktop.DBus.Error.UnknownObject", path);
+		throw busError("org.freedesktop.DBus.Error.UnknownObject", path);
 	}
 
 	private clientCall(call: MethodCall, args: DbusValue[]): MethodReply {
 		if (call.interface !== PROPS || call.member !== "Get") {
 			this.violations.push(`client call ${call.interface}.${call.member}`);
-			throw dbusError("org.freedesktop.DBus.Error.AccessDenied", "no");
+			throw busError("org.freedesktop.DBus.Error.AccessDenied", "no");
 		}
 		const [iface, name] = args as [string, string];
 		if (call.path === WPA_PATH && iface === WPA && name === "Interfaces")
@@ -893,7 +913,7 @@ export class NmV1Model {
 				if (b) props.push(["bssid", variant("s", b.toLowerCase())]);
 				return { signature: "", body: [variant("a{sv}", props)] };
 			}
-		throw dbusError("org.freedesktop.DBus.Error.UnknownObject", call.path);
+		throw busError("org.freedesktop.DBus.Error.UnknownObject", call.path);
 	}
 
 	/** `iw dev <if> station dump` for the actuator's runner. */

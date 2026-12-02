@@ -95,6 +95,8 @@ export type RunnerEvent =
 			op: WriteKind | "recovery";
 			target: string | null;
 			undo: Undo | null;
+			/** NetworkManager's refusal of the last request. */
+			refused: string | null;
 			ending: Ending;
 			at: string | null;
 			/** Where the radio was when the write was admitted. */
@@ -915,6 +917,14 @@ export class SteerRunner {
 
 	private refused(op: Op): void {
 		if (op.undo === null) {
+			// The access point has left NetworkManager's list.
+			const { reply } = op;
+			if (
+				op.kind === "move" &&
+				reply?.kind === "refused" &&
+				reply.reason === "incompatible"
+			)
+				this.failedMove(op);
 			this.close(op, "not-committed");
 			return;
 		}
@@ -974,21 +984,21 @@ export class SteerRunner {
 		op.onOwned = true;
 		this.follow(op, sent.write, this.deps.now());
 		this.deps.journal({ event: "undo", radio: op.radio.id, cause });
+		if (cause === "link-loss" || cause === "off-target") this.failedMove(op);
+	}
+
+	private failedMove(op: Op): void {
 		const boot = this.deps.boottimeMs();
-		if (
-			boot !== undefined &&
-			op.target !== null &&
-			(cause === "link-loss" || cause === "off-target")
-		)
-			this.deps.policy.holds.evidence(
-				op.radio.ssid,
-				op.target,
-				{
-					association: `${op.station.activeConnection} ${op.from?.t ?? 0}`,
-					kind: "failed-move",
-				},
-				boot,
-			);
+		if (boot === undefined || op.target === null) return;
+		this.deps.policy.holds.evidence(
+			op.radio.ssid,
+			op.target,
+			{
+				association: `${op.station.activeConnection} ${op.from?.t ?? 0}`,
+				kind: "failed-move",
+			},
+			boot,
+		);
 	}
 
 	/** A read failed: over only if a live read shows the activation is gone. */
@@ -1037,6 +1047,7 @@ export class SteerRunner {
 			op: op.kind,
 			target: op.target,
 			undo: op.undo,
+			refused: op.reply?.kind === "refused" ? op.reply.reason : null,
 			ending,
 			at: at ?? null,
 			from: op.from,

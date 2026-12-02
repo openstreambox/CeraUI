@@ -139,12 +139,38 @@ function bssidFromBytes(bytes: Uint8Array): string | null {
 		.join(":");
 }
 
-/** `802-11-wireless.ssid` as text, "" when unset. */
-export function settingsSsid(s: Settings): string {
-	const x = prop(s, "802-11-wireless", "ssid");
-	return x?.value instanceof Uint8Array
-		? new TextDecoder().decode(x.value)
-		: "";
+/** What an applied connection says about the network it is for. */
+export interface WifiSettings {
+	/** `802-11-wireless.ssid`, empty when unset. */
+	readonly ssid: Uint8Array;
+	readonly band: "a" | "bg" | null;
+	readonly channel: number | null;
+	/** `802-11-wireless-security.key-mgmt`, "" when unset. */
+	readonly keyMgmt: string;
+	/** Enterprise authentication, whose handshake needs a server. */
+	readonly eap: boolean;
+}
+
+const EAP_KEY_MGMT: ReadonlySet<string> = new Set([
+	"wpa-eap",
+	"wpa-eap-suite-b-192",
+	"ieee8021x",
+]);
+
+export function settingsWifi(s: Settings): WifiSettings {
+	const ssid = prop(s, "802-11-wireless", "ssid")?.value;
+	const band = prop(s, "802-11-wireless", "band")?.value;
+	const channel = prop(s, "802-11-wireless", "channel")?.value;
+	const mgmt = prop(s, "802-11-wireless-security", "key-mgmt")?.value;
+	const keyMgmt = typeof mgmt === "string" ? mgmt : "";
+	return {
+		ssid: ssid instanceof Uint8Array ? ssid : new Uint8Array(),
+		band: band === "a" || band === "bg" ? band : null,
+		channel: typeof channel === "number" && channel > 0 ? channel : null,
+		keyMgmt,
+		eap:
+			EAP_KEY_MGMT.has(keyMgmt) || s.some(([setting]) => setting === "802-1x"),
+	};
 }
 
 function bssidToBytes(bssid: string): Uint8Array {
