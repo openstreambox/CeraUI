@@ -2882,6 +2882,7 @@
 	"settings.updates.checkFailed.repos_unreachable": "El dispositivo no pudo llegar a todos los servidores de paquetes por ninguna conexión, así que no inició la comprobación. Revisa la conexión de red y vuelve a intentarlo.",
 	"settings.updates.checkFailed.whatFailed": "{ifname} {family}: {host}, {state}",
 	"settings.updates.checkFailed.captive_portal": "Esta red pide iniciar sesión primero. Abre su página de acceso en un navegador, completa el inicio de sesión y vuelve a comprobar.",
+	"settings.updates.checkFailed.dpkg_interrupted": "Una instalación de paquetes anterior no terminó, así que el dispositivo no puede buscar actualizaciones. Reinicia el dispositivo y vuelve a comprobar.",
 	"settings.updates.reachability.ipv4Only": "Los repositorios respondieron solo por IPv4.",
 	"settings.updates.reachability.ipv6Only": "Los repositorios respondieron solo por IPv6.",
 	"settings.updates.reachability.captivePortal": "Respondió una página de acceso en lugar de los repositorios de paquetes.",

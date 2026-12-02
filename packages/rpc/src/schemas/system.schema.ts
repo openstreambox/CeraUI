@@ -214,11 +214,15 @@ export type UpdateIdentity = z.infer<typeof updateIdentitySchema>;
 // `captive_portal`: a configured origin answered with a redirect to a foreign
 //   host (or apt reported the matching sign-in symptom), so the device is behind
 //   a sign-in page rather than off the network.
+// `dpkg_interrupted`: an earlier dpkg run was left unfinished (its journal, or a
+//   package `dpkg --audit` lists), so apt's plan cannot be trusted until
+//   `dpkg --configure -a` runs. Images with their own apt source only.
 export const UPDATE_CHECK_FAILURE_REASONS = [
 	'refresh_failed',
 	'discovery_failed',
 	'repos_unreachable',
 	'captive_portal',
+	'dpkg_interrupted',
 ] as const;
 export const updateCheckFailureReasonSchema = z.enum(UPDATE_CHECK_FAILURE_REASONS);
 export type UpdateCheckFailureReason = z.infer<typeof updateCheckFailureReasonSchema>;

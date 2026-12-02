@@ -2896,6 +2896,7 @@
 	"settings.updates.checkFailed.repos_unreachable": "تعذّر على الجهاز الوصول إلى جميع خوادم الحزم عبر أي اتصال، لذا لم يبدأ التحقق. تحقق من اتصال الشبكة ثم أعد المحاولة.",
 	"settings.updates.checkFailed.whatFailed": "{ifname} {family}: {host}، {state}",
 	"settings.updates.checkFailed.captive_portal": "تطلب هذه الشبكة تسجيل الدخول أولاً. افتح صفحة تسجيل الدخول الخاصة بها في المتصفح، وأكمل تسجيل الدخول، ثم أعد التحقق.",
+	"settings.updates.checkFailed.dpkg_interrupted": "لم يكتمل تثبيت سابق للحزم، لذا لا يمكن للجهاز التحقق من التحديثات. أعد تشغيل الجهاز، ثم تحقق مرة أخرى.",
 	"settings.updates.reachability.ipv4Only": "استجابت المستودعات عبر IPv4 فقط.",
 	"settings.updates.reachability.ipv6Only": "استجابت المستودعات عبر IPv6 فقط.",
 	"settings.updates.reachability.captivePortal": "استجابت صفحة تسجيل دخول بدلاً من مستودعات الحزم.",

@@ -22,7 +22,8 @@
  * archive. Without the record nothing here changes behaviour.
  */
 
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { z } from "zod";
 import { logger } from "../../helpers/logger.ts";
 import {
@@ -259,7 +260,7 @@ export function setImageClockGateFlagForTest(path: string | null): void {
 	clockFlag = path ?? IMAGE_CLOCK_GATE_FLAG;
 }
 
-/** Test seam: dpkg's journal directory (null restores it). */
+/** Test seam: dpkg's journal directory, whose parent holds its status file (null restores it). */
 export function setDpkgUpdatesDirForTest(path: string | null): void {
 	dpkgUpdatesDir = path ?? DPKG_UPDATES_DIR;
 }
@@ -374,6 +375,53 @@ export function dpkgJournalPending(): boolean {
 			error.code === "ENOENT"
 		);
 	}
+}
+
+/**
+ * The package states `dpkg --audit` lists as unfinished: a run stopped after
+ * unpacking, or during configuration or trigger processing. dpkg has already
+ * emptied its journal by then, so only its status file shows them.
+ */
+const UNFINISHED_DPKG_STATES = new Set([
+	"half-installed",
+	"unpacked",
+	"half-configured",
+	"triggers-awaited",
+	"triggers-pending",
+]);
+
+/**
+ * Some package in dpkg's status file (beside its journal directory) is left
+ * unfinished or flagged for reinstall, the states `dpkg --audit` reports. An
+ * unreadable status file counts as unfinished; a missing one does not.
+ */
+export function dpkgPackagesUnfinished(): boolean {
+	let status: string;
+	try {
+		status = readFileSync(join(dirname(dpkgUpdatesDir), "status"), "utf8");
+	} catch (error) {
+		return !(
+			error instanceof Error &&
+			"code" in error &&
+			error.code === "ENOENT"
+		);
+	}
+	for (const line of status.split("\n")) {
+		if (!line.startsWith("Status:")) continue;
+		const [, flag = "", state = ""] = line.slice(7).trim().split(/\s+/);
+		if (flag.includes("reinstreq") || UNFINISHED_DPKG_STATES.has(state))
+			return true;
+	}
+	return false;
+}
+
+/**
+ * An earlier dpkg run did not finish: its journal holds an entry, or a package
+ * it touched is left unfinished. apt refuses the first; the second reads as
+ * "up to date" to apt's own plan until `dpkg --configure -a` runs.
+ */
+export function dpkgInterrupted(): boolean {
+	return dpkgJournalPending() || dpkgPackagesUnfinished();
 }
 
 /**
