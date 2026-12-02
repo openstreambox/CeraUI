@@ -242,6 +242,19 @@ describe("split and hold", () => {
 			expect(decide(pair, over)).toBeNull();
 		expect(decide(pair, { stream: "idle" })).not.toBeNull();
 	});
+	test("ages nobody can read: no move, but the scan that could show them", () => {
+		const p = new SteerPolicy();
+		const old = (id: string, sent: number) =>
+			radio(id, X, {
+				sent,
+				aps: seen(1_000, { [X]: 80, [Y]: 70 }),
+			});
+		const { intent, scans } = p.decide(
+			world([old("a", 10), old("b", 90)], { agesReadable: false }),
+		);
+		expect(intent).toBeNull();
+		expect(scans).toEqual(["a"]);
+	});
 	test("20 s between two planned moves of a radio", () => {
 		const p = new SteerPolicy();
 		const pair = [radio("a", X, { sent: 10 }), locked("b", X, { sent: 90 })];
