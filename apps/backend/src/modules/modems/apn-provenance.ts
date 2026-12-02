@@ -20,8 +20,9 @@
  *
  * The carrier intent (`automatic-carrier-intent.ts`) already says it for two
  * writers: a manual intent holds what someone saved in the modem dialog, and an
- * applied automatic intent holds what a qualified carrier table row applied
- * (`automatic-carrier-profile.ts`). The third writer, the provider database
+ * applied automatic intent holds what a carrier table row applied
+ * (`automatic-carrier-profile.ts`, a new profile, or a dialog save with
+ * Automatic APN on). The third writer, the provider database
  * (`provider-apn.ts`), applies an APN when a SIM's profile is created and has
  * no carrier row. Its profile keeps a PENDING automatic intent whose expected
  * APN is the database's, exactly what that intent already means: automatic,
