@@ -468,6 +468,51 @@ describe("collectDeviceStats — graceful degradation (no crash)", () => {
 		expect(payload.raucSlot).toBe("unavailable");
 	});
 
+	test("twenty samples from one boot run RAUC once", async () => {
+		const { deps, execCalls } = makeDeps({
+			exec: { df: { stdout: DF_OK }, rauc: { stdout: RAUC_OK } },
+		});
+		const state = createDeviceStatsState();
+
+		for (let sample = 0; sample < 20; sample++) {
+			expect((await collectDeviceStats(deps, state)).raucSlot).toBe("rootfs.0");
+		}
+
+		expect(execCalls.filter(({ file }) => file === "rauc")).toHaveLength(1);
+		expect(execCalls.filter(({ file }) => file === "df")).toHaveLength(20);
+	});
+
+	test("RAUC retries failures and changing boot targets until the running slot is confirmed", async () => {
+		const exec: NonNullable<StubOpts["exec"]> = { rauc: "throw" };
+		const { deps, execCalls } = makeDeps({ exec });
+		const state = createDeviceStatsState();
+
+		expect((await collectDeviceStats(deps, state)).raucSlot).toBe(
+			"unavailable",
+		);
+		exec.rauc = { stdout: "invalid JSON" };
+		expect((await collectDeviceStats(deps, state)).raucSlot).toBe(
+			"unavailable",
+		);
+		exec.rauc = { stdout: '{"boot_primary":"rootfs.1"}' };
+		expect((await collectDeviceStats(deps, state)).raucSlot).toBe("rootfs.1");
+		exec.rauc = { stdout: '{"boot_primary":"rootfs.0"}' };
+		expect((await collectDeviceStats(deps, state)).raucSlot).toBe("rootfs.0");
+		exec.rauc = { stdout: RAUC_OK };
+		expect((await collectDeviceStats(deps, state)).raucSlot).toBe("rootfs.0");
+
+		// Activating the other slot only changes the target for the next boot.
+		exec.rauc = { stdout: '{"booted":"rootfs.0","boot_primary":"rootfs.1"}' };
+		expect((await collectDeviceStats(deps, state)).raucSlot).toBe("rootfs.0");
+		expect(execCalls.filter(({ file }) => file === "rauc")).toHaveLength(5);
+
+		exec.rauc = { stdout: '{"booted":"rootfs.1","boot_primary":"rootfs.1"}' };
+		expect(
+			(await collectDeviceStats(deps, createDeviceStatsState())).raucSlot,
+		).toBe("rootfs.1");
+		expect(execCalls.filter(({ file }) => file === "rauc")).toHaveLength(6);
+	});
+
 	test("rauc binary absent → raucSlot 'unavailable', other signals still collected", async () => {
 		const { deps } = makeDeps({
 			files: {
