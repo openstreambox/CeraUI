@@ -368,17 +368,33 @@ export function createKernelRuntime(port: KernelRuntimePort) {
 			// The persisted owner's recoverer is a writer too: while it runs, the
 			// stage stays held so power and restart keep their interlock.
 			const recovering =
-				attempt?.deb && matching && record && attempt.id === record.attempt
+				attempt?.deb && record && attempt.id === record.attempt
 					? attempt
 					: null;
 			// Observed whatever the capabilities now declare: a withdrawn
 			// declaration does not stop a recoverer that is already running.
-			if (
-				recovering &&
-				(await effects.inspectRecovery(recovering)).kind === "running"
-			) {
-				publish("kernel-staging");
-				return true;
+			if (recovering) {
+				const unit = await effects
+					.inspectRecovery(recovering)
+					.catch((error: unknown) => {
+						reportNoticeSafely(() =>
+							logger.warn(
+								"update-orchestrator: kernel recovery unit probe failed",
+								{ error },
+							),
+						);
+						return { kind: "unknown" as const };
+					});
+				if (!ownsAttempt()) return true;
+				// A probe that failed cannot prove the recoverer stopped.
+				if (unit.kind === "unknown") {
+					publish("kernel-staging", "kernel_stage_ownership_unknown");
+					return true;
+				}
+				if (unit.kind === "running") {
+					publish("kernel-staging");
+					return true;
+				}
 			}
 			if (phase.startsWith("kernel-")) publish("idle");
 			return false;
