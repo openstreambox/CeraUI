@@ -935,7 +935,6 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	["ingest-slots: dropped malformed ingest.slots payload"],
 	["ingest-slots: listener threw: ", ""],
 	["invalid event params"],
-	["ip -4 addr show unavailable, using ifconfig IPs: ", ""],
 	["ip addr show unavailable, using ifconfig IPs: ", ""],
 	["kiosk: cog-display descriptor unavailable; cannot disable"],
 	["kiosk: cog-display descriptor unavailable; cannot enable"],
