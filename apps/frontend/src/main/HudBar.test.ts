@@ -802,6 +802,69 @@ describe("client traffic lead badge", () => {
 	);
 });
 
+describe("client traffic line", () => {
+	const TEXT = {
+		idle: "No client traffic through this box",
+		streaming: "Carrying · client traffic through this box",
+		unknown: "Client traffic through this box is unknown",
+	} as const;
+	const stripLine = () =>
+		compactStrip().querySelector<HTMLElement>(
+			'[data-testid="carrying-status"]',
+		);
+
+	it("leaves idle off the strip", () => {
+		state.carrying = "idle";
+		render(HudBar);
+		expect(stripLine()).toBeNull();
+	});
+
+	it.each(["streaming", "unknown"] as const)(
+		"shows %s whole from `lg` up, on its own line under the verdict",
+		(carrying) => {
+			state.carrying = carrying;
+			state.hud = makeHud({ isStreaming: true, bitrateKbps: 4100 });
+			render(HudBar);
+			const line = stripLine();
+			if (!line) throw Error("missing client traffic line");
+			expect(line.textContent?.trim()).toBe(TEXT[carrying]);
+			const classes = classesOf(line);
+			expect(classes).toEqual(
+				expect.arrayContaining(["hidden", "lg:block", "whitespace-nowrap"]),
+			);
+			expect(line.className).not.toMatch(/truncate|max-w-/);
+			// A sibling of the badge row in the verdict column, never beside it.
+			const verdict = screen.getByTestId("stream-verdict");
+			expect(line.parentElement).toBe(verdict);
+			expect(classesOf(verdict)).toContain("flex-col");
+			expect(classesOf(verdict).some((c) => c.startsWith("sm:flex-row"))).toBe(
+				false,
+			);
+		},
+	);
+
+	it.each(["idle", "streaming", "unknown"] as const)(
+		"shows %s whole in Details",
+		async (carrying) => {
+			state.carrying = carrying;
+			render(HudBar);
+			const sheet = await openSheet();
+			const line = within(sheet).getByTestId("carrying-status");
+			expect(line.textContent?.trim()).toBe(TEXT[carrying]);
+			expect(line.className).not.toMatch(/truncate|max-w-/);
+		},
+	);
+
+	it("names no client traffic while the box is offline", async () => {
+		state.carrying = "streaming";
+		state.hud = makeHud({ isStreaming: true, isFullyStale: true });
+		render(HudBar);
+		expect(stripLine()).toBeNull();
+		const sheet = await openSheet();
+		expect(within(sheet).queryByTestId("carrying-status")).toBeNull();
+	});
+});
+
 it.each(["streaming", "unknown"] as const)(
 	"retains live encoder health with %s client carrying",
 	async (carrying) => {

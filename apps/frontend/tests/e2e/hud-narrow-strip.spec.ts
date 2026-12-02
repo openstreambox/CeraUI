@@ -8,11 +8,15 @@ import { ensureAuthenticated } from "./helpers/index.js";
  * and the temperature. jsdom cannot measure layout, so this drives the real app
  * over its socket and checks the rendered geometry.
  *
- * Each case runs with a long health reason and walks the three bitrate forms
+ * Each case runs with a long health reason, once with no client traffic through
+ * the box and once while it forwards some, and walks the three bitrate forms
  * the strip can show while live:
  *   - short:     the engine target alone ("12.5 Mbps")
  *   - measured:  measured throughput plus its target ("19.9 Mbps Target 18.5 Mbps")
  *   - throttled: measured, target and the configured limit
+ *
+ * Arabic lays the strip out right to left; its boxes are mirrored before the
+ * checks, so "before the bitrate" means the same thing in every locale.
  */
 
 type Form = "short" | "measured" | "throttled";
@@ -25,15 +29,21 @@ const FORMS: Record<Form, { applied: number; maxBr: number; measuredBps: number 
 const LONG_REASON =
 	"Video frames have stopped advancing for a while and the connection is being checked";
 
+type Carrying = "idle" | "streaming";
+const CARRYING: Carrying[] = ["idle", "streaming"];
+
 type Case = { locale: string; width: number; height: number; touch?: boolean };
+const widthsFor = (locale: string, widths: number[]): Case[] =>
+	widths.map((width) => ({ locale, width, height: 844 }));
 const CASES: Case[] = [
-	...[320, 360, 390, 430, 768, 1024].map((width) => ({ locale: "en", width, height: 844 })),
+	...widthsFor("en", [320, 360, 375, 390, 430, 768, 1024, 1280]),
 	{ locale: "en", width: 1024, height: 600, touch: true },
-	{ locale: "de", width: 320, height: 844 },
-	{ locale: "de", width: 360, height: 844 },
-	{ locale: "de", width: 390, height: 844 },
-	{ locale: "es", width: 320, height: 844 },
-	{ locale: "es", width: 360, height: 844 },
+	...widthsFor("de", [320, 360, 375, 390, 768, 1024]),
+	...widthsFor("es", [320, 360, 375, 390, 768, 1024]),
+	...widthsFor("ar", [320, 375, 390, 768, 1024]),
+	// The longest client-traffic copy, where its line first shows.
+	...widthsFor("pt-BR", [1024]),
+	...widthsFor("hi", [1024]),
 ];
 
 /** Sub-pixel rounding. */
@@ -41,7 +51,7 @@ const TOL = 1;
 
 type Box = { left: number; right: number; width: number };
 
-async function installSocket(page: Page, current: () => Form) {
+async function installSocket(page: Page, current: () => Form, carrying: () => Carrying) {
 	let route: WebSocketRoute | undefined;
 	let lastStatus: Record<string, unknown> | undefined;
 	let lastConfig: Record<string, unknown> | undefined;
@@ -50,6 +60,7 @@ async function installSocket(page: Page, current: () => Form) {
 		return {
 			...frame,
 			is_streaming: true,
+			carrying: { state: carrying(), startup: false },
 			engine_bitrate: { applied_kbps: form.applied },
 			linkTelemetry:
 				form.measuredBps == null ? null : { links: [], measured_bps: form.measuredBps },
@@ -106,16 +117,22 @@ async function installSocket(page: Page, current: () => Form) {
 
 async function measure(page: Page) {
 	return page.locator("[data-hud-region]").first().evaluate((strip) => {
+		const rtl = getComputedStyle(strip).direction === "rtl";
+		const vw = document.documentElement.clientWidth;
+		// Mirrored in RTL so every check reads in the inline direction.
+		const flip = (r: { left: number; right: number; width: number }): Box =>
+			rtl
+				? { left: vw - r.right, right: vw - r.left, width: r.width }
+				: { left: r.left, right: r.right, width: r.width };
 		const box = (el: Element | null): Box | null => {
 			if (!el) return null;
-			const r = el.getBoundingClientRect();
-			return { left: r.left, right: r.right, width: r.width };
+			return flip(el.getBoundingClientRect());
 		};
 		const q = (sel: string) => strip.querySelector(sel);
 		const bitrate = q('[data-testid="hud-bitrate"]') as HTMLElement;
 		const range = document.createRange();
 		range.selectNodeContents(bitrate);
-		const text = range.getBoundingClientRect();
+		const text = flip(range.getBoundingClientRect());
 		const temperature = strip.querySelectorAll(':scope > [role="img"]');
 		const temp = temperature[temperature.length - 1] as HTMLElement;
 		const links = q('[data-testid="strip-links"]');
@@ -131,6 +148,18 @@ async function measure(page: Page) {
 			badges: [...(links?.children ?? [])]
 				.map((el) => box(el))
 				.filter((b): b is Box => b != null && b.width > 0),
+			carrying: (() => {
+				const el = q('[data-testid="carrying-status"]') as HTMLElement | null;
+				if (!el) return null;
+				const r = el.getBoundingClientRect();
+				const outer = strip.getBoundingClientRect();
+				return {
+					...box(el),
+					clientWidth: el.clientWidth,
+					scrollWidth: el.scrollWidth,
+					insideHeight: r.top >= outer.top - 1 && r.bottom <= outer.bottom + 1,
+				};
+			})(),
 		};
 	});
 }
@@ -140,7 +169,8 @@ for (const c of CASES) {
 	test(`HUD strip keeps its four facts apart at ${name}`, async ({ page }, info) => {
 		test.skip(info.project.name !== "desktop");
 		let form: Form = "short";
-		const socket = await installSocket(page, () => form);
+		let carrying: Carrying = "idle";
+		const socket = await installSocket(page, () => form, () => carrying);
 		await page.addInitScript((code: string) => {
 			localStorage.setItem("locale", JSON.stringify({ code }));
 		}, c.locale);
@@ -153,8 +183,11 @@ for (const c of CASES) {
 		await expect(page.getByTestId("stream-health-reason")).toBeVisible();
 
 		const bitrate = page.getByTestId("hud-bitrate");
-		for (const next of Object.keys(FORMS) as Form[]) {
+		for (const [traffic, next] of CARRYING.flatMap((t) =>
+			(Object.keys(FORMS) as Form[]).map((f) => [t, f] as const),
+		)) {
 			form = next;
+			carrying = traffic;
 			socket.resend();
 			if (next === "short") await expect(bitrate).not.toHaveAttribute("data-measured", "true");
 			else await expect(bitrate).toHaveAttribute("data-measured", "true");
@@ -162,7 +195,23 @@ for (const c of CASES) {
 			else await expect(bitrate).not.toHaveAttribute("data-below-limit", "true");
 
 			const g = await measure(page);
-			const at = `${name}, ${next} bitrate`;
+			const at = `${name}, ${next} bitrate, client traffic ${traffic}`;
+			// Client traffic: off the strip while idle and below `lg`; from `lg` up
+			// a whole line under the verdict that ends before the bitrate.
+			const showsTraffic = traffic === "streaming" && c.width >= 1024;
+			expect(
+				(g.carrying?.width ?? 0) > 0,
+				`client-traffic line ${showsTraffic ? "shows" : "is hidden"} (${at})`,
+			).toBe(showsTraffic);
+			if (showsTraffic && g.carrying) {
+				expect(g.carrying.scrollWidth, `client-traffic line is not clipped (${at})`).toBeLessThanOrEqual(
+					g.carrying.clientWidth + TOL,
+				);
+				expect(g.carrying.right ?? 0, `client-traffic line ends before the bitrate (${at})`).toBeLessThanOrEqual(
+					(g.bitrate.left ?? 0) + TOL,
+				);
+				expect(g.carrying.insideHeight, `client-traffic line stays inside the strip's height (${at})`).toBe(true);
+			}
 			// Nothing in the verdict paints into the bitrate.
 			for (const [part, b] of [
 				["lifecycle badge", g.lifecycle],
