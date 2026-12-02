@@ -303,12 +303,12 @@ export class MoveSpacing {
 
 /**
  * Whether NetworkManager still dates its access points. A scan completed and
- * a minute later no AP of any radio had been current since: the ages cannot
- * be trusted, and nothing may be moved on them.
+ * a minute later no AP of any radio had a time in the last 15 s: the ages
+ * cannot be trusted, and nothing may be moved on them.
  */
 export class SightingHealth {
 	private readonly lastScan = new Map<string, number>();
-	/** The first completed scan no current sighting has followed. */
+	/** The first completed scan no such sighting has followed. */
 	private waitingSince: number | null = null;
 
 	/** The `LastScan` of `radio` was read. The first read only sets the base. */
@@ -320,7 +320,11 @@ export class SightingHealth {
 	}
 
 	saw(aps: readonly ApSighting[], nowMs: number): void {
-		if (aps.some((ap) => currentSighting(ap, nowMs))) this.waitingSince = null;
+		const read = ({ lastSeenS }: ApSighting) =>
+			lastSeenS > 0 &&
+			lastSeenS * 1000 <= nowMs &&
+			nowMs - lastSeenS * 1000 <= SCAN_HEARD_MS;
+		if (aps.some(read)) this.waitingSince = null;
 	}
 
 	unreadable(nowMs: number): boolean {

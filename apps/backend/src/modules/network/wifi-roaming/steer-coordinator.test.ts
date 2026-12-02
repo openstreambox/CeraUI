@@ -227,6 +227,20 @@ describe("the level as a whole", () => {
 		expect(b.status.scans).toBe(scans);
 	});
 
+	test("a minute without one does not end the asking", async () => {
+		const b = start();
+		b.scanToSee = true;
+		b.scanHears = false;
+		await b.run(90_000);
+		expect(b.status.waiting).toBe("ap-age-unreadable");
+		const { scans } = b.status;
+		b.scanHears = true;
+		await b.run(30_000);
+		expect(b.status.scans).toBeGreaterThan(scans);
+		expect(b.status.waiting).toBeNull();
+		expect(b.places[1]).toEqual([X, X]);
+	});
+
 	test("a scan may take longer than a sighting stays fresh by itself", async () => {
 		// Heard 2 s into it, told 5.1 s into it, as a connected radio does.
 		const b = start();
@@ -440,7 +454,7 @@ describe("why nothing is moved", () => {
 		b.r0.lastScan = BigInt(b.nm.now);
 		await b.run(5_000);
 		b.r0.lastScan = BigInt(b.nm.now);
-		await b.run(70_000);
+		await b.run(95_000);
 		expect(b.status.waiting).toBe("ap-age-unreadable");
 		b.air.set(O, 80).set(X, 80);
 		await b.run(8_000);
