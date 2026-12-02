@@ -1,7 +1,12 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import * as runModule from "../helpers/run.ts";
 import {
+	ENGINE_RESTART_MARGIN_MS,
 	ENGINE_UNIT,
+	engineMainStartedAt,
+	engineStartedAfterMarker,
 	engineUnitStopped,
+	parseEngineMainStartedAt,
 	parseEngineUnitStopped,
 } from "../modules/streaming/engine-unit-state.ts";
 
@@ -117,4 +122,73 @@ test("a failing systemctl proves nothing", async () => {
 		),
 	).toBe(true);
 	expect(ENGINE_UNIT).toBe("cerastream.service");
+});
+
+const running = {
+	LoadState: "loaded",
+	ActiveState: "active",
+	SubState: "running",
+	MainPID: "2164213",
+	ExecMainStartTimestamp: "@1795986612",
+};
+
+test("only a running unit with a main process has a start time", () => {
+	expect(parseEngineMainStartedAt(show(running))).toBe(1_795_986_612_000);
+	for (const rows of [
+		{ ...running, LoadState: "not-found" },
+		{ ...running, ActiveState: "activating", SubState: "start" },
+		{ ...running, ActiveState: "deactivating", SubState: "stop-sigterm" },
+		{ ...running, SubState: "reload" },
+		{ ...running, MainPID: "0" },
+		{ ...running, MainPID: "" },
+		{ ...running, ExecMainStartTimestamp: "" },
+		{ ...running, ExecMainStartTimestamp: "n/a" },
+		{ ...running, ExecMainStartTimestamp: "Sun 2026-11-29 21:10:12 UTC" },
+		{ ...running, ExecMainStartTimestamp: "@0" },
+	])
+		expect(parseEngineMainStartedAt(show(rows))).toBeUndefined();
+	expect(parseEngineMainStartedAt("")).toBeUndefined();
+});
+
+test("the start time is read as unix seconds from the engine unit", async () => {
+	const ran = spyOn(runModule, "run").mockResolvedValue(show(running));
+	try {
+		expect(await engineMainStartedAt()).toBe(1_795_986_612_000);
+		expect(ran).toHaveBeenCalledTimes(1);
+		const [command, args] = ran.mock.calls[0] ?? [];
+		expect(command).toBe("systemctl");
+		expect(args).toEqual([
+			"show",
+			"cerastream.service",
+			"--timestamp=unix",
+			"--property=LoadState,ActiveState,SubState,MainPID,ExecMainStartTimestamp",
+		]);
+	} finally {
+		ran.mockRestore();
+	}
+	expect(ENGINE_UNIT).toBe("cerastream.service");
+	expect(
+		await engineMainStartedAt(async () => {
+			throw new Error("systemctl missing");
+		}),
+	).toBeUndefined();
+});
+
+test("an engine counts as restarted only when it started clearly after the marker", () => {
+	const written = 1_795_986_523_000;
+	expect(
+		engineStartedAfterMarker(
+			written + ENGINE_RESTART_MARGIN_MS + 1_000,
+			written,
+		),
+	).toBe(true);
+	// Whole-second start times: a start in the marker's own second or the next
+	// is not proof.
+	expect(engineStartedAfterMarker(written + 1_000, written + 999)).toBe(false);
+	expect(
+		engineStartedAfterMarker(written + ENGINE_RESTART_MARGIN_MS, written),
+	).toBe(false);
+	expect(engineStartedAfterMarker(written - 60_000, written)).toBe(false);
+	expect(engineStartedAfterMarker(undefined, written)).toBe(false);
+	expect(engineStartedAfterMarker(written + 60_000, undefined)).toBe(false);
 });
