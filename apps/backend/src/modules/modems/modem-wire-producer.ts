@@ -81,7 +81,7 @@ import { resolveGsmAutoconfigSupport } from "./gsm-autoconfig.ts";
 import { LostModemRows, realLostModemRestartDeps } from "./lost-modem-rows.ts";
 import { savedChoiceWireFields } from "./mode-choice-saved.ts";
 import { projectModemCredential } from "./modem-credentials.ts";
-import { readModemIdPaths } from "./modem-id-path-source.ts";
+import { readModemIdPaths, readUdevExportDb } from "./modem-id-path-source.ts";
 import type { ResolvedModemLock } from "./modem-lock-state.ts";
 import {
 	gateRouterAdminByLock,
@@ -152,7 +152,7 @@ const routerCellularIdentities = new Map<string, PhysicalDeviceRecord>();
  * interface-level path reduces, through the shared `deriveModemStableKey`, to the
  * `usb_device` parent every other adapter keys on.
  */
-let readIdPaths: ModemIdPathReader = readModemIdPaths;
+let readIdPaths = readModemIdPaths;
 
 /** Test seam, mirroring the `set*Runner` convention. */
 export function setModemIdPathReader(reader: ModemIdPathReader | null): void {
@@ -179,17 +179,21 @@ export function getModemIdPath(ifname: string): string | undefined {
  * switch.
  */
 export async function refreshModemIdPaths(): Promise<void> {
+	let database: Promise<string> | undefined;
+	const readDatabase = () => {
+		database ??= readUdevExportDb();
+		return database;
+	};
 	try {
-		idPaths = await readIdPaths();
+		idPaths = await readIdPaths(readDatabase);
 	} catch (error) {
 		logger.debug("modem id-path refresh failed; retaining previous map", {
 			error,
 		});
 	}
-	// The USB composition is read on the SAME presence edges and from the same
-	// udev database, so a row's `stable_key` and its `usb_mode` are always two
-	// facts about one observation rather than two observations.
-	await refreshModemUsbModes();
+	// Reuse the same bounded dump, including any rejection. Mock and injected
+	// ID_PATH readers can skip the census and keep their usual USB reader.
+	await refreshModemUsbModes(database === undefined ? undefined : readDatabase);
 }
 
 /**

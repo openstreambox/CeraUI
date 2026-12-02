@@ -132,7 +132,9 @@ export async function readMutationUdevExportDb(): Promise<string> {
  * later call site from "this board has no modems", and it is precisely the shape
  * the retired enumerator bug took — silently, for the life of the process.
  */
-export async function readModemIdPaths(): Promise<ReadonlyMap<string, string>> {
+export async function readModemIdPaths(
+	readDatabase = readUdevExportDb,
+): Promise<ReadonlyMap<string, string>> {
 	const { shouldUseMocks } = await import("../../mocks/mock-service.ts");
 	if (shouldUseMocks()) {
 		const { getMockModemIdPaths } = await import(
@@ -140,7 +142,7 @@ export async function readModemIdPaths(): Promise<ReadonlyMap<string, string>> {
 		);
 		return getMockModemIdPaths();
 	}
-	const resolved = parseNetIdPaths(await readUdevExportDb());
+	const resolved = parseNetIdPaths(await readDatabase());
 	if (resolved.size === 0) {
 		logger.warn(
 			"udev named no network interface with an ID_PATH; every modem will report an unresolved identity and refuse mutations",
