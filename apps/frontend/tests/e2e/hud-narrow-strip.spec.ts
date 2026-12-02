@@ -11,10 +11,10 @@ import { ensureAuthenticated } from "./helpers/index.js";
  *
  * Two phases per case:
  *   1. No health verdict (health "unknown", no reason), idle and then live,
- *      with no client-traffic payload, then idle, forwarding and checking client
- *      traffic. Idle traffic must cost the links nothing, and below `lg` neither
- *      may live traffic. At 320 and 375 px the first row of link badges has a
- *      floor.
+ *      with no client-traffic payload, then idle, active and checking client
+ *      traffic. Idle traffic must cost the links nothing, and on phones neither
+ *      may the icon-only Active and Checking pills. At 320 and 375 px the first
+ *      row of link badges has a floor.
  *   2. A long health reason, live, through the three bitrate forms the strip
  *      can show (short, measured plus target, and the throttled form that adds
  *      the configured limit), with and without client traffic.
@@ -41,6 +41,8 @@ const NETIF = Object.fromEntries(
 	Array.from({ length: 6 }, (_, i) => [`eth${i + 10}`, { ip: `192.0.2.${i + 10}`, enabled: true, tp: 0 }]),
 );
 const LINKS = 6;
+/** An icon-only pill: a 12 px icon in 8 px padding each side, with slack. */
+const ICON_PILL = 36;
 
 /**
  * Link badges that must show in the first row at phone widths, with no health
@@ -173,7 +175,6 @@ async function measure(page: Page) {
 		const temp = temperature[temperature.length - 1] as HTMLElement;
 		const links = q('[data-testid="strip-links"]');
 		const linksBox = box(links);
-		const outer = strip.getBoundingClientRect();
 		const all = [...(links?.children ?? [])].map((el) => box(el)).filter((b): b is Box => b != null && b.width > 0);
 		return {
 			dir: rtl ? "rtl" : "ltr",
@@ -189,18 +190,6 @@ async function measure(page: Page) {
 			total: links?.children.length ?? 0,
 			// Only the first row shows; a badge that wrapped is clipped away.
 			badges: all.filter((b) => linksBox != null && b.top < linksBox.bottom - 1 && b.bottom > linksBox.top),
-			carrying: (() => {
-				const el = q('[data-testid="carrying-status"]') as HTMLElement | null;
-				if (!el) return null;
-				const r = el.getBoundingClientRect();
-				return {
-					...flip(r),
-					clientWidth: el.clientWidth,
-					scrollWidth: el.scrollWidth,
-					text: el.textContent?.trim() ?? "",
-					insideHeight: r.top >= outer.top - 1 && r.bottom <= outer.bottom + 1,
-				};
-			})(),
 		};
 	});
 }
@@ -240,17 +229,11 @@ function expectFits(g: Geometry, at: string, links = LINKS) {
 	}
 }
 
-/** From `lg` up the line sits whole under the verdict. */
-function expectLine(g: Geometry, full: string, at: string) {
-	const line = g.carrying;
-	expect(line && line.width > 0, `client-traffic line shows (${at})`).toBe(true);
-	if (!line) return;
-	expect(line.text, `client-traffic line has the whole copy (${at})`).toBe(full);
-	expect(line.scrollWidth, `client-traffic line is not cut (${at})`).toBeLessThanOrEqual(line.clientWidth + TOL);
-	expect(line.right, `client-traffic line ends before the bitrate (${at})`).toBeLessThanOrEqual(
-		(g.bitrate.left ?? 0) + TOL,
-	);
-	expect(line.insideHeight, `client-traffic line stays inside the strip's height (${at})`).toBe(true);
+/** Not live, the traffic pill is an icon on phones and icon plus word from `sm`. */
+function expectTrafficPill(g: Geometry, width: number, at: string) {
+	const w = g.lifecycle?.width ?? 0;
+	if (width < 640) expect(w, `traffic pill is icon only (${at})`).toBeLessThanOrEqual(ICON_PILL);
+	else expect(w, `traffic pill shows its word (${at})`).toBeGreaterThan(ICON_PILL);
 }
 
 for (const c of CASES) {
@@ -261,17 +244,8 @@ for (const c of CASES) {
 		const messages: Record<string, string> = JSON.parse(
 			readFileSync(new URL(`../../../../packages/i18n/messages/${c.locale}.json`, import.meta.url), "utf8"),
 		);
-		const lead = (live: boolean, carrying: Carrying) =>
-			messages[
-				live
-					? "hud.live"
-					: carrying === "streaming"
-						? "hud.forwarding"
-						: carrying === "unknown"
-							? "hud.checking"
-							: "hud.idle"
-			];
-		const lineCopy = (carrying: Carrying) => messages[`carrying.${carrying === "streaming" ? "active" : carrying}`];
+		const trafficWord = (carrying: Carrying) =>
+			carrying === "streaming" ? messages["hud.active"] : carrying === "unknown" ? messages["hud.checking"] : undefined;
 		const feed: Feed = { form: "short", carrying: "absent", live: false };
 		const socket = await installSocket(page, () => feed);
 		await page.addInitScript((code: string) => {
@@ -287,15 +261,25 @@ for (const c of CASES) {
 		const dir = c.locale === "ar" ? "rtl" : "ltr";
 		await expect.poll(() => strip.evaluate((el) => getComputedStyle(el).direction)).toBe(dir);
 		const leadBadge = strip.locator('[id$="-lifecycle"]');
-		const line = strip.getByTestId("carrying-status");
-		const showsLine = (carrying: Carrying) => c.width >= 1024 && (carrying === "streaming" || carrying === "unknown");
+		const addon = strip.getByTestId("hud-traffic-addon");
 		const apply = async (next: Feed) => {
 			Object.assign(feed, next);
 			socket.resend();
-			await expect(leadBadge).toHaveText(lead(next.live, next.carrying));
+			const word = trafficWord(next.carrying);
+			// Client traffic rides on the lead badge: a grey add-on beside Live, the
+			// badge itself when not live. Its word is the title and the accessible
+			// name; the strip has no line of its own.
+			if (next.live) {
+				await expect(leadBadge).toContainText(messages["hud.live"]);
+				if (word) await expect(addon).toHaveAttribute("title", word);
+				else await expect(addon).toHaveCount(0);
+			} else {
+				await expect(leadBadge).toHaveText(word ?? messages["hud.idle"]);
+				if (word) await expect(leadBadge).toHaveAttribute("title", word);
+				await expect(addon).toHaveCount(0);
+			}
+			await expect(strip.getByTestId("carrying-status")).toHaveCount(0);
 			await expect(strip.locator('[data-testid="strip-links"] > [role="img"]')).toHaveCount(LINKS);
-			if (showsLine(next.carrying)) await expect(line).toHaveText(lineCopy(next.carrying));
-			else await expect(line).toBeHidden();
 			if (next.form === "throttled") {
 				await expect(page.getByTestId("hud-bitrate")).toHaveAttribute("data-below-limit", "true");
 			}
@@ -313,19 +297,19 @@ for (const c of CASES) {
 				const at = `${name}, ${live ? "live, throttled" : "idle encoder"}, no reason, client traffic ${carrying}`;
 				expect(g.dir, `strip direction (${at})`).toBe(dir);
 				expectFits(g, at);
-				if (showsLine(carrying)) expectLine(g, lineCopy(carrying), at);
+				if (!live && trafficWord(carrying)) expectTrafficPill(g, c.width, at);
 				counts[carrying] = g.badges.length;
 				if (process.env.HUD_STRIP_LOG) {
 					console.log("COUNT", JSON.stringify({ locale: c.locale, width: c.width, live, carrying, links: g.badges.length }));
 				}
 			}
 			const at = `${name}, ${live ? "live" : "idle encoder"}, no reason`;
-			// Idle client traffic never takes link room; below `lg` live traffic
-			// does not either, because the badge already says Live.
+			// Idle client traffic never takes link room. On phones the Active and
+			// Checking pills are an icon, narrower than Idle's word.
 			if (!live) expect(counts.idle, `idle client traffic costs no link badge (${at})`).toBe(counts.absent);
-			if (live && c.width < 1024) {
-				expect(counts.streaming, `forwarding costs no link badge below lg (${at})`).toBe(counts.idle);
-				expect(counts.unknown, `checking costs no link badge below lg (${at})`).toBe(counts.idle);
+			if (!live && c.width < 640) {
+				expect(counts.streaming, `the Active pill costs no link badge (${at})`).toBeGreaterThanOrEqual(counts.idle ?? 0);
+				expect(counts.unknown, `the Checking pill costs no link badge (${at})`).toBeGreaterThanOrEqual(counts.idle ?? 0);
 			}
 			const floor = FLOOR[c.locale]?.[c.width]?.[live ? "live" : "idle"];
 			if (floor !== undefined) {
@@ -348,7 +332,6 @@ for (const c of CASES) {
 				const at = `${name}, ${next} bitrate, client traffic ${traffic}`;
 				expect(g.reason, `health reason renders (${at})`).not.toBeNull();
 				expectFits(g, at);
-				if (showsLine(traffic)) expectLine(g, lineCopy(traffic), at);
 				// From `sm` up there is room for links: a long reason must not push them
 				// all out. Fully throttled (three bitrates) they may drop out, but whole.
 				if (c.width >= 640 && next !== "throttled") {
@@ -362,7 +345,8 @@ for (const c of CASES) {
 			await apply({ form: "short", carrying: "streaming", live: false });
 			await socket.drop();
 			await expect(leadBadge).toHaveText(messages["hud.offline"], { timeout: 30000 });
-			await expect(line).toHaveCount(0);
+			await expect(addon).toHaveCount(0);
+			await expect(leadBadge).not.toHaveAttribute("data-traffic");
 			// The links may go stale or drop away; the rest has to fit.
 			expectFits(await measure(page), `${name}, offline`, 0);
 		}

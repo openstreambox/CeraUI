@@ -339,7 +339,7 @@ test.describe(
 for (const [reason, message] of [
 	[
 		"shutdown_inhibited",
-		"Shutdown was refused while streaming, carrying client traffic, or protected by another shutdown lock. Stop the activity and try again.",
+		"Shutdown was refused while streaming, while client traffic is active, or protected by another shutdown lock. Stop the activity and try again.",
 	],
 	[
 		"other_users",
