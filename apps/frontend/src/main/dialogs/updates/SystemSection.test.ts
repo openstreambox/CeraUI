@@ -131,6 +131,13 @@ describe("SystemSection — unknown is never a fact (C-M3)", () => {
 		expect(screen.getByTestId("update-system-check")).not.toBeNull();
 	});
 
+	it("names what its check covers: the package check runs first, then the image check", () => {
+		renderSection(undefined);
+		expect(screen.getByTestId("update-system-check").textContent?.trim()).toBe(
+			system.checkAll,
+		);
+	});
+
 	it("says a null running version could not be established, not that the image has none", () => {
 		// Given an answer whose release stamp could not be read.
 		renderSection(details({ os: { bootedVersion: null } }));

@@ -9,7 +9,8 @@
   One concern per dialog — never a mega-dialog.
 -->
 <script lang="ts">
-import { m } from '@ceraui/i18n/svelte';
+import { getLocale, m } from '@ceraui/i18n/svelte';
+import { type TailscaleState, WORLD_REGULATORY_DOMAIN } from '@ceraui/rpc/schemas';
 import {
 	Blocks,
 	ChevronRight,
@@ -39,9 +40,10 @@ import LowDiskBanner from '$lib/components/custom/LowDiskBanner.svelte';
 import LocaleSelector from '$lib/components/custom/locale-selector.svelte';
 import ModeToggle from '$lib/components/custom/mode-toggle.svelte';
 import { AppDialog, LazyDialog, lazyDialog } from '$lib/components/dialogs';
+import { countryLabel, countryOptions } from '$lib/helpers/countries';
 import { osCommand } from '$lib/rpc/async-operation.svelte';
 import { rpc } from '$lib/rpc/client';
-import { getConfig, getIsConnected, getKiosk, getStatus, getTailscale, getUplinks } from '$lib/rpc/subscriptions.svelte';
+import { getConfig, getIsConnected, getKiosk, getSsh, getStatus, getTailscale, getUplinks } from '$lib/rpc/subscriptions.svelte';
 import {
 	clearRequestedDialog,
 	getRequestedDialog,
@@ -123,6 +125,34 @@ const remoteAccessAvailable = $derived(
 	tailscale !== undefined && tailscale.state !== 'unavailable',
 );
 
+// Rows that open a dialog for one setting show its current value as their
+// second line, so the index answers "what is it set to?" without opening it.
+// Until the device has reported the value, the row keeps its description.
+const config = $derived(getConfig());
+const wifiCountryDesc = $derived(
+	config === undefined
+		? m["settings.index.wifiCountryDesc"]()
+		: countryLabel(
+				countryOptions(getLocale(), m["settings.dialogs.wifiCountry.world"]()),
+				config.country ?? WORLD_REGULATORY_DOMAIN,
+			),
+);
+const ssh = $derived(getSsh());
+const sshDesc = $derived(
+	ssh === undefined ? m["settings.index.sshDesc"]() : ssh.active ? m["advanced.active"]() : m["advanced.inactive"](),
+);
+const REMOTE_ACCESS_STATE: Partial<Record<TailscaleState, () => string>> = {
+	off: () => m["advanced.remoteAccess.stateOff"](),
+	needs_key: () => m["advanced.remoteAccess.stateNeedsKey"](),
+	needs_approval: () => m["advanced.remoteAccess.stateNeedsApproval"](),
+	joining: () => m["advanced.remoteAccess.stateJoining"](),
+	connected: () => m["advanced.remoteAccess.stateConnected"](),
+	unknown: () => m["advanced.remoteAccess.stateUnknown"](),
+};
+const remoteAccessDesc = $derived(
+	(tailscale && REMOTE_ACCESS_STATE[tailscale.state]?.()) ?? m["settings.index.remoteAccessDesc"](),
+);
+
 // Autostart streaming. The switch is pessimistic (AsyncSwitch never flips
 // optimistically): `autostart` follows the authoritative config broadcast, and
 // the RPC result is adopted from `applied` (the persisted value), not the
@@ -167,7 +197,7 @@ const groups = $derived<Group[]>([
 		label: m["settings.index.groups.system"](),
 		entries: [
 			{ key: 'devicePassword', title: m["settings.index.devicePassword"](), desc: m["settings.index.devicePasswordDesc"](), icon: KeyRound },
-			{ key: 'wifiCountry', title: m["settings.index.wifiCountry"](), desc: m["settings.index.wifiCountryDesc"](), icon: Globe },
+			{ key: 'wifiCountry', title: m["settings.index.wifiCountry"](), desc: wifiCountryDesc, icon: Globe },
 			{
 				key: 'modemCapabilities',
 				title: m["settings.index.modemCapabilities"](),
@@ -196,13 +226,13 @@ const groups = $derived<Group[]>([
 		id: 'developer',
 		label: m["settings.index.groups.developer"](),
 		entries: [
-			{ key: 'ssh', title: m["settings.index.ssh"](), desc: m["settings.index.sshDesc"](), icon: SquareTerminal },
+			{ key: 'ssh', title: m["settings.index.ssh"](), desc: sshDesc, icon: SquareTerminal },
 			...(remoteAccessAvailable
 				? [
 						{
 							key: 'remoteAccess',
 							title: m["settings.index.remoteAccess"](),
-							desc: m["settings.index.remoteAccessDesc"](),
+							desc: remoteAccessDesc,
 							icon: Waypoints,
 						},
 					]

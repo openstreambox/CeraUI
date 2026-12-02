@@ -565,7 +565,7 @@ export type KioskOskInput = z.infer<typeof kioskOskInputSchema>;
 // OMIT vs ZERO: an optional field is ABSENT when its source could not be read
 // and PRESENT-with-0 when the source measured zero (a swapless board really
 // reports `swapTotalBytes: 0`). Renderers must not collapse the two.
-export const diskTypeSchema = z.enum(['SSD', 'HDD', 'eMMC', 'unknown']);
+export const diskTypeSchema = z.enum(['SSD', 'HDD', 'eMMC', 'SD', 'unknown']);
 export type DiskType = z.infer<typeof diskTypeSchema>;
 
 export const diskStatSchema = z.object({

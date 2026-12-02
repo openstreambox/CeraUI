@@ -160,12 +160,22 @@ describe("device-stats pure parsers", () => {
 	});
 
 	test("classifyDiskType: media class from name + rotational flag", () => {
-		expect(classifyDiskType("mmcblk0", "0")).toBe("eMMC");
+		expect(classifyDiskType("mmcblk0", "0", "MMC\n")).toBe("eMMC");
 		expect(classifyDiskType("nvme0n1", null)).toBe("SSD");
 		expect(classifyDiskType("sda", "1")).toBe("HDD");
 		expect(classifyDiskType("sda", "0")).toBe("SSD");
 		expect(classifyDiskType("sda", null)).toBe("unknown");
 		expect(classifyDiskType(null, "0")).toBe("unknown");
+	});
+
+	test("classifyDiskType: an mmcblk device is SD or eMMC by the MMC core's own type", () => {
+		// An SD-booted board: root on /dev/mmcblk1p3, /sys/block/mmcblk1/device/type = SD.
+		expect(classifyDiskType("mmcblk1", "0", "SD\n")).toBe("SD");
+		expect(classifyDiskType("mmcblk0", "0", "MMC\n")).toBe("eMMC");
+		// No answer, or one this code does not know, is not a guess at eMMC.
+		expect(classifyDiskType("mmcblk0", "0", null)).toBe("unknown");
+		expect(classifyDiskType("mmcblk0", "0", "SDIO\n")).toBe("unknown");
+		expect(classifyDiskType("mmcblk0", "0")).toBe("unknown");
 	});
 
 	test("parseProcNetDev: per-iface rx/tx, skips lo + headers", () => {
@@ -214,6 +224,7 @@ describe("collectDeviceStats — payload key contract", () => {
 					"/proc/net/dev": NETDEV(rx, tx),
 					"/proc/meminfo": MEMINFO,
 					"/sys/block/mmcblk0/queue/rotational": "0\n",
+					"/sys/block/mmcblk0/device/type": "MMC\n",
 					...CPUFREQ_FILES,
 					...DDR_FILES,
 					...GPU_FILES,
@@ -285,6 +296,7 @@ describe("collectDeviceStats — payload key contract", () => {
 				"/proc/net/dev": NETDEV(1, 1),
 				"/proc/meminfo": MEMINFO,
 				"/sys/block/mmcblk0/queue/rotational": "0\n",
+				"/sys/block/mmcblk0/device/type": "MMC\n",
 				"/sys/class/misc/mali0/device/utilisation": "42\n",
 				...CPUFREQ_FILES,
 				...DDR_FILES,
@@ -308,6 +320,7 @@ describe("collectDeviceStats — payload key contract", () => {
 				"/proc/net/dev": NETDEV(1, 1),
 				"/proc/meminfo": MEMINFO,
 				"/sys/block/mmcblk0/queue/rotational": "0\n",
+				"/sys/block/mmcblk0/device/type": "MMC\n",
 				...CPUFREQ_FILES,
 				...DDR_FILES,
 			},
@@ -332,6 +345,7 @@ describe("collectDeviceStats — payload key contract", () => {
 				"/proc/net/dev": NETDEV(1, 1),
 				"/proc/meminfo": MEMINFO,
 				"/sys/block/mmcblk0/queue/rotational": "0\n",
+				"/sys/block/mmcblk0/device/type": "MMC\n",
 			},
 			exec: { df: { stdout: DF_OK }, rauc: { stdout: RAUC_OK } },
 			socTemp: "44.0 °C",
@@ -352,6 +366,7 @@ describe("collectDeviceStats — payload key contract", () => {
 				"/proc/net/dev": NETDEV(1, 1),
 				"/proc/meminfo": MEMINFO,
 				"/sys/block/mmcblk0/queue/rotational": "0\n",
+				"/sys/block/mmcblk0/device/type": "MMC\n",
 				...CPUFREQ_FILES,
 			},
 			dirs: {
@@ -373,6 +388,7 @@ describe("collectDeviceStats — payload key contract", () => {
 				"/proc/loadavg": "0.5 0.4 0.3 1/10 11\n",
 				"/proc/net/dev": NETDEV(1, 1),
 				"/sys/block/mmcblk0/queue/rotational": "0\n",
+				"/sys/block/mmcblk0/device/type": "MMC\n",
 			},
 			exec: { df: { stdout: DF_OK }, rauc: { stdout: RAUC_OK } },
 			socTemp: "44.0 °C",
@@ -392,6 +408,7 @@ describe("collectDeviceStats — payload key contract", () => {
 				"/proc/loadavg": "0.1 0.1 0.1 1/1 1\n",
 				"/proc/net/dev": NETDEV(1, 1),
 				"/sys/block/mmcblk0/queue/rotational": "0\n",
+				"/sys/block/mmcblk0/device/type": "MMC\n",
 			},
 			exec: { df: { stdout: DF_OK }, rauc: { stdout: RAUC_OK } },
 			socTemp: "42.0 °C",
@@ -411,6 +428,7 @@ describe("collectDeviceStats — payload key contract", () => {
 					"/proc/loadavg": "0.1 0 0 1/1 1\n",
 					"/proc/net/dev": NETDEV(rx, tx),
 					"/sys/block/mmcblk0/queue/rotational": "0\n",
+					"/sys/block/mmcblk0/device/type": "MMC\n",
 				},
 				exec: { df: { stdout: DF_OK }, rauc: { stdout: RAUC_OK } },
 				socTemp: "40 °C",
@@ -457,6 +475,7 @@ describe("collectDeviceStats — graceful degradation (no crash)", () => {
 				"/proc/loadavg": "0.7 0.5 0.3 1/1 1\n",
 				"/proc/net/dev": NETDEV(1, 1),
 				"/sys/block/mmcblk0/queue/rotational": "0\n",
+				"/sys/block/mmcblk0/device/type": "MMC\n",
 			},
 			exec: { df: { stdout: DF_OK }, rauc: "throw" },
 			socTemp: "50 °C",
@@ -465,6 +484,26 @@ describe("collectDeviceStats — graceful degradation (no crash)", () => {
 		expect(payload.raucSlot).toBe("unavailable");
 		expect(payload.cpuLoad1).toBe(0.7);
 		expect(payload.disk?.type).toBe("eMMC");
+	});
+
+	test("an SD-booted board reports its root card as SD, not eMMC", async () => {
+		const { deps } = makeDeps({
+			files: {
+				"/proc/loadavg": "0.1 0 0 1/1 1\n",
+				"/sys/block/mmcblk1/queue/rotational": "0\n",
+				"/sys/block/mmcblk1/device/type": "SD\n",
+			},
+			exec: {
+				df: {
+					stdout:
+						"        Used         Size Source\n   100  200 /dev/mmcblk1p3\n",
+				},
+				rauc: { stdout: RAUC_OK },
+			},
+			socTemp: undefined,
+		});
+		const payload = await collectDeviceStats(deps, createDeviceStatsState());
+		expect(payload.disk).toEqual({ used: 100, total: 200, type: "SD" });
 	});
 
 	test("missing /sys rotational path → disk still reported, type 'unknown'", async () => {
