@@ -81,7 +81,14 @@ const SETTLE = { timeout: 5000 };
 
 type Box = { left: number; right: number; width: number; top: number; bottom: number };
 
-type Feed = { form: Form; carrying: Carrying; live: boolean; measuredBps?: number };
+type Feed = {
+	form: Form;
+	carrying: Carrying;
+	live: boolean;
+	measuredBps?: number;
+	/** The bonded interfaces; the six links unless a case clears them. */
+	netif?: Record<string, unknown>;
+};
 
 async function installSocket(page: Page, feed: () => Feed) {
 	let route: WebSocketRoute | undefined;
@@ -119,7 +126,7 @@ async function installSocket(page: Page, feed: () => Feed) {
 					// A decimal: "45,5 °C" in Spanish is the width that tipped 320 px over.
 					frame.sensors = { "SoC temperature": 45.5, "SoC voltage": 5, "SoC current": 1 };
 				}
-				if (frame.netif) frame.netif = NETIF;
+				if (frame.netif) frame.netif = feed().netif ?? NETIF;
 				if (frame.status) {
 					lastStatus = frame.status;
 					frame.status = status(frame.status);
@@ -152,7 +159,7 @@ async function installSocket(page: Page, feed: () => Feed) {
 		resend() {
 			if (!lastStatus || !lastConfig) throw new Error("no status/config frame captured yet");
 			route?.send(
-				JSON.stringify({ config: config(lastConfig), status: status(lastStatus), netif: NETIF }),
+				JSON.stringify({ config: config(lastConfig), status: status(lastStatus), netif: feed().netif ?? NETIF }),
 			);
 		},
 		async drop() {
@@ -183,7 +190,9 @@ async function measure(page: Page) {
 		const temp = temperature[temperature.length - 1] as HTMLElement;
 		const links = q('[data-testid="strip-links"]');
 		const linksBox = box(links);
-		const shown = [...(links?.children ?? [])].filter((el) => getComputedStyle(el).visibility !== "hidden");
+		// Link badges only: with no links the row holds a "No data" placeholder.
+		const linkBadges = links ? [...links.querySelectorAll(":scope > [data-link-badge]")] : [];
+		const shown = linkBadges.filter((el) => getComputedStyle(el).visibility !== "hidden");
 		const all = shown.map((el) => box(el)).filter((b): b is Box => b != null && b.width > 0);
 		// Painted order of a token's characters, left to right on screen: true
 		// when the first character paints left of the last one.
@@ -226,7 +235,7 @@ async function measure(page: Page) {
 			// The links area: the badges' row and the count after it.
 			area: box(links?.parentElement ?? null),
 			links: linksBox,
-			total: links?.children.length ?? 0,
+			total: linkBadges.length,
 			// Only the first row shows; a badge that wrapped is clipped away. A badge
 			// counts only when it is visible and sits wholly inside the links box,
 			// top to bottom; side to side is asserted for each one.
@@ -579,3 +588,18 @@ for (const locale of ["en", "ar"]) {
 		expect(g.phoneBitrate?.ltr, "the marker paints before the figure").toBe(true);
 	});
 }
+
+// An empty link feed leaves only the "No data" placeholder in the row: no badge
+// to show, none to name and nothing to count.
+test("HUD strip with no links counts no badge (en 375)", async ({ page }, info) => {
+	test.skip(info.project.name !== "desktop");
+	test.setTimeout(120_000);
+	const strip = await openLive(page, "en", 375);
+	await strip.set({ netif: {} });
+	const row = page.locator("[data-hud-region]").first().getByTestId("strip-links");
+	await expect(row.locator(":scope > [data-link-badge]")).toHaveCount(0);
+	const g = await settled(page, "en 375, live, Active, no links", 0);
+	expect(g.total, "no link badge is rendered").toBe(0);
+	expect(g.badges, "no link badge is counted as shown").toHaveLength(0);
+	expect(g.more, "no count without links").toBeNull();
+});
