@@ -48,7 +48,6 @@ import { open, rename, unlink } from "node:fs/promises";
 import { dirname } from "node:path";
 
 import { logger } from "../../helpers/logger.ts";
-
 import {
 	type InterfaceCheck,
 	InterfaceReplacedError,
@@ -61,6 +60,7 @@ import {
 	renderIpsFile,
 	sameMapping,
 } from "./bind-map.ts";
+import { observeSafely, reservePublication } from "./continuity-observer.ts";
 
 /** Why a publication could not put a usable mapping on disk. */
 export type BindMapPublishFailure =
@@ -102,6 +102,7 @@ export interface BindMapWriterDeps {
 	) => Promise<void>;
 	readonly renameFile: (from: string, to: string) => Promise<void>;
 	readonly removeFile: (path: string) => Promise<void>;
+	readonly reserve?: typeof reservePublication;
 	/** How long one publication may take before it is abandoned. */
 	readonly deadlineMs?: number;
 	/** Pauses between the writer's own retries while the newest snapshot is not
@@ -209,6 +210,7 @@ export function defaultBindMapWriterDeps(
 			}
 		},
 		removeFile: (path) => unlink(path),
+		reserve: reservePublication,
 	};
 }
 
@@ -536,7 +538,12 @@ function start(submission: Submission): void {
 	const deadline = new Promise<"timed_out">((resolve) => {
 		timer = setTimeout(() => resolve("timed_out"), deadlineOf(deps));
 	});
-	const work = publishBondMappingSerial(entries, deps, attempt);
+	const work = publishBondMappingSerial(
+		entries,
+		deps,
+		attempt,
+		submission.snapshot.current,
+	);
 	const outcome: Promise<Outcome> = work.then(
 		(publication) => ({ publication }),
 		(error: unknown) => ({ error }),
@@ -731,6 +738,7 @@ async function publishBondMappingSerial(
 	entries: readonly BondEntry[],
 	deps: BindMapWriterDeps,
 	attempt: Attempt,
+	current?: InterfaceCheck,
 ): Promise<BindMapPublication> {
 	const ipsContent = renderIpsFile(entries),
 		digest = createHash("sha256").update(ipsContent, "utf8").digest("hex"),
@@ -748,7 +756,15 @@ async function publishBondMappingSerial(
 			!sameMapping(lastPublished, entries) ||
 			(mappable && !identical);
 
-	const { current } = snapshot;
+	// Reserve before either publication. Failure is diagnostic only; publication keeps its normal authority.
+	await observeSafely(() =>
+		(deps.reserve ?? (async () => undefined))(
+			Math.max(reservedGeneration, generation) + 1,
+			createHash("sha256").update(ipsContent, "utf8").digest("hex"),
+			entries,
+		),
+	);
+
 	// The generation this publication's sidecar carries. A new one is reserved
 	// before the capture, so an attempt that fails after it never reuses it.
 	const nextGeneration = identical
