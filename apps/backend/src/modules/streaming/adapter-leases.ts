@@ -80,6 +80,9 @@ export function setAdapterProcDirForTest(dir: string | null): void {
 	procDir = dir ?? PROC_DIR;
 }
 
+/** Holder opens still running, by entry path, in every session. */
+const pendingOpens = new Set<string>();
+
 /** One proc entry held open from before a socket could bind against it. */
 export class HeldAdapter {
 	private retired = false;
@@ -94,12 +97,18 @@ export class HeldAdapter {
 		if (!/^[!-~]{1,15}$/.test(iface) || iface.includes("/")) return undefined;
 		if (iface === "." || iface === "..") return undefined;
 		const path = `${procDir}/${iface}`;
+		// One open per entry at a time, across sessions: an open that hangs pins a
+		// file worker, and a recapture in a new session must not pin another.
+		if (pendingOpens.has(path)) return undefined;
+		pendingOpens.add(path);
 		try {
 			const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
 			return new HeldAdapter(file, path, iface);
 		} catch (error) {
 			if (ioUnavailable(error)) return undefined;
 			throw error;
+		} finally {
+			pendingOpens.delete(path);
 		}
 	}
 
@@ -211,10 +220,13 @@ export class PublicationLeases {
 	private serialize(step: () => Promise<void>): Promise<void> {
 		if (this.stalled) return Promise.resolve();
 		const next = this.tail.then(step);
+		// Only the last queued step's settling ends a stall: an earlier one
+		// settling late must not admit work behind a later step that still hangs.
 		const settle = () => {
-			this.stalled = false;
+			if (this.tail === tail) this.stalled = false;
 		};
-		this.tail = next.then(settle, settle);
+		const tail = next.then(settle, settle);
+		this.tail = tail;
 		return this.bounded(next);
 	}
 
