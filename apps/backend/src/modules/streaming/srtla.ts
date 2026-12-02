@@ -459,6 +459,7 @@ export async function publishSrtlaBond(
 							oweBindMapReload();
 							// The files changed since a launch's spawn read them.
 							if (publication.changed) publicationSequence += 1;
+							notifyListLanded(published, publication);
 						}
 						requestBondReread();
 						return;
@@ -487,6 +488,8 @@ export async function publishSrtlaBond(
 					};
 					if (wroteIpList(publication) && publication.changed)
 						publicationSequence += 1;
+					if (landedIpList(publication))
+						notifyListLanded(published, publication);
 					// Every landed repair is announced, changed or not: a sender whose
 					// reload was refused still owes it, with stable interfaces too.
 					if (origin.republished && wroteIpList(publication)) {
@@ -510,6 +513,28 @@ export async function publishSrtlaBond(
 		}
 		throw error;
 	}
+}
+
+type ListLandedListener = (
+	entries: readonly BondEntry[],
+	publication: BindMapPublication,
+) => void;
+const listLandedListeners = new Set<ListLandedListener>();
+
+/**
+ * Told whenever an IP list reaches disk, the writer's own repairs and
+ * republications included: what the sender reads on its next reload.
+ */
+export function onSrtlaListLanded(listener: ListLandedListener): () => void {
+	listLandedListeners.add(listener);
+	return () => listLandedListeners.delete(listener);
+}
+
+function notifyListLanded(
+	entries: readonly BondEntry[],
+	publication: BindMapPublication,
+): void {
+	for (const listener of listLandedListeners) listener(entries, publication);
 }
 
 const wroteIpList = (publication: BindMapPublication) =>

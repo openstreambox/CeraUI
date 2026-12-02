@@ -817,6 +817,91 @@ describe("per-link arrival reports and sender health", () => {
 			).toBeUndefined();
 	});
 
+	test("keeps the delivery report: session, clock, incarnation, originals and gate", () => {
+		const parsed = senderStatsSchema.parse({
+			mode: "enhanced",
+			negotiated_latency_ms: 2000,
+			delivery_report: 1,
+			sender_session_id: "0123456789abcdef0123456789abcdef",
+			snapshot_mono_ms: 327_056_177,
+			snapshot_clock: "monotonic",
+			links: [
+				{
+					...link,
+					ip: "10.0.0.2",
+					incarnation: 4,
+					originals_sent_total: 900,
+					originals_acked_total: 870,
+					originals_settled_total: 880,
+					last_original_ack_age_ms: 140,
+					payload_gate: "pulled",
+					payload_gate_reason: "silence",
+					payload_gate_age_ms: 300,
+					proof_pulls: 2,
+				},
+			],
+		});
+		expect(parsed).toMatchObject({
+			delivery_report: 1,
+			sender_session_id: "0123456789abcdef0123456789abcdef",
+			snapshot_mono_ms: 327_056_177,
+			snapshot_clock: "monotonic",
+		});
+		expect(parsed.links[0]).toMatchObject({
+			incarnation: 4,
+			originals_sent_total: 900,
+			originals_acked_total: 870,
+			originals_settled_total: 880,
+			last_original_ack_age_ms: 140,
+			payload_gate: "pulled",
+			payload_gate_reason: "silence",
+			payload_gate_age_ms: 300,
+		});
+	});
+
+	test("a malformed delivery field is dropped, so a reader cannot trust it", () => {
+		const parsed = senderStatsSchema.parse({
+			mode: "enhanced",
+			delivery_report: "1",
+			sender_session_id: "not-hex",
+			snapshot_mono_ms: -5,
+			snapshot_clock: 1,
+			links: [
+				{
+					...link,
+					incarnation: -1,
+					originals_sent_total: 1.5,
+					last_original_ack_age_ms: "fresh",
+					payload_gate: "half-open",
+				},
+			],
+		});
+		for (const key of [
+			"delivery_report",
+			"sender_session_id",
+			"snapshot_mono_ms",
+			"snapshot_clock",
+		])
+			expect((parsed as Record<string, unknown>)[key]).toBeUndefined();
+		for (const key of [
+			"incarnation",
+			"originals_sent_total",
+			"last_original_ack_age_ms",
+			"payload_gate",
+		])
+			expect(
+				(parsed.links[0] as Record<string, unknown> | undefined)?.[key],
+			).toBeUndefined();
+		// An unknown clock name is kept as given: a reader trusts only "monotonic".
+		expect(
+			senderStatsSchema.parse({
+				mode: "enhanced",
+				snapshot_clock: "process",
+				links: [],
+			}).snapshot_clock,
+		).toBe("process");
+	});
+
 	test("a malformed field the projection relies on still rejects the frame", () => {
 		expect(
 			senderStatsSchema.safeParse({

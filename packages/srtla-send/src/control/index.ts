@@ -223,6 +223,28 @@ export const senderLinkStatsSchema = z.object({
 	stall_gated: z.boolean().optional().catch(undefined),
 	sole_carrier_excluded: z.boolean().optional().catch(undefined),
 	in_flight_cap_active: z.boolean().optional().catch(undefined),
+	// Per-incarnation delivery report (`delivery_report` 1 at the top level).
+	// Compare the totals only between two snapshots with the same
+	// `sender_session_id` and the same `incarnation`; they restart with each.
+	/** New on connection creation, socket replacement and re-registration. */
+	incarnation: z.number().int().min(0).optional().catch(undefined),
+	/** SRT DATA first sends routed to this link as their unique copy. */
+	originals_sent_total: z.number().int().min(0).optional().catch(undefined),
+	/** Of those, the ones an SRTLA ACK on this link reported. */
+	originals_acked_total: z.number().int().min(0).optional().catch(undefined),
+	/** Of those, the ones whose fate is known (acked or passed over). */
+	originals_settled_total: z.number().int().min(0).optional().catch(undefined),
+	/** Absent before the first ACK of an original in this incarnation. */
+	last_original_ack_age_ms: z.number().int().min(0).optional().catch(undefined),
+	/** The stall guard's routing view of unique payload on this link. */
+	payload_gate: z
+		.enum(["open", "pulled", "latched"])
+		.optional()
+		.catch(undefined),
+	/** Why the link is held; absent while open. */
+	payload_gate_reason: z.string().optional().catch(undefined),
+	/** How long the link has been in its current gate state. */
+	payload_gate_age_ms: z.number().int().min(0).optional().catch(undefined),
 });
 
 export const senderStatsSchema = z.object({
@@ -241,6 +263,21 @@ export const senderStatsSchema = z.object({
 	session_bytes_sent: z.number().int().min(0).optional(),
 	/** SRT latency the peer negotiated, 0 when unknown. */
 	negotiated_latency_ms: z.number().int().min(0).optional().catch(undefined),
+	/** Version of the per-link delivery report; absent: trust none of it. */
+	delivery_report: z.number().int().min(1).optional().catch(undefined),
+	/** This sender process, drawn once at start (128 bits in hex). */
+	sender_session_id: z
+		.string()
+		.regex(/^[0-9a-f]{32}$/)
+		.optional()
+		.catch(undefined),
+	/** When the snapshot was sampled, in ms of the clock `snapshot_clock` names. */
+	snapshot_mono_ms: z.number().int().min(0).optional().catch(undefined),
+	/**
+	 * `monotonic`: the host's CLOCK_MONOTONIC, so a reader on the same host
+	 * gets the sample's age. `process`: good for differences only.
+	 */
+	snapshot_clock: z.string().optional().catch(undefined),
 	links: z.array(senderLinkStatsSchema),
 	bind_map_status: bindMapStatusSchema.optional(),
 	disposition: bindMapDispositionSchema.optional(),

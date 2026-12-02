@@ -25,6 +25,15 @@ import { logger } from "../../../helpers/logger.ts";
 import { getConfig } from "../../config.ts";
 import { InterfaceReplacedError } from "../../network/interface-effect.ts";
 import { onNetworkInterfaceSourcesChange } from "../../network/network-interfaces.ts";
+import {
+	beginRoamingMoveSession,
+	endRoamingMoveSession,
+	noteRoamingListAdopted,
+	roamingMoveCarriedBy,
+	roamingMoveListsHold,
+	roamingMoveReloads,
+	tickRoamingMoveMarks,
+} from "../../network/roaming-move-mark.ts";
 import { onUsbNetScanCommitted } from "../../network/router-cellular-scan.ts";
 import { wifiCarrierReadmissions } from "../../network/wifi-carrier-lost.ts";
 import { isUpdating } from "../../system/software-updates.ts";
@@ -184,10 +193,14 @@ async function respondToStaleSource(
  * Check that the sender adopts each published link list, and answer a source
  * it keeps using after the list dropped it (an offer, or a restart when
  * nothing else carries). Returns the check's close, which is idempotent.
+ *
+ * `markedOnly`: check only lists that leave a link out for a roaming move,
+ * and only report adoption (a restored session; see `followNetworkChanges`).
  */
 function checkSenderReloads(
 	generation: number,
 	ownsLaunch: () => boolean,
+	{ markedOnly = false }: { readonly markedOnly?: boolean } = {},
 ): () => void {
 	let sessionOpen = true;
 	const reloads = createReloadQueue();
@@ -206,6 +219,11 @@ function checkSenderReloads(
 		const bond = getLastPublishedBond();
 		const publication = bond?.publication;
 		if (!bond || !publication) return;
+		if (
+			markedOnly &&
+			!(publication.ok && roamingMoveCarriedBy(publication.generation))
+		)
+			return;
 		rememberBond();
 		const sources = bond.entries.map((entry) => entry.ip);
 		reloads.enqueue(JSON.stringify([publication, sources]), async (signal) => {
@@ -234,6 +252,14 @@ function checkSenderReloads(
 						}
 						const owned = sender();
 						if (!owned || !ownsSession()) return false;
+						// A list that leaves a link out for a roaming move can be on disk
+						// before its publication is recorded: never signal while such a
+						// mark no longer holds. Its end queues the list that puts the link
+						// back, which supersedes this check.
+						if (!roamingMoveListsHold()) {
+							tickRoamingMoveMarks();
+							return false;
+						}
 						// The re-signal follows the same bond check as every reload.
 						try {
 							runWithPublishedBond(() => owned.proc.kill("SIGHUP"));
@@ -257,6 +283,10 @@ function checkSenderReloads(
 				},
 			);
 			if (signal.aborted || !ownsSession()) return;
+			// The withdrawal receipt of a roaming move starts here.
+			if (result.outcome === "adopted" && publication.ok)
+				noteRoamingListAdopted(publication.generation);
+			if (markedOnly) return;
 			if (result.outcome === "adopted") staleLinkNotice.retract(generation);
 			if (result.outcome === "stale")
 				await respondToStaleSource(
@@ -288,7 +318,10 @@ function checkSenderReloads(
  * Lasts until `generation` is retired or its launch fails. Start also checks
  * that the sender adopts each list (`checkAdoption`); a restored stream only
  * follows the networks, because the check's automatic restart would relaunch
- * from the saved settings rather than from the restored snapshot.
+ * from the saved settings rather than from the restored snapshot. A restored
+ * stream still checks the lists that leave a link out for a roaming move, and
+ * only reports their adoption: a move needs that receipt, and a list the
+ * sender never adopts ends the mark, which puts the link back.
  */
 export function followNetworkChanges(
 	srtlaAddr: string,
@@ -297,16 +330,17 @@ export function followNetworkChanges(
 ): void {
 	const ownsLaunch = currentStreamLaunchOwner();
 	sessionResources?.removeNetworkInterfacesChangeListener();
-	const closeReloadCheck = checkAdoption
-		? checkSenderReloads(generation, ownsLaunch)
-		: () => {
-				// No adoption check runs, so there is nothing to close.
-			};
+	const closeReloadCheck = checkSenderReloads(generation, ownsLaunch, {
+		markedOnly: !checkAdoption,
+	});
+	beginRoamingMoveSession(generation);
 
 	let refreshing = Promise.resolve();
 	// A Wi-Fi link readmitted since the last refresh is reloaded even when
 	// the list comes out unchanged (`wifiCarrierReadmissions`).
 	let readmissionsSeen = wifiCarrierReadmissions();
+	// The same for a roaming-move mark cleared or a readmission retried.
+	let moveReloadsSeen = roamingMoveReloads();
 	const refreshSrtlaIpAddresses = () => {
 		refreshing = refreshing.then(refreshBond);
 		return refreshing;
@@ -319,6 +353,7 @@ export function followNetworkChanges(
 			// SIGHUP keyed on the list alone would skip the very reload that carries
 			// the new mapping.
 			const readmissions = wifiCarrierReadmissions();
+			const moveReloads = roamingMoveReloads();
 			const publication = await prepareSrtlaIpAddresses(
 				srtlaAddr,
 				undefined,
@@ -327,8 +362,10 @@ export function followNetworkChanges(
 				{ carrierRule: true },
 			);
 			if (sessionResources?.generation !== generation || !ownsLaunch()) return;
-			const readmitted = readmissions !== readmissionsSeen;
+			const readmitted =
+				readmissions !== readmissionsSeen || moveReloads !== moveReloadsSeen;
 			readmissionsSeen = readmissions;
+			moveReloadsSeen = moveReloads;
 			if ((publication.changed || readmitted) && getIsStreaming())
 				void restartSrtla();
 		} catch (error) {
@@ -354,6 +391,7 @@ export function stopFollowingNetworkChanges(generation: number): void {
 	if (sessionResources?.generation !== generation) return;
 	sessionResources.removeNetworkInterfacesChangeListener();
 	sessionResources = undefined;
+	endRoamingMoveSession(generation);
 }
 
 export async function start(

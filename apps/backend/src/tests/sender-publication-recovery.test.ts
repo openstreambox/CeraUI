@@ -802,6 +802,41 @@ describe("an IP list whose landing is uncertain", () => {
 		}
 	});
 
+	test("every list that lands is told to the list listeners, the writer's own repair included", async () => {
+		const fs = memoryFs();
+		const rows: BondEntry[] = [{ ip: "192.0.2.7", iface: "eth0" }];
+		const landed: Array<{ ifaces: string[]; ok: boolean }> = [];
+		const unwatch = srtla.onSrtlaListLanded((entries, publication) => {
+			landed.push({
+				ifaces: entries.map((entry) => entry.iface),
+				ok: publication.ok,
+			});
+		});
+		let failures = 1;
+		const deps = {
+			...fs.deps,
+			retryDelaysMs: [5],
+			writeFile: async (path: string, bytes: string) => {
+				if (path.startsWith(`${IPS}.`) && failures-- > 0)
+					throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+				await fs.deps.writeFile(path, bytes);
+			},
+		};
+		try {
+			// The caller's write fails: nothing landed, nothing is told.
+			expect(await publishSrtlaBond(rows, deps, notStreaming)).toMatchObject({
+				ok: false,
+				reason: "ips_write_failed",
+			});
+			expect(landed).toEqual([]);
+			// The writer repairs it on its own, and that list is told.
+			await eventually(() => landed.length > 0);
+			expect(landed[0]?.ifaces).toEqual(["eth0"]);
+		} finally {
+			unwatch();
+		}
+	});
+
 	test("an abandoned IP rename that rejects late closes reloads before cleanup, and its repair does not wait for that cleanup", async () => {
 		const fs = memoryFs();
 		await publishSrtlaBond(link("eth0", "192.0.2.1"), fs.deps, notStreaming);
