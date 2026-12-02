@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+	busError,
+	type ModelAp,
 	NmV1Model,
 	settingBssid,
 	userData,
@@ -133,7 +135,7 @@ async function lockHere(act: NmActuator, s: Station) {
 const radioReapplies = (nm: NmV1Model, path: string) =>
 	nm.reapplies.filter((r) => r.device === path);
 
-const addNote = (s: Parameters<typeof userData>[0]) =>
+const addNote = (s: Parameters<typeof withUserData>[0]) =>
 	withUserData(s, new Map([...userData(s), ["note", "edited"]]));
 
 describe("binding", () => {
@@ -1289,6 +1291,44 @@ describe("scans and access points", () => {
 	test("reads the access point list; scans at most every 8 s", async () => {
 		const { act, nm } = setup();
 		const s = await bound(act);
+		const { act: other, nm: model } = setup();
+		const t = await bound(other);
+		const w = [...model.devices.values()].find((d) => d.kind === "wifi");
+		if (!w) throw new Error("no radio");
+		expect(await other.lastScan(t)).toBe(-1);
+		w.lastScan = 123_456_789n;
+		expect(await other.lastScan(t)).toBe(123_456_789);
+		(w.aps[0] as ModelAp).flags = [0, 1, 2];
+		(w.aps[1] as ModelAp).frequency = 2437;
+		expect((await other.accessPoints(t))?.slice(0, 2)).toEqual([
+			{
+				path: expect.any(String),
+				bssid: O,
+				ssid: new TextEncoder().encode("venue"),
+				security: { wpaFlags: 1, rsnFlags: 2, privacy: false },
+				strength: 70,
+				frequency: 5180,
+				lastSeen: expect.any(Number),
+			},
+			{
+				path: expect.any(String),
+				bssid: X,
+				ssid: new TextEncoder().encode("venue"),
+				security: { wpaFlags: 0, rsnFlags: 0x188, privacy: true },
+				strength: 70,
+				frequency: 2437,
+				lastSeen: expect.any(Number),
+			},
+		]);
+		// One has left the list between the two reads: the others still count.
+		const gone = (w.aps[2] as ModelAp).path;
+		model.refuse = (call) => {
+			if (call.path === gone)
+				throw busError("org.freedesktop.DBus.Error.UnknownObject", gone);
+			return false;
+		};
+		expect((await other.accessPoints(t))?.map((a) => a.bssid)).toEqual([O, X]);
+		model.refuse = null;
 		expect((await act.accessPoints(s))?.map((a) => a.bssid)).toEqual([O, X, Y]);
 		const ssid = new TextEncoder().encode("venue");
 		expect(await act.requestScan(s, ssid)).toBe("requested");
@@ -1399,7 +1439,7 @@ describe("the box's Wi-Fi radios", () => {
 			{
 				identity: RADIO,
 				activeConnection: radio.active as string,
-				ssid: "venue",
+				ssid: new TextEncoder().encode("venue"),
 			},
 			{
 				identity: {
@@ -1408,7 +1448,7 @@ describe("the box's Wi-Fi radios", () => {
 					permMac: "02:11:22:33:44:66",
 				},
 				activeConnection: other.active as string,
-				ssid: "venue",
+				ssid: new TextEncoder().encode("venue"),
 			},
 		]);
 		for (const r of list ?? [])
@@ -1462,6 +1502,8 @@ describe("the box's Wi-Fi radios", () => {
 				n,
 				props.filter(([k]) => k !== "ssid"),
 			]) ?? null;
-		expect((await act.wifiRadios())?.map((r) => r.ssid)).toEqual([""]);
+		expect((await act.wifiRadios())?.map((r) => r.ssid)).toEqual([
+			new Uint8Array(),
+		]);
 	});
 });
