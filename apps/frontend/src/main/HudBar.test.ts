@@ -23,6 +23,7 @@ import type {
 } from "$lib/stores/stream-health.svelte";
 import type { HudState, LinkSignal } from "$lib/types/hud";
 
+import { setLiveStatus } from "../tests/fixtures/live-status.svelte.ts";
 import HudBar from "./HudBar.svelte";
 
 type SocTelemetry = {
@@ -45,11 +46,20 @@ const state = vi.hoisted(() => ({
 	} as SocTelemetry,
 }));
 
-vi.mock("$lib/rpc/subscriptions.svelte", () => ({
-	getStatus: () => ({
-		carrying: state.carrying ? { state: state.carrying } : undefined,
-	}),
-}));
+// `liveStatus()` is reactive, so a test can change client traffic under a
+// mounted HUD; `state.carrying` sets it for a single render.
+vi.mock("$lib/rpc/subscriptions.svelte", async () => {
+	const { liveStatus } = await import(
+		"../tests/fixtures/live-status.svelte.ts"
+	);
+	return {
+		getStatus: () => {
+			const carrying =
+				(liveStatus().carrying as typeof state.carrying) ?? state.carrying;
+			return { carrying: carrying ? { state: carrying } : undefined };
+		},
+	};
+});
 
 vi.mock("$lib/stores/hud.svelte", () => ({
 	getHudState: () => state.hud,
@@ -186,6 +196,7 @@ function classesOf(el: HTMLElement): string[] {
 }
 
 beforeEach(() => {
+	setLiveStatus({});
 	state.carrying = undefined;
 	state.hud = makeHud();
 	state.health = "unknown";
@@ -744,14 +755,25 @@ describe("HudBar strip — the FOUR-fact budget is locked", () => {
 describe("HudBar strip — narrow widths keep the verdict and the bitrate apart", () => {
 	// jsdom lays nothing out; the rendered geometry is measured at 320–1024 px in
 	// tests/e2e/hud-narrow-strip.spec.ts. These lock the mechanisms it relies on.
-	it("keeps the verdict cluster and the bitrate from shrinking", () => {
+	it("lets only the health label give way; the badge and the bitrate never shrink", () => {
 		state.hud = makeHud({ isStreaming: true, bitrateKbps: 12500 });
 		state.health = "healthy";
 		render(HudBar);
 
-		expect(classesOf(screen.getByTestId("stream-verdict"))).toContain(
-			"shrink-0",
+		// The verdict shrinks only when the strip would overflow (Spanish
+		// "Checking" or "Offline" at 320 px), so the temperature stays on it.
+		const verdict = classesOf(screen.getByTestId("stream-verdict"));
+		expect(verdict).toContain("min-w-0");
+		expect(verdict).not.toContain("shrink-0");
+		const badge = document.querySelector<HTMLElement>('[id$="-lifecycle"]');
+		if (!badge) throw Error("missing lead badge");
+		expect(classesOf(badge)).toContain("shrink-0");
+		const label = document.querySelector<HTMLElement>('[id$="-health"]');
+		if (!label) throw Error("missing health label");
+		expect(classesOf(label)).toEqual(
+			expect.arrayContaining(["min-w-0", "truncate"]),
 		);
+		expect(classesOf(screen.getByTestId("stream-health"))).toContain("min-w-0");
 		expect(classesOf(stripBitrate())).toContain("shrink-0");
 	});
 
@@ -833,6 +855,8 @@ describe("client traffic line", () => {
 				expect.arrayContaining(["hidden", "lg:block", "whitespace-nowrap"]),
 			);
 			expect(line.className).not.toMatch(/truncate|max-w-/);
+			// The transition announcer speaks changes; this line stays quiet.
+			expect(line.hasAttribute("aria-live")).toBe(false);
 			// A sibling of the badge row in the verdict column, never beside it.
 			const verdict = screen.getByTestId("stream-verdict");
 			expect(line.parentElement).toBe(verdict);
@@ -852,8 +876,48 @@ describe("client traffic line", () => {
 			const line = within(sheet).getByTestId("carrying-status");
 			expect(line.textContent?.trim()).toBe(TEXT[carrying]);
 			expect(line.className).not.toMatch(/truncate|max-w-/);
+			expect(line.getAttribute("aria-live")).toBe("polite");
 		},
 	);
+
+	it("announces client traffic changes while live, with Details closed", async () => {
+		vi.useFakeTimers();
+		try {
+			state.hud = makeHud({ isStreaming: true, bitrateKbps: 4100 });
+			setLiveStatus({ carrying: "idle" });
+			render(HudBar);
+			const region = screen.getByTestId("hud-transition-status");
+			expect(region.getAttribute("aria-live")).toBe("polite");
+			expect(region.className).not.toMatch(/(^|\s)hidden/);
+			await vi.advanceTimersByTimeAsync(2000);
+			expect(region.textContent).toBe("");
+			for (const next of ["streaming", "idle", "unknown", "idle"] as const) {
+				setLiveStatus({ carrying: next });
+				await vi.advanceTimersByTimeAsync(2000);
+				expect(region.textContent).toBe(TEXT[next]);
+			}
+			expect(screen.queryByRole("dialog")).toBeNull();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("leaves client traffic changes to the lead badge while not live", async () => {
+		vi.useFakeTimers();
+		try {
+			setLiveStatus({ carrying: "idle" });
+			render(HudBar);
+			await vi.advanceTimersByTimeAsync(2000);
+			setLiveStatus({ carrying: "streaming" });
+			await vi.advanceTimersByTimeAsync(2000);
+			expect(screen.getByTestId("hud-transition-status").textContent).toBe("");
+			expect(screen.getByTestId("hud-telemetry-status").textContent).toContain(
+				"Forwarding",
+			);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 
 	it("names no client traffic while the box is offline", async () => {
 		state.carrying = "streaming";

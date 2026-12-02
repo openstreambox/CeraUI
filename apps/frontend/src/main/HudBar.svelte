@@ -264,10 +264,14 @@ const activeLinkCount = $derived(hud.links.filter((link) => link.isConnected).le
 let announcedTransition = $state('');
 let prevLive = false;
 let prevActiveLinks = 0;
+let prevCarrying: string | undefined;
 let primed = false;
 $effect(() => {
 	const live = isLive;
 	const links = activeLinkCount;
+	// Client traffic changes while live: the lead badge and the summary say
+	// Live either way, and the strip line is hidden below `lg`.
+	const traffic = isOffline ? undefined : carrying;
 	let message: string | undefined;
 	if (!primed) {
 		primed = true;
@@ -280,9 +284,12 @@ $effect(() => {
 			: m["hud.announceStreamStopped"]();
 	} else if (links < prevActiveLinks) {
 		message = m["hud.announceLinkDropped"]();
+	} else if (live && traffic && prevCarrying && traffic !== prevCarrying) {
+		message = traffic === 'streaming' ? m['carrying.active']() : traffic === 'unknown' ? m['carrying.unknown']() : m['carrying.idle']();
 	}
 	prevLive = live;
 	prevActiveLinks = links;
+	prevCarrying = traffic;
 	if (message === undefined) return;
 	const next = message;
 	const id = setTimeout(() => {
@@ -354,7 +361,13 @@ $effect(() => {
 				  operator cannot recover. The column stays inside the strip's `h-12`
 				  box, so `--mobile-dock-height` does not grow.
 				-->
-				<span data-testid="stream-verdict" class="flex min-w-0 shrink-0 flex-col items-start gap-0.5">
+				<!--
+				  The verdict keeps its natural width and gives way only when the strip
+				  would otherwise overflow (Spanish "Checking" or "Offline" at 320 px):
+				  then the health label truncates, never the lead badge, the bitrate or
+				  the temperature. The links have no basis, so they never take its room.
+				-->
+				<span data-testid="stream-verdict" class="flex min-w-0 flex-col items-start gap-0.5">
 					<!-- Keep the visible verdict as the label; telemetry stays independently accessible. -->
 					<button
 						{...props}
@@ -365,8 +378,8 @@ $effect(() => {
 						aria-describedby={detailsDescriptionId}
 						class="pointer-events-none absolute inset-0 border-0 bg-transparent p-0 focus-visible:ring-ring/50 focus-visible:ring-2 focus-visible:outline-none"
 					></button>
-					<span class="flex min-w-0 flex-col items-start gap-0.5 sm:flex-row sm:items-center sm:gap-3">
-						<span class="inline-flex shrink-0 items-center gap-1.5 min-[400px]:gap-3">
+					<span class="flex max-w-full min-w-0 flex-col items-start gap-0.5 sm:flex-row sm:items-center sm:gap-3">
+						<span class="inline-flex max-w-full min-w-0 items-center gap-1.5 min-[400px]:gap-3">
 							<!-- Lead status badge -->
 							{#if isOffline}
 								<span
@@ -401,11 +414,11 @@ $effect(() => {
 							<span
 								data-testid="stream-health"
 								data-state={health}
-								class="inline-flex shrink-0 items-center gap-1"
+								class="inline-flex min-w-0 items-center gap-1"
 								title="{m["hud.streamHealth"]()}: {healthLabel}"
 							>
 								<HealthIcon class={cn('size-3.5 shrink-0', healthIconColor)} aria-hidden="true" />
-								<span id={`${detailsDescriptionId}-health`} class="text-[0.7rem] font-semibold">{healthLabel}</span>
+								<span id={`${detailsDescriptionId}-health`} class="min-w-0 truncate text-[0.7rem] font-semibold">{healthLabel}</span>
 								<span class="sr-only">{m["hud.streamHealth"]()}</span>
 							</span>
 							{/if}
@@ -430,9 +443,10 @@ $effect(() => {
 					     its own line under the verdict, so the column grows to its widest
 					     line, not the sum. From `lg` up: there the reason's 14rem cap keeps
 					     the badge row at least as wide as the longest locale's line (es,
-					     ~320 px); between `sm` and `lg` that line pushed a throttled live
+					     ~340 px); between `sm` and `lg` that line pushed a throttled live
 					     strip past its edge. Below `lg` the badge's Forwarding or Checking
-					     stands for it while not live; Details always has it. -->
+					     stands for it while not live, and the transition announcer speaks
+					     changes while live; Details always has it. -->
 					{#if !isOffline && carrying && carrying !== 'idle'}
 						<CarryingStatus
 							carrying={getStatus()?.carrying}
@@ -615,7 +629,7 @@ $effect(() => {
 					     there it took the link badges' room, and the strip's lead badge
 					     already says Forwarding or Checking. -->
 					{#if lifecycle !== 'offline'}
-						<CarryingStatus carrying={getStatus()?.carrying} />
+						<CarryingStatus carrying={getStatus()?.carrying} aria-live="polite" />
 					{/if}
 				</div>
 
