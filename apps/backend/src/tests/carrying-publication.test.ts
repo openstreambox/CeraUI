@@ -4,6 +4,7 @@ import {
 	otaStreamingMarkerPath,
 	setCarryingOtaProtection,
 } from "../modules/streaming/ota-streaming-marker.ts";
+import { bindStreamLiveness } from "../modules/streaming/stream-liveness.ts";
 import {
 	carryingTracker,
 	getCarryingLiveness,
@@ -19,6 +20,9 @@ test("a backend restart stays protected and repeated reports do not rewrite the 
 	const status = spyOn(websocket, "broadcastMsg");
 	const write = spyOn(fs, "writeFileSync");
 	const broadcast = spyOn(notifications, "notificationSend");
+	// The box's own stream is idle here, whatever an earlier file in the same
+	// process left bound: only the carrying startup hold is held.
+	const unbindLiveness = bindStreamLiveness(() => "idle");
 	try {
 		// An earlier process ran in this boot: its client evidence is lost.
 		initCarrying(false);
@@ -83,5 +87,6 @@ test("a backend restart stays protected and repeated reports do not rewrite the 
 		write.mockRestore();
 		broadcast.mockRestore();
 		setCarryingOtaProtection(false);
+		unbindLiveness();
 	}
 });
