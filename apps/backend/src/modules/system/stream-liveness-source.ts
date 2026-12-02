@@ -43,6 +43,20 @@ export function getStreamLiveness(
 	});
 }
 
+/**
+ * Only the carrying startup hold keeps the stream from reading idle: this
+ * backend restarted within the boot less than two minutes ago, and nothing else
+ * (the encoder, client traffic still qualifying) says busy. Refusal copy reads
+ * it to say "just restarted" instead of "busy streaming"; admission never
+ * reads it.
+ */
+export function isHeldOnlyByCarryingStartup(): boolean {
+	return (
+		getStreamLiveness() !== "idle" &&
+		getStreamLiveness({ waiveCarryingStartupHold: true }) === "idle"
+	);
+}
+
 /** What the box's own stream session alone says, without client carrying
  * evidence: idle, still waiting only for the startup reconciliation, or not yet
  * confirmed stopped. Refusal copy reads it to say which part of an unknown
