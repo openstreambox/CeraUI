@@ -380,6 +380,20 @@ describe("ADR-003 publication protocol", () => {
 		);
 	});
 
+	test("a capture hook that throws before it returns still publishes the map", async () => {
+		const deps = writerDeps();
+		const result = await publishBondMapping(
+			[entry("10.0.0.1", "eth0", "lnk_a")],
+			{
+				...deps,
+				captureAdapterProof: () => {
+					throw new Error("synchronous hook failure");
+				},
+			},
+		);
+		expect(result.ok && result.generation).toBe(1);
+	});
+
 	test("unavailable adapter proof still publishes the map", async () => {
 		const deps = writerDeps();
 		const result = await publishBondMapping(

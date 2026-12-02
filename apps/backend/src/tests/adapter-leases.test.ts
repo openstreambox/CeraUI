@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import {
+	closeSync,
+	constants,
 	mkdtempSync,
+	openSync,
 	readdirSync,
 	readlinkSync,
 	renameSync,
@@ -17,6 +20,7 @@ import { netdevPresence } from "../modules/network/netdev-lifetime.ts";
 import { getNetworkInterfaces } from "../modules/network/network-interfaces.ts";
 import { setup } from "../modules/setup.ts";
 import {
+	ADAPTER_STEP_BUDGET_MS,
 	bindAdapterLeasesToSender,
 	captureAdapterLeases,
 	closeAdapterLeases,
@@ -463,6 +467,29 @@ describe("adapter leases", () => {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
+
+	test("a holder open that never returns holds neither the queue nor its callers", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "adapters-"));
+		// A FIFO blocks a read-only open until a writer appears: a hung holder open.
+		const fifo = join(dir, "lo");
+		expect(Bun.spawnSync(["mkfifo", fifo]).exitCode).toBe(0);
+		setAdapterProcDirForTest(dir);
+		try {
+			const started = performance.now();
+			await captureAdapterLeases(1, [
+				{ ip: "127.0.0.1", iface: "lo", linkId: mintLinkId("ifname:lo") },
+			]);
+			await closeAdapterLeases();
+			// Two steps, each bounded once: the capture and the release behind it.
+			expect(performance.now() - started).toBeLessThan(
+				2 * ADAPTER_STEP_BUDGET_MS + 1_000,
+			);
+		} finally {
+			// Let the blocked open return so its worker thread is free again.
+			closeSync(openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK));
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}, 15_000);
 
 	test("stopping the session releases the holder and its class", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "adapters-"));
