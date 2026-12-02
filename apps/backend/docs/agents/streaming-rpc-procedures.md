@@ -74,6 +74,10 @@ echoes it in `applied`, and includes it in config broadcasts and `getConfig`.
 Unknown algorithms fail input validation before persistence. Remote
 `streaming.setConfig` dispatches to this same procedure.
 
+`streaming.start` saves an explicit `balancer` during start configuration and
+sends it as `bitrate.balancer` in the engine's start request. When the request
+omits it, the engine request uses the saved balancer or the default if unset.
+
 `video_codec: null` clears the saved codec; omission leaves the saved selection
 alone. Disk and config messages retain an optional, non-null codec. The next
 start therefore omits engine `codec` after a clear. Balancer saves and codec

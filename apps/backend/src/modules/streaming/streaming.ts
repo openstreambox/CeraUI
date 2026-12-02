@@ -81,6 +81,7 @@ export type ConfigParameters = {
 	audio_inputs?: RuntimeConfig["audio_inputs"] | null;
 	bitrate_overlay?: boolean | undefined;
 	max_br?: number | undefined;
+	balancer?: RuntimeConfig["balancer"];
 	resolution?: Resolution | undefined;
 	framerate?: Framerate | undefined;
 	autostart?: boolean | undefined;
@@ -304,6 +305,7 @@ export async function updateConfig(
 	// Save the updated config
 	config.pipeline = params.pipeline;
 	config.max_br = params.max_br;
+	if (requestedParams.balancer !== undefined) config.balancer = params.balancer;
 	config.srt_latency = params.srt_latency;
 	config.bitrate_overlay = params.bitrate_overlay;
 
