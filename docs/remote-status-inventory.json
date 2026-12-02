@@ -20120,7 +20120,7 @@
 		"apps/backend/src/modules/system/collectors/gpu.ts": "376b311b6431f74018414c9733bbb6924acd328a7ff1b7be556fc95c915f3b21",
 		"apps/backend/src/modules/system/collectors/memory.ts": "01a961c7b558ffcafb32ed659592525ffb3677575f2ea4d20f14eac251936f02",
 		"apps/backend/src/modules/system/cpu.ts": "0ff71159eeabb9d0b05ba6b5078d3ea2a7416810ae583d1e4b82768c2265a5c9",
-		"apps/backend/src/modules/system/device-stats.ts": "1563a707254559a97e6435c2e4de3e52cdbaf2775b97e70f39f39aaa49dc43f9",
+		"apps/backend/src/modules/system/device-stats.ts": "0f40502e75c009e56c9b164b37e62ef445aa91711883c2a9ee1e6910c8f6560f",
 		"apps/backend/src/modules/system/encoder-load.ts": "edc310e16747a331b232b09d0b7d3ee7fc811621241840268a85ebda2b9729db",
 		"apps/backend/src/modules/system/fan.ts": "cfdd9d1bc579dc0f8e11fcf7bfa184f1f7b557392f720c3326ee561f532d5c51",
 		"apps/backend/src/modules/system/kiosk.ts": "921df84e43d6960e9a1ab0bfd8768a7a85a7fe682fccc185bd8585f88823e96a",
