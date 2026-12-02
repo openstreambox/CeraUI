@@ -38,7 +38,8 @@
  * switched off, the window's end state (with "Keep trying") stands at once.
  * A cause on the box itself (a capture or audio input gone, an unusable
  * config, a modem switching mode), and a launch refused as busy or cancelled,
- * keep the one-shot failure notice, as a connection restart does (A997).
+ * keep the one-shot failure notice, as a connection restart does: waiting
+ * for a link does not fix a cause on the box, so the streamer sees it at once.
  *
  * WHILE A WINDOW IS OPEN, THE RUN STANDS DOWN. The window owns the retries, so
  * a run that a heal or an engine loss starts meanwhile launches nothing and
@@ -592,7 +593,7 @@ const RETRIED_FAILURES: ReadonlySet<RecoveryFailureReason> = new Set([
  * Start failures whose cause is on the box, not between it and the receiver: a
  * capture or audio input gone, a refused or incompatible request, an update, a
  * modem switching mode or still replaying its recovery. As after a connection
- * restart (A997), they do not retry on their own.
+ * restart, they do not retry on their own: a returning link cannot fix them.
  */
 const LOCAL_START_FAILURES: ReadonlySet<StartFailureClass> = new Set([
 	"audio_source_unavailable",

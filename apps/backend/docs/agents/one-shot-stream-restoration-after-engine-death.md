@@ -133,7 +133,7 @@ the marker, so the answer to "what happens on the next backend restart" is alway
 
 **A FAILED ATTEMPT GOES ON IN THE RECONNECT WINDOW [EXISTS].** When the launch
 did not start the stream and no operator Stop came in between, the run hands it to
-the reconnect window (`stream-reconnect.ts`, A997) before publishing anything, and
+the reconnect window (`stream-reconnect.ts`) before publishing anything, and
 returns `reconnecting` instead of `failed`: the same maximum retry time, Keep
 trying and Stop as after every link was lost. The window retries this launch with
 the marker's snapshot, judges links for the snapshot's receiver, and Keep trying
