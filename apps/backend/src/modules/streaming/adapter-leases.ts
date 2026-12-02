@@ -150,6 +150,14 @@ interface Miss {
 	readonly generation: bigint;
 }
 
+/**
+ * How long one holder step may hold the queue and its caller. Opening a holder
+ * is a procfs open that should never block; one that does must not hold the
+ * bond publication, a restoration's recapture or the session's release behind
+ * it. A late step still checks `closed` before it keeps a holder.
+ */
+export const ADAPTER_STEP_BUDGET_MS = 2_000;
+
 /** One sender session's holders, keyed by the publications they covered. */
 export class PublicationLeases {
 	private latest = 0n;
@@ -198,11 +206,19 @@ export class PublicationLeases {
 
 	private serialize(step: () => Promise<void>): Promise<void> {
 		const next = this.tail.then(step);
-		this.tail = next.then(
+		let budget: ReturnType<typeof setTimeout> | undefined;
+		const bounded = Promise.race([
+			next,
+			new Promise<void>((resolve) => {
+				budget = setTimeout(resolve, ADAPTER_STEP_BUDGET_MS);
+				budget.unref?.();
+			}),
+		]).finally(() => clearTimeout(budget));
+		this.tail = bounded.then(
 			() => undefined,
 			() => undefined,
 		);
-		return next;
+		return bounded;
 	}
 
 	private async recoverNext(row: ObservedRow): Promise<void> {
