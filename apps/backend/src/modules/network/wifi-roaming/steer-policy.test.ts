@@ -1,5 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import type { ApSighting, SteerNetwork } from "./steer-candidates.ts";
+import {
+	DEFAULT_SEARCH_POLICY,
+	type SignalSample,
+	signalSlope,
+} from "./policy.ts";
+import {
+	type ApSighting,
+	type SteerNetwork,
+	ssidKey,
+} from "./steer-candidates.ts";
 import {
 	type SteerIntent,
 	SteerPolicy,
@@ -348,6 +357,43 @@ describe("let go (G22)", () => {
 		expect(run(p, radios, 4)).toBeNull();
 		expect(run(p, radios, 0, NOW + 5_000)).toMatchObject({ rule: "let-go" });
 	});
+	test("one drop of 12 dB at a strong signal costs a clear and a minute unlocked", () => {
+		// -45 dBm for 10 s, then -57 dBm for good: still a strong signal.
+		const p = new SteerPolicy();
+		const samples: SignalSample[] = [];
+		const only = seen(NOW, { [X]: 80 });
+		let fadeS = 0;
+		let clearedAt: number | null = null;
+		let lockedAt: number | null = null;
+		for (let s = 0; s < 150 && lockedAt === null; s++) {
+			const now = NOW + s * 1000;
+			const dbm = s < 10 ? -45 : -57;
+			samples.push({ at: now, dbm });
+			const slope = signalSlope(
+				samples,
+				now,
+				DEFAULT_SEARCH_POLICY.slopeWindowMs,
+			);
+			const fading =
+				slope !== null && slope <= DEFAULT_SEARCH_POLICY.fadeSlopeDbPerS;
+			if (fading) fadeS++;
+			const over = { signalDbm: dbm, fading, aps: only };
+			const a = clearedAt === null ? locked("a", X, over) : radio("a", X, over);
+			const i = p.decide(
+				world(later([a, locked("b", Y)], now), { now }),
+			).intent;
+			if (i?.rule === "lifetime") {
+				clearedAt = s;
+				p.cleared("a", "lifetime", now);
+			} else if (i?.rule === "hold") lockedAt = s;
+		}
+		// The drop at 10 s reads as a fall long enough for the 5 s dwell.
+		expect(fadeS).toBeGreaterThanOrEqual(6);
+		if (clearedAt === null || lockedAt === null) throw new Error("no clear");
+		expect(clearedAt - 10).toBeGreaterThanOrEqual(30);
+		expect(clearedAt - 10).toBeLessThanOrEqual(40);
+		expect(lockedAt - clearedAt).toBe(60);
+	});
 	const stuck = () => pair({ aps: seen(NOW, { [X]: 55 }) });
 	test("no better AP: cleared 30 s after the dwell, in every state", () => {
 		for (const over of [
@@ -492,6 +538,35 @@ describe("rescue (G16a, G48)", () => {
 			mover: "a",
 		});
 	});
+	test("a free partner is locked in place even on an AP that is on hold", () => {
+		// The hold says where not to go; the partner stays where it is.
+		const p = new SteerPolicy();
+		p.holds.evidence(
+			ssidKey(NET.ssid),
+			Y,
+			{ kind: "reason-3", association: "partner" },
+			NOW - 1_000,
+		);
+		const pair = [dead(locked("a", X, { aps: APS })), radio("b", Y)];
+		expect(decide(pair, { thirdLinkDelivers: true }, p)).toMatchObject({
+			rule: "rescue",
+			op: "lock",
+			radio: "b",
+			target: Y,
+		});
+		// The rescue itself does not go there.
+		const beside = [dead(locked("a", X, { aps: APS })), locked("b", Y)];
+		expect(decide(beside, { thirdLinkDelivers: true }, p)).toMatchObject({
+			rule: "rescue",
+			op: "move",
+			target: Z,
+		});
+		const only = [
+			dead(locked("a", X, { aps: seen(NOW, { [Y]: 70 }) })),
+			locked("b", Y),
+		];
+		expect(decide(only, { thirdLinkDelivers: true }, p)).toBeNull();
+	});
 	test("never the only link that delivers: the dead lock is cleared instead", () => {
 		const pair = [dead(locked("a", X, { aps: APS })), radio("b", Y)];
 		expect(decide(pair)).toMatchObject({
@@ -583,6 +658,23 @@ describe("probe (G18)", () => {
 			op: "lock",
 			radio: "b",
 			mover: "a",
+		});
+	});
+	test("a free partner on an AP that is on hold is locked for the probe too", () => {
+		const p = new SteerPolicy();
+		p.holds.evidence(
+			ssidKey(NET.ssid),
+			X,
+			{ kind: "reason-3", association: "shared" },
+			NOW - 1_000,
+		);
+		const [a] = shared() as [SteerRadio, SteerRadio];
+		const pair = [a, radio("b", X, { sent: 90 })];
+		expect(decide(pair, { outage }, p)).toMatchObject({
+			rule: "probe",
+			op: "lock",
+			radio: "b",
+			target: X,
 		});
 	});
 	test("not while the stream is idle", () => {

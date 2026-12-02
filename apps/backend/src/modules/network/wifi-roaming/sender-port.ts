@@ -56,6 +56,8 @@ export type SenderPortDeps = Readonly<{
 	connect(owner: OwnedSender): Promise<SenderReadClient | null>;
 	/** Every interface and its current source addresses. */
 	interfaces(): readonly RadioAddresses[];
+	/** Every reply of the owned sender as it came; null once it is gone. */
+	reply?(stats: SenderStats | null): void;
 }>;
 
 /** How every link of the last reply maps onto the interfaces. */
@@ -166,6 +168,7 @@ export function createSenderPort(deps: SenderPortDeps): SenderPort {
 	let closed = false;
 
 	const drop = () => {
+		deps.reply?.(null);
 		client?.close();
 		client = null;
 		clientLifetime = null;
@@ -228,6 +231,7 @@ export function createSenderPort(deps: SenderPortDeps): SenderPort {
 				drop();
 				return;
 			}
+			deps.reply?.(stats);
 			const print = fingerprint(stats);
 			const at = print === lastPrint && lastAt !== null ? lastAt : deps.now();
 			lastPrint = print;

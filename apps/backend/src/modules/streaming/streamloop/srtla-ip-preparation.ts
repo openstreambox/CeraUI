@@ -23,6 +23,7 @@ import { isIP } from "node:net";
 import { isLocalIp } from "../../../helpers/ip-addresses.ts";
 import { logger } from "../../../helpers/logger.ts";
 import { netdevPresence } from "../../network/netdev-lifetime.ts";
+import { noteListLanded } from "../../network/roaming-list-adoption.ts";
 import {
 	applyRoamingMoveMarks,
 	noteRoamingListLanded,
@@ -168,12 +169,13 @@ const liveCarrierDown = (ifname: string) =>
 
 // Every list that reaches disk, the writer's own repairs included, tells the
 // roaming-move marks what the sender would read next.
-onSrtlaListLanded((entries, publication) =>
+onSrtlaListLanded((entries, publication) => {
 	noteRoamingListLanded(
 		entries,
 		publication.ok ? publication.generation : undefined,
-	),
-);
+	);
+	noteListLanded(entries, publication.changed);
+});
 
 /** A roaming-move mark binds the netdev it was set on, like a carrier mark. */
 const liveRoamingMoveRule = (entries: BondEntry[]) =>

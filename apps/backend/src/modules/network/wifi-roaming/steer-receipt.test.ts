@@ -291,7 +291,7 @@ describe("the capacity receipt", () => {
 	test("a minute of history is needed for the median", () => {
 		expect(receipt(series(30, END, CARRY))).toEqual({
 			ok: false,
-			reason: "history",
+			reason: "first-minute",
 		});
 	});
 

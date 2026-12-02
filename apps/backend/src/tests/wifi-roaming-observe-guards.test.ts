@@ -27,6 +27,7 @@ const EXPECTED = [
 	"steer-candidates.ts",
 	"steer-policy.ts",
 	"steer-receipt.ts",
+	"steer-sender.ts",
 ];
 
 /** Every file under the module, nested ones too, relative to it. */
@@ -156,6 +157,7 @@ const ALLOWED_IMPORTS = new Set([
 	"./steer-candidates.ts",
 	"./steer-policy.ts",
 	"./steer-receipt.ts",
+	"./steer-sender.ts",
 ]);
 
 /** From each shared module, exactly these symbols. */

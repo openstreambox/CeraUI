@@ -20,7 +20,9 @@
   Without such a survivor the list keeps the link and the mark ends
   (`no-survivor`, or `survivor-lost` once the link has been out).
 
-  A published mark is checked again on every sender report and every tick: a
+  A published mark is checked again on every sender report and every tick,
+  with a rule that fits the sender's one sample a second: the survivor's ACK
+  was at most 1 s old in the sample, and the sample is at most 1.5 s old. A
   survivor that loses that evidence ends the mark at once and the link goes
   back. The mark also ends on cancel, stop, flag-off, the end of the stream
   session, and 20 s after its last renewal (renewed only while its operation
@@ -59,6 +61,19 @@ import {
 
 /** A survivor's last confirmed original may be at most this old. */
 export const MOVE_FRESH_ACK_MS = 1_000;
+/**
+ * A link that is already out stays out while its survivor's last ACK was at
+ * most this old when the sender sampled it.
+ */
+export const MOVE_KEEP_ACK_MS = 1_000;
+/** The oldest report that may keep a link out. */
+export const MOVE_KEEP_REPORT_MS = 1_500;
+/**
+ * How often the sender is asked for its report while a mark is set. It samples
+ * once a second, so asking once a second too could leave a healthy sample two
+ * seconds old.
+ */
+export const MOVE_POLL_MS = 250;
 /** From the first list without the link to the withdrawal receipt. */
 export const MOVE_WITHDRAWAL_MS = 5_000;
 /** A mark ends this long after its last renewal. */
@@ -137,6 +152,29 @@ export function deliversFreshly(
 	);
 }
 
+/**
+ * Enough to keep a link out that is already out. The sender samples its report
+ * once a second, so a healthy link's ACK age plus the report's age passes 1 s
+ * at the end of each second. Both are bounded on their own instead, which
+ * notices a dead survivor within 2.5 s.
+ */
+export function keepsDelivering(
+	link: DeliveryLink,
+	report: DeliveryReport,
+	now: number,
+): boolean {
+	const age = ageOf(report, now);
+	return (
+		age !== undefined &&
+		age <= MOVE_KEEP_REPORT_MS &&
+		link.gate === "open" &&
+		link.lastOriginalAckAgeMs !== undefined &&
+		link.lastOriginalAckAgeMs <= MOVE_KEEP_ACK_MS
+	);
+}
+
+type DeliveryRule = typeof deliversFreshly;
+
 /** A list entry: the source address and the interface it leaves from. */
 export type ListEntry = Readonly<{
 	ip: string;
@@ -159,16 +197,17 @@ function linkFor(
 	return matches.length === 1 ? matches[0] : undefined;
 }
 
-/** `entry` is a survivor: not a translator row, and delivering freshly. */
+/** `entry` is a survivor: not a translator row, and delivering by `rule`. */
 function survives(
 	entry: ListEntry,
 	report: DeliveryReport | undefined,
 	now: number | undefined,
+	rule: DeliveryRule,
 ): boolean {
 	if (report === undefined || now === undefined) return false;
 	if (entry.parentIface !== undefined) return false;
 	const link = linkFor(entry, report);
-	return link !== undefined && deliversFreshly(link, report, now);
+	return link !== undefined && rule(link, report, now);
 }
 
 const belongsTo = (entry: ListEntry, ifname: string) =>
@@ -180,12 +219,14 @@ function survivorsCover(
 	others: readonly ListEntry[],
 	report: DeliveryReport | undefined,
 	now: number | undefined,
+	rule: DeliveryRule,
 ): boolean {
 	if (families.size === 0) return false;
 	for (const family of families) {
 		if (
 			!others.some(
-				(entry) => isIP(entry.ip) === family && survives(entry, report, now),
+				(entry) =>
+					isIP(entry.ip) === family && survives(entry, report, now, rule),
 			)
 		)
 			return false;
@@ -253,6 +294,8 @@ type Mark = {
 	families: Set<number>;
 	/** A list without the link was handed to the writer. */
 	out: boolean;
+	/** The writer's check refused the list that was to take the link out. */
+	refused: boolean;
 	/** When a list without the link first went to the writer. */
 	firstOutAt: number | undefined;
 	/** The writer generations of lists that left the link out. */
@@ -520,6 +563,7 @@ export function setRoamingMoveMark(
 		ips,
 		families: new Set([...ips].map((ip) => isIP(ip)).filter((f) => f > 0)),
 		out: false,
+		refused: false,
 		firstOutAt: undefined,
 		outGenerations: new Set(),
 		lists: [],
@@ -677,7 +721,8 @@ export type RoamingMoveDecision = Readonly<{
 	entries: ListEntry[];
 	/**
 	 * Every mark this list leaves out is still set and still has its
-	 * survivors, right now. The writer asks before it renames the list and
+	 * survivors, right now: by the strict rule for a link this list takes out
+	 * for the first time, by the keeping rule for one that is out already. The writer asks before it renames the list and
 	 * before the sender is told to reload it.
 	 */
 	holds(): boolean;
@@ -685,11 +730,16 @@ export type RoamingMoveDecision = Readonly<{
 	settle(publication: { ok: boolean; generation?: number }): void;
 }>;
 
+/** Taking a link out needs the strict rule, leaving it out the keeping one. */
+const ruleFor = (out: boolean): DeliveryRule =>
+	out ? keepsDelivering : deliversFreshly;
+
 /** `mark` is still set, under its session, with a survivor in `list`. */
 function stillOut(
 	mark: Mark,
 	list: readonly ListEntry[],
 	now: number | undefined,
+	rule: DeliveryRule = keepsDelivering,
 ): boolean {
 	return (
 		marks.get(mark.ifname) === mark &&
@@ -699,6 +749,7 @@ function stillOut(
 			list.filter((entry) => !belongsTo(entry, mark.ifname)),
 			report,
 			now,
+			rule,
 		)
 	);
 }
@@ -714,7 +765,10 @@ export function roamingMoveListsHold(): boolean {
 	if (reversalAfter !== undefined) return false;
 	const now = deps.now();
 	for (const mark of marks.values())
-		if (mark.firstOutAt !== undefined && !stillOut(mark, mark.survivors, now))
+		if (
+			mark.refused ||
+			(mark.firstOutAt !== undefined && !stillOut(mark, mark.survivors, now))
+		)
 			return false;
 	return true;
 }
@@ -723,8 +777,8 @@ export function roamingMoveListsHold(): boolean {
  * THE PUBLICATION RULE, applied by the stream session's live refresh to its
  * final list. Each marked link is left out only when every address family it
  * has in the list keeps another entry that delivers freshly (gate open, an
- * original ACKed within 1 s by the sample's true age). A marked link that
- * cannot be left out stays and its mark ends. A mark on a netdev that has
+ * original ACKed within 1 s by the sample's true age); one that is out already
+ * stays out by the keeping rule (`keepsDelivering`). A marked link that cannot be left out stays and its mark ends. A mark on a netdev that has
  * been replaced (`live` false) ends.
  */
 export function applyRoamingMoveMarks<E extends ListEntry>(
@@ -752,6 +806,8 @@ export function applyRoamingMoveMarks<E extends ListEntry>(
 		marked.some((mark) => belongsTo(entry, mark.ifname));
 	const others = entries.filter((entry) => !isMarked(entry));
 	const out: Mark[] = [];
+	// This list takes these links out for the first time.
+	const first = new Set<Mark>();
 	for (const mark of marked) {
 		const mover = entries.filter((entry) => belongsTo(entry, mark.ifname));
 		for (const entry of mover) {
@@ -768,11 +824,14 @@ export function applyRoamingMoveMarks<E extends ListEntry>(
 				if (link.incarnation !== undefined)
 					mark.incarnations.add(link.incarnation);
 		// A link with no known family has nothing a survivor could cover.
-		if (!survivorsCover(mark.families, others, report, now)) {
+		if (
+			!survivorsCover(mark.families, others, report, now, ruleFor(mark.out))
+		) {
 			end(mark, mark.out ? "survivor-lost" : "no-survivor", false);
 			continue;
 		}
 		out.push(mark);
+		if (!mark.out) first.add(mark);
 	}
 	const kept = entries.filter(
 		(entry) => !out.some((mark) => belongsTo(entry, mark.ifname)),
@@ -805,7 +864,13 @@ export function applyRoamingMoveMarks<E extends ListEntry>(
 		// later list never lends its survivors to this one.
 		holds: () => {
 			const at = deps.now();
-			return out.every((mark) => stillOut(mark, mark.survivors, at));
+			return out.every((mark) => {
+				const rule = ruleFor(!first.has(mark));
+				if (stillOut(mark, mark.survivors, at, rule)) return true;
+				// The link was never taken out: the next check ends the mark.
+				if (first.has(mark)) mark.refused = true;
+				return false;
+			});
 		},
 		settle: (publication) => {
 			noteWritten(judged, publication.ok);
@@ -830,7 +895,10 @@ export function tickRoamingMoveMarks(): void {
 			end(mark, "expired");
 			continue;
 		}
-		if (mark.firstOutAt !== undefined && !stillOut(mark, mark.survivors, now)) {
+		if (
+			mark.refused ||
+			(mark.firstOutAt !== undefined && !stillOut(mark, mark.survivors, now))
+		) {
 			end(mark, "survivor-lost");
 			continue;
 		}
