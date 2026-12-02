@@ -43,7 +43,12 @@ function walk(dir: string): string[] {
 const ACTUATOR = ["actuator-rules.ts", "nm-actuator.ts"];
 
 /** They carry out moves with an actuator handed to them. */
-const STEER = ["steer-mark-first.ts", "steer-operation.ts", "steer-runner.ts"];
+const STEER = [
+	"steer-gate.ts",
+	"steer-mark-first.ts",
+	"steer-operation.ts",
+	"steer-runner.ts",
+];
 
 const everything = walk(DIR).sort();
 /** Source files of any script kind, tests excluded. */
@@ -292,6 +297,7 @@ describe("the roaming observer acts on nothing", () => {
 		const TYPES_ONLY = new Set([
 			"../roaming-move-mark.ts",
 			"./nm-actuator.ts",
+			"./steer-gate.ts",
 			"./steer-policy.ts",
 			"./steer-receipt.ts",
 			"./steer-sender.ts",
