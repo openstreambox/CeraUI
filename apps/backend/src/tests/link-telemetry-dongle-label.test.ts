@@ -146,6 +146,27 @@ describe("link telemetry iface resolution — dongle slot label", () => {
 		expect(buildLinkTelemetry()?.links[0]?.iface).toBe("dongle3");
 	});
 
+	test("a claimed dongle's row keeps its kernel interface beside the label", async () => {
+		await refreshDongleMetadata(
+			metadataDeps([
+				record({ slot: 3, veth_host: "dg3h", veth_host_ip: "10.208.3.1" }),
+			]),
+		);
+		processIfconfigOutput(ifconfigStanza("dg3h", "10.208.3.1"));
+
+		const w = captureWatch();
+		startLinkTelemetry("/tmp/does-not-exist.json", ["10.208.3.1"], {
+			watch: w.watch,
+		});
+		await loadDefaultIfaceResolverWithRetry();
+		w.emit(snapshot(1));
+
+		// The HUD lists the link as dg3h, so the per-device join needs that name.
+		const row = buildLinkTelemetry()?.links[0];
+		expect(row?.iface).toBe("dongle3");
+		expect(row?.device_iface).toBe("dg3h");
+	});
+
 	test("an ordinary interface keeps its name", async () => {
 		await refreshDongleMetadata(metadataDeps([record()]));
 		processIfconfigOutput(ifconfigStanza("eth0", "192.168.78.132"));
@@ -158,6 +179,7 @@ describe("link telemetry iface resolution — dongle slot label", () => {
 		w.emit(snapshot(1));
 
 		expect(buildLinkTelemetry()?.links[0]?.iface).toBe("eth0");
+		expect(buildLinkTelemetry()?.links[0]?.device_iface).toBeUndefined();
 	});
 
 	test("an IPv6 source address resolves to its interface", async () => {
