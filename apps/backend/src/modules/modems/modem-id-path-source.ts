@@ -106,6 +106,7 @@ export function parseNetIdPaths(exportDb: string): ReadonlyMap<string, string> {
 export async function readUdevExportDb(): Promise<string> {
 	const result = await spawnWithTimeout(["udevadm", "info", "--export-db"], {
 		timeoutMs: UDEV_EXPORT_TIMEOUT_MS,
+		requireCompleteOutput: true,
 	});
 	if (result.exitCode !== 0) {
 		throw new Error(
