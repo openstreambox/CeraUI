@@ -14,7 +14,11 @@ import {
 import { requestEngineReachabilityCheck } from "./engine-control-loss.ts";
 import { currentRuntimeObservationUncertainty } from "./engine-runtime-observation.ts";
 import { queryEngineRuntimeStreaming } from "./engine-runtime-state.ts";
-import { engineUnitStopped } from "./engine-unit-state.ts";
+import {
+	engineMainStartedAt,
+	engineStartedAfterMarker,
+	engineUnitStopped,
+} from "./engine-unit-state.ts";
 import {
 	beginLinkTeardownWait,
 	globalStreamHold,
@@ -28,6 +32,7 @@ import {
 	clearOtaStreamingMarker,
 	encoderOtaStreamLiveness,
 	otaMarkerAwaitsIdleWitness,
+	otaStreamMarkerWrittenAt,
 	setOtaStreamingMarker,
 } from "./ota-streaming-marker.ts";
 import { awaitRecoveryBarrier, isRecoveryPending } from "./recovery-barrier.ts";
@@ -212,6 +217,13 @@ export const streamSessionProductionDeps: StreamSessionOrchestratorDeps = {
 	unmarkStreamingForOta: clearOtaStreamingMarker,
 	confirmStreamingForOta: adoptOtaStreamingMarker,
 	awaitsIdleWitness: otaMarkerAwaitsIdleWitness,
+	silenceSettlesUnconfirmed: async () => {
+		if (shouldUseMocks()) return false;
+		// Without the stream's marker there is nothing to compare: no spawn.
+		const written = otaStreamMarkerWrittenAt();
+		if (written === undefined) return false;
+		return engineStartedAfterMarker(await engineMainStartedAt(), written);
+	},
 	engineStopped: () => engineUnitStopped(),
 	onStreamStopped: (cause) => {
 		noteStreamStopped(cause);
