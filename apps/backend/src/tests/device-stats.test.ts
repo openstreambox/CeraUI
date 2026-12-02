@@ -532,6 +532,74 @@ describe("collectDeviceStats — graceful degradation (no crash)", () => {
 		expect(execCalls.filter(({ file }) => file === "rauc")).toHaveLength(2);
 	});
 
+	test("a GRUB device path matching the booted slot caches one read over twenty samples", async () => {
+		const device = "/dev/disk/by-partlabel/system-a";
+		const booted = "/dev/nvme0n1p3";
+		const stdout = JSON.stringify({
+			booted,
+			slots: [{ "rootfs.0": { state: "booted", device } }],
+		});
+		const { deps, execCalls } = makeDeps({ exec: { rauc: { stdout } } });
+		deps.resolveRaucDevice = async (path) => {
+			expect(path).toBe(device);
+			return booted;
+		};
+		const state = createDeviceStatsState();
+		for (let sample = 0; sample < 20; sample++) {
+			expect((await collectDeviceStats(deps, state)).raucSlot).toBe(booted);
+		}
+		expect(execCalls.filter(({ file }) => file === "rauc")).toHaveLength(1);
+	});
+
+	test.each([
+		{
+			reason: "a different slot's device",
+			states: ["booted", "inactive"],
+			resolved: "/dev/sda2",
+		},
+		{
+			reason: "no booted slot",
+			states: ["inactive", "inactive"],
+			resolved: "/dev/sda3",
+		},
+		{
+			reason: "two booted slots",
+			states: ["booted", "booted"],
+			resolved: "/dev/sda3",
+		},
+		{
+			reason: "an unresolved symlink",
+			states: ["booted", "inactive"],
+			resolved: undefined,
+		},
+	])(
+		"a device identifier with $reason is returned but retried",
+		async ({ states, resolved }) => {
+			const booted = "/dev/sda3";
+			const stdout = JSON.stringify({
+				booted,
+				slots: [
+					{
+						"rootfs.0": {
+							state: states[0],
+							device: "/dev/disk/by-partlabel/system-a",
+						},
+					},
+					{ "rootfs.1": { state: states[1], device: "/dev/sda3" } },
+				],
+			});
+			const { deps, execCalls } = makeDeps({ exec: { rauc: { stdout } } });
+			deps.resolveRaucDevice = async () => {
+				if (resolved === undefined) throw new Error("ENOENT");
+				return resolved;
+			};
+			const state = createDeviceStatsState();
+			expect((await collectDeviceStats(deps, state)).raucSlot).toBe(booted);
+			expect((await collectDeviceStats(deps, state)).raucSlot).toBe(booted);
+			expect(execCalls.filter(({ file }) => file === "rauc")).toHaveLength(2);
+		},
+	);
+
 	test("rauc binary absent → raucSlot 'unavailable', other signals still collected", async () => {
 		const { deps } = makeDeps({
 			files: {
