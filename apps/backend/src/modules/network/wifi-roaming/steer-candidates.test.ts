@@ -337,3 +337,13 @@ describe("unreadable AP ages (G14)", () => {
 		expect(h.unreadable(NOW + 120_000)).toBe(false);
 	});
 });
+
+test("a hold waits for a sighting once it has run out, and no longer", () => {
+	const h = new BssHolds();
+	expect(h.awaitsSighting("n", "b", 50_000)).toBe(false);
+	h.evidence("n", "b", { association: "1", kind: "local" }, 1_000);
+	expect(h.awaitsSighting("n", "b", 10_999)).toBe(false);
+	expect(h.awaitsSighting("n", "b", 11_000)).toBe(true);
+	h.delivered("n", "b", 12_000);
+	expect(h.awaitsSighting("n", "b", 50_000)).toBe(false);
+});

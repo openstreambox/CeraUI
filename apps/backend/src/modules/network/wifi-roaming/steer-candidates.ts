@@ -243,6 +243,16 @@ export class BssHolds {
 		return false;
 	}
 
+	/** A hold in force that has run out, and waits for a new sighting. */
+	awaitsSighting(net: string, bssid: string, nowMs: number): boolean {
+		const hold = this.holds.get(JSON.stringify([net, bssid]));
+		return (
+			hold !== undefined &&
+			hold.releasedMs === null &&
+			nowMs - hold.evidenceMs >= hold.holdMs
+		);
+	}
+
 	/** Every hold in force, for the status file. */
 	active(): {
 		net: string;

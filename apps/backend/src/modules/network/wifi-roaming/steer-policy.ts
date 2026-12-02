@@ -117,7 +117,10 @@ export type SteerNote = Readonly<{
 
 export type SteerDecision = Readonly<{
 	intent: SteerIntent | null;
-	/** Radios a rule wants to move, with no access point to go to. */
+	/**
+	 * Radios a rule wants to move, with no access point to go to, or to lock
+	 * where one was held: only a sighting ends that.
+	 */
 	scans: readonly string[];
 	notes: readonly SteerNote[];
 }>;
@@ -308,7 +311,7 @@ export class SteerPolicy {
 			[(p: Pair) => this.probe(w, p, scans), pairs],
 			[(p: Pair) => this.letGo(w, p, scans), whole],
 			[(p: Pair) => this.split(w, p, scans), whole],
-			[(p: Pair) => this.hold(w, p), whole],
+			[(p: Pair) => this.hold(w, p, scans), whole],
 		] as const)
 			for (const pair of on) {
 				const intent = rule(pair);
@@ -421,19 +424,23 @@ export class SteerPolicy {
 			return this.spacing.allows(light.id, "planned", w.now)
 				? intentOf("split", "move", light, target, light, busy)
 				: null;
-		if (!this.mayLock(busy, w.now)) return null;
+		if (!this.mayLock(busy, w.now, scans)) return null;
 		return this.spacing.allows(busy.id, "lock", w.now)
 			? intentOf("split", "lock", busy, busy.at, busy, light)
 			: null;
 	}
 
-	private hold(w: SteerWorld, { one, two }: Pair): SteerIntent | null {
+	private hold(
+		w: SteerWorld,
+		{ one, two }: Pair,
+		scans: string[],
+	): SteerIntent | null {
 		if (one.at === null || two.at === null || one.at === two.at) return null;
 		for (const [r, partner] of [
 			[one, two],
 			[two, one],
 		] as const) {
-			if (r.lock !== "free" || !this.mayLock(r, w.now)) continue;
+			if (r.lock !== "free" || !this.mayLock(r, w.now, scans)) continue;
 			if (this.cutOff(r.id, w.now)) continue;
 			if (!this.spacing.allows(r.id, "lock", w.now)) continue;
 			return intentOf("hold", "lock", r, r.at, r, partner);
@@ -443,17 +450,21 @@ export class SteerPolicy {
 
 	/**
 	 * Not on an access point that just failed the radio. After a fading lock was
-	 * given up, not again until the radio is well.
+	 * given up, not again until the radio is well. Nobody scans for a radio
+	 * that stays where it is, so a hold that has run out asks for its sighting.
 	 */
-	private mayLock(r: SteerRadio, now: number): boolean {
+	private mayLock(r: SteerRadio, now: number, scans: string[]): boolean {
 		const own = r.aps.find((ap) => ap.bssid === r.at);
 		const net = ssidKey(r.network.ssid);
 		if (
 			own === undefined
 				? this.holds.active().some((h) => h.net === net && h.bssid === r.at)
 				: this.holds.held(net, own, now)
-		)
+		) {
+			if (r.at !== null && this.holds.awaitsSighting(net, r.at, now))
+				scans.push(r.id);
 			return false;
+		}
 		const at = this.record(r)?.clearedAt;
 		if (at == null) return true;
 		return (
