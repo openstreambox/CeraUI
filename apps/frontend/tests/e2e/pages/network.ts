@@ -20,7 +20,7 @@
  */
 import { expect, type Page } from '@playwright/test';
 
-import { closeDialog, openDialog } from '../helpers/aria.js';
+import { closeDialog } from '../helpers/aria.js';
 import { ShellPage } from './shell.js';
 
 export class NetworkPage {
@@ -57,12 +57,21 @@ export class NetworkPage {
 
 	// ── Hotspot ───────────────────────────────────────────────────────────────
 
-	async openHotspot(): Promise<void> {
-		await openDialog(
-			this.page,
-			this.page.getByTestId('open-hotspot-dialog'),
-			'Configure Hotspot',
-		);
+	async openHotspot(): Promise<string | undefined> {
+		const setup = this.page.getByTestId('open-hotspot-dialog');
+		let device: string | undefined;
+		await setup.click();
+		if ((await setup.getAttribute('aria-haspopup')) === 'menu') {
+			const radio = this.page
+				.getByRole('menu', { name: 'Hotspot radio' })
+				.getByRole('menuitem')
+				.filter({ hasNot: this.page.getByText('Active', { exact: true }) })
+				.first();
+			device = (await radio.getAttribute('data-testid'))?.replace(/^hotspot-radio-/, '');
+			await radio.click();
+		}
+		await expect(this.page.getByRole('dialog', { name: 'Configure Hotspot' })).toBeVisible();
+		return device;
 	}
 
 	/**

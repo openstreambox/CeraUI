@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { run as runBackendCommand } from "../helpers/run.ts";
 import {
 	getNetworkInterfaces,
 	isBondCandidate,
@@ -38,6 +39,11 @@ import {
 	backendTestRunner,
 	runTestCommand,
 } from "./helpers/run-test-command.ts";
+import {
+	ACTIVE_PATH,
+	mockActiveObservation,
+	RUN_ID,
+} from "./helpers/wifi-active-observation.ts";
 
 async function run(command: string, args: string[]): Promise<string> {
 	const result = await runTestCommand([command, ...args]);
@@ -164,9 +170,12 @@ test.skipIf(!child)(
 			};
 			const applier = new UplinkSteeringApplier({
 				discoverRoutes: discoverOwnedUplinkRoutes,
-				ensureRoute: ensureUplinkRoute,
-				rollbackRoute: rollbackUplinkRoute,
-				removeRoute: removeUplinkRoute,
+				ensureRoute: (plan, current) =>
+					ensureUplinkRoute(plan, { run: runBackendCommand, current }),
+				rollbackRoute: (receipt, current) =>
+					rollbackUplinkRoute(receipt, { run: runBackendCommand, current }),
+				removeRoute: (plan, current) =>
+					removeUplinkRoute(plan, { run: runBackendCommand, current }),
 				applyRuleset: async (text) => {
 					const p = Bun.spawn(["nft", "-f", "-"], {
 						stdin: new Blob([text]),
@@ -197,6 +206,10 @@ test.skipIf(!child)(
 			const coordinator = new UplinkSteeringCoordinator({
 				readDesiredState: () =>
 					readDesiredSteeringState({
+						netifReady: () => true,
+						zonesReady: () => true,
+						identityCovered: () => true,
+						identityDeadlineExpired: () => false,
 						interfaces: getNetworkInterfaces,
 						health: () => [],
 						wifiIdentity: () => undefined,
@@ -355,9 +368,16 @@ test.skipIf(!child)(
 			expect(emptyMark.stderr).toContain("0 flow entries");
 			iface.activeConn = "ap93";
 			iface.activeMode = "ap";
-			await stopHotspotForInterface(mac, iface, {
+			mockActiveObservation((ifname) =>
+				ifname === iface.ifname ? "ap93" : undefined,
+			);
+			const downRequests: unknown[][] = [];
+			const stopped = await stopHotspotForInterface(mac, iface, {
 				nmConnSetFields: async () => true,
-				nmDisconnect: async () => true,
+				nmDisconnect: async (...args) => {
+					downRequests.push(args);
+					return true;
+				},
 				releaseConcurrentInterface: async () => true,
 				broadcastState: refreshWifiApClientZones,
 				setDupIpSuppression: () => {},
@@ -365,6 +385,10 @@ test.skipIf(!child)(
 			});
 			await coordinator.requestReconcile();
 			await applier.apply(inactive, inactive); // Delete, idempotent
+			expect(stopped).toEqual({ success: true });
+			expect(downRequests).toEqual([
+				["ap93", ACTIVE_PATH, RUN_ID, iface.ifname],
+			]);
 
 			const rules = await run("ip", ["rule", "show"]);
 			expect(rules).not.toContain("lookup 30001");

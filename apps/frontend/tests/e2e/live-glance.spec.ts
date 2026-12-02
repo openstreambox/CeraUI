@@ -26,6 +26,8 @@ test.describe("Live glance", () => {
 				delete value.status.stream_lifecycle;
 				delete value.status.linkTelemetry;
 				delete value.status.link_telemetry_waiting;
+				// This fixture has two sending links and no resting or disabled devices.
+				delete value.status.device_calm;
 				ws.send(JSON.stringify(value));
 			});
 		});
@@ -45,6 +47,7 @@ test.describe("Live glance", () => {
 		await navigateTo(page, "live");
 		const glance = page.getByRole("region", { name: "Stream", exact: true });
 		const bar = page.getByTestId("live-bar");
+		await expect(page.getByTestId("device-calm-line")).toHaveCount(0);
 		await expect(glance.getByRole("listitem")).toHaveCount(2);
 		await expect(glance.getByText("2 Mbps", { exact: true })).toBeVisible();
 		await expect(glance.getByText("1 Mbps", { exact: true })).toBeVisible();

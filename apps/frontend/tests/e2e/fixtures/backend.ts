@@ -1,6 +1,7 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { leaseBackendPort } from "./backend-port.js";
 
@@ -286,6 +287,9 @@ async function spawnWorkerBackend(
 	const stateDir = fs.mkdtempSync(path.join(STATE_ROOT, `${port}-`));
 	seedStateDir(stateDir);
 	const streamingMarkerPath = path.join(stateDir, "streaming");
+	// Durable authority rejects group-writable ancestors, including a Git worktree
+	// created with a shared umask. Use the runner's private temporary storage.
+	const dataDir = fs.mkdtempSync(path.join(fs.realpathSync(tmpdir()), "ceraui-e2e-data-"));
 
 	const logPath = path.join(stateDir, "backend.log");
 	const logFd = fs.openSync(logPath, "w");
@@ -297,6 +301,13 @@ async function spawnWorkerBackend(
 		PREVIEW_PORT: "0",
 		// The host and sibling devices must never share this worker's OTA guard.
 		CERALIVE_STREAMING_MARKER: streamingMarkerPath,
+		CERALIVE_DATA_DIR: dataDir,
+		// A fresh mock device has no legacy slots to migrate from the host.
+		CERALIVE_AUTOMATIC_CARRIER_STATE_DIR: path.join(dataDir, "carrier-intent"),
+		CERALIVE_APN_PROVENANCE_STATE_DIR: path.join(dataDir, "apn-provenance"),
+		CERALIVE_CELLULAR_PREPARATION_STATE_DIR: path.join(dataDir, "cellular-preparation"),
+		CERALIVE_CELLULAR_INTERNAL_CONTEXT_STATE_DIR: path.join(dataDir, "cellular-context"),
+		CERALIVE_CELLULAR_INTERNAL_OWNER_STATE_DIR: path.join(dataDir, "cellular-owner"),
 		// Events from an earlier run or another worker must not reach this backend's Events tab.
 		CERALIVE_EVENTS_DIR: path.join(stateDir, "events"),
 	};
@@ -311,6 +322,13 @@ async function spawnWorkerBackend(
 		stdio: ["ignore", logFd, logFd, "ipc"],
 	});
 	fs.closeSync(logFd);
+	const stop = async () => {
+		try {
+			await stopChild(child);
+		} finally {
+			fs.rmSync(dataDir, { recursive: true, force: true });
+		}
+	};
 
 	try {
 		const ready = await waitUntilReady(child, port, logPath);
@@ -319,10 +337,10 @@ async function spawnWorkerBackend(
 			proxySecret,
 			streamingMarkerPath,
 			mockEngine: () => readMockEngine(child),
-			stop: () => stopChild(child),
+			stop,
 		};
 	} catch (error) {
-		await stopChild(child);
+		await stop();
 		throw error;
 	}
 }
