@@ -8,7 +8,8 @@
   reserve. Nothing is derived from the two: they are sampled at different
   points and over different intervals. Without a stream, the interface rate
   stands alone, so a box that only relays or shares its links shows what its
-  links carry.
+  links carry. Without a measured interface rate the badge shows a dash, never
+  the stream-gated value or a forced zero.
 -->
 <script lang="ts">
 import { m } from '@ceraui/i18n/svelte';
@@ -20,7 +21,7 @@ import type { LinkSignal } from '$lib/types/hud';
 import { cn } from '$lib/utils';
 
 interface Props {
-	link: Pick<LinkSignal, 'id' | 'isStale' | 'isStandby' | 'streamKbps' | 'rateTxKbps' | 'throughputKbps'>;
+	link: Pick<LinkSignal, 'id' | 'isStale' | 'isStandby' | 'streamKbps' | 'rateTxKbps'>;
 	class?: string;
 }
 

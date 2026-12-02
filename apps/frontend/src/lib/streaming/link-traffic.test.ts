@@ -37,6 +37,30 @@ describe("streamKbpsByDevice", () => {
 		expect(streamKbpsByDevice(undefined).size).toBe(0);
 	});
 
+	it("sums a device's rows in bits, then rounds once to whole kbps", () => {
+		const kbps = streamKbpsByDevice({
+			links: [
+				// 1.4 + 1.4 kbps is 3 kbps; rounding each row first would give 2.
+				{ iface: "wwan0", stale: false, bitrate_bps: 1_400 },
+				{
+					iface: "clat0",
+					device_iface: "wwan0",
+					stale: false,
+					bitrate_bps: 1_400,
+				},
+				{ iface: "eth0", stale: false, bitrate_bps: 2_663_499 },
+				{ iface: "wlan0", stale: false, bitrate_bps: 1_234_567 },
+				{ iface: "usb0", stale: false, bitrate_bps: 499 },
+			],
+		});
+		expect(Object.fromEntries(kbps)).toEqual({
+			wwan0: 3,
+			eth0: 2663,
+			wlan0: 1235,
+			usb0: 0,
+		});
+	});
+
 	it("reads a measured zero as zero, not unknown", () => {
 		const kbps = streamKbpsByDevice({
 			links: [{ iface: "wwan0", stale: false, bitrate_bps: 0 }],

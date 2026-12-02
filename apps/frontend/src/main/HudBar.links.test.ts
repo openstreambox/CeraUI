@@ -161,6 +161,35 @@ describe("HudBar status sheet: link rates", () => {
 		);
 	});
 
+	it("shows no number when the interface reports no measured rate", async () => {
+		// An older backend sends no per-second rate. The stream-gated value is no
+		// stand-in (it would read the stream's own counter, or 0 while idle).
+		state.hud = hud(true, [
+			modem("wwan0", 0, {
+				streamKbps: 1700,
+				throughputKbps: 1800,
+				rateTxKbps: null,
+			}),
+		]);
+		const row = (await rows()).get("wwan0");
+		expect(text(row?.querySelector('[data-testid="link-all-traffic"]'))).toBe(
+			"All traffic —",
+		);
+		expect(text(row?.querySelector('[data-testid="link-stream"]'))).toBe(
+			"Stream 1.7 Mbps",
+		);
+	});
+
+	it("shows no number, not 0 kbps, for an idle link without a measured rate", async () => {
+		state.hud = hud(false, [
+			modem("wwan0", 0, { throughputKbps: 0, rateTxKbps: null }),
+		]);
+		const row = (await rows()).get("wwan0");
+		expect(text(row?.querySelector('[data-testid="link-all-traffic"]'))).toBe(
+			"All traffic —",
+		);
+	});
+
 	it("shows what each link sends when the box only relays, not 0 kbps", async () => {
 		// No stream of its own: the store gates throughputKbps to 0, while the
 		// kernel sees a relayed phone's stream going out.

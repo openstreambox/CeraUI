@@ -146,7 +146,7 @@ describe("link telemetry iface resolution — dongle slot label", () => {
 		expect(buildLinkTelemetry()?.links[0]?.iface).toBe("dongle3");
 	});
 
-	test("an ordinary interface keeps its first-IP-match name", async () => {
+	test("an ordinary interface keeps its name", async () => {
 		await refreshDongleMetadata(metadataDeps([record()]));
 		processIfconfigOutput(ifconfigStanza("eth0", "192.168.78.132"));
 
@@ -158,6 +158,47 @@ describe("link telemetry iface resolution — dongle slot label", () => {
 		w.emit(snapshot(1));
 
 		expect(buildLinkTelemetry()?.links[0]?.iface).toBe("eth0");
+	});
+
+	test("an IPv6 source address resolves to its interface", async () => {
+		processIfconfigOutput(
+			[
+				"wwan0: flags=4305<UP,POINTOPOINT,RUNNING,NOARP,MULTICAST>  mtu 1500",
+				"        RX packets 200  bytes 20000 (20.0 KB)",
+				"        TX packets 100  bytes 1000 (1.0 KB)",
+			].join("\n"),
+		);
+		// The global IPv6 address comes from `ip -6 addr`, not ifconfig.
+		const wwan0 = getNetworkInterfaces().wwan0;
+		if (!wwan0) throw new Error("wwan0 missing");
+		wwan0.ipv6 = "2001:db8:40::17";
+
+		const w = captureWatch();
+		startLinkTelemetry("/tmp/does-not-exist.json", ["2001:DB8:40::17"], {
+			watch: w.watch,
+		});
+		await loadDefaultIfaceResolverWithRetry();
+		w.emit(snapshot(1));
+
+		expect(buildLinkTelemetry()?.links[0]?.iface).toBe("wwan0");
+	});
+
+	test("an address on two interfaces names neither", async () => {
+		processIfconfigOutput(
+			[
+				ifconfigStanza("eth1", "192.168.8.100"),
+				ifconfigStanza("eth2", "192.168.8.100"),
+			].join("\n\n"),
+		);
+
+		const w = captureWatch();
+		startLinkTelemetry("/tmp/does-not-exist.json", ["192.168.8.100"], {
+			watch: w.watch,
+		});
+		await loadDefaultIfaceResolverWithRetry();
+		w.emit(snapshot(1));
+
+		expect(buildLinkTelemetry()?.links[0]?.iface).toBe("192.168.8.100");
 	});
 
 	test("a veth with no live claim keeps its kernel name", async () => {

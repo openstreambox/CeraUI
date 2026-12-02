@@ -521,6 +521,29 @@ describe("BondedLinksSection: share, headroom and standby", () => {
 		expect(card.querySelector('[data-testid="link-standby"]')).toBeNull();
 	});
 
+	it("shows no number, not the stream-gated value, without a measured interface rate", () => {
+		setLocale("en");
+		const { container } = render(BondedLinksSection, {
+			props: {
+				links: [
+					{ ...linkFor("usb0", 0), rateTxKbps: null, throughputKbps: 1800 },
+				],
+				modemEntries: [],
+				linkTelemetry: null,
+			},
+		});
+		const card = cardFor(container, "usb0");
+		const allTraffic = card
+			.querySelector('[data-testid="link-all-traffic"]')
+			?.textContent?.replace(/\s+/g, " ")
+			.trim();
+		expect(allTraffic).toBe("All traffic —");
+		expect(
+			container.querySelector('[data-testid="total-bandwidth-up"]')
+				?.textContent,
+		).not.toMatch(/\d/);
+	});
+
 	it("joins a CLAT translator's row to its modem's card, a native row first", () => {
 		setLocale("en");
 		const clat = {

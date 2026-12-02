@@ -226,14 +226,22 @@ async function importDefaultResolver(): Promise<IfaceResolver> {
 	const { dongleSlotLabel } = await import("../network/dongle-metadata.ts");
 	return (ip: string): string | undefined => {
 		const netif = getNetworkInterfaces();
+		const wanted = ip.toLowerCase();
+		const matches: string[] = [];
 		for (const name in netif) {
-			if (netif[name]?.ip !== ip) continue;
-			// A claimed dongle's veth is named `dg<N>h`, which tells an operator
-			// nothing. Its own slot label does. Every other interface keeps the
-			// unchanged first-IP-match name.
-			return dongleSlotLabel(name) ?? name;
+			const entry = netif[name];
+			if (entry?.ip !== ip && entry?.ipv6?.toLowerCase() !== wanted) continue;
+			matches.push(name);
 		}
-		return undefined;
+		// An address on two interfaces (two router dongles on the same default
+		// subnet, say) says nothing about which one carried the row. No name
+		// then, rather than credit the first match: the row keeps its raw
+		// address and pairs with no link.
+		const name = matches.length === 1 ? matches[0] : undefined;
+		if (name === undefined) return undefined;
+		// A claimed dongle's veth is named `dg<N>h`, which tells an operator
+		// nothing. Its own slot label does. Every other interface keeps its name.
+		return dongleSlotLabel(name) ?? name;
 	};
 }
 

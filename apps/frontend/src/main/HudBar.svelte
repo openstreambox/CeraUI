@@ -719,7 +719,7 @@ $effect(() => {
 								{:else}
 									<RadioTowerIcon class="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
 								{/if}
-								<span class="min-w-0 font-medium" style:overflow-wrap="anywhere">{link.label}</span>
+								<span class="min-w-0 font-medium" style:overflow-wrap="anywhere" data-testid="hud-link-name">{link.label}</span>
 							</span>
 							<!-- The interface's own rate, then the stream's rate or Standby. The
 							     interface rate is not gated on a stream, so a box that only relays

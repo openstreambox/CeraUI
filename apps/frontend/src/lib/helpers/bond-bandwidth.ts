@@ -9,22 +9,23 @@
 import type { LinkSignal } from "$lib/types/hud";
 
 /**
- * A link's upstream rate in kbps.
+ * A link's upstream rate in kbps: the interface's measured per-second rate
+ * from the kernel counters, everything the link sends.
  *
- * Prefers `rateTxKbps` — the interface's measured per-second rate — over the
- * stream-gated `throughputKbps`, which is pinned to 0 whenever no stream is
- * running and therefore cannot report a link that is genuinely carrying
- * traffic. `throughputKbps` remains the fallback for a backend that does not
- * report per-second rates.
+ * `null` when the backend reports no measured rate. The stream-gated
+ * `throughputKbps` is not a stand-in: it reads 0 whenever no stream runs and
+ * counts something else while one does, so the caller shows no number rather
+ * than a guess or a forced zero.
  */
 export function linkUpKbps(
-	link: Pick<LinkSignal, "rateTxKbps" | "throughputKbps">,
-): number {
-	return link.rateTxKbps ?? link.throughputKbps ?? 0;
+	link: Pick<LinkSignal, "rateTxKbps">,
+): number | null {
+	return link.rateTxKbps ?? null;
 }
 
 export type BondBandwidth = {
-	upKbps: number;
+	/** Sum of the measured upload rates; null when bonded links report none. */
+	upKbps: number | null;
 	downKbps: number;
 	/** False when no link reports a downstream rate, so the UI can omit it. */
 	hasDownstream: boolean;
@@ -35,6 +36,8 @@ export function aggregateBondBandwidth(
 	links: readonly LinkSignal[],
 ): BondBandwidth {
 	let upKbps = 0;
+	let anyEnabled = false;
+	let anyUpRate = false;
 	let downKbps = 0;
 	let hasDownstream = false;
 
@@ -43,9 +46,18 @@ export function aggregateBondBandwidth(
 			hasDownstream = true;
 		}
 		if (!link.enabled) continue;
-		upKbps += linkUpKbps(link);
+		anyEnabled = true;
+		const up = linkUpKbps(link);
+		if (up !== null) {
+			anyUpRate = true;
+			upKbps += up;
+		}
 		downKbps += link.rateRxKbps ?? 0;
 	}
 
-	return { upKbps, downKbps, hasDownstream };
+	return {
+		upKbps: anyEnabled && !anyUpRate ? null : upKbps,
+		downKbps,
+		hasDownstream,
+	};
 }
