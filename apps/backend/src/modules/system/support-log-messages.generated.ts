@@ -1366,10 +1366,16 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	],
 	["update-orchestrator: slot-sync cleanup failed"],
 	["update-orchestrator: slot-sync eligibility read deferred"],
+	[
+		"update-orchestrator: slot-sync held, another slot's install is waiting for activation",
+	],
 	["update-orchestrator: slot-sync preflight deferred"],
 	["update-orchestrator: slot-sync preflight skipped"],
 	["update-orchestrator: slot-sync receipt unreadable"],
 	["update-orchestrator: slot-sync reset-failed cleanup failed"],
+	[
+		"update-orchestrator: slot-sync run from an earlier start ended without a verdict; retrying later",
+	],
 	[
 		"update-orchestrator: slot-sync skipped, receipt slot identity unknown or target health unproven",
 	],

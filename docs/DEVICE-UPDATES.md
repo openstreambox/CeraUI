@@ -619,6 +619,7 @@ gaps for overlap with the independent legacy launcher. Transition table from
 | `sync-eligible` | `SYNC_SKIPPED` | `idle` |
 | `syncing` | `SYNC_SUCCEEDED` | `synced` |
 | `syncing` | `SYNC_FAILED` | `failed` |
+| `syncing` resumed at startup, unit clean without this run's receipt | `SYNC_REFUSED` | `idle`, mirror due after the refusal back-off, `consecutiveRefusals` + 1, no `update_failed` |
 | `synced` | `SYNC_SETTLED` | `idle` |
 | `quarantined` | `RESET` | `idle` |
 | `quarantined` with exact `os_version_mismatch` | `OS_ROLLBACK_RECORDED`, matching staged receipt version in `quarantine.json` `os[]` | `idle`, failure cleared; startup/tick migration only, protection retained |
@@ -1626,6 +1627,24 @@ other slot. `slotSyncGate()` is the pure pre-dispatch check. It answers
 | `already-synced` | the sync receipt records this dpkg SHA, names the current inactive rootfs slot, AND the bounded RAUC observation reports that target `good`, with the healthy booted slot's identity confirmed |
 | `slot-identity-unknown` | the matching receipt's slot identity cannot be resolved, or RAUC is unreadable/undecidable or disagrees with the current healthy booted-slot identity; skip and retry, with one warning per change rather than per tick |
 
+When `slotSyncGate()` allows the mirror, the runtime asks RAUC one more
+question before starting it (`activationPendingGate()`): whether the other
+rootfs slot holds an install that is still waiting for activation
+(`readStagedActivation()` reads `pending`). If so, the answer is
+`os-install-pending` as well. This covers an image installed and armed
+outside the updater, such as a support-assisted `rauc install` plus arm, which
+leaves the phase `idle`. The unit refuses that slot itself
+(`other-slot-pending-activation`), but a mirror started seconds before the
+activation reboot dies with that boot before its refusal is read. Only a
+positive `pending` refuses: a flashed image has no install stamps and reads
+`unknown`, and an unreadable RAUC is left to the unit as before. The
+`activation-armed` marker is not consulted, because the activation hook leaves
+it in place when nothing is pending. The read happens only when every other
+check passed, so a settled box does not pay for it. Both the eligibility and
+the start preflight ask, so an arm that lands between them still holds the
+mirror. An install that is never armed or activated keeps this skip for good;
+it is warned once per change, not per tick.
+
 `readSlotSyncEvidence()` reads the image-owned
 `/data/ceralive/update-state/healthy-state.json` and `sync-receipt.json`, and
 hashes the dpkg status file with `node:crypto`, byte for byte as the image's
@@ -1699,6 +1718,15 @@ unreadable or undecidable RAUC answer leaves the phase `syncing` with no
 verdict. Because RAUC names this boot's slots, a resumed `syncing` phase whose
 healthy record is still the previous boot's is judged by RAUC rather than
 failed for lack of an identity.
+A `syncing` phase this process resumed from `agent.json` instead of starting
+itself belongs to an earlier process, usually an earlier boot. A reboot within
+seconds of the start takes the unit's refusal or exit status with it, so a
+clean unit without that run's receipt says nothing about the mirror: when the
+re-probe after the grace reads `inactive-clean` and the receipt still does not
+match, the run is released to `idle` on the refusal back-off (`SYNC_REFUSED`)
+rather than failed as `slot-sync-unit-absent`. A retained `succeeded` still
+waits, and an `absent` probe still fails, for resumed runs as for any other. A
+run this process started keeps the failure verdict above.
 The parser's `running`, `failed` and `refused` verdicts are kept unchanged; a
 failed unit is retained and read from systemd.
 
