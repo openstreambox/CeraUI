@@ -809,6 +809,11 @@
 		"locales": ["de"],
 		"reason": "Standby is the German loanword (Duden) for equipment kept ready in reserve, the word German device UIs use for this state; a bonded link that is connected but kept in reserve."
 	},
+	"network.view.stream": {
+		"value": "Stream",
+		"locales": ["de"],
+		"reason": "German uses the loanword Stream throughout the catalog (live.glance.title, live.stopStream: \"Stream stoppen\"); the stream's own rate on a bonded link, beside the link's total."
+	},
 	"network.wifi.ssid": {
 		"value": "SSID",
 		"locales": ["ar", "de", "es", "fr", "hi", "ja", "ko", "pt-BR", "zh"],

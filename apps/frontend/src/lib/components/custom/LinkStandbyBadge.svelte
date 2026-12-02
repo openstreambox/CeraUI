@@ -2,10 +2,13 @@
   LinkStandbyBadge.svelte: "Standby" for a bonded link the sender counts as
   connected but keeps in reserve while other links carry the stream.
 
-  The caller decides from `$lib/streaming/link-standby`. It replaces a rate that
-  would read "0 kbps" (keepalives and ACKs only) and the stale greying, both of
-  which made a ready link look dead. The shared neutral Badge: nothing is wrong.
-  The card's "?" (network.view.linkReadingsBody) explains it.
+  The caller decides from `$lib/streaming/link-standby`. It takes the place of
+  the stream's rate on the link, which reads near "0 kbps" (the sender's
+  keepalives, ACKs and odd probe copies), and of the stale greying, both of
+  which made a ready link look dead. The interface's own rate stays beside it
+  (`LinkRates`), since devices on the hotspot or a relay can still use the
+  link. The shared neutral Badge: nothing is wrong. The card's "?"
+  (network.view.linkReadingsBody) explains it.
 -->
 <script lang="ts">
 import { m } from '@ceraui/i18n/svelte';

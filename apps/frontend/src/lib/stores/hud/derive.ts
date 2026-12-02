@@ -14,6 +14,7 @@ import type {
 	UpdatingStatus,
 } from "@ceraui/rpc/schemas";
 import { linkDevices } from "$lib/streaming/link-standby";
+import { streamKbpsByDevice } from "$lib/streaming/link-traffic";
 import type { HudSources, HudState, HudTimestamps } from "$lib/types/hud";
 import { legacyInstallRunning } from "$lib/updates/legacy-install";
 import { STALE_THRESHOLD_MS } from "./constants";
@@ -127,9 +128,9 @@ export function deriveHudState(
 
 	// srtla_send's own rows speak for a link while it streams. A link the sender
 	// counts as connected is current, however still its kernel counters look:
-	// a link kept in reserve moves the same few keepalive bytes every poll, so
-	// its fingerprint never changes and it would grey out as stale while the
-	// sender is still reporting it every second.
+	// a link kept in reserve that nothing else uses moves the same few keepalive
+	// bytes every poll, so its fingerprint never changes and it would grey out
+	// as stale while the sender is still reporting it every second.
 	const liveTelemetry =
 		sources.isStreaming && isConnected ? sources.linkTelemetry : null;
 	const { members, standby } = linkDevices(liveTelemetry);
@@ -149,12 +150,18 @@ export function deriveHudState(
 		sources.isStreaming,
 		names,
 	);
+	const streamKbps = streamKbpsByDevice(liveTelemetry);
 	const links =
-		standby.size === 0
+		standby.size === 0 && streamKbps.size === 0
 			? bond.links
-			: bond.links.map((link) =>
-					standby.has(link.id) ? { ...link, isStandby: true } : link,
-				);
+			: bond.links.map((link) => {
+					const stream = streamKbps.get(link.id);
+					return {
+						...link,
+						...(standby.has(link.id) ? { isStandby: true } : {}),
+						...(stream !== undefined ? { streamKbps: stream } : {}),
+					};
+				});
 
 	return {
 		isStreaming: sources.isStreaming,
