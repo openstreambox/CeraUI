@@ -181,6 +181,12 @@ export const linkTelemetryEntrySchema = z.object({
 	identity_state: bondLinkIdentityStateSchema.optional(),
 	iface: z.string(),
 	/**
+	 * The device interface this row's traffic belongs to, when it differs from
+	 * `iface`: a CLAT translator's row (`clat0`) names its modem (`wwan0`), the
+	 * id a per-device view such as the HUD joins on. Absent: `iface` itself.
+	 */
+	device_iface: z.string().optional(),
+	/**
 	 * The physical port this link's device sits in (`USB 0-1.3.1`), derived from
 	 * the writer's published `ID_PATH`. This is what tells two same-model dongles
 	 * apart when they share a factory MAC, a factory subnet and a model name.
