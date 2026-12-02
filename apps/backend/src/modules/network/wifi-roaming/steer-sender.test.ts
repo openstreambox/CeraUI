@@ -40,6 +40,8 @@ const reply = (
 			conn_id,
 			iface: l.iface,
 			ip: `192.0.2.${conn_id + 1}`,
+			connected: true,
+			timed_out: false,
 			incarnation: 1,
 			originals_sent_total: 1000 + l.rate * second,
 			originals_settled_total: 900 + (l.acked ?? l.rate) * second,
@@ -195,11 +197,13 @@ describe("the send fence by kind", () => {
 		const outage = nothingDelivers(sender.history, 5_100);
 		if (outage === null) throw new Error("no outage");
 		feed(6, 6, none);
-		expect(sender.fence({ kind: "probe", epoch: 4, outage })).toBeNull();
+		expect(
+			sender.fence({ kind: "probe", epoch: 4, outage, mover: "wlanA" }),
+		).toBeNull();
 		feed(7, 7, [{ ...none[0], ackAge: 10 } as Link, none[1] as Link]);
-		expect(sender.fence({ kind: "probe", epoch: 4, outage })).toBe(
-			"outage-over",
-		);
+		expect(
+			sender.fence({ kind: "probe", epoch: 4, outage, mover: "wlanA" }),
+		).toBe("outage-over");
 	});
 
 	test("an unreadable clock passes nothing", () => {
