@@ -1,6 +1,6 @@
 # Bounded Wi-Fi sign-in (experimental)
 
-Off by default. In Settings, enable **Wi-Fi sign-in (experimental)** to show the
+Off by default. In Settings › System, open **Wi-Fi sign-in (experimental)** and turn it on to show the
 card in Links. Absent or false `captive_portal_enabled` rejects new starts at
 the backend too. The setting is persisted and broadcast only after a successful
 save. Disabling prevents new windows; existing cleanup, expiry and startup
