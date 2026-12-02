@@ -12679,7 +12679,12 @@
 				},
 				{
 					"path": "wifi_roaming.level",
-					"types": ["\"off\"", "\"observe\""],
+					"types": ["\"off\"", "\"observe\"", "\"steer\""],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "wifi_roaming.steer_move_path",
+					"types": ["undefined", "\"auto\"", "\"in-bond\"", "\"mark-first\""],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
@@ -18828,7 +18833,12 @@
 				},
 				{
 					"path": "wifi_roaming.level",
-					"types": ["\"off\"", "\"observe\""],
+					"types": ["\"off\"", "\"observe\"", "\"steer\""],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "wifi_roaming.steer_move_path",
+					"types": ["undefined", "\"auto\"", "\"in-bond\"", "\"mark-first\""],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
@@ -20349,8 +20359,8 @@
 		}
 	],
 	"dependencies": {
-		"apps/backend/src/helpers/config-schemas.ts": "3068a772da0f189cb9cdc78db4f3f9e2d0be2c30abb01c7b4178c56c40bf2210",
-		"apps/backend/src/main.ts": "0cd2afdeb4716affafd4cd8e5db4d6df6859fbabd3b6fd9425356b8d2ba8d6ec",
+		"apps/backend/src/helpers/config-schemas.ts": "3612cf41922e4ae0266647cc04f420384b709db93b2dd009555ce26a4ffeb0ed",
+		"apps/backend/src/main.ts": "ea98be081dab6abbca14b2ea1fda9d9880ceb3012c2a2fabe56e5fb5b7497e30",
 		"apps/backend/src/mocks/mock-service.ts": "6ae24e1466c4a9807583b680224b70b1151fee6e2109665fa3588a19b3f97ffd",
 		"apps/backend/src/mocks/providers/streaming.ts": "75b66fd2f9522b848218dba5f0338473434c0837c5878bab5d3747c12177c925",
 		"apps/backend/src/mocks/scenario-control.ts": "3eb585b206dc2ed1a2db94313deb3deb0dda251addfc332e9327bcd147c31893",

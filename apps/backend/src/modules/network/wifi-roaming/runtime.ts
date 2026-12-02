@@ -1,6 +1,11 @@
 /**
- * Boot wiring for the roaming observer (`wifi_roaming.level: observe`). Off by
- * default, and off does no IO. Never next to the two-radio coordinator.
+ * Boot wiring for the roaming observer (`wifi_roaming.level: observe`) and, on
+ * top of it, the level that moves radios (`steer`). Off by default. Never next
+ * to the two-radio coordinator.
+ *
+ * Off and `observe` change nothing. They read one file at start: if it says
+ * that an earlier backend on this box left locks of its own on a radio, those
+ * are taken off, and that is all.
  *
  * Each round (once a second, never overlapping): one sender read, one read of
  * the radios, one observer step, then the status file (when it changed, or
@@ -8,11 +13,14 @@
  * directory (they name networks and radios), and are diagnostics only: nothing
  * reads them back for a decision, so a restart or a failed write loses nothing
  * that matters. At most 256 journal lines wait for the disk; past that new
- * events are dropped and counted in the status.
+ * events are dropped and counted in the status. At `steer` the coordinator
+ * gets what was read and runs its own round beside the loop; its part is in
+ * the same status and journal.
  *
  * `stop()` ends the loop and, within 2 s, waits for the round in flight,
  * closes the sender client, writes a final "stopped" status and drains the
- * journal. After that deadline nothing more is written.
+ * journal. At `steer` it takes our locks off within that time, and the final
+ * status names those that stayed. After that deadline nothing more is written.
  */
 
 import {
@@ -46,6 +54,14 @@ import {
 	defaultSenderPortDeps,
 	type SenderPort,
 } from "./sender-port.ts";
+import {
+	createLeftoverSweep,
+	createSteering,
+	defaultSteerIo,
+	leftoversOnFile,
+	type SteerPort,
+	type StreamSession,
+} from "./steer-wiring.ts";
 
 export const WIFI_ROAMING_RUN_DIR = "/run/ceralive/wifi-roaming";
 export const ROUND_MS = 1_000;
@@ -61,8 +77,10 @@ export const STATUS_REFRESH_MS = 10_000;
 export const JOURNAL_MAX_LINES = 2_000;
 
 export type WifiRoamingConfig = Readonly<{
-	level: "off" | "observe";
+	level: "off" | "observe" | "steer";
 	exclude?: readonly string[] | undefined;
+	/** Whether a planned move may first take its link out of the bond. */
+	steer_move_path?: "in-bond" | "mark-first" | "auto" | undefined;
 }>;
 
 /** Why the observer does not start, or `null` when it may. */
@@ -70,7 +88,7 @@ export function roamingBlocker(
 	config: WifiRoamingConfig | undefined,
 	twoRadioEnabled: boolean,
 ): "off" | "two-radio-coordinator-enabled" | null {
-	if (config?.level !== "observe") return "off";
+	if (config?.level !== "observe" && config?.level !== "steer") return "off";
 	if (twoRadioEnabled) return "two-radio-coordinator-enabled";
 	return null;
 }
@@ -205,6 +223,8 @@ export type RuntimeDeps = Readonly<{
 	radios: { read(): Promise<RadioRead> };
 	loss: LossPort;
 	io: RuntimeIo;
+	/** The level that moves radios; absent below it. */
+	steer?: SteerPort | undefined;
 	setInterval(fn: () => void, ms: number): unknown;
 	clearInterval(handle: unknown): void;
 }>;
@@ -214,6 +234,8 @@ export type ObserverRuntime = Readonly<{
 	round(): Promise<void>;
 	stop(): Promise<void>;
 	status(): ObserverStatus | null;
+	/** A line of the level that moves radios, for the journal. */
+	note(line: Readonly<Record<string, unknown>>): void;
 }>;
 
 function statusDocument(
@@ -222,8 +244,11 @@ function statusDocument(
 	status: ObserverStatus | null,
 	journalDropped: number,
 	lossDropped: number,
+	steer: SteerPort | undefined,
 ): string {
-	return `${JSON.stringify({ level: "observe", state, startedAt, journalDropped, lossDropped, ...(status ?? {}) }, null, 2)}\n`;
+	const level = steer === undefined ? "observe" : "steer";
+	const part = steer === undefined ? {} : { steer: steer.status() };
+	return `${JSON.stringify({ level, state, startedAt, journalDropped, lossDropped, ...(status ?? {}), ...part }, null, 2)}\n`;
 }
 
 export function createObserverRuntime(deps: RuntimeDeps): ObserverRuntime {
@@ -260,6 +285,7 @@ export function createObserverRuntime(deps: RuntimeDeps): ObserverRuntime {
 			current(),
 			journalDropped,
 			deps.loss.dropped(),
+			deps.steer,
 		);
 
 	const writeStatus = async (state: "observing" | "stopped") => {
@@ -272,6 +298,7 @@ export function createObserverRuntime(deps: RuntimeDeps): ObserverRuntime {
 			current() ? { ...(current() as ObserverStatus), at: 0 } : null,
 			journalDropped,
 			deps.loss.dropped(),
+			deps.steer,
 		);
 		if (
 			state === "observing" &&
@@ -331,6 +358,7 @@ export function createObserverRuntime(deps: RuntimeDeps): ObserverRuntime {
 		if (stopped) return;
 		for (const event of [...events, ...deps.loss.drain()])
 			journal(JSON.stringify(event));
+		deps.steer?.round(read, observer.status());
 		await writeStatus("observing");
 	};
 
@@ -359,9 +387,13 @@ export function createObserverRuntime(deps: RuntimeDeps): ObserverRuntime {
 	return {
 		round,
 		status: () => observer.status(),
+		note: (line) => journal(JSON.stringify({ at: deps.now(), ...line })),
 		async stop() {
 			if (stopped) return;
 			stopped = true;
+			const retired = deps.steer?.stop().catch((error: unknown) => {
+				logger.warn(`wifi-roaming: steering did not stop cleanly: ${error}`);
+			});
 			deps.clearInterval(handle);
 			deps.clearInterval(lossHandle);
 			let timer: ReturnType<typeof setTimeout> | undefined;
@@ -378,6 +410,7 @@ export function createObserverRuntime(deps: RuntimeDeps): ObserverRuntime {
 						await deps.loss.settled();
 						for (const event of deps.loss.drain())
 							journal(JSON.stringify(event));
+						await retired;
 						await writeStatus("stopped");
 						await journalTail;
 					})(),
@@ -394,10 +427,33 @@ export function createObserverRuntime(deps: RuntimeDeps): ObserverRuntime {
 }
 
 let current: ObserverRuntime | null = null;
+let sweep: ReturnType<typeof createLeftoverSweep> | null = null;
+let session: () => StreamSession | undefined = () => undefined;
+
+/** Where the level that moves radios learns whether a stream runs. */
+export function configureWifiRoaming(options: {
+	readonly stream: () => StreamSession;
+}): void {
+	session = options.stream;
+}
 
 /** Whether the observer runs in this process (for tests and diagnostics). */
 export function wifiRoamingRunning(): boolean {
 	return current !== null;
+}
+
+/** Locks of ours that an earlier backend left here are taken off. */
+async function sweepLeftovers(): Promise<void> {
+	if (sweep !== null || !(await leftoversOnFile())) return;
+	logger.info("wifi-roaming: taking off locks an earlier start left");
+	sweep = createLeftoverSweep(defaultSteerIo(), (line) => {
+		logger.debug("wifi-roaming: sweep", line);
+	});
+	void sweep.done.then(({ leftover }) => {
+		sweep = null;
+		for (const { radio, why } of leftover)
+			logger.warn(`wifi-roaming: a lock is left on ${radio}: ${why}`);
+	});
 }
 
 /** Start the observer when the runtime config asks for it. */
@@ -405,30 +461,48 @@ export async function initWifiRoaming(
 	config: WifiRoamingConfig | undefined,
 	twoRadioEnabled: boolean,
 ): Promise<void> {
+	if (current) return;
 	const blocker = roamingBlocker(config, twoRadioEnabled);
+	if (blocker !== null || config?.level !== "steer") await sweepLeftovers();
 	if (blocker === "off") return;
 	if (blocker !== null) {
 		logger.warn(`wifi-roaming: observer not started: ${blocker}`);
 		return;
 	}
-	if (current) return;
 	const exclude = new Set(
 		(config?.exclude ?? [])
 			.map((mac) => normalizeMacAddress(mac))
 			.filter((mac): mac is string => mac !== undefined),
 	);
 	const now = () => Date.now();
-	current = createObserverRuntime({
+	const steering = config?.level === "steer";
+	const sender: SenderPort = createSenderPort({
+		...defaultSenderPortDeps(now, SENDER_TIMEOUT_MS),
+		...(steering ? { reply: (stats) => steer?.reply(stats) } : {}),
+	});
+	const steer = steering
+		? createSteering(defaultSteerIo(), {
+				movePath: config?.steer_move_path ?? "auto",
+				stream: () => session(),
+				poll: () => sender.poll(),
+				journal: (line) => runtime.note(line),
+			})
+		: undefined;
+	const runtime: ObserverRuntime = createObserverRuntime({
 		now,
-		sender: createSenderPort(defaultSenderPortDeps(now, SENDER_TIMEOUT_MS)),
+		sender,
 		radios: createRadioPort(defaultRadioPortDeps(run, now, exclude)),
 		loss: new LossWatch(defaultLossWatchDeps(now)),
 		io: fileIo(),
+		steer,
 		setInterval: (fn, ms) => setInterval(fn, ms),
 		clearInterval: (h) => clearInterval(h as ReturnType<typeof setInterval>),
 	});
+	current = runtime;
 	logger.info(
-		"wifi-roaming: observer started (level observe, acts on nothing)",
+		steering
+			? "wifi-roaming: started (level steer, moves and locks radios)"
+			: "wifi-roaming: observer started (level observe, acts on nothing)",
 	);
 }
 
@@ -436,5 +510,5 @@ export async function initWifiRoaming(
 export async function stopWifiRoaming(): Promise<void> {
 	const runtime = current;
 	current = null;
-	await runtime?.stop();
+	await Promise.all([sweep?.stop(), runtime?.stop()]);
 }

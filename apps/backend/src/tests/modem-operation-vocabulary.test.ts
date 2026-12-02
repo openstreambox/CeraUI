@@ -59,18 +59,18 @@ const REFUSAL_REASONS: ModemManagerRefusalReason[] = [
 ];
 
 /** An error carrying the D-Bus name `mapModemManagerError` keys on. */
-function dbusError(name: string): Error {
+function busError(name: string): Error {
 	const err = new Error("call refused");
 	Reflect.set(err, "dbusName", `org.freedesktop.ModemManager1.Error.${name}`);
 	return err;
 }
 
 const ERROR_FOR_REASON: Record<ModemManagerRefusalReason, () => unknown> = {
-	unauthorized: () => dbusError("Unauthorized"),
-	unsupported: () => dbusError("NotSupported"),
-	"wrong-state": () => dbusError("WrongState"),
-	busy: () => dbusError("InProgress"),
-	"not-found": () => dbusError("UnknownModem"),
+	unauthorized: () => busError("Unauthorized"),
+	unsupported: () => busError("NotSupported"),
+	"wrong-state": () => busError("WrongState"),
+	busy: () => busError("InProgress"),
+	"not-found": () => busError("UnknownModem"),
 	"timed-out": () => new TransportError("method call timed out"),
 	disconnected: () => new DisconnectedError(),
 	failed: () => new Error("something nobody classified"),
@@ -288,7 +288,7 @@ describe("unknown-outcome is neither a success nor a failure", () => {
 		for (const outcome of [
 			modemOperationApplied(),
 			modemOperationRefused("provisioning_disabled"),
-			modemOperationOutcomeFromError(dbusError("Unauthorized")),
+			modemOperationOutcomeFromError(busError("Unauthorized")),
 		]) {
 			expect(outcome).not.toHaveProperty("requires_reconciliation");
 		}

@@ -500,6 +500,7 @@ describe("the roaming actuator's reach", () => {
 		expect(hits.sort()).toEqual([
 			"modules/network/wifi-roaming/actuator-rules.test.ts",
 			"modules/network/wifi-roaming/nm-actuator.test.ts",
+			"modules/network/wifi-roaming/steer-coordinator.ts",
 			"modules/network/wifi-roaming/steer-gate.test.ts",
 			"modules/network/wifi-roaming/steer-gate.ts",
 			"modules/network/wifi-roaming/steer-operation.test.ts",
@@ -509,6 +510,8 @@ describe("the roaming actuator's reach", () => {
 			"modules/network/wifi-roaming/steer-retire.ts",
 			"modules/network/wifi-roaming/steer-runner.test.ts",
 			"modules/network/wifi-roaming/steer-runner.ts",
+			"modules/network/wifi-roaming/steer-wiring.ts",
+			"tests/helpers/steer-box.ts",
 			// Names both files in its bus-transport allowlist; loads neither.
 			"tests/helpers/steer-rig.ts",
 			"tests/modem-control-projections.test.ts",

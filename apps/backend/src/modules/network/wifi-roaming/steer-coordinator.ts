@@ -1,0 +1,843 @@
+/**
+ * The level that moves radios, put together: once a second it reads every
+ * Wi-Fi radio of the box, asks the policy for at most one intent, and hands it
+ * to the runner, which checks everything again before anything is sent.
+ *
+ * It also says why nothing happens (the status) and what did (the journal).
+ * Radios the box uses for something else are read too: they keep the box from
+ * steering while something is in the way on them, and a lock of ours left on
+ * one is taken off.
+ *
+ * No IO of its own: the actuator, the marks and the clocks come from the
+ * wiring, which also says when to run.
+ */
+
+import type { SenderStats } from "@ceraui/srtla-send/control";
+import type { RoamingReadmission } from "../roaming-move-mark.ts";
+import {
+	classify,
+	normalizeBssid,
+	owns,
+	type Sample,
+	type Settings,
+	settingsWifi,
+} from "./actuator-rules.ts";
+import type { NmActuator, Station } from "./nm-actuator.ts";
+import {
+	type ApSecurity,
+	type ApSighting,
+	SCAN_HEARD_MS,
+	SightingHealth,
+	ssidKey,
+} from "./steer-candidates.ts";
+import { type GateWhy, SteerGate } from "./steer-gate.ts";
+import type { MarkPort } from "./steer-mark-first.ts";
+import {
+	type SteerDecision,
+	type SteerIntent,
+	SteerPolicy,
+	type SteerRadio,
+	type SteerWorld,
+} from "./steer-policy.ts";
+import {
+	deadWhileAssociated,
+	deliversNow,
+	type ListState,
+	type MovePath,
+	nothingDelivers,
+	type SteerReport,
+	sentOn,
+} from "./steer-receipt.ts";
+import { SteerRestart } from "./steer-restart.ts";
+import {
+	type Leftover,
+	type RetireWhy,
+	SteerRetire,
+	SteerSweep,
+} from "./steer-retire.ts";
+import {
+	type RunnerEvent,
+	type RunnerRadio,
+	SteerRunner,
+} from "./steer-runner.ts";
+import { SteerSender, type StreamView } from "./steer-sender.ts";
+
+/** A radio falling this fast, in dB a second, is fading. */
+export const FADING_DB_PER_S = -1;
+/** How often a qualified NetworkManager is looked at again. */
+export const QUALIFY_MS = 10_000;
+/** A move that ended elsewhere this soon after its target was heard. */
+export const STALE_SIGHTING_MS = SCAN_HEARD_MS + 3_000;
+/** An ACK at most 1 s old belongs to an association at least this old. */
+const ASSOCIATED_MS = 1_000;
+
+/** An admitted radio as the observer read it this round. */
+export type AdmittedRadio = Readonly<{
+	ifname: string;
+	permanentMac: string;
+	/** A hotspot runs on it or its phy; null when that could not be read. */
+	reserved: boolean | null;
+	/** It is set up as a hotspot, whether or not one runs. */
+	hotspotMode: boolean;
+	signalDbm: number | null;
+	slopeDbPerS: number | null;
+}>;
+
+/** What the observer and the registry say this round. */
+export type SteerView = Readonly<{
+	radios: readonly AdmittedRadio[];
+	skipped: readonly Readonly<{ ifname: string; reason: string }>[];
+	/** The list of radios is being rebuilt: one missing from it may come back. */
+	publishing: boolean;
+}>;
+
+export type SteerBlocker =
+	| "no-actuator"
+	| "nm-unqualified"
+	| "no-counter"
+	| "no-sender-receipts"
+	| "no-supplicant-feed";
+
+/** Why nothing is moved or locked at the moment. */
+export type SteerWaiting =
+	| SteerBlocker
+	| GateWhy
+	| "radios-unreadable"
+	| "restart"
+	| "start-sweep"
+	| "admission"
+	| "ap-age-unreadable"
+	| "wifi-busy"
+	| "no-report"
+	| "operation-open"
+	| "stopped";
+
+/** Why a radio is not moved or locked. */
+export const UNSTEERABLE = [
+	"eap",
+	"hotspot",
+	"hotspot-mode",
+	"hotspot-unknown",
+	"not-admitted",
+	"twin",
+	"excluded",
+] as const;
+export type UnsteerableWhy = (typeof UNSTEERABLE)[number];
+
+export type SteerRadioStatus = Readonly<{
+	id: string;
+	ifname: string;
+	lock: SteerRadio["lock"];
+	lockBssid: string | null;
+	at: string | null;
+	unsteerable: UnsteerableWhy | null;
+	gate: GateWhy | null;
+}>;
+
+export type SteerStatus = Readonly<{
+	waiting: SteerWaiting | null;
+	/** The radio that says so, where one does. */
+	waitingFor: string | null;
+	stream: SteerWorld["stream"];
+	radios: readonly SteerRadioStatus[];
+	/** Radios whose admission is not known this round. */
+	omitted: readonly string[];
+	notes: SteerDecision["notes"];
+	holds: readonly Readonly<{ net: string; bssid: string; holdMs: number }>[];
+	open: readonly string[];
+	preparing: Readonly<{ rule: string; op: string; radio: string }> | null;
+	/** The last decision that was not sent, since the last one that was. */
+	notSent: Readonly<{
+		rule: string;
+		op: string;
+		radio: string;
+		why: string;
+	}> | null;
+	readmissions: readonly RoamingReadmission[];
+	/** Scans asked for since the start. */
+	scans: number;
+	/** Locks of ours that are still there, after a stop or from before a start. */
+	leftover: readonly Leftover[];
+}>;
+
+/** One line of the journal, without its time. */
+export type SteerLine = Readonly<{ event: string }> &
+	Readonly<Record<string, unknown>>;
+
+export interface SteerCoordinatorDeps {
+	readonly actuator: NmActuator;
+	readonly marks: MarkPort & {
+		readmissions(): readonly RoamingReadmission[];
+	};
+	readonly movePath: MovePath | "auto";
+	/** Ask the sender for its report; it arrives through `sender.note`. */
+	readonly poll: () => Promise<void>;
+	readonly stream: () => StreamView;
+	readonly lists: (report: SteerReport | undefined) => ListState;
+	/** The Wi-Fi client's states and disconnect reasons arrive. */
+	readonly feedConnected: () => boolean;
+	/** Wi-Fi work by a person or another part of the box. */
+	readonly wifiWork: () => Readonly<{ quiet: boolean; generation: number }>;
+	/** A fresh look: one of them shares its phy with a hotspot, or may. */
+	readonly reserved: (radios: readonly RunnerRadio[]) => Promise<boolean>;
+	/** This process's timers, ms. */
+	readonly now: () => number;
+	readonly boottimeMs: () => number | undefined;
+	readonly monotonicMs: () => number | undefined;
+	readonly wait: (ms: number) => Promise<void>;
+	readonly journal: (line: SteerLine) => void;
+	/** Something ended: run a round now. */
+	readonly again: () => void;
+}
+
+/** A radio as read this round. */
+type Seen = Readonly<{
+	row: RunnerRadio;
+	station: Station;
+	sample: Sample;
+	aps: readonly ApSighting[];
+}>;
+
+/** Where a radio settled, until the client says it associated again. */
+type Settled = Readonly<{ net: string; bssid: string; association: string }>;
+
+export class SteerCoordinator {
+	readonly policy = new SteerPolicy();
+	readonly gate = new SteerGate();
+	readonly sender: SteerSender;
+	readonly runner: SteerRunner;
+	readonly restart: SteerRestart;
+	readonly sweep: SteerSweep;
+	private readonly retire: SteerRetire;
+	private readonly health = new SightingHealth();
+
+	private known: readonly RunnerRadio[] = [];
+	private blocker: SteerBlocker | null = "no-actuator";
+	private qualified: { nm: string; atMs: number } | null = null;
+	/** The NetworkManager that answered the probe, and when one last did not. */
+	private probed: { nm: string; patched: boolean; atMs: number } | null = null;
+	private readonly security = new Map<
+		string,
+		{ conn: string; security: ApSecurity }
+	>();
+	private readonly settled = new Map<string, Settled>();
+	/** Counts each radio's associations, as the feed tells them. */
+	private readonly completed = new Map<string, number>();
+	/** Counts operations that ended. */
+	private endings = 0;
+	private readonly sightedMs = new Map<string, number>();
+	private readonly notSentBy = new Map<string, string>();
+	private notSent: SteerStatus["notSent"] = null;
+	private scans = 0;
+	private lastNotes = "[]";
+	private leftover: readonly Leftover[] = [];
+	private stopped = false;
+	/** The clients' radios that held a lock of ours in the last round. */
+	private ownedIds: readonly string[] = [];
+	private view: Pick<
+		SteerStatus,
+		"waiting" | "waitingFor" | "stream" | "radios" | "omitted" | "notes"
+	> = {
+		waiting: "no-actuator",
+		waitingFor: null,
+		stream: "unavailable",
+		radios: [],
+		omitted: [],
+		notes: [],
+	};
+
+	constructor(private readonly deps: SteerCoordinatorDeps) {
+		const { actuator, now } = deps;
+		this.sender = new SteerSender({
+			now: deps.monotonicMs,
+			poll: deps.poll,
+			wait: deps.wait,
+			stream: deps.stream,
+			lists: deps.lists,
+		});
+		this.runner = new SteerRunner({
+			actuator,
+			policy: this.policy,
+			sender: this.sender,
+			marks: deps.marks,
+			movePath: () => deps.movePath,
+			now,
+			boottimeMs: deps.boottimeMs,
+			monotonicMs: deps.monotonicMs,
+			wait: deps.wait,
+			gate: {
+				closed: () => this.closed(),
+				marked: (id) => this.gate.marked(id),
+				ended: (e) => {
+					this.endings += 1;
+					this.gate.ended(e);
+					this.restart.ended(e);
+				},
+			},
+			wifiWork: deps.wifiWork,
+			reserved: deps.reserved,
+			sightings: (s) => this.sightings(s),
+			journal: (e) => this.note(e),
+			changed: deps.again,
+		});
+		this.restart = new SteerRestart({
+			actuator,
+			gate: this.gate,
+			clear: (radio) => this.runner.clearLeft(radio, "restart"),
+			now,
+			journal: (e) => deps.journal({ event: "steer-restart", ...e }),
+		});
+		const radios = () => this.box();
+		this.sweep = new SteerSweep({
+			actuator,
+			radios,
+			clear: (radio, box) => this.runner.clearLeft(radio, "start-sweep", box),
+			now,
+		});
+		this.retire = new SteerRetire({
+			actuator,
+			runner: this.runner,
+			stopRestart: () => this.restart.stop(),
+			radios,
+			now,
+			wait: deps.wait,
+		});
+	}
+
+	// ── The Wi-Fi client's own signals ──────────────────────────────────────
+
+	clientState(ifname: string, state: string | undefined): void {
+		// What was settled before this association is over.
+		if (state !== "completed") return;
+		this.completed.set(ifname, (this.completed.get(ifname) ?? 0) + 1);
+		this.settled.delete(ifname);
+	}
+
+	/** A disconnect; a negative reason was generated by the radio itself. */
+	clientReason(ifname: string, reason: number): void {
+		const at = this.settled.get(ifname);
+		const now = this.deps.boottimeMs();
+		if (at === undefined || now === undefined) return;
+		if (reason !== 3 && reason >= 0) return;
+		// A radio that leaves because we moved it says nothing about the AP.
+		const row = this.known.find((r) => r.identity.ifname === ifname);
+		if (reason < 0 && row && this.runner.openOn.includes(row.id)) return;
+		this.policy.holds.evidence(
+			at.net,
+			at.bssid,
+			{
+				association: at.association,
+				kind: reason === 3 ? "reason-3" : "local",
+			},
+			now,
+		);
+	}
+
+	clientReset(): void {
+		this.settled.clear();
+	}
+
+	/** A reply of the owned sender, or null when it is gone. */
+	senderReply(stats: SenderStats | null): void {
+		this.sender.note(stats);
+	}
+
+	// ── The round ───────────────────────────────────────────────────────────
+
+	/** Read everything, decide, and hand the decision over. */
+	async round(view: SteerView): Promise<void> {
+		const rows = await this.box();
+		if (rows === null) {
+			for (const { id } of this.known) this.gate.unread(id);
+			this.wait("radios-unreadable");
+			return;
+		}
+		this.setRadios(rows);
+		await this.qualify(rows);
+		const steerable = this.blocker === null || !isNmBlocker(this.blocker);
+		if (steerable && !this.stopped) await this.restart.step();
+		if (!this.stopped) await this.sweep.step();
+		const seen: Seen[] = [];
+		for (const row of rows) {
+			const s = await this.look(row);
+			if (s !== null) seen.push(s);
+		}
+		const now = this.deps.boottimeMs();
+		if (now === undefined || this.stopped) return;
+		this.decide(view, rows, seen, now);
+	}
+
+	/** Only take off what an earlier backend left (no steering). */
+	async sweepOnly(): Promise<void> {
+		const rows = await this.box();
+		if (rows === null) return;
+		this.setRadios(rows);
+		if (!this.stopped) await this.sweep.step();
+	}
+
+	/**
+	 * Take every lock of ours off; resolves when that is done or the time is
+	 * up. Nothing is sent after it.
+	 */
+	async stop(why: RetireWhy, budgetMs: number): Promise<void> {
+		this.stopped = true;
+		this.wait("stopped");
+		this.leftover = await this.retire.begin(why, budgetMs, this.ownedIds);
+	}
+
+	status(): SteerStatus {
+		const { preparing } = this.runner;
+		return {
+			...this.view,
+			holds: this.policy.holds
+				.active()
+				.map(({ net, bssid, holdMs }) => ({ net, bssid, holdMs })),
+			open: this.runner.openOn,
+			preparing: preparing === null ? null : slim(preparing),
+			notSent: this.notSent,
+			readmissions: this.deps.marks.readmissions(),
+			scans: this.scans,
+			leftover: this.stopped ? this.leftover : this.sweep.left,
+		};
+	}
+
+	/** Every activated Wi-Fi radio of the box now. */
+	private async box(): Promise<RunnerRadio[] | null> {
+		const radios = await this.deps.actuator.wifiRadios();
+		return (
+			radios?.map((r) => ({
+				id: `${r.identity.permMac}#${r.identity.ifindex}`,
+				identity: r.identity,
+				conn: r.activeConnection,
+				ssid: ssidKey(r.ssid),
+			})) ?? null
+		);
+	}
+
+	private setRadios(rows: readonly RunnerRadio[]): void {
+		const here = new Set(rows.map((r) => r.id));
+		for (const { id, identity } of this.known)
+			if (!here.has(id)) {
+				this.gate.gone(id);
+				this.security.delete(id);
+				this.settled.delete(identity.ifname);
+			}
+		this.known = rows;
+		this.runner.setRadios(rows);
+		this.restart.setRadios(rows);
+	}
+
+	private closed(): Readonly<{ why: string; radio: string | null }> | null {
+		return this.restart.closed() ?? this.gate.closed();
+	}
+
+	/** Whether this NetworkManager and this box can do it at all. */
+	private async qualify(rows: readonly RunnerRadio[]): Promise<void> {
+		const { actuator, now } = this.deps;
+		const stations: Station[] = [];
+		for (const { identity } of rows) {
+			const bound = await actuator.bind(identity);
+			if (bound.ok) stations.push(bound.value);
+		}
+		const [first] = stations;
+		if (first === undefined) return;
+		const nm = JSON.stringify(first.nm);
+		const due = (last: { nm: string; atMs: number } | null) =>
+			last === null || last.nm !== nm || now() - last.atMs >= QUALIFY_MS;
+		if (due(this.qualified)) {
+			const q = await actuator.qualification();
+			this.qualified = { nm, atMs: now() };
+			this.blocker = !q.qualified
+				? "nm-unqualified"
+				: q.counter
+					? null
+					: "no-counter";
+		}
+		if (this.blocker === "nm-unqualified" || this.blocker === "no-counter")
+			return;
+		// One answer holds for that NetworkManager; a failed try is repeated. A
+		// radio that is out of its network cannot answer, so the next one is
+		// asked.
+		const { probed } = this;
+		if (
+			probed === null ||
+			(!probed.patched && due(probed)) ||
+			probed.nm !== nm
+		) {
+			let answer = "unknown";
+			for (const s of stations) {
+				answer = await actuator.probe(s);
+				if (answer !== "unknown") break;
+			}
+			this.probed = { nm, patched: answer === "patched", atMs: now() };
+		}
+		this.blocker = this.probed?.patched ? this.softBlocker() : "no-actuator";
+	}
+
+	private softBlocker(): SteerBlocker | null {
+		if (this.sender.complete === false) return "no-sender-receipts";
+		return this.deps.feedConnected() ? null : "no-supplicant-feed";
+	}
+
+	/** One radio's reads, and what the gate and the runner make of them. */
+	private async look(row: RunnerRadio): Promise<Seen | null> {
+		const { actuator, now } = this.deps;
+		const { id } = row;
+		const { ifname } = row.identity;
+		const bound = await actuator.bind(row.identity);
+		if (!bound.ok || bound.value.activeConnection !== row.conn) {
+			this.gate.unread(id);
+			return null;
+		}
+		const station = bound.value;
+		const before = {
+			endings: this.endings,
+			open: this.runner.openOn.includes(id),
+			judged: this.restart.done(id),
+			completed: this.completed.get(ifname),
+		};
+		const read = await actuator.sample(station);
+		if (!read.ok) {
+			this.gate.unread(id);
+			return null;
+		}
+		const sample = read.value;
+		const client =
+			this.gate.why(id) === "roam-pending"
+				? await actuator.client(station)
+				: null;
+		// Read before an operation ended, it does not show how that ended.
+		if (before.judged && this.endings === before.endings)
+			this.gate.read(id, {
+				station,
+				sample,
+				scanning: client?.ok ? client.value.scanning : null,
+				open: before.open || this.runner.openOn.includes(id),
+				nowMs: now(),
+			});
+		if (this.endings === before.endings && !this.stopped)
+			this.runner.lost(row, station, sample);
+		const { position } = classify(sample);
+		if (position !== null && this.completed.get(ifname) === before.completed)
+			this.settled.set(ifname, {
+				net: row.ssid,
+				bssid: position.bssid,
+				association: `${position.bssid} ${position.t}`,
+			});
+		const aps = (await this.sightings(station)) ?? [];
+		const boot = this.deps.boottimeMs();
+		const scanned = await actuator.lastScan(station);
+		if (boot !== undefined) {
+			if (scanned !== null) this.health.scanned(id, scanned, boot);
+			this.health.saw(aps, boot);
+		}
+		return { row, station, sample, aps };
+	}
+
+	private async sightings(s: Station): Promise<ApSighting[] | null> {
+		const aps = await this.deps.actuator.accessPoints(s);
+		const scan = await this.deps.actuator.ownScan(s);
+		return (
+			aps?.map((ap) => {
+				this.sightedMs.set(ap.bssid, ap.lastSeen * 1000);
+				return {
+					bssid: ap.bssid,
+					ssid: ap.ssid,
+					security: ap.security,
+					strength: ap.strength,
+					frequency: ap.frequency,
+					lastSeenS: ap.lastSeen,
+					scan,
+				};
+			}) ?? null
+		);
+	}
+
+	private decide(
+		view: SteerView,
+		rows: readonly RunnerRadio[],
+		seen: readonly Seen[],
+		now: number,
+	): void {
+		const { deps, policy, runner, sender } = this;
+		const mono = deps.monotonicMs();
+		const omitted: string[] = [];
+		const radios: SteerRadio[] = [];
+		const statuses: SteerRadioStatus[] = [];
+		for (const s of seen) {
+			const why = admissionOf(view, s);
+			if (why === "unknown") {
+				omitted.push(s.row.id);
+				continue;
+			}
+			const r = this.radioOf(view, s, why, now, mono);
+			radios.push(r);
+			statuses.push({
+				id: r.id,
+				ifname: r.iface,
+				lock: r.lock,
+				lockBssid: r.lockBssid,
+				at: r.at,
+				unsteerable: why,
+				gate: this.gate.why(r.id),
+			});
+		}
+		this.ownedIds = radios.filter((r) => r.lock === "owned").map((r) => r.id);
+		const stream = sender.state();
+		const streaming = stream === "streaming" && mono !== undefined;
+		const wifiBusy = deps.wifiWork().quiet;
+		const agesReadable = !this.health.unreadable(now);
+		const ifaces = new Set(radios.map((r) => r.iface));
+		const newest = sender.history.newest;
+		const closed = this.closed();
+		const missing = omitted.length > 0 || seen.length < rows.length;
+		const waiting: SteerWaiting | null =
+			this.blocker ??
+			(closed?.why as SteerWaiting | undefined) ??
+			(!this.sweep.passed
+				? "start-sweep"
+				: omitted.length > 0
+					? "admission"
+					: missing
+						? "radios-unreadable"
+						: null);
+		const world: SteerWorld = {
+			now,
+			stream,
+			radios,
+			wifiBusy,
+			steeringOpen: waiting === null,
+			repairsOpen: !runner.busy,
+			outage: streaming ? nothingDelivers(sender.history, mono) : null,
+			thirdLinkDelivers:
+				streaming &&
+				(newest?.links.some(
+					(l) =>
+						l.iface !== null &&
+						!ifaces.has(l.iface) &&
+						deliversNow(newest, l.iface, mono),
+				) ??
+					false),
+			agesReadable,
+		};
+		const decision = policy.decide(world);
+		this.view = {
+			waiting:
+				waiting ??
+				(!agesReadable
+					? "ap-age-unreadable"
+					: wifiBusy
+						? "wifi-busy"
+						: stream === "unavailable"
+							? "no-report"
+							: runner.busy
+								? "operation-open"
+								: null),
+			waitingFor: waiting === closed?.why ? (closed?.radio ?? null) : null,
+			stream,
+			radios: statuses,
+			omitted,
+			notes: decision.notes,
+		};
+		const notes = JSON.stringify(decision.notes);
+		if (notes !== this.lastNotes) {
+			this.lastNotes = notes;
+			deps.journal({ event: "steer-notes", notes: decision.notes });
+		}
+		runner.offer(decision.intent);
+		for (const id of decision.scans) this.ask(id, seen);
+	}
+
+	private ask(id: string, seen: readonly Seen[]): void {
+		const s = seen.find((x) => x.row.id === id);
+		if (s === undefined) return;
+		const { ssid } = settingsWifi(s.sample.a2.settings);
+		void this.deps.actuator.requestScan(s.station, ssid).then((r) => {
+			if (r === "requested") this.scans += 1;
+		});
+	}
+
+	private radioOf(
+		view: SteerView,
+		s: Seen,
+		unsteerable: UnsteerableWhy | null,
+		now: number,
+		mono: number | undefined,
+	): SteerRadio {
+		const { sender, policy } = this;
+		const { row, station, sample } = s;
+		const { id, identity } = row;
+		const iface = identity.ifname;
+		const c = classify(sample);
+		const at = c.position?.bssid ?? null;
+		const own = s.aps.find((ap) => ap.bssid === at);
+		if (own !== undefined)
+			this.security.set(id, { conn: row.conn, security: own.security });
+		const net = settingsWifi(sample.a2.settings);
+		const admitted = viewOf(view, s);
+		let dead: SteerRadio["dead"] = null;
+		if (c.position !== null && mono !== undefined) {
+			const { bssid, t } = c.position;
+			if (sender.state() === "streaming")
+				dead = deadWhileAssociated(sender.history, iface, mono);
+			if (dead !== null)
+				policy.holds.evidence(
+					row.ssid,
+					bssid,
+					{ association: `${bssid} ${t}`, kind: "dead" },
+					now,
+				);
+			else if (
+				now - t >= ASSOCIATED_MS &&
+				deliversNow(sender.history.newest, iface, mono)
+			)
+				policy.holds.delivered(row.ssid, bssid, now);
+		}
+		const { bssid: lockBssid } = sample.a2;
+		const known = this.security.get(id);
+		return {
+			id,
+			iface,
+			conn: row.conn,
+			net: `${row.ssid} ${net.keyMgmt}`,
+			network: {
+				ssid: net.ssid,
+				// Unknown security fits no access point.
+				security:
+					known?.conn === row.conn
+						? known.security
+						: { wpaFlags: -1, rsnFlags: -1, privacy: false },
+				band: net.band,
+				channel: net.channel,
+			},
+			steerable: unsteerable === null,
+			lock:
+				this.gate.marked(id) || c.mismatch
+					? "fixed"
+					: lockBssid === null
+						? "free"
+						: owns(this.deps.actuator.owned(station), sample.a2)
+							? "owned"
+							: "fixed",
+			lockBssid,
+			at,
+			aps: s.aps,
+			signalDbm: admitted?.signalDbm ?? null,
+			fading: (admitted?.slopeDbPerS ?? 0) <= FADING_DB_PER_S,
+			sent: sentOn(sender.history, iface),
+			dead,
+		};
+	}
+
+	private wait(waiting: SteerWaiting): void {
+		this.view = { ...this.view, waiting, waitingFor: null };
+	}
+
+	// ── The journal ─────────────────────────────────────────────────────────
+
+	private note(e: RunnerEvent): void {
+		const { journal } = this.deps;
+		switch (e.event) {
+			case "not-sent":
+				this.noteNotSent(e.intent, e.why);
+				return;
+			case "superseded":
+				journal({ event: "steer-superseded", ...slim(e.intent) });
+				return;
+			case "ended": {
+				const { event: _, station: __, ...rest } = e;
+				journal({ event: "steer-ended", ...rest });
+				this.noteStale(e);
+				return;
+			}
+			case "sent": {
+				const { event: _, ...rest } = e;
+				this.notSent = null;
+				this.notSentBy.clear();
+				journal({ event: "steer-sent", ...rest });
+				return;
+			}
+			default: {
+				const { event, ...rest } = e;
+				journal({ event: `steer-${event}`, ...rest });
+			}
+		}
+	}
+
+	/** The same refusal every second is one line. */
+	private noteNotSent(intent: SteerIntent, refusal: string): void {
+		const why =
+			refusal === "list" && this.sender.lists().adoptedMs === null
+				? "list-unadopted"
+				: refusal;
+		const line = { ...slim(intent), why };
+		this.notSent = line;
+		const key = `${intent.rule} ${intent.op} ${intent.radio}`;
+		if (this.notSentBy.get(key) === why) return;
+		this.notSentBy.set(key, why);
+		this.deps.journal({ event: "steer-not-sent", ...line });
+	}
+
+	/** It was taken as just seen, and the move there did not end there. */
+	private noteStale(e: Extract<RunnerEvent, { event: "ended" }>): void {
+		const now = this.deps.boottimeMs();
+		const { target, refused } = e;
+		if (now === undefined || target === null || e.from?.bssid === target)
+			return;
+		if (
+			refused !== "incompatible" &&
+			e.undo !== "link-loss" &&
+			e.undo !== "off-target"
+		)
+			return;
+		const seen = this.sightedMs.get(target);
+		if (seen === undefined || now - seen > STALE_SIGHTING_MS) return;
+		this.deps.journal({
+			event: "stale-sighting",
+			radio: e.radio,
+			target,
+			seenAgoMs: now - seen,
+		});
+	}
+}
+
+const isNmBlocker = (b: SteerBlocker) =>
+	b === "no-actuator" || b === "nm-unqualified" || b === "no-counter";
+
+const slim = ({ rule, op, radio, target, origin }: SteerIntent) => ({
+	rule,
+	op,
+	radio,
+	target,
+	origin,
+});
+
+function viewOf(view: SteerView, { row }: Pick<Seen, "row">) {
+	const { ifname, permMac } = row.identity;
+	return view.radios.find(
+		(r) => r.ifname === ifname && normalizeBssid(r.permanentMac) === permMac,
+	);
+}
+
+/** Why a radio is left alone; `unknown` when the box cannot tell this round. */
+function admissionOf(
+	view: SteerView,
+	s: Seen,
+): UnsteerableWhy | "unknown" | null {
+	const r = viewOf(view, s);
+	if (r === undefined) {
+		const skip = view.skipped.find(
+			(x) => x.ifname === s.row.identity.ifname,
+		)?.reason;
+		if (skip === "twin" || skip === "excluded") return skip;
+		return skip === "not-admitted" && !view.publishing
+			? "not-admitted"
+			: "unknown";
+	}
+	if (r.reserved === true) return "hotspot";
+	if (r.hotspotMode) return "hotspot-mode";
+	if (r.reserved === null) return "hotspot-unknown";
+	return eapOf(s.sample.a2.settings) ? "eap" : null;
+}
+
+const eapOf = (s: Settings) => settingsWifi(s).eap;
