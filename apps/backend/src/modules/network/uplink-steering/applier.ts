@@ -118,12 +118,28 @@ export class UplinkSteeringApplier {
 			);
 			// Policy exclusions retire client conntracks while retaining all
 			// healthy route support, including host source-routing rules.
-			const excluded =
-				previous?.uplinks.filter(
+			// A retained route keeps identity, table and mark across a rename, so an
+			// excluded uplink takes its current name from next's route for it.
+			const excludedPlans = (previous?.uplinks ?? [])
+				.filter(
 					(uplink) =>
 						!next.uplinks.some((u) => u.mark === uplink.mark) &&
 						!removedRoutes.some((route) => route.mark === uplink.mark),
-				) ?? [];
+				)
+				.map((uplink) => {
+					const route = next.routes.find(
+						(candidate) =>
+							candidate.identity === uplink.identity &&
+							candidate.mark === uplink.mark,
+					);
+					return {
+						uplink: route ? { ...uplink, ifname: route.ifname } : uplink,
+						planned: route !== undefined,
+					};
+				});
+			const excluded = excludedPlans.map(({ uplink }) => uplink);
+			// Without a route in next, only the previous state vouches for the name.
+			const excludedUnplanned = excludedPlans.some(({ planned }) => !planned);
 			this.#policyExcluded = new Set(excluded.map((uplink) => uplink.mark));
 			const recoveredRoutes =
 				previous === undefined ? await this.#deps.discoverRoutes() : [];
@@ -146,9 +162,10 @@ export class UplinkSteeringApplier {
 					? transitionState(previous, next, removedRoutes)
 					: next;
 				// The reload names the same netdevs as the transition or next state.
-				const exclusionCurrent = retiring
-					? () => current() && previousCurrent()
-					: current;
+				const exclusionCurrent =
+					retiring || excludedUnplanned
+						? () => current() && previousCurrent()
+						: current;
 				// Withdraw even a partly published reload if the apply fails.
 				transitionPublished = true;
 				await interfaceEffect(exclusionCurrent, () =>
