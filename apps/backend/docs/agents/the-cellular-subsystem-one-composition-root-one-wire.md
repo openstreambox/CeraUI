@@ -138,6 +138,9 @@ operator sees their modems at all.
    A failed refresh RETAINS the previous map: an unreadable udev database is a
    statement about the read, not about the devices, and clearing it would make
    every row look like new hardware to a frontend correlating a mode switch.
+   The production refresh shares one bounded udev dump with the USB composition
+   parser and retains both maps if the read fails or stops before EOF. Mutation
+   admission takes a fresh census.
 
    **THE MAP IS BUILT FROM udev's NET RECORDS** (`modem-id-path-source.ts`
    `readModemIdPaths` / the pure `parseNetIdPaths`), NOT from
