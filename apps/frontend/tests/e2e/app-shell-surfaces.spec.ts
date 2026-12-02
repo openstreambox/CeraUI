@@ -197,16 +197,16 @@ for (const { width, height, fits } of [
 				expectTabsReachable(await chromeLayout(page));
 				await page.setViewportSize({ width, height: 844 });
 			}
-			const layout = await bannerLayout(page);
+			let layout = await bannerLayout(page);
+			// The Live bar publishes its new height after the viewport change.
+			await expect.poll(async () => {
+				layout = await chromeLayout(page);
+				const edge = Math.min(layout.dockTop ?? layout.innerHeight, layout.liveBarTop ?? layout.innerHeight);
+				return layout.banner[1] - edge;
+			}).toBeLessThanOrEqual(0);
 			const at = JSON.stringify(layout);
 			expectTabsReachable(layout);
 			expect(layout.banner[0], at).toBeGreaterThanOrEqual(layout.headerBottom);
-			// The Live bar publishes its new height after the viewport change.
-			await expect.poll(async () => {
-				const placed = await chromeLayout(page);
-				const edge = Math.min(placed.dockTop ?? placed.innerHeight, placed.liveBarTop ?? placed.innerHeight);
-				return placed.banner[1] - edge;
-			}).toBeLessThanOrEqual(0);
 			expect(layout.spills, at).toBe(false);
 			// The end of a page scrolls clear of it: Settings ends the banner's height later.
 			await page.locator('#mobile-nav-tab-settings').click();

@@ -67,7 +67,7 @@ let cached: UsbDevicesWire = {
 };
 
 /** Set only while the development fixture is what the page should show. */
-let mockStory: { events: UsbEventWire[]; calm: DeviceCalm } | null = null;
+let mockStory: { events: UsbEventWire[]; calm?: DeviceCalm } | null = null;
 
 /** Null until the first helper read. Local replay and status keep it. */
 let cachedHelper: UsbHelperWire | null = null;
@@ -99,7 +99,7 @@ export function replayAuthenticatedUsbDevices<
 				...status,
 				usb_devices: cached,
 				usb_events: mockStory.events,
-				device_calm: mockStory.calm,
+				...(mockStory.calm ? { device_calm: mockStory.calm } : {}),
 			}
 		: { ...status, usb_devices: cached, usb_events: getUsbEvents() };
 	return cachedHelper === null
@@ -528,15 +528,21 @@ export async function publishUsbDevices(): Promise<void> {
 			);
 			return;
 		}
-		mockStory = { events: mockUsbEvents(), calm: mockDeviceCalm() };
+		const story = {
+			events: mockUsbEvents(),
+			...(process.env.CERAUI_MOCK_USB_CALM === "1"
+				? { calm: mockDeviceCalm() }
+				: {}),
+		};
+		mockStory = story;
 		const helper = mockUsbHelper();
 		deliverUsbDevicesWire(
 			mockUsbDevicesWire(),
 			(next) => {
 				broadcastMsg("status", {
 					usb_devices: next,
-					usb_events: mockUsbEvents(),
-					device_calm: mockDeviceCalm(),
+					usb_events: story.events,
+					...(story.calm ? { device_calm: story.calm } : {}),
 					usb_helper: helper,
 				});
 			},

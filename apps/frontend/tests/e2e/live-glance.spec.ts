@@ -26,8 +26,6 @@ test.describe("Live glance", () => {
 				delete value.status.stream_lifecycle;
 				delete value.status.linkTelemetry;
 				delete value.status.link_telemetry_waiting;
-				// This fixture has two sending links and no resting or disabled devices.
-				delete value.status.device_calm;
 				ws.send(JSON.stringify(value));
 			});
 		});

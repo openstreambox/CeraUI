@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { openStoredStateDirectory } from "../../../../backend/src/modules/system/update-orchestrator/stored-state-file.ts";
 import { leaseBackendPort } from "./backend-port.js";
 
 /**
@@ -249,6 +250,7 @@ function stopChild(child: ChildProcess): Promise<void> {
 export interface StartWorkerBackendOptions {
 	/** MOCK_SCENARIO to boot this worker's backend with (default multi-modem-wifi). */
 	scenario?: string;
+	usbCalmNotice?: boolean;
 	port?: number;
 }
 
@@ -280,6 +282,17 @@ export async function startWorkerBackend(
 async function spawnWorkerBackend(
 	options: StartWorkerBackendOptions & { port: number },
 ): Promise<WorkerBackend> {
+	const tempRoot = tmpdir();
+	let privateRoot: string;
+	try {
+		privateRoot = fs.realpathSync(tempRoot);
+		fs.closeSync(openStoredStateDirectory(privateRoot, true));
+	} catch (cause) {
+		throw new Error(
+			`Browser backend requires private TMPDIR ancestry: ${tempRoot}. Use a root-owned sticky temp directory such as /tmp, or a private tree with trusted owners and no group- or world-writable parents.`,
+			{ cause },
+		);
+	}
 	const scenario = options.scenario ?? DEFAULT_SCENARIO;
 	const port = options.port;
 	const proxySecret = randomBytes(32).toString("hex");
@@ -287,9 +300,8 @@ async function spawnWorkerBackend(
 	const stateDir = fs.mkdtempSync(path.join(STATE_ROOT, `${port}-`));
 	seedStateDir(stateDir);
 	const streamingMarkerPath = path.join(stateDir, "streaming");
-	// Durable authority rejects group-writable ancestors, including a Git worktree
-	// created with a shared umask. Use the runner's private temporary storage.
-	const dataDir = fs.mkdtempSync(path.join(fs.realpathSync(tmpdir()), "ceraui-e2e-data-"));
+	// Durable authority uses the same ancestry check as the runner root above.
+	const dataDir = fs.mkdtempSync(path.join(privateRoot, "ceraui-e2e-data-"));
 
 	const logPath = path.join(stateDir, "backend.log");
 	const logFd = fs.openSync(logPath, "w");
@@ -297,6 +309,7 @@ async function spawnWorkerBackend(
 		...process.env,
 		NODE_ENV: "development",
 		MOCK_SCENARIO: scenario,
+		CERAUI_MOCK_USB_CALM: options.usbCalmNotice ? "1" : "0",
 		PORT: String(port),
 		PREVIEW_PORT: "0",
 		// The host and sibling devices must never share this worker's OTA guard.

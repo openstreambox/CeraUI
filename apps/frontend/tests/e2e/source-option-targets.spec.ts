@@ -29,12 +29,7 @@ function gap(a: Box, b: Box): number {
 	return Math.max(b.left - a.right, a.left - b.right, b.top - a.bottom, a.top - b.bottom);
 }
 
-async function proxy(
-	page: Page,
-	pageRpc: PageRpc,
-	sent: unknown[],
-	{ quietDevices = false } = {},
-): Promise<{ ws?: WebSocketRoute }> {
+async function proxy(page: Page, pageRpc: PageRpc, sent: unknown[]): Promise<{ ws?: WebSocketRoute }> {
 	const live: { ws?: WebSocketRoute } = {};
 	await page.routeWebSocket(isBackendSocket, (ws) => {
 		const server = ws.connectToServer();
@@ -56,14 +51,6 @@ async function proxy(
 		});
 		server.onMessage((message) => {
 			pageRpc.acceptServerMessage(message);
-			if (quietDevices && typeof message === 'string') {
-				const frame = JSON.parse(message) as { status?: Record<string, unknown> };
-				if (frame.status?.device_calm !== undefined) {
-					delete frame.status.device_calm;
-					ws.send(JSON.stringify(frame));
-					return;
-				}
-			}
 			ws.send(message);
 		});
 	});
@@ -304,8 +291,7 @@ async function formatHelpFold(page: Page) {
 for (const locale of ['en', 'de', 'ar']) {
 	test(`on a 390x844 phone's first screen the capture-format heading and its help sit above the Live bar, ${locale}`, { tag: '@desktop-only' }, async ({ page, pageRpc }) => {
 		test.setTimeout(120_000);
-		// The first-screen fit is for the default layout with healthy devices.
-		const live = await proxy(page, pageRpc, [], { quietDevices: true });
+		const live = await proxy(page, pageRpc, []);
 		await page.setViewportSize({ width: 390, height: 844 });
 		await page.goto('/');
 		await ensureAuthenticated(page);

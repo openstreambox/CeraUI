@@ -76,17 +76,29 @@ test.describe("Settings devices page", () => {
 		await expect(entry).toBeVisible();
 	});
 
-	test("opens from Live's calm line and returns to Live", async ({ page }) => {
+	test("the default mock leaves the resting-device notice out of Live", async ({ page }) => {
 		await page.goto("/");
 		await ensureAuthenticated(page);
 		await navigateTo(page, "live");
-		await page.getByTestId("device-calm-open").click();
-		await expect(page.getByRole("heading", { name: "Devices" })).toBeVisible();
-		await expect(page.getByTestId("devices-title")).toBeFocused();
-		const back = page.getByTestId("devices-back");
-		await expect(back).toHaveText("Live");
-		await back.click();
-		await expect(page.getByTestId("device-calm-line")).toBeVisible();
+		await expect(page.getByTestId("live-bar")).toBeVisible();
+		await expect(page.getByTestId("device-calm-line")).toHaveCount(0);
+	});
+
+	test.describe(() => {
+		test.use({ usbCalmNotice: true });
+
+		test("opens from Live's calm line and returns to Live", async ({ page }) => {
+			await page.goto("/");
+			await ensureAuthenticated(page);
+			await navigateTo(page, "live");
+			await page.getByTestId("device-calm-open").click();
+			await expect(page.getByRole("heading", { name: "Devices" })).toBeVisible();
+			await expect(page.getByTestId("devices-title")).toBeFocused();
+			const back = page.getByTestId("devices-back");
+			await expect(back).toHaveText("Live");
+			await back.click();
+			await expect(page.getByTestId("device-calm-line")).toBeVisible();
+		});
 	});
 
 	test("leads a device turned off by hand to Network", async ({ page }) => {

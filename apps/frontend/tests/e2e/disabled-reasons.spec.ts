@@ -174,7 +174,9 @@ test.describe('disabled-reason hints + loading/empty distinction (T15)', () => {
 		await expect(dialog).toBeVisible();
 
 		const gate = dialog.getByTestId('hotspot-activation-confirm');
+		const edit = dialog.getByTestId('hotspot-off-edit');
 		await expect(gate).toHaveCount(0);
+		await expect(edit).toBeVisible();
 
 		// The footer's start button. The credential gate's own confirm carries the
 		// same label, so the footer one is addressed by its test id.
@@ -185,6 +187,7 @@ test.describe('disabled-reason hints + loading/empty distinction (T15)', () => {
 		await toggle.click();
 		await expect(gate).toBeVisible();
 		await expect(gate.getByTestId('hotspot-confirm-name')).toBeVisible();
+		await expect(edit).toHaveCount(0);
 		// One action row at a time: the footer start stands down while the gate is open.
 		await expect(toggle).toHaveCount(0);
 	});

@@ -441,9 +441,9 @@ test.describe(
 			// closes it with a notice, and starting on the new radio needs a fresh
 			// pick and a fresh confirmation.
 			await expect(dialog(page)).toBeHidden();
-			await expect(
-				page.getByTestId("hotspot-radio-lost"),
-			).toHaveText("The radio you chose changed or was disconnected. Choose the hotspot radio again.");
+			const notice = page.getByTestId("hotspot-radio-lost");
+			await expect(notice).toBeVisible();
+			await expect(notice).toHaveText("The radio you chose changed or was disconnected. Choose the hotspot radio again.");
 			expect(await page.evaluate(() => (window as HotspotTestWindow).__ceraHotspot.startTokens)).toEqual([incarnation]);
 		});
 
