@@ -38,6 +38,33 @@ describe("freshness", () => {
 		expect(currentSighting(ap(A, { lastSeenS: 998 }), NOW)).toBe(true);
 		expect(currentSighting(ap(A, { lastSeenS: 997 }), NOW)).toBe(false);
 	});
+	test("current: heard since our own scan request, and that scan just ended", () => {
+		// Asked at 987 s, ended at 996 s, 4 s ago. Heard early in it.
+		const scan = { askedMs: 987_000, endedMs: 996_000 };
+		const seen = (lastSeenS: number, over = {}) =>
+			currentSighting(ap(A, { lastSeenS, scan: { ...scan, ...over } }), NOW);
+		expect(seen(987)).toBe(true);
+		expect(seen(986)).toBe(false);
+		expect(seen(990, { endedMs: 995_999 })).toBe(false);
+		// A scan that has not ended shows nothing; nor does one from ahead.
+		expect(seen(990, { askedMs: 989_000, endedMs: 988_000 })).toBe(false);
+		expect(seen(990, { endedMs: 1_000_001 })).toBe(false);
+		// It ended before this request: the request's own scan has not.
+		const late = { askedMs: 997_000 };
+		expect(seen(997, { ...late, endedMs: 996_999 })).toBe(false);
+		expect(seen(997, { ...late, endedMs: 997_000 })).toBe(true);
+		// Never more than 15 s ago.
+		expect(seen(985, { askedMs: 984_000 })).toBe(true);
+		expect(seen(984, { askedMs: 984_000 })).toBe(false);
+		// Still the plain rule, whatever the scan was.
+		expect(seen(998, { endedMs: 900_000 })).toBe(true);
+	});
+	test("a scan nobody here asked for keeps the 2 s rule", () => {
+		for (const scan of [{}, { scan: null }])
+			expect(currentSighting(ap(A, { lastSeenS: 997, ...scan }), NOW)).toBe(
+				false,
+			);
+	});
 	test("a time that cannot be is not fresh (G14)", () => {
 		for (const lastSeenS of [-1, 0, 1001, Number.NaN])
 			expect(currentSighting(ap(A, { lastSeenS }), NOW)).toBe(false);

@@ -146,6 +146,8 @@ export const DPKG_STATUS = "/var/lib/dpkg/status";
 
 /** NetworkManager's own limit on explicit scans while activated. */
 export const SCAN_SPACING_MS = 8_000;
+/** How long a scan of ours may run before another one is asked for. */
+export const SCAN_RUNS_MS = 15_000;
 /** D-Bus's default timeout, after which a reapply's reply counts as lost. */
 export const REAPPLY_TIMEOUT_MS = 25_000;
 const READ_TIMEOUT_MS = 2_000;
@@ -406,6 +408,13 @@ export function randomNonce(): string {
 
 // ─── The actuator ────────────────────────────────────────────────────────────
 
+/** When it was asked for, and when the last scan ended. */
+export type OwnScan = Readonly<{
+	askedMs: number;
+	/** When the radio's last scan ended; before `askedMs`, none has since. */
+	endedMs: number;
+}>;
+
 export interface NmActuator {
 	readonly instance: string;
 	/** A qualified build, and the counter connection active. */
@@ -478,6 +487,8 @@ export interface NmActuator {
 	accessPoints(s: Station): Promise<AccessPointRead[] | null>;
 	/** `LastScan`: CLOCK_BOOTTIME ms of the last finished scan, -1 never. */
 	lastScan(s: Station): Promise<number | null>;
+	/** The last scan of ours this NetworkManager took; null when none. */
+	ownScan(s: Station): Promise<OwnScan | null>;
 	/** Every activated Wi-Fi station radio; null when they cannot be read. */
 	wifiRadios(): Promise<WifiRadio[] | null>;
 	requestScan(
@@ -504,6 +515,8 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 	/** device → the write between its send and its provenance read. */
 	const barrier = new Map<string, PendingWrite>();
 	const scannedAt = new Map<string, number>();
+	/** Of those, the last one NetworkManager took. */
+	const askedAt = new Map<string, number>();
 
 	// A new connection may reach a new daemon under the old unique name:
 	// every binding ends until the next bind reads the instance again.
@@ -593,6 +606,7 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 		if (known === null || !sameInstance(known, next)) {
 			barrier.clear();
 			scannedAt.clear();
+			askedAt.clear();
 		}
 		nm = next;
 		known = next;
@@ -1345,6 +1359,14 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 		}
 	}
 
+	async function ownScan(s: Station): Promise<OwnScan | null> {
+		const endedMs = await lastScan(s);
+		const askedMs = stillBound(s) ? askedAt.get(s.device) : undefined;
+		return askedMs === undefined || endedMs === null
+			? null
+			: { askedMs, endedMs };
+	}
+
 	async function requestScan(
 		s: Station,
 		ssid: Uint8Array,
@@ -1355,11 +1377,21 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 		if (now === undefined) return "refused";
 		const last = scannedAt.get(s.device);
 		if (last !== undefined && now - last < SCAN_SPACING_MS) return "spacing";
+		// NetworkManager takes a request during a scan too, and the client then
+		// refuses it: what is being heard would count as heard before we asked.
+		const asked = askedAt.get(s.device);
+		if (asked !== undefined && now - asked < SCAN_RUNS_MS) {
+			const ended = await lastScan(s);
+			if (ended === null || ended < asked) return "spacing";
+			if (!stillBound(s)) return "refused";
+			if (scannedAt.get(s.device) !== last) return "spacing";
+		}
 		scannedAt.set(s.device, now);
 		try {
 			await call("scan", s.nm.name, s.device, "a{sv}", [
 				[["ssids", variant("aay", [ssid])]],
 			]);
+			if (stillBound(s)) askedAt.set(s.device, now);
 			return "requested";
 		} catch {
 			return "refused";
@@ -1428,6 +1460,7 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 		accessPoints,
 		lastScan,
 		wifiRadios,
+		ownScan,
 		requestScan,
 		dispose() {
 			transport.off("disconnected", bump);
