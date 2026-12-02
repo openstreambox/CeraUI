@@ -1051,6 +1051,8 @@
 	"live.startFailure.action.restartBox": "Box neu starten",
 	"live.startFailure.action.openSetup": "Stream-Einrichtung öffnen",
 	"live.startFailure.action.openNetwork": "Netzwerk öffnen",
+	"live.startFailure.action.useNoAudio": "Kein Audio verwenden",
+	"live.startFailure.hdmiAudioNotDetected": "HDMI-Audio nicht erkannt. Wenn die Kamera angeschlossen ist und Audio sendet, ist das ein bekanntes Startproblem, das gerade behoben wird.",
 	"live.startStream": "Stream starten",
 	"live.starting": "Wird gestartet...",
 	"live.stopStream": "Stream stoppen",

@@ -1058,6 +1058,8 @@
 	"live.startFailure.action.restartBox": "Redémarrer le boîtier",
 	"live.startFailure.action.openSetup": "Ouvrir la configuration",
 	"live.startFailure.action.openNetwork": "Ouvrir Réseau",
+	"live.startFailure.action.useNoAudio": "Utiliser Aucun audio",
+	"live.startFailure.hdmiAudioNotDetected": "Audio HDMI non détecté. Si la caméra est branchée et envoie du son, il s'agit d'un problème de démarrage connu en cours de correction.",
 	"live.startStream": "Démarrer la diffusion",
 	"live.starting": "Démarrage...",
 	"live.stopStream": "Arrêter la diffusion",
