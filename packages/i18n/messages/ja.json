@@ -1962,7 +1962,6 @@
 	"network.view.hotspotClientsNone": "接続中のデバイスはありません",
 	"network.view.hotspotNoBond": "ホットスポットはボンディングできません",
 	"network.view.hotspotRadio": "ホットスポットラジオ",
-	"network.view.hotspotRadioChoose": "ラジオを選択",
 	"network.view.hotspotRadioLost": "選択したラジオが変わったか、切断されました。ホットスポットのラジオをもう一度選択してください。",
 	"network.view.hotspotOff": "ホットスポットはオフです",
 	"network.view.hotspotOffHint": "このデバイスの接続をWiFi経由で共有します。",

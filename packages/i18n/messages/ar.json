@@ -2185,7 +2185,6 @@
 	"network.view.hotspotClientsNone": "لا توجد أجهزة متصلة",
 	"network.view.hotspotNoBond": "لا يمكن ضم نقطة الاتصال إلى التجميع",
 	"network.view.hotspotRadio": "راديو نقطة ساخنة",
-	"network.view.hotspotRadioChoose": "اختر راديو",
 	"network.view.hotspotRadioLost": "تغيّر الراديو الذي اخترته أو فُصل. اختر راديو نقطة الاتصال مرة أخرى.",
 	"network.view.hotspotOff": "نقطة الاتصال متوقفة",
 	"network.view.hotspotOffHint": "شارك اتصال هذا الجهاز عبر WiFi.",
