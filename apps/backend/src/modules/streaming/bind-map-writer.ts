@@ -955,14 +955,13 @@ async function publishBondMappingSerial(
 	const nextGeneration = identical
 		? generation
 		: Math.max(reservedGeneration, generation) + 1;
-	if (mappable && deps.captureAdapterProof) {
+	// A replaced netdev is refused where this writer checks it, at the IP-list
+	// rename; the capture only skips it, so a failing write keeps its own outcome.
+	if (mappable && deps.captureAdapterProof && current?.() !== false) {
 		if (!identical) reservedGeneration = nextGeneration;
 		try {
-			await interfaceEffect(current, () =>
-				deps.captureAdapterProof?.(nextGeneration, entries),
-			);
+			await deps.captureAdapterProof(nextGeneration, entries);
 		} catch (error) {
-			if (error instanceof InterfaceReplacedError) throw error;
 			logger.debug("bind-map: adapter proof unavailable", { error });
 		}
 		if (!isLive(attempt)) throw new AbandonedPublication();
