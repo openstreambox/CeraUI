@@ -29,6 +29,7 @@ import {
 	setConfigFilePath,
 } from "../modules/config.ts";
 import * as nm from "../modules/network/network-manager.ts";
+import * as streaming from "../modules/streaming/streaming.ts";
 import {
 	getWifiState,
 	onWifiChange,
@@ -48,6 +49,7 @@ import {
 	reconcileWifiAdapterModes,
 	setWifiAdapterMode,
 } from "../modules/wifi/wifi-adapter-mode-transition.ts";
+import { cancelWifiAdapterReconciliation } from "../modules/wifi/wifi-adapter-reconcile-retry.ts";
 import { startHotspotForInterface } from "../modules/wifi/wifi-hotspot-activation.ts";
 import type { HotspotOutcomePublisher } from "../modules/wifi/wifi-hotspot-outcome.ts";
 import { advanceHotspotOperation } from "../modules/wifi/wifi-hotspot-readiness.ts";
@@ -56,6 +58,11 @@ import type {
 	WifiInterfaceWithHotspot,
 } from "../modules/wifi/wifi-hotspot-types.ts";
 import type { WifiInterface } from "../modules/wifi/wifi-interfaces.ts";
+import { clearWifiDiscoveryRetry } from "../modules/wifi/wifi-interfaces.ts";
+import {
+	resetWifiMutationTokensForTests,
+	wifiMutationSnapshot,
+} from "../modules/wifi/wifi-mutation-tokens.ts";
 import { mockQualifiedHybridDriver } from "./helpers/wifi-hybrid-qualification.ts";
 
 const MAC = "dc:a6:32:aa:bb:c0";
@@ -758,6 +765,68 @@ describe("boot reconciliation is idempotent and fail-soft", () => {
 			reconcileWifiAdapterModes(deps, () => ({ [MAC]: "hotspot" })),
 		).resolves.toBeUndefined();
 		expect(getPersistedWifiAdapterMode(MAC)).toBe("hotspot");
+	});
+
+	test("a restore holds a Wi-Fi mutation token while its start runs, and only then", async () => {
+		resetWifiMutationTokensForTests();
+		let restore: Promise<void> | undefined;
+		const answer = Promise.withResolvers<{ success: true }>();
+		const open = () =>
+			wifiMutationSnapshot().outstanding.map((token) => token.source);
+		try {
+			// Already in its stated mode: nothing dispatched, no token.
+			persistWifiAdapterMode(MAC, "station");
+			const idle = makeDeps({ [MAC]: makeIface() });
+			await reconcileWifiAdapterModes(idle.deps, () => ({ [MAC]: "station" }));
+			expect(wifiMutationSnapshot().generation).toBe(0);
+
+			persistWifiAdapterMode(MAC, "hybrid");
+			const started = Promise.withResolvers<void>();
+			const { deps } = makeDeps(
+				{ [MAC]: makeIface({ supportsApStaConcurrency: true }) },
+				{
+					startHotspot: async () => {
+						started.resolve();
+						return answer.promise;
+					},
+				},
+			);
+			restore = reconcileWifiAdapterModes(deps, () => ({
+				[MAC]: "hybrid",
+			}));
+			// A restore that returns without dispatching must not hang the test.
+			await Promise.race([started.promise, restore]);
+			await Promise.resolve();
+			expect(open()).toEqual(["mode-restore"]);
+			answer.resolve({ success: true });
+			await restore;
+			expect(open()).toEqual([]);
+		} finally {
+			// Drain the held start even when an assertion failed.
+			answer.resolve({ success: true });
+			await restore;
+			// The fake start leaves the row in station mode, which arms a retry.
+			cancelWifiAdapterReconciliation();
+			clearWifiDiscoveryRetry();
+			resetWifiMutationTokensForTests();
+		}
+	});
+
+	test("a hotspot restore that waits for the stream to end takes no token", async () => {
+		resetWifiMutationTokensForTests();
+		const live = spyOn(streaming, "getIsStreaming").mockReturnValue(true);
+		try {
+			persistWifiAdapterMode(MAC, "hotspot");
+			const { deps, recorder } = makeDeps({
+				[MAC]: makeIface({ conn: "station-uuid" }),
+			});
+			await reconcileWifiAdapterModes(deps, () => ({ [MAC]: "hotspot" }));
+			expect(recorder.calls).toEqual([]);
+			expect(wifiMutationSnapshot().generation).toBe(0);
+		} finally {
+			live.mockRestore();
+			resetWifiMutationTokensForTests();
+		}
 	});
 
 	test("a throwing preference read never rejects either", async () => {

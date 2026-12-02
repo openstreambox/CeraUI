@@ -8,6 +8,10 @@ derivation in the codebase, and both layers import it: the oRPC procedures
 start/stop/reconfigure transactions (`wifi-hotspot-activation.ts`,
 `wifi-hotspot-config.ts`).
 
+The lock serializes; it does not say whether Wi-Fi work is still running after
+the lock is released (a recorded choice, a pending AP confirmation). That is
+[wifi-work-in-flight-holds-a-mutation-token.md](wifi-work-in-flight-holds-a-mutation-token.md).
+
 **The two layers used to derive their own, and they disagreed.** The RPC layer
 keyed on the adapter's registry MAC; `startHotspotForInterface` /
 `stopHotspotForInterface` / `wifiHotspotConfig` /

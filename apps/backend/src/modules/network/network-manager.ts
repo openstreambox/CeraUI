@@ -360,16 +360,24 @@ export async function nmConnSetFields(
 	uuid: ConnectionUUID,
 	fields: Record<string, string>,
 	permit?: import("./profile-write-permit.ts").ProfileWritePermit,
+	/** Runs once the last check has passed, just before the profile changes. */
+	onDispatch?: () => void,
 ) {
 	try {
 		// In mock mode, simulate successful modification
 		if (shouldMockWifi()) {
+			onDispatch?.();
 			logger.info(`🎭 Mock: Modified connection ${uuid}`);
 			return true;
 		}
 
 		if (fields["802-11-wireless-security.psk"] !== undefined)
-			return await writeNmWifiSecret(argMatch(ID_RE, uuid), fields, permit);
+			return await writeNmWifiSecret(
+				argMatch(ID_RE, uuid),
+				fields,
+				permit,
+				onDispatch,
+			);
 		const args = ["con", "modify", argMatch(ID_RE, uuid)];
 		for (const field in fields) {
 			const value = fields[field];
@@ -380,6 +388,7 @@ export async function nmConnSetFields(
 		}
 		if (permit && (!(await permit()) || permit.current?.() === false))
 			return false;
+		onDispatch?.();
 		const stdout = await run("nmcli", args);
 		return stdout === "";
 	} catch {
@@ -527,11 +536,16 @@ export async function nmDisconnect(
 	runId?: string,
 	ifname?: string,
 	current?: () => boolean,
-	options?: { readonly pendingOnly?: boolean },
+	options?: {
+		readonly pendingOnly?: boolean;
+		/** Runs only when a Down is really requested from NetworkManager. */
+		readonly onDispatch?: () => void;
+	},
 ) {
 	try {
 		// In mock mode, simulate successful disconnection
 		if (shouldMockWifi()) {
+			options?.onDispatch?.();
 			logger.info(`🎭 Mock: Disconnected ${uuid}`);
 			return true;
 		}
@@ -551,6 +565,7 @@ export async function nmDisconnect(
 			);
 		}
 		if (current && !current()) return false;
+		options?.onDispatch?.();
 		const stdout = await run("nmcli", ["conn", "down", argMatch(ID_RE, uuid)]);
 		return parseNmConnDeactivated(stdout);
 	} catch (err) {

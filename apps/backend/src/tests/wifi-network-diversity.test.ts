@@ -21,6 +21,7 @@ import * as nm from "../modules/network/network-manager.ts";
 import type { MessageSocket } from "../modules/ui/message-socket.ts";
 import * as websocket from "../modules/ui/websocket-server.ts";
 import { handleWifi, setWifiJoinNmcliRunner } from "../modules/wifi/wifi.ts";
+import * as wifiConnections from "../modules/wifi/wifi-connections.ts";
 import {
 	getWifiInterfacesByMacAddress,
 	handleWifiMonitorEvent,
@@ -30,6 +31,12 @@ import {
 	type WifiInterface,
 } from "../modules/wifi/wifi-interfaces.ts";
 import {
+	resetWifiMutationTokensForTests,
+	type WifiMutationSource,
+	wifiMutationSnapshot,
+} from "../modules/wifi/wifi-mutation-tokens.ts";
+import {
+	activateDiversityLink,
 	type DiversityProfile,
 	type DiversityRadio,
 	diversityRadioOf,
@@ -101,6 +108,10 @@ class World {
 	failPriority = new Set<string>();
 	/** Runs after each accepted priority write. */
 	afterPriority: (uuid: string) => void = () => {};
+	/** Runs inside each priority write, before it answers; it may hold it. */
+	duringPriority: (uuid: string) => void | Promise<void> = () => {};
+	/** Runs inside each activation, before it answers; it may hold the answer. */
+	duringActivate: (uuid: string) => void | Promise<void> = () => {};
 	diversity: WifiNetworkDiversity;
 
 	constructor(
@@ -120,6 +131,7 @@ class World {
 			readLinks: async () => new Map(this.links),
 			readProfile: async (uuid) => this.profiles.get(uuid),
 			setPriority: async (uuid, priority) => {
+				await this.duringPriority(uuid);
 				if (this.failPriority.delete(uuid)) {
 					this.log.push(`failed priority ${uuid} ${priority}`);
 					return false;
@@ -138,6 +150,7 @@ class World {
 			},
 			activate: async (uuid, ifname) => {
 				this.log.push(`activate ${uuid} ${ifname}`);
+				await this.duringActivate(uuid);
 				if (!this.activateOk) return false;
 				this.links.set(ifname, uuid);
 				return true;
@@ -277,7 +290,7 @@ describe("moving a radio back", () => {
 		await fallenBack(w);
 		w.onAir({ [N1]: 70, [N2]: 70 });
 		w.activateOk = false;
-		while (w.activations().length === 0) {
+		for (let i = 0; i < 30 && w.activations().length === 0; i++) {
 			await w.run(WIFI_DIVERSITY_TICK_MS);
 		}
 		expect(w.activations()).toEqual([
@@ -286,6 +299,127 @@ describe("moving a radio back", () => {
 		]);
 		await w.run(WIFI_DIVERSITY.moveBackoffMs - WIFI_DIVERSITY_TICK_MS);
 		expect(w.activations()).toHaveLength(2);
+	});
+
+	test("the move and its restore hold Wi-Fi mutation tokens until each activation answers", async () => {
+		resetWifiMutationTokensForTests();
+		const open = () =>
+			wifiMutationSnapshot().outstanding.map((token) => token.source);
+		// Sampled while each activation is still unanswered.
+		const during: [string, WifiMutationSource[]][] = [];
+		const settleMoves = async (w: World, ticks: number) => {
+			for (let i = 0; i < ticks && during.length === 0; i++)
+				await w.run(WIFI_DIVERSITY_TICK_MS);
+		};
+		try {
+			const w = new World();
+			w.duringActivate = async (uuid) => {
+				await Promise.resolve();
+				await Promise.resolve();
+				during.push([uuid, open()]);
+			};
+			await fallenBack(w);
+			const quiet = wifiMutationSnapshot().generation;
+			w.onAir({ [N1]: 70, [N2]: 70 });
+			w.activateOk = false;
+			await settleMoves(w, 30);
+			expect(during).toEqual([
+				[A1, ["diversity-move"]],
+				[A2, ["diversity-move", "diversity-restore"]],
+			]);
+			expect(open()).toEqual([]);
+			// Scans and the confirmations before the move took none.
+			expect(wifiMutationSnapshot().generation).toBe(quiet + 2);
+
+			// A move that holds releases its token too.
+			during.length = 0;
+			w.activateOk = true;
+			await settleMoves(w, 60);
+			expect(during).toEqual([[A1, ["diversity-move"]]]);
+			expect(open()).toEqual([]);
+		} finally {
+			resetWifiMutationTokensForTests();
+		}
+	});
+
+	test("an activation nmcli gave up on keeps its token until NetworkManager settles the device", async () => {
+		resetWifiMutationTokensForTests();
+		const open = () =>
+			wifiMutationSnapshot().outstanding.map((token) => token.source);
+		const timedOut = spyOn(nm, "nmConnect").mockImplementation(
+			async (_uuid, _timeout, _activated, onTimeout) => {
+				onTimeout?.();
+				return false;
+			},
+		);
+		const refresh = spyOn(
+			wifiConnections,
+			"wifiScheduleScanRefresh",
+		).mockImplementation(() => {});
+		const settled = Promise.withResolvers<void>();
+		try {
+			expect(
+				await activateDiversityLink(
+					A1,
+					"wlA",
+					"diversity-move",
+					() => settled.promise,
+				),
+			).toBe(false);
+			// The caller has its answer; NetworkManager may still be activating.
+			expect(open()).toEqual(["diversity-move"]);
+			settled.resolve();
+			await settled.promise;
+			await Promise.resolve();
+			expect(open()).toEqual([]);
+
+			// An activation nmcli answered takes no extra token.
+			timedOut.mockImplementation(async () => true);
+			const before = wifiMutationSnapshot().generation;
+			expect(
+				await activateDiversityLink(
+					A1,
+					"wlA",
+					"diversity-move",
+					() => settled.promise,
+				),
+			).toBe(true);
+			expect(wifiMutationSnapshot().generation).toBe(before);
+		} finally {
+			timedOut.mockRestore();
+			refresh.mockRestore();
+			resetWifiMutationTokensForTests();
+		}
+	});
+
+	test("a choice written after the radio was busy holds a Wi-Fi mutation token for the write", async () => {
+		resetWifiMutationTokensForTests();
+		const open = () =>
+			wifiMutationSnapshot().outstanding.map((token) => token.source);
+		const during: [string, WifiMutationSource[]][] = [];
+		try {
+			const w = new World();
+			w.duringPriority = async (uuid) => {
+				await Promise.resolve();
+				await Promise.resolve();
+				during.push([uuid, open()]);
+			};
+			w.busyLock = true;
+			await w.diversity.recordChoice(A, A2);
+			// Deferred: nothing written yet, nothing counted.
+			expect(during).toEqual([]);
+			expect(wifiMutationSnapshot().generation).toBe(0);
+
+			w.busyLock = false;
+			await w.run(WIFI_DIVERSITY_TICK_MS);
+			expect(during.length).toBeGreaterThan(0);
+			for (const [, sources] of during)
+				expect(sources).toEqual(["diversity-mark"]);
+			expect(w.profiles.get(A2)?.priority).toBe(MARK);
+			expect(open()).toEqual([]);
+		} finally {
+			resetWifiMutationTokensForTests();
+		}
 	});
 });
 
