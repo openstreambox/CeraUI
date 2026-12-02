@@ -2,7 +2,11 @@ import { describe, expect, it } from "vitest";
 
 import { helperActionButtons, helperActionNote } from "./devices-actions";
 
-const row = { kind: "modem" as const, helperTypec: true };
+const row = {
+	kind: "modem" as const,
+	helperTypec: true,
+	speedClass: "usb3" as const,
+};
 
 describe("helper action buttons", () => {
 	it("hides both actions when the units are absent", () => {
@@ -26,17 +30,28 @@ describe("helper action buttons", () => {
 		expect(
 			helperActionButtons(
 				{ retryPort: false, rearmExhausted: true, usb2: false },
-				{ kind: "other", helperTypec: true },
+				{ kind: "other", helperTypec: true, speedClass: "usb2" },
 			),
 		).toEqual({ retry: false, exhausted: true, usb2: false });
 	});
 
-	it("offers USB 2 only on a modem row", () => {
+	it("offers USB 2 only on a modem that is on USB 3 now", () => {
 		const offer = { retryPort: false, rearmExhausted: false, usb2: true };
 		expect(
-			helperActionButtons(offer, { kind: "wifi", helperTypec: false }).usb2,
+			helperActionButtons(offer, {
+				kind: "wifi",
+				helperTypec: false,
+				speedClass: "usb3",
+			}).usb2,
 		).toBe(false);
 		expect(helperActionButtons(offer, row).usb2).toBe(true);
+		// The M.2 slot, a modem behind a USB 2 hub, one the box already moved,
+		// and one whose speed is not known: nothing to switch.
+		for (const speedClass of ["usb2", "full", "unknown", null] as const) {
+			expect(helperActionButtons(offer, { ...row, speedClass }).usb2).toBe(
+				false,
+			);
+		}
 	});
 
 	it("does not treat confirmation as a way past a stream", () => {
