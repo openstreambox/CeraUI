@@ -98,11 +98,17 @@ describe("a lock the client does not hold (G49)", () => {
 		g.read("b", look(0));
 		expect(why(g)).toBe("lock-mismatch");
 	});
-	test("opens on another version with equal locks, not on the same one", () => {
+	test("opens on another version with equal locks; on the same one it stays shut and says a pin was changing", () => {
 		const g = new SteerGate();
 		g.read("a", look(0, { back: null, v: 20n }));
 		g.read("a", look(1, { v: 20n }));
+		expect(g.closed()).toEqual({ radio: "a", why: "pin-changing" });
+		expect(g.marked("a")).toBe(true);
+		// Not equal after all: the client really holds something else.
+		g.read("a", look(1, { back: Y, v: 20n }));
 		expect(why(g)).toBe("lock-mismatch");
+		g.read("a", look(1, { v: 20n }));
+		expect(g.why("a")).toBe("pin-changing");
 		g.read("a", look(2, { v: 21n }));
 		expect(g.closed()).toBeNull();
 	});
@@ -111,7 +117,7 @@ describe("a lock the client does not hold (G49)", () => {
 		g.read("a", look(0, { back: null, v: 20n }));
 		g.read("a", look(1, { back: Y, v: 21n }));
 		g.read("a", look(2, { v: 21n }));
-		expect(why(g)).toBe("lock-mismatch");
+		expect(why(g)).toBe("pin-changing");
 		g.read("a", look(3, { v: 20n }));
 		expect(g.closed()).toBeNull();
 	});
@@ -140,9 +146,13 @@ describe("a lock the client does not hold (G49)", () => {
 		g.read("a", look(0, { back: null }));
 		g.read(
 			"a",
-			look(1, { station: station({ client: ":1.30", network: "/n/2" }) }),
+			look(1, {
+				back: null,
+				station: station({ client: ":1.30", network: "/n/2" }),
+			}),
 		);
 		expect(why(g)).toBe("lock-mismatch");
+		expect(g.marked("a")).toBe(true);
 	});
 	test("a new activation that differs as well is marked again", () => {
 		const g = new SteerGate();
@@ -177,6 +187,19 @@ describe("a lock the client does not hold (G49)", () => {
 			g.read("a", look(2, { lock: null, v: 21n }));
 			expect(g.closed()).toBeNull();
 		}
+	});
+	test("a refused clear stays one, also once the client holds nothing", () => {
+		const g = new SteerGate();
+		g.ended(
+			ended({
+				op: "clear",
+				ending: "set-rejected",
+				target: null,
+				mismatch: 20n,
+			}),
+		);
+		g.read("a", look(1, { lock: null, v: 20n }));
+		expect(why(g)).toBe("set-rejected");
 	});
 	test("`set-rejected` under a new version that differs is a mismatch like any", () => {
 		const g = new SteerGate();

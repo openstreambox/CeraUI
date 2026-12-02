@@ -22,7 +22,15 @@ export const QUEUE_WINDOW_MS = 10_000;
 /** A connect waiting behind a scan starts well within this after its end. */
 export const AFTER_SCAN_MS = 1_000;
 
-export type GateWhy = "lock-mismatch" | "set-rejected" | "roam-pending";
+export type GateWhy =
+	/** The Wi-Fi client holds another lock than NetworkManager applied. */
+	| "lock-mismatch"
+	/** Most likely a pin that was being changed while it was read. */
+	| "pin-changing"
+	/** The client refused a clear of ours. */
+	| "set-rejected"
+	/** A roam we asked for may still come. */
+	| "roam-pending";
 
 type Association = Readonly<{ bssid: string; t: number }> | null;
 
@@ -30,7 +38,7 @@ type Mark = Readonly<{
 	station: Station;
 	/** The version id it was read under. */
 	v: bigint;
-	why: "lock-mismatch" | "set-rejected";
+	why: Exclude<GateWhy, "roam-pending">;
 }>;
 
 type Pending = {
@@ -159,11 +167,11 @@ export class SteerGate {
 		if (old !== undefined && !sameActivation(old.station, r.station))
 			this.marks.delete(radio);
 		if (c.v === null) return;
+		const mark = this.marks.get(radio);
 		if (c.mismatch) {
 			if (r.open) return;
-			// The same version keeps the reason it was marked for.
-			const known = this.marks.get(radio);
-			if (known?.v !== c.v)
+			// Under the same version a refused clear stays one.
+			if (mark?.v !== c.v || mark.why === "pin-changing")
 				this.marks.set(radio, {
 					station: r.station,
 					v: c.v,
@@ -171,7 +179,9 @@ export class SteerGate {
 				});
 			return;
 		}
-		if (this.marks.get(radio)?.v !== c.v) this.marks.delete(radio);
+		if (mark?.v !== c.v) this.marks.delete(radio);
+		else if (mark.why === "lock-mismatch")
+			this.marks.set(radio, { ...mark, why: "pin-changing" });
 	}
 
 	/** The roam has run, or cannot run any more. */
