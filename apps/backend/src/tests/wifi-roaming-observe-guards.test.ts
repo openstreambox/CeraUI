@@ -47,6 +47,7 @@ const STEER = [
 	"steer-gate.ts",
 	"steer-mark-first.ts",
 	"steer-operation.ts",
+	"steer-restart.ts",
 	"steer-runner.ts",
 ];
 
@@ -300,6 +301,7 @@ describe("the roaming observer acts on nothing", () => {
 			"./steer-gate.ts",
 			"./steer-policy.ts",
 			"./steer-receipt.ts",
+			"./steer-runner.ts",
 			"./steer-sender.ts",
 		]);
 		const bad = (text: string) =>

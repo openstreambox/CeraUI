@@ -195,7 +195,7 @@ export class SteerPolicy {
 	}
 
 	/** A clear of `radio` was confirmed. */
-	cleared(radio: string, rule: SteerRule | null, now: number): void {
+	cleared(radio: string, rule: string, now: number): void {
 		const r = this.records.get(radio);
 		if (r === undefined) return;
 		if (rule === "lifetime") r.clearedAt = now;

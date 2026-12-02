@@ -64,11 +64,14 @@ export type RunnerRadio = Readonly<{
 	ssid: string;
 }>;
 
+/** Why a write goes out: a rule of the policy, or one of the runner's own. */
+export type RunnerRule = SteerRule | "link-loss" | "restart";
+
 export type RunnerEvent =
 	| Readonly<{
 			event: "sent";
 			radio: string;
-			rule: SteerRule | "link-loss";
+			rule: RunnerRule;
 			op: WriteKind;
 			target: string | null;
 			mark: boolean;
@@ -82,7 +85,7 @@ export type RunnerEvent =
 	| Readonly<{
 			event: "ended";
 			radio: string;
-			rule: SteerRule | "link-loss";
+			rule: RunnerRule;
 			op: WriteKind | "recovery";
 			target: string | null;
 			undo: Undo | null;
@@ -129,7 +132,9 @@ export interface SteerRunnerDeps {
 	readonly monotonicMs: () => number | undefined;
 	readonly wait: (ms: number) => Promise<void>;
 	/** Whether a radio keeps the box from moving or locking any. */
-	readonly gate: Pick<SteerGate, "closed" | "ended" | "marked">;
+	readonly gate: Pick<SteerGate, "ended" | "marked"> & {
+		readonly closed: () => Readonly<{ why: string }> | null;
+	};
 	/** Wi-Fi work by a person or another part of the box. */
 	readonly wifiWork: () => Readonly<{ quiet: boolean; generation: number }>;
 	/** A fresh look: one of them shares its phy with a hotspot, or may. */
@@ -152,7 +157,7 @@ type Prep = {
 type Op = {
 	readonly radio: RunnerRadio;
 	readonly station: Station;
-	readonly rule: SteerRule | "link-loss";
+	readonly rule: RunnerRule;
 	readonly target: string | null;
 	readonly openedMs: number;
 	readonly from: Open["from"];
@@ -639,7 +644,27 @@ export class SteerRunner {
 		}
 	}
 
-	private async sendClear(intent: SteerIntent): Promise<string | null> {
+	/** Clear a lock an earlier backend left; why it was not sent, or null. */
+	async clearLeft(
+		radio: RunnerRadio,
+		rule: RunnerRule,
+	): Promise<string | null> {
+		const other = [...this.radios.values()].find(
+			(r) => r.id !== radio.id && r.ssid === radio.ssid,
+		);
+		return this.sendClear({
+			rule,
+			radio: radio.id,
+			partner: other?.id ?? null,
+			conn: radio.conn,
+		});
+	}
+
+	private async sendClear(
+		intent: Pick<SteerIntent, "radio" | "partner" | "conn"> & {
+			readonly rule: RunnerRule;
+		},
+	): Promise<string | null> {
 		const { actuator } = this.deps;
 		if (this.busy) return "operation-open";
 		const radio = this.radios.get(intent.radio);
@@ -686,7 +711,7 @@ export class SteerRunner {
 		radio: RunnerRadio,
 		station: Station,
 		s: Sample,
-		rule: SteerRule | "link-loss",
+		rule: RunnerRule,
 		blocked: () => string | null,
 	): Promise<string | null> {
 		const { actuator } = this.deps;
@@ -726,7 +751,7 @@ export class SteerRunner {
 	private opening(
 		radio: RunnerRadio,
 		station: Station,
-		rule: SteerRule | "link-loss",
+		rule: RunnerRule,
 		target: string | null,
 		from: Open["from"],
 	): Op {
@@ -972,12 +997,7 @@ export class SteerRunner {
 		const { policy, marks } = this.deps;
 		const boot = this.deps.boottimeMs();
 		if (boot !== undefined) {
-			if (ending === "cleared")
-				policy.cleared(
-					op.radio.id,
-					op.rule === "link-loss" ? null : op.rule,
-					boot,
-				);
+			if (ending === "cleared") policy.cleared(op.radio.id, op.rule, boot);
 			if (ending === "settled" && op.kind === "move")
 				policy.moved(op.radio.id, boot);
 		}

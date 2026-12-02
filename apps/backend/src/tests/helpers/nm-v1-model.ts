@@ -274,6 +274,8 @@ export class NmV1Model {
 	loseReply: ((call: MethodCall) => boolean) | null = null;
 	/** One-shot: the next call it matches is lost before NetworkManager sees it. */
 	dropCall: ((call: MethodCall) => boolean) | null = null;
+	/** Runs right before a call is handled. */
+	beforeEach: ((call: MethodCall) => void) | null = null;
 	afterEach: ((call: MethodCall) => void) | null = null;
 
 	private nextActive = 1;
@@ -587,6 +589,7 @@ export class NmV1Model {
 	}
 
 	private handleOne(m: Inbound): void {
+		this.beforeEach?.(m.call);
 		if (this.dropCall?.(m.call)) {
 			this.dropCall = null;
 			m.reject(
