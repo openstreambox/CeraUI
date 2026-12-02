@@ -116,7 +116,6 @@ const REWORDED_KEYS: readonly string[] = [
 // Japanese used the word for a mobile phone (携帯電話) for these cellular labels.
 const JA_CELLULAR_KEYS: readonly string[] = [
 	"network.sharing.policy.cellular",
-	"network.sharing.policy.cellularPriority",
 	"network.esim.confirm_disable",
 ];
 
