@@ -239,7 +239,9 @@ test("an exclusion reload is refused once a retiring uplink vanishes", async () 
 	const next = await read(true);
 	expect(next.routes.map(({ ifname }) => ifname)).toEqual([excluded, survivor]);
 	let displaceOnCheck = false;
-	let publishedAfterLoss: string | undefined;
+	// Every ruleset reloaded after the loss, not just the last (a rollback reloads too).
+	const publishedAfterLoss: string[] = [];
+	let flushes = 0;
 	const files = new Map<string, string>();
 	const applier = new UplinkSteeringApplier({
 		discoverRoutes: async () => [],
@@ -270,7 +272,7 @@ test("an exclusion reload is refused once a retiring uplink vanishes", async () 
 							args[0] === "reload" &&
 							!interfaces[retiring]
 						) {
-							publishedAfterLoss = files.get(SHARE_RULESET_PATH);
+							publishedAfterLoss.push(files.get(SHARE_RULESET_PATH) ?? "");
 						}
 						return "";
 					},
@@ -280,6 +282,7 @@ test("an exclusion reload is refused once a retiring uplink vanishes", async () 
 			),
 		deactivateSharing: async () => {},
 		flushConntrack: async () => {
+			flushes += 1;
 			throw new Error("test: excluded link flush refused");
 		},
 		setIpForwarding: async () => {},
@@ -288,6 +291,82 @@ test("an exclusion reload is refused once a retiring uplink vanishes", async () 
 	await applier.apply(undefined, previous);
 	displaceOnCheck = true;
 	await expect(applier.apply(previous, next)).rejects.toThrow();
+	// The guard refuses the reload itself: the exclusion's flush is never reached.
+	expect(flushes).toBe(0);
 	// No ruleset naming the vanished netdev goes live after it is gone.
-	expect(publishedAfterLoss ?? "").not.toContain(`oifname "${retiring}"`);
+	expect(
+		publishedAfterLoss.filter((rules) =>
+			rules.includes(`oifname "${retiring}"`),
+		),
+	).toEqual([]);
+});
+
+test("an exclusion reload names a renamed uplink by its current interface", async () => {
+	const zone = "ethxrenzone";
+	const oldName = "wlxrenold";
+	const newName = "wlxrennew";
+	const survivor = "ethxrensafe";
+	const wifiId = "wifi-mac:00:11:22:33:44:55";
+	const interfaces: Record<string, NetworkInterface> = {
+		[zone]: netif("10.42.0.1"),
+		[oldName]: netif("192.0.2.2"),
+		[survivor]: netif("198.51.100.2"),
+	};
+	const read = (exclude: boolean) =>
+		readReadySteeringState({
+			interfaces: () => interfaces,
+			health: () => [],
+			wifiIdentity: (ifname) =>
+				ifname === oldName || ifname === newName ? wifiId : undefined,
+			physicalIdentity: (ifname) => `port:${ifname}`,
+			markForIdentity: stableUplinkMark,
+			isBondCandidate: () => false,
+			isClientZone: (ifname) => ifname === zone,
+			planRoute: async (route) => ({
+				...route,
+				table: String(30_000 + ((route.mark >>> 8) & 0xffff)),
+				managed: true,
+			}),
+			policy: () => ({
+				...DEFAULT_SHARING_POLICY,
+				mode: exclude ? "wired-only" : "automatic",
+			}),
+		});
+	const published: string[] = [];
+	const reset: string[] = [];
+	const applier = new UplinkSteeringApplier({
+		discoverRoutes: async () => [],
+		ensureRoute: async (route) => ({ route, changed: false }),
+		rollbackRoute: async () => {},
+		removeRoute: async () => {},
+		applyRuleset: async (rules, _mode, current) => {
+			expect(current?.()).toBe(true);
+			published.push(rules);
+		},
+		deactivateSharing: async () => {},
+		flushConntrack: async () => {},
+		setIpForwarding: async () => {},
+		publishFlowsReset: ({ iface }) => {
+			reset.push(iface);
+		},
+	});
+	const previous = await read(false);
+	await applier.apply(undefined, previous);
+	// The radio comes back under a new name: same Wi-Fi identity, table and mark.
+	interfaces[newName] = interfaces[oldName] as NetworkInterface;
+	delete interfaces[oldName];
+	const next = await read(true);
+	expect(isDesiredSteeringStateCurrent(previous)).toBe(false);
+	expect(next.uplinks.map(({ ifname }) => ifname)).toEqual([survivor]);
+	expect(next.routes.find((r) => r.identity === wifiId)?.ifname).toBe(newName);
+	const before = published.length;
+	await applier.apply(previous, next);
+	const reloads = published.slice(before);
+	expect(reloads.some((rules) => rules.includes(`oifname "${newName}"`))).toBe(
+		true,
+	);
+	expect(reloads.some((rules) => rules.includes(`oifname "${oldName}"`))).toBe(
+		false,
+	);
+	expect(reset).toEqual([newName]);
 });
