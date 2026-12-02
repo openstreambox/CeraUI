@@ -23,7 +23,6 @@ import { Bluetooth, ChevronRight, CircleOff, LoaderCircle, Mic, Radar } from '@l
 
 import Badge from '$lib/components/custom/Badge.svelte';
 import InfoPopover from '$lib/components/custom/InfoPopover.svelte';
-import { RTL_SWITCH_THUMB } from '$lib/components/custom/rtl-switch';
 import { Button } from '$lib/components/ui/button';
 import { Switch } from '$lib/components/ui/switch';
 import {
@@ -241,7 +240,6 @@ async function openLiveSources(): Promise<void> {
 			{/if}
 			<Switch
 				aria-label={m["network.bluetooth.enableLabel"]()}
-				class={RTL_SWITCH_THUMB}
 				bind:checked={() => enabled, (next) => void toggleEnabled(next)}
 				data-testid="bluetooth-enable"
 				disabled={enableBusy}

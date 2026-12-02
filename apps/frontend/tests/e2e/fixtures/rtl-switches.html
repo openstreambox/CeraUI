@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+	<head>
+		<meta charset="UTF-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>RTL switch fixture</title>
+	</head>
+	<body>
+		<main></main>
+		<script type="module">
+			import { ensureNamespace, initLocale } from '@ceraui/i18n/svelte';
+			import { mount } from 'svelte';
+			import AsyncSwitch from '/src/lib/components/custom/async-switch.svelte';
+			import LabeledSwitch from '/src/lib/components/custom/LabeledSwitch.svelte';
+			import { Switch } from '/src/lib/components/ui/switch';
+			import '/src/app.css';
+
+			initLocale({ saved: 'ar' });
+			await ensureNamespace('network');
+			const target = document.querySelector('main');
+			for (const size of ['default', 'sm']) {
+				mount(Switch, { target, props: { checked: true, size, 'aria-label': `Switch ${size}` } });
+				mount(LabeledSwitch, { target, props: { checked: true, size, label: `LabeledSwitch ${size}` } });
+			}
+			mount(AsyncSwitch, {
+				target,
+				props: { checked: true, 'aria-label': 'AsyncSwitch', onCheckedChange: async () => {} },
+			});
+		</script>
+	</body>
+</html>

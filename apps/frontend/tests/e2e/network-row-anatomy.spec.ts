@@ -445,6 +445,29 @@ test('names stay whole across the destination at 320 and 390 px', async ({ authe
 	expect(violations).toEqual([]);
 });
 
+async function openPolicyAdvanced(page: Page): Promise<void> {
+	await page.getByTestId('sharing-policy-toggle').click();
+	await page.getByTestId('sharing-policy-advanced').locator(':scope > summary').click();
+}
+
+test('the French sharing policy label keeps its long word intact at 320 px', async ({ authedPage: page }) => {
+	await openNetwork(page, 'fr');
+	await openPolicyAdvanced(page);
+	await atWidth(page, 320);
+	const label = page.getByTestId('sharing-policy-order').getByText('Cellulaire', { exact: true });
+	await expect(label).toBeVisible();
+	const layout = await label.evaluate((element) => {
+		const range = document.createRange();
+		range.selectNodeContents(element);
+		const fragments = [...range.getClientRects()];
+		return {
+			lines: new Set(fragments.map((fragment) => fragment.top)).size,
+			fits: element.scrollWidth <= element.clientWidth + 1,
+		};
+	});
+	expect(layout).toEqual({ lines: 1, fits: true });
+});
+
 test('Tab follows the reading order of every row, wide and on a phone', async ({ authedPage: page }) => {
 	// Its three Tab walks took 22.4 to 29.9 s of the default 30 s on eight hosted runs, and a ninth timed out twice.
 	test.setTimeout(60_000);
@@ -475,7 +498,10 @@ test('a checked switch keeps its thumb inside the track in Arabic', async ({ aut
 	for (const theme of ['dark', 'light'] as const) {
 		await setTheme(page, theme);
 		await openNetwork(page, 'ar');
+		await openPolicyAdvanced(page);
 		await atWidth(page, 320);
+		await expect(page.getByTestId('sharing-policy-link-wlan0')).toBeChecked();
+		await expect(page.getByTestId('bluetooth-enable')).toBeChecked();
 		const { checked, out } = await page.evaluate(thumbsOutsideTracks);
 		expect(checked, theme).toBeGreaterThan(0);
 		violations.push(...out.map((v) => `${theme} ${v}`));
