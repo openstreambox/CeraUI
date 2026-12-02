@@ -271,6 +271,7 @@ let prevLive = false;
 let prevActiveLinks = 0;
 let prevCarrying: string | undefined;
 let primed = false;
+let pendingTransition: ReturnType<typeof setTimeout> | undefined;
 $effect(() => {
 	const live = isLive;
 	const links = activeLinkCount;
@@ -296,12 +297,16 @@ $effect(() => {
 	prevActiveLinks = links;
 	prevCarrying = seen;
 	if (message === undefined) return;
+	// Only a newer message replaces a pending one. A rerun with nothing to say
+	// (client traffic changing while not live, a link coming back) must not
+	// cancel "Streaming stopped" inside its debounce.
 	const next = message;
-	const id = setTimeout(() => {
+	clearTimeout(pendingTransition);
+	pendingTransition = setTimeout(() => {
 		announcedTransition = next;
 	}, TELEMETRY_ANNOUNCE_DEBOUNCE_MS);
-	return () => clearTimeout(id);
 });
+$effect(() => () => clearTimeout(pendingTransition));
 </script>
 {#if getStatus()?.phone_box}
 <div class="border-b px-4 py-2 text-sm" data-testid="phone-hud">{hud.isConnected && getStatus()?.carrying?.state==='streaming'?m['live.phone.badgeActive']():phoneState(hud.isConnected?getStatus()?.carrying?.state:undefined)==='ready'?m['live.phone.badgeReady']():m['live.phone.badgeChecking']()}</div>
@@ -469,12 +474,14 @@ $effect(() => {
 						</span>
 
 						{#if healthReason}
-							<!-- Capped at every width: the verdict cluster does not shrink, so an
-							     uncapped reason would take the bitrate's and the links' room.
-							     The full text stays in the title and in the details sheet. -->
+							<!-- Capped at every width, so an uncapped reason never takes the
+							     bitrate's and the links' room. Below `sm` it stretches to the
+							     verdict's column instead of keeping its own width, so when the
+							     verdict shrinks at 320 px the reason shrinks with it. The full
+							     text stays in the title and in the details sheet. -->
 							<span
 								data-testid="stream-health-reason"
-								class="text-muted-foreground max-w-[9rem] min-w-0 truncate text-[0.7rem] leading-tight font-medium lg:max-w-[14rem]"
+								class="text-muted-foreground max-w-[9rem] min-w-0 self-stretch truncate text-[0.7rem] leading-tight font-medium sm:self-auto lg:max-w-[14rem]"
 								title={healthReasonText}
 							>
 								{healthReasonText}

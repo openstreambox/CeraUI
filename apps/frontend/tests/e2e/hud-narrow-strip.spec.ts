@@ -183,13 +183,15 @@ async function measure(page: Page) {
 			lifecycleText: q('[id$="-lifecycle"]')?.textContent?.trim() ?? "",
 			health: box(q('[data-testid="stream-health"]')),
 			reason: box(q('[data-testid="stream-health-reason"]')),
+			verdict: box(q('[data-testid="stream-verdict"]')),
 			bitrate: { ...box(bitrate), clientWidth: bitrate.clientWidth, scrollWidth: bitrate.scrollWidth },
 			bitrateText: text,
 			temp: { ...box(temp), text: temp.textContent ?? "" },
 			links: linksBox,
 			total: links?.children.length ?? 0,
-			// Only the first row shows; a badge that wrapped is clipped away.
-			badges: all.filter((b) => linksBox != null && b.top < linksBox.bottom - 1 && b.bottom > linksBox.top),
+			// Only the first row shows; a badge that wrapped is clipped away. A badge
+			// counts only when it sits wholly inside the links box, top to bottom.
+			badges: all.filter((b) => linksBox != null && b.top >= linksBox.top - 1 && b.bottom <= linksBox.bottom + 1),
 		};
 	});
 }
@@ -217,6 +219,12 @@ function expectFits(g: Geometry, at: string, links = LINKS) {
 				(g.bitrate.left ?? 0) + TOL,
 			);
 		}
+	}
+	if (g.reason) {
+		// The reason shrinks with the verdict; it never spills past it.
+		expect(g.reason.right, `health reason stays inside the verdict (${at})`).toBeLessThanOrEqual(
+			(g.verdict?.right ?? 0) + TOL,
+		);
 	}
 	expect(g.bitrate.scrollWidth, `bitrate is not clipped (${at})`).toBeLessThanOrEqual(g.bitrate.clientWidth + TOL);
 	expect(g.bitrateText.right, `bitrate text fits its box (${at})`).toBeLessThanOrEqual((g.bitrate.right ?? 0) + TOL);
@@ -337,6 +345,35 @@ for (const c of CASES) {
 				if (c.width >= 640 && next !== "throttled") {
 					expect(g.badges.length, `at least one link badge shows (${at})`).toBeGreaterThan(0);
 				}
+			}
+		}
+
+		// Phone widths: the long reason under every lead badge, live and not. At
+		// 320 px the verdict has to shrink, and the reason has to shrink with it
+		// instead of keeping its 9rem cap across the bitrate.
+		if (c.width < 640) {
+			for (const live of [false, true]) {
+				for (const carrying of ["idle", "streaming", "unknown"] as const) {
+					await apply({ form: "short", carrying, live });
+					const g = await measure(page);
+					const at = `${name}, ${live ? "live" : "idle encoder"}, long reason, client traffic ${carrying}`;
+					expect(g.reason, `health reason renders (${at})`).not.toBeNull();
+					expectFits(g, at);
+				}
+			}
+			// At 320 px live, the strip has only a few pixels to spare beside the
+			// reason; a wider font or the stale clock icon uses them up. Widen the
+			// bitrate by 16 px so the verdict must shrink: the reason follows it.
+			if (c.width === 320) {
+				await apply({ form: "short", carrying: "streaming", live: true });
+				const wider = await page.addStyleTag({
+					content: '[data-testid="hud-bitrate"] { padding-inline-start: 16px; }',
+				});
+				const at = `${name}, live, long reason, bitrate 16 px wider`;
+				const g = await measure(page);
+				expect(g.reason?.width ?? 0, `the reason gives up width (${at})`).toBeLessThan(144);
+				expectFits(g, at);
+				await wider.evaluate((el) => el.remove());
 			}
 		}
 

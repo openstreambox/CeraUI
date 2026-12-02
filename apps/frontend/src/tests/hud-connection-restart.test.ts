@@ -23,6 +23,7 @@ vi.mock("$lib/rpc/subscriptions.svelte", async () => {
 		getStatus: () => ({
 			connection_restarting: state.restarting,
 			stream_reconnect: state.reconnect,
+			carrying: state.carrying ? { state: state.carrying } : undefined,
 		}),
 	};
 });
@@ -180,6 +181,30 @@ describe("the HUD during a supervised connection restart", () => {
 			{ timeout: 3000 },
 		);
 		expect(leadBadge()).toBe(m["hud.idle"]());
+	});
+
+	it("keeps 'Streaming stopped' when client traffic changes right after Stop", async () => {
+		vi.useFakeTimers();
+		try {
+			hudRestart.streaming = true;
+			hudRestart.carrying = "streaming";
+			render(HudBar);
+			flushSync();
+			await vi.advanceTimersByTimeAsync(2000);
+			hudRestart.streaming = false;
+			flushSync();
+			// The box reports its client traffic a moment later, inside the
+			// announcement's debounce.
+			await vi.advanceTimersByTimeAsync(500);
+			hudRestart.carrying = "idle";
+			flushSync();
+			await vi.advanceTimersByTimeAsync(2000);
+			expect(screen.getByTestId("hud-transition-status").textContent).toBe(
+				m["hud.announceStreamStopped"](),
+			);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("shows live again once the new session runs", () => {

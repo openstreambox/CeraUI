@@ -787,6 +787,9 @@ describe("HudBar strip — narrow widths keep the verdict and the bitrate apart"
 
 		const classes = classesOf(screen.getByTestId("stream-health-reason"));
 		expect(classes).toContain("max-w-[9rem]");
+		// Below `sm` it takes the verdict column's width, so it shrinks with it.
+		expect(classes).toContain("self-stretch");
+		expect(classes).toContain("sm:self-auto");
 		expect(classes).toContain("truncate");
 		expect(classes).not.toContain("sm:max-w-none");
 	});
