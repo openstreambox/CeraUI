@@ -2,13 +2,12 @@
 import { m, resolveMessageKey } from '@ceraui/i18n/svelte';
 import type { LinkTelemetryEntry, LinkTelemetryMessage, Modem } from '@ceraui/rpc/schemas';
 import { Radio } from '@lucide/svelte';
-import Badge from '$lib/components/custom/Badge.svelte';
 import InfoPopover from '$lib/components/custom/InfoPopover.svelte';
 import LinkBadge from '$lib/components/custom/LinkBadge.svelte';
 import LinkCarryingNote from '$lib/components/custom/LinkCarryingNote.svelte';
-import LinkStandbyBadge from '$lib/components/custom/LinkStandbyBadge.svelte';
+import LinkRates from '$lib/components/custom/LinkRates.svelte';
 import LinkTelemetry from '$lib/components/custom/LinkTelemetry.svelte';
-import { aggregateBondBandwidth, linkUpKbps } from '$lib/helpers/bond-bandwidth';
+import { aggregateBondBandwidth } from '$lib/helpers/bond-bandwidth';
 import { formatThroughput } from '$lib/helpers/network-speed';
 import { getStalenessState } from '$lib/helpers/staleness';
 import { linkSharePercent } from '$lib/streaming/link-standby';
@@ -192,18 +191,10 @@ const totalStale = $derived(
 								{m["network.view.noSimLink"]()}
 							</span>
 						{/if}
-						<!-- per-link throughput (Task 18); a link kept in reserve moves only
-						     keepalives and ACKs, which round to "0 kbps" -->
-						{#if link.isStandby}
-							<LinkStandbyBadge class="min-w-[9ch] justify-center" iface={link.id} />
-						{:else}
-							<Badge
-								variant="speed"
-								class="min-w-[9ch] shrink-0 justify-end"
-								kbps={linkUpKbps(link)}
-								stale={link.isStale}
-							/>
-						{/if}
+						<!-- per-link throughput (Task 18): the interface's own rate, then the
+						     stream's rate or Standby. A link kept in reserve can still carry
+						     other traffic (devices on the hotspot, a relay). -->
+						<LinkRates {link} />
 
 						<!-- per-link srtla telemetry: RTT / NAK / share / headroom (Task 22) — rides
 						     the same row via a left divider, at reduced size (Task 19). -->

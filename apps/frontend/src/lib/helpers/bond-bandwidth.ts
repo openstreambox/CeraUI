@@ -17,7 +17,9 @@ import type { LinkSignal } from "$lib/types/hud";
  * traffic. `throughputKbps` remains the fallback for a backend that does not
  * report per-second rates.
  */
-export function linkUpKbps(link: LinkSignal): number {
+export function linkUpKbps(
+	link: Pick<LinkSignal, "rateTxKbps" | "throughputKbps">,
+): number {
 	return link.rateTxKbps ?? link.throughputKbps ?? 0;
 }
 
