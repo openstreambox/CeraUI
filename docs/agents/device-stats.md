@@ -16,7 +16,7 @@ additive-optional signals** shipped on top of that lock: `memory`, `cpuFreq`,
 
 | Signal | Description |
 |--------|-------------|
-| `disk` | Used/total bytes on `/data` + media type (SSD/HDD/eMMC/unknown) |
+| `disk` | Used/total bytes on `/data` + media type (SSD/HDD/eMMC/SD/unknown; an `mmcblk` device is SD or eMMC by its `/sys/block/<dev>/device/type`, unknown without it) |
 | `cpuLoad1` | 1-minute load average |
 | `socTemp` | SoC temperature (wired from `sensors.ts` — no second `/sys/class/thermal` read) |
 | `ifaceRxTx` | Per-interface RX/TX byte counters |
