@@ -429,6 +429,11 @@ export async function publishSrtlaBond(
 				...writerDeps,
 				captureAdapterProof:
 					writerDeps.captureAdapterProof ?? adapterCaptureHook(),
+				onReplaced: () => {
+					writerDeps.onReplaced?.();
+					noteBondRowsInDoubt();
+					requestBondReread();
+				},
 				prepareEntries: async (submitted) => {
 					const prepared =
 						(await writerDeps.prepareEntries?.(submitted)) ?? submitted;
