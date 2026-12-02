@@ -3,6 +3,7 @@ import {
 	cpSync,
 	mkdirSync,
 	mkdtempSync,
+	realpathSync,
 	rmSync,
 	symlinkSync,
 	writeFileSync,
@@ -18,7 +19,8 @@ const packageRoot = join(import.meta.dir, "..");
 async function withCatalogs(
 	run: (root: string, compile: () => Bun.SyncSubprocess<"pipe", "pipe">) => Promise<void> | void,
 ) {
-	const root = mkdtempSync(join(tmpdir(), "ceraui-catalog-overlay-"));
+	const checkout = mkdtempSync(join(tmpdir(), "ceraui-catalog-overlay-"));
+	const root = join(checkout, "packages", "i18n");
 	try {
 		cpSync(join(packageRoot, "scripts"), join(root, "scripts"), { recursive: true });
 		cpSync(join(packageRoot, "project.inlang"), join(root, "project.inlang"), { recursive: true });
@@ -39,7 +41,7 @@ async function withCatalogs(
 			}),
 		);
 	} finally {
-		rmSync(root, { recursive: true, force: true });
+		rmSync(checkout, { recursive: true, force: true });
 	}
 }
 
@@ -106,5 +108,35 @@ test("rejects a key declared in both layers", async () => {
 		const result = compile();
 		expect(result.exitCode).not.toBe(0);
 		expect(result.stderr.toString()).toMatch(/messages-osb\/en\.json.*base\.label.*messages\/en\.json/);
+	});
+});
+
+test("a copied stage resolves the cache inside the copied checkout", async () => {
+	await withCatalogs((root) => {
+		const checkout = join(root, "../..");
+		const copy = mkdtempSync(join(tmpdir(), "ceraui-catalog-copy-"));
+		const stage = (pkg: string): string => {
+			const result = Bun.spawnSync(
+				[
+					process.execPath,
+					"-e",
+					'import { stageCatalogs } from "./scripts/stage-catalogs.ts"; console.log(stageCatalogs());',
+				],
+				{ cwd: pkg, stdout: "pipe", stderr: "pipe" },
+			);
+			expect(result.exitCode, result.stderr.toString()).toBe(0);
+			return result.stdout.toString().trim();
+		};
+		try {
+			stage(root);
+			cpSync(checkout, copy, { recursive: true, verbatimSymlinks: true });
+			const copiedPackage = join(copy, "packages", "i18n");
+			const stagedProject = stage(copiedPackage);
+			expect(realpathSync(join(stagedProject, "cache"))).toBe(
+				realpathSync(join(copiedPackage, "project.inlang", "cache")),
+			);
+		} finally {
+			rmSync(copy, { recursive: true, force: true });
+		}
 	});
 });

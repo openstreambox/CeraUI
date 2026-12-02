@@ -8,11 +8,11 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 
 import { PACKAGE_ROOT, readMergedCatalogs } from "./catalog-overlay.js";
 
-const buildRoot = join(PACKAGE_ROOT, ".catalog-build");
+const buildRoot = join(PACKAGE_ROOT, "../../.build-cache/i18n-catalog");
 export const SOURCE_PARAGLIDE_PROJECT = join(PACKAGE_ROOT, "project.inlang");
 export const STAGED_PARAGLIDE_PROJECT = join(buildRoot, "project.inlang");
 
@@ -38,7 +38,11 @@ export function stageCatalogs(): string {
 	const cache = join(SOURCE_PARAGLIDE_PROJECT, "cache");
 	mkdirSync(cache, { recursive: true });
 	try {
-		symlinkSync(cache, join(STAGED_PARAGLIDE_PROJECT, "cache"), "junction");
+		symlinkSync(
+			relative(STAGED_PARAGLIDE_PROJECT, cache),
+			join(STAGED_PARAGLIDE_PROJECT, "cache"),
+			"dir",
+		);
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
 	}
