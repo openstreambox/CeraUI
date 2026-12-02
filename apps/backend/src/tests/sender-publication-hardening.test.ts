@@ -94,8 +94,18 @@ function expectOneDocumentPerGeneration(documents: readonly SidecarDocument[]) {
 	}
 }
 
-const notStreaming = { isStreaming: async () => false, retryDelayMs: 0 };
-const streaming = { isStreaming: async () => true, retryDelayMs: 0 };
+// The rows here are synthetic: no netdev holds them, so none can be replaced.
+const syntheticBond = Object.assign(() => true, { rows: () => true });
+const notStreaming = {
+	isStreaming: async () => false,
+	retryDelayMs: 0,
+	current: syntheticBond,
+};
+const streaming = {
+	isStreaming: async () => true,
+	retryDelayMs: 0,
+	current: syntheticBond,
+};
 
 // Timeouts and failed deliveries are expected here; keep the run quiet.
 let quiet: Mock<(...args: unknown[]) => unknown>[] = [];
@@ -491,7 +501,12 @@ describe("publication order", () => {
 			c = link("eth2", "192.0.2.3");
 		const pa = publishSrtlaBond(a, deps, notStreaming);
 		const pb = publishSrtlaBond(b, deps, notStreaming);
-		const pc = publishSrtlaBond(c, deps, notStreaming);
+		// c's own check: the record must carry this one, not another caller's.
+		let cCurrent = true;
+		const pc = publishSrtlaBond(c, deps, {
+			...notStreaming,
+			current: Object.assign(() => cCurrent, { rows: () => cCurrent }),
+		});
 		await Bun.sleep(5);
 		release.resolve();
 		const [ra, rb, rc] = await Promise.all([pa, pb, pc]);
@@ -499,7 +514,16 @@ describe("publication order", () => {
 		// b was superseded by c while waiting: both answer with c's receipt.
 		expect(rb).toBe(rc);
 		expect(rc).toMatchObject({ ok: true, generation: 2 });
-		expect(getLastPublishedBond()).toEqual({ entries: c, publication: rc });
+		// The record keeps the bond check of the rows it published.
+		const record = getLastPublishedBond();
+		expect(record).toEqual({
+			entries: c,
+			publication: rc,
+			current: expect.any(Function),
+		});
+		expect(record?.current?.()).toBe(true);
+		cCurrent = false;
+		expect(record?.current?.()).toBe(false);
 		expect(fs.files.get(IPS)).toBe("192.0.2.3");
 	});
 
