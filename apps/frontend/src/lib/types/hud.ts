@@ -73,6 +73,13 @@ export interface LinkSignal {
 	 */
 	isStandby?: boolean;
 	/**
+	 * The stream's own measured rate on this link in kbps, from the sender's
+	 * fresh rows (`$lib/streaming/link-traffic`). Only while streaming; absent
+	 * when the sender reports no rate for the link. `rateTxKbps` below counts
+	 * everything the interface sends, the stream included.
+	 */
+	streamKbps?: number;
+	/**
 	 * Stream-gated throughput in kbps — zeroed while idle so the HUD never
 	 * persists a bitrate from the last session (Live-Data Discipline, T6).
 	 */

@@ -38,6 +38,14 @@ see the host's interfaces; inject counters with `spyOn`. The published
 `NetifState` carries `tx_bps`/`rx_bps` and its diff compares them, so a link
 that only starts or stops receiving traffic also broadcasts.
 
+**Translated modem.** When an IPv6-only modem bonds through the image's IPv4
+translator, `netIfBuildMsg` projects the translator's address (and legacy `tp`)
+onto the modem's row, but `tx_bps`/`rx_bps` stay the modem's own: translated
+IPv4 and native IPv6 both leave through the modem, so its counters include the
+stream whichever path the sender binds. The translator's counters see only the
+IPv4 part and would read idle beside a native IPv6 stream. Coverage:
+`modules/network/clat-translation.test.ts`.
+
 These are kernel counters, so they are meaningful whether or not a stream is
 running — that is the point. This does NOT relax the Live-Data Discipline rule
 for stream telemetry: the HUD's stream-gated `throughputKbps` is unchanged, and

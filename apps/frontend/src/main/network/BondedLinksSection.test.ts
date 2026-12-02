@@ -472,6 +472,78 @@ describe("BondedLinksSection: share, headroom and standby", () => {
 		).toBeNull();
 	});
 
+	it("keeps the interface's own rate beside Standby and the stream's rate", () => {
+		setLocale("en");
+		const links = [
+			{ ...linkFor("eth0", 0), rateTxKbps: 2790, streamKbps: 2663 },
+			{
+				...linkFor("usb0", 1),
+				rateTxKbps: 230,
+				isStandby: true,
+				streamKbps: 26,
+			},
+		];
+		const { container } = render(BondedLinksSection, {
+			props: {
+				links,
+				modemEntries: [],
+				linkTelemetry: telemetry,
+				streaming: true,
+			},
+		});
+		const text = (card: HTMLElement, id: string) =>
+			(card.querySelector(`[data-testid="${id}"]`)?.textContent ?? "")
+				.replace(/\s+/g, " ")
+				.trim();
+		const eth = cardFor(container, "eth0");
+		expect(text(eth, "link-all-traffic")).toBe("All traffic 2.8 Mbps");
+		expect(text(eth, "link-stream")).toBe("Stream 2.7 Mbps");
+		const modem = cardFor(container, "usb0");
+		expect(text(modem, "link-all-traffic")).toBe("All traffic 230 kbps");
+		expect(text(modem, "link-standby")).toBe("Standby");
+		expect(modem.querySelector('[data-testid="link-stream"]')).toBeNull();
+	});
+
+	it("shows the interface's rate alone without a stream", () => {
+		setLocale("en");
+		const { container } = render(BondedLinksSection, {
+			props: {
+				links: [{ ...linkFor("usb0", 0), rateTxKbps: 3100 }],
+				modemEntries: [],
+				linkTelemetry: null,
+			},
+		});
+		const card = cardFor(container, "usb0");
+		expect(
+			card.querySelector('[data-testid="link-all-traffic"]')?.textContent,
+		).toContain("3.1 Mbps");
+		expect(card.querySelector('[data-testid="link-stream"]')).toBeNull();
+		expect(card.querySelector('[data-testid="link-standby"]')).toBeNull();
+	});
+
+	it("shows no number, not the stream-gated value, without a measured interface rate", () => {
+		setLocale("en");
+		const { container } = render(BondedLinksSection, {
+			props: {
+				links: [
+					{ ...linkFor("usb0", 0), rateTxKbps: null, throughputKbps: 1800 },
+				],
+				modemEntries: [],
+				linkTelemetry: null,
+			},
+		});
+		const card = cardFor(container, "usb0");
+		const allTraffic = card
+			.querySelector('[data-testid="link-all-traffic"]')
+			?.textContent?.replace(/\s+/g, " ")
+			.trim();
+		expect(allTraffic).toBe("All traffic —");
+		expect(
+			container.querySelector('[data-testid="total-bandwidth-up"]')
+				?.textContent,
+		).not.toMatch(/\d/);
+	});
+
 	it("joins a CLAT translator's row to its modem's card, a native row first", () => {
 		setLocale("en");
 		const clat = {

@@ -906,7 +906,7 @@
 	"network.view.staleHint": "No se recibió actualización recientemente",
 	"network.view.telemetry": "Telemetría de enlace",
 	"network.view.telemetryLoading": "Cargando telemetría de enlaces…",
-	"network.view.totalBandwidth": "Ancho de banda total",
+	"network.view.totalBandwidth": "Todo el tráfico",
 	"network.view.wifi": "WiFi",
 	"network.view.wiredDisableBody": "Esto solo quita el enlace del grupo de agregación. La interfaz sigue conectada: la administración del dispositivo, SSH y el acceso a la LAN siguen funcionando. Si hay una transmisión en curso, se reduce su ancho de banda disponible.",
 	"network.view.wiredDisableTitle": "¿Excluir Ethernet de la agregación?",

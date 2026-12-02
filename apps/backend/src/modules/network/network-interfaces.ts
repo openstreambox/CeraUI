@@ -1917,8 +1917,10 @@ export function netIfBuildMsg() {
 		);
 		parent.enabled = isBondCandidate(name, int);
 		parent.tp = int.tp;
-		if (int.tx_bps !== undefined) parent.tx_bps = int.tx_bps;
-		if (int.rx_bps !== undefined) parent.rx_bps = int.rx_bps;
+		// tx_bps and rx_bps stay the modem's own: everything leaves through it,
+		// the translated IPv4 and native IPv6 alike, so its rate includes the
+		// stream whichever path the sender takes. The translator's counters see
+		// only the IPv4 part and would read idle beside a native IPv6 stream.
 	}
 	applyDongleProjection(m);
 	applyRouterCellularProjection(m);
