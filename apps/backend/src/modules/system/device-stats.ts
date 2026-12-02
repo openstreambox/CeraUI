@@ -305,12 +305,34 @@ function parseRaucStatus(
 	if (parsed === null || typeof parsed !== "object") return null;
 	const obj = parsed as Record<string, unknown>;
 	if (typeof obj.booted === "string" && obj.booted !== "") {
-		return { slot: obj.booted, booted: true };
+		return {
+			slot: obj.booted,
+			booted: confirmsBootedSlot(obj.slots, obj.booted),
+		};
 	}
 	if (typeof obj.boot_primary === "string" && obj.boot_primary !== "") {
 		return { slot: obj.boot_primary, booted: false };
 	}
 	return null;
+}
+
+/** RAUC's top-level identifier can be a slot name or its bootloader name. */
+function confirmsBootedSlot(slots: unknown, identifier: string): boolean {
+	if (!Array.isArray(slots) || identifier.trim() === "") return false;
+	let confirmed = false;
+	for (const entry of slots as unknown[]) {
+		if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+		for (const [name, rawSlot] of Object.entries(entry)) {
+			if (!rawSlot || typeof rawSlot !== "object") continue;
+			const slot = rawSlot as Record<string, unknown>;
+			if (slot.state !== "booted") continue;
+			if (confirmed || (name !== identifier && slot.bootname !== identifier)) {
+				return false;
+			}
+			confirmed = true;
+		}
+	}
+	return confirmed;
 }
 
 // ─── degradation logging ────────────────────────────────────────────────────

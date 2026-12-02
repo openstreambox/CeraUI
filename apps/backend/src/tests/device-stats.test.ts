@@ -79,10 +79,15 @@ function makeDeps(opts: StubOpts = {}): {
 
 const DF_OK =
 	"        Used         Size Source\n   536870912  10737418240 /dev/mmcblk0p2\n";
-const RAUC_OK = JSON.stringify({
+const RAUC_STATUS = {
 	booted: "rootfs.0",
 	boot_primary: "rootfs.0",
-});
+	slots: [
+		{ "rootfs.0": { bootname: "A", state: "booted" } },
+		{ "rootfs.1": { bootname: "B", state: "inactive" } },
+	],
+};
+const RAUC_OK = JSON.stringify(RAUC_STATUS);
 // 4 GiB total / 3 GiB available / 1 GiB swap, all free. Used percent is the
 // collector's own derivation: (4194304 − 3145728) / 4194304 × 100 = 25.
 const MEMINFO =
@@ -511,6 +516,20 @@ describe("collectDeviceStats — graceful degradation (no crash)", () => {
 			(await collectDeviceStats(deps, createDeviceStatsState())).raucSlot,
 		).toBe("rootfs.1");
 		expect(execCalls.filter(({ file }) => file === "rauc")).toHaveLength(6);
+	});
+
+	test("a contradictory boot identifier cannot poison the RAUC cache", async () => {
+		const exec = {
+			rauc: { stdout: JSON.stringify({ ...RAUC_STATUS, booted: "B" }) },
+		};
+		const { deps, execCalls } = makeDeps({ exec });
+		const state = createDeviceStatsState();
+		await collectDeviceStats(deps, state);
+
+		exec.rauc.stdout = JSON.stringify({ ...RAUC_STATUS, booted: "A" });
+		expect((await collectDeviceStats(deps, state)).raucSlot).toBe("A");
+		expect((await collectDeviceStats(deps, state)).raucSlot).toBe("A");
+		expect(execCalls.filter(({ file }) => file === "rauc")).toHaveLength(2);
 	});
 
 	test("rauc binary absent → raucSlot 'unavailable', other signals still collected", async () => {
