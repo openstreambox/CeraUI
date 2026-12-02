@@ -538,7 +538,8 @@ async function collectRaucSlot(
 	);
 	// The boot target can change in place. Only the running slot lasts until reboot.
 	if (status?.booted) {
-		(state.bootedRaucSlots ??= new WeakMap()).set(deps, status.slot);
+		state.bootedRaucSlots ??= new WeakMap();
+		state.bootedRaucSlots.set(deps, status.slot);
 	}
 	return status?.slot ?? "unavailable";
 }
