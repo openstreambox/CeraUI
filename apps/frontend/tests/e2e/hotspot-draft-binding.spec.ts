@@ -53,11 +53,17 @@ for (const change of ['status patch', 'incarnation rotation'] as const) {
 			await expect(dialog.locator('#hotspot-password')).toBeVisible();
 		} else {
 			await pageRpc.call(['dev', 'rebindWifi'], { device });
+			await expect(dialog).toBeHidden();
+			await expect(page.getByTestId('hotspot-radio-lost')).toBeVisible();
+
+			await page.getByTestId('open-hotspot-dialog').click();
+			await page.getByTestId(`hotspot-radio-${device}`).click();
+			await network.openHotspotGate();
+			await expect(gate).toHaveAttribute('data-device', device);
 			await expect(name).toHaveValue(storedName);
 			await expect(password).toHaveValue(storedPassword);
 			await expect(gate.getByRole('checkbox')).not.toBeChecked();
 			await expect(gate.getByTestId('hotspot-confirm-activate')).toBeDisabled();
-			await expect(gate.getByTestId('hotspot-confirm-radio-changed')).toBeVisible();
 		}
 	});
 }
