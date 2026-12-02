@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import {
+	SILENT_SECONDS,
+	silentLink,
+} from "../../../tests/helpers/silent-link-07eb56f.ts";
+import {
 	DEFAULT_SEARCH_POLICY,
 	type SignalSample,
 	signalSlope,
@@ -15,7 +19,11 @@ import {
 	type SteerRadio,
 	type SteerWorld,
 } from "./steer-policy.ts";
-import type { DeadTrigger } from "./steer-receipt.ts";
+import {
+	type DeadTrigger,
+	deadWhileAssociated,
+	ReportHistory,
+} from "./steer-receipt.ts";
 
 const NET: SteerNetwork = {
 	ssid: new TextEncoder().encode("venue"),
@@ -103,7 +111,7 @@ const trigger = (iface: string): DeadTrigger => ({
 	session: "s",
 	sampledMs: 1,
 	membership: new Map(),
-	sent: 0,
+	sent: new Map(),
 	iface,
 });
 const dead = (r: SteerRadio): SteerRadio => ({ ...r, dead: trigger(r.iface) });
@@ -630,6 +638,90 @@ describe("rescue (G16a, G48)", () => {
 		expect(run(p, pair, 0, NOW + 9_000)).toBeNull();
 		expect(run(p, pair, 0, NOW + 10_000)).toMatchObject({ rule: "rescue" });
 	});
+	describe("on a link the sender gave up on", () => {
+		const replay = (aps: (s: number) => SteerRadio["aps"]) => {
+			const p = new SteerPolicy();
+			const history = new ReportHistory();
+			const out: [number, SteerIntent][] = [];
+			for (let s = 0; s < SILENT_SECONDS; s++) {
+				const now = NOW + s * 1000;
+				history.add({
+					session: "s",
+					sampledMs: now,
+					links: [
+						{ ip: "192.0.2.5", gateAgeMs: 1000, ...silentLink("wlan-a", s) },
+						{
+							...silentLink("wlan-b", 0),
+							ip: "192.0.2.6",
+							gateAgeMs: 600_000,
+							sent: 100 * s,
+							acked: 100 * s,
+							settled: 100 * s,
+						},
+					],
+				});
+				const { intent } = p.decide(
+					world(
+						[
+							locked("a", X, {
+								aps: aps(s),
+								dead: deadWhileAssociated(history, "wlan-a", now),
+							}),
+							locked("b", Y),
+						],
+						{ now },
+					),
+				);
+				if (intent !== null) out.push([s, intent]);
+			}
+			return out;
+		};
+		test("an access point that turns up at second 8 is taken", () => {
+			const out = replay((s) =>
+				seen(NOW + s * 1000, s < 8 ? { [X]: 80 } : { [X]: 80, [Z]: 60 }),
+			);
+			expect(out[0]?.[0]).toBe(8);
+			expect(out[0]?.[1]).toMatchObject({
+				rule: "rescue",
+				op: "move",
+				target: Z,
+			});
+		});
+		test("with none, its lock is cleared 10 s after it first read dead", () => {
+			const out = replay((s) => seen(NOW + s * 1000, { [X]: 80 }));
+			expect(out[0]?.[0]).toBe(11);
+			expect(out[0]?.[1]).toMatchObject({
+				rule: "rescue",
+				op: "clear",
+				radio: "a",
+			});
+		});
+	});
+	test("both dead while a modem delivers: one at a time, each once in 10 s", () => {
+		const p = new SteerPolicy();
+		const pair = [
+			dead(locked("a", X, { aps: APS })),
+			dead(locked("b", Y, { aps: APS })),
+		];
+		const sent: [number, string | undefined][] = [];
+		for (let s = 0; s < 30; s++) {
+			const now = NOW + s * 1000;
+			const i = p.decide(
+				world(later(pair, now), { now, thirdLinkDelivers: true }),
+			).intent;
+			if (i === null) continue;
+			expect(i).toMatchObject({ rule: "rescue", op: "move" });
+			p.sent(i, now);
+			sent.push([s, i.radio]);
+		}
+		for (const radio of ["a", "b"]) {
+			const at = sent.filter(([, r]) => r === radio).map(([s]) => s);
+			expect(at).toHaveLength(3);
+			for (let i = 1; i < at.length; i++)
+				expect((at[i] ?? 0) - (at[i - 1] ?? 0)).toBeGreaterThanOrEqual(10);
+		}
+		expect(new Set(sent.map(([s]) => s)).size).toBe(sent.length);
+	});
 	test("idle or unknown stream: no rescue", () => {
 		const pair = [dead(locked("a", X, { aps: APS })), locked("b", Y)];
 		for (const stream of ["idle", "unavailable"] as const)
@@ -653,7 +745,7 @@ describe("probe (G18)", () => {
 		session: "s",
 		sampledMs: 1,
 		membership: new Map(),
-		sent: 0,
+		sent: new Map(),
 		sinceMs: 0,
 	};
 	const shared = () => [

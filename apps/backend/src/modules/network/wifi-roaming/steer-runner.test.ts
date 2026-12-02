@@ -1424,22 +1424,37 @@ describe("what a request stands on", () => {
 			const r = await streaming();
 			r.receipt = { ok: false, reason: "settled" };
 			await r.offer({ ...moveOf(r), ...more });
-			expect(r.fences).toMatchObject([{ kind }]);
+			expect(r.fences).toMatchObject([
+				kind === "probe" ? { kind, mover: "wlan0" } : { kind },
+			]);
 			expect(r.writes("wlan0")).toEqual([X]);
 			const s = new Rig(O, Y);
 			s.stream = { state: "streaming", epoch: 1 };
 			s.receipt = { ok: false, reason: "settled" };
 			await s.offer({
-				...s.intent("rescue", "lock", "wlan0", O),
+				...s.intent("rescue", "lock", "wlan0", O, { mover: "wlan1" }),
 				...more,
 			});
 			expect(s.fences).toMatchObject([
 				kind === "rescue"
 					? { kind: "rescue-setup", partner: "wlan0" }
-					: { kind: "probe" },
+					: { kind: "probe", mover: "wlan1" },
 			]);
 			expect(s.writes("wlan0")).toEqual([O]);
 		}
+	});
+
+	test("a probe whose radio is gone does not lock its partner", async () => {
+		const r = new Rig(O, Y);
+		r.stream = { state: "streaming", epoch: 1 };
+		await r.offer(
+			r.intent("probe", "lock", "wlan0", O, {
+				mover: "gone",
+				outage: { sinceMs: 5 } as never,
+			}),
+		);
+		expect(r.why()).toEqual(["radio-gone"]);
+		expect(r.writes("wlan0")).toEqual([]);
 	});
 
 	test("no planned move while a link is not confirmed back; a rescue goes", async () => {

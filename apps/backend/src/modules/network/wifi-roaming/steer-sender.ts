@@ -56,6 +56,8 @@ export type FenceBasis =
 			kind: "probe";
 			epoch: number;
 			outage: Trigger & Readonly<{ sinceMs: number }>;
+			/** The interface of the radio the probe moves. */
+			mover: string;
 	  }>;
 
 export type SendRefusal = FenceRefusal | "stream-started" | "stream-changed";
@@ -159,7 +161,7 @@ export class SteerSender {
 					lists,
 				);
 			case "probe":
-				return probeFence(basis.outage, this.history, now, lists);
+				return probeFence(basis.outage, basis.mover, this.history, now, lists);
 		}
 	}
 }

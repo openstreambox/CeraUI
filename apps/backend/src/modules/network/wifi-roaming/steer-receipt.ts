@@ -26,6 +26,8 @@ export const RATE_MEDIAN_MS = 60_000;
 export const RATE_FLOOR = 0.5;
 export const DEAD_MS = 2_000;
 export const DEAD_SENT = 10;
+/** A link new to the report has this long to register for the first time. */
+export const REGISTER_MS = 10_000;
 export const OUTAGE_MS = 3_000;
 export const OUTAGE_SENT = 30;
 /** The sender samples once a second; a span may miss its length by this. */
@@ -42,6 +44,8 @@ export type SteerLink = Readonly<{
 	/** The interface the link leaves from, `null` when the sender names none. */
 	iface: string | null;
 	ip: string | null;
+	/** Registered with the receiver and heard lately. */
+	connected: boolean;
 	incarnation: number;
 	sent: number;
 	acked: number;
@@ -86,6 +90,7 @@ export function receiptReportOf(
 		links.push({
 			iface: l.iface ?? null,
 			ip: l.ip ?? null,
+			connected: l.connected && !l.timed_out,
 			incarnation: l.incarnation,
 			sent: l.originals_sent_total,
 			acked: l.originals_acked_total,
@@ -99,26 +104,44 @@ export function receiptReportOf(
 	return { session, sampledMs, links };
 }
 
-/** Interface to incarnation, when every link leaves from its own interface. */
-export type Membership = ReadonlyMap<string, number>;
+/** A radio can have one link per address family. */
+const keyOf = (l: SteerLink) => `${l.iface} ${l.ip}`;
+
+/** The links by interface and address, when each can be told apart. */
+export type Membership = ReadonlyMap<
+	string,
+	Readonly<{ iface: string; incarnation: number }>
+>;
 
 export function membershipOf(r: SteerReport): Membership | null {
-	const out = new Map<string, number>();
+	const out = new Map<string, { iface: string; incarnation: number }>();
 	for (const l of r.links) {
-		if (l.iface === null || out.has(l.iface)) return null;
-		out.set(l.iface, l.incarnation);
+		if (l.iface === null || out.has(keyOf(l))) return null;
+		out.set(keyOf(l), { iface: l.iface, incarnation: l.incarnation });
 	}
 	return out;
 }
 
-export function sameMembership(a: Membership, b: Membership): boolean {
+/** The same links; those on `rebuilt` may have registered again. */
+export function sameMembership(
+	a: Membership,
+	b: Membership,
+	rebuilt?: string,
+): boolean {
 	if (a.size !== b.size) return false;
-	for (const [iface, inc] of a) if (b.get(iface) !== inc) return false;
+	for (const [key, { iface, incarnation }] of a) {
+		const other = b.get(key);
+		if (other === undefined) return false;
+		if (iface !== rebuilt && other.incarnation !== incarnation) return false;
+	}
 	return true;
 }
 
-const linkOn = (r: SteerReport, iface: string) =>
-	r.links.find((l) => l.iface === iface);
+const linksOn = (r: SteerReport, iface: string) =>
+	r.links.filter((l) => l.iface === iface);
+
+const linkAt = (r: SteerReport, key: string) =>
+	r.links.find((l) => keyOf(l) === key);
 
 /** Age of a report, `null` for one from the future. */
 function ageOf(r: SteerReport, now: number): number | null {
@@ -142,15 +165,14 @@ function delivers(l: SteerLink, age: number): boolean {
 	);
 }
 
-/** The link on `iface` has a fresh confirmed original. */
+/** A link on `iface` has a fresh confirmed original. */
 export function deliversNow(
 	r: SteerReport | undefined,
 	iface: string,
 	now: number,
 ): boolean {
 	if (!reportUsable(r, now)) return false;
-	const l = linkOn(r, iface);
-	return l !== undefined && delivers(l, now - r.sampledMs);
+	return linksOn(r, iface).some((l) => delivers(l, now - r.sampledMs));
 }
 
 export type StreamState = "streaming" | "idle" | "unavailable";
@@ -164,24 +186,78 @@ export function streamState(
 	return reportUsable(r, now) ? "streaming" : "unavailable";
 }
 
+/** What a link has been through since it entered the report. */
+type LinkPast = {
+	/** It has been connected since then. */
+	connected: boolean;
+	/** Since when no report shows it working, `null` while one does. */
+	downMs: number | null;
+};
+
 /** The reports of one sender session, newest last. */
 export class ReportHistory {
 	private readonly reports: SteerReport[] = [];
+	private past = new Map<string, LinkPast>();
+	/** Interfaces on which an original was confirmed in this session. */
+	private readonly worked = new Set<string>();
 
 	/** Adds a newer report; a new session drops what came before it. */
 	add(r: SteerReport): void {
 		const last = this.reports.at(-1);
 		if (last !== undefined) {
-			if (last.session !== r.session) this.reports.length = 0;
+			if (last.session !== r.session) this.clear();
 			else if (r.sampledMs <= last.sampledMs) return;
 		}
 		this.reports.push(r);
+		this.follow(r, last?.session === r.session ? last.sampledMs : null);
 		const keep = r.sampledMs - RATE_MEDIAN_MS - RECEIPT_MAX_MS;
 		while ((this.reports[0]?.sampledMs ?? keep) < keep) this.reports.shift();
 	}
 
 	clear(): void {
 		this.reports.length = 0;
+		this.past.clear();
+		this.worked.clear();
+	}
+
+	private follow(r: SteerReport, lastMs: number | null): void {
+		const at = r.sampledMs;
+		// What a link did in a hole between the reports is not known.
+		const joined =
+			lastMs !== null && at - lastMs <= 2 * SAMPLE_PERIOD_MS + SAMPLE_JITTER_MS;
+		const past = new Map<string, LinkPast>();
+		for (const l of r.links) {
+			const p = this.past.get(keyOf(l)) ?? {
+				connected: false,
+				downMs: null,
+			};
+			if (l.connected) p.connected = true;
+			if (l.iface !== null && l.acked > 0) this.worked.add(l.iface);
+			if (l.connected && !silent(l) && !this.unanswered(l)) p.downMs = null;
+			else if (p.downMs === null || !joined) p.downMs = at;
+			past.set(keyOf(l), p);
+		}
+		this.past = past;
+	}
+
+	/** It sent in the last 2 s, and nothing was confirmed. */
+	unanswered(l: SteerLink): boolean {
+		const start = this.before(DEAD_MS);
+		const d = start && deltaOn(start, l);
+		return d != null && d.sent >= DEAD_SENT && d.acked === 0;
+	}
+
+	/**
+	 * The sender cannot get a link registered that worked in this session. One
+	 * that just entered the report gets longer.
+	 */
+	givenUp(l: SteerLink): boolean {
+		const p = this.past.get(keyOf(l));
+		const now = this.newest?.sampledMs;
+		if (p === undefined || p.downMs === null || now === undefined) return false;
+		if (l.iface === null || !this.worked.has(l.iface)) return false;
+		const need = p.connected ? DEAD_MS : REGISTER_MS;
+		return now - p.downMs >= need - SAMPLE_JITTER_MS;
 	}
 
 	get newest(): SteerReport | undefined {
@@ -210,12 +286,14 @@ export class ReportHistory {
 
 type Delta = { sent: number; acked: number; settled: number };
 
-/** What `iface` counted between two reports of one incarnation. */
-function deltaOn(a: SteerReport, b: SteerReport, iface: string): Delta | null {
-	const x = linkOn(a, iface);
-	const y = linkOn(b, iface);
-	if (x === undefined || y === undefined) return null;
-	if (x.incarnation !== y.incarnation) return null;
+/** The sender heard nothing on it and holds it back. */
+const silent = (l: SteerLink) =>
+	l.gate !== "open" && SILENCE.has(l.gateReason ?? "");
+
+/** What link `y` counted since report `a`, within one incarnation. */
+function deltaOn(a: SteerReport, y: SteerLink): Delta | null {
+	const x = linkAt(a, keyOf(y));
+	if (x === undefined || x.incarnation !== y.incarnation) return null;
 	const d = {
 		sent: y.sent - x.sent,
 		acked: y.acked - x.acked,
@@ -232,7 +310,7 @@ function rateBetween(a: SteerReport, b: SteerReport): number | null {
 	let seen = 0;
 	for (const l of b.links) {
 		if (l.iface === null) continue;
-		const d = deltaOn(a, b, l.iface);
+		const d = deltaOn(a, l);
 		if (d === null) continue;
 		seen += 1;
 		sent += d.sent;
@@ -315,9 +393,9 @@ export function findReceipt(
 	if (end === undefined) return no("no-report");
 	const membership = membershipOf(end);
 	if (membership === null) return no("mapping");
-	if (membership.has(want.mover) !== (want.path === "in-bond"))
-		return no("mover");
-	const stayers = [...membership.keys()].filter((i) => i !== want.mover);
+	const ifaces = new Set([...membership.values()].map((l) => l.iface));
+	if (ifaces.has(want.mover) !== (want.path === "in-bond")) return no("mover");
+	const stayers = [...ifaces].filter((i) => i !== want.mover);
 	if (stayers.length === 0) return no("no-stayer");
 	const median = medianRate(history.all);
 	if (median === null) return no("first-minute");
@@ -339,23 +417,23 @@ export function findReceipt(
 		let acked = 0;
 		let settled = 0;
 		let total = 0;
-		for (const iface of membership.keys()) {
-			const d = deltaOn(start, end, iface);
+		for (const l of end.links) {
+			const d = deltaOn(start, l);
 			if (d === null) return no("counters");
 			total += d.sent;
-			if (iface === want.mover) continue;
+			if (l.iface === want.mover) continue;
 			sent += d.sent;
 			acked += d.acked;
 			settled += d.settled;
 		}
 		if (settled < RECEIPT_SETTLED) continue;
-		const open = stayers.every((iface) => {
-			const a = linkOn(start, iface);
-			const b = linkOn(end, iface);
-			return (
-				a?.gate === "open" && b?.gate === "open" && b.gateAgeMs >= windowMs
-			);
-		});
+		const open = end.links.every(
+			(l) =>
+				l.iface === want.mover ||
+				(linkAt(start, keyOf(l))?.gate === "open" &&
+					l.gate === "open" &&
+					l.gateAgeMs >= windowMs),
+		);
 		if (!open) return no("gate");
 		if (sent < RECEIPT_SHARE * total) return no("share");
 		if (acked < RECEIPT_DELIVERY * settled) return no("delivery");
@@ -400,6 +478,7 @@ function commonFence(
 	r: SteerReport | undefined,
 	now: number,
 	lists: ListState,
+	rebuilt?: string,
 ): FenceRefusal | null {
 	if (r === undefined) return "no-report";
 	if (!reportUsable(r, now)) return "report-stale";
@@ -411,7 +490,7 @@ function commonFence(
 		return "list";
 	if (r.session !== base.session) return "session";
 	const members = membershipOf(r);
-	return members === null || !sameMembership(members, base.membership)
+	return members === null || !sameMembership(members, base.membership, rebuilt)
 		? "membership"
 		: null;
 }
@@ -425,7 +504,8 @@ export function plannedFence(
 ): FenceRefusal | null {
 	const refused = commonFence(base, r, now, lists);
 	if (refused !== null || r === undefined) return refused ?? "no-report";
-	return base.stayers.every((iface) => deliversNow(r, iface, now))
+	const age = now - r.sampledMs;
+	return r.links.every((l) => l.iface === base.mover || delivers(l, age))
 		? null
 		: "stayer-stale";
 }
@@ -435,32 +515,31 @@ export type Trigger = Readonly<{
 	session: string;
 	sampledMs: number;
 	membership: Membership;
-	/** Originals sent on all links in that report. */
-	sent: number;
+	/** Originals sent on each link in that report. */
+	sent: ReadonlyMap<string, number>;
 }>;
 
 export type DeadTrigger = Trigger & Readonly<{ iface: string }>;
-
-const totalSent = (r: SteerReport) => r.links.reduce((n, l) => n + l.sent, 0);
 
 function triggerOf(r: SteerReport, membership: Membership): Trigger {
 	return {
 		session: r.session,
 		sampledMs: r.sampledMs,
 		membership,
-		sent: totalSent(r),
+		sent: new Map(r.links.map((l) => [keyOf(l), l.sent])),
 	};
 }
 
-/** The link on `iface` is held for silence, or sent and got nothing back. */
-function deadOn(history: ReportHistory, iface: string): boolean {
-	const end = history.newest;
-	const link = end && linkOn(end, iface);
-	if (end === undefined || link === undefined) return false;
-	if (link.gate !== "open" && SILENCE.has(link.gateReason ?? "")) return true;
-	const start = history.before(DEAD_MS);
-	const d = start && deltaOn(start, end, iface);
-	return d != null && d.sent >= DEAD_SENT && d.acked === 0;
+/**
+ * Every link on `iface` is held for silence, sent and got nothing back, or
+ * cannot be registered any more.
+ */
+function deadOn(history: ReportHistory, end: SteerReport, iface: string) {
+	const links = linksOn(end, iface);
+	return (
+		links.length > 0 &&
+		links.every((l) => silent(l) || history.unanswered(l) || history.givenUp(l))
+	);
 }
 
 /**
@@ -475,14 +554,17 @@ export function deadWhileAssociated(
 	const end = history.newest;
 	if (!reportUsable(end, now)) return null;
 	const membership = membershipOf(end);
-	if (membership === null || !deadOn(history, iface)) return null;
-	for (const other of membership.keys())
-		if (other !== iface && deliversNow(end, other, now))
-			return { ...triggerOf(end, membership), iface };
-	return null;
+	if (membership === null || !deadOn(history, end, iface)) return null;
+	const age = now - end.sampledMs;
+	return end.links.some((l) => l.iface !== iface && delivers(l, age))
+		? { ...triggerOf(end, membership), iface }
+		: null;
 }
 
-/** A rescue may be sent now. */
+/**
+ * A rescue may be sent now. The sender may have rebuilt the dead link's socket
+ * since the trigger; that it is still dead is read again here.
+ */
 export function rescueFence(
 	trigger: DeadTrigger,
 	history: ReportHistory,
@@ -490,7 +572,7 @@ export function rescueFence(
 	lists: ListState,
 ): FenceRefusal | null {
 	const r = history.newest;
-	const refused = commonFence(trigger, r, now, lists);
+	const refused = commonFence(trigger, r, now, lists, trigger.iface);
 	if (refused !== null) return refused;
 	return deadWhileAssociated(history, trigger.iface, now) === null
 		? "recovered"
@@ -510,11 +592,11 @@ export function setupLockFence(
 ): FenceRefusal | null {
 	const refused = rescueFence(trigger, history, now, lists);
 	if (refused !== null) return refused;
-	for (const other of trigger.membership.keys())
+	for (const { iface } of trigger.membership.values())
 		if (
-			other !== trigger.iface &&
-			other !== partner &&
-			deliversNow(history.newest, other, now)
+			iface !== trigger.iface &&
+			iface !== partner &&
+			deliversNow(history.newest, iface, now)
 		)
 			return null;
 	return "no-other-link";
@@ -533,8 +615,8 @@ export function nothingDelivers(
 	if (membership === null || start === undefined || !then) return null;
 	if (!sameMembership(then, membership)) return null;
 	let sent = 0;
-	for (const iface of membership.keys()) {
-		const d = deltaOn(start, end, iface);
+	for (const l of end.links) {
+		const d = deltaOn(start, l);
 		if (d === null || d.acked > 0) return null;
 		sent += d.sent;
 	}
@@ -542,22 +624,26 @@ export function nothingDelivers(
 	return { ...triggerOf(end, membership), sinceMs: start.sampledMs };
 }
 
-/** A probe, or the setup lock before it, may be sent now. */
+/** A probe by `mover`, or the setup lock before it, may be sent now. */
 export function probeFence(
 	outage: Trigger & Readonly<{ sinceMs: number }>,
+	mover: string,
 	history: ReportHistory,
 	now: number,
 	lists: ListState,
 ): FenceRefusal | null {
 	const r = history.newest;
-	const refused = commonFence(outage, r, now, lists);
+	const refused = commonFence(outage, r, now, lists, mover);
 	if (refused !== null || r === undefined) return refused ?? "no-report";
 	const since = now - outage.sinceMs;
 	const age = now - r.sampledMs;
-	if (
-		r.links.some((l) => l.ackAgeMs !== null && l.ackAgeMs + age < since) ||
-		totalSent(r) <= outage.sent
-	)
-		return "outage-over";
-	return null;
+	const tried = r.links.some((l) => {
+		const key = keyOf(l);
+		const rebuilt = outage.membership.get(key)?.incarnation !== l.incarnation;
+		return l.sent > (rebuilt ? 0 : (outage.sent.get(key) ?? 0));
+	});
+	const acked = r.links.some(
+		(l) => l.ackAgeMs !== null && l.ackAgeMs + age < since,
+	);
+	return acked || !tried ? "outage-over" : null;
 }
