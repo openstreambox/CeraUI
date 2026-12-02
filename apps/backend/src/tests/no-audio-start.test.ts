@@ -342,6 +342,34 @@ async function stop() {
 const launchedAudio = () => engine.startRequests.map(({ audio }) => audio);
 const disk = () => Bun.file(getConfigFilePath()).json();
 
+test("a start with a balancer override sends the applied balancer to the engine and saves it", async () => {
+	getConfig().balancer = "adaptive";
+	saveConfig();
+
+	const result = await start({ balancer: "fixed" });
+
+	expect(result).toMatchObject({
+		success: true,
+		applied: { balancer: "fixed" },
+	});
+	expect(engine.startRequests).toHaveLength(1);
+	expect(engine.startRequests[0]?.bitrate.balancer).toBe(
+		result.applied?.balancer,
+	);
+	expect(await disk()).toMatchObject({ balancer: "fixed" });
+});
+
+test("a start without a balancer override uses the saved balancer", async () => {
+	getConfig().balancer = "fixed";
+	saveConfig();
+
+	expect(await start()).toMatchObject({ success: true });
+
+	expect(engine.startRequests).toHaveLength(1);
+	expect(engine.startRequests[0]?.bitrate.balancer).toBe("fixed");
+	expect(await disk()).toMatchObject({ balancer: "fixed" });
+});
+
 test.each(Object.keys(GATES))(
 	"a microphone picked during %s leaves the accepted No audio Start without audio, and the next Start uses the pick",
 	async (stage) => {
