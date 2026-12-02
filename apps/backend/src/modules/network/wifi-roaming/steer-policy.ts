@@ -1,0 +1,521 @@
+/**
+ * What to do with the client radios of one network, once a second: at most
+ * one intent, the first rule that fires.
+ *
+ * - drift, lifetime, sweep, partner-gone: clear a lock this backend owns.
+ * - rescue, probe: a radio whose link delivers nothing tries another AP.
+ * - let-go: a locked radio that fades moves to a clearly better AP.
+ * - split, hold: two radios on two APs, each locked where it is.
+ *
+ * Intents only. Whether one may be sent is decided again, on fresh reads, by
+ * the operation that carries it out. Pure but for its own timers; every time
+ * is CLOCK_BOOTTIME in ms.
+ */
+
+import {
+	type ApSighting,
+	type ApWants,
+	BssHolds,
+	MoveSpacing,
+	pickAp,
+	type SteerNetwork,
+	ssidKey,
+} from "./steer-candidates.ts";
+import type { DeadTrigger, StreamState, Trigger } from "./steer-receipt.ts";
+
+export const LET_GO_DBM = -72;
+export const LET_GO_DWELL_MS = 5_000;
+/** 6 dB on NetworkManager's scale (0.6 dB a point). */
+export const LET_GO_POINTS = 10;
+/** A locked radio at or below this may ask for a scan, and is not locked again. */
+export const WEAK_DBM = -70;
+/** A fading lock is cleared this long after its dwell ended. */
+export const LIFETIME_MS = 30_000;
+/** From here on, only a rescue may still be sent on the pair. */
+export const LIFETIME_CUTOFF_MS = 18_000;
+export const RELOCK_MS = 60_000;
+export const PARTNER_GONE_MS = 30_000;
+/** A dead radio with no candidate this long after its scan loses its lock. */
+export const RESCUE_CLEAR_MS = 10_000;
+
+export type SteerRadio = Readonly<{
+	/** The physical radio. */
+	id: string;
+	iface: string;
+	/** The active connection; a new one starts with a clean record. */
+	conn: string;
+	/** SSID and key management. */
+	net: string;
+	network: SteerNetwork;
+	steerable: boolean;
+	/** `fixed`: locked by somebody else, or by a write nobody can prove. */
+	lock: "free" | "owned" | "fixed";
+	lockBssid: string | null;
+	/** Where a settled read found it, `null` when it is not settled. */
+	at: string | null;
+	aps: readonly ApSighting[];
+	signalDbm: number | null;
+	/** Its signal is falling steadily. */
+	fading: boolean;
+	/** Originals its link carried lately. */
+	sent: number;
+	/** Associated, but its link delivers nothing while another one does. */
+	dead: DeadTrigger | null;
+}>;
+
+export type SteerWorld = Readonly<{
+	now: number;
+	stream: StreamState;
+	radios: readonly SteerRadio[];
+	/** A person or another part of the box changes Wi-Fi, or just did. */
+	wifiBusy: boolean;
+	/** No operation, mismatch, pending roam or restart step is in the way. */
+	steeringOpen: boolean;
+	/** No operation is open that a clear would have to wait for. */
+	repairsOpen: boolean;
+	/** Nothing the sender sent is confirmed on any link. */
+	outage: (Trigger & Readonly<{ sinceMs: number }>) | null;
+	/** A link other than the pair's two radios delivers. */
+	thirdLinkDelivers: boolean;
+	/** NetworkManager dates its access points. */
+	agesReadable: boolean;
+}>;
+
+export type SteerRule =
+	| "drift"
+	| "lifetime"
+	| "sweep"
+	| "partner-gone"
+	| "rescue"
+	| "probe"
+	| "let-go"
+	| "split"
+	| "hold";
+
+export type SteerIntent = Readonly<{
+	rule: SteerRule;
+	op: "lock" | "move" | "clear";
+	radio: string;
+	iface: string;
+	conn: string;
+	net: string;
+	/** Where the radio is; a clear may be due on one that is not settled. */
+	origin: string | null;
+	/** The AP to lock on or move to; `null` for a clear. */
+	target: string | null;
+	/** The radio the rule is about: a setup or stayer lock serves its move. */
+	mover: string;
+	partner: string | null;
+	dead: DeadTrigger | null;
+	outage: SteerWorld["outage"];
+}>;
+
+export type SteerNote = Readonly<{
+	net: string;
+	note: "single" | "one-bss" | "extra-radio";
+}>;
+
+export type SteerDecision = Readonly<{
+	intent: SteerIntent | null;
+	/** Radios a rule wants to move, with no access point to go to. */
+	scans: readonly string[];
+	notes: readonly SteerNote[];
+}>;
+
+/** What a radio's activation has been through. */
+type RadioRecord = {
+	conn: string;
+	weakSince: number | null;
+	/** End of the dwell; the lock's lifetime runs from here. */
+	fadedAt: number | null;
+	aloneSince: number | null;
+	deadSince: number | null;
+	clearedAt: number | null;
+};
+
+type Pair = Readonly<{ one: SteerRadio; two: SteerRadio }>;
+
+export class SteerPolicy {
+	readonly holds = new BssHolds();
+	readonly spacing = new MoveSpacing();
+	private readonly records = new Map<string, RadioRecord>();
+	/** The other radio of the last pair each radio was in. */
+	private readonly pairOf = new Map<string, string>();
+
+	decide(world: SteerWorld): SteerDecision {
+		const { radios, now } = world;
+		const scans: string[] = [];
+		const notes: SteerNote[] = [];
+		const nets = [...new Set(radios.map((r) => r.net))].sort();
+		for (const r of radios) this.follow(r, radios, now);
+		const pairs: Pair[] = [];
+		for (const net of nets) {
+			const on = radios
+				.filter((r) => r.net === net && r.steerable && r.lock !== "fixed")
+				.sort((a, b) => (a.id < b.id ? -1 : 1));
+			const [one, two] = on;
+			if (on.length > 2) notes.push({ net, note: "extra-radio" });
+			if (one === undefined) continue;
+			if (two === undefined) {
+				notes.push({ net, note: "single" });
+				continue;
+			}
+			this.pairOf.set(one.id, two.id);
+			this.pairOf.set(two.id, one.id);
+			pairs.push({ one, two });
+			const inView = new Set(
+				[one, two].flatMap((r) =>
+					r.aps
+						.filter((ap) => sameNetwork(ap, r.network))
+						.map((ap) => ap.bssid),
+				),
+			);
+			if (one.at !== null && one.at === two.at && inView.size <= 1)
+				notes.push({ net, note: "one-bss" });
+		}
+		const intent = this.repair(world) ?? this.steer(world, pairs, scans);
+		return { intent, scans: [...new Set(scans)], notes };
+	}
+
+	/** An intent's request went out. */
+	sent(intent: SteerIntent, now: number): void {
+		if (intent.op === "move") this.spacing.moved(intent.radio, now);
+		else this.spacing.sent(now);
+		if (intent.rule === "probe" && intent.op === "move")
+			this.spacing.probed(intent.net, now);
+	}
+
+	/** A move of `radio` settled where it was sent: a lock's lifetime ends. */
+	moved(radio: string, _now: number): void {
+		const r = this.records.get(radio);
+		if (r === undefined) return;
+		r.fadedAt = null;
+		r.weakSince = null;
+		r.deadSince = null;
+	}
+
+	/** A clear of `radio` was confirmed. */
+	cleared(radio: string, rule: SteerRule | null, now: number): void {
+		const r = this.records.get(radio);
+		if (r === undefined) return;
+		if (rule === "lifetime") r.clearedAt = now;
+		r.fadedAt = null;
+		r.weakSince = null;
+		r.deadSince = null;
+	}
+
+	/** The radio's lock, or its partner's, is too near its end to steer. */
+	cutOff(radio: string, now: number): boolean {
+		return [radio, this.pairOf.get(radio)].some((id) => {
+			const at = id === undefined ? null : this.records.get(id)?.fadedAt;
+			return at != null && now - at >= LIFETIME_CUTOFF_MS;
+		});
+	}
+
+	/** The radio's lock, or its partner's, is due to be cleared. */
+	clearDue(radio: string, now: number): boolean {
+		return [radio, this.pairOf.get(radio)].some((id) => {
+			const at = id === undefined ? null : this.records.get(id)?.fadedAt;
+			return at != null && now - at >= LIFETIME_MS;
+		});
+	}
+
+	private follow(
+		r: SteerRadio,
+		radios: readonly SteerRadio[],
+		now: number,
+	): void {
+		let rec = this.records.get(r.id);
+		if (rec === undefined || rec.conn !== r.conn) {
+			rec = {
+				conn: r.conn,
+				weakSince: null,
+				fadedAt: null,
+				aloneSince: null,
+				deadSince: null,
+				clearedAt: null,
+			};
+			this.records.set(r.id, rec);
+		}
+		const weak =
+			r.lock === "owned" &&
+			((r.signalDbm !== null && r.signalDbm <= LET_GO_DBM) || r.fading);
+		if (!weak) rec.weakSince = null;
+		else rec.weakSince ??= now;
+		// Once the dwell is over, only a move or a clear ends the lifetime.
+		if (rec.weakSince !== null && now - rec.weakSince >= LET_GO_DWELL_MS)
+			rec.fadedAt ??= now;
+		if (r.lock !== "owned") rec.fadedAt = null;
+		const partner = radios.some(
+			(o) =>
+				o.id !== r.id && o.net === r.net && (o.steerable || o.lock === "fixed"),
+		);
+		if (partner || r.lock !== "owned") rec.aloneSince = null;
+		else rec.aloneSince ??= now;
+		if (r.dead === null) rec.deadSince = null;
+		else rec.deadSince ??= now;
+	}
+
+	private record(r: SteerRadio): RadioRecord | undefined {
+		return this.records.get(r.id);
+	}
+
+	/** Clears, which go whatever the stream does. */
+	private repair(w: SteerWorld): SteerIntent | null {
+		if (!w.repairsOpen) return null;
+		const owned = w.radios.filter((r) => r.lock === "owned");
+		const clear = (
+			rule: SteerRule,
+			due: (r: SteerRadio) => boolean,
+		): SteerIntent | null => {
+			const r = owned.find(due);
+			return r === undefined ? null : intentOf(rule, "clear", r, null, r, null);
+		};
+		return (
+			clear("lifetime", (r) => {
+				const at = this.record(r)?.fadedAt;
+				return at != null && w.now - at >= LIFETIME_MS;
+			}) ??
+			clear(
+				"drift",
+				(r) => r.steerable && r.at !== null && r.at !== r.lockBssid,
+			) ??
+			clear("sweep", (r) => !r.steerable && !w.wifiBusy) ??
+			clear("partner-gone", (r) => {
+				const at = this.record(r)?.aloneSince;
+				return at != null && w.now - at >= PARTNER_GONE_MS;
+			})
+		);
+	}
+
+	private steer(
+		w: SteerWorld,
+		pairs: readonly Pair[],
+		scans: string[],
+	): SteerIntent | null {
+		if (w.stream === "unavailable") return null;
+		if (!w.steeringOpen || w.wifiBusy || !w.agesReadable) return null;
+		// While one radio's link is dead the other one may be all there is:
+		// nothing is planned on that pair, a lock in place included.
+		const whole = pairs.filter(
+			(p) => p.one.dead === null && p.two.dead === null,
+		);
+		for (const [rule, on] of [
+			[(p: Pair) => this.rescue(w, p, scans), pairs],
+			[(p: Pair) => this.probe(w, p, scans), pairs],
+			[(p: Pair) => this.letGo(w, p, scans), whole],
+			[(p: Pair) => this.split(w, p, scans), whole],
+			[(p: Pair) => this.hold(w, p), whole],
+		] as const)
+			for (const pair of on) {
+				const intent = rule(pair);
+				if (intent !== null) return intent;
+			}
+		return null;
+	}
+
+	private rescue(
+		w: SteerWorld,
+		{ one, two }: Pair,
+		scans: string[],
+	): SteerIntent | null {
+		if (w.stream !== "streaming") return null;
+		for (const [r, partner] of [
+			[one, two],
+			[two, one],
+		] as const) {
+			if (r.dead === null || r.at === null) continue;
+			const clear = () =>
+				r.lock === "owned" && w.repairsOpen
+					? intentOf("rescue", "clear", r, null, r, partner)
+					: null;
+			const target = this.pick(r, partner, w.now, true);
+			if (target === null) {
+				scans.push(r.id);
+				const since = this.record(r)?.deadSince;
+				if (since != null && w.now - since >= RESCUE_CLEAR_MS) {
+					const intent = clear();
+					if (intent !== null) return intent;
+				}
+				continue;
+			}
+			if (!this.spacing.allows(r.id, "urgent", w.now)) continue;
+			if (partner.at === null) continue;
+			if (partner.lock === "owned")
+				return intentOf("rescue", "move", r, target, r, partner);
+			if (w.thirdLinkDelivers) return setupLock("rescue", r, partner, null);
+			const intent = clear();
+			if (intent !== null) return intent;
+		}
+		return null;
+	}
+
+	private probe(
+		w: SteerWorld,
+		pair: Pair,
+		scans: string[],
+	): SteerIntent | null {
+		if (w.stream !== "streaming" || w.outage === null) return null;
+		const { light, busy } = byLoad(pair);
+		if (light.at === null || light.at !== busy.at) return null;
+		if (!this.spacing.allowsProbe(light.net, w.now)) return null;
+		const target = this.pick(light, busy, w.now, true);
+		if (target === null) {
+			scans.push(light.id);
+			return null;
+		}
+		if (!this.spacing.allows(light.id, "urgent", w.now)) return null;
+		return busy.lock === "owned"
+			? intentOf("probe", "move", light, target, light, busy, w.outage)
+			: setupLock("probe", light, busy, w.outage);
+	}
+
+	private letGo(
+		w: SteerWorld,
+		{ one, two }: Pair,
+		scans: string[],
+	): SteerIntent | null {
+		for (const [r, partner] of [
+			[one, two],
+			[two, one],
+		] as const) {
+			if (r.lock !== "owned" || r.at === null) continue;
+			const own = r.aps.find((ap) => ap.bssid === r.at);
+			const better =
+				own === undefined
+					? null
+					: this.pick(r, partner, w.now, true, own.strength + LET_GO_POINTS);
+			if (better === null) {
+				if (r.signalDbm !== null && r.signalDbm <= WEAK_DBM) scans.push(r.id);
+				continue;
+			}
+			if (this.record(r)?.fadedAt == null) continue;
+			if (this.cutOff(r.id, w.now)) continue;
+			if (!this.spacing.allows(r.id, "planned", w.now)) continue;
+			if (partner.at !== null && partner.lock === "owned")
+				return intentOf("let-go", "move", r, better, r, partner);
+		}
+		return null;
+	}
+
+	private split(
+		w: SteerWorld,
+		pair: Pair,
+		scans: string[],
+	): SteerIntent | null {
+		const { light, busy } = byLoad(pair);
+		if (light.at === null || light.at !== busy.at) return null;
+		const target = this.pick(light, busy, w.now, false);
+		if (target === null) {
+			scans.push(light.id);
+			return null;
+		}
+		if (this.cutOff(light.id, w.now)) return null;
+		if (busy.lock === "owned")
+			return this.spacing.allows(light.id, "planned", w.now)
+				? intentOf("split", "move", light, target, light, busy)
+				: null;
+		if (!this.mayLock(busy, w.now)) return null;
+		return this.spacing.allows(busy.id, "lock", w.now)
+			? intentOf("split", "lock", busy, busy.at, busy, light)
+			: null;
+	}
+
+	private hold(w: SteerWorld, { one, two }: Pair): SteerIntent | null {
+		if (one.at === null || two.at === null || one.at === two.at) return null;
+		for (const [r, partner] of [
+			[one, two],
+			[two, one],
+		] as const) {
+			if (r.lock !== "free" || !this.mayLock(r, w.now)) continue;
+			if (this.cutOff(r.id, w.now)) continue;
+			if (!this.spacing.allows(r.id, "lock", w.now)) continue;
+			return intentOf("hold", "lock", r, r.at, r, partner);
+		}
+		return null;
+	}
+
+	/**
+	 * Not on an access point that just failed the radio. After a fading lock was
+	 * given up, not again until the radio is well.
+	 */
+	private mayLock(r: SteerRadio, now: number): boolean {
+		const own = r.aps.find((ap) => ap.bssid === r.at);
+		const net = ssidKey(r.network.ssid);
+		if (
+			own === undefined
+				? this.holds.active().some((h) => h.net === net && h.bssid === r.at)
+				: this.holds.held(net, own, now)
+		)
+			return false;
+		const at = this.record(r)?.clearedAt;
+		if (at == null) return true;
+		return (
+			now - at >= RELOCK_MS && r.signalDbm !== null && r.signalDbm > WEAK_DBM
+		);
+	}
+
+	private pick(
+		r: SteerRadio,
+		partner: SteerRadio,
+		now: number,
+		allowPartner: boolean,
+		minStrength?: number,
+	): string | null {
+		if (r.at === null) return null;
+		const want: ApWants = {
+			network: r.network,
+			own: r.at,
+			partner: partner.at,
+			allowPartner,
+			...(minStrength === undefined ? {} : { minStrength }),
+		};
+		return pickAp(r.aps, want, this.holds, now)?.bssid ?? null;
+	}
+}
+
+const sameNetwork = (ap: ApSighting, network: SteerNetwork) =>
+	ap.ssid.length === network.ssid.length &&
+	ap.ssid.every((b, i) => b === network.ssid[i]);
+
+/** The radio that carried less, and the other one. A lock breaks a tie. */
+function byLoad({ one, two }: Pair): { light: SteerRadio; busy: SteerRadio } {
+	const oneBusy =
+		one.sent !== two.sent ? one.sent > two.sent : two.lock !== "owned";
+	return oneBusy ? { light: two, busy: one } : { light: one, busy: two };
+}
+
+function intentOf(
+	rule: SteerRule,
+	op: SteerIntent["op"],
+	r: SteerRadio,
+	target: string | null,
+	mover: SteerRadio,
+	partner: SteerRadio | null,
+	outage: SteerWorld["outage"] = null,
+): SteerIntent {
+	return {
+		rule,
+		op,
+		radio: r.id,
+		iface: r.iface,
+		conn: r.conn,
+		net: r.net,
+		origin: r.at,
+		target,
+		mover: mover.id,
+		partner: partner?.id ?? null,
+		dead: mover.dead,
+		outage,
+	};
+}
+
+/** Lock the free partner in place before `mover` moves. */
+function setupLock(
+	rule: "rescue" | "probe",
+	mover: SteerRadio,
+	partner: SteerRadio,
+	outage: SteerWorld["outage"],
+): SteerIntent {
+	return intentOf(rule, "lock", partner, partner.at, mover, mover, outage);
+}
