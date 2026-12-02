@@ -18,7 +18,7 @@ import * as websocket from "../modules/ui/websocket-server.ts";
 test("a backend restart stays protected and repeated reports do not rewrite the marker", async () => {
 	const status = spyOn(websocket, "broadcastMsg");
 	const write = spyOn(fs, "writeFileSync");
-	const broadcast = spyOn(notifications, "notificationBroadcast");
+	const broadcast = spyOn(notifications, "notificationSend");
 	try {
 		// An earlier process ran in this boot: its client evidence is lost.
 		initCarrying(false);
@@ -27,15 +27,22 @@ test("a backend restart stays protected and repeated reports do not rewrite the 
 			{ carrying: { state: "unknown", startup: true } },
 		]);
 
-		expect(
-			broadcast.mock.calls.filter(([name]) => name === "client-carrying"),
-		).toHaveLength(1);
-		expect(
-			broadcast.mock.calls.find(([name]) => name === "client-carrying")?.[7],
-		).toBe("notifications.clientCarryingUnknown");
+		const carryingNotices = () =>
+			broadcast.mock.calls.filter(([, name]) => name === "client-carrying");
+		// Nothing is sampled yet: the client counters are unknown too.
+		expect(carryingNotices()).toHaveLength(1);
+		expect(carryingNotices()[0]?.[8]).toBe(
+			"notifications.clientCarryingUnknown",
+		);
 		expect(getCarryingLiveness()).toBe("unknown");
 		await tickCarrying();
 		expect(getCarryingLiveness()).not.toBe("idle");
+		// Sampled and quiet: only the restart hold is left, and it says so.
+		expect(carryingNotices()).toHaveLength(2);
+		expect(carryingNotices()[1]?.[8]).toBe(
+			"notifications.clientCarryingRestartHold",
+		);
+		expect(carryingNotices()[1]?.[3]).toContain("just restarted");
 		for (let i = 0; i < 5; i++)
 			carryingTracker.session("rtmp-ingest", false, performance.now());
 		// The line is written once, directly or through its renamed sibling.
@@ -55,6 +62,12 @@ test("a backend restart stays protected and repeated reports do not rewrite the 
 				"status",
 				{ carrying: { state: "unknown", startup: false } },
 			]);
+			// Past the hold, an unknown is no longer explained by the restart.
+			expect(
+				broadcast.mock.calls
+					.filter(([, name]) => name === "client-carrying")
+					.at(-1)?.[8],
+			).toBe("notifications.clientCarryingUnknown");
 		} finally {
 			carryingTracker.session("unconfirmed-client", false, performance.now());
 			clock.mockRestore();

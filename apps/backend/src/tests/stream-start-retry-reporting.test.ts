@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import {
 	deriveStartSuppressionContext,
 	reportStartRetry,
+	reportStartTerminalFailure,
 } from "../modules/streaming/stream-start-retry-reporting.ts";
 import { addClient, removeClient } from "../rpc/events.ts";
 import type { AppWebSocket } from "../rpc/types.ts";
@@ -90,6 +91,39 @@ test("a retry the caller explains itself raises no retry notice", () => {
 		expect(shown()).toEqual([]);
 		retry();
 		expect(shown()).toHaveLength(1);
+	} finally {
+		removeClient(ws);
+	}
+});
+
+test("a receiver that did not answer is named, not called an engine error", () => {
+	const messages: string[] = [];
+	const ws = {
+		send: (message: string) => messages.push(message),
+		data: { isAuthenticated: true, lastActive: Date.now() },
+	} as unknown as AppWebSocket;
+	addClient(ws);
+	try {
+		reportStartTerminalFailure({
+			attemptId: "att_receiver",
+			phase: "start-rpc",
+			class: "receiver_unreachable",
+			code: -32603,
+			retry: {
+				state: "not_retriable",
+				attempt: 1,
+				maxAttempts: 5,
+				suppressed: false,
+			},
+		});
+		const notification = messages
+			.flatMap((message) => JSON.parse(message).notification?.show ?? [])
+			.find((value) => value?.name === "stream_start_failed");
+		expect(notification.key).toBe(
+			"live.startFailure.class.receiver_unreachable",
+		);
+		expect(notification.msg).toContain("relay server or receiver");
+		expect(notification.msg).not.toContain("internal");
 	} finally {
 		removeClient(ws);
 	}
