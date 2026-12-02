@@ -10,6 +10,11 @@ EVERY persistent notification by deliberate design — `duration` does not apply
 one — so a raise site with no matching retraction is **permanent by
 construction**. `duration: 3` on the raise reads like an expiry and is not one.
 
+Remote peers skip rebuilding a settled snapshot while its revision is current
+and its expiry deadline is still ahead. The persistent store supplies no finite
+deadline. Reconnects force a snapshot, and throttled or refused frames retry
+on the existing relay tick.
+
 Two notifications shipped that way, and both were confirmed on a board.
 
 | Notification | Raised by | Why it could never clear |

@@ -4,6 +4,7 @@ import { strictParseFrame } from "@ceralive/control-protocol/parse";
 import type { STATUS_TYPES } from "@ceralive/control-protocol/schemas";
 
 import { logger } from "../../helpers/logger.ts";
+import { getms } from "../../helpers/time.ts";
 
 const identityKey = crypto.getRandomValues(new Uint8Array(32));
 
@@ -106,7 +107,12 @@ export function projectNotification(value: unknown) {
 }
 
 type RemoteNotice = NonNullable<ReturnType<typeof projectNotification>>;
-export type NotificationSnapshot = { show: unknown[]; revision: number };
+export type NotificationSnapshot = {
+	show: unknown[];
+	revision: number;
+	/** First expiry in the relay clock's milliseconds. Omit for no expiry. */
+	nextExpiryAt?: number;
+};
 export type NotificationPayload = {
 	show: RemoteNotice[];
 	remove: { id: string; revision: number }[];
@@ -224,6 +230,8 @@ function fitPayload(
 export interface NotificationRelayOptions {
 	/** Monotonic milliseconds; injectable for tests. */
 	now?: () => number;
+	/** Read the snapshot revision without building the snapshot. */
+	readRevision?: () => number;
 	/** Largest serialized payload (`show` + `remove`) the relay will build. */
 	maxPayloadBytes?: number;
 	/** One-time diagnostics (truncation). Defaults to the backend logger. */
@@ -237,12 +245,14 @@ export interface NotificationRelayOptions {
  * The transport must refuse sends above its bounded socket high-water mark. */
 export class NotificationRelay {
 	private forcePending = false;
+	private settled?: { revision: number; nextExpiryAt: number } | undefined;
 	private sent = new Map<string, RemoteNotice>();
 	/** Per id: when the remote side last had it, and its worst severity then. */
 	private recent = new Map<string, { at: number; rank: number }>();
 	private lastSentAt = Number.NEGATIVE_INFINITY;
 	private loggedTruncation = false;
 	private readonly now: () => number;
+	private readonly readRevision: (() => number) | undefined;
 	private readonly budget: number;
 	private readonly log: (message: string) => void;
 	constructor(
@@ -250,7 +260,8 @@ export class NotificationRelay {
 		private readonly send: (payload: NotificationPayload) => boolean,
 		options: NotificationRelayOptions = {},
 	) {
-		this.now = options.now ?? (() => performance.now());
+		this.now = options.now ?? getms;
+		this.readRevision = options.readRevision;
 		this.budget = options.maxPayloadBytes ?? MAX_BYTES - ENVELOPE_RESERVE_BYTES;
 		this.log = options.log ?? ((m) => logger.warn(m));
 	}
@@ -289,7 +300,25 @@ export class NotificationRelay {
 	flush(force = false): void {
 		this.forcePending ||= force;
 		try {
+			const revision = this.readRevision?.();
+			if (
+				!this.forcePending &&
+				this.settled !== undefined &&
+				this.settled.revision === revision &&
+				this.now() < this.settled.nextExpiryAt
+			) {
+				return;
+			}
+			// A refused or throttled frame still needs reconciliation on the next tick.
+			this.settled = undefined;
 			const snapshot = this.snapshot();
+			const settled =
+				revision === snapshot.revision
+					? {
+							revision,
+							nextExpiryAt: snapshot.nextExpiryAt ?? Number.POSITIVE_INFINITY,
+						}
+					: undefined;
 			const current = new Map<string, RemoteNotice>();
 			for (const value of snapshot.show) {
 				const n = projectNotification(value);
@@ -309,7 +338,10 @@ export class NotificationRelay {
 				[...this.sent.keys()].some((id) => !shown.has(id)) ||
 				shown.size !== this.sent.size ||
 				[...shown].some(([id, n]) => !sameContent(this.sent.get(id), n));
-			if (!this.forcePending && !changed) return;
+			if (!this.forcePending && !changed) {
+				this.settled = settled;
+				return;
+			}
 			const now = this.now();
 			if (
 				!this.forcePending &&
@@ -328,6 +360,7 @@ export class NotificationRelay {
 				this.sent = shown;
 				this.lastSentAt = now;
 				this.forcePending = false;
+				this.settled = settled;
 			}
 		} catch {
 			// An advisory transport must never interrupt local delivery or streaming.
