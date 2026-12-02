@@ -65,8 +65,10 @@ function fake() {
 		connects: 0,
 		closes: 0,
 		calls: [] as string[],
+		passed: [] as (SenderStats | null)[],
 	};
 	const deps: SenderPortDeps = {
+		reply: (stats) => state.passed.push(stats),
 		now: () => state.now,
 		owner: () => state.owner,
 		connect: async (owner) => {
@@ -100,6 +102,32 @@ function fake() {
 }
 
 describe("the sender read port", () => {
+	test("passes each reply on as it came, and that the sender is gone", async () => {
+		const { state, port } = fake();
+		const first = stats([link()]);
+		state.replies.push(first);
+		await port.poll();
+		expect(state.passed).toEqual([first]);
+		// No answer, then no owned sender.
+		await port.poll();
+		expect(state.passed).toEqual([first, null]);
+		state.owner = null;
+		state.replies.push(first);
+		await port.poll();
+		expect(state.passed.at(-1)).toBeNull();
+		expect(state.passed).not.toContain(undefined);
+	});
+
+	test("a reply read while the owned sender changed is not passed on", async () => {
+		const { state, port } = fake();
+		state.replies.push(stats([link()]));
+		state.statsGate = Promise.resolve().then(() => {
+			state.owner = { ...OWNER, lifetime: "another" };
+		});
+		await port.poll();
+		expect(state.passed.filter((p) => p !== null)).toEqual([]);
+	});
+
 	test("maps a get_stats reply onto the interfaces, stamped on the caller's clock", async () => {
 		const { state, port } = fake();
 		expect(port.snapshot()).toBeUndefined();

@@ -26,6 +26,14 @@ import { getConfig } from "../../config.ts";
 import { InterfaceReplacedError } from "../../network/interface-effect.ts";
 import { onNetworkInterfaceSourcesChange } from "../../network/network-interfaces.ts";
 import {
+	beginListSession,
+	endListSession,
+	listSequence,
+	noteListAdopted,
+	noteListDelivered,
+	noteListQueued,
+} from "../../network/roaming-list-adoption.ts";
+import {
 	beginRoamingMoveSession,
 	endRoamingMoveSession,
 	noteRoamingListAdopted,
@@ -221,6 +229,14 @@ function checkSenderReloads(
 	rememberBond();
 	const removeReloadObserver = observeSenderReload((delivery) => {
 		const deliveredPromise = delivery;
+		// Which list this reload is about, for the coordinator's send fence.
+		const listSeq = listSequence();
+		void deliveredPromise.then(
+			(ok) => {
+				if (ok && ownsSession()) noteListDelivered(listSeq);
+			},
+			() => undefined,
+		);
 		const bond = getLastPublishedBond();
 		const publication = bond?.publication;
 		if (!bond || !publication) return;
@@ -288,6 +304,7 @@ function checkSenderReloads(
 				},
 			);
 			if (signal.aborted || !ownsSession()) return;
+			if (result.outcome === "adopted") noteListAdopted(listSeq);
 			// The withdrawal receipt of a roaming move starts here.
 			if (result.outcome === "adopted" && publication.ok)
 				noteRoamingListAdopted(publication.generation);
@@ -339,6 +356,10 @@ export function followNetworkChanges(
 		markedOnly: !checkAdoption,
 	});
 	beginRoamingMoveSession(generation);
+	beginListSession(generation, {
+		checked: checkAdoption,
+		rows: getLastPublishedBond()?.entries,
+	});
 
 	let refreshing = Promise.resolve();
 	// A Wi-Fi link readmitted since the last refresh is reloaded even when
@@ -347,7 +368,8 @@ export function followNetworkChanges(
 	// The same for a roaming-move mark cleared or a readmission retried.
 	let moveReloadsSeen = roamingMoveReloads();
 	const refreshSrtlaIpAddresses = () => {
-		refreshing = refreshing.then(refreshBond);
+		const done = noteListQueued();
+		refreshing = refreshing.then(refreshBond).finally(done);
 		return refreshing;
 	};
 	const refreshBond = async () => {
@@ -397,6 +419,7 @@ export function stopFollowingNetworkChanges(generation: number): void {
 	sessionResources.removeNetworkInterfacesChangeListener();
 	sessionResources = undefined;
 	endRoamingMoveSession(generation);
+	endListSession(generation);
 }
 
 /** Require this launch's IP list before installing the follower or spawning. */

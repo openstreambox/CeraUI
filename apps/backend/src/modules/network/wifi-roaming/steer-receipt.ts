@@ -291,7 +291,8 @@ export type ReceiptRefusal =
 	| "gate"
 	| "share"
 	| "delivery"
-	| "history"
+	/** The sender has not run for a minute: there is no usual rate yet. */
+	| "first-minute"
 	| "rate";
 
 export type ReceiptResult =
@@ -318,6 +319,8 @@ export function findReceipt(
 		return no("mover");
 	const stayers = [...membership.keys()].filter((i) => i !== want.mover);
 	if (stayers.length === 0) return no("no-stayer");
+	const median = medianRate(history.all);
+	if (median === null) return no("first-minute");
 
 	const starts = history.all.filter((r) => {
 		const span = end.sampledMs - r.sampledMs;
@@ -356,8 +359,6 @@ export function findReceipt(
 		if (!open) return no("gate");
 		if (sent < RECEIPT_SHARE * total) return no("share");
 		if (acked < RECEIPT_DELIVERY * settled) return no("delivery");
-		const median = medianRate(history.all);
-		if (median === null) return no("history");
 		if ((total * 1000) / windowMs < RATE_FLOOR * median) return no("rate");
 		return {
 			ok: true,
