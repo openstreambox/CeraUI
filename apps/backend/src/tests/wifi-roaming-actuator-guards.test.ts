@@ -500,6 +500,8 @@ describe("the roaming actuator's reach", () => {
 		expect(hits.sort()).toEqual([
 			"modules/network/wifi-roaming/actuator-rules.test.ts",
 			"modules/network/wifi-roaming/nm-actuator.test.ts",
+			"modules/network/wifi-roaming/steer-gate.test.ts",
+			"modules/network/wifi-roaming/steer-gate.ts",
 			"modules/network/wifi-roaming/steer-operation.test.ts",
 			"modules/network/wifi-roaming/steer-operation.ts",
 			"modules/network/wifi-roaming/steer-runner.test.ts",

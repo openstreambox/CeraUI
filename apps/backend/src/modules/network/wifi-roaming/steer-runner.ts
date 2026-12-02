@@ -26,6 +26,7 @@ import type {
 	Station,
 } from "./nm-actuator.ts";
 import { type ApSighting, currentSighting } from "./steer-candidates.ts";
+import type { SteerGate } from "./steer-gate.ts";
 import { type MarkPort, markFirst } from "./steer-mark-first.ts";
 import {
 	type Ending,
@@ -127,10 +128,8 @@ export interface SteerRunnerDeps {
 	readonly boottimeMs: () => number | undefined;
 	readonly monotonicMs: () => number | undefined;
 	readonly wait: (ms: number) => Promise<void>;
-	/** Why no radio of the box may be moved or locked now, or null. */
-	readonly closed: () => string | null;
-	/** The client holds another lock on this radio than NetworkManager. */
-	readonly mismatched: (radio: string) => boolean;
+	/** Whether a radio keeps the box from moving or locking any. */
+	readonly gate: Pick<SteerGate, "closed" | "ended" | "marked">;
 	/** Wi-Fi work by a person or another part of the box. */
 	readonly wifiWork: () => Readonly<{ quiet: boolean; generation: number }>;
 	/** A fresh look: one of them shares its phy with a hotspot, or may. */
@@ -268,7 +267,7 @@ export class SteerRunner {
 		const { actuator } = this.deps;
 		const what = openedBy(s, {
 			owned: owns(actuator.owned(station), s.a2),
-			closed: this.deps.mismatched(radio.id),
+			closed: this.deps.gate.marked(radio.id),
 		});
 		if (what === null) return;
 		if (what === "clear") {
@@ -595,8 +594,8 @@ export class SteerRunner {
 		const gone = this.gone(p);
 		if (gone !== null) return gone;
 		if (this.busy) return "operation-open";
-		const closed = this.deps.closed();
-		if (closed !== null) return closed;
+		const closed = this.deps.gate.closed();
+		if (closed !== null) return closed.why;
 		if (this.clears !== clears) return "cleared-meanwhile";
 		if (this.deps.now() - readMs > LAST_READ_MS) return "reads-too-old";
 		const boot = this.deps.boottimeMs();
@@ -811,7 +810,7 @@ export class SteerRunner {
 		if (c === "ours") {
 			op.committedMs ??= this.deps.now();
 			if ((await actuator.prove(w, a)) !== "proven")
-				return this.close(op, "ambiguous");
+				return this.over(op, "ambiguous");
 			if (w.kind !== "clear")
 				await actuator.record(op.station, {
 					activeConnection: a.activeConnection,
@@ -846,8 +845,10 @@ export class SteerRunner {
 			return this.close(op, "not-committed");
 		}
 		if (verdict === "fence-unproven")
-			return this.close(op, op.onOwned ? "ambiguous" : "not-committed");
-		this.close(op, "taken-over");
+			return op.onOwned
+				? this.over(op, "ambiguous")
+				: this.close(op, "not-committed");
+		await this.over(op, "taken-over");
 	}
 
 	/** Without a reply, make the request impossible instead of waiting on. */
@@ -894,8 +895,9 @@ export class SteerRunner {
 				op.phase = "observe";
 				return;
 			case "taken-over":
+				return this.over(op, "taken-over");
 			case "set-rejected":
-				return this.close(op, r.value.result);
+				return this.close(op, "set-rejected", undefined, op.v);
 			case "rejected": {
 				const s = await actuator.sample(op.station);
 				if (s.ok) await this.undo(op, "rejected", s.value);
@@ -911,7 +913,7 @@ export class SteerRunner {
 			return;
 		}
 		const j = judge(openOf(op), r.value, this.deps.now());
-		if ("end" in j) return this.close(op, j.end, j.at);
+		if ("end" in j) return this.close(op, j.end, j.at, mismatchOf(r.value));
 		if ("clear" in j) await this.undo(op, j.clear, r.value);
 	}
 
@@ -953,7 +955,18 @@ export class SteerRunner {
 		this.close(op, "teardown");
 	}
 
-	private close(op: Op, ending: Ending, at?: string): void {
+	/** Over, with a look at what the client holds now. */
+	private async over(op: Op, ending: Ending): Promise<void> {
+		const s = await this.deps.actuator.sample(op.station);
+		this.close(op, ending, undefined, s.ok ? mismatchOf(s.value) : null);
+	}
+
+	private close(
+		op: Op,
+		ending: Ending,
+		at?: string,
+		mismatch: bigint | null = null,
+	): void {
 		if (!this.open(op)) return;
 		this.ops.delete(op.radio.id);
 		const { policy, marks } = this.deps;
@@ -969,6 +982,15 @@ export class SteerRunner {
 				policy.moved(op.radio.id, boot);
 		}
 		if (op.marked) marks.release(op.radio.identity.ifname);
+		this.deps.gate.ended({
+			radio: op.radio.id,
+			station: op.station,
+			op: op.kind,
+			ending,
+			target: op.target,
+			from: op.from,
+			mismatch,
+		});
 		this.deps.journal({
 			event: "ended",
 			radio: op.radio.id,
@@ -984,6 +1006,12 @@ export class SteerRunner {
 		});
 		this.deps.changed();
 	}
+}
+
+/** The version a bracketed read found mismatched, or null. */
+function mismatchOf(s: Sample): bigint | null {
+	const c = classify(s);
+	return c.mismatch ? c.v : null;
 }
 
 function openOf(op: Op): Open {

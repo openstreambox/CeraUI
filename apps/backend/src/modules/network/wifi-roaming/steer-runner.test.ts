@@ -14,6 +14,7 @@ import {
 	type RadioIdentity,
 } from "./nm-actuator.ts";
 import type { ApSighting } from "./steer-candidates.ts";
+import { type GateWhy, SteerGate } from "./steer-gate.ts";
 import type { MarkPort } from "./steer-mark-first.ts";
 import {
 	type SteerIntent,
@@ -70,7 +71,8 @@ class Rig {
 	fence: (b: FenceBasis) => SendRefusal | null = () => null;
 	fences: FenceBasis[] = [];
 	refreshes = 0;
-	closed: string | null = null;
+	readonly gate = new SteerGate();
+	closed: GateWhy | null = null;
 	mismatched = new Set<string>();
 	work = { quiet: false, generation: 0 };
 	reserved: () => Promise<boolean> = async () => false;
@@ -158,8 +160,14 @@ class Rig {
 				new Promise((run) =>
 					this.waiters.push({ at: this.nm.now + ms, run: () => run() }),
 				),
-			closed: () => this.closed,
-			mismatched: (id) => this.mismatched.has(id),
+			gate: {
+				closed: () =>
+					this.closed === null
+						? this.gate.closed()
+						: { radio: "wlan1", why: this.closed },
+				marked: (id) => this.mismatched.has(id) || this.gate.marked(id),
+				ended: (e) => this.gate.ended(e),
+			},
 			wifiWork: () => this.work,
 			reserved: () => this.reserved(),
 			sightings: async () => this.sightings(),
@@ -1260,9 +1268,9 @@ describe("the last check before the send", () => {
 		[
 			"a closed box",
 			(r) => {
-				r.closed = "mismatch";
+				r.closed = "lock-mismatch";
 			},
-			"mismatch",
+			"lock-mismatch",
 		],
 		[
 			"a stream that started",
@@ -1598,9 +1606,9 @@ describe("what a request stands on", () => {
 			],
 			[
 				(r: Rig) => {
-					r.closed = "mismatch";
+					r.closed = "lock-mismatch";
 				},
-				"mismatch",
+				"lock-mismatch",
 			],
 		] as const) {
 			const r = await streaming();
@@ -1749,5 +1757,232 @@ describe("decisions made while something is open", () => {
 		r.nm.runRoams();
 		await r.run(600);
 		expect(r.changes).toBe(before + 1);
+	});
+});
+
+describe("the box gate", () => {
+	const gateRead = async (r: Rig, iface: "wlan0" | "wlan1") => {
+		const { station, sample } = await r.sample(iface);
+		const scanning = r.nm.clientOf(r.dev(iface)).scanning;
+		r.gate.read(iface, {
+			station,
+			sample,
+			scanning,
+			open: r.runner.openOn.includes(iface),
+			nowMs: r.nm.now,
+		});
+	};
+	/** An activation elsewhere takes a version between our tick and its read. */
+	const strangerInTick = (r: Rig) => {
+		r.nm.afterEach = (call) => {
+			if (
+				call.member === "GetAppliedConnection" &&
+				call.path === r.counter.path &&
+				r.nm.reapplies.at(-1)?.device === r.counter.path
+			)
+				r.nm.failedActivation();
+		};
+	};
+	/** The partner's own steering is refused, with this reason. */
+	const refused = async (r: Rig) => {
+		r.nm.now += 25_000;
+		r.round();
+		r.events.length = 0;
+		r.nm.operatorReapply(r.r1, (s) => withBssid(s, null));
+		await r.offer(r.intent("hold", "lock", "wlan1", r.nm.position(r.r1)));
+		await r.run(600);
+		return r.why();
+	};
+
+	test("a move that ended unproven keeps the box shut, until the radio moved", async () => {
+		const r = await readyToMove();
+		strangerInTick(r);
+		await r.offer(moveOf(r));
+		r.nm.afterEach = null;
+		await r.run(600);
+		expect(r.ended()).toEqual(["ambiguous"]);
+		await gateRead(r, "wlan0");
+		expect(await refused(r)).toEqual(["roam-pending"]);
+		r.nm.startAttempt(r.r0, X);
+		r.nm.finishAttempt(r.r0);
+		await gateRead(r, "wlan0");
+		expect(await refused(r)).toEqual([]);
+	});
+
+	test("an operator's pin during a move: the client took it, the box is open", async () => {
+		const r = await readyToMove();
+		await r.offer(moveOf(r));
+		r.at(400, () => r.nm.operatorReapply(r.r0, (s) => withBssid(s, Y)));
+		await r.run(2_000);
+		expect(r.ended()).toEqual(["taken-over"]);
+		expect(r.gate.why("wlan0")).toBe("roam-pending");
+		await gateRead(r, "wlan0");
+		expect(r.gate.closed()).toBeNull();
+	});
+
+	test("one the client refused: shut from the read that ended the move", async () => {
+		const r = await readyToMove();
+		await r.offer(moveOf(r));
+		r.at(400, () => {
+			r.nm.clientOf(r.r0).rejectSet = true;
+			r.nm.operatorReapply(r.r0, (s) => withBssid(s, Y));
+		});
+		await r.run(2_000);
+		expect(r.ended()).toEqual(["taken-over"]);
+		expect(r.gate.closed()).toEqual({ radio: "wlan0", why: "lock-mismatch" });
+	});
+
+	test("the same before the first read of the move, and before its read-back", async () => {
+		for (const before of ["read", "read-back"]) {
+			const r = await readyToMove();
+			const pin = () => {
+				r.nm.clientOf(r.r0).rejectSet = true;
+				r.nm.operatorReapply(r.r0, (s) => withBssid(s, Y));
+			};
+			if (before === "read-back")
+				r.nm.afterEach = () => {
+					const op = r.runnerOps().get("wlan0") as
+						| { phase: string }
+						| undefined;
+					if (op?.phase !== "confirm") return;
+					r.nm.afterEach = null;
+					pin();
+				};
+			await r.offer(moveOf(r));
+			if (before === "read") pin();
+			await r.run(2_000);
+			expect(r.ended()).toEqual(["taken-over"]);
+			expect(r.gate.why("wlan0")).toBe("lock-mismatch");
+		}
+	});
+
+	test("a clear the client refused is marked as that, on the version it left", async () => {
+		const r = await readyToMove();
+		r.nm.clientOf(r.r1).rejectSet = true;
+		await r.offer(r.intent("sweep", "clear", "wlan1", null));
+		await r.run(600);
+		expect(r.gate.closed()).toEqual({ radio: "wlan1", why: "set-rejected" });
+		await gateRead(r, "wlan1");
+		expect(r.gate.why("wlan1")).toBe("set-rejected");
+		r.nm.clientOf(r.r1).rejectSet = false;
+		r.nm.operatorReapply(r.r1, (s) => withBssid(s, Y));
+		await r.flush();
+		await gateRead(r, "wlan1");
+		expect(r.gate.closed()).toBeNull();
+	});
+
+	test("a move that ended unproven is looked at once more: the client may have refused it", async () => {
+		const r = await readyToMove();
+		r.nm.clientOf(r.r0).rejectSet = true;
+		strangerInTick(r);
+		await r.offer(moveOf(r));
+		r.nm.afterEach = null;
+		await r.run(600);
+		expect(r.ended()).toEqual(["ambiguous"]);
+		expect(r.gate.why("wlan0")).toBe("lock-mismatch");
+	});
+
+	test("so is one whose fence could not be proven", async () => {
+		const r = await readyToMove();
+		await r.locked("wlan0");
+		r.round();
+		r.nm.holdReapplies = true;
+		r.nm.afterEach = (c) => {
+			if (c.path === r.counter.path && r.nm.held.length > 0) r.nm.releaseHeld();
+		};
+		await r.offer(moveOf(r));
+		r.nm.holdReapplies = false;
+		strangerInTick(r);
+		r.nm.clientDirect(r.r0, null);
+		await r.run(26_000);
+		r.nm.afterEach = null;
+		expect(r.last("fence")).toMatchObject({ count: 1 });
+		expect(r.ended()).toEqual(["ambiguous"]);
+		expect(r.gate.why("wlan0")).toBe("lock-mismatch");
+	});
+
+	test("a client changed behind NetworkManager marks the radio as the move ends", async () => {
+		const r = await readyToMove();
+		await r.offer(moveOf(r));
+		await r.run(300);
+		r.nm.clientDirect(r.r0, null);
+		await r.run(600);
+		expect(r.ended()).toEqual(["lock-mismatch"]);
+		expect(r.gate.closed()).toEqual({ radio: "wlan0", why: "lock-mismatch" });
+	});
+
+	test("a refused write of another under a lost link is found, and no operation opens after", async () => {
+		const r = new Rig(O, Y);
+		r.nm.operatorReapply(r.r0, (s) => withBssid(s, O));
+		r.nm.linkLoss(r.r0);
+		await r.look("wlan0");
+		expect(r.runner.openOn).toEqual(["wlan0"]);
+		r.nm.clientOf(r.r0).rejectSet = true;
+		r.nm.operatorReapply(r.r0, (s) => withBssid(s, null));
+		await r.run(600);
+		expect(r.ended()).toEqual(["lock-mismatch"]);
+		expect(r.gate.marked("wlan0")).toBe(true);
+		await r.look("wlan0");
+		expect(r.runner.openOn).toEqual([]);
+	});
+
+	test("a client restarted under our lock shuts the box, and nothing is written", async () => {
+		const r = await readyToMove();
+		await r.locked("wlan0");
+		const before = r.writes("wlan0").length;
+		r.nm.restartClientKeepingActivation(r.r0);
+		await gateRead(r, "wlan0");
+		expect(r.gate.closed()).toEqual({ radio: "wlan0", why: "lock-mismatch" });
+		r.nm.linkLoss(r.r0);
+		await r.look("wlan0");
+		await r.run(600);
+		expect(r.runner.openOn).toEqual([]);
+		expect(r.writes("wlan0")).toHaveLength(before);
+	});
+
+	test("the partner's lost link is cleared while the box is shut", async () => {
+		const r = await readyToMove();
+		await r.locked("wlan0");
+		r.round();
+		r.nm.clientDirect(r.r0, null);
+		await gateRead(r, "wlan0");
+		expect(r.gate.closed()).toEqual({ radio: "wlan0", why: "lock-mismatch" });
+		r.nm.linkLoss(r.r1);
+		await r.look("wlan1");
+		expect(r.lock("wlan1")).toBeNull();
+		r.nm.selfRoam(r.r1, Y);
+		await r.run(600);
+		expect(r.ended()).toEqual(["cleared"]);
+	});
+
+	test("a lost link on a radio with a roam to come opens its operation", async () => {
+		const r = await readyToMove();
+		await r.locked("wlan0");
+		const { station } = await r.sample("wlan0");
+		r.gate.pending("wlan0", station, { bssid: O, t: 1 }, X);
+		r.nm.linkLoss(r.r0);
+		await r.look("wlan0");
+		expect(r.lock("wlan0")).toBeNull();
+		expect(r.runner.openOn).toEqual(["wlan0"]);
+	});
+
+	test("a radio marked between the decision and the send stops it", async () => {
+		const r = await readyToMove();
+		r.reserved = async () => {
+			r.nm.clientDirect(r.r1, null);
+			await gateRead(r, "wlan1");
+			return false;
+		};
+		await r.offer(moveOf(r));
+		expect(r.why()).toEqual(["lock-mismatch"]);
+		expect(r.writes("wlan0")).toEqual([]);
+	});
+
+	test("our own write on its way to the client marks nothing", async () => {
+		const r = await readyToMove();
+		r.nm.clientOf(r.r0).rejectSet = true;
+		await r.offer(moveOf(r));
+		await gateRead(r, "wlan0");
+		expect(r.gate.closed()).toBeNull();
 	});
 });
