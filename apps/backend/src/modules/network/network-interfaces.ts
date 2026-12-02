@@ -311,10 +311,10 @@ function installScanSettlement(): void {
 			// continuity), whether or not the retiring observer fences the poll: a
 			// monitor removal of a witness-less row is held too. Other removed names
 			// re-read their bus through the new
-			// lifetime instead. Wi-Fi names are held too: the radio's own lifetime
-			// (T1615) is judged when the successor is published with wireless
-			// evidence that continues its validated witness, never from a name-only
-			// lookup here, which could describe a different radio.
+			// lifetime instead. Wi-Fi names are held too: the radio's own lifetime,
+			// not its interface name's, is judged when the successor is published
+			// with wireless evidence that continues its validated witness, never
+			// from a name-only lookup here, which could describe a different radio.
 			const live =
 				replaced || retired === undefined ? undefined : readNetdevWitness(name);
 			const replacedByLive =
@@ -1715,7 +1715,7 @@ function publishIfconfigEntries(
 				confirmNonUsbReplacement(name)
 			)
 				intsChanged = true;
-			// A Wi-Fi radio's lifetime is the radio's own (T1615). The rule is
+			// A Wi-Fi radio's lifetime is the radio's own, not its name's. The rule is
 			// judged when the successor is seen, because a removed radio has no
 			// wireless sysfs left: a held name that now shows it leaves the hold.
 			if (
