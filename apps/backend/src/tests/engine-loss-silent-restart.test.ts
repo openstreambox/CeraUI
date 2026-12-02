@@ -86,6 +86,8 @@ type Field = {
 		answer?: "engine" | "unknown",
 	) => Promise<void>;
 	readonly launches: () => number;
+	/** What the reconnect window was handed: the cause of each failure. */
+	readonly handedOver: () => readonly string[];
 	/** That restoration's outcome. */
 	readonly restored: () => Promise<
 		Awaited<ReturnType<typeof restoration.runStreamRestoration>>
@@ -268,6 +270,7 @@ async function liveStreamOnEngine(
 		spyOn(engineUnit, "engineUnitStopped").mockResolvedValue(false),
 	];
 	let launches = 0;
+	const handedOver: string[] = [];
 	let observed:
 		| PromiseWithResolvers<
 				Awaited<ReturnType<typeof restoration.runStreamRestoration>>
@@ -305,7 +308,17 @@ async function liveStreamOnEngine(
 				// The receiver is still gone: the relaunch fails at its handshake.
 				launch: async () => {
 					launches++;
-					return { ok: false, reason: "start_failed" };
+					return {
+						ok: false,
+						reason: "start_failed",
+						failureClass: "engine_internal",
+					};
+				},
+				// The reconnect window takes the failed attempt over; its own
+				// retries are covered in stream-reconnect.test.ts.
+				reconnect: async (_retry, _current, failure) => {
+					handedOver.push(failure.cause);
+					return true;
 				},
 			},
 			trigger,
@@ -344,6 +357,7 @@ async function liveStreamOnEngine(
 		mutations,
 		backend,
 		launches: () => launches,
+		handedOver: () => handedOver,
 		restart: async (next, engineStartedAt, with_ = "engine") => {
 			if (breakControl === undefined)
 				throw new Error("Expected a control peer");
@@ -432,15 +446,16 @@ test("a silent engine restarted under the stream ends idle once restoration give
 	).toContain("2147483000");
 });
 
-test("restoration that meets the silent engine in time makes its one attempt from idle", async () => {
+test("restoration that meets the silent engine in time makes its one attempt from idle, and the reconnect window goes on", async () => {
 	const field = await liveStreamOnEngine();
 	await field.restart({ streaming: false, silent: true }, afterTheMarker());
 
 	expect(await field.restored()).toMatchObject({
-		result: "failed",
+		result: "reconnecting",
 		reason: "start_failed",
 	});
 	expect(field.launches()).toBe(1);
+	expect(field.handedOver()).toEqual(["remote"]);
 	expect(getStreamSessionSnapshot().state).toBe("idle");
 	expect(getIsStreaming()).toBe(false);
 	expect(existsSync(otaStreamingMarkerPath())).toBe(false);
