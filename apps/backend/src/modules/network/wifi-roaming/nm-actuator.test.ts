@@ -1378,3 +1378,90 @@ describe("the production helpers", () => {
 		}
 	});
 });
+
+describe("the box's Wi-Fi radios", () => {
+	const two = () => {
+		const all = setup();
+		const other = all.nm.addWifi({
+			iface: "wlan1",
+			permMac: "02:11:22:33:44:66",
+			ifindex: 4,
+			aps: [O, X],
+			at: X,
+		});
+		return { ...all, other };
+	};
+
+	test("lists every activated station, each ready to be bound", async () => {
+		const { act, radio, other } = two();
+		const list = await act.wifiRadios();
+		expect(list).toEqual([
+			{
+				identity: RADIO,
+				activeConnection: radio.active as string,
+				ssid: "venue",
+			},
+			{
+				identity: {
+					ifname: "wlan1",
+					ifindex: 4,
+					permMac: "02:11:22:33:44:66",
+				},
+				activeConnection: other.active as string,
+				ssid: "venue",
+			},
+		]);
+		for (const r of list ?? [])
+			expect((await act.bind(r.identity)).ok).toBe(true);
+	});
+
+	test("not one that is not activated, not an access point, not one without a name in the kernel", async () => {
+		const names = async (act: NmActuator) =>
+			(await act.wifiRadios())?.map((r) => r.identity.ifname);
+		const a = two();
+		a.other.state = 60;
+		expect(await names(a.act)).toEqual(["wlan0"]);
+		const b = two();
+		b.other.mode = 3;
+		expect(await names(b.act)).toEqual(["wlan0"]);
+		const c = two();
+		c.nm.sysfsIfindex = (i) => (i === "wlan1" ? null : 3);
+		expect(await names(c.act)).toEqual(["wlan0"]);
+		const d = two();
+		d.other.permMac = "";
+		expect(await names(d.act)).toEqual(["wlan0"]);
+	});
+
+	test("a read that fails is no shorter list", async () => {
+		const a = two();
+		a.nm.beforeEach = (m) => {
+			if (m.member === "GetAppliedConnection" && m.path === a.other.path)
+				a.other.applied = null;
+		};
+		expect(await a.act.wifiRadios()).toBeNull();
+		const n = two();
+		n.nm.beforeEach = (m) => {
+			if (m.member === "GetAppliedConnection" && m.path === n.other.path)
+				n.nm.reactivate(n.other, X);
+		};
+		expect(await n.act.wifiRadios()).toBeNull();
+		const b = two();
+		b.nm.beforeEach = (m) => {
+			if (m.member === "GetAll") b.nm.owner = null;
+		};
+		expect(await b.act.wifiRadios()).toBeNull();
+		const c = two();
+		c.nm.owner = null;
+		expect(await c.act.wifiRadios()).toBeNull();
+	});
+
+	test("a radio without an SSID in its connection still counts", async () => {
+		const { act, radio } = setup();
+		radio.applied =
+			radio.applied?.map(([n, props]) => [
+				n,
+				props.filter(([k]) => k !== "ssid"),
+			]) ?? null;
+		expect((await act.wifiRadios())?.map((r) => r.ssid)).toEqual([""]);
+	});
+});

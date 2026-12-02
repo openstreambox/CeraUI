@@ -506,6 +506,7 @@ describe("the roaming actuator's reach", () => {
 			"modules/network/wifi-roaming/steer-operation.ts",
 			"modules/network/wifi-roaming/steer-restart.test.ts",
 			"modules/network/wifi-roaming/steer-restart.ts",
+			"modules/network/wifi-roaming/steer-retire.ts",
 			"modules/network/wifi-roaming/steer-runner.test.ts",
 			"modules/network/wifi-roaming/steer-runner.ts",
 			// Names both files in its bus-transport allowlist; loads neither.

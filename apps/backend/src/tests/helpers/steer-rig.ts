@@ -100,6 +100,8 @@ export class Rig {
 	readonly act;
 	changesBefore = 0;
 	private waiters: { at: number; run: () => void }[] = [];
+	/** Off: somebody else reads the open operations. */
+	stepping = true;
 	private agenda: { at: number; run: () => void }[] = [];
 
 	/** `before`: the backend that ran on this box until now. */
@@ -178,10 +180,7 @@ export class Rig {
 			now: () => this.nm.now,
 			boottimeMs: () => this.nm.now,
 			monotonicMs: () => this.nm.now,
-			wait: (ms) =>
-				new Promise((run) =>
-					this.waiters.push({ at: this.nm.now + ms, run: () => run() }),
-				),
+			wait: (ms) => this.sleep(ms),
 			gate: {
 				closed: () =>
 					this.closed === null
@@ -271,6 +270,12 @@ export class Rig {
 		for (let i = 0; i < 12; i++) await new Promise((r) => setImmediate(r));
 	}
 
+	sleep(ms: number): Promise<void> {
+		return new Promise((run) =>
+			this.waiters.push({ at: this.nm.now + ms, run: () => run() }),
+		);
+	}
+
 	at(ms: number, run: () => void): void {
 		this.agenda.push({ at: this.nm.now + ms, run });
 	}
@@ -296,7 +301,7 @@ export class Rig {
 			this.waiters = this.waiters.filter((w) => w.at > now);
 			for (const w of ready) w.run();
 			await this.flush();
-			if (due !== null) await this.runner.step();
+			if (due !== null && this.stepping) await this.runner.step();
 			await this.flush();
 			if (this.nm.now >= end) return;
 		}

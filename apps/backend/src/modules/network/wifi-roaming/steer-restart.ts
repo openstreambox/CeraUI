@@ -75,11 +75,17 @@ export class SteerRestart {
 	/** A read has shown no radio of the box in an attempt. */
 	private quiet = false;
 	private stepping = false;
+	private stopped = false;
 
 	constructor(private readonly deps: RestartDeps) {}
 
 	setRadios(radios: readonly RunnerRadio[]): void {
 		this.radios = radios;
+	}
+
+	/** Nothing is sent from here on; what was not done stays undone. */
+	stop(): void {
+		this.stopped = true;
 	}
 
 	/** Its reads may be judged now. */
@@ -149,6 +155,7 @@ export class SteerRestart {
 		const station = bound.value;
 		const read = await actuator.sample(station);
 		if (!read.ok) return;
+		if (this.stopped) return;
 		const { a2, k2 } = read.value;
 		// Each try again: what is written over in between does not count.
 		const from = singleAssociation(k2);

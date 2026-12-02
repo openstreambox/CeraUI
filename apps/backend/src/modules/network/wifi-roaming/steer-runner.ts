@@ -65,7 +65,13 @@ export type RunnerRadio = Readonly<{
 }>;
 
 /** Why a write goes out: a rule of the policy, or one of the runner's own. */
-export type RunnerRule = SteerRule | "link-loss" | "restart";
+export type RunnerRule =
+	| SteerRule
+	| "flag-off"
+	| "link-loss"
+	| "restart"
+	| "start-sweep"
+	| "stop";
 
 export type RunnerEvent =
 	| Readonly<{
@@ -200,6 +206,7 @@ export class SteerRunner {
 	private clears = 0;
 	private clearing = false;
 	private stopped: string | null = null;
+	private sealed: string | null = null;
 	private readonly running = new Set<Promise<unknown>>();
 
 	constructor(private readonly deps: SteerRunnerDeps) {}
@@ -258,6 +265,11 @@ export class SteerRunner {
 	stop(why: string): void {
 		this.stopped = why;
 		this.cancel(why);
+	}
+
+	/** Nothing at all is sent from here on. */
+	seal(why: string): void {
+		this.sealed = why;
 	}
 
 	/** Give up what has not been sent. */
@@ -631,7 +643,7 @@ export class SteerRunner {
 		if (this.clearing) return;
 		this.clearing = true;
 		try {
-			const why = await this.sendClear(intent);
+			const why = await this.clearOf(intent);
 			if (why !== null) this.deps.journal({ event: "not-sent", intent, why });
 		} catch (e) {
 			this.deps.journal({
@@ -644,54 +656,60 @@ export class SteerRunner {
 		}
 	}
 
-	/** Clear a lock an earlier backend left; why it was not sent, or null. */
+	private async clearOf(intent: SteerIntent): Promise<string | null> {
+		const { rule, partner, conn } = intent;
+		const radio = this.radios.get(intent.radio);
+		if (radio === undefined) return "radio-gone";
+		const other = partner === null ? null : this.radios.get(partner);
+		return this.sendClear(rule, radio, other ?? null, conn);
+	}
+
+	/**
+	 * Clear a lock of ours on any radio of the box; why it was not sent, or
+	 * null. `box`: the radios it may be paired with.
+	 */
 	async clearLeft(
 		radio: RunnerRadio,
 		rule: RunnerRule,
+		box: readonly RunnerRadio[] = [...this.radios.values()],
 	): Promise<string | null> {
-		const other = [...this.radios.values()].find(
-			(r) => r.id !== radio.id && r.ssid === radio.ssid,
-		);
-		return this.sendClear({
-			rule,
-			radio: radio.id,
-			partner: other?.id ?? null,
-			conn: radio.conn,
-		});
+		const partner = box.find((r) => r.id !== radio.id && r.ssid === radio.ssid);
+		return this.sendClear(rule, radio, partner ?? null, radio.conn);
 	}
 
 	private async sendClear(
-		intent: Pick<SteerIntent, "radio" | "partner" | "conn"> & {
-			readonly rule: RunnerRule;
-		},
+		rule: RunnerRule,
+		radio: RunnerRadio,
+		partner: RunnerRadio | null,
+		conn: string,
 	): Promise<string | null> {
 		const { actuator } = this.deps;
+		if (this.sealed !== null) return this.sealed;
 		if (this.busy) return "operation-open";
-		const radio = this.radios.get(intent.radio);
-		if (radio === undefined) return "radio-gone";
-		const other =
-			intent.partner === null ? undefined : this.radios.get(intent.partner);
 		const bound = await actuator.bind(radio.identity);
 		if (!bound.ok) return bound.reason;
-		if (bound.value.activeConnection !== intent.conn)
-			return "activation-changed";
+		if (bound.value.activeConnection !== conn) return "activation-changed";
 		const box: ClientBox | null = await actuator.clientBox();
 		const states = box === null ? null : await actuator.clientStates(box);
 		if (states === null) return "client-unreadable";
-		for (const r of [radio, ...(other === undefined ? [] : [other])])
+		for (const r of partner === null ? [radio] : [radio, partner])
 			if (ATTEMPT_STATES.has(states.get(r.identity.ifname) ?? ""))
 				return "attempt";
 		const s = await actuator.sample(bound.value);
 		if (!s.ok) return s.reason;
 		const c = classify(s.value);
 		if (
-			intent.rule === "drift" &&
+			rule === "drift" &&
 			(c.position === null || c.position.bssid === c.lock)
 		)
 			return "no-drift";
-		return this.writeClear(radio, bound.value, s.value, intent.rule, () =>
-			this.busy ? "operation-open" : null,
-		);
+		return this.writeClear(radio, bound.value, s.value, rule, () => {
+			if (this.busy) return "operation-open";
+			// On a radio a hotspot now uses, the hotspot command comes first.
+			return rule === "sweep" && this.deps.wifiWork().quiet
+				? "wifi-busy"
+				: null;
+		});
 	}
 
 	private async clearLost(
@@ -718,7 +736,7 @@ export class SteerRunner {
 		this.admitClear(radio.id);
 		let why: string | null = null;
 		const sent = await actuator.write(station, { kind: "clear" }, s, () => {
-			why = blocked();
+			why = this.sealed ?? blocked();
 			if (why !== null) return false;
 			this.sending.add(radio.id);
 			return true;
@@ -883,7 +901,7 @@ export class SteerRunner {
 	): Promise<void> {
 		const now = this.deps.now();
 		const since = op.fences.length === 0 ? op.sentMs : op.fencedMs;
-		if (now - since < REPLY_MS) return;
+		if (now - since < REPLY_MS || this.sealed !== null) return;
 		const sent = await this.deps.actuator.fence(op.station, "timeout", a);
 		if (!sent.ok) return;
 		op.fences.push(sent.fence);
@@ -944,11 +962,12 @@ export class SteerRunner {
 
 	/** The one clear inside an operation. */
 	private async undo(op: Op, cause: Undo, s: Sample): Promise<void> {
+		if (this.sealed !== null) return;
 		const sent = await this.deps.actuator.write(
 			op.station,
 			{ kind: "clear" },
 			s,
-			() => this.open(op),
+			() => this.sealed === null && this.open(op),
 		);
 		if (!sent.ok) return;
 		op.undo = cause;

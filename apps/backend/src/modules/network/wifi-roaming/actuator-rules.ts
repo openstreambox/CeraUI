@@ -139,6 +139,14 @@ function bssidFromBytes(bytes: Uint8Array): string | null {
 		.join(":");
 }
 
+/** `802-11-wireless.ssid` as text, "" when unset. */
+export function settingsSsid(s: Settings): string {
+	const x = prop(s, "802-11-wireless", "ssid");
+	return x?.value instanceof Uint8Array
+		? new TextDecoder().decode(x.value)
+		: "";
+}
+
 function bssidToBytes(bssid: string): Uint8Array {
 	return new Uint8Array(bssid.split(":").map((h) => Number.parseInt(h, 16)));
 }
