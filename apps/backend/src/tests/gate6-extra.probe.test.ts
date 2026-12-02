@@ -470,7 +470,7 @@ test("B30: repeated unrelated flaps do not starve an already probed and unchange
 			await at.during(
 				() =>
 					updateGw({
-						isRealDevice: async () => true,
+						canRouteClients: async () => true,
 						resolve: async () => ({ addrs: ["203.0.113.20"], fromCache: true }),
 						validateDns: () => {},
 						checkConnectivity: async () => false,

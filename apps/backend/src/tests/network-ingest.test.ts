@@ -376,7 +376,7 @@ describe("network-ingest — refresh gate (isRealDevice-gated probe)", () => {
 		});
 		const refresh = refreshNetworkIngestInfo(
 			deps({
-				isRealDevice: async () => true,
+				canManageIngest: async () => true,
 				shouldUseMocks: () => false,
 				probeServiceActive: (unit) => {
 					if (unit !== RTMP_GATEWAY_UNIT) return Promise.resolve(false);
