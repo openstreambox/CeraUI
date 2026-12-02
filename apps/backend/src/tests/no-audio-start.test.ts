@@ -370,6 +370,27 @@ test("a start without a balancer override uses the saved balancer", async () => 
 	expect(await disk()).toMatchObject({ balancer: "fixed" });
 });
 
+test("a start without a balancer keeps the setting saved during relay lookup", async () => {
+	getConfig().balancer = "adaptive";
+	saveConfig();
+	GATES["relay address lookup"]?.();
+
+	const started = start();
+	await reached.promise;
+	const saved = await call(
+		setConfigProcedure,
+		{ balancer: "aimd" },
+		{ context: makeRpcContext() },
+	);
+	expect(saved).toMatchObject({ success: true, applied: { balancer: "aimd" } });
+	gate.resolve();
+
+	expect(await started).toMatchObject({ success: true });
+	expect(engine.startRequests).toHaveLength(1);
+	expect(engine.startRequests[0]?.bitrate.balancer).toBe("aimd");
+	expect(await disk()).toMatchObject({ balancer: "aimd" });
+});
+
 test.each(Object.keys(GATES))(
 	"a microphone picked during %s leaves the accepted No audio Start without audio, and the next Start uses the pick",
 	async (stage) => {
