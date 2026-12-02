@@ -237,6 +237,16 @@ the baselines or ratios: **1,289,477 → 1,291,525 B** total SPA and
 **1,489,270 → 1,491,318 B** precache. That leaves **1,266 B / 1,263 B** against
 the local totals. All other limits stay fixed; the debt remains open.
 
+**2026-11-30: unused catalog keys removed (a reduction, debt still open).**
+159 keys that no component, store, backend `labelKey` or key template can
+reach were dropped from the ten catalogs, the rendered oracle and its param
+fixtures. With Bun 1.4.5 and the same build/report commands the SPA measures
+**1,608,275 → 1,580,842 B total gzip (−27,433 B)** and **1,809,000 →
+1,781,563 B precache (−27,437 B)**; the initial route is 52 B smaller. The
+budgets are unchanged by this step: a lower baseline is set only by the build
+that measures it. The per-key cost (about 172 B gzip per key across ten
+locales here) is unchanged, so the entry stays open.
+
 **2026-11-24: Start-refusal actions (#662), approved cap increase.** Hosted
 main `2475ec5e` measured **1,284,506 B total SPA gzip / 1,484,302 B precache**;
 `efbdcee5` measured **1,287,597 B / 1,487,396 B**, adding **3,091 B / 3,094 B**.
