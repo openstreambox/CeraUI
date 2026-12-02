@@ -70,6 +70,7 @@ import {
 } from "../wifi/wifi-interface-creation.ts";
 import {
 	getNetworkInterfaces,
+	NETIF_ERR_DUPIPV4,
 	NETIF_ERR_HOTSPOT,
 } from "./network-interfaces.ts";
 
@@ -210,6 +211,8 @@ export function resolvePrimaryLanIp(
 	for (const name in netif) {
 		const entry = netif[name];
 		if (!entry?.ip) continue;
+		// A shared address can't name this device to a client.
+		if (((entry.error ?? 0) & NETIF_ERR_DUPIPV4) !== 0) continue;
 		if (isConcurrentApIfname(name)) {
 			if (isHotspotIface(entry) && getRegisteredHybridBinding(name)?.activeConn)
 				hotspot ??= entry.ip;
