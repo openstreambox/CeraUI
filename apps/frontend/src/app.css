@@ -952,8 +952,9 @@ html[data-theme='eink'] *::after {
 }
 
 /* Mirror the size-specific checked offset from the CLI-managed switch.
+   Use the document direction for kiosk browsers that predate :dir().
    This unlayered rule takes precedence over its Tailwind utilities. */
-[data-slot='switch-thumb'][data-state='checked']:dir(rtl) {
+html[dir='rtl'] [data-slot='switch-thumb'][data-state='checked'] {
 	translate: calc(-100% + 2px) 0;
 }
 
