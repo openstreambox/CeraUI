@@ -12,6 +12,33 @@ const {
 	'merge-fe-reports': reports,
 } = workflow.jobs;
 
+function expectPackageGate(steps) {
+	expect(steps.slice(-2)).toEqual([
+		{
+			name: 'Enable unprivileged user namespaces',
+			run: 'sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0',
+		},
+		{ run: 'bun run test:release-package-contracts' },
+	]);
+}
+
+function expectBackendRuntime(run) {
+	expect(run.trim().split('\n')).toEqual([
+		'sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0',
+		'sudo install -d -o "$(id -u)" -g "$(id -g)" /run/ceralive /var/run/bcrpt',
+		'mkdir -p .ci-runtime',
+		'curl --fail --location --silent --show-error -o .ci-runtime/srtla.deb \\',
+		'  https://github.com/CERALIVE/srtla-send-rs/releases/download/v4.1.0/srtla_4.1.0_amd64.deb',
+		"echo '496217e93cde36eeac0bde1b742c21fed6347a198f05a8cd898be116946b1eb8  .ci-runtime/srtla.deb' | sha256sum --check",
+		'test "$(dpkg-deb --field .ci-runtime/srtla.deb Package)" = srtla',
+		'test "$(dpkg-deb --field .ci-runtime/srtla.deb Version)" = 4.1.0',
+		'test "$(dpkg-deb --field .ci-runtime/srtla.deb Architecture)" = amd64',
+		'dpkg-deb --extract .ci-runtime/srtla.deb .ci-runtime/root',
+		'chmod +x .ci-runtime/root/usr/bin/srtla_send',
+		'echo "SRTLA_SEND_BIN=$PWD/.ci-runtime/root/usr/bin/srtla_send" >> "$GITHUB_ENV"',
+	]);
+}
+
 test('every push and manual dispatch uses the read-only fork workflow', () => {
 	expect(workflow.on).toEqual({ workflow_dispatch: null, push: { branches: ['**'] } });
 	expect(workflow.permissions).toEqual({ contents: 'read' });
@@ -51,6 +78,12 @@ test('shared checks retain lint, all workspace package tests, and hardware prefl
 	expect(check.steps.map((step) => step.run ?? '').join('\n')).not.toMatch(
 		/scripts\/esim|esim-helper|lpac/,
 	);
+	expectPackageGate(check.steps);
+});
+
+test('rejects package contracts without their namespace setup', () => {
+	const steps = check.steps.filter((step) => step.name !== 'Enable unprivileged user namespaces');
+	expect(() => expectPackageGate(steps)).toThrow();
 });
 
 test('backend runs with full history, generated catalogs, and its pinned runtime', () => {
@@ -68,10 +101,13 @@ test('backend runs with full history, generated catalogs, and its pinned runtime
 		{ name: 'Prepare backend runtime', run: runtime },
 		{ run: 'bun run --filter backend test' },
 	]);
-	expect(runtime).toContain('kernel.apparmor_restrict_unprivileged_userns=0');
-	expect(runtime).toContain('/run/ceralive /var/run/bcrpt');
-	expect(runtime).toContain('496217e93cde36eeac0bde1b742c21fed6347a198f05a8cd898be116946b1eb8');
-	expect(runtime).toContain('SRTLA_SEND_BIN=$PWD/.ci-runtime/root/usr/bin/srtla_send');
+	expectBackendRuntime(runtime);
+});
+
+test('rejects a commented-out sender export that would skip live producer tests', () => {
+	const { run } = backend.steps.find((step) => step.name === 'Prepare backend runtime');
+	const withoutExport = run.replace('echo "SRTLA_SEND_BIN=', '# echo "SRTLA_SEND_BIN=');
+	expect(() => expectBackendRuntime(withoutExport)).toThrow();
 });
 
 test('fork checks use the Build Check four-shard and blob-merge contract on the current run', () => {

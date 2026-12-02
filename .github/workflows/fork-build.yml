@@ -39,6 +39,9 @@ jobs:
       - run: bun run --filter @ceraui/i18n test
       - run: bun run --filter @ceraui/srtla-send test
       - run: bun run --filter frontend test:hardware-preflight
+      # The release contracts probe nested mounts with unshare on this runner.
+      - name: Enable unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: bun run test:release-package-contracts
 
   test-be:
