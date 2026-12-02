@@ -139,7 +139,13 @@ export async function buildBundle(
 			if (typeof value === "string") {
 				// A held secret refuses first, so any remaining mask is a pattern.
 				if (!message) redactor.structured(value);
-				const masked = redactor.text(value, spans);
+				// A journal message's secret keys are matched with everything else,
+				// on its original text.
+				const masked = redactor.text(
+					value,
+					spans,
+					message ? { keys: true } : undefined,
+				);
 				if (!message && masked.redactions !== 0)
 					throw new BundleReadError("pattern");
 				redactions += masked.redactions;
