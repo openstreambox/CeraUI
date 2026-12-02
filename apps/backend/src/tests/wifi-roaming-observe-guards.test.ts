@@ -48,6 +48,7 @@ const STEER = [
 	"steer-mark-first.ts",
 	"steer-operation.ts",
 	"steer-restart.ts",
+	"steer-retire.ts",
 	"steer-runner.ts",
 ];
 

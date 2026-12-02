@@ -92,6 +92,7 @@ import {
 	type SentWrite,
 	sameInstance,
 	serializeOwned,
+	settingsSsid,
 	takenOver,
 	type WriteRefusal,
 	type WriteRequest,
@@ -309,6 +310,14 @@ export interface AccessPointRead {
 	readonly lastSeen: number;
 }
 
+/** An activated Wi-Fi station radio, whoever uses it. */
+export interface WifiRadio {
+	readonly identity: RadioIdentity;
+	readonly activeConnection: string;
+	/** The SSID of its applied connection, as text; "" without one. */
+	readonly ssid: string;
+}
+
 export type Runner = (
 	bin: string,
 	args: string[],
@@ -455,6 +464,8 @@ export interface NmActuator {
 	/** The wrong-version probe, only on an `ACTIVATED` station. */
 	probe(s: Station): Promise<ProbeAnswer>;
 	accessPoints(s: Station): Promise<AccessPointRead[] | null>;
+	/** Every activated Wi-Fi station radio; null when they cannot be read. */
+	wifiRadios(): Promise<WifiRadio[] | null>;
 	requestScan(
 		s: Station,
 		ssid: Uint8Array,
@@ -1224,6 +1235,43 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 		});
 	}
 
+	async function wifiRadios(): Promise<WifiRadio[] | null> {
+		try {
+			const inst = await bindNm();
+			if (inst === null) return null;
+			const at = inst.name;
+			const out: WifiRadio[] = [];
+			const r = await call("devices", at, NM_PATH, "", []);
+			for (const path of asPaths(r.body[0])) {
+				const dev = await getAll(at, path, NM_DEVICE);
+				if (
+					dev.get("DeviceType") !== NM_DEVICE_TYPE_WIFI ||
+					dev.get("State") !== NM_STATE_ACTIVATED
+				)
+					continue;
+				const wifi = await getAll(at, path, NM_WIRELESS);
+				if (wifi.get("Mode") !== NM_802_11_MODE_INFRA) continue;
+				const ifname = asString(dev.get("Interface"));
+				const permMac = normalizeBssid(asString(wifi.get("PermHwAddress")));
+				const activeConnection = asString(dev.get("ActiveConnection"));
+				if (ifname === null || activeConnection === null) return null;
+				const ifindex = deps.readIfindex(ifname);
+				// Without these it cannot be bound, so nothing of ours is on it.
+				if (permMac === null || ifindex === null) continue;
+				const a = await appliedOn(at, path, activeConnection);
+				if (!a.ok) return null;
+				out.push({
+					identity: { ifname, ifindex, permMac },
+					activeConnection,
+					ssid: settingsSsid(a.value.settings),
+				});
+			}
+			return out;
+		} catch {
+			return null;
+		}
+	}
+
 	async function accessPoints(s: Station): Promise<AccessPointRead[] | null> {
 		if (!stillBound(s)) return null;
 		try {
@@ -1336,6 +1384,7 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 		held,
 		probe,
 		accessPoints,
+		wifiRadios,
 		requestScan,
 		dispose() {
 			transport.off("disconnected", bump);

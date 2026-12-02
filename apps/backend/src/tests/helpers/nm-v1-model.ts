@@ -194,6 +194,8 @@ export interface ModelDevice {
 	readonly aps: ModelAp[];
 	/** The Wi-Fi client interface for this radio. */
 	client: string | null;
+	/** NetworkManager's `Mode`; a station without one. */
+	mode?: number;
 }
 
 export interface ModelActive {
@@ -274,6 +276,8 @@ export class NmV1Model {
 	loseReply: ((call: MethodCall) => boolean) | null = null;
 	/** One-shot: the next call it matches is lost before NetworkManager sees it. */
 	dropCall: ((call: MethodCall) => boolean) | null = null;
+	/** NetworkManager refuses the calls it matches, and changes nothing. */
+	refuse: ((call: MethodCall) => boolean) | null = null;
 	/** Runs right before a call is handled. */
 	beforeEach: ((call: MethodCall) => void) | null = null;
 	afterEach: ((call: MethodCall) => void) | null = null;
@@ -610,7 +614,11 @@ export class NmV1Model {
 			this.afterEach?.(m.call);
 			return;
 		}
-		this.settle(m, () => this.handle(m.call, false));
+		this.settle(m, () => {
+			if (this.refuse?.(m.call))
+				throw dbusError(`${DEVICE}.IncompatibleConnection`, "refused");
+			return this.handle(m.call, false);
+		});
 		this.afterEach?.(m.call);
 	}
 
@@ -824,7 +832,7 @@ export class NmV1Model {
 		}
 		if (d && iface === WIRELESS && d.kind === "wifi") {
 			m.set("PermHwAddress", variant("s", d.permMac));
-			m.set("Mode", variant("u", 2));
+			m.set("Mode", variant("u", d.mode ?? 2));
 			m.set("ActiveAccessPoint", variant("o", this.activeAp(d)));
 			m.set(
 				"AccessPoints",
