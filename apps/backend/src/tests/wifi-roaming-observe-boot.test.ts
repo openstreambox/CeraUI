@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { runtimeConfigSchema } from "../helpers/config-schemas.ts";
@@ -6,19 +6,39 @@ import {
 	handleTerminationSignal,
 	resetShutdownForTest,
 } from "../helpers/shutdown.ts";
+import * as mark from "../modules/network/roaming-move-mark.ts";
 import {
+	configureWifiRoaming,
 	initWifiRoaming,
 	stopWifiRoaming,
 	wifiRoamingRunning,
 } from "../modules/network/wifi-roaming/runtime.ts";
+import * as senderPort from "../modules/network/wifi-roaming/sender-port.ts";
+import * as wiring from "../modules/network/wifi-roaming/steer-wiring.ts";
+import * as supplicant from "../modules/network/wifi-supplicant-state.ts";
+
+const SRC = join(import.meta.dir, "..");
+/** Source without comments. */
+const code = (path: string) =>
+	readFileSync(path, "utf8")
+		.replace(/\/\*[\s\S]*?\*\//g, "")
+		.replace(/(^|[^:"'`\\])\/\/.*$/gm, "$1");
 
 afterEach(() => resetShutdownForTest());
 
 describe("the roaming config", () => {
 	const roaming = runtimeConfigSchema.shape.wifi_roaming;
 
-	test("observe and off are the only levels; nudge is not offered", () => {
+	test("off, observe and steer are the only levels; nudge is not offered", () => {
 		expect(roaming.safeParse({ level: "observe" }).success).toBe(true);
+		expect(roaming.safeParse({ level: "steer" }).success).toBe(true);
+		for (const path of ["in-bond", "mark-first", "auto"])
+			expect(
+				roaming.safeParse({ level: "steer", steer_move_path: path }).success,
+			).toBe(true);
+		expect(
+			roaming.safeParse({ level: "steer", steer_move_path: "any" }).success,
+		).toBe(false);
 		expect(roaming.safeParse({ level: "off" }).success).toBe(true);
 		expect(roaming.safeParse({ level: "nudge" }).success).toBe(false);
 		expect(roaming.safeParse({}).success).toBe(false);
@@ -48,6 +68,7 @@ describe("boot and shutdown", () => {
 			await initWifiRoaming(undefined, false);
 			await initWifiRoaming({ level: "off" }, false);
 			await initWifiRoaming({ level: "observe" }, true);
+			await initWifiRoaming({ level: "steer" }, true);
 			expect(timers).not.toHaveBeenCalled();
 			// No runtime was built: no sender port, no radio port, no file writer.
 			expect(wifiRoamingRunning()).toBe(false);
@@ -56,6 +77,169 @@ describe("boot and shutdown", () => {
 		} finally {
 			timers.mockRestore();
 		}
+	});
+
+	test("by default, off, observe and beside the two-radio coordinator, nothing that moves a radio is built", async () => {
+		const runtime = code(
+			join(SRC, "modules/network/wifi-roaming/runtime.ts"),
+		).replace(/\s+/g, " ");
+		// Built in one place, and only at the level.
+		expect(runtime.match(/\bcreateSteering\(/g)).toHaveLength(1);
+		expect(runtime).toContain("const steer = steering ? createSteering(");
+		expect(runtime).toContain('const steering = config?.level === "steer";');
+		// The sender's replies go nowhere else below it.
+		expect(runtime).toContain(
+			"...(steering ? { reply: (stats) => steer?.reply(stats) } : {}),",
+		);
+		expect(runtime).toContain("journal: (line) => runtime.note(line),");
+		// The sweep is built in one place, behind the owned file.
+		expect(runtime.match(/\bcreateLeftoverSweep\(/g)).toHaveLength(1);
+		expect(runtime).toContain(
+			"if (sweep !== null || !(await leftoversOnFile())) return;",
+		);
+		expect(runtime.match(/\bdefaultSteerIo\(/g)).toHaveLength(2);
+
+		// And the real start at those levels, with no owned file, opens no bus,
+		// sets no mark and hears no Wi-Fi client.
+		const steer = await import(
+			"../modules/network/wifi-roaming/steer-wiring.ts"
+		);
+		expect(await steer.leftoversOnFile()).toBe(false);
+		const connects = spyOn(Bun, "connect");
+		const marks = spyOn(mark, "setRoamingMoveMark");
+		const feeds = spyOn(supplicant.WifiSupplicantStateFeed.prototype, "start");
+		try {
+			for (const [config, twoRadio] of [
+				[undefined, false],
+				[{ level: "off" }, false],
+				[{ level: "observe" }, true],
+				[{ level: "steer" }, true],
+				[{ level: "observe" }, false],
+			] as const) {
+				await initWifiRoaming(config, twoRadio);
+				await stopWifiRoaming();
+			}
+			expect(connects).not.toHaveBeenCalled();
+			expect(marks).not.toHaveBeenCalled();
+			expect(feeds).not.toHaveBeenCalled();
+		} finally {
+			connects.mockRestore();
+			marks.mockRestore();
+			feeds.mockRestore();
+		}
+	});
+
+	describe("what the start hands on, with everything that touches a radio replaced", () => {
+		let spies: { mockRestore(): void }[] = [];
+		let onFile = false;
+		let built: Parameters<typeof wiring.createSteering>[1][] = [];
+		let sweeps: { done: () => void; stopped: number }[] = [];
+		let replies: unknown[] = [];
+		let polls = 0;
+		const stats = {} as never;
+
+		beforeEach(() => {
+			onFile = false;
+			built = [];
+			sweeps = [];
+			replies = [];
+			polls = 0;
+			let deliver: ((s: never) => void) | undefined;
+			spies = [
+				spyOn(wiring, "leftoversOnFile").mockImplementation(async () => onFile),
+				spyOn(wiring, "createSteering").mockImplementation((_io, options) => {
+					built.push(options);
+					return {
+						round: () => undefined,
+						reply: (s: unknown) => replies.push(s),
+						status: () => ({}),
+						stop: async () => undefined,
+					} as never;
+				}),
+				spyOn(wiring, "createLeftoverSweep").mockImplementation(() => {
+					const done = Promise.withResolvers<never>();
+					const s = {
+						done: () => done.resolve({ leftover: [] } as never),
+						stopped: 0,
+					};
+					sweeps.push(s);
+					return {
+						done: done.promise,
+						stop: async () => {
+							s.stopped += 1;
+						},
+					} as never;
+				}),
+				spyOn(senderPort, "createSenderPort").mockImplementation((deps) => {
+					deliver = deps.reply as never;
+					return {
+						poll: async () => {
+							polls += 1;
+							deliver?.(stats);
+						},
+						close: async () => undefined,
+					} as never;
+				}),
+			];
+		});
+		afterEach(async () => {
+			await stopWifiRoaming();
+			for (const s of sweeps) s.done();
+			await Bun.sleep(0);
+			for (const s of spies) s.mockRestore();
+		});
+		const start = (config: Parameters<typeof initWifiRoaming>[0]) =>
+			initWifiRoaming(config, false);
+
+		test("steer: the stream, the move path, the sender's replies, the journal", async () => {
+			const session = { state: "idle", generation: 7 } as never;
+			configureWifiRoaming({ stream: () => session });
+			await start({ level: "steer", steer_move_path: "mark-first" });
+			const [options] = built;
+			if (options === undefined) throw new Error("not built");
+			expect(options.movePath).toBe("mark-first");
+			expect(options.stream()).toBe(session);
+			await options.poll();
+			expect(polls).toBe(1);
+			expect(replies).toEqual([stats]);
+			// It reaches the journal, not a runtime that is not there.
+			expect(() => options.journal({ event: "x" })).not.toThrow();
+			await stopWifiRoaming();
+			await start({ level: "steer" });
+			expect(built[1]?.movePath).toBe("auto");
+			configureWifiRoaming({ stream: () => undefined as never });
+		});
+
+		test("steer itself takes care of what is left, so no sweep is built", async () => {
+			onFile = true;
+			await start({ level: "steer" });
+			expect(sweeps).toHaveLength(0);
+			expect(built).toHaveLength(1);
+		});
+
+		for (const [name, config, twoRadio] of [
+			["off", { level: "off" }, false],
+			["no setting", undefined, false],
+			["observe", { level: "observe" }, false],
+			["steer beside the two-radio coordinator", { level: "steer" }, true],
+		] as const)
+			test(`${name}: the locks an earlier start left are taken off, once`, async () => {
+				onFile = true;
+				await initWifiRoaming(config, twoRadio);
+				expect(sweeps).toHaveLength(1);
+				expect(built).toHaveLength(0);
+				// Still running: not another one beside it.
+				await stopWifiRoaming();
+				expect(sweeps[0]?.stopped).toBe(1);
+				await initWifiRoaming(config, twoRadio);
+				expect(sweeps).toHaveLength(1);
+				sweeps[0]?.done();
+				await Bun.sleep(0);
+				// Over: the next start looks again.
+				await stopWifiRoaming();
+				await initWifiRoaming(config, twoRadio);
+				expect(sweeps).toHaveLength(2);
+			});
 	});
 
 	test("the boot starts it after steering and before the shaper, behind the non-critical guard, and shutdown stops it", () => {
@@ -70,6 +254,9 @@ describe("boot and shutdown", () => {
 			/stopUplinkShaper,\s*stopWifiRoaming,\s*stopGatewayRoutes,/,
 		);
 		// It is handed the config's roaming section and the two-radio flag.
+		expect(main.replace(/\s+/g, " ")).toContain(
+			"configureWifiRoaming({ stream: getStreamSessionSnapshot });",
+		);
 		expect(main.replace(/\s+/g, " ")).toContain(
 			"await initWifiRoaming(config.wifi_roaming, config.two_radio_enabled === true);",
 		);
