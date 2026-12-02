@@ -39,7 +39,10 @@ import { handleORPCMessage } from "../rpc/adapter.ts";
 import { buildMsg } from "../rpc/compat.ts";
 import { addClient, removeClient } from "../rpc/events.ts";
 import type { AppWebSocket } from "../rpc/types.ts";
-import { configStage, watchConfigWrite } from "./helpers/bond-config-faults.ts";
+import {
+	maskConfigStage,
+	watchConfigWrite,
+} from "./helpers/bond-config-faults.ts";
 import {
 	firstSightIfconfig,
 	firstSightScan,
@@ -248,7 +251,7 @@ test("replay first publication and retire an in-flight reading for the same name
 				// Only fixture-owned file paths (including the writer's PID) differ.
 				await Bun.write(
 					target,
-					`${trace.join("\n").replaceAll(configStage(configPath), "<config-stage>").replaceAll(directory, "<fixture>")}\n`,
+					`${maskConfigStage(configPath, trace.join("\n")).replaceAll("<stage>", "<config-stage>").replaceAll(directory, "<fixture>")}\n`,
 				);
 			}
 		};
@@ -312,7 +315,7 @@ test("replay first publication and retire an in-flight reading for the same name
 		});
 		stops.push(stopRearm);
 		// Keep the OS witness constant: only the removed epoch makes this read stale.
-		invalidateUsbNetReading(MODEM, 1);
+		invalidateUsbNetReading(MODEM, 1, false);
 		scan.release();
 		await stale;
 		expect(usbNetScanCovers(MODEM)).toBe(false);
