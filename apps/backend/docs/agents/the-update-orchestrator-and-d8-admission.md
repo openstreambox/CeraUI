@@ -652,8 +652,11 @@ rule in the maintenance probes.
   healthcheck is `RemainAfterExit=yes` and a re-run is a boot-id no-op), so the
   90 s is a defensive bound; it is wall-clock, so an NTP step forward can
   shorten it, and a backend crash between persisting `SYNC_STARTED` and
-  `systemctl start` fails as a sticky `slot-sync-unit-absent` after it (both
-  documented in UPDATE-RECOVERY.md). An `absent` CONFIRMATION probe (the second read,
+  `systemctl start` fails as `slot-sync-unit-absent` after it (both
+  documented in UPDATE-RECOVERY.md). So does a run whose result a reboot cut
+  off. `slot-sync-unit-absent` and `slot-sync-incomplete` are transient: the
+  failed-state recovery releases them to idle with a mirror retry on the
+  refusal back-off below (`SYNC_FAILURE_RETRY_SCHEDULED`). An `absent` CONFIRMATION probe (the second read,
   after a matching receipt) gives no verdict; the next poll's first probe
   decides. An `inactive-clean` read without this run's receipt waits out
   the same grace and is then re-probed, and the receipt re-read, before it
