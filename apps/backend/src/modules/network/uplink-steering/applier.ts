@@ -83,6 +83,9 @@ export class UplinkSteeringApplier {
 	#pendingWithdrawal: ShareRulesetState | undefined;
 	// A reread can still use the old plan after its route support was retired.
 	readonly #retiredBeforeCommit = new Set<string>();
+	// Marks the latest apply excludes by policy; a rollback or withdrawal of an
+	// older plan keeps them unselectable until a later state is committed.
+	#policyExcluded: ReadonlySet<number> = new Set();
 	readonly #cleanupFailures = new Set<string>();
 
 	constructor(deps: UplinkSteeringApplierDeps) {
@@ -109,6 +112,19 @@ export class UplinkSteeringApplier {
 		let stateCommitted = false;
 		let transitionPublished = false;
 		try {
+			const removedRoutes = removedRoutePlans(
+				previous?.routes ?? [],
+				next.routes,
+			);
+			// Policy exclusions retire client conntracks while retaining all
+			// healthy route support, including host source-routing rules.
+			const excluded =
+				previous?.uplinks.filter(
+					(uplink) =>
+						!next.uplinks.some((u) => u.mark === uplink.mark) &&
+						!removedRoutes.some((route) => route.mark === uplink.mark),
+				) ?? [];
+			this.#policyExcluded = new Set(excluded.map((uplink) => uplink.mark));
 			const recoveredRoutes =
 				previous === undefined ? await this.#deps.discoverRoutes() : [];
 			const staleRecoveredRoutes = recoveredRoutePlans(
@@ -123,24 +139,17 @@ export class UplinkSteeringApplier {
 				);
 			}
 
-			const removedRoutes = removedRoutePlans(
-				previous?.routes ?? [],
-				next.routes,
-			);
-			// Policy exclusions retire client conntracks while retaining all
-			// healthy route support, including host source-routing rules.
-			const excluded =
-				previous?.uplinks.filter(
-					(uplink) =>
-						!next.uplinks.some((u) => u.mark === uplink.mark) &&
-						!removedRoutes.some((route) => route.mark === uplink.mark),
-				) ?? [];
 			if (excluded.length > 0 && previous !== undefined) {
+				// Keep a retiring route's flow support until its own transition retires it.
+				const base =
+					removedRoutes.length > 0 && canRestorePrevious()
+						? transitionState(previous, next, removedRoutes)
+						: next;
 				await this.#deps.applyRuleset(
 					buildShareRuleset({
-						clientZones: next.clientZones,
+						clientZones: base.clientZones,
 						uplinks: [
-							...next.uplinks,
+							...base.uplinks,
 							...excluded.map((u) => ({ ...u, selectable: false, weight: 0 })),
 						],
 					}),
@@ -241,6 +250,7 @@ export class UplinkSteeringApplier {
 			interfaceEffect(current, () => {
 				this.#committedState = next;
 				this.#retiredBeforeCommit.clear();
+				this.#policyExcluded = new Set();
 			});
 		} catch (error) {
 			const rollbackErrors: unknown[] = [];
@@ -278,7 +288,7 @@ export class UplinkSteeringApplier {
 						const restore = canRestorePrevious();
 						const guard = restore ? canRestorePrevious : undefined;
 						const rollback = restore
-							? previous
+							? this.#withoutPolicyExcluded(previous)
 							: { clientZones: [], uplinks: [] };
 						await interfaceEffect(guard, () =>
 							this.#deps.applyRuleset(
@@ -359,6 +369,18 @@ export class UplinkSteeringApplier {
 		return undefined;
 	}
 
+	#withoutPolicyExcluded(state: ShareRulesetState): ShareRulesetState {
+		if (this.#policyExcluded.size === 0) return state;
+		return {
+			clientZones: state.clientZones,
+			uplinks: state.uplinks.map((uplink) =>
+				this.#policyExcluded.has(uplink.mark)
+					? { ...uplink, selectable: false, weight: 0 }
+					: uplink,
+			),
+		};
+	}
+
 	async #withdrawInvalidRules(
 		committed: PreparedSteeringState,
 		{ clientZones, uplinks }: ShareRulesetState,
@@ -374,7 +396,9 @@ export class UplinkSteeringApplier {
 				clientZones.every(current) && uplinks.every(current);
 			try {
 				await this.#deps.applyRuleset(
-					buildShareRuleset({ clientZones, uplinks }),
+					buildShareRuleset(
+						this.#withoutPolicyExcluded({ clientZones, uplinks }),
+					),
 					"reload",
 					retainedCurrent,
 					() => false,
