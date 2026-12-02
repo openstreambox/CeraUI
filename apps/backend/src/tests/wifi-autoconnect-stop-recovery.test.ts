@@ -115,6 +115,8 @@ test.each(["yes", "no"])(
 			ACTIVE_PATH,
 			RUN_ID,
 			f.ifname,
+			undefined,
+			{ onDispatch: expect.any(Function) },
 		);
 		expect(observedWifiAdapterMode(f.row())).toBe("station");
 		expect(profile()["connection.autoconnect"]).toBe("no");

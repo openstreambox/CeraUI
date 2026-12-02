@@ -63,6 +63,7 @@ import {
 } from "./wifi-hybrid-leg-release.ts";
 import type { WifiInterface } from "./wifi-interfaces.ts";
 import { captureWifiModeWitness } from "./wifi-mode-witness.ts";
+import { noteWifiMutation } from "./wifi-mutation-tokens.ts";
 import {
 	type WifiOperationBinding,
 	wifiOperationGuard,
@@ -126,6 +127,11 @@ type PendingHotspot = {
 		changed?: { readonly stopped: boolean },
 		cancelled?: boolean,
 	) => void | Promise<void>;
+	/**
+	 * Ends this activation's Wi-Fi mutation token: after its confirmation or
+	 * give-up has run, or when it was superseded or replaced.
+	 */
+	readonly settled: () => void;
 };
 
 const pendingHotspots = new Map<string, PendingHotspot>();
@@ -212,8 +218,17 @@ function settleCaptured(
 	pending.controller.abort();
 	pendingHotspots.delete(pending.ifname);
 	pendingByRow.delete(pending.row);
-	if (confirmed && exact) pending.confirm();
-	else return pending.giveUp(changed, cancelled);
+	let after: void | Promise<void>;
+	try {
+		after =
+			confirmed && exact
+				? pending.confirm()
+				: pending.giveUp(changed, cancelled);
+	} catch (error: unknown) {
+		pending.settled();
+		throw error;
+	}
+	return Promise.resolve(after).finally(pending.settled);
 }
 
 /** Trusted settlement/cancellation of the current pending operation. */
@@ -243,6 +258,7 @@ export function beginHotspotTransition(
 	for (const previous of superseded) {
 		if (!previous) continue;
 		previous.controller.abort();
+		previous.settled();
 		if (pendingHotspots.get(previous.ifname) === previous)
 			pendingHotspots.delete(previous.ifname);
 		if (pendingByRow.get(previous.row) === previous)
@@ -554,6 +570,9 @@ export function registerPendingConfirmation(
 			});
 		return flight;
 	};
+	// NetworkManager may still be bringing this AP up (a timed-out nmcli does
+	// not cancel it): Wi-Fi is changing until the confirmation settles.
+	const settled = noteWifiMutation("hotspot-activation");
 	const pending: PendingHotspot = {
 		uuid: target.uuid,
 		start: {
@@ -582,7 +601,14 @@ export function registerPendingConfirmation(
 		probe,
 		confirm,
 		giveUp,
+		settled,
 	};
+	// A pending entry replaced here can no longer settle itself.
+	for (const replaced of new Set([
+		pendingHotspots.get(ifname),
+		pendingByRow.get(wifiInterface),
+	]))
+		replaced?.settled();
 	pendingHotspots.set(ifname, pending);
 	pendingByRow.set(wifiInterface, pending);
 	if (deps.pollHotspotActive) {

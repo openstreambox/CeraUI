@@ -38,6 +38,7 @@ import {
 } from "./wifi-hotspot-profile-operation.ts";
 import { canHotspot } from "./wifi-hotspot-types.ts";
 import { isSupportedWifiIfname } from "./wifi-interface-creation.ts";
+import { noteWifiMutation } from "./wifi-mutation-tokens.ts";
 import { sampleWifiOperationRadio } from "./wifi-operation-binding.ts";
 import {
 	normalizeMacAddress,
@@ -145,6 +146,24 @@ export async function applyHotspotProfilePolicy(
 			creationInstance = result.instance ?? undefined;
 			return result.checked ? result.success : undefined;
 		};
+		// Only a write or a Down that is really dispatched is a Wi-Fi change:
+		// the writer opens the token after its last check and the token holds
+		// until that call settles, so a refused permit or a missing receipt
+		// leaves nothing counted.
+		const counted = async <T>(
+			dispatch: (onDispatch: () => void) => Promise<T>,
+		): Promise<T> => {
+			let settled: (() => void) | undefined;
+			try {
+				return await dispatch(() => {
+					settled ??= noteWifiMutation("hotspot-reconcile");
+				});
+			} finally {
+				settled?.();
+			}
+		};
+		const countedWrite: typeof write = (target, fields, permit) =>
+			counted((onDispatch) => write(target, fields, permit, onDispatch));
 		if (failedFirstStart && !resolved)
 			return {
 				success: true,
@@ -276,7 +295,12 @@ export async function applyHotspotProfilePolicy(
 						kind: "modify",
 						fields: { "connection.autoconnect": "no" },
 						run: (fields) =>
-							writeHotspotProfileFields(write, uuid, fields, permitDisarm),
+							writeHotspotProfileFields(
+								countedWrite,
+								uuid,
+								fields,
+								permitDisarm,
+							),
 					});
 					if (refusedPins) return skipConflictingPins();
 					if (disabled === undefined && !healthyTwins) return undefined;
@@ -372,18 +396,22 @@ export async function applyHotspotProfilePolicy(
 							kind: "down",
 							run: async () => {
 								const lifetime = observation.identities.get(ifname)?.lifetime;
-								return nmDisconnectActivation(
-									uuid,
-									await observeHotspotActivation(uuid, ifname),
-									undefined,
-									async () =>
-										sameRadioLifetime(
-											lifetime,
-											(await sampleWifiOperationRadio(ifname))?.lifetime,
-										) &&
-										current() &&
-										inventoryCurrent(),
-									requiresInventory ? inventoryCurrent : undefined,
+								const receipt = await observeHotspotActivation(uuid, ifname);
+								return counted((onDispatch) =>
+									nmDisconnectActivation(
+										uuid,
+										receipt,
+										undefined,
+										async () =>
+											sameRadioLifetime(
+												lifetime,
+												(await sampleWifiOperationRadio(ifname))?.lifetime,
+											) &&
+											current() &&
+											inventoryCurrent(),
+										requiresInventory ? inventoryCurrent : undefined,
+										{ onDispatch },
+									),
 								);
 							},
 						});

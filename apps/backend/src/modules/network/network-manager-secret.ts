@@ -134,6 +134,8 @@ export async function writeNmWifiSecret(
 	uuid: string,
 	fields: Readonly<Record<string, string>>,
 	permit?: ProfileWritePermit,
+	/** Runs once the permit passes, just before the live keyfile changes. */
+	onDispatch?: () => void,
 ): Promise<boolean> {
 	const reject = (
 		reason:
@@ -238,6 +240,7 @@ export async function writeNmWifiSecret(
 			return reject("pre-write-resource-changed");
 		if (permit && (!(await permit()) || permit.current?.() === false))
 			return false;
+		onDispatch?.();
 		if (!publication.publish(submitted))
 			return reject("publish-target-replaced");
 		if (permit && (!(await permit()) || permit.current?.() === false))
