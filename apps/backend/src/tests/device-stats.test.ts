@@ -79,10 +79,15 @@ function makeDeps(opts: StubOpts = {}): {
 
 const DF_OK =
 	"        Used         Size Source\n   536870912  10737418240 /dev/mmcblk0p2\n";
-const RAUC_OK = JSON.stringify({
+const RAUC_STATUS = {
 	booted: "rootfs.0",
 	boot_primary: "rootfs.0",
-});
+	slots: [
+		{ "rootfs.0": { bootname: "A", state: "booted" } },
+		{ "rootfs.1": { bootname: "B", state: "inactive" } },
+	],
+};
+const RAUC_OK = JSON.stringify(RAUC_STATUS);
 // 4 GiB total / 3 GiB available / 1 GiB swap, all free. Used percent is the
 // collector's own derivation: (4194304 − 3145728) / 4194304 × 100 = 25.
 const MEMINFO =
@@ -467,6 +472,133 @@ describe("collectDeviceStats — graceful degradation (no crash)", () => {
 		expect(payload.ifaceRxTx).toBeNull();
 		expect(payload.raucSlot).toBe("unavailable");
 	});
+
+	test("twenty samples from one boot run RAUC once", async () => {
+		const { deps, execCalls } = makeDeps({
+			exec: { df: { stdout: DF_OK }, rauc: { stdout: RAUC_OK } },
+		});
+		const state = createDeviceStatsState();
+
+		for (let sample = 0; sample < 20; sample++) {
+			expect((await collectDeviceStats(deps, state)).raucSlot).toBe("rootfs.0");
+		}
+
+		expect(execCalls.filter(({ file }) => file === "rauc")).toHaveLength(1);
+		expect(execCalls.filter(({ file }) => file === "df")).toHaveLength(20);
+	});
+
+	test("RAUC retries failures and changing boot targets until the running slot is confirmed", async () => {
+		const exec: NonNullable<StubOpts["exec"]> = { rauc: "throw" };
+		const { deps, execCalls } = makeDeps({ exec });
+		const state = createDeviceStatsState();
+
+		expect((await collectDeviceStats(deps, state)).raucSlot).toBe(
+			"unavailable",
+		);
+		exec.rauc = { stdout: "invalid JSON" };
+		expect((await collectDeviceStats(deps, state)).raucSlot).toBe(
+			"unavailable",
+		);
+		exec.rauc = { stdout: '{"boot_primary":"rootfs.1"}' };
+		expect((await collectDeviceStats(deps, state)).raucSlot).toBe("rootfs.1");
+		exec.rauc = { stdout: '{"boot_primary":"rootfs.0"}' };
+		expect((await collectDeviceStats(deps, state)).raucSlot).toBe("rootfs.0");
+		exec.rauc = { stdout: RAUC_OK };
+		expect((await collectDeviceStats(deps, state)).raucSlot).toBe("rootfs.0");
+
+		// Activating the other slot only changes the target for the next boot.
+		exec.rauc = { stdout: '{"booted":"rootfs.0","boot_primary":"rootfs.1"}' };
+		expect((await collectDeviceStats(deps, state)).raucSlot).toBe("rootfs.0");
+		expect(execCalls.filter(({ file }) => file === "rauc")).toHaveLength(5);
+
+		exec.rauc = { stdout: '{"booted":"rootfs.1","boot_primary":"rootfs.1"}' };
+		expect(
+			(await collectDeviceStats(deps, createDeviceStatsState())).raucSlot,
+		).toBe("rootfs.1");
+		expect(execCalls.filter(({ file }) => file === "rauc")).toHaveLength(6);
+	});
+
+	test("a contradictory boot identifier cannot poison the RAUC cache", async () => {
+		const exec = {
+			rauc: { stdout: JSON.stringify({ ...RAUC_STATUS, booted: "B" }) },
+		};
+		const { deps, execCalls } = makeDeps({ exec });
+		const state = createDeviceStatsState();
+		await collectDeviceStats(deps, state);
+
+		exec.rauc.stdout = JSON.stringify({ ...RAUC_STATUS, booted: "A" });
+		expect((await collectDeviceStats(deps, state)).raucSlot).toBe("A");
+		expect((await collectDeviceStats(deps, state)).raucSlot).toBe("A");
+		expect(execCalls.filter(({ file }) => file === "rauc")).toHaveLength(2);
+	});
+
+	test("a GRUB device path matching the booted slot caches one read over twenty samples", async () => {
+		const device = "/dev/disk/by-partlabel/system-a";
+		const booted = "/dev/nvme0n1p3";
+		const stdout = JSON.stringify({
+			booted,
+			slots: [{ "rootfs.0": { state: "booted", device } }],
+		});
+		const { deps, execCalls } = makeDeps({ exec: { rauc: { stdout } } });
+		deps.resolveRaucDevice = async (path) => {
+			expect(path).toBe(device);
+			return booted;
+		};
+		const state = createDeviceStatsState();
+		for (let sample = 0; sample < 20; sample++) {
+			expect((await collectDeviceStats(deps, state)).raucSlot).toBe(booted);
+		}
+		expect(execCalls.filter(({ file }) => file === "rauc")).toHaveLength(1);
+	});
+
+	test.each([
+		{
+			reason: "a different slot's device",
+			states: ["booted", "inactive"],
+			resolved: "/dev/sda2",
+		},
+		{
+			reason: "no booted slot",
+			states: ["inactive", "inactive"],
+			resolved: "/dev/sda3",
+		},
+		{
+			reason: "two booted slots",
+			states: ["booted", "booted"],
+			resolved: "/dev/sda3",
+		},
+		{
+			reason: "an unresolved symlink",
+			states: ["booted", "inactive"],
+			resolved: undefined,
+		},
+	])(
+		"a device identifier with $reason is returned but retried",
+		async ({ states, resolved }) => {
+			const booted = "/dev/sda3";
+			const stdout = JSON.stringify({
+				booted,
+				slots: [
+					{
+						"rootfs.0": {
+							state: states[0],
+							device: "/dev/disk/by-partlabel/system-a",
+						},
+					},
+					{ "rootfs.1": { state: states[1], device: "/dev/sda3" } },
+				],
+			});
+			const { deps, execCalls } = makeDeps({ exec: { rauc: { stdout } } });
+			deps.resolveRaucDevice = async () => {
+				if (resolved === undefined) throw new Error("ENOENT");
+				return resolved;
+			};
+			const state = createDeviceStatsState();
+			expect((await collectDeviceStats(deps, state)).raucSlot).toBe(booted);
+			expect((await collectDeviceStats(deps, state)).raucSlot).toBe(booted);
+			expect(execCalls.filter(({ file }) => file === "rauc")).toHaveLength(2);
+		},
+	);
 
 	test("rauc binary absent → raucSlot 'unavailable', other signals still collected", async () => {
 		const { deps } = makeDeps({

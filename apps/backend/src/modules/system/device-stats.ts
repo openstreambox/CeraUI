@@ -63,6 +63,7 @@
  *   1s) via `getSocTempRaw` — we do NOT read /sys/class/thermal a second time.
  */
 
+import { realpath } from "node:fs/promises";
 import { execFileP } from "../../helpers/exec.ts";
 import { logger } from "../../helpers/logger.ts";
 import { ACTIVE_TO } from "../../helpers/shared.ts";
@@ -145,6 +146,7 @@ export type DeviceStatsPayload = {
  * itself and still see only the filesystem it is allowed to touch.
  */
 export type DeviceStatsDeps = CollectorFs & {
+	resolveRaucDevice?: (path: string) => Promise<string>;
 	/** argv-only exec (execFileP in production — NO shell). */
 	execFile: (
 		file: string,
@@ -156,9 +158,10 @@ export type DeviceStatsDeps = CollectorFs & {
 	now: () => number;
 };
 
-/** Cross-tick state: previous /proc/net/dev snapshot for the rate delta. */
+/** Cross-tick state for the network rate delta and confirmed running slot. */
 export type DeviceStatsState = {
 	prevNetDev?: { time: number; ifaces: Map<string, NetDevCounters> };
+	bootedRaucSlots?: WeakMap<DeviceStatsDeps, string>;
 };
 
 export function createDeviceStatsState(): DeviceStatsState {
@@ -289,6 +292,12 @@ export function computeIfaceRates(
  * Falls back to `boot_primary`. Returns null when neither is present.
  */
 export function parseRaucSlot(stdout: string): string | null {
+	return parseRaucStatus(stdout)?.slot ?? null;
+}
+
+function parseRaucStatus(
+	stdout: string,
+): { slot: string; booted: boolean; device?: string } | null {
 	let parsed: unknown;
 	try {
 		parsed = JSON.parse(stdout);
@@ -297,11 +306,45 @@ export function parseRaucSlot(stdout: string): string | null {
 	}
 	if (parsed === null || typeof parsed !== "object") return null;
 	const obj = parsed as Record<string, unknown>;
-	if (typeof obj.booted === "string" && obj.booted !== "") return obj.booted;
+	if (typeof obj.booted === "string" && obj.booted !== "") {
+		return {
+			slot: obj.booted,
+			...bootedSlotMatch(obj.slots, obj.booted),
+		};
+	}
 	if (typeof obj.boot_primary === "string" && obj.boot_primary !== "") {
-		return obj.boot_primary;
+		return { slot: obj.boot_primary, booted: false };
 	}
 	return null;
+}
+
+/** Identify the unique booted record before comparing any of its identifiers. */
+function bootedSlotMatch(
+	slots: unknown,
+	identifier: string,
+): { booted: boolean; device?: string } {
+	if (!Array.isArray(slots) || identifier.trim() === "")
+		return { booted: false };
+	let match: { booted: boolean; device?: string } | undefined;
+	for (const entry of slots as unknown[]) {
+		if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+		for (const [name, rawSlot] of Object.entries(entry)) {
+			if (!rawSlot || typeof rawSlot !== "object") continue;
+			const slot = rawSlot as Record<string, unknown>;
+			if (slot.state !== "booted") continue;
+			if (match !== undefined) return { booted: false };
+			match = { booted: name === identifier || slot.bootname === identifier };
+			if (
+				!match.booted &&
+				identifier.startsWith("/dev/") &&
+				typeof slot.device === "string" &&
+				slot.device.startsWith("/dev/")
+			) {
+				match.device = slot.device;
+			}
+		}
+	}
+	return match ?? { booted: false };
 }
 
 // ─── degradation logging ────────────────────────────────────────────────────
@@ -502,17 +545,46 @@ async function collectGpuStats(deps: DeviceStatsDeps): Promise<GpuStats> {
 	}
 }
 
-async function collectRaucSlot(deps: DeviceStatsDeps): Promise<string> {
-	try {
-		const { stdout } = await deps.execFile("rauc", [
-			"status",
-			"--output-format=json",
-		]);
-		return parseRaucSlot(stdout) ?? "unavailable";
-	} catch {
-		// rauc not installed / non-zero exit → graceful "unavailable".
-		return "unavailable";
+async function collectRaucSlot(
+	deps: DeviceStatsDeps,
+	state: DeviceStatsState,
+	timeoutMs: number,
+): Promise<string> {
+	const cached = state.bootedRaucSlots?.get(deps);
+	if (cached !== undefined) return cached;
+
+	const status = await withCollectorTimeout(
+		"raucSlot",
+		null,
+		async () => {
+			try {
+				const { stdout } = await deps.execFile("rauc", [
+					"status",
+					"--output-format=json",
+				]);
+				const parsed = parseRaucStatus(stdout);
+				if (parsed?.device !== undefined && deps.resolveRaucDevice) {
+					try {
+						parsed.booted =
+							(await deps.resolveRaucDevice(parsed.device)) === parsed.slot;
+					} catch {
+						// Preserve the reported value and retry when the device is resolvable.
+					}
+				}
+				return parsed;
+			} catch {
+				// RAUC may be absent or return a nonzero exit.
+				return null;
+			}
+		},
+		timeoutMs,
+	);
+	// The boot target can change in place. Only the running slot lasts until reboot.
+	if (status?.booted) {
+		state.bootedRaucSlots ??= new WeakMap();
+		state.bootedRaucSlots.set(deps, status.slot);
 	}
+	return status?.slot ?? "unavailable";
 }
 
 /**
@@ -541,12 +613,7 @@ export async function collectDeviceStats(
 				() => collectIfaceRxTx(deps, state),
 				timeoutMs,
 			),
-			withCollectorTimeout(
-				"raucSlot",
-				"unavailable",
-				() => collectRaucSlot(deps),
-				timeoutMs,
-			),
+			collectRaucSlot(deps, state, timeoutMs),
 			withCollectorTimeout<MemoryStats>(
 				"memory",
 				{},
@@ -611,6 +678,7 @@ function summarizeSignals(
 
 export const defaultDeviceStatsDeps: DeviceStatsDeps = {
 	...createCollectorFs(),
+	resolveRaucDevice: realpath,
 	execFile: (file, args) => execFileP(file, args),
 	getSocTempRaw: () => getSensors()[SOC_TEMP_SENSOR_KEY],
 	now: () => Date.now(),
