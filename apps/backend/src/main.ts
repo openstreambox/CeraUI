@@ -120,6 +120,7 @@ import {
 	setBondDisableGuardContext,
 	updateNetif,
 } from "./modules/network/network-interfaces.ts";
+import { configureRoamingMoveMark } from "./modules/network/roaming-move-mark.ts";
 import { initSharingDiag } from "./modules/network/sharing-diag/runtime.ts";
 import { initUplinkHealth } from "./modules/network/uplink-health/runtime.ts";
 import {
@@ -705,6 +706,11 @@ if (!shouldUseMocks()) startWifiNetworkDiversity();
 // edge instead of at the next netif poll; the bond publication decides. The
 // supplicant's state tells a lost AP from a roam, so a loss skips the hold.
 if (!shouldUseMocks()) {
+	// A roaming move's link returns on the same conditions as a carrier mark.
+	configureRoamingMoveMark({
+		addressesHeld: (ifname) =>
+			rowAddressesBindable(ifname, getNetworkInterfaces()[ifname]),
+	});
 	startWifiCarrierWatch({
 		isWifiStation: (ifname) =>
 			isSupportedWifiIfname(ifname) &&
