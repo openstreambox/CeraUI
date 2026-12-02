@@ -14,7 +14,10 @@ import type { SenderStats } from "@ceraui/srtla-send/control";
 
 /** A report older than this says nothing about the stream. */
 export const REPORT_MAX_AGE_MS = 1_500;
-/** A link's last confirmed original may be this old, transport included. */
+/**
+ * A link's last confirmed original may be this old: at a send transport
+ * included, for what a round decides on at the moment it was sampled.
+ */
 export const FRESH_ACK_MS = 1_000;
 export const RECEIPT_MIN_MS = 3_000;
 export const RECEIPT_MAX_MS = 10_000;
@@ -173,6 +176,23 @@ export function deliversNow(
 ): boolean {
 	if (!reportUsable(r, now)) return false;
 	return linksOn(r, iface).some((l) => delivers(l, now - r.sampledMs));
+}
+
+/**
+ * How long ago the last original of a link on `iface` that delivered when it
+ * was sampled was confirmed. Round and sample both come once a second: a
+ * round may read every sample almost a second late.
+ */
+export function deliveredAgo(
+	r: SteerReport | undefined,
+	iface: string,
+	now: number,
+): number | null {
+	if (!reportUsable(r, now)) return null;
+	const ages = linksOn(r, iface)
+		.filter((l) => delivers(l, 0))
+		.map((l) => l.ackAgeMs ?? 0);
+	return ages.length === 0 ? null : Math.min(...ages) + now - r.sampledMs;
 }
 
 /** Originals the links on `iface` sent over the shortest receipt window. */
@@ -554,8 +574,9 @@ function deadOn(history: ReportHistory, end: SteerReport, iface: string) {
 }
 
 /**
- * The radio on `iface` is associated but its link delivers nothing, while
- * another link does, so it is this path and not the receiver.
+ * The radio on `iface` is associated but its link delivered nothing when it
+ * was sampled, while another link did, so it is this path and not the
+ * receiver. How late the report was read changes nothing about that.
  */
 export function deadWhileAssociated(
 	history: ReportHistory,
@@ -566,8 +587,7 @@ export function deadWhileAssociated(
 	if (!reportUsable(end, now)) return null;
 	const membership = membershipOf(end);
 	if (membership === null || !deadOn(history, end, iface)) return null;
-	const age = now - end.sampledMs;
-	return end.links.some((l) => l.iface !== iface && delivers(l, age))
+	return end.links.some((l) => l.iface !== iface && delivers(l, 0))
 		? { ...triggerOf(end, membership), iface }
 		: null;
 }
@@ -585,9 +605,12 @@ export function rescueFence(
 	const r = history.newest;
 	const refused = commonFence(trigger, r, now, lists, trigger.iface);
 	if (refused !== null) return refused;
-	return deadWhileAssociated(history, trigger.iface, now) === null
-		? "recovered"
-		: null;
+	if (r === undefined) return "no-report";
+	const age = now - r.sampledMs;
+	return deadWhileAssociated(history, trigger.iface, now) !== null &&
+		r.links.some((l) => l.iface !== trigger.iface && delivers(l, age))
+		? null
+		: "recovered";
 }
 
 /**

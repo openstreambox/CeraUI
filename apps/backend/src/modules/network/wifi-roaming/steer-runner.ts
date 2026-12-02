@@ -513,6 +513,10 @@ export class SteerRunner {
 				return inBond.reason;
 		} else if (!inBond.ok && inBond.reason === "first-minute")
 			return inBond.reason;
+		// The mark asks who else delivers by the age of a report, as a send does.
+		await sender.refresh();
+		const gone = this.gone(p);
+		if (gone !== null) return gone;
 		p.marked = true;
 		const r = await markFirst(
 			{

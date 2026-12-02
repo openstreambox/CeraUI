@@ -6,6 +6,7 @@ import {
 } from "../../../tests/helpers/silent-link-07eb56f.ts";
 import {
 	deadWhileAssociated,
+	deliveredAgo,
 	findReceipt,
 	nothingDelivers,
 	type PlannedBaseline,
@@ -446,6 +447,29 @@ describe("the send fence, planned (G10)", () => {
 	});
 });
 
+describe("when a link last delivered, by a report read late", () => {
+	const r = at(END, [
+		{ iface: "wlanA", sent: 1, ackAge: 700, ip: "192.0.2.5" },
+		{ iface: "wlanA", sent: 1, ackAge: 300, ip: "192.0.2.6" },
+		{ iface: "wlanB", sent: 1, ackAge: 1_001 },
+		{ iface: "usb0", sent: 1, gate: "latched" },
+	]);
+	test("the newest of its links, and how late the report was read", () => {
+		expect(deliveredAgo(r, "wlanA", END)).toBe(300);
+		expect(deliveredAgo(r, "wlanA", END + 900)).toBe(1_200);
+	});
+	test("not when it was old or held back when it was sampled", () => {
+		expect(deliveredAgo(r, "wlanB", END)).toBeNull();
+		expect(deliveredAgo(r, "usb0", END)).toBeNull();
+		expect(deliveredAgo(r, "none", END)).toBeNull();
+	});
+	test("not from a report that is too old", () => {
+		expect(deliveredAgo(r, "wlanA", END + 1_500)).toBe(1_800);
+		expect(deliveredAgo(r, "wlanA", END + 1_501)).toBeNull();
+		expect(deliveredAgo(undefined, "wlanA", END)).toBeNull();
+	});
+});
+
 describe("dead while associated (G16a)", () => {
 	const dead = (links: Rate[], now = END) =>
 		deadWhileAssociated(history(series(5, END, links)), "wlanA", now);
@@ -495,6 +519,32 @@ describe("dead while associated (G16a)", () => {
 		const h = history(series(5, END, CARRY));
 		h.add(at(END - 1500));
 		expect(h.newest?.sampledMs).toBe(END);
+	});
+	test("read late: the report's own ages count, until the report is too old", () => {
+		const links: Rate[] = [
+			{ iface: "wlanA", sent: 5, settled: 0 },
+			{ iface: "wlanB", sent: 100, ackAge: 200 },
+		];
+		expect(dead(links, END + 980)).not.toBeNull();
+		expect(dead(links, END + 1_500)).not.toBeNull();
+		expect(dead(links, END + 1_501)).toBeNull();
+		const stale = [
+			links[0] as Rate,
+			{ iface: "wlanB", sent: 100, ackAge: 1_001 },
+		];
+		expect(dead(stale)).toBeNull();
+	});
+	test("the same report at the send: its age counts", () => {
+		const h = history(
+			series(5, END, [
+				{ iface: "wlanA", sent: 5, settled: 0 },
+				{ iface: "wlanB", sent: 100, ackAge: 200 },
+			]),
+		);
+		const t = deadWhileAssociated(h, "wlanA", END + 980);
+		if (t === null) throw new Error("not dead");
+		expect(rescueFence(t, h, END + 800, lists)).toBeNull();
+		expect(rescueFence(t, h, END + 801, lists)).toBe("recovered");
 	});
 	test("a quiet link, a gate held for another reason, all links dead: no", () => {
 		expect(

@@ -1169,6 +1169,30 @@ describe("what a request stands on", () => {
 		expect(early.marks.log).toEqual([]);
 	});
 
+	test("mark first: a fresh sample before the link is taken out", async () => {
+		const r = await streaming();
+		r.path = "mark-first";
+		let before = -1;
+		r.marks.onSet = () => {
+			before = r.refreshes;
+			r.marks.withdraw();
+		};
+		await r.offer(moveOf(r));
+		expect(before).toBe(1);
+		const dropped = await streaming();
+		dropped.path = "mark-first";
+		dropped.onRefresh = () => {
+			dropped.work = { quiet: true, generation: 1 };
+		};
+		await dropped.offer(moveOf(dropped));
+		expect(dropped.marks.log).toEqual([]);
+		const gone = await streaming();
+		gone.path = "mark-first";
+		gone.receipt = { ok: false, reason: "first-minute" };
+		await gone.offer(moveOf(gone));
+		expect(gone.refreshes).toBe(0);
+	});
+
 	test("mark first: kept through the move, and released when it ended", async () => {
 		const r = await streaming();
 		r.receipt = { ok: false, reason: "share" };

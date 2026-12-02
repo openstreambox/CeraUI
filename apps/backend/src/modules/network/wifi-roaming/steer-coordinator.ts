@@ -41,7 +41,7 @@ import {
 } from "./steer-policy.ts";
 import {
 	deadWhileAssociated,
-	deliversNow,
+	deliveredAgo,
 	type ListState,
 	type MovePath,
 	nothingDelivers,
@@ -615,7 +615,7 @@ export class SteerCoordinator {
 					(l) =>
 						l.iface !== null &&
 						!ifaces.has(l.iface) &&
-						deliversNow(newest, l.iface, mono),
+						deliveredAgo(newest, l.iface, mono) !== null,
 				) ??
 					false),
 			agesReadable,
@@ -687,11 +687,11 @@ export class SteerCoordinator {
 					{ association: `${bssid} ${t}`, kind: "dead" },
 					now,
 				);
-			else if (
-				now - t >= ASSOCIATED_MS &&
-				deliversNow(sender.history.newest, iface, mono)
-			)
-				policy.holds.delivered(row.ssid, bssid, now);
+			else {
+				const ago = deliveredAgo(sender.history.newest, iface, mono);
+				if (ago !== null && now - t >= Math.max(ASSOCIATED_MS, ago))
+					policy.holds.delivered(row.ssid, bssid, now);
+			}
 		}
 		const { bssid: lockBssid } = sample.a2;
 		const known = this.security.get(id);
