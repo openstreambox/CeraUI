@@ -3,11 +3,13 @@ import { formatBitrate, formatCurrent, formatRelativeTime, formatTemp, formatVol
 import { getLocale, m } from '@ceraui/i18n/svelte';
 import ActivityIcon from '@lucide/svelte/icons/activity';
 import CircleCheckIcon from '@lucide/svelte/icons/circle-check';
+import CircleDashedIcon from '@lucide/svelte/icons/circle-dashed';
 import CircleDotIcon from '@lucide/svelte/icons/circle-dot';
 import CircleHelpIcon from '@lucide/svelte/icons/circle-help';
 import CircleXIcon from '@lucide/svelte/icons/circle-x';
 import ClockIcon from '@lucide/svelte/icons/clock';
 import EthernetPortIcon from '@lucide/svelte/icons/ethernet-port';
+import ForwardIcon from '@lucide/svelte/icons/forward';
 import InfoIcon from '@lucide/svelte/icons/info';
 import RadioTowerIcon from '@lucide/svelte/icons/radio-tower';
 import ThermometerIcon from '@lucide/svelte/icons/thermometer';
@@ -74,7 +76,10 @@ const carrying = $derived(getStatus()?.carrying?.state);
 // never "Idle" or "Streaming stopped". Nobody stopped the stream.
 const restarting = $derived(!isLive && !isOffline && getStatus()?.connection_restarting === true);
 const reconnecting = $derived(restarting && getStatus()?.stream_reconnect?.state === 'reconnecting');
-const clientLabel = $derived(reconnecting ? m['hud.reconnecting']() : restarting ? m['hud.restartingConnection']() : carrying === 'streaming' ? m['hud.forwarding']() : carrying === 'unknown' ? m['hud.checking']() : null);
+const clientLabel = $derived(reconnecting ? m['hud.reconnecting']() : restarting ? m['hud.restartingConnection']() : carrying === 'streaming' ? m['hud.active']() : carrying === 'unknown' ? m['hud.checking']() : null);
+// Client traffic as the badge shows it: absent offline and while idle.
+const traffic = $derived(!isOffline && (carrying === 'streaming' || carrying === 'unknown') ? carrying : undefined);
+const trafficLabel = $derived(traffic === 'streaming' ? m['hud.active']() : traffic === 'unknown' ? m['hud.checking']() : undefined);
 type HudLifecycle = 'live' | 'idle' | 'offline' | 'forwarding' | 'checking' | 'restarting';
 const lifecycle = $derived<HudLifecycle>(isOffline ? 'offline' : isLive ? 'live' : restarting ? 'restarting' : carrying === 'streaming' ? 'forwarding' : carrying === 'unknown' ? 'checking' : 'idle');
 
@@ -263,10 +268,15 @@ const activeLinkCount = $derived(hud.links.filter((link) => link.isConnected).le
 let announcedTransition = $state('');
 let prevLive = false;
 let prevActiveLinks = 0;
+let prevCarrying: string | undefined;
 let primed = false;
+let pendingTransition: ReturnType<typeof setTimeout> | undefined;
 $effect(() => {
 	const live = isLive;
 	const links = activeLinkCount;
+	// Client traffic changes while live: the add-on beside Live changes
+	// silently, so say it. Not live, the lead badge itself is the change.
+	const seen = isOffline ? undefined : carrying;
 	let message: string | undefined;
 	if (!primed) {
 		primed = true;
@@ -279,16 +289,23 @@ $effect(() => {
 			: m["hud.announceStreamStopped"]();
 	} else if (links < prevActiveLinks) {
 		message = m["hud.announceLinkDropped"]();
+	} else if (live && seen && prevCarrying && seen !== prevCarrying) {
+		message = seen === 'streaming' ? m['carrying.active']() : seen === 'unknown' ? m['carrying.unknown']() : m['carrying.idle']();
 	}
 	prevLive = live;
 	prevActiveLinks = links;
+	prevCarrying = seen;
 	if (message === undefined) return;
+	// Only a newer message replaces a pending one. A rerun with nothing to say
+	// (client traffic changing while not live, a link coming back) must not
+	// cancel "Streaming stopped" inside its debounce.
 	const next = message;
-	const id = setTimeout(() => {
+	clearTimeout(pendingTransition);
+	pendingTransition = setTimeout(() => {
 		announcedTransition = next;
 	}, TELEMETRY_ANNOUNCE_DEBOUNCE_MS);
-	return () => clearTimeout(id);
 });
+$effect(() => () => clearTimeout(pendingTransition));
 </script>
 {#if getStatus()?.phone_box}
 <div class="border-b px-4 py-2 text-sm" data-testid="phone-hud">{hud.isConnected && getStatus()?.carrying?.state==='streaming'?m['live.phone.badgeActive']():phoneState(hud.isConnected?getStatus()?.carrying?.state:undefined)==='ready'?m['live.phone.badgeReady']():m['live.phone.badgeChecking']()}</div>
@@ -305,6 +322,14 @@ $effect(() => {
 		connectionState={link.connectionState}
 		linkIndex={link.linkIndex}
 	/>
+{/snippet}
+
+{#snippet trafficIcon()}
+	{#if traffic === 'streaming'}
+		<ForwardIcon class="text-status-live size-3 shrink-0" strokeWidth={2.5} aria-hidden="true" />
+	{:else}
+		<CircleDashedIcon class="text-foreground size-3 shrink-0" strokeWidth={2.5} aria-hidden="true" />
+	{/if}
 {/snippet}
 
 {#snippet socValue(state: StalenessState, text: string, label: string)}
@@ -353,7 +378,13 @@ $effect(() => {
 				  operator cannot recover. The column stays inside the strip's `h-12`
 				  box, so `--mobile-dock-height` does not grow.
 				-->
-				<span data-testid="stream-verdict" class="flex min-w-0 shrink-0 flex-col items-start gap-0.5 sm:flex-row sm:items-center sm:gap-3">
+				<!--
+				  The verdict keeps its natural width and gives way only when the strip
+				  would otherwise overflow (Spanish "Checking" or "Offline" at 320 px):
+				  then the health label truncates, never the lead badge, the bitrate or
+				  the temperature. The links have no basis, so they never take its room.
+				-->
+				<span data-testid="stream-verdict" class="flex min-w-0 flex-col items-start gap-0.5">
 					<!-- Keep the visible verdict as the label; telemetry stays independently accessible. -->
 					<button
 						{...props}
@@ -364,67 +395,99 @@ $effect(() => {
 						aria-describedby={detailsDescriptionId}
 						class="pointer-events-none absolute inset-0 border-0 bg-transparent p-0 focus-visible:ring-ring/50 focus-visible:ring-2 focus-visible:outline-none"
 					></button>
-					<span class="inline-flex shrink-0 items-center gap-1.5 min-[400px]:gap-3">
-						<!-- Lead status badge -->
-						{#if isOffline}
-							<span
-								id={`${detailsDescriptionId}-lifecycle`}
-								class="bg-muted text-muted-foreground inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[0.7rem] font-semibold uppercase tracking-wider"
-							>
-								<ClockIcon class="size-3" aria-hidden="true" />
-								{m["hud.offline"]()}
-							</span>
-						{:else if isLive}
-							<span
-								id={`${detailsDescriptionId}-lifecycle`}
-								class="bg-status-live text-primary-foreground inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[0.7rem] font-semibold uppercase tracking-wider"
-							>
-								<span class="size-2 rounded-full bg-current motion-safe:animate-pulse"></span>
-								{m["hud.live"]()}
-							</span>
-						{:else}
-							<span
-								id={`${detailsDescriptionId}-lifecycle`}
-								class="text-muted-foreground inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[0.7rem] font-semibold uppercase tracking-wider"
-							>
-								<span class={cn('size-2 rounded-full', restarting ? 'bg-status-warning motion-safe:animate-pulse' : 'bg-status-idle')}></span>
-								{(clientLabel ?? m["hud.idle"]())}
-							</span>
-						{/if}
+					<span class="flex max-w-full min-w-0 flex-col items-start gap-0.5 sm:flex-row sm:items-center sm:gap-3">
+						<span class="inline-flex max-w-full min-w-0 items-center gap-1.5 min-[400px]:gap-3">
+							<!-- Lead status badge. Client traffic through the box rides on it:
+							     not live, a grey pill with the traffic icon (the word from `sm`
+							     up, the screen-reader name below it); live, a grey add-on beside
+							     the green pill. Green arrow = Active, dark dashed circle =
+							     Checking; Idle stays grey on grey with no add-on. -->
+							{#if isOffline}
+								<span
+									id={`${detailsDescriptionId}-lifecycle`}
+									class="bg-muted text-muted-foreground inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[0.7rem] font-semibold uppercase tracking-wider"
+								>
+									<ClockIcon class="size-3" aria-hidden="true" />
+									{m["hud.offline"]()}
+								</span>
+							{:else if isLive}
+								<span id={`${detailsDescriptionId}-lifecycle`} class="inline-flex shrink-0 items-stretch" data-traffic={traffic ?? undefined}>
+									<span
+										class={cn(
+											'bg-status-live text-primary-foreground inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[0.7rem] font-semibold uppercase tracking-wider',
+											traffic && 'rounded-e-none',
+										)}
+									>
+										<span class="size-2 rounded-full bg-current motion-safe:animate-pulse"></span>
+										{m["hud.live"]()}
+									</span>
+									{#if traffic}
+										<span
+											data-testid="hud-traffic-addon"
+											class="bg-secondary inline-flex items-center rounded-e-full ps-1.5 pe-2"
+											title={trafficLabel}
+										>
+											{@render trafficIcon()}
+											<span class="sr-only">{trafficLabel}</span>
+										</span>
+									{/if}
+								</span>
+							{:else if traffic && !restarting}
+								<span
+									id={`${detailsDescriptionId}-lifecycle`}
+									data-traffic={traffic}
+									class="bg-secondary text-muted-foreground inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-1 text-[0.7rem] font-semibold uppercase tracking-wider sm:px-2.5"
+									title={trafficLabel}
+								>
+									{@render trafficIcon()}
+									<span class="sr-only sm:not-sr-only">{trafficLabel}</span>
+								</span>
+							{:else}
+								<span
+									id={`${detailsDescriptionId}-lifecycle`}
+									class={cn(
+										'text-muted-foreground inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[0.7rem] font-semibold uppercase tracking-wider',
+										!restarting && 'bg-secondary',
+									)}
+								>
+									<span class={cn('size-2 rounded-full', restarting ? 'bg-status-warning motion-safe:animate-pulse' : 'bg-status-idle')}></span>
+									{(clientLabel ?? m["hud.idle"]())}
+								</span>
+							{/if}
 
-						<!-- Stream-health indicator: icon SHAPE + visible label (never color alone).
-						     Withheld during a connection restart, whose own stream is briefly
-						     idle: "Idle" beside "Restarting connection" would read as stopped. -->
-						{#if !restarting}
-						<span
-							data-testid="stream-health"
-							data-state={health}
-							class="inline-flex shrink-0 items-center gap-1"
-							title="{m["hud.streamHealth"]()}: {healthLabel}"
-						>
-							<HealthIcon class={cn('size-3.5 shrink-0', healthIconColor)} aria-hidden="true" />
-							<span id={`${detailsDescriptionId}-health`} class="text-[0.7rem] font-semibold">{healthLabel}</span>
-							<span class="sr-only">{m["hud.streamHealth"]()}</span>
+							<!-- Stream-health indicator: icon SHAPE + visible label (never color alone).
+							     Withheld during a connection restart, whose own stream is briefly
+							     idle: "Idle" beside "Restarting connection" would read as stopped. -->
+							{#if !restarting}
+							<span
+								data-testid="stream-health"
+								data-state={health}
+								class="inline-flex min-w-0 items-center gap-1"
+								title="{m["hud.streamHealth"]()}: {healthLabel}"
+							>
+								<HealthIcon class={cn('size-3.5 shrink-0', healthIconColor)} aria-hidden="true" />
+								<span id={`${detailsDescriptionId}-health`} class="min-w-0 truncate text-[0.7rem] font-semibold">{healthLabel}</span>
+								<span class="sr-only">{m["hud.streamHealth"]()}</span>
+							</span>
+							{/if}
 						</span>
+
+						{#if healthReason}
+							<!-- Capped at every width, so an uncapped reason never takes the
+							     bitrate's and the links' room. Below `sm` it stretches to the
+							     verdict's column instead of keeping its own width, so when the
+							     verdict shrinks at 320 px the reason shrinks with it. The full
+							     text stays in the title and in the details sheet. -->
+							<span
+								data-testid="stream-health-reason"
+								class="text-muted-foreground max-w-[9rem] min-w-0 self-stretch truncate text-[0.7rem] leading-tight font-medium sm:self-auto lg:max-w-[14rem]"
+								title={healthReasonText}
+							>
+								{healthReasonText}
+							</span>
 						{/if}
 					</span>
 
-					{#if !isOffline}
-						<CarryingStatus carrying={getStatus()?.carrying} />
-					{/if}
-
-					{#if healthReason}
-						<!-- Capped at every width: the verdict cluster does not shrink, so an
-						     uncapped reason would take the bitrate's and the links' room.
-						     The full text stays in the title and in the details sheet. -->
-						<span
-							data-testid="stream-health-reason"
-							class="text-muted-foreground max-w-[9rem] min-w-0 truncate text-[0.7rem] leading-tight font-medium lg:max-w-[14rem]"
-							title={healthReasonText}
-						>
-							{healthReasonText}
-						</span>
-					{/if}
 				</span>
 
 				<!-- Store-and-forward buffering indicator (capability-gated, calm) -->
@@ -596,6 +659,11 @@ $effect(() => {
 						{/if}
 					{:else if rollup && healthReason}
 						<p class="text-status-warning text-xs" data-testid="stream-health-reason-detail">{healthReasonText}</p>
+					{/if}
+					<!-- The strip shows client traffic as an icon on the lead badge; here
+					     it is said in full. -->
+					{#if lifecycle !== 'offline'}
+						<CarryingStatus carrying={getStatus()?.carrying} />
 					{/if}
 				</div>
 
