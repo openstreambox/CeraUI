@@ -603,3 +603,22 @@ describe("the queue window after a start", () => {
 		expect(await s.opens(5)).toBeLessThanOrEqual(1.5);
 	});
 });
+
+describe("a stop while the start is still under way", () => {
+	test("no fence and no clear goes out after it", async () => {
+		const s = start(await readyToMove());
+		s.restart.stop();
+		await s.run(5_000);
+		expect([s.writes("wlan0"), s.writes("wlan1")]).toEqual([[], []]);
+		expect(s.closed()).toBe("restart");
+	});
+
+	test("not even one whose reads are already out", async () => {
+		const s = start(await readyToMove());
+		s.r.nm.beforeEach = (m) => {
+			if (m.member === "GetAppliedConnection") s.restart.stop();
+		};
+		await s.run(5_000);
+		expect([s.writes("wlan0"), s.writes("wlan1")]).toEqual([[], []]);
+	});
+});
