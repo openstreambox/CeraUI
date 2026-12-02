@@ -2180,7 +2180,6 @@
 	"network.view.hotspotClientsNone": "Ningún dispositivo conectado",
 	"network.view.hotspotNoBond": "El hotspot no puede agregarse",
 	"network.view.hotspotRadio": "Radio del punto de acceso",
-	"network.view.hotspotRadioChoose": "Elige una radio",
 	"network.view.hotspotRadioLost": "La radio que elegiste cambió o se desconectó. Vuelve a elegir la radio del punto de acceso.",
 	"network.view.hotspotOff": "El hotspot está apagado",
 	"network.view.hotspotOffHint": "Comparte la conexión de este dispositivo por WiFi.",

@@ -2137,7 +2137,6 @@
 	"network.view.hotspotClientsNone": "कोई डिवाइस कनेक्ट नहीं है",
 	"network.view.hotspotNoBond": "हॉटस्पॉट बॉन्ड नहीं हो सकता",
 	"network.view.hotspotRadio": "हॉटस्पॉट रेडियो",
-	"network.view.hotspotRadioChoose": "रेडियो चुनें",
 	"network.view.hotspotRadioLost": "आपका चुना हुआ रेडियो बदल गया या डिस्कनेक्ट हो गया। हॉटस्पॉट रेडियो फिर से चुनें।",
 	"network.view.hotspotOff": "हॉटस्पॉट बंद है",
 	"network.view.hotspotOffHint": "इस डिवाइस का कनेक्शन WiFi पर साझा करें।",

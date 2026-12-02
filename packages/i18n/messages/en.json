@@ -2168,7 +2168,6 @@
 	"network.view.hotspotClientsNone": "No devices connected",
 	"network.view.hotspotNoBond": "Hotspot can't be bonded",
 	"network.view.hotspotRadio": "Hotspot radio",
-	"network.view.hotspotRadioChoose": "Choose a radio",
 	"network.view.hotspotRadioLost": "The radio you chose changed or was disconnected. Choose the hotspot radio again.",
 	"network.view.hotspotOff": "Hotspot is off",
 	"network.view.hotspotOffHint": "Share this device's connection over Wi-Fi.",

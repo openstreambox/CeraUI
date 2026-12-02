@@ -1962,7 +1962,6 @@
 	"network.view.hotspotClientsNone": "연결된 기기가 없습니다",
 	"network.view.hotspotNoBond": "핫스팟은 본딩할 수 없음",
 	"network.view.hotspotRadio": "핫스팟 라디오",
-	"network.view.hotspotRadioChoose": "라디오 선택",
 	"network.view.hotspotRadioLost": "선택한 라디오가 바뀌었거나 연결이 끊어졌습니다. 핫스팟 라디오를 다시 선택하세요.",
 	"network.view.hotspotOff": "핫스팟이 꺼져 있습니다",
 	"network.view.hotspotOffHint": "이 기기의 연결을 WiFi로 공유합니다.",

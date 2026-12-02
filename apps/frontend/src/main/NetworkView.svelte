@@ -486,6 +486,7 @@ function openModemConfig(id: string) {
 		iface={hotspotDialogIface}
 		openedIncarnation={hotspotDialogTarget[1]}
 		radioLabel={hotspotDialogIface ? getLinkNames().wifiRadioLabel?.(hotspotDialogIface.ifname) : undefined}
+		returnFocus={() => document.querySelector<HTMLElement>('[data-hotspot-setup]')}
 	/>
 {/if}
 
