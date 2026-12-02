@@ -836,3 +836,27 @@ describe("unmounted save lifetime", () => {
 		},
 	);
 });
+
+describe("a modem's data function has no port role", () => {
+	it("offers neither role, even when a role was published for its name", () => {
+		open(
+			iface({
+				ip: undefined,
+				enabled: false,
+				ethRole: "uplink",
+				usb_modem_net: {
+					vendor: "Fibocom Wireless Inc.",
+					model: "FM350-GL",
+					vid_pid: "0e8d:7127",
+					kind: "modem-net",
+				},
+			}),
+			"enx000011121314",
+		);
+
+		expect(screen.queryByTestId("eth-role-selector")).toBeNull();
+		expect(
+			screen.queryByTestId("eth-role-option-enx000011121314-shared-lan"),
+		).toBeNull();
+	});
+});
