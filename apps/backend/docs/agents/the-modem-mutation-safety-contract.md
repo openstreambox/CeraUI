@@ -33,7 +33,13 @@ activate the resolved `config.conn` once per registration. It positively reads
 NM device state 30 (disconnected), MM `registered`, profile autoconnect `yes`,
 and absence of inhibit/scan, then repeats those reads under `withModemMutation`.
 The same registration, stable key and UUID must still hold and the physical key's
-300 s cooldown must have elapsed. Intent consumption and the cooldown stamp are
+cooldown must have elapsed: 300 s after the start of its last dial, or, when
+that dial connected, 30 s, then 60, 120, 240 and 300 s for each further
+registration that appears within 300 s of the previous dial (a module that
+restarted by itself after a working dial comes back quickly; one that drops
+right after every connected dial is back at 300 s after four returns). A
+registration 300 s or more after the last dial starts that ladder again; a
+takeover always waits 300 s. Intent consumption and the cooldown stamp are
 synchronous immediately before `nmConnect(config.conn, 45)`; failure never
 retries. NM state 100 consumes intent without dispatch, before MM eligibility.
 Unknown reads and identity/lease refusals preserve pending intent.
