@@ -269,7 +269,10 @@ export class SteerPolicy {
 			due: (r: SteerRadio) => boolean,
 		): SteerIntent | null => {
 			const r = owned.find(due);
-			return r === undefined ? null : intentOf(rule, "clear", r, null, r, null);
+			const other = w.radios.find((o) => o.id === this.pairOf.get(r?.id ?? ""));
+			return r === undefined
+				? null
+				: intentOf(rule, "clear", r, null, r, other ?? null);
 		};
 		return (
 			clear("lifetime", (r) => {
@@ -358,6 +361,7 @@ export class SteerPolicy {
 		if (w.stream !== "streaming" || w.outage === null) return null;
 		const { light, busy } = byLoad(pair);
 		if (light.at === null || light.at !== busy.at) return null;
+		if (this.cutOff(light.id, w.now)) return null;
 		if (!this.spacing.allowsProbe(light.net, w.now)) return null;
 		const target = this.pick(light, busy, w.now, true);
 		if (target === null) {
