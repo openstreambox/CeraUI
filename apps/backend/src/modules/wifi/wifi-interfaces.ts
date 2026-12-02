@@ -135,6 +135,7 @@ import {
 	captureWifiRadioPublication,
 	invalidateWifiRadioRow,
 	notifyWifiRadioPublication,
+	projectWifiRadioIncarnation,
 } from "./wifi-radio-publication.ts";
 import {
 	isRegisteredVirtualBinding,
