@@ -1611,6 +1611,8 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	["wifi-roaming: steering did not stop cleanly: ", ""],
 	["wifi-roaming: steering failed: ", ""],
 	["wifi-roaming: sweep"],
+	["wifi-roaming: switched off"],
+	["wifi-roaming: switching off failed: ", ""],
 	["wifi-roaming: taking off locks an earlier start left"],
 	[
 		"wifi: NetworkManager reports no AP support on ",

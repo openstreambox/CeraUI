@@ -62,7 +62,7 @@ import {
 import { type LoopTimers, SteerLoop, SteerMarkPoll } from "./steer-loop.ts";
 import type { MarkPort } from "./steer-mark-first.ts";
 import type { MovePath } from "./steer-receipt.ts";
-import { ownedLeft } from "./steer-retire.ts";
+import { FLAG_OFF_MS, ownedLeft, type RetireWhy } from "./steer-retire.ts";
 import type { StreamView } from "./steer-sender.ts";
 
 /** Wi-Fi work by a person or another part keeps the radios quiet this long. */
@@ -82,7 +82,7 @@ export type SteerIo = Readonly<{
 	actuator: Omit<ActuatorDeps, "transport">;
 	marks: MarkPort & {
 		readmissions: SteerCoordinatorDeps["marks"]["readmissions"];
-		clear(): void;
+		clear(why: RetireWhy): void;
 		onChange(listener: () => void): () => void;
 		report(stats: SenderStats): void;
 	};
@@ -113,7 +113,11 @@ export type SteerPort = Readonly<{
 	round(read: RadioRead, status: ObserverStatus | null): void;
 	/** A reply of the owned sender, or null when it is gone. */
 	reply(stats: SenderStats | null): void;
-	stop(): Promise<void>;
+	/**
+	 * Take our locks off, for good. `flag-off`: an attempt in flight may end
+	 * first. A `stop` meanwhile cuts that short.
+	 */
+	stop(why: RetireWhy): Promise<void>;
 	status(): SteerStatus;
 }>;
 
@@ -233,6 +237,8 @@ export function createSteering(io: SteerIo, options: SteerOptions): SteerPort {
 	const s = assemble(io, options, (c, view) => c.round(view));
 	const { coordinator, loop, poll, feed } = s;
 	const offChange = io.marks.onChange(() => poll.check());
+	let stopping = false;
+	let closed = false;
 	feed.start();
 	return {
 		round(read, status) {
@@ -243,18 +249,25 @@ export function createSteering(io: SteerIo, options: SteerOptions): SteerPort {
 			coordinator.senderReply(stats);
 		},
 		status: () => coordinator.status(),
-		async stop() {
+		async stop(why) {
 			// Nothing new from here on; then the links, then the locks.
-			const retired = coordinator.stop("stop", STEER_STOP_MS);
-			io.marks.clear();
-			offChange();
-			poll.stop();
-			const ended = loop.stop();
+			const retired = coordinator.stop(
+				why,
+				why === "stop" ? STEER_STOP_MS : FLAG_OFF_MS,
+			);
+			if (!stopping) {
+				stopping = true;
+				io.marks.clear(why);
+				offChange();
+				poll.stop();
+				// The bus closes below: a round still reading ends with it.
+				void loop.stop();
+			}
 			await retired;
+			if (closed) return;
+			closed = true;
 			feed.stop().catch(failed);
 			s.close();
-			// The bus is closed: a round still reading ends with it.
-			void ended;
 		},
 	};
 }
@@ -388,7 +401,7 @@ export function defaultSteerIo(): SteerIo {
 			state: roamingMoveMarkState,
 			holding: roamingReadmissionHold,
 			readmissions: roamingReadmissions,
-			clear: () => clearRoamingMoveMarks("stopped"),
+			clear: (why) => clearRoamingMoveMarks(why === "stop" ? "stopped" : why),
 			onChange: onRoamingMoveMarkChange,
 			report: noteRoamingDeliveryReport,
 		},

@@ -469,12 +469,14 @@ export interface NmActuator {
 	/**
 	 * A fence: a new nonce, the BSSID and marker unchanged, compare-and-swap
 	 * on `base`'s version id. A timeout fence takes its own tick first; a
-	 * restart fence takes none and claims nothing.
+	 * restart fence takes none and claims nothing. `precheck` is in the same
+	 * step as the send.
 	 */
 	fence(
 		s: Station,
 		mode: "restart" | "timeout",
 		base: Applied,
+		precheck?: () => boolean,
 	): Promise<Sent<{ readonly fence: PendingFence }>>;
 	/** A live read shows the binding's activation is over; a failed read does not. */
 	ended(s: Station): Promise<boolean>;
@@ -1184,6 +1186,7 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 		s: Station,
 		mode: "restart" | "timeout",
 		base: Applied,
+		precheck: () => boolean = () => true,
 	): Promise<Sent<{ readonly fence: PendingFence }>> {
 		const no = (reason: WriteFailure) => ({ ok: false as const, reason });
 		if (!stillBound(s) || base.activeConnection !== s.activeConnection)
@@ -1200,7 +1203,7 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 			if (!stillBound(s)) return no("station-changed");
 		}
 		const nonce = deps.nonce();
-		if (!isNonce(nonce)) return no("prechecked-out");
+		if (!isNonce(nonce) || !precheck()) return no("prechecked-out");
 		const args = reapplyArgs(buildFence(base.settings, nonce), base.v, "write");
 		const attempt: FenceAttempt = {
 			nonce,

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { call } from "@orpc/server";
 import { runtimeConfigSchema } from "../helpers/config-schemas.ts";
 import {
 	handleTerminationSignal,
@@ -11,11 +12,13 @@ import {
 	configureWifiRoaming,
 	initWifiRoaming,
 	stopWifiRoaming,
+	turnOffWifiRoaming,
 	wifiRoamingRunning,
 } from "../modules/network/wifi-roaming/runtime.ts";
 import * as senderPort from "../modules/network/wifi-roaming/sender-port.ts";
 import * as wiring from "../modules/network/wifi-roaming/steer-wiring.ts";
 import * as supplicant from "../modules/network/wifi-supplicant-state.ts";
+import { createTurnOffWifiRoamingProcedure } from "../rpc/procedures/wifi-roaming.procedure.ts";
 
 const SRC = join(import.meta.dir, "..");
 /** Source without comments. */
@@ -136,6 +139,8 @@ describe("boot and shutdown", () => {
 		let sweeps: { done: () => void; stopped: number }[] = [];
 		let replies: unknown[] = [];
 		let polls = 0;
+		let stops: string[] = [];
+		let off = Promise.withResolvers<void>();
 		const stats = {} as never;
 
 		beforeEach(() => {
@@ -144,6 +149,8 @@ describe("boot and shutdown", () => {
 			sweeps = [];
 			replies = [];
 			polls = 0;
+			stops = [];
+			off = Promise.withResolvers<void>();
 			let deliver: ((s: never) => void) | undefined;
 			spies = [
 				spyOn(wiring, "leftoversOnFile").mockImplementation(async () => onFile),
@@ -153,7 +160,10 @@ describe("boot and shutdown", () => {
 						round: () => undefined,
 						reply: (s: unknown) => replies.push(s),
 						status: () => ({}),
-						stop: async () => undefined,
+						stop: async (why: string) => {
+							stops.push(why);
+							if (why === "flag-off") await off.promise;
+						},
 					} as never;
 				}),
 				spyOn(wiring, "createLeftoverSweep").mockImplementation(() => {
@@ -208,6 +218,56 @@ describe("boot and shutdown", () => {
 			await start({ level: "steer" });
 			expect(built[1]?.movePath).toBe("auto");
 			configureWifiRoaming({ stream: () => undefined as never });
+		});
+
+		test("switched off through its command, once; the shutdown still stops it", async () => {
+			const config: { wifi_roaming?: { level: "off" | "steer" } } = {
+				wifi_roaming: { level: "steer" },
+			};
+			const saved: string[] = [];
+			const procedure = createTurnOffWifiRoamingProcedure({
+				settings: async () => ({
+					getConfig: () => config,
+					saveConfig: () => {
+						saved.push(JSON.stringify(config));
+					},
+				}),
+				turnOff: turnOffWifiRoaming,
+			});
+			const command = () =>
+				call(procedure, undefined, {
+					context: {
+						isAuthenticated: () => true,
+						markActive: () => undefined,
+					} as never,
+				});
+			await start({ level: "steer" });
+			// It answers at once, with the radios still busy.
+			expect(await command()).toEqual({ success: true });
+			expect(config.wifi_roaming?.level).toBe("off");
+			expect(stops).toEqual(["flag-off"]);
+			expect(wifiRoamingRunning()).toBe(true);
+			await command();
+			void turnOffWifiRoaming();
+			await Bun.sleep(0);
+			expect(stops).toEqual(["flag-off"]);
+			expect(saved).toHaveLength(1);
+			await stopWifiRoaming();
+			expect(stops).toEqual(["flag-off", "stop"]);
+			expect(wifiRoamingRunning()).toBe(false);
+			off.resolve();
+		});
+
+		test("switched off and done, nothing runs any more", async () => {
+			await start({ level: "steer" });
+			const done = turnOffWifiRoaming();
+			off.resolve();
+			await done;
+			expect(wifiRoamingRunning()).toBe(false);
+			expect(stops).toEqual(["flag-off", "stop"]);
+			// Nothing runs: nothing to switch off.
+			await turnOffWifiRoaming();
+			expect(stops).toHaveLength(2);
 		});
 
 		test("steer itself takes care of what is left, so no sweep is built", async () => {
