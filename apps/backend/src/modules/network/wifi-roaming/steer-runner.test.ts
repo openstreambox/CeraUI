@@ -18,7 +18,7 @@ import {
 import { FENCE_KEY } from "./actuator-rules.ts";
 
 import type { SteerIntent } from "./steer-policy.ts";
-import type { RunnerRule } from "./steer-runner.ts";
+import type { LookLine, RunnerRule } from "./steer-runner.ts";
 
 afterEach(checkModels);
 
@@ -1549,6 +1549,112 @@ describe("what was seen before the tick proves nothing after it", () => {
 				]);
 				expect(r.lock("wlan1")).toBe(Y);
 			}
+	});
+
+	/** A read of the look after the tick takes this long. */
+	const slowLook = (r: Rig, ms: number) => {
+		duringTick(r, () => {
+			r.nm.afterEach = (c: Call) => {
+				// The tick's own check is not part of the look.
+				if (c.path === r.counter.path) return;
+				r.nm.afterEach = null;
+				r.nm.now += ms;
+			};
+		});
+	};
+	const pathOf: Record<string, string> = {
+		"a lock": "hold",
+		"the clear of a lost link": "link-loss",
+		"the cancel of a move that did not start": "not-started",
+		"the clear of a move that landed elsewhere": "off-target",
+		"the clear of a move that lost its link": "link-loss",
+		"the clear of a refused lock": "rejected",
+	};
+
+	for (const p of paths) {
+		const path = (pathOf[p.name] ?? p.name.split(" ")[1]) as LookLine["path"];
+		const op = p.name.includes("lock") ? "lock" : "move";
+		const kind = /clear|cancel/.test(p.name) ? "clear" : op;
+
+		test(`${p.name} says how long its look took`, async () => {
+			const { r, requests } = await sends(p, (r) => {
+				r.looks.length = 0;
+				slowLook(r, 37);
+			});
+			expect(requests).toBe(1);
+			expect(r.looks).toEqual([{ path, op: kind, outcome: "sent", ms: 37 }]);
+		});
+
+		test(`${p.name} says so when its look took too long`, async () => {
+			const { r, requests } = await sends(p, (r) => {
+				r.looks.length = 0;
+				slowLook(r, 101);
+			});
+			expect(requests).toBe(0);
+			expect(r.looks).toEqual([
+				{ path, op: kind, outcome: "reads-too-old", ms: 101 },
+			]);
+		});
+
+		test(`${p.name}: the look, the send, and only then the line`, async () => {
+			const order: string[] = [];
+			const { requests } = await sends(p, (r) => {
+				const target = r.dev(p.iface).path;
+				r.nm.beforeEach = (c) => {
+					if (c.member !== "Reapply") order.push("look");
+					else order.push(c.path === target ? "send" : "tick");
+				};
+				r.onLook = () => void order.push("line");
+			});
+			expect(requests).toBe(1);
+			const from = order.slice(order.indexOf("tick") + 1);
+			const sent = from.indexOf("send");
+			expect(new Set(from.slice(0, sent))).toEqual(new Set(["look"]));
+			expect(from[sent + 1]).toBe("line");
+			expect(order.filter((o) => o === "line")).toHaveLength(1);
+		});
+	}
+
+	test("what never got to the look has no line", async () => {
+		for (const p of paths) {
+			const { r, requests } = await sends(p, (r) => {
+				r.looks.length = 0;
+				r.nm.actives.delete(r.counter.active ?? "");
+			});
+			expect([p.name, requests, r.looks]).toEqual([p.name, 0, []]);
+		}
+	});
+
+	test("what the look refuses for another reason has its time too", async () => {
+		const [cancel, lostLink] = [path(0), paths.find((p) => p.alone)] as Path[];
+		const { r } = await sends(cancel as Path, (r) => {
+			r.looks.length = 0;
+			duringTick(r, () => r.nm.runRoams());
+		});
+		expect(r.looks).toMatchObject([{ path: "not-started", ms: 0 }]);
+		expect(r.looks[0]?.outcome).not.toBe("sent");
+		const back = await sends(lostLink as Path, (r) => {
+			r.looks.length = 0;
+			duringTick(r, () => r.nm.selfRoam(r.r1, Y));
+		});
+		expect(back.r.looks).toEqual([
+			{ path: "link-loss", op: "clear", outcome: "association-changed", ms: 0 },
+		]);
+	});
+
+	test("no network and no address is in the line", async () => {
+		for (const p of paths) {
+			const { r } = await sends(p, () => undefined);
+			expect(Object.keys(r.looks.at(-1) ?? {}).sort()).toEqual([
+				"ms",
+				"op",
+				"outcome",
+				"path",
+			]);
+			expect(JSON.stringify(r.looks)).not.toMatch(
+				/([0-9a-f]{2}:){5}|wlan|"net"/i,
+			);
+		}
 	});
 
 	const THIRD = {

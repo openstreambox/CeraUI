@@ -117,6 +117,15 @@ export type RunnerEvent =
 			afterMs: number;
 	  }>;
 
+/** One request that was looked at after its tick. For the journal only. */
+export type LookLine = Readonly<{
+	path: RunnerRule | Undo;
+	op: WriteKind;
+	/** "sent", or why not. */
+	outcome: string;
+	ms: number;
+}>;
+
 type Actuator = Pick<
 	NmActuator,
 	| "applied"
@@ -162,6 +171,8 @@ export interface SteerRunnerDeps {
 	readonly reserved: (radios: readonly RunnerRadio[]) => Promise<boolean>;
 	readonly sightings: (s: Station) => Promise<readonly ApSighting[] | null>;
 	readonly journal: (e: RunnerEvent) => void;
+	/** Only writes a line: nothing is decided on it, and no timer moves. */
+	readonly looked: (l: LookLine) => void;
 	/** Something ended: decide again now. */
 	readonly changed: () => void;
 }
@@ -485,7 +496,11 @@ export class SteerRunner {
 			},
 		);
 		this.sending.delete(radio.id);
-		if (!sent.ok) return refused ?? sent.reason;
+		if (!sent.ok) {
+			const why = refused ?? sent.reason;
+			this.noteLook(intent.rule, intent.op, sent.lookMs, why);
+			return why;
+		}
 		const now = this.deps.now();
 		const op: Op = {
 			...this.opening(
@@ -512,6 +527,7 @@ export class SteerRunner {
 			target: sent.write.target,
 			mark: p.marked,
 		});
+		this.noteLook(intent.rule, intent.op, sent.lookMs);
 		return null;
 	}
 
@@ -868,7 +884,11 @@ export class SteerRunner {
 			},
 		);
 		this.sending.delete(radio.id);
-		if (!sent.ok) return why ?? sent.reason;
+		if (!sent.ok) {
+			const refusal = why ?? sent.reason;
+			this.noteLook(rule, "clear", sent.lookMs, refusal);
+			return refusal;
+		}
 		const op: Op = {
 			...this.opening(radio, station, rule, null, position),
 			kind: "clear",
@@ -886,7 +906,17 @@ export class SteerRunner {
 			target: null,
 			mark: false,
 		});
+		this.noteLook(rule, "clear", sent.lookMs);
 		return null;
+	}
+
+	private noteLook(
+		path: LookLine["path"],
+		op: WriteKind,
+		ms: number | undefined,
+		outcome = "sent",
+	): void {
+		if (ms !== undefined) this.deps.looked({ path, op, outcome, ms });
 	}
 
 	// ── Following an open operation ─────────────────────────────────────────
@@ -1138,12 +1168,14 @@ export class SteerRunner {
 					this.calledFor(op, cause, now.sample),
 			},
 		);
-		if (!sent.ok) return;
+		if (!sent.ok)
+			return this.noteLook(cause, "clear", sent.lookMs, sent.reason);
 		op.rejected = cause === "rejected" ? op.write : null;
 		op.undo = cause;
 		op.onOwned = true;
 		this.follow(op, sent.write, this.deps.now());
 		this.deps.journal({ event: "undo", radio: op.radio.id, cause });
+		this.noteLook(cause, "clear", sent.lookMs);
 		if (cause === "link-loss" || cause === "off-target") this.failedMove(op);
 	}
 

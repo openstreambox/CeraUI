@@ -32,6 +32,7 @@ import type {
 } from "../../modules/network/wifi-roaming/steer-receipt.ts";
 import type { SteerRestart } from "../../modules/network/wifi-roaming/steer-restart.ts";
 import {
+	type LookLine,
 	type RunnerEvent,
 	type RunnerRadio,
 	SteerRunner,
@@ -78,6 +79,8 @@ export class Rig {
 	readonly r1: ModelDevice;
 	readonly policy = new SteerPolicy();
 	readonly events: RunnerEvent[] = [];
+	readonly looks: LookLine[] = [];
+	onLook: (l: LookLine) => void = () => undefined;
 	readonly store: OwnedStore;
 	ownedText: string | null = null;
 	failOwned = false;
@@ -207,6 +210,10 @@ export class Rig {
 			reserved: () => this.reserved(),
 			sightings: async () => this.sightings(),
 			journal: (e) => void this.events.push(e),
+			looked: (l) => {
+				this.looks.push(l);
+				this.onLook(l);
+			},
 			changed: () => {
 				this.changes += 1;
 			},

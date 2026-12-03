@@ -250,6 +250,10 @@ sender has not shown that it uses the current link list) and `first-minute` (too
 few reports since the stream began). `steer-notes` is written when the notes
 change, `steer-restart` during a start, `stale-sighting` when a move to an
 access point heard less than 18 s ago did not end there.
+`steer-look` is one line for each request that was looked at after its tick: which
+rule or repair (`path`), what it asked for (`op`), `sent` or why not (`outcome`)
+and how long the look took (`ms`, at most 100 for a request that went out). It is
+written after the request has gone or was refused, and nothing is decided on it.
 
 An access point counts as there when NetworkManager saw it at most 2 s ago. One
 heard in a scan this process asked for also counts for 4 s after that scan ended,
