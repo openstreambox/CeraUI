@@ -892,7 +892,7 @@ describe("rescue (G16a, G48)", () => {
 					target: Z,
 				});
 			});
-			test(`that lock on ${blindId} outlives a candidate lost again, by 10 s`, () => {
+			test(`that lock on ${blindId} outlives a candidate lost again, by 25 s`, () => {
 				const p = long();
 				const at = (s: number) => NOW + s * 1000;
 				const lock = after(
@@ -910,9 +910,9 @@ describe("rescue (G16a, G48)", () => {
 						dead(locked(blindId, X, blind(at(s)))),
 						dead(radio(seeingId, X, blind(at(s)))),
 					);
-				for (let s = 14; s < 24; s++)
+				for (let s = 14; s < 39; s++)
 					expect(after(p, s, ...pair(s))).toBeNull();
-				expect(after(p, 24, ...pair(24))).toMatchObject({
+				expect(after(p, 39, ...pair(39))).toMatchObject({
 					rule: "rescue",
 					op: "clear",
 					radio: blindId,
@@ -920,27 +920,54 @@ describe("rescue (G16a, G48)", () => {
 				});
 				expect(
 					p.decide(
-						world(pair(24), {
-							now: at(24),
+						world(pair(39), {
+							now: at(39),
 							repairsOpen: false,
 							...third,
 						}),
 					).intent,
 				).toBeNull();
-				// Free again, and locked anew: that lock gets its own 10 s.
+				// Free again, and locked anew: that lock gets its own 25 s.
 				expect(
 					after(
 						p,
-						25,
+						40,
 						...order(
-							dead(radio(blindId, X, blind(at(25)))),
-							dead(radio(seeingId, X, blind(at(25)))),
+							dead(radio(blindId, X, blind(at(40)))),
+							dead(radio(seeingId, X, blind(at(40)))),
 						),
 					),
 				).toBeNull();
-				for (let s = 26; s < 36; s++)
+				for (let s = 41; s < 66; s++)
 					expect(after(p, s, ...pair(s))).toBeNull();
-				expect(after(p, 36, ...pair(36))).toMatchObject({ op: "clear" });
+				expect(after(p, 66, ...pair(66))).toMatchObject({ op: "clear" });
+			});
+			test(`the lock on ${blindId} is still there for the next scan of ${seeingId}`, () => {
+				// A scan takes 12.7 s, the access point was heard at its start, and
+				// the spacing after the lock makes it too old. The next scan ends
+				// 16 s later.
+				const p = long();
+				const at = (s: number) => NOW + s * 1000;
+				const pair = (s: number, aps: ReturnType<typeof blind>, own: boolean) =>
+					order(
+						dead(
+							own
+								? locked(blindId, X, blind(at(s)))
+								: radio(blindId, X, blind(at(s))),
+						),
+						dead(radio(seeingId, X, aps)),
+					);
+				const lock = after(p, 13, ...pair(13, sees(at(13)), false));
+				if (!lock) throw new Error("no lock");
+				p.sent(lock, at(13));
+				for (let s = 14; s < 29; s++)
+					expect(after(p, s, ...pair(s, blind(at(s)), true))).toBeNull();
+				expect(after(p, 29, ...pair(29, sees(at(29)), true))).toMatchObject({
+					rule: "rescue",
+					op: "move",
+					radio: seeingId,
+					target: Z,
+				});
 			});
 			test(`the move of ${seeingId} goes before a clear of ${blindId} that is due`, () => {
 				const p = new SteerPolicy();
@@ -967,13 +994,33 @@ describe("rescue (G16a, G48)", () => {
 					dead(locked("a", X, blind(NOW + s * 1000))),
 					dead(locked("b", X, blind(NOW + s * 1000))),
 				] as const;
-			for (let s = 0; s < 10; s++) expect(after(p, s, ...pair(s))).toBeNull();
-			expect(after(p, 10, ...pair(10))).toMatchObject({
+			for (let s = 0; s < 25; s++) expect(after(p, s, ...pair(s))).toBeNull();
+			expect(after(p, 25, ...pair(25))).toMatchObject({
 				op: "clear",
 				radio: "a",
 				partner: "b",
 			});
 		});
+		for (const [what, partner] of [
+			["the other radio is fine", (s: number) => radio("b", X, blind(s))],
+			[
+				"it is dead elsewhere",
+				(s: number) => dead(radio("b", Y, { aps: seen(s, { [Y]: 80 }) })),
+			],
+		] as const)
+			test(`a fresh lock goes after 10 s when ${what}`, () => {
+				const p = new SteerPolicy();
+				const pair = (s: number) =>
+					[
+						dead(locked("a", X, blind(NOW + s * 1000))),
+						partner(NOW + s * 1000),
+					] as const;
+				for (let s = 0; s < 10; s++) expect(after(p, s, ...pair(s))).toBeNull();
+				expect(after(p, 10, ...pair(10))).toMatchObject({
+					op: "clear",
+					radio: "a",
+				});
+			});
 		test("a lock that has been there all along is cleared 10 s after the link died", () => {
 			const p = new SteerPolicy();
 			const pair = (s: number, d: (r: SteerRadio) => SteerRadio) =>
