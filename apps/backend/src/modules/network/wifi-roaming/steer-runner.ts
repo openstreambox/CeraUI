@@ -813,7 +813,10 @@ export class SteerRunner {
 		void w.reply.then((o) => {
 			if (op.write !== w) return;
 			op.reply = o;
-			if (o.kind === "success") op.committedMs ??= this.deps.now();
+			if (o.kind !== "success") return;
+			op.committedMs ??= this.deps.now();
+			// Until it is on file, a crash would leave a lock nobody owns.
+			this.track(this.recordNow(op));
 		});
 	}
 
@@ -827,6 +830,18 @@ export class SteerRunner {
 			if (op.phase === "observe" && this.open(op)) await this.observe(op);
 		} catch {
 			// A failed read shows nothing: read again.
+		} finally {
+			op.reading = false;
+		}
+	}
+
+	private async recordNow(op: Op): Promise<void> {
+		if (op.reading || !this.open(op) || op.phase !== "commit") return;
+		op.reading = true;
+		try {
+			await this.commit(op);
+		} catch {
+			// Read again at the next step.
 		} finally {
 			op.reading = false;
 		}
