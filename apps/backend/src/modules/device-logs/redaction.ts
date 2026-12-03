@@ -1,5 +1,9 @@
 import { isIPv6 } from "node:net";
 import type { LogBundleFailureReason } from "@ceraui/rpc/schemas";
+import {
+	BEARER_RE,
+	modemBearerDiagnosticSpan,
+} from "../../helpers/bearer-redaction.ts";
 import { isSensitiveKey, REDACTED } from "../../helpers/logger.ts";
 import {
 	type SecretTextRules,
@@ -18,6 +22,7 @@ export class BundleReadError extends Error {
 
 const percentCase = (value: string) =>
 	value.replace(/%[0-9a-f]{2}/gi, (part) => part.toLowerCase());
+const BEARER_GLOBAL_RE = new RegExp(BEARER_RE, "gi");
 
 function isLocalIPv4(a: number, b: number): boolean {
 	return (
@@ -378,7 +383,12 @@ export function buildRedactor(
 				},
 			);
 			// Same value shapes as the logger, global here to count every occurrence.
-			mask(/\bBearer\s+[A-Za-z0-9\-._~+/]+=*/gi, () => "[REDACTED:token]");
+			mask(
+				BEARER_GLOBAL_RE,
+				() => "[REDACTED:token]",
+				false,
+				options?.keys ? modemBearerDiagnosticSpan(value, true) : undefined,
+			);
 			mask(
 				/v[0-9]+\.(?:public|local)\.[A-Za-z0-9\-_]+/g,
 				() => "[REDACTED:token]",
