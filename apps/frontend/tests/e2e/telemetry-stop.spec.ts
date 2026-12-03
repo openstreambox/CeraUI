@@ -523,10 +523,13 @@ test.describe("Telemetry lifecycle (clears on stop)", () => {
 		// jsdom cannot measure layout. At 390 px five columns cut every label to
 		// its first letter ("P…", "A…"); each label must now fit its tile.
 		const labels = await tiles.evaluate((grid) =>
-			Array.from(grid.querySelectorAll(".truncate"), (el) => ({
-				text: el.textContent?.trim() ?? "",
-				clipped: el.scrollWidth > el.clientWidth + 1,
-			})),
+			Array.from(grid.querySelectorAll('[data-testid^="ingest-summary-"]'), (value) => {
+				const label = value.previousElementSibling?.querySelector('span');
+				return {
+					text: label?.textContent?.trim() ?? "",
+					clipped: !label || label.clientWidth === 0 || label.scrollWidth > label.clientWidth + 1,
+				};
+			}),
 		);
 		expect(labels).toHaveLength(5);
 		expect(labels.filter((label) => label.clipped), JSON.stringify(labels)).toEqual([]);

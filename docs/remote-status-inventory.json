@@ -15643,6 +15643,121 @@
 			"message": "\"status\"",
 			"fields": [
 				{
+					"path": "usb_helper.typec",
+					"types": ["null"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_helper.typec.powerRole",
+					"types": ["\"unknown\"", "\"source\"", "\"dual\"", "\"sink\""],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_helper.typec.dataRole",
+					"types": ["\"unknown\"", "\"device\"", "\"host\"", "\"dual\""],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_helper.typec.partner",
+					"types": ["false", "true"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_helper.typec.vbus",
+					"types": ["\"unknown\"", "\"off\"", "\"on\""],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_helper.reprobe",
+					"types": ["null"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_helper.reprobe.outcome",
+					"types": [
+						"\"recovered\"",
+						"\"no-partner\"",
+						"\"skipped\"",
+						"\"failed-unbind\"",
+						"\"failed-bind\"",
+						"\"attempted\"",
+						"\"port-missing\""
+					],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_helper.reprobe.rearm",
+					"types": ["null", "3", "1", "2"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_helper.holds[].key",
+					"types": ["null", "string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_helper.holds[].stored",
+					"types": ["null", "\"20\""],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_helper.holds[].outcome",
+					"types": [
+						"\"failed\"",
+						"\"verified\"",
+						"\"no-modemmanager\"",
+						"\"other-model\"",
+						"\"unit-handled\"",
+						"\"gave-up\"",
+						"\"no-at-port\"",
+						"\"attempting\"",
+						"\"inhibit-failed\"",
+						"\"port-busy\"",
+						"\"port-failed\"",
+						"\"read-failed\"",
+						"\"writing\"",
+						"\"write-failed\"",
+						"\"stored-no-reset\"",
+						"\"reset-sent\"",
+						"\"reset-refused\"",
+						"\"not-reset\"",
+						"\"not-back\"",
+						"\"returned-ambiguous\"",
+						"\"unattributed\""
+					],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "device_calm.resting",
+					"types": ["number"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "device_calm.off",
+					"types": ["number"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "device_calm.restingKind",
+					"types": ["undefined", "\"wifi\"", "\"modem\""],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "device_calm.offKind",
+					"types": ["undefined", "\"wifi\"", "\"modem\""],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "device_calm.offAt",
+					"types": ["undefined", "string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "device_calm.unresponsive",
+					"types": ["undefined", "number"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
 					"path": "usb_devices.status",
 					"types": ["\"ok\"", "\"unavailable\""],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
@@ -15893,121 +16008,6 @@
 				{
 					"path": "usb_events[].generation",
 					"types": ["undefined", "\"4g\"", "\"5g\""],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "device_calm.resting",
-					"types": ["number"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "device_calm.off",
-					"types": ["number"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "device_calm.restingKind",
-					"types": ["undefined", "\"wifi\"", "\"modem\""],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "device_calm.offKind",
-					"types": ["undefined", "\"wifi\"", "\"modem\""],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "device_calm.offAt",
-					"types": ["undefined", "string"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "device_calm.unresponsive",
-					"types": ["undefined", "number"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_helper.typec",
-					"types": ["null"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_helper.typec.powerRole",
-					"types": ["\"unknown\"", "\"source\"", "\"dual\"", "\"sink\""],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_helper.typec.dataRole",
-					"types": ["\"unknown\"", "\"device\"", "\"host\"", "\"dual\""],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_helper.typec.partner",
-					"types": ["false", "true"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_helper.typec.vbus",
-					"types": ["\"unknown\"", "\"off\"", "\"on\""],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_helper.reprobe",
-					"types": ["null"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_helper.reprobe.outcome",
-					"types": [
-						"\"recovered\"",
-						"\"no-partner\"",
-						"\"skipped\"",
-						"\"failed-unbind\"",
-						"\"failed-bind\"",
-						"\"attempted\"",
-						"\"port-missing\""
-					],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_helper.reprobe.rearm",
-					"types": ["null", "3", "1", "2"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_helper.holds[].key",
-					"types": ["null", "string"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_helper.holds[].stored",
-					"types": ["null", "\"20\""],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_helper.holds[].outcome",
-					"types": [
-						"\"failed\"",
-						"\"verified\"",
-						"\"no-modemmanager\"",
-						"\"other-model\"",
-						"\"unit-handled\"",
-						"\"gave-up\"",
-						"\"no-at-port\"",
-						"\"attempting\"",
-						"\"inhibit-failed\"",
-						"\"port-busy\"",
-						"\"port-failed\"",
-						"\"read-failed\"",
-						"\"writing\"",
-						"\"write-failed\"",
-						"\"stored-no-reset\"",
-						"\"reset-sent\"",
-						"\"reset-refused\"",
-						"\"not-reset\"",
-						"\"not-back\"",
-						"\"returned-ambiguous\"",
-						"\"unattributed\""
-					],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				}
 			]
@@ -20044,7 +20044,7 @@
 		"apps/backend/src/modules/addons/manager.ts": "fe0c62cb0a88f11669334681daa7b231cea84bb0f6eeef79608e66acf8bc39f5",
 		"apps/backend/src/modules/bluetooth/bluetooth-runtime.ts": "c9c915cd40564ce173e7959a46b5b81702b25d681dd31c7e7e0ca7918077ab5c",
 		"apps/backend/src/modules/device-logs/follow-transport.ts": "ce1daa6b85f600b5c18ee1190b0efb2702ad69a9040c244b2f3e9d14fefdd9dd",
-		"apps/backend/src/modules/devices/usb-devices-wire.ts": "6097472a422e724c3979c507064509c8dd6b56e045c62d822a5b72525e3b54e2",
+		"apps/backend/src/modules/devices/usb-devices-wire.ts": "8354c4d4308f75262ad94be0876248c7d951ef8bde1fa5d3cc77d68404f8b8f7",
 		"apps/backend/src/modules/devices/usb-events.ts": "3eed84dd1003d7fe60a9aa9742dd74b75118a6daaaf1197546d25ed7bdd94995",
 		"apps/backend/src/modules/modems/modem-network-scan.ts": "b66e5ea40679d5fae6cf922d803f42f306e08bb53bc95ac6ead6d1f5229c00f7",
 		"apps/backend/src/modules/modems/modem-status.ts": "ae0a1531183e1203862c338cc615b6e8912e29aa2ad3ec30f183f71b83994ce6",

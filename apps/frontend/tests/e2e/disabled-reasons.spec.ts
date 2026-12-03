@@ -27,6 +27,7 @@ import type { Page, WebSocketRoute } from '@playwright/test';
 
 import { expect, test } from './fixtures/index.js';
 import { ensureAuthenticated, navigateTo } from './helpers/index.js';
+import { NetworkPage } from './pages/network.js';
 
 type Frame = Record<string, unknown>;
 
@@ -168,11 +169,14 @@ test.describe('disabled-reason hints + loading/empty distinction (T15)', () => {
 		await ensureAuthenticated(page);
 		await page.locator('header').first().waitFor({ state: 'visible', timeout: 30_000 });
 		await navigateTo(page, 'network');
-		await page.getByTestId('open-hotspot-dialog').click();
+		await new NetworkPage(page).openHotspot();
 		const dialog = page.getByRole('dialog', { name: 'Configure Hotspot' });
 		await expect(dialog).toBeVisible();
 
-		await expect(dialog.locator('#hotspot-name')).toBeVisible();
+		const gate = dialog.getByTestId('hotspot-activation-confirm');
+		const edit = dialog.getByTestId('hotspot-off-edit');
+		await expect(gate).toHaveCount(0);
+		await expect(edit).toBeVisible();
 
 		// The footer's start button. The credential gate's own confirm carries the
 		// same label, so the footer one is addressed by its test id.
@@ -181,8 +185,9 @@ test.describe('disabled-reason hints + loading/empty distinction (T15)', () => {
 		await expect(toggle).toBeEnabled();
 		await expect(toggle).not.toHaveAttribute('title', /.+/);
 		await toggle.click();
-		await expect(dialog.getByTestId('hotspot-activation-confirm')).toBeVisible();
-		await expect(dialog.locator('#hotspot-name')).toHaveCount(0);
+		await expect(gate).toBeVisible();
+		await expect(gate.getByTestId('hotspot-confirm-name')).toBeVisible();
+		await expect(edit).toHaveCount(0);
 		// One action row at a time: the footer start stands down while the gate is open.
 		await expect(toggle).toHaveCount(0);
 	});

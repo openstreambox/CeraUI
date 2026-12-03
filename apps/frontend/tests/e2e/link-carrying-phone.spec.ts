@@ -61,6 +61,7 @@ for (const { locale, width, text } of CASES) {
 					const frame = JSON.parse(raw) as { status?: Record<string, unknown> };
 					if (frame?.status) {
 						frame.status.is_streaming = true;
+						frame.status.stream_lifecycle = "streaming";
 						delete frame.status.linkTelemetry;
 						ws.send(JSON.stringify(frame));
 						return;
@@ -83,11 +84,13 @@ for (const { locale, width, text } of CASES) {
 		await navigateTo(page, "live");
 		const push = () =>
 			(pageWs as WebSocketRoute | null)?.send(
-				JSON.stringify({ status: { is_streaming: true, linkTelemetry: { links: LINKS } } }),
+				JSON.stringify({ status: { is_streaming: true, stream_lifecycle: "streaming", linkTelemetry: { links: LINKS } } }),
 			);
 		push();
 
-		const panel = page.getByTestId("ingest-stats");
+		const details = page.locator("[data-live-details]");
+		await details.locator(":scope > summary").click();
+		const panel = details.getByTestId("ingest-stats");
 		await expect(panel).toBeVisible({ timeout: 15_000 });
 		const idleRow = panel.locator('[data-testid="ingest-row"][data-iface="usb0"]');
 		const busyRow = panel.locator('[data-testid="ingest-row"][data-iface="wlan0"]');

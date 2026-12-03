@@ -37,6 +37,8 @@ html.light {
 
 const WIDTH = { desktop: 1280, mobile: 390 } as const;
 
+test.use({ usbCalmNotice: true });
+
 test.describe('@visual devices mockup parity', () => {
 	test.describe.configure({ timeout: 180_000 });
 
