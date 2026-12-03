@@ -192,6 +192,11 @@ export function pickAp(
 	return best;
 }
 
+/** Counted failures kept per access point: every radio's, and to spare. */
+export const COUNTED_MAX = 64;
+/** Access points kept; a hold in force is never dropped for the number. */
+export const HOLDS_MAX = 256;
+
 export type Evidence = Readonly<{
 	/** The association it happened on: BSSID and completion time. */
 	association: string;
@@ -215,16 +220,22 @@ export class BssHolds {
 		const key = JSON.stringify([net, bssid]);
 		const tag = `${e.kind} ${e.association}`;
 		const old = this.holds.get(key);
-		if (old?.counted.has(tag)) return;
+		const counted = old?.counted ?? new Set<string>();
+		// The newest last, so the oldest goes first.
+		const known = counted.delete(tag);
+		counted.add(tag);
+		for (const oldest of counted) {
+			if (counted.size <= COUNTED_MAX) break;
+			counted.delete(oldest);
+		}
+		if (known) return;
 		if (old !== undefined && old.releasedMs === null) {
 			old.evidenceMs = nowMs;
-			old.counted.add(tag);
 			return;
 		}
 		const repeat =
 			old?.releasedMs != null && nowMs - old.releasedMs <= HOLD_REPEAT_MS;
-		const counted = old?.counted ?? new Set<string>();
-		counted.add(tag);
+		this.holds.delete(key);
 		this.holds.set(key, {
 			evidenceMs: nowMs,
 			holdMs: repeat
@@ -233,6 +244,11 @@ export class BssHolds {
 			releasedMs: null,
 			counted,
 		});
+		for (const [oldest, hold] of this.holds) {
+			if (this.holds.size <= HOLDS_MAX) break;
+			if (hold.releasedMs !== null || nowMs - hold.evidenceMs >= hold.holdMs)
+				this.holds.delete(oldest);
+		}
 	}
 
 	/** An original was just confirmed on a link associated with `bssid`. */
