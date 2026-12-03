@@ -33,6 +33,7 @@ import {
 	readCarrierIntent,
 } from "./automatic-carrier-intent.ts";
 import {
+	probeGsmAutoconfigWithoutProfile,
 	recordGsmAutoconfigProbe,
 	resolveGsmAutoconfigSupport,
 } from "./gsm-autoconfig.ts";
@@ -226,6 +227,8 @@ async function readGsmConnections(): Promise<GsmConnections | undefined> {
 				existing === undefined ? conn : preferGsmConnection(existing, conn);
 		}
 	}
+
+	if (!probed) await probeGsmAutoconfigWithoutProfile();
 
 	// Duplicates are not fatal — the selection above is deterministic and prefers
 	// the live profile — but they ARE the visible symptom of a defect that used

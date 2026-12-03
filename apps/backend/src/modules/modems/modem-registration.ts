@@ -48,6 +48,7 @@ import {
 	nmConnSetFields,
 	nmConnsGet,
 } from "../network/network-manager.ts";
+import { setup } from "../setup.ts";
 import { modemTac } from "../system/support-export.ts";
 import {
 	databaseApnIntent,
@@ -68,6 +69,7 @@ import {
 	resolveBearerIpFamily,
 } from "./bearer-ip-family.ts";
 import { selectCarrierProfile } from "./carrier-profile-scope.ts";
+import { resolveGsmAutoconfigSupport } from "./gsm-autoconfig.ts";
 import { getGsmConnections, resetGsmConnections } from "./gsm-connections.ts";
 import {
 	defaultGsmReconcileDeps,
@@ -159,7 +161,7 @@ const MMCLI_RETRY = {
 async function getModemConfig(
 	modemInfo: ModemInfo,
 	simInfo: SimInfo,
-): Promise<ModemConfig | undefined> {
+): Promise<{ config: ModemConfig; allowLookup?: boolean } | undefined> {
 	const modemId = modemInfo["modem.generic.device-identifier"];
 	const simId = simInfo["sim.properties.iccid"];
 	const operatorId = simInfo["sim.properties.operator-code"];
@@ -178,14 +180,16 @@ async function getModemConfig(
 		const ci = gsmConnections.byDevice[modemId][simId];
 		logger.debug(`Found NM connection ${ci.uuid} for modem ${modemId}`);
 		return {
-			conn: ci.uuid,
-			autoconfig: ci.autoconfig === true,
-			apn: ci.apn,
-			username: ci.username,
-			password: ci.password,
-			roaming: ci.roaming,
-			network: ci.network,
-			...storedApnHint(ci, notListed),
+			config: {
+				conn: ci.uuid,
+				autoconfig: ci.autoconfig === true,
+				apn: ci.apn,
+				username: ci.username,
+				password: ci.password,
+				roaming: ci.roaming,
+				network: ci.network,
+				...storedApnHint(ci, notListed),
+			},
 		};
 	}
 
@@ -209,31 +213,42 @@ async function getModemConfig(
 			(ci.autoconfig === true && writeForTemplate)
 		) {
 			return {
-				...newProfileConfig(apnHint, writeForTemplate),
-				roaming: ci.roaming,
-				network: ci.network,
+				config: {
+					...newProfileConfig(apnHint, writeForTemplate),
+					roaming: ci.roaming,
+					network: ci.network,
+				},
 			};
 		}
 		return {
-			autoconfig: ci.autoconfig === true,
-			apn: ci.apn,
-			username: ci.username,
-			password: ci.password,
-			roaming: ci.roaming,
-			network: ci.network,
-			...(ci.autoconfig === true ? notListed : {}),
+			config: {
+				autoconfig: ci.autoconfig === true,
+				apn: ci.apn,
+				username: ci.username,
+				password: ci.password,
+				roaming: ci.roaming,
+				network: ci.network,
+				...(ci.autoconfig === true ? notListed : {}),
+			},
 		};
 	}
 
-	// New connection profile
-	return newProfileConfig(
-		apnHint,
-		shouldWriteHomeApn(
-			providerDb,
-			apnHint,
-			modemInfo["modem.3gpp.operator-code"],
-		),
-	);
+	const servingNetwork = modemInfo["modem.3gpp.operator-code"];
+	const writeHomeApn = shouldWriteHomeApn(providerDb, apnHint, servingNetwork);
+	// On an empty inventory, preserve the manual fallback unless NM is already
+	// opted in or its lookup agrees with a usable APN for the observed home
+	// network. The explicit carrier and database paths still choose first.
+	const allowLookup =
+		Object.keys(gsmConnections.byUuid).length > 0 ||
+		setup.has_gsm_autoconfig === true ||
+		(apnHint?.source === "provider-database" &&
+			apnHint.homeNetwork === servingNetwork?.trim() &&
+			recordableApn(apnHint.apn) &&
+			!writeHomeApn);
+	return {
+		config: newProfileConfig(apnHint, writeHomeApn),
+		allowLookup,
+	};
 }
 
 /**
@@ -431,6 +446,7 @@ async function addConnectionForModem(
 	modemInfo: ModemInfo,
 	simInfo: SimInfo,
 	config: ModemConfig,
+	allowLookup = true,
 ) {
 	const modemId = modemInfo["modem.generic.device-identifier"];
 	const simId = simInfo["sim.properties.iccid"];
@@ -495,6 +511,10 @@ async function addConnectionForModem(
 	// the lookup's: the profile then reads as a manual one with that APN.
 	const carrierUnrecorded = carrierApn !== undefined && !fromCarrier;
 	const written = planned !== undefined && (fromCarrier || databaseWritten);
+	if (!written && !carrierUnrecorded && !allowLookup) {
+		config.autoconfig = false;
+		delete config.apn_hint;
+	}
 	if (planned !== undefined && !written) plannedDatabaseUuids.delete(pairKey);
 	/** Records the planned APN for `identity`, whichever chose it. */
 	const record = (identity: CarrierIntentIdentity) =>
@@ -539,6 +559,9 @@ async function addConnectionForModem(
 	if (operatorId) {
 		nmConfig["gsm.sim-operator-id"] = operatorId;
 	}
+	// Older nmcli rejects the field even when set to "no". An explicit APN
+	// with the default of automatic lookup off works on both versions.
+	if (!resolveGsmAutoconfigSupport()) delete nmConfig["gsm.auto-config"];
 
 	let uuid = await nmConnAdd(nmConfig);
 	let handedBack = false;
@@ -690,11 +713,12 @@ async function resolveModemProfile(
 	simInfo: SimInfo,
 	isCurrent: () => boolean = () => true,
 ): Promise<ModemConfig | undefined> {
-	const config = await getModemConfig(modemInfo, simInfo);
+	const { config, allowLookup } =
+		(await getModemConfig(modemInfo, simInfo)) ?? {};
 	if (!isCurrent()) return undefined;
 	// A matching profile must never be replaced by a newly created clone.
 	if (config && !config.conn) {
-		await addConnectionForModem(modemInfo, simInfo, config);
+		await addConnectionForModem(modemInfo, simInfo, config, allowLookup);
 	} else if (config?.conn) {
 		// The default decision never rewrites a stored profile: only positive
 		// evidence that IPv4-only cannot work here may change an existing request.
@@ -972,7 +996,7 @@ export async function resolveLateModemConfig(
 ): Promise<"pending" | "attempted" | "resolved"> {
 	if (!isCurrent() || modemStableKeyForId(id) !== stableKey) return "pending";
 	resetGsmConnections();
-	const before = await getModemConfig(sim.modemInfo, sim.simInfo);
+	const before = (await getModemConfig(sim.modemInfo, sim.simInfo))?.config;
 	if (before === undefined || !isCurrent()) return "pending";
 	const guarded = await withJournaledModemMutation(
 		stableKey,

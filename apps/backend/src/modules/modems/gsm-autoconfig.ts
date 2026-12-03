@@ -36,22 +36,66 @@
  *
  *  1. an EXPLICIT `setup.has_gsm_autoconfig` boolean — an image that states the
  *     answer is trusted in BOTH directions, including an explicit `false` opt-out;
- *  2. the PROBE — did NetworkManager answer when we read `gsm.auto-config` off a
- *     real gsm profile (`recordGsmAutoconfigProbe`, called from
- *     `gsm-connections.ts` while it is already enumerating them);
+ *  2. read `gsm.auto-config` from a real GSM profile, or check the
+ *     versions of NetworkManager and nmcli when the GSM inventory is empty;
  *  3. `false` — nothing has answered yet, so the capability is not claimed.
  *
- * Step 3 is FAIL-CLOSED on purpose: an unprobed device must not be told its
- * Automatic-APN switch works. It is not a permanent verdict — the first
- * `readGsmConnections()` pass resolves it, and registration creates a profile
- * before any operator can reach the dialog.
+ * A later successful profile read can still prove support after a failed
+ * version check.
  */
 
 import { logger } from "../../helpers/logger.ts";
+import { run } from "../../helpers/run.ts";
+import { shouldMockWifi } from "../../mocks/providers/wifi.ts";
 import { setup } from "../setup.ts";
 
 /** `undefined` = nothing has probed yet. */
 let probedSupport: boolean | undefined;
+let versionProbe: Promise<void> | undefined;
+
+const VERSION_READ_TIMEOUT_MS = 2_000;
+
+/** NetworkManager first shipped the property in 1.22, including nmcli support. */
+function versionSupportsGsmAutoconfig(version: string): boolean {
+	const [, major, minor] = /^(\d+)\.(\d+)\.\d+$/.exec(version) ?? [];
+	return Number(major) > 1 || (Number(major) === 1 && Number(minor) >= 22);
+}
+
+async function probeVersions(): Promise<void> {
+	const opts = { timeout: VERSION_READ_TIMEOUT_MS };
+	try {
+		const daemon = await run(
+			"nmcli",
+			["--get-values", "VERSION", "general", "status"],
+			opts,
+		);
+		if (!versionSupportsGsmAutoconfig(daemon.trim())) {
+			recordGsmAutoconfigProbe(false);
+			return;
+		}
+		// The daemon and client can be from different packages during an upgrade.
+		const client = await run("nmcli", ["--version"], opts);
+		const [, version] =
+			/^nmcli[^\r\n]*[ \t](\d+\.\d+\.\d+)$/.exec(client.trim()) ?? [];
+		recordGsmAutoconfigProbe(
+			version !== undefined && versionSupportsGsmAutoconfig(version),
+		);
+	} catch {
+		recordGsmAutoconfigProbe(false);
+	}
+}
+
+/** Check once per process without creating even a temporary GSM profile. */
+export async function probeGsmAutoconfigWithoutProfile(): Promise<void> {
+	if (
+		typeof setup.has_gsm_autoconfig === "boolean" ||
+		probedSupport === true ||
+		shouldMockWifi()
+	)
+		return;
+	versionProbe ??= probeVersions();
+	await versionProbe;
+}
 
 /**
  * Record what NetworkManager answered when asked for `gsm.auto-config`.
@@ -85,6 +129,7 @@ export function getProbedGsmAutoconfigSupport(): boolean | undefined {
 /** Test seam — drops the probed answer so a suite starts from "unprobed". */
 export function resetGsmAutoconfigProbe(): void {
 	probedSupport = undefined;
+	versionProbe = undefined;
 }
 
 /**

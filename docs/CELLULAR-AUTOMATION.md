@@ -72,6 +72,13 @@ unverified restoration. This has host/fixture evidence only.
 
 ### APN for a new SIM
 
+On a fresh system, CeraUI can check Automatic APN support before any modem
+profile exists. It lets NetworkManager choose the first profile's APN when the
+modem is on the SIM's home network and the database gives both the same usable
+APN. A carrier-table or provider-database APN still takes precedence where
+applicable. If the automatic choice or support cannot be established, the
+generic first profile starts with the manual APN `internet`.
+
 A new SIM's profile normally starts on Automatic APN. NetworkManager then looks
 the APN up in the mobile provider database by the network the modem is
 registered on and takes the first entry marked for internet use. That is the
@@ -270,6 +277,14 @@ requiere recuperación explícita; no se supone que se haya restaurado. Estos
 cambios solo tienen pruebas en el host y en entornos de prueba.
 
 ### APN para una SIM nueva
+
+En un sistema recién instalado, CeraUI puede comprobar si se admite el APN
+Automático antes de que exista un perfil de módem. Deja que NetworkManager
+elija el APN del primer perfil si el módem está en la red propia de la SIM y la
+base de datos indica el mismo APN válido para ambos. Cuando corresponde, tiene
+prioridad el APN de la tabla de operadores o de la base de datos. Si no se puede
+confirmar la elección automática o su compatibilidad, el primer perfil genérico
+empieza con el APN manual `internet`.
 
 El perfil de una SIM nueva empieza normalmente con APN Automático. NetworkManager
 busca entonces el APN en la base de datos de operadores móviles según la red en

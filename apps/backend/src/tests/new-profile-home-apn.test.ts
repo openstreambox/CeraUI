@@ -143,13 +143,15 @@ function scriptBoard(
 		ignoreUuid?: boolean;
 		/** nmcli's reply is lost, after committing the profile or before. */
 		lostReply?: "committed" | "not-committed";
+		nmVersion?: string;
+		nmcliVersion?: string;
 	},
 ): Array<Record<string, string>> {
 	saved = { ...(opts.profiles ?? {}) };
 	atAdd = [];
 	const modems = [opts, ...(opts.more ?? [])];
 	const added: Array<Record<string, string>> = [];
-	spyOn(runner, "run").mockImplementation(async (binary, args) => {
+	spyOn(runner, "run").mockImplementation(async (binary, args, options) => {
 		const modem = modems[Number(args[2])];
 		if (binary === "mmcli" && args[0] === "-K" && modem) {
 			const index = args[2];
@@ -169,6 +171,16 @@ modem.generic.ports.length : 1
 modem.generic.ports.value[1] : wwan${index} (net)`;
 		}
 		if (binary === "nmcli") {
+			if (args.join(" ") === "--get-values VERSION general status") {
+				expect(options?.timeout).toBe(2_000);
+				if (opts.nmVersion === "error")
+					throw new Error("NetworkManager unavailable");
+				if (opts.nmVersion === "timeout")
+					throw new runner.RunTimeoutError("nmcli", "1.54.3\n", "");
+				return `${opts.nmVersion ?? "1.54.3"}\n`;
+			}
+			if (args.join(" ") === "--version")
+				return `nmcli tool, version ${opts.nmcliVersion ?? "1.54.3"}\n`;
 			if (args.join(" ") === "--terse --fields uuid,type,state connection show")
 				return Object.keys(saved)
 					.map((uuid) => `${uuid}:gsm:`)
@@ -183,6 +195,11 @@ modem.generic.ports.value[1] : wwan${index} (net)`;
 					if (field !== undefined && value !== undefined) fields[field] = value;
 				}
 				added.push(fields);
+				if (
+					(opts.nmVersion === "1.20.8" || opts.nmcliVersion === "1.20.8") &&
+					"gsm.auto-config" in fields
+				)
+					throw new Error("invalid property: auto-config");
 				if (opts.lostReply === "not-committed")
 					throw new Error("nmcli timed out");
 				const planned = fields["connection.uuid"];
@@ -299,20 +316,142 @@ test("a roaming SIM's new profile gets its home APN, recorded as the database's"
 	);
 });
 
-test("a SIM on its home network gets the same profile as before", async () => {
+test("the first profile uses Automatic APN when the serving and home APNs agree", async () => {
 	const added = scriptBoard({ simHome: "26202", serving: "26202" });
 
 	await registerModemSafe(0);
 
 	expect(added).toHaveLength(1);
-	// Unprobed board: Automatic APN is not claimed, so the old default is written.
 	expect(added[0]).toMatchObject({
-		"gsm.apn": "internet",
-		"gsm.auto-config": "no",
+		"gsm.apn": "",
+		"gsm.auto-config": "yes",
 	});
+	expect(getModem(0)?.config?.autoconfig).toBe(true);
 	const modem = getModem(0);
 	const source = modem && fromMmcliModem(0, modem).config;
 	expect(source && "apn_source" in resolveWireConfig(source, true)).toBe(false);
+});
+
+test.each([
+	{ nmVersion: "1.20.8" },
+	{ nmcliVersion: "1.20.8" },
+	{ nmVersion: "error" },
+	{ nmVersion: "timeout" },
+	{ nmVersion: "version unknown" },
+])(
+	"the first profile remains manual with an unsupported or unreadable version (%j)",
+	async (versions) => {
+		const added = scriptBoard({
+			simHome: "26202",
+			serving: "26202",
+			...versions,
+		});
+
+		await registerModemSafe(0);
+
+		expect(added).toHaveLength(1);
+		expect(added[0]?.["gsm.apn"]).toBe("internet");
+		expect(added[0]?.["gsm.auto-config"]).toBeUndefined();
+		expect(getModem(0)?.config).toMatchObject({
+			conn: NEW_UUID,
+			autoconfig: false,
+		});
+	},
+);
+
+test.each([
+	{ simHome: "26221", serving: "26202" },
+	{ simHome: "26202", serving: "" },
+])(
+	"the first profile keeps internet when the lookup APN is uncertain (%j)",
+	async (network) => {
+		const added = scriptBoard(network);
+
+		await registerModemSafe(0);
+
+		expect(added).toHaveLength(1);
+		expect(added[0]).toMatchObject({
+			"gsm.apn": "internet",
+			"gsm.auto-config": "no",
+		});
+		expect(getModem(0)?.config?.autoconfig).toBe(false);
+	},
+);
+
+test("the version probe is shared across fresh registrations that still have no profile", async () => {
+	const home = { simHome: "26202", serving: "26202" };
+	const added = scriptBoard({
+		...home,
+		lostReply: "not-committed",
+		more: [{ ...home, deviceId: "another-device", iccid: "another-sim" }],
+	});
+
+	await registerModemSafe(0);
+	resetGsmConnections();
+	await registerModemSafe(1);
+
+	expect(added.map((fields) => fields["gsm.auto-config"])).toEqual([
+		"yes",
+		"yes",
+	]);
+	const calls = spyOn(runner, "run").mock.calls;
+	expect(
+		calls.filter(
+			([binary, argv]) => binary === "nmcli" && argv.includes("VERSION"),
+		),
+	).toHaveLength(1);
+});
+
+test("a second SIM uses the automatic template without rewriting the first profile", async () => {
+	const home = { simHome: "26202", serving: "26202" };
+	const added = scriptBoard({
+		...home,
+		more: [{ ...home, iccid: "second-sim" }],
+	});
+
+	await registerModemSafe(0);
+	const first = { ...saved[NEW_UUID] };
+	expect(first).toMatchObject({ "gsm.apn": "", "gsm.auto-config": "yes" });
+	resetGsmConnections();
+	await registerModemSafe(1);
+
+	expect(added).toHaveLength(2);
+	expect(added[1]).toMatchObject({ "gsm.apn": "", "gsm.auto-config": "yes" });
+	expect(saved[NEW_UUID]).toEqual(first);
+});
+
+test("registration after an update preserves the existing manual internet profile", async () => {
+	const manualProfile = {
+		"gsm.device-id": DEVICE_ID,
+		"gsm.sim-id": "sim-new",
+		"gsm.sim-operator-id": "26202",
+		"gsm.apn": "internet",
+		"gsm.auto-config": "no",
+		"gsm.username": "",
+		"gsm.password": "",
+		"gsm.home-only": "no",
+		"gsm.network-id": "",
+	};
+	const added = scriptBoard({
+		simHome: "26202",
+		serving: "26202",
+		profiles: { [TEMPLATE_UUID]: { ...manualProfile } },
+	});
+
+	await registerModemSafe(0);
+
+	expect(added).toHaveLength(0);
+	expect(getModem(0)?.config).toMatchObject({
+		conn: TEMPLATE_UUID,
+		apn: "internet",
+		autoconfig: false,
+	});
+	expect(saved[TEMPLATE_UUID]).toEqual(manualProfile);
+	expect(
+		spyOn(runner, "run").mock.calls.some(
+			([binary, argv]) => binary === "nmcli" && argv[1] === "modify",
+		),
+	).toBe(false);
 });
 
 test("an automatic template for the same operator does not hand over the wrong choice", async () => {
@@ -984,7 +1123,7 @@ describe("a new profile for a SIM the carrier table knows", () => {
 		});
 	});
 
-	test("a generic AT&T SIM on a modem no adapter admits keeps the lookup", async () => {
+	test("a generic AT&T SIM without an admitted transport keeps the first profile manual", async () => {
 		// The generic row matches other MVNOs' SIMs on the network code alone.
 		const added = scriptBoard({
 			simHome: "310410",
@@ -992,7 +1131,10 @@ describe("a new profile for a SIM the carrier table knows", () => {
 			...DELL,
 		});
 		await registerModemSafe(0);
-		expect(added[0]?.["gsm.apn"]).not.toBe("broadband");
+		expect(added[0]).toMatchObject({
+			"gsm.apn": "internet",
+			"gsm.auto-config": "no",
+		});
 		expect(added[0]?.["connection.uuid"]).toBeUndefined();
 	});
 });
