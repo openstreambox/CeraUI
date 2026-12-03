@@ -324,7 +324,7 @@ describe("what the rules are given", () => {
 		b.r0.aps.length = 0;
 		expect((await one(b)).radios[0]?.network.security).toEqual(known.security);
 		b.co["security"].set(ID0, { ...known, conn: "/another" });
-		expect((await one(b)).radios[0]?.network.security.wpaFlags).toBe(-1);
+		expect((await one(b)).radios[0]?.network.security).toBeNull();
 	});
 
 	test("a radio that is gone is forgotten", async () => {
