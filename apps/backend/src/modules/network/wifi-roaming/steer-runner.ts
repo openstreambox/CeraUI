@@ -196,6 +196,8 @@ type Op = {
 	lock: string | null;
 	committedMs: number | null;
 	undo: Undo | null;
+	/** The write the client refused, while its clear is on its way. */
+	rejected: PendingWrite | null;
 	/** A refused clear is not sent again before then. */
 	undoAfterMs: number;
 	reading: boolean;
@@ -896,6 +898,7 @@ export class SteerRunner {
 			lock: target,
 			committedMs: null,
 			undo: null,
+			rejected: null,
 			undoAfterMs: 0,
 			reading: false,
 		};
@@ -1052,10 +1055,11 @@ export class SteerRunner {
 			this.close(op, "not-committed");
 			return;
 		}
-		// The clear inside this operation did not happen: look again.
+		// The clear inside this operation did not happen: look again. What the
+		// client refused is still refused, and not over.
 		op.undo = null;
-		op.write = null;
-		op.phase = "observe";
+		op.write = op.rejected;
+		op.phase = op.rejected === null ? "observe" : "confirm";
 		op.undoAfterMs = this.deps.now() + REFUSED_WAIT_MS;
 	}
 
@@ -1115,6 +1119,7 @@ export class SteerRunner {
 			},
 		);
 		if (!sent.ok) return;
+		op.rejected = cause === "rejected" ? op.write : null;
 		op.undo = cause;
 		op.onOwned = true;
 		this.follow(op, sent.write, this.deps.now());
