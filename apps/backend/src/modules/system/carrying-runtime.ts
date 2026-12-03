@@ -8,13 +8,11 @@ import {
 } from "../network/network-interfaces.ts";
 import { setup } from "../setup.ts";
 import { setCarryingOtaProtection } from "../streaming/ota-streaming-marker.ts";
-import {
-	notificationBroadcast,
-	notificationRemove,
-} from "../ui/notifications.ts";
+import { notificationRemove, notificationSend } from "../ui/notifications.ts";
 import { broadcastMsg } from "../ui/websocket-server.ts";
 import { isConcurrentApIfname } from "../wifi/wifi-concurrent-interface.ts";
 import { carryingTracker, getCarryingStatus } from "./carrying.ts";
+import { isHeldOnlyByCarryingStartup } from "./stream-liveness-source.ts";
 
 /** RX on client-facing ports excludes the box's own uplink traffic. It also
  * works before a streaming shaper root exists and with NM's sharing floor. */
@@ -38,15 +36,29 @@ export async function readClientUploadCounters(
 	return counters;
 }
 
+/**
+ * The startup hold after this backend restarted within a boot: nothing was
+ * seen yet, the box only waits out the evidence the previous process lost.
+ * The same line answers a Software Updates check the hold refuses.
+ */
+export const CARRYING_RESTART_HOLD = {
+	key: "notifications.clientCarryingRestartHold",
+	msg: "CeraUI just restarted; updates, restarts and power-off resume in about 2 minutes.",
+} as const;
+
 let published: string | undefined;
 let markerProtected: boolean | undefined;
 function publishCarrying(): void {
 	const carrying = getCarryingStatus();
 	const { state, startup } = carrying;
+	// The restart line only while the hold is all there is: unreadable
+	// counters, traffic still qualifying, or the box's own stream live or
+	// unconfirmed keep the generic line.
+	const restartHold = isHeldOnlyByCarryingStartup();
 	const protect = state !== "idle";
 	if (markerProtected !== protect && setCarryingOtaProtection(protect))
 		markerProtected = protect;
-	const signature = `${state}:${startup}`;
+	const signature = `${state}:${startup}:${restartHold}`;
 	if (signature === published) return;
 	published = signature;
 	broadcastMsg("status", { carrying });
@@ -59,14 +71,21 @@ function publishCarrying(): void {
 			? "notifications.clientCarrying"
 			: setup.engine === "none" && startup
 				? "live.phone.carryingChecking"
-				: "notifications.clientCarryingUnknown";
+				: restartHold
+					? CARRYING_RESTART_HOLD.key
+					: "notifications.clientCarryingUnknown";
 	const message =
 		state === "streaming"
 			? "The box is carrying client traffic. Updates, restarts, power-off and idle link changes will wait."
 			: setup.engine === "none" && startup
 				? "The box is checking whether a device is sending through it. Updates and restarts wait; you can power off after confirming the interruption."
-				: "The box is checking client activity. Updates, restarts, power-off and idle link changes will wait.";
-	notificationBroadcast(
+				: restartHold
+					? CARRYING_RESTART_HOLD.msg
+					: "The box is checking client activity. Updates, restarts, power-off and idle link changes will wait.";
+	// `notificationSend` says whether anything went out; a persistent notice
+	// changed within a second of its last send is stored but not sent.
+	const delivered = notificationSend(
+		undefined,
 		"client-carrying",
 		"info",
 		message,
@@ -76,6 +95,10 @@ function publishCarrying(): void {
 		true,
 		key,
 	);
+	// Held back by the once-a-second limit: connected clients still show the
+	// previous line (the restart line's "about 2 minutes", say). Forget the
+	// signature so the next tick sends it again.
+	if (delivered !== true) published = undefined;
 }
 let enabled = false;
 let sampling = false;

@@ -143,6 +143,8 @@ const checkRefusalMessage = $derived.by(() => {
 			return m["general.updateReasonDisabled"]();
 		case 'check_unavailable':
 			return m["general.updateCheckReasonBusy"]();
+		case 'restart_hold':
+			return m["notifications.clientCarryingRestartHold"]();
 		case 'not_connected':
 			return m["settings.updates.refusal.notConnected"]();
 		default:

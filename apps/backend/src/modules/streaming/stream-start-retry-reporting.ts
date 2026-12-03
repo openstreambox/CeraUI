@@ -64,6 +64,8 @@ const TERMINAL_NOTIFICATION_KEYS: Readonly<Record<StartFailureClass, string>> =
 		capture_source_unavailable:
 			"notifications.streamStartCaptureSourceUnavailableFailed",
 		update_in_progress: "notifications.streamStartUpdateInProgressFailed",
+		// The Live toast's own line: it already says what to check.
+		receiver_unreachable: "live.startFailure.class.receiver_unreachable",
 	};
 
 // The class alone names no operator action — an unsupported signal format, a
@@ -132,6 +134,8 @@ function terminalFallbackMessage(
 // A class whose terminal cause has nothing to do with the engine needs its own
 // untranslated fallback — the generic one points at the in-app log viewer.
 const TERMINAL_FALLBACK_MESSAGES: Partial<Record<StartFailureClass, string>> = {
+	receiver_unreachable:
+		"The relay server or receiver didn't answer. Check it's running and the address is right.",
 	audio_source_unavailable:
 		"Stream failed to start: the selected audio input is not available. Reconnect it or choose another audio source.",
 	modem_transition_active:
