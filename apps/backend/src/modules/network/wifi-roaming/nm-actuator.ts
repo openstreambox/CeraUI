@@ -442,12 +442,14 @@ export interface NmActuator {
 	/**
 	 * A BSSID write: tick, then `precheck` and the reapply in one synchronous
 	 * step. `precheck` returning false sends nothing; the tick changes nothing.
+	 * `afterTick`: what `precheck` needs read as late as can be.
 	 */
 	write(
 		s: Station,
 		req: WriteRequest,
 		admission: Sample,
 		precheck: () => boolean,
+		afterTick?: () => Promise<void>,
 	): Promise<Sent<{ readonly write: PendingWrite }>>;
 	/** What a station read says about a sent write; ends the barrier once known. */
 	commit(w: PendingWrite, a: Applied): ReturnType<typeof commitOf>;
@@ -991,6 +993,7 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 		req: WriteRequest,
 		admission: Sample,
 		precheck: () => boolean,
+		afterTick?: () => Promise<void>,
 	): Promise<Sent<{ readonly write: PendingWrite }>> {
 		const no = (reason: WriteFailure) => ({ ok: false as const, reason });
 		if (!stillBound(s)) return no("station-changed");
@@ -1011,6 +1014,7 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 		} catch {
 			return no("no-counter");
 		}
+		await afterTick?.();
 		// From here to the send nothing awaits: the checks and the write are
 		// one step.
 		if (!stillBound(s) || barrier.has(s.device)) return no("station-changed");

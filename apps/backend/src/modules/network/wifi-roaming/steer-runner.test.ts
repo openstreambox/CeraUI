@@ -849,13 +849,68 @@ describe("clears", () => {
 		r.at(100, () => r.nm.runRoams());
 		await r.run(1_000);
 		r.nm.startAttempt(r.r0, O);
+		const requests = r.nm.reapplies.length;
 		await r.offer(r.intent("lifetime", "clear", "wlan1", null));
 		expect(r.why().at(-1)).toBe("attempt");
+		// Not even a tick.
+		expect(r.nm.reapplies.length).toBe(requests);
 		expect(r.lock("wlan1")).toBe(Y);
 		r.nm.finishAttempt(r.r0);
 		await r.offer(r.intent("lifetime", "clear", "wlan1", null));
 		await r.run(600);
 		expect(r.lock("wlan1")).toBeNull();
+	});
+
+	for (const iface of ["wlan1", "wlan0"] as const)
+		for (const rule of ["lifetime", "partner-gone", "restart"] as const)
+			test(`of ${rule} gives way to an attempt of ${iface} that began during the tick`, async () => {
+				const r = await readyToMove();
+				r.nm.afterEach = (c) => {
+					if (c.member !== "Reapply" || c.path !== r.counter.path) return;
+					r.nm.afterEach = null;
+					r.nm.startAttempt(r.dev(iface), O);
+				};
+				if (rule === "restart") {
+					const why = await r.runner.clearLeft(r.row("wlan1"), rule);
+					expect(why).toBe("attempt");
+				} else {
+					await r.offer(r.intent(rule, "clear", "wlan1", null));
+					expect(r.why()).toEqual(["attempt"]);
+				}
+				expect(r.lock("wlan1")).toBe(Y);
+				expect(r.events.filter((e) => e.event === "sent")).toEqual([]);
+				r.nm.finishAttempt(r.dev(iface));
+			});
+
+	test("are not sent on a look at the attempts that is too old or failed", async () => {
+		for (const [change, why] of [
+			[
+				(r: Rig) => {
+					r.nm.now += 101;
+				},
+				"reads-too-old",
+			],
+			[
+				(r: Rig) => {
+					r.nm.refuse = (c) => c.destination !== r.nm.owner;
+				},
+				"client-unreadable",
+			],
+		] as const) {
+			const r = await readyToMove();
+			let ticked = false;
+			const read = r.act.clientStates;
+			r.act.clientStates = async (box) => {
+				if (ticked) change(r);
+				return read(box);
+			};
+			r.nm.afterEach = (c) => {
+				if (c.member === "Reapply") ticked = true;
+			};
+			await r.offer(r.intent("lifetime", "clear", "wlan1", null));
+			expect(r.why()).toEqual([why]);
+			expect(r.lock("wlan1")).toBe(Y);
+		}
 	});
 
 	test("go only to a lock of ours", async () => {
@@ -1014,6 +1069,24 @@ describe("the last check before the send", () => {
 			expect(r.writes("wlan0")).toEqual([]);
 			r.runnerOps().delete("wlan9");
 		});
+
+	test("counts the 100 ms from before the reads, whichever is slow", async () => {
+		for (const slow of ["clientStates", "sample"] as const) {
+			const r = await readyToMove();
+			const read = r.act[slow] as (x: unknown) => Promise<never>;
+			Object.assign(r.act, {
+				[slow]: async (x: unknown) => {
+					const out = await read(x);
+					// The answer is there; the other reads take their time.
+					r.nm.now += 101;
+					return out;
+				},
+			});
+			await r.offer(moveOf(r));
+			expect(r.why()).toEqual(["reads-too-old"]);
+			expect(r.writes("wlan0")).toEqual([]);
+		}
+	});
 
 	test("a rescue may come 10 s after a move, a planned move 20 s after", async () => {
 		for (const [rule, goes] of [
