@@ -204,6 +204,43 @@ describe("the level as a whole", () => {
 		expect(b.sent).toEqual(["lifetime clear"]);
 	});
 
+	test("a let-go that commits late and fails late ends with the clear at its link loss (G32)", async () => {
+		const b = await split();
+		await b.run(25_000);
+		b.lines.length = 0;
+		b.air.set(X, 45).set(O, 46);
+		b.view.radios.set("wlan1", { signalDbm: -74 });
+		const from = b.nm.now;
+		const since = () => (b.nm.now - from) / 1000;
+		// NetworkManager takes the request only 23 s later.
+		b.nm.holdReapplies = true;
+		b.nm.afterEach = () => {
+			if (b.nm.held[0]?.call.path === b.counter.path) b.nm.releaseHeld(1);
+		};
+		while (b.sent.length === 0 && since() < 24) await b.run(500);
+		expect(b.sent).toEqual(["let-go move"]);
+		expect(since()).toBeLessThan(5 + 18);
+		await b.run(23_000);
+		// Due long ago, and the request may still come: nothing else goes.
+		expect(since()).toBeGreaterThan(28);
+		expect(b.sent).toEqual(["let-go move"]);
+		b.nm.holdReapplies = false;
+		b.nm.afterEach = null;
+		b.nm.runRoams = () => {
+			b.nm.pendingRoams.length = 0;
+			b.nm.startAttempt(b.r1, Y);
+		};
+		b.nm.releaseHeld();
+		await b.run(35_000);
+		expect(b.status.open).toHaveLength(1);
+		expect(b.sent).toEqual(["let-go move"]);
+		b.nm.linkLoss(b.r1);
+		await b.run(1_500);
+		expect(b.events("steer-undo")).toMatchObject([{ cause: "link-loss" }]);
+		expect(b.lock("wlan1")).toBeNull();
+		expect(since()).toBeLessThan(5 + 18 + 25 + 2 + 35);
+	});
+
 	test("a partner that is gone for 30 s gives the other one free", async () => {
 		const b = await split();
 		b.r1.state = 30;
@@ -862,7 +899,12 @@ describe("the Wi-Fi client's disconnects (G16)", () => {
 		const b = await carrying();
 		b.air.set(Y, null).set(O, null);
 		b.dead.add(X);
-		await b.run(9_000);
+		const times = new Set<number>();
+		for (let round = 0; round < 12; round++) {
+			await b.run(1_000);
+			for (const h of b.co["policy"].holds.active()) times.add(h.evidenceMs);
+		}
+		expect(times.size).toBe(1);
 		expect(b.status.holds).toMatchObject([{ bssid: X, holdMs: 10_000 }]);
 	});
 });
@@ -1101,6 +1143,30 @@ describe("starting and stopping", () => {
 		]);
 		expect(b.lock("wlan1")).toBe(X);
 		expect(b.ownedText).toContain(b.r1.path);
+	});
+
+	test("a lock proven after the last round's reads is named too when it cannot be read", async () => {
+		const b = await split();
+		b.co["ownedIds"] = [];
+		b.act.sample = async () => ({ ok: false, reason: "gone" });
+		await b.stop();
+		expect(b.status.leftover.map((l) => l.why)).toEqual(["unread", "unread"]);
+
+		// One that was taken off again is not.
+		const c = await split();
+		c.work = { quiet: true, generation: 1 };
+		c.nm.linkLoss(c.r1);
+		await c.run(2_000);
+		c.nm.startAttempt(c.r1, X);
+		c.nm.finishAttempt(c.r1);
+		await c.run(1_000);
+		expect(c.status.open).toEqual([]);
+		c.co["ownedIds"] = [];
+		c.act.sample = async () => ({ ok: false, reason: "gone" });
+		await c.stop();
+		expect(c.status.leftover).toEqual([
+			{ radio: "02:11:22:33:44:55#3", why: "unread" },
+		]);
 	});
 
 	test("a stop while a round reads: that round decides nothing", async () => {

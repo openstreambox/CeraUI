@@ -22,10 +22,11 @@ import {
 import type { NmActuator, Station } from "./nm-actuator.ts";
 import type { GateEnded, SteerGate } from "./steer-gate.ts";
 import { type Ending, REPLY_MS } from "./steer-operation.ts";
-import type { RunnerRadio } from "./steer-runner.ts";
-
-/** After a write that did not go through, the next one waits this long. */
-export const REFUSED_WAIT_MS = 1_000;
+import {
+	LAST_READ_MS,
+	REFUSED_WAIT_MS,
+	type RunnerRadio,
+} from "./steer-runner.ts";
 
 /** After these the clear, or somebody's later write, has fenced the radio. */
 const CLEARED: ReadonlySet<Ending> = new Set([
@@ -54,6 +55,8 @@ export interface RestartDeps {
 	readonly patched: (radio: string) => boolean | null;
 	/** Clear a lock of ours as a repair; why nothing was sent, or null. */
 	readonly clear: (radio: RunnerRadio) => Promise<string | null>;
+	/** An operation is open on the box. */
+	readonly busy: () => boolean;
 	readonly now: () => number;
 	readonly journal: (e: { radio: string; step: RestartStep }) => void;
 }
@@ -145,13 +148,16 @@ export class SteerRestart {
 		this.deps.journal({ radio, step: "done" });
 	}
 
-	private async noAttempt(): Promise<boolean> {
+	/** No radio is in an attempt; `of`: of these interfaces. */
+	private async noAttempt(of?: ReadonlySet<string>): Promise<boolean> {
 		const { actuator } = this.deps;
 		const box = await actuator.clientBox();
 		const states = box === null ? null : await actuator.clientStates(box);
 		return (
 			states !== null &&
-			![...states.values()].some((s) => ATTEMPT_STATES.has(s))
+			![...states].some(
+				([iface, s]) => ATTEMPT_STATES.has(s) && (of?.has(iface) ?? true),
+			)
 		);
 	}
 
@@ -161,6 +167,7 @@ export class SteerRestart {
 		const bound = await actuator.bind(radio.identity);
 		if (!bound.ok) return;
 		const station = bound.value;
+		const readMs = this.deps.now();
 		const read = await actuator.sample(station);
 		if (!read.ok) return;
 		if (this.stopped) return;
@@ -175,7 +182,22 @@ export class SteerRestart {
 			else w.clearing = false;
 			return;
 		}
-		const sent = await actuator.fence(station, "restart", a2);
+		// Like every repair: beside no operation, and no attempt of the pair.
+		const pair = new Set(
+			this.radios
+				.filter((r) => r.id === radio.id || r.ssid === radio.ssid)
+				.map((r) => r.identity.ifname),
+		);
+		if (!(await this.noAttempt(pair))) return;
+		const sent = await actuator.fence(
+			station,
+			"restart",
+			a2,
+			() =>
+				!this.stopped &&
+				!this.deps.busy() &&
+				this.deps.now() - readMs <= LAST_READ_MS,
+		);
 		if (!sent.ok) return;
 		const { attempt, reply } = sent.fence;
 		const fence = {
