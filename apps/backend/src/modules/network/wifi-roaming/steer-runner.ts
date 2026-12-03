@@ -42,7 +42,7 @@ import type { SteerIntent, SteerPolicy, SteerRule } from "./steer-policy.ts";
 import type { MovePath, ReceiptRefusal } from "./steer-receipt.ts";
 import type { FenceBasis, SteerSender } from "./steer-sender.ts";
 
-/** The last look for a hotspot may be this old when the request goes out. */
+/** The last look for hotspots and attempts may be this old at the send. */
 export const LAST_READ_MS = 100;
 /** How long a move may wait for its one scan to show the target. */
 export const TARGET_WAIT_MS = 10_000;
@@ -403,6 +403,8 @@ export class SteerRunner {
 			theirs.value.activeConnection !== other.conn
 		)
 			return "activation-changed";
+		// The oldest of what the request stands on.
+		const readMs = this.deps.now();
 		const [s, o, states] = await Promise.all([
 			actuator.sample(mine.value),
 			actuator.sample(theirs.value),
@@ -421,7 +423,6 @@ export class SteerRunner {
 		});
 		if (unfit !== null) return unfit;
 
-		const readMs = this.deps.now();
 		if (await this.deps.reserved([radio, other])) return "reserved";
 		let refused: string | null = null;
 		const sent = await actuator.write(
@@ -696,11 +697,19 @@ export class SteerRunner {
 		if (!bound.ok) return bound.reason;
 		if (bound.value.activeConnection !== conn) return "activation-changed";
 		const box: ClientBox | null = await actuator.clientBox();
-		const states = box === null ? null : await actuator.clientStates(box);
-		if (states === null) return "client-unreadable";
-		for (const r of partner === null ? [radio] : [radio, partner])
-			if (ATTEMPT_STATES.has(states.get(r.identity.ifname) ?? ""))
-				return "attempt";
+		if (box === null) return "client-unreadable";
+		const pair = partner === null ? [radio] : [radio, partner];
+		const attempts = async () => {
+			const states = await actuator.clientStates(box);
+			if (states === null) return "client-unreadable";
+			return pair.some((r) =>
+				ATTEMPT_STATES.has(states.get(r.identity.ifname) ?? ""),
+			)
+				? "attempt"
+				: null;
+		};
+		const attempt = await attempts();
+		if (attempt !== null) return attempt;
 		const s = await actuator.sample(bound.value);
 		if (!s.ok) return s.reason;
 		const c = classify(s.value);
@@ -709,13 +718,26 @@ export class SteerRunner {
 			(c.position === null || c.position.bssid === c.lock)
 		)
 			return "no-drift";
-		return this.writeClear(radio, bound.value, s.value, rule, () => {
-			if (this.busy) return "operation-open";
-			// On a radio a hotspot now uses, the hotspot command comes first.
-			return rule === "sweep" && this.deps.wifiWork().quiet
-				? "wifi-busy"
-				: null;
-		});
+		// One may have begun during the tick: look again after it.
+		let last: string | null = null;
+		let readMs = 0;
+		return this.writeClear(
+			radio,
+			bound.value,
+			s.value,
+			rule,
+			() => {
+				if (this.busy) return "operation-open";
+				// On a radio a hotspot now uses, the hotspot command comes first.
+				if (rule === "sweep" && this.deps.wifiWork().quiet) return "wifi-busy";
+				if (last !== null) return last;
+				return this.deps.now() - readMs > LAST_READ_MS ? "reads-too-old" : null;
+			},
+			async () => {
+				readMs = this.deps.now();
+				last = await attempts();
+			},
+		);
 	}
 
 	private async clearLost(
@@ -737,16 +759,23 @@ export class SteerRunner {
 		s: Sample,
 		rule: RunnerRule,
 		blocked: () => string | null,
+		afterTick?: () => Promise<void>,
 	): Promise<string | null> {
 		const { actuator } = this.deps;
 		this.admitClear(radio.id);
 		let why: string | null = null;
-		const sent = await actuator.write(station, { kind: "clear" }, s, () => {
-			why = this.sealed ?? blocked();
-			if (why !== null) return false;
-			this.sending.add(radio.id);
-			return true;
-		});
+		const sent = await actuator.write(
+			station,
+			{ kind: "clear" },
+			s,
+			() => {
+				why = this.sealed ?? blocked();
+				if (why !== null) return false;
+				this.sending.add(radio.id);
+				return true;
+			},
+			afterTick,
+		);
 		this.sending.delete(radio.id);
 		if (!sent.ok) return why ?? sent.reason;
 		const c = classify(s);
