@@ -24,7 +24,9 @@ Runtime config (`config.json`):
   (`/run/ceralive/wifi-roaming/owned.json`). Only if it says that an earlier
   backend on this box left locks of its own on a radio are those taken off.
   Without that file nothing is opened and nothing is sent. A change of level
-  needs a restart of the backend.
+  in the file needs a restart of the backend. The `network.turnOffWifiRoaming`
+  command needs none: it saves `off` and ends `steer` in the running backend,
+  taking its locks off.
 - `steer_move_path`: only for `steer`. `auto` (the default): a planned move
   keeps its link in the bond where the sender's reports vouch for it, and takes
   it out first otherwise. `in-bond` never takes it out, `mark-first` always.
