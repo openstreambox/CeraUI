@@ -16,7 +16,6 @@
     along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-/* Network interface list */
 import { EventEmitter } from "node:events";
 import { isSimlessForBond } from "@ceraui/rpc";
 import type {
@@ -28,9 +27,9 @@ import type {
 } from "@ceraui/rpc/schemas";
 import { NETIF_DUPLICATE_IPV4_ERROR } from "@ceraui/rpc/schemas";
 import type WebSocket from "ws";
-
 import { ipToInt, isSameSubnet } from "../../helpers/ip-addresses.ts";
 import { logger } from "../../helpers/logger.ts";
+import { run } from "../../helpers/run.ts";
 import { ACTIVE_TO } from "../../helpers/shared.ts";
 import { getms } from "../../helpers/time.ts";
 import {
@@ -55,17 +54,20 @@ import {
 	notificationSend,
 } from "../ui/notifications.ts";
 import { broadcastMsg, buildMsg } from "../ui/websocket-server.ts";
+import { getWifiInterfacesByMacAddress } from "../wifi/wifi-connections.ts";
 import {
 	wifiDeviceListAdd,
 	wifiDeviceListEndUpdate,
 	wifiDeviceListStartUpdate,
 } from "../wifi/wifi-device-list.ts";
+import { isApMode } from "../wifi/wifi-hotspot-types.ts";
 import {
 	isConcurrentApIfname,
 	isSupportedWifiIfname,
 	isToolCreatedWifiIfname,
 } from "../wifi/wifi-interface-creation.ts";
 import { scheduleWifiUpdate } from "../wifi/wifi-interfaces.ts";
+import { isWirelessInterface } from "../wifi/wifi-radio-identity.ts";
 import {
 	bondPhysicalId,
 	isBondOptedOut,
@@ -84,7 +86,9 @@ import { ethernetRoleForWire, isSharedLanPort } from "./ethernet-role.ts";
 import { shouldUseMockMonitor } from "./monitor/mock-monitor.ts";
 import {
 	hasNetdevWitness,
+	type NetdevWitness,
 	netdevChanged,
+	netdevContinues,
 	netdevLifetime,
 	netdevMatches,
 	netdevPresence,
@@ -93,29 +97,10 @@ import {
 	noteNetdevWitness,
 	onNetdevRetired,
 	readNetdevWitness,
+	resetNetdevLifetimesForTest,
 	retireNetdev,
 } from "./netdev-lifetime.ts";
-import {
-	adoptNetifMonitorRow,
-	bumpPresence,
-	clearFlappingNetif,
-	forgetRetiredNetif,
-	getPolledNetifIncarnation,
-	hasNetifSnapshot,
-	type IfconfigEntry,
-	isFlappingNetif,
-	isFreshNetdevBusEvidence,
-	markFlappingNetif,
-	markNetifPolled,
-	type NetdevBusEvidence,
-	observePollWitness,
-	publishNetifPresence,
-	refreshNetifFromOs,
-	resetNetifAdmissionForTest,
-} from "./netif-admission.ts";
-
-export { hasNetifSnapshot } from "./netif-admission.ts";
-
+import { advanceNetifTopologyGeneration } from "./netif-topology-generation.ts";
 import {
 	getRouterCellularAdmin,
 	type RouterAdminSim,
@@ -127,6 +112,7 @@ import {
 	getRouterCellularMarker,
 	getRouterCellularMarkers,
 	identityDeadlineExpired,
+	type NetdevBus,
 	notePublishedNetifSnapshot,
 	onUsbNetReadingInvalidated,
 	onUsbNetScanCommitted,
@@ -217,25 +203,56 @@ export const NETIF_ERR_NOSIM = 0x04;
 export const NETIF_ERR_SHAREDLAN = 0x08;
 
 let netif: Record<string, NetworkInterface> = {};
+const presenceEpoch = new Map<string, number>();
+const polledNames = new Set<string>();
+const flappingNames = new Set<string>();
+type NetdevBusEvidence = {
+	readonly result: NetdevBus;
+	readonly seen: number;
+};
+let netifSnapshotReady = false;
+let netifRefreshGeneration = 0;
 let stopScanSettlement: (() => void) | undefined;
+const scanPublicationWarnings = new Set<string>();
+
+export function hasNetifSnapshot(): boolean {
+	return netifSnapshotReady;
+}
 
 export function getNetworkInterfaceIncarnation(
 	name: string,
 ): number | undefined {
-	return netif[name] ? getPolledNetifIncarnation(name) : undefined;
+	return netif[name] && polledNames.has(name)
+		? presenceEpoch.get(name)
+		: undefined;
 }
 
 export function resetNetifSnapshotForTest(): void {
 	stopScanSettlement?.();
 	stopScanSettlement = undefined;
 	netif = {};
-	resetNetifAdmissionForTest();
+	netifSnapshotReady = false;
+	netifRefreshGeneration++;
+	advanceNetifTopologyGeneration();
+	scanPublicationWarnings.clear();
+	presenceEpoch.clear();
+	polledNames.clear();
+	flappingNames.clear();
+	resetNetdevLifetimesForTest();
+}
+
+function bumpPresence(name: string): void {
+	presenceEpoch.set(name, advanceNetifTopologyGeneration());
 }
 
 function installScanSettlement(): void {
 	if (stopScanSettlement) return;
 	const stopNetdevRetired = onNetdevRetired((name, epoch, fencePoll) => {
-		forgetRetiredNetif(name, epoch, fencePoll);
+		if (fencePoll) netifRefreshGeneration++;
+		presenceEpoch.set(name, epoch);
+		polledNames.delete(name);
+		flappingNames.delete(name);
+		scanPublicationWarnings.delete(name);
 		if (netif[name]) {
 			delete netif[name];
 			// A scan can retire a row outside the monitor or poll's commit.
@@ -334,6 +351,12 @@ export function isDupIpOnly(int: NetworkInterface): boolean {
 	return int.error === NETIF_ERR_DUPIPV4;
 }
 
+export function isWifiApInterface(name: string): boolean {
+	return Object.values(getWifiInterfacesByMacAddress()).some(
+		(entry) => entry?.ifname === name && isApMode(entry),
+	);
+}
+
 export function isBondIdentityPending(
 	name: string,
 	int: NetworkInterface,
@@ -381,6 +404,7 @@ function admitsBondLink(
 		mappable: (name: string, ip: string) => boolean;
 	},
 ): boolean {
+	if (isWifiApInterface(name)) return false;
 	if (!int.ip) return false;
 	if (bondIdentityPending(name, int, view.deadlineElapsed)) return false;
 	if (isConcurrentApIfname(name) || isToolCreatedWifiIfname(name)) return false;
@@ -424,8 +448,19 @@ export function applyConcurrentApBondGate(
 	for (const name in interfaces) {
 		const int = interfaces[name];
 		if (!int) continue;
-		if (isConcurrentApIfname(name)) setNetifError(int, NETIF_ERR_HOTSPOT);
+		if (isConcurrentApIfname(name) || isWifiApInterface(name)) {
+			setNetifError(int, NETIF_ERR_HOTSPOT);
+		} else if ((int.error & NETIF_ERR_HOTSPOT) !== 0) {
+			clearNetifError(int, NETIF_ERR_HOTSPOT);
+			if (int.error === 0 && !isBondOptedOut(name)) int.enabled = true;
+		}
 	}
+}
+
+export function refreshWifiApClientZones(): void {
+	const before = JSON.stringify(netif);
+	applyConcurrentApBondGate(netif);
+	if (before !== JSON.stringify(netif)) triggerNetworkInterfacesChange();
 }
 
 /*
@@ -811,14 +846,14 @@ export function handleNetifMonitorEvent(event: MonitorEvent): void {
 	if (up) {
 		if (
 			replaced ||
-			(isFlappingNetif(name) && !matches) ||
+			(flappingNames.has(name) && !matches) ||
 			(usbNetScanCovers(name) &&
 				!hasNetdevWitness(previous) &&
 				hasNetdevWitness(current))
 		)
 			retireNetdev(name);
 		if (netif[name]) return;
-		clearFlappingNetif(name);
+		flappingNames.delete(name);
 		noteNetdevWitness(name, current);
 		netif[name] = { tp: 0, txb: 0, rxb: 0, enabled: true, error: 0 };
 		bumpPresence(name);
@@ -837,7 +872,8 @@ export function handleNetifMonitorEvent(event: MonitorEvent): void {
 				netdevRunning(name)
 			)
 				return;
-			markFlappingNetif(name);
+			flappingNames.add(name);
+			bumpPresence(name);
 			delete netif[name];
 		}
 		if (!wasPresent) return;
@@ -882,6 +918,9 @@ async function refreshDongleState(): Promise<void> {
 }
 
 export function initNetworkInterfaceMonitoring() {
+	void import("./two-radio/runtime.ts")
+		.then((m) => m.initTwoRadioLive())
+		.catch((error) => logger.warn(`Two-radio owner unavailable: ${error}`));
 	onNetifChange(broadcastNetif);
 	void updateNetif();
 	setInterval(() => {
@@ -1001,18 +1040,225 @@ export function updateNetif() {
 		return;
 	}
 
-	return refreshNetifFromOs({
-		installScanSettlement,
-		getNetworkInterfaces,
-		isNetifRosterName,
-		parseIfconfigEntries,
-		parseIpAddrShow,
-		publishIfconfigEntries,
-		readNetdevBus,
-		refreshUsbNetMarkers,
-		usbNetScanCovers,
-	});
+	return refreshNetifFromOs();
 }
+
+// ifconfig (net-tools) reports only ONE IPv4 per interface, so on a link that
+// carries both an RFC-3927 link-local (169.254/16) and a real DHCP lease it can
+// surface the link-local as THE address. `ip -4 addr show` lists every address
+// with a `scope`, letting us prefer the routable global-scope lease. ifconfig
+// still drives throughput, RUNNING flags, and the WiFi device list; a missing or
+// failing `ip` degrades to ifconfig-only (the prior single-address behavior).
+async function resolveIpAddrOverrides(
+	ifindices: Map<string, number>,
+): Promise<Map<string, IpAddrSelection> | undefined> {
+	try {
+		return parseIpAddrShow(await run("ip", ["-4", "addr", "show"]), ifindices);
+	} catch (error: unknown) {
+		const message = error instanceof Error ? error.message : String(error);
+		logger.debug(`ip -4 addr show unavailable, using ifconfig IPs: ${message}`);
+		return undefined;
+	}
+}
+
+async function refreshNetifFromOs(): Promise<void> {
+	installScanSettlement();
+	let generation = ++netifRefreshGeneration;
+	try {
+		const sample = (await readNetifSample()) ?? (await readNetifSample());
+		if (!sample || generation !== netifRefreshGeneration) return;
+		const { entries, ipOverrides, ifnames, witnesses } = sample;
+		const replaced = new Set<string>();
+		for (const [name, witness] of witnesses) {
+			if (observePollWitness(name, witness)) replaced.add(name);
+		}
+		// The retirements above belong to this sample, not a competing observer.
+		generation = netifRefreshGeneration;
+		const buses = new Map<string, NetdevBusEvidence>();
+		const reads = new Map<string, { seen: number; promise: Promise<void> }>();
+		const issue = (name: string): void => {
+			buses.delete(name);
+			const seen = presenceEpoch.get(name) ?? 0;
+			const promise = readNetdevBus(name).then(
+				(result) => {
+					if (reads.get(name)?.seen === seen) buses.set(name, { result, seen });
+				},
+				(error: unknown) => {
+					if (reads.get(name)?.seen === seen)
+						buses.set(name, {
+							result: { kind: "unreadable", code: "UNKNOWN" },
+							seen,
+						});
+					logger.debug("netdev bus read failed", { ifname: name, error });
+				},
+			);
+			reads.set(name, { seen, promise });
+		};
+		for (const name of ifnames) {
+			if (!netif[name]?.identitySettled && !netif[name]?.usb) issue(name);
+		}
+		if (
+			replaced.size === 0 &&
+			ifnames.some((name) => !usbNetScanCovers(name))
+		) {
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			let expired = false;
+			const deadline = new Promise<void>((resolve) => {
+				timer = setTimeout(() => {
+					expired = true;
+					resolve();
+				}, 2_000);
+			});
+			try {
+				while (
+					!expired &&
+					generation === netifRefreshGeneration &&
+					ifnames.some((name) => !usbNetScanCovers(name))
+				) {
+					await Promise.race([refreshUsbNetMarkers(ifnames), deadline]);
+				}
+			} finally {
+				clearTimeout(timer);
+			}
+			if (generation !== netifRefreshGeneration) return;
+			for (const name of ifnames) {
+				if (!usbNetScanCovers(name) && !scanPublicationWarnings.has(name)) {
+					scanPublicationWarnings.add(name);
+					logger.debug("netif publication USB scan bound reached", {
+						ifname: name,
+					});
+				}
+			}
+		}
+		if (ifnames.some((name) => !usbNetScanCovers(name))) {
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			const stale = () =>
+				[...reads]
+					.filter(
+						([name, read]) =>
+							!usbNetScanCovers(name) &&
+							read.seen !== (presenceEpoch.get(name) ?? 0),
+					)
+					.map(([name]) => name);
+			if (stale().length > 0) {
+				let expired = false;
+				let timer: ReturnType<typeof setTimeout> | undefined;
+				const deadline = new Promise<void>((resolve) => {
+					timer = setTimeout(() => {
+						expired = true;
+						resolve();
+					}, 250);
+				});
+				try {
+					let names = stale();
+					while (!expired && names.length > 0) {
+						for (const name of names) issue(name);
+						await Promise.race([
+							Promise.all(names.map((name) => reads.get(name)?.promise)),
+							deadline,
+						]);
+						await new Promise<void>((resolve) => setImmediate(resolve));
+						names = stale();
+					}
+				} finally {
+					clearTimeout(timer);
+				}
+			}
+			for (const [name, read] of reads) {
+				if (!buses.has(name) && !usbNetScanCovers(name))
+					buses.set(name, {
+						result: { kind: "unreadable", code: "TIMEOUT" },
+						seen: read.seen,
+					});
+			}
+		}
+		if (generation !== netifRefreshGeneration) return;
+		// A name whose netdev was confirmed gone or replaced during the waits is
+		// withdrawn alone; the rest of the sample is still current. The recorded
+		// witness supplies the last confirmed presence an unreadable sample lacks.
+		const withdrawn = new Set<string>();
+		for (const [name, witness] of witnesses) {
+			const live = readNetdevWitness(name);
+			if (
+				netdevChanged(witness, live) ||
+				netdevChanged(netdevWitness(name), live) ||
+				netdevChanged(netdevWitness(name), witness)
+			) {
+				retireNetdev(name);
+				withdrawn.add(name);
+			}
+		}
+		publishIfconfigEntries(
+			entries.filter((entry) => !withdrawn.has(entry.name)),
+			ipOverrides,
+			undefined,
+			undefined,
+			buses,
+			undefined,
+			replaced,
+		);
+	} catch (error: unknown) {
+		const message = error instanceof Error ? error.message : String(error);
+		logger.error(`Error getting ifconfig: ${message}`);
+	}
+}
+
+async function readNetifSample() {
+	const before = new Map(
+		[...polledNames].map((name) => [name, readNetdevWitness(name)]),
+	);
+	const ifindices = new Map<string, number>();
+	const ipOverrides = await resolveIpAddrOverrides(ifindices);
+	for (const name of ifindices.keys()) {
+		if (!before.has(name)) before.set(name, readNetdevWitness(name));
+	}
+	const entries = parseIfconfigEntries(await run("ifconfig", ["-a"]));
+	const ifnames: string[] = [];
+	const witnesses = new Map<string, NetdevWitness>();
+	const indexedNames = new Map(
+		[...ifindices].map(([name, index]) => [index, name]),
+	);
+	for (const { name, block } of entries) {
+		if (!isNetifRosterName(name)) continue;
+		ifnames.push(name);
+		if (!/\bRUNNING\b/.test(block.split("\n")[0] ?? "")) continue;
+		const current = readNetdevWitness(name);
+		const earlier = before.get(name);
+		const ifindex = ifindices.get(name);
+		const knownIndex = current.ifindex ?? netdevWitness(name)?.ifindex;
+		if (
+			netdevChanged(earlier, current) ||
+			(earlier !== undefined &&
+				hasNetdevWitness(earlier) !== hasNetdevWitness(current)) ||
+			(ifindex !== undefined &&
+				current.ifindex !== undefined &&
+				ifindex !== current.ifindex) ||
+			(ifindex === undefined &&
+				knownIndex !== undefined &&
+				indexedNames.has(knownIndex))
+		)
+			return undefined;
+		witnesses.set(name, {
+			...current,
+			ifindex: ifindex ?? current.ifindex,
+			mac: block.match(/ether ([0-9a-f:]+)/)?.[1],
+		});
+	}
+	return { entries, ipOverrides, ifnames, witnesses };
+}
+
+function observePollWitness(name: string, witness: NetdevWitness): boolean {
+	const previous = netdevWitness(name);
+	const replaced =
+		netdevChanged(previous, witness) ||
+		(flappingNames.has(name) && !netdevMatches(previous, witness));
+	if (replaced) retireNetdev(name);
+	flappingNames.delete(name);
+	noteNetdevWitness(name, witness);
+	return replaced;
+}
+
+type IfconfigEntry = { readonly name: string; readonly block: string };
 
 function parseIfconfigEntries(stdout: string): readonly IfconfigEntry[] {
 	return stdout.split("\n\n").map((block) => ({
@@ -1025,6 +1271,7 @@ export function processIfconfigOutput(
 	stdout: string,
 	ipOverrides?: Map<string, IpAddrSelection>,
 	now: number = getms(),
+	wirelessInterface: (name: string) => boolean = isWirelessInterface,
 	buses?: ReadonlyMap<string, NetdevBusEvidence>,
 	ifindices?: ReadonlyMap<string, number>,
 	pollReplacements?: ReadonlySet<string>,
@@ -1033,6 +1280,7 @@ export function processIfconfigOutput(
 		parseIfconfigEntries(stdout),
 		ipOverrides,
 		now,
+		wirelessInterface,
 		buses,
 		ifindices,
 		pollReplacements,
@@ -1043,6 +1291,7 @@ function publishIfconfigEntries(
 	entries: readonly IfconfigEntry[],
 	ipOverrides?: Map<string, IpAddrSelection>,
 	now: number = getms(),
+	wirelessInterface: (name: string) => boolean = isWirelessInterface,
 	buses?: ReadonlyMap<string, NetdevBusEvidence>,
 	ifindices?: ReadonlyMap<string, number>,
 	pollReplacements?: ReadonlySet<string>,
@@ -1050,7 +1299,7 @@ function publishIfconfigEntries(
 	installScanSettlement();
 	const previousNetif = netif;
 	const previousIfnames = new Set(Object.keys(netif));
-	const firstSnapshot = !hasNetifSnapshot();
+	const firstSnapshot = !netifSnapshotReady;
 	let intsChanged = false;
 	let wifiIncarnationChanged = false;
 	const newInterfaces: Record<string, NetworkInterface> = {};
@@ -1078,7 +1327,7 @@ function publishIfconfigEntries(
 			const mac = int.match(/ether ([0-9a-f:]+)/)?.[1];
 
 			// update the list of WiFi devices
-			if (isSupportedWifiIfname(name)) {
+			if (wirelessInterface(name)) {
 				if (mac) {
 					wifiDeviceListAdd(name, mac, isRunning ? inetAddr : null);
 				}
@@ -1105,12 +1354,16 @@ function publishIfconfigEntries(
 				pollReplacements?.has(name) ??
 				observePollWitness(name, { ifindex: ifindices?.get(name), mac });
 			const previous = netif[name];
-			if (previous) adoptNetifMonitorRow(name);
+			if (previous && !polledNames.has(name)) {
+				// Adopt the monitor's lifetime without invalidating its covering bus read.
+				advanceNetifTopologyGeneration();
+			}
 			if (replaced) {
 				intsChanged = true;
-				if (isSupportedWifiIfname(name)) wifiIncarnationChanged = true;
+				if (wirelessInterface(name) || isSupportedWifiIfname(name))
+					wifiIncarnationChanged = true;
 			}
-			markNetifPolled(name);
+			polledNames.add(name);
 			let tp = 0;
 			if (previous) {
 				tp = txBytes - previous.txb;
@@ -1124,7 +1377,9 @@ function publishIfconfigEntries(
 			const enabled = !previous || previous.enabled;
 			const error = previous ? previous.error : 0;
 			const evidence = buses?.get(name);
-			const fresh = isFreshNetdevBusEvidence(name, evidence);
+			const fresh =
+				evidence !== undefined &&
+				evidence.seen === (presenceEpoch.get(name) ?? 0);
 			const usb =
 				previous?.usb === true ||
 				(fresh &&
@@ -1220,8 +1475,26 @@ function publishIfconfigEntries(
 		scheduleWifiUpdate(1000);
 	}
 
+	for (const name in newInterfaces) {
+		if (newInterfaces[name]?.error !== netif[name]?.error) intsChanged = true;
+	}
 	netif = newInterfaces;
-	publishNetifPresence(getNetworkInterfaces, previousIfnames, nonRunningMacs);
+	for (const name of Object.keys(netif)) {
+		if (!previousIfnames.has(name)) bumpPresence(name);
+	}
+	for (const name of new Set([...previousIfnames, ...flappingNames])) {
+		if (netif[name]) continue;
+		// Publication needs carrier; lifetime does not. Check even an already
+		// withdrawn name so a replacement cannot inherit evidence while down.
+		const live = { ...readNetdevWitness(name), mac: nonRunningMacs.get(name) };
+		if (!netdevContinues(netdevWitness(name), live)) {
+			retireNetdev(name);
+		} else if (!flappingNames.has(name)) {
+			flappingNames.add(name);
+			bumpPresence(name);
+		}
+	}
+	netifSnapshotReady = true;
 	notePublishedNetifSnapshot(Object.keys(netif));
 
 	let released = false;
