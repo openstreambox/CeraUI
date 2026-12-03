@@ -455,6 +455,17 @@ describe("disconnects and the journal", () => {
 	});
 });
 
+test("an access point seen too long ago to matter is not kept", async () => {
+	const b = await split();
+	const sighted = b.co["sightedMs"];
+	for (let i = 0; i < 100; i++) sighted.set(`ap${i}`, b.nm.now - 18_001);
+	sighted.set("recent", b.nm.now - 10_000);
+	await b.round();
+	expect([...sighted.keys()].filter((k) => k.startsWith("ap"))).toEqual([]);
+	expect(sighted.has("recent")).toBe(true);
+	expect(sighted.has(X)).toBe(true);
+});
+
 describe("stopping", () => {
 	test("locks that cannot be read any more are named, and the restart ends", async () => {
 		const b = await split();
