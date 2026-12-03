@@ -17,7 +17,11 @@ import {
 } from "../modules/network/router-cellular-scan.ts";
 import { setup } from "../modules/setup.ts";
 import * as leases from "../modules/streaming/adapter-leases.ts";
-import { resetBindMapWriter } from "../modules/streaming/bind-map-writer.ts";
+import {
+	getBindMapPublicationHealth,
+	resetBindMapWriter,
+	whenBindMapWriterIdle,
+} from "../modules/streaming/bind-map-writer.ts";
 import {
 	identityForIface,
 	resetBondIdentities,
@@ -72,6 +76,17 @@ afterEach(async () => {
 	});
 	await session.stopGeneration(GENERATION);
 	await new Promise<void>((resolve) => setImmediate(resolve));
+	// A publication still in flight writes its continuity reservation under the
+	// worker's temp root; resetting the writer would only orphan those writes.
+	// An attempt abandoned at its deadline keeps its file I/O running too, and a
+	// retry can start while we wait for it, so idleness is checked last. Only
+	// synchronous code runs from there to resetOwners(), which cancels a pending
+	// retry before its timer can fire.
+	await whenBindMapWriterIdle();
+	while (getBindMapPublicationHealth().abandonedUnsettled > 0) {
+		await Bun.sleep(5);
+		await whenBindMapWriterIdle();
+	}
 	process.off("unhandledRejection", onUnhandled);
 	console.log("SESSION_UNHANDLED", unhandled.length);
 	expect(unhandled).toEqual([]);
