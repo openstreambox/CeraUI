@@ -168,10 +168,18 @@ describe("a refused restoration releases the adapter holders", () => {
 				}),
 				spyOn(orchestrator, "startStreamSession").mockImplementation(
 					async (request) => {
-						await request
+						const refusal = await request
 							.launch({ attemptId: "restore" } as never)
-							.catch(() => {});
-						return { result: "failed" } as never;
+							.then(
+								() => undefined,
+								(error: unknown) => error,
+							);
+						// A failed result carries the launcher's typed failure.
+						return {
+							result: "failed",
+							attemptId: "restore",
+							failure: (refusal as StreamStartFailure).failure,
+						} as never;
 					},
 				),
 			];
@@ -181,6 +189,8 @@ describe("a refused restoration releases the adapter holders", () => {
 					runtimeState: async () => "idle",
 					lifecycleState: () => "idle",
 					awaitRecovery: async () => {},
+					// The reconnect window is not under test: no retry reopens holders.
+					reconnect: async () => false,
 					publish: () => {},
 					now: () => 1_000,
 				});
@@ -409,6 +419,9 @@ describe("a restored stream keeps following network changes", () => {
 					runtimeState: async () => "idle",
 					lifecycleState: () => "idle",
 					awaitRecovery: async () => {},
+					// The reconnect window is not under test; whether an earlier test
+					// built it must not change this outcome.
+					reconnect: async () => false,
 					publish: () => {},
 					now: () => 1_000,
 				});
