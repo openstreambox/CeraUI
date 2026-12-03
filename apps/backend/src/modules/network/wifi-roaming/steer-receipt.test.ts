@@ -347,6 +347,12 @@ describe("the capacity receipt", () => {
 			ok: false,
 			reason: "first-minute",
 		});
+		// Sixty reports span 59 s.
+		expect(receipt(series(60, END, CARRY))).toEqual({
+			ok: false,
+			reason: "first-minute",
+		});
+		expect(receipt(series(61, END, CARRY)).ok).toBe(true);
 	});
 
 	test("mark-first: the mover is absent in both, and only then", () => {
