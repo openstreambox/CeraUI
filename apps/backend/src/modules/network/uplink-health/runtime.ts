@@ -10,6 +10,10 @@ import {
 	eligibleProbeCandidates,
 } from "../connectivity-candidates.ts";
 import { probeConnectivityViaDevice } from "../device-bound-probe.ts";
+import {
+	captureInterface,
+	InterfaceReplacedError,
+} from "../interface-effect.ts";
 import { netdevLifetime, onNetdevRetired } from "../netdev-lifetime.ts";
 import {
 	getNetworkInterfaces,
@@ -41,6 +45,8 @@ export type UplinkHealthRuntimeDeps = Omit<
 	| "notify"
 	| "probe"
 	| "lifetime"
+	| "capture"
+	| "replaced"
 	| "onRetired"
 	| "retired"
 > & {
@@ -113,6 +119,8 @@ export class UplinkHealthRuntime extends UplinkHealthRuntimeCore {
 				candidates: eligibleProbeCandidates,
 				identity: resolveUplinkIdentity,
 				lifetime: netdevLifetime,
+				capture: (iface) => captureInterface(iface),
+				replaced: (error) => error instanceof InterfaceReplacedError,
 				onRetired: onNetdevRetired,
 				// A retired name's next record is a new lifetime, not a transition.
 				retired: (iface) => {
