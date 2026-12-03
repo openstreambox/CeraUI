@@ -1490,7 +1490,15 @@ describe("scans and access points", () => {
 		expect((await act.accessPoints(s))?.map((a) => a.bssid)).toEqual([O, X, Y]);
 		// A part that is missing or of another type: none of it is used.
 		for (const without of ["Flags", "WpaFlags", "RsnFlags"])
-			for (const value of [null, variant("s", "0")]) {
+			for (const value of [
+				null,
+				variant("s", "0"),
+				variant("d", 1.5),
+				variant("i", -1),
+				variant("d", 2 ** 32),
+				variant("d", Number.NaN),
+				variant("t", 2n),
+			]) {
 				nm.apSecurity = { [without]: value };
 				expect((await act.accessPoints(s))?.map((a) => a.security)).toEqual([
 					null,

@@ -194,7 +194,7 @@ export function pickAp(
 
 /** Counted failures kept per access point: every radio's, and to spare. */
 export const COUNTED_MAX = 64;
-/** Access points kept; a hold in force is never dropped for the number. */
+/** Access points kept; a hold in force is never dropped for a new one. */
 export const HOLDS_MAX = 256;
 
 export type Evidence = Readonly<{
@@ -214,6 +214,8 @@ type Hold = {
 /** Access points a radio failed on, and how long each is left alone. */
 export class BssHolds {
 	private readonly holds = new Map<string, Hold>();
+	/** Until then every access point without a place is held. */
+	private fullUntilMs = Number.NEGATIVE_INFINITY;
 
 	/** One failure on `bssid`; the same association and kind counts once. */
 	evidence(net: string, bssid: string, e: Evidence, nowMs: number): void {
@@ -235,6 +237,10 @@ export class BssHolds {
 		}
 		const repeat =
 			old?.releasedMs != null && nowMs - old.releasedMs <= HOLD_REPEAT_MS;
+		if (old === undefined && !this.place()) {
+			this.fullUntilMs = nowMs + HOLD_MIN_MS;
+			return;
+		}
 		this.holds.delete(key);
 		this.holds.set(key, {
 			evidenceMs: nowMs,
@@ -244,11 +250,14 @@ export class BssHolds {
 			releasedMs: null,
 			counted,
 		});
-		for (const [oldest, hold] of this.holds) {
-			if (this.holds.size <= HOLDS_MAX) break;
-			if (hold.releasedMs !== null || nowMs - hold.evidenceMs >= hold.holdMs)
-				this.holds.delete(oldest);
-		}
+	}
+
+	/** Room for one more: the oldest hold that has ended goes. */
+	private place(): boolean {
+		if (this.holds.size < HOLDS_MAX) return true;
+		for (const [oldest, hold] of this.holds)
+			if (hold.releasedMs !== null) return this.holds.delete(oldest);
+		return false;
 	}
 
 	/** An original was just confirmed on a link associated with `bssid`. */
@@ -260,7 +269,8 @@ export class BssHolds {
 	/** Whether `ap` is held; a hold that has run out ends at a new sighting. */
 	held(net: string, ap: ApSighting, nowMs: number): boolean {
 		const hold = this.holds.get(JSON.stringify([net, ap.bssid]));
-		if (hold === undefined || hold.releasedMs !== null) return false;
+		if (hold === undefined) return nowMs < this.fullUntilMs;
+		if (hold.releasedMs !== null) return false;
 		if (nowMs - hold.evidenceMs < hold.holdMs) return true;
 		if (!currentSighting(ap, nowMs) || !sightingAfter(ap, hold.evidenceMs))
 			return true;

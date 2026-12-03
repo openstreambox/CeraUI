@@ -281,6 +281,34 @@ describe("holds (G15, G16)", () => {
 		expect(counted(C)).toBeUndefined();
 		expect(h.active().map((a) => a.bssid)).toEqual(["ap0"]);
 	});
+	test("holds in force are never dropped, nor more of them kept than fit", () => {
+		const h = new BssHolds();
+		const t = 1_000_000;
+		// Every place taken by a hold that has run out and was not seen since.
+		for (let i = 0; i < HOLDS_MAX; i++)
+			h.evidence("venue", `ap${i}`, ev("1"), t);
+		const later = t + 300_000;
+		const of = (bssid: string, atMs: number) =>
+			h.held("venue", ap(bssid, { lastSeenS: atMs / 1000 }), atMs);
+		expect(of("new", later)).toBe(false);
+		h.evidence("venue", "new", ev("1"), later);
+		h.evidence("venue", "newer", ev("1"), later + 1_000);
+		expect(h["holds"].size).toBe(HOLDS_MAX);
+		expect(h["holds"].has(JSON.stringify(["venue", "ap0"]))).toBe(true);
+		// No place for it: until it would have run out, every other one is held.
+		const until = later + 11_000;
+		for (const bssid of ["new", "newer", "other"]) {
+			expect(of(bssid, until - 1)).toBe(true);
+			expect(of(bssid, until)).toBe(false);
+		}
+		// One ended: its place is taken by the next.
+		expect(of("ap7", later)).toBe(false);
+		h.evidence("venue", "next", ev("1"), until);
+		expect(h["holds"].has(JSON.stringify(["venue", "ap7"]))).toBe(false);
+		expect(h["holds"].size).toBe(HOLDS_MAX);
+		expect(of("next", until + 9_000)).toBe(true);
+		expect(of("other", until + 1_000)).toBe(false);
+	});
 	test("fresh delivery on it releases it at once and keeps the count", () => {
 		const h = new BssHolds();
 		h.evidence("venue", C, ev("1"), NOW);

@@ -466,6 +466,32 @@ test("an access point seen too long ago to matter is not kept", async () => {
 	expect(sighted.has(X)).toBe(true);
 });
 
+test("what NetworkManager still lists is not kept for that, nor a time to come", async () => {
+	const b = await split();
+	const sighted = b.co["sightedMs"];
+	const was = b.co["deps"].actuator.accessPoints;
+	const row = { path: "/ap", ssid: new Uint8Array(), security: null };
+	b.co["deps"].actuator.accessPoints = async (s) => {
+		const now = b.nm.now / 1000;
+		const at = (bssid: string, lastSeen: number) => ({
+			...row,
+			bssid,
+			lastSeen,
+			strength: 50,
+			frequency: 5180,
+		});
+		return [
+			...((await was(s)) ?? []),
+			at("old", now - 19),
+			at("to come", now + 100),
+			at("recent", now - 10),
+		];
+	};
+	sighted.set("to come before", b.nm.now + 100_000);
+	await b.round();
+	expect([...sighted.keys()].sort()).toEqual([O, X, Y, "recent"].sort());
+});
+
 describe("stopping", () => {
 	test("locks that cannot be read any more are named, and the restart ends", async () => {
 		const b = await split();

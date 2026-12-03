@@ -559,12 +559,13 @@ export class SteerCoordinator {
 		const aps = await this.deps.actuator.accessPoints(s);
 		const scan = await this.deps.actuator.ownScan(s);
 		const now = this.deps.boottimeMs();
+		for (const ap of aps ?? [])
+			this.sightedMs.set(ap.bssid, ap.lastSeen * 1000);
 		for (const [bssid, seen] of this.sightedMs)
-			if (now === undefined || now - seen > STALE_SIGHTING_MS)
+			if (now === undefined || seen > now || now - seen > STALE_SIGHTING_MS)
 				this.sightedMs.delete(bssid);
 		return (
 			aps?.map((ap) => {
-				this.sightedMs.set(ap.bssid, ap.lastSeen * 1000);
 				return {
 					bssid: ap.bssid,
 					ssid: ap.ssid,
