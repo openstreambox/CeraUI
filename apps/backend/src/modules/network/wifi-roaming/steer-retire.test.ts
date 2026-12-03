@@ -596,11 +596,40 @@ describe("the start sweep", () => {
 		expect(s.sweep.passed).toBe(true);
 	});
 
-	test("the quiet period does not hold it up", async () => {
+	test("sends nothing, not even a tick, during Wi-Fi work, and goes after it", async () => {
 		const s = new Swept(await bothLocked());
 		s.r.work = { quiet: true, generation: 3 };
+		const n = s.sent();
 		await s.run(5_000);
-		expect(s.r.lock("wlan0")).toBeNull();
+		expect(s.sent()).toBe(n);
+		expect([s.r.lock("wlan0"), s.r.lock("wlan1")]).toEqual([O, Y]);
+		expect(s.sweep.left).toEqual([
+			{ radio: "wlan0", why: "wifi-busy" },
+			{ radio: "wlan1", why: "wifi-busy" },
+		]);
+		s.r.work = { quiet: false, generation: 3 };
+		await s.run(4_000);
+		expect([s.r.lock("wlan0"), s.r.lock("wlan1")]).toEqual([null, null]);
+	});
+
+	test("gives way to Wi-Fi work that begins while a clear is on its way", async () => {
+		// Not quiet: over again already, so what was read may be out of date.
+		for (const quiet of [true, false]) {
+			const s = new Swept(await bothLocked());
+			s.r.work = { quiet: false, generation: 3 };
+			s.r.nm.afterEach = (c) => {
+				if (c.member === "Reapply" && c.path === s.r.counter.path)
+					s.r.work = { quiet, generation: s.r.work.generation + 1 };
+			};
+			await s.sweep.step();
+			await s.r.flush();
+			expect([s.r.lock("wlan0"), s.r.lock("wlan1")]).toEqual([O, Y]);
+			expect(s.sweep.left[0]).toEqual({ radio: "wlan0", why: "wifi-busy" });
+			s.r.nm.afterEach = null;
+			s.r.work = { quiet: false, generation: 9 };
+			await s.run(4_000);
+			expect([s.r.lock("wlan0"), s.r.lock("wlan1")]).toEqual([null, null]);
+		}
 	});
 });
 

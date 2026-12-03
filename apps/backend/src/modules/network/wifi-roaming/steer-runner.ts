@@ -693,6 +693,16 @@ export class SteerRunner {
 		const { actuator } = this.deps;
 		if (this.sealed !== null) return this.sealed;
 		if (this.busy) return "operation-open";
+		// At the levels that steer nothing, whoever works on Wi-Fi comes first.
+		const before = this.deps.wifiWork();
+		const working = () => {
+			const work = this.deps.wifiWork();
+			return rule === "start-sweep"
+				? work.quiet || work.generation !== before.generation
+				: // On a radio a hotspot now uses, so does the hotspot command.
+					rule === "sweep" && work.quiet;
+		};
+		if (working()) return "wifi-busy";
 		const bound = await actuator.bind(radio.identity);
 		if (!bound.ok) return bound.reason;
 		if (bound.value.activeConnection !== conn) return "activation-changed";
@@ -728,8 +738,7 @@ export class SteerRunner {
 			rule,
 			() => {
 				if (this.busy) return "operation-open";
-				// On a radio a hotspot now uses, the hotspot command comes first.
-				if (rule === "sweep" && this.deps.wifiWork().quiet) return "wifi-busy";
+				if (working()) return "wifi-busy";
 				if (last !== null) return last;
 				return this.deps.now() - readMs > LAST_READ_MS ? "reads-too-old" : null;
 			},

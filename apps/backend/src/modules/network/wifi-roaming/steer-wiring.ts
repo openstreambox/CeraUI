@@ -293,9 +293,8 @@ export function createLeftoverSweep(
 	return {
 		done: over.promise,
 		async stop() {
-			const retired = coordinator.stop("stop", STEER_STOP_MS);
+			coordinator.end();
 			void loop.stop();
-			await retired;
 			end(cancel);
 		},
 	};
