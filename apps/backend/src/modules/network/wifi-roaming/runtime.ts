@@ -61,6 +61,7 @@ import {
 	createSteering,
 	defaultSteerIo,
 	leftoversOnFile,
+	type SteerIo,
 	type SteerPort,
 	type StreamSession,
 } from "./steer-wiring.ts";
@@ -463,17 +464,33 @@ export function wifiRoamingRunning(): boolean {
 	return current !== null;
 }
 
-/** Locks of ours that an earlier backend left here are taken off. */
-async function sweepLeftovers(): Promise<void> {
-	if (sweep !== null || !(await leftoversOnFile())) return;
+/**
+ * Locks of ours that an earlier backend left here are taken off. Which radios
+ * and access points is written to the journal in /run only, which is 0600.
+ */
+export async function sweepLeftovers(
+	dir = WIFI_ROAMING_RUN_DIR,
+	steerIo: (dir: string) => SteerIo = defaultSteerIo,
+): Promise<void> {
+	if (sweep !== null || !(await leftoversOnFile(dir))) return;
 	logger.info("wifi-roaming: taking off locks an earlier start left");
-	sweep = createLeftoverSweep(defaultSteerIo(), (line) => {
-		logger.debug("wifi-roaming: sweep", line);
-	});
+	const files = fileIo(dir);
+	const note = (line: Readonly<Record<string, unknown>>) => {
+		// One writer per file: the observer's, where it runs.
+		if (current !== null) current.note(line);
+		else
+			files
+				.appendJournal(JSON.stringify({ at: Date.now(), ...line }))
+				.catch((error: unknown) => {
+					logger.debug("wifi-roaming: journal write failed", { error });
+				});
+	};
+	sweep = createLeftoverSweep(steerIo(dir), note);
 	void sweep.done.then(({ leftover }) => {
 		sweep = null;
-		for (const { radio, why } of leftover)
-			logger.warn(`wifi-roaming: a lock is left on ${radio}: ${why}`);
+		if (leftover.length === 0) return;
+		note({ event: "steer-left", leftover });
+		logger.warn(`wifi-roaming: locks left on ${leftover.length} radios`);
 	});
 }
 
@@ -481,10 +498,11 @@ async function sweepLeftovers(): Promise<void> {
 export async function initWifiRoaming(
 	config: WifiRoamingConfig | undefined,
 	twoRadioEnabled: boolean,
+	dir = WIFI_ROAMING_RUN_DIR,
 ): Promise<void> {
 	if (current) return;
 	const blocker = roamingBlocker(config, twoRadioEnabled);
-	if (blocker !== null || config?.level !== "steer") await sweepLeftovers();
+	if (blocker !== null || config?.level !== "steer") await sweepLeftovers(dir);
 	if (blocker === "off") return;
 	if (blocker !== null) {
 		logger.warn(`wifi-roaming: observer not started: ${blocker}`);
@@ -502,7 +520,7 @@ export async function initWifiRoaming(
 		...(steering ? { reply: (stats) => steer?.reply(stats) } : {}),
 	});
 	const steer = steering
-		? createSteering(defaultSteerIo(), {
+		? createSteering(defaultSteerIo(dir), {
 				movePath: config?.steer_move_path ?? "auto",
 				stream: () => session(),
 				poll: () => sender.poll(),
@@ -514,7 +532,7 @@ export async function initWifiRoaming(
 		sender,
 		radios: createRadioPort(defaultRadioPortDeps(run, now, exclude)),
 		loss: new LossWatch(defaultLossWatchDeps(now)),
-		io: fileIo(),
+		io: fileIo(dir),
 		steer,
 		setInterval: (fn, ms) => setInterval(fn, ms),
 		clearInterval: (h) => clearInterval(h as ReturnType<typeof setInterval>),
