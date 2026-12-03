@@ -302,3 +302,45 @@ for (const failure of [
 		}
 	});
 }
+
+// The Wi-Fi mutation token opens at this hook, so it must run only once the
+// last permit check has passed and before the profile changes.
+test.each([
+	["modify", true],
+	["modify", false],
+	["secret", true],
+	["secret", false],
+] as const)(
+	"a %s write reports its dispatch only when its permit passes (passes=%p)",
+	async (kind, passes) => {
+		const f = await firstAp();
+		try {
+			const uuid = await addClient();
+			const settings = { ...f.settings.get(uuid) };
+			const filename = f.nm.files.filename(uuid);
+			const before = readFileSync(filename);
+			const permit = Object.assign(async () => passes, {
+				current: () => passes,
+			});
+			const dispatched: boolean[] = [];
+			const result = await nmConnSetFields(
+				uuid,
+				kind === "modify"
+					? { "connection.autoconnect": "yes" }
+					: { "802-11-wireless-security.psk": "test-new-secret" },
+				permit,
+				() => {
+					// Nothing has changed yet when the hook runs.
+					dispatched.push(
+						Bun.deepEquals(f.settings.get(uuid), settings) &&
+							Bun.deepEquals(readFileSync(filename), before),
+					);
+				},
+			);
+			expect(result).toBe(passes);
+			expect(dispatched).toEqual(passes ? [true] : []);
+		} finally {
+			await f.restore();
+		}
+	},
+);
