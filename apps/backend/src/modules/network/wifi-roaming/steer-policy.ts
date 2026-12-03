@@ -37,6 +37,12 @@ export const RELOCK_MS = 60_000;
 export const PARTNER_GONE_MS = 30_000;
 /** A dead radio with no candidate this long after its scan loses its lock. */
 export const RESCUE_CLEAR_MS = 10_000;
+/**
+ * A fresh lock with both radios dead on its access point is kept this long.
+ * After the lock a move waits for the spacing, and by then a sighting from a
+ * long scan is too old. The lock must last until the next scan has ended.
+ */
+export const RESCUE_LOCK_MS = 25_000;
 
 export type SteerRadio = Readonly<{
 	/** The physical radio. */
@@ -350,7 +356,7 @@ export class SteerPolicy {
 			const target = this.pick(r, partner, w.now, true);
 			if (target === null) {
 				scans.push(r.id);
-				if (this.clearsDead(r, w.now)) clear ??= off;
+				if (this.clearsDead(r, partner, w.now)) clear ??= off;
 				continue;
 			}
 			if (!this.spacing.allows(r.id, "urgent", w.now)) continue;
@@ -366,16 +372,16 @@ export class SteerPolicy {
 	}
 
 	/**
-	 * With no candidate, a dead radio keeps its lock for 10 s, and 10 s from
-	 * the lock as well: one set for the partner's rescue is younger than the
-	 * silence.
+	 * With no candidate, a dead radio keeps its lock for 10 s. A fresh lock gets
+	 * its own time: one set for the partner's rescue is younger than the silence.
 	 */
-	private clearsDead(r: SteerRadio, now: number): boolean {
+	private clearsDead(r: SteerRadio, partner: SteerRadio, now: number): boolean {
 		const rec = this.record(r);
+		if (rec?.deadSince == null || rec.ownedSince === null) return false;
+		const shared = partner.dead !== null && partner.at === r.at;
 		return (
-			rec?.deadSince != null &&
-			rec.ownedSince !== null &&
-			now - Math.max(rec.deadSince, rec.ownedSince) >= RESCUE_CLEAR_MS
+			now - rec.deadSince >= RESCUE_CLEAR_MS &&
+			now - rec.ownedSince >= (shared ? RESCUE_LOCK_MS : RESCUE_CLEAR_MS)
 		);
 	}
 
