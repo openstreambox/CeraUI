@@ -59,6 +59,14 @@ describe("freshness", () => {
 		// Still the plain rule, whatever the scan was.
 		expect(seen(998, { endedMs: 900_000 })).toBe(true);
 	});
+	test("heard in the very second of our request counts as heard since", () => {
+		// `LastSeen` has whole seconds: 987 is all it can say about 987.9 s.
+		const scan = { askedMs: 987_250, endedMs: 999_000 };
+		const seen = (lastSeenS: number) =>
+			currentSighting(ap(A, { lastSeenS, scan }), NOW);
+		expect(seen(987)).toBe(true);
+		expect(seen(986)).toBe(false);
+	});
 	test("a scan nobody here asked for keeps the 2 s rule", () => {
 		for (const scan of [{}, { scan: null }])
 			expect(currentSighting(ap(A, { lastSeenS: 997, ...scan }), NOW)).toBe(
