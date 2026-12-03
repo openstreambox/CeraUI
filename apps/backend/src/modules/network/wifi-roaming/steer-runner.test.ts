@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
+	type NmV1Model,
 	userData,
 	withBssid,
 	withUserData,
@@ -17,8 +18,37 @@ import {
 import { FENCE_KEY } from "./actuator-rules.ts";
 
 import type { SteerIntent } from "./steer-policy.ts";
+import type { RunnerRule } from "./steer-runner.ts";
 
 afterEach(checkModels);
+
+const NOT_SENT = {
+	event: "not-sent",
+	intent: null as unknown as SteerIntent,
+} as const;
+
+type Call = Parameters<NonNullable<NmV1Model["afterEach"]>>[0];
+
+const ticksOf = (r: Rig) =>
+	r.nm.reapplies.filter((x) => x.device === r.counter.path).length;
+
+/** Once, when the next counter tick is done and before the look after it. */
+function duringTick(r: Rig, run: () => void): void {
+	r.nm.afterEach = (c: Call) => {
+		if (c.member !== "Reapply" || c.path !== r.counter.path) return;
+		r.nm.afterEach = null;
+		run();
+	};
+}
+
+/** Once, when the radio's request is out and not yet carried out. */
+function beforeCommit(r: Rig, iface: "wlan0" | "wlan1", run: () => void): void {
+	r.nm.beforeEach = (c: Call) => {
+		if (c.member !== "Reapply" || c.path !== r.dev(iface).path) return;
+		r.nm.beforeEach = null;
+		run();
+	};
+}
 
 describe("a lock", () => {
 	test("goes out on the BSS the radio is on, is proven, recorded and ends settled", async () => {
@@ -90,11 +120,7 @@ describe("a lock", () => {
 
 	test("that moved the radio off it before the commit is cleared, never locked elsewhere", async () => {
 		const r = new Rig();
-		r.reserved = async () => {
-			// Between the admission read and the send.
-			r.nm.selfRoam(r.r0, Y);
-			return false;
-		};
+		beforeCommit(r, "wlan0", () => r.nm.selfRoam(r.r0, Y));
 		await r.offer(r.intent("hold", "lock", "wlan0", O));
 		await r.run(600);
 		expect(r.writes("wlan0")).toEqual([O, null]);
@@ -176,13 +202,10 @@ describe("a move", () => {
 		await r.offer(moveOf(r));
 		await r.run(950);
 		let done = false;
-		// Between the last read and the cancel: while the cancel's tick runs.
-		r.nm.afterEach = (call) => {
-			if (!done && call.member === "Reapply" && call.path === r.counter.path) {
-				done = true;
-				r.nm.runRoams();
-			}
-		};
+		beforeCommit(r, "wlan0", () => {
+			done = true;
+			r.nm.runRoams();
+		});
 		await r.run(1_200);
 		expect(done).toBe(true);
 		expect(r.writes("wlan0")).toEqual([X, null]);
@@ -488,12 +511,9 @@ describe("a move", () => {
 		const r = await readyToMove();
 		await r.offer(moveOf(r));
 		await r.run(990);
-		r.nm.afterEach = (c) => {
-			if (c.member === "Reapply" && c.path === r.counter.path) {
-				r.nm.afterEach = null;
-				r.nm.operatorReapply(r.r0, (x) => withBssid(x, Y));
-			}
-		};
+		beforeCommit(r, "wlan0", () =>
+			r.nm.operatorReapply(r.r0, (x) => withBssid(x, Y)),
+		);
 		await r.run(600);
 		expect(r.last("undo")?.cause).toBe("not-started");
 		expect(r.ended()).toEqual(["taken-over"]);
@@ -929,11 +949,7 @@ describe("clears", () => {
 		for (const rule of ["lifetime", "partner-gone", "restart"] as const)
 			test(`of ${rule} gives way to an attempt of ${iface} that began during the tick`, async () => {
 				const r = await readyToMove();
-				r.nm.afterEach = (c) => {
-					if (c.member !== "Reapply" || c.path !== r.counter.path) return;
-					r.nm.afterEach = null;
-					r.nm.startAttempt(r.dev(iface), O);
-				};
+				duringTick(r, () => r.nm.startAttempt(r.dev(iface), O));
 				if (rule === "restart") {
 					const why = await r.runner.clearLeft(r.row("wlan1"), rule);
 					expect(why).toBe("attempt");
@@ -958,17 +974,23 @@ describe("clears", () => {
 				(r: Rig) => {
 					r.nm.refuse = (c) => c.destination !== r.nm.owner;
 				},
+				"bus-error",
+			],
+			[
+				(r: Rig) => {
+					const other = r.nm.clientOf(r.r0).path;
+					r.nm.refuse = (c) => c.path === other;
+				},
 				"client-unreadable",
 			],
 		] as const) {
 			const r = await readyToMove();
 			let ticked = false;
-			const read = r.act.clientStates;
-			r.act.clientStates = async (box) => {
-				if (ticked) change(r);
-				return read(box);
-			};
-			r.nm.afterEach = (c) => {
+			r.nm.beforeEach = (c) => {
+				if (ticked && c.destination !== r.nm.owner) {
+					r.nm.beforeEach = null;
+					change(r);
+				}
 				if (c.member === "Reapply") ticked = true;
 			};
 			await r.offer(r.intent("lifetime", "clear", "wlan1", null));
@@ -987,12 +1009,9 @@ describe("clears", () => {
 
 	test("an operator's write between the read and the clear keeps their lock", async () => {
 		const r = await readyToMove();
-		r.nm.afterEach = (c) => {
-			if (c.member === "Reapply" && c.path === r.counter.path) {
-				r.nm.afterEach = null;
-				r.nm.operatorReapply(r.r1, (s) => withBssid(s, X));
-			}
-		};
+		beforeCommit(r, "wlan1", () =>
+			r.nm.operatorReapply(r.r1, (s) => withBssid(s, X)),
+		);
 		await r.offer(r.intent("sweep", "clear", "wlan1", null));
 		await r.run(600);
 		expect(r.lock("wlan1")).toBe(X);
@@ -1003,12 +1022,9 @@ describe("clears", () => {
 		const r = await readyToMove();
 		await r.locked("wlan0");
 		r.round();
-		r.nm.afterEach = (c) => {
-			if (c.member === "Reapply" && c.path === r.counter.path) {
-				r.nm.afterEach = null;
-				r.nm.operatorReapply(r.r0, (s) => withBssid(s, Y));
-			}
-		};
+		beforeCommit(r, "wlan0", () =>
+			r.nm.operatorReapply(r.r0, (s) => withBssid(s, Y)),
+		);
 		await r.offer(moveOf(r));
 		await r.run(600);
 		expect(r.last("ended")).toMatchObject({
@@ -1121,35 +1137,52 @@ describe("the last check before the send", () => {
 			"spacing",
 		],
 	];
+	// What was read before the tick may be old: it is read again.
 	for (const [name, change, why] of cases)
-		test(`sends nothing after ${name}`, async () => {
-			const r = await readyToMove();
-			r.reserved = async () => {
-				change(r);
-				return false;
-			};
-			await r.offer(moveOf(r));
-			expect(r.why()).toEqual([why]);
-			expect(r.writes("wlan0")).toEqual([]);
-			r.runnerOps().delete("wlan9");
-		});
+		for (const late of why === "reads-too-old" ? [true] : [false, true])
+			test(`sends nothing after ${name}, ${late ? "after" : "before"} the tick`, async () => {
+				const r = await readyToMove();
+				const ticks = ticksOf(r);
+				let ticked = false;
+				r.nm.afterEach = (c) => {
+					ticked ||= c.member === "Reapply" && c.path === r.counter.path;
+				};
+				r.reserved = async () => {
+					if (ticked === late) change(r);
+					return false;
+				};
+				await r.offer(moveOf(r));
+				expect(r.why()).toEqual([why]);
+				expect(r.writes("wlan0")).toEqual([]);
+				// Not even a tick.
+				expect(ticksOf(r) - ticks).toBe(late ? 1 : 0);
+				r.runnerOps().delete("wlan9");
+			});
 
 	test("counts the 100 ms from before the reads, whichever is slow", async () => {
-		for (const slow of ["clientStates", "sample"] as const) {
-			const r = await readyToMove();
-			const read = r.act[slow] as (x: unknown) => Promise<never>;
-			Object.assign(r.act, {
-				[slow]: async (x: unknown) => {
-					const out = await read(x);
-					// The answer is there; the other reads take their time.
-					r.nm.now += 101;
-					return out;
-				},
-			});
-			await r.offer(moveOf(r));
-			expect(r.why()).toEqual(["reads-too-old"]);
-			expect(r.writes("wlan0")).toEqual([]);
-		}
+		const slow: Record<string, (r: Rig, c: Call) => boolean> = {
+			state: (r, c) => c.destination !== r.nm.owner,
+			"its own connection": (r, c) => c.path === r.r0.path,
+			"the partner's connection": (r, c) => c.path === r.r1.path,
+		};
+		for (const [name, is] of Object.entries(slow))
+			for (const ms of [100, 101]) {
+				const r = await readyToMove();
+				let ticked = false;
+				r.nm.afterEach = (c) => {
+					if (c.member === "Reapply") ticked = c.path === r.counter.path;
+					else if (ticked && is(r, c)) {
+						r.nm.afterEach = null;
+						r.nm.now += ms;
+					}
+				};
+				await r.offer(moveOf(r));
+				expect([name, r.why()]).toEqual([
+					name,
+					ms === 100 ? [] : ["reads-too-old"],
+				]);
+				expect(r.writes("wlan0")).toEqual(ms === 100 ? [X] : []);
+			}
 	});
 
 	test("a rescue may come 10 s after a move, a planned move 20 s after", async () => {
@@ -1250,6 +1283,326 @@ describe("the last check before the send", () => {
 	});
 });
 
+describe("what was seen before the tick proves nothing after it", () => {
+	type Iface = "wlan0" | "wlan1";
+	type Path = Readonly<{
+		name: string;
+		/** The radio written to. */
+		iface: Iface;
+		/** Up to right before the request; the returned step sends it. */
+		ready: () => Promise<readonly [Rig, () => Promise<unknown>]>;
+		/** Wi-Fi work holds it up; the hotspot's only a round's clear. */
+		work: "any" | "hotspot" | "goes";
+		/** It belongs to an operation, or is one beside all others. */
+		alone?: true;
+	}>;
+	const steering = (rule: SteerIntent["rule"]): Path => ({
+		name: `a ${rule} move`,
+		iface: "wlan0",
+		work: "any",
+		ready: async () => {
+			const r = await readyToMove();
+			if (rule === "rescue" || rule === "probe")
+				r.stream = { state: "streaming", epoch: 1 };
+			const more = { dead: {} as never, outage: { sinceMs: 5 } as never };
+			const i = { ...moveOf(r, rule), ...more };
+			return [r, () => r.offer(i)];
+		},
+	});
+	const round = (rule: SteerIntent["rule"]): Path => ({
+		name: `a ${rule} clear`,
+		iface: "wlan1",
+		work: "hotspot",
+		ready: async () => {
+			const r = await readyToMove();
+			if (rule === "drift") r.nm.selfRoam(r.r1, O);
+			return [r, () => r.offer(r.intent(rule, "clear", "wlan1", null))];
+		},
+	});
+	const left = (rule: RunnerRule, work: Path["work"]): Path => ({
+		name: `a ${rule} clear`,
+		iface: "wlan1",
+		work,
+		ready: async () => {
+			const r = await readyToMove();
+			return [
+				r,
+				async () => {
+					const why = await r.runner.clearLeft(r.row("wlan1"), rule);
+					if (why !== null) r.events.push({ ...NOT_SENT, why });
+				},
+			];
+		},
+	});
+	const inside = (
+		name: string,
+		ready: (r: Rig) => Promise<unknown>,
+		start = moveOf,
+	): Path => ({
+		name,
+		iface: "wlan0",
+		work: "goes",
+		alone: true,
+		ready: async () => {
+			const r = await readyToMove();
+			r.stepping = false;
+			await r.offer(start(r));
+			const step = async () => {
+				await r.runner.step();
+				await r.flush();
+			};
+			await step();
+			await ready(r);
+			return [r, step];
+		},
+	});
+	const paths: Path[] = [
+		{
+			name: "a lock",
+			iface: "wlan0",
+			work: "any",
+			ready: async () => {
+				const r = await readyToMove();
+				return [r, () => r.offer(r.intent("hold", "lock", "wlan0", O))];
+			},
+		},
+		steering("let-go"),
+		steering("rescue"),
+		steering("probe"),
+		round("drift"),
+		round("lifetime"),
+		round("partner-gone"),
+		round("rescue"),
+		round("sweep"),
+		left("stop", "goes"),
+		left("flag-off", "goes"),
+		left("restart", "goes"),
+		left("start-sweep", "any"),
+		{
+			name: "the clear of a lost link",
+			iface: "wlan1",
+			work: "goes",
+			alone: true,
+			ready: async () => {
+				const r = await readyToMove();
+				r.nm.linkLoss(r.r1);
+				return [r, () => r.look("wlan1")];
+			},
+		},
+		inside("the cancel of a move that did not start", async (r) => {
+			r.nm.now += 1_000;
+		}),
+		inside("the clear of a move that landed elsewhere", async (r) =>
+			r.nm.selfRoam(r.r0, Y),
+		),
+		inside("the clear of a move that lost its link", async (r) => {
+			r.nm.startAttempt(r.r0, X);
+			r.nm.linkLoss(r.r0);
+		}),
+		{
+			...inside("the clear of a refused lock", async () => undefined),
+			ready: async () => {
+				const r = await readyToMove();
+				r.stepping = false;
+				const client = r.nm.clientOf(r.r0);
+				client.rejectSet = true;
+				const confirm = r.act.confirm;
+				let hold = true;
+				r.act.confirm = async (...a) =>
+					hold ? { ok: false, reason: "unreadable" } : confirm(...a);
+				await r.offer(r.intent("hold", "lock", "wlan0", O));
+				await r.runner.step();
+				hold = false;
+				return [
+					r,
+					async () => {
+						client.rejectSet = false;
+						await r.runner.step();
+						await r.flush();
+					},
+				];
+			},
+		},
+	];
+
+	/** Sends of the path's step: ticks, and requests to its radio. */
+	async function sends(
+		p: Path,
+		change: (r: Rig) => void,
+	): Promise<{ r: Rig; ticks: number; requests: number }> {
+		const [r, go] = await p.ready();
+		const on = () =>
+			r.nm.reapplies.filter((x) => x.device === r.dev(p.iface).path).length;
+		const before = { ticks: ticksOf(r), requests: on() };
+		change(r);
+		await go();
+		return {
+			r,
+			ticks: ticksOf(r) - before.ticks,
+			requests: on() - before.requests,
+		};
+	}
+	const work = (r: Rig) => {
+		r.work = { quiet: true, generation: r.work.generation + 1 };
+	};
+	/** When the counter is looked up: the admission is over. */
+	const beforeTick = (r: Rig, run: () => void) => {
+		r.nm.beforeEach = (c: Call) => {
+			if (c.member !== "GetAppliedConnection" || c.path !== r.counter.path)
+				return;
+			r.nm.beforeEach = null;
+			run();
+		};
+	};
+
+	for (const p of paths) {
+		test(`${p.name} goes when nothing happens`, async () => {
+			expect(await sends(p, () => undefined)).toMatchObject({
+				ticks: 1,
+				requests: 1,
+			});
+		});
+
+		test(`${p.name} is not sent when its radio begins to move during the tick`, async () => {
+			const { r, ticks, requests } = await sends(p, (r) =>
+				duringTick(r, () => r.nm.startAttempt(r.dev(p.iface), X)),
+			);
+			expect({ ticks, requests }).toEqual({ ticks: 1, requests: 0 });
+			r.nm.finishAttempt(r.dev(p.iface));
+		});
+
+		test(`${p.name}: another radio that begins to move during the tick`, async () => {
+			const other = p.iface === "wlan0" ? "wlan1" : "wlan0";
+			const { r, ticks, requests } = await sends(p, (r) =>
+				duringTick(r, () => r.nm.startAttempt(r.dev(other), O)),
+			);
+			// A lost link's clear and those inside an operation do not wait.
+			expect({ ticks, requests }).toEqual({
+				ticks: 1,
+				requests: p.alone ? 1 : 0,
+			});
+			r.nm.finishAttempt(r.dev(other));
+		});
+
+		test(`${p.name} is not sent when a user connects its radio during the tick`, async () => {
+			const { requests } = await sends(p, (r) =>
+				duringTick(r, () => r.nm.reactivate(r.dev(p.iface), Y)),
+			);
+			expect(requests).toBe(0);
+		});
+
+		test(`${p.name}: Wi-Fi work that begins during the tick or before it`, async () => {
+			for (const [when, at] of [
+				["during", duringTick],
+				["before", beforeTick],
+			] as const) {
+				const { ticks, requests } = await sends(p, (r) => {
+					r.reserved = async () => r.work.quiet;
+					at(r, () => work(r));
+				});
+				const goes = p.work === "goes";
+				// What has to wait does not even tick.
+				expect([when, ticks, requests]).toEqual([
+					when,
+					goes || when === "during" ? 1 : 0,
+					goes ? 1 : 0,
+				]);
+			}
+		});
+	}
+
+	test("a lost link that is back by the end of the tick is not cleared", async () => {
+		const r = await readyToMove();
+		r.nm.linkLoss(r.r1);
+		duringTick(r, () => r.nm.selfRoam(r.r1, Y));
+		await r.look("wlan1");
+		expect(r.lock("wlan1")).toBe(Y);
+		expect(r.events).toEqual([]);
+	});
+
+	test("a drift that is over by the end of the tick is not cleared", async () => {
+		const r = await readyToMove();
+		r.nm.selfRoam(r.r1, O);
+		duringTick(r, () => r.nm.selfRoam(r.r1, Y));
+		await r.offer(r.intent("drift", "clear", "wlan1", null));
+		expect(r.why()).toEqual(["no-drift"]);
+		expect(r.lock("wlan1")).toBe(Y);
+	});
+
+	const CANCEL = paths.findIndex((p) => p.name.startsWith("the cancel"));
+	const path = (more: number) => paths[CANCEL + more] as Path;
+
+	test("a move that landed while its cancel ticked is kept", async () => {
+		const { r, requests } = await sends(path(0), (r) =>
+			duringTick(r, () => r.nm.runRoams()),
+		);
+		expect(requests).toBe(0);
+		await r.runner.step();
+		expect(r.last("undo")).toBeUndefined();
+		expect(r.last("ended")).toMatchObject({ ending: "settled", at: X });
+		expect(r.lock("wlan0")).toBe(X);
+	});
+
+	test("a move that failed while its cancel ticked is cleared as a lost link", async () => {
+		const { r, requests } = await sends(path(0), (r) =>
+			duringTick(r, () => r.nm.linkLoss(r.r0)),
+		);
+		expect(requests).toBe(0);
+		await r.runner.step();
+		expect(r.last("undo")?.cause).toBe("link-loss");
+		expect(r.policy.holds.active()).toMatchObject([{ bssid: X }]);
+	});
+
+	test("a lock the client took after all is not cleared", async () => {
+		const { r, requests } = await sends(path(3), (r) =>
+			duringTick(r, () => r.nm.clientDirect(r.r0, O)),
+		);
+		expect(requests).toBe(0);
+		r.stepping = true;
+		await r.run(600);
+		expect(r.ended()).toEqual(["settled"]);
+		expect(r.lock("wlan0")).toBe(O);
+	});
+
+	test("nothing inside an operation goes after the end, not even a tick", async () => {
+		for (const more of [0, 1, 2, 3])
+			for (const [at, ticks] of [
+				[beforeTick, 0],
+				[duringTick, 1],
+			] as const)
+				expect(
+					await sends(path(more), (r) => at(r, () => r.runner.seal("over"))),
+				).toMatchObject({ ticks, requests: 0 });
+	});
+
+	test("a hotspot that came up during the tick stops a move", async () => {
+		const { r, requests } = await sends(steering("let-go"), (r) => {
+			let up = false;
+			r.reserved = async () => up;
+			duringTick(r, () => {
+				up = true;
+			});
+		});
+		expect(requests).toBe(0);
+		expect(r.why()).toEqual(["reserved"]);
+	});
+
+	test("a partner that let go of its lock during the tick stops a move", async () => {
+		const r = await readyToMove();
+		duringTick(r, () => r.nm.operatorReapply(r.r1, (s) => withBssid(s, null)));
+		await r.offer(moveOf(r));
+		expect(r.why()).toEqual(["partner-not-locked"]);
+		expect(r.writes("wlan0")).toEqual([]);
+	});
+
+	test("work that began during the tick holds up a round's clear only on a hotspot's radio", async () => {
+		const r = await readyToMove();
+		duringTick(r, () => work(r));
+		await r.offer(r.intent("lifetime", "clear", "wlan1", null));
+		expect(r.lock("wlan1")).toBeNull();
+	});
+});
+
 describe("what a request stands on", () => {
 	const streaming = async () => {
 		const r = await readyToMove();
@@ -1261,7 +1614,11 @@ describe("what a request stands on", () => {
 		const r = await readyToMove();
 		r.receipt = { ok: false, reason: "no-report" };
 		await r.offer(moveOf(r));
-		expect(r.fences).toEqual([{ kind: "idle", epoch: 1 }]);
+		// With the tick and with the send.
+		expect(r.fences).toEqual([
+			{ kind: "idle", epoch: 1 },
+			{ kind: "idle", epoch: 1 },
+		]);
 		expect(r.refreshes).toBe(0);
 		expect(r.writes("wlan0")).toEqual([X]);
 	});
@@ -1270,7 +1627,7 @@ describe("what a request stands on", () => {
 		const r = await streaming();
 		await r.offer(moveOf(r));
 		expect(r.refreshes).toBe(1);
-		expect(r.fences).toMatchObject([{ kind: "planned", epoch: 1 }]);
+		expect(r.fences.at(-1)).toMatchObject({ kind: "planned", epoch: 1 });
 		expect(r.writes("wlan0")).toEqual([X]);
 		const no = await streaming();
 		no.fence = () => "stayer-stale";
@@ -1300,9 +1657,9 @@ describe("what a request stands on", () => {
 			const r = await streaming();
 			r.receipt = { ok: false, reason: "settled" };
 			await r.offer({ ...moveOf(r), ...more });
-			expect(r.fences).toMatchObject([
+			expect(r.fences.at(-1)).toMatchObject(
 				kind === "probe" ? { kind, mover: "wlan0" } : { kind },
-			]);
+			);
 			expect(r.writes("wlan0")).toEqual([X]);
 			const s = new Rig(O, Y);
 			s.stream = { state: "streaming", epoch: 1 };
@@ -1311,11 +1668,11 @@ describe("what a request stands on", () => {
 				...s.intent("rescue", "lock", "wlan0", O, { mover: "wlan1" }),
 				...more,
 			});
-			expect(s.fences).toMatchObject([
+			expect(s.fences.at(-1)).toMatchObject(
 				kind === "rescue"
 					? { kind: "rescue-setup", partner: "wlan0" }
 					: { kind: "probe", mover: "wlan1" },
-			]);
+			);
 			expect(s.writes("wlan0")).toEqual([O]);
 		}
 	});

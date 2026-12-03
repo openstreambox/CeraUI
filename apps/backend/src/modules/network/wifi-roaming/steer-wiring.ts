@@ -79,7 +79,7 @@ export type StreamSession = Readonly<{ state: string; generation: number }>;
 /** Everything outside this module that it needs; a test seam. */
 export type SteerIo = Readonly<{
 	transport: DbusTransport;
-	actuator: Omit<ActuatorDeps, "transport">;
+	actuator: Omit<ActuatorDeps, "now" | "transport">;
 	marks: MarkPort & {
 		readmissions: SteerCoordinatorDeps["marks"]["readmissions"];
 		clear(why: RetireWhy): void;
@@ -155,7 +155,11 @@ function assemble(
 			},
 		);
 	};
-	const actuator = createNmActuator({ ...io.actuator, transport });
+	const actuator = createNmActuator({
+		...io.actuator,
+		transport,
+		now: io.now,
+	});
 	const stream = () => streamViewOf(options.stream());
 	/** The links this process took out. */
 	const out = new Set<string>();
