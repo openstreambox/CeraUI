@@ -831,6 +831,47 @@ describe("what an earlier backend left", () => {
 		await sweep.done;
 	});
 
+	const clearing = async (after: (b: TestBox) => void) => {
+		const b = await left();
+		const sweep = createLeftoverSweep(
+			{ ...b.io, actuator: { ...b.io.actuator, instance: "c0ffee02" } },
+			(l) => b.lines.push(l),
+		);
+		b.nm.afterEach = () => {
+			if (locks(b)[0] !== null) return;
+			b.nm.afterEach = null;
+			after(b);
+		};
+		for (let i = 0; i < 1_300; i++) await b.step(100);
+		return { b, sweep };
+	};
+
+	test("a cleared radio that does not come back does not keep it alive", async () => {
+		const { b, sweep } = await clearing((x) => x.nm.startAttempt(x.r0, O));
+		expect(locks(b)).toEqual([null, X]);
+		expect(b.log).toEqual(["bus closed"]);
+		expect(b.jobs).toEqual([]);
+		await sweep.done;
+	});
+
+	test("a request that never ends is given forty seconds more", async () => {
+		const b = await left();
+		const sweep = createLeftoverSweep(
+			{ ...b.io, actuator: { ...b.io.actuator, instance: "c0ffee02" } },
+			(l) => b.lines.push(l),
+		);
+		b.nm.holdReapplies = true;
+		for (let i = 0; i < 1_300; i++) await b.step(100);
+		expect(b.nm.held).not.toEqual([]);
+		expect(b.log).toEqual([]);
+		for (let i = 0; i < 280; i++) await b.step(100);
+		expect(b.log).toEqual([]);
+		for (let i = 0; i < 40; i++) await b.step(100);
+		expect(b.log).toEqual(["bus closed"]);
+		expect(b.jobs).toEqual([]);
+		expect((await sweep.done).leftover).not.toEqual([]);
+	});
+
 	test("which radios and access points it touched is in the journal file only", async () => {
 		const b = await left();
 		const io = {
@@ -852,7 +893,11 @@ describe("what an earlier backend left", () => {
 			const said = JSON.stringify(spies.flatMap((s) => s.mock.calls));
 			expect(said).toContain("locks left on 1 radios");
 			expect(said).not.toMatch(/([0-9a-f]{2}:){5}[0-9a-f]{2}/i);
-			while (!(await text()).includes("steer-left")) await settle();
+			for (let i = 0; i < 1_000; i++) {
+				if ((await text()).includes("steer-left")) break;
+				await settle();
+			}
+			expect(await text()).toContain("steer-left");
 			expect(await text()).toContain("start-sweep");
 			expect(await text()).toContain(ID.wlan0?.permMac.toLowerCase() ?? "?");
 			expect((await stat(file)).mode & 0o777).toBe(0o600);

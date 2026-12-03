@@ -326,10 +326,16 @@ export function createLeftoverSweep(
 		over.resolve(coordinator.status());
 	};
 	const cancel = io.timers.every(1_000, () => {
-		void loop.round({ radios: [], skipped: [], publishing: false }).then(() => {
-			loop.arm();
-			if (coordinator.sweep.over && !coordinator.runner.busy) end(cancel);
-		});
+		// Asked outside the round, which may never come back.
+		if (!coordinator.sweep.ended(coordinator.runner.requested)) {
+			void loop
+				.round({ radios: [], skipped: [], publishing: false })
+				.then(() => loop.arm());
+			return;
+		}
+		coordinator.end();
+		void loop.stop();
+		end(cancel);
 	});
 	return {
 		done: over.promise,
