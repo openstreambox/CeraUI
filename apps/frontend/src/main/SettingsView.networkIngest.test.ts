@@ -40,8 +40,13 @@ vi.mock("$lib/rpc/client", () => ({
 }));
 
 vi.mock("$lib/rpc/subscriptions.svelte", () => ({
+	getStatus: () => undefined,
+	getUplinks: () => undefined,
 	getConfig: () => ({ autostart: false }),
 	getKiosk: () => undefined,
+	getTailscale: () => undefined,
+	getSsh: () => undefined,
+	getDeviceStats: () => undefined,
 }));
 
 vi.mock("svelte-sonner", () => ({
