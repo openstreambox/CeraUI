@@ -396,6 +396,7 @@ function openModemConfig(id: string) {
 			shaper={getUplinkShaper()}
 			{netif}
 			{hotspotInterfaces}
+			linkName={getLinkNames().label}
 		/>
 		{#if getConfig()?.captive_portal_enabled === true}<CaptivePortal />{/if}
 		<WifiSection

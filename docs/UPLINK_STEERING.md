@@ -327,18 +327,25 @@ through the production planner/manager before testing forwarding and recovery.
 
 ## Runtime client-uplink policy
 
-Open **Client internet uplinks** in Network → Internet sharing. Choose
-**Wired only**, **Cellular only**, or **Automatic**. Automatic priorities use the
-lowest numeric tier with positive health weight; equal priorities share new
-flows using the existing health weights. Defaults are zero for every kind,
-preserving weighted automatic selection. Priorities range from 0 to 100.
-Wi-Fi remains available in automatic mode. Kernel names beginning `wl` are
-Wi-Fi, `ww`/`ppp`/`usb` are cellular, and `eth`/`en` are wired, matching steering's
-existing supported interface classes. USB Ethernet named `en*` is wired.
+In Network → Internet sharing, the line **Clients use** shows the current
+policy; open it to change it. Choose **Automatic**, **Ethernet only** or
+**Cellular only**. Under **Advanced**, **Preferred order** shows the per-kind
+priorities as groups: clients use the top group (**Used first**), and the next
+group (**Backup**, then **Second backup**) takes over when no link in a higher
+group has positive health weight. Links in one group share new flows using the
+existing health weights; with every kind in one group (**Used together**, the
+default) that is plain weighted automatic selection. **Split** and **Use
+together** cut or join groups; the drag handle or the arrow buttons move a kind
+between them. The UI writes the groups as priorities 0, 10 and 20; the RPC
+accepts 0 to 100, and only order and equality matter. Wi-Fi remains available
+in automatic mode. Kernel names beginning `wl` are Wi-Fi, `ww`/`ppp`/`usb` are
+cellular, and `eth`/`en` are wired, matching steering's existing supported
+interface classes. USB Ethernet named `en*` is wired.
 
-Check a kernel interface name under **Administratively down for client sharing**
-to withdraw that uplink from client traffic without disconnecting it. This is
-independent of `network.configure` (bonding enablement). Clear the checkbox to
+Under **Links clients may use**, turn a link's switch off to withdraw that
+uplink from client traffic without disconnecting it. Links are listed by the
+names used elsewhere in the UI, with the kernel interface name below. This is
+independent of `network.configure` (bonding enablement). Turn the switch on to
 admit the link again, subject to health and selection policy. Forced modes have
 no fallback outside their kind. If every permitted link is down or excluded,
 the existing all-down forward guard stays active; local DHCP, DNS and UI remain
@@ -358,9 +365,10 @@ awaits its bounded reconciliation/retries (100/500 ms retry delays plus existing
 bounded command budgets). Unit tests require a successful fake-effects apply
 within one second. This is not a device recovery-time guarantee. On apply failure,
 the desired policy remains set for reconciliation, and `uplink-steering` reports
-unavailable; the returned policy alone is not proof of applied egress. Check that
-status and verify a fresh client request. Reload client policy to read changes
-made through another session. Concurrent writes serialize; the last write wins.
+unavailable; the returned policy alone is not proof of applied egress, and the
+control then says the setting is not in effect yet. Check that status and verify
+a fresh client request. **Refresh** reads changes made through another session.
+Concurrent writes serialize; the last write wins.
 
 The policy is deliberately **runtime-only**: backend restart returns to automatic,
 equal priorities and no administrative exclusions. Kernel interface names in the
