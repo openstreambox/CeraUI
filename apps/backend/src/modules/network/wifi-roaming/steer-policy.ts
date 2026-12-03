@@ -153,6 +153,10 @@ export class SteerPolicy {
 		const notes: SteerNote[] = [];
 		const nets = [...new Set(radios.map((r) => r.net))].sort();
 		for (const r of radios) this.follow(r, radios, now);
+		// A hold ends at the sighting, whether or not a move is ready just then:
+		// by the time one is, the sighting may be too old.
+		for (const r of radios)
+			for (const ap of r.aps) this.holds.held(ssidKey(ap.ssid), ap, now);
 		const pairs: Pair[] = [];
 		for (const net of nets) {
 			const on = radios
