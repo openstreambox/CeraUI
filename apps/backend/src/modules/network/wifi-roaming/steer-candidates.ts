@@ -98,7 +98,8 @@ export function currentSighting(ap: ApSighting, nowMs: number): boolean {
 		scan.endedMs >= scan.askedMs &&
 		scan.endedMs <= nowMs &&
 		nowMs - scan.endedMs <= SCAN_ENDED_MS &&
-		seen >= scan.askedMs &&
+		// Whole seconds, so compared as such.
+		ap.lastSeenS >= Math.floor(scan.askedMs / 1000) &&
 		nowMs - seen <= SCAN_HEARD_MS
 	);
 }
