@@ -500,6 +500,50 @@ test.each([
 	},
 );
 
+test("a board policy that withdraws updates keeps the stage held while the recoverer probe fails", async () => {
+	await using device = await producer(recoverable);
+	adopt(device);
+	await runOrchestratorTick();
+	expect(device.recoveries).toEqual([owner.id]);
+	expect(getOrchestratorState().phase).toBe("kernel-staging");
+	const inspect = device.kernel.inspectRecovery;
+	const probeError = new TypeError("unexpected recovery probe fault");
+	device.kernel.inspectRecovery = async () => {
+		throw probeError;
+	};
+	const warn = spyOn(logger, "warn");
+	// The release file now names the board but no update source.
+	const release = spyOn(
+		defaultDeviceDetectionDeps,
+		"readCeraliveRelease",
+	).mockResolvedValue(
+		'ID=ceralive\nBOARD=example\nFAMILY=rk3588\nCAPABILITIES="os-updates"\n',
+	);
+	try {
+		await runOrchestratorTick();
+		expect(getOrchestratorState()).toMatchObject({
+			phase: "kernel-staging",
+			failureReason: "kernel_stage_ownership_unknown",
+		});
+		expect(warn).toHaveBeenCalledWith(
+			"update-orchestrator: kernel recovery unit probe failed",
+			{ error: probeError },
+		);
+		expect(await installUpdatesNow({ scope: "kernel" })).toEqual({
+			started: false,
+			reason: "busy",
+		});
+		device.kernel.inspectRecovery = inspect;
+		await device.settle();
+		await runOrchestratorTick();
+		expect(getOrchestratorState().phase).toBe("idle");
+	} finally {
+		device.kernel.inspectRecovery = inspect;
+		warn.mockRestore();
+		release.mockRestore();
+	}
+});
+
 test.each([
 	new KernelUpdateError("kernel_stage_ownership_unknown"),
 	new SpawnTimeoutError("systemctl show"),
