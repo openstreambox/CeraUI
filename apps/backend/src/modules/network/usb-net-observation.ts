@@ -21,7 +21,7 @@ import {
 } from "@ceraui/rpc/schemas";
 
 import { logger } from "../../helpers/logger.ts";
-import { mintLinkId, usableUsbSerial } from "../modems/physical-identity.ts";
+import { mintLinkId, usbSerialIdentity } from "../modems/physical-identity.ts";
 import {
 	classifyUsbNetDevice,
 	modelLabel,
@@ -97,6 +97,7 @@ export type UsbPhysicalDescriptor = {
 	deviceClass: UsbNetClass;
 	serial?: string;
 	legacyLinkId?: string;
+	serialLinkId?: string;
 	/** Resolved sysfs USB parent; grouping only, never a stable_key override. */
 	usbParent: string;
 	idPath?: string;
@@ -109,7 +110,6 @@ export type UsbNetMarkerSets = {
 	routerCellular: Map<string, RouterCellularMarker>;
 	modemNet: Map<string, UsbModemNetMarker>;
 	physical: Map<string, UsbPhysicalDescriptor>;
-	duplicateSerialKeys: Set<string>;
 };
 
 /**
@@ -180,55 +180,42 @@ export async function collectUsbNetMarkers(
 			...(serial !== undefined ? { serial } : {}),
 		});
 	}
-	const duplicateSerialKeys = noteRead
-		? new Set<string>()
-		: resolveSharedSerials(physical);
-	return { routerCellular, modemNet, physical, duplicateSerialKeys };
+	return { routerCellular, modemNet, physical };
 }
 
-export function resolveSharedSerials(
-	physical: ReadonlyMap<string, UsbPhysicalDescriptor>,
+export function duplicateSerialKeys(
+	descriptors: Iterable<UsbPhysicalDescriptor>,
 ): Set<string> {
 	const parentsBySerial = new Map<string, Set<string>>();
-	for (const descriptor of physical.values()) {
-		const serial = usableUsbSerial(descriptor.serial);
+	for (const descriptor of descriptors) {
+		const { canonicalEntry: key } = usbSerialIdentity(
+			descriptor.serial,
+			descriptor.vid,
+		);
 		const parent = deriveModemStableKey(
 			canonicalModemIdPath(descriptor.idPath ?? descriptor.usbParent),
 		);
-		if (serial === undefined || parent === undefined) continue;
-		const key = `${descriptor.vid.toLowerCase()}:${serial}`;
+		if (key === undefined || parent === undefined) continue;
 		const parents = parentsBySerial.get(key) ?? new Set<string>();
 		parents.add(parent);
 		parentsBySerial.set(key, parents);
 	}
-	const duplicateSerialKeys = new Set(
+	return new Set(
 		[...parentsBySerial]
 			.filter(([, parents]) => parents.size > 1)
-			.map(([key]) => serialDigest(key)),
+			.map(([key]) => key),
 	);
-	for (const descriptor of physical.values()) {
-		rejectSharedSerial(descriptor, duplicateSerialKeys);
-	}
-	return duplicateSerialKeys;
-}
-
-function serialDigest(key: string): string {
-	return new Bun.CryptoHasher("sha256").update(key).digest("hex");
 }
 
 export function rejectSharedSerial(
 	descriptor: UsbPhysicalDescriptor,
 	hashes: ReadonlySet<string>,
 ): void {
-	const serial = descriptor.serial?.trim();
-	if (
-		serial === undefined ||
-		!hashes.has(serialDigest(`${descriptor.vid.toLowerCase()}:${serial}`))
-	)
-		return;
-	descriptor.legacyLinkId = mintLinkId(
-		`usb-serial:${descriptor.vid.toLowerCase()}:${serial}`,
-	);
+	const serial = usbSerialIdentity(descriptor.serial, descriptor.vid);
+	if (serial.key === undefined || !serial.isShared(hashes)) return;
+	descriptor.serialLinkId = mintLinkId(`usb-serial:${serial.key}`);
+	if (serial.legacyKey !== undefined)
+		descriptor.legacyLinkId = mintLinkId(`usb-serial:${serial.legacyKey}`);
 	delete descriptor.serial;
 }
 
