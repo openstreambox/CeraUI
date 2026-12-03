@@ -220,6 +220,7 @@ function assemble(
 			options.journal(line);
 			loop.arm();
 		},
+		record: (line) => options.journal(line),
 		again: () => loop.again(),
 	});
 	const loop: SteerLoop = new SteerLoop({
