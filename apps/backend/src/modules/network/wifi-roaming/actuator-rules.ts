@@ -638,6 +638,34 @@ export function owns(pair: OwnedPair | null, a: Applied): boolean {
 
 export type WriteKind = "lock" | "move" | "clear";
 
+/** What a clear is decided on, and must still find when it goes. */
+export interface DecidedOn {
+	readonly conn: string;
+	readonly v: bigint;
+	/** The association; null when there is none, or none with a date. */
+	readonly association: string | null;
+}
+
+/**
+ * A radio whose link is lost has none, whatever the kernel still lists: there
+ * the loss itself is what must still be so.
+ */
+export function decidedOn(
+	s: Readonly<{
+		a2: Pick<Applied, "activeConnection" | "v">;
+		state: string;
+		k2: Sample["k2"];
+	}>,
+): DecidedOn {
+	const { activeConnection: conn, v } = s.a2;
+	if (LINK_LOSS_STATES.has(s.state)) return { conn, v, association: "lost" };
+	const own = s.k2.filter((e) => !e.tdls);
+	const dated = own.filter((e) => (e.assocAtMs ?? 0) > 0);
+	const known = own.length > 0 && dated.length === own.length;
+	const association = own.map((e) => `${e.mac} ${e.assocAtMs}`).join(", ");
+	return { conn, v, association: known ? association : null };
+}
+
 export type WriteRequest =
 	| { readonly kind: "lock" }
 	| {
@@ -646,9 +674,11 @@ export type WriteRequest =
 			/** The origin O the operation selected when it started. */
 			readonly origin: string;
 	  }
-	| { readonly kind: "clear" };
+	| { readonly kind: "clear"; readonly on: DecidedOn };
 
 export type WriteRefusal =
+	| "association-changed"
+	| "association-unknown"
 	| "not-settled"
 	| "mismatched"
 	| "not-owned"
@@ -690,6 +720,14 @@ export function admitWrite(
 		if (!c.bracketed) return "not-bracketed";
 		if (a.bssid === null) return "not-locked";
 		if (!owns(owned, a)) return "not-owned";
+		const now = decidedOn(sample);
+		if (now.association === null) return "association-unknown";
+		if (
+			now.conn !== req.on.conn ||
+			now.v !== req.on.v ||
+			now.association !== req.on.association
+		)
+			return "association-changed";
 		return {
 			kind: "clear",
 			target: null,

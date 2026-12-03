@@ -61,6 +61,7 @@ const radio = (
 	lock: "free",
 	lockBssid: null,
 	at,
+	on: { conn: `/conn/${id}`, v: 1n, association: at },
 	aps: seen(NOW, { [X]: 80, [Y]: 70 }),
 	signalDbm: -55,
 	fading: false,
@@ -704,6 +705,19 @@ describe("let go (G22)", () => {
 			);
 			expect(run(p, stuck(), 0, NOW + 35_000)?.rule).toBe(rule);
 		}
+	});
+	test("a clear carries the read it was decided on", () => {
+		const p = new SteerPolicy();
+		const on = { conn: "/conn/a", v: 7n, association: `${X} 123` };
+		const left = locked("a", X, { steerable: false, on });
+		expect(p.decide(world([left])).intent).toMatchObject({ op: "clear", on });
+		// Not its partner's.
+		const two = [locked("a", X), locked("b", Y)];
+		run(p, two, 1);
+		expect(p.decide(world([left, locked("b", Y)])).intent).toMatchObject({
+			partner: "b",
+			on,
+		});
 	});
 	test("a clear that is due waits behind a hotspot command on its radio (G24)", () => {
 		const p = new SteerPolicy();

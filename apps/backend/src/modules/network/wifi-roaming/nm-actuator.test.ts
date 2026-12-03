@@ -18,6 +18,7 @@ import {
 	afterFence,
 	COUNTER_CONNECTION_ID,
 	classify,
+	decidedOn,
 	MARKER_KEY,
 	PROBE_VERSION_ID,
 	parseOwned,
@@ -381,10 +382,11 @@ describe("writes", () => {
 		const { act, nm, radio } = setup();
 		const s = await bound(act);
 		await lockHere(act, s);
+		const read = await sampled(act, s);
 		const sent = await act.write(
 			s,
-			{ kind: "clear" },
-			await sampled(act, s),
+			{ kind: "clear", on: decidedOn(read) },
+			read,
 			FREE,
 		);
 		if (!sent.ok) throw new Error(sent.reason);
@@ -588,7 +590,9 @@ describe("read before write", () => {
 			ok: false,
 			reason: "not-owned",
 		});
-		expect(await act.write(s, { kind: "clear" }, adm, FREE)).toEqual({
+		expect(
+			await act.write(s, { kind: "clear", on: decidedOn(adm) }, adm, FREE),
+		).toEqual({
 			ok: false,
 			reason: "not-owned",
 		});

@@ -4,7 +4,12 @@
  */
 
 import { expect } from "bun:test";
-import type { Sample } from "../../modules/network/wifi-roaming/actuator-rules.ts";
+import {
+	type DecidedOn,
+	decidedOn,
+	parseStationDump,
+	type Sample,
+} from "../../modules/network/wifi-roaming/actuator-rules.ts";
 import {
 	createNmActuator,
 	type OwnedStore,
@@ -263,6 +268,7 @@ export class Rig {
 			conn: this.dev(iface).active ?? "",
 			net: "net",
 			origin: this.nm.position(this.dev(iface)),
+			on: this.on(iface),
 			target,
 			mover: iface,
 			partner: other,
@@ -270,6 +276,25 @@ export class Rig {
 			outage: null,
 			...more,
 		};
+	}
+
+	/** What a round that reads the radio now decides on. */
+	on(iface: "wlan0" | "wlan1"): DecidedOn {
+		const d = this.dev(iface);
+		const { state } = this.nm.clientOf(d);
+		const read = parseStationDump(
+			(this.nm.kernel.get(iface) ?? [])
+				.map(
+					(e) =>
+						`Station ${e.mac} (on ${iface})\n\tassociated at [boottime]:\t${Math.floor(e.assocAt / 1000)}.${String(e.assocAt % 1000).padStart(3, "0")}s`,
+				)
+				.join("\n"),
+		);
+		return decidedOn({
+			a2: { activeConnection: d.active ?? "", v: d.v },
+			state,
+			k2: read ?? [],
+		});
 	}
 
 	async flush(): Promise<void> {
