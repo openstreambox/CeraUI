@@ -189,6 +189,8 @@ export interface SteerCoordinatorDeps {
 	readonly monotonicMs: () => number | undefined;
 	readonly wait: (ms: number) => Promise<void>;
 	readonly journal: (line: SteerLine) => void;
+	/** A line and nothing else: unlike `journal`, no timer moves with it. */
+	readonly record: (line: SteerLine) => void;
 	/** Something ended: run a round now. */
 	readonly again: () => void;
 }
@@ -283,6 +285,7 @@ export class SteerCoordinator {
 			reserved: deps.reserved,
 			sightings: (s) => this.sightings(s),
 			journal: (e) => this.note(e),
+			looked: (l) => deps.record({ event: "steer-look", ...l }),
 			changed: deps.again,
 		});
 		this.restart = new SteerRestart({

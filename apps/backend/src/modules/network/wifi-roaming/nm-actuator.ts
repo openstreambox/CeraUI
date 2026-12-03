@@ -294,6 +294,11 @@ export type Sent<T> =
 	| ({ readonly ok: true } & T)
 	| { readonly ok: false; readonly reason: WriteFailure };
 
+/** How long the look after the tick took; not there when it never began. */
+export interface Looked {
+	readonly lookMs?: number;
+}
+
 /** A sent BSSID write: the wire values and its reply. */
 export interface PendingWrite extends SentWrite {
 	readonly device: string;
@@ -464,7 +469,7 @@ export interface NmActuator {
 		req: WriteRequest,
 		admission: Sample,
 		guard: SendGuard,
-	): Promise<Sent<{ readonly write: PendingWrite }>>;
+	): Promise<Sent<{ readonly write: PendingWrite }> & Looked>;
 	/** What a station read says about a sent write; ends the barrier once known. */
 	commit(w: PendingWrite, a: Applied): ReturnType<typeof commitOf>;
 	/**
@@ -1014,8 +1019,13 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 		req: WriteRequest,
 		admission: Sample,
 		guard: SendGuard,
-	): Promise<Sent<{ readonly write: PendingWrite }>> {
-		const no = (reason: WriteFailure) => ({ ok: false as const, reason });
+	): Promise<Sent<{ readonly write: PendingWrite }> & Looked> {
+		const no = (reason: WriteFailure) => ({
+			ok: false as const,
+			reason,
+			...(readMs === null ? {} : { lookMs: deps.now() - readMs }),
+		});
+		let readMs: number | null = null;
 		const owned = () => ownedPairOf(ownedFile, s.nm, s.device);
 		if (!stillBound(s)) return no("station-changed");
 		if (barrier.has(s.device)) return no("barrier");
@@ -1033,7 +1043,7 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 		} catch {
 			return no("no-counter");
 		}
-		const readMs = deps.now();
+		readMs = deps.now();
 		const [sampled, [roster, states]] = await Promise.all([
 			sample(s),
 			// Read anew: one that came during the tick may be in an attempt.
@@ -1063,7 +1073,8 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 		// From here to the send nothing awaits: the checks and the write are
 		// one step.
 		if (!stillBound(s) || barrier.has(s.device)) return no("station-changed");
-		if (deps.now() - readMs > LAST_READ_MS) return no("reads-too-old");
+		const lookMs = deps.now() - readMs;
+		if (lookMs > LAST_READ_MS) return no("reads-too-old");
 		if (!guard.send({ sample: fresh, states })) return no("prechecked-out");
 		const seq = markerSeq + 1;
 		const settings = buildBssidWrite(admitted.settings, {
@@ -1094,7 +1105,7 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 			if (o.kind === "refused" && barrier.get(s.device) === w)
 				barrier.delete(s.device);
 		});
-		return { ok: true, write: w };
+		return { ok: true, write: w, lookMs };
 	}
 
 	function commit(w: PendingWrite, a: Applied) {

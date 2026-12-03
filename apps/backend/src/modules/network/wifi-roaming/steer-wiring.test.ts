@@ -17,6 +17,7 @@ import type { ObserverStatus } from "./observer.ts";
 import type { RadioRead, RadioView } from "./radio-port.ts";
 import { createObserverRuntime, sweepLeftovers } from "./runtime.ts";
 import type { SteerLine } from "./steer-coordinator.ts";
+import { SteerLoop } from "./steer-loop.ts";
 import { ownedLeft } from "./steer-retire.ts";
 import {
 	CONNECT_AGAIN_MS,
@@ -870,6 +871,36 @@ describe("what an earlier backend left", () => {
 		expect(b.log).toEqual(["bus closed"]);
 		expect(b.jobs).toEqual([]);
 		expect((await sweep.done).leftover).not.toEqual([]);
+	});
+
+	test("the line about a look moves no timer, the others may", async () => {
+		const b = await left();
+		const armed: string[] = [];
+		let last: string | null = null;
+		const arm = spyOn(SteerLoop.prototype, "arm").mockImplementation(() => {
+			if (last !== null) armed.push(last);
+		});
+		try {
+			const sweep = createLeftoverSweep(
+				{ ...b.io, actuator: { ...b.io.actuator, instance: "c0ffee02" } },
+				(l) => {
+					b.lines.push(l);
+					last = l.event;
+					queueMicrotask(() => {
+						last = null;
+					});
+				},
+			);
+			for (let i = 0; i < 30; i++) await b.step(100);
+			await sweep.stop();
+			expect(b.lines.map((l) => l.event)).toContain("steer-look");
+			expect(armed).toContain("steer-sent");
+			expect(armed).not.toContain("steer-look");
+			const look = b.lines.find((l) => l.event === "steer-look");
+			expect(look).toMatchObject({ path: "start-sweep", op: "clear" });
+		} finally {
+			arm.mockRestore();
+		}
 	});
 
 	test("which radios and access points it touched is in the journal file only", async () => {

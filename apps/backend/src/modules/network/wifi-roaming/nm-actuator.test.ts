@@ -644,7 +644,7 @@ describe("read before write", () => {
 			);
 			expect([what, sent]).toEqual([
 				what,
-				{ ok: false, reason: "station-changed" },
+				{ ok: false, reason: "station-changed", lookMs: 0 },
 			]);
 			expect(settingBssid(radio.applied ?? [])).toBeNull();
 		}
@@ -659,7 +659,11 @@ describe("read before write", () => {
 			await sampled(act, s),
 			{ ...FREE, send: () => false },
 		);
-		expect(sent).toEqual({ ok: false, reason: "prechecked-out" });
+		expect(sent).toEqual({
+			ok: false,
+			reason: "prechecked-out",
+			lookMs: 0,
+		});
 		expect(radioReapplies(nm, radio.path)).toEqual([]);
 	});
 

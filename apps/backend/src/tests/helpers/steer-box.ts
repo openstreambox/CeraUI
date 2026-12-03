@@ -176,6 +176,7 @@ export class Box {
 				new Promise((run) =>
 					this.waiters.push({ at: this.nm.now + ms, run: () => run() }),
 				),
+			record: (l) => void this.lines.push(l),
 			journal: (l) => {
 				this.lines.push(l);
 				if (l.event === "steer-sent") this.lastSentAt = this.nm.now;
