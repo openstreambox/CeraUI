@@ -2584,6 +2584,7 @@ export const SUPPORT_REASON_TEMPLATES: readonly (readonly string[])[] = [
 	["planned_shutdown"],
 	["port-failed"],
 	["port-stuck"],
+	["prechecked-out"],
 	["preview_encode_replay_failed"],
 	["private-route-lost"],
 	["private_key"],
