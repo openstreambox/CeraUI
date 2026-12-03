@@ -370,6 +370,7 @@
 		"settings.transportKind",
 		"settings.transportKindHint",
 		"settings.updates.checkFailed.captive_portal",
+		"settings.updates.checkFailed.dpkg_interrupted",
 		"settings.updates.checkFailed.repos_unreachable",
 		"settings.updates.refusal.bootedVersionUnknown",
 		"settings.validate",
