@@ -201,8 +201,12 @@ function assemble(
 		reserved: async (radios) => {
 			try {
 				const devs = parseIwDev(await io.devs());
+				// One that was set up a moment ago need not be up yet.
+				const modes = io.hotspotModes();
 				return radios.some(
-					(r) => apOnPhyOf(devs, r.identity.ifname).apOnPhy !== false,
+					({ identity: { ifname, permMac } }) =>
+						modes.has(normalizeMacAddress(permMac) ?? "") ||
+						apOnPhyOf(devs, ifname).apOnPhy !== false,
 				);
 			} catch {
 				return true;

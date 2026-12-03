@@ -54,6 +54,7 @@ function box(over: Partial<SteerIo> = {}) {
 		lines: [] as SteerLine[],
 		owned: null as string | null,
 		devs: "" as string | Error,
+		onDevs: () => undefined as unknown,
 		hotspots: new Set<string>(),
 		stream: { state: "idle", generation: 0 } as StreamSession | undefined,
 		sink: null as SupplicantStateSink | null,
@@ -158,6 +159,7 @@ function box(over: Partial<SteerIo> = {}) {
 		lists: () => ({ adoptedMs: 0, pending: false }),
 		wifiWork: () => ({ quiet: false, generation: 0 }),
 		devs: async () => {
+			b.onDevs();
 			if (b.devs instanceof Error) throw b.devs;
 			return b.devs;
 		},
@@ -488,6 +490,23 @@ describe("the level steer, put together", () => {
 			b.devs = devs;
 			const { s, rounds } = steering(b);
 			await rounds(6_000);
+			expect(sent(b)).toEqual([]);
+			expect(s.status().notSent).toMatchObject({ why: "reserved" });
+		}
+	});
+
+	test("a radio set up as a hotspot right before the request, not up yet, stops it", async () => {
+		for (const iface of ["wlan0", "wlan1"]) {
+			const b = make();
+			const { s, rounds } = steering(b);
+			let reads = 0;
+			b.onDevs = () => {
+				// The round saw none; the last look may not rely on that.
+				reads += 1;
+				b.hotspots.add(ID[iface]?.permMac.toLowerCase() ?? "");
+			};
+			await rounds(6_000);
+			expect(reads).toBeGreaterThan(0);
 			expect(sent(b)).toEqual([]);
 			expect(s.status().notSent).toMatchObject({ why: "reserved" });
 		}
