@@ -12,6 +12,11 @@ import {
 } from "./steer-receipt.ts";
 
 export const MARK_READ_MS = 250;
+/**
+ * A list without the link must be written this soon. The mark's own limit
+ * starts with that list, so without one it would wait for ever.
+ */
+export const MARK_LIST_MS = 5_000;
 
 /** The `roaming-move` marks, as a move uses them. */
 export interface MarkPort {
@@ -58,6 +63,7 @@ export async function markFirst(
 		return { ok: false, why };
 	};
 	let outSince: number | null = null;
+	let notOutSince: number | null = null;
 	for (;;) {
 		const why = dropped();
 		if (why !== null) return fail(why);
@@ -65,6 +71,9 @@ export async function markFirst(
 		if (state?.state !== "marked") return fail(state?.reason ?? "mark-gone");
 		const now = deps.monotonicMs();
 		if (now === undefined) return fail("clock");
+		notOutSince ??= now;
+		if (state.withdrawal === "not-out" && now - notOutSince >= MARK_LIST_MS)
+			return fail("no-withdrawal");
 		if (state.withdrawal === "withdrawn") {
 			outSince ??= now;
 			const r = deps.receipt({
