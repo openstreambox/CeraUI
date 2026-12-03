@@ -77,7 +77,9 @@ profile exists. It lets NetworkManager choose the first profile's APN when the
 modem is on the SIM's home network and the database gives both the same usable
 APN. A carrier-table or provider-database APN still takes precedence where
 applicable. If the automatic choice or support cannot be established, the
-generic first profile starts with the manual APN `internet`.
+generic first profile starts with the manual APN `internet`. An unrecognized
+version string falls back to the same APN. An explicit image setting for
+Automatic APN support takes precedence over version detection.
 
 A new SIM's profile normally starts on Automatic APN. NetworkManager then looks
 the APN up in the mobile provider database by the network the modem is
@@ -284,7 +286,9 @@ elija el APN del primer perfil si el módem está en la red propia de la SIM y l
 base de datos indica el mismo APN válido para ambos. Cuando corresponde, tiene
 prioridad el APN de la tabla de operadores o de la base de datos. Si no se puede
 confirmar la elección automática o su compatibilidad, el primer perfil genérico
-empieza con el APN manual `internet`.
+empieza con el APN manual `internet`. Una versión que no se reconoce también usa
+ese APN. La configuración explícita de compatibilidad con el APN Automático en
+la imagen tiene prioridad sobre la detección por versión.
 
 El perfil de una SIM nueva empieza normalmente con APN Automático. NetworkManager
 busca entonces el APN en la base de datos de operadores móviles según la red en

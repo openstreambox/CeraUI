@@ -51,17 +51,19 @@ import { setup } from "../setup.ts";
 
 /** A real profile read takes precedence over version evidence. */
 let probedSupport: "profile" | "version" | false | undefined;
-let versionProbe: Promise<void> | undefined;
+let versionProbe: Promise<boolean | undefined> | undefined;
 
 const VERSION_READ_TIMEOUT_MS = 2_000;
 
 /** NetworkManager first shipped the property in 1.22, including nmcli support. */
-function versionSupportsGsmAutoconfig(version: string): boolean {
-	const [, major, minor] = /^(\d+)\.(\d+)\.\d+$/.exec(version) ?? [];
+function versionSupportsGsmAutoconfig(version: string): boolean | undefined {
+	const parts = /^(\d+)\.(\d+)\.\d+$/.exec(version);
+	if (!parts) return undefined;
+	const [, major, minor] = parts;
 	return Number(major) > 1 || (Number(major) === 1 && Number(minor) >= 22);
 }
 
-async function probeVersions(): Promise<void> {
+async function probeVersions(): Promise<boolean | undefined> {
 	const opts = { timeout: VERSION_READ_TIMEOUT_MS };
 	try {
 		const daemon = await run(
@@ -69,27 +71,23 @@ async function probeVersions(): Promise<void> {
 			["--get-values", "VERSION", "general", "status"],
 			opts,
 		);
-		if (!versionSupportsGsmAutoconfig(daemon.trim())) {
-			recordGsmAutoconfigEvidence(false);
-			return;
-		}
+		const daemonSupport = versionSupportsGsmAutoconfig(daemon.trim());
+		if (daemonSupport !== true) return daemonSupport;
 		// The daemon and client can be from different packages during an upgrade.
 		const client = await run("nmcli", ["--version"], opts);
 		// The words around the version are translated by nmcli.
 		const [, version] =
 			/^[^\r\n]*\bnmcli\b[^\r\n]*[ \t](\d+\.\d+\.\d+)$/.exec(client.trim()) ??
 			[];
-		recordGsmAutoconfigEvidence(
-			version !== undefined && versionSupportsGsmAutoconfig(version)
-				? "version"
-				: false,
-		);
+		return version === undefined
+			? undefined
+			: versionSupportsGsmAutoconfig(version);
 	} catch {
-		recordGsmAutoconfigEvidence(false);
+		return undefined;
 	}
 }
 
-/** Check once per process without creating even a temporary GSM profile. */
+/** Cache a definite version answer without creating even a temporary GSM profile. */
 export async function probeGsmAutoconfigWithoutProfile(): Promise<void> {
 	if (
 		typeof setup.has_gsm_autoconfig === "boolean" ||
@@ -98,7 +96,12 @@ export async function probeGsmAutoconfigWithoutProfile(): Promise<void> {
 	)
 		return;
 	versionProbe ??= probeVersions();
-	await versionProbe;
+	const pending = versionProbe;
+	const supported = await pending;
+	// A later empty-inventory read can retry a failed or unrecognized answer.
+	if (supported === undefined && versionProbe === pending)
+		versionProbe = undefined;
+	recordGsmAutoconfigEvidence(supported ? "version" : false);
 }
 
 /**

@@ -47,6 +47,7 @@ import {
 	setModem,
 } from "../modules/modems/modems-state.ts";
 import { resetProviderDatabaseCache } from "../modules/modems/provider-apn.ts";
+import { setup } from "../modules/setup.ts";
 
 const PROVIDERS = `<?xml version="1.0"?>
 <serviceproviders format="2.0">
@@ -145,7 +146,7 @@ function scriptBoard(
 		more?: ScriptedModem[];
 		ignoreUuid?: boolean;
 		/** nmcli's reply is lost, after committing the profile or before. */
-		lostReply?: "committed" | "not-committed";
+		lostReply?: "committed" | "not-committed" | undefined;
 		nmVersion?: string;
 		nmcliVersion?: string;
 	},
@@ -415,6 +416,55 @@ test("the version probe is shared across fresh registrations that still have no 
 	).toHaveLength(1);
 });
 
+test("a later registration retries if the version query timed out and no profile was created", async () => {
+	const home = { simHome: "26202", serving: "26202" };
+	const board = {
+		...home,
+		nmVersion: "timeout",
+		lostReply: "not-committed" as "not-committed" | undefined,
+		more: [{ ...home, deviceId: "another-device", iccid: "another-sim" }],
+	};
+	const added = scriptBoard(board);
+
+	await registerModemSafe(0);
+	expect(added[0]?.["gsm.apn"]).toBe("internet");
+	expect(added[0]?.["gsm.auto-config"]).toBeUndefined();
+	expect(getModem(0)?.config?.conn).toBeUndefined();
+
+	board.nmVersion = "1.54.3";
+	board.lostReply = undefined;
+	resetGsmConnections();
+	await registerModemSafe(1);
+
+	expect(added).toHaveLength(2);
+	expect(added[1]).toMatchObject({ "gsm.apn": "", "gsm.auto-config": "yes" });
+	expect(getModem(1)?.config?.conn).toBeDefined();
+});
+
+test.each([true, false])(
+	"an explicit setup choice bypasses the version check (%s)",
+	async (supported) => {
+		const previous = setup.has_gsm_autoconfig;
+		setup.has_gsm_autoconfig = supported;
+		try {
+			const added = scriptBoard({ simHome: "26221", serving: "26202" });
+
+			await registerModemSafe(0);
+
+			expect(added[0]?.["gsm.apn"]).toBe(supported ? "" : "internet");
+			expect(getModem(0)?.config?.autoconfig).toBe(supported);
+			expect(
+				spyOn(runner, "run").mock.calls.some(
+					([binary, argv]) => binary === "nmcli" && argv.includes("VERSION"),
+				),
+			).toBe(false);
+		} finally {
+			if (previous === undefined) delete setup.has_gsm_autoconfig;
+			else setup.has_gsm_autoconfig = previous;
+		}
+	},
+);
+
 test("a second SIM uses the automatic template without rewriting the first profile", async () => {
 	const home = { simHome: "26202", serving: "26202" };
 	const added = scriptBoard({
@@ -480,7 +530,9 @@ test("registration after an update preserves the existing manual internet profil
 	expect(saved[TEMPLATE_UUID]).toEqual(manualProfile);
 	expect(
 		spyOn(runner, "run").mock.calls.some(
-			([binary, argv]) => binary === "nmcli" && argv[1] === "modify",
+			([binary, argv]) =>
+				binary === "nmcli" &&
+				(argv[1] === "modify" || argv.includes("VERSION")),
 		),
 	).toBe(false);
 });
