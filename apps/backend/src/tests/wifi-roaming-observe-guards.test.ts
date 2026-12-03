@@ -51,6 +51,7 @@ const STEER = [
 	"steer-loop.ts",
 	"steer-mark-first.ts",
 	"steer-operation.ts",
+	"steer-probe.ts",
 	"steer-restart.ts",
 	"steer-retire.ts",
 	"steer-runner.ts",
@@ -309,6 +310,7 @@ describe("the roaming observer acts on nothing", () => {
 			"./steer-mark-first.ts",
 			"./steer-operation.ts",
 			"./steer-policy.ts",
+			"./steer-probe.ts",
 			"./steer-receipt.ts",
 			"./steer-restart.ts",
 			"./steer-retire.ts",
@@ -416,7 +418,7 @@ describe("the roaming observer acts on nothing", () => {
 				"./steer-loop.ts": ["SteerLoop", "SteerMarkPoll"],
 				"./steer-mark-first.ts": ["MarkPort"],
 				"./steer-receipt.ts": ["MovePath"],
-				"./steer-retire.ts": ["ownedLeft"],
+				"./steer-retire.ts": ["FLAG_OFF_MS", "ownedLeft"],
 				"./steer-sender.ts": ["StreamView"],
 			}),
 		);
@@ -637,7 +639,7 @@ describe("what the observer leaves untouched", () => {
 			);
 	});
 
-	test("only the boot wiring reaches the observer", () => {
+	test("only the boot wiring reaches the observer, and the command that turns it off", () => {
 		const hits: string[] = [];
 		const scan = (dir: string) => {
 			for (const name of readdirSync(dir)) {
@@ -651,6 +653,15 @@ describe("what the observer leaves untouched", () => {
 			}
 		};
 		scan(SRC);
-		expect(hits).toEqual(["main.ts"]);
+		expect(hits.sort()).toEqual([
+			"main.ts",
+			"rpc/procedures/wifi-roaming.procedure.ts",
+		]);
+		const off = readFileSync(join(SRC, hits[1] ?? ""), "utf8");
+		expect(
+			off.replace(/\s+/g, " ").match(/\w+: async[^;{]*wifi-roaming\/[^;]*/g),
+		).toEqual([
+			'turnOff: async () => ( await import("../../modules/network/wifi-roaming/runtime.ts") ).turnOffWifiRoaming(), })',
+		]);
 	});
 });

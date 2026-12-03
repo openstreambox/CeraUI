@@ -431,6 +431,8 @@ class Swept {
 	lists = 0;
 	list: () => Promise<RunnerRadio[] | null>;
 	qualified = { qualified: true, counter: true };
+	patched = true;
+	probes = 0;
 
 	constructor(before: Rig) {
 		this.r = new Rig(O, Y, before);
@@ -452,6 +454,10 @@ class Swept {
 			radios: () => {
 				this.lists += 1;
 				return this.list();
+			},
+			patched: async () => {
+				this.probes += 1;
+				return this.patched;
 			},
 			clear: (radio, box) => r.runner.clearLeft(radio, "start-sweep", box),
 			now: () => r.nm.now,
@@ -530,6 +536,7 @@ describe("the start sweep", () => {
 		const own = new SteerSweep({
 			actuator: now.act,
 			radios: () => radiosOf(now),
+			patched: async () => true,
 			clear: (radio, box) => now.runner.clearLeft(radio, "start-sweep", box),
 			now: () => now.nm.now,
 		});
@@ -595,6 +602,41 @@ describe("the start sweep", () => {
 		await s.r.flush();
 		expect(s.lists).toBe(1);
 		go(null);
+	});
+
+	test("only a radio with a lock of ours is asked whether it can be unlocked", async () => {
+		const r = new Rig(O, Y);
+		await r.locked("wlan0");
+		r.round();
+		const s = new Swept(r);
+		await s.sweep.step();
+		expect(s.probes).toBe(1);
+		const none = new Swept(new Rig(O, Y));
+		await none.sweep.step();
+		expect(none.probes).toBe(0);
+	});
+
+	test("takes nothing off where NetworkManager does not let it (G40)", async () => {
+		const s = new Swept(await bothLocked());
+		s.patched = false;
+		const n = s.sent();
+		await s.run(5_000);
+		expect(s.sent()).toBe(n);
+		expect(s.sweep.left).toEqual([
+			{ radio: "wlan0", why: "no-actuator" },
+			{ radio: "wlan1", why: "no-actuator" },
+		]);
+		s.patched = true;
+		await s.run(5_000);
+		expect([s.r.lock("wlan0"), s.r.lock("wlan1")]).toEqual([null, null]);
+	});
+
+	test("its two minutes begin with its first turn", async () => {
+		const s = new Swept(new Rig(O, Y));
+		await s.r.run(SWEEP_FOR_MS + 10_000);
+		expect(s.sweep.over).toBe(false);
+		await s.run(20_000);
+		expect(s.lists).toBe(2);
 	});
 
 	test("without the counter connection it only says so", async () => {
@@ -781,6 +823,40 @@ describe("a fence on its way to the send", () => {
 		await r.run(60_000);
 		expect(fencing).toBe(true);
 		expect(r.last("fence")).toBeUndefined();
+	});
+});
+
+describe("a lock of ours while the Wi-Fi client holds another", () => {
+	test("is left to the restart sequence: nothing else takes it off", async () => {
+		for (const rule of ["start-sweep", "stop", "flag-off"] as const) {
+			const r = await bothLocked();
+			r.nm.clientDirect(r.r0, X);
+			const n = r.nm.reapplies.length;
+			const [one, two] = [r.row("wlan0"), r.row("wlan1")];
+			expect(await r.runner.clearLeft(one, rule, [one, two])).toBe(
+				"lock-mismatch",
+			);
+			expect(r.nm.reapplies).toHaveLength(n);
+			expect(await r.runner.clearLeft(two, rule, [one, two])).toBeNull();
+		}
+	});
+
+	test("nor one that is still marked from an earlier look", async () => {
+		const r = await bothLocked();
+		r.gate.marked = (id) => id === "wlan0";
+		const [one, two] = [r.row("wlan0"), r.row("wlan1")];
+		expect(await r.runner.clearLeft(one, "start-sweep", [one, two])).toBe(
+			"lock-mismatch",
+		);
+	});
+
+	test("the restart sequence does", async () => {
+		const r = await bothLocked();
+		r.nm.clientDirect(r.r0, null);
+		const [one, two] = [r.row("wlan0"), r.row("wlan1")];
+		expect(await r.runner.clearLeft(one, "restart", [one, two])).toBeNull();
+		await r.run(1_000);
+		expect(r.lock("wlan0")).toBeNull();
 	});
 });
 

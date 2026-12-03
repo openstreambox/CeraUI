@@ -99,6 +99,11 @@ export class SteerGate {
 		return null;
 	}
 
+	/** A roam that one of our requests asked for may still come. */
+	get awaiting(): boolean {
+		return this.waiting.size > 0;
+	}
+
 	/** The client and NetworkManager disagree about this radio's lock. */
 	marked(radio: string): boolean {
 		return this.marks.has(radio);
