@@ -212,6 +212,8 @@ export class SteerSweep {
 				this.waiting.delete(radio.id);
 				continue;
 			}
+			// A stop may come while its clear is on its way.
+			if (!this.waiting.has(radio.id)) this.waiting.set(radio.id, "unsent");
 			const bound = await actuator.bind(radio.identity);
 			this.waiting.set(
 				radio.id,

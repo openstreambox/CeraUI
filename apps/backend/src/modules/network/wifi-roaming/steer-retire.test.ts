@@ -680,6 +680,16 @@ describe("the start sweep", () => {
 		expect(s.sweep.passed).toBe(true);
 	});
 
+	test("a stop during its first clear names the lock that is being cleared", async () => {
+		const s = new Swept(await bothLocked());
+		const seen: unknown[] = [];
+		s.r.nm.afterEach = (c) => {
+			if (c.member === "Reapply") seen.push(s.sweep.left);
+		};
+		await s.sweep.step();
+		expect(seen[0]).toEqual([{ radio: "wlan0", why: "unsent" }]);
+	});
+
 	test("sends nothing, not even a tick, during Wi-Fi work, and goes after it", async () => {
 		const s = new Swept(await bothLocked());
 		s.r.work = { quiet: true, generation: 3 };
