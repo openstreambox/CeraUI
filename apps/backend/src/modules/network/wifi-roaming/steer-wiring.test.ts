@@ -1,6 +1,10 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { SenderStats } from "@ceraui/srtla-send/control";
 import { call } from "@orpc/server";
+import { logger } from "../../../helpers/logger.ts";
 import { createTurnOffWifiRoamingProcedure } from "../../../rpc/procedures/wifi-roaming.procedure.ts";
 import { NmV1Model, settingBssid } from "../../../tests/helpers/nm-v1-model.ts";
 import { FakeMarks, ID, O, X, Y } from "../../../tests/helpers/steer-rig.ts";
@@ -11,8 +15,9 @@ import {
 import type { SupplicantStateSink } from "../wifi-supplicant-state.ts";
 import type { ObserverStatus } from "./observer.ts";
 import type { RadioRead, RadioView } from "./radio-port.ts";
-import { createObserverRuntime } from "./runtime.ts";
+import { createObserverRuntime, sweepLeftovers } from "./runtime.ts";
 import type { SteerLine } from "./steer-coordinator.ts";
+import { ownedLeft } from "./steer-retire.ts";
 import {
 	CONNECT_AGAIN_MS,
 	createLeftoverSweep,
@@ -752,6 +757,62 @@ describe("what an earlier backend left", () => {
 		expect((await sweep.done).leftover).toEqual([]);
 		expect(b.log).toEqual(["bus closed"]);
 		expect(b.jobs).toEqual([]);
+	});
+
+	test("a clean stop leaves nothing to sweep at the next start", async () => {
+		const b = make();
+		const { s, rounds } = steering(b);
+		await rounds(8_000);
+		expect(ownedLeft(b.owned)).toBe(true);
+		const stopped = s.stop("stop");
+		for (let i = 0; i < 30; i++) await b.step(100);
+		await stopped;
+		expect(locks(b)).toEqual([null, null]);
+		expect(ownedLeft(b.owned)).toBe(false);
+	});
+
+	test("with no NetworkManager it ends after its two minutes too", async () => {
+		const b = await left();
+		const sweep = createLeftoverSweep(
+			{ ...b.io, actuator: { ...b.io.actuator, instance: "c0ffee02" } },
+			(l) => b.lines.push(l),
+		);
+		Object.assign(b.nm, { owner: null });
+		for (let i = 0; i < 1_300; i++) await b.step(100);
+		expect(b.log).toEqual(["bus closed"]);
+		expect(b.jobs).toEqual([]);
+		await sweep.done;
+	});
+
+	test("which radios and access points it touched is in the journal file only", async () => {
+		const b = await left();
+		const io = {
+			...b.io,
+			actuator: { ...b.io.actuator, instance: "c0ffee02" },
+		};
+		// One of them cannot be taken off.
+		b.nm.refuse = (c) => c.member === "Reapply" && c.path === b.r1.path;
+		const spies = (["debug", "info", "warn", "error"] as const).map((level) =>
+			spyOn(logger, level),
+		);
+		const dir = await mkdtemp(join(tmpdir(), "roaming-"));
+		const file = join(dir, "journal.jsonl");
+		const text = () => readFile(file, "utf8");
+		try {
+			await writeFile(join(dir, "owned.json"), b.owned ?? "");
+			await sweepLeftovers(dir, () => io);
+			for (let i = 0; i < 1_300; i++) await b.step(100);
+			const said = JSON.stringify(spies.flatMap((s) => s.mock.calls));
+			expect(said).toContain("locks left on 1 radios");
+			expect(said).not.toMatch(/([0-9a-f]{2}:){5}[0-9a-f]{2}/i);
+			while (!(await text()).includes("steer-left")) await settle();
+			expect(await text()).toContain("start-sweep");
+			expect(await text()).toContain(ID.wlan0?.permMac.toLowerCase() ?? "?");
+			expect((await stat(file)).mode & 0o777).toBe(0o600);
+		} finally {
+			for (const s of spies) s.mockRestore();
+			await rm(dir, { recursive: true });
+		}
 	});
 
 	test("a stop in between ends it", async () => {

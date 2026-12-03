@@ -382,8 +382,8 @@ export class SteerCoordinator {
 	/** Only take off what an earlier backend left (no steering). */
 	async sweepOnly(): Promise<void> {
 		const rows = await this.box();
-		if (rows === null) return;
-		this.setRadios(rows);
+		if (rows !== null) this.setRadios(rows);
+		// Its time passes without a NetworkManager too.
 		if (!this.stopped) await this.sweep.step();
 	}
 

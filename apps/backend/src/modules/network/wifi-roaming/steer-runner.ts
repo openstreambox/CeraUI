@@ -124,6 +124,7 @@ type Actuator = Pick<
 	| "confirm"
 	| "ended"
 	| "fence"
+	| "forget"
 	| "held"
 	| "owned"
 	| "prove"
@@ -949,6 +950,8 @@ export class SteerRunner {
 					activeConnection: a.activeConnection,
 					versionId: a.v,
 				});
+			// It names a lock that is gone; left there it costs a sweep at most.
+			else await actuator.forget(op.station).catch(() => undefined);
 			op.v = a.v;
 			op.lock = w.target;
 			op.kind = w.kind;
