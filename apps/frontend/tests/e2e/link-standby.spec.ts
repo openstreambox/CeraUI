@@ -16,10 +16,11 @@ test.use({ trace: "off", screenshot: "off", video: "off" });
  * runs under the mock, so the proxy forces `is_streaming`, drops the backend's
  * own `linkTelemetry` and pushes these rows every second.
  *
- * A link kept in reserve moves the same few keepalive bytes every poll, so the
- * proxy freezes the netif rate of the reserve link and of a third bonded link
- * that has no sender row (the witness). Once the witness greys as stale, the
- * 5 s staleness window has passed for both; the reserve link must stay clear.
+ * A link kept in reserve that nothing else uses moves the same few keepalive
+ * bytes every poll, so the proxy freezes the netif rate of the reserve link
+ * and of a third bonded link that has no sender row (the witness). Once the
+ * witness greys as stale, the 5 s staleness window has passed for both; the
+ * reserve link must stay clear.
  */
 
 type Ids = { carrier: string; reserve: string; witness: string };

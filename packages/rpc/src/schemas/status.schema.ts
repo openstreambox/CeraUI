@@ -182,8 +182,9 @@ export const linkTelemetryEntrySchema = z.object({
 	iface: z.string(),
 	/**
 	 * The device interface this row's traffic belongs to, when it differs from
-	 * `iface`: a CLAT translator's row (`clat0`) names its modem (`wwan0`), the
-	 * id a per-device view such as the HUD joins on. Absent: `iface` itself.
+	 * `iface`: a CLAT translator's row (`clat0`) names its modem (`wwan0`), and
+	 * a claimed dongle's row (`dongle3`) names its veth (`dg3h`), the id a
+	 * per-device view such as the HUD joins on. Absent: `iface` itself.
 	 */
 	device_iface: z.string().optional(),
 	/**

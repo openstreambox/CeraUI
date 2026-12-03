@@ -19,6 +19,7 @@ import {
 	startClatTranslationPolling,
 } from "./clat-translation.ts";
 import {
+	getNetworkInterfaces,
 	isBondCandidate,
 	type NetworkInterface,
 	netIfBuildMsg,
@@ -581,6 +582,47 @@ test("a translated modem has one UI row and the parent's physical link identity"
 	} finally {
 		setBondIdentityResolverForTest(null);
 	}
+});
+
+test("a translated modem's row keeps the modem's own rates, which carry every path", () => {
+	setClatTranslationsForTest(
+		new Map([
+			[
+				"clat3",
+				{
+					parent: "wwan0",
+					tun: "clat3",
+					ipv4: "10.254.0.3",
+					generation: "activation",
+				},
+			],
+		]),
+	);
+	processIfconfigOutput(
+		[
+			"wwan0: flags=4305<UP,POINTOPOINT,RUNNING> mtu 1500\n",
+			"clat3: flags=4305<UP,POINTOPOINT,RUNNING> mtu 1480",
+			"        inet 10.254.0.3 netmask 255.255.255.255 destination 10.254.0.3",
+			"        TX packets 10 bytes 1000 (1.0 KB)",
+		].join("\n"),
+	);
+	// A native IPv6 stream on the modem: the modem's counters carry it, the
+	// translator's see only a trickle of IPv4.
+	const netif = getNetworkInterfaces();
+	Object.assign(netif.wwan0 as NetworkInterface, {
+		tx_bps: 4_200_000,
+		rx_bps: 310_000,
+	});
+	Object.assign(netif.clat3 as NetworkInterface, {
+		tx_bps: 8_000,
+		rx_bps: 2_000,
+	});
+	const wire = netIfBuildMsg();
+	expect(wire.wwan0).toMatchObject({
+		ip: "10.254.0.3",
+		tx_bps: 4_200_000,
+		rx_bps: 310_000,
+	});
 });
 
 test("publication rechecks the snapshot, unit and TUN instead of trusting the poll", async () => {

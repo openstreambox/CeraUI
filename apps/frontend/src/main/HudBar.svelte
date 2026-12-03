@@ -15,13 +15,12 @@ import TriangleAlertIcon from '@lucide/svelte/icons/triangle-alert';
 import WifiIcon from '@lucide/svelte/icons/wifi';
 import ZapIcon from '@lucide/svelte/icons/zap';
 import { untrack } from 'svelte';
-import Badge from '$lib/components/custom/Badge.svelte';
 import BondConstellation from '$lib/components/custom/BondConstellation.svelte';
 import BufferingIndicator from '$lib/components/custom/BufferingIndicator.svelte';
 import CarryingStatus from '$lib/components/custom/CarryingStatus.svelte';
 import LinkBadge from '$lib/components/custom/LinkBadge.svelte';
 import LinkIndicator from '$lib/components/custom/LinkIndicator.svelte';
-import LinkStandbyBadge from '$lib/components/custom/LinkStandbyBadge.svelte';
+import LinkRates from '$lib/components/custom/LinkRates.svelte';
 import * as Popover from '$lib/components/ui/popover';
 import * as Sheet from '$lib/components/ui/sheet';
 import { getStalenessState, type StalenessState } from '$lib/helpers/staleness';
@@ -708,7 +707,9 @@ $effect(() => {
 					<p class="text-muted-foreground/70 py-2 text-sm">{m["hud.noData"]()}</p>
 				{:else}
 					{#each hud.links as link (link.linkIndex)}
-						<div class={cn('flex items-center justify-between gap-3 border-b py-2', link.isStale && 'opacity-50')}>
+						<!-- Below sm the two rates take their own line under the name, so a long
+						     name keeps its words whole; from sm up the row is one line. -->
+						<div class={cn('grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 border-b py-2 sm:grid-cols-[minmax(0,1fr)_auto_auto]', link.isStale && 'opacity-50')} data-testid="hud-link-row" data-iface={link.id}>
 							<span class="flex min-w-0 items-center gap-2.5">
 								<span class="size-2.5 shrink-0 rounded-full" style:background-color={linkColor(link)} style:opacity={link.isConnected ? '1' : '0.4'}></span>
 								{#if link.type === 'wifi'}
@@ -718,16 +719,13 @@ $effect(() => {
 								{:else}
 									<RadioTowerIcon class="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
 								{/if}
-								<span class="min-w-0 font-medium" style:overflow-wrap="anywhere">{link.label}</span>
+								<span class="min-w-0 font-medium" style:overflow-wrap="anywhere" data-testid="hud-link-name">{link.label}</span>
 							</span>
-							<span class="flex shrink-0 items-center gap-3">
-								<!-- A link the sender keeps in reserve moves only keepalives and ACKs, so
-								     its rate rounds to "0 kbps"; say what it is doing instead. -->
-								{#if link.isStandby}
-									<LinkStandbyBadge iface={link.id} />
-								{:else}
-									<Badge variant="speed" kbps={link.throughputKbps} stale={link.isStale} />
-								{/if}
+							<!-- The interface's own rate, then the stream's rate or Standby. The
+							     interface rate is not gated on a stream, so a box that only relays
+							     or shares its links shows what they carry. -->
+							<LinkRates {link} class="col-span-2 row-start-2 justify-self-end sm:col-span-1 sm:col-start-2 sm:row-start-1" />
+							<span class="col-start-2 row-start-1 flex shrink-0 items-center gap-3 justify-self-end sm:col-start-3">
 								{#if link.type !== 'ethernet'}
 									{#if link.signal != null}
 										<span class="font-mono text-xs tabular-nums" style:color={linkColor(link)}>

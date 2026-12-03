@@ -1640,9 +1640,9 @@ describe("per-interface staleness threads onto one link, not its siblings", () =
 		expect(state.links.every((l) => !l.isStale)).toBe(true);
 	});
 
-	// A two-link run: the modem is registered but kept idle, so it
-	// moves the same few keepalive bytes every poll and its fingerprint stops
-	// changing, while the sender reports it every second.
+	// A two-link run: the modem is registered but kept idle and nothing else
+	// uses it, so it moves the same few keepalive bytes every poll and its
+	// fingerprint stops changing, while the sender reports it every second.
 	const reserveTelemetry = {
 		links: [
 			{
@@ -1681,6 +1681,29 @@ describe("per-interface staleness threads onto one link, not its siblings", () =
 		expect(
 			state.links.find((l) => l.id === "wlan0")?.isStandby,
 		).toBeUndefined();
+	});
+
+	it("carries the stream's own rate on each link while streaming", () => {
+		const state = deriveHudState(
+			makeSources({ linkTelemetry: reserveTelemetry }),
+			makeTimestamps(T0),
+			T0,
+		);
+		expect(state.links.find((l) => l.id === "wlan0")?.streamKbps).toBe(2663);
+		expect(state.links.find((l) => l.id === "wwan0")?.streamKbps).toBe(26);
+	});
+
+	it("carries no stream rate from a stale feed, an idle box or a lost connection", () => {
+		for (const sources of [
+			makeSources({
+				linkTelemetry: { ...reserveTelemetry, stale: true as const },
+			}),
+			makeSources({ linkTelemetry: reserveTelemetry, isStreaming: false }),
+			makeSources({ linkTelemetry: reserveTelemetry, isConnected: false }),
+		]) {
+			const state = deriveHudState(sources, makeTimestamps(T0), T0);
+			expect(state.links.every((l) => l.streamKbps === undefined)).toBe(true);
+		}
 	});
 
 	it("keeps the stale greying when the sender does not count the link as connected", () => {
