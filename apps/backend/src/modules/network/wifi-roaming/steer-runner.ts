@@ -47,9 +47,11 @@ export const LAST_READ_MS = 100;
 /** How long a move may wait for its one scan to show the target. */
 export const TARGET_WAIT_MS = 10_000;
 export const TARGET_READ_MS = 500;
+/** After a write NetworkManager refused, the next one waits this long. */
+export const REFUSED_WAIT_MS = 1_000;
 
 /** Clears the rounds ask for; those inside an operation go at once. */
-const BEHIND_HOTSPOT: ReadonlySet<RunnerRule> = new Set([
+const ROUND_CLEARS: ReadonlySet<RunnerRule> = new Set([
 	"drift",
 	"lifetime",
 	"partner-gone",
@@ -195,6 +197,8 @@ type Op = {
 	lock: string | null;
 	committedMs: number | null;
 	undo: Undo | null;
+	/** A refused clear is not sent again before then. */
+	undoAfterMs: number;
 	reading: boolean;
 };
 
@@ -727,6 +731,15 @@ export class SteerRunner {
 					rule === "sweep" && work.quiet;
 		};
 		if (working()) return "wifi-busy";
+		const tooSoon = () => {
+			const boot = this.deps.boottimeMs();
+			return (
+				ROUND_CLEARS.has(rule) &&
+				boot !== undefined &&
+				!this.deps.policy.spacing.allows(radio.id, "lock", boot)
+			);
+		};
+		if (tooSoon()) return "spacing";
 		const bound = await actuator.bind(radio.identity);
 		if (!bound.ok) return bound.reason;
 		if (bound.value.activeConnection !== conn) return "activation-changed";
@@ -741,7 +754,7 @@ export class SteerRunner {
 			)
 				? "attempt"
 				: // A hotspot command comes first on the radio it uses.
-					BEHIND_HOTSPOT.has(rule) &&
+					ROUND_CLEARS.has(rule) &&
 						this.deps.wifiWork().quiet &&
 						(await this.deps.reserved([radio]))
 					? "reserved"
@@ -772,6 +785,7 @@ export class SteerRunner {
 				if (this.busy) return "operation-open";
 				if (working()) return "wifi-busy";
 				if (last !== null) return last;
+				if (tooSoon()) return "spacing";
 				return this.deps.now() - readMs > LAST_READ_MS ? "reads-too-old" : null;
 			},
 			async () => {
@@ -869,6 +883,7 @@ export class SteerRunner {
 			lock: target,
 			committedMs: null,
 			undo: null,
+			undoAfterMs: 0,
 			reading: false,
 		};
 	}
@@ -1028,6 +1043,7 @@ export class SteerRunner {
 		op.undo = null;
 		op.write = null;
 		op.phase = "observe";
+		op.undoAfterMs = this.deps.now() + REFUSED_WAIT_MS;
 	}
 
 	private async confirm(op: Op): Promise<void> {
@@ -1066,9 +1082,12 @@ export class SteerRunner {
 		if ("clear" in j) await this.undo(op, j.clear, r.value);
 	}
 
-	/** The one clear inside an operation. */
+	/**
+	 * The one clear inside an operation. One that was refused changed nothing,
+	 * so a later look may ask for it again.
+	 */
 	private async undo(op: Op, cause: Undo, s: Sample): Promise<void> {
-		if (this.sealed !== null) return;
+		if (this.sealed !== null || this.deps.now() < op.undoAfterMs) return;
 		const sent = await this.deps.actuator.write(
 			op.station,
 			{ kind: "clear" },

@@ -13,8 +13,8 @@ import {
 import { FENCE_KEY, type Sample } from "./actuator-rules.ts";
 import type { RadioIdentity } from "./nm-actuator.ts";
 import type { Ending } from "./steer-operation.ts";
-import { REFUSED_WAIT_MS, SteerRestart } from "./steer-restart.ts";
-import type { RunnerRadio } from "./steer-runner.ts";
+import { SteerRestart } from "./steer-restart.ts";
+import { REFUSED_WAIT_MS, type RunnerRadio } from "./steer-runner.ts";
 
 afterEach(checkModels);
 
@@ -27,6 +27,7 @@ class Started {
 	readonly restart: SteerRestart;
 	log: string[] = [];
 	clears = 0;
+	waits = false;
 	clear = (radio: RunnerRadio): Promise<string | null> =>
 		this.r.runner.clearLeft(radio, "restart");
 
@@ -44,6 +45,7 @@ class Started {
 				this.clears += 1;
 				return this.clear(radio);
 			},
+			busy: () => r.runner.busy,
 			now: () => r.nm.now,
 			journal: (e) => this.log.push(`${e.radio} ${e.step}`),
 		});
@@ -210,6 +212,89 @@ describe("a start under steer", () => {
 		s.r.nm.clientOwner = clientOwner;
 		await s.run(2_000);
 		expect(s.closed()).toBeNull();
+	});
+
+	test("a fence goes beside no operation and no attempt of the pair, on a fresh read", async () => {
+		const fences = (s: Started) =>
+			s.writes("wlan0").filter((w) => w.startsWith("fence"));
+		// Nothing left behind, so both radios get a fence.
+		const s = start(new Rig());
+		const ops = s.r.runnerOps();
+		await s.restart.step();
+		expect(fences(s)).toEqual(["fence"]);
+
+		const open = start(new Rig());
+		open.restart.setRadios([open.r.row("wlan0"), open.r.row("wlan1")]);
+		open.r.runnerOps().set("wlan1", {});
+		await open.restart.step();
+		expect(fences(open)).toEqual([]);
+		open.r.runnerOps().clear();
+		await open.run(1_500);
+		expect(fences(open)).toEqual(["fence"]);
+		expect(ops.size).toBe(0);
+
+		// It begins after the wait for the box was over.
+		for (const [iface, waits] of [
+			["wlan1", true],
+			["wlan7", false],
+		] as const) {
+			const t = start(new Rig());
+			const other = t.r.nm.addWifi({
+				iface: "wlan7",
+				permMac: "02:11:22:33:44:77",
+				ifindex: 9,
+				aps: [Y],
+				at: Y,
+			});
+			const d = iface === "wlan1" ? t.r.r1 : other;
+			const { sample } = t.r.act;
+			t.r.act.sample = async (station) => {
+				t.r.act.sample = sample;
+				const read = await sample(station);
+				t.r.nm.startAttempt(d, Y);
+				return read;
+			};
+			await t.restart.step();
+			expect(fences(t)).toEqual(waits ? [] : ["fence"]);
+			t.r.nm.finishAttempt(d);
+			await t.run(1_500);
+			expect(fences(t)).toEqual(["fence"]);
+		}
+
+		for (const [ms, sent] of [
+			[100, 1],
+			[101, 0],
+		] as const) {
+			const t = start(new Rig());
+			const { clientStates } = t.r.act;
+			t.r.act.clientStates = async (box) => {
+				if (t.waits) t.r.nm.now += ms;
+				t.waits = false;
+				return clientStates(box);
+			};
+			const { sample } = t.r.act;
+			t.r.act.sample = async (station) => {
+				t.r.act.sample = sample;
+				t.waits = true;
+				return sample(station);
+			};
+			await t.restart.step();
+			expect(fences(t)).toHaveLength(sent);
+		}
+
+		const stopped = start(new Rig());
+		const { sample } = stopped.r.act;
+		stopped.r.act.sample = async (station) => {
+			const read = await sample(station);
+			const { clientStates } = stopped.r.act;
+			stopped.r.act.clientStates = async (box) => {
+				stopped.restart.stop();
+				return clientStates(box);
+			};
+			return read;
+		};
+		await stopped.restart.step();
+		expect(fences(stopped)).toEqual([]);
 	});
 
 	test("a request of the old backend that arrives after the clear or the fence fails", async () => {
