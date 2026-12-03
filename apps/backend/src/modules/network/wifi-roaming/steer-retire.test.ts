@@ -357,6 +357,48 @@ describe("switching off at run time", () => {
 		expect(FLAG_OFF_MS).toBe(40_000);
 	});
 
+	test("a shutdown in between leaves it two seconds, not the forty", async () => {
+		for (const known of [["wlan0", "wlan1"], []]) {
+			const r = await bothLocked();
+			r.nm.startAttempt(r.r0, O);
+			const s = flagOff(r, known);
+			await r.run(10_000);
+			expect(s.over).toBeNull();
+			const at = r.nm.now;
+			const stopped = s.retire.begin("stop", STOP_MS, known);
+			let after: number | null = null;
+			void stopped.then(() => {
+				after = r.nm.now - at;
+			});
+			await r.run(STOP_MS + 100);
+			expect(after as number | null).toBe(STOP_MS);
+			expect((await stopped).map((l) => l.radio).sort()).toEqual([
+				"wlan0",
+				"wlan1",
+			]);
+			// The first one ends with it, and nothing goes out any more.
+			expect(s.over).toBeLessThan(13_000);
+			r.nm.finishAttempt(r.r0);
+			const n = r.nm.reapplies.length;
+			await r.run(60_000);
+			expect(r.nm.reapplies).toHaveLength(n);
+		}
+	});
+
+	test("a second one neither starts it again nor gives it more time", async () => {
+		const r = await bothLocked();
+		r.nm.startAttempt(r.r0, O);
+		const s = flagOff(r);
+		await r.run(FLAG_OFF_MS - 5_000);
+		void s.retire.begin("flag-off", FLAG_OFF_MS, []);
+		await r.run(5_100);
+		expect(s.over).toBe(FLAG_OFF_MS);
+		expect(s.restartStops).toBe(1);
+		const n = r.nm.calls.length;
+		await r.run(FLAG_OFF_MS);
+		expect(r.nm.calls).toHaveLength(n);
+	});
+
 	test("an attempt that outlives it: listed, kept in the file, and cleared by the next start", async () => {
 		const r = await bothLocked();
 		r.nm.startAttempt(r.r0, O);
@@ -716,6 +758,29 @@ describe("once nothing may be sent any more", () => {
 		const n = r.nm.calls.filter((c) => c.member === "Reapply").length;
 		await r.run(60_000);
 		expect(r.nm.calls.filter((c) => c.member === "Reapply")).toHaveLength(n);
+	});
+});
+
+describe("a fence on its way to the send", () => {
+	test("is held back once nothing may be sent any more", async () => {
+		const r = new Rig(O, Y);
+		r.nm.beforeEach = (m) => {
+			if (m.member === "Reapply" && m.path === r.r0.path)
+				r.nm.holdReapplies = true;
+		};
+		await r.offer(r.intent("hold", "lock", "wlan0", O));
+		r.nm.holdReapplies = false;
+		let fencing = false;
+		r.nm.afterEach = (m) => {
+			if (m.member !== "Reapply") return;
+			expect(m.path).toBe(r.counter.path);
+			fencing = true;
+			r.runner.seal("stop");
+		};
+		r.nm.beforeEach = null;
+		await r.run(60_000);
+		expect(fencing).toBe(true);
+		expect(r.last("fence")).toBeUndefined();
 	});
 });
 

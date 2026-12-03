@@ -21,6 +21,8 @@
  * closes the sender client, writes a final "stopped" status and drains the
  * journal. At `steer` it takes our locks off within that time, and the final
  * status names those that stayed. After that deadline nothing more is written.
+ * Switched off at run time, the locks come off first, for up to 40 s; a
+ * `stop()` meanwhile cuts that short.
  */
 
 import {
@@ -233,6 +235,8 @@ export type ObserverRuntime = Readonly<{
 	/** One round now; rounds never overlap (a call during one joins it). */
 	round(): Promise<void>;
 	stop(): Promise<void>;
+	/** Switched off while running: our locks come off without haste, then stop. */
+	flagOff(): Promise<void>;
 	status(): ObserverStatus | null;
 	/** A line of the level that moves radios, for the journal. */
 	note(line: Readonly<Record<string, unknown>>): void;
@@ -255,6 +259,8 @@ export function createObserverRuntime(deps: RuntimeDeps): ObserverRuntime {
 	const observer = new RoamingObserver();
 	const startedAt = deps.now();
 	let stopped = false;
+	let stopping: Promise<void> | null = null;
+	let offing: Promise<void> | null = null;
 	/** Set when the stop deadline passed: nothing is written after it. */
 	let sealed = false;
 	let inFlight: Promise<void> | null = null;
@@ -384,44 +390,59 @@ export function createObserverRuntime(deps: RuntimeDeps): ObserverRuntime {
 			});
 	}, LOSS_TICK_MS);
 
+	const retire = (why: "stop" | "flag-off") =>
+		deps.steer?.stop(why).catch((error: unknown) => {
+			logger.warn(`wifi-roaming: steering did not stop cleanly: ${error}`);
+		});
+
+	const end = async () => {
+		stopped = true;
+		const retired = retire("stop");
+		deps.clearInterval(handle);
+		deps.clearInterval(lossHandle);
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const deadline = new Promise<void>((resolve) => {
+			timer = setTimeout(resolve, STOP_DEADLINE_MS);
+		});
+		try {
+			await Promise.race([
+				(async () => {
+					await inFlight;
+					deps.sender.close();
+					// Losses that ended since the last round, including one a tick
+					// in flight finishes now, still reach the journal.
+					await deps.loss.settled();
+					for (const event of deps.loss.drain()) journal(JSON.stringify(event));
+					await retired;
+					await writeStatus("stopped");
+					await journalTail;
+				})(),
+				deadline,
+			]);
+		} finally {
+			sealed = true;
+			deps.io.seal?.();
+			clearTimeout(timer);
+			deps.sender.close();
+		}
+	};
+	const stop = () => {
+		stopping ??= end();
+		return stopping;
+	};
+
 	return {
 		round,
 		status: () => observer.status(),
 		note: (line) => journal(JSON.stringify({ at: deps.now(), ...line })),
-		async stop() {
-			if (stopped) return;
-			stopped = true;
-			const retired = deps.steer?.stop().catch((error: unknown) => {
-				logger.warn(`wifi-roaming: steering did not stop cleanly: ${error}`);
-			});
-			deps.clearInterval(handle);
-			deps.clearInterval(lossHandle);
-			let timer: ReturnType<typeof setTimeout> | undefined;
-			const deadline = new Promise<void>((resolve) => {
-				timer = setTimeout(resolve, STOP_DEADLINE_MS);
-			});
-			try {
-				await Promise.race([
-					(async () => {
-						await inFlight;
-						deps.sender.close();
-						// Losses that ended since the last round, including one a tick
-						// in flight finishes now, still reach the journal.
-						await deps.loss.settled();
-						for (const event of deps.loss.drain())
-							journal(JSON.stringify(event));
-						await retired;
-						await writeStatus("stopped");
-						await journalTail;
-					})(),
-					deadline,
-				]);
-			} finally {
-				sealed = true;
-				deps.io.seal?.();
-				clearTimeout(timer);
-				deps.sender.close();
-			}
+		stop,
+		flagOff() {
+			// The rounds go on meanwhile: the status shows what is left.
+			offing ??= (async () => {
+				await retire("flag-off");
+				await stop();
+			})();
+			return offing;
 		},
 	};
 }
@@ -504,6 +525,19 @@ export async function initWifiRoaming(
 			? "wifi-roaming: started (level steer, moves and locks radios)"
 			: "wifi-roaming: observer started (level observe, acts on nothing)",
 	);
+}
+
+/**
+ * The level was set to off in a running backend. A lock of ours comes off once
+ * its radio is not in an attempt, for up to 40 s; nothing else is touched. A
+ * no-op when nothing runs, and when it is on its way already.
+ */
+export async function turnOffWifiRoaming(): Promise<void> {
+	const runtime = current;
+	if (runtime === null) return;
+	logger.info("wifi-roaming: switched off");
+	await runtime.flagOff();
+	if (current === runtime) current = null;
 }
 
 /** Stop the observer and drain its round in flight; a no-op when off. */

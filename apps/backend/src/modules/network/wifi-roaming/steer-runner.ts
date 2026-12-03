@@ -961,7 +961,12 @@ export class SteerRunner {
 		const now = this.deps.now();
 		const since = op.fences.length === 0 ? op.sentMs : op.fencedMs;
 		if (now - since < REPLY_MS || this.sealed !== null) return;
-		const sent = await this.deps.actuator.fence(op.station, "timeout", a);
+		const sent = await this.deps.actuator.fence(
+			op.station,
+			"timeout",
+			a,
+			() => this.sealed === null && this.open(op),
+		);
 		if (!sent.ok) return;
 		op.fences.push(sent.fence);
 		op.fencedMs = now;
