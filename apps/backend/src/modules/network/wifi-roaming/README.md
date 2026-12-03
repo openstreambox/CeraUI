@@ -161,11 +161,89 @@ the file writes nothing), and a late sender connection is closed unread. A
 file operation the kernel already has can still complete after the deadline;
 nothing after it runs.
 
+## The actuator (not loaded yet)
+
+The `steer` level will need one way to keep a radio on an access point. Stock
+NetworkManager refuses a BSSID change on a live station; a patched build
+accepts one through stock `Reapply` and passes it to the Wi-Fi client. The
+actuator is two files:
+
+- **`actuator-rules.ts`**, pure rules that talk to nothing:
+  - the wire: a write changes only `802-11-wireless.bssid` and a marker in
+    `user.data` (`v1:<instance>:<seq>:<BSSID or none>`); a fence changes only
+    its nonce; every `Reapply` carries the version id read with the settings
+    (never 0, never an empty connection) and only `PRESERVE_EXTERNAL_IP`;
+  - settlement: a station sample is five reads in order (the kernel's
+    station table, the applied connection, the client's `State` and its
+    network's `bssid`, the applied connection again, the station table
+    again). It is settled only on one authorized association that did not
+    change between the two kernel reads, with both applied reads on one
+    version. An applied lock the client does not hold is a mismatch;
+  - admission: a lock names where the radio is; a move goes only from the
+    caller's origin and only from an unlocked radio or a lock this instance
+    owns; a clear only of an owned lock. An operator's lock is never touched;
+  - provenance: before each write the actuator ticks a dummy counter
+    connection and reads its version id P. NetworkManager hands out version
+    ids from one counter, so a write whose marker reads back at P + 1 is
+    proven, as is one where every id in between is held by another active
+    connection. Anything else is ambiguous. A timeout fence takes its own
+    tick and its own nonce on every retry, and is proven only against its
+    own tick;
+  - the owned file (`/run/ceralive/wifi-roaming/owned.json`, 0600) is bound
+    to NetworkManager's unique name, process start and boot id, so a record
+    from an earlier instance owns nothing.
+- **`nm-actuator.ts`**, the only file that makes calls: `GetNameOwner` and
+  `GetConnectionUnixProcessID` on the bus (every other call goes to a unique
+  name, so a call meant for a restarted daemon fails at the bus),
+  NetworkManager's `GetDevices`, property reads, `GetAppliedConnection(0)`
+  (no secrets), `RequestScan` with one SSID at most every 8 s per radio and
+  `Reapply`; the Wi-Fi client's properties only (to bind: `Interfaces`,
+  `Ifname`, `Networks`, `CurrentNetwork`; then `State`, `Scanning` and a
+  network's `Properties`); and `iw dev <radio> station dump`, held to those
+  exact arguments by the actuator's own guard test. It binds one activation
+  by sysfs ifindex, permanent MAC, active connection and the client's one
+  network, which must be its current network or, after a link loss under a
+  kept activation, no current network at all (so an owned lock can still be
+  cleared), and the same before and after that read. With no current network
+  the bind cannot tell NetworkManager's network from a sole replacement; the
+  sample's mismatch and the confirmation's takeover rules still apply to it.
+  A reconnect of the bus connection ends every binding, reads included,
+  until the next bind reads NetworkManager's instance again. It refuses a
+  second BSSID write on a radio until the first one's outcome has been read,
+  or a live read shows that activation or the client network it was meant
+  for gone (`release`). `Reapply` is a compare-and-swap on the version it
+  read, so a write still queued and the next one cannot both commit on one
+  version. Fences are outside that barrier: each is a compare-and-swap on
+  the version it read, so at most one of them and the request commits. The
+  send step runs the caller's re-check and the `Reapply` without awaiting in
+  between. A tick counts only when the counter's next read shows the same
+  activation and that tick's marker. A later `Reapply` of the counter that
+  keeps the marker would also pass; its id was still issued before the send,
+  which is all the proof needs from P. Owned-file updates, and the read of
+  the file for a new NetworkManager instance, run one at a time.
+
+It runs only on the fork's `network-manager` package (`+ceralive.N`, read
+from dpkg's status, held or not, because the bus `Version` is upstream's
+only) when the daemon reports the same upstream version, runs the package's
+binary (its `/proc/<pid>/exe` is exactly `/usr/sbin/NetworkManager`, not
+marked deleted) and the counter connection is active. A wrong-version probe tells the builds apart without changing
+anything: stock answers `IncompatibleConnection`, the patched build
+`VersionIdMismatch`.
+
+Tests: `actuator-rules.test.ts` checks the rules on their own;
+`nm-actuator.test.ts` runs the actuator against a model of the patched
+daemon (`src/tests/helpers/nm-v1-model.ts`) with restarts, a bus that reuses
+a name, self-roams, other writers, failed activations, lost and dropped
+replies and fence retries. `src/tests/wifi-roaming-actuator-guards.test.ts`
+holds the actuator to the calls above and the rules to no calls at all, with
+an injected change for each rule. An end-to-end run against two simulated
+radios waits for the patched packages.
+
 ## Guards
 
-`src/tests/wifi-roaming-observe-guards.test.ts` checks every file here,
-nested ones and every script kind included, in every literal and import
-style:
+`src/tests/wifi-roaming-observe-guards.test.ts` checks every file here but
+the actuator, nested ones and every script kind included, in every literal
+and import style:
 - no command word that changes a radio, a profile or the network;
 - no NetworkManager or Wi-Fi client member, sender control, exec or lock;
 - no secret;
@@ -181,5 +259,5 @@ not reference this module, and only `main.ts` loads it.
 ## Tests
 
 ```sh
-bun test apps/backend/src/modules/network/wifi-roaming/ apps/backend/src/tests/wifi-roaming-observe-guards.test.ts apps/backend/src/tests/wifi-roaming-observe-boot.test.ts
+bun test apps/backend/src/modules/network/wifi-roaming/ apps/backend/src/tests/wifi-roaming-observe-guards.test.ts apps/backend/src/tests/wifi-roaming-observe-boot.test.ts apps/backend/src/tests/wifi-roaming-actuator-guards.test.ts
 ```
