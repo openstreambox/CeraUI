@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { MARK_READ_MS, type MarkPort, markFirst } from "./steer-mark-first.ts";
+import {
+	MARK_LIST_MS,
+	MARK_READ_MS,
+	type MarkPort,
+	markFirst,
+} from "./steer-mark-first.ts";
 import {
 	type PlannedBaseline,
 	RECEIPT_MAX_MS,
@@ -118,6 +123,23 @@ describe("taking the link out first", () => {
 			expect(w.log.at(-1)).toBe("cancel");
 			expect(w.log.some((l) => l.startsWith("receipt"))).toBe(false);
 		}
+	});
+
+	test("with no list written without the link it goes back", async () => {
+		const { result, w } = await run(() => {});
+		expect(result).toEqual({ ok: false, why: "no-withdrawal" });
+		expect(w.now).toBe(1_000 + MARK_LIST_MS);
+		expect(w.log.at(-1)).toBe("cancel");
+	});
+
+	test("a list just in time has its own five seconds", async () => {
+		const late = MARK_LIST_MS / MARK_READ_MS - 1;
+		const { result } = await run((n, w) => {
+			if (n === late)
+				w.state = { ...marked("not-out"), withdrawal: "out" } as State;
+			if (n === late + 10) w.state = marked("withdrawn");
+		});
+		expect(result.ok).toBe(true);
 	});
 
 	test("a given-up move puts the link back, even with a good report there", async () => {
