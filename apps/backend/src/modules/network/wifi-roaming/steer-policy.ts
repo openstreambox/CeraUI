@@ -54,6 +54,8 @@ export type SteerRadio = Readonly<{
 	net: string;
 	network: SteerNetwork;
 	steerable: boolean;
+	/** A hotspot uses its phy or is set up on it, or that is not known. */
+	hotspot: boolean;
 	/** `fixed`: locked by somebody else, or by a write nobody can prove. */
 	lock: "free" | "owned" | "fixed";
 	lockBssid: string | null;
@@ -158,7 +160,7 @@ export class SteerPolicy {
 		const scans: string[] = [];
 		const notes: SteerNote[] = [];
 		const nets = [...new Set(radios.map((r) => r.net))].sort();
-		for (const r of radios) this.follow(r, radios, now);
+		for (const r of radios) this.follow(r, radios, now, !world.repairsOpen);
 		// A hold ends at the sighting, whether or not a move is ready just then:
 		// by the time one is, the sighting may be too old.
 		for (const r of radios)
@@ -210,10 +212,11 @@ export class SteerPolicy {
 	}
 
 	/** A clear of `radio` was confirmed. */
-	cleared(radio: string, rule: string, now: number): void {
+	cleared(radio: string, now: number): void {
 		const r = this.records.get(radio);
 		if (r === undefined) return;
-		if (rule === "lifetime") r.clearedAt = now;
+		// Whatever took it off: a lock that faded is not set again at once.
+		if (r.fadedAt !== null) r.clearedAt = now;
 		r.fadedAt = null;
 		r.weakSince = null;
 		r.deadSince = null;
@@ -239,6 +242,7 @@ export class SteerPolicy {
 		r: SteerRadio,
 		radios: readonly SteerRadio[],
 		now: number,
+		open: boolean,
 	): void {
 		let rec = this.records.get(r.id);
 		if (rec === undefined || rec.conn !== r.conn) {
@@ -261,7 +265,9 @@ export class SteerPolicy {
 		// Once the dwell is over, only a move or a clear ends the lifetime.
 		if (rec.weakSince !== null && now - rec.weakSince >= LET_GO_DWELL_MS)
 			rec.fadedAt ??= now;
-		if (r.lock !== "owned") rec.fadedAt = null;
+		// A move under way that nobody has proven yet ends no lifetime.
+		if (r.lock === "free" && rec.fadedAt !== null) rec.clearedAt = now;
+		if (r.lock === "free" || (r.lock === "fixed" && !open)) rec.fadedAt = null;
 		const partner = radios.some(
 			(o) =>
 				o.id !== r.id && o.net === r.net && (o.steerable || o.lock === "fixed"),
@@ -281,7 +287,10 @@ export class SteerPolicy {
 	/** Clears, which go whatever the stream does. */
 	private repair(w: SteerWorld): SteerIntent | null {
 		if (!w.repairsOpen) return null;
-		const owned = w.radios.filter((r) => r.lock === "owned");
+		// A hotspot command comes first on the radio it uses.
+		const owned = w.radios.filter(
+			(r) => r.lock === "owned" && !(r.hotspot && w.wifiBusy),
+		);
 		const clear = (
 			rule: SteerRule,
 			due: (r: SteerRadio) => boolean,

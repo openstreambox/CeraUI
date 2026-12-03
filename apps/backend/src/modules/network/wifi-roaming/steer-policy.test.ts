@@ -57,6 +57,7 @@ const radio = (
 	net: "venue/psk",
 	network: NET,
 	steerable: true,
+	hotspot: false,
 	lock: "free",
 	lockBssid: null,
 	at,
@@ -312,8 +313,16 @@ describe("split and hold", () => {
 		test("not for a lock given up for a fading signal", () => {
 			const p = new SteerPolicy();
 			const r = apart();
-			p.decide(world(r, { stream: "idle", steeringOpen: false }));
-			p.cleared("a", "lifetime", NOW);
+			const fading = locked("a", X, { signalDbm: -80 });
+			for (const ms of [6_000, 0])
+				p.decide(
+					world([fading, locked("b", Y)], {
+						now: NOW - ms,
+						stream: "idle",
+						steeringOpen: false,
+					}),
+				);
+			p.cleared("a", NOW);
 			const d = p.decide(world(r, { stream: "idle" }));
 			expect([d.intent, d.scans]).toEqual([null, []]);
 		});
@@ -526,7 +535,7 @@ describe("let go (G22)", () => {
 			).intent;
 			if (i?.rule === "lifetime") {
 				clearedAt = s;
-				p.cleared("a", "lifetime", now);
+				p.cleared("a", now);
 			} else if (i?.rule === "hold") lockedAt = s;
 		}
 		// The drop at 10 s reads as a fall long enough for the 5 s dwell.
@@ -636,7 +645,7 @@ describe("let go (G22)", () => {
 		run(p, stuck(), 5);
 		const i = run(p, stuck(), 0, NOW + 35_000);
 		if (!i) throw new Error("no clear");
-		p.cleared("a", "lifetime", NOW + 36_000);
+		p.cleared("a", NOW + 36_000);
 		const free = (dbm: number | null) => [
 			radio("a", X, { signalDbm: dbm, aps: seen(NOW, { [X]: 80 }) }),
 			locked("b", Y),
@@ -645,6 +654,63 @@ describe("let go (G22)", () => {
 		expect(run(p, free(-70), 0, NOW + 96_000)).toBeNull();
 		expect(run(p, free(null), 0, NOW + 97_000)).toBeNull();
 		expect(run(p, free(-69), 0, NOW + 98_000)).toMatchObject({ op: "lock" });
+	});
+	test("a let-go that is cancelled counts as that clear (G22)", () => {
+		const free = later([radio("a", X, { signalDbm: -50 }), locked("b", Y)], 0);
+		const at = (ms: number) => later(free, NOW + ms);
+		for (const seenFirst of [true, false]) {
+			const p = new SteerPolicy();
+			run(p, stuck(), 8);
+			if (seenFirst)
+				p.decide(world(at(9_000), { now: NOW + 9_000, repairsOpen: false }));
+			p.cleared("a", NOW + 9_000);
+			expect(run(p, at(9_000), 59, NOW + 9_000)).toBeNull();
+			expect(run(p, at(69_000), 0, NOW + 69_000)).toMatchObject({ op: "lock" });
+		}
+	});
+	test("a clear of a lock that had not faded costs no minute", () => {
+		const p = new SteerPolicy();
+		const strong = [locked("a", X), locked("b", Y)];
+		run(p, strong, 8);
+		p.cleared("a", NOW + 9_000);
+		const free = later([radio("a", X), locked("b", Y)], NOW + 10_000);
+		expect(run(p, free, 0, NOW + 10_000)).toMatchObject({ op: "lock" });
+	});
+	test("a move that nobody has proven yet ends no lifetime", () => {
+		for (const [open, rule] of [
+			[true, "lifetime"],
+			[false, undefined],
+		] as const) {
+			const p = new SteerPolicy();
+			run(p, stuck(), 8);
+			const [a, b] = stuck() as [SteerRadio, SteerRadio];
+			const now = NOW + 9_000;
+			p.decide(
+				world(later([{ ...a, lock: "fixed" }, b], now), {
+					now,
+					repairsOpen: !open,
+				}),
+			);
+			expect(run(p, stuck(), 0, NOW + 35_000)?.rule).toBe(rule);
+		}
+	});
+	test("a clear that is due waits behind a hotspot command on its radio (G24)", () => {
+		const p = new SteerPolicy();
+		run(p, stuck(), 5);
+		const now = NOW + 35_000;
+		const [a, b] = later(stuck(), now) as [SteerRadio, SteerRadio];
+		const here = { ...a, steerable: false, hotspot: true };
+		const busy = { now, wifiBusy: true };
+		expect(p.decide(world([here, b], busy)).intent).toBeNull();
+		expect(p.decide(world([here, b], { now })).intent).toMatchObject({
+			rule: "lifetime",
+			radio: "a",
+		});
+		// On any other radio it goes, whatever somebody does on Wi-Fi.
+		expect(p.decide(world([a, b], busy)).intent).toMatchObject({
+			rule: "lifetime",
+			radio: "a",
+		});
 	});
 	test("a new activation starts with a clean record", () => {
 		const p = new SteerPolicy();
@@ -977,9 +1043,15 @@ describe("rescue (G16a, G48)", () => {
 						dead(locked(blindId, X, blind(at(s)))),
 						dead(locked(seeingId, X, b)),
 					);
-				for (let s = 0; s < 10; s++)
+				for (let s = 0; s < 25; s++)
 					expect(after(p, s, ...pair(s, blind(at(s))))).toBeNull();
-				expect(after(p, 10, ...pair(10, sees(at(10))))).toMatchObject({
+				// Due in this very round: without a candidate it goes out.
+				const alone = new SteerPolicy();
+				for (let s = 0; s < 25; s++) after(alone, s, ...pair(s, blind(at(s))));
+				expect(after(alone, 25, ...pair(25, blind(at(25))))).toMatchObject({
+					op: "clear",
+				});
+				expect(after(p, 25, ...pair(25, sees(at(25))))).toMatchObject({
 					rule: "rescue",
 					op: "move",
 					radio: seeingId,

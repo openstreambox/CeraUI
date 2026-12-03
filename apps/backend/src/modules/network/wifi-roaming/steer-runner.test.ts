@@ -771,11 +771,11 @@ describe("a lost link", () => {
 });
 
 describe("clears", () => {
-	test("are recorded as such: no pair is kept, the box's spacing runs, the policy hears why", async () => {
+	test("are recorded as such: no pair is kept, the box's spacing runs, the policy hears of it", async () => {
 		const told: unknown[] = [];
 		for (const lost of [false, true]) {
 			const r = await readyToMove();
-			r.policy.cleared = (id, rule) => void told.push([id, rule]);
+			r.policy.cleared = (id) => void told.push(id);
 			if (lost) {
 				r.nm.linkLoss(r.r1);
 				await r.look("wlan1");
@@ -787,10 +787,7 @@ describe("clears", () => {
 			expect(r.owned("wlan1")).toBe(false);
 			expect(r.last("ended")?.from?.bssid ?? null).toBe(lost ? null : Y);
 		}
-		expect(told).toEqual([
-			["wlan1", "sweep"],
-			["wlan1", "link-loss"],
-		]);
+		expect(told).toEqual(["wlan1", "wlan1"]);
 	});
 
 	test("wait for the radio's own attempt, and go out once", async () => {

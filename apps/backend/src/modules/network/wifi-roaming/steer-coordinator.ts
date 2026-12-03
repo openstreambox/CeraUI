@@ -730,6 +730,7 @@ export class SteerCoordinator {
 				channel: net.channel,
 			},
 			steerable: unsteerable === null,
+			hotspot: unsteerable?.startsWith("hotspot") ?? false,
 			lock:
 				this.gate.marked(id) || c.mismatch
 					? "fixed"

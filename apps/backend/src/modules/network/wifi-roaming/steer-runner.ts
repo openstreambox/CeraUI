@@ -48,6 +48,15 @@ export const LAST_READ_MS = 100;
 export const TARGET_WAIT_MS = 10_000;
 export const TARGET_READ_MS = 500;
 
+/** Clears the rounds ask for; those inside an operation go at once. */
+const BEHIND_HOTSPOT: ReadonlySet<RunnerRule> = new Set([
+	"drift",
+	"lifetime",
+	"partner-gone",
+	"rescue",
+	"sweep",
+]);
+
 /** A receipt refused for these is tried again with the link out of the bond. */
 const MARK_FIRST_AFTER: ReadonlySet<ReceiptRefusal> = new Set([
 	"settled",
@@ -730,7 +739,12 @@ export class SteerRunner {
 				ATTEMPT_STATES.has(states.get(r.identity.ifname) ?? ""),
 			)
 				? "attempt"
-				: null;
+				: // A hotspot command comes first on the radio it uses.
+					BEHIND_HOTSPOT.has(rule) &&
+						this.deps.wifiWork().quiet &&
+						(await this.deps.reserved([radio]))
+					? "reserved"
+					: null;
 		};
 		const attempt = await attempts();
 		if (attempt !== null) return attempt;
@@ -1105,7 +1119,7 @@ export class SteerRunner {
 		const { policy, marks } = this.deps;
 		const boot = this.deps.boottimeMs();
 		if (boot !== undefined) {
-			if (ending === "cleared") policy.cleared(op.radio.id, op.rule, boot);
+			if (ending === "cleared") policy.cleared(op.radio.id, boot);
 			if (ending === "settled" && op.kind === "move")
 				policy.moved(op.radio.id, boot);
 		}
