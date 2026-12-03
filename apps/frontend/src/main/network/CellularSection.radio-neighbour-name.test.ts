@@ -36,7 +36,7 @@ test("radio health identifies an isolated neighbour by the Cellular row title", 
 			{
 				id: "1000",
 				band: absent,
-				transmitting: "unknown",
+				transmitting: "yes",
 				source: "tx_bytes",
 				capturedAt: at,
 			},
