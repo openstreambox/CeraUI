@@ -82,7 +82,9 @@ export class Rig {
 	fence: (b: FenceBasis) => SendRefusal | null = () => null;
 	fences: FenceBasis[] = [];
 	refreshes = 0;
-	onRefresh: () => void = () => {};
+	/** Whether the sender had a new sample when it was asked. */
+	sampleNew = true;
+	onRefresh: () => void = () => undefined;
 	readonly gate = new SteerGate();
 	restart: Pick<SteerRestart, "closed" | "ended"> | null = null;
 	closed: GateWhy | null = null;
@@ -169,6 +171,7 @@ export class Rig {
 				refresh: async () => {
 					this.refreshes += 1;
 					this.onRefresh();
+					return this.sampleNew;
 				},
 				fence: (b) => {
 					this.fences.push(b);

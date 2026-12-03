@@ -1101,6 +1101,42 @@ describe("the last check before the send", () => {
 		}
 	});
 
+	test("a target that fails another radio on the way is not moved to", async () => {
+		const failed = (r: Rig) =>
+			r.policy.holds.evidence(
+				"net",
+				X,
+				{ association: "a", kind: "dead" },
+				r.nm.now,
+			);
+		const early = await readyToMove();
+		failed(early);
+		const before = early.nm.reapplies.length;
+		await early.offer(moveOf(early));
+		expect(early.why()).toEqual(["target-held"]);
+		// Seen right away: not even a tick.
+		expect(early.nm.reapplies).toHaveLength(before);
+		// And after that look, up to the send itself.
+		const late = await readyToMove();
+		late.reserved = async () => {
+			failed(late);
+			return false;
+		};
+		await late.offer(moveOf(late));
+		expect(late.why()).toEqual(["target-held"]);
+		expect(late.writes("wlan0")).toEqual([]);
+		// Another access point's failure is none of its business.
+		const other = await readyToMove();
+		other.policy.holds.evidence(
+			"net",
+			Y,
+			{ association: "a", kind: "dead" },
+			other.nm.now,
+		);
+		await other.offer(moveOf(other));
+		expect(other.writes("wlan0")).toEqual([X]);
+	});
+
 	test("a hotspot seen by the last look, or a look that failed, sends nothing", async () => {
 		const r = await readyToMove();
 		r.reserved = async () => true;
@@ -1322,6 +1358,29 @@ describe("what a request stands on", () => {
 		gone.receipt = { ok: false, reason: "first-minute" };
 		await gone.offer(moveOf(gone));
 		expect(gone.refreshes).toBe(0);
+	});
+
+	test("with no new sample nothing goes out, and no link is taken out", async () => {
+		for (const [rule, path] of [
+			["split", "in-bond"],
+			["split", "mark-first"],
+			["rescue", "in-bond"],
+			["probe", "in-bond"],
+		] as const) {
+			const r = await streaming();
+			r.path = path;
+			r.sampleNew = false;
+			await r.offer(
+				r.intent(rule, "move", "wlan0", X, {
+					dead: {} as never,
+					outage: {} as never,
+					...(rule === "probe" ? { partner: "wlan1" } : {}),
+				}),
+			);
+			expect(r.why()).toEqual(["report-old"]);
+			expect(r.nm.reapplies.filter((x) => x.device === r.r0.path)).toEqual([]);
+			expect(r.marks.log).toEqual([]);
+		}
 	});
 
 	test("mark first: kept through the move, and released when it ended", async () => {

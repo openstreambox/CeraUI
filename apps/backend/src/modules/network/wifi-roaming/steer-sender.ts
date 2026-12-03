@@ -27,8 +27,10 @@ import {
 	type Trigger,
 } from "./steer-receipt.ts";
 
-/** Before a send the sender is asked until its sample is at most this old. */
+/** At the send the sender's sample is at most this old. */
 export const FENCE_SAMPLE_MS = 400;
+/** Before it the sender is asked for one this new: the reads need the rest. */
+export const REFRESH_SAMPLE_MS = 200;
 /** It samples once a second; give up a little later. */
 export const FENCE_WAIT_MS = 1_300;
 export const FENCE_POLL_MS = 100;
@@ -60,7 +62,11 @@ export type FenceBasis =
 			mover: string;
 	  }>;
 
-export type SendRefusal = FenceRefusal | "stream-started" | "stream-changed";
+export type SendRefusal =
+	| FenceRefusal
+	| "stream-started"
+	| "stream-changed"
+	| "report-old";
 
 export interface SteerSenderDeps {
 	readonly now: () => number | undefined;
@@ -115,23 +121,23 @@ export class SteerSender {
 		return findReceipt(this.history, want);
 	}
 
-	/** Wait for a sample new enough that a healthy link passes the fence. */
-	async refresh(): Promise<void> {
+	/** Wait for a sample new enough for the send; whether one came. */
+	async refresh(): Promise<boolean> {
 		const start = this.deps.now();
-		if (start === undefined) return;
+		if (start === undefined) return false;
 		for (;;) {
 			await this.deps.poll();
 			const now = this.deps.now();
-			const sampled = this.history.newest?.sampledMs;
-			if (now === undefined || now - start >= FENCE_WAIT_MS) return;
-			if (
-				sampled !== undefined &&
-				sampled <= now &&
-				now - sampled <= FENCE_SAMPLE_MS
-			)
-				return;
+			if (now === undefined) return false;
+			if (this.newer(now, REFRESH_SAMPLE_MS)) return true;
+			if (now - start >= FENCE_WAIT_MS) return false;
 			await this.deps.wait(FENCE_POLL_MS);
 		}
+	}
+
+	private newer(now: number, ms: number): boolean {
+		const sampled = this.history.newest?.sampledMs;
+		return sampled !== undefined && sampled <= now && now - sampled <= ms;
 	}
 
 	/** The send fence: synchronous, on what is known this instant. */
@@ -145,6 +151,16 @@ export class SteerSender {
 				: null;
 		if (stream.state === "idle" || stream.epoch !== basis.epoch)
 			return "stream-changed";
+		return (
+			this.refused(basis, now) ??
+			(this.newer(now, FENCE_SAMPLE_MS) ? null : "report-old")
+		);
+	}
+
+	private refused(
+		basis: Exclude<FenceBasis, { kind: "idle" }>,
+		now: number,
+	): FenceRefusal | null {
 		const newest = this.history.newest;
 		const lists = this.lists();
 		switch (basis.kind) {
