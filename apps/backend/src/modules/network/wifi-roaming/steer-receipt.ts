@@ -354,11 +354,7 @@ function medianRate(reports: readonly SteerReport[]): number | null {
 	const end = reports.at(-1);
 	const first = reports[0];
 	if (end === undefined || first === undefined) return null;
-	if (
-		end.sampledMs - first.sampledMs <
-		RATE_MEDIAN_MS - SAMPLE_PERIOD_MS - SAMPLE_JITTER_MS
-	)
-		return null;
+	if (end.sampledMs - first.sampledMs < RATE_MEDIAN_MS) return null;
 	const recent = reports.filter(
 		(r) => end.sampledMs - r.sampledMs <= RATE_MEDIAN_MS,
 	);
