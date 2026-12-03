@@ -37,9 +37,10 @@
  *    that clamped the request reports `readback_mismatch` rather than success.
  */
 
-import type {
-	FiveGPreference,
-	SetFiveGPreferenceOutput,
+import {
+	type FiveGPreference,
+	networkTypeChangeRestartsModem,
+	type SetFiveGPreferenceOutput,
 } from "@ceraui/rpc/schemas";
 import { logger } from "../../helpers/logger.ts";
 import { IMPLEMENTED_MODEM_CAPABILITY_MODULES } from "./capability-evidence.ts";
@@ -168,6 +169,12 @@ async function applyFiveGPreferenceLocked(
 	const modem = id === undefined ? undefined : getModem(id);
 	if (id === undefined || modem === undefined) {
 		return { success: false, error: "unknown_modem" };
+	}
+	// This writes the same allowed modes as the network-type selector, and on a
+	// modem whose firmware hangs on that write only the selector's restart path
+	// may make it.
+	if (networkTypeChangeRestartsModem(modem.model, modem.firmware)) {
+		return { success: false, error: "not_offered" };
 	}
 
 	// The catalog check runs on a PURE read, before a lease is taken and before
