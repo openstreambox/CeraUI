@@ -88,11 +88,11 @@ the APN the database lists for the SIM's own network itself: the profile stays
 on Automatic APN, NetworkManager's own lookup is turned off for it, and the
 modem dialog says beside the switch which APN Automatic APN uses and that it
 comes from the provider database. Saving the dialog with Automatic APN on keeps
-that APN; turning Automatic APN off shows it in the APN field to change. When
-the database lists no internet APN for the SIM's network, NetworkManager keeps
-picking the APN and the dialog says so beside the switch; if mobile data does
-not connect, turn Automatic APN off and enter the provider's APN. Networks that
-a qualified row of the carrier table above covers are left to its takeover.
+that APN. Turning Automatic APN off shows it in the APN field to change. If a
+profile uses Automatic APN and the database lists no internet APN for its SIM,
+NetworkManager makes the choice and the dialog says so beside the switch. If
+mobile data does not connect, turn Automatic APN off and enter the provider's
+APN. Networks that a qualified row covers are left to the carrier table.
 
 CeraUI records who chose each APN it writes, next to the profile's automatic or
 manual intent: the provider database (for which network), the carrier table, or
@@ -296,12 +296,12 @@ de datos indica para la red propia de la SIM: el perfil sigue con APN Automátic
 la búsqueda propia de NetworkManager se desactiva para él y el diálogo del módem
 indica junto al interruptor qué APN usa APN Automático y que viene de la base de
 datos de operadores. Guardar el diálogo con APN Automático activado conserva ese
-APN; al desactivar APN Automático aparece en el campo APN para cambiarlo. Si la
-base de datos no indica ningún APN de internet para la red de la SIM,
-NetworkManager sigue eligiendo el APN y el diálogo lo indica junto al
-interruptor; si los datos móviles no se conectan, desactiva APN Automático e
+APN. Al desactivar APN Automático aparece en el campo APN para cambiarlo. Si el
+perfil usa APN Automático y la base de datos no indica ningún APN de internet
+para su SIM, NetworkManager elige el APN y el diálogo lo indica junto al
+interruptor. Si los datos móviles no se conectan, desactiva APN Automático e
 introduce el APN de tu operador. Las redes que cubre una fila calificada de la
-tabla de operadores de arriba quedan para esa tabla.
+tabla de operadores quedan para esa tabla.
 
 CeraUI registra quién eligió cada APN que escribe, junto a la intención
 automática o manual del perfil: la base de datos de operadores (para qué red), la

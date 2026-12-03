@@ -48,7 +48,6 @@ import {
 	nmConnSetFields,
 	nmConnsGet,
 } from "../network/network-manager.ts";
-import { setup } from "../setup.ts";
 import { modemTac } from "../system/support-export.ts";
 import {
 	databaseApnIntent,
@@ -235,12 +234,12 @@ async function getModemConfig(
 
 	const servingNetwork = modemInfo["modem.3gpp.operator-code"];
 	const writeHomeApn = shouldWriteHomeApn(providerDb, apnHint, servingNetwork);
-	// On an empty inventory, preserve the manual fallback unless NM is already
-	// opted in or its lookup agrees with a usable APN for the observed home
-	// network. The explicit carrier and database paths still choose first.
+	// With version evidence alone, require a usable lookup on the observed home
+	// network. An override or earlier profile read already enabled lookup on
+	// the base. The explicit carrier and database paths still choose first.
 	const allowLookup =
 		Object.keys(gsmConnections.byUuid).length > 0 ||
-		setup.has_gsm_autoconfig === true ||
+		resolveGsmAutoconfigSupport("profile") ||
 		(apnHint?.source === "provider-database" &&
 			apnHint.homeNetwork === servingNetwork?.trim() &&
 			recordableApn(apnHint.apn) &&
@@ -511,10 +510,7 @@ async function addConnectionForModem(
 	// the lookup's: the profile then reads as a manual one with that APN.
 	const carrierUnrecorded = carrierApn !== undefined && !fromCarrier;
 	const written = planned !== undefined && (fromCarrier || databaseWritten);
-	if (!written && !carrierUnrecorded && !allowLookup) {
-		config.autoconfig = false;
-		delete config.apn_hint;
-	}
+	if (!written && !carrierUnrecorded && !allowLookup) config.autoconfig = false;
 	if (planned !== undefined && !written) plannedDatabaseUuids.delete(pairKey);
 	/** Records the planned APN for `identity`, whichever chose it. */
 	const record = (identity: CarrierIntentIdentity) =>

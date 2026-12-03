@@ -49,8 +49,8 @@ import { run } from "../../helpers/run.ts";
 import { shouldMockWifi } from "../../mocks/providers/wifi.ts";
 import { setup } from "../setup.ts";
 
-/** `undefined` = nothing has probed yet. */
-let probedSupport: boolean | undefined;
+/** A real profile read takes precedence over version evidence. */
+let probedSupport: "profile" | "version" | false | undefined;
 let versionProbe: Promise<void> | undefined;
 
 const VERSION_READ_TIMEOUT_MS = 2_000;
@@ -70,18 +70,22 @@ async function probeVersions(): Promise<void> {
 			opts,
 		);
 		if (!versionSupportsGsmAutoconfig(daemon.trim())) {
-			recordGsmAutoconfigProbe(false);
+			recordGsmAutoconfigEvidence(false);
 			return;
 		}
 		// The daemon and client can be from different packages during an upgrade.
 		const client = await run("nmcli", ["--version"], opts);
+		// The words around the version are translated by nmcli.
 		const [, version] =
-			/^nmcli[^\r\n]*[ \t](\d+\.\d+\.\d+)$/.exec(client.trim()) ?? [];
-		recordGsmAutoconfigProbe(
-			version !== undefined && versionSupportsGsmAutoconfig(version),
+			/^[^\r\n]*\bnmcli\b[^\r\n]*[ \t](\d+\.\d+\.\d+)$/.exec(client.trim()) ??
+			[];
+		recordGsmAutoconfigEvidence(
+			version !== undefined && versionSupportsGsmAutoconfig(version)
+				? "version"
+				: false,
 		);
 	} catch {
-		recordGsmAutoconfigProbe(false);
+		recordGsmAutoconfigEvidence(false);
 	}
 }
 
@@ -89,7 +93,7 @@ async function probeVersions(): Promise<void> {
 export async function probeGsmAutoconfigWithoutProfile(): Promise<void> {
 	if (
 		typeof setup.has_gsm_autoconfig === "boolean" ||
-		probedSupport === true ||
+		probedSupport ||
 		shouldMockWifi()
 	)
 		return;
@@ -107,23 +111,36 @@ export async function probeGsmAutoconfigWithoutProfile(): Promise<void> {
  * lifetime over one transient.
  */
 export function recordGsmAutoconfigProbe(supported: boolean): void {
-	if (probedSupport === supported) return;
-	if (probedSupport === true && !supported) {
+	recordGsmAutoconfigEvidence(supported ? "profile" : false);
+}
+
+function recordGsmAutoconfigEvidence(
+	evidence: "profile" | "version" | false,
+): void {
+	if (
+		probedSupport === evidence ||
+		(probedSupport === "profile" && evidence === "version")
+	)
+		return;
+	if (probedSupport && !evidence) {
 		// Keep the positive answer; log so a real regression is still visible.
 		logger.debug(
 			"gsm.auto-config probe failed after a successful one; keeping supported=true",
 		);
 		return;
 	}
-	probedSupport = supported;
-	logger.info(
-		`NetworkManager gsm.auto-config support probed as ${supported ? "AVAILABLE" : "unavailable"}`,
-	);
+	const previous = getProbedGsmAutoconfigSupport();
+	const supported = evidence !== false;
+	probedSupport = evidence;
+	if (previous !== supported)
+		logger.info(
+			`NetworkManager gsm.auto-config support probed as ${supported ? "AVAILABLE" : "unavailable"}`,
+		);
 }
 
 /** The probe's own answer, or `undefined` when nothing has probed yet. */
 export function getProbedGsmAutoconfigSupport(): boolean | undefined {
-	return probedSupport;
+	return probedSupport === undefined ? undefined : probedSupport !== false;
 }
 
 /** Test seam — drops the probed answer so a suite starts from "unprobed". */
@@ -138,9 +155,11 @@ export function resetGsmAutoconfigProbe(): void {
  * Read this instead of `setup.has_gsm_autoconfig` — every consumer must agree,
  * or the wire echo and the NetworkManager write disagree about the same switch.
  */
-export function resolveGsmAutoconfigSupport(): boolean {
+export function resolveGsmAutoconfigSupport(source?: "profile"): boolean {
 	if (typeof setup.has_gsm_autoconfig === "boolean") {
 		return setup.has_gsm_autoconfig;
 	}
-	return probedSupport === true;
+	return source === "profile"
+		? probedSupport === "profile"
+		: Boolean(probedSupport);
 }

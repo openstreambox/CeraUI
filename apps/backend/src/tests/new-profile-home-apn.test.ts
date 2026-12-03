@@ -25,7 +25,10 @@ import {
 	recordGsmAutoconfigProbe,
 	resetGsmAutoconfigProbe,
 } from "../modules/modems/gsm-autoconfig.ts";
-import { resetGsmConnections } from "../modules/modems/gsm-connections.ts";
+import {
+	getGsmConnections,
+	resetGsmConnections,
+} from "../modules/modems/gsm-connections.ts";
 import { registerModemSafe } from "../modules/modems/modem-registration.ts";
 import {
 	fromDbusView,
@@ -180,7 +183,7 @@ modem.generic.ports.value[1] : wwan${index} (net)`;
 				return `${opts.nmVersion ?? "1.54.3"}\n`;
 			}
 			if (args.join(" ") === "--version")
-				return `nmcli tool, version ${opts.nmcliVersion ?? "1.54.3"}\n`;
+				return `${opts.nmcliVersion ?? "nmcli tool, version 1.54.3"}\n`;
 			if (args.join(" ") === "--terse --fields uuid,type,state connection show")
 				return Object.keys(saved)
 					.map((uuid) => `${uuid}:gsm:`)
@@ -196,7 +199,8 @@ modem.generic.ports.value[1] : wwan${index} (net)`;
 				}
 				added.push(fields);
 				if (
-					(opts.nmVersion === "1.20.8" || opts.nmcliVersion === "1.20.8") &&
+					(opts.nmVersion === "1.20.8" ||
+						opts.nmcliVersion === "nmcli tool, version 1.20.8") &&
 					"gsm.auto-config" in fields
 				)
 					throw new Error("invalid property: auto-config");
@@ -316,25 +320,34 @@ test("a roaming SIM's new profile gets its home APN, recorded as the database's"
 	);
 });
 
-test("the first profile uses Automatic APN when the serving and home APNs agree", async () => {
-	const added = scriptBoard({ simHome: "26202", serving: "26202" });
+test.each(["nmcli tool, version 1.54.3", "herramienta nmcli, versión 1.54.3"])(
+	"the first profile uses Automatic APN when the serving and home APNs agree (%s)",
+	async (nmcliVersion) => {
+		const added = scriptBoard({
+			simHome: "26202",
+			serving: "26202",
+			nmcliVersion,
+		});
 
-	await registerModemSafe(0);
+		await registerModemSafe(0);
 
-	expect(added).toHaveLength(1);
-	expect(added[0]).toMatchObject({
-		"gsm.apn": "",
-		"gsm.auto-config": "yes",
-	});
-	expect(getModem(0)?.config?.autoconfig).toBe(true);
-	const modem = getModem(0);
-	const source = modem && fromMmcliModem(0, modem).config;
-	expect(source && "apn_source" in resolveWireConfig(source, true)).toBe(false);
-});
+		expect(added).toHaveLength(1);
+		expect(added[0]).toMatchObject({
+			"gsm.apn": "",
+			"gsm.auto-config": "yes",
+		});
+		expect(getModem(0)?.config?.autoconfig).toBe(true);
+		const modem = getModem(0);
+		const source = modem && fromMmcliModem(0, modem).config;
+		expect(source && "apn_source" in resolveWireConfig(source, true)).toBe(
+			false,
+		);
+	},
+);
 
 test.each([
 	{ nmVersion: "1.20.8" },
-	{ nmcliVersion: "1.20.8" },
+	{ nmcliVersion: "nmcli tool, version 1.20.8" },
 	{ nmVersion: "error" },
 	{ nmVersion: "timeout" },
 	{ nmVersion: "version unknown" },
@@ -418,6 +431,24 @@ test("a second SIM uses the automatic template without rewriting the first profi
 	expect(added).toHaveLength(2);
 	expect(added[1]).toMatchObject({ "gsm.apn": "", "gsm.auto-config": "yes" });
 	expect(saved[NEW_UUID]).toEqual(first);
+});
+
+test("support proven with a real profile still applies after that profile is deleted", async () => {
+	const added = scriptBoard({
+		simHome: "26202",
+		serving: "26202",
+		more: [{ simHome: "26221", serving: "26202", iccid: "second-sim" }],
+	});
+
+	await registerModemSafe(0);
+	resetGsmConnections();
+	expect((await getGsmConnections())?.byUuid[NEW_UUID]?.autoconfig).toBe(true);
+	delete saved[NEW_UUID];
+	resetGsmConnections();
+	await registerModemSafe(1);
+
+	expect(added).toHaveLength(2);
+	expect(added[1]).toMatchObject({ "gsm.apn": "", "gsm.auto-config": "yes" });
 });
 
 test("registration after an update preserves the existing manual internet profile", async () => {
@@ -828,7 +859,7 @@ test("an add that never committed is retried under the same uuid and records", a
 	});
 });
 
-describe("turning Automatic APN on for a SIM the carrier table knows", () => {
+describe("turning Automatic APN on", () => {
 	/** Image 6's first-boot profile: `internet`, lookup off, no CeraUI record. */
 	function imageSixProfile(iccid: string, home: string) {
 		return {
@@ -961,6 +992,26 @@ describe("turning Automatic APN on for a SIM the carrier table knows", () => {
 		expect(saved[TEMPLATE_UUID]).toMatchObject({
 			"gsm.apn": "",
 			"gsm.auto-config": "yes",
+		});
+	});
+
+	test("a newly created manual fallback keeps the hint for an explicit switch to Automatic APN", async () => {
+		scriptBoard({ simHome: "26221", serving: "26202" });
+		await registerModemSafe(0);
+		const modem = getModem(0);
+		const before = modem && fromMmcliModem(0, modem).config;
+		expect(before && resolveWireConfig(before, true)).not.toHaveProperty(
+			"apn_source",
+		);
+
+		resetGsmConnections();
+		expect(await saveAutomatic()).toEqual({ ok: true, reconnected: true });
+
+		const savedModem = getModem(0);
+		const after = savedModem && fromMmcliModem(0, savedModem).config;
+		expect(after && resolveWireConfig(after, true)).toMatchObject({
+			autoconfig: true,
+			apn_source: "not-listed",
 		});
 	});
 });
