@@ -266,7 +266,8 @@ export class SteerCoordinator {
 			monotonicMs: deps.monotonicMs,
 			wait: deps.wait,
 			gate: {
-				closed: () => this.closed(),
+				// What the last round found may have changed on the way to the send.
+				closed: () => this.blocked() ?? this.closed(),
 				marked: (id) => this.gate.marked(id),
 				ended: (e) => {
 					this.endings += 1;
@@ -481,6 +482,14 @@ export class SteerCoordinator {
 			this.probed = { nm, patched: answer === "patched", atMs: now() };
 		}
 		this.blocker = this.probed?.patched ? this.softBlocker() : "no-actuator";
+	}
+
+	private blocked(): Readonly<{ why: SteerBlocker }> | null {
+		const why =
+			this.blocker !== null && isNmBlocker(this.blocker)
+				? this.blocker
+				: this.softBlocker();
+		return why === null ? null : { why };
 	}
 
 	private softBlocker(): SteerBlocker | null {

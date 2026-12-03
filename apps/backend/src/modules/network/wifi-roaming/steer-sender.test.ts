@@ -9,6 +9,8 @@ import {
 	FENCE_POLL_MS,
 	FENCE_SAMPLE_MS,
 	FENCE_WAIT_MS,
+	type FenceBasis,
+	REFRESH_SAMPLE_MS,
 	SteerSender,
 	type StreamView,
 } from "./steer-sender.ts";
@@ -238,11 +240,61 @@ describe("a new sample before the send", () => {
 			const { world, sender } = sampling();
 			world.now = 70_000 + ms;
 			const basis = planned(sender);
-			await sender.refresh();
-			expect(sender.fence(basis)).toBeNull();
+			expect(await sender.refresh()).toBe(true);
 			const age = world.now - (sender.history.newest?.sampledMs ?? 0);
-			expect(age).toBeLessThanOrEqual(FENCE_SAMPLE_MS);
+			expect(age).toBeLessThanOrEqual(REFRESH_SAMPLE_MS);
+			// What is read between here and the send may take this long.
+			world.now += FENCE_SAMPLE_MS - REFRESH_SAMPLE_MS;
+			expect(sender.fence(basis)).toBeNull();
 		}
+	});
+
+	test("the sample itself is at most 400 ms old, however fresh its ACKs", () => {
+		const none: Link[] = [
+			{ iface: "wlanA", rate: 20, acked: 0, ackAge: null },
+			{ iface: "wlanB", rate: 20, acked: 0, ackAge: null },
+		];
+		const one: Link[] = [
+			{ iface: "wlanA", rate: 20, acked: 0, ackAge: null },
+			{ iface: "wlanB", rate: 90 },
+			{ iface: "usb0", rate: 90 },
+		];
+		const at = (
+			links: Link[],
+			basis: (s: SteerSender) => FenceBasis | null,
+		) => {
+			const { world, sender, feed } = setup();
+			feed(1, 70, links);
+			const b = basis(sender);
+			if (b === null) throw new Error("nothing to check");
+			feed(71, 71, links);
+			world.now = 71_400;
+			expect(sender.fence(b)).toBeNull();
+			world.now = 71_401;
+			expect(sender.fence(b)).toBe("report-old");
+		};
+		const trigger = (s: SteerSender) =>
+			deadWhileAssociated(s.history, "wlanA", 70_100);
+		at(CARRY, planned);
+		at(one, (s) => {
+			const t = trigger(s);
+			return t && { kind: "rescue", epoch: 4, trigger: t };
+		});
+		at(one, (s) => {
+			const t = trigger(s);
+			return (
+				t && {
+					kind: "rescue-setup",
+					epoch: 4,
+					trigger: t,
+					partner: "wlanB",
+				}
+			);
+		});
+		at(none, (s) => {
+			const outage = nothingDelivers(s.history, 70_100);
+			return outage && { kind: "probe", epoch: 4, outage, mover: "wlanA" };
+		});
 	});
 
 	test("without it, the last part of every second fails", () => {
@@ -256,7 +308,7 @@ describe("a new sample before the send", () => {
 		const { world, sender } = setup();
 		world.now = 70_900;
 		const start = world.now;
-		await sender.refresh();
+		expect(await sender.refresh()).toBe(false);
 		expect(world.now - start).toBeLessThanOrEqual(
 			FENCE_WAIT_MS + FENCE_POLL_MS,
 		);
@@ -267,7 +319,7 @@ describe("a new sample before the send", () => {
 		const { world, sender } = setup();
 		world.now = 70_000;
 		sender.note(reply(90, CARRY));
-		await sender.refresh();
+		expect(await sender.refresh()).toBe(false);
 		expect(world.polls).toBeGreaterThan(5);
 	});
 });

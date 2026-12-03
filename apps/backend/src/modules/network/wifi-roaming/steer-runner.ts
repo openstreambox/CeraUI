@@ -159,6 +159,8 @@ type Prep = {
 	readonly generation: number;
 	dropped: string | null;
 	marked: boolean;
+	/** The target as it was last seen. */
+	seen: ApSighting | null;
 };
 
 /** An operation from its request (or the lost link) on. */
@@ -347,6 +349,7 @@ export class SteerRunner {
 			generation: this.deps.wifiWork().generation,
 			dropped: null,
 			marked: false,
+			seen: null,
 		};
 		this.prep = p;
 		this.track(
@@ -385,9 +388,10 @@ export class SteerRunner {
 			const why = await this.targetCurrent(p, radio);
 			if (why !== null) return why;
 		}
-		if (basis.kind !== "idle") await sender.refresh();
+		const fresh = basis.kind === "idle" || (await sender.refresh());
 		const gone = this.gone(p);
 		if (gone !== null) return gone;
+		if (!fresh) return "report-old";
 
 		const clears = this.clears;
 		const box = await actuator.clientBox();
@@ -515,9 +519,10 @@ export class SteerRunner {
 		} else if (!inBond.ok && inBond.reason === "first-minute")
 			return inBond.reason;
 		// The mark asks who else delivers by the age of a report, as a send does.
-		await sender.refresh();
+		const fresh = await sender.refresh();
 		const gone = this.gone(p);
 		if (gone !== null) return gone;
+		if (!fresh) return "report-old";
 		p.marked = true;
 		const r = await markFirst(
 			{
@@ -551,7 +556,13 @@ export class SteerRunner {
 			const boot = this.deps.boottimeMs();
 			if (aps === null || boot === undefined) return "unreadable";
 			const ap = aps.find((x) => x.bssid === target);
-			if (ap !== undefined && currentSighting(ap, boot)) return null;
+			// It may have failed another radio since it was chosen.
+			if (ap !== undefined && this.deps.policy.holds.held(radio.ssid, ap, boot))
+				return "target-held";
+			if (ap !== undefined && currentSighting(ap, boot)) {
+				p.seen = ap;
+				return null;
+			}
 			if (!asked) {
 				const own = aps.find((x) => x.bssid === p.intent.origin);
 				const ssid = ap?.ssid ?? own?.ssid;
@@ -630,6 +641,9 @@ export class SteerRunner {
 		const kind =
 			intent.op === "lock" ? "lock" : urgent(intent) ? "urgent" : "planned";
 		if (!policy.spacing.allows(intent.radio, kind, boot)) return "spacing";
+		const net = this.radios.get(intent.radio)?.ssid ?? "";
+		if (p.seen !== null && policy.holds.held(net, p.seen, boot))
+			return "target-held";
 		const lost = this.markLost(p);
 		if (lost !== null) return lost;
 		if (basis.kind === "planned" && marks.holding()) return "readmission-hold";

@@ -386,6 +386,43 @@ describe("why nothing is moved", () => {
 		expect(c.sent).toEqual(["split lock", "split move"]);
 	});
 
+	test("a block raised between the decision and the request stops it", async () => {
+		const feed = start();
+		const fields = start();
+		const build = start();
+		for (const [b, why, raise] of [
+			[
+				feed,
+				"no-supplicant-feed",
+				() => {
+					feed.feed = false;
+				},
+			],
+			[
+				fields,
+				"no-sender-receipts",
+				() => fields.co.senderReply({ mode: "enhanced" } as never),
+			],
+			[
+				build,
+				"nm-unqualified",
+				() => {
+					(build.co as unknown as { blocker: string }).blocker =
+						"nm-unqualified";
+				},
+			],
+		] as const) {
+			// It comes up in the tick, after everything was read.
+			b.nm.afterEach = (c) => {
+				if (c.member === "Reapply" && c.path === b.counter.path) raise();
+			};
+			await b.run(4_000);
+			expect(b.sent).toEqual([]);
+			const refused = b.lines.filter((l) => l.event === "steer-not-sent");
+			expect(refused[0]).toMatchObject({ why });
+		}
+	});
+
 	test("a repair goes all the same", async () => {
 		const b = await split();
 		b.feed = false;

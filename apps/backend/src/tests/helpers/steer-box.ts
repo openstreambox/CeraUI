@@ -245,7 +245,7 @@ export class Box {
 			this.bad("moved beside a partner that is not locked");
 		if (this.nm.now - this.lastSentAt < 2_000) this.bad("two within 2 s");
 		if (this.stream.state !== "idle") {
-			if (this.nm.now - this.sampledAt > 1_500) this.bad("steered blind");
+			if (this.nm.now - this.sampledAt > 400) this.bad("steered blind");
 			const others = this.links.filter((l) => l.iface !== d.iface);
 			const anything = this.links.some((l) => this.carries(l));
 			if (anything && !others.some((l) => this.carries(l)))
