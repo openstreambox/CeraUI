@@ -145,6 +145,7 @@ export class Rig {
 			transport: this.nm.transport,
 			instance: before === null ? "c0ffee01" : "c0ffee02",
 			run: this.nm.iw,
+			now: () => this.nm.now,
 			boottimeMs: () => this.nm.now,
 			readIfindex: (i) => this.nm.sysfsIfindex(i),
 			readProcessStart: (pid) => this.nm.processStarts.get(pid) ?? null,

@@ -410,6 +410,9 @@ export function singleAssociation(
 // ─── settled(L, lock) ────────────────────────────────────────────────────────
 
 /** The client's states inside one attempt. */
+/** What a request goes out on is read at most this long before it. */
+export const LAST_READ_MS = 100;
+
 export const ATTEMPT_STATES: ReadonlySet<string> = new Set([
 	"authenticating",
 	"associating",

@@ -53,6 +53,7 @@ import { argMatch, ID_RE } from "../../../helpers/run.ts";
 import {
 	type AdmittedWrite,
 	type Applied,
+	ATTEMPT_STATES,
 	admitWrite,
 	appliedOf,
 	buildBssidWrite,
@@ -61,6 +62,7 @@ import {
 	buildTick,
 	COUNTER_CONNECTION_ID,
 	type Confirmation,
+	classify,
 	classifyReply,
 	commitOf,
 	confirmWrite,
@@ -72,6 +74,7 @@ import {
 	isInstanceId,
 	isNonce,
 	type KernelEntry,
+	LAST_READ_MS,
 	type NmInstance,
 	normalizeBssid,
 	type OwnedFile,
@@ -257,7 +260,31 @@ export type WriteFailure =
 	| "no-counter"
 	| "tick-conflict"
 	| "prechecked-out"
+	/** The look after the tick: the radio is in an attempt. */
+	| "attempt"
+	| "client-unreadable"
+	| "reads-too-old"
+	| Failure
 	| "station-changed";
+
+/** The look after the tick; `states` are the client's, by interface. */
+export interface Fresh {
+	readonly sample: Sample;
+	readonly states: ReadonlyMap<string, string>;
+}
+
+/**
+ * What a request must pass on its way out. Between the decision and the send
+ * lies the counter's tick, so what was read before it proves nothing.
+ */
+export interface SendGuard {
+	/** Asked in one step with the tick; false sends neither. */
+	readonly tick: () => boolean;
+	/** What `send` needs besides the radio and the client's states. */
+	readonly look?: () => Promise<void>;
+	/** Asked in one step with the send, on what was read after the tick. */
+	readonly send: (fresh: Fresh) => boolean;
+}
 
 export type Sent<T> =
 	| ({ readonly ok: true } & T)
@@ -348,6 +375,8 @@ export interface ActuatorDeps {
 	readonly instance: string;
 	/** Runs `iw` read-only. */
 	readonly run: Runner;
+	/** This process's timers, ms. */
+	readonly now: () => number;
 	/** CLOCK_BOOTTIME ms; undefined if unreadable. */
 	readonly boottimeMs: () => number | undefined;
 	readonly readIfindex: (ifname: string) => number | null;
@@ -431,16 +460,16 @@ export interface NmActuator {
 	/** Drop the station's pair; resolves once the owned file is written. */
 	forget(s: Station): Promise<void>;
 	/**
-	 * A BSSID write: tick, then `precheck` and the reapply in one synchronous
-	 * step. `precheck` returning false sends nothing; the tick changes nothing.
-	 * `afterTick`: what `precheck` needs read as late as can be.
+	 * A BSSID write: the tick, a new look at the radio, then the guard and the
+	 * reapply in one synchronous step. The look must admit the same write, show
+	 * no attempt, and be at most `LAST_READ_MS` old. What is refused after the
+	 * tick sends nothing; the tick changes nothing.
 	 */
 	write(
 		s: Station,
 		req: WriteRequest,
 		admission: Sample,
-		precheck: () => boolean,
-		afterTick?: () => Promise<void>,
+		guard: SendGuard,
 	): Promise<Sent<{ readonly write: PendingWrite }>>;
 	/** What a station read says about a sent write; ends the barrier once known. */
 	commit(w: PendingWrite, a: Applied): ReturnType<typeof commitOf>;
@@ -461,13 +490,13 @@ export interface NmActuator {
 	 * A fence: a new nonce, the BSSID and marker unchanged, compare-and-swap
 	 * on `base`'s version id. A timeout fence takes its own tick first; a
 	 * restart fence takes none and claims nothing. `precheck` is in the same
-	 * step as the send.
+	 * step as the tick and the send.
 	 */
 	fence(
 		s: Station,
 		mode: "restart" | "timeout",
 		base: Applied,
-		precheck?: () => boolean,
+		precheck: () => boolean,
 	): Promise<Sent<{ readonly fence: PendingFence }>>;
 	/** A live read shows the binding's activation is over; a failed read does not. */
 	ended(s: Station): Promise<boolean>;
@@ -908,9 +937,11 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 	/** Tick the counter connection, then read its version id P. */
 	async function tick(
 		at: string,
+		allowed: () => boolean,
 	): Promise<{ ok: true; p: bigint } | { ok: false; reason: WriteFailure }> {
 		const c = await counter(at);
 		if (c === null) return { ok: false, reason: "no-counter" };
+		if (!allowed()) return { ok: false, reason: "prechecked-out" };
 		tickSeq += 1;
 		const marker = { instance, seq: tickSeq, bssid: null };
 		const settings = buildTick(c.applied.settings, marker);
@@ -985,33 +1016,54 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 		s: Station,
 		req: WriteRequest,
 		admission: Sample,
-		precheck: () => boolean,
-		afterTick?: () => Promise<void>,
+		guard: SendGuard,
 	): Promise<Sent<{ readonly write: PendingWrite }>> {
 		const no = (reason: WriteFailure) => ({ ok: false as const, reason });
+		const owned = () => ownedPairOf(ownedFile, s.nm, s.device);
 		if (!stillBound(s)) return no("station-changed");
 		if (barrier.has(s.device)) return no("barrier");
 		if (admission.a2.activeConnection !== s.activeConnection)
 			return no("station-changed");
-		const admitted = admitWrite(
-			req,
-			admission,
-			ownedPairOf(ownedFile, s.nm, s.device),
-		);
-		if (typeof admitted === "string") return no(admitted);
+		const before = admitWrite(req, admission, owned());
+		if (typeof before === "string") return no(before);
+		const box = await clientBox();
+		if (box === null) return no("client-unreadable");
 		let p: bigint;
 		try {
-			const t = await tick(s.nm.name);
+			const t = await tick(s.nm.name, guard.tick);
 			if (!t.ok) return no(t.reason);
 			p = t.p;
 		} catch {
 			return no("no-counter");
 		}
-		await afterTick?.();
+		const readMs = deps.now();
+		const [sampled, states] = await Promise.all([
+			sample(s),
+			clientStates(box),
+			guard.look?.(),
+		]);
+		if (!sampled.ok) return no(sampled.reason);
+		if (states === null) return no("client-unreadable");
+		const fresh = sampled.value;
+		if (
+			classify(fresh).phase === "attempt" ||
+			ATTEMPT_STATES.has(states.get(s.identity.ifname) ?? "")
+		)
+			return no("attempt");
+		const admitted = admitWrite(req, fresh, owned());
+		if (typeof admitted === "string") return no(admitted);
+		if (
+			admitted.va !== before.va ||
+			admitted.activeConnection !== before.activeConnection ||
+			admitted.origin?.bssid !== before.origin?.bssid ||
+			admitted.origin?.t !== before.origin?.t
+		)
+			return no("station-changed");
 		// From here to the send nothing awaits: the checks and the write are
 		// one step.
 		if (!stillBound(s) || barrier.has(s.device)) return no("station-changed");
-		if (!precheck()) return no("prechecked-out");
+		if (deps.now() - readMs > LAST_READ_MS) return no("reads-too-old");
+		if (!guard.send({ sample: fresh, states })) return no("prechecked-out");
 		const seq = markerSeq + 1;
 		const settings = buildBssidWrite(admitted.settings, {
 			target: admitted.target,
@@ -1177,7 +1229,7 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 		s: Station,
 		mode: "restart" | "timeout",
 		base: Applied,
-		precheck: () => boolean = () => true,
+		precheck: () => boolean,
 	): Promise<Sent<{ readonly fence: PendingFence }>> {
 		const no = (reason: WriteFailure) => ({ ok: false as const, reason });
 		if (!stillBound(s) || base.activeConnection !== s.activeConnection)
@@ -1185,7 +1237,7 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 		let p: bigint | null = null;
 		if (mode === "timeout") {
 			try {
-				const t = await tick(s.nm.name);
+				const t = await tick(s.nm.name, precheck);
 				if (!t.ok) return no(t.reason);
 				p = t.p;
 			} catch {

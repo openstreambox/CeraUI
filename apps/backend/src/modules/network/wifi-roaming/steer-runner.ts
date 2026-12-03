@@ -18,11 +18,12 @@ import {
 	type WriteKind,
 } from "./actuator-rules.ts";
 import type {
-	ClientBox,
+	Fresh,
 	NmActuator,
 	PendingFence,
 	PendingWrite,
 	RadioIdentity,
+	Result,
 	Station,
 } from "./nm-actuator.ts";
 import { type ApSighting, currentSighting } from "./steer-candidates.ts";
@@ -42,8 +43,6 @@ import type { SteerIntent, SteerPolicy, SteerRule } from "./steer-policy.ts";
 import type { MovePath, ReceiptRefusal } from "./steer-receipt.ts";
 import type { FenceBasis, SteerSender } from "./steer-sender.ts";
 
-/** The last look for hotspots and attempts may be this old at the send. */
-export const LAST_READ_MS = 100;
 /** How long a move may wait for its one scan to show the target. */
 export const TARGET_WAIT_MS = 10_000;
 export const TARGET_READ_MS = 500;
@@ -299,11 +298,7 @@ export class SteerRunner {
 	/** A read of a radio with no operation shows its link is lost. */
 	lost(radio: RunnerRadio, station: Station, s: Sample): void {
 		if (this.ops.has(radio.id) || this.sending.has(radio.id)) return;
-		const { actuator } = this.deps;
-		const what = openedBy(s, {
-			owned: owns(actuator.owned(station), s.a2),
-			closed: this.deps.gate.marked(radio.id),
-		});
+		const what = this.lostOf(radio, station, s);
 		if (what === null) return;
 		if (what === "clear") {
 			this.track(this.clearLost(radio, station, s));
@@ -421,27 +416,29 @@ export class SteerRunner {
 			theirs.value.activeConnection !== other.conn
 		)
 			return "activation-changed";
-		// The oldest of what the request stands on.
-		const readMs = this.deps.now();
 		const [s, o, states] = await Promise.all([
 			actuator.sample(mine.value),
 			actuator.sample(theirs.value),
 			actuator.clientStates(box),
 		]);
 		if (!s.ok) return s.reason;
-		if (!o.ok) return o.reason;
 		if (states === null) return "client-unreadable";
-		if ([...states.values()].some((x) => ATTEMPT_STATES.has(x)))
-			return "attempt";
-		const unfit = this.unfit(intent, basis, {
-			sample: s.value,
-			partner: theirs.value,
-			partnerSample: o.value,
-			partnerIface: other.identity.ifname,
-		});
+		const fits = (now: Fresh, o: Result<Sample>): string | null => {
+			if (!o.ok) return o.reason;
+			if (attempts(now)) return "attempt";
+			return this.unfit(intent, basis, {
+				sample: now.sample,
+				partner: theirs.value,
+				partnerSample: o.value,
+				partnerIface: other.identity.ifname,
+			});
+		};
+		const unfit = fits({ sample: s.value, states }, o);
 		if (unfit !== null) return unfit;
-
 		if (await this.deps.reserved([radio, other])) return "reserved";
+		// All of it again after the tick: that is what the request stands on.
+		let partner: Result<Sample> = { ok: false, reason: "unreadable" };
+		let reserved = true;
 		let refused: string | null = null;
 		const sent = await actuator.write(
 			mine.value,
@@ -453,11 +450,26 @@ export class SteerRunner {
 					}
 				: { kind: "lock" },
 			s.value,
-			() => {
-				refused = this.refusal(p, basis, clears, readMs);
-				if (refused !== null) return false;
-				this.sending.add(radio.id);
-				return true;
+			{
+				tick: () => {
+					refused = this.refusal(p, basis, clears);
+					return refused === null;
+				},
+				look: async () => {
+					[partner, reserved] = await Promise.all([
+						actuator.sample(theirs.value),
+						this.deps.reserved([radio, other]),
+					]);
+				},
+				send: (now) => {
+					refused =
+						fits(now, partner) ??
+						(reserved ? "reserved" : null) ??
+						this.refusal(p, basis, clears);
+					if (refused !== null) return false;
+					this.sending.add(radio.id);
+					return true;
+				},
 			},
 		);
 		this.sending.delete(radio.id);
@@ -631,13 +643,8 @@ export class SteerRunner {
 		return null;
 	}
 
-	/** The last check, in the same step as the send. */
-	private refusal(
-		p: Prep,
-		basis: FenceBasis,
-		clears: number,
-		readMs: number,
-	): string | null {
+	/** The last check, in one step with the tick and again with the send. */
+	private refusal(p: Prep, basis: FenceBasis, clears: number): string | null {
 		const { policy, marks } = this.deps;
 		const { intent } = p;
 		const gone = this.gone(p);
@@ -646,7 +653,6 @@ export class SteerRunner {
 		const closed = this.deps.gate.closed();
 		if (closed !== null) return closed.why;
 		if (this.clears !== clears) return "cleared-meanwhile";
-		if (this.deps.now() - readMs > LAST_READ_MS) return "reads-too-old";
 		const boot = this.deps.boottimeMs();
 		if (boot === undefined) return "clock";
 		if (policy.clearDue(intent.radio, boot)) return "clear-due";
@@ -743,56 +749,46 @@ export class SteerRunner {
 		const bound = await actuator.bind(radio.identity);
 		if (!bound.ok) return bound.reason;
 		if (bound.value.activeConnection !== conn) return "activation-changed";
-		const box: ClientBox | null = await actuator.clientBox();
+		const box = await actuator.clientBox();
 		if (box === null) return "client-unreadable";
 		const pair = partner === null ? [radio] : [radio, partner];
-		const attempts = async () => {
-			const states = await actuator.clientStates(box);
-			if (states === null) return "client-unreadable";
-			return pair.some((r) =>
-				ATTEMPT_STATES.has(states.get(r.identity.ifname) ?? ""),
-			)
-				? "attempt"
-				: // A hotspot command comes first on the radio it uses.
-					ROUND_CLEARS.has(rule) &&
-						this.deps.wifiWork().quiet &&
-						(await this.deps.reserved([radio]))
-					? "reserved"
-					: null;
+		// A hotspot command comes first on the radio it uses.
+		let reserved = false;
+		let asked = before.generation;
+		const askReserved = async () => {
+			if (!ROUND_CLEARS.has(rule)) return;
+			const work = this.deps.wifiWork();
+			asked = work.generation;
+			reserved = work.quiet && (await this.deps.reserved([radio]));
 		};
-		const attempt = await attempts();
-		if (attempt !== null) return attempt;
+		const unfit = (now: Fresh): string | null => {
+			if (attempts(now, pair)) return "attempt";
+			const c = classify(now.sample);
+			// Only a restart takes a lock off a radio whose client holds another.
+			if (rule !== "restart" && (c.mismatch || this.deps.gate.marked(radio.id)))
+				return "lock-mismatch";
+			const drifted = c.position !== null && c.position.bssid !== c.lock;
+			return rule === "drift" && !drifted ? "no-drift" : null;
+		};
+		const blocked = () => {
+			if (this.busy) return "operation-open";
+			const work = this.deps.wifiWork();
+			const begun = ROUND_CLEARS.has(rule) && work.quiet;
+			if (working() || (begun && work.generation !== asked)) return "wifi-busy";
+			return reserved ? "reserved" : tooSoon() ? "spacing" : null;
+		};
+		await askReserved();
+		const states = await actuator.clientStates(box);
+		if (states === null) return "client-unreadable";
 		const s = await actuator.sample(bound.value);
 		if (!s.ok) return s.reason;
-		const c = classify(s.value);
-		// Only a restart takes a lock off a radio whose client holds another.
-		if (rule !== "restart" && (c.mismatch || this.deps.gate.marked(radio.id)))
-			return "lock-mismatch";
-		if (
-			rule === "drift" &&
-			(c.position === null || c.position.bssid === c.lock)
-		)
-			return "no-drift";
-		// One may have begun during the tick: look again after it.
-		let last: string | null = null;
-		let readMs = 0;
-		return this.writeClear(
-			radio,
-			bound.value,
-			s.value,
-			rule,
-			() => {
-				if (this.busy) return "operation-open";
-				if (working()) return "wifi-busy";
-				if (last !== null) return last;
-				if (tooSoon()) return "spacing";
-				return this.deps.now() - readMs > LAST_READ_MS ? "reads-too-old" : null;
-			},
-			async () => {
-				readMs = this.deps.now();
-				last = await attempts();
-			},
-		);
+		const why = unfit({ sample: s.value, states });
+		if (why !== null) return why;
+		return this.writeClear(radio, bound.value, s.value, rule, {
+			blocked,
+			look: askReserved,
+			unfit,
+		});
 	}
 
 	private async clearLost(
@@ -801,11 +797,21 @@ export class SteerRunner {
 		s: Sample,
 	): Promise<void> {
 		// Its own operation, beside any other: only this radio's counts.
-		await this.writeClear(radio, station, s, "link-loss", () =>
-			this.ops.has(radio.id) || this.sending.has(radio.id)
-				? "operation-open"
-				: null,
-		).catch(() => "error");
+		await this.writeClear(radio, station, s, "link-loss", {
+			blocked: () =>
+				this.ops.has(radio.id) || this.sending.has(radio.id)
+					? "operation-open"
+					: null,
+			unfit: (now) =>
+				this.lostOf(radio, station, now.sample) === "clear" ? null : "not-lost",
+		}).catch(() => "error");
+	}
+
+	private lostOf(radio: RunnerRadio, station: Station, s: Sample) {
+		return openedBy(s, {
+			owned: owns(this.deps.actuator.owned(station), s.a2),
+			closed: this.deps.gate.marked(radio.id),
+		});
 	}
 
 	private async writeClear(
@@ -813,29 +819,36 @@ export class SteerRunner {
 		station: Station,
 		s: Sample,
 		rule: RunnerRule,
-		blocked: () => string | null,
-		afterTick?: () => Promise<void>,
+		last: Readonly<{
+			/** Why it may not go now, in one step with the tick and the send. */
+			blocked: () => string | null;
+			look?: () => Promise<void>;
+			/** Why what was read after the tick does not call for it. */
+			unfit: (now: Fresh) => string | null;
+		}>,
 	): Promise<string | null> {
 		const { actuator } = this.deps;
 		this.admitClear(radio.id);
 		let why: string | null = null;
-		const sent = await actuator.write(
-			station,
-			{ kind: "clear" },
-			s,
-			() => {
-				why = this.sealed ?? blocked();
+		let position: Open["from"] = null;
+		const sent = await actuator.write(station, { kind: "clear" }, s, {
+			tick: () => {
+				why = this.sealed ?? last.blocked();
+				return why === null;
+			},
+			look: last.look,
+			send: (now) => {
+				why = this.sealed ?? last.blocked() ?? last.unfit(now);
 				if (why !== null) return false;
+				({ position } = classify(now.sample));
 				this.sending.add(radio.id);
 				return true;
 			},
-			afterTick,
-		);
+		});
 		this.sending.delete(radio.id);
 		if (!sent.ok) return why ?? sent.reason;
-		const c = classify(s);
 		const op: Op = {
-			...this.opening(radio, station, rule, null, c.position),
+			...this.opening(radio, station, rule, null, position),
 			kind: "clear",
 			onOwned: true,
 		};
@@ -1092,7 +1105,14 @@ export class SteerRunner {
 			op.station,
 			{ kind: "clear" },
 			s,
-			() => this.sealed === null && this.open(op),
+			{
+				tick: () => this.sealed === null && this.open(op),
+				// The move may have begun during the tick, or the link be back.
+				send: (now) =>
+					this.sealed === null &&
+					this.open(op) &&
+					this.calledFor(op, cause, now.sample),
+			},
 		);
 		if (!sent.ok) return;
 		op.undo = cause;
@@ -1100,6 +1120,13 @@ export class SteerRunner {
 		this.follow(op, sent.write, this.deps.now());
 		this.deps.journal({ event: "undo", radio: op.radio.id, cause });
 		if (cause === "link-loss" || cause === "off-target") this.failedMove(op);
+	}
+
+	/** A newer read still asks for this clear. */
+	private calledFor(op: Op, cause: Undo, s: Sample): boolean {
+		if (cause === "rejected") return mismatchOf(s) === op.v;
+		const j = judge(openOf(op), s, this.deps.now());
+		return "clear" in j && j.clear === cause;
 	}
 
 	private failedMove(op: Op): void {
@@ -1171,6 +1198,15 @@ export class SteerRunner {
 		});
 		this.deps.changed();
 	}
+}
+
+/** A radio is in an attempt; `of`: one of these. */
+function attempts(now: Fresh, of?: readonly RunnerRadio[]): boolean {
+	const states =
+		of === undefined
+			? [...now.states.values()]
+			: of.map((r) => now.states.get(r.identity.ifname) ?? "");
+	return states.some((s) => ATTEMPT_STATES.has(s));
 }
 
 /** The version a bracketed read found mismatched, or null. */

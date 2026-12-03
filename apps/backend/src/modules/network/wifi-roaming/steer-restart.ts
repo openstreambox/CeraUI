@@ -16,17 +16,14 @@ import {
 	ATTEMPT_STATES,
 	afterFence,
 	type FenceAttempt,
+	LAST_READ_MS,
 	owns,
 	singleAssociation,
 } from "./actuator-rules.ts";
 import type { NmActuator, Station } from "./nm-actuator.ts";
 import type { GateEnded, SteerGate } from "./steer-gate.ts";
 import { type Ending, REPLY_MS } from "./steer-operation.ts";
-import {
-	LAST_READ_MS,
-	REFUSED_WAIT_MS,
-	type RunnerRadio,
-} from "./steer-runner.ts";
+import { REFUSED_WAIT_MS, type RunnerRadio } from "./steer-runner.ts";
 
 /** After these the clear, or somebody's later write, has fenced the radio. */
 const CLEARED: ReadonlySet<Ending> = new Set([

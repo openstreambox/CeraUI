@@ -30,6 +30,7 @@ import {
 	type OwnedStore,
 	ownedFileStore,
 	randomNonce,
+	type SendGuard,
 	type Station,
 } from "./nm-actuator.ts";
 
@@ -68,6 +69,7 @@ function actuatorFor(nm: NmV1Model, store: OwnedStore, instance = INSTANCE) {
 		transport: nm.transport,
 		instance,
 		run: nm.iw,
+		now: () => nm.now,
 		boottimeMs: () => nm.now,
 		readIfindex: (i) => nm.sysfsIfindex(i),
 		readProcessStart: (pid) => nm.processStarts.get(pid) ?? null,
@@ -98,6 +100,9 @@ function setup(opts: { counter?: boolean } = {}) {
 	return { nm, counter, radio, store, act };
 }
 
+/** Lets every request through. */
+const FREE: SendGuard = { tick: () => true, send: () => true };
+
 async function bound(act: NmActuator): Promise<Station> {
 	const r = await act.bind(RADIO);
 	if (!r.ok) throw new Error(`bind: ${r.reason}`);
@@ -122,7 +127,7 @@ async function lockHere(act: NmActuator, s: Station) {
 		s,
 		{ kind: "lock" },
 		await sampled(act, s),
-		() => true,
+		FREE,
 	);
 	if (!sent.ok) throw new Error(`lock: ${sent.reason}`);
 	expect(await sent.write.reply).toEqual({ kind: "success" });
@@ -320,7 +325,7 @@ describe("writes", () => {
 			s,
 			{ kind: "move", target: X, origin: O },
 			await sampled(act, s),
-			() => true,
+			FREE,
 		);
 		if (!sent.ok) throw new Error(sent.reason);
 		expect(await sent.write.reply).toEqual({ kind: "success" });
@@ -346,7 +351,7 @@ describe("writes", () => {
 			s,
 			{ kind: "move", target: X, origin: O },
 			await sampled(act, s),
-			() => true,
+			FREE,
 		);
 		expect(sent.ok).toBe(true);
 	});
@@ -359,7 +364,7 @@ describe("writes", () => {
 			s,
 			{ kind: "lock" },
 			await sampled(act, s),
-			() => true,
+			FREE,
 		);
 		if (!sent.ok) throw new Error(sent.reason);
 		await sent.write.reply;
@@ -380,7 +385,7 @@ describe("writes", () => {
 			s,
 			{ kind: "clear" },
 			await sampled(act, s),
-			() => true,
+			FREE,
 		);
 		if (!sent.ok) throw new Error(sent.reason);
 		await sent.write.reply;
@@ -426,7 +431,7 @@ describe("writes", () => {
 			s,
 			{ kind: "lock" },
 			await sampled(act, s),
-			() => true,
+			FREE,
 		);
 		if (!sent.ok) throw new Error(sent.reason);
 		expect((await sent.write.reply).kind).toBe("lost");
@@ -455,7 +460,7 @@ describe("write provenance", () => {
 			s,
 			{ kind: "lock" },
 			await sampled(act, s),
-			() => true,
+			FREE,
 		);
 		if (!sent.ok) throw new Error(sent.reason);
 		await sent.write.reply;
@@ -497,7 +502,7 @@ describe("write provenance", () => {
 			s,
 			{ kind: "move", target: X, origin: O },
 			await sampled(act, s),
-			() => true,
+			FREE,
 		);
 		if (!sent.ok) throw new Error(sent.reason);
 		await sent.write.reply;
@@ -531,7 +536,7 @@ describe("read before write", () => {
 			s,
 			{ kind: "move", target: X, origin: O },
 			await sampled(act, s),
-			() => true,
+			FREE,
 		);
 		expect(sent).toEqual({ ok: false, reason: "origin-moved" });
 		expect(nm.reapplies).toEqual([]);
@@ -541,13 +546,20 @@ describe("read before write", () => {
 		const { act, nm, radio } = setup();
 		const s = await bound(act);
 		const admission = await sampled(act, s);
-		expect(nm.operatorReapply(radio, addNote)).toBe("ok");
-		const v = radio.v;
+		let v = 0n;
 		const sent = await act.write(
 			s,
 			{ kind: "move", target: X, origin: O },
 			admission,
-			() => true,
+			{
+				...FREE,
+				// Right with the send, so no look can show it.
+				send: () => {
+					expect(nm.operatorReapply(radio, addNote)).toBe("ok");
+					v = radio.v;
+					return true;
+				},
+			},
 		);
 		if (!sent.ok) throw new Error(sent.reason);
 		expect(await sent.write.reply).toMatchObject({
@@ -560,7 +572,7 @@ describe("read before write", () => {
 			s,
 			{ kind: "move", target: X, origin: O },
 			await sampled(act, s),
-			() => true,
+			FREE,
 		);
 		expect(again.ok).toBe(true);
 	});
@@ -571,17 +583,12 @@ describe("read before write", () => {
 		expect(nm.operatorReapply(radio, (x) => withBssid(x, O))).toBe("ok");
 		const adm = await sampled(act, s);
 		expect(
-			await act.write(
-				s,
-				{ kind: "move", target: X, origin: O },
-				adm,
-				() => true,
-			),
+			await act.write(s, { kind: "move", target: X, origin: O }, adm, FREE),
 		).toEqual({
 			ok: false,
 			reason: "not-owned",
 		});
-		expect(await act.write(s, { kind: "clear" }, adm, () => true)).toEqual({
+		expect(await act.write(s, { kind: "clear" }, adm, FREE)).toEqual({
 			ok: false,
 			reason: "not-owned",
 		});
@@ -597,16 +604,46 @@ describe("read before write", () => {
 		const adm = await sampled(act, s);
 		expect(classify(adm)).toMatchObject({ mismatch: true, phase: "unsettled" });
 		expect(
-			await act.write(
-				s,
-				{ kind: "move", target: X, origin: Y },
-				adm,
-				() => true,
-			),
+			await act.write(s, { kind: "move", target: X, origin: Y }, adm, FREE),
 		).toEqual({
 			ok: false,
 			reason: "mismatched",
 		});
+	});
+
+	test("what changed during the tick stops the write, however well it fits", async () => {
+		const changes: [string, (x: ReturnType<typeof setup>) => void][] = [
+			["a new version", ({ nm, radio }) => nm.operatorReapply(radio, addNote)],
+			[
+				"a new association with the same AP",
+				({ nm, radio }) => {
+					nm.now += 5;
+					nm.selfRoam(radio, O);
+				},
+			],
+		];
+		for (const [what, change] of changes) {
+			const x = setup();
+			const { act, nm, radio, counter } = x;
+			const s = await bound(act);
+			const admission = await sampled(act, s);
+			nm.afterEach = (c) => {
+				if (c.member !== "Reapply" || c.path !== counter?.path) return;
+				nm.afterEach = null;
+				change(x);
+			};
+			const sent = await act.write(
+				s,
+				{ kind: "move", target: X, origin: O },
+				admission,
+				FREE,
+			);
+			expect([what, sent]).toEqual([
+				what,
+				{ ok: false, reason: "station-changed" },
+			]);
+			expect(settingBssid(radio.applied ?? [])).toBeNull();
+		}
 	});
 
 	test("a failed re-check at the send step writes nothing", async () => {
@@ -616,7 +653,7 @@ describe("read before write", () => {
 			s,
 			{ kind: "move", target: X, origin: O },
 			await sampled(act, s),
-			() => false,
+			{ ...FREE, send: () => false },
 		);
 		expect(sent).toEqual({ ok: false, reason: "prechecked-out" });
 		expect(radioReapplies(nm, radio.path)).toEqual([]);
@@ -629,18 +666,13 @@ describe("read before write", () => {
 			s,
 			{ kind: "lock" },
 			await sampled(act, s),
-			() => true,
+			FREE,
 		);
 		if (!first.ok) throw new Error(first.reason);
 		await first.write.reply;
 		const adm = await sampled(act, s);
 		expect(
-			await act.write(
-				s,
-				{ kind: "move", target: X, origin: O },
-				adm,
-				() => true,
-			),
+			await act.write(s, { kind: "move", target: X, origin: O }, adm, FREE),
 		).toEqual({
 			ok: false,
 			reason: "barrier",
@@ -650,7 +682,7 @@ describe("read before write", () => {
 			s,
 			{ kind: "move", target: X, origin: O },
 			await sampled(act, s),
-			() => true,
+			FREE,
 		);
 		// The lock is not recorded yet, so the move is refused by ownership,
 		// not by the barrier.
@@ -694,7 +726,7 @@ describe("qualification and the counter", () => {
 		expect((await act.qualification()).counter).toBe(false);
 		const s = await bound(act);
 		expect(
-			await act.write(s, { kind: "lock" }, await sampled(act, s), () => true),
+			await act.write(s, { kind: "lock" }, await sampled(act, s), FREE),
 		).toEqual({
 			ok: false,
 			reason: "no-counter",
@@ -712,7 +744,7 @@ describe("qualification and the counter", () => {
 				nm.operatorReapply(counter, addNote);
 			}
 		};
-		expect(await act.write(s, { kind: "lock" }, adm, () => true)).toEqual({
+		expect(await act.write(s, { kind: "lock" }, adm, FREE)).toEqual({
 			ok: false,
 			reason: "tick-conflict",
 		});
@@ -729,7 +761,7 @@ describe("qualification and the counter", () => {
 				nm.reactivate(counter, "");
 			}
 		};
-		expect(await act.write(s, { kind: "lock" }, adm, () => true)).toEqual({
+		expect(await act.write(s, { kind: "lock" }, adm, FREE)).toEqual({
 			ok: false,
 			reason: "no-counter",
 		});
@@ -751,7 +783,7 @@ describe("qualification and the counter", () => {
 				);
 			}
 		};
-		expect(await act.write(s, { kind: "lock" }, adm, () => true)).toEqual({
+		expect(await act.write(s, { kind: "lock" }, adm, FREE)).toEqual({
 			ok: false,
 			reason: "tick-conflict",
 		});
@@ -791,11 +823,24 @@ describe("the wrong-version probe", () => {
 });
 
 describe("fences", () => {
+	test("a timeout fence that may not go does not even tick", async () => {
+		const { act, nm, radio, counter } = setup();
+		const s = await bound(act);
+		const { a } = await lockHere(act, s);
+		const count = (path: string) => radioReapplies(nm, path).length;
+		const before = [count(radio.path), count(counter?.path as string)];
+		expect(await act.fence(s, "timeout", a, () => false)).toEqual({
+			ok: false,
+			reason: "prechecked-out",
+		});
+		expect([count(radio.path), count(counter?.path as string)]).toEqual(before);
+	});
+
 	test("a fence changes only its nonce", async () => {
 		const { act } = setup();
 		const s = await bound(act);
 		const { a: locked } = await lockHere(act, s);
-		const f = await act.fence(s, "timeout", locked);
+		const f = await act.fence(s, "timeout", locked, () => true);
 		if (!f.ok) throw new Error(f.reason);
 		expect(await f.fence.reply).toEqual({ kind: "success" });
 		const a = await appliedNow(act, s);
@@ -815,12 +860,12 @@ describe("fences", () => {
 		const { a: locked } = await lockHere(act, s);
 		const ticksBefore = radioReapplies(nm, counter?.path as string).length;
 		nm.dropCall = (c) => c.member === "Reapply" && c.path === radio.path;
-		const f1 = await act.fence(s, "timeout", locked);
+		const f1 = await act.fence(s, "timeout", locked, () => true);
 		if (!f1.ok) throw new Error(f1.reason);
 		expect((await f1.fence.reply).kind).toBe("lost");
 		// An activation fails between the two attempts and takes an id.
 		nm.failedActivation();
-		const f2 = await act.fence(s, "timeout", locked);
+		const f2 = await act.fence(s, "timeout", locked, () => true);
 		if (!f2.ok) throw new Error(f2.reason);
 		expect(await f2.fence.reply).toEqual({ kind: "success" });
 		expect(
@@ -845,10 +890,10 @@ describe("fences", () => {
 		const s = await bound(act);
 		const { a: locked } = await lockHere(act, s);
 		nm.loseReply = (c) => c.member === "Reapply" && c.path === radio.path;
-		const f1 = await act.fence(s, "timeout", locked);
+		const f1 = await act.fence(s, "timeout", locked, () => true);
 		if (!f1.ok) throw new Error(f1.reason);
 		expect((await f1.fence.reply).kind).toBe("lost");
-		const f2 = await act.fence(s, "timeout", locked);
+		const f2 = await act.fence(s, "timeout", locked, () => true);
 		if (!f2.ok) throw new Error(f2.reason);
 		expect(await f2.fence.reply).toMatchObject({
 			kind: "refused",
@@ -875,7 +920,7 @@ describe("fences", () => {
 		const s = await bound(act);
 		const { a: locked } = await lockHere(act, s);
 		const ticks = radioReapplies(nm, counter?.path as string).length;
-		const f = await act.fence(s, "restart", locked);
+		const f = await act.fence(s, "restart", locked, () => true);
 		if (!f.ok) throw new Error(f.reason);
 		await f.fence.reply;
 		expect(radioReapplies(nm, counter?.path as string)).toHaveLength(ticks);
@@ -937,7 +982,7 @@ describe("bindings and barriers", () => {
 		const adm = await sampled(act, s);
 		nm.reuseNameWithNewProcess();
 		nm.transport.emit("reconnected");
-		expect(await act.write(s, { kind: "lock" }, adm, () => true)).toEqual({
+		expect(await act.write(s, { kind: "lock" }, adm, FREE)).toEqual({
 			ok: false,
 			reason: "station-changed",
 		});
@@ -958,7 +1003,7 @@ describe("bindings and barriers", () => {
 			s,
 			{ kind: "lock" },
 			await sampled(act, s),
-			() => true,
+			FREE,
 		);
 		if (!sent.ok) throw new Error(sent.reason);
 		await sent.write.reply;
@@ -966,7 +1011,7 @@ describe("bindings and barriers", () => {
 		const s2 = await bound(act);
 		expect(s2.nm).toEqual(s.nm);
 		expect(
-			await act.write(s2, { kind: "lock" }, await sampled(act, s2), () => true),
+			await act.write(s2, { kind: "lock" }, await sampled(act, s2), FREE),
 		).toEqual({ ok: false, reason: "barrier" });
 	});
 
@@ -977,7 +1022,7 @@ describe("bindings and barriers", () => {
 			s,
 			{ kind: "lock" },
 			await sampled(act, s),
-			() => true,
+			FREE,
 		);
 		if (!sent.ok) throw new Error(sent.reason);
 		await sent.write.reply;
@@ -989,14 +1034,12 @@ describe("bindings and barriers", () => {
 		});
 		const s2 = await bound(act);
 		const adm = await sampled(act, s2);
-		expect(await act.write(s2, { kind: "lock" }, adm, () => true)).toEqual({
+		expect(await act.write(s2, { kind: "lock" }, adm, FREE)).toEqual({
 			ok: false,
 			reason: "barrier",
 		});
 		expect(await act.release(sent.write)).toBe(true);
-		expect((await act.write(s2, { kind: "lock" }, adm, () => true)).ok).toBe(
-			true,
-		);
+		expect((await act.write(s2, { kind: "lock" }, adm, FREE)).ok).toBe(true);
 	});
 
 	test("a binding has ended only when a live read shows it", async () => {
@@ -1183,7 +1226,7 @@ describe("bindings and barriers", () => {
 				s,
 				{ kind: "lock" },
 				await sampled(act, s),
-				() => true,
+				FREE,
 			);
 			if (!sent.ok) throw new Error(sent.reason);
 			await sent.write.reply;
