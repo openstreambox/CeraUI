@@ -32,6 +32,13 @@
 			},
 			"plural": false
 		},
+		"general.streamingMessage": {
+			"params": {
+				"srtLatency": "<srtLatency>",
+				"usingNetworksCount": "<usingNetworksCount>"
+			},
+			"plural": false
+		},
 		"general.updateLastChecked": {
 			"params": {
 				"time": "<time>"
@@ -48,6 +55,13 @@
 			"params": {
 				"fps": "<fps>",
 				"resolution": "<resolution>"
+			},
+			"plural": false
+		},
+		"live.encoder.passthrough.disclosureTranscode": {
+			"params": {
+				"input": "<input>",
+				"output": "<output>"
 			},
 			"plural": false
 		},
@@ -207,6 +221,21 @@
 			},
 			"plural": false
 		},
+		"network.summary.activeNetworks": {
+			"params": {
+				"active": "<active>",
+				"total": "<total>"
+			},
+			"plural": false
+		},
+		"network.summary.networksActive": {
+			"params": {
+				"active": "<active>",
+				"count": "<count>",
+				"total": "<total>"
+			},
+			"plural": false
+		},
 		"network.summary.totalBandwidth": {
 			"params": {
 				"total": "<total>"
@@ -216,6 +245,30 @@
 		"network.view.comingSoon": {
 			"params": {
 				"feature": "<feature>"
+			},
+			"plural": false
+		},
+		"networkHelper.toast.connectingNewWifiDescription": {
+			"params": {
+				"ssid": "<ssid>"
+			},
+			"plural": false
+		},
+		"networkHelper.toast.connectingWifiDescription": {
+			"params": {
+				"ssid": "<ssid>"
+			},
+			"plural": false
+		},
+		"networkHelper.toast.disconnectingWifiDescription": {
+			"params": {
+				"ssid": "<ssid>"
+			},
+			"plural": false
+		},
+		"networkHelper.toast.wifiNetworkForgottenDescription": {
+			"params": {
+				"ssid": "<ssid>"
 			},
 			"plural": false
 		},
@@ -323,6 +376,12 @@
 			},
 			"plural": false
 		},
+		"settings.deviceHealth.traceGaps": {
+			"params": {
+				"n": "<n>"
+			},
+			"plural": false
+		},
 		"settings.deviceHealth.traceLabel": {
 			"params": {
 				"summary": "<summary>"
@@ -372,6 +431,12 @@
 			},
 			"plural": false
 		},
+		"wifiSelector.dialog.connectTo": {
+			"params": {
+				"ssid": "<ssid>"
+			},
+			"plural": false
+		},
 		"network.modem.simUnlock.pin2AttemptsRemaining": {
 			"params": {
 				"count": 42
@@ -381,6 +446,13 @@
 		"network.modem.sms.countLabel": {
 			"params": {
 				"count": 42
+			},
+			"plural": false
+		},
+		"network.sharing.headline.activeBody": {
+			"params": {
+				"total": 2,
+				"usable": 1
 			},
 			"plural": false
 		},

@@ -32,6 +32,13 @@
 			},
 			"plural": false
 		},
+		"general.streamingMessage": {
+			"params": {
+				"srtLatency": 7,
+				"usingNetworksCount": 42
+			},
+			"plural": false
+		},
 		"general.updateLastChecked": {
 			"params": {
 				"time": "<time>"
@@ -54,6 +61,13 @@
 			"params": {
 				"fps": 42,
 				"resolution": "<resolution>"
+			},
+			"plural": false
+		},
+		"live.encoder.passthrough.disclosureTranscode": {
+			"params": {
+				"input": "<input>",
+				"output": "<output>"
 			},
 			"plural": false
 		},
@@ -217,6 +231,21 @@
 			},
 			"plural": false
 		},
+		"network.summary.activeNetworks": {
+			"params": {
+				"active": 42,
+				"total": 7
+			},
+			"plural": false
+		},
+		"network.summary.networksActive": {
+			"params": {
+				"active": 7,
+				"count": 42,
+				"total": 3
+			},
+			"plural": false
+		},
 		"network.summary.totalBandwidth": {
 			"params": {
 				"total": 42
@@ -226,6 +255,30 @@
 		"network.view.comingSoon": {
 			"params": {
 				"feature": "<feature>"
+			},
+			"plural": false
+		},
+		"networkHelper.toast.connectingNewWifiDescription": {
+			"params": {
+				"ssid": "<ssid>"
+			},
+			"plural": false
+		},
+		"networkHelper.toast.connectingWifiDescription": {
+			"params": {
+				"ssid": "<ssid>"
+			},
+			"plural": false
+		},
+		"networkHelper.toast.disconnectingWifiDescription": {
+			"params": {
+				"ssid": "<ssid>"
+			},
+			"plural": false
+		},
+		"networkHelper.toast.wifiNetworkForgottenDescription": {
+			"params": {
+				"ssid": "<ssid>"
 			},
 			"plural": false
 		},
@@ -333,6 +386,12 @@
 			},
 			"plural": false
 		},
+		"settings.deviceHealth.traceGaps": {
+			"params": {
+				"n": 42
+			},
+			"plural": false
+		},
 		"settings.deviceHealth.traceLabel": {
 			"params": {
 				"summary": "<summary>"
@@ -387,6 +446,13 @@
 				"count"
 			],
 			"plural": true
+		},
+		"network.sharing.headline.activeBody": {
+			"params": {
+				"total": 2,
+				"usable": 1
+			},
+			"plural": false
 		},
 		"network.unclaimedAdapters.title": {
 			"countParams": [
