@@ -40,6 +40,7 @@ import {
 	type AudioIdentityEvidence,
 	asrcProbe,
 	audioIdentitySuccessor,
+	getAudioDevices,
 	isPseudoAudioSource,
 	liveAudioIdentityEvidence,
 	NO_AUDIO_ID,
@@ -64,6 +65,11 @@ import {
 	embeddedAudioActive,
 	isEmbeddedAudioPipeline,
 } from "../embedded-audio.ts";
+import {
+	ensureHdmiAudioCard,
+	type HdmiAudioCardState,
+	isHdmiAudioCardKey,
+} from "../hdmi-audio-reprobe.ts";
 import {
 	isOnboardHdmiInput,
 	readHdmiVideoSignal,
@@ -126,11 +132,14 @@ export function setStartStreamDepsForTest(
 
 export interface AudioProbeDeps {
 	hdmiVideoSignal?: () => Promise<boolean | undefined>;
+	ensureHdmiAudio?: (origin: "start") => Promise<HdmiAudioCardState>;
 	probe?: (asrc: string) => Promise<string>;
 	networkEmbeddedAudio?: boolean;
 }
 
 export const AUDIO_SOURCE_PROBE_FAILED = "audio_source_probe_failed";
+/** The `code` of an explicit HDMI audio pick the engine does not list. */
+export const HDMI_AUDIO_NOT_DETECTED = "hdmi_audio_not_detected";
 export const IP_LIST_READ_FAILED = "ip_list_read_failed";
 export const PREVIEW_ENCODE_REPLAY_FAILED = "preview_encode_replay_failed";
 
@@ -269,6 +278,40 @@ export async function startStream(
 	// meanwhile is the one written below. A capture save made meanwhile counts
 	// for the next Start, as its signal check has not run.
 	const config: RuntimeConfig = { ...checked, max_br: configNow().max_br };
+	// A parked HDMI audio card is re-probed before Auto resolves or an explicit
+	// HDMI pick launches. Auto then binds it or starts video-only; an explicit
+	// pick never falls back to another input, it fails with its own reason.
+	// A pipeline that takes no capture audio (none, or the source's embedded
+	// track) never needs the card, so a retained HDMI pick cannot refuse it.
+	const capturesAudio =
+		pipeline.supportsAudio &&
+		!embeddedAudioActive(
+			pipeline.audio_kind,
+			audioDeps.networkEmbeddedAudio ??
+				getLastCapabilities()?.network_embedded_audio,
+		);
+	const hdmiAudioPick =
+		capturesAudio && isHdmiAudioCardKey(config.asrc, getAudioDevices());
+	if (
+		hdmiAudioPick ||
+		(capturesAudio &&
+			pipeline.source === "hdmi" &&
+			config.asrc === AUDIO_SOURCE_AUTO)
+	) {
+		const hdmiAudio = await (audioDeps.ensureHdmiAudio ?? ensureHdmiAudioCard)(
+			"start",
+		);
+		assertStreamLaunchOwnership();
+		if (hdmiAudioPick && hdmiAudio === "absent")
+			throw new StreamStartFailure(
+				typedStartFailure(
+					attemptId,
+					"params",
+					"audio_source_unavailable",
+					HDMI_AUDIO_NOT_DETECTED,
+				),
+			);
+	}
 	const launchConfig = resolveLaunchConfig(config);
 	const chosen = launchConfig.asrc;
 	const wasAuto = config.asrc === AUDIO_SOURCE_AUTO;

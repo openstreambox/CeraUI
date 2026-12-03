@@ -1621,10 +1621,16 @@ function commitEngineAudioDevices(
 		engineAudioChangeHandler(current);
 }
 
-/** The audio scanner needs a new producer answer without replacing the video view. */
-export async function refreshEngineAudioDevices(): Promise<void> {
+/**
+ * The audio scanner needs a new producer answer without replacing the video view.
+ * Resolves whether the engine answered, so a caller never reads a retained list
+ * as a fresh one.
+ */
+export async function refreshEngineAudioDevices(): Promise<boolean> {
 	const probe = await probeEngineDevices(defaultEngineDeviceCacheDeps);
-	if (probe !== undefined) commitEngineAudioDevices(probe, () => true);
+	if (probe === undefined) return false;
+	commitEngineAudioDevices(probe, () => true);
+	return true;
 }
 
 /**
@@ -2086,4 +2092,11 @@ async function runSignalRecheck(
 		probe.selectionToken,
 	);
 	broadcastSourcesIfChanged();
+	// A signal that arrives after the boot probe parked the HDMI audio card gets
+	// it re-probed here, so the meter shows HDMI audio before Start.
+	void import("./hdmi-audio-reprobe.ts")
+		.then(({ ensureHdmiAudioCard }) => ensureHdmiAudioCard("signal"))
+		.catch((err) =>
+			logger.debug("sources: hdmi audio re-probe check failed", { err }),
+		);
 }

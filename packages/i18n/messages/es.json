@@ -1088,6 +1088,8 @@
 	"live.startFailure.action.restartBox": "Reiniciar equipo",
 	"live.startFailure.action.openSetup": "Abrir Preparar transmisión",
 	"live.startFailure.action.openNetwork": "Abrir Red",
+	"live.startFailure.action.useNoAudio": "Usar Sin audio",
+	"live.startFailure.hdmiAudioNotDetected": "No se detecta el audio HDMI. Si la cámara está conectada y envía audio, es un problema conocido al arrancar que se está corrigiendo.",
 	"live.startStream": "Iniciar transmisión",
 	"live.starting": "Iniciando...",
 	"live.stopStream": "Detener transmisión",

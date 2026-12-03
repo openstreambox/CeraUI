@@ -1079,6 +1079,8 @@
 	"live.startFailure.action.restartBox": "إعادة تشغيل الجهاز",
 	"live.startFailure.action.openSetup": "فتح إعدادات البث",
 	"live.startFailure.action.openNetwork": "فتح الشبكة",
+	"live.startFailure.action.useNoAudio": "استخدام بدون صوت",
+	"live.startFailure.hdmiAudioNotDetected": "لم يتم اكتشاف صوت HDMI. إذا كانت الكاميرا متصلة وترسل الصوت، فهذه مشكلة معروفة عند بدء التشغيل ويجري إصلاحها.",
 	"live.startStream": "بدء البث",
 	"live.starting": "جارٍ البدء…",
 	"live.stopStream": "إيقاف البث",
