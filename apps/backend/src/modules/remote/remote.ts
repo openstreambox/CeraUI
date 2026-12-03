@@ -64,7 +64,10 @@ import {
 import { setup } from "../setup.ts";
 import { hasCapability } from "../system/board-capabilities.ts";
 import { addAuthedSocket } from "../ui/auth.ts";
-import { getNotificationRelaySnapshot } from "../ui/notifications.ts";
+import {
+	getNotificationRelayRevision,
+	getNotificationRelaySnapshot,
+} from "../ui/notifications.ts";
 import { type StatusResponseMessage, sendInitialStatus } from "../ui/status.ts";
 import {
 	broadcastMsg,
@@ -346,6 +349,7 @@ const notificationRelay = createNotificationPeerRelay(
 	"legacy",
 	getNotificationRelaySnapshot,
 	() => (remoteWs?.readyState === 1 ? remoteWs : undefined),
+	{ readRevision: getNotificationRelayRevision },
 );
 function startRemoteNotifications() {
 	clearInterval(notificationTimer);
