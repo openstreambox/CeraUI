@@ -16,6 +16,7 @@ import type { SenderStats } from "@ceraui/srtla-send/control";
 import type { RoamingReadmission } from "../roaming-move-mark.ts";
 import {
 	classify,
+	decidedOn,
 	normalizeBssid,
 	owns,
 	type Sample,
@@ -746,6 +747,7 @@ export class SteerCoordinator {
 							: "fixed",
 			lockBssid,
 			at,
+			on: decidedOn(sample),
 			aps: s.aps,
 			signalDbm: admitted?.signalDbm ?? null,
 			fading: (admitted?.slopeDbPerS ?? 0) <= FADING_DB_PER_S,

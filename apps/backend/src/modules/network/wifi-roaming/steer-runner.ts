@@ -12,6 +12,8 @@ import {
 	ATTEMPT_STATES,
 	afterFence,
 	classify,
+	type DecidedOn,
+	decidedOn,
 	owns,
 	type ReplyOutcome,
 	type Sample,
@@ -708,11 +710,11 @@ export class SteerRunner {
 	}
 
 	private async clearOf(intent: SteerIntent): Promise<string | null> {
-		const { rule, partner, conn } = intent;
+		const { rule, partner, conn, on } = intent;
 		const radio = this.radios.get(intent.radio);
 		if (radio === undefined) return "radio-gone";
 		const other = partner === null ? null : this.radios.get(partner);
-		return this.sendClear(rule, radio, other ?? null, conn);
+		return this.sendClear(rule, radio, other ?? null, conn, on);
 	}
 
 	/**
@@ -733,6 +735,8 @@ export class SteerRunner {
 		radio: RunnerRadio,
 		partner: RunnerRadio | null,
 		conn: string,
+		/** What a round decided on; the others decide on the read below. */
+		on?: DecidedOn,
 	): Promise<string | null> {
 		const { actuator } = this.deps;
 		if (this.sealed !== null) return this.sealed;
@@ -795,6 +799,7 @@ export class SteerRunner {
 		const why = unfit({ sample: s.value, states });
 		if (why !== null) return why;
 		return this.writeClear(radio, bound.value, s.value, rule, {
+			on: on ?? decidedOn(s.value),
 			blocked,
 			look: askReserved,
 			unfit,
@@ -808,6 +813,7 @@ export class SteerRunner {
 	): Promise<void> {
 		// Its own operation, beside any other: only this radio's counts.
 		await this.writeClear(radio, station, s, "link-loss", {
+			on: decidedOn(s),
 			blocked: () =>
 				this.ops.has(radio.id) || this.sending.has(radio.id)
 					? "operation-open"
@@ -830,6 +836,7 @@ export class SteerRunner {
 		s: Sample,
 		rule: RunnerRule,
 		last: Readonly<{
+			on: DecidedOn;
 			/** Why it may not go now, in one step with the tick and the send. */
 			blocked: () => string | null;
 			look?: () => Promise<void>;
@@ -841,20 +848,25 @@ export class SteerRunner {
 		this.admitClear(radio.id);
 		let why: string | null = null;
 		let position: Open["from"] = null;
-		const sent = await actuator.write(station, { kind: "clear" }, s, {
-			tick: () => {
-				why = this.sealed ?? last.blocked();
-				return why === null;
+		const sent = await actuator.write(
+			station,
+			{ kind: "clear", on: last.on },
+			s,
+			{
+				tick: () => {
+					why = this.sealed ?? last.blocked();
+					return why === null;
+				},
+				look: last.look,
+				send: (now) => {
+					why = this.sealed ?? last.blocked() ?? last.unfit(now);
+					if (why !== null) return false;
+					({ position } = classify(now.sample));
+					this.sending.add(radio.id);
+					return true;
+				},
 			},
-			look: last.look,
-			send: (now) => {
-				why = this.sealed ?? last.blocked() ?? last.unfit(now);
-				if (why !== null) return false;
-				({ position } = classify(now.sample));
-				this.sending.add(radio.id);
-				return true;
-			},
-		});
+		);
 		this.sending.delete(radio.id);
 		if (!sent.ok) return why ?? sent.reason;
 		const op: Op = {
@@ -1115,7 +1127,7 @@ export class SteerRunner {
 		if (this.sealed !== null || this.deps.now() < op.undoAfterMs) return;
 		const sent = await this.deps.actuator.write(
 			op.station,
-			{ kind: "clear" },
+			{ kind: "clear", on: decidedOn(s) },
 			s,
 			{
 				tick: () => this.sealed === null && this.open(op),
