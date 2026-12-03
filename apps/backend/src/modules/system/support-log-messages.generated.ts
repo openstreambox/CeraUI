@@ -2510,6 +2510,7 @@ export const SUPPORT_REASON_TEMPLATES: readonly (readonly string[])[] = [
 	["planned_shutdown"],
 	["port-failed"],
 	["port-stuck"],
+	["prechecked-out"],
 	["preview_encode_replay_failed"],
 	["private-route-lost"],
 	["probes fail on every path for longer than the alone hold"],
