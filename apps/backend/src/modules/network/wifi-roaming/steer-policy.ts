@@ -133,6 +133,8 @@ type RadioRecord = {
 	fadedAt: number | null;
 	aloneSince: number | null;
 	deadSince: number | null;
+	/** The lock on it was first seen then. */
+	ownedSince: number | null;
 	clearedAt: number | null;
 };
 
@@ -236,6 +238,7 @@ export class SteerPolicy {
 				fadedAt: null,
 				aloneSince: null,
 				deadSince: null,
+				ownedSince: null,
 				clearedAt: null,
 			};
 			this.records.set(r.id, rec);
@@ -257,6 +260,8 @@ export class SteerPolicy {
 		else rec.aloneSince ??= now;
 		if (r.dead === null) rec.deadSince = null;
 		else rec.deadSince ??= now;
+		if (r.lock !== "owned") rec.ownedSince = null;
+		else rec.ownedSince ??= now;
 	}
 
 	private record(r: SteerRadio): RadioRecord | undefined {
@@ -328,23 +333,20 @@ export class SteerPolicy {
 		scans: string[],
 	): SteerIntent | null {
 		if (w.stream !== "streaming") return null;
+		let clear: SteerIntent | null = null;
 		for (const [r, partner] of [
 			[one, two],
 			[two, one],
 		] as const) {
 			if (r.dead === null || r.at === null) continue;
-			const clear = () =>
+			const off =
 				r.lock === "owned" && w.repairsOpen
 					? intentOf("rescue", "clear", r, null, r, partner)
 					: null;
 			const target = this.pick(r, partner, w.now, true);
 			if (target === null) {
 				scans.push(r.id);
-				const since = this.record(r)?.deadSince;
-				if (since != null && w.now - since >= RESCUE_CLEAR_MS) {
-					const intent = clear();
-					if (intent !== null) return intent;
-				}
+				if (this.clearsDead(r, w.now)) clear ??= off;
 				continue;
 			}
 			if (!this.spacing.allows(r.id, "urgent", w.now)) continue;
@@ -352,10 +354,25 @@ export class SteerPolicy {
 			if (partner.lock === "owned")
 				return intentOf("rescue", "move", r, target, r, partner);
 			if (w.thirdLinkDelivers) return setupLock("rescue", r, partner, null);
-			const intent = clear();
-			if (intent !== null) return intent;
+			clear ??= off;
 		}
-		return null;
+		// Only when neither radio can be moved or locked now: the other one's
+		// rescue may need the lock a clear would take away.
+		return clear;
+	}
+
+	/**
+	 * With no candidate, a dead radio keeps its lock for 10 s, and 10 s from
+	 * the lock as well: one set for the partner's rescue is younger than the
+	 * silence.
+	 */
+	private clearsDead(r: SteerRadio, now: number): boolean {
+		const rec = this.record(r);
+		return (
+			rec?.deadSince != null &&
+			rec.ownedSince !== null &&
+			now - Math.max(rec.deadSince, rec.ownedSince) >= RESCUE_CLEAR_MS
+		);
 	}
 
 	private probe(

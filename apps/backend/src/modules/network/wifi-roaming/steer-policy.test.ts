@@ -800,6 +800,159 @@ describe("rescue (G16a, G48)", () => {
 		}
 		expect(new Set(sent.map(([s]) => s)).size).toBe(sent.length);
 	});
+	describe("both dead on one access point, and only one of them sees another", () => {
+		// The radios scan in turn, so one can know of an access point the
+		// other one does not.
+		const blind = (at: number) => ({ aps: seen(at, { [X]: 80 }) });
+		const sees = (at: number) => ({ aps: seen(at, { [X]: 80, [Z]: 60 }) });
+		const third = { thirdLinkDelivers: true };
+		const after = (p: SteerPolicy, s: number, a: SteerRadio, b: SteerRadio) =>
+			p.decide(world([a, b], { now: NOW + s * 1000, ...third })).intent;
+		/** Dead and without a candidate for 12 s, both free. */
+		const long = () => {
+			const p = new SteerPolicy();
+			for (let s = 0; s <= 12; s++)
+				expect(
+					after(
+						p,
+						s,
+						dead(radio("a", X, blind(NOW + s * 1000))),
+						dead(radio("b", X, blind(NOW + s * 1000))),
+					),
+				).toBeNull();
+			return p;
+		};
+		for (const [blindId, seeingId] of [
+			["a", "b"],
+			["b", "a"],
+		] as const) {
+			const order = (x: SteerRadio, y: SteerRadio): [SteerRadio, SteerRadio] =>
+				x.id === "a" ? [x, y] : [y, x];
+			test(`the lock put on ${blindId} stays for the move of ${seeingId}`, () => {
+				const p = long();
+				const at = (s: number) => NOW + s * 1000;
+				const free = (s: number) => dead(radio(blindId, X, blind(at(s))));
+				const held = (s: number) => dead(locked(blindId, X, blind(at(s))));
+				const mover = (s: number) => dead(radio(seeingId, X, sees(at(s))));
+				const lock = after(p, 13, ...order(free(13), mover(13)));
+				expect(lock).toMatchObject({
+					rule: "rescue",
+					op: "lock",
+					radio: blindId,
+					mover: seeingId,
+				});
+				if (!lock) throw new Error("no lock");
+				p.sent(lock, at(13));
+				// Within the spacing nothing goes, the clear of that lock included.
+				expect(after(p, 13.3, ...order(held(13.3), mover(13.3)))).toBeNull();
+				expect(after(p, 14, ...order(held(14), mover(14)))).toBeNull();
+				expect(after(p, 15, ...order(held(15), mover(15)))).toMatchObject({
+					rule: "rescue",
+					op: "move",
+					radio: seeingId,
+					target: Z,
+				});
+			});
+			test(`that lock on ${blindId} outlives a candidate lost again, by 10 s`, () => {
+				const p = long();
+				const at = (s: number) => NOW + s * 1000;
+				const lock = after(
+					p,
+					13,
+					...order(
+						dead(radio(blindId, X, blind(at(13)))),
+						dead(radio(seeingId, X, sees(at(13)))),
+					),
+				);
+				if (!lock) throw new Error("no lock");
+				p.sent(lock, at(13));
+				const pair = (s: number) =>
+					order(
+						dead(locked(blindId, X, blind(at(s)))),
+						dead(radio(seeingId, X, blind(at(s)))),
+					);
+				for (let s = 14; s < 24; s++)
+					expect(after(p, s, ...pair(s))).toBeNull();
+				expect(after(p, 24, ...pair(24))).toMatchObject({
+					rule: "rescue",
+					op: "clear",
+					radio: blindId,
+					partner: seeingId,
+				});
+				expect(
+					p.decide(
+						world(pair(24), {
+							now: at(24),
+							repairsOpen: false,
+							...third,
+						}),
+					).intent,
+				).toBeNull();
+				// Free again, and locked anew: that lock gets its own 10 s.
+				expect(
+					after(
+						p,
+						25,
+						...order(
+							dead(radio(blindId, X, blind(at(25)))),
+							dead(radio(seeingId, X, blind(at(25)))),
+						),
+					),
+				).toBeNull();
+				for (let s = 26; s < 36; s++)
+					expect(after(p, s, ...pair(s))).toBeNull();
+				expect(after(p, 36, ...pair(36))).toMatchObject({ op: "clear" });
+			});
+			test(`the move of ${seeingId} goes before a clear of ${blindId} that is due`, () => {
+				const p = new SteerPolicy();
+				const at = (s: number) => NOW + s * 1000;
+				const pair = (s: number, b: ReturnType<typeof blind>) =>
+					order(
+						dead(locked(blindId, X, blind(at(s)))),
+						dead(locked(seeingId, X, b)),
+					);
+				for (let s = 0; s < 10; s++)
+					expect(after(p, s, ...pair(s, blind(at(s))))).toBeNull();
+				expect(after(p, 10, ...pair(10, sees(at(10))))).toMatchObject({
+					rule: "rescue",
+					op: "move",
+					radio: seeingId,
+					target: Z,
+				});
+			});
+		}
+		test("with no candidate for either, the first radio is cleared first", () => {
+			const p = new SteerPolicy();
+			const pair = (s: number) =>
+				[
+					dead(locked("a", X, blind(NOW + s * 1000))),
+					dead(locked("b", X, blind(NOW + s * 1000))),
+				] as const;
+			for (let s = 0; s < 10; s++) expect(after(p, s, ...pair(s))).toBeNull();
+			expect(after(p, 10, ...pair(10))).toMatchObject({
+				op: "clear",
+				radio: "a",
+				partner: "b",
+			});
+		});
+		test("a lock that has been there all along is cleared 10 s after the link died", () => {
+			const p = new SteerPolicy();
+			const pair = (s: number, d: (r: SteerRadio) => SteerRadio) =>
+				[
+					d(locked("a", X, blind(NOW + s * 1000))),
+					locked("b", Y, blind(NOW + s * 1000)),
+				] as const;
+			for (let s = 0; s < 30; s++)
+				expect(after(p, s, ...pair(s, (r) => r))).toBeNull();
+			for (let s = 30; s < 40; s++)
+				expect(after(p, s, ...pair(s, dead))).toBeNull();
+			expect(after(p, 40, ...pair(40, dead))).toMatchObject({
+				rule: "rescue",
+				op: "clear",
+				radio: "a",
+			});
+		});
+	});
 	test("idle or unknown stream: no rescue", () => {
 		const pair = [dead(locked("a", X, { aps: APS })), locked("b", Y)];
 		for (const stream of ["idle", "unavailable"] as const)
