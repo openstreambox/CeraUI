@@ -60,6 +60,7 @@ import {
 	buildFence,
 	buildProbe,
 	buildTick,
+	type ClientBox,
 	COUNTER_CONNECTION_ID,
 	type Confirmation,
 	classify,
@@ -94,6 +95,7 @@ import {
 	type Sample,
 	type SentWrite,
 	sameInstance,
+	sameRoster,
 	serializeOwned,
 	settingsWifi,
 	takenOver,
@@ -263,6 +265,8 @@ export type WriteFailure =
 	/** The look after the tick: the radio is in an attempt. */
 	| "attempt"
 	| "client-unreadable"
+	/** The Wi-Fi client runs other interfaces than before the tick. */
+	| "roster-changed"
 	| "reads-too-old"
 	| Failure
 	| "station-changed";
@@ -307,16 +311,6 @@ type ActivationRef = Pick<
 	Station,
 	"device" | "activeConnection" | "client" | "clientInterface" | "network"
 >;
-
-/** Every interface the Wi-Fi client runs, as one read found them. */
-export interface ClientBox {
-	/** The Wi-Fi client's unique name. */
-	readonly client: string;
-	readonly interfaces: readonly {
-		readonly path: string;
-		readonly ifname: string;
-	}[];
-}
 
 export interface PendingFence {
 	readonly attempt: FenceAttempt;
@@ -874,13 +868,16 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 		try {
 			const client = await nameOwner(CLIENT_SERVICE);
 			if (client === null) return null;
-			const interfaces: { path: string; ifname: string }[] = [];
-			for (const path of asPaths(
-				await clientGet(client, CLIENT_PATH, "interfaces"),
-			)) {
-				const ifname = asString(await clientGet(client, path, "ifname"));
+			const paths = asPaths(await clientGet(client, CLIENT_PATH, "interfaces"));
+			const interfaces: ClientBox["interfaces"][number][] = [];
+			for (const [i, ifname] of (
+				await Promise.all(paths.map((p) => clientGet(client, p, "ifname")))
+			)
+				.map(asString)
+				.entries()) {
 				if (ifname === null) return null;
-				interfaces.push({ path, ifname });
+				const ifindex = deps.readIfindex(ifname);
+				interfaces.push({ path: paths[i] as string, ifname, ifindex });
 			}
 			return { client, interfaces };
 		} catch {
@@ -1037,13 +1034,17 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 			return no("no-counter");
 		}
 		const readMs = deps.now();
-		const [sampled, states] = await Promise.all([
+		const [sampled, [roster, states]] = await Promise.all([
 			sample(s),
-			clientStates(box),
+			// Read anew: one that came during the tick may be in an attempt.
+			clientBox().then(
+				async (b) => [b, b === null ? null : await clientStates(b)] as const,
+			),
 			guard.look?.(),
 		]);
 		if (!sampled.ok) return no(sampled.reason);
-		if (states === null) return no("client-unreadable");
+		if (roster === null || states === null) return no("client-unreadable");
+		if (!sameRoster(box, roster)) return no("roster-changed");
 		const fresh = sampled.value;
 		if (
 			classify(fresh).phase === "attempt" ||

@@ -1471,6 +1471,107 @@ describe("what was seen before the tick proves nothing after it", () => {
 			requests: on() - before.requests,
 		};
 	}
+	const THIRD = {
+		iface: "wlan2",
+		permMac: "02:00:00:00:00:09",
+		ifindex: 9,
+		aps: [O, X, Y],
+		at: O,
+	};
+	const addThird = (r: Rig) => r.nm.addWifi(THIRD);
+	const dropThird = (r: Rig) => {
+		const d = third(r);
+		r.nm.clients.delete(d.client as string);
+		r.nm.devices.delete(d.path);
+	};
+	const third = (r: Rig) => {
+		for (const d of r.nm.devices.values())
+			if (d.kind === "wifi" && d !== r.r0 && d !== r.r1) return d;
+		throw new Error("no third radio");
+	};
+	const rosters: readonly {
+		name: string;
+		here: boolean;
+		change: (r: Rig) => void;
+	}[] = [
+		{ name: "added", here: false, change: addThird },
+		{ name: "removed", here: true, change: dropThird },
+		{
+			name: "renamed",
+			here: true,
+			change: (r) => {
+				const d = third(r);
+				d.iface = "wlan3";
+				r.nm.clientOf(d).ifname = "wlan3";
+			},
+		},
+		{
+			name: "another device under its name",
+			here: true,
+			change: (r) => {
+				third(r).ifindex = 10;
+			},
+		},
+		{
+			name: "another client interface under its name",
+			here: true,
+			change: (r) => {
+				dropThird(r);
+				addThird(r);
+			},
+		},
+		{
+			name: "the client itself is another",
+			here: true,
+			change: (r) => {
+				r.nm.clientOwner = ":1.977";
+			},
+		},
+	];
+
+	for (const p of paths)
+		for (const { name, here, change } of rosters)
+			for (const trying of [false, true])
+				test(`${p.name} is not sent with a third radio ${name} during the tick${trying ? ", in an attempt" : ""}`, async () => {
+					const [r, go] = await p.ready();
+					if (here) addThird(r);
+					const at = r.dev(p.iface).path;
+					const on = () => r.nm.reapplies.filter((x) => x.device === at).length;
+					const [before, ticks] = [on(), ticksOf(r)];
+					duringTick(r, () => {
+						if (trying && name === "removed") r.nm.startAttempt(third(r), X);
+						change(r);
+						if (trying && name !== "removed")
+							r.nm.clientOf(third(r)).state = "authenticating";
+					});
+					await go();
+					expect({ ticks: ticksOf(r) - ticks, sent: on() - before }).toEqual({
+						ticks: 1,
+						sent: 0,
+					});
+				});
+
+	test("a roster that differs is what the refusal names, before any attempt in it", async () => {
+		for (const { name, here, change } of rosters) {
+			if (name.startsWith("the client itself")) continue;
+			const r = await readyToMove();
+			if (here) addThird(r);
+			duringTick(r, () => change(r));
+			await r.offer(moveOf(r));
+			expect([name, r.why()]).toEqual([name, ["roster-changed"]]);
+		}
+	});
+
+	test("a third radio that stays what it was holds nothing up", async () => {
+		for (const p of paths) {
+			const [r, go] = await p.ready();
+			addThird(r);
+			const before = r.nm.reapplies.length;
+			await go();
+			expect([p.name, r.nm.reapplies.length - before]).toEqual([p.name, 2]);
+		}
+	});
+
 	const work = (r: Rig) => {
 		r.work = { quiet: true, generation: r.work.generation + 1 };
 	};
