@@ -821,7 +821,15 @@ async function handleEncoderSave(saved: EncoderConfig) {
 	if (Object.keys(input).length === 0) return;
 	// `apply_now` is a directive, not a config field — locking it would leave a
 	// pending field the server never echoes back.
-	const fields = Object.entries(input).filter(([field]) => field !== 'apply_now');
+	// A filled-in axis is not locked either: the server may keep another
+	// session's value instead, and that echo must show at once.
+	const fields = Object.entries(input).filter(
+		([field]) =>
+			field !== 'apply_now' &&
+			field !== 'unset_only' &&
+			field !== 'encode_seen' &&
+			!(input.unset_only ?? []).some((axis) => axis === field),
+	);
 	for (const [field, value] of fields) markPending(field, value);
 	try {
 		// A refusal RESOLVES with `{success:false}` — it does not throw. Reporting
