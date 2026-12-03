@@ -2,11 +2,36 @@ import { afterEach, beforeEach, mock, spyOn } from "bun:test";
 import * as outbound from "../../helpers/outbound-websocket.ts";
 import * as mockService from "../../mocks/mock-service.ts";
 import * as dns from "../../modules/network/dns.ts";
+import * as gateways from "../../modules/network/gateways.ts";
 import { getRemoteWebSocket, initRemote } from "../../modules/remote/remote.ts";
 import * as ssh from "../../modules/system/ssh.ts";
 import { StubRemoteSocket } from "./status-client.ts";
 
 type SocketFactory = (url: string | URL) => StubRemoteSocket;
+
+function trackTimers(
+	name: "setTimeout" | "setInterval",
+	cancel: (handle: ReturnType<typeof setTimeout>) => void,
+): () => void {
+	const handles = new Set<ReturnType<typeof setTimeout>>();
+	// Retain the handles even if the calling suite restores all mocks first.
+	const schedule = new Proxy(globalThis[name], {
+		apply(timer, receiver, args) {
+			const handle: ReturnType<typeof setTimeout> = Reflect.apply(
+				timer,
+				receiver,
+				args,
+			);
+			handles.add(handle);
+			return handle;
+		},
+	});
+	const spy = spyOn(globalThis, name).mockImplementation(schedule);
+	return () => {
+		for (const handle of handles) cancel(handle);
+		spy.mockRestore();
+	};
+}
 
 export function stubRemoteSocket(
 	create: SocketFactory = () => new StubRemoteSocket(),
@@ -19,34 +44,37 @@ export function stubRemoteSocket(
 			return socket.asWebSocket();
 		},
 	);
+	const clearTimeouts = trackTimers("setTimeout", clearTimeout);
+	const clearIntervals = trackTimers("setInterval", clearInterval);
 	return () => {
+		clearTimeouts();
+		clearIntervals();
 		const current = getRemoteWebSocket();
-		for (const socket of sockets) {
-			// Close only the live peer. A stale close event would clear its successor.
-			if (socket.asWebSocket() === current) socket.emit("close");
-			socket.removeAllListeners();
+		const clearCloseTimeouts = trackTimers("setTimeout", clearTimeout);
+		const queue = spyOn(gateways, "queueUpdateGw").mockImplementation(
+			() => undefined,
+		);
+		try {
+			for (const socket of sockets) {
+				// A stale close event would clear the current peer.
+				if (socket.asWebSocket() === current) socket.terminate();
+				socket.removeAllListeners();
+			}
+		} finally {
+			clearCloseTimeouts();
+			queue.mockRestore();
+			dial.mockRestore();
 		}
-		dial.mockRestore();
 	};
 }
 
 export function useStubRemoteSocket(create?: SocketFactory): void {
 	let close: () => void;
-	let timeouts: ReturnType<typeof spyOn<typeof globalThis, "setTimeout">>;
-	let intervals: ReturnType<typeof spyOn<typeof globalThis, "setInterval">>;
 	beforeEach(() => {
 		close = stubRemoteSocket(create);
-		intervals = spyOn(globalThis, "setInterval");
-		timeouts = spyOn(globalThis, "setTimeout");
 	});
 	afterEach(() => {
 		close();
-		for (const result of intervals.mock.results)
-			if (result.type === "return") clearInterval(result.value);
-		for (const result of timeouts.mock.results)
-			if (result.type === "return") clearTimeout(result.value);
-		intervals.mockRestore();
-		timeouts.mockRestore();
 	});
 }
 
