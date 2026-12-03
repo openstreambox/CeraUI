@@ -3,8 +3,10 @@ import {
 	type ApSighting,
 	type ApWants,
 	BssHolds,
+	COUNTED_MAX,
 	currentSighting,
 	fits,
+	HOLDS_MAX,
 	MoveSpacing,
 	pickAp,
 	SightingHealth,
@@ -256,6 +258,28 @@ describe("holds (G15, G16)", () => {
 		h.evidence("venue", C, ev("3"), NOW + 12_000);
 		expect(seen(h, 1031, NOW + 31_000)).toBe(true);
 		expect(seen(h, 1032, NOW + 32_000)).toBe(false);
+	});
+	test("only so many failures and access points are kept, the newest", () => {
+		const h = new BssHolds();
+		const counted = (bssid: string) =>
+			h["holds"].get(JSON.stringify(["venue", bssid]))?.counted;
+		for (let i = 0; i < COUNTED_MAX * 3; i++)
+			for (const again of ["live", `a${i}`])
+				h.evidence("venue", C, ev(again), NOW + i);
+		expect(counted(C)?.size).toBe(COUNTED_MAX);
+		// The one that kept coming still counts once.
+		h.delivered("venue", C, NOW + 1_000);
+		h.evidence("venue", C, ev("live"), NOW + 2_000);
+		expect(seen(h, 1002, NOW + 2_000)).toBe(false);
+
+		// Others failed, one of them is still held.
+		for (let i = 0; i < HOLDS_MAX * 2; i++) {
+			h.evidence("venue", `ap${i}`, ev("1"), NOW + 2_000 + i);
+			if (i > 0) h.delivered("venue", `ap${i}`, NOW + 2_000 + i);
+		}
+		expect(h["holds"].size).toBe(HOLDS_MAX);
+		expect(counted(C)).toBeUndefined();
+		expect(h.active().map((a) => a.bssid)).toEqual(["ap0"]);
 	});
 	test("fresh delivery on it releases it at once and keeps the count", () => {
 		const h = new BssHolds();

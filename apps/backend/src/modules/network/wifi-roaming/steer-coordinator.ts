@@ -554,6 +554,10 @@ export class SteerCoordinator {
 	private async sightings(s: Station): Promise<ApSighting[] | null> {
 		const aps = await this.deps.actuator.accessPoints(s);
 		const scan = await this.deps.actuator.ownScan(s);
+		const now = this.deps.boottimeMs();
+		for (const [bssid, seen] of this.sightedMs)
+			if (now === undefined || now - seen > STALE_SIGHTING_MS)
+				this.sightedMs.delete(bssid);
 		return (
 			aps?.map((ap) => {
 				this.sightedMs.set(ap.bssid, ap.lastSeen * 1000);
