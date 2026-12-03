@@ -9,7 +9,7 @@
  * diagnostic by its own backend contract.
  */
 
-import { setLocale } from "@ceraui/i18n/svelte";
+import { m, setLocale } from "@ceraui/i18n/svelte";
 import type {
 	NetifEntry,
 	NetifMessage,
@@ -242,68 +242,35 @@ it.each([
 	},
 );
 
-describe.each([
-	[
-		"en",
-		"Uplinks available for client traffic: 1 of 1.",
-		"Uplinks available for client traffic: 1 of 2.",
-		"Uplinks available for client traffic: 2 of 2.",
-	],
-	[
-		"de",
-		"Verfügbare Uplinks für Client-Datenverkehr: 1 von 1.",
-		"Verfügbare Uplinks für Client-Datenverkehr: 1 von 2.",
-		"Verfügbare Uplinks für Client-Datenverkehr: 2 von 2.",
-	],
-	[
-		"es",
-		"Enlaces disponibles para el tráfico de los clientes: 1 de 1.",
-		"Enlaces disponibles para el tráfico de los clientes: 1 de 2.",
-		"Enlaces disponibles para el tráfico de los clientes: 2 de 2.",
-	],
-	[
-		"fr",
-		"Liaisons disponibles pour le trafic des clients : 1 sur 1.",
-		"Liaisons disponibles pour le trafic des clients : 1 sur 2.",
-		"Liaisons disponibles pour le trafic des clients : 2 sur 2.",
-	],
-	[
-		"ar",
-		"الوصلات الصاعدة المتاحة لحركة الأجهزة المتصلة: 1 من 1.",
-		"الوصلات الصاعدة المتاحة لحركة الأجهزة المتصلة: 1 من 2.",
-		"الوصلات الصاعدة المتاحة لحركة الأجهزة المتصلة: 2 من 2.",
-	],
-	[
-		"hi",
-		"क्लाइंट ट्रैफ़िक के लिए उपलब्ध अपलिंक: 1 में से 1।",
-		"क्लाइंट ट्रैफ़िक के लिए उपलब्ध अपलिंक: 2 में से 1।",
-		"क्लाइंट ट्रैफ़िक के लिए उपलब्ध अपलिंक: 2 में से 2।",
-	],
-	[
-		"pt-BR",
-		"Enlaces disponíveis para o tráfego dos clientes: 1 de 1.",
-		"Enlaces disponíveis para o tráfego dos clientes: 1 de 2.",
-		"Enlaces disponíveis para o tráfego dos clientes: 2 de 2.",
-	],
-] as const)(
+// The fork's sharing policy reports uplink health, not availability: a healthy
+// uplink can still be excluded by the client policy. Each locale renders that
+// count in its own health sentence.
+describe.each(["en", "de", "es", "fr", "ar", "hi", "pt-BR"] as const)(
 	"SharingSection active headline in %s",
-	(locale, allOne, mixed, allTwo) => {
+	(locale) => {
 		it.each([
-			["1 of 1", uplinks({ iface: "wwan0" }), allOne],
+			["1 of 1", uplinks({ iface: "wwan0" }), 1, 1],
 			[
 				"1 of 2",
 				uplinks(
 					{ iface: "wwan0" },
 					{ iface: "wwan1", state: "down", weight: 0 },
 				),
-				mixed,
+				1,
+				2,
 			],
-			["2 of 2", uplinks({ iface: "wwan0" }, { iface: "wwan1" }), allTwo],
+			["2 of 2", uplinks({ iface: "wwan0" }, { iface: "wwan1" }), 2, 2],
 		] as const)(
-			"reports %s uplinks available for client traffic",
-			(_ratio, roster, expected) => {
+			"reports %s uplinks healthy enough for client traffic",
+			(_ratio, roster, usable, total) => {
 				setLocale(locale);
 				try {
+					const expected = m["network.sharing.policy.healthBody"]({
+						usable,
+						total,
+					});
+					expect(expected).toContain(String(usable));
+					expect(expected).toContain(String(total));
 					const { getByTestId } = mount({ uplinks: roster });
 					expect(
 						getByTestId("sharing-band-sharing-active").textContent,
@@ -312,6 +279,32 @@ describe.each([
 					setLocale("en");
 				}
 			},
+		);
+	},
+);
+
+it.each([
+	[
+		"1 of 1",
+		uplinks({ iface: "wwan0" }),
+		"1 of 1 uplinks are healthy enough to consider. Client policy may exclude them.",
+	],
+	[
+		"1 of 2",
+		uplinks({ iface: "wwan0" }, { iface: "wwan1", state: "down", weight: 0 }),
+		"1 of 2 uplinks are healthy enough to consider. Client policy may exclude them.",
+	],
+	[
+		"2 of 2",
+		uplinks({ iface: "wwan0" }, { iface: "wwan1" }),
+		"2 of 2 uplinks are healthy enough to consider. Client policy may exclude them.",
+	],
+] as const)(
+	"words the %s health count in English",
+	(_ratio, roster, expected) => {
+		const { getByTestId } = mount({ uplinks: roster });
+		expect(getByTestId("sharing-band-sharing-active").textContent).toContain(
+			expected,
 		);
 	},
 );
@@ -498,13 +491,13 @@ describe("SharingSection — per-uplink rows", () => {
 	});
 });
 
-describe("SharingSection — the weight is a STEERING SHARE, never link quality", () => {
+describe("SharingSection — health weight precedes client policy", () => {
 	it("labels it in words, so a bare percentage cannot read as a quality score", () => {
 		const { container } = mount({ uplinks: uplinks({ iface: "wwan0" }) });
 		const share = q(container, "sharing-uplink-weight-wwan0");
 		expect(share).not.toBeNull();
-		expect(share?.textContent ?? "").toContain("Steering share");
-		expect(share?.textContent ?? "").toContain("100%");
+		expect(share?.textContent ?? "").toContain("Health weight (before policy)");
+		expect(share?.textContent ?? "").toContain("100");
 	});
 
 	it("is WITHHELD when no client zone exists — nothing is being shared", () => {
@@ -582,6 +575,20 @@ describe("SharingSection — an uplink is a DEVICE, keyed on its interface", () 
 		expect(iface?.textContent?.trim()).toBe("wwu1u4u4i4");
 		expect(iface?.className).toContain("font-mono");
 		expect(name?.className).not.toContain("font-mono");
+	});
+
+	it("names a link with the shared link name when one is given", () => {
+		const { container } = mount({
+			uplinks: uplinks({ iface: "wwan0", displayName: "Quectel RM520N-GL" }),
+			linkName: (iface: string) =>
+				iface === "wwan0" ? "T-Mobile · RM520N" : iface,
+		});
+		expect(q(container, "sharing-uplink-name-wwan0")?.textContent?.trim()).toBe(
+			"T-Mobile · RM520N",
+		);
+		expect(
+			q(container, "sharing-uplink-iface-wwan0")?.textContent?.trim(),
+		).toBe("wwan0");
 	});
 
 	it("keeps the raw-ifname row byte-identical when no name was resolved", () => {
@@ -704,7 +711,7 @@ describe("SharingSection — quiet when sharing is off", () => {
 		"sharing-dns-note",
 	];
 
-	it("renders the hint row and NOTHING below it", () => {
+	it("renders the sharing-off hint and policy controls without active diagnostics", () => {
 		// The card is quiet because no client zone exists — never because there
 		// was nothing to say: every signal below is on the wire and two of them
 		// are degraded.
@@ -717,8 +724,11 @@ describe("SharingSection — quiet when sharing is off", () => {
 		for (const testid of SILENCED) {
 			expect(q(container, testid), `${testid} is still rendered`).toBeNull();
 		}
-		// Not merely folded away either — no disclosure is left to open.
-		expect(container.querySelectorAll("details")).toHaveLength(0);
+		// Policy remains available before enabling sharing; diagnostics are absent.
+		expect(container.querySelectorAll("details")).toHaveLength(1);
+		expect(
+			container.querySelector("[data-testid=sharing-policy]"),
+		).not.toBeNull();
 	});
 
 	it("keeps the card, because the hint row IS the discovery affordance", () => {
@@ -1170,7 +1180,7 @@ describe("SharingSection — wire-field inventory", () => {
 			field: "uplinks[].weight",
 			props: ROWS,
 			selector: '[data-testid="sharing-uplink-weight-wwan0"]',
-			contains: "70%",
+			contains: "70",
 		},
 		{
 			field: "uplinks[].probes",
@@ -1337,10 +1347,9 @@ describe("SharingSection — the surface's own guarantees", () => {
 		}
 	});
 
-	it("carries ZERO controls — every input it renders is diagnostic only", () => {
-		// The strongest form of "nothing here gates anything": there is no
-		// affordance to gate WITH. Asserted against the rendered DOM, because
-		// absence has no syntax to grep for.
+	it("confines controls to the explicit client-policy surface", () => {
+		// Only the explicit client-policy surface offers controls.
+		// Diagnostics remain read-only even when they report a fault.
 		const { container } = mount({
 			uplinks: uplinks({ iface: "wwan0", state: "down", weight: 0 }),
 			steering: uplinkSteeringStatusSchema.parse({
@@ -1355,7 +1364,13 @@ describe("SharingSection — the surface's own guarantees", () => {
 			netif: netif({ eth0: { ethRole: "shared-lan", ip: "10.42.1.1" } }),
 		});
 
-		expect(container.querySelectorAll("button")).toHaveLength(0);
+		const policy = container.querySelector("[data-testid=sharing-policy]");
+		expect(policy?.querySelector("button")).not.toBeNull();
+		expect(
+			[...container.querySelectorAll("button,input,select")].every((node) =>
+				policy?.contains(node),
+			),
+		).toBe(true);
 		expect(container.querySelectorAll("input")).toHaveLength(0);
 		expect(container.querySelectorAll("select")).toHaveLength(0);
 		expect(container.querySelectorAll("a[href]")).toHaveLength(0);
