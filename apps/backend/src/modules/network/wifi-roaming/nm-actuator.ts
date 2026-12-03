@@ -97,6 +97,7 @@ import {
 	type WriteRefusal,
 	type WriteRequest,
 } from "./actuator-rules.ts";
+import type { ApSecurity, OwnScan } from "./steer-candidates.ts";
 
 // ─── Names ───────────────────────────────────────────────────────────────────
 
@@ -313,11 +314,8 @@ export interface AccessPointRead {
 	readonly path: string;
 	readonly bssid: string;
 	readonly ssid: Uint8Array;
-	readonly security: {
-		readonly wpaFlags: number;
-		readonly rsnFlags: number;
-		readonly privacy: boolean;
-	};
+	/** Null when a part of it is missing: it fits no network then. */
+	readonly security: ApSecurity | null;
 	readonly strength: number;
 	readonly frequency: number;
 	/** CLOCK_BOOTTIME s of the last sighting, -1 never. */
@@ -407,13 +405,6 @@ export function randomNonce(): string {
 }
 
 // ─── The actuator ────────────────────────────────────────────────────────────
-
-/** When it was asked for, and when the last scan ended. */
-export type OwnScan = Readonly<{
-	askedMs: number;
-	/** When the radio's last scan ended; before `askedMs`, none has since. */
-	endedMs: number;
-}>;
 
 export interface NmActuator {
 	readonly instance: string;
@@ -1346,15 +1337,23 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 					const x = ap.get(k);
 					return typeof x === "number" ? x : -1;
 				};
+				const [flags, wpaFlags, rsnFlags] = [
+					num("Flags"),
+					num("WpaFlags"),
+					num("RsnFlags"),
+				] as const;
 				out.push({
 					path,
 					bssid,
 					ssid,
-					security: {
-						wpaFlags: num("WpaFlags"),
-						rsnFlags: num("RsnFlags"),
-						privacy: (num("Flags") & AP_FLAG_PRIVACY) !== 0,
-					},
+					security:
+						flags < 0 || wpaFlags < 0 || rsnFlags < 0
+							? null
+							: {
+									wpaFlags,
+									rsnFlags,
+									privacy: (flags & AP_FLAG_PRIVACY) !== 0,
+								},
 					strength: num("Strength"),
 					frequency: num("Frequency"),
 					lastSeen: num("LastSeen"),

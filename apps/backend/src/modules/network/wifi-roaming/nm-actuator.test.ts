@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { variant } from "@ceralive/modem-control/transport";
 
 import {
 	busError,
@@ -1444,6 +1445,22 @@ describe("scans and access points", () => {
 		expect((await other.accessPoints(t))?.map((a) => a.bssid)).toEqual([O, X]);
 		model.refuse = null;
 		expect((await act.accessPoints(s))?.map((a) => a.bssid)).toEqual([O, X, Y]);
+		// A part that is missing or of another type: none of it is used.
+		for (const without of ["Flags", "WpaFlags", "RsnFlags"])
+			for (const value of [null, variant("s", "0")]) {
+				nm.apSecurity = { [without]: value };
+				expect((await act.accessPoints(s))?.map((a) => a.security)).toEqual([
+					null,
+					null,
+					null,
+				]);
+			}
+		nm.apSecurity = {};
+		expect((await act.accessPoints(s))?.[0]?.security).toEqual({
+			wpaFlags: 0,
+			rsnFlags: 0x188,
+			privacy: true,
+		});
 		const ssid = new TextEncoder().encode("venue");
 		expect(await act.requestScan(s, ssid)).toBe("requested");
 		for (const d of nm.devices.values()) d.lastScan = BigInt(nm.now);
