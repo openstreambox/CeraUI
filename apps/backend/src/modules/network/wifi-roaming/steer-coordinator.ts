@@ -219,7 +219,7 @@ export class SteerCoordinator {
 	private readonly probe: SteerProbe;
 	private readonly security = new Map<
 		string,
-		{ conn: string; security: ApSecurity }
+		{ conn: string; security: ApSecurity | null }
 	>();
 	private readonly settled = new Map<string, Settled>();
 	/** Counts each radio's associations, as the feed tells them. */
@@ -721,11 +721,7 @@ export class SteerCoordinator {
 			net: `${row.ssid} ${net.keyMgmt}`,
 			network: {
 				ssid: net.ssid,
-				// Unknown security fits no access point.
-				security:
-					known?.conn === row.conn
-						? known.security
-						: { wpaFlags: -1, rsnFlags: -1, privacy: false },
+				security: known?.conn === row.conn ? known.security : null,
 				band: net.band,
 				channel: net.channel,
 			},

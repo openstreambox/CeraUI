@@ -97,6 +97,8 @@ const ALLOWED_IMPORTS = [
 	"@ceralive/modem-control/transport",
 	"../../../helpers/run.ts",
 	"./actuator-rules.ts",
+	// Types only.
+	"./steer-candidates.ts",
 ];
 
 function code(text: string): string {
@@ -277,6 +279,8 @@ function guardHits(text: string): string[] {
 		hits.push("marker key in the actuator");
 	for (const m of body.matchAll(/\b(?:from|import)\s*(["'`])([^"'`]+)\1/g))
 		if (!ALLOWED_IMPORTS.includes(m[2] as string)) hits.push(`import ${m[2]}`);
+	if (/\bimport\s+(?!type\b)[^;]*"\.\/steer-/.test(body))
+		hits.push("steering code");
 	if (/\bimport\s*\(|\brequire\s*\(/.test(body)) hits.push("dynamic load");
 	return hits;
 }
@@ -332,6 +336,17 @@ describe("the roaming actuator's reach", () => {
 		'	network: { iface: CLIENT_NETWORK, property: "Properties" },';
 	const FACTORY =
 		"export function createNmActuator(deps: ActuatorDeps): NmActuator {";
+
+	test("catches steering code in the actuator", () => {
+		expect(
+			guardHits(
+				TEXT.replace(
+					"import type { ApSecurity, OwnScan } from",
+					"import { currentSighting } from",
+				),
+			),
+		).toContain("steering code");
+	});
 
 	test("catches an injected ActivateConnection", () => {
 		expect(

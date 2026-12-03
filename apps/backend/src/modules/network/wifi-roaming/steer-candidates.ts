@@ -52,7 +52,8 @@ export type OwnScan = Readonly<{
 export type ApSighting = Readonly<{
 	bssid: string;
 	ssid: Uint8Array;
-	security: ApSecurity;
+	/** Null when not all of it could be read. */
+	security: ApSecurity | null;
 	/** 0-100. */
 	strength: number;
 	frequency: number;
@@ -65,7 +66,8 @@ export type ApSighting = Readonly<{
 /** The network a radio is on, from its applied connection and its own AP. */
 export type SteerNetwork = Readonly<{
 	ssid: Uint8Array;
-	security: ApSecurity;
+	/** Null while its own access point's is not known. */
+	security: ApSecurity | null;
 	/** `802-11-wireless.band` and `.channel`, when set. */
 	band: "a" | "bg" | null;
 	channel: number | null;
@@ -75,8 +77,14 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
 	return a.length === b.length && a.every((x, i) => x === b[i]);
 }
 
-export function sameSecurity(a: ApSecurity, b: ApSecurity): boolean {
+/** What is not known fits nothing, not even another unknown. */
+export function sameSecurity(
+	a: ApSecurity | null,
+	b: ApSecurity | null,
+): boolean {
 	return (
+		a !== null &&
+		b !== null &&
 		a.wpaFlags === b.wpaFlags &&
 		a.rsnFlags === b.rsnFlags &&
 		a.privacy === b.privacy

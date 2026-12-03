@@ -109,6 +109,12 @@ describe("fit (G4a)", () => {
 		expect(fits(ap(C, { strength: 50 }), want())).toBe(true);
 		expect(fits(ap(C, { strength: 49 }), want())).toBe(false);
 	});
+	test("security that is not known fits nothing, not even itself", () => {
+		const none = { network: { ...NET, security: null } };
+		expect(fits(ap(C, { security: null }), want())).toBe(false);
+		expect(fits(ap(C), want(none))).toBe(false);
+		expect(fits(ap(C, { security: null }), want(none))).toBe(false);
+	});
 	test("never its own; the partner's only where the rule allows it", () => {
 		expect(fits(ap(A), want())).toBe(false);
 		expect(fits(ap(B), want())).toBe(false);

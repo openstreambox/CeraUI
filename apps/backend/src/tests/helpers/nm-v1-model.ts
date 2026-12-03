@@ -262,6 +262,8 @@ export class NmV1Model {
 	exeReplaced = false;
 	/** NetworkManager has the BSSID reapply change. */
 	patched = true;
+	/** What access points say instead; null leaves it out. */
+	apSecurity: Record<string, DbusValue | null> = {};
 	/** Devices whose Wi-Fi client never takes the change. */
 	readonly stock = new Set<string>();
 
@@ -873,6 +875,9 @@ export class NmV1Model {
 					m.set("WpaFlags", variant("u", wpa));
 					m.set("RsnFlags", variant("u", rsn));
 					m.set("LastSeen", variant("i", a.lastSeen));
+					for (const [key, value] of Object.entries(this.apSecurity))
+						if (value === null) m.delete(key);
+						else m.set(key, value as never);
 					return m;
 				}
 		throw busError("org.freedesktop.DBus.Error.UnknownObject", path);
