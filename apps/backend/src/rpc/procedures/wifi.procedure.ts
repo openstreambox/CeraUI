@@ -127,9 +127,14 @@ import { publishHotspotOutcome } from "../../modules/wifi/wifi-hotspot-outcome.t
 import { getMacAddressForWifiInterface } from "../../modules/wifi/wifi-interfaces.ts";
 import { refuseLegacyOpenJoin } from "../../modules/wifi/wifi-join-admission.ts";
 import { withWifiModeRequestRefusal } from "../../modules/wifi/wifi-mode-request.ts";
+import {
+	noteWifiMutationUntil,
+	type WifiMutationSource,
+} from "../../modules/wifi/wifi-mutation-tokens.ts";
 import { broadcast } from "../events.ts";
 import { authMiddleware } from "../middleware/auth.middleware.ts";
 import { wifiRequestAdmission } from "../middleware/wifi-admission.middleware.ts";
+import { wifiMutation } from "../middleware/wifi-mutation.middleware.ts";
 import type { RPCContext } from "../types.ts";
 
 const MOCK_WIFI_DEVICE = "wlan0";
@@ -185,16 +190,26 @@ async function runGuarded(
   join was undone with no refusal. The handler's promise resolves when the
   radio no longer needs the lock; its scan refresh and terminal frame follow
   after release. Returns true when a lock rejected the call (busy).
+
+  The handler's work holds a Wi-Fi mutation token (`source`) until it settles,
+  taken in the same step that starts it, so the request's own token (released
+  when this procedure answers) hands over without a gap.
 */
 async function runGuardedDetached(
 	lockKeys: readonly WifiAdapterLockKey[],
 	label: string,
+	source: WifiMutationSource,
 	op: () => Promise<void> | undefined,
 ): Promise<boolean> {
 	const failed = (err: unknown) =>
 		logger.error(`wifi ${label} failed: ${describePrivateCliError(err)}`);
+	const start = () => {
+		const work = op();
+		noteWifiMutationUntil(source, work);
+		return work;
+	};
 	if (lockKeys.length === 0) {
-		void op()?.catch(failed);
+		void start()?.catch(failed);
 		return false;
 	}
 	const admitted = Promise.withResolvers<boolean>();
@@ -202,7 +217,7 @@ async function runGuardedDetached(
 	void withWifiAdapterLocks(lockKeys, async () => {
 		started = true;
 		admitted.resolve(true);
-		await op();
+		await start();
 	}).then(
 		(result) => {
 			if (!result.success) admitted.resolve(false);
@@ -260,34 +275,40 @@ export const getWifiStatusProcedure = authedProcedure
 export const wifiConnectProcedure = authedProcedure
 	.input(wifiConnectInputSchema)
 	.output(wifiOperationOutputSchema)
+	.use(wifiMutation("wifi-connect"))
 	.handler(async ({ input, context }): Promise<MutationResult> => {
 		if (mockWifiBusy()) return { success: false, error: "DEVICE_BUSY" };
 		const ws = context.ws;
 		const radio = wifiConnectRadio(input.uuid);
 		const lockKeys = radio ? [wifiAdapterLockKey(radio.macAddress)] : [];
-		const busy = await runGuardedDetached(lockKeys, "connect", () => {
-			const work = handleWifi(ws, { connect: input.uuid });
-			if (shouldUseMocks()) {
-				const faults = getMockWifiFaults();
-				if (faults.savedConnectFails) {
-					// Emit the failing result frame the WifiSelectorDialog routes into
-					// the keyed op store → failed (calm re-enable, no snapshot mutation).
-					broadcast("wifi", {
-						connect: false,
-						device: MOCK_WIFI_DEVICE_INDEX,
-					});
-				} else if (!faults.suppressConfirm) {
-					const ssid = mockWifiSsidForUuid(input.uuid);
-					if (ssid) {
-						setMockWifiConnection(MOCK_WIFI_DEVICE, { activeNetwork: ssid });
+		const busy = await runGuardedDetached(
+			lockKeys,
+			"connect",
+			"wifi-connect",
+			() => {
+				const work = handleWifi(ws, { connect: input.uuid });
+				if (shouldUseMocks()) {
+					const faults = getMockWifiFaults();
+					if (faults.savedConnectFails) {
+						// Emit the failing result frame the WifiSelectorDialog routes into
+						// the keyed op store → failed (calm re-enable, no snapshot mutation).
+						broadcast("wifi", {
+							connect: false,
+							device: MOCK_WIFI_DEVICE_INDEX,
+						});
+					} else if (!faults.suppressConfirm) {
+						const ssid = mockWifiSsidForUuid(input.uuid);
+						if (ssid) {
+							setMockWifiConnection(MOCK_WIFI_DEVICE, { activeNetwork: ssid });
+						}
 					}
+					// suppressConfirm: accept but never mark active → op stays pending →
+					// the frontend TTL valve flips it to timed_out.
 				}
-				// suppressConfirm: accept but never mark active → op stays pending →
-				// the frontend TTL valve flips it to timed_out.
-			}
-			broadcast("wifi", { connect: [input.uuid] });
-			return work;
-		});
+				broadcast("wifi", { connect: [input.uuid] });
+				return work;
+			},
+		);
 		if (busy) return { success: false, error: "DEVICE_BUSY" };
 		return { success: true };
 	});
@@ -298,6 +319,7 @@ export const wifiConnectProcedure = authedProcedure
 export const wifiDisconnectProcedure = authedProcedure
 	.input(wifiDisconnectInputSchema)
 	.output(wifiOperationOutputSchema)
+	.use(wifiMutation("wifi-disconnect"))
 	.handler(async ({ input }): Promise<MutationResult> => {
 		if (mockWifiBusy()) return { success: false, error: "DEVICE_BUSY" };
 		if (!shouldUseMocks()) return wifiDisconnect(input.uuid);
@@ -312,12 +334,14 @@ export const wifiDisconnectProcedure = authedProcedure
 export const wifiConnectNewProcedure = authedProcedure
 	.input(wifiNewInputSchema)
 	.output(wifiOperationOutputSchema)
+	.use(wifiMutation("wifi-connect-new"))
 	.handler(async ({ input, context: { ws } }): Promise<MutationResult> => {
 		if (mockWifiBusy()) return { success: false, error: "DEVICE_BUSY" };
 		const lockKey = wifiAdapterLockKeyForDeviceId(input.device);
 		const busy = await runGuardedDetached(
 			lockKey ? [lockKey] : [],
 			"join",
+			"wifi-connect-new",
 			async () => {
 				if (refuseLegacyOpenJoin(ws, input)) return;
 				if (!shouldUseMocks())
@@ -375,31 +399,38 @@ export const wifiConnectNewProcedure = authedProcedure
 export const wifiForgetProcedure = authedProcedure
 	.input(wifiForgetInputSchema)
 	.output(successResponseSchema)
+	.use(wifiMutation("wifi-forget"))
 	.handler(async ({ input, context }): Promise<MutationResult> => {
 		if (mockWifiBusy()) return { success: false, error: "DEVICE_BUSY" };
 		const ws = context.ws;
 		const lockKeys = [
 			...new Set(wifiForgetRadios(input.uuid).map(wifiAdapterLockKey)),
 		];
-		const busy = await runGuardedDetached(lockKeys, "forget", () => {
-			const work = handleWifi(ws, { forget: input.uuid });
-			if (shouldUseMocks()) {
-				const ssid = mockWifiSsidForUuid(input.uuid);
-				if (ssid) {
-					const current = getMockState().wifiConnections.get(MOCK_WIFI_DEVICE);
-					setMockWifiConnection(MOCK_WIFI_DEVICE, {
-						savedNetworks: (current?.savedNetworks ?? []).filter(
-							(s) => s !== ssid,
-						),
-						activeNetwork:
-							current?.activeNetwork === ssid
-								? undefined
-								: current?.activeNetwork,
-					});
+		const busy = await runGuardedDetached(
+			lockKeys,
+			"forget",
+			"wifi-forget",
+			() => {
+				const work = handleWifi(ws, { forget: input.uuid });
+				if (shouldUseMocks()) {
+					const ssid = mockWifiSsidForUuid(input.uuid);
+					if (ssid) {
+						const current =
+							getMockState().wifiConnections.get(MOCK_WIFI_DEVICE);
+						setMockWifiConnection(MOCK_WIFI_DEVICE, {
+							savedNetworks: (current?.savedNetworks ?? []).filter(
+								(s) => s !== ssid,
+							),
+							activeNetwork:
+								current?.activeNetwork === ssid
+									? undefined
+									: current?.activeNetwork,
+						});
+					}
 				}
-			}
-			return work;
-		});
+				return work;
+			},
+		);
 		if (busy) return { success: false, error: "DEVICE_BUSY" };
 		return { success: true };
 	});
@@ -427,6 +458,7 @@ export const wifiScanProcedure = authedProcedure
 export const hotspotStartProcedure = authedProcedure
 	.input(hotspotStartInputSchema)
 	.output(hotspotToggleOutputSchema)
+	.use(wifiMutation("hotspot-start"))
 	.use(wifiRequestAdmission("start"))
 	.handler(async ({ input }): Promise<HotspotToggleOutput> => {
 		if (shouldUseMocks()) {
@@ -460,6 +492,7 @@ export const hotspotStartProcedure = authedProcedure
 export const hotspotPrepareProcedure = authedProcedure
 	.input(hotspotPrepareInputSchema)
 	.output(hotspotPrepareOutputSchema)
+	.use(wifiMutation("hotspot-prepare"))
 	.use(wifiRequestAdmission("prepare"))
 	.handler(async ({ input }): Promise<HotspotPrepareOutput> => {
 		const chosen =
@@ -482,6 +515,7 @@ export const hotspotPrepareProcedure = authedProcedure
 export const hotspotStopProcedure = authedProcedure
 	.input(hotspotToggleInputSchema)
 	.output(hotspotToggleOutputSchema)
+	.use(wifiMutation("hotspot-stop"))
 	.handler(async ({ input }): Promise<HotspotToggleOutput> => {
 		if (mockWifiBusy()) return refuseHotspot("stop", input.device);
 		// For a published row Stop owns the handoff wait and lock. Only probe
@@ -516,19 +550,27 @@ export const hotspotStopProcedure = authedProcedure
 export const hotspotConfigureProcedure = authedProcedure
 	.input(hotspotConfigInputSchema)
 	.output(hotspotConfigOutputSchema)
+	.use(wifiMutation("hotspot-configure"))
 	.use(wifiRequestAdmission("configure"))
 	.handler(({ input, context }) => {
-		void handleWifi(context.ws, {
-			hotspot: {
-				config: {
-					device: Number(input.device),
-					name: input.name,
-					password: input.password,
-					channel: input.channel,
-					...(input.security !== undefined ? { security: input.security } : {}),
+		// The transaction finishes after this acknowledgement; its token
+		// follows it to the end.
+		noteWifiMutationUntil(
+			"hotspot-configure",
+			handleWifi(context.ws, {
+				hotspot: {
+					config: {
+						device: Number(input.device),
+						name: input.name,
+						password: input.password,
+						channel: input.channel,
+						...(input.security !== undefined
+							? { security: input.security }
+							: {}),
+					},
 				},
-			},
-		});
+			}),
+		);
 		if (shouldUseMocks()) {
 			const device = resolveMockWifiDevice(input.device);
 			if (device)
@@ -593,6 +635,7 @@ export const getWifiAdapterModesProcedure = authedProcedure
 export const setWifiAdapterModeProcedure = authedProcedure
 	.input(setWifiAdapterModeInputSchema)
 	.output(setWifiAdapterModeOutputSchema)
+	.use(wifiMutation("adapter-mode"))
 	.use(wifiRequestAdmission("mode"))
 	.handler(async ({ input, context }): Promise<SetWifiAdapterModeOutput> => {
 		const publishRefusal: AdapterModeRefusalPublisher = (device, outcome) =>
@@ -648,6 +691,7 @@ export const setWifiAdapterModeProcedure = authedProcedure
 export const setWifiCountryProcedure = authedProcedure
 	.input(setWifiCountryInputSchema)
 	.output(setWifiCountryOutputSchema)
+	.use(wifiMutation("wifi-country"))
 	.handler(async ({ input }) => {
 		if (shouldUseMocks()) return persistWifiCountry(input.country);
 

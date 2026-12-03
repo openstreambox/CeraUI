@@ -161,6 +161,7 @@ import {
 	wifiUpdateDevices,
 } from "./wifi-interfaces.ts";
 import { holdWifiModeWitness } from "./wifi-mode-witness.ts";
+import { noteWifiMutationUntil } from "./wifi-mutation-tokens.ts";
 import {
 	bindingForRow,
 	sampleWifiOperationRadio,
@@ -1585,9 +1586,11 @@ export async function startHotspotLocked(
 		// Cleanup is best-effort, runs off the critical path, and never fails a start.
 		const prune = (keepUuid: string) => {
 			if (binding?.bootRestore) return;
-			void deps
+			const pruned = deps
 				.pruneHotspotConns(owner, keepUuid)
 				.catch(() => logger.debug("hotspot profile cleanup failed"));
+			// It deletes profiles after the start has answered.
+			noteWifiMutationUntil("hotspot-start", pruned);
 		};
 
 		const applyAutoconnect = async (

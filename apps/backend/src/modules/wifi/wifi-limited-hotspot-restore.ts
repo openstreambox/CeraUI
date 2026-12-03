@@ -29,6 +29,7 @@ import {
 	revalidateConcurrentApInterface,
 	selectConcurrentApInterface,
 } from "./wifi-concurrent-interface.ts";
+import { waitForWifiDeviceSettled } from "./wifi-device-settled.ts";
 import {
 	type NmActivationReceipt,
 	nmDisconnectActivation,
@@ -47,6 +48,11 @@ import {
 	logHybridChannelRefusal,
 	logHybridTargetRefusal,
 } from "./wifi-hybrid-target-diagnostics.ts";
+import {
+	noteWifiMutation,
+	noteWifiMutationUntil,
+	type WifiMutationRelease,
+} from "./wifi-mutation-tokens.ts";
 import { sampleWifiOperationRadio } from "./wifi-operation-binding.ts";
 import { wifiAdapterKeyMac, wifiAdapterKeyPort } from "./wifi-permanent-mac.ts";
 import {
@@ -226,6 +232,7 @@ export async function restoreLimitedHotspot(
 	let accepted = false;
 	let activation: NmActivationReceipt | undefined;
 	let keepLeg = false;
+	let restoring: WifiMutationRelease | undefined;
 	const disconnectSelected = async () => {
 		if (!target || !targetIdentity) return false;
 		const result = await runHotspotProfileOperation({
@@ -306,6 +313,10 @@ export async function restoreLimitedHotspot(
 						(await stationStillCurrent()) &&
 						(await profileCurrent(fields[3])) &&
 						(await radioStillCurrent()),
+					// Creating the AP interface is the restore's first change.
+					onCreate: () => {
+						restoring ??= noteWifiMutation("mode-restore");
+					},
 				},
 			);
 			if (!admitted()) return undefined;
@@ -372,24 +383,34 @@ export async function restoreLimitedHotspot(
 					const runId = target ? await nmRunId() : undefined;
 					if (!(await profileCurrent(target?.ifname ?? fields[3])))
 						return false;
-					return (
-						(await radioStillCurrent()) &&
-						(!target ||
-							((await readHybridTargetIdentity(ifname, target.ifname)) ===
-								targetIdentity &&
-								(await stationStillCurrent()))) &&
-						// admitted() reads the setup marker last, right before dispatch.
-						admitted() &&
-						nmConnect(
-							restoreUuid,
-							HOTSPOT_UP_TO,
-							(path) => {
-								if (runId && target)
-									activation = { path, runId, ifname: target.ifname };
-							},
-							undefined,
-							target?.ifname ?? ifname,
+					if (
+						!(
+							(await radioStillCurrent()) &&
+							(!target ||
+								((await readHybridTargetIdentity(ifname, target.ifname)) ===
+									targetIdentity &&
+									(await stationStillCurrent()))) &&
+							// admitted() reads the setup marker last, right before dispatch.
+							admitted()
 						)
+					)
+						return false;
+					restoring ??= noteWifiMutation("mode-restore");
+					const upIfname = target?.ifname ?? ifname;
+					return nmConnect(
+						restoreUuid,
+						HOTSPOT_UP_TO,
+						(path) => {
+							if (runId && target)
+								activation = { path, runId, ifname: target.ifname };
+						},
+						// nmcli gave up; NetworkManager may still bring the AP up.
+						() =>
+							noteWifiMutationUntil(
+								"mode-restore",
+								waitForWifiDeviceSettled(upIfname),
+							),
+						upIfname,
 					);
 				},
 			})
@@ -426,9 +447,13 @@ export async function restoreLimitedHotspot(
 		logger.warn("hotspot restored on an adapter that could not be identified");
 		return { success: true };
 	} finally {
-		if (!accepted && !keepLeg && target) {
-			await releaseConcurrentApInterface(target.ifname);
-			if (target.created) await releaseCreatedHybridTarget(target);
+		try {
+			if (!accepted && !keepLeg && target) {
+				await releaseConcurrentApInterface(target.ifname);
+				if (target.created) await releaseCreatedHybridTarget(target);
+			}
+		} finally {
+			restoring?.();
 		}
 	}
 }

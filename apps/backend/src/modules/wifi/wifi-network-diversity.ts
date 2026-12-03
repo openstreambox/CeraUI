@@ -105,8 +105,14 @@ import {
 	getWifiInterfacesByMacAddress,
 	wifiScheduleScanRefresh,
 } from "./wifi-connections.ts";
+import { waitForWifiDeviceSettled } from "./wifi-device-settled.ts";
 import { isApMode, isConcurrentHotspot } from "./wifi-hotspot-types.ts";
 import type { SSID, WifiInterface } from "./wifi-interfaces.ts";
+import {
+	noteWifiMutation,
+	noteWifiMutationUntil,
+	type WifiMutationSource,
+} from "./wifi-mutation-tokens.ts";
 import { normalizeMacAddress } from "./wifi-permanent-mac.ts";
 
 /** Marks the operator's chosen network on a radio; a reserved odd value. */
@@ -174,7 +180,11 @@ export type WifiNetworkDiversityDeps = {
 	) => Promise<boolean>;
 	/** Fresh scan on this radio only: SSID -> signal, undefined on failure. */
 	readonly scan: (ifname: string) => Promise<Map<SSID, number> | undefined>;
-	readonly activate: (uuid: ConnectionUUID, ifname: string) => Promise<boolean>;
+	readonly activate: (
+		uuid: ConnectionUUID,
+		ifname: string,
+		source: WifiMutationSource,
+	) => Promise<boolean>;
 	/** Runs `fn` under the adapter lock; false when the adapter is busy. */
 	readonly withLock: (
 		key: WifiAdapterLockKey,
@@ -468,7 +478,15 @@ export class WifiNetworkDiversity {
 	}
 
 	private async writePriority(uuid: ConnectionUUID, priority: number) {
-		const ok = await this.deps.setPriority(uuid, priority);
+		// Choices recorded late (a busy radio, mid-discovery) and migration
+		// marks change a profile too.
+		const writing = noteWifiMutation("diversity-mark");
+		let ok: boolean;
+		try {
+			ok = await this.deps.setPriority(uuid, priority);
+		} finally {
+			writing();
+		}
 		const old = this.profiles.get(uuid);
 		if (ok && old) this.profiles.set(uuid, { ...old, priority });
 		return ok;
@@ -884,31 +902,50 @@ export class WifiNetworkDiversity {
 			logger.info(
 				`Wi-Fi diversity: moving ${radio.mac} back to its own network ${JSON.stringify(target.ssid)} (signal ${signal})`,
 			);
-			const ok = await this.deps.activate(target.uuid, s.radio.ifname);
-			const after = this.deps.now();
-			if (ok) {
-				t.moved = { uuid: target.uuid, at: after, signal };
-				// The episode ended; a later fallback starts with a full scan budget.
-				t.scans = 0;
-				t.nextScanAt = 0;
-				t.lastCandidateAt = undefined;
-				// We know the link changed; a revert before the next tick still counts.
-				t.uuid = target.uuid;
-				t.since = after;
-				return;
-			}
-			logger.warn(
-				`Wi-Fi diversity: could not move ${radio.mac} to ${JSON.stringify(target.ssid)}; restoring its previous link`,
-			);
-			this.backoff(t, after);
-			if (!(await this.confirmed(radio))) return;
-			if (
-				s.uuid !== null &&
-				!(await this.deps.activate(s.uuid, s.radio.ifname))
-			) {
-				logger.warn(
-					`Wi-Fi diversity: could not restore ${radio.mac}'s previous link; NetworkManager's autoconnect has to recover it`,
+			// The move and, if it fails, the restore are Wi-Fi changes until the
+			// last activation has answered.
+			const moving = noteWifiMutation("diversity-move");
+			try {
+				const ok = await this.deps.activate(
+					target.uuid,
+					s.radio.ifname,
+					"diversity-move",
 				);
+				const after = this.deps.now();
+				if (ok) {
+					t.moved = { uuid: target.uuid, at: after, signal };
+					// The episode ended; a later fallback starts with a full scan budget.
+					t.scans = 0;
+					t.nextScanAt = 0;
+					t.lastCandidateAt = undefined;
+					// We know the link changed; a revert before the next tick still counts.
+					t.uuid = target.uuid;
+					t.since = after;
+					return;
+				}
+				logger.warn(
+					`Wi-Fi diversity: could not move ${radio.mac} to ${JSON.stringify(target.ssid)}; restoring its previous link`,
+				);
+				this.backoff(t, after);
+				if (!(await this.confirmed(radio)) || s.uuid === null) return;
+				const restoring = noteWifiMutation("diversity-restore");
+				try {
+					if (
+						!(await this.deps.activate(
+							s.uuid,
+							s.radio.ifname,
+							"diversity-restore",
+						))
+					) {
+						logger.warn(
+							`Wi-Fi diversity: could not restore ${radio.mac}'s previous link; NetworkManager's autoconnect has to recover it`,
+						);
+					}
+				} finally {
+					restoring();
+				}
+			} finally {
+				moving();
 			}
 		});
 	}
@@ -1029,17 +1066,8 @@ export function createLiveWifiNetworkDiversity(
 				"connection.autoconnect-priority": String(priority),
 			}),
 		scan: (ifname) => nmScanDevice(ifname),
-		activate: async (uuid, ifname) => {
-			const ok = await nmConnect(
-				uuid,
-				WIFI_DIVERSITY.activateTimeoutS,
-				undefined,
-				undefined,
-				ifname,
-			);
-			wifiScheduleScanRefresh();
-			return ok;
-		},
+		activate: (uuid, ifname, source) =>
+			activateDiversityLink(uuid, ifname, source),
 		withLock: async (key, fn) => (await withWifiAdapterLock(key, fn)).success,
 		listed: () => {
 			const ssids = new Map<SSID, number>();
@@ -1055,6 +1083,31 @@ export function createLiveWifiNetworkDiversity(
 		now: () => Date.now(),
 		...overrides,
 	});
+}
+
+/**
+ * The live activation. When nmcli gives up, NetworkManager can still finish
+ * the activation, so the move's Wi-Fi change is open until the device settles.
+ */
+export async function activateDiversityLink(
+	uuid: ConnectionUUID,
+	ifname: string,
+	source: WifiMutationSource,
+	settled: (ifname: string) => Promise<void> = waitForWifiDeviceSettled,
+): Promise<boolean> {
+	let abandoned = false;
+	const ok = await nmConnect(
+		uuid,
+		WIFI_DIVERSITY.activateTimeoutS,
+		undefined,
+		() => {
+			abandoned = true;
+		},
+		ifname,
+	);
+	if (abandoned) noteWifiMutationUntil(source, settled(ifname));
+	wifiScheduleScanRefresh();
+	return ok;
 }
 
 let live: WifiNetworkDiversity | undefined;

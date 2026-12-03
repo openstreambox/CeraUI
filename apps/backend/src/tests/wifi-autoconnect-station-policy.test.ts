@@ -103,6 +103,7 @@ test("review R3 a rejected station policy write refuses success and restores pri
 		PROFILE,
 		{ "connection.autoconnect": "no" },
 		expect.any(Function),
+		expect.any(Function),
 	);
 });
 
@@ -577,7 +578,16 @@ test("discovery Station Down cannot hit an activation that moves after the devic
 		active: new Map([[f.ifname, PROFILE]]),
 	});
 	expect(await nm.nmDevices("device,type,state,con-uuid")).toEqual(foreign);
-	expect(down.mock.calls).toEqual([[PROFILE, oldPath, RUN_ID, f.ifname]]);
+	expect(down.mock.calls).toEqual([
+		[
+			PROFILE,
+			oldPath,
+			RUN_ID,
+			f.ifname,
+			undefined,
+			{ onDispatch: expect.any(Function) },
+		],
+	]);
 });
 
 test.each(["1", "3"])(

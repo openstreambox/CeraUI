@@ -238,3 +238,51 @@ test("a pending-only Down still takes down an activation that is still activatin
 	).toBe(true);
 	expect(calls.map((call) => call.member)).toEqual(["DeactivateConnection"]);
 });
+
+// The Wi-Fi mutation token opens at this hook: only a Down that is really
+// requested from NetworkManager may report a dispatch.
+test("Down reports its dispatch right before DeactivateConnection", async () => {
+	const events: string[] = [];
+	mockActivationBus(
+		() => "00000000000000000000000000000001",
+		(call) => {
+			events.push(call.member);
+		},
+	);
+	expect(
+		await nmDisconnect("policy-ap", ACTIVE_PATH, RUN_ID, "wlan0", undefined, {
+			onDispatch: () => events.push("dispatch"),
+		}),
+	).toBe(true);
+	expect(events).toEqual(["dispatch", "DeactivateConnection"]);
+});
+
+test.each(["different-uuid", "already-deactivated", "not-current"] as const)(
+	"Down that is never requested (%s) reports no dispatch",
+	async (reason) => {
+		const calls: MethodCall[] = [];
+		mockActivationBus(
+			() => RUN_ID.split("/")[0] ?? "",
+			(call) => {
+				calls.push(call);
+			},
+			() => ({
+				uuid: reason === "different-uuid" ? "foreign" : "policy-ap",
+				ifname: "wlan0",
+				path: ACTIVE_PATH,
+				state: reason === "already-deactivated" ? 4 : 2,
+			}),
+		);
+		let dispatched = 0;
+		await nmDisconnect(
+			"policy-ap",
+			ACTIVE_PATH,
+			RUN_ID,
+			"wlan0",
+			() => reason !== "not-current",
+			{ onDispatch: () => dispatched++ },
+		);
+		expect(calls).toEqual([]);
+		expect(dispatched).toBe(0);
+	},
+);

@@ -34,7 +34,10 @@ export async function nmDisconnectActivation(
 	deps: { readonly nmDisconnect: typeof nmDisconnect } = { nmDisconnect },
 	permit?: () => Promise<boolean>,
 	current?: () => boolean,
-	options?: { readonly pendingOnly?: boolean },
+	options?: {
+		readonly pendingOnly?: boolean;
+		readonly onDispatch?: () => void;
+	},
 ): Promise<boolean> {
 	if (!activation) return false;
 	if (permit && !(await permit())) return false;

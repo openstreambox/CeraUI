@@ -43,6 +43,7 @@ import { captureWifiFrameIncarnation } from "./wifi-frame-binding.ts";
 import { withWifiFrameIncarnation } from "./wifi-frame-incarnation.ts";
 import { canHotspot } from "./wifi-hotspot-types.ts";
 import { restoreLimitedHotspot } from "./wifi-limited-hotspot-restore.ts";
+import { noteWifiMutation } from "./wifi-mutation-tokens.ts";
 import {
 	bindingForRow,
 	soleWifiPortAlias,
@@ -244,30 +245,36 @@ async function applyWifiAdapterModes(
 												owner,
 												wifiRadioIdentity.state.rows,
 											));
-									return deps.startHotspot(
-										row.id,
-										(...args) => {
-											deps.publishHotspotOutcome(...args);
-											if (args[2].success || args[2].error !== "DEVICE_BUSY")
-												settle(args[2].success);
-										},
-										attempt,
-										binding && {
-											...binding,
-											bootRestore:
-												plainNeedsPortPin || restoreProfile
-													? "require-port-pin"
-													: "verified",
-											...(solePort && restoreProfile
-												? {
-														restoreProfile: {
-															owner: solePort,
-															uuid: restoreProfile,
-														},
-													}
-												: {}),
-										},
-									);
+									// Only a dispatched start is a Wi-Fi change; the deferrals above are not.
+									const restoring = noteWifiMutation("mode-restore");
+									try {
+										return await deps.startHotspot(
+											row.id,
+											(...args) => {
+												deps.publishHotspotOutcome(...args);
+												if (args[2].success || args[2].error !== "DEVICE_BUSY")
+													settle(args[2].success);
+											},
+											attempt,
+											binding && {
+												...binding,
+												bootRestore:
+													plainNeedsPortPin || restoreProfile
+														? "require-port-pin"
+														: "verified",
+												...(solePort && restoreProfile
+													? {
+															restoreProfile: {
+																owner: solePort,
+																uuid: restoreProfile,
+															},
+														}
+													: {}),
+											},
+										);
+									} finally {
+										restoring();
+									}
 								},
 								(refusal) => refusal,
 							),
