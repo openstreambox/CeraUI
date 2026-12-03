@@ -51,6 +51,7 @@ import {
 } from "../helpers/config-schemas.ts";
 import { setCredentialStoreState } from "../helpers/credential-store-state.ts";
 import { readMutationUdevExportDb } from "../modules/modems/modem-id-path-source.ts";
+import { netdevCounterSource } from "../modules/network/netdev-counters.ts";
 import { continuityObserverIo } from "../modules/streaming/continuity-observer.ts";
 import { setStreamReconciliationCompletedForTest } from "../modules/system/stream-reconciliation-latch.ts";
 
@@ -58,6 +59,9 @@ import { setStreamReconciliationCompletedForTest } from "../modules/system/strea
 const previousContinuityDir = process.env.CERALIVE_CONTINUITY_DIR;
 process.env.CERALIVE_CONTINUITY_DIR = join(runtimeRoot, "continuity");
 continuityObserverIo.directory = process.env.CERALIVE_CONTINUITY_DIR;
+// The netif poll must not read this host's own counters: suites see only their
+// ifconfig fixture unless they inject kernel counters themselves.
+netdevCounterSource.read = async () => undefined;
 const previousStreamingMarker = process.env.CERALIVE_STREAMING_MARKER;
 const previousPreparationDir =
 	process.env.CERALIVE_CELLULAR_PREPARATION_STATE_DIR;
