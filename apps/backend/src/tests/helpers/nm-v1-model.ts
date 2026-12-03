@@ -262,6 +262,8 @@ export class NmV1Model {
 	exeReplaced = false;
 	/** NetworkManager has the BSSID reapply change. */
 	patched = true;
+	/** Devices whose Wi-Fi client never takes the change. */
+	readonly stock = new Set<string>();
 
 	readonly devices = new Map<string, ModelDevice>();
 	readonly actives = new Map<string, ModelActive>();
@@ -751,7 +753,7 @@ export class NmV1Model {
 		if (rest(old) !== rest(settings))
 			return record(`${DEVICE}.IncompatibleConnection|other settings`);
 		if (bssidChanged) {
-			if (!this.patched || d.kind !== "wifi")
+			if (!this.patched || this.stock.has(d.path) || d.kind !== "wifi")
 				return record(
 					`${DEVICE}.IncompatibleConnection|Can't reapply changes to '802-11-wireless' setting`,
 				);

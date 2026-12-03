@@ -737,6 +737,9 @@ export class SteerRunner {
 		const s = await actuator.sample(bound.value);
 		if (!s.ok) return s.reason;
 		const c = classify(s.value);
+		// Only a restart takes a lock off a radio whose client holds another.
+		if (rule !== "restart" && (c.mismatch || this.deps.gate.marked(radio.id)))
+			return "lock-mismatch";
 		if (
 			rule === "drift" &&
 			(c.position === null || c.position.bssid === c.lock)

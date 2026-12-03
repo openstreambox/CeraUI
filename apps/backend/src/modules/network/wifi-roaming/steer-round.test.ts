@@ -379,9 +379,9 @@ describe("whether this NetworkManager can do it", () => {
 		b.nm.patched = false;
 		const asked = probes(b);
 		await b.run(5_000);
-		expect(asked()).toBe(1);
-		await b.run(8_000);
 		expect(asked()).toBe(2);
+		await b.run(8_000);
+		expect(asked()).toBe(4);
 	});
 });
 
