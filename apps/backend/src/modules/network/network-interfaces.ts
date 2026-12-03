@@ -1018,7 +1018,11 @@ function isNetifRosterName(name: string): boolean {
  * traffic only to its private network, so bonding over it would break streams.
  */
 export function isNonUplinkIfname(name: string): boolean {
-	return name === "lo" || /^(?:docker|l4tbr|tailscale)/.test(name);
+	return (
+		name === "lo" ||
+		name === "roam-counter" ||
+		/^(?:docker|l4tbr|tailscale)/.test(name)
+	);
 }
 
 /**
