@@ -407,6 +407,32 @@ export function singleAssociation(
 	return { bssid: e.mac, t: e.assocAtMs };
 }
 
+/** Every interface the Wi-Fi client runs, as one read found them. */
+export interface ClientBox {
+	/** The Wi-Fi client's unique name. */
+	readonly client: string;
+	readonly interfaces: readonly {
+		readonly path: string;
+		readonly ifname: string;
+		/** The kernel's device of that name then. */
+		readonly ifindex: number | null;
+	}[];
+}
+
+/** The same client with the same interfaces, on the same devices. */
+export function sameRoster(a: ClientBox, b: ClientBox): boolean {
+	return (
+		a.client === b.client &&
+		a.interfaces.length === b.interfaces.length &&
+		a.interfaces.every((x) =>
+			b.interfaces.some(
+				(y) =>
+					y.path === x.path && y.ifname === x.ifname && y.ifindex === x.ifindex,
+			),
+		)
+	);
+}
+
 // ─── settled(L, lock) ────────────────────────────────────────────────────────
 
 /** The client's states inside one attempt. */

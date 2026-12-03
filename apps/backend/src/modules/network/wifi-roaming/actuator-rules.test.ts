@@ -36,6 +36,7 @@ import {
 	type Sample,
 	type SentWrite,
 	type Settings,
+	sameRoster,
 	serializeOwned,
 	settingsBssid,
 	settingsUserData,
@@ -718,5 +719,28 @@ describe("the network an applied connection is for", () => {
 			expect(settingsWifi(wifi([], [["key-mgmt", variant("s", k)]])).eap).toBe(
 				false,
 			);
+	});
+});
+
+describe("the Wi-Fi client's interfaces", () => {
+	const one = { path: "/i/1", ifname: "wlan0", ifindex: 3 };
+	const two = { path: "/i/2", ifname: "wlan1", ifindex: 4 };
+	const box = (...interfaces: (typeof one)[]) => ({
+		client: ":1.7",
+		interfaces,
+	});
+
+	test("are the same in any order, and not with any part of one changed", () => {
+		expect(sameRoster(box(one, two), box(two, one))).toBe(true);
+		expect(sameRoster(box(), box())).toBe(true);
+		const other = { path: "/i/9", ifname: "wlan9", ifindex: 9 };
+		for (const key of ["path", "ifname", "ifindex"] as const)
+			expect([
+				key,
+				sameRoster(box(one, two), box(one, { ...two, [key]: other[key] })),
+			]).toEqual([key, false]);
+		expect(sameRoster(box(one), box(one, two))).toBe(false);
+		expect(sameRoster(box(one, two), box(one))).toBe(false);
+		expect(sameRoster(box(one), { ...box(one), client: ":1.8" })).toBe(false);
 	});
 });
