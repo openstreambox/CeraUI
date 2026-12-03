@@ -20,6 +20,7 @@
 		"src/tests/device-logs-bundle-data.test.ts",
 		"src/tests/uplink-steering-state.test.ts",
 		"src/tests/uplink-steering-disappeared.test.ts",
+		"src/tests/uplink-steering-policy-exclusion-retry.test.ts",
 		"src/tests/wifi-hotspot-terminal-outcomes.test.ts",
 		"src/tests/wifi-hotspot.test.ts",
 		"src/tests/wifi-radio-identity.test.ts",
