@@ -273,6 +273,7 @@ import {
 	killAndRestartRaucForStream,
 	stopPackageInstallUnitForStream,
 } from "./stream-abort.ts";
+import { slotSyncRetryDelayMs } from "./sync-failure-recovery.ts";
 import {
 	initialOrchestratorState,
 	type OrchestratorEvent,
@@ -1016,7 +1017,7 @@ export async function checkUpdatesNow(): Promise<ManualCheckOutcome> {
 	await maybeSettleOsUnlaunchedWitness();
 	if (osSettlementPersistence.pending)
 		return { started: false, reason: "busy" };
-	if (state.phase === "failed") {
+	if (state.phase === "failed" && !(await maybeRecoverFailedUpdate())) {
 		await maybeMigrateLegacyOsFailure();
 		await maybeConfirmOsStageRecovery();
 	}
@@ -2081,10 +2082,8 @@ async function failSlotSyncFromUnit(
 	// record is gone the unit reads inactive-clean, and a matching receipt
 	// (published before mark-good) would turn a restart into a false success.
 	if (probe.kind === "refused") {
-		// Five doublings already exceed the six-hour delay cap.
-		const delay = Math.min(
-			15 * 60_000 * 2 ** Math.min(state.slotSync?.consecutiveRefusals ?? 0, 5),
-			6 * 60 * 60_000,
+		const delay = slotSyncRetryDelayMs(
+			state.slotSync?.consecutiveRefusals ?? 0,
 		);
 		dispatch({ type: "SYNC_REFUSED", now, retryAt: now + delay });
 	} else {
