@@ -66,6 +66,7 @@ vi.mock("$lib/rpc/subscriptions.svelte", () => ({
 	getConfig: () => ({ autostart: state.autostart }),
 	getKiosk: () => undefined,
 	getTailscale: () => undefined,
+	getSsh: () => undefined,
 	getDeviceStats: () => undefined,
 }));
 

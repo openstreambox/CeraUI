@@ -70,6 +70,7 @@ vi.mock("$lib/rpc/subscriptions.svelte", () => ({
 	getKiosk: () => undefined,
 	getDeviceStats: () => ({ socTemp: state.socTemp }),
 	getTailscale: () => undefined,
+	getSsh: () => undefined,
 }));
 
 vi.mock("svelte-sonner", () => ({
