@@ -2867,6 +2867,7 @@
 	"settings.updates.checkFailed.repos_unreachable": "The device couldn't reach all of the package servers over any connection, so it didn't start the check. Check the network connection, then try again.",
 	"settings.updates.checkFailed.whatFailed": "{ifname} {family}: {host}, {state}",
 	"settings.updates.checkFailed.captive_portal": "This network wants you to sign in first. Open its sign-in page in a browser, finish signing in, then check again.",
+	"settings.updates.checkFailed.dpkg_interrupted": "An earlier package install didn't finish, so the device can't check for updates. Restart the device, then check again.",
 	"settings.updates.reachability.ipv4Only": "The repositories answered over IPv4 only.",
 	"settings.updates.reachability.ipv6Only": "The repositories answered over IPv6 only.",
 	"settings.updates.reachability.captivePortal": "A sign-in page answered instead of the package repositories.",

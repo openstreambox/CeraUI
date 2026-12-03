@@ -65,6 +65,7 @@ describe("refused-update notices (C-m1)", () => {
 			"repos_unreachable",
 			"refresh_failed",
 			"discovery_failed",
+			"dpkg_interrupted",
 		])
 			expect(updateRefusalReasonKey(reason)).not.toBe(
 				"notifications.updateRefusedGeneric",

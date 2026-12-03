@@ -365,6 +365,7 @@
 						"\"discovery_failed\"",
 						"\"repos_unreachable\"",
 						"\"captive_portal\"",
+						"\"dpkg_interrupted\"",
 						"string"
 					],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
@@ -608,6 +609,7 @@
 						"\"discovery_failed\"",
 						"\"repos_unreachable\"",
 						"\"captive_portal\"",
+						"\"dpkg_interrupted\"",
 						"string"
 					],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
@@ -846,6 +848,7 @@
 						"\"discovery_failed\"",
 						"\"repos_unreachable\"",
 						"\"captive_portal\"",
+						"\"dpkg_interrupted\"",
 						"string"
 					],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
@@ -1089,6 +1092,7 @@
 						"\"discovery_failed\"",
 						"\"repos_unreachable\"",
 						"\"captive_portal\"",
+						"\"dpkg_interrupted\"",
 						"string"
 					],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
@@ -1327,6 +1331,7 @@
 						"\"discovery_failed\"",
 						"\"repos_unreachable\"",
 						"\"captive_portal\"",
+						"\"dpkg_interrupted\"",
 						"string"
 					],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
@@ -1486,6 +1491,18 @@
 				{
 					"path": "update_state.retryable",
 					"types": ["undefined", "true"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				}
+			]
+		},
+		{
+			"source": "apps/backend/src/modules/system/software-updates.ts",
+			"call": "broadcastMsg",
+			"message": "\"status\"",
+			"fields": [
+				{
+					"path": "available_updates",
+					"types": ["null"],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				}
 			]
@@ -1570,6 +1587,7 @@
 						"\"discovery_failed\"",
 						"\"repos_unreachable\"",
 						"\"captive_portal\"",
+						"\"dpkg_interrupted\"",
 						"string"
 					],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
@@ -1863,6 +1881,7 @@
 						"\"discovery_failed\"",
 						"\"repos_unreachable\"",
 						"\"captive_portal\"",
+						"\"dpkg_interrupted\"",
 						"string"
 					],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
@@ -2156,6 +2175,7 @@
 						"\"discovery_failed\"",
 						"\"repos_unreachable\"",
 						"\"captive_portal\"",
+						"\"dpkg_interrupted\"",
 						"string"
 					],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
@@ -2583,6 +2603,7 @@
 						"\"discovery_failed\"",
 						"\"repos_unreachable\"",
 						"\"captive_portal\"",
+						"\"dpkg_interrupted\"",
 						"string"
 					],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
@@ -2876,6 +2897,7 @@
 						"\"discovery_failed\"",
 						"\"repos_unreachable\"",
 						"\"captive_portal\"",
+						"\"dpkg_interrupted\"",
 						"string"
 					],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
@@ -3174,6 +3196,7 @@
 						"\"discovery_failed\"",
 						"\"repos_unreachable\"",
 						"\"captive_portal\"",
+						"\"dpkg_interrupted\"",
 						"string"
 					],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
@@ -3412,6 +3435,7 @@
 						"\"discovery_failed\"",
 						"\"repos_unreachable\"",
 						"\"captive_portal\"",
+						"\"dpkg_interrupted\"",
 						"string"
 					],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
@@ -3650,6 +3674,7 @@
 						"\"discovery_failed\"",
 						"\"repos_unreachable\"",
 						"\"captive_portal\"",
+						"\"dpkg_interrupted\"",
 						"string"
 					],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
@@ -3948,6 +3973,7 @@
 						"\"discovery_failed\"",
 						"\"repos_unreachable\"",
 						"\"captive_portal\"",
+						"\"dpkg_interrupted\"",
 						"string"
 					],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
@@ -4186,6 +4212,7 @@
 						"\"discovery_failed\"",
 						"\"repos_unreachable\"",
 						"\"captive_portal\"",
+						"\"dpkg_interrupted\"",
 						"string"
 					],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
@@ -4424,6 +4451,7 @@
 						"\"discovery_failed\"",
 						"\"repos_unreachable\"",
 						"\"captive_portal\"",
+						"\"dpkg_interrupted\"",
 						"string"
 					],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
@@ -4662,6 +4690,7 @@
 						"\"discovery_failed\"",
 						"\"repos_unreachable\"",
 						"\"captive_portal\"",
+						"\"dpkg_interrupted\"",
 						"string"
 					],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
@@ -4955,6 +4984,7 @@
 						"\"discovery_failed\"",
 						"\"repos_unreachable\"",
 						"\"captive_portal\"",
+						"\"dpkg_interrupted\"",
 						"string"
 					],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
@@ -5193,6 +5223,7 @@
 						"\"discovery_failed\"",
 						"\"repos_unreachable\"",
 						"\"captive_portal\"",
+						"\"dpkg_interrupted\"",
 						"string"
 					],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
@@ -5486,6 +5517,7 @@
 						"\"discovery_failed\"",
 						"\"repos_unreachable\"",
 						"\"captive_portal\"",
+						"\"dpkg_interrupted\"",
 						"string"
 					],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
@@ -12333,6 +12365,7 @@
 						"\"discovery_failed\"",
 						"\"repos_unreachable\"",
 						"\"captive_portal\"",
+						"\"dpkg_interrupted\"",
 						"string"
 					],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
@@ -20094,7 +20127,7 @@
 		"apps/backend/src/modules/system/logs.ts": "8005a72398610c33562bd5b1d681c5656a14479b0c0e71ad3fe8f74433048109",
 		"apps/backend/src/modules/system/readiness.ts": "6c2725aae677f8a4a22d0dcce028b4e0d42a83916d3b4f7ba6b94e67cfe03e22",
 		"apps/backend/src/modules/system/sensors.ts": "321c4fd3072cef066fd34b300b20c52fd1b9ba930bb23a0d5fb363cfbd9b9d2c",
-		"apps/backend/src/modules/system/software-updates.ts": "3346129b7b444b219c51d8c338a66cc0795a2e2bb16fb0edb9e449b413b9f130",
+		"apps/backend/src/modules/system/software-updates.ts": "7be533fd9c3847e3cedd4329e666a239eb2ed9819533d3cca3a40e31c96efd64",
 		"apps/backend/src/modules/system/ssh.ts": "9c5d2b773e5cfc4e6c015814bd5d78d64830691e2a6567e1e8cf67e16a598330",
 		"apps/backend/src/modules/system/tailscale.ts": "b2731b7eed6258db2efef8de0187b03dbf66cdeed37cee035f4c5788dc7f2fdf",
 		"apps/backend/src/modules/system/update-orchestrator/runtime.ts": "1c52f874cb31c7e6b1a32c7a9f8a475f5006257b0022b1fa1357a369b543e607",
@@ -20127,7 +20160,7 @@
 		"packages/rpc/src/schemas/sources.schema.ts": "7ba666e38cfd64c5627aa8d5bbf7013bec162ae43f9c4dcdfb7cbe3c7f75eb88",
 		"packages/rpc/src/schemas/status.schema.ts": "ad52ba2950496185f28f8917b0e9a5effae399ffdb50d5130b77876b8a32f308",
 		"packages/rpc/src/schemas/streaming.schema.ts": "6b2763f157ac627c76abdee07d8c6ed42a48d84c3bc1427527c53633392011f9",
-		"packages/rpc/src/schemas/system.schema.ts": "b4fc180d0f21962dc09d511663c1c0022803c693353f9012ff417ab421b6c14f",
+		"packages/rpc/src/schemas/system.schema.ts": "74a62aa47557c621205f309051072c8a36c1365a90bbfe2ea2f60b98a123eac6",
 		"packages/rpc/src/schemas/update-orchestrator.schema.ts": "ac5e6859c7723d4381f1502246d9778262c663d80d06b5b2eb5aaf1796da5613",
 		"packages/rpc/src/schemas/usb-devices.schema.ts": "0d840933a0d31877d51fd2bf6b91469ec890e96103714c2ee9bf4aaa539cdb7c",
 		"packages/rpc/src/schemas/usb-helper.schema.ts": "08cbf5027f8a0b6ce74de10472ba28efacdd2dfb873846b7eaacf5aaa28713a0",

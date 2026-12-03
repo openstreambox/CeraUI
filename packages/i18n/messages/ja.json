@@ -2616,6 +2616,7 @@
 	"settings.updates.checkFailed.repos_unreachable": "どの接続でもすべてのパッケージサーバーに到達できなかったため、デバイスは確認を開始しませんでした。ネットワーク接続を確認してから再試行してください。",
 	"settings.updates.checkFailed.whatFailed": "{ifname} {family}: {host}、{state}",
 	"settings.updates.checkFailed.captive_portal": "このネットワークは先にサインインを求めています。ブラウザーでサインインページを開き、サインインを完了してから再度確認してください。",
+	"settings.updates.checkFailed.dpkg_interrupted": "以前のパッケージのインストールが完了していないため、デバイスは更新を確認できません。デバイスを再起動してから、もう一度確認してください。",
 	"settings.updates.reachability.ipv4Only": "リポジトリは IPv4 でのみ応答しました。",
 	"settings.updates.reachability.ipv6Only": "リポジトリは IPv6 でのみ応答しました。",
 	"settings.updates.reachability.captivePortal": "パッケージリポジトリではなくサインインページが応答しました。",

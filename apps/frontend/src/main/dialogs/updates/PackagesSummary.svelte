@@ -115,6 +115,7 @@ const FAILED_REASON_COPY: Record<string, () => string> = {
 	discovery_failed: () => m["general.updateCheckReasonDiscoveryFailed"](),
 	repos_unreachable: () => m["settings.updates.checkFailed.repos_unreachable"](),
 	captive_portal: () => m["settings.updates.checkFailed.captive_portal"](),
+	dpkg_interrupted: () => m["settings.updates.checkFailed.dpkg_interrupted"](),
 };
 
 const failureId = $derived(failed?.failure_id);
@@ -143,6 +144,8 @@ const checkFailureMessage = $derived.by(() => {
 			return m["settings.updates.checkFailed.repos_unreachable"]();
 		case 'captive_portal':
 			return m["settings.updates.checkFailed.captive_portal"]();
+		case 'dpkg_interrupted':
+			return m["settings.updates.checkFailed.dpkg_interrupted"]();
 		default:
 			return undefined;
 	}
