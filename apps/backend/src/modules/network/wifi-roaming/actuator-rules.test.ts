@@ -15,6 +15,8 @@ import {
 	classifyReply,
 	commitOf,
 	confirmWrite,
+	type DecidedOn,
+	decidedOn,
 	dpkgStatusVersion,
 	FENCE_KEY,
 	type FenceAttempt,
@@ -302,15 +304,79 @@ describe("read before write", () => {
 			k1: [],
 			k2: [],
 		});
-		expect(admitWrite({ kind: "clear" }, lost, owned)).toMatchObject({
+		expect(admitWrite(clearOf(lost), lost, owned)).toMatchObject({
 			kind: "clear",
 			target: null,
 			va: 11n,
 		});
-		expect(admitWrite({ kind: "clear" }, lost, null)).toBe("not-owned");
-		expect(admitWrite({ kind: "clear" }, sample(), owned)).toBe("not-locked");
+		expect(admitWrite(clearOf(lost), lost, null)).toBe("not-owned");
+		expect(admitWrite(clearOf(sample()), sample(), owned)).toBe("not-locked");
 		const other = sample({ a: applied(12n, O) });
-		expect(admitWrite({ kind: "clear" }, other, owned)).toBe("not-owned");
+		expect(admitWrite(clearOf(other), other, owned)).toBe("not-owned");
+	});
+
+	const clearOf = (s: Sample) => ({ kind: "clear", on: decidedOn(s) }) as const;
+
+	test("a clear only on the activation, version and association it was decided on", () => {
+		const here = sample({ a: applied(11n, O) });
+		const { on } = clearOf(here);
+		const admit = (change: Partial<DecidedOn>, s = here, pair = owned) =>
+			admitWrite({ kind: "clear", on: { ...on, ...change } }, s, pair);
+		expect(admit({})).toMatchObject({ kind: "clear", va: 11n });
+		for (const change of [
+			{ conn: "/other" },
+			{ v: 10n },
+			{ association: `${X} 5` },
+			{ association: null },
+			{ association: "lost" },
+			{ association: "" },
+		])
+			expect([change, admit(change)]).toEqual([change, "association-changed"]);
+		const there = here.k2.map((e) => ({ ...e, mac: X }));
+		expect(admit({}, { ...here, k1: there, k2: there })).toBe(
+			"association-changed",
+		);
+		// A new one on the same access point is another.
+		const again = here.k2.map((e) => ({ ...e, assocAtMs: 777 }));
+		expect(admit({}, { ...here, k1: again, k2: again })).toBe(
+			"association-changed",
+		);
+	});
+
+	test("no association, or one without a date, is equal to nothing, not even itself", () => {
+		const here = sample({ a: applied(11n, O) });
+		for (const assocAtMs of [null, 0]) {
+			const k = here.k2.map((e) => ({ ...e, assocAtMs }));
+			const s = { ...here, k1: k, k2: k };
+			expect(admitWrite(clearOf(s), s, owned)).toBe("association-unknown");
+		}
+		const none = { ...here, k1: [], k2: [] };
+		expect(admitWrite(clearOf(none), none, owned)).toBe("association-unknown");
+		// Two of them, one without a date.
+		const two = [...here.k2, { ...here.k2[0], assocAtMs: null } as never];
+		const s = { ...here, k1: two, k2: two };
+		expect(admitWrite(clearOf(s), s, owned)).toBe("association-unknown");
+	});
+
+	test("a lost link is compared as lost, whatever the kernel lists; a peer is no association", () => {
+		const here = sample({ a: applied(11n, O) });
+		const gone = { ...here, state: "disconnected", k1: [], k2: [] };
+		const listed = { ...here, state: "disconnected" };
+		expect(decidedOn(gone)).toEqual(decidedOn(listed));
+		expect(admitWrite(clearOf(gone), listed, owned)).toMatchObject({
+			kind: "clear",
+		});
+		expect(admitWrite(clearOf(gone), here, owned)).toBe("association-changed");
+		expect(admitWrite(clearOf(here), gone, owned)).toBe("association-changed");
+		const peer = {
+			mac: Y,
+			authorized: true,
+			tdls: true,
+			assocAtMs: null,
+		};
+		expect(decidedOn({ ...here, k2: [...here.k2, peer] })).toEqual(
+			decidedOn(here),
+		);
 	});
 });
 

@@ -44,6 +44,13 @@ export const RESCUE_CLEAR_MS = 10_000;
  */
 export const RESCUE_LOCK_MS = 25_000;
 
+/** What a clear is decided on: activation, version and association. */
+export type ReadOf = Readonly<{
+	conn: string;
+	v: bigint;
+	association: string | null;
+}>;
+
 export type SteerRadio = Readonly<{
 	/** The physical radio. */
 	id: string;
@@ -61,6 +68,8 @@ export type SteerRadio = Readonly<{
 	lockBssid: string | null;
 	/** Where a settled read found it, `null` when it is not settled. */
 	at: string | null;
+	/** The read a clear of it is decided on. */
+	on: ReadOf;
 	aps: readonly ApSighting[];
 	signalDbm: number | null;
 	/** Its signal is falling steadily. */
@@ -109,6 +118,7 @@ export type SteerIntent = Readonly<{
 	net: string;
 	/** Where the radio is; a clear may be due on one that is not settled. */
 	origin: string | null;
+	on: ReadOf;
 	/** The AP to lock on or move to; `null` for a clear. */
 	target: string | null;
 	/** The radio the rule is about: a setup or stayer lock serves its move. */
@@ -559,6 +569,7 @@ function intentOf(
 		conn: r.conn,
 		net: r.net,
 		origin: r.at,
+		on: r.on,
 		target,
 		mover: mover.id,
 		partner: partner?.id ?? null,

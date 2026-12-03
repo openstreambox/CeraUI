@@ -1471,6 +1471,86 @@ describe("what was seen before the tick proves nothing after it", () => {
 			requests: on() - before.requests,
 		};
 	}
+	/** A path whose radio has lost its link has no association to compare. */
+	const lost = (p: Path) => p.name.includes("lost");
+	const repairs = paths.filter((p) => /clear|cancel/.test(p.name));
+
+	test("every clear is in the table", () => {
+		expect(repairs).toHaveLength(14);
+		expect(repairs.filter(lost).map((p) => p.name)).toEqual([
+			"the clear of a lost link",
+			"the clear of a move that lost its link",
+		]);
+	});
+
+	for (const p of repairs) {
+		test(`${p.name} is not sent when its radio has a new association by the end of the tick`, async () => {
+			for (const at of ["elsewhere", "the same"]) {
+				const { ticks, requests } = await sends(p, (r) =>
+					duringTick(r, () => {
+						const d = r.dev(p.iface);
+						const here = r.nm.position(d) ?? O;
+						const v = d.v;
+						r.nm.selfRoam(d, at === "the same" ? here : here === Y ? X : Y);
+						expect(d.v).toBe(v);
+					}),
+				);
+				expect([at, ticks, requests]).toEqual([at, 1, 0]);
+			}
+		});
+
+		test(`${p.name} is not sent when its activation or version is another by the end of the tick`, async () => {
+			for (const other of ["activation", "version"]) {
+				const { requests } = await sends(p, (r) =>
+					duringTick(r, () => {
+						const d = r.dev(p.iface);
+						if (other === "version") d.v += 1_000n;
+						else r.nm.reactivate(d, r.nm.position(d) ?? O);
+					}),
+				);
+				expect([other, requests]).toEqual([other, 0]);
+			}
+		});
+
+		test(`${p.name} goes when the link that was lost is lost again by then`, async () => {
+			if (!lost(p)) return;
+			const { requests } = await sends(p, (r) =>
+				duringTick(r, () => {
+					const d = r.dev(p.iface);
+					r.nm.selfRoam(d, O);
+					r.nm.linkLoss(d);
+				}),
+			);
+			expect(requests).toBe(1);
+		});
+	}
+
+	test("a round's clear goes only on what the round had read, and no tick either", async () => {
+		for (const rule of [
+			"drift",
+			"lifetime",
+			"partner-gone",
+			"rescue",
+			"sweep",
+		] as const)
+			for (const change of ["association", "version"]) {
+				const r = await readyToMove();
+				if (rule === "drift") r.nm.selfRoam(r.r1, O);
+				const i = r.intent(rule, "clear", "wlan1", null);
+				if (change === "association") r.nm.selfRoam(r.r1, X);
+				const on = change === "version" ? { ...i.on, v: i.on.v - 1n } : i.on;
+				const ticks = ticksOf(r);
+				await r.offer({ ...i, on });
+				expect([rule, change, r.why(), ticksOf(r) - ticks]).toEqual([
+					rule,
+					change,
+					["association-changed"],
+					0,
+				]);
+				expect(r.lock("wlan1")).toBe(Y);
+			}
+	});
+
 	const THIRD = {
 		iface: "wlan2",
 		permMac: "02:00:00:00:00:09",
@@ -1655,7 +1735,7 @@ describe("what was seen before the tick proves nothing after it", () => {
 		r.nm.selfRoam(r.r1, O);
 		duringTick(r, () => r.nm.selfRoam(r.r1, Y));
 		await r.offer(r.intent("drift", "clear", "wlan1", null));
-		expect(r.why()).toEqual(["no-drift"]);
+		expect(r.why()).toEqual(["association-changed"]);
 		expect(r.lock("wlan1")).toBe(Y);
 	});
 
