@@ -93,7 +93,7 @@ const decide = (
 ): SteerIntent | null => p.decide(world(radios, over)).intent;
 
 /** The same radios later, their access points seen again. */
-const later = (radios: SteerRadio[], now: number) =>
+const later = (radios: SteerRadio[], now: number): SteerRadio[] =>
 	radios.map((r) => ({
 		...r,
 		aps: r.aps.map((ap) => ({ ...ap, lastSeenS: Math.floor(now / 1000) })),

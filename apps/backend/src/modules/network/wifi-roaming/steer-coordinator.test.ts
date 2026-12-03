@@ -1148,7 +1148,7 @@ describe("starting and stopping", () => {
 	test("a lock proven after the last round's reads is named too when it cannot be read", async () => {
 		const b = await split();
 		b.co["ownedIds"] = [];
-		b.act.sample = async () => ({ ok: false, reason: "gone" });
+		b.act.sample = async () => ({ ok: false, reason: "unreadable" });
 		await b.stop();
 		expect(b.status.leftover.map((l) => l.why)).toEqual(["unread", "unread"]);
 
@@ -1162,7 +1162,7 @@ describe("starting and stopping", () => {
 		await c.run(1_000);
 		expect(c.status.open).toEqual([]);
 		c.co["ownedIds"] = [];
-		c.act.sample = async () => ({ ok: false, reason: "gone" });
+		c.act.sample = async () => ({ ok: false, reason: "unreadable" });
 		await c.stop();
 		expect(c.status.leftover).toEqual([
 			{ radio: "02:11:22:33:44:55#3", why: "unread" },

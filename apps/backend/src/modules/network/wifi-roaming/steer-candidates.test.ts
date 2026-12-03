@@ -15,9 +15,10 @@ import {
 } from "./steer-candidates.ts";
 
 const bytes = (s: string) => new TextEncoder().encode(s);
+const KNOWN = { wpaFlags: 0, rsnFlags: 0x188, privacy: true };
 const NET: SteerNetwork = {
 	ssid: bytes("venue"),
-	security: { wpaFlags: 0, rsnFlags: 0x188, privacy: true },
+	security: KNOWN,
 	band: null,
 	channel: null,
 };
@@ -103,9 +104,9 @@ describe("fit (G4a)", () => {
 		);
 		expect(fits(ap(C, { ssid: bytes("venuf") }), want())).toBe(false);
 		for (const security of [
-			{ ...NET.security, privacy: false },
-			{ ...NET.security, wpaFlags: 0x100 },
-			{ ...NET.security, rsnFlags: 0x108 },
+			{ ...KNOWN, privacy: false },
+			{ ...KNOWN, wpaFlags: 0x100 },
+			{ ...KNOWN, rsnFlags: 0x108 },
 		])
 			expect(fits(ap(C, { security }), want())).toBe(false);
 		expect(fits(ap(C, { strength: 50 }), want())).toBe(true);

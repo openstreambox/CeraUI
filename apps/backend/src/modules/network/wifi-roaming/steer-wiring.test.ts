@@ -130,7 +130,7 @@ function box(over: Partial<SteerIo> = {}) {
 		},
 		marks: Object.assign(b.marks, {
 			readmissions: () => b.readmissions,
-			clear: (why) => {
+			clear: (why: string) => {
 				log.push(`marks cleared: ${why}`);
 				b.marks.current = undefined;
 			},
