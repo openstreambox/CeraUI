@@ -170,6 +170,19 @@ export class SteerSweep {
 		return startMs !== null && this.deps.now() > startMs + SWEEP_FOR_MS;
 	}
 
+	/**
+	 * Over, with no request out any more, or with one that does not end. How the
+	 * radio fares after its clear is not for the sweep to see.
+	 */
+	ended(requested: boolean): boolean {
+		const { startMs } = this;
+		if (startMs === null || !this.over) return false;
+		return (
+			!(requested || this.reading) ||
+			this.deps.now() > startMs + SWEEP_FOR_MS + FLAG_OFF_MS
+		);
+	}
+
 	/** What an earlier backend left and is still there. */
 	get left(): readonly Leftover[] {
 		return listOf(this.waiting);

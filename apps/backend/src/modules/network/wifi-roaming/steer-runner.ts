@@ -244,6 +244,14 @@ export class SteerRunner {
 		return this.ops.size > 0 || this.sending.size > 0;
 	}
 
+	/** A request is out that may still be carried out. */
+	get requested(): boolean {
+		return (
+			this.sending.size > 0 ||
+			[...this.ops.values()].some((op) => op.phase === "commit")
+		);
+	}
+
 	/** Why this radio's decision waits, for the status. */
 	get preparing(): SteerIntent | null {
 		return this.prep?.intent ?? null;
