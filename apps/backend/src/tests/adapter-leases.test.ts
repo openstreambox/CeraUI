@@ -442,7 +442,9 @@ describe("adapter leases", () => {
 		try {
 			const published = publishSrtlaBond(
 				[{ ip: "127.0.0.1", iface: "lo", linkId: mintLinkId("ifname:lo") }],
-				() => true,
+				undefined,
+				// The rows' netdevs stay current; the train's writer checks them per row.
+				{ current: Object.assign(() => true, { rows: () => true }) },
 			);
 			await closeAdapterLeases();
 			expect((await published).ok).toBe(true);
