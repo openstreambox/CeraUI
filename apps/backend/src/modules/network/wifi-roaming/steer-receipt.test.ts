@@ -15,6 +15,7 @@ import {
 	ReportHistory,
 	receiptReportOf,
 	rescueFence,
+	type SteerLink,
 	type SteerReport,
 	sentOn,
 	setupLockFence,

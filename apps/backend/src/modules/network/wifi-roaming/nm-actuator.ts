@@ -281,7 +281,7 @@ export interface SendGuard {
 	/** Asked in one step with the tick; false sends neither. */
 	readonly tick: () => boolean;
 	/** What `send` needs besides the radio and the client's states. */
-	readonly look?: () => Promise<void>;
+	readonly look?: (() => Promise<void>) | undefined;
 	/** Asked in one step with the send, on what was read after the tick. */
 	readonly send: (fresh: Fresh) => boolean;
 }
