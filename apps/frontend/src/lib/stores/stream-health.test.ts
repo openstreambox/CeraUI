@@ -26,6 +26,7 @@ import {
 	ingestStreamHealth,
 	initialHealthSnapshot,
 	isVideoSignalLost,
+	notificationForCauseChange,
 	notificationForTransition,
 	parseHealthRollup,
 	parseHealthState,
@@ -178,6 +179,41 @@ describe("notificationForTransition — names the cause behind `degraded`", () =
 		expect(n?.key).toBe("notifications.streamHealthLinksDegraded");
 	});
 
+	it("names the receiver, not the camera, when the box's output is backed up", () => {
+		const n = notificationForTransition("healthy", "degraded", {
+			component: "receiver",
+			detail: "Nothing is reaching the relay server or receiver",
+		});
+		expect(n?.key).toBe("notifications.streamHealthReceiverUnreachable");
+		expect(n?.name).toBe("stream-health-degraded");
+	});
+
+	it("replaces the cable toast when the cause turns out to be the receiver, and back", () => {
+		const receiver = {
+			component: "receiver",
+			detail: "Nothing is reaching the relay server or receiver",
+		};
+		const frames = { component: "frames", detail: "No frames advancing" };
+		expect(
+			notificationForCauseChange("degraded", "degraded", "frames", receiver)
+				?.key,
+		).toBe("notifications.streamHealthReceiverUnreachable");
+		expect(
+			notificationForCauseChange("degraded", "degraded", "receiver", frames)
+				?.key,
+		).toBe("notifications.streamHealthNoVideo");
+		// The same cause, another cause pair, or a state change: no extra toast.
+		expect(
+			notificationForCauseChange("degraded", "degraded", "receiver", receiver),
+		).toBeNull();
+		expect(
+			notificationForCauseChange("degraded", "degraded", "links", receiver),
+		).toBeNull();
+		expect(
+			notificationForCauseChange("healthy", "degraded", "frames", receiver),
+		).toBeNull();
+	});
+
 	it("keeps ONE toast name across causes so a frames→links flap replaces, never stacks", () => {
 		const frames = notificationForTransition("healthy", "degraded", {
 			component: "frames",
@@ -273,6 +309,30 @@ describe("isVideoSignalLost", () => {
 
 	it("stays silent before the first broadcast", () => {
 		expect(isVideoSignalLost(null)).toBe(false);
+	});
+
+	it("stays silent when the backend says nothing reaches the receiver", () => {
+		// The field case: the far end stopped taking data, the engine spooled
+		// its output and the frame counter stopped behind it. The source is
+		// fine, so "check the cable" would point at the wrong end.
+		expect(
+			isVideoSignalLost(
+				rollup({
+					reason: {
+						component: "receiver",
+						detail: "Nothing is reaching the relay server or receiver",
+					},
+					bond: { linkCount: 2, activeLinks: 0, activity_unknown: true },
+				}),
+			),
+		).toBe(false);
+		expect(
+			isVideoSignalLost(
+				rollup({
+					reason: { component: "frames", detail: "No frames advancing" },
+				}),
+			),
+		).toBe(true);
 	});
 });
 
@@ -392,6 +452,26 @@ describe("stream-health store (reactive API)", () => {
 			(n) => n.name === "stream-health-recovered",
 		);
 		expect(recovered?.type).toBe("success");
+	});
+
+	it("replaces the cable toast with the receiver one, even with another degraded cause between", () => {
+		const degraded = (component: string) =>
+			ingestStreamHealth({
+				state: "degraded",
+				reason: { component, detail: component },
+			});
+		ingestStreamHealth({ state: "healthy" });
+		degraded("frames");
+		degraded("links");
+		const before = getActive().find((n) => n.name === "stream-health-degraded");
+		expect(before?.key).toBe("notifications.streamHealthNoVideo");
+		degraded("receiver");
+		const after = getActive().filter(
+			(n) => n.name === "stream-health-degraded",
+		);
+		expect(after.map((n) => n.key)).toEqual([
+			"notifications.streamHealthReceiverUnreachable",
+		]);
 	});
 
 	it("replaces lost bond detail without toasting until fresh recovery", () => {
