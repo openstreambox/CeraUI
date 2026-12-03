@@ -51,6 +51,17 @@ describe("a lock", () => {
 		expect(r.writes("wlan0")).toEqual([]);
 	});
 
+	test("is recorded as soon as its reply is there, not at the next read", async () => {
+		// A crash in between leaves a lock that nobody knows as ours.
+		const r = new Rig();
+		r.stepping = false;
+		await r.offer(r.intent("hold", "lock", "wlan0", O));
+		expect(r.writes("wlan0")).toEqual([O]);
+		expect(r.owned("wlan0")).toBe(true);
+		expect(r.last("proven")).toMatchObject({ op: "lock", replyMs: 0 });
+		expect(r.ended()).toEqual([]);
+	});
+
 	test("that could not be recorded is not acted on before it is", async () => {
 		const r = new Rig();
 		r.failOwned = true;
@@ -250,10 +261,15 @@ describe("a move", () => {
 
 	test("a write that kept our marker but changed the version is taken over, never recorded", async () => {
 		const r = await readyToMove();
-		await r.offer(moveOf(r));
 		// An edit of the BSSID that kept `user.data`, before the first read.
-		r.nm.operatorReapply(r.r0, (s) => withBssid(s, Y));
+		r.nm.afterEach = (call) => {
+			if (call.member !== "Reapply" || call.path !== r.r0.path) return;
+			r.nm.afterEach = null;
+			r.nm.operatorReapply(r.r0, (s) => withBssid(s, Y));
+		};
+		await r.offer(moveOf(r));
 		await r.run(600);
+		expect(r.writes("wlan0")).toEqual([X, Y]);
 		expect(r.ended()).toEqual(["taken-over"]);
 		expect(r.owned("wlan0")).toBe(false);
 	});
@@ -513,6 +529,48 @@ describe("a move", () => {
 });
 
 describe("late and lost replies", () => {
+	test("a reply looks at the write once, while it still waits to be proven", async () => {
+		type AnyOp = { phase: string; reading: boolean };
+		const looks = async (
+			kind: "success" | "refused",
+			before: (op: AnyOp, r: Rig) => void,
+		) => {
+			const r = await readyToMove();
+			r.stepping = false;
+			r.nm.loseReply = (c) => c.member === "Reapply" && c.path === r.r0.path;
+			await r.offer(moveOf(r));
+			const op = [...r.runnerOps().values()][0] as never as AnyOp;
+			const late = Promise.withResolvers<{ kind: string }>();
+			const runner = r.runner as unknown as {
+				follow: (o: unknown, w: unknown, now: number) => void;
+				commit: (o: unknown) => Promise<void>;
+			};
+			let n = 0;
+			runner.commit = async () => {
+				n++;
+			};
+			runner.follow(op, { reply: late.promise }, 0);
+			before(op, r);
+			late.resolve({ kind });
+			await r.flush();
+			r.runnerOps().clear();
+			return n;
+		};
+		expect(await looks("success", () => undefined)).toBe(1);
+		expect(await looks("refused", () => undefined)).toBe(0);
+		expect(
+			await looks("success", (op) => {
+				op.phase = "confirm";
+			}),
+		).toBe(0);
+		expect(
+			await looks("success", (op) => {
+				op.reading = true;
+			}),
+		).toBe(0);
+		expect(await looks("success", (_, r) => r.runnerOps().clear())).toBe(0);
+	});
+
 	test("the read that shows our marker stands in for a late reply", async () => {
 		const r = await readyToMove();
 		let lost = false;
