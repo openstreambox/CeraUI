@@ -17,6 +17,7 @@ import { resetGsmAutoconfigProbe } from "../modules/modems/gsm-autoconfig.ts";
 import { resetGsmConnections } from "../modules/modems/gsm-connections.ts";
 import {
 	forgetModemReadyActivation,
+	noteModemDial,
 	runModemReadyActivations,
 	setModemReadyActivationDepsForTest,
 } from "../modules/modems/modem-ready-activation.ts";
@@ -974,7 +975,8 @@ test("searching then registered after 301 seconds does not rearm", async () => {
 	expect(activations()).toHaveLength(1);
 });
 
-test("remove and re-add with a new MM index preserves the physical cooldown", async () => {
+test("remove and re-add with a new MM index preserves the physical cooldown after a failed dial", async () => {
+	activationFails = true;
 	await runModemStatusPoll();
 	roster = [];
 	await runModemStatusPoll();
@@ -985,6 +987,113 @@ test("remove and re-add with a new MM index preserves the physical cooldown", as
 	now = 300_000;
 	await runModemStatusPoll();
 	expect(activations()).toHaveLength(2);
+});
+
+test("a modem back on a new registration after a dial that connected is dialled after 30 s", async () => {
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(1);
+	// The module restarts on its own: a new MM index for the same USB port.
+	roster = [];
+	await runModemStatusPoll();
+	roster = [9];
+	now = 29_999;
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(1);
+	now = 30_000;
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(2);
+});
+
+/**
+ * The modem drops off and appears again `returnAfterMs` after each dial, with a
+ * new MM index each time; polls run every 5 s. Answers the dial times.
+ */
+async function dialOnRepeatedReturns(
+	count: number,
+	returnAfterMs = 10_000,
+): Promise<number[]> {
+	const dialTimes: number[] = [];
+	onConnect = async () => {
+		dialTimes.push(now);
+	};
+	for (let index = 0; dialTimes.length < count; index++) {
+		roster = [10 + index];
+		const before = dialTimes.length;
+		for (let poll = 0; dialTimes.length === before; poll++) {
+			if (poll > 100) throw new Error("no dial within 500 s");
+			if (poll > 0) now += 5_000;
+			await runModemStatusPoll();
+		}
+		roster = [];
+		await runModemStatusPoll();
+		now += returnAfterMs;
+	}
+	return dialTimes;
+}
+
+test("a modem that keeps coming back right after connected dials climbs back to 300 s", async () => {
+	const dialTimes = await dialOnRepeatedReturns(7);
+	const gaps = dialTimes.slice(1).map((time, index) => time - dialTimes[index]);
+	expect(gaps).toEqual([30_000, 60_000, 120_000, 240_000, 300_000, 300_000]);
+});
+
+test("a registration five minutes after the last dial starts the 30 s ladder again", async () => {
+	const dialTimes = await dialOnRepeatedReturns(2);
+	expect(dialTimes).toEqual([0, 30_000]);
+	// The next registration appears 300 s after the last dial: no wait, and
+	// the quick return after it waits 30 s again rather than 60 s.
+	now = 330_000;
+	roster = [20];
+	await runModemStatusPoll();
+	expect(dialTimes).toEqual([0, 30_000, 330_000]);
+	roster = [];
+	await runModemStatusPoll();
+	now = 340_000;
+	roster = [21];
+	await runModemStatusPoll();
+	now = 359_999;
+	await runModemStatusPoll();
+	expect(dialTimes).toHaveLength(3);
+	now = 360_000;
+	await runModemStatusPoll();
+	expect(dialTimes).toEqual([0, 30_000, 330_000, 360_000]);
+});
+
+test("a reconnect noted after a connected dial restores the full cooldown", async () => {
+	await runModemStatusPoll();
+	now = 10_000;
+	noteModemDial(KEY);
+	roster = [];
+	await runModemStatusPoll();
+	roster = [9];
+	now = 309_999;
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(1);
+	now = 310_000;
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(2);
+});
+
+test("a takeover after a dial that connected still waits the full cooldown", async () => {
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(1);
+	roster = [];
+	await runModemStatusPoll();
+	modemIccid = SIM_ID;
+	nmState = "100 (connected)";
+	mmState = "connected";
+	activeUuid = OTHER_UUID;
+	activeSimId = OTHER_SIM_ID;
+	roster = [9];
+	now = 60_000;
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(1);
+	now = 300_000;
+	await runModemStatusPoll();
+	expect(activations()).toEqual([
+		["nmcli", "-w", "45", "conn", "up", UUID],
+		TAKEOVER_DIAL,
+	]);
 });
 
 for (const guard of [
@@ -1376,6 +1485,73 @@ test("a dropped automatic profile is dialled again after two disconnected polls"
 		["nmcli", "-w", "45", "conn", "up", UUID],
 		["nmcli", "-w", "45", "conn", "up", UUID],
 	]);
+});
+
+for (const [outcome, fails, waitMs] of [
+	["connected", false, 30_000],
+	["failed", true, 300_000],
+] as const) {
+	test(`a modem back on a new registration after a redial that ${outcome} waits ${waitMs / 1000} s`, async () => {
+		await connectAutomaticProfile();
+		now = 60_000;
+		nmState = "30 (disconnected)";
+		await runModemStatusPoll();
+		now = 80_000;
+		activationFails = fails;
+		await runModemStatusPoll();
+		expect(activations()).toHaveLength(2);
+		activationFails = false;
+		// The module restarts by itself: a new MM index for the same USB port.
+		roster = [];
+		await runModemStatusPoll();
+		now = 100_000;
+		roster = [9];
+		await runModemStatusPoll();
+		now = 80_000 + waitMs - 1;
+		await runModemStatusPoll();
+		expect(activations()).toHaveLength(2);
+		now = 80_000 + waitMs;
+		await runModemStatusPoll();
+		expect(activations()).toHaveLength(3);
+	});
+}
+
+test("a redial keeps the quick-return count it found for the next registration", async () => {
+	autoconnect = "no";
+	setModemReadyActivationDepsForTest({
+		...baseDeps,
+		automaticReady: async () => automaticGrant,
+	});
+	await runModemStatusPoll();
+	// One quick return first: the next wait after a connected dial is 60 s.
+	roster = [];
+	await runModemStatusPoll();
+	now = 10_000;
+	roster = [9];
+	await runModemStatusPoll();
+	now = 30_000;
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(2);
+	nmState = "100 (connected)";
+	now = 40_000;
+	await runModemStatusPoll();
+	nmState = "30 (disconnected)";
+	now = 60_000;
+	await runModemStatusPoll();
+	now = 80_000;
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(3);
+	roster = [];
+	await runModemStatusPoll();
+	now = 100_000;
+	roster = [10];
+	await runModemStatusPoll();
+	now = 139_999;
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(3);
+	now = 140_000;
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(4);
 });
 
 test("redials that keep failing are spaced 30, 60, 120, 240, 300 s, then 30 min apart", async () => {
