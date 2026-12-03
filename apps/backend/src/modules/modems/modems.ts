@@ -60,6 +60,7 @@ import {
 	readCarrierIntent,
 	writeCarrierIntent,
 } from "./automatic-carrier-intent.ts";
+import { selectCarrierProfile } from "./carrier-profile-scope.ts";
 import { automaticProfileConnectionFlags } from "./cellular-preparation.ts";
 import { readFiveGPreference } from "./five-g-preference.ts";
 import { fm350InternalCallEnabled } from "./fm350-internal-call-gate.ts";
@@ -121,9 +122,24 @@ export type ModemsMessage = {
 	modems: ModemConfigMessage | ModemScanMessage;
 };
 
+/** The carrier table's APN for the SIM a modem holds right now. */
+export type CarrierApn = { readonly apn: string; readonly simId: string };
+
+async function readCarrierApn(device: number): Promise<CarrierApn | undefined> {
+	const sim = await readReadyModemSim(device);
+	if (sim === undefined || sim === "unreadable") return undefined;
+	const choice = selectCarrierProfile(sim);
+	if (choice === undefined) return undefined;
+	return {
+		apn: choice.policy.apn,
+		simId: sim.simInfo["sim.properties.iccid"],
+	};
+}
+
 async function updateModemConnection(
 	connectionUuid: ConnectionUUID,
 	config: ModemConfig,
+	carrier?: CarrierApn,
 ) {
 	// The profile write already runs under the caller's lifecycle lease/journal.
 	const connections = await getGsmConnections();
@@ -180,6 +196,88 @@ async function updateModemConnection(
 		});
 		if (kept) resetGsmConnections();
 		return kept;
+	}
+	// Automatic APN on a SIM the carrier table knows: CeraUI applies the row's
+	// APN itself, exactly as the carrier takeover would on its next pass
+	// (`automatic-carrier-profile.ts`), so the reconnect this save may cause
+	// never dials NetworkManager's own lookup (`vzwims` on Verizon). When the
+	// SIM can't be read for this save, an APN the table already applied to this
+	// profile stays: a roaming toggle must not hand the profile to the lookup.
+	const tableApn =
+		carrier?.simId === identity?.simId
+			? carrier?.apn
+			: carrier === undefined &&
+					before?.mode === "automatic" &&
+					before.phase === "applied" &&
+					before.appliedApn !== undefined &&
+					before.appliedApn === selected.apn
+				? before.appliedApn
+				: undefined;
+	if (
+		identity &&
+		config.autoconfig &&
+		tableApn !== undefined &&
+		resolveGsmAutoconfigSupport()
+	) {
+		const nmConfig = {
+			...sanitizeModemConfigForNetworkManager({
+				...config,
+				autoconfig: false,
+				apn: tableApn,
+				username: "",
+				password: "",
+			}),
+			...(await automaticProfileConnectionFlags(identity, true)),
+		};
+		await writeCarrierIntent(
+			identity,
+			newCarrierIntent(identity, "automatic", tableApn),
+		);
+		// A write whose reply was lost may still have committed: then the
+		// applied intent is the one that describes the profile, and putting the
+		// old one back would make it read as a manual profile. It counts as
+		// committed only when NetworkManager holds every field this save wrote.
+		const committed = async () => {
+			// Secrets and their flags read back in another form; not compared.
+			const names = Object.keys(nmConfig).filter(
+				(name) => !name.startsWith("gsm.password"),
+			);
+			const now = await nmConnGetFields(connectionUuid, names).catch(
+				() => undefined,
+			);
+			return (
+				now !== undefined &&
+				now.length === names.length &&
+				names.every(
+					(name, i) =>
+						(now[i] ?? "") ===
+						String((nmConfig as Record<string, unknown>)[name]),
+				)
+			);
+		};
+		try {
+			const written = await nmConnSetFields(connectionUuid, nmConfig);
+			if (!written) {
+				// Committed after all: the save did what it was asked.
+				if (!(await committed())) {
+					await writeCarrierIntent(identity, before);
+					return false;
+				}
+			}
+			Object.assign(config, { apn: tableApn, username: "", password: "" });
+			delete config.apn_hint;
+			if (provenance)
+				await writeApnProvenance(identity, undefined).catch(() =>
+					logger.warn("APN provenance could not be removed", {
+						module: "modems",
+					}),
+				);
+			resetGsmConnections();
+			return true;
+		} catch (error) {
+			if (!(await committed())) await writeCarrierIntent(identity, before);
+			throw error;
+		}
 	}
 	const nmConfig = {
 		...sanitizeModemConfigForNetworkManager(config),
@@ -273,6 +371,7 @@ export type ModemApplyDeps = {
 	readonly writeConnection: (
 		connectionUuid: ConnectionUUID,
 		config: ModemConfig,
+		carrier?: CarrierApn,
 	) => Promise<boolean>;
 	readonly readConnectionHold: (
 		connectionUuid: ConnectionUUID,
@@ -288,6 +387,8 @@ export type ModemApplyDeps = {
 		preferred: string,
 	) => Promise<unknown>;
 	readonly autoconfigSupported: () => boolean;
+	/** The carrier table's APN for the modem's SIM; absent: none is applied. */
+	readonly carrierApn?: (device: number) => Promise<CarrierApn | undefined>;
 };
 
 export const defaultModemApplyDeps: ModemApplyDeps = {
@@ -297,6 +398,7 @@ export const defaultModemApplyDeps: ModemApplyDeps = {
 	disconnect: nmDisconnect,
 	setNetworkTypes: mmSetNetworkTypes,
 	autoconfigSupported: resolveGsmAutoconfigSupport,
+	carrierApn: readCarrierApn,
 };
 
 /**
@@ -474,7 +576,12 @@ async function applyModemConfigClaimed(
 		updatedConfig,
 		autoconfigSupported,
 	);
-	const written = await deps.writeConnection(connUuid, updatedConfig);
+	// Read before the write, so the write itself never waits on mmcli.
+	const carrier =
+		nextFields.autoconfig && deps.carrierApn
+			? await deps.carrierApn(msg.device).catch(() => undefined)
+			: undefined;
+	const written = await deps.writeConnection(connUuid, updatedConfig, carrier);
 	if (written) {
 		// This preserves the 'conn' UUID value
 		Object.assign(modemConfig, updatedConfig);

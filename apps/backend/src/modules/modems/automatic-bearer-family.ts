@@ -7,9 +7,9 @@ import {
 	type BearerIpFamily,
 	bearerIpFamilyFields,
 } from "./bearer-ip-family.ts";
+import { automaticBearerFamilyEligible } from "./carrier-profile-scope.ts";
 import {
 	isModemPairAtStableKey,
-	type ReadyModemSim,
 	readReadyModemSim,
 } from "./modem-registration.ts";
 import { getModem, getModemIds } from "./modems-state.ts";
@@ -17,11 +17,9 @@ import { modemStableKeyForId } from "./mutation-identity.ts";
 import { withJournaledModemMutation } from "./mutation-lease.ts";
 import { registerModemConfigInverse } from "./mutation-rollback.ts";
 import {
-	selectSubscription,
 	subscriptionBearerFamily,
 	subscriptionEvidenceFromModem,
 } from "./subscription-policy.ts";
-import { resolveTransportQuirk } from "./transport-policy.ts";
 
 const FAMILY_FIELDS = [
 	"ipv4.method",
@@ -179,23 +177,6 @@ export async function reconcileAutomaticBearerFamily(
 		},
 	);
 	return result.ok ? result.value : "refused";
-}
-
-export function automaticBearerFamilyEligible(sim: ReadyModemSim): boolean {
-	const ports = sim.modemInfo["modem.generic.ports"];
-	const mode = ports.some((port) => port.endsWith(" (qmi)"))
-		? "qmi"
-		: ports.some((port) => port.endsWith(" (mbim)"))
-			? "mbim"
-			: "rndis";
-	const transport = resolveTransportQuirk({
-		model: sim.modemInfo["modem.generic.model"],
-		firmware: sim.modemInfo["modem.generic.revision"] ?? "",
-		mode,
-	});
-	if (transport?.owner !== "network-manager") return false;
-	const subscription = selectSubscription(subscriptionEvidenceFromModem(sim));
-	return subscription.state === "recognized";
 }
 
 /** Called outside the modem reconcile lock; a manual/unknown policy is untouched. */
