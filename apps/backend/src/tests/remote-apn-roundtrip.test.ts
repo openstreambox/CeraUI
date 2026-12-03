@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { modemConfigInputSchema } from "@ceraui/rpc/schemas";
 import * as mockService from "../mocks/mock-service.ts";
 import { getConfigFilePath } from "../modules/config.ts";
+import * as gsmConnections from "../modules/modems/gsm-connections.ts";
 import { buildModemsWireMessage } from "../modules/modems/modem-status.ts";
 import {
 	applyModemConfig,
@@ -22,7 +23,6 @@ import {
 	resetStatusRelay,
 	setControlChannel,
 } from "../modules/remote-control/status-relay.ts";
-import { object } from "./helpers/remote-privacy-cases.ts";
 import { usePrivacyConfig } from "./helpers/remote-privacy-config.ts";
 
 usePrivacyConfig();
@@ -41,7 +41,7 @@ afterEach(() => {
 });
 
 for (const field of ["username", "password"] as const) {
-	test(`remote APN ${field} read and real profile save retain the owner's value`, async () => {
+	test(`APN ${field} stays private while local profile saves retain the owner's value`, async () => {
 		const saved = {
 			conn: "11ab26e2",
 			autoconfig: false,
@@ -76,9 +76,9 @@ for (const field of ["username", "password"] as const) {
 		});
 		relayStatusToGateway("status", { modems: local }, 1);
 		const modems = StatusSchema.parse(frames[0]).payload?.modems;
-		if (!object(modems) || !object(modems["2"]) || !object(modems["2"].config))
-			throw new Error("missing remote APN config");
-		const config = modems["2"].config;
+		expect(JSON.stringify(modems)).not.toContain(saved.username);
+		expect(JSON.stringify(modems)).not.toContain(saved.password);
+		const config = saved;
 
 		// These are ModemConfigDialog's existing form defaults and its public
 		// input schema; the actual profile writer below owns normalization.
@@ -97,6 +97,19 @@ for (const field of ["username", "password"] as const) {
 		const replacement = `updated-${field}-owner-value`;
 		input[field] = replacement;
 		const profile = join(dirname(getConfigFilePath()), "nm-profile.json");
+		const selected = {
+			...saved,
+			uuid: saved.conn,
+			state: "",
+			deviceId: "synthetic-device",
+			simId: "89000000000000000000",
+			operatorId: "",
+		};
+		spyOn(gsmConnections, "getGsmConnections").mockResolvedValue({
+			byUuid: { [saved.conn]: selected },
+			byDevice: { [selected.deviceId]: { [selected.simId]: selected } },
+			byOperator: {},
+		});
 		spyOn(networkManager, "nmConnSetFields").mockImplementation(
 			async (_uuid, fields) => {
 				await writeFile(profile, JSON.stringify(fields));
