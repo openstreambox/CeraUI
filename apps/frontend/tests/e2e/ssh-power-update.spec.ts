@@ -356,8 +356,8 @@ for (const [reason, message] of [
 ] as const) {
 	test(
 		`power refusal ${reason} stays on screen with relevant emergency guidance`,
-		{ tag: reason === "shutdown_inhibited" ? "@visual" : "@functional" },
-		async ({ page }, testInfo) => {
+		{ tag: "@functional" },
+		async ({ page }) => {
 			await page.addInitScript(installWsHarness, TOKEN);
 			await page.goto("/");
 			await ensureAuthenticated(page);
@@ -365,11 +365,6 @@ for (const [reason, message] of [
 			const power = page.getByRole("dialog", { name: POWER_DIALOG });
 			await expect(power).toBeVisible();
 			await expect(power.getByText(/Emergency override \(root\)/)).toHaveCount(0);
-			if (reason === "shutdown_inhibited")
-				await page.screenshot({
-					path: evidencePath(`power-ready-${testInfo.project.name}.png`),
-					animations: "disabled",
-				});
 			await armFake(page, "system.reboot", { success: false, failureReason: reason });
 			await power.getByRole("button", { name: "Reboot", exact: true }).click();
 			const confirm = page.getByRole("dialog", { name: "Are you sure?" });
@@ -386,11 +381,6 @@ for (const [reason, message] of [
 			);
 			await expect(power).toBeVisible();
 			await expect(page.locator('[data-disconnect-banner="rebooting"]')).toHaveCount(0);
-			if (reason === "shutdown_inhibited")
-				await page.screenshot({
-					path: evidencePath(`power-refused-${testInfo.project.name}.png`),
-					animations: "disabled",
-				});
 		},
 	);
 }
