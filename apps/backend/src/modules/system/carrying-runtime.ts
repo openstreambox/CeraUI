@@ -76,7 +76,7 @@ function publishCarrying(): void {
 					: "notifications.clientCarryingUnknown";
 	const message =
 		state === "streaming"
-			? "The box is carrying client traffic. Updates, restarts, power-off and idle link changes will wait."
+			? "Client traffic through the box is active. Updates, restarts, power-off and idle link changes will wait."
 			: setup.engine === "none" && startup
 				? "The box is checking whether a device is sending through it. Updates and restarts wait; you can power off after confirming the interruption."
 				: restartHold
