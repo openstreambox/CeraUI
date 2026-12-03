@@ -753,6 +753,28 @@ describe("a lock left on a radio that a hotspot now uses", () => {
 		expect(r.why()).toEqual(["radio-gone"]);
 	});
 
+	test("no clear of the rounds goes to it in the quiet period, not even at the send", async () => {
+		for (const rule of ["lifetime", "partner-gone"] as const)
+			for (const late of [false, true]) {
+				const r = new Rig(O, Y);
+				await r.locked("wlan0");
+				r.work = { quiet: true, generation: 1 };
+				r.reserved = async () => !late;
+				r.nm.afterEach = (m) => {
+					if (m.member === "Reapply" && m.path === r.counter.path)
+						r.reserved = async () => true;
+				};
+				await r.offer(r.intent(rule, "clear", "wlan0", null));
+				await r.run(500);
+				expect(r.lock("wlan0")).toBe(O);
+				expect(r.why()).toEqual(["reserved"]);
+				r.work = { quiet: false, generation: 1 };
+				await r.offer(r.intent(rule, "clear", "wlan0", null));
+				await r.run(500);
+				expect(r.lock("wlan0")).toBeNull();
+			}
+	});
+
 	test("other clears go out in the quiet period", async () => {
 		const r = new Rig(O, Y);
 		await r.locked("wlan0");
