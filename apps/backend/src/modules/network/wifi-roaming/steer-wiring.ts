@@ -314,8 +314,8 @@ export function createLeftoverSweep(
 }
 
 /** An earlier backend's locks may still be on this box. */
-export async function leftoversOnFile(): Promise<boolean> {
-	return ownedLeft(await ownedFileStore().read());
+export async function leftoversOnFile(dir?: string): Promise<boolean> {
+	return ownedLeft(await ownedFileStore(dir).read());
 }
 
 function viewOf(
@@ -360,7 +360,7 @@ const orUndefined = <T>(read: () => T): T | undefined => {
 };
 
 /** The box this backend runs on. */
-export function defaultSteerIo(): SteerIo {
+export function defaultSteerIo(dir?: string): SteerIo {
 	const busAddress = resolveSystemBusAddress();
 	return {
 		transport: createDbusTransport({
@@ -388,7 +388,7 @@ export function defaultSteerIo(): SteerIo {
 			readProcessExe: (pid) =>
 				orUndefined(() => readlinkSync(`/proc/${pid}/exe`)) ?? null,
 			readInstalledVersion: () => installedNmVersion(),
-			owned: ownedFileStore(),
+			owned: ownedFileStore(dir),
 			nonce: randomNonce,
 		},
 		marks: {

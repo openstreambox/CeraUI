@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { call } from "@orpc/server";
 import { runtimeConfigSchema } from "../helpers/config-schemas.ts";
@@ -28,6 +29,13 @@ const code = (path: string) =>
 		.replace(/(^|[^:"'`\\])\/\/.*$/gm, "$1");
 
 afterEach(() => resetShutdownForTest());
+
+/** Nothing here reads or writes the host's own /run. */
+let dir = "";
+beforeEach(() => {
+	dir = mkdtempSync(join(tmpdir(), "roaming-boot-"));
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 describe("the roaming config", () => {
 	const roaming = runtimeConfigSchema.shape.wifi_roaming;
@@ -68,10 +76,10 @@ describe("boot and shutdown", () => {
 	test("off, and observe next to the two-radio coordinator, start no timer and touch nothing", async () => {
 		const timers = spyOn(globalThis, "setInterval");
 		try {
-			await initWifiRoaming(undefined, false);
-			await initWifiRoaming({ level: "off" }, false);
-			await initWifiRoaming({ level: "observe" }, true);
-			await initWifiRoaming({ level: "steer" }, true);
+			await initWifiRoaming(undefined, false, dir);
+			await initWifiRoaming({ level: "off" }, false, dir);
+			await initWifiRoaming({ level: "observe" }, true, dir);
+			await initWifiRoaming({ level: "steer" }, true, dir);
 			expect(timers).not.toHaveBeenCalled();
 			// No runtime was built: no sender port, no radio port, no file writer.
 			expect(wifiRoamingRunning()).toBe(false);
@@ -98,16 +106,16 @@ describe("boot and shutdown", () => {
 		// The sweep is built in one place, behind the owned file.
 		expect(runtime.match(/\bcreateLeftoverSweep\(/g)).toHaveLength(1);
 		expect(runtime).toContain(
-			"if (sweep !== null || !(await leftoversOnFile())) return;",
+			"if (sweep !== null || !(await leftoversOnFile(dir))) return;",
 		);
-		expect(runtime.match(/\bdefaultSteerIo\(/g)).toHaveLength(2);
+		expect(runtime.match(/\bdefaultSteerIo\b/g)).toHaveLength(3);
 
 		// And the real start at those levels, with no owned file, opens no bus,
 		// sets no mark and hears no Wi-Fi client.
 		const steer = await import(
 			"../modules/network/wifi-roaming/steer-wiring.ts"
 		);
-		expect(await steer.leftoversOnFile()).toBe(false);
+		expect(await steer.leftoversOnFile(dir)).toBe(false);
 		const connects = spyOn(Bun, "connect");
 		const marks = spyOn(mark, "setRoamingMoveMark");
 		const feeds = spyOn(supplicant.WifiSupplicantStateFeed.prototype, "start");
@@ -119,7 +127,7 @@ describe("boot and shutdown", () => {
 				[{ level: "steer" }, true],
 				[{ level: "observe" }, false],
 			] as const) {
-				await initWifiRoaming(config, twoRadio);
+				await initWifiRoaming(config, twoRadio, dir);
 				await stopWifiRoaming();
 			}
 			expect(connects).not.toHaveBeenCalled();
@@ -199,7 +207,7 @@ describe("boot and shutdown", () => {
 			for (const s of spies) s.mockRestore();
 		});
 		const start = (config: Parameters<typeof initWifiRoaming>[0]) =>
-			initWifiRoaming(config, false);
+			initWifiRoaming(config, false, dir);
 
 		test("steer: the stream, the move path, the sender's replies, the journal", async () => {
 			const session = { state: "idle", generation: 7 } as never;
@@ -285,19 +293,19 @@ describe("boot and shutdown", () => {
 		] as const)
 			test(`${name}: the locks an earlier start left are taken off, once`, async () => {
 				onFile = true;
-				await initWifiRoaming(config, twoRadio);
+				await initWifiRoaming(config, twoRadio, dir);
 				expect(sweeps).toHaveLength(1);
 				expect(built).toHaveLength(0);
 				// Still running: not another one beside it.
 				await stopWifiRoaming();
 				expect(sweeps[0]?.stopped).toBe(1);
-				await initWifiRoaming(config, twoRadio);
+				await initWifiRoaming(config, twoRadio, dir);
 				expect(sweeps).toHaveLength(1);
 				sweeps[0]?.done();
 				await Bun.sleep(0);
 				// Over: the next start looks again.
 				await stopWifiRoaming();
-				await initWifiRoaming(config, twoRadio);
+				await initWifiRoaming(config, twoRadio, dir);
 				expect(sweeps).toHaveLength(2);
 			});
 	});
