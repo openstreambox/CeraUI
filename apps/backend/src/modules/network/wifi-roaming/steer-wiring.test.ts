@@ -3,6 +3,10 @@ import type { SenderStats } from "@ceraui/srtla-send/control";
 
 import { NmV1Model, settingBssid } from "../../../tests/helpers/nm-v1-model.ts";
 import { FakeMarks, ID, O, X, Y } from "../../../tests/helpers/steer-rig.ts";
+import {
+	noteWifiMutation,
+	resetWifiMutationTokensForTests,
+} from "../../wifi/wifi-mutation-tokens.ts";
 import type { SupplicantStateSink } from "../wifi-supplicant-state.ts";
 import type { ObserverStatus } from "./observer.ts";
 import type { RadioRead, RadioView } from "./radio-port.ts";
@@ -223,6 +227,7 @@ const make = (over?: Partial<SteerIo>) => {
 afterEach(() => {
 	for (const b of open) expect(b.nm.violations).toEqual([]);
 	open = [];
+	resetWifiMutationTokensForTests();
 });
 
 describe("the level steer, put together", () => {
@@ -598,12 +603,58 @@ describe("what an earlier backend left", () => {
 			actuator: { ...b.io.actuator, instance: "c0ffee02" },
 		};
 		const sweep = createLeftoverSweep(io, (l) => b.lines.push(l));
-		const stop = sweep.stop();
+		await sweep.stop();
 		for (let i = 0; i < 20; i++) await b.step(100);
-		await stop;
-		expect(locks(b)).toEqual([null, null]);
+		// The next start finds them in the file.
+		expect(sent(b)).toEqual([]);
+		expect(locks(b)).toEqual([O, X]);
 		expect(b.log).toEqual(["bus closed"]);
 		expect(b.jobs).toEqual([]);
+	});
+
+	test("a stop while a clear is on its way lets nothing out, and names it", async () => {
+		const b = await left();
+		const io = {
+			...b.io,
+			actuator: { ...b.io.actuator, instance: "c0ffee02" },
+		};
+		const sweep = createLeftoverSweep(io, (l) => b.lines.push(l));
+		b.nm.startAttempt(b.r1, X);
+		for (let i = 0; i < 20; i++) await b.step(100);
+		b.nm.finishAttempt(b.r1);
+		b.nm.beforeEach = (c) => {
+			if (c.member !== "Reapply") return;
+			b.nm.beforeEach = null;
+			void sweep.stop();
+		};
+		for (let i = 0; i < 20; i++) await b.step(100);
+		expect(sent(b)).toEqual([]);
+		expect(locks(b)).toEqual([O, X]);
+		expect((await sweep.done).leftover).toHaveLength(2);
+	});
+
+	test("nothing is taken off while somebody works on Wi-Fi, and then it is", async () => {
+		const b = await left();
+		const release = noteWifiMutation("wifi-connect");
+		const { wifiWork } = defaultSteerIo();
+		let quietOver = false;
+		const io = {
+			...b.io,
+			actuator: { ...b.io.actuator, instance: "c0ffee02" },
+			wifiWork: () =>
+				quietOver ? { ...wifiWork(), quiet: false } : wifiWork(),
+		};
+		createLeftoverSweep(io, (l) => b.lines.push(l));
+		for (let i = 0; i < 40; i++) await b.step(100);
+		expect(sent(b)).toEqual([]);
+		release();
+		// The quiet time after it is the real one.
+		for (let i = 0; i < 40; i++) await b.step(100);
+		expect(sent(b)).toEqual([]);
+		expect(locks(b)).toEqual([O, X]);
+		quietOver = true;
+		for (let i = 0; i < 80; i++) await b.step(100);
+		expect(locks(b)).toEqual([null, null]);
 	});
 
 	test("a request that is still out at the end is waited for", async () => {

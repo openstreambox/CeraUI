@@ -385,6 +385,15 @@ export class SteerCoordinator {
 		this.leftover = await this.retire.begin(why, budgetMs, this.ownedIds);
 	}
 
+	/** The sweep alone ends here: what it has not cleared stays. */
+	end(): void {
+		this.leftover = this.sweep.left;
+		this.stopped = true;
+		this.runner.stop("stop");
+		this.runner.seal("stop");
+		this.wait("stopped");
+	}
+
 	status(): SteerStatus {
 		const { preparing } = this.runner;
 		return {
