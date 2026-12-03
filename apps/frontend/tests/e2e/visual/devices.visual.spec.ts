@@ -6,7 +6,7 @@ import {
 } from "../helpers/index.js";
 
 /**
- * Phone and desk captures of Network › Devices. Evidence only: the functional
+ * Phone and desk captures of Settings › Devices. Evidence only: the functional
  * spec owns the assertions. The mock backend publishes a fixture tree, so
  * these shots are not the developer machine's USB bus.
  */

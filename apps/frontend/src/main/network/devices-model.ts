@@ -16,7 +16,7 @@
 */
 
 /**
- * Read-only grouping for Network › Devices.
+ * Read-only grouping for Settings › Devices.
  *
  * A socket whose controller never started a host bus is `presence:
  * "nothing-detected"`. That row is empty. Its kind stays "other" on the

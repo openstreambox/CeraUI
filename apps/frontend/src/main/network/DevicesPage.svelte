@@ -1,5 +1,5 @@
 <!--
-  Network › Devices. Read-only. One group per physical socket.
+  Settings › Devices. Read-only. One group per physical socket.
   An empty socket is rendered from presence, never from kind "other".
   States the reader cannot know yet (resting, off, retrying, unplugged)
   come from the development fixture and stay blank on a real tree.
@@ -8,6 +8,7 @@
 import { m, resolveMessageKey } from '@ceraui/i18n/svelte';
 import type { DeviceCalm, UsbDevicesWire, UsbEventWire, UsbHelperHold, UsbHelperWire } from '@ceraui/rpc/schemas';
 import { ChevronDown, ChevronRight, Copy, Info, Usb } from '@lucide/svelte';
+import { onMount } from 'svelte';
 import { Button } from '$lib/components/ui/button';
 import { rpc } from '$lib/rpc/client';
 import DevicesPortEdge, { type EdgeTone } from './DevicesPortEdge.svelte';
@@ -26,10 +27,19 @@ interface Props {
 	helper?: UsbHelperWire | undefined;
 	offer?: HelperActionOffer | null;
 	onSettled?: () => void;
+	/** Names where Back leads: the destination the page was opened from. */
+	backLabel?: string;
 	onBack: () => void;
+	/** Leads to Network, where a device turned off by hand is turned on again. */
+	onOpenNetwork?: () => void;
 }
 
-const { wire, events = [], calm, helper, offer = null, onSettled, onBack }: Props = $props();
+const { wire, events = [], calm, helper, offer = null, onSettled, backLabel, onBack, onOpenNetwork }: Props =
+	$props();
+// The page replaces what had focus, so a keyboard or screen reader user
+// starts at its title.
+let title = $state<HTMLElement>();
+onMount(() => title?.focus());
 let pendingId = $state<string | null>(null);
 let pendingToken = $state("");
 let busyId = $state<string | null>(null);
@@ -39,6 +49,7 @@ function actionsFor(row: DeviceRow) {
 	return helperActionButtons(offer, {
 		kind: row.kind,
 		helperTypec: row.helper?.typec != null,
+		speedClass: row.speedClass,
 	});
 }
 
@@ -448,11 +459,13 @@ const marks = $derived({
 		class="text-muted-foreground hover:text-foreground focus-visible:ring-ring inline-flex min-h-11 items-center gap-1 rounded-md text-sm focus-visible:ring-2 focus-visible:outline-none"
 		onclick={onBack}
 	>
-		{m['network.devices.back']()}
+		{backLabel ?? m['navigation.settings']()}
 	</button>
 	<header class="flex items-center gap-2.5">
 		<Usb aria-hidden="true" class="text-primary size-5 shrink-0" />
-		<h1 class="text-xl font-semibold tracking-tight">{m['network.devices.title']()}</h1>
+		<h1 class="text-xl font-semibold tracking-tight focus:outline-none" tabindex="-1" data-testid="devices-title" bind:this={title}>
+			{m['network.devices.title']()}
+		</h1>
 	</header>
 	<p class="text-muted-foreground text-sm">{m['network.devices.lede']()}</p>
 
@@ -597,9 +610,14 @@ const marks = $derived({
 								{#if row.state !== 'empty' && reason(row)}
 									<p class="text-muted-foreground col-span-3 col-start-2 text-sm">
 										{reason(row)}
-										{#if row.reasonKey === 'turned-off'}
-											<button type="button" class="text-foreground font-medium" onclick={onBack}>
-												{m['network.devices.reason.backToNetwork']()}
+										{#if row.reasonKey === 'turned-off' && onOpenNetwork}
+											<button
+												type="button"
+												class="text-foreground font-medium"
+												data-testid="device-open-network"
+												onclick={onOpenNetwork}
+											>
+												{m['network.devices.reason.turnOnInNetwork']()}
 											</button>
 										{/if}
 									</p>
