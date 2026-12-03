@@ -89,6 +89,12 @@ export type Modem = {
 	/** The existing ready-activation request returned false; cleared on recovery. */
 	data_connection_failed?: true;
 	/**
+	 * Status reads stopped answering (`refreshModemStatus`): `true` after two
+	 * failed reads in a row, `false` once a read answers again, absent if it
+	 * never happened. The row keeps its last reading either way.
+	 */
+	not_responding?: boolean;
+	/**
 	 * Whether ModemManager can SEE a card in this modem. Absent means the read
 	 * could not answer — never "no SIM"; see `sim-presence.ts`, which owns the
 	 * distinction between this and the presence of an NM connection profile.
