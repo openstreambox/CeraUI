@@ -1,8 +1,9 @@
 /*
   THE LIST THE SENDER WORKS WITH, AND THE STREAM SESSION.
 
-  The real `followNetworkChanges` and its adoption check, with a fake sender and
-  a fake /proc. What it pins:
+  The real list writer, the hook that tells of every list on disk, the real
+  `followNetworkChanges` and its adoption check, with files in memory, a fake
+  sender, a fake /proc and fake timers. What it pins:
   - a started stream repeats its adoption check's result for every list;
   - a restored stream, which checks no ordinary list, takes a report sampled
     after the delivered reload instead, and still checks nothing more;
@@ -16,14 +17,16 @@ import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import * as netif from "../modules/network/network-interfaces.ts";
 import {
 	listAdoption,
-	noteListLanded,
 	resetListAdoptionForTest,
 } from "../modules/network/roaming-list-adoption.ts";
 import {
 	resetRoamingMoveMarkForTest,
 	setRoamingMoveMarkDepsForTest,
 } from "../modules/network/roaming-move-mark.ts";
-import type { BindMapPublication } from "../modules/streaming/bind-map-writer.ts";
+import {
+	type BindMapWriterDeps,
+	resetBindMapWriter,
+} from "../modules/streaming/bind-map-writer.ts";
 import * as sockets from "../modules/streaming/sender-sockets.ts";
 import * as srtla from "../modules/streaming/srtla.ts";
 import { staleLinkNotice } from "../modules/streaming/stale-link-notice.ts";
@@ -35,6 +38,7 @@ import * as preparation from "../modules/streaming/streamloop/srtla-ip-preparati
 import * as notifications from "../modules/ui/notifications.ts";
 
 const GENERATION = 9120;
+const IPS = "/test/ips";
 const MOVER = { iface: "wlan0", ip: "192.168.178.31" };
 const PARTNER = { iface: "wlan1", ip: "192.168.179.32" };
 
@@ -44,7 +48,6 @@ let bound: string[] = [];
 let reads = 0;
 let hups = 0;
 let shown: string[] = [];
-let bond: srtla.PublishedBond | undefined;
 let sourceListeners: Array<() => void> = [];
 let clock = 9_000_000;
 
@@ -60,19 +63,32 @@ const fakeSender = {
 	exitListeners: [],
 } as unknown as runner.StreamingProcess;
 
-function bondOf(
-	entries: ReadonlyArray<{ ip: string; iface: string }>,
-	generation: number,
-): srtla.PublishedBond {
+/** The writer's files. */
+function memoryFiles(): BindMapWriterDeps {
+	const files = new Map<string, string>();
 	return {
-		entries,
-		publication: {
-			ok: true,
-			generation,
-			changed: true,
-			sidecarPath: "/run/test/map.json",
-		} as BindMapPublication,
-	} as unknown as srtla.PublishedBond;
+		ipsFile: IPS,
+		sidecarFile: "/test/map",
+		writeFile: async (path, bytes) => void files.set(path, bytes),
+		renameFile: async (from, to) => {
+			files.set(to, files.get(from) ?? "");
+			files.delete(from);
+		},
+		removeFile: async (path) => void files.delete(path),
+	};
+}
+let files = memoryFiles();
+
+/** A list is written. The rows are synthetic, so no netdev is replaced. */
+async function write(
+	entries: ReadonlyArray<{ ip: string; iface: string }>,
+): Promise<void> {
+	const { changed } = await srtla.publishSrtlaBond(entries, files, {
+		isStreaming: async () => false,
+		current: Object.assign(() => true, { rows: () => true }),
+		registerBond: () => undefined,
+	});
+	expect(changed).toBe(true);
 }
 
 /** A sender report sampled now. */
@@ -81,20 +97,24 @@ const report = (
 ) => ({ sampledMs: clock, links });
 
 /** A list reaches disk, and its reload is sent. */
-function publish(
+async function publish(
 	entries: ReadonlyArray<{ ip: string; iface: string }>,
-	generation: number,
 	delivered: Promise<boolean> = Promise.resolve(true),
-): void {
-	bond = bondOf(entries, generation);
-	noteListLanded(entries, true);
+): Promise<void> {
+	await write(entries);
 	observer?.(delivered);
 }
 
-const settle = (ms: number) =>
-	new Promise((resolve) => setTimeout(resolve, ms));
+/** The timers run, and what they start. */
+async function settle(ms: number): Promise<void> {
+	for (let at = 0; at <= ms; at += 5) {
+		for (let n = 0; n < 50; n++) await Promise.resolve();
+		jest.advanceTimersByTime(5);
+	}
+}
 
-beforeEach(() => {
+beforeEach(async () => {
+	jest.useFakeTimers();
 	observer = undefined;
 	bound = [MOVER.ip, PARTNER.ip];
 	reads = 0;
@@ -115,8 +135,11 @@ beforeEach(() => {
 		pollMs: 5,
 		carryWindowMs: 100,
 	});
-	bond = bondOf([MOVER, PARTNER], 1);
-	spyOn(srtla, "getLastPublishedBond").mockImplementation(() => bond);
+	resetBindMapWriter();
+	srtla.resetPublishedBond();
+	srtla.resetSrtlaReloadForTest();
+	files = memoryFiles();
+	await write([MOVER, PARTNER]);
 	spyOn(srtla, "observeSenderReload").mockImplementation((next) => {
 		observer = next;
 		return () => {
@@ -154,6 +177,10 @@ afterEach(() => {
 	resetRoamingMoveMarkForTest();
 	resetListAdoptionForTest();
 	setRoamingMoveMarkDepsForTest(null);
+	resetBindMapWriter();
+	srtla.resetPublishedBond();
+	srtla.resetSrtlaReloadForTest();
+	jest.useRealTimers();
 });
 
 const started = () =>
@@ -168,7 +195,7 @@ test("a started stream repeats the check's result for an ordinary list", async (
 	clock += 10;
 	expect(listAdoption(report())).toEqual({ adoptedMs: first, pending: false });
 	bound = [PARTNER.ip];
-	publish([PARTNER], 2);
+	await publish([PARTNER]);
 	clock += 1_000;
 	// The report alone is not the check's result.
 	expect(listAdoption(report([PARTNER])).pending).toBe(true);
@@ -181,7 +208,7 @@ test("a started stream repeats the check's result for an ordinary list", async (
 
 test("a started stream's sender that keeps the old links leaves the list pending", async () => {
 	started();
-	publish([PARTNER], 2);
+	await publish([PARTNER]);
 	await settle(150);
 	clock += 1_000;
 	expect(listAdoption(report([PARTNER])).pending).toBe(true);
@@ -189,7 +216,7 @@ test("a started stream's sender that keeps the old links leaves the list pending
 
 test("a restored stream takes a report sampled after the delivered reload, and checks nothing", async () => {
 	restored();
-	publish([PARTNER], 2);
+	await publish([PARTNER]);
 	await settle(10);
 	expect(listAdoption(report([PARTNER])).pending).toBe(true);
 	const delivered = clock;
@@ -206,11 +233,11 @@ test("a restored stream takes a report sampled after the delivered reload, and c
 
 test("a reload that was refused, or failed, proves nothing", async () => {
 	restored();
-	publish([PARTNER], 2, Promise.resolve(false));
+	await publish([PARTNER], Promise.resolve(false));
 	await settle(10);
 	clock += 1_000;
 	expect(listAdoption(report([PARTNER])).pending).toBe(true);
-	publish([MOVER], 3, Promise.reject(new Error("no sender")));
+	await publish([MOVER], Promise.reject(new Error("no sender")));
 	await settle(10);
 	clock += 1_000;
 	expect(listAdoption(report([MOVER])).pending).toBe(true);
@@ -219,8 +246,8 @@ test("a reload that was refused, or failed, proves nothing", async () => {
 test("a delivery that arrives after a newer list proves nothing about it", async () => {
 	restored();
 	const late = Promise.withResolvers<boolean>();
-	publish([PARTNER], 2, late.promise);
-	noteListLanded([MOVER, PARTNER], true);
+	await publish([PARTNER], late.promise);
+	await write([MOVER, PARTNER]);
 	late.resolve(true);
 	await settle(10);
 	clock += 1_000;
@@ -260,7 +287,7 @@ test("the session's end takes it along, and a late delivery changes nothing", as
 	expect(listAdoption(report())).toEqual({ adoptedMs: null, pending: true });
 	restored();
 	const late = Promise.withResolvers<boolean>();
-	publish([PARTNER], 2, late.promise);
+	await publish([PARTNER], late.promise);
 	session.stopFollowingNetworkChanges(GENERATION);
 	late.resolve(true);
 	await settle(10);
