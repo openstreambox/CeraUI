@@ -136,6 +136,53 @@ function redactRetainedStreamIds(text: string): string {
 		);
 	return result;
 }
+/**
+ * The lines {@link redactStreamIdText}'s labelled-record rule would blank,
+ * decided on `text` as it is, for callers that replace retained IDs and other
+ * secrets themselves and merge these spans with theirs: the decision then sees
+ * every line-ending opener and continuation before anything is rewritten.
+ */
+export function labelledStreamIdLineSpans(
+	text: string,
+): Array<{ readonly start: number; readonly end: number }> {
+	const spans: Array<{ start: number; end: number }> = [];
+	let continuation = false;
+	let offset = 0;
+	for (const line of text.split("\n")) {
+		const start = offset;
+		offset += line.length + 1;
+		if (/^\s*at\s/.test(line)) continuation = false;
+		let blank: boolean;
+		if (LABEL.test(line) && !FRAME.test(line)) {
+			blank = continuation || !namesFieldOnly(line, false);
+			continuation = /[:[({]\s*$/.test(line);
+		} else blank = continuation;
+		if (blank && line.length > 0)
+			spans.push({ start, end: start + line.length });
+	}
+	return spans;
+}
+
+/** Where retained stream IDs occur in `text`, matched as whole tokens. */
+export function retainedStreamIdSpans(
+	text: string,
+): Array<{ readonly start: number; readonly end: number }> {
+	const spans: Array<{ start: number; end: number }> = [];
+	const variants = new Set(
+		retainedValues()
+			.filter((value): value is string => Boolean(value))
+			.flatMap(secretVariants),
+	);
+	for (const encoded of variants)
+		for (const match of text.matchAll(
+			new RegExp(
+				`(?<![\\p{L}\\p{N}_])${encoded.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}_])`,
+				"gu",
+			),
+		))
+			spans.push({ start: match.index, end: match.index + match[0].length });
+	return spans;
+}
 /** As redactStreamIdText, but a labelled value never runs past its record. */
 export function redactStreamIdJournal(text: string): string {
 	return redactLabelled(text, true);
