@@ -270,7 +270,11 @@ export class SteerPolicy {
 		if (r.lock === "free" || (r.lock === "fixed" && !open)) rec.fadedAt = null;
 		const partner = radios.some(
 			(o) =>
-				o.id !== r.id && o.net === r.net && (o.steerable || o.lock === "fixed"),
+				o.id !== r.id &&
+				o.net === r.net &&
+				// Without an association it carries nothing, activated or not.
+				o.at !== null &&
+				(o.steerable || o.lock === "fixed"),
 		);
 		if (partner || r.lock !== "owned") rec.aloneSince = null;
 		else rec.aloneSince ??= now;

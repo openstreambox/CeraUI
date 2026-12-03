@@ -441,6 +441,17 @@ describe("repairs", () => {
 		run(back, [locked("a", X), locked("b", Y)], 0, NOW + 21_000);
 		expect(run(back, [locked("a", X)], 28, NOW + 22_000)).toBeNull();
 	});
+	test("a partner without its link is gone too, activated or not (G23)", () => {
+		for (const over of [{}, { lock: "fixed", lockBssid: Y }] as const) {
+			const p = new SteerPolicy();
+			const off = radio("b", null, over);
+			expect(run(p, [locked("a", X), off], 29)).toBeNull();
+			expect(run(p, [locked("a", X), off], 0, NOW + 30_000)).toMatchObject({
+				rule: "partner-gone",
+				radio: "a",
+			});
+		}
+	});
 	test("a partner somebody else locked is still there", () => {
 		const p = new SteerPolicy();
 		const fixed = radio("b", Y, { lock: "fixed", lockBssid: Y });
