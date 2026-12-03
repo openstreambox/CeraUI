@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { SenderStats } from "@ceraui/srtla-send/control";
-
+import { call } from "@orpc/server";
+import { createTurnOffWifiRoamingProcedure } from "../../../rpc/procedures/wifi-roaming.procedure.ts";
 import { NmV1Model, settingBssid } from "../../../tests/helpers/nm-v1-model.ts";
 import { FakeMarks, ID, O, X, Y } from "../../../tests/helpers/steer-rig.ts";
 import {
@@ -10,6 +11,7 @@ import {
 import type { SupplicantStateSink } from "../wifi-supplicant-state.ts";
 import type { ObserverStatus } from "./observer.ts";
 import type { RadioRead, RadioView } from "./radio-port.ts";
+import { createObserverRuntime } from "./runtime.ts";
 import type { SteerLine } from "./steer-coordinator.ts";
 import {
 	CONNECT_AGAIN_MS,
@@ -121,8 +123,8 @@ function box(over: Partial<SteerIo> = {}) {
 		},
 		marks: Object.assign(b.marks, {
 			readmissions: () => [],
-			clear: () => {
-				log.push("marks cleared");
+			clear: (why) => {
+				log.push(`marks cleared: ${why}`);
 				b.marks.current = undefined;
 			},
 			onChange: (l: () => void) => {
@@ -238,13 +240,13 @@ describe("the level steer, put together", () => {
 		await rounds(8_000);
 		expect(sent(b)).toEqual(["split lock", "split move"]);
 		expect(locks(b)).toEqual([O, X]);
-		const stop = s.stop();
+		const stop = s.stop("stop");
 		for (let i = 0; i < 20; i++) await b.step(100);
 		await stop;
 		expect(locks(b)).toEqual([null, null]);
 		expect(s.status()).toMatchObject({ waiting: "stopped", leftover: [] });
 		expect(b.log.slice(1)).toEqual([
-			"marks cleared",
+			"marks cleared: stop",
 			"feed stopped",
 			"bus closed",
 		]);
@@ -263,7 +265,7 @@ describe("the level steer, put together", () => {
 		await rounds(8_000);
 		b.nm.startAttempt(b.r1, X);
 		let over = false;
-		const stop = s.stop().then(() => {
+		const stop = s.stop("stop").then(() => {
 			over = true;
 		});
 		for (let i = 0; i < 15; i++) await b.step(100);
@@ -271,6 +273,162 @@ describe("the level steer, put together", () => {
 		await b.step(150);
 		expect(over).toBe(true);
 		await stop;
+		expect(s.status().leftover).toHaveLength(2);
+	});
+
+	test("switched off, it waits out an attempt, and a second call changes nothing", async () => {
+		const b = make();
+		const { s, rounds } = steering(b);
+		await rounds(8_000);
+		b.nm.startAttempt(b.r1, X);
+		let over = false;
+		const off = s.stop("flag-off").then(() => {
+			over = true;
+		});
+		for (let i = 0; i < 100; i++) await b.step(100);
+		void s.stop("flag-off");
+		for (let i = 0; i < 100; i++) await b.step(100);
+		expect(over).toBe(false);
+		expect(locks(b)).toEqual([O, X]);
+		b.nm.finishAttempt(b.r1);
+		for (let i = 0; i < 30; i++) await b.step(100);
+		expect(over).toBe(true);
+		await off;
+		expect(locks(b)).toEqual([null, null]);
+		expect(sent(b).slice(2)).toEqual(["flag-off clear", "flag-off clear"]);
+		expect(b.log.slice(1)).toEqual([
+			"marks cleared: flag-off",
+			"feed stopped",
+			"bus closed",
+		]);
+		expect(b.listeners.size).toBe(0);
+		// A shutdown after it has nothing left to do.
+		await s.stop("stop");
+		expect(b.log).toHaveLength(4);
+		expect(b.jobs.filter((j) => j.every !== null)).toEqual([]);
+	});
+
+	test("switched off by its command while a stream runs: two clears, and nothing else is touched", async () => {
+		const b = make();
+		const { s, rounds } = steering(b);
+		await rounds(8_000);
+		const stream = { state: "streaming", generation: 1 } as StreamSession;
+		b.stream = stream;
+		await rounds(3_000);
+		expect(locks(b)).toEqual([O, X]);
+		const runtime = createObserverRuntime({
+			now: () => b.nm.now,
+			sender: {
+				poll: async () => undefined,
+				snapshot: () => undefined,
+				view: () => ({}) as never,
+				close: () => undefined,
+			},
+			radios: { read: async () => READ },
+			loss: {
+				watch: () => undefined,
+				tick: async () => undefined,
+				settled: async () => undefined,
+				drain: () => [],
+				dropped: () => 0,
+				status: () => null,
+			},
+			io: {
+				writeStatus: async () => undefined,
+				appendJournal: async () => undefined,
+			},
+			steer: s,
+			setInterval: () => 1,
+			clearInterval: () => undefined,
+		});
+		const config = { wifi_roaming: { level: "steer" as "steer" | "off" } };
+		let saves = 0;
+		let offs = 0;
+		let over = false;
+		const command = createTurnOffWifiRoamingProcedure({
+			settings: async () => ({
+				getConfig: () => config,
+				saveConfig: () => {
+					saves += 1;
+				},
+			}),
+			turnOff: async () => {
+				offs += 1;
+				await runtime.flagOff();
+				over = true;
+			},
+		});
+		const press = () =>
+			call(command, undefined, {
+				context: {
+					isAuthenticated: () => true,
+					markActive: () => undefined,
+				} as never,
+			});
+		// The second radio is in an attempt: it must not lose its lock in it.
+		b.nm.startAttempt(b.r1, X);
+		const from = b.nm.calls.length;
+		expect(await press()).toEqual({ success: true });
+		for (let i = 0; i < 200; i++) await b.step(100);
+		expect(await press()).toEqual({ success: true });
+		for (let i = 0; i < 100; i++) await b.step(100);
+		expect(over).toBe(false);
+		expect(locks(b)).toEqual([O, X]);
+		b.nm.finishAttempt(b.r1);
+		for (let i = 0; i < 30; i++) await b.step(100);
+		expect(over).toBe(true);
+		expect({ saves, offs, level: config.wifi_roaming.level }).toEqual({
+			saves: 1,
+			offs: 1,
+			level: "off",
+		});
+		expect(locks(b)).toEqual([null, null]);
+		expect(sent(b).slice(2)).toEqual(["flag-off clear", "flag-off clear"]);
+		// The stream, its links and its radios: as they were.
+		expect(b.stream).toBe(stream);
+		expect([b.r0.state, b.r1.state]).toEqual([100, 100]);
+		expect(b.marks.log).toEqual([]);
+		const asked = new Set(b.nm.calls.slice(from).map((c) => c.member));
+		expect([...asked].filter((m) => !m?.startsWith("Get"))).toEqual([
+			"Reapply",
+		]);
+	});
+
+	test("switched off, and then the backend stops: it ends in the stop's time", async () => {
+		const b = make();
+		const { s, rounds } = steering(b);
+		await rounds(8_000);
+		b.nm.startAttempt(b.r1, X);
+		const off = s.stop("flag-off");
+		for (let i = 0; i < 50; i++) await b.step(100);
+		let over = false;
+		const stop = s.stop("stop").then(() => {
+			over = true;
+		});
+		for (let i = 0; i < 15; i++) await b.step(100);
+		expect(over).toBe(false);
+		await b.step(150);
+		expect(over).toBe(true);
+		await stop;
+		for (let i = 0; i < 10; i++) await b.step(100);
+		await off;
+		expect(s.status().leftover).toHaveLength(2);
+		expect(b.log.filter((l) => l === "bus closed")).toHaveLength(1);
+	});
+
+	test("switched off, forty seconds are the end of it", async () => {
+		const b = make();
+		const { s, rounds } = steering(b);
+		await rounds(8_000);
+		b.nm.startAttempt(b.r1, X);
+		let over = false;
+		void s.stop("flag-off").then(() => {
+			over = true;
+		});
+		for (let i = 0; i < 395; i++) await b.step(100);
+		expect(over).toBe(false);
+		for (let i = 0; i < 10; i++) await b.step(100);
+		expect(over).toBe(true);
 		expect(s.status().leftover).toHaveLength(2);
 	});
 
@@ -473,7 +631,7 @@ describe("a link that is taken out first", () => {
 
 	test("a stop ends it at once", async () => {
 		const { b, s } = await out();
-		const stop = s.stop();
+		const stop = s.stop("stop");
 		expect(b.jobs.filter((j) => j.every !== null)).toEqual([]);
 		for (let i = 0; i < 20; i++) await b.step(100);
 		await stop;

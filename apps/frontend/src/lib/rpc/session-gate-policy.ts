@@ -147,6 +147,7 @@ export const REFUSED_DURING_REAUTH: ReadonlySet<string> = new Set([
 	"network.setEthernetRole",
 	"network.setIngestEnabled",
 	"network.setSharingPolicy",
+	"network.turnOffWifiRoaming",
 	"notifications.dismiss",
 	"notifications.onNotification",
 	"pairing.completePairing",

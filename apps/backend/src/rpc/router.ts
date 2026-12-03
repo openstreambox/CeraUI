@@ -207,6 +207,7 @@ import {
 	wifiForgetProcedure,
 	wifiScanProcedure,
 } from "./procedures/wifi.procedure.ts";
+import { turnOffWifiRoamingProcedure } from "./procedures/wifi-roaming.procedure.ts";
 import type { RPCContext } from "./types.ts";
 
 // Context-typed builder: every procedure is built with `os.$context<RPCContext>()`,
@@ -351,6 +352,7 @@ const stableRoutes = {
 		setIngestEnabled: setNetworkIngestEnabledProcedure,
 		getSharingPolicy: getSharingPolicyProcedure,
 		setSharingPolicy: setSharingPolicyProcedure,
+		turnOffWifiRoaming: turnOffWifiRoamingProcedure,
 		setEthernetRole: setEthernetRoleProcedure,
 		getChangeSafety: getChangeSafetyStatusProcedure,
 		confirmChange: confirmNetworkChangeProcedure,

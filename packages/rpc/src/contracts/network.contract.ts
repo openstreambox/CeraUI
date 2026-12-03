@@ -12,6 +12,7 @@ import {
 	setIngestEnabledInputSchema,
 	setIngestEnabledOutputSchema,
 	sharingPolicySchema,
+	successResponseSchema,
 } from '../schemas';
 
 export const networkContract = oc.router({
@@ -21,6 +22,9 @@ export const networkContract = oc.router({
 	getInterfaces: oc.output(netifMessageSchema),
 	getSharingPolicy: oc.output(sharingPolicySchema),
 	setSharingPolicy: oc.input(sharingPolicySchema).output(sharingPolicySchema),
+
+	/** Set the Wi-Fi roaming level to off. There is no command that sets it on. */
+	turnOffWifiRoaming: oc.output(successResponseSchema),
 
 	/**
 	 * Configure a network interface

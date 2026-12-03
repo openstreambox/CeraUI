@@ -70,12 +70,16 @@ export interface RetireDeps {
 }
 
 export class SteerRetire {
+	private readonly left = new Map<string, string>();
+	private readonly state = { over: false };
+	private clearing: Promise<void> | null = null;
+
 	constructor(private readonly deps: RetireDeps) {}
 
 	/**
 	 * Nothing new is sent from this call on. Resolves once every lock of ours
 	 * is gone, or at the deadline with those that are not. `known`: the radios
-	 * the last round saw locked by us.
+	 * the last round saw locked by us. A second call can only shorten it.
 	 */
 	async begin(
 		why: RetireWhy,
@@ -83,11 +87,14 @@ export class SteerRetire {
 		known: readonly string[],
 	): Promise<readonly Leftover[]> {
 		const { runner, stopRestart, wait } = this.deps;
-		runner.stop(why);
-		stopRestart();
-		const left = new Map(known.map((id) => [id, "unread"]));
-		const state = { over: false };
-		await Promise.race([this.clearAll(why, left, state), wait(budgetMs)]);
+		const { left, state } = this;
+		if (this.clearing === null) {
+			runner.stop(why);
+			stopRestart();
+			for (const id of known) left.set(id, "unread");
+			this.clearing = this.clearAll(why, left, state);
+		}
+		await Promise.race([this.clearing, wait(budgetMs)]);
 		state.over = true;
 		runner.seal(why);
 		return listOf(left);
