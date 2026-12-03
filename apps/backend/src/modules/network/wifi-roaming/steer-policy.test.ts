@@ -270,6 +270,45 @@ describe("split and hold", () => {
 			expect(asks(shared, 10_000)).toEqual({ rule: null, scans: ["a"] });
 			expect(asks(shared, 9_999)).toEqual({ rule: null, scans: [] });
 		});
+		test("ends when its access point is heard, with no move ready just then", () => {
+			// Two radios scan in turn: the one's results are too old again by the
+			// time the other one's arrive.
+			const both = (a: Record<string, number>, b: Record<string, number>) => [
+				radio("a", X, { aps: seen(NOW - 60_000, a) }),
+				radio("b", X, { aps: seen(NOW - 60_000, b) }),
+			];
+			const p = new SteerPolicy();
+			p.holds.evidence("venue", X, { association: "1", kind: "local" }, NOW);
+			const at = (ms: number, radios: SteerRadio[]) =>
+				p.decide(world(radios, { now: NOW + ms, stream: "idle" })).intent;
+			const old = { [X]: 80, [Y]: 70 };
+			const [a, b] = both(old, old) as [SteerRadio, SteerRadio];
+			const heardX = { ...a, aps: seen(NOW + 10_000, { [X]: 80 }) };
+			const heardY = { ...b, aps: seen(NOW + 20_000, { [Y]: 70 }) };
+			expect(
+				at(9_999, [{ ...heardX, aps: seen(NOW + 9_000, { [X]: 80 }) }, b]),
+			).toBeNull();
+			expect(p.holds.active()).toHaveLength(1);
+			expect(at(10_500, [heardX, b])).toBeNull();
+			expect(p.holds.active()).toEqual([]);
+			expect(at(20_500, [a, heardY])).toMatchObject({
+				rule: "split",
+				op: "lock",
+				radio: "a",
+			});
+		});
+		test("stays for an access point of another network", () => {
+			const p = new SteerPolicy();
+			p.holds.evidence("venue", X, { association: "1", kind: "local" }, NOW);
+			const now = NOW + 10_500;
+			const aps = seen(NOW + 10_000, { [X]: 80 }).map((ap) => ({
+				...ap,
+				ssid: Buffer.from("other"),
+			}));
+			const r = radio("a", X, { aps });
+			p.decide(world([r], { now, stream: "idle" }));
+			expect(p.holds.active()).toHaveLength(1);
+		});
 		test("not for a lock given up for a fading signal", () => {
 			const p = new SteerPolicy();
 			const r = apart();
