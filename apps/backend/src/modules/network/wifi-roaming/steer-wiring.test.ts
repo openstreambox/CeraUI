@@ -68,6 +68,7 @@ function box(over: Partial<SteerIo> = {}) {
 		reports: [] as SenderStats[],
 		jobs: [] as { at: number; every: number | null; run: () => void }[],
 		marks: new FakeMarks(),
+		readmissions: [] as { ifname: string; slow: boolean }[],
 	};
 	const iw = (types: [string, string][]) =>
 		types
@@ -127,7 +128,7 @@ function box(over: Partial<SteerIo> = {}) {
 			},
 		},
 		marks: Object.assign(b.marks, {
-			readmissions: () => [],
+			readmissions: () => b.readmissions,
 			clear: (why) => {
 				log.push(`marks cleared: ${why}`);
 				b.marks.current = undefined;
@@ -397,6 +398,33 @@ describe("the level steer, put together", () => {
 		expect([...asked].filter((m) => !m?.startsWith("Get"))).toEqual([
 			"Reapply",
 		]);
+	});
+
+	test("switched off with a link still out, reports come in until it is back", async () => {
+		for (const ends of ["the link is back", "the backend stops"] as const) {
+			const b = make();
+			const { s, rounds } = steering(b);
+			await rounds(8_000);
+			b.readmissions = [{ ifname: "wlan1", slow: false }];
+			let over = false;
+			const off = s.stop("flag-off").then(() => {
+				over = true;
+			});
+			for (let i = 0; i < 900; i++) await b.step(100);
+			// The locks are off and the bus is closed; only the link is awaited.
+			expect(locks(b)).toEqual([null, null]);
+			expect(b.log.at(-1)).toBe("bus closed");
+			expect(over).toBe(false);
+			const { length } = b.reports;
+			s.reply({} as SenderStats);
+			expect(b.reports.length).toBe(length + 1);
+			if (ends === "the link is back") b.readmissions = [];
+			else await s.stop("stop");
+			for (let i = 0; i < 10; i++) await b.step(100);
+			expect(over).toBe(true);
+			await off;
+			expect(b.jobs.filter((j) => j.every !== null)).toEqual([]);
+		}
 	});
 
 	test("switched off, and then the backend stops: it ends in the stop's time", async () => {
