@@ -239,6 +239,29 @@ describe("a move", () => {
 		expect(r.last("undo")?.cause).toBe("link-loss");
 	});
 
+	test("whose cancel NetworkManager refuses is cancelled on a later look, never a lock of another", async () => {
+		for (const pinned of [false, true]) {
+			const r = await readyToMove();
+			await r.offer(moveOf(r));
+			let refused = 0;
+			r.nm.refuse = (c) => {
+				const no = c.member === "Reapply" && c.path === r.r0.path;
+				if (no) refused += 1;
+				return no;
+			};
+			await r.run(1_200);
+			expect(refused).toBe(1);
+			expect(r.last("undo")?.cause).toBe("not-started");
+			// It changed nothing: the lock is there, and still ours.
+			expect(r.writes("wlan0")).toEqual([X]);
+			r.nm.refuse = null;
+			if (pinned) r.nm.operatorReapply(r.r0, (s) => withBssid(s, Y));
+			await r.run(3_000);
+			expect(r.ended()).toEqual([pinned ? "taken-over" : "cleared"]);
+			expect(r.writes("wlan0")).toEqual([X, pinned ? Y : null]);
+		}
+	});
+
 	test("that lands on a third AP gets one clear and its target is held", async () => {
 		const r = await readyToMove();
 		await r.offer(moveOf(r));
@@ -345,6 +368,7 @@ describe("a move", () => {
 		await r.run(300);
 		expect(r.ended()).toEqual(["not-committed"]);
 		expect(r.policy.holds.active()).toMatchObject([{ net: "net", bssid: X }]);
+		await r.run(2_000);
 		await r.offer(r.intent("lifetime", "clear", "wlan0", null));
 		await r.run(600);
 		expect(r.lock("wlan0")).toBeNull();
@@ -844,7 +868,7 @@ describe("clears", () => {
 		await r.offer(r.intent("partner-gone", "clear", "wlan1", null));
 		expect(r.why()).toEqual(["operation-open"]);
 		r.at(100, () => r.nm.runRoams());
-		await r.run(1_000);
+		await r.run(2_100);
 		r.nm.startAttempt(r.r0, O);
 		const requests = r.nm.reapplies.length;
 		await r.offer(r.intent("lifetime", "clear", "wlan1", null));
@@ -856,6 +880,49 @@ describe("clears", () => {
 		await r.offer(r.intent("lifetime", "clear", "wlan1", null));
 		await r.run(600);
 		expect(r.lock("wlan1")).toBeNull();
+	});
+
+	test("of a round go 2 s after the last send, of a stop or a lost link at once (G17)", async () => {
+		const again = async (clear: (r: Rig) => Promise<unknown>) => {
+			const r = await readyToMove();
+			await r.locked("wlan0");
+			r.policy.spacing.sent(r.nm.now);
+			await clear(r);
+			const at = r.nm.now;
+			while (r.lock("wlan1") !== null && r.nm.now - at < 5_000)
+				await r.run(100);
+			return r;
+		};
+		for (const rule of ["drift", "lifetime", "partner-gone"] as const) {
+			const r = await readyToMove();
+			await r.locked("wlan0");
+			const from = r.nm.now;
+			r.policy.spacing.sent(from - 600);
+			if (rule === "drift") r.nm.selfRoam(r.r1, O);
+			const i = r.intent(rule, "clear", "wlan1", null);
+			const requests = r.nm.reapplies.length;
+			await r.run(1_399 - (r.nm.now - from));
+			await r.offer(i);
+			expect(r.why().at(-1)).toBe("spacing");
+			expect(r.nm.reapplies.length).toBe(requests);
+			expect(r.lock("wlan1")).toBe(Y);
+			await r.run(1);
+			await r.offer(i);
+			await r.run(100);
+			expect(r.lock("wlan1")).toBeNull();
+		}
+		for (const rule of ["stop", "restart", "start-sweep"] as const) {
+			const r = await again((r) => r.runner.clearLeft(r.row("wlan1"), rule));
+			expect(r.why()).toEqual([]);
+			expect(r.lock("wlan1")).toBeNull();
+		}
+		const lost = await again(async (r) => {
+			r.nm.linkLoss(r.r1);
+			await r.look("wlan1");
+			await r.flush();
+			expect(r.lock("wlan1")).toBeNull();
+		});
+		expect(lost.last("sent")?.rule).toBe("link-loss");
 	});
 
 	for (const iface of ["wlan1", "wlan0"] as const)

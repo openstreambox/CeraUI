@@ -235,6 +235,8 @@ export class SteerCoordinator {
 	private stopped = false;
 	/** The clients' radios that held a lock of ours in the last round. */
 	private ownedIds: readonly string[] = [];
+	/** Locked by us as the runner last proved it, whatever a round has read. */
+	private readonly proven = new Set<string>();
 	private view: Pick<
 		SteerStatus,
 		"waiting" | "waitingFor" | "stream" | "radios" | "omitted" | "notes"
@@ -287,6 +289,7 @@ export class SteerCoordinator {
 			gate: this.gate,
 			patched: (radio) => this.probe.patched(radio),
 			clear: (radio) => this.runner.clearLeft(radio, "restart"),
+			busy: () => this.runner.busy,
 			now,
 			journal: (e) => deps.journal({ event: "steer-restart", ...e }),
 		});
@@ -394,7 +397,8 @@ export class SteerCoordinator {
 	async stop(why: RetireWhy, budgetMs: number): Promise<void> {
 		this.stopped = true;
 		this.wait("stopped");
-		this.leftover = await this.retire.begin(why, budgetMs, this.ownedIds);
+		const known = [...new Set([...this.ownedIds, ...this.proven])];
+		this.leftover = await this.retire.begin(why, budgetMs, known);
 	}
 
 	/** The sweep alone ends here: what it has not cleared stays. */
@@ -777,6 +781,11 @@ export class SteerCoordinator {
 				journal({ event: "steer-sent", ...rest });
 				return;
 			}
+			case "proven":
+				if (e.op === "clear") this.proven.delete(e.radio);
+				else this.proven.add(e.radio);
+				journal({ ...e, event: "steer-proven" });
+				return;
 			default: {
 				const { event, ...rest } = e;
 				journal({ event: `steer-${event}`, ...rest });
