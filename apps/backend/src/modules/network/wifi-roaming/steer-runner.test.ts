@@ -118,6 +118,35 @@ describe("a lock", () => {
 		expect(r.ended()).toEqual(["cleared"]);
 	});
 
+	test("the client refused, and NetworkManager its clear: asked again, not closed on the mismatch", async () => {
+		for (const pinned of [false, true]) {
+			const r = new Rig();
+			r.nm.clientOf(r.r0).rejectSet = true;
+			let refused = 0;
+			r.nm.refuse = (c) => {
+				const no =
+					c.member === "Reapply" &&
+					c.path === r.r0.path &&
+					r.lock("wlan0") !== null;
+				if (no) refused += 1;
+				return no;
+			};
+			await r.offer(r.intent("hold", "lock", "wlan0", O));
+			await r.run(2_500);
+			// Once a second at most.
+			expect(refused).toBeGreaterThan(1);
+			expect(refused).toBeLessThan(4);
+			expect(r.ended()).toEqual([]);
+			expect(r.lock("wlan0")).toBe(O);
+			r.nm.refuse = null;
+			r.nm.clientOf(r.r0).rejectSet = false;
+			if (pinned) r.nm.operatorReapply(r.r0, (s) => withBssid(s, Y));
+			await r.run(3_000);
+			expect(r.ended()).toEqual([pinned ? "taken-over" : "cleared"]);
+			expect(r.lock("wlan0")).toBe(pinned ? Y : null);
+		}
+	});
+
 	test("that moved the radio off it before the commit is cleared, never locked elsewhere", async () => {
 		const r = new Rig();
 		beforeCommit(r, "wlan0", () => r.nm.selfRoam(r.r0, Y));
