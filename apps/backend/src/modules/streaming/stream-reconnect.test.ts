@@ -526,6 +526,217 @@ describe("the reconnect window after every link was lost", () => {
 	});
 });
 
+describe("the reconnect window after a failed stream restoration", () => {
+	const REMOTE = { cause: "remote" } as const;
+	type Result = { result: string; local?: boolean };
+
+	/**
+	 * Restoration's hand-over, recorded apart from the restart's Start: its
+	 * launch, the links for the snapshot's receiver, and its own rearm.
+	 */
+	function restoration(
+		results: Result[] = [],
+		links?: () => readonly string[],
+	) {
+		const wanted: Array<() => boolean> = [];
+		let rearmed = 0;
+		const episode = {
+			start: (stillWanted: () => boolean) => {
+				wanted.push(stillWanted);
+				return Promise.resolve(results.shift() ?? { result: "start_failed" });
+			},
+			linkSources: links ?? (() => ["10.0.0.9"]),
+			rearm: () => {
+				rearmed++;
+			},
+		};
+		return {
+			episode,
+			wanted,
+			count: () => wanted.length,
+			rearmed: () => rearmed,
+		};
+	}
+
+	test("it opens with links up, retries restoration's launch with backoff, and says when the stream is back", async () => {
+		// The engine restarted because the receiver stopped taking data: every
+		// link is up, and only a later attempt meets the receiver again.
+		const f = fixture({ links: ["10.0.0.2", "10.0.0.3"] });
+		const r = restoration([
+			{ result: "start_failed" },
+			{ result: "start_failed" },
+			{ result: "started" },
+		]);
+		expect(f.reconnect.afterRestorationFailed(r.episode, REMOTE)).toBe(true);
+		expect(f.reconnect.status()).toEqual({
+			state: "reconnecting",
+			remaining_ms: 120_000,
+			token: "tok-1",
+		});
+		expect(f.restarting()).toBe(1);
+		await f.advance(2_000);
+		expect(r.count()).toBe(1);
+		await f.advance(2_000);
+		expect(r.count()).toBe(2);
+		// Backing off: 2 s, then 4 s.
+		await f.advance(3_999);
+		expect(r.count()).toBe(2);
+		await f.advance(1);
+		expect(r.count()).toBe(3);
+		expect(f.attempts()).toBe(0);
+		expect(f.calls.at(-1)).toBe("announce:reconnected");
+		expect(f.reconnect.status()).toBeNull();
+		expect(f.restarting()).toBe(0);
+	});
+
+	test("it uses the same maximum retry time; Keep trying reruns restoration's launch and rearms its snapshot", async () => {
+		const f = fixture({ maxMs: 60_000 });
+		const r = restoration();
+		f.reconnect.afterRestorationFailed(r.episode, REMOTE);
+		await f.advance(60_000);
+		expect(f.reconnect.status()).toEqual({
+			state: "expired",
+			reason: "start_failed",
+			token: "tok-1",
+		});
+		expect(f.calls).toContain("disarm-restoration");
+		expect(f.calls).toContain("announce:expired:start_failed:tok-1");
+		const tried = r.count();
+		await f.advance(600_000);
+		expect(r.count()).toBe(tried);
+		expect(f.reconnect.keepTrying("tok-1")).toBe("reconnecting");
+		await f.flush();
+		// The episode's own rearm, never the saved-config one.
+		expect(r.rearmed()).toBe(1);
+		expect(f.calls).not.toContain("rearm-restoration");
+		expect(r.count()).toBe(tried + 1);
+		expect(f.attempts()).toBe(0);
+	});
+
+	test("it judges links for the snapshot's receiver, not the saved one", async () => {
+		// The saved config has no link for its receiver; the snapshot's does.
+		const f = fixture({ links: [] });
+		let snapshotLinks: string[] = [];
+		const r = restoration([{ result: "started" }], () => snapshotLinks);
+		f.reconnect.afterRestorationFailed(r.episode, { cause: "no_link" });
+		await f.advance(EDGE_SPACING_MS);
+		expect(r.count()).toBe(0);
+		snapshotLinks = ["192.168.1.20"];
+		// Any link change is an edge; the episode reads its own list.
+		await f.setLinks([]);
+		expect(r.count()).toBe(1);
+		expect(f.calls.at(-1)).toBe("announce:reconnected");
+	});
+
+	test("no link left opens the window even when a link is back by the time it opens", async () => {
+		const f = fixture({ links: ["10.0.0.2"] });
+		const r = restoration([{ result: "started" }]);
+		expect(
+			f.reconnect.afterRestorationFailed(r.episode, { cause: "no_link" }),
+		).toBe(true);
+		expect(f.reconnect.status()?.state).toBe("reconnecting");
+		await f.advance(2_000);
+		expect(r.count()).toBe(1);
+	});
+
+	test("an operator Stop ends it, and an attempt in flight is told not to start", async () => {
+		const release = Promise.withResolvers<Result>();
+		const f = fixture({ links: ["10.0.0.2"] });
+		const wanted: Array<() => boolean> = [];
+		f.reconnect.afterRestorationFailed(
+			{
+				...restoration().episode,
+				start: (stillWanted) => {
+					wanted.push(stillWanted);
+					return release.promise;
+				},
+			},
+			REMOTE,
+		);
+		await f.advance(2_000);
+		expect(wanted).toHaveLength(1);
+		expect(wanted[0]?.()).toBe(true);
+		await f.operatorStop();
+		expect(wanted[0]?.()).toBe(false);
+		expect(f.reconnect.status()).toBeNull();
+		release.resolve({ result: "started" });
+		await f.flush();
+		expect(f.calls).not.toContain("announce:reconnected");
+		await f.advance(600_000);
+		expect(wanted).toHaveLength(1);
+	});
+
+	test("with reconnecting off, the end state with Keep trying stands at once", async () => {
+		const f = fixture({ enabled: false });
+		const r = restoration();
+		expect(f.reconnect.afterRestorationFailed(r.episode, REMOTE)).toBe(true);
+		expect(f.reconnect.status()).toMatchObject({
+			state: "expired",
+			reason: "start_failed",
+		});
+		expect(f.restarting()).toBe(0);
+		await f.advance(600_000);
+		expect(r.count()).toBe(0);
+	});
+
+	test("a cause on the box opens nothing: restoration keeps its own notice", async () => {
+		const f = fixture({ links: ["10.0.0.2"] });
+		const r = restoration();
+		expect(
+			f.reconnect.afterRestorationFailed(r.episode, { cause: "local" }),
+		).toBe(false);
+		expect(f.reconnect.status()).toBeNull();
+		expect(f.restarting()).toBe(0);
+		await f.advance(600_000);
+		expect(r.count()).toBe(0);
+	});
+
+	test("a box-side failure on a later attempt ends an automatic window, not the streamer's", async () => {
+		const f = fixture();
+		const results: Result[] = [
+			{ result: "start_failed" },
+			{ result: "start_failed", local: true },
+		];
+		const r = restoration(results);
+		f.reconnect.afterRestorationFailed(r.episode, REMOTE);
+		await f.advance(2_000);
+		expect(r.count()).toBe(1);
+		expect(f.reconnect.status()?.state).toBe("reconnecting");
+		await f.advance(2_000);
+		expect(r.count()).toBe(2);
+		expect(f.reconnect.status()).toMatchObject({ state: "expired" });
+		expect(f.calls).toContain("disarm-restoration");
+		await f.advance(600_000);
+		expect(r.count()).toBe(2);
+		// Keep trying is the streamer's own: a box-side failure keeps backing off.
+		const token = f.reconnect.status()?.token ?? "";
+		for (let i = 0; i < 5; i++)
+			results.push({ result: "start_failed", local: true });
+		expect(f.reconnect.keepTrying(token)).toBe("reconnecting");
+		await f.flush();
+		await f.advance(10_000);
+		expect(r.count()).toBeGreaterThan(3);
+		expect(f.reconnect.status()?.state).toBe("reconnecting");
+	});
+
+	test("a stream that runs again opens nothing; a window already open stays as it is", async () => {
+		const f = fixture({ links: ["10.0.0.2"] });
+		f.setStreaming(true);
+		expect(
+			f.reconnect.afterRestorationFailed(restoration().episode, REMOTE),
+		).toBe(false);
+		expect(f.reconnect.status()).toBeNull();
+		f.setStreaming(false);
+		f.lose();
+		const r = restoration();
+		expect(f.reconnect.afterRestorationFailed(r.episode, REMOTE)).toBe(true);
+		expect(f.reconnect.status()).toMatchObject({ token: "tok-1" });
+		await f.advance(4_000);
+		expect(r.count()).toBe(0);
+		expect(f.attempts()).toBeGreaterThan(0);
+	});
+});
+
 describe("reconnect settings", () => {
 	test("default on, two minutes, and bounded", () => {
 		expect(reconnectSettings({})).toEqual({ enabled: true, maxMs: 120_000 });

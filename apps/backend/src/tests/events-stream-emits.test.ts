@@ -35,6 +35,10 @@ import {
 	AUTOSTART_MAX_LINK_ATTEMPTS,
 	autoStartStream,
 } from "../modules/streaming/streamloop/autostart.ts";
+import {
+	notificationExists,
+	notificationRemove,
+} from "../modules/ui/notifications.ts";
 
 let emit: ReturnType<typeof spyOn<typeof events, "emitEvent">>;
 let stopped: ReturnType<typeof spyOn<typeof armed, "noteStreamStopped">>;
@@ -324,6 +328,7 @@ test.each([
 test.each([
 	{ result: "recovered" },
 	{ result: "failed", reason: "start_failed" },
+	{ result: "reconnecting", reason: "start_failed" },
 	{ result: "failed", reason: "runtime_state_unknown" },
 	{ result: "adopted" },
 	{ result: "blocked" },
@@ -355,9 +360,10 @@ test.each([
 						: "idle",
 			lifecycleState: () => "idle",
 			launch: async () =>
-				scenario.result === "failed"
+				scenario.result === "failed" || scenario.result === "reconnecting"
 					? { ok: false, reason: "start_failed" }
 					: { ok: true },
+			reconnect: async () => scenario.result === "reconnecting",
 			awaitRecovery: async () => {},
 			now: () => 100,
 			unknownDeadlineMs: 0,
@@ -366,10 +372,19 @@ test.each([
 		const expected: typeof emit.mock.calls =
 			scenario.result === "recovered"
 				? [["stream_restored", {}]]
-				: scenario.result === "failed"
+				: scenario.result === "failed" || scenario.result === "reconnecting"
 					? [["stream_restore_failed", { reason: scenario.reason }]]
 					: [];
-		expect(emit.mock.calls).toEqual(expected);
+		try {
+			expect(emit.mock.calls).toEqual(expected);
+			// Handed to the reconnect window, the one-shot failure notice stays
+			// away: the window's status and end state say what happens next.
+			expect(Boolean(notificationExists("stream_recovery_failed"))).toBe(
+				scenario.result === "failed",
+			);
+		} finally {
+			notificationRemove("stream_recovery_failed");
+		}
 	},
 );
 

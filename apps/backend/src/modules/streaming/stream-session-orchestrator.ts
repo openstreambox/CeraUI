@@ -84,10 +84,17 @@ export type StreamStartRequest = {
 	readonly launch: (context: StreamLaunchContext) => Promise<void>;
 	/**
 	 * The caller says what a failed start means (the connection restart and
-	 * the reconnect window): the terminal failure is logged and recorded, but
-	 * raises no start-failure notice.
+	 * the reconnect window): its retries and terminal failure are logged and
+	 * recorded, but raise no start notice.
 	 */
 	readonly quietTerminalFailure?: boolean;
+	/**
+	 * Asked once more at the admission point, after any wait for a link
+	 * teardown: false refuses the start as cancelled. For a caller whose start
+	 * stops being wanted for its own reasons (restoration, when a reconnect
+	 * window took over meanwhile).
+	 */
+	readonly stillWanted?: () => boolean;
 };
 
 export type StreamSessionSnapshot = {
@@ -192,7 +199,10 @@ export type StreamSessionOrchestratorDeps = {
 	 */
 	readonly lossStopWindowMs?: number;
 	readonly suppressionContext?: () => SuppressionContext;
-	readonly reportRetry?: (diagnostic: StartRetryDiagnostic) => void;
+	readonly reportRetry?: (
+		diagnostic: StartRetryDiagnostic,
+		options?: { readonly notify?: boolean },
+	) => void;
 	readonly reportTerminalFailure?: (
 		diagnostic: StartRetryDiagnostic,
 		options?: { readonly notify?: boolean },
@@ -558,6 +568,8 @@ export function createStreamSessionOrchestrator(
 		}
 
 		if (!currentIntent()) return { result: "cancelled", attemptId };
+		if (request.stillWanted?.() === false)
+			return { result: "cancelled", attemptId };
 		if (
 			ownership.state !== "idle" ||
 			ownership.streamLiveness() !== "idle" ||
@@ -779,7 +791,13 @@ export function createStreamSessionOrchestrator(
 				? { suppressionContext: deps.suppressionContext }
 				: {}),
 			...(deps.reportRetry !== undefined
-				? { reportRetry: deps.reportRetry }
+				? {
+						reportRetry:
+							request.quietTerminalFailure === true
+								? (diagnostic: StartRetryDiagnostic) =>
+										deps.reportRetry?.(diagnostic, { notify: false })
+								: deps.reportRetry,
+					}
 				: {}),
 			...(deps.reportTerminalFailure !== undefined
 				? {

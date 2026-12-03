@@ -173,7 +173,10 @@ function notificationParams(
 	};
 }
 
-export function reportStartRetry(diagnostic: StartRetryDiagnostic): void {
+export function reportStartRetry(
+	diagnostic: StartRetryDiagnostic,
+	options: { readonly notify?: boolean } = {},
+): void {
 	logger.warn("stream start retry scheduled", diagnostic);
 	if (diagnostic.retry.state === "scheduled") {
 		try {
@@ -189,6 +192,8 @@ export function reportStartRetry(diagnostic: StartRetryDiagnostic): void {
 	}
 	if (diagnostic.retry.state !== "scheduled" || diagnostic.retry.suppressed)
 		return;
+	// The caller says what is happening itself (the reconnect window).
+	if (options.notify === false) return;
 	if (!isRetryableStartClass(diagnostic.class)) {
 		logger.error("stream start retry invariant violated", diagnostic);
 		return;
