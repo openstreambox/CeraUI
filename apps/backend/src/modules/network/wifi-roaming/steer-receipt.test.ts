@@ -342,6 +342,54 @@ describe("the capacity receipt", () => {
 		expect(receipt(dip)).toEqual({ ok: false, reason: "rate" });
 	});
 
+	test("a second that misses a link's count never lowers the median", () => {
+		// 31 seconds at 200 a second, then 29 at 80: the median is 200, its half
+		// 100. A fast second counted as slow would make it 140, its half 70.
+		const base = (change: (l: SteerLink, i: number) => SteerLink[]) =>
+			series(61, END, CARRY).map((r, i) => ({
+				...r,
+				links: r.links.flatMap((l) => {
+					const cut = Math.max(0, i - 31) * (l.iface === "wlanA" ? 12 : 108);
+					return change(
+						{
+							...l,
+							sent: l.sent - cut,
+							settled: l.settled - cut,
+							acked: l.acked - cut,
+						},
+						i,
+					);
+				}),
+			}));
+		const refused = { ok: false, reason: "rate" } as const;
+		expect(receipt(base((l) => [l]))).toEqual(refused);
+		const at = (change: (l: SteerLink, i: number) => SteerLink[]) =>
+			receipt(base((l, i) => (l.iface === "wlanB" ? change(l, i) : [l])));
+		// Built anew, gone for the first seconds, named only later, reset.
+		expect(at((l, i) => [i < 5 ? { ...l, incarnation: 0 } : l])).toEqual(
+			refused,
+		);
+		expect(at((l, i) => (i < 1 ? [] : [l]))).toEqual(refused);
+		expect(at((l, i) => [i < 1 ? { ...l, iface: null } : l])).toEqual(refused);
+		expect(at((l, i) => [i < 1 ? { ...l, sent: 1e9 } : l])).toEqual(refused);
+		// Another link carried its load for five seconds, and went.
+		expect(
+			at((l, i) => {
+				const b = { ...l, sent: l.sent - 180 * Math.min(i, 5) };
+				return i < 5 ? [b, { ...l, iface: "wlanC" }] : [b];
+			}),
+		).toEqual(refused);
+		// Two without a name cannot be told apart.
+		expect(
+			receipt(
+				base((l, i) => {
+					const m = l.iface === "wlanA" ? { ...l, sent: l.sent + 170 } : l;
+					return [i < 2 ? { ...m, iface: null, ip: "192.0.2.5" } : m];
+				}),
+			),
+		).toEqual(refused);
+	});
+
 	test("a minute of history is needed for the median", () => {
 		expect(receipt(series(30, END, CARRY))).toEqual({
 			ok: false,

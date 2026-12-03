@@ -333,23 +333,27 @@ function deltaOn(a: SteerReport, y: SteerLink): Delta | null {
 	return d.sent < 0 || d.acked < 0 || d.settled < 0 ? null : d;
 }
 
-/** Originals per second across every link both reports count. */
-function rateBetween(a: SteerReport, b: SteerReport): number | null {
+/**
+ * Originals per second across all links. Where one of them cannot be counted
+ * (built anew, come or gone), endless: a rate that is too low would lower the
+ * median, and let a move go that has to be refused.
+ */
+function rateBetween(a: SteerReport, b: SteerReport): number {
 	const span = b.sampledMs - a.sampledMs;
-	if (span <= 0) return null;
+	if (a.links.length !== b.links.length) return Number.POSITIVE_INFINITY;
 	let sent = 0;
-	let seen = 0;
 	for (const l of b.links) {
-		if (l.iface === null) continue;
-		const d = deltaOn(a, l);
-		if (d === null) continue;
-		seen += 1;
+		const d = l.iface === null ? null : deltaOn(a, l);
+		if (d === null) return Number.POSITIVE_INFINITY;
 		sent += d.sent;
 	}
-	return seen === 0 ? null : (sent * 1000) / span;
+	return (sent * 1000) / span;
 }
 
-/** Median rate over the last minute, `null` without a minute of reports. */
+/**
+ * Median rate over the last minute, never below the true one; `null` without a
+ * minute of reports.
+ */
 function medianRate(reports: readonly SteerReport[]): number | null {
 	const end = reports.at(-1);
 	const first = reports[0];
@@ -360,13 +364,10 @@ function medianRate(reports: readonly SteerReport[]): number | null {
 	);
 	const rates: number[] = [];
 	for (let i = 1; i < recent.length; i++) {
-		const rate = rateBetween(
-			recent[i - 1] as SteerReport,
-			recent[i] as SteerReport,
+		rates.push(
+			rateBetween(recent[i - 1] as SteerReport, recent[i] as SteerReport),
 		);
-		if (rate !== null) rates.push(rate);
 	}
-	if (rates.length === 0) return null;
 	rates.sort((a, b) => a - b);
 	const mid = rates.length >> 1;
 	return rates.length % 2 === 1
