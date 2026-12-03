@@ -2056,7 +2056,7 @@
 	"network.view.staleHint": "最近未收到更新",
 	"network.view.telemetry": "链路遥测",
 	"network.view.telemetryLoading": "正在加载链路遥测…",
-	"network.view.totalBandwidth": "总带宽",
+	"network.view.totalBandwidth": "全部流量",
 	"network.view.wifi": "WiFi",
 	"network.view.wiredDisableBody": "这只会把该链路移出绑定池。接口仍保持连接——设备管理、SSH 和局域网访问不受影响。如果正在推流，可用带宽会下降。",
 	"network.view.wiredDisableTitle": "将以太网移出绑定？",
