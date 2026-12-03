@@ -115,7 +115,8 @@ export type SteerPort = Readonly<{
 	reply(stats: SenderStats | null): void;
 	/**
 	 * Take our locks off, for good. `flag-off`: an attempt in flight may end
-	 * first. A `stop` meanwhile cuts that short.
+	 * first, and a link that was taken out must be seen back, or its stream be
+	 * over. A `stop` meanwhile cuts that short.
 	 */
 	stop(why: RetireWhy): Promise<void>;
 	status(): SteerStatus;
@@ -236,13 +237,29 @@ function assemble(
 	return { coordinator, feed, loop, poll, close };
 }
 
+/** After the end, how often links still out are looked for. */
+const LINK_READ_MS = 1_000;
+
 /** The level `steer`. */
 export function createSteering(io: SteerIo, options: SteerOptions): SteerPort {
 	const s = assemble(io, options, (c, view) => c.round(view));
 	const { coordinator, loop, poll, feed } = s;
+	const { timers } = io;
 	const offChange = io.marks.onChange(() => poll.check());
 	let stopping = false;
 	let closed = false;
+	const stopped = Promise.withResolvers<void>();
+	/** The sender's reports, which show a link back, end with this port. */
+	const linksBack = async () => {
+		const back = Promise.withResolvers<void>();
+		const check = () => {
+			if (io.marks.readmissions().length === 0) back.resolve();
+		};
+		const cancel = timers.every(LINK_READ_MS, check);
+		check();
+		await Promise.race([back.promise, stopped.promise]);
+		cancel();
+	};
 	feed.start();
 	return {
 		round(read, status) {
@@ -267,11 +284,14 @@ export function createSteering(io: SteerIo, options: SteerOptions): SteerPort {
 				// The bus closes below: a round still reading ends with it.
 				void loop.stop();
 			}
+			if (why === "stop") stopped.resolve();
 			await retired;
-			if (closed) return;
-			closed = true;
-			feed.stop().catch(failed);
-			s.close();
+			if (!closed) {
+				closed = true;
+				feed.stop().catch(failed);
+				s.close();
+			}
+			if (why === "flag-off") await linksBack();
 		},
 	};
 }
