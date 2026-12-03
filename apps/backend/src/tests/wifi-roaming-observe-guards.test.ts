@@ -2,9 +2,13 @@
   Level `observe` acts on nothing. These guards hold that over every file in
   the roaming module, nested ones included, and every literal and import
   style, so a later change that adds an effect has to change a guard on
-  purpose. The one exception is the actuator (`nm-actuator.ts` and its rules
+  purpose. The exceptions are the actuator (`nm-actuator.ts` and its rules
   `actuator-rules.ts`), which has its own guards
-  (`wifi-roaming-actuator-guards.test.ts`); no observer file may load it.
+  (`wifi-roaming-actuator-guards.test.ts`), the files that carry out a
+  move with it, which are handed the actuator and the link marks and take
+  only their types, and the wiring that hands them over (`steer-wiring.ts`),
+  held to its own list below. Only the runtime loads the wiring, and no
+  observer file loads the others.
 */
 import { describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -24,6 +28,10 @@ const EXPECTED = [
 	"runtime.ts",
 	"sender-links.ts",
 	"sender-port.ts",
+	"steer-candidates.ts",
+	"steer-policy.ts",
+	"steer-receipt.ts",
+	"steer-sender.ts",
 ];
 
 /** Every file under the module, nested ones too, relative to it. */
@@ -36,14 +44,32 @@ function walk(dir: string): string[] {
 /** The effect files, guarded on their own and loaded by no observer file. */
 const ACTUATOR = ["actuator-rules.ts", "nm-actuator.ts"];
 
+/** They carry out moves with an actuator handed to them. */
+const STEER = [
+	"steer-coordinator.ts",
+	"steer-gate.ts",
+	"steer-loop.ts",
+	"steer-mark-first.ts",
+	"steer-operation.ts",
+	"steer-probe.ts",
+	"steer-restart.ts",
+	"steer-retire.ts",
+	"steer-runner.ts",
+];
+
+/** It builds the level that moves radios, and takes the actuator and marks. */
+const WIRING = ["steer-wiring.ts"];
+
 const everything = walk(DIR).sort();
 /** Source files of any script kind, tests excluded. */
 const allSources = everything
 	.filter((f) => /\.(ts|tsx|mts|cts|js|mjs|cjs|jsx)$/.test(f))
 	.filter((f) => !/\.test\.[a-z]+$/.test(f))
 	.sort();
-/** The observer's sources: everything but the actuator. */
-const sources = allSources.filter((f) => !ACTUATOR.includes(f));
+/** The observer's sources: everything but the actuator and what uses it. */
+const sources = allSources.filter(
+	(f) => ![...ACTUATOR, ...STEER, ...WIRING].includes(f),
+);
 const read = (file: string) => readFileSync(join(DIR, file), "utf8");
 
 /** Source without comments, so a guard judges code, not prose about it. */
@@ -150,6 +176,11 @@ const ALLOWED_IMPORTS = new Set([
 	"./radio-port.ts",
 	"./sender-links.ts",
 	"./sender-port.ts",
+	"./steer-candidates.ts",
+	"./steer-policy.ts",
+	"./steer-receipt.ts",
+	"./steer-sender.ts",
+	"./steer-wiring.ts",
 ]);
 
 /** From each shared module, exactly these symbols. */
@@ -201,12 +232,16 @@ const sortedEntries = (o: Record<string, Iterable<string>>) =>
 describe("the roaming observer acts on nothing", () => {
 	test("its files are the expected ones, nothing else hides there, and no effect module exists", () => {
 		expect(sources).toEqual(EXPECTED);
-		expect(allSources).toEqual([...EXPECTED, ...ACTUATOR].sort());
+		expect(allSources).toEqual(
+			[...EXPECTED, ...ACTUATOR, ...STEER, ...WIRING].sort(),
+		);
 		expect(
 			everything.filter(
 				(f) =>
 					!EXPECTED.includes(f) &&
 					!ACTUATOR.includes(f) &&
+					!STEER.includes(f) &&
+					!WIRING.includes(f) &&
 					f !== "README.md" &&
 					!/^[a-z0-9-]+\.test\.ts$/.test(f),
 			),
@@ -225,7 +260,7 @@ describe("the roaming observer acts on nothing", () => {
 
 	test("no literal names a command that changes a radio, a profile or the network", () => {
 		const hits: string[] = [];
-		for (const file of sources)
+		for (const file of [...sources, ...STEER])
 			for (const lit of literals(read(file)))
 				for (const word of lit.split(/[\s"',[\]]+/))
 					if (FORBIDDEN_WORDS.has(word.toLowerCase()))
@@ -235,7 +270,7 @@ describe("the roaming observer acts on nothing", () => {
 
 	test("no NetworkManager or Wi-Fi client member, sender control, exec or lock is named", () => {
 		const hits: string[] = [];
-		for (const file of sources) {
+		for (const file of [...sources, ...STEER]) {
 			const text = code(read(file));
 			for (const name of FORBIDDEN_NAMES) {
 				const escaped = name.replace(/[.$]/g, (c) => `\\${c}`);
@@ -248,7 +283,7 @@ describe("the roaming observer acts on nothing", () => {
 
 	test("no secret is read", () => {
 		const hits: string[] = [];
-		for (const file of sources)
+		for (const file of [...sources, ...STEER])
 			for (const word of ["password", "psk", "secret", "credential"])
 				if (code(read(file)).toLowerCase().includes(word))
 					hits.push(`${file}: ${word}`);
@@ -260,7 +295,145 @@ describe("the roaming observer acts on nothing", () => {
 			expect(code(read(file))).not.toContain("nm-actuator");
 			expect(code(read(file))).not.toContain("actuator-rules");
 			expect(code(read(file))).not.toContain("nm-bssid-lock");
+			for (const user of STEER)
+				expect(code(read(file))).not.toContain(user.replace(/\.ts$/, ""));
+			if (file !== "runtime.ts")
+				expect(code(read(file))).not.toContain("steer-wiring");
 		}
+	});
+
+	test("the files that carry out a move reach nothing but what they are handed", () => {
+		const PURE = new Set([
+			"./actuator-rules.ts",
+			"./steer-candidates.ts",
+			"./steer-gate.ts",
+			"./steer-mark-first.ts",
+			"./steer-operation.ts",
+			"./steer-policy.ts",
+			"./steer-probe.ts",
+			"./steer-receipt.ts",
+			"./steer-restart.ts",
+			"./steer-retire.ts",
+			"./steer-runner.ts",
+			"./steer-sender.ts",
+		]);
+		const TYPES_ONLY = new Set([
+			"../roaming-move-mark.ts",
+			"./nm-actuator.ts",
+			"./steer-coordinator.ts",
+			"@ceraui/srtla-send/control",
+		]);
+		const bad = (text: string) =>
+			[
+				...code(text).matchAll(/\bimport\b([^;]*?)["'`]([^"'`]+)["'`]/g),
+			].flatMap((m) =>
+				PURE.has(m[2] as string) ||
+				(TYPES_ONLY.has(m[2] as string) && /^\s+type\s*{/.test(m[1] as string))
+					? []
+					: [m[2]],
+			);
+		const reach = (text: string) =>
+			/\bimport\s*\(|\brequire\b|\bexport\b[^;]*\bfrom\b|\bBun\b|\bprocess\b|\bfetch\b|\bglobalThis\b|\bset(?:Timeout|Interval)\b|\bDate\b/.test(
+				// A string may say anything.
+				code(text).replace(/(["'`])(?:\\.|(?!\1)[^\\\n])*\1/g, '""'),
+			);
+		for (const file of STEER) {
+			expect(bad(read(file))).toEqual([]);
+			expect(reach(read(file))).toBe(false);
+		}
+		const runner = read("steer-runner.ts");
+		expect(
+			bad(`${runner}\nimport { run } from "../../../helpers/run.ts";`),
+		).toEqual(["../../../helpers/run.ts"]);
+		expect(
+			bad(`${runner}\nimport { createNmActuator } from "./nm-actuator.ts";`),
+		).toEqual(["./nm-actuator.ts"]);
+		for (const more of [
+			'await import("./nm-actuator.ts")',
+			"Bun.spawn([])",
+			"process.exit()",
+			"setTimeout(() => {}, 1)",
+			"Date.now()",
+		])
+			expect(reach(`${runner}\n${more};`)).toBe(true);
+	});
+
+	test("the wiring takes exactly this, runs one read and calls no bus itself", () => {
+		const taken: Record<string, string[]> = {};
+		const text = code(read("steer-wiring.ts"));
+		for (const m of text.matchAll(
+			/\bimport\s+(?:type\s+)?{([^}]*)}\s*from\s*(["'`])([^"'`]+)\2/g,
+		))
+			taken[m[3] as string] = (m[1] as string)
+				.split(",")
+				.map((n) => n.trim())
+				.filter((n) => n !== "" && !n.startsWith("type "));
+		for (const spec of specifiers(read("steer-wiring.ts")))
+			expect(taken).toHaveProperty([spec]);
+		expect(sortedEntries(taken)).toEqual(
+			sortedEntries({
+				"node:fs": ["readFileSync", "readlinkSync"],
+				"@ceralive/modem-control/transport": ["createDbusTransport"],
+				"@ceraui/srtla-send/control": ["SenderStats"],
+				"../../../helpers/logger.ts": ["logger"],
+				"../../../helpers/monotonic-clock.ts": ["monotonicMs"],
+				"../../../helpers/run.ts": ["run"],
+				"../../../helpers/time.ts": ["getms"],
+				"../../bluetooth/bluetooth-constants.ts": ["resolveSystemBusAddress"],
+				"../../streaming/bind-map-writer.ts": ["isBindMapWriterSettled"],
+				"../../wifi/wifi-adapter-admission.ts": ["wifiRadioPublicationPending"],
+				"../../wifi/wifi-adapter-mode-intent.ts": [
+					"getPersistedWifiAdapterModes",
+				],
+				"../../wifi/wifi-mutation-tokens.ts": ["wifiMutationSnapshot"],
+				"../../wifi/wifi-permanent-mac.ts": ["normalizeMacAddress"],
+				"../clat-translation.ts": ["readBoottime"],
+				"../roaming-list-adoption.ts": ["listAdoption"],
+				"../roaming-move-mark.ts": [
+					"cancelRoamingMoveMark",
+					"clearRoamingMoveMarks",
+					"noteRoamingDeliveryReport",
+					"onRoamingMoveMarkChange",
+					"releaseRoamingMoveMark",
+					"renewRoamingMoveMark",
+					"roamingMoveMarkState",
+					"roamingReadmissionHold",
+					"roamingReadmissions",
+					"setRoamingMoveMark",
+				],
+				"../wifi-supplicant-state.ts": [
+					"CALL_TIMEOUT_MS",
+					"WifiSupplicantStateFeed",
+				],
+				"./nm-actuator.ts": [
+					"createNmActuator",
+					"installedNmVersion",
+					"ownedFileStore",
+					"randomNonce",
+				],
+				"./observer.ts": ["ObserverStatus"],
+				"./radio-port.ts": ["apOnPhyOf", "parseIwDev"],
+				"./sender-port.ts": ["startTimeOf"],
+				"./steer-coordinator.ts": ["SteerCoordinator"],
+				"./steer-loop.ts": ["SteerLoop", "SteerMarkPoll"],
+				"./steer-mark-first.ts": ["MarkPort"],
+				"./steer-receipt.ts": ["MovePath"],
+				"./steer-retire.ts": ["FLAG_OFF_MS", "ownedLeft"],
+				"./steer-sender.ts": ["StreamView"],
+			}),
+		);
+		expect(/\bimport\s*\(|\brequire\b|\bexport\b[^;]*\bfrom\b/.test(text)).toBe(
+			false,
+		);
+		// The runner: one fixed read, and handed to the actuator.
+		expect(text.match(/\brun\([^)]*\)/g)).toEqual([
+			'run("iw", ["dev"], { timeout: IW_TIMEOUT_MS, quiet: true })',
+		]);
+		expect(
+			/callMethod|subscribeSignal|Bun\.|child_process|execFile|spawn|\bwriteFile/.test(
+				text,
+			),
+		).toBe(false);
 	});
 
 	test("it loads only reads, the pure modules and its own files, in any import form", () => {
@@ -466,7 +639,7 @@ describe("what the observer leaves untouched", () => {
 			);
 	});
 
-	test("only the boot wiring reaches the observer", () => {
+	test("only the boot wiring reaches the observer, and the command that turns it off", () => {
 		const hits: string[] = [];
 		const scan = (dir: string) => {
 			for (const name of readdirSync(dir)) {
@@ -480,6 +653,15 @@ describe("what the observer leaves untouched", () => {
 			}
 		};
 		scan(SRC);
-		expect(hits).toEqual(["main.ts"]);
+		expect(hits.sort()).toEqual([
+			"main.ts",
+			"rpc/procedures/wifi-roaming.procedure.ts",
+		]);
+		const off = readFileSync(join(SRC, hits[1] ?? ""), "utf8");
+		expect(
+			off.replace(/\s+/g, " ").match(/\w+: async[^;{]*wifi-roaming\/[^;]*/g),
+		).toEqual([
+			'turnOff: async () => ( await import("../../modules/network/wifi-roaming/runtime.ts") ).turnOffWifiRoaming(), })',
+		]);
 	});
 });

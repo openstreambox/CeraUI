@@ -4,8 +4,9 @@
   and talks to nothing. `nm-actuator.ts` is the one file that speaks to
   NetworkManager, the Wi-Fi client and the kernel, and only through the
   members, client properties and command listed here. The marker key is
-  named exactly once across both. Nothing in the backend loads either file
-  until the `steer` level does. Each guard is checked against the real file
+  named exactly once across both. In the backend only the files that carry
+  out a move name them, and those load the rules and the actuator's types
+  (`wifi-roaming-observe-guards.test.ts`). Each guard is checked against the real file
   and against an injected change it must catch.
 */
 import { describe, expect, test } from "bun:test";
@@ -96,6 +97,8 @@ const ALLOWED_IMPORTS = [
 	"@ceralive/modem-control/transport",
 	"../../../helpers/run.ts",
 	"./actuator-rules.ts",
+	// Types only.
+	"./steer-candidates.ts",
 ];
 
 function code(text: string): string {
@@ -276,6 +279,8 @@ function guardHits(text: string): string[] {
 		hits.push("marker key in the actuator");
 	for (const m of body.matchAll(/\b(?:from|import)\s*(["'`])([^"'`]+)\1/g))
 		if (!ALLOWED_IMPORTS.includes(m[2] as string)) hits.push(`import ${m[2]}`);
+	if (/\bimport\s+(?!type\b)[^;]*"\.\/steer-/.test(body))
+		hits.push("steering code");
 	if (/\bimport\s*\(|\brequire\s*\(/.test(body)) hits.push("dynamic load");
 	return hits;
 }
@@ -331,6 +336,17 @@ describe("the roaming actuator's reach", () => {
 		'	network: { iface: CLIENT_NETWORK, property: "Properties" },';
 	const FACTORY =
 		"export function createNmActuator(deps: ActuatorDeps): NmActuator {";
+
+	test("catches steering code in the actuator", () => {
+		expect(
+			guardHits(
+				TEXT.replace(
+					"import type { ApSecurity, OwnScan } from",
+					"import { currentSighting } from",
+				),
+			),
+		).toContain("steering code");
+	});
 
 	test("catches an injected ActivateConnection", () => {
 		expect(
@@ -474,7 +490,7 @@ describe("the roaming actuator's reach", () => {
 		);
 	});
 
-	test("nothing in the backend loads either file but its tests and the guards", () => {
+	test("only the files that carry out a move, the tests and the guards name either file", () => {
 		const hits: string[] = [];
 		const scan = (dir: string) => {
 			for (const name of readdirSync(dir)) {
@@ -499,7 +515,22 @@ describe("the roaming actuator's reach", () => {
 		expect(hits.sort()).toEqual([
 			"modules/network/wifi-roaming/actuator-rules.test.ts",
 			"modules/network/wifi-roaming/nm-actuator.test.ts",
+			"modules/network/wifi-roaming/steer-coordinator.ts",
+			"modules/network/wifi-roaming/steer-gate.test.ts",
+			"modules/network/wifi-roaming/steer-gate.ts",
+			"modules/network/wifi-roaming/steer-operation.test.ts",
+			"modules/network/wifi-roaming/steer-operation.ts",
+			"modules/network/wifi-roaming/steer-probe.test.ts",
+			"modules/network/wifi-roaming/steer-probe.ts",
+			"modules/network/wifi-roaming/steer-restart.test.ts",
+			"modules/network/wifi-roaming/steer-restart.ts",
+			"modules/network/wifi-roaming/steer-retire.ts",
+			"modules/network/wifi-roaming/steer-runner.test.ts",
+			"modules/network/wifi-roaming/steer-runner.ts",
+			"modules/network/wifi-roaming/steer-wiring.ts",
+			"tests/helpers/steer-box.ts",
 			// Names both files in its bus-transport allowlist; loads neither.
+			"tests/helpers/steer-rig.ts",
 			"tests/modem-control-projections.test.ts",
 			"tests/wifi-roaming-actuator-guards.test.ts",
 			"tests/wifi-roaming-observe-guards.test.ts",
