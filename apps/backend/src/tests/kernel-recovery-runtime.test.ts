@@ -372,6 +372,39 @@ test.each([
 	},
 );
 
+test("a board policy that withdraws updates keeps a same-UUID journal contradiction holding admission", async () => {
+	await using device = await producer(recoverable);
+	const journal = {
+		...kernelState,
+		package: "linux-image-7.2.1-ceralive-rk3588",
+	};
+	await device.write("kernel-state.json", journal);
+	device.stage({ kind: "terminal", exitCode: 137 });
+	adopt(device);
+	// The release file now names the board but no update source.
+	const release = spyOn(
+		defaultDeviceDetectionDeps,
+		"readCeraliveRelease",
+	).mockResolvedValue(
+		'ID=ceralive\nBOARD=example\nFAMILY=rk3588\nCAPABILITIES="os-updates"\n',
+	);
+	try {
+		await runOrchestratorTick();
+		expect(getOrchestratorState()).toMatchObject({
+			phase: "kernel-failed",
+			failureReason: "kernel_identity_mismatch",
+		});
+		expect(await installUpdatesNow({ scope: "kernel" })).toEqual({
+			started: false,
+			reason: "busy",
+		});
+		expect(device.recoveries).toEqual([]);
+		expect(device.arms).toEqual([]);
+	} finally {
+		release.mockRestore();
+	}
+});
+
 test("a same-UUID terminal journal with a different digest cannot authorize cleanup or reopen admission", async () => {
 	await using device = await producer(recoverable);
 	const journal = {

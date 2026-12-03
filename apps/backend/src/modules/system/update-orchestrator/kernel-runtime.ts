@@ -396,6 +396,21 @@ export function createKernelRuntime(port: KernelRuntimePort) {
 					return true;
 				}
 			}
+			// A same-attempt journal naming another package is not settled by a
+			// policy change either: it keeps admission closed, as below.
+			const contradiction =
+				attempt !== undefined &&
+				record !== null &&
+				record.attempt === attempt.id &&
+				!kernelIdentityMatches(record, attempt) &&
+				hasKernelStageRecover(await port.capabilities());
+			if (!ownsAttempt()) return true;
+			conflictingJournal = contradiction;
+			if (contradiction) {
+				if (phase.startsWith("kernel-") || !port.busy())
+					publish("kernel-failed", "kernel_identity_mismatch");
+				return true;
+			}
 			if (phase.startsWith("kernel-")) publish("idle");
 			return false;
 		}
