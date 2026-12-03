@@ -21,6 +21,7 @@ import { isSameSubnet } from "../../helpers/ip-addresses.ts";
 
 import { logger } from "../../helpers/logger.ts";
 
+import { readClatTranslations } from "../network/clat-translation.ts";
 import { dnsCacheResolve, dnsCacheValidate } from "../network/dns.ts";
 import { queueUpdateGw } from "../network/gateways.ts";
 import {
@@ -241,12 +242,38 @@ export interface SrtlaPublishOptions extends SrtlaReloadOptions {
 	/** Keys the telemetry registry on published rows (tests inject it). */
 	readonly registerBond?: (entries: readonly BondEntry[]) => void;
 	/** The netdevs these rows were read from (`captureBond`); defaults to the bonded list. */
-	readonly current?: InterfaceCheck;
+	readonly current?: BondCheck;
 }
 
 // Loaded lazily: streaming.ts imports this module.
 const isStreamingNow = async () =>
 	(await import("./streaming.ts")).getIsStreaming();
+
+/** Recheck the producer and topology immediately before a queued write. */
+export async function revalidateClatBondEntries(
+	entries: readonly BondEntry[],
+	read: typeof readClatTranslations = readClatTranslations,
+): Promise<readonly BondEntry[]> {
+	if (!entries.some((e) => e.clatGeneration !== undefined)) return entries;
+	let fresh: Awaited<ReturnType<typeof readClatTranslations>>;
+	try {
+		fresh = await read();
+	} catch {
+		fresh = new Map();
+	}
+	return entries.filter((e) => {
+		if (e.clatGeneration === undefined) return true;
+		const live = fresh.get(e.iface);
+		const int = getNetworkInterfaces()[e.iface];
+		return (
+			live?.generation === e.clatGeneration &&
+			live.ipv4 === e.ip &&
+			describeBondEntry(e.iface, e.ip, false).linkId === e.linkId &&
+			int !== undefined &&
+			isBondCandidate(e.iface, int)
+		);
+	});
+}
 
 /**
  * Publish the IP list and its sidecar, then keep the telemetry registry in step.
@@ -271,7 +298,10 @@ export async function publishSrtlaBond(
 	),
 	options: SrtlaPublishOptions = {},
 ): Promise<BindMapPublication> {
-	const current = options.current ?? captureBond(entries);
+	const captured = options.current ?? captureBond(entries);
+	// Checked against the rows this call's write carries after revalidation.
+	let written: readonly BondEntry[] = entries;
+	const current: InterfaceCheck = () => captured.rows(written);
 	try {
 		return await publishBondMapping(
 			entries,
@@ -279,6 +309,12 @@ export async function publishSrtlaBond(
 				...writerDeps,
 				captureAdapterProof:
 					writerDeps.captureAdapterProof ?? adapterCaptureHook(),
+				prepareEntries: async (submitted) => {
+					const prepared =
+						(await writerDeps.prepareEntries?.(submitted)) ?? submitted;
+					written = await revalidateClatBondEntries(prepared);
+					return written;
+				},
 				onSettled: (published, publication, origin) => {
 					writerDeps.onSettled?.(published, publication, origin);
 					// The netdevs changed after the write: the reread publishes the
@@ -378,20 +414,38 @@ async function reloadIfStreaming(
  * pass `--bind-map`) and exactly which rows were published (so it can name the
  * collision group when it may not).
  */
+export type BondCheck = InterfaceCheck & {
+	/**
+	 * The same check for the rows a write actually carries: write-time
+	 * revalidation may drop captured rows, never add uncaptured ones.
+	 */
+	readonly rows: (rows: readonly BondEntry[]) => boolean;
+};
+
+const bondRowKey = ({ iface, ip }: BondEntry) => JSON.stringify([iface, ip]);
+
 export function captureBond(
 	entries: readonly BondEntry[],
 	eligible: () => readonly BondEntry[] = genSrtlaBondEntries,
-): InterfaceCheck {
-	const witnesses = entries.map(({ iface, ip }) => {
-		return captureInterface(
-			iface,
-			() => getNetworkInterfaces()[iface]?.ip === ip,
-		);
-	});
-	return () => {
-		if (!witnesses.every((current) => current())) return false;
+): BondCheck {
+	const witnesses = new Map(
+		entries.map((entry) => {
+			const { iface, ip } = entry;
+			return [
+				bondRowKey(entry),
+				captureInterface(iface, () => {
+					const live = getNetworkInterfaces()[iface];
+					// A bond row carries the link's IPv4 or, toward an IPv6-only receiver, its IPv6.
+					return live?.ip === ip || live?.ipv6 === ip;
+				}),
+			] as const;
+		}),
+	);
+	const rows = (subset: readonly BondEntry[]) => {
+		if (!subset.every((entry) => witnesses.get(bondRowKey(entry))?.() === true))
+			return false;
 		const current = new Map(eligible().map((entry) => [entry.iface, entry]));
-		return entries.every((entry) => {
+		return subset.every((entry) => {
 			const live = current.get(entry.iface);
 			return (
 				live !== undefined &&
@@ -401,6 +455,7 @@ export function captureBond(
 			);
 		});
 	};
+	return Object.assign(() => rows(entries), { rows });
 }
 
 export interface PublishedBond {
