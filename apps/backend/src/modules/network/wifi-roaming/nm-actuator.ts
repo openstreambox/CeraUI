@@ -1389,17 +1389,19 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 					const x = ap.get(k);
 					return typeof x === "number" ? x : -1;
 				};
-				const [flags, wpaFlags, rsnFlags] = [
-					num("Flags"),
-					num("WpaFlags"),
-					num("RsnFlags"),
-				] as const;
+				const u32 = (k: string) => {
+					const x = num(k);
+					return Number.isInteger(x) && x >= 0 && x < 2 ** 32 ? x : null;
+				};
+				const flags = u32("Flags");
+				const wpaFlags = u32("WpaFlags");
+				const rsnFlags = u32("RsnFlags");
 				out.push({
 					path,
 					bssid,
 					ssid,
 					security:
-						flags < 0 || wpaFlags < 0 || rsnFlags < 0
+						flags === null || wpaFlags === null || rsnFlags === null
 							? null
 							: {
 									wpaFlags,
