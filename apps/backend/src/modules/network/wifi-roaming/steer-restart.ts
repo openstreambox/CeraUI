@@ -50,6 +50,8 @@ export interface RestartDeps {
 		| "sample"
 	>;
 	readonly gate: Pick<SteerGate, "pending">;
+	/** Whether NetworkManager lets it be locked; null when that is unknown. */
+	readonly patched: (radio: string) => boolean | null;
 	/** Clear a lock of ours as a repair; why nothing was sent, or null. */
 	readonly clear: (radio: RunnerRadio) => Promise<string | null>;
 	readonly now: () => number;
@@ -93,9 +95,14 @@ export class SteerRestart {
 		return this.works.get(radio)?.done === true;
 	}
 
+	/** A radio that cannot be locked has nothing of ours, and gets nothing. */
+	private get left(): readonly RunnerRadio[] {
+		return this.radios.filter((r) => this.deps.patched(r.id) !== false);
+	}
+
 	closed(): Readonly<{ radio: string | null; why: "restart" }> | null {
 		if (!this.quiet) return { radio: null, why: "restart" };
-		const left = this.radios.find((r) => !this.done(r.id));
+		const left = this.left.find((r) => !this.done(r.id));
 		return left === undefined ? null : { radio: left.id, why: "restart" };
 	}
 
@@ -113,7 +120,8 @@ export class SteerRestart {
 		try {
 			if (!this.quiet && !(await this.noAttempt())) return;
 			this.quiet = true;
-			for (const radio of this.radios) {
+			for (const radio of this.left) {
+				if (this.deps.patched(radio.id) === null) continue;
 				const w = this.workOf(radio.id);
 				if (w.done || w.clearing) continue;
 				if (w.fence !== null) await this.follow(radio.id, w);

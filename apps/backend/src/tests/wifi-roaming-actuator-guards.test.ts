@@ -505,6 +505,8 @@ describe("the roaming actuator's reach", () => {
 			"modules/network/wifi-roaming/steer-gate.ts",
 			"modules/network/wifi-roaming/steer-operation.test.ts",
 			"modules/network/wifi-roaming/steer-operation.ts",
+			"modules/network/wifi-roaming/steer-probe.test.ts",
+			"modules/network/wifi-roaming/steer-probe.ts",
 			"modules/network/wifi-roaming/steer-restart.test.ts",
 			"modules/network/wifi-roaming/steer-restart.ts",
 			"modules/network/wifi-roaming/steer-retire.ts",

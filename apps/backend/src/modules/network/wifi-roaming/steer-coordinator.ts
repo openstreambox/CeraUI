@@ -39,6 +39,7 @@ import {
 	type SteerRadio,
 	type SteerWorld,
 } from "./steer-policy.ts";
+import { SteerProbe } from "./steer-probe.ts";
 import {
 	deadWhileAssociated,
 	deliveredAgo,
@@ -121,6 +122,7 @@ export const UNSTEERABLE = [
 	"not-admitted",
 	"twin",
 	"excluded",
+	"no-actuator",
 ] as const;
 export type UnsteerableWhy = (typeof UNSTEERABLE)[number];
 
@@ -214,8 +216,7 @@ export class SteerCoordinator {
 	private known: readonly RunnerRadio[] = [];
 	private blocker: SteerBlocker | null = "no-actuator";
 	private qualified: { nm: string; atMs: number } | null = null;
-	/** The NetworkManager that answered the probe, and when one last did not. */
-	private probed: { nm: string; patched: boolean; atMs: number } | null = null;
+	private readonly probe: SteerProbe;
 	private readonly security = new Map<
 		string,
 		{ conn: string; security: ApSecurity }
@@ -284,14 +285,17 @@ export class SteerCoordinator {
 		this.restart = new SteerRestart({
 			actuator,
 			gate: this.gate,
+			patched: (radio) => this.probe.patched(radio),
 			clear: (radio) => this.runner.clearLeft(radio, "restart"),
 			now,
 			journal: (e) => deps.journal({ event: "steer-restart", ...e }),
 		});
+		this.probe = new SteerProbe({ actuator, now });
 		const radios = () => this.box();
 		this.sweep = new SteerSweep({
 			actuator,
 			radios,
+			patched: (radio, s) => this.probe.ask(radio, s),
 			clear: (radio, box) => this.runner.clearLeft(radio, "start-sweep", box),
 			now,
 		});
@@ -357,12 +361,19 @@ export class SteerCoordinator {
 		await this.qualify(rows);
 		const steerable = this.blocker === null || !isNmBlocker(this.blocker);
 		if (steerable && !this.stopped) await this.restart.step();
-		if (!this.stopped) await this.sweep.step();
 		const seen: Seen[] = [];
 		for (const row of rows) {
 			const s = await this.look(row);
 			if (s !== null) seen.push(s);
 		}
+		// What an earlier backend asked for has come, or cannot come any more.
+		if (
+			steerable &&
+			!this.stopped &&
+			this.restart.closed() === null &&
+			!this.gate.awaiting
+		)
+			await this.sweep.step();
 		const now = this.deps.boottimeMs();
 		if (now === undefined || this.stopped) return;
 		this.decide(view, rows, seen, now);
@@ -429,6 +440,7 @@ export class SteerCoordinator {
 		for (const { id, identity } of this.known)
 			if (!here.has(id)) {
 				this.gate.gone(id);
+				this.probe.gone(id);
 				this.security.delete(id);
 				this.settled.delete(identity.ifname);
 			}
@@ -444,14 +456,14 @@ export class SteerCoordinator {
 	/** Whether this NetworkManager and this box can do it at all. */
 	private async qualify(rows: readonly RunnerRadio[]): Promise<void> {
 		const { actuator, now } = this.deps;
-		const stations: Station[] = [];
-		for (const { identity } of rows) {
+		const stations: { id: string; s: Station }[] = [];
+		for (const { id, identity } of rows) {
 			const bound = await actuator.bind(identity);
-			if (bound.ok) stations.push(bound.value);
+			if (bound.ok) stations.push({ id, s: bound.value });
 		}
 		const [first] = stations;
 		if (first === undefined) return;
-		const nm = JSON.stringify(first.nm);
+		const nm = JSON.stringify(first.s.nm);
 		const due = (last: { nm: string; atMs: number } | null) =>
 			last === null || last.nm !== nm || now() - last.atMs >= QUALIFY_MS;
 		if (due(this.qualified)) {
@@ -465,23 +477,10 @@ export class SteerCoordinator {
 		}
 		if (this.blocker === "nm-unqualified" || this.blocker === "no-counter")
 			return;
-		// One answer holds for that NetworkManager; a failed try is repeated. A
-		// radio that is out of its network cannot answer, so the next one is
-		// asked.
-		const { probed } = this;
-		if (
-			probed === null ||
-			(!probed.patched && due(probed)) ||
-			probed.nm !== nm
-		) {
-			let answer = "unknown";
-			for (const s of stations) {
-				answer = await actuator.probe(s);
-				if (answer !== "unknown") break;
-			}
-			this.probed = { nm, patched: answer === "patched", atMs: now() };
-		}
-		this.blocker = this.probed?.patched ? this.softBlocker() : "no-actuator";
+		let any = false;
+		for (const { id, s } of stations)
+			any = (await this.probe.ask(id, s)) || any;
+		this.blocker = any ? this.softBlocker() : "no-actuator";
 	}
 
 	private blocked(): Readonly<{ why: SteerBlocker }> | null {
@@ -583,7 +582,9 @@ export class SteerCoordinator {
 		const radios: SteerRadio[] = [];
 		const statuses: SteerRadioStatus[] = [];
 		for (const s of seen) {
-			const why = admissionOf(view, s);
+			const why =
+				admissionOf(view, s) ??
+				(this.probe.patched(s.row.id) === true ? null : "no-actuator");
 			if (why === "unknown") {
 				omitted.push(s.row.id);
 				continue;

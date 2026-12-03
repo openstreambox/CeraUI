@@ -23,6 +23,7 @@ type Iface = "wlan0" | "wlan1";
 /** A backend that starts on the box `before` left behind. */
 class Started {
 	readonly r: Rig;
+	readonly patched = new Map<string, boolean | null>();
 	readonly restart: SteerRestart;
 	log: string[] = [];
 	clears = 0;
@@ -33,6 +34,10 @@ class Started {
 		this.r = new Rig(O, X, before);
 		const { r } = this;
 		this.restart = new SteerRestart({
+			patched: (radio) => {
+				const answer = this.patched.get(radio);
+				return answer === undefined ? true : answer;
+			},
 			actuator: r.act,
 			gate: r.gate,
 			clear: (radio) => {
@@ -119,6 +124,26 @@ describe("a start under steer", () => {
 		expect(s.writes("wlan1")).toEqual(["bssid"]);
 		expect(s.writes("wlan0")).toEqual(["fence"]);
 		expect(s.r.lock("wlan1")).toBeNull();
+		expect(s.closed()).toBeNull();
+	});
+
+	test("a radio that cannot be locked gets nothing and holds nothing up (G40)", async () => {
+		const s = start(await readyToMove());
+		s.patched.set("wlan0", false);
+		await s.run(2_000);
+		expect(s.writes("wlan0")).toEqual([]);
+		expect(s.closed()).toBeNull();
+	});
+
+	test("a radio whose answer is not known gets nothing and holds it up", async () => {
+		const s = start(await readyToMove());
+		s.patched.set("wlan0", null);
+		await s.run(2_000);
+		expect(s.writes("wlan0")).toEqual([]);
+		expect(s.closed()).toBe("restart");
+		s.patched.set("wlan0", true);
+		await s.run(2_000);
+		expect(s.writes("wlan0")).toEqual(["fence"]);
 		expect(s.closed()).toBeNull();
 	});
 

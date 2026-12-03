@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { variant } from "@ceralive/modem-control/transport";
 
 import {
@@ -333,7 +333,7 @@ describe("why nothing is moved", () => {
 
 	test("the probe is asked again until it is answered, and then not any more", async () => {
 		const b = start();
-		b.nm.refuse = (c) => c.member === "Reapply" && c.path === b.r0.path;
+		b.nm.refuse = (c) => c.member === "Reapply" && c.path !== b.counter.path;
 		await b.run(2_000);
 		expect(b.status.waiting).toBe("no-actuator");
 		b.nm.refuse = null;
@@ -344,6 +344,42 @@ describe("why nothing is moved", () => {
 		expect(
 			b.nm.reapplies.filter((r) => r.outcome.includes("Version")),
 		).toHaveLength(probes.length);
+	});
+
+	test("one radio's yes says nothing about the other (G40)", async () => {
+		const b = start();
+		b.nm.stock.add(b.r1.path);
+		await b.run(8_000);
+		expect(b.status.waiting).toBeNull();
+		expect(radioOf(b.status, "wlan0")?.unsteerable).toBeNull();
+		expect(radioOf(b.status, "wlan1")?.unsteerable).toBe("no-actuator");
+		expect(b.sent.filter((s) => s.startsWith("split"))).toEqual([]);
+		expect(b.lock("wlan1")).toBeNull();
+		// Every request there was the probe.
+		expect(
+			b.nm.calls.filter((c) => c.member === "Reapply" && c.path === b.r1.path),
+		).toHaveLength(1);
+		// And it is asked again by itself.
+		b.nm.stock.clear();
+		await b.run(20_000);
+		expect(radioOf(b.status, "wlan1")?.unsteerable).toBeNull();
+		expect(b.sent).toContain("split move");
+	});
+
+	test("a radio that does not answer holds the start up, and gets nothing else", async () => {
+		const b = start();
+		b.nm.linkLoss(b.r1);
+		await b.run(8_000);
+		expect(b.status.waiting).toBe("restart");
+		expect(b.status.waitingFor).toBe(radioOf(b.status, "wlan1")?.id ?? "");
+		expect(b.sent).toEqual([]);
+		expect(
+			b.nm.calls.filter((c) => c.member === "Reapply" && c.path === b.r1.path),
+		).toEqual([]);
+		b.nm.selfRoam(b.r1, O);
+		await b.run(20_000);
+		expect(b.status.waiting).toBeNull();
+		expect(b.sent).toEqual(["split lock", "split move"]);
 	});
 
 	test("a build that is not qualified, and no counter connection (G50)", async () => {
@@ -551,7 +587,13 @@ describe("why nothing is moved", () => {
 
 	test("one radio's lost link is waited for before the other is moved (G51)", async () => {
 		const b = start();
-		b.nm.linkLoss(b.r0);
+		// Lost after it answered, before its first restart step.
+		const step = b.co.restart.step.bind(b.co.restart);
+		b.co.restart.step = () => {
+			b.nm.linkLoss(b.r0);
+			b.co.restart.step = step;
+			return step();
+		};
 		await b.run(8_000);
 		expect(b.status).toMatchObject({
 			waiting: "roam-pending",
@@ -1104,6 +1146,35 @@ describe("starting and stopping", () => {
 		// Judged first, it would have been marked and never cleared.
 		expect(b.sent).toContain("restart clear");
 		expect(b.lock("wlan1")).toBeNull();
+	});
+
+	test("what an earlier backend left waits for the restart steps (G35)", async () => {
+		const a = await split();
+		const b = keep(new Box(O, O, a));
+		const step = spyOn(b.co.sweep, "step");
+		const closed = b.co.restart.closed.bind(b.co.restart);
+		b.co.restart.closed = () => closed() ?? { radio: null, why: "restart" };
+		await b.run(8_000);
+		expect(step).not.toHaveBeenCalled();
+		b.co.restart.closed = closed;
+		// However long that took, it has its two minutes from then.
+		await b.run(2_000);
+		expect(step).toHaveBeenCalled();
+		expect(b.co.sweep.passed).toBe(true);
+	});
+
+	test("what an earlier backend left waits for a roam that is still to come", async () => {
+		const a = await split();
+		const b = keep(new Box(O, O, a));
+		const step = spyOn(b.co.sweep, "step");
+		let awaiting = true;
+		Object.defineProperty(b.co.gate, "awaiting", { get: () => awaiting });
+		await b.run(8_000);
+		expect(b.co.restart.closed()).toBeNull();
+		expect(step).not.toHaveBeenCalled();
+		awaiting = false;
+		await b.run(2_000);
+		expect(b.co.sweep.passed).toBe(true);
 	});
 
 	test("without steering, what an earlier backend left is taken off and no more", async () => {

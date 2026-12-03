@@ -9,7 +9,7 @@
  */
 
 import { owns, parseOwned } from "./actuator-rules.ts";
-import type { NmActuator } from "./nm-actuator.ts";
+import type { NmActuator, Station } from "./nm-actuator.ts";
 import type { RunnerRadio, SteerRunner } from "./steer-runner.ts";
 
 /** An attempt in flight ends within 35 s (a pre-shared key), and 5 s more. */
@@ -142,6 +142,8 @@ export interface SweepDeps {
 	readonly actuator: Look & Pick<NmActuator, "instance" | "qualification">;
 	/** Every activated Wi-Fi radio of the box now; null when unreadable. */
 	readonly radios: () => Promise<readonly RunnerRadio[] | null>;
+	/** NetworkManager lets this radio be locked. */
+	readonly patched: (radio: string, s: Station) => Promise<boolean>;
 	/** Clear a lock of ours as a repair; why nothing was sent, or null. */
 	readonly clear: (
 		radio: RunnerRadio,
@@ -150,10 +152,10 @@ export interface SweepDeps {
 	readonly now: () => number;
 }
 
-/** For two minutes after a start, at every level. */
+/** For two minutes from its first turn, at every level. */
 export class SteerSweep {
-	private readonly startMs: number;
-	private dueMs: number;
+	private startMs: number | null = null;
+	private dueMs = 0;
 	private reading = false;
 	private readonly waiting = new Map<string, string>();
 	/** Why it does not run, or null. */
@@ -161,13 +163,11 @@ export class SteerSweep {
 	/** The radios have been read once. */
 	passed = false;
 
-	constructor(private readonly deps: SweepDeps) {
-		this.startMs = deps.now();
-		this.dueMs = this.startMs;
-	}
+	constructor(private readonly deps: SweepDeps) {}
 
 	get over(): boolean {
-		return this.dueMs > this.startMs + SWEEP_FOR_MS;
+		const { startMs } = this;
+		return startMs !== null && this.deps.now() > startMs + SWEEP_FOR_MS;
 	}
 
 	/** What an earlier backend left and is still there. */
@@ -177,6 +177,7 @@ export class SteerSweep {
 
 	async step(): Promise<void> {
 		const now = this.deps.now();
+		this.startMs ??= now;
 		if (this.reading || this.over || now < this.dueMs) return;
 		this.reading = true;
 		try {
@@ -191,7 +192,7 @@ export class SteerSweep {
 	}
 
 	private async pass(): Promise<void> {
-		const { actuator, clear } = this.deps;
+		const { actuator, clear, patched } = this.deps;
 		const q = await actuator.qualification();
 		this.why = !q.qualified
 			? "nm-unqualified"
@@ -211,7 +212,13 @@ export class SteerSweep {
 				this.waiting.delete(radio.id);
 				continue;
 			}
-			this.waiting.set(radio.id, (await clear(radio, radios)) ?? "open");
+			const bound = await actuator.bind(radio.identity);
+			this.waiting.set(
+				radio.id,
+				bound.ok && (await patched(radio.id, bound.value))
+					? ((await clear(radio, radios)) ?? "open")
+					: "no-actuator",
+			);
 		}
 		this.passed = true;
 	}
