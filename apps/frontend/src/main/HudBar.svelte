@@ -21,6 +21,7 @@ import BufferingIndicator from '$lib/components/custom/BufferingIndicator.svelte
 import CarryingStatus from '$lib/components/custom/CarryingStatus.svelte';
 import LinkBadge from '$lib/components/custom/LinkBadge.svelte';
 import LinkIndicator from '$lib/components/custom/LinkIndicator.svelte';
+import LinkStandbyBadge from '$lib/components/custom/LinkStandbyBadge.svelte';
 import * as Popover from '$lib/components/ui/popover';
 import * as Sheet from '$lib/components/ui/sheet';
 import { getStalenessState, type StalenessState } from '$lib/helpers/staleness';
@@ -249,7 +250,8 @@ const socTempLabel = $derived(
 );
 function linkLabel(link: LinkSignal): string {
 	const sig = link.signal != null ? `${Math.round(link.signal)}%` : m["hud.noData"]();
-	return `${m["hud.network"]()} L${link.linkIndex + 1}: ${sig}${staleSuffix(link.isStale)}`;
+	const standby = link.isStandby ? `, ${m["network.view.standby"]()}` : '';
+	return `${m["hud.network"]()} L${link.linkIndex + 1}: ${sig}${standby}${staleSuffix(link.isStale)}`;
 }
 
 // Critical-transition announcer (separate from the continuous summary above): a
@@ -719,7 +721,13 @@ $effect(() => {
 								<span class="min-w-0 font-medium" style:overflow-wrap="anywhere">{link.label}</span>
 							</span>
 							<span class="flex shrink-0 items-center gap-3">
-								<Badge variant="speed" kbps={link.throughputKbps} stale={link.isStale} />
+								<!-- A link the sender keeps in reserve moves only keepalives and ACKs, so
+								     its rate rounds to "0 kbps"; say what it is doing instead. -->
+								{#if link.isStandby}
+									<LinkStandbyBadge iface={link.id} />
+								{:else}
+									<Badge variant="speed" kbps={link.throughputKbps} stale={link.isStale} />
+								{/if}
 								{#if link.type !== 'ethernet'}
 									{#if link.signal != null}
 										<span class="font-mono text-xs tabular-nums" style:color={linkColor(link)}>
