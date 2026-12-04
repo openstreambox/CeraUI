@@ -54,14 +54,26 @@ import { AUDIO_SOURCE_AUTO } from "@ceraui/rpc/schemas";
 import type { RuntimeConfig } from "../../helpers/config-schemas.ts";
 import { getConfig } from "../config.ts";
 import { broadcastMsg } from "../ui/websocket-server.ts";
-import { getAudioCaptureCardIds, getAudioDevices } from "./audio.ts";
+import {
+	getAudioCaptureCardIds,
+	getAudioCardAliases,
+	getAudioDevices,
+} from "./audio.ts";
+import {
+	type CardAliases,
+	engineAudioDeviceForCard,
+} from "./audio-card-vocabulary.ts";
 import type { EngineAudioDevice } from "./audio-naming.ts";
 import { getLastCapabilities } from "./capabilities.ts";
 import {
 	resetCapturePresence,
 	resolveSelectedSourceWithGrace,
 } from "./capture-presence.ts";
-import { getEngineAudioDevices, getSourcesMessage } from "./sources.ts";
+import {
+	getEngineAudioDevices,
+	getObservedEngineAudioDevices,
+	getSourcesMessage,
+} from "./sources.ts";
 import { getIsStreaming } from "./streaming.ts";
 
 // ─── Resolver contract ───────────────────────────────────────────────────────
@@ -98,7 +110,11 @@ import { getIsStreaming } from "./streaming.ts";
  * board reporting more than one resolves deterministically and a vendor-6.1
  * board behaves byte-identically to before this list existed.
  */
-const HDMI_CARD_IDS: readonly string[] = ["rockchiphdmiin", "hdmirx", "HDMIIN"];
+export const HDMI_CARD_IDS: readonly string[] = [
+	"rockchiphdmiin",
+	"hdmirx",
+	"HDMIIN",
+];
 
 /** The ALSA card id rule 4 keys off (the resolver's contract). */
 const CAMLINK_CARD_ID = "C4K";
@@ -152,6 +168,13 @@ export interface ResolveAutoAsrcInput {
 	 * evidence — the rules bind exactly as they did before this gate existed.
 	 */
 	captureCapableCardIds?: ReadonlySet<string>;
+	/**
+	 * CeraUI's card ids (kernel ids) that the engine's `list-devices` names,
+	 * joined through the alias index ({@link engineListedCardIdsOf}), or
+	 * `undefined` when the engine has given no evidence. FAIL-OPEN like
+	 * `captureCapableCardIds`.
+	 */
+	engineListedCardIds?: ReadonlySet<string> | undefined;
 }
 
 /**
@@ -275,6 +298,50 @@ function noCaptureAudio(): AutoAsrcResolution {
 	};
 }
 
+/**
+ * Has the engine left this card out of its device list? An unasked question has not.
+ *
+ * The kernel can list a capture PCM the engine still cannot open. On the RK3588
+ * HDMI-RX under a mainline kernel, WirePlumber probes the card while the receiver
+ * has no link yet, parks it with only the `off` and `pro-audio` profiles, and
+ * never probes it again, so `list-devices` omits `hw:CARD=HDMIIN` although
+ * `pcmC3D0c` exists. Binding it made the engine refuse every Auto start with
+ * `audio-device-unavailable`. Rule 5 asks the same question implicitly.
+ */
+function absentFromEngine(
+	cardId: string,
+	engineListedCardIds: ReadonlySet<string> | undefined,
+): boolean {
+	if (engineListedCardIds === undefined) return false;
+	return !engineListedCardIds.has(cardId);
+}
+
+/**
+ * Which of CeraUI's cards (kernel card ids) the engine's audio list names, joined
+ * through the board's alias index, because the PipeWire arm names a card by its
+ * PCM id (`audio-card-vocabulary.ts`). `undefined` means no evidence: the engine
+ * has not answered for the current card scan, or it answered with rows that carry
+ * no `alsa_card_id` (an engine without the join key). An answered EMPTY list is
+ * evidence: the engine lists none of the cards.
+ */
+export function engineListedCardIdsOf(
+	cardIds: Iterable<string>,
+	engineAudio: readonly EngineAudioDevice[] | undefined,
+	aliases: CardAliases,
+): ReadonlySet<string> | undefined {
+	if (engineAudio === undefined) return undefined;
+	const keyed = engineAudio.filter(
+		(entry) => entry.alsa_card_id !== undefined && entry.alsa_card_id !== "",
+	);
+	if (engineAudio.length > 0 && keyed.length === 0) return undefined;
+	const ids = new Set<string>();
+	for (const cardId of cardIds) {
+		if (engineAudioDeviceForCard(cardId, keyed, aliases) !== undefined)
+			ids.add(cardId);
+	}
+	return ids;
+}
+
 /** Has the scan PROVEN this card cannot capture? An unasked question has not. */
 function provenIncapableOfCapture(
 	cardId: string,
@@ -291,7 +358,9 @@ function provenIncapableOfCapture(
  *   1. network origin + embedded cap → embedded (engine omits `audio.device`).
  *   2. network w/o cap, OR the virtual (test-pattern) source → pipeline default.
  *   3. HDMI capture → the HDMI-RX audio card, when it is enumerated, under
- *      whichever of its kernel-track spellings this board reports.
+ *      whichever of its kernel-track spellings this board reports; video-only
+ *      (`no-capture-audio`) when that card cannot capture or the engine does
+ *      not list it.
  *   4. Cam Link capture → the `C4K` card, when it is enumerated.
  *   5. USB/UVC capture → the camera's OWN audio, identified by `physical_group_id`
  *      equality (cerastream ADR-0008), and NOTHING else:
@@ -318,6 +387,7 @@ export function resolveAutoAsrc(
 		engineAudio,
 		networkEmbeddedAudio,
 		captureCapableCardIds,
+		engineListedCardIds,
 	} = input;
 
 	// Rule 1 — a network source whose muxed audio the engine can route itself.
@@ -339,7 +409,10 @@ export function resolveAutoAsrc(
 		if (source.kind === "hdmi") {
 			const hdmi = findEnumeratedCard(audioDevices, HDMI_CARD_IDS);
 			if (hdmi !== undefined) {
-				if (provenIncapableOfCapture(hdmi.cardId, captureCapableCardIds)) {
+				if (
+					provenIncapableOfCapture(hdmi.cardId, captureCapableCardIds) ||
+					absentFromEngine(hdmi.cardId, engineListedCardIds)
+				) {
 					return noCaptureAudio();
 				}
 				return { asrcKey: hdmi.asrcKey, cardId: hdmi.cardId, reason: "hdmi" };
@@ -443,12 +516,18 @@ export function resolveAutoAsrcFromLiveState(
 ): AutoAsrcResolution {
 	const sources = getSourcesMessage().sources;
 	const source = resolveSelectedSourceWithGrace(sourceId, sources);
+	const audioDevices = getAudioDevices();
 	return resolveAutoAsrc({
 		source,
-		audioDevices: getAudioDevices(),
+		audioDevices,
 		engineAudio: getEngineAudioDevices(),
 		networkEmbeddedAudio: getLastCapabilities()?.network_embedded_audio,
 		captureCapableCardIds: getAudioCaptureCardIds(),
+		engineListedCardIds: engineListedCardIdsOf(
+			Object.values(audioDevices),
+			getObservedEngineAudioDevices(),
+			getAudioCardAliases(),
+		),
 	});
 }
 
