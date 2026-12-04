@@ -161,7 +161,7 @@ async function openNetwork(page: Page, locale: string, throughput = 0, collision
 	await expect(page.getByTestId('bluetooth-device')).toBeVisible();
 	await expect(page.getByText(HOTSPOT_SSID).first()).toBeVisible();
 	await expect(page.getByTestId('sharing-uplinks')).toBeVisible();
-	await expect(page.getByText(UPLINK_NAME)).toBeVisible();
+	await expect(page.getByTestId('sharing-uplinks').getByText(UPLINK_NAME)).toBeVisible();
 	await page.evaluate(() => document.fonts.ready.then(() => undefined));
 }
 
@@ -173,7 +173,8 @@ async function atWidth(page: Page, width: number, height = 800): Promise<void> {
 		await Promise.all(
 			document
 				.getAnimations()
-				.filter((a) => a instanceof CSSTransition)
+				// A transition inside a closed <details> never runs: Chromium skips rendering there.
+				.filter((a) => a instanceof CSSTransition && (a.effect as KeyframeEffect | null)?.target?.checkVisibility() !== false)
 				.map((a) => a.finished.catch(() => undefined)),
 		);
 	});
@@ -431,6 +432,8 @@ test('German totals and controls stay inside their cards with real throughput', 
 });
 
 test('names stay whole across the destination at 320 and 390 px', async ({ authedPage: page }) => {
+	// Six locales, each a reload and two widths: close to the default 30 s on its own.
+	test.setTimeout(60_000);
 	const violations: string[] = [];
 	for (const locale of ['en', 'de', 'ar', 'fr', 'pt-BR', 'ja']) {
 		await openNetwork(page, locale);
