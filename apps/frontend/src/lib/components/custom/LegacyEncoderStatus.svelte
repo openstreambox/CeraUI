@@ -101,6 +101,14 @@
   rows share this widget's renderer because the wire shape is the same union, but
   they are a separate CLAIM under their own heading — and the two inline hosts
   must keep rendering identically whether or not the device reported any.
+
+  SIDE BY SIDE WHEN THE BAND IS WIDE. Stacked under the encoder list, the decode
+  list cost the Device Health panel ~100px and made it scroll on the 1024x600
+  kiosk, where it must not. When the panel is wide enough for two core lists,
+  the two wells sit in two columns: "Decoder cores" joins the header line, and
+  the header aside (the engine revision) moves to the far end of that line, where
+  it sat before. The note spans both columns below. A narrow panel keeps the
+  stacked order unchanged.
 -->
 <script lang="ts">
 import { m } from '@ceraui/i18n/svelte';
@@ -244,6 +252,25 @@ const decoderCores = $derived.by(() => {
 	if (!showDecoders) return null;
 	const rows = reading.decodeCores;
 	return rows === undefined || rows.length === 0 ? null : rows;
+});
+
+/**
+ * Two columns of core rows need about 264px each: pip, id, a 48px rail and the
+ * widest value word ("Nicht verfügbar"), or the decoder heading plus the engine
+ * label. The 1024x600 kiosk panel is ~632px wide; a phone stays stacked.
+ */
+const SIDE_BY_SIDE_MIN_PX = 544;
+let root = $state<HTMLElement>();
+let bandWidth = $state(0);
+const sideBySide = $derived(!inline && decoderCores !== null && bandWidth >= SIDE_BY_SIDE_MIN_PX);
+// Measured only where a second list exists; the inline hosts never pay for it.
+$effect(() => {
+	if (inline || decoderCores === null || root === undefined || typeof ResizeObserver === 'undefined') return;
+	const observer = new ResizeObserver(([entry]) => {
+		if (entry) bandWidth = entry.contentRect.width;
+	});
+	observer.observe(root);
+	return () => observer.disconnect();
 });
 </script>
 
@@ -398,14 +425,16 @@ const decoderCores = $derived.by(() => {
 {/snippet}
 
 <div
+	bind:this={root}
 	class={cn(
 		'min-w-0',
-		inline ? 'space-y-1.5' : 'space-y-2.5',
+		inline ? 'space-y-1.5' : sideBySide ? 'grid grid-cols-2 gap-x-4 gap-y-2.5' : 'space-y-2.5',
 		!inline && !compact && 'bg-card rounded-xl border p-3.5',
 	)}
 	data-banded={banded ? 'true' : undefined}
 	data-core-count={reading.cores.length}
 	data-density={density}
+	data-layout={decoderCores === null ? undefined : sideBySide ? 'side-by-side' : 'stacked'}
 	data-precision={precision}
 	data-testid="encoder-cores"
 >
@@ -416,7 +445,7 @@ const decoderCores = $derived.by(() => {
 		     scroll. `gap-x-3` rather than `justify-between`, with the chip carrying
 		     its own `ms-auto`: the words that belong together pack left and only
 		     the chip is pushed out. -->
-		<div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+		<div class={cn('flex flex-wrap items-baseline gap-x-3 gap-y-1', sideBySide && 'col-start-1 row-start-1 min-w-0')}>
 			<h3 class="text-muted-foreground min-w-0 shrink-0 text-xs font-medium">
 				{m["settings.deviceHealth.cores.title"]()}
 			</h3>
@@ -424,7 +453,9 @@ const decoderCores = $derived.by(() => {
 			{#if reading.simulated}
 				{@render simulatedPill(false)}
 			{/if}
-			{@render headerAside?.()}
+			{#if !sideBySide}
+				{@render headerAside?.()}
+			{/if}
 		</div>
 	{/if}
 
@@ -440,7 +471,7 @@ const decoderCores = $derived.by(() => {
 			{@render verdict()}
 		{:else}
 			<div
-				class="bg-muted/50 text-muted-foreground rounded-lg px-3 py-2.5"
+				class={cn('bg-muted/50 text-muted-foreground rounded-lg px-3 py-2.5', sideBySide && 'col-start-1 row-start-2')}
 				data-testid="encoder-cores-not-instrumented"
 			>
 				<p class="text-xs leading-relaxed">{m["settings.deviceHealth.cores.notInstrumented"]()}</p>
@@ -487,10 +518,13 @@ const decoderCores = $derived.by(() => {
 			</div>
 		</div>
 	{:else}
-		<div class={cn(WELL, 'bg-muted/40')}>
+		<div class={cn(WELL, 'bg-muted/40', sideBySide && 'col-start-1 row-start-2')}>
 			{@render coreRows(reading.cores, 'encoder')}
 		</div>
-		<p class="text-muted-foreground/80 text-[11px] leading-relaxed" data-testid="encoder-cores-note">
+		<p
+			class={cn('text-muted-foreground/80 text-[11px] leading-relaxed', sideBySide && 'col-span-2 row-start-3')}
+			data-testid="encoder-cores-note"
+		>
 			{precision === 'percent' ? m["settings.deviceHealth.cores.percentNote"]() : m["settings.deviceHealth.cores.binaryNote"]()}
 		</p>
 	{/if}
@@ -501,10 +535,28 @@ const decoderCores = $derived.by(() => {
 	     encode probe finds nothing. Same row renderer, same three vocabularies:
 	     the wire shape is identical to the encode rows by construction. -->
 	{#if decoderCores !== null}
-		<section class="space-y-2.5" data-decoder-count={decoderCores.length} data-testid="decoder-cores">
-			<h3 class="text-muted-foreground min-w-0 text-xs font-medium">
-				{m["settings.deviceHealth.cores.decodeTitle"]()}
-			</h3>
+		<section
+			class={cn(
+				sideBySide ? 'col-start-2 row-span-2 row-start-1 grid min-w-0 grid-rows-subgrid' : 'space-y-2.5',
+			)}
+			data-decoder-count={decoderCores.length}
+			data-testid="decoder-cores"
+		>
+			{#if sideBySide}
+				<!-- The zero-width strut is set like the verdict, so this heading shares
+				     the encoder heading's baseline across the two columns. -->
+				<div class="flex min-w-0 items-baseline">
+					<span aria-hidden="true" class="w-0 text-sm font-semibold">&#8203;</span>
+					<h3 class="text-muted-foreground me-3 min-w-0 shrink-0 text-xs font-medium">
+						{m["settings.deviceHealth.cores.decodeTitle"]()}
+					</h3>
+					{@render headerAside?.()}
+				</div>
+			{:else}
+				<h3 class="text-muted-foreground min-w-0 text-xs font-medium">
+					{m["settings.deviceHealth.cores.decodeTitle"]()}
+				</h3>
+			{/if}
 			<div class={cn(WELL, 'bg-muted/40')}>
 				{@render coreRows(decoderCores, 'decoder')}
 			</div>

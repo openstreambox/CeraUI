@@ -253,4 +253,65 @@ test.describe("decoder cores — driven by a real encoder-load broadcast", () =>
 			)
 			.toBe(0);
 	});
+
+	test("encoder and decoder cores fit the 1024x600 kiosk without scrolling", async ({
+		page,
+	}) => {
+		await page.setViewportSize({ width: 1024, height: 600 });
+		await openDeviceHealth(page);
+		const panel = page.getByTestId("device-health");
+
+		// A build string longer than the header has room for: the chip must
+		// shorten rather than push the header onto a second line.
+		await push({ revisions: { cerastream: "2026.11.4-rc.3+g8a8ab518d4f2c0e1" } });
+		await expect
+			.poll(
+				async () => {
+					await push({ "encoder-load": ENCODER_LOAD_WITH_DECODE });
+					return panel.getByTestId("decoder-core-rkvdec1").count();
+				},
+				{ timeout: 10_000, message: "decoder rows should render" },
+			)
+			.toBe(1);
+		await expect(panel.getByTestId("device-health-engine-revision")).toBeVisible();
+
+		const geometry = await panel.evaluate((body) => {
+			const scroller = body.closest<HTMLElement>(".overflow-y-auto");
+			if (!scroller) throw new Error("device-health has no scroll container");
+			const box = scroller.getBoundingClientRect();
+			// Every core row, the note, the engine chip and the bands below them.
+			const facts = [
+				...body.querySelectorAll<HTMLElement>(
+					'[data-testid^="encoder-core-rkvenc"], [data-testid^="decoder-core-rkvdec"], [data-testid="encoder-cores-note"], [data-testid="device-health-engine-revision"], [data-testid="device-health-power"]',
+				),
+			];
+			return {
+				scrollHeight: scroller.scrollHeight,
+				clientHeight: scroller.clientHeight,
+				outside: facts
+					.filter((el) => {
+						const r = el.getBoundingClientRect();
+						return r.top < box.top - 0.5 || r.bottom > box.bottom + 0.5;
+					})
+					.map((el) => el.dataset.testid),
+			};
+		});
+		expect(
+			geometry.scrollHeight,
+			`Device Health scrolls on the 1024x600 kiosk: ${geometry.scrollHeight}px in ${geometry.clientHeight}px`,
+		).toBeLessThanOrEqual(geometry.clientHeight + 1);
+		expect(geometry.outside).toEqual([]);
+		await expect(panel.getByTestId("encoder-cores")).toHaveAttribute("data-layout", "side-by-side");
+
+		// A phone keeps the stacked order: decoder rows under the encoder rows.
+		await page.setViewportSize({ width: 390, height: 844 });
+		await expect(panel.getByTestId("encoder-cores")).toHaveAttribute("data-layout", "stacked");
+		const encoderBottom = await panel
+			.getByTestId("encoder-core-rkvenc1")
+			.evaluate((el) => el.getBoundingClientRect().bottom);
+		const decoderTop = await panel
+			.getByTestId("decoder-core-rkvdec0")
+			.evaluate((el) => el.getBoundingClientRect().top);
+		expect(decoderTop).toBeGreaterThan(encoderBottom);
+	});
 });
