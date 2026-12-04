@@ -74,6 +74,28 @@ function renderSection(
 	});
 }
 
+it("calmly states that this board has no updates offered", () => {
+	renderSection(details({ os: { boardNotOffered: true } }), "idle");
+	expect(
+		screen.getByTestId("update-system-board-not-offered").textContent,
+	).toContain("Updates aren't offered on this board yet");
+	expect(screen.queryByTestId("update-system-no-candidate")).toBeNull();
+});
+
+it("does not offer installation from stale candidate data on an unsupported board", () => {
+	renderSection(
+		details({
+			os: {
+				boardNotOffered: true,
+				candidate: { version: "2026.11.1", sizeBytes: 100 },
+			},
+		}),
+		"os-available",
+	);
+	expect(screen.queryByTestId("update-system-install")).toBeNull();
+	expect(screen.queryByTestId("update-system-candidate")).toBeNull();
+});
+
 afterEach(() => {
 	cleanup();
 });
@@ -107,6 +129,13 @@ describe("SystemSection — unknown is never a fact (C-M3)", () => {
 		expect(screen.queryByTestId("update-system-install")).toBeNull();
 		// Checking stays offered: the device decides whether it can.
 		expect(screen.getByTestId("update-system-check")).not.toBeNull();
+	});
+
+	it("names what its check covers: the package check runs first, then the image check", () => {
+		renderSection(undefined);
+		expect(screen.getByTestId("update-system-check").textContent?.trim()).toBe(
+			system.checkAll,
+		);
 	});
 
 	it("says a null running version could not be established, not that the image has none", () => {
