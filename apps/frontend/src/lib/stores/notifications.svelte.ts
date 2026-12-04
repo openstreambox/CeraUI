@@ -33,6 +33,7 @@
  * `duration` is seconds on the wire and is converted to milliseconds with
  * `* 1000` — never `* 2500`.
  */
+import { localizePowerText } from "@ceraui/i18n/formatters";
 import { m } from "@ceraui/i18n/svelte";
 import type {
 	Notification,
@@ -40,6 +41,10 @@ import type {
 	NotificationType,
 } from "@ceraui/rpc/schemas";
 
+import {
+	localizedStartFeatureList,
+	START_FEATURES_NOTICE_KEYS,
+} from "../streaming/start-feature-notice";
 import {
 	UPDATE_REFUSED_NOTICE_KEY,
 	updateRefusalReasonKey,
@@ -172,6 +177,21 @@ export function resolveNotificationText(
 	notification: Pick<Notification, "key" | "params" | "msg">,
 	translations: unknown,
 ): string {
+	if (notification.key === "notifications.power.status") {
+		return localizePowerText(notification.msg, (key, params) =>
+			lookupTranslation(translations, key)?.(params),
+		);
+	}
+	if (notification.key && START_FEATURES_NOTICE_KEYS.has(notification.key)) {
+		const features = localizedStartFeatureList(
+			notification.params?.features,
+			(key, params) => lookupTranslation(translations, key)?.(params),
+		);
+		const translate = lookupTranslation(translations, notification.key);
+		return features !== undefined && translate
+			? translate({ features })
+			: notification.msg;
+	}
 	if (notification.key) {
 		const translate = lookupTranslation(translations, notification.key);
 		if (translate)
