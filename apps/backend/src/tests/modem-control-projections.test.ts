@@ -52,6 +52,10 @@ const TRANSPORT_KEEP_ALLOWLIST = new Set([
 	"modules/modems/fcc-unlock.ts",
 	"modules/modems/five-g-apply.ts",
 	"modules/modems/five-g-preference.ts",
+	// KEEP, not MIGRATE: the read-only AT lease owns a serial transport on the
+	// port ModemManager released (the package ships `AtCommandSender` only as an
+	// interface) and reads ModemManager's port list to prove that release.
+	"modules/modems/free-at-port.ts",
 	"modules/modems/gps.ts",
 	"modules/modems/mmcli-location.ts",
 	"modules/modems/mmcli-sms.ts",
@@ -109,6 +113,10 @@ const TRANSPORT_KEEP_ALLOWLIST = new Set([
 	"modules/network/router-signal.ts",
 	"modules/network/router-subnet-hygiene.ts",
 	"modules/network/router-subnet-rollback.ts",
+	// NetworkManager and the Wi-Fi client only: the roaming actuator's own bus
+	// connection (the rules file imports its value types). No modem transport.
+	"modules/network/wifi-roaming/actuator-rules.ts",
+	"modules/network/wifi-roaming/nm-actuator.ts",
 ]);
 
 function stripComments(source: string): string {
