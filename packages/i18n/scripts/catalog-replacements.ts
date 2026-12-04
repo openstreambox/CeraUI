@@ -11,9 +11,11 @@
  * upstream changes.
  */
 
-import { isDeepStrictEqual } from "node:util";
-
 import type { Catalog, CatalogValue, ComplexMessage } from "./catalog-overlay.js";
+
+/** Equal including the order of branches, which the compiler keeps. */
+const sameMessage = (a: CatalogValue, b: CatalogValue) =>
+	JSON.stringify(a) === JSON.stringify(b);
 
 export const REPLACEMENTS_FILE = "messages-osb/replacements.json";
 
@@ -49,6 +51,18 @@ export function replacementStructureProblems(
 	parsed: Record<string, unknown>,
 	locales: readonly string[],
 ): string[] {
+	return checkReplacementStructure(parsed, locales).problems;
+}
+
+/**
+ * The well-formed entries of the file and the problems of the others, so the
+ * catalog checks still run on what is well formed.
+ */
+export function checkReplacementStructure(
+	parsed: Record<string, unknown>,
+	locales: readonly string[],
+): { replacements: Replacements; problems: string[] } {
+	const replacements: Replacements = {};
 	const problems: string[] = [];
 	for (const [key, entry] of Object.entries(parsed)) {
 		if (!isRecord(entry) || Object.keys(entry).length === 0) {
@@ -67,24 +81,40 @@ export function replacementStructureProblems(
 				problems.push(
 					`${key} [${locale}]: expected exactly "upstream" and "text", each a message`,
 				);
+			} else {
+				replacements[key] ??= {};
+				(replacements[key] as Record<string, Replacement>)[locale] = {
+					upstream: replacement.upstream,
+					text: replacement.text,
+				};
 			}
 		}
 	}
-	return problems;
+	return { replacements, problems };
 }
 
 /**
- * The arguments a pattern uses, sorted and without repeats. The message format
- * has no nested arguments (plurals and selects are `match` branches), so an
- * argument that contains another brace is returned as `null`.
+ * The arguments a pattern uses, as written, sorted and without repeats. The
+ * compiler reads an argument verbatim, so `{ name }` is not `{name}`. The
+ * message format has no nested arguments (plurals and selects are `match`
+ * branches), so an unbalanced or nested brace returns `null`.
  */
 export function patternArguments(pattern: string): string[] | null {
-	const bare = pattern.replace(/\\./gs, "");
-	const names = [...bare.matchAll(/\{([^{}]*)\}/g)].map(([, name = ""]) =>
-		name.trim().replace(/\s+/g, " "),
-	);
-	if (/[{}]/.test(bare.replace(/\{[^{}]*\}/g, ""))) return null;
-	return [...new Set(names)].sort();
+	const names = new Set<string>();
+	let argument: string | null = null;
+	for (let i = 0; i < pattern.length; i++) {
+		const c = pattern[i];
+		if (argument !== null) {
+			if (c === "{") return null;
+			if (c === "}") {
+				names.add(argument);
+				argument = null;
+			} else argument += c;
+		} else if (c === "\\") i++;
+		else if (c === "{") argument = "";
+		else if (c === "}") return null;
+	}
+	return argument === null ? [...names].sort() : null;
 }
 
 function listDifference(
@@ -98,6 +128,19 @@ function listDifference(
 		...(missing.length > 0 ? [`${what} missing in ours: ${missing.join(", ")}`] : []),
 		...(added.length > 0 ? [`${what} only in ours: ${added.join(", ")}`] : []),
 	];
+}
+
+/** Like `listDifference`, and also refuses the same items in another order. */
+function orderedDifference(
+	what: string,
+	upstream: readonly string[],
+	text: readonly string[],
+): string[] {
+	const problems = listDifference(what, upstream, text);
+	if (problems.length === 0 && upstream.join("\u0000") !== text.join("\u0000")) {
+		return [`${what} in a different order than upstream's`];
+	}
+	return problems;
 }
 
 function patternDifference(where: string, upstream: string, text: string): string[] {
@@ -123,12 +166,12 @@ export function messageShapeDifference(
 	const [before]: [ComplexMessage] = upstream;
 	const [after]: [ComplexMessage] = text;
 	const problems = [
-		...listDifference("declarations", before.declarations, after.declarations),
-		...listDifference("selectors", before.selectors, after.selectors),
-		...listDifference("branches", Object.keys(before.match), Object.keys(after.match)),
+		...orderedDifference("declarations", before.declarations, after.declarations),
+		...orderedDifference("selectors", before.selectors, after.selectors),
+		...orderedDifference("branches", Object.keys(before.match), Object.keys(after.match)),
 	];
 	for (const [branch, pattern] of Object.entries(before.match)) {
-		const ours = after.match[branch];
+		const ours = Object.hasOwn(after.match, branch) ? after.match[branch] : undefined;
 		if (ours !== undefined) {
 			problems.push(...patternDifference(`branch ${branch}: `, pattern, ours));
 		}
@@ -162,7 +205,7 @@ export function replacementProblems(
 			);
 			continue;
 		}
-		if (!isDeepStrictEqual(current, upstream)) {
+		if (!sameMessage(current, upstream)) {
 			problems.push(
 				[
 					`${at}: upstream changed this text`,
@@ -175,7 +218,7 @@ export function replacementProblems(
 				].join("\n"),
 			);
 		}
-		if (isDeepStrictEqual(current, text)) {
+		if (sameMessage(current, text)) {
 			problems.push(`${at}: upstream now has our text; delete the entry`);
 			continue;
 		}

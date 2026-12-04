@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -58,12 +58,12 @@ describe("a replacement that fits", () => {
 		expect(applyReplacements(one, "fr", { a: "1" })).toEqual({ a: "1" });
 	});
 
-	test("accepts a plural with the same branches and arguments in any order", () => {
+	test("accepts a plural with new words and arguments in another place", () => {
 		const ours = links({
-			declarations: ["local countPlural = count: plural", "input count"],
-			match: { "countPlural=other": "Links: {count}", "countPlural=one": "Link: {count}" },
+			match: { "countPlural=one": "Link: {count}", "countPlural=other": "Links: {count}" },
 		});
 		expect(problems(LINKS, LINKS, ours)).toBe("");
+		expect(problems("{a} and {b}", "{a} and {b}", "{b}, then {a}, then {b}")).toBe("");
 	});
 });
 
@@ -105,6 +105,8 @@ describe("a replacement may change words only", () => {
 		["placeholder dropped", "Hi {name}", "Hi", "placeholders missing in ours: name"],
 		["placeholder added", "Hi", "Hi {name}", "placeholders only in ours: name"],
 		["placeholder renamed", "Hi {name}", "Hi {user}", "placeholders only in ours: user"],
+		["placeholder spaced", "Hi {name}", "Hi { name }", "placeholders only in ours:  name "],
+		["placeholder escaped", "Hi {name}", "Hi {na\\Xme}", "placeholders only in ours: na\\Xme"],
 		["nested argument", "Hi {name}", "{count, plural, one {{name}} other {}}", "nested braces"],
 		["unbalanced brace", "Hi {name}", "Hi {name", "unbalanced or nested braces"],
 		["plain text became a plural", "{count} links", LINKS, "one is a plain text"],
@@ -115,6 +117,30 @@ describe("a replacement may change words only", () => {
 			LINKS,
 			links({ declarations: [...LINKS[0].declarations, "input name"] }),
 			"declarations only in ours: input name",
+		],
+		[
+			"declarations reordered",
+			LINKS,
+			links({ declarations: [...LINKS[0].declarations].reverse() }),
+			"declarations in a different order than upstream's",
+		],
+		[
+			"selectors reordered",
+			links({ selectors: ["countPlural", "kind"] }),
+			links({ selectors: ["kind", "countPlural"] }),
+			"selectors in a different order than upstream's",
+		],
+		[
+			"branches reordered",
+			LINKS,
+			links({ match: { "countPlural=other": "{count} links", "countPlural=one": "{count} link" } }),
+			"branches in a different order than upstream's",
+		],
+		[
+			"a branch named like an object member",
+			links({ match: { ...LINKS[0].match, toString: "{count}" } }),
+			LINKS,
+			"branches missing in ours: toString",
 		],
 		["selector dropped", LINKS, links({ selectors: [] }), "selectors missing in ours: countPlural"],
 		["selector added", LINKS, links({ selectors: ["countPlural", "kind"] }), "selectors only in ours: kind"],
@@ -147,9 +173,16 @@ describe("a replacement may change words only", () => {
 		expect(problems(upstream, upstream, text)).toContain(expected);
 	});
 
-	test("reads arguments without regard to order, repeats or escapes", () => {
-		expect(patternArguments("{b} {a} { b }")).toEqual(["a", "b"]);
+	test("does not read an object member as our branch", () => {
+		const upstream = links({ match: { ...LINKS[0].match, toString: "{count}" } });
+		expect(messageShapeDifference(upstream, LINKS)).toEqual(["branches missing in ours: toString"]);
+	});
+
+	test("reads arguments as written, without regard to order or repeats", () => {
+		expect(patternArguments("{b} {a} {b}")).toEqual(["a", "b"]);
+		expect(patternArguments("{b} { b }")).toEqual([" b ", "b"]);
 		expect(patternArguments("\\{not\\} {yes}")).toEqual(["yes"]);
+		expect(patternArguments("{a\\}b}")).toBeNull();
 	});
 });
 
@@ -225,6 +258,38 @@ describe("the compiler", () => {
 			expect(output).toContain('"upstream": "Base",');
 			expect(output).toContain("base.label [fr]: placeholders only in ours: name");
 			expect(output).toContain("gone.label [es]: not in messages/es.json any more");
+			const checkout = join(root, "../..");
+			expect(existsSync(join(root, "src/paraglide"))).toBe(false);
+			expect(existsSync(join(checkout, ".build-cache"))).toBe(false);
+		});
+	});
+
+	test("reports a malformed entry together with the problems of the others", async () => {
+		await withCatalogs((root, compile) => {
+			write(root, {
+				"base.label": {
+					xx: { upstream: "Base", text: "B" },
+					de: { upstream: "Older", text: "Basis" },
+				},
+				"gone.label": { es: { upstream: "x", text: "y" } },
+			});
+			const output = compile().stderr.toString();
+			expect(output).toContain("replacements.json: 3 problem(s)");
+			expect(output).toContain("base.label [xx]: unknown locale");
+			expect(output).toContain("base.label [de]: upstream changed this text");
+			expect(output).toContain("gone.label [es]: not in messages/es.json any more");
+		});
+	});
+
+	test("refuses an argument the compiler would not fill", async () => {
+		await withCatalogs((root, compile) => {
+			for (const locale of ALL_LOCALES) {
+				writeFileSync(join(root, "messages", `${locale}.json`), '{"base.label":"Hi {name}"}');
+			}
+			write(root, { "base.label": { de: { upstream: "Hi {name}", text: "Hallo { name }" } } });
+			const result = compile();
+			expect(result.exitCode).not.toBe(0);
+			expect(result.stderr.toString()).toContain("base.label [de]: placeholders only in ours:  name ");
 		});
 	});
 

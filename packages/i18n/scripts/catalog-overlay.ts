@@ -7,7 +7,7 @@ import {
 	applyReplacements,
 	REPLACEMENTS_FILE,
 	replacementProblems,
-	replacementStructureProblems,
+	checkReplacementStructure,
 	type Replacements,
 } from "./catalog-replacements.js";
 
@@ -191,19 +191,24 @@ function failReplacements(problems: string[]): void {
 	);
 }
 
+function checkReplacements(): { replacements: Replacements; problems: string[] } {
+	const parsed = readObject(join(PACKAGE_ROOT, REPLACEMENTS_FILE), true);
+	return checkReplacementStructure(parsed, CATALOG_LOCALES);
+}
+
 /** The fork's recorded texts for upstream keys. */
 export function readReplacements(): Replacements {
-	const parsed = readObject(join(PACKAGE_ROOT, REPLACEMENTS_FILE), true);
-	failReplacements(replacementStructureProblems(parsed, CATALOG_LOCALES));
-	return parsed as Replacements;
+	const { replacements, problems } = checkReplacements();
+	failReplacements(problems);
+	return replacements;
 }
 
 /** Read the base catalog with its fork texts and optional fork additions, including schema metadata. */
 export function readMergedCatalog(locale: string): Catalog {
 	const base = readLayer("messages", locale);
 	const overlay = readLayer("messages-osb", locale);
-	const replacements = readReplacements();
-	failReplacements(replacementProblems(replacements, locale, base, overlay));
+	const { replacements, problems } = checkReplacements();
+	failReplacements([...problems, ...replacementProblems(replacements, locale, base, overlay)]);
 	const collisions = Object.keys(overlay).filter((key) => Object.hasOwn(base, key));
 	if (collisions.length > 0) {
 		throw new Error(
@@ -219,9 +224,10 @@ export function messageKeys(catalog: Catalog): string[] {
 
 /** Validate the full merged key set before giving any catalog to the compiler. */
 export function readMergedCatalogs(): Map<string, Catalog> {
-	const replacements = readReplacements();
-	failReplacements(
-		CATALOG_LOCALES.flatMap((locale) =>
+	const { replacements, problems } = checkReplacements();
+	failReplacements([
+		...problems,
+		...CATALOG_LOCALES.flatMap((locale) =>
 			replacementProblems(
 				replacements,
 				locale,
@@ -229,7 +235,7 @@ export function readMergedCatalogs(): Map<string, Catalog> {
 				readLayer("messages-osb", locale),
 			),
 		),
-	);
+	]);
 	const base = readMergedCatalog("en");
 	const baseKeys = new Set(messageKeys(base));
 	const catalogs = new Map<string, Catalog>([["en", base]]);

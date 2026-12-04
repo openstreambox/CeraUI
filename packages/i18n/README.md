@@ -351,8 +351,9 @@ text it replaces:
 ```
 
 A locale that is not listed keeps upstream's text. A replacement keeps the key's
-place in the catalog and changes words only: the plain or plural form,
-declarations, selectors, branches and placeholders stay as upstream has them.
+place in the catalog and changes words only. The plain or plural form, the
+declarations, selectors and branches in their order, and each placeholder as
+written stay as upstream has them.
 
 Generation fails, and lists every problem at once, when:
 
