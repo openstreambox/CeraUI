@@ -41,13 +41,17 @@ import {
 	type CloudProviderEndpoint,
 	type ProviderSelection,
 	type SubscriptionStatus,
+	subscriptionStatusSchema,
 } from "@ceraui/rpc/schemas";
-import WebSocket, { type RawData } from "ws";
+import type WebSocket from "ws";
+import type { RawData } from "ws";
 
 import { logger } from "../../helpers/logger.ts";
+import { openOutboundWebSocket } from "../../helpers/outbound-websocket.ts";
 import { ACTIVE_TO } from "../../helpers/shared.ts";
 import { getms } from "../../helpers/time.ts";
 import { extractMessage } from "../../helpers/types.ts";
+import { isDevelopment } from "../../mocks/mock-config.ts";
 import { shouldUseMocks } from "../../mocks/mock-service.ts";
 import { broadcastConfig } from "../../rpc/config-broadcast.ts";
 import { getConfig, saveConfig } from "../config.ts";
@@ -58,8 +62,12 @@ import {
 	verifyStubDeviceToken,
 } from "../pairing/device-token.ts";
 import { setup } from "../setup.ts";
-import { isRealDevice } from "../system/device-detection.ts";
+import { hasCapability } from "../system/board-capabilities.ts";
 import { addAuthedSocket } from "../ui/auth.ts";
+import {
+	getNotificationRelayRevision,
+	getNotificationRelaySnapshot,
+} from "../ui/notifications.ts";
 import { type StatusResponseMessage, sendInitialStatus } from "../ui/status.ts";
 import {
 	broadcastMsg,
@@ -71,16 +79,19 @@ import {
 	markConnectionActive,
 	setSocketSenderId,
 } from "../ui/websocket-server.ts";
+import { createNotificationPeerRelay } from "./notification-relay.ts";
 import {
 	buildRelaysMsg,
 	handleRemoteRelays,
 	updateCachedRelays,
 	type ValidateRemoteRelaysMessage,
 } from "./remote-relays.ts";
+
+let warnedProjectionDrop = false;
+
 import {
-	projectRemoteConfig,
-	projectRemoteStatus,
-	projectRemoteWifiFrame,
+	getRemoteProjectionDrops,
+	projectRemoteLegacyFrame,
 } from "./remote-status.ts";
 import { buildRemoteWsUrl } from "./remote-url.ts";
 
@@ -158,7 +169,7 @@ export type RemoteAuthDecision =
 	| { action: "force-repair"; reason: RemoteRepairReason };
 
 export type RemoteAuthDecisionOptions = {
-	readonly isRealDevice?: boolean;
+	readonly requireVerifiedControl?: boolean;
 };
 
 function shouldFailClosedRemoteAuth(
@@ -167,7 +178,7 @@ function shouldFailClosedRemoteAuth(
 	return (
 		isPasetoVerificationActive() ||
 		isProductionRuntime() ||
-		options.isRealDevice === true
+		options.requireVerifiedControl === true
 	);
 }
 
@@ -248,6 +259,11 @@ const remoteTimeout = 5000;
 const remoteConnectTimeout = 10000;
 
 let remoteWs: WebSocket | undefined;
+let authenticatedPowerPeer: WebSocket | undefined;
+
+export function isRemotePowerPeerAuthenticated(): boolean {
+	return remoteWs !== undefined && authenticatedPowerPeer === remoteWs;
+}
 let remoteStatusHandled = false;
 
 export function getRemoteWebSocket() {
@@ -263,8 +279,13 @@ function handleRemote(conn: WebSocket, msg: RemoteMessage) {
 					type,
 				);
 				if (value === true) {
+					authenticatedPowerPeer = conn;
 					addAuthedSocket(conn);
-					sendInitialStatus(conn, "legacy-remote");
+					sendInitialStatus(conn, {
+						notifications: false,
+						audience: "legacy-remote",
+					});
+					startRemoteNotifications();
 					broadcastMsgLocal(
 						"status",
 						{ remote: true } satisfies StatusResponseMessage,
@@ -323,12 +344,33 @@ function remoteRetry() {
 	remoteConnectTimer = setTimeout(remoteConnect, 1000);
 }
 
+let notificationTimer: ReturnType<typeof setInterval> | undefined;
+const notificationRelay = createNotificationPeerRelay(
+	"legacy",
+	getNotificationRelaySnapshot,
+	() => (remoteWs?.readyState === 1 ? remoteWs : undefined),
+	{ readRevision: getNotificationRelayRevision },
+);
+function startRemoteNotifications() {
+	clearInterval(notificationTimer);
+	notificationRelay.flush(true);
+	notificationTimer = setInterval(() => notificationRelay.flush(), 250);
+	notificationTimer.unref();
+}
+
+function stopRemoteNotifications() {
+	clearInterval(notificationTimer);
+	notificationTimer = undefined;
+}
+
 function remoteClose(conn: WebSocket) {
+	stopRemoteNotifications();
 	remoteRetry();
 
 	conn.removeListener("close", remoteClose);
 	conn.removeListener("message", (msg) => remoteHandleMsg(conn, msg));
 	remoteWs = undefined;
+	authenticatedPowerPeer = undefined;
 
 	if (!remoteStatusHandled) {
 		broadcastMsgLocal(
@@ -373,7 +415,17 @@ export function forceRepairMigration(reason: RemoteRepairReason): void {
 	broadcastConfig(config);
 }
 
+function isLoopbackHost(host: string | undefined): boolean {
+	return (
+		host === "localhost" ||
+		host === "::1" ||
+		host === "[::1]" ||
+		/^127(?:\.\d{1,3}){3}$/.test(host ?? "")
+	);
+}
+
 async function remoteConnect() {
+	stopRemoteNotifications();
 	if (remoteConnectTimer !== undefined) {
 		clearTimeout(remoteConnectTimer);
 		remoteConnectTimer = undefined;
@@ -391,6 +443,9 @@ async function remoteConnect() {
 				? "wss"
 				: "ws";
 	const endpointHost = setup.remote_endpoint_host ?? provider.host;
+	// Mocks hold a fake pairing key: never offer it to a real cloud endpoint, and
+	// dial at all only when the developer points remote at a loopback server.
+	if (isDevelopment() && !isLoopbackHost(setup.remote_endpoint_host)) return;
 	const endpointPath = setup.remote_endpoint_path ?? provider.path;
 	const protocolVersion = provider.protocolVersion ?? remoteProtocolVersion;
 
@@ -420,23 +475,56 @@ async function remoteConnect() {
 	const remoteWsUrl = buildRemoteWsUrl(protocol, host, endpointPath);
 
 	remoteStatusHandled = false;
-	remoteWs = new WebSocket(remoteWsUrl);
+	remoteWs = openOutboundWebSocket(remoteWsUrl);
 	// Local fan-out is already serialized. Keep this JSON-text boundary remote-only.
 	const send = remoteWs.send.bind(remoteWs);
 	remoteWs.send = (data, options?, cb?: (err?: Error) => void) => {
 		const frame: Record<string, unknown> = JSON.parse(String(data));
-		let projected =
-			frame.status === undefined
-				? frame
-				: {
-						...frame,
-						status: projectRemoteStatus(frame.status),
-					};
-		const config = projectRemoteConfig(frame.config);
-		if (config !== frame.config) projected = { ...projected, config };
-		const wifi = projectRemoteWifiFrame(frame.wifi);
-		if (wifi !== frame.wifi) projected = { ...projected, wifi };
-		const message = projected === frame ? data : JSON.stringify(projected);
+		// Encoder authentication is transport authentication, never a status DTO.
+		const auth = frame.remote;
+		const authPayload =
+			auth && typeof auth === "object" && "auth/encoder" in auth
+				? (auth as Record<string, unknown>)["auth/encoder"]
+				: undefined;
+		const authObject =
+			authPayload && typeof authPayload === "object"
+				? (authPayload as Record<string, unknown>)
+				: undefined;
+		const dropsBefore = getRemoteProjectionDrops();
+		const message =
+			authObject &&
+			typeof authObject.key === "string" &&
+			typeof authObject.version === "number"
+				? JSON.stringify({
+						remote: {
+							"auth/encoder": {
+								key: authObject.key,
+								version: authObject.version,
+								...(subscriptionStatusSchema.safeParse(authObject.sub_status)
+									.success
+									? { sub_status: authObject.sub_status }
+									: {}),
+							},
+						},
+					})
+				: JSON.stringify(
+						projectRemoteLegacyFrame(
+							frame,
+							`legacy:${protocol}://${endpointHost}${endpointPath}`,
+							setup.engine === "none",
+						),
+					);
+		if (getRemoteProjectionDrops() > dropsBefore && !warnedProjectionDrop) {
+			warnedProjectionDrop = true;
+			logger.warn(
+				"remote status payload rejected by projection; dropped payloads are counted",
+			);
+		}
+		if (message === "{}") {
+			if (typeof options === "function") options();
+			else cb?.();
+			return;
+		}
 		if (typeof options === "function") {
 			send(message, options);
 		} else {
@@ -458,12 +546,12 @@ async function remoteConnect() {
 		const config = getConfig();
 		if (!config.remote_key) return;
 
-		const realDevice = await isRealDevice();
+		const requireVerifiedControl = await hasCapability("device-control");
 		const decision = resolveRemoteAuthDecision(
 			config.remote_key,
 			protocolVersion,
 			Date.now(),
-			{ isRealDevice: realDevice },
+			{ requireVerifiedControl },
 		);
 		if (decision.action === "force-repair") {
 			forceRepairMigration(decision.reason);
