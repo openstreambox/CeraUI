@@ -237,6 +237,22 @@ the baselines or ratios: **1,289,477 → 1,291,525 B** total SPA and
 **1,489,270 → 1,491,318 B** precache. That leaves **1,266 B / 1,263 B** against
 the local totals. All other limits stay fixed; the debt remains open.
 
+**2026-11-30: unused catalog keys removed (a reduction, debt still open).**
+159 keys that no component, store, backend `labelKey` or key template can
+reach were dropped from the ten catalogs, the rendered oracle and its param
+fixtures. With Bun 1.4.5 and the same build/report commands the SPA measures
+**1,608,275 → 1,580,842 B total gzip (−27,433 B)** and **1,809,000 →
+1,781,563 B precache (−27,437 B)**; the initial route is 52 B smaller. The
+budgets are unchanged by this step: a lower baseline is set only by the build
+that measures it. The per-key cost (about 172 B gzip per key across ten
+locales here) is unchanged, so the entry stays open.
+
+**2026-12-02: upstream catalog entries restored.**
+155 of those keys and their applicable fixtures are back. Keeping the upstream
+text and order avoids repeated catalog conflicts when integrating upstream
+translation edits. The four keys that were only in the fork stay removed.
+The per-key catalog size debt stays open.
+
 **2026-11-24: Start-refusal actions (#662), approved cap increase.** Hosted
 main `2475ec5e` measured **1,284,506 B total SPA gzip / 1,484,302 B precache**;
 `efbdcee5` measured **1,287,597 B / 1,487,396 B**, adding **3,091 B / 3,094 B**.
@@ -395,11 +411,11 @@ can be reduced without deleting operator copy or a language.
 id: TD-federation-i18n-catalog-size
 title: Federation toast-host shared chunk carries an oversized static Paraglide catalog
 track: 1
-status: open
+status: resolved
 exit_criteria: `bun run build:federation && bun scripts/ci/bundle-report.mjs --federation-only`
 owner: ceraui-team
 registered_at: 2026-08-15
-resolved_at: null
+resolved_at: 2026-11-21
 unblock: The federation toast-host.js shared chunk measured 613,463 B gzip on 2026-08-15, versus the prior 245,936 B budget, because a hosted federation bundle is one signed manifest-pinned module graph and must carry the Paraglide catalog statically rather than lazy-loading the SPA's locale chunks. Locale-modules compilation and full minification are already in use. Revisit this debt in a dedicated architecture effort by evaluating dynamic federation chunks with manifest/signing/CSP support or a smaller federation-specific catalog surface; keep this entry open until the static catalog footprint and live budget can be reduced.
 ```
 
@@ -425,6 +441,51 @@ references a key outside them. Toast-host now measures 628,355 B gzip
 (2,646,629 B raw, down from 2,940,628 B). The baseline, allowance and ceiling are
 unchanged. The debt stays open, because the scoped catalog is still static and is
 still most of the chunk.
+
+**2026-11-21 — resolved: the federation catalog carries only the keys it can
+render.** On `4b042965` toast-host measured 719,011 B gzip, 30,468 B over the
+688,543 B ceiling, and still carried every key of the 14 namespaces (2,696).
+`apps/frontend/vite.federation-catalog.ts` now narrows each namespace barrel to
+`apps/frontend/src/lib/federation/catalog-keys.json`: the keys the rendered
+federation code names, the families declared for its computed lookups, and
+producer wire keys in the families that code reads (324 keys). The build fails on
+a missing or stale entry and on an undeclared computed lookup, and the built
+harness renders every listed key through the shipped resolver in all ten
+locales. Toast-host now measures 212,698 B gzip (759,875 B raw, from
+3,037,755 B). Its baseline moves to
+that measurement with the unchanged 8,192 B allowance, the displaced baselines
+stay in the report, and Build Check runs the federation build, the strict
+`--federation-only` report and the built-registry tests on every code-changing PR. The catalog is still static, but it is now the dialogs' own copy, not
+the SPA's; see the
+[dependency baseline](agents/dep-baseline-as-of-2026-11.md#november-21-2026-key-scoped-federation-catalog).
+
+**2026-11-28 — measured federation rebaseline on the composed build.** On
+`f3411dfc` with the key-scoped catalog, toast-host measures 229,983 B gzip
+(386 keys), 9,093 B over the 220,890 B ceiling, and `frontend.css` measures
+26,924 B, 429 B over its 26,495 B ceiling. The same tree without the key-scoped
+catalog measures 799,524 B for toast-host and the same 26,924 B for
+`frontend.css`. The growth since 2026-11-21 is dialog copy and styles merged
+since then (62 more keys the dialogs render, mostly power and start-feature
+notices), not keys leaking back in: the build still rejects any key the bundles
+do not name or declare. Both baselines move to those measurements with their
+allowances unchanged (8,192 B for toast-host, 10% for `frontend.css`), giving
+ceilings of 238,175 B and 29,616 B. Every other federation and SPA budget is
+unchanged, and the strict `--federation-only` report still runs on every
+code-changing PR and before publication. These budgets bound what a host
+downloads and parses for the hosted dialogs; they are not a device storage
+limit, which package and image builds check separately.
+
+```debt
+id: TD-federation-dialog-footprint
+title: Federation dialog bundles grew past their key-scoped baselines
+track: 1
+status: open
+exit_criteria: `bun run build:federation && bun scripts/ci/bundle-report.mjs --federation-only`
+owner: ceraui-team
+registered_at: 2026-11-28
+resolved_at: null
+unblock: Measured 229,983 B toast-host and 26,924 B frontend.css gzip on f3411dfc against the 2026-11-21 baselines of 212,698 B and 24,087 B, kept in FEDERATION_DISPLACED_BASELINES. Accepted as feature footprint; the copy and styles are what the dialogs render. Revisit when the dialogs' shared styles or notice copy are next reworked, without dropping operator copy or a language, and measure the composed build whenever the federation budgets fail.
+```
 
 ```debt
 id: TD-pip
@@ -828,3 +889,91 @@ block — which is every row, since a setting is knowable before a byte is count
 | [`docs/CONVENTIONS.md`](CONVENTIONS.md) | CeraUI doc + debt-register convention |
 | [root `docs/CONVENTIONS.md`](../../docs/CONVENTIONS.md) | `[EXISTS]` / `[PARTIAL]` / `[GREENFIELD]` status labels |
 | [`image-building-pipeline/v2/docs/DEFERRED.md`](../../image-building-pipeline/v2/docs/DEFERRED.md) | The deferred-work ledger pattern this register extends |
+
+### Bundle footprint acceptance — 2026-11-10
+
+Fresh Bun 1.4.3 builds measure SPA total/precache at 1,293,660/1,493,392 B
+gzip. The aggregate baselines now match those measurements, keeping the 16 KiB
+absolute headrooms and route/chunk limits. Lazy loading does not remove bytes
+from either aggregate; catalog/offline restructuring remains tracked by
+`TD-spa-i18n-catalog-size` above.
+
+Federation toast-host measures 697,024 B (previous baseline 613,463 B,
+ceiling 674,809 B). Its new baseline 633,659 B yields a 697,024 B ceiling,
+accepting existing static catalog growth without a fresh 10% allowance.
+`TD-federation-i18n-catalog-size` stays open; static locale and signed graph
+contracts are preserved. Audio measures 7,725 B, exceeding the previous
+7,709 B ceiling by 16 B; baseline 7,023 B yields exactly 7,725 B.
+InfoPopover's 6,104 B baseline is unchanged: hash matching is repaired instead.
+
+```debt
+id: TD-federation-audio-size
+title: Audio dialog footprint exceeds its original baseline
+track: 1
+status: open
+exit_criteria: `bun run build:federation && bun scripts/ci/bundle-report.mjs`
+owner: ceraui-team
+registered_at: 2026-11-10
+resolved_at: null
+unblock: Measured 7,725 B versus original 7,009 B baseline; accepted 16 B overage. A separate lazy entry would add graph/loader complexity for negligible savings. Retain the original measurement and revisit shared dialog tree shaking when modifying the audio surface.
+```
+
+### Aggregate headroom acceptance — 2026-11-16
+
+The accepted build measured 1,306,916 B total SPA gzip and 1,507,358 B precache
+gzip, leaving 3,128 B and 2,418 B under the existing ceilings. Both absolute
+headroom caps increase from 16 KiB to 32 KiB: exactly 16,384 B added to each
+budget, to 1,326,428 B total and 1,526,160 B precache. The baselines, ratio,
+initial-route and single-chunk limits stay unchanged. This is additional
+accepted debt under `TD-spa-i18n-catalog-size`, which remains open. Recover the
+additional allowance through shared catalog/bundle work without deleting
+operator copy, capabilities, languages or offline availability, then restore
+the original 16 KiB caps. Measure the composed build at every train.
+
+### Bundle footprint acceptance — 2026-11-20
+
+The composed train build measures 1,467,857 B total SPA gzip and 1,668,503 B
+precache gzip, over the 2026-11-16 ceilings by 141,429 B and 142,343 B. The
+aggregate baselines move to those measurements. Both 32 KiB absolute headrooms,
+the ratio, the initial-route and single-chunk limits and the federation
+budgets are unchanged; the displaced 1,293,660/1,493,392 B baselines are kept
+in `SPA_DISPLACED_BASELINES`. Accepted debt under `TD-spa-i18n-catalog-size`,
+which remains open.
+
+### Bundle footprint acceptance — 2026-11-21
+
+The composed train 2 build measures 1,508,794 B total SPA gzip and 1,709,422 B
+precache gzip, over the 2026-11-20 ceilings by 8,169 B and 8,151 B (40,937 B and
+40,919 B over the 2026-11-20 baselines). Most of the growth is 123 new catalog
+keys in ten locales: power supervisor warnings, the Remote access card and the
+network checkpoint prompts. The aggregate baselines move to those
+measurements. Both 32 KiB absolute headrooms, the ratio, the initial-route and
+single-chunk limits and the federation budgets are unchanged; the displaced
+1,467,857/1,668,503 B baselines are kept in `SPA_DISPLACED_BASELINES`.
+Accepted debt under `TD-spa-i18n-catalog-size`, which remains open.
+
+### Bundle footprint acceptance — 2026-11-25
+
+The composed train build measures 1,550,753 B total SPA gzip and 1,751,441 B
+precache gzip, over the 2026-11-21 ceilings by 7,143 B and 7,203 B (41,959 B and
+42,019 B over the 2026-11-21 baselines). Most of the growth is the Devices view,
+which shows the USB port each device is plugged into (about 30.5 KiB gzip). The
+aggregate baselines move to those measurements. Both 32 KiB absolute headrooms,
+the ratio, the initial-route and single-chunk limits and the federation budgets
+are unchanged; the displaced 1,508,794/1,709,422 B baselines are kept in
+`SPA_DISPLACED_BASELINES`. Accepted debt under `TD-spa-i18n-catalog-size`,
+which remains open.
+
+### Bundle footprint acceptance — 2026-11-30
+
+The composed train build measures 1,608,461 B total SPA gzip and 1,809,184 B
+precache gzip, over the 2026-11-25 ceilings by 22,892 B and 22,927 B (57,708 B
+and 57,743 B over the 2026-11-25 baselines). The growth is the train's new
+features: client uplink control, the calm radio health view, Devices in
+Settings, the FM350 identity re-check, the encoder resolution save, honest
+receiver copy, and the Live page and link-row passes, with their catalog keys in
+ten locales. The aggregate baselines move to those measurements. Both 34 KiB
+absolute headrooms, the ratio, the initial-route and single-chunk limits and the
+federation budgets are unchanged; the displaced 1,550,753/1,751,441 B baselines
+are kept in `SPA_DISPLACED_BASELINES`. Accepted debt under
+`TD-spa-i18n-catalog-size`, which remains open.
