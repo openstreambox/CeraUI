@@ -16,6 +16,8 @@
     along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+import { srtEncryptionUnavailable } from "@ceraui/rpc/schemas";
+
 // CerastreamBackend: the StreamingBackend implementation for the Rust `cerastream`
 // engine — the only engine CeraUI drives. Every operation is a structured
 // JSON-RPC call over cerastream's control socket (`@ceralive/cerastream`):
@@ -82,6 +84,7 @@ import {
 	DEFAULT_MIN_BITRATE,
 	DEFAULT_SRT_LATENCY,
 	type EventParams,
+	type GetCapabilitiesResult,
 	type ListDevicesParams,
 	type ListDevicesResult,
 	type ListSwitchTargetsResult,
@@ -126,9 +129,11 @@ import {
 } from "../ui/notifications.ts";
 import {
 	followLiveAudio,
+	pinLaunchedAudio,
 	pinnedLaunchedAudio,
 	readArmedStreamMarker,
 } from "./armed-stream-marker.ts";
+import { NO_AUDIO_ID, resolveAudioMode } from "./audio.ts";
 import {
 	audioInputEngineId,
 	effectiveAudioInputs,
@@ -139,6 +144,7 @@ import {
 	getCurrentCapabilities,
 	getLastCapabilities,
 	invalidateCapabilities,
+	readSessionCapabilities,
 	refreshCapabilitiesFromClient,
 } from "./capabilities.ts";
 import {
@@ -165,20 +171,38 @@ import {
 import {
 	classifyRuntimeState,
 	currentRuntimeObservationOwner,
+	currentRuntimeObservationSilence,
 	currentRuntimeObservationUncertainty,
 } from "./engine-runtime-observation.ts";
+import {
+	forgetEngineSchemaSkew,
+	observeEngineSchema,
+} from "./engine-schema-skew.ts";
 import {
 	createLaunchTransaction,
 	type LaunchTransaction,
 } from "./launch-transaction.ts";
+import { touchOtaStreamMarker } from "./ota-streaming-marker.ts";
 import { asRawRequestClient } from "./raw-request.ts";
 import {
 	classifyStartFailure,
 	StreamStartFailure,
+	typedStartFailure,
 } from "./start-failure-taxonomy.ts";
+import {
+	authorizeStartFeatures,
+	carriesGatedStartFields,
+	type DroppedStartFeature,
+	featuresLeftOutAtAssembly,
+} from "./start-feature-authorization.ts";
+import {
+	clearStartFeatureNotice,
+	postStartFeatureNotice,
+} from "./start-feature-notice.ts";
 import {
 	ENGINE_CLOSE_DEADLINE_MS,
 	ENGINE_STOP_REQUEST_DEADLINE_MS,
+	START_CAPABILITY_PREFLIGHT_DEADLINE_MS,
 } from "./start-lifecycle-timing.ts";
 import {
 	assertStreamLaunchOwnership,
@@ -225,6 +249,9 @@ export interface CerastreamBridge {
 		duration: number,
 		isPersistent: boolean,
 		isDismissable: boolean,
+		authedOnly?: boolean,
+		key?: string,
+		params?: Record<string, unknown>,
 	): void;
 	notificationExists(name: string): boolean;
 	removeNotification(name: string): void;
@@ -243,6 +270,11 @@ export interface CerastreamLogger {
 /** Injected collaborators; defaults wire the real CeraUI modules. */
 export interface CerastreamBackendDeps {
 	connect: (options?: ConnectOptions) => Promise<CerastreamClient>;
+	/**
+	 * Dates the stream's OTA marker right before a Start goes to the engine
+	 * that answered on this connection (`touchOtaStreamMarker`).
+	 */
+	touchStreamMarker: () => void;
 	connectOptions: ConnectOptions;
 	getConfig: () => RuntimeConfig;
 	saveConfig: () => void;
@@ -616,7 +648,7 @@ function defaultOnSessionConnectionLost(
 			// runtime state and is self-serialising, so a second loss cannot start
 			// a second one.
 			const { runStreamRestoration } = await import("./stream-restoration.ts");
-			if (current()) void runStreamRestoration();
+			if (current()) void runStreamRestoration({}, "engine_restart");
 		} catch (err) {
 			defaultLogger.error(
 				"cerastream: could not retire the session after a control-connection loss",
@@ -662,6 +694,9 @@ function defaultCerastreamBackendDeps(
 		cancelTimeout: (timer) => clearTimeout(timer),
 		onSessionConnectionLost,
 		onConfigChangePhase: defaultOnConfigChangePhase,
+		touchStreamMarker: () => {
+			touchOtaStreamMarker();
+		},
 		onEngineStatus: (event, current) => {
 			void import("./stream-session-orchestrator.ts")
 				.then(({ noteStreamSessionEngineStatus }) => {
@@ -707,6 +742,81 @@ function isZodLikeError(err: unknown): boolean {
 		err !== null &&
 		(err as { name?: string }).name === "ZodError"
 	);
+}
+
+/**
+ * Whether this binding can read every status the engine may send. An engine
+ * whose schema is newer than the binding's can add a value the binding's
+ * parser rejects, and the client drops such an event without a trace, so a
+ * running session would look silent. Unreadable versions count as newer.
+ */
+export function engineStatusIsReadable(engineSchema: string): boolean {
+	const parse = (version: string) => {
+		const parts = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
+		return parts === null ? undefined : parts.slice(1, 4).map(Number);
+	};
+	const engine = parse(engineSchema);
+	const binding = parse(SCHEMA_VERSION);
+	if (engine === undefined || binding === undefined) return false;
+	for (let at = 0; at < 3; at++) {
+		const [e = 0, b = 0] = [engine[at], binding[at]];
+		if (e !== b) return e < b;
+	}
+	return true;
+}
+
+/**
+ * What one request answered on the subscription's own connection after a
+ * silent window tells. "No callback" is not silence by itself: the connection
+ * may have dropped (the client tells pending requests, not subscriptions), or
+ * a status the engine sent in time may still sit unread behind a timer that
+ * fired during an event-loop stall. The engine writes and the client reads
+ * lines in order, so any reply means the connection lasted and every status
+ * sent before it has already reached the handler; a timeout or a lost
+ * connection is no reply.
+ *
+ * The answer is the engine's own snapshot of its session: a session id, an
+ * active input or live switch targets each prevent an idle inference. An empty
+ * snapshot still relies on the unverified assumption that every running session
+ * supplies at least one of these fields. Passthrough/composition have no switch
+ * targets, so absence of a session id is not independently proven idle there.
+ * A typed engine error (an engine without the method) or a result the binding
+ * cannot parse is a reply that says nothing about a session.
+ */
+export type EngineSessionReply = "none" | "session" | "no-report" | "no-reply";
+
+export async function askEngineSession(
+	client: CerastreamClient,
+): Promise<EngineSessionReply> {
+	try {
+		const snapshot = await client.listSwitchTargets();
+		return (typeof snapshot.session_id === "string" &&
+			snapshot.session_id.length > 0) ||
+			(typeof snapshot.active_input === "string" &&
+				snapshot.active_input.length > 0) ||
+			snapshot.switch_targets.length > 0
+			? "session"
+			: "none";
+	} catch (error) {
+		return error instanceof CerastreamRpcError || isZodLikeError(error)
+			? "no-report"
+			: "no-reply";
+	}
+}
+
+/**
+ * Whether a silent window plus that reply shows no running session. A
+ * snapshot without a session is enough on any schema, which also settles an
+ * engine newer than the binding. A reply that reports nothing only counts
+ * where the binding reads every status the engine can send.
+ */
+export function silenceShowsNoSession(
+	reply: EngineSessionReply,
+	engineSchema: string,
+): boolean {
+	if (reply === "none") return true;
+	if (reply === "no-report") return engineStatusIsReadable(engineSchema);
+	return false;
 }
 
 export function classifyConnectHandshakePhase(
@@ -755,6 +865,12 @@ export class CerastreamBackend implements StreamingBackend {
 	private client: CerastreamClient | undefined;
 	private subscription: Subscription | undefined;
 	private active = false;
+	private launchedSessionCurrent: (() => boolean) | undefined;
+
+	/** Only the unchanged client that acknowledged our Start is session proof. */
+	ownsLaunchedSession(): boolean {
+		return this.active && this.launchedSessionCurrent?.() === true;
+	}
 	private audioMixInputs: Array<AudioInputConfig & { id: string }> | undefined;
 	/** The delay the session runs with: one saved since is the next Start's. */
 	private runningDelay: number | undefined;
@@ -852,6 +968,9 @@ export class CerastreamBackend implements StreamingBackend {
 		let attempt: CancelStart | undefined;
 		let startConfirmed = false;
 		let confirmedIdle = false;
+		let clientReleased = false;
+		// The launch deadline's Stop for this attempt, when it sent one.
+		let timeoutStop: Promise<void> | undefined;
 		let acquiredClient: CerastreamClient | undefined;
 		let acquiredSubscription: Subscription | undefined;
 		const launchTransaction =
@@ -859,6 +978,10 @@ export class CerastreamBackend implements StreamingBackend {
 		try {
 			let params = this.buildStartParams(config, opts);
 			let audioMixInputs: CerastreamBackend["audioMixInputs"];
+			let droppedFeatures: DroppedStartFeature[] = [];
+			// "Unsupported" is said only on the receiving engine's own answer; an
+			// assembly omission rests on the shared snapshot (possibly a cold cache).
+			let capabilitiesAnswered = false;
 			await this.enqueue(async () => {
 				assertStreamLaunchOwnership();
 				let confirmStreaming: (() => void) | undefined;
@@ -873,7 +996,8 @@ export class CerastreamBackend implements StreamingBackend {
 							...this.deps.connectOptions,
 							autoReconnect: false,
 						}),
-					(client) => client.close(),
+					(client) =>
+						clientReleased ? undefined : this.closeWithinDeadline(client),
 					classifyConnectHandshakePhase,
 				);
 				acquiredClient = client;
@@ -927,6 +1051,8 @@ export class CerastreamBackend implements StreamingBackend {
 				assertStreamLaunchOwnership();
 				this.subscription = subscription;
 				launchTransaction.register(async () => {
+					// A Start refused before admission opened nothing; a Stop here would
+					// end the session that caused the refusal, which may not be ours.
 					if (refusedBeforeAdmission) return;
 					if (scoped) {
 						if (attempt !== undefined)
@@ -942,9 +1068,22 @@ export class CerastreamBackend implements StreamingBackend {
 						return;
 					}
 					if (!dispatched) return;
+					// The launch deadline already Stopped this attempt; a second
+					// global Stop could only end a later session.
+					if (
+						timeoutStop !== undefined &&
+						(await timeoutStop.then(
+							() => true,
+							() => false,
+						))
+					) {
+						confirmedIdle = true;
+						return;
+					}
 					try {
-						const reply = await client.stop();
-						confirmedIdle = reply.state === "idle";
+						// A session request can still occupy the engine connection.
+						await this.stopOnFreshConnection(client);
+						confirmedIdle = true;
 					} catch (error) {
 						this.deps.logger.debug(
 							"cerastream: rollback stop best-effort failed",
@@ -952,8 +1091,26 @@ export class CerastreamBackend implements StreamingBackend {
 								error,
 							},
 						);
+					} finally {
+						clientReleased = true;
 					}
 				});
+				// Gated fields are checked against this engine's own answer, not the
+				// shared snapshot the params were assembled from, which may predate
+				// this connection.
+				// Audio settled at dispatch (upstream defers it from assembly) may
+				// carry a mix, so such a Start reads the answer as well. A gated field
+				// that appears at dispatch without an answer is still left out.
+				let startCaps: GetCapabilitiesResult | undefined;
+				if (
+					carriesGatedStartFields(params) ||
+					opts.audioAtDispatch !== undefined
+				) {
+					startCaps = await this.readStartCapabilities(client);
+					assertStreamLaunchOwnership();
+				}
+				let startParams = params;
+				let startMixInputs: CerastreamBackend["audioMixInputs"];
 				const result = await launchTransaction.runPhase(
 					"start-rpc",
 					async () => {
@@ -990,23 +1147,76 @@ export class CerastreamBackend implements StreamingBackend {
 										input.input_id,
 								)?.id ?? input.input_id,
 						}));
+						// Assembly already leaves out what the shared snapshot says the
+						// engine lacks (a saved mix after boot or a downgrade); that is a
+						// loss too. "No audio" leaves a saved mix out on purpose.
+						const audioOff = opts.audioOff ?? launchConfig.asrc === NO_AUDIO_ID;
+						droppedFeatures = featuresLeftOutAtAssembly(
+							audioOff
+								? { ...launchConfig, audio_inputs: undefined }
+								: launchConfig,
+							params,
+						);
+						startParams = params;
+						startMixInputs = audioMixInputs;
+						if (carriesGatedStartFields(params)) {
+							const singleAudio = this.singleInputAudio(
+								launchConfig,
+								config.pipeline ?? opts.pipeline,
+							);
+							const authorized = authorizeStartFeatures(
+								params,
+								startCaps,
+								Object.keys(singleAudio).length > 0 ? singleAudio : undefined,
+								this.deps.logger,
+							);
+							startParams = authorized.params;
+							if (startParams.audio?.inputs === undefined)
+								startMixInputs = undefined;
+							const omittedAtAssembly = droppedFeatures.length > 0;
+							droppedFeatures = [
+								...new Set([...droppedFeatures, ...authorized.dropped]),
+							];
+							capabilitiesAnswered =
+								startCaps !== undefined && !omittedAtAssembly;
+						}
+						// A restoration brings back the audio this Start sends, not a saved
+						// mix that assembly or this engine's answer left out.
+						const pinned = pinnedLaunchedAudio();
+						if (
+							opts.audioAtDispatch !== undefined &&
+							!audioOff &&
+							startParams.audio?.inputs === undefined &&
+							pinned?.audio_inputs !== undefined
+						)
+							pinLaunchedAudio({ ...pinned, audio_inputs: undefined });
+						// This engine answered on this connection, so it runs now: the
+						// stream's marker must not look older than it, even if this Start
+						// is never committed (a lost reply, a failed rollback, a backend
+						// that dies first).
+						this.deps.touchStreamMarker();
 						if (attempt !== undefined) {
 							dispatched = true;
 							return client.start({
-								...params,
+								...startParams,
 								attempt_id: attempt.attempt_id,
 							});
 						}
 						dispatched = true;
-						registerLaunchRollback({ kind: "legacy-dispatched" });
-						return this.dispatchStart(client, params);
+						registerLaunchRollback({
+							kind: "legacy-dispatched",
+							timeoutStop: (stop) => {
+								timeoutStop = stop;
+							},
+						});
+						return this.dispatchStart(client, startParams);
 					},
 					(error) => {
 						// runPhase only classifies the error that wins the phase deadline.
 						refusedBeforeAdmission =
 							startRefusedBeforeAdmission(
 								error,
-								params,
+								startParams,
 								client.hello.schema_version,
 							) ||
 							(scoped && scopedStartRefused(error));
@@ -1023,7 +1233,10 @@ export class CerastreamBackend implements StreamingBackend {
 				}
 				// Subscription replay predates this Start acknowledgement.
 				if (this.client === client && this.clientEpoch === clientEpoch) {
-					this.audioMixInputs = audioMixInputs;
+					this.noteDroppedStartFeatures(droppedFeatures, capabilitiesAnswered);
+					this.audioMixInputs = startMixInputs;
+					this.launchedSessionCurrent = () =>
+						this.client === client && this.clientEpoch === clientEpoch;
 					this.runtimeEvidence = undefined;
 				}
 			}, "start");
@@ -1051,6 +1264,51 @@ export class CerastreamBackend implements StreamingBackend {
 				negotiatingCapabilities || scoped || refusedBeforeAdmission,
 			);
 		}
+	}
+
+	/**
+	 * The receiving engine's capabilities for authorizing a start, read on the
+	 * start's own connection and kept local: nothing is published to the shared
+	 * snapshot. Bounded well below the bindings' request timeout; no answer in
+	 * time, or a failed read, is `undefined`, and the start goes out without the
+	 * gated fields.
+	 */
+	private async readStartCapabilities(
+		client: CerastreamClient,
+	): Promise<GetCapabilitiesResult | undefined> {
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const deadline = new Promise<undefined>((resolve) => {
+			timer = this.deps.scheduleTimeout(() => {
+				this.deps.logger.warn(
+					"start: the engine did not answer get-capabilities within the bound",
+					{
+						module: "streaming",
+						deadlineMs: START_CAPABILITY_PREFLIGHT_DEADLINE_MS,
+					},
+				);
+				resolve(undefined);
+			}, START_CAPABILITY_PREFLIGHT_DEADLINE_MS);
+		});
+		const read = readSessionCapabilities(client).catch((error: unknown) => {
+			this.deps.logger.warn("start: get-capabilities failed", {
+				module: "streaming",
+				error,
+			});
+			return undefined;
+		});
+		try {
+			return await Promise.race([read, deadline]);
+		} finally {
+			if (timer !== undefined) this.deps.cancelTimeout(timer);
+		}
+	}
+
+	/** Tell the operator which configured start features the engine did not get. */
+	private noteDroppedStartFeatures(
+		dropped: readonly DroppedStartFeature[],
+		answered: boolean,
+	): void {
+		postStartFeatureNotice(this.deps.bridge, dropped, answered);
 	}
 
 	// Send `start` so `audio.mode` / `video_passthrough` survive: an engine that
@@ -1118,7 +1376,8 @@ export class CerastreamBackend implements StreamingBackend {
 			stopClient = candidate;
 			const confirmation = candidate.stop();
 			sessionClose = this.closeWithinDeadline(sessionClient);
-			await confirmation;
+			const reply = await confirmation;
+			if (reply.state !== "idle") throw new Error("stop_not_idle");
 		})();
 		const deadline = new Promise<never>((_resolve, reject) => {
 			timer = this.deps.scheduleTimeout(() => {
@@ -1238,22 +1497,30 @@ export class CerastreamBackend implements StreamingBackend {
 	// session: a retained `bitrate` renders a stopped stream under a live-looking
 	// rate exactly as a retained `active_encode` renders it under a "Live" badge,
 	// and a retained realized pair leaves a fallback reason on screen explaining a
-	// stream that is no longer running.
+	// stream that is no longer running. The store-and-forward report
+	// (`buffering`, dated by `buffering_at`) is the session's too: a backlog of a
+	// stream that stopped must not explain the next one's stall.
 	private clearSessionScopedTelemetry(): void {
 		this.audioMixInputs = undefined;
+		// Which configured features the session went without is session news too.
+		clearStartFeatureNotice(this.deps.bridge);
 		this.runtimeEvidence = undefined;
 		const previous = this.telemetry;
 		if (previous === null) return;
 		if (
 			previous.active_encode === undefined &&
 			previous.bitrate === undefined &&
-			previous.preview_encoder_realized === undefined
+			previous.preview_encoder_realized === undefined &&
+			previous.buffering === undefined &&
+			previous.buffering_at === undefined
 		)
 			return;
 		const next = { ...previous };
 		delete next.active_encode;
 		delete next.bitrate;
 		delete next.preview_encoder_realized;
+		delete next.buffering;
+		delete next.buffering_at;
 		this.telemetry = next;
 		this.deps.bridge.broadcastStatus();
 	}
@@ -1282,6 +1549,11 @@ export class CerastreamBackend implements StreamingBackend {
 			this.clientEpoch === adoptedEpoch;
 		const observationOwner = currentRuntimeObservationOwner();
 		const uncertainStatus = currentRuntimeObservationUncertainty();
+		const silent = currentRuntimeObservationSilence();
+		// Anything the engine sends on this subscription, owned or not, means it
+		// was not silent.
+		let heard = false;
+		let timedOut = false;
 		const ownsProbe = () =>
 			observationOwner() &&
 			this.probeEpoch === probeEpoch &&
@@ -1308,6 +1580,8 @@ export class CerastreamBackend implements StreamingBackend {
 			subscription = await client.subscribeEvents(
 				{ topics: ["status"], ...(snapshot ? { snapshot: true } : {}) },
 				(event) => {
+					// Anything the engine sends here, owned or not, means it was not silent.
+					heard = true;
 					if (adopted) {
 						if (ownsSession()) this.handleEvent(event, ownsSession);
 						return;
@@ -1326,6 +1600,7 @@ export class CerastreamBackend implements StreamingBackend {
 				return "unknown";
 			}
 			timer = this.deps.scheduleTimeout(() => {
+				timedOut = true;
 				acceptingEvents = false;
 				observed.resolve();
 			}, ENGINE_STATE_RECONCILE_TIMEOUT);
@@ -1338,6 +1613,15 @@ export class CerastreamBackend implements StreamingBackend {
 					: classifyRuntimeState(status.state, status.streaming);
 			if (ownsProbe() && status !== undefined && runtimeState === "unknown")
 				uncertainStatus();
+			const stillSilent = () => !heard && ownsProbe();
+			if (status === undefined && timedOut && stillSilent()) {
+				const reply = await askEngineSession(client);
+				if (
+					silenceShowsNoSession(reply, client.hello.schema_version) &&
+					stillSilent()
+				)
+					silent(reply === "none" ? "empty_snapshot" : "no_report");
+			}
 			if (ownsProbe() && status !== undefined && runtimeState === "streaming") {
 				beginCapabilitiesEpoch();
 				this.client = client;
@@ -1387,12 +1671,11 @@ export class CerastreamBackend implements StreamingBackend {
 		try {
 			client = await this.deps.connect(this.deps.connectOptions);
 			const hello = client.hello;
-			if (hello.schema_version !== SCHEMA_VERSION) {
-				this.deps.logger.warn(
-					"cerastream: engine schema_version differs from bindings (additive-only, informational)",
-					{ engine: hello.schema_version, bindings: SCHEMA_VERSION },
-				);
-			}
+			observeEngineSchema(this.deps.logger, {
+				engine: hello.schema_version,
+				bindings: SCHEMA_VERSION,
+				engineVersion: hello.engine_version,
+			});
 			return {
 				status: "compatible",
 				protocol: hello.protocol,
@@ -1400,6 +1683,8 @@ export class CerastreamBackend implements StreamingBackend {
 				schemaVersion: hello.schema_version,
 			};
 		} catch (err) {
+			// No engine connection now; the next one reports its skew afresh.
+			if (isEngineControlLoss(err)) forgetEngineSchemaSkew();
 			if (transportOnly && !isEngineControlLoss(err))
 				return { status: "error", detail: probeErrorMessage(err) };
 			return classifyEngineProbeError(err);
@@ -1611,6 +1896,8 @@ export class CerastreamBackend implements StreamingBackend {
 				this.deps.bridge.broadcastStatus();
 				break;
 			case "status": {
+				if (event.state === "idle" && event.streaming === false)
+					this.launchedSessionCurrent = undefined;
 				this.runtimeEvidence = {
 					state: classifyRuntimeState(event.state, event.streaming),
 					current,
@@ -1675,12 +1962,23 @@ export class CerastreamBackend implements StreamingBackend {
 				delete carried.active_encode;
 				delete carried.bitrate;
 				delete carried.preview_encoder_realized;
+				// Store and forward describes this session's output: it ends with
+				// the session, and `buffering_at` dates the report it came in, so
+				// health can tell a current backlog from an old one.
+				if (!event.streaming) {
+					delete carried.buffering;
+					delete carried.buffering_at;
+				}
 				this.telemetry = {
 					...carried,
 					state: event.state,
 					streaming: event.streaming,
 					...(event.active_input ? { active_input: event.active_input } : {}),
-					...(buffering ? { buffering } : {}),
+					// Monotonic, so a wall-clock step cannot make an old report
+					// look current.
+					...(buffering && event.streaming
+						? { buffering, buffering_at: performance.now() }
+						: {}),
 					...(nextEncode ? { active_encode: nextEncode } : {}),
 					...(nextBitrate ? { bitrate: nextBitrate } : {}),
 					...(nextPreview ? { preview_encoder_realized: nextPreview } : {}),
@@ -1928,6 +2226,43 @@ export class CerastreamBackend implements StreamingBackend {
 	}
 
 	/**
+	 * The single-input `audio` section: the operator's pick, backend, codec and
+	 * delay, without mixer inputs. Also the fallback a start sends when the
+	 * receiving engine turns out not to take a configured mix.
+	 */
+	private singleInputAudio(
+		config: RuntimeConfig,
+		pipelineId: string | undefined,
+	) {
+		// The operator's audio pick maps onto the engine's `audio.mode`
+		// discriminator (never a pseudo-source string leaked into `audio.device`):
+		// "No audio" ⇒ none, "Pipeline default" / a network-embedded source ⇒
+		// default, a real device ⇒ device + its ALSA id. An absent `asrc` omits the
+		// section entirely (the engine's legacy inference, compat-preserved).
+		const selection =
+			config.asrc !== undefined
+				? resolveAudioMode(
+						config.asrc,
+						this.deps.isEmbeddedAudioActive(pipelineId),
+					)
+				: undefined;
+		const audio = {
+			// Absent means the operator stated no backend, so NO key is serialized
+			// and the engine's own persisted default governs. Substituting a value
+			// here would silently move every unconfigured device onto whichever arm
+			// this file names.
+			...(config.audio_backend !== undefined
+				? { backend: config.audio_backend }
+				: {}),
+			...(selection !== undefined ? { mode: selection.mode } : {}),
+			...(selection?.device !== undefined ? { device: selection.device } : {}),
+			...(config.acodec !== undefined ? { codec: config.acodec } : {}),
+			...(config.delay !== undefined ? { delay_ms: config.delay } : {}),
+		};
+		return audio;
+	}
+
+	/**
 	 * Encode/input/audio fields forwarded identically to `start` and the
 	 * persisted engine config. The spread idiom OMITS absent fields (never sends
 	 * `{ key: undefined }`); resolution is mapped to the engine's "WxH" pixel
@@ -2018,6 +2353,16 @@ export class CerastreamBackend implements StreamingBackend {
 		config: RuntimeConfig,
 		opts: StreamRunOptions,
 	): StartParamsWithAudioMode {
+		if (srtEncryptionUnavailable(config)) {
+			throw new StreamStartFailure(
+				typedStartFailure(
+					"backend-start",
+					"params",
+					"start_invalid",
+					"srt_encryption_unavailable",
+				),
+			);
+		}
 		const srt: {
 			host: string;
 			port: number;

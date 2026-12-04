@@ -134,6 +134,29 @@ returns `cancelled`, never resurrects the start, and releases its lifecycle leas
 Refusal or observer failure unwinds the pending generation; refusal payloads
 (`update_in_progress`, phase, percent and ETA) are unchanged.
 
+A dead-bearer reconnect holds the lifecycle interlock while it takes one modem's
+link down (`tryAcquireLinkTeardown`), until NetworkManager shows the device has
+let go of the connection and at most `LINK_TEARDOWN_MAX_HOLD_MS` (6 s); the hold
+releases itself at that bound. A Start of any origin that arrives then waits for
+the hold (`linkTeardownSettled`) instead of failing with
+`modem_transition_active`, because no start origin retries that refusal and
+restoration would lose the stream it exists to bring back. No new teardown begins
+while a Start waits (`beginLinkTeardownWait`), so the wait is at most one hold.
+It is budgeted at `START_LINK_TEARDOWN_WAIT_MS` (8 s) on the monotonic clock, so
+an NTP step at boot cannot end it early; with the launch's
+60 s retry budget stays inside the 75 s `streaming.start` RPC deadline. During the
+wait the Start request is simply still pending, as for any slow start. If the
+budget ran out with the interlock still held (not reachable while the hold
+releases itself), admission refuses the Start as today: class
+`modem_transition_active`, whose copy now says a modem is switching USB mode or
+reconnecting and asks the operator to wait for it and start again. The wait comes after the reconciliation awaits and before the
+duplicate-start check; it is asked again after each wake, and the last ask, the
+end of the wait and the admission run with no await between them, so a new
+teardown cannot slip in. Operator Stop intent is read after the wait, so a Stop
+during it cancels the Start. A teardown that has not settled by the bound keeps
+its link out of the bond instead (`network/link-teardown-pending.ts`) until a
+status poll reads the device settled.
+
 Restoration intent and physical OTA liveness are separate. Every Stop caller
 reports intent before joining/parking shared work. Operator intent requests
 marker removal and immediately revokes pending commitment and delayed arming
@@ -225,7 +248,8 @@ new admission even if an idle observation arrives.
 
 **OTA invariant:** the owner requests `/run/ceralive/streaming` whenever a live or
 possibly-effectful session requires protection, not for a silent observation of an
-unprotected baseline. A failed write cannot establish physical protection: the latch
+unprotected baseline. A marker held only by the carrying owner does not end that
+baseline (see `CARRYING.md`). A failed write cannot establish physical protection: the latch
 remains unconfirmed and the next current streaming status or protection call retries. It is cleared only by
 positive idle evidence (including acknowledged transactional rollback Stop), never
 local rollback completion, Stop intent, `start_cleanup_timeout`,
@@ -364,9 +388,9 @@ require — each row is a site that was found and mapped.
 | 14 | **subscribe** connection lost (`CerastreamConnectionError`) | `cerastream-backend.ts:449-451` | `subscribe` | `engine_unavailable` | no |
 | 15 | start-RPC `-32000` unsupported_version | `errors.js:74` | `start-rpc` | `protocol_incompatible` | no |
 | 16 | start-RPC `-32602` params.invalid | `errors.js:75` | `start-rpc` | `start_invalid` | no |
-| 17 | start-RPC `-32002` already_streaming | `errors.js:77` | `start-rpc` | `engine_internal`; no rollback Stop and liveness unknown when `data.code` is `cerastream.state.already_streaming` or absent (`startRefusedAsAlreadyStreaming`; see [Session ownership](#session-ownership-state-machine-exists-host-proof-board-qualification-owed)) | no |
+| 17 | start-RPC `-32002` already_streaming | `errors.js:77` | `start-rpc` | `engine_internal`; no rollback Stop and liveness unknown when `data.code` is `cerastream.state.already_streaming` or absent (`startRefusedBeforeAdmission`; see [Session ownership](#session-ownership-state-machine-exists-host-proof-board-qualification-owed) and [Failed Start rollback connection](#failed-start-rollback-connection)) | no |
 | 18 | start-RPC `-32003` device.not_found | `errors.js:78` | `start-rpc` | `start_invalid` | no |
-| 19 | start-RPC `-32603` internal | `errors.js:82` | `start-rpc` | `engine_internal` | no |
+| 19 | start-RPC `-32603` internal | `errors.js:82` | `start-rpc` | `engine_internal`, except `receiver_unreachable` when the message ends `transport connect: SRT connect failed (reason 16)` (an SRT handshake timeout: the relay server or receiver did not answer) | no |
 | 20 | client **request timeout** (10s) on the `start` RPC | client `client.js:9` (`requestTimeoutMs: 10_000`) | `start-rpc` | `start_timeout` | no |
 | 21 | **PLAYING wait** timeout | (see note) | `playing-wait` | `start_timeout` | no |
 | 22 | any **unmapped/opaque** shape | fallback in `classifyStartFailure` | *(caller phase)* | `engine_internal` | no |
@@ -495,8 +519,10 @@ State set: `idle | starting | streaming | stopping | stop_failed | reconciling`.
 - `starting` is **distinct** from `streaming` (Todo 26: `is_streaming=true` only
   after engine confirmation).
 - `reconciling` is the boot/reconnect state where the backend queries the
-  engine's actual runtime state and adopts it (the engine may be streaming while
-  CeraUI restarted). A successfully subscribed probe observes status for 2.5
+  engine's actual runtime state. Idle is adopted; streaming is retained only for
+  a session this backend process launched and still owns, so a session that
+  outlived a CeraUI restart stays `reconciling` with unknown liveness until an
+  operator Stop. A successfully subscribed probe observes status for 2.5
   seconds: concordant streaming/idle is adopted immediately, silence remains
   UNKNOWN even though live sessions heartbeat every 2 seconds, and query failure or a
   contradictory/transitional event remains unknown. Events arriving after the
@@ -519,8 +545,8 @@ stopping    → idle          (stopped)
 stopping    → stop_failed   (stop did not settle within the bound)
 stop_failed → stopping      (retry the stop)
 stop_failed → idle          (reconciled / abandoned to idle)
-reconciling → streaming     (engine was streaming — adopt)
-reconciling → idle          (engine was idle — adopt)
+reconciling → streaming     (engine was streaming and this process owns the session)
+reconciling → idle          (engine was idle, no unowned sender, own children retired)
 ```
 
 `isLegalLifecycleTransition(from, to)` is the pure guard over
@@ -850,8 +876,20 @@ kiosk start/stop and post-boot/SIGUSR1 add-on refresh share one gate:
 confirmed idle stream evidence with no interruptible update work. Anything else is
 refused with a typed reason (`streaming`, `stream_liveness_unknown` or
 `update_in_progress`): the RPC answers `{success:false, error}`, the local power
-and SSH handlers broadcast `notifications.disruptiveActionRefused`, and the remote path
-answers `ok:false` with the reason. A remote confirm is the owner's intent, not
+and SSH handlers broadcast a refusal notice, and the remote path answers `ok:false`
+with the reason. The notice names what is still open. `streaming` and update work
+use `notifications.disruptiveActionClientTraffic` (a pending local action uses
+`network.os.deviceBusy`). `stream_liveness_unknown` reads the box's own session
+alone (`getOwnStreamState()`): idle means only client traffic is still being
+checked, such as the two-minute window after a backend restart, so
+`notifications.disruptiveActionCarryingChecking` says to try again in a few
+minutes. When only the startup reconciliation is still open, or the box has no
+encoder (no Live page, so no Stop Stream), `notifications.disruptiveActionStillChecking`
+says to try again in a moment. Otherwise `notifications.disruptiveActionStreamUnconfirmed`
+says the box's own stream is not yet confirmed stopped and points to Stop Stream.
+These three unknown notices go to signed-in clients only, like the carrying status
+they refine. The choice is made after the decision and never changes it;
+admission reads only `getStreamLiveness()`. A remote confirm is the owner's intent, not
 idle evidence, so the gate is read on receipt and again at confirm. A remote
 reboot/factory-reset command that exits nonzero answers `ok:false` with its status.
 Local power likewise reports a failed native submission instead of starting the
@@ -1105,3 +1143,37 @@ handover requires an owner decision rather than a claimed host-test pass.
 These are host proofs on the real handler bodies (local procedures and the remote
 router's confirm flow); the physical effects on a board are inferred, not
 exercised.
+
+### Failed Start rollback connection
+
+Failed legacy Start rollback uses the same independent connection and deadlines
+as explicit Stop. An engine that advertises `attempt-scoped-start` is rolled back
+with `cancel-start` for its own attempt on a separate handshaked socket instead,
+never a device-wide Stop (see the streaming engine seam). A pending session
+request must not serialize rollback behind itself. The independent Stop is dispatched before closing the session connection;
+only an idle acknowledgement confirms cleanup. Connect/Stop timeout preserves the
+original Start failure with unknown liveness, so replacement admission stays
+closed. Socket close is bounded, including acquisition failures before Start
+submission, and the rollback closes each acquired session only once.
+
+Refusals known to precede admission are exempt (`startRefusedBeforeAdmission`).
+A Start the engine refuses as `cerastream.state.already_streaming` (or `-32002`
+without a `data.code`) opened nothing, and the engine's Stop takes no session, so
+a rollback Stop would end whichever session caused the refusal, possibly another
+client's. That refusal, `audio.device_not_found` and the audited
+`params.invalid` shapes send no rollback Stop and keep unknown liveness, so the
+lifecycle reconciles and the operator's Stop decides. The trade-off: a leftover
+session of our own also stays up until that Stop instead of being cleared by the rollback. Every
+other failure after Start dispatch still rolls back as above.
+
+The control-owner regression injects a refused Start and an unresponsive session
+Stop, then verifies independent idle acknowledgement, socket retirement and a
+successful next Start on a fresh client. Separate connect, Stop and socket-close
+faults verify bounded settlement and honest liveness. These tests qualify the
+control owner; they do not prove driver or engine pipeline teardown on hardware.
+
+Explicit Stop and `confirmStop` use that same idle acknowledgement rule. A
+`starting`, `streaming` or `stopping` reply fails confirmation: explicit Stop
+calls its failure callback instead of its success callback, and `confirmStop`
+rejects. Deadline tests await the fake's fault signal before expiring a timer;
+the rollback trace also checks Stop dispatch precedes session socket close.
