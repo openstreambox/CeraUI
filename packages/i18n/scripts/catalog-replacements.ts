@@ -11,11 +11,59 @@
  * upstream changes.
  */
 
-import type { Catalog, CatalogValue, ComplexMessage } from "./catalog-overlay.js";
+import type {
+	Catalog,
+	CatalogValue,
+	ComplexMessage,
+} from "./catalog-overlay.js";
 
-/** Equal including the order of branches, which the compiler keeps. */
-const sameMessage = (a: CatalogValue, b: CatalogValue) =>
-	JSON.stringify(a) === JSON.stringify(b);
+const sameList = (a: readonly string[], b: readonly string[]) =>
+	a.length === b.length && a.every((item, i) => item === b[i]);
+
+/**
+ * Equal as the compiler sees it: the same declarations, selectors and branches
+ * in the same order with the same patterns. The order of a message's named
+ * fields does not count.
+ */
+export function sameMessage(a: CatalogValue, b: CatalogValue): boolean {
+	if (typeof a === "string" || typeof b === "string") return a === b;
+	const [x]: [ComplexMessage] = a;
+	const [y]: [ComplexMessage] = b;
+	const branches = Object.keys(x.match);
+	return (
+		sameList(x.declarations, y.declarations) &&
+		sameList(x.selectors, y.selectors) &&
+		sameList(branches, Object.keys(y.match)) &&
+		branches.every((branch) => x.match[branch] === y.match[branch])
+	);
+}
+
+/**
+ * Our text laid out like upstream's message: upstream's declarations,
+ * selectors and branch order, our pattern in each branch. Only for a text whose
+ * shape matches upstream's (`messageShapeDifference` is empty), so the shipped
+ * message picks its branch as upstream's does and only the words change.
+ */
+export function inUpstreamOrder(
+	upstream: CatalogValue,
+	text: CatalogValue,
+): CatalogValue {
+	if (typeof upstream === "string" || typeof text === "string") return text;
+	const [before]: [ComplexMessage] = upstream;
+	const [after]: [ComplexMessage] = text;
+	return [
+		{
+			declarations: [...before.declarations],
+			selectors: [...before.selectors],
+			match: Object.fromEntries(
+				Object.keys(before.match).map((branch) => [
+					branch,
+					after.match[branch] as string,
+				]),
+			),
+		},
+	];
+}
 
 export const REPLACEMENTS_FILE = "messages-osb/replacements.json";
 
@@ -62,7 +110,8 @@ export function checkReplacementStructure(
 	parsed: Record<string, unknown>,
 	locales: readonly string[],
 ): { replacements: Replacements; problems: string[] } {
-	const replacements: Replacements = {};
+	// Null prototypes: a key such as `toString` or `__proto__` is an ordinary entry.
+	const replacements: Replacements = Object.create(null);
 	const problems: string[] = [];
 	for (const [key, entry] of Object.entries(parsed)) {
 		if (!isRecord(entry) || Object.keys(entry).length === 0) {
@@ -82,7 +131,7 @@ export function checkReplacementStructure(
 					`${key} [${locale}]: expected exactly "upstream" and "text", each a message`,
 				);
 			} else {
-				replacements[key] ??= {};
+				replacements[key] ??= Object.create(null);
 				(replacements[key] as Record<string, Replacement>)[locale] = {
 					upstream: replacement.upstream,
 					text: replacement.text,
@@ -125,25 +174,18 @@ function listDifference(
 	const missing = upstream.filter((item) => !text.includes(item));
 	const added = text.filter((item) => !upstream.includes(item));
 	return [
-		...(missing.length > 0 ? [`${what} missing in ours: ${missing.join(", ")}`] : []),
+		...(missing.length > 0
+			? [`${what} missing in ours: ${missing.join(", ")}`]
+			: []),
 		...(added.length > 0 ? [`${what} only in ours: ${added.join(", ")}`] : []),
 	];
 }
 
-/** Like `listDifference`, and also refuses the same items in another order. */
-function orderedDifference(
-	what: string,
-	upstream: readonly string[],
-	text: readonly string[],
+function patternDifference(
+	where: string,
+	upstream: string,
+	text: string,
 ): string[] {
-	const problems = listDifference(what, upstream, text);
-	if (problems.length === 0 && upstream.join("\u0000") !== text.join("\u0000")) {
-		return [`${what} in a different order than upstream's`];
-	}
-	return problems;
-}
-
-function patternDifference(where: string, upstream: string, text: string): string[] {
 	const before = patternArguments(upstream);
 	const after = patternArguments(text);
 	if (before === null || after === null) {
@@ -152,7 +194,10 @@ function patternDifference(where: string, upstream: string, text: string): strin
 	return listDifference(`${where}placeholders`, before, after);
 }
 
-/** How our message differs from upstream's in anything but its words. */
+/**
+ * How our message differs from upstream's in anything but its words. Order
+ * does not count: the shipped message takes upstream's (`inUpstreamOrder`).
+ */
 export function messageShapeDifference(
 	upstream: CatalogValue,
 	text: CatalogValue,
@@ -166,12 +211,18 @@ export function messageShapeDifference(
 	const [before]: [ComplexMessage] = upstream;
 	const [after]: [ComplexMessage] = text;
 	const problems = [
-		...orderedDifference("declarations", before.declarations, after.declarations),
-		...orderedDifference("selectors", before.selectors, after.selectors),
-		...orderedDifference("branches", Object.keys(before.match), Object.keys(after.match)),
+		...listDifference("declarations", before.declarations, after.declarations),
+		...listDifference("selectors", before.selectors, after.selectors),
+		...listDifference(
+			"branches",
+			Object.keys(before.match),
+			Object.keys(after.match),
+		),
 	];
 	for (const [branch, pattern] of Object.entries(before.match)) {
-		const ours = Object.hasOwn(after.match, branch) ? after.match[branch] : undefined;
+		const ours = Object.hasOwn(after.match, branch)
+			? after.match[branch]
+			: undefined;
 		if (ours !== undefined) {
 			problems.push(...patternDifference(`branch ${branch}: `, pattern, ours));
 		}
@@ -193,7 +244,9 @@ export function replacementProblems(
 		const at = `${key} [${locale}]`;
 		const current = Object.hasOwn(base, key) ? base[key] : undefined;
 		if (Object.hasOwn(overlay, key)) {
-			problems.push(`${at}: also in messages-osb/${locale}.json; keep one of the two`);
+			problems.push(
+				`${at}: also in messages-osb/${locale}.json; keep one of the two`,
+			);
 		}
 		if (key === "$schema") {
 			problems.push(`${at}: not a message`);
@@ -218,18 +271,22 @@ export function replacementProblems(
 				].join("\n"),
 			);
 		}
-		if (sameMessage(current, text)) {
+		const shape = messageShapeDifference(current, text);
+		if (
+			shape.length === 0 &&
+			sameMessage(current, inUpstreamOrder(current, text))
+		) {
 			problems.push(`${at}: upstream now has our text; delete the entry`);
 			continue;
 		}
-		for (const difference of messageShapeDifference(current, text)) {
+		for (const difference of shape) {
 			problems.push(`${at}: ${difference}`);
 		}
 	}
 	return problems;
 }
 
-/** The base catalog with one locale's replacements swapped in place. */
+/** The base catalog with one locale's replacements swapped in place, in upstream's order. */
 export function applyReplacements(
 	replacements: Replacements,
 	locale: string,
@@ -237,7 +294,11 @@ export function applyReplacements(
 ): Catalog {
 	const result: Catalog = { ...base };
 	for (const [key, entry] of Object.entries(replacements)) {
-		if (Object.hasOwn(entry, locale)) result[key] = (entry[locale] as Replacement).text;
+		if (!Object.hasOwn(entry, locale)) continue;
+		const { text } = entry[locale] as Replacement;
+		result[key] = Object.hasOwn(base, key)
+			? inUpstreamOrder(base[key] as CatalogValue, text)
+			: text;
 	}
 	return result;
 }

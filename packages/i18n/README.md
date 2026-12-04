@@ -352,8 +352,9 @@ text it replaces:
 
 A locale that is not listed keeps upstream's text. A replacement keeps the key's
 place in the catalog and changes words only. The plain or plural form, the
-declarations, selectors and branches in their order, and each placeholder as
-written stay as upstream has them.
+declarations, selectors and branches, and each placeholder as written stay as
+upstream has them. Their order may differ: the shipped text takes upstream's
+order, so the same branch is chosen as upstream's.
 
 Generation fails, and lists every problem at once, when:
 
