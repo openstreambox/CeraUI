@@ -220,7 +220,9 @@ export async function settleDestination(page: Page): Promise<void> {
 	await page.evaluate(async () => {
 		const settling = document.getAnimations().filter((animation) => {
 			const timing = animation.effect?.getComputedTiming();
-			return timing !== undefined && timing.iterations !== Number.POSITIVE_INFINITY;
+			const target = (animation.effect as KeyframeEffect | null)?.target;
+			return timing !== undefined && timing.iterations !== Infinity
+				&& target?.checkVisibility() !== false;
 		});
 		await Promise.all(
 			settling.map((animation) => animation.finished.catch(() => undefined)),
@@ -265,11 +267,11 @@ export async function openRowDisclosures(page: Page): Promise<number> {
 		await Promise.all(
 			document
 				.getAnimations()
-				.filter(
-					(animation) =>
-						animation.effect?.getComputedTiming().iterations !==
-						Number.POSITIVE_INFINITY,
-				)
+				.filter((animation) => {
+					const target = (animation.effect as KeyframeEffect | null)?.target;
+					return animation.effect?.getComputedTiming().iterations !== Infinity
+						&& target?.checkVisibility() !== false;
+				})
 				.map((animation) => animation.finished.catch(() => undefined)),
 		);
 	});
