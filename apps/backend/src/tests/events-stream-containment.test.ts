@@ -225,6 +225,8 @@ async function runScenario(spec: (typeof cases)[number], throwing: boolean) {
 						now: () => 10000,
 						unknownDeadlineMs: 0,
 						logger: { info() {}, warn() {} },
+						// The one-shot failure: the window has its own suite.
+						reconnect: async () => false,
 						launch: async () => {
 							if (action === "restore-failure")
 								return { ok: false, reason: "start_failed" };
