@@ -19,9 +19,10 @@
 <script lang="ts">
 import { m, resolveMessageKey } from '@ceraui/i18n/svelte';
 import type { AudioBackend, BluetoothDevice, BluetoothStatus } from '@ceraui/rpc/schemas';
-import { Bluetooth, ChevronRight, LoaderCircle, Mic, Radar } from '@lucide/svelte';
+import { Bluetooth, ChevronRight, CircleOff, LoaderCircle, Mic, Radar } from '@lucide/svelte';
 
 import Badge from '$lib/components/custom/Badge.svelte';
+import InfoPopover from '$lib/components/custom/InfoPopover.svelte';
 import { RTL_SWITCH_THUMB } from '$lib/components/custom/rtl-switch';
 import { Button } from '$lib/components/ui/button';
 import { Switch } from '$lib/components/ui/switch';
@@ -274,9 +275,10 @@ async function openLiveSources(): Promise<void> {
 		{/if}
 
 		{#if surface.kind === 'off'}
-			<div class="py-2 text-center" data-testid="bluetooth-off">
-				<p class="text-sm font-medium">{m["network.bluetooth.off"]()}</p>
-				<p class="text-muted-foreground mt-0.5 text-xs">{m["network.bluetooth.offHint"]()}</p>
+			<div class="text-muted-foreground flex items-center gap-1.5 text-sm" data-testid="bluetooth-off">
+				<CircleOff aria-hidden="true" class="size-3.5 shrink-0" />
+				<span role="status">{m["network.bluetooth.off"]()}</span>
+				<InfoPopover body={m["network.bluetooth.offHint"]()} testId="bluetooth-off-info" title={m["network.bluetooth.title"]()} />
 			</div>
 		{:else if surface.kind === 'ready'}
 			{#if adapter}

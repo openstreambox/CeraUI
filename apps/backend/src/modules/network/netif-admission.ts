@@ -17,11 +17,14 @@
 
 import { logger } from "../../helpers/logger.ts";
 import { run } from "../../helpers/run.ts";
+import type { NetDevCounters } from "./netdev-counters.ts";
 import {
 	hasNetdevWitness,
 	type NetdevWitness,
 	netdevChanged,
 	netdevContinues,
+	netdevEvidenceContinues,
+	netdevLifetime,
 	netdevMatches,
 	netdevWitness,
 	noteNetdevWitness,
@@ -35,6 +38,7 @@ import type {
 	NetworkInterface,
 } from "./network-interfaces.ts";
 import type {
+	isUsbReplacementPending,
 	NetdevBus,
 	readNetdevBus,
 	refreshUsbNetMarkers,
@@ -44,9 +48,19 @@ import type {
 const presenceEpoch = new Map<string, number>();
 const polledNames = new Set<string>();
 const flappingNames = new Set<string>();
+// A poll sample that saw a name's netdev change and retried. The retry may no
+// longer be able to show the change, so the observation waits here, tied to the
+// lifetime that sample read, until the next completed sample retires the name.
+// Anything that retires the name first ends the observation with that lifetime.
+const pendingReplacements = new Map<string, number | undefined>();
 export type NetdevBusEvidence = {
 	readonly result: NetdevBus;
 	readonly seen: number;
+	/**
+	 * The live witness right after the bus read, when the reads around it
+	 * continue the row the poll sampled. Only such a read describes that row.
+	 */
+	readonly witness?: NetdevWitness | undefined;
 };
 let netifSnapshotReady = false;
 let netifRefreshGeneration = 0;
@@ -64,6 +78,7 @@ export function resetNetifAdmissionForTest(): void {
 	presenceEpoch.clear();
 	polledNames.clear();
 	flappingNames.clear();
+	pendingReplacements.clear();
 	resetNetdevLifetimesForTest();
 }
 
@@ -82,6 +97,7 @@ export function forgetRetiredNetif(
 ): void {
 	if (fencePoll) netifRefreshGeneration++;
 	presenceEpoch.set(name, epoch);
+	pendingReplacements.delete(name);
 	polledNames.delete(name);
 	flappingNames.delete(name);
 	scanPublicationWarnings.delete(name);
@@ -105,6 +121,10 @@ export function adoptNetifMonitorRow(name: string): void {
 		// Adopt the monitor's lifetime without invalidating its covering bus read.
 		advanceNetifTopologyGeneration();
 	}
+}
+
+export function isNetifPolled(name: string): boolean {
+	return polledNames.has(name);
 }
 
 export function markNetifPolled(name: string): void {
@@ -153,7 +173,11 @@ type NetifAdmissionPorts = {
 		Record<string, NetworkInterface>
 	>;
 	readonly isNetifRosterName: (name: string) => boolean;
+	readonly isUsbReplacementPending: typeof isUsbReplacementPending;
 	readonly readNetdevBus: typeof readNetdevBus;
+	readonly readNetdevCounters: () => Promise<
+		ReadonlyMap<string, NetDevCounters> | undefined
+	>;
 	readonly refreshUsbNetMarkers: typeof refreshUsbNetMarkers;
 	readonly usbNetScanCovers: typeof usbNetScanCovers;
 	readonly parseIfconfigEntries: (stdout: string) => readonly IfconfigEntry[];
@@ -168,26 +192,29 @@ type NetifAdmissionPorts = {
 		buses: ReadonlyMap<string, NetdevBusEvidence>,
 		ifindices: undefined,
 		pollReplacements: ReadonlySet<string>,
+		kernelCounters: ReadonlyMap<string, NetDevCounters> | undefined,
 	) => void;
 };
 
 // ifconfig (net-tools) reports only ONE IPv4 per interface, so on a link that
 // carries both an RFC-3927 link-local (169.254/16) and a real DHCP lease it can
-// surface the link-local as THE address. `ip -4 addr show` lists every address
+// surface the link-local as THE address. `ip addr show` lists every address
 // with a `scope`, letting us prefer the routable global-scope lease. ifconfig
-// still drives throughput, RUNNING flags, and the WiFi device list; a missing or
+// still drives RUNNING flags and the WiFi device list; a missing or
 // failing `ip` degrades to ifconfig-only (the prior single-address behavior).
 async function resolveIpAddrOverrides(
 	ifindices: Map<string, number>,
 	parseIpAddrShow: NetifAdmissionPorts["parseIpAddrShow"],
 ): Promise<Map<string, IpAddrSelection> | undefined> {
+	let addresses: Map<string, IpAddrSelection>;
 	try {
-		return parseIpAddrShow(await run("ip", ["-4", "addr", "show"]), ifindices);
+		addresses = parseIpAddrShow(await run("ip", ["addr", "show"]), ifindices);
 	} catch (error: unknown) {
 		const message = error instanceof Error ? error.message : String(error);
-		logger.debug(`ip -4 addr show unavailable, using ifconfig IPs: ${message}`);
+		logger.debug(`ip addr show unavailable, using ifconfig IPs: ${message}`);
 		return undefined;
 	}
+	return addresses;
 }
 
 export async function refreshNetifFromOs(
@@ -196,11 +223,20 @@ export async function refreshNetifFromOs(
 	ports.installScanSettlement();
 	let generation = ++netifRefreshGeneration;
 	try {
-		const sample =
-			(await readNetifSample(ports)) ?? (await readNetifSample(ports));
+		let sample = await readNetifSample(ports, generation);
+		if (!sample && generation === netifRefreshGeneration)
+			sample = await readNetifSample(ports, generation);
 		if (!sample || generation !== netifRefreshGeneration) return;
-		const { entries, ipOverrides, ifnames, witnesses } = sample;
+		const { entries, ipOverrides, ifnames, witnesses, counters } = sample;
 		const replaced = new Set<string>();
+		// A replacement an earlier sample saw is retired by this completed one,
+		// only while the name still has the lifetime that sample read.
+		for (const [name, lifetime] of [...pendingReplacements]) {
+			pendingReplacements.delete(name);
+			if (netdevLifetime(name) !== lifetime) continue;
+			retireNetdev(name, true, true);
+			replaced.add(name);
+		}
 		for (const [name, witness] of witnesses) {
 			if (observePollWitness(name, witness)) replaced.add(name);
 		}
@@ -211,9 +247,21 @@ export async function refreshNetifFromOs(
 		const issue = (name: string): void => {
 			buses.delete(name);
 			const seen = presenceEpoch.get(name) ?? 0;
+			// Bracket the read: its result describes the sampled row only when the
+			// witnesses around it continue that row's.
+			const sampled = witnesses.get(name);
+			const start = readNetdevWitness(name);
 			const promise = ports.readNetdevBus(name).then(
 				(result) => {
-					if (reads.get(name)?.seen === seen) buses.set(name, { result, seen });
+					const end = readNetdevWitness(name);
+					const witness =
+						sampled !== undefined &&
+						netdevEvidenceContinues(sampled, start) &&
+						netdevEvidenceContinues(start, end)
+							? end
+							: undefined;
+					if (reads.get(name)?.seen === seen)
+						buses.set(name, { result, seen, witness });
 				},
 				(error: unknown) => {
 					if (reads.get(name)?.seen === seen)
@@ -226,17 +274,25 @@ export async function refreshNetifFromOs(
 			);
 			reads.set(name, { seen, promise });
 		};
+		const replacementBusChecks: string[] = [];
 		for (const name of ifnames) {
+			// A replaced or held name gets a fresh sysfs bus read even when the
+			// USB scan already covers it: only that read can confirm a non-USB
+			// successor and lift the USB replacement hold.
+			const needsReplacementBusCheck =
+				replaced.has(name) || ports.isUsbReplacementPending(name);
+			if (needsReplacementBusCheck) replacementBusChecks.push(name);
 			if (
-				!ports.getNetworkInterfaces()[name]?.identitySettled &&
-				!ports.getNetworkInterfaces()[name]?.usb
+				needsReplacementBusCheck ||
+				(!ports.getNetworkInterfaces()[name]?.identitySettled &&
+					!ports.getNetworkInterfaces()[name]?.usb)
 			)
 				issue(name);
 		}
-		if (
-			replaced.size === 0 &&
-			ifnames.some((name) => !ports.usbNetScanCovers(name))
-		) {
+		// A replaced name is not scanned in this poll: its successor settles only
+		// after the withdrawal is published. The other names still get their scan.
+		const scanIfnames = ifnames.filter((name) => !replaced.has(name));
+		if (scanIfnames.some((name) => !ports.usbNetScanCovers(name))) {
 			let timer: ReturnType<typeof setTimeout> | undefined;
 			let expired = false;
 			const deadline = new Promise<void>((resolve) => {
@@ -249,9 +305,12 @@ export async function refreshNetifFromOs(
 				while (
 					!expired &&
 					generation === netifRefreshGeneration &&
-					ifnames.some((name) => !ports.usbNetScanCovers(name))
+					scanIfnames.some((name) => !ports.usbNetScanCovers(name))
 				) {
-					await Promise.race([ports.refreshUsbNetMarkers(ifnames), deadline]);
+					await Promise.race([
+						ports.refreshUsbNetMarkers(scanIfnames),
+						deadline,
+					]);
 				}
 			} finally {
 				clearTimeout(timer);
@@ -312,6 +371,27 @@ export async function refreshNetifFromOs(
 			}
 		}
 		if (generation !== netifRefreshGeneration) return;
+		// Even when scan coverage is complete, a changed or still-held name
+		// needs a chance to resolve a fresh sysfs bus or virtual link.
+		const missingReplacementBuses = replacementBusChecks.filter(
+			(name) => !buses.has(name),
+		);
+		if (missingReplacementBuses.length > 0) {
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			try {
+				await Promise.race([
+					Promise.all(
+						missingReplacementBuses.map((name) => reads.get(name)?.promise),
+					),
+					new Promise<void>((resolve) => {
+						timer = setTimeout(resolve, 250);
+					}),
+				]);
+			} finally {
+				clearTimeout(timer);
+			}
+		}
+		if (generation !== netifRefreshGeneration) return;
 		// A name whose netdev was confirmed gone or replaced during the waits is
 		// withdrawn alone; the rest of the sample is still current. The recorded
 		// witness supplies the last confirmed presence an unreadable sample lacks.
@@ -323,7 +403,11 @@ export async function refreshNetifFromOs(
 				netdevChanged(netdevWitness(name), live) ||
 				netdevChanged(netdevWitness(name), witness)
 			) {
-				retireNetdev(name);
+				retireNetdev(
+					name,
+					true,
+					live.present !== false && hasNetdevWitness(live),
+				);
 				withdrawn.add(name);
 			}
 		}
@@ -334,6 +418,7 @@ export async function refreshNetifFromOs(
 			buses,
 			undefined,
 			replaced,
+			counters,
 		);
 	} catch (error: unknown) {
 		const message = error instanceof Error ? error.message : String(error);
@@ -341,9 +426,18 @@ export async function refreshNetifFromOs(
 	}
 }
 
-async function readNetifSample(ports: NetifAdmissionPorts) {
+async function readNetifSample(ports: NetifAdmissionPorts, generation: number) {
+	// Every name with a row or a polled lifetime is bracketed from before
+	// `ip addr`, so its index and node cannot come from two different netdevs.
+	const known = new Set([
+		...polledNames,
+		...Object.keys(ports.getNetworkInterfaces()),
+	]);
 	const before = new Map(
-		[...polledNames].map((name) => [name, readNetdevWitness(name)]),
+		[...known].map((name) => [name, readNetdevWitness(name)]),
+	);
+	const lifetimes = new Map(
+		[...known].map((name) => [name, netdevLifetime(name)]),
 	);
 	const ifindices = new Map<string, number>();
 	const ipOverrides = await resolveIpAddrOverrides(
@@ -351,9 +445,23 @@ async function readNetifSample(ports: NetifAdmissionPorts) {
 		ports.parseIpAddrShow,
 	);
 	for (const name of ifindices.keys()) {
-		if (!before.has(name)) before.set(name, readNetdevWitness(name));
+		if (!before.has(name)) {
+			before.set(name, readNetdevWitness(name));
+			lifetimes.set(name, netdevLifetime(name));
+		}
 	}
-	const entries = ports.parseIfconfigEntries(await run("ifconfig", []));
+	const entries = ports.parseIfconfigEntries(await run("ifconfig", ["-a"]));
+	// A name first seen here gets its bracket before the counter read, so
+	// counters read from a netdev that is replaced meanwhile are never kept.
+	for (const { name } of entries) {
+		if (!ports.isNetifRosterName(name) || before.has(name)) continue;
+		before.set(name, readNetdevWitness(name));
+		lifetimes.set(name, netdevLifetime(name));
+	}
+	const counters = await ports.readNetdevCounters();
+	// A superseded sample observes nothing: a newer poll may already have
+	// handled what this one saw.
+	if (generation !== netifRefreshGeneration) return undefined;
 	const ifnames: string[] = [];
 	const witnesses = new Map<string, NetdevWitness>();
 	const indexedNames = new Map(
@@ -367,6 +475,16 @@ async function readNetifSample(ports: NetifAdmissionPorts) {
 		const earlier = before.get(name);
 		const ifindex = ifindices.get(name);
 		const knownIndex = current.ifindex ?? netdevWitness(name)?.ifindex;
+		// A change seen across this sample is kept for the retry, which may only
+		// be able to read the new netdev's partial witness. It is tied to the
+		// lifetime the sample read; one retired meanwhile was already handled.
+		if (
+			netdevChanged(earlier, current) &&
+			current.present !== false &&
+			hasNetdevWitness(current) &&
+			netdevLifetime(name) === lifetimes.get(name)
+		)
+			pendingReplacements.set(name, lifetimes.get(name));
 		if (
 			netdevChanged(earlier, current) ||
 			(earlier !== undefined &&
@@ -385,7 +503,7 @@ async function readNetifSample(ports: NetifAdmissionPorts) {
 			mac: block.match(/ether ([0-9a-f:]+)/)?.[1],
 		});
 	}
-	return { entries, ipOverrides, ifnames, witnesses };
+	return { entries, ipOverrides, ifnames, witnesses, counters };
 }
 
 export function observePollWitness(
@@ -396,7 +514,7 @@ export function observePollWitness(
 	const replaced =
 		netdevChanged(previous, witness) ||
 		(flappingNames.has(name) && !netdevMatches(previous, witness));
-	if (replaced) retireNetdev(name);
+	if (replaced) retireNetdev(name, true, netdevChanged(previous, witness));
 	flappingNames.delete(name);
 	noteNetdevWitness(name, witness);
 	return replaced;

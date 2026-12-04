@@ -48,7 +48,8 @@ import {
 	type BondStorageFault,
 	bondStorageFaults,
 	configFileSnapshot,
-	configStage,
+	configStageSnapshot,
+	maskConfigStage,
 	watchConfigWrite,
 } from "./helpers/bond-config-faults.ts";
 import {
@@ -218,7 +219,7 @@ function seed(topology: Topology) {
 			netif.setBondOptOut(name, true);
 		}
 	} else if (topology === "duplicate") {
-		add("eth0", { enabled: false, error: netif.NETIF_ERR_DUPIPV4 });
+		add("eth0", { error: netif.NETIF_ERR_DUPIPV4 });
 	} else if (topology === "empty") {
 		add("eth0", { enabled: false });
 	} else if (topology !== "raw-last") {
@@ -241,7 +242,7 @@ function snapshot(file: string) {
 		preferences: getConfig().bond_opt_out,
 		overlay: [...getMockState().netifConfigs],
 		disk: configFileSnapshot(file),
-		stage: configFileSnapshot(configStage(file)),
+		stage: configStageSnapshot(file),
 	});
 }
 
@@ -538,7 +539,9 @@ async function replay(
 							});
 						})(),
 						(async () => {
-							await waitMicrotasks(mode === "MOCK" ? 5 : 11);
+							// The role gate reads the image's capability record first, which
+							// settles two microtasks after the plain device classifier.
+							await waitMicrotasks(mode === "MOCK" ? 5 : 13);
 							await handleORPCMessage(requester("requester-configure"), {
 								id: "configure",
 								path: ["network", "configure"],
@@ -581,9 +584,7 @@ async function replay(
 				}
 				return {
 					source,
-					frame: frame
-						.replaceAll(configStage(file), "<stage>")
-						.replaceAll(file, "<config>"),
+					frame: maskConfigStage(file, frame).replaceAll(file, "<config>"),
 				};
 			});
 			const after = snapshot(file);
@@ -773,12 +774,16 @@ for (const fault of bondStorageFaults)
 						"rename",
 					]);
 				} else {
+					// The atomic config writer refuses a target that is not a regular
+					// file before it stages anything, and removes a failed stage.
 					const code =
 						fault === "unwritable-dir"
 							? "EACCES"
 							: fault === "once-fsync" || fault === "final-rename"
 								? "EIO"
-								: fault;
+								: fault === "EISDIR"
+									? "Target must be a regular file"
+									: fault;
 					expect(row.frames.at(-1)).toMatchObject({
 						id: "request-0",
 						error: {
@@ -786,12 +791,17 @@ for (const fault of bondStorageFaults)
 							message: expect.stringContaining(code),
 						},
 					});
-					expect(row.steps.filter((step) => step === "open")).toEqual(["open"]);
+					if (fault === "EISDIR") expect(row.steps).toEqual([]);
+					else
+						expect(row.steps.filter((step) => step === "open")).toEqual([
+							"open",
+						]);
 					expect(row.after.disk).toEqual(row.before.disk);
-					if (fault === "EISDIR" || fault === "final-rename")
+					expect(row.after.stage).toBeNull();
+					if (fault === "final-rename")
 						expect(row.steps.slice(-2)).toEqual(["rename", "unlink"]);
 					if (fault === "once-fsync")
-						expect(row.steps.slice(-2)).toEqual(["fsync", "close"]);
+						expect(row.steps.slice(-3)).toEqual(["fsync", "close", "unlink"]);
 				}
 			}
 		});
@@ -947,24 +957,27 @@ test("a stable identity deadline is inclusive and does not release a peer early"
 	expectVeto(before);
 });
 
-test("an ineligible alias is vetoed only if the actual legacy migration leaves no candidate", async () => {
+// Bond preferences are keyed by the exact link id only. An older serial
+// spelling neither excludes a link nor migrates to present devices, so the
+// alias disable leaves eth1 in the bond whether or not eth1's physical record
+// is in the presence registry.
+test("an ineligible alias is not vetoed by a legacy opt-out that no longer applies", async () => {
 	const request = { ...backupOff, name: "held0" };
-	const migrated = await replay("legacy-migrated", "REAL", "none", "migrate", [
-		request,
-	]);
-	const unseen = await replay(
-		"legacy-unseen",
-		"REAL",
-		"none",
-		"unseen-legacy",
-		[request],
-	);
-	expect(unseen.frames.at(-1)).toEqual({
-		id: "request-0",
-		result: { success: true, applied: request },
-	});
-	expect(unseen.after.bond.map(({ iface }) => iface)).toEqual(["eth1"]);
-	expectVeto(migrated);
+	const legacy = physicalRecord("legacy", "fixture:legacy").linkId;
+	const exact = physicalRecord("held0", "fixture:eth0").linkId;
+	for (const [label, topology] of [
+		["legacy-migrated", "migrate"],
+		["legacy-unseen", "unseen-legacy"],
+	] as const) {
+		const row = await replay(label, "REAL", "none", topology, [request]);
+		expect(row.before.bond.map(({ iface }) => iface)).toEqual(["eth0", "eth1"]);
+		expect(row.frames.at(-1)).toEqual({
+			id: "request-0",
+			result: { success: true, applied: request },
+		});
+		expect(row.after.bond.map(({ iface }) => iface)).toEqual(["eth1"]);
+		expect(row.after.preferences).toEqual({ [legacy]: true, [exact]: true });
+	}
 });
 
 test("a held USB function is vetoed only if the shared exact opt-out removes the last candidate", async () => {

@@ -91,7 +91,9 @@ export type ModemRowState =
 	| "router-up"
 	| "router-acquiring"
 	| "router-down"
-	| "undriveable";
+	| "undriveable"
+	| "not-responding"
+	| "restarting";
 
 /**
  * The state dot's register. `idle` is "nothing was reported", not "off".
@@ -181,6 +183,11 @@ const AVAILABILITY_REASON_KEYS: Readonly<Record<string, string>> = {
 	// presence — every other fact is genuinely unknown at this point.
 	modem_initializing: "network.cellular.reason.initializing",
 	undriveable: "network.cellular.reason.undriveable",
+	// A modem the modem service LOST while its USB device stayed: the backend
+	// lists its data interface here so it is never mistaken for an Ethernet
+	// port (`lost-modem-rows.ts`).
+	modem_not_responding: "network.cellular.reason.notResponding",
+	modem_restarting: "network.cellular.reason.restarting",
 };
 
 /**
@@ -193,6 +200,19 @@ const AVAILABILITY_REASON_KEYS: Readonly<Record<string, string>> = {
  */
 const PROVISIONAL_REASON = "modem_initializing";
 const UNDRIVEABLE_REASON = "undriveable";
+const NOT_RESPONDING_REASON = "modem_not_responding";
+const RESTARTING_REASON = "modem_restarting";
+
+/**
+ * Rows with nothing behind them to control: a device no modem service can
+ * drive, one that stopped answering, or one restarting. Their bond toggle and
+ * Configure control stay drawn, disabled, with the row's own reason.
+ */
+const UNCONTROLLABLE_REASONS: ReadonlySet<string> = new Set([
+	UNDRIVEABLE_REASON,
+	NOT_RESPONDING_REASON,
+	RESTARTING_REASON,
+]);
 
 /** A router dongle's lifecycle tokens; its settings note explains each of them. */
 const ROUTER_LIFECYCLE_REASONS: ReadonlySet<string> = new Set([
@@ -299,6 +319,8 @@ const STATE_LABEL_KEYS: Readonly<Record<ModemRowState, string>> = {
 	"router-acquiring": "network.dongle.stateAcquiring",
 	"router-down": "network.dongle.stateDown",
 	undriveable: "network.cellular.state.undriveable",
+	"not-responding": "network.cellular.state.notResponding",
+	restarting: "network.cellular.state.restarting",
 	unknown: "network.cellular.state.unknown",
 };
 
@@ -365,6 +387,8 @@ const STATE_TONES: Readonly<Record<ModemRowState, ModemRowTone>> = {
 	"router-acquiring": "pending",
 	"router-down": "error",
 	undriveable: "attention",
+	"not-responding": "error",
+	restarting: "pending",
 	unknown: "idle",
 };
 
@@ -441,6 +465,9 @@ export function resolveRowState(
 	// one band a `router-ethernet` gate would exclude it from.
 	if (modem.availability_reason === PROVISIONAL_REASON) return "initializing";
 	if (modem.availability_reason === UNDRIVEABLE_REASON) return "undriveable";
+	if (modem.availability_reason === NOT_RESPONDING_REASON)
+		return "not-responding";
+	if (modem.availability_reason === RESTARTING_REASON) return "restarting";
 
 	if (band === "router-ethernet") {
 		const reason = modem.availability_reason;
@@ -578,6 +605,14 @@ export function registrationRejectionKey(modem: Modem): string | undefined {
 	return undefined;
 }
 
+/** The reason a row with nothing to control gives every disabled control. */
+function uncontrollableReasonKey(modem: Modem): string | undefined {
+	const reason = modem.availability_reason;
+	return reason !== undefined && UNCONTROLLABLE_REASONS.has(reason)
+		? AVAILABILITY_REASON_KEYS[reason]
+		: undefined;
+}
+
 /**
  * The bond toggle is ALWAYS rendered; this resolves whether it is live and, if
  * not, WHY — the reason is surfaced both as the control's accessible name and
@@ -595,8 +630,12 @@ export function bondDisabledReasonKey(
 	hasAddress: boolean,
 ): string | undefined {
 	if (isSimlessModem(modem)) return "network.view.noSimBond";
-	if (modem.availability_reason === UNDRIVEABLE_REASON) {
-		return "network.cellular.reason.undriveable";
+	const uncontrollable = uncontrollableReasonKey(modem);
+	if (uncontrollable !== undefined) return uncontrollable;
+	// A data interface still waiting for the modem service (a lost-modem row in
+	// its grace) is not offered to the bond, whatever address it still holds.
+	if (modem.availability_reason === PROVISIONAL_REASON && modem.ifname) {
+		return "network.cellular.reason.initializing";
 	}
 
 	if (band === "router-ethernet") {
@@ -626,9 +665,8 @@ export function configureDisabledReasonKey(
 	band: ModemClassBand,
 	modem?: Modem,
 ): string | undefined {
-	if (modem?.availability_reason === UNDRIVEABLE_REASON) {
-		return "network.cellular.reason.undriveable";
-	}
+	const uncontrollable = modem ? uncontrollableReasonKey(modem) : undefined;
+	if (uncontrollable !== undefined) return uncontrollable;
 	if (band === "router-ethernet") {
 		return undefined;
 	}
@@ -744,11 +782,18 @@ export function carrierLabel(modem: Modem): string | undefined {
  * Omitting it here is a RELOCATION, not a deletion: `deriveDiagnostics` carries
  * the value into the marked diagnostics block, verbatim (OL-3).
  */
-export function detailLine(modem: Modem, primary: string): string | undefined {
+export function detailLine(
+	modem: Modem,
+	primary: string,
+	{ omitNetworkType = false }: { omitNetworkType?: boolean } = {},
+): string | undefined {
 	const parts: string[] = [];
 	const name = modem.name?.trim() ?? "";
 	if (name !== "" && name !== primary) parts.push(name);
-	const networkType = accessTechnologyDisplay(modem.status?.network_type);
+	// Omitted when the radio health card already names the network type and band.
+	const networkType = omitNetworkType
+		? undefined
+		: accessTechnologyDisplay(modem.status?.network_type);
 	if (networkType !== undefined) parts.push(networkType);
 	return parts.length > 0 ? parts.join(" · ") : undefined;
 }
