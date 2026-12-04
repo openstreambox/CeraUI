@@ -80,6 +80,9 @@ export function setAdapterProcDirForTest(dir: string | null): void {
 	procDir = dir ?? PROC_DIR;
 }
 
+/** Holder opens still running, by entry path, in every session. */
+const pendingOpens = new Set<string>();
+
 /** One proc entry held open from before a socket could bind against it. */
 export class HeldAdapter {
 	private retired = false;
@@ -94,12 +97,18 @@ export class HeldAdapter {
 		if (!/^[!-~]{1,15}$/.test(iface) || iface.includes("/")) return undefined;
 		if (iface === "." || iface === "..") return undefined;
 		const path = `${procDir}/${iface}`;
+		// One open per entry at a time, across sessions: an open that hangs pins a
+		// file worker, and a recapture in a new session must not pin another.
+		if (pendingOpens.has(path)) return undefined;
+		pendingOpens.add(path);
 		try {
 			const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
 			return new HeldAdapter(file, path, iface);
 		} catch (error) {
 			if (ioUnavailable(error)) return undefined;
 			throw error;
+		} finally {
+			pendingOpens.delete(path);
 		}
 	}
 
@@ -150,6 +159,16 @@ interface Miss {
 	readonly generation: bigint;
 }
 
+/**
+ * How long a caller waits for its holder step. Opening a holder is a procfs
+ * open that should never block; one that does must not hold the bond
+ * publication, a restoration's recapture or the session's release behind it.
+ * The queue itself stays serial, so one hung open never runs beside another
+ * step, and a session whose queue has stalled drops later steps instead of
+ * queuing them (the proof is lost, never the caller).
+ */
+export const ADAPTER_STEP_BUDGET_MS = 2_000;
+
 /** One sender session's holders, keyed by the publications they covered. */
 export class PublicationLeases {
 	private latest = 0n;
@@ -158,6 +177,8 @@ export class PublicationLeases {
 	// Publications whose capture failed; only these may gain a holder later.
 	private readonly missed = new Map<string, Miss>();
 	private tail: Promise<void> = Promise.resolve();
+	// A step outlived a caller's budget and has not settled yet.
+	private stalled = false;
 	senderPid: number | undefined;
 
 	prepare(
@@ -197,12 +218,31 @@ export class PublicationLeases {
 	}
 
 	private serialize(step: () => Promise<void>): Promise<void> {
+		if (this.stalled) return Promise.resolve();
 		const next = this.tail.then(step);
-		this.tail = next.then(
-			() => undefined,
-			() => undefined,
-		);
-		return next;
+		// Only the last queued step's settling ends a stall: an earlier one
+		// settling late must not admit work behind a later step that still hangs.
+		const settle = () => {
+			if (this.tail === tail) this.stalled = false;
+		};
+		const tail = next.then(settle, settle);
+		this.tail = tail;
+		return this.bounded(next);
+	}
+
+	/** Waits for work at most ADAPTER_STEP_BUDGET_MS; the work itself goes on. */
+	private bounded(work: Promise<void>): Promise<void> {
+		let budget: ReturnType<typeof setTimeout> | undefined;
+		return Promise.race([
+			work,
+			new Promise<void>((resolve) => {
+				budget = setTimeout(() => {
+					this.stalled = true;
+					resolve();
+				}, ADAPTER_STEP_BUDGET_MS);
+				budget.unref?.();
+			}),
+		]).finally(() => clearTimeout(budget));
 	}
 
 	private async recoverNext(row: ObservedRow): Promise<void> {
@@ -295,7 +335,7 @@ export class PublicationLeases {
 		this.closed = true;
 		const held = this.spans.splice(0);
 		await Promise.all(held.map(({ holder }) => holder.close()));
-		await this.tail;
+		await this.bounded(this.tail);
 	}
 }
 
