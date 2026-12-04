@@ -1,1 +1,8 @@
-{}
+{
+	"live.ingest.contribution": "Parcela",
+	"live.networkIngest.infoBody": "Publique para este endereço a partir de um app de streaming ou de um codificador como o OBS. O dispositivo recebe o vídeo pela sua rede local e o codifica para transmitir.",
+	"live.networkIngest.instructions": "Aponte seu app de streaming ou codificador para este endereço e comece a publicar.",
+	"live.networkIngest.subtitle": "Conecte o emissor à rede do endereço de publicação exibido no CeraUI.",
+	"network.view.totalBandwidth": "Todo o tráfego",
+	"settings.pairing.scanToPair": "Ou escaneie este QR code para parear instantaneamente."
+}

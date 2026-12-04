@@ -1,1 +1,8 @@
-{}
+{
+	"live.ingest.idleHint": "Añade enlaces de red móvil, Wi-Fi o Ethernet en Red para empezar a agrupar. La telemetría de ingesta aparece aquí cuando el directo está activo.",
+	"live.networkIngest.infoBody": "Publica a esta dirección desde una app de streaming o un codificador como OBS. El dispositivo recibe el vídeo por tu red local y lo codifica para transmitirlo.",
+	"live.networkIngest.instructions": "Apunta tu app de streaming o codificador a esta dirección y comienza a publicar.",
+	"live.networkIngest.subtitle": "Conecta el equipo emisor a la red de la dirección de publicación que muestra CeraUI.",
+	"network.view.totalBandwidth": "Todo el tráfico",
+	"settings.pairing.scanToPair": "O escanea este código QR para vincular al instante."
+}

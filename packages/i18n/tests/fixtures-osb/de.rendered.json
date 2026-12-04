@@ -1,1 +1,7 @@
-{}
+{
+	"live.networkIngest.infoBody": "Sende aus einer Streaming-App oder einem Encoder wie OBS an diese Adresse. Das Gerät empfängt es über dein lokales Netzwerk und kodiert es zum Streamen.",
+	"live.networkIngest.instructions": "Richte deine Streaming-App oder deinen Encoder auf diese Adresse und beginne mit dem Senden.",
+	"live.networkIngest.subtitle": "Verbinde den Sender mit dem Netzwerk, zu dem die in CeraUI angezeigte Sendeadresse gehört.",
+	"network.view.totalBandwidth": "Gesamter Datenverkehr",
+	"settings.pairing.scanToPair": "Oder scannen Sie diesen QR-Code, um sofort zu koppeln."
+}

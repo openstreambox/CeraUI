@@ -1,1 +1,7 @@
-{}
+{
+	"live.networkIngest.infoBody": "配信アプリや OBS などのエンコーダーからこのアドレスに配信します。デバイスはローカルネットワーク経由で受信し、ストリーミング用にエンコードします。",
+	"live.networkIngest.instructions": "配信アプリまたはエンコーダーをこのアドレスに向けて、配信を開始します。",
+	"live.networkIngest.subtitle": "配信側を、CeraUI に表示される配信先アドレスと同じネットワークに接続してください。",
+	"network.view.totalBandwidth": "すべての通信",
+	"settings.pairing.scanToPair": "または、このQRコードをスキャンしてすぐにペアリングします。"
+}
