@@ -17,10 +17,14 @@ import {
 	getEngineOutputSchema,
 	getMockHardwareOutputSchema,
 	type InputMode,
+	keepReconnectingInputSchema,
+	keepReconnectingOutputSchema,
 	listDevicesOutputSchema,
 	pipelinesMessageSchema,
 	reloadAudioDelayInputSchema,
 	reloadAudioDelayOutputSchema,
+	restartConnectionInputSchema,
+	restartConnectionOutputSchema,
 	SRTLA_MIN_LATENCY_MS,
 	type StartFailurePhase,
 	type StartResult,
@@ -34,8 +38,11 @@ import {
 	setMockDeviceAttachedOutputSchema,
 	setMockHardwareInputSchema,
 	setMockHardwareOutputSchema,
+	setReconnectInputSchema,
+	setReconnectOutputSchema,
 	setSourceVisibilityInputSchema,
 	setSourceVisibilityOutputSchema,
+	srtEncryptionUnavailable,
 	streamHealthOutputSchema,
 	streamingConfigInputSchema,
 	streamingSetConfigInputSchema,
@@ -50,6 +57,10 @@ import {
 import { os } from "@orpc/server";
 import type { RuntimeConfig } from "../../helpers/config-schemas.ts";
 import { logger } from "../../helpers/logger.ts";
+import {
+	publicStreamIds,
+	redactStreamIdText,
+} from "../../helpers/stream-id-secret.ts";
 import {
 	getMockState,
 	setMockEncoderConfig,
@@ -95,8 +106,8 @@ import {
 	resolveCompositionWrite,
 } from "../../modules/streaming/composition.ts";
 import {
+	applyNowNeedsCurrentEvidence,
 	getApplyNowGate,
-	supportsCaptureSelectionClear,
 } from "../../modules/streaming/config-change-bridge.ts";
 import { stageApplyNowFields } from "../../modules/streaming/config-change-candidate.ts";
 import {
@@ -146,6 +157,7 @@ import {
 	StreamStartFailure,
 	typedStartFailure,
 } from "../../modules/streaming/start-failure-taxonomy.ts";
+import { noteLiveCompositionApplied } from "../../modules/streaming/start-feature-notice.ts";
 import {
 	startStreamSession,
 	stopStreamSession,
@@ -228,7 +240,9 @@ function startResponse(
 			return {
 				success: true,
 				is_streaming: getIsStreaming(),
-				...(applied !== undefined ? { applied } : {}),
+				...(applied !== undefined
+					? { applied: publicStreamIds(applied, getConfig(), false) }
+					: {}),
 			};
 		case "busy":
 			return {
@@ -252,7 +266,9 @@ function startResponse(
 				success: false,
 				is_streaming: getIsStreaming(),
 				error:
-					legacyError ??
+					(legacyError === undefined
+						? undefined
+						: redactStreamIdText(legacyError)) ??
 					(typeof result.failure.code === "string"
 						? result.failure.code
 						: result.failure.class),
@@ -484,6 +500,79 @@ export const streamingStartProcedure = authedProcedure
 	});
 
 /**
+ * The stale-link notice's "Restart connection" tap. Answers as soon as the
+ * offer is checked; the restart itself runs under the session supervisor and
+ * reports through the usual stream status and start notices.
+ */
+export const restartConnectionProcedure = authedProcedure
+	.input(restartConnectionInputSchema)
+	.output(restartConnectionOutputSchema)
+	.handler(async ({ input }) => {
+		const { connectionRestartDeps, requestConnectionRestart } = await import(
+			"../../modules/streaming/connection-restart.ts"
+		);
+		const request = requestConnectionRestart(
+			input.token,
+			await connectionRestartDeps("ui"),
+		);
+		void request.done;
+		return request.output;
+	});
+
+/**
+ * "Keep trying" on the reconnect notice or the Live banner: another full
+ * reconnect window, only while the window named by the token is current.
+ */
+export const keepReconnectingProcedure = authedProcedure
+	.input(keepReconnectingInputSchema)
+	.output(keepReconnectingOutputSchema)
+	.handler(async ({ input }) => {
+		const { keepReconnecting } = await import(
+			"../../modules/streaming/stream-reconnect-wiring.ts"
+		);
+		const result = await keepReconnecting(input.token);
+		return result === "reconnecting"
+			? { success: true, result }
+			: { success: false, result, error: "reconnect_not_current" };
+	});
+
+/**
+ * The box's reconnect settings. A running window keeps its deadline; the new
+ * maximum applies from the next window (or "Keep trying"), and turning it off
+ * ends a running automatic window at its next step. A save that fails changes
+ * nothing in memory. The echo is the one config broadcast every setting uses
+ * (rpc/config-broadcast.ts), in its public form (rpc/events.ts).
+ */
+export const setReconnectProcedure = authedProcedure
+	.input(setReconnectInputSchema)
+	.output(setReconnectOutputSchema)
+	.handler(async ({ input }) => {
+		const { reconnectSettings } = await import(
+			"../../modules/streaming/stream-reconnect.ts"
+		);
+		const config = getConfig();
+		const before = {
+			auto_reconnect: config.auto_reconnect,
+			auto_reconnect_max_s: config.auto_reconnect_max_s,
+		};
+		if (input.enabled !== undefined) config.auto_reconnect = input.enabled;
+		if (input.max_s !== undefined) config.auto_reconnect_max_s = input.max_s;
+		try {
+			saveConfig();
+		} catch (error) {
+			config.auto_reconnect = before.auto_reconnect;
+			config.auto_reconnect_max_s = before.auto_reconnect_max_s;
+			throw error;
+		}
+		broadcastConfig(config);
+		const applied = reconnectSettings(config);
+		return {
+			success: true,
+			applied: { enabled: applied.enabled, max_s: applied.maxMs / 1000 },
+		};
+	});
+
+/**
  * Stop streaming procedure
  */
 export const streamingStopProcedure = authedProcedure
@@ -616,11 +705,13 @@ export const getConfigProcedure = authedProcedure
 			sources_visibility: config.sources_visibility,
 			srtla_addr: config.srtla_addr,
 			srtla_port: config.srtla_port,
-			srt_streamid: config.srt_streamid,
+			srt_streamid_configured: Boolean(config.srt_streamid),
 			remote_key: config.remote_key,
 			relay_account: config.relay_account,
 			relay_server: config.relay_server,
-			relay_streamid_override: config.relay_streamid_override,
+			relay_streamid_override_configured: Boolean(
+				config.relay_streamid_override,
+			),
 			relay_protocol: config.relay_protocol,
 			selected_ingest_endpoint: config.selected_ingest_endpoint,
 			detectionMethod: config.detectionMethod,
@@ -628,6 +719,8 @@ export const getConfigProcedure = authedProcedure
 			// means the device never opted in, which the UI must NOT read as an
 			// explicit `false` (see configMessageSchema).
 			modem_provisioning: config.modem_provisioning,
+			auto_reconnect: config.auto_reconnect,
+			auto_reconnect_max_s: config.auto_reconnect_max_s,
 		};
 	});
 
@@ -721,11 +814,81 @@ function staysOnTheSameDevice(
 	return anchor !== undefined && anchor === config.source_stable_id;
 }
 
+/**
+ * Whether the save as it stands, fills included, passes the override and
+ * device-mode gates `setConfig` applies below. It asks them with exactly the
+ * inputs they will see, so a fill is dropped precisely when it would be refused.
+ */
+function fillsPassSaveGates(
+	input: Pick<
+		StreamingSetConfigInput,
+		"pipeline" | "source" | "resolution" | "framerate"
+	>,
+	config: ReturnType<typeof getConfig>,
+	sources: readonly StreamSource[],
+	inputMode: InputMode | undefined,
+): boolean {
+	const pipeline = searchPipelines(input.pipeline ?? config.pipeline ?? "");
+	if (pipeline) {
+		try {
+			validatePipelineOverrides(pipeline, {
+				...(input.resolution !== undefined
+					? { resolution: input.resolution }
+					: {}),
+				...(input.framerate !== undefined
+					? { framerate: input.framerate }
+					: {}),
+			});
+		} catch (err) {
+			if (err instanceof PipelineOverrideError) return false;
+			throw err;
+		}
+	}
+	return verifySaveDeviceMode(
+		{
+			sourceId: input.source ?? config.source,
+			resolution: input.resolution ?? config.resolution,
+			framerate: input.framerate ?? config.framerate,
+			inputMode,
+		},
+		{ sources, lastSeenDevices: config.last_seen_devices },
+	).supported;
+}
+
 export const setConfigProcedure = liveWriteProcedure
 	.input(streamingSetConfigInputSchema)
 	.output(streamingSetConfigOutputSchema)
 	.handler(async ({ input }) => {
 		const config = getConfig();
+		// Fill-in axes resolve FIRST and synchronously, against the config this
+		// save runs on, so every gate below judges the save that is really written.
+		// They are all or nothing, and survive only a plain save over exactly the
+		// source and encode axes the dialog saw: then no other session stored
+		// either axis or switched the source in between, and the fill replaces
+		// nothing. Never behind `apply_now`: a staged fill commits later, after a
+		// value another session may have stored meanwhile.
+		const fills = input.unset_only ?? [];
+		const seen = input.encode_seen;
+		delete input.unset_only;
+		delete input.encode_seen;
+		if (fills.length > 0) {
+			const unchanged =
+				seen !== undefined &&
+				(config.source ?? null) === seen.source &&
+				(config.resolution ?? null) === seen.resolution &&
+				(config.framerate ?? null) === seen.framerate &&
+				fills.every((axis) => config[axis] === undefined);
+			if (input.apply_now === true || !unchanged) {
+				for (const axis of fills) delete input[axis];
+			}
+		}
+		if (input.srt_passphrase !== "" && srtEncryptionUnavailable(input)) {
+			return {
+				success: false,
+				error: "SRT output encryption is not supported by this engine binding",
+				applied: {},
+			};
+		}
 
 		// Device-first source selection (T3). Resolve at the PROCEDURE, BEFORE any
 		// merge: an unknown source rejects with disk unchanged; a known source folds
@@ -786,6 +949,18 @@ export const setConfigProcedure = liveWriteProcedure
 				return { success: false, error: routed.error, applied: {} };
 			}
 			input.pipeline = routed.pipeline;
+		}
+
+		// A fill never makes a save refused: it is the dialog's choice, not the
+		// operator's, and the hardware may have changed since the dialog checked it
+		// (another signal on the cable, a mode picked elsewhere). So the two gates
+		// below are asked about the fills first, with the same inputs, and the
+		// fills are dropped rather than refusing the operator's own edit.
+		if (
+			fills.some((axis) => input[axis] !== undefined) &&
+			!fillsPassSaveGates(input, config, sourcesSnapshot, effectiveInputMode)
+		) {
+			for (const axis of fills) delete input[axis];
 		}
 
 		// Validate pipeline overrides at save time (QW-I)
@@ -963,16 +1138,23 @@ export const setConfigProcedure = liveWriteProcedure
 			sources: sourcesSnapshot,
 			derivedClears: staleOverrides,
 		});
+		// A capture-selection clear and a custom placement must be authorized by
+		// the engine running the session, not by a snapshot that may predate it.
+		const liveEvidence =
+			marker === undefined
+				? undefined
+				: {
+						input_mode: marker.candidate.input_mode,
+						input_id: marker.candidate.selected_video_input,
+						composition: marker.candidate.composition,
+					};
 		if (
-			marker !== undefined &&
-			(marker.candidate.input_mode === null ||
-				marker.candidate.selected_video_input === null)
+			liveEvidence !== undefined &&
+			applyNowNeedsCurrentEvidence(liveEvidence)
 		) {
-			if (!supportsCaptureSelectionClear()) {
-				const prepare = getApplyNowGate().prepareCaptureSelectionClear;
-				if (prepare !== undefined) await prepare();
-			}
-			if (!supportsCaptureSelectionClear()) {
+			const refresh = getApplyNowGate().refreshSessionCapabilities;
+			if (refresh !== undefined) await refresh();
+			if (applyNowNeedsCurrentEvidence(liveEvidence)) {
 				return {
 					success: false,
 					applied: {},
@@ -1110,6 +1292,15 @@ export const setConfigProcedure = liveWriteProcedure
 			config.selected_ingest_endpoint = undefined;
 		}
 
+		// SRT output encryption is gated off, so the only write it can make is the
+		// explicit clear (the guard at the top refuses any non-empty passphrase).
+		// It stays apart from the destination writes above, which only decide
+		// where the stream goes.
+		if (input.srt_passphrase === "") {
+			config.srt_passphrase = undefined;
+			config.srt_pbkeylen = undefined;
+		}
+
 		// Reflect the post-clamp config values back for every field the input
 		// touched, so the FE field-lock releases on what the server actually wrote.
 		const applied: StreamingConfigInput = {};
@@ -1203,13 +1394,21 @@ export const setConfigProcedure = liveWriteProcedure
 			syncAudioMeterPreference();
 		}
 
-		if (marker === undefined) return { success: true, applied };
+		if (marker === undefined)
+			return {
+				success: true,
+				applied: publicStreamIds(applied, getConfig(), false),
+			};
 
 		// Staged in the same synchronous stretch as the orchestrator's admission,
 		// after every await above, so of two overlapping saves the later one is
 		// busy before it can touch the other's stage, as admission would answer it.
 		if (!stageConfigChange(marker))
-			return { success: false, applied, configChange: { result: "busy" } };
+			return {
+				success: false,
+				applied: publicStreamIds(applied, getConfig(), false),
+				configChange: { result: "busy" },
+			};
 		const staged = marker.candidate;
 		const outcome = await getApplyNowGate()
 			.dispatch({
@@ -1245,15 +1444,18 @@ export const setConfigProcedure = liveWriteProcedure
 			abandonStagedConfigChange(marker.attemptId);
 			return {
 				success: outcome.result === "reverted",
-				applied,
+				applied: publicStreamIds(applied, getConfig(), false),
 				configChange: outcome,
 			};
 		}
 
 		commitStagedConfigChange(marker.attemptId);
 		const persisted = getConfig();
-		if (staged.composition !== undefined)
+		if (staged.composition !== undefined) {
 			applied.composition = persisted.composition ?? null;
+			// What the start went without is no longer the composition on air.
+			noteLiveCompositionApplied();
+		}
 		broadcastConfig(persisted);
 		// Post-clamp echo for the staged half, same rule as the merge above.
 		if (staged.resolution !== undefined)
@@ -1270,7 +1472,11 @@ export const setConfigProcedure = liveWriteProcedure
 			applied.pipeline = persisted.pipeline;
 			applied.selected_video_input = persisted.selected_video_input;
 		}
-		return { success: true, applied, configChange: outcome };
+		return {
+			success: true,
+			applied: publicStreamIds(applied, getConfig(), false),
+			configChange: outcome,
+		};
 	});
 
 /**
