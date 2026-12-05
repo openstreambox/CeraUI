@@ -6,6 +6,7 @@
  * there is no content filter guessing what might be private.
  */
 import { appContract } from "@ceraui/rpc/contracts";
+import { EVENT_REGISTRY } from "@ceraui/rpc/events";
 import {
 	START_FAILURE_CAPTURE_CAUSES,
 	START_FAILURE_CLASSES,
@@ -466,6 +467,66 @@ const MESSAGE_TOKENS: ReadonlySet<string> = new Set([
 	...SIGNALS,
 ]);
 
+/** Members of a closed string list in an event param schema, if it has one. */
+function enumMembers(schema: unknown): ReadonlySet<unknown> | undefined {
+	let inner = schema as {
+		unwrap?: () => unknown;
+		options?: unknown;
+		def?: { type?: string; values?: unknown };
+	};
+	while (
+		(inner.def?.type === "optional" || inner.def?.type === "nullable") &&
+		typeof inner.unwrap === "function"
+	)
+		inner = inner.unwrap() as typeof inner;
+	if (inner.def?.type === "enum" && Array.isArray(inner.options))
+		return new Set(inner.options);
+	if (inner.def?.type === "literal" && Array.isArray(inner.def.values))
+		return new Set(inner.def.values);
+	return undefined;
+}
+
+/** A device event's journal mirror (events/emit.ts): the registry's code and
+ * its params by type. Closed-list members, booleans, bounded numbers and
+ * interface names by grammar are kept; any other text is [value].
+ */
+function safeEvent(meta: unknown): Record<string, unknown> | undefined {
+	if (!meta || typeof meta !== "object" || Array.isArray(meta))
+		return undefined;
+	const { code, params } = meta as Record<string, unknown>;
+	if (typeof code !== "string" || !Object.hasOwn(EVENT_REGISTRY, code))
+		return undefined;
+	const definition = EVENT_REGISTRY[code as keyof typeof EVENT_REGISTRY];
+	if (!definition.params.safeParse(params).success) return { code };
+	const shape = (
+		definition.params as unknown as { shape: Record<string, unknown> }
+	).shape;
+	const out: Record<string, unknown> = {};
+	for (const [key, value] of Object.entries(
+		params as Record<string, unknown>,
+	)) {
+		if (value === null || typeof value === "boolean") out[key] = value;
+		else if (typeof value === "number")
+			// Larger numbers (free bytes) keep two significant digits, so no
+			// long digit run reaches the file.
+			out[key] = !Number.isFinite(value)
+				? "[value]"
+				: Math.abs(value) <= 1_000_000
+					? Math.round(value)
+					: Number(value.toPrecision(2));
+		else if (typeof value === "string" && enumMembers(shape[key])?.has(value))
+			out[key] = value;
+		else if (
+			key === "iface" &&
+			typeof value === "string" &&
+			isInterfaceName(value)
+		)
+			out[key] = value.replace(/^(wlx|enx|wwx)[0-9a-f]{12}$/i, "$1[address]");
+		else out[key] = "[value]";
+	}
+	return { code, params: out };
+}
+
 function redactSupportRecord(
 	message: string,
 	source: "ceralive" | "systemd",
@@ -478,6 +539,16 @@ function redactSupportRecord(
 			const entry = JSON.parse(trimmed);
 			const raw = entry?.msg ?? entry?.message;
 			if (typeof raw !== "string" || raw.length > 4096) return WITHHELD;
+			if (raw === "event" && entry.module === "events") {
+				const event = safeEvent(entry.meta);
+				if (!event) return WITHHELD;
+				const out: Record<string, unknown> = { msg: "event" };
+				if (["error", "warn", "info"].includes(entry.level))
+					out.level = entry.level;
+				out.module = "events";
+				out.meta = event;
+				return JSON.stringify(out);
+			}
 			// Only messages this code writes, every gap [value] unless a token.
 			// An RPC trace names a procedure of the RPC contract.
 			const rpc =
