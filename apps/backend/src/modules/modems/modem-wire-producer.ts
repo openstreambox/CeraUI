@@ -46,17 +46,30 @@ import type {
 	ModemFiveGPreference,
 	RouterAdmin,
 } from "@ceraui/rpc/schemas";
-import { deriveModemStableKey, mayRenderModule } from "@ceraui/rpc/schemas";
-
+import {
+	deriveModemStableKey,
+	mayRenderModule,
+	networkTypeChangeRestartsModem,
+} from "@ceraui/rpc/schemas";
 import { logger } from "../../helpers/logger.ts";
 import { shouldUseMocks } from "../../mocks/mock-service.ts";
 import { getCellularStack } from "../cellular/cellular-stack.ts";
 import { getDbusModemCache } from "../cellular/dbus-modem-cache.ts";
 import { getUdevProvisionalCache } from "../cellular/udev-provisional-cache.ts";
+import { getConfig } from "../config.ts";
+import { clatTunForParent } from "../network/clat-translation.ts";
 import { getDongleRecords } from "../network/dongle-metadata.ts";
-import { getNetworkInterfaces } from "../network/network-interfaces.ts";
+import {
+	getNetworkInterfaces,
+	isHeldOutByModemBlock,
+} from "../network/network-interfaces.ts";
 import { getRouterCellularAdmin } from "../network/router-cellular-admin.ts";
-import { getRouterCellularMarkers } from "../network/router-cellular-scan.ts";
+import {
+	getModemNetMarker,
+	getRouterCellularMarkers,
+	getUsbPhysicalDescriptor,
+} from "../network/router-cellular-scan.ts";
+import { carrierSupportRows } from "../system/support-export.ts";
 
 import { IMPLEMENTED_MODEM_CAPABILITY_MODULES } from "./capability-evidence.ts";
 import {
@@ -65,8 +78,10 @@ import {
 } from "./capability-gates.ts";
 import { buildFiveGPreferenceView } from "./five-g-preference.ts";
 import { resolveGsmAutoconfigSupport } from "./gsm-autoconfig.ts";
+import { LostModemRows, realLostModemRestartDeps } from "./lost-modem-rows.ts";
+import { savedChoiceWireFields } from "./mode-choice-saved.ts";
 import { projectModemCredential } from "./modem-credentials.ts";
-import { readModemIdPaths } from "./modem-id-path-source.ts";
+import { readModemIdPaths, readUdevExportDb } from "./modem-id-path-source.ts";
 import type { ResolvedModemLock } from "./modem-lock-state.ts";
 import {
 	gateRouterAdminByLock,
@@ -98,6 +113,10 @@ import {
 	getModems,
 	type Modem,
 } from "./modems-state.ts";
+import {
+	backgroundModemRefusal,
+	withBackgroundModemLease,
+} from "./mutation-lease.ts";
 import type { PhysicalDeviceRecord } from "./physical-identity.ts";
 import { resetPhysicalIdentityRegistry } from "./physical-identity.ts";
 import { resolveModemPhysicalIdentity } from "./physical-identity-source.ts";
@@ -106,6 +125,7 @@ import {
 	isUsagePolicySupported,
 	usagePolicySlotKey,
 } from "./usage-policy.ts";
+import { restartUsbModem } from "./usb-modem-restart.ts";
 
 /** Resolves `ifname → udev ID_PATH` for every enumerable modem-class device. */
 export type ModemIdPathReader = () => Promise<ReadonlyMap<string, string>>;
@@ -132,7 +152,7 @@ const routerCellularIdentities = new Map<string, PhysicalDeviceRecord>();
  * interface-level path reduces, through the shared `deriveModemStableKey`, to the
  * `usb_device` parent every other adapter keys on.
  */
-let readIdPaths: ModemIdPathReader = readModemIdPaths;
+let readIdPaths = readModemIdPaths;
 
 /** Test seam, mirroring the `set*Runner` convention. */
 export function setModemIdPathReader(reader: ModemIdPathReader | null): void {
@@ -159,17 +179,21 @@ export function getModemIdPath(ifname: string): string | undefined {
  * switch.
  */
 export async function refreshModemIdPaths(): Promise<void> {
+	let database: Promise<string> | undefined;
+	const readDatabase = () => {
+		database ??= readUdevExportDb();
+		return database;
+	};
 	try {
-		idPaths = await readIdPaths();
+		idPaths = await readIdPaths(readDatabase);
 	} catch (error) {
 		logger.debug("modem id-path refresh failed; retaining previous map", {
 			error,
 		});
 	}
-	// The USB composition is read on the SAME presence edges and from the same
-	// udev database, so a row's `stable_key` and its `usb_mode` are always two
-	// facts about one observation rather than two observations.
-	await refreshModemUsbModes();
+	// Reuse the same bounded dump, including any rejection. Mock and injected
+	// ID_PATH readers can skip the census and keep their usual USB reader.
+	await refreshModemUsbModes(database === undefined ? undefined : readDatabase);
 }
 
 /**
@@ -280,7 +304,7 @@ function withScanResults(view: DbusModemView): DbusModemView {
  * Activation failure and address evidence join from the existing CeraUI owners
  * here too; neither fact is a ModemManager observation.
  */
-function withConnectionConfig(view: DbusModemView): DbusModemView {
+export function withConnectionConfig(view: DbusModemView): DbusModemView {
 	const modem = getModem(view.runtimeId);
 	const source = {
 		...view,
@@ -299,6 +323,7 @@ function withConnectionConfig(view: DbusModemView): DbusModemView {
 			roaming: config.roaming,
 			network: config.network,
 			autoconfig: config.autoconfig,
+			...(config.apn_hint !== undefined ? { apn_hint: config.apn_hint } : {}),
 		},
 	};
 }
@@ -463,7 +488,37 @@ function collectAuthoritativeSources(): ProjectedModemSource[] {
 	return sources;
 }
 
-export function noteAuthoritativeModemCycle(): void {
+/** When ModemManager last answered a full roster read (the lost rows' clock). */
+let lastAuthoritativeCycleAt: number | undefined;
+/** ModemManager is answering when a full roster read succeeded this recently. */
+const SERVICE_ANSWERING_MS = 90_000;
+
+/** A cycle listed a modem it has not read yet: nothing may look lost meanwhile. */
+export function noteModemRosterIncomplete(): void {
+	lastAuthoritativeCycleAt = undefined;
+	rosterReadInFlight = false;
+}
+
+/**
+ * A roster read started. Until it completes, the automatic restart's
+ * write-time check refuses; the rows keep showing what the last read said.
+ */
+export function noteModemRosterReadStarted(): void {
+	rosterReadInFlight = true;
+}
+
+let rosterReadInFlight = false;
+
+export function noteAuthoritativeModemCycle(complete: boolean): void {
+	rosterReadInFlight = false;
+	const wasAnswering = lostModemServiceAnswering();
+	if (complete) lastAuthoritativeCycleAt = Date.now();
+	else lastAuthoritativeCycleAt = undefined;
+	// A modem whose restart wrote a network type is checked on every cycle,
+	// since a mode-only refresh produces no roster diff.
+	checkPendingNetworkTypes?.();
+	// Rows that waited through an outage re-evaluate as soon as it ends.
+	if (lostModemServiceAnswering() !== wasAnswering) checkLostModems?.();
 	const sources = collectAuthoritativeSources();
 	getUdevProvisionalCache().noteAuthoritativeCycle(
 		claimedIdentityKeys(sources),
@@ -472,6 +527,14 @@ export function noteAuthoritativeModemCycle(): void {
 
 function collectSources(): ProjectedModemSource[] {
 	const sources = collectAuthoritativeSources();
+	// A modem data interface nothing authoritative describes is a modem the
+	// modem service lost while its USB device stayed (`lost-modem-rows.ts`). It
+	// goes before the provisional rows, so an attach-time row for the same key
+	// (which has no interface) cannot hide the one that names the interface.
+	const lost = lostModemClaims(sources);
+	sources.push(
+		...lostModemRows.read(lost.keys, lost.ifnames, lost.mmcliOnlyIfnames),
+	);
 
 	// PROVISIONAL ROWS GO LAST, AND ONLY WHERE NOTHING AUTHORITATIVE STANDS.
 	//
@@ -486,11 +549,162 @@ function collectSources(): ProjectedModemSource[] {
 }
 
 /**
+ * What already describes a modem, for the lost rows: every authoritative row,
+ * AND every modem the mmcli state holds, whichever backend the wire projects
+ * from. A D-Bus roster that has not caught up with a modem mmcli lists must
+ * never make that modem look lost.
+ */
+export function lostModemClaims(sources: readonly ProjectedModemSource[]): {
+	readonly keys: ReadonlySet<string>;
+	readonly ifnames: ReadonlySet<string>;
+	/**
+	 * Interfaces only the mmcli state names (a D-Bus roster that has not caught
+	 * up): never lost, but listed as waiting so they do not vanish from both
+	 * sections meanwhile.
+	 */
+	readonly mmcliOnlyIfnames: ReadonlySet<string>;
+} {
+	const keys = new Set(claimedIdentityKeys(sources));
+	const projected = new Set(
+		sources.map((source) => source.ifname).filter((name) => name !== ""),
+	);
+	const ifnames = new Set(projected);
+	const mmcliOnlyIfnames = new Set<string>();
+	for (const id of getModemIds()) {
+		const ifname = getModem(id)?.ifname;
+		if (!ifname) continue;
+		ifnames.add(ifname);
+		if (!projected.has(ifname)) mmcliOnlyIfnames.add(ifname);
+		const key = deriveModemStableKey(getModemIdPath(ifname));
+		if (key !== undefined) keys.add(key);
+	}
+	return { keys, ifnames, mmcliOnlyIfnames };
+}
+
+function lostModemServiceAnswering(): boolean {
+	return (
+		lastAuthoritativeCycleAt !== undefined &&
+		Date.now() - lastAuthoritativeCycleAt < SERVICE_ANSWERING_MS
+	);
+}
+
+/**
+ * The sweep's own reading first: it is taken from this device now, while the
+ * cached map is from the last presence edge and can belong to whatever device
+ * last carried this interface name.
+ */
+function lostModemStableKey(ifname: string): string | undefined {
+	const descriptor = getUsbPhysicalDescriptor(ifname);
+	return deriveModemStableKey(
+		descriptor?.idPath ?? descriptor?.usbParent ?? getModemIdPath(ifname),
+	);
+}
+
+function lostModemHasAddress(ifname: string): boolean {
+	const entry = getNetworkInterfaces()[ifname];
+	return Boolean(entry?.ip || entry?.ipv6 || clatTunForParent(ifname));
+}
+
+function lostModemHeldOut(stableKey: string, ifname?: string): boolean {
+	if (getConfig().fm350_internal_calls?.[stableKey] === true) return true;
+	// A recovery or internal-call hold that outlived its opt-in still holds.
+	if (ifname === undefined) return false;
+	const entry = getNetworkInterfaces()[ifname];
+	return entry !== undefined && isHeldOutByModemBlock(ifname, entry);
+}
+
+/**
+ * The write-time check the automatic restart runs right before re-authorising:
+ * still a modem data function, still unclaimed by either roster, no address,
+ * not held out, the modem service answering, and nothing (a stream launch, a
+ * replay, a block) refusing a background change of this modem.
+ */
+export function lostModemStillLost(ifname: string, stableKey: string): boolean {
+	const claims = lostModemClaims(collectAuthoritativeSources());
+	return (
+		!shouldUseMocks() &&
+		getCellularStack().ready &&
+		lostModemServiceAnswering() &&
+		!rosterReadInFlight &&
+		getModemNetMarker(ifname) !== undefined &&
+		lostModemStableKey(ifname) === stableKey &&
+		!claims.keys.has(stableKey) &&
+		!claims.ifnames.has(ifname) &&
+		!lostModemHasAddress(ifname) &&
+		!lostModemHeldOut(stableKey, ifname) &&
+		backgroundModemRefusal(stableKey) === undefined
+	);
+}
+
+let checkPendingNetworkTypes: (() => void) | undefined;
+
+/** Let the update loop run the post-restart network-type check on each cycle. */
+export function setPendingNetworkTypeCheck(
+	check: (() => void) | undefined,
+): void {
+	checkPendingNetworkTypes = check;
+}
+
+let rebroadcastLostModems: () => void = () => {
+	// Until the update loop installs the real broadcast.
+};
+
+const lostModemRows = new LostModemRows({
+	enabled: () => !shouldUseMocks() && getCellularStack().ready,
+	serviceAnswering: () => lostModemServiceAnswering(),
+	netdevs: () => Object.keys(getNetworkInterfaces()),
+	marker: getModemNetMarker,
+	stableKey: lostModemStableKey,
+	hasAddress: lostModemHasAddress,
+	heldOut: (stableKey, ifname) => lostModemHeldOut(stableKey, ifname),
+	stillLost: lostModemStillLost,
+	restart: async (target, guard) => {
+		// The modem's own background lease: never during a stream launch, journal
+		// replay or another change of this modem.
+		const outcome = await withBackgroundModemLease(target.stableKey, () =>
+			restartUsbModem(target, "not-responding", undefined, guard),
+		);
+		return outcome.ok ? outcome.value : { kind: "refused", why: "guard" };
+	},
+	now: () => Date.now(),
+	schedule: (run, ms) => {
+		setTimeout(run, ms).unref?.();
+	},
+	rebroadcast: () => rebroadcastLostModems(),
+	...realLostModemRestartDeps,
+});
+
+/**
+ * Let the lost-modem rows republish the roster on their own: when their grace
+ * runs out, when a restart ends, and (via the returned check) when the netif
+ * set changes in a way that changes them.
+ */
+let checkLostModems: (() => void) | undefined;
+
+export function installLostModemRows(rebroadcast: () => void): () => void {
+	rebroadcastLostModems = rebroadcast;
+	let last = "";
+	checkLostModems = () => {
+		const lost = lostModemClaims(collectAuthoritativeSources());
+		const next = lostModemRows.signature(
+			lost.keys,
+			lost.ifnames,
+			lost.mmcliOnlyIfnames,
+		);
+		if (next !== last) {
+			last = next;
+			rebroadcast();
+		}
+	};
+	return checkLostModems;
+}
+
+/**
  * The optimistic "Modem detected — initializing…" rows (todo 18).
  *
  * Mocks answer with NOTHING rather than with a fixture: this row exists to close
  * a real hardware latency gap that a dev host does not have, and the udev
- * monitor that fills it is `isRealDevice()`-gated for the same reason. A mock
+ * monitor that fills it is `modem-control`-gated for the same reason. A mock
  * scenario inventing one would be a parallel mechanism to the scenario roster,
  * not the established one.
  */
@@ -555,18 +769,29 @@ function projectFiveGPreference(
 	);
 	if (!mayRenderModule(state)) return undefined;
 
-	const modem = modemForStableKey(stableKey);
-	return modem === undefined
-		? undefined
-		: buildFiveGPreferenceView(modem.radio_modes);
+	const found = modemEntryForStableKey(stableKey);
+	if (found === undefined) return undefined;
+	const [id, modem] = found;
+	// The network-type selector owns this modem's mode writes: they need a
+	// restart there, which this control does not offer.
+	if (networkTypeChangeRestartsModem(modem.model, modem.firmware))
+		return undefined;
+	return {
+		...buildFiveGPreferenceView(modem.radio_modes),
+		// The saved choice is keyed by the modem's own identity, not the port,
+		// and is reconciled against the live read on every projection.
+		...savedChoiceWireFields(id, modem.radio_modes),
+	};
 }
 
-function modemForStableKey(stableKey: string | undefined): Modem | undefined {
+function modemEntryForStableKey(
+	stableKey: string | undefined,
+): [number, Modem] | undefined {
 	if (stableKey === undefined || stableKey === "") return undefined;
-	for (const modem of Object.values(getModems())) {
+	for (const [id, modem] of Object.entries(getModems())) {
 		const idPath = getModemIdPath(modem.ifname);
 		if (idPath !== undefined && deriveModemStableKey(idPath) === stableKey) {
-			return modem;
+			return [Number(id), modem];
 		}
 	}
 	return undefined;
@@ -622,6 +847,9 @@ function projectUsagePolicy(
 
 /** Drop the caches, the retained allocation, and both injected readers. */
 export function resetModemWireProducer(): void {
+	lostModemRows.reset();
+	lastAuthoritativeCycleAt = undefined;
+	rosterReadInFlight = false;
 	idPaths = new Map();
 	retainedSyntheticIds = new Map();
 	routerCellularIfnames.clear();
@@ -630,4 +858,9 @@ export function resetModemWireProducer(): void {
 	readIdPaths = readModemIdPaths;
 	resetModemUsbModes();
 	mockDbusViews = undefined;
+}
+
+/** Read existing observations only; no modem commands or network mutations. */
+export function getCarrierSupportSummary() {
+	return carrierSupportRows(collectSources());
 }
