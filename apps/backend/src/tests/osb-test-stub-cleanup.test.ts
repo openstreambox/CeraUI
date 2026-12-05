@@ -3,9 +3,12 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
+	readFileSync,
 	readlinkSync,
 	rmSync,
 	symlinkSync,
+	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -17,33 +20,37 @@ const installGuard = `
 	const stubDir = process.env.PATH.split(${JSON.stringify(delimiter)})[0];
 `;
 
-function startGuardedWorker(root: string, path = process.env.PATH) {
+function startWorker(args: string[], env: NodeJS.ProcessEnv, cwd?: string) {
 	const { promise: ready, resolve, reject } = Promise.withResolvers<string>();
-	const child = Bun.spawn(
+	const child = Bun.spawn([process.execPath, ...args], {
+		cwd,
+		env,
+		stdout: "ignore",
+		stderr: "inherit",
+		ipc(dir: string) {
+			resolve(dir);
+		},
+		onExit(_child, code, signal, error) {
+			reject(
+				error ??
+					new Error(`Worker exited before readiness (${code}, ${signal})`),
+			);
+		},
+	});
+	return { child, ready };
+}
+
+function startGuardedWorker(root: string, path = process.env.PATH) {
+	return startWorker(
 		[
-			process.execPath,
 			"--eval",
 			`${installGuard}
 			process.send(stubDir);
 			setTimeout(() => process.exit(1), 10_000);
 		`,
 		],
-		{
-			env: { ...process.env, PATH: path, TMPDIR: root },
-			stdout: "ignore",
-			stderr: "inherit",
-			ipc(dir: string) {
-				resolve(dir);
-			},
-			onExit(_child, code, signal, error) {
-				reject(
-					error ??
-						new Error(`Worker exited before readiness (${code}, ${signal})`),
-				);
-			},
-		},
+		{ ...process.env, PATH: path, TMPDIR: root },
 	);
-	return { child, ready };
 }
 
 function runGuard(root: string): string {
@@ -74,6 +81,8 @@ test.skipIf(process.platform !== "linux")(
 			expect(killed.child.signalCode).toBe("SIGKILL");
 			const legacyDir = join(root, "ceraui-test-stubs-abc123");
 			mkdirSync(legacyDir, { mode: 0o700 });
+			const sentinel = join(legacyDir, "calls.log");
+			writeFileSync(sentinel, "keep this file");
 			const link = `${killedDir.slice(0, -1)}${killedDir.endsWith("a") ? "b" : "a"}`;
 			symlinkSync(legacyDir, link);
 
@@ -82,8 +91,19 @@ test.skipIf(process.platform !== "linux")(
 			expect(existsSync(normalDir)).toBe(false);
 			expect(existsSync(killedDir)).toBe(false);
 			expect(existsSync(join(liveDir, "calls.log"))).toBe(true);
-			expect(existsSync(legacyDir)).toBe(true);
+			expect(readFileSync(sentinel, "utf8")).toBe("keep this file");
 			expect(readlinkSync(link)).toBe(legacyDir);
+
+			const differentStart = liveDir.replace(
+				/-(\d+)-([A-Za-z0-9]{6})$/,
+				(_suffix, start: string, nonce: string) =>
+					`-${BigInt(start) + 1n}-${nonce}`,
+			);
+			expect(differentStart).not.toBe(liveDir);
+			mkdirSync(differentStart, { mode: 0o700 });
+			runGuard(root);
+			expect(existsSync(differentStart)).toBe(false);
+			expect(existsSync(join(liveDir, "calls.log"))).toBe(true);
 		} finally {
 			for (const { child } of [killed, live]) child.kill("SIGKILL");
 			await Promise.all([killed.child.exited, live.child.exited]);
@@ -107,7 +127,9 @@ test.skipIf(process.platform !== "linux")(
 			const inheritorDir = await inheritor.ready;
 			owner.child.kill("SIGKILL");
 			await owner.child.exited;
-			runGuard(root);
+			const alias = join(root, "alias");
+			symlinkSync(root, alias);
+			runGuard(alias);
 			expect(existsSync(join(dir, "calls.log"))).toBe(true);
 
 			inheritor.child.kill("SIGKILL");
@@ -119,6 +141,62 @@ test.skipIf(process.platform !== "linux")(
 			owner.child.kill("SIGKILL");
 			inheritor?.child.kill("SIGKILL");
 			await Promise.all([owner.child.exited, inheritor?.child.exited]);
+			rmSync(root, { recursive: true, force: true });
+		}
+	},
+);
+
+test.skipIf(process.platform !== "linux")(
+	"the backend test preload shares a stub root across killed and replacement workers",
+	async () => {
+		const root = mkdtempSync(join(tmpdir(), "ceraui-backend-stub-cleanup-"));
+		const fixture = join(root, "worker.test.ts");
+		writeFileSync(
+			fixture,
+			`
+			import { test } from "bun:test";
+			import { delimiter } from "node:path";
+			test("worker readiness", async () => {
+				if (process.send) {
+					process.send(process.env.PATH.split(delimiter)[0]);
+					await Bun.sleep(10_000);
+				}
+			}, 15_000);
+		`,
+		);
+		const preload = new URL("./test-preload.ts", import.meta.url).pathname;
+		const args = ["test", "--preload", preload, fixture];
+		const env = {
+			...process.env,
+			// The production logger uses stdout instead of opening a file in cwd.
+			NODE_ENV: "production",
+			TMPDIR: root,
+			CERAUI_TEST_TEMP_PARENT: "",
+			CERAUI_TEST_TEMP_ROOT: "",
+			CERAUI_TEST_TEMP_TREE: "",
+		};
+		const worker = startWorker(args, env, root);
+		try {
+			const dir = await worker.ready;
+			expect(existsSync(join(dir, "calls.log"))).toBe(true);
+			worker.child.kill("SIGKILL");
+			await worker.child.exited;
+			expect(worker.child.signalCode).toBe("SIGKILL");
+			const next = Bun.spawnSync([process.execPath, ...args], {
+				cwd: root,
+				env,
+				stderr: "inherit",
+			});
+			expect(next.exitCode).toBe(0);
+			expect(existsSync(dir)).toBe(false);
+			expect(
+				readdirSync(root).filter((name) =>
+					name.startsWith("ceraui-test-stubs-"),
+				),
+			).toEqual([]);
+		} finally {
+			worker.child.kill("SIGKILL");
+			await worker.child.exited;
 			rmSync(root, { recursive: true, force: true });
 		}
 	},

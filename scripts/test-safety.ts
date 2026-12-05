@@ -541,7 +541,8 @@ function inheritedStubDirs(uid: number, scope: string): Set<string> {
 				.split('\0')
 				.find((entry) => entry.startsWith('PATH='));
 			for (const dir of path?.slice(5).split(delimiter) ?? []) {
-				if (basename(dir).startsWith(scope)) dirs.add(dir);
+				const name = basename(dir);
+				if (name.startsWith(scope)) dirs.add(name);
 			}
 		} catch (error) {
 			const code = (error as NodeJS.ErrnoException).code;
@@ -563,7 +564,6 @@ function reapPathStubs(root: string, scope: string, uid: number): void {
 	}
 	const stale: string[] = [];
 	for (const name of names) {
-		if (stale.length === MAX_STUB_REAPS) break;
 		if (!name.startsWith(scope)) continue;
 		const match = /^([1-9]\d{0,9})-(\d+)-[A-Za-z0-9]{6}$/.exec(name.slice(scope.length));
 		if (!match?.[1] || !match[2]) continue;
@@ -584,12 +584,15 @@ function reapPathStubs(root: string, scope: string, uid: number): void {
 		// Keep the stubs if the process scan fails.
 		return;
 	}
+	let attempts = 0;
 	for (const dir of stale) {
-		if (inherited.has(dir)) continue;
+		if (attempts === MAX_STUB_REAPS) break;
+		if (inherited.has(basename(dir))) continue;
 		try {
 			// Setup may have been interrupted. Only unlink the files it could have written.
 			const files = readdirSync(dir, { withFileTypes: true });
 			if (files.some((file) => !file.isFile() || !STUB_FILE_NAMES.has(file.name))) continue;
+			attempts++;
 			for (const file of files) unlinkSync(join(dir, file.name));
 			rmdirSync(dir);
 		} catch {
@@ -599,26 +602,30 @@ function reapPathStubs(root: string, scope: string, uid: number): void {
 }
 
 /** Shadow name-based signal and unit commands with recording stubs for every child. */
-function installPathStubs(): void {
+function installPathStubs(root: string): (() => void) | undefined {
 	if (stubRecord || process.platform === 'win32') return;
-	const root = tmpdir();
 	const owner = linuxStubOwner();
 	if (owner) reapPathStubs(root, owner.scope, owner.uid);
 	// Include the owner in the name so even a worker killed during setup is reapable.
 	const prefix = owner ? `${owner.scope}${process.pid}-${owner.start}-` : STUB_DIR_PREFIX;
 	const dir = mkdtempSync(join(root, prefix));
-	process.once('exit', () => rmSync(dir, { recursive: true, force: true }));
+	const dispose = () => {
+		rmSync(dir, { recursive: true, force: true });
+		process.removeListener('exit', dispose);
+	};
+	process.once('exit', dispose);
 	stubRecord = join(dir, STUB_RECORD_NAME);
 	writeFileSync(stubRecord, '');
 	writePathStubs(dir, stubRecord, findOnPath('systemctl'));
 	process.env.PATH = `${dir}${delimiter}${process.env.PATH ?? ''}`;
+	return dispose;
 }
 
-export function installProcessSafetyGuard(): void {
+export function installProcessSafetyGuard(stubRoot = tmpdir()): (() => void) | undefined {
 	if (processGuardInstalled) return;
 	processGuardInstalled = true;
 	process.env[OWNER_VARIABLE] = ownerToken;
-	installPathStubs();
+	const disposePathStubs = installPathStubs(stubRoot);
 	const bun = globalThis.Bun;
 	if (bun) {
 		for (const key of ['spawn', 'spawnSync'] as const) {
@@ -667,6 +674,7 @@ export function installProcessSafetyGuard(): void {
 			return realInternalKill.call(process, pid, signal);
 		};
 	guardWorkers();
+	return disposePathStubs;
 }
 
 /** The guards do not run inside Worker threads, so tests may not start them. */

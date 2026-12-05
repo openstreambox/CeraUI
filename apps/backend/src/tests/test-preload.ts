@@ -13,7 +13,8 @@ import {
 import { installTestTempGuard } from "./helpers/test-temp-guard.ts";
 
 // Bun's parallel workers share the filesystem and may skip process exit hooks.
-// Keep fixtures and the process guards' PATH stubs under this worker's root.
+// Keep fixtures under this worker's root and stubs under the shared parent,
+// where a replacement worker can find them after an abrupt exit.
 const tempParent = tmpdir();
 const runtimeRoot = mkdtempSync(join(tempParent, "ceraui-backend-test-"));
 const wrapperRoot = process.env.CERAUI_TEST_TEMP_ROOT;
@@ -27,12 +28,12 @@ process.env.TMP = runtimeRoot;
 process.env.TEMP = runtimeRoot;
 // A plain Bun run has no wrapper to establish the tree for nested replays.
 process.env.CERAUI_TEST_TEMP_TREE ||= runtimeRoot;
+const disposePathStubs = installProcessSafetyGuard(tempParent);
 installTestTempGuard(
 	process.env.CERAUI_TEST_TEMP_TREE,
 	wrapperRoot || runtimeRoot,
 	process.env.CERAUI_TEST_TEMP_PARENT || tempParent,
 );
-installProcessSafetyGuard();
 installNetworkSafetyGuard();
 setProcessSignalRunnerForTest(async () => {
 	// Tests own no production name-signalled processes.
@@ -213,7 +214,11 @@ afterAll(async () => {
 		if (!wrapperRoot && existsSync(tempEscapes))
 			violations = readFileSync(tempEscapes, "utf8");
 	} finally {
-		await rm(runtimeRoot, { recursive: true, force: true });
+		try {
+			await rm(runtimeRoot, { recursive: true, force: true });
+		} finally {
+			disposePathStubs?.();
+		}
 	}
 	if (violations) throw new Error(violations);
 });
