@@ -37,8 +37,15 @@
  *    child's stdin only.
  */
 
+import { resolve } from "node:path";
 import { SpawnAbortError, SpawnTimeoutError } from "./bounded-spawn.ts";
-import { type ChildExitObserver, execFileP } from "./exec.ts";
+import { assertOwnerMayRun, type EffectOwner } from "./effect-owner.ts";
+import {
+	type ChildExitObserver,
+	execFileP,
+	redactArgv,
+	withFailureClass,
+} from "./exec.ts";
 import { logger } from "./logger.ts";
 
 /** Default stdout/stderr ceiling for buffered (execFile) commands: 10 MiB. */
@@ -53,6 +60,11 @@ export const DEFAULT_MAX_BUFFER = 10 * 1024 * 1024;
 export const DEFAULT_TIMEOUT_MS = 30_000;
 
 export type RunOpts = {
+	/**
+	 * Skip the per-call debug trace. Only for routine read-only probes that run
+	 * every second, where the trace would fill the device journal.
+	 */
+	quiet?: boolean;
 	/** Select stderr for commands whose machine receipt is on that channel. */
 	output?: "stdout" | "stderr";
 	/** Max bytes captured from stdout/stderr before the child is killed. */
@@ -69,6 +81,12 @@ export type RunOpts = {
 	 * the child is ever spawned.
 	 */
 	signal?: AbortSignal;
+	/**
+	 * Whom the command is run for. Once that owner has ended the command is
+	 * refused before it starts with an OwnerEndedError (effect-owner.ts). A
+	 * running command is never killed for it: that is what `signal` is for.
+	 */
+	owner?: EffectOwner | undefined;
 } & ChildExitObserver;
 
 /**
@@ -110,10 +128,14 @@ export class RunAbortError extends Error {
  * minimal and intentional.
  */
 export const ALLOWED: Set<string> = new Set<string>([
+	"/usr/libexec/ceralive/esim-helper",
 	"nmcli",
 	"mmcli",
+	// Termios setup on an already-open, generation-checked cellular serial descriptor.
+	"stty",
 	"systemctl",
-	// Fixed read-only system-bus identity calls for NM resource receipts.
+	// System-bus calls: read-only NM resource receipts, and the NetworkManager
+	// checkpoint lifecycle with confirmed profile persistence.
 	"busctl",
 	"/usr/bin/systemd-notify",
 	"journalctl",
@@ -145,9 +167,14 @@ export const ALLOWED: Set<string> = new Set<string>([
 	// Future scoped conntrack flush on hard-down.
 	"conntrack",
 	"curl",
+	// Bound nonce exchange; source is a fixed literal, arguments are data only.
+	"perl",
 	"gpgv",
 	"resolvectl",
 	"openssl",
+	// Optional remote access (modules/system/tailscale.ts). The auth key goes to
+	// stdin only, through runWithStdin.
+	"tailscale",
 ]);
 
 /**
@@ -179,39 +206,6 @@ export function argMatch(re: RegExp, v: string): string {
 }
 
 /** Argv tokens whose *following* token is a secret and must not be logged. */
-const SECRET_FLAG_RE = /pass(word)?|secret|psk|token|key|pin|puk/i;
-const isSensitiveArg = (arg: string) =>
-	SECRET_FLAG_RE.test(arg) || /^(?:802-11-wireless|wifi)\.ssid$/i.test(arg);
-
-/**
- * Produce a log-safe rendering of argv. Two shapes are redacted, because the
- * binaries this backend drives disagree about where a secret goes:
- *
- *  - `--pin <secret>` (mmcli/nmcli) — the token AFTER a secret-looking flag.
- *  - `--uim-verify-pin=PIN2,<secret>` (qmicli) — the secret rides INSIDE the
- *    token, so the separate-token rule alone would log a live PIN verbatim.
- *
- * Best-effort only — callers handling secrets should also prefer runWithStdin().
- */
-function redactArgs(args: string[]): string {
-	const out: string[] = [];
-	for (let i = 0; i < args.length; i++) {
-		const arg = args[i] ?? "";
-		const prev = i > 0 ? args[i - 1] : undefined;
-		if (prev !== undefined && isSensitiveArg(prev)) {
-			out.push("***");
-			continue;
-		}
-		const eq = arg.indexOf("=");
-		if (eq > 0 && isSensitiveArg(arg.slice(0, eq))) {
-			out.push(`${arg.slice(0, eq)}=***`);
-			continue;
-		}
-		out.push(arg);
-	}
-	return out.join(" ");
-}
-
 type CollectResult = { stdout: string; stderr: string; code: number };
 
 /**
@@ -239,18 +233,17 @@ async function spawnCollect(
 		throw new RunAbortError(cmd);
 	}
 
+	// Secret goes to stdin ONLY, never to argv. It is handed over as bytes, not
+	// as a pipe: Bun backs `stdin: "pipe"` with a socketpair, and a child that
+	// opens /dev/stdin by path (e.g. `--auth-key=file:/dev/stdin`) gets ENXIO on
+	// a socket. For bytes Bun uses an anonymous in-memory file, which can be
+	// both read and opened, and never touches disk.
 	const child = Bun.spawn(argv, {
 		env: process.env,
-		stdin: input === undefined ? "ignore" : "pipe",
+		stdin: input === undefined ? "ignore" : new TextEncoder().encode(input),
 		stdout: "pipe",
 		stderr: "pipe",
 	});
-
-	if (input !== undefined) {
-		// Secret goes to stdin ONLY — never to argv.
-		child.stdin?.write(input);
-		child.stdin?.end();
-	}
 
 	const kill = () => {
 		try {
@@ -341,11 +334,15 @@ export async function run(
 	opts?: RunOpts,
 ): Promise<string> {
 	if (!ALLOWED.has(bin)) {
-		throw new Error(`binary not allowlisted: ${bin}`);
+		throw Object.assign(new Error(`binary not allowlisted: ${bin}`), {
+			failureClass: "rejected-configuration",
+		});
 	}
 
-	const redacted = `${bin} ${redactArgs(args)}`.trim();
-	logger.debug(`run: ${redacted}`);
+	// Asked before anything is logged or started: an ended owner is silent.
+	assertOwnerMayRun(opts?.owner, [bin, ...args]);
+	const redacted = `${bin} ${redactArgv(args)}`.trim();
+	if (!opts?.quiet) logger.debug(`run: ${redacted}`);
 
 	if (opts?.signal?.aborted) {
 		throw new RunAbortError(redacted);
@@ -354,6 +351,8 @@ export async function run(
 	try {
 		const { stdout, stderr } = await execFileP(bin, [...args], {
 			...opts,
+			// Asked above already.
+			owner: undefined,
 			maxBuffer: opts?.maxBuffer ?? DEFAULT_MAX_BUFFER,
 			timeout: opts?.timeout ?? DEFAULT_TIMEOUT_MS,
 		});
@@ -362,7 +361,10 @@ export async function run(
 		if (err instanceof SpawnTimeoutError) {
 			throw err instanceof SpawnAbortError
 				? new RunAbortError(redacted, err.partialStdout, err.partialStderr)
-				: new RunTimeoutError(redacted, err.partialStdout, err.partialStderr);
+				: withFailureClass(
+						bin,
+						new RunTimeoutError(redacted, err.partialStdout, err.partialStderr),
+					);
 		}
 		throw err;
 	}
@@ -376,7 +378,10 @@ export async function run(
  * with stdout by default or stderr when `output: "stderr"` is requested.
  * On failure, rejects with stderr or the spawn error.
  *
- * @throws if `bin` is not in {@link ALLOWED}.
+ * Also permits isolated Python execution of the packaged portal helper with
+ * exactly one named action; it does not grant an interpreter capability.
+ *
+ * @throws if the command is neither allowlisted nor the scoped helper invocation.
  * @throws {@link RunTimeoutError} / {@link RunAbortError} on timeout / abort.
  */
 export async function runWithStdin(
@@ -385,11 +390,22 @@ export async function runWithStdin(
 	input: string,
 	opts?: RunOpts,
 ): Promise<string> {
-	if (!ALLOWED.has(bin)) {
-		throw new Error(`binary not allowlisted: ${bin}`);
+	if (
+		!ALLOWED.has(bin) &&
+		!(
+			bin === "python3" &&
+			args.length === 3 &&
+			args[0] === "-I" &&
+			args[1] === resolve("captive-portal-window.py") &&
+			["open", "close", "sweep"].includes(args[2] ?? "")
+		)
+	) {
+		throw Object.assign(new Error(`binary not allowlisted: ${bin}`), {
+			failureClass: "rejected-configuration",
+		});
 	}
 
-	const redacted = `${bin} ${redactArgs(args)}`.trim();
+	const redacted = `${bin} ${redactArgv(args)}`.trim();
 	logger.debug(`runWithStdin: ${redacted} <stdin redacted>`);
 
 	const { stdout, stderr, code } = await spawnCollect(
@@ -406,7 +422,13 @@ export async function runWithStdin(
 	if (code === 0) {
 		return opts?.output === "stderr" ? stderr : stdout;
 	}
-	throw new Error(
-		`${bin} exited with code ${code}${stderr ? `: ${stderr.trim()}` : ""}`,
+	throw withFailureClass(
+		bin,
+		Object.assign(
+			new Error(
+				`${bin} exited with code ${code}${stderr ? `: ${stderr.trim()}` : ""}`,
+			),
+			{ code },
+		),
 	);
 }
