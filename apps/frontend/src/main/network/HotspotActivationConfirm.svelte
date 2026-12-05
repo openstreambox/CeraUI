@@ -82,9 +82,18 @@ let loaded = { name: '', password: '' };
 let name = $state('');
 let password = $state('');
 let acknowledged = $state(false);
+let confirmationLive = true;
+onDestroy(() => {
+	confirmationLive = false;
+});
+
+function cancel() {
+	confirmationLive = false;
+	onCancel();
+}
 
 function current(seq: number, captured: WifiRadioBinding): boolean {
-	return seq === attempt && sameWifiRadio(captured, {
+	return confirmationLive && seq === attempt && sameWifiRadio(captured, {
 		device, incarnation, link: getLinkEpoch(), session,
 	}) && degradedReason === undefined;
 }
@@ -114,12 +123,14 @@ async function prepare(captured: WifiRadioBinding, seq: number, chosen?: { name:
 			acknowledged = false;
 			return;
 		}
+		// Only the same radio lifetime is retried; a new token is another target.
 		if (next.incarnation !== token || !current(seq, captured)) {
 			invalidated = true;
 			acknowledged = false;
 			// A fresh load has no draft and does not inherit this recovery.
 			if (incarnation && incarnation !== token) void load(false);
 			else {
+				if (next.incarnation !== token) refused = true;
 				focusBeforeReload();
 				phase = 'load-failed';
 			}
@@ -465,7 +476,7 @@ async function confirm() {
 			bind:ref={cancelButton}
 			class="h-9 min-h-[var(--touch-target-min)]"
 			data-testid="hotspot-confirm-cancel"
-			onclick={onCancel}
+			onclick={cancel}
 			size="sm"
 			variant="outline"
 		>
