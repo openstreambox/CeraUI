@@ -29,9 +29,9 @@
 */
 
 import type { NotificationAction, NotificationType } from "@ceraui/rpc/schemas";
-
 import { logger } from "../../helpers/logger.ts";
 import { getms } from "../../helpers/time.ts";
+import { setup } from "../setup.ts";
 import type { MessageSocket } from "./message-socket.ts";
 import {
 	isNotificationDismissed,
@@ -162,6 +162,11 @@ export function notificationSend(
 	params?: Notification["params"],
 	opts?: NotificationOptions,
 ) {
+	if (
+		setup.engine === "none" &&
+		/^(encoder-mode-clamped|hdmi_error|capture|cerastream)/.test(name)
+	)
+		return false;
 	if (isPersistent && conn !== undefined) {
 		logger.error("error: attempted to send persistent unicast notification");
 		return false;
@@ -327,6 +332,7 @@ export function notificationDismiss(
 		if (requester && seen.revision !== undefined) resend(requester, pn);
 		return undefined;
 	}
+	if (pn?.action?.kind === "confirm-modem-record") return { remove: [] };
 	pn?.onDismiss?.();
 	if (pn?.beforeDismiss) {
 		pn.beforeDismiss();
@@ -413,4 +419,18 @@ export function notificationSendPersistent(
 			replay: true,
 		}),
 	);
+}
+
+/** Cheap invalidation for relay peers. Persistent raises and clears advance it. */
+export function getNotificationRelayRevision(): number {
+	return revisionCounter;
+}
+
+/** Persistent notifications live until explicit removal, so there is no expiry deadline. */
+export function getNotificationRelaySnapshot() {
+	return {
+		...getPersistentNotifications(true),
+		revision: getNotificationRelayRevision(),
+		nextExpiryAt: Number.POSITIVE_INFINITY,
+	};
 }
