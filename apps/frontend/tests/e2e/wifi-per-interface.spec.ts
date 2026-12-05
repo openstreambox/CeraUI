@@ -99,11 +99,11 @@ test.describe('Per-interface WiFi connect', () => {
 		const dialog = page.getByRole('dialog', { name: 'Available Networks' });
 
 		// (b) Each radio's own Connect opens the selector; a scanned network row
-		// (`<p title={ssid}>`) proves the device-scoped list renders.
+		// (`wifi-network-row`) proves the device-scoped list renders.
 		for (let i = 0; i < STATION_RADIO_COUNT; i++) {
 			await connectButtons.nth(i).click();
 			await expect(dialog).toBeVisible();
-			await expect(dialog.locator('p[title]').first()).toBeVisible({ timeout: 15_000 });
+			await expect(dialog.getByTestId('wifi-network-row').first()).toBeVisible({ timeout: 15_000 });
 
 			// Close before opening the next radio's selector.
 			await page.keyboard.press('Escape');
@@ -133,7 +133,7 @@ test.describe('Per-interface WiFi connect', () => {
 		// At rest the rungs are not merely unopened — a closed bits-ui popover
 		// renders no content at all, so nothing anywhere on the page claims a mode
 		// the operator has not asked to see.
-		await expect(page.getByRole('radio', { name: 'Hotspot', exact: true })).toHaveCount(0);
+		await expect(page.getByRole('radio', { name: 'Share as hotspot', exact: true })).toHaveCount(0);
 
 		const testIds: string[] = [];
 
@@ -148,13 +148,13 @@ test.describe('Per-interface WiFi connect', () => {
 
 			// Exactly ONE hotspot rung behind this radio's affordance, exposing its
 			// accessible name through the mode's own word (getByRole matches it) …
-			const hotspotRung = popover.getByRole('radio', { name: 'Hotspot', exact: true });
+			const hotspotRung = popover.getByRole('radio', { name: 'Share as hotspot', exact: true });
 			await expect(hotspotRung).toHaveCount(1);
 			await expect(hotspotRung).toBeVisible();
 
 			// … rendering the VISIBLE word rather than an icon alone (Todo 14's
 			// deliberate inversion — a mode rung's whole job is to carry its word) …
-			await expect(hotspotRung).toHaveText('Hotspot');
+			await expect(hotspotRung).toHaveText('Share as hotspot');
 
 			// … and keeping the 44px touch-target sizing token.
 			await expect(hotspotRung).toHaveClass(/min-h-\[var\(--touch-target-min\)\]/);

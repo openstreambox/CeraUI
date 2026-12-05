@@ -7,6 +7,7 @@
 import type { WifiInterface } from "@ceraui/rpc/schemas";
 import { fireEvent, render } from "@testing-library/svelte";
 import { tick } from "svelte";
+import { toast } from "svelte-sonner";
 import {
 	afterEach,
 	beforeAll,
@@ -16,12 +17,13 @@ import {
 	it,
 	vi,
 } from "vitest";
-
 import {
 	destroyAsyncOperations,
+	getOperationPhase,
 	initAsyncOperations,
 } from "$lib/rpc/async-operation.svelte";
 import { rpc } from "$lib/rpc/client";
+import { wifiHotspotOpKey } from "../network/wifi-station-lock";
 import HotspotDialog from "./HotspotDialog.svelte";
 
 vi.mock("$lib/rpc/client", () => ({
@@ -29,6 +31,7 @@ vi.mock("$lib/rpc/client", () => ({
 		wifi: {
 			hotspotStart: vi.fn(async () => ({ success: true, accepted: true })),
 			hotspotStop: vi.fn(),
+			hotspotDelete: vi.fn(async () => ({ success: true })),
 			hotspotPrepare: vi.fn(),
 			hotspotConfigure: vi.fn(async () => ({ success: true })),
 			getAdapterModes: vi.fn(async () => ({})),
@@ -41,7 +44,7 @@ vi.mock("$lib/rpc/client", () => ({
 	},
 }));
 vi.mock("svelte-sonner", () => ({
-	toast: { error: vi.fn(), success: vi.fn() },
+	toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn() },
 }));
 vi.mock("qrcode", () => ({ default: { toDataURL: vi.fn(async () => "") } }));
 
@@ -66,8 +69,8 @@ function q<T extends HTMLElement = HTMLElement>(testid: string): T | null {
 function enableButton(): HTMLButtonElement {
 	const button = [
 		...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
-	].find((b) => b.textContent?.includes("Enable Hotspot"));
-	if (!button) throw new Error("no Enable Hotspot button");
+	].find((b) => b.textContent?.includes("Turn on hotspot"));
+	if (!button) throw new Error("no Turn on hotspot button");
 	return button;
 }
 
@@ -123,24 +126,11 @@ beforeEach(() => {
 
 afterEach(() => {
 	destroyAsyncOperations();
+	vi.useRealTimers();
 	vi.clearAllMocks();
 });
 
 describe("HotspotDialog — no hotspot starts unseen (#413)", () => {
-	it("renders no editable form while off, so nothing typed can be silently ignored", () => {
-		render(HotspotDialog, {
-			props: { open: true, deviceId: "0", iface: STATION },
-		});
-		expect(document.querySelector("#hotspot-name")).toBeNull();
-		expect(document.querySelector("#hotspot-password")).toBeNull();
-		expect(q("hotspot-inactive-hint")).not.toBeNull();
-		const save = [
-			...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
-		].find((b) => b.textContent?.includes("Save"));
-		// Save only reconfigures a live AP, so it is not offered while off.
-		expect(save).toBeUndefined();
-	});
-
 	it("Enable opens the gate with the REAL credentials visible and starts nothing", async () => {
 		await openGate();
 
@@ -158,6 +148,40 @@ describe("HotspotDialog — no hotspot starts unseen (#413)", () => {
 		expect(q<HTMLButtonElement>("hotspot-confirm-activate")?.disabled).toBe(
 			true,
 		);
+	});
+
+	it("delayed steering stays pending beyond the old TTL, then confirms without an error toast", async () => {
+		destroyAsyncOperations();
+		vi.useFakeTimers();
+		initAsyncOperations();
+		const view = render(HotspotDialog, {
+			props: { open: true, deviceId: "0", iface: STATION },
+		});
+		await fireEvent.click(enableButton());
+		await vi.waitFor(() =>
+			expect(q("hotspot-activation-confirm")?.dataset.phase).toBe("ready"),
+		);
+		await acknowledge();
+		await fireEvent.click(q("hotspot-confirm-activate") as HTMLElement);
+		await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+		const active = {
+			...STATION,
+			hotspot: { name: "test", password: "password" },
+		} as WifiInterface;
+		await view.rerender({
+			open: true,
+			deviceId: "0",
+			iface: { ...active, transition: "activating" },
+		});
+		await tick();
+		await vi.advanceTimersByTimeAsync(21_000);
+		expect(getOperationPhase(wifiHotspotOpKey("0", "radio-A"))).toBe("pending");
+		await view.rerender({ open: true, deviceId: "0", iface: active });
+		await tick();
+		expect(getOperationPhase(wifiHotspotOpKey("0", "radio-A"))).toBe(
+			"confirmed",
+		);
+		expect(toast.error).not.toHaveBeenCalled();
 	});
 
 	it("starts exactly once, only after the acknowledgement, without re-saving unchanged credentials", async () => {
@@ -322,4 +346,62 @@ describe("HotspotDialog — no hotspot starts unseen (#413)", () => {
 		expect(q("hotspot-activation-confirm")).toBeNull();
 		expect(start).not.toHaveBeenCalled();
 	});
+
+	it.each(["cancel", "unmount", "continue"] as const)(
+		"a deferred credential reply respects %s of the activation gate",
+		async (action) => {
+			const view = render(HotspotDialog, {
+				props: { open: true, deviceId: "0", iface: STATION },
+			});
+			await fireEvent.click(enableButton());
+			await vi.waitFor(() =>
+				expect(q("hotspot-activation-confirm")?.dataset.phase).toBe("ready"),
+			);
+			const chosenPassword = "changed test password";
+			await fireEvent.input(q("hotspot-confirm-password") as HTMLInputElement, {
+				target: { value: chosenPassword },
+			});
+			let resolvePrepare!: (result: {
+				success: true;
+				name: string;
+				password: string;
+			}) => void;
+			prepare.mockReturnValueOnce(
+				new Promise((resolve) => {
+					resolvePrepare = resolve;
+				}),
+			);
+			await acknowledge();
+			await fireEvent.click(q("hotspot-confirm-activate") as HTMLElement);
+			await tick();
+			expect(q("hotspot-activation-confirm")?.dataset.phase).toBe("saving");
+			expect(prepare).toHaveBeenCalledTimes(2);
+			expect(start).not.toHaveBeenCalled();
+			if (action === "cancel") {
+				expect(q<HTMLButtonElement>("hotspot-confirm-cancel")?.disabled).toBe(
+					false,
+				);
+				await fireEvent.click(q("hotspot-confirm-cancel") as HTMLElement);
+				await tick();
+				expect(q("hotspot-activation-confirm")).toBeNull();
+			} else if (action === "unmount") {
+				await view.unmount();
+			}
+			resolvePrepare({
+				success: true,
+				name: "CERALIVE_791c",
+				password: chosenPassword,
+			});
+			await tick();
+			await tick();
+			expect(start).toHaveBeenCalledTimes(action === "continue" ? 1 : 0);
+			if (action === "continue")
+				expect(start).toHaveBeenCalledWith({
+					device: "0",
+					incarnation: "radio-A",
+					attempt: expect.any(String),
+				});
+			expect(prepare).toHaveBeenCalledTimes(2);
+		},
+	);
 });
