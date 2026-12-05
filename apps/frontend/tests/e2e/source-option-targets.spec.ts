@@ -303,6 +303,7 @@ for (const locale of ['en', 'de', 'ar']) {
 		await expect(page.getByTestId('source-mode-info-usb')).toBeVisible({ timeout: 20_000 });
 		await expect(page.locator('li[data-testid^="source-row-"][data-selected="true"]'), 'nothing is selected yet').toHaveCount(0);
 
+		await expect(page.getByTestId('device-calm-line')).toHaveCount(0);
 		const fold = await formatHelpFold(page);
 		expect(fold.heading, 'the capture-format heading is rendered').not.toBeNull();
 		expect(fold.icon, 'the help draws its icon').not.toBeNull();
