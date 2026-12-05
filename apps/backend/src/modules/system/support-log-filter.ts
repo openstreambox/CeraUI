@@ -14,6 +14,7 @@ import {
 } from "@ceraui/rpc/schemas";
 import { classifyToolFailure } from "../../helpers/exec.ts";
 import {
+	interfaceField,
 	isInterfaceName,
 	isShapeSource,
 	KNOWN_PROCESSES,
@@ -497,7 +498,8 @@ function safeEvent(meta: unknown): Record<string, unknown> | undefined {
 	if (typeof code !== "string" || !Object.hasOwn(EVENT_REGISTRY, code))
 		return undefined;
 	const definition = EVENT_REGISTRY[code as keyof typeof EVENT_REGISTRY];
-	if (!definition.params.safeParse(params).success) return { code };
+	// A known code with missing or invalid params is withheld like an unknown one.
+	if (!definition.params.safeParse(params).success) return undefined;
 	const shape = (
 		definition.params as unknown as { shape: Record<string, unknown> }
 	).shape;
@@ -521,10 +523,26 @@ function safeEvent(meta: unknown): Record<string, unknown> | undefined {
 			typeof value === "string" &&
 			isInterfaceName(value)
 		)
-			out[key] = value.replace(/^(wlx|enx|wwx)[0-9a-f]{12}$/i, "$1[address]");
+			out[key] = interfaceField(value);
 		else out[key] = "[value]";
 	}
 	return { code, params: out };
+}
+
+/** A backend line that is a device event's journal mirror. Its params reach
+ * the download only through safeEvent, so raw-text guards meant for free
+ * text (an "audit:" mark in a display name) leave it to that redaction.
+ */
+export function isDeviceEventMessage(source: string, message: string): boolean {
+	if (source !== "ceralive" || oversizedSupportLine(message)) return false;
+	const trimmed = message.trimStart();
+	if (!trimmed.startsWith("{")) return false;
+	try {
+		const entry = JSON.parse(trimmed);
+		return entry?.msg === "event" && entry.module === "events";
+	} catch {
+		return false;
+	}
 }
 
 function redactSupportRecord(
