@@ -81,6 +81,9 @@ const RESTART_BACKOFF = {
 
 const GLOBAL_LINE_PREFIXES = ["NetworkManager", "Connectivity"] as const;
 
+/** Global notice `nmcli monitor` prints when NetworkManager becomes available. */
+const NM_RUNNING_LINE = "NetworkManager is running";
+
 /**
  * Parse a single `nmcli monitor` stdout line into a canonical
  * {@link MonitorEvent}, or `null` for global/unrecognised lines (which callers
@@ -292,6 +295,14 @@ export class NmcliMonitorManager implements IMonitorEmitter {
 		}
 
 		const trimmed = line.trim();
+		// NetworkManager (re)appeared on the bus: the monitor reconnected
+		// without exiting, so nothing between the stop and now was replayed.
+		// Re-poll as after a child restart. This also covers a boot where the
+		// service started before NetworkManager finished starting.
+		if (trimmed === NM_RUNNING_LINE) {
+			this.onResync();
+			return;
+		}
 		if (trimmed.length > 0) {
 			logger.debug("nmcli monitor (skipped)");
 		}

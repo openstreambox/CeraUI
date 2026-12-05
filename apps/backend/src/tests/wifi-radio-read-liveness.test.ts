@@ -31,6 +31,7 @@ import * as devices from "../modules/wifi/wifi-device-list.ts";
 import {
 	type BaseWifiInterface,
 	resetWifiInterfaceDiscoveryForTest,
+	stopWifiUpdateLoopForTest,
 	terminateWifiDiscovery,
 	wifiUpdateDevices,
 } from "../modules/wifi/wifi-interfaces.ts";
@@ -186,6 +187,9 @@ test("fifty discoveries retain at most four physical reads and settlement resume
 				message.startsWith("Wi-Fi identity reads still held"),
 		),
 	).toEqual([["Wi-Fi identity reads still held (4); deferring sampling"]]);
+	// Failed listings arm the bounded discovery retry; only sampling timers
+	// are in scope here.
+	stopWifiUpdateLoopForTest();
 	expect(jest.getTimerCount()).toBe(0);
 	healthy = true;
 	const releaseFirst = releases[0];

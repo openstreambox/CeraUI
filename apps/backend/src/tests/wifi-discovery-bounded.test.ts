@@ -227,3 +227,18 @@ test("(5) one hundred callers finish with at most two reads and no pending timer
 	expect(jest.getTimerCount()).toBe(0);
 	expect(getWifiInterfacesByMacAddress()).toEqual({});
 });
+
+test("(6) a failed NetworkManager listing retries instead of waiting for an unrelated change", async () => {
+	const first = discover();
+	listing(0).resolve(undefined as unknown as string[]);
+	await first;
+	expect(starts).toEqual([0]);
+	expect(getWifiInterfacesByMacAddress()).toEqual({});
+	jest.advanceTimersByTime(3_000);
+	await Promise.resolve();
+	expect(starts).toEqual([0, 3_000]);
+	listing(1).resolve([...present]);
+	listing(2).resolve([...present]);
+	await discover();
+	expect(Object.keys(getWifiInterfacesByMacAddress())).toEqual([mac]);
+});

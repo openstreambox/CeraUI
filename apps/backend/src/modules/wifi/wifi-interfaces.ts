@@ -964,6 +964,10 @@ async function discoverWifiDevices() {
 				recordWifiRadioShadowFailure();
 			}
 		}
+		// NetworkManager can still be starting (nmcli fails or lists partial
+		// rows). Without a retry the list stays empty until an unrelated MAC or
+		// IP change, so retry on the bounded unavailable-device schedule.
+		scheduleWifiDiscoveryRetry();
 		return;
 	}
 
