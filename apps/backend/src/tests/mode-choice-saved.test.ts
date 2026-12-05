@@ -27,6 +27,10 @@ import {
 } from "../modules/modems/five-g-preference.ts";
 import type { NetworkType } from "../modules/modems/mmcli.ts";
 import {
+	decideModeTrial,
+	type TrialInputs,
+} from "../modules/modems/mode-choice.ts";
+import {
 	modemIdentityTag,
 	modemIdentityTagForId,
 	rememberModemIdentity,
@@ -42,6 +46,7 @@ import { conditionTags } from "../modules/modems/mode-choice-memory.ts";
 import {
 	recordModeEvaluations,
 	resetModeEvaluations,
+	setModeTrialSourcesForTest,
 } from "../modules/modems/mode-choice-runtime.ts";
 import {
 	MODE_HISTORY_CAP_PER_SOURCE,
@@ -76,6 +81,7 @@ import {
 	resetNetworkModeSlot,
 	tryClaimNetworkModeWrite,
 } from "../modules/modems/network-mode-slot.ts";
+import { emptyRadio } from "../modules/modems/radio-health.ts";
 import { resetLifecycleInterlock } from "../modules/streaming/lifecycle-admission.ts";
 import { resetRecoveryBarrier } from "../modules/streaming/recovery-barrier.ts";
 
@@ -268,7 +274,9 @@ describe("1 · the evaluator cannot flood the history", () => {
 		);
 		const tag = modemIdentityTagForId(0) as string;
 		const file = join(choiceDir, `${tag}.json`);
-		const t0 = Date.now();
+		// The manual switch spends this modem's trial budget for 15 minutes,
+		// which changes the verdict once. Start after that.
+		const t0 = Date.now() + 900_000;
 		recordModeEvaluations(t0 + 61_000);
 		const afterFirst = statSync(file).mtimeMs;
 		const bytesAfterFirst = statSync(file).size;
@@ -703,8 +711,175 @@ test("a short first key write leaves no published key and saving can retry", () 
 test("history records the same trial window passed to the evaluator", () => {
 	seed(0, "wwan0", QUECTEL, IMEI_A);
 	const tag = modemIdentityTagForId(0) as string;
+	setModeTrialSourcesForTest({ streaming: () => false });
 	recordModeEvaluations(Date.now());
+	expect(readModeChoice(tag).history.at(-1)?.window).toBe("idle");
+	expect(readModeChoice(tag).history.at(-1)?.reasons).toContain(
+		"idle-permission",
+	);
+	setModeTrialSourcesForTest({ streaming: () => true });
+	recordModeEvaluations(Date.now() + 61_000);
 	expect(readModeChoice(tag).history.at(-1)?.window).toBe("covered");
+});
+
+describe("7 · the runtime feeds the evaluator what the box measures", () => {
+	const radioOn = (layer: string, at: number) => ({
+		...emptyRadio(at),
+		layer: {
+			value: layer,
+			source: "QENG servingcell",
+			unit: "",
+			technology: "serving",
+			capturedAt: at,
+		},
+		metrics: {
+			...emptyRadio(at).metrics,
+			lteTxPower: {
+				value: 23,
+				source: "QMI NAS tx-rx-info",
+				unit: "dBm",
+				technology: "lte",
+				capturedAt: at,
+			},
+		},
+	});
+	const link = (iface: string, carrying: boolean, bitrate_bps: number) => ({
+		conn_id: iface,
+		iface,
+		rtt_ms: 80,
+		nak_count: 0,
+		weight_percent: 50,
+		bitrate_bps,
+		carrying,
+		stale: false,
+	});
+
+	test("the stored outcome is the evaluator's own verdict", () => {
+		seed(0, "wwan0", { ...QUECTEL }, IMEI_A);
+		const tag = modemIdentityTagForId(0) as string;
+		setModeTrialSourcesForTest({
+			decide: (inputs) => ({
+				...decideModeTrial(inputs),
+				wouldTry: true,
+				reasons: [],
+			}),
+		});
+		recordModeEvaluations(Date.now());
+		const record = readModeChoice(tag).history.at(-1);
+		expect(record?.outcome).toBe("would-try");
+		// Still log-only: nothing wrote a mode.
+		expect(getModems()[0]?.radio_modes).toEqual(QUECTEL);
+	});
+
+	test("live serving layer, transmit power, other links and budgets reach the evaluator", () => {
+		const modem = seed(0, "wwan0", QUECTEL, IMEI_A);
+		modem.model = "RM520N-GL";
+		seed(1, "wwan1", QUECTEL, IMEI_B);
+		const now = Date.now();
+		const seen: TrialInputs[] = [];
+		setModeTrialSourcesForTest({
+			decide: (inputs) => {
+				seen.push(inputs);
+				return decideModeTrial(inputs);
+			},
+			streaming: () => true,
+			radio: () => ({ 0: radioOn("LTE + NR (NSA)", now) }),
+			links: () => [
+				link("wwan0", true, 2_000_000),
+				link("wwan1", true, 3_000_000),
+			],
+			latencyBudgetMs: () => 2000,
+		});
+		recordModeEvaluations(now);
+		const first = seen.find((i) => i.capable === true);
+		expect(first).toMatchObject({
+			window: "covered",
+			servingLayer: "nsa",
+			hint: "high-tx-power",
+			otherAction: false,
+			trialAges: [],
+			boxOutSeconds: 0,
+			candidateShare: 2_000_000,
+			latencyBudget: 2000,
+			others: [{ ready: true, acked: true, load: 3_000_000 }],
+		});
+		const reasons = readModeChoice(
+			modemIdentityTagForId(0) as string,
+		).history.at(-1)?.reasons;
+		for (const wired of [
+			"unavailable:serving-layer",
+			"no-hint",
+			"unavailable:otherAction",
+			"unavailable:trial-budget",
+			"unavailable:box-budget",
+			"unavailable:headroom",
+			"only-link",
+		])
+			expect(reasons).not.toContain(wired);
+		// Without a clean peak the room stays unknown: still no trial.
+		expect(reasons).toContain("unknown-room");
+	});
+
+	test("a modem already on LTE alone records the switch as a no-op", () => {
+		const modem = seed(0, "wwan0", QUECTEL, IMEI_A);
+		modem.model = "RM520N-GL";
+		const now = Date.now();
+		setModeTrialSourcesForTest({
+			streaming: () => true,
+			radio: () => ({ 0: radioOn("LTE", now) }),
+		});
+		recordModeEvaluations(now);
+		const record = readModeChoice(
+			modemIdentityTagForId(0) as string,
+		).history.at(-1);
+		expect(record?.target).toBe("lte-only");
+		expect(record?.reasons).toContain("no-op");
+	});
+
+	test("an other link that carries nothing does not cover this one", () => {
+		seed(0, "wwan0", QUECTEL, IMEI_A);
+		seed(1, "wwan1", QUECTEL, IMEI_B);
+		setModeTrialSourcesForTest({
+			streaming: () => true,
+			links: () => [link("wwan0", true, 2_000_000), link("wwan1", false, 0)],
+			latencyBudgetMs: () => 2000,
+		});
+		recordModeEvaluations(Date.now());
+		const record = readModeChoice(
+			modemIdentityTagForId(0) as string,
+		).history.at(-1);
+		expect(record?.reasons).toContain("only-link");
+		expect(record?.coverage?.others).toEqual([
+			{ ready: true, acked: false, load: 0 },
+		]);
+	});
+
+	test("a manual switch spends the modem's and the box's budget", async () => {
+		seed(0, "wwan0", QUECTEL, IMEI_A);
+		expect(
+			(await applyFiveGPreference("0", "auto", device(QUECTEL).deps)).success,
+		).toBe(true);
+		recordModeEvaluations(Date.now() + 61_000);
+		const reasons = readModeChoice(
+			modemIdentityTagForId(0) as string,
+		).history.at(-1)?.reasons;
+		expect(reasons).toContain("modem-budget");
+		expect(reasons).not.toContain("unavailable:trial-budget");
+	});
+
+	test("a mode write in progress elsewhere counts as another action", () => {
+		seed(0, "wwan0", QUECTEL, IMEI_A);
+		const release = tryClaimNetworkModeWrite();
+		try {
+			recordModeEvaluations(Date.now());
+		} finally {
+			release?.();
+		}
+		expect(
+			readModeChoice(modemIdentityTagForId(0) as string).history.at(-1)
+				?.reasons,
+		).toContain("otherAction");
+	});
 });
 
 test("wire history caps a larger input and removes real local bucket tags", () => {

@@ -1657,6 +1657,7 @@ export const modeTrialRecordSchema = z.object({
 				.array(
 					z.object({
 						ready: z.boolean(),
+						acked: z.boolean().optional(),
 						load: z.number().optional(),
 						cleanPeak: z.number().optional(),
 						peakAge: z.number().optional(),

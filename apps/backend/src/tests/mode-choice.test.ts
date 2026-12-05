@@ -38,9 +38,11 @@ const good = (): TrialInputs => ({
 	candidateShare: 2,
 	steadySeconds: 121,
 	latencyBudget: 1000,
+	servingLayer: "nsa",
 	others: [
 		{
 			ready: true,
+			acked: true,
 			load: 2,
 			cleanPeak: 7,
 			peakAge: 20,
@@ -116,8 +118,10 @@ describe("log-only mode decision", () => {
 	test("one link and unknown room", () => {
 		expect(decideModeTrial({ ...good(), others: [] }).wouldTry).toBe(false);
 		expect(
-			decideModeTrial({ ...good(), others: [{ ready: true, load: 2 }] })
-				.reasons,
+			decideModeTrial({
+				...good(),
+				others: [{ ready: true, acked: true, load: 2 }],
+			}).reasons,
 		).toContain("unknown-room");
 	});
 	test("one other needs twice share, several need 1.5 times", () => {
@@ -128,6 +132,7 @@ describe("log-only mode decision", () => {
 		expect(decideModeTrial(i).wouldTry).toBe(false);
 		i.others?.push({
 			ready: true,
+			acked: true,
 			load: 1,
 			cleanPeak: 2,
 			peakAge: 0,
@@ -172,6 +177,17 @@ describe("log-only mode decision", () => {
 		expect(memoryAge(604800, true, false)).toBe("history");
 		expect(memoryAge(2592000, true, false)).toBe("gone");
 		expect(memoryAge(1, true, true)).toBe("gone");
+	});
+	test("a link the sender sees no acknowledgements on covers nothing", () => {
+		for (const acked of [false, undefined]) {
+			const i = good();
+			const link = i.others?.[0];
+			if (!link) throw new Error("missing fixture");
+			link.acked = acked;
+			const verdict = decideModeTrial(i);
+			expect(verdict.wouldTry).toBe(false);
+			expect(verdict.reasons).toContain("only-link");
+		}
 	});
 	test("idle needs permission and no hint means no trial", () => {
 		expect(
@@ -317,6 +333,7 @@ test("nonfinite and negative measurements never grant permission", () => {
 				others: [
 					{
 						ready: true,
+						acked: true,
 						load: 2,
 						cleanPeak: value,
 						peakAge: 0,
@@ -346,4 +363,34 @@ test("passive radio readings only shortlist an alternative", () => {
 	expect(passiveTrialHint({ storedAlternative: true })).toBe(
 		"stored-alternative",
 	);
+});
+
+describe("switching to LTE only while already on LTE alone", () => {
+	test("is a no-op and is not tried", () => {
+		const verdict = decideModeTrial({ ...good(), servingLayer: "lte" });
+		expect(verdict.target).toBe("lte-only");
+		expect(verdict.wouldTry).toBe(false);
+		expect(verdict.reasons).toContain("no-op");
+	});
+	test("is tried while the modem serves on 5G, NSA or SA", () => {
+		for (const servingLayer of ["nsa", "sa"] as const)
+			expect(decideModeTrial({ ...good(), servingLayer }).wouldTry).toBe(true);
+	});
+	test("an unknown serving layer fails closed", () => {
+		const verdict = decideModeTrial({ ...good(), servingLayer: undefined });
+		expect(verdict.wouldTry).toBe(false);
+		expect(verdict.reasons).toContain("unavailable:serving-layer");
+		expect(verdict.reasons).not.toContain("no-op");
+	});
+	test("going back to Automatic does not need the serving layer", () => {
+		for (const currentMode of ["lte-only", "5g-off"] as const) {
+			const verdict = decideModeTrial({
+				...good(),
+				currentMode,
+				servingLayer: undefined,
+			});
+			expect(verdict.target).toBe("auto");
+			expect(verdict.wouldTry).toBe(true);
+		}
+	});
 });

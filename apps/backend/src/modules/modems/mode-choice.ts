@@ -29,6 +29,11 @@ export function memoryAge(
 }
 export interface OtherLink {
 	ready: boolean;
+	/**
+	 * The sender sees acknowledgements on this link. ModemManager "connected"
+	 * alone is not enough: such a link may carry nothing.
+	 */
+	acked?: boolean;
 	load?: number;
 	cleanPeak?: number;
 	peakAge?: number;
@@ -92,6 +97,8 @@ export interface TrialInputs {
 	steadySeconds?: number;
 	latencyBudget?: number;
 	others?: OtherLink[];
+	/** Radio layer the modem currently serves on. */
+	servingLayer?: "lte" | "nsa" | "sa";
 }
 export function decideModeTrial(i: TrialInputs) {
 	const reasons: string[] = [];
@@ -198,7 +205,7 @@ export function decideModeTrial(i: TrialInputs) {
 		)
 			reasons.push("unavailable:headroom");
 		else {
-			const links = i.others.filter((l) => l.ready);
+			const links = i.others.filter((l) => l.ready && l.acked === true);
 			if (!links.length) reasons.push("only-link");
 			covered.requiredRoom = (links.length === 1 ? 2 : 1.5) * i.candidateShare;
 			let room = 0;
@@ -223,14 +230,25 @@ export function decideModeTrial(i: TrialInputs) {
 			if (room < covered.requiredRoom) reasons.push("insufficient-room");
 		}
 	}
+	const target =
+		i.currentMode === undefined
+			? null
+			: i.currentMode === "lte-only" || i.currentMode === "5g-off"
+				? ("auto" as const)
+				: ("lte-only" as const);
+	// Switching to LTE only while already serving on LTE alone changes nothing
+	// but still costs the full link-out.
+	if (
+		target === "lte-only" &&
+		i.servingLayer !== "nsa" &&
+		i.servingLayer !== "sa"
+	)
+		reasons.push(
+			i.servingLayer === undefined ? "unavailable:serving-layer" : "no-op",
+		);
 	return {
 		wouldTry: reasons.length === 0,
-		target:
-			i.currentMode === undefined
-				? null
-				: i.currentMode === "lte-only" || i.currentMode === "5g-off"
-					? ("auto" as const)
-					: ("lte-only" as const),
+		target,
 		automaticWrite: false as const,
 		reasons,
 		hint: i.hint ?? null,
