@@ -467,7 +467,9 @@ const SHAPES: Record<ShapeSource, readonly string[]> = {
 		String.raw`Out of memory: Killed process \d{1,7} \({PROCESS}\){TAIL}`,
 		`{PROCESS} invoked oom-killer: {TAIL}`,
 		String.raw`thermal thermal_zone\d{1,2}: critical temperature reached \(\d{1,3} C\), shutting down`,
-		String.raw`CPU\d{1,3}: (?:Core|Package) temperature (?:above threshold, cpu clock throttled|\/speed normal)(?: \(total events = \d{1,7}\))?`,
+		// therm_throt.c: "temperature/speed normal" has no space before the slash;
+		// kernels since 5.6 say "is above threshold, cpu clock is throttled".
+		String.raw`CPU\d{1,3}: (?:Core|Package) temperature(?: (?:is )?above threshold, cpu clock (?:is )?throttled|\/speed normal)(?: \(total events = \d{1,7}\))?`,
 		String.raw`IPv6: ADDRCONF\(NETDEV_(?:UP|CHANGE)\): {IF}: link (?:is not ready|becomes ready)`,
 		String.raw`{IF}: (?:authenticated|associated|deauthenticating from {MAC} by local choice \(Reason: {WLANREASON}\)|authenticate with {MAC}|send auth to {MAC} \(try \d/\d\)|associate with {MAC} \(try \d/\d\)|disconnect from AP {MAC} for new auth to {MAC}|Link is (?:Up|Down){LINK})`,
 	],
