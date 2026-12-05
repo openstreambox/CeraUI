@@ -201,3 +201,47 @@ test.skipIf(process.platform !== "linux")(
 		}
 	},
 );
+
+test.skipIf(process.platform !== "linux")(
+	"cleanup waits for a stable process list when a child could inherit the stubs",
+	() => {
+		const root = mkdtempSync(join(tmpdir(), "ceraui-test-stub-churn-"));
+		try {
+			const stale = runGuard(root);
+			mkdirSync(stale, { mode: 0o700 });
+			const fixture = join(root, "proc-churn.test.ts");
+			writeFileSync(
+				fixture,
+				`
+				import { mock, test } from "bun:test";
+				import * as fs from "node:fs";
+				const readdir = fs.readdirSync;
+				let listings = 0;
+				mock.module("node:fs", () => ({
+					...fs,
+					readdirSync(path, options) {
+						const names = readdir(path, options);
+						// Simulate a process appearing after each pass reads the environments.
+						return path === "/proc" && ++listings % 2 === 0
+							? [...names, "2147483647"]
+							: names;
+					},
+				}));
+				test("install with process churn", async () => { ${installGuard} });
+			`,
+			);
+			const scan = Bun.spawnSync([process.execPath, "test", fixture], {
+				cwd: root,
+				env: { ...process.env, TMPDIR: root },
+				stderr: "inherit",
+			});
+			expect(scan.exitCode).toBe(0);
+			expect(existsSync(stale)).toBe(true);
+
+			runGuard(root);
+			expect(existsSync(stale)).toBe(false);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	},
+);

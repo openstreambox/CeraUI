@@ -529,11 +529,15 @@ function stubOwnerExited(pid: number, start: string): boolean {
 	}
 }
 
+function procPids(): string[] {
+	return readdirSync('/proc').filter((name) => /^\d+$/.test(name));
+}
+
 /** A child that outlives its worker may still rely on the inherited PATH backstop. */
-function inheritedStubDirs(uid: number, scope: string): Set<string> {
+function inheritedStubDirs(uid: number, scope: string): Set<string> | undefined {
 	const dirs = new Set<string>();
-	for (const name of readdirSync('/proc')) {
-		if (!/^\d+$/.test(name)) continue;
+	const before = new Set(procPids());
+	for (const name of before) {
 		const proc = `/proc/${name}`;
 		try {
 			if (statSync(proc).uid !== uid) continue;
@@ -551,6 +555,9 @@ function inheritedStubDirs(uid: number, scope: string): Set<string> {
 				throw error;
 		}
 	}
+	// An inheritor can fork and exit while the original process list is being read.
+	const after = procPids();
+	if (after.length !== before.size || after.some((pid) => !before.has(pid))) return undefined;
 	return dirs;
 }
 
@@ -577,13 +584,14 @@ function reapPathStubs(root: string, scope: string, uid: number): void {
 		}
 	}
 	if (!stale.length) return;
-	let inherited: Set<string>;
+	let inherited: Set<string> | undefined;
 	try {
-		inherited = inheritedStubDirs(uid, scope);
+		inherited = inheritedStubDirs(uid, scope) ?? inheritedStubDirs(uid, scope);
 	} catch {
 		// Keep the stubs if the process scan fails.
 		return;
 	}
+	if (!inherited) return;
 	let attempts = 0;
 	for (const dir of stale) {
 		if (attempts === MAX_STUB_REAPS) break;
