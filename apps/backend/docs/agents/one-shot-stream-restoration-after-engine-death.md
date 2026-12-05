@@ -75,10 +75,13 @@ config snapshot plus the current `boot_id`, and nothing else that matters.
   engine re-issues `cs-1` for a DIFFERENT session — comparing them would be worse
   than not comparing them.
 
-**ADOPTION WINS, UNCONDITIONALLY AND FIRST.** The runtime-state check runs ahead
-of every marker gate and short-circuits: if the engine reports ANY streaming
-session it is adopted via the existing `reconcile()` path and restoration does
-not happen. This is what makes a backend-only restart safe — a marker survives a
+**A RUNNING ENGINE WINS, UNCONDITIONALLY AND FIRST.** The runtime-state check
+runs ahead of every marker gate and short-circuits: restoration never launches
+beside an engine streaming session. Reconciliation retains (`adopt`) only a
+session this process launched and still owns; a predecessor's session after a
+backend restart stays unconfirmed (`unknown`), so the run waits, gives up after
+its unknown deadline with `runtime_state_unknown`, and leaves recovery to an
+operator Stop. This is what makes a backend-only restart safe — a marker survives a
 backend restart exactly as it survives an engine death, and only the engine can
 say which occurred. Asking about the marker first is how a device ends up with
 two sessions.
@@ -126,11 +129,36 @@ transaction settling, a stop finishing) waits the same way rather than racing it
 
 **ONE-SHOT IS THE FEATURE.** Both outcomes write a terminal attempted-state onto
 the marker, so the answer to "what happens on the next backend restart" is always
-"nothing". There is no retry and no backoff; a device that cannot restore lands in
-an honest `idle` with a published reason. Typed events:
+"nothing". The run itself never retries.
+
+**A FAILED ATTEMPT GOES ON IN THE RECONNECT WINDOW [EXISTS].** When the launch
+did not start the stream and no operator Stop came in between, the run hands it to
+the reconnect window (`stream-reconnect.ts`) before publishing anything, and
+returns `reconnecting` instead of `failed`: the same maximum retry time, Keep
+trying and Stop as after every link was lost. The window retries this launch with
+the marker's snapshot, judges links for the snapshot's receiver, and Keep trying
+rearms the marker with that same snapshot. The cause decides whether it opens:
+`remote` (the start failed between the box and the receiver, or in the engine) and
+`no_link` (the link preparation found none) open it; a cause on the box (`local`:
+a capture or audio input gone, an unusable config, a refused preview mode, a modem
+switching mode or still replaying its recovery) keeps the one-shot failure notice,
+as does a launch refused as busy or cancelled. A later attempt failing for a local
+cause ends an automatic window. The run's own attempt reports its failure as
+before; the window's attempts are quiet (no start-failure or retry notice). While
+any window is open, a run started by a heal or an engine loss stands down
+(`blocked`, `reconnect_window`) and leaves the marker alone, and the run's own
+launch is fenced the same way up to the session's admission. The one exception
+to one-shot: Keep trying after the window ran out is the streamer asking for the
+stream again, so it rearms the marker, unspent, with the window's snapshot; a
+backend restart after that may restore once more (the window itself lives in
+memory). Typed events:
 `stream_recovered` / `stream_recovery_failed` (keyed operator copy in all 10
 locales; the machine-readable `reason` rides `params` and is never interpolated
-into operator text).
+into operator text). Only the engine-loss trigger knows the streaming engine
+restarted and uses `notifications.streamRecovered` / `streamRecoveryFailed`; boot
+and the reconnect heal use the neutral `streamRecoveredAfterRestart` /
+`streamRecoveryFailedAfterRestart` ("after a service restart"). The remote relay
+summary for `stream_recovery_failed` is likewise neutral.
 
 **DECLARED RESTORATION BOUND: 30 s** (`RESTORATION_BOUND_MS`) from the reconnect
 event, RECORDED per attempt (`elapsedMs` + `withinBound`) rather than enforced as
@@ -161,5 +189,9 @@ per independently-blocking condition, the adopt/restore/neither discrimination
 table driven through the REAL runner against REAL on-disk markers, the stop-cause
 table, one-attempt-only in both outcome directions, planned-shutdown suppression,
 boot_id mismatch, the credential-barrier assertion, the two-marker coexistence
-pair, and the orchestrator commit/stop seams.
+pair, and the orchestrator commit/stop seams; the hand-over to the reconnect
+window (each cause, the snapshot's receiver and rearm, the stand-down while a
+window is open, Stop during the attempt and while the window opens, quiet and
+box-side retries). `modules/streaming/stream-reconnect.test.ts` covers the
+window's side, and `engine-loss-silent-restart.test.ts` the field case.
 
