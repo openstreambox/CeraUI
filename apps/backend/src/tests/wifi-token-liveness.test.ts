@@ -38,6 +38,7 @@ import {
 import {
 	type BaseWifiInterface,
 	resetWifiInterfaceDiscoveryForTest,
+	stopWifiUpdateLoopForTest,
 	wifiUpdateDevices,
 } from "../modules/wifi/wifi-interfaces.ts";
 import {
@@ -438,6 +439,9 @@ test.each(["stop", "discovery"] as const)(
 			expect(jest.getTimerCount()).toBe(0);
 			listing.resolve(undefined);
 			await discovery;
+			// The failed listing also arms the bounded discovery retry; this case
+			// covers only the identity-sample retry.
+			stopWifiUpdateLoopForTest();
 			await advance(0);
 			expect(read).toHaveBeenCalledTimes(2);
 			wifiRadioObservation.stop();
@@ -635,6 +639,9 @@ test("a new discovery resets an already-spent retry budget", async () => {
 	await advance(0);
 	await advance(250);
 	await wifiUpdateDevices();
+	// The failed listing also arms the bounded discovery retry; this test
+	// covers only the identity-sample retry budget.
+	stopWifiUpdateLoopForTest();
 	await advance(0);
 	for (const delay of [250, 1000, 4000]) await advance(delay);
 	expect(lostWarnings()).toEqual([

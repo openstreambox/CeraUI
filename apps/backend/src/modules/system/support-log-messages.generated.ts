@@ -519,6 +519,7 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	],
 	["Wi-Fi profile ", " is the device image's setup AP; CeraUI leaves it alone"],
 	["Wi-Fi profile authority retired"],
+	["Wi-Fi rediscovery after monitor resync failed: ", ""],
 	["Wi-Fi refresh after Forget failed: ", ""],
 	["Wi-Fi station carrier is back; returning it to the bond"],
 	["Wi-Fi station carrier returned within the hold"],

@@ -20070,7 +20070,7 @@
 	],
 	"dependencies": {
 		"apps/backend/src/helpers/config-schemas.ts": "84c9b39445b1be1e6a9e01c7db81b7ac4b6e8c1ab7eb4fba90ba7294f1558622",
-		"apps/backend/src/main.ts": "15d4f35088b68efeb511e18ecb2a80703bd4a2adc098c862b80c1d1292bfa7c2",
+		"apps/backend/src/main.ts": "3d41ff42a28a9db08da9a23c2255443252480c40b6a9ae87bad9867ba53698e9",
 		"apps/backend/src/mocks/mock-service.ts": "a63bd3928b5eb26f0532d574ddf45b1930b6608267f659c16f05b389fe4ce7f4",
 		"apps/backend/src/mocks/providers/streaming.ts": "75b66fd2f9522b848218dba5f0338473434c0837c5878bab5d3747c12177c925",
 		"apps/backend/src/mocks/scenario-control.ts": "3eb585b206dc2ed1a2db94313deb3deb0dda251addfc332e9327bcd147c31893",
@@ -20137,7 +20137,7 @@
 		"apps/backend/src/modules/wifi/wifi-hotspot-config.ts": "cb9791e9993ca788eb0e1845ea5eb3bb9846dff9ecec1c0ebf887be9c06e91da",
 		"apps/backend/src/modules/wifi/wifi-hotspot-outcome.ts": "8e599c2a0b7b2fc1772892d89ef51346eb88b77371bf458074b8f1da6f96aea7",
 		"apps/backend/src/modules/wifi/wifi-hotspot-types.ts": "b7d3db6ad7d240419f4981f41419c26b271d4cd8fba51c80afa8ec09028846fb",
-		"apps/backend/src/modules/wifi/wifi-interfaces.ts": "029b3eb10bd5119cd00835d3eda3df7e670a4ba89a39ad0435e63e8a1f65306e",
+		"apps/backend/src/modules/wifi/wifi-interfaces.ts": "1beb3e21bf132b806c6c73abec9cdb149d420104e75e6c82e8a8b9c14428024c",
 		"apps/backend/src/modules/wifi/wifi.ts": "41822ba3990ad7d010e615dc680a3ad3c107c4078b817d553472dbbe558953d8",
 		"apps/backend/src/rpc/compat.ts": "72b36615b97ab0a66ff668280a088fcef088de4dbf9c4546bd8694bf0373969c",
 		"apps/backend/src/rpc/config-broadcast.ts": "42dfc95573d9eedad94a28483e09095ac021cccb298e1c15f8a95da3a1447085",

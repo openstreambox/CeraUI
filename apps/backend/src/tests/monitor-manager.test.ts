@@ -287,6 +287,40 @@ describe("NmcliMonitorManager — resilience", () => {
 			{ type: "device-state", device: "eth0", state: "disconnected" },
 		]);
 	});
+
+	test("NetworkManager becoming available re-polls without a child restart", async () => {
+		let spawns = 0;
+		const spawn = () => {
+			spawns++;
+			return makeFakeProc(
+				[
+					"NetworkManager is stopped",
+					"NetworkManager is now in the 'disconnected' state",
+					"NetworkManager is running",
+					"eth0: connected to 'Wired'",
+				],
+				{ hang: true },
+			);
+		};
+
+		let resyncs = 0;
+		const events: MonitorEvent[] = [];
+		const mgr = new NmcliMonitorManager(() => {
+			resyncs++;
+		}, spawn);
+		mgr.on("monitor-event", (e) => events.push(e));
+		mgr.start();
+
+		await sleep(50);
+		mgr.stop();
+		await sleep(20);
+
+		expect(spawns).toBe(1);
+		expect(resyncs).toBe(1);
+		expect(events).toEqual([
+			{ type: "device-state", device: "eth0", state: "connected" },
+		]);
+	});
 });
 
 // ─── selection gate ─────────────────────────────────────────────────────────────

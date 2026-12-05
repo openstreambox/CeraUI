@@ -426,6 +426,7 @@ export function getMacAddressForWifiInterface(id: WifiInterfaceId) {
 }
 
 let unavailableDeviceRetryExpiry = 0;
+let listingRetryExpiry = 0;
 let wifiIfId = 0;
 const wifiUpdateTimers = new Set<ReturnType<typeof setTimeout>>();
 let wifiDiscoveryRetryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -490,6 +491,15 @@ export function scheduleWifiDiscoveryRetry(): void {
 		wifiDiscoveryRetryTimer = scheduleWifiUpdate(3_000);
 }
 
+// A failed or partial listing (NetworkManager still starting) gets its own
+// budget: spending the unavailable-adapter window here would leave an adapter
+// that NetworkManager first lists as unavailable without any retry.
+function scheduleWifiListingRetry(): void {
+	if (listingRetryExpiry === 0) listingRetryExpiry = getms() + 5 * 60 * 1_000;
+	if (getms() < listingRetryExpiry && wifiUpdateTimers.size === 0)
+		wifiDiscoveryRetryTimer = scheduleWifiUpdate(3_000);
+}
+
 export function clearWifiDiscoveryRetry(): void {
 	if (
 		Object.values(getWifiInterfacesByMacAddress()).some(
@@ -509,6 +519,7 @@ function cancelWifiUpdateTimers(): void {
 	wifiUpdateTimers.clear();
 	wifiDiscoveryRetryTimer = undefined;
 	unavailableDeviceRetryExpiry = 0;
+	listingRetryExpiry = 0;
 	cancelWifiAdapterReconciliation();
 }
 
@@ -964,8 +975,13 @@ async function discoverWifiDevices() {
 				recordWifiRadioShadowFailure();
 			}
 		}
+		// NetworkManager can still be starting (nmcli fails or lists partial
+		// rows). Without a retry the list stays empty until an unrelated MAC or
+		// IP change, so retry on a bounded schedule.
+		scheduleWifiListingRetry();
 		return;
 	}
+	listingRetryExpiry = 0;
 
 	// sorts the results alphabetically by interface name
 	networkDevices.sort();
