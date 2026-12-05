@@ -45,6 +45,9 @@ export type NetworkType = {
 
 export type ModemInfo = {
 	"modem.generic.sim": string;
+	"modem.generic.device"?: string;
+	/** The modem's sysfs path (ModemManager 1.22+), unlike the overridable UID. */
+	"modem.generic.physdev"?: string;
 	/**
 	 * The multi-SIM slot list. Optional because most single-slot firmware omits
 	 * it entirely, and because an EMPTY slot is published as the bare root path
@@ -84,6 +87,11 @@ export type ModemInfo = {
 	"modem.generic.access-technologies": Array<string>;
 	"modem.generic.signal-quality.value": number;
 	"modem.3gpp.operator-name"?: string;
+	/** MCC+MNC of the serving network; absent until the modem registers. */
+	"modem.3gpp.operator-code"?: string;
+	/** IP family the network negotiated for the LTE/5G attach bearer. */
+	"modem.3gpp.eps.initial-bearer.settings.ip-type"?: string;
+	"modem.3gpp.eps.initial-bearer.settings.apn"?: string;
 	"modem.3gpp.registration-state"?: string;
 	"modem.3gpp.packet-service-state"?: string;
 	"modem.3gpp.network-rejection-error"?: string;
@@ -107,8 +115,10 @@ const REJECTION_KEYS = [
 
 export type SimInfo = {
 	"sim.properties.iccid": string;
+	"sim.properties.imsi"?: string;
 	"sim.properties.operator-code"?: string;
 	"sim.properties.operator-name"?: string;
+	"sim.properties.gid1"?: string;
 };
 
 type NetworkTypeWithLabel = NetworkType & {
@@ -526,6 +536,17 @@ export function parseModemInfo(parsed: MmcliRecord): ParseResult<ModemInfo> {
 		.filter((value) => value.length > 0);
 	const powerState = readOptionalString(parsed, "modem.generic.power-state");
 	const operatorName = readOptionalString(parsed, "modem.3gpp.operator-name");
+	const deviceUid = readOptionalString(parsed, "modem.generic.device");
+	const physdev = readOptionalString(parsed, "modem.generic.physdev");
+	const attachApn = readOptionalString(
+		parsed,
+		"modem.3gpp.eps.initial-bearer.settings.apn",
+	);
+	const operatorCode = readOptionalString(parsed, "modem.3gpp.operator-code");
+	const attachIpType = readOptionalString(
+		parsed,
+		"modem.3gpp.eps.initial-bearer.settings.ip-type",
+	);
 	const registrationState = readOptionalString(
 		parsed,
 		"modem.3gpp.registration-state",
@@ -580,6 +601,17 @@ export function parseModemInfo(parsed: MmcliRecord): ParseResult<ModemInfo> {
 		...(operatorName !== undefined
 			? { "modem.3gpp.operator-name": operatorName }
 			: {}),
+		...(deviceUid !== undefined ? { "modem.generic.device": deviceUid } : {}),
+		...(physdev !== undefined ? { "modem.generic.physdev": physdev } : {}),
+		...(attachApn !== undefined
+			? { "modem.3gpp.eps.initial-bearer.settings.apn": attachApn }
+			: {}),
+		...(operatorCode !== undefined
+			? { "modem.3gpp.operator-code": operatorCode }
+			: {}),
+		...(attachIpType !== undefined
+			? { "modem.3gpp.eps.initial-bearer.settings.ip-type": attachIpType }
+			: {}),
 		...(registrationState !== undefined
 			? { "modem.3gpp.registration-state": registrationState }
 			: {}),
@@ -631,9 +663,13 @@ export function parseSimInfo(parsed: MmcliRecord): ParseResult<SimInfo> {
 		parsed,
 		"sim.properties.operator-name",
 	);
+	const gid1 = readOptionalString(parsed, "sim.properties.gid1");
+	const imsi = readOptionalString(parsed, "sim.properties.imsi");
 
 	return parseOk({
 		"sim.properties.iccid": readString(parsed, "sim.properties.iccid"),
+		...(gid1 !== undefined ? { "sim.properties.gid1": gid1 } : {}),
+		...(imsi !== undefined ? { "sim.properties.imsi": imsi } : {}),
 		...(operatorCode !== undefined
 			? { "sim.properties.operator-code": operatorCode }
 			: {}),
@@ -671,7 +707,19 @@ export async function mmList() {
 	return undefined;
 }
 
-export async function mmGetModem(id: ModemId) {
+/** One `mmcli -K -m` read: the record, or why there is none. */
+export type ModemReadResult =
+	| { readonly ok: true; readonly info: ModemInfo }
+	| { readonly ok: false; readonly reason: "timed_out" | "failed" };
+
+/**
+ * Read one modem, saying whether a failed read ran out of time. `timeoutMs`
+ * bounds the mmcli process (the `run` default when omitted).
+ */
+export async function mmReadModem(
+	id: ModemId,
+	opts: { readonly timeoutMs?: number } = {},
+): Promise<ModemReadResult> {
 	try {
 		// Check for mock mode
 		if (shouldMockModems()) {
@@ -680,23 +728,35 @@ export async function mmGetModem(id: ModemId) {
 				const mocked = parseModemInfo(mmcliParseSep(mockOutput));
 				if (!mocked.ok) {
 					logParseError(mocked);
-					return;
+					return { ok: false, reason: "failed" };
 				}
-				return mocked.value;
+				return { ok: true, info: mocked.value };
 			}
 		}
 
-		const stdout = await run(mmcliBinary, ["-K", "-m", String(id)]);
+		const args = ["-K", "-m", String(id)];
+		const stdout =
+			opts.timeoutMs === undefined
+				? await run(mmcliBinary, args)
+				: await run(mmcliBinary, args, { timeout: opts.timeoutMs });
 		const parsed = parseModemInfo(mmcliParseSep(stdout));
 		if (!parsed.ok) {
 			logParseError(parsed);
-			return;
+			return { ok: false, reason: "failed" };
 		}
-		return parsed.value;
+		return { ok: true, info: parsed.value };
 	} catch (err) {
 		logger.error(`mmGetModem err: ${describeCliError(err)}`);
+		return {
+			ok: false,
+			reason: err instanceof RunTimeoutError ? "timed_out" : "failed",
+		};
 	}
-	return undefined;
+}
+
+export async function mmGetModem(id: ModemId) {
+	const read = await mmReadModem(id);
+	return read.ok ? read.info : undefined;
 }
 
 export async function mmGetSim(id: number) {
@@ -1250,4 +1310,62 @@ export async function mmNetworkScan(
 			reason: err instanceof RunTimeoutError ? "timed_out" : "failed",
 		};
 	}
+}
+
+/**
+ * Fixed read-only QMI radio queries; no setup, scan, inhibition or mode
+ * operation. The QENG serving-cell read is not here: it goes through the
+ * read-only AT lease on the released port (`free-at-port.ts`), because stock
+ * ModemManager refuses `mmcli --command` outside debug mode.
+ */
+export async function readRadioNas(id: number): Promise<{
+	signal: string;
+	band: string;
+	tx?: string;
+}> {
+	if (shouldMockModems()) return { signal: "", band: "" };
+	let ports: ModemInfo | undefined;
+	try {
+		const parsed = parseModemInfo(
+			mmcliParseSep(
+				await run(mmcliBinary, ["-K", "-m", String(id)], {
+					timeout: 1500,
+					maxBuffer: 32768,
+				}),
+			),
+		);
+		if (parsed.ok) ports = parsed.value;
+	} catch {
+		/* No retry or state change for optional diagnostics. */
+	}
+	if (
+		ports?.["modem.generic.model"] !== "RM520N-GL" ||
+		!ports["modem.generic.revision"]?.endsWith("A08M4G")
+	)
+		return { signal: "", band: "" };
+	const port = ports["modem.generic.ports"]
+		.map((p) => p.match(/^(cdc-wdm\d+)\s+\(qmi\)$/)?.[1])
+		.find(Boolean);
+	if (!port) return { signal: "", band: "" };
+	const read = async (
+		query:
+			| "--nas-get-signal-info"
+			| "--nas-get-rf-band-info"
+			| "--nas-get-tx-rx-info=lte",
+	) => {
+		try {
+			return await run(
+				"qmicli",
+				["--device", `/dev/${port}`, "--device-open-proxy", query],
+				{ timeout: 1500, maxBuffer: 16384 },
+			);
+		} catch {
+			return "";
+		}
+	};
+	return {
+		signal: await read("--nas-get-signal-info"),
+		band: await read("--nas-get-rf-band-info"),
+		tx: await read("--nas-get-tx-rx-info=lte"),
+	};
 }
