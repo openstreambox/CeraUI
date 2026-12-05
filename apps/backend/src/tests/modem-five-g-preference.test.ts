@@ -702,7 +702,8 @@ test("a runtime evaluator tick records unavailable evidence and never writes a m
 	);
 	expect(record?.source).toBe("evaluator");
 	expect(record?.outcome).toBe("would-not-try");
-	expect(record?.reasons).toContain("unavailable:headroom");
+	expect(record?.reasons).toContain("idle-permission");
+	expect(record?.reasons).toContain("unavailable:serving-layer");
 	expect(record?.beforeDeliveredUpload).toBeNull();
 	expect(getModems()[0]?.radio_modes).toEqual(QUECTEL_CATALOG);
 	expect(await listMutationEntries()).toEqual([]);
