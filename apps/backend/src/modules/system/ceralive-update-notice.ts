@@ -15,8 +15,9 @@
  *   shows it installed at or above its offered version (the readback
  *   `system.updateOutcome` uses);
  * - when a complete check finds none pending (dpkg showing any stored offer
- *   installed) or exactly the set the user dismissed: then no copy any tab
- *   holds can be of another pending offer.
+ *   installed, or apt's own candidate for each of its packages no longer the
+ *   offered version; per package, either proof) or exactly the set the user dismissed: then no copy any
+ *   tab holds can be of another pending offer.
  * Unknown always keeps the offer. Only a check writes the record. Contract:
  * apps/backend/docs/agents/a-persistent-notification-must-be-retractable.md.
  */
@@ -40,6 +41,7 @@ import {
 	admittedTargets,
 	candidateOrigin,
 	isFirstPartyPackage,
+	type PinnedAptPackage,
 } from "./apt-all-packages.ts";
 import { policySources } from "./apt-all-source-policy.ts";
 import {
@@ -172,7 +174,8 @@ function refreshedEveryCeraliveSource(
  * Capable: the check's verified first-party rows, each the exact instance its own
  * complete simulation plans. One unverified row, or a first-party package the
  * simulation keeps back, means unknown. `keptBack` is the simulation's kept-back
- * list when it names exactly what it counts, else null.
+ * list when it names exactly what it counts, else null. `withheld` are the plan's
+ * rows for packages the image ships itself: seen, and never offered.
  */
 export function firstPartyOffer(
 	packages: readonly UpdatePackage[],
@@ -180,6 +183,7 @@ export function firstPartyOffer(
 	simulation: string,
 	refresh: string,
 	keptBack: readonly string[] | null,
+	withheld: readonly PinnedAptPackage[] = [],
 ): CeraliveVerdict {
 	if (
 		keptBack === null ||
@@ -190,6 +194,13 @@ export function firstPartyOffer(
 		return "unknown";
 	const instances = admittedTargets(simulation);
 	if (instances === null) return "unknown";
+	// Every first-party row the plan holds is either checked below or withheld.
+	const accounted = (row: { name: string; version: string }) =>
+		[...packages, ...withheld].some(
+			(item) => item.name === row.name && item.version === row.version,
+		);
+	if (instances.some((row) => capableFirstParty(row.name) && !accounted(row)))
+		return "unknown";
 	const offer: OfferedPackage[] = [];
 	for (const { name, version, origin, actionable } of packages) {
 		if (!capableFirstParty(name)) continue;
@@ -432,6 +443,7 @@ function readRecord(path: string) {
  */
 export async function reconcileCeraliveUpdateNotice(
 	verdict: CeraliveVerdict,
+	run?: AptRun,
 ): Promise<void> {
 	if (verdict === "unknown") {
 		logger.warn("CeraLive update notice unchanged: check not complete");
@@ -439,9 +451,17 @@ export async function reconcileCeraliveUpdateNotice(
 	}
 	if (verdict.length === 0) {
 		const standing = latest?.offer;
-		// "None pending" proves nothing about an offer dpkg does not show installed
-		// (held back, pinned away, withdrawn from the archive): it stays.
-		if (standing && !(await provenInstalled(standing))) return;
+		// "None pending" alone proves nothing about an offer dpkg does not show
+		// installed. It retires only when each instance is installed or apt's
+		// own word is that Install no longer takes it (pinned to another
+		// version, held at the installed one, withdrawn from the archive).
+		if (standing && !(await offerGone(standing, run))) {
+			logger.info(
+				"CeraLive update notice kept: dpkg does not show the offer and apt still offers it",
+				{ offer: dismissalKey(standing) },
+			);
+			return;
+		}
 		if (!persist(null)) return;
 		// Sent on every complete check, so a connected tab that missed one still hears it.
 		withdraw("a complete check found none pending");
@@ -453,6 +473,17 @@ export async function reconcileCeraliveUpdateNotice(
 	// A change that is not durable is not made, so no restart can act on an older verdict.
 	if (!persist(sorted)) return;
 	publish(sorted);
+}
+
+/**
+ * An image that ships its own apt source has no first-party archive to offer
+ * from: the check stays silent, and a stored offer or a notice still on screen
+ * is retired once. Never throws.
+ */
+export function retireCeraliveUpdateOffer(why: string): void {
+	if (!latest?.offer && notificationExists(NOTICE) === undefined) return;
+	if (!persist(null)) return;
+	withdraw(why);
 }
 
 /** The offer an update taken now is proven against, or null when none stands. */
@@ -470,6 +501,8 @@ function showing(offer: readonly OfferedPackage[]): boolean {
 // version, and `offer` is still the current one. Never throws.
 async function provenInstalled(
 	offer: readonly OfferedPackage[],
+	logKept = true,
+	current: readonly OfferedPackage[] = offer,
 ): Promise<boolean> {
 	let proven = false;
 	try {
@@ -481,12 +514,92 @@ async function provenInstalled(
 			error: error instanceof Error ? error.message : String(error),
 		});
 	}
-	if (!proven)
+	if (!proven && logKept)
 		logger.info("CeraLive update notice kept: dpkg does not show the offer", {
 			offer: dismissalKey(offer),
 		});
 	// A check that recorded a newer verdict while dpkg was read wins.
-	return proven && latest?.offer === offer;
+	return proven && latest?.offer === current;
+}
+
+/**
+ * `apt-cache policy <name>[:<arch>]`'s answer for one instance: its candidate
+ * version, `null` when apt names no candidate (`(none)`), or `undefined` when
+ * the answer is not exactly one record for that package with exactly one
+ * well-formed candidate line. No output at all is no answer: apt prints nothing
+ * both for a package it does not know and for a cache it could not read. A name
+ * APT resolved as a pattern answers with other packages' records: no answer.
+ */
+export function policyCandidate(
+	stdout: string,
+	name: string,
+	arch: string,
+): string | null | undefined {
+	const lines = stdout.split("\n");
+	const headers = lines.filter((line) => /^\S/.test(line));
+	if (
+		headers.length !== 1 ||
+		(headers[0] !== `${name}:` && headers[0] !== `${name}:${arch}:`)
+	)
+		return undefined;
+	const fields = lines.filter((line) => /^\s*Candidate:/.test(line));
+	const candidate = /^ {2}Candidate: (\S+)$/.exec(fields[0] ?? "")?.[1];
+	if (fields.length !== 1 || candidate === undefined) return undefined;
+	if (candidate === "(none)") return null;
+	return APT_SIMULATION_VERSION_RE.test(candidate) &&
+		candidate.length <= OFFER_VERSION_LIMIT
+		? candidate
+		: undefined;
+}
+
+/**
+ * apt's own candidate for `instance` is another version, or none: Install
+ * would not take it. Read-only `apt-cache policy`, run by the check that found
+ * none pending. A failed read, any warning on stderr (an unreadable source or
+ * cache), or an answer that is not exactly that package's record is no proof.
+ * Never throws.
+ */
+async function aptNoLongerOffers(
+	instance: OfferedPackage,
+	run: AptRun,
+): Promise<boolean> {
+	const { name, arch, version } = instance;
+	try {
+		const policy = await run([
+			"/usr/bin/apt-cache",
+			"policy",
+			arch === "all" ? name : `${name}:${arch}`,
+		]);
+		if (policy.exitCode !== 0 || policy.stderr.trim() !== "") return false;
+		const candidate = policyCandidate(policy.stdout, name, arch);
+		return candidate !== undefined && candidate !== version;
+	} catch (error) {
+		logger.warn("CeraLive update notice: apt candidate unreadable", {
+			error: error instanceof Error ? error.message : String(error),
+		});
+		return false;
+	}
+}
+
+/**
+ * Every instance of the stored offer is installed at or above its version
+ * (dpkg), or else no longer apt's candidate, and the offer is still the current
+ * one. dpkg is read first for the whole offer, so an installed offer runs no apt
+ * command; apt is asked only when that fails, and dpkg again for the instances
+ * apt gives no proof for. Never throws.
+ */
+async function offerGone(
+	standing: readonly OfferedPackage[],
+	run: AptRun | undefined,
+): Promise<boolean> {
+	if (await provenInstalled(standing, false)) return true;
+	const unproven: OfferedPackage[] = [];
+	for (const instance of standing)
+		if (run === undefined || !(await aptNoLongerOffers(instance, run)))
+			unproven.push(instance);
+	// A check that recorded a newer verdict while apt was read wins.
+	if (unproven.length === 0) return latest?.offer === standing;
+	return provenInstalled(unproven, false, standing);
 }
 
 /**

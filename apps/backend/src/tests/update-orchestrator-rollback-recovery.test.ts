@@ -188,6 +188,8 @@ test("the lagged mirror starts from recovered rollback idle", async () => {
 			receiptTarget: "not-other",
 			receiptTargetSlot: null,
 		}),
+		// No RAUC install waits for activation: the host is never asked.
+		readStagedActivation: async () => "consumed" as const,
 		startSlotSync: async () => {
 			mirrors++;
 		},
