@@ -9,6 +9,7 @@ import {
 } from "bun:test";
 import { logger } from "../helpers/logger.ts";
 import * as runner from "../helpers/run.ts";
+import * as time from "../helpers/time.ts";
 import * as nm from "../modules/network/network-manager.ts";
 import {
 	onWifiChange,
@@ -241,4 +242,24 @@ test("(6) a failed NetworkManager listing retries instead of waiting for an unre
 	listing(2).resolve([...present]);
 	await discover();
 	expect(Object.keys(getWifiInterfacesByMacAddress())).toEqual([mac]);
+});
+
+test("(7) NetworkManager answering after the listing budget still gets the unavailable-adapter window", async () => {
+	let now = 0;
+	spyOn(time, "getms").mockImplementation(() => now);
+	const first = discover();
+	listing(0).resolve(undefined as unknown as string[]);
+	await first;
+	// NetworkManager answers only after the five-minute listing budget, with
+	// the adapter not yet ready: that window must start now, not be spent.
+	now = 6 * 60 * 1_000;
+	jest.advanceTimersByTime(3_000);
+	await Promise.resolve();
+	expect(starts).toEqual([0, 3_000]);
+	listing(1).resolve(["wlan0:wifi:unavailable:"]);
+	listing(2).resolve(["wlan0:wifi:unavailable:"]);
+	await discover();
+	jest.advanceTimersByTime(3_000);
+	await Promise.resolve();
+	expect(starts).toEqual([0, 3_000, 3_000, 6_000]);
 });

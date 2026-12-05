@@ -268,7 +268,10 @@ import {
 	isSupportedWifiIfname,
 	wifiInterfaceReaders,
 } from "./modules/wifi/wifi-interface-creation.ts";
-import { terminateWifiDiscovery } from "./modules/wifi/wifi-interfaces.ts";
+import {
+	terminateWifiDiscovery,
+	wifiUpdateDevices,
+} from "./modules/wifi/wifi-interfaces.ts";
 import {
 	startWifiNetworkDiversity,
 	stopWifiNetworkDiversity,
@@ -685,8 +688,18 @@ await guardNonCritical("uplink-shaper", initUplinkShaper);
 await tickCarrying();
 await guardNonCritical("sharing-diag", initSharingDiag);
 
-// Event-driven netif: monitor stream drives up/down; onResync re-polls on restart
-const networkMonitor = createMonitorManager(() => updateNetif());
+// Event-driven netif: monitor stream drives up/down; onResync re-polls after a
+// monitor restart or when NetworkManager comes back. Wi-Fi discovery re-runs
+// too: radios that existed before NetworkManager started leave the netdev
+// list unchanged, so updateNetif alone would not list them.
+const networkMonitor = createMonitorManager(() => {
+	void updateNetif();
+	wifiUpdateDevices().catch((err: unknown) =>
+		logger.warn(
+			`Wi-Fi rediscovery after monitor resync failed: ${String(err)}`,
+		),
+	);
+});
 networkMonitor.on("monitor-event", handleNetifMonitorEvent);
 networkMonitor.start();
 setBondDisableGuardContext(

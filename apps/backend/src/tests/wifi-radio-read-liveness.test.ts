@@ -187,8 +187,9 @@ test("fifty discoveries retain at most four physical reads and settlement resume
 				message.startsWith("Wi-Fi identity reads still held"),
 		),
 	).toEqual([["Wi-Fi identity reads still held (4); deferring sampling"]]);
-	// Failed listings arm the bounded discovery retry; only sampling timers
-	// are in scope here.
+	// Failed listings arm the bounded discovery retry (the one pending timer);
+	// only sampling timers are in scope here.
+	expect(jest.getTimerCount()).toBe(1);
 	stopWifiUpdateLoopForTest();
 	expect(jest.getTimerCount()).toBe(0);
 	healthy = true;
