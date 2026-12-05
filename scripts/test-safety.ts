@@ -498,6 +498,7 @@ const STUB_DIR_PREFIX = 'ceraui-test-stubs-';
 const STUB_RECORD_NAME = 'calls.log';
 const STUB_FILE_NAMES = new Set<string>([STUB_RECORD_NAME, ...STUBBED_COMMANDS]);
 const MAX_STUB_REAPS = 32;
+const MAX_PROC_SCANS = 3;
 
 function linuxStubOwner(): { scope: string; start: string; uid: number } | undefined {
 	const uid = process.geteuid?.();
@@ -536,29 +537,33 @@ function procPids(): string[] {
 /** A child that outlives its worker may still rely on the inherited PATH backstop. */
 function inheritedStubDirs(uid: number, scope: string): Set<string> | undefined {
 	const dirs = new Set<string>();
-	const before = new Set(procPids());
-	for (const name of before) {
-		const proc = `/proc/${name}`;
-		try {
-			if (statSync(proc).uid !== uid) continue;
-			const path = readFileSync(join(proc, 'environ'), 'utf8')
-				.split('\0')
-				.find((entry) => entry.startsWith('PATH='));
-			for (const dir of path?.slice(5).split(delimiter) ?? []) {
-				const name = basename(dir);
-				if (name.startsWith(scope)) dirs.add(name);
+	const seen = new Set<string>();
+	let pending = procPids();
+	for (let pass = 0; pass < MAX_PROC_SCANS; pass++) {
+		for (const pid of pending) {
+			seen.add(pid);
+			const proc = `/proc/${pid}`;
+			try {
+				if (statSync(proc).uid !== uid) continue;
+				const path = readFileSync(join(proc, 'environ'), 'utf8')
+					.split('\0')
+					.find((entry) => entry.startsWith('PATH='));
+				for (const dir of path?.slice(5).split(delimiter) ?? []) {
+					const name = basename(dir);
+					if (name.startsWith(scope)) dirs.add(name);
+				}
+			} catch (error) {
+				const code = (error as NodeJS.ErrnoException).code;
+				// Unrelated processes may be hidden or non-dumpable even for the same UID.
+				if (code !== 'ENOENT' && code !== 'ESRCH' && code !== 'EACCES' && code !== 'EPERM')
+					throw error;
 			}
-		} catch (error) {
-			const code = (error as NodeJS.ErrnoException).code;
-			// Unrelated processes may be hidden or non-dumpable even for the same UID.
-			if (code !== 'ENOENT' && code !== 'ESRCH' && code !== 'EACCES' && code !== 'EPERM')
-				throw error;
 		}
+		// An inheritor can fork and exit while the original process list is being read.
+		pending = procPids().filter((pid) => !seen.has(pid));
+		if (!pending.length) return dirs;
 	}
-	// An inheritor can fork and exit while the original process list is being read.
-	const after = procPids();
-	if (after.length !== before.size || after.some((pid) => !before.has(pid))) return undefined;
-	return dirs;
+	return undefined;
 }
 
 function reapPathStubs(root: string, scope: string, uid: number): void {
@@ -586,7 +591,7 @@ function reapPathStubs(root: string, scope: string, uid: number): void {
 	if (!stale.length) return;
 	let inherited: Set<string> | undefined;
 	try {
-		inherited = inheritedStubDirs(uid, scope) ?? inheritedStubDirs(uid, scope);
+		inherited = inheritedStubDirs(uid, scope);
 	} catch {
 		// Keep the stubs if the process scan fails.
 		return;

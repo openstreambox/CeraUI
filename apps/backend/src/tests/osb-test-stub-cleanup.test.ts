@@ -216,29 +216,38 @@ test.skipIf(process.platform !== "linux")(
 				import { mock, test } from "bun:test";
 				import * as fs from "node:fs";
 				const readdir = fs.readdirSync;
+				const readFile = fs.readFileSync;
+				const fakePids = [];
+				const addPid = () => fakePids.push(String(2147483600 + fakePids.length));
 				let listings = 0;
 				mock.module("node:fs", () => ({
 					...fs,
 					readdirSync(path, options) {
 						const names = readdir(path, options);
+						if (path !== "/proc") return names;
 						// Simulate a process appearing after each pass reads the environments.
-						return path === "/proc" && ++listings % 2 === 0
-							? [...names, "2147483647"]
-							: names;
+						if (process.env.STUB_TEST_CHURN === "continuous" && listings++) addPid();
+						return [...names, ...fakePids];
+					},
+					readFileSync(path, options) {
+						// A second full scan would see another PID appear and defer again.
+						if (process.env.STUB_TEST_CHURN === "per-scan" && path === "/proc/" + process.pid + "/environ") addPid();
+						return readFile(path, options);
 					},
 				}));
 				test("install with process churn", async () => { ${installGuard} });
 			`,
 			);
-			const scan = Bun.spawnSync([process.execPath, "test", fixture], {
-				cwd: root,
-				env: { ...process.env, TMPDIR: root },
-				stderr: "inherit",
-			});
-			expect(scan.exitCode).toBe(0);
+			const scan = (churn: string) =>
+				Bun.spawnSync([process.execPath, "test", fixture], {
+					cwd: root,
+					env: { ...process.env, TMPDIR: root, STUB_TEST_CHURN: churn },
+					stderr: "inherit",
+				});
+			expect(scan("continuous").exitCode).toBe(0);
 			expect(existsSync(stale)).toBe(true);
 
-			runGuard(root);
+			expect(scan("per-scan").exitCode).toBe(0);
 			expect(existsSync(stale)).toBe(false);
 		} finally {
 			rmSync(root, { recursive: true, force: true });
