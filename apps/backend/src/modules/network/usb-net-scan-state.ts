@@ -21,11 +21,13 @@ import {
 	type PhysicalDeviceRecord,
 	resolvePhysicalDevice,
 	setPresentPhysicalDevices,
+	usbSerialIdentity,
 } from "../modems/physical-identity.ts";
 import {
 	hasNetdevWitness,
 	type NetdevWitness,
 	netdevChanged,
+	netdevEvidenceContinues,
 	netdevWitness,
 	noteNetdevWitness,
 	onNetdevRetired,
@@ -34,9 +36,9 @@ import {
 } from "./netdev-lifetime.ts";
 import {
 	collectUsbNetMarkers,
+	duplicateSerialKeys,
 	type RouterCellularMarker,
 	rejectSharedSerial,
-	resolveSharedSerials,
 	type UsbModemNetMarker,
 	type UsbNetMarkerSets,
 	type UsbPhysicalDescriptor,
@@ -58,7 +60,9 @@ let modemNetMarkers: Map<string, UsbModemNetMarker> = new Map();
 let physicalDescriptors: Map<string, UsbPhysicalDescriptor> = new Map();
 let sharedSerialHashes = new Set<string>();
 let coveredIfnames = new Set<string>();
+let coveredEpochs = new Map<string, number>();
 const netdevRemovalEpochs = new Map<string, number>();
+const awaitingReplacementIdentity = new Set<string>();
 const scanCommittedListeners = new Set<() => void>();
 const readingInvalidatedListeners = new Set<() => void>();
 const identityFirstPublishedAt = new Map<string, number>();
@@ -71,6 +75,14 @@ export function usbNetScanCovers(ifname: string): boolean {
 	return coveredIfnames.has(ifname);
 }
 
+/** Admission needs a scan of THIS presence, not a settled name's old scan. */
+export function usbNetScanCoversCurrentPresence(ifname: string): boolean {
+	return (
+		coveredIfnames.has(ifname) &&
+		coveredEpochs.get(ifname) === (netdevRemovalEpochs.get(ifname) ?? 0)
+	);
+}
+
 /** The present-device view is exactly the descriptors of the surviving names. */
 function presentDeviceRecords(): PhysicalDeviceRecord[] {
 	return [...physicalDescriptors.values()].map((descriptor) =>
@@ -78,17 +90,30 @@ function presentDeviceRecords(): PhysicalDeviceRecord[] {
 	);
 }
 
-/**
- * Creation adopts its covering read; only observed removal invalidates it.
- *
- * Deleting the committed state is invisible to the scan's own change detection
- * — the next sweep starts from the already-emptied caches — so listeners are
- * told here, or the roster would keep the removed dongle until an unrelated
- * broadcast.
- */
-export function invalidateUsbNetReading(ifname: string, epoch: number): void {
+export function isUsbReplacementPending(ifname: string): boolean {
+	return awaitingReplacementIdentity.has(ifname);
+}
+
+/** A retired name's successor waits for fresh identity evidence. */
+export function holdUsbReplacementIdentity(ifname: string): void {
+	awaitingReplacementIdentity.add(ifname);
+}
+
+/** A current, positive bus read can identify a formerly USB name as non-USB. */
+export function confirmNonUsbReplacement(ifname: string): boolean {
+	return awaitingReplacementIdentity.delete(ifname);
+}
+
+/** A removal clears committed observations. A replacement also fences admission. */
+export function invalidateUsbNetReading(
+	ifname: string,
+	epoch: number,
+	replaced: boolean,
+): void {
 	netdevRemovalEpochs.set(ifname, epoch);
+	if (replaced) awaitingReplacementIdentity.add(ifname);
 	const coverage = coveredIfnames.delete(ifname);
+	coveredEpochs.delete(ifname);
 	const descriptor = physicalDescriptors.delete(ifname);
 	const marker = markers.delete(ifname);
 	const modemMarker = modemNetMarkers.delete(ifname);
@@ -99,7 +124,12 @@ export function invalidateUsbNetReading(ifname: string, epoch: number): void {
 	for (const listener of readingInvalidatedListeners) listener();
 }
 
-onNetdevRetired(invalidateUsbNetReading);
+// A retirement discards the name's committed observations. Whether a successor
+// must also wait for fresh identity is the netif owner's call (Wi-Fi radios keep
+// their own lifetime), so the hold is set there, not here.
+onNetdevRetired((ifname, epoch) =>
+	invalidateUsbNetReading(ifname, epoch, false),
+);
 
 /** Fired once per removal that actually discarded committed USB state. */
 export function onUsbNetReadingInvalidated(listener: () => void): () => void {
@@ -159,6 +189,7 @@ export function onUsbNetScanCommitted(listener: () => void): () => void {
 function snapshotKey(current: UsbNetMarkerSets): string {
 	return JSON.stringify({
 		covered: [...coveredIfnames].sort(),
+		epochs: [...coveredEpochs].sort(([a], [b]) => a.localeCompare(b)),
 		router: [...current.routerCellular.entries()].sort(([a], [b]) =>
 			a.localeCompare(b),
 		),
@@ -176,7 +207,6 @@ function cachedSets(): UsbNetMarkerSets {
 		routerCellular: markers,
 		modemNet: modemNetMarkers,
 		physical: physicalDescriptors,
-		duplicateSerialKeys: sharedSerialHashes,
 	};
 }
 
@@ -266,12 +296,24 @@ async function runUsbNetScan(
 				netdevChanged(previous, current) ||
 				netdevChanged(read.witness, current)
 			) {
-				retireNetdev(name);
+				// This comparison is the evidence: retirement carries it, so the
+				// successor is held even when no later read can show the change.
+				retireNetdev(
+					name,
+					true,
+					current.present !== false && hasNetdevWitness(current),
+				);
 				stale.add(name);
-			} else if (
-				netdevChanged(previous, read.witness) ||
-				hasNetdevWitness(read.witness) !== hasNetdevWitness(current)
-			) {
+			} else if (netdevChanged(previous, read.witness)) {
+				// The scan's first read already saw a different netdev than the one
+				// recorded. That read is the evidence; the final one need not repeat it.
+				retireNetdev(
+					name,
+					true,
+					read.witness.present !== false && hasNetdevWitness(read.witness),
+				);
+				stale.add(name);
+			} else if (hasNetdevWitness(read.witness) !== hasNetdevWitness(current)) {
 				stale.add(name);
 			} else {
 				noteNetdevWitness(name, current);
@@ -282,15 +324,27 @@ async function runUsbNetScan(
 			scanned.modemNet.delete(name);
 			scanned.physical.delete(name);
 		}
-		const duplicates = resolveSharedSerials(scanned.physical);
 		// Taken here rather than before the read: only the newest generation can
 		// reach this line, so nothing else can have committed in between — and a
 		// `resetUsbNetMarkers()` mid-flight would have fenced us out above.
 		const before = snapshotKey(cachedSets());
 		const persisted = deps.sharedSerials?.load() ?? [];
+		const duplicates = duplicateSerialKeys(scanned.physical.values());
 		const next = new Set([...persisted, ...sharedSerialHashes, ...duplicates]);
+		let scopedLegacy = false;
+		for (const descriptor of scanned.physical.values()) {
+			if (
+				usbSerialIdentity(descriptor.serial, descriptor.vid).scopeLegacyDigests(
+					next,
+				)
+			)
+				scopedLegacy = true;
+		}
 		const newest = [...next].slice(-64);
-		if (duplicates.size > 0 && newest.join(",") !== persisted.join(",")) {
+		if (
+			(duplicates.size > 0 || scopedLegacy) &&
+			newest.join(",") !== persisted.join(",")
+		) {
 			deps.sharedSerials?.save(newest);
 		}
 		sharedSerialHashes = new Set(newest);
@@ -301,8 +355,28 @@ async function runUsbNetScan(
 		modemNetMarkers = scanned.modemNet;
 		physicalDescriptors = scanned.physical;
 		coveredIfnames = new Set(ifnames.filter((name) => !stale.has(name)));
+		coveredEpochs = new Map(
+			[...reads]
+				.filter(([name]) => coveredIfnames.has(name))
+				.map(([name, read]) => [name, read.epoch]),
+		);
 		setPresentPhysicalDevices(presentDeviceRecords());
-		const changed = snapshotKey(cachedSets()) !== before;
+		let identified = false;
+		for (const [name, descriptor] of physicalDescriptors) {
+			const read = reads.get(name);
+			if (
+				awaitingReplacementIdentity.has(name) &&
+				// The anchoring read must positively continue the held successor.
+				read !== undefined &&
+				netdevEvidenceContinues(netdevWitness(name), read.witness) &&
+				(descriptor.deviceClass === "wired-ethernet" ||
+					resolvePhysicalDevice(descriptor).anchor !== "ifname")
+			) {
+				awaitingReplacementIdentity.delete(name);
+				identified = true;
+			}
+		}
+		const changed = identified || snapshotKey(cachedSets()) !== before;
 		if (changed) {
 			for (const listener of scanCommittedListeners) listener();
 		}
@@ -405,7 +479,9 @@ export function resetUsbNetMarkers(): void {
 	physicalDescriptors = new Map();
 	sharedSerialHashes = new Set();
 	coveredIfnames = new Set();
+	coveredEpochs = new Map();
 	netdevRemovalEpochs.clear();
+	awaitingReplacementIdentity.clear();
 	identityFirstPublishedAt.clear();
 	identityDeadlineWarnings.clear();
 	setPresentPhysicalDevices([]);

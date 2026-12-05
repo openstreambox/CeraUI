@@ -5,10 +5,17 @@ export type NetifState = Record<
 	string,
 	{
 		ip?: string;
+		ipv6?: string;
 		mac?: string;
 		up: boolean;
 		tp: number;
 		txb: number;
+		/**
+		 * Measured rates, so a link that only receives traffic, or stops
+		 * receiving it, is published too.
+		 */
+		tx_bps?: number;
+		rx_bps?: number;
 		error: number;
 	}
 >;
