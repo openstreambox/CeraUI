@@ -10,6 +10,11 @@ EVERY persistent notification by deliberate design — `duration` does not apply
 one — so a raise site with no matching retraction is **permanent by
 construction**. `duration: 3` on the raise reads like an expiry and is not one.
 
+Remote peers skip rebuilding a settled snapshot while its revision is current
+and its expiry deadline is still ahead. The persistent store supplies no finite
+deadline. Reconnects force a snapshot, and throttled or refused frames retry
+on the existing relay tick.
+
 Two notifications shipped that way, and both were confirmed on a board.
 
 | Notification | Raised by | Why it could never clear |
@@ -238,12 +243,12 @@ offer. Unknown always keeps the offer.
 |---|---|
 | Who writes the slot | Only `reconcileCeraliveUpdateNotice`, from a complete check of this process. Startup announces, removes and runs nothing. No login, record, recovery or proof writes it. A write bumps the slot generation. Each new release reaches every connected tab (a release-scoped notice's new release bypasses the one-second limiter), and each login gets the slot's copy. So while the slot holds an offer, every connected tab was sent it. A send the socket itself dropped is not detected. |
 | Removal (a): the update's own result | `createSoftwareUpdateProcessMonitor` fixes the stored offer when it takes the update. `settle()`, after the cache cleanup and before it releases `softUpdateStatus` (`isUpdating()` still refuses every check and start), reads dpkg for it only if the slot holds that offer (its key, which includes every architecture). If dpkg shows it installed and no write to the slot happened during the read, connected tabs drop it: each was sent that copy. Nothing is written. A process that never showed the offer (a recovery after a package-script restart, before any check of its own) removes nothing. |
-| Removal (b): a complete check | It found none pending (with dpkg showing any stored offer installed: a held, pinned-away or pulled offer stays) or exactly the dismissed set. Then no copy a tab holds can be of another pending offer, so connected tabs are sent the removal, on every such check. Nothing outlives the check: no later login, reconnect or check acts on it. |
+| Removal (b): a complete check | It found none pending (with dpkg showing any stored offer installed, or, for each instance dpkg does not show installed, apt's own `apt-cache policy` answer, exactly one record of that package with one `Candidate:` line, naming another candidate or none: a pin holding the installed version, a pin to another version, or a newer version pulled from the archive retires it, since Install would not take it; a failed read, any stderr warning, no output, a malformed answer, another package's record, or any instance still the candidate, keeps it) or exactly the dismissed set. Then no copy a tab holds can be of another pending offer, so connected tabs are sent the removal, on every such check. Nothing outlives the check: no later login, reconnect or check acts on it. |
 | The readback | #664's `targetsAttained` (`software-update-outcome.ts`): one complete `dpkg-query -W`, each offered instance (name and architecture) `ii ` or `hi `, `dpkg --compare-versions <installed> ge <offered>` exiting 0. 5 s per command, 20 s in all. A check that recorded another offer while dpkg was read wins. |
 | Conclusive | The refresh exits 0 with no `Err:`, `E:`, failed-fetch or stale-index line and no captive signature, and hit or fetched the `InRelease`/`Release` of **every** CeraLive source the check's own `apt-cache policy` inventory lists (same URI and suite), with no `Ign:`/`Err:` for it. Legacy: `dist-upgrade --assume-no` exits 0, or 1 after its own `Abort.`, with no `E:`; not the kept-back fallback; the upgrade and NEW lists name exactly what the summary counts, each once. Capable: one summary line and exactly the `Inst`/`Remv` rows it counts; another architecture's instance of a roster package is unknown. |
 | Complete | Conclusive, APT reports no package a transaction left unfinished (no `N not fully installed or removed.` line: an unpacked or half-configured package's setup is still pending, with no `Inst` row and no newer candidate), the kept-back list names exactly what the summary counts as not upgraded, and no first-party name it, the upgrade, NEW, REMOVED or DOWNGRADED list carries is left out of the offer (a held or solver-kept-back package, a new install, a removal or downgrade, another architecture; capable refuses removals and its summary admits no downgrade). Anything less is unknown: a verified subset is not shown, recorded, dismissable or proven installed in place of the standing offer, and "nothing pending" is not read as none. |
 | The offer | What the check found Install would take, each an exact instance (which names count: the eligibility table below). Capable: every first-party row of the check's own discovery, actionable with origin `apt.ceralive.tv`, its instance the check's own simulated `Inst` row (`admittedTargets`). Legacy: the actionable first-party names, each with its `apt-cache policy` candidate from CeraLive's own source and that candidate's architecture from `apt-cache show --no-all-versions` (exactly one record of that name and version). One unverified row makes the verdict unknown. |
-| Identity and record | Dismissal key `update:<name:arch=version,...>`, sorted. `ceralive_update_offer.json` is `{version:8, offer:[{name,arch,version}]|null}`, written only by a complete check, before anything is broadcast, validated by the writer with the reader's schema and limits. It is read only by the next check's "none" (dpkg must show it installed). No proof is ever stored. |
+| Identity and record | Dismissal key `update:<name:arch=version,...>`, sorted. `ceralive_update_offer.json` is `{version:8, offer:[{name,arch,version}]|null}`, written only by a complete check, before anything is broadcast, validated by the writer with the reader's schema and limits. It is read only by the next check's "none" (dpkg must show it installed, or apt must no longer offer it). No proof is ever stored. |
 | Dismissal | `releaseScoped`: `notifications.dismiss` carries the shown `revision` and `publisher`; only the current release is dismissed durably, and then removed from connected tabs (each was sent that copy). A tab that logs in later is not told. The store writes before it remembers. |
 | Wire | Additive only: optional `revision`/`publisher` on the dismiss input and separate live removal frames (typed, then the pre-#183 bare name). The login frame is main's. |
 
@@ -271,8 +276,10 @@ connected (checks run at boot, then about hourly), or by dismissing it:
   package is held, kept back, newly installed beside a legacy upgrade, removed,
   downgraded, or of another architecture. Such a check also shows no new offer: a
   missing banner, while Settings → Software Updates still lists the update;
-- an offer dpkg does not show installed while nothing is pending, until a new
-  offer or a dismissal;
+- an offer dpkg does not show installed while nothing is pending and apt's
+  candidate is still that version, or a never-installed package of it that
+  vanished from the indexes (apt prints nothing for it, as it does for a cache
+  it could not read), until a new offer or a dismissal;
 - while the state directory cannot be written, a new offer is not shown and a
   check's "none" is not acted on (a check whose verdict equals the durable record
   needs no write).
