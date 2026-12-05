@@ -6,13 +6,18 @@ import {
 	chmodSync,
 	closeSync,
 	constants,
+	lstatSync,
 	mkdtempSync,
 	openSync,
+	readdirSync,
 	readFileSync,
+	readlinkSync,
 	readSync,
 	realpathSync,
+	rmdirSync,
 	rmSync,
 	statSync,
+	unlinkSync,
 	writeFileSync,
 } from 'node:fs';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
@@ -325,11 +330,15 @@ function trackChild<T>(result: T): T {
 	return result;
 }
 
+function procStatFields(pid: number): string[] {
+	const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+	// Fields after the command name: state, ppid, pgrp, …
+	return stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+}
+
 function procStat(pid: number): { ppid: number; pgrp: number; start: string } | undefined {
 	try {
-		const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-		// Fields after the command name: state, ppid, pgrp, …
-		const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+		const fields = procStatFields(pid);
 		const start = fields[19];
 		if (!start || fields[0] === 'Z' || fields[0] === 'X') return undefined;
 		return { ppid: Number(fields[1]), pgrp: Number(fields[2]), start };
@@ -485,22 +494,151 @@ exit 97
 	}
 }
 
+const STUB_DIR_PREFIX = 'ceraui-test-stubs-';
+const STUB_RECORD_NAME = 'calls.log';
+const STUB_FILE_NAMES = new Set<string>([STUB_RECORD_NAME, ...STUBBED_COMMANDS]);
+const MAX_STUB_REAPS = 32;
+const MAX_PROC_SCANS = 3;
+
+function linuxStubOwner(): { scope: string; start: string; uid: number } | undefined {
+	const uid = process.geteuid?.();
+	if (process.platform !== 'linux' || uid === undefined) return undefined;
+	try {
+		// A procfs mounted for an outer PID namespace uses different PID numbers.
+		if (readlinkSync('/proc/self') !== String(process.pid)) return undefined;
+		const namespace = /^pid:\[(\d+)\]$/.exec(readlinkSync('/proc/self/ns/pid'))?.[1];
+		const boot = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim().replaceAll('-', '');
+		const start = procStat(process.pid)?.start;
+		if (namespace && /^[a-f0-9]{32}$/.test(boot) && start && /^\d+$/.test(start))
+			return { scope: `${STUB_DIR_PREFIX}v1-${boot}-${namespace}-`, start, uid };
+	} catch {
+		// With no reliable procfs identity, use exit cleanup only.
+	}
+	return undefined;
+}
+
+function stubOwnerExited(pid: number, start: string): boolean {
+	try {
+		const fields = procStatFields(pid);
+		const currentStart = fields[19];
+		return (
+			/^\d+$/.test(currentStart ?? '') &&
+			(currentStart !== start || fields[0] === 'Z' || fields[0] === 'X')
+		);
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === 'ENOENT';
+	}
+}
+
+function procPids(): string[] {
+	return readdirSync('/proc').filter((name) => /^\d+$/.test(name));
+}
+
+/** A child that outlives its worker may still rely on the inherited PATH backstop. */
+function inheritedStubDirs(uid: number, scope: string): Set<string> | undefined {
+	const dirs = new Set<string>();
+	const seen = new Set<string>();
+	let pending = procPids();
+	for (let pass = 0; pass < MAX_PROC_SCANS; pass++) {
+		for (const pid of pending) {
+			seen.add(pid);
+			const proc = `/proc/${pid}`;
+			try {
+				if (statSync(proc).uid !== uid) continue;
+				const path = readFileSync(join(proc, 'environ'), 'utf8')
+					.split('\0')
+					.find((entry) => entry.startsWith('PATH='));
+				for (const dir of path?.slice(5).split(delimiter) ?? []) {
+					const name = basename(dir);
+					if (name.startsWith(scope)) dirs.add(name);
+				}
+			} catch (error) {
+				const code = (error as NodeJS.ErrnoException).code;
+				// Unrelated processes may be hidden or non-dumpable even for the same UID.
+				if (code !== 'ENOENT' && code !== 'ESRCH' && code !== 'EACCES' && code !== 'EPERM')
+					throw error;
+			}
+		}
+		// An inheritor can fork and exit while the original process list is being read.
+		pending = procPids().filter((pid) => !seen.has(pid));
+		if (!pending.length) return dirs;
+	}
+	return undefined;
+}
+
+function reapPathStubs(root: string, scope: string, uid: number): void {
+	let names: string[];
+	try {
+		names = readdirSync(root);
+	} catch {
+		// Some temp roots permit creation but not listing.
+		return;
+	}
+	const stale: string[] = [];
+	for (const name of names) {
+		if (!name.startsWith(scope)) continue;
+		const match = /^([1-9]\d{0,9})-(\d+)-[A-Za-z0-9]{6}$/.exec(name.slice(scope.length));
+		if (!match?.[1] || !match[2]) continue;
+		const dir = join(root, name);
+		try {
+			const entry = lstatSync(dir);
+			if (!entry.isDirectory() || entry.uid !== uid || (entry.mode & 0o077) !== 0) continue;
+			if (stubOwnerExited(Number(match[1]), match[2])) stale.push(dir);
+		} catch {
+			// An unreadable or concurrently removed entry is not a candidate.
+		}
+	}
+	if (!stale.length) return;
+	let inherited: Set<string> | undefined;
+	try {
+		inherited = inheritedStubDirs(uid, scope);
+	} catch {
+		// Keep the stubs if the process scan fails.
+		return;
+	}
+	if (!inherited) return;
+	let attempts = 0;
+	for (const dir of stale) {
+		if (attempts === MAX_STUB_REAPS) break;
+		if (inherited.has(basename(dir))) continue;
+		try {
+			// Setup may have been interrupted. Only unlink the files it could have written.
+			const files = readdirSync(dir, { withFileTypes: true });
+			if (files.some((file) => !file.isFile() || !STUB_FILE_NAMES.has(file.name))) continue;
+			attempts++;
+			for (const file of files) unlinkSync(join(dir, file.name));
+			rmdirSync(dir);
+		} catch {
+			// Another worker can win the cleanup race. Cleanup is best effort.
+		}
+	}
+}
+
 /** Shadow name-based signal and unit commands with recording stubs for every child. */
-function installPathStubs(): void {
+function installPathStubs(root: string): (() => void) | undefined {
 	if (stubRecord || process.platform === 'win32') return;
-	const dir = mkdtempSync(join(tmpdir(), 'ceraui-test-stubs-'));
-	stubRecord = join(dir, 'calls.log');
+	const owner = linuxStubOwner();
+	if (owner) reapPathStubs(root, owner.scope, owner.uid);
+	// Include the owner in the name so even a worker killed during setup is reapable.
+	const prefix = owner ? `${owner.scope}${process.pid}-${owner.start}-` : STUB_DIR_PREFIX;
+	const dir = mkdtempSync(join(root, prefix));
+	const dispose = () => {
+		rmSync(dir, { recursive: true, force: true });
+		process.removeListener('exit', dispose);
+	};
+	process.once('exit', dispose);
+	stubRecord = join(dir, STUB_RECORD_NAME);
 	writeFileSync(stubRecord, '');
 	writePathStubs(dir, stubRecord, findOnPath('systemctl'));
 	process.env.PATH = `${dir}${delimiter}${process.env.PATH ?? ''}`;
-	process.once('exit', () => rmSync(dir, { recursive: true, force: true }));
+	return dispose;
 }
 
-export function installProcessSafetyGuard(): void {
+export function installProcessSafetyGuard(stubRoot = tmpdir()): (() => void) | undefined {
 	if (processGuardInstalled) return;
 	processGuardInstalled = true;
 	process.env[OWNER_VARIABLE] = ownerToken;
-	installPathStubs();
+	const disposePathStubs = installPathStubs(stubRoot);
 	const bun = globalThis.Bun;
 	if (bun) {
 		for (const key of ['spawn', 'spawnSync'] as const) {
@@ -549,6 +687,7 @@ export function installProcessSafetyGuard(): void {
 			return realInternalKill.call(process, pid, signal);
 		};
 	guardWorkers();
+	return disposePathStubs;
 }
 
 /** The guards do not run inside Worker threads, so tests may not start them. */
