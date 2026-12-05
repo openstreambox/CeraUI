@@ -7,7 +7,7 @@ import {
 } from "@ceraui/rpc/schemas";
 import { describe, expect, it } from "vitest";
 
-import en from "../../../../../packages/i18n/messages/en.json";
+import { readMergedCatalog } from "../../../../../packages/i18n/scripts/catalog-overlay.js";
 import {
 	automaticCodec,
 	codecLabel,
@@ -18,6 +18,8 @@ import {
 	routeCopy,
 	routeReasonKey,
 } from "./outputFormat";
+
+const en = readMergedCatalog("en");
 
 const HW_PLATFORM = {
 	supports_h265: true,

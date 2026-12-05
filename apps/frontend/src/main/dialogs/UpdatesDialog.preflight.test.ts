@@ -1,9 +1,14 @@
 /// <reference types="vite/client" />
 // @vitest-environment jsdom
+
 import { UPDATE_PREFLIGHT_REASONS } from "@ceraui/rpc/schemas";
 import { cleanup, fireEvent, render } from "@testing-library/svelte";
 import { flushSync } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	CATALOG_LOCALES,
+	readMergedCatalog,
+} from "../../../../../packages/i18n/scripts/catalog-overlay.js";
 import {
 	beginOperation,
 	destroyAsyncOperations,
@@ -37,11 +42,10 @@ vi.mock("svelte-sonner", () => ({
 	toast: { success: vi.fn(), error: vi.fn() },
 }));
 
-const catalogs = import.meta.glob<Readonly<Record<string, unknown>>>(
-	"../../../../../packages/i18n/messages/*.json",
-	{ eager: true, import: "default" },
+const catalogs = Object.fromEntries(
+	CATALOG_LOCALES.map((locale) => [locale, readMergedCatalog(locale)]),
 );
-const english = catalogs["../../../../../packages/i18n/messages/en.json"];
+const english = catalogs.en;
 
 beforeEach(() => {
 	initAsyncOperations();
