@@ -1,8 +1,21 @@
 // allow: SIZE_OK: Single process-wide transport/ring owner; splitting it is outside this change.
 import { Writable } from "node:stream";
 import winston from "winston";
-
 import { isDevelopment } from "../mocks/mock-config.ts";
+import {
+	maskSecretValues,
+	type SecretTextRules,
+	secretValueSpans,
+} from "./secret-text-lexer.ts";
+import {
+	redactNamedSrtPassphrases,
+	retainedSrtPassphraseSpans,
+} from "./srt-secret-redaction.ts";
+import {
+	isStreamIdKey,
+	labelledStreamIdLineSpans,
+	retainedStreamIdSpans,
+} from "./stream-id-secret.ts";
 
 /**
  * Bounded on-disk log retention for non-production runs.
@@ -27,7 +40,8 @@ export const REDACTED = "[REDACTED]";
  * `passwordHash` all match). Centralised here so every transport and all 296
  * call sites are covered by one rule.
  */
-const SENSITIVE_KEY_RE = /pin|password|token|secret|paseto|bcrp|auth/i;
+const SENSITIVE_KEY_RE =
+	/pin|password|passphrase|token|secret|paseto|bcrp|auth|activation.?code|confirmation.?code|matching.?id/i;
 
 /**
  * Value-shaped secrets that can appear under an innocent-looking key (or inside
@@ -38,6 +52,8 @@ const SENSITIVE_KEY_RE = /pin|password|token|secret|paseto|bcrp|auth/i;
 const PASETO_RE = /v[0-9]+\.(?:public|local)\.[A-Za-z0-9\-_]+/;
 const JWT_RE = /eyJ[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+/;
 const BEARER_RE = /\bBearer\s+[A-Za-z0-9\-._~+/]+=*/i;
+/** Tailscale (and headscale) auth keys, whatever key or message they ride in. */
+const TAILSCALE_KEY_RE = /\b(?:tskey|hskey)-[A-Za-z0-9_-]{8,}/;
 
 /**
  * SMS content is its own redaction class, separate from {@link SENSITIVE_KEY_RE}
@@ -214,6 +230,218 @@ export function isCredentialSensitiveKey(key: string): boolean {
 }
 
 /**
+ * Credential words matched as WHOLE tokens of a key, after splitting on
+ * separators (`_`, `-`, `.`, spaces) and camelCase boundaries.
+ *
+ * {@link SENSITIVE_KEY_RE} is a SUBSTRING match, so it can only hold words that
+ * never occur inside innocent keys. `pass` and `key` are the opposite: as
+ * substrings they would blank `passthrough`, `bypass` and every `keyframe`, so
+ * they were left out, and with them `ssh_pass`, `ssh_pass_hash` and
+ * `remote_key`, which the boot-time `config loaded` record then carried in
+ * clear text into the journal. Matching tokens closes that without the
+ * over-redaction: `ssh_pass` and `sshPass` split to `ssh` + `pass`, while
+ * `video_passthrough` and `bypass` keep their single, different token.
+ */
+const SECRET_KEY_TOKENS: ReadonlySet<string> = new Set<string>([
+	"pass",
+	"passwd",
+	"pwd",
+	"psk",
+	"passcode",
+	"passkey",
+	"apikey",
+	"authkey",
+	"privkey",
+	"privatekey",
+	"cookie",
+	"sshpass",
+	"puk",
+]);
+
+/**
+ * A `key` token is a credential only when the token before it says which
+ * kind: `remote_key`, `api_key`, `stream_key`, `pre_shared_key`. A bare `key`,
+ * and identifiers such as `stableKey` or `sortKey`, stay readable.
+ */
+const SECRET_KEY_QUALIFIERS: ReadonlySet<string> = new Set<string>([
+	"access",
+	"api",
+	"auth",
+	"bcrp",
+	"control",
+	"encryption",
+	"enrol",
+	"enroll",
+	"ingest",
+	"pairing",
+	"pre",
+	"preshared",
+	"private",
+	"priv",
+	"relay",
+	"remote",
+	"secret",
+	"session",
+	"shared",
+	"signing",
+	"ssh",
+	"stream",
+	"tailscale",
+	"wifi",
+	"wpa",
+]);
+
+function keyTokens(key: string): string[] {
+	return key
+		.replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+		.replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+		.toLowerCase()
+		.split(/[^a-z0-9]+/)
+		.filter(Boolean);
+}
+
+/** Whole-token credential test; see {@link SECRET_KEY_TOKENS}. */
+export function isSecretTokenKey(key: string): boolean {
+	const tokens = keyTokens(key);
+	return tokens.some(
+		(token, index) =>
+			// `passThrough` / `pass-through` is a mode, not a credential.
+			(SECRET_KEY_TOKENS.has(token) &&
+				!(token === "pass" && tokens[index + 1] === "through")) ||
+			((token === "key" || token === "keys") &&
+				index > 0 &&
+				SECRET_KEY_QUALIFIERS.has(tokens[index - 1] ?? "")),
+	);
+}
+
+/**
+ * Every key-side rule in one place, so the plain-object walk, the Error
+ * projection and the top-level record format can't drift apart.
+ */
+export function isSensitiveKey(key: string): boolean {
+	return (
+		isStreamIdKey(key) ||
+		SENSITIVE_KEY_RE.test(key) ||
+		isSecretTokenKey(key) ||
+		isSmsSensitiveKey(key) ||
+		isGpsSensitiveKey(key) ||
+		isUssdSensitiveKey(key) ||
+		isOwnNumberSensitiveKey(key) ||
+		isCredentialSensitiveKey(key)
+	);
+}
+
+/** Every secret key, SRT passphrases included: what the logger writes and the viewer shows. */
+const TEXT_RULES: SecretTextRules = {
+	isSecretKey: isSensitiveKey,
+	marker: () => REDACTED,
+};
+
+/**
+ * The key rules applied to JSON and assignments that are already TEXT: a
+ * template message that interpolated `JSON.stringify(...)`, a `key=value`
+ * phrase, or a journal record that journald split or that no longer parses.
+ * Read with the shared lexer (`secret-text-lexer.ts`), so escapes, nested
+ * strings, URI queries and cut-off values follow the same rules everywhere.
+ */
+export function redactKeyValueText(text: string): string {
+	return maskSecretValues(text, TEXT_RULES);
+}
+
+/**
+ * Every text rule, so nothing is left behind. Held values (SRT passphrases,
+ * stream IDs), labelled stream-ID lines and their continuations, and
+ * secret-key values (the shared lexer) are all found on the original text and
+ * replaced as one set of spans: a held value with a space in it isn't cut by a
+ * key rule, a held value that happens to be a key's name can't hide that key,
+ * and a line-ending opener is still seen when its continuation lines are
+ * decided. The older SRT field patterns run after, on text whose values the
+ * lexer already masked (they can end a value at an escaped quote inside it).
+ * The logger writes with this and the log viewer reads with it.
+ */
+export function redactTextSecrets(text: string): string {
+	const held = [
+		...retainedSrtPassphraseSpans(text),
+		...retainedStreamIdSpans(text),
+		...labelledStreamIdLineSpans(text),
+	].map((span) => ({ ...span, marker: REDACTED, key: false }));
+	const keys = secretValueSpans(text, TEXT_RULES).map((span) => ({
+		...span,
+		key: true,
+	}));
+	const spans = [...held, ...keys].sort(
+		(a, b) => a.start - b.start || b.end - a.end,
+	);
+	let out = "";
+	let position = 0;
+	let current: { start: number; end: number; marker: string } | undefined;
+	const flush = () => {
+		if (!current) return;
+		out += text.slice(position, current.start) + current.marker;
+		position = current.end;
+		current = undefined;
+	};
+	for (const span of spans) {
+		if (current && span.start < current.end) {
+			// A key's value keeps its own marker (quotes and all) only while it
+			// covers everything it overlaps.
+			if (span.end > current.end) {
+				current.end = span.end;
+				current.marker = REDACTED;
+			}
+			continue;
+		}
+		flush();
+		current = { start: span.start, end: span.end, marker: span.marker };
+	}
+	flush();
+	out += text.slice(position);
+	return redactNamedSrtPassphrases(out);
+}
+
+/**
+ * JSON fields only, SRT passphrase fields left out: the export and the bundle
+ * mask those, and `key=` assignments, themselves with typed markers, which a
+ * generic marker written first would pre-empt.
+ */
+const JSON_TEXT_RULES: SecretTextRules = {
+	isSecretKey: (key) => isSensitiveKey(key) && !/passphrase/i.test(key),
+	marker: () => REDACTED,
+	assignments: false,
+};
+
+/**
+ * {@link redactKeyValueText} for the journal read side, which runs on every
+ * record before the export, the bundle and the viewer; see {@link JSON_TEXT_RULES}.
+ */
+export function redactJsonKeyValueText(text: string): string {
+	return maskSecretValues(text, JSON_TEXT_RULES);
+}
+
+const KEY_WALK_MAX_DEPTH = 16;
+
+/**
+ * The key rules alone, for records read back from the journal: masks values
+ * under sensitive keys (and sensitive pairs inside string leaves) without the
+ * write-time value matchers, which rebuild their held-secret variants per
+ * string and cost too much across a journal scan. Deeper than
+ * {@link KEY_WALK_MAX_DEPTH} levels is masked whole.
+ */
+export function redactSensitiveKeys(value: unknown, depth = 0): unknown {
+	if (typeof value === "string") return redactJsonKeyValueText(value);
+	if (value === null || typeof value !== "object") return value;
+	if (depth >= KEY_WALK_MAX_DEPTH) return REDACTED;
+	if (Array.isArray(value))
+		return value.map((item) => redactSensitiveKeys(item, depth + 1));
+	const out: Record<string, unknown> = {};
+	for (const [key, inner] of Object.entries(value))
+		out[key] = isSensitiveKey(key)
+			? REDACTED
+			: redactSensitiveKeys(inner, depth + 1);
+	return out;
+}
+
+/**
  * Backstop for the VALUE side: a raw `mmcli -K -s <path>` record pasted into a
  * free-text log line carries the body and the originator on its face. The
  * backend's SMS module is content-free by construction, so this should never
@@ -230,7 +458,7 @@ const SMS_RECORD_RE = /sms\.content\.(?:text|number)\s*:/i;
  */
 const LOCATION_RECORD_RE =
 	/modem\.location\.gps\.(?:raw\.)?(?:latitude|longitude|altitude|nmea)\s*:/i;
-const NMEA_SENTENCE_RE = /\$G[A-Z]{1,2}(?:GGA|RMC|GLL),/;
+const NMEA_SENTENCE_RE = /\$G[A-Z]{1,2}(?:GGA|RMC|GLL|GNS),/;
 
 /**
  * The VALUE-side twin of {@link USSD_SENSITIVE_KEYS}: a raw
@@ -255,9 +483,11 @@ const OWN_NUMBER_RECORD_RE =
 
 function looksSecret(value: string): boolean {
 	return (
+		/LPA:1\$/i.test(value) ||
 		PASETO_RE.test(value) ||
 		JWT_RE.test(value) ||
 		BEARER_RE.test(value) ||
+		TAILSCALE_KEY_RE.test(value) ||
 		SMS_RECORD_RE.test(value) ||
 		LOCATION_RECORD_RE.test(value) ||
 		NMEA_SENTENCE_RE.test(value) ||
@@ -267,7 +497,7 @@ function looksSecret(value: string): boolean {
 }
 
 // Only literal `{}`-shaped objects are walked; Error and other class instances
-// pass through untouched so structured-error logging keeps their fields.
+// pass through unless their error text needs secret redaction.
 function isRedactablePlainObject(
 	value: unknown,
 ): value is Record<string, unknown> {
@@ -281,12 +511,35 @@ function isRedactablePlainObject(
 /**
  * Deep-scrub a single value: drop secret-shaped strings, recurse into arrays
  * and plain objects (redacting sensitive KEYS along the way), and pass
- * everything else through untouched. Non-plain objects (e.g. `Error`) are left
- * intact so structured-error logging keeps working.
+ * everything else through untouched. Ordinary errors retain their identity; errors carrying a credential are
+ * projected with scrubbed message, stack and enumerable fields.
  */
 function redactValue(value: unknown): unknown {
+	if (value instanceof Error) {
+		const name = redactValue(value.name);
+		const message = redactValue(value.message);
+		const stack = value.stack ? redactValue(value.stack) : undefined;
+		if (
+			name === value.name &&
+			message === value.message &&
+			stack === value.stack &&
+			!Object.keys(value).some(isSensitiveKey)
+		)
+			return value;
+		return {
+			...Object.fromEntries(
+				Object.entries(value).map(([key, inner]) => [
+					key,
+					isSensitiveKey(key) ? REDACTED : redactValue(inner),
+				]),
+			),
+			name,
+			message,
+			stack,
+		};
+	}
 	if (typeof value === "string") {
-		return looksSecret(value) ? REDACTED : value;
+		return looksSecret(value) ? REDACTED : redactTextSecrets(value);
 	}
 	if (Array.isArray(value)) {
 		return value.map(redactValue);
@@ -294,15 +547,7 @@ function redactValue(value: unknown): unknown {
 	if (isRedactablePlainObject(value)) {
 		const out: Record<string, unknown> = {};
 		for (const [key, inner] of Object.entries(value)) {
-			out[key] =
-				SENSITIVE_KEY_RE.test(key) ||
-				isSmsSensitiveKey(key) ||
-				isGpsSensitiveKey(key) ||
-				isUssdSensitiveKey(key) ||
-				isOwnNumberSensitiveKey(key) ||
-				isCredentialSensitiveKey(key)
-					? REDACTED
-					: redactValue(inner);
+			out[key] = isSensitiveKey(key) ? REDACTED : redactValue(inner);
 		}
 		return out;
 	}
@@ -325,15 +570,7 @@ export function logRedact(value: unknown): unknown {
  */
 export const redact = winston.format((info) => {
 	for (const key of Object.keys(info)) {
-		info[key] =
-			SENSITIVE_KEY_RE.test(key) ||
-			isSmsSensitiveKey(key) ||
-			isGpsSensitiveKey(key) ||
-			isUssdSensitiveKey(key) ||
-			isOwnNumberSensitiveKey(key) ||
-			isCredentialSensitiveKey(key)
-				? REDACTED
-				: redactValue(info[key]);
+		info[key] = isSensitiveKey(key) ? REDACTED : redactValue(info[key]);
 	}
 	return info;
 });
@@ -394,11 +631,34 @@ function formatClockTimestamp(raw: unknown): string {
 }
 
 // Errors serialize to `{}` under JSON.stringify by default — surface the fields.
-function jsonReplacer(_key: string, value: unknown): unknown {
-	if (value instanceof Error) {
-		return { name: value.name, message: value.message, stack: value.stack };
+function jsonReplacer(
+	this: Record<string, unknown>,
+	key: string,
+	value: unknown,
+): unknown {
+	// Buffer.toJSON runs before the replacer; inspect the original holder value.
+	const original = this[key];
+	if (Buffer.isBuffer(original)) {
+		const text = original.toString("utf8");
+		const scrubbed = redactValue(text);
+		return scrubbed === text ? value : scrubbed;
 	}
-	return value;
+	if (value instanceof Error) {
+		// A system or exit code and a tool failure class are typed facts the
+		// support download keeps; the message text is bounded there.
+		const { code, failureClass } = value as {
+			code?: unknown;
+			failureClass?: unknown;
+		};
+		return {
+			name: redactValue(value.name),
+			message: redactValue(value.message),
+			stack: value.stack ? redactValue(value.stack) : undefined,
+			...(typeof code === "string" || typeof code === "number" ? { code } : {}),
+			...(typeof failureClass === "string" ? { failureClass } : {}),
+		};
+	}
+	return typeof value === "string" ? redactValue(value) : value;
 }
 
 function extractMetadata(info: ConsoleLogInfo): Record<string, unknown> {
