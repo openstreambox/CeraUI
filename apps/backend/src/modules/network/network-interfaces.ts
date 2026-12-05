@@ -16,19 +16,19 @@
     along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-/* Network interface list */
 import { EventEmitter } from "node:events";
 import { isSimlessForBond } from "@ceraui/rpc";
 import type {
-	EthernetRole,
 	NetifConfigError,
 	NetifConfigInput,
+	NetifMessage,
 	NotificationType,
-	RouterCellularMarker,
 } from "@ceraui/rpc/schemas";
-import { NETIF_DUPLICATE_IPV4_ERROR } from "@ceraui/rpc/schemas";
+import {
+	deriveModemStableKey,
+	NETIF_DUPLICATE_IPV4_ERROR,
+} from "@ceraui/rpc/schemas";
 import type WebSocket from "ws";
-
 import { ipToInt, isSameSubnet } from "../../helpers/ip-addresses.ts";
 import { logger } from "../../helpers/logger.ts";
 import { ACTIVE_TO } from "../../helpers/shared.ts";
@@ -44,8 +44,20 @@ import {
 	shouldMockNetwork,
 } from "../../mocks/providers/network.ts";
 import { isRuntimeConfigAvailable } from "../config.ts";
+import {
+	publishUsbDevices,
+	USB_DEVICE_POLL_INTERVAL_MS,
+} from "../devices/usb-devices-wire.ts";
+import { resolvePhysicalDevice } from "../modems/physical-identity.ts";
 import { isMappableEntry } from "../streaming/bind-map.ts";
 import { isBondLinkMappable, peekBondKeys } from "../streaming/bond-entry.ts";
+import {
+	getMutationBlocks,
+	hasMutationBlocks,
+	type MutationBlock,
+	modemBlockMatches,
+	onMutationBlocksChange,
+} from "../streaming/lifecycle-admission.ts";
 // Type-only: erased at build time, so it adds no runtime edge back into
 // `modules/streaming/`, which imports this module.
 import type { BondMappingState } from "../streaming/link-mapping-report.ts";
@@ -55,15 +67,18 @@ import {
 	notificationSend,
 } from "../ui/notifications.ts";
 import { broadcastMsg, buildMsg } from "../ui/websocket-server.ts";
+import { getWifiInterfacesByMacAddress } from "../wifi/wifi-connections.ts";
 import {
 	wifiDeviceListAdd,
 	wifiDeviceListEndUpdate,
 	wifiDeviceListStartUpdate,
 } from "../wifi/wifi-device-list.ts";
+import { isApMode } from "../wifi/wifi-hotspot-types.ts";
 import {
 	isConcurrentApIfname,
 	isSupportedWifiIfname,
 	isToolCreatedWifiIfname,
+	wifiInterfaceReaders,
 } from "../wifi/wifi-interface-creation.ts";
 import { scheduleWifiUpdate } from "../wifi/wifi-interfaces.ts";
 import {
@@ -75,16 +90,26 @@ import {
 	setPersistentBondOptOut,
 } from "./bond-preference.ts";
 import {
-	type DongleMarker,
+	clatTranslationFor,
+	isClatTunName,
+	startClatTranslationPolling,
+} from "./clat-translation.ts";
+import {
 	getDongleMarker,
 	getDongleRecords,
 	refreshDongleMetadata,
 } from "./dongle-metadata.ts";
 import { ethernetRoleForWire, isSharedLanPort } from "./ethernet-role.ts";
+import {
+	isLinkTeardownPending,
+	onLinkTeardownPendingChange,
+} from "./link-teardown-pending.ts";
 import { shouldUseMockMonitor } from "./monitor/mock-monitor.ts";
+import { type NetDevCounters, netdevCounterSource } from "./netdev-counters.ts";
 import {
 	hasNetdevWitness,
 	netdevChanged,
+	netdevEvidenceContinues,
 	netdevLifetime,
 	netdevMatches,
 	netdevPresence,
@@ -105,6 +130,7 @@ import {
 	type IfconfigEntry,
 	isFlappingNetif,
 	isFreshNetdevBusEvidence,
+	isNetifPolled,
 	markFlappingNetif,
 	markNetifPolled,
 	type NetdevBusEvidence,
@@ -122,28 +148,34 @@ import {
 	refreshRouterCellularAdmin,
 } from "./router-cellular-admin.ts";
 import {
+	confirmNonUsbReplacement,
 	getIdentityDeadlineAt,
 	getModemNetMarker,
 	getRouterCellularMarker,
 	getRouterCellularMarkers,
+	getUsbPhysicalDescriptor,
+	holdUsbReplacementIdentity,
 	identityDeadlineExpired,
+	isUsbReplacementPending,
 	notePublishedNetifSnapshot,
 	onUsbNetReadingInvalidated,
 	onUsbNetScanCommitted,
 	readNetdevBus,
 	refreshUsbNetMarkers,
-	type UsbModemNetMarker,
 	usbNetScanCovers,
+	usbNetScanCoversCurrentPresence,
 } from "./router-cellular-scan.ts";
 
 export { netdevPresence } from "./netdev-lifetime.ts";
 
+import { onRoamingMoveMarkChange } from "./roaming-move-mark.ts";
 import { onNetifChange, setNetifState } from "./state/netif-state.ts";
 import type { MonitorEvent, NetifState } from "./state-types.ts";
 import {
 	getUnclaimedAdapters,
 	refreshUnclaimedAdapters,
 } from "./unclaimed-adapters.ts";
+import { onWifiCarrierLostChange } from "./wifi-carrier-lost.ts";
 
 export { getNetifTopologyGeneration } from "./netif-topology-generation.ts";
 
@@ -153,12 +185,15 @@ export type NetworkInterface = {
 	busReadWarned?: boolean;
 	identitySettled?: boolean;
 	ip?: string;
+	ipv6?: string;
 	netmask?: string;
 	tp: number;
 	txb: number;
 	rxb: number;
 	/** Clock reading of the sample that produced `txb`/`rxb`; absent until sampled. */
 	sampledAt?: number;
+	/** `txb`/`rxb` are the kernel's counters rather than ifconfig's text. */
+	kernelCounters?: true;
 	/** Measured interface throughput in BITS per second over the last window. */
 	tx_bps?: number;
 	rx_bps?: number;
@@ -196,8 +231,8 @@ export type NetworkInterfaceMessage = {
 	};
 };
 
-/** A chosen interface IPv4; `netmask` is a dotted quad, not a prefix length. */
-export type IpAddrSelection = { ip: string; netmask: string };
+/** Chosen IPv4 and IPv6 sources; `netmask` is a dotted quad, not a prefix length. */
+export type IpAddrSelection = { ip?: string; netmask?: string; ipv6?: string };
 
 type ScopedAddress = { ip: string; prefix: number; scope: string };
 
@@ -217,6 +252,12 @@ export const NETIF_ERR_NOSIM = 0x04;
 export const NETIF_ERR_SHAREDLAN = 0x08;
 
 let netif: Record<string, NetworkInterface> = {};
+// A name once seen on USB keeps the USB replacement fence after it disappears.
+const usbObservedNames = new Set<string>();
+// The last MAC a published row carried. Local ingress tokens follow it, so a MAC
+// change is judged against what was published, not a sample a newer poll dropped,
+// and a sample without a MAC keeps the baseline until the netdev retires.
+const publishedMacs = new Map<string, string>();
 let stopScanSettlement: (() => void) | undefined;
 
 export function getNetworkInterfaceIncarnation(
@@ -229,35 +270,76 @@ export function resetNetifSnapshotForTest(): void {
 	stopScanSettlement?.();
 	stopScanSettlement = undefined;
 	netif = {};
+	usbObservedNames.clear();
+	publishedMacs.clear();
 	resetNetifAdmissionForTest();
 }
 
 function installScanSettlement(): void {
 	if (stopScanSettlement) return;
-	const stopNetdevRetired = onNetdevRetired((name, epoch, fencePoll) => {
-		forgetRetiredNetif(name, epoch, fencePoll);
-		if (netif[name]) {
-			delete netif[name];
-			// A scan can retire a row outside the monitor or poll's commit.
-			queueMicrotask(() => {
-				triggerNetworkInterfacesChange();
-				notifyTopologyChange();
-			});
-		}
-	});
+	const stopNetdevRetired = onNetdevRetired(
+		(name, epoch, fencePoll, retired, replaced) => {
+			forgetRetiredNetif(name, epoch, fencePoll);
+			publishedMacs.delete(name);
+			// Whoever retired the name (poll, monitor or USB scan), a different live
+			// netdev now holding it is a replacement and gets the replacement fence.
+			// The retiring observer's own comparison decides; a later read here can
+			// be unreadable or lack the evidence that showed the change. Without it,
+			// a recorded witness that differs from the live one still counts.
+			// A retired name last seen on USB waits for a scan of its successor's own
+			// identity even after a plain removal (a USB return cannot prove
+			// continuity), whether or not the retiring observer fences the poll: a
+			// monitor removal of a witness-less row is held too. Other removed names
+			// re-read their bus through the new
+			// lifetime instead. Wi-Fi names are held too: the radio's own lifetime,
+			// not its interface name's, is judged when the successor is published
+			// with wireless evidence that continues its validated witness, never
+			// from a name-only lookup here, which could describe a different radio.
+			const live =
+				replaced || retired === undefined ? undefined : readNetdevWitness(name);
+			const replacedByLive =
+				retired !== undefined &&
+				live !== undefined &&
+				live.present !== false &&
+				hasNetdevWitness(live) &&
+				netdevChanged(retired, live);
+			if (
+				replaced ||
+				usbObservedNames.has(name) ||
+				(fencePoll && replacedByLive)
+			)
+				holdUsbReplacementIdentity(name);
+			if (netif[name]) {
+				delete netif[name];
+				// A scan can retire a row outside the monitor or poll's commit.
+				queueMicrotask(() => {
+					triggerNetworkInterfacesChange();
+					notifyTopologyChange();
+				});
+			}
+		},
+	);
 	const stopScanCommitted = onUsbNetScanCommitted(() => {
 		let released = false;
 		for (const [name, int] of Object.entries(netif)) {
 			if (
+				isNetifPolled(name) &&
+				usbNetScanCoversCurrentPresence(name) &&
+				getUsbPhysicalDescriptor(name) !== undefined
+			) {
+				usbObservedNames.add(name);
+			}
+			if (
 				(int.usb || int.busUnreadable) &&
 				!int.identitySettled &&
-				usbNetScanCovers(name)
+				usbNetScanCovers(name) &&
+				!isUsbReplacementPending(name)
 			) {
 				int.identitySettled = true;
 				released = true;
 			}
 		}
-		if (released) {
+		if (released || hasMutationBlocks()) {
 			triggerNetworkInterfacesChange();
 			broadcastNetif();
 		}
@@ -314,9 +396,9 @@ export function setNetifDupIpSuppression(ifname: string, suppressed: boolean) {
 
   So the flag stays raised (the operator still sees the warning band, and the
   probe rules still refuse it), and bond membership asks a separate question.
-  `enabled` still governs membership — but a dup-IP interface's `enabled` is
-  forced false by the flag itself, so the operator's own choice is tracked apart
-  from it here rather than being read out of a bit the error path overwrites.
+  `enabled` still governs membership, and the flag leaves it alone (see "THE
+  DUPLICATE FLAG NEVER TOUCHES `enabled`" below), so the operator's choice and
+  the SIM-less hold apply to a duplicate exactly as to any other link.
 */
 export function resetBondOptOut(): void {
 	resetPersistentBondOptOutForTest();
@@ -334,6 +416,44 @@ export function isDupIpOnly(int: NetworkInterface): boolean {
 	return int.error === NETIF_ERR_DUPIPV4;
 }
 
+export function isWifiApInterface(name: string): boolean {
+	return Object.values(getWifiInterfacesByMacAddress()).some(
+		(entry) => entry?.ifname === name && isApMode(entry),
+	);
+}
+
+function hasWirelessKernelEvidence(name: string): boolean {
+	return (
+		wifiInterfaceReaders.pathExists(`/sys/class/net/${name}/phy80211`) ||
+		wifiInterfaceReaders.pathExists(`/sys/class/net/${name}/wireless`)
+	);
+}
+
+/**
+ * Wireless sysfs of the netdev this publication validated. The witness read on
+ * both sides of the lookup must positively continue the recorded one (shared
+ * index or node, nothing different), each read against the recorded witness and
+ * against each other, so a radio that took the name after validation, or one
+ * only partly readable, cannot vouch for the row.
+ */
+function hasWirelessEvidenceOfRecordedNetdev(name: string): boolean {
+	const recorded = netdevWitness(name);
+	const before = readNetdevWitness(name);
+	const wireless = hasWirelessKernelEvidence(name);
+	const after = readNetdevWitness(name);
+	return (
+		wireless &&
+		netdevEvidenceContinues(recorded, before) &&
+		netdevEvidenceContinues(before, after) &&
+		netdevEvidenceContinues(recorded, after)
+	);
+}
+
+/** The live netdev positively continues the one this name's lifetime recorded. */
+function continuesRecordedNetdev(name: string): boolean {
+	return netdevEvidenceContinues(netdevWitness(name), readNetdevWitness(name));
+}
+
 export function isBondIdentityPending(
 	name: string,
 	int: NetworkInterface,
@@ -347,20 +467,50 @@ function bondIdentityPending(
 	deadlineElapsed: (name: string) => boolean,
 ): boolean {
 	return (
-		(int.usb === true || int.busUnreadable === true) &&
-		!int.identitySettled &&
-		!usbNetScanCovers(name) &&
-		!deadlineElapsed(name)
+		isUsbReplacementPending(name) ||
+		((int.usb === true || int.busUnreadable === true) &&
+			!int.identitySettled &&
+			!usbNetScanCovers(name) &&
+			!deadlineElapsed(name))
 	);
+}
+
+/**
+ * Exclude a blocked modem using the current physical scan, never the modem
+ * roster's retained name cache. Settled USB Ethernet and Wi-Fi are independent
+ * uplinks; unresolved USB candidates stay out until their evidence is fresh.
+ */
+export function isHeldOutByModemBlock(
+	name: string,
+	int: NetworkInterface | undefined,
+	blocks: readonly MutationBlock[] = getMutationBlocks(),
+): boolean {
+	if (blocks.length === 0) return false;
+	if (hasWirelessKernelEvidence(name)) return false;
+	if (usbNetScanCoversCurrentPresence(name)) {
+		const descriptor = getUsbPhysicalDescriptor(name);
+		if (descriptor?.deviceClass === "wired-ethernet") return false;
+		if (descriptor) {
+			const port = deriveModemStableKey(descriptor.idPath);
+			const identity = resolvePhysicalDevice(descriptor);
+			const sku = `${descriptor.vid}:${descriptor.pid}`.toLowerCase();
+			const unit =
+				identity.anchor === "usb-serial" ? identity.linkId : undefined;
+			return blocks.some((block) => modemBlockMatches(block, port, sku, unit));
+		}
+	}
+	// Settlement/deadline alone cannot identify an unresolved modem. A translated
+	// link whose parent vanished must also wait for positive parent evidence.
+	return int === undefined || int.usb === true || int.busUnreadable === true;
 }
 
 /**
  * May this interface be offered to the bond?
  *
- * A duplicate-IP interface is offered — the caller still has to prove it can
- * publish a mapping row for it, which is what actually makes it usable. Any
- * OTHER error (a hotspot radio) disqualifies it outright, and an operator who
- * toggled the link out of the bond is honoured in both cases.
+ * A duplicate-IP interface is offered only while `enabled`, and only when the
+ * caller can publish a mapping row for it, which is what actually makes it
+ * usable. Any OTHER error (a hotspot radio) disqualifies it outright, and an
+ * operator who toggled the link out of the bond is honoured in both cases.
  */
 export function isBondCandidate(name: string, int: NetworkInterface): boolean {
 	return admitsBondLink(name, int, observedBondView);
@@ -381,14 +531,36 @@ function admitsBondLink(
 		mappable: (name: string, ip: string) => boolean;
 	},
 ): boolean {
-	if (!int.ip) return false;
+	if (isWifiApInterface(name)) return false;
+	if (!int.ip && !int.ipv6) return false;
+	// The image's IPv4 translator for an IPv6-only modem carries that modem's
+	// traffic only while its snapshot says so, and follows the modem's toggle.
+	let owner = name;
+	if (isClatTunName(name)) {
+		if (!int.ip) return false;
+		const translation = clatTranslationFor(name, int.ip);
+		if (
+			!translation ||
+			view.optedOut(translation.parent) ||
+			!view.mappable(name, int.ip)
+		)
+			return false;
+		owner = translation.parent;
+	}
+	if (isLinkTeardownPending(owner)) return false;
+	if (
+		isUsbReplacementPending(owner) ||
+		isHeldOutByModemBlock(owner, owner === name ? int : netif[owner])
+	)
+		return false;
 	if (bondIdentityPending(name, int, view.deadlineElapsed)) return false;
 	if (isConcurrentApIfname(name) || isToolCreatedWifiIfname(name)) return false;
 	if (isSharedLanPort(name)) return false;
 	if ((int.error & ~NETIF_ERR_DUPIPV4) !== 0) return false;
 	if (view.optedOut(name)) return false;
-	if (isDupIpOnly(int)) return view.mappable(name, int.ip);
-	return int.enabled;
+	if (!int.enabled) return false;
+	if (isDupIpOnly(int)) return view.mappable(name, int.ip ?? int.ipv6 ?? "");
+	return true;
 }
 
 /*
@@ -424,8 +596,20 @@ export function applyConcurrentApBondGate(
 	for (const name in interfaces) {
 		const int = interfaces[name];
 		if (!int) continue;
-		if (isConcurrentApIfname(name)) setNetifError(int, NETIF_ERR_HOTSPOT);
+		if (isConcurrentApIfname(name) || isWifiApInterface(name)) {
+			setNetifError(int, NETIF_ERR_HOTSPOT);
+		} else if ((int.error & NETIF_ERR_HOTSPOT) !== 0) {
+			clearNetifError(int, NETIF_ERR_HOTSPOT);
+			if ((int.error & ~NETIF_ERR_DUPIPV4) === 0 && !isBondOptedOut(name))
+				int.enabled = true;
+		}
 	}
+}
+
+export function refreshWifiApClientZones(): void {
+	const before = JSON.stringify(netif);
+	applyConcurrentApBondGate(netif);
+	if (before !== JSON.stringify(netif)) triggerNetworkInterfacesChange();
 }
 
 /*
@@ -473,7 +657,8 @@ export function applySharedLanBondGate(
 
 		if ((int.error & NETIF_ERR_SHAREDLAN) === 0) continue;
 		clearNetifError(int, NETIF_ERR_SHAREDLAN);
-		if (int.error === 0 && !isBondOptedOut(name)) int.enabled = true;
+		if ((int.error & ~NETIF_ERR_DUPIPV4) === 0 && !isBondOptedOut(name))
+			int.enabled = true;
 	}
 }
 
@@ -572,14 +757,17 @@ export async function wireDupIpNoticeDeps(): Promise<void> {
  */
 export function duplicateIpGroups(
 	interfaces: Record<string, NetworkInterface>,
+	includeSuppressed = false,
 ): DuplicateIpGroup[] {
 	const byIp = new Map<string, string[]>();
 	for (const name in interfaces) {
 		const int = interfaces[name];
 		if (!int?.ip) continue;
 		// A station<->hotspot transition transiently shares an address; that is a
-		// false alarm rather than a collision, so it is not a group member.
-		if (dupIpSuppressedIfaces.has(name)) continue;
+		// false alarm for the notice, so it is not a group member there. The flag
+		// itself follows the addresses (`includeSuppressed`): a suppressed
+		// collision is still a collision for anything that steers by address.
+		if (!includeSuppressed && dupIpSuppressedIfaces.has(name)) continue;
 		const seen = byIp.get(int.ip);
 		if (seen) seen.push(name);
 		else byIp.set(int.ip, [name]);
@@ -592,19 +780,47 @@ export function duplicateIpGroups(
 	return groups;
 }
 
-/** Raise/lower `NETIF_ERR_DUPIPV4` to match `groups`. Semantics unchanged. */
+/*
+  THE DUPLICATE FLAG NEVER TOUCHES `enabled`.
+
+  `enabled` is the link's bond intent, shared by the operator's toggle and the
+  gates that hold a link down (SIM-less, hotspot, shared-LAN). The duplicate
+  flag used to force it false as well, and then had no way to know, when the
+  collision ended, whether anything else still wanted the link down. Two modems
+  on one 464XLAT address, one unplugged, pushed the survivor out of the bond;
+  restoring `enabled` on release would instead override the SIM-less hold or an
+  operator choice made during the collision.
+
+  So the flag is only an error bit for address-steered uses. Bond admission of a
+  duplicate asks for `enabled` AND a mapping row (`admitsBondLink`), and the
+  release has nothing to undo.
+
+  It is reconciled on every pass, not only on a topology change: a row the
+  monitor or a USB retirement deleted first leaves the next poll with an
+  unchanged interface set, and the survivor would otherwise keep a stale flag.
+*/
+
+/**
+ * Raise/lower `NETIF_ERR_DUPIPV4` to match `groups`. Returns whether any
+ * interface's flag changed.
+ */
 function applyDuplicateIpFlags(
 	interfaces: Record<string, NetworkInterface>,
 	groups: readonly DuplicateIpGroup[],
-): void {
+): boolean {
+	const duplicate = new Set(groups.flatMap((group) => group.ifaces));
+	let changed = false;
 	for (const name in interfaces) {
 		const int = interfaces[name];
-		if (!int?.ip) continue;
-		clearNetifDup(int);
+		if (!int) continue;
+		const flagged = (int.error & NETIF_ERR_DUPIPV4) !== 0;
+		const shouldFlag = int.ip !== undefined && duplicate.has(name);
+		if (flagged === shouldFlag) continue;
+		if (shouldFlag) int.error |= NETIF_ERR_DUPIPV4;
+		else int.error &= ~NETIF_ERR_DUPIPV4;
+		changed = true;
 	}
-	for (const group of groups) {
-		for (const name of group.ifaces) setNetifDup(interfaces[name]);
-	}
+	return changed;
 }
 
 /**
@@ -717,20 +933,35 @@ function syncNetifState(): void {
 		if (!i) continue;
 		next[name] = {
 			...(i.ip !== undefined ? { ip: i.ip } : {}),
+			...(i.ipv6 !== undefined ? { ipv6: i.ipv6 } : {}),
 			up: i.enabled,
 			tp: i.tp,
 			txb: i.txb,
+			...(i.tx_bps !== undefined ? { tx_bps: i.tx_bps } : {}),
+			...(i.rx_bps !== undefined ? { rx_bps: i.rx_bps } : {}),
 			error: i.error,
 		};
 	}
 	setNetifState(next);
 }
 
+// A modem blocked or released changes the bond's members on the next publish.
+onMutationBlocksChange(() => triggerNetworkInterfacesChange());
+
+onLinkTeardownPendingChange(() => triggerNetworkInterfacesChange());
+
+// A Wi-Fi link marked or cleared by the carrier watch republishes the bond.
+onWifiCarrierLostChange(() => triggerNetworkInterfacesChange());
+
+// A roaming-move mark set, cleared or retried republishes the bond.
+onRoamingMoveMarkChange(() => triggerNetworkInterfacesChange());
+
 export function triggerNetworkInterfacesChange() {
 	// Reconcile + broadcast on any state mutation (poll, UI toggle, hotspot
 	// marking) — broadcast fires only when the diff is non-empty.
 	syncNetifState();
 	networkInterfacesEventEmitter.emit("change");
+	networkInterfacesEventEmitter.emit("sourcesChange");
 }
 
 // `updateGwQueue` (gateways.ts) is ONE-SHOT: it is cleared after a successful
@@ -777,10 +1008,20 @@ function isNetifDownState(state: string): boolean {
 
 function isNetifRosterName(name: string): boolean {
 	return (
-		Boolean(name) &&
-		name !== "lo" &&
-		!/^(?:docker|l4tbr)/.test(name) &&
-		!isToolCreatedWifiIfname(name)
+		Boolean(name) && !isNonUplinkIfname(name) && !isToolCreatedWifiIfname(name)
+	);
+}
+
+/**
+ * Interfaces that are never uplinks: loopback, container bridges, and VPN
+ * tunnels (`tailscale0` when tailscaled runs in kernel mode). A tunnel carries
+ * traffic only to its private network, so bonding over it would break streams.
+ */
+export function isNonUplinkIfname(name: string): boolean {
+	return (
+		name === "lo" ||
+		name === "roam-counter" ||
+		/^(?:docker|l4tbr|tailscale)/.test(name)
 	);
 }
 
@@ -816,7 +1057,7 @@ export function handleNetifMonitorEvent(event: MonitorEvent): void {
 				!hasNetdevWitness(previous) &&
 				hasNetdevWitness(current))
 		)
-			retireNetdev(name);
+			retireNetdev(name, true, replaced);
 		if (netif[name]) return;
 		clearFlappingNetif(name);
 		noteNetdevWitness(name, current);
@@ -826,7 +1067,11 @@ export function handleNetifMonitorEvent(event: MonitorEvent): void {
 		if (replaced || netdevPresence.inSysfs(name) === false) {
 			// An unclassified placeholder may have no stale sample to discard.
 			// Its new presence epoch still forces a fresh bus read before admission.
-			retireNetdev(name, hasNetdevWitness(previous) || usbNetScanCovers(name));
+			retireNetdev(
+				name,
+				hasNetdevWitness(previous) || usbNetScanCovers(name),
+				replaced && current.present !== false,
+			);
 		} else {
 			// NM events carry no incarnation. Do not let an old down remove the
 			// addressed successor while the kernel still reports it operational.
@@ -844,6 +1089,14 @@ export function handleNetifMonitorEvent(event: MonitorEvent): void {
 	}
 	triggerNetworkInterfacesChange();
 	notifyTopologyChange();
+}
+
+/** Source changes refresh a running bond without declaring a topology edge. */
+export function onNetworkInterfaceSourcesChange(callback: () => void) {
+	networkInterfacesEventEmitter.on("sourcesChange", callback);
+	return () => {
+		networkInterfacesEventEmitter.off("sourcesChange", callback);
+	};
 }
 
 export function onNetworkInterfacesChange(callback: () => void) {
@@ -882,6 +1135,9 @@ async function refreshDongleState(): Promise<void> {
 }
 
 export function initNetworkInterfaceMonitoring() {
+	void import("./two-radio/runtime.ts")
+		.then((m) => m.initTwoRadioLive())
+		.catch((error) => logger.warn(`Two-radio owner unavailable: ${error}`));
 	onNetifChange(broadcastNetif);
 	void updateNetif();
 	setInterval(() => {
@@ -912,6 +1168,13 @@ export function initNetworkInterfaceMonitoring() {
 	setInterval(() => {
 		void refreshUnclaimedAdapterState();
 	}, UNCLAIMED_ADAPTER_POLL_INTERVAL_MS);
+	// The CLAT snapshot has its own poll, off the publication path; a change in
+	// the translated links the bond may use republishes it.
+	startClatTranslationPolling(triggerNetworkInterfacesChange);
+	void publishUsbDevices();
+	setInterval(() => {
+		void publishUsbDevices();
+	}, USB_DEVICE_POLL_INTERVAL_MS);
 }
 
 /**
@@ -1005,10 +1268,12 @@ export function updateNetif() {
 		installScanSettlement,
 		getNetworkInterfaces,
 		isNetifRosterName,
+		isUsbReplacementPending,
 		parseIfconfigEntries,
 		parseIpAddrShow,
 		publishIfconfigEntries,
 		readNetdevBus,
+		readNetdevCounters: () => netdevCounterSource.read(),
 		refreshUsbNetMarkers,
 		usbNetScanCovers,
 	});
@@ -1046,6 +1311,7 @@ function publishIfconfigEntries(
 	buses?: ReadonlyMap<string, NetdevBusEvidence>,
 	ifindices?: ReadonlyMap<string, number>,
 	pollReplacements?: ReadonlySet<string>,
+	kernelCounters?: ReadonlyMap<string, NetDevCounters>,
 ) {
 	installScanSettlement();
 	const previousNetif = netif;
@@ -1053,6 +1319,7 @@ function publishIfconfigEntries(
 	const firstSnapshot = !hasNetifSnapshot();
 	let intsChanged = false;
 	let wifiIncarnationChanged = false;
+	let sourcesChanged = false;
 	const newInterfaces: Record<string, NetworkInterface> = {};
 	const nonRunningMacs = new Map<string, string>();
 
@@ -1062,13 +1329,14 @@ function publishIfconfigEntries(
 		try {
 			if (!isNetifRosterName(name)) continue;
 
-			// Prefer the scope-annotated `ip -4 addr` address (a routable global
+			// Prefer the scope-annotated `ip addr` address (a routable global
 			// lease over a link-local) when present; fall back to ifconfig's single
 			// inet line otherwise.
 			const ipOverride = ipOverrides?.get(name);
 
 			const inetAddrMatch = int.match(/inet (\d+\.\d+\.\d+\.\d+)/);
 			const inetAddr = ipOverride?.ip ?? inetAddrMatch?.[1];
+			const ipv6 = ipOverride?.ipv6;
 
 			const netmaskMatch = int.match(/netmask (\d+\.\d+\.\d+\.\d+)/);
 			const netmask = ipOverride?.netmask ?? netmaskMatch?.[1];
@@ -1089,59 +1357,116 @@ function publishIfconfigEntries(
 				continue;
 			}
 
+			// ifconfig's counters read 0 for a full-length (15 character) name,
+			// so the kernel's are preferred whenever the poll could read them.
+			const kernel = kernelCounters?.get(name);
 			const txBytesMatch = int.match(/TX packets \d+ {2}bytes \d+/);
-			const txBytes = Number.parseInt(
-				(txBytesMatch?.[0] ?? "").split(" ").pop() ?? "0",
-				10,
-			);
+			const txBytes =
+				kernel?.tx ??
+				Number.parseInt((txBytesMatch?.[0] ?? "").split(" ").pop() ?? "0", 10);
 			const rxBytesMatch = int.match(/RX packets \d+ {2}bytes \d+/);
-			const rxBytes = Number.parseInt(
-				(rxBytesMatch?.[0] ?? "").split(" ").pop() ?? "0",
-				10,
-			);
+			const rxBytes =
+				kernel?.rx ??
+				Number.parseInt((rxBytesMatch?.[0] ?? "").split(" ").pop() ?? "0", 10);
 
+			const ifindex = ifindices?.get(name);
+			const publishedMac = publishedMacs.get(name);
 			const hadRow = netif[name] !== undefined;
 			const replaced =
 				pollReplacements?.has(name) ??
-				observePollWitness(name, { ifindex: ifindices?.get(name), mac });
-			const previous = netif[name];
-			if (previous) adoptNetifMonitorRow(name);
+				observePollWitness(name, { ifindex, mac });
+			const evidence = buses?.get(name);
+			const fresh = isFreshNetdevBusEvidence(name, evidence);
+			const observedBus =
+				fresh && evidence?.result.kind === "bus"
+					? evidence.result.bus
+					: undefined;
+			const current = netif[name];
+			const wifi = isSupportedWifiIfname(name);
+			if (current) adoptNetifMonitorRow(name);
 			if (replaced) {
 				intsChanged = true;
-				if (isSupportedWifiIfname(name)) wifiIncarnationChanged = true;
+				if (wifi) wifiIncarnationChanged = true;
+			} else if (
+				current &&
+				isNetifPolled(name) &&
+				publishedMac !== undefined &&
+				mac !== undefined &&
+				publishedMac !== mac
+			) {
+				// The same kernel netdev under a new MAC: local ingress ownership
+				// tokens are retired with a new presence epoch, USB evidence is kept.
+				bumpPresence(name);
+				intsChanged = true;
 			}
+			const nonUsb =
+				(fresh && evidence?.result.kind === "virtual") ||
+				(observedBus !== undefined && observedBus !== "usb");
+			// A positive bus read lifts the hold only for the netdev it describes:
+			// the bracketed row, still live and continuing the recorded lifetime.
+			if (
+				nonUsb &&
+				isUsbReplacementPending(name) &&
+				evidence?.witness !== undefined &&
+				netdevEvidenceContinues(evidence.witness, readNetdevWitness(name)) &&
+				continuesRecordedNetdev(name) &&
+				confirmNonUsbReplacement(name)
+			)
+				intsChanged = true;
+			// A Wi-Fi radio's lifetime is the radio's own, not its name's. The rule is
+			// judged when the successor is seen, because a removed radio has no
+			// wireless sysfs left: a held name that now shows it leaves the hold.
+			if (
+				wifi &&
+				isUsbReplacementPending(name) &&
+				hasWirelessEvidenceOfRecordedNetdev(name) &&
+				confirmNonUsbReplacement(name)
+			)
+				intsChanged = true;
+			if (nonUsb) usbObservedNames.delete(name);
+			else if (
+				observedBus === "usb" ||
+				(!replaced && getUsbPhysicalDescriptor(name) !== undefined)
+			)
+				usbObservedNames.add(name);
 			markNetifPolled(name);
+			const previous = replaced ? undefined : current;
+			// Only a sample from the same counter source is a baseline: ifconfig's 0
+			// and the kernel's total would read as a reset or a multi-gigabit spike,
+			// and a monitor placeholder's 0 was never sampled at all.
+			const baseline =
+				previous?.sampledAt !== undefined &&
+				(previous.kernelCounters === true) === (kernel !== undefined)
+					? previous
+					: undefined;
 			let tp = 0;
-			if (previous) {
-				tp = txBytes - previous.txb;
+			if (baseline) {
+				tp = txBytes - baseline.txb;
 			}
 
 			const elapsedMs =
-				previous?.sampledAt !== undefined ? now - previous.sampledAt : 0;
-			const txBps = computeInterfaceRate(txBytes, previous?.txb, elapsedMs);
-			const rxBps = computeInterfaceRate(rxBytes, previous?.rxb, elapsedMs);
+				baseline?.sampledAt !== undefined ? now - baseline.sampledAt : 0;
+			const txBps = computeInterfaceRate(txBytes, baseline?.txb, elapsedMs);
+			const rxBps = computeInterfaceRate(rxBytes, baseline?.rxb, elapsedMs);
 
 			const enabled = !previous || previous.enabled;
 			const error = previous ? previous.error : 0;
-			const evidence = buses?.get(name);
-			const fresh = isFreshNetdevBusEvidence(name, evidence);
-			const usb =
-				previous?.usb === true ||
-				(fresh &&
-					evidence.result.kind === "bus" &&
-					evidence.result.bus === "usb");
+			const usb = !nonUsb && (previous?.usb === true || observedBus === "usb");
 			const busUnreadable =
-				!previous?.identitySettled &&
-				(evidence !== undefined
-					? !fresh || evidence.result.kind === "unreadable"
-					: previous?.busUnreadable === true ||
-						((!hadRow || replaced) && netdevLifetime(name) !== undefined));
+				isUsbReplacementPending(name) ||
+				(!previous?.identitySettled &&
+					(evidence !== undefined
+						? !fresh || evidence.result.kind === "unreadable"
+						: previous?.busUnreadable === true ||
+							((!hadRow || replaced) && netdevLifetime(name) !== undefined)));
 			newInterfaces[name] = {
 				...(inetAddr !== undefined ? { ip: inetAddr } : {}),
+				...(ipv6 !== undefined ? { ipv6 } : {}),
 				...(netmask !== undefined ? { netmask } : {}),
 				txb: txBytes,
 				rxb: rxBytes,
 				sampledAt: now,
+				...(kernel !== undefined ? { kernelCounters: true as const } : {}),
 				tx_bps: txBps,
 				rx_bps: rxBps,
 				tp,
@@ -1152,6 +1477,7 @@ function publishIfconfigEntries(
 				...(previous?.busReadWarned ? { busReadWarned: true } : {}),
 				...(previous?.identitySettled ? { identitySettled: true } : {}),
 			};
+			if (mac !== undefined) publishedMacs.set(name, mac);
 			const entry = newInterfaces[name];
 			if (
 				entry.busUnreadable &&
@@ -1170,8 +1496,14 @@ function publishIfconfigEntries(
 				entry.busReadWarned = true;
 			}
 
+			if (netif[name]?.ipv6 !== ipv6) sourcesChanged = true;
+
 			// Detect interfaces that are new or with a different address
-			if (!netif[name] || netif[name].ip !== inetAddr) {
+			if (
+				!netif[name] ||
+				netif[name].ip !== inetAddr ||
+				(!inetAddr && netif[name].ipv6 !== ipv6)
+			) {
 				intsChanged = true;
 			}
 		} catch (err) {
@@ -1198,13 +1530,15 @@ function publishIfconfigEntries(
 	applySharedLanBondGate(newInterfaces);
 
 	const dupIpGroups = duplicateIpGroups(newInterfaces);
+	if (
+		applyDuplicateIpFlags(newInterfaces, duplicateIpGroups(newInterfaces, true))
+	)
+		intsChanged = true;
 
 	if (intsChanged) {
-		applyDuplicateIpFlags(newInterfaces, dupIpGroups);
-
 		// Same-subnet detection (informational). Runs AFTER dup-IP so a hard
-		// dup-IP pair (now flagged NETIF_ERR_DUPIPV4 → enabled=false) is skipped
-		// and never also tagged as a same-subnet group.
+		// dup-IP pair (now flagged NETIF_ERR_DUPIPV4) is skipped and never also
+		// tagged as a same-subnet group.
 		computeSameSubnetGroups(newInterfaces);
 	}
 
@@ -1220,13 +1554,20 @@ function publishIfconfigEntries(
 		scheduleWifiUpdate(1000);
 	}
 
+	for (const name in newInterfaces) {
+		if (newInterfaces[name]?.error !== netif[name]?.error) intsChanged = true;
+	}
 	netif = newInterfaces;
 	publishNetifPresence(getNetworkInterfaces, previousIfnames, nonRunningMacs);
 	notePublishedNetifSnapshot(Object.keys(netif));
 
 	let released = false;
 	for (const [name, int] of Object.entries(netif)) {
-		if (int.ip && !int.identitySettled && !isBondIdentityPending(name, int)) {
+		if (
+			(int.ip || int.ipv6) &&
+			!int.identitySettled &&
+			!isBondIdentityPending(name, int)
+		) {
 			if (int.usb || previousNetif[name]?.busUnreadable) released = true;
 			int.identitySettled = true;
 		}
@@ -1235,6 +1576,8 @@ function publishIfconfigEntries(
 		triggerNetworkInterfacesChange();
 		if (intsChanged || firstSnapshot) notifyTopologyChange();
 		if (released) broadcastNetif();
+	} else if (sourcesChanged) {
+		networkInterfacesEventEmitter.emit("sourcesChange");
 	}
 
 	// Reconcile + broadcast (covers throughput-only deltas too); no-op when the
@@ -1280,7 +1623,7 @@ function prefixToNetmask(prefix: number): string {
 }
 
 /**
- * Parse `ip -4 addr show` into iface → chosen {ip, netmask}. `ip` lists EVERY
+ * Parse `ip addr show` into iface → chosen {ip, netmask}. `ip` lists EVERY
  * IPv4 per interface with its `scope`, so unlike single-address ifconfig we can
  * prefer the routable global lease over an RFC-3927 link-local when a link has
  * both — the fix for a board that would otherwise advertise its link-local.
@@ -1290,6 +1633,8 @@ export function parseIpAddrShow(
 	ifindices?: Map<string, number>,
 ): Map<string, IpAddrSelection> {
 	const byIface = new Map<string, ScopedAddress[]>();
+	const v6 = new Map<string, { ip: string; temporary: boolean }[]>();
+	let lastV6: string | undefined;
 	let current: string | undefined;
 
 	for (const line of stdout.split("\n")) {
@@ -1297,9 +1642,26 @@ export function parseIpAddrShow(
 		if (header?.[1] && header[2]) {
 			current = header[2];
 			ifindices?.set(current, Number.parseInt(header[1], 10));
+			lastV6 = undefined;
 			continue;
 		}
 		if (current === undefined) continue;
+		if (lastV6 && /\b(?:valid_lft|preferred_lft) 0sec\b/.test(line)) {
+			v6.set(
+				current,
+				(v6.get(current) ?? []).filter((entry) => entry.ip !== lastV6),
+			);
+		}
+		if (/^\s*inet/.test(line)) lastV6 = undefined;
+		const addr6 = line.match(
+			/^\s*inet6\s+([0-9a-f:]+)\/\d+\s+.*\bscope global\b/i,
+		);
+		if (addr6?.[1] && !/\b(tentative|dadfailed|deprecated)\b/.test(line)) {
+			const list = v6.get(current) ?? [];
+			list.push({ ip: addr6[1], temporary: /\btemporary\b/.test(line) });
+			v6.set(current, list);
+			lastV6 = addr6[1];
+		}
 
 		const addr = line.match(/^\s*inet\s+(\d+\.\d+\.\d+\.\d+)\/(\d+)\b/);
 		if (!addr?.[1] || !addr[2]) continue;
@@ -1319,6 +1681,14 @@ export function parseIpAddrShow(
 				netmask: prefixToNetmask(chosen.prefix),
 			});
 		}
+	}
+	for (const [name, addresses] of v6) {
+		addresses.sort(
+			(a, b) =>
+				Number(a.temporary) - Number(b.temporary) || a.ip.localeCompare(b.ip),
+		);
+		const ipv6 = addresses[0]?.ip;
+		if (ipv6) selected.set(name, { ...selected.get(name), ipv6 });
 	}
 	return selected;
 }
@@ -1409,14 +1779,6 @@ function clearNetifError(int: NetworkInterface | undefined, err: number) {
 	int.error &= ~err;
 }
 
-function setNetifDup(int: NetworkInterface | undefined) {
-	setNetifError(int, NETIF_ERR_DUPIPV4);
-}
-
-function clearNetifDup(int: NetworkInterface | undefined) {
-	clearNetifError(int, NETIF_ERR_DUPIPV4);
-}
-
 export function setNetifHotspot(int: NetworkInterface | undefined) {
 	setNetifError(int, NETIF_ERR_HOTSPOT);
 }
@@ -1474,19 +1836,7 @@ export function getNetifErrorMsg(i: NetworkInterface) {
 	return undefined;
 }
 
-type NetworkInterfaceResponseMessage = {
-	[key: string]: Pick<NetworkInterface, "ip" | "tp" | "enabled"> & {
-		error?: string;
-		same_subnet_group?: string;
-		tx_bps?: number;
-		rx_bps?: number;
-		dongle?: DongleMarker | null;
-		router_cellular?: RouterCellularMarker | null;
-		usb_modem_net?: UsbModemNetMarker | null;
-		ethRole?: EthernetRole;
-		ethRoleOp?: boolean;
-	};
-};
+type NetworkInterfaceResponseMessage = NetifMessage;
 
 // Interfaces that carried a dongle marker on the PREVIOUS projection. A name
 // that drops out of this set gets exactly one `dongle: null` frame, which is
@@ -1507,10 +1857,13 @@ export function netIfBuildMsg() {
 		: undefined;
 	for (const i in netif) {
 		const networkInterface = netif[i];
-		if (!networkInterface) continue;
+		if (!networkInterface || isClatTunName(i)) continue;
 
 		const entry: NetworkInterfaceResponseMessage[string] = {
 			...(networkInterface.ip !== undefined ? { ip: networkInterface.ip } : {}),
+			...(networkInterface.ipv6 !== undefined
+				? { ipv6: networkInterface.ipv6 }
+				: {}),
 			tp: networkInterface.tp,
 			enabled: isBondCandidate(i, networkInterface),
 			...(networkInterface.tx_bps !== undefined
@@ -1528,6 +1881,9 @@ export function netIfBuildMsg() {
 			if (mockConfig.ip !== undefined) entry.ip = mockConfig.ip;
 		}
 
+		entry.addresses = [entry.ip, entry.ipv6].filter(
+			(ip): ip is string => ip !== undefined,
+		);
 		const error = getNetifErrorMsg(networkInterface);
 		if (error) {
 			entry.error = error;
@@ -1540,13 +1896,36 @@ export function netIfBuildMsg() {
 		// Explicit on every ethernet row, `uplink` included — a role published
 		// only when shared could be raised and never lowered by the consumer
 		// merge, so a flip back would leave the row claiming `shared-lan`.
-		const ethRole = ethernetRoleForWire(i);
+		// A modem's own data function is cellular, whatever its name says: it gets
+		// no port role, so no shared-LAN control is ever drawn for it.
+		const ethRole = isEthernetRoleWithheld(i)
+			? undefined
+			: ethernetRoleForWire(i);
 		if (ethRole !== undefined) {
 			entry.ethRole = ethRole;
 			entry.ethRoleOp = true;
 		}
 	}
 
+	// Project the translated address and counters onto the modem's existing row.
+	// The kernel TUN remains the sender's bind device, never a second UI link.
+	for (const [name, int] of Object.entries(netif)) {
+		if (!isClatTunName(name)) continue;
+		const translation = clatTranslationFor(name, int.ip);
+		if (!translation) continue;
+		const parent = m[translation.parent];
+		if (!parent || parent.ip) continue; // Native IPv4 still wins.
+		parent.ip = translation.ipv4;
+		parent.addresses = [parent.ip, parent.ipv6].filter(
+			(ip): ip is string => ip !== undefined,
+		);
+		parent.enabled = isBondCandidate(name, int);
+		parent.tp = int.tp;
+		// tx_bps and rx_bps stay the modem's own: everything leaves through it,
+		// the translated IPv4 and native IPv6 alike, so its rate includes the
+		// stream whichever path the sender takes. The translator's counters see
+		// only the IPv4 part and would read idle beside a native IPv6 stream.
+	}
 	applyDongleProjection(m);
 	applyRouterCellularProjection(m);
 	applyModemNetProjection(m);
@@ -1605,6 +1984,35 @@ let lastModemNetMarked = new Set<string>();
 /** Drop the retraction bookkeeping (test isolation). */
 export function resetModemNetTracking(): void {
 	lastModemNetMarked = new Set();
+}
+
+/**
+ * Whether this interface is the data function of a USB device with a modem
+ * control port: a cellular link by lineage, also once the modem service has
+ * lost the modem, and never an Ethernet port.
+ */
+export function isModemDataInterface(name: string): boolean {
+	return (
+		(shouldUseMocks()
+			? getMockModemNetMarker(name)
+			: getModemNetMarker(name)) !== undefined
+	);
+}
+
+/**
+ * Whether this interface may not (yet) be given an Ethernet port role: it is a
+ * modem's data function, or a USB interface the USB sweep has not classified
+ * yet, which could still turn out to be one.
+ */
+export function isEthernetRoleWithheld(name: string): boolean {
+	if (isModemDataInterface(name)) return true;
+	if (shouldUseMocks()) return false;
+	const entry = netif[name];
+	// A bus that could not be read may be USB: unknown is not "not a modem".
+	return (
+		entry?.busUnreadable === true ||
+		(entry?.usb === true && !usbNetScanCovers(name))
+	);
 }
 
 /**
@@ -1684,10 +2092,13 @@ function applyDongleProjection(m: NetworkInterfaceResponseMessage): void {
 	lastDongleMarked = marked;
 }
 
+// The legacy raw count. A duplicate is left out, as it was while the flag still
+// forced `enabled` false: an unmappable twin's intent alone carries no traffic.
 function countActiveNetif() {
 	let count = 0;
 	for (const int in netif) {
-		if (netif[int]?.enabled) count++;
+		const entry = netif[int];
+		if (entry?.enabled && (entry.error & NETIF_ERR_DUPIPV4) === 0) count++;
 	}
 	return count;
 }
@@ -1820,6 +2231,21 @@ function notifyDisableAll(conn: WebSocket): void {
 	);
 }
 
+/**
+ * The IPv4 `netIfBuildMsg` shows for this interface: its own address, or for
+ * an IPv6-only modem the address of the translator that carries its IPv4.
+ */
+function projectedNetifIpv4(name: string): string | undefined {
+	const own = netif[name]?.ip;
+	if (own !== undefined) return own;
+	for (const [tun, entry] of Object.entries(netif)) {
+		if (!isClatTunName(tun)) continue;
+		const translation = clatTranslationFor(tun, entry.ip);
+		if (translation?.parent === name) return translation.ipv4;
+	}
+	return undefined;
+}
+
 export function handleNetif(
 	conn: WebSocket,
 	msg: NetworkInterfaceMessage["netif"],
@@ -1832,7 +2258,10 @@ export function handleNetif(
 		});
 	}
 
-	if (int.ip !== msg.ip) {
+	// The echo is the address the dialog was SHOWN, so it is compared with the
+	// same projection the wire carries, and "no IPv4" reads the same on both
+	// sides: the RPC layer sends an address-less view as "".
+	if ((projectedNetifIpv4(msg.name) ?? "") !== (msg.ip ?? "")) {
 		return finishBondMutation(msg, {
 			ok: false,
 			reason: "stale_address",
@@ -1840,12 +2269,13 @@ export function handleNetif(
 	}
 
 	if (msg.enabled === true || msg.enabled === false) {
-		// A duplicate-IP link's `enabled` is forced false by the flag itself, so a
-		// toggle on it can only be recorded as the operator's bond choice. The flag
-		// (and its warning band) is deliberately left standing: the link is still
-		// unusable for a generic source-IP operation, which is a different claim.
+		// A toggle on a duplicate-IP link sets its bond intent like any other link,
+		// once a mapping row can tell it from its twin. The flag (and its warning
+		// band) is deliberately left standing: the link is still unusable for a
+		// generic source-IP operation, which is a different claim.
 		if (isDupIpOnly(int)) {
-			if (msg.enabled && !isBondLinkMappable(msg.name, int.ip)) {
+			// A duplicate flag is only ever raised on an addressed link.
+			if (msg.enabled && !isBondLinkMappable(msg.name, int.ip ?? "")) {
 				return finishBondMutation(msg, {
 					ok: false,
 					reason: "bond_unmappable",
@@ -1855,6 +2285,7 @@ export function handleNetif(
 				notifyDisableAll(conn);
 				return disableAllRefused;
 			}
+			int.enabled = msg.enabled;
 			setBondOptOut(msg.name, !msg.enabled);
 			triggerNetworkInterfacesChange();
 			conn.send(buildMsg("netif", netIfBuildMsg()));
