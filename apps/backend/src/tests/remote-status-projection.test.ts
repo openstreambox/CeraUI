@@ -1,16 +1,16 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { projectRemoteStatus } from "../modules/remote/remote-status.ts";
 import {
-	PROTOCOL_VERSION,
-	StatusSchema,
-} from "../modules/remote-control/protocol.ts";
+	projectRemoteLegacyFrame,
+	projectRemoteStatus,
+} from "../modules/remote/remote-status.ts";
+import { StatusSchema } from "../modules/remote-control/protocol.ts";
 import {
 	relayStatusToGateway,
 	resetStatusRelay,
 	setControlChannel,
 } from "../modules/remote-control/status-relay.ts";
+import { expectNoSourceStrings } from "./helpers/remote-outbound-assert.ts";
 import {
-	HOTSPOT_PASSWORD,
 	OTHER_PASSWORD,
 	remoteStatusCases,
 } from "./helpers/remote-status-cases.ts";
@@ -20,31 +20,25 @@ afterEach(() => {
 });
 
 for (const row of remoteStatusCases) {
-	test(`projection preserves containers, undefined values and order: ${row.name}`, () => {
+	test(`projection withholds unknown fields and preserves local state: ${row.name}`, () => {
 		const local = {
 			first: "status-first",
 			wifi: row.local,
 			modems: { lte: { config: { password: OTHER_PASSWORD } } },
 			last: undefined,
 		};
-		const expected = {
-			...local,
-			wifi: row.remote,
-		};
+
 		const original = structuredClone(local);
 
 		const remote = projectRemoteStatus(local);
 
-		expect(remote).toStrictEqual(expected);
-		expect(JSON.stringify(remote)).toBe(JSON.stringify(expected));
-		expect(JSON.stringify(remote)?.includes(HOTSPOT_PASSWORD) ?? false).toBe(
-			JSON.stringify(row.local)?.includes(HOTSPOT_PASSWORD) ?? false,
-		);
-		expect(JSON.stringify(remote)).toContain(OTHER_PASSWORD);
+		expectNoSourceStrings(remote, local);
+		expect(remote).not.toHaveProperty("first");
+		expect(JSON.stringify(remote)).not.toContain(OTHER_PASSWORD);
 		expect(local).toStrictEqual(original);
 	});
 
-	test(`v2 serialized frame preserves credentials and exact shape: ${row.name}`, () => {
+	test(`v2 serialized frame withholds identity and credentials: ${row.name}`, () => {
 		const frames: unknown[] = [];
 		const cid = "00000000-0000-4000-8000-000000000001";
 		const uuid = spyOn(crypto, "randomUUID").mockReturnValue(cid);
@@ -66,32 +60,54 @@ for (const row of remoteStatusCases) {
 		}
 
 		expect(frames).toHaveLength(1);
-		expect(JSON.stringify(frames[0])).toBe(
-			JSON.stringify({
-				v: PROTOCOL_VERSION,
-				kind: "status",
-				type: "status",
-				cid,
-				seq: 7,
-				payload: {
-					...local,
-					wifi: row.remote,
-				},
-			}),
-		);
-		expect(JSON.stringify(frames[0]).includes(HOTSPOT_PASSWORD)).toBe(
-			JSON.stringify(row.local)?.includes(HOTSPOT_PASSWORD) ?? false,
-		);
-		expect(StatusSchema.parse(frames[0]).payload).toStrictEqual({
-			...local,
-			wifi: row.remote,
-		});
+		expectNoSourceStrings(frames, local);
+		expect(StatusSchema.safeParse(frames[0]).success).toBe(true);
 		expect(local).toStrictEqual(original);
 	});
 }
 
 test("an undefined status payload stays undefined", () => {
 	expect(projectRemoteStatus(undefined)).toBeUndefined();
+});
+
+test("usb_devices is absent from both serialized remote frames", () => {
+	const local = {
+		usb_devices: {
+			status: "ok",
+			board: "rock-5b-plus",
+			nodes: [{ controller: "fc000000.usb", product: "Modem", portPath: "1" }],
+		},
+		usb_helper: {
+			typec: {
+				powerRole: "source",
+				dataRole: "host",
+				partner: true,
+				vbus: "on",
+			},
+			reprobe: { outcome: "recovered", rearm: 2 },
+			holds: [
+				{ key: "fc000000.usb:usb2:1", stored: "20", outcome: "verified" },
+			],
+		},
+		is_streaming: true,
+	};
+	const frames: unknown[] = [];
+	setControlChannel({
+		isConnected: () => true,
+		sendFrame: (frame) => frames.push(frame),
+	});
+	relayStatusToGateway("status", local, 4);
+	const relayed = JSON.stringify(frames[0]);
+	expect(relayed).not.toContain("usb_devices");
+	expect(relayed).not.toContain("usb_helper");
+	expect(relayed).not.toContain("fc000000");
+	expect(relayed).toContain("is_streaming");
+
+	const socket = JSON.stringify(projectRemoteLegacyFrame({ status: local }));
+	expect(socket).not.toContain("usb_devices");
+	expect(socket).not.toContain("usb_helper");
+	expect(socket).not.toContain("fc000000");
+	expect(socket).toContain("is_streaming");
 });
 
 test("the local verified link class never reaches remote status, with or without Wi-Fi", () => {
@@ -104,20 +120,23 @@ test("the local verified link class never reaches remote status, with or without
 		],
 		lastReadMs: 5,
 	};
-	const expected = {
-		links: [link, { ...link, conn_id: "1" }, { ...link, conn_id: "2" }],
-		lastReadMs: 5,
-	};
 	for (const local of [
 		{ linkTelemetry },
 		{ linkTelemetry, wifi: remoteStatusCases[0]?.local },
 	]) {
 		const original = structuredClone(local);
 		const remote = projectRemoteStatus(local) as Record<string, unknown>;
-		expect(remote.linkTelemetry).toStrictEqual(expected);
+		const projected = remote.linkTelemetry as {
+			links: Record<string, unknown>[];
+			lastReadMs: unknown;
+		};
+		expect(projected.lastReadMs).toBe(5);
+		expect(projected.links).toHaveLength(3);
+		for (const row of projected.links) {
+			expect(row).not.toHaveProperty("verified_kind");
+			expect(row.rtt_ms).toBe(1);
+		}
 		expect(JSON.stringify(remote)).not.toContain("verified_kind");
 		expect(local).toStrictEqual(original);
 	}
-	const unlabelled = { linkTelemetry: expected };
-	expect(projectRemoteStatus(unlabelled)).toBe(unlabelled);
 });
