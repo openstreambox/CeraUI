@@ -47,6 +47,7 @@ import {
 	type ControlClient,
 	type ControlClientOptions,
 	createControlClient,
+	type SenderStats,
 	supportsStatsSubscription,
 	type TelemetryControlClient,
 } from "@ceraui/srtla-send/control";
@@ -103,6 +104,10 @@ import {
 	registerSrtlaIpList,
 	resetConnIdRegistry,
 } from "./link-telemetry-rows.ts";
+import {
+	noteSenderLinkReport,
+	resetSenderLinkReport,
+} from "./sender-link-report.ts";
 
 export type {
 	LinkTelemetryEntry,
@@ -276,7 +281,11 @@ export function setControlClientFactoryForTest(
 function ingestTelemetry(
 	telemetry: Telemetry | null,
 	activeLinks?: number,
+	stats?: SenderStats,
 ): void {
+	// Only a control-socket push carries the links' registration state; a
+	// stats-file tick and a lost source leave none behind.
+	noteSenderLinkReport(telemetry ? stats : null);
 	if (telemetry) {
 		recordSenderTelemetry(telemetry);
 		lastSnapshot = telemetry;
@@ -352,6 +361,7 @@ export function startLinkTelemetry(
 	lastTickFresh = false;
 	lastReadMs = 0;
 	resetCarrying();
+	resetSenderLinkReport();
 	bindAdapterLeasesToSender(opts.senderPid);
 
 	if (bindMapReportCleanup) bindMapReportCleanup();
@@ -482,14 +492,14 @@ async function attemptSubscriptionCutover(
 			session.resumePoll();
 			session.scheduleRetry();
 		};
-		cleanup = client.subscribeStats((snapshot, activeLinks) => {
+		cleanup = client.subscribeStats((snapshot, activeLinks, stats) => {
 			if (!session.current() || disconnected) return;
 			if (snapshot === null) {
 				disconnected = true;
 				if (cleanup) disconnect();
 				return;
 			}
-			ingestTelemetry(snapshot, activeLinks);
+			ingestTelemetry(snapshot, activeLinks, stats);
 		});
 		retained = true;
 		if (disconnected) {
@@ -537,6 +547,7 @@ export function stopLinkTelemetry(forwardOwner = false): void {
 	lastTickFresh = false;
 	lastReadMs = 0;
 	resetCarrying();
+	resetSenderLinkReport();
 	resetConnIdRegistry();
 	resetBondIdentities();
 	resetSenderBindMapReport();
