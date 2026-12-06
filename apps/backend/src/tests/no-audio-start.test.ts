@@ -92,7 +92,10 @@ import { streamSessionProductionDeps } from "../modules/streaming/stream-session
 import { updateStatus } from "../modules/streaming/streaming.ts";
 import { autoStartStream } from "../modules/streaming/streamloop/autostart.ts";
 import type { StreamingProcess } from "../modules/streaming/streamloop/process-runner.ts";
-import { retireGenerationResources } from "../modules/streaming/streamloop/session.ts";
+import {
+	currentSessionGeneration,
+	retireGenerationResources,
+} from "../modules/streaming/streamloop/session.ts";
 import * as preparation from "../modules/streaming/streamloop/srtla-ip-preparation.ts";
 import {
 	setStartStreamDepsForTest,
@@ -184,11 +187,13 @@ let gate: ReturnType<typeof Promise.withResolvers<void>>;
 let reached: ReturnType<typeof Promise.withResolvers<void>>;
 
 /**
- * Production's `stopRuntime` (`stopGeneration`) confirms the engine's Stop and
- * then retires the generation's session resources: the network-change
- * listeners and the sender reload check. Without the retirement every Start
- * here would leave them registered for the next Start, and for the next test
- * file, which then reports a session invariant.
+ * An explicit Stop that reaches `stopRuntime`: once the engine confirms it,
+ * production's `stopGeneration` retires the generation's session resources
+ * (the network-change listeners and the sender reload check; it closes the
+ * reload check before sending Stop, which this fake engine does not need).
+ * Without the retirement such a Stop would leave them registered for the next
+ * Start. Stops that begin with the engine already idle are retired by the
+ * session itself.
  */
 const stopRuntime = async (generation: number) => {
 	await engine.backend.confirmStop();
@@ -1769,6 +1774,8 @@ test("a live mute answered after Stop and Start does not save into the new sessi
 		expect(
 			await call(streamingStopProcedure, undefined, context()),
 		).toMatchObject({ success: true, result: "stopped" });
+		// The confirmed Stop retired the session's resources before the next Start.
+		expect(currentSessionGeneration()).toBeUndefined();
 		expect(await start()).toMatchObject({ success: true });
 		expect(launchedAudio().at(-1)).toEqual(PRESSED.Primary.mix);
 	} finally {
