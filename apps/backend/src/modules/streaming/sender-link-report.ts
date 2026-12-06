@@ -125,14 +125,14 @@ export function senderLinkVerdict(
 	// A receipt from the future is a clock that cannot be trusted either.
 	if (!(age >= 0 && age <= SENDER_LINK_REPORT_FRESH_MS))
 		return "stale-sender-report";
+	// The sender holds one socket per interface and address, so two links there
+	// contradict each other whatever ids they name, and neither is believed.
 	const matches = report.links.filter(
-		(link) =>
-			link.iface === entry.iface &&
-			link.ip === entry.ip &&
-			link.linkId === entry.linkId,
+		(link) => link.iface === entry.iface && link.ip === entry.ip,
 	);
 	const link = matches.length === 1 ? matches[0] : undefined;
-	if (link === undefined) return "not-in-sender-report";
+	if (link === undefined || link.linkId !== entry.linkId)
+		return "not-in-sender-report";
 	if (!link.connected) return "not-registered";
 	if (link.timedOut) return "timed-out";
 	if (link.stallGated === undefined) return "stall-state-unknown";

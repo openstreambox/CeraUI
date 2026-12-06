@@ -190,6 +190,16 @@ describe("which report link speaks for an entry", () => {
 		).toBe("not-in-sender-report");
 	});
 
+	test("two links for one interface and address vouch for nothing, whatever ids they name", () => {
+		const both = report([
+			link({ linkId: "link-a" }),
+			link({ linkId: "link-b", connected: false }),
+		]);
+		expect(
+			senderLinkVerdict({ ...SPARE, linkId: "link-a" }, both, 10_000),
+		).toBe("not-in-sender-report");
+	});
+
 	test("a link that names no interface does not", () => {
 		expect(
 			senderLinkVerdict(SPARE, report([link({ iface: undefined })]), 10_000),
