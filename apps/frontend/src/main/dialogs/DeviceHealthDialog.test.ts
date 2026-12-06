@@ -79,6 +79,7 @@ const state = {
 	inputVoltage: null as number | null,
 	sensorsStale: false,
 	framesAdvancing: null as boolean | null,
+	streaming: null as boolean | null,
 	activeEncode: null as {
 		codec: string;
 		resolution: string;
@@ -111,8 +112,12 @@ vi.mock("$lib/rpc/subscriptions.svelte", () => ({
 		state.hardware === undefined
 			? undefined
 			: { hardware: state.hardware, sources: [] },
-	getStatus: () =>
-		state.activeEncode === null ? {} : { active_encode: state.activeEncode },
+	getStatus: () => ({
+		...(state.streaming === null ? {} : { is_streaming: state.streaming }),
+		...(state.activeEncode === null
+			? {}
+			: { active_encode: state.activeEncode }),
+	}),
 }));
 
 vi.mock("$lib/stores/hud.svelte", () => ({
@@ -187,6 +192,7 @@ function reset(): void {
 	state.inputVoltage = null;
 	state.sensorsStale = false;
 	state.framesAdvancing = null;
+	state.streaming = null;
 	state.activeEncode = null;
 	state.engineStarting = false;
 	state.engineUnavailable = false;
@@ -418,14 +424,16 @@ describe("encoder condition on the compact panel", () => {
 	});
 	afterEach(() => media.restore());
 
-	it("leaves out an unknown frame verdict while nothing encodes", () => {
+	it("leaves out an unknown frame verdict on a device that is not streaming", () => {
+		state.streaming = false;
 		open();
 		const text = byTestId("health-fact-encoder").textContent ?? "";
 		expect(text).toContain(t.encoder.idle);
 		expect(text).not.toContain(t.encoder.framesUnknown);
 	});
 
-	it("keeps a stall while nothing encodes", () => {
+	it("keeps a stall while not streaming", () => {
+		state.streaming = false;
 		state.framesAdvancing = false;
 		open();
 		expect(byTestId("health-fact-encoder-value").textContent).toContain(
@@ -434,7 +442,23 @@ describe("encoder condition on the compact panel", () => {
 	});
 
 	it("keeps an unknown frame verdict while encoding", () => {
+		state.streaming = true;
 		state.activeEncode = { codec: "h265", resolution: "1080p", framerate: 30 };
+		open();
+		expect(byTestId("health-fact-encoder-value").textContent).toContain(
+			t.encoder.framesUnknown,
+		);
+	});
+
+	it("keeps an unknown frame verdict while streaming without a reported encode", () => {
+		state.streaming = true;
+		open();
+		expect(byTestId("health-fact-encoder-value").textContent).toContain(
+			t.encoder.framesUnknown,
+		);
+	});
+
+	it("keeps an unknown frame verdict until the device has reported its state", () => {
 		open();
 		expect(byTestId("health-fact-encoder-value").textContent).toContain(
 			t.encoder.framesUnknown,

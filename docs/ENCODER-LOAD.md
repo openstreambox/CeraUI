@@ -124,7 +124,11 @@ notice when the block sample is stale, and opens the same `MediaLoadDialog`
 from its Media details button. Without an instrumented legacy view it shows
 the hint like the other sites. It displays each MPP core's load **and**
 utilization in aligned columns, grouped by the reported block; RGA shows its
-load alone. Counts are derived from the arrays, not from a silicon table. No
+load alone. In Device Health on a short, wide screen (at least 768px wide and
+at most 700px tall, such as a 1024x600 kiosk panel) the hint shows the encoder
+and decoder blocks only, so the panel stays on one screen; its header still
+counts every reported core, and the other blocks are in Media details. Counts
+are derived from the arrays, not from a silicon table. No
 block percentage is clamped, averaged or drawn on a misleading 0–100 bar.
 These are advisory readings only (MNH-37), not evidence of a healthy stream.
 
