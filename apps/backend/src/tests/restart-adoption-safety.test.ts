@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { CONFIG_CHANGE_REASON_TEARDOWN_TIMEOUT } from "@ceraui/rpc/schemas";
 import { createStreamSessionOrchestrator } from "../modules/streaming/stream-session-orchestrator.ts";
 
 for (const sender of [
@@ -278,6 +279,49 @@ test("an engine-ended session with no owned child left still retires its own res
 	// Later idle reports retire nothing more: the session is already gone.
 	session.noteEngineStatus({ type: "status", state: "idle", streaming: false });
 	expect(retired).toEqual([generation]);
+});
+
+test("a session that ends idle in a reconcile or a failed rollback with no owned child left retires its resources", async () => {
+	for (const end of ["reconcile", "rollback"] as const) {
+		const retired: number[] = [];
+		let runtime: "idle" | "streaming" = "streaming";
+		const session = createStreamSessionOrchestrator({
+			createAttemptId: () => `ended-by-${end}`,
+			setStreamingStatus: () => {},
+			queryRuntime: async () => runtime,
+			canReconcileStreaming: () => true,
+			ownedSessionRemains: () => false,
+			stopRuntime: async () => {},
+			retireRuntime: async (generation) => {
+				retired.push(generation);
+			},
+			changeRuntimeConfig: async () => ({
+				phase: "rollback_failed",
+				reason: CONFIG_CHANGE_REASON_TEARDOWN_TIMEOUT,
+			}),
+		});
+		expect(
+			(await session.start({ origin: "ui", launch: async () => {} })).result,
+		).toBe("started");
+		const generation = session.snapshot().generation;
+		if (end === "reconcile") {
+			runtime = "idle";
+			expect(await session.reconcile()).toBe("idle");
+		} else {
+			expect((await session.changeConfig({ framerate: 60 })).result).toBe(
+				"rollback_failed",
+			);
+			expect(session.snapshot().state).toBe("idle");
+		}
+		expect(retired).toEqual([generation]);
+		// Nothing more on a later idle report: the attempt is already gone.
+		session.noteEngineStatus({
+			type: "status",
+			state: "idle",
+			streaming: false,
+		});
+		expect(retired).toEqual([generation]);
+	}
 });
 
 test("liveness unknown is published for interlocks outside the session", async () => {
