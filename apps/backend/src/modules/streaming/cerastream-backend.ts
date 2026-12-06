@@ -868,6 +868,12 @@ export class CerastreamBackend implements StreamingBackend {
 	private subscription: Subscription | undefined;
 	private active = false;
 	private launchedSessionCurrent: (() => boolean) | undefined;
+	/**
+	 * Set while the launch deadline's Stop for a dispatched legacy Start is in
+	 * flight: true once the engine has cancelled that Start, which then owns no
+	 * stream. Asked right before the Stop goes on the wire.
+	 */
+	private deadlineStopWithheld: (() => boolean) | undefined;
 
 	/** Only the unchanged client that acknowledged our Start is session proof. */
 	ownsLaunchedSession(): boolean {
@@ -1211,6 +1217,15 @@ export class CerastreamBackend implements StreamingBackend {
 							kind: "legacy-dispatched",
 							timeoutStop: (stop) => {
 								timeoutStop = stop;
+								// The engine's cancellation may still arrive before this Stop
+								// is sent; a device-wide Stop then could only end a successor.
+								const withheld = () => engineCancelled;
+								this.deadlineStopWithheld = withheld;
+								const release = () => {
+									if (this.deadlineStopWithheld === withheld)
+										this.deadlineStopWithheld = undefined;
+								};
+								void stop.then(release, release);
 							},
 						});
 						return this.dispatchStart(client, startParams);
@@ -1389,6 +1404,14 @@ export class CerastreamBackend implements StreamingBackend {
 				throw new Error("stop_timeout");
 			}
 			stopClient = candidate;
+			if (this.deadlineStopWithheld?.() === true) {
+				// Only the local cleanup remains: the engine already ended the Start.
+				this.deps.logger.info(
+					"cerastream: no deadline stop after the engine cancelled the start",
+					{ module: "streaming" },
+				);
+				return;
+			}
 			const confirmation = candidate.stop();
 			sessionClose = this.closeWithinDeadline(sessionClient);
 			const reply = await confirmation;

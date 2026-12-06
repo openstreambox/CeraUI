@@ -353,8 +353,9 @@ a full window even with the setting off:
   and a Stop queued while the socket signs in again is still sent in both
   states, though the lifecycle reads idle.
 - An attempt whose Start was cancelled (a Stop, another Start, or the streaming
-  engine itself) ends the window without the `expired` state: nothing failed,
-  so no banner or notice says it did, and nothing retries.
+  engine itself, also after the launch deadline ran out) ends the window without
+  the `expired` state: nothing failed, so no banner or notice says it did, and
+  nothing retries, a later restoration included.
 
 #### Link names
 

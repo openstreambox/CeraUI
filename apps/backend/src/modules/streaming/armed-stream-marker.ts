@@ -355,6 +355,25 @@ export function clearArmedStreamMarker(
 }
 
 /**
+ * Names the marker armed now, for a Start that a cancellation may end later.
+ * The returned function spends that marker, and only that one: `armedAt` is the
+ * compare-and-set token, so a newer session's marker stays, and a marker that
+ * already carries an attempt stays as it is. A cancelled Start ended by a Stop,
+ * another Start or the engine itself leaves nothing to restore, as a Stop does.
+ */
+export function holdArmedStreamMarker(
+	deps: ArmedStreamMarkerDeps = defaultArmedStreamMarkerDeps,
+): () => void {
+	const armedAt = readArmedStreamMarker(deps)?.armedAt;
+	return () => {
+		if (armedAt === undefined) return;
+		const current = readArmedStreamMarker(deps);
+		if (current?.armedAt !== armedAt || current.attempt !== undefined) return;
+		clearArmedStreamMarker(deps);
+	};
+}
+
+/**
  * Apply a stop's CAUSE to the marker. Only an operator Stop clears it — an
  * engine loss and a reconfigure restart both leave a live stream's intent
  * standing, which is exactly what makes them recoverable.

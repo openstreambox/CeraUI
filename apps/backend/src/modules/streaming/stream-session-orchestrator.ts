@@ -95,6 +95,13 @@ export type StreamStartRequest = {
 	 * window took over meanwhile).
 	 */
 	readonly stillWanted?: () => boolean;
+	/**
+	 * The launch deadline ended this Start, and the engine had cancelled it by
+	 * the time the launch settled. The result stays the deadline's failure;
+	 * this tells an automatic caller (a restart, the reconnect window,
+	 * restoration) that someone else ended the Start, so it does not retry.
+	 */
+	readonly onEngineCancelled?: () => void;
 };
 
 export type StreamSessionSnapshot = {
@@ -844,6 +851,16 @@ export function createStreamSessionOrchestrator(
 				)
 					void reconcile(currentIntent);
 			} else if (ownership.commit(owner, "idle", "idle")) active = undefined;
+			if (launchResult.engineCancelled === true) {
+				try {
+					request.onEngineCancelled?.();
+				} catch (error) {
+					logger.warn("engine cancellation bookkeeping failed", {
+						attemptId,
+						error,
+					});
+				}
+			}
 			return {
 				result: "failed",
 				attemptId,

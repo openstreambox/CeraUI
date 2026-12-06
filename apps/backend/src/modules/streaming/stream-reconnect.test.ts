@@ -34,6 +34,8 @@ function fixture(
 	const wanted: Array<() => boolean> = [];
 	let restarting = 0;
 	let nextStart: (() => Promise<StartResult>) | undefined = options.start;
+	/** Restoration's marker, by name: the session's own until something arms another. */
+	const markers: { armed: string | undefined } = { armed: "session" };
 	const deps: StreamReconnectDeps = {
 		now: () => clock,
 		schedule: (run, ms) => {
@@ -79,8 +81,23 @@ function fixture(
 		announceExpired: (reason, token) =>
 			calls.push(`announce:expired:${reason}:${token}`),
 		clearExpired: () => calls.push("clear-expired"),
-		disarmRestoration: () => calls.push("disarm-restoration"),
-		rearmRestoration: () => calls.push("rearm-restoration"),
+		disarmRestoration: () => {
+			markers.armed = undefined;
+			calls.push("disarm-restoration");
+		},
+		rearmRestoration: () => {
+			markers.armed = "rearmed";
+			calls.push("rearm-restoration");
+		},
+		holdRestoration: () => {
+			const held = markers.armed;
+			return () => {
+				if (markers.armed === held) {
+					markers.armed = undefined;
+					calls.push(`spend-restoration:${held}`);
+				}
+			};
+		},
 		log: () => {},
 	};
 	const reconnect = createStreamReconnect(deps);
@@ -107,6 +124,7 @@ function fixture(
 	return {
 		reconnect,
 		calls,
+		markers,
 		published,
 		wanted,
 		advance,
@@ -385,12 +403,53 @@ describe("the reconnect window after every link was lost", () => {
 		await f.setLinks(["10.0.0.2", "10.0.0.3"]);
 		await f.advance(300_000);
 		expect(f.attempts()).toBe(1);
-		// Nothing failed: no end state, no notice, and restoration stays armed.
+		// Nothing failed: no end state and no notice.
 		expect(
 			f.calls.some(
 				(call) => call.startsWith("announce") || call === "disarm-restoration",
 			),
 		).toBe(false);
+	});
+
+	test("a cancelled attempt spends the marker of the stream the window held, so a later heal does not start it", async () => {
+		const f = fixture({
+			links: ["10.0.0.2"],
+			start: async () => ({ result: "cancelled" }),
+		});
+		f.lose();
+		await f.advance(EDGE_SPACING_MS);
+		expect(f.calls).toContain("spend-restoration:session");
+		expect(f.markers.armed).toBeUndefined();
+	});
+
+	test("a cancelled attempt keeps a newer session's marker", async () => {
+		// Another Start took the session over and armed its own marker.
+		const f = fixture({ links: ["10.0.0.2"] });
+		f.nextStart(async () => {
+			f.markers.armed = "newer";
+			return { result: "cancelled" };
+		});
+		f.lose();
+		await f.advance(EDGE_SPACING_MS);
+		expect(f.reconnect.status()).toBeNull();
+		expect(f.markers.armed).toBe("newer");
+		expect(f.calls.some((call) => call.startsWith("spend-restoration"))).toBe(
+			false,
+		);
+	});
+
+	test("a cancelled attempt after Keep trying spends the marker Keep trying rearmed", async () => {
+		const f = fixture({ links: ["10.0.0.2"], maxMs: 60_000 });
+		f.lose();
+		await f.advance(60_000);
+		expect(f.reconnect.status()?.state).toBe("expired");
+		expect(f.markers.armed).toBeUndefined();
+		f.nextStart(async () => ({ result: "cancelled" }));
+		expect(f.reconnect.keepTrying("tok-1")).toBe("reconnecting");
+		await f.flush();
+		expect(f.reconnect.status()).toBeNull();
+		expect(f.calls).toContain("spend-restoration:rearmed");
+		expect(f.markers.armed).toBeUndefined();
 	});
 
 	test("links up but the start failing backs off, bounded, with one retry timer and the deadline", async () => {
@@ -580,6 +639,11 @@ describe("the reconnect window after a failed stream restoration", () => {
 			wanted,
 			count: () => wanted.length,
 			rearmed: () => rearmed,
+			/** Replaces the queued results: the next launch answers `result`. */
+			push: (result: Result) => {
+				results.length = 0;
+				results.push(result);
+			},
 		};
 	}
 
@@ -612,6 +676,33 @@ describe("the reconnect window after a failed stream restoration", () => {
 		expect(f.calls.at(-1)).toBe("announce:reconnected");
 		expect(f.reconnect.status()).toBeNull();
 		expect(f.restarting()).toBe(0);
+	});
+
+	test("a cancelled launch after Keep trying spends the snapshot Keep trying rearmed", async () => {
+		const f = fixture({ links: ["10.0.0.2"], maxMs: 60_000 });
+		const r = restoration([
+			{ result: "start_failed" },
+			{ result: "start_failed" },
+			{ result: "start_failed" },
+		]);
+		const episode = {
+			...r.episode,
+			rearm: () => {
+				r.episode.rearm();
+				f.markers.armed = "snapshot";
+			},
+		};
+		f.reconnect.afterRestorationFailed(episode, REMOTE);
+		await f.advance(60_000);
+		expect(f.reconnect.status()?.state).toBe("expired");
+		const tried = r.count();
+		r.push({ result: "start_cancelled" });
+		expect(f.reconnect.keepTrying("tok-1")).toBe("reconnecting");
+		await f.flush();
+		expect(r.count()).toBe(tried + 1);
+		expect(f.reconnect.status()).toBeNull();
+		expect(f.calls).toContain("spend-restoration:snapshot");
+		expect(f.markers.armed).toBeUndefined();
 	});
 
 	test("a cancelled launch ends it quietly: no retry, no end state", async () => {

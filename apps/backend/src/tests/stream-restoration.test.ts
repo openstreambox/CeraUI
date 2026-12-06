@@ -29,6 +29,7 @@ import {
 	type ArmedStreamMarkerDeps,
 	clearArmedStreamMarker,
 	decideStreamRestoration,
+	holdArmedStreamMarker,
 	notePlannedShutdown,
 	noteStreamStopped,
 	RESTORATION_BOUND_MS,
@@ -359,6 +360,64 @@ describe("a refused restoration releases the adapter holders", () => {
 			}
 		},
 	);
+});
+
+describe("a launch the engine cancelled after its deadline", () => {
+	test("it is a cancellation: the attempt is spent quietly and no window retries it", async () => {
+		plant();
+		let reconnects = 0;
+		const published: RestorationRunOutcome[] = [];
+		const spies = [
+			spyOn(streaming, "validateConfig").mockResolvedValue({
+				pipeline: {} as never,
+				srtlaAddr: "203.0.113.1",
+				srtlaPort: 5000,
+				streamid: "constructed",
+			}),
+			spyOn(preparation, "prepareSrtlaIpAddresses").mockResolvedValue(
+				undefined as never,
+			),
+			spyOn(orchestrator, "startStreamSession").mockImplementation(
+				async (request) => {
+					// The session keeps the deadline's failure and says the engine
+					// had ended the Start by the time the launch settled.
+					request.onEngineCancelled?.();
+					return {
+						result: "failed",
+						attemptId: "restore",
+						failure: {
+							attemptId: "restore",
+							phase: "connect",
+							class: "start_timeout",
+							code: "start_attempt_deadline",
+							retriable: false,
+						},
+					};
+				},
+			),
+		];
+		try {
+			const outcome = await runStreamRestoration({
+				marker: markerDeps(),
+				runtimeState: async () => "idle",
+				lifecycleState: () => "idle",
+				awaitRecovery: async () => {},
+				reconnect: async () => {
+					reconnects++;
+					return true;
+				},
+				reconnectWindowOpen: () => false,
+				publish: (result) => published.push(result),
+				now: () => 1_000,
+			});
+			expect(outcome).toEqual({ result: "blocked", reason: "start_cancelled" });
+			expect(reconnects).toBe(0);
+			expect(published).toEqual([]);
+			expect(onDisk()?.attempt).toMatchObject({ outcome: "cancelled" });
+		} finally {
+			for (const spy of spies) spy.mockRestore();
+		}
+	});
 });
 
 describe("a restored stream keeps following network changes", () => {
@@ -1553,6 +1612,38 @@ describe("todo 22's retention slot is untouched by a restoration", () => {
 		});
 		await orchestrator.start({ origin: "restoration", launch: async () => {} });
 		expect(commits).toEqual(["committed"]);
+	});
+});
+
+describe("holdArmedStreamMarker", () => {
+	test("spends the marker armed when it was taken", () => {
+		plant();
+		const spend = holdArmedStreamMarker(markerDeps());
+		spend();
+		expect(onDisk()).toBeUndefined();
+	});
+
+	test("keeps a newer session's marker", () => {
+		plant();
+		const spend = holdArmedStreamMarker(markerDeps());
+		plant({ armedAt: 2_000 });
+		spend();
+		expect(onDisk()?.armedAt).toBe(2_000);
+	});
+
+	test("keeps a marker that already records its attempt", () => {
+		plant({
+			attempt: { outcome: "failed", at: 1, elapsedMs: 1, withinBound: true },
+		});
+		holdArmedStreamMarker(markerDeps())();
+		expect(onDisk()?.attempt).toMatchObject({ outcome: "failed" });
+	});
+
+	test("arms nothing when no marker was armed", () => {
+		const spend = holdArmedStreamMarker(markerDeps());
+		plant();
+		spend();
+		expect(onDisk()?.armedAt).toBe(1_000);
 	});
 });
 

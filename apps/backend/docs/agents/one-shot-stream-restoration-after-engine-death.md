@@ -143,10 +143,12 @@ rearms the marker with that same snapshot. The cause decides whether it opens:
 a capture or audio input gone, an unusable config, a refused preview mode, a modem
 switching mode or still replaying its recovery) keeps the one-shot failure notice,
 as does a launch refused as busy. A cancelled launch (a Stop, another Start, or the
-streaming engine's own `start_cancelled`) is no failure: the run spends the attempt
-as `cancelled`, publishes nothing, opens no window and returns `blocked`
-(`start_cancelled`). A window attempt that is cancelled ends the window quietly,
-without the end state. A later attempt failing for a local
+streaming engine's own `start_cancelled`, also when the launch deadline ran out
+first) is no failure: the run spends the attempt as `cancelled`, publishes nothing,
+opens no window and returns `blocked` (`start_cancelled`). A window attempt that is
+cancelled ends the window quietly, without the end state, and spends the marker the
+window would restore (the one it opened with, or the one Keep trying rearmed); a
+newer session's marker stays. A later attempt failing for a local
 cause ends an automatic window. The run's own attempt reports its failure as
 before; the window's attempts are quiet (no start-failure or retry notice). While
 any window is open, a run started by a heal or an engine loss stands down

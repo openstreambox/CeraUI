@@ -652,7 +652,8 @@ for an operator Stop after its last await, so a Stop is never overtaken. A resta
 cooldown. A restart whose Stop did not complete leaves that notice saying so. An
 operator Stop during the restart or the window leaves none, nor does an attempt whose
 Start was cancelled (a Stop, another Start, or the engine), which ends the window without
-retrying; the next committed session removes it. The backend
+retrying and spends the restoration marker of the stream the window held; the next
+committed session removes it. The backend
 publishes additive `status.stream_lifecycle` transitions and keeps legacy
 `is_streaming=false` until the engine confirms the stream. Boot/reconnect
 reconciliation adopts a stream that survived a backend process restart. A timeout,

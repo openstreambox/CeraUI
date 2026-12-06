@@ -23,8 +23,8 @@
  * snapshot comes from, WHEN a run is triggered, HOW the single restart attempt
  * is launched, and WHAT the operator is told about it.
  *
- * ONE-SHOT IS THE FEATURE, NOT A LIMITATION. Both outcomes — recovered and
- * failed — write a terminal attempted-state onto the marker before anything
+ * ONE-SHOT IS THE FEATURE, NOT A LIMITATION. Every outcome (recovered, failed,
+ * cancelled) writes a terminal attempted-state onto the marker before anything
  * else, so the answer to "what happens if the backend restarts again" is always
  * "nothing". The run itself never retries.
  *
@@ -37,9 +37,16 @@
  * one attempt seconds later usually meets the same outage. With reconnecting
  * switched off, the window's end state (with "Keep trying") stands at once.
  * A cause on the box itself (a capture or audio input gone, an unusable
- * config, a modem switching mode), and a launch refused as busy or cancelled,
- * keep the one-shot failure notice, as a connection restart does: waiting
- * for a link does not fix a cause on the box, so the streamer sees it at once.
+ * config, a modem switching mode), and a launch refused as busy, keep the
+ * one-shot failure notice, as a connection restart does: waiting for a link
+ * does not fix a cause on the box, so the streamer sees it at once.
+ *
+ * A CANCELLED LAUNCH IS NOT A FAILURE. A Stop, another Start or the streaming
+ * engine itself ended it (also when the launch deadline ran out first): the
+ * attempt is spent as `cancelled`, nothing is published and no window opens,
+ * since a retry would override whoever ended it. The reconnect window treats
+ * its own cancelled attempts the same way and spends the marker it would
+ * restore.
  *
  * WHILE A WINDOW IS OPEN, THE RUN STANDS DOWN. The window owns the retries, so
  * a run that a heal or an engine loss starts meanwhile launches nothing and
@@ -385,10 +392,15 @@ async function defaultLaunch(
 		await releaseUnownedHolders();
 		return { ok: false, reason: "start_cancelled" };
 	}
+	// The engine ended the launch after its deadline: still a cancellation here.
+	let engineCancelled = false;
 	const starting = startStreamSession({
 		origin: "restoration",
 		// Asked again at admission, after any wait for a link teardown.
 		stillWanted: current,
+		onEngineCancelled: () => {
+			engineCancelled = true;
+		},
 		...(options.quiet === true ? { quietTerminalFailure: true } : {}),
 		launch: async ({ attemptId, generation }) => {
 			// A refused attempt rolls link telemetry back, releasing the holders.
@@ -432,7 +444,7 @@ async function defaultLaunch(
 	// Busy means another session owns the holders.
 	if (result.result === "busy") return { ok: false, reason: "start_busy" };
 	await releaseUnownedHolders();
-	if (result.result === "cancelled")
+	if (result.result === "cancelled" || engineCancelled)
 		return { ok: false, reason: "start_cancelled" };
 	return {
 		ok: false,

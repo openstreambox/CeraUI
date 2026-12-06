@@ -51,7 +51,10 @@
   cannot be overtaken. The window never retries after a Stop. An attempt whose
   Start was cancelled (by a Stop, another Start, or the streaming engine itself)
   ends the window the same way, without the end state: nothing failed, and a
-  retry would override whoever ended it.
+  retry would override whoever ended it. It also spends restoration's marker
+  for the stream the window held (the one it opened with, or the one "Keep
+  trying" rearmed), so a later heal or engine loss does not start it either; a
+  newer session's marker stays.
 
   WHAT EVERY SURFACE SEES. While the window runs, `connection_restarting` stays
   up (the box is reconnecting, the receiver shows its BRB scene), and
@@ -142,6 +145,11 @@ export type StreamReconnectDeps = {
 	readonly disarmRestoration: () => void;
 	/** "Keep trying" asks for the stream again: restoration may bring it back. */
 	readonly rearmRestoration: () => void;
+	/**
+	 * Names restoration's marker armed now; the returned function spends that
+	 * marker, and keeps a newer one (holdArmedStreamMarker).
+	 */
+	readonly holdRestoration: () => () => void;
 	readonly log: (event: string, meta: Record<string, unknown>) => void;
 };
 
@@ -184,6 +192,8 @@ type Episode = {
 	readonly start: ReconnectStart;
 	readonly linkSources: () => readonly string[];
 	readonly rearm: () => void;
+	/** Spends the marker this window would restore: the one it opened with, or Keep trying's. */
+	spendRestoration: () => void;
 	/** Set when the window ran out: what was missing then. */
 	reason: StreamReconnectExpiry;
 	deadline: number;
@@ -310,8 +320,10 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 				}
 				if (CANCELLED_RESULTS.has(result)) {
 					// A Stop, another Start or the engine itself ended this Start:
-					// nothing failed, and nothing here may start it again.
+					// nothing failed, and nothing here may start it again, nor may a
+					// later restoration bring back the stream this window held.
 					deps.log("attempt cancelled", { attempt: ep.attempts, result });
+					ep.spendRestoration();
 					end(ep, "start cancelled");
 					return;
 				}
@@ -421,6 +433,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			start: restoration?.start ?? deps.start,
 			linkSources,
 			rearm: restoration?.rearm ?? deps.rearmRestoration,
+			spendRestoration: deps.holdRestoration(),
 			reason: "no_link",
 			deadline: deps.now(),
 			closing: false,
@@ -523,6 +536,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			if (expired) {
 				deps.clearExpired();
 				ep.rearm();
+				ep.spendRestoration = deps.holdRestoration();
 				ep.failures = 0;
 				ep.lastSources = new Set();
 				ep.nextAt = deps.now();
