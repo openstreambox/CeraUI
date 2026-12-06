@@ -12,6 +12,10 @@ import {
 import { call } from "@orpc/server";
 
 import { getConfig } from "../../modules/config.ts";
+import {
+	StreamStartFailure,
+	typedStartFailure,
+} from "../../modules/streaming/start-failure-taxonomy.ts";
 import { noteStreamSessionEngineStatus } from "../../modules/streaming/stream-session-orchestrator.ts";
 import { updateStatus } from "../../modules/streaming/streaming.ts";
 import type { AppWebSocket, RPCContext } from "../types.ts";
@@ -155,5 +159,155 @@ describe("streaming.start — in-flight re-entry guard (S5)", () => {
 		expect(engineStartSpy).toHaveBeenCalledTimes(2);
 		releaseStart();
 		await second;
+	});
+});
+
+describe("streaming.start with nothing publishing to the network input", () => {
+	const savedMockMode = process.env.MOCK_MODE;
+	const savedNodeEnv = process.env.NODE_ENV;
+	let priorPipeline: string | undefined;
+	const waited = mock(
+		async (): Promise<"rtmp" | "srt" | undefined> => undefined,
+	);
+	const removed = mock((_name: string) => {});
+
+	/** A launch the engine refuses the way it does when its input is empty. */
+	const refusedBy = (
+		phase: "start-rpc" | "connect",
+		cls: "engine_internal" | "start_invalid",
+	) =>
+		mock(
+			async (
+				_ws: unknown,
+				_input: unknown,
+				_generation: unknown,
+				attemptId: string,
+			) => {
+				throw new StreamStartFailure(
+					typedStartFailure(attemptId, phase, cls, -32603),
+				);
+			},
+		) as never;
+
+	beforeAll(() => {
+		delete process.env.MOCK_MODE;
+		process.env.NODE_ENV = "test";
+	});
+
+	afterAll(() => {
+		if (savedMockMode === undefined) delete process.env.MOCK_MODE;
+		else process.env.MOCK_MODE = savedMockMode;
+		if (savedNodeEnv === undefined) delete process.env.NODE_ENV;
+		else process.env.NODE_ENV = savedNodeEnv;
+	});
+
+	beforeEach(() => {
+		updateStatus(false);
+		priorPipeline = getConfig().pipeline;
+		getConfig().pipeline = undefined;
+		waited.mockReset();
+		waited.mockImplementation(async () => undefined);
+		removed.mockClear();
+	});
+
+	/** The engine reports idle, so the failed launch's cleanup can finish. */
+	const settle = async () => {
+		noteStreamSessionEngineStatus({
+			type: "status",
+			seq: 1,
+			state: "idle",
+			streaming: false,
+		});
+		await call(streamingStopProcedure, undefined, { context: makeContext() });
+	};
+
+	afterEach(async () => {
+		getConfig().pipeline = priorPipeline;
+		await settle();
+		setStreamingProcedureDepsForTest(null);
+	});
+
+	test("the Start is taken and waits for the camera; no failure notice stays", async () => {
+		waited.mockImplementation(async () => "rtmp");
+		setStreamingProcedureDepsForTest({
+			startStream: refusedBy("start-rpc", "engine_internal"),
+			waitForNetworkInput: waited,
+			removeNotice: removed,
+		});
+
+		const result = await call(
+			streamingStartProcedure,
+			{},
+			{ context: makeContext() },
+		);
+
+		expect(result).toMatchObject({
+			result: "waiting_for_input",
+			input: "rtmp",
+			success: true,
+			is_streaming: false,
+		});
+		expect(result).not.toHaveProperty("error");
+		expect(waited).toHaveBeenCalledTimes(1);
+		expect(removed.mock.calls).toEqual([["stream_start_failed"]]);
+	});
+
+	test("the failure stands when the input is not known to be empty", async () => {
+		setStreamingProcedureDepsForTest({
+			startStream: refusedBy("start-rpc", "engine_internal"),
+			waitForNetworkInput: waited,
+			removeNotice: removed,
+		});
+
+		const result = await call(
+			streamingStartProcedure,
+			{},
+			{ context: makeContext() },
+		);
+
+		expect(result).toMatchObject({ result: "failed", success: false });
+		expect(waited).toHaveBeenCalledTimes(1);
+		expect(removed).not.toHaveBeenCalled();
+	});
+
+	test("the failure stands when the check itself fails", async () => {
+		waited.mockImplementation(async () => {
+			throw new Error("journal unreadable");
+		});
+		setStreamingProcedureDepsForTest({
+			startStream: refusedBy("start-rpc", "engine_internal"),
+			waitForNetworkInput: waited,
+			removeNotice: removed,
+		});
+
+		const result = await call(
+			streamingStartProcedure,
+			{},
+			{ context: makeContext() },
+		);
+
+		expect(result).toMatchObject({ result: "failed", success: false });
+	});
+
+	test("another kind of failed Start never asks about the input", async () => {
+		waited.mockImplementation(async () => "rtmp");
+		for (const [phase, cls] of [
+			["start-rpc", "start_invalid"],
+			["connect", "engine_internal"],
+		] as const) {
+			setStreamingProcedureDepsForTest({
+				startStream: refusedBy(phase, cls),
+				waitForNetworkInput: waited,
+				removeNotice: removed,
+			});
+			const result = await call(
+				streamingStartProcedure,
+				{},
+				{ context: makeContext() },
+			);
+			expect(result).toMatchObject({ result: "failed", success: false });
+			await settle();
+		}
+		expect(waited).not.toHaveBeenCalled();
 	});
 });

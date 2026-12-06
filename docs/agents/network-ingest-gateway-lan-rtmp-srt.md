@@ -54,6 +54,53 @@ default probe is FAIL-SAFE (`isActive: () => false`) until `setGatewayProbe()` r
 rtmp/srt starts are blocked-by-default, never silently pass the gate. rtmp/srt stay VISIBLE
 in the pipeline registry at all times (disabled-with-reason house rule) — never filtered out.
 
+**Publisher watch and recovery** (`network/ingest-publisher.ts`,
+`streaming/network-input-recovery.ts`): the gateway's own log is the publisher signal.
+The image ships MediaMTX with `api: false`, and the engine holds the API's default
+loopback port, so the watch reads the unit's journal (`journalctl -u
+ceralive-rtmp-gateway.service -o json`, by cursor, 1.5 s timeout, 1 MiB cap) for
+`[path publish/live] stream is available and online`, `[RTMP|SRT] [conn …] is publishing
+to path 'publish/live'` and that connection's `closed` line; a gateway start or stop
+ends the publisher it had, and a failed read forgets the answer. Only whole lines in
+the gateway's own shape count, so text a client sends never reads as an event. A reader
+served from the path (`is reading from path`) shows a publisher the lines read do not
+date, and a reader turned away (`closed: no stream is available on path`) shows there
+is none; until one of these was read the answer is unknown, and nothing acts on unknown.
+
+The answer has three values on purpose. The engine's reader retries an empty path many
+times a second, and journald drops lines past the unit's rate limit. After journald's
+`Suppressed N messages from ceralive-rtmp-gateway.service` notice, or after more lines
+in 30 s than the watch trusts, a publisher's arrival or departure may be among the lost
+lines, so the watch answers unknown ("unsure") until a later line settles it: a turned
+away reader after the doubt shows the path empty, a publish or a served reader shows a
+publisher.
+
+The recovery reads the journal only while the network input's stream is stalled, for a
+minute after, or while the reconnect window names an input. With automatic reconnect on:
+
+- frames stand still, the leg on air is the network input (the engine's
+  `active_encode`, not the saved pick) and the publisher is known gone for 1 s: one
+  supervised Stop into the reconnect window, once per stream session. This ends the
+  reader's retries, which would otherwise fill the journal until the engine's 90 s
+  service watchdog;
+- the window, while the input is empty or unsure, starts the engine only when the
+  publisher returns and otherwise once every 30 s (one such probe costs one failed start
+  of about 5 s), and its status names the input when the log is sure;
+- a publisher that is back under a stream that still stands still (it returned before
+  the Stop) gets one supervised restart, at most once per session and not within 30 s of
+  the stream's start;
+- after a `no_input` end the publisher's return opens a new window, for up to 30 min;
+- a Start with nothing publishing fails in the engine once and then waits in the same
+  window (`streaming.start` answers `waiting_for_input`).
+
+With automatic reconnect off nothing is stopped or restarted and no text promises a
+return; the log is still read so the end state can name the input. A stream on another
+input, a stream whose frames advance, the test pattern and a capture leg on air are
+never touched. Stop ends the window at once, and a Start during it runs at once. The
+publisher signal sits behind one small interface (`IngestPublisherWatch`), so the
+gateway's API, a hook or its metrics can replace the journal later. A line shape
+MediaMTX changes leaves the old behaviour, not a wrong stop or restart.
+
 **Frontend card** (`apps/frontend/src/lib/components/custom/NetworkIngestSection.svelte`,
 mounted in `LiveView.svelte` directly after `SourceSection`): shows each protocol's LAN
 publish URL (copy button + QR via `generateDeviceAccessQr`), selects the matching pipeline

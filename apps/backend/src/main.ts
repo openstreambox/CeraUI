@@ -190,6 +190,7 @@ import {
 	broadcastLinkTelemetryIfChanged,
 	setMockLinkTelemetryProvider,
 } from "./modules/streaming/link-telemetry.ts";
+import { startNetworkInputRecovery } from "./modules/streaming/network-input-recovery.ts";
 import { getPipelineList } from "./modules/streaming/pipelines.ts";
 import { setMockPreviewEncoderRealizedProvider } from "./modules/streaming/preview-encoder-status.ts";
 import {
@@ -865,6 +866,16 @@ void refreshNetworkIngestInfo();
 setGatewayProbe(buildGatewayProbe());
 onHeartbeatTick(() => {
 	void refreshAndBroadcastNetworkIngest();
+});
+
+// A stream whose network input lost its camera or encoder waits in the
+// reconnect window and comes back when the camera does, instead of waiting for
+// the engine's watchdog (network-input-recovery.ts). Fire-and-forget: without
+// it the stream behaves as it did before, so a failed start is only logged.
+startNetworkInputRecovery().catch((error: unknown) => {
+	logger.warn("network input recovery did not start", {
+		error: error instanceof Error ? error.message : String(error),
+	});
 });
 
 // Telemetry recorder (spec §8.1): batch per-link samples and emit `telemetry`

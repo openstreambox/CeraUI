@@ -338,13 +338,23 @@ a full window even with the setting off:
   as during a restart. `live-reconnect-banner` replaces the restart band with
   "Reconnecting the stream · 1:24 left", counted down from the moment the
   status arrived, and "Keep trying", which gives another full window under a new
-  token. An attempt still running when the time is up may finish (the banner
+  token. While the stream reads the network input and nothing publishes to it
+  (`input: rtmp | srt` on the status), the body says "Trying again as soon as
+  video arrives on the RTMP input." instead of naming a network link. An attempt
+  still running when the time is up may finish (the banner
   shows 0:00 meanwhile). The header chip and the HUD say "Reconnecting". Never "not live" or "offline": the
   receiver shows its BRB scene meanwhile.
 - `expired` (`connection_restarting` false): nothing retries. The session is
   still held, without a summary, and the banner says what was missing ("no
-  network link came back", or the links were up but the stream did not start)
-  with "Keep trying" again; the persistent `connection_restart_failed` notice
+  network link came back", "no video is arriving on the RTMP input" when the
+  stream reads the network input and nothing publishes to it (`reason:
+  no_input`, with `input: rtmp | srt`), or the links were up but the stream did
+  not start) with "Keep trying" again. After `no_input` with `resumes: true`
+  the body says the stream starts again when the camera or encoder sends to the
+  input, and the device opens a new window when the publisher returns. Without
+  `resumes` (automatic reconnect off, or the wait ran out) it says that nothing
+  is retrying. A status that names no input gets the general text, never a
+  guessed input; the persistent `connection_restart_failed` notice
   offers the same `keep-reconnecting` command. The header chip says "Couldn't
   reconnect".
 - Stop stays in `live-bar` in both states and always wins: the device drops the
