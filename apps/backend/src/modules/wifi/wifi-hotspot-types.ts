@@ -174,7 +174,7 @@ export function hotspotBindingFields(
 
 /** Result of a hotspot start request. */
 export type HotspotStartResult =
-	| { success: true }
+	| { success: true; pending?: true; reason?: "steering-readiness-timeout" }
 	| {
 			success: false;
 			error:
@@ -218,6 +218,8 @@ export type HotspotStartPublication = {
 };
 
 export type HotspotActivationDeps = {
+	/** Client-zone steering the terminal Start waits for; absent means none. */
+	steering?: import("./wifi-hotspot-readiness.ts").HotspotSteeringDeps;
 	/** Present only for explicit user toggles; mode transitions and boot omit it. */
 	recordIntent?: WifiAdapterModeRecorder;
 	/** Current kernel proof; production never treats a failed legacy probe as absence. */
