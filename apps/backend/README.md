@@ -740,7 +740,13 @@ Stop someone asks for meanwhile does not settle on it: it waits for that flight,
 sends its own Stop and reports `stopped` only on the engine's idle reply, else
 `stop_failed`. It does so within its caller's original deadline: the engine request
 gets only what is left of it, and a Stop whose caller already has its
-`stop_timeout` is never sent.
+`stop_timeout` is never sent. That deadline belongs to that one Stop: a later Stop
+started from work it set off, such as a status listener, gets its own budget.
+
+A launch deadline that ends a Start the engine had already cancelled keeps its own
+failure code, `start_cleanup_timeout` included, but carries the cancellation, so no
+automatic caller (the reconnect window, restoration) starts again or raises a
+failure notice.
 
 ### Cellular activation
 

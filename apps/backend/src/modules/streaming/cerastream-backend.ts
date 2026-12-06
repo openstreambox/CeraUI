@@ -206,10 +206,11 @@ import {
 	ENGINE_STOP_REQUEST_DEADLINE_MS,
 	START_CAPABILITY_PREFLIGHT_DEADLINE_MS,
 } from "./start-lifecycle-timing.ts";
-import { currentStopRequestDeadline } from "./stop-request-deadline.ts";
+import { claimStopRequestDeadline } from "./stop-request-deadline.ts";
 import {
 	assertStreamLaunchOwnership,
 	currentStreamLaunchOwner,
+	noteStartCancelledByEngine,
 	registerLaunchRollback,
 } from "./stream-launch-ownership.ts";
 import type {
@@ -1235,6 +1236,10 @@ export class CerastreamBackend implements StreamingBackend {
 					(error) => {
 						// runPhase only classifies the error that wins the phase deadline.
 						engineCancelled = startCancelledByEngine(error);
+						// The launch deadline may answer before this launch settles (a
+						// rollback past the cleanup bound): it must know the engine's
+						// cancellation now, not when the rollback ends.
+						if (engineCancelled) noteStartCancelledByEngine();
 						// The launch deadline would Stop a dispatched legacy Start while the
 						// local rollback drains. After the engine's cancellation it owns no
 						// stream, so the deadline waits for that rollback instead.
@@ -1400,8 +1405,9 @@ export class CerastreamBackend implements StreamingBackend {
 		let stopClient: CerastreamClient | undefined;
 		let sessionClose: Promise<void> | undefined;
 		// A Stop that waited for other cleanup gets what is left of its caller's
-		// deadline, not a fresh request budget.
-		const caller = currentStopRequestDeadline();
+		// deadline, not a fresh request budget. Only this first Stop: one that
+		// something inside that Stop starts later is a request of its own.
+		const caller = claimStopRequestDeadline();
 		const requestDeadlineMs = Math.min(
 			ENGINE_STOP_REQUEST_DEADLINE_MS,
 			caller?.remainingMs() ?? ENGINE_STOP_REQUEST_DEADLINE_MS,
