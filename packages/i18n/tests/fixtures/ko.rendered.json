@@ -951,6 +951,7 @@
 	"network.view.telemetry": "링크 텔레메트리",
 	"network.view.telemetryLoading": "링크 텔레메트리 불러오는 중…",
 	"network.view.totalBandwidth": "총 대역폭",
+	"network.view.weight": "가중치",
 	"network.view.wifi": "WiFi",
 	"network.view.wiredDisableBody": "이 링크를 본딩 대상에서만 제외합니다. 인터페이스는 계속 연결되어 있어 기기 관리, SSH, LAN 접속은 그대로 동작합니다. 스트리밍 중이라면 사용 가능한 대역폭이 줄어듭니다.",
 	"network.view.wiredDisableTitle": "이더넷을 본딩에서 제외할까요?",
