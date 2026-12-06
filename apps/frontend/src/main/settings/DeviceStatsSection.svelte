@@ -509,10 +509,13 @@ const tiers = $derived(partitionSignals(signals));
 		<div class="grid grid-cols-2 gap-x-4 gap-y-3 p-4 sm:grid-cols-3 lg:grid-cols-4">
 			{#each tiers.primary as signal (signal.key)}
 				{const TileIcon = $derived(signal.icon)}
+				<!-- A full-width tile (CPU Frequency, Encoder) is a sub-section of its
+				     own: the same edge-to-edge rule as the Swap and Network rows below,
+				     with room above it. -->
 				<div
 					class={cn(
 						'min-w-0 space-y-1',
-						signal.fullWidth && 'col-span-2 sm:col-span-3 lg:col-span-4',
+						signal.fullWidth && 'border-border col-span-2 -mx-4 mt-1 border-t px-4 pt-4 sm:col-span-3 lg:col-span-4',
 					)}
 					data-testid={`device-stat-${signal.key}`}
 					data-tier="primary"
