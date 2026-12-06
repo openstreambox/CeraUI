@@ -1431,15 +1431,25 @@ marked (`network/wifi-carrier-lost.ts`, set by `network/wifi-carrier-watch.ts`
 when a station's kernel carrier stays down past the hold, bound to the netdev's
 ifindex), after the receiver's own selection, so a LAN receiver's subnet subset
 is judged as published. It drops a marked entry only while another entry of the
-same address family is carrying: not marked, carrier not down right now (both
-states bound to the netdev's ifindex), a fresh sender telemetry row with
-`carrying: true`, and not a CLAT translator row (write-time revalidation may
-still drop those). Otherwise it keeps the marked entries of that family rather
-than leave the sender without a usable connection. Each entry is judged once per
+same address family is registered with the receiver: not marked, carrier not
+down right now (both states bound to the netdev's ifindex), not a CLAT
+translator row (write-time revalidation may still drop those), its row in the
+sender's list for 2.5 s, and its own link (same interface and address) shown
+registered, not timed out and not stall-gated in a sender `stats` push received
+within the last 2.5 s (`streaming/sender-link-report.ts`). Media on the link is
+no input: an idle spare counts. Without a fresh push (stats-file poll only, a
+dropped subscription) nothing is known and nothing counts. A registered link
+whose path died upstream still reads registered until the sender's connection
+timeout (15 s); the rule cannot tell. Otherwise it keeps the marked entries of
+that family rather than leave the sender without a usable connection, and logs
+once what each other entry was missing. The netif poll is a separate path: an
+interface that is not RUNNING leaves the candidate set there, with no backup
+test. Each entry is judged once per
 publication; a survivor's carrier coming back republishes while a mark is held. A `launch` ignores marks, because no
 refresh would bring a link left out there back. Marks never touch membership,
 netif rows or toggles; a mark change republishes through
-`triggerNetworkInterfacesChange`. Coverage: `tests/wifi-carrier-loss-bond.test.ts`.
+`triggerNetworkInterfacesChange`. Coverage: `tests/wifi-carrier-loss-bond.test.ts`,
+`streaming/sender-link-report.test.ts`.
 
 **The supplicant tells a loss from a roam.** `network/wifi-supplicant-state.ts`
 reads wpa_supplicant's interface `State`, and the `DisconnectReason` signalled
