@@ -242,10 +242,12 @@ export function framesAdvancedBetween(
 
 /**
  * Start, keep or end the run of statuses that have a network leg on air and
- * name no incoming video. Only a status with the frame counter is judged:
- * without the counter the engine may be too old to name the codec at all, and
- * such a status leaves a run as it is. A status that names a codec, or has any
- * other leg or none on air, ends the run.
+ * name no incoming video. A status that names a codec ends the run, and so
+ * does one that names another kind of leg on air, with or without the frame
+ * counter. Beyond that only a status with the counter is judged: without it
+ * the engine may be too old to name the codec at all, and such a status
+ * leaves a run as it is. With the counter, a status that does not say a
+ * network leg is on air ends the run too.
  */
 function absentSince(
 	live: { framesEmitted?: number; incomingVideo?: true; onAirLeg?: string },
@@ -253,6 +255,8 @@ function absentSince(
 	now: number,
 ): number | undefined {
 	if (live.incomingVideo === true) return undefined;
+	if (live.onAirLeg !== undefined && live.onAirLeg !== "network")
+		return undefined;
 	if (live.framesEmitted === undefined) return previous;
 	if (live.onAirLeg !== "network") return undefined;
 	return previous ?? now;
