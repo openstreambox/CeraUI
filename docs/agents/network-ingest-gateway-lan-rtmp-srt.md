@@ -61,8 +61,14 @@ loopback port, so the watch reads the unit's journal (`journalctl -u
 ceralive-rtmp-gateway.service -o json`, by cursor, 1.5 s timeout, 1 MiB cap) for
 `[path publish/live] stream is available and online`, `[RTMP|SRT] [conn …] is publishing
 to path 'publish/live'` and that connection's `closed` line; a gateway start or stop
-ends the publisher it had, and a failed read forgets the answer. Only whole lines in
-the gateway's own shape count, so text a client sends never reads as an event. A reader
+ends the publisher it had, and a failed read forgets the answer. Only the gateway's own
+words count. MediaMTX repeats client text on its standard output (a refused SRT stream
+id), and journald makes a record of every line of it, so a stream id with a line break
+can put a record into the journal that looks like a gateway line. The watch therefore
+reads gateway lines only from records journald marks `_TRANSPORT=stdout`, journald's
+and systemd's own lines only from the others, and matches every gateway line whole
+against the shapes MediaMTX writes; after a record that is not one of them it leaves
+the records of the next second unread and counts them as lines lost. A reader
 served from the path (`is reading from path`) shows a publisher the lines read do not
 date, and a reader turned away (`closed: no stream is available on path`) shows there
 is none; until one of these was read the answer is unknown, and nothing acts on unknown.
@@ -72,8 +78,9 @@ times a second, and journald drops lines past the unit's rate limit. After journ
 `Suppressed N messages from ceralive-rtmp-gateway.service` notice, or after more lines
 in 30 s than the watch trusts, a publisher's arrival or departure may be among the lost
 lines, so the watch answers unknown ("unsure") until a later line settles it: a turned
-away reader after the doubt shows the path empty, a publish or a served reader shows a
-publisher.
+away reader after the doubt shows the path empty (also when the log had named a
+publisher, whose close may be among the lost lines), a publish or a served reader shows
+a publisher. "Later" is by the order the records were read in, not by their clock time.
 
 The recovery reads the journal only while the network input's stream is stalled, for a
 minute after, or while the reconnect window names an input. With automatic reconnect on:

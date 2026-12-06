@@ -20,9 +20,22 @@
   finds the path empty and retries many times a second gets the gateway there
   within seconds. So the watch counts the lines it reads: from FLOOD_LINES in
   FLOOD_WINDOW_MS on, and after every suppression notice, the log may have lost
-  lines, and the answer is unknown until a line read after that says where the
-  publisher is. "Gone" needs a line from after the doubt; "there" may come from
-  a line read during it, because that line itself was not lost.
+  lines, and the answer is unknown until a line after that says where the
+  publisher is. Lines are ordered by the place they were read at, not by their
+  clock time, so two of the same millisecond still have a before and an after.
+  After such a doubt a reader turned away also ends a publisher the log had
+  named: the close of that publisher may be among the lines lost.
+
+  ONLY THE GATEWAY'S OWN WORDS COUNT. The gateway repeats text a client sent
+  (an SRT stream id it refuses, say) on its standard output, and journald makes
+  one record of every line of it. A stream id with a line break in it therefore
+  becomes a record of its own, which can look exactly like a line the gateway
+  wrote. So a gateway line is read only from a record that came from the
+  unit's standard output, journald's and systemd's own lines only from records
+  that did not, and every gateway line is matched whole against the shapes the
+  gateway writes. A record that is not one of those shapes may end in client
+  text, so the records of the next QUARANTINE_MS are not read at all and count
+  as lines lost.
 
   The image ships the gateway with its HTTP API off (`api: false`), and the
   engine already listens on the API's default loopback port, so the log is the
@@ -60,31 +73,39 @@ export type GatewayLogEvent =
 	/** journald says it dropped lines of the gateway's: the log has holes. */
 	| { readonly kind: "suppressed" };
 
-// Every pattern matches a whole line from its start. A client chooses text the
-// gateway repeats after "closed: " (an SRT stream id it refuses, say), and a
-// pattern that matched anywhere in the line would read that text as an event.
+// Every pattern matches a whole line, from its start to its end, and leaves no
+// room for text a client chose: see ONLY THE GATEWAY'S OWN WORDS COUNT above.
 const PATH = RTMP_INGEST_PATH.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
-const STAMP = "^\\d{4}/\\d\\d/\\d\\d \\d\\d:\\d\\d:\\d\\d INF ";
+const DATE = "^\\d{4}/\\d\\d/\\d\\d \\d\\d:\\d\\d:\\d\\d ";
+const STAMP = `${DATE}INF `;
 // The peer's address: `192.0.2.1:5000`, or `[2001:db8::1]:5000`.
-const CONN = "\\[conn (\\[[0-9A-Fa-f:.%]+\\]:\\d+|[^\\]\\s]+)\\]";
+const ADDR = "(?:\\[[0-9A-Za-z:.%_-]+\\]:\\d+|\\d+\\.\\d+\\.\\d+\\.\\d+:\\d+)";
+const CONN = `\\[conn (${ADDR})\\]`;
+// The gateway's own list of what a stream carries: `2 tracks (H264, Opus)`.
+const TRACKS = "\\d+ tracks? \\([A-Za-z0-9 .,/_+-]+\\)";
 const PUBLISHING_RE = new RegExp(
-	`${STAMP}\\[(RTMP|SRT)\\] ${CONN} is publishing to path '${PATH}'(?:, .*)?$`,
+	`${STAMP}\\[(RTMP|SRT)\\] ${CONN} is publishing to path '${PATH}'(?:, ${TRACKS})?$`,
 );
 const CLOSED_RE = new RegExp(
 	`${STAMP}\\[(?:RTMP|SRT)\\] ${CONN} closed: (.*)$`,
 );
 const NO_STREAM = `no stream is available on path '${RTMP_INGEST_PATH}'`;
+// The reasons the gateway gives for a close that hold no text of a client's:
+// its own two words, and the operating system's error for a broken connection.
+const CLOSE_REASON_RE = new RegExp(
+	`^(?:EOF|terminated|(?:read|write) (?:tcp|udp)[46]? ${ADDR}->${ADDR}: [a-z/ :]+)$`,
+);
 const READING_RE = new RegExp(
-	`${STAMP}\\[(?:RTMP|SRT)\\] ${CONN} is reading from path '${PATH}'(?:, .*)?$`,
+	`${STAMP}\\[(?:RTMP|SRT)\\] ${CONN} is reading from path '${PATH}'(?:, ${TRACKS})?$`,
 );
 const AVAILABLE_RE = new RegExp(
-	`${STAMP}\\[path ${PATH}\\] stream is available(?: and online)?(?:, .*)?$`,
+	`${STAMP}\\[path ${PATH}\\] stream is available(?: and online)?(?:, ${TRACKS})?$`,
 );
 const REPLACED_RE = new RegExp(
 	`${STAMP}\\[path ${PATH}\\] closing existing publisher$`,
 );
 // The gateway's start banner, and systemd's own lines for the unit.
-const GATEWAY_START_RE = new RegExp(`${STAMP}MediaMTX v\\d`);
+const GATEWAY_START_RE = new RegExp(`${STAMP}MediaMTX v\\d[0-9A-Za-z.+-]*$`);
 const UNIT = RTMP_GATEWAY_UNIT.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
 const UNIT_STOP_RE = new RegExp(
 	`^(?:Stopping|Stopped|Started) ${UNIT}(?: - .*)?\\.$|^${UNIT}: (?:Main process exited|Failed with result)\\b`,
@@ -93,31 +114,85 @@ const UNIT_STOP_RE = new RegExp(
 // journald's own notice, logged for the unit after it dropped lines.
 const SUPPRESSED_RE = new RegExp(`^Suppressed \\d+ messages? from ${UNIT}$`);
 
-/** One gateway log line, or `undefined` for a line that changes nothing. */
-export function parseGatewayLogLine(
+// Lines that say nothing about the publisher and are all the gateway's own: a
+// connection opening, a track it does not relay, and what it logs as it starts.
+const PLAIN_RES = [
+	new RegExp(`${STAMP}\\[(?:RTMP|SRT)\\] ${CONN} opened$`),
+	new RegExp(
+		`${DATE}WAR \\[(?:RTMP|SRT)\\] ${CONN} skipping track \\d+ \\([A-Za-z0-9 .,/_+-]+\\)$`,
+	),
+	new RegExp(`${STAMP}configuration loaded from [\\w./-]+$`),
+	new RegExp(
+		`${STAMP}\\[[A-Za-z]+\\] listener opened on [0-9A-Za-z:.,()/\\[\\] -]+$`,
+	),
+];
+
+export type GatewayLogLine = {
+	/** What the line says about the publisher, if anything. */
+	readonly event?: GatewayLogEvent;
+	/**
+	 * The whole line is the gateway's (or journald's, or systemd's) own. One
+	 * that is not may end in text a client sent, and so may the records after it.
+	 */
+	readonly whole: boolean;
+};
+
+/**
+ * One journal record of the gateway unit. `stdout` says where it came from:
+ * the gateway's standard output, or journald and systemd themselves.
+ */
+export function readGatewayLogLine(
 	message: string,
-): GatewayLogEvent | undefined {
+	stdout: boolean,
+): GatewayLogLine {
+	if (!stdout) {
+		// Nothing a client sends reaches these records.
+		if (UNIT_STOP_RE.test(message))
+			return { event: { kind: "gateway_restarted" }, whole: true };
+		if (SUPPRESSED_RE.test(message))
+			return { event: { kind: "suppressed" }, whole: true };
+		return { whole: true };
+	}
 	const publishing = PUBLISHING_RE.exec(message);
 	if (publishing) {
 		return {
-			kind: "publishing",
-			protocol: publishing[1] === "SRT" ? "srt" : "rtmp",
-			conn: publishing[2] ?? "",
+			event: {
+				kind: "publishing",
+				protocol: publishing[1] === "SRT" ? "srt" : "rtmp",
+				conn: publishing[2] ?? "",
+			},
+			whole: true,
 		};
 	}
-	if (AVAILABLE_RE.test(message)) return { kind: "available" };
-	if (REPLACED_RE.test(message)) return { kind: "replaced" };
-	if (READING_RE.test(message)) return { kind: "reading" };
+	if (AVAILABLE_RE.test(message))
+		return { event: { kind: "available" }, whole: true };
+	if (REPLACED_RE.test(message))
+		return { event: { kind: "replaced" }, whole: true };
+	if (READING_RE.test(message))
+		return { event: { kind: "reading" }, whole: true };
 	const closed = CLOSED_RE.exec(message);
 	if (closed) {
-		return closed[2] === NO_STREAM
-			? { kind: "no_stream" }
-			: { kind: "closed", conn: closed[1] ?? "" };
+		const reason = closed[2] ?? "";
+		if (reason === NO_STREAM)
+			return { event: { kind: "no_stream" }, whole: true };
+		// The start of the line is the gateway's, so the close is real whatever
+		// reason follows; a reason it does not know may be a client's text.
+		return {
+			event: { kind: "closed", conn: closed[1] ?? "" },
+			whole: CLOSE_REASON_RE.test(reason),
+		};
 	}
-	if (GATEWAY_START_RE.test(message) || UNIT_STOP_RE.test(message))
-		return { kind: "gateway_restarted" };
-	if (SUPPRESSED_RE.test(message)) return { kind: "suppressed" };
-	return undefined;
+	if (GATEWAY_START_RE.test(message))
+		return { event: { kind: "gateway_restarted" }, whole: true };
+	return { whole: PLAIN_RES.some((re) => re.test(message)) };
+}
+
+/** The event of one record, or `undefined` for one that changes nothing. */
+export function parseGatewayLogLine(
+	message: string,
+	stdout = true,
+): GatewayLogEvent | undefined {
+	return readGatewayLogLine(message, stdout).event;
 }
 
 /** What the watch knows about the publisher. */
@@ -154,11 +229,15 @@ type State = {
 /** How long after "closing existing publisher" a close is still the old one's. */
 export const REPLACED_CLOSE_MS = 5_000;
 
-/** Applies one event at wall-clock `at` (ms). */
+/**
+ * Applies one event at wall-clock `at` (ms). `lostSince` says the log may have
+ * lost lines since it last showed the publisher there.
+ */
 export function applyGatewayLogEvent(
 	state: State,
 	event: GatewayLogEvent,
 	at: number,
+	lostSince = false,
 ): void {
 	switch (event.kind) {
 		case "publishing":
@@ -213,8 +292,10 @@ export function applyGatewayLogEvent(
 		}
 		case "no_stream":
 			// Only the publisher's own close ends a publisher the log named: a
-			// reader turned away in the same instant can be logged after it.
-			if (!(state.present === true && state.conn !== undefined)) gone(state);
+			// reader turned away in the same instant can be logged after it. Not
+			// when that close may be among lines the log lost.
+			if (lostSince || !(state.present === true && state.conn !== undefined))
+				gone(state);
 			return;
 		case "gateway_restarted":
 			gone(state);
@@ -239,6 +320,8 @@ export type JournalEntry = {
 	readonly cursor: string;
 	/** Wall-clock ms. */
 	readonly at: number;
+	/** Written by the gateway to its standard output, not by journald or systemd. */
+	readonly stdout: boolean;
 };
 
 export type IngestPublisherWatchDeps = {
@@ -259,6 +342,11 @@ export const FLOOD_LINES = 1_500;
 export const FLOOD_WINDOW_MS = 30_000;
 /** How many lines of this boot a fresh watch reads: enough to see a flood. */
 export const SEED_LINES = FLOOD_LINES + 100;
+/**
+ * After a record that is not wholly the gateway's, how long the records that
+ * follow are left unread. The lines of one write reach the journal together.
+ */
+export const QUARANTINE_MS = 1_000;
 export const READ_TIMEOUT_MS = 1_500;
 export const READ_MAX_BYTES = 1024 * 1024;
 
@@ -276,11 +364,17 @@ export function createIngestPublisherWatch(deps: IngestPublisherWatchDeps) {
 	let reading: Promise<void> | undefined;
 	/** When the gateway's recent lines were logged, for the flood count. */
 	let recent: number[] = [];
-	/** Lines logged after this may be missing; `-Infinity` when none are. */
-	let doubtAt = Number.NEGATIVE_INFINITY;
+	let recentFrom = 0;
+	/** The place of the record being read: one more for every record. */
+	let seq = 0;
+	/** Records up to this place may have lines missing among them. */
+	let doubtSeq = Number.NEGATIVE_INFINITY;
 	/** The last line that said a publisher is there, and that none is. */
-	let thereAt: number | undefined;
-	let goneAt: number | undefined;
+	let thereSeq: number | undefined;
+	let goneSeq: number | undefined;
+	/** When the last record was logged that was not wholly the gateway's. */
+	let strangeAt: number | undefined;
+	let unread = 0;
 	let doubted = false;
 
 	const forget = () => {
@@ -292,22 +386,46 @@ export function createIngestPublisherWatch(deps: IngestPublisherWatchDeps) {
 		state.since = undefined;
 		state.replaced = undefined;
 		recent = [];
-		doubtAt = Number.NEGATIVE_INFINITY;
-		thereAt = undefined;
-		goneAt = undefined;
+		recentFrom = 0;
+		seq = 0;
+		doubtSeq = Number.NEGATIVE_INFINITY;
+		thereSeq = undefined;
+		goneSeq = undefined;
+		strangeAt = undefined;
+		unread = 0;
 		doubted = false;
 	};
 
-	/** Does the log, as far as it can be trusted, say where the publisher is? */
+	/**
+	 * Does the log, as far as it can be trusted, say where the publisher is?
+	 * "There" may be the very line a flood was noticed at, because that line
+	 * itself was read; "gone" needs a line after the doubt.
+	 */
 	const known = (): boolean =>
 		state.present === true
-			? thereAt !== undefined && thereAt >= doubtAt
+			? thereSeq !== undefined && thereSeq >= doubtSeq
 			: state.present === false
-				? goneAt !== undefined && goneAt > doubtAt
+				? goneSeq !== undefined && goneSeq > doubtSeq
 				: false;
+
+	/** Counts one line; true from FLOOD_LINES in FLOOD_WINDOW_MS on. */
+	const flooding = (at: number): boolean => {
+		recent.push(at);
+		while (
+			recentFrom < recent.length &&
+			(recent[recentFrom] ?? at) <= at - FLOOD_WINDOW_MS
+		)
+			recentFrom++;
+		if (recentFrom > 4 * FLOOD_LINES) {
+			recent = recent.slice(recentFrom);
+			recentFrom = 0;
+		}
+		return recent.length - recentFrom >= FLOOD_LINES;
+	};
 
 	const readOnce = async () => {
 		let entries: JournalEntry[];
+		const tail = cursor === undefined;
 		try {
 			entries = await deps.read(cursor);
 		} catch (error) {
@@ -317,40 +435,61 @@ export function createIngestPublisherWatch(deps: IngestPublisherWatchDeps) {
 			return;
 		}
 		const before = known() ? state.present : undefined;
+		// A tail cut off by its length can begin in the middle of what one write
+		// logged: its first record is not known to be the start of a line.
+		if (tail && entries.length >= SEED_LINES) strangeAt = entries[0]?.at;
 		for (const entry of entries) {
-			recent.push(entry.at);
-			const event = parseGatewayLogLine(entry.message);
-			if (event?.kind === "suppressed") {
-				doubtAt = Math.max(doubtAt, entry.at);
-			} else if (event !== undefined) {
-				const was = state.present;
-				const since = state.since;
-				applyGatewayLogEvent(state, event, entry.at);
-				// Only a line that says where the publisher is dates the answer.
-				if (state.present === true) {
-					if (
-						event.kind === "publishing" ||
-						event.kind === "available" ||
-						event.kind === "reading"
-					)
-						thereAt = entry.at;
-				} else if (
-					state.present === false &&
-					(was !== false || since !== state.since || event.kind === "no_stream")
-				)
-					goneAt = entry.at;
-			}
+			seq++;
 			cursor = entry.cursor;
-		}
-		const last = entries.at(-1)?.at;
-		if (last !== undefined) {
-			recent = recent.filter((at) => at > last - FLOOD_WINDOW_MS);
-			if (recent.length >= FLOOD_LINES) doubtAt = Math.max(doubtAt, last);
+			if (flooding(entry.at)) doubtSeq = seq;
+			const line = readGatewayLogLine(entry.message, entry.stdout);
+			if (entry.stdout) {
+				const held =
+					strangeAt !== undefined &&
+					Math.abs(entry.at - strangeAt) <= QUARANTINE_MS;
+				if (!line.whole) strangeAt = entry.at;
+				if (held) {
+					// It may be a client's text: not read, and so a line lost.
+					doubtSeq = seq;
+					unread++;
+					continue;
+				}
+			}
+			const event = line.event;
+			if (event === undefined) continue;
+			if (event.kind === "suppressed") {
+				doubtSeq = seq;
+				continue;
+			}
+			const was = state.present;
+			const since = state.since;
+			applyGatewayLogEvent(
+				state,
+				event,
+				entry.at,
+				doubtSeq > (thereSeq ?? Number.NEGATIVE_INFINITY),
+			);
+			// Only a line that says where the publisher is dates the answer.
+			if (state.present === true) {
+				if (
+					event.kind === "publishing" ||
+					event.kind === "available" ||
+					event.kind === "reading"
+				)
+					thereSeq = seq;
+			} else if (
+				state.present === false &&
+				(was !== false || since !== state.since || event.kind === "no_stream")
+			)
+				goneSeq = seq;
 		}
 		const after = known() ? state.present : undefined;
-		const doubt = Number.isFinite(doubtAt) && !known();
+		const doubt = Number.isFinite(doubtSeq) && !known();
 		if (seeded && doubt && !doubted)
-			deps.log?.("gateway log may have lost lines", { lines: recent.length });
+			deps.log?.("gateway log may have lost lines", {
+				lines: recent.length - recentFrom,
+				unread,
+			});
 		doubted = doubt;
 		if (seeded && before !== after && after !== undefined)
 			deps.log?.(after ? "publisher back" : "publisher gone", {
@@ -372,7 +511,7 @@ export function createIngestPublisherWatch(deps: IngestPublisherWatchDeps) {
 			if (!known())
 				return {
 					present: undefined,
-					...(Number.isFinite(doubtAt) ? { lossy: true as const } : {}),
+					...(Number.isFinite(doubtSeq) ? { lossy: true as const } : {}),
 				};
 			return {
 				present: state.present,
@@ -409,6 +548,8 @@ export function parseJournalJson(text: string): JournalEntry[] {
 			// Binary messages come as byte arrays: nothing this module reads.
 			message: typeof message === "string" ? message : "",
 			at: Number.isFinite(realtime) ? Math.floor(realtime / 1000) : 0,
+			// journald names where every record came from, and a client cannot.
+			stdout: record._TRANSPORT === "stdout",
 		});
 	}
 	return entries;
@@ -431,7 +572,7 @@ export async function readGatewayJournal(
 			...where,
 			"-o",
 			"json",
-			"--output-fields=MESSAGE",
+			"--output-fields=MESSAGE,_TRANSPORT",
 			"--no-pager",
 		],
 		{ timeout: READ_TIMEOUT_MS, maxBuffer: READ_MAX_BYTES, quiet: true },

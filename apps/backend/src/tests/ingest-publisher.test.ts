@@ -7,7 +7,10 @@ import {
 	type JournalEntry,
 	parseGatewayLogLine,
 	parseJournalJson,
+	QUARANTINE_MS,
 	readGatewayJournal,
+	readGatewayLogLine,
+	SEED_LINES,
 } from "../modules/network/ingest-publisher.ts";
 
 // The shapes MediaMTX v1.19.2 logs on the device, with documentation addresses.
@@ -73,15 +76,15 @@ describe("parseGatewayLogLine", () => {
 		expect(parseGatewayLogLine(L.banner)).toEqual({
 			kind: "gateway_restarted",
 		});
-		expect(parseGatewayLogLine(L.unitStopped)).toEqual({
+		expect(parseGatewayLogLine(L.unitStopped, false)).toEqual({
 			kind: "gateway_restarted",
 		});
-		expect(parseGatewayLogLine(L.unitFailed)).toEqual({
+		expect(parseGatewayLogLine(L.unitFailed, false)).toEqual({
 			kind: "gateway_restarted",
 		});
 		// Another unit's lines are not the gateway's.
 		expect(
-			parseGatewayLogLine("Stopped cerastream.service - Stream engine."),
+			parseGatewayLogLine("Stopped cerastream.service - Stream engine.", false),
 		).toBeUndefined();
 	});
 
@@ -99,9 +102,14 @@ describe("parseGatewayLogLine", () => {
 			kind: "closed",
 			conn: "[2001:db8::32]:42816",
 		});
-		expect(parseGatewayLogLine(L.suppressed)).toEqual({ kind: "suppressed" });
+		expect(parseGatewayLogLine(L.suppressed, false)).toEqual({
+			kind: "suppressed",
+		});
 		expect(
-			parseGatewayLogLine("Suppressed 12 messages from cerastream.service"),
+			parseGatewayLogLine(
+				"Suppressed 12 messages from cerastream.service",
+				false,
+			),
 		).toBeUndefined();
 	});
 
@@ -124,6 +132,64 @@ describe("parseGatewayLogLine", () => {
 		expect(parseGatewayLogLine(L.publishing.slice(24))).toBeUndefined();
 	});
 
+	test("where a record came from decides what it may say", () => {
+		// The gateway's lines only from its standard output.
+		for (const line of [L.publishing, L.available, L.publisherEof, L.banner])
+			expect(parseGatewayLogLine(line, false)).toBeUndefined();
+		// journald's and systemd's only from themselves: on the gateway's
+		// standard output they are text like any other.
+		for (const line of [L.suppressed, L.unitStopped, L.unitFailed]) {
+			expect(parseGatewayLogLine(line, true)).toBeUndefined();
+			expect(readGatewayLogLine(line, true).whole).toBe(false);
+		}
+	});
+
+	test("knows which lines are the gateway's own from start to end", () => {
+		for (const line of [
+			L.opened,
+			L.available,
+			L.availableAlways,
+			L.publishing,
+			L.srtPublishing,
+			L.ipv6Publishing,
+			L.reading,
+			L.readerNoStream,
+			L.readerClosed,
+			L.publisherEof,
+			L.publisherTimeout,
+			L.ipv6Closed,
+			L.replaced,
+			L.banner,
+			`2026/12/06 14:02:45 WAR [RTMP] [conn ${PUBLISHER}] skipping track 1 (H265)`,
+			`2026/12/06 14:03:50 INF [RTMP] [conn 127.0.0.1:47976] closed: write tcp 127.0.0.1:1935->127.0.0.1:47976: write: broken pipe`,
+			"2026/12/06 13:00:00 INF configuration loaded from /etc/ceralive/mediamtx.yml",
+			"2026/12/06 13:00:00 INF [RTMP] listener opened on :1935",
+			"2026/12/06 13:00:00 INF [SRT] listener opened on :8890 (UDP)",
+		])
+			expect([line, readGatewayLogLine(line, true).whole]).toEqual([
+				line,
+				true,
+			]);
+		// A close for a reason the gateway took from the client is still a close,
+		// but not a line that is all the gateway's.
+		const refused =
+			"2026/12/06 15:00:00 INF [SRT] [conn 192.0.2.9:4000] closed: invalid stream ID 'x";
+		expect(readGatewayLogLine(refused, true)).toEqual({
+			event: { kind: "closed", conn: "192.0.2.9:4000" },
+			whole: false,
+		});
+		for (const line of [
+			"anything else",
+			`${L.publishing}, as the client says`,
+			`${L.reading.slice(0, L.reading.indexOf(","))}, 1 track (H264) and more`,
+			"2026/12/06 13:00:00 ERR something broke",
+		])
+			expect([line, readGatewayLogLine(line, true).whole]).toEqual([
+				line,
+				false,
+			]);
+	});
+
 	test("a reader is not a publisher, and other lines change nothing", () => {
 		expect(parseGatewayLogLine(L.reading)).toEqual({ kind: "reading" });
 		expect(parseGatewayLogLine(L.opened)).toBeUndefined();
@@ -142,6 +208,14 @@ describe("parseGatewayLogLine", () => {
 	});
 });
 
+/** The gateway's lines carry its date stamp; journald's and systemd's do not. */
+const entry = (message: string, cursor: string, at: number): JournalEntry => ({
+	message,
+	cursor,
+	at,
+	stdout: /^\d{4}\//.test(message),
+});
+
 function journal() {
 	let next = 0;
 	let pending: JournalEntry[] = [];
@@ -152,9 +226,9 @@ function journal() {
 		reads,
 		push: (...messages: string[]) => {
 			for (const message of messages) {
-				const entry = { message, cursor: `c${++next}`, at: 1_000 * next };
-				pending.push(entry);
-				all.push(entry);
+				const e = entry(message, `c${++next}`, 1_000 * next);
+				pending.push(e);
+				all.push(e);
 			}
 		},
 		/** The next read returns everything again, as a read from the tail does. */
@@ -165,16 +239,24 @@ function journal() {
 		burst: (message: string, count: number, from: number, to: number) => {
 			for (let i = 0; i < count; i++) {
 				const at = Math.round(from + ((to - from) * i) / count);
-				const entry = { message, cursor: `c${++next}`, at };
-				pending.push(entry);
-				all.push(entry);
+				const e = entry(message, `c${++next}`, at);
+				pending.push(e);
+				all.push(e);
 			}
 		},
 		at: (at: number, ...messages: string[]) => {
 			for (const message of messages) {
-				const entry = { message, cursor: `c${++next}`, at };
-				pending.push(entry);
-				all.push(entry);
+				const e = entry(message, `c${++next}`, at);
+				pending.push(e);
+				all.push(e);
+			}
+		},
+		/** A record on the gateway's standard output, whatever it looks like. */
+		stdout: (at: number, ...messages: string[]) => {
+			for (const message of messages) {
+				const e = { ...entry(message, `c${++next}`, at), stdout: true };
+				pending.push(e);
+				all.push(e);
 			}
 		},
 		fail: (on: boolean) => {
@@ -399,6 +481,45 @@ describe("a log that may have lost lines", () => {
 		expect(watch.publisher().present).toBe(false);
 	});
 
+	test("a publisher and journald's notice in the same millisecond: the later one decides", async () => {
+		const j = journal();
+		const watch = createIngestPublisherWatch({ read: j.read });
+		// The publisher is logged, and the notice after it, with one clock time:
+		// its close may be among the lines dropped.
+		j.at(1_000, L.available, L.publishing, L.suppressed);
+		await watch.poll();
+		expect(watch.publisher()).toEqual({ present: undefined, lossy: true });
+		// The other way round the publisher was read after the notice.
+		const k = journal();
+		const other = createIngestPublisherWatch({ read: k.read });
+		k.at(1_000, L.suppressed, L.available, L.publishing);
+		await other.poll();
+		expect(other.publisher().present).toBe(true);
+	});
+
+	test("after lost lines a reader turned away ends the publisher the log had named", async () => {
+		const j = journal();
+		const watch = createIngestPublisherWatch({ read: j.read });
+		j.at(1_000, L.available, L.publishing);
+		await watch.poll();
+		expect(watch.publisher().present).toBe(true);
+		// The publisher's close was among the lines journald dropped.
+		j.at(32_000, L.suppressed);
+		await watch.poll();
+		expect(watch.publisher()).toEqual({ present: undefined, lossy: true });
+		j.at(40_000, L.opened, L.readerNoStream);
+		await watch.poll();
+		expect(watch.publisher().present).toBe(false);
+		// And its return is a new session.
+		j.at(50_000, L.available, L.publishing);
+		await watch.poll();
+		expect(watch.publisher()).toEqual({
+			present: true,
+			protocol: "rtmp",
+			since: 50_000,
+		});
+	});
+
 	test("a flood seen only in the tail of the log counts too", async () => {
 		const j = journal();
 		const watch = createIngestPublisherWatch({ read: j.read });
@@ -412,6 +533,99 @@ describe("a log that may have lost lines", () => {
 	});
 });
 
+describe("text a client sent to the gateway's log", () => {
+	// A stream id with line breaks in it: the gateway repeats it after
+	// "closed: invalid stream ID '", and journald makes a record of every line.
+	const refusedHead =
+		"2026/12/06 15:00:00 INF [SRT] [conn 192.0.2.9:4000] closed: invalid stream ID 'x";
+	const tail = "': invalid value";
+
+	test("a line made to look like a publisher is not read", async () => {
+		const j = journal();
+		const watch = createIngestPublisherWatch({ read: j.read });
+		j.at(1_000, L.available, L.publishing);
+		j.at(2_000, L.publisherEof);
+		await watch.poll();
+		expect(watch.publisher().present).toBe(false);
+		j.stdout(60_000, refusedHead, L.available, L.srtPublishing, tail);
+		await watch.poll();
+		// Not there; and what was left unread counts as lines lost.
+		expect(watch.publisher()).toEqual({ present: undefined, lossy: true });
+		j.at(90_000, L.opened, L.readerNoStream);
+		await watch.poll();
+		expect(watch.publisher().present).toBe(false);
+	});
+
+	test("a line made to look like the publisher leaving is not read", async () => {
+		const j = journal();
+		const watch = createIngestPublisherWatch({ read: j.read });
+		j.at(1_000, L.available, L.publishing);
+		await watch.poll();
+		for (const forged of [
+			L.publisherEof,
+			L.readerNoStream,
+			L.banner,
+			L.replaced,
+			L.suppressed,
+			L.unitStopped,
+		]) {
+			j.stdout(60_000, refusedHead, forged, tail);
+			await watch.poll();
+			expect([forged, watch.publisher().present]).toEqual([forged, undefined]);
+		}
+		// The publisher's own lines after that are read again.
+		j.at(90_000, L.reading);
+		await watch.poll();
+		expect(watch.publisher()).toEqual({
+			present: true,
+			protocol: "rtmp",
+			since: 1_000,
+		});
+		j.at(95_000, L.publisherEof);
+		await watch.poll();
+		expect(watch.publisher().present).toBe(false);
+	});
+
+	test("the lines of one write are left unread across two reads", async () => {
+		const j = journal();
+		const watch = createIngestPublisherWatch({ read: j.read });
+		j.at(1_000, L.available, L.publishing);
+		j.at(2_000, L.publisherEof);
+		j.stdout(60_000, refusedHead);
+		await watch.poll();
+		expect(watch.publisher().present).toBe(false);
+		j.stdout(60_000 + QUARANTINE_MS, L.available, L.srtPublishing);
+		await watch.poll();
+		expect(watch.publisher().present).toBeUndefined();
+	});
+
+	test("a line the watch does not know costs nothing by itself", async () => {
+		const j = journal();
+		const watch = createIngestPublisherWatch({ read: j.read });
+		j.at(1_000, L.available, L.publishing);
+		j.stdout(30_000, "2026/12/06 14:10:00 WAR something new");
+		j.at(30_000 + QUARANTINE_MS + 1, L.publisherEof);
+		await watch.poll();
+		expect(watch.publisher()).toEqual({ present: false, protocol: "rtmp" });
+	});
+
+	test("a tail cut off by its length may begin inside one write", async () => {
+		const j = journal();
+		const watch = createIngestPublisherWatch({ read: j.read });
+		j.stdout(1_000, L.available, L.srtPublishing);
+		j.burst(L.opened, SEED_LINES - 2, 5_000, 3_600_000);
+		await watch.poll();
+		expect(watch.publisher().present).toBeUndefined();
+		// The whole log of this boot begins with a line.
+		const k = journal();
+		const whole = createIngestPublisherWatch({ read: k.read });
+		k.stdout(1_000, L.available, L.srtPublishing);
+		k.burst(L.opened, 10, 5_000, 3_600_000);
+		await whole.poll();
+		expect(whole.publisher().present).toBe(true);
+	});
+});
+
 describe("readGatewayJournal", () => {
 	test("reads the gateway unit's tail first, then by cursor, bounded", async () => {
 		const calls: Array<{ bin: string; args: string[]; opts: unknown }> = [];
@@ -421,11 +635,17 @@ describe("readGatewayJournal", () => {
 				__CURSOR: "s=1;i=2",
 				__REALTIME_TIMESTAMP: "1765029767733759",
 				MESSAGE: L.publishing,
+				_TRANSPORT: "stdout",
 			})}\nnot json\n${JSON.stringify({ MESSAGE: "no cursor" })}\n`;
 		}) as unknown as Parameters<typeof readGatewayJournal>[1];
 		const first = await readGatewayJournal(undefined, run);
 		expect(first).toEqual([
-			{ cursor: "s=1;i=2", at: 1765029767733, message: L.publishing },
+			{
+				cursor: "s=1;i=2",
+				at: 1765029767733,
+				message: L.publishing,
+				stdout: true,
+			},
 		]);
 		await readGatewayJournal("s=1;i=2", run);
 		expect(calls[0]?.bin).toBe("journalctl");
@@ -437,7 +657,7 @@ describe("readGatewayJournal", () => {
 			"1600",
 			"-o",
 			"json",
-			"--output-fields=MESSAGE",
+			"--output-fields=MESSAGE,_TRANSPORT",
 			"--no-pager",
 		]);
 		expect(calls[1]?.args.slice(2, 4)).toEqual(["--after-cursor", "s=1;i=2"]);
@@ -453,6 +673,22 @@ describe("readGatewayJournal", () => {
 					__REALTIME_TIMESTAMP: "x",
 				}),
 			),
-		).toEqual([{ cursor: "c", message: "", at: 0 }]);
+		).toEqual([{ cursor: "c", message: "", at: 0, stdout: false }]);
+	});
+
+	test("only journald's word says a record is the gateway's standard output", () => {
+		const record = (transport: unknown) =>
+			parseJournalJson(
+				JSON.stringify({
+					__CURSOR: "c",
+					MESSAGE: L.suppressed,
+					__REALTIME_TIMESTAMP: "1000",
+					...(transport === undefined ? {} : { _TRANSPORT: transport }),
+				}),
+			)[0]?.stdout;
+		expect(record("stdout")).toBe(true);
+		expect(record("driver")).toBe(false);
+		expect(record("journal")).toBe(false);
+		expect(record(undefined)).toBe(false);
 	});
 });
