@@ -1319,6 +1319,14 @@ export const streamingStartOutputSchemaExtended = z.union([
 		attemptId: z.string(),
 		failure: startFailureSchema,
 	}),
+	// The Start failed in the engine because nothing publishes to the network
+	// input yet, and the reconnect window now waits for it: the stream starts by
+	// itself when video arrives. `success` is true and `is_streaming` false.
+	streamingStartLegacyOutputSchema.extend({
+		result: z.literal('waiting_for_input'),
+		attemptId: z.string(),
+		input: z.enum(['rtmp', 'srt']),
+	}),
 	streamingStartLegacyOutputSchema,
 ]);
 export type StreamingStartOutputExtended = z.infer<typeof streamingStartOutputSchemaExtended>;

@@ -648,15 +648,22 @@ on expiry, or at once for a restart that failed for another reason while links a
 the persistent `connection_restart_failed` notice offers "Keep trying"
 (`streaming.keepReconnecting`, another full window that runs even with the setting off
 and rearms restoration) and stream restoration is disarmed. When the stream reads the
-network input (pipeline `rtmp` or `srt`) and nothing publishes to it, the window ends
-as `no_input` and names that input, not the links. `network-input-recovery.ts`
-watches the gateway's journal for the publisher (`network/ingest-publisher.ts`, one
-bounded `journalctl` per second, only while such a stream is stalled or a window is
-open) and acts once per return of the publisher: a supervised connection restart of a
-session whose frames stand still (the engine does not read a returning publisher on
-its own), an immediate attempt in a running window, or a new automatic window after a
-`no_input` end, unless `auto_reconnect` is off. It never touches a stream from another
-source or one whose frames advance. Each attempt's Start checks
+network input (pipeline `rtmp` or `srt`) and its camera or encoder goes away,
+`network-input-recovery.ts` stops the engine into this window as soon as the stream's
+frames stand still, the leg on air is the network input and the gateway's log shows
+the publisher gone (the engine never reads a returning publisher on its own, and
+retrying against an empty input floods the gateway's journal). The window then names
+the input (`stream_reconnect.input`), tries again when the publisher returns and
+otherwise once every 30 s, and ends as `no_input` with that input, not the links. After
+that end it starts again by itself when the publisher returns (`resumes`, for up to
+30 min); a Start made before the camera is there goes into the same window. With
+`auto_reconnect` off none of this runs: no automatic stop, no promise in the text, and
+the end state says that nothing is retrying. The publisher signal is the gateway's
+journal (`network/ingest-publisher.ts`, one bounded `journalctl` per second, only
+while such a stream is stalled, for a minute after, or while a window names an input);
+a journal that may have lost lines answers "unknown", which falls back to the 30 s
+probe and never stops or restarts anything. It never touches a stream on another
+input or one whose frames advance. Each attempt's Start checks
 for an operator Stop after its last await, so a Stop is never overtaken. A restart after every link was lost bypasses the five-minute stale-address
 cooldown. A restart whose Stop did not complete leaves that notice saying so. An
 operator Stop during the restart or the window leaves none, nor does an attempt whose

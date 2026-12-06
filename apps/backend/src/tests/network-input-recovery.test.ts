@@ -3,45 +3,60 @@ import { describe, expect, test } from "bun:test";
 import type { IngestPublisher } from "../modules/network/ingest-publisher.ts";
 import {
 	createNetworkInputRecovery,
+	GONE_CONFIRM_MS,
+	LINGER_MS,
+	READ_PROOF_MS,
+	RESTART_FLOOR_MS,
 	RETURN_GRACE_MS,
 	STALL_CONFIRM_MS,
 } from "../modules/streaming/network-input-recovery.ts";
 import type {
 	InputReturnResult,
 	NetworkInputKind,
-	StreamReconnectStatus,
 } from "../modules/streaming/stream-reconnect.ts";
+
+type Asked = "restarting" | "held" | "not_current";
 
 /** A clock, a stream, a gateway and a window, all set by the test. */
 function fixture() {
 	const state = {
+		/** Monotonic ms. */
 		now: 100_000,
-		input: "rtmp" as NetworkInputKind | undefined,
+		/** What the wall clock reads beyond the monotonic one. */
+		wallOffset: 1_700_000_000_000,
+		running: "rtmp" as NetworkInputKind | undefined,
+		leg: "network" as string | undefined,
 		streaming: true,
 		generation: 1 as number | undefined,
 		frames: true as boolean | null,
-		window: null as StreamReconnectStatus | null,
-		publisher: {
-			present: true,
-			protocol: "rtmp",
-			since: 50_000,
-		} as IngestPublisher,
-		restartResult: "restarting" as "restarting" | "held" | "not_current",
+		automatic: true,
+		windowInput: undefined as NetworkInputKind | undefined,
+		publisher: { present: undefined } as IngestPublisher,
+		restartResult: "restarting" as Asked,
+		stopResult: "restarting" as Asked,
 		inputReturnedResult: "attempt" as InputReturnResult,
+		/** Runs while the journal is being read. */
+		duringPoll: undefined as (() => void) | undefined,
 	};
+	const wall = () => state.now + state.wallOffset;
 	const calls: string[] = [];
 	let polls = 0;
 	let forgets = 0;
+	let changes = 0;
 	const recovery = createNetworkInputRecovery({
 		now: () => state.now,
-		networkInput: () => state.input,
+		wall,
+		runningInput: () => state.running,
+		onAirLeg: () => state.leg,
 		isStreaming: () => state.streaming,
 		generation: () => state.generation,
 		framesAdvancing: () => (state.streaming ? state.frames : null),
-		windowStatus: () => state.window,
+		automatic: () => state.automatic,
+		windowInput: () => state.windowInput,
 		watch: {
 			poll: async () => {
 				polls++;
+				state.duringPoll?.();
 			},
 			publisher: () => state.publisher,
 			forget: () => {
@@ -52,9 +67,16 @@ function fixture() {
 			calls.push(`restart:${generation}`);
 			return state.restartResult;
 		},
+		stop: (generation) => {
+			calls.push(`stop:${generation}`);
+			return state.stopResult;
+		},
 		inputReturned: () => {
 			calls.push("input-returned");
 			return state.inputReturnedResult;
+		},
+		windowChanged: () => {
+			changes++;
 		},
 		log: () => {},
 	});
@@ -66,251 +88,429 @@ function fixture() {
 		}
 		await recovery.tick();
 	};
+	const here = (): IngestPublisher => ({
+		present: true,
+		protocol: "rtmp",
+		since: wall(),
+	});
 	return {
 		state,
 		calls,
 		recovery,
 		run,
+		wall,
+		here,
 		polls: () => polls,
 		forgets: () => forgets,
-		/** The camera drops off, and comes back `after` ms later. */
-		cut: async (after: number) => {
-			state.frames = false;
-			state.publisher = { present: false };
-			await run(after);
-			state.publisher = { present: true, protocol: "rtmp", since: state.now };
+		changes: () => changes,
+		/** A session that has been reading its camera for a while. */
+		healthy: async () => {
+			state.publisher = { present: true, protocol: "rtmp", since: wall() };
+			await run(READ_PROOF_MS + 5_000);
+		},
+		/** The stream is down. */
+		down: () => {
+			state.streaming = false;
+			state.generation = undefined;
 		},
 	};
 }
 
-describe("a stalled stream on the network input", () => {
-	test("restarts once the camera is back, within seconds", async () => {
+describe("the camera leaves a running stream", () => {
+	test("the stream is stopped into the window once the log says nothing publishes", async () => {
 		const f = fixture();
-		await f.run(5_000); // a healthy session: its generation is known
-		await f.cut(10_000);
-		const back = f.state.now;
-		await f.run(RETURN_GRACE_MS + 1_000);
-		expect(f.calls).toEqual(["restart:1"]);
-		// One restart for this return, however long the stall goes on.
-		await f.run(30_000);
-		expect(f.calls).toEqual(["restart:1"]);
-		expect(f.state.now - back).toBeGreaterThan(RETURN_GRACE_MS);
+		await f.healthy();
+		f.state.frames = false;
+		f.state.publisher = { present: false };
+		await f.run(GONE_CONFIRM_MS);
+		expect(f.calls).toEqual(["stop:1"]);
+		// One stop for this stream session, however long it takes to end.
+		await f.run(20_000);
+		expect(f.calls).toEqual(["stop:1"]);
 	});
 
-	test("waits the grace after the return before restarting", async () => {
+	test("not before the frames have stood still for the confirm", async () => {
 		const f = fixture();
-		await f.run(5_000);
-		await f.cut(10_000);
-		await f.run(RETURN_GRACE_MS - 1_000);
+		await f.healthy();
+		f.state.frames = false;
+		f.state.publisher = { present: false };
+		await f.recovery.tick();
 		expect(f.calls).toEqual([]);
 	});
 
-	test("a camera back before the stall is confirmed still gets its restart", async () => {
+	test("unknown is not gone: a log that lost lines stops nothing", async () => {
 		const f = fixture();
-		await f.run(5_000);
-		await f.cut(1_000);
-		await f.run(Math.max(STALL_CONFIRM_MS, RETURN_GRACE_MS) + 1_000);
-		expect(f.calls).toEqual(["restart:1"]);
+		await f.healthy();
+		f.state.frames = false;
+		f.state.publisher = { present: undefined, lossy: true };
+		await f.run(60_000);
+		expect(f.calls).toEqual([]);
+		f.state.publisher = { present: undefined };
+		await f.run(60_000);
+		expect(f.calls).toEqual([]);
 	});
 
-	test("each return of the camera gets one restart", async () => {
+	test("with the automatic window off nothing is stopped or restarted", async () => {
 		const f = fixture();
-		await f.run(5_000);
-		await f.cut(10_000);
-		await f.run(5_000);
-		// The restart did not bring the frames back; the camera drops again.
-		await f.cut(10_000);
-		await f.run(5_000);
-		expect(f.calls).toEqual(["restart:1", "restart:1"]);
+		f.state.automatic = false;
+		await f.healthy();
+		f.state.frames = false;
+		f.state.publisher = { present: false };
+		await f.run(20_000);
+		f.state.publisher = f.here();
+		await f.run(20_000);
+		expect(f.calls).toEqual([]);
+		// The watch still reads, so the end state can name the input.
+		expect(f.polls()).toBeGreaterThan(0);
+		f.state.publisher = { present: false };
+		expect(f.recovery.publisherAway()).toBe("empty");
 	});
 
 	test("held by another restart: asks again on a later tick", async () => {
 		const f = fixture();
-		await f.run(5_000);
-		await f.cut(10_000);
-		f.state.restartResult = "held";
-		await f.run(RETURN_GRACE_MS);
+		await f.healthy();
+		f.state.frames = false;
+		f.state.publisher = { present: false };
+		f.state.stopResult = "held";
+		await f.run(3_000);
 		const held = f.calls.length;
-		expect(held).toBeGreaterThan(0);
-		f.state.restartResult = "restarting";
-		await f.run(1_000);
-		expect(f.calls.at(-1)).toBe("restart:1");
-		const after = f.calls.length;
+		expect(held).toBeGreaterThan(1);
+		f.state.stopResult = "restarting";
 		await f.run(5_000);
-		expect(f.calls.length).toBe(after);
+		expect(f.calls.length).toBe(held + 1);
+	});
+
+	test.each([
+		["the test pattern", "synthetic"],
+		["a capture input", "capture"],
+		["a status that does not say", undefined],
+	])("never judged while the leg on air is %s", async (_name, leg) => {
+		const f = fixture();
+		await f.healthy();
+		f.state.leg = leg;
+		f.state.frames = false;
+		f.state.publisher = { present: false };
+		await f.run(30_000);
+		expect(f.calls).toEqual([]);
+		expect(f.polls()).toBe(0);
+	});
+
+	test("a stream launched from another source is never touched, whatever is saved now", async () => {
+		const f = fixture();
+		f.state.running = undefined;
+		await f.run(5_000);
+		f.state.frames = false;
+		f.state.publisher = { present: false };
+		await f.run(30_000);
+		expect(f.calls).toEqual([]);
+		expect(f.polls()).toBe(0);
+	});
+
+	test("frames that advance again while the log is read leave the stream alone", async () => {
+		const f = fixture();
+		await f.healthy();
+		f.state.frames = false;
+		f.state.publisher = { present: false };
+		// The verdict changes during the journal read of every tick.
+		f.state.duringPoll = () => {
+			f.state.frames = true;
+		};
+		for (let i = 0; i < 5; i++) {
+			f.state.frames = false;
+			await f.recovery.tick();
+			f.state.now += 1_000;
+		}
+		expect(f.calls).toEqual([]);
+	});
+});
+
+describe("the camera is back under a stalled stream", () => {
+	/** A drop so short the stream is still up when the camera publishes again. */
+	const shortDrop = async (f: ReturnType<typeof fixture>) => {
+		f.state.publisher = f.here();
+		f.state.frames = false;
+	};
+
+	test("one restart, after the stall is confirmed and the grace has passed", async () => {
+		const f = fixture();
+		await f.healthy();
+		await shortDrop(f);
+		await f.run(Math.max(STALL_CONFIRM_MS, RETURN_GRACE_MS) - 1_000);
+		expect(f.calls).toEqual([]);
+		await f.run(1_000);
+		expect(f.calls).toEqual(["restart:1"]);
+		await f.run(60_000);
+		expect(f.calls).toEqual(["restart:1"]);
+	});
+
+	test("a second return within the floor waits for it", async () => {
+		const f = fixture();
+		await f.healthy();
+		await shortDrop(f);
+		await f.run(5_000);
+		expect(f.calls).toEqual(["restart:1"]);
+		const first = f.state.now;
+		// The restart did not bring the frames back; the camera flaps.
+		f.state.publisher = f.here();
+		await f.run(10_000);
+		expect(f.calls).toEqual(["restart:1"]);
+		await f.run(RESTART_FLOOR_MS);
+		expect(f.calls).toEqual(["restart:1", "restart:1"]);
+		expect(f.state.now - first).toBeGreaterThanOrEqual(RESTART_FLOOR_MS);
+	});
+
+	test("held by another restart: asks again on a later tick", async () => {
+		const f = fixture();
+		await f.healthy();
+		await shortDrop(f);
+		f.state.restartResult = "held";
+		await f.run(6_000);
+		const held = f.calls.length;
+		expect(held).toBeGreaterThan(1);
+		f.state.restartResult = "restarting";
+		await f.run(5_000);
+		expect(f.calls.length).toBe(held + 1);
 	});
 
 	test("the publisher the session started with is not a return", async () => {
 		const f = fixture();
-		// Frames stall with the original publisher still there (receiver side).
-		await f.run(2_000);
+		// Publishing since before this session, whose frames never came.
+		f.state.publisher = {
+			present: true,
+			protocol: "rtmp",
+			since: f.wall() - 60_000,
+		};
 		f.state.frames = false;
 		await f.run(30_000);
 		expect(f.calls).toEqual([]);
 	});
 
-	test("a new session counts its own start", async () => {
+	test("a publisher the stream was reading is not a return", async () => {
 		const f = fixture();
-		f.state.publisher = { ...f.state.publisher, since: f.state.now + 500 };
-		// The camera came up just before the operator started this session.
-		f.state.generation = 2;
-		f.state.now += 1_000;
-		await f.run(1_000);
+		// It began during the session, and the frames advanced for a minute
+		// after: whatever stalls the stream now, the camera did not come back.
+		await f.run(5_000);
+		f.state.publisher = f.here();
+		await f.run(60_000);
 		f.state.frames = false;
-		await f.run(10_000);
+		await f.run(60_000);
 		expect(f.calls).toEqual([]);
 	});
 
-	test("frames that advance again leave the stream alone", async () => {
+	test("a clock step after the session was seen changes nothing", async () => {
+		const f = fixture();
+		await f.healthy();
+		await shortDrop(f);
+		await f.recovery.tick();
+		// The wall clock is set back an hour; the log line keeps its old time.
+		f.state.wallOffset -= 3_600_000;
+		f.state.now += 1_000;
+		await f.run(5_000);
+		expect(f.calls).toEqual(["restart:1"]);
+	});
+
+	test("an old publisher stays old when the clock jumps ahead", async () => {
 		const f = fixture();
 		await f.run(5_000);
-		await f.cut(10_000);
-		f.state.frames = true;
-		await f.run(10_000);
-		expect(f.calls).toEqual([]);
-	});
-
-	test("never touches a stream from another source", async () => {
-		const f = fixture();
-		f.state.input = undefined;
-		await f.run(5_000);
-		await f.cut(10_000);
-		await f.run(10_000);
-		expect(f.calls).toEqual([]);
-		expect(f.polls()).toBe(0);
-	});
-
-	test("reads the gateway only while it could act, and forgets after", async () => {
-		const f = fixture();
-		await f.run(10_000);
-		expect(f.polls()).toBe(0);
-		await f.cut(3_000);
-		expect(f.polls()).toBeGreaterThan(0);
-		f.state.frames = true;
-		await f.run(1_000);
-		expect(f.forgets()).toBe(1);
-	});
-});
-
-describe("the stream is down and the reconnect window holds it", () => {
-	const down = (f: ReturnType<typeof fixture>) => {
-		f.state.streaming = false;
-		f.state.generation = undefined;
-		f.state.publisher = { present: false };
-	};
-
-	test("a returning camera hands the window an attempt, once", async () => {
-		const f = fixture();
-		await f.run(2_000);
-		down(f);
-		f.state.window = {
-			state: "reconnecting",
-			remaining_ms: 60_000,
-			token: "t",
-		};
-		await f.run(5_000);
-		expect(f.calls).toEqual([]);
-		f.state.publisher = {
-			present: true,
-			protocol: "rtmp",
-			since: f.state.now,
-		};
-		await f.run(5_000);
-		expect(f.calls).toEqual(["input-returned"]);
-	});
-
-	test("after the window ran out for the empty input, the camera's return reopens it", async () => {
-		const f = fixture();
-		await f.run(2_000);
-		down(f);
-		f.state.window = {
-			state: "expired",
-			reason: "no_input",
-			input: "rtmp",
-			token: "t",
-		};
-		await f.run(300_000);
-		expect(f.calls).toEqual([]);
-		f.state.publisher = {
-			present: true,
-			protocol: "rtmp",
-			since: f.state.now,
-		};
-		await f.run(1_000);
-		expect(f.calls).toEqual(["input-returned"]);
-	});
-
-	test("the same publisher, read again from the log, is not a second return", async () => {
-		const f = fixture();
-		await f.run(2_000);
-		down(f);
-		f.state.window = {
-			state: "reconnecting",
-			remaining_ms: 60_000,
-			token: "t",
-		};
-		const since = f.state.now;
-		f.state.publisher = { present: true, protocol: "rtmp", since };
-		await f.run(2_000);
-		// The watch forgot and learned the same publisher again from the tail.
-		f.state.publisher = { present: undefined };
-		await f.run(1_000);
-		f.state.publisher = { present: true, protocol: "rtmp", since };
-		await f.run(5_000);
-		expect(f.calls).toEqual(["input-returned"]);
-	});
-
-	test("a publisher that was there all along is not a return", async () => {
-		const f = fixture();
-		await f.run(2_000);
-		// The links dropped; the camera kept publishing.
-		f.state.streaming = false;
-		f.state.generation = undefined;
-		f.state.window = {
-			state: "reconnecting",
-			remaining_ms: 60_000,
-			token: "t",
-		};
-		await f.run(10_000);
+		f.state.publisher = f.here();
+		await f.run(60_000);
+		f.state.wallOffset += 3_600_000;
+		f.state.frames = false;
+		await f.run(30_000);
 		expect(f.calls).toEqual([]);
 	});
 
 	test("a publisher the log shows but does not date is left alone", async () => {
 		const f = fixture();
-		await f.run(2_000);
-		down(f);
-		f.state.window = {
-			state: "reconnecting",
-			remaining_ms: 60_000,
-			token: "t",
-		};
+		await f.healthy();
 		f.state.publisher = { present: true };
-		await f.run(5_000);
-		expect(f.calls).toEqual([]);
-	});
-
-	test("no window: nothing to bring back", async () => {
-		const f = fixture();
-		await f.run(2_000);
-		down(f);
-		await f.run(5_000);
-		f.state.publisher = { present: true, since: f.state.now };
-		await f.run(5_000);
+		f.state.frames = false;
+		await f.run(30_000);
 		expect(f.calls).toEqual([]);
 	});
 });
 
-describe("missingInput", () => {
-	test("names the network input only when the watch knows it is empty", () => {
+describe("reading the gateway's log", () => {
+	test("only while it could act, a while after, and then no more", async () => {
+		const f = fixture();
+		await f.healthy();
+		expect(f.polls()).toBe(0);
+		f.state.frames = false;
+		f.state.publisher = { present: false };
+		await f.run(2_000);
+		const stalled = f.polls();
+		expect(stalled).toBeGreaterThan(0);
+		// The engine ends; no window has opened yet. The watch keeps its answer
+		// for the window that may open.
+		f.down();
+		await f.run(10_000);
+		expect(f.polls()).toBeGreaterThan(stalled);
+		expect(f.forgets()).toBe(0);
+		expect(f.recovery.publisherAway()).toBe("empty");
+		await f.run(LINGER_MS);
+		expect(f.forgets()).toBe(1);
+		expect(f.recovery.publisherAway()).toBeUndefined();
+		const after = f.polls();
+		await f.run(30_000);
+		expect(f.polls()).toBe(after);
+	});
+
+	test("a stream that recovers ends the reading at once", async () => {
+		const f = fixture();
+		await f.healthy();
+		f.state.frames = false;
+		f.state.publisher = { present: undefined };
+		await f.run(2_000);
+		f.state.frames = true;
+		await f.run(1_000);
+		expect(f.forgets()).toBe(1);
+	});
+
+	test("no stalled stream and no window: nothing is read", async () => {
+		const f = fixture();
+		await f.run(5_000);
+		f.down();
+		await f.run(30_000);
+		expect(f.polls()).toBe(0);
+		expect(f.calls).toEqual([]);
+	});
+});
+
+describe("the reconnect window waits", () => {
+	const waiting = async (f: ReturnType<typeof fixture>) => {
+		await f.healthy();
+		f.state.frames = false;
+		f.state.publisher = { present: false };
+		await f.run(GONE_CONFIRM_MS);
+		f.down();
+		f.state.windowInput = "rtmp";
+	};
+
+	test("a returning camera hands the window an attempt, once", async () => {
+		const f = fixture();
+		await waiting(f);
+		await f.run(40_000);
+		expect(f.calls).toEqual(["stop:1"]);
+		f.state.publisher = f.here();
+		await f.run(5_000);
+		expect(f.calls).toEqual(["stop:1", "input-returned"]);
+	});
+
+	test("a camera back before the stream was seen down counts", async () => {
+		const f = fixture();
+		await f.healthy();
+		f.state.frames = false;
+		f.state.publisher = { present: false };
+		await f.run(GONE_CONFIRM_MS);
+		// Back while the stop still runs.
+		f.state.publisher = f.here();
+		f.state.now += 2_000;
+		f.down();
+		f.state.windowInput = "rtmp";
+		await f.run(2_000);
+		expect(f.calls).toEqual(["stop:1", "input-returned"]);
+	});
+
+	test("the same publisher, read again from the log, is not a second return", async () => {
+		const f = fixture();
+		await waiting(f);
+		const back = f.here();
+		f.state.publisher = back;
+		await f.run(2_000);
+		// The watch forgot and learned the same publisher again from the tail.
+		f.state.publisher = { present: undefined };
+		await f.run(1_000);
+		f.state.publisher = back;
+		await f.run(5_000);
+		expect(f.calls.filter((call) => call === "input-returned")).toHaveLength(1);
+	});
+
+	test("a publisher that was there all along is not a return", async () => {
+		const f = fixture();
+		await f.healthy();
+		// The links dropped; the camera kept publishing.
+		f.down();
+		f.state.windowInput = "rtmp";
+		await f.run(30_000);
+		expect(f.calls).toEqual([]);
+		expect(f.polls()).toBeGreaterThan(0);
+	});
+
+	test("a publisher the log shows but does not date is left alone", async () => {
+		const f = fixture();
+		await waiting(f);
+		f.state.publisher = { present: true };
+		await f.run(5_000);
+		expect(f.calls).toEqual(["stop:1"]);
+	});
+
+	test("the window is told when the answer it shows changes", async () => {
+		const f = fixture();
+		await f.healthy();
+		f.down();
+		f.state.windowInput = "rtmp";
+		f.state.publisher = { present: undefined };
+		await f.run(3_000);
+		const before = f.changes();
+		f.state.publisher = { present: false };
+		await f.run(1_000);
+		expect(f.changes()).toBe(before + 1);
+		await f.run(5_000);
+		expect(f.changes()).toBe(before + 1);
+		f.state.publisher = { present: undefined, lossy: true };
+		await f.run(1_000);
+		expect(f.changes()).toBe(before + 2);
+	});
+
+	test("it reads for as long as the window names a network input", async () => {
+		const f = fixture();
+		await waiting(f);
+		await f.run(LINGER_MS + 30_000);
+		const polls = f.polls();
+		await f.run(5_000);
+		expect(f.polls()).toBeGreaterThan(polls);
+		// The window ended, or no longer waits for the camera.
+		f.state.windowInput = undefined;
+		await f.run(5_000);
+		const after = f.polls();
+		await f.run(5_000);
+		expect(f.polls()).toBe(after);
+	});
+});
+
+describe("publisherAway", () => {
+	test("says empty or unsure only while the watch reads", async () => {
 		const f = fixture();
 		f.state.publisher = { present: false };
-		expect(f.recovery.missingInput()).toBe("rtmp");
-		f.state.publisher = { present: undefined };
-		expect(f.recovery.missingInput()).toBeUndefined();
-		f.state.publisher = { present: true, since: 1 };
-		expect(f.recovery.missingInput()).toBeUndefined();
+		expect(f.recovery.publisherAway()).toBeUndefined();
+		await f.healthy();
+		f.state.frames = false;
 		f.state.publisher = { present: false };
-		f.state.input = undefined;
-		expect(f.recovery.missingInput()).toBeUndefined();
+		await f.run(1_000);
+		expect(f.recovery.publisherAway()).toBe("empty");
+		f.state.publisher = { present: undefined, lossy: true };
+		expect(f.recovery.publisherAway()).toBe("unsure");
+		f.state.publisher = { present: undefined };
+		expect(f.recovery.publisherAway()).toBeUndefined();
+		f.state.publisher = { present: true, since: 1 };
+		expect(f.recovery.publisherAway()).toBeUndefined();
+	});
+});
+
+describe("emptyNow", () => {
+	test("reads once and keeps the answer for the window it may open", async () => {
+		const f = fixture();
+		f.down();
+		f.state.publisher = { present: false };
+		expect(await f.recovery.emptyNow("rtmp")).toBe(true);
+		expect(f.polls()).toBe(1);
+		expect(f.recovery.publisherAway()).toBe("empty");
+		// A tick before the window opened does not throw the answer away.
+		await f.run(2_000);
+		expect(f.forgets()).toBe(0);
+		f.state.publisher = { present: undefined, lossy: true };
+		expect(await f.recovery.emptyNow("rtmp")).toBe(false);
+		f.state.publisher = { present: true, since: f.wall() };
+		expect(await f.recovery.emptyNow("rtmp")).toBe(false);
 	});
 });

@@ -13,6 +13,7 @@ import {
 	createStreamReconnect,
 	type InputReturnResult,
 	type KeepTryingResult,
+	type NetworkInputKind,
 	type ReconnectStart,
 	type RestartFailure,
 	type RestorationFailure,
@@ -46,10 +47,16 @@ const EXPIRED_MESSAGES: Record<
 		msg: "Couldn't reconnect: the stream didn't start again on the links that are up. Nothing is retrying now.",
 	},
 	no_input: {
-		key: "notifications.reconnectExpiredNoInput",
-		msg: "Couldn't reconnect: no video is arriving on the {protocol} input. The stream starts again when your camera or encoder sends to it.",
+		key: "notifications.reconnectExpiredNoInputEnded",
+		msg: "Couldn't reconnect: no video is arriving on the {protocol} input. Nothing is retrying now.",
 	},
 };
+
+/** `no_input` while the camera's return still starts the stream again. */
+const EXPIRED_NO_INPUT_RESUMES = {
+	key: "notifications.reconnectExpiredNoInput",
+	msg: "Couldn't reconnect: no video is arriving on the {protocol} input. The stream starts again when your camera or encoder sends to it.",
+} as const;
 
 const INPUT_LABELS = { rtmp: "RTMP", srt: "SRT" } as const;
 
@@ -68,7 +75,7 @@ async function build(): Promise<StreamReconnect> {
 		{ notificationBroadcast, notificationRemove },
 		{ clearArmedStreamMarker, holdArmedStreamMarker },
 		{ armStreamRestoration },
-		{ missingNetworkInput },
+		{ networkInputOfPipeline, networkInputPublisherAway },
 	] = await Promise.all([
 		import("../config.ts"),
 		import("./srtla.ts"),
@@ -123,8 +130,11 @@ async function build(): Promise<StreamReconnect> {
 				true,
 				"notifications.streamReconnected",
 			),
-		announceExpired: (reason, token, input) => {
-			const { key, msg } = EXPIRED_MESSAGES[reason];
+		announceExpired: (reason, token, input, resumes) => {
+			const { key, msg } =
+				reason === "no_input" && resumes === true
+					? EXPIRED_NO_INPUT_RESUMES
+					: EXPIRED_MESSAGES[reason];
 			const protocol = input !== undefined ? INPUT_LABELS[input] : undefined;
 			notificationBroadcast(
 				CONNECTION_RESTART_FAILED,
@@ -150,7 +160,8 @@ async function build(): Promise<StreamReconnect> {
 		clearExpired: () => {
 			notificationRemove(CONNECTION_RESTART_FAILED);
 		},
-		missingInput: missingNetworkInput,
+		networkInput: () => networkInputOfPipeline(getConfig().pipeline),
+		publisherAway: networkInputPublisherAway,
 		disarmRestoration: () => clearArmedStreamMarker(),
 		rearmRestoration: () => {
 			armStreamRestoration();
@@ -187,6 +198,8 @@ export type RestorationHandOver = {
 	readonly receiver: () => string | undefined;
 	/** Rearms restoration with the same snapshot. */
 	readonly rearm: () => void;
+	/** The pipeline the snapshot launches. */
+	readonly pipeline?: () => string | undefined;
 };
 
 /**
@@ -201,14 +214,41 @@ export async function reconnectAfterRestorationFailure(
 ): Promise<boolean> {
 	const reconnect = await streamReconnect();
 	if (!stillWanted()) return false;
+	const { networkInputOfPipeline } = await import(
+		"./network-input-recovery.ts"
+	);
+	if (!stillWanted()) return false;
+	const pipeline = handOver.pipeline;
 	return reconnect.afterRestorationFailed(
 		{
 			start: handOver.start,
 			linkSources: () => linkSourcesFor(handOver.receiver()),
 			rearm: handOver.rearm,
+			...(pipeline !== undefined
+				? { networkInput: () => networkInputOfPipeline(pipeline()) }
+				: {}),
 		},
 		failure,
 	);
+}
+
+/**
+ * A Start the streamer asked for just failed in the engine. When the saved
+ * pipeline reads a network input and the gateway's log is sure nothing
+ * publishes to it, the window opens and waits for the camera; the input it
+ * waits for, or `undefined` when the Start's own failure stands.
+ */
+export async function reconnectAfterStartWithoutInput(): Promise<
+	NetworkInputKind | undefined
+> {
+	const [{ getConfig }, { emptyNetworkInputAfterStart }] = await Promise.all([
+		import("../config.ts"),
+		import("./network-input-recovery.ts"),
+	]);
+	const input = await emptyNetworkInputAfterStart(getConfig().pipeline);
+	if (input === undefined) return undefined;
+	const reconnect = await streamReconnect();
+	return reconnect.afterStartWithoutInput() ? input : undefined;
 }
 
 export async function keepReconnecting(
@@ -220,6 +260,16 @@ export async function keepReconnecting(
 /** The network input's publisher came back; `ignored` without a window. */
 export function noteInputReturnedForReconnect(): InputReturnResult {
 	return instance?.inputReturned() ?? "ignored";
+}
+
+/** The network input an open window retries on or waits for. */
+export function getStreamReconnectInput(): NetworkInputKind | undefined {
+	return instance?.networkInput();
+}
+
+/** The publisher's answer changed: the window publishes its status again. */
+export function republishStreamReconnect(): void {
+	instance?.republish();
 }
 
 /** A session committed: a running window has done its job. */

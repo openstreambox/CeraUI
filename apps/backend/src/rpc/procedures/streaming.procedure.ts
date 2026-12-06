@@ -169,6 +169,7 @@ import {
 } from "../../modules/streaming/streaming-engine.ts";
 import { AUDIO_SOURCE_PROBE_FAILED } from "../../modules/streaming/streamloop/start-stream.ts";
 import { start as startStream } from "../../modules/streaming/streamloop.ts";
+import { notificationRemove } from "../../modules/ui/notifications.ts";
 import { broadcastMsg } from "../../modules/ui/websocket-server.ts";
 import { broadcastConfig } from "../config-broadcast.ts";
 import { authMiddleware } from "../middleware/auth.middleware.ts";
@@ -184,12 +185,23 @@ interface StreamingProcedureDeps {
 	readonly getSourcesMessage: typeof getSourcesMessage;
 	readonly startStream: typeof startStream;
 	readonly validatePersistedPipeline: typeof validatePersistedPipeline;
+	/**
+	 * After a Start that failed in the engine: opens the reconnect window when
+	 * nothing publishes to the network input it reads, and names that input.
+	 */
+	readonly waitForNetworkInput: () => Promise<"rtmp" | "srt" | undefined>;
+	readonly removeNotice: (name: string) => void;
 }
 
 const defaultStreamingProcedureDeps: StreamingProcedureDeps = {
 	getSourcesMessage,
 	startStream,
 	validatePersistedPipeline,
+	waitForNetworkInput: async () =>
+		(
+			await import("../../modules/streaming/stream-reconnect-wiring.ts")
+		).reconnectAfterStartWithoutInput(),
+	removeNotice: notificationRemove,
 };
 
 let streamingProcedureDeps = defaultStreamingProcedureDeps;
@@ -496,6 +508,29 @@ export const streamingStartProcedure = authedProcedure
 			},
 		});
 		const lifecycleResult = await startAudio.whileInFlight(starting);
+		// The engine could not start the pipeline. When that is because nothing
+		// publishes to the network input yet, the reconnect window waits for the
+		// camera, and this Start is taken, not failed.
+		if (
+			lifecycleResult.result === "failed" &&
+			lifecycleResult.failure.phase === "start-rpc" &&
+			lifecycleResult.failure.class === "engine_internal"
+		) {
+			const input = await streamingProcedureDeps
+				.waitForNetworkInput()
+				.catch(() => undefined);
+			if (input !== undefined) {
+				// The window's own text says what happens next.
+				streamingProcedureDeps.removeNotice("stream_start_failed");
+				return {
+					result: "waiting_for_input" as const,
+					attemptId: lifecycleResult.attemptId,
+					input,
+					success: true,
+					is_streaming: getIsStreaming(),
+				};
+			}
+		}
 		return startResponse(lifecycleResult, appliedResponse, legacyError);
 	});
 
