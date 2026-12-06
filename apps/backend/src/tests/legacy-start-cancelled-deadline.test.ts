@@ -310,6 +310,19 @@ test("the reconnect window does not start again after a cancellation the deadlin
 	expect(peer.stops()).toEqual([]);
 });
 
+type StopRuntime = Parameters<
+	typeof createStreamSessionOrchestrator
+>[0]["stopRuntime"];
+
+/** The session's Stop: the backend's own, else a confirming one. */
+function backendStop(backend: CerastreamBackend): StopRuntime {
+	return (_generation, _confirmUnknown, deadline) =>
+		new Promise<void>((resolve, reject) => {
+			if (!backend.stop(resolve, reject, deadline))
+				void backend.confirmStop(deadline).then(resolve, reject);
+		});
+}
+
 /*
   The first Stop connection after the Start, held, while the Start's cancelled
   reply is held back from its error handler: the deadline's own Stop, or the
@@ -324,6 +337,8 @@ async function heldDeadlineStop<Early>(
 		Parameters<typeof createStreamSessionOrchestrator>[0],
 		"now" | "scheduleTimeout"
 	> = {},
+	stopRuntime: (backend: CerastreamBackend) => StopRuntime = (backend) =>
+		backendStop(backend),
 ) {
 	const peer = await scopedStartPeer("legacy-cancelled");
 	const replyArrived = Promise.withResolvers<unknown>();
@@ -373,11 +388,7 @@ async function heldDeadlineStop<Early>(
 		initialLiveness: () => "idle",
 		setStreamingStatus: () => {},
 		queryRuntime: () => backend.reconcileRuntimeState(),
-		stopRuntime: () =>
-			new Promise<void>((resolve, reject) => {
-				if (!backend.stop(resolve, reject))
-					void backend.confirmStop().then(resolve, reject);
-			}),
+		stopRuntime: stopRuntime(backend),
 		retryPolicy: {
 			maxAttempts: 3,
 			totalBudgetMs: 60_000,
@@ -536,6 +547,98 @@ test("an operator Stop whose connection outlasts what is left of its deadline is
 	expect(rig.peer.physical()).toBe("foreign");
 });
 
+/*
+  The operator Stop's deadline is that one Stop's. What its flight starts and
+  outlives it (a status listener, resource retirement) keeps its async context,
+  but a Stop sent from there is a request of its own, not one past the
+  operator's deadline.
+*/
+test("a Stop started later from inside an operator Stop's flight is not refused", async () => {
+	const timers = heldStopTimers();
+	const lateStop = Promise.withResolvers<void>();
+	let stopRuns = 0;
+	const rig = await heldDeadlineStop(
+		async (connection) => {
+			// Longer than the operator's spent deadline would leave it.
+			if (connection === 4) await new Promise((r) => setTimeout(r, 20));
+		},
+		undefined,
+		timers.clocks,
+		(backend) => {
+			const stop = backendStop(backend);
+			return (...args) => {
+				const stopping = stop(...args);
+				// The deadline's flight runs first, then the operator's.
+				if (++stopRuns === 2)
+					void stopping.then(() => {
+						timers.advance(12_000);
+						lateStop.resolve(backend.confirmStop());
+					});
+				return stopping;
+			};
+		},
+	);
+	const stopping = rig.session.stop("operator");
+	await rig.cancel();
+	expect(await stopping).toEqual({ result: "stopped" });
+	// Settles with the later Stop's own answer.
+	await lateStop.promise;
+	expect(rig.peer.stops()).toEqual([
+		{ method: "stop", peer: 3 },
+		{ method: "stop", peer: 4 },
+	]);
+	await rig.starting;
+});
+
+/*
+  The other way round: an unrelated Stop that work inside the operator's flight
+  starts before the operator's own Stop goes out (a status callback, an
+  observer during the runtime query) has its own budget. It never spends the
+  operator's deadline, so the operator's Stop still is not sent once the
+  operator has its `stop_timeout`.
+*/
+test("an unrelated Stop started first inside an operator Stop's flight leaves the operator's deadline in force", async () => {
+	const timers = heldStopTimers();
+	const hold = Promise.withResolvers<void>();
+	onTestFinished(() => hold.resolve());
+	const unrelatedConnecting = Promise.withResolvers<void>();
+	const ownConnecting = Promise.withResolvers<void>();
+	const unrelated = Promise.withResolvers<void>();
+	let stopRuns = 0;
+	const rig = await heldDeadlineStop(
+		async (connection) => {
+			if (connection === 3) unrelatedConnecting.resolve();
+			if (connection === 4) ownConnecting.resolve();
+			await hold.promise;
+		},
+		undefined,
+		timers.clocks,
+		(backend) => {
+			const stop = backendStop(backend);
+			return (...args) => {
+				// The deadline's flight runs first, then the operator's.
+				if (++stopRuns === 2) unrelated.resolve(backend.confirmStop());
+				return stop(...args);
+			};
+		},
+	);
+	const stopping = rig.session.stop("operator");
+	await rig.cancel();
+	await unrelatedConnecting.promise;
+	await ownConnecting.promise;
+	// The operator's own deadline, armed after the deadline flight's.
+	timers.stopTimers[1]?.();
+	expect(await stopping).toEqual({
+		result: "stop_failed",
+		reason: "stop_timeout",
+	});
+	hold.resolve();
+	await unrelated.promise;
+	await rig.starting;
+	await wireQuiet();
+	expect(rig.peer.stops()).toEqual([{ method: "stop", peer: 3 }]);
+});
+
 test("an operator Stop the engine never answers is a failure, not stopped", async () => {
 	const rig = await heldDeadlineStop(async () => {
 		throw new Error("engine unreachable");
@@ -616,13 +719,12 @@ test("a known cancellation the deadline outran raises no failure notice", async 
 });
 
 /*
-  Known gap, kept for a follow-up: the deadline learns of the cancellation when
-  the launch settles, which is after its rollback. A rollback that outlasts the
-  cleanup bound ends in `start_cleanup_timeout` without it, so an automatic
-  caller could start again. Fixing it means recording the cancellation where
-  the Start's error is classified, a change of its own.
+  The deadline learns of the cancellation where the Start's error is
+  classified, not when the launch settles after its rollback. A rollback that
+  outlasts the cleanup bound ends in `start_cleanup_timeout`, and it still
+  carries the cancellation, so no automatic caller starts again.
 */
-test.skip("a cancellation known before a rollback outlasts the cleanup bound still reaches the caller", async () => {
+test("a cancellation known before a rollback outlasts the cleanup bound still reaches the caller", async () => {
 	const peer = await scopedStartPeer("legacy-cancelled");
 	const deadline = Promise.withResolvers<() => void>();
 	const cleanupDeadline = Promise.withResolvers<() => void>();
