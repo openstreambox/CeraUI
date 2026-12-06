@@ -10,7 +10,11 @@
  */
 import { afterEach, describe, expect, test } from "bun:test";
 
-import { NO_DATA_AVAILABILITY_REASON } from "../modules/modems/data-path-check.ts";
+import {
+	dataPathLostSeen,
+	NO_DATA_AVAILABILITY_REASON,
+	resetDataPathCheckRequestsForTest,
+} from "../modules/modems/data-path-check.ts";
 import {
 	type DbusModemView,
 	fromDbusView,
@@ -69,6 +73,7 @@ const dbusReason = (view: Partial<DbusModemView>) =>
 
 afterEach(() => {
 	for (const id of Object.keys(getModems())) removeModem(Number(id));
+	resetDataPathCheckRequestsForTest();
 });
 
 describe("the row reason of a bearer that carries nothing", () => {
@@ -129,6 +134,32 @@ describe("the row reason of a bearer that carries nothing", () => {
 		expect(withConnectionConfig({ ...VIEW }).dataPathLost).toBe(false);
 		setModem(ID, modem());
 		expect("dataPathLost" in withConnectionConfig({ ...VIEW })).toBe(false);
+	});
+
+	test("the D-Bus view of a modem back under a new id reads no data before its stored state does", () => {
+		const idPath = "platform-fixture.usb-usb-0:1.2";
+		dataPathLostSeen.set(idPath, 1);
+		// ModemManager lists it again; the stored state has no row for the id yet.
+		const fresh = withConnectionConfig({ ...VIEW, idPath });
+		expect(fresh.dataPathLost).toBe(true);
+		expect(fromDbusView(fresh).additive.availability_reason).toBe(
+			NO_DATA_AVAILABILITY_REASON,
+		);
+		// Stored without the answer yet: the port's last reading still stands.
+		setModem(ID, modem());
+		expect(withConnectionConfig({ ...VIEW, idPath }).dataPathLost).toBe(true);
+		// The stored answer wins once it is there.
+		setModem(ID, modem({ data_path_lost: false }));
+		expect(withConnectionConfig({ ...VIEW, idPath }).dataPathLost).toBe(false);
+		// Another port's reading says nothing about this modem.
+		setModem(ID, modem());
+		expect(
+			"dataPathLost" in
+				withConnectionConfig({
+					...VIEW,
+					idPath: "platform-fixture.usb-usb-0:1.3",
+				}),
+		).toBe(false);
 	});
 
 	test("a change of it alone is a change of the row, though no reading moved", () => {

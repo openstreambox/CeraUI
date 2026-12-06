@@ -2290,6 +2290,7 @@ export const SUPPORT_REASON_TEMPLATES: readonly (readonly string[])[] = [
 	["Software update could not start after waiting for package discovery: ", ""],
 	["a stream is live"],
 	["a stream is running"],
+	["a stream runs"],
 	["acquire-timeout"],
 	["admin-down"],
 	["admission-refused"],

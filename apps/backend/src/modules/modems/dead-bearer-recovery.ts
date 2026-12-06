@@ -104,13 +104,22 @@
     (no stream, no unknown stream state, no update work), under a service
     reservation that refuses a Stream Start until systemd shows the restart
     done, with the teardown hold taken and every modem link marked pending
-    as for a reconnect. On that FM350 ModemManager could not take the
-    session down (the modem no longer knew the context), kept it listed as
-    connected and handed NetworkManager the same dead session again; only a
-    ModemManager restart brought data back;
+    as for a reconnect. The bound is read again, the hold taken and the
+    links marked only in the synchronous step in which the reservation is
+    granted, right before the command: a restart the gate refuses takes no
+    link out of a running stream's bond. On that FM350 ModemManager could
+    not take the session down (the modem no longer knew the context), kept
+    it listed as connected and handed NetworkManager the same dead session
+    again; only a ModemManager restart brought data back;
   - then the check ends: it passes when a probe has got through on a fresh
     `up` record at least DATA_CHECK_SETTLE_MS after its last step, and fails
     with a warning when the path is still dead after both steps.
+
+  While a stream runs a check takes no step of its own, whatever the sender
+  reports about the link: an owned profile is recovered by the rules above,
+  a manual profile is left alone, and the check's hold starts again when the
+  stream has ended. A step's failure count is sampled in the synchronous
+  step that sends it, and a record gone stale is no outage for a check.
 
   No step is sent past the bound, also when the reads of a poll that began
   inside it ran over, and a check ends at its bound whether or not its modem
@@ -125,7 +134,8 @@
   for some seconds, a new record starts out `up` before any probe ran, and
   ModemManager's state can be unreadable for a while; none of that is a sign
   of data. A modem listed again under a new id carries the state over
-  (`carryDataPathLost`).
+  (`carryDataPathLost`); until its stored state is there, the D-Bus view of
+  a modem on that port reads the port's last answer (`dataPathLostOnPort`).
 */
 
 import { logger } from "../../helpers/logger.ts";
@@ -162,6 +172,7 @@ import type { DisruptiveActionDecision } from "../system/disruptive-action-gate.
 import { automaticActivationReady } from "./cellular-preparation.ts";
 import {
 	type DataPathCheckCause,
+	dataPathLostSeen,
 	takeDataPathCheckRequests,
 } from "./data-path-check.ts";
 import { modemIdentityTagForId } from "./mode-choice-identity.ts";
@@ -460,7 +471,7 @@ export function restartOutageHold(memory: DeadBearerMemory): DeadBearerMemory {
 
 /** Pure: what to do about one modem's path this poll. */
 export function decideDeadBearer(input: DeadBearerInput): DeadBearerDecision {
-	const { now, record, check } = input;
+	const { now, record } = input;
 	let memory = input.memory;
 	if (record?.state === "up") {
 		const { holdRestarts: _restarts, ...rest } = without(memory, "downSince");
@@ -474,9 +485,9 @@ export function decideDeadBearer(input: DeadBearerInput): DeadBearerDecision {
 		// the check passes only once the settle has gone by, and only on a
 		// record a probe has earned.
 		const passed =
-			check !== undefined &&
+			input.check !== undefined &&
 			pathAnswers(input) &&
-			now - lastCheckStep(check) >= DATA_CHECK_SETTLE_MS;
+			now - lastCheckStep(input.check) >= DATA_CHECK_SETTLE_MS;
 		return {
 			action: "none",
 			reason: "link up",
@@ -485,14 +496,27 @@ export function decideDeadBearer(input: DeadBearerInput): DeadBearerDecision {
 		};
 	}
 	memory = without(memory, "upSince");
+	// While a stream runs a check takes no step of its own. Recovery is then
+	// what it is without one: only for the profiles CeraUI set up, on a link
+	// the sender reports idle, after the longer holds.
+	const check = input.stream === "idle" ? input.check : undefined;
 	// No outage now: the next one starts with a fresh restart count.
 	const none = (reason: string): DeadBearerDecision => {
 		const { holdRestarts: _restarts, ...rest } = without(memory, "downSince");
 		return { action: "none", reason, memory: rest };
 	};
 	// A change of ours is checked whoever owns the profile.
-	if (!input.owned && check === undefined)
+	if (!input.owned && check === undefined) {
+		// Its check waits out the stream, and the time under it is no evidence:
+		// the hold starts again once the stream has ended.
+		if (input.check !== undefined)
+			return {
+				action: "wait",
+				reason: "a stream runs",
+				memory: { ...memory, downSince: now, cycle: input.streamCycle },
+			};
 		return none("profile not owned by preparation");
+	}
 	if (input.nativeAnswers) return none("native path answers");
 	// After a change of ours, a registered modem whose profile never came back
 	// up has no data path either. Only a profile something keeps up counts: one
@@ -512,8 +536,12 @@ export function decideDeadBearer(input: DeadBearerInput): DeadBearerDecision {
 		input.nmState === "100";
 	// No probe proves these two, so they have to be seen for the whole hold.
 	const unprobed = inactive || noAddress;
-	if (!outageSinceStep(record, check) && !unprobed)
-		return none("no failed-probe outage");
+	// A check counts only what health reads now: a record gone stale proves
+	// nothing about the time since its last step.
+	const probed =
+		outageSinceStep(record, check) &&
+		(check === undefined || input.recordFresh !== false);
+	if (!probed && !unprobed) return none("no failed-probe outage");
 	// Only positive evidence of no traffic lets a live link go; "unknown" is
 	// not that evidence.
 	if (input.stream === "carrying") return none("carrying stream traffic");
@@ -662,8 +690,14 @@ export interface DeadBearerDeps {
 	readonly lastModuleRestart: (stableKey: string) => number | undefined;
 	/** The disruptive-action gate's answer for a ModemManager restart now. */
 	readonly restartGate: () => Promise<DisruptiveActionDecision>;
-	/** Restart ModemManager under a disruptive-action reservation. */
-	readonly restartModemManager: () => Promise<ModemManagerRestartResult>;
+	/**
+	 * Restart ModemManager under a disruptive-action reservation. `begin` runs
+	 * once the reservation is granted, in the same synchronous step, right
+	 * before the command; when it answers false nothing is sent.
+	 */
+	readonly restartModemManager: (
+		begin: () => boolean,
+	) => Promise<ModemManagerRestartResult>;
 	/** NetworkManager's reason code for the profile's device state; undefined when unreadable. */
 	readonly nmStateReason: (uuid: string) => Promise<string | undefined>;
 	/** A keyed tag of the modem's equipment identifier, when it is known. */
@@ -731,41 +765,67 @@ async function readRestartGate(): Promise<DisruptiveActionDecision> {
 	return getDisruptiveActionDecision();
 }
 
+/** The caller's last look said no: the reservation is handed back unused. */
+class RestartNotBegun extends Error {}
+
 /**
  * Restart ModemManager as a disruptive action: the reservation is taken on the
  * gate's answer in the same synchronous step, refuses a Stream Start and
  * update work while it is held, and is released only when the command
  * finished, or, after a timeout, once systemd shows the unit's job settled.
+ *
+ * `begin` is the caller's last look and runs in that same synchronous step,
+ * after the reservation is granted and right before the command is sent. What
+ * it does (marking links, taking the hold) therefore never happens for a
+ * restart the gate refuses, and nothing awaits between it and the command.
+ * When it answers false nothing is sent.
  */
-async function restartModemManagerService(): Promise<ModemManagerRestartResult> {
-	const [
-		{ getDisruptiveActionDecision },
-		{ withServiceReservation },
-		{ DisruptiveActionRefusal },
-	] = await Promise.all([
-		import("../system/disruptive-action-runtime.ts"),
-		import("../system/disruptive-service-reservation.ts"),
-		import("../system/disruptive-action-reservation.ts"),
-	]);
+export async function restartModemManagerUnderGate(
+	begin: () => boolean,
+	decision: () => DisruptiveActionDecision,
+	restart: () => Promise<unknown> = () =>
+		run("systemctl", ["restart", MODEM_MANAGER_UNIT], {
+			timeout: MODEM_MANAGER_RESTART_TIMEOUT_MS,
+		}),
+): Promise<ModemManagerRestartResult> {
+	const [{ withServiceReservation }, { DisruptiveActionRefusal }] =
+		await Promise.all([
+			import("../system/disruptive-service-reservation.ts"),
+			import("../system/disruptive-action-reservation.ts"),
+		]);
 	try {
 		await withServiceReservation(
-			() =>
-				run("systemctl", ["restart", MODEM_MANAGER_UNIT], {
-					timeout: MODEM_MANAGER_RESTART_TIMEOUT_MS,
-				}),
+			() => {
+				if (!begin()) throw new RestartNotBegun();
+				return restart();
+			},
 			{
 				unit: MODEM_MANAGER_UNIT,
-				decision: () => getDisruptiveActionDecision(),
+				decision,
+				positiveFailure: (error) => error instanceof RestartNotBegun,
 			},
 		);
 		return "restarted";
 	} catch (error) {
-		if (error instanceof DisruptiveActionRefusal) return "refused";
+		if (
+			error instanceof DisruptiveActionRefusal ||
+			error instanceof RestartNotBegun
+		)
+			return "refused";
 		logger.warn("ModemManager restart failed", {
 			error: error instanceof Error ? error.message : String(error),
 		});
 		return "failed";
 	}
+}
+
+async function restartModemManagerService(
+	begin: () => boolean,
+): Promise<ModemManagerRestartResult> {
+	const { getDisruptiveActionDecision } = await import(
+		"../system/disruptive-action-runtime.ts"
+	);
+	return restartModemManagerUnderGate(begin, getDisruptiveActionDecision);
 }
 
 const defaultDeps: DeadBearerDeps = {
@@ -815,7 +875,7 @@ const checks = new Map<string, DataPathCheck>();
 /** The module restart each modem's last check was armed for. */
 const restartsSeen = new Map<string, number>();
 /** When each modem's path last read lost on the evidence, monotonic. */
-const lostSeen = new Map<string, number>();
+const lostSeen = dataPathLostSeen;
 /** The modem (a keyed tag) each of those was read on, where it is known. */
 const lostIdentity = new Map<string, string>();
 /** When a session without an address was first seen, monotonic. */
@@ -1151,6 +1211,8 @@ export function watchDataPathHealth(
  * its bound. While it runs, the link teardown hold makes a Stream Start wait,
  * the reservation refuses one if the restart outlasts that hold, and every
  * modem link is kept out of the bond until a later poll reads it settled.
+ * The hold and the marks are taken only once the reservation is granted
+ * (`begin` below), never for a restart that is then not sent.
  */
 async function restartModemManagerFor(
 	id: ModemId,
@@ -1186,42 +1248,66 @@ async function restartModemManagerFor(
 			memories.set(key, again.memory);
 			return;
 		}
-		// The reads above awaited: a check that ran out meanwhile takes no step.
-		const check = checks.get(key);
-		if (check === undefined || checkExpired(check, deps.now())) return;
-		const hold = deps.holdTeardown(LINK_TEARDOWN_MAX_HOLD_MS);
-		if (hold === undefined) {
-			logger.info(
-				"ModemManager restart skipped this poll: the link set is busy",
-				{ id, stableKey: key },
+		const step: {
+			hold: ReturnType<DeadBearerDeps["holdTeardown"]>;
+			links: string[];
+			failures: number;
+			begun: boolean;
+			skipped?: "expired" | "busy";
+		} = { hold: undefined, links: [], failures: 0, begun: false };
+		// The last look, in the synchronous step in which the reservation is
+		// granted and right before the command goes out. The reads above
+		// awaited, so the bound is read again here, and no link is marked for a
+		// restart the gate refuses: a running stream never sees its links leave
+		// the bond for a restart that does not happen.
+		const begin = (): boolean => {
+			const check = checks.get(key);
+			if (check === undefined || checkExpired(check, deps.now())) {
+				step.skipped = "expired";
+				return false;
+			}
+			step.hold = deps.holdTeardown(LINK_TEARDOWN_MAX_HOLD_MS);
+			if (step.hold === undefined) {
+				step.skipped = "busy";
+				return false;
+			}
+			// Every modem's link goes down with ModemManager. A Start admitted
+			// once the reservation is released must not bond a link that is on
+			// its way out.
+			step.links = deps
+				.ids()
+				.map((other) => getModem(other)?.ifname)
+				.filter((ifname): ifname is string => Boolean(ifname));
+			deps.markPending(
+				step.links.filter((ifname) => !deps.pendingIfnames().includes(ifname)),
+				true,
 			);
-			return;
-		}
-		// Every modem's link goes down with ModemManager. A Start admitted right
-		// after the hold must not bond a link that is on its way out.
-		const links = deps
-			.ids()
-			.map((other) => getModem(other)?.ifname)
-			.filter((ifname): ifname is string => Boolean(ifname));
-		const marked = links.filter(
-			(ifname) => !deps.pendingIfnames().includes(ifname),
-		);
-		deps.markPending(marked, true);
-		let result: ModemManagerRestartResult = "refused";
-		try {
+			step.failures =
+				pathObservation(fresh.iface, key).record?.probes.failures ?? 0;
 			logger.warn(
 				"modem data session still carries no traffic; restarting ModemManager",
 				{ id, stableKey: key, iface: fresh.iface, reason: again.reason },
 			);
-			result = await deps.restartModemManager();
+			step.begun = true;
+			return true;
+		};
+		let result: ModemManagerRestartResult = "refused";
+		try {
+			result = await deps.restartModemManager(begin);
 		} finally {
-			if (result === "refused") deps.markPending(marked, false);
-			else for (const ifname of links) unsettledTeardowns.add(ifname);
-			hold.release();
+			// Marked links stay out of the bond until a poll reads them settled,
+			// however the command ended.
+			for (const ifname of step.links) unsettledTeardowns.add(ifname);
+			step.hold?.release();
 		}
-		if (result === "refused") {
+		if (!step.begun) {
+			if (step.skipped === "busy")
+				logger.info(
+					"ModemManager restart skipped this poll: the link set is busy",
+					{ id, stableKey: key },
+				);
 			// The gate closed between the two reads: not a step, tried again later.
-			waits("busy");
+			else if (step.skipped === undefined) waits("busy");
 			return;
 		}
 		memories.set(key, again.memory);
@@ -1230,7 +1316,7 @@ async function restartModemManagerFor(
 			checks.set(key, {
 				...armed,
 				modemManagerRestartedAt: deps.now(),
-				stepFailures: fresh.input.record?.probes.failures ?? 0,
+				stepFailures: step.failures,
 			});
 		deps.noteDial(key);
 		logger.info("ModemManager restart finished", {
@@ -1569,7 +1655,9 @@ export async function runDeadBearerRecovery(
 						checks.set(key, {
 							...armed,
 							reconnectedAt: deps.now(),
-							stepFailures: fresh.input.record?.probes.failures ?? 0,
+							// Counted from the sample taken at this dispatch, not from
+							// the read before the device lookup.
+							stepFailures: final.record?.probes.failures ?? 0,
 						});
 					deps.noteDial(key);
 					logger.warn("modem data session carries no traffic; reconnecting", {

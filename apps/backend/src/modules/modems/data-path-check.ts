@@ -42,6 +42,24 @@ export function takeDataPathCheckRequests(): ReadonlyMap<
 	return taken;
 }
 
+/**
+ * The ports whose modem last read connected with no data, by stable key, with
+ * when that was last seen (monotonic). `dead-bearer-recovery.ts` keeps it; it
+ * lives here so the roster can read it without importing the recovery module.
+ */
+export const dataPathLostSeen = new Map<string, number>();
+
+/**
+ * Does the modem on this port still count as without data? A modem that comes
+ * back under a new runtime id (after a ModemManager restart) is listed before
+ * its stored state carries the answer, and must not read "Connected" in
+ * between.
+ */
+export function dataPathLostOnPort(stableKey: string | undefined): boolean {
+	return stableKey !== undefined && dataPathLostSeen.has(stableKey);
+}
+
 export function resetDataPathCheckRequestsForTest(): void {
 	requests.clear();
+	dataPathLostSeen.clear();
 }

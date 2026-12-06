@@ -20,6 +20,11 @@ import {
 import type { LinkCarryingState } from "../streaming/link-progress.ts";
 import { resetRecoveryBarrier } from "../streaming/recovery-barrier.ts";
 import type { DisruptiveActionDecision } from "../system/disruptive-action-gate.ts";
+import {
+	isDisruptiveActionPending,
+	reserveDisruptiveAction,
+	resetDisruptiveActionReservationForTest,
+} from "../system/disruptive-action-reservation.ts";
 import type { DataPathCheckCause } from "./data-path-check.ts";
 import {
 	carryDataPathLost,
@@ -41,6 +46,7 @@ import {
 	type ModemManagerRestartResult,
 	type NmDeviceState,
 	refreshDataPathLost,
+	restartModemManagerUnderGate,
 	runDeadBearerRecovery,
 	runningDataPathCheck,
 	seedPendingTeardowns,
@@ -306,6 +312,61 @@ describe("the data-path check after a change this backend made", () => {
 			"profile not owned by preparation",
 		);
 		expect(steps(60_000)).toEqual(["reconnect 50000"]);
+	});
+
+	test("while a stream runs a check takes no step on a manual profile, and holds again once it has ended", () => {
+		const streamed = (now: number, memory?: DeadBearerMemory) =>
+			decideDeadBearer(
+				input(
+					now,
+					{ owned: false, check: check(), stream: "not_carrying" },
+					memory,
+				),
+			);
+		const first = streamed(600_000);
+		expect(first.action).toBe("wait");
+		expect(first.reason).toBe("a stream runs");
+		const last = streamed(900_000, first.memory);
+		expect(last.action).toBe("wait");
+		// The stream has ended: the time under it is no part of the hold.
+		const after = (now: number) =>
+			decideDeadBearer(
+				input(now, { owned: false, check: check() }, last.memory),
+			).action;
+		expect(after(900_000 + DATA_CHECK_SETTLE_MS - 1)).toBe("wait");
+		expect(after(900_000 + DATA_CHECK_SETTLE_MS)).toBe("reconnect");
+	});
+
+	test("while a stream runs a profile CeraUI set up is recovered as without a check", () => {
+		const streamed = (now: number, withCheck: boolean) => {
+			const overrides: Partial<DeadBearerInput> = {
+				stream: "not_carrying",
+				...(withCheck ? { check: check() } : {}),
+			};
+			const first = decideDeadBearer(input(0, overrides));
+			return decideDeadBearer(input(now, overrides, first.memory));
+		};
+		// The check's shorter hold does not apply under a stream.
+		for (const now of [DATA_CHECK_SETTLE_MS, DEAD_BEARER_HOLD_MS]) {
+			const checked = streamed(now, true);
+			const plain = streamed(now, false);
+			expect(checked.action).toBe(plain.action);
+			expect(checked.reason).toBe(plain.reason);
+		}
+		expect(streamed(DATA_CHECK_SETTLE_MS, true).action).toBe("wait");
+	});
+
+	test("a record gone stale is no outage for a check", () => {
+		const stale = (recordFresh: boolean) =>
+			decideDeadBearer(
+				input(
+					600_000,
+					{ owned: false, check: check(), recordFresh },
+					{ reconnects: 0, downSince: 0, cycle: 0 },
+				),
+			);
+		expect(stale(true).action).toBe("reconnect");
+		expect(stale(false).action).toBe("none");
 	});
 
 	test("a dead path gets one reconnect, then one ModemManager restart, then the check fails", () => {
@@ -821,7 +882,11 @@ describe("runDeadBearerRecovery", () => {
 			// update work.
 			restartGate: async () =>
 				streaming ? { allowed: false, reason: "streaming" } : gate,
-			restartModemManager: async () => {
+			// As the real one: a restart the gate refuses never takes its last
+			// look, and one whose last look says no sends nothing.
+			restartModemManager: async (begin) => {
+				if (restartResult === "refused") return "refused";
+				if (!begin()) return "refused";
 				calls.push("restart ModemManager");
 				await onRestart?.();
 				return restartResult;
@@ -1892,19 +1957,104 @@ describe("runDeadBearerRecovery", () => {
 			expect(at).toEqual([315_000]);
 		});
 
-		test("a restart the reservation refuses at the last moment is no step and leaves no link marked", async () => {
+		test("a restart the reservation refuses at the last moment is no step, and no link is ever marked for it", async () => {
+			const marks: string[] = [];
+			setDeadBearerDepsForTest({
+				...deps(),
+				markPending: (ifnames, pending) => {
+					if (calls.includes(`up ${UUID} 45`))
+						marks.push(`${pending ? "mark" : "lift"} ${ifnames.join(",")}`);
+					setLinkTeardownPending(ifnames, pending);
+				},
+			});
 			restartResult = "refused";
 			await pollUntil(105_000);
-			expect(calls.at(-1)).toBe("restart ModemManager");
+			expect(calls).toEqual([`down ${UUID}`, `up ${UUID} 45`]);
 			expect(
 				runningDataPathCheck(KEY)?.modemManagerRestartedAt,
 			).toBeUndefined();
-			expect(isLinkTeardownPending("wwan0")).toBe(false);
+			// Not marked and lifted again: a running stream's link list must
+			// never be built without the links for a restart that is not sent.
+			expect(marks.filter((mark) => mark.startsWith("mark"))).toEqual([]);
+			expect(currentLifecycleHolder()).toBeUndefined();
 			expect(dials.get(KEY)).toBe(60_000);
 
 			restartResult = "restarted";
 			await pollUntil(120_000);
 			expect(runningDataPathCheck(KEY)?.modemManagerRestartedAt).toBe(120_000);
+			expect(marks).toContain("mark wwan0");
+		});
+
+		test("a Start admitted after the reads holds the restart back: nothing is sent and no link is marked", async () => {
+			let start: ReturnType<typeof tryAcquireLifecycle> | undefined;
+			setDeadBearerDepsForTest({
+				...deps(),
+				restartModemManager: async (begin) => {
+					// The gate still reads no stream; the Start holds the link set.
+					start ??= tryAcquireLifecycle("streaming");
+					if (!begin()) return "refused";
+					calls.push("restart ModemManager");
+					return "restarted";
+				},
+			});
+			await pollUntil(105_000);
+			expect(start?.admitted).toBe(true);
+			expect(calls).toEqual([`down ${UUID}`, `up ${UUID} 45`]);
+			expect(isLinkTeardownPending("wwan0")).toBe(false);
+			expect(
+				runningDataPathCheck(KEY)?.modemManagerRestartedAt,
+			).toBeUndefined();
+
+			// The Start counts as stream activity: one more hold, then the step.
+			if (start?.admitted) start.lease.release();
+			expect(await pollUntil(240_000)).toEqual([165_000]);
+			expect(calls.at(-1)).toBe("restart ModemManager");
+		});
+
+		test("while a stream runs the check does not reconnect the manual profile, and does once it has ended", async () => {
+			streaming = true;
+			carrying = { wwan0: "not_carrying" };
+			await pollUntil(600_000 - 60_000);
+			expect(calls).toEqual([]);
+			expect(runningDataPathCheck(KEY)).toBeDefined();
+
+			streaming = false;
+			const at = await pollUntil(600_000);
+			expect(calls).toEqual([`down ${UUID}`, `up ${UUID} 45`]);
+			// One hold after the stream, not at its end.
+			expect(at).toEqual([585_000]);
+		});
+
+		test("the failures the ModemManager restart starts from are counted when it is sent", async () => {
+			setDeadBearerDepsForTest({
+				...deps(),
+				restartModemManager: async (begin) => {
+					// Two more failed rounds before the reservation is granted.
+					deadFailures += 2;
+					health = dead();
+					if (!begin()) return "refused";
+					calls.push("restart ModemManager");
+					return "restarted";
+				},
+			});
+			await pollUntil(105_000);
+			expect(calls.at(-1)).toBe("restart ModemManager");
+			expect(runningDataPathCheck(KEY)?.stepFailures).toBe(deadFailures);
+		});
+
+		test("the failures a step starts from are counted at its dispatch, not at the read before it", async () => {
+			setDeadBearerDepsForTest({
+				...deps(),
+				resolveDevice: async () => {
+					// Two more failed rounds while the device is looked up.
+					deadFailures += 2;
+					health = dead();
+					return "cdc-wdm0";
+				},
+			});
+			await pollUntil(60_000);
+			expect(calls).toEqual([`down ${UUID}`, `up ${UUID} 45`]);
+			expect(runningDataPathCheck(KEY)?.stepFailures).toBe(deadFailures);
 		});
 
 		test("the restart command's budget fits inside the hold a Stream Start waits for", () => {
@@ -1963,10 +2113,10 @@ describe("runDeadBearerRecovery", () => {
 					return "100";
 				},
 			});
-			// Nothing may be done while the stream's traffic on the link is
-			// unknown. It ends with the outage's hold due exactly at the bound.
+			// Nothing is done while a stream runs. It ends with the hold after it
+			// due exactly at the bound.
 			streaming = true;
-			await pollUntil(DATA_CHECK_BOUND_MS - 45_000);
+			await pollUntil(DATA_CHECK_BOUND_MS - 30_000);
 			streaming = false;
 			await pollUntil(due - 15_000);
 			expect(calls).toEqual([]);
@@ -1981,33 +2131,41 @@ describe("runDeadBearerRecovery", () => {
 			expect(calls).toEqual([]);
 		});
 
-		test("a ModemManager restart that came due inside the bound is not sent after it", async () => {
+		test("a ModemManager restart whose reservation comes after the bound is not sent, and marks no link", async () => {
 			const due = DATA_CHECK_BOUND_MS + 15_000;
+			let looks = 0;
 			setDeadBearerDepsForTest({
 				...deps(),
-				nmState: async () => {
-					if (now === due) {
-						now += 1_000;
-						wall += 1_000;
-					}
-					return "100";
+				// The reservation is reached only after the bound: the last look
+				// under it has to say no.
+				restartModemManager: async (begin) => {
+					now += 1_000;
+					wall += 1_000;
+					looks += 1;
+					if (!begin()) return "refused";
+					calls.push("restart ModemManager");
+					return "restarted";
 				},
 			});
 			await pollUntil(60_000);
 			expect(calls).toEqual([`down ${UUID}`, `up ${UUID} 45`]);
-			// A stream holds the restart off until the last poll inside the bound.
-			streaming = true;
-			carrying = { wwan0: "not_carrying" };
+			// The gate holds the restart off until the last poll inside the bound.
+			gate = { allowed: false, reason: "update_in_progress" };
 			await pollUntil(due - 15_000);
-			streaming = false;
+			gate = { allowed: true };
 			now = due;
 			wall += 15_000;
 			deadFailures += 3;
 			health = dead();
-			others = [eth()];
 			await runDeadBearerRecovery();
+			expect(looks).toBe(1);
 			expect(now).toBe(due + 1_000);
 			expect(calls).toEqual([`down ${UUID}`, `up ${UUID} 45`]);
+			expect(isLinkTeardownPending("wwan0")).toBe(false);
+			expect(currentLifecycleHolder()).toBeUndefined();
+			expect(
+				runningDataPathCheck(KEY)?.modemManagerRestartedAt,
+			).toBeUndefined();
 		});
 
 		test("a check ends at its bound although its modem is gone", async () => {
@@ -2583,5 +2741,92 @@ describe("runDeadBearerRecovery", () => {
 		release.resolve();
 		await first;
 		expect(calls).toEqual([`down ${UUID}`, `up ${UUID} 45`]);
+	});
+});
+
+describe("restartModemManagerUnderGate", () => {
+	const allowed = (): DisruptiveActionDecision => ({ allowed: true });
+	beforeEach(resetDisruptiveActionReservationForTest);
+	afterEach(resetDisruptiveActionReservationForTest);
+
+	test("a gate that refuses means no last look and no command", async () => {
+		const seen: string[] = [];
+		const result = await restartModemManagerUnderGate(
+			() => {
+				seen.push("begin");
+				return true;
+			},
+			() => ({ allowed: false, reason: "streaming" }),
+			async () => {
+				seen.push("restart");
+			},
+		);
+		expect(result).toBe("refused");
+		expect(seen).toEqual([]);
+		expect(isDisruptiveActionPending()).toBe(false);
+	});
+
+	test("the last look and the command run in one step, under the reservation", async () => {
+		const seen: string[] = [];
+		const sent = Promise.withResolvers<void>();
+		const done = Promise.withResolvers<void>();
+		const running = restartModemManagerUnderGate(
+			() => {
+				seen.push(`begin ${isDisruptiveActionPending()}`);
+				// Anything that could run between the look and the command.
+				queueMicrotask(() => seen.push("later"));
+				return true;
+			},
+			allowed,
+			() => {
+				seen.push(`restart ${isDisruptiveActionPending()}`);
+				sent.resolve();
+				return done.promise;
+			},
+		);
+		await sent.promise;
+		await Promise.resolve();
+		expect(seen).toEqual(["begin true", "restart true", "later"]);
+		// Nothing else disruptive, and no Stream Start, gets in meanwhile.
+		expect(reserveDisruptiveAction({ allowed: true }, "service").allowed).toBe(
+			false,
+		);
+		done.resolve();
+		expect(await running).toBe("restarted");
+		expect(isDisruptiveActionPending()).toBe(false);
+	});
+
+	test("a last look that says no sends nothing and frees the reservation at once", async () => {
+		const seen: string[] = [];
+		const result = await restartModemManagerUnderGate(
+			() => false,
+			allowed,
+			async () => {
+				seen.push("restart");
+			},
+		);
+		expect(result).toBe("refused");
+		expect(seen).toEqual([]);
+		expect(isDisruptiveActionPending()).toBe(false);
+	});
+
+	test("a command that fails is a failed step, not a refusal", async () => {
+		const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+		try {
+			const result = await restartModemManagerUnderGate(
+				() => true,
+				allowed,
+				async () => {
+					throw Object.assign(new Error("exit 1"), { code: 1 });
+				},
+			);
+			expect(result).toBe("failed");
+			expect(warn.mock.calls.map(([message]) => message)).toEqual([
+				"ModemManager restart failed",
+			]);
+			expect(isDisruptiveActionPending()).toBe(false);
+		} finally {
+			warn.mockRestore();
+		}
 	});
 });
