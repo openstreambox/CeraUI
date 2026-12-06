@@ -62,6 +62,21 @@ describe("LiveBar", () => {
 		expect(bar.getAttribute("data-state")).toBe("blocked");
 	});
 
+	it("marks a pending line apart from a blocking reason and from ready", () => {
+		const pending = render(LiveBar, {
+			props: { pending: true, children: action },
+		});
+		expect(pending.getByTestId("live-bar").getAttribute("data-state")).toBe(
+			"pending",
+		);
+		pending.unmount();
+
+		const { getByTestId } = render(LiveBar, {
+			props: { blocked: true, children: action },
+		});
+		expect(getByTestId("live-bar").getAttribute("data-state")).toBe("blocked");
+	});
+
 	it("publishes its height on the document root while mounted", () => {
 		const { unmount } = render(LiveBar, { props: { children: action } });
 		expect(

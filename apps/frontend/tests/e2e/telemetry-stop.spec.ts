@@ -4,6 +4,7 @@ import type { BitrateOutput, LinkTelemetryEntry, StatusResponse } from "@ceraui/
 import type { Page, WebSocketRoute } from "@playwright/test";
 
 import { expect, test } from "./fixtures/index.js";
+import { measureHitAreas } from "./helpers/hit-area.js";
 import { endStream, ensureAuthenticated, evidencePath, navigateTo, openLiveDetails } from "./helpers/index.js";
 
 /**
@@ -336,14 +337,14 @@ test.describe("Telemetry lifecycle (clears on stop)", () => {
 		await expect(page.getByText("Not streaming", { exact: true })).toHaveCount(0);
 	});
 
-	test("Live entry reports measured zero independently of allocation @mobile-only", async ({ page }) => {
+	test("Live entry reports measured zero independently of headroom @mobile-only", async ({ page }) => {
 		sendConfig();
 		desiredStreaming = true;
 		const link = TWO_LINKS[1];
 		pushStatus({ is_streaming: true, linkTelemetry: { links: [link], measured_bps: 0 } });
 		const glance = page.getByRole("region", { name: "Stream", exact: true });
 		await expect(glance).toBeVisible();
-		await expect(glance.getByRole("status")).toHaveText("A link is idle");
+		await expect(glance.getByRole("status")).toHaveText("A link has no stream data");
 		await expect(glance).toContainText("Sending");
 		await expect(glance.getByRole("listitem")).toContainText("0 kbps");
 		await expect(page.getByTestId("ingest-stats")).toBeHidden();
@@ -503,7 +504,12 @@ test.describe("Telemetry lifecycle (clears on stop)", () => {
 
 		const rows = panel.getByTestId("ingest-row");
 		await expect(rows).toHaveCount(2);
-		await expect(panel.getByTestId("ingest-total-weight")).toHaveText("100%");
+		// wlan0 sends nothing while eth0 carries: its share reads 0% and it is on
+		// standby; the footer has no summed headroom.
+		await expect(panel.getByTestId("ingest-share")).toHaveText(["100%", "0%"]);
+		await expect(panel.getByTestId("ingest-weight")).toHaveText(["60%", "40%"]);
+		await expect(panel.getByTestId("ingest-total-nak")).toHaveText("7");
+		await expect(panel.getByTestId("ingest-total-weight")).toHaveCount(0);
 
 		// The persistent HUD shows a real, live bitrate (never a stale number, never
 		// a dash) while streaming with a configured ceiling.
@@ -527,6 +533,40 @@ test.describe("Telemetry lifecycle (clears on stop)", () => {
 
 		// The HUD bitrate collapses to the honest absence dash once streaming stops.
 		await expect(hudBitrate(page)).toContainText("—");
+	});
+
+	test("on a 390 px phone the session summary tiles show their whole labels", async ({
+		page,
+	}) => {
+		// The describe runs on the desktop project only; narrow this page to the
+		// phone width streamers use. The layout is width-driven, so it reflows.
+		await page.setViewportSize({ width: 390, height: 844 });
+		sendConfig();
+		desiredStreaming = true;
+		pushStatus({ is_streaming: true, linkTelemetry: { links: TWO_LINKS } });
+		const panel = page.getByTestId("ingest-stats");
+		await expect(panel.getByTestId("ingest-row")).toHaveCount(2, { timeout: 15_000 });
+
+		desiredStreaming = false;
+		pushStatus({ is_streaming: false, linkTelemetry: null });
+		const summary = panel.getByTestId("ingest-summary");
+		await expect(summary).toBeVisible();
+		// The tile grid is the summary's first child; the per-link rows follow it.
+		const tiles = summary.locator(":scope > div").first();
+
+		// jsdom cannot measure layout. At 390 px five columns cut every label to
+		// its first letter ("P…", "A…"); each label must now fit its tile.
+		const labels = await tiles.evaluate((grid) =>
+			Array.from(grid.querySelectorAll('[data-testid^="ingest-summary-"]'), (value) => {
+				const label = value.previousElementSibling?.querySelector('span');
+				return {
+					text: label?.textContent?.trim() ?? "",
+					clipped: !label || label.clientWidth === 0 || label.scrollWidth > label.clientWidth + 1,
+				};
+			}),
+		);
+		expect(labels).toHaveLength(5);
+		expect(labels.filter((label) => label.clipped), JSON.stringify(labels)).toEqual([]);
 	});
 
 	test("stop shows the sampled session rollup without opening Details @mobile-only", async ({ page }) => {
@@ -787,6 +827,38 @@ test.describe("Telemetry lifecycle (clears on stop)", () => {
 		t13Evidence.push({
 			case: "done-double-click-idempotent",
 			result: "double-click Done: no error, stays idle",
+		});
+	});
+
+	test("SUMMARY CLOSE: the X beside the summary heading returns to IdleCockpit like Done", async ({
+		page,
+	}) => {
+		await setWindowNumber(page, "__ceraSummaryWindowMs", 20_000);
+
+		sendConfig();
+		desiredStreaming = true;
+		pushStatus({ is_streaming: true, linkTelemetry: { links: TWO_LINKS } });
+
+		const live = page.getByTestId("live-cockpit");
+		await expect(live).toBeVisible({ timeout: 15_000 });
+
+		desiredStreaming = false;
+		pushStatus({ is_streaming: false, linkTelemetry: null });
+
+		await expect(page.getByTestId("ingest-summary")).toBeVisible();
+		const close = live.getByRole("button", { name: "Close summary" });
+		await expect(close).toBeVisible();
+		// On a phone the X is a full 44 px target on both axes.
+		await page.setViewportSize({ width: 390, height: 844 });
+		const [hit] = await measureHitAreas(page, '[data-testid="summary-close"]');
+		expect(Math.min(hit?.hitWidth ?? 0, hit?.hitHeight ?? 0)).toBeGreaterThanOrEqual(44);
+		await close.click();
+		await expect(page.getByTestId("idle-cockpit")).toBeVisible({ timeout: 1_000 });
+		await expect(page.getByTestId("live-cockpit")).toHaveCount(0);
+
+		t13Evidence.push({
+			case: "summary-x-closes",
+			result: "X beside the summary heading → idle within 1s",
 		});
 	});
 
