@@ -62,11 +62,14 @@ describe("parseGatewayLogLine", () => {
 	});
 
 	test("a reader is not a publisher, and other lines change nothing", () => {
-		expect(parseGatewayLogLine(L.reading)).toBeUndefined();
+		expect(parseGatewayLogLine(L.reading)).toEqual({ kind: "reading" });
 		expect(parseGatewayLogLine(L.opened)).toBeUndefined();
 		expect(parseGatewayLogLine(L.readerNoStream)).toEqual({
+			kind: "no_stream",
+		});
+		expect(parseGatewayLogLine(L.readerClosed)).toEqual({
 			kind: "closed",
-			conn: "127.0.0.1:59870",
+			conn: "127.0.0.1:47976",
 		});
 		expect(
 			parseGatewayLogLine(
@@ -79,13 +82,21 @@ describe("parseGatewayLogLine", () => {
 function journal() {
 	let next = 0;
 	let pending: JournalEntry[] = [];
+	const all: JournalEntry[] = [];
 	const reads: Array<string | undefined> = [];
 	let fail = false;
 	return {
 		reads,
 		push: (...messages: string[]) => {
-			for (const message of messages)
-				pending.push({ message, cursor: `c${++next}`, at: 1_000 * next });
+			for (const message of messages) {
+				const entry = { message, cursor: `c${++next}`, at: 1_000 * next };
+				pending.push(entry);
+				all.push(entry);
+			}
+		},
+		/** The next read returns everything again, as a read from the tail does. */
+		replay: () => {
+			pending = [...all];
 		},
 		fail: (on: boolean) => {
 			fail = on;
@@ -101,7 +112,39 @@ function journal() {
 }
 
 describe("createIngestPublisherWatch", () => {
-	test("unknown until the first read; seeded state is not a new session", async () => {
+	test("unknown until the log shows one way or the other", async () => {
+		const j = journal();
+		const watch = createIngestPublisherWatch({ read: j.read });
+		j.push(L.opened, L.readerClosed);
+		await watch.poll();
+		expect(watch.publisher().present).toBeUndefined();
+		// A reader turned away: nothing publishes.
+		j.push(L.readerNoStream);
+		await watch.poll();
+		expect(watch.publisher()).toEqual({ present: false });
+	});
+
+	test("a reader being served shows a publisher from before the lines read, undated", async () => {
+		const j = journal();
+		const watch = createIngestPublisherWatch({ read: j.read });
+		j.push(L.reading);
+		await watch.poll();
+		expect(watch.publisher()).toEqual({ present: true });
+		// A reader turned away later ends it: its connection was never named.
+		j.push(L.readerNoStream);
+		await watch.poll();
+		expect(watch.publisher().present).toBe(false);
+	});
+
+	test("a reader turned away does not end a publisher the log named", async () => {
+		const j = journal();
+		const watch = createIngestPublisherWatch({ read: j.read });
+		j.push(L.available, L.publishing, L.readerNoStream);
+		await watch.poll();
+		expect(watch.publisher().present).toBe(true);
+	});
+
+	test("unknown until the first read; the seeded publisher keeps its start time", async () => {
 		const j = journal();
 		const watch = createIngestPublisherWatch({ read: j.read });
 		expect(watch.publisher().present).toBeUndefined();
@@ -110,11 +153,12 @@ describe("createIngestPublisherWatch", () => {
 		const seeded = watch.publisher();
 		expect(seeded.present).toBe(true);
 		expect(seeded.protocol).toBe("rtmp");
+		expect(seeded.since).toBe(2_000);
 		expect(j.reads).toEqual([undefined]);
 		// Later reads continue from the cursor.
 		await watch.poll();
 		expect(j.reads).toEqual([undefined, "c4"]);
-		expect(watch.publisher().session).toBe(seeded.session);
+		expect(watch.publisher().since).toBe(seeded.since);
 	});
 
 	test("a reader closing leaves the publisher; the publisher closing ends it", async () => {
@@ -141,7 +185,7 @@ describe("createIngestPublisherWatch", () => {
 		await watch.poll();
 		const back = watch.publisher();
 		expect(back.present).toBe(true);
-		expect(back.session).toBe(gone.session + 1);
+		expect(gone.since).toBeUndefined();
 		// Dated by the "stream is available" line, the first of the return.
 		expect(back.since).toBe(5_000);
 	});
@@ -167,15 +211,19 @@ describe("createIngestPublisherWatch", () => {
 		expect(j.reads.at(-1)).toBeUndefined();
 	});
 
-	test("forget makes the next poll read the tail again", async () => {
+	test("forget makes the next poll read the tail again; the session keeps its name", async () => {
 		const j = journal();
 		const watch = createIngestPublisherWatch({ read: j.read });
 		j.push(L.available, L.publishing);
 		await watch.poll();
+		const before = watch.publisher();
 		watch.forget();
 		expect(watch.publisher().present).toBeUndefined();
+		// The journal hands the same lines out again, with their own times.
+		j.replay();
 		await watch.poll();
 		expect(j.reads).toEqual([undefined, undefined]);
+		expect(watch.publisher()).toEqual(before);
 	});
 });
 

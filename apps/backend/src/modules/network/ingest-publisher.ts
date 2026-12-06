@@ -4,9 +4,15 @@
   The gateway (MediaMTX, `ceralive-rtmp-gateway.service`) relays one path,
   `publish/live`, over RTMP and SRT. Its own log says when a publisher takes the
   path and when that connection closes, so this module reads the gateway's
-  journal and keeps one answer: is a publisher on the path now, and which
-  publisher session is it. Each new publisher session gets a new number, so a
-  caller can act once per return of the camera.
+  journal and keeps one answer: is a publisher on the path now, and since when.
+  The time of the log line that started a publisher session names that session,
+  so a caller can act once per return of the camera, and the name stays the same
+  when the log is read again from the tail.
+
+  The answer is only what the log shows. A publisher taking the path, or a
+  reader being served from it, says one is there; the publisher's connection
+  closing, a reader turned away for want of a stream, or the gateway starting
+  or stopping says none is. Until one of those was read the answer is unknown.
 
   The image ships the gateway with its HTTP API off (`api: false`), and the
   engine already listens on the API's default loopback port, so the log is the
@@ -33,6 +39,10 @@ export type GatewayLogEvent =
 	| { readonly kind: "available" }
 	| { readonly kind: "unavailable" }
 	| { readonly kind: "closed"; readonly conn: string }
+	/** A reader was served from the path: something publishes to it. */
+	| { readonly kind: "reading" }
+	/** A reader was turned away: nothing publishes to the path. */
+	| { readonly kind: "no_stream" }
 	| { readonly kind: "gateway_restarted" };
 
 const PATH = RTMP_INGEST_PATH.replace("/", "\\/");
@@ -40,6 +50,12 @@ const PUBLISHING_RE = new RegExp(
 	`\\[(RTMP|SRT)\\] \\[conn ([^\\]]+)\\] is publishing to path '${PATH}'`,
 );
 const CLOSED_RE = /\[(?:RTMP|SRT)\] \[conn ([^\]]+)\] closed\b/;
+const READING_RE = new RegExp(
+	`\\[(?:RTMP|SRT)\\] \\[conn [^\\]]+\\] is reading from path '${PATH}'`,
+);
+const NO_STREAM_RE = new RegExp(
+	`closed: no stream is available on path '${PATH}'`,
+);
 const AVAILABLE_RE = new RegExp(
 	`\\[path ${PATH}\\] stream is available and online`,
 );
@@ -63,6 +79,8 @@ export function parseGatewayLogLine(
 	}
 	if (AVAILABLE_RE.test(message)) return { kind: "available" };
 	if (UNAVAILABLE_RE.test(message)) return { kind: "unavailable" };
+	if (READING_RE.test(message)) return { kind: "reading" };
+	if (NO_STREAM_RE.test(message)) return { kind: "no_stream" };
 	const closed = CLOSED_RE.exec(message);
 	if (closed) return { kind: "closed", conn: closed[1] ?? "" };
 	if (GATEWAY_START_RE.test(message) || UNIT_STOP_RE.test(message))
@@ -72,18 +90,19 @@ export function parseGatewayLogLine(
 
 /** What the watch knows about the publisher. */
 export type IngestPublisher = {
-	/** `undefined` until a read succeeded. */
+	/** `undefined` until the log showed one way or the other. */
 	readonly present: boolean | undefined;
-	/** Changes with every new publisher session; 0 before the first. */
-	readonly session: number;
 	readonly protocol?: IngestProtocol;
-	/** Wall-clock ms of the line that started the current session. */
+	/**
+	 * Wall-clock ms of the log line that started the current publisher session,
+	 * which names the session. Absent when the log only shows that a publisher
+	 * is there, not when it came.
+	 */
 	readonly since?: number;
 };
 
 type State = {
-	present: boolean;
-	session: number;
+	present: boolean | undefined;
 	conn: string | undefined;
 	protocol: IngestProtocol | undefined;
 	since: number | undefined;
@@ -100,36 +119,52 @@ export function applyGatewayLogEvent(
 			// "Stream is available" comes first, without the connection: the same
 			// publisher, not a second one.
 			if (
-				!state.present ||
+				state.present !== true ||
 				(state.conn !== undefined && state.conn !== event.conn)
-			) {
-				state.session++;
+			)
 				state.since = at;
-			}
 			state.present = true;
 			state.conn = event.conn;
 			state.protocol = event.protocol;
 			return;
 		case "available":
 			// Logged next to "is publishing"; on its own it still means a publisher.
-			if (!state.present) {
-				state.session++;
+			if (state.present !== true) {
 				state.since = at;
 				state.conn = undefined;
 			}
 			state.present = true;
 			return;
+		case "reading":
+			// A publisher from before the lines read: there, but not dated.
+			if (state.present !== true) {
+				state.present = true;
+				state.conn = undefined;
+				state.protocol = undefined;
+				state.since = undefined;
+			}
+			return;
 		case "closed":
-			if (state.present && state.conn === event.conn) state.present = false;
+			if (state.present === true && state.conn === event.conn) gone(state);
+			return;
+		case "no_stream":
+			// Only the publisher's own close ends a publisher the log named: a
+			// reader turned away in the same instant can be logged after it.
+			if (!(state.present === true && state.conn !== undefined)) gone(state);
 			return;
 		case "unavailable":
 		case "gateway_restarted":
-			state.present = false;
-			state.conn = undefined;
+			gone(state);
 			return;
 		default:
 			event satisfies never;
 	}
+}
+
+function gone(state: State): void {
+	state.present = false;
+	state.conn = undefined;
+	state.since = undefined;
 }
 
 export type JournalEntry = {
@@ -155,21 +190,23 @@ export const READ_MAX_BYTES = 512 * 1024;
 
 export function createIngestPublisherWatch(deps: IngestPublisherWatchDeps) {
 	const state: State = {
-		present: false,
-		session: 0,
+		present: undefined,
 		conn: undefined,
 		protocol: undefined,
 		since: undefined,
 	};
 	let cursor: string | undefined;
-	let known = false;
+	/** A read succeeded since the last forget: later changes are news. */
+	let seeded = false;
 	let reading: Promise<void> | undefined;
 
 	const forget = () => {
 		cursor = undefined;
-		known = false;
-		state.present = false;
+		seeded = false;
+		state.present = undefined;
 		state.conn = undefined;
+		state.protocol = undefined;
+		state.since = undefined;
 	};
 
 	const readOnce = async () => {
@@ -177,7 +214,8 @@ export function createIngestPublisherWatch(deps: IngestPublisherWatchDeps) {
 		try {
 			entries = await deps.read(cursor);
 		} catch (error) {
-			if (known) deps.log?.("gateway log unreadable", { error: String(error) });
+			if (seeded)
+				deps.log?.("gateway log unreadable", { error: String(error) });
 			forget();
 			return;
 		}
@@ -186,15 +224,14 @@ export function createIngestPublisherWatch(deps: IngestPublisherWatchDeps) {
 			if (event !== undefined) {
 				const before = state.present;
 				applyGatewayLogEvent(state, event, entry.at);
-				if (known && before !== state.present)
+				if (seeded && before !== state.present)
 					deps.log?.(state.present ? "publisher back" : "publisher gone", {
-						session: state.session,
 						protocol: state.protocol,
 					});
 			}
 			cursor = entry.cursor;
 		}
-		known = true;
+		seeded = true;
 	};
 
 	return {
@@ -206,10 +243,8 @@ export function createIngestPublisherWatch(deps: IngestPublisherWatchDeps) {
 			return reading;
 		},
 		publisher(): IngestPublisher {
-			if (!known) return { present: undefined, session: state.session };
 			return {
 				present: state.present,
-				session: state.session,
 				...(state.protocol !== undefined ? { protocol: state.protocol } : {}),
 				...(state.since !== undefined ? { since: state.since } : {}),
 			};

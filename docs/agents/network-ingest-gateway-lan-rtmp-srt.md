@@ -61,12 +61,17 @@ loopback port, so the watch reads the unit's journal (`journalctl -u
 ceralive-rtmp-gateway.service -o json`, by cursor, 1.5 s timeout, 512 KiB cap) for
 `[path publish/live] stream is available and online`, `[RTMP|SRT] [conn …] is publishing
 to path 'publish/live'` and that connection's `closed` line; a gateway start or stop
-ends the publisher it had, and a failed read forgets the answer. Each return of a
-publisher is a new session number. The recovery reads the journal only while the
-network input's stream is stalled or the reconnect window is open, and acts once per
-publisher session: it restarts a session whose frames have stood still for 3 s when a
-publisher session that started during it has been there 2 s, hands a running window an
-attempt, or reopens a window that ended as `no_input`. The engine does not read a
+ends the publisher it had, and a failed read forgets the answer. A reader served from
+the path (`is reading from path`) shows a publisher the lines read do not date, and a
+reader turned away (`closed: no stream is available on path`) shows there is none;
+until one of these was read the answer is unknown, and nothing acts on unknown. The
+time of the log line that started a publisher session names it, so the same publisher
+read again from the tail is the same session. The recovery reads the journal only
+while the network input's stream is stalled or the reconnect window is open, and acts
+once per publisher session: it restarts a session whose frames have stood still for
+3 s when a publisher session that started during it has been there 2 s, hands a
+running window an attempt when the publisher came after the stream went down, or
+reopens a window that ended as `no_input`. The engine does not read a
 returning publisher on its own; without this the stream waits for the engine's 90 s
 service watchdog. A line shape MediaMTX changes leaves the old behaviour, not a wrong
 restart.
