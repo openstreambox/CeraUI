@@ -15,6 +15,7 @@ import {
 	initPipelines,
 	searchPipelines,
 	setMockHardware,
+	sourceStartResolution,
 } from "../modules/streaming/pipelines.ts";
 
 // Source lists differ per hardware. The registry is now derived from the
@@ -58,10 +59,21 @@ function mockCapabilitiesForBoard(
 	};
 }
 
-function provide(board: PipelineHardwareType) {
+function provide(
+	board: PipelineHardwareType,
+	// Keyed by the ids the engine uses for its sources, which are plain strings.
+	defaults: Readonly<Record<string, string>> = {},
+) {
+	const caps = mockCapabilitiesForBoard(board);
 	return {
 		fetchEngineCapabilities: async () => ({
-			caps: mockCapabilitiesForBoard(board),
+			caps: {
+				...caps,
+				sources: caps.sources.map((source) => ({
+					...source,
+					default_resolution: defaults[source.id] ?? source.default_resolution,
+				})),
+			},
 			schemaVersion: SCHEMA_VERSION,
 		}),
 		fetchEngineDevices: async () => ({ devices: [] }),
@@ -116,5 +128,39 @@ describe("pipeline registry recompute on hardware switch", () => {
 		const libuvch264 = searchPipelines("libuvch264");
 		expect(libuvch264).not.toBeNull();
 		expect(libuvch264?.hardware).toBe("n100");
+	});
+
+	it("keeps a network source's default size in the form a start takes", async () => {
+		await initPipelines(
+			provide("jetson", {
+				rtmp: "1920x1080",
+				srt: "720p",
+				camlink: "1280x720",
+			}),
+		);
+
+		// Advertised as pixels: not a preset the dialog can show, still the size.
+		expect(searchPipelines("rtmp")?.defaultResolution).toBeUndefined();
+		expect(searchPipelines("rtmp")?.defaultEngineResolution).toBe("1920x1080");
+		expect(searchPipelines("srt")?.defaultEngineResolution).toBe("1280x720");
+		expect(searchPipelines("camlink")).not.toHaveProperty(
+			"defaultEngineResolution",
+		);
+		expect(getPipelineList().rtmp).not.toHaveProperty(
+			"defaultEngineResolution",
+		);
+
+		// The registry is what a start reads the size from.
+		expect(sourceStartResolution("rtmp", undefined)).toBe("1920x1080");
+		expect(sourceStartResolution("srt", "1920x1080")).toBe("1280x720");
+		expect(sourceStartResolution("camlink", "1920x1080")).toBe("1920x1080");
+	});
+
+	it("names no size for a network source whose default is no size at all", async () => {
+		await initPipelines(provide("jetson", { rtmp: "auto" }));
+		expect(searchPipelines("rtmp")).not.toHaveProperty(
+			"defaultEngineResolution",
+		);
+		expect(sourceStartResolution("rtmp", "1280x720")).toBeUndefined();
 	});
 });
