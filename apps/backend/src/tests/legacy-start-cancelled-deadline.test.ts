@@ -310,12 +310,16 @@ test("the reconnect window does not start again after a cancellation the deadlin
 	expect(peer.stops()).toEqual([]);
 });
 
+type StopRuntime = Parameters<
+	typeof createStreamSessionOrchestrator
+>[0]["stopRuntime"];
+
 /** The session's Stop: the backend's own, else a confirming one. */
-function backendStop(backend: CerastreamBackend) {
-	return () =>
+function backendStop(backend: CerastreamBackend): StopRuntime {
+	return (_generation, _confirmUnknown, deadline) =>
 		new Promise<void>((resolve, reject) => {
-			if (!backend.stop(resolve, reject))
-				void backend.confirmStop().then(resolve, reject);
+			if (!backend.stop(resolve, reject, deadline))
+				void backend.confirmStop(deadline).then(resolve, reject);
 		});
 }
 
@@ -333,9 +337,8 @@ async function heldDeadlineStop<Early>(
 		Parameters<typeof createStreamSessionOrchestrator>[0],
 		"now" | "scheduleTimeout"
 	> = {},
-	stopRuntime: (backend: CerastreamBackend) => () => Promise<void> = (
-		backend,
-	) => backendStop(backend),
+	stopRuntime: (backend: CerastreamBackend) => StopRuntime = (backend) =>
+		backendStop(backend),
 ) {
 	const peer = await scopedStartPeer("legacy-cancelled");
 	const replyArrived = Promise.withResolvers<unknown>();
@@ -563,8 +566,8 @@ test("a Stop started later from inside an operator Stop's flight is not refused"
 		timers.clocks,
 		(backend) => {
 			const stop = backendStop(backend);
-			return () => {
-				const stopping = stop();
+			return (...args) => {
+				const stopping = stop(...args);
 				// The deadline's flight runs first, then the operator's.
 				if (++stopRuns === 2)
 					void stopping.then(() => {
@@ -585,6 +588,55 @@ test("a Stop started later from inside an operator Stop's flight is not refused"
 		{ method: "stop", peer: 4 },
 	]);
 	await rig.starting;
+});
+
+/*
+  The other way round: an unrelated Stop that work inside the operator's flight
+  starts before the operator's own Stop goes out (a status callback, an
+  observer during the runtime query) has its own budget. It never spends the
+  operator's deadline, so the operator's Stop still is not sent once the
+  operator has its `stop_timeout`.
+*/
+test("an unrelated Stop started first inside an operator Stop's flight leaves the operator's deadline in force", async () => {
+	const timers = heldStopTimers();
+	const hold = Promise.withResolvers<void>();
+	onTestFinished(() => hold.resolve());
+	const unrelatedConnecting = Promise.withResolvers<void>();
+	const ownConnecting = Promise.withResolvers<void>();
+	const unrelated = Promise.withResolvers<void>();
+	let stopRuns = 0;
+	const rig = await heldDeadlineStop(
+		async (connection) => {
+			if (connection === 3) unrelatedConnecting.resolve();
+			if (connection === 4) ownConnecting.resolve();
+			await hold.promise;
+		},
+		undefined,
+		timers.clocks,
+		(backend) => {
+			const stop = backendStop(backend);
+			return (...args) => {
+				// The deadline's flight runs first, then the operator's.
+				if (++stopRuns === 2) unrelated.resolve(backend.confirmStop());
+				return stop(...args);
+			};
+		},
+	);
+	const stopping = rig.session.stop("operator");
+	await rig.cancel();
+	await unrelatedConnecting.promise;
+	await ownConnecting.promise;
+	// The operator's own deadline, armed after the deadline flight's.
+	timers.stopTimers[1]?.();
+	expect(await stopping).toEqual({
+		result: "stop_failed",
+		reason: "stop_timeout",
+	});
+	hold.resolve();
+	await unrelated.promise;
+	await rig.starting;
+	await wireQuiet();
+	expect(rig.peer.stops()).toEqual([{ method: "stop", peer: 3 }]);
 });
 
 test("an operator Stop the engine never answers is a failure, not stopped", async () => {

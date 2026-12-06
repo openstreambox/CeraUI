@@ -206,7 +206,7 @@ import {
 	ENGINE_STOP_REQUEST_DEADLINE_MS,
 	START_CAPABILITY_PREFLIGHT_DEADLINE_MS,
 } from "./start-lifecycle-timing.ts";
-import { claimStopRequestDeadline } from "./stop-request-deadline.ts";
+import type { StopRequestDeadline } from "./stop-request-deadline.ts";
 import {
 	assertStreamLaunchOwnership,
 	currentStreamLaunchOwner,
@@ -1399,15 +1399,14 @@ export class CerastreamBackend implements StreamingBackend {
 
 	private async stopOnFreshConnection(
 		sessionClient: CerastreamClient | undefined,
+		caller?: StopRequestDeadline,
 	): Promise<void> {
 		let deadlineExpired = false;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		let stopClient: CerastreamClient | undefined;
 		let sessionClose: Promise<void> | undefined;
 		// A Stop that waited for other cleanup gets what is left of its caller's
-		// deadline, not a fresh request budget. Only this first Stop: one that
-		// something inside that Stop starts later is a request of its own.
-		const caller = claimStopRequestDeadline();
+		// deadline, not a fresh request budget.
 		const requestDeadlineMs = Math.min(
 			ENGINE_STOP_REQUEST_DEADLINE_MS,
 			caller?.remainingMs() ?? ENGINE_STOP_REQUEST_DEADLINE_MS,
@@ -1458,7 +1457,11 @@ export class CerastreamBackend implements StreamingBackend {
 		}
 	}
 
-	stop(onStopped: () => void, onFailed?: (error: unknown) => void): boolean {
+	stop(
+		onStopped: () => void,
+		onFailed?: (error: unknown) => void,
+		deadline?: StopRequestDeadline,
+	): boolean {
 		if (!this.active) return false;
 		this.active = false;
 		// A crashed or already-gone engine sends no final idle status, so the
@@ -1474,7 +1477,7 @@ export class CerastreamBackend implements StreamingBackend {
 		const operation = (async () => {
 			subscription?.close();
 			try {
-				await this.stopOnFreshConnection(client);
+				await this.stopOnFreshConnection(client, deadline);
 			} finally {
 				if (this.client === client) this.client = undefined;
 				if (this.subscription === subscription) this.subscription = undefined;
@@ -1488,10 +1491,10 @@ export class CerastreamBackend implements StreamingBackend {
 		return true;
 	}
 
-	async confirmStop(): Promise<void> {
+	async confirmStop(deadline?: StopRequestDeadline): Promise<void> {
 		const client = this.client;
 		const subscription = this.subscription;
-		await this.stopOnFreshConnection(client);
+		await this.stopOnFreshConnection(client, deadline);
 		if (this.client === client) {
 			this.client = undefined;
 			this.active = false;

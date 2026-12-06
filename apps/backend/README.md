@@ -740,8 +740,10 @@ Stop someone asks for meanwhile does not settle on it: it waits for that flight,
 sends its own Stop and reports `stopped` only on the engine's idle reply, else
 `stop_failed`. It does so within its caller's original deadline: the engine request
 gets only what is left of it, and a Stop whose caller already has its
-`stop_timeout` is never sent. That deadline belongs to that one Stop: a later Stop
-started from work it set off, such as a status listener, gets its own budget.
+`stop_timeout` is never sent. That deadline travels as an argument along that one
+Stop's path, so any other Stop, even one started from work that Stop set off (a
+status listener, an observer during its runtime query), has its own budget and
+never spends it.
 
 A launch deadline that ends a Start the engine had already cancelled keeps its own
 failure code, `start_cleanup_timeout` included, but carries the cancellation, so no

@@ -42,6 +42,7 @@ import {
 	RECONFIGURE_DEADLINE_MS,
 	STOP_DEADLINE_MS,
 } from "./start-lifecycle-timing.ts";
+import type { StopRequestDeadline } from "./stop-request-deadline.ts";
 import {
 	type LaunchRollback,
 	withStreamLaunchOwnership,
@@ -150,9 +151,15 @@ export type StreamSessionOrchestratorDeps = {
 	readonly createAttemptId: () => string;
 	readonly setStreamingStatus: (streaming: boolean) => void;
 	readonly getStreamingStatus?: () => boolean;
+	/**
+	 * `deadline`: what is left of a queued explicit Stop's own deadline. It
+	 * bounds only this Stop's engine request, and none is sent once it has
+	 * expired.
+	 */
 	readonly stopRuntime: (
 		generation: number,
 		confirmUnknown?: boolean,
+		deadline?: StopRequestDeadline,
 	) => Promise<void>;
 	readonly retireRuntime?: (generation: number) => Promise<void>;
 	readonly queryRuntime: () => Promise<EngineRuntimeState>;
