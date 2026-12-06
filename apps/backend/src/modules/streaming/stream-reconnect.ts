@@ -23,7 +23,9 @@
 
   - It opens without a Start when the stream was stopped because its input is
     empty (`inputLost`, network-input-recovery.ts), and when a Start failed in
-    the engine with the input empty (`afterStartWithoutInput`).
+    the engine with the input empty (`afterStartWithoutInput`). A Start that
+    fails that way while the window already waits, or after it ended, gives it
+    a full length again instead of a start failure next to it.
   - While the input is empty, or the gateway's log cannot say (`publisherAway`),
     attempts run only at the probe interval (INPUT_PROBE_MS), whatever the
     backoff says, and `reconnecting` names the input it waits for when the log
@@ -713,12 +715,33 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		/**
 		 * A Start the streamer asked for failed in the engine, and nothing
 		 * publishes to the network input it reads: with the window on, it opens
-		 * and waits for the camera like after a stop for the empty input. False
-		 * when nothing opened, and the Start's own failure stands.
+		 * and waits for the camera like after a stop for the empty input. A
+		 * window that already waits for that input, or ended for it, takes the
+		 * Start the same way: a full window from now. False when no window waits
+		 * for the input after this, and the Start's own failure stands.
 		 */
 		afterStartWithoutInput(): boolean {
-			if (episode !== undefined || deps.isStreaming()) return false;
-			if (!deps.settings().enabled) return false;
+			if (deps.isStreaming() || !deps.settings().enabled) return false;
+			const current = episode;
+			if (current !== undefined) {
+				if (current.inFlight || awaited(current) === undefined) return false;
+				const expired = current.phase === "expired";
+				if (expired) {
+					deps.clearExpired();
+					current.rearm();
+					current.failures = 0;
+					current.lastSources = new Set(current.linkSources());
+					current.input = undefined;
+					current.token = deps.token();
+				}
+				// The Start was a try of its own: the next one is a probe later.
+				current.lastAttemptStartedAt = deps.now();
+				current.lastAttemptEndedAt = deps.now();
+				current.nextAt = deps.now() + BACKOFF_MIN_MS;
+				deps.log("window takes a Start without input", { expired });
+				run(current, false);
+				return true;
+			}
 			if (deps.networkInput?.() === undefined) return false;
 			if (deps.publisherAway?.() !== "empty") return false;
 			const ep = open();

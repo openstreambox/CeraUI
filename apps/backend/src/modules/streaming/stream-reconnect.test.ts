@@ -1406,14 +1406,87 @@ describe("a Start with nothing publishing to the network input", () => {
 		expect(f.reconnect.status()).toBeNull();
 	});
 
-	test("opens nothing over a running stream or an open window", () => {
+	test("opens nothing over a running stream, or over a window that waits for something else", async () => {
 		const f = fixture({ links: ["10.0.0.2"] });
 		f.setMissingInput("rtmp");
 		f.setStreaming(true);
 		expect(f.reconnect.afterStartWithoutInput()).toBe(false);
 		f.setStreaming(false);
+		// Every link is gone: that window waits for a link, not for the camera.
+		await f.setLinks([]);
 		f.lose();
+		await f.advance(30_000);
 		expect(f.reconnect.afterStartWithoutInput()).toBe(false);
-		expect(f.reconnect.status()).toMatchObject({ token: "tok-1" });
+		expect(f.reconnect.status()).toEqual({
+			state: "reconnecting",
+			remaining_ms: 90_000,
+			token: "tok-1",
+		});
+		// The log cannot say: the Start's own failure stands.
+		await f.setLinks(["10.0.0.2"]);
+		f.setAway("unsure");
+		expect(f.reconnect.afterStartWithoutInput()).toBe(false);
+	});
+
+	test("a window that already waits for the camera takes the Start: a full window, the next try a probe later", async () => {
+		const f = fixture({ links: ["10.0.0.2"] });
+		f.setMissingInput("rtmp");
+		f.reconnect.afterRestartStartFailed({ totalLoss: false, inputLost: true });
+		await f.advance(INPUT_PROBE_MS + 20_000);
+		expect(f.attempts()).toBe(1);
+		expect(f.reconnect.afterStartWithoutInput()).toBe(true);
+		expect(f.reconnect.status()).toEqual({
+			state: "reconnecting",
+			remaining_ms: 120_000,
+			input: "rtmp",
+			token: "tok-1",
+		});
+		expect(f.restarting()).toBe(1);
+		// The timed try that was 10 s away now comes a probe after the Start.
+		await f.advance(INPUT_PROBE_MS - 1);
+		expect(f.attempts()).toBe(1);
+		await f.advance(1);
+		expect(f.attempts()).toBe(2);
+	});
+
+	test("after the window ended for the empty input, a Start opens it again", async () => {
+		const f = fixture({ links: ["10.0.0.2"] });
+		f.setMissingInput("rtmp");
+		f.reconnect.afterRestartStartFailed({ totalLoss: false, inputLost: true });
+		await f.advance(120_000);
+		expect(f.reconnect.status()).toMatchObject({
+			state: "expired",
+			reason: "no_input",
+		});
+		const attempts = f.attempts();
+		expect(f.reconnect.afterStartWithoutInput()).toBe(true);
+		expect(f.reconnect.status()).toEqual({
+			state: "reconnecting",
+			remaining_ms: 120_000,
+			input: "rtmp",
+			token: "tok-2",
+		});
+		expect(f.calls).toContain("clear-expired");
+		expect(f.restarting()).toBe(1);
+		await f.advance(INPUT_PROBE_MS - 1);
+		expect(f.attempts()).toBe(attempts);
+		// And the camera's return starts the stream.
+		f.setAway(undefined);
+		f.nextStart(() => Promise.resolve({ result: "started" }));
+		expect(f.reconnect.inputReturned()).toBe("attempt");
+		await f.flush();
+		expect(f.reconnect.status()).toBeNull();
+		expect(f.restarting()).toBe(0);
+	});
+
+	test("with the automatic window off, a Start into an end state changes nothing", async () => {
+		const f = fixture({ links: ["10.0.0.2"] });
+		f.setMissingInput("rtmp");
+		f.reconnect.afterRestartStartFailed({ totalLoss: false, inputLost: true });
+		await f.advance(120_000);
+		f.setEnabled(false);
+		const before = f.reconnect.status();
+		expect(f.reconnect.afterStartWithoutInput()).toBe(false);
+		expect(f.reconnect.status()).toEqual(before);
 	});
 });

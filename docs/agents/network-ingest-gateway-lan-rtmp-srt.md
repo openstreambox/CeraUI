@@ -91,12 +91,15 @@ minute after, or while the reconnect window names an input. With automatic recon
   the stream's start;
 - after a `no_input` end the publisher's return opens a new window, for up to 30 min;
 - a Start with nothing publishing fails in the engine once and then waits in the same
-  window (`streaming.start` answers `waiting_for_input`).
+  window (`streaming.start` answers `waiting_for_input`). A window that already waits
+  for the camera, or ended for it, takes such a Start the same way: a full window from
+  then, and the next timed try a probe later.
 
 With automatic reconnect off nothing is stopped or restarted and no text promises a
 return; the log is still read so the end state can name the input. A stream on another
 input, a stream whose frames advance, the test pattern and a capture leg on air are
-never touched. Stop ends the window at once, and a Start during it runs at once. The
+never touched. Stop ends the window at once, and a Start during it runs at once (with
+the camera still away it ends as above, not as a failed start). The
 publisher signal sits behind one small interface (`IngestPublisherWatch`), so the
 gateway's API, a hook or its metrics can replace the journal later. A line shape
 MediaMTX changes leaves the old behaviour, not a wrong stop or restart.
