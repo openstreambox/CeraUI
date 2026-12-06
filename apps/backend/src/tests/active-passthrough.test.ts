@@ -227,7 +227,7 @@ describe("getActiveEncodeLiveness cache", () => {
 		expect(stalled?.lastStatusAtMs).toBe(5000);
 	});
 
-	test("keeps the leg on air from the last full status", () => {
+	test("keeps the leg on air from the last status that spoke about the legs", () => {
 		const switch_targets = [
 			{ input_id: "rtmp_localhost", kind: "network" },
 			{ input_id: "a", kind: "synthetic" },
@@ -246,6 +246,9 @@ describe("getActiveEncodeLiveness cache", () => {
 		// The engine cuts to its test pattern.
 		ingestLivenessForTest(status("a", 20), 3000);
 		expect(getActiveEncodeLiveness()?.onAirLeg).toBe("synthetic");
+		// A status that names a leg is believed without the frame counter too.
+		ingestLivenessForTest(status("rtmp_localhost"), 3500);
+		expect(getActiveEncodeLiveness()?.onAirLeg).toBe("network");
 		// A full status that names no leg leaves it unsaid, not as it was.
 		ingestLivenessForTest(status(undefined, 30), 4000);
 		expect(getActiveEncodeLiveness()).not.toHaveProperty("onAirLeg");

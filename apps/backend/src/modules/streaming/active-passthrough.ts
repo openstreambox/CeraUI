@@ -247,10 +247,12 @@ function ingestLiveness(msg: unknown, now: number = Date.now()): void {
 	const live = readLivenessFromEvent(msg);
 	if (live === undefined) return;
 	const previousCount = cachedLiveness?.framesEmitted;
-	// A full status says which leg is on air, or that it does not know; one
-	// without the frame counter says nothing about the legs.
+	// A status that names the leg on air is believed, with or without the frame
+	// counter. One that names none clears it when it is a full status, and says
+	// nothing about the legs when it lacks the counter.
 	const onAirLeg =
-		live.framesEmitted !== undefined ? live.onAirLeg : cachedLiveness?.onAirLeg;
+		live.onAirLeg ??
+		(live.framesEmitted !== undefined ? undefined : cachedLiveness?.onAirLeg);
 	cachedLiveness = {
 		framesEmitted: live.framesEmitted ?? previousCount,
 		framesAdvancing:
