@@ -289,22 +289,22 @@ describe("the data-path check after a change this backend made", () => {
 		expect(decideDeadBearer(input(600_000, { owned: false })).reason).toBe(
 			"profile not owned by preparation",
 		);
-		expect(steps(60_000)).toEqual(["reconnect 60000"]);
+		expect(steps(60_000)).toEqual(["reconnect 50000"]);
 	});
 
 	test("a dead path gets one reconnect, then one ModemManager restart, then the check fails", () => {
-		// Each step starts a one-minute hold from its own time; nothing follows
-		// the verdict.
+		// Each step starts a hold of the settle time from its own time; nothing
+		// follows the verdict.
 		expect(steps(900_000)).toEqual([
-			"reconnect 60000",
-			"restart ModemManager 120000",
-			"failed 180000",
+			"reconnect 50000",
+			"restart ModemManager 100000",
+			"failed 150000",
 		]);
 	});
 
 	test("the hold after a step counts from the step, not from the poll that saw the outage again", () => {
-		// The reconnect swapped the interface: the poll at 90 s saw no outage
-		// record yet, the one at 120 s sees it again.
+		// The reconnect swapped the interface: the outage record is back only
+		// some polls later.
 		const after = (now: number) =>
 			decideDeadBearer(
 				input(
@@ -317,8 +317,24 @@ describe("the data-path check after a change this backend made", () => {
 					{ reconnects: 1, lastReconnect: 60_000 },
 				),
 			);
-		expect(after(110_000)).toMatchObject({ action: "wait" });
-		expect(after(120_000)).toMatchObject({ action: "restart_modem_manager" });
+		expect(after(60_000 + DATA_CHECK_SETTLE_MS - 1)).toMatchObject({
+			action: "wait",
+		});
+		expect(after(60_000 + DATA_CHECK_SETTLE_MS)).toMatchObject({
+			action: "restart_modem_manager",
+		});
+	});
+
+	test("the first hold counts from when health read the path down", () => {
+		const first = (downFor: number) =>
+			decideDeadBearer(input(30_000, { owned: false, check: check(), downFor }))
+				.action;
+		expect(first(DATA_CHECK_SETTLE_MS - 1)).toBe("wait");
+		expect(first(DATA_CHECK_SETTLE_MS)).toBe("reconnect");
+		// Without a check the hold starts at the poll that first saw the outage.
+		expect(decideDeadBearer(input(30_000, { downFor: 600_000 })).action).toBe(
+			"wait",
+		);
 	});
 
 	test("a stream admitted during the hold after a step restarts it from now", () => {
@@ -340,9 +356,9 @@ describe("the data-path check after a change this backend made", () => {
 		expect(decision.memory.downSince).toBe(120_000);
 	});
 
-	test("the hold is one minute also when this modem is the only uplink", () => {
+	test("the hold is the same when this modem is the only uplink", () => {
 		expect(steps(60_000, { otherUplinkUp: false })).toEqual([
-			"reconnect 60000",
+			"reconnect 50000",
 		]);
 	});
 
@@ -410,9 +426,9 @@ describe("the data-path check after a change this backend made", () => {
 
 		test("is brought up, then gets the ModemManager restart", () => {
 			expect(steps(900_000, inactive, check("module-restart"))).toEqual([
-				"reconnect 60000",
-				"restart ModemManager 120000",
-				"failed 180000",
+				"reconnect 50000",
+				"restart ModemManager 100000",
+				"failed 150000",
 			]);
 		});
 
@@ -1594,23 +1610,23 @@ describe("runDeadBearerRecovery", () => {
 				"restart ModemManager",
 			]);
 			// The restart follows one hold after the reconnect itself.
-			expect(at).toEqual([75_000, 135_000]);
+			expect(at).toEqual([60_000, 105_000]);
 			expect(runningDataPathCheck(KEY)).toBeUndefined();
-			expect(dials.get(KEY)).toBe(135_000);
+			expect(dials.get(KEY)).toBe(105_000);
 		});
 
 		test("data that returns after the reconnect ends the check without a ModemManager restart", async () => {
 			onConnect = () => {
 				health = up();
 			};
-			await pollUntil(75_000);
+			await pollUntil(60_000);
 			expect(calls).toEqual([`down ${UUID}`, `up ${UUID} 45`]);
 			// Up, but the settle has not gone by yet.
-			await pollUntil(75_000 + DATA_CHECK_SETTLE_MS - 15_000);
+			await pollUntil(60_000 + DATA_CHECK_SETTLE_MS - 15_000);
 			expect(runningDataPathCheck(KEY)).toMatchObject({
-				reconnectedAt: 75_000,
+				reconnectedAt: 60_000,
 			});
-			await pollUntil(75_000 + DATA_CHECK_SETTLE_MS);
+			await pollUntil(60_000 + DATA_CHECK_SETTLE_MS);
 			expect(runningDataPathCheck(KEY)).toBeUndefined();
 
 			// The check is over: a later outage on this manual profile is not ours.
@@ -1630,7 +1646,7 @@ describe("runDeadBearerRecovery", () => {
 		});
 
 		test("ModemManager is not restarted while a stream runs, and is once it has ended", async () => {
-			await pollUntil(75_000);
+			await pollUntil(60_000);
 			streaming = true;
 			carrying = { wwan0: "not_carrying" };
 			await pollUntil(300_000);
@@ -1645,7 +1661,7 @@ describe("runDeadBearerRecovery", () => {
 		});
 
 		test("ModemManager is not restarted while a stream is being started", async () => {
-			await pollUntil(120_000);
+			await pollUntil(90_000);
 			const start = tryAcquireLifecycle("streaming");
 			expect(start.admitted).toBe(true);
 			await pollUntil(300_000);
@@ -1697,14 +1713,14 @@ describe("runDeadBearerRecovery", () => {
 				health = record({ state: "up" }, wall);
 			};
 
-			const at = await pollUntil(75_000);
+			const at = await pollUntil(60_000);
 
-			expect(at).toEqual([75_000]);
+			expect(at).toEqual([60_000]);
 			expect(calls.at(-1)).toBe(`up ${UUID} 45`);
 			expect(runningDataPathCheck(KEY)).toMatchObject({
 				cause: "module-restart",
 			});
-			await pollUntil(75_000 + DATA_CHECK_SETTLE_MS);
+			await pollUntil(60_000 + DATA_CHECK_SETTLE_MS);
 			expect(runningDataPathCheck(KEY)).toBeUndefined();
 			expect(calls).not.toContain("restart ModemManager");
 		});
@@ -1728,7 +1744,7 @@ describe("runDeadBearerRecovery", () => {
 		test("a modem with no data after it is reconnected whoever owns its profile", async () => {
 			moduleRestartAt = 1_700_000_000_000;
 			health = dead();
-			expect(await pollUntil(75_000)).toEqual([75_000]);
+			expect(await pollUntil(60_000)).toEqual([60_000]);
 			expect(calls).toEqual([`down ${UUID}`, `up ${UUID} 45`]);
 		});
 	});
@@ -1764,7 +1780,7 @@ describe("runDeadBearerRecovery", () => {
 			// throughout, and the record came back down some seconds later.
 			requests.set(KEY, "network-type");
 			health = dead();
-			await pollUntil(75_000);
+			await pollUntil(60_000);
 			expect(calls).toEqual([`down ${UUID}`, `up ${UUID} 45`]);
 			expect(getModem(2)?.data_path_lost).toBe(true);
 			health = undefined;

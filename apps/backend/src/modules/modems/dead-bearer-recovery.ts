@@ -84,13 +84,16 @@
   DATA_CHECK_BOUND_MS after such a change the modem is checked whatever owns
   its profile (the change was ours, so a manual profile is no reason to stay
   out), on the same evidence as above: the bearer state and the probes.
-  The hold is DEAD_BEARER_HOLD_MS with or without another uplink. After a
+  The hold is DATA_CHECK_SETTLE_MS with or without another uplink, counted
+  from when health read the path down and, after a step, from that step: the
+  status poll runs every 30 s, so a hold of a whole minute would land on
+  every third poll rather than every second. After a
   module restart a registered modem whose profile stays inactive
   (NetworkManager state 30) counts as the same lost path: a carrier start
   quirk refused the first call there. The steps are bounded and logged:
 
   - one reconnect, as above;
-  - if the path is still dead a hold after that reconnect, one ModemManager
+  - if the path is still dead one hold after that reconnect, one ModemManager
     restart, never while a stream runs or is being started (it takes every
     modem's link down for a few seconds). On that FM350 ModemManager could
     not take the session down (the modem no longer knew the context), kept
@@ -182,9 +185,10 @@ export const DEAD_BEARER_SETTLE_POLL_MS = 250;
 /** How long a data-path check after a change of ours runs at most. */
 export const DATA_CHECK_BOUND_MS = 10 * 60_000;
 /**
- * A check passes on a link reading `up` this long after its last step. Health
- * needs three failed 5 s rounds to read `down`; the measured loss after a mode
- * write showed 20 s after it.
+ * How long a check lets the path settle before it judges it: a link reading
+ * `up` this long after the last step passes, a path dead this long gets the
+ * next step. Health needs three failed 5 s rounds to read `down`; the measured
+ * loss after a mode write showed 20 s after it.
  */
 export const DATA_CHECK_SETTLE_MS = 45_000;
 /** The ModemManager restart's own budget. */
@@ -262,6 +266,8 @@ export interface DeadBearerInput {
 	readonly check?: DataPathCheck;
 	/** The health record is not past its `staleAt`; absent means fresh. */
 	readonly recordFresh?: boolean;
+	/** How long health has read this record's state, when it reads down. */
+	readonly downFor?: number;
 	/**
 	 * Something keeps this profile up: preparation owns it, or NetworkManager
 	 * autoconnects it. A profile left down on purpose is not brought up.
@@ -422,21 +428,27 @@ export function decideDeadBearer(input: DeadBearerInput): DeadBearerDecision {
 		memory = restartOutageHold(memory);
 		heldAgain = memory.downSince === undefined;
 	}
-	// The outage seen again after a check's step began no later than that
-	// step, so its hold counts from there and not from the poll that happened
-	// to see it.
-	const stepAt = check === undefined ? undefined : lastStepOf(check);
-	const downSince = memory.downSince ?? (heldAgain ? now : (stepAt ?? now));
+	// Under a check the hold counts from when health read the path down and,
+	// after a step, from that step (the outage seen again began no later),
+	// not from the poll that happened to see it.
+	const checkedFrom =
+		check === undefined || heldAgain
+			? now
+			: (lastStepOf(check) ?? now - (input.downFor ?? 0));
+	const downSince = memory.downSince ?? checkedFrom;
 	memory = { ...memory, downSince, cycle: input.streamCycle };
 	const hold =
-		check !== undefined || input.otherUplinkUp
-			? DEAD_BEARER_HOLD_MS
-			: DEAD_BEARER_ALONE_HOLD_MS;
+		check !== undefined
+			? DATA_CHECK_SETTLE_MS
+			: input.otherUplinkUp
+				? DEAD_BEARER_HOLD_MS
+				: DEAD_BEARER_ALONE_HOLD_MS;
 	if (now - downSince < hold)
 		return { action: "wait", reason: "outage shorter than the hold", memory };
 	if (
 		input.lastDial !== undefined &&
-		now - input.lastDial < DEAD_BEARER_AFTER_DIAL_MS
+		now - input.lastDial <
+			(check !== undefined ? DATA_CHECK_SETTLE_MS : DEAD_BEARER_AFTER_DIAL_MS)
 	)
 		return { action: "wait", reason: "dialled recently", memory };
 	if (check !== undefined) return decideCheckStep(check, now, memory);
@@ -704,6 +716,9 @@ function pathObservation(iface: string, key: string) {
 		now,
 		record,
 		recordFresh: record === undefined || record.staleAt > wallNow,
+		...(record?.state === "down"
+			? { downFor: Math.max(0, wallNow - record.lastTransition) }
+			: {}),
 		otherUplinkUp: independentUplinkUp(iface, wallNow),
 		nativeAnswers:
 			tun !== undefined && native?.state === "up" && native.staleAt > wallNow,
@@ -815,7 +830,7 @@ function noteDataPathLost(
 			id,
 			iface: modem.ifname,
 		});
-	else
+	else if (input.record?.state === "up")
 		logger.info("modem data path answers again", { id, iface: modem.ifname });
 	return true;
 }
