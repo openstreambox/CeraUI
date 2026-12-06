@@ -60,11 +60,18 @@ import {
 import { deliverLegacyLog } from "$lib/device-logs/download-gate.svelte";
 import { wifiFailureReason } from "$lib/helpers/wifi-mode-outcome";
 import { isSameWireValue, preserveWireIdentity } from "$lib/rpc/value-identity";
-import { authStatusStore } from "$lib/stores/auth-status.svelte";
+import {
+	authStatusStore,
+	forgetRejectedToken,
+	getSessionToken,
+} from "$lib/stores/auth-status.svelte";
 import { ingestBuffering } from "$lib/stores/buffering.svelte";
 import { markSessionExpired } from "$lib/stores/connection-ux.svelte";
+import { noteHotspotRoster } from "$lib/stores/hotspot-joins.svelte";
 import {
 	dismiss as dismissNotification,
+	getActive as getActiveNotifications,
+	getPersistent as getPersistentNotifications,
 	push as pushNotification,
 	pushReplayed as pushReplayedNotification,
 } from "$lib/stores/notifications.svelte";
@@ -109,7 +116,7 @@ import {
 } from "./dirty-registry.svelte";
 import { mergeModemList } from "./modem-list-merge";
 import { pullStatusEvidence } from "./pulled-status";
-import { reauthenticateAndHydrate } from "./reconnect";
+import { type ReauthOutcome, reauthenticateAndHydrate } from "./reconnect";
 import { createSeqTracker } from "./seq-guard";
 import {
 	getAdmissionEpoch,
@@ -127,6 +134,7 @@ import {
 	receiveEvidence,
 } from "./session-epoch.svelte";
 import { selectStatusFields } from "./status-field-order";
+import { dropStopIntent, flushStopIntent } from "./stop-intent";
 import {
 	invalidateConfirmedStop,
 	reconcileStreamingOptimism,
@@ -135,6 +143,7 @@ import {
 import {
 	refreshWifiAdapterModes,
 	resetWifiAdapterModes,
+	wifiLiveApSignature,
 } from "./wifi-adapter-modes.svelte";
 import {
 	noteWifiConfig,
@@ -203,6 +212,9 @@ let isStreamingState = $state<boolean>(false);
 let streamingStatusReceipt = $state.raw<Receipt>();
 let pendingStopBoundary = $state(0);
 let sshState = $state.raw<StatusResponse["ssh"] | undefined>(undefined);
+let tailscaleState = $state.raw<StatusResponse["tailscale"] | undefined>(
+	undefined,
+);
 let availableUpdatesState = $state.raw<
 	StatusResponse["available_updates"] | undefined
 >(undefined);
@@ -472,6 +484,11 @@ export function getSsh() {
 	return sshState;
 }
 
+/** Remote access over Tailscale; `undefined` until the device reports it. */
+export function getTailscale() {
+	return tailscaleState;
+}
+
 export function getAvailableUpdates() {
 	return availableUpdatesState;
 }
@@ -669,6 +686,39 @@ export function getConnectionReady() {
 // (seq back to 0) is accepted. Messages without `seq` bypass the guard.
 const seqTracker = createSeqTracker();
 
+// Remote notification frames carry `epoch`, a per-process id of the device
+// backend. Its `seq` starts again at 1 after a device restart, while the
+// browser may stay connected (so no reconnect resets the fence). A full frame
+// from a new epoch therefore resets the notification seq fence; frames from an
+// epoch already replaced are late and ignored. Epochs are random ids with no
+// order, so a frame of an epoch this client never saw cannot be recognised as
+// old; the hub replaces its cached list on every frame, which keeps that rare.
+const NOTIFICATION_TYPE = "notification";
+const MAX_REPLACED_EPOCHS = 32;
+let notificationEpoch: string | undefined;
+let replacedNotificationEpochs: string[] = [];
+
+/** False when a remote notification frame must not be applied. */
+function admitNotificationEpoch(data: unknown): boolean {
+	const epoch = (data as { epoch?: unknown } | null)?.epoch;
+	if (typeof epoch !== "string") return true; // local frame
+	if (epoch === notificationEpoch) return true;
+	if (replacedNotificationEpochs.includes(epoch)) return false;
+	// Only a complete list can start a new device session; a partial frame
+	// from an unknown process cannot be merged into another process's list.
+	const parsed = notificationsMessageSchema.safeParse(data);
+	if (!parsed.success || parsed.data.full !== true) return false;
+	if (notificationEpoch !== undefined) {
+		replacedNotificationEpochs = [
+			...replacedNotificationEpochs,
+			notificationEpoch,
+		].slice(-MAX_REPLACED_EPOCHS);
+	}
+	notificationEpoch = epoch;
+	seqTracker.reset(NOTIFICATION_TYPE);
+	return true;
+}
+
 /**
  * Handle incoming messages and update state
  */
@@ -681,6 +731,9 @@ function handleMessage(
 	// Drop out-of-order/duplicate broadcasts for this type before applying.
 	// Messages without `seq` (local/legacy, or reconnect safety-hydrate
 	// dispatches) bypass the guard.
+	if (type === NOTIFICATION_TYPE && !admitNotificationEpoch(data)) {
+		return;
+	}
 	if (seq !== undefined && seqTracker.shouldDrop(type, seq)) {
 		return;
 	}
@@ -771,6 +824,12 @@ function handleMessage(
 			if (statusData.ssh !== undefined) {
 				sshState = preserveWireIdentity(sshState, statusData.ssh);
 			}
+			if (statusData.tailscale !== undefined) {
+				tailscaleState = preserveWireIdentity(
+					tailscaleState,
+					statusData.tailscale,
+				);
+			}
 			if (statusData.available_updates !== undefined) {
 				availableUpdatesState = preserveWireIdentity(
 					availableUpdatesState,
@@ -796,8 +855,19 @@ function handleMessage(
 				);
 			}
 			if (statusData.wifi !== undefined) {
+				const before = wifiLiveApSignature(wifiState);
 				wifiState = preserveWireIdentity(wifiState, statusData.wifi);
 				noteWifiStatus(statusData.wifi);
+				// "A new device joined": the existing toast, from the roster the
+				// device already sends (no new notification type).
+				noteHotspotRoster(wifiState);
+				// A hotspot started or stopped elsewhere (API, another client, the
+				// device) moves these facts before any frame this UI tracked; the
+				// adapter-mode answer is a pull, so ask again. The first snapshot
+				// is left to the mount-time pull.
+				if (before !== "" && before !== wifiLiveApSignature(wifiState)) {
+					void refreshWifiAdapterModes();
+				}
 			}
 			if (statusData.modems !== undefined) {
 				modemsState = mergeModemList(modemsState, statusData.modems);
@@ -829,6 +899,15 @@ function handleMessage(
 				modems: modemsState ?? {},
 			} as Exclude<typeof statusState, undefined>;
 			statusState = preserveWireIdentity(statusState, nextStatus);
+			if (statusState?.phone_box)
+				for (const notice of getActiveNotifications()) {
+					if (
+						/^(encoder-mode-clamped|hdmi_error|capture|cerastream)/.test(
+							notice.name,
+						)
+					)
+						dismissNotification(notice.name);
+				}
 			if ("stream_lifecycle" in statusData) {
 				noteLifecycleDelivered(received);
 				// Invalidate even if a replacement live frame arrives before render
@@ -904,6 +983,7 @@ function handleMessage(
 				const live: Partial<NetifEntry> = {
 					tp: entry.tp,
 					...(entry.ip !== undefined ? { ip: entry.ip } : {}),
+					...(entry.ipv6 !== undefined ? { ipv6: entry.ipv6 } : {}),
 					...(entry.error !== undefined ? { error: entry.error } : {}),
 					...(entry.mac !== undefined ? { mac: entry.mac } : {}),
 					...(entry.same_subnet_group !== undefined
@@ -942,6 +1022,15 @@ function handleMessage(
 					...live,
 					enabled: nextEnabled,
 				};
+				if (entry.addresses !== undefined) {
+					next.addresses = [...entry.addresses];
+					delete next.ip;
+					delete next.ipv6;
+					const ipv4 = entry.addresses.find((ip) => !ip.includes(":"));
+					const ipv6 = entry.addresses.find((ip) => ip.includes(":"));
+					if (ipv4 !== undefined) next.ip = ipv4;
+					if (ipv6 !== undefined) next.ipv6 = ipv6;
+				}
 				if (retractRouterCellular) delete next.router_cellular;
 				if (retractModemNet) delete next.usb_modem_net;
 				const previous = previousLinkNetif?.[ifname];
@@ -1121,10 +1210,12 @@ function handleMessage(
 				// pending while the same owner performs its one bounded retry.
 				const shownToken = wifiState?.[String(config.device)]?.incarnation;
 				// The key carries the dispatched token, so a withheld display token
-				// cannot make this settle another radio's operation.
+				// cannot make this settle another radio's operation. A terminal that
+				// names its token settles that radio's own key even after a
+				// replacement is on screen; it never touches the replacement's key.
 				if (
 					ownsDispatch &&
-					(shownToken === undefined || config.incarnation === shownToken) &&
+					(config.incarnation !== undefined || shownToken === undefined) &&
 					config.error !== "binding-required" &&
 					!(
 						config.error === "radio-changed" &&
@@ -1141,6 +1232,15 @@ function handleMessage(
 						failOperation(key, wifiFailureReason(config) ?? "failed");
 					}
 				}
+			}
+			// A terminal hotspot start/stop is broadcast to every client, whoever
+			// asked for it. The radio's mode changed, so the adapter-mode answer
+			// is pulled again here rather than only by the client that clicked.
+			if (
+				wifiData.hotspot?.start?.success === true ||
+				wifiData.hotspot?.stop?.success === true
+			) {
+				void refreshWifiAdapterModes();
 			}
 			// `begin` on the pending frame is deliberate: it re-arms the TTL and
 			// makes a transition dispatched from ANOTHER client visible here too.
@@ -1291,7 +1391,8 @@ function handleMessage(
 			break;
 		}
 
-		// SINGULAR: the backend broadcasts `buildMsg("notification", …)`; the plural never hits the wire.
+		// SINGULAR: the backend broadcasts `buildMsg("notification", …)` to browsers. The
+		// plural `notifications` is only the cloud control-channel status type.
 		case "notification": {
 			// `show` adds/updates; typed `remove` drops by id. A malformed frame is
 			// skipped rather than cast blindly into the store.
@@ -1299,7 +1400,22 @@ function handleMessage(
 			if (!parsed.success) break;
 			const message = parsed.data;
 			notificationsState = message;
+			if (message.full) {
+				// Remote relay frame: `show` is the complete persistent list (and
+				// after a device restart the only way to retract older notices).
+				const listed = new Set((message.show ?? []).map((n) => n.name));
+				for (const notice of getPersistentNotifications()) {
+					if (!listed.has(notice.name)) dismissNotification(notice.name);
+				}
+			}
 			for (const notification of message.show ?? []) {
+				if (
+					statusState?.phone_box &&
+					/^(encoder-mode-clamped|hdmi_error|capture|cerastream)/.test(
+						notification.name,
+					)
+				)
+					continue;
 				if (message.replay) pushReplayedNotification(notification);
 				else pushNotification(notification);
 			}
@@ -1551,61 +1667,164 @@ export function receivePulledStatus<T>(
 	return { status, receipt: receiveEvidence(dispatch) };
 }
 
-const AUTH_STORAGE_KEY = "auth";
+let reauthInFlight = false;
+let reauthAgain = false;
+/**
+ * Consecutive sockets whose re-auth got no answer although the link stayed up.
+ * Each one is replaced with a longer backoff; after this many the page stops
+ * presenting a session that cannot be restored and goes to the login screen.
+ */
+let reauthStalls = 0;
+const MAX_REAUTH_STALLS = 3;
 
-function readStoredToken(): string | null {
-	return typeof localStorage !== "undefined"
-		? localStorage.getItem(AUTH_STORAGE_KEY)
-		: null;
+/**
+ * Whether a Stop still has something to stop. The lifecycle decides when the
+ * device reports one: `is_streaming` is false while a stream is starting,
+ * reconfiguring or reconciling, and the device parks a Stop in those states.
+ */
+function deviceStillStreams(): boolean {
+	// A connection restart or a reconnect window (or its end, which waits for
+	// Keep trying or Stop) is still the session the Stop was for, though the
+	// lifecycle reads idle: the Stop must reach the device, or a returning link
+	// would start the stream the streamer stopped.
+	if (
+		statusState?.connection_restarting === true ||
+		(statusState?.stream_reconnect !== undefined &&
+			statusState.stream_reconnect !== null)
+	)
+		return true;
+	const lifecycle = statusState?.stream_lifecycle;
+	return lifecycle !== undefined ? lifecycle !== "idle" : isStreamingState;
 }
 
-function clearStoredToken(rejectedToken: string): void {
-	if (readStoredToken() === rejectedToken) {
-		localStorage.removeItem(AUTH_STORAGE_KEY);
+function routeToLogin(): void {
+	dropStopIntent();
+	// markSessionExpired signs the page out itself (one auth transition).
+	if (authStatusStore.value) markSessionExpired();
+}
+
+function loginWithToken(token: string) {
+	return rpc.auth.login({ token, persistent_token: true });
+}
+
+async function runReconnectReauth(): Promise<void> {
+	if (reauthInFlight) {
+		// A newer socket opened while an older one's re-auth was still out:
+		// sign that one in too once the current attempt settles.
+		reauthAgain = true;
+		return;
+	}
+	reauthInFlight = true;
+	const reauthSocket = rpcClient.getSocket();
+	// The socket generation this attempt signs in. A newer socket or a sign-out
+	// supersedes it, and its late answers are not applied to the new session.
+	const link = getLinkEpoch();
+	const isCurrent = () => getLinkEpoch() === link && authStatusStore.value;
+	try {
+		const outcome = await reauthenticateAndHydrate({
+			isCurrent,
+			// This tab's own token only. The origin-wide `auth` slot may hold
+			// another tab's newer token, so a reconnect never reads it, and clears
+			// it only while it holds the very token the device just refused.
+			getToken: getSessionToken,
+			forgetToken: forgetRejectedToken,
+			// A REVOCABLE device-issued token, so it authenticates through
+			// `input.token`; sent as `password` it is bcrypt-compared against
+			// the password hash and every reconnect fails.
+			login: loginWithToken,
+			// Runs only for an accepted sign-in of this same socket. It releases
+			// held calls before the safety hydrate, whose own reads would
+			// otherwise wait behind the gate they are part of.
+			onAuthenticated: () => {
+				noteAuthenticatedLink(link);
+				rpcClient.confirmSocketSignedIn();
+				reauthStalls = 0;
+				// Announced only now: an open socket is not a restored session.
+				pushNotification({
+					name: "connection-recovered",
+					type: "success",
+					key: "notifications.connectionRecovered",
+					msg: "Connection restored",
+					is_dismissable: true,
+					is_persistent: false,
+					duration: 3,
+				});
+			},
+			getConfig: () => rpc.streaming.getConfig(),
+			getStatus: () => pullStatusEvidence(isCurrent),
+			dispatch: (type, data) => {
+				if (type === "status") {
+					const answer = data as ReceivedStatus | undefined;
+					if (answer !== undefined)
+						ingestPulledStatus(answer.status, answer.receipt);
+					// Fresh device state: a pending Stop goes out now if still live.
+					flushStopIntent(deviceStillStreams());
+				} else if (type === "config") {
+					ingestPulledConfig(data);
+				} else {
+					handleMessage(type, data);
+				}
+			},
+			routeToLogin,
+			onError: (error) => console.error("Reconnect re-auth failed:", error),
+		});
+		settleReauth(outcome, reauthSocket);
+	} finally {
+		reauthInFlight = false;
+	}
+	if (reauthAgain) {
+		reauthAgain = false;
+		if (rpcClient.isAwaitingSignIn() && rpcClient.isConnected())
+			await runReconnectReauth();
 	}
 }
 
-async function runReconnectReauth(link: number): Promise<void> {
-	const isCurrent = () => getLinkEpoch() === link && authStatusStore.value;
-	const outcome = await reauthenticateAndHydrate({
-		isCurrent,
-		getStoredToken: readStoredToken,
-		clearStoredToken,
-		login: (token) => rpc.auth.login({ token, persistent_token: true }),
-		onAuthenticated: () => {
-			noteAuthenticatedLink(link);
-			pushNotification({
-				name: "connection-recovered",
-				type: "success",
-				key: "notifications.connectionRecovered",
-				msg: "Connection restored",
-				is_dismissable: true,
-				is_persistent: false,
-				duration: 3,
-			});
-		},
-		getConfig: () => rpc.streaming.getConfig(),
-		getStatus: () => pullStatusEvidence(isCurrent),
-		dispatch: (type, data) => {
-			if (type === "status") {
-				const answer = data as ReceivedStatus | undefined;
-				if (answer !== undefined)
-					ingestPulledStatus(answer.status, answer.receipt);
-			} else if (type === "config") {
-				ingestPulledConfig(data);
-			} else {
-				handleMessage(type, data);
+function settleReauth(
+	outcome: ReauthOutcome,
+	reauthSocket: WebSocket | null,
+): void {
+	switch (outcome) {
+		case "superseded":
+			// A newer socket or a sign-out took over. That socket's own re-auth,
+			// or the login screen, owns the session now.
+			return;
+		case "hydrated":
+			noteSessionRestored();
+			// The status read failed or was superseded: decide on the last state.
+			flushStopIntent(deviceStillStreams());
+			return;
+		case "expired":
+			// `routeToLogin` already ran; its sign-out failed the held calls.
+			reauthStalls = 0;
+			return;
+		case "no-token":
+			// Signed in on an earlier socket with nothing to present on this
+			// one: the session cannot come back, so go to the login screen.
+			if (rpcClient.isAwaitingSignIn()) routeToLogin();
+			return;
+		case "unreachable":
+			// The sign-in did not finish. A closed socket already failed its held
+			// calls and reconnects by itself; one that still looks open is
+			// recycled, so the next socket gets a fresh re-auth.
+			if (
+				rpcClient.isAwaitingSignIn() &&
+				rpcClient.isConnected() &&
+				rpcClient.getSocket() === reauthSocket
+			) {
+				reauthStalls += 1;
+				if (reauthStalls >= MAX_REAUTH_STALLS) {
+					reauthStalls = 0;
+					routeToLogin();
+					// Its sign-in may still land after we gave up on it, leaving an
+					// authenticated socket under the login screen. A fresh socket
+					// serves the manual login instead.
+					rpcClient.recycleSocket();
+					return;
+				}
+				rpcClient.failHeldCalls("reconnected");
+				rpcClient.recycleSocket();
 			}
-		},
-		routeToLogin: markSessionExpired,
-		onError: (error) => console.error("Reconnect re-auth failed:", error),
-	});
-	if (!isCurrent()) return;
-	if (outcome === "hydrated") noteSessionRestored();
-	if (outcome === "no-token") markSessionExpired();
-	if (outcome === "unreachable") {
-		// Keep the stored token; a transport failure is not a credential verdict.
-		authStatusStore.set(false);
+			return;
 	}
 }
 
@@ -1643,8 +1862,14 @@ function handleConnectionChange(state: ConnectionState): void {
 			// Only an unconfigured device sends a setup prompt on socket open.
 			// The previous socket's prompt is not evidence about this one.
 			clearPasswordSetup();
-			// The existing shell is the replay owner; initial sign-in is Layout's.
-			if (authStatusStore.value) void runReconnectReauth(getLinkEpoch());
+		}
+		// Re-authenticate only for a CURRENT session of this tab: a page that
+		// signed out (or never signed in) has no token, and the initial connect
+		// of a page-load belongs to Layout's login flow. The client arms its
+		// session gate on every new socket of a signed-in page; that alone must
+		// start the re-auth, or held calls never leave.
+		if (getSessionToken() !== null || rpcClient.isAwaitingSignIn()) {
+			void runReconnectReauth();
 		}
 	}
 }
@@ -1700,6 +1925,7 @@ export function resetState(): void {
 	isStreamingState = false;
 	streamingStatusReceipt = undefined;
 	sshState = undefined;
+	tailscaleState = undefined;
 	availableUpdatesState = undefined;
 	updatingState = null;
 	updateOrchestratorState = undefined;
@@ -1730,6 +1956,9 @@ export function resetState(): void {
 	managedIngestState = [];
 	startEvidenceLink = {};
 	notificationsState = undefined;
+	notificationEpoch = undefined;
+	replacedNotificationEpochs = [];
+	seqTracker.reset(NOTIFICATION_TYPE);
 	kioskState = undefined;
 	addonsState = {};
 	devicesState = [];

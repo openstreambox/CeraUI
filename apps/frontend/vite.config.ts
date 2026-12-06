@@ -151,6 +151,10 @@ export default defineConfig(({ mode }) => {
 
 						// Vendor chunks for external dependencies
 						if (id.includes("node_modules")) {
+							// The eSIM image decoder is requested only after choosing a QR image.
+							// Keep it out of the vendor group loaded during startup.
+							if (id.includes("/jsqr/")) return "vendor-qr-reader";
+
 							// Only the lazy Raw logs list uses the virtualizer; matching "svelte" below would put it on the initial route.
 							if (
 								/\/node_modules\/@tanstack\/(?:svelte-virtual|virtual-core)\//.test(
@@ -206,9 +210,10 @@ export default defineConfig(({ mode }) => {
 							return "streaming";
 						}
 
-						if (id.includes("/components/dev-tools/")) {
-							return "devtools";
-						}
+						// Dev-only components are already pruned by import.meta.env.DEV.
+						// Naming a manual chunk for them also captures their shared
+						// dependencies, fusing production views into one large chunk.
+						// Keep natural boundaries for the remaining application code.
 
 						// TEMPORARILY DISABLED: Testing if this causes the "Cannot access 'ye' before initialization" error
 						// if (id.includes('/components/ui/')) {
@@ -220,12 +225,15 @@ export default defineConfig(({ mode }) => {
 					},
 				},
 			},
-			// Vite's raw-size notice is presentation-only. The gzip initial-route,
+			// Vite's raw-size notice fails the build: scripts/ci/build-warnings-gate.mjs
+			// rejects "chunks are larger" output. The gzip initial-route,
 			// largest-chunk, precache, and aggregate budgets are enforced by
-			// scripts/ci/bundle-report.mjs. Re-derived 2026-11-14 from the integrated
-			// build's largest emitted chunk (devtools: 1,163.55 kB, which carries the
-			// Live screen and so its audio mixer):
-			// ceil(1,163.55 * 1.05) = 1,222 kB, preserving 5% raw-notice headroom.
+			// scripts/ci/bundle-report.mjs. This limit was derived 2026-11-14 as
+			// ceil(1,163.55 * 1.05) = 1,222 kB from a manual `devtools` chunk that
+			// fused production views. That chunk no longer exists; the largest raw
+			// chunk is now the lazily loaded `network` i18n namespace (882.76 kB on
+			// 2026-11-15, all ten locales inline), and this limit sits about 38%
+			// above it until it is re-derived.
 			chunkSizeWarningLimit: 1222,
 		},
 		resolve: {
@@ -240,7 +248,7 @@ export default defineConfig(({ mode }) => {
 		},
 		// Enhanced development server configuration
 		server: {
-			port: 6173,
+			port: Number(process.env.E2E_PORT ?? 6173),
 			// An explicit device enables the WebSocket proxy and remote HMR setup.
 			...deviceServer,
 			// Configure source map ignore list for better debugging
