@@ -1218,6 +1218,14 @@ export class CerastreamBackend implements StreamingBackend {
 					(error) => {
 						// runPhase only classifies the error that wins the phase deadline.
 						engineCancelled = startCancelledByEngine(error);
+						// The launch deadline would Stop a dispatched legacy Start while the
+						// local rollback drains. After the engine's cancellation it owns no
+						// stream, so the deadline waits for that rollback instead.
+						if (engineCancelled && !scoped)
+							registerLaunchRollback({
+								kind: "transaction",
+								run: launchTransaction.rollback,
+							});
 						refusedBeforeAdmission =
 							startRefusedBeforeAdmission(
 								error,
