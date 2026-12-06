@@ -1,5 +1,4 @@
 import { expect, spyOn, test } from "bun:test";
-import WebSocket from "ws";
 import { getConfig } from "../modules/config.ts";
 import { PROTOCOL_VERSION } from "../modules/remote-control/protocol.ts";
 import {
@@ -17,7 +16,6 @@ import * as capabilities from "../modules/wifi/wifi-capabilities.ts";
 import { wifiHotspotStart } from "../modules/wifi/wifi-hotspot-activation.ts";
 import { handleHotspotConn } from "../modules/wifi/wifi-hotspot-discovery.ts";
 import { settlePending } from "../modules/wifi/wifi-hotspot-monitor.ts";
-import * as compat from "../rpc/compat.ts";
 import { addClient, removeClient } from "../rpc/events.ts";
 import { buildInitialStatus } from "../rpc/procedures/status.procedure.ts";
 import { StubRemoteSocket, statusClient } from "./helpers/status-client.ts";
@@ -90,7 +88,7 @@ const relayFrames = (relay: readonly string[], payloads: readonly object[]) =>
 test("cleanup debt keeps all legacy Wi-Fi status bytes without relocking local peers", async () => {
 	const f = await firstAp();
 	// Exercise the compat bridge and both real remote status senders, with no socket or DNS I/O.
-	stubRemoteWifiStatus();
+	const closeRemote = stubRemoteWifiStatus();
 	const telemetry = spyOn(
 		capabilities,
 		"refreshWifiLinkTelemetry",
@@ -203,10 +201,8 @@ test("cleanup debt keeps all legacy Wi-Fi status bytes without relocking local p
 			),
 		);
 		expect(JSON.stringify(initial.wifi)).toBe(JSON.stringify({ 0: idle }));
-		const localInitial = new WebSocket("ws://localhost:12345");
-		if (!(localInitial instanceof StubRemoteSocket))
-			throw new Error("Missing fake local socket");
-		sendStatus(localInitial);
+		const localInitial = new StubRemoteSocket();
+		sendStatus(localInitial.asWebSocket());
 		const frames = wifiStatusFrames(localInitial.sent);
 		expect(frames).toHaveLength(1);
 		const { status: initialWire }: { status: StatusResponseMessage } =
@@ -232,6 +228,7 @@ test("cleanup debt keeps all legacy Wi-Fi status bytes without relocking local p
 		removeClient(client);
 		resetStatusRelay();
 		cancelWifiAdapterReconciliation();
+		closeRemote();
 		config.remote_key = previousKey;
 		await f.restore();
 	}
@@ -239,7 +236,7 @@ test("cleanup debt keeps all legacy Wi-Fi status bytes without relocking local p
 
 test("profile rejection keeps ordered legacy status bytes but retires the local Start", async () => {
 	const f = await firstAp();
-	stubRemoteWifiStatus();
+	const closeRemote = stubRemoteWifiStatus();
 	const telemetry = spyOn(
 		capabilities,
 		"refreshWifiLinkTelemetry",
@@ -287,10 +284,8 @@ test("profile rejection keeps ordered legacy status bytes but retires the local 
 		await settlePending(f.row.ifname, false);
 		ordinary();
 
-		const localInitial = new WebSocket("ws://localhost:12345");
-		if (!(localInitial instanceof StubRemoteSocket))
-			throw new Error("Missing fake local socket");
-		sendStatus(localInitial);
+		const localInitial = new StubRemoteSocket();
+		sendStatus(localInitial.asWebSocket());
 		const { status: initial }: { status: StatusResponseMessage } = JSON.parse(
 			wifiStatusFrames(localInitial.sent)[0] ?? "",
 		);
@@ -367,6 +362,7 @@ test("profile rejection keeps ordered legacy status bytes but retires the local 
 	} finally {
 		removeClient(client);
 		resetStatusRelay();
+		closeRemote();
 		config.remote_key = previousKey;
 		await f.restore();
 	}
