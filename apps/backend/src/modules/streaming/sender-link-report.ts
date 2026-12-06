@@ -16,7 +16,10 @@
       timeout (CeraUI starts the sender with 15 s). A registered link whose
       path died less than that long ago still reads as registered;
     - `stallGated`: the sender's stall latch holds it out of the payload
-      rotation. Absent when the sender does not report the flag.
+      rotation. Absent when the sender does not report the flag;
+    - `payloadGate`: a newer sender's routing view of the link's own payload.
+      Anything but `open` holds the link out. Absent on senders without it,
+      and then it is no input.
   None of this says the receiver would get media over the link.
 
   A report is evidence only while it is fresh: at most
@@ -25,6 +28,10 @@
   go missing. Anything older, and every state without a report (a sender on
   the stats-file poll only, a dropped subscription, a stopped stream), is
   "unknown": the caller keeps what it has.
+
+  The receipt time is not the time the sender sampled the report; the sender
+  does not date its pushes on a clock this process can compare. The caller
+  allows for that where it matters (a link that was just listed again).
 
   A list entry is matched to exactly one report link that names its interface
   and carries its address. A link that names no interface, and an address two
@@ -43,6 +50,7 @@ export type SenderLinkState = Readonly<{
 	connected: boolean;
 	timedOut: boolean;
 	stallGated: boolean | undefined;
+	payloadGate?: "open" | "pulled" | "latched" | undefined;
 }>;
 
 export type SenderLinkReport = Readonly<{
@@ -60,7 +68,8 @@ export type SenderLinkVerdict =
 	| "not-registered"
 	| "timed-out"
 	| "stall-gated"
-	| "stall-state-unknown";
+	| "stall-state-unknown"
+	| "payload-gated";
 
 let latest: SenderLinkReport | undefined;
 
@@ -81,6 +90,7 @@ export function noteSenderLinkReport(
 					connected: link.connected,
 					timedOut: link.timed_out,
 					stallGated: link.stall_gated,
+					payloadGate: link.payload_gate,
 				})),
 			}
 		: undefined;
@@ -117,5 +127,8 @@ export function senderLinkVerdict(
 	if (!link.connected) return "not-registered";
 	if (link.timedOut) return "timed-out";
 	if (link.stallGated === undefined) return "stall-state-unknown";
-	return link.stallGated ? "stall-gated" : "registered";
+	if (link.stallGated) return "stall-gated";
+	if (link.payloadGate !== undefined && link.payloadGate !== "open")
+		return "payload-gated";
+	return "registered";
 }

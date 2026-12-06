@@ -143,6 +143,7 @@ async function published(
 			localList: genSrtlaBondEntriesForLocalIpAddress,
 			bondedList: genSrtlaBondEntries,
 			writerSettled: () => true,
+			carrierUp: () => true,
 			// Every link registered with the receiver: the carrier rule's evidence.
 			senderLinks: registeredEverywhere,
 			now: () => SURVIVOR_ROW_AGE_MS,
@@ -291,6 +292,7 @@ describe("G19: a roaming-move mark on the published bond", () => {
 				localList: genSrtlaBondEntriesForLocalIpAddress,
 				bondedList: genSrtlaBondEntries,
 				writerSettled: () => true,
+				carrierUp: () => true,
 				senderLinks: registeredEverywhere,
 				now: () => SURVIVOR_ROW_AGE_MS,
 				writeList: async (entries, current) => {

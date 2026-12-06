@@ -884,6 +884,12 @@ describe("control-socket subscription cutover + airtight file-poll fallback", ()
 		fake.emit(snapshot([{ conn_id: "0" }]), pushed);
 		expect(senderLinkReport()?.links).toEqual(held);
 
+		// A later tick without link states does not keep the last ones.
+		fake.emit(snapshot([{ conn_id: "0" }]));
+		expect(senderLinkReport()).toBeUndefined();
+		fake.emit(snapshot([{ conn_id: "0" }]), pushed);
+		expect(senderLinkReport()?.links).toEqual(held);
+
 		// The subscription drops and the file poll takes over: nothing is known.
 		fake.emit(null);
 		expect(senderLinkReport()).toBeUndefined();

@@ -73,6 +73,28 @@ describe("what a fresh report says about one list entry", () => {
 		).toBe("stall-gated");
 	});
 
+	test.each(["pulled", "latched"] as const)(
+		"a link whose payload gate is %s is payload-gated, whatever its stall flag says",
+		(payloadGate) => {
+			expect(
+				senderLinkVerdict(SPARE, report([link({ payloadGate })]), 10_000),
+			).toBe("payload-gated");
+		},
+	);
+
+	test("an open payload gate, or a sender without one, leaves the link registered", () => {
+		expect(
+			senderLinkVerdict(SPARE, report([link({ payloadGate: "open" })]), 10_000),
+		).toBe("registered");
+		expect(
+			senderLinkVerdict(
+				SPARE,
+				report([link({ payloadGate: undefined })]),
+				10_000,
+			),
+		).toBe("registered");
+	});
+
 	test("a sender that does not report the stall flag leaves it unknown", () => {
 		expect(
 			senderLinkVerdict(
@@ -207,6 +229,13 @@ describe("the record of the last push", () => {
 		const { stall_gated: _unreported, ...older } = wire;
 		noteSenderLinkReport(push([older]));
 		expect(senderLinkReport()?.links[0]?.stallGated).toBeUndefined();
+	});
+
+	test("a push carries the payload gate over when the sender reports one", () => {
+		noteSenderLinkReport(push([{ ...wire, payload_gate: "latched" }]));
+		expect(senderLinkReport()?.links[0]?.payloadGate).toBe("latched");
+		noteSenderLinkReport(push([wire]));
+		expect(senderLinkReport()?.links[0]?.payloadGate).toBeUndefined();
 	});
 
 	test("a tick without link states and a lost source leave no report", () => {
