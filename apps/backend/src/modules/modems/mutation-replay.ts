@@ -18,8 +18,8 @@
 /**
  * Startup replay of the durable modem-mutation journal.
  *
- * It runs the state-by-state table from `mutation-journal-state.ts` and nothing
- * else — the table is the contract and this module is its executor, so a change to
+ * It prepares persistent cellular authority, then runs the state-by-state table
+ * from `mutation-journal-state.ts` — the table is the rollback contract, so a change to
  * recovery behaviour is a change to a data table with a unit test rather than to
  * branchy startup code.
  *
@@ -39,19 +39,21 @@ import {
 	consumeRecoveryBarrierRaise,
 	setRecoveryRetryOwner,
 } from "../streaming/recovery-barrier.ts";
+import { inventoryCellularAuthority } from "./cellular-authority-inventory.ts";
 
 import {
 	reconciledMutationJournalRevision,
 	reconcileMutationBlocks,
 } from "./mutation-blocks.ts";
+import { startMutationDamageMonitor } from "./mutation-damage.ts";
 import {
 	commitMutationEntry,
 	journalNow,
-	listMutationEntries,
 	listUnreadableSlots,
 	nextEntry,
 	readMutationEntry,
 	removeMutationEntry,
+	scanMutationEntries,
 } from "./mutation-journal.ts";
 import {
 	settlePendingMutationRemovals,
@@ -68,6 +70,7 @@ import {
 } from "./mutation-journal-state.ts";
 import {
 	type MutationRecoveryDeps,
+	requestMutationRecoveryCheck,
 	scheduleMutationRecovery,
 	sleepUnlessAborted,
 	startMutationRecovery,
@@ -136,7 +139,12 @@ async function replayEntry(
 	if (action === "recheck-presence") {
 		let present: boolean | undefined;
 		try {
-			present = (await captureModemState(entry.stableKey)) !== undefined;
+			present =
+				(await captureModemState(
+					entry.stableKey,
+					undefined,
+					entry.state === "decommissioned" ? undefined : entry.unitLinkId,
+				)) !== undefined;
 		} catch (err) {
 			// A settled row owes no rollback. Keep its existing refusal when
 			// presence is unknown, without making the global replay incomplete.
@@ -166,6 +174,8 @@ async function replayEntry(
 		entry.kind,
 		entry.stableKey,
 		entry.preState,
+		entry.unitLinkId,
+		entry.unitUnproven === true,
 	);
 	assertMutationJournalRevision(revision);
 	if (outcome === "restored") {
@@ -173,8 +183,13 @@ async function replayEntry(
 		tally.rolledBack += 1;
 		return;
 	}
-	if (outcome === "absent") {
-		if (!(await replayDeviceAbsenceProven(entry))) {
+	// A device whose unit one enumeration could not establish may be the
+	// original: retry, like any presence that could not be read.
+	if (outcome === "presence-unknown") throw new ReplayPresenceUnknownError();
+	if (outcome === "absent" || outcome === "replaced") {
+		// A different unit identified at the port shows the original is not
+		// there; an empty port still needs the kernel's absence proof.
+		if (outcome === "absent" && !(await replayDeviceAbsenceProven(entry))) {
 			throw new ReplayPresenceUnknownError();
 		}
 		await fenced(entry, revision, () =>
@@ -193,7 +208,9 @@ async function replayEntry(
 			"failed",
 			outcome === "unavailable"
 				? "no rollback is available for this mutation kind"
-				: "rollback did not restore the journaled pre-state",
+				: outcome === "unproven"
+					? "the modem's unit was not proven when the change began, so replay cannot verify it"
+					: "rollback did not restore the journaled pre-state",
 		),
 	);
 	tally.blocked += 1;
@@ -206,14 +223,29 @@ class ReplayPresenceUnknownError extends Error {
 	}
 }
 
-export async function runMutationReplay(): Promise<ReplaySummary> {
-	const tally = { rolledBack: 0, pruned: 0, blocked: 0, quarantined: 0 };
-	let unreadable = 0;
+// Only a complete census can establish that a previously damaged slot cleared.
+type ObserveCompleteCensus = (damaged: readonly string[]) => void;
+
+export async function runMutationReplay(
+	observe?: ObserveCompleteCensus,
+): Promise<ReplaySummary> {
 	const damaged = new Set<string>();
+	const tally = { rolledBack: 0, pruned: 0, blocked: 0, quarantined: 0 };
+	let otherFailures = 0;
+	let incompletePublication = 0;
+	try {
+		await inventoryCellularAuthority("migrate");
+	} catch {
+		otherFailures++;
+		logger.error("cellular authority migration incomplete; records preserved", {
+			module: "modems",
+		});
+	}
 	try {
 		await settlePendingMutationRemovals();
-		for (const name of await listUnreadableSlots()) {
-			damaged.add(name);
+		for (const name of await listUnreadableSlots()) damaged.add(name);
+		const hints = await scanMutationEntries((name) => damaged.add(name));
+		for (const name of damaged) {
 			logger.error("modem mutation journal slot is unreadable; left in place", {
 				module: "modems",
 				slot: name,
@@ -221,9 +253,7 @@ export async function runMutationReplay(): Promise<ReplaySummary> {
 		}
 		// Readable entries still replay beside a damaged slot. A row this second
 		// inventory could not read was not replayed, so the pass is incomplete.
-		for (const hint of await listMutationEntries(undefined, false, (slot) =>
-			damaged.add(slot),
-		)) {
+		for (const hint of hints) {
 			try {
 				const revision = mutationJournalRevision();
 				const entry = await readMutationEntry(hint.stableKey);
@@ -232,7 +262,7 @@ export async function runMutationReplay(): Promise<ReplaySummary> {
 				await replayEntry(entry, tally, revision);
 			} catch (err) {
 				// Lost authority is an incomplete pass, never a verdict about the slot.
-				unreadable += 1;
+				otherFailures++;
 				logger.error("modem mutation replay failed for one device", {
 					module: "modems",
 					stableKey: hint.stableKey,
@@ -241,18 +271,24 @@ export async function runMutationReplay(): Promise<ReplaySummary> {
 				});
 			}
 		}
-		if ((await reconcileMutationBlocks()).unreadable.length > 0)
-			unreadable += 1;
+		// Readable rows are published beside the damaged slots, which keep their
+		// last published rows; the pass still counts as incomplete. A slot only
+		// the publication census met damaged is damaged for the monitor too.
+		const published = await reconcileMutationBlocks();
+		for (const name of published.unreadable) damaged.add(name);
+		if (published.unreadable.length > 0) incompletePublication = 1;
 	} catch (err) {
-		unreadable += 1;
+		otherFailures++;
 		logger.error("modem mutation replay did not complete", {
 			module: "modems",
 			err,
 		});
 	}
+	if (otherFailures === 0) observe?.([...damaged]);
+	// The summary counts each damaged file and the incomplete block publication.
 	const summary: ReplaySummary = {
 		...tally,
-		unreadable: unreadable + damaged.size,
+		unreadable: damaged.size + otherFailures + incompletePublication,
 	};
 	logger.info("modem mutation replay finished", {
 		module: "modems",
@@ -262,16 +298,27 @@ export async function runMutationReplay(): Promise<ReplaySummary> {
 }
 
 /** Settle submitted bookkeeping and read current blocks, without hardware rollback. */
-async function journalReadsCompletely(): Promise<boolean> {
+async function journalReadsCompletely(
+	observe: ObserveCompleteCensus,
+): Promise<boolean> {
+	await inventoryCellularAuthority("verify");
 	await settlePendingMutationRemovals();
-	const unreadable = await listUnreadableSlots();
+	const listed = await listUnreadableSlots();
 	const published = await reconcileMutationBlocks();
-	return unreadable.length === 0 && published.unreadable.length === 0;
+	// The monitor sees every slot either census met damaged.
+	const damaged = [...new Set([...listed, ...published.unreadable])];
+	observe(damaged);
+	return damaged.length === 0;
 }
 
 export interface MutationRecoveryOptions {
 	/** Injected clock for the retry owner's backoff. */
 	readonly sleep?: MutationRecoveryDeps["sleep"];
+	/**
+	 * Runs after the modem journal is readable and before admission opens.
+	 * A false result keeps the barrier up.
+	 */
+	readonly beforeLower?: () => Promise<boolean>;
 }
 
 /**
@@ -286,10 +333,12 @@ export async function initMutationRecovery(
 	stopMutationRecovery();
 	beginRecoveryBarrier();
 	consumeRecoveryBarrierRaise();
-	const summary = await runMutationReplay();
+	const damage = startMutationDamageMonitor(requestMutationRecoveryCheck);
+	const summary = await runMutationReplay(damage.observe);
 	const deps: MutationRecoveryDeps = {
-		replay: async () => (await runMutationReplay()).unreadable === 0,
-		verify: journalReadsCompletely,
+		replay: async () =>
+			(await runMutationReplay(damage.observe)).unreadable === 0,
+		verify: () => journalReadsCompletely(damage.observe),
 		sleep: options.sleep ?? sleepUnlessAborted,
 	};
 	startMutationRecovery();
@@ -297,9 +346,12 @@ export async function initMutationRecovery(
 		schedule: () => scheduleMutationRecovery(deps, "verify"),
 		cancel: stopMutationRecovery,
 	});
+	const readyForAdmission =
+		options.beforeLower === undefined ? true : await options.beforeLower();
 	if (
 		summary.unreadable === 0 &&
 		isMutationJournalRevisionCurrent(reconciledMutationJournalRevision()) &&
+		readyForAdmission &&
 		completeRecoveryBarrier()
 	)
 		return summary;
