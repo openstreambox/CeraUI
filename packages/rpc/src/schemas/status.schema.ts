@@ -15,7 +15,9 @@ export const streamReconnectStatusSchema = z.discriminatedUnion('state', [
 	}),
 	z.object({
 		state: z.literal('expired'),
-		reason: z.enum(['no_link', 'start_failed']),
+		reason: z.enum(['no_link', 'start_failed', 'no_input']),
+		/** With `no_input`: the network input nothing published to. */
+		input: z.enum(['rtmp', 'srt']).optional(),
 		token: z.string().min(1).max(128),
 	}),
 ]);

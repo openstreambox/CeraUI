@@ -11,6 +11,7 @@ import { randomUUID } from "node:crypto";
 import { logger } from "../../helpers/logger.ts";
 import {
 	createStreamReconnect,
+	type InputReturnResult,
 	type KeepTryingResult,
 	type ReconnectStart,
 	type RestartFailure,
@@ -44,7 +45,13 @@ const EXPIRED_MESSAGES: Record<
 		key: "notifications.reconnectExpiredStartFailed",
 		msg: "Couldn't reconnect: the stream didn't start again on the links that are up. Nothing is retrying now.",
 	},
+	no_input: {
+		key: "notifications.reconnectExpiredNoInput",
+		msg: "Couldn't reconnect: no video is arriving on the {protocol} input. The stream starts again when your camera or encoder sends to it.",
+	},
 };
+
+const INPUT_LABELS = { rtmp: "RTMP", srt: "SRT" } as const;
 
 async function build(): Promise<StreamReconnect> {
 	const [
@@ -61,6 +68,7 @@ async function build(): Promise<StreamReconnect> {
 		{ notificationBroadcast, notificationRemove },
 		{ clearArmedStreamMarker },
 		{ armStreamRestoration },
+		{ missingNetworkInput },
 	] = await Promise.all([
 		import("../config.ts"),
 		import("./srtla.ts"),
@@ -75,6 +83,7 @@ async function build(): Promise<StreamReconnect> {
 		import("../ui/notifications.ts"),
 		import("./armed-stream-marker.ts"),
 		import("./stream-restoration.ts"),
+		import("./network-input-recovery.ts"),
 	]);
 	// The same list a launch would bond, by the launch's own selection: a
 	// private receiver takes its subnet links, or the whole bond when none is
@@ -114,18 +123,19 @@ async function build(): Promise<StreamReconnect> {
 				true,
 				"notifications.streamReconnected",
 			),
-		announceExpired: (reason, token) => {
+		announceExpired: (reason, token, input) => {
 			const { key, msg } = EXPIRED_MESSAGES[reason];
+			const protocol = input !== undefined ? INPUT_LABELS[input] : undefined;
 			notificationBroadcast(
 				CONNECTION_RESTART_FAILED,
 				"error",
-				msg,
+				protocol !== undefined ? msg.replace("{protocol}", protocol) : msg,
 				0,
 				true,
 				true,
 				true,
 				key,
-				undefined,
+				protocol !== undefined ? { protocol } : undefined,
 				{
 					action: {
 						schema: 1,
@@ -140,6 +150,7 @@ async function build(): Promise<StreamReconnect> {
 		clearExpired: () => {
 			notificationRemove(CONNECTION_RESTART_FAILED);
 		},
+		missingInput: missingNetworkInput,
 		disarmRestoration: () => clearArmedStreamMarker(),
 		rearmRestoration: () => {
 			armStreamRestoration();
@@ -203,6 +214,11 @@ export async function keepReconnecting(
 	token: string,
 ): Promise<KeepTryingResult> {
 	return (await streamReconnect()).keepTrying(token);
+}
+
+/** The network input's publisher came back; `ignored` without a window. */
+export function noteInputReturnedForReconnect(): InputReturnResult {
+	return instance?.inputReturned() ?? "ignored";
 }
 
 /** A session committed: a running window has done its job. */

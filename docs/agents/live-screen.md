@@ -343,8 +343,12 @@ a full window even with the setting off:
   receiver shows its BRB scene meanwhile.
 - `expired` (`connection_restarting` false): nothing retries. The session is
   still held, without a summary, and the banner says what was missing ("no
-  network link came back", or the links were up but the stream did not start)
-  with "Keep trying" again; the persistent `connection_restart_failed` notice
+  network link came back", "no video is arriving on the RTMP input" when the
+  stream reads the network input and nothing publishes to it (`reason:
+  no_input`, with `input: rtmp | srt`), or the links were up but the stream did
+  not start) with "Keep trying" again. After `no_input` the body says the stream
+  starts again when the camera or encoder sends to the input: the device opens a
+  new automatic window when the publisher returns, unless the setting is off; the persistent `connection_restart_failed` notice
   offers the same `keep-reconnecting` command. The header chip says "Couldn't
   reconnect".
 - Stop stays in `live-bar` in both states and always wins: the device drops the

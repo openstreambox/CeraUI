@@ -5,7 +5,8 @@
  * While the device reconnects it counts down the time left from the moment the
  * status arrived (the device's clock never meets the browser's) and offers
  * "Keep trying", which gives another full window. After the window ran out it
- * says what was missing and offers "Keep trying" again; Stop stays in the Live
+ * says what was missing (no link, nothing arriving on the network input the
+ * stream reads, or a start that failed) and offers "Keep trying" again; Stop stays in the Live
  * bar in both states and always wins. It never says "not live" or "offline":
  * the receiver shows its BRB scene while the box reconnects.
  */
@@ -53,6 +54,9 @@ const left = $derived.by(() => {
 	return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 });
 
+// The network input that stayed empty, named as the source list names it.
+const inputLabel = $derived(reconnect.state === 'expired' && reconnect.input === 'srt' ? 'SRT' : 'RTMP');
+
 async function keepTrying() {
 	if (busy) return;
 	busy = true;
@@ -84,9 +88,17 @@ const ICON_CLASS = 'text-status-warning mt-0.5 size-4 shrink-0';
 				<p class="text-muted-foreground text-xs">{m['live.reconnectingBody']()}</p>
 			{:else}
 				<p class="text-status-warning text-sm font-medium">
-					{reconnect.reason === 'no_link' ? m['live.reconnectExpiredNoLink']() : m['live.reconnectExpiredStartFailed']()}
+					{#if reconnect.reason === 'no_link'}
+						{m['live.reconnectExpiredNoLink']()}
+					{:else if reconnect.reason === 'no_input'}
+						{m['live.reconnectExpiredNoInput']({ protocol: inputLabel })}
+					{:else}
+						{m['live.reconnectExpiredStartFailed']()}
+					{/if}
 				</p>
-				<p class="text-muted-foreground text-xs">{m['live.reconnectExpiredBody']()}</p>
+				<p class="text-muted-foreground text-xs">
+					{reconnect.reason === 'no_input' ? m['live.reconnectExpiredNoInputBody']() : m['live.reconnectExpiredBody']()}
+				</p>
 			{/if}
 		</div>
 		<Button size="sm" variant="outline" disabled={busy} data-testid="live-reconnect-keep-trying" onclick={keepTrying}>

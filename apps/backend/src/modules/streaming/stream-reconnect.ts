@@ -15,6 +15,16 @@
   retry on its own; it goes straight to the end state below, where the streamer
   can still choose "Keep trying".
 
+  A NETWORK INPUT THAT IS EMPTY. When the stream's video comes from the
+  network input (a camera or encoder publishing RTMP or SRT to the box) and
+  nothing is publishing there, the window says so when it runs out
+  (`no_input`), not that links were up. A publisher coming back is an edge of
+  its own (`inputReturned`): while the window runs, it starts an attempt at
+  once, within the same spacing as a link edge; after a window that ran out for
+  the missing input, it runs a new automatic window, once per return of the
+  publisher, unless the automatic window is switched off. A Stop ends all of
+  it, as everywhere.
+
   It also opens when stream restoration's one attempt fails
   (stream-restoration.ts), links up or not: the streaming engine restarted
   under a running stream, most often because the receiver stopped taking data,
@@ -75,12 +85,21 @@ export type StreamReconnectStatus =
 	  }
 	| {
 			readonly state: "expired";
-			/** `no_link`: no link came back; `start_failed`: links were up. */
+			/**
+			 * `no_link`: no link came back; `no_input`: links were up and nothing
+			 * published to the network input the stream reads; `start_failed`:
+			 * links were up.
+			 */
 			readonly reason: StreamReconnectExpiry;
+			/** With `no_input`: the network input that stayed empty. */
+			readonly input?: NetworkInputKind;
 			readonly token: string;
 	  };
 
-export type StreamReconnectExpiry = "no_link" | "start_failed";
+export type StreamReconnectExpiry = "no_link" | "start_failed" | "no_input";
+
+/** The network inputs a camera or encoder publishes to. */
+export type NetworkInputKind = "rtmp" | "srt";
 
 export type StreamReconnectSettings = {
 	readonly enabled: boolean;
@@ -125,7 +144,13 @@ export type StreamReconnectDeps = {
 	readonly announceExpired: (
 		reason: StreamReconnectExpiry,
 		token: string,
+		input?: NetworkInputKind,
 	) => void;
+	/**
+	 * The network input the stream reads, when nothing publishes to it now;
+	 * `undefined` for another source, a publisher present, or no answer.
+	 */
+	readonly missingInput?: () => NetworkInputKind | undefined;
 	readonly clearExpired: () => void;
 	readonly disarmRestoration: () => void;
 	/** "Keep trying" asks for the stream again: restoration may bring it back. */
@@ -135,9 +160,18 @@ export type StreamReconnectDeps = {
 
 export type KeepTryingResult = "reconnecting" | "refused";
 
+/**
+ * What a returning publisher did: `attempt` started one, `pending` runs one
+ * when the attempt in flight or the edge spacing allows, `reopened` ran a new
+ * window after one that ran out for the missing input, `ignored` nothing.
+ */
+export type InputReturnResult = "attempt" | "pending" | "reopened" | "ignored";
+
 export type RestartFailure = {
 	/** The restart was for every link lost. */
 	readonly totalLoss: boolean;
+	/** The restart was for the network input's publisher coming back. */
+	readonly inputReturned?: boolean;
 };
 
 export type RestorationFailure = {
@@ -174,6 +208,8 @@ type Episode = {
 	readonly rearm: () => void;
 	/** Set when the window ran out: what was missing then. */
 	reason: StreamReconnectExpiry;
+	/** With `no_input`: which input. */
+	input: NetworkInputKind | undefined;
 	deadline: number;
 	/** The deadline passed during an attempt: no new attempt starts. */
 	closing: boolean;
@@ -182,6 +218,8 @@ type Episode = {
 	failures: number;
 	inFlight: boolean;
 	edgePending: boolean;
+	/** The pending edge is a returning publisher: it needs no new link. */
+	inputPending: boolean;
 	lastSources: ReadonlySet<string>;
 	lastAttemptStartedAt: number;
 	lastAttemptEndedAt: number;
@@ -205,7 +243,12 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 				remaining_ms: Math.max(0, ep.deadline - deps.now()),
 				token: ep.token,
 			};
-		return { state: "expired", reason: ep.reason, token: ep.token };
+		return {
+			state: "expired",
+			reason: ep.reason,
+			...(ep.input !== undefined ? { input: ep.input } : {}),
+			token: ep.token,
+		};
 	};
 	const publish = () => deps.publish(status());
 
@@ -254,12 +297,25 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		if (episode !== ep || ep.phase !== "reconnecting") return;
 		ep.phase = "expired";
 		ep.closing = false;
-		ep.reason = ep.linkSources().length > 0 ? "start_failed" : "no_link";
+		const input =
+			ep.linkSources().length > 0 ? deps.missingInput?.() : undefined;
+		ep.input = input;
+		ep.reason =
+			ep.linkSources().length === 0
+				? "no_link"
+				: input !== undefined
+					? "no_input"
+					: "start_failed";
 		stopTrying(ep);
-		deps.log("window ran out", { attempts: ep.attempts, reason: ep.reason });
-		// Nothing retries now, a reboot included.
+		deps.log("window ran out", {
+			attempts: ep.attempts,
+			reason: ep.reason,
+			...(input !== undefined ? { input } : {}),
+		});
+		// Nothing retries now, a reboot included; for a missing input, only the
+		// publisher coming back (`inputReturned`).
 		deps.disarmRestoration();
-		deps.announceExpired(ep.reason, ep.token);
+		deps.announceExpired(ep.reason, ep.token, input);
 		// The end state first, then the restarting flag: the session stays held.
 		publish();
 		endRestart(ep);
@@ -278,6 +334,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		ep.cancelTimer = undefined;
 		ep.inFlight = true;
 		ep.edgePending = false;
+		ep.inputPending = false;
 		ep.lastSources = new Set(sources);
 		ep.lastAttemptStartedAt = deps.now();
 		ep.attempts++;
@@ -313,6 +370,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 					expire(ep);
 					return;
 				}
+				if (ep.inputPending && onInputEdge(ep) !== "ignored") return;
 				if (ep.edgePending && onEdge(ep)) return;
 				arm(ep);
 			});
@@ -349,6 +407,24 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		}
 		attempt(ep);
 		return true;
+	};
+
+	/** A returning publisher: an attempt without waiting for a new link. */
+	const onInputEdge = (ep: Episode): InputReturnResult => {
+		if (ep.inFlight) {
+			ep.inputPending = true;
+			return "pending";
+		}
+		if (!mayAttempt(ep)) return "ignored";
+		const spaced = ep.lastAttemptEndedAt + EDGE_SPACING_MS;
+		if (deps.now() < spaced) {
+			// The backoff gives way; the spacing does not.
+			ep.nextAt = Math.min(ep.nextAt, spaced);
+			arm(ep);
+			return "pending";
+		}
+		attempt(ep);
+		return "attempt";
 	};
 
 	const onTimer = (ep: Episode) => {
@@ -403,6 +479,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			linkSources,
 			rearm: restoration?.rearm ?? deps.rearmRestoration,
 			reason: "no_link",
+			input: undefined,
 			deadline: deps.now(),
 			closing: false,
 			probeMs: NO_LINK_PROBE_MS,
@@ -410,6 +487,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			failures: 0,
 			inFlight: false,
 			edgePending: false,
+			inputPending: false,
 			lastSources: new Set(linkSources()),
 			lastAttemptStartedAt: deps.now(),
 			lastAttemptEndedAt: deps.now(),
@@ -431,7 +509,8 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 	return {
 		/**
 		 * A connection restart stopped the stream and its Start did not start it
-		 * again. After every link was lost, with the window on, it opens; for any
+		 * again. After every link was lost, or for a returning publisher on the
+		 * network input, with the window on, it opens; for any
 		 * other failure, or with it off, the end state (the notice with "Keep
 		 * trying") stands at once and nothing retries.
 		 */
@@ -439,7 +518,11 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			if (episode !== undefined || deps.isStreaming()) return;
 			const ep = open();
 			const noLink = deps.linkSources().length === 0;
-			if (!deps.settings().enabled || !(failure.totalLoss || noLink)) {
+			const inputReturned = failure.inputReturned === true;
+			if (
+				!deps.settings().enabled ||
+				!(failure.totalLoss || noLink || inputReturned)
+			) {
 				deps.log("not reconnecting on its own", {
 					enabled: deps.settings().enabled,
 					totalLoss: failure.totalLoss,
@@ -513,6 +596,38 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			deps.log("keep trying", { expired });
 			run(ep, expired);
 			return "reconnecting";
+		},
+
+		/**
+		 * A camera or encoder started publishing to the network input again.
+		 * While the window runs: an attempt now, spacing allowing. After a
+		 * window that ran out because that input was empty: a new automatic
+		 * window, with the off switch respected. The caller calls this once per
+		 * return of the publisher.
+		 */
+		inputReturned(): InputReturnResult {
+			const ep = episode;
+			if (ep === undefined || deps.isStreaming()) return "ignored";
+			if (ep.phase === "reconnecting") {
+				const result = onInputEdge(ep);
+				deps.log("input returned", { result, attempt: ep.attempts });
+				return result;
+			}
+			if (ep.reason !== "no_input" || !deps.settings().enabled) {
+				deps.log("input returned, not reconnecting", { reason: ep.reason });
+				return "ignored";
+			}
+			deps.clearExpired();
+			ep.rearm();
+			ep.failures = 0;
+			ep.lastSources = new Set();
+			ep.nextAt = deps.now();
+			ep.input = undefined;
+			ep.manual = false;
+			ep.token = deps.token();
+			deps.log("input returned, window reopened", {});
+			run(ep, true);
+			return "reopened";
 		},
 
 		/** A session committed, by this window or any other start. */

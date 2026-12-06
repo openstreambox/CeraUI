@@ -54,6 +54,23 @@ default probe is FAIL-SAFE (`isActive: () => false`) until `setGatewayProbe()` r
 rtmp/srt starts are blocked-by-default, never silently pass the gate. rtmp/srt stay VISIBLE
 in the pipeline registry at all times (disabled-with-reason house rule) — never filtered out.
 
+**Publisher watch and recovery** (`network/ingest-publisher.ts`,
+`streaming/network-input-recovery.ts`): the gateway's own log is the publisher signal.
+The image ships MediaMTX with `api: false`, and the engine holds the API's default
+loopback port, so the watch reads the unit's journal (`journalctl -u
+ceralive-rtmp-gateway.service -o json`, by cursor, 1.5 s timeout, 512 KiB cap) for
+`[path publish/live] stream is available and online`, `[RTMP|SRT] [conn …] is publishing
+to path 'publish/live'` and that connection's `closed` line; a gateway start or stop
+ends the publisher it had, and a failed read forgets the answer. Each return of a
+publisher is a new session number. The recovery reads the journal only while the
+network input's stream is stalled or the reconnect window is open, and acts once per
+publisher session: it restarts a session whose frames have stood still for 3 s when a
+publisher session that started during it has been there 2 s, hands a running window an
+attempt, or reopens a window that ended as `no_input`. The engine does not read a
+returning publisher on its own; without this the stream waits for the engine's 90 s
+service watchdog. A line shape MediaMTX changes leaves the old behaviour, not a wrong
+restart.
+
 **Frontend card** (`apps/frontend/src/lib/components/custom/NetworkIngestSection.svelte`,
 mounted in `LiveView.svelte` directly after `SourceSection`): shows each protocol's LAN
 publish URL (copy button + QR via `generateDeviceAccessQr`), selects the matching pipeline

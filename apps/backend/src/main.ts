@@ -190,6 +190,7 @@ import {
 	broadcastLinkTelemetryIfChanged,
 	setMockLinkTelemetryProvider,
 } from "./modules/streaming/link-telemetry.ts";
+import { startNetworkInputRecovery } from "./modules/streaming/network-input-recovery.ts";
 import { getPipelineList } from "./modules/streaming/pipelines.ts";
 import { setMockPreviewEncoderRealizedProvider } from "./modules/streaming/preview-encoder-status.ts";
 import {
@@ -866,6 +867,11 @@ setGatewayProbe(buildGatewayProbe());
 onHeartbeatTick(() => {
 	void refreshAndBroadcastNetworkIngest();
 });
+
+// A camera or encoder that comes back to the network input restarts the
+// stalled stream or the reconnect window at once, instead of waiting for the
+// engine's watchdog (network-input-recovery.ts). Fire-and-forget.
+void startNetworkInputRecovery();
 
 // Telemetry recorder (spec §8.1): batch per-link samples and emit `telemetry`
 // status frames to the hub for durable persistence. Non-blocking — each tick is
