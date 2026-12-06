@@ -1215,8 +1215,9 @@ export class CerastreamBackend implements StreamingBackend {
 						dispatched = true;
 						registerLaunchRollback({
 							kind: "legacy-dispatched",
-							timeoutStop: (stop) => {
+							timeoutStop: (stop, own) => {
 								timeoutStop = stop;
+								if (!own) return;
 								// The engine's cancellation may still arrive before this Stop
 								// is sent; a device-wide Stop then could only end a successor.
 								const withheld = () => engineCancelled;
@@ -1404,7 +1405,11 @@ export class CerastreamBackend implements StreamingBackend {
 				throw new Error("stop_timeout");
 			}
 			stopClient = candidate;
-			if (this.deadlineStopWithheld?.() === true) {
+			// Asked once, by the deadline's own Stop: an explicit Stop never waits
+			// on that flight, so it never reaches this with the question pending.
+			const withheld = this.deadlineStopWithheld;
+			this.deadlineStopWithheld = undefined;
+			if (withheld?.() === true) {
 				// Only the local cleanup remains: the engine already ended the Start.
 				this.deps.logger.info(
 					"cerastream: no deadline stop after the engine cancelled the start",

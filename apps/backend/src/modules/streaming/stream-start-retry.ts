@@ -92,7 +92,15 @@ export type StartRetryRunDeps = {
 	readonly now?: () => number;
 	readonly suppressionContext?: () => SuppressionContext;
 	readonly reportRetry?: (diagnostic: StartRetryDiagnostic) => void;
-	readonly reportTerminalFailure?: (diagnostic: StartRetryDiagnostic) => void;
+	/**
+	 * `engineCancelled`: the launch deadline won, but the engine had already
+	 * cancelled the Start. The diagnostic stands; the failure notice does not,
+	 * since nothing failed that an operator could act on.
+	 */
+	readonly reportTerminalFailure?: (
+		diagnostic: StartRetryDiagnostic,
+		options?: { readonly engineCancelled?: true },
+	) => void;
 	/**
 	 * A launch could not reach the engine at all (`engine_unavailable`). Every
 	 * start origin passes through here, and a cancelled attempt (an operator
@@ -366,6 +374,7 @@ export async function runStartWithRetry(
 					maxAttempts: policy.maxAttempts,
 					suppressed: false,
 				}),
+				deadline?.engineCancelled ? { engineCancelled: true } : undefined,
 			);
 			return {
 				result: "failed",

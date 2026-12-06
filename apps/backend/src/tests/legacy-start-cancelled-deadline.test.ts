@@ -309,3 +309,304 @@ test("the reconnect window does not start again after a cancellation the deadlin
 	expect(peer.starts()).toHaveLength(1);
 	expect(peer.stops()).toEqual([]);
 });
+
+/*
+  The first Stop connection after the Start, held, while the Start's cancelled
+  reply is held back from its error handler: the deadline's own Stop, or the
+  Stop `beforeDeadline` sends. Later connections go through `later`.
+*/
+async function heldDeadlineStop<Early>(
+	later: (connection: number) => Promise<void> = async () => {},
+	beforeDeadline?: (
+		session: ReturnType<typeof createStreamSessionOrchestrator>,
+	) => Early,
+) {
+	const peer = await scopedStartPeer("legacy-cancelled");
+	const replyArrived = Promise.withResolvers<unknown>();
+	const deliverReply = Promise.withResolvers<void>();
+	const localRollback = Promise.withResolvers<void>();
+	const stopConnecting = Promise.withResolvers<void>();
+	const allowStopConnection = Promise.withResolvers<void>();
+	const deadline = Promise.withResolvers<() => void>();
+	const clients: Awaited<ReturnType<typeof connect>>[] = [];
+	let connections = 0;
+	onTestFinished(async () => {
+		deliverReply.resolve();
+		allowStopConnection.resolve();
+		for (const client of clients) await client.close();
+	});
+	const backend = new CerastreamBackend({
+		connect: async (options) => {
+			const connection = ++connections;
+			if (connection > 2) await later(connection);
+			const client = await connect({ ...options, socketPath: peer.path });
+			clients.push(client);
+			if (connection === 1) {
+				const raw = asRawRequestClient(client, "late-cancellation");
+				const request = raw.rawRequest.bind(raw);
+				raw.rawRequest = async (method, params) => {
+					try {
+						return await request(method, params);
+					} catch (error) {
+						if (method === "start") {
+							replyArrived.resolve(error);
+							await deliverReply.promise;
+						}
+						throw error;
+					}
+				};
+			} else if (connection === 2) {
+				stopConnecting.resolve();
+				await allowStopConnection.promise;
+			}
+			return client;
+		},
+		getConfig: () => config,
+		touchStreamMarker: () => {},
+	});
+	const session = createStreamSessionOrchestrator({
+		createAttemptId: () => "late-legacy-cancellation",
+		initialLiveness: () => "idle",
+		setStreamingStatus: () => {},
+		queryRuntime: () => backend.reconcileRuntimeState(),
+		stopRuntime: () =>
+			new Promise<void>((resolve, reject) => {
+				if (!backend.stop(resolve, reject))
+					void backend.confirmStop().then(resolve, reject);
+			}),
+		retryPolicy: {
+			maxAttempts: 3,
+			totalBudgetMs: 60_000,
+			baseDelayMs: 1,
+			maxDelayMs: 1,
+			attemptTimeoutMs: 10_000,
+		},
+		scheduleLaunchDeadline: (run, ms) => {
+			if (ms === 10_000) deadline.resolve(run);
+			return setTimeout(run, ms);
+		},
+	});
+	const starting = session.start({
+		origin: "ui",
+		launch: ({ attemptId }) => {
+			const transaction = createLaunchTransaction(attemptId);
+			transaction.register(() => localRollback.resolve());
+			return backend.start(config, target, transaction);
+		},
+	});
+	expect(startCancelledByEngine(await replyArrived.promise)).toBe(true);
+	expect(peer.physical()).toBe("foreign");
+	const early = beforeDeadline?.(session);
+	// The deadline wins the race to the handler and starts (or joins) a Stop.
+	(await deadline.promise)();
+	await stopConnecting.promise;
+	return {
+		peer,
+		session,
+		starting,
+		early,
+		/** The cancellation reaches the handler; the deadline's Stop proceeds. */
+		cancel: async () => {
+			deliverReply.resolve();
+			await localRollback.promise;
+			allowStopConnection.resolve();
+		},
+	};
+}
+
+/*
+  An operator Stop never settles on the deadline's Stop, which the engine's
+  cancellation leaves unsent. It sends its own and answers on the engine's ack.
+*/
+test("an operator Stop during the deadline's withheld Stop stops the device itself", async () => {
+	const ownConnecting = Promise.withResolvers<void>();
+	const allowOwnConnection = Promise.withResolvers<void>();
+	onTestFinished(() => allowOwnConnection.resolve());
+	const rig = await heldDeadlineStop(async () => {
+		ownConnecting.resolve();
+		await allowOwnConnection.promise;
+	});
+	const stopping = rig.session.stop("operator");
+	let answered = false;
+	void stopping.then(() => {
+		answered = true;
+	});
+	await rig.cancel();
+	await ownConnecting.promise;
+	// The deadline's Stop went nowhere, and the operator has no answer yet.
+	expect(rig.peer.stops()).toEqual([]);
+	expect(answered).toBe(false);
+	allowOwnConnection.resolve();
+	expect(await stopping).toEqual({ result: "stopped" });
+	expect(rig.peer.stops()).toEqual([{ method: "stop", peer: 3 }]);
+	expect(rig.peer.physical()).toBe("idle");
+	await rig.starting;
+});
+
+/*
+  The other order: the operator's Stop is already on its way when the deadline
+  fires and joins it. That Stop is not the deadline's to withhold.
+*/
+test("a deadline joining an operator Stop never withholds it", async () => {
+	const rig = await heldDeadlineStop(undefined, (session) =>
+		session.stop("operator"),
+	);
+	await rig.cancel();
+	expect(await rig.early).toEqual({ result: "stopped" });
+	expect(rig.peer.stops()).toEqual([{ method: "stop", peer: 2 }]);
+	expect(rig.peer.physical()).toBe("idle");
+	await rig.starting;
+});
+
+test("an operator Stop the engine never answers is a failure, not stopped", async () => {
+	const rig = await heldDeadlineStop(async () => {
+		throw new Error("engine unreachable");
+	});
+	const stopping = rig.session.stop("operator");
+	await rig.cancel();
+	expect(await stopping).toMatchObject({ result: "stop_failed" });
+	expect(rig.peer.stops()).toEqual([]);
+	expect(rig.peer.physical()).toBe("foreign");
+	await rig.starting;
+});
+
+/*
+  The deadline's terminal failure still reaches the support log, but a Start
+  the engine had cancelled raises no failure notice.
+*/
+test("a known cancellation the deadline outran raises no failure notice", async () => {
+	const peer = await scopedStartPeer("legacy-cancelled");
+	const deadline = Promise.withResolvers<() => void>();
+	const cleanupEntered = Promise.withResolvers<void>();
+	const releaseCleanup = Promise.withResolvers<void>();
+	onTestFinished(() => releaseCleanup.resolve());
+	const reports: Array<{ code: string; notify: boolean }> = [];
+
+	const backend = new CerastreamBackend({
+		connectOptions: { socketPath: peer.path },
+		getConfig: () => config,
+		touchStreamMarker: () => {},
+	});
+	const session = createStreamSessionOrchestrator({
+		createAttemptId: () => "legacy-cancelled-deadline",
+		reportTerminalFailure: (diagnostic, options) => {
+			reports.push({
+				code: String(diagnostic.code),
+				notify: options?.notify !== false,
+			});
+		},
+		initialLiveness: () => "idle",
+		setStreamingStatus: () => {},
+		queryRuntime: () => backend.reconcileRuntimeState(),
+		stopRuntime: () =>
+			new Promise<void>((resolve, reject) => {
+				if (!backend.stop(resolve, reject))
+					void backend.confirmStop().then(resolve, reject);
+			}),
+		retryPolicy: {
+			maxAttempts: 3,
+			totalBudgetMs: 60_000,
+			baseDelayMs: 1,
+			maxDelayMs: 1,
+			attemptTimeoutMs: 15_000,
+		},
+		scheduleLaunchDeadline: (run, ms) => {
+			if (ms === 15_000) deadline.resolve(run);
+			return setTimeout(run, ms);
+		},
+	});
+	const starting = session.start({
+		origin: "restoration",
+		launch: ({ attemptId }) => {
+			const transaction = createLaunchTransaction(attemptId);
+			transaction.register(async () => {
+				cleanupEntered.resolve();
+				await releaseCleanup.promise;
+			});
+			return backend.start(config, target, transaction);
+		},
+	});
+
+	await cleanupEntered.promise;
+	(await deadline.promise)();
+	releaseCleanup.resolve();
+	expect(await starting).toMatchObject({
+		result: "failed",
+		failure: { code: "start_attempt_deadline", retriable: false },
+	});
+	expect(reports).toEqual([{ code: "start_attempt_deadline", notify: false }]);
+});
+
+/*
+  Known gap, kept for a follow-up: the deadline learns of the cancellation when
+  the launch settles, which is after its rollback. A rollback that outlasts the
+  cleanup bound ends in `start_cleanup_timeout` without it, so an automatic
+  caller could start again. Fixing it means recording the cancellation where
+  the Start's error is classified, a change of its own.
+*/
+test.skip("a cancellation known before a rollback outlasts the cleanup bound still reaches the caller", async () => {
+	const peer = await scopedStartPeer("legacy-cancelled");
+	const deadline = Promise.withResolvers<() => void>();
+	const cleanupDeadline = Promise.withResolvers<() => void>();
+	const cleanupEntered = Promise.withResolvers<void>();
+	const releaseCleanup = Promise.withResolvers<void>();
+	onTestFinished(() => releaseCleanup.resolve());
+	let heardCancelled = 0;
+
+	const backend = new CerastreamBackend({
+		connectOptions: { socketPath: peer.path },
+		getConfig: () => config,
+		touchStreamMarker: () => {},
+	});
+	const session = createStreamSessionOrchestrator({
+		createAttemptId: () => "legacy-cancelled-deadline",
+		stopDeadlineMs: 12_000,
+		initialLiveness: () => "idle",
+		setStreamingStatus: () => {},
+		queryRuntime: () => backend.reconcileRuntimeState(),
+		stopRuntime: () =>
+			new Promise<void>((resolve, reject) => {
+				if (!backend.stop(resolve, reject))
+					void backend.confirmStop().then(resolve, reject);
+			}),
+		retryPolicy: {
+			maxAttempts: 3,
+			totalBudgetMs: 60_000,
+			baseDelayMs: 1,
+			maxDelayMs: 1,
+			attemptTimeoutMs: 15_000,
+		},
+		scheduleLaunchDeadline: (run, ms) => {
+			if (ms === 15_000) deadline.resolve(run);
+			if (ms === 12_000) cleanupDeadline.resolve(run);
+			return setTimeout(run, 60_000);
+		},
+	});
+	const starting = session.start({
+		origin: "ui",
+		onEngineCancelled: () => {
+			heardCancelled++;
+		},
+		launch: ({ attemptId }) => {
+			const transaction = createLaunchTransaction(attemptId);
+			transaction.register(async () => {
+				cleanupEntered.resolve();
+				await releaseCleanup.promise;
+			});
+			return backend.start(config, target, transaction);
+		},
+	});
+
+	await cleanupEntered.promise;
+	(await deadline.promise)();
+	(await cleanupDeadline.promise)();
+	const result = await starting;
+	releaseCleanup.resolve();
+
+	expect(peer.stops()).toEqual([]);
+	expect(result).toMatchObject({
+		result: "failed",
+		failure: { code: "start_cleanup_timeout", retriable: false },
+	});
+	expect(heardCancelled).toBe(1);
+});

@@ -734,6 +734,10 @@ for cleanup and a 0.5-second scheduling margin inside the unchanged 12-second
 lifecycle bound. A connection resolving after the request deadline is closed
 before it can dispatch. If an already-dispatched request misses acknowledgement,
 its outcome is unknown and the lifecycle reconciles engine truth after
+`stop_failed`. The launch deadline's own Stop for a dispatched legacy Start is the
+one Stop the backend may leave unsent, once the engine has cancelled that Start. A
+Stop someone asks for meanwhile does not settle on it: it waits for that flight,
+sends its own Stop and reports `stopped` only on the engine's idle reply, else
 `stop_failed`.
 
 ### Cellular activation

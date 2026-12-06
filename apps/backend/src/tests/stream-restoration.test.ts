@@ -39,7 +39,10 @@ import {
 } from "../modules/streaming/armed-stream-marker.ts";
 import { noteOperatorStopIntent } from "../modules/streaming/operator-stop-intent.ts";
 import * as srtla from "../modules/streaming/srtla.ts";
-import { StreamStartFailure } from "../modules/streaming/start-failure-taxonomy.ts";
+import {
+	StreamStartCancelled,
+	StreamStartFailure,
+} from "../modules/streaming/start-failure-taxonomy.ts";
 import {
 	armStreamRestoration,
 	type RestorationLaunchOutcome,
@@ -51,11 +54,13 @@ import {
 } from "../modules/streaming/stream-restoration.ts";
 import * as orchestrator from "../modules/streaming/stream-session-orchestrator.ts";
 import { createStreamSessionOrchestrator } from "../modules/streaming/stream-session-orchestrator.ts";
+import { reportStartTerminalFailure } from "../modules/streaming/stream-start-retry-reporting.ts";
 import * as streaming from "../modules/streaming/streaming.ts";
 import type { EngineRuntimeState } from "../modules/streaming/streaming-backend.ts";
 import * as session from "../modules/streaming/streamloop/session.ts";
 import * as preparation from "../modules/streaming/streamloop/srtla-ip-preparation.ts";
 import * as launch from "../modules/streaming/streamloop/start-stream.ts";
+import * as notifications from "../modules/ui/notifications.ts";
 
 const BOOT_A = "11111111-1111-4111-8111-111111111111";
 const BOOT_B = "22222222-2222-4222-8222-222222222222";
@@ -415,6 +420,89 @@ describe("a launch the engine cancelled after its deadline", () => {
 			expect(published).toEqual([]);
 			expect(onDisk()?.attempt).toMatchObject({ outcome: "cancelled" });
 		} finally {
+			for (const spy of spies) spy.mockRestore();
+		}
+	});
+
+	test("the session's terminal report raises no failure notice for it", async () => {
+		plant();
+		const deadline = Promise.withResolvers<() => void>();
+		const engineAnswer = Promise.withResolvers<void>();
+		const session = createStreamSessionOrchestrator({
+			createAttemptId: () => "restore",
+			initialLiveness: () => "idle",
+			setStreamingStatus: () => {},
+			queryRuntime: async () => "idle",
+			stopRuntime: async () => {},
+			reportTerminalFailure: reportStartTerminalFailure,
+			retryPolicy: {
+				maxAttempts: 1,
+				totalBudgetMs: 30_000,
+				baseDelayMs: 1,
+				maxDelayMs: 1,
+				attemptTimeoutMs: 10_000,
+			},
+			scheduleLaunchDeadline: (run, ms) => {
+				if (ms === 10_000) deadline.resolve(run);
+				return setTimeout(run, ms);
+			},
+		});
+		const broadcast = spyOn(
+			notifications,
+			"notificationBroadcast",
+		).mockImplementation(() => {});
+		const spies = [
+			broadcast,
+			spyOn(streaming, "validateConfig").mockResolvedValue({
+				pipeline: {} as never,
+				srtlaAddr: "203.0.113.1",
+				srtlaPort: 5000,
+				streamid: "constructed",
+			}),
+			spyOn(preparation, "prepareSrtlaIpAddresses").mockResolvedValue(
+				undefined as never,
+			),
+			spyOn(orchestrator, "startStreamSession").mockImplementation((request) =>
+				session.start({
+					...request,
+					// The engine's cancellation lands after the launch deadline.
+					launch: async ({ attemptId }) => {
+						await engineAnswer.promise;
+						throw new StreamStartCancelled(
+							{
+								attemptId,
+								phase: "start-rpc",
+								class: "engine_internal",
+								retriable: false,
+							},
+							"unknown",
+							true,
+						);
+					},
+				}),
+			),
+		];
+		try {
+			const restoring = runStreamRestoration({
+				marker: markerDeps(),
+				runtimeState: async () => "idle",
+				lifecycleState: () => "idle",
+				awaitRecovery: async () => {},
+				reconnectWindowOpen: () => false,
+				publish: () => {},
+				now: () => 1_000,
+			});
+			(await deadline.promise)();
+			engineAnswer.resolve();
+			expect(await restoring).toEqual({
+				result: "blocked",
+				reason: "start_cancelled",
+			});
+			expect(broadcast.mock.calls.map(([name]) => name)).not.toContain(
+				"stream_start_failed",
+			);
+		} finally {
+			engineAnswer.resolve();
 			for (const spy of spies) spy.mockRestore();
 		}
 	});
