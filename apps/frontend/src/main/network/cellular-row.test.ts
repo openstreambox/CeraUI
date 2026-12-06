@@ -15,6 +15,7 @@ import {
 	availabilityReasonKey,
 	bondDisabledReasonKey,
 	carrierLabel,
+	carriesNoData,
 	classHintKey,
 	classLabelKey,
 	configureDisabledReasonKey,
@@ -149,6 +150,74 @@ describe("resolveRowState", () => {
 
 	it("an unmanaged device with nothing reported is `unknown`, not `failed`", () => {
 		expect(resolveRowState(modem(), "unmanaged")).toBe("unknown");
+	});
+});
+
+/*
+ * Measured on an FM350-GL: after a network-type write the data session was
+ * gone within seconds, while the modem kept reporting `connected` for more
+ * than 7 minutes. The backend then states `modem_no_data` beside the modem's
+ * own status, and no surface may still read "Connected".
+ */
+describe("a modem whose bearer carries nothing", () => {
+	const noData = (connection: string, overrides: Partial<Modem> = {}) =>
+		modem({
+			status: { connection, signal: 70, roaming: false, network_type: "5G" },
+			availability_reason: "modem_no_data",
+			...overrides,
+		} as Partial<Modem>);
+
+	it.each(["connected", "registered"])(
+		"reads `no-data` instead of the reported %s",
+		(connection) => {
+			const m = noData(connection);
+			expect(carriesNoData(m)).toBe(true);
+			expect(resolveRowState(m, "mm-managed")).toBe("no-data");
+		},
+	);
+
+	it.each(["connecting", "searching", "enabled", "disabled", "failed"])(
+		"keeps the reported %s: no data is expected there yet",
+		(connection) => {
+			const m = noData(connection);
+			expect(carriesNoData(m)).toBe(false);
+			expect(resolveRowState(m, "mm-managed")).toBe(connection);
+		},
+	);
+
+	it("a missing SIM or a locked SIM still speaks first", () => {
+		expect(
+			resolveRowState(noData("connected", { no_sim: true }), "mm-managed"),
+		).toBe("no-sim");
+		expect(
+			resolveRowState(
+				noData("connected", { sim_lock: { required: "sim-pin" } }),
+				"mm-managed",
+			),
+		).toBe("locked");
+	});
+
+	it("a retracted reason gives the reported state back", () => {
+		const m = noData("connected", { availability_reason: "" });
+		expect(carriesNoData(m)).toBe(false);
+		expect(resolveRowState(m, "mm-managed")).toBe("connected");
+	});
+
+	it("takes no control away: the bond toggle and the settings stay live", () => {
+		const m = noData("connected");
+		expect(
+			bondDisabledReasonKey(m, "mm-managed", "no-data", true),
+		).toBeUndefined();
+		expect(configureDisabledReasonKey("mm-managed", m)).toBeUndefined();
+	});
+
+	it("is drawn as a fault, with its own word and sentence", () => {
+		expect(stateTone("no-data")).toBe("error");
+		expect(stateLabelKey("no-data")).toBe("network.cellular.state.noData");
+		expect(stateLabelKey("no-data")).not.toBe(stateLabelKey("connected"));
+		expect(availabilityReasonKey("modem_no_data")).toBe(
+			"network.cellular.reason.noData",
+		);
 	});
 });
 

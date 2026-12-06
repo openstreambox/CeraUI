@@ -181,6 +181,40 @@ describe("CellularSection — attached but undriveable modem", () => {
 });
 
 /*
+ * The radio reports `connected`, the backend found nothing getting through
+ * (measured on an FM350-GL after a network-type write).
+ */
+describe("CellularSection: a connected modem that carries no data", () => {
+	it("says no data, never connected, and keeps its settings", () => {
+		const { container, getByTestId } = renderSection({
+			modem: { availability_reason: "modem_no_data" },
+		});
+
+		expect(getByTestId("modem-row").dataset.modemState).toBe("no-data");
+		const badge = getByTestId("modem-state-badge").textContent?.trim();
+		expect(badge).toBe("No data");
+		expect(container.textContent).toContain("no data gets through");
+		expect(container.textContent).not.toContain("Connected");
+		expect(container.textContent).not.toContain("modem_no_data");
+		expect(container.textContent).not.toContain("network.cellular");
+		// Nothing is taken away: the settings are where a wrong APN gets fixed.
+		expect(
+			(getByTestId("open-modem-config-dialog") as HTMLButtonElement).disabled,
+		).toBe(false);
+	});
+
+	it("reads connected again once the reason is retracted", () => {
+		const { getByTestId } = renderSection({
+			modem: { availability_reason: "" },
+		});
+		expect(getByTestId("modem-row").dataset.modemState).toBe("connected");
+		expect(getByTestId("modem-state-badge").textContent?.trim()).toBe(
+			"Connected",
+		);
+	});
+});
+
+/*
  * A modem the modem service LOST while its USB device stayed (measured:
  * ModemManager marked an FM350 invalid, its RNDIS interface stayed up
  * with no IPv4). The backend lists that interface here as its own row so it is
