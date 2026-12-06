@@ -1435,7 +1435,7 @@ same address family is registered with the receiver: not marked, carrier not
 down right now (both states bound to the netdev's ifindex, and for every link
 the kernel's carrier flag, so an unplugged Ethernet is no backup), not a CLAT
 translator row (write-time revalidation may still drop those), its row in the
-sender's list for 2.5 s, and its own link (same interface and address) shown
+sender's list for 2.5 s, and its own link (same interface, link id and address) shown
 registered, not timed out, not stall-gated and its payload gate not pulled or
 latched in a sender `stats` push received within the last 2.5 s and at least
 1 s after that row was listed (`streaming/sender-link-report.ts`). Media on the

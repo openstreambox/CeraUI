@@ -122,6 +122,7 @@ const registeredEverywhere = (): SenderLinkReport => ({
 	receivedAt: SURVIVOR_ROW_AGE_MS,
 	links: ALL.map((link) => ({
 		iface: link.name,
+		linkId: mintLinkId(`ifname:${link.name}`),
 		ip: link.ip,
 		connected: true,
 		timedOut: false,
@@ -189,7 +190,14 @@ beforeEach(() => {
 	// The sender has held every fixture row since time 0.
 	setBondRowClockForTest(() => 0);
 	noteBondRowsWritten(
-		ALL.map((l) => ({ iface: l.name, ip: l.ip }) as BondEntry),
+		ALL.map(
+			(l) =>
+				({
+					iface: l.name,
+					ip: l.ip,
+					linkId: mintLinkId(`ifname:${l.name}`),
+				}) as BondEntry,
+		),
 	);
 	setBondRowClockForTest(null);
 	resetRoamingMoveMarkForTest();

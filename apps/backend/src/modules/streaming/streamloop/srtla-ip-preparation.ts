@@ -136,8 +136,9 @@ const defaultSrtlaIpPreparationDeps: SrtlaIpPreparationDeps = {
   receiver every second.
 
   The evidence is per address: the report link must name the entry's interface
-  and carry its address, so an interface's other address family, or the
-  address it had before a new lease, lends nothing. Without a fresh report
+  and link id and carry its address, so an interface's other address family,
+  the address it had before a new lease, or the device that held the name and
+  address before, lends nothing. Without a fresh report
   nothing is known and nothing counts as a backup; the same holds for a
   sender that does not report the stall flag.
 
@@ -309,18 +310,20 @@ function withoutDeafWifi(
 	);
 	const kept = deaf.filter((entry) => !backedUp.has(family(entry)));
 	if (kept.length > 0) {
-		// The other entries of a kept link's family; the one that got furthest
-		// through the checks stands for them in the line's own `missing`.
+		// The line's own fields are about the first kept link: the other entries
+		// of its address family, and of those the one that got furthest through
+		// the checks stands for them in `missing`.
+		const first = kept[0];
 		const others = entries
 			.filter((entry) => !kept.includes(entry))
-			.filter((entry) => kept.some((link) => family(link) === family(entry)))
+			.filter((entry) => first && family(first) === family(entry))
 			.map((entry) => judged.get(entry));
 		const nearest = BACKUP_SHORTFALLS.filter((name) =>
 			others.includes(name),
 		).at(-1);
 		logger.info("Wi-Fi links without carrier kept: no backup link", {
 			// A support download keeps these two fields of the line and no lists.
-			ifname: kept[0]?.iface,
+			ifname: first?.iface,
 			missing: nearest ?? "no-other-link",
 			ifnames: kept.map((entry) => entry.iface),
 			// Every entry of a kept link's address family and what it lacks as a

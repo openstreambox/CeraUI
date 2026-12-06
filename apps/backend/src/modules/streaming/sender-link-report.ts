@@ -34,8 +34,11 @@
   allows for that where it matters (a link that was just listed again).
 
   A list entry is matched to exactly one report link that names its interface
-  and carries its address. A link that names no interface, and an address two
-  links share on one interface, vouch for nothing.
+  and its link id and carries its address. A link that names no interface, and
+  an address two links share on one interface, vouch for nothing. The link id
+  matters because the sender opens a new socket when another device takes over
+  an interface name and address: a report that still names the previous
+  device's id describes the socket that is gone.
 */
 import type { SenderStats } from "@ceraui/srtla-send/control";
 
@@ -46,6 +49,8 @@ export const SENDER_LINK_REPORT_FRESH_MS = 2_500;
 
 export type SenderLinkState = Readonly<{
 	iface: string | undefined;
+	/** The identity the bind map gave the link; absent on an unmapped one. */
+	linkId?: string | undefined;
 	ip: string | undefined;
 	connected: boolean;
 	timedOut: boolean;
@@ -86,6 +91,7 @@ export function noteSenderLinkReport(
 				receivedAt: bondRowClock(),
 				links: stats.links.map((link) => ({
 					iface: link.iface,
+					linkId: link.link_id,
 					ip: link.ip,
 					connected: link.connected,
 					timedOut: link.timed_out,
@@ -110,7 +116,7 @@ export function resetSenderLinkReport(): void {
  * that is fresh at `now`? Every other answer names the first thing missing.
  */
 export function senderLinkVerdict(
-	entry: Readonly<{ iface: string; ip: string }>,
+	entry: Readonly<{ iface: string; ip: string; linkId?: string | undefined }>,
 	report: SenderLinkReport | undefined,
 	now: number,
 ): SenderLinkVerdict {
@@ -120,7 +126,10 @@ export function senderLinkVerdict(
 	if (!(age >= 0 && age <= SENDER_LINK_REPORT_FRESH_MS))
 		return "stale-sender-report";
 	const matches = report.links.filter(
-		(link) => link.iface === entry.iface && link.ip === entry.ip,
+		(link) =>
+			link.iface === entry.iface &&
+			link.ip === entry.ip &&
+			link.linkId === entry.linkId,
 	);
 	const link = matches.length === 1 ? matches[0] : undefined;
 	if (link === undefined) return "not-in-sender-report";

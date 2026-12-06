@@ -181,6 +181,7 @@ function bench() {
 					receivedAt: clock + SURVIVOR_ROW_AGE_MS,
 					links: ALL.map((link) => ({
 						iface: link.name,
+						linkId: mintLinkId(`ifname:${link.name}`),
 						ip: link.ip,
 						connected: registered.has(link.name),
 						timedOut: false,
@@ -203,7 +204,14 @@ function bench() {
 	// The sender has held every fixture row since time 0.
 	setBondRowClockForTest(() => 0);
 	noteBondRowsWritten(
-		ALL.map((l) => ({ iface: l.name, ip: l.ip }) as BondEntry),
+		ALL.map(
+			(l) =>
+				({
+					iface: l.name,
+					ip: l.ip,
+					linkId: mintLinkId(`ifname:${l.name}`),
+				}) as BondEntry,
+		),
 	);
 	setBondRowClockForTest(null);
 	watch.start();
@@ -515,6 +523,7 @@ describe("the carrier rule at publication", () => {
 		over: Partial<SenderLinkState> = {},
 	): SenderLinkState => ({
 		iface: row.iface,
+		linkId: row.linkId,
 		ip: row.ip,
 		connected: true,
 		timedOut: false,
@@ -935,6 +944,61 @@ describe("the carrier rule at publication", () => {
 		expect(await relisted(REPORT_AFTER_LISTING_MS)).toEqual(["wlan1"]);
 	});
 
+	test("another device under a spare's interface and address is a new row, and the old device's report says nothing about it", async () => {
+		const device = (linkId: string) =>
+			({ ...SPARE, linkId }) as unknown as BondEntry;
+		const [before, after] = [device("link-a"), device("link-b")];
+		// `after` took over wlan1 and its address at 10 s, never leaving the list.
+		const replaced = async (now: number, report: SenderLinkReport) => {
+			let written: readonly BondEntry[] = [];
+			resetBondRowAgesForTest();
+			setBondRowClockForTest(() => 0);
+			noteBondRowsWritten([RADIO, before]);
+			setBondRowClockForTest(() => 10_000);
+			noteBondRowsWritten([RADIO, after]);
+			setBondRowClockForTest(null);
+			await prepareSrtlaIpAddresses(
+				RECEIVER,
+				{
+					isLocal: () => false,
+					localList: () => [],
+					bondedList: () => [RADIO, after],
+					writeList: async (rows) => {
+						written = rows;
+						return { ok: true, changed: true } as unknown as BindMapPublication;
+					},
+					carrierLost: (ifname) => ifname === "wlan0",
+					carrierDown: (ifname) => ifname === "wlan0",
+					carrierUp: () => true,
+					writerSettled: () => true,
+					senderLinks: () => report,
+					now: () => now,
+				},
+				"refresh",
+				{ carrierRule: true },
+			);
+			return written.map((e) => e.iface);
+		};
+		const from = (row: BondEntry, receivedAt: number) =>
+			reportOf([linkOf(RADIO), linkOf(row)], receivedAt);
+		// Its row age starts when it took over, not when the name was first listed.
+		const young = 10_000 + SURVIVOR_ROW_AGE_MS - 1;
+		expect(await replaced(young, from(after, young))).toEqual([
+			"wlan0",
+			"wlan1",
+		]);
+		expect(await replaced(young + 1, from(after, young + 1))).toEqual([
+			"wlan1",
+		]);
+		// A report that still names the device before it, however fresh and
+		// however long after the listing, does not vouch for it.
+		expect(await replaced(60_000, from(before, 60_000))).toEqual([
+			"wlan0",
+			"wlan1",
+		]);
+		expect(await replaced(60_000, from(after, 60_000))).toEqual(["wlan1"]);
+	});
+
 	test("a spare whose row the sender is not known to hold is no survivor", async () => {
 		expect(await publish([RADIO, SPARE], ["wlan0"], { held: [RADIO] })).toEqual(
 			["wlan0", "wlan1"],
@@ -1002,6 +1066,23 @@ describe("the carrier rule at publication", () => {
 					{ ifname: "usb0", family: 4, missing: "carrier-down" },
 					{ ifname: "eth1", family: 4, missing: "row-age" },
 				],
+			});
+			// The line's own fields are about the first kept link and its family:
+			// a kept IPv6 radio's spare does not explain the IPv4 radio.
+			info.mockClear();
+			const radio6 = entry("wlan2", undefined, "2001:db8::1");
+			const spare6 = entry("wlan3", undefined, "2001:db8::2");
+			await publish([RADIO, radio6, spare6], ["wlan0", "wlan2"], {
+				report: reportOf([
+					linkOf(RADIO),
+					linkOf(radio6),
+					linkOf(spare6, { stallGated: true }),
+				]),
+			});
+			expect(lines(info).at(-1)?.[1]).toMatchObject({
+				ifname: "wlan0",
+				missing: "no-other-link",
+				ifnames: ["wlan0", "wlan2"],
 			});
 			// A radio that is the only link of its family has no other link to name.
 			info.mockClear();

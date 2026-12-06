@@ -172,6 +172,24 @@ describe("which report link speaks for an entry", () => {
 		).toBe("not-in-sender-report");
 	});
 
+	test("the device that held the interface and address before does not", () => {
+		const held = report([link({ linkId: "link-a" })]);
+		expect(
+			senderLinkVerdict({ ...SPARE, linkId: "link-b" }, held, 10_000),
+		).toBe("not-in-sender-report");
+		expect(
+			senderLinkVerdict({ ...SPARE, linkId: "link-a" }, held, 10_000),
+		).toBe("registered");
+		// A link the sender gives no id does not speak for an entry that has one.
+		expect(
+			senderLinkVerdict(
+				{ ...SPARE, linkId: "link-a" },
+				report([link()]),
+				10_000,
+			),
+		).toBe("not-in-sender-report");
+	});
+
 	test("a link that names no interface does not", () => {
 		expect(
 			senderLinkVerdict(SPARE, report([link({ iface: undefined })]), 10_000),
@@ -229,6 +247,13 @@ describe("the record of the last push", () => {
 		const { stall_gated: _unreported, ...older } = wire;
 		noteSenderLinkReport(push([older]));
 		expect(senderLinkReport()?.links[0]?.stallGated).toBeUndefined();
+	});
+
+	test("a push carries the link id over when the sender reports one", () => {
+		noteSenderLinkReport(push([{ ...wire, link_id: "link-a" }]));
+		expect(senderLinkReport()?.links[0]?.linkId).toBe("link-a");
+		noteSenderLinkReport(push([wire]));
+		expect(senderLinkReport()?.links[0]?.linkId).toBeUndefined();
 	});
 
 	test("a push carries the payload gate over when the sender reports one", () => {
