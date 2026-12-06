@@ -4,10 +4,12 @@
  *
  * While the device reconnects it counts down the time left from the moment the
  * status arrived (the device's clock never meets the browser's) and offers
- * "Keep trying", which gives another full window. After the window ran out it
- * says what was missing (no link, nothing arriving on the network input the
- * stream reads, or a start that failed) and offers "Keep trying" again; Stop stays in the Live
- * bar in both states and always wins. It never says "not live" or "offline":
+ * "Keep trying", which gives another full window, and says what it waits for:
+ * a network link, or video on the network input the stream reads. After the
+ * window ran out it says what was missing (no link, nothing arriving on that
+ * input, or a start that failed), and promises the stream back only while the
+ * device says it resumes on its own. "Keep trying" is offered again; Stop stays
+ * in the Live bar in both states and always wins. It never says "not live" or "offline":
  * the receiver shows its BRB scene while the box reconnects.
  */
 import { m } from '@ceraui/i18n/svelte';
@@ -54,8 +56,9 @@ const left = $derived.by(() => {
 	return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 });
 
-// The network input that stayed empty, named as the source list names it.
-const inputLabel = $derived(reconnect.state === 'expired' && reconnect.input === 'srt' ? 'SRT' : 'RTMP');
+// The network input the window names, as the source list names it. A status
+// without one names none.
+const inputLabel = $derived(reconnect.input === 'srt' ? 'SRT' : reconnect.input === 'rtmp' ? 'RTMP' : undefined);
 
 async function keepTrying() {
 	if (busy) return;
@@ -85,19 +88,27 @@ const ICON_CLASS = 'text-status-warning mt-0.5 size-4 shrink-0';
 					<span aria-hidden="true">·</span>
 					<span class="tabular-nums" data-testid="live-reconnect-left">{m['live.reconnectingLeft']({ time: left })}</span>
 				</p>
-				<p class="text-muted-foreground text-xs">{m['live.reconnectingBody']()}</p>
+				<p class="text-muted-foreground text-xs">
+					{inputLabel !== undefined ? m['live.reconnectingInputBody']({ protocol: inputLabel }) : m['live.reconnectingBody']()}
+				</p>
 			{:else}
 				<p class="text-status-warning text-sm font-medium">
 					{#if reconnect.reason === 'no_link'}
 						{m['live.reconnectExpiredNoLink']()}
-					{:else if reconnect.reason === 'no_input'}
+					{:else if reconnect.reason === 'no_input' && inputLabel !== undefined}
 						{m['live.reconnectExpiredNoInput']({ protocol: inputLabel })}
 					{:else}
 						{m['live.reconnectExpiredStartFailed']()}
 					{/if}
 				</p>
 				<p class="text-muted-foreground text-xs">
-					{reconnect.reason === 'no_input' ? m['live.reconnectExpiredNoInputBody']() : m['live.reconnectExpiredBody']()}
+					{#if reconnect.reason !== 'no_input' || inputLabel === undefined}
+						{m['live.reconnectExpiredBody']()}
+					{:else if reconnect.resumes === true}
+						{m['live.reconnectExpiredNoInputBody']()}
+					{:else}
+						{m['live.reconnectExpiredNoInputEndedBody']()}
+					{/if}
 				</p>
 			{/if}
 		</div>

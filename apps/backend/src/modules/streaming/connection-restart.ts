@@ -34,6 +34,11 @@
   per return of the camera, so the cooldown neither holds it nor starts from
   it either. Its Start failing with the camera there opens the reconnect window
   like a total loss does, and its success says "Stream reconnected".
+
+  A stop because the network input is empty (`inputLost`) is the first half of
+  a restart only: a Start could not read anything, so the session stops and
+  goes straight to the reconnect window, which waits for the camera. Its
+  caller asks once per stream session, and the cooldown does not apply.
 */
 
 import type { RestartConnectionOutput } from "@ceraui/rpc/schemas";
@@ -80,6 +85,7 @@ export type ConnectionRestartDeps = {
 		failure: {
 			readonly totalLoss: boolean;
 			readonly inputReturned?: boolean;
+			readonly inputLost?: boolean;
 		},
 	) => void | Promise<void>;
 	/** The old session did not stop. Never for an operator Stop. */
@@ -101,13 +107,17 @@ export type RestartAnnouncement = "new_address" | "reconnected";
 /** The persistent notice a restart that did not finish leaves on screen. */
 export const CONNECTION_RESTART_FAILED = "connection_restart_failed";
 
-/** Stop, then Start, unless an operator Stop intervenes. Never rejects. */
+/**
+ * Stop, then Start, unless an operator Stop intervenes. With `inputLost`, Stop
+ * only: the result is `waiting_for_input`. Never rejects.
+ */
 function runRestart(
 	deps: ConnectionRestartDeps,
 	generation: number,
 	origin: "tap" | "automatic",
 	totalLoss = false,
 	inputReturned = false,
+	inputLost = false,
 ): Promise<string> {
 	const end = deps.beginRestart();
 	let stoppedOld = false;
@@ -125,6 +135,10 @@ function runRestart(
 			deps.log("Stop during restart; not starting", { origin });
 			return "cancelled";
 		}
+		if (inputLost) {
+			deps.log("stopped for the empty input", { origin, generation });
+			return "waiting_for_input";
+		}
 		const started = await deps.start(intent);
 		deps.log("finished", { origin, generation, started: started.result });
 		return started.result;
@@ -141,6 +155,7 @@ function runRestart(
 					deps.reconnect(intent, {
 						totalLoss,
 						...(inputReturned ? { inputReturned: true } : {}),
+						...(inputLost ? { inputLost: true } : {}),
 					}))().catch((error: unknown) =>
 					deps.log("reconnect failed to open", { error: String(error) }),
 				);
@@ -196,6 +211,11 @@ export type AutoRestartOptions = {
 	 * caller bounds it to once per return, so the cooldown does not apply.
 	 */
 	readonly inputReturned?: boolean;
+	/**
+	 * Nothing publishes to the network input a stalled session reads: Stop
+	 * only, then the reconnect window. Asked once per session by its caller.
+	 */
+	readonly inputLost?: boolean;
 };
 
 export function createAutoRestart(
@@ -212,7 +232,8 @@ export function createAutoRestart(
 		): AutoRestartRequest {
 			const totalLoss = options.totalLoss === true;
 			const inputReturned = options.inputReturned === true;
-			const exempt = totalLoss || inputReturned;
+			const inputLost = options.inputLost === true;
+			const exempt = totalLoss || inputReturned || inputLost;
 			if (inFlight || (!exempt && now() - lastAt < cooldownMs)) {
 				deps.log("automatic restart held", { generation, inFlight });
 				return { result: "held", done: Promise.resolve("held") };
@@ -227,6 +248,7 @@ export function createAutoRestart(
 				"automatic",
 				totalLoss,
 				inputReturned,
+				inputLost,
 			).then((result) => {
 				inFlight = false;
 				if (result === "started")

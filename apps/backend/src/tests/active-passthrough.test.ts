@@ -107,6 +107,36 @@ describe("readLivenessFromEvent", () => {
 		).toEqual({ pipelinePlaying: false });
 	});
 
+	test("reads the kind of the leg the engine says is on air", () => {
+		// The legs as a board reports them for a camera feed read over SRT.
+		const switch_targets = [
+			{ input_id: "srt_port_4000", kind: "network" },
+			{ input_id: "a", kind: "synthetic" },
+			{ input_id: "b", kind: "synthetic" },
+		];
+		const read = (activeEncode: Record<string, unknown>) =>
+			readLivenessFromEvent(statusEvent({ codec: "h265", ...activeEncode }));
+		expect(read({ active_input: "srt_port_4000", switch_targets })).toEqual({
+			onAirLeg: "network",
+		});
+		expect(read({ active_input: "a", switch_targets })).toEqual({
+			onAirLeg: "synthetic",
+		});
+		// Anything short of a named leg with a kind is no answer.
+		for (const unknown of [
+			{ switch_targets },
+			{ active_input: "srt_port_4000" },
+			{ active_input: "srt_port_4000", switch_targets: [] },
+			{ active_input: "hdmi", switch_targets },
+			{ active_input: "x", switch_targets: [{ input_id: "x" }] },
+			{ active_input: "x", switch_targets: [{ input_id: "x", kind: 7 }] },
+			{ active_input: "x", switch_targets: "x" },
+			{ active_input: 7, switch_targets: [{ input_id: 7, kind: "network" }] },
+		]) {
+			expect(read(unknown)).toEqual({});
+		}
+	});
+
 	test("a legacy active_encode (no liveness fields) yields an empty object", () => {
 		expect(readLivenessFromEvent(statusEvent({ codec: "h264" }))).toEqual({});
 	});
@@ -195,6 +225,30 @@ describe("getActiveEncodeLiveness cache", () => {
 		const stalled = getActiveEncodeLiveness();
 		expect(stalled?.framesAdvancing).toBe(false);
 		expect(stalled?.lastStatusAtMs).toBe(5000);
+	});
+
+	test("keeps the leg on air from the last full status", () => {
+		const switch_targets = [
+			{ input_id: "rtmp_localhost", kind: "network" },
+			{ input_id: "a", kind: "synthetic" },
+		];
+		const status = (active_input: string | undefined, frames?: number) =>
+			statusEvent({
+				codec: "h264",
+				...(frames !== undefined ? { frames_emitted: frames } : {}),
+				...(active_input !== undefined ? { active_input, switch_targets } : {}),
+			});
+		ingestLivenessForTest(status("rtmp_localhost", 10), 1000);
+		expect(getActiveEncodeLiveness()?.onAirLeg).toBe("network");
+		// A status without the frame counter says nothing about the legs.
+		ingestLivenessForTest(status(undefined), 2000);
+		expect(getActiveEncodeLiveness()?.onAirLeg).toBe("network");
+		// The engine cuts to its test pattern.
+		ingestLivenessForTest(status("a", 20), 3000);
+		expect(getActiveEncodeLiveness()?.onAirLeg).toBe("synthetic");
+		// A full status that names no leg leaves it unsaid, not as it was.
+		ingestLivenessForTest(status(undefined, 30), 4000);
+		expect(getActiveEncodeLiveness()).not.toHaveProperty("onAirLeg");
 	});
 
 	test("a streaming:false status clears the cache (stop → unknown)", () => {
