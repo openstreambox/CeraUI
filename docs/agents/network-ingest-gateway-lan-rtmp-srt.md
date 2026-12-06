@@ -130,6 +130,16 @@ input, format or receiver than the one on air, neither happens and the stream is
 to the engine as before this recovery (`savedLaunchesRunning`). A stream switched live
 onto the network leg after a launch from a capture is not judged either.
 
+Known limits. The audio choice is not among the compared settings: the launched audio
+can differ from the saved one in an ordinary session (a successor id for a renamed
+input, a live switch), so comparing it would hold the stop where nothing was changed.
+A microphone or codec saved while live therefore comes with the Start after the
+camera's return, as it does with a connection restart. A Start pressed while a window
+waits and the log cannot say whether the input is empty is not taken by the window:
+it fails with its own notice and the window goes on as it was. The remote status does
+not carry the window; a remote caller learns from the Start receipt that the box
+waits.
+
 With automatic reconnect off nothing is stopped or restarted and no text promises a
 return; the log is still read so the end state can name the input. Switching it off
 after a window ended for the empty input ends the promised return and corrects the
