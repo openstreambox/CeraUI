@@ -72,7 +72,11 @@ against the shapes MediaMTX writes; after a record that is not one of them it le
 the records of the next second unread and counts them as lines lost. journald's rate
 limit counts every record on its own, so the start of such a text can be among the
 records it drops; its `Suppressed` notice always comes before the first record it lets
-through again, so the second after that notice is left unread in the same way. A reader
+through again, so the second after that notice is left unread in the same way. It
+limits each log level apart, and a line that starts with a level of its own (`<3>`) is
+filed under that level, so the watch asks for `PRIORITY` too and treats a
+standard-output record under any level but the unit's (info, `6`) as client text: the
+gateway never writes one. A reader
 served from the path (`is reading from path`) shows a publisher the lines read do not
 date, and a reader turned away (`closed: no stream is available on path`) shows there
 is none; until one of these was read the answer is unknown, and nothing acts on unknown.

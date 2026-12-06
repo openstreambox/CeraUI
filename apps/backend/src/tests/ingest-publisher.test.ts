@@ -251,6 +251,18 @@ function journal() {
 				all.push(e);
 			}
 		},
+		/** A standard-output record filed under a level the line named itself. */
+		own: (at: number, ...messages: string[]) => {
+			for (const message of messages) {
+				const e = {
+					...entry(message, `c${++next}`, at),
+					stdout: true,
+					ownLevel: true,
+				};
+				pending.push(e);
+				all.push(e);
+			}
+		},
 		/** A record on the gateway's standard output, whatever it looks like. */
 		stdout: (at: number, ...messages: string[]) => {
 			for (const message of messages) {
@@ -680,6 +692,34 @@ describe("text a client sent to the gateway's log", () => {
 		expect(watch.publisher().present).toBe(false);
 	});
 
+	test("a line that names its own level is not the gateway's", async () => {
+		// journald limits each level apart. With the gateway's level used up it
+		// drops the start of a client's text and still lets through a line of
+		// it that begins `<3>`, without a notice: a whole gateway line to look
+		// at, filed under a level the gateway never writes at.
+		const j = journal();
+		const watch = createIngestPublisherWatch({ read: j.read });
+		j.at(1_000, L.available, L.publishing);
+		j.at(2_000, L.publisherEof);
+		await watch.poll();
+		expect(watch.publisher().present).toBe(false);
+		j.own(60_000, L.srtPublishing);
+		await watch.poll();
+		expect(watch.publisher().present).toBe(false);
+		// What follows it within the second is left unread like any other
+		// line after a client's text.
+		j.stdout(60_500, L.available, L.srtPublishing);
+		await watch.poll();
+		expect(watch.publisher()).toEqual({
+			present: undefined,
+			lossy: true,
+			last: false,
+		});
+		j.stdout(62_000, L.available, L.srtPublishing);
+		await watch.poll();
+		expect(watch.publisher().present).toBe(true);
+	});
+
 	test("the lines of one write are left unread across two reads", async () => {
 		const j = journal();
 		const watch = createIngestPublisherWatch({ read: j.read });
@@ -730,6 +770,7 @@ describe("readGatewayJournal", () => {
 				__REALTIME_TIMESTAMP: "1765029767733759",
 				MESSAGE: L.publishing,
 				_TRANSPORT: "stdout",
+				PRIORITY: "6",
 			})}\nnot json\n${JSON.stringify({ MESSAGE: "no cursor" })}\n`;
 		}) as unknown as Parameters<typeof readGatewayJournal>[1];
 		const first = await readGatewayJournal(undefined, run);
@@ -751,7 +792,7 @@ describe("readGatewayJournal", () => {
 			"1600",
 			"-o",
 			"json",
-			"--output-fields=MESSAGE,_TRANSPORT",
+			"--output-fields=MESSAGE,_TRANSPORT,PRIORITY",
 			"--no-pager",
 		]);
 		expect(calls[1]?.args.slice(2, 4)).toEqual(["--after-cursor", "s=1;i=2"]);
@@ -784,5 +825,24 @@ describe("readGatewayJournal", () => {
 		expect(record("driver")).toBe(false);
 		expect(record("journal")).toBe(false);
 		expect(record(undefined)).toBe(false);
+	});
+
+	test("a standard-output record under another level than the unit's is marked", () => {
+		const record = (priority: unknown, transport = "stdout") =>
+			parseJournalJson(
+				JSON.stringify({
+					__CURSOR: "c",
+					MESSAGE: L.publishing,
+					__REALTIME_TIMESTAMP: "1000",
+					_TRANSPORT: transport,
+					...(priority === undefined ? {} : { PRIORITY: priority }),
+				}),
+			)[0]?.ownLevel;
+		expect(record("6")).toBeUndefined();
+		expect(record("3")).toBe(true);
+		expect(record("5")).toBe(true);
+		expect(record(undefined)).toBe(true);
+		// journald's own records are not the gateway's output at any level.
+		expect(record("4", "driver")).toBeUndefined();
 	});
 });

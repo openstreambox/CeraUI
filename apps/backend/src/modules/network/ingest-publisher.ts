@@ -35,7 +35,10 @@
   that did not, and every gateway line is matched whole against the shapes the
   gateway writes. A record that is not one of those shapes may end in client
   text, so the records of the next QUARANTINE_MS are not read at all and count
-  as lines lost.
+  as lines lost. A line that starts with a level of its own (`<3>`) is such a
+  record too: the gateway never writes one, journald files it under that
+  level, and it limits each level apart, so the line could outlast the
+  dropped start of the text it belongs to without any notice.
 
   The image ships the gateway with its HTTP API off (`api: false`), and the
   engine already listens on the API's default loopback port, so the log is the
@@ -329,6 +332,12 @@ export type JournalEntry = {
 	readonly at: number;
 	/** Written by the gateway to its standard output, not by journald or systemd. */
 	readonly stdout: boolean;
+	/**
+	 * A standard-output record filed under another level than the unit's
+	 * output gets: the line named its own (`<3>` in front), which the gateway
+	 * never does.
+	 */
+	readonly ownLevel?: boolean;
 };
 
 export type IngestPublisherWatchDeps = {
@@ -354,6 +363,11 @@ export const SEED_LINES = FLOOD_LINES + 100;
  * follow are left unread. The lines of one write reach the journal together.
  */
 export const QUARANTINE_MS = 1_000;
+/**
+ * The level journald files a unit's standard output under (info, systemd's
+ * default, which the gateway's unit keeps) unless a line names its own.
+ */
+const UNIT_OUTPUT_LEVEL = "6";
 export const READ_TIMEOUT_MS = 1_500;
 export const READ_MAX_BYTES = 1024 * 1024;
 
@@ -453,7 +467,10 @@ export function createIngestPublisherWatch(deps: IngestPublisherWatchDeps) {
 			seq++;
 			cursor = entry.cursor;
 			if (flooding(entry.at)) doubtSeq = seq;
-			const line = readGatewayLogLine(entry.message, entry.stdout);
+			const line: GatewayLogLine =
+				entry.stdout && entry.ownLevel === true
+					? { whole: false }
+					: readGatewayLogLine(entry.message, entry.stdout);
 			if (entry.stdout) {
 				const held =
 					strangeAt !== undefined &&
@@ -562,13 +579,17 @@ export function parseJournalJson(text: string): JournalEntry[] {
 		const message = record.MESSAGE;
 		const realtime = Number(record.__REALTIME_TIMESTAMP);
 		if (typeof cursor !== "string") continue;
+		// journald names where every record came from, and a client cannot.
+		const stdout = record._TRANSPORT === "stdout";
 		entries.push({
 			cursor,
 			// Binary messages come as byte arrays: nothing this module reads.
 			message: typeof message === "string" ? message : "",
 			at: Number.isFinite(realtime) ? Math.floor(realtime / 1000) : 0,
-			// journald names where every record came from, and a client cannot.
-			stdout: record._TRANSPORT === "stdout",
+			stdout,
+			...(stdout && record.PRIORITY !== UNIT_OUTPUT_LEVEL
+				? { ownLevel: true }
+				: {}),
 		});
 	}
 	return entries;
@@ -591,7 +612,7 @@ export async function readGatewayJournal(
 			...where,
 			"-o",
 			"json",
-			"--output-fields=MESSAGE,_TRANSPORT",
+			"--output-fields=MESSAGE,_TRANSPORT,PRIORITY",
 			"--no-pager",
 		],
 		{ timeout: READ_TIMEOUT_MS, maxBuffer: READ_MAX_BYTES, quiet: true },
