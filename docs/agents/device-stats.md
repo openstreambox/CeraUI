@@ -16,11 +16,11 @@ additive-optional signals** shipped on top of that lock: `memory`, `cpuFreq`,
 
 | Signal | Description |
 |--------|-------------|
-| `disk` | Used/total bytes on `/data` + media type (SSD/HDD/eMMC/unknown) |
+| `disk` | Used/total bytes on `/data` + media type (SSD/HDD/eMMC/SD/unknown; an `mmcblk` device is SD or eMMC by its `/sys/block/<dev>/device/type`, unknown without it) |
 | `cpuLoad1` | 1-minute load average |
 | `socTemp` | SoC temperature (wired from `sensors.ts` — no second `/sys/class/thermal` read) |
 | `ifaceRxTx` | Per-interface RX/TX byte counters |
-| `raucSlot` | Active RAUC A/B slot |
+| `raucSlot` | RAUC A/B slot. The `booted` identifier is reused for the backend's lifetime when it matches the name, boot name or resolved device path of the one slot in state `booted`. Failed reads, unconfirmed identifiers and `boot_primary` fallbacks are retried on the next sample. |
 | `memory` (optional) | Parsed `/proc/meminfo` fields (`memTotalBytes`, etc.) — a genuinely-read `0` is kept; an unreadable source omits the keys |
 | `cpuFreq` (optional) | Array of `{id, curKhz, maxKhz}` per `/sys/devices/system/cpu/cpufreq/policy*` directory, plus the additive-optional `{cpus, cpuCount, governor, label}`. `id` is the directory name verbatim — never relabeled "big"/"little" and never used to infer core counts. `maxKhz` is the hardware ceiling (`cpuinfo_max_freq`), not the governor-movable `scaling_max_freq`. Absent when nothing is measurable, never `[]` |
 | `ddr` (optional) | `{loadPercent, curFreqHz, maxFreqHz}` from the DDR devfreq node. All-three-or-nothing. Probed under `/sys/class/devfreq`: a case-insensitive exact `dmc` match first, then any entry matching `/dmc/i` or `/dfi/i` (lexicographically sorted). Hz, not kHz — do not share a formatter with `cpuFreq` |
