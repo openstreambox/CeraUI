@@ -2001,6 +2001,28 @@ it.each(["Stop button", "main landmark"] as const)(
 	},
 );
 
+it("a pending Stop moves focus from the restart's Stop to the Live heading", async () => {
+	const { container } = render(LiveView);
+	// A connection restart holds the session: its Stop asks no question.
+	deliverStatus({
+		is_streaming: false,
+		stream_lifecycle: "idle",
+		connection_restarting: true,
+	});
+	const stop = button(container, "Stop Stream");
+	const heading = within(container).getByRole("heading", { level: 1 });
+	stop.focus();
+	expect(document.activeElement).toBe(stop);
+
+	deliverStatus({ is_streaming: true, stream_lifecycle: "stopping" });
+	await settle();
+
+	expect(header(container)).toContain("Stopping...");
+	expect(getByTestId(container, "live-bar-stop")).toBe(stop);
+	expect(stop.disabled).toBe(true);
+	expect(document.activeElement).toBe(heading);
+});
+
 it("updates the live link after a standalone modems frame and records the next sample", () => {
 	const roster = (network: string): ModemList => ({
 		"31": {
