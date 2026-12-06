@@ -1,4 +1,5 @@
 import type { Subprocess } from "bun";
+import type { EffectOwner } from "./effect-owner.ts";
 import { logger } from "./logger.ts";
 
 export class SpawnTimeoutError extends Error {
@@ -32,8 +33,16 @@ interface PipeReader {
 export interface BoundedSpawnOptions {
 	readonly timeoutMs?: number;
 	readonly signal?: AbortSignal;
+	/**
+	 * Whom the command is run for. Once that owner has ended the command is
+	 * refused before it starts (effect-owner.ts); a running one is never killed
+	 * for it.
+	 */
+	readonly owner?: EffectOwner | undefined;
 	readonly env?: Readonly<Record<string, string | undefined>>;
 	readonly maxBuffer?: number;
+	/** Require EOF on both streams before returning collected output. */
+	readonly requireCompleteOutput?: boolean;
 	readonly onExit?: (exitCode: number) => void;
 	readonly onSpawn?: (child: Subprocess<"ignore", "pipe", "pipe">) => void;
 	/** Observes real child exit even when setup or bounded collection fails. */
@@ -74,6 +83,10 @@ export async function collectBoundedChild(
 	const readers: PipeReader[] = [];
 	let collecting = true;
 	let discarding = false;
+	// Pipes that have not reached EOF. A reader stopped early (overflow, a
+	// deadline or closeReaders) never decrements it, so a positive count means
+	// the collected output may be incomplete.
+	let openStreams = 2;
 	const overflow = Promise.withResolvers<Error>();
 	const drain = async (reader: PipeReader, key: "stdout" | "stderr") => {
 		const decoder = new TextDecoder();
@@ -83,6 +96,7 @@ export async function collectBoundedChild(
 			if (!collecting) break;
 			if (chunk.done) {
 				if (!discarding) acc[key] += decoder.decode();
+				openStreams--;
 				break;
 			}
 			if (discarding) continue;
@@ -191,6 +205,9 @@ export async function collectBoundedChild(
 		}
 		if (successfulBeforeTermination)
 			await bounded(drained, BOUNDED_SPAWN_DRAIN_MS);
+		if (opts.requireCompleteOutput && openStreams !== 0) {
+			throw new Error(`Incomplete subprocess output: ${command}`);
+		}
 		return {
 			exitCode: outcome.kind === "exit" ? outcome.code : 0,
 			stdout: acc.stdout,
