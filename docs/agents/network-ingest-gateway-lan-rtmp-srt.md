@@ -138,7 +138,15 @@ camera's return, as it does with a connection restart. A Start pressed while a w
 waits and the log cannot say whether the input is empty is not taken by the window:
 it fails with its own notice and the window goes on as it was. The remote status does
 not carry the window; a remote caller learns from the Start receipt that the box
-waits.
+waits. A Start pressed in the few seconds in which one of the window's own attempts
+is starting the engine gets the usual "start in progress" answer, and that attempt
+finishes with the launch the window had; the window takes a Start over only between
+attempts.
+
+An attempt that a Stop, another Start or the engine itself cancels ends the window
+and spends restoration's marker, as for every reconnect window. The window holds the
+marker armed last: the one it opened with, or the one armed when a Start took the
+window over, when "Keep trying" was pressed, or when the camera's return reopened it.
 
 With automatic reconnect off nothing is stopped or restarted and no text promises a
 return; the log is still read so the end state can name the input. Switching it off

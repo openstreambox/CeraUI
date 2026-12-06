@@ -690,6 +690,7 @@ describe("the watch, the recovery and the window together", () => {
 			clearExpired: noop,
 			disarmRestoration: noop,
 			rearmRestoration: noop,
+			holdRestoration: () => noop,
 			log: noop,
 		});
 		return {

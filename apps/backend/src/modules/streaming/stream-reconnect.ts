@@ -799,11 +799,15 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 				current.inputPending = false;
 				current.edgePending = false;
 				const expired = current.phase === "expired";
-				// Restoration was armed with the older stream: now with this one.
-				if (replaced && !expired) current.rearm();
-				if (expired) {
-					deps.clearExpired();
+				if (expired) deps.clearExpired();
+				// Restoration was armed with the older stream, or disarmed when the
+				// window ran out: now with this one, and a cancelled attempt from
+				// here on spends this marker.
+				if (replaced || expired) {
 					current.rearm();
+					current.spendRestoration = deps.holdRestoration();
+				}
+				if (expired) {
 					current.failures = 0;
 					current.lastSources = new Set(current.linkSources());
 					current.input = undefined;
@@ -919,6 +923,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			}
 			deps.clearExpired();
 			ep.rearm();
+			ep.spendRestoration = deps.holdRestoration();
 			ep.failures = 0;
 			ep.lastSources = new Set();
 			ep.nextAt = deps.now();

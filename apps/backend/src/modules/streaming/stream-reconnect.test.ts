@@ -935,6 +935,43 @@ describe("the reconnect window after a failed stream restoration", () => {
 		expect(r.rearmed()).toBe(0);
 	});
 
+	test("a cancelled attempt after a Start took the window over spends the marker armed for that Start", async () => {
+		const f = fixture({ links: ["10.0.0.2"], maxMs: 60_000 });
+		const r = restoration([], () => ["192.0.2.9"]);
+		f.setAway("empty");
+		f.reconnect.afterRestorationFailed(
+			{ ...r.episode, networkInput: () => "srt" },
+			REMOTE,
+		);
+		f.setMissingInput("rtmp");
+		expect(f.reconnect.afterStartWithoutInput()).toBe(true);
+		expect(f.markers.armed).toBe("rearmed");
+		// The camera arrives, and a Stop or the engine ends the attempt.
+		f.setAway(undefined);
+		f.nextStart(async () => ({ result: "cancelled" }));
+		expect(f.reconnect.inputReturned()).not.toBe("ignored");
+		await f.advance(EDGE_SPACING_MS);
+		expect(f.reconnect.status()).toBeNull();
+		expect(f.calls).toContain("spend-restoration:rearmed");
+		expect(f.markers.armed).toBeUndefined();
+	});
+
+	test("a cancelled attempt after the camera's return reopened the window spends the marker armed then", async () => {
+		const f = fixture({ links: ["10.0.0.2"], maxMs: 30_000 });
+		f.setMissingInput("rtmp");
+		expect(f.reconnect.afterStartWithoutInput()).toBe(true);
+		await f.advance(30_000);
+		expect(f.reconnect.status()).toMatchObject({ state: "expired" });
+		expect(f.markers.armed).toBeUndefined();
+		f.setMissingInput(undefined);
+		f.nextStart(async () => ({ result: "cancelled" }));
+		expect(f.reconnect.inputReturned()).toBe("reopened");
+		await f.flush();
+		expect(f.reconnect.status()).toBeNull();
+		expect(f.calls).toContain("spend-restoration:rearmed");
+		expect(f.markers.armed).toBeUndefined();
+	});
+
 	test("a Start whose own input is not known empty leaves the window as it was", async () => {
 		const f = fixture({ links: ["10.0.0.2"] });
 		const r = restoration([], () => ["192.0.2.9"]);
