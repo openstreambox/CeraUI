@@ -48,7 +48,10 @@
   during an attempt and after the window ran out. Every attempt hands its Start
   a check that the window is still current, which the Start makes after its
   last await and before the session supervisor takes it, so a Stop in between
-  cannot be overtaken. The window never retries after a Stop.
+  cannot be overtaken. The window never retries after a Stop. An attempt whose
+  Start was cancelled (by a Stop, another Start, or the streaming engine itself)
+  ends the window the same way, without the end state: nothing failed, and a
+  retry would override whoever ended it.
 
   WHAT EVERY SURFACE SEES. While the window runs, `connection_restarting` stays
   up (the box is reconnecting, the receiver shows its BRB scene), and
@@ -96,6 +99,15 @@ export const EDGE_SPACING_MS = 2_000;
 export const BACKOFF_MIN_MS = 2_000;
 export const BACKOFF_MAX_MS = 30_000;
 export const NO_LINK_PROBE_MS = 30_000;
+
+/**
+ * An attempt's Start results that mean someone else ended it: the session's
+ * `cancelled` (a restart's Start) and restoration's `start_cancelled`.
+ */
+const CANCELLED_RESULTS: ReadonlySet<string> = new Set([
+	"cancelled",
+	"start_cancelled",
+]);
 
 export type StreamReconnectDeps = {
 	readonly now: () => number;
@@ -294,6 +306,13 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 				ep.lastAttemptEndedAt = deps.now();
 				if (result === "started") {
 					succeed(ep);
+					return;
+				}
+				if (CANCELLED_RESULTS.has(result)) {
+					// A Stop, another Start or the engine itself ended this Start:
+					// nothing failed, and nothing here may start it again.
+					deps.log("attempt cancelled", { attempt: ep.attempts, result });
+					end(ep, "start cancelled");
 					return;
 				}
 				ep.failures++;

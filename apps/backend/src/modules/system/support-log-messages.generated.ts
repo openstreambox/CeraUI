@@ -1266,6 +1266,7 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	["stream launch cleanup failed"],
 	["stream reconnect"],
 	["stream restoration arming failed"],
+	["stream restoration attempt cancelled"],
 	["stream restoration attempt failed"],
 	["stream restoration blocked"],
 	["stream restoration gave up"],

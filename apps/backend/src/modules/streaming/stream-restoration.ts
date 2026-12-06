@@ -93,6 +93,7 @@ import {
 	RESTORATION_POLL_MS,
 	RESTORATION_UNKNOWN_DEADLINE_MS,
 	type RecoveryFailureReason,
+	type RestorationAttempt,
 	readArmedStreamMarker,
 	restorationLaunchOverride,
 	writeArmedStreamMarker,
@@ -558,7 +559,7 @@ function defaultDeps(): StreamRestorationDeps {
 function recordAttempt(
 	deps: StreamRestorationDeps,
 	judged: ArmedStreamMarker,
-	outcome: "recovered" | "failed",
+	outcome: RestorationAttempt["outcome"],
 	elapsedMs: number,
 	reason?: RecoveryFailureReason,
 ): void {
@@ -790,6 +791,17 @@ async function runOnce(
 			return outcome;
 		}
 
+		if (launched.reason === "start_cancelled") {
+			// A Stop, another Start or the streaming engine itself ended the
+			// launch. The one attempt is spent, so no later trigger starts it
+			// again, but nothing failed: no notice, and no window retries it.
+			recordAttempt(deps, marker, "cancelled", attemptElapsedMs);
+			deps.logger.warn("stream restoration attempt cancelled", {
+				module: "streaming",
+				elapsedMs: attemptElapsedMs,
+			});
+			return { result: "blocked", reason: "start_cancelled" };
+		}
 		recordAttempt(deps, marker, "failed", attemptElapsedMs, launched.reason);
 		const reconnecting =
 			RETRIED_FAILURES.has(launched.reason) &&

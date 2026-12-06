@@ -650,8 +650,9 @@ the persistent `connection_restart_failed` notice offers "Keep trying"
 and rearms restoration) and stream restoration is disarmed. Each attempt's Start checks
 for an operator Stop after its last await, so a Stop is never overtaken. A restart after every link was lost bypasses the five-minute stale-address
 cooldown. A restart whose Stop did not complete leaves that notice saying so. An
-operator Stop during the restart or the window leaves none, and the next committed
-session removes it. The backend
+operator Stop during the restart or the window leaves none, nor does an attempt whose
+Start was cancelled (a Stop, another Start, or the engine), which ends the window without
+retrying; the next committed session removes it. The backend
 publishes additive `status.stream_lifecycle` transitions and keeps legacy
 `is_streaming=false` until the engine confirms the stream. Boot/reconnect
 reconciliation adopts a stream that survived a backend process restart. A timeout,

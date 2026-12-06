@@ -214,7 +214,8 @@ export {
  * again, so no number of backend restarts turns this into a retry loop.
  */
 const restorationAttemptSchema = z.object({
-	outcome: z.enum(["recovered", "failed"]),
+	/** `cancelled`: a Stop, another Start or the engine ended the launch. */
+	outcome: z.enum(["recovered", "failed", "cancelled"]),
 	reason: recoveryFailureReasonSchema.optional(),
 	at: z.number(),
 	/**
@@ -500,7 +501,7 @@ export function decideStreamRestoration(input: {
 
 /** Fold an outcome into the terminal attempted-state written onto the marker. */
 export function buildRestorationAttempt(input: {
-	readonly outcome: "recovered" | "failed";
+	readonly outcome: RestorationAttempt["outcome"];
 	readonly reason?: RecoveryFailureReason;
 	readonly at: number;
 	readonly elapsedMs: number;

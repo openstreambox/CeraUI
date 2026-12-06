@@ -368,6 +368,31 @@ describe("the reconnect window after every link was lost", () => {
 		expect(f.attempts()).toBe(before);
 	});
 
+	test("an attempt whose Start was cancelled ends the window quietly, and nothing retries", async () => {
+		// A Stop from elsewhere, another Start, or the engine's own cancellation.
+		const f = fixture({
+			links: ["10.0.0.2"],
+			start: async () => ({ result: "cancelled" }),
+		});
+		f.lose();
+		await f.advance(EDGE_SPACING_MS);
+		expect(f.attempts()).toBe(1);
+		expect(f.reconnect.status()).toBeNull();
+		expect(f.published.at(-1)).toBeNull();
+		expect(f.restarting()).toBe(0);
+		expect(f.liveTimers()).toBe(0);
+		expect(f.linkListeners()).toBe(0);
+		await f.setLinks(["10.0.0.2", "10.0.0.3"]);
+		await f.advance(300_000);
+		expect(f.attempts()).toBe(1);
+		// Nothing failed: no end state, no notice, and restoration stays armed.
+		expect(
+			f.calls.some(
+				(call) => call.startsWith("announce") || call === "disarm-restoration",
+			),
+		).toBe(false);
+	});
+
 	test("links up but the start failing backs off, bounded, with one retry timer and the deadline", async () => {
 		const f = fixture({ links: ["10.0.0.2"], maxMs: 600_000 });
 		f.lose();
@@ -587,6 +612,19 @@ describe("the reconnect window after a failed stream restoration", () => {
 		expect(f.calls.at(-1)).toBe("announce:reconnected");
 		expect(f.reconnect.status()).toBeNull();
 		expect(f.restarting()).toBe(0);
+	});
+
+	test("a cancelled launch ends it quietly: no retry, no end state", async () => {
+		const f = fixture({ links: ["10.0.0.2"] });
+		const r = restoration([{ result: "start_cancelled" }]);
+		expect(f.reconnect.afterRestorationFailed(r.episode, REMOTE)).toBe(true);
+		await f.advance(2_000);
+		expect(r.count()).toBe(1);
+		expect(f.reconnect.status()).toBeNull();
+		expect(f.restarting()).toBe(0);
+		await f.advance(300_000);
+		expect(r.count()).toBe(1);
+		expect(f.calls.some((call) => call.startsWith("announce"))).toBe(false);
 	});
 
 	test("it uses the same maximum retry time; Keep trying reruns restoration's launch and rearms its snapshot", async () => {

@@ -1288,21 +1288,45 @@ describe("a failed attempt goes on in the reconnect window", () => {
 		},
 	);
 
-	test.each(["start_busy", "start_cancelled"] as const)(
-		"a %s launch keeps the one-shot failure and opens no window",
-		async (reason) => {
-			plant();
-			const h = harness({
-				launchOutcome: { ok: false, reason },
-				reconnect: true,
-			});
-			const outcome = await runStreamRestoration(h.deps);
+	test("a start_busy launch keeps the one-shot failure and opens no window", async () => {
+		plant();
+		const h = harness({
+			launchOutcome: { ok: false, reason: "start_busy" },
+			reconnect: true,
+		});
+		const outcome = await runStreamRestoration(h.deps);
 
-			expect(outcome).toEqual({ result: "failed", reason, elapsedMs: 0 });
-			expect(h.handed).toHaveLength(0);
-			expect(h.published).toEqual([outcome]);
-		},
-	);
+		expect(outcome).toEqual({
+			result: "failed",
+			reason: "start_busy",
+			elapsedMs: 0,
+		});
+		expect(h.handed).toHaveLength(0);
+		expect(h.published).toEqual([outcome]);
+	});
+
+	test("a cancelled launch spends the attempt without a failure: nothing published, no window", async () => {
+		// A Stop, another Start, or the engine's own start_cancelled ended it.
+		plant();
+		const h = harness({
+			launchOutcome: { ok: false, reason: "start_cancelled" },
+			reconnect: true,
+		});
+		expect(await runStreamRestoration(h.deps)).toEqual({
+			result: "blocked",
+			reason: "start_cancelled",
+		});
+		expect(h.handed).toHaveLength(0);
+		expect(h.published).toEqual([]);
+		expect(onDisk()?.attempt).toMatchObject({ outcome: "cancelled" });
+		expect(onDisk()?.attempt?.reason).toBeUndefined();
+		// Still one-shot: a later trigger does not launch it again.
+		expect(await runStreamRestoration(h.deps)).toEqual({
+			result: "blocked",
+			reason: "already_attempted",
+		});
+		expect(h.launches).toHaveLength(1);
+	});
 
 	test("a window that does not take it over leaves the one-shot failure", async () => {
 		plant();
