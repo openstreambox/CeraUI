@@ -87,6 +87,7 @@ import type {
 	DongleState,
 } from "../network/dongle-metadata.ts";
 import { modemTac } from "../system/support-export.ts";
+import { NO_DATA_AVAILABILITY_REASON } from "./data-path-check.ts";
 import { NOT_RESPONDING_AVAILABILITY_REASON } from "./lost-modem-rows.ts";
 import { isHimiUfiRouter, modemHardwareName } from "./modem-identity.ts";
 import type {
@@ -232,6 +233,20 @@ export function fromMmcliModem(
 		additive.availability_reason = NOT_RESPONDING_AVAILABILITY_REASON;
 	} else if (
 		modem.not_responding === false &&
+		additive.availability_reason === undefined
+	) {
+		additive.availability_reason = "";
+	}
+	// Its bearer reads connected while nothing gets through: the row must not
+	// say "Connected". Any other reason above speaks first.
+	if (
+		modem.data_path_lost === true &&
+		(additive.availability_reason === undefined ||
+			additive.availability_reason === "")
+	) {
+		additive.availability_reason = NO_DATA_AVAILABILITY_REASON;
+	} else if (
+		modem.data_path_lost === false &&
 		additive.availability_reason === undefined
 	) {
 		additive.availability_reason = "";
@@ -405,6 +420,8 @@ export interface DbusModemView {
 	readonly carrierConfig?: ModemCarrierConfig;
 	/** Composition-root enrichment from the existing activation result and netif cache. */
 	readonly dataConnectionFailed?: boolean;
+	/** `Modem.data_path_lost`, joined by the wire producer. */
+	readonly dataPathLost?: boolean;
 	readonly hasAddress?: boolean;
 	readonly esim?: ModemEsim;
 	readonly cellInfo?: ModemCellInfo;
@@ -514,6 +531,20 @@ function buildDbusAdditive(
 		observed = true;
 	} else if (view.availabilityReason !== undefined) {
 		additive.availability_reason = view.availabilityReason;
+		observed = true;
+	}
+	if (
+		view.dataPathLost === true &&
+		(additive.availability_reason === undefined ||
+			additive.availability_reason === "")
+	) {
+		additive.availability_reason = NO_DATA_AVAILABILITY_REASON;
+		observed = true;
+	} else if (
+		view.dataPathLost === false &&
+		additive.availability_reason === undefined
+	) {
+		additive.availability_reason = "";
 		observed = true;
 	}
 	if (view.slotLabel !== undefined) {

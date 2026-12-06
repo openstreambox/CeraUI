@@ -309,6 +309,9 @@ export function withConnectionConfig(view: DbusModemView): DbusModemView {
 	const source = {
 		...view,
 		dataConnectionFailed: modem?.data_connection_failed === true,
+		...(modem?.data_path_lost !== undefined
+			? { dataPathLost: modem.data_path_lost }
+			: {}),
 		hasAddress: Boolean(getNetworkInterfaces()[view.ifname]?.ip),
 	};
 	if (view.config !== undefined) return source;
