@@ -22,6 +22,10 @@ const groups = $derived(reading.blocks ?? []);
 const count = $derived(mediaLoadCoreCount(groups));
 const legacyEncoder = $derived(!groups.some((group) => group.block === 'rkvenc'));
 const activity = $derived(deriveEncoderActivity(reading));
+// A short screen has room for one row of blocks in Device Health. The video
+// encoder and decoder stay; the other blocks are in Media details, and the
+// header still counts every core.
+const hiddenWhenShort = (block: (typeof groups)[number]['block']) => density === 'panel' && block !== 'rkvenc' && block !== 'rkvdec';
 </script>
 
 <!--
@@ -63,7 +67,7 @@ const activity = $derived(deriveEncoderActivity(reading));
 		     readings needs, so it bought a fourth column by ellipsing every row label. -->
 		<div class="grid min-w-0 gap-x-4 gap-y-3 @xl:grid-cols-2 @4xl:grid-cols-4">
 		{#each groups as group (group.block)}
-			<section class="min-w-0" data-testid="media-load-group" data-block={group.block} data-core-count={group.cores.length}>
+			<section class={cn('min-w-0', hiddenWhenShort(group.block) && '[@media(max-height:700px)]:hidden')} data-testid="media-load-group" data-block={group.block} data-core-count={group.cores.length}>
 				<div class="mb-1 flex items-baseline justify-between gap-2 text-xs">
 					<h4 class="font-medium">{group.block === 'rga' ? 'RGA' : resolveMessageKey(MEDIA_GROUP_LABELS[group.block])}</h4>
 					<span class="text-muted-foreground">{m['settings.mediaLoad.coreCount']({ count: group.cores.length })}</span>

@@ -232,6 +232,12 @@ const framesVerdict = $derived.by(() => {
 	return m["settings.deviceHealth.encoder.framesUnknown"]();
 });
 
+// With nothing encoding and no frame verdict, "no frame telemetry" repeats the
+// condition it sits beside, and wraps the compact line in the longer locales.
+const framesVerdictAddsNothing = $derived(
+	(activeEncode === undefined || activeEncode === null) && (rollup?.frames.advancing ?? null) === null,
+);
+
 const hardware = $derived(getSources()?.hardware);
 const soc = $derived(getSocTelemetry());
 const powerRails = $derived.by(() => {
@@ -443,7 +449,7 @@ $effect(() => {
 			</span>
 			<span class="text-foreground block text-sm" data-testid="health-fact-encoder-value">
 				{encoderCondition}
-				{#if isCompact.current}
+				{#if isCompact.current && !framesVerdictAddsNothing}
 					<span class="text-muted-foreground/80 text-xs">· {framesVerdict}</span>
 				{/if}
 			</span>
