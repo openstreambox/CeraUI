@@ -738,7 +738,9 @@ its outcome is unknown and the lifecycle reconciles engine truth after
 one Stop the backend may leave unsent, once the engine has cancelled that Start. A
 Stop someone asks for meanwhile does not settle on it: it waits for that flight,
 sends its own Stop and reports `stopped` only on the engine's idle reply, else
-`stop_failed`.
+`stop_failed`. It does so within its caller's original deadline: the engine request
+gets only what is left of it, and a Stop whose caller already has its
+`stop_timeout` is never sent.
 
 ### Cellular activation
 

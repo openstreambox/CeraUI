@@ -1,3 +1,7 @@
+import {
+	type StopRequestDeadline,
+	withStopRequestDeadline,
+} from "./stop-request-deadline.ts";
 import type { StreamSessionOrchestratorDeps } from "./stream-session-orchestrator.ts";
 
 type Timer = ReturnType<typeof globalThis.setTimeout> | number;
@@ -22,7 +26,8 @@ export type SessionCleanupOptions = {
 	/**
 	 * A Stop someone asked for. It never joins a flight that may withhold the
 	 * device Stop: it waits for that flight, then sends its own, so it succeeds
-	 * only on the engine's answer.
+	 * only on the engine's answer. It does so within its own deadline: once that
+	 * has answered, the Stop is not sent at all.
 	 */
 	readonly explicit?: boolean;
 };
@@ -34,15 +39,18 @@ export function createSessionCleanup(
 		readonly schedule: (callback: () => void, delayMs: number) => Timer;
 		readonly cancel: (timer: Timer) => void;
 		readonly deadlineMs: number;
+		readonly now?: () => number;
 	},
 ) {
+	const now = clock.now ?? (() => performance.now());
 	let flight: CleanupFlight | undefined;
 	const run = (
 		generation: number,
 		options: SessionCleanupOptions = {},
+		caller?: StopRequestDeadline,
 	): Promise<void> => {
 		if (flight?.mayWithhold === true && options.explicit === true)
-			return runAfter(flight, generation, options);
+			return runAfter(flight, generation, options, caller);
 		if (flight !== undefined) return flight.result;
 		const answer = Promise.withResolvers<void>();
 		const done = Promise.withResolvers<void>();
@@ -56,11 +64,13 @@ export function createSessionCleanup(
 		flight = current;
 		const timer = clock.schedule(
 			() => current.reject(new Error("stop_timeout")),
-			clock.deadlineMs,
+			caller?.remainingMs() ?? clock.deadlineMs,
 		);
 		let raw: Promise<void>;
 		try {
-			raw = deps.stopRuntime(generation, options.confirmUnknown === true);
+			raw = withStopRequestDeadline(caller, () =>
+				deps.stopRuntime(generation, options.confirmUnknown === true),
+			);
 		} catch (error) {
 			raw = Promise.reject(error);
 		}
@@ -86,14 +96,27 @@ export function createSessionCleanup(
 		prior: CleanupFlight,
 		generation: number,
 		options: SessionCleanupOptions,
+		inherited?: StopRequestDeadline,
 	): Promise<void> => {
 		const answer = Promise.withResolvers<void>();
-		const timer = clock.schedule(
-			() => answer.reject(new Error("stop_timeout")),
-			clock.deadlineMs,
-		);
+		const startedAt = now();
+		const budgetMs = inherited?.remainingMs() ?? clock.deadlineMs;
+		let expired = false;
+		const caller: StopRequestDeadline = {
+			expired: () => expired || inherited?.expired() === true,
+			remainingMs: () => Math.max(0, budgetMs - (now() - startedAt)),
+		};
+		const timer = clock.schedule(() => {
+			expired = true;
+			answer.reject(new Error("stop_timeout"));
+		}, budgetMs);
 		void prior.settled
-			.then(() => run(generation, options))
+			.then(() => {
+				// The caller has its answer: a Stop sent now could only end
+				// whatever runs by then.
+				if (caller.expired()) throw new Error("stop_timeout");
+				return run(generation, options, caller);
+			})
 			.then(answer.resolve, answer.reject)
 			.finally(() => clock.cancel(timer));
 		return answer.promise;

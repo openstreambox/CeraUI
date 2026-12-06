@@ -466,6 +466,7 @@ export function createStreamSessionOrchestrator(
 		schedule: scheduleTimeout,
 		cancel: cancelTimeout,
 		deadlineMs: stopDeadlineMs,
+		now,
 	});
 	const stopWithinDeadline = cleanup.run;
 	const transition = ownership.transition;

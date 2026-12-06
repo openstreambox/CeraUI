@@ -282,7 +282,14 @@ export async function runStartWithRetry(
 					launch.error instanceof StreamStartFailure
 						? launch.error.liveness
 						: "unknown",
-				...(launch.result === "cancelled" ? { byEngine: true } : {}),
+				// A deadline that outran the engine's cancellation is still the
+				// engine's: the device may run a successor, so no second Stop.
+				...(launch.result === "cancelled" ||
+				(launch.result !== "started" &&
+					launch.result !== "failed" &&
+					launch.engineCancelled)
+					? { byEngine: true }
+					: {}),
 			};
 		}
 		if (launch.result === "started") return { result: "started" };

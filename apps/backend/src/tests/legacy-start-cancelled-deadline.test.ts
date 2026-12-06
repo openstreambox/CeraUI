@@ -320,6 +320,10 @@ async function heldDeadlineStop<Early>(
 	beforeDeadline?: (
 		session: ReturnType<typeof createStreamSessionOrchestrator>,
 	) => Early,
+	clocks: Pick<
+		Parameters<typeof createStreamSessionOrchestrator>[0],
+		"now" | "scheduleTimeout"
+	> = {},
 ) {
 	const peer = await scopedStartPeer("legacy-cancelled");
 	const replyArrived = Promise.withResolvers<unknown>();
@@ -385,6 +389,7 @@ async function heldDeadlineStop<Early>(
 			if (ms === 10_000) deadline.resolve(run);
 			return setTimeout(run, ms);
 		},
+		...clocks,
 	});
 	const starting = session.start({
 		origin: "ui",
@@ -456,6 +461,79 @@ test("a deadline joining an operator Stop never withholds it", async () => {
 	expect(rig.peer.stops()).toEqual([{ method: "stop", peer: 2 }]);
 	expect(rig.peer.physical()).toBe("idle");
 	await rig.starting;
+});
+
+/*
+  An operator Stop that waited for the deadline's Stop answers within its own
+  deadline. Once it has answered, its Stop never goes on the wire: by then the
+  device may run a successor. The stop timers (12 s) are fired by hand.
+*/
+/** Long enough for a late Stop to reach the test peer if one is sent. */
+const wireQuiet = () => new Promise((resolve) => setTimeout(resolve, 100));
+
+function heldStopTimers() {
+	let clock = 0;
+	const stopTimers: Array<() => void> = [];
+	return {
+		stopTimers,
+		advance: (ms: number) => {
+			clock += ms;
+		},
+		clocks: {
+			now: () => clock,
+			scheduleTimeout: (run: () => void, ms: number) => {
+				if (ms !== 12_000) return setTimeout(run, ms);
+				stopTimers.push(run);
+				return 0;
+			},
+		},
+	};
+}
+
+test("an operator Stop that timed out while the deadline's Stop ran is never sent", async () => {
+	const timers = heldStopTimers();
+	const rig = await heldDeadlineStop(async () => {}, undefined, timers.clocks);
+	const stopping = rig.session.stop("operator");
+	// The deadline's flight armed the first stop timer, the operator's the last.
+	timers.stopTimers.at(-1)?.();
+	expect(await stopping).toEqual({
+		result: "stop_failed",
+		reason: "stop_timeout",
+	});
+	await rig.cancel();
+	await rig.starting;
+	await wireQuiet();
+	expect(rig.peer.stops()).toEqual([]);
+	expect(rig.peer.physical()).toBe("foreign");
+});
+
+test("an operator Stop whose connection outlasts what is left of its deadline is not sent", async () => {
+	const timers = heldStopTimers();
+	const ownConnecting = Promise.withResolvers<void>();
+	const allowOwnConnection = Promise.withResolvers<void>();
+	onTestFinished(() => allowOwnConnection.resolve());
+	const rig = await heldDeadlineStop(
+		async () => {
+			ownConnecting.resolve();
+			await allowOwnConnection.promise;
+		},
+		undefined,
+		timers.clocks,
+	);
+	const stopping = rig.session.stop("operator");
+	// The deadline's flight settles in time, with 50 ms of the Stop's 12 s left.
+	timers.advance(11_950);
+	await rig.cancel();
+	await ownConnecting.promise;
+	expect(await stopping).toEqual({
+		result: "stop_failed",
+		reason: "stop_timeout",
+	});
+	allowOwnConnection.resolve();
+	await rig.starting;
+	await wireQuiet();
+	expect(rig.peer.stops()).toEqual([]);
+	expect(rig.peer.physical()).toBe("foreign");
 });
 
 test("an operator Stop the engine never answers is a failure, not stopped", async () => {

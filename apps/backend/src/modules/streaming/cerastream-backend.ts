@@ -206,6 +206,7 @@ import {
 	ENGINE_STOP_REQUEST_DEADLINE_MS,
 	START_CAPABILITY_PREFLIGHT_DEADLINE_MS,
 } from "./start-lifecycle-timing.ts";
+import { currentStopRequestDeadline } from "./stop-request-deadline.ts";
 import {
 	assertStreamLaunchOwnership,
 	currentStreamLaunchOwner,
@@ -1398,9 +1399,16 @@ export class CerastreamBackend implements StreamingBackend {
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		let stopClient: CerastreamClient | undefined;
 		let sessionClose: Promise<void> | undefined;
+		// A Stop that waited for other cleanup gets what is left of its caller's
+		// deadline, not a fresh request budget.
+		const caller = currentStopRequestDeadline();
+		const requestDeadlineMs = Math.min(
+			ENGINE_STOP_REQUEST_DEADLINE_MS,
+			caller?.remainingMs() ?? ENGINE_STOP_REQUEST_DEADLINE_MS,
+		);
 		const request = (async () => {
 			const candidate = await this.deps.connect(this.deps.connectOptions);
-			if (deadlineExpired) {
+			if (deadlineExpired || caller?.expired() === true) {
 				await this.closeWithinDeadline(candidate);
 				throw new Error("stop_timeout");
 			}
@@ -1426,7 +1434,7 @@ export class CerastreamBackend implements StreamingBackend {
 			timer = this.deps.scheduleTimeout(() => {
 				deadlineExpired = true;
 				reject(new Error("stop_timeout"));
-			}, ENGINE_STOP_REQUEST_DEADLINE_MS);
+			}, requestDeadlineMs);
 		});
 
 		try {
