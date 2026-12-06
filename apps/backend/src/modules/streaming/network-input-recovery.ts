@@ -12,15 +12,21 @@
     advanced for STALL_CONFIRM_MS, and the publisher session now on the gateway
     started during this stream session and has been there RETURN_GRACE_MS:
     one supervised connection restart (Stop, then Start) for that session.
-  - The reconnect window runs: an attempt now (`inputReturned`).
+  - The reconnect window runs and the publisher came after the stream went
+    down: an attempt now (`inputReturned`).
   - The window ran out because nothing published to the input: a new
     automatic window, unless the automatic window is switched off.
 
-  BOUNDED. At most one action per publisher session: a camera that keeps
-  dropping off gets one restart per return, and a restart that does not bring
-  the frames back leaves the watchdog and the window to do what they did
-  before. A Stop ends the window, so nothing starts after one. A stream from any
-  other source is never touched, and neither is one whose frames advance.
+  A publisher that was there all along is not a return: a window that runs for
+  another reason (the links, the receiver) keeps its own pace.
+
+  BOUNDED. At most one action per publisher session, which the time of its
+  first log line names: a camera that keeps dropping off gets one restart per
+  return, and a restart that does not bring the frames back leaves the watchdog
+  and the window to do what they did before. A publisher the log shows but
+  does not date is never acted on. A Stop ends the window, so nothing starts
+  after one. A stream from any other source is never touched, and neither is
+  one whose frames advance.
 
   CHEAP. Each tick reads a few cached values; the gateway's journal is read only
   while the network input's stream is stalled or the window is open, and the
@@ -65,8 +71,10 @@ export function createNetworkInputRecovery(deps: NetworkInputRecoveryDeps) {
 	let generation: number | undefined;
 	let generationSince = 0;
 	let stalledSince: number | undefined;
+	/** When this module first saw the stream down. */
+	let downSince: number | undefined;
 	let watching = false;
-	/** The publisher session already acted on. */
+	/** The publisher session already acted on, by the time it started. */
 	let acted: number | undefined;
 	let ticking = false;
 
@@ -77,7 +85,7 @@ export function createNetworkInputRecovery(deps: NetworkInputRecoveryDeps) {
 	};
 
 	const act = (
-		publisher: IngestPublisher,
+		since: number,
 		input: NetworkInputKind,
 		streaming: boolean,
 		stalled: boolean,
@@ -87,28 +95,29 @@ export function createNetworkInputRecovery(deps: NetworkInputRecoveryDeps) {
 			if (!stalled || stalledSince === undefined) return;
 			if (now - stalledSince < STALL_CONFIRM_MS) return;
 			// The publisher the session started with is not a return.
-			const since = publisher.since;
-			if (since === undefined || since < generationSince) return;
+			if (since < generationSince) return;
 			if (now - since < RETURN_GRACE_MS) return;
 			const gen = generation;
 			if (gen === undefined) return;
 			const result = deps.restart(gen);
 			deps.log("publisher back under a stalled stream", {
 				input,
-				session: publisher.session,
+				publisherSince: new Date(since).toISOString(),
 				generation: gen,
 				stalledMs: now - stalledSince,
 				result,
 			});
 			// Held (another restart runs): the next tick asks again.
-			if (result !== "held") acted = publisher.session;
+			if (result !== "held") acted = since;
 			return;
 		}
-		acted = publisher.session;
+		// A publisher from before the stream went down is not a return.
+		if (downSince === undefined || since < downSince) return;
+		acted = since;
 		const result = deps.inputReturned();
 		deps.log("publisher back while the stream is down", {
 			input,
-			session: publisher.session,
+			publisherSince: new Date(since).toISOString(),
 			result,
 		});
 	};
@@ -122,6 +131,8 @@ export function createNetworkInputRecovery(deps: NetworkInputRecoveryDeps) {
 			generationSince = now;
 			stalledSince = undefined;
 		}
+		if (streaming) downSince = undefined;
+		else downSince ??= now;
 		const stalled = streaming && deps.framesAdvancing() === false;
 		if (stalled) stalledSince ??= now;
 		else stalledSince = undefined;
@@ -134,9 +145,11 @@ export function createNetworkInputRecovery(deps: NetworkInputRecoveryDeps) {
 		}
 		watching = true;
 		await deps.watch.poll();
-		const publisher = deps.watch.publisher();
-		if (publisher.present !== true || publisher.session === acted) return;
-		act(publisher, input, streaming, stalled);
+		const publisher: IngestPublisher = deps.watch.publisher();
+		const since = publisher.since;
+		if (publisher.present !== true || since === undefined || since === acted)
+			return;
+		act(since, input, streaming, stalled);
 	};
 
 	return {

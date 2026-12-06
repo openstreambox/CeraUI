@@ -23,7 +23,6 @@ function fixture() {
 		window: null as StreamReconnectStatus | null,
 		publisher: {
 			present: true,
-			session: 1,
 			protocol: "rtmp",
 			since: 50_000,
 		} as IngestPublisher,
@@ -77,14 +76,9 @@ function fixture() {
 		/** The camera drops off, and comes back `after` ms later. */
 		cut: async (after: number) => {
 			state.frames = false;
-			state.publisher = { ...state.publisher, present: false };
+			state.publisher = { present: false };
 			await run(after);
-			state.publisher = {
-				present: true,
-				session: state.publisher.session + 1,
-				protocol: "rtmp",
-				since: state.now,
-			};
+			state.publisher = { present: true, protocol: "rtmp", since: state.now };
 		},
 	};
 }
@@ -202,7 +196,7 @@ describe("the stream is down and the reconnect window holds it", () => {
 	const down = (f: ReturnType<typeof fixture>) => {
 		f.state.streaming = false;
 		f.state.generation = undefined;
-		f.state.publisher = { ...f.state.publisher, present: false };
+		f.state.publisher = { present: false };
 	};
 
 	test("a returning camera hands the window an attempt, once", async () => {
@@ -218,7 +212,6 @@ describe("the stream is down and the reconnect window holds it", () => {
 		expect(f.calls).toEqual([]);
 		f.state.publisher = {
 			present: true,
-			session: 2,
 			protocol: "rtmp",
 			since: f.state.now,
 		};
@@ -240,7 +233,6 @@ describe("the stream is down and the reconnect window holds it", () => {
 		expect(f.calls).toEqual([]);
 		f.state.publisher = {
 			present: true,
-			session: 2,
 			protocol: "rtmp",
 			since: f.state.now,
 		};
@@ -248,12 +240,61 @@ describe("the stream is down and the reconnect window holds it", () => {
 		expect(f.calls).toEqual(["input-returned"]);
 	});
 
+	test("the same publisher, read again from the log, is not a second return", async () => {
+		const f = fixture();
+		await f.run(2_000);
+		down(f);
+		f.state.window = {
+			state: "reconnecting",
+			remaining_ms: 60_000,
+			token: "t",
+		};
+		const since = f.state.now;
+		f.state.publisher = { present: true, protocol: "rtmp", since };
+		await f.run(2_000);
+		// The watch forgot and learned the same publisher again from the tail.
+		f.state.publisher = { present: undefined };
+		await f.run(1_000);
+		f.state.publisher = { present: true, protocol: "rtmp", since };
+		await f.run(5_000);
+		expect(f.calls).toEqual(["input-returned"]);
+	});
+
+	test("a publisher that was there all along is not a return", async () => {
+		const f = fixture();
+		await f.run(2_000);
+		// The links dropped; the camera kept publishing.
+		f.state.streaming = false;
+		f.state.generation = undefined;
+		f.state.window = {
+			state: "reconnecting",
+			remaining_ms: 60_000,
+			token: "t",
+		};
+		await f.run(10_000);
+		expect(f.calls).toEqual([]);
+	});
+
+	test("a publisher the log shows but does not date is left alone", async () => {
+		const f = fixture();
+		await f.run(2_000);
+		down(f);
+		f.state.window = {
+			state: "reconnecting",
+			remaining_ms: 60_000,
+			token: "t",
+		};
+		f.state.publisher = { present: true };
+		await f.run(5_000);
+		expect(f.calls).toEqual([]);
+	});
+
 	test("no window: nothing to bring back", async () => {
 		const f = fixture();
 		await f.run(2_000);
 		down(f);
 		await f.run(5_000);
-		f.state.publisher = { ...f.state.publisher, present: true, session: 2 };
+		f.state.publisher = { present: true, since: f.state.now };
 		await f.run(5_000);
 		expect(f.calls).toEqual([]);
 	});
@@ -262,13 +303,13 @@ describe("the stream is down and the reconnect window holds it", () => {
 describe("missingInput", () => {
 	test("names the network input only when the watch knows it is empty", () => {
 		const f = fixture();
-		f.state.publisher = { present: false, session: 1 };
+		f.state.publisher = { present: false };
 		expect(f.recovery.missingInput()).toBe("rtmp");
-		f.state.publisher = { present: undefined, session: 1 };
+		f.state.publisher = { present: undefined };
 		expect(f.recovery.missingInput()).toBeUndefined();
-		f.state.publisher = { present: true, session: 1 };
+		f.state.publisher = { present: true, since: 1 };
 		expect(f.recovery.missingInput()).toBeUndefined();
-		f.state.publisher = { present: false, session: 1 };
+		f.state.publisher = { present: false };
 		f.state.input = undefined;
 		expect(f.recovery.missingInput()).toBeUndefined();
 	});
