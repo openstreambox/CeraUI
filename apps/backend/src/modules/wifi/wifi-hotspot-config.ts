@@ -115,6 +115,7 @@ import {
 } from "./wifi-hotspot-types.ts";
 import { getMacAddressForWifiInterface } from "./wifi-interfaces.ts";
 import { holdWifiModeWitness } from "./wifi-mode-witness.ts";
+import { noteWifiMutation } from "./wifi-mutation-tokens.ts";
 import {
 	bindingForRow,
 	soleWifiPortAlias,
@@ -305,11 +306,18 @@ export async function reconcileHybridStationChannel(
 					return;
 				if (row.concurrentHotspot !== target || row.hotspot.conn !== uuid)
 					return;
-				const stopped = await stopHotspotForInterfaceLocked(
-					macAddress,
-					row,
-					defaultHotspotStopDeps,
-				);
+				// The station roamed where the AP may not follow: an automated stop.
+				const stopping = noteWifiMutation("hotspot-reconcile");
+				let stopped: Awaited<ReturnType<typeof stopHotspotForInterfaceLocked>>;
+				try {
+					stopped = await stopHotspotForInterfaceLocked(
+						macAddress,
+						row,
+						defaultHotspotStopDeps,
+					);
+				} finally {
+					stopping();
+				}
 				if (!stopped.success) return;
 				publishAdapterModeOutcome(row.id, {
 					success: false,
