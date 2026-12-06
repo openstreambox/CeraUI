@@ -9,6 +9,7 @@ import {
 	RESTART_FLOOR_MS,
 	RETURN_GRACE_MS,
 	STALL_CONFIRM_MS,
+	savedLaunchesRunning,
 } from "../modules/streaming/network-input-recovery.ts";
 import type {
 	InputReturnResult,
@@ -30,6 +31,7 @@ function fixture() {
 		generation: 1 as number | undefined,
 		frames: true as boolean | null,
 		automatic: true,
+		savedIsRunning: true,
 		windowInput: undefined as NetworkInputKind | undefined,
 		publisher: { present: undefined } as IngestPublisher,
 		restartResult: "restarting" as Asked,
@@ -52,6 +54,7 @@ function fixture() {
 		generation: () => state.generation,
 		framesAdvancing: () => (state.streaming ? state.frames : null),
 		automatic: () => state.automatic,
+		savedIsRunning: () => state.savedIsRunning,
 		windowInput: () => state.windowInput,
 		watch: {
 			poll: async () => {
@@ -206,6 +209,20 @@ describe("the camera leaves a running stream", () => {
 		expect(f.polls()).toBe(0);
 	});
 
+	test("settings saved for another stream: this one is not stopped to launch that", async () => {
+		const f = fixture();
+		await f.healthy();
+		f.state.savedIsRunning = false;
+		f.state.frames = false;
+		f.state.publisher = { present: false };
+		await f.run(30_000);
+		expect(f.calls).toEqual([]);
+		// Saved back to what runs: the stop follows.
+		f.state.savedIsRunning = true;
+		await f.run(1_000);
+		expect(f.calls).toEqual(["stop:1"]);
+	});
+
 	test("frames that advance again while the log is read leave the stream alone", async () => {
 		const f = fixture();
 		await f.healthy();
@@ -241,6 +258,15 @@ describe("the camera is back under a stalled stream", () => {
 		expect(f.calls).toEqual(["restart:1"]);
 		await f.run(60_000);
 		expect(f.calls).toEqual(["restart:1"]);
+	});
+
+	test("settings saved for another stream: no restart into that one", async () => {
+		const f = fixture();
+		await f.healthy();
+		f.state.savedIsRunning = false;
+		await shortDrop(f);
+		await f.run(60_000);
+		expect(f.calls).toEqual([]);
 	});
 
 	test("a second return within the floor waits for it", async () => {
@@ -478,6 +504,58 @@ describe("the reconnect window waits", () => {
 	});
 });
 
+describe("savedLaunchesRunning", () => {
+	const running = {
+		pipeline: "rtmp",
+		source: "rtmp",
+		srtla_addr: "192.0.2.10",
+		srtla_port: 5000,
+		srt_latency: 2000,
+		max_br: 6000,
+		capture_unset: ["resolution", "framerate"],
+	};
+	const saved = {
+		pipeline: "rtmp",
+		source: "rtmp",
+		srtla_addr: "192.0.2.10",
+		srtla_port: 5000,
+		srt_latency: 2000,
+		max_br: 6000,
+	};
+
+	test("the settings the stream was launched with", () => {
+		expect(savedLaunchesRunning(running, saved)).toBe(true);
+	});
+
+	test("the bitrate changes live and is not a difference", () => {
+		expect(savedLaunchesRunning(running, { ...saved, max_br: 2500 })).toBe(
+			true,
+		);
+	});
+
+	test("another input, receiver or delay saved for the next start", () => {
+		expect(savedLaunchesRunning(running, { ...saved, pipeline: "hdmi" })).toBe(
+			false,
+		);
+		expect(
+			savedLaunchesRunning(running, { ...saved, srtla_addr: "192.0.2.20" }),
+		).toBe(false);
+		expect(savedLaunchesRunning(running, { ...saved, srt_latency: 4000 })).toBe(
+			false,
+		);
+	});
+
+	test("a format the launch left automatic and a save now sets", () => {
+		expect(
+			savedLaunchesRunning(running, { ...saved, resolution: "720p" }),
+		).toBe(false);
+	});
+
+	test("nothing recorded for the stream: nothing to differ from", () => {
+		expect(savedLaunchesRunning(undefined, saved)).toBe(true);
+	});
+});
+
 describe("publisherAway", () => {
 	test("says empty or unsure only while the watch reads", async () => {
 		const f = fixture();
@@ -494,6 +572,25 @@ describe("publisherAway", () => {
 		expect(f.recovery.publisherAway()).toBeUndefined();
 		f.state.publisher = { present: true, since: 1 };
 		expect(f.recovery.publisherAway()).toBeUndefined();
+	});
+
+	test("likely away only when an unsure log last showed the input empty", async () => {
+		const f = fixture();
+		f.state.publisher = { present: undefined, lossy: true, last: false };
+		expect(f.recovery.publisherLikelyAway()).toBe(false);
+		await f.healthy();
+		f.state.frames = false;
+		f.state.publisher = { present: undefined, lossy: true, last: false };
+		await f.run(1_000);
+		expect(f.recovery.publisherLikelyAway()).toBe(true);
+		f.state.publisher = { present: undefined, lossy: true, last: true };
+		expect(f.recovery.publisherLikelyAway()).toBe(false);
+		f.state.publisher = { present: undefined, lossy: true };
+		expect(f.recovery.publisherLikelyAway()).toBe(false);
+		f.state.publisher = { present: undefined };
+		expect(f.recovery.publisherLikelyAway()).toBe(false);
+		f.state.publisher = { present: false };
+		expect(f.recovery.publisherLikelyAway()).toBe(false);
 	});
 });
 

@@ -31,6 +31,7 @@ function fixture(
 	let streaming = false;
 	let networkInput: NetworkInputKind | undefined;
 	let away: "empty" | "unsure" | undefined;
+	let likelyEmpty = false;
 	let tokens = 0;
 	const linkListeners = new Set<() => void>();
 	const stopListeners = new Set<() => void>();
@@ -89,6 +90,7 @@ function fixture(
 			),
 		networkInput: () => networkInput,
 		publisherAway: () => away,
+		inputLikelyEmpty: () => likelyEmpty,
 		clearExpired: () => calls.push("clear-expired"),
 		disarmRestoration: () => {
 			markers.armed = undefined;
@@ -166,6 +168,11 @@ function fixture(
 		},
 		setAway: (next: "empty" | "unsure" | undefined) => {
 			away = next;
+		},
+		/** The log lost lines; the last one it showed said the input is empty. */
+		setUnsure: (lastSaidEmpty: boolean) => {
+			away = "unsure";
+			likelyEmpty = lastSaidEmpty;
 		},
 		nextStart: (run: () => Promise<StartResult>) => {
 			nextStart = run;
@@ -1057,16 +1064,30 @@ describe("a network input with nothing publishing to it", () => {
 		restoration(f);
 		await f.advance(30_000);
 		expect(f.reconnect.status()).toMatchObject({ resumes: true });
+		expect(f.calls).toContain("announce:expired:no_input:tok-1:rtmp:resumes");
 		f.setEnabled(false);
-		expect(f.reconnect.status()).not.toHaveProperty("resumes");
+		// The window is told when the setting is saved. From then on nobody
+		// reads the gateway's log for it, so no return would correct the notice.
+		f.reconnect.settingsChanged();
 		expect(f.reconnect.networkInput()).toBeUndefined();
-		expect(f.reconnect.inputReturned()).toBe("ignored");
-		// The notice is corrected too.
 		expect(f.calls.at(-2)).toBe("announce:expired:no_input:tok-1:rtmp");
-		expect(f.published.at(-1)).not.toHaveProperty("resumes");
+		expect(f.published.at(-1)).toEqual({
+			state: "expired",
+			reason: "no_input",
+			input: "rtmp",
+			token: "tok-1",
+		});
+		expect(f.liveTimers()).toBe(0);
+		// Saying it once is enough.
+		const calls = f.calls.length;
+		f.reconnect.settingsChanged();
+		expect(f.calls.length).toBe(calls);
 		// Switching it on again later does not bring the promise back.
 		f.setEnabled(true);
+		f.reconnect.settingsChanged();
+		f.setMissingInput(undefined);
 		expect(f.reconnect.inputReturned()).toBe("ignored");
+		expect(f.reconnect.status()).not.toHaveProperty("resumes");
 	});
 
 	test("the wait for the camera is bounded: after it, nothing resumes and the end state says so", async () => {
@@ -1143,7 +1164,16 @@ describe("a network input with nothing publishing to it", () => {
 		await w.settle("start_failed");
 		// The camera is back, one second before the window runs out.
 		expect(f.reconnect.inputReturned()).toBe("pending");
+		// The deadline comes inside the spacing: the last attempt keeps it.
 		await f.advance(1_000);
+		expect(f.attempts()).toBe(4);
+		expect(f.reconnect.status()).toMatchObject({
+			state: "reconnecting",
+			remaining_ms: 0,
+		});
+		await f.advance(EDGE_SPACING_MS - 1_001);
+		expect(f.attempts()).toBe(4);
+		await f.advance(1);
 		expect(f.attempts()).toBe(5);
 		expect(f.reconnect.status()).toMatchObject({ state: "reconnecting" });
 		// It decides: its failure ends the window, with the camera there.
@@ -1166,6 +1196,9 @@ describe("a network input with nothing publishing to it", () => {
 		// The deadline passes with the fourth attempt still running.
 		await f.advance(12_000);
 		await w.settle("start_failed");
+		// The last attempt is not within the spacing of the one that just ended.
+		expect(f.attempts()).toBe(4);
+		await f.advance(EDGE_SPACING_MS);
 		expect(f.attempts()).toBe(5);
 		// A further return during the last attempt buys no other.
 		expect(f.reconnect.inputReturned()).toBe("pending");
@@ -1183,10 +1216,50 @@ describe("a network input with nothing publishing to it", () => {
 		await f.advance(13_000);
 		await w.settle("start_failed");
 		f.reconnect.inputReturned();
-		await f.advance(1_000);
+		await f.advance(EDGE_SPACING_MS);
 		await w.settle("started");
 		expect(f.reconnect.status()).toBeNull();
 		expect(f.calls.at(-1)).toBe("announce:reconnected");
+	});
+
+	test("a camera that left again before the last attempt gets none", async () => {
+		const f = fixture({ links: ["10.0.0.2"], maxMs: 30_000 });
+		f.setNetworkInput("rtmp");
+		const w = slowRestoration(f);
+		await failThrice(f, w);
+		await f.advance(8_000);
+		await f.advance(13_000);
+		await w.settle("start_failed");
+		expect(f.reconnect.inputReturned()).toBe("pending");
+		// The deadline: the last attempt waits for the spacing.
+		await f.advance(1_000);
+		expect(f.attempts()).toBe(4);
+		// The camera is gone again before it ran.
+		f.setAway("empty");
+		await f.advance(EDGE_SPACING_MS);
+		expect(f.attempts()).toBe(4);
+		expect(f.reconnect.status()).toMatchObject({
+			state: "expired",
+			reason: "no_input",
+			input: "rtmp",
+		});
+		expect(f.liveTimers()).toBe(1);
+	});
+
+	test("a Stop while the last attempt waits for the spacing ends it", async () => {
+		const f = fixture({ links: ["10.0.0.2"], maxMs: 30_000 });
+		const w = slowRestoration(f);
+		await failThrice(f, w);
+		await f.advance(8_000);
+		await f.advance(13_000);
+		await w.settle("start_failed");
+		f.reconnect.inputReturned();
+		await f.advance(1_000);
+		await f.operatorStop();
+		await f.advance(EDGE_SPACING_MS);
+		expect(f.attempts()).toBe(4);
+		expect(f.reconnect.status()).toBeNull();
+		expect(f.liveTimers()).toBe(0);
 	});
 
 	test("a restart for a returning publisher opens the window when its Start fails", () => {
@@ -1275,11 +1348,137 @@ describe("the window waits for the camera instead of starting the engine", () =>
 		const f = fixture({ links: ["10.0.0.2"] });
 		lost(f);
 		await f.advance(500);
+		f.setAway(undefined);
 		expect(f.reconnect.inputReturned()).toBe("pending");
 		await f.advance(EDGE_SPACING_MS - 501);
 		expect(f.attempts()).toBe(0);
 		await f.advance(1);
 		expect(f.attempts()).toBe(1);
+	});
+
+	test("a return that waits for the spacing is dropped when the log can no longer say", async () => {
+		for (const next of ["unsure", "empty"] as const) {
+			const f = fixture({ links: ["10.0.0.2"] });
+			lost(f);
+			await f.advance(500);
+			f.setAway(undefined);
+			expect(f.reconnect.inputReturned()).toBe("pending");
+			// journald's notice arrives, or the camera leaves again.
+			f.setAway(next);
+			await f.advance(EDGE_SPACING_MS);
+			expect([next, f.attempts()]).toEqual([next, 0]);
+			// The probe keeps its pace from the stop.
+			await f.advance(INPUT_PROBE_MS - EDGE_SPACING_MS - 501);
+			expect([next, f.attempts()]).toEqual([next, 0]);
+			await f.advance(1);
+			expect([next, f.attempts()]).toEqual([next, 1]);
+		}
+	});
+
+	test("a return during an attempt is dropped the same way when that attempt ends", async () => {
+		const f = fixture({ links: ["10.0.0.2"], maxMs: 300_000 });
+		lost(f);
+		let settle: (result: StartResult) => void = () => {};
+		f.nextStart(
+			() =>
+				new Promise<StartResult>((resolve) => {
+					settle = resolve;
+				}),
+		);
+		await f.advance(INPUT_PROBE_MS);
+		expect(f.attempts()).toBe(1);
+		f.setAway(undefined);
+		expect(f.reconnect.inputReturned()).toBe("pending");
+		f.setAway("unsure");
+		await f.advance(5_000);
+		settle({ result: "failed" });
+		await f.flush();
+		await f.advance(EDGE_SPACING_MS);
+		expect(f.attempts()).toBe(1);
+		await f.advance(INPUT_PROBE_MS - 5_000 - EDGE_SPACING_MS);
+		expect(f.attempts()).toBe(2);
+	});
+
+	test("a link coming back brings no camera: the probe keeps its pace", async () => {
+		for (const answer of ["empty", "unsure"] as const) {
+			const f = fixture({ links: ["10.0.0.2"], maxMs: 300_000 });
+			lost(f);
+			f.setAway(answer);
+			await f.advance(10_000);
+			// A second link, then a third: neither starts the engine.
+			await f.setLinks(["10.0.0.2", "10.0.1.2"]);
+			await f.advance(5_000);
+			await f.setLinks(["10.0.0.2", "10.0.1.2", "10.0.2.2"]);
+			expect([answer, f.attempts()]).toEqual([answer, 0]);
+			await f.advance(INPUT_PROBE_MS - 15_001);
+			expect([answer, f.attempts()]).toEqual([answer, 0]);
+			await f.advance(1);
+			expect([answer, f.attempts()]).toEqual([answer, 1]);
+			// And another link right after that probe still waits for the next.
+			await f.advance(3_000);
+			await f.setLinks(["10.0.0.2", "10.0.1.2", "10.0.2.2", "10.0.3.2"]);
+			await f.advance(INPUT_PROBE_MS - 3_001);
+			expect([answer, f.attempts()]).toEqual([answer, 1]);
+			await f.advance(1);
+			expect([answer, f.attempts()]).toEqual([answer, 2]);
+		}
+	});
+
+	test("with a publisher there, a link coming back is tried at once as before", async () => {
+		const f = fixture({ links: ["10.0.0.2"], maxMs: 300_000 });
+		lost(f);
+		f.setAway(undefined);
+		await f.advance(10_000);
+		const attempts = f.attempts();
+		await f.setLinks(["10.0.0.2", "10.0.1.2"]);
+		expect(f.attempts()).toBe(attempts + 1);
+	});
+
+	test("a window that runs out while the log cannot say still names the input the log last showed empty", async () => {
+		const f = fixture({ links: ["10.0.0.2"], maxMs: 30_000 });
+		lost(f);
+		// journald dropped lines after the stop; the last one read said empty.
+		f.setUnsure(true);
+		await f.advance(30_000);
+		expect(f.reconnect.status()).toEqual({
+			state: "expired",
+			reason: "no_input",
+			input: "rtmp",
+			resumes: true,
+			token: "tok-1",
+		});
+		expect(f.calls).toContain("announce:expired:no_input:tok-1:rtmp:resumes");
+		// So the camera's return is not ignored.
+		expect(f.reconnect.networkInput()).toBe("rtmp");
+		f.setAway(undefined);
+		f.nextStart(() => Promise.resolve({ result: "started" }));
+		expect(f.reconnect.inputReturned()).toBe("reopened");
+	});
+
+	test("a log that cannot say and last showed a publisher blames no input", async () => {
+		const f = fixture({ links: ["10.0.0.2"], maxMs: 30_000 });
+		lost(f);
+		f.setUnsure(false);
+		await f.advance(30_000);
+		expect(f.reconnect.status()).toEqual({
+			state: "expired",
+			reason: "start_failed",
+			token: "tok-1",
+		});
+	});
+
+	test("with the automatic window off, a log that cannot say still names the empty input", () => {
+		const f = fixture({ links: ["10.0.0.2"], enabled: false });
+		f.setNetworkInput("srt");
+		f.setUnsure(true);
+		f.reconnect.afterRestartStartFailed({ totalLoss: false });
+		expect(f.reconnect.status()).toEqual({
+			state: "expired",
+			reason: "no_input",
+			input: "srt",
+			token: "tok-1",
+		});
+		expect(f.calls).toContain("announce:expired:no_input:tok-1:srt");
 	});
 
 	test("the answer changing is published, and a probe wait that no longer applies ends", async () => {

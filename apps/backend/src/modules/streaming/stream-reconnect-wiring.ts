@@ -9,6 +9,7 @@
 import { randomUUID } from "node:crypto";
 
 import { logger } from "../../helpers/logger.ts";
+import { onOperatorStopIntent } from "./operator-stop-intent.ts";
 import {
 	createStreamReconnect,
 	type InputReturnResult,
@@ -67,7 +68,6 @@ async function build(): Promise<StreamReconnect> {
 		{ receiverLinkSources },
 		{ onNetworkInterfaceSourcesChange },
 		{ onUsbNetScanCommitted },
-		{ onOperatorStopIntent },
 		{ getIsStreaming },
 		{ beginConnectionRestart },
 		{ restartStart, CONNECTION_RESTART_FAILED },
@@ -75,14 +75,17 @@ async function build(): Promise<StreamReconnect> {
 		{ notificationBroadcast, notificationRemove },
 		{ clearArmedStreamMarker, holdArmedStreamMarker },
 		{ armStreamRestoration },
-		{ networkInputOfPipeline, networkInputPublisherAway },
+		{
+			networkInputOfPipeline,
+			networkInputPublisherAway,
+			networkInputLikelyEmpty,
+		},
 	] = await Promise.all([
 		import("../config.ts"),
 		import("./srtla.ts"),
 		import("./streamloop/srtla-ip-preparation.ts"),
 		import("../network/network-interfaces.ts"),
 		import("../network/router-cellular-scan.ts"),
-		import("./operator-stop-intent.ts"),
 		import("./streaming.ts"),
 		import("./connection-restarting.ts"),
 		import("./connection-restart.ts"),
@@ -162,6 +165,7 @@ async function build(): Promise<StreamReconnect> {
 		},
 		networkInput: () => networkInputOfPipeline(getConfig().pipeline),
 		publisherAway: networkInputPublisherAway,
+		inputLikelyEmpty: networkInputLikelyEmpty,
 		disarmRestoration: () => clearArmedStreamMarker(),
 		rearmRestoration: () => {
 			armStreamRestoration();
@@ -241,14 +245,30 @@ export async function reconnectAfterRestorationFailure(
 export async function reconnectAfterStartWithoutInput(): Promise<
 	NetworkInputKind | undefined
 > {
-	const [{ getConfig }, { emptyNetworkInputAfterStart }] = await Promise.all([
-		import("../config.ts"),
-		import("./network-input-recovery.ts"),
-	]);
-	const input = await emptyNetworkInputAfterStart(getConfig().pipeline);
-	if (input === undefined) return undefined;
-	const reconnect = await streamReconnect();
-	return reconnect.afterStartWithoutInput() ? input : undefined;
+	// Reading the gateway's log takes a moment. A Stop in that moment is for
+	// the Start that just failed: no window opens after it.
+	let stopped = false;
+	const removeStopListener = onOperatorStopIntent(() => {
+		stopped = true;
+	});
+	try {
+		const [{ getConfig }, { emptyNetworkInputAfterStart }] = await Promise.all([
+			import("../config.ts"),
+			import("./network-input-recovery.ts"),
+		]);
+		const input = await emptyNetworkInputAfterStart(getConfig().pipeline);
+		if (input === undefined || stopped) return undefined;
+		const reconnect = await streamReconnect();
+		if (stopped) return undefined;
+		return reconnect.afterStartWithoutInput() ? input : undefined;
+	} finally {
+		removeStopListener();
+	}
+}
+
+/** The reconnect settings were saved: an end state may say something else now. */
+export function noteReconnectSettingsChanged(): void {
+	instance?.settingsChanged();
 }
 
 export async function keepReconnecting(

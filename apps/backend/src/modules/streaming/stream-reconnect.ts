@@ -30,14 +30,19 @@
     attempts run only at the probe interval (INPUT_PROBE_MS), whatever the
     backoff says, and `reconnecting` names the input it waits for when the log
     is sure.
+    A link coming back does not change that: it brings no camera.
   - The publisher coming back is an edge of its own (`inputReturned`): an
     attempt at once, within the same spacing as a link edge. One that was not
-    tried when the deadline came gets one last attempt.
+    tried when the deadline came gets one last attempt, with that spacing
+    too. A return that waits for its attempt is dropped when the log says the
+    input is empty again, or cannot say.
   - When the window runs out with the input empty, it says so (`no_input`),
-    not that links were up. With the automatic window on, the camera's return
-    then runs a new automatic window (`resumes`), for INPUT_WAIT_MAX_MS at
-    most; after that, and with the automatic window off, nothing retries and
-    the end state says so.
+    not that links were up; also when the log lost lines and the last one it
+    showed said the input is empty (`inputLikelyEmpty`). With the automatic
+    window on, the camera's return then runs a new automatic window
+    (`resumes`), for INPUT_WAIT_MAX_MS at most; after that, and from the
+    moment the automatic window is switched off, nothing retries and the end
+    state says so.
 
   A Stop ends all of it, as everywhere.
 
@@ -210,6 +215,12 @@ export type StreamReconnectDeps = {
 	 * nothing is known.
 	 */
 	readonly publisherAway?: () => "empty" | "unsure" | undefined;
+	/**
+	 * While `publisherAway` is unsure: did the last line the gateway's log did
+	 * show say the input is empty? Only for what the end state says and waits
+	 * for. No attempt starts on it.
+	 */
+	readonly inputLikelyEmpty?: () => boolean;
 	readonly clearExpired: () => void;
 	readonly disarmRestoration: () => void;
 	/** "Keep trying" asks for the stream again: restoration may bring it back. */
@@ -340,6 +351,14 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 	/** The network input the window waits for, when the log is sure it is empty. */
 	const awaited = (ep: Episode): NetworkInputKind | undefined =>
 		away(ep) === "empty" ? ep.networkInput() : undefined;
+	/**
+	 * Is a publisher's return still waiting for its attempt? Not once the log
+	 * says the input is empty again, or cannot say: then the probe decides.
+	 */
+	const returned = (ep: Episode): boolean => {
+		if (ep.inputPending && away(ep) !== undefined) ep.inputPending = false;
+		return ep.inputPending;
+	};
 	/** After a `no_input` end: does the publisher's return still resume? */
 	const resumes = (ep: Episode): boolean =>
 		ep.phase === "expired" &&
@@ -399,7 +418,14 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		if (episode !== ep || ep.phase !== "reconnecting") return;
 		ep.phase = "expired";
 		ep.closing = false;
-		const input = awaited(ep);
+		// The input is named when the log is sure it is empty, and also when the
+		// log lost lines and the last one it did show said so.
+		const answer = away(ep);
+		const input =
+			answer === "empty" ||
+			(answer === "unsure" && deps.inputLikelyEmpty?.() === true)
+				? ep.networkInput()
+				: undefined;
 		ep.input = input;
 		ep.reason =
 			ep.linkSources().length === 0
@@ -509,7 +535,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 					if (!lastChance(ep)) expire(ep);
 					return;
 				}
-				if (ep.inputPending && onInputEdge(ep) !== "ignored") return;
+				if (returned(ep) && onInputEdge(ep) !== "ignored") return;
 				if (ep.edgePending && onEdge(ep)) return;
 				arm(ep);
 			});
@@ -520,14 +546,31 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 	 * one attempt more, whose failure ends the window. True when it started.
 	 */
 	const lastChance = (ep: Episode): boolean => {
-		if (!ep.inputPending || ep.lastChanceUsed || ep.inFlight) return false;
+		if (!returned(ep) || ep.lastChanceUsed || ep.inFlight) return false;
 		if (automaticOff(ep) || deps.isStreaming()) return false;
 		ep.lastChanceUsed = true;
 		ep.closing = true;
 		ep.cancelDeadline?.();
 		ep.cancelDeadline = undefined;
-		deps.log("deadline with a returned input untried", {});
-		attempt(ep);
+		ep.cancelTimer?.();
+		ep.cancelTimer = undefined;
+		// Like every attempt on an edge, not within the spacing of the last one.
+		const wait = ep.lastAttemptEndedAt + EDGE_SPACING_MS - deps.now();
+		deps.log("deadline with a returned input untried", {
+			waitMs: Math.max(0, wait),
+		});
+		if (wait <= 0) {
+			attempt(ep);
+			return true;
+		}
+		ep.cancelTimer = deps.schedule(() => {
+			if (episode !== ep || ep.phase !== "reconnecting" || !ep.closing) return;
+			ep.cancelTimer = undefined;
+			if (ep.inFlight || deps.isStreaming()) return;
+			// The publisher may have left again while this waited.
+			if (returned(ep) && !automaticOff(ep)) attempt(ep);
+			else expire(ep);
+		}, wait);
 		return true;
 	};
 
@@ -553,6 +596,12 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			.linkSources()
 			.some((source) => !ep.lastSources.has(source));
 		if (!fresh) return false;
+		if (away(ep) !== undefined) {
+			// A new link brings no camera: while the input is empty, or the log
+			// cannot say, the probe keeps its pace.
+			arm(ep);
+			return false;
+		}
 		const spaced = ep.lastAttemptEndedAt + EDGE_SPACING_MS;
 		if (deps.now() < spaced) {
 			// A new link may skip the backoff, not the spacing.
@@ -592,7 +641,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		ep.cancelTimer = undefined;
 		if (ep.inFlight || !mayAttempt(ep)) return;
 		// A returned publisher waits for the spacing only, not for the probe.
-		if (ep.inputPending || deps.now() >= nextDue(ep)) attempt(ep);
+		if (returned(ep) || deps.now() >= nextDue(ep)) attempt(ep);
 		else arm(ep);
 	};
 
@@ -861,6 +910,18 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			if (ep === undefined) return undefined;
 			if (ep.phase === "expired" && !resumes(ep)) return undefined;
 			return ep.networkInput();
+		},
+
+		/**
+		 * The settings were saved. An end state that said the stream starts
+		 * again with the camera no longer holds once the automatic window is
+		 * switched off: say so now, not when the camera returns.
+		 */
+		settingsChanged(): void {
+			const ep = episode;
+			if (ep === undefined || ep.phase !== "expired") return;
+			if (ep.resumeUntil !== undefined && !deps.settings().enabled)
+				endResume(ep, "automatic reconnect switched off");
 		},
 
 		/** The publisher's answer changed: publish what the window says now. */

@@ -22,6 +22,11 @@
   is on air: never a capture input, the test pattern, or a status that does not
   say. A waiting window is judged by what its next attempt would start.
 
+  SAVED SETTINGS CHANGED WHILE THE STREAM RAN. The stop and the restart bring
+  the stream back with a Start from the saved settings. When those would launch
+  another stream than the one on air (another input, format or receiver saved
+  for the next start), neither happens and the stream is left to the engine.
+
   THE AUTOMATIC WINDOW SWITCHED OFF: no stop, no restart and no reopening on
   its own. The watch still reads, so the end state can name the empty input.
 
@@ -53,6 +58,7 @@ import type {
 	IngestPublisher,
 	IngestPublisherWatch,
 } from "../network/ingest-publisher.ts";
+import type { ArmedStreamConfig } from "./armed-stream-marker.ts";
 import type {
 	InputReturnResult,
 	NetworkInputKind,
@@ -75,6 +81,50 @@ export const RESTART_FLOOR_MS = 30_000;
 export const LINGER_MS = 60_000;
 export const TICK_MS = 1_000;
 
+/**
+ * The saved settings that decide which stream a Start launches: what it reads
+ * and where it sends. The bitrate is not one of them, it changes live.
+ */
+const RELAUNCH_KEYS = [
+	"pipeline",
+	"source",
+	"source_stable_id",
+	"selected_video_input",
+	"input_mode",
+	"resolution",
+	"framerate",
+	"video_codec",
+	"video_passthrough",
+	"relay_server",
+	"relay_account",
+	"relay_streamid_override",
+	"relay_protocol",
+	"srtla_addr",
+	"srtla_port",
+	"srt_streamid",
+	"selected_ingest_endpoint",
+	"srt_latency",
+] as const satisfies readonly (keyof ArmedStreamConfig)[];
+
+/**
+ * Would a Start from the saved settings launch the stream that runs? `running`
+ * is what the stream's launch recorded; with nothing recorded there is nothing
+ * to differ from.
+ */
+export function savedLaunchesRunning(
+	running: ArmedStreamConfig | undefined,
+	saved: Readonly<Record<string, unknown>>,
+): boolean {
+	if (running === undefined) return true;
+	const unset = running.capture_unset ?? [];
+	return RELAUNCH_KEYS.every(
+		(key) =>
+			JSON.stringify(
+				(unset.includes(key) ? undefined : running[key]) ?? null,
+			) === JSON.stringify(saved[key] ?? null),
+	);
+}
+
 /** What the reconnect window asks: is the input it waits on empty? */
 export type PublisherAway = "empty" | "unsure";
 
@@ -93,6 +143,8 @@ export type NetworkInputRecoveryDeps = {
 	readonly framesAdvancing: () => boolean | null;
 	/** Is the automatic reconnect window switched on? */
 	readonly automatic: () => boolean;
+	/** Would a Start from the saved settings launch the stream that runs? */
+	readonly savedIsRunning: () => boolean;
 	/** The network input an open reconnect window retries or waits for. */
 	readonly windowInput: () => NetworkInputKind | undefined;
 	readonly watch: Pick<IngestPublisherWatch, "poll" | "publisher" | "forget">;
@@ -135,6 +187,8 @@ export function createNetworkInputRecovery(deps: NetworkInputRecoveryDeps) {
 	let lastRestartAt = Number.NEGATIVE_INFINITY;
 	/** The stream session already stopped for its empty input. */
 	let stopped: number | undefined;
+	/** The stream session left alone because the saved settings changed. */
+	let leftAlone: number | undefined;
 	let shown: string | undefined;
 	let ticking = false;
 
@@ -203,6 +257,23 @@ export function createNetworkInputRecovery(deps: NetworkInputRecoveryDeps) {
 		return at >= (streaming ? generationSince : (downSince ?? 0));
 	};
 
+	/**
+	 * Both the stop and the restart bring the stream back with a Start from the
+	 * saved settings. When those were changed while it ran, that Start would
+	 * launch another stream than the one on air, so this one is left alone.
+	 */
+	const relaunchable = (input: NetworkInputKind, gen: number): boolean => {
+		if (deps.savedIsRunning()) return true;
+		if (leftAlone !== gen) {
+			leftAlone = gen;
+			deps.log("saved settings differ from the running stream", {
+				input,
+				generation: gen,
+			});
+		}
+		return false;
+	};
+
 	const underStalledStream = (
 		publisher: IngestPublisher,
 		input: NetworkInputKind,
@@ -212,6 +283,7 @@ export function createNetworkInputRecovery(deps: NetworkInputRecoveryDeps) {
 		if (stalledSince === undefined || !deps.automatic()) return;
 		if (publisher.present === false) {
 			if (stopped === gen || now - stalledSince < GONE_CONFIRM_MS) return;
+			if (!relaunchable(input, gen)) return;
 			const result = deps.stop(gen);
 			deps.log("input empty under a stalled stream", {
 				input,
@@ -231,6 +303,7 @@ export function createNetworkInputRecovery(deps: NetworkInputRecoveryDeps) {
 		if (now - stalledSince < STALL_CONFIRM_MS) return;
 		if (now - at < RETURN_GRACE_MS) return;
 		if (now - lastRestartAt < RESTART_FLOOR_MS) return;
+		if (!relaunchable(input, gen)) return;
 		const result = deps.restart(gen);
 		deps.log("publisher back under a stalled stream", {
 			input,
@@ -307,6 +380,19 @@ export function createNetworkInputRecovery(deps: NetworkInputRecoveryDeps) {
 				: undefined;
 		},
 		/**
+		 * While the answer above is `unsure`: did the last line the log did
+		 * show say nothing publishes? For what an end state says, not for acting.
+		 */
+		publisherLikelyAway(): boolean {
+			if (!watching) return false;
+			const publisher = deps.watch.publisher();
+			return (
+				publisher.present === undefined &&
+				publisher.lossy === true &&
+				publisher.last === false
+			);
+		},
+		/**
 		 * One read now, for a caller that cannot wait for the next tick: is the
 		 * gateway's log sure that nothing publishes?
 		 */
@@ -334,6 +420,11 @@ let networkInputOf: (
 /** For the reconnect window: is the network input it waits on empty? */
 export function networkInputPublisherAway(): PublisherAway | undefined {
 	return instance?.publisherAway();
+}
+
+/** For the window's end state: unsure, and the last line shown said empty. */
+export function networkInputLikelyEmpty(): boolean {
+	return instance?.publisherLikelyAway() ?? false;
 }
 
 /**
@@ -374,7 +465,7 @@ export async function startNetworkInputRecovery(): Promise<void> {
 		{ currentSessionGeneration },
 		{ framesAdvancingNow },
 		{ getActiveEncodeLiveness },
-		{ pinnedLaunchedCapture },
+		{ pinnedLaunchedCapture, readArmedStreamMarker },
 		{
 			getStreamReconnectInput,
 			noteInputReturnedForReconnect,
@@ -429,6 +520,8 @@ export async function startNetworkInputRecovery(): Promise<void> {
 		generation: currentSessionGeneration,
 		framesAdvancing: framesAdvancingNow,
 		automatic: () => reconnectSettings(getConfig()).enabled,
+		savedIsRunning: () =>
+			savedLaunchesRunning(readArmedStreamMarker()?.config, getConfig()),
 		windowInput: getStreamReconnectInput,
 		watch: createIngestPublisherWatch({
 			read: (cursor) => readGatewayJournal(cursor),

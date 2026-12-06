@@ -81,6 +81,8 @@ lines, so the watch answers unknown ("unsure") until a later line settles it: a 
 away reader after the doubt shows the path empty (also when the log had named a
 publisher, whose close may be among the lost lines), a publish or a served reader shows
 a publisher. "Later" is by the order the records were read in, not by their clock time.
+While it is unsure the watch also says what the last line it did read showed (`last`).
+That is enough to word an end state and never enough to act on.
 
 The recovery reads the journal only while the network input's stream is stalled, for a
 minute after, or while the reconnect window names an input. With automatic reconnect on:
@@ -92,7 +94,13 @@ minute after, or while the reconnect window names an input. With automatic recon
   service watchdog;
 - the window, while the input is empty or unsure, starts the engine only when the
   publisher returns and otherwise once every 30 s (one such probe costs one failed start
-  of about 5 s), and its status names the input when the log is sure;
+  of about 5 s), and its status names the input when the log is sure. A link that comes
+  or goes meanwhile does not add a start, a return the window had queued is dropped when
+  the input is empty or unsure again by the time it would run, and the last attempt
+  before the window ends keeps the same 2 s spacing as every other;
+- a window that runs out while the log is unsure ends naming the input when the last
+  line read showed it empty (and then resumes on the publisher's return like any
+  `no_input` end); when the last line showed a publisher it ends as a failed start;
 - a publisher that is back under a stream that still stands still (it returned before
   the Stop) gets one supervised restart, at most once per session and not within 30 s of
   the stream's start;
@@ -100,10 +108,22 @@ minute after, or while the reconnect window names an input. With automatic recon
 - a Start with nothing publishing fails in the engine once and then waits in the same
   window (`streaming.start` answers `waiting_for_input`). A window that already waits
   for the camera, or ended for it, takes such a Start the same way: a full window from
-  then, and the next timed try a probe later.
+  then, and the next timed try a probe later. One rule serves every Start
+  (`streaming/start-without-input.ts`): the page's, the one at boot (autostart) and a
+  remote one, whose receipt carries `applied: { waiting_for_input: "rtmp" | "srt" }`.
+  The rule takes back the start-failure notice it replaces (the page drops a failure
+  toast it still holds), and a Stop while it reads the gateway's log opens no window.
+
+The stop and the restart bring the stream back with a Start from the saved settings.
+When those were changed while the stream ran, so that a Start would launch another
+input, format or receiver than the one on air, neither happens and the stream is left
+to the engine as before this recovery (`savedLaunchesRunning`). A stream switched live
+onto the network leg after a launch from a capture is not judged either.
 
 With automatic reconnect off nothing is stopped or restarted and no text promises a
-return; the log is still read so the end state can name the input. A stream on another
+return; the log is still read so the end state can name the input. Switching it off
+after a window ended for the empty input ends the promised return and corrects the
+text at once. A stream on another
 input, a stream whose frames advance, the test pattern and a capture leg on air are
 never touched. Stop ends the window at once, and a Start during it runs at once (with
 the camera still away it ends as above, not as a failed start). The

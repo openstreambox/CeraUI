@@ -427,7 +427,11 @@ describe("a log that may have lost lines", () => {
 		// Lines were dropped: the publisher may have come back among them.
 		j.at(32_000, L.suppressed);
 		await watch.poll();
-		expect(watch.publisher()).toEqual({ present: undefined, lossy: true });
+		expect(watch.publisher()).toEqual({
+			present: undefined,
+			lossy: true,
+			last: false,
+		});
 		// A reader turned away after the notice: still nothing publishes.
 		j.at(33_000, L.readerNoStream);
 		await watch.poll();
@@ -465,7 +469,11 @@ describe("a log that may have lost lines", () => {
 		// A reader retrying against the empty path, as fast as the engine does.
 		j.burst(L.readerNoStream, FLOOD_LINES, 3_000, 13_000);
 		await watch.poll();
-		expect(watch.publisher()).toEqual({ present: undefined, lossy: true });
+		expect(watch.publisher()).toEqual({
+			present: undefined,
+			lossy: true,
+			last: false,
+		});
 		// The retries stopped; one more refusal well after them is trusted.
 		j.at(13_000 + FLOOD_WINDOW_MS + 1_000, L.readerNoStream);
 		await watch.poll();
@@ -488,7 +496,11 @@ describe("a log that may have lost lines", () => {
 		// its close may be among the lines dropped.
 		j.at(1_000, L.available, L.publishing, L.suppressed);
 		await watch.poll();
-		expect(watch.publisher()).toEqual({ present: undefined, lossy: true });
+		expect(watch.publisher()).toEqual({
+			present: undefined,
+			lossy: true,
+			last: true,
+		});
 		// The other way round the publisher was read after the notice.
 		const k = journal();
 		const other = createIngestPublisherWatch({ read: k.read });
@@ -506,7 +518,11 @@ describe("a log that may have lost lines", () => {
 		// The publisher's close was among the lines journald dropped.
 		j.at(32_000, L.suppressed);
 		await watch.poll();
-		expect(watch.publisher()).toEqual({ present: undefined, lossy: true });
+		expect(watch.publisher()).toEqual({
+			present: undefined,
+			lossy: true,
+			last: true,
+		});
 		j.at(40_000, L.opened, L.readerNoStream);
 		await watch.poll();
 		expect(watch.publisher().present).toBe(false);
@@ -529,7 +545,11 @@ describe("a log that may have lost lines", () => {
 		watch.forget();
 		j.replay();
 		await watch.poll();
-		expect(watch.publisher()).toEqual({ present: undefined, lossy: true });
+		expect(watch.publisher()).toEqual({
+			present: undefined,
+			lossy: true,
+			last: false,
+		});
 	});
 });
 
@@ -550,7 +570,11 @@ describe("text a client sent to the gateway's log", () => {
 		j.stdout(60_000, refusedHead, L.available, L.srtPublishing, tail);
 		await watch.poll();
 		// Not there; and what was left unread counts as lines lost.
-		expect(watch.publisher()).toEqual({ present: undefined, lossy: true });
+		expect(watch.publisher()).toEqual({
+			present: undefined,
+			lossy: true,
+			last: false,
+		});
 		j.at(90_000, L.opened, L.readerNoStream);
 		await watch.poll();
 		expect(watch.publisher().present).toBe(false);

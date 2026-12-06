@@ -158,6 +158,7 @@ import {
 	typedStartFailure,
 } from "../../modules/streaming/start-failure-taxonomy.ts";
 import { noteLiveCompositionApplied } from "../../modules/streaming/start-feature-notice.ts";
+import { startWaitsForNetworkInput } from "../../modules/streaming/start-without-input.ts";
 import {
 	startStreamSession,
 	stopStreamSession,
@@ -510,18 +511,14 @@ export const streamingStartProcedure = authedProcedure
 		const lifecycleResult = await startAudio.whileInFlight(starting);
 		// The engine could not start the pipeline. When that is because nothing
 		// publishes to the network input yet, the reconnect window waits for the
-		// camera, and this Start is taken, not failed.
-		if (
-			lifecycleResult.result === "failed" &&
-			lifecycleResult.failure.phase === "start-rpc" &&
-			lifecycleResult.failure.class === "engine_internal"
-		) {
-			const input = await streamingProcedureDeps
-				.waitForNetworkInput()
-				.catch(() => undefined);
-			if (input !== undefined) {
-				// The window's own text says what happens next.
-				streamingProcedureDeps.removeNotice("stream_start_failed");
+		// camera, and this Start is taken, not failed (start-without-input.ts,
+		// the rule the Start at boot follows too).
+		if (lifecycleResult.result === "failed") {
+			const input = await startWaitsForNetworkInput(lifecycleResult, {
+				waitForNetworkInput: streamingProcedureDeps.waitForNetworkInput,
+				removeNotice: streamingProcedureDeps.removeNotice,
+			});
+			if (input !== undefined)
 				return {
 					result: "waiting_for_input" as const,
 					attemptId: lifecycleResult.attemptId,
@@ -529,7 +526,6 @@ export const streamingStartProcedure = authedProcedure
 					success: true,
 					is_streaming: getIsStreaming(),
 				};
-			}
 		}
 		return startResponse(lifecycleResult, appliedResponse, legacyError);
 	});
@@ -600,6 +596,11 @@ export const setReconnectProcedure = authedProcedure
 			throw error;
 		}
 		broadcastConfig(config);
+		// A window's end state that promised a return answers to the switch.
+		const { noteReconnectSettingsChanged } = await import(
+			"../../modules/streaming/stream-reconnect-wiring.ts"
+		);
+		noteReconnectSettingsChanged();
 		const applied = reconnectSettings(config);
 		return {
 			success: true,

@@ -211,6 +211,12 @@ export type IngestPublisher = {
 	 * whether a publisher is there.
 	 */
 	readonly lossy?: true;
+	/**
+	 * With `lossy`: what the last line the log did show said. The publisher may
+	 * have come or gone since, among the lines lost, so this is enough to word a
+	 * message and never enough to act.
+	 */
+	readonly last?: boolean;
 };
 
 type State = {
@@ -508,11 +514,14 @@ export function createIngestPublisherWatch(deps: IngestPublisherWatchDeps) {
 		},
 		/** The one answer: is a publisher on the path, and since when. */
 		publisher(): IngestPublisher {
-			if (!known())
+			if (!known()) {
+				if (!Number.isFinite(doubtSeq)) return { present: undefined };
 				return {
 					present: undefined,
-					...(Number.isFinite(doubtSeq) ? { lossy: true as const } : {}),
+					lossy: true,
+					...(state.present !== undefined ? { last: state.present } : {}),
 				};
+			}
 			return {
 				present: state.present,
 				...(state.protocol !== undefined ? { protocol: state.protocol } : {}),
