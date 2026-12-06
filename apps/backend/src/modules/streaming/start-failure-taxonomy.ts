@@ -52,8 +52,8 @@ import {
 	type StartFailureClass,
 	type StartFailurePhase,
 } from "@ceraui/rpc/schemas";
-
 import { randomBase64 } from "../../helpers/crypto.ts";
+import { redactStreamIdText } from "../../helpers/stream-id-secret.ts";
 import type { OrchestratorPhase } from "../system/update-orchestrator/types.ts";
 
 export class StreamStartFailure extends Error {
@@ -103,6 +103,16 @@ const RPC_CODE_TO_CLASS: Record<number, StartFailureClass> = {
 };
 
 /**
+ * The engine's own wording for an SRT handshake that timed out (SRT reject
+ * reason 16, SRT_REJ_TIMEOUT), which it reports as `cerastream.internal`, for
+ * example "internal engine error: transport connect: SRT connect failed
+ * (reason 16)". The relay session check (`recent-relay-session.ts`) reads the
+ * same message for reason 1000.
+ */
+const SRT_HANDSHAKE_TIMEOUT =
+	/transport connect: SRT connect failed \(reason 16\)$/;
+
+/**
  * The engine's own typed capture verdict, read ONLY from the structured
  * `error.data.capture_causes` the binding parses — never from the human message,
  * whose wording is not a contract. A cause this build does not know is DROPPED:
@@ -128,11 +138,12 @@ function isZodLikeError(err: unknown): boolean {
 }
 
 function diagnosticMessage(error: unknown): string | undefined {
-	if (error instanceof Error && error.message.length > 0) return error.message;
+	if (error instanceof Error && error.message.length > 0)
+		return redactStreamIdText(error.message);
 	if (typeof error !== "object" || error === null) return undefined;
 	const message = Reflect.get(error, "message");
 	return typeof message === "string" && message.length > 0
-		? message
+		? redactStreamIdText(message)
 		: undefined;
 }
 
@@ -268,6 +279,19 @@ function classifyClass(
 				code: error.code,
 				message: error.message,
 				captureCause,
+			};
+		}
+		// Only the Start RPC dials the receiver; any other phase or code that
+		// merely quotes the text keeps its own class.
+		if (
+			phase === "start-rpc" &&
+			error.code === -32603 &&
+			SRT_HANDSHAKE_TIMEOUT.test(error.message)
+		) {
+			return {
+				cls: "receiver_unreachable",
+				code: error.code,
+				message: error.message,
 			};
 		}
 		const mapped = RPC_CODE_TO_CLASS[error.code];

@@ -58,12 +58,15 @@ import {
 	setConfigFilePath,
 } from "../modules/config.ts";
 import { setup } from "../modules/setup.ts";
+import { pinLaunchedCapture } from "../modules/streaming/armed-stream-marker.ts";
 import type { Pipeline } from "../modules/streaming/pipelines.ts";
 import {
 	PreviewEncodeRejectedError,
 	setPreviewEncodeReplayTransport,
 } from "../modules/streaming/preview-encode-replay.ts";
+import { noteStreamedSourceCommitted } from "../modules/streaming/sources.ts";
 import { acceptStartAudio } from "../modules/streaming/start-audio.ts";
+import { captureArmedStreamConfig } from "../modules/streaming/stream-restoration.ts";
 import type { StreamingProcess } from "../modules/streaming/streamloop/process-runner.ts";
 import {
 	PREVIEW_ENCODE_REPLAY_FAILED,
@@ -210,6 +213,7 @@ afterEach(() => {
 	Object.assign(config, savedConfig);
 	setPreviewEncodeReplayTransport(null);
 	setStartStreamDepsForTest(null);
+	pinLaunchedCapture(undefined);
 });
 
 describe("the replay fence — every start waits for the mode", () => {
@@ -271,6 +275,112 @@ describe("the replay fence — every start waits for the mode", () => {
 			]);
 		});
 	}
+
+	test("a bitrate changed live during the replay is the one Start writes and dispatches", async () => {
+		getConfig().previewEncode = "hardware";
+		getConfig().max_br = 5000;
+		const written: Array<number | undefined> = [];
+		setStartStreamDepsForTest({
+			getStreamingBackend: () => ({
+				setBitrate: (config) => {
+					written.push(config.max_br);
+				},
+				start: async (config) => {
+					launchedConfigs.push(config);
+					dispatches.push({ kind: "start" });
+				},
+			}),
+			spawnStreamingLoop: () => fakeSender,
+			startLinkTelemetry: () => {},
+			stopLinkTelemetry: () => {},
+			stopProcessAndWait: async () => {},
+		});
+		setPreviewEncodeReplayTransport(async (mode) => {
+			// The operator's live bitrate change is acknowledged meanwhile.
+			getConfig().max_br = 4000;
+			dispatches.push({ kind: "reload-config", mode });
+		});
+
+		expect(await runStart()).toEqual({ success: true });
+		expect(written).toEqual([4000]);
+		expect(launchedConfigs.map((config) => config.max_br)).toEqual([4000]);
+	});
+
+	test("a switch to onboard HDMI saved during the replay does not launch the unchecked input", async () => {
+		getConfig().previewEncode = "hardware";
+		getConfig().max_br = 5000;
+		getConfig().selected_video_input = "/dev/video-usb-capture";
+		const signalChecks: string[] = [];
+		setPreviewEncodeReplayTransport(async (mode) => {
+			// The save lands after the signal check skipped the USB capture card.
+			getConfig().selected_video_input = "/dev/hdmirx";
+			getConfig().max_br = 4000;
+			dispatches.push({ kind: "reload-config", mode });
+		});
+
+		const result = await startStream(
+			testPipeline,
+			"192.0.2.10",
+			5000,
+			"sid",
+			{
+				hdmiVideoSignal: async () => {
+					signalChecks.push("onboard");
+					return false;
+				},
+			},
+			"att_preview",
+			undefined,
+			acceptStartAudio(),
+		);
+
+		expect(result).toEqual({ success: true });
+		expect(signalChecks).toEqual([]);
+		expect(
+			launchedConfigs.map((config) => config.selected_video_input),
+		).toEqual(["/dev/video-usb-capture"]);
+		expect(launchedConfigs.map((config) => config.max_br)).toEqual([4000]);
+	});
+
+	test("a Start's commit records the capture it dispatched, not a switch saved during the replay", async () => {
+		getConfig().previewEncode = "hardware";
+		getConfig().max_br = 5000;
+		Object.assign(getConfig(), {
+			pipeline: "usb_capture",
+			source: "usb-capture",
+			source_stable_id: "usb-stable-1",
+			selected_video_input: "/dev/video-usb-capture",
+			resolution: "1080p",
+		});
+		delete getConfig().last_streamed_source;
+		setPreviewEncodeReplayTransport(async (mode) => {
+			// The save lands after the signal check skipped the USB capture card.
+			Object.assign(getConfig(), {
+				pipeline: "hdmi",
+				source: "hdmi-onboard",
+				source_stable_id: "hdmi-stable-1",
+				selected_video_input: "/dev/hdmirx",
+				resolution: "720p",
+				max_br: 4000,
+			});
+			dispatches.push({ kind: "reload-config", mode });
+		});
+
+		expect(await runStart()).toEqual({ success: true });
+		const dispatched = {
+			pipeline: "usb_capture",
+			source: "usb-capture",
+			source_stable_id: "usb-stable-1",
+			selected_video_input: "/dev/video-usb-capture",
+			resolution: "1080p",
+			max_br: 4000,
+		};
+		expect(launchedConfigs).toEqual([expect.objectContaining(dispatched)]);
+		// The two commit paths: the restoration snapshot and the last-streamed slot.
+		expect(captureArmedStreamConfig()).toMatchObject(dispatched);
+		noteStreamedSourceCommitted();
+		expect(getConfig().last_streamed_source).toBe("usb-capture");
+	});
 
 	test("an idle engine restart does not latch the replay off — the next start asserts it again", async () => {
 		getConfig().previewEncode = "hardware";
@@ -407,13 +517,13 @@ describe("the fence covers every start origin, not just the tested ones", () => 
 	});
 
 	test("all three restoration trigger sites route through runStreamRestoration", async () => {
-		for (const site of [
-			"main.ts",
-			"modules/streaming/engine-reconnect.ts",
-			"modules/streaming/cerastream-backend.ts",
-		]) {
+		for (const site of ["main.ts", "modules/streaming/engine-reconnect.ts"]) {
 			expect(await read(site)).toContain("runStreamRestoration()");
 		}
+		// Only the engine-loss site knows the engine restarted, and says so.
+		expect(await read("modules/streaming/cerastream-backend.ts")).toContain(
+			'runStreamRestoration({}, "engine_restart")',
+		);
 		// …whose launch reaches the choke point, closing the chain.
 		expect(await read("modules/streaming/stream-restoration.ts")).toContain(
 			"streamloop/start-stream.ts",
