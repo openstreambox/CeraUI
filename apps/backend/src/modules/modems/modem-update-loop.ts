@@ -66,6 +66,7 @@ import { notificationBroadcast } from "../ui/notifications.ts";
 import { runAutomaticCarrierProfiles } from "./automatic-carrier-profile.ts";
 import { runCellularPreparation } from "./cellular-preparation.ts";
 import {
+	carryDataPathLost,
 	runDeadBearerRecovery,
 	seedPendingTeardowns,
 	watchDataPathHealth,
@@ -131,6 +132,9 @@ const STATUS_POLL_INTERVAL_MS = 30_000;
  * diff — which drives both the broadcast and (for add/remove) the gsm reset.
  */
 function publishModemsSnapshot(): void {
+	// A modem listed again under a new id keeps the "No data" its path last
+	// read, so its first row cannot say "Connected" before a probe got through.
+	carryDataPathLost();
 	const snapshot: ModemsState = {};
 	for (const id of getModemIds()) {
 		const modem = getModem(id);

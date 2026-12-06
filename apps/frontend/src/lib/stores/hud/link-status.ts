@@ -235,6 +235,7 @@ export function buildBond(
 			...ratesFor(id),
 			enabled: true,
 			connectionState,
+			...(carriesNoData(modem) ? { noData: true as const } : {}),
 		});
 	}
 

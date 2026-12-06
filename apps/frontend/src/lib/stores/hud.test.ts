@@ -1174,12 +1174,23 @@ describe("a modem whose bearer carries nothing is no connected link", () => {
 		expect(links).toHaveLength(1);
 		expect(links[0]?.connectionState).toBe("disconnected");
 		expect(links[0]?.isConnected).toBe(false);
+		// The bond's card names the reason; a link that is merely down does not.
+		expect(links[0]?.noData).toBe(true);
 	});
 
 	it("reads connected again once the reason is retracted", () => {
-		expect(modemConnectionState(makeModem({ availability_reason: "" }))).toBe(
-			"connected",
+		const modem = makeModem({ availability_reason: "" });
+		expect(modemConnectionState(modem)).toBe("connected");
+		const modems: ModemList = { modem1: modem };
+		const [link] = buildLinks(
+			modems,
+			undefined,
+			bondedNetifFor(modems),
+			false,
+			false,
+			false,
 		);
+		expect(link && "noData" in link).toBe(false);
 	});
 });
 

@@ -922,6 +922,16 @@ backoff capped at 30 s. Shutdown cancels observation and fences late replies;
 cancellation alone never releases. The original operation remains failed/uncertain,
 not retroactively successful. No timer, notification expiry or countdown releases it.
 
+The data-path check's ModemManager restart (`modems/dead-bearer-recovery.ts`) is a
+disruptive action too, and the only place that restarts ModemManager; stale-service
+handling still never does. It reads the gate before it takes anything, acquires the
+same transient service reservation at the final synchronous decision and keeps it
+until the restart is positively done, with the same resolver after a timeout. A
+refusal is not a step of the check: it waits and asks again at the next status poll,
+inside the check's ten minutes. Around the command it also takes the link teardown
+hold and marks every modem link pending, so a Start that follows leaves those links
+out of the bond until a status poll reads their devices settled.
+
 Timed activation uses the same resolver on `ceralive-rauc-arm@now.service`, with
 terminal `ExecMainCode`, `ExecMainStatus` and `Result` evidence in addition. Positive
 arm failure releases; positive arm success retains shutdown exclusion and permits

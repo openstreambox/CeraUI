@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { logger } from "../../helpers/logger.ts";
 import {
 	isLinkTeardownPending,
 	resetLinkTeardownPendingForTest,
@@ -18,8 +19,10 @@ import {
 } from "../streaming/lifecycle-admission.ts";
 import type { LinkCarryingState } from "../streaming/link-progress.ts";
 import { resetRecoveryBarrier } from "../streaming/recovery-barrier.ts";
+import type { DisruptiveActionDecision } from "../system/disruptive-action-gate.ts";
 import type { DataPathCheckCause } from "./data-path-check.ts";
 import {
+	carryDataPathLost,
 	DATA_CHECK_BOUND_MS,
 	DATA_CHECK_SETTLE_MS,
 	type DataPathCheck,
@@ -34,6 +37,8 @@ import {
 	dataPathLost,
 	dataPathStillLost,
 	decideDeadBearer,
+	MODEM_MANAGER_RESTART_TIMEOUT_MS,
+	type ModemManagerRestartResult,
 	type NmDeviceState,
 	refreshDataPathLost,
 	runDeadBearerRecovery,
@@ -65,8 +70,9 @@ function record(
 		weight: partial.state === "up" ? 100 : 0,
 		lastTransition: wall,
 		staleAt: wall + 15_000,
+		// An `up` record is one probes have earned, unless a test says otherwise.
 		probes: {
-			successes: 0,
+			successes: partial.state === "up" ? 5 : 0,
 			failures: partial.state === "down" ? DEAD_BEARER_MIN_FAILURES : 0,
 		},
 		signals: {},
@@ -253,12 +259,18 @@ describe("the data-path check after a change this backend made", () => {
 		let lastDial: number | undefined;
 		const out: string[] = [];
 		for (let now = 0; now <= until; now += 10_000) {
+			// A failed round every 5 s, as health counts them.
+			const failures = DEAD_BEARER_MIN_FAILURES + now / 5_000;
 			const decision = decideDeadBearer(
 				input(
 					now,
 					{
 						owned: false,
 						lastDial,
+						record: record({
+							state: "down",
+							probes: { successes: 0, failures },
+						}),
 						...overrides,
 						...(running ? { check: running } : {}),
 					},
@@ -267,11 +279,15 @@ describe("the data-path check after a change this backend made", () => {
 			);
 			memory = decision.memory;
 			if (decision.action === "reconnect" && running) {
-				running = { ...running, reconnectedAt: now };
+				running = { ...running, reconnectedAt: now, stepFailures: failures };
 				lastDial = now;
 				out.push(`reconnect ${now}`);
 			} else if (decision.action === "restart_modem_manager" && running) {
-				running = { ...running, modemManagerRestartedAt: now };
+				running = {
+					...running,
+					modemManagerRestartedAt: now,
+					stepFailures: failures,
+				};
 				lastDial = now;
 				out.push(`restart ModemManager ${now}`);
 			} else if (decision.action === "reconnect") {
@@ -323,6 +339,35 @@ describe("the data-path check after a change this backend made", () => {
 		expect(after(60_000 + DATA_CHECK_SETTLE_MS)).toMatchObject({
 			action: "restart_modem_manager",
 		});
+	});
+
+	test("failures from before a step are no outage after it", () => {
+		// The reconnect went out at 60 s with twelve failed rounds on the link.
+		const after = (failures: number) =>
+			decideDeadBearer(
+				input(
+					200_000,
+					{
+						owned: false,
+						lastDial: 60_000,
+						record: record({
+							state: "down",
+							probes: { successes: 0, failures },
+						}),
+						check: { ...check(), reconnectedAt: 60_000, stepFailures: 12 },
+					},
+					{ reconnects: 1, lastReconnect: 60_000 },
+				),
+			).action;
+		// The same count, or a few more: the session after the step has not
+		// been failing for a whole outage yet (a modem that only just
+		// registered again must not get ModemManager restarted under it).
+		expect(after(12)).toBe("none");
+		expect(after(12 + DEAD_BEARER_MIN_FAILURES - 1)).toBe("none");
+		expect(after(12 + DEAD_BEARER_MIN_FAILURES)).toBe("restart_modem_manager");
+		// The interface went away with the step, so the count began again.
+		expect(after(DEAD_BEARER_MIN_FAILURES - 1)).toBe("none");
+		expect(after(DEAD_BEARER_MIN_FAILURES)).toBe("restart_modem_manager");
 	});
 
 	test("the first hold counts from when health read the path down", () => {
@@ -409,6 +454,20 @@ describe("the data-path check after a change this backend made", () => {
 		expect(up(60_000 + DATA_CHECK_SETTLE_MS, stepped)).toBe("passed");
 		// A record past its lease is no evidence.
 		expect(up(600_000, check(), false)).toBeUndefined();
+		// Nor is the `up` a new interface's record starts with: no probe has
+		// got through, and its first failed rounds leave it `up`.
+		for (const failures of [0, 2])
+			expect(
+				decideDeadBearer(
+					input(600_000, {
+						record: record({
+							state: "up",
+							probes: { successes: 0, failures },
+						}),
+						check: check(),
+					}),
+				).verdict,
+			).toBeUndefined();
 		// No check, no verdict.
 		expect(
 			decideDeadBearer(input(600_000, { record: record({ state: "up" }) }))
@@ -422,14 +481,48 @@ describe("the data-path check after a change this backend made", () => {
 			nmState: "30",
 			mmState: "registered",
 			keptUp: true,
+			downOnRequest: false,
 		};
 
 		test("is brought up, then gets the ModemManager restart", () => {
+			// No probe proves an inactive profile, so each hold counts from the
+			// poll that saw it (again): 0 s, then 60 s and 120 s after the steps.
 			expect(steps(900_000, inactive, check("module-restart"))).toEqual([
 				"reconnect 50000",
-				"restart ModemManager 100000",
-				"failed 150000",
+				"restart ModemManager 110000",
+				"failed 170000",
 			]);
+		});
+
+		test("is not held against the time before it was seen inactive", () => {
+			// Health has read the interface gone for ten minutes; the modem only
+			// just registered again.
+			expect(
+				decideDeadBearer(
+					input(30_000, {
+						...inactive,
+						owned: false,
+						downFor: 600_000,
+						check: check("module-restart"),
+					}),
+				),
+			).toMatchObject({ action: "wait" });
+		});
+
+		test("stays down when it was taken down on request", () => {
+			// Autoconnect is on, and NetworkManager says someone disconnected it.
+			expect(
+				steps(
+					900_000,
+					{ ...inactive, downOnRequest: true },
+					check("module-restart"),
+				),
+			).toEqual([]);
+		});
+
+		test("stays down while the reason it is down is unread", () => {
+			const { downOnRequest: _unread, ...unread } = inactive;
+			expect(steps(900_000, unread, check("module-restart"))).toEqual([]);
 		});
 
 		test("stays down when nothing keeps its profile up", () => {
@@ -456,6 +549,65 @@ describe("the data-path check after a change this backend made", () => {
 	});
 });
 
+describe("a session that reads up while its interface holds no address", () => {
+	// Health calls that a definitive loss and counts no failed probe for it.
+	const noAddress = (wall = WALL) =>
+		record(
+			{
+				state: "down",
+				reason: "definitive_loss",
+				probes: { successes: 0, failures: 0 },
+			},
+			wall,
+		);
+	const running: DataPathCheck = { cause: "network-type", since: 0 };
+
+	test("gets the check's steps once it was seen for the whole hold", () => {
+		const first = decideDeadBearer(
+			input(30_000, {
+				owned: false,
+				record: noAddress(),
+				downFor: 600_000,
+				check: running,
+			}),
+		);
+		expect(first).toMatchObject({ action: "wait" });
+		const later = (now: number) =>
+			decideDeadBearer(
+				input(
+					now,
+					{ owned: false, record: noAddress(), check: running },
+					first.memory,
+				),
+			).action;
+		expect(later(30_000 + DATA_CHECK_SETTLE_MS - 1)).toBe("wait");
+		expect(later(30_000 + DATA_CHECK_SETTLE_MS)).toBe("reconnect");
+	});
+
+	test("is no outage without a check, or while the session reads down", () => {
+		expect(
+			decideDeadBearer(input(600_000, { record: noAddress() })),
+		).toMatchObject({ action: "none", reason: "no failed-probe outage" });
+		expect(
+			decideDeadBearer(
+				input(600_000, {
+					owned: false,
+					record: noAddress(),
+					nmState: "30",
+					check: running,
+				}),
+			).action,
+		).toBe("none");
+	});
+
+	test("has lost its data path", () => {
+		expect(dataPathLost(input(0, { record: noAddress() }))).toBe(true);
+		expect(dataPathLost(input(0, { record: noAddress(), nmState: "30" }))).toBe(
+			false,
+		);
+	});
+});
+
 describe("dataPathStillLost", () => {
 	const still = (overrides: Partial<DeadBearerInput> = {}, now = 10_000) =>
 		dataPathStillLost(input(now, { record: undefined, ...overrides }), 0);
@@ -471,9 +623,29 @@ describe("dataPathStillLost", () => {
 		);
 	});
 
-	test("without a check it stands only until health can judge the path again", () => {
-		expect(still({}, DATA_CHECK_SETTLE_MS - 1)).toBe(true);
-		expect(still({}, DATA_CHECK_SETTLE_MS)).toBe(false);
+	test("without a check, a session that reads down ends it once health can judge the path again", () => {
+		expect(still({ nmState: "30" }, DATA_CHECK_SETTLE_MS - 1)).toBe(true);
+		expect(still({ nmState: "30" }, DATA_CHECK_SETTLE_MS)).toBe(false);
+	});
+
+	test("it stands while the session still reads up or cannot be read", () => {
+		// The check ended with the path still dead: no probe has got through.
+		expect(still({}, 3_600_000)).toBe(true);
+		expect(still({ nmState: undefined }, 3_600_000)).toBe(true);
+	});
+
+	test("an `up` record no probe has earned does not take it back", () => {
+		const untested = record({
+			state: "up",
+			probes: { successes: 0, failures: 2 },
+		});
+		expect(still({ record: untested })).toBe(true);
+		expect(still({ record: untested, check: running })).toBe(true);
+	});
+
+	test("a ModemManager state that cannot be read, or is no longer registered, does not take it back", () => {
+		for (const mmState of [undefined, "enabled"])
+			expect(still({ check: running, mmState })).toBe(true);
 	});
 
 	test("under a check it stands until the check ends", () => {
@@ -484,8 +656,6 @@ describe("dataPathStillLost", () => {
 		["the link reads up on fresh probes", { record: record({ state: "up" }) }],
 		["its native path answers", { nativeAnswers: true }],
 		["the stream carries traffic on it", { stream: "carrying" as const }],
-		["ModemManager no longer lists it registered", { mmState: "enabled" }],
-		["its ModemManager state is unread", { mmState: undefined }],
 	])("taken back when %s", (_name, overrides) => {
 		expect(
 			still({ check: running, ...(overrides as Partial<DeadBearerInput>) }),
@@ -567,6 +737,18 @@ describe("runDeadBearerRecovery", () => {
 	/** The rows published for a changed "No data" state, per broadcast. */
 	let broadcasts: number[][];
 	let onConnect: (() => void) | undefined;
+	/** Failed probe rounds health has counted on the modem's link. */
+	let deadFailures: number;
+	/** The disruptive-action gate's answer while no stream runs. */
+	let gate: DisruptiveActionDecision;
+	let restartResult: ModemManagerRestartResult;
+	let onRestart: (() => Promise<void>) | undefined;
+	/** NetworkManager's reason code for the profile's device state. */
+	let nmReason: string | undefined;
+	/** The keyed tag of the modem on the port. */
+	let identityTag: string | undefined;
+	/** The port each listed modem id sits on. */
+	let stableKeys: Record<number, string>;
 
 	function modem(): Modem {
 		return {
@@ -591,7 +773,7 @@ describe("runDeadBearerRecovery", () => {
 			now: () => now,
 			wallNow: () => wall,
 			ids: () => getModemIds(),
-			stableKey: (id) => (id === 2 ? KEY : undefined),
+			stableKey: (id) => stableKeys[id],
 			health: (iface) =>
 				iface === "wwan0" ? health : iface === "clat7" ? tunHealth : undefined,
 			healthList: () => [
@@ -635,10 +817,17 @@ describe("runDeadBearerRecovery", () => {
 				return taken;
 			},
 			lastModuleRestart: () => moduleRestartAt,
+			// The real gate refuses on a stream, on unknown stream state and on
+			// update work.
+			restartGate: async () =>
+				streaming ? { allowed: false, reason: "streaming" } : gate,
 			restartModemManager: async () => {
 				calls.push("restart ModemManager");
-				return true;
+				await onRestart?.();
+				return restartResult;
 			},
+			nmStateReason: async () => nmReason,
+			identity: () => identityTag,
 			broadcast: (ids) => {
 				broadcasts.push([...ids]);
 			},
@@ -653,7 +842,11 @@ describe("runDeadBearerRecovery", () => {
 
 	const eth = () =>
 		record({ iface: "eth0", kind: "ethernet", state: "up" }, wall);
-	const dead = () => record({ state: "down" }, wall);
+	const dead = () =>
+		record(
+			{ state: "down", probes: { successes: 0, failures: deadFailures } },
+			wall,
+		);
 	const tunDead = () =>
 		record({ iface: "clat7", kind: "other", state: "down" }, wall);
 	const tunUp = () =>
@@ -665,9 +858,15 @@ describe("runDeadBearerRecovery", () => {
 		while (now < until) {
 			now += 15_000;
 			wall += 15_000;
+			// Three more failed rounds, at one every 5 s.
+			if (health?.state === "down" && !healthFrozen) deadFailures += 3;
 			if (health && !healthFrozen)
 				health =
-					health.state === "down" ? dead() : record({ state: "up" }, wall);
+					health.state !== "down"
+						? record({ state: "up" }, wall)
+						: health.reason === "definitive_loss"
+							? { ...health, staleAt: wall + 15_000 }
+							: dead();
 			if (tunHealth && !tunFrozen)
 				tunHealth = tunHealth.state === "down" ? tunDead() : tunUp();
 			others = others.map((other) => ({ ...other, staleAt: wall + 15_000 }));
@@ -709,6 +908,13 @@ describe("runDeadBearerRecovery", () => {
 		moduleRestartAt = undefined;
 		broadcasts = [];
 		onConnect = undefined;
+		deadFailures = DEAD_BEARER_MIN_FAILURES;
+		gate = { allowed: true };
+		restartResult = "restarted";
+		onRestart = undefined;
+		nmReason = "0";
+		identityTag = undefined;
+		stableKeys = { 2: KEY };
 		resetLinkTeardownPendingForTest();
 		for (const id of getModemIds()) removeModem(id);
 		setModem(2, modem());
@@ -1671,6 +1877,192 @@ describe("runDeadBearerRecovery", () => {
 			expect(calls.at(-1)).toBe("restart ModemManager");
 		});
 
+		test("ModemManager is not restarted while the disruptive-action gate refuses, and is once it allows", async () => {
+			await pollUntil(60_000);
+			gate = { allowed: false, reason: "update_in_progress" };
+			await pollUntil(300_000);
+			expect(calls).toEqual([`down ${UUID}`, `up ${UUID} 45`]);
+			expect(
+				runningDataPathCheck(KEY)?.modemManagerRestartedAt,
+			).toBeUndefined();
+
+			gate = { allowed: true };
+			const at = await pollUntil(330_000);
+			expect(calls.at(-1)).toBe("restart ModemManager");
+			expect(at).toEqual([315_000]);
+		});
+
+		test("a restart the reservation refuses at the last moment is no step and leaves no link marked", async () => {
+			restartResult = "refused";
+			await pollUntil(105_000);
+			expect(calls.at(-1)).toBe("restart ModemManager");
+			expect(
+				runningDataPathCheck(KEY)?.modemManagerRestartedAt,
+			).toBeUndefined();
+			expect(isLinkTeardownPending("wwan0")).toBe(false);
+			expect(dials.get(KEY)).toBe(60_000);
+
+			restartResult = "restarted";
+			await pollUntil(120_000);
+			expect(runningDataPathCheck(KEY)?.modemManagerRestartedAt).toBe(120_000);
+		});
+
+		test("the restart command's budget fits inside the hold a Stream Start waits for", () => {
+			expect(MODEM_MANAGER_RESTART_TIMEOUT_MS).toBeLessThan(
+				LINK_TEARDOWN_MAX_HOLD_MS,
+			);
+		});
+
+		test("during the restart a Start waits, and every modem link stays out of the bond until it reads settled", async () => {
+			setModem(3, { ...modem(), ifname: "wwan1" });
+			const seen: Record<string, unknown> = {};
+			onRestart = async () => {
+				seen.holder = currentLifecycleHolder();
+				seen.settled = linkTeardownSettled() === undefined;
+				seen.pending = [
+					isLinkTeardownPending("wwan0"),
+					isLinkTeardownPending("wwan1"),
+				];
+			};
+			await pollUntil(105_000);
+			expect(calls.at(-1)).toBe("restart ModemManager");
+			expect(seen).toEqual({
+				holder: "modem-transition",
+				settled: false,
+				pending: [true, true],
+			});
+			// The hold ended with the command; the links stay out of the bond.
+			expect(currentLifecycleHolder()).toBeUndefined();
+			expect(isLinkTeardownPending("wwan0")).toBe(true);
+			expect(isLinkTeardownPending("wwan1")).toBe(true);
+			// The next poll reads their devices settled.
+			await pollUntil(120_000);
+			expect(isLinkTeardownPending("wwan0")).toBe(false);
+			expect(isLinkTeardownPending("wwan1")).toBe(false);
+		});
+
+		test("a restart whose command did not finish keeps the links out of the bond too", async () => {
+			restartResult = "failed";
+			await pollUntil(105_000);
+			expect(isLinkTeardownPending("wwan0")).toBe(true);
+			// It counts as the check's step: it is not sent again.
+			expect(runningDataPathCheck(KEY)?.modemManagerRestartedAt).toBe(105_000);
+		});
+
+		test("a poll that began inside the bound takes no step after it", async () => {
+			// The check begins at the first poll, at 15 s.
+			const due = DATA_CHECK_BOUND_MS + 15_000;
+			setDeadBearerDepsForTest({
+				...deps(),
+				// The reads of the due poll take a second: past the bound.
+				nmState: async () => {
+					if (now === due) {
+						now += 1_000;
+						wall += 1_000;
+					}
+					return "100";
+				},
+			});
+			// Nothing may be done while the stream's traffic on the link is
+			// unknown. It ends with the outage's hold due exactly at the bound.
+			streaming = true;
+			await pollUntil(DATA_CHECK_BOUND_MS - 45_000);
+			streaming = false;
+			await pollUntil(due - 15_000);
+			expect(calls).toEqual([]);
+			expect(runningDataPathCheck(KEY)).toBeDefined();
+			now = due;
+			wall += 15_000;
+			deadFailures += 3;
+			health = dead();
+			others = [eth()];
+			await runDeadBearerRecovery();
+			expect(now).toBe(due + 1_000);
+			expect(calls).toEqual([]);
+		});
+
+		test("a ModemManager restart that came due inside the bound is not sent after it", async () => {
+			const due = DATA_CHECK_BOUND_MS + 15_000;
+			setDeadBearerDepsForTest({
+				...deps(),
+				nmState: async () => {
+					if (now === due) {
+						now += 1_000;
+						wall += 1_000;
+					}
+					return "100";
+				},
+			});
+			await pollUntil(60_000);
+			expect(calls).toEqual([`down ${UUID}`, `up ${UUID} 45`]);
+			// A stream holds the restart off until the last poll inside the bound.
+			streaming = true;
+			carrying = { wwan0: "not_carrying" };
+			await pollUntil(due - 15_000);
+			streaming = false;
+			now = due;
+			wall += 15_000;
+			deadFailures += 3;
+			health = dead();
+			others = [eth()];
+			await runDeadBearerRecovery();
+			expect(now).toBe(due + 1_000);
+			expect(calls).toEqual([`down ${UUID}`, `up ${UUID} 45`]);
+		});
+
+		test("a check ends at its bound although its modem is gone", async () => {
+			await pollUntil(15_000);
+			expect(runningDataPathCheck(KEY)).toBeDefined();
+			removeModem(2);
+			await pollUntil(DATA_CHECK_BOUND_MS + 15_000);
+			expect(runningDataPathCheck(KEY)).toBeDefined();
+			await pollUntil(DATA_CHECK_BOUND_MS + 30_000);
+			expect(runningDataPathCheck(KEY)).toBeUndefined();
+		});
+
+		test("a check that runs out with the data still dead says so as a warning", async () => {
+			const warn = spyOn(logger, "warn");
+			const info = spyOn(logger, "info");
+			try {
+				// A stream that leaves the link idle: the reconnect may run, the
+				// ModemManager restart never.
+				streaming = true;
+				carrying = { wwan0: "not_carrying" };
+				await pollUntil(DATA_CHECK_BOUND_MS + 30_000);
+				const ended = "modem data path check ended without an answer";
+				expect(warn.mock.calls.filter(([text]) => text === ended)).toEqual([
+					[ended, { stableKey: KEY, cause: "network-type", noData: true }],
+				]);
+				expect(info.mock.calls.filter(([text]) => text === ended)).toEqual([]);
+			} finally {
+				warn.mockRestore();
+				info.mockRestore();
+			}
+		});
+
+		test("another modem on the same port ends the check and gets none of its steps", async () => {
+			identityTag = "first";
+			await pollUntil(30_000);
+			expect(runningDataPathCheck(KEY)).toMatchObject({ identity: "first" });
+			expect(getModem(2)?.data_path_lost).toBe(true);
+			// Unplugged and replaced within the bound: a manual profile on a dead
+			// path, and nothing was changed on this modem.
+			identityTag = "second";
+			await pollUntil(3_600_000);
+			expect(runningDataPathCheck(KEY)).toBeUndefined();
+			expect(calls).toEqual([]);
+		});
+
+		test("a modem whose identity is not known yet keeps its check", async () => {
+			await pollUntil(30_000);
+			identityTag = "first";
+			await pollUntil(60_000);
+			expect(runningDataPathCheck(KEY)).toMatchObject({
+				identity: "first",
+				reconnectedAt: 60_000,
+			});
+		});
+
 		test("a check that never gets an answer ends at its bound", async () => {
 			// The path is dead but the stream's traffic on it stays unknown, so
 			// nothing may be done and nothing is known.
@@ -1741,6 +2133,17 @@ describe("runDeadBearerRecovery", () => {
 			});
 		});
 
+		test("a profile someone took down is not dialled back, although it autoconnects", async () => {
+			moduleRestartAt = 1_700_000_000_000;
+			nmState = "30";
+			mmState = "registered";
+			device = { state: "30", connection: undefined };
+			// NetworkManager: "Device disconnected by user or client".
+			nmReason = "39";
+			await pollUntil(DATA_CHECK_BOUND_MS + 30_000);
+			expect(calls).toEqual([]);
+		});
+
 		test("a modem with no data after it is reconnected whoever owns its profile", async () => {
 			moduleRestartAt = 1_700_000_000_000;
 			health = dead();
@@ -1790,24 +2193,143 @@ describe("runDeadBearerRecovery", () => {
 			expect(broadcasts).toEqual([[2]]);
 		});
 
-		test("without a check, a record that stays away ends it after the settle", async () => {
+		test("without a check, a session that reads down ends it after the settle", async () => {
 			health = dead();
 			await pollUntil(15_000);
 			health = undefined;
+			nmState = "30";
 			await pollUntil(30_000);
 			expect(getModem(2)?.data_path_lost).toBe(true);
 			await pollUntil(15_000 + DATA_CHECK_SETTLE_MS + 15_000);
 			expect(getModem(2)?.data_path_lost).toBe(false);
 		});
 
-		test("is taken back when ModemManager no longer lists the modem registered", async () => {
+		test("stays after a check that ended with no data, while the session reads up and no probe gets through", async () => {
+			autoconnect = "yes";
+			others = [eth()];
+			requests.set(KEY, "network-type");
+			health = dead();
+			await pollUntil(300_000);
+			expect(runningDataPathCheck(KEY)).toBeUndefined();
+			expect(getModem(2)?.data_path_lost).toBe(true);
+			// The record goes away, or comes back untested: still no evidence.
+			health = undefined;
+			await pollUntil(900_000);
+			expect(getModem(2)?.data_path_lost).toBe(true);
+			health = record(
+				{ state: "up", probes: { successes: 0, failures: 2 } },
+				wall,
+			);
+			healthFrozen = true;
+			now += 5_000;
+			await refreshDataPathLost();
+			expect(getModem(2)?.data_path_lost).toBe(true);
+			expect(broadcasts).toEqual([[2]]);
+		});
+
+		test("stays when ModemManager's state cannot be read or changes during the recovery", async () => {
 			requests.set(KEY, "network-type");
 			health = dead();
 			await pollUntil(15_000);
 			health = undefined;
+			mmState = undefined;
+			await pollUntil(30_000);
+			expect(getModem(2)?.data_path_lost).toBe(true);
 			mmState = "enabled";
+			await pollUntil(45_000);
+			expect(getModem(2)?.data_path_lost).toBe(true);
+		});
+
+		test("goes when the modem has no profile any more", async () => {
+			health = dead();
+			await pollUntil(15_000);
+			expect(getModem(2)?.data_path_lost).toBe(true);
+			const { config: _profile, ...bare } = getModem(2) as Modem;
+			setModem(2, bare);
 			await pollUntil(30_000);
 			expect(getModem(2)?.data_path_lost).toBe(false);
+			expect(broadcasts).toEqual([[2], [2]]);
+		});
+
+		test("stays on an inhibited modem until it can be read again", async () => {
+			health = dead();
+			await pollUntil(15_000);
+			setModem(2, { ...(getModem(2) as Modem), inhibit: true });
+			await pollUntil(60_000);
+			expect(getModem(2)?.data_path_lost).toBe(true);
+		});
+
+		test("follows the modem to its new id before the roster is published", async () => {
+			health = dead();
+			await pollUntil(15_000);
+			// ModemManager restarted: the same modem, on the same port, as id 5.
+			removeModem(2);
+			setModem(5, modem());
+			setModem(6, { ...modem(), ifname: "wwan1" });
+			stableKeys = { 5: KEY, 6: `${KEY}.2` };
+			expect(getModem(5)?.data_path_lost).toBeUndefined();
+
+			carryDataPathLost();
+
+			expect(getModem(5)?.data_path_lost).toBe(true);
+			// A modem whose path was never lost is not touched.
+			expect("data_path_lost" in (getModem(6) as Modem)).toBe(false);
+		});
+
+		test("does not pass to another modem plugged into the same port", async () => {
+			identityTag = "first";
+			health = dead();
+			await pollUntil(15_000);
+			expect(getModem(2)?.data_path_lost).toBe(true);
+			removeModem(2);
+			setModem(5, modem());
+			stableKeys = { 5: KEY };
+			identityTag = "second";
+
+			carryDataPathLost();
+
+			expect("data_path_lost" in (getModem(5) as Modem)).toBe(false);
+		});
+
+		test("a session that reads up without an address says so on its second sight", async () => {
+			setModem(2, {
+				...modem(),
+				status: {
+					connection: "connected",
+					network_type: "4g",
+					signal: 60,
+					roaming: false,
+				},
+			});
+			health = record(
+				{
+					state: "down",
+					reason: "definitive_loss",
+					probes: { successes: 0, failures: 0 },
+				},
+				wall,
+			);
+			// NetworkManager can read activated a moment before health has seen
+			// the new address, so one sight is not enough.
+			await pollUntil(15_000);
+			expect(getModem(2)?.data_path_lost).toBeUndefined();
+			await pollUntil(30_000);
+			expect(getModem(2)?.data_path_lost).toBe(true);
+			expect(broadcasts).toEqual([[2]]);
+		});
+
+		test("a modem that is simply offline has no address either, and is not read for it", async () => {
+			health = record(
+				{
+					state: "down",
+					reason: "definitive_loss",
+					probes: { successes: 0, failures: 0 },
+				},
+				wall,
+			);
+			await pollUntil(60_000);
+			expect(ownerReads).toBe(0);
+			expect(getModem(2)?.data_path_lost).toBeUndefined();
 		});
 
 		test("is not claimed while the bearer is not activated or the modem not registered", async () => {

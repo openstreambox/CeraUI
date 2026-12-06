@@ -315,6 +315,9 @@ export function createFiveGRollbackHandler(deps: FiveGApplyDeps = activeDeps) {
 			const { wrote, readback } = await withNetworkModeWrite(() =>
 				writeModes(id, modes, deps),
 			);
+			// A restore is the same allowed-modes write as the change it undoes,
+			// so the data session after it is checked the same way.
+			if (wrote) requestDataPathCheck(stableKey, "network-type");
 			if (!wrote || readback === undefined) return "failed";
 
 			// The restore is proven exactly as the change was: by comparing the

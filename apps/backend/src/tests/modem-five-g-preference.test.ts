@@ -601,6 +601,25 @@ describe("restoration", () => {
 		expect(writes).toEqual([{ allowed: "5g|4g|3g|2g", preferred: "5g" }]);
 	});
 
+	test("a restore that wrote the radio asks for a data-path check, like the change it undoes", async () => {
+		const restore = (wrote: boolean) =>
+			createFiveGRollbackHandler({
+				setNetworkTypes: () => Promise.resolve(wrote),
+				readRadioModes: () =>
+					Promise.resolve({
+						supported: [],
+						current: { allowed: "5g|4g|3g|2g", preferred: "5g" },
+					}),
+				broadcast: () => undefined,
+			}).rollback(KEY, { allowed: "5g|4g|3g|2g", preferred: "5g" });
+
+		expect(await restore(true)).toBe("restored");
+		expect([...takeDataPathCheckRequests()]).toEqual([[KEY, "network-type"]]);
+		// A write the modem refused changed nothing, so there is nothing to check.
+		expect(await restore(false)).toBe("failed");
+		expect([...takeDataPathCheckRequests()]).toEqual([]);
+	});
+
 	test("A RADIO THAT CAME BACK ON THE SIBLING POSTURE IS NOT RESTORED", async () => {
 		// `prefer-5g` and `prefer-4g` share an allowed set, so an allowed-only
 		// comparison would call this a successful restore of the other posture.
