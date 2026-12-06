@@ -232,12 +232,12 @@ const framesVerdict = $derived.by(() => {
 	return m["settings.deviceHealth.encoder.framesUnknown"]();
 });
 
-// On a device that says it is not streaming, with nothing encoding and no frame
-// verdict, "no frame telemetry" repeats the condition it sits beside and wraps
-// the compact line in the longer locales. Until the device has said so, or while
-// it streams without reporting its encode, the verdict stays.
+// Once the device has reported an idle stream on this connection, with nothing
+// encoding and no frame verdict, "no frame telemetry" repeats the condition it
+// sits beside and wraps the compact line in the longer locales. Until then, and
+// while it streams without reporting its encode, the verdict stays.
 const framesVerdictAddsNothing = $derived(
-	getStatus()?.is_streaming === false &&
+	getStatus(true)?.stream_lifecycle === 'idle' &&
 		(activeEncode === undefined || activeEncode === null) &&
 		(rollup?.frames.advancing ?? null) === null,
 );

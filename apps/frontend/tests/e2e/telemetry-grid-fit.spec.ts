@@ -124,34 +124,42 @@ test.describe("dense telemetry readouts fit their card @desktop-only", () => {
 			if (Math.min(...shown.fonts) < 12) problems.push(`${locale} engine build chip is ${Math.min(...shown.fonts)} px, below 12 px`);
 
 			// The 1024x600 kiosk keeps its compact strip on one screen: nothing scrolls.
-			await page.setViewportSize({ width: 1024, height: 600 });
-			for (const readout of readouts) {
-				for (const grid of readout.grids(dialog)) {
-					problems.push(...gridFitProblems(`${locale} ${readout.name} on the 1024x600 kiosk`, await readGridFit(grid, dialog), { minFontPx: 12 }));
-				}
-			}
 			// Its tallest reading is a board that reports media blocks. The kiosk shows the
 			// video encoder and decoder and leaves the other blocks to Media details. A
-			// reading goes stale within seconds, which adds a label, so each try sends a
-			// fresh one and reads the blocks and the scroll height in the same pass. The
-			// dialog widens for the first reading with blocks; a pass counts once it is done.
+			// reading goes stale within seconds, which adds a label, so each pass sends a
+			// fresh one and reads the blocks and the scroll height together. The dialog
+			// widens for the first reading with blocks; a pass counts once that is done.
+			await page.setViewportSize({ width: 1024, height: 600 });
 			const measure = async () => {
 				socket?.send(JSON.stringify({ "encoder-load": encoderLoadSchema.parse({ ...mockIslandLoadAt(Date.now()), simulated: false }) }));
 				return dialog.getByTestId("device-health").evaluate((el) => {
 					const hint = el.querySelector<HTMLElement>('[data-testid="media-load-hint"]');
 					const scroller = el.closest<HTMLElement>(".overflow-y-auto");
 					return {
-						fresh: hint?.dataset.coreCount === "8" && hint.dataset.stale === "false",
-						settled: el.closest('[role="dialog"]')?.getAnimations().length === 0,
+						atRest: hint?.dataset.coreCount === "8" && hint.dataset.stale === "false" && el.closest('[role="dialog"]')?.getAnimations().length === 0,
 						blocks: [...el.querySelectorAll<HTMLElement>('[data-testid="media-load-group"]')].filter((group) => group.getClientRects().length > 0).map((group) => group.dataset.block).join(),
 						scrollHeight: scroller?.scrollHeight ?? Number.POSITIVE_INFINITY,
 						clientHeight: scroller?.clientHeight ?? 0,
 					};
 				});
 			};
-			await expect.poll(async () => measure().then((pass) => pass.fresh && pass.settled)).toBe(true);
-			const kiosk = await measure();
-			if (!kiosk.fresh || !kiosk.settled) problems.push(`${locale} Device Health was not at rest with a fresh reading when it was measured`);
+			const measureAtRest = async () => {
+				let pass = await measure();
+				await expect
+					.poll(async () => {
+						pass = await measure();
+						return pass.atRest;
+					})
+					.toBe(true);
+				return pass;
+			};
+			await measureAtRest();
+			for (const readout of readouts) {
+				for (const grid of readout.grids(dialog)) {
+					problems.push(...gridFitProblems(`${locale} ${readout.name} on the 1024x600 kiosk`, await readGridFit(grid, dialog), { minFontPx: 12 }));
+				}
+			}
+			const kiosk = await measureAtRest();
 			if (kiosk.blocks !== "rkvenc,rkvdec") problems.push(`${locale} Device Health shows the blocks ${kiosk.blocks} on the 1024x600 kiosk`);
 			if (kiosk.scrollHeight > kiosk.clientHeight + 1) problems.push(`${locale} Device Health scrolls on the 1024x600 kiosk: ${JSON.stringify(kiosk)}`);
 			// A short phone scrolls its sheet and keeps every block.
