@@ -292,6 +292,27 @@ describe("getActiveEncodeLiveness cache", () => {
 		expect(absentSince()).toBe(31_000);
 	});
 
+	test("a status that names another leg ends the run even without the frame counter", () => {
+		const { frames_emitted: _counter, ...noCounter } = audioOnly;
+
+		ingestLivenessForTest(statusEvent(audioOnly), 1000);
+		// Without the counter and with the camera still on air: nothing changes.
+		ingestLivenessForTest(statusEvent(noCounter), 2000);
+		expect(absentSince()).toBe(1000);
+
+		// Without the counter, but the engine says the test pattern is on air.
+		ingestLivenessForTest(
+			statusEvent({ ...noCounter, active_input: "a" }),
+			3000,
+		);
+		expect(absentSince()).toBeUndefined();
+
+		// The camera's time to come up counts from the next status that has it
+		// on air, not from before the cut.
+		ingestLivenessForTest(statusEvent(audioOnly), 20_000);
+		expect(absentSince()).toBe(20_000);
+	});
+
 	test("a status that does not say a network leg is on air never starts such a run", () => {
 		const { active_input: _leg, ...noActiveInput } = audioOnly;
 		const { switch_targets: _legs, ...noLegs } = audioOnly;
