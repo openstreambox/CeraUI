@@ -3,10 +3,11 @@
 
   The live bond's carrier rule (`streamloop/srtla-ip-preparation.ts`) counts a
   link as a backup for a Wi-Fi radio that lost its access point only when the
-  sender's telemetry shows it carrying. Telemetry is keyed by interface, so
-  right after an address change the interface's `carrying` can still describe
-  the socket for the old address. This record says since when each `iface ip`
-  row has been in every IP list that reached the sender.
+  sender reports that link registered. A report describes the sockets the
+  sender held when it was made, so right after a link returns to the list it
+  can still describe the socket the link had before it left. This record says
+  since when each `iface ip` row has been in every IP list that reached the
+  sender.
 
   It is stamped in the writer's own settlement (`publishSrtlaBond`'s
   `onSettled`), so it follows publication order for every caller and for the

@@ -7,7 +7,8 @@
  * guarantees live in the wiring: it judges the final list, after the
  * receiver's subnet selection and the carrier marks; a launch, a restoration
  * and the ingest forwarder's refresh ignore it; and a link is let go only on
- * the sender's own delivery evidence, never on transmit progress.
+ * the sender's own delivery evidence, never on transmit progress or on
+ * registration alone.
  */
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import type { SenderStats } from "@ceraui/srtla-send/control";
@@ -44,6 +45,7 @@ import {
 	resetBondRowAgesForTest,
 	setBondRowClockForTest,
 } from "../modules/streaming/bond-row-age.ts";
+import type { SenderLinkReport } from "../modules/streaming/sender-link-report.ts";
 import {
 	genSrtlaBondEntries,
 	genSrtlaBondEntriesForLocalIpAddress,
@@ -115,6 +117,18 @@ function report(
 	} as SenderStats);
 }
 
+/** The sender's link report as the carrier rule reads it: all registered. */
+const registeredEverywhere = (): SenderLinkReport => ({
+	receivedAt: SURVIVOR_ROW_AGE_MS,
+	links: ALL.map((link) => ({
+		iface: link.name,
+		ip: link.ip,
+		connected: true,
+		timedOut: false,
+		stallGated: false,
+	})),
+});
+
 /** What `purpose` would hand the sender for `receiver`, as interface names. */
 async function published(
 	receiver = RECEIVER,
@@ -129,8 +143,8 @@ async function published(
 			localList: genSrtlaBondEntriesForLocalIpAddress,
 			bondedList: genSrtlaBondEntries,
 			writerSettled: () => true,
-			// Transmit progress on every link: the carrier rule's evidence.
-			carryingIfaces: () => new Set(ALL.map((link) => link.name)),
+			// Every link registered with the receiver: the carrier rule's evidence.
+			senderLinks: registeredEverywhere,
 			now: () => SURVIVOR_ROW_AGE_MS,
 			writeList: async (entries) => {
 				written = entries;
@@ -210,7 +224,8 @@ describe("G19: a roaming-move mark on the published bond", () => {
 	});
 
 	test("a blackholed backup that still transmits lets nothing go", async () => {
-		// Both others transmit (the carrier rule's `carrying`), none is ACKed.
+		// Both others transmit and are registered (the carrier rule's evidence),
+		// none is ACKed.
 		report({ wlan0: { ack: 50 }, wlan1: { ack: 4_000 }, wwan0: {} });
 		setRoamingMoveMark("wlan0", { ifindex: 3 });
 		expect(await published()).toEqual(["wlan0", "wlan1", "wwan0"]);
@@ -276,7 +291,7 @@ describe("G19: a roaming-move mark on the published bond", () => {
 				localList: genSrtlaBondEntriesForLocalIpAddress,
 				bondedList: genSrtlaBondEntries,
 				writerSettled: () => true,
-				carryingIfaces: () => new Set(ALL.map((link) => link.name)),
+				senderLinks: registeredEverywhere,
 				now: () => SURVIVOR_ROW_AGE_MS,
 				writeList: async (entries, current) => {
 					expect(entries.map((entry) => entry.iface).sort()).toEqual([
