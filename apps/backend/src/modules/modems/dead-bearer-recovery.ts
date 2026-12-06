@@ -90,17 +90,22 @@
   quirk refused the first call there. The steps are bounded and logged:
 
   - one reconnect, as above;
-  - if the path is still dead a hold later, one ModemManager restart, never
-    while a stream runs or is being started (it takes every modem's link
-    down for a few seconds). On that FM350 a NetworkManager `up` gave the
-    modem a new address and still no data; only a ModemManager restart did;
+  - if the path is still dead a hold after that reconnect, one ModemManager
+    restart, never while a stream runs or is being started (it takes every
+    modem's link down for a few seconds). On that FM350 ModemManager could
+    not take the session down (the modem no longer knew the context), kept
+    it listed as connected and handed NetworkManager the same dead session
+    again; only a ModemManager restart brought data back;
   - then the check ends: it passes when the link reads `up` on fresh
     evidence at least DATA_CHECK_SETTLE_MS after its last step, and fails
     with a warning when the path is still dead after both steps.
 
   Independently of any check, a modem whose bearer reads connected while its
   probes have failed (and no stream traffic says otherwise) is marked
-  `data_path_lost`, so its row says "No data" instead of "Connected".
+  `data_path_lost`, so its row says "No data" instead of "Connected". Once
+  set, only data that flows or a modem ModemManager no longer lists as
+  registered takes it back (`dataPathStillLost`): a reconnect removes the
+  interface's health record for some seconds, which is no sign of data.
 */
 
 import { logger } from "../../helpers/logger.ts";
@@ -206,6 +211,16 @@ function lastCheckStep(check: DataPathCheck): number {
 	);
 }
 
+/** When the check last stepped; undefined before its first step. */
+function lastStepOf(check: DataPathCheck): number | undefined {
+	if (
+		check.reconnectedAt === undefined &&
+		check.modemManagerRestartedAt === undefined
+	)
+		return undefined;
+	return lastCheckStep(check);
+}
+
 export interface DeadBearerMemory {
 	/** Reconnects since the link last read `up` for DEAD_BEARER_STABLE_MS. */
 	readonly reconnects: number;
@@ -305,6 +320,25 @@ export function dataPathLost(input: DeadBearerInput): boolean {
 	);
 }
 
+/**
+ * Pure: a row that read "No data" at `seenAt` keeps saying so on a sample
+ * that no longer proves it. Only data that flows, or a modem ModemManager no
+ * longer lists as registered (the row then shows that state itself), takes it
+ * back. A reconnect swaps the interface and its health record with it, and
+ * ModemManager can go on reading connected throughout: the missing record is
+ * no evidence that data flows. Under a check the state stands until the check
+ * ends; otherwise for the time health needs to judge the path again.
+ */
+export function dataPathStillLost(
+	input: DeadBearerInput,
+	seenAt: number,
+): boolean {
+	if (input.record?.state === "up" && input.recordFresh !== false) return false;
+	if (input.nativeAnswers || input.stream === "carrying") return false;
+	if (!modemRegistered(input.mmState)) return false;
+	return input.check !== undefined || input.now - seenAt < DATA_CHECK_SETTLE_MS;
+}
+
 function without(
 	memory: DeadBearerMemory,
 	key: "downSince" | "upSince",
@@ -383,9 +417,16 @@ export function decideDeadBearer(input: DeadBearerInput): DeadBearerDecision {
 	if (!modemRegistered(input.mmState)) return none("modem not registered");
 	// A stream admitted since the outage began (one that came and went between
 	// two polls included) makes the time before it no evidence about the link.
-	if (memory.downSince !== undefined && memory.cycle !== input.streamCycle)
+	let heldAgain = false;
+	if (memory.downSince !== undefined && memory.cycle !== input.streamCycle) {
 		memory = restartOutageHold(memory);
-	const downSince = memory.downSince ?? now;
+		heldAgain = memory.downSince === undefined;
+	}
+	// The outage seen again after a check's step began no later than that
+	// step, so its hold counts from there and not from the poll that happened
+	// to see it.
+	const stepAt = check === undefined ? undefined : lastStepOf(check);
+	const downSince = memory.downSince ?? (heldAgain ? now : (stepAt ?? now));
 	memory = { ...memory, downSince, cycle: input.streamCycle };
 	const hold =
 		check !== undefined || input.otherUplinkUp
@@ -428,7 +469,8 @@ function decideCheckStep(
 		check.cause === "network-type"
 			? "a network type change"
 			: "a module restart";
-	// Each step starts a fresh hold: the outage must be seen again after it.
+	// Each step starts a fresh hold from its own time: the outage must be
+	// seen again after it.
 	const stepped: DeadBearerMemory = {
 		reconnects: memory.reconnects + 1,
 		lastReconnect: now,
@@ -602,6 +644,8 @@ const memories = new Map<string, DeadBearerMemory>();
 const checks = new Map<string, DataPathCheck>();
 /** The module restart each modem's last check was armed for. */
 const restartsSeen = new Map<string, number>();
+/** When each modem's path last read lost on the evidence, monotonic. */
+const lostSeen = new Map<string, number>();
 
 /** The data-path check running for this modem, if any. */
 export function runningDataPathCheck(
@@ -617,6 +661,7 @@ export function setDeadBearerDepsForTest(
 	memories.clear();
 	checks.clear();
 	restartsSeen.clear();
+	lostSeen.clear();
 	pendingSeeded = false;
 	teardownsInFlight.clear();
 	unsettledTeardowns.clear();
@@ -695,9 +740,9 @@ async function readInput(
 		...(check !== undefined ? { check } : {}),
 	};
 	const { record } = base;
-	// Only a path that health calls down, or one under a check, needs the
-	// owner reads.
-	if (!downOnProbes(record) && check === undefined)
+	// Only a path that health calls down, one under a check, or one whose row
+	// reads "No data" needs the owner reads.
+	if (!downOnProbes(record) && check === undefined && !lostSeen.has(key))
 		return {
 			uuid,
 			iface,
@@ -747,15 +792,26 @@ function endCheck(
 }
 
 /** Keep the row's "No data" state in line with the evidence; true on a change. */
-function noteDataPathLost(id: ModemId, lost: boolean): boolean {
+function noteDataPathLost(
+	id: ModemId,
+	key: string,
+	input: DeadBearerInput,
+): boolean {
 	const modem = getModem(id);
 	if (modem === undefined) return false;
+	let lost = dataPathLost(input);
+	if (lost) lostSeen.set(key, input.now);
+	else {
+		const seenAt = lostSeen.get(key);
+		lost = seenAt !== undefined && dataPathStillLost(input, seenAt);
+		if (!lost) lostSeen.delete(key);
+	}
 	if (lost === (modem.data_path_lost === true)) return false;
 	// `false`, not absent, once it was set: a status-only frame has to carry
 	// the cleared reason.
 	setModem(id, { ...modem, data_path_lost: lost });
 	if (lost)
-		logger.warn("modem bearer reads connected but carries no data", {
+		logger.warn("modem reads connected but carries no data", {
 			id,
 			iface: modem.ifname,
 		});
@@ -778,10 +834,9 @@ export async function refreshDataPathLost(): Promise<void> {
 				id,
 				key,
 				memories.get(key) ?? { reconnects: 0 },
-				undefined,
+				checks.get(key),
 			);
-			if (read && noteDataPathLost(id, dataPathLost(read.input)))
-				changed.push(id);
+			if (read && noteDataPathLost(id, key, read.input)) changed.push(id);
 		} catch (error) {
 			logger.warn("data session check did not complete", {
 				id,
@@ -1061,7 +1116,7 @@ export async function runDeadBearerRecovery(
 			const before = memories.get(key) ?? { reconnects: 0 };
 			const first = await readInput(id, key, before, check);
 			if (!first) continue;
-			if (noteDataPathLost(id, dataPathLost(first.input))) lostChanged.push(id);
+			if (noteDataPathLost(id, key, first.input)) lostChanged.push(id);
 			const decision = decideDeadBearer(first.input);
 			if (check !== undefined && decision.verdict !== undefined)
 				endCheck(id, key, check, decision.verdict, decision.reason);
