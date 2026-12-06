@@ -584,6 +584,7 @@ function hotspotRadio(
 ): Record<string, unknown> {
 	return {
 		ifname: "wlan1",
+		incarnation: "truth-live-A",
 		conn: "hotspot-uuid",
 		hw: "Realtek RTL8852BE",
 		saved: {},

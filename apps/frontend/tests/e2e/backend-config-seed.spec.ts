@@ -24,6 +24,9 @@ test('configuration bootstrap keeps the shared seed complete during publication'
 		path.resolve(sandboxFrontend, '../../scripts/ci/visual-pr.mjs'),
 	);
 	fs.symlinkSync(path.join(frontend, 'node_modules'), path.join(sandboxFrontend, 'node_modules'), 'dir');
+	const backend = path.resolve(frontend, '../backend');
+	fs.mkdirSync(path.join(sandboxBackend, 'src'), { recursive: true });
+	fs.symlinkSync(path.join(backend, 'src/helpers'), path.join(sandboxBackend, 'src/helpers'), 'dir');
 	const configPath = path.join(sandboxBackend, 'config.json');
 	const configModule = path.join(sandboxFrontend, 'playwright.config.ts');
 	fs.writeFileSync(configPath, JSON.stringify({ existing: 'local configuration' }));
