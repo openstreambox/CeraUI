@@ -647,7 +647,16 @@ up to `auto_reconnect_max_s` (default 120 s; `auto_reconnect: false` turns it of
 on expiry, or at once for a restart that failed for another reason while links are up,
 the persistent `connection_restart_failed` notice offers "Keep trying"
 (`streaming.keepReconnecting`, another full window that runs even with the setting off
-and rearms restoration) and stream restoration is disarmed. Each attempt's Start checks
+and rearms restoration) and stream restoration is disarmed. When the stream reads the
+network input (pipeline `rtmp` or `srt`) and nothing publishes to it, the window ends
+as `no_input` and names that input, not the links. `network-input-recovery.ts`
+watches the gateway's journal for the publisher (`network/ingest-publisher.ts`, one
+bounded `journalctl` per second, only while such a stream is stalled or a window is
+open) and acts once per return of the publisher: a supervised connection restart of a
+session whose frames stand still (the engine does not read a returning publisher on
+its own), an immediate attempt in a running window, or a new automatic window after a
+`no_input` end, unless `auto_reconnect` is off. It never touches a stream from another
+source or one whose frames advance. Each attempt's Start checks
 for an operator Stop after its last await, so a Stop is never overtaken. A restart after every link was lost bypasses the five-minute stale-address
 cooldown. A restart whose Stop did not complete leaves that notice saying so. An
 operator Stop during the restart or the window leaves none, nor does an attempt whose

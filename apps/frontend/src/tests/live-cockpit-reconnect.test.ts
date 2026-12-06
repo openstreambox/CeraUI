@@ -195,4 +195,35 @@ describe("LiveCockpit while the stream reconnects after every link was lost", ()
 			expect(keepCalls).toEqual([{ token: "window-2" }]);
 		},
 	);
+
+	it.each([
+		["rtmp", "RTMP"],
+		["srt", "SRT"],
+	] as const)(
+		"after the window ran out with nothing on the %s input, names that input, not the links",
+		async (input, label) => {
+			const { getByTestId } = render(LiveCockpit, {
+				props: props({
+					restarting: true,
+					reconnect: {
+						state: "expired",
+						reason: "no_input",
+						input,
+						token: "window-3",
+					},
+				}),
+			});
+			const band = getByTestId("live-reconnect-banner");
+			expect(band.textContent).toContain(
+				`Couldn't reconnect: no video is arriving on the ${label} input.`,
+			);
+			expect(band.textContent).not.toContain("links that are up");
+			expect(band.textContent).toContain(
+				m["live.reconnectExpiredNoInputBody"](),
+			);
+			expect(band.textContent).not.toContain(m["live.reconnectExpiredBody"]());
+			await fireEvent.click(getByTestId("live-reconnect-keep-trying"));
+			expect(keepCalls).toEqual([{ token: "window-3" }]);
+		},
+	);
 });

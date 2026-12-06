@@ -1072,6 +1072,7 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	["network change safety: reconcile at start failed: ", ""],
 	["network change safety: reconcile at start: ", ""],
 	["network change safety: tick failed: ", ""],
+	["network input recovery"],
 	["network-ingest: mediamtx.yml read failed"],
 	["network-ingest: refresh degraded"],
 	["new gsm profile left without its APN record"],
