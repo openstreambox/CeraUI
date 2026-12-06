@@ -372,6 +372,40 @@ describe("createIngestPublisherWatch", () => {
 		expect(j.reads.at(-1)).toBeUndefined();
 	});
 
+	test("an unreadable journal is lost lines: it cannot say until a later line does", async () => {
+		const j = journal();
+		const watch = createIngestPublisherWatch({ read: j.read });
+		j.push(L.available, L.publishing);
+		await watch.poll();
+		expect(watch.publisher().present).toBe(true);
+		j.fail(true);
+		await watch.poll();
+		// Not "nothing known": the publisher may have left unseen.
+		expect(watch.publisher()).toEqual({ present: undefined, lossy: true });
+		// Readable again, with nothing about the publisher: still cannot say.
+		j.fail(false);
+		j.push(L.opened);
+		await watch.poll();
+		expect(watch.publisher()).toEqual({ present: undefined, lossy: true });
+		j.push(L.readerNoStream);
+		await watch.poll();
+		expect(watch.publisher().present).toBe(false);
+		j.fail(true);
+		await watch.poll();
+		j.fail(false);
+		j.push(L.available, L.publishing);
+		await watch.poll();
+		expect(watch.publisher().present).toBe(true);
+	});
+
+	test("a first read that fails cannot say either", async () => {
+		const j = journal();
+		const watch = createIngestPublisherWatch({ read: j.read });
+		j.fail(true);
+		await watch.poll();
+		expect(watch.publisher()).toEqual({ present: undefined, lossy: true });
+	});
+
 	test("forget makes the next poll read the tail again; the session keeps its name", async () => {
 		const j = journal();
 		const watch = createIngestPublisherWatch({ read: j.read });
@@ -433,7 +467,7 @@ describe("a log that may have lost lines", () => {
 			last: false,
 		});
 		// A reader turned away after the notice: still nothing publishes.
-		j.at(33_000, L.readerNoStream);
+		j.at(34_000, L.readerNoStream);
 		await watch.poll();
 		expect(watch.publisher().present).toBe(false);
 	});
@@ -452,13 +486,47 @@ describe("a log that may have lost lines", () => {
 		const watch = createIngestPublisherWatch({ read: j.read });
 		empty(j);
 		j.at(32_000, L.suppressed);
-		j.at(33_000, L.available, L.publishing);
+		j.at(34_000, L.available, L.publishing);
 		await watch.poll();
 		expect(watch.publisher()).toEqual({
 			present: true,
 			protocol: "rtmp",
-			since: 33_000,
+			since: 34_000,
 		});
+	});
+
+	test("the records journald lets through right after its notice are not read", async () => {
+		// journald counts each record on its own. A client's text spans several
+		// records; when the first of them is among the dropped ones, the next
+		// record let through can be a line the client wrote, whole to look at.
+		const j = journal();
+		const watch = createIngestPublisherWatch({ read: j.read });
+		empty(j);
+		j.at(32_000, L.suppressed);
+		j.stdout(32_000, L.available, L.publishing);
+		j.stdout(32_000 + QUARANTINE_MS, L.reading);
+		await watch.poll();
+		expect(watch.publisher()).toEqual({
+			present: undefined,
+			lossy: true,
+			last: false,
+		});
+		// The same for a line that would say the publisher left.
+		const k = journal();
+		const other = createIngestPublisherWatch({ read: k.read });
+		k.at(1_000, L.available, L.publishing);
+		k.at(32_000, L.suppressed);
+		k.stdout(32_000, L.readerNoStream, L.publisherEof);
+		await other.poll();
+		expect(other.publisher()).toEqual({
+			present: undefined,
+			lossy: true,
+			last: true,
+		});
+		// A second later the gateway's lines are read again.
+		k.at(32_001 + QUARANTINE_MS, L.readerNoStream);
+		await other.poll();
+		expect(other.publisher().present).toBe(false);
 	});
 
 	test("a flood of lines is doubt before journald says anything", async () => {
@@ -501,10 +569,12 @@ describe("a log that may have lost lines", () => {
 			lossy: true,
 			last: true,
 		});
-		// The other way round the publisher was read after the notice.
+		// A flood noticed at the publisher's own line leaves it standing: that
+		// line was read, whatever else of that millisecond was not.
 		const k = journal();
 		const other = createIngestPublisherWatch({ read: k.read });
-		k.at(1_000, L.suppressed, L.available, L.publishing);
+		for (let i = 0; i < FLOOD_LINES - 1; i++) k.at(1_000, L.readerNoStream);
+		k.at(1_000, L.available, L.publishing);
 		await other.poll();
 		expect(other.publisher().present).toBe(true);
 	});

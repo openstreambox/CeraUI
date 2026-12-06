@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
 
-import type { IngestPublisher } from "../modules/network/ingest-publisher.ts";
+import {
+	createIngestPublisherWatch,
+	type IngestPublisher,
+} from "../modules/network/ingest-publisher.ts";
 import {
 	createNetworkInputRecovery,
 	GONE_CONFIRM_MS,
@@ -11,9 +14,11 @@ import {
 	STALL_CONFIRM_MS,
 	savedLaunchesRunning,
 } from "../modules/streaming/network-input-recovery.ts";
-import type {
-	InputReturnResult,
-	NetworkInputKind,
+import {
+	createStreamReconnect,
+	EDGE_SPACING_MS,
+	type InputReturnResult,
+	type NetworkInputKind,
 } from "../modules/streaming/stream-reconnect.ts";
 
 type Asked = "restarting" | "held" | "not_current";
@@ -609,5 +614,142 @@ describe("emptyNow", () => {
 		expect(await f.recovery.emptyNow("rtmp")).toBe(false);
 		f.state.publisher = { present: true, since: f.wall() };
 		expect(await f.recovery.emptyNow("rtmp")).toBe(false);
+	});
+});
+
+describe("the watch, the recovery and the window together", () => {
+	const PUBLISHING =
+		"2026/12/06 15:17:50 INF [path publish/live] stream is available and online, 2 tracks (H264, MPEG-4 Audio)";
+
+	/** The real watch on a journal the test controls, under the real window. */
+	function together() {
+		let now = 0;
+		let unreadable = false;
+		let cursors = 0;
+		let lines: string[] = [];
+		const launches: number[] = [];
+		const timers: { at: number; live: boolean; run: () => void }[] = [];
+		const noop = () => {};
+		const watch = createIngestPublisherWatch({
+			read: async () => {
+				if (unreadable) throw new Error("journal unavailable");
+				const out = lines.map((message) => ({
+					at: 1_000 + now,
+					cursor: `c${++cursors}`,
+					stdout: true,
+					message,
+				}));
+				lines = [];
+				return out;
+			},
+		});
+		const recovery = createNetworkInputRecovery({
+			now: () => now,
+			wall: () => now,
+			runningInput: () => undefined,
+			onAirLeg: () => undefined,
+			isStreaming: () => false,
+			generation: () => undefined,
+			framesAdvancing: () => null,
+			automatic: () => true,
+			savedIsRunning: () => true,
+			windowInput: () => undefined,
+			watch,
+			restart: () => "held",
+			stop: () => "held",
+			inputReturned: () => "ignored",
+			windowChanged: noop,
+			log: noop,
+		});
+		const reconnect = createStreamReconnect({
+			now: () => now,
+			schedule: (run, ms) => {
+				const timer = { at: now + ms, live: true, run };
+				timers.push(timer);
+				return () => {
+					timer.live = false;
+				};
+			},
+			settings: () => ({ enabled: true, maxMs: 120_000 }),
+			token: () => "tok",
+			linkSources: () => ["192.0.2.2"],
+			networkInput: () => "rtmp",
+			publisherAway: recovery.publisherAway,
+			inputLikelyEmpty: recovery.publisherLikelyAway,
+			onLinkChange: () => noop,
+			onOperatorStop: () => noop,
+			isStreaming: () => false,
+			beginRestart: () => noop,
+			start: async () => {
+				launches.push(now);
+				return { result: "failed" };
+			},
+			publish: noop,
+			announceReconnected: noop,
+			announceExpired: noop,
+			clearExpired: noop,
+			disarmRestoration: noop,
+			rearmRestoration: noop,
+			log: noop,
+		});
+		return {
+			launches,
+			recovery,
+			reconnect,
+			log: (...messages: string[]) => {
+				lines.push(...messages);
+			},
+			setUnreadable: (on: boolean) => {
+				unreadable = on;
+			},
+			advance: async (ms: number) => {
+				const until = now + ms;
+				for (;;) {
+					const due = timers
+						.filter((timer) => timer.live && timer.at <= until)
+						.sort((a, b) => a.at - b.at)[0];
+					if (due === undefined) break;
+					now = due.at;
+					due.live = false;
+					due.run();
+					await Bun.sleep(0);
+				}
+				now = until;
+			},
+		};
+	}
+
+	test("a journal that turns unreadable cancels a publisher's return that waits for its attempt", async () => {
+		const f = together();
+		f.log(PUBLISHING);
+		await f.recovery.emptyNow("rtmp");
+		f.reconnect.afterRestartStartFailed({ totalLoss: false, inputLost: true });
+		await f.advance(500);
+		// Within the spacing of the window's opening: the return waits.
+		expect(f.reconnect.inputReturned()).toBe("pending");
+		f.setUnreadable(true);
+		await f.recovery.emptyNow("rtmp");
+		expect(f.recovery.publisherAway()).toBe("unsure");
+		await f.advance(EDGE_SPACING_MS);
+		expect(f.launches).toEqual([]);
+		// Readable again and the publisher is in it: that is evidence.
+		f.setUnreadable(false);
+		f.log(PUBLISHING);
+		await f.recovery.emptyNow("rtmp");
+		expect(f.recovery.publisherAway()).toBeUndefined();
+		expect(f.reconnect.inputReturned()).not.toBe("ignored");
+		await f.advance(EDGE_SPACING_MS);
+		expect(f.launches.length).toBe(1);
+	});
+
+	test("with the journal readable the same return gets its attempt after the spacing", async () => {
+		const f = together();
+		f.log(PUBLISHING);
+		await f.recovery.emptyNow("rtmp");
+		f.reconnect.afterRestartStartFailed({ totalLoss: false, inputLost: true });
+		await f.advance(500);
+		expect(f.reconnect.inputReturned()).toBe("pending");
+		await f.advance(EDGE_SPACING_MS);
+		expect(f.launches.length).toBe(1);
 	});
 });

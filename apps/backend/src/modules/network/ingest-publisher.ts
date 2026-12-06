@@ -47,7 +47,8 @@
   byte cap. The first read of a watch takes the tail of this boot's gateway log
   (enough lines to see a flood) to learn the current state; a read that fails
   or overflows forgets the cursor and the answer, so the next read starts again
-  from the tail. A gateway that starts or stops ends any publisher it had.
+  from the tail, and what it would have shown counts as lost lines: the answer
+  is "cannot say" until a later line says where the publisher is. A gateway that starts or stops ends any publisher it had.
 */
 
 import { run as defaultRun } from "../../helpers/run.ts";
@@ -438,6 +439,10 @@ export function createIngestPublisherWatch(deps: IngestPublisherWatchDeps) {
 			if (seeded)
 				deps.log?.("gateway log unreadable", { error: String(error) });
 			forget();
+			// What it would have shown is lost like any other lost line: the
+			// answer is "cannot say" until a later line says where the
+			// publisher is.
+			doubtSeq = seq;
 			return;
 		}
 		const before = known() ? state.present : undefined;
@@ -465,6 +470,11 @@ export function createIngestPublisherWatch(deps: IngestPublisherWatchDeps) {
 			if (event === undefined) continue;
 			if (event.kind === "suppressed") {
 				doubtSeq = seq;
+				// journald counts every record on its own, so what it dropped may
+				// be the start of one write, and the first records it lets through
+				// again that write's remaining lines: not known to be whole lines
+				// of the gateway's. Its notice always comes before them.
+				strangeAt = entry.at;
 				continue;
 			}
 			const was = state.present;
