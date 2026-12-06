@@ -216,10 +216,11 @@ Verified across all 10 files, zero occurrences of each:
 
 ### 3c. Two keys where a non-`en` locale declares a param `en` does not
 
-`wifiSelector.dialog.availableNetworks` and `wifiSelector.dialog.connectTo` are
-param-free in `en` but carry `{network}` / `{ssid}` in **all 9 other locales**.
-Because typesafe-i18n types call sites from `en`, no caller passes those params,
-so on a device those locales render the literal `{network}` / `{ssid}`.
+`wifiSelector.dialog.availableNetworks` and `wifiSelector.dialog.connectTo`
+carry `{network}` and `{ssid}`, respectively, in seven locales. Both are
+parameter-free in English, Spanish, and French. The live
+`availableNetworks` title call supplies no arguments, matching the English
+signature. `connectTo` has no application caller.
 
 The frozen oracle deliberately renders each locale with ITS OWN template's
 params (so the fixture shows `<network>` rather than the literal), because the
