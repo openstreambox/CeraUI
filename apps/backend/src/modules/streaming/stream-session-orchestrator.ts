@@ -1000,11 +1000,25 @@ export function createStreamSessionOrchestrator(
 				if (deps.ownedSessionRemains?.() === true) {
 					if (ownership.commit(owner, "reconciling", "unknown"))
 						void retireOwnedSession(owner);
-				} else if (
-					transition("reconciling") &&
-					ownership.commit(owner, "idle", "idle")
-				)
-					active = undefined;
+				} else {
+					// No process is left to Stop (the sender may have exited
+					// before), but the attempt's own resources are: its network
+					// listeners and sender reload check. Retire them as a Stop
+					// would, or the next Start finds them and reports an invariant.
+					const retiring = active?.generation;
+					if (
+						transition("reconciling") &&
+						ownership.commit(owner, "idle", "idle")
+					) {
+						active = undefined;
+						if (retiring !== undefined)
+							void deps
+								.retireRuntime?.(retiring)
+								.catch((error: unknown) =>
+									logger.warn("idle engine session cleanup failed", { error }),
+								);
+					}
+				}
 			}
 			clearEngineTransition();
 			return;

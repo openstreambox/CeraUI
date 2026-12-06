@@ -251,6 +251,35 @@ test("an engine-ended session retires owned children before idle, and stays prot
 	}
 });
 
+test("an engine-ended session with no owned child left still retires its own resources", async () => {
+	const retired: number[] = [];
+	let stops = 0;
+	const session = createStreamSessionOrchestrator({
+		createAttemptId: () => "idle-without-children",
+		setStreamingStatus: () => {},
+		queryRuntime: async () => "idle",
+		// The sender exited before the engine went idle: nothing is left to Stop.
+		ownedSessionRemains: () => false,
+		stopRuntime: async () => {
+			stops++;
+		},
+		retireRuntime: async (generation) => {
+			retired.push(generation);
+		},
+	});
+	expect(
+		(await session.start({ origin: "ui", launch: async () => {} })).result,
+	).toBe("started");
+	const generation = session.snapshot().generation;
+	session.noteEngineStatus({ type: "status", state: "idle", streaming: false });
+	expect(session.snapshot().state).toBe("idle");
+	expect(retired).toEqual([generation]);
+	expect(stops).toBe(0);
+	// Later idle reports retire nothing more: the session is already gone.
+	session.noteEngineStatus({ type: "status", state: "idle", streaming: false });
+	expect(retired).toEqual([generation]);
+});
+
 test("liveness unknown is published for interlocks outside the session", async () => {
 	const published: boolean[] = [];
 	const session = createStreamSessionOrchestrator({
