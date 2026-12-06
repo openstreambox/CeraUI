@@ -1094,11 +1094,16 @@ export async function refreshDataPathLost(): Promise<void> {
 	if (changed.length > 0) deps.broadcast(changed);
 }
 
-/** The links health reads down on failed probes, as one comparable string. */
+/**
+ * The links health reads down, each with its reason, as one comparable string.
+ * The reason is part of it: a link that lost its interface over a ModemManager
+ * restart is down for another reason by the time it answers again, and that
+ * return must be seen as well.
+ */
 function downLinksSignature(records: readonly UplinkHealthRecord[]): string {
 	return records
-		.filter(downOnProbes)
-		.map((record) => record.iface)
+		.filter((record) => record.state === "down")
+		.map((record) => `${record.iface}:${record.reason ?? ""}`)
 		.sort()
 		.join(",");
 }
@@ -1106,7 +1111,7 @@ function downLinksSignature(records: readonly UplinkHealthRecord[]): string {
 /**
  * Re-judge the rows as soon as health reads a link down or up again, rather
  * than at the next status poll up to 30 s later. Edge-triggered on the set of
- * down links, one run at a time with at most one queued. Returns the
+ * down links and their reasons, one run at a time with at most one queued. Returns the
  * unsubscribe.
  */
 export function watchDataPathHealth(

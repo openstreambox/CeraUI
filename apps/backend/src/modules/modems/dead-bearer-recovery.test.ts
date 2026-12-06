@@ -2385,6 +2385,36 @@ describe("runDeadBearerRecovery", () => {
 			unsubscribe();
 		});
 
+		test("is re-judged at once when a link that had lost its interface answers again", async () => {
+			let listener: (records: readonly UplinkHealthRecord[]) => void = () => {
+				throw new Error("not subscribed");
+			};
+			const unsubscribe = watchDataPathHealth((added) => {
+				listener = added;
+				return () => true;
+			});
+			const settle = async () => {
+				for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+			};
+			health = dead();
+			listener([health]);
+			await settle();
+			expect(getModem(2)?.data_path_lost).toBe(true);
+			// The interface goes away and comes back, as over a ModemManager
+			// restart: health no longer reads it down on failed probes.
+			health = record({ state: "down", reason: "definitive_loss" });
+			listener([health]);
+			await settle();
+			expect(getModem(2)?.data_path_lost).toBe(true);
+
+			health = up();
+			listener([health]);
+			await settle();
+
+			expect(getModem(2)?.data_path_lost).toBe(false);
+			unsubscribe();
+		});
+
 		test("a refresh takes no recovery step", async () => {
 			health = dead();
 			now = 3_600_000;
