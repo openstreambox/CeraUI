@@ -107,6 +107,17 @@ describe("readLivenessFromEvent", () => {
 		).toEqual({ pipelinePlaying: false });
 	});
 
+	test("reads that the engine named the incoming video's codec", () => {
+		const read = (input_codec: unknown) =>
+			readLivenessFromEvent(statusEvent({ codec: "h265", input_codec }));
+		expect(read("h264")).toEqual({ incomingVideo: true });
+		// The engine leaves the field out until it knows a codec.
+		expect(readLivenessFromEvent(statusEvent({ codec: "h265" }))).toEqual({});
+		for (const input_codec of [null, "", undefined, 7]) {
+			expect(read(input_codec)).toEqual({});
+		}
+	});
+
 	test("reads the kind of the leg the engine says is on air", () => {
 		// The legs as a board reports them for a camera feed read over SRT.
 		const switch_targets = [
@@ -225,6 +236,100 @@ describe("getActiveEncodeLiveness cache", () => {
 		const stalled = getActiveEncodeLiveness();
 		expect(stalled?.framesAdvancing).toBe(false);
 		expect(stalled?.lastStatusAtMs).toBe(5000);
+	});
+
+	// A camera feed read over SRT, as a board reports it: the network leg on air
+	// beside the two test-pattern legs, and no `input_codec` while the feed is
+	// sound alone.
+	const legs = [
+		{ input_id: "srt_port_4000", kind: "network" },
+		{ input_id: "a", kind: "synthetic" },
+	];
+	const audioOnly = {
+		codec: "h265",
+		frames_emitted: 20,
+		active_input: "srt_port_4000",
+		switch_targets: legs,
+	};
+	const absentSince = () =>
+		getActiveEncodeLiveness()?.incomingVideoAbsentSinceMs;
+
+	test("dates the start of the current run of statuses that name no incoming video", () => {
+		const withVideo = { ...audioOnly, input_codec: "h265" };
+
+		ingestLivenessForTest(statusEvent(audioOnly), 1000);
+		ingestLivenessForTest(statusEvent(audioOnly), 2000);
+		expect(absentSince()).toBe(1000);
+
+		// A status that names the codec ends the run.
+		ingestLivenessForTest(statusEvent(withVideo), 3000);
+		expect(absentSince()).toBeUndefined();
+
+		// The next one that names none starts a new run, dated from itself.
+		ingestLivenessForTest(statusEvent(audioOnly), 4000);
+		ingestLivenessForTest(statusEvent(audioOnly), 5000);
+		expect(absentSince()).toBe(4000);
+
+		// A status without the frame counter changes nothing either way.
+		ingestLivenessForTest(statusEvent({ codec: "h265" }), 6000);
+		expect(absentSince()).toBe(4000);
+	});
+
+	test("a cut to the test pattern ends the run, and the cut back starts a new one", () => {
+		const onTestPattern = { ...audioOnly, active_input: "a" };
+
+		ingestLivenessForTest(statusEvent(audioOnly), 1000);
+		expect(absentSince()).toBe(1000);
+
+		// The test pattern has no incoming codec either, and is not a camera.
+		ingestLivenessForTest(statusEvent(onTestPattern), 2000);
+		ingestLivenessForTest(statusEvent(onTestPattern), 30_000);
+		expect(absentSince()).toBeUndefined();
+
+		// Back on the camera: its time to come up counts from the cut back.
+		ingestLivenessForTest(statusEvent(audioOnly), 31_000);
+		ingestLivenessForTest(statusEvent(audioOnly), 32_000);
+		expect(absentSince()).toBe(31_000);
+	});
+
+	test("a status that does not say a network leg is on air never starts such a run", () => {
+		const { active_input: _leg, ...noActiveInput } = audioOnly;
+		const { switch_targets: _legs, ...noLegs } = audioOnly;
+		for (const status of [
+			noActiveInput,
+			noLegs,
+			// The active leg is not among the listed ones.
+			{ ...audioOnly, active_input: "hdmi" },
+			// The active leg is listed without a kind.
+			{ ...audioOnly, switch_targets: [{ input_id: "srt_port_4000" }] },
+			// A capture leg is on air.
+			{
+				...audioOnly,
+				active_input: "hdmi",
+				switch_targets: [{ input_id: "hdmi", kind: "capture" }],
+			},
+		]) {
+			resetActiveEncodeLiveness();
+			ingestLivenessForTest(statusEvent(status), 1000);
+			ingestLivenessForTest(statusEvent(status), 2000);
+			expect(getActiveEncodeLiveness()).toMatchObject({
+				framesEmitted: 20,
+				incomingVideoAbsentSinceMs: undefined,
+			});
+		}
+	});
+
+	test("an engine too old to send the frame counter never starts such a run", () => {
+		const { frames_emitted: _counter, ...old } = {
+			...audioOnly,
+			pipeline_playing: true,
+		};
+		ingestLivenessForTest(statusEvent(old), 1000);
+		ingestLivenessForTest(statusEvent(old), 2000);
+		expect(getActiveEncodeLiveness()).toMatchObject({
+			pipelinePlaying: true,
+			incomingVideoAbsentSinceMs: undefined,
+		});
 	});
 
 	test("keeps the leg on air from the last status that spoke about the legs", () => {
