@@ -54,6 +54,12 @@ export type StartRetryRunResult =
 			readonly failure: StartFailure;
 			readonly liveness: "idle" | "unknown";
 			readonly observeRuntime?: true;
+			/**
+			 * The launch deadline ended this Start, and the engine had cancelled
+			 * it by the time the launch settled: the failure stays the deadline's,
+			 * but nothing may start it again on its own.
+			 */
+			readonly engineCancelled?: true;
 	  };
 
 export type StartRetryRunDeps = {
@@ -86,7 +92,15 @@ export type StartRetryRunDeps = {
 	readonly now?: () => number;
 	readonly suppressionContext?: () => SuppressionContext;
 	readonly reportRetry?: (diagnostic: StartRetryDiagnostic) => void;
-	readonly reportTerminalFailure?: (diagnostic: StartRetryDiagnostic) => void;
+	/**
+	 * `engineCancelled`: the launch deadline won, but the engine had already
+	 * cancelled the Start. The diagnostic stands; the failure notice does not,
+	 * since nothing failed that an operator could act on.
+	 */
+	readonly reportTerminalFailure?: (
+		diagnostic: StartRetryDiagnostic,
+		options?: { readonly engineCancelled?: true },
+	) => void;
 	/**
 	 * A launch could not reach the engine at all (`engine_unavailable`). Every
 	 * start origin passes through here, and a cancelled attempt (an operator
@@ -113,6 +127,7 @@ type LaunchOutcome =
 	| {
 			readonly result: "timed_out" | "cleanup_failed";
 			readonly observeRuntime: boolean;
+			readonly engineCancelled: boolean;
 	  }
 	| { readonly result: "cancelled" };
 
@@ -126,6 +141,7 @@ function runLaunchWithinDeadline(
 		let deadlineExpired = false;
 		let timer: RetryTimer | undefined;
 		let cleanupTimer: RetryTimer | undefined;
+		let launchSettled: LaunchOutcome | undefined;
 		const finish = (outcome: LaunchOutcome): void => {
 			if (settled) return;
 			settled = true;
@@ -142,6 +158,7 @@ function runLaunchWithinDeadline(
 					: { result: "failed", error },
 		);
 		void launch.then((outcome) => {
+			launchSettled = outcome;
 			if (!deadlineExpired) finish(outcome);
 		});
 		const onDeadline = () => {
@@ -157,7 +174,18 @@ function runLaunchWithinDeadline(
 			deadlineExpired = true;
 			deps.setCancelWait(undefined);
 			const rollback = deps.launchRollback?.();
-			const observeRuntime = rollback?.kind !== "legacy-dispatched";
+			// The engine cancelled the launch while the deadline's cleanup ran: no
+			// stream of this Start runs, but another session may, so the session
+			// observes the engine instead of reading idle.
+			const finishTimedOut = (result: "timed_out" | "cleanup_failed") => {
+				const engineCancelled = launchSettled?.result === "cancelled";
+				finish({
+					result,
+					observeRuntime:
+						engineCancelled || rollback?.kind !== "legacy-dispatched",
+					engineCancelled,
+				});
+			};
 			const cleanup = deps.onLaunchTimeout(attempt, rollback).then(
 				async () => {
 					await launch;
@@ -172,16 +200,8 @@ function runLaunchWithinDeadline(
 				);
 			});
 			void Promise.race([cleanup, cleanupDeadline]).then(
-				(cleaned) =>
-					finish({
-						result: cleaned ? "timed_out" : "cleanup_failed",
-						observeRuntime,
-					}),
-				() =>
-					finish({
-						result: "cleanup_failed",
-						observeRuntime,
-					}),
+				(cleaned) => finishTimedOut(cleaned ? "timed_out" : "cleanup_failed"),
+				() => finishTimedOut("cleanup_failed"),
 			);
 		};
 		timer = deps.scheduleDeadline(onDeadline, deadlineMs);
@@ -262,7 +282,14 @@ export async function runStartWithRetry(
 					launch.error instanceof StreamStartFailure
 						? launch.error.liveness
 						: "unknown",
-				...(launch.result === "cancelled" ? { byEngine: true } : {}),
+				// A deadline that outran the engine's cancellation is still the
+				// engine's: the device may run a successor, so no second Stop.
+				...(launch.result === "cancelled" ||
+				(launch.result !== "started" &&
+					launch.result !== "failed" &&
+					launch.engineCancelled)
+					? { byEngine: true }
+					: {}),
 			};
 		}
 		if (launch.result === "started") return { result: "started" };
@@ -354,6 +381,7 @@ export async function runStartWithRetry(
 					maxAttempts: policy.maxAttempts,
 					suppressed: false,
 				}),
+				deadline?.engineCancelled ? { engineCancelled: true } : undefined,
 			);
 			return {
 				result: "failed",
@@ -363,6 +391,7 @@ export async function runStartWithRetry(
 				(error instanceof StreamStartFailure && error.observeRuntime)
 					? { observeRuntime: true }
 					: {}),
+				...(deadline?.engineCancelled ? { engineCancelled: true } : {}),
 			};
 		}
 	}
