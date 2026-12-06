@@ -37,7 +37,7 @@ import {
 	type HotspotProfileOperationResult,
 	runHotspotProfileOperation,
 } from "../wifi/wifi-hotspot-profile-operation.ts";
-import { parseNmcliFields } from "./network-manager-output.ts";
+import { nmcliParseSep, parseNmcliFields } from "./network-manager-output.ts";
 import type { NmProfileReadTrace } from "./network-manager-profile-diagnostics.ts";
 import {
 	type NmProfileInstance,
@@ -62,17 +62,25 @@ export type NetworkManagerConnectionModemConfig = {
 };
 
 export type NetworkManagerConnection = {
+	"connection.uuid"?: string;
+	"connection.id"?: string;
+	"ipv6.ignore-auto-dns"?: string;
 	type: string;
 	ifname: string;
 	autoconnect: "yes" | "no";
 	"connection.autoconnect-retries": number;
+	"ipv4.method": string;
 	"ipv6.method": string;
+	"ipv6.never-default"?: string;
+	"ipv6.ip6-privacy"?: string;
 	"gsm.device-id": string;
 	"gsm.sim-id": string;
 	"gsm.sim-operator-id"?: string;
 } & NetworkManagerConnectionModemConfig;
 
-export async function nmConnAdd(connection: NetworkManagerConnection) {
+export async function nmConnAdd(
+	connection: NetworkManagerConnection | Record<string, string>,
+) {
 	const fields = connection as Record<string, string | number>;
 	try {
 		// In mock mode, return a fake UUID for new connections
@@ -102,6 +110,133 @@ export async function nmConnAdd(connection: NetworkManagerConnection) {
 		}
 	}
 	return undefined;
+}
+
+export type EthernetActiveConnection =
+	| { kind: "active"; uuid: string }
+	| { kind: "absent" }
+	| { kind: "unavailable" };
+export type EthernetOwnedProfile =
+	| { kind: "present" }
+	| { kind: "absent" }
+	| { kind: "unavailable" };
+export type EthernetSharedProfile = Readonly<{ ifname: string; uuid: string }>;
+
+const ETHERNET_IFNAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$/;
+const CONNECTION_UUID =
+	/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Closed Ethernet operations, using the ordinary bounded argv runner. */
+export function createEthernetNm(
+	runner: (bin: string, args: string[]) => Promise<string> = run,
+) {
+	const execute = (args: string[]) => {
+		// This surface has no synthetic ownership database. A mock cannot claim
+		// that a reserved UUID exists, and must never fall through to the host.
+		if (runner === run && shouldMockWifi()) throw new Error("unavailable");
+		return runner("nmcli", args);
+	};
+	return {
+		async active(ifname: string): Promise<EthernetActiveConnection> {
+			try {
+				const value = (
+					await execute([
+						"--terse",
+						"--escape",
+						"no",
+						"--get-values",
+						"GENERAL.CON-UUID",
+						"device",
+						"show",
+						argMatch(ETHERNET_IFNAME, ifname),
+					])
+				).trim();
+				if (value === "") return { kind: "absent" };
+				return CONNECTION_UUID.test(value)
+					? { kind: "active", uuid: value.toLowerCase() }
+					: { kind: "unavailable" };
+			} catch {
+				return { kind: "unavailable" };
+			}
+		},
+		async profile(uuid: string, ifname: string): Promise<EthernetOwnedProfile> {
+			try {
+				const canonicalUuid = argMatch(CONNECTION_UUID, uuid).toLowerCase();
+				argMatch(ETHERNET_IFNAME, ifname);
+				const output = (
+					await execute([
+						"--terse",
+						"--escape",
+						"no",
+						"--get-values",
+						"UUID",
+						"connection",
+						"show",
+					])
+				).trim();
+				const uuids =
+					output === ""
+						? []
+						: output.split(/\r?\n/).map((id) => id.toLowerCase());
+				if (
+					uuids.some((id) => !CONNECTION_UUID.test(id)) ||
+					new Set(uuids).size !== uuids.length
+				)
+					return { kind: "unavailable" };
+				if (!uuids.includes(canonicalUuid)) return { kind: "absent" };
+				const fields = (
+					await execute([
+						"--terse",
+						"--escape",
+						"no",
+						"--get-values",
+						"connection.uuid,connection.type,connection.interface-name",
+						"connection",
+						"show",
+						canonicalUuid,
+					])
+				)
+					.trim()
+					.split(/\r?\n/);
+				return fields.length === 3 &&
+					fields[0]?.toLowerCase() === canonicalUuid &&
+					fields[1] === "802-3-ethernet" &&
+					fields[2] === ifname
+					? { kind: "present" }
+					: { kind: "unavailable" };
+			} catch {
+				return { kind: "unavailable" };
+			}
+		},
+		async addShared(profile: EthernetSharedProfile): Promise<boolean> {
+			try {
+				const ifname = argMatch(ETHERNET_IFNAME, profile.ifname);
+				const uuid = argMatch(CONNECTION_UUID, profile.uuid).toLowerCase();
+				const output = await execute([
+					"connection",
+					"add",
+					"type",
+					"ethernet",
+					"ifname",
+					ifname,
+					"con-name",
+					`Shared LAN ${ifname}`,
+					"connection.uuid",
+					uuid,
+					"connection.autoconnect",
+					"no",
+					"ipv4.method",
+					"shared",
+				]);
+				const result = parseNmConnAddUuid(output);
+				return result.ok && result.value.toLowerCase() === uuid;
+			} catch {
+				// A lost reply may follow a successful add. The durable reservation
+				// remains the only UUID a later explicit retry may inspect or add.
+				return false;
+			}
+		},
+	};
 }
 
 async function readNmFields(
@@ -225,16 +360,24 @@ export async function nmConnSetFields(
 	uuid: ConnectionUUID,
 	fields: Record<string, string>,
 	permit?: import("./profile-write-permit.ts").ProfileWritePermit,
+	/** Runs once the last check has passed, just before the profile changes. */
+	onDispatch?: () => void,
 ) {
 	try {
 		// In mock mode, simulate successful modification
 		if (shouldMockWifi()) {
+			onDispatch?.();
 			logger.info(`🎭 Mock: Modified connection ${uuid}`);
 			return true;
 		}
 
 		if (fields["802-11-wireless-security.psk"] !== undefined)
-			return await writeNmWifiSecret(argMatch(ID_RE, uuid), fields, permit);
+			return await writeNmWifiSecret(
+				argMatch(ID_RE, uuid),
+				fields,
+				permit,
+				onDispatch,
+			);
 		const args = ["con", "modify", argMatch(ID_RE, uuid)];
 		for (const field in fields) {
 			const value = fields[field];
@@ -245,6 +388,7 @@ export async function nmConnSetFields(
 		}
 		if (permit && (!(await permit()) || permit.current?.() === false))
 			return false;
+		onDispatch?.();
 		const stdout = await run("nmcli", args);
 		return stdout === "";
 	} catch {
@@ -392,10 +536,16 @@ export async function nmDisconnect(
 	runId?: string,
 	ifname?: string,
 	current?: () => boolean,
+	options?: {
+		readonly pendingOnly?: boolean;
+		/** Runs only when a Down is really requested from NetworkManager. */
+		readonly onDispatch?: () => void;
+	},
 ) {
 	try {
 		// In mock mode, simulate successful disconnection
 		if (shouldMockWifi()) {
+			options?.onDispatch?.();
 			logger.info(`🎭 Mock: Disconnected ${uuid}`);
 			return true;
 		}
@@ -411,9 +561,11 @@ export async function nmDisconnect(
 				uuid,
 				ifname,
 				current,
+				options,
 			);
 		}
 		if (current && !current()) return false;
+		options?.onDispatch?.();
 		const stdout = await run("nmcli", ["conn", "down", argMatch(ID_RE, uuid)]);
 		return parseNmConnDeactivated(stdout);
 	} catch (err) {
@@ -554,6 +706,43 @@ export async function nmRescan(device?: string) {
 		logWifiCommandFailure("nmRescan", err);
 	}
 	return false;
+}
+
+/**
+ * Scan on ONE radio and return what that radio itself sees, as SSID -> best
+ * signal (0-100). `--rescan yes` makes nmcli wait for the scan to finish, so
+ * the answer is fresh, unlike the merged cached list `nmScanResults` reads.
+ * `undefined` is a failed scan, never an empty one.
+ */
+export async function nmScanDevice(
+	ifname: string,
+): Promise<Map<string, number> | undefined> {
+	try {
+		const stdout = await run("nmcli", [
+			"--terse",
+			"--fields",
+			"SSID,SIGNAL",
+			"device",
+			"wifi",
+			"list",
+			"ifname",
+			argMatch(ID_RE, ifname),
+			"--rescan",
+			"yes",
+		]);
+		const seen = new Map<string, number>();
+		for (const row of stdout.split("\n")) {
+			if (!row) continue;
+			const [ssid, signalRaw] = nmcliParseSep(row) as [string, string];
+			const signal = Number.parseInt(signalRaw ?? "", 10);
+			if (!ssid || Number.isNaN(signal)) continue;
+			seen.set(ssid, Math.max(seen.get(ssid) ?? 0, signal));
+		}
+		return seen;
+	} catch (err) {
+		logger.warn(`nmScanDevice failed: ${describePrivateCliError(err)}`);
+	}
+	return undefined;
 }
 
 export async function nmScanResults(fields: string, ifname?: string) {
