@@ -53,15 +53,17 @@ tokens, motion, copy tone and states.
 | `output-card` | The encoder row and the destination row of the stream setup, with the bitrate-ceiling chip (the bitrate in the encoder summary, tappable) and the destination traffic light. | Idle, when those rows render. |
 | `connections-card` | The network row. | Idle. |
 | `telemetry-card` | `StreamTelemetryStrip` and `IngestStats`. | Live, and in the post-stream summary window. |
-| `live-bar` | Idle: compact readiness, actionable disclosure when needed, and Start. Live: `BitrateAdjuster` and Stop. Summary window: Done. | In both cockpits. |
+| `live-bar` | Idle: compact readiness, actionable disclosure when needed, and Start. Live: `BitrateAdjuster` and Stop. Summary window: Done, its primary action. | In both cockpits. |
 
 These test ids must keep their names and meaning: `idle-cockpit`,
 `live-cockpit`, `source-section`, `source-audio`, `open-audio-dialog`,
 `stream-setup-chain`, `setup-row`, `preview-disclosure`, `composition-card`,
 `composition-stale-notice`, `live-roadmap`, `live-summary-strip` and
-`summary-done`. No region may be added beyond the table above. The Live bar
-and its portaled confirmation also expose `live-bar-stop`, `live-stop-confirm`,
-`live-stop-keep` and `live-stop-end` for locale-independent test drivers.
+`summary-done`. No region or test id may be added beyond the table above,
+except the status banners of `LiveCockpit` (for example
+`live-restarting-banner`, below). The Live bar and its portaled confirmation
+also expose `live-bar-stop`, `live-stop-confirm`, `live-stop-keep` and
+`live-stop-end` for locale-independent test drivers.
 
 #### The layout while live [EXISTS]
 
@@ -121,7 +123,9 @@ must contain the `source-audio` block with its ids unchanged.
    shown in `LiveSummaryStrip`.
 4. `telemetry-card`, with `StreamTelemetryStrip` and `IngestStats`.
 5. `live-bar`, with `BitrateAdjuster` and the Stop button, or the Done button
-   in the post-stream summary window.
+   in the post-stream summary window. In that window `telemetry-card` is headed
+   Summary, with a close button (`summary-close`) beside the heading that does
+   what Done does.
 
 **Stream-first Live layout [EXISTS].** Below 1024 px, the order while live is
 alerts → Stream glance → program desk → Audio (when supported) → engineering
@@ -140,9 +144,23 @@ same projection the HUD and Network use. Row identity uses the published
 `link_id`; colors reserve the current HUD slots before assigning any remaining
 slots in stable identity order. Link bars show
 shares of reported, measured SRTLA wire traffic (`bitrate_bps`); measured zero
-has no fill. Allocation weight is a separate diagnostic, not a traffic reading.
-A fresh positive rate means sending; fresh zero means idle; missing rate is
-unknown. Waiting for a watcher's first snapshot, an explicit empty roster,
+has no fill. Headroom (the sender's `weight_percent`) is its score for where it
+can send next, not a traffic reading. On a fresh feed the glance judges each
+row with the Standby test from `$lib/streaming/link-standby` that Ingest stats
+uses: a row the sender counts as connected that moves under 2% of the bond
+while others carry shows the Standby badge in place of its rate. A row that
+is not on standby reads as carrying no data when its rate is zero, when the
+backend saw its byte counter stand still (`carrying: false`), or, when the
+backend says nothing either way, when the sender scores it 0 and it moves
+under 2% (an inference from the low share: a score can round to 0, so a row
+with `carrying: true` is never put there by it, and with a non-zero rate it
+reads as carrying, as on Network and Ingest stats; Standby still comes first).
+A row at a rounded score of 0 can never be Standby, so a held-out link that
+moves only probe copies and that the backend reports as carrying reads as
+carrying here too: the telemetry cannot tell those probes from a small share. Verdict order: any
+such row gives "A link has no stream data"; every row carrying gives
+sending; carrying and standby rows only give "Sending, standby ready" with the
+green dot; a missing rate is unknown. Waiting for a watcher's first snapshot, an explicit empty roster,
 stale sender data (the whole feed, not a single link), telemetry unavailable
 (including non-bonded transports) and a lost device connection have distinct
 copy. A replaced control socket must deliver new evidence before readings can
@@ -163,7 +181,7 @@ the live per-link table use `text-xs` as well, so no text in the card is 10 px.
 Link names are never clipped. Each line of the live table wraps on its own
 content, not on a breakpoint: the link cell never shrinks below its longest
 unbreakable word (a 15-character interface name such as `enx0c5b8f279a64` is
-108 px), and RTT, NAK and Allocation keep fixed tracks at the line's end. When
+108 px), and its readings keep fixed tracks at the line's end. When
 both no longer fit side by side, that line's readings drop below its name and
 stay in the header's columns. Long carrier names wrap rather than clamp. Below
 the session tiles, the per-link header and its rows share one card rule: from a
@@ -284,6 +302,56 @@ rollup visible after Stop even if Details was never opened.
 - While it is mounted, the document's `scroll-padding-bottom` is the bar's
   height (plus the mobile dock below desktop chrome), so a control reached with
   Tab or scrolled into view stops above the bar, never under it (WCAG 2.4.11).
+
+#### A supervised connection restart [EXISTS]
+
+Between a connection restart's Stop and its Start (`status.connection_restarting`
+true, `is_streaming` false) the operator has stopped nothing, so the session
+goes on:
+
+- `live-cockpit` stays mounted, not in the post-stream summary window. Its
+  first status banner, `live-restarting-banner`, says "Restarting connection"
+  and that viewers see the BRB screen, as the HUD does. The other live banners
+  stay hidden.
+- `live-bar` keeps the bitrate control and Stop. A Stop pressed during the
+  restart cancels it and settles once the restart has ended.
+- `IngestStats` keeps the session open. The post-stream summary ("Session
+  ended") opens only when the restart ends without the stream running again.
+- The header chip says "Restarting connection" instead of "Not streaming".
+- `live-summary-strip` names the setup ("Stream setup", no pulse) instead of
+  "Now streaming", since nothing is going out.
+
+#### Reconnecting after every link was lost [EXISTS]
+
+When a connection restart's Start fails after every link was lost (the restart
+was for a total loss, or no link is left), or stream restoration's one attempt
+fails after the streaming engine restarted (links up or not, unless the cause is
+on the box), the device keeps reconnecting
+(`status.stream_reconnect`, backend `modules/streaming/stream-reconnect.ts`)
+for the box's maximum retry time (Settings, Streaming: "Reconnect after losing
+every link", default on, two minutes). A restart that failed for another reason
+while links are up, or any failure with the setting off, goes straight to the
+`expired` state below, where Keep trying is the streamer's own choice and runs
+a full window even with the setting off:
+
+- `reconnecting` (with `connection_restarting` still true): the session is held
+  as during a restart. `live-reconnect-banner` replaces the restart band with
+  "Reconnecting the stream · 1:24 left", counted down from the moment the
+  status arrived, and "Keep trying", which gives another full window under a new
+  token. An attempt still running when the time is up may finish (the banner
+  shows 0:00 meanwhile). The header chip and the HUD say "Reconnecting". Never "not live" or "offline": the
+  receiver shows its BRB scene meanwhile.
+- `expired` (`connection_restarting` false): nothing retries. The session is
+  still held, without a summary, and the banner says what was missing ("no
+  network link came back", or the links were up but the stream did not start)
+  with "Keep trying" again; the persistent `connection_restart_failed` notice
+  offers the same `keep-reconnecting` command. The header chip says "Couldn't
+  reconnect".
+- Stop stays in `live-bar` in both states and always wins: the device drops the
+  window at once, and only then does the session summary open. Either field
+  (`connection_restarting` or a non-null `stream_reconnect`) holds the session,
+  and a Stop queued while the socket signs in again is still sent in both
+  states, though the lifecycle reads idle.
 
 #### Link names
 
