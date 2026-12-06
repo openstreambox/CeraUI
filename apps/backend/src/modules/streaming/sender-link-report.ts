@@ -15,7 +15,7 @@
     - not `timedOut`: something arrived on it within the sender's connection
       timeout (CeraUI starts the sender with 15 s). A registered link whose
       path died less than that long ago still reads as registered;
-    - `stallGated`: the sender's stall latch holds it out of the payload
+    - `stallGated`: the sender's stall gate holds it out of the payload
       rotation. Absent when the sender does not report the flag;
     - `payloadGate`: a newer sender's routing view of the link's own payload.
       Anything but `open` holds the link out. Absent on senders without it,

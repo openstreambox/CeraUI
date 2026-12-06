@@ -327,7 +327,8 @@ function withoutDeafWifi(
 			missing: nearest ?? "no-other-link",
 			ifnames: kept.map((entry) => entry.iface),
 			// Every entry of a kept link's address family and what it lacks as a
-			// backup; a kept link itself reads `carrier-lost`.
+			// backup. A kept link itself reads `carrier-lost`, or
+			// `list-write-pending` like every entry while the writer is unsettled.
 			links: entries
 				.filter((entry) => kept.some((link) => family(link) === family(entry)))
 				.map((entry) => ({
