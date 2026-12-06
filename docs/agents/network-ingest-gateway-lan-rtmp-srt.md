@@ -61,22 +61,26 @@ loopback port, so the watch reads the unit's journal (`journalctl -u
 ceralive-rtmp-gateway.service -o json`, by cursor, 1.5 s timeout, 1 MiB cap) for
 `[path publish/live] stream is available and online`, `[RTMP|SRT] [conn …] is publishing
 to path 'publish/live'` and that connection's `closed` line; a gateway start or stop
-ends the publisher it had, and a failed read forgets the answer. Only the gateway's own
+ends the publisher it had, and a failed read forgets the answer and counts as lost lines
+(below). Only the gateway's own
 words count. MediaMTX repeats client text on its standard output (a refused SRT stream
 id), and journald makes a record of every line of it, so a stream id with a line break
 can put a record into the journal that looks like a gateway line. The watch therefore
 reads gateway lines only from records journald marks `_TRANSPORT=stdout`, journald's
 and systemd's own lines only from the others, and matches every gateway line whole
 against the shapes MediaMTX writes; after a record that is not one of them it leaves
-the records of the next second unread and counts them as lines lost. A reader
+the records of the next second unread and counts them as lines lost. journald's rate
+limit counts every record on its own, so the start of such a text can be among the
+records it drops; its `Suppressed` notice always comes before the first record it lets
+through again, so the second after that notice is left unread in the same way. A reader
 served from the path (`is reading from path`) shows a publisher the lines read do not
 date, and a reader turned away (`closed: no stream is available on path`) shows there
 is none; until one of these was read the answer is unknown, and nothing acts on unknown.
 
 The answer has three values on purpose. The engine's reader retries an empty path many
 times a second, and journald drops lines past the unit's rate limit. After journald's
-`Suppressed N messages from ceralive-rtmp-gateway.service` notice, or after more lines
-in 30 s than the watch trusts, a publisher's arrival or departure may be among the lost
+`Suppressed N messages from ceralive-rtmp-gateway.service` notice, after more lines
+in 30 s than the watch trusts, or after a journal read that failed, a publisher's arrival or departure may be among the lost
 lines, so the watch answers unknown ("unsure") until a later line settles it: a turned
 away reader after the doubt shows the path empty (also when the log had named a
 publisher, whose close may be among the lost lines), a publish or a served reader shows
@@ -106,9 +110,11 @@ minute after, or while the reconnect window names an input. With automatic recon
   the stream's start;
 - after a `no_input` end the publisher's return opens a new window, for up to 30 min;
 - a Start with nothing publishing fails in the engine once and then waits in the same
-  window (`streaming.start` answers `waiting_for_input`). A window that already waits
-  for the camera, or ended for it, takes such a Start the same way: a full window from
-  then, and the next timed try a probe later. One rule serves every Start
+  window (`streaming.start` answers `waiting_for_input`). A window that is already
+  open, or ended, takes such a Start the same way: a full window from then, and the next
+  timed try a probe later. From then on the window retries that Start's launch, also
+  when it had been retrying a restoration's (the stream that ran before, with its
+  receiver), and restoration is armed with the new one. One rule serves every Start
   (`streaming/start-without-input.ts`): the page's, the one at boot (autostart) and a
   remote one, whose receipt carries `applied: { waiting_for_input: "rtmp" | "srt" }`.
   The rule takes back the start-failure notice it replaces (the page drops a failure

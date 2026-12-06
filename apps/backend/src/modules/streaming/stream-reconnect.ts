@@ -281,14 +281,17 @@ type Episode = {
 	phase: "reconnecting" | "expired";
 	/** Keep trying: the streamer's own window, which the off switch leaves alone. */
 	manual: boolean;
-	/** What every attempt starts: the restart's Start, or restoration's launch. */
-	readonly start: ReconnectStart;
-	readonly linkSources: () => readonly string[];
-	readonly rearm: () => void;
+	/**
+	 * What every attempt starts: the restart's Start, or restoration's launch
+	 * until a Start the streamer pressed takes the window over.
+	 */
+	start: ReconnectStart;
+	linkSources: () => readonly string[];
+	rearm: () => void;
 	/** Spends the marker this window would restore: the one it opened with, or Keep trying's. */
 	spendRestoration: () => void;
 	/** The network input every attempt reads, if it reads one. */
-	readonly networkInput: () => NetworkInputKind | undefined;
+	networkInput: () => NetworkInputKind | undefined;
 	/** Set when the window ran out: what was missing then. */
 	reason: StreamReconnectExpiry;
 	/** With `no_input`: which input. */
@@ -765,16 +768,39 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		 * A Start the streamer asked for failed in the engine, and nothing
 		 * publishes to the network input it reads: with the window on, it opens
 		 * and waits for the camera like after a stop for the empty input. A
-		 * window that already waits for that input, or ended for it, takes the
-		 * Start the same way: a full window from now. False when no window waits
-		 * for the input after this, and the Start's own failure stands.
+		 * window that is already open, or ended, takes the Start the same way: a
+		 * full window from now, retrying this Start's launch and no longer the
+		 * one it had (restoration's, for the stream that ran before). False when
+		 * no window waits for the input after this, and the Start's own failure
+		 * stands.
 		 */
 		afterStartWithoutInput(): boolean {
 			if (deps.isStreaming() || !deps.settings().enabled) return false;
 			const current = episode;
 			if (current !== undefined) {
-				if (current.inFlight || awaited(current) === undefined) return false;
+				// Judged by what this Start launches, not by what the window had.
+				if (
+					current.inFlight ||
+					deps.linkSources().length === 0 ||
+					deps.networkInput?.() === undefined ||
+					deps.publisherAway?.() !== "empty"
+				)
+					return false;
+				// The Start just pressed is the stream wanted now. A window that
+				// retried restoration's launch (the stream that ran before, with
+				// its receiver) retries this Start's from here on, and never the
+				// older one again.
+				const replaced = current.start !== deps.start;
+				current.start = deps.start;
+				current.linkSources = deps.linkSources;
+				current.rearm = deps.rearmRestoration;
+				current.networkInput = deps.networkInput ?? (() => undefined);
+				current.lastSources = new Set(current.linkSources());
+				current.inputPending = false;
+				current.edgePending = false;
 				const expired = current.phase === "expired";
+				// Restoration was armed with the older stream: now with this one.
+				if (replaced && !expired) current.rearm();
 				if (expired) {
 					deps.clearExpired();
 					current.rearm();
@@ -787,7 +813,10 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 				current.lastAttemptStartedAt = deps.now();
 				current.lastAttemptEndedAt = deps.now();
 				current.nextAt = deps.now() + BACKOFF_MIN_MS;
-				deps.log("window takes a Start without input", { expired });
+				deps.log("window takes a Start without input", {
+					expired,
+					...(replaced ? { replacedLaunch: true } : {}),
+				});
 				run(current, false);
 				return true;
 			}

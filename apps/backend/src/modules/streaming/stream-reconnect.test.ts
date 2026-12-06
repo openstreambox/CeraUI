@@ -891,6 +891,65 @@ describe("the reconnect window after a failed stream restoration", () => {
 		expect(r.count()).toBe(0);
 		expect(f.attempts()).toBeGreaterThan(0);
 	});
+
+	test("a Start pressed while it waits takes the window over: its launch from then on, never restoration's again", async () => {
+		// The stream that ran before read SRT and went to another receiver; its
+		// restoration waits for that camera. The streamer saves RTMP and a new
+		// receiver and presses Start, with no camera there yet.
+		const f = fixture({ links: ["10.0.0.2"], maxMs: 60_000 });
+		const r = restoration([], () => ["192.0.2.9"]);
+		f.setAway("empty");
+		f.reconnect.afterRestorationFailed(
+			{ ...r.episode, networkInput: () => "srt" },
+			REMOTE,
+		);
+		expect(f.reconnect.status()).toMatchObject({ input: "srt" });
+		await f.advance(INPUT_PROBE_MS);
+		const before = r.count();
+		expect(before).toBe(1);
+		f.setMissingInput("rtmp");
+		expect(f.reconnect.afterStartWithoutInput()).toBe(true);
+		expect(f.reconnect.status()).toEqual({
+			state: "reconnecting",
+			remaining_ms: 60_000,
+			input: "rtmp",
+			token: "tok-1",
+		});
+		// Restoration is armed with this Start's stream, not the older one.
+		expect(f.calls).toContain("rearm-restoration");
+		expect(r.rearmed()).toBe(0);
+		// The camera arrives: the Start that was pressed runs.
+		f.setAway(undefined);
+		expect(f.reconnect.inputReturned()).not.toBe("ignored");
+		await f.advance(EDGE_SPACING_MS);
+		expect(f.attempts()).toBe(1);
+		expect(r.count()).toBe(before);
+		// Through the rest of the window, its end and Keep trying: the same.
+		await f.advance(60_000);
+		expect(f.reconnect.status()).toMatchObject({ state: "expired" });
+		expect(f.attempts()).toBeGreaterThan(1);
+		const token = f.reconnect.status()?.token ?? "";
+		expect(f.reconnect.keepTrying(token)).toBe("reconnecting");
+		await f.advance(10_000);
+		expect(r.count()).toBe(before);
+		expect(r.rearmed()).toBe(0);
+	});
+
+	test("a Start whose own input is not known empty leaves the window as it was", async () => {
+		const f = fixture({ links: ["10.0.0.2"] });
+		const r = restoration([], () => ["192.0.2.9"]);
+		f.setAway("empty");
+		f.reconnect.afterRestorationFailed(
+			{ ...r.episode, networkInput: () => "srt" },
+			REMOTE,
+		);
+		// The saved pipeline reads no network input: the Start's failure stands.
+		expect(f.reconnect.afterStartWithoutInput()).toBe(false);
+		expect(f.calls).not.toContain("rearm-restoration");
+		await f.advance(INPUT_PROBE_MS);
+		expect(r.count()).toBe(1);
+		expect(f.attempts()).toBe(0);
+	});
 });
 
 describe("reconnect settings", () => {
