@@ -28,6 +28,10 @@ import { getConfig } from "../modules/config.ts";
 import { initModemCapabilityEvidence } from "../modules/modems/capability-evidence.ts";
 import { setModemCapabilityEvidenceReader } from "../modules/modems/capability-gates.ts";
 import {
+	resetDataPathCheckRequestsForTest,
+	takeDataPathCheckRequests,
+} from "../modules/modems/data-path-check.ts";
+import {
 	applyFiveGPreference,
 	createFiveGRollbackHandler,
 	type FiveGApplyDeps,
@@ -186,6 +190,7 @@ beforeEach(async () => {
 	rememberModemIdentity(0, "SYNTHETIC-EQUIPMENT-0");
 	resetLifecycleInterlock();
 	resetRecoveryBarrier();
+	resetDataPathCheckRequestsForTest();
 	setModemIdPathReader(() => Promise.resolve(new Map([[IFNAME, ID_PATH]])));
 	await refreshModemIdPaths();
 });
@@ -407,6 +412,47 @@ describe("a refused write is NEVER reported as a success", () => {
 		expect(resolveModemIndex("/org/freedesktop/ModemManager1/Modem/7")).toBe(7);
 		expect(resolveModemIndex("wwan0")).toBeUndefined();
 		expect(resolveModemIndex("2; rm -rf /")).toBeUndefined();
+	});
+});
+
+describe("a posture write asks for a data-path check", () => {
+	// The same allowed-modes write as the network-type selector: it can land,
+	// read back, and still leave the data session dead.
+	beforeEach(() => {
+		capable();
+		enableGate();
+	});
+	const requested = () => [...takeDataPathCheckRequests().values()];
+
+	test("once the radio took the write", async () => {
+		seedModem(QUECTEL_CATALOG);
+		const { deps } = scriptedDevice({
+			landsOn: { allowed: "5g|4g|3g|2g", preferred: "4g" },
+		});
+		await applyFiveGPreference("0", "prefer-4g", deps);
+		expect(requested()).toEqual(["network-type"]);
+	});
+
+	test("also when it then read back another posture: the radio was written", async () => {
+		seedModem(QUECTEL_CATALOG);
+		const { deps } = scriptedDevice({
+			landsOn: { allowed: "5g|4g|3g|2g", preferred: "5g" },
+		});
+		await applyFiveGPreference("0", "prefer-4g", deps);
+		expect(requested()).toEqual(["network-type"]);
+	});
+
+	test("not when the write was refused, or never sent", async () => {
+		seedModem(QUECTEL_CATALOG);
+		await applyFiveGPreference(
+			"0",
+			"prefer-4g",
+			scriptedDevice({ wrote: false }).deps,
+		);
+		expect(requested()).toEqual([]);
+		seedModem(SIMCOM_CATALOG);
+		await applyFiveGPreference("0", "prefer-4g", scriptedDevice({}).deps);
+		expect(requested()).toEqual([]);
 	});
 });
 

@@ -1157,6 +1157,32 @@ describe("S2 — buildLinks marks a scanning modem with connectionState 'scannin
 	});
 });
 
+describe("a modem whose bearer carries nothing is no connected link", () => {
+	it("maps a `connected` modem with the no-data reason to 'disconnected'", () => {
+		const modem = makeModem({ availability_reason: "modem_no_data" });
+		expect(modemConnectionState(modem)).toBe("disconnected");
+
+		const modems: ModemList = { modem1: modem };
+		const links = buildLinks(
+			modems,
+			undefined,
+			bondedNetifFor(modems),
+			false,
+			false,
+			false,
+		);
+		expect(links).toHaveLength(1);
+		expect(links[0]?.connectionState).toBe("disconnected");
+		expect(links[0]?.isConnected).toBe(false);
+	});
+
+	it("reads connected again once the reason is retracted", () => {
+		expect(modemConnectionState(makeModem({ availability_reason: "" }))).toBe(
+			"connected",
+		);
+	});
+});
+
 describe("S5 — buildLinks caps the returned links at MAX_LINKS", () => {
 	it("returns exactly MAX_LINKS links when given more modems than the cap", () => {
 		const modems: ModemList = {};

@@ -25,6 +25,7 @@ import {
 } from "$lib/helpers/network-speed";
 import { modemSignal } from "$lib/helpers/signal";
 import type { LinkSignal } from "$lib/types/hud";
+import { carriesNoData } from "$main/network/cellular-row";
 import { resolveSignalInstrument } from "$main/network/router-signal";
 import { MAX_LINKS } from "./constants";
 
@@ -40,6 +41,8 @@ export function modemConnectionState(
 	modem: Modem,
 ): LinkSignal["connectionState"] {
 	if (modem.no_sim === true) return "no_sim";
+	// A bearer that carries nothing is no connected link.
+	if (carriesNoData(modem)) return "disconnected";
 	switch (modem.status?.connection) {
 		case "connected":
 			return "connected";
