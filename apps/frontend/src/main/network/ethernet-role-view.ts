@@ -276,7 +276,11 @@ export interface EthernetRoleInput {
 export function deriveEthernetRoleView(
 	input: EthernetRoleInput,
 ): EthernetRoleView {
-	const published = input.iface?.ethRole;
+	// A modem's own data function is cellular by USB lineage, so it never gets a
+	// role control, whatever role a backend published for its name.
+	const published = input.iface?.usb_modem_net
+		? undefined
+		: input.iface?.ethRole;
 	const observedRole: EthernetRole = published ?? "uplink";
 	const pending = input.phase === "pending";
 
