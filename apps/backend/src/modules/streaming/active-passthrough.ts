@@ -148,6 +148,23 @@ export interface ActiveEncodeLiveness {
 	/** Wall-clock ms of the last `status` event received (the freshness clock). */
 	lastStatusAtMs: number;
 	/**
+	 * Wall-clock ms since which every `status` event carrying the frame counter
+	 * has had a network leg on air and named no incoming video codec
+	 * (`input_codec`). `undefined` while the engine names one, while another kind
+	 * of leg is on air, and on an engine too old to send the counter or the legs.
+	 *
+	 * The engine names the codec within about a second of a feed that carries
+	 * video and leaves the field out until then; it never sends an empty value.
+	 * A feed that arrives as audio alone never gets one. The field is older than
+	 * the frame counter (0.7.0), so an engine that sends the counter is one that
+	 * names the codec when there is video.
+	 *
+	 * Which leg is on air is the engine's own word (`active_input` among its
+	 * `switch_targets`), so the run follows a cut to the test pattern and back
+	 * without anyone here keeping track of the source.
+	 */
+	incomingVideoAbsentSinceMs: number | undefined;
+	/**
 	 * The kind of the leg the engine said is on air on the last `status` event
 	 * ("network", "synthetic", "capture" ...); absent when it did not say.
 	 */
@@ -176,10 +193,13 @@ export function onAirLegKind(activeEncode: object): string | undefined {
  * one with no `active_encode`, so a bare/legacy heartbeat never clobbers a known
  * value. Each field is independently optional (a legacy engine omits both).
  */
-export function readLivenessFromEvent(
-	msg: unknown,
-):
-	| { framesEmitted?: number; pipelinePlaying?: boolean; onAirLeg?: string }
+export function readLivenessFromEvent(msg: unknown):
+	| {
+			framesEmitted?: number;
+			pipelinePlaying?: boolean;
+			incomingVideo?: true;
+			onAirLeg?: string;
+	  }
 	| undefined {
 	if (typeof msg !== "object" || msg === null) return undefined;
 	const params = (msg as { params?: unknown }).params;
@@ -189,15 +209,19 @@ export function readLivenessFromEvent(
 	if (typeof ae !== "object" || ae === null) return undefined;
 	const frames = (ae as { frames_emitted?: unknown }).frames_emitted;
 	const playing = (ae as { pipeline_playing?: unknown }).pipeline_playing;
+	const inputCodec = (ae as { input_codec?: unknown }).input_codec;
 	const out: {
 		framesEmitted?: number;
 		pipelinePlaying?: boolean;
+		incomingVideo?: true;
 		onAirLeg?: string;
 	} = {};
 	if (typeof frames === "number" && Number.isFinite(frames) && frames >= 0) {
 		out.framesEmitted = frames;
 	}
 	if (typeof playing === "boolean") out.pipelinePlaying = playing;
+	if (typeof inputCodec === "string" && inputCodec.length > 0)
+		out.incomingVideo = true;
 	const leg = onAirLegKind(ae);
 	if (leg !== undefined) out.onAirLeg = leg;
 	return out;
@@ -214,6 +238,24 @@ export function framesAdvancedBetween(
 ): boolean | undefined {
 	if (previous === undefined || current === undefined) return undefined;
 	return current > previous;
+}
+
+/**
+ * Start, keep or end the run of statuses that have a network leg on air and
+ * name no incoming video. Only a status with the frame counter is judged:
+ * without the counter the engine may be too old to name the codec at all, and
+ * such a status leaves a run as it is. A status that names a codec, or has any
+ * other leg or none on air, ends the run.
+ */
+function absentSince(
+	live: { framesEmitted?: number; incomingVideo?: true; onAirLeg?: string },
+	previous: number | undefined,
+	now: number,
+): number | undefined {
+	if (live.incomingVideo === true) return undefined;
+	if (live.framesEmitted === undefined) return previous;
+	if (live.onAirLeg !== "network") return undefined;
+	return previous ?? now;
 }
 
 let cachedLiveness: ActiveEncodeLiveness | undefined;
@@ -259,6 +301,11 @@ function ingestLiveness(msg: unknown, now: number = Date.now()): void {
 				: cachedLiveness?.framesAdvancing,
 		pipelinePlaying: live.pipelinePlaying ?? cachedLiveness?.pipelinePlaying,
 		lastStatusAtMs: now,
+		incomingVideoAbsentSinceMs: absentSince(
+			live,
+			cachedLiveness?.incomingVideoAbsentSinceMs,
+			now,
+		),
 		...(onAirLeg !== undefined ? { onAirLeg } : {}),
 	};
 }
