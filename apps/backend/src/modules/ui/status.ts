@@ -26,6 +26,8 @@ import type {
 	PreviewEncoderRealized,
 	ResolvedAsrcReason,
 	UnclaimedAdapter,
+	UsbDevicesWire,
+	UsbHelperWire,
 } from "@ceraui/rpc/schemas";
 import type WebSocket from "ws";
 import { rememberConfigSent } from "../../rpc/config-broadcast.ts";
@@ -35,11 +37,17 @@ import {
 } from "../bluetooth/bluetooth-runtime.ts";
 import { getCellularStack } from "../cellular/cellular-stack.ts";
 import { getConfig } from "../config.ts";
+import {
+	getUsbDevicesWire,
+	getUsbHelper,
+} from "../devices/usb-devices-wire.ts";
 import { buildModemsWireMessage } from "../modems/modem-status.ts";
 import { getNetworkIngestInfo } from "../network/network-ingest.ts";
 import { netIfBuildMsg } from "../network/network-interfaces.ts";
 import { getUnclaimedAdapters } from "../network/unclaimed-adapters.ts";
+import { getPhoneLinkCounts } from "../network/uplink-health/state";
 import { buildRelaysMsg, getRelays } from "../remote/remote-relays.ts";
+import { setup } from "../setup";
 import { getActiveEncodeStatus } from "../streaming/active-encode-status.ts";
 import { deriveAudioSources, getAudioDevices } from "../streaming/audio.ts";
 import { excludedAudioInputs } from "../streaming/audio-inputs.ts";
@@ -53,6 +61,7 @@ import {
 	getResolvedAsrcCandidates,
 	getResolvedAsrcReason,
 } from "../streaming/auto-audio.ts";
+import { isConnectionRestarting } from "../streaming/connection-restarting.ts";
 import { getEngineBitrateStatus } from "../streaming/engine-bitrate-status.ts";
 import { buildBondMapping } from "../streaming/link-mapping-report.ts";
 import {
@@ -64,10 +73,14 @@ import { getPipelinesMessage } from "../streaming/pipelines.ts";
 import { getPreviewEncoderRealizedStatus } from "../streaming/preview-encoder-status.ts";
 import { getSourcesMessage } from "../streaming/sources.ts";
 import { getStreamLifecycleState } from "../streaming/stream-lifecycle-status.ts";
+import type { StreamReconnectStatus } from "../streaming/stream-reconnect.ts";
+import { getStreamReconnectStatus } from "../streaming/stream-reconnect-wiring.ts";
 import { getIsStreaming } from "../streaming/streaming.ts";
+import { getCarryingStatus } from "../system/carrying.ts";
 import { CPU_EVENT, getCpuInfo } from "../system/cpu.ts";
 import { ENCODER_LOAD_EVENT, getEncoderLoad } from "../system/encoder-load.ts";
 import { FAN_EVENT, getFan } from "../system/fan.ts";
+import { getPhoneBoxHealth } from "../system/readiness";
 import { getRevisions } from "../system/revisions.ts";
 import { getSensors } from "../system/sensors.ts";
 import {
@@ -76,12 +89,19 @@ import {
 	getUpdateState,
 } from "../system/software-updates.ts";
 import { getCachedSshStatus, getSshStatus } from "../system/ssh.ts";
+import {
+	getCachedTailscaleStatus,
+	getTailscaleStatus,
+} from "../system/tailscale.ts";
 import { getOrchestratorWireState } from "../system/update-orchestrator/runtime.ts";
 import { wifiBuildLegacyRemoteMsg, wifiBuildMsg } from "../wifi/wifi.ts";
 import { notificationSendPersistent } from "./notifications.ts";
 import { buildMsg } from "./websocket-server.ts";
 
 export type StatusResponseMessage = {
+	phone_box?: boolean;
+	phone_links?: { ready: number; sending: number | null };
+	box_health?: ReturnType<typeof getPhoneBoxHealth>;
 	is_streaming?: ReturnType<typeof getIsStreaming>;
 	audio_mix_active?: boolean;
 	audio_mix_excluded?: AudioMixExcludedInput[];
@@ -92,6 +112,7 @@ export type StatusResponseMessage = {
 	update_state?: ReturnType<typeof getUpdateState>;
 	update_orchestrator?: ReturnType<typeof getOrchestratorWireState>;
 	ssh?: ReturnType<typeof getCachedSshStatus>;
+	tailscale?: ReturnType<typeof getCachedTailscaleStatus>;
 	wifi?: ReturnType<typeof wifiBuildMsg>;
 	modems?: ReturnType<typeof buildModemsWireMessage>;
 	asrcs?: Array<keyof ReturnType<typeof getAudioDevices>>;
@@ -107,19 +128,26 @@ export type StatusResponseMessage = {
 	bond_mapping?: BondMapping | null;
 	buffering?: BufferingStatus | null;
 	network_ingest?: NetworkIngest | null;
+	carrying?: ReturnType<typeof getCarryingStatus>;
 	active_encode?: ActiveEncode | null;
 	engine_bitrate?: EngineBitrate | null;
 	preview_encoder_realized?: PreviewEncoderRealized | null;
 	cellular_initializing?: boolean;
+	connection_restarting?: boolean;
+	stream_reconnect?: StreamReconnectStatus | null;
 	// Explicitly `| undefined`: the field carries a THIRD state beyond present /
 	// absent-because-empty — "the probe has not answered yet" — and under
 	// `exactOptionalPropertyTypes` that is the only shape that can express it.
 	unclaimed_adapters?: UnclaimedAdapter[] | undefined;
+	usb_devices?: UsbDevicesWire;
+	usb_helper?: UsbHelperWire;
 };
 
 export function sendStatus(conn: WebSocket, buildWifi = wifiBuildMsg) {
 	// Re-probe SSH in the background; broadcasts only if the status changed.
 	void getSshStatus();
+	void getTailscaleStatus();
+	const usbHelper = getUsbHelper();
 	conn.send(
 		buildMsg("status", {
 			is_streaming: getIsStreaming(),
@@ -132,6 +160,7 @@ export function sendStatus(conn: WebSocket, buildWifi = wifiBuildMsg) {
 			update_state: getUpdateState(),
 			update_orchestrator: getOrchestratorWireState(),
 			ssh: getCachedSshStatus(),
+			tailscale: getCachedTailscaleStatus(),
 			wifi: buildWifi(),
 			modems: buildModemsWireMessage(),
 			asrcs: Object.keys(getAudioDevices()),
@@ -143,18 +172,29 @@ export function sendStatus(conn: WebSocket, buildWifi = wifiBuildMsg) {
 			...linkTelemetryStatus(),
 			bond_mapping: buildBondMapping(),
 			network_ingest: getNetworkIngestInfo(),
+			carrying: getCarryingStatus(),
+			phone_box: setup.engine === "none",
+			phone_links: getPhoneLinkCounts(),
+			box_health: getPhoneBoxHealth(),
 			active_encode: getActiveEncodeStatus(),
 			engine_bitrate: getEngineBitrateStatus(),
 			preview_encoder_realized: getPreviewEncoderRealizedStatus(),
 			cellular_initializing: !getCellularStack().ready,
+			connection_restarting: isConnectionRestarting(),
+			stream_reconnect: getStreamReconnectStatus(),
 			unclaimed_adapters: getUnclaimedAdapters(),
+			usb_devices: getUsbDevicesWire(),
+			...(usbHelper === null ? {} : { usb_helper: usbHelper }),
 		} satisfies StatusResponseMessage),
 	);
 }
 
 export function sendInitialStatus(
 	conn: WebSocket,
-	audience: "local" | "legacy-remote" = "local",
+	options: {
+		readonly notifications?: boolean;
+		readonly audience?: "local" | "legacy-remote";
+	} = {},
 ) {
 	const config = getConfig();
 	conn.send(buildMsg("config", config));
@@ -164,7 +204,9 @@ export function sendInitialStatus(
 	if (getRelays()) conn.send(buildMsg("relays", buildRelaysMsg()));
 	sendStatus(
 		conn,
-		audience === "legacy-remote" ? wifiBuildLegacyRemoteMsg : wifiBuildMsg,
+		options.audience === "legacy-remote"
+			? wifiBuildLegacyRemoteMsg
+			: wifiBuildMsg,
 	);
 	conn.send(buildMsg("netif", netIfBuildMsg()));
 	conn.send(buildMsg("sensors", getSensors()));
@@ -174,5 +216,5 @@ export function sendInitialStatus(
 	conn.send(buildMsg(BLUETOOTH_EVENT, getBluetoothStatusMessage()));
 	conn.send(buildMsg("revisions", getRevisions()));
 	conn.send(buildMsg("acodecs", AUDIO_CODECS));
-	notificationSendPersistent(conn, true);
+	if (options.notifications ?? true) notificationSendPersistent(conn, true);
 }
