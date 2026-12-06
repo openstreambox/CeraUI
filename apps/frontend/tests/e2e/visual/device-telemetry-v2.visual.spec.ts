@@ -84,11 +84,8 @@ const ENCODER_IDLE = {
 /** The media-island shape — the arm that selects `MediaLoadHint` over the legacy renderer. */
 const ENCODER_BLOCKS = mockIslandLoadAt(Date.now());
 
-/** Media blocks with no measured encoder core: the Live cell has no bars to keep. */
-const ENCODER_BLOCKS_UNMEASURED = {
-	...ENCODER_BLOCKS,
-	cores: ENCODER_BLOCKS.cores.map(({ core }) => ({ core, kind: "unavailable" })),
-};
+/** Media blocks without a legacy encoder measurement: the Live cell has no bars to keep. */
+const ENCODER_BLOCKS_UNMEASURED = { ...ENCODER_BLOCKS, source: null, cores: [] };
 
 const ENCODER_BINARY_IDLE = {
 	source: "clk-enable-count",
@@ -479,9 +476,9 @@ test.describe("@visual device telemetry v2", () => {
 			});
 
 			/**
-			 * A media-island BLOCKS reading with a measured encoder core. The Live
-			 * cell keeps the encoder bars; the per-block table opens from Media
-			 * details instead.
+			 * A media-island BLOCKS reading with a legacy encoder measurement. The
+			 * Live cell keeps the encoder bars; the per-block table opens from
+			 * Media details instead.
 			 */
 			await push(page, { "encoder-load": ENCODER_BLOCKS });
 			const bars = cell.getByTestId("encoder-bars-with-details");
@@ -499,12 +496,11 @@ test.describe("@visual device telemetry v2", () => {
 			});
 
 			/**
-			 * The per-block table, in the same cell: what a BLOCKS reading with no
-			 * measured encoder core still renders here. This leg exists
-			 * because its absence is what let PR #328 ship broken: every reading
-			 * pushed above is LEGACY-shaped, so `EncoderStatus` took its
-			 * `LegacyEncoderStatus` arm and `MediaLoadHint` — the only renderer
-			 * that carries a container query — never rendered at this mount at all.
+			 * The per-block table, in the same cell: what a BLOCKS reading without
+			 * a legacy encoder measurement still renders here. This leg exists
+			 * because its absence is what let PR #328 ship broken: `MediaLoadHint`,
+			 * the only renderer that carries a container query, never rendered at
+			 * this mount at all.
 			 *
 			 * `container-type: inline-size` applies inline-size CONTAINMENT, so a
 			 * contained element reports ZERO intrinsic width. With the query on the
