@@ -3,6 +3,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
+import { readMergedCatalog } from '../../packages/i18n/scripts/catalog-overlay.js';
 
 const ROOT = resolve(import.meta.dir, '../..');
 
@@ -156,10 +157,7 @@ export async function checkNotificationBundle(assets: string): Promise<number> {
 	let failures = 0;
 	for (const locale of settings.locales) {
 		if (typeof locale !== 'string') throw new Error('Invalid locale code');
-		const catalog: unknown = JSON.parse(
-			await readFile(join(ROOT, 'packages/i18n/messages', `${locale}.json`), 'utf8'),
-		);
-		if (!isRecord(catalog)) throw new Error(`Invalid ${locale} catalog`);
+		const catalog = readMergedCatalog(locale);
 		let missing = 0;
 		for (const key of keys) {
 			const pattern = catalog[key];
