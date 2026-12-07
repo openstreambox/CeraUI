@@ -48,16 +48,17 @@ subprocess or threshold for an event. Named exception: `disk_low` and
 | The disk observer starts with `wasLow = false`, ignores readings that fail its schema, and emits when `freeBytes < LOW_DISK_THRESHOLD_BYTES` (512 MiB) changes: `disk_low` on the first such low reading and on each fall below, `disk_ok` on each return | `src/modules/events/device-disk.ts:10-19`; `events-wire.schema.ts:18` |
 | It is created and called in device stats | `src/modules/system/device-stats.ts:658,666` |
 | `disk_low` and `disk_ok` share the subject `device:disk` | `events.schema.ts:261-262` |
-| Params that fail the code's schema are not emitted; one warning is logged | `emit.ts:158-161` |
+| Params that fail the code's schema are not emitted; one warning is logged | `emit.ts:180-183` |
 
 ## Coalescing
 
 | Fact | Source |
 |---|---|
-| Window per non-update subject: 30 s; repeats inside it replace the pending state and increment `suppressed`, which is published when the window closes | `emit.ts:65,203-238,145-150` |
-| A code whose registry entry `follows` a subject closes that subject's window first, so the state held there is stored before it. Only `stream_autostart_failed` does, after the stream's subject | `emit.ts:204-210`, `events.schema.ts` (`follows`) |
-| Update family: one emission per subject per boot in this process; the set is seeded once per boot from stored events | `emit.ts:181-202` |
-| At most 1024 subjects per collection; new subjects past that are dropped | `emit.ts:67,201,221` |
+| Window per non-update subject: 30 s; repeats inside it replace the pending state and increment `suppressed`, which is published when the window closes | `emit.ts:65,225-255,145-150` |
+| A code whose registry entry `follows` a subject closes that subject's window first, so the state held there is stored before it. Only `stream_autostart_failed` does, after the stream's subject | `emit.ts:152-155,226-229`, `events.schema.ts` (`follows`) |
+| `storeEventsBefore(code, params)` closes the window that `code` follows without emitting it, for a caller that waits before it can emit the event. Autostart calls it for a failed start before the camera check | `emit.ts:157-172`, `streamloop/autostart.ts` |
+| Update family: one emission per subject per boot in this process; the set is seeded once per boot from stored events | `emit.ts:203-224` |
+| At most 1024 subjects per collection; new subjects past that are dropped | `emit.ts:67,223,240` |
 
 ## Store
 

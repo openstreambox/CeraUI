@@ -25,7 +25,7 @@ import { logger } from "../../../helpers/logger.ts";
 import { AUTOSTART_RETRY_DELAY } from "../../../helpers/timing-constants.ts";
 import { broadcastConfigFields } from "../../../rpc/config-broadcast.ts";
 import { getConfig, saveConfig } from "../../config.ts";
-import { emitEvent } from "../../events/emit.ts";
+import { emitEvent, storeEventsBefore } from "../../events/emit.ts";
 import {
 	modemLinksWait,
 	whileModemLinksWait,
@@ -349,6 +349,14 @@ export async function autoStartStream(
 		},
 	});
 	const result = await startAudio.whileInFlight(starting);
+	// What the failed start means for this boot is known after the camera
+	// check below. The failure itself is in the device log before that: after
+	// a retry it is still held back, and a Start that commits during the check
+	// would take its place.
+	if (result.result === "failed")
+		storeEventsBefore("stream_autostart_failed", {
+			reason: result.failure.class,
+		});
 	if (
 		(await autostartWaitsForInput(
 			result,

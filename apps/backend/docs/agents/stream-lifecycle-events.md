@@ -35,8 +35,11 @@ request is `quietTerminalFailure`. The event has a subject of its own
 stream's 30 second window one would take the other's place, or a Start pressed
 right after would take its. Its registry entry says that it `follows` the
 stream's subject, so a start failure that the window still holds back after a
-retry is stored first and is not lost to a Start that comes next. Each of the
-four endings raises the persistent
+retry is stored first and is not lost to a Start that comes next. Autostart
+knows the failure before it knows the ending: it first reads whether a camera
+is on its way. It stores what the stream's window holds before that read
+(`storeEventsBefore`), so a Start that commits during the read does not take
+the failure's place. Each of the four endings raises the persistent
 notice `stream_autostart_failed`. It is kept until a stream runs or it is
 dismissed: the session's `setStreamingStatus` takes it away at every commit to
 streaming, a start of any origin and a stream a read of the engine adopted

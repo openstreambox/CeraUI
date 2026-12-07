@@ -21,6 +21,7 @@ import {
 	emitEvent,
 	resetEventEmitterForTest,
 	setEventSink,
+	storeEventsBefore,
 } from "../modules/events/emit.ts";
 import { appendEvent, readEvents, tailSeq } from "../modules/events/store.ts";
 
@@ -277,6 +278,69 @@ test("a failed automatic start after a retry, and a Start right after it, are al
 	h.advance(100_000);
 	expect(stored()).toEqual(all);
 	expect(h.timers.filter((t) => t.active)).toHaveLength(0);
+});
+
+// The Start at boot knows its start failed before it knows how to say so: it
+// first reads whether a camera is on its way. A Start that commits while it
+// reads is an event of the stream's own, and takes the held failure's place.
+test("a start failure stored ahead of the wait is not replaced by a Start that commits during it", () => {
+	const h = harness();
+	const attempt = {
+		class: "engine_unavailable",
+		phase: "connect",
+		attempt: 1,
+		maxAttempts: 3,
+	} as const;
+	const stored = () =>
+		h.stored.map(({ event }) => [event.code, event.at, event.suppressed]);
+	emitEvent("stream_start_retrying", attempt);
+	h.advance(15_000);
+	emitEvent("stream_start_failed", { ...attempt, attempt: 3 });
+	storeEventsBefore("stream_autostart_failed", {
+		reason: "engine_unavailable",
+	});
+	expect(stored()).toEqual([
+		["stream_start_retrying", 10_000, undefined],
+		["stream_start_failed", 15_000, 1],
+	]);
+	h.advance(16_000);
+	emitEvent("stream_started", { origin: "ui" });
+	h.advance(17_000);
+	emitEvent("stream_autostart_failed", { reason: "engine_unavailable" });
+	const all = [
+		["stream_start_retrying", 10_000, undefined],
+		["stream_start_failed", 15_000, 1],
+		["stream_started", 16_000, undefined],
+		["stream_autostart_failed", 17_000, undefined],
+	];
+	expect(stored()).toEqual(all);
+	h.advance(100_000);
+	expect(stored()).toEqual(all);
+	expect(h.timers.filter((t) => t.active)).toHaveLength(0);
+});
+
+test("storing ahead emits nothing by itself, and leaves alone what an event that follows none would", () => {
+	const h = harness();
+	storeEventsBefore("stream_autostart_failed", { reason: "session_busy" });
+	// Parameters the event itself would be refused for store nothing either.
+	storeEventsBefore("stream_autostart_failed", {} as never);
+	expect(h.stored).toEqual([]);
+	emitEvent("stream_start_retrying", {
+		class: "engine_unavailable",
+		phase: "connect",
+		attempt: 1,
+		maxAttempts: 3,
+	});
+	emitEvent("stream_stopped", { cause: "operator", durationSec: 1 });
+	storeEventsBefore("stream_stopped", { cause: "operator", durationSec: 1 });
+	expect(h.stored.map(({ event }) => event.code)).toEqual([
+		"stream_start_retrying",
+	]);
+	h.advance(100_000);
+	expect(h.stored.map(({ event }) => [event.code, event.suppressed])).toEqual([
+		["stream_start_retrying", undefined],
+		["stream_stopped", 1],
+	]);
 });
 
 test("a Start right after a failed automatic start is stored at once, with nothing held back before", () => {

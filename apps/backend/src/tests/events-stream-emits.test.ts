@@ -695,11 +695,19 @@ test("autostart whose start failed records it and leaves no notice when a stream
 			},
 		}),
 	];
+	// What the device log still held of the failed start is stored before the
+	// check: the other Start's own events would take its place.
+	const storedAhead = spyOn(events, "storeEventsBefore").mockImplementation(
+		() => {},
+	);
 	const check = spyOn(
 		reconnectWiring,
 		"reconnectAfterStartWithoutInput",
 	).mockImplementation(async () => {
 		expect(live).toBe(false);
+		expect(storedAhead.mock.calls).toEqual([
+			["stream_autostart_failed", { reason: "engine_internal" }],
+		]);
 		await Promise.resolve();
 		live = true;
 		return undefined;
@@ -707,6 +715,7 @@ test("autostart whose start failed records it and leaves no notice when a stream
 	try {
 		await autoStartStream(1, () => true);
 		expect(check).toHaveBeenCalledTimes(1);
+		expect(storedAhead).toHaveBeenCalledTimes(1);
 		expect(emit.mock.calls).toEqual([
 			["stream_autostart_failed", { reason: "engine_internal" }],
 		]);
@@ -714,6 +723,7 @@ test("autostart whose start failed records it and leaves no notice when a stream
 	} finally {
 		notificationRemove("stream_autostart_failed");
 		check.mockRestore();
+		storedAhead.mockRestore();
 		for (const spy of spies) spy.mockRestore();
 	}
 });
