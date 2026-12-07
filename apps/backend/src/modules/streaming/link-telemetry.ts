@@ -174,8 +174,8 @@ let observedActiveLinks: number | undefined;
 const HEALTHY_BOND_REACQUIRE_GAP_MS = 2_000;
 let healthyBond: { at: number | null; confirmed: boolean } | undefined;
 /**
- * How long a newly launched sender may report no active link before that
- * report is passed on.
+ * How long a newly launched sender may report none of its listed links
+ * active before that report is passed on.
  *
  * A sender lists its links as soon as it starts and reports none of them
  * active until one has registered with the receiver. That first zero means
@@ -650,7 +650,8 @@ function snapshotStale(snapshot: Telemetry): boolean {
  *
  * `active_links` is the sender's own count and is left out whenever that count
  * is not a verdict: no control subscription, a bond still being reconfirmed
- * after a gap, or a sender that has only just started (`SENDER_LINK_SETTLE_MS`).
+ * after a gap, or a sender that has only just started and whose listed links
+ * have not come up yet (`SENDER_LINK_SETTLE_MS`).
  */
 export function buildLinkTelemetry(): LinkTelemetryMessage | null {
 	const mock = mockLinkTelemetryProvider?.();
