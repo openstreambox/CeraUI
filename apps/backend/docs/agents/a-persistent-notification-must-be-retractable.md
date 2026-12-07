@@ -237,7 +237,11 @@ nothing: not the slot, not the record. (2) No removal is ever sent at login. A l
 is sent the slot's current copy (its identity key and revision) when the slot holds
 one, and nothing for this notice otherwise. A removal is sent only live, to the tabs
 connected then, and only where no copy any of them holds can be of another pending
-offer. Unknown always keeps the offer.
+offer. Unknown always keeps the offer. The login replay names this process
+(`publisher` on the frame), so a tab that signs in drops only a copy this process
+published and no longer holds, which is the withdrawal the connected tabs were
+sent live. A copy from an earlier process stays until a complete check here
+speaks. Coverage: `tests/initial-notification-replay.test.ts`.
 
 | Rule | How it is met |
 |---|---|

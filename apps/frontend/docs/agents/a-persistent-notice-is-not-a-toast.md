@@ -79,14 +79,21 @@ a revision number. View logs uses the arrival time only for a live arrival
 ([system-logs-view.md](system-logs-view.md), Deep links). Coverage:
 `src/tests/view-logs-notice-moment.test.ts`.
 
-A replay is additive. After it the device sends separate `remove` frames for a
-withdrawal an offline tab must still hear (the "CeraLive update is available"
-notice after an update): a typed one this frontend applies, and a bare-string one
-for frontends before #183, which this frontend's schema rejects and ignores. Never
-treat a notice missing from a replay as withdrawn: a restarted backend has not
-re-raised anything yet. The tab open during an update still runs the previous
-bundle, which is why the withdrawal relies on long-shipped `remove` handling.
-Dismissal sends the shown `revision` and `publisher` with the name, so the device
+A replay removes only what its own backend process withdrew. The authenticated
+replay names that process (`publisher` on the frame) and is its complete
+standing list, so the browser drops the standing notices that process published
+and the list no longer names: a tab that had no socket when the device withdrew
+one stops showing it at its next sign-in
+(`src/tests/notification-login-replay.test.ts`). Otherwise a replay is additive.
+After it the device sends separate `remove` frames for a withdrawal an offline
+tab must still hear (the "CeraLive update is available" notice after an update):
+a typed one this frontend applies, and a bare-string one for frontends before
+#183, which this frontend's schema rejects and ignores. Never treat a notice of
+another process, or one without a publisher, as withdrawn because a replay omits
+it: a restarted backend has not re-raised anything yet, and some notices go to
+one page only. The tab open during an update still runs the previous bundle,
+which is why the withdrawal relies on long-shipped `remove` handling. Dismissal
+sends the shown `revision` and `publisher` with the name, so the device
 dismisses a release-scoped notice only for the release this tab showed. Coverage:
 `src/tests/notification-recovery-ingestion.test.ts`,
 `src/main/notifications/notification-presentation.test.ts`.
