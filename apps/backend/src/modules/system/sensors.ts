@@ -41,6 +41,7 @@ import {
 	notificationRemove,
 } from "../ui/notifications.ts";
 import { broadcastMsg } from "../ui/websocket-server.ts";
+import { initBootFatFaultMonitoring } from "./boot-fat-fault.ts";
 import { getHardwareKindCached } from "./hardware-kind.ts";
 import {
 	EMI_ADVISORY_MSG,
@@ -48,6 +49,12 @@ import {
 	HDMI_NO_SIGNAL_MSG,
 	provesSelectionIsNotHdmi,
 } from "./hdmi-signal-notification.ts";
+
+import {
+	applyInputVoltage,
+	createInputVoltageReader,
+} from "./input-voltage.ts";
+import { getPowerSensors, initPowerMonitoring } from "./power-monitor.ts";
 
 const bootconfigService = "ceralive-firstboot-bootconfig";
 
@@ -62,7 +69,7 @@ function dmesgStdout(proc: WatcherHandle["proc"]): ReadableStream<Uint8Array> {
 }
 
 export function getSensors() {
-	return sensors;
+	return { ...sensors, ...getPowerSensors() };
 }
 
 async function updateSensorThermal(id: number, name: string) {
@@ -101,8 +108,14 @@ async function updateSensorsJetson() {
 	await updateSensorThermal(0, "SoC temperature");
 }
 
+const readInputVoltage = createInputVoltageReader();
+
 async function updateSensorsRk3588() {
 	await updateSensorThermal(0, "SoC temperature");
+	// Only boards whose profile wires an ADC channel to the power input (the
+	// ROCK 5B+ today; see input-voltage.ts). A failed read drops the key rather
+	// than keeping an old number on screen.
+	applyInputVoltage(sensors, await readInputVoltage());
 }
 
 async function isServiceEnabled(service: string) {
@@ -290,7 +303,18 @@ export function handleRk3588HdmiDmesg(
 	}
 }
 
-export function initHardwareMonitoring() {
+export function initHardwareMonitoring(
+	publishPowerRemote?: (data: Record<string, string>) => void,
+) {
+	initPowerMonitoring(() => {
+		const data = getSensors();
+		const srtIngestStats = getSRTIngestStats();
+		if (srtIngestStats) data["SRT ingest"] = srtIngestStats;
+		Object.assign(data, getRTMPIngestStats());
+		broadcastMsg("sensors", data);
+		publishPowerRemote?.(data);
+	});
+	initBootFatFaultMonitoring();
 	// Use mock sensors in development mode
 	if (shouldMockSensors()) {
 		const updateMockSensors = () => {
@@ -332,7 +356,7 @@ export function initHardwareMonitoring() {
 		const updateSensors = async () => {
 			await sensorsFunc();
 
-			const data = { ...sensors };
+			const data = getSensors();
 			const srtIngestStats = getSRTIngestStats();
 			if (srtIngestStats) {
 				data["SRT ingest"] = srtIngestStats;
