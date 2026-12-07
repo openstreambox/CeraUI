@@ -140,34 +140,60 @@ disagree when an Up is refused while NetworkManager's own dial brings the
 profile up, when `nmcli -w` gives up while the activation carries on, and when
 a connection drops right after it came up. `GENERAL.STATE` of the profile is
 read once the Up has returned and then every 0.5 s while NetworkManager is
-still working on it, until 10 s after the start of the dial. Each of those
-reads is cut off at the time left of the wait, and at 1 s at least, so the
-reply does not hang on an `nmcli` that waits for NetworkManager. `reconnected:
+still working on it, until 10 s after the start of the dial; the last read is
+taken when that wait ends. Each of those reads is cut off at the time left of
+the wait, and at 1 s at least, so the reply does not hang on an `nmcli` that
+waits for NetworkManager. The Up itself is cut off 2 s after the wait
+(`upProfileWithin`): `nmcli -w 10` counts only from the moment NetworkManager
+has accepted the request, and one that never answers it would hold the save
+until the 30 s process limit. The `nmcli` is left to end by itself and the
+profile is read as after any Up. `reconnected:
 true` means the profile read `activated`. `disconnected: true` means it did
 not: it read idle twice in a row (one idle read can fall between two of
 NetworkManager's own attempts), or it was still activating when the wait ran
 out, so `disconnected` can mean "not connected yet". When the state cannot be
-read, or not in time, nmcli's answer stands for a dial the save started, and a
-watched dial reports nothing. A save that restarts the modem for a network type
+read, or not in time, nmcli's answer stands for a dial the save started (an Up
+that was cut off counts as failed), and a watched dial reports nothing. A save that restarts the modem for a network type
 answers `reconnected: false` with `restarting`.
 
-Two things stay open. NetworkManager can start its own dial between the save's
-last read of the profile and its Up, which is one process start, a few tens of
-milliseconds on a board. The Up then
-restarts that activation, which costs one more dial (about 0.3 s on the modem
-this was measured with), and the reply is still the state the profile ends in.
-`nmcli` offers no Up that is refused when an activation is already running, so
-the window cannot be closed from here. And `disconnected` is not carried on a
-save that is refused or fails after the dial (a refused network type, a failed
-usage policy write): the dialog shows that refusal.
+Four things stay open.
+
+- NetworkManager can start its own dial after the save's last read of the
+  profile and before it has accepted the save's Up: the start of `nmcli`, its
+  call over D-Bus and NetworkManager's authorization of it. The save does no
+  work of its own in that time. The Up then restarts that activation, which
+  costs one more dial, however long a dial takes on that modem (about 0.3 s on
+  the one this was measured with). `nmcli` offers no Up that is refused when an
+  activation is already running, so this cannot be closed from here.
+- A save that takes the connection down sends its Up without looking again.
+  A Down that worked blocks NetworkManager's own dial for that profile. A Down
+  that failed does not, and a network type written between the Down and the Up
+  takes seconds. A dial NetworkManager began in that time is restarted by the
+  Up, at the same cost. Reading the profile once more before that Up would
+  close it and is not done here.
+- The reply is the state the profile ends in only when that state can be read.
+  When it cannot, the reply is what `nmcli` answered to the Up.
+- `disconnected` is not carried on a save that is refused or fails after the
+  dial (a refused network type, a failed usage policy write): the dialog shows
+  that refusal.
+
+The writes before the dial are not bounded by any of this. Each is one `nmcli`
+or `mmcli` with the 30 s process limit it had before.
 
 The dialog holds a save pending for 25 s (`configure` in
-`lib/modem/async-surface.ts`), which covers about 4 s of writes, the two reads,
-the 10 s wait and a last read. The call itself can stay open until its own
-30 s timeout. The dialog never closes on the echo of the stored settings while
+`lib/modem/async-surface.ts`). A save whose dial does not finish uses, after
+its writes (about 4 s on a board): 10 s of wait, or 12 s when the Up does not
+return, a last read of 1 s at most, and the status read of about 3 s at most.
+That is 14 to 16 s, so 18 to 20 s with the writes. The reads before the dial
+(up to three, 3 s each at most) answer in well under a second on a board; if
+each used its 3 s, the answer would come after the 25 s, which the dialog
+handles as described next. The call itself can stay open until its own 30 s
+timeout. The dialog never closes on the echo of the stored settings while
 the call is open, neither before the 25 s are over nor after: an answer that
 comes late can still be a refusal or a failed dial. Past the 25 s with the
-settings shown stored it stays open and busy until the call has ended. When the
+settings shown stored it stays open and busy until the call has ended, also
+once the operation registry has dropped the timed-out save (4 s later) and
+reads `idle` again. When the
 call fails (the connection dropped, the call timed out) and the device has
 shown the settings stored, it closes as it did before it waited for the reply,
 whether the echo came before the failure or after the "not confirmed" band was
@@ -180,8 +206,19 @@ once the row has shown the modem not connected and then connected, and a later
 drop does not bring it back. Otherwise only the next save or closing the dialog
 clears it. A row is not dated and the device sends it again from its memory on
 many occasions, so neither elapsed time nor the number of updates shows a
-reading newer than the answer; a dial that needed more than the 10 s and that
-no reading caught down therefore leaves the band up until then.
+reading newer than the answer.
+
+So that the row does show the modem down, the configure procedure reads it
+again before it answers `disconnected` (`refreshModemStatus`, given 3 s) and
+sends it the way a poll does. A failure of that read is not counted towards
+"not responding" (`failureCounts: false`): it gets less time than a poll's
+read, and that label switches the row's Configure control off. The read comes after the reply's `applied` is
+taken, because it also replaces the network type that names. A dial that needed
+more than the 10 s then clears the band at the first poll after the modem is
+up. The band stays up until the next save or the close only when that read
+failed, or when it already showed the modem connected: it connected between
+the save's last look at the profile and that read, or NetworkManager was not
+finished with a connection the modem already had.
 
 Coverage: `tests/modem-save-dial.test.ts` (the verdict from the profile's
 state), `tests/modem-config-reconnect-scope.test.ts` (the dial after a
