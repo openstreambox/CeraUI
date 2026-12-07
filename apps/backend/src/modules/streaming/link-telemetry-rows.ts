@@ -119,7 +119,11 @@ export interface LinkTelemetryEntry {
 export interface LinkTelemetryMessage {
 	links: Array<LinkTelemetryEntry>;
 	stale?: true;
-	/** Count from the fresh sender control snapshot; absent for file-only or stale telemetry. */
+	/**
+	 * Count from the fresh sender control snapshot. Absent when there is no
+	 * verdict to give: file-only or stale telemetry, a bond being reconfirmed
+	 * after a gap, or a sender that has only just started.
+	 */
 	active_links?: number;
 	/** Sum of every link's measured rate, bits/s; absent if any rate is unknown. */
 	measured_bps?: number;

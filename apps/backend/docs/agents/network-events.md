@@ -22,7 +22,7 @@ They add no probes, timers, thresholds or hysteresis.
   for `bond_all_links_down` and `bond_links_recovered`, carrying the configured
   link count. Stream stop clears silently. A sender that has just been launched
   raises neither: `link-telemetry.ts` leaves `active_links` out while the
-  sender has never had a link active and is younger than
+  sender lists a link, has never had one active and is younger than
   `SENDER_LINK_SETTLE_MS`, so the health rollup reads bond activity as unknown
   and no alarm, event or recovery is produced for a link that is still
   registering. A zero after a link was active, or at the end of that time, is

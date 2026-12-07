@@ -36,6 +36,7 @@ import {
 	stopLinkTelemetry,
 } from "../modules/streaming/link-telemetry.ts";
 import { updateStatus } from "../modules/streaming/streaming.ts";
+import { setIdleStateFilePathForTest } from "../modules/system/idle-state.ts";
 import { networkEventsFixture } from "./events-network-fixture.ts";
 
 const DOWN_NOTICE = {
@@ -52,6 +53,16 @@ const DOWN_EVENT = { code: "bond_all_links_down", params: { linkCount: 1 } };
 const RECOVERED_EVENT = {
 	code: "bond_links_recovered",
 	params: { linkCount: 1 },
+};
+
+const LISTED_LINK = {
+	conn_id: "0",
+	rtt_ms: 0,
+	nak_count: 0,
+	weight_percent: 100,
+	window: 20_000,
+	in_flight: 0,
+	bitrate_bps: 0,
 };
 
 /** Milliseconds since the sender was launched, on both clocks the path reads. */
@@ -75,7 +86,7 @@ async function startedStream() {
 	});
 
 	let push: ((s: Telemetry | null, activeLinks?: number) => void) | undefined;
-	const subscribed = Promise.withResolvers<void>();
+	let subscribed = Promise.withResolvers<void>();
 	const client: TelemetryControlClient = {
 		getCapabilities: async (): Promise<SenderCapabilityDocument> => ({
 			schema_version: 1,
@@ -101,32 +112,31 @@ async function startedStream() {
 		close: () => {},
 	};
 	setControlClientFactoryForTest(async () => client);
-	startLinkTelemetry("/nonexistent/ceralive-test/stats.json", ["192.0.2.1"], {
-		watch: () => ({ stop: () => {} }),
-		controlSocket: "/nonexistent/ceralive-test/control.sock",
-	});
-	await subscribed.promise;
+	/** Launch a sender. A second call replaces the running one, as a restart does. */
+	const launch = async () => {
+		subscribed = Promise.withResolvers<void>();
+		startLinkTelemetry("/nonexistent/ceralive-test/stats.json", ["192.0.2.1"], {
+			watch: () => ({ stop: () => {} }),
+			controlSocket: "/nonexistent/ceralive-test/control.sock",
+		});
+		await subscribed.promise;
+	};
+	await launch();
 
 	return {
 		notices,
 		removed,
-		/** The sender's 1 Hz report: one listed link, `active` of them connected. */
-		report(active: 0 | 1) {
+		relaunch: launch,
+		/**
+		 * The sender's 1 Hz report: one listed link, `active` of them connected,
+		 * or no link listed at all.
+		 */
+		report(active: 0 | 1, listed: 0 | 1 = 1) {
 			push?.(
 				{
 					schema_version: 1,
 					last_updated_ms: WALL_EPOCH + sinceLaunch,
-					connections: [
-						{
-							conn_id: "0",
-							rtt_ms: 0,
-							nak_count: 0,
-							weight_percent: 100,
-							window: 20_000,
-							in_flight: 0,
-							bitrate_bps: 0,
-						},
-					],
+					connections: listed === 1 ? [LISTED_LINK] : [],
 				},
 				active,
 			);
@@ -155,6 +165,8 @@ beforeEach(() => {
 afterEach(() => {
 	stopLinkTelemetry();
 	updateStatus(false);
+	// Ending the stream stamped a real-clock end time; do not leave it behind.
+	setIdleStateFilePathForTest(null);
 	setControlClientFactoryForTest(null);
 	setLifecycleIndicatorDepsForTest(null);
 	setIfaceResolverForTest(null);
@@ -206,8 +218,9 @@ test("a sender that brings no link up within its settling time is reported", asy
 	stream.heartbeat();
 	expect(stream.notices).toEqual([]);
 
+	// The bound passes between two reports: the zero the sender sent a
+	// millisecond ago is now a verdict, with no further report needed.
 	sinceLaunch = SENDER_LINK_SETTLE_MS;
-	stream.report(0);
 	const down = stream.heartbeat();
 
 	expect(stream.notices).toMatchObject([DOWN_NOTICE]);
@@ -250,25 +263,45 @@ test("losing every link after one was active alarms at once, inside the settling
 	expect(stream.events()).toEqual([DOWN_EVENT]);
 });
 
-test("a relaunched sender gets its own settling time and inherits no active link", async () => {
-	const first = await startedStream();
+test("a sender that replaces a running one gets its own settling time and inherits no active link", async () => {
+	const stream = await startedStream();
 	sinceLaunch = 2_500;
-	first.report(1);
-	first.heartbeat();
+	stream.report(1);
+	stream.heartbeat();
 
-	// The stream is started again: a new sender, registering from scratch.
-	stopLinkTelemetry();
+	// The stream is restarted: a new sender takes over, registering from scratch.
 	sinceLaunch = 60_000;
-	const second = await startedStream();
+	await stream.relaunch();
 	sinceLaunch = 61_500;
-	second.report(0);
-	second.heartbeat();
-	expect(second.notices).toEqual([]);
+	stream.report(0);
+	stream.heartbeat();
+	expect(stream.notices).toEqual([]);
 
-	// It still ends: no link by the end of its own settling time is an outage.
+	// No link by the end of its own settling time is an outage.
+	sinceLaunch = 60_000 + SENDER_LINK_SETTLE_MS - 1;
+	stream.report(0);
+	stream.heartbeat();
+	expect(stream.notices).toEqual([]);
 	sinceLaunch = 60_000 + SENDER_LINK_SETTLE_MS;
-	second.report(0);
-	second.heartbeat();
-	expect(second.notices).toMatchObject([DOWN_NOTICE]);
-	expect(second.events()).toEqual([DOWN_EVENT]);
+	stream.heartbeat();
+	expect(stream.notices).toMatchObject([DOWN_NOTICE]);
+	expect(stream.events()).toEqual([DOWN_EVENT]);
+});
+
+test("a new sender that lists no link is reported at once", async () => {
+	const stream = await startedStream();
+
+	sinceLaunch = 1_500;
+	stream.report(0, 0);
+	const none = stream.heartbeat();
+
+	expect(none.state).toBe("degraded");
+	expect(none.reason).toEqual({
+		component: "links",
+		detail: "No bonded links configured",
+	});
+	expect(none.bond).toEqual({ linkCount: 0, activeLinks: 0 });
+	// Nothing is listed, so there is no link to call down.
+	expect(stream.notices).toEqual([]);
+	expect(stream.events()).toEqual([]);
 });
