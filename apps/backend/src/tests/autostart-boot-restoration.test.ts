@@ -9,11 +9,17 @@ import { afterEach, describe, expect, spyOn, test } from "bun:test";
 // order; only the engine's answer, the config validation and the launch are
 // stood in for.
 
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import {
+	existsSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { logger } from "../helpers/logger.ts";
+import { RESTORATION_BOUND_MS } from "../modules/streaming/armed-stream-marker.ts";
 import {
 	captureOperatorStopIntent,
 	noteOperatorStopIntent,
@@ -40,12 +46,14 @@ const BOOT_ID = "11111111-1111-4111-8111-111111111111";
 
 const tick = () => new Promise<void>((done) => setImmediate(done));
 
+type Timer = { fn: () => void; delay: number | undefined };
+
 /**
- * A booting box: one link, a saved test pattern, the barrier still raised.
- * `reconcileWaitMs` shortens the bound of the wait for the engine's answer.
+ * A booting box: one link, a saved test pattern. Building it awaits nothing,
+ * so a case can register `dispose` before the boot begins.
  */
-async function bootingBox(reconcileWaitMs?: number) {
-	const directory = await mkdtemp(join(tmpdir(), "autostart-boot-"));
+function bootingBox() {
+	const directory = mkdtempSync(join(tmpdir(), "autostart-boot-"));
 	const marker = {
 		markerPath: join(directory, "armed.json"),
 		readBootId: () => BOOT_ID,
@@ -55,11 +63,16 @@ async function bootingBox(reconcileWaitMs?: number) {
 			writeFileSync(file, contents),
 		removeMarker: (file: string) => rmSync(file, { force: true }),
 	};
-	// Every read of the engine, in order, answered by the test.
+	// Every read of the engine, in order, answered by the test. Once the box is
+	// disposed of, the engine answers idle by itself.
 	const queries: PromiseWithResolvers<EngineRuntimeState>[] = [];
 	// How each Start that reached the session owner ended.
 	const starts: string[] = [];
+	// What the box began and has to see through before it is taken apart.
+	const work: Promise<unknown>[] = [];
 	let live = false;
+	let disposed = false;
+	let restoreTimers: (() => void) | undefined;
 	const session = orchestrator.createStreamSessionOrchestrator({
 		createAttemptId: () => "boot-autostart",
 		setStreamingStatus: (value) => {
@@ -69,12 +82,12 @@ async function bootingBox(reconcileWaitMs?: number) {
 		queryRuntime: () => {
 			const query = Promise.withResolvers<EngineRuntimeState>();
 			queries.push(query);
+			if (disposed) query.resolve("idle");
 			return query.promise;
 		},
 		stopRuntime: async () => {},
 		awaitRecovery: awaitRecoveryBarrier,
 		recoveryPending: isRecoveryPending,
-		...(reconcileWaitMs === undefined ? {} : { reconcileWaitMs }),
 	});
 	const reconcile = spyOn(
 		orchestrator,
@@ -84,17 +97,19 @@ async function bootingBox(reconcileWaitMs?: number) {
 		success: true,
 	} as never);
 	const warned = spyOn(logger, "warn").mockImplementation(() => {});
+	const submitted = spyOn(
+		orchestrator,
+		"startStreamSession",
+	).mockImplementation(async (request) => {
+		const ended = await session.start(request);
+		starts.push(ended.result);
+		return ended;
+	});
 	const spies = [
 		reconcile,
 		launch,
 		warned,
-		spyOn(orchestrator, "startStreamSession").mockImplementation(
-			async (request) => {
-				const ended = await session.start(request);
-				starts.push(ended.result);
-				return ended;
-			},
-		),
+		submitted,
 		spyOn(orchestrator, "getStreamSessionSnapshot").mockImplementation(() =>
 			session.snapshot(),
 		),
@@ -117,30 +132,44 @@ async function bootingBox(reconcileWaitMs?: number) {
 			streamid: "test",
 		}),
 	];
-
-	// main.ts, in its order: the barrier goes up before the control server
-	// binds, and the intent the Start at boot carries is taken there too.
-	resetRecoveryBarrier();
-	beginRecoveryBarrier();
-	const bootIntent = captureOperatorStopIntent();
-	// The boot's first read of the engine, which main.ts waits for.
-	const first = orchestrator.reconcileStreamSession();
-	await tick();
-	queries[0]?.resolve("idle");
-	expect(await first).toBe("idle");
+	let bootIntent = () => true;
+	const begun = <T>(started: Promise<T>): Promise<T> => {
+		work.push(started.catch(() => undefined));
+		return started;
+	};
 
 	return {
 		session,
-		marker,
 		queries,
 		starts,
 		reconcile,
 		launch,
-		bootIntent,
+		submitted,
+		/**
+		 * main.ts, in its order: the barrier goes up before the control server
+		 * binds, the intent the Start at boot carries is taken there too, and
+		 * the boot's first read of the engine is waited for.
+		 */
+		boot: async () => {
+			resetRecoveryBarrier();
+			beginRecoveryBarrier();
+			const operator = captureOperatorStopIntent();
+			bootIntent = () => !disposed && operator();
+			const first = begun(orchestrator.reconcileStreamSession());
+			await tick();
+			queries[0]?.resolve("idle");
+			expect(await first).toBe("idle");
+		},
+		/** A read of the engine that nobody waits for, like a reconnect's. */
+		read: (current?: () => boolean) =>
+			begun(orchestrator.reconcileStreamSession(current)),
+		/** `void checkAutoStartStream(bootAutostartIntent)` with autostart on. */
+		autostart: () => begun(autoStartStream(1, bootIntent)),
 		/** What the device logged as a warning, by message. */
 		warnings: () => warned.mock.calls.map(([message]) => message),
 		/** `void runStreamRestoration()`, with every default but the marker's files. */
-		restoration: () => runStreamRestoration({ marker, publish: () => {} }),
+		restoration: () =>
+			begun(runStreamRestoration({ marker, publish: () => {} })),
 		/**
 		 * The same run on a box whose backend restarted while it was live: the
 		 * marker is this boot's. Its launch goes through the real session owner
@@ -155,45 +184,83 @@ async function bootingBox(reconcileWaitMs?: number) {
 					config: { pipeline: "test" },
 				}),
 			);
-			return runStreamRestoration({
-				marker,
-				publish: () => {},
-				launch: async (_config, current) => {
-					await tick();
-					if (!current()) return { ok: false, reason: "start_cancelled" };
-					const ended = await orchestrator.startStreamSession({
-						origin: "restoration",
-						launch: async () => {
-							launched();
-						},
-					});
-					return ended.result === "started"
-						? { ok: true }
-						: { ok: false, reason: "start_failed" };
-				},
-			});
+			return begun(
+				runStreamRestoration({
+					marker,
+					publish: () => {},
+					launch: async (_config, current) => {
+						await tick();
+						if (disposed || !current())
+							return { ok: false, reason: "start_cancelled" };
+						const ended = await orchestrator.startStreamSession({
+							origin: "restoration",
+							launch: async () => {
+								launched();
+							},
+						});
+						return ended.result === "started"
+							? { ok: true }
+							: { ok: false, reason: "start_failed" };
+					},
+				}),
+			);
 		},
+		/**
+		 * Records every timer instead of arming it, so a case decides when a
+		 * wait's limit is reached.
+		 */
+		holdTimers: (): Timer[] => {
+			const scheduled: Timer[] = [];
+			const original = globalThis.setTimeout;
+			globalThis.setTimeout = ((fn: () => void, delay?: number) => {
+				scheduled.push({ fn, delay });
+				return 0 as unknown as ReturnType<typeof setTimeout>;
+			}) as typeof globalThis.setTimeout;
+			restoreTimers = () => {
+				globalThis.setTimeout = original;
+			};
+			return scheduled;
+		},
+		/**
+		 * Ends what the case left running and only then takes the stand-ins
+		 * away: the Start at boot loses its intent, the barrier lowers, the
+		 * engine answers idle, and everything begun is seen through.
+		 */
 		dispose: async () => {
-			for (const query of queries) query.resolve("idle");
-			await settleStreamRestoration();
-			resetRecoveryBarrier();
-			for (const spy of spies) spy.mockRestore();
-			await rm(directory, { recursive: true, force: true });
+			try {
+				disposed = true;
+				restoreTimers?.();
+				resetRecoveryBarrier();
+				for (const query of queries) query.resolve("idle");
+				await Promise.all(work);
+				await settleStreamRestoration();
+			} finally {
+				for (const spy of spies) spy.mockRestore();
+				rmSync(directory, { recursive: true, force: true });
+			}
 		},
 	};
 }
 
 describe("the Start at boot and the boot restoration's read of the engine", () => {
-	let dispose = async () => {};
+	let box: ReturnType<typeof bootingBox> | undefined;
+
+	/** Registered for cleanup before anything is awaited. */
+	const booted = async () => {
+		const made = bootingBox();
+		box = made;
+		await made.boot();
+		return made;
+	};
 
 	afterEach(async () => {
-		await dispose();
-		dispose = async () => {};
+		const made = box;
+		box = undefined;
+		await made?.dispose();
 	});
 
 	test("the restoration run reads the engine again as soon as the barrier lowers", async () => {
-		const box = await bootingBox();
-		dispose = box.dispose;
+		const box = await booted();
 		const restoring = box.restoration();
 		await tick();
 		// Held by the barrier: nothing has asked the engine a second time.
@@ -213,15 +280,14 @@ describe("the Start at boot and the boot restoration's read of the engine", () =
 	});
 
 	test("the Start at boot asked during that read starts the stream once it has settled", async () => {
-		const box = await bootingBox();
-		dispose = box.dispose;
+		const box = await booted();
 		const restoring = box.restoration();
 		expect(completeRecoveryBarrier()).toBe(true);
 		await tick();
 		expect(box.session.snapshot().state).toBe("reconciling");
 
 		// main.ts asks for the Start at boot with the barrier already lowered.
-		const boot = autoStartStream(1, box.bootIntent);
+		const boot = box.autostart();
 		await tick();
 		expect(box.launch).not.toHaveBeenCalled();
 
@@ -238,15 +304,16 @@ describe("the Start at boot and the boot restoration's read of the engine", () =
 	test("a read of the engine that is not the restoration's is waited for too", async () => {
 		// The engine became reachable after the backend: its reconnect reads the
 		// engine on its own, before it starts any restoration run.
-		const box = await bootingBox();
-		dispose = box.dispose;
+		const box = await booted();
 		expect(completeRecoveryBarrier()).toBe(true);
-		const reconnect = orchestrator.reconcileStreamSession();
+		const reconnect = box.read();
 		await tick();
 		expect(box.session.snapshot().state).toBe("reconciling");
 
-		const boot = autoStartStream(1, box.bootIntent);
+		const boot = box.autostart();
 		await tick();
+		// Asked, and held at admission.
+		expect(box.submitted).toHaveBeenCalledTimes(1);
 		expect(box.starts).toEqual([]);
 
 		box.queries[1]?.resolve("idle");
@@ -257,13 +324,38 @@ describe("the Start at boot and the boot restoration's read of the engine", () =
 		expect(box.launch).toHaveBeenCalledTimes(1);
 	});
 
+	test("a read that was superseded and never answers does not hold the Start at boot", async () => {
+		const box = await booted();
+		expect(completeRecoveryBarrier()).toBe(true);
+		// The connection that asked is gone before the engine answered it.
+		let connected = true;
+		void box.read(() => connected);
+		await tick();
+		connected = false;
+		// The next connection asks again.
+		const reconnect = box.read();
+		await tick();
+		expect(box.queries).toHaveLength(3);
+
+		const boot = box.autostart();
+		await tick();
+		expect(box.starts).toEqual([]);
+
+		// Only the second read is answered. The first stays open.
+		box.queries[2]?.resolve("idle");
+		await reconnect;
+		await boot;
+
+		expect(box.starts).toEqual(["started"]);
+		expect(box.launch).toHaveBeenCalledTimes(1);
+	});
+
 	test("a stream the read finds running is not started a second time", async () => {
-		const box = await bootingBox();
-		dispose = box.dispose;
+		const box = await booted();
 		const restoring = box.restoration();
 		expect(completeRecoveryBarrier()).toBe(true);
 		await tick();
-		const boot = autoStartStream(1, box.bootIntent);
+		const boot = box.autostart();
 		await tick();
 
 		// The engine kept the stream through the backend's restart.
@@ -271,20 +363,44 @@ describe("the Start at boot and the boot restoration's read of the engine", () =
 		expect(await restoring).toEqual({ result: "adopted" });
 		await boot;
 
+		// The Start at boot saw the stream and never asked for one.
+		expect(box.submitted).not.toHaveBeenCalled();
+		expect(box.starts).toEqual([]);
 		expect(box.launch).not.toHaveBeenCalled();
 		expect(box.session.snapshot().state).toBe("streaming");
 	});
 
+	test("a stream the read finds running refuses a Start at boot that waited at admission", async () => {
+		const box = await booted();
+		expect(completeRecoveryBarrier()).toBe(true);
+		const reconnect = box.read();
+		await tick();
+		let launches = 0;
+		const asked = box.session.start({
+			origin: "autostart",
+			launch: async () => {
+				launches++;
+			},
+		});
+		await tick();
+
+		box.queries[1]?.resolve("streaming");
+		await reconnect;
+
+		expect((await asked).result).toBe("busy");
+		expect(launches).toBe(0);
+		expect(box.session.snapshot().state).toBe("streaming");
+	});
+
 	test("a stream the restoration brings back is its launch alone, and is not refused", async () => {
-		const box = await bootingBox();
-		dispose = box.dispose;
+		const box = await booted();
 		let restored = 0;
 		const restoring = box.restorationOfThisBoot(() => {
 			restored++;
 		});
 		expect(completeRecoveryBarrier()).toBe(true);
 		await tick();
-		const boot = autoStartStream(1, box.bootIntent);
+		const boot = box.autostart();
 		await tick();
 
 		// The engine lost the stream: the run restores it.
@@ -293,18 +409,19 @@ describe("the Start at boot and the boot restoration's read of the engine", () =
 		await boot;
 
 		expect(restored).toBe(1);
+		// The one Start that reached the session is the run's.
+		expect(box.submitted).toHaveBeenCalledTimes(1);
 		expect(box.starts).toEqual(["started"]);
 		expect(box.launch).not.toHaveBeenCalled();
 		expect(box.session.snapshot().state).toBe("streaming");
 	});
 
 	test("an operator Stop during the wait wins, whatever the engine then says", async () => {
-		const box = await bootingBox();
-		dispose = box.dispose;
+		const box = await booted();
 		expect(completeRecoveryBarrier()).toBe(true);
-		const reconnect = orchestrator.reconcileStreamSession();
+		const reconnect = box.read();
 		await tick();
-		const boot = autoStartStream(1, box.bootIntent);
+		const boot = box.autostart();
 		await tick();
 
 		noteOperatorStopIntent();
@@ -317,12 +434,11 @@ describe("the Start at boot and the boot restoration's read of the engine", () =
 	});
 
 	test("an operator Stop while the restoration is waited for ends the Start at boot before it asks", async () => {
-		const box = await bootingBox();
-		dispose = box.dispose;
+		const box = await booted();
 		const restoring = box.restoration();
 		expect(completeRecoveryBarrier()).toBe(true);
 		await tick();
-		const boot = autoStartStream(1, box.bootIntent);
+		const boot = box.autostart();
 		await tick();
 
 		noteOperatorStopIntent();
@@ -330,54 +446,112 @@ describe("the Start at boot and the boot restoration's read of the engine", () =
 		await restoring;
 		await boot;
 
-		expect(box.starts).toEqual([]);
+		expect(box.submitted).not.toHaveBeenCalled();
 		expect(box.launch).not.toHaveBeenCalled();
 	});
 
-	test("an engine that does not answer is waited for within the bound, then the Start at boot is refused once", async () => {
-		const box = await bootingBox(20);
-		dispose = box.dispose;
+	test("an engine that does not answer holds the Start at boot until the limit, then it is refused once", async () => {
+		const box = await booted();
 		expect(completeRecoveryBarrier()).toBe(true);
-		void orchestrator.reconcileStreamSession();
+		void box.read();
 		await tick();
+		const timers = box.holdTimers();
 
 		// The second read is never answered.
-		await autoStartStream(1, box.bootIntent);
+		const boot = box.autostart();
+		await tick();
+
+		// Held at admission by one timer, the wait's limit.
+		expect(box.submitted).toHaveBeenCalledTimes(1);
+		expect(box.starts).toEqual([]);
+		expect(timers.map(({ delay }) => delay)).toEqual([
+			orchestrator.RECONCILE_WAIT_MS,
+		]);
+		expect(box.warnings()).toEqual([]);
+
+		// The limit is reached.
+		timers[0]?.fn();
+		await boot;
 
 		expect(box.starts).toEqual(["busy"]);
 		expect(box.launch).not.toHaveBeenCalled();
-		expect(box.warnings()).toContain(
+		expect(box.warnings()).toEqual([
 			"start at boot stopped waiting for the engine to say what it runs",
-		);
-		// Asked once: nothing asks again when the engine answers after all.
+		]);
+		// Asked once: no timer is left to ask again, and nothing does when the
+		// engine answers after all.
+		expect(timers).toHaveLength(1);
 		box.queries[1]?.resolve("idle");
 		await tick();
+		expect(timers).toHaveLength(1);
+		expect(box.submitted).toHaveBeenCalledTimes(1);
 		expect(box.starts).toEqual(["busy"]);
 		expect(box.launch).not.toHaveBeenCalled();
 	});
 
-	test("a restoration run that does not settle is waited for within its bound", async () => {
-		const box = await bootingBox(20);
-		dispose = box.dispose;
+	test("a restoration run that does not settle holds the Start at boot until its limit", async () => {
+		const box = await booted();
 		void box.restoration();
 		expect(completeRecoveryBarrier()).toBe(true);
 		await tick();
+		const timers = box.holdTimers();
 
 		// The run's read of the engine is never answered.
-		await autoStartStream(1, box.bootIntent, 20);
+		const boot = box.autostart();
+		await tick();
 
-		expect(box.warnings()).toContain(
+		// Held before it asks, by one timer: the limit of the wait for the run.
+		expect(box.submitted).not.toHaveBeenCalled();
+		expect(timers.map(({ delay }) => delay)).toEqual([RESTORATION_BOUND_MS]);
+		expect(box.warnings()).toEqual([]);
+
+		// That limit is reached: the Start at boot goes on to admission, where
+		// the run's read is still under way.
+		timers[0]?.fn();
+		await tick();
+		expect(box.warnings()).toEqual([
 			"autostart stopped waiting for the stream restoration",
-		);
+		]);
+		expect(box.submitted).toHaveBeenCalledTimes(1);
+		expect(box.starts).toEqual([]);
+		expect(timers.map(({ delay }) => delay)).toEqual([
+			RESTORATION_BOUND_MS,
+			orchestrator.RECONCILE_WAIT_MS,
+		]);
+
+		timers[1]?.fn();
+		await boot;
+
 		expect(box.starts).toEqual(["busy"]);
 		expect(box.launch).not.toHaveBeenCalled();
+		expect(timers).toHaveLength(2);
+	});
+
+	test("a wait that ends at its limit leaves the Start at boot to the state it finds", async () => {
+		const box = await booted();
+		void box.restoration();
+		expect(completeRecoveryBarrier()).toBe(true);
+		await tick();
+		const timers = box.holdTimers();
+		const boot = box.autostart();
+		await tick();
+
+		// The engine answers just as the wait for the run gives up.
+		timers[0]?.fn();
+		box.queries[1]?.resolve("idle");
+		await boot;
+
+		expect(box.warnings()).toEqual([
+			"autostart stopped waiting for the stream restoration",
+		]);
+		expect(box.starts).toEqual(["started"]);
+		expect(box.launch).toHaveBeenCalledTimes(1);
 	});
 
 	test("a Start from the page during the read is still refused as busy", async () => {
-		const box = await bootingBox();
-		dispose = box.dispose;
+		const box = await booted();
 		expect(completeRecoveryBarrier()).toBe(true);
-		const reconnect = orchestrator.reconcileStreamSession();
+		const reconnect = box.read();
 		await tick();
 		let launches = 0;
 
@@ -393,9 +567,4 @@ describe("the Start at boot and the boot restoration's read of the engine", () =
 		box.queries[1]?.resolve("idle");
 		await reconnect;
 	});
-});
-
-// A Stop ends anything a case left behind.
-afterEach(() => {
-	noteOperatorStopIntent();
 });

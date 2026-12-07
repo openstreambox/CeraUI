@@ -42,7 +42,7 @@ import {
 	type EndedStart,
 	startWaitsForNetworkInput,
 } from "../start-without-input.ts";
-import { streamRestorationInFlight } from "../stream-restoration.ts";
+import { streamRestorationInFlight } from "../stream-restoration-flight.ts";
 import { startStreamSession } from "../stream-session-orchestrator.ts";
 import { getIsStreaming, validateConfig } from "../streaming.ts";
 import { startStream } from "./start-stream.ts";
@@ -51,7 +51,8 @@ export const AUTOSTART_CHECK_FILE = "/tmp/ceralive_restarted";
 export const AUTOSTART_MAX_LINK_ATTEMPTS = 5;
 /**
  * How long the Start at boot waits for a stream restoration run in flight: the
- * bound that run declares for bringing a stream back.
+ * time that run records as its target for bringing a stream back. The run
+ * itself may take longer; the Start at boot then goes on without it.
  */
 const AUTOSTART_RESTORATION_WAIT_MS = RESTORATION_BOUND_MS;
 
@@ -100,30 +101,26 @@ export async function autostartWaitsForInput(
  * was started earlier in boot, so it is reading the engine, or bringing back
  * the stream this boot was interrupted in, when the Start at boot gets here.
  * Asking beside it would be refused as busy, or would take the session from
- * the run's own launch. Bounded: a run that has not settled by then is left
- * to the session's admission.
+ * the run's own launch. The wait has a limit: past it the Start at boot goes
+ * on, and the session's admission decides.
  */
-async function afterStreamRestoration(
-	run: Promise<unknown>,
-	waitMs: number,
-): Promise<void> {
+async function afterStreamRestoration(run: Promise<unknown>): Promise<void> {
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const elapsed = new Promise<"elapsed">((resolve) => {
-		timer = setTimeout(() => resolve("elapsed"), waitMs);
+		timer = setTimeout(() => resolve("elapsed"), AUTOSTART_RESTORATION_WAIT_MS);
 	});
 	const waited = await Promise.race([run, elapsed]).finally(() =>
 		clearTimeout(timer),
 	);
 	if (waited === "elapsed")
 		logger.warn("autostart stopped waiting for the stream restoration", {
-			waitedMs: waitMs,
+			waitedMs: AUTOSTART_RESTORATION_WAIT_MS,
 		});
 }
 
 export async function autoStartStream(
 	linkAttempt = 1,
 	current = captureOperatorStopIntent(),
-	restorationWaitMs = AUTOSTART_RESTORATION_WAIT_MS,
 ): Promise<void> {
 	// Autostart records a failed result and never retries, so it is invoked only
 	// once modem-mutation replay has finished — a refusal here is not a deferral,
@@ -131,8 +128,7 @@ export async function autoStartStream(
 	await awaitRecoveryBarrier();
 	// No run in flight: no wait at all, not even a tick.
 	const restoration = streamRestorationInFlight();
-	if (restoration !== undefined)
-		await afterStreamRestoration(restoration, restorationWaitMs);
+	if (restoration !== undefined) await afterStreamRestoration(restoration);
 
 	if (!current() || getIsStreaming() || isUpdating()) {
 		logger.info("autostart aborted");
@@ -144,7 +140,7 @@ export async function autoStartStream(
 	if (genSrtlaIpList().length < 1) {
 		if (linkAttempt < AUTOSTART_MAX_LINK_ATTEMPTS) {
 			setTimeout(
-				() => void autoStartStream(linkAttempt + 1, current, restorationWaitMs),
+				() => void autoStartStream(linkAttempt + 1, current),
 				AUTOSTART_RETRY_DELAY,
 			);
 			return;

@@ -34,15 +34,18 @@ failed or unknown stops and clear only on confirmed idle/cleanup. Reconciliation
 sets/clears that sentinel on authoritative streaming/idle and retains it on unknown.
 Host regression coverage does not qualify image activation on either board.
 The Start at boot (autostart) is asked once and nobody retries it, so it waits
-where another origin is refused. A stream restoration run in flight goes first:
-autostart waits for it, at most the run's own 30 s bound, so a stream the run
-brings back is not started again and the run's launch is not refused as busy.
-At admission this origin also waits for a reconcile that is under way, at most
-`RECONCILE_WAIT_MS` (10 s), and is then judged on the state that reconcile
-left: a session still unconfirmed, or a stream it adopted, refuses the Start as
-busy. Both waits log when they give up, and an operator Stop during either
-cancels the Start. Any other origin that meets a reconcile under way is refused
-as busy, as before (`tests/autostart-boot-restoration.test.ts`).
+where another origin is refused. A stream restoration run that is in flight when
+autostart begins (the boot's run) goes first: autostart waits for it for at most
+30 s, the time the run records as its target, so a stream the run brings back is
+not started again and the run's launch is not refused as busy. A run that an
+engine reconnect starts later is not waited for. At admission this origin also
+waits for a read of the engine that holds the session at `reconciling`, for at
+most `RECONCILE_WAIT_MS` (10 s). When a wait ends, at its limit or before, the
+Start is judged on the state it finds then: an idle session starts, and a
+session still unconfirmed or a stream the read adopted refuses it as busy. A
+wait that ends at its limit logs a warning, and an operator Stop during either
+cancels the Start. Any other origin that meets a read under way is refused as
+busy, as before (`tests/autostart-boot-restoration.test.ts`).
 At boot and after an engine reconnect, `reconcileRuntimeState()` subscribes to the
 engine's actual status. Production reconciliation retains a streaming session only
 with three pieces of evidence from this backend process: it still retains a launch

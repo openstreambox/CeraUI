@@ -242,11 +242,6 @@ export type StreamSessionOrchestratorDeps = {
 	 * restoration window.
 	 */
 	readonly lossStopWindowMs?: number;
-	/**
-	 * How long a Start at boot waits for a read of the engine that is under
-	 * way before it is judged; defaults to {@link RECONCILE_WAIT_MS}.
-	 */
-	readonly reconcileWaitMs?: number;
 	readonly suppressionContext?: () => SuppressionContext;
 	readonly reportRetry?: (
 		diagnostic: StartRetryDiagnostic,
@@ -479,7 +474,8 @@ export function createStreamSessionOrchestrator(
 	let active: ActiveAttempt | undefined;
 	let reconciliationEpoch = 0;
 	let runtimeObservations = 0;
-	const reconciles = new Set<Promise<LifecycleState>>();
+	/** Starts at boot waiting for a read of the engine to end. */
+	const readEnded = new Set<() => void>();
 	let currentObservation: (() => boolean) | undefined;
 	let activeChange: ActiveConfigChange | undefined;
 	let queuedStop: QueuedStop | undefined;
@@ -638,6 +634,32 @@ export function createStreamSessionOrchestrator(
 		failure: typedStartFailure(attemptId, "params", failureClass, code),
 	});
 
+	// A read that still holds the session at `reconciling`. One that was
+	// superseded and whose engine query is still open does not count once the
+	// state has moved on.
+	const engineReadUnderWay = (): boolean =>
+		runtimeObservations > 0 && ownership.state === "reconciling";
+	/** Whether the read under way ended before `waitMs` had passed. */
+	const engineReadEndedWithin = async (waitMs: number): Promise<boolean> => {
+		let elapsed = false;
+		let wake: (() => void) | undefined;
+		const timer = setTimeout(() => {
+			elapsed = true;
+			wake?.();
+		}, waitMs);
+		try {
+			while (engineReadUnderWay() && !elapsed)
+				await new Promise<void>((resolve) => {
+					wake = resolve;
+					readEnded.add(resolve);
+				});
+		} finally {
+			clearTimeout(timer);
+			if (wake !== undefined) readEnded.delete(wake);
+		}
+		return !engineReadUnderWay();
+	};
+
 	const start = async (request: StreamStartRequest): Promise<StartResult> => {
 		const currentIntent = captureOperatorStopIntent();
 		const attemptId = deps.createAttemptId();
@@ -655,23 +677,17 @@ export function createStreamSessionOrchestrator(
 		// The Start at boot is asked once and nobody retries it, and a read of
 		// the engine that is under way (the boot restoration's, a reconnect's)
 		// holds the session at `reconciling` only until the engine answers. So
-		// this origin waits for that answer, within a bound, and is judged on
-		// what the read found: a stream it adopted still refuses the Start.
-		if (request.origin === "autostart" && reconciles.size > 0) {
-			const waitMs = deps.reconcileWaitMs ?? RECONCILE_WAIT_MS;
-			// Monotonic: an NTP step at boot must not end the wait early.
-			const deadline = performance.now() + waitMs;
-			while (reconciles.size > 0 && performance.now() < deadline)
-				await settledWithin(
-					Promise.allSettled([...reconciles]).then(() => undefined),
-					deadline - performance.now(),
-				);
-			if (reconciles.size > 0)
-				logger.warn(
-					"start at boot stopped waiting for the engine to say what it runs",
-					{ attemptId, waitedMs: waitMs },
-				);
-		}
+		// this origin waits for that answer, up to a limit, and is then judged
+		// on the state it finds: a stream the read adopted still refuses it.
+		if (
+			request.origin === "autostart" &&
+			engineReadUnderWay() &&
+			!(await engineReadEndedWithin(RECONCILE_WAIT_MS))
+		)
+			logger.warn(
+				"start at boot stopped waiting for the engine to say what it runs",
+				{ attemptId, waitedMs: RECONCILE_WAIT_MS },
+			);
 
 		// Only an operator Stop moves this intent.
 		if (!currentIntent())
@@ -1526,7 +1542,7 @@ export function createStreamSessionOrchestrator(
 		}
 	};
 
-	const readRuntime = async (
+	const reconcile = async (
 		current: () => boolean = () => true,
 	): Promise<LifecycleState> => {
 		if (
@@ -1610,6 +1626,10 @@ export function createStreamSessionOrchestrator(
 			runtimeObservations--;
 			if (currentObservation === ownsObservation)
 				currentObservation = undefined;
+			// Woken here, a waiting Start at boot continues after the lines
+			// below have committed what this read found.
+			for (const wake of readEnded) wake();
+			readEnded.clear();
 		}
 		if (superseded()) return ownership.state;
 		// A confirmed idle engine has no lost session left to Stop.
@@ -1674,20 +1694,6 @@ export function createStreamSessionOrchestrator(
 			observeRelease();
 		}
 		return ownership.state;
-	};
-
-	// Every reconcile until it has returned, so that a Start at boot can wait
-	// for the one under way instead of meeting `reconciling`.
-	const reconcile = (
-		current: () => boolean = () => true,
-	): Promise<LifecycleState> => {
-		const reading = readRuntime(current);
-		const settled = () => {
-			reconciles.delete(reading);
-		};
-		reconciles.add(reading);
-		reading.then(settled, settled);
-		return reading;
 	};
 
 	/**
