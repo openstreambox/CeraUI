@@ -7,10 +7,13 @@ import {
 	netifConfigInputSchema,
 	netifConfigOutputSchema,
 	netifMessageSchema,
+	savedIngestStatusSchema,
 	setEthernetRoleInputSchema,
 	setEthernetRoleOutputSchema,
 	setIngestEnabledInputSchema,
 	setIngestEnabledOutputSchema,
+	setSavedIngestInputSchema,
+	setSavedIngestOutputSchema,
 	sharingPolicySchema,
 } from '../schemas';
 
@@ -31,6 +34,13 @@ export const networkContract = oc.router({
 	 * Enable/disable a LAN RTMP/SRT network-ingest gateway (operator desired state)
 	 */
 	setIngestEnabled: oc.input(setIngestEnabledInputSchema).output(setIngestEnabledOutputSchema),
+
+	/**
+	 * Ingest URLs a publisher still has saved from another receiver: read what
+	 * is stored and whether it is served, or replace the list.
+	 */
+	getSavedIngest: oc.output(savedIngestStatusSchema),
+	setSavedIngest: oc.input(setSavedIngestInputSchema).output(setSavedIngestOutputSchema),
 
 	/**
 	 * Declare an Ethernet port's role: an ordinary bonding uplink, or a
