@@ -2139,11 +2139,16 @@ export const modemConfigOutputSchema = z.object({
 	success: z.boolean(),
 	applied: modemConfigAppliedSchema.optional(),
 	error: modemConfigRefusalSchema.optional(),
-	// Whether the device had to re-establish the bearer to apply the save. An
+	// Whether the device re-established the bearer to apply the save AND it is
+	// up again: true only once NetworkManager reported the dial's activation. An
 	// operator who is told a reconnect is coming and gets none is misinformed
 	// exactly as badly as the reverse, so this reports what actually happened
 	// rather than what the dialog predicted.
 	reconnected: z.boolean().optional(),
+	// The save landed, the device dialled, and the modem was not up when the
+	// answer was sent: the dial failed, or it was still running after the wait.
+	// The dialog stays open and says so. Absent on every other save.
+	disconnected: z.boolean().optional(),
 	// The save restarted the modem to apply its network type: it is offline for
 	// about two minutes, and the type it comes back with is checked then.
 	restarting: z.boolean().optional(),

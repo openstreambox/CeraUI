@@ -1353,6 +1353,8 @@
 	"network.modem.saveRefusedTitle": "設定を保存できませんでした",
 	"network.modem.saveUnconfirmedTitle": "設定は未確認です",
 	"network.modem.saveUnconfirmedBody": "モデムはこの設定を受け付けましたが、時間内に報告しませんでした。反映されたかどうか、このダイアログを開き直して確認してください。",
+	"network.modem.saveDisconnectedTitle": "保存しましたが、モデムは接続されていません",
+	"network.modem.saveDisconnectedBody": "設定は保存されましたが、モデムはまだこの設定で接続できていません。接続されないままの場合は、APN を確認し、もう一度「保存」を押して再試行してください。",
 	"network.modem.scanFailed": "ネットワークのスキャンに失敗しました。もう一度お試しください。",
 	"network.modem.scanForNetworks": "ネットワークをスキャン",
 	"network.modem.scanning": "スキャン中",

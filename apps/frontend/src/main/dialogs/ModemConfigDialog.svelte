@@ -426,6 +426,7 @@ $effect(() => {
 	scanFailure = undefined;
 	saveRefusal = undefined;
 	saveUnconfirmed = false;
+	saveDisconnected = false;
 	unconfirmedExpectation = undefined;
 	reconcileUnresolved = false;
 	advancedOpen = false;
@@ -562,6 +563,17 @@ let saveUnconfirmed = $state(false);
 // read it one microtask too early and band the same save twice.
 const showSaveUnconfirmed = $derived(saveUnconfirmed && saveRefusal === undefined);
 
+// The device SAVED the settings, dialled the modem with them, and the modem was
+// not up when it answered. Neither of the bands above: nothing was refused and
+// nothing is unknown. The dialog stays open on it, because the settings just
+// saved are the first thing to check, and saving again is the retry. It clears
+// itself once the row reports the modem connected: a dial that only needed
+// longer than the device waits ends there.
+let saveDisconnected = $state(false);
+const showSaveDisconnected = $derived(
+	saveDisconnected && saveRefusal === undefined && modem.status?.connection !== 'connected',
+);
+
 // The echo baseline RETAINED past the unconfirmed edge, which `saveExpected`
 // cannot be: that slot is released the moment the phase goes terminal, and
 // reconciling needs to know what we were waiting for. Without it the band could
@@ -573,6 +585,11 @@ let unconfirmedExpectation = $state<ModemConfigSent | undefined>(undefined);
 // would tell an operator their check failed before they made one.
 let reconcileUnresolved = $state(false);
 let saveAttemptGeneration = 0;
+// The device answers a save only after it has dialled the modem again, which
+// takes seconds, and the echo of the stored settings usually arrives first.
+// The echo alone must not close the dialog while that answer is outstanding,
+// or a dial that failed would report into a dialog nobody is looking at.
+let saveReplied = $state(false);
 
 // Confirm a configure once a broadcast `modem` echo proves the device stored
 // what we sent (configure-echo predicate). A `connecting → connected` cycle on
@@ -583,6 +600,17 @@ $effect(() => {
 	if (!expected) return;
 	const phase = getOperationPhase(configKey);
 	if (phase === 'confirmed') {
+		saveExpected = undefined;
+		open = false;
+		return;
+	}
+	const echoed = modemConfigEchoMatches(expected, {
+		networkTypeActive: modem.network_type?.active ?? null,
+		config: modem.config,
+	});
+	// The answer never came, and the device has shown the settings stored: the
+	// save is as confirmed as it was before the dialog waited for the answer.
+	if (phase === 'timed_out' && !saveReplied && echoed) {
 		saveExpected = undefined;
 		open = false;
 		return;
@@ -601,13 +629,7 @@ $effect(() => {
 		saveUnconfirmed = true;
 		return;
 	}
-	if (
-		phase === 'pending' &&
-		modemConfigEchoMatches(expected, {
-			networkTypeActive: modem.network_type?.active ?? null,
-			config: modem.config,
-		})
-	) {
+	if (phase === 'pending' && saveReplied && echoed) {
 		confirmOperation(configKey);
 	}
 });
@@ -646,6 +668,8 @@ async function handleSave() {
 	const requestedDevice = String(deviceId);
 	saveRefusal = undefined;
 	saveUnconfirmed = false;
+	saveDisconnected = false;
+	saveReplied = false;
 	unconfirmedExpectation = undefined;
 	reconcileUnresolved = false;
 	const input = {
@@ -743,6 +767,17 @@ async function handleSave() {
 		// edit as if the operator had just made it.
 		usagePolicySeed = usagePolicyOf(formData);
 	}
+	// The settings landed and the modem did not come up on them. The save is
+	// over (no echo is waited for), and the dialog stays open on the band.
+	if (result?.disconnected) {
+		saveExpected = undefined;
+		saveUnconfirmed = false;
+		unconfirmedExpectation = undefined;
+		confirmOperation(configKey);
+		saveDisconnected = true;
+		return;
+	}
+	if (result) saveReplied = true;
 }
 
 async function handleScan() {
@@ -1516,6 +1551,24 @@ const powerReading = $derived(radioPowerReading(modem.radio_power));
 						{t(saveRefusalKey)}
 					</p>
 					<ViewLogsAction at={saveRefusedAt} class="mt-2" messageKey={saveRefusalKey} />
+				</div>
+			</div>
+		{/if}
+
+		{#if showSaveDisconnected}
+			<!-- Saved, dialled, not up. Amber: the write succeeded, and what is
+			     left is for the person to check or retry. -->
+			<div
+				class="border-status-warning/60 bg-status-warning/10 flex items-start gap-3 rounded-lg border p-3"
+				data-testid="modem-save-disconnected"
+				role="alert"
+			>
+				<ShieldAlert class="text-status-warning mt-0.5 size-5 shrink-0" aria-hidden="true" />
+				<div class="min-w-0">
+					<p class="text-sm font-semibold">{m["network.modem.saveDisconnectedTitle"]()}</p>
+					<p class="text-muted-foreground mt-0.5 text-xs leading-relaxed">
+						{m["network.modem.saveDisconnectedBody"]()}
+					</p>
 				</div>
 			</div>
 		{/if}

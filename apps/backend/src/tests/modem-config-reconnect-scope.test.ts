@@ -21,6 +21,14 @@
  * operator reads and the action the device takes cannot disagree. What is pinned
  * HERE is the wiring: that `applyModemConfig` asks the question at all, and that
  * its answer decides whether `nmcli conn down` is spawned.
+ *
+ * And the other half of a reconnect: `nmcli conn down` is a disconnect the user
+ * asked for as far as NetworkManager is concerned, so it holds the profile back
+ * from autoconnect afterwards. On a ROCK 5B+ with a cellular modem a save that
+ * changed the APN left the modem registered and disconnected for the 10 minutes
+ * it was watched, with the reply saying `reconnected: true`. The save therefore
+ * dials what it took down, and `reconnected` is NetworkManager's answer to that
+ * dial.
  */
 
 import { beforeEach, describe, expect, test } from "bun:test";
@@ -75,6 +83,9 @@ function seedModem(): void {
 type Spy = {
 	readonly deps: ModemApplyDeps;
 	readonly disconnected: string[];
+	readonly dialled: string[];
+	/** Every effect in the order it ran. */
+	readonly journal: string[];
 	readonly written: string[];
 	readonly modes: string[];
 };
@@ -84,25 +95,37 @@ function spyDeps(
 	overrides: Partial<ModemApplyDeps> = {},
 ): Spy {
 	const disconnected: string[] = [];
+	const dialled: string[] = [];
+	const journal: string[] = [];
 	const written: string[] = [];
 	const modes: string[] = [];
 	return {
 		disconnected,
+		dialled,
+		journal,
 		written,
 		modes,
 		deps: {
 			writeConnection: async (uuid) => {
 				written.push(uuid);
+				journal.push("write");
 				return true;
 			},
 			readConnectionHold: async () => hold,
 			enforceAcrossProfiles: async () => 0,
 			disconnect: async (uuid) => {
 				disconnected.push(uuid);
+				journal.push("down");
+				return true;
+			},
+			connect: async (uuid) => {
+				dialled.push(uuid);
+				journal.push("up");
 				return true;
 			},
 			setNetworkTypes: async (id, allowed, preferred) => {
 				modes.push(`${id}:${allowed}:${preferred}`);
+				journal.push("mode");
 				return true;
 			},
 			autoconfigSupported: () => true,
@@ -194,6 +217,170 @@ describe("the save spends a reconnect only on a real change", () => {
 
 		await applyModemConfig(SAVED_MSG, spy.deps);
 		expect(asked).toBe(0);
+	});
+});
+
+/** What the status poll last read for the modem (`registered`: on the network, no bearer). */
+function seedStatus(connection: string): void {
+	const modem = getModems()[2];
+	if (modem) {
+		modem.status = {
+			connection,
+			network_type: "4g",
+			signal: 60,
+			roaming: false,
+		};
+	}
+}
+
+describe("the save dials what it took down, and reports the dial", () => {
+	beforeEach(seedModem);
+
+	test("a change on a connected modem is taken down and dialled, in that order", async () => {
+		const spy = spyDeps("held");
+
+		expect(
+			await applyModemConfig({ ...SAVED_MSG, apn: "other.apn" }, spy.deps),
+		).toEqual({ ok: true, reconnected: true });
+		expect(spy.journal).toEqual(["write", "down", "up"]);
+		expect(spy.dialled).toEqual(["11ab26e2"]);
+	});
+
+	test("a dial that fails is reported: saved, not reconnected, disconnected", async () => {
+		const spy = spyDeps("held", { connect: async () => false });
+
+		expect(
+			await applyModemConfig({ ...SAVED_MSG, apn: "wrong.apn" }, spy.deps),
+		).toEqual({ ok: true, reconnected: false, disconnected: true });
+		expect(spy.disconnected).toEqual(["11ab26e2"]);
+		// The settings landed: the dialog shows them, and saving again retries.
+		expect(getModems()[2]?.config?.apn).toBe("wrong.apn");
+	});
+
+	test("the dial comes after the network type is written", async () => {
+		const spy = spyDeps("held");
+		const modem = getModems()[2];
+		if (modem) modem.network_type.active = "3g";
+
+		expect(
+			await applyModemConfig({ ...SAVED_MSG, apn: "other.apn" }, spy.deps),
+		).toEqual({ ok: true, reconnected: true });
+		expect(spy.journal).toEqual(["write", "down", "mode", "up"]);
+	});
+
+	test("a refused network type still gets the bearer dialled again", async () => {
+		const spy = spyDeps("held", { setNetworkTypes: async () => false });
+		const modem = getModems()[2];
+		if (modem) modem.network_type.active = "3g";
+
+		expect(
+			await applyModemConfig({ ...SAVED_MSG, apn: "other.apn" }, spy.deps),
+		).toEqual({ ok: false, reason: "write_failed" });
+		expect(spy.dialled).toEqual(["11ab26e2"]);
+	});
+
+	test("an untouched save on a connected modem dials nothing", async () => {
+		seedStatus("connected");
+		const spy = spyDeps("held");
+
+		expect(await applyModemConfig(SAVED_MSG, spy.deps)).toEqual({
+			ok: true,
+			reconnected: false,
+		});
+		expect(spy.journal).toEqual(["write"]);
+	});
+
+	test("a write that failed dials nothing", async () => {
+		seedStatus("registered");
+		const spy = spyDeps("idle", { writeConnection: async () => false });
+
+		expect(
+			await applyModemConfig({ ...SAVED_MSG, apn: "other.apn" }, spy.deps),
+		).toEqual({ ok: false, reason: "write_failed" });
+		expect(spy.dialled).toEqual([]);
+	});
+});
+
+describe("a save on a registered modem whose profile is down dials it", () => {
+	beforeEach(seedModem);
+
+	test("a change is dialled with nothing taken down first", async () => {
+		seedStatus("registered");
+		const spy = spyDeps("idle");
+
+		expect(
+			await applyModemConfig({ ...SAVED_MSG, apn: "other.apn" }, spy.deps),
+		).toEqual({ ok: true, reconnected: true });
+		expect(spy.journal).toEqual(["write", "up"]);
+	});
+
+	test("saving again unchanged is the retry", async () => {
+		seedStatus("registered");
+		const spy = spyDeps("idle");
+
+		expect(await applyModemConfig(SAVED_MSG, spy.deps)).toEqual({
+			ok: true,
+			reconnected: true,
+		});
+		expect(spy.journal).toEqual(["write", "up"]);
+	});
+
+	test("the retry that fails says so again", async () => {
+		seedStatus("registered");
+		const spy = spyDeps("idle", { connect: async () => false });
+
+		expect(await applyModemConfig(SAVED_MSG, spy.deps)).toEqual({
+			ok: true,
+			reconnected: false,
+			disconnected: true,
+		});
+	});
+
+	test("a profile NetworkManager is activating is left to it", async () => {
+		seedStatus("registered");
+		const spy = spyDeps("held");
+
+		expect(await applyModemConfig(SAVED_MSG, spy.deps)).toEqual({
+			ok: true,
+			reconnected: false,
+		});
+		expect(spy.dialled).toEqual([]);
+	});
+
+	test("an unreadable hold is no evidence of an idle profile", async () => {
+		seedStatus("registered");
+		const spy = spyDeps("unknown");
+
+		expect(await applyModemConfig(SAVED_MSG, spy.deps)).toEqual({
+			ok: true,
+			reconnected: false,
+		});
+		expect(spy.dialled).toEqual([]);
+	});
+
+	test("a modem that is still searching is not dialled", async () => {
+		seedStatus("searching");
+		const spy = spyDeps("idle");
+
+		expect(
+			await applyModemConfig({ ...SAVED_MSG, apn: "other.apn" }, spy.deps),
+		).toEqual({ ok: true, reconnected: false });
+		expect(spy.dialled).toEqual([]);
+	});
+
+	test("the hold is not read for an untouched save on a connected modem", async () => {
+		seedStatus("connected");
+		let asked = 0;
+		const spy = spyDeps("idle", {
+			readConnectionHold: async () => {
+				asked += 1;
+				return "idle";
+			},
+		});
+
+		await applyModemConfig(SAVED_MSG, spy.deps);
+		expect(asked).toBe(0);
+		expect(spy.dialled).toEqual([]);
 	});
 });
 

@@ -146,6 +146,9 @@ export async function configureModem(
 		// The modem is restarting to apply its network type: no echo will confirm
 		// this save, and `applied` still names the type it had before.
 		...(state.outcome.restarting ? { restarting: true } : {}),
+		// The save landed and the dial after it did not: the dialog says so
+		// instead of closing on a modem that is off the network.
+		...(state.outcome.disconnected ? { disconnected: true } : {}),
 		applied: {
 			...state.applied,
 			...(policy.policy.cycleDay !== undefined

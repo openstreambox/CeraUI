@@ -1468,6 +1468,8 @@
 	"network.modem.saveRefusedTitle": "Einstellungen nicht gespeichert",
 	"network.modem.saveUnconfirmedTitle": "Einstellungen nicht bestätigt",
 	"network.modem.saveUnconfirmedBody": "Das Modem hat diese Einstellungen übernommen, sie aber nicht rechtzeitig zurückgemeldet. Öffne diesen Dialog erneut, um zu prüfen, ob sie wirksam wurden.",
+	"network.modem.saveDisconnectedTitle": "Gespeichert, aber das Modem ist nicht verbunden",
+	"network.modem.saveDisconnectedBody": "Die Einstellungen wurden gespeichert, aber das Modem hat sich damit noch nicht verbunden. Bleibt es getrennt, prüfe den APN und drücke Speichern, um es erneut zu versuchen.",
 	"network.modem.scanFailed": "Netzwerksuche fehlgeschlagen. Bitte erneut versuchen.",
 	"network.modem.scanForNetworks": "Nach Netzwerken suchen",
 	"network.modem.scanning": "Wird gescannt",

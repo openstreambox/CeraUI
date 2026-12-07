@@ -155,6 +155,10 @@ function harness(
 			calls.push("disconnect");
 			return true;
 		},
+		connect: async () => {
+			calls.push("connect");
+			return true;
+		},
 		setNetworkTypes: async (_id, allowed) => {
 			calls.push(`setNetworkTypes:${allowed}`);
 			opts.duringWrite?.();

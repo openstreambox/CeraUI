@@ -1476,6 +1476,8 @@
 	"network.modem.saveRefusedTitle": "Ajustes no guardados",
 	"network.modem.saveUnconfirmedTitle": "Ajustes sin confirmar",
 	"network.modem.saveUnconfirmedBody": "El módem aceptó estos ajustes pero no los notificó a tiempo. Vuelve a abrir este diálogo para comprobar si se aplicaron.",
+	"network.modem.saveDisconnectedTitle": "Guardado, pero el módem no está conectado",
+	"network.modem.saveDisconnectedBody": "Los ajustes se guardaron, pero el módem todavía no se ha conectado con ellos. Si sigue sin conexión, revisa el APN y pulsa Guardar para intentarlo de nuevo.",
 	"network.modem.scanFailed": "Error al buscar redes. Inténtalo de nuevo.",
 	"network.modem.scanForNetworks": "Buscar redes",
 	"network.modem.scanning": "Buscando",
