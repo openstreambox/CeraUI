@@ -565,12 +565,17 @@ rule in the maintenance probes.
   `rauc-verity-streaming`). `checkOsChannel()` fetches
   `channels/<channel>/<board>.json` and `.sig` as `ota_uid` under
   `updatePinController.run("os", ...)`; `validateSignedOsManifest()` accepts only
-  a CMS verified against `/etc/rauc/ceralive-keyring.pem` with the exact signer
-  CN, codeSigning and no emailProtection, and the extracted signer's RFC2253
-  issuer DN exactly `CN=CeraLive RAUC Intermediate CA,O=CeraLive` (production)
-  or `CN=CeraLive RAUC Bench Intermediate CA,O=CeraLive` (persistent bench).
-  A root-direct or other intermediate is refused as `signer_issuer_invalid`,
-  before the strict v1 fields.
+  a CMS verified against `/etc/rauc/ceralive-keyring.pem` with codeSigning and
+  no emailProtection, and a signer CN plus RFC2253 issuer DN that form one pair in
+  `MANIFEST_SIGNER_IDENTITIES` (`os-manifest-signer.ts`): `CeraLive OTA Manifest
+  Signer` under `CN=CeraLive RAUC Intermediate CA,O=CeraLive` (production) or
+  `CN=CeraLive RAUC Bench Intermediate CA,O=CeraLive` (persistent bench), and
+  `OpenStreamBox OTA Manifest Signer` under
+  `CN=OpenStreamBox Release Intermediate CA,O=OpenStreamBox` (fork release chain).
+  The keyring still decides which of these chains a device trusts. An unknown CN
+  is `signer_not_manifest_signer`; a root-direct, other or mismatched
+  intermediate is `signer_issuer_invalid`, before the strict v1 fields. The
+  kernel sidecar check uses the same pairs.
   Discovery uses `discoverSignedOsManifest()` after the same trust/identity
   checks: an unexpired current version is successful with no candidate at any
   serial watermark. A consumed pointer at exactly the stored serial is also no
@@ -647,12 +652,25 @@ rule in the maintenance probes.
   healthcheck is `RemainAfterExit=yes` and a re-run is a boot-id no-op), so the
   90 s is a defensive bound; it is wall-clock, so an NTP step forward can
   shorten it, and a backend crash between persisting `SYNC_STARTED` and
-  `systemctl start` fails as a sticky `slot-sync-unit-absent` after it (both
-  documented in UPDATE-RECOVERY.md). An `absent` CONFIRMATION probe (the second read,
+  `systemctl start` fails as `slot-sync-unit-absent` after it (both
+  documented in UPDATE-RECOVERY.md), unless the process that reads it resumed
+  the `syncing` phase from disk instead of starting it: such a run, whose
+  result a reboot or restart cut off, is released to idle on the refusal
+  back-off (`SYNC_REFUSED`) without a failure when its post-grace re-probe
+  reads `inactive-clean` with no matching receipt (a retained `succeeded`
+  still waits, an `absent` probe still fails). Before starting a mirror the
+  runtime also asks RAUC whether the other slot holds an install still waiting
+  for activation (`activationPendingGate()`), which an install armed outside
+  the updater leaves behind with the phase `idle`; a positive `pending` holds
+  the mirror back as `os-install-pending`. `slot-sync-unit-absent` and
+  `slot-sync-incomplete` are transient: the
+  failed-state recovery releases them to idle with a mirror retry on the
+  refusal back-off below (`SYNC_FAILURE_RETRY_SCHEDULED`). An `absent` CONFIRMATION probe (the second read,
   after a matching receipt) gives no verdict; the next poll's first probe
   decides. An `inactive-clean` read without this run's receipt waits out
   the same grace and is then re-probed, and the receipt re-read, before it
-  fails. The parser's `running`,
+  fails (or, for a resumed `syncing`, is released as above); a retained
+  `succeeded` re-probe keeps waiting. The parser's `running`,
   `failed` and `refused` verdicts are kept (exit 75 is `refused` on either
   lifecycle). A refusal dispatches `SYNC_REFUSED`, returning idle with persisted
   `slotSync.nextAttemptAt` and `consecutiveRefusals` before `reset-failed`.
