@@ -109,6 +109,8 @@ vi.mock("$lib/rpc/subscriptions.svelte", () => ({
 		engineUnavailable: state.engineUnavailable,
 	}),
 	getDeviceStats: () => state.deviceStats,
+	// Read by the per-block media load view.
+	getIsConnected: () => true,
 	getRevisions: () => ({ cerastream: "2026.7.5" }),
 	getSources: () =>
 		state.hardware === undefined
@@ -749,6 +751,32 @@ describe("the announcement of the encoder cores", () => {
 		expect(region.getAttribute("role")).toBe("status");
 		return (region.textContent ?? "").trim();
 	}
+
+	it("says the busy headline alone for a per-block reading too", async () => {
+		state.encoder = {
+			source: null,
+			cores: [],
+			updatedAt: state.now,
+			simulated: false,
+			blocks: [
+				{
+					source: "mpp-service",
+					block: "rkvenc",
+					cores: [
+						{
+							core: "fdbd0000.rkvenc-core",
+							load: 12.5,
+							utilization: 10,
+							sessions: [],
+						},
+					],
+				},
+			],
+		};
+		expect(await announced()).toBe(
+			`${t.encoder.idle} \u00b7 ${t.cores.headlineEncoding}`,
+		);
+	});
 
 	describe.each(LOCALES.map(({ code }) => code))("in %s", (locale) => {
 		const words = CATALOGS[locale].settings.deviceHealth.cores;
