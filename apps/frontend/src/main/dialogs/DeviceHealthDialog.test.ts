@@ -21,6 +21,7 @@
  * measured zero" are different statements about the board.
  */
 
+import { LOCALES, setLocale } from "@ceraui/i18n/svelte";
 import type { DeviceStats } from "@ceraui/rpc/schemas";
 import { render, within } from "@testing-library/svelte";
 import {
@@ -39,7 +40,7 @@ import type {
 	EncoderLoadReading,
 } from "$lib/streaming/encoder-load";
 
-import { en } from "../../tests/helpers/catalog";
+import { CATALOGS, en } from "../../tests/helpers/catalog";
 import {
 	installMediaQueries,
 	type MediaQueryControl,
@@ -108,6 +109,8 @@ vi.mock("$lib/rpc/subscriptions.svelte", () => ({
 		engineUnavailable: state.engineUnavailable,
 	}),
 	getDeviceStats: () => state.deviceStats,
+	// Read by the per-block media load view.
+	getIsConnected: () => true,
 	getRevisions: () => ({ cerastream: "2026.7.5" }),
 	getSources: () =>
 		state.hardware === undefined
@@ -718,6 +721,95 @@ describe("decoder cores — absent is not empty, and no slot is dropped", () => 
 		expect(byTestId("encoder-cores").dataset.coreCount).toBe("1");
 		const list = byTestId("encoder-core-list");
 		expect(list.querySelectorAll("li")).toHaveLength(1);
+	});
+});
+
+describe("the announcement of the encoder cores", () => {
+	const twoCores = (busy: boolean): EncoderLoadReading => ({
+		source: "clk-enable-count",
+		cores: [
+			{ core: "rkvenc0", kind: "active", active: busy },
+			{ core: "rkvenc1", kind: "active", active: false },
+		],
+		updatedAt: state.now,
+		simulated: false,
+	});
+
+	beforeEach(() => {
+		vi.useFakeTimers();
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+		setLocale("en");
+	});
+
+	// The region speaks after the panel's debounce.
+	async function announced(): Promise<string> {
+		open();
+		await vi.advanceTimersByTimeAsync(1500);
+		const region = byTestId("device-health-announce");
+		expect(region.getAttribute("role")).toBe("status");
+		return (region.textContent ?? "").trim();
+	}
+
+	it("says the busy headline alone for a per-block reading too", async () => {
+		state.encoder = {
+			source: null,
+			cores: [],
+			updatedAt: state.now,
+			simulated: false,
+			blocks: [
+				{
+					source: "mpp-service",
+					block: "rkvenc",
+					cores: [
+						{
+							core: "fdbd0000.rkvenc-core",
+							load: 12.5,
+							utilization: 10,
+							sessions: [],
+						},
+					],
+				},
+			],
+		};
+		expect(await announced()).toBe(
+			`${t.encoder.idle} \u00b7 ${t.cores.headlineEncoding}`,
+		);
+	});
+
+	describe.each(LOCALES.map(({ code }) => code))("in %s", (locale) => {
+		const words = CATALOGS[locale].settings.deviceHealth.cores;
+		// With no temperature or load delivered, the encoder condition is the
+		// only part in front of the encoder cores.
+		const condition = CATALOGS[locale].settings.deviceHealth.encoder.idle;
+		beforeEach(() => {
+			setLocale(locale);
+		});
+
+		it("says the busy headline alone, which names the encoder itself", async () => {
+			state.encoder = twoCores(true);
+			expect(await announced()).toBe(
+				`${condition} \u00b7 ${words.headlineEncoding}`,
+			);
+			// On screen the section still shows its title beside the headline.
+			const section = byTestId("encoder-cores").textContent ?? "";
+			expect(section).toContain(words.title);
+			expect(section).toContain(words.headlineEncoding);
+		});
+
+		it("keeps the section title in front of the idle headline", async () => {
+			state.encoder = twoCores(false);
+			expect(await announced()).toBe(
+				`${condition} \u00b7 ${words.title} ${words.headlineIdle}`,
+			);
+		});
+
+		it("keeps the section title in front of the unreported headline", async () => {
+			expect(await announced()).toBe(
+				`${condition} \u00b7 ${words.title} ${words.headlineUnreported}`,
+			);
+		});
 	});
 });
 
