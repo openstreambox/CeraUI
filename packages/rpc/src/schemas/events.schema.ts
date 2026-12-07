@@ -102,6 +102,9 @@ function update<S extends z.ZodType<{ id: string }>>(
 
 const streamSubject = (): string => 'stream';
 const engineSubject = (): string => 'engine';
+// The Start at boot's ending is told beside the stream's own events, never
+// folded into them: it follows the failed start it names within the moment.
+const autostartSubject = (): string => 'stream:autostart';
 const linkSubject = (params: Readonly<Record<string, unknown>>): string => `link:${params.iface}`;
 const modemSubject = (params: Readonly<Record<string, unknown>>): string =>
 	`modem:${params.modemKey}`;
@@ -146,7 +149,7 @@ export const EVENT_REGISTRY = {
 		'stream',
 		z.strictObject({ reason: text }),
 		'error',
-		streamSubject,
+		autostartSubject,
 	),
 	engine_lost: entry('stream', engine, 'error', engineSubject),
 	engine_recovered: entry('stream', engine, 'success', engineSubject),

@@ -240,6 +240,52 @@ test("registry subjects combine state codes but separate interfaces", () => {
 	expect(h.journal[2]?.[0]).toBe("info");
 });
 
+// The Start at boot's ending follows the failed start it names at once. Folded
+// into the stream's own window, it would take that event's place there, and a
+// Start pressed right after would take its own.
+test("a failed automatic start is kept beside the start failure it follows", () => {
+	const h = harness();
+	const attempt = {
+		class: "engine_unavailable",
+		phase: "connect",
+		attempt: 1,
+		maxAttempts: 3,
+	} as const;
+	emitEvent("stream_start_retrying", attempt);
+	emitEvent("stream_start_failed", { ...attempt, attempt: 3 });
+	emitEvent("stream_autostart_failed", { reason: "engine_unavailable" });
+	const stored = () =>
+		h.stored.map(({ event }) => [event.code, event.suppressed]);
+	expect(stored()).toEqual([
+		["stream_start_retrying", undefined],
+		["stream_autostart_failed", undefined],
+	]);
+	h.advance(40_000);
+	expect(stored()).toEqual([
+		["stream_start_retrying", undefined],
+		["stream_autostart_failed", undefined],
+		["stream_start_failed", 1],
+	]);
+});
+
+test("a Start right after a failed automatic start does not take its record", () => {
+	const h = harness();
+	emitEvent("stream_start_failed", {
+		class: "engine_unavailable",
+		phase: "connect",
+		attempt: 1,
+		maxAttempts: 1,
+	});
+	emitEvent("stream_autostart_failed", { reason: "engine_unavailable" });
+	emitEvent("stream_started", { origin: "ui" });
+	h.advance(40_000);
+	expect(h.stored.map(({ event }) => event.code)).toEqual([
+		"stream_start_failed",
+		"stream_autostart_failed",
+		"stream_started",
+	]);
+});
+
 test.each([40_000, 40_001])(
 	"an occurrence at %i expires a delayed timer before opening a fresh window",
 	(at) => {
