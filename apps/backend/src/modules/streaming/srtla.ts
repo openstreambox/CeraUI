@@ -52,7 +52,7 @@ import {
 	isToolCreatedWifiIfname,
 } from "../wifi/wifi-interface-creation.ts";
 import { adapterCaptureHook } from "./adapter-leases.ts";
-import type { BondEntry } from "./bind-map.ts";
+import { type BondEntry, sameMapping } from "./bind-map.ts";
 import {
 	type BindMapPublication,
 	type BindMapWriterDeps,
@@ -475,17 +475,27 @@ export async function publishSrtlaBond(
 					} else {
 						noteBondRowsInDoubt();
 					}
-					lastBond = {
-						entries: [...published],
-						publication,
-						// The sender reads the list on disk: a write that did not land
-						// keeps that list's check, failing or not. An IP rename that landed
-						// before its publication timed out put this list there.
-						current:
-							landedIpList(publication) || lastBond === undefined
-								? current
-								: (lastBond.current ?? current),
-					};
+					if (
+						lastBond !== undefined &&
+						rewroteBond(lastBond, published, publication)
+					) {
+						// The same list and bind map are on disk again: the record stays,
+						// so a launch that read them is not refused. Its rows were checked
+						// again at this write, and that check is the one to ask from now on.
+						lastBond.current = current;
+					} else {
+						lastBond = {
+							entries: [...published],
+							publication,
+							// The sender reads the list on disk: a write that did not land
+							// keeps that list's check, failing or not. An IP rename that landed
+							// before its publication timed out put this list there.
+							current:
+								landedIpList(publication) || lastBond === undefined
+									? current
+									: (lastBond.current ?? current),
+						};
+					}
 					if (wroteIpList(publication) && publication.changed)
 						publicationSequence += 1;
 					if (landedIpList(publication))
@@ -656,7 +666,36 @@ export interface PublishedBond {
 	readonly publication: BindMapPublication;
 }
 
-let lastBond: PublishedBond | undefined;
+let lastBond:
+	| (Omit<PublishedBond, "current"> & { current?: InterfaceCheck })
+	| undefined;
+
+/**
+ * The publication put the list and bind map `bond` already describes on disk
+ * again: the same rows, the same outcome, and nothing a sender has to reload.
+ *
+ * `changed` is the writer's answer to "does a sender holding the previous
+ * files need a reload", which is the question a launch asks about the files it
+ * read. A reload that is owed, a disk state in doubt, a different mapping or a
+ * new generation all report `changed`, and all replace the record.
+ */
+function rewroteBond(
+	bond: PublishedBond,
+	entries: readonly BondEntry[],
+	publication: BindMapPublication,
+): boolean {
+	const prior = bond.publication;
+	if (publication.changed || !wroteIpList(publication) || !wroteIpList(prior))
+		return false;
+	if (!sameMapping(bond.entries, entries)) return false;
+	if (publication.ok && prior.ok)
+		return (
+			publication.generation === prior.generation &&
+			publication.ipsFileSha256 === prior.ipsFileSha256 &&
+			publication.sidecarPath === prior.sidecarPath
+		);
+	return !publication.ok && !prior.ok && publication.reason === prior.reason;
+}
 
 export function getLastPublishedBond(): PublishedBond | undefined {
 	return lastBond;
