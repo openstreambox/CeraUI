@@ -1,0 +1,654 @@
+{
+	"devtools.screenshotCount": {
+		"ar": {
+			"upstream": "سطح المكتب + الهاتف (5 علامات تبويب، موضوعان لكل منها) + غير متصل (موضوعان) = 22 إجمالي",
+			"text": "عرض سطح المكتب + عرض الأجهزة المحمولة (5 علامات تبويب، موضوعان لكل منها) + غير متصل (موضوعان) = 22 إجمالي"
+		}
+	},
+	"live.ingest.contribution": {
+		"pt-BR": {
+			"upstream": "Contribuição",
+			"text": "Parcela"
+		}
+	},
+	"live.ingest.idleHint": {
+		"es": {
+			"upstream": "Añade enlaces de móvil, Wi-Fi o Ethernet en Red para empezar a agrupar. La telemetría de ingesta aparece aquí cuando el directo está activo.",
+			"text": "Añade enlaces de red móvil, Wi-Fi o Ethernet en Red para empezar a agrupar. La telemetría de ingesta aparece aquí cuando el directo está activo."
+		}
+	},
+	"live.glance.detailsHint": {
+		"en": {
+			"upstream": "Encoder, latency, retransmits and link allocation",
+			"text": "Encoder, latency, retransmits, share and headroom"
+		},
+		"ar": {
+			"upstream": "المشفّر وزمن الاستجابة وإعادات الإرسال والحصص المخصصة للروابط",
+			"text": "المشفّر وزمن الاستجابة وإعادات الإرسال والحصة والهامش"
+		},
+		"de": {
+			"upstream": "Encoder, Latenz, Neuübertragungen und zugewiesene Verbindungsanteile",
+			"text": "Encoder, Latenz, Neuübertragungen, Anteil und Spielraum"
+		},
+		"es": {
+			"upstream": "Codificador, latencia, retransmisiones y asignación de enlaces",
+			"text": "Codificador, latencia, retransmisiones, cuota y margen"
+		},
+		"fr": {
+			"upstream": "Encodeur, latence, retransmissions et part attribuée à chaque lien",
+			"text": "Encodeur, latence, retransmissions, part et marge"
+		},
+		"hi": {
+			"upstream": "एनकोडर, लेटेंसी, री-ट्रांसमिट और लिंक को आवंटित हिस्से",
+			"text": "एनकोडर, लेटेंसी, री-ट्रांसमिट, हिस्सा और गुंजाइश"
+		},
+		"ja": {
+			"upstream": "エンコーダー、遅延、再送、リンクの割り当て",
+			"text": "エンコーダー、遅延、再送、割合、余裕"
+		},
+		"ko": {
+			"upstream": "인코더, 지연, 재전송, 링크 할당 비율",
+			"text": "인코더, 지연, 재전송, 비중, 여유"
+		},
+		"pt-BR": {
+			"upstream": "Codificador, latência, retransmissões e alocação dos links",
+			"text": "Codificador, latência, retransmissões, parcela e folga"
+		},
+		"zh": {
+			"upstream": "编码器、延迟、重传和链路分配比例",
+			"text": "编码器、延迟、重传、占比和余量"
+		}
+	},
+	"live.networkIngest.infoBody": {
+		"en": {
+			"upstream": "Publish from your phone or a hardware encoder (like OBS) to this address. The device receives it over your local network and encodes it for streaming.",
+			"text": "Publish to this address from a streaming app or an encoder such as OBS. The device receives it over your local network and encodes it for streaming."
+		},
+		"ar": {
+			"upstream": "انشر من هاتفك أو من مُشفِّر عتادي (مثل OBS) إلى هذا العنوان. يستقبله الجهاز عبر شبكتك المحلية ويُشفِّره للبث.",
+			"text": "انشر إلى هذا العنوان من تطبيق بث أو من مُشفِّر مثل OBS. يستقبله الجهاز عبر شبكتك المحلية ويُشفِّره للبث."
+		},
+		"de": {
+			"upstream": "Sende von deinem Telefon oder einem Hardware-Encoder (wie OBS) an diese Adresse. Das Gerät empfängt es über dein lokales Netzwerk und kodiert es zum Streamen.",
+			"text": "Sende aus einer Streaming-App oder einem Encoder wie OBS an diese Adresse. Das Gerät empfängt es über dein lokales Netzwerk und kodiert es zum Streamen."
+		},
+		"es": {
+			"upstream": "Publica desde tu teléfono o un codificador de hardware (como OBS) a esta dirección. El dispositivo la recibe por tu red local y la codifica para transmitir.",
+			"text": "Publica a esta dirección desde una app de streaming o un codificador como OBS. El dispositivo recibe el vídeo por tu red local y lo codifica para transmitirlo."
+		},
+		"fr": {
+			"upstream": "Publiez depuis votre téléphone ou un encodeur matériel (comme OBS) vers cette adresse. L'appareil la reçoit via votre réseau local et l'encode pour la diffusion.",
+			"text": "Publiez vers cette adresse depuis une app de streaming ou un encodeur comme OBS. L'appareil reçoit le flux via votre réseau local et l'encode pour la diffusion."
+		},
+		"hi": {
+			"upstream": "अपने फ़ोन या हार्डवेयर एन्कोडर (जैसे OBS) से इस पते पर प्रकाशित करें। डिवाइस इसे आपके लोकल नेटवर्क पर प्राप्त करता है और स्ट्रीमिंग के लिए एन्कोड करता है।",
+			"text": "किसी स्ट्रीमिंग ऐप या OBS जैसे एन्कोडर से इस पते पर प्रकाशित करें। डिवाइस इसे आपके लोकल नेटवर्क पर प्राप्त करता है और स्ट्रीमिंग के लिए एन्कोड करता है।"
+		},
+		"ja": {
+			"upstream": "スマートフォンやハードウェアエンコーダー（OBS など）からこのアドレスに配信します。デバイスはローカルネットワーク経由で受信し、ストリーミング用にエンコードします。",
+			"text": "配信アプリや OBS などのエンコーダーからこのアドレスに配信します。デバイスはローカルネットワーク経由で受信し、ストリーミング用にエンコードします。"
+		},
+		"ko": {
+			"upstream": "휴대폰이나 하드웨어 인코더(OBS 등)에서 이 주소로 송출하세요. 기기가 로컬 네트워크로 수신하여 스트리밍용으로 인코딩합니다.",
+			"text": "스트리밍 앱이나 OBS 같은 인코더에서 이 주소로 송출하세요. 기기가 로컬 네트워크로 수신하여 스트리밍용으로 인코딩합니다."
+		},
+		"pt-BR": {
+			"upstream": "Publique do seu celular ou de um codificador de hardware (como o OBS) para este endereço. O dispositivo o recebe pela sua rede local e o codifica para transmitir.",
+			"text": "Publique para este endereço a partir de um app de streaming ou de um codificador como o OBS. O dispositivo recebe o vídeo pela sua rede local e o codifica para transmitir."
+		},
+		"zh": {
+			"upstream": "从手机或硬件编码器（如 OBS）推流到此地址。设备通过本地网络接收并编码以供直播。",
+			"text": "从直播应用或 OBS 等编码器推流到此地址。设备通过本地网络接收并编码以供直播。"
+		}
+	},
+	"live.networkIngest.instructions": {
+		"en": {
+			"upstream": "Point your phone or encoder at this address, then start publishing.",
+			"text": "Point your streaming app or encoder at this address, then start publishing."
+		},
+		"ar": {
+			"upstream": "وجِّه هاتفك أو المُشفِّر إلى هذا العنوان ثم ابدأ النشر.",
+			"text": "وجِّه تطبيق البث أو المُشفِّر إلى هذا العنوان ثم ابدأ النشر."
+		},
+		"de": {
+			"upstream": "Richte dein Telefon oder deinen Encoder auf diese Adresse und beginne mit dem Senden.",
+			"text": "Richte deine Streaming-App oder deinen Encoder auf diese Adresse und beginne mit dem Senden."
+		},
+		"es": {
+			"upstream": "Apunta tu teléfono o codificador a esta dirección y comienza a publicar.",
+			"text": "Apunta tu app de streaming o codificador a esta dirección y comienza a publicar."
+		},
+		"fr": {
+			"upstream": "Pointez votre téléphone ou encodeur vers cette adresse, puis commencez à publier.",
+			"text": "Pointez votre app de streaming ou votre encodeur vers cette adresse, puis commencez à publier."
+		},
+		"hi": {
+			"upstream": "अपने फ़ोन या एन्कोडर को इस पते पर सेट करें, फिर प्रकाशित करना शुरू करें।",
+			"text": "अपने स्ट्रीमिंग ऐप या एन्कोडर को इस पते पर सेट करें, फिर प्रकाशित करना शुरू करें।"
+		},
+		"ja": {
+			"upstream": "スマートフォンまたはエンコーダーをこのアドレスに向けて、配信を開始します。",
+			"text": "配信アプリまたはエンコーダーをこのアドレスに向けて、配信を開始します。"
+		},
+		"ko": {
+			"upstream": "휴대폰이나 인코더를 이 주소로 지정한 다음 송출을 시작하세요.",
+			"text": "스트리밍 앱이나 인코더를 이 주소로 지정한 다음 송출을 시작하세요."
+		},
+		"pt-BR": {
+			"upstream": "Aponte seu celular ou codificador para este endereço e comece a publicar.",
+			"text": "Aponte seu app de streaming ou codificador para este endereço e comece a publicar."
+		},
+		"zh": {
+			"upstream": "将手机或编码器指向此地址，然后开始推流。",
+			"text": "将直播应用或编码器指向此地址，然后开始推流。"
+		}
+	},
+	"live.networkIngest.subtitle": {
+		"en": {
+			"upstream": "Connect your phone or encoder to the network for the publish address shown in CeraUI.",
+			"text": "Connect the sender to the network for the publish address shown in CeraUI."
+		},
+		"ar": {
+			"upstream": "صِل هاتفك أو المُشفِّر بالشبكة التي ينتمي إليها عنوان النشر الظاهر في CeraUI.",
+			"text": "صِل جهاز الإرسال بالشبكة التي ينتمي إليها عنوان النشر الظاهر في CeraUI."
+		},
+		"de": {
+			"upstream": "Verbinde dein Telefon oder deinen Encoder mit dem Netzwerk, zu dem die in CeraUI angezeigte Sendeadresse gehört.",
+			"text": "Verbinde den Sender mit dem Netzwerk, zu dem die in CeraUI angezeigte Sendeadresse gehört."
+		},
+		"es": {
+			"upstream": "Conecta tu teléfono o codificador a la red de la dirección de publicación que muestra CeraUI.",
+			"text": "Conecta el equipo emisor a la red de la dirección de publicación que muestra CeraUI."
+		},
+		"fr": {
+			"upstream": "Connectez votre téléphone ou votre encodeur au réseau correspondant à l’adresse de publication affichée dans CeraUI.",
+			"text": "Connectez l’émetteur au réseau correspondant à l’adresse de publication affichée dans CeraUI."
+		},
+		"hi": {
+			"upstream": "अपने फ़ोन या एन्कोडर को उस नेटवर्क से जोड़ें जिसका प्रकाशन पता CeraUI में दिखता है।",
+			"text": "भेजने वाले डिवाइस को उस नेटवर्क से जोड़ें जिसका प्रकाशन पता CeraUI में दिखता है।"
+		},
+		"ja": {
+			"upstream": "スマートフォンやエンコーダーを、CeraUI に表示される配信先アドレスと同じネットワークに接続してください。",
+			"text": "配信側を、CeraUI に表示される配信先アドレスと同じネットワークに接続してください。"
+		},
+		"ko": {
+			"upstream": "휴대폰이나 인코더를 CeraUI에 표시된 송출 주소와 같은 네트워크에 연결하세요.",
+			"text": "송출 기기를 CeraUI에 표시된 송출 주소와 같은 네트워크에 연결하세요."
+		},
+		"pt-BR": {
+			"upstream": "Conecte o celular ou codificador à rede do endereço de publicação exibido no CeraUI.",
+			"text": "Conecte o emissor à rede do endereço de publicação exibido no CeraUI."
+		},
+		"zh": {
+			"upstream": "请将手机或编码器连接到 CeraUI 所显示的推流地址所在的网络。",
+			"text": "请将推流端连接到 CeraUI 所显示的推流地址所在的网络。"
+		}
+	},
+	"live.startFailure.class.modem_transition_active": {
+		"en": {
+			"upstream": "A modem is switching USB mode, so its link is about to change. Wait for the switch to finish, then start again.",
+			"text": "A modem is switching USB mode or reconnecting, so its link is about to change. Wait for it to finish, then start again."
+		},
+		"ar": {
+			"upstream": "يقوم أحد المودمات بتبديل وضع USB، لذا سيتغيّر اتصاله بعد قليل. انتظر انتهاء التبديل ثم ابدأ من جديد.",
+			"text": "يقوم أحد المودمات بتبديل وضع USB أو بإعادة الاتصال، لذا سيتغيّر اتصاله بعد قليل. انتظر حتى ينتهي ثم ابدأ من جديد."
+		},
+		"de": {
+			"upstream": "Ein Modem wechselt gerade den USB-Modus, seine Verbindung ändert sich also gleich. Warte, bis der Wechsel fertig ist, und starte dann erneut.",
+			"text": "Ein Modem wechselt gerade den USB-Modus oder verbindet sich neu, seine Verbindung ändert sich also gleich. Warte, bis es fertig ist, und starte dann erneut."
+		},
+		"es": {
+			"upstream": "Un módem está cambiando de modo USB, así que su enlace está a punto de cambiar. Espera a que termine y vuelve a iniciar.",
+			"text": "Un módem está cambiando de modo USB o reconectándose, así que su enlace está a punto de cambiar. Espera a que termine y vuelve a iniciar."
+		},
+		"fr": {
+			"upstream": "Un modem change de mode USB, sa liaison va donc changer. Attendez la fin du basculement, puis relancez.",
+			"text": "Un modem change de mode USB ou se reconnecte, sa liaison va donc changer. Attendez la fin de l'opération, puis relancez."
+		},
+		"hi": {
+			"upstream": "एक मॉडेम USB मोड बदल रहा है, इसलिए उसका लिंक बदलने वाला है। स्विच पूरा होने तक रुकें, फिर दोबारा शुरू करें।",
+			"text": "एक मॉडेम USB मोड बदल रहा है या फिर से कनेक्ट हो रहा है, इसलिए उसका लिंक बदलने वाला है। इसके पूरा होने तक रुकें, फिर दोबारा शुरू करें।"
+		},
+		"ja": {
+			"upstream": "モデムが USB モードを切り替えているため、回線がまもなく変わります。切り替えの完了を待ってから開始し直してください。",
+			"text": "モデムが USB モードの切り替えまたは再接続を行っているため、回線がまもなく変わります。完了を待ってから開始し直してください。"
+		},
+		"ko": {
+			"upstream": "모뎀이 USB 모드를 전환 중이라 링크가 곧 바뀝니다. 전환이 끝난 뒤 다시 시작하세요.",
+			"text": "모뎀이 USB 모드를 전환하거나 다시 연결하는 중이라 링크가 곧 바뀝니다. 끝난 뒤 다시 시작하세요."
+		},
+		"pt-BR": {
+			"upstream": "Um modem está trocando de modo USB, então o enlace dele vai mudar. Espere a troca terminar e inicie de novo.",
+			"text": "Um modem está trocando de modo USB ou se reconectando, então o enlace dele vai mudar. Espere terminar e inicie de novo."
+		},
+		"zh": {
+			"upstream": "某个调制解调器正在切换 USB 模式，其链路即将变化。请等切换完成后再重新开始。",
+			"text": "某个调制解调器正在切换 USB 模式或重新连接，其链路即将变化。请等完成后再重新开始。"
+		}
+	},
+	"network.modem.fiveG.intro": {
+		"en": {
+			"upstream": "Rank 5G against LTE on this modem. Changing it re-registers the radio, so the connection drops briefly.",
+			"text": "Choose which networks this modem may use. The choice is saved on this device, for this modem. Changing it makes the modem re-register, so its connection drops for some seconds."
+		},
+		"ar": {
+			"upstream": "رتّب 5G مقابل LTE على هذا المودم. يؤدي التغيير إلى إعادة تسجيل الراديو، فينقطع الاتصال لبرهة.",
+			"text": "اختر الشبكات التي يمكن لهذا المودم استخدامها. يُحفظ الاختيار على هذا الجهاز لهذا المودم. يؤدي التغيير إلى إعادة تسجيل المودم، فينقطع اتصاله لبضع ثوانٍ."
+		},
+		"de": {
+			"upstream": "Priorisiert 5G gegenüber LTE für dieses Modem. Die Änderung meldet den Funk neu an, die Verbindung bricht kurz ab.",
+			"text": "Wähle, welche Netze dieses Modem nutzen darf. Die Wahl wird auf diesem Gerät für dieses Modem gespeichert. Eine Änderung meldet das Modem neu an, die Verbindung bricht für einige Sekunden ab."
+		},
+		"es": {
+			"upstream": "Prioriza 5G frente a LTE en este módem. Al cambiarlo, la radio vuelve a registrarse y la conexión se corta brevemente.",
+			"text": "Elige qué redes puede usar este módem. La elección se guarda en este dispositivo, para este módem. Al cambiarla, el módem vuelve a registrarse y su conexión se corta durante unos segundos."
+		},
+		"fr": {
+			"upstream": "Classe la 5G par rapport à la LTE sur ce modem. Le changement réenregistre la radio, la connexion est brièvement coupée.",
+			"text": "Choisissez les réseaux que ce modem peut utiliser. Le choix est enregistré sur cet appareil, pour ce modem. Le changer réenregistre le modem : sa connexion est coupée pendant quelques secondes."
+		},
+		"hi": {
+			"upstream": "इस मॉडेम पर 5G और LTE की प्राथमिकता तय करें। बदलने पर रेडियो दोबारा रजिस्टर होता है, इसलिए कनेक्शन कुछ देर के लिए टूटता है।",
+			"text": "चुनें कि यह मॉडेम कौन-से नेटवर्क इस्तेमाल कर सकता है। चुनाव इस डिवाइस पर इसी मॉडेम के लिए सहेजा जाता है। बदलने पर मॉडेम दोबारा रजिस्टर होता है, इसलिए कनेक्शन कुछ सेकंड के लिए टूटता है।"
+		},
+		"ja": {
+			"upstream": "このモデムで 5G と LTE の優先順位を設定します。変更すると無線が再登録されるため、接続が一時的に切断されます。",
+			"text": "このモデムが使えるネットワークを選びます。選択はこのデバイスにこのモデム用として保存されます。変更するとモデムが再登録され、接続が数秒間切れます。"
+		},
+		"ko": {
+			"upstream": "이 모뎀에서 5G와 LTE의 우선순위를 정합니다. 변경하면 무선이 다시 등록되므로 연결이 잠시 끊깁니다.",
+			"text": "이 모뎀이 사용할 수 있는 네트워크를 선택합니다. 선택은 이 기기에 이 모뎀용으로 저장됩니다. 변경하면 모뎀이 다시 등록되어 몇 초 동안 연결이 끊깁니다."
+		},
+		"pt-BR": {
+			"upstream": "Prioriza o 5G em relação ao LTE neste modem. A mudança registra o rádio novamente, então a conexão cai por um instante.",
+			"text": "Escolha quais redes este modem pode usar. A escolha fica salva neste dispositivo, para este modem. Ao mudar, o modem se registra de novo e a conexão cai por alguns segundos."
+		},
+		"zh": {
+			"upstream": "为此调制解调器设置 5G 与 LTE 的优先级。更改后无线会重新注册，连接会短暂中断。",
+			"text": "选择此调制解调器可以使用的网络。该选择会针对此调制解调器保存在本设备上。更改后调制解调器会重新注册，连接会中断几秒钟。"
+		}
+	},
+	"network.ethRole.error.noConnection": {
+		"en": {
+			"upstream": "This port has no network profile to configure, so nothing was changed.",
+			"text": "Couldn't confirm this port's network profile. Review its reported role and address before trying again."
+		},
+		"es": {
+			"upstream": "Este puerto no tiene un perfil de red que configurar, así que no se cambió nada.",
+			"text": "No se pudo confirmar el perfil de red de este puerto. Revisa la función y la dirección que informa el equipo antes de volver a intentarlo."
+		}
+	},
+	"network.ethRole.error.applyFailed": {
+		"en": {
+			"upstream": "The device could not apply the new role and kept the previous one.",
+			"text": "Couldn't confirm the role change. The network profile may already have changed. Review this port's reported role and address before trying again."
+		},
+		"es": {
+			"upstream": "El equipo no pudo aplicar la nueva función y mantuvo la anterior.",
+			"text": "No se pudo confirmar el cambio de función. Es posible que el perfil de red ya haya cambiado. Revisa la función y la dirección que informa el equipo para este puerto antes de volver a intentarlo."
+		}
+	},
+	"network.ethRole.error.generic": {
+		"en": {
+			"upstream": "The device refused the change, so this port kept its previous role.",
+			"text": "Couldn't confirm the role change. Review this port's reported role and address before trying again."
+		},
+		"es": {
+			"upstream": "El equipo rechazó el cambio, así que este puerto mantuvo su función anterior.",
+			"text": "No se pudo confirmar el cambio de función. Revisa la función y la dirección que informa el equipo para este puerto antes de volver a intentarlo."
+		}
+	},
+	"network.sharing.band.noHealthyUplinkBody": {
+		"en": {
+			"upstream": "Every uplink is down, so connected devices have no way out. The stream itself is unaffected.",
+			"text": "No uplink is working right now. This device blocks new IPv4 internet connections from connected devices. Its own streaming routes stay as they are."
+		},
+		"ar": {
+			"upstream": "جميع الوصلات الصاعدة متوقفة، لذا لا منفذ للأجهزة المتصلة إلى الخارج. أما البث نفسه فلا يتأثر.",
+			"text": "لا تعمل أي وصلة صاعدة الآن. يحظر الجهاز اتصالات الإنترنت الجديدة عبر IPv4 من الأجهزة المتصلة، وتبقى مسارات البث الخاصة به دون تغيير."
+		},
+		"de": {
+			"upstream": "Alle Uplinks sind ausgefallen, verbundene Geräte kommen also nicht ins Internet. Der Stream selbst ist nicht betroffen.",
+			"text": "Zurzeit funktioniert kein Uplink. Das Gerät blockiert neue IPv4-Internetverbindungen von verbundenen Geräten. Seine eigenen Streaming-Routen bleiben unverändert."
+		},
+		"es": {
+			"upstream": "Todos los enlaces están caídos, así que los equipos conectados no tienen salida. La emisión no se ve afectada.",
+			"text": "En este momento no funciona ningún enlace. Este dispositivo bloquea las nuevas conexiones IPv4 a internet de los equipos conectados. Sus propias rutas de transmisión se mantienen sin cambios."
+		},
+		"fr": {
+			"upstream": "Toutes les liaisons sont hors service, les appareils connectés n'ont donc aucune sortie. Le flux lui-même n'est pas affecté.",
+			"text": "Aucune liaison montante ne fonctionne pour le moment. Le boîtier bloque les nouvelles connexions Internet en IPv4 des appareils connectés. Il ne modifie pas ses propres routes de diffusion."
+		},
+		"hi": {
+			"upstream": "सभी अपलिंक बंद हैं, इसलिए जुड़े उपकरणों के पास बाहर जाने का रास्ता नहीं है। स्ट्रीम पर कोई असर नहीं पड़ता।",
+			"text": "अभी कोई अपलिंक काम नहीं कर रहा है। बॉक्स जुड़े डिवाइसों के नए IPv4 इंटरनेट कनेक्शन रोकता है। बॉक्स की अपनी स्ट्रीमिंग के रूट नहीं बदलते।"
+		},
+		"ja": {
+			"upstream": "すべてのアップリンクが停止しているため、接続中の機器は外部に出られません。配信自体には影響しません。",
+			"text": "現在、動作しているアップリンクはありません。本機は接続中の機器からの新しい IPv4 インターネット接続をブロックします。本機自身の配信経路は変わりません。"
+		},
+		"ko": {
+			"upstream": "모든 업링크가 중단되어 연결된 기기가 밖으로 나갈 수 없습니다. 스트림 자체는 영향받지 않습니다.",
+			"text": "현재 작동하는 업링크가 없습니다. 이 기기는 연결된 기기의 새 IPv4 인터넷 연결을 차단합니다. 자체 스트리밍 경로는 그대로 유지합니다."
+		},
+		"pt-BR": {
+			"upstream": "Todos os enlaces estão fora do ar, então os aparelhos conectados não têm saída. A transmissão em si não é afetada.",
+			"text": "Nenhum link de internet está funcionando no momento. A caixa bloqueia novas conexões IPv4 com a internet dos dispositivos conectados. As rotas de transmissão da própria caixa não mudam."
+		},
+		"zh": {
+			"upstream": "所有上行链路都已中断，所连设备无法上网。推流本身不受影响。",
+			"text": "当前没有正常工作的上行链路。本设备会阻止所连设备发起新的 IPv4 上网连接，本设备自身的推流路由不变。"
+		}
+	},
+	"network.view.totalBandwidth": {
+		"en": {
+			"upstream": "Total Bandwidth",
+			"text": "All traffic"
+		},
+		"ar": {
+			"upstream": "إجمالي النطاق الترددي",
+			"text": "كل حركة البيانات"
+		},
+		"de": {
+			"upstream": "Gesamtbandbreite",
+			"text": "Gesamter Datenverkehr"
+		},
+		"es": {
+			"upstream": "Ancho de banda total",
+			"text": "Todo el tráfico"
+		},
+		"fr": {
+			"upstream": "Bande passante totale",
+			"text": "Tout le trafic"
+		},
+		"hi": {
+			"upstream": "कुल बैंडविड्थ",
+			"text": "कुल ट्रैफ़िक"
+		},
+		"ja": {
+			"upstream": "合計帯域幅",
+			"text": "すべての通信"
+		},
+		"ko": {
+			"upstream": "총 대역폭",
+			"text": "전체 트래픽"
+		},
+		"pt-BR": {
+			"upstream": "Largura de banda total",
+			"text": "Todo o tráfego"
+		},
+		"zh": {
+			"upstream": "总带宽",
+			"text": "全部流量"
+		}
+	},
+	"notifications.streamStartModemTransitionActiveFailed": {
+		"en": {
+			"upstream": "Couldn't start: a modem is switching USB mode and its link is about to change. Wait for the switch to finish, then start again.",
+			"text": "Couldn't start: a modem is switching USB mode or reconnecting, and its link is about to change. Wait for it to finish, then start again."
+		},
+		"ar": {
+			"upstream": "تعذّر البدء: أحد المودمات يبدّل وضع USB وسيتغيّر اتصاله بعد قليل. انتظر انتهاء التبديل ثم ابدأ من جديد.",
+			"text": "تعذّر البدء: أحد المودمات يبدّل وضع USB أو يعيد الاتصال وسيتغيّر اتصاله بعد قليل. انتظر حتى ينتهي ثم ابدأ من جديد."
+		},
+		"de": {
+			"upstream": "Start nicht möglich: Ein Modem wechselt den USB-Modus und seine Verbindung ändert sich gleich. Warte, bis der Wechsel fertig ist, und starte dann erneut.",
+			"text": "Start nicht möglich: Ein Modem wechselt den USB-Modus oder verbindet sich neu, und seine Verbindung ändert sich gleich. Warte, bis es fertig ist, und starte dann erneut."
+		},
+		"es": {
+			"upstream": "No se pudo iniciar: un módem está cambiando de modo USB y su enlace está a punto de cambiar. Espera a que termine y vuelve a intentarlo.",
+			"text": "No se pudo iniciar: un módem está cambiando de modo USB o reconectándose y su enlace está a punto de cambiar. Espera a que termine y vuelve a intentarlo."
+		},
+		"fr": {
+			"upstream": "Démarrage impossible : un modem change de mode USB et sa liaison va changer. Attendez la fin du basculement, puis réessayez.",
+			"text": "Démarrage impossible : un modem change de mode USB ou se reconnecte et sa liaison va changer. Attendez la fin de l'opération, puis réessayez."
+		},
+		"hi": {
+			"upstream": "शुरू नहीं हो सका: एक मॉडेम USB मोड बदल रहा है और उसका लिंक बदलने वाला है। स्विच पूरा होने तक रुकें, फिर दोबारा शुरू करें।",
+			"text": "शुरू नहीं हो सका: एक मॉडेम USB मोड बदल रहा है या फिर से कनेक्ट हो रहा है, और उसका लिंक बदलने वाला है। इसके पूरा होने तक रुकें, फिर दोबारा शुरू करें।"
+		},
+		"ja": {
+			"upstream": "開始できません: モデムが USB モードを切り替えており、回線がまもなく変わります。切り替えの完了を待ってから開始し直してください。",
+			"text": "開始できません: モデムが USB モードの切り替えまたは再接続を行っており、回線がまもなく変わります。完了を待ってから開始し直してください。"
+		},
+		"ko": {
+			"upstream": "시작할 수 없습니다: 모뎀이 USB 모드를 전환 중이라 링크가 곧 바뀝니다. 전환이 끝난 뒤 다시 시작하세요.",
+			"text": "시작할 수 없습니다: 모뎀이 USB 모드를 전환하거나 다시 연결하는 중이라 링크가 곧 바뀝니다. 끝난 뒤 다시 시작하세요."
+		},
+		"pt-BR": {
+			"upstream": "Não foi possível iniciar: um modem está trocando de modo USB e o enlace dele vai mudar. Espere a troca terminar e tente de novo.",
+			"text": "Não foi possível iniciar: um modem está trocando de modo USB ou se reconectando e o enlace dele vai mudar. Espere terminar e tente de novo."
+		},
+		"zh": {
+			"upstream": "无法开始：某个调制解调器正在切换 USB 模式，其链路即将变化。请等切换完成后再重新开始。",
+			"text": "无法开始：某个调制解调器正在切换 USB 模式或重新连接，其链路即将变化。请等完成后再重新开始。"
+		}
+	},
+	"offline.unreachableCheckNetwork": {
+		"en": {
+			"upstream": "This phone or computer is on the device's network or hotspot",
+			"text": "You're connected to the device's network or hotspot"
+		},
+		"ar": {
+			"upstream": "هذا الهاتف أو الكمبيوتر متصل بشبكة الجهاز أو نقطة الاتصال الخاصة به",
+			"text": "أنت متصل بشبكة الجهاز أو نقطة الاتصال الخاصة به"
+		},
+		"de": {
+			"upstream": "Dieses Handy oder dieser Computer ist im Netzwerk oder Hotspot des Geräts",
+			"text": "Sie sind mit dem Netzwerk oder Hotspot des Geräts verbunden"
+		},
+		"es": {
+			"upstream": "Este teléfono o computadora está en la red o el hotspot del dispositivo",
+			"text": "Estás en la red o el hotspot del dispositivo"
+		},
+		"fr": {
+			"upstream": "Ce téléphone ou cet ordinateur est sur le réseau ou le point d'accès de l'appareil",
+			"text": "Vous êtes sur le réseau ou le point d'accès de l'appareil"
+		},
+		"hi": {
+			"upstream": "यह फ़ोन या कंप्यूटर डिवाइस के नेटवर्क या हॉटस्पॉट पर है",
+			"text": "आप डिवाइस के नेटवर्क या हॉटस्पॉट से जुड़े हैं"
+		},
+		"ja": {
+			"upstream": "このスマートフォンまたはパソコンがデバイスのネットワークまたはホットスポットに接続されている",
+			"text": "デバイスのネットワークまたはホットスポットに接続している"
+		},
+		"ko": {
+			"upstream": "이 휴대폰이나 컴퓨터가 기기의 네트워크 또는 핫스팟에 연결되어 있는지",
+			"text": "기기의 네트워크 또는 핫스팟에 연결되어 있는지"
+		},
+		"pt-BR": {
+			"upstream": "Este celular ou computador está na rede ou no hotspot do dispositivo",
+			"text": "Você está na rede ou no hotspot do dispositivo"
+		},
+		"zh": {
+			"upstream": "此手机或电脑已连接到设备的网络或热点",
+			"text": "您已连接到设备的网络或热点"
+		}
+	},
+	"settings.networkIngest.explanation": {
+		"hi": {
+			"upstream": "भेजने वाले फ़ोन या एन्कोडर को उस नेटवर्क से जोड़ें जिसका प्रकाशन पता CeraUI में दिखता है। ईथरनेट को प्राथमिकता मिलती है (भेजने के लिए उसी नेटवर्क पर WiFi इस्तेमाल कर सकते हैं)। ईथरनेट का पता न होने पर डिवाइस का ऐसा हॉटस्पॉट इस्तेमाल किया जा सकता है जो नेटवर्क इनजेस्ट का समर्थन करता हो। अगर डिवाइस सिर्फ़ WiFi क्लाइंट के तौर पर जुड़ा है, तो प्रकाशन पता नहीं दिखेगा।",
+			"text": "भेजने वाले डिवाइस को उस नेटवर्क से जोड़ें जिसका प्रकाशन पता CeraUI में दिखता है। ईथरनेट को प्राथमिकता मिलती है (भेजने के लिए उसी नेटवर्क पर WiFi इस्तेमाल कर सकते हैं)। ईथरनेट का पता न होने पर डिवाइस का ऐसा हॉटस्पॉट इस्तेमाल किया जा सकता है जो नेटवर्क इनजेस्ट का समर्थन करता हो। अगर डिवाइस सिर्फ़ WiFi क्लाइंट के तौर पर जुड़ा है, तो प्रकाशन पता नहीं दिखेगा।"
+		}
+	},
+	"settings.pairing.scanToPair": {
+		"en": {
+			"upstream": "Or scan this QR code with your phone to pair instantly.",
+			"text": "Or scan this QR code to pair instantly."
+		},
+		"ar": {
+			"upstream": "أو امسح رمز QR هذا بهاتفك للإقران فورًا.",
+			"text": "أو امسح رمز QR هذا للإقران فورًا."
+		},
+		"de": {
+			"upstream": "Oder scannen Sie diesen QR-Code mit Ihrem Telefon, um sofort zu koppeln.",
+			"text": "Oder scannen Sie diesen QR-Code, um sofort zu koppeln."
+		},
+		"es": {
+			"upstream": "O escanea este código QR con tu teléfono para vincular al instante.",
+			"text": "O escanea este código QR para vincular al instante."
+		},
+		"fr": {
+			"upstream": "Ou scannez ce QR code avec votre téléphone pour appairer instantanément.",
+			"text": "Ou scannez ce QR code pour appairer instantanément."
+		},
+		"hi": {
+			"upstream": "या तुरंत पेयर करने के लिए इस QR कोड को अपने फ़ोन से स्कैन करें।",
+			"text": "या तुरंत पेयर करने के लिए यह QR कोड स्कैन करें।"
+		},
+		"ja": {
+			"upstream": "または、このQRコードをスマートフォンでスキャンしてすぐにペアリングします。",
+			"text": "または、このQRコードをスキャンしてすぐにペアリングします。"
+		},
+		"ko": {
+			"upstream": "또는 이 QR 코드를 휴대폰으로 스캔하여 바로 페어링하세요.",
+			"text": "또는 이 QR 코드를 스캔하여 바로 페어링하세요."
+		},
+		"pt-BR": {
+			"upstream": "Ou escaneie este QR code com seu telefone para parear instantaneamente.",
+			"text": "Ou escaneie este QR code para parear instantaneamente."
+		},
+		"zh": {
+			"upstream": "或使用手机扫描此二维码以立即配对。",
+			"text": "或扫描此二维码以立即配对。"
+		}
+	},
+	"hotspotConfirm.bodyKeepsStation": {
+		"en": {
+			"upstream": "Phones and laptops join with this name and password. Keep them somewhere safe.",
+			"text": "Keep the name and password somewhere safe. Other devices join with them."
+		},
+		"ar": {
+			"upstream": "تتصل الهواتف والحواسيب بهذا الاسم وكلمة المرور. احفظهما في مكان آمن.",
+			"text": "احفظ الاسم وكلمة المرور في مكان آمن. تتصل بهما الأجهزة الأخرى."
+		},
+		"de": {
+			"upstream": "Telefone und Laptops verbinden sich mit diesem Namen und Passwort. Bewahre sie sicher auf.",
+			"text": "Bewahre Namen und Passwort sicher auf. Andere Geräte verbinden sich damit."
+		},
+		"es": {
+			"upstream": "Los teléfonos y laptops se conectan con este nombre y esta contraseña. Guárdalos en un lugar seguro.",
+			"text": "Guarda el nombre y la contraseña en un lugar seguro. Otros dispositivos se conectan con ellos."
+		},
+		"fr": {
+			"upstream": "Les téléphones et ordinateurs se connectent avec ce nom et ce mot de passe. Conservez-les en lieu sûr.",
+			"text": "Conservez ce nom et ce mot de passe en lieu sûr. Les autres appareils en auront besoin pour se connecter au point d'accès."
+		},
+		"hi": {
+			"upstream": "फ़ोन और लैपटॉप इसी नाम और पासवर्ड से जुड़ते हैं। इन्हें सुरक्षित जगह रखें।",
+			"text": "यह नाम और पासवर्ड सुरक्षित जगह रखें। दूसरे डिवाइस इन्हीं से जुड़ते हैं।"
+		},
+		"ja": {
+			"upstream": "スマートフォンやノート PC はこの名前とパスワードで接続します。安全な場所に保管してください。",
+			"text": "この名前とパスワードは安全な場所に保管してください。ほかのデバイスはこれで接続します。"
+		},
+		"ko": {
+			"upstream": "휴대폰과 노트북은 이 이름과 비밀번호로 연결합니다. 안전한 곳에 보관하세요.",
+			"text": "이 이름과 비밀번호를 안전한 곳에 보관하세요. 다른 기기는 이것으로 연결합니다."
+		},
+		"pt-BR": {
+			"upstream": "Celulares e notebooks se conectam com este nome e esta senha. Guarde-os em um lugar seguro.",
+			"text": "Guarde este nome e esta senha em um lugar seguro. Outros dispositivos se conectam com eles."
+		},
+		"zh": {
+			"upstream": "手机和电脑使用此名称和密码加入。请妥善保存。",
+			"text": "请妥善保存此名称和密码。其他设备可用此名称和密码连接热点。"
+		}
+	},
+	"hotspotConfirm.saveFailed": {
+		"en": {
+			"upstream": "Couldn't save the new name and password. Nothing changed and the hotspot stays off.",
+			"text": "Couldn't confirm the new name and password. They may already be saved. Reopen this confirmation to check the reported details before trying again."
+		},
+		"es": {
+			"upstream": "No se pudieron guardar el nuevo nombre y la nueva contraseña. No cambió nada y el punto de acceso sigue apagado.",
+			"text": "No se pudieron confirmar el nuevo nombre y la nueva contraseña. Es posible que ya se hayan guardado. Vuelve a abrir esta confirmación y revisa los datos que informa el equipo antes de volver a intentarlo."
+		}
+	},
+	"hotspotConfirm.inactiveHint": {
+		"en": {
+			"upstream": "You'll see and can change the network name and password when you turn the hotspot on.",
+			"text": "Edit the name or password while the hotspot is off, then tap Save. Turn on hotspot shows the name and password to confirm before it starts."
+		},
+		"ar": {
+			"upstream": "سيظهر اسم الشبكة وكلمة المرور ويمكنك تغييرهما عند تشغيل نقطة الاتصال.",
+			"text": "غيّر الاسم أو كلمة المرور ونقطة الاتصال متوقفة، ثم اضغط حفظ. يعرض زر تشغيل نقطة الاتصال الاسم وكلمة المرور لتأكيدهما قبل بدء تشغيلها."
+		},
+		"de": {
+			"upstream": "Netzwerkname und Passwort werden beim Einschalten des Hotspots angezeigt und lassen sich dort ändern.",
+			"text": "Ändern Sie den Namen oder das Passwort, solange der Hotspot aus ist, und tippen Sie auf Speichern. „Hotspot einschalten“ zeigt Name und Passwort zur Bestätigung, bevor er startet."
+		},
+		"es": {
+			"upstream": "Al activar el punto de acceso verás el nombre de red y la contraseña, y podrás cambiarlos.",
+			"text": "Cambia el nombre o la contraseña con el punto de acceso apagado y toca Guardar. Activar punto de acceso muestra el nombre y la contraseña para confirmarlos antes de iniciarlo."
+		},
+		"fr": {
+			"upstream": "Le nom du réseau et le mot de passe s'affichent, modifiables, lorsque vous activez le point d'accès.",
+			"text": "Modifiez le nom ou le mot de passe quand le point d'accès est éteint, puis touchez Enregistrer. Activer le point d'accès affiche le nom et le mot de passe à confirmer avant de le démarrer."
+		},
+		"hi": {
+			"upstream": "हॉटस्पॉट चालू करते समय नेटवर्क का नाम और पासवर्ड दिखेगा और आप उसे बदल सकेंगे।",
+			"text": "हॉटस्पॉट बंद रहते हुए नाम या पासवर्ड बदलें, फिर सहेजें दबाएँ। हॉटस्पॉट चालू करें दबाने पर, शुरू होने से पहले पुष्टि के लिए नाम और पासवर्ड दिखते हैं।"
+		},
+		"ja": {
+			"upstream": "ホットスポットをオンにするときに、ネットワーク名とパスワードが表示され、変更できます。",
+			"text": "ホットスポットがオフのときに名前やパスワードを変更し、保存をタップします。「ホットスポットをオンにする」で、開始前に名前とパスワードの確認画面が開きます。"
+		},
+		"ko": {
+			"upstream": "핫스팟을 켤 때 네트워크 이름과 비밀번호가 표시되며 변경할 수 있습니다.",
+			"text": "핫스팟이 꺼져 있을 때 이름이나 비밀번호를 바꾸고 저장을 누르세요. 핫스팟 켜기를 누르면 시작하기 전에 이름과 비밀번호를 확인하는 화면이 열립니다."
+		},
+		"pt-BR": {
+			"upstream": "Ao ativar o ponto de acesso, você verá o nome da rede e a senha e poderá alterá-los.",
+			"text": "Altere o nome ou a senha com o ponto de acesso desligado e toque em Salvar. Ativar ponto de acesso mostra o nome e a senha para confirmar antes de iniciá-lo."
+		},
+		"zh": {
+			"upstream": "开启热点时会显示网络名称和密码，并可在那时修改。",
+			"text": "在热点关闭时修改名称或密码，然后点保存。点“开启热点”会先显示名称和密码供确认，然后再开启。"
+		}
+	},
+	"timeline.stream_start_failed.detail.modem_transition_active": {
+		"en": {
+			"upstream": "A modem was switching USB mode.",
+			"text": "A modem was switching USB mode or reconnecting."
+		},
+		"ar": {
+			"upstream": "كان أحد المودمات يبدّل وضع USB.",
+			"text": "كان أحد المودمات يبدّل وضع USB أو يعيد الاتصال."
+		},
+		"de": {
+			"upstream": "Ein Modem wechselte gerade den USB-Modus.",
+			"text": "Ein Modem wechselte gerade den USB-Modus oder verband sich neu."
+		},
+		"es": {
+			"upstream": "Un módem estaba cambiando de modo USB.",
+			"text": "Un módem estaba cambiando de modo USB o reconectándose."
+		},
+		"fr": {
+			"upstream": "Un modem changeait de mode USB.",
+			"text": "Un modem changeait de mode USB ou se reconnectait."
+		},
+		"hi": {
+			"upstream": "एक मॉडेम USB मोड बदल रहा था।",
+			"text": "एक मॉडेम USB मोड बदल रहा था या फिर से कनेक्ट हो रहा था।"
+		},
+		"ja": {
+			"upstream": "モデムが USB モードを切り替えていました。",
+			"text": "モデムが USB モードの切り替えまたは再接続を行っていました。"
+		},
+		"ko": {
+			"upstream": "모뎀이 USB 모드를 전환하는 중이었습니다.",
+			"text": "모뎀이 USB 모드를 전환하거나 다시 연결하는 중이었습니다."
+		},
+		"pt-BR": {
+			"upstream": "Um modem estava trocando de modo USB.",
+			"text": "Um modem estava trocando de modo USB ou se reconectando."
+		},
+		"zh": {
+			"upstream": "有调制解调器正在切换 USB 模式。",
+			"text": "有调制解调器正在切换 USB 模式或重新连接。"
+		}
+	}
+}
