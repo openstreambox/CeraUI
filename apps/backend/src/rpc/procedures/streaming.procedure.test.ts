@@ -439,14 +439,20 @@ describe("streaming.start with nothing publishing to the network input", () => {
 			{ context: makeContext() },
 		);
 
-		expect(launches).toBe(2);
-		expect(getStreamLifecycleState()).toBe("starting");
-		// The first caller learns how its Start ended; no page is told.
-		expect(result).toMatchObject({ result: "failed", success: false });
-		expect(order).toEqual(["asked"]);
+		try {
+			expect(launches).toBe(2);
+			expect(getStreamLifecycleState()).toBe("starting");
+			// The first caller learns how its Start ended; no page is told.
+			expect(result).toMatchObject({ result: "failed", success: false });
+			expect(order).toEqual(["asked"]);
+		} finally {
+			// Also when a line above failed: a launch left open would run
+			// into the next case.
+			releaseLater();
+			await later;
+		}
 
 		// The later Start fails too, and tells its own ending once.
-		releaseLater();
 		expect(await later).toMatchObject({ result: "failed", success: false });
 		expect(order).toEqual(["asked", "asked", "notice:stream_start_failed"]);
 		expect(startFailedEvents()).toHaveLength(2);
