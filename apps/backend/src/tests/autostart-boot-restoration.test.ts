@@ -886,9 +886,7 @@ describe("a Start at boot whose start fails", () => {
 		}
 
 		expect(box.starts).toEqual([]);
-		expect(box.notices().map(({ key }) => key)).toEqual([
-			"notifications.streamAutostartFailed",
-		]);
+		expect(box.notices()).toEqual([FAILED_NOTICE]);
 		expect(box.noticeParams()).toEqual([
 			{ phase: "params", class: "start_invalid", retryState: "not_retriable" },
 		]);

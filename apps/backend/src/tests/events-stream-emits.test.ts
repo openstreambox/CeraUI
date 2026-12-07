@@ -505,7 +505,7 @@ test("reconnect leaves live engine loss and recovery reporting to the indicator"
 });
 
 test.each(["links", "config"] as const)(
-	"autostart %s refusal records a bounded reason without credentials",
+	"autostart %s refusal records a bounded reason without credentials, and its notice stays",
 	async (scenario) => {
 		const live = spyOn(streaming, "getIsStreaming").mockReturnValue(false);
 		const links = spyOn(srtla, "genSrtlaIpList").mockReturnValue(
@@ -527,7 +527,31 @@ test.each(["links", "config"] as const)(
 					},
 				],
 			]);
+			// Nobody is at the page when a box boots: the notice waits for them.
+			expect(notificationExists("stream_autostart_failed")).toMatchObject({
+				type: "error",
+				isPersistent: true,
+				isDismissable: true,
+				key:
+					scenario === "links"
+						? "notifications.streamAutostartNoLinksFailed"
+						: "notifications.streamAutostartFailed",
+				params:
+					scenario === "links"
+						? {
+								attempt: AUTOSTART_MAX_LINK_ATTEMPTS,
+								maxAttempts: AUTOSTART_MAX_LINK_ATTEMPTS,
+								class: "network_links_unavailable",
+								retryState: "exhausted",
+							}
+						: {
+								phase: "params",
+								class: "start_invalid",
+								retryState: "not_retriable",
+							},
+			});
 		} finally {
+			notificationRemove("stream_autostart_failed");
 			live.mockRestore();
 			links.mockRestore();
 			validate.mockRestore();

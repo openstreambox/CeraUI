@@ -240,29 +240,17 @@ export async function autoStartStream(
 			maxAttempts: AUTOSTART_MAX_LINK_ATTEMPTS,
 			retryState: "exhausted",
 		});
-		try {
-			emitEvent("stream_autostart_failed", {
-				reason: "network_links_unavailable",
-			});
-		} catch {
-			// Event history must not alter stream control.
-		}
-		notificationBroadcast(
-			"stream_autostart_failed",
-			"error",
-			`Automatic stream start failed: no network links became available after ${linkAttempt}/${AUTOSTART_MAX_LINK_ATTEMPTS} checks. Open Settings → System Logs for details.`,
-			0,
-			false,
-			true,
-			true,
-			"notifications.streamAutostartNoLinksFailed",
-			{
+		tellAutostartFailed({
+			reason: "network_links_unavailable",
+			message: `Automatic stream start failed: no network links became available after ${linkAttempt}/${AUTOSTART_MAX_LINK_ATTEMPTS} checks. Open Settings → System Logs for details.`,
+			key: "notifications.streamAutostartNoLinksFailed",
+			params: {
 				attempt: linkAttempt,
 				maxAttempts: AUTOSTART_MAX_LINK_ATTEMPTS,
 				class: "network_links_unavailable",
 				retryState: "exhausted",
 			},
-		);
+		});
 		return;
 	}
 
@@ -275,28 +263,19 @@ export async function autoStartStream(
 	} catch (err) {
 		if (!current()) return;
 		logger.error("autostart failed", { err });
-		try {
-			emitEvent("stream_autostart_failed", { reason: "start_invalid" });
-		} catch {
-			// Event history must not alter stream control.
-		}
-		notificationBroadcast(
-			"stream_autostart_failed",
-			"error",
-			"Automatic stream start failed: configuration or device is invalid. Open Settings → System Logs for details.",
-			0,
-			false,
-			true,
-			true,
+		tellAutostartFailed({
+			reason: "start_invalid",
+			message:
+				"Automatic stream start failed: configuration or device is invalid. Open Settings → System Logs for details.",
 			// The failure's own sentence, after the words that say the box tried
 			// by itself: the key of a Start from the page does not say that.
-			"notifications.streamAutostartFailed",
-			{
+			key: "notifications.streamAutostartFailed",
+			params: {
 				phase: "params",
 				class: "start_invalid",
 				retryState: "not_retriable",
 			},
-		);
+		});
 		return;
 	}
 

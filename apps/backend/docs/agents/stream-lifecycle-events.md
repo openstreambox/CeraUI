@@ -24,26 +24,26 @@ identifiers never enter these event params.
 
 The restoration publisher records recovered and failed attempts, including the
 existing failure reason. Adoption and blocked restoration are silent, and so is
-a launch refused as busy by a stream another Start runs or is starting. Autostart
-records `stream_autostart_failed` at every ending without a stream, with the
-reason: exhausted link checks (`network_links_unavailable`), invalid
+a launch refused as busy by a stream another Start runs or is starting.
+Autostart records `stream_autostart_failed` at every ending without a stream,
+with the reason: exhausted link checks (`network_links_unavailable`), invalid
 configuration (`start_invalid`), a refusal as busy (`session_busy`) and a start
 that failed (the failure's class). A failed start keeps its ordinary terminal
 start event, recorded first; its own start notice is not raised, because the
-request is `quietTerminalFailure`. The busy and the failed ending raise the
-notice `stream_autostart_failed`. It is kept until a stream starts or it is
-dismissed: the session owner's commit hook takes it away for a start of every
-origin (`clearAutostartFailureNotice`), a stream a read adopted does not. One
-stands at a time, a later ending replaces an earlier one's; it is held in
-memory, so a backend restart drops it and the event stays. The failed ending and invalid configuration send the key
-`notifications.streamAutostartFailed` with the failure's class and capture
-cause, which the page turns into words. A refusal as busy is told only when it
-leaves the box without a stream: the session is still reading the engine,
-stopping, or held by a failed stop. Nothing is recorded when a stream runs or
-is starting (a read adopted one, the stream restoration launched its own, a
-running one is being changed), when an operator Stop came first, or while the
-reconnect window waits for the network input after a failed start
-(`start-without-input.ts`). Coverage:
+request is `quietTerminalFailure`. Each of the four endings raises the
+persistent notice `stream_autostart_failed`. It is kept until a stream starts or
+it is dismissed: the session owner's commit hook takes it away for a start of
+every origin (`clearAutostartFailureNotice`), a stream a read adopted does not.
+One stands at a time, a later ending replaces an earlier one's; it is held in
+memory, so a backend restart drops it and the event stays. The failed ending and
+invalid configuration send the key `notifications.streamAutostartFailed` with
+the failure's class and capture cause, which the page turns into words. A
+refusal as busy is told only when it leaves the box without a stream: the
+session is still reading the engine, stopping, or held by a failed stop. Nothing
+is recorded when a stream runs or is starting (a read adopted one, the stream
+restoration launched its own, a running one is being changed), when an operator
+Stop came first, or while the reconnect window waits for the network input after
+a failed start (`start-without-input.ts`). Coverage:
 `tests/autostart-boot-restoration.test.ts`, `tests/events-stream-emits.test.ts`.
 
 The engine indicator records loss and recovery edges while streaming. The
