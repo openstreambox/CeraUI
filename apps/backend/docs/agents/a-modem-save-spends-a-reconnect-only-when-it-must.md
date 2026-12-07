@@ -108,6 +108,13 @@ grant), and the first-activation dial runs once per ModemManager object.
   an edit. A modem that is not registered is left alone, as is one whose save
   restarted it for a network type.
 
+The dial is stamped on the per-modem dial clock (`noteModemDial`) and runs
+inside the save's `inhibit`, so the redial of a profile the device owns and the
+first activation neither run during it nor dial on top of it. If the save's
+dial fails, what retries afterwards is unchanged: the device's redial for a
+profile it owns, NetworkManager's autoconnect for a hand-set one (an explicit
+`conn up` lifts the block the `conn down` set).
+
 The reply reports the dial, not the intent: `reconnected: true` only once
 NetworkManager reported the activation, and `disconnected: true` when the dial
 failed or the wait ran out. NetworkManager keeps an activation going after

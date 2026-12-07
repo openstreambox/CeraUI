@@ -17,6 +17,11 @@ import * as mockService from "../mocks/mock-service.ts";
 import { resetGsmAutoconfigProbe } from "../modules/modems/gsm-autoconfig.ts";
 import { resetGsmConnections } from "../modules/modems/gsm-connections.ts";
 import {
+	lastModemDialAt,
+	modemDialClock,
+	setModemReadyActivationDepsForTest,
+} from "../modules/modems/modem-ready-activation.ts";
+import {
 	refreshModemIdPaths,
 	resetModemWireProducer,
 	setModemIdPathReader,
@@ -26,6 +31,7 @@ import {
 	removeModem,
 	setModem,
 } from "../modules/modems/modems-state.ts";
+import { modemStableKeyForId } from "../modules/modems/mutation-identity.ts";
 import { resetLifecycleInterlock } from "../modules/streaming/lifecycle-admission.ts";
 import { resetRecoveryBarrier } from "../modules/streaming/recovery-barrier.ts";
 import { configureModemProcedure } from "../rpc/procedures/modems.procedure.ts";
@@ -53,6 +59,7 @@ beforeEach(async () => {
 	process.env.CERALIVE_MODEM_MUTATION_DIR = scratch;
 	commands.length = 0;
 	dialAnswer = "activated";
+	setModemReadyActivationDepsForTest(null);
 	resetLifecycleInterlock();
 	resetRecoveryBarrier();
 	resetGsmConnections();
@@ -102,6 +109,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
 	mock.restore();
+	setModemReadyActivationDepsForTest(null);
 	resetGsmConnections();
 	resetGsmAutoconfigProbe();
 	setModemIdPathReader(null);
@@ -149,4 +157,18 @@ test("a save whose dial failed says the modem is disconnected", async () => {
 	]);
 	expect(result.reconnected).toBe(false);
 	expect(result.disconnected).toBe(true);
+});
+
+test("the save's dial is on the clock the redial spaces itself by", async () => {
+	// The redial of a profile the device owns and the first activation both
+	// wait from the last dial on the same physical modem. A save that dialled
+	// without stamping it would be dialled over.
+	const key = modemStableKeyForId(0);
+	if (key === undefined) throw new Error("fixture modem has no stable key");
+	expect(lastModemDialAt(key)).toBeUndefined();
+	const before = modemDialClock();
+
+	await call(configureModemProcedure, SAVE, { context: makeRpcContext() });
+
+	expect(lastModemDialAt(key)).toBeGreaterThanOrEqual(before);
 });
