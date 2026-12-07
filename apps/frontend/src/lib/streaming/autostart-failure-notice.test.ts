@@ -19,9 +19,11 @@ import {
 } from "../device-logs/log-pointer-keys";
 import { resolveNotificationText } from "../stores/notifications.svelte";
 import {
+	AUTOSTART_ATTEMPT_CAPACITY_KEY,
 	AUTOSTART_FAILED_GENERIC_KEY,
 	AUTOSTART_FAILED_NOTICE_KEY,
 	AUTOSTART_FAILURE_REASON_KEYS,
+	AUTOSTART_SRT_ENCRYPTION_KEY,
 	autostartFailureReasonKey,
 } from "./autostart-failure-notice";
 
@@ -77,6 +79,32 @@ describe("the notice of a Start at boot that failed", () => {
 			expect(LOG_POINTER_KEYS.has(notificationLogKey(notice))).toBe(false);
 		},
 	);
+
+	it.each([
+		[
+			"unsupported SRT encryption settings, by the failure's code",
+			{ class: "start_invalid", code: "srt_encryption_unavailable" },
+			AUTOSTART_SRT_ENCRYPTION_KEY,
+		],
+		[
+			"too many pending starts",
+			{ class: "attempt_capacity" },
+			AUTOSTART_ATTEMPT_CAPACITY_KEY,
+		],
+		[
+			"an invalid configuration with another code, in the class's words",
+			{ class: "start_invalid", code: "unheard_of" },
+			"live.startFailure.class.start_invalid",
+		],
+	])("names %s", (_case, params, key) => {
+		const notice = failedNotice({ phase: "start-rpc", ...params });
+
+		expect(typeof enCatalog[key]).toBe("string");
+		expect(resolveNotificationText(notice, m)).toBe(
+			`${LEAD} ${enCatalog[key]}`,
+		);
+		expect(LOG_POINTER_KEYS.has(notificationLogKey(notice))).toBe(false);
+	});
 
 	it.each([
 		[

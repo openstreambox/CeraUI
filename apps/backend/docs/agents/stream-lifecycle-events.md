@@ -43,12 +43,14 @@ records its event and raises no notice. One stands at a time, a later ending
 replaces an earlier one's; it is held in memory, so a backend restart drops it
 and the event stays. The failed ending and invalid configuration send the key
 `notifications.streamAutostartFailed` with the failure's class and capture
-cause, which the page turns into words. A refusal as busy is told only when it
-leaves the box without a stream: the session is still reading the engine,
-stopping, or held by a failed stop. Nothing is recorded when a stream runs or
-is starting (a read adopted one, the stream restoration launched its own, a
-running one is being changed), when an operator Stop came first, or while the
-reconnect window waits for the network input after a failed start
+cause, which the page turns into words, and the failure's code only where the
+page has a sentence for it (`srt_encryption_unavailable`): any other code is
+whatever the failing step gave and stays in the log. A refusal as busy is told
+only when it leaves the box without a stream: the session is still reading the
+engine, stopping, or held by a failed stop. Nothing is recorded when a stream
+runs or is starting (a read adopted one, the stream restoration launched its
+own, a running one is being changed), when an operator Stop came first, or
+while the reconnect window waits for the network input after a failed start
 (`start-without-input.ts`). That wait takes no start notice back for a Start at
 boot, which raised none: one that stands is another Start's. Coverage:
 `tests/autostart-boot-restoration.test.ts`, `tests/events-stream-emits.test.ts`,

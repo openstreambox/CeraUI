@@ -154,6 +154,14 @@ function streamRunningOrStarting(): boolean {
 	);
 }
 
+/**
+ * The failure codes the page has a sentence for. A code is otherwise whatever
+ * the failing step gave, an engine's number or its text, and stays in the log.
+ */
+const TOLD_BY_CODE: ReadonlySet<unknown> = new Set([
+	"srt_encryption_unavailable",
+]);
+
 /** The notice a Start at boot leaves when it ends without a stream. */
 export const AUTOSTART_FAILED_NOTICE = "stream_autostart_failed";
 
@@ -386,6 +394,9 @@ export async function autoStartStream(
 					class: result.failure.class,
 					...(result.failure.captureCause !== undefined
 						? { captureCause: result.failure.captureCause }
+						: {}),
+					...(TOLD_BY_CODE.has(result.failure.code)
+						? { code: result.failure.code }
 						: {}),
 					retryState: result.failure.retriable ? "exhausted" : "not_retriable",
 				},

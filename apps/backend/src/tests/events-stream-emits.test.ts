@@ -707,6 +707,49 @@ test("autostart whose start failed records it and leaves no notice when a stream
 	}
 });
 
+test.each([
+	[
+		"one the page has a sentence for",
+		"srt_encryption_unavailable",
+		"srt_encryption_unavailable",
+	],
+	["a number of the engine's", -32002, undefined],
+	["a text of the failing step", "rtmp://203.0.113.5/live/key", undefined],
+	["absent", undefined, undefined],
+] as const)(
+	"autostart whose start failed sends the failure's code only when it is %s",
+	async (_case, code, sent) => {
+		const spies = [
+			spyOn(streaming, "getIsStreaming").mockReturnValue(false),
+			spyOn(srtla, "genSrtlaIpList").mockReturnValue(["192.0.2.1"]),
+			spyOn(streaming, "validateConfig").mockResolvedValue({} as never),
+			spyOn(orchestrator, "startStreamSession").mockResolvedValue({
+				result: "failed",
+				attemptId: "event-attempt",
+				failure: {
+					attemptId: "event-attempt",
+					phase: "start-rpc",
+					class: "start_invalid",
+					retriable: false,
+					...(code === undefined ? {} : { code }),
+				},
+			}),
+		];
+		try {
+			await autoStartStream(1, () => true);
+			expect(notificationExists("stream_autostart_failed")?.params).toEqual({
+				phase: "start-rpc",
+				class: "start_invalid",
+				...(sent === undefined ? {} : { code: sent }),
+				retryState: "not_retriable",
+			});
+		} finally {
+			notificationRemove("stream_autostart_failed");
+			for (const spy of spies) spy.mockRestore();
+		}
+	},
+);
+
 /** The notice a Start at boot left, and one of another kind beside it. */
 function standingNotices() {
 	notificationBroadcast(
