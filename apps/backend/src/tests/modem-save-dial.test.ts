@@ -16,6 +16,7 @@ import {
 	readProfileActivationWithin,
 	SAVE_DIAL_WAIT_S,
 	type SaveDialDeps,
+	upProfileWithin,
 	watchModemProfile,
 } from "../modules/modems/save-dial.ts";
 
@@ -29,9 +30,11 @@ function harness(
 	let now = 0;
 	const calls: string[] = [];
 	const readLimits: number[] = [];
+	const upLimits: number[] = [];
 	const deps: SaveDialDeps = {
-		up: async (_uuid, waitS) => {
+		up: async (_uuid, waitS, withinMs) => {
 			calls.push(`up -w ${waitS}`);
+			upLimits.push(withinMs);
 			now += up.takesMs ?? 300;
 			return up.answer;
 		},
@@ -46,7 +49,7 @@ function harness(
 		},
 		now: () => now,
 	};
-	return { deps, calls, readLimits, elapsed: () => now };
+	return { deps, calls, readLimits, upLimits, elapsed: () => now };
 }
 
 test("a dial that came up is read once and reported up", async () => {
@@ -90,9 +93,10 @@ test("an activation still running when the wait is over is reported not up", asy
 
 	expect(await dialModemProfile(UUID, h.deps)).toBe(false);
 	// The wait counts from the start of the dial, not from the Up's return:
-	// the Up took 0.3 s of it, and the last read falls on the first half
-	// second after the wait.
-	expect(h.elapsed()).toBe(SAVE_DIAL_WAIT_S * 1000 + 300);
+	// the Up took 0.3 s of it. The last read is taken when the wait ends, not
+	// a pause after it.
+	expect(h.elapsed()).toBe(SAVE_DIAL_WAIT_S * 1000);
+	expect(h.calls.at(-1)).toBe(`read changing@${SAVE_DIAL_WAIT_S * 1000}`);
 });
 
 test("the wait counts from the start of the dial, not from the Up's return", async () => {
@@ -104,7 +108,7 @@ test("the wait counts from the start of the dial, not from the Up's return", asy
 	});
 
 	expect(await dialModemProfile(UUID, h.deps)).toBe(false);
-	expect(h.elapsed()).toBe(SAVE_DIAL_WAIT_S * 1000 + 300);
+	expect(h.elapsed()).toBe(SAVE_DIAL_WAIT_S * 1000);
 });
 
 test("each read is given the time left of the wait, and at least a second", async () => {
@@ -120,6 +124,42 @@ test("a state that is not there in time reads as unknown", async () => {
 	expect(await readProfileActivationWithin(UUID, 1000, async () => "up")).toBe(
 		"up",
 	);
+});
+
+test("the Up is given the wait and two seconds more to return", async () => {
+	// `nmcli -w 10` counts only once NetworkManager has accepted the request.
+	// One that never answers it held the save until the 30 s process limit,
+	// longer than the dialog's call waits.
+	const h = harness(["up"]);
+
+	await dialModemProfile(UUID, h.deps);
+
+	expect(h.upLimits).toEqual([SAVE_DIAL_WAIT_S * 1000 + 2000]);
+});
+
+test("an Up that has not returned in time is cut off and counts as failed", async () => {
+	const never = () => new Promise<boolean>(() => {});
+	expect(await upProfileWithin(UUID, 10, 20, never)).toBe(false);
+	expect(await upProfileWithin(UUID, 10, 1000, async () => true)).toBe(true);
+});
+
+test("after an Up that was cut off the profile is still read, once", async () => {
+	const cut = { answer: false, takesMs: SAVE_DIAL_WAIT_S * 1000 + 2000 };
+
+	// NetworkManager took the request late and brought the profile up.
+	const came = harness(["up"], cut);
+	expect(await dialModemProfile(UUID, came.deps)).toBe(true);
+
+	// It is still working on it: not connected, and no further wait.
+	const working = harness(["changing"], cut);
+	expect(await dialModemProfile(UUID, working.deps)).toBe(false);
+	expect(working.calls).toHaveLength(2);
+	expect(working.readLimits).toEqual([1000]);
+	expect(working.elapsed()).toBe(SAVE_DIAL_WAIT_S * 1000 + 2000);
+
+	// Nothing can be read either: the save says not connected.
+	const silent = harness(["unknown"], cut);
+	expect(await dialModemProfile(UUID, silent.deps)).toBe(false);
 });
 
 test("an Up that used the whole wait still gets one read", async () => {

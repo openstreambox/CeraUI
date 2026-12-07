@@ -37,11 +37,24 @@ const READ_EVERY_MS = 500;
 /** A read gets the time left of the wait, and never less than this. */
 const READ_AT_LEAST_MS = 1000;
 
+/**
+ * `nmcli -w` counts its wait only from the moment NetworkManager has accepted
+ * the request. The Up gets the save's wait and this much more to return; after
+ * that the save goes on to read the profile, and a NetworkManager that never
+ * answered the request does not hold the reply until the process limit.
+ */
+const UP_ANSWER_MARGIN_MS = 2000;
+
 /** `changing` covers both `activating` and `deactivating`. */
 export type ProfileActivation = "up" | "changing" | "idle" | "unknown";
 
 export interface SaveDialDeps {
-	readonly up: (uuid: ConnectionUUID, waitS: number) => Promise<boolean>;
+	/** `false` as well when the Up has not returned within `withinMs`. */
+	readonly up: (
+		uuid: ConnectionUUID,
+		waitS: number,
+		withinMs: number,
+	) => Promise<boolean>;
 	/** `unknown` when the state is not there within `withinMs`. */
 	readonly read: (
 		uuid: ConnectionUUID,
@@ -68,31 +81,55 @@ async function readProfileActivation(
 	return state === "" || state === "deactivated" ? "idle" : "changing";
 }
 
+/** `work`, or `late` when it has not settled within `withinMs`. */
+async function cutOff<T>(
+	work: Promise<T>,
+	withinMs: number,
+	late: T,
+): Promise<T> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const tooLate = new Promise<T>((resolve) => {
+		timer = setTimeout(() => resolve(late), withinMs);
+	});
+	try {
+		return await Promise.race([work, tooLate]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
 /**
  * One read of the state, cut off after `withinMs`. `nmcli` has its own, much
  * longer wait for a NetworkManager that does not answer, and the save's reply
  * must not hang on it: a state that is not there in time is `unknown`.
  */
-export async function readProfileActivationWithin(
+export function readProfileActivationWithin(
 	uuid: ConnectionUUID,
 	withinMs: number,
 	read: (
 		uuid: ConnectionUUID,
 	) => Promise<ProfileActivation> = readProfileActivation,
 ): Promise<ProfileActivation> {
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	const late = new Promise<ProfileActivation>((resolve) => {
-		timer = setTimeout(() => resolve("unknown"), withinMs);
-	});
-	try {
-		return await Promise.race([read(uuid), late]);
-	} finally {
-		clearTimeout(timer);
-	}
+	return cutOff(read(uuid), withinMs, "unknown");
+}
+
+/**
+ * The Up, cut off after `withinMs`. The `nmcli` it started is left to end by
+ * itself; what NetworkManager does with the request shows in the profile's
+ * state, which is read next. An Up that did not return counts as one that
+ * failed, for the case that the state cannot be read either.
+ */
+export function upProfileWithin(
+	uuid: ConnectionUUID,
+	waitS: number,
+	withinMs: number,
+	up: (uuid: ConnectionUUID, waitS: number) => Promise<boolean> = nmConnect,
+): Promise<boolean> {
+	return cutOff(up(uuid, waitS), withinMs, false);
 }
 
 const defaultDeps: SaveDialDeps = {
-	up: (uuid, waitS) => nmConnect(uuid, waitS),
+	up: upProfileWithin,
 	read: readProfileActivationWithin,
 	sleep: (ms) => Bun.sleep(ms),
 	now: () => performance.now(),
@@ -124,7 +161,8 @@ async function settle(
 		if (deps.now() >= deadlineAt) return false;
 		if (state === "idle" && idleBefore) return false;
 		idleBefore = state === "idle";
-		await deps.sleep(READ_EVERY_MS);
+		// Never past the end of the wait: the last read is taken when it ends.
+		await deps.sleep(Math.min(READ_EVERY_MS, deadlineAt - deps.now()));
 	}
 }
 
@@ -136,8 +174,13 @@ export async function dialModemProfile(
 	uuid: ConnectionUUID,
 	deps: SaveDialDeps = defaultDeps,
 ): Promise<boolean> {
-	const deadlineAt = deps.now() + SAVE_DIAL_WAIT_S * 1000;
-	const answered = await deps.up(uuid, SAVE_DIAL_WAIT_S);
+	const waitMs = SAVE_DIAL_WAIT_S * 1000;
+	const deadlineAt = deps.now() + waitMs;
+	const answered = await deps.up(
+		uuid,
+		SAVE_DIAL_WAIT_S,
+		waitMs + UP_ANSWER_MARGIN_MS,
+	);
 	return (await settle(uuid, deadlineAt, deps)) ?? answered;
 }
 
