@@ -48,7 +48,13 @@ called in the same turn so that it cannot take a later ending's notice). An endi
 another Start brought the stream up (the camera check reads the journal first)
 records its event and raises no notice. One stands at a time, a later ending
 replaces an earlier one's; it is held in memory, so a backend restart drops it
-and the event stays. The failed ending and invalid configuration send the key
+and the event stays. A page that stayed open across that restart still shows the
+earlier process's notice, and the replay at sign-in only adds. So every client
+that signs in is told to drop the notice, typed and by bare name, unless this
+process holds it (`autostartFailureNoticeAtSignIn`, sent from
+`sendInitialStatusToClient` after the replay). That also drops it on a page
+that was away while a stream took it, and before this boot's own Start has
+run; a Start at boot that fails in this process raises it again. The failed ending and invalid configuration send the key
 `notifications.streamAutostartFailed` with the failure's class and capture
 cause, which the page turns into words, and the failure's code only where the
 page has a sentence for it (`srt_encryption_unavailable`): any other code is

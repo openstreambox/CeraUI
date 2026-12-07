@@ -28,6 +28,7 @@ import {
 	getStreamStopAuthority,
 } from "../modules/streaming/stream-lifecycle-status.ts";
 import { getIsStreaming } from "../modules/streaming/streaming.ts";
+import { autostartFailureNoticeAtSignIn } from "../modules/streaming/streamloop/autostart-failed-notice.ts";
 import { CPU_EVENT } from "../modules/system/cpu.ts";
 import { getDeviceStatsSnapshot } from "../modules/system/device-stats-snapshot.ts";
 import {
@@ -302,6 +303,10 @@ function sendInitialStatusToClient(ws: AppWebSocket): void {
 	// re-raised by its own loop — and the boot-time encoder-mode clamp is exactly
 	// that. The legacy relay path has always replayed these.
 	sendToClient(ws, "notification", buildInitialNotifications());
+	// The replay only adds: a page that stayed open across a restart drops the
+	// Start at boot notice an earlier process left, unless this one holds it.
+	for (const frame of autostartFailureNoticeAtSignIn())
+		sendToClient(ws, "notification", frame);
 	// A page from another build learns to reload before it tries a Live write.
 	void syncOutOfDateNotice(ws);
 }

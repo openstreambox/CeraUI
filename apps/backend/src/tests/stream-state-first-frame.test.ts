@@ -302,6 +302,10 @@ describe("the first frame after a sign-in", () => {
 			"sources",
 			...(snapshot.capabilities ? ["capabilities"] : []),
 			"health",
+			// What is shown now, the Start at boot notice of an earlier process
+			// taken away in both forms, and the out-of-date notice.
+			"notification",
+			"notification",
 			"notification",
 			"notification",
 		]);
