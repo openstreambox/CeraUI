@@ -180,9 +180,7 @@ async function build(): Promise<StreamReconnect> {
 					: "notifications.streamReconnected",
 			),
 		announceExpired: (reason, token, input, resumes, window) => {
-			// The box's own Start at boot is still what the window retried: no
-			// stream ran before it either, whatever the window began with.
-			const firstStart = window?.firstStart === true || window?.atBoot === true;
+			const firstStart = window?.firstStart === true;
 			const { key, msg } =
 				reason === "no_input" && resumes === true
 					? firstStart
@@ -210,7 +208,7 @@ async function build(): Promise<StreamReconnect> {
 					message,
 					...(protocol !== undefined ? { protocol } : {}),
 					resumes: resumes === true,
-					corrected: window.corrected,
+					recorded: window.toldBefore,
 					action,
 				});
 				return;

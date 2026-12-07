@@ -217,15 +217,17 @@ export type StreamReconnectDeps = {
 	readonly announceReconnected: (window: ReconnectWindowKind) => void;
 	/**
 	 * `resumes`: with `no_input`, the publisher's return starts the stream
-	 * again. `window.corrected`: the window ran out earlier and said it would
-	 * resume; this says it no longer does, and is not a second ending.
+	 * again. `window.toldBefore`: an ending was told since a Start or Keep
+	 * trying last took the window, so this is no second ending of that Start.
+	 * Either the window said it would resume and no longer does, or the
+	 * publisher's return reopened it and it ran out again.
 	 */
 	readonly announceExpired: (
 		reason: StreamReconnectExpiry,
 		token: string,
 		input?: NetworkInputKind,
 		resumes?: boolean,
-		window?: ReconnectWindowKind & { readonly corrected: boolean },
+		window?: ReconnectWindowKind & { readonly toldBefore: boolean },
 	) => void;
 	/**
 	 * The network input the saved configuration reads, which a restart's Start
@@ -308,6 +310,8 @@ type Episode = {
 	firstStart: boolean;
 	/** The Start it retries is the box's own, at boot. */
 	atBoot: boolean;
+	/** An ending was told since a Start or Keep trying last took the window. */
+	endTold: boolean;
 	/**
 	 * What every attempt starts: the restart's Start, or restoration's launch
 	 * until a Start the streamer pressed takes the window over.
@@ -501,8 +505,9 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			ep.token,
 			input,
 			ep.resumeUntil !== undefined,
-			{ firstStart: ep.firstStart, atBoot: ep.atBoot, corrected: false },
+			{ firstStart: ep.firstStart, atBoot: ep.atBoot, toldBefore: ep.endTold },
 		);
+		ep.endTold = true;
 		// The end state first, then the restarting flag: the session stays held.
 		publish();
 		endRestart(ep);
@@ -519,7 +524,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		deps.announceExpired(ep.reason, ep.token, ep.input, false, {
 			firstStart: ep.firstStart,
 			atBoot: ep.atBoot,
-			corrected: true,
+			toldBefore: true,
 		});
 		publish();
 	};
@@ -752,6 +757,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			manual: false,
 			firstStart: false,
 			atBoot: false,
+			endTold: false,
 			start: restoration?.start ?? deps.start,
 			linkSources,
 			rearm: restoration?.rearm ?? deps.rearmRestoration,
@@ -832,9 +838,9 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		 * A window this opens began with a Start: its status says `first_start`.
 		 * So does one that had run out, which starts over with this Start. A
 		 * window still reconnecting a stream that ran keeps what it says, since
-		 * its viewers still wait for that stream. `by` is who asked: the window
-		 * is the box's own at boot only until a person's Start or Keep trying
-		 * takes it.
+		 * its viewers still wait for that stream, and it is never the box's own
+		 * at boot. `by` is who asked: a window that began with a Start is the
+		 * box's own at boot only until a person's Start or Keep trying takes it.
 		 */
 		afterStartWithoutInput(by: StartWithoutInputBy = "operator"): boolean {
 			if (deps.isStreaming() || !deps.settings().enabled) return false;
@@ -863,7 +869,11 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 				const expired = current.phase === "expired";
 				if (expired) deps.clearExpired();
 				if (expired) current.firstStart = true;
-				current.atBoot = by === "boot";
+				// A window still reconnecting a stream that ran stays that
+				// stream's, also when the box's own Start joins it: its page says
+				// "Reconnecting", and so does its ending.
+				current.atBoot = by === "boot" && current.firstStart;
+				current.endTold = false;
 				if (expired) {
 					current.failures = 0;
 					current.lastSources = new Set(current.linkSources());
@@ -954,6 +964,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			ep.manual = true;
 			// A person asked for this window: it is no longer the box's own.
 			ep.atBoot = false;
+			ep.endTold = false;
 			ep.token = deps.token();
 			deps.log("keep trying", { expired });
 			run(ep, expired);

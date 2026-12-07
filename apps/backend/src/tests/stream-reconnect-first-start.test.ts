@@ -50,6 +50,7 @@ type Told = {
 function box(pipeline: "network" | "hdmi" = "network") {
 	const input = pipeline === "network" ? ("rtmp" as const) : undefined;
 	let live = false;
+	let away: "empty" | undefined = input === undefined ? undefined : "empty";
 	const told: Told[] = [];
 	const frames: unknown[] = [];
 	const spies = [
@@ -61,9 +62,7 @@ function box(pipeline: "network" | "hdmi" = "network") {
 		spyOn(srtla, "genSrtlaIpList").mockReturnValue(["192.0.2.1"]),
 		spyOn(streaming, "getIsStreaming").mockImplementation(() => live),
 		spyOn(recovery, "networkInputOfPipeline").mockReturnValue(input),
-		spyOn(recovery, "networkInputPublisherAway").mockReturnValue(
-			input === undefined ? undefined : "empty",
-		),
+		spyOn(recovery, "networkInputPublisherAway").mockImplementation(() => away),
 		spyOn(recovery, "networkInputLikelyEmpty").mockReturnValue(
 			input !== undefined,
 		),
@@ -104,6 +103,10 @@ function box(pipeline: "network" | "hdmi" = "network") {
 		emit,
 		goLive: () => {
 			live = true;
+		},
+		/** The gateway's log shows a publisher on the input. */
+		cameraSends: () => {
+			away = undefined;
 		},
 		standing: (name: string) => notifications.notificationExists(name),
 		restore: () => {
@@ -279,6 +282,32 @@ describe("a wait that began with a Start, in the device's words", () => {
 		expect(b.standing("connection_restart_failed")).toBeUndefined();
 	});
 
+	test("the camera's return opens the boot wait again: running out a second time changes the notice and records nothing again", async () => {
+		await wiring.reconnectAfterStartWithoutInput(undefined, "boot");
+		await pass((WINDOW_S + 5) * 1_000);
+		const autostartEvents = () =>
+			b.emit.mock.calls.filter(([code]) => code === "stream_autostart_failed");
+		expect(autostartEvents()).toHaveLength(1);
+
+		b.cameraSends();
+		const reconnect = await wiring.streamReconnect();
+		expect(reconnect.inputReturned()).toBe("reopened");
+		expect(b.standing("stream_autostart_failed")).toBeUndefined();
+
+		// The engine still cannot start it, and the window runs out again.
+		await pass((WINDOW_S + 5) * 1_000);
+		expect(b.told.at(-1)).toMatchObject({
+			name: "stream_autostart_failed",
+			msg: "Automatic stream start failed. Couldn't start the stream on the links that are up. Nothing is retrying now.",
+			params: { wait: "start_failed" },
+		});
+		expect(b.standing("stream_autostart_failed")).toBeDefined();
+		expect(b.standing("connection_restart_failed")).toBeUndefined();
+		expect(autostartEvents()).toEqual([
+			["stream_autostart_failed", { reason: "wait_ended_no_input" }],
+		]);
+	});
+
 	test("Keep trying takes the Start at boot's notice away and makes the wait the person's", async () => {
 		await wiring.reconnectAfterStartWithoutInput(undefined, "boot");
 		await pass((WINDOW_S + 5) * 1_000);
@@ -372,5 +401,72 @@ describe("a wait that began with a running stream keeps its words", () => {
 		});
 		expect(wiring.getStreamReconnectStatus()).not.toHaveProperty("first_start");
 		expect(b.told.map((t) => t.name)).not.toContain("stream_autostart_failed");
+	});
+});
+
+// A power cut in mid-stream with Start at boot on: the window is open for the
+// stream that ran when the box's own Start fails on the empty input.
+describe("a Start at boot that joins a window still reconnecting a stream that ran", () => {
+	let b: ReturnType<typeof box>;
+	const failure: RestartFailure = { totalLoss: false, inputLost: true };
+
+	beforeEach(() => {
+		jest.useFakeTimers();
+		jest.setSystemTime(1_000_000);
+		b = box();
+	});
+
+	afterEach(() => {
+		noteOperatorStopIntent();
+		wiring.resetStreamReconnectForTest();
+		notifications.notificationRemove("connection_restart_failed");
+		notifications.notificationRemove("connection_restarted");
+		notifications.notificationRemove("stream_autostart_failed");
+		b.restore();
+		jest.useRealTimers();
+	});
+
+	async function joined(): Promise<void> {
+		await wiring.reconnectAfterRestartFailure(failure, () => true);
+		await pass(INPUT_PROBE_MS);
+		expect(
+			await wiring.reconnectAfterStartWithoutInput(undefined, "boot"),
+		).toBe("rtmp");
+		expect(wiring.getStreamReconnectStatus()).toMatchObject({
+			state: "reconnecting",
+		});
+		expect(wiring.getStreamReconnectStatus()).not.toHaveProperty("first_start");
+	}
+
+	test("the window runs out as the reconnect it is, with no notice or event of that Start", async () => {
+		await joined();
+		await pass((WINDOW_S + 5) * 1_000);
+
+		expect(b.told.at(-1)).toMatchObject({
+			name: "connection_restart_failed",
+			key: "notifications.reconnectExpiredNoInput",
+			persistent: true,
+		});
+		expect(b.told.at(-1)?.msg).toStartWith("Couldn't reconnect");
+		expect(wiring.getStreamReconnectStatus()).not.toHaveProperty("first_start");
+		expect(b.told.map((t) => t.name)).not.toContain("stream_autostart_failed");
+		expect(b.standing("stream_autostart_failed")).toBeUndefined();
+		expect(b.emit.mock.calls.map(([code]) => code)).not.toContain(
+			"stream_autostart_failed",
+		);
+	});
+
+	test("the stream that starts in it is announced as reconnected", async () => {
+		await joined();
+		b.goLive();
+		wiring.noteStreamCommittedForReconnect();
+
+		expect(words(b.told).at(-1)).toEqual({
+			name: "connection_restarted",
+			msg: "Stream reconnected.",
+			key: "notifications.streamReconnected",
+			params: undefined,
+			persistent: false,
+		});
 	});
 });

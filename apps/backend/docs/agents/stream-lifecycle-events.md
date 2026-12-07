@@ -67,9 +67,15 @@ ending and is told once, like the others (`tellAutostartWaitEnded`): the
 `wait_ended_no_input`, `wait_ended_no_link` or `wait_ended_start_failed`. The
 notice sends `wait` with what was missing, the input's name and whether the
 camera's return still starts the stream; when that stops being true the notice
-is replaced with the corrected text and no second event is recorded. "Keep
+is replaced with the corrected text and no second event is recorded. The same
+holds when the camera's return opens the wait again and it runs out a second
+time: the notice comes back with what was missing then, and the device log
+keeps the one event of that Start (`toldBefore` on the window's ending). "Keep
 trying", or a Start a person presses, makes the window theirs: the notice goes,
-and a later end is the window's own. Coverage:
+and a later end is the window's own. A window still reconnecting a stream that
+ran is never the Start at boot's, also when that Start joins it: the page says
+"Reconnecting", and the window ends with `connection_restart_failed` and no
+`stream_autostart_failed`. Coverage:
 `tests/autostart-boot-restoration.test.ts`, `tests/events-stream-emits.test.ts`,
 `tests/events-emit.test.ts`, `tests/start-without-input.test.ts`,
 `tests/stream-reconnect-first-start.test.ts`,

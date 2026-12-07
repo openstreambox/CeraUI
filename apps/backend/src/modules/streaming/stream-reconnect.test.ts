@@ -1930,12 +1930,12 @@ describe("a window that began with a Start, with no stream before it", () => {
 			reason: "no_input",
 			first_start: true,
 		});
-		expect(f.endedWindows).toEqual([{ ...STARTED, corrected: false }]);
+		expect(f.endedWindows).toEqual([{ ...STARTED, toldBefore: false }]);
 		// The wait for the camera ends: the same ending, said again, not another.
 		await f.advance(INPUT_WAIT_MAX_MS);
 		expect(f.endedWindows).toEqual([
-			{ ...STARTED, corrected: false },
-			{ ...STARTED, corrected: true },
+			{ ...STARTED, toldBefore: false },
+			{ ...STARTED, toldBefore: true },
 		]);
 		expect(f.reconnect.status()).toMatchObject({ first_start: true });
 	});
@@ -1963,7 +1963,7 @@ describe("a window that began with a Start, with no stream before it", () => {
 		expect(f.reconnect.status()).not.toHaveProperty("first_start");
 		await f.advance(120_000);
 		expect(f.endedWindows).toEqual([
-			{ firstStart: false, atBoot: false, corrected: false },
+			{ firstStart: false, atBoot: false, toldBefore: false },
 		]);
 	});
 
@@ -1973,7 +1973,7 @@ describe("a window that began with a Start, with no stream before it", () => {
 		await f.advance(120_000);
 		expect(f.reconnect.status()).not.toHaveProperty("first_start");
 		expect(f.endedWindows).toEqual([
-			{ firstStart: false, atBoot: false, corrected: false },
+			{ firstStart: false, atBoot: false, toldBefore: false },
 		]);
 	});
 });
@@ -1987,7 +1987,7 @@ describe("the window a Start at boot opened", () => {
 		expect(f.reconnect.afterStartWithoutInput("boot")).toBe(true);
 		expect(f.reconnect.status()).toMatchObject({ first_start: true });
 		await f.advance(120_000);
-		expect(f.endedWindows).toEqual([{ ...BOOT, corrected: false }]);
+		expect(f.endedWindows).toEqual([{ ...BOOT, toldBefore: false }]);
 	});
 
 	test("a stream that starts in it is announced as started", async () => {
@@ -2012,7 +2012,7 @@ describe("the window a Start at boot opened", () => {
 		expect(f.endedWindows.at(-1)).toEqual({
 			firstStart: true,
 			atBoot: false,
-			corrected: false,
+			toldBefore: false,
 		});
 	});
 
@@ -2024,8 +2024,54 @@ describe("the window a Start at boot opened", () => {
 		expect(f.reconnect.afterStartWithoutInput()).toBe(true);
 		await f.advance(120_000);
 		expect(f.endedWindows).toEqual([
-			{ firstStart: true, atBoot: false, corrected: false },
+			{ firstStart: true, atBoot: false, toldBefore: false },
 		]);
+	});
+
+	test("a Start at boot that joins a window still reconnecting a stream that ran leaves it that stream's", async () => {
+		const f = fixture({ links: ["10.0.0.2"] });
+		f.setMissingInput("rtmp");
+		f.reconnect.afterRestartStartFailed({ totalLoss: false, inputLost: true });
+		await f.advance(INPUT_PROBE_MS);
+		expect(f.reconnect.afterStartWithoutInput("boot")).toBe(true);
+		// The page keeps saying "Reconnecting", so the ending is the window's.
+		expect(f.reconnect.status()).not.toHaveProperty("first_start");
+		await f.advance(120_000);
+		expect(f.endedWindows).toEqual([
+			{ firstStart: false, atBoot: false, toldBefore: false },
+		]);
+	});
+
+	test("the camera's return reopens it, and running out again is no second ending of that Start", async () => {
+		const f = fixture({ links: ["10.0.0.2"], maxMs: 30_000 });
+		f.setMissingInput("rtmp");
+		f.reconnect.afterStartWithoutInput("boot");
+		await f.advance(30_000);
+		expect(f.endedWindows).toEqual([{ ...BOOT, toldBefore: false }]);
+		// The camera publishes, the window opens again, and no attempt starts it.
+		f.setMissingInput(undefined);
+		f.nextStart(() => Promise.resolve({ result: "failed" }));
+		expect(f.reconnect.inputReturned()).toBe("reopened");
+		await f.advance(30_000);
+		expect(f.reconnect.status()).toMatchObject({ state: "expired" });
+		expect(f.endedWindows).toEqual([
+			{ ...BOOT, toldBefore: false },
+			{ ...BOOT, toldBefore: true },
+		]);
+	});
+
+	test("a Start that takes the window after an ending begins a new one", async () => {
+		const f = fixture({ links: ["10.0.0.2"], maxMs: 30_000 });
+		f.setMissingInput("rtmp");
+		f.reconnect.afterStartWithoutInput("boot");
+		await f.advance(30_000);
+		expect(f.reconnect.afterStartWithoutInput()).toBe(true);
+		await f.advance(30_000);
+		expect(f.endedWindows.at(-1)).toEqual({
+			firstStart: true,
+			atBoot: false,
+			toldBefore: false,
+		});
 	});
 
 	test("a Start at boot that takes a window which ran out makes it the box's own", async () => {
@@ -2035,6 +2081,6 @@ describe("the window a Start at boot opened", () => {
 		await f.advance(120_000);
 		expect(f.reconnect.afterStartWithoutInput("boot")).toBe(true);
 		await f.advance(120_000);
-		expect(f.endedWindows.at(-1)).toEqual({ ...BOOT, corrected: false });
+		expect(f.endedWindows.at(-1)).toEqual({ ...BOOT, toldBefore: false });
 	});
 });

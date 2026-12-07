@@ -217,8 +217,10 @@ const WAIT_ENDED = {
  * without a stream. That is this Start's ending: it is told like the others,
  * in place of the window's own notice and not beside it.
  *
- * `corrected`: the notice said the stream starts when the camera sends, and
- * that no longer holds. The ending itself is recorded already.
+ * `recorded`: this Start's ending is in the device log already, and only
+ * the notice changes. Either it said the stream starts when the camera
+ * sends and that no longer holds, or the camera came, the wait opened again
+ * and ran out a second time.
  */
 export function tellAutostartWaitEnded(ending: {
 	readonly missing: keyof typeof WAIT_ENDED;
@@ -227,7 +229,7 @@ export function tellAutostartWaitEnded(ending: {
 	/** With a missing input: the input, as the source list names it. */
 	readonly protocol?: string;
 	readonly resumes: boolean;
-	readonly corrected: boolean;
+	readonly recorded: boolean;
 	readonly action: NonNullable<NotificationOptions["action"]>;
 }): void {
 	tellAutostartFailed({
@@ -240,7 +242,7 @@ export function tellAutostartWaitEnded(ending: {
 			...(ending.resumes ? { resumes: true } : {}),
 		},
 		action: ending.action,
-		...(ending.corrected ? { recorded: true as const } : {}),
+		...(ending.recorded ? { recorded: true as const } : {}),
 	});
 }
 
