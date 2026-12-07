@@ -91,14 +91,21 @@ export const ASYNC_OP_TTL_MS = 15_000;
  * set in production. The pure core keeps the constant as its default arg.
  */
 export function resolveAsyncOpTtlMs(): number {
+	return asyncOpTtlOverride() ?? ASYNC_OP_TTL_MS;
+}
+
+/**
+ * The override alone. `undefined` leaves every operation the wait it was begun
+ * with, which is what both sweeps pass on: the default would cut short an
+ * operation that asked for a longer one.
+ */
+function asyncOpTtlOverride(): number | undefined {
 	const override =
 		typeof window !== "undefined"
 			? (window as unknown as { __ceraAsyncOpTtlMs?: number })
 					.__ceraAsyncOpTtlMs
 			: undefined;
-	return typeof override === "number" && override > 0
-		? override
-		: ASYNC_OP_TTL_MS;
+	return typeof override === "number" && override > 0 ? override : undefined;
 }
 
 /**
@@ -366,16 +373,7 @@ function createAsyncOpStore(): AsyncOpStore {
 	const stopRoot = $effect.root(() => {
 		$effect(() => {
 			const tick = setInterval(() => {
-				const override =
-					typeof window !== "undefined"
-						? (window as unknown as { __ceraAsyncOpTtlMs?: number })
-								.__ceraAsyncOpTtlMs
-						: undefined;
-				sweep(
-					registry,
-					Date.now(),
-					typeof override === "number" && override > 0 ? override : undefined,
-				);
+				sweep(registry, Date.now(), asyncOpTtlOverride());
 			}, TICK_INTERVAL_MS);
 			return () => clearInterval(tick);
 		});
@@ -418,7 +416,7 @@ function createAsyncOpStore(): AsyncOpStore {
 				}
 			}
 		},
-		sweep: (now = Date.now()) => sweep(registry, now, resolveAsyncOpTtlMs()),
+		sweep: (now = Date.now()) => sweep(registry, now, asyncOpTtlOverride()),
 		destroy: () => {
 			stopRoot();
 		},

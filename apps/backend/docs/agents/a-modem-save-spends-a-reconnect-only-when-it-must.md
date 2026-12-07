@@ -102,35 +102,71 @@ grant), and the first-activation dial runs once per ModemManager object.
 `nmcli -w 10 conn up`) after the writes, in two cases:
 
 - **it took the connection down**, and
-- **the profile was idle on a modem that is registered** (`not-held`, or an
-  unchanged save whose hold reads idle). This is what makes Save the retry: a
-  modem a previous dial left down comes back by saving again, with or without
-  an edit. A modem that is not registered is left alone, as is one whose save
-  restarted it for a network type.
+- **the profile is idle on a modem the last status poll saw registered**. This
+  is what makes Save the retry: a modem a previous dial left down comes back by
+  saving again, with or without an edit. A modem that is not registered is left
+  alone, as is one whose save restarted it for a network type.
+
+The hold that decides the second case is read right before the dial, after the
+network type is written, and not where the tear-down was decided.
+NetworkManager dials a changed profile by itself as soon as it is written, so
+an earlier read can say idle about a profile that is activating by then. A
+profile NetworkManager is working on is never dialled, because an Up would
+restart that activation. The save waits for it instead (`ModemApplyDeps.watch`)
+and reports what came of it. A modem the poll saw `connecting` is watched the
+same way and never dialled.
 
 The dial is stamped on the per-modem dial clock (`noteModemDial`) and runs
 inside the save's `inhibit`, so the redial of a profile the device owns and the
-first activation neither run during it nor dial on top of it. If the save's
-dial fails, what retries afterwards is unchanged: the device's redial for a
-profile it owns, NetworkManager's autoconnect for a hand-set one (an explicit
-`conn up` lifts the block the `conn down` set).
+first activation neither run during it nor dial on top of it. A dial that ended
+connected is marked as one (`noteModemDialConnected`), so the next registration
+of that modem waits the short return delay and not the five minutes that follow
+a failed dial. If the save's dial fails, what retries afterwards is unchanged:
+the device's redial for a profile it owns, NetworkManager's autoconnect for a
+hand-set one (an explicit `conn up` lifts the block the `conn down` set).
 
-The reply reports the dial, not the intent: `reconnected: true` only once
-NetworkManager reported the activation, and `disconnected: true` when the dial
-failed or the wait ran out. NetworkManager keeps an activation going after
-`nmcli` gives up waiting, so `disconnected` means "not connected yet".
+The reply reports the profile's state in NetworkManager after the dial
+(`modules/modems/save-dial.ts`), not the exit code of `nmcli conn up`. The two
+disagree when an Up is refused while NetworkManager's own dial brings the
+profile up, when `nmcli -w` gives up while the activation carries on, and when
+a connection drops right after it came up. `GENERAL.STATE` of the profile is
+read once the Up has returned and then every 0.5 s while NetworkManager is
+still working on it, until 10 s after the start of the dial. `reconnected:
+true` means the profile read `activated`. `disconnected: true` means it did
+not: it read idle twice in a row (one idle read can fall between two of
+NetworkManager's own attempts), or it was still activating when the wait ran
+out, so `disconnected` can mean "not connected yet". When the state cannot be
+read, nmcli's answer stands for a dial the save started, and a watched dial
+reports nothing. A save that restarts the modem for a network type answers
+`reconnected: false` with `restarting`.
 
-The wait is 10 s because the dialog holds a save pending for 15 s. The dialog
-no longer closes on the echo of the stored settings while the reply is
-outstanding. On `disconnected` it stays open on an amber band
-(`modem-save-disconnected`) that says the settings were saved, the modem is
-not connected, and to check the APN and save again; the band goes away once
-the modem reports connected.
+Two things stay as they were. Whether the modem is registered comes from the
+last status poll, which can be up to 30 s old, so a save can skip a dial that
+was needed or start one on a modem that has just lost registration; the reply
+is still the profile's state. And `disconnected` is not carried on a save that
+is refused or fails after the dial (a refused network type, a failed usage
+policy write): the dialog shows that refusal.
 
-Coverage: `tests/modem-config-reconnect-scope.test.ts` (the dial after a
-tear-down, the idle-profile dial, the cases that must not dial),
-`tests/modems-configure-dial.test.ts` (the reply through the real procedure and
-the `nmcli` argv), `ModemConfigDialog.saveDial.test.ts` (the dialog).
+The dialog holds a save pending for 25 s (`configure` in
+`lib/modem/async-surface.ts`), which covers about 4 s of writes, the 10 s wait
+and a last read. It no longer closes on the echo of the stored settings while
+the reply is outstanding. When the call itself fails (the connection dropped)
+after the device has shown the settings stored, it closes as it did before it
+waited for the reply; without that echo it shows "not confirmed". On
+`disconnected` it stays open on an amber band (`modem-save-disconnected`) that
+says the settings were saved, the modem is not connected, and to check the APN
+and save again. The band is the device's answer about that save and the row is
+a reading that can be half a minute old, so a row that still reads connected
+does not hide it. It goes away for good once the row has shown the modem not
+connected and then connected, or has read connected for 45 s, and a later drop
+does not bring it back.
+
+Coverage: `tests/modem-save-dial.test.ts` (the verdict from the profile's
+state), `tests/modem-config-reconnect-scope.test.ts` (the dial after a
+tear-down, the idle-profile dial, the watched dial, the cases that must not
+dial), `tests/modems-configure-dial.test.ts` (the reply through the real
+procedure and the `nmcli` argv), `ModemConfigDialog.saveDial.test.ts` (the
+dialog).
 
 ## Applied configuration receipts [EXISTS]
 
