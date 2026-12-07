@@ -73,6 +73,7 @@ import { setGsmOperatorName } from "./gsm-operators-cache.ts";
 import {
 	mmcliBinary,
 	mmGetModem,
+	mmReadModem,
 	mmSetNetworkTypes,
 	type NetworkType,
 } from "./mmcli.ts";
@@ -93,7 +94,12 @@ import { getModem, type Modem, type ModemConfig } from "./modems-state.ts";
 import { modemStableKeyForId } from "./mutation-identity.ts";
 import { tryClaimNetworkModeWrite } from "./network-mode-slot.ts";
 import { expectNetworkTypeAfterRestart } from "./network-type-restart-check.ts";
-import { dialModemProfile, watchModemProfile } from "./save-dial.ts";
+import {
+	dialModemProfile,
+	type ProfileActivation,
+	readProfileActivationWithin,
+	watchModemProfile,
+} from "./save-dial.ts";
 import type { RequestedFamily } from "./subscription-policy.ts";
 import type { InitialEpsSettings } from "./transport-policy.ts";
 import {
@@ -420,6 +426,20 @@ export type ModemApplyDeps = {
 	readonly watch?: (
 		connectionUuid: ConnectionUUID,
 	) => Promise<boolean | undefined>;
+	/**
+	 * The profile's state in NetworkManager at this moment, for a save that
+	 * took nothing down. Optional like `watch`; absent, such a save neither
+	 * dials nor waits.
+	 */
+	readonly readActivation?: (
+		connectionUuid: ConnectionUUID,
+	) => Promise<ProfileActivation>;
+	/**
+	 * Whether ModemManager has the modem registered and without a connection
+	 * at this moment. `undefined`: it could not be read. Asked only for a
+	 * profile that read idle.
+	 */
+	readonly readRegistered?: (device: number) => Promise<boolean | undefined>;
 	readonly setNetworkTypes: (
 		id: number,
 		allowed: string,
@@ -518,6 +538,13 @@ export function setNetworkTypeRestartDepsForTest(
 	defaultNetworkTypeRestartDeps = deps ?? realNetworkTypeRestartDeps;
 }
 
+/**
+ * How long each of the two reads behind the decision to dial may take. Both
+ * answer in well under 100 ms on a board; one that is not there by then is
+ * not waited for, and nothing is dialled on a state nobody read.
+ */
+const DIAL_DECISION_READ_MS = 3000;
+
 export const defaultModemApplyDeps: ModemApplyDeps = {
 	writeConnection: updateModemConnection,
 	readConnectionHold: readModemConnectionHold,
@@ -535,6 +562,18 @@ export const defaultModemApplyDeps: ModemApplyDeps = {
 		return up;
 	},
 	watch: (connectionUuid) => watchModemProfile(connectionUuid),
+	readActivation: (connectionUuid) =>
+		readProfileActivationWithin(connectionUuid, DIAL_DECISION_READ_MS),
+	readRegistered: async (device) => {
+		const read = await mmReadModem(device, {
+			timeoutMs: DIAL_DECISION_READ_MS,
+		});
+		// `connected` is not asked for: the modem then has a bearer on another
+		// profile, and a dial of this one would take that away.
+		return read.ok
+			? read.info["modem.generic.state"] === "registered"
+			: undefined;
+	},
 	setNetworkTypes: mmSetNetworkTypes,
 	autoconfigSupported: resolveGsmAutoconfigSupport,
 	carrierApn: readCarrierApn,
@@ -800,8 +839,7 @@ async function applyModemConfigClaimed(
 	// UNCONDITIONALLY, so re-saving an untouched dialog, or toggling roaming and
 	// putting it back, tore the bearer down for nothing. A write that failed is
 	// likewise nothing to reactivate for.
-	// The hold is read only once a change is established, so an untouched save
-	// costs no nmcli spawn either.
+	// The hold is read only once a change is established.
 	const changed =
 		written && diffModemConnectionFields(previousFields, nextFields).length > 0;
 	const decision = changed
@@ -910,27 +948,38 @@ async function applyModemConfigClaimed(
 	// A registered modem whose profile NetworkManager is not holding is dialled
 	// as well, changed or not: a profile left down by an earlier save or a
 	// failed dial has nothing else that would start it, and "save again" is the
-	// one retry the dialog can offer. The last status poll decides whether to
-	// ask at all, so a save on a connected modem still spawns nothing.
+	// one retry the dialog can offer.
 	//
-	// The hold is read here, right before the dial, and not where the tear-down
-	// was decided: NetworkManager dials a changed profile by itself, and a read
-	// taken before the writes above would miss that. A profile it is working on
-	// is not dialled, because an Up would restart that activation. The save
-	// waits for it and reports what came of it, so a dial that fails there is
-	// not answered with a plain "saved" either. A modem the poll saw connecting
-	// is watched the same way and never dialled. A modem that is not registered
-	// is left to connect in its own time, as before.
-	const seen = modem.status?.connection;
+	// Whether to dial is read now, from NetworkManager and ModemManager, and
+	// never taken from the status row: the row is up to half a minute old, so a
+	// modem it still shows connected can be off the network, and one it shows
+	// registered can have lost its registration. The reads come here, after the
+	// writes above, because NetworkManager dials a changed profile by itself and
+	// a read taken earlier would miss that.
+	//
+	//  - The profile is up: nothing to do, and the save claims no reconnect.
+	//  - NetworkManager is working on it: not dialled, because an Up would
+	//    restart that activation. The save waits for it and reports what came of
+	//    it, so a dial that fails there is not answered with a plain "saved".
+	//  - The profile is idle and the modem is registered: the save dials.
+	//  - The profile is idle and the modem is not registered: left to connect in
+	//    its own time, as before.
+	//  - A state that could not be read is no evidence for any of these.
+	//
+	// An unchanged save on a connected modem costs one `nmcli` read for this.
 	let afterSave: "dial" | "watch" | undefined;
 	if (restarting) {
 		afterSave = undefined;
 	} else if (decision.reactivate) {
 		afterSave = "dial";
-	} else if (written && (seen === "registered" || seen === "connecting")) {
-		const hold = await deps.readConnectionHold(connUuid);
-		if (hold === "held") afterSave = "watch";
-		else if (hold === "idle" && seen === "registered") afterSave = "dial";
+	} else if (written) {
+		const state = (await deps.readActivation?.(connUuid)) ?? "unknown";
+		if (state === "changing") afterSave = "watch";
+		else if (
+			state === "idle" &&
+			(await deps.readRegistered?.(msg.device)) === true
+		)
+			afterSave = "dial";
 	}
 	let up: boolean | undefined;
 	if (afterSave === "dial") up = await deps.connect(connUuid, msg.device);

@@ -166,20 +166,129 @@ describe("a save the device answers only after its dial", () => {
 		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 	});
 
-	it("closes on the echo when the answer never comes", async () => {
-		// The settings are stored and the device has shown them. A lost answer
-		// leaves nothing to tell, so the dialog closes as it did before.
-		configure.mockReturnValueOnce(new Promise(() => {}));
+	it("stays open past its own wait while the call is open, and shows a dial that failed late", async () => {
+		// The device has shown the settings stored and its answer is still out
+		// when the wait ends. Closing on the echo here lost the "not connected"
+		// that came a moment later.
+		const reply = Promise.withResolvers<unknown>();
+		configure.mockReturnValueOnce(reply.promise);
 		const { rerender } = mount(modem("connected", STORED));
 		await saveNewApn();
 		const echoed = modem("registered", SAVED);
 		publishModems({ [DEVICE_ID]: echoed });
 		await rerender({ modem: echoed });
-		expect(screen.queryByRole("dialog")).not.toBeNull();
 
 		sweepOperations(Date.now() + SAVE_WAIT_MS + 1);
+		await tick();
+		expect(getOperationPhase(`modem-config:${DEVICE_ID}`)).toBe("timed_out");
+		expect(screen.queryByRole("dialog")).not.toBeNull();
+		expect(screen.queryByTestId("modem-save-unconfirmed")).toBeNull();
+
+		reply.resolve({
+			success: true,
+			applied: APPLIED,
+			reconnected: false,
+			disconnected: true,
+		});
+		await waitFor(() => expect(band()).not.toBeNull());
+		expect(screen.queryByRole("dialog")).not.toBeNull();
+	});
+
+	it("shows a refusal that is answered after the wait", async () => {
+		const reply = Promise.withResolvers<unknown>();
+		configure.mockReturnValueOnce(reply.promise);
+		const { rerender } = mount(modem("connected", STORED));
+		await saveNewApn();
+		const echoed = modem("registered", SAVED);
+		publishModems({ [DEVICE_ID]: echoed });
+		await rerender({ modem: echoed });
+		sweepOperations(Date.now() + SAVE_WAIT_MS + 1);
+		await tick();
+
+		reply.resolve({ success: false, error: "write_failed" });
+
+		await waitFor(() =>
+			expect(screen.queryByTestId("modem-save-refused")).not.toBeNull(),
+		);
+		expect(screen.queryByRole("dialog")).not.toBeNull();
+	});
+
+	it("closes on the echo when the call fails after the wait", async () => {
+		// The call ran into its own timeout, or the connection dropped, after the
+		// wait was over. The device had shown the settings stored, so this is not
+		// an unconfirmed save.
+		const reply = Promise.withResolvers<unknown>();
+		configure.mockReturnValueOnce(reply.promise);
+		const { rerender } = mount(modem("connected", STORED));
+		await saveNewApn();
+		const echoed = modem("registered", SAVED);
+		publishModems({ [DEVICE_ID]: echoed });
+		await rerender({ modem: echoed });
+		sweepOperations(Date.now() + SAVE_WAIT_MS + 1);
+		await tick();
+		expect(screen.queryByRole("dialog")).not.toBeNull();
+
+		reply.reject(new Error("timeout"));
 
 		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		expect(screen.queryByTestId("modem-save-unconfirmed")).toBeNull();
+	});
+
+	it("closes when the call fails after the wait and the echo came in between", async () => {
+		// The wait ended with nothing shown stored, so the dialog said "not
+		// confirmed". Then the device showed the settings, and then the call
+		// failed. The band used to stay although the dialog had seen them stored.
+		const reply = Promise.withResolvers<unknown>();
+		configure.mockReturnValueOnce(reply.promise);
+		const { rerender } = mount(modem("connected", STORED));
+		await saveNewApn();
+		sweepOperations(Date.now() + SAVE_WAIT_MS + 1);
+		await waitFor(() =>
+			expect(screen.queryByTestId("modem-save-unconfirmed")).not.toBeNull(),
+		);
+		const echoed = modem("registered", SAVED);
+		publishModems({ [DEVICE_ID]: echoed });
+		await rerender({ modem: echoed });
+		expect(screen.queryByRole("dialog")).not.toBeNull();
+
+		reply.reject(new Error("timeout"));
+
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+	});
+
+	it("keeps the not-confirmed band when the call fails after the wait with no echo", async () => {
+		const reply = Promise.withResolvers<unknown>();
+		configure.mockReturnValueOnce(reply.promise);
+		mount(modem("connected", STORED));
+		await saveNewApn();
+		sweepOperations(Date.now() + SAVE_WAIT_MS + 1);
+		await waitFor(() =>
+			expect(screen.queryByTestId("modem-save-unconfirmed")).not.toBeNull(),
+		);
+
+		reply.reject(new Error("timeout"));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(screen.queryByTestId("modem-save-unconfirmed")).not.toBeNull();
+		expect(screen.queryByRole("dialog")).not.toBeNull();
+	});
+
+	it("sends no second save while it waits past the wait for the answer", async () => {
+		const reply = Promise.withResolvers<unknown>();
+		configure.mockReturnValueOnce(reply.promise);
+		const { rerender } = mount(modem("connected", STORED));
+		await saveNewApn();
+		const echoed = modem("registered", SAVED);
+		publishModems({ [DEVICE_ID]: echoed });
+		await rerender({ modem: echoed });
+		sweepOperations(Date.now() + SAVE_WAIT_MS + 1);
+		await tick();
+
+		await fireEvent.click(saveButton());
+		await tick();
+
+		expect(configure).toHaveBeenCalledTimes(1);
+		expect(screen.queryByRole("dialog")).not.toBeNull();
 	});
 
 	it("still waits for the answer after the 15 s other writes get", async () => {
@@ -268,6 +377,27 @@ describe("a save the device answers only after its dial", () => {
 
 		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 	});
+
+	it("shows a dial that failed late over the not-confirmed band", async () => {
+		const reply = Promise.withResolvers<unknown>();
+		configure.mockReturnValueOnce(reply.promise);
+		mount(modem("connected", STORED));
+		await saveNewApn();
+		sweepOperations(Date.now() + SAVE_WAIT_MS + 1);
+		await waitFor(() =>
+			expect(screen.queryByTestId("modem-save-unconfirmed")).not.toBeNull(),
+		);
+
+		reply.resolve({
+			success: true,
+			applied: APPLIED,
+			reconnected: false,
+			disconnected: true,
+		});
+
+		await waitFor(() => expect(band()).not.toBeNull());
+		expect(screen.queryByTestId("modem-save-unconfirmed")).toBeNull();
+	});
 });
 
 describe("a save that left the modem disconnected", () => {
@@ -353,23 +483,37 @@ describe("a save that left the modem disconnected", () => {
 		expect(band()).toBeNull();
 	});
 
-	it("takes the band away when the row has read connected for a whole status interval", async () => {
-		// The modem came back before any reading caught it down, so the row
-		// never shows the drop the band waits for.
+	it("keeps the band while the row has only ever read connected, however long and however often it is sent", async () => {
+		// A row that reads connected carries no date, and the device sends it
+		// again from memory on many occasions. Neither the time that has passed
+		// nor the number of updates shows a reading newer than the answer.
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 		configure.mockResolvedValueOnce(DISCONNECTED);
 		const { rerender } = mount(modem("connected", STORED));
 		await saveNewApn();
-		const still = modem("connected", SAVED);
-		publishModems({ [DEVICE_ID]: still });
-		await rerender({ modem: still });
 		await vi.advanceTimersByTimeAsync(0);
 		expect(band()).not.toBeNull();
 
-		await vi.advanceTimersByTimeAsync(44_000);
-		expect(band()).not.toBeNull();
-		await vi.advanceTimersByTimeAsync(1_000);
-		await tick();
+		for (let sent = 0; sent < 4; sent += 1) {
+			const again = modem("connected", SAVED);
+			publishModems({ [DEVICE_ID]: again });
+			await rerender({ modem: again });
+			await vi.advanceTimersByTimeAsync(60_000);
+			await tick();
+			expect(band()).not.toBeNull();
+		}
+	});
+
+	it("does not show the band again when the dialog is closed and opened", async () => {
+		configure.mockResolvedValueOnce(DISCONNECTED);
+		const { rerender } = mount(modem("connected", STORED));
+		await saveNewApn();
+		await waitFor(() => expect(band()).not.toBeNull());
+
+		await rerender({ open: false });
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		await rerender({ open: true });
+		await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeNull());
 
 		expect(band()).toBeNull();
 	});

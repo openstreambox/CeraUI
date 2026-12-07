@@ -13,6 +13,7 @@ import { expect, test } from "bun:test";
 import {
 	dialModemProfile,
 	type ProfileActivation,
+	readProfileActivationWithin,
 	SAVE_DIAL_WAIT_S,
 	type SaveDialDeps,
 	watchModemProfile,
@@ -27,13 +28,15 @@ function harness(
 ) {
 	let now = 0;
 	const calls: string[] = [];
+	const readLimits: number[] = [];
 	const deps: SaveDialDeps = {
 		up: async (_uuid, waitS) => {
 			calls.push(`up -w ${waitS}`);
 			now += up.takesMs ?? 300;
 			return up.answer;
 		},
-		read: async () => {
+		read: async (_uuid, withinMs) => {
+			readLimits.push(withinMs);
 			const state = states.length > 1 ? states.shift() : states[0];
 			calls.push(`read ${state}@${now}`);
 			return state ?? "unknown";
@@ -43,7 +46,7 @@ function harness(
 		},
 		now: () => now,
 	};
-	return { deps, calls, elapsed: () => now };
+	return { deps, calls, readLimits, elapsed: () => now };
 }
 
 test("a dial that came up is read once and reported up", async () => {
@@ -90,6 +93,33 @@ test("an activation still running when the wait is over is reported not up", asy
 	// the Up took 0.3 s of it, and the last read falls on the first half
 	// second after the wait.
 	expect(h.elapsed()).toBe(SAVE_DIAL_WAIT_S * 1000 + 300);
+});
+
+test("the wait counts from the start of the dial, not from the Up's return", async () => {
+	// An Up that takes nearly the whole wait leaves one more read, not another
+	// ten seconds: the dialog waits 25 s in all and the writes come first.
+	const h = harness(["changing"], {
+		answer: false,
+		takesMs: SAVE_DIAL_WAIT_S * 1000 - 200,
+	});
+
+	expect(await dialModemProfile(UUID, h.deps)).toBe(false);
+	expect(h.elapsed()).toBe(SAVE_DIAL_WAIT_S * 1000 + 300);
+});
+
+test("each read is given the time left of the wait, and at least a second", async () => {
+	const h = harness(["changing"], { answer: false, takesMs: 8_700 });
+
+	expect(await dialModemProfile(UUID, h.deps)).toBe(false);
+	expect(h.readLimits).toEqual([1300, 1000, 1000, 1000]);
+});
+
+test("a state that is not there in time reads as unknown", async () => {
+	const never = () => new Promise<ProfileActivation>(() => {});
+	expect(await readProfileActivationWithin(UUID, 20, never)).toBe("unknown");
+	expect(await readProfileActivationWithin(UUID, 1000, async () => "up")).toBe(
+		"up",
+	);
 });
 
 test("an Up that used the whole wait still gets one read", async () => {
