@@ -193,7 +193,11 @@ switching mode or still replaying its recovery) keeps the one-shot failure notic
 as does a launch refused as busy. A cancelled launch (a Stop, another Start, or the
 streaming engine's own `start_cancelled`, also when the launch deadline ran out
 first) is no failure: the run spends the attempt as `cancelled`, publishes nothing,
-opens no window and returns `blocked` (`start_cancelled`). A window attempt that is
+opens no window and returns `blocked` (`start_cancelled`). A launch refused as
+busy because another Start has the session `starting`, `streaming` or
+`reconfiguring` is no failure either: the run spends the attempt as `cancelled`,
+publishes nothing and returns `adopted`; a marker the other stream's commit armed
+meanwhile stays. A window attempt that is
 cancelled ends the window quietly, without the end state, and spends the marker the
 window would restore (the latest one it armed or took over); a
 newer session's marker stays. A later attempt failing for a local

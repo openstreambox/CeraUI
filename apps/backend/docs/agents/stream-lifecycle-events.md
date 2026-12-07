@@ -23,7 +23,8 @@ does not hide a retry from history. Raw errors, destination URLs, keys and strea
 identifiers never enter these event params.
 
 The restoration publisher records recovered and failed attempts, including the
-existing failure reason. Adoption and blocked restoration are silent. Autostart
+existing failure reason. Adoption and blocked restoration are silent, and so is
+a launch refused as busy by a stream another Start runs or is starting. Autostart
 records exhausted link checks and invalid configuration at their existing
 refusals; a launch failure keeps its ordinary terminal start event. A Start at
 boot refused as busy records `stream_autostart_failed` with the reason

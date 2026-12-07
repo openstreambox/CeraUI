@@ -80,6 +80,7 @@ function bootingBox() {
 	const queries: PromiseWithResolvers<EngineRuntimeState>[] = [];
 	// How each Start that reached the session owner ended.
 	const starts: string[] = [];
+	const published: string[] = [];
 	// What the box began and has to see through before it is taken apart.
 	const work: Promise<unknown>[] = [];
 	// The stop of a sender the box still runs while its engine is idle.
@@ -180,6 +181,8 @@ function bootingBox() {
 		session,
 		queries,
 		starts,
+		/** The results the restoration run of this boot told the operator of. */
+		published,
 		reconcile,
 		launch,
 		submitted,
@@ -238,9 +241,13 @@ function bootingBox() {
 		/**
 		 * The same run on a box whose backend restarted while it was live: the
 		 * marker is this boot's. Its launch goes through the real session owner
-		 * after the preparation a real launch does first.
+		 * after the preparation a real launch does first, which `prepared`
+		 * stands for.
 		 */
-		restorationOfThisBoot: (launched: () => void | Promise<void>) => {
+		restorationOfThisBoot: (
+			launched: () => void | Promise<void>,
+			prepared: () => Promise<void> = tick,
+		) => {
 			writeFileSync(
 				marker.markerPath,
 				JSON.stringify({
@@ -252,9 +259,9 @@ function bootingBox() {
 			return begun(
 				runStreamRestoration({
 					marker,
-					publish: () => {},
+					publish: (outcome) => published.push(outcome.result),
 					launch: async (_config, current) => {
-						await tick();
+						await prepared();
 						if (disposed || !current())
 							return { ok: false, reason: "start_cancelled" };
 						const ended = await orchestrator.startStreamSession({
@@ -263,9 +270,11 @@ function bootingBox() {
 								await launched();
 							},
 						});
-						return ended.result === "started"
-							? { ok: true }
-							: { ok: false, reason: "start_failed" };
+						if (ended.result === "started") return { ok: true };
+						return {
+							ok: false,
+							reason: ended.result === "busy" ? "start_busy" : "start_failed",
+						};
 					},
 				}),
 			);
@@ -691,6 +700,38 @@ describe("the Start at boot and the boot restoration's read of the engine", () =
 		launching.resolve();
 		expect(await restoring).toMatchObject({ result: "recovered" });
 		expect(box.starts).toEqual(["busy", "started"]);
+	});
+
+	test("a restoration run whose launch is refused because the Start at boot has the stream ends as adopted", async () => {
+		const box = await booted();
+		const timers = box.holdTimers();
+		let boot: Promise<void> | undefined;
+		// The run's launch takes longer to prepare than the Start at boot waits
+		// for the run: the Start at boot goes on and starts the stream first.
+		const restoring = box.restorationOfThisBoot(
+			() => {},
+			async () => {
+				boot = box.autostart();
+				await tick();
+				expect(timers.map(({ delay }) => delay)).toEqual([
+					RESTORATION_BOUND_MS,
+				]);
+				timers[0]?.fn();
+				await boot;
+			},
+		);
+		expect(completeRecoveryBarrier()).toBe(true);
+		await tick();
+		box.queries[1]?.resolve("idle");
+
+		expect(await restoring).toEqual({ result: "adopted" });
+		expect(box.starts).toEqual(["started", "busy"]);
+		expect(box.launch).toHaveBeenCalledTimes(1);
+		expect(box.session.snapshot().state).toBe("streaming");
+		// Nobody is told of a failure: not by the run, not by the Start at boot.
+		expect(box.published).toEqual([]);
+		expect(box.notices()).toEqual([]);
+		expect(box.events()).toEqual([]);
 	});
 
 	test("an operator Stop that comes with the refusal leaves no notice", async () => {
