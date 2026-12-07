@@ -67,6 +67,8 @@ import {
 	relayProtocolSchema,
 	relayProviderMetaSchema,
 	resolverDecidedBySchema,
+	SAVED_INGEST_URL_LIMIT,
+	SAVED_INGEST_URL_MAX_LENGTH,
 	SRTLA_MIN_LATENCY_MS,
 	sourcesVisibilitySchema,
 	srtKeyLengthSchema,
@@ -398,6 +400,15 @@ export const runtimeConfigSchema = z.object({
 			rtmp_enabled: z.boolean().default(true),
 			srt_enabled: z.boolean().default(true),
 		})
+		.optional(),
+
+	// Ingest URLs a publisher still has saved from another receiver; the image
+	// carrier makes them land in the LAN ingest gateway. Its own key, and NOT
+	// under `network_ingest`, because that key's values are loggable and a saved
+	// URL usually ends in the stream key.
+	ingest_saved_urls: z
+		.array(z.string().min(1).max(SAVED_INGEST_URL_MAX_LENGTH))
+		.max(SAVED_INGEST_URL_LIMIT)
 		.optional(),
 
 	// Device-wide source visibility (config-only row visibility for the virtual

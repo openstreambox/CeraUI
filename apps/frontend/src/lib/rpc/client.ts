@@ -109,6 +109,7 @@ import type {
 	Revisions,
 	RevokeTokenInput,
 	RevokeTokenOutput,
+	SavedIngestStatus,
 	SetAudioMixInput,
 	SetAudioMixOutput,
 	SetEthernetRoleInput,
@@ -135,6 +136,8 @@ import type {
 	SetRouterNetModeOutput,
 	SetRouterSubnetInput,
 	SetRouterSubnetOutput,
+	SetSavedIngestInput,
+	SetSavedIngestOutput,
 	SetSourceVisibilityInput,
 	SetSourceVisibilityOutput,
 	SetUsbModeInput,
@@ -1130,6 +1133,10 @@ export interface TypedRPC {
 		setIngestEnabled: (
 			input: SetIngestEnabledInput,
 		) => Promise<SetIngestEnabledOutput>;
+		getSavedIngest: () => Promise<SavedIngestStatus>;
+		setSavedIngest: (
+			input: SetSavedIngestInput,
+		) => Promise<SetSavedIngestOutput>;
 	};
 	devices: {
 		helperOffer: () => Promise<{

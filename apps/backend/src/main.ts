@@ -110,6 +110,7 @@ import {
 	refreshAndBroadcastNetworkIngest,
 	refreshNetworkIngestInfo,
 } from "./modules/network/network-ingest.ts";
+import { initIngestAlias } from "./modules/network/network-ingest-alias.ts";
 import { reconcileIngestDesiredState } from "./modules/network/network-ingest-control.ts";
 import {
 	bondDisableSimulationSelected,
@@ -900,6 +901,10 @@ armBootSignalHandler("SIGUSR1", function reconcileAddons() {
 // Reconciles the baked-in rtmp/srt gateway units to the operator's persisted
 // enable/disable choice; no-ops on a dev/emulated host and swallows all failures.
 void reconcileIngestDesiredState();
+
+// Saved ingest URLs: hand the stored list and the current client networks to
+// the image carrier, then follow interface changes. Never gates boot.
+void guardNonCritical("ingest-alias", initIngestAlias);
 
 // Bluetooth: reconcile the units to the operator's persisted preference, observe
 // BlueZ, register the pairing agent and run the one bounded boot reconnect.

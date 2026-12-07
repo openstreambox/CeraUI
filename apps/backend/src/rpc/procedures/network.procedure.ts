@@ -14,10 +14,13 @@ import {
 	netifConfigInputSchema,
 	netifConfigOutputSchema,
 	netifMessageSchema,
+	savedIngestStatusSchema,
 	setEthernetRoleInputSchema,
 	setEthernetRoleOutputSchema,
 	setIngestEnabledInputSchema,
 	setIngestEnabledOutputSchema,
+	setSavedIngestInputSchema,
+	setSavedIngestOutputSchema,
 	sharingPolicySchema,
 } from "@ceraui/rpc/schemas";
 import { os } from "@orpc/server";
@@ -27,6 +30,7 @@ import {
 } from "../../mocks/mock-service.ts";
 import { setMockNetworkIngestActive } from "../../mocks/providers/network-ingest.ts";
 import { setMockGatewayActive } from "../../mocks/providers/streaming.ts";
+import { getConfig } from "../../modules/config.ts";
 import {
 	ethernetRolePortOfSummary,
 	networkChangeSafetyEnabled,
@@ -41,6 +45,15 @@ import {
 	networkChangeSession,
 } from "../../modules/network/network-change-runtime.ts";
 import { refreshAndBroadcastNetworkIngest } from "../../modules/network/network-ingest.ts";
+import {
+	cleanSavedIngestUrls,
+	getSavedIngestStatus,
+	persistSavedIngestUrls,
+	previewSavedIngestStatus,
+	requestIngestAliasReconcile,
+	setSavedIngestUrls,
+	unusableSavedIngestUrls,
+} from "../../modules/network/network-ingest-alias.ts";
 import {
 	persistIngestDesired,
 	setIngestEnabled,
@@ -278,7 +291,55 @@ export const setNetworkIngestEnabledProcedure = authedProcedure
 			return { success: false, error: NETWORK_INGEST_UNAVAILABLE_ERROR };
 		}
 
-		return setIngestEnabled(protocol, enabled);
+		const result = await setIngestEnabled(protocol, enabled);
+		// A saved ingest URL is only served while its protocol is on.
+		void requestIngestAliasReconcile();
+		return result;
+	});
+
+/**
+ * Saved ingest URLs: what is stored and whether it is served.
+ *
+ * On a mock or emulated host there is no carrier, so the answer is what each
+ * stored URL resolves to with nothing applied.
+ */
+export const getSavedIngestProcedure = authedProcedure
+	.output(savedIngestStatusSchema)
+	.handler(async () => {
+		if (shouldUseMocks() || !(await hasCapability("network-ingest")))
+			return previewSavedIngestStatus(getConfig());
+		return getSavedIngestStatus();
+	});
+
+/**
+ * Replace the saved ingest URLs. A list with an entry that can never be served
+ * is refused as a whole.
+ *
+ * The same branch order as the ingest toggle above:
+ *   1. mocks: persist the list, spawn nothing;
+ *   2. emulated non-mock: there is no carrier, nothing is stored;
+ *   3. real device: persist, then reconcile the carrier.
+ */
+export const setSavedIngestProcedure = authedProcedure
+	.input(setSavedIngestInputSchema)
+	.output(setSavedIngestOutputSchema)
+	.handler(async ({ input }) => {
+		if (shouldUseMocks()) {
+			const urls = cleanSavedIngestUrls(input.urls);
+			const unusable = unusableSavedIngestUrls(urls);
+			if (unusable.length > 0)
+				return {
+					saved: false,
+					status: { state: "unsupported", entries: unusable, zones: [] },
+				};
+			persistSavedIngestUrls(urls);
+			return { saved: true, status: previewSavedIngestStatus(getConfig()) };
+		}
+
+		if (!(await hasCapability("network-ingest")))
+			return { saved: false, status: previewSavedIngestStatus(getConfig()) };
+
+		return setSavedIngestUrls(input.urls);
 	});
 
 export const getSharingPolicyProcedure = authedProcedure

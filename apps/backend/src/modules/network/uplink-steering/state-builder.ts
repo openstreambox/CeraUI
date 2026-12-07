@@ -63,6 +63,17 @@ export interface SteeringStateBuilderDeps {
 	) => Promise<UplinkRoutePlan>;
 }
 
+/** Whether an interface serves clients (a hotspot or a shared LAN port). */
+export function isClientZoneInterface(
+	ifname: string,
+	entry: NetworkInterface,
+): boolean {
+	return isConcurrentApIfname(ifname)
+		? getRegisteredHybridBinding(ifname) !== undefined
+		: isSharedLanPort(ifname) ||
+				(entry.error & (NETIF_ERR_HOTSPOT | NETIF_ERR_SHAREDLAN)) !== 0;
+}
+
 const defaultDeps: SteeringStateBuilderDeps = {
 	policy: () => sharingPolicyOwner.get(),
 	netifReady: hasNetifSnapshot,
@@ -76,11 +87,7 @@ const defaultDeps: SteeringStateBuilderDeps = {
 		resolveModemPhysicalIdentity(ifname).identityKey,
 	markForIdentity: stableUplinkMark,
 	isBondCandidate,
-	isClientZone: (ifname, entry) =>
-		isConcurrentApIfname(ifname)
-			? getRegisteredHybridBinding(ifname) !== undefined
-			: isSharedLanPort(ifname) ||
-				(entry.error & (NETIF_ERR_HOTSPOT | NETIF_ERR_SHAREDLAN)) !== 0,
+	isClientZone: isClientZoneInterface,
 	planRoute: (candidate) => planUplinkRoute(candidate),
 };
 
