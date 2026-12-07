@@ -1,8 +1,5 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
-import {
-	PROTOCOL_VERSION,
-	StatusSchema,
-} from "../modules/remote-control/protocol.ts";
+import { StatusSchema } from "../modules/remote-control/protocol.ts";
 import {
 	resetStatusRelay,
 	setControlChannel,
@@ -10,6 +7,7 @@ import {
 import { broadcastMsg, broadcastMsgExcept } from "../rpc/compat.ts";
 import { addClient, removeClient } from "../rpc/events.ts";
 import type { AppWebSocket } from "../rpc/types.ts";
+import { expectNoSourceStrings } from "./helpers/remote-outbound-assert.ts";
 import {
 	AUTH_KEY,
 	CID,
@@ -66,19 +64,7 @@ for (const row of collections) {
 				expect(localFrames).toHaveLength(1);
 				const seq = JSON.parse(localFrames[0] ?? "").seq;
 				expect(localFrames[0]).toBe(JSON.stringify({ [type]: payload, seq }));
-				expect(JSON.stringify(frames[0])).toBe(
-					expectedBytes(
-						{
-							v: PROTOCOL_VERSION,
-							kind: "status",
-							type,
-							cid: CID,
-							seq: 1,
-							...(payload === undefined ? {} : { payload }),
-						},
-						undefined,
-					),
-				);
+				expectNoSourceStrings(JSON.stringify(frames), payload);
 				expectNoPairingSecret(JSON.stringify(frames[0]));
 				if (
 					payload === undefined ||
@@ -133,20 +119,10 @@ for (const config of [
 			expect(frames).toHaveLength(1);
 			expect(localFrames).toHaveLength(1);
 			const seq = JSON.parse(localFrames[0] ?? "").seq;
-			expect(localFrames[0]).toBe(JSON.stringify({ config, seq }));
-			expect(JSON.stringify(frames[0])).toBe(
-				expectedBytes(
-					{
-						v: PROTOCOL_VERSION,
-						kind: "status",
-						type: "config",
-						cid: CID,
-						seq: 1,
-						...(config === undefined ? {} : { payload: config }),
-					},
-					config,
-				),
+			expect(localFrames[0]).toBe(
+				expectedBytes({ config, seq }, config, false),
 			);
+			expectNoSourceStrings(JSON.stringify(frames), config);
 			expectNoPairingSecret(JSON.stringify(frames[0]));
 			expect(JSON.stringify(config)).toBe(before);
 		});

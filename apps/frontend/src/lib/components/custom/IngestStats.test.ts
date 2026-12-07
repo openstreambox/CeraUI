@@ -110,7 +110,7 @@ describe("IngestStats — render contract (Task 21)", () => {
 		expect((wlan0 as HTMLElement).getAttribute("data-stale")).toBe("false");
 	});
 
-	it("sums NAK and weight across links in the totals footer", () => {
+	it("sums NAK across links in the totals footer, and never the sender's score", () => {
 		const { container } = render(IngestStats, {
 			props: { telemetry: TWO_LINKS },
 		});
@@ -121,11 +121,10 @@ describe("IngestStats — render contract (Task 21)", () => {
 				.querySelector('[data-testid="ingest-total-nak"]')
 				?.textContent?.trim(),
 		).toBe("7");
+		// Headroom is the sender's score; summed it only ever read 100 %.
 		expect(
-			panel
-				.querySelector('[data-testid="ingest-total-weight"]')
-				?.textContent?.trim(),
-		).toBe("100%");
+			panel.querySelector('[data-testid="ingest-total-weight"]'),
+		).toBeNull();
 	});
 
 	it("marks a stale link's row and shows a stale badge; siblings stay fresh", () => {
@@ -784,14 +783,15 @@ describe("IngestStats — session summary + export (device-local)", () => {
 			{
 				iface: "eth0",
 				uptimePercent: 100,
-				contribution: 50,
+				// The frames carry no per-link byte counters, so there is no share.
+				contribution: null,
 				nakTotal: 0,
 				avgRtt: 18,
 			},
 			{
 				iface: "wlan0",
 				uptimePercent: 50,
-				contribution: 50,
+				contribution: null,
 				nakTotal: 0,
 				avgRtt: 30,
 			},
@@ -1113,9 +1113,9 @@ describe("IngestStats — cumulative session bytes", () => {
 		expect(rendered).not.toContain("0 B");
 	});
 
-	it("leaves the existing NAK/weight TOTAL row untouched", () => {
+	it("leaves the existing NAK TOTAL row untouched", () => {
 		// The bytes figure is an over-time total and lives on its own row; the
-		// current-frame NAK/weight summary above it must be unaffected.
+		// current-frame NAK summary above it must be unaffected.
 		const { container } = render(IngestStats, {
 			props: { telemetry: withBytes(2048) },
 		});
@@ -1126,11 +1126,10 @@ describe("IngestStats — cumulative session bytes", () => {
 				.querySelector('[data-testid="ingest-total-nak"]')
 				?.textContent?.trim(),
 		).toBe("7");
+		// Headroom is the sender's score; summed it only ever read 100 %.
 		expect(
-			panel
-				.querySelector('[data-testid="ingest-total-weight"]')
-				?.textContent?.trim(),
-		).toBe("100%");
+			panel.querySelector('[data-testid="ingest-total-weight"]'),
+		).toBeNull();
 		expect(totalBytesOf(panel)).toBe("2 KB");
 	});
 
@@ -1209,5 +1208,187 @@ describe("IngestStats — cumulative session bytes", () => {
 				.querySelector('[data-testid="ingest-summary-transferred"]')
 				?.textContent?.trim(),
 		).toBe("\u2014");
+	});
+});
+
+it("renders projected bonded telemetry without duplicate row keys", async () => {
+	const { projectRemoteStatus } = await import(
+		"../../../../../backend/src/modules/remote/remote-status.ts"
+	);
+	const status = projectRemoteStatus({ linkTelemetry: TWO_LINKS }) as {
+		linkTelemetry: LinkTelemetryMessage;
+	};
+	const { container } = render(IngestStats, {
+		props: { telemetry: status.linkTelemetry },
+	});
+	expect(container.querySelectorAll('[data-testid="ingest-row"]')).toHaveLength(
+		2,
+	);
+});
+
+// A two-link run: Ethernet carries the stream; the modem is
+// registered and kept in reserve, and the sender's score for it is 96 %.
+describe("IngestStats — share, headroom and standby", () => {
+	const reserve: LinkTelemetryMessage = {
+		links: [
+			{
+				conn_id: "0",
+				iface: "eth0",
+				rtt_ms: 127,
+				nak_count: 133,
+				weight_percent: 4,
+				bitrate_bps: 2_663_000,
+				carrying: true,
+				stale: false,
+			},
+			{
+				conn_id: "1",
+				iface: "usb0",
+				rtt_ms: 162,
+				nak_count: 478,
+				weight_percent: 96,
+				bitrate_bps: 0,
+				carrying: false,
+				stale: false,
+			},
+		],
+	};
+
+	function rowOf(panel: HTMLElement, iface: string): HTMLElement {
+		const row = panel.querySelector<HTMLElement>(
+			`[data-testid="ingest-row"][data-iface="${iface}"]`,
+		);
+		expect(row, `${iface} row`).not.toBeNull();
+		return row as HTMLElement;
+	}
+
+	it("labels the score Headroom and shows the measured Share beside it", () => {
+		const { container } = render(IngestStats, {
+			props: { telemetry: reserve, isStreaming: true },
+		});
+		const panel = panelOf(container);
+		const header =
+			panel.querySelector('[data-testid="ingest-live-header"]')?.textContent ??
+			"";
+		expect(header).toContain("Share");
+		expect(header).toContain("Headroom");
+		expect(header).not.toContain("Allocation");
+		const eth = within(rowOf(panel, "eth0"));
+		const modem = within(rowOf(panel, "usb0"));
+		expect(eth.getByTestId("ingest-share").textContent?.trim()).toBe("100%");
+		expect(eth.getByTestId("ingest-weight").textContent?.trim()).toBe("4%");
+		expect(modem.getByTestId("ingest-share").textContent?.trim()).toBe("0%");
+		expect(modem.getByTestId("ingest-weight").textContent?.trim()).toBe("96%");
+		expect(
+			panel.querySelector('[data-testid="ingest-readings-info"]'),
+		).not.toBeNull();
+	});
+
+	it("calls a registered idle link Standby, not 'No stream data', and drops its trend pill", () => {
+		const { container } = render(IngestStats, {
+			props: { telemetry: reserve, isStreaming: true },
+		});
+		const panel = panelOf(container);
+		const modem = rowOf(panel, "usb0");
+		expect(within(modem).getByTestId("link-standby").textContent?.trim()).toBe(
+			"Standby",
+		);
+		expect(
+			modem.querySelector('[data-testid="link-carrying-nothing"]'),
+		).toBeNull();
+		expect(modem.querySelector('[data-testid="ingest-health"]')).toBeNull();
+		const eth = rowOf(panel, "eth0");
+		expect(eth.querySelector('[data-testid="link-standby"]')).toBeNull();
+		expect(eth.querySelector('[data-testid="ingest-health"]')).not.toBeNull();
+	});
+
+	it("keeps 'No stream data' for a link the sender does not count as connected", () => {
+		const dead: LinkTelemetryMessage = {
+			links: [
+				reserve.links[0],
+				{ ...reserve.links[1], weight_percent: 0 },
+			] as LinkTelemetryMessage["links"],
+		};
+		const { container } = render(IngestStats, {
+			props: { telemetry: dead, isStreaming: true },
+		});
+		const modem = rowOf(panelOf(container), "usb0");
+		expect(modem.querySelector('[data-testid="link-standby"]')).toBeNull();
+		expect(
+			modem.querySelector('[data-testid="link-carrying-nothing"]'),
+		).not.toBeNull();
+	});
+
+	it("shows an unknown share as a dash when the sender reports no rate", () => {
+		const noRate: LinkTelemetryMessage = {
+			links: reserve.links.map(({ bitrate_bps: _r, ...l }) => l),
+		};
+		const { container } = render(IngestStats, {
+			props: { telemetry: noRate, isStreaming: true },
+		});
+		const eth = rowOf(panelOf(container), "eth0");
+		expect(within(eth).getByTestId("ingest-share").textContent?.trim()).toBe(
+			"—",
+		);
+		expect(eth.querySelector('[data-testid="link-standby"]')).toBeNull();
+	});
+});
+
+describe("IngestStats: the session summary's share", () => {
+	function session(bytes: [number, number][]): HTMLElement {
+		const frame = (i: number): LinkTelemetryMessage => ({
+			links: [
+				{
+					conn_id: "0",
+					iface: "eth0",
+					rtt_ms: 18,
+					nak_count: 0,
+					weight_percent: 10,
+					bytes_sent_total: bytes[i]?.[0],
+					stale: false,
+				},
+				{
+					conn_id: "1",
+					iface: "wlan0",
+					rtt_ms: 30,
+					nak_count: 0,
+					weight_percent: 90,
+					bytes_sent_total: bytes[i]?.[1],
+					stale: false,
+				},
+			] as LinkTelemetryMessage["links"],
+		});
+		const { container, rerender } = render(IngestStats, {
+			props: { telemetry: frame(0), isStreaming: true, bitrateKbps: 4000 },
+		});
+		flushSync();
+		rerender({ telemetry: frame(1), isStreaming: true, bitrateKbps: 4000 });
+		flushSync();
+		rerender({
+			telemetry: { links: [] },
+			isStreaming: false,
+			bitrateKbps: 4000,
+		});
+		flushSync();
+		return panelOf(container);
+	}
+
+	function shares(panel: HTMLElement): string[] {
+		return [...panel.querySelectorAll('[data-testid="ingest-link-share"]')].map(
+			(el) => el.textContent?.trim() ?? "",
+		);
+	}
+
+	it("says each link's measured share, not the sender's score", () => {
+		const panel = session([
+			[1_000, 1_000],
+			[10_000, 2_000],
+		]);
+		expect(shares(panel)).toEqual(["90%", "10%"]);
+	});
+
+	it("says a dash, not 0%, when the counters did not cover the session", () => {
+		const panel = session([]);
+		expect(shares(panel)).toEqual(["\u2014", "\u2014"]);
 	});
 });
