@@ -788,5 +788,7 @@
 	"network.view.modemsLookingBody": "起動処理が続いています。モデムが見つかり次第、ここに表示されます。",
 	"systemLogs.events.noPreviousBoot": "ジャーナルに以前の起動はありません。",
 	"systemLogs.events.timeUnverified": "時刻は未確認",
-	"notifications.streamAutostartBusyFailed": "自動配信を開始できませんでした：開始しようとした時点でデバイスがまだ処理中でした。「ストリーム開始」を押すと配信が始まります。詳細は 設定 → システムログ を開いてください。"
+	"notifications.streamAutostartBusyFailed": "自動配信を開始できませんでした：開始しようとした時点でデバイスがまだ処理中でした。「ストリーム開始」を押すと配信が始まります。詳細は 設定 → システムログ を開いてください。",
+	"notifications.streamAutostartFailed": "自動配信を開始できませんでした。{reason}",
+	"notifications.streamAutostartFailedGeneric": "自動配信を開始できませんでした。詳細は 設定 → システムログ を開いてください。"
 }

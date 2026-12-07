@@ -34,10 +34,19 @@ import {
 } from "../modules/streaming/recovery-barrier.ts";
 import * as srtla from "../modules/streaming/srtla.ts";
 import {
+	StreamStartFailure,
+	typedStartFailure,
+} from "../modules/streaming/start-failure-taxonomy.ts";
+import * as cameraWait from "../modules/streaming/start-without-input.ts";
+import {
 	runStreamRestoration,
 	settleStreamRestoration,
 } from "../modules/streaming/stream-restoration.ts";
 import * as orchestrator from "../modules/streaming/stream-session-orchestrator.ts";
+import {
+	reportStartRetry,
+	reportStartTerminalFailure,
+} from "../modules/streaming/stream-start-retry-reporting.ts";
 import * as streaming from "../modules/streaming/streaming.ts";
 import type { EngineRuntimeState } from "../modules/streaming/streaming-backend.ts";
 import { autoStartStream } from "../modules/streaming/streamloop/autostart.ts";
@@ -54,6 +63,14 @@ const BUSY_NOTICE = {
 	duration: 0,
 	persistent: true,
 	key: "notifications.streamAutostartBusyFailed",
+};
+
+/** The notice a Start at boot leaves when its start failed. */
+const FAILED_NOTICE = {
+	type: "error",
+	duration: 0,
+	persistent: true,
+	key: "notifications.streamAutostartFailed",
 };
 
 const tick = () => new Promise<void>((done) => setImmediate(done));
@@ -109,6 +126,9 @@ function bootingBox() {
 		ownedSessionRemains: () => ownSender !== undefined,
 		awaitRecovery: awaitRecoveryBarrier,
 		recoveryPending: isRecoveryPending,
+		// What a failed start says, as on the box.
+		reportRetry: reportStartRetry,
+		reportTerminalFailure: reportStartTerminalFailure,
 	});
 	const reconcile = spyOn(
 		orchestrator,
@@ -223,6 +243,15 @@ function bootingBox() {
 			recorded.mock.calls
 				.filter(([code]) => code === "stream_autostart_failed")
 				.map(([, params]) => params),
+		/** What the notice of the Start at boot carries for the page's words. */
+		noticeParams: () =>
+			noticed.mock.calls
+				.filter(([name]) => name === "stream_autostart_failed")
+				.map(([, , , , , , , , params]) => params),
+		/** The names of every notice raised, the session's own among them. */
+		noticeNames: () => noticed.mock.calls.map(([name]) => name),
+		/** The codes of every event recorded, the session's own among them. */
+		eventCodes: () => recorded.mock.calls.map(([code]) => code),
 		/** Runs `run` in the turn the session owner hands back its next answer. */
 		whenAnswered: (run: () => void) => {
 			onAnswer = run;
@@ -794,5 +823,164 @@ describe("the Start at boot and the boot restoration's read of the engine", () =
 		expect(launches).toBe(0);
 		box.queries[1]?.resolve("idle");
 		await reconnect;
+	});
+});
+
+describe("a Start at boot whose start fails", () => {
+	let box: ReturnType<typeof bootingBox> | undefined;
+
+	afterEach(async () => {
+		await box?.dispose();
+		box = undefined;
+	});
+
+	async function booted() {
+		box = bootingBox();
+		await box.boot();
+		expect(completeRecoveryBarrier()).toBe(true);
+		return box;
+	}
+
+	test("leaves one notice that stays and one event, and no start notice beside it", async () => {
+		const box = await booted();
+		box.launch.mockResolvedValueOnce({
+			success: false,
+			phase: "start-rpc",
+			failureClass: "receiver_unreachable",
+			error: "receiver",
+		} as never);
+
+		await box.autostart();
+
+		expect(box.starts).toEqual(["failed"]);
+		// The page: the box tried by itself, and why, kept for whoever comes.
+		expect(box.notices()).toEqual([FAILED_NOTICE]);
+		expect(box.noticeParams()).toEqual([
+			{
+				phase: "start-rpc",
+				class: "receiver_unreachable",
+				retryState: "not_retriable",
+			},
+		]);
+		// The session's own notice of a failed start is not raised beside it.
+		expect(box.noticeNames()).toEqual(["stream_autostart_failed"]);
+		// The device log keeps the start's own event and gains the boot's.
+		expect(box.events()).toEqual([{ reason: "receiver_unreachable" }]);
+		expect(box.eventCodes()).toEqual([
+			"stream_start_failed",
+			"stream_autostart_failed",
+		]);
+	});
+
+	test("an invalid configuration is told as the box's own try, in the failure's words", async () => {
+		const box = await booted();
+		const validate = spyOn(streaming, "validateConfig").mockRejectedValueOnce(
+			new Error("invalid"),
+		);
+		const logged = spyOn(logger, "error").mockImplementation(() => {});
+		try {
+			await box.autostart();
+		} finally {
+			validate.mockRestore();
+			logged.mockRestore();
+		}
+
+		expect(box.starts).toEqual([]);
+		expect(box.notices().map(({ key }) => key)).toEqual([
+			"notifications.streamAutostartFailed",
+		]);
+		expect(box.noticeParams()).toEqual([
+			{ phase: "params", class: "start_invalid", retryState: "not_retriable" },
+		]);
+		expect(box.events()).toEqual([{ reason: "start_invalid" }]);
+	});
+
+	test("carries the capture cause, which names what to do", async () => {
+		const box = await booted();
+		box.launch.mockRejectedValueOnce(
+			new StreamStartFailure({
+				...typedStartFailure(
+					"boot-autostart",
+					"start-rpc",
+					"capture_source_unavailable",
+				),
+				captureCause: "no_signal",
+			}),
+		);
+
+		await box.autostart();
+
+		expect(box.notices()).toEqual([FAILED_NOTICE]);
+		expect(box.noticeParams()).toEqual([
+			{
+				phase: "start-rpc",
+				class: "capture_source_unavailable",
+				captureCause: "no_signal",
+				retryState: "not_retriable",
+			},
+		]);
+		expect(box.events()).toEqual([{ reason: "capture_source_unavailable" }]);
+	});
+
+	test("says nothing when an operator Stop comes with the failure", async () => {
+		const box = await booted();
+		box.launch.mockResolvedValueOnce({
+			success: false,
+			phase: "start-rpc",
+			failureClass: "start_invalid",
+			error: "invalid",
+		} as never);
+		box.whenAnswered(noteOperatorStopIntent);
+
+		await box.autostart();
+
+		expect(box.starts).toEqual(["failed"]);
+		// A Stop is not a failure.
+		expect(box.notices()).toEqual([]);
+		expect(box.events()).toEqual([]);
+	});
+
+	test("says nothing while the wait for the camera is open", async () => {
+		const box = await booted();
+		// The engine failed with nothing on the network input: the reconnect
+		// window waits for the camera, and speaks for itself.
+		const waits = spyOn(
+			cameraWait,
+			"startWaitsForNetworkInput",
+		).mockResolvedValue("rtmp");
+		try {
+			box.launch.mockResolvedValueOnce({
+				success: false,
+				phase: "start-rpc",
+				failureClass: "engine_internal",
+				error: "no input",
+			} as never);
+
+			await box.autostart();
+
+			expect(waits).toHaveBeenCalledTimes(1);
+			expect(box.starts).toEqual(["failed"]);
+			expect(box.noticeNames()).toEqual([]);
+			expect(box.events()).toEqual([]);
+		} finally {
+			waits.mockRestore();
+		}
+	});
+
+	test("a Start from the page that fails keeps its own notice, and leaves none of the boot's", async () => {
+		const box = await booted();
+
+		const pressed = await orchestrator.startStreamSession({
+			origin: "ui",
+			launch: async ({ attemptId }) => {
+				throw new StreamStartFailure(
+					typedStartFailure(attemptId, "start-rpc", "start_invalid"),
+				);
+			},
+		});
+
+		expect(pressed.result).toBe("failed");
+		expect(box.noticeNames()).toEqual(["stream_start_failed"]);
+		expect(box.events()).toEqual([]);
 	});
 });

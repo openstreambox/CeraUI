@@ -598,3 +598,49 @@ test("autostart refused as busy while a stream runs records nothing", async () =
 		for (const spy of spies) spy.mockRestore();
 	}
 });
+
+test("autostart whose start failed records the failure's class and leaves the notice", async () => {
+	const failed = {
+		result: "failed",
+		attemptId: "event-attempt",
+		failure: {
+			attemptId: "event-attempt",
+			phase: "start-rpc",
+			class: "receiver_unreachable",
+			retriable: false,
+		},
+	} as const;
+	const spies = [
+		spyOn(streaming, "getIsStreaming").mockReturnValue(false),
+		spyOn(srtla, "genSrtlaIpList").mockReturnValue(["192.0.2.1"]),
+		spyOn(streaming, "validateConfig").mockResolvedValue({} as never),
+		spyOn(orchestrator, "startStreamSession").mockResolvedValue(failed),
+	];
+	try {
+		await autoStartStream(1, () => true);
+		// The session is asked to keep its own start notice to itself.
+		expect(
+			spies[3]?.mock.calls.map(([request]) => [
+				request.origin,
+				request.quietTerminalFailure,
+			]),
+		).toEqual([["autostart", true]]);
+		expect(emit.mock.calls).toEqual([
+			["stream_autostart_failed", { reason: "receiver_unreachable" }],
+		]);
+		expect(notificationExists("stream_autostart_failed")).toMatchObject({
+			type: "error",
+			isPersistent: true,
+			isDismissable: true,
+			key: "notifications.streamAutostartFailed",
+			params: {
+				phase: "start-rpc",
+				class: "receiver_unreachable",
+				retryState: "not_retriable",
+			},
+		});
+	} finally {
+		notificationRemove("stream_autostart_failed");
+		for (const spy of spies) spy.mockRestore();
+	}
+});

@@ -92,6 +92,11 @@ const cases = [
 		code: "stream_autostart_failed",
 		action: "auto-busy",
 	},
+	{
+		name: "autostart failed start",
+		code: "stream_autostart_failed",
+		action: "auto-failed",
+	},
 ] as const satisfies readonly {
 	name: string;
 	code: EventCode | "all";
@@ -331,6 +336,35 @@ async function runScenario(spec: (typeof cases)[number], throwing: boolean) {
 				await observe(() => autoStartStream(1, () => true));
 				refused.mockRestore();
 				reading.mockRestore();
+				await observe(() => h.start());
+				break;
+			}
+			case "auto-failed": {
+				const links = spyOn(srtla, "genSrtlaIpList").mockReturnValue([
+					"192.0.2.1",
+				]);
+				const valid = spyOn(streaming, "validateConfig").mockResolvedValue(
+					{} as never,
+				);
+				const failed = spyOn(ownership, "startStreamSession").mockResolvedValue(
+					{
+						result: "failed",
+						attemptId: "event-attempt",
+						failure: {
+							attemptId: "event-attempt",
+							phase: "start-rpc",
+							class: "start_invalid",
+							retriable: false,
+						},
+					},
+				);
+				h.restores.push(
+					() => links.mockRestore(),
+					() => valid.mockRestore(),
+					() => failed.mockRestore(),
+				);
+				await observe(() => autoStartStream(1, () => true));
+				failed.mockRestore();
 				await observe(() => h.start());
 				break;
 			}

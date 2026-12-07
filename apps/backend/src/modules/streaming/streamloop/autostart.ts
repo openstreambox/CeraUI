@@ -148,6 +148,41 @@ function streamRunningOrStarting(): boolean {
 	);
 }
 
+/** The notice a Start at boot leaves when it ends without a stream. */
+export const AUTOSTART_FAILED_NOTICE = "stream_autostart_failed";
+
+/**
+ * A Start at boot that ends without a stream says so where it is found later:
+ * nobody is at the page when a box boots. One event in the device log, and one
+ * notice that stays until it is dismissed. The notice of a later ending takes
+ * the place of an earlier one.
+ */
+function tellAutostartFailed(ending: {
+	/** The event's reason, as the device log keeps it. */
+	readonly reason: string;
+	/** English, for a page that does not know `key`. */
+	readonly message: string;
+	readonly key: string;
+	readonly params: Record<string, unknown>;
+}): void {
+	try {
+		emitEvent("stream_autostart_failed", { reason: ending.reason });
+	} catch {
+		// Event history must not alter stream control.
+	}
+	notificationBroadcast(
+		AUTOSTART_FAILED_NOTICE,
+		"error",
+		ending.message,
+		0,
+		true,
+		true,
+		true,
+		ending.key,
+		ending.params,
+	);
+}
+
 export async function autoStartStream(
 	linkAttempt = 1,
 	current = captureOperatorStopIntent(),
@@ -240,7 +275,9 @@ export async function autoStartStream(
 			false,
 			true,
 			true,
-			"notifications.streamStartInvalidFailed",
+			// The failure's own sentence, after the words that say the box tried
+			// by itself: the key of a Start from the page does not say that.
+			"notifications.streamAutostartFailed",
 			{
 				phase: "params",
 				class: "start_invalid",
@@ -253,6 +290,10 @@ export async function autoStartStream(
 	const starting = startStreamSession({
 		origin: "autostart",
 		admissionCurrent: current,
+		// A failed Start at boot is told once, by the notice below that stays.
+		// The session's own start notice is gone in seconds and would stand
+		// beside it; its retries and its failure are still logged and recorded.
+		quietTerminalFailure: true,
 		launch: async ({ attemptId, generation }) => {
 			const srtlaAddr: string = await resolveSrtla(c.srtlaAddr);
 			// An operator Stop while the receiver was looked up: nothing is
@@ -333,32 +374,38 @@ export async function autoStartStream(
 				: {}),
 			retryState: result.failure.retriable ? "exhausted" : "not_retriable",
 		});
+		// An operator Stop that came with the failure ended the Start at boot.
+		if (current())
+			tellAutostartFailed({
+				reason: result.failure.class,
+				message:
+					"Automatic stream start failed. Open Settings → System Logs for details.",
+				key: "notifications.streamAutostartFailed",
+				params: {
+					phase: result.failure.phase,
+					class: result.failure.class,
+					...(result.failure.captureCause !== undefined
+						? { captureCause: result.failure.captureCause }
+						: {}),
+					retryState: result.failure.retriable ? "exhausted" : "not_retriable",
+				},
+			});
 		return;
 	}
 	if (result.result === "busy") {
 		logger.info("autostart aborted", { result });
-		if (current() && !streamRunningOrStarting()) {
-			try {
-				emitEvent("stream_autostart_failed", { reason: "session_busy" });
-			} catch {
-				// Event history must not alter stream control.
-			}
-			notificationBroadcast(
-				"stream_autostart_failed",
-				"error",
-				"Automatic stream start failed: the device was still busy when it tried. Press Start Stream to go live. Open Settings → System Logs for details.",
-				0,
-				true,
-				true,
-				true,
-				"notifications.streamAutostartBusyFailed",
-				{
+		if (current() && !streamRunningOrStarting())
+			tellAutostartFailed({
+				reason: "session_busy",
+				message:
+					"Automatic stream start failed: the device was still busy when it tried. Press Start Stream to go live. Open Settings → System Logs for details.",
+				key: "notifications.streamAutostartBusyFailed",
+				params: {
 					phase: "params",
 					class: "session_busy",
 					retryState: "not_retriable",
 				},
-			);
-		}
+			});
 		return;
 	}
 	if (result.result === "cancelled") {
