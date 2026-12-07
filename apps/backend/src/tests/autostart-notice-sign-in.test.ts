@@ -24,6 +24,7 @@ import {
 	AUTOSTART_FAILED_NOTICE,
 	clearAutostartFailureNotice,
 } from "../modules/streaming/streamloop/autostart-failed-notice.ts";
+import { setSshStatusDepsForTest } from "../modules/system/ssh.ts";
 import {
 	notificationBroadcast,
 	notificationExists,
@@ -43,15 +44,16 @@ type NotificationFrame = {
 };
 
 const PASSWORD = "autostart-notice-fixture";
+const SSH_USER = "fixture";
 let server: Server<SocketData>;
 let savedHash: string | undefined;
 let savedSshUser: string | undefined;
-const open = new Set<WebSocket>();
+type Page = Awaited<ReturnType<typeof connect>>;
+const pages = new Set<Page>();
 
 /** A signed-out page on the real server, recording every frame in order. */
 async function connect() {
 	const client = new WebSocket(`ws://127.0.0.1:${server.port}`);
-	open.add(client);
 	const frames: Frame[] = [];
 	const waiting: Array<{ id: string; resolve: () => void }> = [];
 	client.addEventListener("message", ({ data }) => {
@@ -59,30 +61,48 @@ async function connect() {
 		frames.push(frame);
 		for (const entry of waiting) if (entry.id === frame.id) entry.resolve();
 	});
+	const closed = Promise.withResolvers<void>();
+	client.addEventListener(
+		"close",
+		() => {
+			// No answer comes on a closed socket: nobody waits for one.
+			for (const entry of waiting) entry.resolve();
+			closed.resolve();
+		},
+		{ once: true },
+	);
 	const opened = Promise.withResolvers<void>();
 	client.addEventListener("open", () => opened.resolve(), { once: true });
 	await opened.promise;
 	function call(id: string, path: string[], input?: unknown): Promise<void> {
+		if (client.readyState !== WebSocket.OPEN) return Promise.resolve();
 		const reply = Promise.withResolvers<void>();
 		waiting.push({ id, resolve: reply.resolve });
 		client.send(JSON.stringify({ id, path, input }));
 		return reply.promise;
 	}
-	return {
+	const page = {
 		frames,
 		call,
 		/** Ends when the server answers a later request: every push is in. */
 		drain: () => call("drain", ["no", "such", "procedure"]),
+		/** The tab goes away; its sign-in stays valid. Ends when the server has let go. */
+		leave: () => {
+			client.close();
+			return closed.promise;
+		},
 	};
+	pages.add(page);
+	return page;
 }
 
-/** Signs in and returns the notification frames, in the order they came. */
-async function signIn(
+/** Signs in and returns the page with its notification frames, in the order they came. */
+async function signInPage(
 	credentials: Record<string, unknown> = {
 		password: PASSWORD,
 		persistent_token: false,
 	},
-): Promise<NotificationFrame[]> {
+) {
 	const page = await connect();
 	await page.call("login", ["auth", "login"], credentials);
 	await page.drain();
@@ -90,10 +110,17 @@ async function signIn(
 		id: "login",
 		result: { success: true },
 	});
-	return page.frames
-		.filter((frame) => "notification" in frame)
-		.map((frame) => frame.notification as NotificationFrame);
+	return {
+		notifications: page.frames
+			.filter((frame) => "notification" in frame)
+			.map((frame) => frame.notification as NotificationFrame),
+		leave: page.leave,
+	};
 }
+
+/** Signs in and returns the notification frames, in the order they came. */
+const signIn = async (credentials?: Record<string, unknown>) =>
+	(await signInPage(credentials)).notifications;
 
 /** What the frames say about the Start at boot notice, in order. */
 const aboutTheNotice = (frames: NotificationFrame[]) =>
@@ -127,10 +154,16 @@ const raise = () =>
 
 beforeAll(() => {
 	savedHash = getPasswordHash();
-	// The status snapshot reads the SSH state, which rejects on a malformed
-	// setup.ssh_user a sibling test file may have left in the shared setup object.
+	// The status snapshot reads the SSH state. It rejects on a malformed
+	// setup.ssh_user a sibling test file may have left in the shared setup
+	// object, and by default it asks this host's systemctl and /etc/shadow.
 	savedSshUser = setup.ssh_user;
-	setup.ssh_user = undefined;
+	setup.ssh_user = SSH_USER;
+	setSshStatusDepsForTest({
+		systemctlIsActive: async () => ({ stdout: "inactive\n", stderr: "" }),
+		systemctlIsEnabled: async () => ({ stdout: "disabled\n", stderr: "" }),
+		readShadow: () => `${SSH_USER}:!:19000:0:99999:7:::\n`,
+	});
 	server = Bun.serve<SocketData>({
 		port: 0,
 		hostname: "127.0.0.1",
@@ -146,6 +179,7 @@ afterAll(async () => {
 	await server.stop(true);
 	setPasswordHash(savedHash);
 	setup.ssh_user = savedSshUser;
+	setSshStatusDepsForTest({});
 });
 
 beforeEach(() => {
@@ -156,9 +190,14 @@ beforeEach(() => {
 		notificationRemove(AUTOSTART_FAILED_NOTICE);
 });
 
-afterEach(() => {
-	for (const client of open) client.close();
-	open.clear();
+afterEach(async () => {
+	// Signing out revokes the page's sign-in, so none outlives its case in this
+	// process. A page that shares one is closed by the first sign-out.
+	for (const page of pages) {
+		await page.call("logout", ["auth", "logout"]);
+		await page.leave();
+	}
+	pages.clear();
 	updateStatus(false);
 	seedStreamLifecycleState("idle");
 	if (notificationExists(AUTOSTART_FAILED_NOTICE))
@@ -223,13 +262,20 @@ describe("the Start at boot notice at sign-in", () => {
 		expect(aboutTheNotice(await signIn(credentials))).toEqual(["replayed"]);
 	});
 
-	test("a page that was away while a stream took the notice is told to drop it too", async () => {
+	test("a page that was away while a stream took the notice is told to drop it when it comes back", async () => {
+		const credentials = {
+			token: issueKioskSessionToken(),
+			persistent_token: true,
+		};
 		raise();
+		const before = await signInPage(credentials);
+		expect(aboutTheNotice(before.notifications)).toEqual(["replayed"]);
+
+		await before.leave();
 		clearAutostartFailureNotice();
 
-		const frames = await signIn();
-
-		expect(aboutTheNotice(frames)).toEqual([
+		// The same sign-in again, on a new socket.
+		expect(aboutTheNotice(await signIn(credentials))).toEqual([
 			"removed",
 			"removed for a page before typed removals",
 		]);
