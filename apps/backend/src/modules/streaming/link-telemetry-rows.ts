@@ -122,7 +122,8 @@ export interface LinkTelemetryMessage {
 	/**
 	 * Count from the fresh sender control snapshot. Absent when there is no
 	 * verdict to give: file-only or stale telemetry, a bond being reconfirmed
-	 * after a gap, or a sender that has only just started.
+	 * after a gap, or a just-started sender whose listed links have not come
+	 * up yet.
 	 */
 	active_links?: number;
 	/** Sum of every link's measured rate, bits/s; absent if any rate is unknown. */
