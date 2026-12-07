@@ -111,7 +111,11 @@ so earns View logs, when the page has no sentence for it
 (`lib/streaming/autostart-failure-notice.ts`, whose test derives the list of
 sentences from the catalog). Two failures have their sentence under another
 name: unsupported SRT encryption settings, which the device tells by the
-failure's code, and too many pending starts.
+failure's code, and too many pending starts. When the Start at boot waited for
+its camera and the wait ran out, the notice carries `wait` (`no_input`,
+`no_link`, `start_failed`) with the input's name and `resumes`, and the page
+says how the wait ended in the words of a start that did not happen
+(`notifications.startWaitExpired*`), with the window's "Keep trying".
 
 `src/tests/notification-locale.test.ts` covers both persistent surfaces,
 parameter translation, stable entries and rows across a locale switch, and

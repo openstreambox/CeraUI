@@ -24,6 +24,7 @@ import {
 	AUTOSTART_FAILED_NOTICE_KEY,
 	AUTOSTART_FAILURE_REASON_KEYS,
 	AUTOSTART_SRT_ENCRYPTION_KEY,
+	AUTOSTART_WAIT_ENDED_KEYS,
 	autostartFailureReasonKey,
 } from "./autostart-failure-notice";
 
@@ -131,6 +132,68 @@ describe("the notice of a Start at boot that failed", () => {
 		// That copy earns the View logs action.
 		expect(notificationLogKey(notice)).toBe(AUTOSTART_FAILED_GENERIC_KEY);
 		expect(LOG_POINTER_KEYS.has(notificationLogKey(notice))).toBe(true);
+	});
+
+	it.each([
+		[
+			"video that may still come",
+			{ wait: "no_input", protocol: "RTMP", resumes: true },
+			"No video arrived on the RTMP input. The stream starts when your camera or encoder sends to it.",
+		],
+		[
+			"video that no longer starts it",
+			{ wait: "no_input", protocol: "SRT" },
+			"No video arrived on the SRT input. Nothing is retrying now.",
+		],
+		[
+			"no link",
+			{ wait: "no_link" },
+			"Couldn't start the stream: no network link came back. Nothing is retrying now.",
+		],
+		[
+			"a start that failed",
+			{ wait: "start_failed" },
+			"Couldn't start the stream on the links that are up. Nothing is retrying now.",
+		],
+	])(
+		"says how the wait for the camera ran out: %s",
+		(_case, params, sentence) => {
+			const notice = failedNotice(params);
+			const key = autostartFailureReasonKey(params);
+
+			expect(key !== undefined && AUTOSTART_WAIT_ENDED_KEYS.has(key)).toBe(
+				true,
+			);
+			expect(typeof enCatalog[key as string]).toBe("string");
+			expect(resolveNotificationText(notice, m)).toBe(`${LEAD} ${sentence}`);
+			expect(resolveNotificationText(notice, m)).not.toContain("{protocol}");
+			// It says what to do itself: no pointer to the device log.
+			expect(LOG_POINTER_KEYS.has(notificationLogKey(notice))).toBe(false);
+		},
+	);
+
+	it("knows a sentence for every wait ending it names, and for no other", () => {
+		for (const key of AUTOSTART_WAIT_ENDED_KEYS)
+			expect(typeof enCatalog[key]).toBe("string");
+		expect([...AUTOSTART_WAIT_ENDED_KEYS].sort()).toEqual(
+			Object.keys(enCatalog)
+				.filter((key) => key.startsWith("notifications.startWaitExpired"))
+				.sort(),
+		);
+	});
+
+	it.each([
+		["a wait ending the page does not know", { wait: "unheard_of" }],
+		["an object's own property", { wait: "constructor" }],
+		["a missing input without its name", { wait: "no_input", resumes: true }],
+		["an input name that is no text", { wait: "no_input", protocol: 7 }],
+	])("points to the device log for %s", (_case, params) => {
+		const notice = failedNotice(params);
+		expect(autostartFailureReasonKey(params)).toBeUndefined();
+		expect(resolveNotificationText(notice, m)).toBe(
+			enCatalog[AUTOSTART_FAILED_GENERIC_KEY],
+		);
+		expect(resolveNotificationText(notice, m)).not.toContain("unheard_of");
 	});
 
 	it("never shows the machine tokens", () => {
