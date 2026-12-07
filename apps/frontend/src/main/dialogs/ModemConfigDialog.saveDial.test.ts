@@ -26,6 +26,7 @@ import {
 
 import { modemBoundMs } from "$lib/modem/async-surface";
 import {
+	ASYNC_OP_TERMINAL_LINGER_MS,
 	ASYNC_OP_TTL_MS,
 	destroyAsyncOperations,
 	getOperationPhase,
@@ -289,6 +290,76 @@ describe("a save the device answers only after its dial", () => {
 
 		expect(configure).toHaveBeenCalledTimes(1);
 		expect(screen.queryByRole("dialog")).not.toBeNull();
+	});
+
+	/**
+	 * The save's wait has run out with the settings shown stored, and the
+	 * registry has dropped the timed-out operation a few seconds later, as it
+	 * drops every finished one. The operation then reads `idle` while the call
+	 * can still be open for about a second.
+	 */
+	async function waitOutAndForget() {
+		const reply = Promise.withResolvers<unknown>();
+		configure.mockReturnValueOnce(reply.promise);
+		const { rerender } = mount(modem("connected", STORED));
+		await saveNewApn();
+		const echoed = modem("registered", SAVED);
+		publishModems({ [DEVICE_ID]: echoed });
+		await rerender({ modem: echoed });
+		const waitOver = Date.now() + SAVE_WAIT_MS + 1;
+		sweepOperations(waitOver);
+		await tick();
+		sweepOperations(waitOver + ASYNC_OP_TERMINAL_LINGER_MS + 1);
+		await tick();
+		expect(getOperationPhase(`modem-config:${DEVICE_ID}`)).toBe("idle");
+		return reply;
+	}
+
+	it("still waits once the registry has forgotten the save, and shows a dial that failed", async () => {
+		const reply = await waitOutAndForget();
+
+		expect(screen.queryByRole("dialog")).not.toBeNull();
+		expect(screen.queryByTestId("modem-save-unconfirmed")).toBeNull();
+
+		reply.resolve({
+			success: true,
+			applied: APPLIED,
+			reconnected: false,
+			disconnected: true,
+		});
+		await waitFor(() => expect(band()).not.toBeNull());
+		expect(screen.queryByRole("dialog")).not.toBeNull();
+	});
+
+	it("sends no second save once the registry has forgotten the first, and shows its refusal", async () => {
+		// A second save here took the answer of the first away: the dialog
+		// only listens to its newest save.
+		const reply = await waitOutAndForget();
+
+		await fireEvent.click(saveButton());
+		await tick();
+		expect(configure).toHaveBeenCalledTimes(1);
+
+		reply.resolve({ success: false, error: "write_failed" });
+		await waitFor(() =>
+			expect(screen.queryByTestId("modem-save-refused")).not.toBeNull(),
+		);
+	});
+
+	it("closes on a success answered once the registry has forgotten the save", async () => {
+		const reply = await waitOutAndForget();
+
+		reply.resolve({ success: true, applied: APPLIED, reconnected: true });
+
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+	});
+
+	it("closes when the call fails once the registry has forgotten the save", async () => {
+		const reply = await waitOutAndForget();
+
+		reply.reject(new Error("timeout"));
+
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 	});
 
 	it("still waits for the answer after the 15 s other writes get", async () => {

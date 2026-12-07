@@ -616,12 +616,16 @@ let saveReplied = $state(false);
 let saveCallOpen = $state(false);
 // The wait is over, the device has shown the settings stored, and its answer
 // is still out. That answer can be a refusal or a dial that failed, so the
-// dialog stays open and busy until the call has ended.
-const saveAnswerOutstanding = $derived(
-	saveCallOpen &&
-		saveExpected !== undefined &&
-		getOperationPhase(configKey) === 'timed_out',
-);
+// dialog stays open and busy until the call has ended. `idle` is the same
+// save a few seconds on: the registry drops a timed-out operation like every
+// finished one, while the call can still be open. With the echo baseline held
+// and the call open, nothing else reads `idle` for longer than it takes the
+// operation to begin.
+const saveAnswerOutstanding = $derived.by(() => {
+	if (!saveCallOpen || saveExpected === undefined) return false;
+	const phase = getOperationPhase(configKey);
+	return phase === 'timed_out' || phase === 'idle';
+});
 
 // Confirm a configure once a broadcast `modem` echo proves the device stored
 // what we sent (configure-echo predicate). A `connecting → connected` cycle on
@@ -645,9 +649,11 @@ $effect(() => {
 	// while the call is open. Closing here lost an answer that came a moment
 	// later, and that answer is the one that says the modem did not connect.
 	// The call always ends, and `handleSave` takes a refusal or a failed dial
-	// before this runs again.
-	if (phase === 'timed_out' && echoed) {
-		if (saveCallOpen) return;
+	// before this runs again. `idle` is the same wait, over for long enough
+	// that the registry has dropped the operation: the dialog still waits for
+	// the call, and closes on an answer that the save worked.
+	if ((phase === 'timed_out' || phase === 'idle') && echoed && saveCallOpen) return;
+	if ((phase === 'timed_out' || (phase === 'idle' && saveReplied)) && echoed) {
 		saveExpected = undefined;
 		open = false;
 		return;
