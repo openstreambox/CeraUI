@@ -710,23 +710,27 @@ describe("the Start at boot and the boot restoration's read of the engine", () =
 		box.queries[1]?.resolve("idle");
 		await tick();
 		await tick();
-		expect(box.session.snapshot().state).toBe("starting");
+		try {
+			expect(box.session.snapshot().state).toBe("starting");
 
-		const timers = box.holdTimers();
-		const boot = box.autostart();
-		await tick();
-		expect(timers.map(({ delay }) => delay)).toEqual([RESTORATION_BOUND_MS]);
-		timers[0]?.fn();
-		await boot;
+			const timers = box.holdTimers();
+			const boot = box.autostart();
+			await tick();
+			expect(timers.map(({ delay }) => delay)).toEqual([RESTORATION_BOUND_MS]);
+			timers[0]?.fn();
+			await boot;
 
-		// The session is the run's: its stream is on its way.
-		expect(box.starts).toEqual(["busy"]);
-		expect(box.launch).not.toHaveBeenCalled();
-		expect(box.session.snapshot().state).toBe("starting");
-		expect(box.notices()).toEqual([]);
-		expect(box.events()).toEqual([]);
-
-		launching.resolve();
+			// The session is the run's: its stream is on its way.
+			expect(box.starts).toEqual(["busy"]);
+			expect(box.launch).not.toHaveBeenCalled();
+			expect(box.session.snapshot().state).toBe("starting");
+			expect(box.notices()).toEqual([]);
+			expect(box.events()).toEqual([]);
+		} finally {
+			// The teardown waits for the run: a case that failed above must not
+			// leave its launch open, or the stand-ins outlive the case.
+			launching.resolve();
+		}
 		expect(await restoring).toMatchObject({ result: "recovered" });
 		expect(box.starts).toEqual(["busy", "started"]);
 	});

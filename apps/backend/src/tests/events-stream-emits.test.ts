@@ -673,6 +673,40 @@ test("autostart whose start failed records the failure's class and leaves the no
 	}
 });
 
+// The ending is known after the camera check, which reads the journal. A
+// Start from the page or a remote controller can bring the stream up before.
+test("autostart whose start failed records it and leaves no notice when a stream runs by then", async () => {
+	let live = false;
+	const spies = [
+		spyOn(streaming, "getIsStreaming").mockImplementation(() => live),
+		spyOn(srtla, "genSrtlaIpList").mockReturnValue(["192.0.2.1"]),
+		spyOn(streaming, "validateConfig").mockResolvedValue({} as never),
+		spyOn(orchestrator, "startStreamSession").mockImplementation(async () => {
+			live = true;
+			return {
+				result: "failed",
+				attemptId: "event-attempt",
+				failure: {
+					attemptId: "event-attempt",
+					phase: "start-rpc",
+					class: "receiver_unreachable",
+					retriable: false,
+				},
+			};
+		}),
+	];
+	try {
+		await autoStartStream(1, () => true);
+		expect(emit.mock.calls).toEqual([
+			["stream_autostart_failed", { reason: "receiver_unreachable" }],
+		]);
+		expect(notificationExists("stream_autostart_failed")).toBeUndefined();
+	} finally {
+		notificationRemove("stream_autostart_failed");
+		for (const spy of spies) spy.mockRestore();
+	}
+});
+
 /** The notice a Start at boot left, and one of another kind beside it. */
 function standingNotices() {
 	notificationBroadcast(
@@ -702,18 +736,16 @@ test.each(STREAM_LAUNCH_ORIGINS)(
 		const owed = spyOn(srtla, "reloadOwedAtLaunchCommit").mockResolvedValue(
 			false as never,
 		);
+		const status = spyOn(streaming, "updateStatus").mockReturnValue(true);
 		const clear = standingNotices();
 		try {
 			const h = session({
-				...(streamSessionProductionDeps.onStreamCommitted === undefined
-					? {}
-					: {
-							onStreamCommitted: streamSessionProductionDeps.onStreamCommitted,
-						}),
+				setStreamingStatus: streamSessionProductionDeps.setStreamingStatus,
 			});
 			expect(await h.start({ origin, launch: async () => {} })).toMatchObject({
 				result: "started",
 			});
+			expect(status.mock.calls).toEqual([[true]]);
 
 			expect(
 				await settled(
@@ -724,21 +756,64 @@ test.each(STREAM_LAUNCH_ORIGINS)(
 			expect(notificationExists("events_test_other")).toBeDefined();
 		} finally {
 			clear();
+			status.mockRestore();
 			owed.mockRestore();
 		}
 	},
 );
 
+// The Start at boot was refused while the engine was still being read, and
+// the read then found the stream running: no Start commits, the box is live.
+test("a stream a read of the engine adopted takes the notice of a failed automatic start away", async () => {
+	const status = spyOn(streaming, "updateStatus").mockReturnValue(true);
+	const clear = standingNotices();
+	try {
+		const h = session({
+			setStreamingStatus: streamSessionProductionDeps.setStreamingStatus,
+			queryRuntime: async () => "streaming",
+		});
+		expect(await h.reconcile()).toBe("streaming");
+		expect(status.mock.calls).toEqual([[true]]);
+
+		expect(
+			await settled(
+				() => notificationExists("stream_autostart_failed") === undefined,
+			),
+		).toBe(true);
+		expect(notificationExists("events_test_other")).toBeDefined();
+	} finally {
+		clear();
+		status.mockRestore();
+	}
+});
+
+test("a read of the engine that finds no stream leaves the notice of a failed automatic start standing", async () => {
+	const status = spyOn(streaming, "updateStatus").mockReturnValue(true);
+	const clear = standingNotices();
+	try {
+		const h = session({
+			setStreamingStatus: streamSessionProductionDeps.setStreamingStatus,
+			queryRuntime: async () => "idle",
+		});
+		expect(await h.reconcile()).toBe("idle");
+
+		await settled(() => false);
+		expect(notificationExists("stream_autostart_failed")).toBeDefined();
+	} finally {
+		clear();
+		status.mockRestore();
+	}
+});
+
 test("a start that fails leaves the notice of a failed automatic start standing", async () => {
 	const owed = spyOn(srtla, "reloadOwedAtLaunchCommit").mockResolvedValue(
 		false as never,
 	);
+	const status = spyOn(streaming, "updateStatus").mockReturnValue(true);
 	const clear = standingNotices();
 	try {
 		const h = session({
-			...(streamSessionProductionDeps.onStreamCommitted === undefined
-				? {}
-				: { onStreamCommitted: streamSessionProductionDeps.onStreamCommitted }),
+			setStreamingStatus: streamSessionProductionDeps.setStreamingStatus,
 			reportTerminalFailure: () => {},
 		});
 		expect(
@@ -754,6 +829,7 @@ test("a start that fails leaves the notice of a failed automatic start standing"
 		expect(notificationExists("stream_autostart_failed")).toBeDefined();
 	} finally {
 		clear();
+		status.mockRestore();
 		owed.mockRestore();
 	}
 });

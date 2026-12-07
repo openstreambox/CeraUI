@@ -77,7 +77,20 @@ let streamStartedAt: number | undefined;
 export const streamSessionProductionDeps: StreamSessionOrchestratorDeps = {
 	initialLiveness: encoderOtaStreamLiveness,
 	createAttemptId: newAttemptId,
-	setStreamingStatus: updateStatus,
+	setStreamingStatus: (streaming) => {
+		updateStatus(streaming);
+		// Every commit to streaming comes through here, a launch of any origin
+		// and a stream a read of the engine adopted alike. "The automatic start
+		// failed" is out of date either way: the box has its stream now.
+		if (streaming)
+			void import("./streamloop/autostart.ts")
+				.then(({ clearAutostartFailureNotice }) =>
+					clearAutostartFailureNotice(),
+				)
+				.catch((error) =>
+					logger.warn("automatic start notice cleanup failed", { error }),
+				);
+	},
 	getStreamingStatus: getIsStreaming,
 	stopRuntime: async (generation, confirmUnknown, request, deadline) => {
 		await stopGeneration(generation, confirmUnknown, request, deadline);
@@ -180,12 +193,6 @@ export const streamSessionProductionDeps: StreamSessionOrchestratorDeps = {
 			.then(({ clearRestartFailureNotice }) => clearRestartFailureNotice())
 			.catch((error) =>
 				logger.warn("restart failure notice cleanup failed", { error }),
-			);
-		// So is "the automatic start failed": the box has its stream now.
-		void import("./streamloop/autostart.ts")
-			.then(({ clearAutostartFailureNotice }) => clearAutostartFailureNotice())
-			.catch((error) =>
-				logger.warn("automatic start notice cleanup failed", { error }),
 			);
 		void import("./stream-reconnect-wiring.ts")
 			.then(({ noteStreamCommittedForReconnect }) => {

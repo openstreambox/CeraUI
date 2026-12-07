@@ -109,7 +109,9 @@ export async function autostartWaitsForInput(
 	current: () => boolean = () => true,
 ): Promise<"rtmp" | "srt" | undefined> {
 	if (!current()) return undefined;
-	const input = await waits(result, {}, current);
+	// The Start at boot raised no start notice of its own (it is quiet), so
+	// the wait has none to take back: one that stands is another Start's.
+	const input = await waits(result, { removeNotice: () => undefined }, current);
 	if (input !== undefined)
 		logger.info("autostart waits for the network input", { input });
 	return input;
@@ -158,8 +160,13 @@ export const AUTOSTART_FAILED_NOTICE = "stream_autostart_failed";
 /**
  * A Start at boot that ends without a stream says so where it is found later:
  * nobody is at the page when a box boots. One event in the device log, and one
- * notice that stays until a stream starts or it is dismissed. The notice of a
+ * notice that stays until a stream runs or it is dismissed. The notice of a
  * later ending takes the place of an earlier one.
+ *
+ * The ending is known after waits (the camera check reads the journal), and
+ * another Start may have brought the stream up by then. The event still says
+ * what happened; the notice would tell a streaming box to start, so it is
+ * left out.
  */
 function tellAutostartFailed(ending: {
 	/** The event's reason, as the device log keeps it. */
@@ -174,6 +181,7 @@ function tellAutostartFailed(ending: {
 	} catch {
 		// Event history must not alter stream control.
 	}
+	if (getIsStreaming()) return;
 	notificationBroadcast(
 		AUTOSTART_FAILED_NOTICE,
 		"error",
