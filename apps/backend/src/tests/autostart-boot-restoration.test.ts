@@ -70,6 +70,8 @@ function bootingBox() {
 	const starts: string[] = [];
 	// What the box began and has to see through before it is taken apart.
 	const work: Promise<unknown>[] = [];
+	// The stop of a sender the box still runs while its engine is idle.
+	let ownSender: PromiseWithResolvers<void> | undefined;
 	let live = false;
 	let disposed = false;
 	let restoreTimers: (() => void) | undefined;
@@ -85,7 +87,11 @@ function bootingBox() {
 			if (disposed) query.resolve("idle");
 			return query.promise;
 		},
-		stopRuntime: async () => {},
+		stopRuntime: async () => {
+			await ownSender?.promise;
+			ownSender = undefined;
+		},
+		ownedSessionRemains: () => ownSender !== undefined,
 		awaitRecovery: awaitRecoveryBarrier,
 		recoveryPending: isRecoveryPending,
 	});
@@ -167,6 +173,14 @@ function bootingBox() {
 		autostart: () => begun(autoStartStream(1, bootIntent)),
 		/** What the device logged as a warning, by message. */
 		warnings: () => warned.mock.calls.map(([message]) => message),
+		/**
+		 * The box still runs a sender of its own, and stopping it takes until
+		 * the case says so.
+		 */
+		ownSenderRemains: () => {
+			ownSender = Promise.withResolvers<void>();
+			return ownSender;
+		},
 		/** `void runStreamRestoration()`, with every default but the marker's files. */
 		restoration: () =>
 			begun(runStreamRestoration({ marker, publish: () => {} })),
@@ -231,6 +245,7 @@ function bootingBox() {
 				disposed = true;
 				restoreTimers?.();
 				resetRecoveryBarrier();
+				ownSender?.resolve();
 				for (const query of queries) query.resolve("idle");
 				await Promise.all(work);
 				await settleStreamRestoration();
@@ -382,7 +397,13 @@ describe("the Start at boot and the boot restoration's read of the engine", () =
 				launches++;
 			},
 		});
+		let answered = false;
+		void asked.then(() => {
+			answered = true;
+		});
 		await tick();
+		// Not refused on sight: it is held until the read has an answer.
+		expect(answered).toBe(false);
 
 		box.queries[1]?.resolve("streaming");
 		await reconnect;
@@ -390,6 +411,29 @@ describe("the Start at boot and the boot restoration's read of the engine", () =
 		expect((await asked).result).toBe("busy");
 		expect(launches).toBe(0);
 		expect(box.session.snapshot().state).toBe("streaming");
+	});
+
+	test("a read that has to stop the box's own sender holds the Start at boot until that has settled", async () => {
+		const box = await booted();
+		const sender = box.ownSenderRemains();
+		expect(completeRecoveryBarrier()).toBe(true);
+		const reconnect = box.read();
+		await tick();
+		const boot = box.autostart();
+		await tick();
+
+		// The engine is idle, and the read goes on to stop what the box runs.
+		box.queries[1]?.resolve("idle");
+		await tick();
+		expect(box.session.snapshot().state).toBe("reconciling");
+		expect(box.starts).toEqual([]);
+
+		sender.resolve();
+		expect(await reconnect).toBe("idle");
+		await boot;
+
+		expect(box.starts).toEqual(["started"]);
+		expect(box.launch).toHaveBeenCalledTimes(1);
 	});
 
 	test("a stream the restoration brings back is its launch alone, and is not refused", async () => {

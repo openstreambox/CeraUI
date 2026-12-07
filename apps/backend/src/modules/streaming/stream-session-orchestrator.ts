@@ -474,6 +474,8 @@ export function createStreamSessionOrchestrator(
 	let active: ActiveAttempt | undefined;
 	let reconciliationEpoch = 0;
 	let runtimeObservations = 0;
+	/** Retirements of the box's own session that hold it at `reconciling`. */
+	let ownedRetirements = 0;
 	/** Starts at boot waiting for a read of the engine to end. */
 	const readEnded = new Set<() => void>();
 	let currentObservation: (() => boolean) | undefined;
@@ -634,11 +636,17 @@ export function createStreamSessionOrchestrator(
 		failure: typedStartFailure(attemptId, "params", failureClass, code),
 	});
 
-	// A read that still holds the session at `reconciling`. One that was
+	// A read that still holds the session at `reconciling`, up to the end of
+	// the cleanup of the box's own session that it may lead to. One that was
 	// superseded and whose engine query is still open does not count once the
 	// state has moved on.
 	const engineReadUnderWay = (): boolean =>
-		runtimeObservations > 0 && ownership.state === "reconciling";
+		(runtimeObservations > 0 || ownedRetirements > 0) &&
+		ownership.state === "reconciling";
+	const wakeReadWaiters = (): void => {
+		for (const wake of readEnded) wake();
+		readEnded.clear();
+	};
 	/** Whether the read under way ended before `waitMs` had passed. */
 	const engineReadEndedWithin = async (waitMs: number): Promise<boolean> => {
 		let elapsed = false;
@@ -1163,6 +1171,7 @@ export function createStreamSessionOrchestrator(
 		// On an authority peer the retirement goes through release settlement:
 		// passive once the engine is vacant, a targeted Stop for a lost session.
 		const facts = admitStop(undefined);
+		ownedRetirements++;
 		try {
 			await stopWithinDeadline(active?.generation ?? ownership.generation, {
 				request: { facts, observeOnly },
@@ -1172,6 +1181,11 @@ export function createStreamSessionOrchestrator(
 				reason: error instanceof Error ? error.message : "stop_failed",
 			});
 			return ownership.state;
+		} finally {
+			ownedRetirements--;
+			// A Start at boot that waited through this continues once the lines
+			// below have committed how it ended.
+			wakeReadWaiters();
 		}
 		if (
 			!ownership.launchPending &&
@@ -1627,9 +1641,9 @@ export function createStreamSessionOrchestrator(
 			if (currentObservation === ownsObservation)
 				currentObservation = undefined;
 			// Woken here, a waiting Start at boot continues after the lines
-			// below have committed what this read found.
-			for (const wake of readEnded) wake();
-			readEnded.clear();
+			// below have committed what this read found, or goes on waiting
+			// when they retire the box's own session first.
+			wakeReadWaiters();
 		}
 		if (superseded()) return ownership.state;
 		// A confirmed idle engine has no lost session left to Stop.

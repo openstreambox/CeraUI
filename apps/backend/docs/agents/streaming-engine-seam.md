@@ -40,9 +40,11 @@ autostart begins (the boot's run) goes first: autostart waits for it for at most
 not started again and the run's launch is not refused as busy. A run that an
 engine reconnect starts later is not waited for. At admission this origin also
 waits for a read of the engine that holds the session at `reconciling`, for at
-most `RECONCILE_WAIT_MS` (10 s). When a wait ends, at its limit or before, the
-Start is judged on the state it finds then: an idle session starts, and a
-session still unconfirmed or a stream the read adopted refuses it as busy. A
+most `RECONCILE_WAIT_MS` (10 s). The wait lasts through the stop of the box's
+own sender that such a read may lead to. When a wait ends, at its limit or
+before, the Start is judged on the state it finds then: an idle session goes on
+to the checks every Start passes, and a session still unconfirmed or a stream
+the read adopted refuses it as busy. A
 wait that ends at its limit logs a warning, and an operator Stop during either
 cancels the Start. Any other origin that meets a read under way is refused as
 busy, as before (`tests/autostart-boot-restoration.test.ts`).
