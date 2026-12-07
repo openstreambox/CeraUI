@@ -1,5 +1,5 @@
 /**
- * Compiles `messages/<locale>.json` into the Paraglide runtime at `src/paraglide`.
+ * Compiles the merged locale catalogs into the Paraglide runtime at `src/paraglide`.
  *
  * A COMMITTED script rather than an `npx`/`bunx` invocation: CeraUI is Bun-only
  * and an ad-hoc package runner is banned by the workspace guardrails. It is also
@@ -19,19 +19,26 @@
  */
 
 import { compile } from "@inlang/paraglide-js";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 
-const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
+import { PACKAGE_ROOT } from "./catalog-overlay.js";
+import { SOURCE_PARAGLIDE_PROJECT, stageCatalogs } from "./stage-catalogs.js";
 
-export const PARAGLIDE_OUTDIR = join(packageRoot, "src", "paraglide");
+export const PARAGLIDE_OUTDIR = join(PACKAGE_ROOT, "src", "paraglide");
 
 export async function compileMessages(): Promise<void> {
+	const project = stageCatalogs();
 	await compile({
-		project: join(packageRoot, "project.inlang"),
+		project,
 		outdir: PARAGLIDE_OUTDIR,
 		outputStructure: "message-modules",
 	});
+
+	// The compiler documents its input path. Point readers to the source they can edit.
+	const readme = join(PARAGLIDE_OUTDIR, "README.md");
+	const generated = await readFile(readme, "utf8");
+	await writeFile(readme, generated.replaceAll(project, SOURCE_PARAGLIDE_PROJECT));
 }
 
 if (import.meta.main) {
