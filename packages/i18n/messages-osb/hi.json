@@ -801,7 +801,7 @@
 	"live.startWaitExpiredNoLink": "स्ट्रीम शुरू नहीं हो सकी: कोई नेटवर्क लिंक वापस नहीं आया।",
 	"live.startWaitExpiredStartFailed": "चालू लिंक पर स्ट्रीम शुरू नहीं हो सकी।",
 	"live.startWaitExpiredNoInput": "{protocol} इनपुट पर कोई वीडियो नहीं आया।",
-	"live.startWaitExpiredBody": "अब कोई कोशिश नहीं हो रही। कोशिश जारी रखें अभी कोशिश करता है; रोकें शुरुआत रद्द करता है।",
+	"live.startWaitExpiredBody": "अब कोई कोशिश नहीं हो रही। कोशिश जारी रखें फिर से कोशिश करता है; रोकें शुरुआत रद्द करता है।",
 	"live.startWaitExpiredNoInputBody": "आपका कैमरा या एनकोडर भेजेगा तो स्ट्रीम शुरू होगी। कोशिश जारी रखें अभी कोशिश करता है; रोकें शुरुआत रद्द करता है।",
 	"live.startWaitExpiredNoInputEndedBody": "अब कोई कोशिश नहीं हो रही। कोशिश जारी रखें फिर से वीडियो का इंतज़ार करता है; रोकें शुरुआत रद्द करता है।",
 	"hud.startWait": "वीडियो का इंतज़ार",

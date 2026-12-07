@@ -801,7 +801,7 @@
 	"live.startWaitExpiredNoLink": "تعذّر بدء البث: لم يعد أي رابط شبكة.",
 	"live.startWaitExpiredStartFailed": "تعذّر بدء البث على الروابط المتاحة.",
 	"live.startWaitExpiredNoInput": "لم يصل أي فيديو إلى مدخل {protocol}.",
-	"live.startWaitExpiredBody": "لا توجد محاولات الآن. «واصل المحاولة» يحاول الآن، و«إيقاف» يلغي البدء.",
+	"live.startWaitExpiredBody": "لا توجد محاولات الآن. «واصل المحاولة» يحاول من جديد، و«إيقاف» يلغي البدء.",
 	"live.startWaitExpiredNoInputBody": "يبدأ البث عندما ترسل الكاميرا أو المُرمِّز إليه. «واصل المحاولة» يحاول الآن، و«إيقاف» يلغي البدء.",
 	"live.startWaitExpiredNoInputEndedBody": "لا توجد محاولات الآن. «واصل المحاولة» ينتظر الفيديو من جديد، و«إيقاف» يلغي البدء.",
 	"hud.startWait": "بانتظار الفيديو",

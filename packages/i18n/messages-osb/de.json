@@ -801,7 +801,7 @@
 	"live.startWaitExpiredNoLink": "Stream nicht gestartet: Keine Netzwerkverbindung kam zurück.",
 	"live.startWaitExpiredStartFailed": "Stream nicht gestartet: Über die aktiven Verbindungen startete er nicht.",
 	"live.startWaitExpiredNoInput": "Am {protocol}-Eingang kam kein Video an.",
-	"live.startWaitExpiredBody": "Es wird nicht mehr versucht. Weiter versuchen versucht es jetzt; Stopp bricht den Start ab.",
+	"live.startWaitExpiredBody": "Es wird nicht mehr versucht. Weiter versuchen versucht es erneut; Stopp bricht den Start ab.",
 	"live.startWaitExpiredNoInputBody": "Der Stream startet, sobald Kamera oder Encoder dorthin senden. Weiter versuchen versucht es jetzt; Stopp bricht den Start ab.",
 	"live.startWaitExpiredNoInputEndedBody": "Es wird nicht mehr versucht. Weiter versuchen wartet erneut auf das Video; Stopp bricht den Start ab.",
 	"hud.startWait": "Wartet auf Video",

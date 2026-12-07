@@ -801,7 +801,7 @@
 	"live.startWaitExpiredNoLink": "스트림을 시작하지 못했습니다: 네트워크 링크가 돌아오지 않았습니다.",
 	"live.startWaitExpiredStartFailed": "연결된 링크로 스트림을 시작하지 못했습니다.",
 	"live.startWaitExpiredNoInput": "{protocol} 입력으로 영상이 들어오지 않았습니다.",
-	"live.startWaitExpiredBody": "지금은 재시도하지 않습니다. 계속 시도를 누르면 지금 시도하고, 중지를 누르면 시작이 취소됩니다.",
+	"live.startWaitExpiredBody": "지금은 재시도하지 않습니다. 계속 시도를 누르면 다시 시도하고, 중지를 누르면 시작이 취소됩니다.",
 	"live.startWaitExpiredNoInputBody": "카메라나 인코더가 보내면 스트림이 시작됩니다. 계속 시도를 누르면 지금 시도하고, 중지를 누르면 시작이 취소됩니다.",
 	"live.startWaitExpiredNoInputEndedBody": "지금은 재시도하지 않습니다. 계속 시도를 누르면 다시 영상을 기다리고, 중지를 누르면 시작이 취소됩니다.",
 	"hud.startWait": "영상 대기 중",

@@ -801,7 +801,7 @@
 	"live.startWaitExpiredNoLink": "无法开始直播：没有网络链路恢复。",
 	"live.startWaitExpiredStartFailed": "无法在可用的链路上开始直播。",
 	"live.startWaitExpiredNoInput": "{protocol} 输入没有收到视频。",
-	"live.startWaitExpiredBody": "现在已停止重试。“继续尝试”会立即重试；“停止”会取消开始。",
+	"live.startWaitExpiredBody": "现在已停止重试。“继续尝试”会再次尝试；“停止”会取消开始。",
 	"live.startWaitExpiredNoInputBody": "相机或编码器发送后，直播就会开始。“继续尝试”会立即重试；“停止”会取消开始。",
 	"live.startWaitExpiredNoInputEndedBody": "现在已停止重试。“继续尝试”会再次等待视频；“停止”会取消开始。",
 	"hud.startWait": "正在等待视频",

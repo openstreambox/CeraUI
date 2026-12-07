@@ -801,7 +801,7 @@
 	"live.startWaitExpiredNoLink": "Démarrage impossible : aucun lien réseau n'est revenu.",
 	"live.startWaitExpiredStartFailed": "Démarrage impossible : la diffusion n'a pas démarré sur les liens actifs.",
 	"live.startWaitExpiredNoInput": "Aucune vidéo n'est arrivée sur l'entrée {protocol}.",
-	"live.startWaitExpiredBody": "Plus aucune tentative en cours. Continuer d'essayer réessaie maintenant ; Arrêter annule le démarrage.",
+	"live.startWaitExpiredBody": "Plus aucune tentative en cours. Continuer d'essayer réessaie ; Arrêter annule le démarrage.",
 	"live.startWaitExpiredNoInputBody": "La diffusion démarre quand votre caméra ou votre encodeur y envoie de la vidéo. Continuer d'essayer réessaie maintenant ; Arrêter annule le démarrage.",
 	"live.startWaitExpiredNoInputEndedBody": "Plus aucune tentative en cours. Continuer d'essayer attend de nouveau la vidéo ; Arrêter annule le démarrage.",
 	"hud.startWait": "En attente de vidéo",

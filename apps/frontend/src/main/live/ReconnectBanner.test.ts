@@ -121,13 +121,13 @@ describe("the band after a first start's wait ran out", () => {
 			"no link",
 			{ reason: "no_link" },
 			"Couldn't start the stream: no network link came back.",
-			"Nothing is retrying now. Keep trying tries now; Stop cancels the start.",
+			"Nothing is retrying now. Keep trying tries again; Stop cancels the start.",
 		],
 		[
 			"a start that failed",
 			{ reason: "start_failed" },
 			"Couldn't start the stream on the links that are up.",
-			"Nothing is retrying now. Keep trying tries now; Stop cancels the start.",
+			"Nothing is retrying now. Keep trying tries again; Stop cancels the start.",
 		],
 	] as const)("names %s", (_case, end, title, body) => {
 		const { text, left, keepTrying } = band({

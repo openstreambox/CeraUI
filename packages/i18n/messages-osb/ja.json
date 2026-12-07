@@ -801,7 +801,7 @@
 	"live.startWaitExpiredNoLink": "配信を開始できませんでした：ネットワーク回線が戻りませんでした。",
 	"live.startWaitExpiredStartFailed": "使える回線で配信を開始できませんでした。",
 	"live.startWaitExpiredNoInput": "{protocol}入力に映像が届きませんでした。",
-	"live.startWaitExpiredBody": "現在は再試行していません。「再試行を続ける」で今すぐ試し、「停止」で開始を取り消します。",
+	"live.startWaitExpiredBody": "現在は再試行していません。「再試行を続ける」で再び試し、「停止」で開始を取り消します。",
 	"live.startWaitExpiredNoInputBody": "カメラまたはエンコーダーが送信すると配信が始まります。「再試行を続ける」で今すぐ試し、「停止」で開始を取り消します。",
 	"live.startWaitExpiredNoInputEndedBody": "現在は再試行していません。「再試行を続ける」で再び映像を待ち、「停止」で開始を取り消します。",
 	"hud.startWait": "映像を待機中",
