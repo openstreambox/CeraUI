@@ -118,8 +118,8 @@ At boot, on every network interface change (a hotspot coming up, going down or
 changing its address moves a client network), when the list is set and when an
 ingest protocol is switched on or off. Passes never overlap; a request during a
 pass schedules exactly one more. The unit is started only when there is
-something to serve, reloaded only when the file changed, and stopped (file
-removed first) when nothing is left.
+something to serve, reloaded when the file changed (and once after a backend
+start, see below), and stopped (file removed first) when nothing is left.
 
 A step that fails withdraws: the file is removed and the unit stopped, and the
 state is `failed`. A unit whose reload failed is still listed as active by
@@ -128,6 +128,12 @@ withdraw itself fails and leaves the file and the unit in place: until a pass
 has succeeded again, a unit listed as active is restarted, so it applies the
 file again even when nothing changed. A pass that throws before it could plan
 anything also ends in `failed`, never in the state an earlier pass reached.
+
+That memory lives in the backend process, and the file and an active unit can
+outlive it. So the first pass after a backend start that finds the unit active
+reloads it even when the file is unchanged, and reports the alias as served
+only after that reload succeeded. A reload applies the file again and leaves a
+running publish alone.
 
 ## Limits
 

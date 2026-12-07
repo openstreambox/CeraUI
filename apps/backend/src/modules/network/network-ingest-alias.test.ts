@@ -615,6 +615,41 @@ describe("applyIngestAlias", () => {
 		expect(f.systemctl).toHaveLength(before + 1);
 	});
 
+	test("a carrier a fresh process finds active is reloaded before it is reported as served", async () => {
+		// The backend restarted. The file and the active unit are from before,
+		// and whether that pass confirmed them is not known here.
+		const conf =
+			"zone wlan0 10.42.0.1\nendpoint rtmp 172.20.10.1 1935 live/stream-key\n";
+		const f = fake({ saved_ingest_key_urls: [PHONE_URL] });
+		f.state.conf = conf;
+		f.state.active = true;
+		expect((await applyIngestAlias(f.deps)).state).toBe("active");
+		expect(f.systemctl).toEqual([["reload", INGEST_ALIAS_SERVICE]]);
+		expect(f.state.writes).toBe(0);
+
+		// Confirmed by this process now: an unchanged pass leaves the unit alone.
+		await applyIngestAlias(f.deps);
+		expect(f.systemctl).toHaveLength(1);
+	});
+
+	test("a carrier a fresh process finds active and cannot reload is withdrawn, not reported", async () => {
+		const f = fake({ saved_ingest_key_urls: [PHONE_URL] });
+		f.state.conf =
+			"zone wlan0 10.42.0.1\nendpoint rtmp 172.20.10.1 1935 live/stream-key\n";
+		f.state.active = true;
+		f.state.failReload = true;
+		expect(await applyIngestAlias(f.deps)).toEqual({
+			state: "failed",
+			entries: [{ url: PHONE_URL, served: false }],
+			zones: ["wlan0"],
+		});
+		expect(f.systemctl).toEqual([
+			["reload", INGEST_ALIAS_SERVICE],
+			["stop", INGEST_ALIAS_SERVICE],
+		]);
+		expect(f.state.conf).toBeUndefined();
+	});
+
 	test("entries that all carry a reason are off, with or without a client network", async () => {
 		const f = fake({
 			saved_ingest_key_urls: [PHONE_URL],

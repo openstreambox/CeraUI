@@ -452,6 +452,15 @@ let lastStatus: SavedIngestStatus = { state: "off", entries: [], zones: [] };
  */
 let unconfirmed = false;
 
+/**
+ * Whether this process has seen the carrier reach the desired state. The
+ * marker above does not survive a backend restart, while the file and an
+ * active unit can. So the first pass that finds the unit active has it apply
+ * the file again (a reload, which leaves a running publish alone) and only
+ * then reports what is served.
+ */
+let confirmedOnce = false;
+
 /** The outcome of the last reconcile (or of a status read on a mock host). */
 export function getSavedIngestStatus(): SavedIngestStatus {
 	return lastStatus;
@@ -475,7 +484,8 @@ function ownAddressesOf(
  * Any step that fails withdraws: the file is removed and the unit stopped, so
  * nothing stays served that this pass did not confirm. The next pass does not
  * trust what is left either: a unit still listed as active is restarted, so it
- * applies the file again, even when the file did not change.
+ * applies the file again, even when the file did not change. A unit this
+ * process has not confirmed yet is reloaded for the same reason.
  */
 export async function applyIngestAlias(
 	deps: IngestAliasDeps = defaultIngestAliasDeps,
@@ -523,7 +533,8 @@ export async function applyIngestAlias(
 			await deps.systemctl(["start", INGEST_ALIAS_SERVICE]);
 		else if (unconfirmed)
 			await deps.systemctl(["restart", INGEST_ALIAS_SERVICE]);
-		else if (changed) await deps.systemctl(["reload", INGEST_ALIAS_SERVICE]);
+		else if (changed || !confirmedOnce)
+			await deps.systemctl(["reload", INGEST_ALIAS_SERVICE]);
 	} catch {
 		// The carrier says why in its own journal line. Nothing from the error
 		// is logged here: it can carry the path.
@@ -535,6 +546,7 @@ export async function applyIngestAlias(
 		return status("failed", false);
 	}
 	unconfirmed = false;
+	confirmedOnce = true;
 	return status("active", true);
 }
 
@@ -690,4 +702,5 @@ export function stopIngestAliasForTest(): void {
 	lastStatus = { state: "off", entries: [], zones: [] };
 	rerun = false;
 	unconfirmed = false;
+	confirmedOnce = false;
 }
