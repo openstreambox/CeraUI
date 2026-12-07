@@ -124,7 +124,10 @@ minute after, or while the reconnect window names an input. With automatic recon
   No start-failure notice is sent for a Start that then waits: the page's Start asks the
   session to hold the terminal notice of an engine failure on `start-rpc` while automatic
   reconnect is on (`holdTerminalNotice`, `startMayWaitForNetworkInput`) and raises it
-  itself when no wait opened, and the Start at boot raises none. The failure is logged
+  itself when no wait opened, and the Start at boot raises none. That question is asked
+  once per Start: when the answer was no, the notice went out and the rule is not asked,
+  so a reconnect setting saved a moment later adds no wait to it. A held notice is not
+  raised after a Stop or once a stream runs. The failure is logged
   and recorded as `stream_start_failed` either way. A Stop while the rule reads the
   gateway's log opens no window. The rule tells the window who asked (`by`: the operator
   or the boot), and the window says on its status that it began with a Start

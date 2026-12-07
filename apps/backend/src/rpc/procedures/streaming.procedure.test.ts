@@ -316,9 +316,81 @@ describe("streaming.start with nothing publishing to the network input", () => {
 		);
 
 		expect(result).toMatchObject({ result: "failed", success: false });
-		// Raised by the start itself, before anything is asked, and once.
-		expect(order).toEqual(["notice:stream_start_failed", "asked"]);
+		// Raised by the start itself, and once. Nothing is asked after it.
+		expect(order).toEqual(["notice:stream_start_failed"]);
 		expect(startFailedEvents()).toHaveLength(1);
+	});
+
+	test("a reconnect window switched on after the notice went out adds no wait to it", async () => {
+		// The window was off when the Start failed, and would open by now.
+		waited.mockImplementation(async () => {
+			order.push("asked");
+			return "rtmp";
+		});
+		setStreamingProcedureDepsForTest({
+			startStream: refusedBy("start-rpc", "engine_internal"),
+			waitForNetworkInput: waited,
+			mayWaitForNetworkInput: () => false,
+		});
+
+		const result = await call(
+			streamingStartProcedure,
+			{},
+			{ context: makeContext() },
+		);
+
+		expect(result).toMatchObject({ result: "failed", success: false });
+		expect(order).toEqual(["notice:stream_start_failed"]);
+		expect(waited).not.toHaveBeenCalled();
+	});
+
+	test("a Stop while the input is looked at keeps the held notice from every page", async () => {
+		waited.mockImplementation(async () => {
+			order.push("asked");
+			noteOperatorStopIntent();
+			return undefined;
+		});
+		setStreamingProcedureDepsForTest({
+			startStream: refusedBy("start-rpc", "engine_internal"),
+			waitForNetworkInput: waited,
+			mayWaitForNetworkInput: mayWait,
+		});
+
+		const result = await call(
+			streamingStartProcedure,
+			{},
+			{ context: makeContext() },
+		);
+
+		// The caller still learns how its Start ended.
+		expect(result).toMatchObject({ result: "failed", success: false });
+		expect(order).toEqual(["asked"]);
+		expect(startFailedEvents()).toHaveLength(1);
+	});
+
+	test("a stream that runs by the time the input was looked at gets no failure notice", async () => {
+		waited.mockImplementation(async () => {
+			order.push("asked");
+			updateStatus(true);
+			return undefined;
+		});
+		setStreamingProcedureDepsForTest({
+			startStream: refusedBy("start-rpc", "engine_internal"),
+			waitForNetworkInput: waited,
+			mayWaitForNetworkInput: mayWait,
+		});
+
+		try {
+			const result = await call(
+				streamingStartProcedure,
+				{},
+				{ context: makeContext() },
+			);
+			expect(result).toMatchObject({ result: "failed", success: false });
+			expect(order).toEqual(["asked"]);
+		} finally {
+			updateStatus(false);
+		}
 	});
 
 	test("the failure stands when the check itself fails", async () => {

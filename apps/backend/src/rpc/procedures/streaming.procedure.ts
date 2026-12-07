@@ -319,14 +319,18 @@ export const streamingStartProcedure = authedProcedure
 		// camera: held until that is known, so a Start that waits shows no
 		// failure first.
 		let raiseHeldNotice: (() => void) | undefined;
+		// Whether this failure may turn into a wait, as the Start judged it when
+		// it failed. Asked once: a reconnect setting saved a moment later must
+		// not add a wait to a notice that went out, nor the reverse.
+		let mayWait: boolean | undefined;
 		const starting = startStreamSession({
 			origin:
 				context.ws.remoteAddress === "control-channel"
 					? "remote-control"
 					: "ui",
 			holdTerminalNotice: (failure, raise) => {
-				if (!streamingProcedureDeps.mayWaitForNetworkInput(failure))
-					return false;
+				mayWait = streamingProcedureDeps.mayWaitForNetworkInput(failure);
+				if (!mayWait) return false;
 				raiseHeldNotice = raise;
 				return true;
 			},
@@ -538,7 +542,7 @@ export const streamingStartProcedure = authedProcedure
 		// publishes to the network input yet, the reconnect window waits for the
 		// camera, and this Start is taken, not failed (start-without-input.ts,
 		// the rule the Start at boot follows too).
-		if (lifecycleResult.result === "failed") {
+		if (lifecycleResult.result === "failed" && mayWait !== false) {
 			const input = await startWaitsForNetworkInput(
 				lifecycleResult,
 				{
@@ -555,8 +559,11 @@ export const streamingStartProcedure = authedProcedure
 					is_streaming: getIsStreaming(),
 				};
 		}
-		// No wait opened: the failure stands, and so does its notice.
-		raiseHeldNotice?.();
+		// No wait opened: the failure stands, and so does its notice. Not after
+		// a Stop, or once a stream runs: looking at the input took a moment, and
+		// the notice would reach every page for a Start nobody waits for now.
+		// The caller still gets this Start's result.
+		if (current() && !getIsStreaming()) raiseHeldNotice?.();
 		return startResponse(lifecycleResult, appliedResponse, legacyError);
 	});
 
