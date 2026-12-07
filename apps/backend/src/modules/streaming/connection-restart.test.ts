@@ -45,6 +45,7 @@ function fixture(overrides: Partial<ConnectionRestartDeps> = {}) {
 			);
 		},
 		announceFailure: (failed) => calls.push(`failed:${failed}`),
+		holdRestoration: () => () => calls.push("spend-restoration"),
 		log: () => {},
 		...overrides,
 	};
@@ -149,6 +150,32 @@ describe("restart connection tap", () => {
 		);
 		// The operator chose the Stop: no failure notice.
 		expect(f.calls).toEqual(["remove", "restarting", "stop", "restarted"]);
+	});
+
+	test("a cancelled Start spends the marker of the session the restart stopped", async () => {
+		// Another Start or the engine ended the new Start: a later heal must not
+		// bring the stopped stream back.
+		const f = fixture({ start: async () => ({ result: "cancelled" }) });
+		f.notice.offer(9, { count: 1 });
+		expect(await requestConnectionRestart("tok", f.deps).done).toBe(
+			"cancelled",
+		);
+		expect(f.calls).toEqual([
+			"remove",
+			"restarting",
+			"stop",
+			"spend-restoration",
+			"restarted",
+		]);
+	});
+
+	test("a Start that started or failed leaves the marker to the session and the window", async () => {
+		for (const result of ["started", "failed"]) {
+			const f = fixture({ start: async () => ({ result }) });
+			f.notice.offer(9, { count: 1 });
+			await requestConnectionRestart("tok", f.deps).done;
+			expect(f.calls).not.toContain("spend-restoration");
+		}
 	});
 
 	test("a failed Stop does not start", async () => {
@@ -316,6 +343,36 @@ describe("restart connection tap", () => {
 			expect(INTERNAL_LAUNCH_ORIGINS.has("ui")).toBe(false);
 		} finally {
 			stop.mockRestore();
+			start.mockRestore();
+		}
+	});
+
+	test("production wiring: a Start the engine cancelled after the launch deadline is a cancellation", async () => {
+		const owner = await import("./stream-session-orchestrator.ts");
+		const { spyOn } = await import("bun:test");
+		const { restartStart } = await import("./connection-restart.ts");
+		const start = spyOn(owner, "startStreamSession").mockImplementation(
+			async (request) => {
+				request.onEngineCancelled?.();
+				return {
+					result: "failed",
+					attemptId: "a",
+					failure: {
+						attemptId: "a",
+						phase: "connect",
+						class: "start_timeout",
+						code: "start_attempt_deadline",
+						retriable: false,
+					},
+				};
+			},
+		);
+		try {
+			// The restart and the reconnect window retry nothing after it.
+			expect(await restartStart(() => true, "link-recovery")).toEqual({
+				result: "cancelled",
+			});
+		} finally {
 			start.mockRestore();
 		}
 	});

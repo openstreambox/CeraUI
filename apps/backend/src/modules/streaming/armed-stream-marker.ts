@@ -214,7 +214,8 @@ export {
  * again, so no number of backend restarts turns this into a retry loop.
  */
 const restorationAttemptSchema = z.object({
-	outcome: z.enum(["recovered", "failed"]),
+	/** `cancelled`: a Stop, another Start or the engine ended the launch. */
+	outcome: z.enum(["recovered", "failed", "cancelled"]),
 	reason: recoveryFailureReasonSchema.optional(),
 	at: z.number(),
 	/**
@@ -351,6 +352,25 @@ export function clearArmedStreamMarker(
 	deps: ArmedStreamMarkerDeps = defaultArmedStreamMarkerDeps,
 ): void {
 	deps.removeMarker(deps.markerPath);
+}
+
+/**
+ * Names the marker armed now, for a Start that a cancellation may end later.
+ * The returned function spends that marker, and only that one: `armedAt` is the
+ * compare-and-set token, so a newer session's marker stays, and a marker that
+ * already carries an attempt stays as it is. A cancelled Start ended by a Stop,
+ * another Start or the engine itself leaves nothing to restore, as a Stop does.
+ */
+export function holdArmedStreamMarker(
+	deps: ArmedStreamMarkerDeps = defaultArmedStreamMarkerDeps,
+): () => void {
+	const armedAt = readArmedStreamMarker(deps)?.armedAt;
+	return () => {
+		if (armedAt === undefined) return;
+		const current = readArmedStreamMarker(deps);
+		if (current?.armedAt !== armedAt || current.attempt !== undefined) return;
+		clearArmedStreamMarker(deps);
+	};
 }
 
 /**
@@ -500,7 +520,7 @@ export function decideStreamRestoration(input: {
 
 /** Fold an outcome into the terminal attempted-state written onto the marker. */
 export function buildRestorationAttempt(input: {
-	readonly outcome: "recovered" | "failed";
+	readonly outcome: RestorationAttempt["outcome"];
 	readonly reason?: RecoveryFailureReason;
 	readonly at: number;
 	readonly elapsedMs: number;

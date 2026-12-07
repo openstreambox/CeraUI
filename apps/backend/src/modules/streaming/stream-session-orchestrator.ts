@@ -98,6 +98,13 @@ export type StreamStartRequest = {
 	 * window took over meanwhile).
 	 */
 	readonly stillWanted?: () => boolean;
+	/**
+	 * The launch deadline ended this Start, and the engine had cancelled it by
+	 * the time the launch settled. The result stays the deadline's failure;
+	 * this tells an automatic caller (a restart, the reconnect window,
+	 * restoration) that someone else ended the Start, so it does not retry.
+	 */
+	readonly onEngineCancelled?: () => void;
 };
 
 export type StreamSessionSnapshot = {
@@ -469,6 +476,7 @@ export function createStreamSessionOrchestrator(
 		schedule: scheduleTimeout,
 		cancel: cancelTimeout,
 		deadlineMs: stopDeadlineMs,
+		now,
 	});
 	const stopWithinDeadline = cleanup.run;
 	const transition = ownership.transition;
@@ -506,10 +514,9 @@ export function createStreamSessionOrchestrator(
 				parkedResult?.result !== "stopped" &&
 				(liveness !== "idle" || (await attempt.cancelStop) !== true)
 			)
-				await stopWithinDeadline(
-					attempt.generation,
-					attempt.cancelCause === "operator",
-				);
+				await stopWithinDeadline(attempt.generation, {
+					confirmUnknown: attempt.cancelCause === "operator",
+				});
 			if (active === attempt && ownership.commit(owner, "idle", "idle"))
 				active = undefined;
 		} catch (error) {
@@ -776,8 +783,13 @@ export function createStreamSessionOrchestrator(
 				try {
 					switch (rollback?.kind) {
 						case "legacy-dispatched": {
-							const stopping = stopWithinDeadline(attempt.generation);
-							rollback.timeoutStop?.(stopping);
+							// Only a flight of its own may leave the device alone: one it
+							// joined is someone else's Stop.
+							const own = !cleanup.pending;
+							const stopping = stopWithinDeadline(attempt.generation, {
+								mayWithhold: true,
+							});
+							rollback.timeoutStop?.(stopping, own);
 							await stopping;
 							break;
 						}
@@ -827,11 +839,16 @@ export function createStreamSessionOrchestrator(
 				: {}),
 			...(deps.reportTerminalFailure !== undefined
 				? {
-						reportTerminalFailure:
-							request.quietTerminalFailure === true
-								? (diagnostic: StartRetryDiagnostic) =>
-										deps.reportTerminalFailure?.(diagnostic, { notify: false })
-								: deps.reportTerminalFailure,
+						reportTerminalFailure: (
+							diagnostic: StartRetryDiagnostic,
+							outcome?: { readonly engineCancelled?: true },
+						) =>
+							// A Start the engine cancelled is no failure to announce, even
+							// when the launch deadline ran out first.
+							request.quietTerminalFailure === true ||
+							outcome?.engineCancelled === true
+								? deps.reportTerminalFailure?.(diagnostic, { notify: false })
+								: deps.reportTerminalFailure?.(diagnostic),
 					}
 				: {}),
 			...(deps.onEngineUnavailable !== undefined
@@ -855,6 +872,16 @@ export function createStreamSessionOrchestrator(
 				)
 					void reconcile(currentIntent);
 			} else if (ownership.commit(owner, "idle", "idle")) active = undefined;
+			if (launchResult.engineCancelled === true) {
+				try {
+					request.onEngineCancelled?.();
+				} catch (error) {
+					logger.warn("engine cancellation bookkeeping failed", {
+						attemptId,
+						error,
+					});
+				}
+			}
 			return {
 				result: "failed",
 				attemptId,
@@ -1168,10 +1195,10 @@ export function createStreamSessionOrchestrator(
 			reconciliationEpoch += 1;
 			const owner = ownership.invalidate();
 			try {
-				await stopWithinDeadline(
-					active?.generation ?? ownership.generation,
-					cause === "operator",
-				);
+				await stopWithinDeadline(active?.generation ?? ownership.generation, {
+					confirmUnknown: cause === "operator",
+					explicit: true,
+				});
 			} catch (error) {
 				const reason = error instanceof Error ? error.message : "stop_failed";
 				logger.error("stream stop failed during reconciliation", { reason });
@@ -1204,10 +1231,12 @@ export function createStreamSessionOrchestrator(
 		const owner = ownership.invalidate();
 
 		try {
-			const stopping = stopWithinDeadline(
-				stoppedGeneration,
-				cause === "operator",
-			);
+			// An explicit Stop reaches the engine: it never settles on the
+			// deadline's Stop, which the engine's cancellation may have withheld.
+			const stopping = stopWithinDeadline(stoppedGeneration, {
+				confirmUnknown: cause === "operator",
+				explicit: true,
+			});
 			if (cancellingStart && active !== undefined)
 				active.cancelStop = stopping.then(
 					() => true,

@@ -641,6 +641,7 @@ const BAND_ICON_CLASS = 'text-status-warning mt-0.5 size-4 shrink-0';
 						canStart={false}
 						confirmStop={isStreaming}
 						isStreaming={sessionOn}
+						liveBarStop
 						{optimismState}
 						onStart={() => undefined}
 						{onStop}
