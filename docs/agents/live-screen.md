@@ -369,7 +369,9 @@ a full window even with the setting off:
   input, from the page or at boot), reconnects nothing, and no viewer waits. The
   same band, countdown and "Keep trying" then say "Waiting for video · 1:24
   left" and "The stream starts as soon as video arrives on the RTMP input."
-  ("Starting the stream" and a link when the status names no input). The header
+  ("Starting the stream" and "Trying again until the stream starts." when the
+  status names no input: a link may be down, or an attempt may be running on
+  links that are up, and the status does not say which). The header
   chip and the HUD say "Waiting for video" ("Starting"), after the window ran
   out "Couldn't start", and the band "No video arrived on the RTMP input." with
   what starts the stream now. The device sends this status before

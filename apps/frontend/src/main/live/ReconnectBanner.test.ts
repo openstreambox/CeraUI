@@ -87,7 +87,9 @@ describe("the band while a first start waits", () => {
 		);
 	});
 
-	it("says it is starting when what is missing is a link, not video", () => {
+	// The status names an input only when video is what is missing. Without
+	// one a link may be down, or an attempt may be running on links that are up.
+	it("says it is starting when the status names no input, and blames no link", () => {
 		const { text } = band({
 			state: "reconnecting",
 			remaining_ms: 60_000,
@@ -95,7 +97,8 @@ describe("the band while a first start waits", () => {
 			first_start: true,
 		});
 		expect(text).toContain("Starting the stream · 1:00 left");
-		expect(text).toContain("Trying again as soon as a network link is back.");
+		expect(text).toContain("Trying again until the stream starts.");
+		expect(text).not.toMatch(/link/i);
 		for (const words of RECONNECT_WORDS) expect(text).not.toContain(words);
 	});
 });
@@ -118,13 +121,13 @@ describe("the band after a first start's wait ran out", () => {
 			"no link",
 			{ reason: "no_link" },
 			"Couldn't start the stream: no network link came back.",
-			"Nothing is retrying now. Keep trying waits for a link again; Stop cancels the start.",
+			"Nothing is retrying now. Keep trying tries now; Stop cancels the start.",
 		],
 		[
 			"a start that failed",
 			{ reason: "start_failed" },
 			"Couldn't start the stream on the links that are up.",
-			"Nothing is retrying now. Keep trying waits for a link again; Stop cancels the start.",
+			"Nothing is retrying now. Keep trying tries now; Stop cancels the start.",
 		],
 	] as const)("names %s", (_case, end, title, body) => {
 		const { text, left, keepTrying } = band({
