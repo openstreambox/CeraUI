@@ -33,6 +33,16 @@ The OTA sentinel follows physical liveness: retain through parked,
 failed or unknown stops and clear only on confirmed idle/cleanup. Reconciliation
 sets/clears that sentinel on authoritative streaming/idle and retains it on unknown.
 Host regression coverage does not qualify image activation on either board.
+The Start at boot (autostart) is asked once and nobody retries it, so it waits
+where another origin is refused. A stream restoration run in flight goes first:
+autostart waits for it, at most the run's own 30 s bound, so a stream the run
+brings back is not started again and the run's launch is not refused as busy.
+At admission this origin also waits for a reconcile that is under way, at most
+`RECONCILE_WAIT_MS` (10 s), and is then judged on the state that reconcile
+left: a session still unconfirmed, or a stream it adopted, refuses the Start as
+busy. Both waits log when they give up, and an operator Stop during either
+cancels the Start. Any other origin that meets a reconcile under way is refused
+as busy, as before (`tests/autostart-boot-restoration.test.ts`).
 At boot and after an engine reconnect, `reconcileRuntimeState()` subscribes to the
 engine's actual status. Production reconciliation retains a streaming session only
 with three pieces of evidence from this backend process: it still retains a launch

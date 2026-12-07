@@ -908,6 +908,15 @@ export function runStreamRestoration(
 	return run;
 }
 
+/**
+ * The run in flight, for a start that has to come after it (the Start at
+ * boot): resolves once the run has settled, never rejects. `undefined` when
+ * none is running.
+ */
+export function streamRestorationInFlight(): Promise<unknown> | undefined {
+	return inflight;
+}
+
 /** Test/teardown seam: resolve once the in-flight run has settled. */
 export function settleStreamRestoration(): Promise<unknown> {
 	return inflight ?? Promise.resolve();

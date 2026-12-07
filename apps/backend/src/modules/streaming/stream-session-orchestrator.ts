@@ -242,6 +242,11 @@ export type StreamSessionOrchestratorDeps = {
 	 * restoration window.
 	 */
 	readonly lossStopWindowMs?: number;
+	/**
+	 * How long a Start at boot waits for a read of the engine that is under
+	 * way before it is judged; defaults to {@link RECONCILE_WAIT_MS}.
+	 */
+	readonly reconcileWaitMs?: number;
 	readonly suppressionContext?: () => SuppressionContext;
 	readonly reportRetry?: (
 		diagnostic: StartRetryDiagnostic,
@@ -388,6 +393,14 @@ export type StreamSessionOrchestratorDeps = {
  */
 export const SILENT_WITNESS_QUERIES = 2;
 
+/**
+ * How long a Start at boot waits for a read of the engine that is under way.
+ * One read waits 2.5 s for the engine and an inherited line takes
+ * {@link SILENT_WITNESS_QUERIES} of them, so this leaves room for both and for
+ * an engine that answers late.
+ */
+export const RECONCILE_WAIT_MS = 10_000;
+
 type ActiveAttempt = {
 	readonly attemptId: string;
 	readonly generation: number;
@@ -466,6 +479,7 @@ export function createStreamSessionOrchestrator(
 	let active: ActiveAttempt | undefined;
 	let reconciliationEpoch = 0;
 	let runtimeObservations = 0;
+	const reconciles = new Set<Promise<LifecycleState>>();
 	let currentObservation: (() => boolean) | undefined;
 	let activeChange: ActiveConfigChange | undefined;
 	let queuedStop: QueuedStop | undefined;
@@ -636,6 +650,27 @@ export function createStreamSessionOrchestrator(
 			await deps.awaitRecovery?.();
 		} else if (deps.recoveryPending?.() === true) {
 			return refuseStart(attemptId, "recovery_pending", "recovery_pending");
+		}
+
+		// The Start at boot is asked once and nobody retries it, and a read of
+		// the engine that is under way (the boot restoration's, a reconnect's)
+		// holds the session at `reconciling` only until the engine answers. So
+		// this origin waits for that answer, within a bound, and is judged on
+		// what the read found: a stream it adopted still refuses the Start.
+		if (request.origin === "autostart" && reconciles.size > 0) {
+			const waitMs = deps.reconcileWaitMs ?? RECONCILE_WAIT_MS;
+			// Monotonic: an NTP step at boot must not end the wait early.
+			const deadline = performance.now() + waitMs;
+			while (reconciles.size > 0 && performance.now() < deadline)
+				await settledWithin(
+					Promise.allSettled([...reconciles]).then(() => undefined),
+					deadline - performance.now(),
+				);
+			if (reconciles.size > 0)
+				logger.warn(
+					"start at boot stopped waiting for the engine to say what it runs",
+					{ attemptId, waitedMs: waitMs },
+				);
 		}
 
 		// Only an operator Stop moves this intent.
@@ -1491,7 +1526,7 @@ export function createStreamSessionOrchestrator(
 		}
 	};
 
-	const reconcile = async (
+	const readRuntime = async (
 		current: () => boolean = () => true,
 	): Promise<LifecycleState> => {
 		if (
@@ -1639,6 +1674,20 @@ export function createStreamSessionOrchestrator(
 			observeRelease();
 		}
 		return ownership.state;
+	};
+
+	// Every reconcile until it has returned, so that a Start at boot can wait
+	// for the one under way instead of meeting `reconciling`.
+	const reconcile = (
+		current: () => boolean = () => true,
+	): Promise<LifecycleState> => {
+		const reading = readRuntime(current);
+		const settled = () => {
+			reconciles.delete(reading);
+		};
+		reconciles.add(reading);
+		reading.then(settled, settled);
+		return reading;
 	};
 
 	/**
