@@ -189,6 +189,7 @@ import {
 	receivePulledStatus,
 	resetState,
 } from "../lib/rpc/subscriptions.svelte";
+import { beginSession, setAuthStatus } from "../lib/stores/auth-status.svelte";
 import { clearNotifications } from "../lib/stores/notifications.svelte";
 import { sendCompositionWrite } from "../lib/streaming/compositionWrites.svelte";
 import { dispatchStart } from "../lib/streaming/dispatch-start";
@@ -424,7 +425,6 @@ beforeEach(() => {
 	globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket;
 	// biome-ignore lint/complexity/useLiteralKeys: test-only private transport seam
 	rpcClient["getUrl"] = () => "ws://device.test/ws";
-	localStorage.setItem("auth", "token-abc");
 	resetState();
 	resetNavigationFeed();
 	initAsyncOperations();
@@ -438,11 +438,14 @@ beforeEach(() => {
 	socket().readyState = FakeWebSocket.OPEN;
 	socket().onopen?.();
 	session.authenticated = true;
+	// The operator signs in on the first link; later links re-authenticate.
+	beginSession("token-abc");
 	flushSync();
 	deliverStatus({ is_streaming: false, stream_lifecycle: "idle" });
 });
 
 afterEach(() => {
+	setAuthStatus(false);
 	rpcClient.disconnect();
 	destroyAsyncOperations();
 	destroyStreamingOptimism();
@@ -5418,15 +5421,111 @@ describe("F5 sweep: the stop watchdog's pull keeps receipt order", () => {
 });
 
 describe("F6 request causality and action lifetime over the real socket", () => {
+	/** Live, then the link drops and a new socket opens (its sign-in still out). */
+	async function liveThenReconnecting(): Promise<HTMLElement> {
+		const { container } = render(LiveView);
+		deliverStatus({ is_streaming: true, stream_lifecycle: "streaming" });
+		dropLink();
+		await settle();
+		await restoreLink();
+		return container;
+	}
+
+	/** The re-auth on the current socket succeeds and its status read says live. */
+	async function signedInStillLive(): Promise<void> {
+		answer("auth.login", { success: true });
+		await settle();
+		answer("status.getStatus", {
+			is_streaming: true,
+			stream_lifecycle: "streaming",
+		});
+		await settle();
+	}
+
+	// The Live bar asks before Stop and takes only this socket's admitted stream
+	// facts as its authority. A press while the new socket is still signing in
+	// is therefore not held for replay: the bar's Stop is inert until the status
+	// read after sign-in confirms the stream, then it asks again.
+	it("a Live bar Stop pressed while the new socket is being signed in is not held; once the session is back it asks, and End goes out once", async () => {
+		const container = await liveThenReconnecting();
+		const stop = getByTestId(container, "live-bar-stop");
+		expect(stop.getAttribute("aria-disabled")).toBe("true");
+
+		await fireEvent.click(stop);
+		await settle();
+		expect(sentCount("streaming.stop")).toBe(0);
+		expect(queryByTestId(document.body, "live-stop-confirm")).toBeNull();
+
+		await signedInStillLive();
+		expect(sentCount("streaming.stop")).toBe(0);
+		expect(stop.getAttribute("aria-disabled")).toBeNull();
+
+		await endLiveStream(container);
+		await settle();
+		expect(sentCount("streaming.stop")).toBe(1);
+		expect(outstanding("streaming.stop")).toHaveLength(1);
+	});
+
+	it("a Live bar Stop pressed during a first stalled sign-in is not replayed after the next socket signs in", async () => {
+		const container = await liveThenReconnecting();
+		await fireEvent.click(getByTestId(container, "live-bar-stop"));
+		await settle();
+
+		// The first socket's sign-in never answers; the tab replaces the socket.
+		await elapse(30_000);
+		await restoreLink();
+		await signedInStillLive();
+		expect(sentCount("streaming.stop")).toBe(0);
+
+		await endLiveStream(container);
+		await settle();
+		expect(sentCount("streaming.stop")).toBe(1);
+		const [stop] = socket().sent.filter(
+			(request) => request.path === "streaming.stop",
+		);
+		const [login] = socket().sent.filter(
+			(request) => request.path === "auth.login",
+		);
+		expect(stop).toBeDefined();
+		expect(login).toBeDefined();
+	});
+
+	it("a Live bar Stop pressed before the sign-in is refused is never sent", async () => {
+		const container = await liveThenReconnecting();
+		const stop = getByTestId(container, "live-bar-stop");
+		await fireEvent.click(stop);
+		await settle();
+
+		answer("auth.login", { success: false });
+		await settle();
+
+		expect(sentCount("streaming.stop")).toBe(0);
+		expect(queryByTestId(document.body, "live-stop-confirm")).toBeNull();
+	});
+
+	it("a Stop pressed during the sign-in is not sent when the device is no longer live", async () => {
+		const container = await liveThenReconnecting();
+		await fireEvent.click(button(container, "Stop Stream"));
+		await settle();
+
+		answer("auth.login", { success: true });
+		await settle();
+		answer("status.getStatus", {
+			is_streaming: false,
+			stream_lifecycle: "idle",
+		});
+		await settle();
+
+		expect(sentCount("streaming.stop")).toBe(0);
+	});
+
 	it.each([
 		[true, true, true, "pending", 2],
 		[true, true, false, "pending", 2],
 		[true, false, true, "pending", 2],
 		[true, false, false, "pending", 2],
-		[false, true, true, "pending", 2],
-		[false, true, false, "pending", 2],
-		[false, false, true, "confirmed", 1],
-		[false, false, false, "confirmed", 1],
+		// preclaim=false (Stop pressed while the new socket is still being
+		// signed in) is no longer held and replayed: see the test below.
 	] as const)(
 		"ordering matrix preclaim=%s push-first=%s config-first=%s",
 		async (preclaim, pushFirst, configFirst, phase, reads) => {
