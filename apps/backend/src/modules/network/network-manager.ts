@@ -58,7 +58,7 @@ export type NetworkManagerConnectionModemConfig = {
 	"gsm.password-flags": string;
 	"gsm.home-only": string;
 	"gsm.network-id": string;
-	"gsm.auto-config": "yes" | "no";
+	"gsm.auto-config"?: "yes" | "no";
 };
 
 export type NetworkManagerConnection = {
