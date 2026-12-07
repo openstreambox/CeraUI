@@ -613,6 +613,51 @@ describe("HDMI Auto meter — live source and audio inventory", () => {
 		else process.env.NODE_ENV = savedNodeEnv;
 	});
 
+	// The mainline-kernel cold boot: the HDMI card has a capture PCM, but the
+	// session manager parked it before the receiver had a link, so the engine
+	// lists only the analog card. Binding HDMI audio made every Auto start fail.
+	test("HDMI Auto starts video-only while the engine does not list the HDMI card", async () => {
+		if (root === undefined) throw new Error("missing ALSA fixture");
+		await mkdir(join(root, "card3", "pcmC3D0c"));
+		await updateAudioDevices(root);
+		const analog = {
+			input_id: `hw:CARD=${USB_CARD_ID}`,
+			device_path: `hw:CARD=${USB_CARD_ID}`,
+			display_name: "Built-in Audio Stereo",
+			media_class: "audio" as const,
+			kind: "audio" as const,
+			alsa_card_id: USB_CARD_ID,
+		};
+		const hdmiAudio = {
+			...analog,
+			input_id: `hw:CARD=${HDMI_CARD_ID}`,
+			device_path: `hw:CARD=${HDMI_CARD_ID}`,
+			alsa_card_id: HDMI_CARD_ID,
+		};
+		await refreshEngineDeviceCache({
+			fetchEngineDevices: async () => ({
+				devices: [videoDevice("video0", "hdmi"), analog],
+			}),
+		});
+		getConfig().source = "video0";
+		expect(resolveAutoAsrcFromLiveState()).toEqual({
+			asrcKey: "No audio",
+			cardId: null,
+			reason: "no-capture-audio",
+		});
+
+		await refreshEngineDeviceCache({
+			fetchEngineDevices: async () => ({
+				devices: [videoDevice("video0", "hdmi"), analog, hdmiAudio],
+			}),
+		});
+		expect(resolveAutoAsrcFromLiveState()).toEqual({
+			asrcKey: pickerKeyFor(HDMI_CARD_ID),
+			cardId: HDMI_CARD_ID,
+			reason: "hdmi",
+		});
+	});
+
 	test("HDMI Auto without a capture PCM reports mode_none at the edge and on every idle frame", async () => {
 		if (root === undefined) throw new Error("missing ALSA fixture");
 		applyObservedEngineDevices([videoDevice("video0", "hdmi")]);
@@ -735,22 +780,21 @@ describe("HDMI Auto meter — live source and audio inventory", () => {
 		async (schemaVersion) => {
 			if (root === undefined) throw new Error("missing ALSA fixture");
 			const physical_group_id = "usb:1-1";
+			const engineDevices = [
+				videoDevice("video0", "hdmi"),
+				{ ...videoDevice("video1", "uvc_h264"), physical_group_id },
+				{
+					input_id: "usb-audio-1",
+					device_path: "",
+					display_name: "USB audio",
+					media_class: "audio" as const,
+					kind: "audio" as const,
+					alsa_card_id: USB_CARD_ID,
+					physical_group_id,
+				},
+			];
 			await refreshEngineDeviceCache({
-				fetchEngineDevices: async () => ({
-					devices: [
-						videoDevice("video0", "hdmi"),
-						{ ...videoDevice("video1", "uvc_h264"), physical_group_id },
-						{
-							input_id: "usb-audio-1",
-							device_path: "",
-							display_name: "USB audio",
-							media_class: "audio",
-							kind: "audio",
-							alsa_card_id: USB_CARD_ID,
-							physical_group_id,
-						},
-					],
-				}),
+				fetchEngineDevices: async () => ({ devices: engineDevices }),
 			});
 			getConfig().source = "video1";
 			const usbPick = pickerKeyFor(USB_CARD_ID);
@@ -782,7 +826,23 @@ describe("HDMI Auto meter — live source and audio inventory", () => {
 			]);
 			const afterSwitch = h.broadcasts.length - 1;
 
+			// A restored capture PCM is one the engine lists again.
 			await mkdir(join(root, "card3", "pcmC3D0c"));
+			await refreshEngineDeviceCache({
+				fetchEngineDevices: async () => ({
+					devices: [
+						...engineDevices,
+						{
+							input_id: `hw:CARD=${HDMI_CARD_ID}`,
+							device_path: `hw:CARD=${HDMI_CARD_ID}`,
+							display_name: "HDMI audio",
+							media_class: "audio" as const,
+							kind: "audio" as const,
+							alsa_card_id: HDMI_CARD_ID,
+						},
+					],
+				}),
+			});
 			await updateAudioDevices(root);
 			h.emit({ type: "audio-level", seq: 3, ...usbProgramPayload });
 
