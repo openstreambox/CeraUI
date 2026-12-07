@@ -12,6 +12,7 @@ import {
 import { call } from "@orpc/server";
 
 import { getConfig } from "../../modules/config.ts";
+import { noteOperatorStopIntent } from "../../modules/streaming/operator-stop-intent.ts";
 import {
 	StreamStartFailure,
 	typedStartFailure,
@@ -287,6 +288,30 @@ describe("streaming.start with nothing publishing to the network input", () => {
 		);
 
 		expect(result).toMatchObject({ result: "failed", success: false });
+	});
+
+	test("the wait gets this Start's own intent, which a later Stop ends", async () => {
+		const fences: Array<(() => boolean) | undefined> = [];
+		setStreamingProcedureDepsForTest({
+			startStream: refusedBy("start-rpc", "engine_internal"),
+			waitForNetworkInput: async (current) => {
+				fences.push(current);
+				return "rtmp";
+			},
+			removeNotice: removed,
+		});
+
+		const result = await call(
+			streamingStartProcedure,
+			{},
+			{ context: makeContext() },
+		);
+
+		expect(result).toMatchObject({ result: "waiting_for_input" });
+		expect(fences).toHaveLength(1);
+		expect(fences[0]?.()).toBe(true);
+		noteOperatorStopIntent();
+		expect(fences[0]?.()).toBe(false);
 	});
 
 	test("another kind of failed Start never asks about the input", async () => {

@@ -2,7 +2,10 @@ import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { projectCommandResult } from "../modules/remote-control/command-result-dto.ts";
 import { routeCommand } from "../modules/remote-control/command-router.ts";
 import type { Command, Result } from "../modules/remote-control/protocol.ts";
-import { noteOperatorStopIntent } from "../modules/streaming/operator-stop-intent.ts";
+import {
+	captureOperatorStopIntent,
+	noteOperatorStopIntent,
+} from "../modules/streaming/operator-stop-intent.ts";
 import { startWaitsForNetworkInput } from "../modules/streaming/start-without-input.ts";
 import { autostartWaitsForInput } from "../modules/streaming/streamloop/autostart.ts";
 import * as websocket from "../modules/ui/websocket-server.ts";
@@ -78,6 +81,42 @@ describe("a Start that failed in the engine with nothing publishing", () => {
 		expect(waited).not.toHaveBeenCalled();
 		expect(removed).not.toHaveBeenCalled();
 	});
+
+	test("a Start the operator stopped since it began never asks about the input", async () => {
+		const waited = mock(async () => "rtmp" as const);
+		const removed = mock((_name: string) => {});
+		// Taken before the Start, as the Start button and autostart do.
+		const current = captureOperatorStopIntent();
+		noteOperatorStopIntent();
+		expect(
+			await startWaitsForNetworkInput(
+				engineFailed,
+				{ waitForNetworkInput: waited, removeNotice: removed },
+				current,
+			),
+		).toBeUndefined();
+		expect(waited).not.toHaveBeenCalled();
+		expect(removed).not.toHaveBeenCalled();
+	});
+
+	test("without a Stop the Start's own fence goes on to the window", async () => {
+		const handed: unknown[] = [];
+		const current = captureOperatorStopIntent();
+		expect(
+			await startWaitsForNetworkInput(
+				engineFailed,
+				{
+					waitForNetworkInput: async (fence) => {
+						handed.push(fence);
+						return "srt";
+					},
+					removeNotice: () => {},
+				},
+				current,
+			),
+		).toBe("srt");
+		expect(handed).toEqual([current]);
+	});
 });
 
 describe("the Start at boot, before the camera", () => {
@@ -98,6 +137,54 @@ describe("the Start at boot, before the camera", () => {
 
 	test("with the real rule, a started stream asks nothing", async () => {
 		expect(await autostartWaitsForInput({ result: "started" })).toBeUndefined();
+	});
+
+	test("a boot Start cancelled by an operator Stop asks nothing", async () => {
+		// What Start admission answers when the operator stopped during boot.
+		const wiring = await import(
+			"../modules/streaming/stream-reconnect-wiring.ts"
+		);
+		const window = spyOn(wiring, "reconnectAfterStartWithoutInput");
+		try {
+			expect(
+				await autostartWaitsForInput({ result: "cancelled" }),
+			).toBeUndefined();
+			expect(window).not.toHaveBeenCalled();
+		} finally {
+			window.mockRestore();
+		}
+	});
+
+	test("after an operator Stop since boot, a Start that failed in the engine opens no wait", async () => {
+		const asked: unknown[] = [];
+		const waits = (async (ended: unknown) => {
+			asked.push(ended);
+			return "srt" as const;
+		}) as typeof startWaitsForNetworkInput;
+		// The intent autostart carries from before the control server bound.
+		const boot = captureOperatorStopIntent();
+		noteOperatorStopIntent();
+		expect(
+			await autostartWaitsForInput(engineFailed, waits, boot),
+		).toBeUndefined();
+		expect(asked).toEqual([]);
+	});
+
+	test("the boot intent goes on to the rule", async () => {
+		const handed: unknown[] = [];
+		const waits = (async (
+			_ended: unknown,
+			_deps: unknown,
+			current?: () => boolean,
+		) => {
+			handed.push(current);
+			return "rtmp" as const;
+		}) as typeof startWaitsForNetworkInput;
+		const boot = captureOperatorStopIntent();
+		expect(await autostartWaitsForInput(engineFailed, waits, boot)).toBe(
+			"rtmp",
+		);
+		expect(handed).toEqual([boot]);
 	});
 });
 
@@ -222,5 +309,54 @@ describe("a Stop while the gateway's log is read for the failed Start", () => {
 		release("rtmp");
 		expect(await waiting).toBeUndefined();
 		expect(wiring.getStreamReconnectStatus()).toBeNull();
+	});
+
+	test("a Stop that came before the wait was asked opens no window either", async () => {
+		const recovery = await import(
+			"../modules/streaming/network-input-recovery.ts"
+		);
+		const wiring = await import(
+			"../modules/streaming/stream-reconnect-wiring.ts"
+		);
+		spyOn(recovery, "networkInputOfPipeline").mockReturnValue("rtmp");
+		spyOn(recovery, "networkInputPublisherAway").mockReturnValue("empty");
+		const reading = spyOn(
+			recovery,
+			"emptyNetworkInputAfterStart",
+		).mockResolvedValue("rtmp");
+		wiring.resetStreamReconnectForTest();
+		// The Start's own fence, taken before it began; the Stop lands after
+		// the Start ended and before anything listens for it here.
+		const current = captureOperatorStopIntent();
+		noteOperatorStopIntent();
+		expect(
+			await wiring.reconnectAfterStartWithoutInput(current),
+		).toBeUndefined();
+		expect(wiring.getStreamReconnectStatus()).toBeNull();
+		expect(reading).not.toHaveBeenCalled();
+	});
+
+	test("the same Start without that Stop opens the window", async () => {
+		const recovery = await import(
+			"../modules/streaming/network-input-recovery.ts"
+		);
+		const wiring = await import(
+			"../modules/streaming/stream-reconnect-wiring.ts"
+		);
+		spyOn(recovery, "networkInputOfPipeline").mockReturnValue("rtmp");
+		spyOn(recovery, "networkInputPublisherAway").mockReturnValue("empty");
+		spyOn(recovery, "emptyNetworkInputAfterStart").mockResolvedValue("rtmp");
+		wiring.resetStreamReconnectForTest();
+		const current = captureOperatorStopIntent();
+		expect(await wiring.reconnectAfterStartWithoutInput(current)).toBe("rtmp");
+		expect(wiring.getStreamReconnectStatus()).toMatchObject({
+			state: "reconnecting",
+		});
+		// The window is open: a Stop now ends it, and a camera that arrives
+		// after that starts nothing.
+		noteOperatorStopIntent();
+		expect(wiring.getStreamReconnectStatus()).toBeNull();
+		expect(wiring.noteInputReturnedForReconnect()).toBe("ignored");
+		expect(current()).toBe(false);
 	});
 });

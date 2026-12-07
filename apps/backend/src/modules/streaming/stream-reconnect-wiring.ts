@@ -240,11 +240,16 @@ export async function reconnectAfterRestorationFailure(
  * A Start the streamer asked for just failed in the engine. When the saved
  * pipeline reads a network input and the gateway's log is sure nothing
  * publishes to it, the window opens and waits for the camera; the input it
- * waits for, or `undefined` when the Start's own failure stands.
+ * waits for, or `undefined` when the Start's own failure stands. `current` is
+ * that Start's fence, taken before it began.
  */
-export async function reconnectAfterStartWithoutInput(): Promise<
-	NetworkInputKind | undefined
-> {
+export async function reconnectAfterStartWithoutInput(
+	current?: () => boolean,
+): Promise<NetworkInputKind | undefined> {
+	// A Stop that came before this was called is one the listener below never
+	// hears; only the Start's own fence can still tell. It is asked in the same
+	// turn the listener is added, so no Stop falls between the two.
+	if (current?.() === false) return undefined;
 	// Reading the gateway's log takes a moment. A Stop in that moment is for
 	// the Start that just failed: no window opens after it.
 	let stopped = false;

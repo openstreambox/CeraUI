@@ -123,6 +123,9 @@ minute after, or while the reconnect window names an input. With automatic recon
   remote one, whose receipt carries `applied: { waiting_for_input: "rtmp" | "srt" }`.
   The rule takes back the start-failure notice it replaces (the page drops a failure
   toast it still holds), and a Stop while it reads the gateway's log opens no window.
+  Every such Start hands the rule the operator's intent as it stood before the Start
+  began (`captureOperatorStopIntent`; at boot the one taken before the control server
+  binds). A Stop since then stands whichever way the Start ended: no window opens for it.
 
 The stop and the restart bring the stream back with a Start from the saved settings.
 When those were changed while the stream ran, so that a Start would launch another

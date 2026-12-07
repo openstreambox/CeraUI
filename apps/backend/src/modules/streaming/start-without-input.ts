@@ -25,17 +25,20 @@ export type EndedStart = {
 export type StartWithoutInputDeps = {
 	/**
 	 * Opens the reconnect window when nothing publishes to the network input
-	 * the saved pipeline reads, and names that input.
+	 * the saved pipeline reads, and names that input. `current` is the Start's
+	 * own fence, taken before it began: false once the operator stopped.
 	 */
-	readonly waitForNetworkInput: () => Promise<NetworkInputKind | undefined>;
+	readonly waitForNetworkInput: (
+		current?: () => boolean,
+	) => Promise<NetworkInputKind | undefined>;
 	readonly removeNotice: (name: string) => void;
 };
 
 const defaultDeps: StartWithoutInputDeps = {
-	waitForNetworkInput: async () =>
+	waitForNetworkInput: async (current) =>
 		(
 			await import("./stream-reconnect-wiring.ts")
-		).reconnectAfterStartWithoutInput(),
+		).reconnectAfterStartWithoutInput(current),
 	removeNotice: notificationRemove,
 };
 
@@ -44,10 +47,16 @@ const defaultDeps: StartWithoutInputDeps = {
  * publishes to the network input it reads, the reconnect window now waits for
  * the camera: the input it waits for. `undefined` when the Start's own result
  * stands. Never rejects.
+ *
+ * `current` is the operator's intent as the Start captured it before it began
+ * (at boot: before the control server took its first command). A Stop since
+ * then stands: nothing waits for a camera on behalf of a Start the operator
+ * stopped, however that Start ended.
  */
 export async function startWaitsForNetworkInput(
 	ended: EndedStart,
 	deps: Partial<StartWithoutInputDeps> = {},
+	current?: () => boolean,
 ): Promise<NetworkInputKind | undefined> {
 	if (
 		ended.result !== "failed" ||
@@ -55,8 +64,9 @@ export async function startWaitsForNetworkInput(
 		ended.failure.class !== "engine_internal"
 	)
 		return undefined;
+	if (current?.() === false) return undefined;
 	const { waitForNetworkInput, removeNotice } = { ...defaultDeps, ...deps };
-	const input = await waitForNetworkInput().catch(() => undefined);
+	const input = await waitForNetworkInput(current).catch(() => undefined);
 	if (input === undefined) return undefined;
 	// The window's own text says what happens next: the Start's failure
 	// notice, sent before this was known, would contradict it.
