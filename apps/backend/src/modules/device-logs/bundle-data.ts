@@ -4,6 +4,7 @@ import { getConfig } from "../config.ts";
 import { readBoots, readEvents } from "../events/store.ts";
 import { getStoredModemCredentials } from "../modems/modem-credentials.ts";
 import { getModems } from "../modems/modems-state.ts";
+import { savedIngestPaths } from "../network/network-ingest-alias.ts";
 import { getRouterCellularMarkers } from "../network/router-cellular-scan.ts";
 import { getRelays } from "../remote/remote-relays.ts";
 import { getManagedIngestAccounts } from "../remote-control/ingest-slots.ts";
@@ -95,6 +96,9 @@ export function collectHeldSecrets(): Array<{ kind: string; value: string }> {
 	);
 	for (const account of getManagedIngestAccounts())
 		add("ingest_key", account.key);
+	// A saved ingest URL's path usually ends in the stream key, and the ingest
+	// gateway and its relay name the path in their journal lines.
+	for (const path of savedIngestPaths(config)) add("saved_ingest", path);
 	// The relay override carries the selected account's ingest key.
 	add("relay", config.relay_streamid_override);
 	add("pairing", config.pairing_secret);

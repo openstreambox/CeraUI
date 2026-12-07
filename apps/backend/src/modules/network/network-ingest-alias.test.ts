@@ -1,33 +1,51 @@
 /*
  * Saved ingest URLs: the pure URL parser and plan, the DI'd reconcile against a
  * fake carrier (argv-exact systemctl, file writes, never a URL in a log line),
- * the serialised reconcile request, and the config key staying out of logs.
+ * the serialised reconcile request, the boot wiring, the 0600 file replace, and
+ * the config key staying out of logs and local config frames.
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import {
+	mkdir,
+	readdir,
+	readFile,
+	stat,
+	symlink,
+	writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { configLogView } from "../../helpers/config-log-view.ts";
 import {
 	type RuntimeConfig,
 	runtimeConfigSchema,
 } from "../../helpers/config-schemas.ts";
-import { REDACTED } from "../../helpers/logger.ts";
+import { publicLocalConfig } from "../../helpers/local-config-projection.ts";
+import { isSensitiveKey, REDACTED } from "../../helpers/logger.ts";
 import {
 	applyIngestAlias,
 	cleanSavedIngestUrls,
 	collectIngestAliasZones,
+	getSavedIngestStatus,
 	INGEST_ALIAS_SERVICE,
 	type IngestAliasDeps,
 	type IngestAliasZone,
+	initIngestAlias,
 	parseSavedIngestUrl,
 	planIngestAlias,
 	requestIngestAliasReconcile,
+	savedIngestPaths,
 	setSavedIngestUrls,
 	stopIngestAliasForTest,
+	writeConfAtomically,
 } from "./network-ingest-alias.ts";
 import {
 	NETIF_ERR_HOTSPOT,
 	type NetworkInterface,
+	triggerNetworkInterfacesChange,
 } from "./network-interfaces.ts";
 
 const PHONE_URL = "rtmp://172.20.10.1:1935/live/stream-key";
@@ -58,6 +76,8 @@ type Fake = {
 		carrier: boolean;
 		canManage: boolean;
 		failStart: boolean;
+		failReload: boolean;
+		failWrite: boolean;
 		writes: number;
 		interfaces: Record<string, NetworkInterface | undefined>;
 	};
@@ -75,6 +95,8 @@ function fake(config: RuntimeConfig = {}): Fake {
 			carrier: true,
 			canManage: true,
 			failStart: false,
+			failReload: false,
+			failWrite: false,
 			writes: 0,
 			interfaces: {
 				wlan0: netif("10.42.0.1", NETIF_ERR_HOTSPOT),
@@ -94,6 +116,7 @@ function fake(config: RuntimeConfig = {}): Fake {
 		isClientZone: (_ifname, entry) => (entry.error & NETIF_ERR_HOTSPOT) !== 0,
 		readConf: async () => out.state.conf,
 		writeConf: async (contents) => {
+			if (out.state.failWrite) throw new Error(`write failed for ${contents}`);
 			out.state.conf = contents;
 			out.state.writes++;
 		},
@@ -108,6 +131,9 @@ function fake(config: RuntimeConfig = {}): Fake {
 					throw new Error(`start failed for ${out.state.conf}`);
 				out.state.active = true;
 			}
+			// A failed reload leaves a oneshot unit listed as active.
+			if (args[0] === "reload" && out.state.failReload)
+				throw new Error(`reload failed for ${out.state.conf}`);
 			if (args[0] === "stop") out.state.active = false;
 			return { stdout: "", stderr: "" };
 		},
@@ -135,8 +161,8 @@ describe("parseSavedIngestUrl", () => {
 		});
 	});
 
-	test("RTMP defaults to port 1935 and ignores a query and a trailing slash", () => {
-		expect(parseSavedIngestUrl("  rtmp://10.70.0.1/live/abc/?x=1 ")).toEqual({
+	test("RTMP defaults to port 1935 and ignores a query", () => {
+		expect(parseSavedIngestUrl("  rtmp://10.70.0.1/live/abc?x=1 ")).toEqual({
 			ok: true,
 			endpoint: {
 				protocol: "rtmp",
@@ -197,6 +223,15 @@ describe("parseSavedIngestUrl", () => {
 		["rtmp://172.20.10.1", "path"],
 		["rtmp://172.20.10.1/", "path"],
 		["rtmp://172.20.10.1/live//k", "path"],
+		// Taken as written: a publisher and the gateway read these differently.
+		["rtmp://172.20.10.1/live/k/", "path"],
+		["rtmp://172.20.10.1//live/k", "path"],
+		// The gateway refuses a configuration that names a dot segment.
+		["rtmp://172.20.10.1/live/../k", "path"],
+		["rtmp://172.20.10.1/live/./k", "path"],
+		["rtmp://172.20.10.1/../k", "path"],
+		["rtmp://172.20.10.1/live/..", "path"],
+		["rtmp://172.20.10.1/.", "path"],
 		["rtmp://172.20.10.1/live/k y", "path"],
 		["rtmp://172.20.10.1/live/k'y", "path"],
 		[`rtmp://172.20.10.1/live/${"k".repeat(124)}`, "path"],
@@ -207,8 +242,27 @@ describe("parseSavedIngestUrl", () => {
 		["srt://172.20.10.1:4001?streamid=publish:live/k:user:pass", "stream_id"],
 		["srt://172.20.10.1:4001?streamid=publish:%zz", "stream_id"],
 		["srt://172.20.10.1:4001/extra?streamid=publish:live/k", "stream_id"],
+		["srt://172.20.10.1:4001?streamid=publish:live/../k", "stream_id"],
+		["srt://172.20.10.1:4001?streamid=publish:live/k/", "stream_id"],
+		// Which of two stream ids a publisher sends is its own choice.
+		[
+			"srt://172.20.10.1:4001?streamid=publish:live/a&streamid=publish:live/b",
+			"stream_id",
+		],
+		[
+			"srt://172.20.10.1:4001?streamid=publish:live/a&StreamID=publish:live/a",
+			"stream_id",
+		],
 	] as const)("%p is refused as %s", (url, reason) => {
 		expect(parseSavedIngestUrl(url)).toEqual({ ok: false, reason });
+	});
+
+	test("a dot inside a segment is a name", () => {
+		for (const path of [".hidden/a..b", "live/k.", "live/...", "v1.2/key"])
+			expect(parseSavedIngestUrl(`rtmp://172.20.10.1/${path}`)).toMatchObject({
+				ok: true,
+				endpoint: { path },
+			});
 	});
 });
 
@@ -282,6 +336,7 @@ describe("planIngestAlias", () => {
 		const plan = planIngestAlias([PHONE_URL], [], BOTH_ON, new Set());
 		expect(plan.conf).toBeUndefined();
 		expect(plan.entries).toEqual([{ url: PHONE_URL, served: false }]);
+		expect(plan.servable).toBe(1);
 	});
 
 	test("a switched-off protocol leaves its entries out", () => {
@@ -331,7 +386,7 @@ describe("planIngestAlias", () => {
 
 	test("two spellings of one endpoint are written once", () => {
 		const plan = planIngestAlias(
-			[PHONE_URL, "rtmp://172.20.10.1/live/stream-key/"],
+			[PHONE_URL, "rtmp://172.20.10.1/live/stream-key?session=2"],
 			[HOTSPOT],
 			BOTH_ON,
 			new Set(),
@@ -343,7 +398,7 @@ describe("planIngestAlias", () => {
 
 describe("applyIngestAlias", () => {
 	test("writes the file and starts the carrier, then leaves an unchanged state alone", async () => {
-		const f = fake({ ingest_saved_urls: [PHONE_URL] });
+		const f = fake({ saved_ingest_key_urls: [PHONE_URL] });
 		const status = await applyIngestAlias(f.deps);
 		expect(status).toEqual({
 			state: "active",
@@ -361,7 +416,7 @@ describe("applyIngestAlias", () => {
 	});
 
 	test("a changed hotspot address rewrites the file and reloads, never restarts", async () => {
-		const f = fake({ ingest_saved_urls: [PHONE_URL] });
+		const f = fake({ saved_ingest_key_urls: [PHONE_URL] });
 		await applyIngestAlias(f.deps);
 		f.state.interfaces = { wlan0: netif("10.42.1.1", NETIF_ERR_HOTSPOT) };
 		await applyIngestAlias(f.deps);
@@ -373,7 +428,7 @@ describe("applyIngestAlias", () => {
 	});
 
 	test("the hotspot going away removes the file before the carrier stops", async () => {
-		const f = fake({ ingest_saved_urls: [PHONE_URL] });
+		const f = fake({ saved_ingest_key_urls: [PHONE_URL] });
 		await applyIngestAlias(f.deps);
 		f.state.interfaces = { eth0: netif("10.20.0.20") };
 		const order: string[] = [];
@@ -398,9 +453,9 @@ describe("applyIngestAlias", () => {
 	});
 
 	test("an emptied list stops an active carrier and is quiet when nothing runs", async () => {
-		const f = fake({ ingest_saved_urls: [PHONE_URL] });
+		const f = fake({ saved_ingest_key_urls: [PHONE_URL] });
 		await applyIngestAlias(f.deps);
-		delete f.config.ingest_saved_urls;
+		delete f.config.saved_ingest_key_urls;
 		expect(await applyIngestAlias(f.deps)).toEqual({
 			state: "off",
 			entries: [],
@@ -414,7 +469,7 @@ describe("applyIngestAlias", () => {
 
 	test("an image without the carrier, or an emulated host, is left untouched", async () => {
 		for (const missing of ["carrier", "canManage"] as const) {
-			const f = fake({ ingest_saved_urls: [PHONE_URL] });
+			const f = fake({ saved_ingest_key_urls: [PHONE_URL] });
 			f.state[missing] = false;
 			const status = await applyIngestAlias(f.deps);
 			expect(status.state).toBe("unsupported");
@@ -428,7 +483,7 @@ describe("applyIngestAlias", () => {
 	});
 
 	test("a refused start is reported as failed, retried next time, and logs no URL", async () => {
-		const f = fake({ ingest_saved_urls: [PHONE_URL] });
+		const f = fake({ saved_ingest_key_urls: [PHONE_URL] });
 		f.state.failStart = true;
 		const status = await applyIngestAlias(f.deps);
 		expect(status.state).toBe("failed");
@@ -437,18 +492,109 @@ describe("applyIngestAlias", () => {
 		for (const fragment of ["stream-key", "172.20.10.1", "live/", "rtmp"])
 			expect(f.logs.join("\n")).not.toContain(fragment);
 
+		// Withdrawn, so nothing of the refused state is left behind.
+		expect(f.state.conf).toBeUndefined();
+
 		f.state.failStart = false;
 		expect((await applyIngestAlias(f.deps)).state).toBe("active");
 		expect(f.systemctl).toEqual([
 			["start", INGEST_ALIAS_SERVICE],
+			["stop", INGEST_ALIAS_SERVICE],
 			["start", INGEST_ALIAS_SERVICE],
 		]);
+	});
+
+	test("a refused reload withdraws, and an unchanged next pass starts again", async () => {
+		const f = fake({ saved_ingest_key_urls: [PHONE_URL] });
+		await applyIngestAlias(f.deps);
+		f.state.interfaces = { wlan0: netif("10.42.1.1", NETIF_ERR_HOTSPOT) };
+		f.state.failReload = true;
+		const status = await applyIngestAlias(f.deps);
+		expect(status.state).toBe("failed");
+		expect(status.entries).toEqual([{ url: PHONE_URL, served: false }]);
+		// The unit would still be listed as active; it is stopped instead.
+		expect(f.state.active).toBe(false);
+		expect(f.state.conf).toBeUndefined();
+		expect(f.systemctl.slice(1)).toEqual([
+			["reload", INGEST_ALIAS_SERVICE],
+			["stop", INGEST_ALIAS_SERVICE],
+		]);
+
+		// Nothing changed since, and the pass still applies instead of
+		// reporting the withdrawn state as served.
+		f.state.failReload = false;
+		expect(await applyIngestAlias(f.deps)).toEqual({
+			state: "active",
+			entries: [{ url: PHONE_URL, served: true }],
+			zones: ["wlan0"],
+		});
+		expect(f.state.conf).toContain("zone wlan0 10.42.1.1\n");
+		expect(f.systemctl.at(-1)).toEqual(["start", INGEST_ALIAS_SERVICE]);
+	});
+
+	test("a file that cannot be written withdraws what was served before", async () => {
+		const other = "rtmp://172.20.10.1:1935/live/other-key";
+		const f = fake({ saved_ingest_key_urls: [PHONE_URL] });
+		await applyIngestAlias(f.deps);
+		f.config.saved_ingest_key_urls = [other];
+		f.state.failWrite = true;
+		const status = await applyIngestAlias(f.deps);
+		expect(status).toEqual({
+			state: "failed",
+			entries: [{ url: other, served: false }],
+			zones: ["wlan0"],
+		});
+		expect(f.state.conf).toBeUndefined();
+		expect(f.state.active).toBe(false);
+		expect(f.logs).toHaveLength(1);
+		for (const fragment of ["key", "172.20.10.1", "live/", "rtmp:"])
+			expect(f.logs.join("\n")).not.toContain(fragment);
+	});
+
+	test("a withdraw that fails too is still reported, never thrown", async () => {
+		const f = fake({ saved_ingest_key_urls: [PHONE_URL] });
+		f.state.failStart = true;
+		f.deps.removeConf = async () => {
+			throw new Error("remove failed");
+		};
+		expect((await applyIngestAlias(f.deps)).state).toBe("failed");
+	});
+
+	test("entries that all carry a reason are off, with or without a client network", async () => {
+		const f = fake({
+			saved_ingest_key_urls: [PHONE_URL],
+			network_ingest: { rtmp_enabled: false, srt_enabled: true },
+		});
+		const expected = [
+			{ url: PHONE_URL, served: false, reason: "protocol_off" },
+		];
+		expect(await applyIngestAlias(f.deps)).toEqual({
+			state: "off",
+			entries: expected,
+			zones: ["wlan0"],
+		});
+		f.state.interfaces = { eth0: netif("10.20.0.20") };
+		expect(await applyIngestAlias(f.deps)).toEqual({
+			state: "off",
+			entries: expected,
+			zones: [],
+		});
+		expect(f.systemctl).toEqual([]);
+
+		// An address inside the client network is the same: a client network
+		// is up and would never serve it.
+		const inside = "rtmp://10.42.0.7/live/k";
+		const g = fake({ saved_ingest_key_urls: [inside] });
+		expect(await applyIngestAlias(g.deps)).toMatchObject({
+			state: "off",
+			entries: [{ url: inside, served: false, reason: "same_network" }],
+		});
 	});
 });
 
 describe("requestIngestAliasReconcile", () => {
 	test("requests during a pass collapse into exactly one more pass", async () => {
-		const f = fake({ ingest_saved_urls: [PHONE_URL] });
+		const f = fake({ saved_ingest_key_urls: [PHONE_URL] });
 		let passes = 0;
 		let release: (() => void) | undefined;
 		const gate = new Promise<void>((resolve) => {
@@ -467,8 +613,11 @@ describe("requestIngestAliasReconcile", () => {
 		expect(passes).toBe(2);
 	});
 
-	test("never throws", async () => {
-		const f = fake({ ingest_saved_urls: [PHONE_URL] });
+	test("never throws, and a pass that throws does not keep the earlier status", async () => {
+		const f = fake({ saved_ingest_key_urls: [PHONE_URL] });
+		await requestIngestAliasReconcile(f.deps);
+		expect(getSavedIngestStatus().state).toBe("active");
+
 		f.deps.interfaces = () => {
 			throw new Error(`boom ${PHONE_URL}`);
 		};
@@ -476,6 +625,92 @@ describe("requestIngestAliasReconcile", () => {
 		expect(f.logs).toEqual([
 			"network-ingest-alias: reconcile failed (non-fatal)",
 		]);
+		expect(getSavedIngestStatus()).toEqual({
+			state: "failed",
+			entries: [{ url: PHONE_URL, served: false }],
+			zones: [],
+		});
+
+		f.deps.getConfig = () => {
+			throw new Error("no config");
+		};
+		await requestIngestAliasReconcile(f.deps);
+		expect(getSavedIngestStatus()).toEqual({
+			state: "failed",
+			entries: [],
+			zones: [],
+		});
+	});
+});
+
+describe("initIngestAlias", () => {
+	test("reconciles once, then on every interface change, and subscribes once", async () => {
+		const f = fake({ saved_ingest_key_urls: [PHONE_URL] });
+		let passes = 0;
+		f.deps.canManageIngest = async () => {
+			passes++;
+			return true;
+		};
+		await initIngestAlias(f.deps);
+		expect(passes).toBe(1);
+		expect(getSavedIngestStatus().state).toBe("active");
+
+		// A second call (a re-init) must not add a second listener.
+		await initIngestAlias(f.deps);
+		expect(passes).toBe(1);
+
+		f.state.interfaces = { eth0: netif("10.20.0.20") };
+		triggerNetworkInterfacesChange();
+		await requestIngestAliasReconcile(f.deps);
+		// One pass for the change; the request made while it ran is the
+		// second at most, never a pass per listener.
+		expect(passes).toBeGreaterThanOrEqual(2);
+		expect(passes).toBeLessThanOrEqual(3);
+		expect(getSavedIngestStatus().state).toBe("waiting");
+
+		stopIngestAliasForTest();
+		const before = passes;
+		triggerNetworkInterfacesChange();
+		await Promise.resolve();
+		expect(passes).toBe(before);
+	});
+});
+
+describe("writeConfAtomically", () => {
+	test("replaces the file with a 0600 one and leaves nothing beside it", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "ingest-alias-conf-"));
+		try {
+			const target = join(dir, "ingest-alias.conf");
+			await writeFile(target, "old\n", { mode: 0o644 });
+			await writeConfAtomically("zone wlan0 10.42.0.1\n", target);
+			expect(await readFile(target, "utf8")).toBe("zone wlan0 10.42.0.1\n");
+			expect((await stat(target)).mode & 0o777).toBe(0o600);
+			expect(await readdir(dir)).toEqual(["ingest-alias.conf"]);
+
+			// A link at the target is replaced, never written through.
+			const elsewhere = join(dir, "elsewhere");
+			await writeFile(elsewhere, "untouched\n");
+			await symlink(elsewhere, join(dir, "linked.conf"));
+			await writeConfAtomically("new\n", join(dir, "linked.conf"));
+			expect(await readFile(elsewhere, "utf8")).toBe("untouched\n");
+			expect((await stat(join(dir, "linked.conf"))).isFile()).toBe(true);
+			expect(await readFile(join(dir, "linked.conf"), "utf8")).toBe("new\n");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("a failed replace keeps the old file and removes its temporary one", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "ingest-alias-conf-"));
+		try {
+			// A directory cannot be renamed over.
+			const target = join(dir, "ingest-alias.conf");
+			await mkdir(join(target, "inner"), { recursive: true });
+			await expect(writeConfAtomically("new\n", target)).rejects.toThrow();
+			expect(await readdir(dir)).toEqual(["ingest-alias.conf"]);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });
 
@@ -488,13 +723,13 @@ describe("setSavedIngestUrls", () => {
 		);
 		expect(result.saved).toBe(true);
 		expect(result.status.state).toBe("active");
-		expect(f.config.ingest_saved_urls).toEqual([PHONE_URL]);
+		expect(f.config.saved_ingest_key_urls).toEqual([PHONE_URL]);
 		expect(f.saves).toBe(1);
 		expect(f.systemctl).toEqual([["start", INGEST_ALIAS_SERVICE]]);
 	});
 
 	test("a list with an entry that can never be served is refused as a whole", async () => {
-		const f = fake({ ingest_saved_urls: [PHONE_URL] });
+		const f = fake({ saved_ingest_key_urls: [PHONE_URL] });
 		const result = await setSavedIngestUrls(
 			[PHONE_URL, "rtmp://camera.local/live/k"],
 			f.deps,
@@ -503,17 +738,34 @@ describe("setSavedIngestUrls", () => {
 		expect(result.status.entries).toEqual([
 			{ url: "rtmp://camera.local/live/k", served: false, reason: "address" },
 		]);
-		expect(f.config.ingest_saved_urls).toEqual([PHONE_URL]);
+		expect(f.config.saved_ingest_key_urls).toEqual([PHONE_URL]);
 		expect(f.saves).toBe(0);
 		expect(f.systemctl).toEqual([]);
 	});
 
+	test("a list that is stored but cannot be applied says so", async () => {
+		const other = "rtmp://172.20.10.1:1935/live/other-key";
+		const f = fake();
+		await setSavedIngestUrls([PHONE_URL], f.deps);
+		f.state.failWrite = true;
+		const result = await setSavedIngestUrls([other], f.deps);
+		expect(result).toEqual({
+			saved: true,
+			status: {
+				state: "failed",
+				entries: [{ url: other, served: false }],
+				zones: ["wlan0"],
+			},
+		});
+		expect(f.config.saved_ingest_key_urls).toEqual([other]);
+	});
+
 	test("an empty list removes the key and withdraws", async () => {
-		const f = fake({ ingest_saved_urls: [PHONE_URL] });
+		const f = fake({ saved_ingest_key_urls: [PHONE_URL] });
 		await setSavedIngestUrls([PHONE_URL], f.deps);
 		const result = await setSavedIngestUrls([], f.deps);
 		expect(result).toMatchObject({ saved: true, status: { state: "off" } });
-		expect("ingest_saved_urls" in f.config).toBe(false);
+		expect("saved_ingest_key_urls" in f.config).toBe(false);
 		expect(f.systemctl.at(-1)).toEqual(["stop", INGEST_ALIAS_SERVICE]);
 	});
 
@@ -527,16 +779,45 @@ describe("setSavedIngestUrls", () => {
 describe("config key", () => {
 	test("parses, is bounded, and its value never reaches a log record", () => {
 		expect(
-			runtimeConfigSchema.parse({ ingest_saved_urls: [PHONE_URL] })
-				.ingest_saved_urls,
+			runtimeConfigSchema.parse({ saved_ingest_key_urls: [PHONE_URL] })
+				.saved_ingest_key_urls,
 		).toEqual([PHONE_URL]);
 		expect(
 			runtimeConfigSchema.safeParse({
-				ingest_saved_urls: Array.from({ length: 5 }, () => PHONE_URL),
+				saved_ingest_key_urls: Array.from({ length: 5 }, () => PHONE_URL),
 			}).success,
 		).toBe(false);
 		expect(
-			configLogView({ ingest_saved_urls: [PHONE_URL] }).ingest_saved_urls,
+			configLogView({ saved_ingest_key_urls: [PHONE_URL] })
+				.saved_ingest_key_urls,
 		).toBe(REDACTED);
+	});
+
+	test("is withheld from the config frames local clients receive", () => {
+		expect(isSensitiveKey("saved_ingest_key_urls")).toBe(true);
+		const frame = publicLocalConfig({
+			max_br: 6000,
+			saved_ingest_key_urls: [PHONE_URL],
+		});
+		expect(frame).toEqual({
+			max_br: 6000,
+			srt_streamid_configured: false,
+			relay_streamid_override_configured: false,
+		});
+		expect(JSON.stringify(frame)).not.toContain("stream-key");
+	});
+
+	test("savedIngestPaths names each path once, for the log export to mask", () => {
+		expect(
+			savedIngestPaths({
+				saved_ingest_key_urls: [
+					PHONE_URL,
+					"srt://172.20.10.1:4001?streamid=publish:live/stream-key",
+					"rtmp://10.70.0.1/app/other",
+					"not a url",
+				],
+			}),
+		).toEqual(["live/stream-key", "app/other"]);
+		expect(savedIngestPaths({})).toEqual([]);
 	});
 });

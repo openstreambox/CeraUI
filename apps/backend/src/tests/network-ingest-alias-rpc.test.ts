@@ -1,7 +1,9 @@
 /*
  * Saved ingest URLs through the COMPOSED router: the handler's branch order
  * (mocks, then emulated, then real device) and its refusal of a list that can
- * never be served. The reconcile itself is covered beside the module.
+ * never be served. Also the wiring around the module: the ingest toggle and
+ * the boot ladder ask for a reconcile, and the log export masks the saved
+ * paths. The reconcile itself is covered beside the module.
  */
 
 import {
@@ -10,6 +12,7 @@ import {
 	beforeAll,
 	describe,
 	expect,
+	spyOn,
 	test,
 } from "bun:test";
 
@@ -17,6 +20,11 @@ import { call } from "@orpc/server";
 
 import { initMockService, stopMockService } from "../mocks/mock-service.ts";
 import { getConfig } from "../modules/config.ts";
+import { collectHeldSecrets } from "../modules/device-logs/bundle-data.ts";
+import { buildRedactor } from "../modules/device-logs/redaction.ts";
+import * as alias from "../modules/network/network-ingest-alias.ts";
+import * as control from "../modules/network/network-ingest-control.ts";
+import * as capabilities from "../modules/system/board-capabilities.ts";
 import { withDeviceType } from "../modules/system/device-detection.ts";
 import { appRouter } from "../rpc/router.ts";
 import type { AppWebSocket, RPCContext } from "../rpc/types.ts";
@@ -42,7 +50,7 @@ function makeContext(): RPCContext {
 }
 
 afterEach(() => {
-	delete getConfig().ingest_saved_urls;
+	delete getConfig().saved_ingest_key_urls;
 });
 
 describe("network.setSavedIngest handler: emulated (no mocks)", () => {
@@ -61,7 +69,7 @@ describe("network.setSavedIngest handler: emulated (no mocks)", () => {
 				saved: false,
 				status: { state: "off", entries: [], zones: [] },
 			});
-			expect(getConfig().ingest_saved_urls).toBeUndefined();
+			expect(getConfig().saved_ingest_key_urls).toBeUndefined();
 		});
 	});
 });
@@ -93,7 +101,7 @@ describe("network saved ingest handlers: mocks (zero spawns)", () => {
 				zones: [],
 			},
 		});
-		expect(getConfig().ingest_saved_urls).toEqual([URL_A]);
+		expect(getConfig().saved_ingest_key_urls).toEqual([URL_A]);
 		expect(
 			await call(appRouter.network.getSavedIngest, undefined, {
 				context: makeContext(),
@@ -111,7 +119,7 @@ describe("network saved ingest handlers: mocks (zero spawns)", () => {
 		expect(res.status.entries).toEqual([
 			{ url: "rtmps://172.20.10.1/live/k", served: false, reason: "protocol" },
 		]);
-		expect(getConfig().ingest_saved_urls).toBeUndefined();
+		expect(getConfig().saved_ingest_key_urls).toBeUndefined();
 	});
 
 	test("the schema bounds the list before the handler runs", async () => {
@@ -125,7 +133,7 @@ describe("network saved ingest handlers: mocks (zero spawns)", () => {
 	});
 
 	test("an empty list clears the key", async () => {
-		getConfig().ingest_saved_urls = [URL_A];
+		getConfig().saved_ingest_key_urls = [URL_A];
 		const res = await call(
 			appRouter.network.setSavedIngest,
 			{ urls: [] },
@@ -135,6 +143,88 @@ describe("network saved ingest handlers: mocks (zero spawns)", () => {
 			saved: true,
 			status: { state: "off", entries: [], zones: [] },
 		});
-		expect("ingest_saved_urls" in getConfig()).toBe(false);
+		expect("saved_ingest_key_urls" in getConfig()).toBe(false);
+	});
+});
+
+describe("the ingest toggle on a device", () => {
+	beforeAll(() => {
+		stopMockService();
+	});
+
+	test("a saved URL is reconciled after its protocol is switched", async () => {
+		const order: string[] = [];
+		const capability = spyOn(capabilities, "hasCapability").mockResolvedValue(
+			true,
+		);
+		const toggle = spyOn(control, "setIngestEnabled").mockImplementation(
+			async (protocol, enabled) => {
+				order.push("toggle");
+				return { success: true, applied: { protocol, enabled } };
+			},
+		);
+		const reconcile = spyOn(
+			alias,
+			"requestIngestAliasReconcile",
+		).mockImplementation(async () => {
+			order.push("reconcile");
+		});
+		try {
+			const res = await call(
+				appRouter.network.setIngestEnabled,
+				{ protocol: "rtmp", enabled: false },
+				{ context: makeContext() },
+			);
+			expect(res).toEqual({
+				success: true,
+				applied: { protocol: "rtmp", enabled: false },
+			});
+			expect(order).toEqual(["toggle", "reconcile"]);
+			expect(reconcile).toHaveBeenCalledTimes(1);
+		} finally {
+			reconcile.mockRestore();
+			toggle.mockRestore();
+			capability.mockRestore();
+		}
+	});
+});
+
+test("the boot ladder starts the saved ingest reconcile, never on the critical path", async () => {
+	// `main.ts` binds servers at import, so its wiring is pinned from source.
+	const source = await Bun.file(new URL("../main.ts", import.meta.url)).text();
+	expect(source).toContain(
+		'void guardNonCritical("ingest-alias", initIngestAlias);',
+	);
+	expect(source).not.toContain("await initIngestAlias");
+});
+
+describe("log export", () => {
+	test("the saved paths are held, so a gateway line naming one is masked", () => {
+		getConfig().saved_ingest_key_urls = [
+			URL_A,
+			"srt://172.20.10.1:4001?streamid=publish:app/second-key",
+		];
+		const held = collectHeldSecrets();
+		expect(held).toEqual(
+			expect.arrayContaining([
+				{ kind: "saved_ingest", value: "live/example-key" },
+				{ kind: "saved_ingest", value: "app/second-key" },
+			]),
+		);
+		const redactor = buildRedactor(held);
+		const line =
+			"[RTMP] [conn 10.42.0.7:50112] is publishing to path 'live/example-key', 2 tracks";
+		const masked = redactor.known(line);
+		expect(masked.text).not.toContain("example-key");
+		expect(masked.text).toContain("[REDACTED:saved_ingest]");
+		expect(
+			redactor.known("srt://127.0.0.1:4001?streamid=publish:app/second-key")
+				.text,
+		).not.toContain("second-key");
+
+		delete getConfig().saved_ingest_key_urls;
+		expect(
+			collectHeldSecrets().filter((secret) => secret.kind === "saved_ingest"),
+		).toEqual([]);
 	});
 });

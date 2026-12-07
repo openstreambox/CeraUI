@@ -42,10 +42,22 @@ interface or an Ethernet port in shared-LAN mode.
 | `rtmp://<ipv4>[:port]/<app>/<key>` | port defaults to 1935; a query is ignored |
 | `srt://<ipv4>:<port>?streamid=publish:<path>` | only this stream id form |
 
-At most four URLs. A list with an entry that can never be served is refused as
-a whole, with a reason per entry: `not_a_url`, `protocol` (anything but RTMP
-and SRT, including RTMPS), `address` (a host name, IPv6, or not a unicast IPv4
-address), `port`, `path`, `stream_id`.
+At most four URLs of at most 512 characters each. A list with an entry that
+can never be served is refused as a whole, with a reason per entry:
+`not_a_url`, `protocol` (anything but RTMP and SRT, including RTMPS), `address`
+(a host name, IPv6, or not a unicast IPv4 address), `port`, `path`,
+`stream_id`.
+
+A path is one to 128 characters of letters, digits, `_`, `.` and `-` in
+segments separated by single slashes. It is taken as written, because the name
+served has to be the name the publisher asks for:
+
+- A trailing slash or a doubled slash is refused, not trimmed. The gateway
+  keeps them and a trimmed entry would serve a different name.
+- A segment that is only `.` or `..` is refused. The gateway rejects a
+  configuration that names one. A dot inside a segment (`v1.2/key`) is fine.
+- An SRT URL with more than one `streamid` is refused. Publishers differ in
+  which one they send.
 
 A stored entry can also be left out for a reason that depends on the current
 state: `protocol_off` (that ingest protocol is switched off), `same_network`
@@ -56,15 +68,35 @@ the publisher resolves it on the link and never sends it to the device) and
 ## RPC
 
 - `network.getSavedIngest` returns `{ state, entries, zones }`. `state` is
-  `off` (nothing saved), `waiting` (no client network is up), `active`,
-  `unsupported` (the system image has no carrier, or the host is emulated) or
-  `failed` (the carrier refused the request).
+  `off` (nothing to serve: nothing saved, or every entry has a reason),
+  `waiting` (no client network is up), `active`, `unsupported` (the system
+  image has no carrier, or the host is emulated) or `failed` (the requested
+  state was not reached and nothing is served).
 - `network.setSavedIngest({ urls })` replaces the list and returns
-  `{ saved, status }`.
+  `{ saved, status }`. `saved` says the list was stored. Whether it is served
+  is in `status`: a stored list that could not be applied comes back as
+  `saved: true` with `state: "failed"`.
 
-The list is stored in `config.json` under `ingest_saved_urls`. It is not part
-of `network_ingest`, whose values may appear in logs: a saved URL usually ends
-in the stream key. The module logs no URL, path or address.
+## Where the URLs can be read
+
+A saved URL usually ends in the stream key, so it is treated as one.
+
+- The list is stored in `config.json` under `saved_ingest_key_urls`. The name
+  is deliberate: the shared key rules (`isSensitiveKey`) keep a key of that
+  name out of log records and out of the `config` frames every signed-in local
+  client receives. It is not part of `network_ingest`, whose values may appear
+  in logs. The owner reads the list through `network.getSavedIngest`.
+- The module logs no URL, path or address, and the desired-state file is
+  written 0600 in the backend's runtime directory.
+- The ingest gateway and the relay it starts do name the path in their journal
+  lines, as the gateway does for every path. The log export and the support
+  bundle mask the saved paths as `[REDACTED:saved_ingest]`
+  (`collectHeldSecrets`). That covers the paths saved at the time of the
+  export. A line written for a path that has since been removed from the list
+  is not masked, and neither is `journalctl` on the device itself.
+- A saved path shorter than four characters cannot be matched in text, so it
+  stops the log export with `CREDENTIAL_TOO_SHORT (saved_ingest)`, like any
+  other held value that short.
 
 ## When it reconciles
 
@@ -75,6 +107,12 @@ pass schedules exactly one more. The unit is started only when there is
 something to serve, reloaded only when the file changed, and stopped (file
 removed first) when nothing is left.
 
+A step that fails withdraws: the file is removed and the unit stopped, the
+state is `failed`, and the next pass starts from nothing. A unit whose reload
+failed is still listed as active by systemd, so it is never trusted to be
+serving. A pass that throws before it could plan anything also ends in
+`failed`, never in the state an earlier pass reached.
+
 ## Limits
 
 - The publisher must use the device as its gateway, which a DHCP lease from
@@ -83,4 +121,12 @@ removed first) when nothing is left.
 - IPv4 literals only.
 - SRT stream ids other than `publish:<path>` are not translated.
 - One input: a saved-URL publish and a direct publish compete for the same
-  slot.
+  slot, and the newer publisher takes it, as with two direct publishers.
+- A saved SRT publish is relayed as MPEG-TS, so it carries the codecs MPEG-TS
+  carries (H.264, H.265, AAC, Opus, MPEG audio), not AV1 or VP9.
+- Switching a protocol off, or removing a URL, stops new connections. A
+  publisher that is already connected keeps its session until it reconnects,
+  as with the ingest toggle itself.
+- An SRT URL with `passphrase=` is stored as written. The gateway has no
+  passphrase configured, so an encrypting publisher is not expected to
+  connect. This is untested.

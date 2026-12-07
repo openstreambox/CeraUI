@@ -445,6 +445,8 @@ export type SetIngestEnabledOutput = z.infer<typeof setIngestEnabledOutputSchema
 // rtmp://172.20.10.1:1935/live/<key>. The device answers them on its client
 // networks, so the publisher keeps working unchanged.
 export const SAVED_INGEST_URL_LIMIT = 4;
+// Far above any real ingest URL (a path is at most 128 characters); it only
+// bounds what a client can send and what is stored.
 export const SAVED_INGEST_URL_MAX_LENGTH = 512;
 
 // Why an entry is not served. The first six can never be served and are
@@ -470,9 +472,10 @@ export const savedIngestEntrySchema = z.object({
 export type SavedIngestEntry = z.infer<typeof savedIngestEntrySchema>;
 
 export const savedIngestStatusSchema = z.object({
-	// off: nothing saved. waiting: no client network is up. active: served.
-	// unsupported: this system image cannot serve saved URLs. failed: the
-	// system refused the request.
+	// off: nothing to serve (nothing saved, or every entry has a reason).
+	// waiting: no client network is up. active: served. unsupported: this
+	// system image cannot serve saved URLs. failed: the system did not reach
+	// the requested state and nothing is served.
 	state: z.enum(['off', 'waiting', 'active', 'unsupported', 'failed']),
 	entries: z.array(savedIngestEntrySchema),
 	// The client-network interfaces the entries are served on.

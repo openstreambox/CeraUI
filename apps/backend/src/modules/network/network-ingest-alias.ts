@@ -32,7 +32,11 @@
  *
  * A saved URL usually ends in the stream key, so no URL, path or address is
  * ever logged here, the desired-state file is written 0600 below the backend's
- * private runtime directory, and the config key is not in the loggable set.
+ * private runtime directory, and the config key is named so that the shared
+ * key rules keep it out of log records and local config frames. The list is
+ * read back through `network.getSavedIngest` only. The gateway and the relay
+ * do name the path in the journal; `collectHeldSecrets` hands the saved paths
+ * to the log export so they are masked there.
  */
 
 import { open, rename, unlink } from "node:fs/promises";
@@ -99,8 +103,16 @@ function isUnicastIpv4(value: string): boolean {
 	return first >= 1 && first <= 223 && first !== 127;
 }
 
+/**
+ * A dot inside a segment is part of a name. A whole `.` or `..` segment is
+ * not: the gateway refuses a configuration that names one and would not start.
+ */
 function isUsablePath(path: string): boolean {
-	return path.length <= PATH_MAX_LENGTH && PATH_RE.test(path);
+	return (
+		path.length <= PATH_MAX_LENGTH &&
+		PATH_RE.test(path) &&
+		!path.split("/").some((segment) => segment === "." || segment === "..")
+	);
 }
 
 /**
@@ -155,6 +167,10 @@ function parsePort(port: string | undefined): number | undefined {
  *
  * The carrier rewrites an IPv4 destination, so a host name or an IPv6 literal
  * is refused, and SRT is only served for the stream id form the gateway reads.
+ * The path is taken as written. A trailing or doubled slash, or a second
+ * `streamid`, is refused instead of being tidied: publishers and the gateway
+ * do not agree on how to read those, and the name served has to be the name
+ * the publisher asks for.
  */
 export function parseSavedIngestUrl(url: string): SavedIngestParse {
 	const parts = splitUrl(url.trim());
@@ -170,7 +186,7 @@ export function parseSavedIngestUrl(url: string): SavedIngestParse {
 		if (port === undefined) return { ok: false, reason: "port" };
 		// A query is the publisher's own business (MediaMTX does not make it
 		// part of the path), so it is dropped rather than refused.
-		const path = parts.path.replace(/^\/+/, "").replace(/\/+$/, "");
+		const path = parts.path.replace(/^\//, "");
 		if (!isUsablePath(path)) return { ok: false, reason: "path" };
 		return {
 			ok: true,
@@ -186,6 +202,7 @@ export function parseSavedIngestUrl(url: string): SavedIngestParse {
 	for (const pair of parts.query.split("&")) {
 		const eq = pair.indexOf("=");
 		if (eq === -1 || pair.slice(0, eq).toLowerCase() !== "streamid") continue;
+		if (streamId !== undefined) return { ok: false, reason: "stream_id" };
 		try {
 			streamId = decodeURIComponent(pair.slice(eq + 1));
 		} catch {
@@ -229,6 +246,8 @@ export type IngestAliasPlan = {
 	conf: string | undefined;
 	entries: SavedIngestEntry[];
 	zones: IngestAliasZone[];
+	/** Entries without a reason: what a client network would serve. */
+	servable: number;
 };
 
 /**
@@ -276,8 +295,9 @@ export function planIngestAlias(
 		entries.push({ url, served: zones.length > 0 });
 	}
 
-	if (zones.length === 0 || endpoints.length === 0)
-		return { conf: undefined, entries, zones: [...zones] };
+	const servable = endpoints.length;
+	if (zones.length === 0 || servable === 0)
+		return { conf: undefined, entries, zones: [...zones], servable };
 
 	const lines = [
 		...zones.map((zone) => `zone ${zone.ifname} ${zone.address}`),
@@ -286,12 +306,31 @@ export function planIngestAlias(
 				`endpoint ${endpoint.protocol} ${endpoint.address} ${endpoint.port} ${endpoint.path}`,
 		),
 	];
-	return { conf: `${lines.join("\n")}\n`, entries, zones: [...zones] };
+	return {
+		conf: `${lines.join("\n")}\n`,
+		entries,
+		zones: [...zones],
+		servable,
+	};
 }
 
 /** Read the saved URLs from config; a missing key is an empty list. */
 export function readSavedIngestUrls(config: RuntimeConfig): string[] {
-	return [...(config.ingest_saved_urls ?? [])];
+	return [...(config.saved_ingest_key_urls ?? [])];
+}
+
+/**
+ * The gateway paths the saved URLs name, for the log export to mask. The
+ * gateway and the relay write the path to the journal and it usually ends in
+ * the stream key.
+ */
+export function savedIngestPaths(config: RuntimeConfig): string[] {
+	const paths = new Set<string>();
+	for (const url of readSavedIngestUrls(config)) {
+		const parsed = parseSavedIngestUrl(url);
+		if (parsed.ok) paths.add(parsed.endpoint.path);
+	}
+	return [...paths];
 }
 
 /** Effectful collaborators, injected so the reconcile is tested without a device. */
@@ -339,18 +378,26 @@ async function probeCarrierPresent(): Promise<boolean> {
 
 let tempSequence = 0;
 
-async function writeConfAtomically(contents: string): Promise<void> {
+/**
+ * Replace `target` with `contents`: a new 0600 file beside it, renamed over
+ * it, so a reader sees the old file or the new one and nobody else can read
+ * either. `wx` refuses a name that already exists rather than writing into it.
+ */
+export async function writeConfAtomically(
+	contents: string,
+	target: string = INGEST_ALIAS_CONF_PATH,
+): Promise<void> {
 	tempSequence++;
-	const temp = `${INGEST_ALIAS_CONF_PATH}.${process.pid}.${tempSequence}.tmp`;
+	const temp = `${target}.${process.pid}.${tempSequence}.tmp`;
 	try {
-		const handle = await open(temp, "w", 0o600);
+		const handle = await open(temp, "wx", 0o600);
 		try {
 			await handle.writeFile(contents);
 			await handle.sync();
 		} finally {
 			await handle.close();
 		}
-		await rename(temp, INGEST_ALIAS_CONF_PATH);
+		await rename(temp, target);
 	} catch (error) {
 		await unlink(temp).catch(() => undefined);
 		throw error;
@@ -379,7 +426,7 @@ export const defaultIngestAliasDeps: IngestAliasDeps = {
 	interfaces: getNetworkInterfaces,
 	isClientZone: isClientZoneInterface,
 	readConf: readConfIfPresent,
-	writeConf: writeConfAtomically,
+	writeConf: (contents) => writeConfAtomically(contents),
 	removeConf: removeConfIfPresent,
 	isActive: probeActive,
 	systemctl: (args) => execFileP("systemctl", args),
@@ -407,6 +454,10 @@ function ownAddressesOf(
  * current zones ask for. Starts the unit only when there is something to
  * serve, reloads it only when the file changed, and stops it (removing the
  * file first) when there is nothing left. Returns the status it reached.
+ *
+ * Any step that fails withdraws: the file is removed and the unit stopped, so
+ * nothing stays served that this pass did not confirm and the next pass starts
+ * from nothing instead of trusting a unit that is still listed as active.
  */
 export async function applyIngestAlias(
 	deps: IngestAliasDeps = defaultIngestAliasDeps,
@@ -436,29 +487,58 @@ export async function applyIngestAlias(
 	if (!(await deps.canManageIngest()) || !(await deps.carrierPresent()))
 		return status(urls.length === 0 ? "off" : "unsupported", false);
 
-	if (plan.conf === undefined) {
-		// File first: a gateway restart in between must not find a stale alias.
-		await deps.removeConf();
-		if (await deps.isActive())
-			await deps.systemctl(["stop", INGEST_ALIAS_SERVICE]);
-		return status(urls.length === 0 ? "off" : "waiting", false);
-	}
-
-	const changed = (await deps.readConf()) !== plan.conf;
-	if (changed) await deps.writeConf(plan.conf);
 	try {
+		if (plan.conf === undefined) {
+			// File first: a gateway restart in between must not find a stale alias.
+			await deps.removeConf();
+			if (await deps.isActive())
+				await deps.systemctl(["stop", INGEST_ALIAS_SERVICE]);
+			// Waiting is only for a client network. Entries that all carry a
+			// reason would not be served by one either.
+			return status(plan.servable === 0 ? "off" : "waiting", false);
+		}
+
+		const changed = (await deps.readConf()) !== plan.conf;
+		if (changed) await deps.writeConf(plan.conf);
 		if (!(await deps.isActive()))
 			await deps.systemctl(["start", INGEST_ALIAS_SERVICE]);
 		else if (changed) await deps.systemctl(["reload", INGEST_ALIAS_SERVICE]);
 	} catch {
-		// The carrier withdraws on any failure and says why in its own journal
-		// line. Nothing from the error is logged here: it can carry the path.
+		// The carrier says why in its own journal line. Nothing from the error
+		// is logged here: it can carry the path.
 		deps.log(
-			`network-ingest-alias: ${INGEST_ALIAS_SERVICE} refused the desired state`,
+			`network-ingest-alias: ${INGEST_ALIAS_SERVICE} did not reach the desired state, withdrawn`,
 		);
+		await withdraw(deps);
 		return status("failed", false);
 	}
 	return status("active", true);
+}
+
+/** Best effort, in the order a gateway restart needs: file first, then the unit. */
+async function withdraw(deps: IngestAliasDeps): Promise<void> {
+	try {
+		await deps.removeConf();
+	} catch {
+		// Reported as failed by the caller either way.
+	}
+	try {
+		await deps.systemctl(["stop", INGEST_ALIAS_SERVICE]);
+	} catch {
+		// As above.
+	}
+}
+
+/** What is known when a pass could not even be planned: nothing is served. */
+function failedStatus(deps: IngestAliasDeps): SavedIngestStatus {
+	try {
+		return {
+			...previewSavedIngestStatus(deps.getConfig()),
+			state: "failed",
+		};
+	} catch {
+		return { state: "failed", entries: [], zones: [] };
+	}
 }
 
 let running: Promise<void> | undefined;
@@ -467,7 +547,8 @@ let rerun = false;
 /**
  * Request a reconcile. Never throws and never runs two passes at once: a
  * request during a pass schedules exactly one more, so the last interface or
- * setting change always gets a pass of its own.
+ * setting change always gets a pass of its own. A pass that throws leaves the
+ * status at failed, never at what an earlier pass reached.
  */
 export function requestIngestAliasReconcile(
 	deps: IngestAliasDeps = defaultIngestAliasDeps,
@@ -483,6 +564,7 @@ export function requestIngestAliasReconcile(
 				try {
 					lastStatus = await applyIngestAlias(deps);
 				} catch {
+					lastStatus = failedStatus(deps);
 					deps.log("network-ingest-alias: reconcile failed (non-fatal)");
 				}
 			} while (rerun);
@@ -542,8 +624,8 @@ export function persistSavedIngestUrls(
 	> = defaultIngestAliasDeps,
 ): void {
 	const config = deps.getConfig();
-	if (urls.length === 0) delete config.ingest_saved_urls;
-	else config.ingest_saved_urls = [...urls];
+	if (urls.length === 0) delete config.saved_ingest_key_urls;
+	else config.saved_ingest_key_urls = [...urls];
 	deps.saveConfig();
 }
 
@@ -569,12 +651,14 @@ let unsubscribe: (() => void) | undefined;
  * Boot wiring: reconcile once, then on every interface change (a hotspot
  * coming up, going down or changing its address is what moves a zone).
  */
-export async function initIngestAlias(): Promise<void> {
+export async function initIngestAlias(
+	deps: IngestAliasDeps = defaultIngestAliasDeps,
+): Promise<void> {
 	if (unsubscribe !== undefined) return;
 	unsubscribe = onNetworkInterfacesChange(() => {
-		void requestIngestAliasReconcile();
+		void requestIngestAliasReconcile(deps);
 	});
-	await requestIngestAliasReconcile();
+	await requestIngestAliasReconcile(deps);
 }
 
 export function stopIngestAliasForTest(): void {

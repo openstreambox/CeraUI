@@ -207,6 +207,7 @@ test("every secret-named key of the config schema is withheld locally", () => {
 		withheld.push(key);
 	}
 	expect(withheld).toContain("pairing_secret");
+	expect(withheld).toContain("saved_ingest_key_urls");
 
 	const frame = JSON.stringify(publicLocalConfig(config));
 
