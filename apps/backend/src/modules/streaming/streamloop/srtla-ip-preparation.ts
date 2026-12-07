@@ -30,6 +30,7 @@ import {
 import { noteListLanded } from "../../network/roaming-list-adoption.ts";
 import {
 	applyRoamingMoveMarks,
+	type CarrierVerdict,
 	noteRoamingListLanded,
 } from "../../network/roaming-move-mark.ts";
 import {
@@ -85,9 +86,13 @@ export type SrtlaIpPreparationDeps = {
 	/**
 	 * The roaming-move rule on the final list (`network/roaming-move-mark.ts`):
 	 * the entries to write, whether the marks it applied still hold, and what
-	 * to record once the write settled.
+	 * to record once the write settled. `carrier` is the carrier rule's
+	 * verdict on the same list.
 	 */
-	readonly roamingMoveRule?: (entries: BondEntry[]) => {
+	readonly roamingMoveRule?: (
+		entries: BondEntry[],
+		carrier: CarrierVerdict,
+	) => {
 		readonly entries: BondEntry[];
 		readonly holds: () => boolean;
 		readonly settle: (publication: BindMapPublication) => void;
@@ -191,9 +196,19 @@ const defaultSrtlaIpPreparationDeps: SrtlaIpPreparationDeps = {
   process's own doing, so it waits for a backup that provably delivers
   (payload gate open, an original acknowledged within 1 s). A carrier mark
   is about a radio that already carries nothing, so registration is enough
-  for it. The two rules share no backup: a link that backs a marked radio
-  here may itself leave on a roaming move, and the list then keeps the link
-  whose delivery that move was proven on.
+  for it.
+
+  Both removals are judged on the one list that results, so the carrier rule
+  hands the move rule its verdict (`CarrierVerdict`). A link that backs a
+  marked radio here may itself be marked for a roaming move. When every
+  backup one of the radios taken out here has in an address family sits on
+  that link's interface (`onlyBackup`), the link stays and the move is refused
+  for this round: the move can wait, and the radio without carrier would
+  otherwise have left on the word of a link that left with it. When another
+  link backs the radio too, both leave. And a marked radio that stays for
+  want of a backup is no survivor for a move: an ACK from before it lost its
+  access point proves nothing about it now. The move rule reads that from the
+  carrier mark itself, in every check it makes (`roaming-move-mark.ts`).
 */
 function liveFor(
 	ifname: string,
@@ -226,9 +241,11 @@ onSrtlaListLanded((entries, publication) => {
 });
 
 /** A roaming-move mark binds the netdev it was set on, like a carrier mark. */
-const liveRoamingMoveRule = (entries: BondEntry[]) =>
-	applyRoamingMoveMarks(entries, (ifname, ifindex) =>
-		liveFor(ifname, () => ({ ifindex })),
+const liveRoamingMoveRule = (entries: BondEntry[], carrier: CarrierVerdict) =>
+	applyRoamingMoveMarks(
+		entries,
+		(ifname, ifindex) => liveFor(ifname, () => ({ ifindex })),
+		carrier,
 	);
 
 /*
@@ -290,6 +307,12 @@ export const BACKUP_SHORTFALLS = [
 ] as const;
 export type BackupShortfall = (typeof BACKUP_SHORTFALLS)[number];
 
+/** What the carrier rule leaves, and what it tells the rule that runs next. */
+type CarrierRuleResult = {
+	readonly entries: BondEntry[];
+	readonly verdict: CarrierVerdict;
+};
+
 function withoutDeafWifi(
 	entries: BondEntry[],
 	carrierLost: (ifname: string) => boolean,
@@ -298,12 +321,16 @@ function withoutDeafWifi(
 	senderLinks: () => SenderLinkReport | undefined,
 	now: number,
 	writerSettled: () => boolean,
-): BondEntry[] {
+): CarrierRuleResult {
 	const lost = new Map(
 		entries.map((entry) => [entry, carrierLost(entry.iface)]),
 	);
 	const deaf = entries.filter((entry) => lost.get(entry));
-	if (deaf.length === 0) return entries;
+	if (deaf.length === 0)
+		return {
+			entries,
+			verdict: { onlyBackup: () => false },
+		};
 	// Only a publication with a marked radio reads the other links' carrier.
 	const state = new Map(
 		entries.map((entry) => [
@@ -412,9 +439,28 @@ function withoutDeafWifi(
 				})),
 		});
 	}
-	return entries.filter(
-		(entry) => !state.get(entry)?.lost || kept.includes(entry),
-	);
+	// A radio is left out only with a backup in its family, so the backups
+	// counted below are never none.
+	const leftOut = deaf.filter((entry) => !kept.includes(entry));
+	return {
+		entries: entries.filter(
+			(entry) => !state.get(entry)?.lost || kept.includes(entry),
+		),
+		verdict: {
+			// Every backup that a radio left out has, in one of its address
+			// families, is on `ifname`: without that link it would have stayed.
+			onlyBackup: (ifname) =>
+				leftOut.some((radio) =>
+					entries
+						.filter(
+							(entry) =>
+								judged.get(entry) === undefined &&
+								family(entry) === family(radio),
+						)
+						.every((backup) => backup.iface === ifname),
+				),
+		},
+	};
 }
 
 /*
@@ -507,7 +553,7 @@ export async function prepareSrtlaIpAddresses(
 		}
 	}
 	const liveRefresh = purpose === "refresh" && options.carrierRule === true;
-	const final = liveRefresh
+	const carrier = liveRefresh
 		? withoutDeafWifi(
 				collected,
 				deps.carrierLost ?? liveCarrierLost,
@@ -517,11 +563,13 @@ export async function prepareSrtlaIpAddresses(
 				at,
 				deps.writerSettled ?? isBindMapWriterSettled,
 			)
-		: collected;
+		: undefined;
+	const final = carrier?.entries ?? collected;
 	// Last, on the list the sender would get: a survivor that another rule
-	// filtered away cannot let a roaming radio go.
-	const moves = liveRefresh
-		? (deps.roamingMoveRule ?? liveRoamingMoveRule)(final)
+	// filtered away cannot let a roaming radio go, and a link the carrier
+	// rule's removals rest on does not go either.
+	const moves = carrier
+		? (deps.roamingMoveRule ?? liveRoamingMoveRule)(final, carrier.verdict)
 		: undefined;
 	const entries = moves?.entries ?? final;
 	if (purpose === "launch" && entries.length === 0) {

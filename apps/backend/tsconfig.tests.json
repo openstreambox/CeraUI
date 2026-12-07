@@ -56,6 +56,8 @@
 		"src/modules/streaming/connection-restart.test.ts",
 		"src/modules/streaming/sender-link-report.test.ts",
 		"src/tests/wifi-carrier-loss-bond.test.ts",
+		"src/tests/carrier-and-move-rules-one-list.test.ts",
+		"src/modules/network/roaming-move-mark.test.ts",
 		"src/tests/netdev-carrier-flag.test.ts",
 		"src/tests/saved-login-bind-kernel.test.ts",
 		"src/tests/stream-reconnect-rearm-saved.test.ts",
