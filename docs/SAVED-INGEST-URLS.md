@@ -33,7 +33,8 @@ endpoint <rtmp|srt> <saved-ipv4> <saved-port> <path>
 ```
 
 A client network is what uplink steering calls a client zone: a hotspot AP
-interface or an Ethernet port in shared-LAN mode.
+interface or an Ethernet port in shared-LAN mode. An Ethernet port counts from
+the moment its shared-LAN role is saved, as it does for uplink steering.
 
 ## What can be saved
 
@@ -94,9 +95,15 @@ A saved URL usually ends in the stream key, so it is treated as one.
   (`collectHeldSecrets`). That covers the paths saved at the time of the
   export. A line written for a path that has since been removed from the list
   is not masked, and neither is `journalctl` on the device itself.
-- A saved path shorter than four characters cannot be matched in text, so it
-  stops the log export with `CREDENTIAL_TOO_SHORT (saved_ingest)`, like any
-  other held value that short.
+- Only a path with a key part is masked: two segments or more, such as
+  `live/<key>`. A path of a single segment (`live`, `camera`) is a name. Masked
+  as a secret it would also match unrelated text, and a match in the bundle's
+  own file names stops every export. So a key belongs after a slash; a
+  one-segment path that is itself a key is not masked. The gateway's own
+  `publish/live` is never masked.
+- A masked path shorter than four characters (`a/b`) cannot be matched in
+  text, so it stops the log export with `CREDENTIAL_TOO_SHORT (saved_ingest)`,
+  like any other held value that short.
 
 ## When it reconciles
 
@@ -107,11 +114,13 @@ pass schedules exactly one more. The unit is started only when there is
 something to serve, reloaded only when the file changed, and stopped (file
 removed first) when nothing is left.
 
-A step that fails withdraws: the file is removed and the unit stopped, the
-state is `failed`, and the next pass starts from nothing. A unit whose reload
-failed is still listed as active by systemd, so it is never trusted to be
-serving. A pass that throws before it could plan anything also ends in
-`failed`, never in the state an earlier pass reached.
+A step that fails withdraws: the file is removed and the unit stopped, and the
+state is `failed`. A unit whose reload failed is still listed as active by
+systemd, so it is never trusted to be serving. That also holds when the
+withdraw itself fails and leaves the file and the unit in place: until a pass
+has succeeded again, a unit listed as active is restarted, so it applies the
+file again even when nothing changed. A pass that throws before it could plan
+anything also ends in `failed`, never in the state an earlier pass reached.
 
 ## Limits
 
@@ -122,11 +131,16 @@ serving. A pass that throws before it could plan anything also ends in
 - SRT stream ids other than `publish:<path>` are not translated.
 - One input: a saved-URL publish and a direct publish compete for the same
   slot, and the newer publisher takes it, as with two direct publishers.
-- A saved SRT publish is relayed as MPEG-TS, so it carries the codecs MPEG-TS
-  carries (H.264, H.265, AAC, Opus, MPEG audio), not AV1 or VP9.
-- Switching a protocol off, or removing a URL, stops new connections. A
-  publisher that is already connected keeps its session until it reconnects,
-  as with the ingest toggle itself.
+- A publish to a saved path, over RTMP or SRT, is relayed as MPEG-TS, so it
+  carries the codecs MPEG-TS carries (H.264, H.265, AAC, Opus, MPEG audio),
+  not AV1 or VP9.
+- Switching a protocol off, or removing a URL, takes away the rewrite for the
+  saved address and the saved path: a new connection to the saved address is
+  no longer answered by the device. It does not close the gateway's own
+  listener. While the other protocol is on, the gateway keeps running and
+  still accepts a publish sent to the device's own address, which is how the
+  ingest toggle itself behaves. A publisher that is already connected keeps
+  its session until it reconnects.
 - An SRT URL with `passphrase=` is stored as written. The gateway has no
   passphrase configured, so an encrypting publisher is not expected to
   connect. This is untested.

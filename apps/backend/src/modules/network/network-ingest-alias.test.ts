@@ -78,6 +78,7 @@ type Fake = {
 		failStart: boolean;
 		failReload: boolean;
 		failWrite: boolean;
+		failRestart: boolean;
 		writes: number;
 		interfaces: Record<string, NetworkInterface | undefined>;
 	};
@@ -97,6 +98,7 @@ function fake(config: RuntimeConfig = {}): Fake {
 			failStart: false,
 			failReload: false,
 			failWrite: false,
+			failRestart: false,
 			writes: 0,
 			interfaces: {
 				wlan0: netif("10.42.0.1", NETIF_ERR_HOTSPOT),
@@ -134,6 +136,11 @@ function fake(config: RuntimeConfig = {}): Fake {
 			// A failed reload leaves a oneshot unit listed as active.
 			if (args[0] === "reload" && out.state.failReload)
 				throw new Error(`reload failed for ${out.state.conf}`);
+			if (args[0] === "restart") {
+				if (out.state.failRestart)
+					throw new Error(`restart failed for ${out.state.conf}`);
+				out.state.active = true;
+			}
 			if (args[0] === "stop") out.state.active = false;
 			return { stdout: "", stderr: "" };
 		},
@@ -560,6 +567,54 @@ describe("applyIngestAlias", () => {
 		expect((await applyIngestAlias(f.deps)).state).toBe("failed");
 	});
 
+	test("a withdraw that left the file and the unit behind is not read as active", async () => {
+		const f = fake({ saved_ingest_key_urls: [PHONE_URL] });
+		await applyIngestAlias(f.deps);
+		f.state.interfaces = { wlan0: netif("10.42.1.1", NETIF_ERR_HOTSPOT) };
+		f.state.failReload = true;
+		const { removeConf, systemctl } = f.deps;
+		f.deps.removeConf = async () => {
+			throw new Error("remove failed");
+		};
+		f.deps.systemctl = async (args) => {
+			if (args[0] === "stop") {
+				f.systemctl.push(args);
+				throw new Error("stop failed");
+			}
+			return systemctl(args);
+		};
+		expect((await applyIngestAlias(f.deps)).state).toBe("failed");
+		// Both steps of the withdraw failed: the new file is in place and the
+		// unit is still listed as active, with a carrier that serves nothing.
+		expect(f.state.conf).toContain("zone wlan0 10.42.1.1\n");
+		expect(f.state.active).toBe(true);
+
+		// Nothing changed since. The unit is restarted so it applies the file;
+		// a restart that fails keeps the state at failed.
+		f.state.failReload = false;
+		f.state.failRestart = true;
+		const calls = f.systemctl.length;
+		expect((await applyIngestAlias(f.deps)).state).toBe("failed");
+		expect(f.systemctl[calls]).toEqual(["restart", INGEST_ALIAS_SERVICE]);
+
+		f.state.failRestart = false;
+		f.deps.removeConf = removeConf;
+		f.deps.systemctl = systemctl;
+		const before = f.systemctl.length;
+		expect(await applyIngestAlias(f.deps)).toEqual({
+			state: "active",
+			entries: [{ url: PHONE_URL, served: true }],
+			zones: ["wlan0"],
+		});
+		expect(f.systemctl.slice(before)).toEqual([
+			["restart", INGEST_ALIAS_SERVICE],
+		]);
+
+		// Confirmed again: an unchanged pass leaves the unit alone.
+		await applyIngestAlias(f.deps);
+		expect(f.systemctl).toHaveLength(before + 1);
+	});
+
 	test("entries that all carry a reason are off, with or without a client network", async () => {
 		const f = fake({
 			saved_ingest_key_urls: [PHONE_URL],
@@ -819,5 +874,19 @@ describe("config key", () => {
 			}),
 		).toEqual(["live/stream-key", "app/other"]);
 		expect(savedIngestPaths({})).toEqual([]);
+	});
+
+	test("savedIngestPaths holds a path with a key part, not a bare name or the gateway's own path", () => {
+		expect(
+			savedIngestPaths({
+				saved_ingest_key_urls: [
+					"rtmp://172.20.10.1/live",
+					"srt://172.20.10.1:4001?streamid=publish:camera",
+					"rtmp://172.20.10.1/publish/live",
+					"rtmp://172.20.10.1/a/b",
+					"rtmp://172.20.10.1/app/room/stream-key",
+				],
+			}),
+		).toEqual(["a/b", "app/room/stream-key"]);
 	});
 });

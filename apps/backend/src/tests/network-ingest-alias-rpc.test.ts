@@ -227,4 +227,27 @@ describe("log export", () => {
 			collectHeldSecrets().filter((secret) => secret.kind === "saved_ingest"),
 		).toEqual([]);
 	});
+
+	test("a one-word saved path is not held, so it cannot match a bundle's own names", () => {
+		getConfig().saved_ingest_key_urls = [
+			"rtmp://172.20.10.1/live",
+			"srt://172.20.10.1:4001?streamid=publish:support",
+			"rtmp://172.20.10.1/publish/live",
+			URL_A,
+		];
+		const held = collectHeldSecrets().filter(
+			(secret) => secret.kind === "saved_ingest",
+		);
+		expect(held).toEqual([{ kind: "saved_ingest", value: "live/example-key" }]);
+		const redactor = buildRedactor(collectHeldSecrets());
+		// The export checks its own file names against the held values and
+		// stops on a match.
+		expect(() =>
+			redactor.structured("ceralive-support-20260101T000000Z.tar.gz"),
+		).not.toThrow();
+		expect(
+			redactor.known("ceralive-rtmp-gateway.service: publish/live is ready")
+				.text,
+		).toBe("ceralive-rtmp-gateway.service: publish/live is ready");
+	});
 });

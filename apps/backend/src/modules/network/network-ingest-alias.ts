@@ -319,16 +319,26 @@ export function readSavedIngestUrls(config: RuntimeConfig): string[] {
 	return [...(config.saved_ingest_key_urls ?? [])];
 }
 
+/** The one path the gateway serves on its own; it is a name, never a key. */
+const GATEWAY_PATH = "publish/live";
+
 /**
  * The gateway paths the saved URLs name, for the log export to mask. The
  * gateway and the relay write the path to the journal and it usually ends in
  * the stream key.
+ *
+ * Only a path with a key part is held: two segments or more, and not the
+ * gateway's own path. A single segment (`live`, `camera`) is a name. Masked as
+ * a secret it would also match unrelated text, and a match in a bundle's own
+ * file names fails every export.
  */
 export function savedIngestPaths(config: RuntimeConfig): string[] {
 	const paths = new Set<string>();
 	for (const url of readSavedIngestUrls(config)) {
 		const parsed = parseSavedIngestUrl(url);
-		if (parsed.ok) paths.add(parsed.endpoint.path);
+		if (!parsed.ok) continue;
+		const { path } = parsed.endpoint;
+		if (path.includes("/") && path !== GATEWAY_PATH) paths.add(path);
 	}
 	return [...paths];
 }
@@ -435,6 +445,13 @@ export const defaultIngestAliasDeps: IngestAliasDeps = {
 
 let lastStatus: SavedIngestStatus = { state: "off", entries: [], zones: [] };
 
+/**
+ * Set by a pass that failed. The withdraw after it is best effort, so the
+ * file and the unit can both still be there while the carrier serves nothing.
+ * Until a pass succeeds, a unit listed as active is restarted, not trusted.
+ */
+let unconfirmed = false;
+
 /** The outcome of the last reconcile (or of a status read on a mock host). */
 export function getSavedIngestStatus(): SavedIngestStatus {
 	return lastStatus;
@@ -456,8 +473,9 @@ function ownAddressesOf(
  * file first) when there is nothing left. Returns the status it reached.
  *
  * Any step that fails withdraws: the file is removed and the unit stopped, so
- * nothing stays served that this pass did not confirm and the next pass starts
- * from nothing instead of trusting a unit that is still listed as active.
+ * nothing stays served that this pass did not confirm. The next pass does not
+ * trust what is left either: a unit still listed as active is restarted, so it
+ * applies the file again, even when the file did not change.
  */
 export async function applyIngestAlias(
 	deps: IngestAliasDeps = defaultIngestAliasDeps,
@@ -495,6 +513,7 @@ export async function applyIngestAlias(
 				await deps.systemctl(["stop", INGEST_ALIAS_SERVICE]);
 			// Waiting is only for a client network. Entries that all carry a
 			// reason would not be served by one either.
+			unconfirmed = false;
 			return status(plan.servable === 0 ? "off" : "waiting", false);
 		}
 
@@ -502,6 +521,8 @@ export async function applyIngestAlias(
 		if (changed) await deps.writeConf(plan.conf);
 		if (!(await deps.isActive()))
 			await deps.systemctl(["start", INGEST_ALIAS_SERVICE]);
+		else if (unconfirmed)
+			await deps.systemctl(["restart", INGEST_ALIAS_SERVICE]);
 		else if (changed) await deps.systemctl(["reload", INGEST_ALIAS_SERVICE]);
 	} catch {
 		// The carrier says why in its own journal line. Nothing from the error
@@ -509,9 +530,11 @@ export async function applyIngestAlias(
 		deps.log(
 			`network-ingest-alias: ${INGEST_ALIAS_SERVICE} did not reach the desired state, withdrawn`,
 		);
+		unconfirmed = true;
 		await withdraw(deps);
 		return status("failed", false);
 	}
+	unconfirmed = false;
 	return status("active", true);
 }
 
@@ -666,4 +689,5 @@ export function stopIngestAliasForTest(): void {
 	unsubscribe = undefined;
 	lastStatus = { state: "off", entries: [], zones: [] };
 	rerun = false;
+	unconfirmed = false;
 }
