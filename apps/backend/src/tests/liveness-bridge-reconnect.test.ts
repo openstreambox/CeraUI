@@ -274,6 +274,12 @@ async function withSenderStats(
 test("sender connection flags reach real health through the control subscription", async () => {
 	await withSenderStats(async ({ emit, setOffset }) => {
 		const health = () => deriveStreamHealth(collectLivenessSources());
+		// Mid-stream: the sender has had its links up, so a zero is a loss.
+		await emit(true);
+		expect(health()).toMatchObject({
+			state: "healthy",
+			bond: { linkCount: 2, activeLinks: 2 },
+		});
 		await emit(false);
 		expect(health()).toMatchObject({
 			state: "degraded",
