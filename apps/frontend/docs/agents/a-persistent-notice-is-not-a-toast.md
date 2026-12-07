@@ -85,16 +85,17 @@ standing list, so the browser drops the standing notices that process published
 and the list no longer names: a tab that had no socket when the device withdrew
 one stops showing it at its next sign-in
 (`src/tests/notification-login-replay.test.ts`). Otherwise a replay is additive.
-A withdrawal comes as a separate `remove` frame: a typed one this frontend
-applies, and a bare-string one for frontends before #183, which this frontend's
-schema rejects and ignores. The device may send one right after the replay (the
-"This page is out of date" notice). The "CeraLive update is available" notice is
-withdrawn that way only live; a tab that signs in later is sent none and follows
-the rule above. Never treat a notice of another process, or one without a
-publisher, as withdrawn because a replay omits it: a restarted backend has not
-re-raised anything yet, and some notices go to one page only. The tab open
-during an update still runs the previous bundle, which is why the live
-withdrawal relies on long-shipped `remove` handling. Dismissal
+A withdrawal comes as a separate typed `remove` frame, which this frontend
+applies. Where frontends before #183 must hear it too, a bare-string frame
+follows, which this frontend's schema rejects and ignores. The device may send
+a typed one right after the replay (the "This page is out of date" notice). The
+"CeraLive update is available" notice is withdrawn only live, in both forms; a
+tab that signs in later is sent none and follows the rule above. Never treat a
+notice of another process, or one without a publisher, as withdrawn because a
+replay omits it: a restarted backend has not re-raised anything yet, and some
+notices go to one page only. The tab open during an update still runs the
+previous bundle, which is why the live withdrawal relies on long-shipped
+`remove` handling. Dismissal
 sends the shown `revision` and `publisher` with the name, so the device
 dismisses a release-scoped notice only for the release this tab showed. Coverage:
 `src/tests/notification-recovery-ingestion.test.ts`,

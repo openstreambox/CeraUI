@@ -244,6 +244,7 @@ describe("a tab that was open across a backend restart", () => {
 		// The same sign-in again neither brings it back nor touches the other row.
 		away();
 		signIn(RESTARTED, []);
+		expect(shown()).toEqual(["ceralive_update"]);
 		deliver({ remove: [{ id: "autostart_failed", revision: 2 }] });
 
 		expect(shown()).toEqual(["ceralive_update"]);

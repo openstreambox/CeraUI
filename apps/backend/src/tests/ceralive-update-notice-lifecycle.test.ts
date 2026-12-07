@@ -1801,7 +1801,7 @@ for (const capable of [false, true])
 				const state = (names: string[]) =>
 					names.includes(NOTICE) ? "kept" : "removed";
 				expect([
-					state(currentTab(frames, [NOTICE])),
+					state(currentTab(frames, [NOTICE], EARLIER)),
 					state(legacyTab(frames, [NOTICE])),
 					state(currentTab(replayFrames(), [NOTICE], EARLIER)),
 					state(legacyTab(replayFrames(), [NOTICE])),
