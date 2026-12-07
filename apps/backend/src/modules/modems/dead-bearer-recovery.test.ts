@@ -29,6 +29,8 @@ import {
 import type { DataPathCheckCause } from "./data-path-check.ts";
 import {
 	carryDataPathLost,
+	checkAfterStreamSample,
+	checkExpired,
 	DATA_CHECK_BOUND_MS,
 	DATA_CHECK_SETTLE_MS,
 	type DataPathCheck,
@@ -537,6 +539,265 @@ describe("the data-path check after a change this backend made", () => {
 		).toBeUndefined();
 	});
 
+	test("a check never passes while a stream runs", () => {
+		// Under a stream health counts the sender's row as its probe, so the
+		// record reads up with successes whatever the bearer does.
+		const up = (stream: DeadBearerInput["stream"]) =>
+			decideDeadBearer(
+				input(600_000, {
+					owned: false,
+					record: record({
+						state: "up",
+						probes: { successes: 39, failures: 0 },
+					}),
+					stream,
+					check: check(),
+				}),
+			);
+		for (const stream of ["carrying", "not_carrying", "unknown"] as const)
+			expect(up(stream)).toMatchObject({ action: "none", reason: "link up" });
+		for (const stream of ["carrying", "not_carrying", "unknown"] as const)
+			expect(up(stream).verdict).toBeUndefined();
+		expect(up("idle").verdict).toBe("passed");
+	});
+
+	test("the settle starts again at the last poll that saw a stream", () => {
+		// The stream has ended, and the record still holds the successes it
+		// counted under it: the first probe of its own has not come back yet.
+		const after = (now: number, streamAt: number) =>
+			decideDeadBearer(
+				input(now, {
+					owned: false,
+					record: record({
+						state: "up",
+						probes: { successes: 39, failures: 0 },
+					}),
+					check: { ...check(), streamAt },
+				}),
+			).verdict;
+		expect(after(600_000, 600_000)).toBeUndefined();
+		expect(after(600_000 + DATA_CHECK_SETTLE_MS - 1, 600_000)).toBeUndefined();
+		expect(after(600_000 + DATA_CHECK_SETTLE_MS, 600_000)).toBe("passed");
+		// A step after the stream counts from the step.
+		const stepped = decideDeadBearer(
+			input(700_000 + DATA_CHECK_SETTLE_MS - 1, {
+				owned: false,
+				record: record({ state: "up" }),
+				check: { ...check(), streamAt: 600_000, reconnectedAt: 700_000 },
+			}),
+		);
+		expect(stepped.verdict).toBeUndefined();
+	});
+
+	test("a poll notes a stream that runs, one that just ended and one that came and went", () => {
+		const sample = (running: DataPathCheck, now: number, streaming: boolean) =>
+			checkAfterStreamSample(running, { now, streaming, streamCycle: 0 });
+		const armed: DataPathCheck = { ...check(), streamCycle: 0 };
+		// No stream: nothing to note.
+		expect(sample(armed, 30_000, false)).toEqual(armed);
+		const under = sample(armed, 30_000, true);
+		expect(under).toMatchObject({ streamAt: 30_000, streamRan: true });
+		expect(sample(under, 60_000, true).streamAt).toBe(60_000);
+		// The first poll without it: the stream ran until some time before now.
+		const ended = sample(sample(under, 60_000, true), 90_000, false);
+		expect(ended.streamAt).toBe(90_000);
+		expect(ended.streamRan).toBeUndefined();
+		expect(sample(ended, 120_000, false).streamAt).toBe(90_000);
+		// Admitted and gone between two polls.
+		const idle = (running: DataPathCheck, now: number) =>
+			checkAfterStreamSample(running, {
+				now,
+				streaming: false,
+				streamCycle: 1,
+			});
+		const between = idle(armed, 30_000);
+		expect(between).toMatchObject({ streamAt: 30_000, streamCycle: 1 });
+		// Or admitted and not running yet: that stream can start and end before
+		// the next poll, so that poll counts too, and the one after it does not.
+		expect(between.streamRan).toBe(true);
+		const after = idle(between, 60_000);
+		expect(after.streamAt).toBe(60_000);
+		expect(after.streamRan).toBeUndefined();
+		expect(idle(after, 90_000).streamAt).toBe(60_000);
+	});
+
+	test("a dead path's hold starts again at the last look that saw a stream", () => {
+		// Down for ten minutes under a stream that has just ended. The check
+		// took no step under it.
+		const dead = (now: number, streamAt: number | undefined) =>
+			decideDeadBearer(
+				input(
+					now,
+					{
+						owned: false,
+						downFor: 600_000,
+						check: {
+							...check(),
+							...(streamAt === undefined ? {} : { streamAt }),
+						},
+					},
+					{ reconnects: 0, downSince: 100_000, cycle: 0 },
+				),
+			);
+		expect(dead(700_000, 700_000)).toMatchObject({ action: "wait" });
+		expect(dead(700_000 + DATA_CHECK_SETTLE_MS - 1, 700_000).action).toBe(
+			"wait",
+		);
+		expect(dead(700_000 + DATA_CHECK_SETTLE_MS, 700_000).action).toBe(
+			"reconnect",
+		);
+		// The hold it waits out is remembered from the stream's end.
+		expect(dead(700_000, 700_000).memory.downSince).toBe(700_000);
+		// Without a stream the outage's own age counts, as before.
+		expect(dead(700_000, undefined).action).toBe("reconnect");
+	});
+
+	test("the bound does not run out under a stream, and counts again from its end", () => {
+		expect(checkExpired(check(), DATA_CHECK_BOUND_MS)).toBe(false);
+		expect(checkExpired(check(), DATA_CHECK_BOUND_MS + 1)).toBe(true);
+		// Polled every 30 s under a stream of two hours.
+		let running: DataPathCheck = { ...check(), streamCycle: 1 };
+		const ended = 7_200_000;
+		for (let now = 0; now <= ended; now += 30_000) {
+			running = checkAfterStreamSample(running, {
+				now,
+				streaming: now < ended,
+				streamCycle: 1,
+			});
+			expect(checkExpired(running, now)).toBe(false);
+		}
+		expect(running.streamAt).toBe(ended);
+		expect(checkExpired(running, ended + DATA_CHECK_BOUND_MS)).toBe(false);
+		expect(checkExpired(running, ended + DATA_CHECK_BOUND_MS + 1)).toBe(true);
+	});
+
+	describe("a bearer that dies under a stream, replayed from a measured run", () => {
+		/*
+		  Measured on a ROCK 5B+ with a cellular modem and Ethernet in the bond. A
+		  network-type write under a running stream left the bearer dead, with
+		  ModemManager and NetworkManager both reading connected on a manual
+		  profile. The check was armed at the next poll (time 0 here). Health
+		  counted the sender's row for the dead link as a success every 5 s, 39
+		  in all, until the Stop 187 s later. Its own probe then failed from 9 s
+		  after the Stop, every 5 s, and the record read down at the third
+		  failure. Polls came every 30 s.
+
+		  From the Stop on, the replay follows a run that recovered: the path
+		  stays dead through the reconnect and answers again 15 s after the
+		  ModemManager restart.
+		*/
+		const POLL_MS = 30_000;
+		const ROUND_MS = 5_000;
+
+		function replay(stopAt: number, until: number): string[] {
+			const firstFailure = stopAt + 9_000;
+			let memory: DeadBearerMemory = { reconnects: 0 };
+			let running: DataPathCheck | undefined = { ...check(), streamCycle: 1 };
+			let lastDial: number | undefined;
+			let restartedAt: number | undefined;
+			const out: string[] = [];
+			const health = (now: number): UplinkHealthRecord => {
+				if (restartedAt !== undefined && now >= restartedAt + 15_000)
+					return record({
+						state: "up",
+						probes: {
+							successes:
+								1 + Math.floor((now - restartedAt - 15_000) / ROUND_MS),
+							failures: 0,
+						},
+					});
+				if (now < firstFailure)
+					return record({
+						state: "up",
+						probes: {
+							successes: Math.min(39, 1 + Math.floor(now / ROUND_MS)),
+							failures: 0,
+						},
+					});
+				const failures = 1 + Math.floor((now - firstFailure) / ROUND_MS);
+				return record({
+					state: failures >= 3 ? "down" : "up",
+					probes: { successes: 0, failures },
+				});
+			};
+			for (let now = 0; now <= until; now += POLL_MS) {
+				if (running === undefined) break;
+				const streaming = now < stopAt;
+				running = checkAfterStreamSample(running, {
+					now,
+					streaming,
+					streamCycle: 1,
+				});
+				expect(checkExpired(running, now)).toBe(false);
+				const sampled = health(now);
+				const downAt = firstFailure + 2 * ROUND_MS;
+				const decision = decideDeadBearer(
+					input(
+						now,
+						{
+							owned: false,
+							keptUp: true,
+							streamCycle: 1,
+							stream: streaming ? "not_carrying" : "idle",
+							record: sampled,
+							...(sampled.state === "down" ? { downFor: now - downAt } : {}),
+							lastDial,
+							check: running,
+						},
+						memory,
+					),
+				);
+				memory = decision.memory;
+				if (decision.action === "reconnect") {
+					running = {
+						...running,
+						reconnectedAt: now,
+						stepFailures: sampled.probes.failures,
+					};
+					lastDial = now;
+					out.push(`reconnect ${now}`);
+				} else if (decision.action === "restart_modem_manager") {
+					running = {
+						...running,
+						modemManagerRestartedAt: now,
+						stepFailures: sampled.probes.failures,
+					};
+					lastDial = now;
+					restartedAt = now;
+					out.push(`restart ModemManager ${now}`);
+				}
+				if (decision.verdict !== undefined) {
+					out.push(`${decision.verdict} ${now}`);
+					running = undefined;
+				}
+			}
+			return out;
+		}
+
+		test("the check is still open when the stream stops, and takes its steps after it", () => {
+			// Nothing for the 187 s of the stream: no verdict at 60 s, no step.
+			expect(replay(187_000, 180_000)).toEqual([]);
+			// The record is down 19 s after the Stop; the reconnect follows one
+			// settle later, the ModemManager restart one settle after that.
+			expect(replay(187_000, 900_000)).toEqual([
+				"reconnect 270000",
+				"restart ModemManager 330000",
+				"passed 390000",
+			]);
+		});
+
+		test("a poll between the Stop and the first failed probe does not pass the check", () => {
+			// Stopped 3 s before the poll at 210 s: the record still reads up
+			// with the 39 successes counted under the stream.
+			expect(replay(207_000, 210_000)).toEqual([]);
+			expect(replay(207_000, 900_000)).toEqual([
+				"reconnect 300000",
+				"restart ModemManager 360000",
+				"passed 420000",
+			]);
+		});
+	});
+
 	describe("a registered modem whose profile stayed inactive", () => {
 		const inactive: Partial<DeadBearerInput> = {
 			record: undefined,
@@ -784,6 +1045,8 @@ describe("runDeadBearerRecovery", () => {
 	let dials: Map<string, number>;
 	let calls: string[];
 	let ownerReads: number;
+	/** Runs while the poll waits for a modem's NetworkManager state. */
+	let onOwnerRead: (() => void) | undefined;
 	let onDisconnect: (() => Promise<void>) | undefined;
 	/** The modem's NM device as NetworkManager would report it. */
 	let device: NmDeviceState | undefined;
@@ -855,6 +1118,7 @@ describe("runDeadBearerRecovery", () => {
 			automaticReady: async () => grant,
 			nmState: async () => {
 				ownerReads++;
+				onOwnerRead?.();
 				return nmState;
 			},
 			mmState: async () => mmState,
@@ -965,6 +1229,7 @@ describe("runDeadBearerRecovery", () => {
 		dials = new Map();
 		calls = [];
 		ownerReads = 0;
+		onOwnerRead = undefined;
 		onDisconnect = undefined;
 		device = { state: "100", connection: UUID };
 		afterDown = { state: "30", connection: undefined };
@@ -2048,7 +2313,9 @@ describe("runDeadBearerRecovery", () => {
 			await pollUntil(300_000);
 			expect(calls).toEqual([`down ${UUID}`, `up ${UUID} 45`]);
 			if (start.admitted) start.lease.release();
-			await pollUntil(330_000);
+			// A stream being started counts as one that runs: one hold after the
+			// first poll that finds it gone (315 s).
+			expect(await pollUntil(360_000)).toEqual([360_000]);
 			expect(calls.at(-1)).toBe("restart ModemManager");
 		});
 
@@ -2115,8 +2382,37 @@ describe("runDeadBearerRecovery", () => {
 				runningDataPathCheck(KEY)?.modemManagerRestartedAt,
 			).toBeUndefined();
 
-			// The Start counts as stream activity: one more hold, then the step.
+			// The Start counts as stream activity, at the poll that sees it
+			// admitted (120 s) and at the one after, since its stream could
+			// still have been coming: one more hold from there, then the step.
 			if (start?.admitted) start.lease.release();
+			expect(await pollUntil(240_000)).toEqual([180_000]);
+			expect(calls.at(-1)).toBe("restart ModemManager");
+		});
+
+		test("a stream that came and went while the restart read the modem holds the restart back", async () => {
+			await pollUntil(90_000);
+			// The poll's own read of the modem is the first, the restart's read
+			// under its lease the second. The stream is admitted and over again
+			// during that one: the gate was asked before it and the reservation
+			// is asked after it, and both find no stream.
+			let reads = 0;
+			let start: ReturnType<typeof tryAcquireLifecycle> | undefined;
+			onOwnerRead = () => {
+				reads++;
+				if (reads !== 2) return;
+				start = tryAcquireLifecycle("streaming");
+				if (start.admitted) start.lease.release();
+			};
+			await pollUntil(105_000);
+			onOwnerRead = undefined;
+			expect(start?.admitted).toBe(true);
+			expect(calls).toEqual([`down ${UUID}`, `up ${UUID} 45`]);
+			expect(isLinkTeardownPending("wwan0")).toBe(false);
+			expect(currentLifecycleHolder()).toBeUndefined();
+			expect(runningDataPathCheck(KEY)).toMatchObject({ streamAt: 105_000 });
+
+			// The poll after that look counts as well (120 s), then one hold.
 			expect(await pollUntil(240_000)).toEqual([165_000]);
 			expect(calls.at(-1)).toBe("restart ModemManager");
 		});
@@ -2131,8 +2427,8 @@ describe("runDeadBearerRecovery", () => {
 			streaming = false;
 			const at = await pollUntil(600_000);
 			expect(calls).toEqual([`down ${UUID}`, `up ${UUID} 45`]);
-			// One hold after the stream, not at its end.
-			expect(at).toEqual([585_000]);
+			// One hold after the first poll that sees the stream gone (555 s).
+			expect(at).toEqual([600_000]);
 		});
 
 		test("the failures the ModemManager restart starts from are counted when it is sent", async () => {
@@ -2223,11 +2519,11 @@ describe("runDeadBearerRecovery", () => {
 					return "100";
 				},
 			});
-			// Nothing is done while a stream runs. It ends with the hold after it
-			// due exactly at the bound.
-			streaming = true;
-			await pollUntil(DATA_CHECK_BOUND_MS - 30_000);
-			streaming = false;
+			// A record that stopped refreshing is no outage. It refreshes again
+			// with the hold due exactly at the bound.
+			healthFrozen = true;
+			await pollUntil(DATA_CHECK_BOUND_MS - 45_000);
+			healthFrozen = false;
 			await pollUntil(due - 15_000);
 			expect(calls).toEqual([]);
 			expect(runningDataPathCheck(KEY)).toBeDefined();
@@ -2292,10 +2588,9 @@ describe("runDeadBearerRecovery", () => {
 			const warn = spyOn(logger, "warn");
 			const info = spyOn(logger, "info");
 			try {
-				// A stream that leaves the link idle: the reconnect may run, the
-				// ModemManager restart never.
-				streaming = true;
-				carrying = { wwan0: "not_carrying" };
+				// Update work holds the gate: the reconnect runs, the ModemManager
+				// restart never.
+				gate = { allowed: false, reason: "update_in_progress" };
 				await pollUntil(DATA_CHECK_BOUND_MS + 30_000);
 				const ended = "modem data path check ended without an answer";
 				expect(warn.mock.calls.filter(([text]) => text === ended)).toEqual([
@@ -2332,12 +2627,144 @@ describe("runDeadBearerRecovery", () => {
 		});
 
 		test("a check that never gets an answer ends at its bound", async () => {
-			// The path is dead but the stream's traffic on it stays unknown, so
-			// nothing may be done and nothing is known.
-			streaming = true;
+			// The record stopped refreshing, so nothing may be done and nothing
+			// is known.
+			healthFrozen = true;
 			await pollUntil(DATA_CHECK_BOUND_MS + 15_000);
 			expect(runningDataPathCheck(KEY)).toBeDefined();
 			await pollUntil(DATA_CHECK_BOUND_MS + 30_000);
+			expect(runningDataPathCheck(KEY)).toBeUndefined();
+			expect(calls).toEqual([]);
+		});
+
+		test("a check does not run out under a stream, and takes its steps once it has ended", async () => {
+			// A stream of half an hour, three times the bound, on a link the
+			// sender reports idle. On a manual profile nothing else acts.
+			streaming = true;
+			carrying = { wwan0: "not_carrying" };
+			await pollUntil(3 * DATA_CHECK_BOUND_MS);
+			expect(calls).toEqual([]);
+			expect(runningDataPathCheck(KEY)).toMatchObject({
+				streamAt: 3 * DATA_CHECK_BOUND_MS,
+			});
+
+			streaming = false;
+			const at = await pollUntil(4 * DATA_CHECK_BOUND_MS);
+			expect(calls).toEqual([
+				`down ${UUID}`,
+				`up ${UUID} 45`,
+				"restart ModemManager",
+			]);
+			// One hold after the first poll that sees the stream gone, then one
+			// after the reconnect.
+			const gone = 3 * DATA_CHECK_BOUND_MS + 15_000;
+			expect(at).toEqual([
+				gone + DATA_CHECK_SETTLE_MS,
+				gone + 2 * DATA_CHECK_SETTLE_MS,
+			]);
+			expect(runningDataPathCheck(KEY)).toBeUndefined();
+		});
+
+		test("a link that reads up under a stream passes the check only after it", async () => {
+			health = up();
+			streaming = true;
+			await pollUntil(300_000);
+			expect(runningDataPathCheck(KEY)).toBeDefined();
+
+			streaming = false;
+			// The first poll without the stream is at 315 s; the settle counts
+			// from there.
+			await pollUntil(315_000 + DATA_CHECK_SETTLE_MS - 15_000);
+			expect(runningDataPathCheck(KEY)).toBeDefined();
+			await pollUntil(315_000 + DATA_CHECK_SETTLE_MS);
+			expect(runningDataPathCheck(KEY)).toBeUndefined();
+			expect(calls).toEqual([]);
+		});
+
+		test("a stream that starts while the poll reads the modem holds the verdict back", async () => {
+			health = up();
+			await pollUntil(DATA_CHECK_SETTLE_MS - 15_000);
+			expect(runningDataPathCheck(KEY)).toBeDefined();
+			// The poll took its look at the stream and its sample of the link,
+			// both without a stream. The Start comes during the reads after them.
+			onOwnerRead = () => {
+				streaming = true;
+				carrying = { wwan0: "not_carrying" };
+			};
+			await pollUntil(DATA_CHECK_SETTLE_MS);
+			expect(runningDataPathCheck(KEY)).toMatchObject({
+				streamAt: DATA_CHECK_SETTLE_MS,
+			});
+
+			onOwnerRead = undefined;
+			await pollUntil(300_000);
+			expect(runningDataPathCheck(KEY)).toBeDefined();
+			streaming = false;
+			await pollUntil(315_000 + DATA_CHECK_SETTLE_MS - 15_000);
+			expect(runningDataPathCheck(KEY)).toBeDefined();
+			await pollUntil(315_000 + DATA_CHECK_SETTLE_MS);
+			expect(runningDataPathCheck(KEY)).toBeUndefined();
+			expect(calls).toEqual([]);
+		});
+
+		test("a stream that comes and goes while the poll reads the modem holds the verdict back", async () => {
+			health = up();
+			await pollUntil(DATA_CHECK_SETTLE_MS - 15_000);
+			// Admitted and over again before the reads return: no poll sees it
+			// run, and the record now holds what it counted under it.
+			let start: ReturnType<typeof tryAcquireLifecycle> | undefined;
+			onOwnerRead = () => {
+				start ??= tryAcquireLifecycle("streaming");
+				if (start.admitted) start.lease.release();
+			};
+			await pollUntil(DATA_CHECK_SETTLE_MS);
+			expect(start?.admitted).toBe(true);
+			expect(runningDataPathCheck(KEY)).toMatchObject({
+				streamAt: DATA_CHECK_SETTLE_MS,
+			});
+			// The poll after an admission counts as well, then one settle.
+			const seen = DATA_CHECK_SETTLE_MS + 15_000;
+			await pollUntil(seen + DATA_CHECK_SETTLE_MS - 15_000);
+			expect(runningDataPathCheck(KEY)).toBeDefined();
+			await pollUntil(seen + DATA_CHECK_SETTLE_MS);
+			expect(runningDataPathCheck(KEY)).toBeUndefined();
+		});
+
+		test("a stream admitted before a poll and over before the next holds the verdict back", async () => {
+			health = up();
+			await pollUntil(15_000);
+			// The admission is counted before the stream runs: this poll sees
+			// the count and no stream. It then runs and ends unseen.
+			const start = tryAcquireLifecycle("streaming");
+			expect(start.admitted).toBe(true);
+			await pollUntil(30_000);
+			if (start.admitted) start.lease.release();
+			await pollUntil(45_000);
+			expect(runningDataPathCheck(KEY)).toMatchObject({ streamAt: 45_000 });
+			await pollUntil(45_000 + DATA_CHECK_SETTLE_MS - 15_000);
+			expect(runningDataPathCheck(KEY)).toBeDefined();
+			await pollUntil(45_000 + DATA_CHECK_SETTLE_MS);
+			expect(runningDataPathCheck(KEY)).toBeUndefined();
+		});
+
+		test("a stream that goes live long after it was admitted holds the verdict back", async () => {
+			health = up();
+			await pollUntil(15_000);
+			// The launch retries for most of a minute. All that time the stream
+			// is admitted and not live, and the admission is three polls old
+			// when it runs at last.
+			const start = tryAcquireLifecycle("streaming");
+			expect(start.admitted).toBe(true);
+			await pollUntil(60_000);
+			if (start.admitted) start.lease.release();
+			// Live and over again between two polls.
+			streaming = true;
+			streaming = false;
+			await pollUntil(75_000);
+			expect(runningDataPathCheck(KEY)).toMatchObject({ streamAt: 75_000 });
+			await pollUntil(75_000 + DATA_CHECK_SETTLE_MS - 15_000);
+			expect(runningDataPathCheck(KEY)).toBeDefined();
+			await pollUntil(75_000 + DATA_CHECK_SETTLE_MS);
 			expect(runningDataPathCheck(KEY)).toBeUndefined();
 			expect(calls).toEqual([]);
 		});
@@ -2399,6 +2826,34 @@ describe("runDeadBearerRecovery", () => {
 				cause: "module-restart",
 				since: 315_000,
 			});
+		});
+
+		test("a check armed while a stream runs knows of it, also when the stream is gone by the next poll", async () => {
+			health = record({ state: "up" }, wall);
+			streaming = true;
+			moduleRestartAt = 1_700_000_000_000;
+			// Right after its restart the modem is still scanning, so this poll
+			// arms the check and reads nothing about the modem.
+			setModem(2, { ...modem(), is_scanning: true });
+			await pollUntil(15_000);
+			expect(runningDataPathCheck(KEY)).toMatchObject({
+				since: 15_000,
+				streamAt: 15_000,
+			});
+			expect(ownerReads).toBe(0);
+			setModem(2, modem());
+			// The stream ends, and the next poll comes late: a settle after the
+			// check was armed, with the record still as the stream left it.
+			streaming = false;
+			now += DATA_CHECK_SETTLE_MS - 15_000;
+			wall += DATA_CHECK_SETTLE_MS - 15_000;
+			const late = 15_000 + DATA_CHECK_SETTLE_MS;
+			await pollUntil(late);
+			expect(runningDataPathCheck(KEY)).toMatchObject({ streamAt: late });
+			await pollUntil(late + DATA_CHECK_SETTLE_MS - 15_000);
+			expect(runningDataPathCheck(KEY)).toBeDefined();
+			await pollUntil(late + DATA_CHECK_SETTLE_MS);
+			expect(runningDataPathCheck(KEY)).toBeUndefined();
 		});
 
 		test("a profile someone took down is not dialled back, although it autoconnects", async () => {

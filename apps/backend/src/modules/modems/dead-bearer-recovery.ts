@@ -118,8 +118,16 @@
   While a stream runs a check takes no step of its own, whatever the sender
   reports about the link: an owned profile is recovered by the rules above,
   a manual profile is left alone, and the check's hold starts again when the
-  stream has ended. A step's failure count is sampled in the synchronous
-  step that sends it, and a record gone stale is no outage for a check.
+  stream has ended. Nor does a check end while a stream runs. It does not
+  pass: health takes the sender's row for its probe then, so an `up` record
+  with counted successes is no proof that a probe got through, and for up to
+  one round after the stream that record is still the one health holds. And
+  it does not run out: a stream can outlast the bound, and the modem is as
+  dead after it. Both the settle and the bound therefore count from the last
+  poll that saw a stream running or just ended (`checkAfterStreamSample`),
+  and the check goes on from the step it had reached. A step's failure count
+  is sampled in the synchronous step that sends it, and a record gone stale
+  is no outage for a check.
 
   No step is sent past the bound, also when the reads of a poll that began
   inside it ran over, and a check ends at its bound whether or not its modem
@@ -264,11 +272,55 @@ export interface DataPathCheck {
 	readonly stepFailures?: number;
 	/** The modem the check was started for, once it was seen (a keyed tag). */
 	readonly identity?: string;
+	/**
+	 * Monotonic time of the last look at which a stream ran, or had run since
+	 * the look before. The time under a stream is no part of a check: its
+	 * settle, its holds and its bound count from here.
+	 */
+	readonly streamAt?: number;
+	/** At the last look a stream ran, or one had just been admitted. */
+	readonly streamRan?: true;
+	/** Stream admissions at the last look (`streamingAdmissionCount`). */
+	readonly streamCycle?: number;
 }
 
-/** A check past its bound takes no further step. */
-function checkExpired(check: DataPathCheck, now: number): boolean {
-	return now - check.since > DATA_CHECK_BOUND_MS;
+/**
+ * Pure: the check after a look at the stream. A stream that runs, one that
+ * ran at the look before and one admitted in between (it may have come and
+ * gone) all move `streamAt` to this look. An admission is counted before its
+ * stream runs, so the look after one counts as well: that stream may start
+ * and end before anyone looks again.
+ */
+export function checkAfterStreamSample(
+	check: DataPathCheck,
+	sample: {
+		readonly now: number;
+		readonly streaming: boolean;
+		readonly streamCycle: number;
+	},
+): DataPathCheck {
+	const { streamRan: _ran, ...rest } = check;
+	const admitted =
+		check.streamCycle !== undefined && check.streamCycle !== sample.streamCycle;
+	const seen = sample.streaming || check.streamRan === true || admitted;
+	return {
+		...rest,
+		streamCycle: sample.streamCycle,
+		...(seen ? { streamAt: sample.now } : {}),
+		...(sample.streaming || admitted ? { streamRan: true as const } : {}),
+	};
+}
+
+/**
+ * Pure: a check past its bound takes no further step. The bound counts from
+ * the check's start or from the last poll that saw a stream, whichever is
+ * later, so it does not run out under a stream.
+ */
+export function checkExpired(check: DataPathCheck, now: number): boolean {
+	return (
+		now - Math.max(check.since, check.streamAt ?? check.since) >
+		DATA_CHECK_BOUND_MS
+	);
 }
 
 function lastCheckStep(check: DataPathCheck): number {
@@ -495,11 +547,16 @@ export function decideDeadBearer(input: DeadBearerInput): DeadBearerDecision {
 				: { ...memory, upSince };
 		// A record from before the change still reads `up` for a few rounds, so
 		// the check passes only once the settle has gone by, and only on a
-		// record a probe has earned.
+		// record a probe has earned. Under a stream the sender's row stands in
+		// for the probe, and the record it leaves behind lasts a round into the
+		// time after: no pass while a stream runs, and the settle starts again
+		// at the last poll that saw one.
 		const passed =
 			input.check !== undefined &&
+			input.stream === "idle" &&
 			pathAnswers(input) &&
-			now - lastCheckStep(input.check) >= DATA_CHECK_SETTLE_MS;
+			now - Math.max(lastCheckStep(input.check), input.check.streamAt ?? 0) >=
+				DATA_CHECK_SETTLE_MS;
 		return {
 			action: "none",
 			reason: "link up",
@@ -582,7 +639,12 @@ export function decideDeadBearer(input: DeadBearerInput): DeadBearerDecision {
 		check === undefined || heldAgain || unprobed
 			? now
 			: (lastStepOf(check) ?? now - (input.downFor ?? 0));
-	const downSince = memory.downSince ?? checkedFrom;
+	// Nor from before the last look that saw a stream: the check took no step
+	// under it, and its hold starts again once the stream is gone.
+	const downSince = Math.max(
+		memory.downSince ?? checkedFrom,
+		check?.streamAt ?? Number.NEGATIVE_INFINITY,
+	);
 	memory = { ...memory, downSince, cycle: input.streamCycle };
 	const hold =
 		check !== undefined
@@ -1038,8 +1100,26 @@ async function readInput(
 	};
 }
 
+/**
+ * The stream as it is at this moment, for a check to be told. One that is
+ * being started counts as running: the live flag comes only once the launch
+ * has settled, which with its retries can be a minute after the admission,
+ * and a check that knew only of the admission would have stopped waiting by
+ * then. So does forwarding, which sends over the same links.
+ */
+function streamSample() {
+	return {
+		now: deps.now(),
+		streaming: deps.streaming() || deps.teardownRefusal() === "stream",
+		streamCycle: deps.streamCycle(),
+	};
+}
+
 function armCheck(key: string, cause: DataPathCheckCause): void {
-	checks.set(key, { cause, since: deps.now() });
+	// A check armed under a stream knows of it from the start, also when the
+	// stream is gone by the next poll.
+	const sample = streamSample();
+	checks.set(key, checkAfterStreamSample({ cause, since: sample.now }, sample));
 	logger.info("checking the modem data path", { stableKey: key, cause });
 }
 
@@ -1272,7 +1352,7 @@ async function restartModemManagerFor(
 			links: string[];
 			failures: number;
 			begun: boolean;
-			skipped?: "expired" | "busy";
+			skipped?: "expired" | "busy" | "stream";
 		} = { hold: undefined, links: [], failures: 0, begun: false };
 		// The last look, in the synchronous step in which the reservation is
 		// granted and right before the command goes out. The reads above
@@ -1288,6 +1368,14 @@ async function restartModemManagerFor(
 			step.hold = deps.holdTeardown(LINK_TEARDOWN_MAX_HOLD_MS);
 			if (step.hold === undefined) {
 				step.skipped = "busy";
+				return false;
+			}
+			// The hold is granted, so no Start is being admitted now. One that
+			// was admitted during the reads above and is over again left no
+			// other trace than its count: the restart waits one more hold after
+			// it, as after any stream.
+			if (streamSeenBeforeStep(key)) {
+				step.skipped = "stream";
 				return false;
 			}
 			// Every modem's link goes down with ModemManager. A Start admitted
@@ -1323,6 +1411,11 @@ async function restartModemManagerFor(
 			if (step.skipped === "busy")
 				logger.info(
 					"ModemManager restart skipped this poll: the link set is busy",
+					{ id, stableKey: key },
+				);
+			else if (step.skipped === "stream")
+				logger.info(
+					"ModemManager restart skipped this poll: a stream ran meanwhile",
 					{ id, stableKey: key },
 				);
 			// The gate closed between the two reads: not a step, tried again later.
@@ -1457,6 +1550,49 @@ export async function seedPendingTeardowns(): Promise<void> {
 	await reconcilePendingTeardowns();
 }
 
+/** Give every running check this poll's look at the stream. */
+function sampleStreamForChecks(): void {
+	if (checks.size === 0) return;
+	const sample = streamSample();
+	for (const [key, check] of checks)
+		checks.set(key, checkAfterStreamSample(check, sample));
+}
+
+/**
+ * The check a decision is taken on, after the owner reads. Those awaited, for
+ * this modem and for the ones before it in the poll, and a stream admitted
+ * meanwhile is in neither the poll's look nor the sample taken before the
+ * reads. So the check gets another look at the stream in the turn the
+ * decision is taken in: a stream seen there moves its settle and its hold to
+ * now, and no verdict or step comes from the sample.
+ */
+function inputAtDecision(key: string, input: DeadBearerInput): DeadBearerInput {
+	const running = checks.get(key);
+	if (input.check === undefined || running === undefined) return input;
+	const again = checkAfterStreamSample(running, streamSample());
+	// A second look in the same poll: what the first one left for the next
+	// poll to count stays.
+	const check =
+		running.streamRan === true ? { ...again, streamRan: true as const } : again;
+	checks.set(key, check);
+	return { ...input, check };
+}
+
+/**
+ * The look right before a step that is not sent under a stream. True when a
+ * stream runs or was admitted since the check last looked: the check is told,
+ * so its hold starts again, and the step is left for a later poll.
+ */
+function streamSeenBeforeStep(key: string): boolean {
+	const running = checks.get(key);
+	if (running === undefined) return false;
+	const sample = streamSample();
+	if (!sample.streaming && running.streamCycle === sample.streamCycle)
+		return false;
+	checks.set(key, checkAfterStreamSample(running, sample));
+	return true;
+}
+
 /**
  * End every check past its bound, whether or not its modem is listed, and
  * forget the "No data" memory of modems that have been gone that long.
@@ -1526,6 +1662,7 @@ export async function runDeadBearerRecovery(
 		});
 	}
 	for (const [key, cause] of deps.takeCheckRequests()) armCheck(key, cause);
+	sampleStreamForChecks();
 	expireChecks();
 	const lostChanged: ModemId[] = [];
 	for (const id of deps.ids()) {
@@ -1562,8 +1699,9 @@ export async function runDeadBearerRecovery(
 					row.ifname === first.iface
 				);
 			};
-			if (noteDataPathLost(id, key, first.input)) lostChanged.push(id);
-			const decision = decideDeadBearer(first.input);
+			const input = inputAtDecision(key, first.input);
+			if (noteDataPathLost(id, key, input)) lostChanged.push(id);
+			const decision = decideDeadBearer(input);
 			if (check !== undefined && decision.verdict !== undefined)
 				endCheck(id, key, check, decision.verdict, decision.reason);
 			if (currentSample()) {
