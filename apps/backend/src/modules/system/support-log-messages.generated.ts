@@ -2528,6 +2528,7 @@ export const SUPPORT_REASON_TEMPLATES: readonly (readonly string[])[] = [
 	["schema-unsupported"],
 	["schema_invalid"],
 	["serial_replayed"],
+	["session_busy"],
 	["setter readback differs"],
 	["setter readback missing"],
 	["setup-ap-active"],

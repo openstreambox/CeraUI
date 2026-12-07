@@ -787,5 +787,6 @@
 	"network.view.modemsLooking": "मॉडेम खोजे जा रहे हैं",
 	"network.view.modemsLookingBody": "स्टार्टअप अभी चल रहा है। मॉडेम मिलते ही यहाँ दिखेगा।",
 	"systemLogs.events.noPreviousBoot": "जर्नल में कोई पिछला बूट नहीं है।",
-	"systemLogs.events.timeUnverified": "समय की पुष्टि नहीं हुई"
+	"systemLogs.events.timeUnverified": "समय की पुष्टि नहीं हुई",
+	"notifications.streamAutostartBusyFailed": "स्वचालित स्ट्रीम शुरू नहीं हुई: कोशिश के समय डिवाइस अभी व्यस्त था। लाइव होने के लिए स्ट्रीम शुरू करें दबाएँ। विवरण के लिए सेटिंग्स → सिस्टम लॉग खोलें।"
 }

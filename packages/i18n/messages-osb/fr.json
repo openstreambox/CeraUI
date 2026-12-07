@@ -787,5 +787,6 @@
 	"network.view.modemsLooking": "Recherche de modems",
 	"network.view.modemsLookingBody": "Le démarrage est encore en cours. Un modem apparaîtra ici dès qu'il sera trouvé.",
 	"systemLogs.events.noPreviousBoot": "Aucun démarrage antérieur dans le journal.",
-	"systemLogs.events.timeUnverified": "Heure non vérifiée"
+	"systemLogs.events.timeUnverified": "Heure non vérifiée",
+	"notifications.streamAutostartBusyFailed": "Échec du démarrage automatique : l'appareil était encore occupé au moment de l'essai. Appuyez sur Démarrer la diffusion pour passer en direct. Ouvrez Paramètres → Journaux système pour plus de détails."
 }

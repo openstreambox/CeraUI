@@ -49,7 +49,10 @@ import {
 } from "../start-without-input.ts";
 import { assertStreamLaunchOwnership } from "../stream-launch-ownership.ts";
 import { streamRestorationInFlight } from "../stream-restoration-flight.ts";
-import { startStreamSession } from "../stream-session-orchestrator.ts";
+import {
+	getStreamSessionSnapshot,
+	startStreamSession,
+} from "../stream-session-orchestrator.ts";
 import { getIsStreaming, validateConfig } from "../streaming.ts";
 import {
 	currentSessionGeneration,
@@ -128,6 +131,21 @@ async function afterStreamRestoration(run: Promise<unknown>): Promise<void> {
 		logger.warn("autostart stopped waiting for the stream restoration", {
 			waitedMs: AUTOSTART_RESTORATION_WAIT_MS,
 		});
+}
+
+/**
+ * A Start at boot refused as busy has still done its job when a stream runs
+ * or is on its way: a read of the engine adopted one, the stream restoration
+ * launched its own, or a running one is being changed. Every other state the
+ * session can be refused in (still reading the engine, stopping, a stop that
+ * failed) leaves the box without the stream it was set to start.
+ */
+function streamRunningOrStarting(): boolean {
+	if (getIsStreaming()) return true;
+	const { state } = getStreamSessionSnapshot();
+	return (
+		state === "starting" || state === "streaming" || state === "reconfiguring"
+	);
 }
 
 export async function autoStartStream(
@@ -319,6 +337,28 @@ export async function autoStartStream(
 	}
 	if (result.result === "busy") {
 		logger.info("autostart aborted", { result });
+		if (current() && !streamRunningOrStarting()) {
+			try {
+				emitEvent("stream_autostart_failed", { reason: "session_busy" });
+			} catch {
+				// Event history must not alter stream control.
+			}
+			notificationBroadcast(
+				"stream_autostart_failed",
+				"error",
+				"Automatic stream start failed: the device was still busy when it tried. Press Start Stream to go live. Open Settings → System Logs for details.",
+				0,
+				true,
+				true,
+				true,
+				"notifications.streamAutostartBusyFailed",
+				{
+					phase: "params",
+					class: "session_busy",
+					retryState: "not_retriable",
+				},
+			);
+		}
 		return;
 	}
 	if (result.result === "cancelled") {

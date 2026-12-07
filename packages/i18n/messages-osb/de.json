@@ -787,5 +787,6 @@
 	"network.view.modemsLooking": "Modems werden gesucht",
 	"network.view.modemsLookingBody": "Der Start läuft noch. Ein Modem erscheint hier, sobald es gefunden wurde.",
 	"systemLogs.events.noPreviousBoot": "Kein früherer Systemstart im Journal.",
-	"systemLogs.events.timeUnverified": "Uhrzeit nicht bestätigt"
+	"systemLogs.events.timeUnverified": "Uhrzeit nicht bestätigt",
+	"notifications.streamAutostartBusyFailed": "Automatischer Streamstart fehlgeschlagen: Das Gerät war bei dem Versuch noch beschäftigt. Stream starten bringt Sie live. Öffnen Sie Einstellungen → Systemprotokolle für Details."
 }

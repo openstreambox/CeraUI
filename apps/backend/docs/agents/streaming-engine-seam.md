@@ -47,7 +47,9 @@ to the checks every Start passes, and a session still unconfirmed or a stream
 the read adopted refuses it as busy. A
 wait that ends at its limit logs a warning, and an operator Stop during either
 cancels the Start. Any other origin that meets a read under way is refused as
-busy, as before (`tests/autostart-boot-restoration.test.ts`).
+busy, as before (`tests/autostart-boot-restoration.test.ts`). A refusal that
+leaves the box without a stream is told to the operator: see
+`stream-lifecycle-events.md`.
 
 The sender reads its links from a list file. A launch writes that file before
 it spawns the sender, a session's follower rewrites it while the session is

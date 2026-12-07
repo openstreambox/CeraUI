@@ -21,6 +21,7 @@ import {
 	seedStreamLifecycleState,
 } from "../modules/streaming/stream-lifecycle-status.ts";
 import { runStreamRestoration } from "../modules/streaming/stream-restoration.ts";
+import * as orchestrator from "../modules/streaming/stream-session-orchestrator.ts";
 import {
 	createStreamSessionOrchestrator,
 	type StreamSessionOrchestratorDeps,
@@ -529,3 +530,71 @@ test.each(["links", "config"] as const)(
 		}
 	},
 );
+
+test.each([
+	["idle", true],
+	["reconciling", true],
+	["stopping", true],
+	["stop_failed", true],
+	["starting", false],
+	["streaming", false],
+	["reconfiguring", false],
+] as const)(
+	"autostart refused as busy with the session %s records it: %p",
+	async (state, recorded) => {
+		const spies = [
+			spyOn(streaming, "getIsStreaming").mockReturnValue(false),
+			spyOn(srtla, "genSrtlaIpList").mockReturnValue(["192.0.2.1"]),
+			spyOn(streaming, "validateConfig").mockResolvedValue({} as never),
+			spyOn(orchestrator, "startStreamSession").mockResolvedValue({
+				result: "busy",
+				attemptId: "event-attempt",
+			}),
+			spyOn(orchestrator, "getStreamSessionSnapshot").mockReturnValue({
+				state,
+				generation: 0,
+			}),
+		];
+		try {
+			await autoStartStream(1, () => true);
+			expect(emit.mock.calls).toEqual(
+				recorded
+					? [["stream_autostart_failed", { reason: "session_busy" }]]
+					: [],
+			);
+			expect(notificationExists("stream_autostart_failed") !== undefined).toBe(
+				recorded,
+			);
+		} finally {
+			notificationRemove("stream_autostart_failed");
+			for (const spy of spies) spy.mockRestore();
+		}
+	},
+);
+
+test("autostart refused as busy while a stream runs records nothing", async () => {
+	const spies = [
+		// Not streaming when the Start at boot looks, on air when it is refused.
+		spyOn(streaming, "getIsStreaming")
+			.mockReturnValueOnce(false)
+			.mockReturnValue(true),
+		spyOn(srtla, "genSrtlaIpList").mockReturnValue(["192.0.2.1"]),
+		spyOn(streaming, "validateConfig").mockResolvedValue({} as never),
+		spyOn(orchestrator, "startStreamSession").mockResolvedValue({
+			result: "busy",
+			attemptId: "event-attempt",
+		}),
+		spyOn(orchestrator, "getStreamSessionSnapshot").mockReturnValue({
+			state: "idle",
+			generation: 0,
+		}),
+	];
+	try {
+		await autoStartStream(1, () => true);
+		expect(emit.mock.calls).toEqual([]);
+		expect(notificationExists("stream_autostart_failed")).toBeUndefined();
+	} finally {
+		notificationRemove("stream_autostart_failed");
+		for (const spy of spies) spy.mockRestore();
+	}
+});

@@ -787,5 +787,6 @@
 	"network.view.modemsLooking": "Looking for modems",
 	"network.view.modemsLookingBody": "Still starting up. A modem appears here as soon as it is found.",
 	"systemLogs.events.noPreviousBoot": "No earlier boot in the journal.",
-	"systemLogs.events.timeUnverified": "Time unverified"
+	"systemLogs.events.timeUnverified": "Time unverified",
+	"notifications.streamAutostartBusyFailed": "Automatic stream start failed: the device was still busy when it tried. Press Start Stream to go live. Open Settings → System Logs for details."
 }

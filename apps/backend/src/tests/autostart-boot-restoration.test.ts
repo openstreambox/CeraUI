@@ -19,6 +19,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { logger } from "../helpers/logger.ts";
+import * as events from "../modules/events/emit.ts";
 import { RESTORATION_BOUND_MS } from "../modules/streaming/armed-stream-marker.ts";
 import {
 	captureOperatorStopIntent,
@@ -43,8 +44,17 @@ import { autoStartStream } from "../modules/streaming/streamloop/autostart.ts";
 import * as streamloop from "../modules/streaming/streamloop/session.ts";
 import * as preparation from "../modules/streaming/streamloop/srtla-ip-preparation.ts";
 import * as launcher from "../modules/streaming/streamloop/start-stream.ts";
+import * as notifications from "../modules/ui/notifications.ts";
 
 const BOOT_ID = "11111111-1111-4111-8111-111111111111";
+
+/** The notice a Start at boot leaves when it was refused and nothing streams. */
+const BUSY_NOTICE = {
+	type: "error",
+	duration: 0,
+	persistent: true,
+	key: "notifications.streamAutostartBusyFailed",
+};
 
 const tick = () => new Promise<void>((done) => setImmediate(done));
 
@@ -77,6 +87,8 @@ function bootingBox() {
 	let live = false;
 	let disposed = false;
 	let restoreTimers: (() => void) | undefined;
+	// Run once, in the turn the session owner's next answer is handed back.
+	let onAnswer: (() => void) | undefined;
 	const session = orchestrator.createStreamSessionOrchestrator({
 		createAttemptId: () => "boot-autostart",
 		setStreamingStatus: (value) => {
@@ -111,13 +123,23 @@ function bootingBox() {
 	).mockImplementation(async (request) => {
 		const ended = await session.start(request);
 		starts.push(ended.result);
+		onAnswer?.();
+		onAnswer = undefined;
 		return ended;
 	});
+	// What reaches the page and the device log, recorded and not sent.
+	const noticed = spyOn(
+		notifications,
+		"notificationBroadcast",
+	).mockImplementation(() => {});
+	const recorded = spyOn(events, "emitEvent").mockImplementation(() => {});
 	const spies = [
 		reconcile,
 		launch,
 		warned,
 		submitted,
+		noticed,
+		recorded,
 		spyOn(orchestrator, "getStreamSessionSnapshot").mockImplementation(() =>
 			session.snapshot(),
 		),
@@ -183,6 +205,25 @@ function bootingBox() {
 		autostart: () => begun(autoStartStream(1, bootIntent)),
 		/** What the device logged as a warning, by message. */
 		warnings: () => warned.mock.calls.map(([message]) => message),
+		/** The notices the Start at boot left on the page: key and persistence. */
+		notices: () =>
+			noticed.mock.calls
+				.filter(([name]) => name === "stream_autostart_failed")
+				.map(([, type, , duration, persistent, , , key]) => ({
+					type,
+					duration,
+					persistent,
+					key,
+				})),
+		/** The reasons of the Start at boot's events in the device log. */
+		events: () =>
+			recorded.mock.calls
+				.filter(([code]) => code === "stream_autostart_failed")
+				.map(([, params]) => params),
+		/** Runs `run` in the turn the session owner hands back its next answer. */
+		whenAnswered: (run: () => void) => {
+			onAnswer = run;
+		},
 		/**
 		 * The box still runs a sender of its own, and stopping it takes until
 		 * the case says so.
@@ -199,7 +240,7 @@ function bootingBox() {
 		 * marker is this boot's. Its launch goes through the real session owner
 		 * after the preparation a real launch does first.
 		 */
-		restorationOfThisBoot: (launched: () => void) => {
+		restorationOfThisBoot: (launched: () => void | Promise<void>) => {
 			writeFileSync(
 				marker.markerPath,
 				JSON.stringify({
@@ -219,7 +260,7 @@ function bootingBox() {
 						const ended = await orchestrator.startStreamSession({
 							origin: "restoration",
 							launch: async () => {
-								launched();
+								await launched();
 							},
 						});
 						return ended.result === "started"
@@ -393,6 +434,8 @@ describe("the Start at boot and the boot restoration's read of the engine", () =
 		expect(box.starts).toEqual([]);
 		expect(box.launch).not.toHaveBeenCalled();
 		expect(box.session.snapshot().state).toBe("streaming");
+		expect(box.notices()).toEqual([]);
+		expect(box.events()).toEqual([]);
 	});
 
 	test("a stream the read finds running refuses a Start at boot that waited at admission", async () => {
@@ -485,6 +528,8 @@ describe("the Start at boot and the boot restoration's read of the engine", () =
 
 		expect(box.starts).toEqual(["cancelled"]);
 		expect(box.launch).not.toHaveBeenCalled();
+		expect(box.notices()).toEqual([]);
+		expect(box.events()).toEqual([]);
 	});
 
 	test("an operator Stop while the restoration is waited for ends the Start at boot before it asks", async () => {
@@ -502,6 +547,8 @@ describe("the Start at boot and the boot restoration's read of the engine", () =
 
 		expect(box.submitted).not.toHaveBeenCalled();
 		expect(box.launch).not.toHaveBeenCalled();
+		expect(box.notices()).toEqual([]);
+		expect(box.events()).toEqual([]);
 	});
 
 	test("an engine that does not answer holds the Start at boot until the limit, then it is refused once", async () => {
@@ -532,6 +579,11 @@ describe("the Start at boot and the boot restoration's read of the engine", () =
 		expect(box.warnings()).toEqual([
 			"start at boot stopped waiting for the engine to say what it runs",
 		]);
+		// Nothing is streaming and nothing will: the page and the device log say
+		// so, once, and the notice stays for whoever opens the page later.
+		expect(box.session.snapshot().state).toBe("reconciling");
+		expect(box.notices()).toEqual([BUSY_NOTICE]);
+		expect(box.events()).toEqual([{ reason: "session_busy" }]);
 		// Asked once: no timer is left to ask again, and nothing does when the
 		// engine answers after all.
 		expect(timers).toHaveLength(1);
@@ -541,6 +593,8 @@ describe("the Start at boot and the boot restoration's read of the engine", () =
 		expect(box.submitted).toHaveBeenCalledTimes(1);
 		expect(box.starts).toEqual(["busy"]);
 		expect(box.launch).not.toHaveBeenCalled();
+		expect(box.notices()).toHaveLength(1);
+		expect(box.events()).toHaveLength(1);
 	});
 
 	test("a restoration run that does not settle holds the Start at boot until its limit", async () => {
@@ -573,12 +627,91 @@ describe("the Start at boot and the boot restoration's read of the engine", () =
 			orchestrator.RECONCILE_WAIT_MS,
 		]);
 
+		expect(box.notices()).toEqual([]);
+
 		timers[1]?.fn();
 		await boot;
 
 		expect(box.starts).toEqual(["busy"]);
 		expect(box.launch).not.toHaveBeenCalled();
 		expect(timers).toHaveLength(2);
+		expect(box.notices()).toEqual([BUSY_NOTICE]);
+		expect(box.events()).toEqual([{ reason: "session_busy" }]);
+	});
+
+	test("a Start at boot refused because a read found the stream running leaves no notice", async () => {
+		const box = await booted();
+		expect(completeRecoveryBarrier()).toBe(true);
+		const reconnect = box.read();
+		await tick();
+		const boot = box.autostart();
+		await tick();
+		// Asked, and held at admission.
+		expect(box.submitted).toHaveBeenCalledTimes(1);
+
+		// The engine kept the stream through the backend's restart.
+		box.queries[1]?.resolve("streaming");
+		await reconnect;
+		await boot;
+
+		// Refused, and rightly: the box is on air.
+		expect(box.starts).toEqual(["busy"]);
+		expect(box.launch).not.toHaveBeenCalled();
+		expect(box.session.snapshot().state).toBe("streaming");
+		expect(box.notices()).toEqual([]);
+		expect(box.events()).toEqual([]);
+	});
+
+	test("a Start at boot refused because the restoration is starting the stream leaves no notice", async () => {
+		const box = await booted();
+		// The run's launch takes longer than the Start at boot waits for the run.
+		const launching = Promise.withResolvers<void>();
+		const restoring = box.restorationOfThisBoot(() => launching.promise);
+		expect(completeRecoveryBarrier()).toBe(true);
+		await tick();
+		box.queries[1]?.resolve("idle");
+		await tick();
+		await tick();
+		expect(box.session.snapshot().state).toBe("starting");
+
+		const timers = box.holdTimers();
+		const boot = box.autostart();
+		await tick();
+		expect(timers.map(({ delay }) => delay)).toEqual([RESTORATION_BOUND_MS]);
+		timers[0]?.fn();
+		await boot;
+
+		// The session is the run's: its stream is on its way.
+		expect(box.starts).toEqual(["busy"]);
+		expect(box.launch).not.toHaveBeenCalled();
+		expect(box.session.snapshot().state).toBe("starting");
+		expect(box.notices()).toEqual([]);
+		expect(box.events()).toEqual([]);
+
+		launching.resolve();
+		expect(await restoring).toMatchObject({ result: "recovered" });
+		expect(box.starts).toEqual(["busy", "started"]);
+	});
+
+	test("an operator Stop that comes with the refusal leaves no notice", async () => {
+		const box = await booted();
+		expect(completeRecoveryBarrier()).toBe(true);
+		void box.read();
+		await tick();
+		const timers = box.holdTimers();
+		const boot = box.autostart();
+		await tick();
+
+		// The limit is reached, and Stop is pressed as the answer comes back.
+		box.whenAnswered(noteOperatorStopIntent);
+		timers[0]?.fn();
+		await boot;
+
+		expect(box.starts).toEqual(["busy"]);
+		expect(box.session.snapshot().state).toBe("reconciling");
+		// A Stop is not a failure.
+		expect(box.notices()).toEqual([]);
+		expect(box.events()).toEqual([]);
 	});
 
 	test("a wait that ends at its limit leaves the Start at boot to the state it finds", async () => {

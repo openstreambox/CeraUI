@@ -787,5 +787,6 @@
 	"network.view.modemsLooking": "Procurando modems",
 	"network.view.modemsLookingBody": "A inicialização ainda não terminou. Um modem aparece aqui assim que for encontrado.",
 	"systemLogs.events.noPreviousBoot": "Não há uma inicialização anterior no diário.",
-	"systemLogs.events.timeUnverified": "Hora não verificada"
+	"systemLogs.events.timeUnverified": "Hora não verificada",
+	"notifications.streamAutostartBusyFailed": "Falha no início automático: o dispositivo ainda estava ocupado quando tentou. Pressione Iniciar transmissão para entrar ao vivo. Abra Configurações → Logs do sistema para ver os detalhes."
 }
