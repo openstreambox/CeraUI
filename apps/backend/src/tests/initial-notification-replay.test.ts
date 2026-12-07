@@ -205,13 +205,29 @@ describe("the login replay is the process's complete list", () => {
 	});
 
 	test("it lists a notice whose latest update was rate limited", () => {
-		notificationBroadcast(NAME, "warning", "first", 0, true, true, true);
-		notificationBroadcast(NAME, "warning", "second", 0, true, true, true);
+		const broadcast = spyOn(websocket, "broadcastMsg");
+		try {
+			// The first raise and the first update are sent; the second update falls
+			// inside the one-second window the first update opened.
+			notificationBroadcast(NAME, "warning", "first", 0, true, true, true);
+			notificationBroadcast(NAME, "warning", "second", 0, true, true, true);
+			notificationBroadcast(NAME, "warning", "third", 0, true, true, true);
 
-		expect(
-			buildInitialNotifications().show.find((entry) => entry.name === NAME)
-				?.msg,
-		).toBe("second");
+			const sent = broadcast.mock.calls.flatMap(([type, payload]) =>
+				type === "notification"
+					? ((payload as { show?: { name: string; msg: string }[] }).show ?? [])
+					: [],
+			);
+			expect(
+				sent.filter((entry) => entry.name === NAME).map((entry) => entry.msg),
+			).toEqual(["first", "second"]);
+			expect(
+				buildInitialNotifications().show.find((entry) => entry.name === NAME)
+					?.msg,
+			).toBe("third");
+		} finally {
+			broadcast.mockRestore();
+		}
 	});
 
 	test("the relay sender's authenticated frame is the same list", () => {

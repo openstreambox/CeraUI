@@ -253,7 +253,7 @@ speaks. Coverage: `tests/initial-notification-replay.test.ts`.
 | Complete | Conclusive, APT reports no package a transaction left unfinished (no `N not fully installed or removed.` line: an unpacked or half-configured package's setup is still pending, with no `Inst` row and no newer candidate), the kept-back list names exactly what the summary counts as not upgraded, and no first-party name it, the upgrade, NEW, REMOVED or DOWNGRADED list carries is left out of the offer (a held or solver-kept-back package, a new install, a removal or downgrade, another architecture; capable refuses removals and its summary admits no downgrade). Anything less is unknown: a verified subset is not shown, recorded, dismissable or proven installed in place of the standing offer, and "nothing pending" is not read as none. |
 | The offer | What the check found Install would take, each an exact instance (which names count: the eligibility table below). Capable: every first-party row of the check's own discovery, actionable with origin `apt.ceralive.tv`, its instance the check's own simulated `Inst` row (`admittedTargets`). Legacy: the actionable first-party names, each with its `apt-cache policy` candidate from CeraLive's own source and that candidate's architecture from `apt-cache show --no-all-versions` (exactly one record of that name and version). One unverified row makes the verdict unknown. |
 | Identity and record | Dismissal key `update:<name:arch=version,...>`, sorted. `ceralive_update_offer.json` is `{version:8, offer:[{name,arch,version}]|null}`, written only by a complete check, before anything is broadcast, validated by the writer with the reader's schema and limits. It is read only by the next check's "none" (dpkg must show it installed, or apt must no longer offer it). No proof is ever stored. |
-| Dismissal | `releaseScoped`: `notifications.dismiss` carries the shown `revision` and `publisher`; only the current release is dismissed durably, and then removed from connected tabs (each was sent that copy). A tab that logs in later is not told. The store writes before it remembers. |
+| Dismissal | `releaseScoped`: `notifications.dismiss` carries the shown `revision` and `publisher`; only the current release is dismissed durably, and then removed from connected tabs (each was sent that copy). A tab that logs in later is sent no removal: a current frontend drops the copy this process published, because the login list no longer names it; a copy from an earlier process, and a pre-#183 tab's, stay. The store writes before it remembers. |
 | Wire | Additive only: optional `revision`/`publisher` on the dismiss input and separate live removal frames (typed, then the pre-#183 bare name). The login frame is main's. |
 
 **Which packages count, per image.** Audited against main's two producers
@@ -269,9 +269,11 @@ The record accepts any name `isFirstPartyPackage` admits (the roster is part of 
 
 Limits, each a stale banner cleared by a later complete check while the tab is
 connected (checks run at boot, then about hourly), or by dismissing it:
-- a tab that was not connected when a removal was sent (reloading, offline, or
-  connected to a predecessor) keeps its copy, including one that reconnects after
-  the update's own restarts once that process's first check has finished;
+- a tab that was connected to a predecessor when a removal was sent keeps its
+  copy, including one that reconnects after the update's own restarts once that
+  process's first check has finished; so does a pre-#183 tab that was reloading or
+  offline then. A current tab that was offline drops this process's copy at its
+  next login, by the login list;
 - any copy after a restart until that process's first complete check (fresh tabs
   see no banner until then); a recovery after a package-script restart removes
   nothing itself;

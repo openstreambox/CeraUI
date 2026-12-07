@@ -111,7 +111,8 @@ export const notificationsMessageSchema = z.object({
 	// Remote relay only. `full: true` means `show` is the device's complete
 	// persistent list, so a client replaces its persistent notices with it. A
 	// backend restart changes `epoch` (a per-process id); names and revisions are
-	// scoped to it. Local frames omit both and keep add/update/remove semantics.
+	// scoped to it. Local frames omit both and keep add/update/remove semantics,
+	// except a replay that names its `publisher` (above).
 	epoch: z.string().optional(),
 	full: z.boolean().optional(),
 });

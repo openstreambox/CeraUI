@@ -221,10 +221,38 @@ describe("a tab that was open across a backend restart", () => {
 
 		expect(shown()).toEqual(["ceralive_update"]);
 	});
+
+	it("lets the device take an earlier process's notice out by name after the replay", () => {
+		signIn(PROCESS, [
+			standing("autostart_failed", 4),
+			standing("ceralive_update", 7),
+		]);
+		render(PersistentNotices);
+		const kept = screen
+			.getAllByTestId("persistent-notice")
+			.find(
+				(row) => row.getAttribute("data-notification") === "ceralive_update",
+			);
+
+		// The restarted backend's list is empty; it follows it with a removal by name.
+		away();
+		signIn(RESTARTED, []);
+		expect(shown()).toEqual(["autostart_failed", "ceralive_update"]);
+		deliver({ remove: [{ id: "autostart_failed", revision: 1 }] });
+		expect(shown()).toEqual(["ceralive_update"]);
+
+		// The same sign-in again neither brings it back nor touches the other row.
+		away();
+		signIn(RESTARTED, []);
+		deliver({ remove: [{ id: "autostart_failed", revision: 2 }] });
+
+		expect(shown()).toEqual(["ceralive_update"]);
+		expect(screen.getByTestId("persistent-notice")).toBe(kept);
+	});
 });
 
 describe("what a sign-in replay leaves alone", () => {
-	it("keeps a notice the device still holds in place, without a second announcement", () => {
+	it("keeps a notice the device still holds unchanged in place, without a second announcement", () => {
 		signIn(PROCESS, []);
 		render(PersistentNotices);
 		const clock = vi.spyOn(Date, "now").mockReturnValue(ARRIVED);
