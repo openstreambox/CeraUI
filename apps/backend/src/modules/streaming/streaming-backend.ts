@@ -1,3 +1,4 @@
+import type { StopRequestDeadline } from "./stop-request-deadline.ts";
 /*
     CeraUI - web UI for the CERALIVE project
     Copyright (C) 2024-2025 CeraLive project
@@ -99,9 +100,13 @@ export interface StreamingBackend {
 	 * `onFailed` completes an unconfirmed stop without claiming idle. Returns
 	 * whether this adapter owned an active session to stop.
 	 */
-	stop(onStopped: () => void, onFailed?: (error: unknown) => void): boolean;
+	stop(
+		onStopped: () => void,
+		onFailed?: (error: unknown) => void,
+		deadline?: StopRequestDeadline,
+	): boolean;
 	/** Explicit operator Stop for an unowned/unknown engine, never a passive probe. */
-	confirmStop?(): Promise<void>;
+	confirmStop?(deadline?: StopRequestDeadline): Promise<void>;
 	/**
 	 * Hot-adjust the max bitrate while streaming: persist it and signal a reload.
 	 * Returns the applied value, or `undefined` when the input fails validation.
