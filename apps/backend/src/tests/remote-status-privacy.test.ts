@@ -19,6 +19,7 @@ import { broadcastMsg, broadcastMsgExcept } from "../rpc/compat.ts";
 import { addClient, removeClient } from "../rpc/events.ts";
 import type { AppWebSocket } from "../rpc/types.ts";
 import { expectNoSourceStrings } from "./helpers/remote-outbound-assert.ts";
+import { useStubRemoteSocket } from "./helpers/remote-privacy-socket.ts";
 import {
 	OTHER_PASSWORD,
 	HOTSPOT_PASSWORD as PASSWORD,
@@ -31,13 +32,12 @@ import {
 	restoreWifiRegistry,
 } from "./helpers/wifi-registry.ts";
 
-mock.module("ws", () => ({ default: StubRemoteSocket }));
-
 let registry: ReturnType<typeof isolateWifiRegistry>;
 let previousRemoteKey: string | undefined;
-let intervalSpy: ReturnType<typeof spyOn<typeof globalThis, "setInterval">>;
 let remoteClient: AppWebSocket | undefined;
 let localClient: AppWebSocket | undefined;
+
+useStubRemoteSocket();
 
 beforeEach(() => {
 	registry = isolateWifiRegistry();
@@ -60,13 +60,9 @@ beforeEach(() => {
 		wpa3Sae: "supported",
 		regulatory: { country: "US", is6GhzLegal: false, self_managed: false },
 	});
-	intervalSpy = spyOn(globalThis, "setInterval");
 });
 
 afterEach(() => {
-	for (const result of intervalSpy.mock.results) {
-		if (result.type === "return") clearInterval(result.value);
-	}
 	if (remoteClient) removeClient(remoteClient);
 	if (localClient) removeClient(localClient);
 	remoteClient = localClient = undefined;
