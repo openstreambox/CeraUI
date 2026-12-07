@@ -1007,6 +1007,7 @@
 	"network.view.telemetry": "Verbindungstelemetrie",
 	"network.view.telemetryLoading": "Link-Telemetrie wird geladen…",
 	"network.view.totalBandwidth": "Gesamtbandbreite",
+	"network.view.weight": "Gewicht",
 	"network.view.wifi": "WLAN",
 	"network.view.wiredDisableBody": "Damit wird die Verbindung nur aus dem Bonding-Pool entfernt. Die Schnittstelle bleibt verbunden – Geräteverwaltung, SSH und LAN-Zugriff funktionieren weiterhin. Läuft gerade ein Stream, sinkt dessen verfügbare Bandbreite.",
 	"network.view.wiredDisableTitle": "Ethernet aus dem Bonding ausschließen?",
