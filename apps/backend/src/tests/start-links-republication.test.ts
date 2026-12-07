@@ -51,6 +51,7 @@ import {
 	resetUsbNetMarkers,
 } from "../modules/network/usb-net-scan-state.ts";
 import { setup } from "../modules/setup.ts";
+import { closeAdapterLeases } from "../modules/streaming/adapter-leases.ts";
 import type { BondEntry } from "../modules/streaming/bind-map.ts";
 import {
 	oweBindMapReload,
@@ -69,6 +70,7 @@ import {
 	runWithCurrentBond,
 	setBondIdentityResolverForTest,
 } from "../modules/streaming/srtla.ts";
+import * as senderCapabilities from "../modules/streaming/srtla-capabilities.ts";
 import { acceptStartAudio } from "../modules/streaming/start-audio.ts";
 import {
 	classifyStartFailure,
@@ -127,7 +129,10 @@ const listOnDisk = () =>
 		.split("\n")
 		.filter(Boolean);
 
-async function eventually(condition: () => boolean, withinMs = 2_000) {
+/** Room for a slow disk under the writer's fsyncs; a quiet host needs ms. */
+const PATIENT = 20_000;
+
+async function eventually(condition: () => boolean, withinMs = 10_000) {
 	const until = performance.now() + withinMs;
 	while (!condition()) {
 		if (performance.now() > until) throw new Error("condition not reached");
@@ -142,20 +147,34 @@ let savedBindMap: string | undefined;
 let savedPreview: ReturnType<typeof getConfig>["previewEncode"];
 let followed: number | undefined;
 let landed = 0;
-let stopCountingLandings = () => true;
+let stopCountingLandings: () => void = () => undefined;
 const engines: ReturnType<typeof evidenceHarness>[] = [];
 const children: ReturnType<typeof Bun.spawn>[] = [];
 
 // A refused effect asks for a reread of the interfaces 100 ms later. The rows
 // here are the fixture's: that reread must not poll the host running the suite.
+let hostPolls = 0;
 let hostPoll: { mockRestore(): void } | undefined;
 beforeAll(() => {
-	hostPoll = spyOn(networkInterfaces, "updateNetif").mockImplementation(
-		() => undefined,
-	);
+	hostPoll = spyOn(networkInterfaces, "updateNetif").mockImplementation(() => {
+		hostPolls++;
+		return undefined;
+	});
 });
 afterAll(async () => {
-	await Bun.sleep(150);
+	// Rereads are coalesced into one pending timer. Ask for one more and wait
+	// for it to run: none is pending when the stand-in goes.
+	const before = hostPolls;
+	expect(() =>
+		runWithCurrentBond(
+			{
+				entries: [],
+				publication: { ok: false, reason: "unmappable", changed: false },
+			},
+			() => undefined,
+		),
+	).toThrow(InterfaceReplacedError);
+	await eventually(() => hostPolls > before);
 	hostPoll?.mockRestore();
 });
 
@@ -192,6 +211,8 @@ beforeEach(async () => {
 	resetUsbNetMarkers();
 	resetBondRowAgesForTest();
 	resetBindMapWriter();
+	// The adapter holders count generations with the writer: both start over.
+	await closeAdapterLeases();
 	resetPublishedBond();
 	resetSrtlaReloadForTest();
 	landed = 0;
@@ -210,6 +231,7 @@ afterEach(async () => {
 	setNetifState({});
 	resetUsbNetMarkers();
 	resetBindMapWriter();
+	await closeAdapterLeases();
 	resetPublishedBond();
 	resetSrtlaReloadForTest();
 	resetBondRowAgesForTest();
@@ -249,13 +271,25 @@ async function launchWith(hooks: {
 	const spawns: { args: string[]; list: string[] }[] = [];
 	const telemetryLists: string[][] = [];
 	let attempts = 0;
+	// The launch record's writer swallows what its observer throws: a hook that
+	// fails is reported by the harness instead.
+	let hookFailure: unknown;
 	const engine = evidenceHarness();
 	engines.push(engine);
+	// A sender that takes a bind map, asked without starting a process.
+	const probe = spyOn(
+		senderCapabilities,
+		"probeSrtlaSenderCapabilities",
+	).mockResolvedValue({ bindMap: true, bindMapSchemaVersion: 1 });
 	setStartStreamDepsForTest({
 		getStreamingBackend: () => engine.backend,
 		recordSenderIntent: async () => {
 			attempts++;
-			await hooks.beforeSpawn?.(attempts);
+			try {
+				await hooks.beforeSpawn?.(attempts);
+			} catch (error) {
+				hookFailure ??= error;
+			}
 			return null;
 		},
 		spawnStreamingLoop: (_command, args) => {
@@ -345,99 +379,135 @@ async function launchWith(hooks: {
 			}
 		},
 	});
-	return { result, spawns, telemetryLists, admitted, attempts: () => attempts };
+	const probes = probe.mock.calls.length;
+	probe.mockRestore();
+	if (hookFailure !== undefined) throw hookFailure;
+	return {
+		result,
+		spawns,
+		telemetryLists,
+		admitted,
+		probes,
+		attempts: () => attempts,
+	};
 }
 
 describe("a Start while the links list is republished", () => {
-	test("a republication that changes nothing does not refuse the Start", async () => {
-		let rewrites = 0;
-		const h = await launchWith({
-			beforeSpawn: async (attempt) => {
-				if (attempt > 1) return;
-				// One netif poll's worth of USB scans, with a port that has no
-				// carrier: the scan commits and the follower republishes the list.
-				await republished(() =>
-					refreshUsbNetMarkers([FIRST.name, IDLE], emptySysfs),
-				);
-				rewrites++;
-			},
-		});
-		expect(rewrites).toBe(1);
-		expect(h.result).toMatchObject({ result: "started" });
-		expect(h.spawns.map((spawn) => spawn.list)).toEqual([[FIRST.ip]]);
-		// The record the launch admitted is still the published one.
-		expect(getLastPublishedBond()).toBe(h.admitted);
-		expect(h.attempts()).toBe(1);
-	});
-
-	test("a list that changes during the launch ends in one sender on the new list", async () => {
-		const h = await launchWith({
-			beforeSpawn: async (attempt) => {
-				if (attempt === 1) await republished(() => poll(FIRST, SECOND));
-			},
-		});
-		expect(h.result).toMatchObject({ result: "started" });
-		// One spawn, and the list it read is the one on disk now.
-		expect(h.spawns.map((spawn) => spawn.list)).toEqual([
-			[FIRST.ip, SECOND.ip],
-		]);
-		expect(h.telemetryLists).toEqual([[FIRST.ip, SECOND.ip]]);
-		expect(getLastPublishedBond()).not.toBe(h.admitted);
-		expect(h.attempts()).toBe(2);
-	});
-
-	test("a list that keeps changing ends in the typed failure and says why", async () => {
-		const warn = spyOn(logger, "warn");
-		try {
+	test(
+		"a republication that changes nothing does not refuse the Start",
+		async () => {
+			let rewrites = 0;
 			const h = await launchWith({
 				beforeSpawn: async (attempt) => {
-					// The second link gets another address on every read.
+					if (attempt > 1) return;
+					// One netif poll's worth of USB scans, with a port that has no
+					// carrier: the scan commits and the follower republishes the list.
 					await republished(() =>
-						poll(FIRST, { ...SECOND, ip: `203.0.113.${10 + attempt}` }),
+						refreshUsbNetMarkers([FIRST.name, IDLE], emptySysfs),
 					);
+					rewrites++;
 				},
 			});
-			expect(h.spawns).toEqual([]);
-			expect(h.attempts()).toBe(LAUNCH_BOND_TRIES);
-			expect(h.result).toMatchObject({
-				result: "failed",
-				failure: {
-					phase: "start-rpc",
-					class: "engine_internal",
-					retriable: false,
-					message: expect.stringContaining("kept changing"),
-				},
-			});
-			expect(
-				warn.mock.calls.some(
-					([message, meta]) =>
-						String(message).includes("kept changing") &&
-						(meta as { tries?: number } | undefined)?.tries ===
-							LAUNCH_BOND_TRIES,
-				),
-			).toBe(true);
-		} finally {
-			warn.mockRestore();
-		}
-	});
+			expect(rewrites).toBe(1);
+			expect(h.result).toMatchObject({ result: "started" });
+			expect(h.spawns.map((spawn) => spawn.list)).toEqual([[FIRST.ip]]);
+			// The record the launch admitted is still the published one.
+			expect(getLastPublishedBond()).toBe(h.admitted);
+			expect(h.attempts()).toBe(1);
+		},
+		PATIENT,
+	);
 
-	test("a change after the spawn still reaches the running sender", async () => {
-		const signal = spyOn(processRunner, "signalSenders").mockReturnValue(1);
-		try {
+	test(
+		"a list that changes during the launch ends in one sender on the new list",
+		async () => {
 			const h = await launchWith({
-				afterSpawn: () => republished(() => poll(FIRST, SECOND)),
+				beforeSpawn: async (attempt) => {
+					if (attempt === 1) await republished(() => poll(FIRST, SECOND));
+				},
 			});
 			expect(h.result).toMatchObject({ result: "started" });
-			// The sender was spawned on the list of that moment,
-			expect(h.spawns.map((spawn) => spawn.list)).toEqual([[FIRST.ip]]);
-			expect(listOnDisk()).toEqual([FIRST.ip, SECOND.ip]);
-			// and is told to read the new one once the launch has committed.
-			await eventually(() => signal.mock.calls.length > 0);
-			expect(signal.mock.calls.map(([name]) => name)).toEqual(["SIGHUP"]);
-		} finally {
-			signal.mockRestore();
-		}
-	});
+			// One spawn, and the list it read is the one on disk now.
+			expect(h.spawns.map((spawn) => spawn.list)).toEqual([
+				[FIRST.ip, SECOND.ip],
+			]);
+			expect(h.telemetryLists).toEqual([[FIRST.ip, SECOND.ip]]);
+			expect(getLastPublishedBond()).not.toBe(h.admitted);
+			expect(h.attempts()).toBe(2);
+			// It is given the bind map of that list, and the sender's capabilities
+			// were asked once for both reads.
+			const args = h.spawns[0]?.args ?? [];
+			expect(args[args.indexOf("--bind-map") + 1]).toBe(
+				`${setup.ips_file}.bindmap.json`,
+			);
+			expect(h.probes).toBe(1);
+		},
+		PATIENT,
+	);
+
+	test(
+		"a list that keeps changing ends in the typed failure and says why",
+		async () => {
+			const warn = spyOn(logger, "warn");
+			try {
+				const h = await launchWith({
+					beforeSpawn: async (attempt) => {
+						// The second link gets another address on every read.
+						await republished(() =>
+							poll(FIRST, { ...SECOND, ip: `203.0.113.${10 + attempt}` }),
+						);
+					},
+				});
+				expect(h.spawns).toEqual([]);
+				expect(h.attempts()).toBe(LAUNCH_BOND_TRIES);
+				expect(h.probes).toBe(1);
+				expect(h.result).toMatchObject({
+					result: "failed",
+					failure: {
+						phase: "start-rpc",
+						class: "engine_internal",
+						retriable: false,
+						message: expect.stringContaining("kept changing"),
+					},
+				});
+				expect(
+					warn.mock.calls.some((call) => {
+						const [message, meta] = call as unknown[];
+						return (
+							String(message).includes("kept changing") &&
+							(meta as { tries?: number } | undefined)?.tries ===
+								LAUNCH_BOND_TRIES
+						);
+					}),
+				).toBe(true);
+			} finally {
+				warn.mockRestore();
+			}
+		},
+		PATIENT,
+	);
+
+	test(
+		"a change after the spawn still reaches the running sender",
+		async () => {
+			const signal = spyOn(processRunner, "signalSenders").mockReturnValue(1);
+			try {
+				const h = await launchWith({
+					afterSpawn: () => republished(() => poll(FIRST, SECOND)),
+				});
+				expect(h.result).toMatchObject({ result: "started" });
+				// The sender was spawned on the list of that moment,
+				expect(h.spawns.map((spawn) => spawn.list)).toEqual([[FIRST.ip]]);
+				expect(listOnDisk()).toEqual([FIRST.ip, SECOND.ip]);
+				// and is told to read the new one once the launch has committed.
+				await eventually(() => signal.mock.calls.length > 0);
+				expect(signal.mock.calls.map(([name]) => name)).toEqual(["SIGHUP"]);
+			} finally {
+				signal.mockRestore();
+			}
+		},
+		PATIENT,
+	);
 });
 
 describe("the published bond record and a rewrite of the same list", () => {
@@ -469,6 +539,8 @@ describe("the published bond record and a rewrite of the same list", () => {
 		expect(again).toMatchObject({ ok: true, changed: false });
 		expect(getLastPublishedBond()).toBe(record);
 		expect(guarded(record)).toBe("spawned");
+		// Its receipt is the newest one, as a reader of the record saw it before.
+		expect(record?.publication).toBe(again);
 	});
 
 	test("a kept record answers with the newest check of its rows", async () => {
@@ -484,6 +556,48 @@ describe("the published bond record and a rewrite of the same list", () => {
 		expect(guarded(record)).toBe("spawned");
 		newer.state.ok = false;
 		expect(() => guarded(record)).toThrow(InterfaceReplacedError);
+	});
+
+	test("two writes that did not land do not keep the record or adopt the newer check", async () => {
+		// The IP list write never settles: both publications time out.
+		const stuck = {
+			ipsFile: join(directory, "ips"),
+			sidecarFile: join(directory, "ips.bindmap.json"),
+			deadlineMs: 25,
+			writeFile: () => new Promise<void>(() => undefined),
+			renameFile: async () => undefined,
+			removeFile: async () => undefined,
+		};
+		try {
+			const options = { retryDelayMs: 60_000 };
+			const older = rowsCheck();
+			const first = await publishSrtlaBond(entries(), stuck, {
+				...options,
+				current: older.check,
+			});
+			const record = getLastPublishedBond();
+			const newer = rowsCheck();
+			const second = await publishSrtlaBond(entries(), stuck, {
+				...options,
+				current: newer.check,
+			});
+			expect(first).toMatchObject({ ok: false, reason: "timed_out" });
+			expect(second).toMatchObject({
+				ok: false,
+				reason: "timed_out",
+				changed: false,
+			});
+			const later = getLastPublishedBond();
+			expect(later).not.toBe(record);
+			// The list on disk is still the one the older check covers.
+			newer.state.ok = false;
+			expect(guarded(later)).toBe("spawned");
+			older.state.ok = false;
+			expect(() => guarded(later)).toThrow(InterfaceReplacedError);
+		} finally {
+			// The writer would keep trying the stuck write: end its session here.
+			resetBindMapWriter();
+		}
 	});
 
 	test("a list that changes replaces the record, and so does an owed reload", async () => {

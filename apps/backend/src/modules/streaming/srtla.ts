@@ -482,7 +482,10 @@ export async function publishSrtlaBond(
 						// The same list and bind map are on disk again: the record stays,
 						// so a launch that read them is not refused. Its rows were checked
 						// again at this write, and that check is the one to ask from now on.
+						// The receipt is the newest one too, as readers of the record
+						// (the reload check keys on it) saw it before the record was kept.
 						lastBond.current = current;
+						lastBond.publication = publication;
 					} else {
 						lastBond = {
 							entries: [...published],
@@ -666,8 +669,12 @@ export interface PublishedBond {
 	readonly publication: BindMapPublication;
 }
 
+/** The record. A rewrite of the same list updates these two fields in place. */
 let lastBond:
-	| (Omit<PublishedBond, "current"> & { current?: InterfaceCheck })
+	| (Omit<PublishedBond, "current" | "publication"> & {
+			current?: InterfaceCheck;
+			publication: BindMapPublication;
+	  })
 	| undefined;
 
 /**

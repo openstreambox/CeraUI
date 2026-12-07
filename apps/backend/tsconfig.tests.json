@@ -61,6 +61,7 @@
 		"src/tests/stream-reconnect-rearm-saved.test.ts",
 		"src/tests/start-feature-authorization.test.ts",
 		"src/tests/preview-config-replay.test.ts",
+		"src/tests/start-links-republication.test.ts",
 		"test-harness/live-engine-restart.ts"
 	],
 	"exclude": []

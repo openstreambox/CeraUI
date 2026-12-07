@@ -108,13 +108,14 @@ interface StartStreamBackend {
 
 /**
  * How often one launch reads the published bond before it gives up: the first
- * read and two more. Reading again costs one pass over the reads below (the IP
- * list, the sender's capabilities, the launch record), so the bound is well
- * under a second. Only a publication that changes the list or the bind map
- * replaces the bond (`publishSrtlaBond`), publications run one at a time, and
- * a link coming up or going down is one or two of them. A list that changed
- * three times while one launch was reading it is still moving, and the launch
- * fails as it did before rather than chase it.
+ * read and two more. Reading again costs a read of the IP list and a write of
+ * the launch record; the sender's capabilities are asked once per launch. A
+ * publication that writes the same list and bind map again keeps the bond; one
+ * that changes them, owes a reload or did not reach disk replaces it
+ * (`publishSrtlaBond`). Publications run one at a time, and a link coming up or
+ * going down is one or two of them. A bond replaced three times while one
+ * launch was reading it is still moving, and the launch fails as it did before
+ * rather than chase it.
  */
 export const LAUNCH_BOND_TRIES = 3;
 
@@ -400,6 +401,17 @@ export async function startStream(
 	let ipsContent: string;
 	let senderArgs: string[];
 	let lifetime: Lifetime | null | undefined;
+	// The sender binary is the same for every read: its capability probe (a
+	// process with a timeout of its own) runs once per launch.
+	const bondSpawnDeps = defaultBindMapSpawnDeps(() => admittedBond);
+	let senderCapabilities: ReturnType<typeof bondSpawnDeps.probe> | undefined;
+	const launchSpawnDeps: typeof bondSpawnDeps = {
+		...bondSpawnDeps,
+		probe: (execPath) => {
+			senderCapabilities ??= bondSpawnDeps.probe(execPath);
+			return senderCapabilities;
+		},
+	};
 	for (let tries = 1; ; tries++) {
 		admittedBond = getLastPublishedBond();
 		lifetime = undefined;
@@ -421,7 +433,7 @@ export async function startStream(
 		// so a new CeraUI against an OLD sender emits the byte-identical legacy vector.
 		const bindMapArgs = await resolveBindMapArgs(
 			srtlaSendExec,
-			defaultBindMapSpawnDeps(() => admittedBond),
+			launchSpawnDeps,
 		);
 		assertStreamLaunchOwnership();
 		senderArgs = [
