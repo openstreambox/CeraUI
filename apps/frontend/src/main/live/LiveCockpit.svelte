@@ -14,7 +14,8 @@
  *      summary).
  *   5. {@link LiveBar} — {@link BitrateAdjuster} (the ONLY field changeable
  *      mid-stream, live hot-adjust via `setBitrate`, owned by LiveView) and
- *      {@link StreamControlButton} in Stop mode; Done in the summary window.
+ *      {@link StreamControlButton} in Stop mode; Done in the summary window, which
+ *      also has a close button beside its heading.
  *
  * From 1024 px the desk is the wider inline-start column and the banners lead the
  * other column above the telemetry card; below that it is one column.
@@ -30,6 +31,12 @@
  * {@link IngestStats} is rendered UNCONDITIONALLY so its device-local session
  * rollup survives the streaming→stopped flip (its instance is never remounted).
  *
+ * LiveView also keeps it mounted, live and not in `summaryMode`, while a
+ * supervised connection restart is between its Stop and its Start
+ * (`restarting`): the operator stopped nothing, so the cockpit says the
+ * connection is restarting and what viewers see, keeps Stop, and IngestStats
+ * treats the gap as part of the session instead of closing it as "Session ended".
+ *
  * State ownership stays in LiveView: EVERY datum and handler here is a prop — this
  * component owns no RPC and writes no config.
  */
@@ -41,8 +48,9 @@ import type {
 	LinkTelemetryMessage,
 	NetifMessage,
 	SourcesMessage,
+	StreamReconnectStatus,
 } from '@ceraui/rpc/schemas';
-import { Gauge, Layers, MonitorOff, Repeat, TriangleAlert } from '@lucide/svelte';
+import { Gauge, Layers, MonitorOff, RefreshCw, Repeat, TriangleAlert, X } from '@lucide/svelte';
 import { untrack } from 'svelte';
 import { MediaQuery } from 'svelte/reactivity';
 
@@ -70,6 +78,7 @@ import LiveSourceSwitch from './LiveSourceSwitch.svelte';
 import LiveSummaryStrip from './LiveSummaryStrip.svelte';
 import PhoneBitrateControl from './PhoneBitrateControl.svelte';
 import ProgramDesk from './ProgramDesk.svelte';
+import ReconnectBanner from './ReconnectBanner.svelte';
 import StreamControlButton from './StreamControlButton.svelte';
 import StreamTelemetryStrip from './StreamTelemetryStrip.svelte';
 
@@ -146,6 +155,13 @@ interface Props {
 	isStreaming: boolean;
 	optimismState: StreamingOptimismState;
 	onStop: () => void;
+	// A supervised connection restart is between its Stop and its Start. The
+	// session goes on: Stop stays, and the restart band replaces the live bands.
+	restarting?: boolean;
+	// After every link was lost: the reconnect window, or its end. Replaces the
+	// restart band's copy with the time left (or what was missing) and "Keep
+	// trying"; Stop stays in the Live bar.
+	reconnect?: StreamReconnectStatus | null;
 	// ── Post-stream summary window ─────────────────────────────────────────────
 	// When true the stream has stopped but LiveView is holding this cockpit mounted
 	// so IngestStats can show its historical summary; collapse to summary-only.
@@ -202,6 +218,8 @@ const {
 	isStreaming,
 	optimismState,
 	onStop,
+	restarting = false,
+	reconnect = null,
 	summaryMode = false,
 	onCloseSummary = undefined,
 }: Props = $props();
@@ -314,9 +332,20 @@ const canPlace = $derived(compositionGeometrySupported(capabilities));
 const canMix = $derived(capabilities?.audio_mix !== undefined);
 // Whether any banner is up: the banners lead the cards column only when they
 // exist, so an alert-free stream opens no empty row above the telemetry card.
+const showRestarting = $derived(restarting && !summaryMode);
 const hasBanners = $derived(
-	captureBands.length > 0 || showSourceLost || showVideoSignalLost || showAudioLost || allLinksDown || observationLost,
+	showRestarting ||
+		captureBands.length > 0 ||
+		showSourceLost ||
+		showVideoSignalLost ||
+		showAudioLost ||
+		allLinksDown ||
+		observationLost,
 );
+// The restart is part of the session: Stop stays, and the session rollup is
+// not closed into a "Session ended" summary. Stop asks first only for a stream
+// the device has confirmed; during a restart it still ends the session at once.
+const sessionOn = $derived(isStreaming || showRestarting);
 
 const BAND_CLASS =
 	'border-status-warning/50 bg-status-warning/10 flex items-start gap-3 rounded-lg border p-3';
@@ -338,6 +367,18 @@ const BAND_ICON_CLASS = 'text-status-warning mt-0.5 size-4 shrink-0';
 	<!-- Banners lead the cards column. -->
 	{#if hasBanners}
 		<div class="flex min-w-0 flex-col gap-6 lg:col-span-2 lg:col-start-4">
+			{#if showRestarting && reconnect}
+				<ReconnectBanner {reconnect} />
+			{:else if showRestarting}
+				<div class={BAND_CLASS} data-testid="live-restarting-banner" role="status">
+					<RefreshCw aria-hidden={true} class="{BAND_ICON_CLASS} motion-safe:animate-spin" />
+					<div class="min-w-0 space-y-0.5">
+						<p class="text-status-warning text-sm font-medium">{m["live.restartingConnection"]()}</p>
+						<p class="text-muted-foreground text-xs">{m["live.restartingConnectionBody"]()}</p>
+					</div>
+				</div>
+			{/if}
+
 			{#each captureBands as band (band.kind)}
 				{#if band.kind === 'standby'}
 					<div class={BAND_CLASS} data-testid="capture-standby-banner" role="status">
@@ -471,6 +512,7 @@ const BAND_ICON_CLASS = 'text-status-warning mt-0.5 size-4 shrink-0';
 				{audioCurrent}
 				{audioPending}
 				{audioEmbedded}
+				held={showRestarting}
 			/>
 
 			<!-- Live capture-source switch: the ONLY reachable surface for a live input
@@ -524,9 +566,28 @@ const BAND_ICON_CLASS = 'text-status-warning mt-0.5 size-4 shrink-0';
 		class="flex min-w-0 flex-col gap-3 lg:col-span-2 lg:col-start-4"
 		data-testid="telemetry-card"
 	>
-		<h2 class="text-muted-foreground text-xs font-medium" id="live-telemetry-card-title">
-			{m["live.telemetryCard.title"]()}
-		</h2>
+		<!-- In the summary window the heading names the summary, with its close
+		     button beside it, next to what it closes. -->
+		<div class="flex min-h-8 items-center justify-between gap-2" data-touch-region>
+			<h2 class="text-muted-foreground text-xs font-medium" id="live-telemetry-card-title">
+				{summaryMode ? m["live.ingest.summaryTitle"]() : m["live.telemetryCard.title"]()}
+			</h2>
+			{#if summaryMode}
+				<Button
+					type="button"
+					variant="ghost"
+					size="icon"
+					class="text-muted-foreground relative"
+					aria-label={m["live.ingest.closeSummary"]()}
+					title={m["live.ingest.closeSummary"]()}
+					data-testid="summary-close"
+					data-touch-target="hit-area"
+					onclick={() => onCloseSummary?.()}
+				>
+					<X aria-hidden={true} />
+				</Button>
+			{/if}
+		</div>
 		<!-- Folded on phones, always open from 1024 px and in the summary window.
 		     IngestStats stays mounted while folded, so its session rollup survives. -->
 		<LiveDetails forceOpen={summaryMode}>
@@ -542,7 +603,7 @@ const BAND_ICON_CLASS = 'text-status-warning mt-0.5 size-4 shrink-0';
 				/>
 			{/if}
 
-			<IngestStats {telemetry} {rows} {isStreaming} bitrateKbps={measuredBitrateKbps} />
+			<IngestStats {telemetry} {rows} isStreaming={sessionOn} bitrateKbps={measuredBitrateKbps} />
 		</LiveDetails>
 	</section>
 
@@ -552,7 +613,6 @@ const BAND_ICON_CLASS = 'text-status-warning mt-0.5 size-4 shrink-0';
 			     bounded fallback timer immediately and returns the view to IdleCockpit. -->
 			<Button
 				type="button"
-				variant="secondary"
 				class="min-h-11 w-full sm:ms-auto sm:w-56"
 				data-testid="summary-done"
 				onclick={() => onCloseSummary?.()}
@@ -579,8 +639,8 @@ const BAND_ICON_CLASS = 'text-status-warning mt-0.5 size-4 shrink-0';
 				<div class="min-w-0 flex-1 sm:flex-none sm:shrink-0 sm:min-w-56">
 					<StreamControlButton
 						canStart={false}
-						confirmStop
-						{isStreaming}
+						confirmStop={isStreaming}
+						isStreaming={sessionOn}
 						{optimismState}
 						onStart={() => undefined}
 						{onStop}
