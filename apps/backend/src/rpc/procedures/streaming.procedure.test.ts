@@ -19,6 +19,7 @@ import {
 	StreamStartFailure,
 	typedStartFailure,
 } from "../../modules/streaming/start-failure-taxonomy.ts";
+import { getStreamLifecycleState } from "../../modules/streaming/stream-lifecycle-status.ts";
 import { noteStreamSessionEngineStatus } from "../../modules/streaming/stream-session-orchestrator.ts";
 import { updateStatus } from "../../modules/streaming/streaming.ts";
 import * as notifications from "../../modules/ui/notifications.ts";
@@ -391,6 +392,64 @@ describe("streaming.start with nothing publishing to the network input", () => {
 		} finally {
 			updateStatus(false);
 		}
+	});
+
+	test("a later Start still on its way keeps the earlier Start's held notice from every page", async () => {
+		const refused = refusedBy("start-rpc", "engine_internal") as (
+			...args: unknown[]
+		) => Promise<never>;
+		let releaseLater!: () => void;
+		const laterHeld = new Promise<void>((resolve) => {
+			releaseLater = resolve;
+		});
+		let launches = 0;
+		let later: Promise<unknown> | undefined;
+		waited.mockImplementation(async () => {
+			order.push("asked");
+			if (later !== undefined) return undefined;
+			// While the first Start's input is looked at, the engine reports
+			// idle, so the failed launch is cleaned up. Somebody presses Start
+			// again, and that launch is still running.
+			noteStreamSessionEngineStatus({
+				type: "status",
+				seq: 1,
+				state: "idle",
+				streaming: false,
+			});
+			for (let i = 0; i < 50 && getStreamLifecycleState() !== "idle"; i += 1)
+				await new Promise((resolve) => setTimeout(resolve, 0));
+			later = call(streamingStartProcedure, {}, { context: makeContext() });
+			for (let i = 0; i < 50 && launches < 2; i += 1)
+				await new Promise((resolve) => setTimeout(resolve, 0));
+			return undefined;
+		});
+		setStreamingProcedureDepsForTest({
+			startStream: (async (...args: unknown[]) => {
+				launches += 1;
+				if (launches > 1) await laterHeld;
+				return refused(...args);
+			}) as never,
+			waitForNetworkInput: waited,
+			mayWaitForNetworkInput: mayWait,
+		});
+
+		const result = await call(
+			streamingStartProcedure,
+			{},
+			{ context: makeContext() },
+		);
+
+		expect(launches).toBe(2);
+		expect(getStreamLifecycleState()).toBe("starting");
+		// The first caller learns how its Start ended; no page is told.
+		expect(result).toMatchObject({ result: "failed", success: false });
+		expect(order).toEqual(["asked"]);
+
+		// The later Start fails too, and tells its own ending once.
+		releaseLater();
+		expect(await later).toMatchObject({ result: "failed", success: false });
+		expect(order).toEqual(["asked", "asked", "notice:stream_start_failed"]);
+		expect(startFailedEvents()).toHaveLength(2);
 	});
 
 	test("the failure stands when the check itself fails", async () => {

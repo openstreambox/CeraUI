@@ -165,6 +165,7 @@ import {
 	startMayWaitForNetworkInput,
 	startWaitsForNetworkInput,
 } from "../../modules/streaming/start-without-input.ts";
+import { getStreamLifecycleState } from "../../modules/streaming/stream-lifecycle-status.ts";
 import {
 	startStreamSession,
 	stopStreamSessionForCaller,
@@ -560,10 +561,16 @@ export const streamingStartProcedure = authedProcedure
 				};
 		}
 		// No wait opened: the failure stands, and so does its notice. Not after
-		// a Stop, or once a stream runs: looking at the input took a moment, and
-		// the notice would reach every page for a Start nobody waits for now.
-		// The caller still gets this Start's result.
-		if (current() && !getIsStreaming()) raiseHeldNotice?.();
+		// a Stop, once a stream runs, or while a later Start is on its way:
+		// looking at the input took a moment, and the notice would reach every
+		// page for a Start nobody waits for now. A later Start tells its own
+		// ending. The caller still gets this Start's result.
+		if (
+			current() &&
+			!getIsStreaming() &&
+			getStreamLifecycleState() !== "starting"
+		)
+			raiseHeldNotice?.();
 		return startResponse(lifecycleResult, appliedResponse, legacyError);
 	});
 

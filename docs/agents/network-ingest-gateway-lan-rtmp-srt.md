@@ -127,7 +127,7 @@ minute after, or while the reconnect window names an input. With automatic recon
   itself when no wait opened, and the Start at boot raises none. That question is asked
   once per Start: when the answer was no, the notice went out and the rule is not asked,
   so a reconnect setting saved a moment later adds no wait to it. A held notice is not
-  raised after a Stop or once a stream runs. The failure is logged
+  raised after a Stop, once a stream runs, or while a later Start is still starting. The failure is logged
   and recorded as `stream_start_failed` either way. A Stop while the rule reads the
   gateway's log opens no window. The rule tells the window who asked (`by`: the operator
   or the boot), and the window says on its status that it began with a Start
