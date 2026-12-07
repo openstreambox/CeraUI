@@ -20,6 +20,7 @@ import {
 	getStreamLifecycleState,
 	seedStreamLifecycleState,
 } from "../modules/streaming/stream-lifecycle-status.ts";
+import * as reconnectWiring from "../modules/streaming/stream-reconnect-wiring.ts";
 import { runStreamRestoration } from "../modules/streaming/stream-restoration.ts";
 import { STREAM_LAUNCH_ORIGINS } from "../modules/streaming/stream-session-contract.ts";
 import * as orchestrator from "../modules/streaming/stream-session-orchestrator.ts";
@@ -674,36 +675,76 @@ test("autostart whose start failed records the failure's class and leaves the no
 });
 
 // The ending is known after the camera check, which reads the journal. A
-// Start from the page or a remote controller can bring the stream up before.
-test("autostart whose start failed records it and leaves no notice when a stream runs by then", async () => {
+// Start from the page or a remote controller can bring the stream up while it
+// reads: nothing streams when the Start at boot fails, a stream runs when the
+// check comes back without a wait.
+test("autostart whose start failed records it and leaves no notice when a stream came up during the camera check", async () => {
 	let live = false;
 	const spies = [
 		spyOn(streaming, "getIsStreaming").mockImplementation(() => live),
 		spyOn(srtla, "genSrtlaIpList").mockReturnValue(["192.0.2.1"]),
 		spyOn(streaming, "validateConfig").mockResolvedValue({} as never),
-		spyOn(orchestrator, "startStreamSession").mockImplementation(async () => {
-			live = true;
-			return {
-				result: "failed",
+		spyOn(orchestrator, "startStreamSession").mockResolvedValue({
+			result: "failed",
+			attemptId: "event-attempt",
+			failure: {
 				attemptId: "event-attempt",
-				failure: {
-					attemptId: "event-attempt",
-					phase: "start-rpc",
-					class: "receiver_unreachable",
-					retriable: false,
-				},
-			};
+				phase: "start-rpc",
+				class: "engine_internal",
+				retriable: false,
+			},
 		}),
 	];
+	const check = spyOn(
+		reconnectWiring,
+		"reconnectAfterStartWithoutInput",
+	).mockImplementation(async () => {
+		expect(live).toBe(false);
+		await Promise.resolve();
+		live = true;
+		return undefined;
+	});
 	try {
 		await autoStartStream(1, () => true);
+		expect(check).toHaveBeenCalledTimes(1);
 		expect(emit.mock.calls).toEqual([
-			["stream_autostart_failed", { reason: "receiver_unreachable" }],
+			["stream_autostart_failed", { reason: "engine_internal" }],
 		]);
 		expect(notificationExists("stream_autostart_failed")).toBeUndefined();
 	} finally {
 		notificationRemove("stream_autostart_failed");
+		check.mockRestore();
 		for (const spy of spies) spy.mockRestore();
+	}
+});
+
+// The session takes the notice away in the turn the stream commits. Taken away
+// later, it would take the notice of an ending that came after that stream.
+test("a commit to streaming takes the notice at once, and never one raised after it", async () => {
+	const status = spyOn(streaming, "updateStatus").mockReturnValue(true);
+	const raise = (text: string) =>
+		notificationBroadcast(
+			"stream_autostart_failed",
+			"error",
+			text,
+			0,
+			true,
+			true,
+		);
+	try {
+		raise("An earlier ending.");
+		streamSessionProductionDeps.setStreamingStatus(true);
+		expect(notificationExists("stream_autostart_failed")).toBeUndefined();
+
+		// That stream ended, and the next ending is told right after.
+		raise("A later ending.");
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(notificationExists("stream_autostart_failed")).toMatchObject({
+			msg: "A later ending.",
+		});
+	} finally {
+		notificationRemove("stream_autostart_failed");
+		status.mockRestore();
 	}
 });
 

@@ -59,6 +59,7 @@ import {
 } from "./stream-start-retry-reporting.ts";
 import { getIsStreaming, updateStatus } from "./streaming.ts";
 import { getStreamingBackend } from "./streaming-engine.ts";
+import { clearAutostartFailureNotice } from "./streamloop/autostart-failed-notice.ts";
 import {
 	retireGenerationResources,
 	stopGeneration,
@@ -82,14 +83,9 @@ export const streamSessionProductionDeps: StreamSessionOrchestratorDeps = {
 		// Every commit to streaming comes through here, a launch of any origin
 		// and a stream a read of the engine adopted alike. "The automatic start
 		// failed" is out of date either way: the box has its stream now.
-		if (streaming)
-			void import("./streamloop/autostart.ts")
-				.then(({ clearAutostartFailureNotice }) =>
-					clearAutostartFailureNotice(),
-				)
-				.catch((error) =>
-					logger.warn("automatic start notice cleanup failed", { error }),
-				);
+		// In the same turn: a later one would take the notice of an ending that
+		// came after this stream.
+		if (streaming) clearAutostartFailureNotice();
 	},
 	getStreamingStatus: getIsStreaming,
 	stopRuntime: async (generation, confirmUnknown, request, deadline) => {

@@ -40,7 +40,8 @@ four endings raises the persistent
 notice `stream_autostart_failed`. It is kept until a stream runs or it is
 dismissed: the session's `setStreamingStatus` takes it away at every commit to
 streaming, a start of any origin and a stream a read of the engine adopted
-alike (`clearAutostartFailureNotice`). An ending that is known only after
+alike (`clearAutostartFailureNotice` in `streamloop/autostart-failed-notice.ts`,
+called in the same turn so that it cannot take a later ending's notice). An ending that is known only after
 another Start brought the stream up (the camera check reads the journal first)
 records its event and raises no notice. One stands at a time, a later ending
 replaces an earlier one's; it is held in memory, so a backend restart drops it
