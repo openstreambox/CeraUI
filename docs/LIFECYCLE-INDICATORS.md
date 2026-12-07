@@ -151,7 +151,11 @@ detects zero-of-N active links while streaming;
 (`reportAllLinksDown`) raises the dedicated persistent notification, and
 `deriveReason` returns a message **distinct** from the partial-drop case ("All N
 links down — no data can be sent"); `apps/frontend/src/main/live/LiveCockpit.svelte:150-207`
-renders the `all-links-down-banner` from telemetry.
+renders the `all-links-down-banner` from telemetry. A zero from a sender that
+has only just been launched and has not had a link active yet is not an
+outage: link telemetry withholds the count for at most `SENDER_LINK_SETTLE_MS`
+(see `docs/agents/live-screen.md`), so neither the notification, the reason
+nor the banner appears while the sender is still registering.
 **Status: FIXED** (CERALIVE/CeraUI PR #180, `cf70527e`) — **logic is
 implemented and covered by unit (`reportAllLinksDown`, distinct HUD reason) and
 render (`all-links-down-banner`) tests, but the LIVE drill was DEFERRED**: the

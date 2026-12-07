@@ -182,9 +182,8 @@ let healthyBond: { at: number | null; confirmed: boolean } | undefined;
  * "not connected yet", not "lost". On a local network registration completes
  * two of the sender's one-second housekeeping steps after launch, sometimes
  * three, and its report reaches this process up to a second later. The bound
- * leaves several more steps for a link that is slow to answer, and still
- * ends: a sender that has brought no link up by then is reported as having
- * none.
+ * leaves several more steps for a link that is slow to answer. After it, a
+ * sender that has brought no link up is reported as having none.
  */
 export const SENDER_LINK_SETTLE_MS = 10_000;
 // Both describe the sender launched by the last `startLinkTelemetry`.
@@ -251,13 +250,15 @@ export function setSenderSettleClockForTest(fn: (() => number) | null): void {
 }
 
 /**
- * The sender's zero is not yet a verdict: it has never had a link active and
- * is still within its settling time. Once a link has been active, a zero is
- * a loss and is passed on at once.
+ * The sender's zero is not yet a verdict: it lists a link, has never had one
+ * active and is still within its settling time. Once a link has been active,
+ * a zero is a loss and is passed on at once. A sender that lists no link has
+ * nothing to wait for.
  */
 function senderLinksSettling(): boolean {
 	return (
 		observedActiveLinks === 0 &&
+		(lastSnapshot?.connections.length ?? 0) > 0 &&
 		!senderHadActiveLink &&
 		senderStartedAt !== undefined &&
 		senderClockFn() - senderStartedAt < SENDER_LINK_SETTLE_MS
