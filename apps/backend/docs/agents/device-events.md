@@ -54,9 +54,10 @@ subprocess or threshold for an event. Named exception: `disk_low` and
 
 | Fact | Source |
 |---|---|
-| Window per non-update subject: 30 s; repeats inside it replace the pending state and increment `suppressed`, which is published when the window closes | `emit.ts:65,203-230,145-150` |
+| Window per non-update subject: 30 s; repeats inside it replace the pending state and increment `suppressed`, which is published when the window closes | `emit.ts:65,203-238,145-150` |
+| A code whose registry entry `follows` a subject closes that subject's window first, so the state held there is stored before it. Only `stream_autostart_failed` does, after the stream's subject | `emit.ts:204-210`, `events.schema.ts` (`follows`) |
 | Update family: one emission per subject per boot in this process; the set is seeded once per boot from stored events | `emit.ts:181-202` |
-| At most 1024 subjects per collection; new subjects past that are dropped | `emit.ts:67,201,214` |
+| At most 1024 subjects per collection; new subjects past that are dropped | `emit.ts:67,201,221` |
 
 ## Store
 

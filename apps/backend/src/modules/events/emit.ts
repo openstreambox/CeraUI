@@ -201,6 +201,13 @@ export function emitEvent<C extends EventCode>(
 			if (updates.has(subject) || updates.size >= MAX_SUBJECTS) return;
 			updates.add(subject);
 		} else {
+			// This event comes after another subject's: what that subject still
+			// holds back is stored first, and its window ends there. Otherwise the
+			// held event would be stored after this one, or not at all once a
+			// later one took its place.
+			const followed = definition.follows?.(parsed.data);
+			const held = followed === undefined ? undefined : windows.get(followed);
+			if (followed !== undefined && held) closeWindow(followed, held);
 			let window = windows.get(subject);
 			if (window && at >= window.until) {
 				closeWindow(subject, window);

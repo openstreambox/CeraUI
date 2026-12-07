@@ -330,10 +330,19 @@ describe('event producer registry', () => {
 				outcome === 'streaming' ? 'info' : 'warning',
 			);
 		// A failed Start at boot follows the start failure it names: its own
-		// subject, or one would fold into the other.
+		// subject, or one would fold into the other, and what the stream's
+		// subject still holds back is stored before it.
 		expect(
 			EVENT_REGISTRY.stream_autostart_failed.subject(samples.stream_autostart_failed),
 		).not.toBe(EVENT_REGISTRY.stream_start_failed.subject(samples.stream_start_failed));
+		expect(EVENT_REGISTRY.stream_autostart_failed.follows?.(samples.stream_autostart_failed)).toBe(
+			EVENT_REGISTRY.stream_start_failed.subject(samples.stream_start_failed),
+		);
+		expect(
+			Object.entries(EVENT_REGISTRY)
+				.filter(([, definition]) => definition.follows !== undefined)
+				.map(([code]) => code),
+		).toEqual(['stream_autostart_failed']);
 		expect(EVENT_REGISTRY.stream_start_failed.subject(samples.stream_start_failed)).toBe(
 			EVENT_REGISTRY.stream_started.subject(samples.stream_started),
 		);
