@@ -790,5 +790,10 @@
 	"systemLogs.events.timeUnverified": "Uhrzeit nicht bestätigt",
 	"notifications.streamAutostartBusyFailed": "Automatischer Streamstart fehlgeschlagen: Das Gerät war bei dem Versuch noch beschäftigt. Stream starten bringt Sie live. Öffnen Sie Einstellungen → Systemprotokolle für Details.",
 	"notifications.streamAutostartFailed": "Automatischer Streamstart fehlgeschlagen. {reason}",
-	"notifications.streamAutostartFailedGeneric": "Automatischer Streamstart fehlgeschlagen. Öffnen Sie Einstellungen → Systemprotokolle für Details."
+	"notifications.streamAutostartFailedGeneric": "Automatischer Streamstart fehlgeschlagen. Öffnen Sie Einstellungen → Systemprotokolle für Details.",
+	"notifications.streamStarted": "Stream gestartet.",
+	"notifications.startWaitExpiredNoLink": "Stream nicht gestartet: Keine Netzwerkverbindung kam zurück. Es wird nicht mehr versucht.",
+	"notifications.startWaitExpiredStartFailed": "Stream nicht gestartet: Über die aktiven Verbindungen startete er nicht. Es wird nicht mehr versucht.",
+	"notifications.startWaitExpiredNoInput": "Am {protocol}-Eingang kam kein Video an. Der Stream startet, sobald Kamera oder Encoder dorthin senden.",
+	"notifications.startWaitExpiredNoInputEnded": "Am {protocol}-Eingang kam kein Video an. Es wird nicht mehr versucht."
 }

@@ -58,10 +58,22 @@ engine, stopping, or held by a failed stop. Nothing is recorded when a stream
 runs or is starting (a read adopted one, the stream restoration launched its
 own, a running one is being changed), when an operator Stop came first, or
 while the reconnect window waits for the network input after a failed start
-(`start-without-input.ts`). That wait takes no start notice back for a Start at
-boot, which raised none: one that stands is another Start's. Coverage:
+(`start-without-input.ts`). That wait takes no start notice back: the Start at
+boot raised none, and a Start from the page had its own held. When the window
+the Start at boot opened runs out without a stream, that is this Start's
+ending and is told once, like the others (`tellAutostartWaitEnded`): the
+`stream_autostart_failed` notice with the window's "Keep trying", in place of
+`connection_restart_failed`, and one event with the reason
+`wait_ended_no_input`, `wait_ended_no_link` or `wait_ended_start_failed`. The
+notice sends `wait` with what was missing, the input's name and whether the
+camera's return still starts the stream; when that stops being true the notice
+is replaced with the corrected text and no second event is recorded. "Keep
+trying", or a Start a person presses, makes the window theirs: the notice goes,
+and a later end is the window's own. Coverage:
 `tests/autostart-boot-restoration.test.ts`, `tests/events-stream-emits.test.ts`,
-`tests/events-emit.test.ts`, `tests/start-without-input.test.ts`.
+`tests/events-emit.test.ts`, `tests/start-without-input.test.ts`,
+`tests/stream-reconnect-first-start.test.ts`,
+`tests/autostart-camera-wait-stop.test.ts`.
 
 The engine indicator records loss and recovery edges while streaming. The
 reconnect loop records idle boot unavailability once and recovery when its heal

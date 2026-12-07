@@ -790,5 +790,10 @@
 	"systemLogs.events.timeUnverified": "시간 확인 안 됨",
 	"notifications.streamAutostartBusyFailed": "자동 스트림 시작에 실패했습니다: 시작하려던 때 기기가 아직 다른 작업 중이었습니다. 스트림 시작을 누르면 방송이 시작됩니다. 자세한 내용은 설정 → 시스템 로그를 열어 확인하세요.",
 	"notifications.streamAutostartFailed": "자동 스트림 시작에 실패했습니다. {reason}",
-	"notifications.streamAutostartFailedGeneric": "자동 스트림 시작에 실패했습니다. 자세한 내용은 설정 → 시스템 로그를 열어 확인하세요."
+	"notifications.streamAutostartFailedGeneric": "자동 스트림 시작에 실패했습니다. 자세한 내용은 설정 → 시스템 로그를 열어 확인하세요.",
+	"notifications.streamStarted": "스트림이 시작되었습니다.",
+	"notifications.startWaitExpiredNoLink": "스트림을 시작하지 못했습니다: 네트워크 링크가 돌아오지 않았습니다. 지금은 재시도하지 않습니다.",
+	"notifications.startWaitExpiredStartFailed": "연결된 링크로 스트림을 시작하지 못했습니다. 지금은 재시도하지 않습니다.",
+	"notifications.startWaitExpiredNoInput": "{protocol} 입력으로 영상이 들어오지 않았습니다. 카메라나 인코더가 보내면 스트림이 시작됩니다.",
+	"notifications.startWaitExpiredNoInputEnded": "{protocol} 입력으로 영상이 들어오지 않았습니다. 지금은 재시도하지 않습니다."
 }

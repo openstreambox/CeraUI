@@ -790,5 +790,10 @@
 	"systemLogs.events.timeUnverified": "Time unverified",
 	"notifications.streamAutostartBusyFailed": "Automatic stream start failed: the device was still busy when it tried. Press Start Stream to go live. Open Settings → System Logs for details.",
 	"notifications.streamAutostartFailed": "Automatic stream start failed. {reason}",
-	"notifications.streamAutostartFailedGeneric": "Automatic stream start failed. Open Settings → System Logs for details."
+	"notifications.streamAutostartFailedGeneric": "Automatic stream start failed. Open Settings → System Logs for details.",
+	"notifications.streamStarted": "Stream started.",
+	"notifications.startWaitExpiredNoLink": "Couldn't start the stream: no network link came back. Nothing is retrying now.",
+	"notifications.startWaitExpiredStartFailed": "Couldn't start the stream on the links that are up. Nothing is retrying now.",
+	"notifications.startWaitExpiredNoInput": "No video arrived on the {protocol} input. The stream starts when your camera or encoder sends to it.",
+	"notifications.startWaitExpiredNoInputEnded": "No video arrived on the {protocol} input. Nothing is retrying now."
 }

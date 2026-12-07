@@ -116,6 +116,17 @@ export type StreamStartRequest = {
 	 */
 	readonly quietTerminalFailure?: boolean;
 	/**
+	 * Asked with a terminal failure before its start notice is raised. True:
+	 * the caller holds the notice. It raises it with `raise` once it knows the
+	 * failure stands, or lets it go when it says something else in its place
+	 * (a Start that turns into a wait for its camera). The failure is logged
+	 * and recorded either way.
+	 */
+	readonly holdTerminalNotice?: (
+		failure: StartRetryDiagnostic,
+		raise: () => void,
+	) => boolean;
+	/**
 	 * Asked once more at the admission point, after any wait for a link
 	 * teardown: false refuses the start as cancelled. For a caller whose start
 	 * stops being wanted for its own reasons (restoration, when a reconnect
@@ -255,6 +266,8 @@ export type StreamSessionOrchestratorDeps = {
 		diagnostic: StartRetryDiagnostic,
 		options?: { readonly notify?: boolean },
 	) => void;
+	/** The start notice `reportTerminalFailure` raises, by itself. */
+	readonly raiseTerminalNotice?: (diagnostic: StartRetryDiagnostic) => void;
 	/** A launch could not reach the engine (see `runStartWithRetry`). */
 	readonly onEngineUnavailable?: () => void;
 	/**
@@ -1102,7 +1115,11 @@ export function createStreamSessionOrchestrator(
 							// A Start the engine cancelled is no failure to announce, even
 							// when the launch deadline ran out first.
 							request.quietTerminalFailure === true ||
-							outcome?.engineCancelled === true
+							outcome?.engineCancelled === true ||
+							// Nor one whose notice the caller holds.
+							request.holdTerminalNotice?.(diagnostic, () =>
+								deps.raiseTerminalNotice?.(diagnostic),
+							) === true
 								? deps.reportTerminalFailure?.(diagnostic, { notify: false })
 								: deps.reportTerminalFailure?.(diagnostic),
 					}

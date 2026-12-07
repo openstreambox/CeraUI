@@ -790,5 +790,10 @@
 	"systemLogs.events.timeUnverified": "Hora sin verificar",
 	"notifications.streamAutostartBusyFailed": "El inicio automático falló: el dispositivo seguía ocupado cuando lo intentó. Pulsa Iniciar transmisión para salir en vivo. Abre Configuración → Registros del sistema para ver los detalles.",
 	"notifications.streamAutostartFailed": "El inicio automático falló. {reason}",
-	"notifications.streamAutostartFailedGeneric": "El inicio automático falló. Abre Configuración → Registros del sistema para ver los detalles."
+	"notifications.streamAutostartFailedGeneric": "El inicio automático falló. Abre Configuración → Registros del sistema para ver los detalles.",
+	"notifications.streamStarted": "Transmisión iniciada.",
+	"notifications.startWaitExpiredNoLink": "No se pudo iniciar la transmisión: no volvió ningún enlace de red. Ya no se está reintentando.",
+	"notifications.startWaitExpiredStartFailed": "No se pudo iniciar la transmisión con los enlaces que están activos. Ya no se está reintentando.",
+	"notifications.startWaitExpiredNoInput": "No llegó video a la entrada {protocol}. La transmisión inicia cuando tu cámara o codificador le envíe video.",
+	"notifications.startWaitExpiredNoInputEnded": "No llegó video a la entrada {protocol}. Ya no se está reintentando."
 }

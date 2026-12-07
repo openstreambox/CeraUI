@@ -790,5 +790,10 @@
 	"systemLogs.events.timeUnverified": "Heure non vérifiée",
 	"notifications.streamAutostartBusyFailed": "Échec du démarrage automatique : l'appareil était encore occupé au moment de l'essai. Appuyez sur Démarrer la diffusion pour passer en direct. Ouvrez Paramètres → Journaux système pour plus de détails.",
 	"notifications.streamAutostartFailed": "Échec du démarrage automatique. {reason}",
-	"notifications.streamAutostartFailedGeneric": "Échec du démarrage automatique. Ouvrez Paramètres → Journaux système pour plus de détails."
+	"notifications.streamAutostartFailedGeneric": "Échec du démarrage automatique. Ouvrez Paramètres → Journaux système pour plus de détails.",
+	"notifications.streamStarted": "Diffusion démarrée.",
+	"notifications.startWaitExpiredNoLink": "Démarrage impossible : aucun lien réseau n'est revenu. Plus aucune tentative en cours.",
+	"notifications.startWaitExpiredStartFailed": "Démarrage impossible : la diffusion n'a pas démarré sur les liens actifs. Plus aucune tentative en cours.",
+	"notifications.startWaitExpiredNoInput": "Aucune vidéo n'est arrivée sur l'entrée {protocol}. La diffusion démarre quand votre caméra ou votre encodeur y envoie de la vidéo.",
+	"notifications.startWaitExpiredNoInputEnded": "Aucune vidéo n'est arrivée sur l'entrée {protocol}. Plus aucune tentative en cours."
 }

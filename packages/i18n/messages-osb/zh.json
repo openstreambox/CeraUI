@@ -790,5 +790,10 @@
 	"systemLogs.events.timeUnverified": "时间未经验证",
 	"notifications.streamAutostartBusyFailed": "自动流启动失败：尝试启动时设备仍在忙。按“开始直播”即可开播。打开 设置 → 系统日志 查看详情。",
 	"notifications.streamAutostartFailed": "自动流启动失败。{reason}",
-	"notifications.streamAutostartFailedGeneric": "自动流启动失败。打开 设置 → 系统日志 查看详情。"
+	"notifications.streamAutostartFailedGeneric": "自动流启动失败。打开 设置 → 系统日志 查看详情。",
+	"notifications.streamStarted": "直播已开始。",
+	"notifications.startWaitExpiredNoLink": "无法开始直播：没有网络链路恢复。现在已停止重试。",
+	"notifications.startWaitExpiredStartFailed": "无法在可用的链路上开始直播。现在已停止重试。",
+	"notifications.startWaitExpiredNoInput": "{protocol} 输入没有收到视频。相机或编码器发送后，直播就会开始。",
+	"notifications.startWaitExpiredNoInputEnded": "{protocol} 输入没有收到视频。现在已停止重试。"
 }

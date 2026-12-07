@@ -113,6 +113,8 @@ export type StreamReconnectStatus =
 			 * it: attempts then run on the publisher's return and at the probe.
 			 */
 			readonly input?: NetworkInputKind;
+			/** The window began with a Start, and no stream ran before it. */
+			readonly first_start?: true;
 			readonly token: string;
 	  }
 	| {
@@ -130,8 +132,24 @@ export type StreamReconnectStatus =
 			 * publisher returns. Absent when nothing retries.
 			 */
 			readonly resumes?: true;
+			/** The window began with a Start, and no stream ran before it. */
+			readonly first_start?: true;
 			readonly token: string;
 	  };
+
+/** Who asked for a Start that found the network input empty. */
+export type StartWithoutInputBy = "operator" | "boot";
+
+/** What the window was when it succeeded or ran out. */
+export type ReconnectWindowKind = {
+	/**
+	 * It began with a Start, and no stream ran before it: nothing was
+	 * "reconnected", and no viewer saw the stream go away.
+	 */
+	readonly firstStart: boolean;
+	/** The Start it retries is the box's own, at boot. */
+	readonly atBoot: boolean;
+};
 
 export type StreamReconnectExpiry = "no_link" | "start_failed" | "no_input";
 
@@ -196,13 +214,18 @@ export type StreamReconnectDeps = {
 		stillWanted: () => boolean,
 	) => Promise<{ readonly result: string; readonly local?: boolean }>;
 	readonly publish: (status: StreamReconnectStatus | null) => void;
-	readonly announceReconnected: () => void;
-	/** `resumes`: with `no_input`, the publisher's return starts the stream again. */
+	readonly announceReconnected: (window: ReconnectWindowKind) => void;
+	/**
+	 * `resumes`: with `no_input`, the publisher's return starts the stream
+	 * again. `window.corrected`: the window ran out earlier and said it would
+	 * resume; this says it no longer does, and is not a second ending.
+	 */
 	readonly announceExpired: (
 		reason: StreamReconnectExpiry,
 		token: string,
 		input?: NetworkInputKind,
 		resumes?: boolean,
+		window?: ReconnectWindowKind & { readonly corrected: boolean },
 	) => void;
 	/**
 	 * The network input the saved configuration reads, which a restart's Start
@@ -281,6 +304,10 @@ type Episode = {
 	phase: "reconnecting" | "expired";
 	/** Keep trying: the streamer's own window, which the off switch leaves alone. */
 	manual: boolean;
+	/** It began with a Start, and no stream ran before it. */
+	firstStart: boolean;
+	/** The Start it retries is the box's own, at boot. */
+	atBoot: boolean;
 	/**
 	 * What every attempt starts: the restart's Start, or restoration's launch
 	 * until a Start the streamer pressed takes the window over.
@@ -334,6 +361,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 				state: "reconnecting",
 				remaining_ms: Math.max(0, ep.deadline - deps.now()),
 				...(input !== undefined ? { input } : {}),
+				...(ep.firstStart ? { first_start: true as const } : {}),
 				token: ep.token,
 			};
 		}
@@ -342,6 +370,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			reason: ep.reason,
 			...(ep.input !== undefined ? { input: ep.input } : {}),
 			...(resumes(ep) ? { resumes: true as const } : {}),
+			...(ep.firstStart ? { first_start: true as const } : {}),
 			token: ep.token,
 		};
 	};
@@ -472,6 +501,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			ep.token,
 			input,
 			ep.resumeUntil !== undefined,
+			{ firstStart: ep.firstStart, atBoot: ep.atBoot, corrected: false },
 		);
 		// The end state first, then the restarting flag: the session stays held.
 		publish();
@@ -486,7 +516,11 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		ep.cancelResume?.();
 		ep.cancelResume = undefined;
 		deps.log("no longer waiting for the input", { why });
-		deps.announceExpired(ep.reason, ep.token, ep.input, false);
+		deps.announceExpired(ep.reason, ep.token, ep.input, false, {
+			firstStart: ep.firstStart,
+			atBoot: ep.atBoot,
+			corrected: true,
+		});
 		publish();
 	};
 
@@ -494,7 +528,11 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		if (episode !== ep) return;
 		const wasReconnecting = ep.phase === "reconnecting";
 		end(ep, "reconnected");
-		if (wasReconnecting) deps.announceReconnected();
+		if (wasReconnecting)
+			deps.announceReconnected({
+				firstStart: ep.firstStart,
+				atBoot: ep.atBoot,
+			});
 	};
 
 	const attempt = (ep: Episode) => {
@@ -684,6 +722,10 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		ep.deadline = deps.now() + maxMs;
 		ep.probeMs = Math.min(NO_LINK_PROBE_MS, Math.floor(maxMs / 3));
 		refreshSavedRestoration(ep);
+		// A window that began with a Start says what it waits for before the
+		// restarting flag goes up: a page that had the flag alone, for however
+		// short, would say that a connection is restarting.
+		if (ep.firstStart && ep.endRestart === undefined) publish();
 		ep.endRestart ??= deps.beginRestart();
 		ep.removeLinkListener ??= deps.onLinkChange(() => {
 			onEdge(ep);
@@ -708,6 +750,8 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			token: deps.token(),
 			phase: "reconnecting",
 			manual: false,
+			firstStart: false,
+			atBoot: false,
 			start: restoration?.start ?? deps.start,
 			linkSources,
 			rearm: restoration?.rearm ?? deps.rearmRestoration,
@@ -784,8 +828,15 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		 * one it had (restoration's, for the stream that ran before). False when
 		 * no window waits for the input after this, and the Start's own failure
 		 * stands.
+		 *
+		 * A window this opens began with a Start: its status says `first_start`.
+		 * So does one that had run out, which starts over with this Start. A
+		 * window still reconnecting a stream that ran keeps what it says, since
+		 * its viewers still wait for that stream. `by` is who asked: the window
+		 * is the box's own at boot only until a person's Start or Keep trying
+		 * takes it.
 		 */
-		afterStartWithoutInput(): boolean {
+		afterStartWithoutInput(by: StartWithoutInputBy = "operator"): boolean {
 			if (deps.isStreaming() || !deps.settings().enabled) return false;
 			const current = episode;
 			if (current !== undefined) {
@@ -811,6 +862,8 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 				current.edgePending = false;
 				const expired = current.phase === "expired";
 				if (expired) deps.clearExpired();
+				if (expired) current.firstStart = true;
+				current.atBoot = by === "boot";
 				if (expired) {
 					current.failures = 0;
 					current.lastSources = new Set(current.linkSources());
@@ -831,9 +884,12 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			if (deps.networkInput?.() === undefined) return false;
 			if (deps.publisherAway?.() !== "empty") return false;
 			const ep = open();
+			ep.firstStart = true;
+			ep.atBoot = by === "boot";
 			deps.log("window opened", {
 				maxMs: deps.settings().maxMs,
 				startWithoutInput: true,
+				...(ep.atBoot ? { atBoot: true } : {}),
 			});
 			run(ep, false);
 			return true;
@@ -896,6 +952,8 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 				ep.nextAt = deps.now();
 			}
 			ep.manual = true;
+			// A person asked for this window: it is no longer the box's own.
+			ep.atBoot = false;
 			ep.token = deps.token();
 			deps.log("keep trying", { expired });
 			run(ep, expired);

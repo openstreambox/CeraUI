@@ -13,8 +13,12 @@
   the others would have turned into a wait.
 */
 
-import { notificationRemove } from "../ui/notifications.ts";
-import type { NetworkInputKind } from "./stream-reconnect.ts";
+import { getConfig } from "../config.ts";
+import {
+	type NetworkInputKind,
+	reconnectSettings,
+	type StartWithoutInputBy,
+} from "./stream-reconnect.ts";
 
 /** The part of a Start's result this reads. */
 export type EndedStart = {
@@ -26,21 +30,41 @@ export type StartWithoutInputDeps = {
 	/**
 	 * Opens the reconnect window when nothing publishes to the network input
 	 * the saved pipeline reads, and names that input. `current` is the Start's
-	 * own fence, taken before it began: false once the operator stopped.
+	 * own fence, taken before it began: false once the operator stopped. `by`
+	 * is who asked for the Start.
 	 */
 	readonly waitForNetworkInput: (
 		current?: () => boolean,
+		by?: StartWithoutInputBy,
 	) => Promise<NetworkInputKind | undefined>;
-	readonly removeNotice: (name: string) => void;
 };
 
 const defaultDeps: StartWithoutInputDeps = {
-	waitForNetworkInput: async (current) =>
+	waitForNetworkInput: async (current, by) =>
 		(
 			await import("./stream-reconnect-wiring.ts")
-		).reconnectAfterStartWithoutInput(current),
-	removeNotice: notificationRemove,
+		).reconnectAfterStartWithoutInput(current, by),
 };
+
+/** The failure of a Start that may turn into a wait for its camera. */
+const failedInTheEngine = (failure: {
+	readonly phase: string;
+	readonly class: string;
+}): boolean =>
+	failure.phase === "start-rpc" && failure.class === "engine_internal";
+
+/**
+ * May this failure turn into a wait for the camera? Asked before the Start's
+ * notice is raised (`holdTerminalNotice`), so that a Start which then waits
+ * shows no failure first, not even for a moment. With the reconnect window
+ * switched off no wait opens, and the notice is raised as before.
+ */
+export function startMayWaitForNetworkInput(
+	failure: { readonly phase: string; readonly class: string },
+	windowEnabled: () => boolean = () => reconnectSettings(getConfig()).enabled,
+): boolean {
+	return failedInTheEngine(failure) && windowEnabled();
+}
 
 /**
  * A Start ended. When the engine could not start the pipeline and nothing
@@ -52,24 +76,26 @@ const defaultDeps: StartWithoutInputDeps = {
  * (at boot: before the control server took its first command). A Stop since
  * then stands: nothing waits for a camera on behalf of a Start the operator
  * stopped, however that Start ended.
+ *
+ * `by`: a person's Start, or the box's own at boot. The window remembers it,
+ * because a wait that runs out is told as that Start's ending.
  */
 export async function startWaitsForNetworkInput(
 	ended: EndedStart,
 	deps: Partial<StartWithoutInputDeps> = {},
 	current?: () => boolean,
+	by: StartWithoutInputBy = "operator",
 ): Promise<NetworkInputKind | undefined> {
 	if (
 		ended.result !== "failed" ||
-		ended.failure?.phase !== "start-rpc" ||
-		ended.failure.class !== "engine_internal"
+		ended.failure === undefined ||
+		!failedInTheEngine(ended.failure)
 	)
 		return undefined;
 	if (current?.() === false) return undefined;
-	const { waitForNetworkInput, removeNotice } = { ...defaultDeps, ...deps };
-	const input = await waitForNetworkInput(current).catch(() => undefined);
-	if (input === undefined) return undefined;
-	// The window's own text says what happens next: the Start's failure
-	// notice, sent before this was known, would contradict it.
-	removeNotice("stream_start_failed");
-	return input;
+	const { waitForNetworkInput } = { ...defaultDeps, ...deps };
+	// No start notice is taken back here: the Start that may wait held its
+	// own (`startMayWaitForNetworkInput`), and the Start at boot raises none.
+	// One that stands is another Start's.
+	return await waitForNetworkInput(current, by).catch(() => undefined);
 }

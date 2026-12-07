@@ -161,7 +161,10 @@ import {
 	typedStartFailure,
 } from "../../modules/streaming/start-failure-taxonomy.ts";
 import { noteLiveCompositionApplied } from "../../modules/streaming/start-feature-notice.ts";
-import { startWaitsForNetworkInput } from "../../modules/streaming/start-without-input.ts";
+import {
+	startMayWaitForNetworkInput,
+	startWaitsForNetworkInput,
+} from "../../modules/streaming/start-without-input.ts";
 import {
 	startStreamSession,
 	stopStreamSessionForCaller,
@@ -173,7 +176,6 @@ import {
 } from "../../modules/streaming/streaming-engine.ts";
 import { AUDIO_SOURCE_PROBE_FAILED } from "../../modules/streaming/streamloop/start-stream.ts";
 import { start as startStream } from "../../modules/streaming/streamloop.ts";
-import { notificationRemove } from "../../modules/ui/notifications.ts";
 import { broadcastMsg } from "../../modules/ui/websocket-server.ts";
 import { broadcastConfig } from "../config-broadcast.ts";
 import { authMiddleware } from "../middleware/auth.middleware.ts";
@@ -197,7 +199,11 @@ interface StreamingProcedureDeps {
 	readonly waitForNetworkInput: (
 		current?: () => boolean,
 	) => Promise<"rtmp" | "srt" | undefined>;
-	readonly removeNotice: (name: string) => void;
+	/** May this failure turn into a wait for the camera? Its notice is held then. */
+	readonly mayWaitForNetworkInput: (failure: {
+		readonly phase: string;
+		readonly class: string;
+	}) => boolean;
 }
 
 const defaultStreamingProcedureDeps: StreamingProcedureDeps = {
@@ -208,7 +214,7 @@ const defaultStreamingProcedureDeps: StreamingProcedureDeps = {
 		(
 			await import("../../modules/streaming/stream-reconnect-wiring.ts")
 		).reconnectAfterStartWithoutInput(current),
-	removeNotice: notificationRemove,
+	mayWaitForNetworkInput: (failure) => startMayWaitForNetworkInput(failure),
 };
 
 let streamingProcedureDeps = defaultStreamingProcedureDeps;
@@ -309,11 +315,21 @@ export const streamingStartProcedure = authedProcedure
 		// Taken before the Start: a Stop from here on also keeps this Start
 		// from turning into a wait for the camera (start-without-input.ts).
 		const current = captureOperatorStopIntent();
+		// The start notice of a failure that may turn into a wait for the
+		// camera: held until that is known, so a Start that waits shows no
+		// failure first.
+		let raiseHeldNotice: (() => void) | undefined;
 		const starting = startStreamSession({
 			origin:
 				context.ws.remoteAddress === "control-channel"
 					? "remote-control"
 					: "ui",
+			holdTerminalNotice: (failure, raise) => {
+				if (!streamingProcedureDeps.mayWaitForNetworkInput(failure))
+					return false;
+				raiseHeldNotice = raise;
+				return true;
+			},
 			launch: async ({ attemptId, generation }) => {
 				const applied: StreamingConfigInput = {
 					...input,
@@ -527,7 +543,6 @@ export const streamingStartProcedure = authedProcedure
 				lifecycleResult,
 				{
 					waitForNetworkInput: streamingProcedureDeps.waitForNetworkInput,
-					removeNotice: streamingProcedureDeps.removeNotice,
 				},
 				current,
 			);
@@ -540,6 +555,8 @@ export const streamingStartProcedure = authedProcedure
 					is_streaming: getIsStreaming(),
 				};
 		}
+		// No wait opened: the failure stands, and so does its notice.
+		raiseHeldNotice?.();
 		return startResponse(lifecycleResult, appliedResponse, legacyError);
 	});
 
