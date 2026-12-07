@@ -114,8 +114,10 @@ state in ModemManager (`ModemApplyDeps.readRegistered`, true for `registered`
 alone). The status row plays no part. It can be half a minute old, so a modem
 it still shows connected can be off the network, and one it shows registered
 can have lost its registration. Each read is given 3 s, and a state that could
-not be read dials nothing. An unchanged save on a connected modem costs the one
-`nmcli` read.
+not be read dials nothing. Because the read of the modem takes time, the
+profile is read once more after it, and only a profile that is still idle is
+dialled; one NetworkManager has started on by then is watched. An unchanged
+save on a connected modem costs the one `nmcli` read.
 
 The reads come that late because NetworkManager dials a changed profile by
 itself as soon as it is written, so an earlier read can say idle about a
@@ -149,8 +151,9 @@ read, or not in time, nmcli's answer stands for a dial the save started, and a
 watched dial reports nothing. A save that restarts the modem for a network type
 answers `reconnected: false` with `restarting`.
 
-Two things stay open. NetworkManager can start its own dial in the few tens of
-milliseconds between the save's read of the profile and its Up. The Up then
+Two things stay open. NetworkManager can start its own dial between the save's
+last read of the profile and its Up, which is one process start, a few tens of
+milliseconds on a board. The Up then
 restarts that activation, which costs one more dial (about 0.3 s on the modem
 this was measured with), and the reply is still the state the profile ends in.
 `nmcli` offers no Up that is refused when an activation is already running, so
