@@ -74,6 +74,7 @@ import {
 	getPersistent as getPersistentNotifications,
 	push as pushNotification,
 	pushReplayed as pushReplayedNotification,
+	withdraw as withdrawNotification,
 } from "$lib/stores/notifications.svelte";
 import {
 	resetPairingState,
@@ -1420,7 +1421,8 @@ function handleMessage(
 				else pushNotification(notification);
 			}
 			for (const entry of message.remove ?? []) {
-				dismissNotification(entry.id);
+				// By name: a start failure is held under its attempt as well.
+				withdrawNotification(entry.id);
 			}
 			break;
 		}
