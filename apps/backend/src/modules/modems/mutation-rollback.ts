@@ -36,6 +36,7 @@
  * opposite handling — absence quarantines, difference blocks.
  */
 
+import { join } from "node:path";
 import {
 	createUsbEnumerator,
 	detectUsbMode,
@@ -45,15 +46,31 @@ import {
 	deriveModemStableKey,
 	type ModemMutationKind,
 } from "@ceraui/rpc/schemas";
+import { getConfig } from "../config.ts";
 import { readMutationUdevExportDb } from "./modem-id-path-source.ts";
 import {
 	assertMutationJournalRevision,
 	mutationJournalRevision,
 } from "./mutation-journal-revision.ts";
+import {
+	mintLinkId,
+	readUsbSerialAttribute,
+	usbSerialIdentity,
+} from "./physical-identity.ts";
 
 export type CapturedState = Readonly<Record<string, unknown>>;
 
-export type RollbackResult = "restored" | "failed" | "unavailable" | "absent";
+export type RollbackResult =
+	| "restored"
+	| "failed"
+	| "unavailable"
+	| "absent"
+	// A different unit, positively identified, sits at the journaled port.
+	| "replaced"
+	// A device sits at the port, but its unit could not be established.
+	| "presence-unknown"
+	// The journal could not prove the modem's unit when it began.
+	| "unproven";
 
 export interface MutationRollbackHandler {
 	/** A kind-specific durable witness can supersede generic USB capture. */
@@ -67,6 +84,7 @@ export interface MutationRollbackHandler {
 }
 
 const handlers = new Map<ModemMutationKind, MutationRollbackHandler>();
+const configInverses = new Map<string, MutationRollbackHandler>();
 
 export function registerMutationRollback(
 	kind: ModemMutationKind,
@@ -75,7 +93,24 @@ export function registerMutationRollback(
 	handlers.set(kind, handler);
 }
 
+export function registerModemConfigInverse(
+	format: string,
+	handler: MutationRollbackHandler,
+): void {
+	configInverses.set(format, handler);
+	registerMutationRollback("modem-config", {
+		rollback: async (key, state) => {
+			const inverse =
+				typeof state.format === "string"
+					? configInverses.get(state.format)
+					: undefined;
+			return inverse ? inverse.rollback(key, state) : "failed";
+		},
+	});
+}
+
 export function clearMutationRollbacks(): void {
+	configInverses.clear();
 	handlers.clear();
 }
 
@@ -83,11 +118,16 @@ export interface MutationCaptureDeps {
 	enumerate(
 		readUdevDatabase?: () => Promise<string>,
 	): Promise<readonly UsbDeviceSnapshot[]>;
+	readSerial(path: string): Promise<string | undefined>;
+	/** The kernel's device number at a sysfs path: it changes on every replug. */
+	readDevnum(path: string): Promise<string | undefined>;
 }
 
 export const defaultMutationCaptureDeps: MutationCaptureDeps = {
 	enumerate: (readUdevDatabase = readMutationUdevExportDb) =>
 		createUsbEnumerator({ readUdevDatabase }).enumerate(),
+	readSerial: (path) => readUsbSerialAttribute(join(path, "serial")),
+	readDevnum: (path) => readUsbSerialAttribute(join(path, "devnum")),
 };
 
 let activeDeps: MutationCaptureDeps = defaultMutationCaptureDeps;
@@ -115,18 +155,182 @@ export function captureUsbDescriptor(device: UsbDeviceSnapshot) {
 	};
 }
 
-/** The device's current descriptor state, or `undefined` when it is not present. */
-export async function captureModemState(
-	stableKey: string,
-	deps: MutationCaptureDeps = activeDeps,
-): Promise<CapturedState | undefined> {
+function deviceNumber(value: string | undefined): number | undefined {
+	return value !== undefined && /^\d+$/.test(value.trim())
+		? Number(value.trim())
+		: undefined;
+}
+
+async function serialFor(device: UsbDeviceSnapshot, deps: MutationCaptureDeps) {
+	// modem-control 1.4.0 preserves the udev property without promoting it.
+	const property =
+		device.udevProperties?.ID_SERIAL_SHORT ??
+		device.udevProperties?.ID_USB_SERIAL_SHORT;
+	let attribute: string | undefined;
+	let unbound: string | undefined;
+	let unproven = false;
+	if (device.sysfsPath !== undefined) {
+		attribute = await deps.readSerial(device.sysfsPath);
+		unbound = attribute;
+		// The path outlives the device: a replug at the same port reuses it.
+		// Only a serial read while the enumerated device number still holds
+		// belongs to the device whose descriptors the snapshot holds; without
+		// that proof the read is no unit evidence at all.
+		if (attribute !== undefined) {
+			const enumerated = deviceNumber(device.udevProperties?.DEVNUM);
+			const now =
+				enumerated === undefined
+					? undefined
+					: deviceNumber(await deps.readDevnum(device.sysfsPath));
+			if (now === undefined || now !== enumerated) {
+				attribute = "";
+				unproven =
+					usbSerialIdentity(unbound, device.vendorId).key !== undefined;
+			}
+		}
+	}
+	const raw = attribute ?? device.serialNumber;
+	const reported = usbSerialIdentity(property, device.vendorId);
+	const observed = usbSerialIdentity(raw ?? property, device.vendorId);
+	return {
+		observed,
+		reported,
+		// Not this lifetime's identity, but still a serial some device holds.
+		unbound: usbSerialIdentity(unbound, device.vendorId),
+		agrees: property === undefined || observed.key === reported.key,
+		// A serial was read, but nothing proved it was this device's.
+		unproven,
+	};
+}
+
+/**
+ * The unit evidence of one enumerated device: its link id when its serial is
+ * this lifetime's and unique, `unproven` when a serial was read but the device
+ * number that ties it to this lifetime was missing or had changed.
+ */
+async function unitEvidence(
+	device: UsbDeviceSnapshot,
+	devices: readonly UsbDeviceSnapshot[],
+	deps: MutationCaptureDeps,
+): Promise<{ id?: string; unproven?: true }> {
+	const vid = device.vendorId.toLowerCase();
+	if (!/^[0-9a-f]{4}$/.test(vid)) return {};
+	const { observed, agrees, unproven } = await serialFor(device, deps);
+	if (unproven) return { unproven: true };
+	if (observed.key === undefined || !agrees) return {};
+	const peers = await Promise.all(
+		devices
+			.filter(
+				(other) =>
+					other.physicalUid !== device.physicalUid &&
+					other.vendorId.toLowerCase() === vid,
+			)
+			.map((other) => serialFor(other, deps)),
+	);
+	if (
+		peers.some(
+			(peer) =>
+				peer.observed.key === observed.key ||
+				peer.reported.key === observed.key ||
+				peer.unbound.key === observed.key,
+		)
+	)
+		return {};
+	const remembered = new Set(getConfig().usb_serial_shared ?? []);
+	if (observed.isShared(remembered)) return {};
+
+	return { id: mintLinkId(`usb-serial:${observed.key}`) };
+}
+
+async function reliableUnitLinkId(
+	device: UsbDeviceSnapshot,
+	devices: readonly UsbDeviceSnapshot[],
+	deps: MutationCaptureDeps,
+): Promise<string | undefined> {
+	return (await unitEvidence(device, devices, deps)).id;
+}
+
+/** The unit identity of a device from one enumeration, read with the active capture deps. */
+export function observedUnitLinkId(
+	device: UsbDeviceSnapshot,
+	devices: readonly UsbDeviceSnapshot[],
+): Promise<string | undefined> {
+	return reliableUnitLinkId(device, devices, activeDeps);
+}
+
+/**
+ * Record an opaque unit identity if the enumerated modem has a reliable serial.
+ * A census that does not list the modem proves nothing about its unit, so the
+ * journal holds it as unproven; only a modem it lists without a serial keeps
+ * descriptor-only verification.
+ */
+export async function captureModemJournalIdentity(stableKey: string): Promise<{
+	deviceVidPid?: string;
+	unitLinkId?: string;
+	unitUnproven?: true;
+}> {
+	const deps = activeDeps;
 	const devices = await deps.enumerate();
 	const device = devices.find(
 		(candidate) => deriveModemStableKey(candidate.physicalUid) === stableKey,
 	);
-	return device === undefined
-		? undefined
-		: { ...captureUsbDescriptor(device), ifname: device.ifname ?? "" };
+	if (device === undefined) return { unitUnproven: true };
+	const vidPid = `${device.vendorId}:${device.productId}`.toLowerCase();
+	const unit = await unitEvidence(device, devices, deps);
+	return {
+		...(/^[0-9a-f]{4}:[0-9a-f]{4}$/.test(vidPid)
+			? { deviceVidPid: vidPid }
+			: {}),
+		...(unit.id === undefined ? {} : { unitLinkId: unit.id }),
+		...(unit.unproven ? { unitUnproven: true } : {}),
+	};
+}
+
+export async function captureModemUnitLinkId(
+	stableKey: string,
+): Promise<string | undefined> {
+	return (await captureModemJournalIdentity(stableKey)).unitLinkId;
+}
+
+/**
+ * What one enumeration shows at a journaled port. `replaced` needs a different
+ * unit positively identified in that same enumeration; a device whose unit could
+ * not be established there is `unknown`, never the original and never another.
+ */
+export type JournaledUnitObservation =
+	| { readonly status: "present"; readonly state: CapturedState }
+	| { readonly status: "empty" }
+	| { readonly status: "replaced" }
+	| { readonly status: "unknown" };
+
+export async function observeJournaledUnit(
+	stableKey: string,
+	deps: MutationCaptureDeps = activeDeps,
+	unitLinkId?: string,
+): Promise<JournaledUnitObservation> {
+	const devices = await deps.enumerate();
+	const device = devices.find(
+		(candidate) => deriveModemStableKey(candidate.physicalUid) === stableKey,
+	);
+	if (device === undefined) return { status: "empty" };
+	const state = {
+		...captureUsbDescriptor(device),
+		ifname: device.ifname ?? "",
+	};
+	if (unitLinkId === undefined) return { status: "present", state };
+	const unit = await reliableUnitLinkId(device, devices, deps);
+	if (unit === unitLinkId) return { status: "present", state };
+	return { status: unit === undefined ? "unknown" : "replaced" };
+}
+
+/** Find the original device at the journaled port when its unit identity is known. */
+export async function captureModemState(
+	stableKey: string,
+	deps: MutationCaptureDeps = activeDeps,
+	unitLinkId?: string,
+): Promise<CapturedState | undefined> {
+	const observed = await observeJournaledUnit(stableKey, deps, unitLinkId);
+	return observed.status === "present" ? observed.state : undefined;
 }
 
 /**
@@ -160,7 +364,18 @@ export async function rollbackMutation(
 	kind: ModemMutationKind,
 	stableKey: string,
 	preState: CapturedState,
+	unitLinkId?: string,
+	unitUnproven = false,
 ): Promise<RollbackResult> {
+	if (kind === "modem-config" && typeof preState.format === "string") {
+		const inverse = configInverses.get(preState.format);
+		if (!inverse) return "failed";
+		try {
+			return await inverse.rollback(stableKey, preState);
+		} catch {
+			return "failed";
+		}
+	}
 	const revision = mutationJournalRevision();
 	const authoritativeRollback = handlers.get(kind)?.rollbackIfAuthoritative;
 	if (authoritativeRollback) {
@@ -171,9 +386,14 @@ export async function rollbackMutation(
 			return "failed";
 		}
 	}
-	const current = await captureModemState(stableKey);
+	// Descriptor equality would accept a replacement with the same descriptors.
+	if (unitUnproven) return "unproven";
+	const observed = await observeJournaledUnit(stableKey, undefined, unitLinkId);
 	assertMutationJournalRevision(revision);
-	if (current === undefined) return "absent";
+	if (observed.status === "empty") return "absent";
+	if (observed.status === "replaced") return "replaced";
+	if (observed.status === "unknown") return "presence-unknown";
+	const current = observed.state;
 	// Already back — nothing to undo. This is the common replay case: an `armed`
 	// entry means the mutation had not been dispatched at all.
 	if (statesMatch(preState, current)) return "restored";
