@@ -48,6 +48,13 @@ the read adopted refuses it as busy. A
 wait that ends at its limit logs a warning, and an operator Stop during either
 cancels the Start. Any other origin that meets a read under way is refused as
 busy, as before (`tests/autostart-boot-restoration.test.ts`).
+The sender reads its links from a list that only a launch writes, so after a
+boot the file does not exist until one has. The launch of a Start at boot
+therefore does what the Start button's launch does before the sender is
+spawned: it writes the list for the resolved receiver
+(`prepareSrtlaIpAddresses`) and follows network changes for its session, with
+the sender adoption check, so a link that comes up later joins the bond. A
+launch that fails stops following (`tests/autostart-link-list.test.ts`).
 At boot and after an engine reconnect, `reconcileRuntimeState()` subscribes to the
 engine's actual status. Production reconciliation retains a streaming session only
 with three pieces of evidence from this backend process: it still retains a launch

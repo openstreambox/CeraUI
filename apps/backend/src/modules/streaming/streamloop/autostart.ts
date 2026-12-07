@@ -28,6 +28,7 @@ import { getConfig, saveConfig } from "../../config.ts";
 import { emitEvent } from "../../events/emit.ts";
 import { isUpdating } from "../../system/software-updates.ts";
 import { notificationBroadcast } from "../../ui/notifications.ts";
+import { closeAdapterLeases } from "../adapter-leases.ts";
 import { RESTORATION_BOUND_MS } from "../armed-stream-marker.ts";
 import { captureOperatorStopIntent } from "../operator-stop-intent.ts";
 import { awaitRecoveryBarrier } from "../recovery-barrier.ts";
@@ -45,6 +46,11 @@ import {
 import { streamRestorationInFlight } from "../stream-restoration-flight.ts";
 import { startStreamSession } from "../stream-session-orchestrator.ts";
 import { getIsStreaming, validateConfig } from "../streaming.ts";
+import {
+	followNetworkChanges,
+	prepareSrtlaIpAddresses,
+	stopFollowingNetworkChanges,
+} from "./session.ts";
 import { startStream } from "./start-stream.ts";
 
 export const AUTOSTART_CHECK_FILE = "/tmp/ceralive_restarted";
@@ -135,8 +141,8 @@ export async function autoStartStream(
 		return;
 	}
 
-	/* Populate the connections list file for srtla_send
-       If no interfaces are available, retry later as we won't be able to stream yet */
+	/* If no interfaces are available, retry later as we won't be able to stream yet.
+       The launch below writes the list of them for srtla_send. */
 	if (genSrtlaIpList().length < 1) {
 		if (linkAttempt < AUTOSTART_MAX_LINK_ATTEMPTS) {
 			setTimeout(
@@ -212,8 +218,23 @@ export async function autoStartStream(
 	const starting = startStreamSession({
 		origin: "autostart",
 		admissionCurrent: current,
-		launch: async ({ attemptId }) => {
+		launch: async ({ attemptId, generation }) => {
 			const srtlaAddr: string = await resolveSrtla(c.srtlaAddr);
+			// The sender reads the list of links from a file that only a launch
+			// writes, and after a boot none has. As the Start button does: write
+			// it for this receiver, then keep it current while the stream runs.
+			try {
+				await prepareSrtlaIpAddresses(srtlaAddr);
+			} catch (error) {
+				// Publication opened adapter holders that no sender will ever use.
+				await closeAdapterLeases();
+				throw new StreamStartFailure(
+					classifyStartFailure("params", error, attemptId, {
+						warn: (message, meta) => logger.warn(message, meta),
+					}),
+				);
+			}
+			followNetworkChanges(srtlaAddr, generation, { checkAdoption: true });
 			const launched = await startStream(
 				c.pipeline,
 				srtlaAddr,
@@ -224,8 +245,12 @@ export async function autoStartStream(
 				undefined,
 				startAudio,
 				c.receiver,
-			);
+			).catch((error: unknown) => {
+				stopFollowingNetworkChanges(generation);
+				throw error;
+			});
 			if (!launched.success) {
+				stopFollowingNetworkChanges(generation);
 				throw new StreamStartFailure(
 					launched.failureClass !== undefined
 						? typedStartFailure(
