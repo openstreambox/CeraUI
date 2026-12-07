@@ -21,6 +21,7 @@ import {
 	seedStreamLifecycleState,
 } from "../modules/streaming/stream-lifecycle-status.ts";
 import { runStreamRestoration } from "../modules/streaming/stream-restoration.ts";
+import { STREAM_LAUNCH_ORIGINS } from "../modules/streaming/stream-session-contract.ts";
 import * as orchestrator from "../modules/streaming/stream-session-orchestrator.ts";
 import {
 	createStreamSessionOrchestrator,
@@ -37,6 +38,9 @@ import {
 	autoStartStream,
 } from "../modules/streaming/streamloop/autostart.ts";
 import {
+	getPersistentNotifications,
+	notificationBroadcast,
+	notificationDismiss,
 	notificationExists,
 	notificationRemove,
 } from "../modules/ui/notifications.ts";
@@ -639,6 +643,143 @@ test("autostart whose start failed records the failure's class and leaves the no
 				retryState: "not_retriable",
 			},
 		});
+	} finally {
+		notificationRemove("stream_autostart_failed");
+		for (const spy of spies) spy.mockRestore();
+	}
+});
+
+/** The notice a Start at boot left, and one of another kind beside it. */
+function standingNotices() {
+	notificationBroadcast(
+		"stream_autostart_failed",
+		"error",
+		"Automatic stream start failed.",
+		0,
+		true,
+	);
+	notificationBroadcast("events_test_other", "error", "Other.", 0, true);
+	return () => {
+		notificationRemove("stream_autostart_failed");
+		notificationRemove("events_test_other");
+	};
+}
+
+/** The commit hook's work is begun and not waited for: give it its turns. */
+async function settled(done: () => boolean): Promise<boolean> {
+	for (let turn = 0; turn < 200 && !done(); turn++)
+		await new Promise<void>((resolve) => setImmediate(resolve));
+	return done();
+}
+
+test.each(STREAM_LAUNCH_ORIGINS)(
+	"a stream started by %s takes the notice of a failed automatic start away",
+	async (origin) => {
+		const owed = spyOn(srtla, "reloadOwedAtLaunchCommit").mockResolvedValue(
+			false as never,
+		);
+		const clear = standingNotices();
+		try {
+			const h = session({
+				...(streamSessionProductionDeps.onStreamCommitted === undefined
+					? {}
+					: {
+							onStreamCommitted: streamSessionProductionDeps.onStreamCommitted,
+						}),
+			});
+			expect(await h.start({ origin, launch: async () => {} })).toMatchObject({
+				result: "started",
+			});
+
+			expect(
+				await settled(
+					() => notificationExists("stream_autostart_failed") === undefined,
+				),
+			).toBe(true);
+			// Only that notice: the stream says nothing about any other.
+			expect(notificationExists("events_test_other")).toBeDefined();
+		} finally {
+			clear();
+			owed.mockRestore();
+		}
+	},
+);
+
+test("a start that fails leaves the notice of a failed automatic start standing", async () => {
+	const owed = spyOn(srtla, "reloadOwedAtLaunchCommit").mockResolvedValue(
+		false as never,
+	);
+	const clear = standingNotices();
+	try {
+		const h = session({
+			...(streamSessionProductionDeps.onStreamCommitted === undefined
+				? {}
+				: { onStreamCommitted: streamSessionProductionDeps.onStreamCommitted }),
+			reportTerminalFailure: () => {},
+		});
+		expect(
+			await h.start({
+				origin: "ui",
+				launch: async () => {
+					throw new Error("the start failed");
+				},
+			}),
+		).toMatchObject({ result: "failed" });
+
+		await settled(() => false);
+		expect(notificationExists("stream_autostart_failed")).toBeDefined();
+	} finally {
+		clear();
+		owed.mockRestore();
+	}
+});
+
+test("a later ending of a Start at boot replaces the notice of an earlier one, and a dismissal ends it", async () => {
+	const refused = spyOn(orchestrator, "startStreamSession").mockResolvedValue({
+		result: "busy",
+		attemptId: "event-attempt",
+	});
+	const spies = [
+		refused,
+		spyOn(streaming, "getIsStreaming").mockReturnValue(false),
+		spyOn(srtla, "genSrtlaIpList").mockReturnValue(["192.0.2.1"]),
+		spyOn(streaming, "validateConfig").mockResolvedValue({} as never),
+		spyOn(orchestrator, "getStreamSessionSnapshot").mockReturnValue({
+			state: "reconciling",
+			generation: 0,
+		}),
+	];
+	const standing = () =>
+		getPersistentNotifications(true)
+			.show.filter(({ name }) => name === "stream_autostart_failed")
+			.map(({ key, is_dismissable }) => ({ key, is_dismissable }));
+	try {
+		await autoStartStream(1, () => true);
+		expect(standing()).toEqual([
+			{
+				key: "notifications.streamAutostartBusyFailed",
+				is_dismissable: true,
+			},
+		]);
+
+		refused.mockResolvedValue({
+			result: "failed",
+			attemptId: "event-attempt",
+			failure: {
+				attemptId: "event-attempt",
+				phase: "start-rpc",
+				class: "start_timeout",
+				retriable: true,
+			},
+		});
+		await autoStartStream(1, () => true);
+		// One at a time, the newest.
+		expect(standing()).toEqual([
+			{ key: "notifications.streamAutostartFailed", is_dismissable: true },
+		]);
+
+		notificationDismiss("stream_autostart_failed");
+		expect(standing()).toEqual([]);
 	} finally {
 		notificationRemove("stream_autostart_failed");
 		for (const spy of spies) spy.mockRestore();

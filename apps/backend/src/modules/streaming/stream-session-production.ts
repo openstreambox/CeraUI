@@ -181,6 +181,12 @@ export const streamSessionProductionDeps: StreamSessionOrchestratorDeps = {
 			.catch((error) =>
 				logger.warn("restart failure notice cleanup failed", { error }),
 			);
+		// So is "the automatic start failed": the box has its stream now.
+		void import("./streamloop/autostart.ts")
+			.then(({ clearAutostartFailureNotice }) => clearAutostartFailureNotice())
+			.catch((error) =>
+				logger.warn("automatic start notice cleanup failed", { error }),
+			);
 		void import("./stream-reconnect-wiring.ts")
 			.then(({ noteStreamCommittedForReconnect }) => {
 				if (current()) noteStreamCommittedForReconnect();

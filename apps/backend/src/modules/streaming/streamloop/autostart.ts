@@ -31,7 +31,11 @@ import {
 	whileModemLinksWait,
 } from "../../network/modem-listing-hold.ts";
 import { isUpdating } from "../../system/software-updates.ts";
-import { notificationBroadcast } from "../../ui/notifications.ts";
+import {
+	notificationBroadcast,
+	notificationExists,
+	notificationRemove,
+} from "../../ui/notifications.ts";
 import { closeAdapterLeases } from "../adapter-leases.ts";
 import { RESTORATION_BOUND_MS } from "../armed-stream-marker.ts";
 import { captureOperatorStopIntent } from "../operator-stop-intent.ts";
@@ -154,8 +158,8 @@ export const AUTOSTART_FAILED_NOTICE = "stream_autostart_failed";
 /**
  * A Start at boot that ends without a stream says so where it is found later:
  * nobody is at the page when a box boots. One event in the device log, and one
- * notice that stays until it is dismissed. The notice of a later ending takes
- * the place of an earlier one.
+ * notice that stays until a stream starts or it is dismissed. The notice of a
+ * later ending takes the place of an earlier one.
  */
 function tellAutostartFailed(ending: {
 	/** The event's reason, as the device log keeps it. */
@@ -181,6 +185,15 @@ function tellAutostartFailed(ending: {
 		ending.key,
 		ending.params,
 	);
+}
+
+/**
+ * A stream has started, whoever asked for it: the notice that the automatic
+ * start left the box without one is out of date.
+ */
+export function clearAutostartFailureNotice(): void {
+	if (notificationExists(AUTOSTART_FAILED_NOTICE))
+		notificationRemove(AUTOSTART_FAILED_NOTICE);
 }
 
 export async function autoStartStream(

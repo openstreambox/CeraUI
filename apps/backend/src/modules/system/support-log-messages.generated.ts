@@ -616,6 +616,7 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	["automatic data session IP family reconciliation deferred"],
 	["automatic profile redial did not complete"],
 	["automatic profile redial"],
+	["automatic start notice cleanup failed"],
 	["autostart aborted"],
 	["autostart cancelled"],
 	["autostart complete"],
