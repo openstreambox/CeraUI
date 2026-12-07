@@ -43,15 +43,17 @@ import {
 	type EndedStart,
 	startWaitsForNetworkInput,
 } from "../start-without-input.ts";
+import { assertStreamLaunchOwnership } from "../stream-launch-ownership.ts";
 import { streamRestorationInFlight } from "../stream-restoration-flight.ts";
 import { startStreamSession } from "../stream-session-orchestrator.ts";
 import { getIsStreaming, validateConfig } from "../streaming.ts";
 import {
+	currentSessionGeneration,
 	followNetworkChanges,
 	prepareSrtlaIpAddresses,
 	stopFollowingNetworkChanges,
 } from "./session.ts";
-import { startStream } from "./start-stream.ts";
+import { type StartStreamResult, startStream } from "./start-stream.ts";
 
 export const AUTOSTART_CHECK_FILE = "/tmp/ceralive_restarted";
 export const AUTOSTART_MAX_LINK_ATTEMPTS = 5;
@@ -220,11 +222,15 @@ export async function autoStartStream(
 		admissionCurrent: current,
 		launch: async ({ attemptId, generation }) => {
 			const srtlaAddr: string = await resolveSrtla(c.srtlaAddr);
-			// The sender reads the list of links from a file that only a launch
-			// writes, and after a boot none has. As the Start button does: write
-			// it for this receiver, then keep it current while the stream runs.
+			// An operator Stop while the receiver was looked up: nothing is
+			// written and nothing follows the networks for a launch that is over.
+			assertStreamLaunchOwnership();
+			// The sender reads the list of links from a file, and after a boot
+			// nothing has written it yet. As the Start button does: write it for
+			// this receiver, then keep it current while the stream runs.
 			try {
 				await prepareSrtlaIpAddresses(srtlaAddr);
+				assertStreamLaunchOwnership();
 			} catch (error) {
 				// Publication opened adapter holders that no sender will ever use.
 				await closeAdapterLeases();
@@ -235,22 +241,33 @@ export async function autoStartStream(
 				);
 			}
 			followNetworkChanges(srtlaAddr, generation, { checkAdoption: true });
-			const launched = await startStream(
-				c.pipeline,
-				srtlaAddr,
-				c.srtlaPort,
-				c.streamid,
-				{},
-				attemptId,
-				undefined,
-				startAudio,
-				c.receiver,
-			).catch((error: unknown) => {
+			// A launch that ends without a stream gives back what it took, while
+			// it is still this launch's: a Stop that retired the session already
+			// did, and the holders open by then belong to whatever came next.
+			const giveBackLinks = async () => {
+				if (currentSessionGeneration() !== generation) return;
 				stopFollowingNetworkChanges(generation);
+				await closeAdapterLeases();
+			};
+			let launched: StartStreamResult;
+			try {
+				launched = await startStream(
+					c.pipeline,
+					srtlaAddr,
+					c.srtlaPort,
+					c.streamid,
+					{},
+					attemptId,
+					undefined,
+					startAudio,
+					c.receiver,
+				);
+			} catch (error) {
+				await giveBackLinks();
 				throw error;
-			});
+			}
 			if (!launched.success) {
-				stopFollowingNetworkChanges(generation);
+				await giveBackLinks();
 				throw new StreamStartFailure(
 					launched.failureClass !== undefined
 						? typedStartFailure(

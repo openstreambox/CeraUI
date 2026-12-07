@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 
 // The Start at boot on a box that has not started a stream since it booted.
-// The sender reads its links from a file that only a launch writes, so on
-// such a box the file is not there yet. These drive the real autoStartStream
-// and the real startStream through a real session owner. The engine, the
-// sender process, the config validation and the box's links are stood in for,
-// and the list is written to a directory of the test's own.
+// The sender reads its links from a file that nothing has written on such a
+// box: a launch does, before it spawns the sender. These drive the real
+// autoStartStream and the real startStream through a real session owner. The
+// engine, the sender process, the config validation, the box's links and the
+// file write of the list are test doubles, and the list goes to a directory
+// of the test's own.
 
 import {
 	existsSync,
@@ -23,16 +24,22 @@ import { mintLinkId } from "../modules/modems/physical-identity.ts";
 import * as netif from "../modules/network/network-interfaces.ts";
 import { setup } from "../modules/setup.ts";
 import * as adapterLeases from "../modules/streaming/adapter-leases.ts";
+import {
+	type LaunchedCapture,
+	pinLaunchedCapture,
+	pinnedLaunchedCapture,
+} from "../modules/streaming/armed-stream-marker.ts";
 import type { BondEntry } from "../modules/streaming/bind-map.ts";
 import type { BindMapPublication } from "../modules/streaming/bind-map-writer.ts";
 import { setPreviewEncodeReplayTransport } from "../modules/streaming/preview-encode-replay.ts";
 import * as srtla from "../modules/streaming/srtla.ts";
 import { StreamStartFailure } from "../modules/streaming/start-failure-taxonomy.ts";
+import type { EndedStart } from "../modules/streaming/start-without-input.ts";
 import * as orchestrator from "../modules/streaming/stream-session-orchestrator.ts";
 import * as streaming from "../modules/streaming/streaming.ts";
 import { autoStartStream } from "../modules/streaming/streamloop/autostart.ts";
 import type { StreamingProcess } from "../modules/streaming/streamloop/process-runner.ts";
-import { stopFollowingNetworkChanges } from "../modules/streaming/streamloop/session.ts";
+import * as streamloop from "../modules/streaming/streamloop/session.ts";
 import * as preparation from "../modules/streaming/streamloop/srtla-ip-preparation.ts";
 import { setStartStreamDepsForTest } from "../modules/streaming/streamloop/start-stream.ts";
 
@@ -53,6 +60,7 @@ const fakeSender = {
 let directory = "";
 let savedIps: string | undefined;
 let savedConfig: RuntimeConfig;
+let savedCapture: LaunchedCapture | undefined;
 let dispose: (() => void) | undefined;
 
 beforeEach(() => {
@@ -61,6 +69,7 @@ beforeEach(() => {
 	// Not written: nothing has started a stream since this box booted.
 	setup.ips_file = join(directory, "srtla_ips");
 	savedConfig = { ...getConfig() };
+	savedCapture = pinnedLaunchedCapture();
 	getConfig().asrc = "No audio";
 	setPreviewEncodeReplayTransport(async () => {});
 });
@@ -76,6 +85,8 @@ afterEach(() => {
 		Object.assign(config, savedConfig);
 		setPreviewEncodeReplayTransport(null);
 		setStartStreamDepsForTest(null);
+		// A launch that reached the engine pinned the capture it started.
+		pinLaunchedCapture(savedCapture);
 		setup.ips_file = savedIps;
 		rmSync(directory, { recursive: true, force: true });
 	}
@@ -88,17 +99,36 @@ function box() {
 	const senderRead: (string | undefined)[] = [];
 	// How each Start that reached the session owner ended.
 	const starts: string[] = [];
+	const endings: EndedStart[] = [];
 	const generations: number[] = [];
 	// Whoever follows the box's networks right now.
-	const followers = new Set<() => void>();
+	const followers = new Set<() => unknown>();
 	let engine: () => Promise<void> = async () => {};
+	let resolved: () => Promise<string> = async () => RECEIVER;
+	let engineStop: () => Promise<void> = async () => {};
 	let live = false;
 	let written = 0;
 	const list = () =>
 		existsSync(setup.ips_file ?? "")
 			? readFileSync(setup.ips_file ?? "", "utf8")
 			: undefined;
+	// The file write of the list, as the writer reports it.
+	let writer = async (
+		entries: readonly BondEntry[],
+	): Promise<BindMapPublication> => {
+		const before = list();
+		const next = entries.map((entry) => entry.ip).join("\n");
+		writeFileSync(setup.ips_file ?? "", next);
+		return {
+			ok: true,
+			generation: ++written,
+			changed: before !== next,
+			sidecarPath: `${setup.ips_file}.bindmap.json`,
+		};
+	};
 	setStartStreamDepsForTest({
+		// The sender's record would name this test's directory after it is gone.
+		recordSenderIntent: async () => null,
 		getStreamingBackend: () => ({
 			setBitrate: () => undefined,
 			start: () => engine(),
@@ -118,7 +148,7 @@ function box() {
 		},
 		getStreamingStatus: () => live,
 		queryRuntime: async () => "idle",
-		stopRuntime: async () => {},
+		stopRuntime: () => engineStop(),
 	});
 	const prepare = preparation.prepareSrtlaIpAddresses;
 	const prepared = spyOn(
@@ -132,17 +162,7 @@ function box() {
 				isLocal: () => false,
 				localList: () => [],
 				bondedList: () => [...links],
-				writeList: async (entries): Promise<BindMapPublication> => {
-					const before = list();
-					const next = entries.map((entry) => entry.ip).join("\n");
-					writeFileSync(setup.ips_file ?? "", next);
-					return {
-						ok: true,
-						generation: ++written,
-						changed: before !== next,
-						sidecarPath: `${setup.ips_file}.bindmap.json`,
-					};
-				},
+				writeList: (entries) => writer(entries),
 			},
 			purpose,
 			options,
@@ -154,11 +174,14 @@ function box() {
 		"closeAdapterLeases",
 	).mockResolvedValue(undefined);
 	const warned = spyOn(logger, "warn").mockImplementation(() => {});
+	// The real follower, watched for how the launch asks for it.
+	const followed = spyOn(streamloop, "followNetworkChanges");
 	const spies = [
 		prepared,
 		reloads,
 		closedLeases,
 		warned,
+		followed,
 		spyOn(logger, "error").mockImplementation(() => {}),
 		spyOn(logger, "info").mockImplementation(() => {}),
 		spyOn(netif, "onNetworkInterfaceSourcesChange").mockImplementation(
@@ -179,6 +202,7 @@ function box() {
 					},
 				});
 				starts.push(ended.result);
+				endings.push(ended);
 				return ended;
 			},
 		),
@@ -189,7 +213,7 @@ function box() {
 		spyOn(srtla, "genSrtlaIpList").mockImplementation(() =>
 			links.map((entry) => entry.ip),
 		),
-		spyOn(srtla, "resolveSrtla").mockResolvedValue(RECEIVER),
+		spyOn(srtla, "resolveSrtla").mockImplementation(() => resolved()),
 		spyOn(streaming, "validateConfig").mockResolvedValue({
 			pipeline: {
 				source: "test",
@@ -208,7 +232,7 @@ function box() {
 	];
 	dispose = () => {
 		for (const generation of generations)
-			stopFollowingNetworkChanges(generation);
+			streamloop.stopFollowingNetworkChanges(generation);
 		for (const spy of spies) spy.mockRestore();
 	};
 	return {
@@ -216,7 +240,10 @@ function box() {
 		starts,
 		senderRead,
 		list,
+		endings,
+		generations,
 		followers,
+		followed,
 		reloads,
 		closedLeases,
 		prepared,
@@ -226,13 +253,29 @@ function box() {
 		engineAnswers: (answer: () => Promise<void>) => {
 			engine = answer;
 		},
+		/** What stopping the engine does for a Stop. */
+		engineStops: (answer: () => Promise<void>) => {
+			engineStop = answer;
+		},
+		/** The lookup of the receiver's address. */
+		receiverResolves: (answer: () => Promise<string>) => {
+			resolved = answer;
+		},
+		/** The file write of the list, in place of the one that succeeds. */
+		listWrites: (
+			answer: (
+				write: () => Promise<BindMapPublication>,
+			) => Promise<BindMapPublication>,
+		) => {
+			const write = writer;
+			writer = (entries) => answer(() => write(entries));
+		},
 		autostart: () => autoStartStream(1, () => true),
+		operatorStops: () => session.stop("operator"),
 		/** The network module says an address came or went. */
 		networksChanged: async () => {
-			for (const changed of [...followers]) changed();
-			// The follower republishes behind a promise of its own.
-			for (let turn = 0; turn < 20; turn++) await Promise.resolve();
-			await new Promise<void>((done) => setImmediate(done));
+			// Each follower answers with the republication it started.
+			await Promise.all([...followers].map((changed) => changed()));
 		},
 	};
 }
@@ -255,7 +298,18 @@ describe("the list of links at a Start at boot", () => {
 		]);
 	});
 
-	test("a link that comes up after the Start at boot reaches the list, and the sender is told", async () => {
+	test("the Start at boot follows the networks with the check that the sender adopts each list", async () => {
+		const b = box();
+
+		await b.autostart();
+
+		expect(b.starts).toEqual(["started"]);
+		expect(b.followed.mock.calls).toEqual([
+			[RECEIVER, b.generations[0], { checkAdoption: true }],
+		]);
+	});
+
+	test("a link that comes up after the Start at boot reaches the list, and the sender is asked to reload it", async () => {
 		const b = box();
 		await b.autostart();
 		expect(b.starts).toEqual(["started"]);
@@ -286,9 +340,106 @@ describe("the list of links at a Start at boot", () => {
 		expect(b.starts).toEqual(["failed"]);
 		expect(b.senderRead).toEqual(["192.0.2.1"]);
 		expect(b.followers.size).toBe(0);
+		expect(b.closedLeases).toHaveBeenCalledTimes(1);
 		b.links.push(link("198.51.100.4", "wwan0"));
 		await b.networksChanged();
 		expect(b.list()).toBe("192.0.2.1");
+	});
+
+	test("a Start at boot that ends before a sender is started stops following and closes the adapter holders", async () => {
+		const b = box();
+		// The writer answers that the list did not reach the disk.
+		b.listWrites(async () => ({
+			ok: false,
+			reason: "ips_write_failed",
+			changed: false,
+		}));
+
+		await b.autostart();
+
+		expect(b.warnings()).toContain(
+			"startStream: IP list read failed; aborting start",
+		);
+		expect(b.starts).toEqual(["failed"]);
+		expect(b.endings[0]?.failure?.phase).toBe("params");
+		expect(b.senderRead).toEqual([]);
+		// It followed the networks until the launch ended.
+		expect(b.followed).toHaveBeenCalledTimes(1);
+		expect(b.followers.size).toBe(0);
+		expect(b.closedLeases).toHaveBeenCalledTimes(1);
+	});
+
+	test("an operator Stop while the receiver is looked up: no list is written and nothing follows the networks", async () => {
+		const b = box();
+		const lookup = Promise.withResolvers<string>();
+		const asked = Promise.withResolvers<void>();
+		b.receiverResolves(() => {
+			asked.resolve();
+			return lookup.promise;
+		});
+
+		const starting = b.autostart();
+		await asked.promise;
+		const stopping = b.operatorStops();
+		lookup.resolve(RECEIVER);
+		await Promise.all([starting, stopping]);
+
+		expect(b.starts).toEqual(["cancelled"]);
+		expect(b.prepared).not.toHaveBeenCalled();
+		expect(b.list()).toBeUndefined();
+		expect(b.followed).not.toHaveBeenCalled();
+		expect(b.senderRead).toEqual([]);
+	});
+
+	test("an operator Stop while the list is written: nothing follows the networks and the adapter holders are closed", async () => {
+		const b = box();
+		const landed = Promise.withResolvers<void>();
+		const writing = Promise.withResolvers<void>();
+		b.listWrites(async (write) => {
+			const publication = await write();
+			writing.resolve();
+			await landed.promise;
+			return publication;
+		});
+
+		const starting = b.autostart();
+		await writing.promise;
+		const stopping = b.operatorStops();
+		landed.resolve();
+		await Promise.all([starting, stopping]);
+
+		expect(b.starts).toEqual(["cancelled"]);
+		expect(b.followed).not.toHaveBeenCalled();
+		expect(b.followers.size).toBe(0);
+		expect(b.closedLeases).toHaveBeenCalledTimes(1);
+		expect(b.senderRead).toEqual([]);
+	});
+
+	test("an operator Stop that retired the session leaves the adapter holders to it", async () => {
+		const b = box();
+		const asked = Promise.withResolvers<void>();
+		const answer = Promise.withResolvers<void>();
+		b.engineAnswers(() => {
+			asked.resolve();
+			return answer.promise;
+		});
+		// As the session's own retirement does once the engine has stopped.
+		b.engineStops(async () => {
+			for (const generation of b.generations)
+				streamloop.stopFollowingNetworkChanges(generation);
+		});
+
+		const starting = b.autostart();
+		await asked.promise;
+		const stopping = b.operatorStops();
+		// The Stop ends the Start the engine was given.
+		answer.reject(new Error("start interrupted by stop"));
+		await Promise.all([starting, stopping]);
+
+		expect(b.starts).toEqual(["cancelled"]);
+		expect(b.followers.size).toBe(0);
+		// The holders open by now are not this launch's to close.
+		expect(b.closedLeases).not.toHaveBeenCalled();
 	});
 
 	test("without a link for the receiver the Start at boot fails before a sender is started", async () => {
@@ -301,9 +452,11 @@ describe("the list of links at a Start at boot", () => {
 		await b.autostart();
 
 		expect(b.starts).toEqual(["failed"]);
+		// A failure of the setup, not of the engine's Start.
+		expect(b.endings[0]?.failure?.phase).toBe("params");
 		expect(b.senderRead).toEqual([]);
 		expect(b.list()).toBeUndefined();
-		expect(b.followers.size).toBe(0);
-		expect(b.closedLeases).toHaveBeenCalled();
+		expect(b.followed).not.toHaveBeenCalled();
+		expect(b.closedLeases).toHaveBeenCalledTimes(1);
 	});
 });
