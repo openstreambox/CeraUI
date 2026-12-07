@@ -79,6 +79,7 @@ import {
 import { noteModeSetInModemSettings } from "./mode-choice-saved.ts";
 import { modemNetworkScan } from "./modem-network-scan.ts";
 import { sanitizeModemConfigForNetworkManager } from "./modem-nm-config.ts";
+import { noteModemDial } from "./modem-ready-activation.ts";
 import {
 	isModemPairAtStableKey,
 	type ReadyModemSim,
@@ -402,7 +403,10 @@ export type ModemApplyDeps = {
 	 * Dial the profile and wait for NetworkManager's answer: true only when it
 	 * reported the activation, false on a failure or when the wait ran out.
 	 */
-	readonly connect: (connectionUuid: ConnectionUUID) => Promise<boolean>;
+	readonly connect: (
+		connectionUuid: ConnectionUUID,
+		device: number,
+	) => Promise<boolean>;
 	readonly setNetworkTypes: (
 		id: number,
 		allowed: string,
@@ -515,7 +519,13 @@ export const defaultModemApplyDeps: ModemApplyDeps = {
 	readConnectionHold: readModemConnectionHold,
 	enforceAcrossProfiles: enforceModemConfigAcrossProfiles,
 	disconnect: nmDisconnect,
-	connect: (connectionUuid) => nmConnect(connectionUuid, SAVE_DIAL_WAIT_S),
+	connect: (connectionUuid, device) => {
+		// On the clock the redial and the first activation space themselves by,
+		// so neither dials this modem again on top of the save's own dial.
+		const key = modemStableKeyForId(device);
+		if (key !== undefined) noteModemDial(key);
+		return nmConnect(connectionUuid, SAVE_DIAL_WAIT_S);
+	},
 	setNetworkTypes: mmSetNetworkTypes,
 	autoconfigSupported: resolveGsmAutoconfigSupport,
 	carrierApn: readCarrierApn,
@@ -895,7 +905,7 @@ async function applyModemConfigClaimed(
 	// dialled when it is back, by the first-activation intent.
 	let dialled: boolean | undefined;
 	if (!restarting && (decision.reactivate || dialIdle)) {
-		dialled = await deps.connect(connUuid);
+		dialled = await deps.connect(connUuid, msg.device);
 		if (!dialled) {
 			logger.warn(
 				`Modem ${msg.device} did not connect after its settings were saved`,
