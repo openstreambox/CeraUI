@@ -18,6 +18,7 @@ import { resetGsmConnections } from "../modules/modems/gsm-connections.ts";
 import {
 	forgetModemReadyActivation,
 	noteModemDial,
+	noteModemDialConnected,
 	runModemReadyActivations,
 	setModemReadyActivationDepsForTest,
 } from "../modules/modems/modem-ready-activation.ts";
@@ -1070,6 +1071,22 @@ test("a reconnect noted after a connected dial restores the full cooldown", asyn
 	await runModemStatusPoll();
 	expect(activations()).toHaveLength(1);
 	now = 310_000;
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(2);
+});
+
+test("a noted dial marked connected is followed by the short return wait", async () => {
+	await runModemStatusPoll();
+	now = 10_000;
+	noteModemDial(KEY);
+	noteModemDialConnected(KEY);
+	roster = [];
+	await runModemStatusPoll();
+	roster = [9];
+	now = 39_999;
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(1);
+	now = 40_000;
 	await runModemStatusPoll();
 	expect(activations()).toHaveLength(2);
 });

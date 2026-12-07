@@ -183,7 +183,7 @@ describe("a network-type change on an FM350", () => {
 
 		expect(await applyModemConfig(MSG, deps)).toEqual({
 			ok: true,
-			reconnected: true,
+			reconnected: false,
 			restarting: true,
 		});
 		expect(calls).toEqual([
@@ -206,7 +206,7 @@ describe("a network-type change on an FM350", () => {
 
 		expect(await applyModemConfig(MSG, deps)).toEqual({
 			ok: true,
-			reconnected: true,
+			reconnected: false,
 			restarting: true,
 		});
 		expect(calls).toContain(`restart:${TARGET.usbDir}`);
