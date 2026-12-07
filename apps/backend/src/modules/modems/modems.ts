@@ -966,6 +966,12 @@ async function applyModemConfigClaimed(
 	//    its own time, as before.
 	//  - A state that could not be read is no evidence for any of these.
 	//
+	// The read of the modem takes time, up to its 3 s limit when ModemManager is
+	// slow, and NetworkManager can have started its own dial by the end of it.
+	// So the profile is read once more after it, and only a profile that is
+	// still idle is dialled. What is left between that read and the Up is one
+	// process start.
+	//
 	// An unchanged save on a connected modem costs one `nmcli` read for this.
 	let afterSave: "dial" | "watch" | undefined;
 	if (restarting) {
@@ -974,12 +980,18 @@ async function applyModemConfigClaimed(
 		afterSave = "dial";
 	} else if (written) {
 		const state = (await deps.readActivation?.(connUuid)) ?? "unknown";
-		if (state === "changing") afterSave = "watch";
-		else if (
+		if (state === "changing") {
+			afterSave = "watch";
+		} else if (
 			state === "idle" &&
 			(await deps.readRegistered?.(msg.device)) === true
-		)
-			afterSave = "dial";
+		) {
+			const now = (await deps.readActivation?.(connUuid)) ?? "unknown";
+			if (now === "idle") afterSave = "dial";
+			// Activating, or already up, by NetworkManager's own dial: the watch
+			// reports it without an Up.
+			else if (now !== "unknown") afterSave = "watch";
+		}
 	}
 	let up: boolean | undefined;
 	if (afterSave === "dial") up = await deps.connect(connUuid, msg.device);

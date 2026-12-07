@@ -436,7 +436,52 @@ describe("a save on a registered modem whose profile is down dials it", () => {
 		if (modem) modem.network_type.active = "3g";
 
 		await applyModemConfig(SAVED_MSG, spy.deps);
-		expect(order).toEqual(["mode", "profile", "modem", "up"]);
+		// The profile is read again after the modem: that read takes time, and
+		// the Up must follow a read of the profile directly.
+		expect(order).toEqual(["mode", "profile", "modem", "profile", "up"]);
+	});
+
+	test("a dial NetworkManager started while the modem was asked is watched, not replaced", async () => {
+		const states: ProfileActivation[] = ["idle", "changing"];
+		const spy = spyDeps("idle", {
+			readActivation: async () => states.shift() ?? "changing",
+			readRegistered: async () => true,
+		});
+
+		expect(await applyModemConfig(SAVED_MSG, spy.deps)).toEqual({
+			ok: true,
+			reconnected: true,
+		});
+		expect(spy.journal).toEqual(["write", "watch"]);
+		expect(states).toEqual([]);
+	});
+
+	test("a profile that came up while the modem was asked is reported without an Up", async () => {
+		const states: ProfileActivation[] = ["idle", "up"];
+		const spy = spyDeps("idle", {
+			readActivation: async () => states.shift() ?? "up",
+			readRegistered: async () => true,
+		});
+
+		expect(await applyModemConfig(SAVED_MSG, spy.deps)).toEqual({
+			ok: true,
+			reconnected: true,
+		});
+		expect(spy.dialled).toEqual([]);
+	});
+
+	test("a profile that cannot be read after the modem was asked is not dialled", async () => {
+		const states: ProfileActivation[] = ["idle", "unknown"];
+		const spy = spyDeps("idle", {
+			readActivation: async () => states.shift() ?? "unknown",
+			readRegistered: async () => true,
+		});
+
+		expect(await applyModemConfig(SAVED_MSG, spy.deps)).toEqual({
+			ok: true,
+			reconnected: false,
+		});
+		expect(spy.journal).toEqual(["write"]);
 	});
 
 	test("a profile whose state cannot be read is no evidence of an idle one", async () => {
