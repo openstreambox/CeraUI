@@ -300,7 +300,12 @@ test.describe("encoder capability wiring", () => {
 		}
 	});
 
-	test("Save writes only the settings the operator changed", async ({ page }) => {
+	test("Save writes only the settings the operator changed once a format is saved", async ({ page, backendRpc }) => {
+		expect(await backendRpc.call(["streaming", "setConfig"], {
+			source: "hdmi",
+			resolution: "1080p",
+			framerate: 30,
+		})).toMatchObject({ success: true });
 		await openEncoder(page);
 		const dialog = page.getByRole("dialog", { name: "Encoder Settings" });
 
