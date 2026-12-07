@@ -4,6 +4,7 @@ import type { Locator, Page, WebSocketRoute } from "@playwright/test";
 import { CATALOG_LOCALES, readMergedCatalog } from "../../../../packages/i18n/scripts/catalog-overlay.js";
 import { expect, test } from "./fixtures/index.js";
 import { ensureAuthenticated, navigateTo, setLocale } from "./helpers/index.js";
+import { probeTextFit } from "./helpers/text-fit.js";
 
 /**
  * Live after every link was lost. While the device reconnects, the cockpit holds
@@ -113,11 +114,11 @@ async function holds(page: Page, header: Locator, copy: Record<string, string>, 
 			await resize(page, viewport);
 			const where = `${locale} ${label} at ${viewport.width}px`;
 			expect.soft(await pageOverflow(page), where).toBeLessThanOrEqual(0);
-			const chipLines = await header.getByTestId("live-header-restarting").evaluate((chip) => {
-				const rects = [...chip.getClientRects()];
-				return rects.length === 1 && chip.scrollWidth <= chip.clientWidth + 1;
-			});
-			expect.soft(chipLines, where).toBe(true);
+			// The chip's painted lines, not its box: a wrapped chip is still one box.
+			const chip = await probeTextFit(header.getByTestId("live-header-restarting"), header);
+			expect.soft(chip.lines, `${where}: ${chip.text}`).toBe(1);
+			expect.soft(chip.escaped, `${where}: ${chip.text}`).toEqual([]);
+			expect.soft(chip.clipped, `${where}: ${chip.text}`).toEqual([]);
 		}
 		await resize(page, { width: 1280, height: 800 });
 	}
