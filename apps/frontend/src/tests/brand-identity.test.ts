@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-
 import { BRAND_CONFIG } from "$lib/config/branding";
+import { readMergedCatalog } from "../../../../packages/i18n/scripts/catalog-overlay.js";
 
 import { BUILD_BRAND } from "../../brand.config";
 
@@ -81,9 +81,7 @@ describe("brand identity", () => {
 	});
 
 	it("uses CeraLive casing in the English update notification", () => {
-		const messages = JSON.parse(
-			readFileSync(resolve(repoRoot, "packages/i18n/messages/en.json"), "utf8"),
-		);
+		const messages = readMergedCatalog("en");
 		expect(messages["notifications.ceraliveUpdateAvailable"]).toContain(
 			"CeraLive",
 		);
