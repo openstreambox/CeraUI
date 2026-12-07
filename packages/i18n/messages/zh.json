@@ -1514,6 +1514,8 @@
 	"network.modem.saveRefusedTitle": "设置未保存",
 	"network.modem.saveUnconfirmedTitle": "设置未确认",
 	"network.modem.saveUnconfirmedBody": "调制解调器已接受这些设置，但未在限定时间内回报。请重新打开此对话框，确认设置是否已生效。",
+	"network.modem.saveDisconnectedTitle": "已保存，但调制解调器未连接",
+	"network.modem.saveDisconnectedBody": "设置已保存，但调制解调器尚未用这些设置连上网络。如果一直未连接，请检查 APN，然后按“保存”重试。",
 	"network.modem.scanFailed": "网络扫描失败。请重试。",
 	"network.modem.scanForNetworks": "扫描网络",
 	"network.modem.scanning": "扫描中",

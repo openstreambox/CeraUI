@@ -77,6 +77,54 @@ Coverage: `@ceraui/rpc` `modem-apply-scope.test.ts` (the decision table),
 REAL `applyModemConfig`). Frontend half:
 `apps/frontend/src/main/dialogs/ModemConfigDialog.reconnect.test.ts`.
 
+## ...and the save dials what it took down [EXISTS]
+
+The tear-down above is `nmcli conn down`, and nothing dialled afterwards: the
+save relied on NetworkManager to bring the profile back up. It does not. A
+connection taken down by a client is a requested disconnect, and
+NetworkManager blocks autoconnect for that profile until something activates
+it again. Measured on a ROCK 5B+ with a cellular modem (NetworkManager 1.52):
+after a save that changed the APN source, the device stayed `disconnected`
+with reason 39 (`Device disconnected by user or client`) for ten minutes in
+each direction (hand-set APN to automatic, automatic to hand-set), with
+`connection.autoconnect yes` on the profile and the modem registered the whole
+time. The page showed the modem as "registered", and the reply had said
+`reconnected: true`, which only ever meant "the connection was taken down".
+A second save changed nothing (unchanged, so no reconnect), and the bond
+switch for the link had left the page with the address. `nmcli conn up` from a
+shell brought data back in about 12 s.
+
+Nothing else in the backend covers this either. The redial after a drop acts
+only on profiles the preparation owns (`connection.autoconnect no` plus the
+grant), and the first-activation dial runs once per ModemManager object.
+
+`applyModemConfig` now dials the profile itself (`ModemApplyDeps.connect`,
+`nmcli -w 10 conn up`) after the writes, in two cases:
+
+- **it took the connection down**, and
+- **the profile was idle on a modem that is registered** (`not-held`, or an
+  unchanged save whose hold reads idle). This is what makes Save the retry: a
+  modem a previous dial left down comes back by saving again, with or without
+  an edit. A modem that is not registered is left alone, as is one whose save
+  restarted it for a network type.
+
+The reply reports the dial, not the intent: `reconnected: true` only once
+NetworkManager reported the activation, and `disconnected: true` when the dial
+failed or the wait ran out. NetworkManager keeps an activation going after
+`nmcli` gives up waiting, so `disconnected` means "not connected yet".
+
+The wait is 10 s because the dialog holds a save pending for 15 s. The dialog
+no longer closes on the echo of the stored settings while the reply is
+outstanding. On `disconnected` it stays open on an amber band
+(`modem-save-disconnected`) that says the settings were saved, the modem is
+not connected, and to check the APN and save again; the band goes away once
+the modem reports connected.
+
+Coverage: `tests/modem-config-reconnect-scope.test.ts` (the dial after a
+tear-down, the idle-profile dial, the cases that must not dial),
+`tests/modems-configure-dial.test.ts` (the reply through the real procedure and
+the `nmcli` argv), `ModemConfigDialog.saveDial.test.ts` (the dialog).
+
 ## Applied configuration receipts [EXISTS]
 
 `modules/modems/modem-nm-config.ts` owns the shared NM normalization used for

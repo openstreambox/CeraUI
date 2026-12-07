@@ -733,6 +733,7 @@ describe("turning Automatic APN on for a SIM the carrier table knows", () => {
 				readConnectionHold: async () => "held",
 				enforceAcrossProfiles: async () => 0,
 				disconnect: async () => true,
+				connect: async () => true,
 				setNetworkTypes: async () => true,
 			},
 		);

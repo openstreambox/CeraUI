@@ -1,0 +1,152 @@
+/*
+ * The configure procedure reports the dial that follows a save.
+ *
+ * Applying a changed APN to a connected modem takes its connection down. The
+ * save then dials the profile itself, and the reply carries what came of it:
+ * `reconnected` once NetworkManager reported the activation, `disconnected`
+ * when it did not, so the dialog never closes on a modem that is off the
+ * network without saying so.
+ */
+import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { call } from "@orpc/server";
+import * as runner from "../helpers/run.ts";
+import * as mockService from "../mocks/mock-service.ts";
+import { resetGsmAutoconfigProbe } from "../modules/modems/gsm-autoconfig.ts";
+import { resetGsmConnections } from "../modules/modems/gsm-connections.ts";
+import {
+	refreshModemIdPaths,
+	resetModemWireProducer,
+	setModemIdPathReader,
+} from "../modules/modems/modem-wire-producer.ts";
+import {
+	getModemIds,
+	removeModem,
+	setModem,
+} from "../modules/modems/modems-state.ts";
+import { resetLifecycleInterlock } from "../modules/streaming/lifecycle-admission.ts";
+import { resetRecoveryBarrier } from "../modules/streaming/recovery-barrier.ts";
+import { configureModemProcedure } from "../rpc/procedures/modems.procedure.ts";
+import { makeRpcContext } from "./helpers/bond-toggle-fixture.ts";
+
+const UUID = "00000000-0000-4000-8000-000000000a01";
+const originalJournal = process.env.CERALIVE_MODEM_MUTATION_DIR;
+let scratch: string;
+let dialAnswer: "activated" | "failed";
+const commands: string[] = [];
+
+const SAVE = {
+	device: "0",
+	network_type: "4g",
+	roaming: false,
+	network: "",
+	autoconfig: false,
+	apn: "new.example",
+	username: "",
+	password: "",
+};
+
+beforeEach(async () => {
+	scratch = await mkdtemp(join(tmpdir(), "configure-dial-"));
+	process.env.CERALIVE_MODEM_MUTATION_DIR = scratch;
+	commands.length = 0;
+	dialAnswer = "activated";
+	resetLifecycleInterlock();
+	resetRecoveryBarrier();
+	resetGsmConnections();
+	resetGsmAutoconfigProbe();
+	setModem(0, {
+		ifname: "wwan0",
+		name: "Synthetic modem",
+		model: "Synthetic",
+		sim_network: "",
+		network_type: {
+			supported: { "4g": { allowed: "4g", preferred: "none" } },
+			active: "4g",
+		},
+		config: {
+			conn: UUID,
+			autoconfig: false,
+			apn: "old.example",
+			username: "",
+			password: "",
+			roaming: false,
+			network: "",
+		},
+	});
+	setModemIdPathReader(async () => new Map([["wwan0", "synthetic-port"]]));
+	await refreshModemIdPaths();
+	spyOn(mockService, "shouldUseMocks").mockReturnValue(false);
+	spyOn(runner, "run").mockImplementation(async (binary, args) => {
+		commands.push(`${binary} ${args.join(" ")}`);
+		if (binary !== "nmcli") return "";
+		if (args.includes("up")) {
+			if (dialAnswer === "failed")
+				throw Object.assign(new Error("Connection activation failed"), {
+					code: 4,
+				});
+			return "Connection successfully activated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/7)";
+		}
+		if (args.join(" ") === "--terse --fields uuid,type,state connection show")
+			return `${UUID}:gsm:activated`;
+		if (args[4] === "--get-values")
+			return (args[5] ?? "")
+				.split(",")
+				.map((field) => (field === "GENERAL.STATE" ? "activated\n" : "\n"))
+				.join("");
+		return "";
+	});
+});
+
+afterEach(async () => {
+	mock.restore();
+	resetGsmConnections();
+	resetGsmAutoconfigProbe();
+	setModemIdPathReader(null);
+	resetModemWireProducer();
+	for (const id of getModemIds()) removeModem(id);
+	resetLifecycleInterlock();
+	resetRecoveryBarrier();
+	if (originalJournal === undefined)
+		delete process.env.CERALIVE_MODEM_MUTATION_DIR;
+	else process.env.CERALIVE_MODEM_MUTATION_DIR = originalJournal;
+	await rm(scratch, { recursive: true, force: true });
+});
+
+function nmcliVerbs(): string[] {
+	return commands
+		.filter((c) => /^nmcli (-w \d+ )?conn (up|down) /.test(c))
+		.map((c) => c.replace(UUID, "<profile>"));
+}
+
+test("a save that took the connection down dials it and reports the activation", async () => {
+	const result = await call(configureModemProcedure, SAVE, {
+		context: makeRpcContext(),
+	});
+
+	expect(result.success).toBe(true);
+	expect(nmcliVerbs()).toEqual([
+		"nmcli conn down <profile>",
+		"nmcli -w 10 conn up <profile>",
+	]);
+	expect(result.reconnected).toBe(true);
+	expect(result.disconnected).toBeUndefined();
+});
+
+test("a save whose dial failed says the modem is disconnected", async () => {
+	dialAnswer = "failed";
+
+	const result = await call(configureModemProcedure, SAVE, {
+		context: makeRpcContext(),
+	});
+
+	expect(result.success).toBe(true);
+	expect(nmcliVerbs()).toEqual([
+		"nmcli conn down <profile>",
+		"nmcli -w 10 conn up <profile>",
+	]);
+	expect(result.reconnected).toBe(false);
+	expect(result.disconnected).toBe(true);
+});

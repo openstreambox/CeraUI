@@ -46,6 +46,7 @@ import {
 } from "../../helpers/usb-serial.ts";
 import {
 	type ConnectionUUID,
+	nmConnect,
 	nmConnGetFields,
 	nmConnSetFields,
 	nmDisconnect,
@@ -397,6 +398,11 @@ export type ModemApplyDeps = {
 		config: ModemConfig,
 	) => Promise<number>;
 	readonly disconnect: (connectionUuid: ConnectionUUID) => Promise<unknown>;
+	/**
+	 * Dial the profile and wait for NetworkManager's answer: true only when it
+	 * reported the activation, false on a failure or when the wait ran out.
+	 */
+	readonly connect: (connectionUuid: ConnectionUUID) => Promise<boolean>;
 	readonly setNetworkTypes: (
 		id: number,
 		allowed: string,
@@ -495,11 +501,21 @@ export function setNetworkTypeRestartDepsForTest(
 	defaultNetworkTypeRestartDeps = deps ?? realNetworkTypeRestartDeps;
 }
 
+/**
+ * How long a save waits for its dial. The dialog treats a save as pending for
+ * 15 s (`ASYNC_OP_TTL_MS` in the frontend) and the writes before the dial take
+ * up to 3 s on a board, so the answer has to be there inside that. A dial that
+ * needs longer keeps running in NetworkManager; the save then says the modem
+ * has not connected yet, which is true at that moment.
+ */
+const SAVE_DIAL_WAIT_S = 10;
+
 export const defaultModemApplyDeps: ModemApplyDeps = {
 	writeConnection: updateModemConnection,
 	readConnectionHold: readModemConnectionHold,
 	enforceAcrossProfiles: enforceModemConfigAcrossProfiles,
 	disconnect: nmDisconnect,
+	connect: (connectionUuid) => nmConnect(connectionUuid, SAVE_DIAL_WAIT_S),
 	setNetworkTypes: mmSetNetworkTypes,
 	autoconfigSupported: resolveGsmAutoconfigSupport,
 	carrierApn: readCarrierApn,
@@ -521,7 +537,14 @@ export type ModemConfigRefusal =
 	| "write_failed";
 
 export type ModemConfigOutcome =
-	| { ok: true; reconnected: boolean; restarting?: true }
+	| {
+			ok: true;
+			/** The save dialled the modem and NetworkManager reported it up. */
+			reconnected: boolean;
+			restarting?: true;
+			/** The save dialled the modem and it is not up: the save landed, the link did not. */
+			disconnected?: true;
+	  }
 	| { ok: false; reason: ModemConfigRefusal };
 
 /**
@@ -777,6 +800,20 @@ async function applyModemConfigClaimed(
 		);
 		await deps.disconnect(connUuid);
 	}
+	// A registered modem whose profile NetworkManager is not holding is dialled
+	// by the save as well, changed or not: a profile left down by an earlier
+	// save or a failed dial has nothing else that would start it, and "save
+	// again" is the one retry the dialog can offer. The last status poll decides
+	// whether to ask at all, so a save on a connected modem still spawns nothing,
+	// and only a hold that reads idle counts: dialling a profile NetworkManager
+	// is activating would restart that activation. A modem that is not
+	// registered is left to connect in its own time, as before.
+	const dialIdle =
+		written &&
+		!decision.reactivate &&
+		modem.status?.connection === "registered" &&
+		(decision.reason === "not-held" ||
+			(await deps.readConnectionHold(connUuid)) === "idle");
 
 	// A refused radio-mode write is a FAILED save, not a footnote. This used to
 	// be swallowed on the theory that the configure-echo reported it — but the
@@ -846,6 +883,25 @@ async function applyModemConfigClaimed(
 			);
 		}
 	}
+	// `nmcli conn down` is a disconnect the user asked for as far as
+	// NetworkManager is concerned: it holds the profile back from autoconnect
+	// until something activates it again, and neither the first-activation
+	// intent (one per ModemManager object) nor the redial (profiles preparation
+	// owns) does that for a hand-set profile. Measured on a ROCK 5B+ with a
+	// cellular modem: after a save that changed the APN the modem stayed
+	// registered and disconnected for the 10 minutes it was watched. So the
+	// save that takes the bearer down also dials it, after the network type is
+	// written, and reports NetworkManager's answer. A restarting module is
+	// dialled when it is back, by the first-activation intent.
+	let dialled: boolean | undefined;
+	if (!restarting && (decision.reactivate || dialIdle)) {
+		dialled = await deps.connect(connUuid);
+		if (!dialled) {
+			logger.warn(
+				`Modem ${msg.device} did not connect after its settings were saved`,
+			);
+		}
+	}
 	delete modem.inhibit;
 
 	// Send the updated settings to the clients
@@ -857,7 +913,10 @@ async function applyModemConfigClaimed(
 	if (restarting) {
 		return { ok: true, reconnected: true, restarting: true };
 	}
-	return { ok: true, reconnected: decision.reactivate };
+	if (dialled === false) {
+		return { ok: true, reconnected: false, disconnected: true };
+	}
+	return { ok: true, reconnected: dialled === true };
 }
 
 async function handleModemScan(

@@ -1637,6 +1637,8 @@
 	"network.modem.saveRefusedTitle": "Paramètres non enregistrés",
 	"network.modem.saveUnconfirmedTitle": "Réglages non confirmés",
 	"network.modem.saveUnconfirmedBody": "Le modem a accepté ces réglages mais ne les a pas signalés à temps. Rouvrez cette fenêtre pour vérifier s'ils ont pris effet.",
+	"network.modem.saveDisconnectedTitle": "Enregistré, mais le modem n'est pas connecté",
+	"network.modem.saveDisconnectedBody": "Les réglages ont été enregistrés, mais le modem ne s'est pas encore connecté avec eux. S'il reste déconnecté, vérifiez l'APN et appuyez sur Enregistrer pour réessayer.",
 	"network.modem.scanFailed": "Échec de la recherche de réseaux. Veuillez réessayer.",
 	"network.modem.scanForNetworks": "Rechercher des réseaux",
 	"network.modem.scanning": "Scan en cours",
