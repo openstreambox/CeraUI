@@ -173,6 +173,23 @@ let observedActiveLinks: number | undefined;
 // require two timely all-up observations before returning to Healthy.
 const HEALTHY_BOND_REACQUIRE_GAP_MS = 2_000;
 let healthyBond: { at: number | null; confirmed: boolean } | undefined;
+/**
+ * How long a newly launched sender may report no active link before that
+ * report is passed on.
+ *
+ * A sender lists its links as soon as it starts and reports none of them
+ * active until one has registered with the receiver. That first zero means
+ * "not connected yet", not "lost". On a local network registration completes
+ * two of the sender's one-second housekeeping steps after launch, sometimes
+ * three, and its report reaches this process up to a second later. The bound
+ * leaves several more steps for a link that is slow to answer, and still
+ * ends: a sender that has brought no link up by then is reported as having
+ * none.
+ */
+export const SENDER_LINK_SETTLE_MS = 10_000;
+// Both describe the sender launched by the last `startLinkTelemetry`.
+let senderStartedAt: number | undefined;
+let senderHadActiveLink = false;
 // Whether the most recent watch tick delivered fresh data. False => stale/absent.
 let lastTickFresh = false;
 // CeraUI-side wall-clock ms of the last successful (non-null) read; 0 until one.
@@ -223,6 +240,28 @@ function resetCarrying(): void {
 /** Test seam: pin the carrying dwell clock (null restores the monotonic one). */
 export function setCarryingClockForTest(fn: (() => number) | null): void {
 	carryingNowFn = fn ?? monotonicNow;
+}
+
+// Monotonic: the wall clock can step while a stream starts at boot.
+let senderClockFn: () => number = monotonicNow;
+
+/** Test seam: pin the sender's settling clock (null restores the monotonic one). */
+export function setSenderSettleClockForTest(fn: (() => number) | null): void {
+	senderClockFn = fn ?? monotonicNow;
+}
+
+/**
+ * The sender's zero is not yet a verdict: it has never had a link active and
+ * is still within its settling time. Once a link has been active, a zero is
+ * a loss and is passed on at once.
+ */
+function senderLinksSettling(): boolean {
+	return (
+		observedActiveLinks === 0 &&
+		!senderHadActiveLink &&
+		senderStartedAt !== undefined &&
+		senderClockFn() - senderStartedAt < SENDER_LINK_SETTLE_MS
+	);
 }
 
 export interface StartLinkTelemetryOptions {
@@ -304,6 +343,8 @@ function ingestTelemetry(
 		recordSenderTelemetry(telemetry);
 		lastSnapshot = telemetry;
 		observedActiveLinks = activeLinks;
+		if (activeLinks !== undefined && activeLinks > 0)
+			senderHadActiveLink = true;
 		lastTickFresh = true;
 		lastReadMs = now;
 		if (activeLinks === undefined) {
@@ -372,6 +413,8 @@ export function startLinkTelemetry(
 
 	lastSnapshot = null;
 	observedActiveLinks = undefined;
+	senderStartedAt = senderClockFn();
+	senderHadActiveLink = false;
 	healthyBond = undefined;
 	lastTickFresh = false;
 	lastReadMs = 0;
@@ -570,6 +613,8 @@ export function stopLinkTelemetry(forwardOwner = false): void {
 	}
 	lastSnapshot = null;
 	observedActiveLinks = undefined;
+	senderStartedAt = undefined;
+	senderHadActiveLink = false;
 	healthyBond = undefined;
 	lastTickFresh = false;
 	lastReadMs = 0;
@@ -601,6 +646,10 @@ function snapshotStale(snapshot: Telemetry): boolean {
  *   - watching, never received a fresh snapshot   -> null (telemetry unavailable)
  *   - watching, last tick stale/absent (cached)   -> cached links, stale: true
  *   - watching, fresh snapshot                    -> live links, stale: false
+ *
+ * `active_links` is the sender's own count and is left out whenever that count
+ * is not a verdict: no control subscription, a bond still being reconfirmed
+ * after a gap, or a sender that has only just started (`SENDER_LINK_SETTLE_MS`).
  */
 export function buildLinkTelemetry(): LinkTelemetryMessage | null {
 	const mock = mockLinkTelemetryProvider?.();
@@ -637,7 +686,9 @@ export function buildLinkTelemetry(): LinkTelemetryMessage | null {
 		...(wifiProofRequired ? { wifi_proof_required: true } : {}),
 		...(stale
 			? { stale: true }
-			: observedActiveLinks === undefined || healthyBond?.confirmed === false
+			: observedActiveLinks === undefined ||
+					healthyBond?.confirmed === false ||
+					senderLinksSettling()
 				? {}
 				: { active_links: observedActiveLinks }),
 		...(stale ? {} : { not_carrying_ifaces: carrying.notCarryingIfaces(now) }),
