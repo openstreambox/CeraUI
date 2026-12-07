@@ -2,7 +2,14 @@
 
 **Status:** `[PARTIAL]`. The backend, the RPC procedures and their unit tests
 exist. There is no settings form yet. The image carrier is a separate change in
-the image repository. Nothing here has run on a board.
+the image repository.
+
+Run once on a device (Rock 5B+) together with that carrier and a Wi-Fi client
+on the hotspot: the two RPC procedures took the state through `waiting`,
+`active`, a protocol switched off and on, the hotspot stopped and started, an
+emptied list, a reboot and a changed hotspot address, and the client's publish
+to the saved URL reached the encoder. A log export and a support bundle taken
+while the journal held the saved path carried the mask and not the path.
 
 ## What it is for
 
@@ -129,6 +136,11 @@ anything also ends in `failed`, never in the state an earlier pass reached.
   not covered.
 - IPv4 literals only.
 - SRT stream ids other than `publish:<path>` are not translated.
+- A publish to a saved URL reaches the encoder's input about 300 ms later
+  than a direct publish to the device's own URL does, because the gateway
+  copies it into that input path (measured on a Rock 5B+ over RTMP; the image
+  repository's `docs/ingest-alias.md` has the figures). The first such publish
+  after a boot takes about 3 s to start arriving instead of half a second.
 - One input: a saved-URL publish and a direct publish compete for the same
   slot, and the newer publisher takes it, as with two direct publishers.
 - A publish to a saved path, over RTMP or SRT, is relayed as MPEG-TS, so it
