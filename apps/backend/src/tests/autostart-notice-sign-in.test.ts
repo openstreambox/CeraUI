@@ -24,7 +24,10 @@ import {
 	AUTOSTART_FAILED_NOTICE,
 	clearAutostartFailureNotice,
 } from "../modules/streaming/streamloop/autostart-failed-notice.ts";
-import { setSshStatusDepsForTest } from "../modules/system/ssh.ts";
+import {
+	resetMockSshState,
+	setSshStatusDepsForTest,
+} from "../modules/system/ssh.ts";
 import {
 	notificationBroadcast,
 	notificationExists,
@@ -35,6 +38,7 @@ import { initSocketData } from "../rpc/context.ts";
 import { issueKioskSessionToken } from "../rpc/procedures/auth.procedure.ts";
 import { getPasswordHash, setPasswordHash } from "../rpc/state/password.ts";
 import type { SocketData } from "../rpc/types.ts";
+import { authTokenDirectory } from "./helpers/auth-token-directory.ts";
 
 type Frame = Record<string, unknown> & { id?: string };
 type NotificationFrame = {
@@ -48,6 +52,7 @@ const SSH_USER = "fixture";
 let server: Server<SocketData>;
 let savedHash: string | undefined;
 let savedSshUser: string | undefined;
+let tokenStore: Disposable;
 type Page = Awaited<ReturnType<typeof connect>>;
 const pages = new Set<Page>();
 
@@ -153,6 +158,8 @@ const raise = () =>
 	);
 
 beforeAll(() => {
+	// A sign-out writes the remembered sign-ins: not into the checkout.
+	tokenStore = authTokenDirectory();
 	savedHash = getPasswordHash();
 	// The status snapshot reads the SSH state. It rejects on a malformed
 	// setup.ssh_user a sibling test file may have left in the shared setup
@@ -180,6 +187,9 @@ afterAll(async () => {
 	setPasswordHash(savedHash);
 	setup.ssh_user = savedSshUser;
 	setSshStatusDepsForTest({});
+	// The status read with them is cached: a later file reads its own.
+	resetMockSshState();
+	tokenStore[Symbol.dispose]();
 });
 
 beforeEach(() => {
