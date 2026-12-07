@@ -47,6 +47,18 @@ async function fixture(version: string) {
 	const b = board(version, { bootedVersion: V2, bootId: FALLBACK_BOOT });
 	const deps = fakeDeps({
 		...b.deps,
+		// board() starts from the production defaults, so spreading it puts the
+		// real checks back over fakeDeps' stand-ins. A tick that reaches idle
+		// would then run the host's own `apt-get update` and ask its package
+		// mirrors and network.
+		runPackageCheck: async () => null,
+		checkOsManifest: async () => ({
+			available: false,
+			rateLimited: false,
+			failed: false,
+			reason: "",
+		}),
+		onlyMeteredCandidateExists: async () => false,
 		persist: saveOrchestratorState,
 		readPersistedState: loadOrchestratorState,
 		quarantine,
