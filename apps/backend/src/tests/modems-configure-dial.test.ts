@@ -48,6 +48,8 @@ let dialAnswer: "activated" | "failed";
 let profileState: string;
 /** What the profile reads once an Up was sent; unset: the Up's own result. */
 let stateAfterUp: string | undefined;
+/** What ModemManager answers for the modem's state; unset: no answer. */
+let modemState: string | undefined;
 const commands: string[] = [];
 
 const SAVE = {
@@ -68,6 +70,7 @@ beforeEach(async () => {
 	dialAnswer = "activated";
 	profileState = "activated";
 	stateAfterUp = undefined;
+	modemState = undefined;
 	setModemReadyActivationDepsForTest(null);
 	resetLifecycleInterlock();
 	resetRecoveryBarrier();
@@ -97,6 +100,10 @@ beforeEach(async () => {
 	spyOn(mockService, "shouldUseMocks").mockReturnValue(false);
 	spyOn(runner, "run").mockImplementation(async (binary, args) => {
 		commands.push(`${binary} ${args.join(" ")}`);
+		if (args.join(" ") === "-K -m 0") {
+			if (modemState === undefined) throw new Error("no answer");
+			return `modem.generic.state : ${modemState}\n`;
+		}
 		if (binary !== "nmcli") return "";
 		if (args.includes("down")) {
 			profileState = "";
@@ -215,17 +222,67 @@ test("an Up that succeeded is not the answer when the connection is gone again",
 	expect(result.disconnected).toBe(true);
 });
 
-test("a save with nothing to apply waits for the dial NetworkManager is running", async () => {
-	// The last poll saw the modem registered and NetworkManager is activating
-	// the profile: no Down, no Up, and the reply still says what came of it.
+/** What the status poll last read for the modem; the save must not go by it. */
+function seedRow(connection: string): void {
 	const modem = getModem(0);
 	if (!modem) throw new Error("fixture modem is missing");
-	modem.status = {
-		connection: "registered",
-		network_type: "4g",
-		signal: 60,
-		roaming: false,
-	};
+	modem.status = { connection, network_type: "4g", signal: 60, roaming: false };
+}
+
+const UNCHANGED = { ...SAVE, apn: "old.example" };
+
+test("a save on a modem that dropped since the last poll dials it", async () => {
+	// The row still shows the connection. NetworkManager has the profile idle
+	// and ModemManager has the modem registered, and those two are asked.
+	seedRow("connected");
+	profileState = "";
+	modemState = "registered";
+
+	const result = await call(configureModemProcedure, UNCHANGED, {
+		context: makeRpcContext(),
+	});
+
+	expect(commands.filter((c) => c.endsWith(" -K -m 0"))).toHaveLength(1);
+	expect(nmcliVerbs()).toEqual(["nmcli -w 10 conn up <profile>"]);
+	expect(result.reconnected).toBe(true);
+	expect(result.disconnected).toBeUndefined();
+});
+
+test("an idle profile is not dialled on a modem that is not registered now", async () => {
+	seedRow("registered");
+	profileState = "";
+
+	for (const state of ["searching", "enabled", "connected", undefined]) {
+		modemState = state;
+		commands.length = 0;
+		const result = await call(configureModemProcedure, UNCHANGED, {
+			context: makeRpcContext(),
+		});
+
+		expect(nmcliVerbs()).toEqual([]);
+		expect(result.reconnected).toBe(false);
+		expect(result.disconnected).toBeUndefined();
+	}
+});
+
+test("an unchanged save on a connected modem asks NetworkManager once and nothing else", async () => {
+	seedRow("connected");
+	modemState = "connected";
+
+	const result = await call(configureModemProcedure, UNCHANGED, {
+		context: makeRpcContext(),
+	});
+
+	expect(commands.filter((c) => c.includes("GENERAL.STATE"))).toHaveLength(1);
+	expect(commands.filter((c) => c.endsWith(" -K -m 0"))).toEqual([]);
+	expect(nmcliVerbs()).toEqual([]);
+	expect(result.reconnected).toBe(false);
+});
+
+test("a save with nothing to apply waits for the dial NetworkManager is running", async () => {
+	// NetworkManager is activating the profile: no Down, no Up, and the reply
+	// still says what came of it. The row is one poll behind and plays no part.
+	seedRow("connected");
 	let reads = 0;
 	const states = ["activating", "activated"];
 	const run = runner.run as unknown as {
@@ -240,11 +297,9 @@ test("a save with nothing to apply waits for the dial NetworkManager is running"
 		return inner(binary, args, ...rest);
 	});
 
-	const result = await call(
-		configureModemProcedure,
-		{ ...SAVE, apn: "old.example" },
-		{ context: makeRpcContext() },
-	);
+	const result = await call(configureModemProcedure, UNCHANGED, {
+		context: makeRpcContext(),
+	});
 
 	expect(nmcliVerbs()).toEqual([]);
 	expect(reads).toBe(2);

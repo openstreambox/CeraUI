@@ -34,12 +34,19 @@ export const SAVE_DIAL_WAIT_S = 10;
 
 const READ_EVERY_MS = 500;
 
+/** A read gets the time left of the wait, and never less than this. */
+const READ_AT_LEAST_MS = 1000;
+
 /** `changing` covers both `activating` and `deactivating`. */
 export type ProfileActivation = "up" | "changing" | "idle" | "unknown";
 
 export interface SaveDialDeps {
 	readonly up: (uuid: ConnectionUUID, waitS: number) => Promise<boolean>;
-	readonly read: (uuid: ConnectionUUID) => Promise<ProfileActivation>;
+	/** `unknown` when the state is not there within `withinMs`. */
+	readonly read: (
+		uuid: ConnectionUUID,
+		withinMs: number,
+	) => Promise<ProfileActivation>;
 	readonly sleep: (ms: number) => Promise<void>;
 	readonly now: () => number;
 }
@@ -61,9 +68,32 @@ async function readProfileActivation(
 	return state === "" || state === "deactivated" ? "idle" : "changing";
 }
 
+/**
+ * One read of the state, cut off after `withinMs`. `nmcli` has its own, much
+ * longer wait for a NetworkManager that does not answer, and the save's reply
+ * must not hang on it: a state that is not there in time is `unknown`.
+ */
+export async function readProfileActivationWithin(
+	uuid: ConnectionUUID,
+	withinMs: number,
+	read: (
+		uuid: ConnectionUUID,
+	) => Promise<ProfileActivation> = readProfileActivation,
+): Promise<ProfileActivation> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const late = new Promise<ProfileActivation>((resolve) => {
+		timer = setTimeout(() => resolve("unknown"), withinMs);
+	});
+	try {
+		return await Promise.race([read(uuid), late]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
 const defaultDeps: SaveDialDeps = {
 	up: (uuid, waitS) => nmConnect(uuid, waitS),
-	read: readProfileActivation,
+	read: readProfileActivationWithin,
 	sleep: (ms) => Bun.sleep(ms),
 	now: () => performance.now(),
 };
@@ -75,7 +105,8 @@ const defaultDeps: SaveDialDeps = {
  * a profile that may autoconnect, and between two attempts the profile reads
  * idle. Two idle reads in a row are taken as the end of it.
  *
- * `undefined` means the state could not be read, so nothing is known.
+ * `undefined` means the state could not be read, or not in time, so nothing
+ * is known.
  */
 async function settle(
 	uuid: ConnectionUUID,
@@ -84,7 +115,10 @@ async function settle(
 ): Promise<boolean | undefined> {
 	let idleBefore = false;
 	for (;;) {
-		const state = await deps.read(uuid);
+		const state = await deps.read(
+			uuid,
+			Math.max(deadlineAt - deps.now(), READ_AT_LEAST_MS),
+		);
 		if (state === "up") return true;
 		if (state === "unknown") return undefined;
 		if (deps.now() >= deadlineAt) return false;
