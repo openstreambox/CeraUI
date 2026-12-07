@@ -364,6 +364,20 @@ a full window even with the setting off:
   guessed input; the persistent `connection_restart_failed` notice
   offers the same `keep-reconnecting` command. The header chip says "Couldn't
   reconnect".
+- A window that began with a Start, with no stream before it (`first_start:
+  true` on the status: a Start made before the camera sends to the network
+  input, from the page or at boot), reconnects nothing, and no viewer waits. The
+  same band, countdown and "Keep trying" then say "Waiting for video · 1:24
+  left" and "The stream starts as soon as video arrives on the RTMP input."
+  ("Starting the stream" and a link when the status names no input). The header
+  chip and the HUD say "Waiting for video" ("Starting"), after the window ran
+  out "Couldn't start", and the band "No video arrived on the RTMP input." with
+  what starts the stream now. The device sends this status before
+  `connection_restarting`, so the page does not say "Reconnecting" first, and
+  it announces the stream that then starts as "Stream started.", not "Stream
+  reconnected.". Coverage: `src/main/live/ReconnectBanner.test.ts`,
+  `src/tests/hud-connection-restart.test.ts`,
+  `src/main/LiveView.connection-restart.test.ts`.
 - Stop stays in `live-bar` in both states and always wins: the device drops the
   window at once, and only then does the session summary open. Either field
   (`connection_restarting` or a non-null `stream_reconnect`) holds the session,
