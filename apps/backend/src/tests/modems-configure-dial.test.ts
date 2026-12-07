@@ -3,9 +3,10 @@
  *
  * Applying a changed APN to a connected modem takes its connection down. The
  * save then dials the profile itself, and the reply carries what came of it:
- * `reconnected` once NetworkManager reported the activation, `disconnected`
- * when it did not, so the dialog never closes on a modem that is off the
- * network without saying so.
+ * `reconnected` once NetworkManager shows the profile activated, `disconnected`
+ * when it does not, so the dialog never closes on a modem that is off the
+ * network without saying so. What counts is the profile's state after the
+ * dial, not the exit code of `nmcli conn up`.
  */
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -16,6 +17,7 @@ import * as runner from "../helpers/run.ts";
 import * as mockService from "../mocks/mock-service.ts";
 import { resetGsmAutoconfigProbe } from "../modules/modems/gsm-autoconfig.ts";
 import { resetGsmConnections } from "../modules/modems/gsm-connections.ts";
+import * as activation from "../modules/modems/modem-ready-activation.ts";
 import {
 	lastModemDialAt,
 	modemDialClock,
@@ -27,6 +29,7 @@ import {
 	setModemIdPathReader,
 } from "../modules/modems/modem-wire-producer.ts";
 import {
+	getModem,
 	getModemIds,
 	removeModem,
 	setModem,
@@ -41,6 +44,10 @@ const UUID = "00000000-0000-4000-8000-000000000a01";
 const originalJournal = process.env.CERALIVE_MODEM_MUTATION_DIR;
 let scratch: string;
 let dialAnswer: "activated" | "failed";
+/** `GENERAL.STATE` of the profile: empty while NetworkManager is not holding it. */
+let profileState: string;
+/** What the profile reads once an Up was sent; unset: the Up's own result. */
+let stateAfterUp: string | undefined;
 const commands: string[] = [];
 
 const SAVE = {
@@ -59,6 +66,8 @@ beforeEach(async () => {
 	process.env.CERALIVE_MODEM_MUTATION_DIR = scratch;
 	commands.length = 0;
 	dialAnswer = "activated";
+	profileState = "activated";
+	stateAfterUp = undefined;
 	setModemReadyActivationDepsForTest(null);
 	resetLifecycleInterlock();
 	resetRecoveryBarrier();
@@ -89,7 +98,13 @@ beforeEach(async () => {
 	spyOn(runner, "run").mockImplementation(async (binary, args) => {
 		commands.push(`${binary} ${args.join(" ")}`);
 		if (binary !== "nmcli") return "";
+		if (args.includes("down")) {
+			profileState = "";
+			return "";
+		}
 		if (args.includes("up")) {
+			profileState =
+				stateAfterUp ?? (dialAnswer === "failed" ? "" : "activated");
 			if (dialAnswer === "failed")
 				throw Object.assign(new Error("Connection activation failed"), {
 					code: 4,
@@ -101,7 +116,9 @@ beforeEach(async () => {
 		if (args[4] === "--get-values")
 			return (args[5] ?? "")
 				.split(",")
-				.map((field) => (field === "GENERAL.STATE" ? "activated\n" : "\n"))
+				.map((field) =>
+					field === "GENERAL.STATE" ? `${profileState}\n` : "\n",
+				)
 				.join("");
 		return "";
 	});
@@ -171,4 +188,87 @@ test("the save's dial is on the clock the redial spaces itself by", async () => 
 	await call(configureModemProcedure, SAVE, { context: makeRpcContext() });
 
 	expect(lastModemDialAt(key)).toBeGreaterThanOrEqual(before);
+});
+
+test("an Up that failed is not the answer when the profile came up anyway", async () => {
+	// NetworkManager dials a changed profile by itself. An Up sent in that
+	// moment can be refused while that dial brings the profile up.
+	dialAnswer = "failed";
+	stateAfterUp = "activated";
+
+	const result = await call(configureModemProcedure, SAVE, {
+		context: makeRpcContext(),
+	});
+
+	expect(result.reconnected).toBe(true);
+	expect(result.disconnected).toBeUndefined();
+});
+
+test("an Up that succeeded is not the answer when the connection is gone again", async () => {
+	stateAfterUp = "";
+
+	const result = await call(configureModemProcedure, SAVE, {
+		context: makeRpcContext(),
+	});
+
+	expect(result.reconnected).toBe(false);
+	expect(result.disconnected).toBe(true);
+});
+
+test("a save with nothing to apply waits for the dial NetworkManager is running", async () => {
+	// The last poll saw the modem registered and NetworkManager is activating
+	// the profile: no Down, no Up, and the reply still says what came of it.
+	const modem = getModem(0);
+	if (!modem) throw new Error("fixture modem is missing");
+	modem.status = {
+		connection: "registered",
+		network_type: "4g",
+		signal: 60,
+		roaming: false,
+	};
+	let reads = 0;
+	const states = ["activating", "activated"];
+	const run = runner.run as unknown as {
+		getMockImplementation: () => typeof runner.run;
+	};
+	const inner = run.getMockImplementation();
+	spyOn(runner, "run").mockImplementation(async (binary, args, ...rest) => {
+		if (binary === "nmcli" && args.includes("GENERAL.STATE")) {
+			profileState = states[Math.min(reads, states.length - 1)] ?? "";
+			reads += 1;
+		}
+		return inner(binary, args, ...rest);
+	});
+
+	const result = await call(
+		configureModemProcedure,
+		{ ...SAVE, apn: "old.example" },
+		{ context: makeRpcContext() },
+	);
+
+	expect(nmcliVerbs()).toEqual([]);
+	expect(reads).toBe(2);
+	expect(result.reconnected).toBe(true);
+	expect(result.disconnected).toBeUndefined();
+});
+
+test("only a dial that ended connected is marked as one on the dial clock", async () => {
+	// A dial left unmarked counts as failed: the next registration of that
+	// modem would then wait five minutes for its first dial, not 30 s.
+	const key = modemStableKeyForId(0);
+	if (key === undefined) throw new Error("fixture modem has no stable key");
+	const marked = spyOn(activation, "noteModemDialConnected");
+
+	dialAnswer = "failed";
+	await call(configureModemProcedure, SAVE, { context: makeRpcContext() });
+	expect(marked).not.toHaveBeenCalled();
+
+	dialAnswer = "activated";
+	profileState = "activated";
+	await call(
+		configureModemProcedure,
+		{ ...SAVE, apn: "third.example" },
+		{ context: makeRpcContext() },
+	);
+	expect(marked).toHaveBeenCalledWith(key);
 });
