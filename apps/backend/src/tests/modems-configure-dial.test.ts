@@ -23,6 +23,7 @@ import {
 	modemDialClock,
 	setModemReadyActivationDepsForTest,
 } from "../modules/modems/modem-ready-activation.ts";
+import * as registration from "../modules/modems/modem-registration.ts";
 import {
 	refreshModemIdPaths,
 	resetModemWireProducer,
@@ -37,6 +38,7 @@ import {
 import { modemStableKeyForId } from "../modules/modems/mutation-identity.ts";
 import { resetLifecycleInterlock } from "../modules/streaming/lifecycle-admission.ts";
 import { resetRecoveryBarrier } from "../modules/streaming/recovery-barrier.ts";
+import * as websocket from "../modules/ui/websocket-server.ts";
 import { configureModemProcedure } from "../rpc/procedures/modems.procedure.ts";
 import { makeRpcContext } from "./helpers/bond-toggle-fixture.ts";
 
@@ -246,6 +248,110 @@ test("a save on a modem that dropped since the last poll dials it", async () => 
 	expect(nmcliVerbs()).toEqual(["nmcli -w 10 conn up <profile>"]);
 	expect(result.reconnected).toBe(true);
 	expect(result.disconnected).toBeUndefined();
+});
+
+/** Every `status` frame the save sent, oldest first. */
+function statusFrames(): unknown[] {
+	const frames: unknown[] = [];
+	spyOn(websocket, "broadcastMsg").mockImplementation((type, data) => {
+		if (type === "status") frames.push(data);
+	});
+	return frames;
+}
+
+const modemReads = (from = 0): string[] =>
+	commands.slice(from).filter((c) => c.endsWith(" -K -m 0"));
+
+test("after a dial that failed the row says what the modem is doing now", async () => {
+	// The row is from the last poll and shows the connection this save took
+	// down. Sent again as it is, the page never sees the modem go down, and a
+	// modem that connects before the next poll is never seen down at all.
+	seedRow("connected");
+	dialAnswer = "failed";
+	modemState = "registered";
+	const frames = statusFrames();
+
+	const result = await call(configureModemProcedure, SAVE, {
+		context: makeRpcContext(),
+	});
+
+	expect(result.disconnected).toBe(true);
+	// One read of the modem, after the dial.
+	expect(modemReads()).toHaveLength(1);
+	expect(
+		modemReads(commands.findIndex((c) => / conn up /.test(c))),
+	).toHaveLength(1);
+	expect(getModem(0)?.status?.connection).toBe("registered");
+	// It went out before the answer.
+	expect(frames.at(-1)).toMatchObject({
+		modems: { 0: { status: { connection: "registered" } } },
+	});
+	// The answer still names what was saved, not what that read found: here
+	// the read carries no network type at all.
+	expect(result.applied?.network_type).toBe("4g");
+});
+
+test("a row that cannot be read after a failed dial leaves the answer as it is", async () => {
+	seedRow("connected");
+	dialAnswer = "failed";
+	const read = spyOn(registration, "refreshModemStatus").mockRejectedValue(
+		new Error("no answer"),
+	);
+
+	const result = await call(configureModemProcedure, SAVE, {
+		context: makeRpcContext(),
+	});
+
+	expect(result.success).toBe(true);
+	expect(result.disconnected).toBe(true);
+	expect(getModem(0)?.status?.connection).toBe("connected");
+	// The answer waits for this read, so it is given 3 s and not a poll's 10.
+	expect(read).toHaveBeenCalledWith(0, {
+		timeoutMs: 3000,
+		failureCounts: false,
+	});
+});
+
+test("a row read that fails after a failed dial is not a failed status read", async () => {
+	// Two failed status reads in a row put "not responding" on the row, which
+	// switches the modem's Configure control off. The read after a failed dial
+	// gets 3 s where a poll's gets 10, so it is left out of that count.
+	seedRow("connected");
+	dialAnswer = "failed";
+	try {
+		await call(configureModemProcedure, SAVE, { context: makeRpcContext() });
+		expect(commands.filter((c) => c.endsWith(" -K -m 0"))).not.toEqual([]);
+
+		// One poll that gets no answer is the first failed read, not the second.
+		await registration.refreshModemStatus(0);
+		expect(getModem(0)?.not_responding).not.toBe(true);
+		// Two polls still are two.
+		await registration.refreshModemStatus(0);
+		expect(getModem(0)?.not_responding).toBe(true);
+
+		// The read after a failed dial clears the label when it answers.
+		modemState = "registered";
+		await call(
+			configureModemProcedure,
+			{ ...SAVE, apn: "third.example" },
+			{ context: makeRpcContext() },
+		);
+		expect(getModem(0)?.not_responding).toBe(false);
+	} finally {
+		registration.forgetModemStatusReads(0);
+	}
+});
+
+test("a dial that connected reads no row", async () => {
+	seedRow("connected");
+	modemState = "connected";
+
+	const result = await call(configureModemProcedure, SAVE, {
+		context: makeRpcContext(),
+	});
+
+	expect(result.reconnected).toBe(true);
+	expect(modemReads()).toEqual([]);
 });
 
 test("an idle profile is not dialled on a modem that is not registered now", async () => {
