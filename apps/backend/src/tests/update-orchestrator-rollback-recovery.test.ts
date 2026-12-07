@@ -51,21 +51,14 @@ async function fixture() {
 	});
 	let packageChecks = 0;
 	const deps = fakeDeps({
-		...b.deps,
-		// board() starts from the production defaults, so spreading it puts the
-		// real checks back over fakeDeps' stand-ins. Check would then run the
-		// host's own `apt-get update` and ask its package mirrors and network.
+		// Only what the board sets itself: `b.deps` also carries the production
+		// defaults, which would replace fakeDeps' stand-ins, and Check would
+		// run the host's own `apt-get update` behind its mirror probes.
+		...b.overrides,
 		runPackageCheck: async () => {
 			packageChecks++;
 			return null;
 		},
-		checkOsManifest: async () => ({
-			available: false,
-			rateLimited: false,
-			failed: false,
-			reason: "",
-		}),
-		onlyMeteredCandidateExists: async () => false,
 		persist: saveOrchestratorState,
 		readPersistedState: loadOrchestratorState,
 		quarantine,
