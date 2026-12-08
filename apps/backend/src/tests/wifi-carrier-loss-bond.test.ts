@@ -856,11 +856,8 @@ describe("the carrier rule at publication", () => {
 		).toEqual(["eth0"]);
 	});
 
-	test("a spare that just rejoined counts once its row has been listed for a second", async () => {
-		// The sender applies a reload within a second, so no report can vouch
-		// for a younger row, and nothing is gained by waiting longer than that.
-		expect(SURVIVOR_ROW_AGE_MS).toBe(1_000);
-		expect(SURVIVOR_ROW_AGE_MS).toBe(REPORT_AFTER_LISTING_MS);
+	test("a spare that just rejoined counts once its row has been listed for 2.5 s", async () => {
+		expect(SURVIVOR_ROW_AGE_MS).toBe(2_500);
 		const rejoined = async (age: number) => {
 			let written: readonly BondEntry[] = [];
 			resetBondRowAgesForTest();
@@ -901,7 +898,7 @@ describe("the carrier rule at publication", () => {
 	test("a report from before the sender applied the listing does not vouch for the row", async () => {
 		expect(REPORT_AFTER_LISTING_MS).toBe(1_000);
 		// wlan1 left the list and came back under the same address at 10 s. Its
-		// row is old enough at 12.4 s; what differs is when the last report came.
+		// row is old enough at 12.5 s; what differs is when the last report came.
 		const relisted = async (receivedAfterListing: number) => {
 			let written: readonly BondEntry[] = [];
 			resetBondRowAgesForTest();
@@ -931,7 +928,7 @@ describe("the carrier rule at publication", () => {
 							[linkOf(RADIO), linkOf(SPARE)],
 							10_000 + receivedAfterListing,
 						),
-					now: () => 12_400,
+					now: () => 10_000 + SURVIVOR_ROW_AGE_MS,
 				},
 				"refresh",
 				{ carrierRule: true },
@@ -1109,12 +1106,9 @@ describe("the carrier rule at publication", () => {
 					?.links.find((link) => link.ifname === "wlan1")?.missing;
 			};
 			expect(await missing(null)).toBe("no-sender-report");
-			expect(
-				await missing(
-					reportOf([linkOf(SPARE)], 0),
-					SENDER_LINK_REPORT_FRESH_MS + 1,
-				),
-			).toBe("stale-sender-report");
+			expect(await missing(reportOf([linkOf(SPARE)], 0), AT + 1)).toBe(
+				"stale-sender-report",
+			);
 			expect(await missing(reportOf([linkOf(RADIO)]))).toBe(
 				"not-in-sender-report",
 			);
@@ -1138,19 +1132,21 @@ describe("the carrier rule at publication", () => {
 		}
 	});
 
-	test("one log line names the backup and its row age when a radio leaves", async () => {
+	test("one log line names the backup and its row age when the rule lets a radio go", async () => {
 		const info = spyOn(logger, "info").mockImplementation(() => logger);
-		const LEFT = "Wi-Fi links without carrier left out: backup link registered";
-		const left = () =>
+		const LEAVING =
+			"Wi-Fi links without carrier to be left out: backup link registered";
+		const leaving = () =>
 			(info.mock.calls as unknown as [string, unknown][])
-				.filter(([message]) => message === LEFT)
+				.filter(([message]) => message === LEAVING)
 				.map(([, fields]) => fields);
-		// wlan0 lost its AP. Every other row has been listed since 0 except
-		// wlan1, which came back at 10 s.
+		// The marked radios lost their AP. Every other row has been listed since
+		// 0 except wlan1, which came back at 10 s.
 		const pulled = async (
 			collected: BondEntry[],
-			now = 11_400,
-			reportAt = 11_200,
+			now = 12_900,
+			reportAt = 12_700,
+			marked: readonly string[] = ["wlan0"],
 		) => {
 			let written: readonly BondEntry[] = [];
 			info.mockClear();
@@ -1170,8 +1166,8 @@ describe("the carrier rule at publication", () => {
 						written = rows;
 						return { ok: true, changed: true } as unknown as BindMapPublication;
 					},
-					carrierLost: (ifname) => ifname === "wlan0",
-					carrierDown: (ifname) => ifname === "wlan0",
+					carrierLost: (ifname) => marked.includes(ifname),
+					carrierDown: (ifname) => marked.includes(ifname),
 					carrierUp: () => true,
 					writerSettled: () => true,
 					senderLinks: () =>
@@ -1187,16 +1183,16 @@ describe("the carrier rule at publication", () => {
 			return written.map((e) => e.iface);
 		};
 		try {
-			// A backup listed for 1.4 s, in a report from 1.2 s after its listing.
+			// A backup listed for 2.9 s, in a report from 2.7 s after its listing.
 			expect(await pulled([RADIO, SPARE])).toEqual(["wlan1"]);
-			expect(left()).toEqual([
+			expect(leaving()).toEqual([
 				{
 					ifname: "wlan0",
 					backup: "wlan1",
-					row_age_ms: 1_400,
+					row_age_ms: 2_900,
 					report_age_ms: 200,
 					ifnames: ["wlan0"],
-					backups: [{ ifname: "wlan1", family: 4, row_age_ms: 1_400 }],
+					backups: [{ ifname: "wlan1", family: 4, row_age_ms: 2_900 }],
 				},
 			]);
 			// Of several backups the one listed longest is named. The IPv6
@@ -1208,40 +1204,76 @@ describe("the carrier rule at publication", () => {
 				"eth0",
 				"eth1",
 			]);
-			expect(left()).toEqual([
+			expect(leaving()).toEqual([
 				{
 					ifname: "wlan0",
 					backup: "eth0",
-					row_age_ms: 11_400,
+					row_age_ms: 12_900,
 					report_age_ms: 200,
 					ifnames: ["wlan0"],
 					backups: [
-						{ ifname: "wlan1", family: 4, row_age_ms: 1_400 },
-						{ ifname: "eth0", family: 4, row_age_ms: 11_400 },
+						{ ifname: "wlan1", family: 4, row_age_ms: 2_900 },
+						{ ifname: "eth0", family: 4, row_age_ms: 12_900 },
 					],
 				},
 			]);
-			// A link that does not count yet (listed for 0.9 s) is not named.
-			expect(await pulled([RADIO, SPARE, eth], 10_900, 10_800)).toEqual([
+			// Two radios of different families go in one decision: the line's own
+			// fields are about the first and its family, the lists hold both.
+			const radio6 = entry("wlan2", undefined, "2001:db8::2");
+			expect(
+				await pulled([RADIO, radio6, SPARE, eth6], 12_900, 12_700, [
+					"wlan0",
+					"wlan2",
+				]),
+			).toEqual(["wlan1", "eth1"]);
+			expect(leaving()).toEqual([
+				{
+					ifname: "wlan0",
+					backup: "wlan1",
+					row_age_ms: 2_900,
+					report_age_ms: 200,
+					ifnames: ["wlan0", "wlan2"],
+					backups: [
+						{ ifname: "wlan1", family: 4, row_age_ms: 2_900 },
+						{ ifname: "eth1", family: 6, row_age_ms: 12_900 },
+					],
+				},
+			]);
+			// With no backup for IPv6 only the IPv4 radio goes, and each line
+			// names its own radio.
+			expect(
+				await pulled([RADIO, radio6, SPARE], 12_900, 12_700, [
+					"wlan0",
+					"wlan2",
+				]),
+			).toEqual(["wlan2", "wlan1"]);
+			expect(leaving()).toMatchObject([
+				{ ifname: "wlan0", backup: "wlan1", ifnames: ["wlan0"] },
+			]);
+			expect(
+				lines(info).filter(([message]) => message.includes("kept")),
+			).toMatchObject([[expect.any(String), { ifname: "wlan2" }]]);
+			// A link that does not count yet (listed for 2.4 s) is not named.
+			expect(await pulled([RADIO, SPARE, eth], 12_400, 12_300)).toEqual([
 				"wlan1",
 				"eth0",
 			]);
-			expect(left()).toEqual([
+			expect(leaving()).toEqual([
 				{
 					ifname: "wlan0",
 					backup: "eth0",
-					row_age_ms: 10_900,
+					row_age_ms: 12_400,
 					report_age_ms: 100,
 					ifnames: ["wlan0"],
-					backups: [{ ifname: "eth0", family: 4, row_age_ms: 10_900 }],
+					backups: [{ ifname: "eth0", family: 4, row_age_ms: 12_400 }],
 				},
 			]);
 			// A kept radio writes the other line only.
-			expect(await pulled([RADIO, SPARE], 10_900, 10_800)).toEqual([
+			expect(await pulled([RADIO, SPARE], 12_400, 12_300)).toEqual([
 				"wlan0",
 				"wlan1",
 			]);
-			expect(left()).toEqual([]);
+			expect(leaving()).toEqual([]);
 		} finally {
 			info.mockRestore();
 		}
@@ -1360,15 +1392,13 @@ describe("the carrier rule at publication", () => {
 				...over,
 			});
 		const early = REPORT_AFTER_LISTING_MS - 1;
-		// From here a report received at `early` is as old as a fresh one may be.
-		const late = SENDER_LINK_REPORT_FRESH_MS + early;
 		expect(await named({})).toBe("list-write-pending");
 		expect(await named({ settled: true })).toBe("translator-row");
 		expect(await named({ translator: false })).toBe("carrier-lost");
 		expect(await named({ lost: false })).toBe("carrier-down");
 		expect(await named({ down: false })).toBe("carrier-down");
 		expect(await named({ unplugged: false })).toBe("row-age");
-		expect(await named({ now: late })).toBe("no-sender-report");
+		expect(await named({ now: AT + early })).toBe("no-sender-report");
 		expect(await named({ report: reportOf([usb({})], early - 1) })).toBe(
 			"stale-sender-report",
 		);

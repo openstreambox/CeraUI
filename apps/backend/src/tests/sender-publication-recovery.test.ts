@@ -1334,7 +1334,14 @@ describe("bond row ages for the carrier rule", () => {
 	const ages = () =>
 		THREE.map((row) => `${row.iface} ${heldSince(row.iface, row.ip)}`);
 
-	test("a write refused before its rename, with every netdev as it was, keeps every row's age", async () => {
+	// A condition of the caller's own that ended during the write (a roaming
+	// move's hold): the check fails, the netdevs are the same.
+	const ended = Object.assign(() => false, {
+		rows: () => false,
+		netdevs: () => true,
+	});
+
+	test("a write refused before its rename, with every netdev as it was, keeps the age of every row it carried", async () => {
 		resetBondRowAgesForTest();
 		let now = 0;
 		setBondRowClockForTest(() => now);
@@ -1342,17 +1349,8 @@ describe("bond row ages for the carrier rule", () => {
 		await publishSrtlaBond(THREE, fs.deps, notStreaming);
 		const before = fs.files.get(IPS);
 		now = 5_000;
-		// A list without wlan0 whose own condition ended during the write (a
-		// roaming move's hold): the check fails, the netdevs are the same.
-		const ended = Object.assign(() => false, {
-			rows: () => false,
-			netdevs: () => true,
-		});
 		await expect(
-			publishSrtlaBond(THREE.slice(1), fs.deps, {
-				...notStreaming,
-				current: ended,
-			}),
+			publishSrtlaBond(THREE, fs.deps, { ...notStreaming, current: ended }),
 		).rejects.toBeInstanceOf(InterfaceReplacedError);
 		// The sender still reads the three rows it has had since 0.
 		expect(fs.files.get(IPS)).toBe(before);
@@ -1363,6 +1361,80 @@ describe("bond row ages for the carrier rule", () => {
 			true,
 		);
 		expect(ages()).toEqual(["wlan0 0", "wlan1 0", "eth0 0"]);
+	});
+
+	test("a row the refused write left out starts over: nothing checked its netdev", async () => {
+		resetBondRowAgesForTest();
+		let now = 0;
+		setBondRowClockForTest(() => now);
+		const fs = memoryFs();
+		await publishSrtlaBond(THREE, fs.deps, notStreaming);
+		const before = fs.files.get(IPS);
+		now = 5_000;
+		// A list without wlan0, refused when its hold ended.
+		await expect(
+			publishSrtlaBond(THREE.slice(1), fs.deps, {
+				...notStreaming,
+				current: ended,
+			}),
+		).rejects.toBeInstanceOf(InterfaceReplacedError);
+		expect(fs.files.get(IPS)).toBe(before);
+		expect(ages()).toEqual(["wlan0 undefined", "wlan1 0", "eth0 0"]);
+		now = 6_000;
+		expect((await publishSrtlaBond(THREE, fs.deps, notStreaming)).ok).toBe(
+			true,
+		);
+		expect(ages()).toEqual(["wlan0 6000", "wlan1 0", "eth0 0"]);
+	});
+
+	test("a write refused while an abandoned rename can still land restarts every row's age", async () => {
+		resetBondRowAgesForTest();
+		let now = 0;
+		setBondRowClockForTest(() => now);
+		const fs = memoryFs();
+		await publishSrtlaBond(THREE, fs.deps, notStreaming);
+		// A write of the Wi-Fi rows alone times out with its IP-list rename
+		// issued and not settled. The writer's own retry lands that list.
+		let release: (() => void) | undefined;
+		const stuck = {
+			...fs.deps,
+			retryDelaysMs: [60_000],
+			renameFile: async (from: string, to: string) => {
+				if (to === IPS && release === undefined)
+					await new Promise<void>((resolve) => {
+						release = resolve;
+					});
+				await fs.deps.renameFile(from, to);
+			},
+		};
+		now = 1_000;
+		expect(
+			await publishSrtlaBond(THREE.slice(0, 2), stuck, notStreaming),
+		).toMatchObject({ reason: "timed_out" });
+		await eventually(() => !getBindMapPublicationHealth().stale);
+		// The next write lands. The timeout's "restart every age" is used up,
+		// and the first rename is still out.
+		const patient = { ...fs.deps, deadlineMs: 2_000, retryDelaysMs: [60_000] };
+		now = 2_000;
+		expect((await publishSrtlaBond(THREE, patient, notStreaming)).ok).toBe(
+			true,
+		);
+		expect(ages()).toEqual(["wlan0 1000", "wlan1 1000", "eth0 2000"]);
+		expect(isBindMapIpListUncertain()).toBe(true);
+		// A write refused before its own rename: the list on disk is not known.
+		now = 5_000;
+		await expect(
+			publishSrtlaBond(THREE, patient, { ...notStreaming, current: ended }),
+		).rejects.toBeInstanceOf(InterfaceReplacedError);
+		// The abandoned rename lands on top: the list without eth0 is on disk.
+		release?.();
+		await eventually(() => !fs.files.get(IPS)?.includes("192.0.2.3"));
+		now = 6_000;
+		// A caller's write repairs it, and no age survives the overwrite.
+		expect((await publishSrtlaBond(THREE, patient, notStreaming)).ok).toBe(
+			true,
+		);
+		expect(ages()).toEqual(["wlan0 6000", "wlan1 6000", "eth0 6000"]);
 	});
 
 	test("a write refused because one netdev was replaced restarts that row's age only", async () => {

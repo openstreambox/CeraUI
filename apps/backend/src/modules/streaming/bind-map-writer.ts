@@ -747,7 +747,7 @@ function start(submission: Submission): void {
 			if (attempt.landed) {
 				markDiskUncertain();
 				invalidateBindMapReuse();
-			} else {
+			} else if (!isBindMapIpListUncertain()) {
 				refusedUnwritten.add(result.error);
 			}
 			// Nothing current is left to republish until the reread submits again.
@@ -769,14 +769,18 @@ function start(submission: Submission): void {
 	});
 }
 
-// Refusals of attempts whose IP list had not been renamed when their check failed.
+// Refusals of attempts whose IP list had not been renamed when their check
+// failed, while the list on disk was the one the last settled publication put
+// there.
 const refusedUnwritten = new WeakSet<InterfaceReplacedError>();
 
 /**
  * Is `error` the refusal of a publication that left the IP list on disk as it
- * was? Its check failed at the IP-list rename, so the sender still reads the
- * list it had. False for a refusal after the IP list landed, and for any
- * error this writer did not record.
+ * was, with that list known? Its check failed at the IP-list rename, so the
+ * sender still reads the list it had. False for a refusal after the IP list
+ * landed, for one while an earlier write left the list in doubt (a timeout
+ * not repaired yet, an abandoned rename that can still land on top), and for
+ * any error this writer did not record.
  */
 export function isUnwrittenRefusal(error: unknown): boolean {
 	return error instanceof InterfaceReplacedError && refusedUnwritten.has(error);

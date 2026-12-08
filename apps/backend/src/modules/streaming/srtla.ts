@@ -71,8 +71,8 @@ import {
 } from "./bond-entry.ts";
 import {
 	noteBondRowsInDoubt,
-	noteBondRowsReplaced,
 	noteBondRowsWritten,
+	noteBondWriteRefused,
 } from "./bond-row-age.ts";
 import { registerSrtlaBond } from "./link-telemetry.ts";
 import { signalSenders } from "./streamloop/process-runner.ts";
@@ -429,16 +429,18 @@ export async function publishSrtlaBond(
 	let written: readonly BondEntry[] = entries;
 	const current: InterfaceCheck = () => captured.rows(written);
 	// A refused write: what the row ages (`bond-row-age.ts`) make of it. One
-	// refused before its IP list was renamed left the sender's list alone, so
-	// only the rows whose own netdev changed have a socket their age no longer
-	// describes. A check that failed for another reason (a roaming move's
-	// hold) restarts nothing. A refusal after the IP list landed leaves the
-	// list in doubt. (The writer's own republication, `onReplaced` below, only
+	// refused before its IP list was renamed, with the list on disk known, left
+	// the sender's list alone: the rows this write carried keep their age while
+	// their own netdevs are as captured, whatever else failed the check (a
+	// roaming move's hold). Every other refusal leaves the list in doubt.
+	// Callers whose submissions were written as one each do this for their
+	// own rows, so an age survives only when all of them carried and checked
+	// the row. (The writer's own republication, `onReplaced` below, only
 	// follows a write that did not reach disk: the list is in doubt already.)
 	const noteRefusal = (error: unknown) => {
 		if (isUnwrittenRefusal(error)) {
 			const netdevs = captured.netdevs ?? captured.rows;
-			noteBondRowsReplaced(written.filter((row) => !netdevs([row])));
+			noteBondWriteRefused(written.filter((row) => netdevs([row])));
 		} else {
 			noteBondRowsInDoubt();
 		}
@@ -633,9 +635,10 @@ export type BondCheck = InterfaceCheck & {
 	 */
 	readonly rows: (rows: readonly BondEntry[]) => boolean;
 	/**
-	 * `rows` without any condition a caller added on top (a roaming move's
-	 * hold): do these rows still sit on the netdevs they were read from?
-	 * Absent on a plain capture, whose `rows` answers exactly that.
+	 * Do these rows still sit on the netdevs they were read from? `rows`
+	 * without the eligibility test, and without any condition a caller added
+	 * on top (a roaming move's hold). Absent on a check built by hand, whose
+	 * `rows` stands in for it.
 	 */
 	readonly netdevs?: (rows: readonly BondEntry[]) => boolean;
 };
@@ -659,9 +662,10 @@ export function captureBond(
 			] as const;
 		}),
 	);
+	const netdevs = (subset: readonly BondEntry[]) =>
+		subset.every((entry) => witnesses.get(bondRowKey(entry))?.() === true);
 	const rows = (subset: readonly BondEntry[]) => {
-		if (!subset.every((entry) => witnesses.get(bondRowKey(entry))?.() === true))
-			return false;
+		if (!netdevs(subset)) return false;
 		const current = new Map(eligible().map((entry) => [entry.iface, entry]));
 		return subset.every((entry) => {
 			const live = current.get(entry.iface);
@@ -673,7 +677,7 @@ export function captureBond(
 			);
 		});
 	};
-	return Object.assign(() => rows(entries), { rows });
+	return Object.assign(() => rows(entries), { rows, netdevs });
 }
 
 export interface PublishedBond {
