@@ -172,6 +172,9 @@ function exitStatusOf(err: unknown): number | "unknown" {
  * The one way a password reaches `passwd`. The account is looked at again at
  * this moment, not only when a step began: a step can wait in the queue, and
  * the start step tries again minutes later.
+ *
+ * A `passwd` that fails is reported with its exit status alone. Every caller
+ * logs the error, and what `passwd` wrote does not belong in a log.
  */
 async function setAccountPassword(
 	ssh_user: string,
@@ -179,7 +182,14 @@ async function setAccountPassword(
 	applyPassword: (user: string, password: string) => Promise<void>,
 ): Promise<void> {
 	assertSshPasswordAccount(ssh_user);
-	await applyPassword(ssh_user, password);
+	try {
+		await applyPassword(ssh_user, password);
+	} catch (err) {
+		const code = exitStatusOf(err);
+		throw Object.assign(new Error(`passwd failed with exit status ${code}`), {
+			code,
+		});
+	}
 }
 
 // A `passwd` for the saved password failed and nothing has put it onto the
@@ -722,10 +732,15 @@ class SshPasswordUnsettledError extends Error {
  * process goes back to the previous password, the account gets it back, and the
  * settings file is made to hold it. Throws {@link SshPasswordUnsettledError}
  * when the account or the file is left on another password.
+ *
+ * The account gets the previous password back only when `entryBefore`, its
+ * entry read before the change, was the saved one. No password is set on an
+ * account that was not shown to have had it.
  */
 async function putBackSshPassword(
 	ssh_user: string,
 	previous: { password: string | undefined; hash: string | undefined },
+	entryBefore: string | undefined,
 	deps: SshPasswordProvisionDeps,
 ): Promise<void> {
 	// Both in one step, before anything is awaited: a save by another writer
@@ -736,7 +751,16 @@ async function putBackSshPassword(
 	// Without a previous password there is nothing to put back. The account
 	// keeps a password that nobody was shown until the next start makes one.
 	let accountRestored = true;
-	if (previous.password) {
+	const hadPrevious =
+		entryBefore !== undefined && entryBefore === previous.hash;
+	if (previous.password && !hadPrevious) {
+		// Another entry than the saved one, no saved one, or not readable.
+		accountRestored = false;
+		sshPasswordNotOnAccount = true;
+		logger.error(
+			`The previous SSH password was not put back for ${ssh_user}: the account was not shown to have it before`,
+		);
+	} else if (previous.password) {
 		try {
 			await setAccountPassword(ssh_user, previous.password, deps.applyPassword);
 			sshPasswordNotOnAccount = false;
@@ -805,7 +829,8 @@ async function mintAndApplySshPassword(
 	const password = randomBase64(24).replace(/[+/=]/g, "").substring(0, 20);
 
 	// The account's entry before `passwd` runs, to tell afterwards whether a
-	// `passwd` that reported a failure changed the account all the same.
+	// `passwd` that reported a failure changed the account all the same, and
+	// whether the account had the saved password, should it have to go back.
 	const entryBefore = await probeSshUserHash(deps.readShadow, ssh_user);
 
 	try {
@@ -821,8 +846,7 @@ async function mintAndApplySshPassword(
 			// `passwd` is not taken at its word: the account has another entry
 			// than before. Which password that is cannot be known here, and
 			// nothing is put onto the account to make up for it. The state is
-			// said, and a Reset is the way out. Only the exit status is logged:
-			// what `passwd` wrote does not belong in a log.
+			// said, and a Reset is the way out.
 			logger.error(
 				`passwd reported a failure for ${ssh_user} with exit status ${exitStatusOf(err)}, but the account's entry changed`,
 			);
@@ -841,7 +865,7 @@ async function mintAndApplySshPassword(
 	if (hash === undefined) {
 		// Without its entry the password cannot be saved in a form that the next
 		// start can put back onto the account.
-		await putBackSshPassword(ssh_user, previous, deps);
+		await putBackSshPassword(ssh_user, previous, entryBefore, deps);
 		throw new Error("the account's new entry could not be read");
 	}
 
@@ -851,7 +875,7 @@ async function mintAndApplySshPassword(
 		deps.persist();
 	} catch (err) {
 		logger.error(`Failed to save the new SSH password for ${ssh_user}: ${err}`);
-		await putBackSshPassword(ssh_user, previous, deps);
+		await putBackSshPassword(ssh_user, previous, entryBefore, deps);
 		throw err;
 	}
 	sshPasswordNotOnAccount = false;

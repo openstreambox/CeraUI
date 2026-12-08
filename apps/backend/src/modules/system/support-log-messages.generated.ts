@@ -455,6 +455,10 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	],
 	["Tailscale logout failed: ", ""],
 	["Tailscale refused the auth key"],
+	[
+		"The previous SSH password was not put back for ",
+		": the account was not shown to have it before",
+	],
 	["Tightened permissions on ", " private state files"],
 	["Timed-out stream launch cleanup failed"],
 	["Trying to register modem"],
@@ -2189,6 +2193,7 @@ export const SUPPORT_ERROR_TEMPLATES: readonly (readonly string[])[] = [
 	["package status absent"],
 	["package success persistence pending"],
 	["package_unreadable"],
+	["passwd failed with exit status ", ""],
 	["pattern"],
 	["policy_route_missing"],
 	["pollWithBackoff: operation returned no result"],
