@@ -762,5 +762,9 @@
 	"network.changeSafety.notice.make": "Änderung vornehmen",
 	"network.changeSafety.notice.leave": "Rückgängig lassen",
 	"network.changeSafety.kept.undo": "Letzte Netzwerkänderung rückgängig machen",
-	"network.changeSafety.summary.ethernetRole": "Änderung der Port-Rolle an {ifname}"
+	"network.changeSafety.summary.ethernetRole": "Änderung der Port-Rolle an {ifname}",
+	"network.view.wifiLooking": "WLAN-Adapter werden gesucht",
+	"network.view.wifiLookingBody": "Der Start läuft noch. Ein Adapter erscheint hier, sobald er gefunden wurde.",
+	"network.view.modemsLooking": "Modems werden gesucht",
+	"network.view.modemsLookingBody": "Der Start läuft noch. Ein Modem erscheint hier, sobald es gefunden wurde."
 }
