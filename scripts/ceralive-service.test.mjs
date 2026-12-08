@@ -24,6 +24,25 @@ test('device service runs the root-owned backend in production mode', () => {
 	expect(serviceUnit).toContain('Environment=NODE_ENV=production');
 });
 
+test('device service starts after ModemManager without depending on it', () => {
+	const unitSection = serviceUnit.slice(
+		serviceUnit.indexOf('[Unit]'),
+		serviceUnit.indexOf('[Service]'),
+	);
+	const directive = (name) =>
+		unitSection
+			.split('\n')
+			.filter((line) => line.startsWith(`${name}=`))
+			.flatMap((line) => line.slice(name.length + 1).split(/\s+/))
+			.filter(Boolean);
+
+	expect(directive('After')).toContain('ModemManager.service');
+	expect(directive('After')).toContain('network.target');
+	for (const dependency of ['Requires', 'Wants', 'BindsTo', 'PartOf', 'Requisite']) {
+		expect(directive(dependency)).not.toContain('ModemManager.service');
+	}
+});
+
 test('device backend compile command pins production mode', () => {
 	expect(backendPackage.scripts.build).toContain('NODE_ENV=production bun build');
 	expect(backendPackage.scripts['build:backend-only']).toContain('NODE_ENV=production bun build');
