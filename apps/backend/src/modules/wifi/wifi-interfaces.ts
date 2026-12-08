@@ -21,8 +21,6 @@ import {
 	getNetifTopologyGeneration,
 	getNetworkInterfaceIncarnation,
 	getNetworkInterfaces,
-	NETIF_ERR_HOTSPOT,
-	setNetifHotspot,
 	triggerNetworkInterfacesChange,
 } from "../network/network-interfaces.ts";
 import {
@@ -39,6 +37,13 @@ import {
 	parseFail,
 	parseOk,
 } from "../system/cli-parse.ts";
+import {
+	capturePortalBinding,
+	PORTAL_RADIO_CHANGED,
+	type PortalBindingReaders,
+	type PortalCapture,
+	type PortalRadioRead,
+} from "./captive-portal-session.ts";
 import {
 	getHotspotCredentialOwners,
 	getHotspotCredentials,
@@ -66,7 +71,11 @@ import {
 import { retryWifiAdapterReconcile } from "./wifi-adapter-reconciler.ts";
 import { supportsApStaConcurrency } from "./wifi-ap-sta-capability.ts";
 import { quiesceHotspotAutoconnect } from "./wifi-autoconnect-policy.ts";
-import { refreshWifiCapabilities } from "./wifi-capabilities.ts";
+import {
+	getWifiCapabilitiesForInterface,
+	getWifiCapabilityEvidenceRevision,
+	refreshWifiCapabilities,
+} from "./wifi-capabilities.ts";
 import type { AutoWifiChannel } from "./wifi-channels.ts";
 import {
 	concurrentApIfname,
@@ -126,6 +135,7 @@ import {
 	captureWifiRadioPublication,
 	invalidateWifiRadioRow,
 	notifyWifiRadioPublication,
+	projectWifiRadioIncarnation,
 } from "./wifi-radio-publication.ts";
 import {
 	isRegisteredVirtualBinding,
@@ -136,6 +146,94 @@ import {
 	type VirtualHotspotBinding,
 	witnessVirtualBinding,
 } from "./wifi-virtual-binding.ts";
+
+/** Upper bound on waiting for a row's identity publication during one capture. */
+export const PORTAL_PUBLICATION_WAIT_MS = 2000;
+const PORTAL_PUBLICATION_POLL_MS = 50;
+
+/**
+ * The venue radio as currently published for the exact registry row `deviceId`
+ * names: the permanent MAC comes from that row's Verified identity (the same
+ * row/lifetime/address predicate steering uses), and the incarnation from the
+ * publication guard, never from a raw token. `"pending"` means the row's
+ * identity is being re-published; anything else that is not a record refuses.
+ */
+function readPublishedPortalRadio(
+	deviceId: WifiInterfaceId,
+	incarnation: string,
+): PortalRadioRead | "pending" {
+	const matches = Object.entries(getWifiInterfacesByMacAddress()).filter(
+		([, radio]) => radio.id === deviceId,
+	);
+	const match = matches[0];
+	if (matches.length !== 1 || !match) return undefined;
+	const [registryKey, radio] = match;
+	if (
+		radio.removed ||
+		radio.degradedReason ||
+		radio.activeMode !== "infrastructure" ||
+		!radio.conn ||
+		radio.conn !== radio.activeConn
+	)
+		return undefined;
+	const identity = wifiRadioIdentity.state.rows.get(radio.ifname);
+	// Another registry object under this name is never this radio.
+	if (identity?.row !== undefined && identity.row !== radio) return undefined;
+	// A published row without a sampled lifetime is Unverified, not pending.
+	if (identity?.row === radio && identity.lifetime === undefined)
+		return undefined;
+	const token = projectWifiRadioIncarnation(radio, identity);
+	if (token === undefined || !identity?.lifetime) return "pending";
+	if (token !== incarnation) return PORTAL_RADIO_CHANGED;
+	if (
+		identity.classification !== "verified" ||
+		identity.degradedReason !== undefined ||
+		!identity.permanentMac ||
+		identity.key !== registryKey ||
+		identity.ifname !== radio.ifname
+	)
+		return undefined;
+	return {
+		deviceId,
+		permanentMac: identity.permanentMac,
+		ifname: radio.ifname,
+		profileUuid: radio.conn,
+		mode: radio.activeMode,
+		incarnation: token,
+		lifetime: {
+			ifindex: identity.lifetime.ifindex,
+			wiphy: identity.lifetime.wiphy,
+			phyPath: identity.lifetime.phyPath,
+		},
+	};
+}
+
+/**
+ * No native epoch/kernel reader is installed here; absence is unavailable.
+ * `incarnation` is the token the operator chose the radio by; every bracketed
+ * read re-resolves the row and refuses a different or missing publication.
+ * A publication in progress is awaited for at most `publicationWaitMs` per
+ * capture, then refused.
+ */
+export function captureWifiPortalBinding(
+	deviceId: WifiInterfaceId,
+	incarnation: string,
+	readers?: PortalBindingReaders,
+	publicationWaitMs = PORTAL_PUBLICATION_WAIT_MS,
+): Promise<PortalCapture> {
+	if (!readers)
+		return Promise.resolve({ ok: false, reason: "identity_unavailable" });
+	const deadline = performance.now() + publicationWaitMs;
+	return capturePortalBinding(async () => {
+		for (;;) {
+			const radio = readPublishedPortalRadio(deviceId, incarnation);
+			if (radio !== "pending") return radio;
+			const remaining = deadline - performance.now();
+			if (remaining <= 0) return undefined;
+			await Bun.sleep(Math.min(PORTAL_PUBLICATION_POLL_MS, remaining));
+		}
+	}, readers);
+}
 
 export type SSID = string;
 export type WifiInterfaceId = number;
@@ -242,6 +340,79 @@ export function parseWifiDeviceProperties(
 		supports5Ghz: supports5Ghz === true,
 		supports2Ghz: supports2Ghz === true,
 	});
+}
+
+/*
+  NetworkManager's `WIFI-PROPERTIES.AP` decides whether a radio is offered a
+  hotspot. Some drivers leave that flag at `no` while the phy's own `iw phy`
+  "Supported interface modes" lists AP, so until NM and iw are shown to agree
+  on every supported radio the parsed capability evidence can lift NM's `no`.
+  Evidence that is absent (no read yet, unmapped phy, parse drift) never does:
+  NM's answer stands, and a later evidence revision re-runs discovery.
+*/
+const apFallbackLogged = new Set<string>();
+const apEvidenceRechecked = new Map<string, number>();
+
+function phyListsApMode(ifname: string): boolean {
+	return (getWifiCapabilitiesForInterface(ifname)?.apModes.length ?? 0) > 0;
+}
+
+function radioSupportsAp(
+	registryKey: string,
+	ifname: string,
+	nmSupportsAp: boolean,
+): boolean {
+	if (nmSupportsAp) return true;
+	if (!phyListsApMode(ifname)) return false;
+	if (!apFallbackLogged.has(registryKey)) {
+		apFallbackLogged.add(registryKey);
+		logger.info(
+			`wifi: NetworkManager reports no AP support on ${ifname}, but its phy lists AP mode; offering the hotspot`,
+		);
+	}
+	return true;
+}
+
+async function attachHotspot(
+	row: WifiInterface,
+	ifname: string,
+	props: WifiDeviceProperties,
+	signal: AbortSignal,
+	/** Already read while the row's metadata was still admitted. */
+	supportsConcurrency?: boolean,
+): Promise<boolean> {
+	row.supportsApStaConcurrency =
+		supportsConcurrency ??
+		(isQualifiedNmManagedHybrid(ifname) &&
+			(await supportsApStaConcurrency(ifname)));
+	if (signal.aborted) return false;
+
+	const bandCapability: AutoWifiChannel[] = ["auto"];
+	if (props.supports5Ghz) bandCapability.push("auto_50");
+	if (props.supports2Ghz) bandCapability.push("auto_24");
+
+	const hotspot: WifiHotspot = {
+		warnings: {},
+		bandCapability,
+		availableChannels: [...bandCapability],
+	};
+	// Fold in the concrete channels the kernel currently permits, and
+	// retire any band its regulatory rules forbid initiating on.
+	refreshHotspotChannels(hotspot, getDerivedApChannels());
+	(row as WifiInterfaceWithHotspot).hotspot = hotspot;
+	return true;
+}
+
+/** New AP evidence for a radio without a hotspot re-runs its classification once. */
+function recheckApEvidence(): void {
+	for (const row of Object.values(getWifiInterfacesByMacAddress())) {
+		if (!row || canHotspot(row) || row.removed || !phyListsApMode(row.ifname))
+			continue;
+		const revision = getWifiCapabilityEvidenceRevision(row.ifname);
+		if (apEvidenceRechecked.get(row.ifname) === revision) continue;
+		apEvidenceRechecked.set(row.ifname, revision);
+		scheduleWifiUpdate(0);
+	}
 }
 
 const wifiIdToMacAddress: Record<WifiInterfaceId, MacAddress> = {};
@@ -355,6 +526,8 @@ export function resetWifiInterfaceDiscoveryForTest(): void {
 	wifiDeviceRefreshCompleted = false;
 	classifiedWifiIfnames.clear();
 	nonWifiIfnames.clear();
+	apFallbackLogged.clear();
+	apEvidenceRechecked.clear();
 }
 
 export function recordDegradedWifiInterface(
@@ -998,9 +1171,9 @@ async function discoverWifiDevices() {
 	}
 
 	const transferRoster = async () => {
-		if (!swapLocks.size)
-			for (const id of Object.keys(wifiIdToMacAddress))
-				delete wifiIdToMacAddress[Number(id)];
+		// Keep the published IDs usable while this pass awaits NM for other radios.
+		// Retire unrefreshed IDs only after a complete pass.
+		const refreshedIds = new Set<WifiInterfaceId>();
 		for (const networkDevice of networkDevices) {
 			try {
 				const [ifname, type, state] = nmcliParseSep(networkDevice) as [
@@ -1167,6 +1340,40 @@ async function discoverWifiDevices() {
 								wifiInterface.conn = conn;
 								statusChange = true;
 							}
+							if (!canHotspot(wifiInterface) && phyListsApMode(ifname)) {
+								const parsedProps = parseWifiDeviceProperties(
+									await nmDeviceProp(
+										ifname,
+										"GENERAL.VENDOR,GENERAL.PRODUCT,WIFI-PROPERTIES.AP,WIFI-PROPERTIES.5GHZ,WIFI-PROPERTIES.2GHZ",
+									),
+								);
+								// AP metadata belongs to the netdev the discovery admitted.
+								if (signal.aborted || !stillAdmitted()) return;
+								if (!parsedProps.ok) logParseError(parsedProps);
+								else if (
+									radioSupportsAp(
+										macAddress,
+										ifname,
+										parsedProps.value.supportsAp,
+									)
+								) {
+									const supportsConcurrency =
+										isQualifiedNmManagedHybrid(ifname) &&
+										(await supportsApStaConcurrency(ifname));
+									if (signal.aborted || !stillAdmitted()) return;
+									if (
+										!(await attachHotspot(
+											wifiInterface,
+											ifname,
+											parsedProps.value,
+											signal,
+											supportsConcurrency,
+										))
+									)
+										return;
+									statusChange = true;
+								}
+							}
 						} else {
 							const parsedProps = parseWifiDeviceProperties(
 								await nmDeviceProp(
@@ -1181,8 +1388,13 @@ async function discoverWifiDevices() {
 								return;
 							}
 
+							const supportsAp = radioSupportsAp(
+								macAddress,
+								ifname,
+								parsedProps.value.supportsAp,
+							);
 							const supportsConcurrency =
-								parsedProps.value.supportsAp &&
+								supportsAp &&
 								isQualifiedNmManagedHybrid(ifname) &&
 								(await supportsApStaConcurrency(ifname));
 							if (signal.aborted || !stillAdmitted()) return;
@@ -1212,25 +1424,17 @@ async function discoverWifiDevices() {
 							};
 							invalidateWifiRadioRow(newInterface, observation);
 
-							if (parsedProps.value.supportsAp) {
-								newInterface.supportsApStaConcurrency = supportsConcurrency;
-
-								const bandCapability: AutoWifiChannel[] = ["auto"];
-								if (parsedProps.value.supports5Ghz)
-									bandCapability.push("auto_50");
-								if (parsedProps.value.supports2Ghz)
-									bandCapability.push("auto_24");
-
-								const hotspot: WifiHotspot = {
-									warnings: {},
-									bandCapability,
-									availableChannels: [...bandCapability],
-								};
-								// Fold in the concrete channels the kernel currently permits, and
-								// retire any band its regulatory rules forbid initiating on.
-								refreshHotspotChannels(hotspot, getDerivedApChannels());
-								(newInterface as WifiInterfaceWithHotspot).hotspot = hotspot;
-							}
+							if (
+								supportsAp &&
+								!(await attachHotspot(
+									newInterface,
+									ifname,
+									parsedProps.value,
+									signal,
+									supportsConcurrency,
+								))
+							)
+								return;
 							newDevices = true;
 							statusChange = true;
 							addWifiInterface(macAddress, newInterface);
@@ -1253,6 +1457,7 @@ async function discoverWifiDevices() {
 							presentKeys.add(macAddress);
 							invalidateWifiRadioRow(updatedInterface, observation);
 							wifiIdToMacAddress[updatedInterface.id] = macAddress;
+							refreshedIds.add(updatedInterface.id);
 							if (observation !== undefined)
 								wifiRadioIdentity.associateRows(
 									[updatedInterface],
@@ -1314,7 +1519,11 @@ async function discoverWifiDevices() {
 		}
 		for (const id of Object.keys(wifiIdToMacAddress).map(Number)) {
 			const key = wifiIdToMacAddress[id];
-			if (key && !presentKeys.has(key)) delete wifiIdToMacAddress[id];
+			if (
+				!refreshedIds.has(id) &&
+				(!swapLocks.size || (key && !presentKeys.has(key)))
+			)
+				delete wifiIdToMacAddress[id];
 		}
 		return true;
 	};
@@ -1543,7 +1752,7 @@ async function discoverWifiDevices() {
 
 	// Fire-and-forget: the capability read is bounded and never throws, and the
 	// wire builder serves whatever the last successful read produced.
-	void refreshWifiCapabilities(seenIfnames);
+	void refreshWifiCapabilities(seenIfnames).then(recheckApEvidence);
 
 	// delete removed adapters
 	const wifiInterfacesByMacAddress = getWifiInterfacesByMacAddress();
@@ -1578,28 +1787,9 @@ async function discoverWifiDevices() {
 	}
 
 	if (newDevices || statusChange) {
+		// The every-pass AP bond gate in network-interfaces.ts owns the hotspot
+		// flag, including clearing it when the AP stops.
 		broadcastWifiState();
-
-		// Mark any WiFi hotspot interfaces as unavailable for bonding
-		let hotspotCount = 0;
-		const wifiInterfacesByMacAddress = getWifiInterfacesByMacAddress();
-		const networkInterfaces = getNetworkInterfaces();
-		for (const i in wifiInterfacesByMacAddress) {
-			const wifiInterface = wifiInterfacesByMacAddress[i];
-			if (wifiInterface && isApMode(wifiInterface)) {
-				const n = networkInterfaces[wifiInterface.ifname];
-				if (!n) continue;
-				if (n.error & NETIF_ERR_HOTSPOT) continue;
-
-				setNetifHotspot(n);
-				hotspotCount++;
-			}
-		}
-
-		if (hotspotCount) {
-			triggerNetworkInterfacesChange();
-			// Remove hotspot IPs from the source IP address list for BCRPT
-		}
 	} else if (
 		publicationChanged(
 			Object.values(getWifiInterfacesByMacAddress()),
