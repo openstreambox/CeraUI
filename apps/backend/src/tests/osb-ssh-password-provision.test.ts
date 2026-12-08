@@ -176,4 +176,23 @@ describe("an account that must not get a password", () => {
 		expect(calls).toHaveLength(0);
 		expect(getConfig().ssh_pass).toBeUndefined();
 	});
+
+	test("an account with the user id 0 under another name gets none", async () => {
+		setup.ssh_user = "produser";
+		getConfig().ssh_pass = undefined;
+		setSshPasswordHash(undefined);
+
+		const calls: Array<{ user: string; password: string }> = [];
+		await ensureSshPasswordProvisioned({
+			readShadow: () => shadowLine("produser", "!"),
+			applyPassword: captureApply(calls),
+			persist: () => {},
+			refreshStatus: async () => {},
+			readAccounts: () =>
+				"root:x:0:0:root:/root:/bin/sh\nproduser:x:0:0::/root:/bin/sh\n",
+		});
+
+		expect(calls).toHaveLength(0);
+		expect(getConfig().ssh_pass).toBeUndefined();
+	});
 });
