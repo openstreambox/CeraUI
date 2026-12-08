@@ -338,7 +338,8 @@ function broadcastMockSshStatus(ssh_user: string): void {
 		user: ssh_user,
 		active: mockSshActive,
 		enabled: mockSshEnabled,
-		user_pass: getConfig().ssh_pass !== undefined,
+		// The mock has no account whose password could differ from the saved one.
+		user_pass: false,
 	};
 	sshStatus = status;
 	broadcastMsg("status", { ssh: status });
@@ -794,6 +795,14 @@ export type SshPasswordSyncDeps = {
 	readShadow: () => string | Promise<string>;
 	/** Apply `password` to `user`'s OS account via `passwd` (stdin only). */
 	applyPassword: (user: string, password: string) => Promise<void>;
+	/** Save the settings after a re-apply (defaults to the real `saveConfig`). */
+	persist: () => void;
+	/** The pause before each further try after `passwd` failed, in order. */
+	retryDelaysMs: readonly number[];
+	/** Wait between tries. */
+	sleep: (ms: number) => Promise<void>;
+	/** After a later try worked: what the start sequence did not do yet. */
+	afterLateSync: () => Promise<void>;
 };
 
 const defaultSshPasswordSyncDeps: SshPasswordSyncDeps = {
@@ -803,7 +812,115 @@ const defaultSshPasswordSyncDeps: SshPasswordSyncDeps = {
 		// stdin ONLY — never on argv (parity with resetSshPassword).
 		await runWithStdin("passwd", [user], `${password}\n${password}\n`);
 	},
+	persist: saveConfig,
+	// A full or read-only root file system is the usual cause and can pass.
+	retryDelaysMs: [5_000, 15_000, 45_000],
+	sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+	afterLateSync: async () => {
+		// The boot choice was applied with "password not ready", and the status
+		// still says that the account has another password.
+		await reconcileSshPersistence(true);
+		await getSshStatus();
+	},
 };
+
+const SSH_SYNC_NOTIFICATION = "ssh_pass_sync";
+
+/**
+ * One try to put the persisted password onto the account.
+ *   ready    the account has it (it had it already, or has it now)
+ *   unknown  nothing is persisted, or /etc/shadow cannot be read
+ *   failed   `passwd` refused or could not run
+ */
+async function syncSshPasswordOnce(
+	ssh_user: string,
+	{
+		readShadow,
+		applyPassword,
+		persist,
+	}: Pick<SshPasswordSyncDeps, "readShadow" | "applyPassword" | "persist">,
+): Promise<"ready" | "unknown" | "failed"> {
+	// Nothing persisted yet → nothing to sync. Leaves the existing "generate on
+	// first startStopSsh when ssh_pass is undefined" contract untouched.
+	const password = getConfig().ssh_pass;
+	if (password === undefined) return "unknown";
+
+	// The live OS hash vs the cached hash loadConfig() set from the persisted
+	// ssh_pass_hash. Equal → this slot already matches (the common same-slot
+	// boot); a fast, harmless no-op.
+	const liveHash = await probeSshUserHash(readShadow, ssh_user);
+	if (liveHash === undefined) return "unknown";
+	if (liveHash === sshPasswordHash) return "ready";
+
+	try {
+		// Mismatch (a fresh OTA slot still carrying the build-time password):
+		// re-apply the EXISTING persisted password so the operator's credential
+		// stays stable across the update. A RESTORE, not a reset: no new random
+		// password.
+		await applyPassword(ssh_user, password);
+	} catch (err) {
+		logger.error(`Failed to sync the SSH password for ${ssh_user}: ${err}`);
+		return "failed";
+	}
+
+	// Re-probe so the cached hash (and the SSH status tile it feeds) reflects the
+	// OS we just wrote. The crypt salt on this slot differs from the persisted
+	// hash's, so read back the authoritative value rather than assume it.
+	sshPasswordHash = await probeSshUserHash(readShadow, ssh_user);
+	logger.info(`Re-applied the persisted SSH password for ${ssh_user}`);
+	if (sshPasswordHash === undefined) return "unknown";
+
+	// The saved entry has to be the one this OS wrote for the saved password.
+	// An image's first-boot SSH unit may put the saved entry back onto the
+	// account before sshd starts, and settings from before the entry was saved,
+	// or with one in an older form, would otherwise never get a usable one. The
+	// password is unchanged, so a failed save loses nothing: the file keeps what
+	// it had and the next start comes here again.
+	try {
+		persist();
+	} catch (err) {
+		logger.error(
+			`Failed to save the settings after re-applying the SSH password for ${ssh_user}: ${err}`,
+		);
+	}
+	return "ready";
+}
+
+let sshPasswordSyncRetry: Promise<void> | undefined;
+
+/** Resolves once no further try is pending; tests wait here. */
+export function sshPasswordSyncRetryForTest(): Promise<void> {
+	return sshPasswordSyncRetry ?? Promise.resolve();
+}
+
+/**
+ * Further tries after `passwd` failed at the start step, off the start
+ * sequence so a boot never waits on them. The standing error stays up until a
+ * try works, and for good when none does.
+ */
+async function retrySshPasswordSync(
+	ssh_user: string,
+	deps: SshPasswordSyncDeps,
+): Promise<void> {
+	try {
+		for (const delay of deps.retryDelaysMs) {
+			await deps.sleep(delay);
+			const outcome = await queueSshPassword(() =>
+				syncSshPasswordOnce(ssh_user, deps),
+			);
+			if (outcome === "failed") continue;
+			// Ready, or nothing left to put on the account (a Reset meanwhile
+			// set and saved a new password; the settings lost theirs).
+			notificationRemove(SSH_SYNC_NOTIFICATION);
+			if (outcome === "ready") await deps.afterLateSync();
+			return;
+		}
+	} catch (err) {
+		logger.error(`Failed to retry the SSH password sync for ${ssh_user}`, {
+			err,
+		});
+	}
+}
 
 /**
  * Boot-time reconciliation of the persisted SSH password against the live OS.
@@ -821,9 +938,13 @@ const defaultSshPasswordSyncDeps: SshPasswordSyncDeps = {
  * Contract: never throws (BOOT FAIL-SOFT); a clean no-op under mocks, when
  * nothing is persisted yet (`ssh_pass === undefined`), or when the OS already
  * matches (the common same-slot boot). It re-applies the EXISTING persisted
- * password — it NEVER generates a new one and NEVER writes config (the credential
- * is unchanged; only the OS-level shadow entry must catch up).
- * Returns true only when the persisted password is ready on this slot.
+ * password and NEVER generates a new one. After a re-apply it saves the
+ * settings, so that the saved entry is the one this OS wrote for the password.
+ *
+ * When `passwd` fails, the account does not have the persisted password: a
+ * standing error says so, the status keeps reporting it (`user_pass`), and
+ * further tries run in the background ({@link SshPasswordSyncDeps.retryDelaysMs}).
+ * Returns true only when the persisted password is ready on this slot now.
  */
 export async function ensureSshPasswordSynced(
 	deps: Partial<SshPasswordSyncDeps> = {},
@@ -840,45 +961,23 @@ export async function ensureSshPasswordSynced(
 		return false;
 	}
 
-	// Nothing persisted yet → nothing to sync. Leaves the existing "generate on
-	// first startStopSsh when ssh_pass is undefined" contract untouched.
-	const password = getConfig().ssh_pass;
-	if (password === undefined) return false;
-
-	const { readShadow, applyPassword } = {
-		...defaultSshPasswordSyncDeps,
-		...deps,
-	};
-
-	// The live OS hash vs the cached hash loadConfig() set from the persisted
-	// ssh_pass_hash. Equal → this slot already matches (the common same-slot
-	// boot); a fast, harmless no-op.
-	const liveHash = await probeSshUserHash(readShadow, ssh_user);
-	if (liveHash === undefined) return false;
-	if (liveHash === sshPasswordHash) return true;
-
-	try {
-		// Mismatch (a fresh OTA slot still carrying the build-time password):
-		// re-apply the EXISTING persisted password so the operator's credential
-		// stays stable across the update. A RESTORE, not a reset — no new random
-		// password, no saveConfig().
-		await applyPassword(ssh_user, password);
-	} catch (err) {
-		logger.error(`Failed to sync the SSH password for ${ssh_user}: ${err}`);
+	const syncDeps = { ...defaultSshPasswordSyncDeps, ...deps };
+	const outcome = await queueSshPassword(() =>
+		syncSshPasswordOnce(ssh_user, syncDeps),
+	);
+	if (outcome === "failed") {
 		notificationBroadcast(
-			"ssh_pass_sync",
+			SSH_SYNC_NOTIFICATION,
 			"error",
 			`Failed to sync the SSH password for ${ssh_user}`,
 			0,
 			true,
 		);
-		return false;
+		sshPasswordSyncRetry ??= retrySshPasswordSync(ssh_user, syncDeps).finally(
+			() => {
+				sshPasswordSyncRetry = undefined;
+			},
+		);
 	}
-
-	// Re-probe so the cached hash (and the SSH status tile it feeds) reflects the
-	// OS we just wrote — the crypt salt on this slot differs from the persisted
-	// hash's, so read back the authoritative value rather than assume it.
-	sshPasswordHash = await probeSshUserHash(readShadow, ssh_user);
-	logger.info(`Re-applied the persisted SSH password for ${ssh_user}`);
-	return sshPasswordHash !== undefined;
+	return outcome === "ready";
 }

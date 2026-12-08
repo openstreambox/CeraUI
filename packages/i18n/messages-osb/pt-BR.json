@@ -762,5 +762,6 @@
 	"network.changeSafety.notice.make": "Fazer a mudança",
 	"network.changeSafety.notice.leave": "Deixar desfeita",
 	"network.changeSafety.kept.undo": "Desfazer a última mudança de rede",
-	"network.changeSafety.summary.ethernetRole": "Mudança da função da porta {ifname}"
+	"network.changeSafety.summary.ethernetRole": "Mudança da função da porta {ifname}",
+	"advanced.sshPasswordNotSet": "Esta senha ainda não está definida no dispositivo, por isso não serve para entrar. Redefina-a para obter uma nova."
 }

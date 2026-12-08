@@ -762,5 +762,6 @@
 	"network.changeSafety.notice.make": "Hacer el cambio",
 	"network.changeSafety.notice.leave": "Dejarlo deshecho",
 	"network.changeSafety.kept.undo": "Deshacer el último cambio de red",
-	"network.changeSafety.summary.ethernetRole": "Cambio de función del puerto {ifname}"
+	"network.changeSafety.summary.ethernetRole": "Cambio de función del puerto {ifname}",
+	"advanced.sshPasswordNotSet": "Esta contraseña aún no está establecida en el dispositivo, así que no sirve para iniciar sesión. Restablécela para obtener una nueva."
 }

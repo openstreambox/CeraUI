@@ -762,5 +762,6 @@
 	"network.changeSafety.notice.make": "进行更改",
 	"network.changeSafety.notice.leave": "保持撤销",
 	"network.changeSafety.kept.undo": "撤销上一次网络更改",
-	"network.changeSafety.summary.ethernetRole": "{ifname} 端口角色更改"
+	"network.changeSafety.summary.ethernetRole": "{ifname} 端口角色更改",
+	"advanced.sshPasswordNotSet": "此密码尚未在设备上设置，因此无法用它登录。重置后可获得新密码。"
 }

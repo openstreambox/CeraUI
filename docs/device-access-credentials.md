@@ -302,7 +302,10 @@ await guardNonCritical("ssh-password-provision", ensureSshPasswordProvisioned);
 
 // 2. Re-apply the PERSISTED password to the live OS account if the OS-level
 //    shadow entry has drifted from it (see OTA behavior below).
-await guardNonCritical("ssh-password-sync", ensureSshPasswordSynced);
+let sshPasswordSynced = false;
+await guardNonCritical("ssh-password-sync", async () => {
+  sshPasswordSynced = await ensureSshPasswordSynced();
+});
 ```
 
 - **`ensureSshPasswordProvisioned()`** — no-op if `config.ssh_pass` is already
@@ -323,14 +326,37 @@ await guardNonCritical("ssh-password-sync", ensureSshPasswordSynced);
 
   `ensureSshPasswordSynced()` compares the live OS shadow hash against the
   cached `ssh_pass_hash`, and on a mismatch **re-applies the existing
-  persisted password** (never mints a new one, never calls `saveConfig()` —
-  the credential itself is unchanged, only the OS account needs to catch up):
+  persisted password** (never mints a new one), then saves the settings:
 
   ```ts
   const liveHash = await probeSshUserHash(readShadow, ssh_user);
-  if (liveHash === sshPasswordHash) return; // same-slot boot: fast no-op
+  if (liveHash === sshPasswordHash) return "ready"; // same-slot boot: fast no-op
   await applyPassword(ssh_user, password); // RESTORE, not reset
+  sshPasswordHash = await probeSshUserHash(readShadow, ssh_user);
+  persist(); // saveConfig(): the entry this OS wrote for the saved password
   ```
+
+  The save keeps `ssh_pass_hash` equal to the entry the running OS wrote for
+  `ssh_pass`. An image's first-boot SSH unit may put the saved entry back onto
+  the account before `sshd` starts, and settings whose entry is missing or in
+  an older form would otherwise never get a usable one. The password itself
+  is unchanged, so a failed save loses nothing: it is logged, the file keeps
+  what it had, and the next start comes here again.
+
+  **When `passwd` fails here**, the account does not have the saved password.
+  The step answers at once (a boot never waits on it), raises the standing
+  error `ssh_pass_sync`, and tries again in the background after 5 s, 15 s and
+  45 s. A try that works removes the error, applies the saved "SSH stays on"
+  choice that the start sequence had to hold back, and refreshes the status.
+  When none works the error stays until the next restart or a Reset.
+
+  **The dialog does not offer a password that does not log in.** While the
+  account's entry differs from the saved one, the status carries
+  `ssh.user_pass: true`. The SSH dialog then says that the password is not set
+  on the device yet and disables Copy, in place of "Use this password to log
+  in via SSH". The same state shows after a Reset that could not be undone and
+  for a password changed on the device by hand; a Reset that works ends it in
+  each case.
 
 This mirrors the same "restore, don't regenerate" pattern
 `image-building-pipeline`'s `ceralive-ssh-firstboot.sh::ensure_host_keys()`

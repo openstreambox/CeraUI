@@ -64,6 +64,11 @@ const persisted = $derived(sshIsPersistent(ssh));
 const user = $derived(ssh?.user ?? '');
 const sshPass = $derived(getConfig()?.ssh_pass ?? '');
 
+// The account does not have the saved password (`user_pass`: its entry is not
+// the saved one), so the password shown here does not log in. Absent means the
+// device could not tell, and the password is shown as usual.
+const passNotSet = $derived(sshPass !== '' && ssh?.user_pass === true);
+
 // Running now, but nothing will bring it back — the exact silent-outage state.
 const persistWarning = $derived(active && !persisted);
 
@@ -83,7 +88,7 @@ const persistBusy = $derived(getOperationPhase(PERSIST_KEY) === 'pending');
 let persistTarget = $state<boolean | null>(null);
 
 async function copyPassword() {
-	if (!sshPass) return;
+	if (!sshPass || passNotSet) return;
 	if (await copyToClipboard(sshPass)) {
 		toast.success(m["advanced.passwordCopied"](), { description: m["advanced.passwordCopiedDesc"]() });
 	} else {
@@ -246,7 +251,20 @@ $effect(() => {
 			<Label class="text-sm font-medium" for="ssh-password">
 				{m["advanced.sshPassword"]({ sshUser: user })}
 			</Label>
-			<p class="text-muted-foreground text-xs">{m["advanced.sshPasswordTooltip"]()}</p>
+			<!-- A password that does not log in is not offered as one that does:
+			     the hint gives way to the reason, and Copy is off. -->
+			{#if passNotSet}
+				<div
+					class="border-status-warning/40 bg-status-warning/10 flex items-start gap-2.5 rounded-lg border px-4 py-3 text-sm"
+					data-testid="ssh-password-not-set"
+					role="status"
+				>
+					<TriangleAlert aria-hidden="true" class="text-status-warning mt-0.5 size-4 shrink-0" />
+					<span>{m["advanced.sshPasswordNotSet"]()}</span>
+				</div>
+			{:else}
+				<p class="text-muted-foreground text-xs">{m["advanced.sshPasswordTooltip"]()}</p>
+			{/if}
 			<div class="relative">
 				<Input
 					id="ssh-password"
@@ -260,7 +278,8 @@ $effect(() => {
 					<Button
 						aria-label={m["advanced.copyToClipboard"]()}
 						class="size-8 rounded-md"
-						disabled={!sshPass}
+						data-testid="ssh-password-copy"
+						disabled={!sshPass || passNotSet}
 						onclick={copyPassword}
 						size="icon"
 						type="button"

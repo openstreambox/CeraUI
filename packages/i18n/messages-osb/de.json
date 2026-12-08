@@ -762,5 +762,6 @@
 	"network.changeSafety.notice.make": "Änderung vornehmen",
 	"network.changeSafety.notice.leave": "Rückgängig lassen",
 	"network.changeSafety.kept.undo": "Letzte Netzwerkänderung rückgängig machen",
-	"network.changeSafety.summary.ethernetRole": "Änderung der Port-Rolle an {ifname}"
+	"network.changeSafety.summary.ethernetRole": "Änderung der Port-Rolle an {ifname}",
+	"advanced.sshPasswordNotSet": "Dieses Passwort ist auf dem Gerät noch nicht gesetzt, eine Anmeldung damit ist daher nicht möglich. Setzen Sie es zurück, um ein neues zu erhalten."
 }
