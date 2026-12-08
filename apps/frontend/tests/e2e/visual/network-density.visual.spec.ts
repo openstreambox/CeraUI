@@ -296,13 +296,15 @@ const TODO_1_ERA_PAGE_HEIGHT_PX = 2302;
  * re-attempted by relaxing an honesty rule. Two rules, both load-bearing, hold
  * roughly 250 px of the remaining gap:
  *
- * - **~138 px — the duplicate usb0/1/2 rows.** A modem's own USB-network
+ * - **~138 px — the duplicate usb0/1/2 rows.** A router dongle's USB-network
  *   interface is claimed by its Cellular row only when BOTH a cellular marker
  *   AND a modem roster claim name it (see `section-assignment.ts`). Collapsing
  *   the rows on the marker alone would hide the device entirely in the window
  *   before its modem row exists — trading a duplicated row for a disappeared
- *   one. The `usb_modem_net` fixture consolidation this pass shipped closes the
- *   part of that gap a FIXTURE correction legitimately can; the rest is the rule.
+ *   one. A `usb_modem_net` interface is the exception: it never lists under
+ *   Ethernet, and the backend gives an unclaimed one its own Cellular row
+ *   (2026-11). The fixture consolidation this pass shipped closes the part of
+ *   that gap a FIXTURE correction legitimately can; the rest is the rule.
  * - **~112 px — the disabled dongle-control reason lines.** The shipped kiosk
  *   touchscreen cannot hover, so a disabled control's reason has to render
  *   inline rather than live in a `title`. Folding these is an accessibility

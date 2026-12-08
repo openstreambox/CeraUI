@@ -15,6 +15,9 @@
     along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+import { broadcastRadioHealth } from "./modem-status.ts";
+import { refreshRadioHealth } from "./radio-health-runtime.ts";
+
 /*
   Modem update loop — event-driven presence + retained status poll (T17).
 
@@ -50,6 +53,7 @@ import { logger } from "../../helpers/logger.ts";
 import { getDbusModemCache } from "../cellular/dbus-modem-cache.ts";
 import { getUdevProvisionalCache } from "../cellular/udev-provisional-cache.ts";
 import { createMonitorManager } from "../network/monitor/monitor-manager.ts";
+import { onNetworkInterfacesChange } from "../network/network-interfaces.ts";
 import { withModemUpdateLock } from "../network/state/device-lock.ts";
 import type {
 	IMonitorEmitter,
@@ -58,25 +62,44 @@ import type {
 	StateDiff,
 } from "../network/state-types.ts";
 import { applyJitter } from "../streaming/constants.ts";
-
+import { notificationBroadcast } from "../ui/notifications.ts";
+import { runAutomaticCarrierProfiles } from "./automatic-carrier-profile.ts";
+import { runCellularPreparation } from "./cellular-preparation.ts";
+import {
+	runDeadBearerRecovery,
+	seedPendingTeardowns,
+} from "./dead-bearer-recovery.ts";
 import { resetGsmConnections } from "./gsm-connections.ts";
 import type { ModemId } from "./mmcli.ts";
+import { forgetModemIdentity } from "./mode-choice-identity.ts";
+import { recordModeEvaluations } from "./mode-choice-runtime.ts";
 import {
 	armModemReadyActivation,
 	forgetModemReadyActivation,
 	runModemReadyActivations,
 } from "./modem-ready-activation.ts";
 import {
+	forgetModemStatusReads,
 	mmListWithRetry,
 	refreshModemStatus,
 	registerModemSafe,
 } from "./modem-registration.ts";
 import { broadcastModems } from "./modem-status.ts";
 import {
+	installLostModemRows,
 	noteAuthoritativeModemCycle,
+	noteModemRosterIncomplete,
+	noteModemRosterReadStarted,
 	refreshModemIdPaths,
+	setPendingNetworkTypeCheck,
 } from "./modem-wire-producer.ts";
 import { getModem, getModemIds, removeModem } from "./modems-state.ts";
+import { reconcileReturnedMutationBlocks } from "./mutation-blocks.ts";
+import { modemStableKeyForId } from "./mutation-identity.ts";
+import {
+	checkNetworkTypeAfterRestart,
+	notePreRestartModemGone,
+} from "./network-type-restart-check.ts";
 import { maybeAutoUnlockSimPins } from "./sim-autounlock.ts";
 import {
 	type ModemDiffEntry,
@@ -86,6 +109,7 @@ import {
 	triggerGsmConnectionsReset,
 } from "./state/modems-state-cache.ts";
 import { refreshUsagePolicies } from "./usage-policy.ts";
+import { runUsbSpeedPreparation } from "./usb-speed-preparation.ts";
 
 // Retained status poll cadence. Reduced from the old 10s self-recursive loop:
 // signal/status only, no presence detection, no gsm reset.
@@ -141,6 +165,27 @@ function broadcastFromDiff(diff: StateDiff<ModemDiffEntry>): void {
 	broadcastModems(fullState);
 }
 
+/**
+ * A modem that restarted to apply a network type is listed again: say so if
+ * the type did not apply. A quiet success needs no notice; the row shows it.
+ */
+function reportNetworkTypeAfterRestart(id: ModemId): void {
+	const check = checkNetworkTypeAfterRestart(
+		modemStableKeyForId(id),
+		getModem(id)?.network_type.active ?? null,
+		id,
+	);
+	if (check?.kind !== "not-applied") return;
+	notificationBroadcast(
+		`modem_network_type_restart_${id}`,
+		"warning",
+		`${check.label} restarted, but kept its previous network type. The change didn't apply.`,
+		0,
+		false,
+		true,
+	);
+}
+
 function findModemIdByIfname(ifname: string): ModemId | undefined {
 	for (const id of getModemIds()) {
 		if (getModem(id)?.ifname === ifname) {
@@ -179,6 +224,8 @@ async function handleModemRemoved(id: ModemId): Promise<void> {
 		logger.warn(`Modem ${id} removed`);
 		forgetModemReadyActivation(id);
 		removeModem(id);
+		forgetModemIdentity(id);
+		forgetModemStatusReads(id);
 		// Publish: reconciles as `removed` → gsm reset + broadcast (no hot-plug recovery).
 		publishModemsSnapshot();
 	});
@@ -254,32 +301,51 @@ export function setModemPresenceDepsForTest(
 async function reconcileModemPresenceLocked(
 	alwaysRefreshIdPaths: boolean,
 ): Promise<void> {
+	// No automatic restart while this read (with its retries) is unresolved:
+	// a modem could be returning right now. The shown roster is unaffected.
+	noteModemRosterReadStarted();
 	const modemList = await presenceDeps.listModems();
 
+	// Status reads run side by side: one modem whose reads hang costs the poll
+	// one bounded read, not a delay for every modem listed after it. Every read
+	// settles before the lock is released, even when one of them throws.
+	const refreshAll = async (ids: Iterable<ModemId>): Promise<void> => {
+		const results = await Promise.allSettled(
+			[...ids].map((id) => presenceDeps.refreshStatus(id)),
+		);
+		const failed = results.find((result) => result.status === "rejected");
+		if (failed) throw failed.reason;
+	};
+
 	if (modemList === undefined) {
-		for (const id of getModemIds()) {
-			await presenceDeps.refreshStatus(id);
-		}
+		// The roster shown stays as it was, but nothing may look lost on a read
+		// that failed: a modem could be returning right now.
+		noteModemRosterIncomplete();
+		await refreshAll(getModemIds());
 		publishModemsSnapshot();
 		return;
 	}
 
 	const present = new Set<ModemId>(modemList);
 	let presenceChanged = false;
+	// A listed modem not read yet (a new object ModemManager is still probing)
+	// makes the roster incomplete NOW, before its read, which may stall.
+	if (modemList.some((id) => !getModem(id))) noteModemRosterIncomplete();
 
 	for (const id of getModemIds()) {
 		if (!present.has(id)) {
 			logger.warn(`Modem ${id} removed`);
 			forgetModemReadyActivation(id);
 			removeModem(id);
+			forgetModemIdentity(id);
+			forgetModemStatusReads(id);
 			presenceChanged = true;
 		}
 	}
 
+	await refreshAll(modemList.filter((id) => getModem(id) !== undefined));
 	for (const id of modemList) {
-		if (getModem(id)) {
-			await presenceDeps.refreshStatus(id);
-		} else {
+		if (!getModem(id)) {
 			await presenceDeps.registerModem(id);
 			if (getModem(id)) armModemReadyActivation(id);
 			presenceChanged = true;
@@ -294,7 +360,10 @@ async function reconcileModemPresenceLocked(
 		await presenceDeps.refreshIdPaths();
 	}
 
-	noteAuthoritativeModemCycle();
+	// Complete only when every modem ModemManager listed was also read: a modem
+	// whose detail read failed is absent from the state while still listed, and
+	// must never look lost because of it.
+	noteAuthoritativeModemCycle(modemList.every((id) => getModem(id)));
 	publishModemsSnapshot();
 }
 
@@ -336,12 +405,77 @@ export async function discoverModems(): Promise<void> {
  * the supported rollback value — has no such source at all.
  */
 export async function runModemStatusPoll(): Promise<void> {
+	recordModeEvaluations();
 	await withModemUpdateLock(() => reconcileModemPresenceLocked(false));
-	const configured = await runModemReadyActivations();
+	await runModemPollFollowUps();
+}
+
+/** What the retained poll is still running from earlier ticks. */
+interface PollInFlight {
+	reconcile: boolean;
+	followUps: boolean;
+}
+
+/**
+ * One tick of the retained poll: {@link runModemStatusPoll}, with each half
+ * skipped while an earlier tick's run of it is still going.
+ *
+ * The status read is skipped only behind the previous status read. Queued
+ * behind it, it would take the modem update lock's single trailing slot and
+ * replace whatever a configuration save or SIM unlock had queued there. The
+ * carrier, bearer and radio steps after it run outside the lock and can take
+ * longer than a tick (their own reads of a hung modem have no short budget), so
+ * they are skipped on their own, without delaying the next status read.
+ */
+async function runStatusPollTick(inFlight: PollInFlight): Promise<void> {
+	if (inFlight.reconcile) return;
+	inFlight.reconcile = true;
+	try {
+		recordModeEvaluations();
+		await withModemUpdateLock(() => reconcileModemPresenceLocked(false));
+	} finally {
+		inFlight.reconcile = false;
+	}
+	if (inFlight.followUps) return;
+	inFlight.followUps = true;
+	try {
+		await runModemPollFollowUps();
+	} finally {
+		inFlight.followUps = false;
+	}
+}
+
+/** The poll's steps after the status read, outside the modem update lock. */
+async function runModemPollFollowUps(): Promise<void> {
+	// The USB 2 switch is a transport fix for any SIM, so it comes before the
+	// carrier-dependent steps and does not wait for registration.
+	const reset = await runUsbSpeedPreparation();
+	const automatic = await runAutomaticCarrierProfiles(reset);
+	await runCellularPreparation(undefined, reset);
+	const ready = [
+		...new Set([...automatic, ...(await runModemReadyActivations(reset))]),
+	];
+	// A bearer that is up but carries nothing; health probes already said so.
+	const configured = [
+		...new Set([
+			...ready,
+			...(await runDeadBearerRecovery([...reset, ...ready])),
+		]),
+	];
 	if (configured.length > 0) {
 		for (const id of configured) triggerGsmConnectionsReset(id);
 		broadcastModems(Object.fromEntries(configured.map((id) => [id, true])));
 	}
+	// Diagnostic I/O must not hold the lock needed by hotplug and configuration,
+	// so it samples the committed roster, never mutable state mid-change.
+	try {
+		await refreshRadioHealth();
+	} catch {
+		logger.warn("Radio diagnostics unavailable for this poll");
+	}
+	broadcastRadioHealth();
+	// Presence reconciliation must not delay carrier work or radio observations.
+	await reconcileReturnedMutationBlocks();
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -356,6 +490,7 @@ let unsubModemsChange: (() => void) | null = null;
 let unsubGsmReset: (() => void) | null = null;
 let unsubDbusViews: (() => void) | null = null;
 let unsubProvisional: (() => void) | null = null;
+let unsubLostModems: (() => void) | null = null;
 
 // Serializes async work kicked off by sync monitor callbacks so callers (and
 // tests) can await the loop reaching a quiescent state.
@@ -407,9 +542,24 @@ export async function initModemUpdateLoop(
 
 	// Reconcile diffs drive everything observable: presence changes invalidate
 	// the cached NM gsm connections, and every non-empty diff broadcasts.
+	// A mode-only refresh produces no diff, so the post-restart check also runs
+	// on every completed roster cycle.
+	setPendingNetworkTypeCheck(() => {
+		for (const id of getModemIds()) reportNetworkTypeAfterRestart(id);
+	});
 	unsubModemsChange = onModemsChange((diff) => {
 		for (const entry of [...diff.added, ...diff.removed]) {
 			triggerGsmConnectionsReset(entry.id);
+		}
+		// Added, and also changed: the returning modem's first reading may not
+		// carry its modes yet, and the check waits for one that does.
+		// A removed object frees its index: if ModemManager hands the same index
+		// to the restarted modem, that reading counts.
+		for (const entry of diff.removed) {
+			notePreRestartModemGone(entry.id);
+		}
+		for (const entry of [...diff.added, ...diff.changed]) {
+			reportNetworkTypeAfterRestart(entry.id);
 		}
 		broadcastFromDiff(diff);
 	});
@@ -439,6 +589,24 @@ export async function initModemUpdateLoop(
 		}
 	});
 
+	// A modem the modem service lost keeps its data interface, so the netif
+	// sweep is what sees it come, change and go; its Cellular row follows.
+	const broadcastSafely = (): void => {
+		try {
+			broadcastModems();
+		} catch (error) {
+			logger.warn("lost modem broadcast failed", { error });
+		}
+	};
+	const checkLostModems = installLostModemRows(broadcastSafely);
+	unsubLostModems = onNetworkInterfacesChange(() => {
+		try {
+			checkLostModems();
+		} catch (error) {
+			logger.warn("lost modem check failed", { error });
+		}
+	});
+
 	const monitor =
 		options.monitor ??
 		createMonitorManager(() => {
@@ -460,6 +628,13 @@ export async function initModemUpdateLoop(
 
 	if (autoDiscover) {
 		await discoverModems();
+		// A backend that restarted mid-teardown keeps a still-deactivating link
+		// out of the bond from here, not only from the first 30 s poll.
+		try {
+			await seedPendingTeardowns();
+		} catch (error) {
+			logger.warn("modem link teardown seed did not complete", { error });
+		}
 	}
 
 	if (autoUnlock) {
@@ -470,9 +645,16 @@ export async function initModemUpdateLoop(
 		// Self-rescheduling jittered timeout (not setInterval) so a fleet of
 		// devices de-correlates its 30s polls instead of all hitting mmcli — and,
 		// downstream, the modems broadcast — on the same wall-clock boundary.
+		const inFlight: PollInFlight = { reconcile: false, followUps: false };
 		const scheduleStatusPoll = (): void => {
 			statusPollTimer = setTimeout(() => {
-				trackWork(runModemStatusPoll());
+				// Handled here, when it fails: `trackWork` only reaches this tick once
+				// the earlier work it is chained behind has settled, and a tick can
+				// start while an earlier tick's carrier work still runs.
+				const tick = runStatusPollTick(inFlight).catch((error: unknown) => {
+					logger.error("Modem status poll failed", { error });
+				});
+				trackWork(tick);
 				scheduleStatusPoll();
 			}, applyJitter(STATUS_POLL_INTERVAL_MS));
 		};
@@ -496,6 +678,9 @@ export function stopModemUpdateLoop(): void {
 	unsubGsmReset?.();
 	unsubDbusViews?.();
 	unsubProvisional?.();
+	unsubLostModems?.();
+	unsubLostModems = null;
+	setPendingNetworkTypeCheck(undefined);
 	unsubModemsChange = null;
 	unsubGsmReset = null;
 	unsubDbusViews = null;

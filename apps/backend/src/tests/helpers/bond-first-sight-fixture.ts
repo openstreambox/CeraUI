@@ -1,7 +1,9 @@
 import { spyOn } from "bun:test";
+import * as fs from "node:fs";
 import * as runner from "../../helpers/run.ts";
 import * as time from "../../helpers/time.ts";
 import { resolvePhysicalDevice } from "../../modules/modems/physical-identity.ts";
+import { netdevPresence } from "../../modules/network/netdev-lifetime.ts";
 import {
 	defaultRouterCellularScanDeps,
 	type RouterCellularScanDeps,
@@ -43,11 +45,25 @@ export function firstSightScan(
 	options: {
 		blocked?: readonly string[];
 		buses?: Readonly<Record<string, string>>;
+		virtual?: readonly string[];
 		devices?: typeof constructedTwins;
 		usbReader?: RouterCellularScanDeps;
+		/**
+		 * Give every listed name a kernel index: `ip addr` reports it and the
+		 * netdev-lifetime sysfs witnesses (presence, index, node) agree with it.
+		 */
+		indexed?: boolean;
 	} = {},
 ) {
 	const clock = { now: 0 };
+	const indices = new Map<string, number>();
+	let ipUnavailable = false;
+	let sysfsIndexUnavailable = false;
+	let sysfsNodeUnavailable = false;
+	let ifconfigGate: Promise<void> | undefined;
+	// A node a test pins for a name, independent of its index (a reused index).
+	const nodes = new Map<string, bigint>();
+	let afterIpAddr: (() => void) | undefined;
 	const fixture = options.usbReader ?? constructedTwinDeps(options.devices);
 	const reads = new Map<
 		string,
@@ -79,7 +95,13 @@ export function firstSightScan(
 		},
 	);
 	spyOn(defaultRouterCellularScanDeps, "readAttr").mockImplementation(
-		fixture.readAttr,
+		async (path) => {
+			if (path.endsWith("/ifindex")) {
+				const index = indices.get(path.split("/").at(-2) ?? "");
+				return index?.toString();
+			}
+			return fixture.readAttr(path);
+		},
 	);
 	spyOn(defaultRouterCellularScanDeps, "listDir").mockImplementation(
 		fixture.listDir,
@@ -89,8 +111,13 @@ export function firstSightScan(
 	);
 	spyOn(defaultRouterCellularScanDeps, "readLinkResult").mockImplementation(
 		async (path) => {
-			if (!path.endsWith("/device/subsystem"))
-				return { ok: true, target: "/sys/devices/virtual/net/fixture" };
+			if (!path.endsWith("/device/subsystem")) {
+				const name = path.split("/").at(-1) ?? "";
+				const target = options.virtual?.includes(name)
+					? `../../devices/virtual/net/${name}`
+					: `../../devices/platform/fixture/net/${name}`;
+				return { ok: true, target };
+			}
 			const name = path.split("/").at(-3) ?? "";
 			busCounts.set(name, (busCounts.get(name) ?? 0) + 1);
 			const bus = await busReplies.get(name)?.();
@@ -99,13 +126,76 @@ export function firstSightScan(
 				: { ok: true, target: `/sys/bus/${bus}` };
 		},
 	);
-	spyOn(runner, "run").mockImplementation(async (bin) =>
-		bin === "ifconfig" ? output : "",
-	);
+	// The sysfs witnesses follow the fixture: a listed name is present, its index
+	// is the fixture's, and its node changes with the index (a new netdev).
+	const listed = (name: string) =>
+		output.split("\n\n").some((entry) => entry.split(":")[0] === name);
+	const realStatSync = fs.statSync;
+	if (options.indexed) {
+		spyOn(netdevPresence, "inSysfs").mockImplementation(listed);
+		spyOn(netdevPresence, "ifindex").mockImplementation((name) =>
+			listed(name) && !sysfsIndexUnavailable ? indices.get(name) : undefined,
+		);
+		spyOn(fs, "statSync").mockImplementation(((
+			path: fs.PathLike,
+			opts?: fs.StatSyncOptions,
+		) => {
+			const match = /^\/sys\/class\/net\/([^/]+)$/.exec(String(path));
+			if (!match) return realStatSync(path, opts);
+			const name = match[1] ?? "";
+			const index = indices.get(name);
+			return listed(name) && index !== undefined && !sysfsNodeUnavailable
+				? { dev: 1n, ino: nodes.get(name) ?? BigInt(index) }
+				: undefined;
+		}) as typeof fs.statSync);
+	}
+	spyOn(runner, "run").mockImplementation(async (bin) => {
+		if (bin === "ifconfig") {
+			if (ifconfigGate) await ifconfigGate;
+			return output;
+		}
+		if (ipUnavailable) throw new Error("fixture address command unavailable");
+		if (!options.indexed) return "";
+		const listing = output
+			.split("\n\n")
+			.flatMap((entry) => {
+				const name = entry.split(":")[0];
+				if (!name) return [];
+				if (!indices.has(name)) indices.set(name, indices.size + 10);
+				return [`${indices.get(name)}: ${name}: <UP> mtu 1500`];
+			})
+			.join("\n");
+		const hook = afterIpAddr;
+		afterIpAddr = undefined;
+		hook?.();
+		return listing;
+	});
 	return {
 		clock,
 		block,
 		busCounts,
+		setIndex: (name: string, index: number) => indices.set(name, index),
+		/** Pin the sysfs node of a name apart from its index; undefined unpins. */
+		setNode: (name: string, node: number | undefined) =>
+			node === undefined ? nodes.delete(name) : nodes.set(name, BigInt(node)),
+		/** Run once right after the next `ip addr` listing is taken. */
+		afterIpAddr: (hook: () => void) => {
+			afterIpAddr = hook;
+		},
+		setIpUnavailable: () => {
+			ipUnavailable = true;
+		},
+		/** The sysfs ifindex read fails too; only the sysfs node still answers. */
+		setSysfsIndexUnavailable: (unavailable = true) => {
+			sysfsIndexUnavailable = unavailable;
+		},
+		/** The sysfs node stat fails; presence and the index still answer. */
+		setSysfsNodeUnavailable: (unavailable = true) => {
+			sysfsNodeUnavailable = unavailable;
+		},
+		holdIfconfig: (gate: Promise<void>) => {
+			ifconfigGate = gate;
+		},
 		entered: reads.get(FIRST_SIGHT_IFACE)?.entered.promise ?? Promise.resolve(),
 		enteredFor: (name: string) =>
 			reads.get(name)?.entered.promise ?? Promise.resolve(),
