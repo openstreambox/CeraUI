@@ -362,6 +362,7 @@
 	"settings.updates.packages.systemFirst": "请先安装系统更新。它自带所需的软件包，更新的软件包会在之后提供。",
 	"settings.updates.packages.checkOnly": "仅检查软件包",
 	"settings.updates.system.checkAll": "检查系统和软件包",
+	"settings.updates.refusal.osRecoveryUnproven": "设备尚无法证明中断的系统更新没有改动另一份系统副本，因此系统更新保持暂停。你可以继续推流。请重启设备，然后再次检查。如果此消息仍然出现，请附上系统日志联系支持人员。",
 	"settings.updates.automation.packagesCheck": "自动检查软件包更新",
 	"settings.updates.automation.packagesNeutral": "软件包自动更新",
 	"settings.updates.automation.packagesManualHint": "此设备上的软件包更新需手动安装。",

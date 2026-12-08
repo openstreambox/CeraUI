@@ -362,6 +362,7 @@
 	"settings.updates.packages.systemFirst": "Instale primeiro a atualização do sistema. Ela traz seus próprios pacotes, e o que for mais novo é oferecido depois.",
 	"settings.updates.packages.checkOnly": "Verificar somente pacotes",
 	"settings.updates.system.checkAll": "Verificar sistema e pacotes",
+	"settings.updates.refusal.osRecoveryUnproven": "O dispositivo ainda não consegue comprovar que a atualização do sistema interrompida deixou a outra cópia do sistema sem alterações, então as atualizações do sistema continuam pausadas. Você pode continuar transmitindo. Reinicie o dispositivo e verifique novamente. Se esta mensagem continuar, entre em contato com o suporte e inclua o log do sistema.",
 	"settings.updates.automation.packagesCheck": "Verificar atualizações de pacotes automaticamente",
 	"settings.updates.automation.packagesNeutral": "Atualizações automáticas de pacotes",
 	"settings.updates.automation.packagesManualHint": "Neste dispositivo, as atualizações de pacotes são instaladas manualmente.",

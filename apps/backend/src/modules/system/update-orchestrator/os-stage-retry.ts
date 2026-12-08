@@ -168,3 +168,67 @@ export function osStageFailureSettledSafely(
 		others[0]?.bootStatus === "bad"
 	);
 }
+
+/**
+ * Why a settled `unsafe` record cannot be proven yet, or null when it can.
+ * Order matters only for the reported reason: the first fact that blocks.
+ */
+export type OsStageUnsafeBlocker =
+	| "install-live"
+	| "staged-receipt"
+	| "activation-armed"
+	| "boot-unproven"
+	| "slots-unexpected"
+	| "other-slot-next-boot"
+	| "other-slot-holds-candidate"
+	| "attempt-intent";
+
+/**
+ * The re-proof for a settled `unsafe` record (no attempt live). It accepts
+ * everything `osStageFailureSettledSafely` accepts, and one more layout: the
+ * other rootfs slot still `good` and not RAUC's boot primary. Every image's
+ * system.conf sets `activate-installed=false`, and RAUC marks the target
+ * non-bootable before it writes the first byte and leaves it so after the
+ * install; only `mark-active other` (the activation hook, which also makes it
+ * primary) or slot sync's final `mark-good other` (a mirror of the booted
+ * image, never staged while an OS record is failed) marks it good again. So a
+ * good, non-primary other slot was not written by the failed attempt. Its
+ * bundle version must also differ from the candidate's, so a completed stage
+ * under any other configuration still stays unsafe.
+ */
+export function osStageUnsafeRecordBlocker(
+	evidence: OsStageSettlementEvidence,
+	candidateVersion: string,
+	intentPresent: boolean,
+): OsStageUnsafeBlocker | null {
+	if (evidence.raucOperation !== "idle" || !evidence.writerQuiescent)
+		return "install-live";
+	if (intentPresent) return "attempt-intent";
+	if (evidence.stagedReceiptPresent) return "staged-receipt";
+	if (evidence.activationArmed) return "activation-armed";
+	if (
+		evidence.healthyBootId === null ||
+		evidence.healthyBootId !== evidence.bootId
+	)
+		return "boot-unproven";
+	const rootfs = evidence.rootSlots;
+	const booted = rootfs.filter((slot) => slot.state === "booted");
+	const others = rootfs.filter((slot) => slot.state !== "booted");
+	const [current] = booted;
+	const [other] = others;
+	if (
+		rootfs.length !== 2 ||
+		booted.length !== 1 ||
+		others.length !== 1 ||
+		current?.bootStatus !== "good" ||
+		other?.state !== "inactive"
+	)
+		return "slots-unexpected";
+	if (other.bootStatus === "bad") return null;
+	if (other.bootStatus !== "good") return "slots-unexpected";
+	if (other.primary !== false || current.primary !== true)
+		return "other-slot-next-boot";
+	if (other.version !== null && other.version === candidateVersion)
+		return "other-slot-holds-candidate";
+	return null;
+}

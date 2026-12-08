@@ -142,9 +142,10 @@ test.each(["resolve", "reject"] as const)(
 			else observation.reject(new OsStageError("rauc_recovery_unproven"));
 			blocked = false;
 			await runOrchestratorTick();
+			// The staged receipt keeps the record unsafe, and the check says so.
 			expect(await checkUpdatesNow()).toEqual({
 				started: false,
-				reason: "busy",
+				reason: "os_recovery_unproven",
 			});
 			// Then late observer completion/positive quiescence cannot promote the receipt.
 			expect(getOrchestratorState()).toMatchObject({

@@ -24,12 +24,20 @@ import type {
 } from "@ceraui/rpc/schemas";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { en } from "../../tests/helpers/catalog";
 import { destroyAsyncOperations } from "../rpc/async-operation.svelte";
 import { rpcClient } from "../rpc/client";
 import {
 	createUpdateSurface,
 	type UpdateSurface,
 } from "./update-surface.svelte";
+
+const toast = vi.hoisted(() => ({
+	warning: vi.fn(),
+	error: vi.fn(),
+	success: vi.fn(),
+}));
+vi.mock("svelte-sonner", () => ({ toast }));
 
 // ── scripted device ────────────────────────────────────────────────────────
 
@@ -216,6 +224,9 @@ afterEach(() => {
 	globalThis.WebSocket = realWebSocket;
 	destroyAsyncOperations();
 	vi.useRealTimers();
+	toast.warning.mockReset();
+	toast.error.mockReset();
+	toast.success.mockReset();
 });
 
 // ── C-M1 ───────────────────────────────────────────────────────────────────
@@ -486,5 +497,83 @@ describe("one latest read owns the details (C-M2)", () => {
 		// Then the next open does not inherit a failure band for it.
 		expect(surface.saveFailed).toBe(false);
 		expect(surface.settings?.channel).toBe("stable");
+	});
+});
+
+// ── a refusal is said on the page ──────────────────────────────────────────
+
+describe("a refused check is said on the page, not only in the dialog", () => {
+	async function check(reply: unknown): Promise<UpdateSurface> {
+		const surface = await openSurface();
+		const pressed = surface.checkNow();
+		await settle();
+		answer("system.checkUpdatesNow", reply);
+		await settle();
+		answer("system.getUpdateDetails", OFFERED);
+		await pressed;
+		return surface;
+	}
+
+	it("shows a toast with the reason when the device answers busy", async () => {
+		// Given a device whose updater is busy, when Check is pressed.
+		const surface = await check({ success: false, error: "busy" });
+
+		// Then the band and a toast both say it did not start, and why.
+		expect(surface.refusal).toEqual({ action: "check", reason: "busy" });
+		expect(toast.warning).toHaveBeenCalledTimes(1);
+		expect(toast.warning).toHaveBeenCalledWith(
+			en.settings.updates.refusal.title,
+			{ description: en.settings.updates.refusal.busy },
+		);
+	});
+
+	it("says what to do when the device cannot prove an interrupted install left the other copy alone", async () => {
+		// Given a device that keeps its unproven install record after a check.
+		await check({ success: false, error: "os_recovery_unproven" });
+
+		// Then the toast carries that refusal's own sentence, not the generic one.
+		expect(toast.warning).toHaveBeenCalledWith(
+			en.settings.updates.refusal.title,
+			{ description: en.settings.updates.refusal.osRecoveryUnproven },
+		);
+		expect(en.settings.updates.refusal.osRecoveryUnproven).toMatch(
+			/system log/,
+		);
+	});
+
+	it("shows no toast for an accepted check", async () => {
+		await check({ success: true });
+
+		expect(toast.warning).not.toHaveBeenCalled();
+		expect(toast.error).not.toHaveBeenCalled();
+	});
+
+	it("shows no toast for a reply that never arrived", async () => {
+		// Given a check in flight, when the socket drops.
+		const surface = await openSurface();
+		const pressed = surface.checkNow();
+		await settle();
+		socket().close();
+		await pressed;
+
+		// Then nothing claims a refusal, on the page or in the dialog.
+		expect(surface.unconfirmed).toBe("check");
+		expect(toast.warning).not.toHaveBeenCalled();
+	});
+
+	it("shows no toast for a refusal that lands after the dialog closed", async () => {
+		// Given a check in flight when the dialog closes.
+		const surface = await openSurface();
+		const pressed = surface.checkNow();
+		await settle();
+		surface.reset();
+
+		// When the refusal arrives.
+		answer("system.checkUpdatesNow", { success: false, error: "busy" });
+		await settle();
+		await pressed;
+
+		// Then the closed dialog says nothing.
+		expect(toast.warning).not.toHaveBeenCalled();
 	});
 });

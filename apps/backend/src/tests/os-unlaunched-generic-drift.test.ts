@@ -21,12 +21,21 @@ afterEach(() => {
 	for (const f of fixtures.splice(0)) f.cleanup();
 });
 
-for (const writer of ["confirmation", "interrupted", "legacy"] as const) {
+for (const writer of [
+	"confirmation",
+	"startup-confirmation",
+	"interrupted",
+	"legacy",
+] as const) {
 	test(`${writer} cannot apply old evidence to a newer persisted attempt`, async () => {
 		// Given an evidence read whose completion is controlled independently of disk.
 		const entered = Promise.withResolvers<void>();
 		const evidence = Promise.withResolvers<boolean>();
-		let gated = writer === "legacy";
+		// Startup re-proves an unsafe record itself: the check press's own read
+		// is the one under test only when startup could not prove it.
+		const startupGated =
+			writer === "legacy" || writer === "startup-confirmation";
+		let gated = startupGated;
 		const original = identifiedState();
 		const initial =
 			writer === "legacy"
@@ -59,7 +68,7 @@ for (const writer of ["confirmation", "interrupted", "legacy"] as const) {
 					slot.state === "inactive" ? { ...slot, bootStatus: "bad" } : slot,
 				),
 			proveOsWriterQuiescent: () => {
-				if (!gated) return Promise.resolve(true);
+				if (!gated) return Promise.resolve(writer !== "confirmation");
 				entered.resolve();
 				return evidence.promise;
 			},
@@ -67,14 +76,13 @@ for (const writer of ["confirmation", "interrupted", "legacy"] as const) {
 		fixtures.push(f);
 		saveOrchestratorState(initial, f.file);
 		const startup = startUpdateOrchestrator(f.deps);
-		if (writer !== "legacy") await startup;
+		if (!startupGated) await startup;
 		gated = true;
-		const action =
-			writer === "legacy"
-				? startup
-				: writer === "confirmation"
-					? checkUpdatesNow()
-					: runOrchestratorTick();
+		const action = startupGated
+			? startup
+			: writer === "confirmation"
+				? checkUpdatesNow()
+				: runOrchestratorTick();
 		await entered.promise;
 		const newer = {
 			...original,

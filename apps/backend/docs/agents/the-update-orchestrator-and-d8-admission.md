@@ -264,6 +264,14 @@ is owed. See `docs/UPDATE-RECOVERY.md`.
   through this OS-specific confirmation.
   Confirmation also requires a settled (null active-id) attempt before probing;
   its unresolved notice is withdrawn only when the reducer accepts clearance.
+  The proof (`maybeConfirmOsStageRecovery`) runs at startup, on `failed` ticks
+  (every tick until quiescence is seen, then every 10 minutes) and on a check
+  press, and needs `osStageUnsafeRecordBlocker` to find no blocker: no intent,
+  receipt or armed activation, this boot healthy, and the other rootfs slot
+  `bad`, or `good` but not boot primary and not holding the candidate version.
+  A kept record answers a check with `os_recovery_unproven`. Its
+  `update-recovery` disruption reason lasts only until this process saw RAUC
+  idle with the writer quiescent for that record identity.
   Receipt publication retains the active recovery identity until the producer
   settles. Its exact-token unsafe release failure may move `os-staged` to
   `failed`, replacing the retry notice without deleting the receipt or writing

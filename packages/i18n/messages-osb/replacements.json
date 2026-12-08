@@ -692,5 +692,47 @@
 			"upstream": "有调制解调器正在切换 USB 模式。",
 			"text": "有调制解调器正在切换 USB 模式或重新连接。"
 		}
+	},
+	"notifications.updateSystemStageUnresolved": {
+		"en": {
+			"upstream": "Staging system version {version} ended in a state the device could not verify. System updates are paused; use Check now to re-verify, or contact support.",
+			"text": "Staging system version {version} ended in a state the device could not verify. System updates are paused; use Check system and packages to re-verify, or contact support."
+		},
+		"ar": {
+			"upstream": "انتهى تجهيز إصدار النظام {version} بحالة لم يتمكن الجهاز من التحقق منها. تحديثات النظام متوقفة مؤقتًا؛ استخدم «افحص الآن» لإعادة التحقق، أو تواصل مع الدعم.",
+			"text": "انتهى تجهيز إصدار النظام {version} بحالة لم يتمكن الجهاز من التحقق منها. تحديثات النظام متوقفة مؤقتًا؛ استخدم «التحقق من النظام والحزم» لإعادة التحقق، أو تواصل مع الدعم."
+		},
+		"de": {
+			"upstream": "Die Vorbereitung von Systemversion {version} endete in einem Zustand, den das Gerät nicht überprüfen konnte. Systemupdates sind pausiert; verwende „Jetzt prüfen“, um erneut zu prüfen, oder wende dich an den Support.",
+			"text": "Die Vorbereitung von Systemversion {version} endete in einem Zustand, den das Gerät nicht überprüfen konnte. Systemupdates sind pausiert; verwende „System und Pakete prüfen“, um erneut zu prüfen, oder wende dich an den Support."
+		},
+		"es": {
+			"upstream": "La preparación de la versión {version} del sistema terminó en un estado que el dispositivo no pudo verificar. Las actualizaciones del sistema están en pausa; usa Comprobar ahora para verificar de nuevo o contacta con soporte.",
+			"text": "La preparación de la versión {version} del sistema terminó en un estado que el dispositivo no pudo verificar. Las actualizaciones del sistema están en pausa; usa Buscar sistema y paquetes para verificar de nuevo o contacta con soporte."
+		},
+		"fr": {
+			"upstream": "La préparation de la version système {version} s'est terminée dans un état que l'appareil n'a pas pu vérifier. Les mises à jour système sont suspendues ; utilisez Vérifier maintenant pour revérifier, ou contactez l'assistance.",
+			"text": "La préparation de la version système {version} s'est terminée dans un état que l'appareil n'a pas pu vérifier. Les mises à jour système sont suspendues ; utilisez Vérifier le système et les paquets pour revérifier, ou contactez l'assistance."
+		},
+		"hi": {
+			"upstream": "सिस्टम संस्करण {version} की तैयारी ऐसी स्थिति में समाप्त हुई जिसकी डिवाइस पुष्टि नहीं कर सका। सिस्टम अपडेट रोके गए हैं; दोबारा जांचने के लिए \"अभी जांचें\" का उपयोग करें, या सहायता से संपर्क करें।",
+			"text": "सिस्टम संस्करण {version} की तैयारी ऐसी स्थिति में समाप्त हुई जिसकी डिवाइस पुष्टि नहीं कर सका। सिस्टम अपडेट रोके गए हैं; दोबारा जांचने के लिए \"सिस्टम और पैकेज जाँचें\" का उपयोग करें, या सहायता से संपर्क करें।"
+		},
+		"ja": {
+			"upstream": "システムバージョン {version} の準備は、デバイスが確認できない状態で終了しました。システム更新は一時停止しています。再確認するには「今すぐ確認」を使用するか、サポートに連絡してください。",
+			"text": "システムバージョン {version} の準備は、デバイスが確認できない状態で終了しました。システム更新は一時停止しています。再確認するには「システムとパッケージを確認」を使用するか、サポートに連絡してください。"
+		},
+		"ko": {
+			"upstream": "시스템 버전 {version} 준비가 기기가 확인할 수 없는 상태로 끝났습니다. 시스템 업데이트가 일시 중지되었습니다. 다시 확인하려면 '지금 확인'을 사용하거나 지원팀에 문의하세요.",
+			"text": "시스템 버전 {version} 준비가 기기가 확인할 수 없는 상태로 끝났습니다. 시스템 업데이트가 일시 중지되었습니다. 다시 확인하려면 '시스템 및 패키지 확인'을 사용하거나 지원팀에 문의하세요."
+		},
+		"pt-BR": {
+			"upstream": "A preparação da versão {version} do sistema terminou em um estado que o dispositivo não conseguiu verificar. As atualizações do sistema estão pausadas; use Verificar agora para verificar novamente ou entre em contato com o suporte.",
+			"text": "A preparação da versão {version} do sistema terminou em um estado que o dispositivo não conseguiu verificar. As atualizações do sistema estão pausadas; use Verificar sistema e pacotes para verificar novamente ou entre em contato com o suporte."
+		},
+		"zh": {
+			"upstream": "系统版本 {version} 的准备以设备无法验证的状态结束。系统更新已暂停；请使用“立即检查”重新验证，或联系支持人员。",
+			"text": "系统版本 {version} 的准备以设备无法验证的状态结束。系统更新已暂停；请使用“检查系统和软件包”重新验证，或联系支持人员。"
+		}
 	}
 }

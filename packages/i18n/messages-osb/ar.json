@@ -362,6 +362,7 @@
 	"settings.updates.packages.systemFirst": "ثبّت تحديث النظام أولاً. فهو يتضمن حزمه الخاصة، وأي حزم أحدث تُعرض بعده.",
 	"settings.updates.packages.checkOnly": "التحقق من الحزم فقط",
 	"settings.updates.system.checkAll": "التحقق من النظام والحزم",
+	"settings.updates.refusal.osRecoveryUnproven": "لا يستطيع الجهاز بعد إثبات أن تحديث النظام المتوقف ترك نسخة النظام الأخرى دون تغيير، لذلك تبقى تحديثات النظام متوقفة مؤقتًا. يمكنك مواصلة البث. أعد تشغيل الجهاز ثم تحقق مرة أخرى. إذا استمرت هذه الرسالة، فتواصل مع الدعم وأرفق سجل النظام.",
 	"settings.updates.automation.packagesCheck": "تحقّق من تحديثات الحزم تلقائيًا",
 	"settings.updates.automation.packagesNeutral": "تحديثات الحزم التلقائية",
 	"settings.updates.automation.packagesManualHint": "تُثبَّت تحديثات الحزم على هذا الجهاز يدويًا.",

@@ -80,6 +80,7 @@ describe("image-owned slot-sync evidence", () => {
 				bootStatus: "good",
 				version: "2026.9.4",
 				lastSyncedAt: null,
+				primary: null,
 			},
 			{
 				name: "rootfs.1",
@@ -88,6 +89,7 @@ describe("image-owned slot-sync evidence", () => {
 				bootStatus: "good",
 				version: "2026.9.4",
 				lastSyncedAt: "2026-09-24T00:00:00Z",
+				primary: null,
 			},
 		]);
 		expect(parseBothSlotStatus(rauc, null)[1]?.version).toBe("2026.8.1");

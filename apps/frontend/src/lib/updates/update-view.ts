@@ -244,6 +244,7 @@ const ACTION_REFUSAL_KEYS: ReadonlyMap<string, string> = new Map([
 	["stream_active", "settings.updates.refusal.streamActive"],
 	["booted_version_unknown", "settings.updates.refusal.bootedVersionUnknown"],
 	["not_connected", "settings.updates.refusal.notConnected"],
+	["os_recovery_unproven", "settings.updates.refusal.osRecoveryUnproven"],
 ]);
 
 /** A known refusal token resolves to its own sentence; anything else is generic. */

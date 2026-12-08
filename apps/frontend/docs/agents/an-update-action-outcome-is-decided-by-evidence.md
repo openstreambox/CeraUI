@@ -114,6 +114,14 @@ from it is fenced by the surface's latest-read counter. Busy marks are NOT
 dropped: a chain still on the wire keeps its control busy in the reopened
 dialog until it settles.
 
+The band lives inside the Updates dialog, so a refusal the band shows is also
+announced as a warning toast (`update-refusal-toast.ts`, called at the end of
+`run()` in `update-actions.svelte.ts`). The toast reads the machine's outcome
+for that call, so a refusal reconciled by earlier start evidence, a lost reply
+and a reply after `reset()` say nothing. `os_recovery_unproven` has its own copy
+telling the operator to restart, check again and contact support with the
+system log if it stays.
+
 ### The legacy Packages Update
 
 `system.startUpdate` is the machine's legacy action (`packages`), on the

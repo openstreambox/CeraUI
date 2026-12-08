@@ -154,9 +154,15 @@ control server. These are hermetic implementation claims, not a device drill.
 Publication retains the active attempt until producer release settles; a matching
 unsafe release failure remains terminal even after `OS_STAGED`, with the receipt
 retained and activation refused. Invalid present recovery metadata preserves the
-original file and a terminal startup outcome, never first-boot idle. Manual unsafe
-confirmation requires a settled attempt, matching failure reason, one of the two
-typed unsafe OS outcomes and positive proof; rejection retains the unresolved notice.
+original file and a terminal startup outcome, never first-boot idle. Unsafe
+confirmation runs at startup, on paced `failed` ticks and on a check press. It
+requires a settled attempt, matching failure reason, one of the two typed unsafe
+OS outcomes and positive proof, including a slot layout that shows the other
+copy unwritten (`osStageUnsafeRecordBlocker`); rejection retains the unresolved
+notice and a check press answers `os_recovery_unproven`. The record refuses
+reboot, power-off and SSH only until this process has seen RAUC idle with the
+writer quiescent; see
+[dropped download](../UPDATE-RECOVERY.md#unproven-os-record-after-a-dropped-download-partial-fixture-proven-board-re-drill-owed).
 RAUC's bootloader-selected `boot_primary` is retained separately from slot state:
 unknown, ambiguous, target-selected or changed activation identity refuses admission,
 recovery and final settlement. An inactive slot alone is not a writable target.

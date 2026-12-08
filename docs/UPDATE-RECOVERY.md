@@ -2285,6 +2285,73 @@ closed; the record stays terminal and the notice tells the operator to
 re-verify or contact support. There is no general failure-clearance RPC, and
 deleting `agent.json` is still never a recovery step.
 
+## Unproven OS record after a dropped download [PARTIAL: fixture-proven, board re-drill owed]
+
+A streamed OS install whose link drops can leave RAUC's install thread stuck
+until the device gives up on it. The stage then settles `unsafe` with
+`rauc_recovery_unproven`. Before this change only a manual check could clear
+that record, the check itself was refused as `busy` while the phase was
+`failed`, and the record also refused reboot, power-off and SSH start. So a
+box that met a dropped download had no way out from its page.
+
+**When the device re-proves it without a person.** The same proof runs at
+startup, on every idle tick in `failed` and on a check press
+(`maybeConfirmOsStageRecovery`). Ticks re-read the evidence every tick until
+this process has seen RAUC idle with the writer quiescent for the record, then
+every 10 minutes. The record clears when `osStageUnsafeRecordBlocker`
+(`os-stage-retry.ts`) finds nothing in the way:
+
+- RAUC is `idle` and the writer is quiescent;
+- no attempt intent is on disk, and an unreadable intent counts as present;
+- no staged receipt and no armed activation;
+- this boot passed its health check (`healthy-state.json` names this boot);
+- exactly two rootfs slots, the booted one `good`;
+- the other slot is `bad`, as before, or it is `good`, not RAUC's boot
+  primary while the booted slot is, and its bundle version is not the
+  candidate's.
+
+Every image sets `activate-installed=false`. RAUC marks the target slot
+non-bootable before it writes and leaves it so after the install. Only the
+activation hook's `mark-active other`, which also makes it primary, or slot
+sync's final `mark-good other` marks it good again. So a good, non-primary
+other slot was not written by the failed attempt. The version check keeps a
+completed stage under any other configuration unsafe.
+
+On proof the reducer takes `OS_STAGE_RECOVERY_CONFIRMED` exactly as a manual
+check did: the phase goes to `idle`, the OS check is due now and the next
+round needs the operator. Any blocker keeps the record, logs
+`os-unsafe-record-blocked` once per record and blocker, and the unresolved
+notice stays. A check press against a kept record answers
+`os_recovery_unproven` instead of `busy`, and the page says what to do.
+
+**What "live" means for power and SSH.** The record refuses reboot,
+power-off and SSH (`update-recovery` busy reason) only while an attempt is
+active or until this process has seen RAUC idle and the writer quiescent for
+that record. An unreadable RAUC counts as not seen. That flag is kept in
+memory only, so after a restart the first read proves it again. Start Stream
+was never refused for this record and still is not.
+
+**Kept unsafe on purpose.** The other slot is the next boot target, holds the
+candidate's version, or its state is unknown; a staged receipt or an armed
+activation exists; an attempt intent is present or unreadable; or this boot
+has not passed its health check yet. The last case clears on a later tick.
+
+**Remaining gap.** An attempt intent that the existing intent lifecycle cannot
+settle sets the settlement persistence latch. Check then answers `busy` and
+power actions are refused as `pending-durability`. That refusal predates this
+change and is not relaxed here.
+
+**Boxes already wedged.** The fix ships in the backend package. A box already
+in this state refuses package checks and installs while it is `failed`, so it
+cannot fetch the fix from its page; it needs the package installed over SSH
+or a reflashed card. Once the new backend starts, the startup proof clears a
+provable record.
+
+Fixtures: `update-orchestrator-unsafe-record-reproof.test.ts` (dropped
+download stuck then gone, restart proof, kept-unsafe layouts, throttle, Start
+Stream admission) and `update-surface.test.ts` (refusal toast). The real
+`boot_primary` after a dropped download has not been read on a board yet.
+
 ## `quarantine.json` version 1
 
 Stored at `/data/ceralive/update-state/quarantine.json`, written by atomic

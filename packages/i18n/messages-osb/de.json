@@ -362,6 +362,7 @@
 	"settings.updates.packages.systemFirst": "Installiere zuerst das Systemupdate. Es bringt eigene Pakete mit; Neueres wird danach angeboten.",
 	"settings.updates.packages.checkOnly": "Nur Pakete prüfen",
 	"settings.updates.system.checkAll": "System und Pakete prüfen",
+	"settings.updates.refusal.osRecoveryUnproven": "Das Gerät kann noch nicht nachweisen, dass das unterbrochene Systemupdate die andere Systemkopie unverändert gelassen hat, daher bleiben Systemupdates pausiert. Du kannst weiter streamen. Starte das Gerät neu und prüfe dann erneut. Wenn diese Meldung bleibt, wende dich an den Support und füge das Systemprotokoll bei.",
 	"settings.updates.automation.packagesCheck": "Automatisch nach Paket-Updates suchen",
 	"settings.updates.automation.packagesNeutral": "Automatische Paket-Updates",
 	"settings.updates.automation.packagesManualHint": "Paket-Updates werden auf diesem Gerät von Hand installiert.",
