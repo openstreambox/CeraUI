@@ -235,6 +235,29 @@ test("a link restart whose parked Stop finds the engine already idle does not st
 	expect(f.calls).toEqual([]);
 });
 
+test("a link restart whose parked Stop is released by an engine loss stands down and leaves the marker to restoration", async () => {
+	const retired: number[] = [];
+	const f = fixture({
+		retireRuntime: async (generation) => {
+			retired.push(generation);
+		},
+	});
+	await f.startLive();
+	const generation = f.session.snapshot().generation;
+	f.suspend();
+	const link = await f.linkRestart();
+	expect(link.result).toBe("restarting");
+	// The control connection is lost: the loss retirement releases the parked
+	// Stop, and restoration's run follows it (cerastream-backend.ts).
+	await f.session.retireLostSession();
+	expect(await link.done).toBe("stood_down");
+	expect(retired).toEqual([generation]);
+	expect(f.origins()).toEqual(["ui"]);
+	expect(f.session.snapshot().state).toBe("idle");
+	// No spend: the marker is still armed for restoration's run.
+	expect(f.calls).toEqual([]);
+});
+
 test("an operator Stop while the link restart's Stop is parked: no launch", async () => {
 	const f = fixture();
 	await f.startLive();
