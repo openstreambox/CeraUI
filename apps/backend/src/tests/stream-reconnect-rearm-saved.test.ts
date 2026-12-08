@@ -45,6 +45,9 @@ const SAVED = {
 	auto_reconnect: false,
 } as const;
 
+/** Every setting a case here saves: put back as it was, or taken away again. */
+const TOUCHED = [...Object.keys(SAVED), "composition"];
+
 const CAPTURE: LaunchedCapture = {
 	pipeline: "hdmi",
 	source: undefined,
@@ -58,9 +61,11 @@ const CAPTURE: LaunchedCapture = {
 };
 
 type Saved = Record<string, unknown>;
+type Launched = NonNullable<Parameters<typeof pinLaunchedAudio>[0]>;
 let markerDir: string;
 let previousConfig: Saved;
 let previousDeps: typeof defaultArmedStreamMarkerDeps;
+let spies: Array<{ mockRestore: () => void }> = [];
 
 /** The operator saves settings without applying them to a running stream. */
 function save(change: Saved): void {
@@ -68,11 +73,18 @@ function save(change: Saved): void {
 }
 
 /** What a Start does at dispatch: pin the request and the capture it sends. */
-function dispatch(request: Saved = getConfig() as unknown as Saved): void {
+function dispatch(sent: Partial<Launched> = {}): void {
+	const saved = getConfig();
 	pinLaunchedAudio({
-		...request,
+		...saved,
+		asrc: saved.asrc,
+		audio_inputs: saved.audio_inputs,
+		acodec: saved.acodec,
+		delay: saved.delay,
+		audio_backend: saved.audio_backend,
 		audio_physical_ids: { "USB microphone": "usb-1234" },
-	} as Parameters<typeof pinLaunchedAudio>[0]);
+		...sent,
+	});
 	pinLaunchedCapture(CAPTURE);
 }
 
@@ -102,12 +114,14 @@ beforeEach(() => {
 	});
 	const config = getConfig() as unknown as Saved;
 	previousConfig = Object.fromEntries(
-		Object.keys(SAVED).map((key) => [key, config[key]]),
+		TOUCHED.filter((key) => key in config).map((key) => [key, config[key]]),
 	);
 	save(SAVED);
-	// No link is up: Keep trying waits for one, so no retry goes out.
-	spyOn(links, "receiverLinkSources").mockReturnValue([]);
-	spyOn(recovery, "networkInputOfPipeline").mockReturnValue(undefined);
+	spies = [
+		// No link is up: Keep trying waits for one, so no retry goes out.
+		spyOn(links, "receiverLinkSources").mockReturnValue([]),
+		spyOn(recovery, "networkInputOfPipeline").mockReturnValue(undefined),
+	];
 	wiring.resetStreamReconnectForTest();
 });
 
@@ -117,7 +131,12 @@ afterEach(() => {
 	wiring.resetStreamReconnectForTest();
 	pinLaunchedAudio(undefined);
 	pinLaunchedCapture(undefined);
-	save(previousConfig);
+	for (const spy of spies) spy.mockRestore();
+	spies = [];
+	const config = getConfig() as unknown as Saved;
+	for (const key of TOUCHED)
+		if (key in previousConfig) config[key] = previousConfig[key];
+		else delete config[key];
 	Object.assign(defaultArmedStreamMarkerDeps, previousDeps);
 	rmSync(markerDir, { recursive: true, force: true });
 });
@@ -164,9 +183,19 @@ test("the rearmed marker takes the other stream settings saved since as well", a
 	});
 });
 
-test("the rearmed marker keeps the audio and the capture of the latest launch", async () => {
-	dispatch();
-	save({ ...ENDPOINT_B, asrc: "Other microphone", resolution: "720p" });
+test("the rearmed marker keeps the audio, the capture and the layout of the latest launch", async () => {
+	const layout = (x: number) => ({
+		secondary_input_id: "cam2",
+		layout: "custom" as const,
+		rect: { x, y: 0.6, width: 0.3, height: 0.3 },
+	});
+	dispatch({ composition: layout(0.6) });
+	save({
+		...ENDPOINT_B,
+		asrc: "Other microphone",
+		resolution: "720p",
+		composition: layout(0.1),
+	});
 	const token = await windowRanOut();
 
 	expect(await wiring.keepReconnecting(token)).toBe("reconnecting");
@@ -176,6 +205,7 @@ test("the rearmed marker keeps the audio and the capture of the latest launch", 
 		asrc: "USB microphone",
 		audio_physical_ids: { "USB microphone": "usb-1234" },
 		resolution: "1080p",
+		composition: layout(0.6),
 	});
 });
 

@@ -133,7 +133,8 @@ import type { EngineRuntimeState } from "./streaming-backend.ts";
  * settings (a connection restart's): no stream runs then, and the pin holds the
  * request of an attempt that did not start one. That rearm records what the
  * window's next retry starts. The audio and the capture stay the latest
- * launch's, with the audio's identity evidence.
+ * launch's, with the audio's identity evidence, and so does the layout, which
+ * names inputs of that capture.
  */
 export function captureArmedStreamConfig(
 	from: "launched" | "saved" = "launched",
@@ -173,7 +174,8 @@ export function captureArmedStreamConfig(
 	copy("source_stable_id");
 	copy("selected_video_input");
 	copy("input_mode");
-	copy("composition");
+	// The layout goes with the capture below, so it is the launch's as well.
+	if (audio.composition !== undefined) snapshot.composition = audio.composition;
 	copy("balancer");
 	copy("failover_rate_policy");
 	// The capture the Start dispatched, not a save made while it launched.
