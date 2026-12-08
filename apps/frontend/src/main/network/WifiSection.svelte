@@ -169,27 +169,35 @@ $effect(() => {
 		<h2 class="text-sm font-semibold tracking-tight">{m["network.view.wifi"]()}</h2>
 	</div>
 	<div class="divide-y">
-		{#if wifiRadios.length === 0 && looking}
-			<!-- Early in a start the list is empty because the radio has not been
-			     listed yet. "None found" would be a wrong answer that corrects itself
-			     seconds later, so the section says it is looking for as long as the
-			     device reports that. -->
-			<LookingNotice
-				title={m["network.view.wifiLooking"]()}
-				body={m["network.view.wifiLookingBody"]()}
-				testid="wifi-looking"
-			/>
-		{:else if wifiRadios.length === 0}
-			<!-- Zero radios is a REAL board state once the device has stopped looking:
-			     some boards ship without one, and on others the radio needs a driver
-			     the image does not carry yet (the band above names that second case
-			     when it applies). It says so rather than leaving an unexplained blank
-			     section. -->
-			<div class="px-4 py-4 text-center" data-testid="wifi-no-adapter" role="status">
-				<p class="text-sm font-medium">{m["network.view.noWifi"]()}</p>
-				<p class="text-muted-foreground mx-auto mt-1 max-w-prose text-sm">
-					{m["network.wifiCapability.noAdapterBody"]()}
-				</p>
+		{#if wifiRadios.length === 0}
+			<!-- One status region stays mounted for as long as the list is empty, so
+			     the change from "looking" to "none found", which happens by itself,
+			     is announced. The empty statement keeps its own role inside it: a
+			     status node that is only just mounted is not announced by itself. -->
+			<div data-testid="wifi-empty" role="status">
+				{#if looking}
+					<!-- Early in a start the list is empty because the radio has not been
+					     listed yet. "None found" would be a wrong answer that corrects
+					     itself seconds later, so the section says it is looking for as
+					     long as the device reports that. -->
+					<LookingNotice
+						title={m["network.view.wifiLooking"]()}
+						body={m["network.view.wifiLookingBody"]()}
+						testid="wifi-looking"
+					/>
+				{:else}
+					<!-- Zero radios is a REAL board state once the device has stopped
+					     looking: some boards ship without one, and on others the radio
+					     needs a driver the image does not carry yet (the band above names
+					     that second case when it applies). It says so rather than leaving
+					     an unexplained blank section. -->
+					<div class="px-4 py-4 text-center" data-testid="wifi-no-adapter" role="status">
+						<p class="text-sm font-medium">{m["network.view.noWifi"]()}</p>
+						<p class="text-muted-foreground mx-auto mt-1 max-w-prose text-sm">
+							{m["network.wifiCapability.noAdapterBody"]()}
+						</p>
+					</div>
+				{/if}
 			</div>
 		{:else}
 			{#each wifiRadios as [id, iface] (id)}

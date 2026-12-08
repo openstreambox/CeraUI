@@ -583,19 +583,24 @@ async function openAdminUi(rowId: string): Promise<void> {
 	{/each}
 	<div class="divide-y">
 		{#if modemEntries.length === 0}
-			{#if cellularInitializing}
-				<!-- The band above already says why the list is empty. -->
-			{:else if looking}
-				<LookingNotice
-					title={m["network.view.modemsLooking"]()}
-					body={m["network.view.modemsLookingBody"]()}
-					testid="cellular-looking"
-				/>
-			{:else}
-				<p class="text-muted-foreground px-4 py-4 text-center text-sm">
-					{m["network.view.noModems"]()}
-				</p>
-			{/if}
+			<!-- One status region stays mounted for as long as the list is empty, so
+			     the change from "looking" to "none found", which happens by itself,
+			     is announced. -->
+			<div data-testid="cellular-empty" role="status">
+				{#if cellularInitializing}
+					<!-- The band above already says why the list is empty. -->
+				{:else if looking}
+					<LookingNotice
+						title={m["network.view.modemsLooking"]()}
+						body={m["network.view.modemsLookingBody"]()}
+						testid="cellular-looking"
+					/>
+				{:else}
+					<p class="text-muted-foreground px-4 py-4 text-center text-sm">
+						{m["network.view.noModems"]()}
+					</p>
+				{/if}
+			</div>
 		{:else}
 			<!-- Keyed on the roster id, which is the map key and therefore unique by
 			     construction, and is already what the row's own disclosure state is

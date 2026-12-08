@@ -20,8 +20,10 @@
 
   HOW IT IS PUBLISHED. As an explicit boolean on every status snapshot, and as
   one more status frame when it turns false, so a client that was told "looking"
-  is always told when that ended. The frontend status merge keeps a field a
-  frame leaves out, which is why a true-only flag would never be lowered.
+  is always told when that ended. That frame follows the frame that lists the
+  first radio or row to every client; a snapshot built for one client in
+  between sends none. The frontend status merge keeps a field a frame leaves
+  out, which is why a true-only flag would never be lowered.
 */
 
 import { broadcastMsgLocal } from "../../rpc/compat.ts";
@@ -136,11 +138,12 @@ function armEnd(kind: LinkKind): void {
 }
 
 /**
- * Records the radios or modem rows a frame is about to list, keyed as on the
- * wire. The first one ends looking for that kind.
+ * Records the radios or modem rows a frame has just listed to every client,
+ * keyed as on the wire. The first one ends looking for that kind, and the
+ * clients that were told "looking" are told now, after that frame.
  */
 export function noteLinksListed(kind: LinkKind, listed: object): void {
-	if (state[kind].seen || Object.keys(listed).length === 0) return;
+	if (Object.keys(listed).length === 0) return;
 	state[kind].seen = true;
 	publishEnded(kind);
 }
@@ -158,7 +161,10 @@ export function linkLookingStatus(
 		modems_looking: false,
 	};
 	for (const kind of KINDS) {
-		noteLinksListed(kind, listed[kind]);
+		// A snapshot goes to one client. It ends looking without a frame: the
+		// other clients are told by the frame that lists the row to all of
+		// them, never ahead of it.
+		if (Object.keys(listed[kind]).length > 0) state[kind].seen = true;
 		if (!isLooking(kind)) continue;
 		status[FIELD[kind]] = true;
 		state[kind].toldLooking = true;

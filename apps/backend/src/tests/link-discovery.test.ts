@@ -207,6 +207,34 @@ describe("what a snapshot owes its client", () => {
 		]);
 	});
 
+	test("a snapshot that lists the first radio tells no other client; the frame that lists it does", () => {
+		const clock = boot({ uptimeS: 10, processAgeMs: 1_000 });
+		// One client was told "looking" and holds an empty list.
+		linkLookingStatus(NONE);
+		// A second client's snapshot is built with the radio already known.
+		expect(linkLookingStatus({ wifi: A_RADIO, modems: {} }).wifi_looking).toBe(
+			false,
+		);
+		expect(clock.published).toEqual([]);
+		// The frame that lists the radio to every client has gone out.
+		noteLinksListed("wifi", A_RADIO);
+		expect(clock.published).toEqual([{ wifi_looking: false }]);
+		noteLinksListed("wifi", A_RADIO);
+		expect(clock.published).toHaveLength(1);
+	});
+
+	test("when that frame never comes, the bound still ends it for the first client", () => {
+		const clock = boot({ uptimeS: 10, processAgeMs: 1_000 });
+		linkLookingStatus(NONE);
+		linkLookingStatus({ wifi: {}, modems: A_MODEM });
+		expect(clock.published).toEqual([]);
+		clock.advance(120_000);
+		expect(clock.published).toEqual([
+			{ wifi_looking: false },
+			{ modems_looking: false },
+		]);
+	});
+
 	test("a timer that fires ahead of its clocks waits for them", () => {
 		let uptimeS = 10;
 		const published: Partial<LinkLookingStatus>[] = [];

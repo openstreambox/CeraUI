@@ -6,12 +6,12 @@
 */
 
 import {
-	afterAll,
 	afterEach,
-	beforeAll,
 	beforeEach,
 	describe,
 	expect,
+	type Mock,
+	spyOn,
 	test,
 } from "bun:test";
 import { call } from "@orpc/server";
@@ -21,6 +21,7 @@ import { broadcastModems } from "../modules/modems/modem-status.ts";
 import type { Modem } from "../modules/modems/modems-state.ts";
 import {
 	getModemIds,
+	getModems,
 	removeModem,
 	setModem,
 } from "../modules/modems/modems-state.ts";
@@ -29,7 +30,8 @@ import {
 	resetLinkDiscoveryForTest,
 	settleLinkDiscoveryForTest,
 } from "../modules/network/link-discovery.ts";
-import { setup } from "../modules/setup.ts";
+import * as ssh from "../modules/system/ssh.ts";
+import * as tailscale from "../modules/system/tailscale.ts";
 import { sendStatus } from "../modules/ui/status.ts";
 import { broadcastWifiState } from "../modules/wifi/wifi.ts";
 import { addWifiInterface } from "../modules/wifi/wifi-connections.ts";
@@ -133,34 +135,44 @@ function localClient(): {
 	return { frames, close: () => removeClient(client) };
 }
 
-// The snapshot builders fire getSshStatus, which rejects on a stray
-// setup.ssh_user a sibling test file may have left behind.
-let savedSshUser: string | undefined;
+// The snapshot builders refresh the SSH and Tailscale status in the background.
+// Left alone that reads the host's services and account file, and can send a
+// status frame of its own into a later case.
+let hostProbes: Mock<(...args: never[]) => unknown>[];
 let registry: RegistrySnapshot;
+let inheritedModems: [number, Modem][];
 let clients: Array<() => void>;
-beforeAll(() => {
-	savedSshUser = (setup as { ssh_user?: string }).ssh_user;
-	(setup as { ssh_user?: string }).ssh_user = undefined;
-});
-afterAll(() => {
-	(setup as { ssh_user?: string }).ssh_user = savedSshUser;
-});
 beforeEach(() => {
+	hostProbes = [
+		spyOn(ssh, "getSshStatus").mockResolvedValue(undefined),
+		spyOn(tailscale, "getTailscaleStatus").mockResolvedValue({ state: "off" }),
+	];
 	registry = isolateWifiRegistry();
+	inheritedModems = Object.entries(getModems()).map(([id, modem]) => [
+		Number(id),
+		modem,
+	]);
 	for (const id of getModemIds()) removeModem(id);
 	clients = [];
 });
 afterEach(() => {
 	for (const close of clients) close();
-	for (const id of getModemIds()) removeModem(id);
 	restoreWifiRegistry(registry);
 	settleLinkDiscoveryForTest();
+	// The modems a sibling file left behind come back, and the committed wire
+	// and radio rosters are made from them again.
+	for (const id of getModemIds()) removeModem(id);
+	for (const [id, modem] of inheritedModems) setModem(id, modem);
+	broadcastModems();
+	for (const probe of hostProbes) probe.mockRestore();
 });
 
 describe("the looking flags in every status snapshot", () => {
 	test("a client connecting early in a boot, with both lists empty, reads both as true", async () => {
 		resetLinkDiscoveryForTest({ ...EARLY, publish: () => {} });
 		expect(await snapshots()).toEqual([LOOKING, LOOKING, LOOKING]);
+		// The refreshes the builders start went to the stubs, not to the host.
+		for (const probe of hostProbes) expect(probe).toHaveBeenCalled();
 	});
 
 	test("are explicit false on a device that is long up, never an omission", async () => {
@@ -200,6 +212,27 @@ describe("the frame that lists the first one", () => {
 		broadcastWifiState();
 		expect(client.frames).toHaveLength(3);
 		expect(Object.keys(client.frames[2] ?? {})).toEqual(["wifi"]);
+	});
+
+	test("a second client's snapshot with the radio known sends the first client nothing ahead of the Wi-Fi frame", () => {
+		resetLinkDiscoveryForTest(EARLY);
+		expect(statusFrame()).toEqual(LOOKING);
+		const client = localClient();
+		clients.push(client.close);
+
+		addWifiInterface("aa:bb:cc:dd:ee:ff", radio());
+		// Built for another client before the Wi-Fi frame has gone out.
+		expect(statusFrame()).toEqual({
+			wifi_looking: false,
+			modems_looking: true,
+		});
+		expect(client.frames).toEqual([]);
+
+		broadcastWifiState();
+		expect(client.frames.map((status) => Object.keys(status))).toEqual([
+			["wifi"],
+			["wifi_looking"],
+		]);
 	});
 
 	test("the first modem row is followed by a frame that lowers modems_looking", () => {

@@ -14,6 +14,8 @@ import { render } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import NetworkView from "./NetworkView.svelte";
+import CellularSection from "./network/CellularSection.svelte";
+import WifiSection from "./network/WifiSection.svelte";
 
 const state: {
 	status: Partial<StatusMessage> | undefined;
@@ -105,12 +107,12 @@ describe("empty lists while the device reports it is still looking", () => {
 		const page = view();
 
 		const wifi = page.wifiLooking();
-		expect(wifi?.getAttribute("role")).toBe("status");
+		expect(wifi?.closest('[role="status"]')).not.toBeNull();
 		expect(wifi?.textContent).toContain("Looking for Wi-Fi adapters");
 		expect(page.wifiNone()).toBeNull();
 
 		const modems = page.modemsLooking();
-		expect(modems?.getAttribute("role")).toBe("status");
+		expect(modems?.closest('[role="status"]')).not.toBeNull();
 		expect(modems?.textContent).toContain("Looking for modems");
 
 		expect(page.text()).not.toContain(NO_WIFI);
@@ -159,6 +161,57 @@ describe("empty lists once the device has stopped looking", () => {
 		expect(page.modemsLooking()).toBeNull();
 		expect(page.wifiNone()).not.toBeNull();
 		expect(page.text()).toContain(NO_MODEMS);
+	});
+});
+
+describe("the change from looking to none found, which happens by itself", () => {
+	const shared = {
+		netif: undefined,
+		isFullyStale: false,
+		staleInterfaces: new Set<string>(),
+	};
+
+	it("is a change inside one Wi-Fi status region that stays mounted", async () => {
+		const { getByTestId, rerender } = render(WifiSection, {
+			props: {
+				...shared,
+				wifiRadios: [],
+				looking: true,
+				onConnect: vi.fn(),
+				onOpenCountry: vi.fn(),
+			},
+		});
+		const region = getByTestId("wifi-empty");
+		expect(region.getAttribute("role")).toBe("status");
+		expect(region.textContent).toContain("Looking for Wi-Fi adapters");
+
+		await rerender({ looking: false });
+
+		expect(getByTestId("wifi-empty")).toBe(region);
+		expect(region.textContent).toContain(NO_WIFI);
+	});
+
+	it("is a change inside one Cellular status region that stays mounted, from the starting band on", async () => {
+		const { getByTestId, rerender } = render(CellularSection, {
+			props: {
+				...shared,
+				modemEntries: [],
+				cellularInitializing: true,
+				looking: true,
+				onConfigure: vi.fn(),
+			},
+		});
+		const region = getByTestId("cellular-empty");
+		expect(region.getAttribute("role")).toBe("status");
+		expect(region.textContent?.trim()).toBe("");
+
+		await rerender({ cellularInitializing: false });
+		expect(getByTestId("cellular-empty")).toBe(region);
+		expect(region.textContent).toContain("Looking for modems");
+
+		await rerender({ looking: false });
+		expect(getByTestId("cellular-empty")).toBe(region);
+		expect(region.textContent).toContain(NO_MODEMS);
 	});
 });
 
