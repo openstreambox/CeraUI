@@ -21,6 +21,7 @@ import { Activity, AlertTriangle, Clock, Download, TrendingUp, Upload } from '@l
 import { untrack } from 'svelte';
 
 import Badge from '$lib/components/custom/Badge.svelte';
+import InfoPopover from '$lib/components/custom/InfoPopover.svelte';
 import {
 	createLinkViewCache,
 	type IngestLink,
@@ -33,9 +34,12 @@ import {
 	SPARK_W,
 	unconfirmedLinkLabel,
 } from '$lib/components/custom/ingest-link-view';
+import LinkCarryingNote from '$lib/components/custom/LinkCarryingNote.svelte';
+import LinkStandbyBadge from '$lib/components/custom/LinkStandbyBadge.svelte';
 import { Button } from '$lib/components/ui/button';
 import { wifiObservationLabel } from '$lib/helpers/link-names';
 import { createSessionLinkNames, type SessionLinkName } from '$lib/helpers/session-link-names';
+import { isStandbyRow, linkSharePercent } from '$lib/streaming/link-standby';
 import {
 	computeSessionRollup,
 	createSample,
@@ -80,9 +84,10 @@ const projected = $derived.by(() => {
 });
 const hasLinks = $derived(links.length > 0);
 
-// Bond-level rollups across every reported uplink.
+// Bond-level rollups across every reported uplink. Headroom (the sender's
+// `weight_percent`, its score for where it can send next) has no total: summed
+// it only ever reads 100 %, which looked like a traffic split it never was.
 const totalNak = $derived(links.reduce((sum, link) => sum + link.nak_count, 0));
-const totalWeight = $derived(links.reduce((sum, link) => sum + link.weight_percent, 0));
 
 // The sender's own cumulative byte counter, NOT a sum over `links` — a link
 // dropped by an IP-list reload leaves the array while its bytes stay counted,
@@ -105,10 +110,15 @@ const transferred = $derived(
 // cell keeps its flex minimum, its longest unbreakable word (a 15-character
 // interface name is 108 px at text-xs), so when it and the three fixed reading
 // tracks no longer fit side by side, the readings drop below the name and stay
-// in their columns at the line's end. Allocation is 5rem for ALLOCATION (74 px).
+// in their columns at the line's end. The four tracks fit the widest label
+// and reading in every catalog (PARCELA 53 px, HEADROOM 69 px, "1234 ms" 50 px,
+// a six-digit NAK count 43 px at text-xs): 232 px in all, inside the 238 px a
+// 320 px phone leaves in the card, and narrow enough that a 15-character
+// interface name keeps them beside it on a desktop card.
 const LIVE_LINE = 'flex flex-wrap items-center gap-x-3 gap-y-1';
 const LINK_CELL = 'flex-1';
-const READINGS = 'ms-auto grid shrink-0 grid-cols-[3.5rem_3rem_5rem] gap-x-3 text-end';
+const READINGS =
+	'ms-auto grid shrink-0 grid-cols-[3.25rem_2.75rem_3.375rem_4.375rem] gap-x-1 text-end';
 
 // Per-link RTT-trend derivation — constants, math, and the memoizing cache — lives
 // in `ingest-link-view.ts` (pure + unit-testable). RING_CAPACITY bounds the ring
@@ -297,6 +307,14 @@ function exportCsv(): void {
 			>
 				{m["live.ingest.linkCount"]({ count: links.length })}
 			</span>
+			<!-- One explanation for the whole table: Headroom is the sender's score,
+			     high on an idle link, and reads as the traffic split otherwise. -->
+			<InfoPopover
+				class="-my-2 sm:my-0"
+				testId="ingest-readings-info"
+				title={m["live.ingest.title"]()}
+				body={m["network.view.linkReadingsBody"]()}
+			/>
 		{/if}
 	</div>
 
@@ -457,14 +475,27 @@ function exportCsv(): void {
 									<span class="min-w-0 font-medium break-words" data-session-link-name title={link.iface}>{labels.length ? labels.join(' → ') : observation ? link.iface : unconfirmedLinkLabel(link.iface)}</span>
 								{/if}
 							</div>
-							<div
-								aria-hidden="true"
-								class="bg-secondary/60 relative h-1.5 flex-1 overflow-hidden rounded-full"
-							>
+							<!-- The bar draws the share; the figure beside it says it, and says
+							     "—" when the byte counters did not cover the session. -->
+							<div class="flex min-w-0 flex-1 items-center gap-2">
 								<div
-									class="bg-primary h-full rounded-full"
-									style={`width:${link.contribution}%`}
-								></div>
+									aria-hidden="true"
+									class="bg-secondary/60 relative h-1.5 min-w-0 flex-1 overflow-hidden rounded-full"
+								>
+									<div
+										class="bg-primary h-full rounded-full"
+										style={`width:${link.contribution ?? 0}%`}
+									></div>
+								</div>
+								<span
+									data-testid="ingest-link-share"
+									class={cn(
+										'w-9 shrink-0 text-end font-mono tabular-nums',
+										link.contribution === null ? 'text-muted-foreground' : 'text-foreground',
+									)}
+								>
+									{link.contribution === null ? EM_DASH : `${link.contribution}%`}
+								</span>
 							</div>
 							<span
 								data-testid="ingest-link-nak"
@@ -539,7 +570,8 @@ function exportCsv(): void {
 			<span class={READINGS}>
 				<span>{m["live.ingest.rtt"]()}</span>
 				<span>{m["live.ingest.nak"]()}</span>
-				<span>{m["live.ingest.allocation"]()}</span>
+				<span>{m["network.view.share"]()}</span>
+				<span>{m["network.view.headroom"]()}</span>
 			</span>
 		</div>
 
@@ -548,6 +580,8 @@ function exportCsv(): void {
 		<ul role="list">
 			{#each linkViews as view (view.key)}
 				{const link = $derived(view.link)}
+				{const standby = $derived(isStandbyRow(link, telemetry))}
+				{const share = $derived(linkSharePercent(link, telemetry))}
 				<li
 					data-testid="ingest-row"
 					data-iface={link.iface}
@@ -583,11 +617,22 @@ function exportCsv(): void {
 							<span data-testid="ingest-nak" class="text-foreground truncate font-mono tabular-nums">
 								{link.nak_count}
 							</span>
+							<span
+								data-testid="ingest-share"
+								class={cn('truncate font-mono tabular-nums', share === null ? 'text-muted-foreground' : 'text-foreground')}
+							>
+								{share === null ? EM_DASH : `${share}%`}
+							</span>
 							<span data-testid="ingest-weight" class="text-foreground truncate font-mono tabular-nums">
 								{link.weight_percent}%
 							</span>
 						</span>
 					</div>
+					<LinkCarryingNote
+						class="mt-1 ps-4"
+						show={!standby && link.carrying === false && !link.stale}
+						iface={link.iface}
+					/>
 
 					<!-- recent-trend strip: labelled RTT sparkline + per-link health pill -->
 					{#if view.interfaceInDetails}<WifiInterfaceDetails ifname={link.iface} />{/if}
@@ -634,28 +679,35 @@ function exportCsv(): void {
 								/>
 							{/if}
 						</svg>
-						<span
-							data-testid="ingest-health"
-							data-iface={link.iface}
-							data-status={view.degraded ? 'degraded' : 'healthy'}
-							data-score={view.score}
-							class={cn(
-								'inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5',
-								'font-mono text-xs uppercase tracking-wide tabular-nums',
-								view.degraded
-									? 'bg-status-warning/10 text-status-warning'
-									: 'bg-secondary/60 text-muted-foreground',
-							)}
-						>
+						<!-- The trend pill judges round trips; with nothing going out on
+						     the link, "Stable" would be the wrong word, so the line above
+						     speaks for it, or Standby for a link kept in reserve. -->
+						{#if standby}
+							<LinkStandbyBadge class="font-mono uppercase tracking-wide" iface={link.iface} />
+						{:else if link.carrying !== false || link.stale}
 							<span
-								aria-hidden="true"
+								data-testid="ingest-health"
+								data-iface={link.iface}
+								data-status={view.degraded ? 'degraded' : 'healthy'}
+								data-score={view.score}
 								class={cn(
-									'size-1.5 rounded-full',
-									view.degraded ? 'bg-status-warning' : 'bg-primary',
+									'inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5',
+									'font-mono text-xs uppercase tracking-wide tabular-nums',
+									view.degraded
+										? 'bg-status-warning/10 text-status-warning'
+										: 'bg-secondary/60 text-muted-foreground',
 								)}
-							></span>
-							{view.degraded ? m["live.ingest.degraded"]() : m["live.ingest.healthy"]()}
-						</span>
+							>
+								<span
+									aria-hidden="true"
+									class={cn(
+										'size-1.5 rounded-full',
+										view.degraded ? 'bg-status-warning' : 'bg-primary',
+									)}
+								></span>
+								{view.degraded ? m["live.ingest.degraded"]() : m["live.ingest.healthy"]()}
+							</span>
+						{/if}
 					</div>
 				</li>
 			{/each}
@@ -671,9 +723,8 @@ function exportCsv(): void {
 				<span data-testid="ingest-total-nak" class="text-foreground font-mono font-bold tabular-nums">
 					{totalNak}
 				</span>
-				<span data-testid="ingest-total-weight" class="text-foreground font-mono font-bold tabular-nums">
-					{totalWeight}%
-				</span>
+				<span aria-hidden="true">&nbsp;</span>
+				<span aria-hidden="true">&nbsp;</span>
 			</span>
 		</div>
 
