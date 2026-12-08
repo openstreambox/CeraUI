@@ -1,0 +1,590 @@
+/*
+ * osb-ssh-password-sync.test.ts: what the start step leaves behind.
+ *
+ * `ensureSshPasswordSynced()` puts the saved password onto the account of a
+ * freshly written system slot. These cases cover what happens around it: the
+ * settings are saved with the entry the account has now, a `passwd` that fails
+ * is tried again and stays a standing error until it works, and the status
+ * says that the saved password is not on the account for as long as that is so.
+ *
+ * Every OS effect is injected through the SshPasswordSyncDeps seam. All
+ * passwords and shadow entries here are made up.
+ */
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { initMockService, shouldUseMocks } from "../mocks/mock-service.ts";
+import { getConfig } from "../modules/config.ts";
+import { setup } from "../modules/setup.ts";
+import {
+	applyLateSshPasswordSync,
+	ensureSshPasswordSynced,
+	getCachedSshStatus,
+	getSshPasswordHash,
+	getSshStatus,
+	resetMockSshState,
+	resetSshPasswordStateForTest,
+	resetSshPersistenceRunner,
+	resetSshServiceRunner,
+	type SshPasswordSyncDeps,
+	setSshPasswordHash,
+	setSshPersistenceRunner,
+	setSshServiceRunner,
+	sshPasswordSyncRetryForTest,
+	startStopSsh,
+} from "../modules/system/ssh.ts";
+import type { MessageSocket } from "../modules/ui/message-socket.ts";
+import {
+	notificationExists,
+	notificationRemove,
+} from "../modules/ui/notifications.ts";
+
+function shadowLine(user: string, hash: string): string {
+	return `root:!:19000:0:99999:7:::\n${user}:${hash}:19000:0:99999:7:::\n`;
+}
+
+function captureApply(
+	calls: Array<{ user: string; password: string }>,
+): SshPasswordSyncDeps["applyPassword"] {
+	return async (user, password) => {
+		calls.push({ user, password });
+	};
+}
+
+// The seams a test does not look at: no save into a real settings file, no
+// further tries on a timer, nothing done to the ssh unit.
+const QUIET: Pick<
+	SshPasswordSyncDeps,
+	"persist" | "retryDelaysMs" | "sleep" | "afterLateSync"
+> = {
+	persist: () => {},
+	retryDelaysMs: [],
+	sleep: async () => {},
+	afterLateSync: async () => {},
+};
+
+const STANDING = "ssh_pass_sync";
+
+let savedNodeEnv: string | undefined;
+let savedMockMode: string | undefined;
+let savedDeviceType: string | undefined;
+let savedSshUser: string | undefined;
+let savedSshPass: string | undefined;
+let savedSshPersistent: boolean | undefined;
+let savedSshPasswordHash: string | undefined;
+
+beforeEach(() => {
+	savedNodeEnv = process.env.NODE_ENV;
+	savedMockMode = process.env.MOCK_MODE;
+	savedDeviceType = process.env.CERALIVE_DEVICE_TYPE;
+	savedSshUser = setup.ssh_user;
+	savedSshPass = getConfig().ssh_pass;
+	savedSshPersistent = getConfig().ssh_persistent;
+	savedSshPasswordHash = getSshPasswordHash();
+});
+
+afterEach(() => {
+	const restore = (key: string, value: string | undefined) => {
+		if (value === undefined) delete process.env[key];
+		else process.env[key] = value;
+	};
+	restore("NODE_ENV", savedNodeEnv);
+	restore("MOCK_MODE", savedMockMode);
+	restore("CERALIVE_DEVICE_TYPE", savedDeviceType);
+	setup.ssh_user = savedSshUser;
+	getConfig().ssh_pass = savedSshPass;
+	getConfig().ssh_persistent = savedSshPersistent;
+	setSshPasswordHash(savedSshPasswordHash);
+	resetSshPasswordStateForTest();
+	resetSshPersistenceRunner();
+	resetSshServiceRunner();
+	resetMockSshState();
+	if (notificationExists(STANDING)) notificationRemove(STANDING);
+});
+
+/** Enter production (real) mode so the sync path actually runs. */
+function enterProd(): void {
+	process.env.NODE_ENV = "production";
+	delete process.env.MOCK_MODE;
+	delete process.env.CERALIVE_DEVICE_TYPE;
+}
+
+describe("ensureSshPasswordSynced: the settings after a re-apply", () => {
+	test("(prod) a re-apply saves the settings with the entry it made", async () => {
+		enterProd();
+		setup.ssh_user = "produser";
+		getConfig().ssh_pass = "persisted-secret";
+		// Settings from before the entry was saved hold a password and no entry.
+		setSshPasswordHash(undefined);
+
+		let applied = false;
+		const entryAtSave: Array<string | undefined> = [];
+		const synced = await ensureSshPasswordSynced({
+			...QUIET,
+			readShadow: () =>
+				shadowLine("produser", applied ? "$y$made-up$reapplied" : "!"),
+			applyPassword: async () => {
+				applied = true;
+			},
+			persist: () => {
+				entryAtSave.push(getSshPasswordHash());
+			},
+		});
+
+		expect(synced).toBe(true);
+		// One save, and it carries the entry `passwd` just wrote.
+		expect(entryAtSave).toHaveLength(1);
+		expect(entryAtSave[0] === "$y$made-up$reapplied").toBe(true);
+		expect(getConfig().ssh_pass === "persisted-secret").toBe(true);
+	});
+
+	test("(prod) no save when the account already has the password", async () => {
+		enterProd();
+		setup.ssh_user = "produser";
+		getConfig().ssh_pass = "persisted-secret";
+		setSshPasswordHash("$y$made-up$same");
+
+		let saves = 0;
+		await ensureSshPasswordSynced({
+			...QUIET,
+			readShadow: () => shadowLine("produser", "$y$made-up$same"),
+			applyPassword: captureApply([]),
+			persist: () => {
+				saves++;
+			},
+		});
+
+		expect(saves).toBe(0);
+	});
+
+	test("(prod) a failed save does not undo the re-apply, and is not left unsaid", async () => {
+		enterProd();
+		setup.ssh_user = "produser";
+		getConfig().ssh_pass = "persisted-secret";
+		setSshPasswordHash("$y$made-up$stored");
+
+		let applied = false;
+		await expect(
+			ensureSshPasswordSynced({
+				...QUIET,
+				readShadow: () =>
+					shadowLine(
+						"produser",
+						applied ? "$y$made-up$reapplied" : "$y$made-up$slot",
+					),
+				applyPassword: async () => {
+					applied = true;
+				},
+				persist: () => {
+					throw new Error("ENOSPC: no space left on device");
+				},
+			}),
+		).resolves.toBe(true);
+		await sshPasswordSyncRetryForTest();
+
+		// The account has the password and this process knows its entry. The file
+		// does not, and with no further try left that is a standing error.
+		expect(getSshPasswordHash() === "$y$made-up$reapplied").toBe(true);
+		const standing = notificationExists(STANDING);
+		expect(standing?.type).toBe("error");
+		expect(standing?.duration).toBe(0);
+		expect(standing?.isPersistent).toBe(true);
+		expect(standing?.msg).toContain("Failed to save the settings");
+		expect(standing?.msg).toContain("Reset it");
+	});
+
+	test("(prod) a failed save is tried again without another passwd", async () => {
+		enterProd();
+		setup.ssh_user = "produser";
+		getConfig().ssh_pass = "persisted-secret";
+		setSshPasswordHash("$y$made-up$stored");
+
+		let applies = 0;
+		let saves = 0;
+		let lateSyncs = 0;
+		const entryAtSave: Array<string | undefined> = [];
+		const synced = await ensureSshPasswordSynced({
+			readShadow: () =>
+				shadowLine(
+					"produser",
+					applies > 0 ? "$y$made-up$reapplied" : "$y$made-up$slot",
+				),
+			applyPassword: async () => {
+				applies++;
+			},
+			persist: () => {
+				saves++;
+				if (saves === 1) throw new Error("ENOSPC: no space left on device");
+				entryAtSave.push(getSshPasswordHash());
+			},
+			retryDelaysMs: [10, 20],
+			sleep: async () => {},
+			afterLateSync: async () => {
+				lateSyncs++;
+			},
+		});
+		await sshPasswordSyncRetryForTest();
+
+		// Ready for the start sequence at once; the save alone was owed.
+		expect(synced).toBe(true);
+		expect(applies).toBe(1);
+		expect(saves).toBe(2);
+		expect(entryAtSave).toHaveLength(1);
+		expect(entryAtSave[0] === "$y$made-up$reapplied").toBe(true);
+		expect(lateSyncs).toBe(0);
+		expect(notificationExists(STANDING)).toBeUndefined();
+	});
+
+	test("(prod) an entry that cannot be read back keeps the stored one and is tried again", async () => {
+		enterProd();
+		setup.ssh_user = "produser";
+		getConfig().ssh_pass = "persisted-secret";
+		setSshPasswordHash("$y$made-up$stored");
+
+		let applies = 0;
+		let reads = 0;
+		let lateSyncs = 0;
+		const entryAtSave: Array<string | undefined> = [];
+		const entryAfterStartStep: Array<string | undefined> = [];
+		const synced = await ensureSshPasswordSynced({
+			readShadow: () => {
+				reads++;
+				// The read right after the first `passwd` fails.
+				if (reads === 2) throw new Error("EIO: i/o error");
+				return shadowLine(
+					"produser",
+					applies > 0 ? `$y$made-up$reapplied-${applies}` : "$y$made-up$slot",
+				);
+			},
+			applyPassword: async () => {
+				applies++;
+			},
+			persist: () => {
+				entryAtSave.push(getSshPasswordHash());
+			},
+			retryDelaysMs: [10],
+			sleep: async () => {
+				entryAfterStartStep.push(getSshPasswordHash());
+			},
+			afterLateSync: async () => {
+				lateSyncs++;
+			},
+		});
+		await sshPasswordSyncRetryForTest();
+
+		// Not counted as ready without its entry, and the stored entry is not
+		// replaced by a gap that a save by another writer would store.
+		expect(synced).toBe(false);
+		expect(entryAfterStartStep).toHaveLength(1);
+		expect(entryAfterStartStep[0] === "$y$made-up$stored").toBe(true);
+		// The next try sets it again, reads the entry and saves it.
+		expect(applies).toBe(2);
+		expect(entryAtSave).toHaveLength(1);
+		expect(entryAtSave[0] === "$y$made-up$reapplied-2").toBe(true);
+		expect(lateSyncs).toBe(1);
+		expect(notificationExists(STANDING)).toBeUndefined();
+	});
+});
+
+describe("ensureSshPasswordSynced: an account that must not get a password", () => {
+	test("(prod) root is refused before any read or passwd", async () => {
+		enterProd();
+		setup.ssh_user = "root";
+		getConfig().ssh_pass = "persisted-secret";
+		setSshPasswordHash("$y$made-up$stored");
+
+		const calls: Array<{ user: string; password: string }> = [];
+		let shadowReads = 0;
+		const synced = await ensureSshPasswordSynced({
+			...QUIET,
+			readShadow: () => {
+				shadowReads++;
+				return "root:$y$made-up$slot:19000:0:99999:7:::\n";
+			},
+			applyPassword: captureApply(calls),
+		});
+
+		expect(synced).toBe(false);
+		expect(shadowReads).toBe(0);
+		expect(calls).toHaveLength(0);
+	});
+});
+
+describe("ensureSshPasswordSynced: passwd fails at the start step", () => {
+	/** `passwd` fails `failures` times, then works. */
+	function flakyAccount(failures: number) {
+		const state = {
+			tries: 0,
+			applied: [] as string[],
+			saves: 0,
+			lateSyncs: 0,
+			pauses: [] as number[],
+			standingDuringPause: [] as boolean[],
+		};
+		const deps: SshPasswordSyncDeps = {
+			readShadow: () =>
+				shadowLine(
+					"produser",
+					state.applied.length > 0 ? "$y$made-up$reapplied" : "$y$made-up$slot",
+				),
+			applyPassword: async (_user, password) => {
+				state.tries++;
+				if (state.tries <= failures)
+					throw new Error("passwd exited with code 1");
+				state.applied.push(password);
+			},
+			persist: () => {
+				state.saves++;
+			},
+			retryDelaysMs: [10, 20, 30],
+			sleep: async (ms) => {
+				state.pauses.push(ms);
+				state.standingDuringPause.push(
+					notificationExists(STANDING) !== undefined,
+				);
+			},
+			afterLateSync: async () => {
+				state.lateSyncs++;
+			},
+		};
+		return { state, deps };
+	}
+
+	function arrange(): void {
+		enterProd();
+		setup.ssh_user = "produser";
+		getConfig().ssh_pass = "persisted-secret";
+		setSshPasswordHash("$y$made-up$stored");
+	}
+
+	test("(prod) the start step answers at once and tries again after a pause", async () => {
+		arrange();
+		const { state, deps } = flakyAccount(2);
+
+		// The answer of the start step: not ready, with a standing error.
+		expect(await ensureSshPasswordSynced(deps)).toBe(false);
+		expect(state.tries).toBe(1);
+		const standing = notificationExists(STANDING);
+		expect(standing?.type).toBe("error");
+		expect(standing?.duration).toBe(0);
+		expect(standing?.isPersistent).toBe(true);
+
+		await sshPasswordSyncRetryForTest();
+
+		// Two pauses: the second try failed too, the third worked.
+		expect(state.pauses).toEqual([10, 20]);
+		expect(state.standingDuringPause).toEqual([true, true]);
+		expect(state.tries).toBe(3);
+		expect(state.applied).toHaveLength(1);
+		expect(state.applied[0] === "persisted-secret").toBe(true);
+		expect(getSshPasswordHash() === "$y$made-up$reapplied").toBe(true);
+		// The settings are saved, the error is taken back, and what the start
+		// sequence skipped is done once.
+		expect(state.saves).toBe(1);
+		expect(state.lateSyncs).toBe(1);
+		expect(notificationExists(STANDING)).toBeUndefined();
+	});
+
+	test("(prod) the standing error stays when every try fails", async () => {
+		arrange();
+		const { state, deps } = flakyAccount(Number.POSITIVE_INFINITY);
+
+		expect(await ensureSshPasswordSynced(deps)).toBe(false);
+		await sshPasswordSyncRetryForTest();
+
+		expect(state.pauses).toEqual([10, 20, 30]);
+		expect(state.tries).toBe(4);
+		expect(state.applied).toHaveLength(0);
+		expect(state.saves).toBe(0);
+		expect(state.lateSyncs).toBe(0);
+		expect(getSshPasswordHash() === "$y$made-up$stored").toBe(true);
+		expect(notificationExists(STANDING)).toBeDefined();
+	});
+
+	test("(prod) a password set meanwhile ends the tries without another passwd", async () => {
+		arrange();
+		const { state, deps } = flakyAccount(Number.POSITIVE_INFINITY);
+
+		const synced = await ensureSshPasswordSynced({
+			...deps,
+			sleep: async () => {
+				// A Reset that worked during the pause: account and cached entry agree.
+				setSshPasswordHash("$y$made-up$slot");
+			},
+		});
+		expect(synced).toBe(false);
+		await sshPasswordSyncRetryForTest();
+
+		expect(state.tries).toBe(1);
+		expect(state.lateSyncs).toBe(1);
+		expect(notificationExists(STANDING)).toBeUndefined();
+	});
+	test("(prod) a try that learns nothing keeps the standing error", async () => {
+		arrange();
+		let reads = 0;
+		let tries = 0;
+		let lateSyncs = 0;
+		const synced = await ensureSshPasswordSynced({
+			readShadow: () => {
+				reads++;
+				// Readable at the start step, not after it.
+				if (reads > 1) throw new Error("EIO: i/o error");
+				return shadowLine("produser", "$y$made-up$slot");
+			},
+			applyPassword: async () => {
+				tries++;
+				throw new Error("passwd exited with code 1");
+			},
+			persist: () => {},
+			retryDelaysMs: [10, 20, 30],
+			sleep: async () => {},
+			afterLateSync: async () => {
+				lateSyncs++;
+			},
+		});
+		expect(synced).toBe(false);
+		await sshPasswordSyncRetryForTest();
+
+		expect(reads).toBe(4);
+		expect(tries).toBe(1);
+		expect(lateSyncs).toBe(0);
+		expect(notificationExists(STANDING)).toBeDefined();
+	});
+});
+
+describe("the SSH status after a passwd that failed", () => {
+	const probes = {
+		systemctlIsActive: async () => ({ stdout: "inactive\n", stderr: "" }),
+		systemctlIsEnabled: async () => ({ stdout: "disabled\n", stderr: "" }),
+		broadcast: () => {},
+	};
+	const unreadable = () => {
+		throw new Error("EIO: i/o error");
+	};
+
+	function arrange(): void {
+		enterProd();
+		setup.ssh_user = "produser";
+		getConfig().ssh_pass = "persisted-secret";
+		setSshPasswordHash("$y$made-up$stored");
+	}
+
+	test("(prod) says so even when the account's entry cannot be read", async () => {
+		arrange();
+		await ensureSshPasswordSynced({
+			...QUIET,
+			readShadow: () => shadowLine("produser", "$y$made-up$slot"),
+			applyPassword: async () => {
+				throw new Error("passwd exited with code 1");
+			},
+		});
+		await sshPasswordSyncRetryForTest();
+
+		const status = await getSshStatus({ ...probes, readShadow: unreadable });
+
+		expect(status?.user_pass).toBe(true);
+	});
+
+	test("(prod) says nothing about the password when nothing is known", async () => {
+		arrange();
+
+		const status = await getSshStatus({ ...probes, readShadow: unreadable });
+
+		expect(status).toBeDefined();
+		expect(Object.hasOwn(status ?? {}, "user_pass")).toBe(false);
+	});
+
+	test("(prod) a later try that sets the password takes it back", async () => {
+		arrange();
+		let tries = 0;
+		await ensureSshPasswordSynced({
+			readShadow: () =>
+				shadowLine(
+					"produser",
+					tries > 1 ? "$y$made-up$reapplied" : "$y$made-up$slot",
+				),
+			applyPassword: async () => {
+				tries++;
+				if (tries === 1) throw new Error("passwd exited with code 1");
+			},
+			persist: () => {},
+			retryDelaysMs: [10],
+			sleep: async () => {},
+			afterLateSync: async () => {},
+		});
+		await sshPasswordSyncRetryForTest();
+
+		const status = await getSshStatus({ ...probes, readShadow: unreadable });
+
+		expect(Object.hasOwn(status ?? {}, "user_pass")).toBe(false);
+	});
+});
+
+describe("after a later try set the password", () => {
+	let dir: string;
+
+	beforeEach(() => {
+		dir = mkdtempSync(join(tmpdir(), "osb-ssh-password-sync-"));
+	});
+
+	afterEach(() => {
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	test('(prod) the saved "SSH stays on" choice is applied and the status read again', async () => {
+		enterProd();
+		setup.ssh_user = "produser";
+		getConfig().ssh_pass = "persisted-secret";
+		getConfig().ssh_persistent = true;
+		setSshPasswordHash("$y$made-up$reapplied");
+
+		const verbs: string[] = [];
+		setSshPersistenceRunner(async (action) => {
+			verbs.push(action);
+		});
+		setSshServiceRunner(async (action) => {
+			verbs.push(action);
+		});
+		const disabled = async () => ({ stdout: "disabled\n", stderr: "" });
+
+		await applyLateSshPasswordSync(
+			{
+				bootMarkerPath: join(dir, "ssh-persistence-reconciled"),
+				systemctlIsEnabled: disabled,
+			},
+			{
+				systemctlIsActive: async () => ({ stdout: "active\n", stderr: "" }),
+				systemctlIsEnabled: async () => ({ stdout: "enabled\n", stderr: "" }),
+				readShadow: () => shadowLine("produser", "$y$made-up$reapplied"),
+				broadcast: () => {},
+			},
+		);
+
+		// What the start sequence held back while the password was not ready.
+		expect(verbs).toEqual(["enable", "start"]);
+		expect(getCachedSshStatus()?.user_pass).toBe(false);
+		expect(getCachedSshStatus()?.active).toBe(true);
+	});
+});
+
+describe("the SSH status under mocks", () => {
+	test("(dev) a saved password is never reported as not on the account", async () => {
+		process.env.NODE_ENV = "development";
+		delete process.env.MOCK_MODE;
+		delete process.env.CERALIVE_DEVICE_TYPE;
+		initMockService("multi-modem-wifi");
+		setup.ssh_user = "devuser";
+		getConfig().ssh_pass = "persisted-secret";
+		expect(shouldUseMocks()).toBe(true);
+
+		const socket = { send: () => {} } as unknown as MessageSocket;
+		await startStopSsh(socket, "start_ssh");
+
+		// No account stands behind the mock: the dialog would otherwise say that
+		// the password is not set on the device and take Copy away.
+		expect(getCachedSshStatus()?.active).toBe(true);
+		expect(getCachedSshStatus()?.user_pass).toBe(false);
+	});
+});
