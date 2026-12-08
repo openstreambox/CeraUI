@@ -115,6 +115,7 @@ import {
 	consumeStartRetry,
 } from '$lib/streaming/start-failure-presentation.svelte';
 import { showUnconfirmedStreamStop, startOptimismSuperseded } from '$lib/streaming/unconfirmed-stream';
+import { unconfirmedStreamBandShown } from '$lib/streaming/unconfirmed-stream-band.svelte';
 import {
 	lifecycleSinceLostStartReply,
 	operatorStopUnresolved,
@@ -131,9 +132,12 @@ import CapabilityTierBanner from '$main/live/CapabilityTierBanner.svelte';
 import IdleCockpit from '$main/live/IdleCockpit.svelte';
 import LiveCockpit from '$main/live/LiveCockpit.svelte';
 import LiveHeader from '$main/live/LiveHeader.svelte';
+import PowerStatus from '$main/live/PowerStatus.svelte';
 import type { ConfigRow } from '$main/live/StreamSettingsCard.svelte';
 import UnconfirmedStreamBand from '$main/live/UnconfirmedStreamBand.svelte';
 import UpdateRefusalBand from '$main/live/UpdateRefusalBand.svelte';
+import DeviceCalmLine from '$main/network/DeviceCalmLine.svelte';
+import { openDevicesFrom } from '$main/network/devices-open.svelte';
 import StartRefusalActions from './live/StartRefusalActions.svelte';
 
 // Reactive state — non-deprecated subscriptions getters only.
@@ -184,9 +188,23 @@ const optimisticIsStreaming = $derived(
 
 const configChangeApplying = $derived(isConfigChangeInFlight(getConfigChange()));
 
-// Reconcile optimism to authoritative is_streaming broadcast.
+// A supervised connection restart (the stale-link tap, or the device's own
+// restart when nothing else carried the stream) is between Stop and Start.
+const connectionRestarting = $derived(getStatus()?.connection_restarting === true);
+// After every link was lost the device keeps reconnecting for its maximum retry
+// time (`reconnecting`, with `connection_restarting` up), and after that holds
+// the session with "Keep trying" and Stop (`expired`) until the streamer picks.
+const streamReconnect = $derived(getStatus()?.stream_reconnect ?? null);
+// Either flag holds the session, so a frame that carries one before the other
+// (the restart's own flag dropping as the window's end state arrives) never
+// reads as the stream having ended.
+const connectionHeld = $derived(connectionRestarting || streamReconnect !== null);
+
+// Reconcile optimism to authoritative is_streaming broadcast. A connection
+// restart is still the operator's session: a Stop pressed during it settles
+// once the restart has ended without starting, not on the restart's own Stop.
 $effect(() => {
-	reconcileStreamingOptimism(isStreaming);
+	reconcileStreamingOptimism(isStreaming || connectionHeld);
 });
 
 // The device's own lifecycle outranks a local `starting` (FIX-16-C3). A start
@@ -199,6 +217,14 @@ $effect(() => {
 // lives outside this component, which navigation replaces.
 const streamLifecycle = $derived(getStatus()?.stream_lifecycle);
 const deviceStopping = $derived(getIsStreaming(true) && getStatus(true)?.stream_lifecycle === 'stopping');
+// The unconfirmed-state band is on screen: the Start bar points to its Stop.
+const unconfirmedBandShown = $derived(
+	unconfirmedStreamBandShown({
+		lifecycle: streamLifecycle,
+		isStreaming,
+		optimismState: streamingOptimismState,
+	}),
+);
 $effect(() => {
 	if (streamingOptimismState !== 'starting') return;
 	const generation = getStreamingAttemptGeneration();
@@ -249,13 +275,19 @@ let showingSummary = $state(false);
 let summaryTimer: ReturnType<typeof setTimeout> | undefined;
 let lastStreamingState = false;
 
+// A supervised connection restart is part of the session it restarts: the
+// stream did not end, so the summary window opens only when the stream stops
+// and no restart is holding it, and the cockpit stays live through the gap.
+const sessionHeld = $derived(isStreaming || connectionHeld);
+const restartHolding = $derived(connectionHeld && !isStreaming);
+
 // `$effect.pre` (not `$effect`): the window flag must flip BEFORE the cockpit
 // gate renders. A post-render `$effect` lags one tick, so on the stop edge the
 // template would render once with `showLiveCockpit` false (unmounting LiveCockpit)
 // before the flag flips it back true — remounting a fresh IngestStats and wiping
 // the session rollup the summary reads.
 $effect.pre(() => {
-	const streamingNow = isStreaming;
+	const streamingNow = sessionHeld;
 	if (streamingNow === lastStreamingState) return;
 	lastStreamingState = streamingNow;
 	clearTimeout(summaryTimer);
@@ -288,7 +320,7 @@ function closeSummary() {
 // LiveCockpit stays mounted while streaming/starting OR through the bounded
 // post-stream summary window; `summaryMode` collapses it to summary-only chrome
 // once the stream has actually stopped (never during the optimistic start edge).
-const showLiveCockpit = $derived(optimisticIsStreaming || showingSummary);
+const showLiveCockpit = $derived(optimisticIsStreaming || restartHolding || showingSummary);
 let liveRoot: HTMLDivElement | undefined = $state();
 
 // Capture focus before Start removes the idle bar or pending Stop disables its button.
@@ -311,7 +343,7 @@ $effect.pre(() => {
 		}
 	});
 });
-const summaryMode = $derived(showingSummary && !optimisticIsStreaming);
+const summaryMode = $derived(showingSummary && !optimisticIsStreaming && !restartHolding);
 const STREAM_START_ERROR_KEYS = [
 	'srt_connect_failed',
 	'srt_connection_lost',
@@ -328,6 +360,11 @@ const STREAM_START_ERROR_KEYS = [
 ] as const;
 
 function startFailedMessage(code: string): string {
+	// Refused because the device cannot confirm an earlier stream ended: say
+	// what to press, as the bar does. Read untracked, so a later change of the
+	// band never repeats this toast.
+	if (code === 'START_IN_PROGRESS' && untrack(() => unconfirmedBandShown))
+		return m["live.unconfirmedStream.stopFirst"]();
 	return (STREAM_START_ERROR_KEYS as readonly string[]).includes(code)
 		? resolveMessageKey(`live.startFailed.${code}`)
 		: m["live.startFailed.generic"]();
@@ -343,8 +380,8 @@ function startFailedMessage(code: string): string {
 // state); fall back to the legacy code-string reason. A terminal revert sets
 // both, so the typed branch wins and only one toast fires per failure.
 // A refusal with a decided next step carries it as the toast's button (Try
-// again, Restart box, Open stream setup, Open destination, Open Network) and
-// keeps View logs beside it for a helper; the rest keep View logs alone.
+// again, Restart box, Open stream setup, Open destination, Open Network, Use No
+// audio) and keeps View logs beside it for a helper; the rest keep View logs alone.
 // An engine refusal that comes back after Try again on an engine refusal
 // offers Restart box instead of another Try again.
 let viewMounted = true;
@@ -432,6 +469,9 @@ function startFailureToast(failure: NonNullable<typeof streamingStartFailure>) {
 					} else if (step === 'openNetwork') {
 						requestMutationBlockReveal();
 						void handleManageLinks();
+					} else if (step === 'useNoAudio') {
+						if (!canActInSession()) return false;
+						handleSelectAudioSource(AUDIO_SOURCE_NO_AUDIO);
 					} else if (!handleOpenSetup()) {
 						return false;
 					}
@@ -786,7 +826,15 @@ async function handleEncoderSave(saved: EncoderConfig) {
 	if (Object.keys(input).length === 0) return;
 	// `apply_now` is a directive, not a config field — locking it would leave a
 	// pending field the server never echoes back.
-	const fields = Object.entries(input).filter(([field]) => field !== 'apply_now');
+	// A filled-in axis is not locked either: the server may keep another
+	// session's value instead, and that echo must show at once.
+	const fields = Object.entries(input).filter(
+		([field]) =>
+			field !== 'apply_now' &&
+			field !== 'unset_only' &&
+			field !== 'encode_seen' &&
+			!(input.unset_only ?? []).some((axis) => axis === field),
+	);
 	for (const [field, value] of fields) markPending(field, value);
 	try {
 		// A refusal RESOLVES with `{success:false}` — it does not throw. Reporting
@@ -1223,7 +1271,8 @@ function handleStop() {
 	if (typeof window !== 'undefined' && window.stopStreamingWithNotificationClear) {
 		window.stopStreamingWithNotificationClear(prepareDispatch);
 	} else {
-		void stopStreaming(prepareDispatch);
+		// A Stop that could not be sent has already posted its own notice.
+		void stopStreaming(prepareDispatch).catch(() => undefined);
 	}
 }
 
@@ -1256,8 +1305,17 @@ const configRows = $derived<ConfigRow[]>([
 </script>
 
 <div bind:this={liveRoot} class="mx-auto w-full max-w-3xl space-y-6 p-4 sm:p-6 lg:max-w-6xl" class:short-live={isStreaming}>
-	<LiveHeader {isStreaming} stopping={deviceStopping} unconfirmed={streamOutcomeUnknown} />
+	<LiveHeader
+		{isStreaming}
+		stopping={deviceStopping}
+		unconfirmed={streamOutcomeUnknown}
+		restarting={connectionHeld}
+		reconnect={streamReconnect?.state ?? null}
+	/>
 	<span role="status" aria-live="polite" class="sr-only" data-testid="live-stop-status">{deviceStopping ? m["live.stopping"]() : ''}</span>
+	<PowerStatus {sensors} connected={getConnectionState() === "connected"} />
+
+	<DeviceCalmLine calm={getStatus()?.device_calm} onOpen={() => void openDevicesFrom('live')} />
 
 	<!-- Capability-tier state: calm banner when the engine is offline/starting or
 	     reports a schema mismatch. Renders nothing in the normal tier. -->
@@ -1371,6 +1429,8 @@ const configRows = $derived<ConfigRow[]>([
 			{isStreaming}
 			optimismState={deviceStopping ? 'stopping' : streamingOptimismState}
 			{summaryMode}
+			restarting={restartHolding}
+			reconnect={restartHolding ? streamReconnect : null}
 			onStop={handleStop}
 			onCloseSummary={closeSummary}
 		/>

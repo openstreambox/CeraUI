@@ -11,6 +11,7 @@ import { reportAllLinksDown } from "./lifecycle-indicators.ts";
 import { buildLinkTelemetry } from "./link-telemetry.ts";
 import { genSrtlaIpList } from "./srtla.ts";
 import { getIsStreaming } from "./streaming.ts";
+import { getStreamingBackend } from "./streaming-engine.ts";
 
 /**
  * Real device-health signals. `isStreaming` gates the IDLE posture: while a
@@ -31,6 +32,11 @@ export interface LivenessSources {
 	linkCount: number;
 	activeLinks: number;
 	bondActivityUnknown?: true;
+	/**
+	 * The engine says its output is backed up (store and forward active): the
+	 * relay server or receiver is not taking what the box sends.
+	 */
+	egressBlocked?: true;
 }
 
 export const HEALTH_EVENT_TYPE = "health";
@@ -43,10 +49,19 @@ export const HEALTH_EVENT_TYPE = "health";
 export const FRAMES_FRESHNESS_MS = 5000;
 
 let nowFn: () => number = Date.now;
+/** The clock `buffering_at` is dated with: monotonic, never stepped. */
+let monotonicFn: () => number = () => performance.now();
 
 /** Test seam: pin the freshness clock (null restores Date.now). */
 export function setHealthClockForTest(fn: (() => number) | null): void {
 	nowFn = fn ?? Date.now;
+}
+
+/** Test seam: pin the monotonic clock the buffering report is dated with. */
+export function setHealthMonotonicClockForTest(
+	fn: (() => number) | null,
+): void {
+	monotonicFn = fn ?? (() => performance.now());
 }
 
 /**
@@ -89,6 +104,16 @@ function deriveReason(s: LivenessSources): StreamHealthReason | undefined {
 		};
 	}
 	if (s.framesAdvancing !== true) {
+		// The frame counter also stops when nothing leaves the box: the engine
+		// spools its output while the far end takes nothing, and the encoder
+		// stalls behind it. Then the source is fine, and the cause is the path
+		// to the receiver: say that, not "no video".
+		if (s.egressBlocked) {
+			return {
+				component: "receiver",
+				detail: "Nothing is reaching the relay server or receiver",
+			};
+		}
 		return { component: "frames", detail: "No frames advancing" };
 	}
 	if (s.bondActivityUnknown) {
@@ -257,6 +282,7 @@ function collectRealLiveness(): LivenessSources {
 	return {
 		isStreaming: true,
 		...(captureState !== undefined ? { captureState } : {}),
+		...(engineEgressBlocked() ? { egressBlocked: true } : {}),
 		processAlive,
 		framesAdvancing,
 		frameCount,
@@ -264,6 +290,25 @@ function collectRealLiveness(): LivenessSources {
 		reconnectCount: 0,
 		...bond,
 	};
+}
+
+/**
+ * The engine's store-and-forward report for this session says its output is
+ * backed up, and the report is current: dated within the same freshness
+ * window as the frame counter, so an old backlog cannot explain a new stall.
+ */
+function engineEgressBlocked(): boolean {
+	const telemetry = getStreamingBackend().getTelemetry?.();
+	const buffering = telemetry?.buffering;
+	const at = telemetry?.buffering_at;
+	const age = typeof at === "number" ? monotonicFn() - at : Number.NaN;
+	return (
+		typeof buffering === "object" &&
+		buffering !== null &&
+		(buffering as { readonly active?: unknown }).active === true &&
+		age >= 0 &&
+		age <= FRAMES_FRESHNESS_MS
+	);
 }
 
 export function collectLivenessSources(): LivenessSources {
