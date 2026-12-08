@@ -762,5 +762,9 @@
 	"network.changeSafety.notice.make": "बदलाव करें",
 	"network.changeSafety.notice.leave": "वापस ही रहने दें",
 	"network.changeSafety.kept.undo": "आखिरी नेटवर्क बदलाव वापस लें",
-	"network.changeSafety.summary.ethernetRole": "{ifname} पर पोर्ट भूमिका बदलाव"
+	"network.changeSafety.summary.ethernetRole": "{ifname} पर पोर्ट भूमिका बदलाव",
+	"network.view.wifiLooking": "WiFi अडैप्टर खोजे जा रहे हैं",
+	"network.view.wifiLookingBody": "स्टार्टअप अभी चल रहा है। अडैप्टर मिलते ही यहाँ दिखेगा।",
+	"network.view.modemsLooking": "मॉडेम खोजे जा रहे हैं",
+	"network.view.modemsLookingBody": "स्टार्टअप अभी चल रहा है। मॉडेम मिलते ही यहाँ दिखेगा।"
 }

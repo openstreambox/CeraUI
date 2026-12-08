@@ -620,6 +620,13 @@ export const statusResponseSchema = z.object({
 	// omitted field, so a true-only flag could be raised and never lowered — the
 	// `policy_route_missing` latch, exactly. Absent = an older backend.
 	cellular_initializing: z.boolean().optional(),
+	// The device is still starting and no Wi-Fi radio (`wifi_looking`) or no modem
+	// row (`modems_looking`) has been listed yet, so an empty list is not final.
+	// Each ends with the first radio or row, or when its bound runs out. Explicit
+	// boolean on every snapshot and one frame when it turns false, for the same
+	// latch reason as `cellular_initializing`. Absent = an older backend.
+	wifi_looking: z.boolean().optional(),
+	modems_looking: z.boolean().optional(),
 	// A supervised connection restart (the stale-link tap, or the device's own
 	// restart when nothing else carried the stream) is between its Stop and its
 	// Start. Explicit boolean on every snapshot and on each change, for the same
