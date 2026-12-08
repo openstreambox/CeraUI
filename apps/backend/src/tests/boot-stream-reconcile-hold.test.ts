@@ -13,6 +13,7 @@ import {
 import * as returns from "../modules/modems/mutation-blocks.ts";
 import * as radio from "../modules/modems/radio-health-runtime.ts";
 import * as usbSpeed from "../modules/modems/usb-speed-preparation.ts";
+import { isStreamSessionUnconfirmed } from "../modules/streaming/stream-liveness.ts";
 import {
 	isStreamReconcileHoldReleased,
 	releaseStreamReconcileHold,
@@ -130,6 +131,7 @@ describe("the stream reconcile hold at boot", () => {
 			expect(calls).toEqual(expect.arrayContaining([...OBSERVED]));
 			expect(held()).toEqual([]);
 			expect(isStreamReconcileHoldReleased()).toBe(false);
+			expect(isStreamSessionUnconfirmed()).toBe(true);
 			expect(position("observe:routes")).toBeLessThan(position("engine:asked"));
 
 			// The engine answered; the session is still being reconciled.
@@ -138,12 +140,14 @@ describe("the stream reconcile hold at boot", () => {
 			await runModemStatusPoll();
 			expect(held()).toEqual([]);
 			expect(isStreamReconcileHoldReleased()).toBe(false);
+			expect(isStreamSessionUnconfirmed()).toBe(true);
 
 			reconcile.resolve();
 			await boot.finished;
 			await runModemStatusPoll();
 			expect(failure).toBeUndefined();
 			expect(isStreamReconcileHoldReleased()).toBe(true);
+			expect(isStreamSessionUnconfirmed()).toBe(false);
 			expect(heldKinds()).toEqual([...HELD].sort());
 			expect(position("reconcile:noted")).toBeLessThan(
 				position("hold:released"),
