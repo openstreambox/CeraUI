@@ -51,6 +51,7 @@ import {
 } from "../helpers/config-schemas.ts";
 import { setCredentialStoreState } from "../helpers/credential-store-state.ts";
 import { readMutationUdevExportDb } from "../modules/modems/modem-id-path-source.ts";
+import { linkDiscoveryClock } from "../modules/network/link-discovery-clock.ts";
 import { netdevCounterSource } from "../modules/network/netdev-counters.ts";
 import { continuityObserverIo } from "../modules/streaming/continuity-observer.ts";
 import {
@@ -65,6 +66,10 @@ continuityObserverIo.directory = process.env.CERALIVE_CONTINUITY_DIR;
 // The netif poll must not read this host's own counters: suites see only their
 // ifconfig fixture unless they inject kernel counters themselves.
 netdevCounterSource.read = async () => undefined;
+// A test process is seconds old, which would read as a device that is still
+// starting: suites see settled lists unless they set the clocks themselves.
+linkDiscoveryClock.kernelUptimeS = () => Number.POSITIVE_INFINITY;
+linkDiscoveryClock.processAgeMs = () => Number.POSITIVE_INFINITY;
 const previousStreamingMarker = process.env.CERALIVE_STREAMING_MARKER;
 const previousPreparationDir =
 	process.env.CERALIVE_CELLULAR_PREPARATION_STATE_DIR;

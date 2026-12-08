@@ -132,6 +132,7 @@ import {
 	stateLabelKey,
 	stateTone,
 } from './cellular-row';
+import LookingNotice from './LookingNotice.svelte';
 import MutationBlockNotice from './MutationBlockNotice.svelte';
 import {
 	changeLabelKey,
@@ -170,6 +171,13 @@ interface Props {
 	 * (and every existing test) byte-identical.
 	 */
 	cellularInitializing?: boolean;
+	/**
+	 * The device is still starting and has not listed a modem yet, so an empty
+	 * list is not final. It follows `cellularInitializing` in time: first the
+	 * stack commits, then the first row can appear. Default `false` keeps every
+	 * existing mount unchanged.
+	 */
+	looking?: boolean;
 	/** The modem changes the device could not confirm. Absent: this mount shows none. */
 	recovery?: MutationRecovery;
 	/** The device can be asked to settle one. */
@@ -189,6 +197,7 @@ const {
 	isFullyStale,
 	staleInterfaces,
 	cellularInitializing = false,
+	looking = false,
 	recovery,
 	isConnected = true,
 	onConfigure,
@@ -574,11 +583,24 @@ async function openAdminUi(rowId: string): Promise<void> {
 	{/each}
 	<div class="divide-y">
 		{#if modemEntries.length === 0}
-			{#if !cellularInitializing}
-				<p class="text-muted-foreground px-4 py-4 text-center text-sm">
-					{m["network.view.noModems"]()}
-				</p>
-			{/if}
+			<!-- One status region stays mounted for as long as the list is empty, so
+			     the change from "looking" to "none found", which happens by itself,
+			     is announced. -->
+			<div data-testid="cellular-empty" role="status">
+				{#if cellularInitializing}
+					<!-- The band above already says why the list is empty. -->
+				{:else if looking}
+					<LookingNotice
+						title={m["network.view.modemsLooking"]()}
+						body={m["network.view.modemsLookingBody"]()}
+						testid="cellular-looking"
+					/>
+				{:else}
+					<p class="text-muted-foreground px-4 py-4 text-center text-sm">
+						{m["network.view.noModems"]()}
+					</p>
+				{/if}
+			</div>
 		{:else}
 			<!-- Keyed on the roster id, which is the map key and therefore unique by
 			     construction, and is already what the row's own disclosure state is
