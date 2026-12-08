@@ -15,15 +15,14 @@ import {
 	pinLaunchedCapture,
 	pinnedLaunchedCapture,
 	readArmedStreamMarker,
-	restorationLaunchOverride,
 	writeArmedStreamMarker,
 } from "../modules/streaming/armed-stream-marker.ts";
 import { captureArmedStreamConfig } from "../modules/streaming/stream-restoration.ts";
 
 // A capture change the engine acknowledged while live belongs to the running
-// stream. The marker follows it, and so must the two things recorded beside it
-// at the Start: the capture pin a rearm reads, and the list of capture fields
-// the launch left automatic.
+// stream. The marker follows it, and so must the capture pin a rearm reads. A
+// field the marker omits launches unset on restoration, so a field the launch
+// left automatic stays automatic until a live change sets it.
 
 const REQUEST = {
 	delay: 0,
@@ -108,15 +107,13 @@ afterEach(() => {
 test("a resolution set while live is restored although the Start left it automatic", () => {
 	launch({ ...CAPTURE, resolution: undefined });
 	arm();
-	expect(armed().capture_unset).toContain("resolution");
+	expect(armed()).not.toHaveProperty("resolution");
 
 	followLiveAudio({ resolution: "720p" }, markerDeps());
 
 	expect(armed().resolution).toBe("720p");
-	expect(armed().capture_unset).not.toContain("resolution");
-	expect(restorationLaunchOverride(armed()).resolution).toBe("720p");
 	// The fields nothing changed stay automatic.
-	expect(armed().capture_unset).toContain("video_codec");
+	expect(armed()).not.toHaveProperty("video_codec");
 });
 
 test("an input chosen while live is restored although the Start had none selected", () => {
@@ -125,9 +122,7 @@ test("an input chosen while live is restored although the Start had none selecte
 
 	followLiveAudio({ selected_video_input: "/dev/video2" }, markerDeps());
 
-	expect(restorationLaunchOverride(armed()).selected_video_input).toBe(
-		"/dev/video2",
-	);
+	expect(armed().selected_video_input).toBe("/dev/video2");
 });
 
 test("a rearm records a capture field changed while live, not the Start's", () => {
@@ -143,27 +138,23 @@ test("a rearm records a capture field changed while live, not the Start's", () =
 test("a capture field cleared while live is recorded as automatic", () => {
 	launch(CAPTURE);
 	arm();
-	expect(armed().capture_unset ?? []).not.toContain("selected_video_input");
+	expect(armed().selected_video_input).toBe("/dev/hdmirx");
 
 	followLiveAudio({ selected_video_input: undefined }, markerDeps());
 
-	expect(armed().selected_video_input).toBeUndefined();
-	expect(armed().capture_unset).toContain("selected_video_input");
-	const rearmed = captureArmedStreamConfig();
-	expect(rearmed.selected_video_input).toBeUndefined();
-	expect(rearmed.capture_unset).toContain("selected_video_input");
+	expect(armed()).not.toHaveProperty("selected_video_input");
+	expect(captureArmedStreamConfig()).not.toHaveProperty("selected_video_input");
 });
 
 test("a change that is not capture leaves the capture pin and the automatic fields as they were", () => {
 	launch({ ...CAPTURE, resolution: undefined });
 	arm();
-	const automatic = armed().capture_unset;
 	const pinned = pinnedLaunchedCapture();
 
 	followLiveAudio({ max_br: 2500 }, markerDeps());
 
 	expect(armed().max_br).toBe(2500);
-	expect(armed().capture_unset).toEqual(automatic);
+	expect(armed()).not.toHaveProperty("resolution");
 	expect(pinnedLaunchedCapture()).toEqual(pinned);
 });
 
@@ -183,14 +174,13 @@ test("a launch and an operator Stop move the launch token, a live change does no
 	expect(readArmedStreamMarker(markerDeps())).toBeUndefined();
 });
 
-test("a marker keeps a layout, a balancer, a failover policy and the automatic capture fields together", () => {
+test("a marker keeps a layout, a balancer and a failover policy together", () => {
 	const config: ArmedStreamConfig = {
 		...REQUEST,
 		pipeline: "hdmi",
 		composition: { secondary_input_id: "cam2", layout: "pip-bottom-right" },
 		balancer: "fixed",
 		failover_rate_policy: "adapt",
-		capture_unset: ["resolution", "framerate"],
 	};
 	writeArmedStreamMarker(
 		{
@@ -202,4 +192,42 @@ test("a marker keeps a layout, a balancer, a failover policy and the automatic c
 	);
 
 	expect(armed()).toMatchObject(config);
+});
+
+// A marker written by a build that listed the capture fields its launch left
+// automatic in `capture_unset`. Made-up values.
+const OLD_MARKER = {
+	armedAt: 1_000,
+	bootId: "11111111-1111-4111-8111-111111111111",
+	config: {
+		...REQUEST,
+		pipeline: "hdmi",
+		source: "hdmi-onboard",
+		selected_video_input: "/dev/hdmirx",
+		capture_unset: ["resolution", "framerate"],
+	},
+};
+
+test("a marker with the former list of automatic capture fields still reads, without the list", () => {
+	fs.writeFileSync(markerDeps().markerPath, JSON.stringify(OLD_MARKER));
+
+	const { capture_unset, ...recorded } = OLD_MARKER.config;
+	expect(capture_unset).toHaveLength(2);
+	expect(armed()).toMatchObject(recorded);
+	expect(armed()).not.toHaveProperty("capture_unset");
+	expect(armed()).not.toHaveProperty("resolution");
+	expect(armed()).not.toHaveProperty("framerate");
+});
+
+test("a live change to a marker with the former list writes the change and drops the list", () => {
+	fs.writeFileSync(markerDeps().markerPath, JSON.stringify(OLD_MARKER));
+
+	followLiveAudio({ resolution: "720p" }, markerDeps());
+
+	const written = JSON.parse(
+		fs.readFileSync(markerDeps().markerPath, "utf8"),
+	) as { config: Record<string, unknown> };
+	expect(written.config.resolution).toBe("720p");
+	expect(written.config).not.toHaveProperty("capture_unset");
+	expect(written.config).not.toHaveProperty("framerate");
 });

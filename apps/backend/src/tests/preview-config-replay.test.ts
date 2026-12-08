@@ -61,6 +61,7 @@ import { setup } from "../modules/setup.ts";
 import {
 	pinLaunchedAudio,
 	pinLaunchedCapture,
+	pinnedLaunchedAudio,
 } from "../modules/streaming/armed-stream-marker.ts";
 import type { Pipeline } from "../modules/streaming/pipelines.ts";
 import {
@@ -355,6 +356,7 @@ describe("the replay fence — every start waits for the mode", () => {
 			selected_video_input: "/dev/video-usb-capture",
 			resolution: "1080p",
 		});
+		delete getConfig().framerate;
 		delete getConfig().last_streamed_source;
 		setPreviewEncodeReplayTransport(async (mode) => {
 			// The save lands after the signal check skipped the USB capture card.
@@ -364,6 +366,7 @@ describe("the replay fence — every start waits for the mode", () => {
 				source_stable_id: "hdmi-stable-1",
 				selected_video_input: "/dev/hdmirx",
 				resolution: "720p",
+				framerate: 60,
 				max_br: 4000,
 			});
 			dispatches.push({ kind: "reload-config", mode });
@@ -379,8 +382,17 @@ describe("the replay fence — every start waits for the mode", () => {
 			max_br: 4000,
 		};
 		expect(launchedConfigs).toEqual([expect.objectContaining(dispatched)]);
+		expect(launchedConfigs[0]?.framerate).toBeUndefined();
+		// This engine adapter never reports the request it sent, so the snapshot
+		// cannot read it from there: the capture pinned before the dispatch is what
+		// keeps the save out.
+		expect(pinnedLaunchedAudio()).toBeUndefined();
 		// The two commit paths: the restoration snapshot and the last-streamed slot.
-		expect(captureArmedStreamConfig()).toMatchObject(dispatched);
+		const snapshot = captureArmedStreamConfig();
+		expect(snapshot).toMatchObject(dispatched);
+		// The framerate the Start left automatic is not recorded, so a restoration
+		// launches it automatic rather than with the 60 saved meanwhile.
+		expect(snapshot).not.toHaveProperty("framerate");
 		noteStreamedSourceCommitted();
 		expect(getConfig().last_streamed_source).toBe("usb-capture");
 	});
