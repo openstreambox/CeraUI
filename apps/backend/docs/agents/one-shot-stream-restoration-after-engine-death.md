@@ -35,7 +35,10 @@ config snapshot plus the current `boot_id`, and nothing else that matters.
   and failover policy included), so a restoration re-arms what it relaunched and
   never a value saved since; a field the snapshot omits launches unset rather than
   from `config.json`. The one exception is a marker from before the mix was
-  recorded, which takes the saved mix and backend (below).
+  recorded, which takes the saved mix and backend (below). A layout the Start left
+  out because the engine does not advertise it is cleared from the pin once the
+  Start is acknowledged, so the marker written at the commit records none; a marker
+  already on disk is not written before that commit.
 - **Its audio is the running audio.** The marker is written once, so a live audio
   change the engine acknowledged is written into it and into the launch pin that a
   later arming reads (`followLiveAudio`): gain, mute and delay of the mix
@@ -167,7 +170,16 @@ the reconnect window (`stream-reconnect.ts`) before publishing anything, and
 returns `reconnecting` instead of `failed`: the same maximum retry time, Keep
 trying and Stop as after every link was lost. The window retries this launch with
 the marker's snapshot, judges links for the snapshot's receiver, and Keep trying
-rearms the marker with that same snapshot. The cause decides whether it opens:
+rearms the marker with that same snapshot. The rule for both windows: a rearm arms
+what its own window's next retry starts. The window a connection restart opens
+(every link lost, or waiting for a camera) retries from the saved settings, so its
+rearm (Keep trying or the camera's return after it ran out, and a Start without
+input) records the saved receiver and stream settings, with the audio of the latest
+request sent and the capture and the layout of the latest Start that pinned its
+capture (`captureArmedStreamConfig("saved")`). A Start sets the layout beside its
+capture before it sends anything, so a Start that fails before its request goes out
+leaves no layout of an earlier stream beside its own capture.
+The cause decides whether it opens:
 `remote` (the start failed between the box and the receiver, or in the engine) and
 `no_link` (the link preparation found none) open it; a cause on the box (`local`:
 a capture or audio input gone, an unusable config, a refused preview mode, a modem

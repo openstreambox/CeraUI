@@ -58,7 +58,10 @@ import {
 	setConfigFilePath,
 } from "../modules/config.ts";
 import { setup } from "../modules/setup.ts";
-import { pinLaunchedCapture } from "../modules/streaming/armed-stream-marker.ts";
+import {
+	pinLaunchedAudio,
+	pinLaunchedCapture,
+} from "../modules/streaming/armed-stream-marker.ts";
 import type { Pipeline } from "../modules/streaming/pipelines.ts";
 import {
 	PreviewEncodeRejectedError,
@@ -380,6 +383,51 @@ describe("the replay fence — every start waits for the mode", () => {
 		expect(captureArmedStreamConfig()).toMatchObject(dispatched);
 		noteStreamedSourceCommitted();
 		expect(getConfig().last_streamed_source).toBe("usb-capture");
+	});
+
+	test("a Start that fails before it sends its request leaves its layout with its capture", async () => {
+		// The stream before ran 1080p with a layout, and its request is still pinned.
+		const layout = {
+			secondary_input_id: "cam2",
+			layout: "pip-bottom-right" as const,
+		};
+		Object.assign(getConfig(), {
+			pipeline: "hdmi",
+			resolution: "1080p",
+			composition: layout,
+		});
+		pinLaunchedAudio({ ...getConfig() } as Parameters<
+			typeof pinLaunchedAudio
+		>[0]);
+		expect(captureArmedStreamConfig("saved").composition).toEqual(layout);
+		// 720p is saved and the layout removed. The next Start pins its capture and
+		// then cannot reach the engine, so it never pins its request.
+		getConfig().resolution = "720p";
+		delete getConfig().composition;
+		setStartStreamDepsForTest({
+			getStreamingBackend: () => ({
+				setBitrate: () => undefined,
+				start: async () => {
+					throw new Error("engine unreachable");
+				},
+			}),
+			spawnStreamingLoop: () => fakeSender,
+			startLinkTelemetry: () => {},
+			stopLinkTelemetry: () => {},
+			stopProcessAndWait: async () => {},
+		});
+
+		try {
+			await expect(runStart()).rejects.toThrow("engine unreachable");
+
+			// What a rearm of a connection restart's window records: this attempt's
+			// capture, and no layout of the stream before beside it.
+			const rearmed = captureArmedStreamConfig("saved");
+			expect(rearmed.resolution).toBe("720p");
+			expect(rearmed.composition).toBeUndefined();
+		} finally {
+			pinLaunchedAudio(undefined);
+		}
 	});
 
 	test("an idle engine restart does not latch the replay off — the next start asserts it again", async () => {
