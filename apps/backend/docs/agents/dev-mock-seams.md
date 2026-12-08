@@ -442,8 +442,11 @@ Effectful surface (`readShadow` / `applyPassword` / `persist`, plus
 via `SshPasswordSyncDeps` (mirrors `SshStatusDeps`) so
 `tests/ssh-password-sync.test.ts` and `tests/osb-ssh-password-sync.test.ts`
 drive it without a real `passwd`, `/etc/shadow`, settings file or timer.
-`readAccounts` is the `/etc/passwd` read behind the refusal of `root` and of
-any account with the user id 0.
+The `/etc/passwd` read behind the refusal of `root`, of any account with the
+user id 0 and of an account the file does not list is one seam for all
+password steps: `setSshAccountListReader()` / `resetSshAccountListReader()`.
+A test that lets a step reach `applyPassword` sets it to a list that holds
+its account.
 The result is boolean: true when the live hash already matches or the
 persisted password was reapplied and its hash re-read (also when the save after
 it failed and is owed); false for no password, mocks, an invalid user, `root`, an
@@ -474,8 +477,8 @@ credential the instant SSH is enabled from the UI. Contract: never throws (BOOT
 FAIL-SOFT); a clean no-op under `shouldUseMocks()` or when a password is ALREADY
 persisted — it NEVER regenerates an existing credential (that stays
 `ensureSshPasswordSynced()`'s restore-only job). Effectful surface (`readShadow` /
-`applyPassword` / `persist` / `readSavedPassword` / `refreshStatus` /
-`readAccounts`) is injected via `SshPasswordProvisionDeps` so
+`applyPassword` / `persist` / `readSavedPassword` / `refreshStatus`) is
+injected via `SshPasswordProvisionDeps` so
 `tests/ssh-password-provision.test.ts`, `tests/osb-ssh-password-provision.test.ts`
 and `tests/osb-ssh-password-reset.test.ts` drive it without a real `passwd` or
 `/etc/shadow`. Only the cases in the reset file that check the settings file

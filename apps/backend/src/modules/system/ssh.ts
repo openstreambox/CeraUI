@@ -86,53 +86,100 @@ function resolveSshUser(): string {
 /** The device's local account list, one account per line. */
 type SshAccountListReader = () => string;
 
-const readSshAccountList: SshAccountListReader = () =>
+const readEtcPasswd: SshAccountListReader = () =>
 	readFileSync("/etc/passwd", "utf8");
 
-/**
- * Whether the local account list gives `user` the user id 0, under whatever
- * name. A line for `user` whose id is not a plain number counts as one that
- * does: nothing is known about it.
- */
-export function accountHasRootUserId(document: string, user: string): boolean {
-	for (const line of document.split("\n")) {
-		const [name, , uid] = line.split(":");
-		if (name !== user) continue;
-		if (uid === undefined || !/^[0-9]+$/.test(uid)) return true;
-		if (Number(uid) === 0) return true;
-	}
-	return false;
+let readSshAccountList: SshAccountListReader = readEtcPasswd;
+
+/** Test seam: the account list that every password step reads from now on. */
+export function setSshAccountListReader(reader: SshAccountListReader): void {
+	readSshAccountList = reader;
+}
+
+export function resetSshAccountListReader(): void {
+	readSshAccountList = readEtcPasswd;
 }
 
 /**
- * The account whose password this module may set. `root` is never one, under
- * that name or as another account with the user id 0: it has no password
- * login, and settings that name such an account must not give it one. An
- * account list that cannot be read refuses too, since the id is then unknown.
- * An account that the list does not hold is left to `passwd`, which refuses
- * a name it does not know.
+ * What the local account list says about `user`:
+ *   ordinary    listed, and every line for it has a user id other than 0
+ *   user-id-0   a line for it has the user id 0, or an id that is no plain
+ *               number, which says nothing and so counts the same
+ *   not-listed  no line for it
  */
-function resolveSshPasswordUser(
-	readAccounts: SshAccountListReader = readSshAccountList,
-): string {
-	const sshUser = resolveSshUser();
+export function classifySshAccount(
+	document: string,
+	user: string,
+): "ordinary" | "user-id-0" | "not-listed" {
+	let listed = false;
+	for (const line of document.split("\n")) {
+		const [name, , uid] = line.split(":");
+		if (name !== user) continue;
+		listed = true;
+		if (uid === undefined || !/^[0-9]+$/.test(uid) || Number(uid) === 0)
+			return "user-id-0";
+	}
+	return listed ? "ordinary" : "not-listed";
+}
+
+/**
+ * Throws unless `sshUser` is an account whose password this module may set.
+ * `root` is never one, under that name or as another account with the user id
+ * 0: it has no password login, and settings that name such an account must not
+ * give it one. Only an account that the local list holds with another id
+ * passes. A list that cannot be read and an account it does not hold refuse,
+ * since the id is then unknown.
+ */
+function assertSshPasswordAccount(sshUser: string): void {
 	if (sshUser === "root") {
 		throw new Error("ssh_user is root, whose password is never set");
 	}
 	let accounts: string;
 	try {
-		accounts = readAccounts();
+		accounts = readSshAccountList();
 	} catch {
 		throw new Error(
 			"the account list could not be read, so no password is set for ssh_user",
 		);
 	}
-	if (accountHasRootUserId(accounts, sshUser)) {
+	const kind = classifySshAccount(accounts, sshUser);
+	if (kind === "user-id-0") {
 		throw new Error(
 			"ssh_user has the user id 0, and the password of such an account is never set",
 		);
 	}
+	if (kind === "not-listed") {
+		throw new Error(
+			"ssh_user is not in the account list, so no password is set for it",
+		);
+	}
+}
+
+/** The account whose password this module may set; see the check above. */
+function resolveSshPasswordUser(): string {
+	const sshUser = resolveSshUser();
+	assertSshPasswordAccount(sshUser);
 	return sshUser;
+}
+
+/** The exit status of a command that failed, when the error carries one. */
+function exitStatusOf(err: unknown): number | "unknown" {
+	const code = (err as { code?: unknown } | null)?.code;
+	return typeof code === "number" ? code : "unknown";
+}
+
+/**
+ * The one way a password reaches `passwd`. The account is looked at again at
+ * this moment, not only when a step began: a step can wait in the queue, and
+ * the start step tries again minutes later.
+ */
+async function setAccountPassword(
+	ssh_user: string,
+	password: string,
+	applyPassword: (user: string, password: string) => Promise<void>,
+): Promise<void> {
+	assertSshPasswordAccount(ssh_user);
+	await applyPassword(ssh_user, password);
 }
 
 // A `passwd` for the saved password failed and nothing has put it onto the
@@ -148,6 +195,7 @@ let sshEntrySaveOwed = false;
 export function resetSshPasswordStateForTest(): void {
 	sshPasswordNotOnAccount = false;
 	sshEntrySaveOwed = false;
+	resetSshAccountListReader();
 }
 
 /** Escape an ID_RE-validated value for safe literal use inside a RegExp. */
@@ -616,8 +664,6 @@ export type SshPasswordProvisionDeps = {
 	readSavedPassword: () => Promise<string | undefined>;
 	/** Re-probe + broadcast the SSH status after the credential changed. */
 	refreshStatus: () => Promise<void>;
-	/** Read the local account list (`/etc/passwd`), for the user id check. */
-	readAccounts: SshAccountListReader;
 };
 
 const defaultSshPasswordProvisionDeps: SshPasswordProvisionDeps = {
@@ -641,7 +687,6 @@ const defaultSshPasswordProvisionDeps: SshPasswordProvisionDeps = {
 	refreshStatus: async () => {
 		await getSshStatus();
 	},
-	readAccounts: readSshAccountList,
 };
 
 const SSH_RESET_UNSETTLED_NOTIFICATION = "ssh_pass_reset_unsettled";
@@ -663,9 +708,10 @@ async function refreshSshStatusQuietly(
 }
 
 /**
- * A password change whose save failed and that could not be undone in full:
- * the account, this process and the settings file are not all on one password.
- * The message is the standing notice for the owner and names what is left.
+ * A password change that failed and left the account, this process and the
+ * settings file not all on one password: a save that could not be undone in
+ * full, or a `passwd` that reported a failure and changed the account. The
+ * message is the standing notice for the owner and names what is left.
  */
 class SshPasswordUnsettledError extends Error {
 	override readonly name = "SshPasswordUnsettledError";
@@ -692,7 +738,7 @@ async function putBackSshPassword(
 	let accountRestored = true;
 	if (previous.password) {
 		try {
-			await deps.applyPassword(ssh_user, previous.password);
+			await setAccountPassword(ssh_user, previous.password, deps.applyPassword);
 			sshPasswordNotOnAccount = false;
 			// `passwd` salts anew: the entry is not the one from before. The one
 			// from before still belongs to this password, so it stays when the new
@@ -763,26 +809,28 @@ async function mintAndApplySshPassword(
 	const entryBefore = await probeSshUserHash(deps.readShadow, ssh_user);
 
 	try {
-		await deps.applyPassword(ssh_user, password);
+		await setAccountPassword(ssh_user, password, deps.applyPassword);
 	} catch (err) {
 		const entryAfter = await probeSshUserHash(deps.readShadow, ssh_user);
+		await refreshSshStatusQuietly(ssh_user, deps);
 		if (
-			previous.password &&
 			entryBefore !== undefined &&
 			entryAfter !== undefined &&
 			entryAfter !== entryBefore
 		) {
 			// `passwd` is not taken at its word: the account has another entry
-			// than before, so the previous password goes back like after a save
-			// that failed.
+			// than before. Which password that is cannot be known here, and
+			// nothing is put onto the account to make up for it. The state is
+			// said, and a Reset is the way out. Only the exit status is logged:
+			// what `passwd` wrote does not belong in a log.
 			logger.error(
-				`passwd reported a failure for ${ssh_user} but the account changed: ${err}`,
+				`passwd reported a failure for ${ssh_user} with exit status ${exitStatusOf(err)}, but the account's entry changed`,
 			);
-			await putBackSshPassword(ssh_user, previous, deps);
-		} else {
-			// Unchanged, or not to be told: the status says what can be read.
-			await refreshSshStatusQuietly(ssh_user, deps);
+			throw new SshPasswordUnsettledError(
+				`Failed to reset the SSH password for ${ssh_user}, but the account changed all the same. Which password it has now is not known, and the one shown in the SSH settings may not log in. Reset it again.`,
+			);
 		}
+		// Unchanged, or not to be told: the status says what can be read.
 		throw err;
 	}
 
@@ -828,7 +876,7 @@ export async function resetSshPassword(
 
 	try {
 		// Refused before anything is queued, with the 10 s notice below.
-		resolveSshPasswordUser(deps.readAccounts);
+		resolveSshPasswordUser();
 		const password = await queueSshPassword(() =>
 			mintAndApplySshPassword(ssh_user, {
 				...defaultSshPasswordProvisionDeps,
@@ -889,7 +937,7 @@ export async function ensureSshPasswordProvisioned(
 
 	let ssh_user: string;
 	try {
-		ssh_user = resolveSshPasswordUser(deps.readAccounts);
+		ssh_user = resolveSshPasswordUser();
 	} catch (err) {
 		logger.error(`Skipping SSH password provisioning: ${err}`);
 		return;
@@ -942,8 +990,6 @@ export type SshPasswordSyncDeps = {
 	sleep: (ms: number) => Promise<void>;
 	/** After a later try worked: what the start sequence did not do yet. */
 	afterLateSync: () => Promise<void>;
-	/** Read the local account list (`/etc/passwd`), for the user id check. */
-	readAccounts: SshAccountListReader;
 };
 
 /**
@@ -971,7 +1017,6 @@ const defaultSshPasswordSyncDeps: SshPasswordSyncDeps = {
 	retryDelaysMs: [5_000, 15_000, 45_000],
 	sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 	afterLateSync: applyLateSshPasswordSync,
-	readAccounts: readSshAccountList,
 };
 
 /**
@@ -1044,7 +1089,7 @@ async function syncSshPasswordOnce(
 		// re-apply the EXISTING persisted password so the operator's credential
 		// stays stable across the update. A RESTORE, not a reset: no new random
 		// password.
-		await applyPassword(ssh_user, password);
+		await setAccountPassword(ssh_user, password, applyPassword);
 	} catch (err) {
 		sshPasswordNotOnAccount = true;
 		logger.error(`Failed to sync the SSH password for ${ssh_user}: ${err}`);
@@ -1170,7 +1215,7 @@ export async function ensureSshPasswordSynced(
 
 	let ssh_user: string;
 	try {
-		ssh_user = resolveSshPasswordUser(deps.readAccounts);
+		ssh_user = resolveSshPasswordUser();
 	} catch (err) {
 		logger.error(`Skipping SSH password sync: ${err}`);
 		return false;

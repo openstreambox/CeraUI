@@ -280,17 +280,24 @@ Three more rules keep the three places on one password:
   without it, and the previous password goes back as after a failed save.
 - **A refused `passwd` is not taken at its word.** The account's entry is
   read before and after it. If `passwd` reported a failure and the entry is
-  another one all the same, the previous password goes back as after a failed
-  save. If the entry is the same, or cannot be read, the backend and the file
-  are left as they were and the status is read again, so that an account that
-  changed shows as "not set" (§4) instead of passing as unchanged.
+  the same, or cannot be read, the backend and the file are left as they
+  were, the status is read again and the Reset fails with its short notice.
+  If the entry is another one all the same, which password the account has
+  now is not known. Nothing is put onto the account to make up for it: a
+  standing error says that the shown password may not log in and that a
+  Reset is the way out, and the status shows the account as "not set" (§4).
+  The log line for this names the exit status only, never what `passwd`
+  wrote.
 - **`root` never gets a password.** Reset, first-start provisioning and the
-  start step refuse an `ssh_user` of `root` before `passwd` runs, and also an
-  account that `/etc/passwd` lists with the user id 0 under another name. An
-  `/etc/passwd` that cannot be read refuses as well, because the id is then
-  unknown. The backend runs as root, so nothing else would stop a settings
-  file that names such an account. Only `/etc/passwd` is read: an account
-  from another directory service is not looked up.
+  start step set a password only for an account that `/etc/passwd` lists with
+  a user id other than 0. They refuse an `ssh_user` of `root`, an account
+  listed with the user id 0 under another name, an account the file does not
+  list, and a file that cannot be read, because the id is then unknown. The
+  account is looked at when a step begins and again each time `passwd` is
+  about to run, since a step can wait its turn and the start step tries again
+  later. The backend runs as root, so nothing else would stop settings that
+  name such an account. An account that only another directory service knows
+  is not in `/etc/passwd` and so gets no password.
 
 **Security caveat, restated for this path specifically:** the reset RPC's
 response is the ONE moment the password is explicitly, deliberately shown to

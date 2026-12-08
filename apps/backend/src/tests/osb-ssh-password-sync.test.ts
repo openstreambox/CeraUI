@@ -30,6 +30,7 @@ import {
 	resetSshPersistenceRunner,
 	resetSshServiceRunner,
 	type SshPasswordSyncDeps,
+	setSshAccountListReader,
 	setSshPasswordHash,
 	setSshPersistenceRunner,
 	setSshServiceRunner,
@@ -68,6 +69,10 @@ const QUIET: Pick<
 
 const STANDING = "ssh_pass_sync";
 
+// A made-up account list: the accounts of these tests as ordinary ones.
+const ACCOUNTS =
+	"root:x:0:0:root:/root:/bin/sh\nproduser:x:1000:1000::/home/produser:/bin/sh\ndevuser:x:1001:1001::/home/devuser:/bin/sh\n";
+
 let savedNodeEnv: string | undefined;
 let savedMockMode: string | undefined;
 let savedDeviceType: string | undefined;
@@ -84,6 +89,7 @@ beforeEach(() => {
 	savedSshPass = getConfig().ssh_pass;
 	savedSshPersistent = getConfig().ssh_persistent;
 	savedSshPasswordHash = getSshPasswordHash();
+	setSshAccountListReader(() => ACCOUNTS);
 });
 
 afterEach(() => {
@@ -313,7 +319,6 @@ describe("ensureSshPasswordSynced: the settings after a re-apply", () => {
 						},
 						persist: () => {},
 						refreshStatus: async () => {},
-						readAccounts: () => "",
 					},
 				);
 				resetDone = password !== undefined;
@@ -403,6 +408,9 @@ describe("ensureSshPasswordSynced: an account that must not get a password", () 
 	});
 
 	test("(prod) an account with the user id 0 under another name is refused too", async () => {
+		setSshAccountListReader(
+			() => "root:x:0:0:root:/root:/bin/sh\nproduser:x:0:0::/root:/bin/sh\n",
+		);
 		enterProd();
 		setup.ssh_user = "produser";
 		getConfig().ssh_pass = "persisted-secret";
@@ -417,13 +425,48 @@ describe("ensureSshPasswordSynced: an account that must not get a password", () 
 				return shadowLine("produser", "$y$made-up$slot");
 			},
 			applyPassword: captureApply(calls),
-			readAccounts: () =>
-				"root:x:0:0:root:/root:/bin/sh\nproduser:x:0:0::/root:/bin/sh\n",
 		});
 
 		expect(synced).toBe(false);
 		expect(shadowReads).toBe(0);
 		expect(calls).toHaveLength(0);
+	});
+});
+
+describe("ensureSshPasswordSynced: the account at a later try", () => {
+	test("(prod) a later try looks at the account again before passwd", async () => {
+		enterProd();
+		setup.ssh_user = "produser";
+		getConfig().ssh_pass = "persisted-secret";
+		setSshPasswordHash("$y$made-up$stored");
+
+		// Ordinary at the start step, the user id 0 by the time of the next try.
+		let later = false;
+		setSshAccountListReader(() =>
+			later
+				? "root:x:0:0:root:/root:/bin/sh\nproduser:x:0:0::/root:/bin/sh\n"
+				: ACCOUNTS,
+		);
+		let applies = 0;
+		const synced = await ensureSshPasswordSynced({
+			readShadow: () => shadowLine("produser", "$y$made-up$slot"),
+			applyPassword: async () => {
+				applies++;
+				throw new Error("passwd exited with code 1");
+			},
+			persist: () => {},
+			retryDelaysMs: [10, 20],
+			sleep: async () => {
+				later = true;
+			},
+			afterLateSync: async () => {},
+		});
+		await sshPasswordSyncRetryForTest();
+
+		expect(synced).toBe(false);
+		// The start step's one call, and none from the two later tries.
+		expect(applies).toBe(1);
+		expect(notificationExists(STANDING)).toBeDefined();
 	});
 });
 

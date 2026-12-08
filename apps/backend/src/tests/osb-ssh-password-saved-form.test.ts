@@ -41,6 +41,8 @@ import {
 	ensureSshPasswordProvisioned,
 	ensureSshPasswordSynced,
 	getSshPasswordHash,
+	resetSshAccountListReader,
+	setSshAccountListReader,
 	setSshPasswordHash,
 } from "../modules/system/ssh.ts";
 
@@ -87,6 +89,7 @@ beforeEach(() => {
 	delete process.env.MOCK_MODE;
 	delete process.env.CERALIVE_DEVICE_TYPE;
 	setup.ssh_user = USER;
+	setSshAccountListReader(() => `${USER}:x:1000:1000::/home/${USER}:/bin/sh\n`);
 
 	previousPath = getConfigFilePath();
 	dir = mkdtempSync(join(tmpdir(), "ssh-password-saved-form-"));
@@ -109,6 +112,7 @@ afterEach(async () => {
 	await loadConfig();
 	setConfigFilePath(previousPath);
 	setSshPasswordHash(savedSshPasswordHash);
+	resetSshAccountListReader();
 	rmSync(dir, { recursive: true, force: true });
 });
 
