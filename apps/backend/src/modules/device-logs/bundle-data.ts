@@ -14,6 +14,10 @@ import {
 } from "../system/boot-fat-fault.ts";
 import { getDeviceStatsSnapshot } from "../system/device-stats-snapshot.ts";
 import { getHardwareKindCached } from "../system/hardware-kind.ts";
+import {
+	heldAddressSecrets,
+	withoutHeldAddressParts,
+} from "../system/update-address-secret.ts";
 import { readUpdateChannel } from "../system/update-settings.ts";
 import { collectVersionContext } from "../system/version-context.ts";
 import { getAllHotspotCredentials } from "../wifi/hotspot-credentials.ts";
@@ -22,6 +26,7 @@ import { type BundleStateRecord, collectBundleState } from "./bundle-state.ts";
 import {
 	BundleReadError,
 	buildRedactor,
+	type HeldSecret,
 	MIN_REDACTED_LENGTH,
 } from "./redaction.ts";
 import { getLogSettings, getLogState } from "./settings.ts";
@@ -44,10 +49,7 @@ interface BundleData {
 	readonly state: BundleStateRecord | null;
 	readonly events: readonly DeviceEvent[];
 	readonly bootRecords: readonly EventBootRecord[];
-	readonly secrets: ReadonlyArray<{
-		readonly kind: string;
-		readonly value: string;
-	}>;
+	readonly secrets: readonly HeldSecret[];
 }
 
 /**
@@ -70,10 +72,15 @@ export const SHORT_VALUE_EXPORT_KINDS: ReadonlySet<string> = new Set([
  * bundle never write these values themselves.
  * A snapshot: values changed afterwards, and earlier values no longer held,
  * are not included.
+ *
+ * The update channel address and the image's package source are held as
+ * addresses: their access part in every spelling, and its place behind their
+ * host. When one of them cannot be read this throws, and the download is
+ * refused.
  */
-export function collectHeldSecrets(): Array<{ kind: string; value: string }> {
+export function collectHeldSecrets(): HeldSecret[] {
 	const config = getConfig();
-	const secrets: Array<{ kind: string; value: string }> = [];
+	const secrets: HeldSecret[] = [];
 	const add = (kind: string, value: string | undefined) => {
 		if (value !== undefined) secrets.push({ kind, value });
 	};
@@ -122,6 +129,8 @@ export function collectHeldSecrets(): Array<{ kind: string; value: string }> {
 	addSrt("srt_passphrase", config.srt_passphrase);
 	addSrt("srt_forward", setup.srt_forward?.passphrase);
 	addSrt("srt_forward", setup.srt_forward?.relay_passphrase);
+	for (const { kind, part, ...place } of heldAddressSecrets())
+		secrets.push({ kind, value: part, ...place });
 	return secrets;
 }
 
@@ -132,7 +141,7 @@ export function collectHeldSecrets(): Array<{ kind: string; value: string }> {
  */
 function withoutHeldSecret(
 	fact: BootFatFault,
-	secrets: ReadonlyArray<{ kind: string; value: string }>,
+	secrets: readonly HeldSecret[],
 ): BootFatFault | undefined {
 	try {
 		buildRedactor(secrets).structured(JSON.stringify({ bootFat: fact }));
@@ -161,7 +170,9 @@ export async function collectBundleData(): Promise<BundleData> {
 	];
 	const disk = getDeviceStatsSnapshot()?.disk;
 	const bootFatFact = withoutHeldSecret(bootFat, secrets);
-	const events = readEvents();
+	// An event stored before its address was held can carry it in a param.
+	// Those are cut here; any other held value in an event still refuses.
+	const events = readEvents().map(withoutHeldAddressParts);
 	const state = await collectBundleState({
 		boots: available,
 		journalBoots,

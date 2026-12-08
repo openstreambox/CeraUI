@@ -11,6 +11,7 @@ import {
 	readBoots,
 	readEvents,
 } from "../../modules/events/store.ts";
+import { withoutHeldAddressParts } from "../../modules/system/update-address-secret.ts";
 import { authMiddleware } from "../middleware/auth.middleware.ts";
 import type { RPCContext } from "../types.ts";
 
@@ -30,7 +31,7 @@ export const listEventsProcedure = authedProcedure
 					event.severity === "error" ||
 					event.severity === "warning"),
 		);
-		const events = matches.slice(0, input.limit);
+		const events = matches.slice(0, input.limit).map(withoutHeldAddressParts);
 		const epoch = eventsEpoch();
 		return {
 			events,

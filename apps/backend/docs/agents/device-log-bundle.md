@@ -83,6 +83,16 @@ verification metadata. They never become bundle records. The backend has no SRT
 passphrase field to read; an absent credential is not invented or probed from the
 engine.
 
+The update channel address and the image's package source are held as
+addresses (`update_address`, `package_source`): the access part in every
+spelling and whatever stands in its place behind their host, as
+[device-log-export.md](device-log-export.md) describes under "Addresses". When
+one of them cannot be read, preparation refuses with bare `READ_FAILED`
+(stage `internal`). In a structured value either cut is a `collision`. A stored
+event can carry such an address in a text param from before the address was
+held; `collectBundleData()` cuts those params with the same rules before the
+structured check, which still refuses on any other held value in an event.
+
 `redaction.ts` replaces non-overlapping exact occurrences, choosing the longest
 match at each position, for secrets of at least four JavaScript string units.
 It also recognizes their JSON-escaped, percent-encoded (either hex case),
