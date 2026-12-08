@@ -6847,13 +6847,23 @@
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
+					"path": "stream_reconnect.input",
+					"types": ["\"srt\"", "\"rtmp\""],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
 					"path": "stream_reconnect.token",
 					"types": ["string"],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
 					"path": "stream_reconnect.reason",
-					"types": ["\"no_link\"", "\"start_failed\""],
+					"types": ["\"no_link\"", "\"start_failed\"", "\"no_input\""],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "stream_reconnect.resumes",
+					"types": ["true"],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				}
 			]
@@ -11833,13 +11843,23 @@
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
+					"path": "stream_reconnect.input",
+					"types": ["\"srt\"", "\"rtmp\""],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
 					"path": "stream_reconnect.token",
 					"types": ["string"],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
 					"path": "stream_reconnect.reason",
-					"types": ["\"no_link\"", "\"start_failed\""],
+					"types": ["\"no_link\"", "\"start_failed\"", "\"no_input\""],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "stream_reconnect.resumes",
+					"types": ["true"],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
@@ -20296,7 +20316,7 @@
 	],
 	"dependencies": {
 		"apps/backend/src/helpers/config-schemas.ts": "84c9b39445b1be1e6a9e01c7db81b7ac4b6e8c1ab7eb4fba90ba7294f1558622",
-		"apps/backend/src/main.ts": "a4f98b3f2c652a095c10639ea9317596e15236137739e1d164052c3bc6fe9b9a",
+		"apps/backend/src/main.ts": "c2413cd0f5783bfbe20fe8545fbb8637f0ffdcb5bf2f08a4963f346e7329fde8",
 		"apps/backend/src/mocks/mock-service.ts": "a63bd3928b5eb26f0532d574ddf45b1930b6608267f659c16f05b389fe4ce7f4",
 		"apps/backend/src/mocks/providers/streaming.ts": "75b66fd2f9522b848218dba5f0338473434c0837c5878bab5d3747c12177c925",
 		"apps/backend/src/mocks/scenario-control.ts": "3eb585b206dc2ed1a2db94313deb3deb0dda251addfc332e9327bcd147c31893",
@@ -20335,8 +20355,8 @@
 		"apps/backend/src/modules/streaming/pipelines.ts": "ae4583ee7b41116e4161e8ef447e5466ba0c024f8a8a2f74f1f843eb9897ef9e",
 		"apps/backend/src/modules/streaming/sources.ts": "1c442eab5544eefebff3fe6a098306b586afe768550238d36883802bba680948",
 		"apps/backend/src/modules/streaming/stream-lifecycle-status.ts": "33aa1a07d69097df21fb3288ef4af93078d71a44e85a7f22d1b79d928357aa80",
-		"apps/backend/src/modules/streaming/stream-reconnect-wiring.ts": "954d0b9923ac497e158209f32e1d318e3924cd0a57ad1d1ab71aab007512ce6b",
-		"apps/backend/src/modules/streaming/stream-reconnect.ts": "c2807f75dc5d6fb0dd93b84baaf86d5b4547a82ef7f87671fde1655303fe89dc",
+		"apps/backend/src/modules/streaming/stream-reconnect-wiring.ts": "459be3a0d7a9460b8c91c35080abd4e6966e01c98aa0a462fbc0052a91ed5b2b",
+		"apps/backend/src/modules/streaming/stream-reconnect.ts": "741f092272f896721cff425e9361e3a373a838687cd9a39aa906799c0a2dc076",
 		"apps/backend/src/modules/streaming/streaming.ts": "c32149cc4ee57b9ba026dcd6a20d3e5f91ee1d470415ec1397de93f34f326bef",
 		"apps/backend/src/modules/system/apt-progress.ts": "d7813bc7d07cef5c4e0c0c8199272a5e3ebe0d7c8f6a8c197c30a50b30dc7a8a",
 		"apps/backend/src/modules/system/carrying-runtime.ts": "6da838e79a881adfc3b6ed9415870802c48da5cefee6e665e4e94deda9d2b3da",
@@ -20368,7 +20388,7 @@
 		"apps/backend/src/rpc/compat.ts": "72b36615b97ab0a66ff668280a088fcef088de4dbf9c4546bd8694bf0373969c",
 		"apps/backend/src/rpc/config-broadcast.ts": "42dfc95573d9eedad94a28483e09095ac021cccb298e1c15f8a95da3a1447085",
 		"apps/backend/src/rpc/procedures/network.procedure.ts": "a44dfdcbe37ac32f9c65392671072332b072e50b841344e13dc467954d207640",
-		"apps/backend/src/rpc/procedures/streaming.procedure.ts": "347b53b50d3c388cb24183184c27869e1fe34d0abab9fb2313567f8c72dd0fbb",
+		"apps/backend/src/rpc/procedures/streaming.procedure.ts": "caebe38c7963f580519719af3a067c175a5915a0d473d55d94067b5456ac07ad",
 		"bun.lock": "47f019594564a2f0e46d1a9f3eeebc20e5521a5c2cdc819b88ede62e19d4d0c6",
 		"packages/rpc/src/schemas/addons.schema.ts": "4d03862d5f9a8a2353a37ece742a96213d926e0e7ddc735b98329959dbb22ae6",
 		"packages/rpc/src/schemas/audio-level.schema.ts": "eb4bd01a1d605776e8f11eab8c8acb5f8333c6868e0bbab5802a4118f507a225",
@@ -20384,8 +20404,8 @@
 		"packages/rpc/src/schemas/relay.schema.ts": "75c9b2c3e5fe91e86fc9a57280c597f9590e35ce2c1a6739c3af6ba4a22453f5",
 		"packages/rpc/src/schemas/sources-visibility.schema.ts": "254330ea41e6a19f57b8f1959e1bec7f996d7283dc7deb75f740fcbed4659313",
 		"packages/rpc/src/schemas/sources.schema.ts": "7ba666e38cfd64c5627aa8d5bbf7013bec162ae43f9c4dcdfb7cbe3c7f75eb88",
-		"packages/rpc/src/schemas/status.schema.ts": "3e6bf5ea92fd814b79617b1e43e92b6fc73e06393c06f7099368b2d56066a9b3",
-		"packages/rpc/src/schemas/streaming.schema.ts": "6b2763f157ac627c76abdee07d8c6ed42a48d84c3bc1427527c53633392011f9",
+		"packages/rpc/src/schemas/status.schema.ts": "862791ec101218faa0578a8384b746f5498b02718ce91e98e4198fa65c1281ac",
+		"packages/rpc/src/schemas/streaming.schema.ts": "2b0f650c539bd4104c7d529366f4cd5e0bb98bd4c703dc1240ba5721b29879ab",
 		"packages/rpc/src/schemas/system.schema.ts": "74a62aa47557c621205f309051072c8a36c1365a90bbfe2ea2f60b98a123eac6",
 		"packages/rpc/src/schemas/update-orchestrator.schema.ts": "ac5e6859c7723d4381f1502246d9778262c663d80d06b5b2eb5aaf1796da5613",
 		"packages/rpc/src/schemas/usb-devices.schema.ts": "0d840933a0d31877d51fd2bf6b91469ec890e96103714c2ee9bf4aaa539cdb7c",
