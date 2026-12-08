@@ -157,6 +157,11 @@ async function updateModemConnection(
 	connectionUuid: ConnectionUUID,
 	config: ModemConfig,
 	carrier?: CarrierApn,
+	/**
+	 * Awaited right before the profile write is dispatched, after everything
+	 * this write reads and records first. Not called when nothing is written.
+	 */
+	beforeWrite?: () => Promise<void>,
 ) {
 	// The profile write already runs under the caller's lifecycle lease/journal.
 	const connections = await getGsmConnections();
@@ -206,11 +211,13 @@ async function updateModemConnection(
 				password: selected.password,
 			},
 		} satisfies Partial<ModemConfig>);
-		const kept = await nmConnSetFields(connectionUuid, {
+		const keptFields = {
 			...fields,
 			"gsm.auto-config": "no",
 			...(await automaticProfileConnectionFlags(identity, true)),
-		});
+		};
+		await beforeWrite?.();
+		const kept = await nmConnSetFields(connectionUuid, keptFields);
 		if (kept) resetGsmConnections();
 		return kept;
 	}
@@ -273,6 +280,7 @@ async function updateModemConnection(
 			);
 		};
 		try {
+			await beforeWrite?.();
 			const written = await nmConnSetFields(connectionUuid, nmConfig);
 			if (!written) {
 				// Committed after all: the save did what it was asked.
@@ -310,6 +318,7 @@ async function updateModemConnection(
 				: newCarrierIntent(identity, "manual"),
 		);
 	try {
+		await beforeWrite?.();
 		const written = await nmConnSetFields(connectionUuid, nmConfig);
 		if (!written && identity) await writeCarrierIntent(identity, before);
 		// The new intent no longer carries the recorded APN, so neither may its
@@ -389,6 +398,7 @@ export type ModemApplyDeps = {
 		connectionUuid: ConnectionUUID,
 		config: ModemConfig,
 		carrier?: CarrierApn,
+		beforeWrite?: () => Promise<void>,
 	) => Promise<boolean>;
 	readonly readConnectionHold: (
 		connectionUuid: ConnectionUUID,
@@ -747,17 +757,26 @@ async function applyModemConfigClaimed(
 	// like a held profile, and the save would take down the very activation
 	// that applies its change. It is read only for a save that changes a
 	// connect-time value, so an untouched save still costs no nmcli spawn.
+	// The writer reads it right before it dispatches the write, after its own
+	// lookups and records, so a dial that starts while those run is still seen
+	// as held. A writer that never gets that far leaves it to the read below.
 	//
 	// A save that also changes the network type keeps the read after the
 	// write: the mode command must not land in the middle of a dial, so a dial
 	// NetworkManager started from the write is taken down first there.
 	const fieldsChange =
 		diffModemConnectionFields(previousFields, nextFields).length > 0;
-	const holdBeforeWrite =
+	let holdBeforeWrite: ModemConnectionHold | undefined;
+	const written = await deps.writeConnection(
+		connUuid,
+		updatedConfig,
+		carrier,
 		fieldsChange && msg.network_type === modem.network_type.active
-			? await deps.readConnectionHold(connUuid)
-			: undefined;
-	const written = await deps.writeConnection(connUuid, updatedConfig, carrier);
+			? async () => {
+					holdBeforeWrite = await deps.readConnectionHold(connUuid);
+				}
+			: undefined,
+	);
 	if (written) {
 		// This preserves the 'conn' UUID value
 		Object.assign(modemConfig, updatedConfig);

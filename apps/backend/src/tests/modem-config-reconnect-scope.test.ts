@@ -111,7 +111,10 @@ function spyDeps(
 		holdReads,
 		order,
 		deps: {
-			writeConnection: async (uuid) => {
+			// The real writer awaits `beforeWrite` right before it dispatches the
+			// profile write, after its own lookups and records.
+			writeConnection: async (uuid, _config, _carrier, beforeWrite) => {
+				await beforeWrite?.();
 				written.push(uuid);
 				order.push("write");
 				writeLanded = true;
@@ -240,6 +243,47 @@ describe("the take-down is decided from the profile as it was before the write",
 		).toEqual({ ok: true, reconnected: false });
 		expect(spy.disconnected).toEqual([]);
 		expect(spy.holdReads).toEqual(["before-write"]);
+	});
+
+	test("a dial that starts while the writer prepares is taken down after the write", async () => {
+		// NetworkManager dials the idle profile from its OLD values while the
+		// writer still reads and records ahead of the write. That dial does not
+		// carry the change, so it must read as held and be taken down.
+		let dialling = false;
+		const spy = spyDeps("idle", {
+			writeConnection: async (_uuid, _config, _carrier, beforeWrite) => {
+				dialling = true;
+				await beforeWrite?.();
+				return true;
+			},
+			readConnectionHold: async () => (dialling ? "held" : "idle"),
+		});
+
+		expect(
+			await applyModemConfig({ ...SAVED_MSG, apn: "other.apn" }, spy.deps),
+		).toEqual({ ok: true, reconnected: true });
+		expect(spy.disconnected).toEqual(["11ab26e2"]);
+	});
+
+	test("a writer that does not call back leaves the hold to a read after the write", async () => {
+		let wrote = false;
+		const reads: string[] = [];
+		const spy = spyDeps("idle", {
+			writeConnection: async () => {
+				wrote = true;
+				return true;
+			},
+			readConnectionHold: async () => {
+				reads.push(wrote ? "after-write" : "before-write");
+				return "held";
+			},
+		});
+
+		expect(
+			await applyModemConfig({ ...SAVED_MSG, apn: "other.apn" }, spy.deps),
+		).toEqual({ ok: true, reconnected: true });
+		expect(reads).toEqual(["after-write"]);
+		expect(spy.disconnected).toEqual(["11ab26e2"]);
 	});
 
 	test("a profile held before the write is taken down after it", async () => {
