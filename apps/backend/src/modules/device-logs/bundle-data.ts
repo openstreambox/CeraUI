@@ -1,4 +1,5 @@
 import { credentialStoresState } from "../../helpers/credential-store-state.ts";
+import { secretVariants } from "../../helpers/secret-variants.ts";
 import { getConfig } from "../config.ts";
 import { readBoots, readEvents } from "../events/store.ts";
 import { getStoredModemCredentials } from "../modems/modem-credentials.ts";
@@ -6,13 +7,23 @@ import { getModems } from "../modems/modems-state.ts";
 import { getRouterCellularMarkers } from "../network/router-cellular-scan.ts";
 import { getRelays } from "../remote/remote-relays.ts";
 import { getManagedIngestAccounts } from "../remote-control/ingest-slots.ts";
+import { setup } from "../setup.ts";
+import {
+	type BootFatFault,
+	readBootFatFault,
+} from "../system/boot-fat-fault.ts";
 import { getDeviceStatsSnapshot } from "../system/device-stats-snapshot.ts";
 import { getHardwareKindCached } from "../system/hardware-kind.ts";
 import { readUpdateChannel } from "../system/update-settings.ts";
 import { collectVersionContext } from "../system/version-context.ts";
 import { getAllHotspotCredentials } from "../wifi/hotspot-credentials.ts";
 import { listBoots } from "./boots.ts";
-import { BundleReadError, MIN_REDACTED_LENGTH } from "./redaction.ts";
+import { type BundleStateRecord, collectBundleState } from "./bundle-state.ts";
+import {
+	BundleReadError,
+	buildRedactor,
+	MIN_REDACTED_LENGTH,
+} from "./redaction.ts";
 import { getLogSettings, getLogState } from "./settings.ts";
 
 interface BundleData {
@@ -26,7 +37,11 @@ interface BundleData {
 		readonly autostart: boolean | null;
 		readonly hardwareKind: ReturnType<typeof getHardwareKindCached>;
 		readonly data: { readonly used: number; readonly total: number } | null;
+		/** The image's /boot FAT fault marker; optional only for older fixtures. */
+		readonly bootFat?: BootFatFault;
 	};
+	/** Null when the record could not be screened clean; the bundle then omits it. */
+	readonly state: BundleStateRecord | null;
 	readonly events: readonly DeviceEvent[];
 	readonly bootRecords: readonly EventBootRecord[];
 	readonly secrets: ReadonlyArray<{
@@ -99,17 +114,43 @@ export function collectHeldSecrets(): Array<{ kind: string; value: string }> {
 	}
 	for (const marker of getRouterCellularMarkers().values())
 		add("serial", marker.serial);
+	// SRT credentials in every encoding srt-secret-redaction.ts recognises.
+	const addSrt = (kind: string, value: string | undefined) => {
+		if (value === undefined) return;
+		for (const variant of secretVariants(value)) add(kind, variant);
+	};
+	addSrt("srt_passphrase", config.srt_passphrase);
+	addSrt("srt_forward", setup.srt_forward?.passphrase);
+	addSrt("srt_forward", setup.srt_forward?.relay_passphrase);
 	return secrets;
+}
+
+/**
+ * The boot FAT fact is optional diagnostics. When one of its words equals a
+ * held credential, the fail-closed collision check would refuse the whole
+ * bundle, so the fact is left out instead and the export stays available.
+ */
+function withoutHeldSecret(
+	fact: BootFatFault,
+	secrets: ReadonlyArray<{ kind: string; value: string }>,
+): BootFatFault | undefined {
+	try {
+		buildRedactor(secrets).structured(JSON.stringify({ bootFat: fact }));
+		return fact;
+	} catch {
+		return undefined;
+	}
 }
 
 export async function collectBundleData(): Promise<BundleData> {
 	if (credentialStoresState() !== "ready") throw new BundleReadError();
 	const config = getConfig();
 	const secrets = collectHeldSecrets();
-	const [exportedBy, available, updateChannel] = await Promise.all([
+	const [exportedBy, available, updateChannel, bootFat] = await Promise.all([
 		collectVersionContext(),
 		listBoots(),
 		readUpdateChannel(),
+		readBootFatFault(),
 	]);
 	const previous = available
 		.filter((boot) => boot.logsAvailable && boot.bootId !== exportedBy.bootId)
@@ -119,6 +160,14 @@ export async function collectBundleData(): Promise<BundleData> {
 		...(previous ? [previous.bootId] : []),
 	];
 	const disk = getDeviceStatsSnapshot()?.disk;
+	const bootFatFact = withoutHeldSecret(bootFat, secrets);
+	const events = readEvents();
+	const state = await collectBundleState({
+		boots: available,
+		journalBoots,
+		events,
+		secrets,
+	});
 	return structuredClone({
 		exportedBy,
 		boots: journalBoots.map((bootId) => ({
@@ -134,8 +183,10 @@ export async function collectBundleData(): Promise<BundleData> {
 			autostart: config.autostart ?? null,
 			hardwareKind: getHardwareKindCached(),
 			data: disk ? { used: disk.used, total: disk.total } : null,
+			...(bootFatFact ? { bootFat: bootFatFact } : {}),
 		},
-		events: readEvents(),
+		state,
+		events,
 		bootRecords: readBoots(),
 		secrets,
 	});
