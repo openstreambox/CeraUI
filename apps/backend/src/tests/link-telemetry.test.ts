@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { statSync } from "node:fs";
+import { tmpdir } from "node:os";
 
 import type {
 	SenderCapabilityDocument,
@@ -357,6 +358,8 @@ describe("ingestion + mapping + payload shape", () => {
 			nak_count: 2,
 			weight_percent: 100,
 			bitrate_bps: 2_500_000,
+			// A measured rate above zero is progress on the first report.
+			carrying: true,
 			stale: false,
 		});
 	});
@@ -664,7 +667,7 @@ describe("cumulative session bytes (srtla_send ADR-002 bytes_sent_total)", () =>
 
 describe("garbage input (corrupt stats file)", () => {
 	test("a corrupt file leaves the backend alive; payload degrades to null/stale", async () => {
-		const path = `/tmp/ceralive-link-telemetry-garbage-${process.pid}.json`;
+		const path = `${tmpdir()}/ceralive-link-telemetry-garbage-${process.pid}.json`;
 		await Bun.write(path, "{ this is not valid json ::::");
 		setIfaceResolverForTest(() => undefined);
 
@@ -792,6 +795,8 @@ describe("control-socket subscription cutover + airtight file-poll fallback", ()
 				nak_count: 4,
 				weight_percent: 100,
 				bitrate_bps: 1_800_000,
+				// A measured rate above zero is progress on the first report.
+				carrying: true,
 				stale: false,
 			},
 		]);
