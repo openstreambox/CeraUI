@@ -68,6 +68,16 @@ export function modemUnitTagForIfname(ifname: string): string | undefined {
 	return undefined;
 }
 
+/** Whether the modem list names a modem behind this interface. */
+export function isModemListed(ifname: string): boolean {
+	return listedModems().some((modem) => modem.ifname === ifname);
+}
+
+/** The interfaces of the modems in the modem list. */
+export function listedModemIfnames(): string[] {
+	return listedModems().map((modem) => modem.ifname);
+}
+
 /** Tests only. */
 export function resetModemUnitKeys(): void {
 	reportedShared.clear();

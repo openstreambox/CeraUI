@@ -8,6 +8,7 @@ import { describe, expect, test } from "bun:test";
 import {
 	isModemPointerKey,
 	modemPointerKey,
+	modemsWithOwnSetting,
 	pointersAtNothing,
 	type SettingKeyStep,
 	type StoredSettingKeys,
@@ -19,6 +20,7 @@ import {
 
 const A = "lnk_aaaaaaaaaaaaaaaa";
 const B = "lnk_bbbbbbbbbbbbbbbb";
+const C = "lnk_cccccccccccccccc";
 const P1 = "lnk_1111111111111111";
 const P2 = "lnk_2222222222222222";
 
@@ -68,6 +70,15 @@ describe("the keys a modem's setting is stored under", () => {
 		expect(settingHome(stored, { port: P1, device: A })).toBeUndefined();
 		expect(settingHome(stored, { port: P2, device: A })).toBeUndefined();
 		expect(pointersAtNothing(stored)).toEqual([`${A}@${P1}`]);
+	});
+
+	test("the modems with a setting of their own: a pointer by itself, or one at a port entry that is stored", () => {
+		expect(
+			modemsWithOwnSetting(
+				keys(P1, `${A}@${P1}`, modemPointerKey(B), `${C}@${P2}`),
+			),
+		).toEqual([A, B]);
+		expect(modemsWithOwnSetting(keys(P1, P2))).toEqual([]);
 	});
 
 	test("a pointer by itself counts, on every port", () => {

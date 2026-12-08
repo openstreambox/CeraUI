@@ -1,0 +1,201 @@
+/*
+    CeraUI - web UI for the CeraLive project
+    Copyright (C) 2024-2025 CeraLive project
+
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+    You should have received a copy of the GNU General Public License
+    along with this program.  If not, see <https://www.gnu.org/licenses/>.
+*/
+
+/*
+  A SHORT WAIT FOR THE MODEM LIST.
+
+  "Use for bonding: off" stays with a modem whose link id comes from its USB
+  port through a key made from the modem itself (`modems/modem-setting-keys.ts`).
+  That key is known only once the modem list has been read. Until then a modem
+  that came up under another port key would carry stream traffic although it
+  is switched off.
+
+  So such a modem's link stays out of the bond until the list names the modem,
+  and for `MODEM_LISTING_HOLD_MS` at most.
+
+  WHICH LINKS. A modem's data interface whose link id comes from its USB port,
+  which the modem list does not name yet, while an opt-out is filed for a modem
+  the list does not name either (`mayBeOptedOutModemNotYetListed` in
+  `bond-preference.ts`; the caller asks it). On a box with one modem switched
+  off, that is every such link that comes up before the list was read: nothing
+  says yet which of them the opt-out is for.
+
+  This module imports nothing that reads links or settings, so that the
+  modules which do can subscribe to it while they load.
+
+  ONCE PER NETDEV. The question is asked the first time the link would
+  otherwise join the bond, and the answer stands for that netdev's lifetime.
+  A link that was let in is never held later, so this wait takes no link out
+  of a running bond, also not when ModemManager loses a modem mid-stream.
+
+  HOW IT ENDS. Starting a wait asks for a read of the modem list at once and
+  again every `MODEM_LIST_REREAD_MS` while one is open. The read that names
+  the modem ends it: the link joins the bond, or stays out because the modem
+  is the one switched off. At the bound the wait ends by itself with one log
+  line and the link is treated as it was before this wait existed.
+*/
+
+import { logger } from "../../helpers/logger.ts";
+import { getms } from "../../helpers/time.ts";
+import { isModemListed } from "../modems/modem-unit-key.ts";
+import { onNetdevRetired } from "./netdev-lifetime.ts";
+
+/** The longest a link waits; the USB identity deadline is the same length. */
+export const MODEM_LISTING_HOLD_MS = 15_000;
+export const MODEM_LIST_REREAD_MS = 5_000;
+
+type Timer = ReturnType<typeof setTimeout>;
+
+const holds = new Map<
+	string,
+	{ readonly until: number; readonly timer: Timer }
+>();
+const decided = new Set<string>();
+const changeListeners = new Set<() => void>();
+let waiters: Array<() => void> = [];
+let readModemList: (() => void) | undefined;
+let rereadTimer: Timer | undefined;
+
+function scheduleRead(delayMs: number): void {
+	rereadTimer = setTimeout(() => {
+		rereadTimer = undefined;
+		if (holds.size === 0) return;
+		try {
+			readModemList?.();
+		} catch (error) {
+			logger.warn("Modem list read for a waiting link failed", { error });
+		}
+		scheduleRead(MODEM_LIST_REREAD_MS);
+	}, delayMs);
+}
+
+function changed(): void {
+	if (holds.size === 0) {
+		if (rereadTimer !== undefined) clearTimeout(rereadTimer);
+		rereadTimer = undefined;
+		const waiting = waiters;
+		waiters = [];
+		for (const resolve of waiting) resolve();
+	}
+	for (const listener of changeListeners) {
+		try {
+			listener();
+		} catch (error) {
+			logger.warn("Bond update after a modem list wait failed", { error });
+		}
+	}
+}
+
+function end(ifname: string, stillDecided: boolean): boolean {
+	const hold = holds.get(ifname);
+	if (hold === undefined) return false;
+	clearTimeout(hold.timer);
+	holds.delete(ifname);
+	if (stillDecided) decided.add(ifname);
+	return true;
+}
+
+function start(ifname: string): void {
+	const timer = setTimeout(() => {
+		if (!end(ifname, true)) return;
+		logger.warn(
+			"A modem was not listed in time; its link is no longer kept out of the bond",
+			{ module: "network", ifname },
+		);
+		changed();
+	}, MODEM_LISTING_HOLD_MS);
+	holds.set(ifname, { until: getms() + MODEM_LISTING_HOLD_MS, timer });
+	logger.info("A modem's link waits for the modem list before it is bonded", {
+		module: "network",
+		ifname,
+	});
+	if (rereadTimer === undefined) scheduleRead(0);
+}
+
+/**
+ * Whether this link is kept out of the bond until the modem list names its
+ * modem. Ask only for a link that would otherwise be admitted: the first
+ * answer for a netdev is the one that stands.
+ *
+ * `couldBeSwitchedOff` says whether the link could belong to a modem that is
+ * switched off while nothing can say so yet. It is asked once per netdev.
+ */
+export function isHeldForModemListing(
+	ifname: string,
+	couldBeSwitchedOff: () => boolean,
+): boolean {
+	if (decided.has(ifname)) return false;
+	if (holds.has(ifname)) return true;
+	if (!couldBeSwitchedOff()) {
+		decided.add(ifname);
+		return false;
+	}
+	start(ifname);
+	return true;
+}
+
+/** When a waiting link's wait ends at the latest (`getms` clock). */
+export function modemListingHoldUntil(ifname: string): number | undefined {
+	return holds.get(ifname)?.until;
+}
+
+/** The modem list has been read, and settings were carried to its modems. */
+export function noteModemListRead(): void {
+	const listed = [...holds.keys()].filter(isModemListed);
+	for (const ifname of listed) end(ifname, true);
+	if (listed.length > 0) changed();
+}
+
+/**
+ * Resolves once no link waits for the modem list, at the bound at the latest;
+ * `undefined` when none waits now.
+ */
+export function modemListingHoldsEnd(): Promise<void> | undefined {
+	if (holds.size === 0) return undefined;
+	return new Promise((resolve) => {
+		waiters.push(resolve);
+	});
+}
+
+/** Told whenever a wait ended, to publish the bond again. */
+export function onModemListingHoldChange(listener: () => void): () => void {
+	changeListeners.add(listener);
+	return () => {
+		changeListeners.delete(listener);
+	};
+}
+
+/** How a wait asks for the modem list to be read; set by the modem loop. */
+export function setModemListReader(reader: (() => void) | undefined): void {
+	readModemList = reader;
+}
+
+onNetdevRetired((ifname) => {
+	decided.delete(ifname);
+	if (end(ifname, false)) changed();
+});
+
+/** Tests only. */
+export function resetModemListingHolds(): void {
+	for (const ifname of [...holds.keys()]) end(ifname, false);
+	decided.clear();
+	if (rereadTimer !== undefined) clearTimeout(rereadTimer);
+	rereadTimer = undefined;
+	const waiting = waiters;
+	waiters = [];
+	for (const resolve of waiting) resolve();
+}

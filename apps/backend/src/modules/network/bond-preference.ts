@@ -1,7 +1,9 @@
 import { getConfig, saveConfig } from "../config.ts";
+import { loadModeChoiceKey } from "../modems/mode-choice-key.ts";
 import {
 	isModemPointerKey,
 	type ModemSettingKeys,
+	modemsWithOwnSetting,
 	pointersAtNothing,
 	type SettingKeyStep,
 	type StoredSettingKeys,
@@ -10,7 +12,9 @@ import {
 	stepsToClear,
 	stepsToFile,
 } from "../modems/modem-setting-keys.ts";
+import { isModemListed, listedModemIfnames } from "../modems/modem-unit-key.ts";
 import type { PhysicalBondKeys } from "../modems/physical-identity.ts";
+import { modemDeviceLinkId } from "../modems/physical-identity-source.ts";
 import {
 	peekBondKeys,
 	resolveBondPhysicalIdentity,
@@ -159,6 +163,27 @@ export function dropBondOptOutPointersAtNothing(): boolean {
 		),
 	);
 	return true;
+}
+
+/**
+ * Could this interface belong to a modem that is switched off under its own
+ * key, while nothing can say so yet?
+ *
+ * Yes for a modem whose link id comes from its USB port and which the modem
+ * list does not name yet, while an opt-out is filed for a modem that the list
+ * does not name either: this could be that modem on another port key. The
+ * answer is only ever a reason to wait for the list (`modem-listing-hold.ts`),
+ * never an opt-out. Without a usable device key nothing filed for a modem is
+ * read, so the answer is no.
+ */
+export function mayBeOptedOutModemNotYetListed(ifname: string): boolean {
+	if (isModemListed(ifname)) return false;
+	if (peekBondKeys(ifname)?.anchor !== "id-path") return false;
+	if (loadModeChoiceKey() === undefined) return false;
+	const filed = modemsWithOwnSetting(storedKeys(getConfig().bond_opt_out));
+	if (filed.length === 0) return false;
+	const listed = new Set(listedModemIfnames().map(modemDeviceLinkId));
+	return filed.some((device) => !listed.has(device));
 }
 
 export function isBondOptedOut(ifname: string): boolean {

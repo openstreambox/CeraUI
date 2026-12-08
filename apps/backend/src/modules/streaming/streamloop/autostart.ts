@@ -26,6 +26,7 @@ import { AUTOSTART_RETRY_DELAY } from "../../../helpers/timing-constants.ts";
 import { broadcastConfigFields } from "../../../rpc/config-broadcast.ts";
 import { getConfig, saveConfig } from "../../config.ts";
 import { emitEvent } from "../../events/emit.ts";
+import { modemListingHoldsEnd } from "../../network/modem-listing-hold.ts";
 import { isUpdating } from "../../system/software-updates.ts";
 import { notificationBroadcast } from "../../ui/notifications.ts";
 import { captureOperatorStopIntent } from "../operator-stop-intent.ts";
@@ -105,6 +106,13 @@ export async function autoStartStream(
 	/* Populate the connections list file for srtla_send
        If no interfaces are available, retry later as we won't be able to stream yet */
 	if (genSrtlaIpList().length < 1) {
+		// A modem's link that waits for the modem list is not "no link": the wait
+		// has a bound, and this check runs again when it ends.
+		const pending = modemListingHoldsEnd();
+		if (pending !== undefined) {
+			await pending;
+			return autoStartStream(linkAttempt, current);
+		}
 		if (linkAttempt < AUTOSTART_MAX_LINK_ATTEMPTS) {
 			setTimeout(
 				() => void autoStartStream(linkAttempt + 1, current),

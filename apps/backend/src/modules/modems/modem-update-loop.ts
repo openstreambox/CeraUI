@@ -58,6 +58,10 @@ import {
 	carryBondOptOutToModem,
 	dropBondOptOutPointersAtNothing,
 } from "../network/bond-preference.ts";
+import {
+	noteModemListRead,
+	setModemListReader,
+} from "../network/modem-listing-hold.ts";
 import { createMonitorManager } from "../network/monitor/monitor-manager.ts";
 import { onNetworkInterfacesChange } from "../network/network-interfaces.ts";
 import { withModemUpdateLock } from "../network/state/device-lock.ts";
@@ -262,6 +266,7 @@ async function handleModemAdded(id: ModemId): Promise<void> {
 		}
 		await refreshModemIdPaths();
 		await carryPortSettingsToModems();
+		noteModemListRead();
 		// Publish: a freshly registered modem reconciles as `added`, which the
 		// onModemsChange handler turns into a gsm reset + full broadcast.
 		publishModemsSnapshot();
@@ -418,6 +423,9 @@ async function reconcileModemPresenceLocked(
 	// must never look lost because of it.
 	noteAuthoritativeModemCycle(modemList.every((id) => getModem(id)));
 	await carryPortSettingsToModems();
+	// After the carry, so a link that waited for this list is judged with its
+	// modem's settings in place.
+	noteModemListRead();
 	publishModemsSnapshot();
 }
 
@@ -542,6 +550,26 @@ async function runModemPollFollowUps(): Promise<void> {
 
 let initialized = false;
 let monitorRef: IMonitorEmitter | null = null;
+/**
+ * A read of the modem list for a link that waits for it
+ * (`network/modem-listing-hold.ts`): the status read without the steps after
+ * it, so a modem that came up since the last tick is named within seconds.
+ *
+ * Skipped while a status read runs, for the reason {@link runStatusPollTick}
+ * gives. That read reports the list too, and the wait asks again later.
+ */
+async function readModemListForWaitingLinks(
+	inFlight: PollInFlight,
+): Promise<void> {
+	if (inFlight.reconcile) return;
+	inFlight.reconcile = true;
+	try {
+		await withModemUpdateLock(() => reconcileModemPresenceLocked(false));
+	} finally {
+		inFlight.reconcile = false;
+	}
+}
+
 let monitorListener: ((event: MonitorEvent) => void) | null = null;
 let statusPollTimer: ReturnType<typeof setTimeout> | null = null;
 let unsubModemsChange: (() => void) | null = null;
@@ -699,6 +727,18 @@ export async function initModemUpdateLoop(
 		}
 	}
 
+	// From here on: the discovery above was the first read, and it reported the
+	// list to any link that was already waiting.
+	const inFlight: PollInFlight = { reconcile: false, followUps: false };
+	setModemListReader(() => {
+		const read = readModemListForWaitingLinks(inFlight).catch(
+			(error: unknown) => {
+				logger.error("Modem status poll failed", { error });
+			},
+		);
+		trackWork(read);
+	});
+
 	if (autoUnlock) {
 		await maybeAutoUnlockSimPins();
 	}
@@ -707,7 +747,6 @@ export async function initModemUpdateLoop(
 		// Self-rescheduling jittered timeout (not setInterval) so a fleet of
 		// devices de-correlates its 30s polls instead of all hitting mmcli — and,
 		// downstream, the modems broadcast — on the same wall-clock boundary.
-		const inFlight: PollInFlight = { reconcile: false, followUps: false };
 		const scheduleStatusPoll = (): void => {
 			statusPollTimer = setTimeout(() => {
 				// Handled here, when it fails: `trackWork` only reaches this tick once
@@ -726,6 +765,7 @@ export async function initModemUpdateLoop(
 
 /** Tear down the loop: clear the poll timer, unsubscribe, and stop the monitor. */
 export function stopModemUpdateLoop(): void {
+	setModemListReader(undefined);
 	if (statusPollTimer !== null) {
 		clearInterval(statusPollTimer);
 		statusPollTimer = null;

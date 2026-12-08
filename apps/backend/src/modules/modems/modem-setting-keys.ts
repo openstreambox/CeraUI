@@ -120,6 +120,18 @@ export function pointersAtNothing(stored: StoredSettingKeys): string[] {
 	});
 }
 
+/**
+ * The modems that have a setting of their own: a pointer by itself, or one at
+ * a port entry that is stored.
+ */
+export function modemsWithOwnSetting(stored: StoredSettingKeys): string[] {
+	const devices = stored.pointers
+		.map(split)
+		.filter(({ port }) => port === "" || stored.ports.has(port))
+		.map(({ device }) => device);
+	return [...new Set(devices)];
+}
+
 /** Where a modem's setting is read from, if it has one. */
 export type SettingHome =
 	| { readonly port: string; readonly own?: undefined }
