@@ -207,12 +207,19 @@ export function dropBondOptOutPointers(
 	const { ports, pointers } = everyStoredKey(stored);
 	const others = pointers.filter((key) => pointerDeviceKeyId(key) !== inUse);
 	if (others.length > 0) {
-		saveOptOut(
-			applied(
-				stored,
-				others.map((key) => ({ do: "drop-pointer", key })),
-			),
-		);
+		try {
+			saveOptOut(
+				applied(
+					stored,
+					others.map((key) => ({ do: "drop-pointer", key })),
+				),
+			);
+		} catch (error) {
+			// They are still in the settings file, so they are still here for the
+			// next try: a caller that asks again must not be told there are none.
+			getConfig().bond_opt_out = stored;
+			throw error;
+		}
 	}
 	return settingsHeld(ports, others);
 }
