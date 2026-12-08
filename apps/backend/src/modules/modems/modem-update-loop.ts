@@ -66,8 +66,10 @@ import { notificationBroadcast } from "../ui/notifications.ts";
 import { runAutomaticCarrierProfiles } from "./automatic-carrier-profile.ts";
 import { runCellularPreparation } from "./cellular-preparation.ts";
 import {
+	carryDataPathLost,
 	runDeadBearerRecovery,
 	seedPendingTeardowns,
+	watchDataPathHealth,
 } from "./dead-bearer-recovery.ts";
 import { resetGsmConnections } from "./gsm-connections.ts";
 import type { ModemId } from "./mmcli.ts";
@@ -130,6 +132,9 @@ const STATUS_POLL_INTERVAL_MS = 30_000;
  * diff — which drives both the broadcast and (for add/remove) the gsm reset.
  */
 function publishModemsSnapshot(): void {
+	// A modem listed again under a new id keeps the "No data" its path last
+	// read, so its first row cannot say "Connected" before a probe got through.
+	carryDataPathLost();
 	const snapshot: ModemsState = {};
 	for (const id of getModemIds()) {
 		const modem = getModem(id);
@@ -491,6 +496,7 @@ let unsubGsmReset: (() => void) | null = null;
 let unsubDbusViews: (() => void) | null = null;
 let unsubProvisional: (() => void) | null = null;
 let unsubLostModems: (() => void) | null = null;
+let unsubDataPath: (() => void) | null = null;
 
 // Serializes async work kicked off by sync monitor callbacks so callers (and
 // tests) can await the loop reaching a quiescent state.
@@ -607,6 +613,9 @@ export async function initModemUpdateLoop(
 		}
 	});
 
+	// A link health reads down flips its row to "No data" at once.
+	unsubDataPath = watchDataPathHealth();
+
 	const monitor =
 		options.monitor ??
 		createMonitorManager(() => {
@@ -680,6 +689,8 @@ export function stopModemUpdateLoop(): void {
 	unsubProvisional?.();
 	unsubLostModems?.();
 	unsubLostModems = null;
+	unsubDataPath?.();
+	unsubDataPath = null;
 	setPendingNetworkTypeCheck(undefined);
 	unsubModemsChange = null;
 	unsubGsmReset = null;
