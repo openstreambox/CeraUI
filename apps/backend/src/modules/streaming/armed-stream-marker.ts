@@ -139,9 +139,9 @@ const armedStreamConfigSchema = z.object({
 	composition: compositionConfigSchema.optional(),
 	balancer: balancerSchema.optional(),
 	failover_rate_policy: failoverRatePolicyInputSchema.optional(),
-	// An older marker's `capture_unset` list is dropped on read. The fields it
-	// named are absent unless a live change set them since, and an absent field
-	// launches unset.
+	// An older marker's `capture_unset` list is dropped on read. A capture field
+	// the marker holds is launched, one it omits launches unset, whatever the list
+	// named.
 });
 export type ArmedStreamConfig = z.infer<typeof armedStreamConfigSchema>;
 
