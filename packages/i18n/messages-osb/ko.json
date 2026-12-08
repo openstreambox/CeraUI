@@ -762,5 +762,6 @@
 	"network.changeSafety.notice.make": "변경하기",
 	"network.changeSafety.notice.leave": "되돌린 상태로 두기",
 	"network.changeSafety.kept.undo": "마지막 네트워크 변경 되돌리기",
-	"network.changeSafety.summary.ethernetRole": "{ifname} 포트 역할 변경"
+	"network.changeSafety.summary.ethernetRole": "{ifname} 포트 역할 변경",
+	"advanced.sshPasswordNotSet": "이 비밀번호는 아직 기기에 설정되지 않아 로그인할 수 없습니다. 재설정하면 새 비밀번호가 만들어집니다."
 }

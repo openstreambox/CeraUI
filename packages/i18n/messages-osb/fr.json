@@ -762,5 +762,6 @@
 	"network.changeSafety.notice.make": "Faire le changement",
 	"network.changeSafety.notice.leave": "Laisser annulé",
 	"network.changeSafety.kept.undo": "Annuler le dernier changement réseau",
-	"network.changeSafety.summary.ethernetRole": "Changement du rôle du port {ifname}"
+	"network.changeSafety.summary.ethernetRole": "Changement du rôle du port {ifname}",
+	"advanced.sshPasswordNotSet": "Ce mot de passe n'est pas encore défini sur l'appareil, il ne permet donc pas de se connecter. Réinitialisez-le pour en obtenir un nouveau."
 }

@@ -434,14 +434,23 @@ NOT touch `resetSshPassword()` (still generates a fresh secret on explicit reset
 or `startStopSsh()`'s "generate when `ssh_pass` is undefined" branch. Contract:
 never throws (BOOT FAIL-SOFT); a clean no-op under `shouldUseMocks()`, when
 `ssh_pass` is undefined (nothing persisted yet), or when the OS already matches (the
-common same-slot boot). It NEVER generates a new password and NEVER calls
-`saveConfig()` — the credential is unchanged, only the OS shadow entry catches up.
-Effectful surface (`readShadow` / `applyPassword`) is injected via
-`SshPasswordSyncDeps` (mirrors `SshStatusDeps`) so `tests/ssh-password-sync.test.ts`
-drives it without a real `passwd`/`/etc/shadow`.
-The result is now boolean: true when the live hash already matches or the
-persisted password was reapplied and its hash re-read; false for no password,
-mocks, an invalid user, an unreadable hash or a failed apply. An unreadable hash
+common same-slot boot). It NEVER generates a new password. After a re-apply it
+calls `saveConfig()` once, so that the saved `ssh_pass_hash` is the entry this OS
+wrote; the password itself is unchanged.
+Effectful surface (`readShadow` / `applyPassword` / `persist`, plus
+`retryDelaysMs`, `sleep` and `afterLateSync` for the background tries) is injected
+via `SshPasswordSyncDeps` (mirrors `SshStatusDeps`) so
+`tests/ssh-password-sync.test.ts` and `tests/osb-ssh-password-sync.test.ts`
+drive it without a real `passwd`, `/etc/shadow`, settings file or timer.
+The `/etc/passwd` read behind the refusal of `root`, of any account with the
+user id 0 and of an account the file does not list is one seam for all
+password steps: `setSshAccountListReader()` / `resetSshAccountListReader()`.
+A test that lets a step reach `applyPassword` sets it to a list that holds
+its account.
+The result is boolean: true when the live hash already matches or the
+persisted password was reapplied and its hash re-read (also when the save after
+it failed and is owed); false for no password, mocks, an invalid user, `root`, an
+unreadable hash or a failed apply. An unreadable hash
 cannot match an absent cached hash and authorize a boot-time start.
 
 ### SSH password provisioning on first boot [EXISTS]
@@ -468,9 +477,12 @@ credential the instant SSH is enabled from the UI. Contract: never throws (BOOT
 FAIL-SOFT); a clean no-op under `shouldUseMocks()` or when a password is ALREADY
 persisted — it NEVER regenerates an existing credential (that stays
 `ensureSshPasswordSynced()`'s restore-only job). Effectful surface (`readShadow` /
-`applyPassword` / `persist` / `refreshStatus`) is injected via
-`SshPasswordProvisionDeps` so `tests/ssh-password-provision.test.ts` drives it
-without a real `passwd`/`/etc/shadow` (and without persisting to disk).
+`applyPassword` / `persist` / `readSavedPassword` / `refreshStatus`) is
+injected via `SshPasswordProvisionDeps` so
+`tests/ssh-password-provision.test.ts`, `tests/osb-ssh-password-provision.test.ts`
+and `tests/osb-ssh-password-reset.test.ts` drive it without a real `passwd` or
+`/etc/shadow`. Only the cases in the reset file that check the settings file
+itself save to disk, into a temporary directory.
 
 ### Process signals and outbound connections in development
 

@@ -761,6 +761,8 @@ describe("reconcileSshPersistence - persisted boot choice", () => {
 			applyPassword: async () => {
 				throw new Error("passwd failed");
 			},
+			// No further tries on a timer: this test is about the first answer.
+			retryDelaysMs: [],
 		});
 
 		expect(synced).toBe(false);

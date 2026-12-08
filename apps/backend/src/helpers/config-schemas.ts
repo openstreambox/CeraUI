@@ -565,6 +565,18 @@ export function coerceLegacySource(config: RuntimeConfig): RuntimeConfig {
 	return { ...config, source: derived };
 }
 
+// An empty `ssh_pass` is no password: `passwd` refuses it, so it can never be
+// put onto the account, and first-start provisioning makes a password only
+// where the field is absent. The field is dropped and the rest of the file is
+// kept, as for any other value the settings cannot use.
+export function dropEmptySshPassword(config: RuntimeConfig): RuntimeConfig {
+	if (config.ssh_pass !== "") return config;
+
+	logger.warn("config.json: 'ssh_pass' is empty and counts as none");
+	const { ssh_pass: _empty, ...rest } = config;
+	return rest;
+}
+
 // Legacy audio-codec coercion (C5): a persisted, retired `acodec: "pcm"` maps to
 // "aac" with one warning; every other value passes through untouched for the
 // strict enum to validate. Wired into runtimeConfigSchema's acodec preprocess so
@@ -754,15 +766,3 @@ export const RELAYS_CACHE_DEFAULTS: RelaysCache = {
 	servers: {},
 	accounts: {},
 };
-
-// =============================================================================
-// Deployment Config (deployment/config.json)
-// This is typically just an initial password for first-time setup
-// =============================================================================
-
-export const deploymentConfigSchema = z.object({
-	password: z.string().optional(),
-	password_hash: z.string().optional(),
-});
-
-export type DeploymentConfig = z.infer<typeof deploymentConfigSchema>;

@@ -762,5 +762,6 @@
 	"network.changeSafety.notice.make": "إجراء التغيير",
 	"network.changeSafety.notice.leave": "إبقاؤه ملغى",
 	"network.changeSafety.kept.undo": "التراجع عن آخر تغيير في الشبكة",
-	"network.changeSafety.summary.ethernetRole": "تغيير دور المنفذ {ifname}"
+	"network.changeSafety.summary.ethernetRole": "تغيير دور المنفذ {ifname}",
+	"advanced.sshPasswordNotSet": "كلمة المرور هذه غير معيّنة على الجهاز بعد، لذلك لا يمكن تسجيل الدخول بها. أعد تعيينها للحصول على كلمة مرور جديدة."
 }

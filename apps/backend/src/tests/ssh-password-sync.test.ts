@@ -21,9 +21,15 @@ import { setup } from "../modules/setup.ts";
 import {
 	ensureSshPasswordSynced,
 	getSshPasswordHash,
+	resetSshPasswordStateForTest,
 	type SshPasswordSyncDeps,
+	setSshAccountListReader,
 	setSshPasswordHash,
 } from "../modules/system/ssh.ts";
+import {
+	notificationExists,
+	notificationRemove,
+} from "../modules/ui/notifications.ts";
 
 // A well-formed /etc/shadow document carrying `hash` as `user`'s crypt field.
 function shadowLine(user: string, hash: string): string {
@@ -40,6 +46,20 @@ function captureApply(
 	};
 }
 
+// The seams a test does not look at: no save into a real settings file, no
+// further tries on a timer, nothing done to the ssh unit.
+const QUIET: Pick<
+	SshPasswordSyncDeps,
+	"persist" | "retryDelaysMs" | "sleep" | "afterLateSync"
+> = {
+	persist: () => {},
+	retryDelaysMs: [],
+	sleep: async () => {},
+	afterLateSync: async () => {},
+};
+
+const STANDING = "ssh_pass_sync";
+
 let savedNodeEnv: string | undefined;
 let savedMockMode: string | undefined;
 let savedDeviceType: string | undefined;
@@ -54,6 +74,9 @@ beforeEach(() => {
 	savedSshUser = setup.ssh_user;
 	savedSshPass = getConfig().ssh_pass;
 	savedSshPasswordHash = getSshPasswordHash();
+	setSshAccountListReader(
+		() => "produser:x:1000:1000::/home/produser:/bin/sh\n",
+	);
 });
 
 afterEach(() => {
@@ -67,6 +90,8 @@ afterEach(() => {
 	setup.ssh_user = savedSshUser;
 	getConfig().ssh_pass = savedSshPass;
 	setSshPasswordHash(savedSshPasswordHash);
+	resetSshPasswordStateForTest();
+	if (notificationExists(STANDING)) notificationRemove(STANDING);
 });
 
 /** Enter production (real) mode so the sync path actually runs. */
@@ -86,6 +111,7 @@ describe("ensureSshPasswordSynced — same-slot boot (hashes match)", () => {
 
 		const calls: Array<{ user: string; password: string }> = [];
 		await ensureSshPasswordSynced({
+			...QUIET,
 			readShadow: () => shadowLine("produser", "$6$abc$hashvalue"),
 			applyPassword: captureApply(calls),
 		});
@@ -109,6 +135,7 @@ describe("ensureSshPasswordSynced — fresh OTA slot (hashes differ)", () => {
 		// baked hash before the apply, and the re-applied hash after.
 		let applied = false;
 		await ensureSshPasswordSynced({
+			...QUIET,
 			readShadow: () =>
 				shadowLine(
 					"produser",
@@ -141,6 +168,7 @@ describe("ensureSshPasswordSynced — nothing to sync", () => {
 		const calls: Array<{ user: string; password: string }> = [];
 		let shadowReads = 0;
 		await ensureSshPasswordSynced({
+			...QUIET,
 			readShadow: () => {
 				shadowReads++;
 				return shadowLine("produser", "$6$def$otherhash");
@@ -164,6 +192,7 @@ describe("ensureSshPasswordSynced — boot-safety (never propagates)", () => {
 
 		expect(
 			await ensureSshPasswordSynced({
+				...QUIET,
 				readShadow: () => shadowLine("produser", "$6$abc$hashvalue"),
 				applyPassword: captureApply([]),
 			}),
@@ -178,6 +207,7 @@ describe("ensureSshPasswordSynced — boot-safety (never propagates)", () => {
 		let applies = 0;
 
 		const synced = await ensureSshPasswordSynced({
+			...QUIET,
 			readShadow: () => {
 				throw new Error("EACCES: /etc/shadow");
 			},
@@ -198,6 +228,7 @@ describe("ensureSshPasswordSynced — boot-safety (never propagates)", () => {
 
 		await expect(
 			ensureSshPasswordSynced({
+				...QUIET,
 				readShadow: () => shadowLine("produser", "$6$baked$buildhash"),
 				applyPassword: async () => {
 					throw new Error("passwd exited with code 1");
@@ -214,6 +245,7 @@ describe("ensureSshPasswordSynced — boot-safety (never propagates)", () => {
 
 		await expect(
 			ensureSshPasswordSynced({
+				...QUIET,
 				readShadow: () => {
 					throw new Error("EACCES: /etc/shadow");
 				},
@@ -237,6 +269,7 @@ describe("ensureSshPasswordSynced — dev mock seam", () => {
 		const calls: Array<{ user: string; password: string }> = [];
 		let shadowReads = 0;
 		await ensureSshPasswordSynced({
+			...QUIET,
 			readShadow: () => {
 				shadowReads++;
 				return shadowLine("devuser", "$6$baked$buildhash");

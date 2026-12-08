@@ -762,5 +762,6 @@
 	"network.changeSafety.notice.make": "変更する",
 	"network.changeSafety.notice.leave": "元に戻したままにする",
 	"network.changeSafety.kept.undo": "直前のネットワーク変更を元に戻す",
-	"network.changeSafety.summary.ethernetRole": "{ifname} のポート役割の変更"
+	"network.changeSafety.summary.ethernetRole": "{ifname} のポート役割の変更",
+	"advanced.sshPasswordNotSet": "このパスワードはまだデバイスに設定されていないため、ログインできません。リセットすると新しいパスワードが作成されます。"
 }

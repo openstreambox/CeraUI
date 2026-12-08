@@ -762,5 +762,6 @@
 	"network.changeSafety.notice.make": "Make the change",
 	"network.changeSafety.notice.leave": "Leave it undone",
 	"network.changeSafety.kept.undo": "Undo the last network change",
-	"network.changeSafety.summary.ethernetRole": "Port role change on {ifname}"
+	"network.changeSafety.summary.ethernetRole": "Port role change on {ifname}",
+	"advanced.sshPasswordNotSet": "This password is not set on the device yet, so it does not log in. Reset it to get a new one."
 }
