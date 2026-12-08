@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { setImmediate } from "node:timers/promises";
 import ts from "typescript";
 import * as carrier from "../modules/modems/automatic-carrier-profile.ts";
 import * as preparation from "../modules/modems/cellular-preparation.ts";
@@ -10,8 +11,10 @@ import {
 	runModemStatusPoll,
 	setModemPresenceDepsForTest,
 } from "../modules/modems/modem-update-loop.ts";
+import { resetModemWireProducer } from "../modules/modems/modem-wire-producer.ts";
 import * as returns from "../modules/modems/mutation-blocks.ts";
 import * as radio from "../modules/modems/radio-health-runtime.ts";
+import { setModemsState } from "../modules/modems/state/modems-state-cache.ts";
 import * as usbSpeed from "../modules/modems/usb-speed-preparation.ts";
 import { isStreamSessionUnconfirmed } from "../modules/streaming/stream-liveness.ts";
 import {
@@ -40,27 +43,22 @@ const OBSERVED = [
 	"observe:modem-poll",
 ] as const;
 
-const GUARD_RECORDS: Record<string, string> = {
-	"host-route-preference": "observe:routes",
-	"cellular-stack": "observe:cellular-stack",
-	"update-bootstrap": "held:update-bootstrap",
-	"ethernet-roles": "held:ethernet-roles",
-	"modem-mutation-recovery": "held:modem-journal-replay",
-};
-
 type Step = () => void | Promise<void>;
 interface BootScript {
 	engine?: Step;
 	reconcile?: Step;
 	cellularStack?: Step;
 	netif?: Step;
+	modemLoop?: Step;
 }
 
 let calls: string[];
+let abortErrors: unknown[];
 let restore: Array<() => void>;
 
 beforeEach(() => {
 	calls = [];
+	abortErrors = [];
 	setStreamReconcileHoldReleasedForTest(false);
 	setModemPresenceDepsForTest({ listModems: async () => [] });
 	const followUp = () => {
@@ -105,8 +103,12 @@ afterEach(() => {
 	for (const undo of restore) undo();
 	setModemPresenceDepsForTest(null);
 	setStreamReconcileHoldReleasedForTest(true);
+	// The real poll published an empty roster and noted a complete cycle.
+	setModemsState({});
+	resetModemWireProducer();
 });
 
+const ABORTED = "boot-aborted:modem-update-loop";
 const held = () => calls.filter((call) => call.startsWith("held:"));
 const heldKinds = () => [...new Set(held())].sort();
 const position = (call: string) => calls.indexOf(call);
@@ -191,6 +193,8 @@ describe("the stream reconcile hold at boot", () => {
 		});
 		await boot.finished;
 		await runModemStatusPoll();
+		expect(position("server:bound")).toBeGreaterThan(-1);
+		expect(position("server:bound")).toBeLessThan(position("observe:routes"));
 		expect(position("observe:routes")).toBeLessThan(position("engine:asked"));
 		expect(calls).toEqual(expect.arrayContaining([...OBSERVED]));
 		expect(heldKinds()).toEqual([...HELD].sort());
@@ -211,6 +215,8 @@ describe("the stream reconcile hold at boot", () => {
 
 			stack.resolve();
 			await boot.finished;
+			// The loop's start is the bound, not its first poll: boot never waited
+			// for the loop, before or after this change.
 			for (const step of [
 				"held:wifi-mode-restore",
 				"held:ethernet-roles",
@@ -234,6 +240,69 @@ describe("the stream reconcile hold at boot", () => {
 		expect(calls).toContain("held:update-bootstrap");
 		expect(calls).not.toContain("held:wifi-mode-restore");
 		expect(calls).not.toContain("held:modem-journal-replay");
+	});
+
+	test("a modem loop whose start fails while the engine is asked ends the process at the join, not before", async () => {
+		const engine = Promise.withResolvers<void>();
+		const boot = executeMainBoot({
+			engine: () => engine.promise,
+			modemLoop: () => {
+				throw new Error("modem discovery failed");
+			},
+		});
+		try {
+			await boot.reached("engine:asked");
+			await boot.reached("observe:modem-loop");
+			// The start has failed by now. Nothing ends the process yet, and the
+			// failure is not left unhandled, which the test runner would report.
+			await setImmediate();
+			expect(calls).not.toContain(ABORTED);
+			expect(held()).toEqual([]);
+			expect(isStreamReconcileHoldReleased()).toBe(false);
+
+			engine.resolve();
+			await boot.finished;
+			await boot.reached(ABORTED);
+			expect(calls).not.toContain("observe:modem-poll");
+			expect(calls.filter((call) => call === ABORTED)).toHaveLength(1);
+			expect(abortErrors.map(String)).toEqual([
+				"Error: modem discovery failed",
+			]);
+			expect(position(ABORTED)).toBeGreaterThan(position("hold:released"));
+			// At the join: the steps that wait for it have not run yet.
+			expect(position(ABORTED)).toBeLessThan(
+				position("held:modem-journal-replay"),
+			);
+		} finally {
+			engine.resolve();
+			await boot.finished.catch(() => {});
+		}
+	});
+
+	test("a modem loop whose start fails after boot has gone on ends the process then", async () => {
+		const discovery = Promise.withResolvers<void>();
+		const boot = executeMainBoot({ modemLoop: () => discovery.promise });
+		try {
+			await boot.finished;
+			expect(calls).toContain("held:modem-journal-replay");
+			expect(calls).not.toContain(ABORTED);
+
+			discovery.reject(new Error("modem discovery failed late"));
+			await boot.reached(ABORTED);
+			expect(abortErrors.map(String)).toEqual([
+				"Error: modem discovery failed late",
+			]);
+		} finally {
+			discovery.resolve();
+		}
+	});
+
+	test("a modem loop that starts ends nothing", async () => {
+		const boot = executeMainBoot({});
+		await boot.finished;
+		await boot.reached("observe:modem-poll");
+		await setImmediate();
+		expect(calls).not.toContain(ABORTED);
 	});
 });
 
@@ -269,33 +338,38 @@ function executeMainBoot(script: BootScript): {
 			return inert;
 		},
 	});
-	// The real guard's contract: a failure is swallowed and boot continues. The
-	// two callbacks that import a module at run time are recorded, not run.
+	// The real guard's contract: a failure is swallowed and boot continues. What
+	// is recorded is the step a guard runs, never the guard's label, so a step
+	// called outside its guard is seen where it runs.
 	const guardNonCritical = async (
 		subsystem: string,
 		run: () => void | Promise<void>,
 	): Promise<boolean> => {
-		const name = GUARD_RECORDS[subsystem];
-		if (name) record(name);
-		if (
-			subsystem === "portal-reconcile" ||
-			subsystem === "modem-mutation-recovery"
-		)
-			return true;
 		try {
 			await run();
 			return true;
 		} catch {
+			record(`guard-failed:${subsystem}`);
 			return false;
 		}
 	};
 	const collaborators: Record<string, unknown> = {
 		guardNonCritical,
+		// The real one ends the process; here it is recorded and boot runs on.
+		abortBoot: (subsystem: string, error: unknown) => {
+			abortErrors.push(error);
+			record(`boot-aborted:${subsystem}`);
+		},
 		runCritical: async (_name: string, run: () => unknown) => run(),
 		isDevelopment: () => false,
 		shouldUseMocks: () => false,
 		isRealDevice: () => false,
 		backendSingletonApplies: () => false,
+		initServer: () => record("server:bound"),
+		initGatewayRoutes: () => record("observe:routes"),
+		runUpdateBootstrap: () => record("held:update-bootstrap"),
+		reconcileEthernetRoles: () => record("held:ethernet-roles"),
+		initMutationRecovery: () => record("held:modem-journal-replay"),
 		initEngineConnection: async () => {
 			record("engine:asked");
 			await script.engine?.();
@@ -318,10 +392,14 @@ function executeMainBoot(script: BootScript): {
 			return inert;
 		},
 		wifiStateInit: () => record("observe:wifi"),
-		initCellularStack: () => script.cellularStack?.(),
+		initCellularStack: () => {
+			record("observe:cellular-stack");
+			return script.cellularStack?.();
+		},
 		// The loop's poll, as it falls wherever boot has got to.
 		initModemUpdateLoop: async () => {
 			record("observe:modem-loop");
+			await script.modemLoop?.();
 			await runModemStatusPoll();
 			record("observe:modem-poll");
 		},
@@ -350,9 +428,29 @@ function executeMainBoot(script: BootScript): {
 			}
 		}
 	}
+	// Modules imported at run time are inert like the unlisted static ones.
+	bindings.__dynamicImport = async () => inert;
+	const inertDynamicImports =
+		(context: ts.TransformationContext) => (root: ts.SourceFile) => {
+			const visit = (node: ts.Node): ts.Node =>
+				ts.isCallExpression(node) &&
+				node.expression.kind === ts.SyntaxKind.ImportKeyword
+					? ts.factory.updateCallExpression(
+							node,
+							ts.factory.createIdentifier("__dynamicImport"),
+							node.typeArguments,
+							node.arguments,
+						)
+					: ts.visitEachChild(node, visit, context);
+			return ts.visitNode(root, visit) as ts.SourceFile;
+		};
 	const executable = ts
 		.createPrinter()
-		.printFile(ts.factory.updateSourceFile(parsed, body));
+		.printFile(
+			ts.transform(ts.factory.updateSourceFile(parsed, body), [
+				inertDynamicImports,
+			]).transformed[0] as ts.SourceFile,
+		);
 	const { outputText } = ts.transpileModule(executable, {
 		compilerOptions: { target: ts.ScriptTarget.ESNext },
 	});

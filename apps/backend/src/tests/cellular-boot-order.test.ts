@@ -35,6 +35,10 @@ const CELLULAR_STACK_CALL =
 const CELLULAR_SHADOW_CALL =
 	'guardNonCritical("cellular-shadow", startModemShadowIfEnabled)';
 const MODEM_LOOP_CALL = "initModemUpdateLoop({ monitor: networkMonitor })";
+// Both guards and the loop sit in this function. Where it is CALLED is what
+// places them in the boot order.
+const NETWORK_OBSERVATION_DEFINITION = "async function observeNetwork()";
+const NETWORK_OBSERVATION_CALL = "= observeNetwork()";
 
 describe("cellular boot order — the shipped main.ts", () => {
 	test("both cellular guards are wired at all", () => {
@@ -83,9 +87,17 @@ describe("cellular boot order — the shipped main.ts", () => {
 	 */
 	test("both guards run after the critical ws-control-server bind", () => {
 		const bind = offsetOf('runCritical("ws-control-server", initServer)');
+		const definition = offsetOf(NETWORK_OBSERVATION_DEFINITION);
+		const call = offsetOf(NETWORK_OBSERVATION_CALL);
 		expect(bind).toBeGreaterThan(-1);
-		expect(bind).toBeLessThan(offsetOf(CELLULAR_STACK_CALL));
-		expect(bind).toBeLessThan(offsetOf(CELLULAR_SHADOW_CALL));
+		expect(definition).toBeGreaterThan(-1);
+		expect(bind).toBeLessThan(call);
+		// One call, and the guards are inside the function it runs.
+		expect(MAIN_SOURCE.split("observeNetwork()")).toHaveLength(3);
+		for (const guard of [CELLULAR_STACK_CALL, CELLULAR_SHADOW_CALL]) {
+			expect(offsetOf(guard)).toBeGreaterThan(definition);
+			expect(offsetOf(guard)).toBeLessThan(call);
+		}
 	});
 
 	/** Non-critical means non-critical: neither may be `runCritical`. */

@@ -35,7 +35,11 @@ import {
 	formatReadyLine,
 } from "./helpers/boot-banner.ts";
 import { cleanupOrphanedTempFiles } from "./helpers/boot-cleanup.ts";
-import { guardNonCritical, runCritical } from "./helpers/boot-guard.ts";
+import {
+	abortBoot,
+	guardNonCritical,
+	runCritical,
+} from "./helpers/boot-guard.ts";
 import {
 	armBootSignalHandler,
 	installBootSignalGuards,
@@ -477,13 +481,16 @@ async function initConfiguredWifiRoaming(): Promise<void> {
 	await initWifiRoaming(config.wifi_roaming, config.two_radio_enabled === true);
 }
 
+// The modem loop's start, kept by network observation for the join further down.
+let modemLoopStart: Promise<{ error: unknown } | undefined> | undefined;
+
 // Network observation starts here and runs alongside the engine wait below.
 // The interface monitor, Wi-Fi discovery, the cellular stack and the modem
 // loop's first discovery read and publish which links exist; none of them needs
 // the engine, and the stream reconcile alone can hold the ladder for seconds.
 // What ACTS on stream state is not in here: it stays behind the stream reconcile
-// hold (stream-reconciliation-latch.ts), after the join further down. The steps
-// keep the order they had in line.
+// hold (stream-reconciliation-latch.ts). The steps keep the order they had in
+// line.
 async function observeNetwork(): Promise<void> {
 	await guardNonCritical("host-route-preference", initGatewayRoutes);
 	void updateGwWrapper();
@@ -585,7 +592,17 @@ async function observeNetwork(): Promise<void> {
 
 	// Event-driven modems share the SAME monitor (one nmcli monitor for all)
 	initCellularEvents();
-	void initModemUpdateLoop({ monitor: networkMonitor });
+	// Not waited for, as before. Its outcome is kept, so a start that fails is
+	// not left unhandled while the engine is being asked: it ends the process at
+	// the join below, where the loop used to be started.
+	modemLoopStart = (async () => {
+		try {
+			await initModemUpdateLoop({ monitor: networkMonitor });
+			return undefined;
+		} catch (error) {
+			return { error };
+		}
+	})();
 }
 // An unguarded failure in there aborted boot when it ran in line. It still
 // does, at the join: the outcome is captured so nothing is left unhandled
@@ -797,10 +814,20 @@ void guardNonCritical("update-bootstrap", () =>
 	}),
 );
 
-// Join network observation. Everything below it acts on what the stream
-// reconcile found, and the journal replay needs the modem roster started.
+// Join network observation. The update bootstrap above waits only for the
+// stream reconcile hold. The steps below wait for this join as well: they ran
+// after network init before, and the journal replay needs the modem roster
+// started. Whatever of the join is still outstanding here is counted in the
+// `network` phase line.
 const networkObservationFailure = await networkObservation;
 if (networkObservationFailure) throw networkObservationFailure.error;
+// The modem loop is still not waited for. A start that fails ends the process,
+// as it did when the loop was started here: nothing starts the loop a second
+// time, and a backend that ran on without it would bring up no modem until it
+// was restarted.
+void modemLoopStart?.then((failure) => {
+	if (failure) abortBoot("modem-update-loop", failure.error);
+});
 
 // Apply-only restore starts after discovery publication and follows late radio,
 // capability and stream-clearance edges without a boot-time polling deadline.
