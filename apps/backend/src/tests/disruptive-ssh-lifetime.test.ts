@@ -10,7 +10,9 @@ import { updateStreamLifecycleState } from "../modules/streaming/stream-lifecycl
 import { updateStatus } from "../modules/streaming/streaming.ts";
 import { carryingTracker } from "../modules/system/carrying.ts";
 import {
+	resetSshAccountListReader,
 	resetSshServiceRunner,
+	setSshAccountListReader,
 	setSshServiceRunner,
 } from "../modules/system/ssh.ts";
 import { setStreamLivenessSourceForTest } from "../modules/system/stream-liveness-source.ts";
@@ -146,6 +148,11 @@ test("SSH start rechecks after password provisioning before service submission",
 	);
 	const file = Bun.file;
 	writeFileSync(join(dir, "shadow"), "ceralive:$6$fixture:1:0:99999:7:::\n");
+	// A password is only set for an account that the account list holds as an
+	// ordinary one, and the host that runs this test need not have it.
+	setSshAccountListReader(
+		() => "ceralive:x:1000:1000::/home/ceralive:/bin/sh\n",
+	);
 	const read = spyOn(Bun, "file").mockImplementation((path, options) => {
 		if (path === "/etc/shadow") return file(join(dir, "shadow"), options);
 		if (typeof path === "number") return file(path, options);
@@ -172,5 +179,6 @@ test("SSH start rechecks after password provisioning before service submission",
 	} finally {
 		passwordCommand.mockRestore();
 		read.mockRestore();
+		resetSshAccountListReader();
 	}
 });
