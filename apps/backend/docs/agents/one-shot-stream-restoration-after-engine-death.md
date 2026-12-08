@@ -174,8 +174,11 @@ rearms the marker with that same snapshot. The rule for both windows: a rearm ar
 what its own window's next retry starts. The window a connection restart opens
 (every link lost, or waiting for a camera) retries from the saved settings, so its
 rearm (Keep trying or the camera's return after it ran out, and a Start without
-input) records the saved receiver and stream settings, with the audio, the capture
-and the layout of the latest launch (`captureArmedStreamConfig("saved")`).
+input) records the saved receiver and stream settings, with the audio of the latest
+request sent and the capture and the layout of the latest Start that pinned its
+capture (`captureArmedStreamConfig("saved")`). A Start sets the layout beside its
+capture before it sends anything, so a Start that fails before its request goes out
+leaves no layout of an earlier stream beside its own capture.
 The cause decides whether it opens:
 `remote` (the start failed between the box and the receiver, or in the engine) and
 `no_link` (the link preparation found none) open it; a cause on the box (`local`:
