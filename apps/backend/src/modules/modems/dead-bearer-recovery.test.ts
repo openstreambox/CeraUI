@@ -1015,7 +1015,26 @@ describe("runDeadBearerRecovery", () => {
 		others = [eth()];
 		health = dead();
 		streaming = true;
-		expect(await pollUntil(3_600_000)).toEqual([]);
+		const warn = spyOn(logger, "warn");
+		try {
+			expect(await pollUntil(3_600_000)).toEqual([]);
+			expect(
+				warn.mock.calls.filter(([message]) =>
+					message.startsWith("modem recovery held back"),
+				),
+			).toEqual([
+				[
+					"modem recovery held back: stream traffic veto",
+					{
+						id: 2,
+						recovery: "data_session_reconnect",
+						recoveryTraffic: "stream_traffic_unknown",
+					},
+				],
+			]);
+		} finally {
+			warn.mockRestore();
+		}
 	});
 
 	test("while streaming, a link the sender reports as carrying nothing is reconnected", async () => {

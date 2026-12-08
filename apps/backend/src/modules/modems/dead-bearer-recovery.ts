@@ -169,6 +169,12 @@ import type { LinkCarryingState } from "../streaming/link-progress.ts";
 import { linkCarryingState } from "../streaming/link-telemetry.ts";
 import { getIsStreaming } from "../streaming/streaming.ts";
 import type { DisruptiveActionDecision } from "../system/disruptive-action-gate.ts";
+import type { RecoveryTrafficVeto } from "./automatic-recovery-codes.ts";
+import {
+	clearRecoveryLog,
+	noteRecoveryLeaseRefusal,
+	noteRecoveryTrafficVeto,
+} from "./automatic-recovery-log.ts";
 import { automaticActivationReady } from "./cellular-preparation.ts";
 import {
 	type DataPathCheckCause,
@@ -337,6 +343,7 @@ export interface DeadBearerDecision {
 	readonly action: "none" | "wait" | "reconnect" | "restart_modem_manager";
 	readonly reason: string;
 	readonly memory: DeadBearerMemory;
+	readonly trafficVeto?: RecoveryTrafficVeto;
 	/** Set when a running data-path check has its answer. */
 	readonly verdict?: "passed" | "failed";
 }
@@ -544,9 +551,16 @@ export function decideDeadBearer(input: DeadBearerInput): DeadBearerDecision {
 	if (!probed && !unprobed) return none("no failed-probe outage");
 	// Only positive evidence of no traffic lets a live link go; "unknown" is
 	// not that evidence.
-	if (input.stream === "carrying") return none("carrying stream traffic");
+	if (input.stream === "carrying")
+		return {
+			...none("carrying stream traffic"),
+			trafficVeto: "carrying_stream_traffic",
+		};
 	if (input.stream === "unknown")
-		return none("stream traffic on this link unknown");
+		return {
+			...none("stream traffic on this link unknown"),
+			trafficVeto: "stream_traffic_unknown",
+		};
 	if (!inactive && input.nmState !== "100") return none("bearer not connected");
 	if (!modemRegistered(input.mmState)) return none("modem not registered");
 	// A stream admitted since the outage began (one that came and went between
@@ -1531,6 +1545,10 @@ export async function runDeadBearerRecovery(
 			const decision = decideDeadBearer(first.input);
 			if (check !== undefined && decision.verdict !== undefined)
 				endCheck(id, key, check, decision.verdict, decision.reason);
+			if (decision.trafficVeto !== undefined)
+				noteRecoveryTrafficVeto(id, decision.trafficVeto);
+			else if (decision.action !== "reconnect")
+				clearRecoveryLog("data_session_reconnect", id);
 			if (decision.action === "restart_modem_manager") {
 				await restartModemManagerFor(id, key, first);
 				continue;
@@ -1539,7 +1557,8 @@ export async function runDeadBearerRecovery(
 				memories.set(key, decision.memory);
 				continue;
 			}
-			await deps.mutate(key, async () => {
+			const outcome = await deps.mutate(key, async () => {
+				clearRecoveryLog("data_session_reconnect", id);
 				// Memory changes only here, so a refused lease leaves it as it was.
 				const fresh = await readInput(
 					id,
@@ -1719,6 +1738,8 @@ export async function runDeadBearerRecovery(
 					changed.push(id);
 				}
 			});
+			if (!outcome.ok && deps.stableKey(id) === key)
+				noteRecoveryLeaseRefusal("data_session_reconnect", id, outcome.refusal);
 		} catch (error) {
 			if (!(error instanceof Error)) throw error;
 			logger.warn("data session check did not complete", {

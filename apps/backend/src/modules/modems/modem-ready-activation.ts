@@ -1,6 +1,10 @@
 import { logger } from "../../helpers/logger.ts";
 import { getNetworkInterfaces } from "../network/network-interfaces.ts";
 import { nmConnect, nmConnGetFields } from "../network/network-manager.ts";
+import {
+	clearRecoveryLog,
+	noteRecoveryLeaseRefusal,
+} from "./automatic-recovery-log.ts";
 import { automaticActivationReady } from "./cellular-preparation.ts";
 import {
 	readModemNmDeviceProp,
@@ -439,6 +443,7 @@ async function redialAutomaticProfile(
 	const code = await readDeviceState(uuid);
 	const now = deps.now();
 	if (code === "100") {
+		clearRecoveryLog("ready_redial", id);
 		delete state.disconnectedSince;
 		state.connectedSince ??= now;
 		if (now - state.connectedSince >= REDIAL_STABLE_MS) state.failures = 0;
@@ -469,7 +474,8 @@ async function redialAutomaticProfile(
 		);
 	};
 	if (!spaced()) return;
-	await deps.backgroundMutate(key, async () => {
+	const outcome = await deps.backgroundMutate(key, async () => {
+		clearRecoveryLog("ready_redial", id);
 		if (!redialEligible(id, uuid, key) || !spaced()) return;
 		if ((await readDeviceState(uuid)) !== "30") return;
 		if (!registeredForRedial(await deps.readRegistration(id))) return;
@@ -499,6 +505,8 @@ async function redialAutomaticProfile(
 			nextSpacingS: redialDelay(state.failures) / 1000,
 		});
 	});
+	if (!outcome.ok && deps.stableKey(id) === key)
+		noteRecoveryLeaseRefusal("ready_redial", id, outcome.refusal);
 }
 
 /**
@@ -744,6 +752,7 @@ export async function runModemReadyActivations(
 			const key = deps.stableKey(id);
 			if (!key) continue;
 			const readiness = await readReadiness(id, intent, uuid);
+			if (readiness === "connected") clearRecoveryLog("first_activation", id);
 			if (readiness !== "ready" && readiness !== "takeover") continue;
 			const takeover = readiness === "takeover";
 			const cooledDown = (): boolean => {
@@ -758,7 +767,8 @@ export async function runModemReadyActivations(
 				await takeOver(id, intent, uuid, key, cooledDown, configured);
 				continue;
 			}
-			await deps.mutate(key, async () => {
+			const outcome = await deps.mutate(key, async () => {
+				clearRecoveryLog("first_activation", id);
 				const current = (): boolean =>
 					isPending(id, intent) &&
 					deps.stableKey(id) === key &&
@@ -784,6 +794,8 @@ export async function runModemReadyActivations(
 				}
 				logger.info("modem ready activation", { id, stableKey: key, result });
 			});
+			if (!outcome.ok && deps.stableKey(id) === key)
+				noteRecoveryLeaseRefusal("first_activation", id, outcome.refusal);
 		} catch (error) {
 			if (!(error instanceof Error)) throw error;
 			logger.warn("modem readiness poll did not complete", {

@@ -44,6 +44,13 @@ synchronous immediately before `nmConnect(config.conn, 45)`; failure never
 retries. NM state 100 consumes intent without dispatch, before MM eligibility.
 Unknown reads and identity/lease refusals preserve pending intent.
 
+The data-session reconnect, automatic redial and first ready activation log a
+lease refusal once per modem registration and reason. A reconnect also logs
+when stream traffic on the modem is present or unknown. A later poll that sees
+the hold clear logs that transition once. The support log includes the recovery
+kind and the fixed refusal or stream-traffic code. Lease refusals also show the
+lifecycle holder and modem journal replay state observed when logged.
+
 The exception covers ONLY that activation call on a positively disconnected
 device. **A takeover is not covered by it.** When NM state is 100 but the device
 is up on a profile that is not `config.conn`, names a SIM id, and that id

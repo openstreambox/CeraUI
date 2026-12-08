@@ -1725,9 +1725,29 @@ test("no redial starts while a stream is being launched", async () => {
 	nmState = "30 (disconnected)";
 	const launch = tryAcquireLifecycle("streaming");
 	if (!launch.admitted) throw new Error("stream admission refused");
-	await pollUntil(600_000);
-	expect(activations()).toHaveLength(1);
-	launch.lease.release();
+	const warn = spyOn(logger, "warn");
+	try {
+		await pollUntil(600_000);
+		expect(activations()).toHaveLength(1);
+		expect(
+			warn.mock.calls.filter(
+				([message]) => message === "modem recovery held back: lease refused",
+			),
+		).toEqual([
+			[
+				"modem recovery held back: lease refused",
+				expect.objectContaining({
+					recovery: "ready_redial",
+					refusal: "streaming_active",
+					lifecycleHolder: "streaming",
+					recoveryPending: false,
+				}),
+			],
+		]);
+	} finally {
+		launch.lease.release();
+		warn.mockRestore();
+	}
 	await pollUntil(now + 45_000);
 	expect(activations()).toHaveLength(2);
 });

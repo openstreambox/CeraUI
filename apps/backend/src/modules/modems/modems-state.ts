@@ -15,6 +15,7 @@
     along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+import { forgetModemRecoveryLogs } from "./automatic-recovery-log.ts";
 import { getGsmOperatorName } from "./gsm-operators-cache.ts";
 import type {
 	ModemId,
@@ -148,6 +149,7 @@ export function setModem(id: ModemId, modem: Modem) {
 }
 
 export function removeModem(id: ModemId) {
+	forgetModemRecoveryLogs(id);
 	delete modemsState[id];
 }
 
