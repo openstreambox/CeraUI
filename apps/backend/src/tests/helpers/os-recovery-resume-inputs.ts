@@ -83,6 +83,21 @@ export const PROOF: Evidence = {
 	armed: false,
 };
 
+/** The attempt that wrote `identifiedUnsafeRecord()`. */
+export const ATTEMPT_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+
+/** What that attempt recorded right before RAUC could write rootfs.1. */
+export const ATTEMPT_ORIGIN: OsAttemptOrigin = {
+	schema: 1,
+	attemptId: ATTEMPT_ID,
+	bootId: BOOT_ID,
+	bootedSlot: "rootfs.0",
+	targetSlot: "rootfs.1",
+};
+
+/** `PROOF` plus the origin of the attempt, as a build that records it reads. */
+export const PROOF_WITH_ORIGIN: Evidence = { ...PROOF, origin: ATTEMPT_ORIGIN };
+
 export const LEGACY_R6: OrchestratorState = {
 	...initialOrchestratorState(0),
 	phase: "failed",
@@ -98,4 +113,9 @@ export function unsafeRecord(): OsStageRecovery {
 		mode: "unsafe",
 		reason: "rauc_recovery_unproven",
 	};
+}
+
+/** An unsafe record from an attempt that recorded its origin. */
+export function identifiedUnsafeRecord(): OsStageRecovery {
+	return { ...unsafeRecord(), attemptId: ATTEMPT_ID };
 }

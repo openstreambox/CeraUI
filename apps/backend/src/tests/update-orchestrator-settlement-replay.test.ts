@@ -12,6 +12,7 @@ import {
 	setOrchestratorStateForTest,
 } from "../modules/system/update-orchestrator/runtime.ts";
 import { initialOrchestratorState } from "../modules/system/update-orchestrator/types.ts";
+import { writerObservation } from "./helpers/os-recovery-resume-harness.ts";
 import { input } from "./helpers/os-stage-unlaunched-fixture.ts";
 import {
 	GOOD_SLOTS,
@@ -53,15 +54,32 @@ for (const writer of ["interrupted", "confirmation", "legacy"] as const) {
 		let clock = NOW;
 		let writes = 0;
 		const snapshots: ReturnType<typeof getOrchestratorState>[] = [];
+		// The download left the other slot bad and recorded where it started.
+		const slots = GOOD_SLOTS.map((slot) =>
+			slot.state === "inactive"
+				? { ...slot, bootStatus: "bad" as const, primary: false }
+				: { ...slot, primary: true },
+		);
 		const dependencies = {
 			...f.deps,
 			now: () => clock,
-			readRootSlots: async () =>
-				GOOD_SLOTS.map((slot) =>
-					slot.state === "inactive"
-						? { ...slot, bootStatus: "bad" as const }
-						: slot,
-				),
+			readRootSlots: async () => slots,
+			observeOsWriter: async () =>
+				writerObservation({
+					operation: "idle",
+					quiescent: true,
+					slots,
+					receipt: false,
+					armed: false,
+					bootPrimary: "rootfs.1",
+				}),
+			readOsAttemptOrigin: () => ({
+				schema: 1 as const,
+				attemptId: input.attemptId,
+				bootId: input.bootId,
+				bootedSlot: "rootfs.1",
+				targetSlot: "rootfs.0",
+			}),
 			persist: (snapshot: ReturnType<typeof getOrchestratorState>) => {
 				snapshots.push(snapshot);
 				if (++writes === 1) throw new Error("write before rename failed");
