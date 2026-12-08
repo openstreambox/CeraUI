@@ -1,5 +1,4 @@
 import { beforeEach, expect, spyOn, test } from "bun:test";
-import WebSocket from "ws";
 import { logger } from "../helpers/logger.ts";
 import { getConfig } from "../modules/config.ts";
 import * as modemStatus from "../modules/modems/modem-status.ts";
@@ -60,9 +59,8 @@ for (const provider of ["ceralive", "belabox", "custom"] as const) {
 			path: "/ws/remote",
 			secure: true,
 		};
-		const local = new WebSocket("ws://localhost:12345");
-		if (!(local instanceof StubRemoteSocket)) throw new Error("missing local");
-		sendInitialStatus(local);
+		const local = new StubRemoteSocket();
+		sendInitialStatus(local.asWebSocket());
 		const before = [...local.sent];
 		const config = getConfig();
 		const sourceBytes = JSON.stringify(config);
@@ -83,7 +81,7 @@ for (const provider of ["ceralive", "belabox", "custom"] as const) {
 		expect(before.join("\n")).toContain(secrets.ssh_pass);
 		expect(before.join("\n")).toContain(APN_PASSWORD);
 		local.sent.length = 0;
-		sendInitialStatus(local);
+		sendInitialStatus(local.asWebSocket());
 		expect(local.sent).toEqual(before);
 		expect(JSON.stringify(config)).toBe(sourceBytes);
 	});
