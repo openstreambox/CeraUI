@@ -4,9 +4,9 @@
 
 `modules/streaming/lifecycle-admission.ts` is a process-wide, fail-fast lease with
 exactly two mutually-exclusive holders — `"streaming"` and `"modem-transition"`.
-Acquisition never waits. The one waiter sits outside it: a Stream Start waits,
-within a budget, for a dead-bearer link teardown to release before it asks (see
-below).
+Acquisition never waits. The Start orchestrator waits within a single budget
+for a dead-bearer link teardown to release. Restoration also waits for active
+per-device mutation leases before asking for admission.
 A USB-composition switch re-enumerates a modem and tears its bond link down
 mid-flight, so it must never overlap a stream, in EITHER order.
 
@@ -45,9 +45,13 @@ guard covers the rest. Nothing else changes: `modems.setUsbMode`'s existing
   Keep explicit lease cleanup and use a per-file `mkdtemp` root for persisted
   fixtures; worker isolation does not isolate shared filesystem paths.
 
-**The `"modem-transition"` holder is now acquired by `modems.setUsbMode`**
-(`rpc/procedures/modems.procedure.ts`, gate 4 — see USB-COMPOSITION SWITCH above).
-Both directions are therefore live in production.
+**USB-composition changes take the per-device mutation lease** through
+`modems.setUsbMode`. Other holders of the same lease include modem registration
+work, operator mutations, remote reconfiguration and disruptive helper jobs.
+Restoration waits for their release within the Start budget. Journal-only keys
+exclude other writers of the same device without holding Start, unless upgraded
+to a full mutation lease. Remote self-fencing takes the global `"modem-transition"`
+holder and retains immediate refusal.
 
 **The dead-bearer reconnect takes it across its `down`** (`tryAcquireLinkTeardown`,
 called from `modules/modems/dead-bearer-recovery.ts`). The reconnect's own

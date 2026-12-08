@@ -154,7 +154,7 @@ describe("stream session orchestrator", () => {
 			setStreamingStatus: () => {},
 			stopRuntime: async () => {},
 			queryRuntime: async () => "idle",
-			linkTeardown: {
+			modemAdmissionWait: {
 				settled: () => teardown,
 				beginWait: () => () => {},
 				budgetMs: 10_000,

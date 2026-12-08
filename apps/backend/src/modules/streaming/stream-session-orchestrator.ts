@@ -284,15 +284,15 @@ export type StreamSessionOrchestratorDeps = {
 	 */
 	readonly admitLifecycle?: () => LifecycleAdmission;
 	/**
-	 * A dead-bearer reconnect's link teardown (`lifecycle-admission.ts`). Every
-	 * origin waits it out rather than failing, because no start origin retries
-	 * a refusal; the hold is bounded and no new one begins while a Start waits.
-	 * After `budgetMs` the Start goes on to admission, which refuses it with
-	 * `modem_transition_active` if the interlock is somehow still held.
+	 * Every origin waits for dead-bearer teardown. Restoration also waits for
+	 * active per-device mutations, within the same budget. Admission still
+	 * refuses with `modem_transition_active` if a hold outlasts the budget.
 	 */
-	readonly linkTeardown?: {
-		/** Resolves when the current teardown releases; undefined when none holds. */
-		readonly settled: () => Promise<void> | undefined;
+	readonly modemAdmissionWait?: {
+		/** Resolves on release; undefined when there is no eligible hold. */
+		readonly settled: (
+			origin: StreamStartRequest["origin"],
+		) => Promise<void> | undefined;
 		/** Blocks new teardowns until the returned function runs. */
 		readonly beginWait: () => () => void;
 		readonly budgetMs: number;
@@ -662,20 +662,21 @@ export function createStreamSessionOrchestrator(
 		)
 			await reconcile();
 
-		// A link teardown is waited out within its budget. Asked again after
+		// Modem holds share one wait budget. Check again after
 		// every wake; the loop's last ask, the end of the wait and the admission
 		// below run with no await between them, so a new teardown cannot slip in.
-		// No teardown: no await at all.
-		const teardown = deps.linkTeardown;
-		if (teardown?.settled() !== undefined) {
-			const endWait = teardown.beginWait();
+		// With no eligible hold there is no await.
+		const wait = deps.modemAdmissionWait;
+		const firstHold = wait?.settled(request.origin);
+		if (wait !== undefined && firstHold !== undefined) {
+			const endWait = wait.beginWait();
 			// Monotonic: an NTP step at boot must not end the wait early.
-			const deadline = performance.now() + teardown.budgetMs;
+			const deadline = performance.now() + wait.budgetMs;
 			try {
 				for (
-					let pending = teardown.settled();
+					let pending: Promise<void> | undefined = firstHold;
 					pending !== undefined && performance.now() < deadline;
-					pending = teardown.settled()
+					pending = wait.settled(request.origin)
 				)
 					await settledWithin(pending, deadline - performance.now());
 			} finally {
@@ -690,6 +691,14 @@ export function createStreamSessionOrchestrator(
 			return { result: "cancelled", attemptId };
 		if (request.stillWanted?.() === false)
 			return { result: "cancelled", attemptId };
+		if (firstHold !== undefined) {
+			// Settlement may have raised the replay barrier or published a block.
+			if (deps.recoveryPending?.() === true)
+				return refuseStart(attemptId, "recovery_pending", "recovery_pending");
+			const blocked = deps.blockingMutation?.();
+			if (blocked !== undefined)
+				return refuseStart(attemptId, "mutation_blocked", blocked.stableKey);
+		}
 		if (
 			ownership.state !== "idle" ||
 			ownership.streamLiveness() !== "idle" ||

@@ -23,7 +23,8 @@ import {
 	beginLinkTeardownWait,
 	globalStreamHold,
 	linkTeardownSettled,
-	START_LINK_TEARDOWN_WAIT_MS,
+	START_MODEM_ADMISSION_WAIT_MS,
+	streamingMutationSettled,
 	tryAcquireLifecycle,
 } from "./lifecycle-admission.ts";
 import {
@@ -205,10 +206,12 @@ export const streamSessionProductionDeps: StreamSessionOrchestratorDeps = {
 	ensureShutdownProtection: ensureEncoderShutdownProtection,
 	claimLaunchMarker: claimOtaMarkerForLaunch,
 	admitLifecycle: () => tryAcquireLifecycle("streaming"),
-	linkTeardown: {
-		settled: linkTeardownSettled,
+	modemAdmissionWait: {
+		settled: (origin) =>
+			linkTeardownSettled() ??
+			(origin === "restoration" ? streamingMutationSettled() : undefined),
 		beginWait: beginLinkTeardownWait,
-		budgetMs: START_LINK_TEARDOWN_WAIT_MS,
+		budgetMs: START_MODEM_ADMISSION_WAIT_MS,
 	},
 	awaitRecovery: awaitRecoveryBarrier,
 	recoveryPending: isRecoveryPending,

@@ -28,6 +28,7 @@ import {
 import {
 	beginLinkTeardownWait,
 	currentLifecycleHolder,
+	globalStreamHold,
 	isLifecycleHeld,
 	LINK_TEARDOWN_MAX_HOLD_MS,
 	type LifecycleAdmission,
@@ -36,15 +37,19 @@ import {
 	linkTeardownSettled,
 	MODEM_TRANSITION_ACTIVE,
 	resetLifecycleInterlock,
-	START_LINK_TEARDOWN_WAIT_MS,
+	START_MODEM_ADMISSION_WAIT_MS,
 	STREAMING_ACTIVE,
+	setMutationBlocks,
 	streamingAdmissionCount,
 	tryAcquireLifecycle,
 	tryAcquireLinkTeardown,
+	tryAcquireModemJournalKey,
+	tryAcquireModemMutation,
 	withLifecycleLock,
 } from "../modules/streaming/lifecycle-admission.ts";
 import { DEFAULT_START_RETRY_POLICY } from "../modules/streaming/start-failure-taxonomy.ts";
 import { createStreamSessionOrchestrator } from "../modules/streaming/stream-session-orchestrator.ts";
+import { streamSessionProductionDeps } from "../modules/streaming/stream-session-production.ts";
 import { updateStatus } from "../modules/streaming/streaming.ts";
 import { streamingStartProcedure } from "../rpc/procedures/streaming.procedure.ts";
 import type { AppWebSocket, RPCContext } from "../rpc/types.ts";
@@ -98,6 +103,9 @@ const realLinkTeardown = {
 	beginWait: beginLinkTeardownWait,
 	budgetMs: 60_000,
 };
+const modemAdmissionWait = streamSessionProductionDeps.modemAdmissionWait;
+if (modemAdmissionWait === undefined)
+	throw new Error("expected modem admission wiring");
 
 function makeContext(): RPCContext {
 	const ws = {
@@ -245,7 +253,7 @@ describe("lifecycle interlock — streaming admission (both race orders)", () =>
 		const teardown = tryAcquireLinkTeardown();
 		if (teardown === undefined) throw new Error("expected the teardown hold");
 		const orchestrator = interlockedOrchestrator({
-			linkTeardown: realLinkTeardown,
+			modemAdmissionWait: realLinkTeardown,
 		});
 		let launches = 0;
 
@@ -268,9 +276,90 @@ describe("lifecycle interlock — streaming admission (both race orders)", () =>
 		expect(isLifecycleHeld()).toBe(false);
 	});
 
+	test("restoration rechecks all active mutations after a release and ignores a journal-only owner", async () => {
+		const journal = tryAcquireModemJournalKey("journal-only");
+		const upgraded = tryAcquireModemJournalKey("usb-preparation");
+		const ordinary = tryAcquireModemMutation("registering-modem");
+		if (journal === undefined || upgraded === undefined || !ordinary.admitted)
+			throw new Error("expected the modem leases");
+		expect(upgraded.tryUpgrade()).toBe(true);
+		const orchestrator = interlockedOrchestrator({ modemAdmissionWait });
+		let launches = 0;
+		const restoring = orchestrator.start({
+			origin: "restoration",
+			launch: async () => {
+				launches += 1;
+			},
+		});
+		await settleMicrotasks();
+		ordinary.lease.release();
+		await settleMicrotasks();
+		expect(launches).toBe(0);
+		upgraded.release();
+		expect((await restoring).result).toBe("started");
+		expect(launches).toBe(1);
+		journal.release();
+	});
+
+	test.each(["restoration", "ui"] as const)(
+		"a %s start returns the existing refusal while a mutation still holds admission",
+		async (origin) => {
+			const mutation = tryAcquireModemMutation("registering-modem");
+			if (!mutation.admitted) throw new Error("expected the modem lease");
+			const beginWait = spyOn(modemAdmissionWait, "beginWait");
+			const orchestrator = interlockedOrchestrator({
+				modemAdmissionWait: { ...modemAdmissionWait, budgetMs: 20 },
+			});
+			const launch = async () => {
+				throw new Error("a refused Start must never launch");
+			};
+			try {
+				const result = await orchestrator.start({ origin, launch });
+				expect(result).toMatchObject({
+					result: "failed",
+					failure: { class: "modem_transition_active" },
+				});
+				expect(beginWait).toHaveBeenCalledTimes(
+					origin === "restoration" ? 1 : 0,
+				);
+			} finally {
+				beginWait.mockRestore();
+				mutation.lease.release();
+			}
+		},
+	);
+
+	test("a streaming block published while restoration waits still refuses admission", async () => {
+		const mutation = tryAcquireModemMutation("registering-modem");
+		if (!mutation.admitted) throw new Error("expected the modem lease");
+		const orchestrator = interlockedOrchestrator({
+			modemAdmissionWait,
+			blockingMutation: globalStreamHold,
+		});
+		const restoring = orchestrator.start({
+			origin: "restoration",
+			launch: async () => {
+				throw new Error("a blocked Start must never launch");
+			},
+		});
+		await settleMicrotasks();
+		setMutationBlocks([
+			{
+				stableKey: "registering-modem",
+				refusal: "mutation_in_progress",
+				blocksStreaming: true,
+			},
+		]);
+		mutation.lease.release();
+		expect(await restoring).toMatchObject({
+			result: "failed",
+			failure: { class: "mutation_blocked" },
+		});
+	});
+
 	test("a link teardown is refused while a start is being admitted", async () => {
 		const orchestrator = interlockedOrchestrator({
-			linkTeardown: realLinkTeardown,
+			modemAdmissionWait: realLinkTeardown,
 		});
 		const launched = deferred();
 		const releaseLaunch = deferred();
@@ -300,7 +389,7 @@ describe("lifecycle interlock — streaming admission (both race orders)", () =>
 		const teardown = tryAcquireLinkTeardown();
 		if (teardown === undefined) throw new Error("expected the teardown hold");
 		const orchestrator = interlockedOrchestrator({
-			linkTeardown: realLinkTeardown,
+			modemAdmissionWait: realLinkTeardown,
 		});
 		let launches = 0;
 		const starting = orchestrator.start({
@@ -322,7 +411,7 @@ describe("lifecycle interlock — streaming admission (both race orders)", () =>
 		const second = deferred();
 		let phase = 0;
 		const orchestrator = interlockedOrchestrator({
-			linkTeardown: {
+			modemAdmissionWait: {
 				settled: () =>
 					phase === 0
 						? first.promise
@@ -354,7 +443,7 @@ describe("lifecycle interlock — streaming admission (both race orders)", () =>
 		const teardown = tryAcquireLinkTeardown();
 		if (teardown === undefined) throw new Error("expected the teardown hold");
 		const orchestrator = interlockedOrchestrator({
-			linkTeardown: realLinkTeardown,
+			modemAdmissionWait: realLinkTeardown,
 		});
 		let launches = 0;
 		const starting = orchestrator.start({
@@ -378,7 +467,7 @@ describe("lifecycle interlock — streaming admission (both race orders)", () =>
 		const teardown = tryAcquireLinkTeardown(60_000);
 		if (teardown === undefined) throw new Error("expected the teardown hold");
 		const orchestrator = interlockedOrchestrator({
-			linkTeardown: { ...realLinkTeardown, budgetMs: 20 },
+			modemAdmissionWait: { ...realLinkTeardown, budgetMs: 20 },
 		});
 		let launches = 0;
 		const result = await orchestrator.start({
@@ -397,9 +486,11 @@ describe("lifecycle interlock — streaming admission (both race orders)", () =>
 	test("a Start's teardown wait plus its launch budget stays inside the Start RPC deadline", () => {
 		// apps/frontend/src/lib/rpc/rpc-timeouts.ts: "streaming.start": 75_000.
 		const START_RPC_DEADLINE_MS = 75_000;
-		expect(LINK_TEARDOWN_MAX_HOLD_MS).toBeLessThan(START_LINK_TEARDOWN_WAIT_MS);
+		expect(LINK_TEARDOWN_MAX_HOLD_MS).toBeLessThan(
+			START_MODEM_ADMISSION_WAIT_MS,
+		);
 		expect(
-			START_LINK_TEARDOWN_WAIT_MS + DEFAULT_START_RETRY_POLICY.totalBudgetMs,
+			START_MODEM_ADMISSION_WAIT_MS + DEFAULT_START_RETRY_POLICY.totalBudgetMs,
 		).toBeLessThan(START_RPC_DEADLINE_MS);
 	});
 
@@ -407,7 +498,7 @@ describe("lifecycle interlock — streaming admission (both race orders)", () =>
 		const teardown = tryAcquireLinkTeardown(60_000);
 		if (teardown === undefined) throw new Error("expected the teardown hold");
 		const orchestrator = interlockedOrchestrator({
-			linkTeardown: { ...realLinkTeardown, budgetMs: 5_000 },
+			modemAdmissionWait: { ...realLinkTeardown, budgetMs: 5_000 },
 		});
 		const realNow = Date.now;
 		let reads = 0;
