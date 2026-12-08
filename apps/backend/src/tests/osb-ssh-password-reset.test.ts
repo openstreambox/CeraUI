@@ -1,5 +1,5 @@
 /*
- * ssh-password-reset.test.ts: a Reset whose save fails.
+ * osb-ssh-password-reset.test.ts: a Reset whose save fails.
  *
  * Reset is how an owner takes a password out of use. `resetSshPassword()` may
  * answer only once the account, this process and the settings file hold one
@@ -12,7 +12,7 @@
  * equal or not equal only, so a failing assertion prints none of them.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -20,17 +20,22 @@ import {
 	getConfig,
 	getConfigFilePath,
 	loadConfig,
+	saveConfig,
 	setConfigFilePath,
 } from "../modules/config.ts";
 import { setup } from "../modules/setup.ts";
 import {
 	getSshPasswordHash,
+	getSshStatus,
+	resetMockSshState,
 	resetSshPassword,
+	resetSshPasswordStateForTest,
 	type SshPasswordProvisionDeps,
 	setSshPasswordHash,
 } from "../modules/system/ssh.ts";
 import type { MessageSocket } from "../modules/ui/message-socket.ts";
 import {
+	notificationBroadcast,
 	notificationExists,
 	notificationRemove,
 } from "../modules/ui/notifications.ts";
@@ -39,6 +44,7 @@ const USER = "produser";
 const PREVIOUS = "previous-made-up";
 const PREVIOUS_ENTRY = "$y$made-up$previous";
 const STANDING = "ssh_pass_reset_unsettled";
+const START_STEP_ERROR = "ssh_pass_sync";
 
 type Notice = { name: string; duration: number; is_persistent: boolean };
 
@@ -133,7 +139,10 @@ afterEach(() => {
 	setup.ssh_user = savedSshUser;
 	getConfig().ssh_pass = savedSshPass;
 	setSshPasswordHash(savedSshPasswordHash);
-	if (notificationExists(STANDING)) notificationRemove(STANDING);
+	resetSshPasswordStateForTest();
+	resetMockSshState();
+	for (const name of [STANDING, START_STEP_ERROR])
+		if (notificationExists(name)) notificationRemove(name);
 });
 
 describe("resetSshPassword: the save succeeds", () => {
@@ -143,7 +152,7 @@ describe("resetSshPassword: the save succeeds", () => {
 
 		const password = await resetSshPassword(client(notices), deps);
 
-		expect(password).toMatch(/^[A-Za-z0-9]{20}$/);
+		expect(/^[A-Za-z0-9]{20}$/.test(password ?? "")).toBe(true);
 		expect(state.applied).toHaveLength(1);
 		expect(state.account === password).toBe(true);
 		expect(getConfig().ssh_pass === password).toBe(true);
@@ -167,6 +176,109 @@ describe("resetSshPassword: the save succeeds", () => {
 		expect(password).toBeDefined();
 		expect(state.savedPassword === password).toBe(true);
 		expect(notices).toHaveLength(0);
+	});
+
+	test("a save by another writer while the new entry is read stores the previous pair", async () => {
+		const { state, deps } = device({ savedPassword: PREVIOUS });
+		// What a save at that moment would write: this process's pair.
+		const pairs: Array<{ previousPassword: boolean; previousEntry: boolean }> =
+			[];
+
+		const password = await resetSshPassword(client([]), {
+			...deps,
+			readShadow: async () => {
+				await Promise.resolve();
+				if (state.applied.length > 0)
+					pairs.push({
+						previousPassword: getConfig().ssh_pass === PREVIOUS,
+						previousEntry: getSshPasswordHash() === PREVIOUS_ENTRY,
+					});
+				return deps.readShadow();
+			},
+		});
+
+		expect(password).toBeDefined();
+		// Never the new password beside the previous entry.
+		expect(pairs).toEqual([{ previousPassword: true, previousEntry: true }]);
+		expect(getConfig().ssh_pass === password).toBe(true);
+		expect(getSshPasswordHash() === "$y$made-up$1").toBe(true);
+	});
+
+	test("the error of a failed start step is taken away too", async () => {
+		notificationBroadcast(START_STEP_ERROR, "error", "made-up", 0, true);
+		const { deps } = device({ savedPassword: PREVIOUS });
+
+		const password = await resetSshPassword(client([]), deps);
+
+		expect(password).toBeDefined();
+		expect(notificationExists(START_STEP_ERROR)).toBeUndefined();
+	});
+});
+
+describe("resetSshPassword: an account that must not get a password", () => {
+	test("root is refused before passwd runs", async () => {
+		setup.ssh_user = "root";
+		const { state, deps } = device({ savedPassword: PREVIOUS });
+		const notices: Notice[] = [];
+
+		const password = await resetSshPassword(client(notices), deps);
+
+		expect(password).toBeUndefined();
+		expect(state.applied).toHaveLength(0);
+		expect(state.saves).toBe(0);
+		expect(getConfig().ssh_pass === PREVIOUS).toBe(true);
+		expect(notices.map((n) => [n.name, n.duration])).toEqual([
+			["ssh_pass_reset", 10],
+		]);
+	});
+});
+
+describe("resetSshPassword: passwd or its entry fails", () => {
+	test("a refused passwd leaves everything and looks at the account again", async () => {
+		const { state, deps } = device({ savedPassword: PREVIOUS });
+		const notices: Notice[] = [];
+
+		const password = await resetSshPassword(client(notices), {
+			...deps,
+			applyPassword: async () => {
+				throw new Error("passwd exited with code 1");
+			},
+		});
+
+		expect(password).toBeUndefined();
+		expect(getConfig().ssh_pass === PREVIOUS).toBe(true);
+		expect(getSshPasswordHash() === PREVIOUS_ENTRY).toBe(true);
+		expect(state.saves).toBe(0);
+		// Should the account have changed all the same, the status shows it.
+		expect(state.statusRefreshes).toBe(1);
+		expect(notices.map((n) => n.name)).toEqual(["ssh_pass_reset"]);
+		expect(notificationExists(STANDING)).toBeUndefined();
+	});
+
+	test("a new entry that cannot be read is a failure, and the previous password goes back", async () => {
+		const { state, deps } = device({ savedPassword: PREVIOUS });
+		const notices: Notice[] = [];
+
+		const password = await resetSshPassword(client(notices), {
+			...deps,
+			readShadow: () => {
+				throw new Error("EIO: i/o error");
+			},
+		});
+
+		expect(password).toBeUndefined();
+		// Nothing was saved without its entry.
+		expect(state.saves).toBe(0);
+		expect(state.applied).toHaveLength(2);
+		expect(state.applied[1] === PREVIOUS).toBe(true);
+		expect(state.account === PREVIOUS).toBe(true);
+		expect(getConfig().ssh_pass === PREVIOUS).toBe(true);
+		expect(getSshPasswordHash() === PREVIOUS_ENTRY).toBe(true);
+		expect(state.savedPassword === PREVIOUS).toBe(true);
+		expect(notices.map((n) => [n.name, n.duration])).toEqual([
+			["ssh_pass_reset", 10],
+		]);
+		expect(notificationExists(STANDING)).toBeUndefined();
 	});
 });
 
@@ -265,6 +377,32 @@ describe("resetSshPassword: the failed save cannot be undone", () => {
 		expect(standing?.isPersistent).toBe(true);
 		expect(standing?.msg).toContain("could not be put back");
 		expect(standing?.msg).toContain("until the next restart");
+	});
+
+	test("after a failed put-back the status says so without a readable entry", async () => {
+		const probes = {
+			systemctlIsActive: async () => ({ stdout: "inactive\n", stderr: "" }),
+			systemctlIsEnabled: async () => ({ stdout: "disabled\n", stderr: "" }),
+			broadcast: () => {},
+			readShadow: () => {
+				throw new Error("EIO: i/o error");
+			},
+		};
+		const failing = device({
+			savedPassword: PREVIOUS,
+			failSaves: 1,
+			failApplyOf: PREVIOUS,
+		});
+		await resetSshPassword(client([]), failing.deps);
+
+		expect((await getSshStatus(probes))?.user_pass).toBe(true);
+
+		// A Reset that works puts a saved password onto the account again.
+		const working = device({ savedPassword: PREVIOUS });
+		await resetSshPassword(client([]), working.deps);
+
+		const status = await getSshStatus(probes);
+		expect(Object.hasOwn(status ?? {}, "user_pass")).toBe(false);
 	});
 
 	test("a file that cannot be read is a standing notice", async () => {
@@ -369,6 +507,80 @@ describe("resetSshPassword: settings that are not available", () => {
 		expect(password).toBeUndefined();
 		expect(state.applied).toHaveLength(0);
 		expect(state.saves).toBe(0);
+		expect(notices.map((n) => n.name)).toEqual(["ssh_pass_reset"]);
+		expect(notificationExists(STANDING)).toBeUndefined();
+	});
+});
+
+describe("resetSshPassword: the settings file itself is read after a failed save", () => {
+	let dir: string;
+	let file: string;
+	let previousPath: string;
+
+	beforeEach(async () => {
+		previousPath = getConfigFilePath();
+		dir = mkdtempSync(join(tmpdir(), "ssh-password-reset-file-"));
+		file = join(dir, "config.json");
+		setConfigFilePath(file);
+		writeFileSync(
+			file,
+			JSON.stringify({ ssh_pass: PREVIOUS, ssh_pass_hash: PREVIOUS_ENTRY }),
+		);
+		await loadConfig();
+	});
+
+	afterEach(async () => {
+		writeFileSync(file, "{}");
+		await loadConfig();
+		setConfigFilePath(previousPath);
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	/** The device's seams without `readSavedPassword`: the real reader runs. */
+	function withRealReader(persist: () => void) {
+		const { state, deps } = device({});
+		const { readSavedPassword: _stub, ...rest } = deps;
+		return { state, deps: { ...rest, persist } };
+	}
+
+	function fileHoldsPrevious(): boolean {
+		return JSON.parse(readFileSync(file, "utf8")).ssh_pass === PREVIOUS;
+	}
+
+	test("a file that still holds the previous password is not written again", async () => {
+		let saves = 0;
+		const { state, deps } = withRealReader(() => {
+			saves++;
+			throw new Error("ENOSPC: no space left on device");
+		});
+		const notices: Notice[] = [];
+
+		const password = await resetSshPassword(client(notices), deps);
+
+		expect(password).toBeUndefined();
+		expect(saves).toBe(1);
+		expect(state.account === PREVIOUS).toBe(true);
+		expect(fileHoldsPrevious()).toBe(true);
+		expect(notices.map((n) => n.name)).toEqual(["ssh_pass_reset"]);
+		expect(notificationExists(STANDING)).toBeUndefined();
+	});
+
+	test("a file that already holds the new password gets the previous one back", async () => {
+		let saves = 0;
+		const { state, deps } = withRealReader(() => {
+			saves++;
+			saveConfig();
+			// The first write replaced the file and then failed.
+			if (saves === 1) throw new Error("EIO: fsync failed");
+		});
+		const notices: Notice[] = [];
+
+		const password = await resetSshPassword(client(notices), deps);
+
+		expect(password).toBeUndefined();
+		expect(saves).toBe(2);
+		expect(state.account === PREVIOUS).toBe(true);
+		expect(fileHoldsPrevious()).toBe(true);
 		expect(notices.map((n) => n.name)).toEqual(["ssh_pass_reset"]);
 		expect(notificationExists(STANDING)).toBeUndefined();
 	});

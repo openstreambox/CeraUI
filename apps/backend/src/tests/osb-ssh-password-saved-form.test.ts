@@ -1,5 +1,5 @@
 /*
- * ssh-password-saved-form.test.ts: what the settings file holds for SSH.
+ * osb-ssh-password-saved-form.test.ts: what the settings file holds for SSH.
  *
  * This file has a reader outside this repository: the image's first-boot SSH
  * unit. Before sshd starts it reads the settings file and puts the saved entry

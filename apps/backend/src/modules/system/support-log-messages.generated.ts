@@ -2236,6 +2236,7 @@ export const SUPPORT_ERROR_TEMPLATES: readonly (readonly string[])[] = [
 	["software-update transient service vanished after launch"],
 	["srt-live-transmit exited during startup"],
 	["srt-live-transmit process missing output streams"],
+	["ssh_user is root, whose password is never set"],
 	["staged_receipt_invalid"],
 	["stat_failed"],
 	["statfs_failed"],
@@ -2250,6 +2251,7 @@ export const SUPPORT_ERROR_TEMPLATES: readonly (readonly string[])[] = [
 	["tailscaled ", ": ", " ", ""],
 	["tc_apply_failed"],
 	["terminal unit probe failed"],
+	["the account's new entry could not be read"],
 	["the install's unit"],
 	["the mock BT mic seed is missing"],
 	[

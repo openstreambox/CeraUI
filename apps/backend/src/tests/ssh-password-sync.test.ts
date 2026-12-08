@@ -21,9 +21,9 @@ import { setup } from "../modules/setup.ts";
 import {
 	ensureSshPasswordSynced,
 	getSshPasswordHash,
+	resetSshPasswordStateForTest,
 	type SshPasswordSyncDeps,
 	setSshPasswordHash,
-	sshPasswordSyncRetryForTest,
 } from "../modules/system/ssh.ts";
 import {
 	notificationExists,
@@ -86,6 +86,7 @@ afterEach(() => {
 	setup.ssh_user = savedSshUser;
 	getConfig().ssh_pass = savedSshPass;
 	setSshPasswordHash(savedSshPasswordHash);
+	resetSshPasswordStateForTest();
 	if (notificationExists(STANDING)) notificationRemove(STANDING);
 });
 
@@ -274,193 +275,5 @@ describe("ensureSshPasswordSynced — dev mock seam", () => {
 
 		expect(shadowReads).toBe(0);
 		expect(calls).toHaveLength(0);
-	});
-});
-
-describe("ensureSshPasswordSynced: the settings after a re-apply", () => {
-	test("(prod) a re-apply saves the settings with the entry it made", async () => {
-		enterProd();
-		setup.ssh_user = "produser";
-		getConfig().ssh_pass = "persisted-secret";
-		// Settings from before the entry was saved hold a password and no entry.
-		setSshPasswordHash(undefined);
-
-		let applied = false;
-		const entryAtSave: Array<string | undefined> = [];
-		const synced = await ensureSshPasswordSynced({
-			...QUIET,
-			readShadow: () =>
-				shadowLine("produser", applied ? "$y$made-up$reapplied" : "!"),
-			applyPassword: async () => {
-				applied = true;
-			},
-			persist: () => {
-				entryAtSave.push(getSshPasswordHash());
-			},
-		});
-
-		expect(synced).toBe(true);
-		// One save, and it carries the entry `passwd` just wrote.
-		expect(entryAtSave).toHaveLength(1);
-		expect(entryAtSave[0] === "$y$made-up$reapplied").toBe(true);
-		expect(getConfig().ssh_pass === "persisted-secret").toBe(true);
-	});
-
-	test("(prod) no save when the account already has the password", async () => {
-		enterProd();
-		setup.ssh_user = "produser";
-		getConfig().ssh_pass = "persisted-secret";
-		setSshPasswordHash("$y$made-up$same");
-
-		let saves = 0;
-		await ensureSshPasswordSynced({
-			...QUIET,
-			readShadow: () => shadowLine("produser", "$y$made-up$same"),
-			applyPassword: captureApply([]),
-			persist: () => {
-				saves++;
-			},
-		});
-
-		expect(saves).toBe(0);
-	});
-
-	test("(prod) a failed save is swallowed: the password is on the account", async () => {
-		enterProd();
-		setup.ssh_user = "produser";
-		getConfig().ssh_pass = "persisted-secret";
-		setSshPasswordHash("$y$made-up$stored");
-
-		let applied = false;
-		await expect(
-			ensureSshPasswordSynced({
-				...QUIET,
-				readShadow: () =>
-					shadowLine(
-						"produser",
-						applied ? "$y$made-up$reapplied" : "$y$made-up$slot",
-					),
-				applyPassword: async () => {
-					applied = true;
-				},
-				persist: () => {
-					throw new Error("ENOSPC: no space left on device");
-				},
-			}),
-		).resolves.toBe(true);
-
-		expect(getSshPasswordHash() === "$y$made-up$reapplied").toBe(true);
-		expect(notificationExists(STANDING)).toBeUndefined();
-	});
-});
-
-describe("ensureSshPasswordSynced: passwd fails at the start step", () => {
-	/** `passwd` fails `failures` times, then works. */
-	function flakyAccount(failures: number) {
-		const state = {
-			tries: 0,
-			applied: [] as string[],
-			saves: 0,
-			lateSyncs: 0,
-			pauses: [] as number[],
-			standingDuringPause: [] as boolean[],
-		};
-		const deps: SshPasswordSyncDeps = {
-			readShadow: () =>
-				shadowLine(
-					"produser",
-					state.applied.length > 0 ? "$y$made-up$reapplied" : "$y$made-up$slot",
-				),
-			applyPassword: async (_user, password) => {
-				state.tries++;
-				if (state.tries <= failures)
-					throw new Error("passwd exited with code 1");
-				state.applied.push(password);
-			},
-			persist: () => {
-				state.saves++;
-			},
-			retryDelaysMs: [10, 20, 30],
-			sleep: async (ms) => {
-				state.pauses.push(ms);
-				state.standingDuringPause.push(
-					notificationExists(STANDING) !== undefined,
-				);
-			},
-			afterLateSync: async () => {
-				state.lateSyncs++;
-			},
-		};
-		return { state, deps };
-	}
-
-	function arrange(): void {
-		enterProd();
-		setup.ssh_user = "produser";
-		getConfig().ssh_pass = "persisted-secret";
-		setSshPasswordHash("$y$made-up$stored");
-	}
-
-	test("(prod) the start step answers at once and tries again after a pause", async () => {
-		arrange();
-		const { state, deps } = flakyAccount(2);
-
-		// The answer of the start step: not ready, with a standing error.
-		expect(await ensureSshPasswordSynced(deps)).toBe(false);
-		expect(state.tries).toBe(1);
-		const standing = notificationExists(STANDING);
-		expect(standing?.type).toBe("error");
-		expect(standing?.duration).toBe(0);
-		expect(standing?.isPersistent).toBe(true);
-
-		await sshPasswordSyncRetryForTest();
-
-		// Two pauses: the second try failed too, the third worked.
-		expect(state.pauses).toEqual([10, 20]);
-		expect(state.standingDuringPause).toEqual([true, true]);
-		expect(state.tries).toBe(3);
-		expect(state.applied).toHaveLength(1);
-		expect(state.applied[0] === "persisted-secret").toBe(true);
-		expect(getSshPasswordHash() === "$y$made-up$reapplied").toBe(true);
-		// The settings are saved, the error is taken back, and what the start
-		// sequence skipped is done once.
-		expect(state.saves).toBe(1);
-		expect(state.lateSyncs).toBe(1);
-		expect(notificationExists(STANDING)).toBeUndefined();
-	});
-
-	test("(prod) the standing error stays when every try fails", async () => {
-		arrange();
-		const { state, deps } = flakyAccount(Number.POSITIVE_INFINITY);
-
-		expect(await ensureSshPasswordSynced(deps)).toBe(false);
-		await sshPasswordSyncRetryForTest();
-
-		expect(state.pauses).toEqual([10, 20, 30]);
-		expect(state.tries).toBe(4);
-		expect(state.applied).toHaveLength(0);
-		expect(state.saves).toBe(0);
-		expect(state.lateSyncs).toBe(0);
-		expect(getSshPasswordHash() === "$y$made-up$stored").toBe(true);
-		expect(notificationExists(STANDING)).toBeDefined();
-	});
-
-	test("(prod) a password set meanwhile ends the tries without another passwd", async () => {
-		arrange();
-		const { state, deps } = flakyAccount(Number.POSITIVE_INFINITY);
-
-		const synced = await ensureSshPasswordSynced({
-			...deps,
-			sleep: async () => {
-				// A Reset that worked during the pause: account and cached entry agree.
-				setSshPasswordHash("$y$made-up$slot");
-			},
-		});
-		expect(synced).toBe(false);
-		await sshPasswordSyncRetryForTest();
-
-		expect(state.tries).toBe(1);
-		expect(state.lateSyncs).toBe(1);
-		expect(notificationExists(STANDING)).toBeUndefined();
 	});
 });

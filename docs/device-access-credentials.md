@@ -236,8 +236,13 @@ const config = getConfig(); // before the account changes
 const previous = { password: config.ssh_pass, hash: sshPasswordHash };
 const password = randomBase64(24).replace(/[+/=]/g, "").substring(0, 20);
 await deps.applyPassword(ssh_user, password); // stdin-only `passwd`, never argv
-config.ssh_pass = password;
-sshPasswordHash = await probeSshUserHash(deps.readShadow, ssh_user);
+const hash = await probeSshUserHash(deps.readShadow, ssh_user);
+if (hash === undefined) {
+  await putBackSshPassword(ssh_user, previous, deps);
+  throw new Error("the account's new entry could not be read");
+}
+config.ssh_pass = password; // password and entry change in one step
+sshPasswordHash = hash;
 try {
   deps.persist(); // saveConfig()
 } catch (err) {
@@ -264,6 +269,22 @@ works removes it. With no previous password there is nothing to put back: the
 account keeps a password nobody was shown until the next start makes a new
 one. Password changes run one after another, so a second Reset started
 meanwhile never takes an unsaved password for the previous one.
+
+Three more rules keep the three places on one password:
+
+- **The password and its entry change together.** The backend reads the
+  account's new entry while it still holds the previous password and entry,
+  and takes over both in one step. Any other save that runs during the read
+  then writes the previous pair, never the new password beside the previous
+  entry. A new entry that cannot be read is a failed Reset: nothing is saved
+  without it, and the previous password goes back as after a failed save.
+- **A refused `passwd` is not taken at its word.** The backend and the file
+  are left as they were, and the status is read again, so that an account
+  that changed all the same shows as "not set" (§4) instead of passing as
+  unchanged.
+- **`root` never gets a password.** Reset, first-start provisioning and the
+  start step refuse an `ssh_user` of `root` before `passwd` runs. The backend
+  runs as root, so nothing else would stop a settings file that names it.
 
 **Security caveat, restated for this path specifically:** the reset RPC's
 response is the ONE moment the password is explicitly, deliberately shown to
@@ -330,9 +351,12 @@ await guardNonCritical("ssh-password-sync", async () => {
 
   ```ts
   const liveHash = await probeSshUserHash(readShadow, ssh_user);
+  if (liveHash === undefined) return "unreadable"; // nothing is known
   if (liveHash === sshPasswordHash) return "ready"; // same-slot boot: fast no-op
   await applyPassword(ssh_user, password); // RESTORE, not reset
-  sshPasswordHash = await probeSshUserHash(readShadow, ssh_user);
+  const hash = await probeSshUserHash(readShadow, ssh_user);
+  if (hash === undefined) return "applied"; // the stored entry stays
+  sshPasswordHash = hash;
   persist(); // saveConfig(): the entry this OS wrote for the saved password
   ```
 
@@ -340,15 +364,24 @@ await guardNonCritical("ssh-password-sync", async () => {
   `ssh_pass`. An image's first-boot SSH unit may put the saved entry back onto
   the account before `sshd` starts, and settings whose entry is missing or in
   an older form would otherwise never get a usable one. The password itself
-  is unchanged, so a failed save loses nothing: it is logged, the file keeps
-  what it had, and the next start comes here again.
+  is unchanged, so a failed save loses nothing at once: the password logs in,
+  and the start sequence goes on as usual. The save is owed, though. It is
+  tried again with the tries below, and when it still fails after the last
+  one, a standing error (`ssh_pass_sync`) says that the password may not log
+  in after the next restart and that a Reset gives one that is saved.
 
   **When `passwd` fails here**, the account does not have the saved password.
   The step answers at once (a boot never waits on it), raises the standing
   error `ssh_pass_sync`, and tries again in the background after 5 s, 15 s and
-  45 s. A try that works removes the error, applies the saved "SSH stays on"
-  choice that the start sequence had to hold back, and refreshes the status.
-  When none works the error stays until the next restart or a Reset.
+  45 s. A try that sets the password removes the error, applies the saved
+  "SSH stays on" choice that the start sequence had to hold back, and
+  refreshes the status. A try that cannot read the account's entry has learnt
+  nothing and leaves the error as it is. When no try works, the error stays
+  until the next restart or until a Reset works, which removes it.
+
+  The same tries run when `passwd` worked and the entry could not be read back
+  afterwards. The stored entry is then kept as it is, never replaced by a gap,
+  and the next try sets the password again and reads its entry.
 
   **The dialog does not offer a password that does not log in.** While the
   account's entry differs from the saved one, the status carries
@@ -356,7 +389,10 @@ await guardNonCritical("ssh-password-sync", async () => {
   on the device yet and disables Copy, in place of "Use this password to log
   in via SSH". The same state shows after a Reset that could not be undone and
   for a password changed on the device by hand; a Reset that works ends it in
-  each case.
+  each case. After a `passwd` that failed, the status keeps `user_pass: true`
+  even while the account's entry cannot be read. Without such a failure an
+  unreadable entry leaves the member out, as before, and the dialog offers the
+  password as usual.
 
 This mirrors the same "restore, don't regenerate" pattern
 `image-building-pipeline`'s `ceralive-ssh-firstboot.sh::ensure_host_keys()`
@@ -392,8 +428,11 @@ there is nothing on the rootfs side for it to fall out of sync with.
   package installs as `/etc/ceralive/config.json` (§1), is `{}`. It used to
   hold a `password` member with a fixed text from before the first-start
   password prompt. Nothing compared a login with it, but it read like a
-  default password to anyone who found it. Settings on devices in the field
-  may still hold a `password` member: the settings schema keeps accepting it,
+  default password to anyone who found it. The running backend never opens
+  this file (§1), so a first start is the same as before: without a
+  `password_hash` in `/data/ceralive/config.json` it asks for a password.
+  Nothing has to be migrated either. Settings on devices in the field may
+  still hold a `password` member: the settings schema keeps accepting it,
   support bundles redact it, and setting a password clears it.
 - **A separate debug-image path exists and is out of scope for the
   production model above.** `CERALIVE_DEBUG_IMAGE=1` builds keep SSH

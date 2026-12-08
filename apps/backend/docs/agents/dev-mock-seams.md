@@ -434,14 +434,18 @@ NOT touch `resetSshPassword()` (still generates a fresh secret on explicit reset
 or `startStopSsh()`'s "generate when `ssh_pass` is undefined" branch. Contract:
 never throws (BOOT FAIL-SOFT); a clean no-op under `shouldUseMocks()`, when
 `ssh_pass` is undefined (nothing persisted yet), or when the OS already matches (the
-common same-slot boot). It NEVER generates a new password and NEVER calls
-`saveConfig()` — the credential is unchanged, only the OS shadow entry catches up.
-Effectful surface (`readShadow` / `applyPassword`) is injected via
-`SshPasswordSyncDeps` (mirrors `SshStatusDeps`) so `tests/ssh-password-sync.test.ts`
-drives it without a real `passwd`/`/etc/shadow`.
-The result is now boolean: true when the live hash already matches or the
-persisted password was reapplied and its hash re-read; false for no password,
-mocks, an invalid user, an unreadable hash or a failed apply. An unreadable hash
+common same-slot boot). It NEVER generates a new password. After a re-apply it
+calls `saveConfig()` once, so that the saved `ssh_pass_hash` is the entry this OS
+wrote; the password itself is unchanged.
+Effectful surface (`readShadow` / `applyPassword` / `persist`, plus
+`retryDelaysMs`, `sleep` and `afterLateSync` for the background tries) is injected
+via `SshPasswordSyncDeps` (mirrors `SshStatusDeps`) so
+`tests/ssh-password-sync.test.ts` drives it without a real `passwd`,
+`/etc/shadow`, settings file or timer.
+The result is boolean: true when the live hash already matches or the
+persisted password was reapplied and its hash re-read (also when the save after
+it failed and is owed); false for no password, mocks, an invalid user, `root`, an
+unreadable hash or a failed apply. An unreadable hash
 cannot match an absent cached hash and authorize a boot-time start.
 
 ### SSH password provisioning on first boot [EXISTS]
