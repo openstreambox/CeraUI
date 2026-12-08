@@ -1,15 +1,20 @@
 import type { Subprocess } from "bun";
+import { redactRetainedAddressParts } from "./address-part-redaction.ts";
 import type { EffectOwner } from "./effect-owner.ts";
 import { logger } from "./logger.ts";
 
 export class SpawnTimeoutError extends Error {
+	/** The argument list as it may be shown: a held address is without its access part. */
+	public readonly command: string;
 	constructor(
-		public readonly command: string,
+		command: string,
 		public readonly partialStdout = "",
 		public readonly partialStderr = "",
 	) {
-		super(`Spawn timed out: ${command}`);
+		const shown = redactRetainedAddressParts(command);
+		super(`Spawn timed out: ${shown}`);
 		this.name = "SpawnTimeoutError";
+		this.command = shown;
 	}
 }
 
@@ -206,7 +211,9 @@ export async function collectBoundedChild(
 		if (successfulBeforeTermination)
 			await bounded(drained, BOUNDED_SPAWN_DRAIN_MS);
 		if (opts.requireCompleteOutput && openStreams !== 0) {
-			throw new Error(`Incomplete subprocess output: ${command}`);
+			throw new Error(
+				`Incomplete subprocess output: ${redactRetainedAddressParts(command)}`,
+			);
 		}
 		return {
 			exitCode: outcome.kind === "exit" ? outcome.code : 0,

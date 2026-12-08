@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { redactRetainedAddressParts } from "./address-part-redaction.ts";
 import {
 	type BoundedSpawnOptions,
 	collectBoundedChild,
@@ -39,6 +40,8 @@ const isSensitiveArg = (arg: string) =>
  *    token, so the separate-token rule alone would log a live PIN verbatim.
  *  - `scheme://user:password@host` — URL credentials anywhere in a token.
  *
+ * The access part of a held update address is cut as well, wherever it stands.
+ *
  * Best-effort only — callers handling secrets should also prefer runWithStdin().
  */
 export function redactArgv(args: readonly string[]): string {
@@ -62,7 +65,7 @@ export function redactArgv(args: readonly string[]): string {
 			arg.replace(/([a-z][a-z0-9+.-]{0,20}:\/\/)[^/@\s]{1,256}@/gi, "$1***@"),
 		);
 	}
-	return out.join(" ");
+	return redactRetainedAddressParts(out.join(" "), "***");
 }
 
 /** Why a tool could not do its job, in a closed vocabulary the support

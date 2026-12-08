@@ -1,6 +1,11 @@
 import { isIPv6 } from "node:net";
 import type { LogBundleFailureReason } from "@ceraui/rpc/schemas";
 import {
+	addressPartMatcher,
+	cutAddressParts,
+	type HeldAddress,
+} from "../../helpers/address-part-redaction.ts";
+import {
 	BEARER_RE,
 	modemBearerDiagnosticSpan,
 } from "../../helpers/bearer-redaction.ts";
@@ -93,15 +98,36 @@ const MESSAGE_KEY_RULES: SecretTextRules = {
 	marker: (key) => (/passphrase/i.test(key) ? PASSPHRASE_MARKER : REDACTED),
 };
 
+/**
+ * A held value. With `host` it is the access part of an address: matched in
+ * every spelling, and whatever stands in its place behind that host is cut too
+ * (`address-part-redaction.ts`). An empty value with a host cuts by place only,
+ * and `placeMin` is the shortest part cut by its place.
+ */
+export interface HeldSecret {
+	readonly kind: string;
+	readonly value: string;
+	readonly host?: string;
+	readonly placeMin?: number;
+}
+
 export function buildRedactor(
-	secrets: readonly { readonly kind: string; readonly value: string }[],
+	secrets: readonly HeldSecret[],
 	bootIds?: ReadonlySet<string>,
 ): Redactor {
 	const literals = new Map<string, string>();
 	const unredacted = new Set<string>();
+	const addresses: Array<HeldAddress & { readonly marker: string }> = [];
 	let secretBytes = 0;
-	for (const { kind, value } of secrets) {
+	for (const { kind, value, host, placeMin } of secrets) {
 		if (!/^[a-z][a-z0-9_]{0,31}$/.test(kind)) throw new BundleReadError();
+		if (host !== undefined)
+			addresses.push({
+				host,
+				part: value,
+				marker: `[REDACTED:${kind}]`,
+				...(placeMin === undefined ? {} : { placeMin }),
+			});
 		if (value.length < MIN_REDACTED_LENGTH) {
 			if (value.length > 0) unredacted.add(kind);
 			continue;
@@ -149,16 +175,30 @@ export function buildRedactor(
 			id,
 			id.replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-"),
 		]);
+	const addressParts = addressPartMatcher(addresses);
+	const addressMarker = (address: number) =>
+		addresses[address]?.marker ?? REDACTED;
+	/** Access parts of held addresses on `value`, by value and by place. */
+	const addressSpans = (value: string) =>
+		addresses.length === 0
+			? []
+			: addressParts(value).map(({ start, end, address }) => ({
+					start,
+					end,
+					marker: addressMarker(address),
+				}));
 	// A lookahead visits each start so overlapping IDs reach the span merger.
 	/** Held matches on `value`, with their typed markers. */
-	const heldSpans = (value: string) =>
-		exact === null
+	const heldSpans = (value: string) => [
+		...(exact === null
 			? []
 			: [...value.matchAll(exact)].map((match) => ({
 					start: match.index,
 					end: match.index + match[0].length,
 					marker: literals.get(percentCase(match[0])) ?? REDACTED,
-				}));
+				}))),
+		...addressSpans(value),
+	];
 	/**
 	 * Secret-key value spans on the original `value`, each widened over any held
 	 * value that crosses its edge; the marker is the held secret's typed one when
@@ -212,9 +252,13 @@ export function buildRedactor(
 	return {
 		unredacted: [...unredacted].sort(),
 		structured(value: string | number | boolean | null) {
-			if (exact === null || value === null) return;
+			if (value === null) return;
+			const text = String(value);
+			if (addressSpans(text).length !== 0)
+				throw new BundleReadError("collision");
+			if (exact === null) return;
 			exact.lastIndex = 0;
-			if (exact.test(String(value))) throw new BundleReadError("collision");
+			if (exact.test(text)) throw new BundleReadError("collision");
 		},
 		keys(value: string) {
 			let text = "";
@@ -230,11 +274,17 @@ export function buildRedactor(
 			return { text: text + value.slice(position), redactions };
 		},
 		known(value: string) {
-			let redactions = 0;
+			// Access parts first, on the original text: a part cut by its plain
+			// form alone could leave an escaped rest of itself behind.
+			const cut =
+				addresses.length === 0
+					? { text: value, redactions: 0 }
+					: cutAddressParts(value, addressParts, addressMarker);
+			let redactions = cut.redactions;
 			let text =
 				exact === null
-					? value
-					: value.replace(exact, (match) => {
+					? cut.text
+					: cut.text.replace(exact, (match) => {
 							redactions++;
 							return literals.get(percentCase(match)) ?? "[REDACTED]";
 						});
@@ -263,6 +313,8 @@ export function buildRedactor(
 						known: true,
 					});
 			}
+			for (const span of addressSpans(value))
+				spans.push({ ...span, known: true });
 			const addresses: Array<{
 				readonly start: number;
 				readonly end: number;
@@ -435,9 +487,17 @@ export function buildRedactor(
 				position = span.end;
 				return part;
 			});
+			const masked = parts.join("") + value.slice(position);
+			// A marker can make what stands behind a held host long enough to be
+			// cut there. It is cut now, so the finished text has nothing left to
+			// cut and the check on it does not refuse a line with no secret in it.
+			const again =
+				merged.length === 0 || addressSpans(masked).length === 0
+					? { text: masked, redactions: 0 }
+					: cutAddressParts(masked, addressParts, addressMarker);
 			return {
-				text: parts.join("") + value.slice(position),
-				redactions: merged.length,
+				text: again.text,
+				redactions: merged.length + again.redactions,
 			};
 		},
 	};
