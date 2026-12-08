@@ -1142,6 +1142,7 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	["pairing: platform claim response failed validation"],
 	["pairing: platform claim returned a non-JSON body"],
 	["pairing: registered device pairing secret with platform"],
+	["passwd reported a failure for ", " but the account changed: ", ""],
 	["preview proxy: input-id identity resolution failed: ", ""],
 	[
 		"preview proxy: refusing a start whose node path was taken over by another device",
@@ -2236,6 +2237,9 @@ export const SUPPORT_ERROR_TEMPLATES: readonly (readonly string[])[] = [
 	["software-update transient service vanished after launch"],
 	["srt-live-transmit exited during startup"],
 	["srt-live-transmit process missing output streams"],
+	[
+		"ssh_user has the user id 0, and the password of such an account is never set",
+	],
 	["ssh_user is root, whose password is never set"],
 	["staged_receipt_invalid"],
 	["stat_failed"],
@@ -2251,6 +2255,7 @@ export const SUPPORT_ERROR_TEMPLATES: readonly (readonly string[])[] = [
 	["tailscaled ", ": ", " ", ""],
 	["tc_apply_failed"],
 	["terminal unit probe failed"],
+	["the account list could not be read, so no password is set for ssh_user"],
 	["the account's new entry could not be read"],
 	["the install's unit"],
 	["the mock BT mic seed is missing"],

@@ -278,13 +278,19 @@ Three more rules keep the three places on one password:
   then writes the previous pair, never the new password beside the previous
   entry. A new entry that cannot be read is a failed Reset: nothing is saved
   without it, and the previous password goes back as after a failed save.
-- **A refused `passwd` is not taken at its word.** The backend and the file
-  are left as they were, and the status is read again, so that an account
-  that changed all the same shows as "not set" (§4) instead of passing as
-  unchanged.
+- **A refused `passwd` is not taken at its word.** The account's entry is
+  read before and after it. If `passwd` reported a failure and the entry is
+  another one all the same, the previous password goes back as after a failed
+  save. If the entry is the same, or cannot be read, the backend and the file
+  are left as they were and the status is read again, so that an account that
+  changed shows as "not set" (§4) instead of passing as unchanged.
 - **`root` never gets a password.** Reset, first-start provisioning and the
-  start step refuse an `ssh_user` of `root` before `passwd` runs. The backend
-  runs as root, so nothing else would stop a settings file that names it.
+  start step refuse an `ssh_user` of `root` before `passwd` runs, and also an
+  account that `/etc/passwd` lists with the user id 0 under another name. An
+  `/etc/passwd` that cannot be read refuses as well, because the id is then
+  unknown. The backend runs as root, so nothing else would stop a settings
+  file that names such an account. Only `/etc/passwd` is read: an account
+  from another directory service is not looked up.
 
 **Security caveat, restated for this path specifically:** the reset RPC's
 response is the ONE moment the password is explicitly, deliberately shown to
@@ -431,6 +437,9 @@ there is nothing on the rootfs side for it to fall out of sync with.
   default password to anyone who found it. The running backend never opens
   this file (§1), so a first start is the same as before: without a
   `password_hash` in `/data/ceralive/config.json` it asks for a password.
+  An image may copy the packaged file to `/data/ceralive/config.json` when
+  no settings exist there yet. The settings then start as `{}`, which loads
+  like no settings at all and no longer carries the old member along.
   Nothing has to be migrated either. Settings on devices in the field may
   still hold a `password` member: the settings schema keeps accepting it,
   support bundles redact it, and setting a password clears it.

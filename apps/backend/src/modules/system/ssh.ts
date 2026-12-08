@@ -17,7 +17,7 @@
 
 /* SSH control */
 
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { randomBase64 } from "../../helpers/crypto.ts";
 import { execFileP } from "../../helpers/exec.ts";
 import { logger } from "../../helpers/logger.ts";
@@ -83,14 +83,54 @@ function resolveSshUser(): string {
 	return sshUser;
 }
 
+/** The device's local account list, one account per line. */
+type SshAccountListReader = () => string;
+
+const readSshAccountList: SshAccountListReader = () =>
+	readFileSync("/etc/passwd", "utf8");
+
 /**
- * The account whose password this module may set. `root` is never one: it has
- * no password login, and a settings file that names it must not give it one.
+ * Whether the local account list gives `user` the user id 0, under whatever
+ * name. A line for `user` whose id is not a plain number counts as one that
+ * does: nothing is known about it.
  */
-function resolveSshPasswordUser(): string {
+export function accountHasRootUserId(document: string, user: string): boolean {
+	for (const line of document.split("\n")) {
+		const [name, , uid] = line.split(":");
+		if (name !== user) continue;
+		if (uid === undefined || !/^[0-9]+$/.test(uid)) return true;
+		if (Number(uid) === 0) return true;
+	}
+	return false;
+}
+
+/**
+ * The account whose password this module may set. `root` is never one, under
+ * that name or as another account with the user id 0: it has no password
+ * login, and settings that name such an account must not give it one. An
+ * account list that cannot be read refuses too, since the id is then unknown.
+ * An account that the list does not hold is left to `passwd`, which refuses
+ * a name it does not know.
+ */
+function resolveSshPasswordUser(
+	readAccounts: SshAccountListReader = readSshAccountList,
+): string {
 	const sshUser = resolveSshUser();
 	if (sshUser === "root") {
 		throw new Error("ssh_user is root, whose password is never set");
+	}
+	let accounts: string;
+	try {
+		accounts = readAccounts();
+	} catch {
+		throw new Error(
+			"the account list could not be read, so no password is set for ssh_user",
+		);
+	}
+	if (accountHasRootUserId(accounts, sshUser)) {
+		throw new Error(
+			"ssh_user has the user id 0, and the password of such an account is never set",
+		);
 	}
 	return sshUser;
 }
@@ -576,6 +616,8 @@ export type SshPasswordProvisionDeps = {
 	readSavedPassword: () => Promise<string | undefined>;
 	/** Re-probe + broadcast the SSH status after the credential changed. */
 	refreshStatus: () => Promise<void>;
+	/** Read the local account list (`/etc/passwd`), for the user id check. */
+	readAccounts: SshAccountListReader;
 };
 
 const defaultSshPasswordProvisionDeps: SshPasswordProvisionDeps = {
@@ -599,6 +641,7 @@ const defaultSshPasswordProvisionDeps: SshPasswordProvisionDeps = {
 	refreshStatus: async () => {
 		await getSshStatus();
 	},
+	readAccounts: readSshAccountList,
 };
 
 const SSH_RESET_UNSETTLED_NOTIFICATION = "ssh_pass_reset_unsettled";
@@ -715,12 +758,31 @@ async function mintAndApplySshPassword(
 	const previous = { password: config.ssh_pass, hash: sshPasswordHash };
 	const password = randomBase64(24).replace(/[+/=]/g, "").substring(0, 20);
 
+	// The account's entry before `passwd` runs, to tell afterwards whether a
+	// `passwd` that reported a failure changed the account all the same.
+	const entryBefore = await probeSshUserHash(deps.readShadow, ssh_user);
+
 	try {
 		await deps.applyPassword(ssh_user, password);
 	} catch (err) {
-		// `passwd` reported a failure. Should the account have changed all the
-		// same, the status shows that its entry is no longer the saved one.
-		await refreshSshStatusQuietly(ssh_user, deps);
+		const entryAfter = await probeSshUserHash(deps.readShadow, ssh_user);
+		if (
+			previous.password &&
+			entryBefore !== undefined &&
+			entryAfter !== undefined &&
+			entryAfter !== entryBefore
+		) {
+			// `passwd` is not taken at its word: the account has another entry
+			// than before, so the previous password goes back like after a save
+			// that failed.
+			logger.error(
+				`passwd reported a failure for ${ssh_user} but the account changed: ${err}`,
+			);
+			await putBackSshPassword(ssh_user, previous, deps);
+		} else {
+			// Unchanged, or not to be told: the status says what can be read.
+			await refreshSshStatusQuietly(ssh_user, deps);
+		}
 		throw err;
 	}
 
@@ -766,7 +828,7 @@ export async function resetSshPassword(
 
 	try {
 		// Refused before anything is queued, with the 10 s notice below.
-		resolveSshPasswordUser();
+		resolveSshPasswordUser(deps.readAccounts);
 		const password = await queueSshPassword(() =>
 			mintAndApplySshPassword(ssh_user, {
 				...defaultSshPasswordProvisionDeps,
@@ -827,7 +889,7 @@ export async function ensureSshPasswordProvisioned(
 
 	let ssh_user: string;
 	try {
-		ssh_user = resolveSshPasswordUser();
+		ssh_user = resolveSshPasswordUser(deps.readAccounts);
 	} catch (err) {
 		logger.error(`Skipping SSH password provisioning: ${err}`);
 		return;
@@ -880,6 +942,8 @@ export type SshPasswordSyncDeps = {
 	sleep: (ms: number) => Promise<void>;
 	/** After a later try worked: what the start sequence did not do yet. */
 	afterLateSync: () => Promise<void>;
+	/** Read the local account list (`/etc/passwd`), for the user id check. */
+	readAccounts: SshAccountListReader;
 };
 
 /**
@@ -907,6 +971,7 @@ const defaultSshPasswordSyncDeps: SshPasswordSyncDeps = {
 	retryDelaysMs: [5_000, 15_000, 45_000],
 	sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 	afterLateSync: applyLateSshPasswordSync,
+	readAccounts: readSshAccountList,
 };
 
 /**
@@ -1031,7 +1096,6 @@ async function retrySshPasswordSync(
 	deps: SshPasswordSyncDeps,
 	first: SshPasswordSyncOutcome,
 ): Promise<void> {
-	let last = first;
 	let appliedAtStart = sshPasswordIsOnAccount(first);
 	try {
 		for (const delay of deps.retryDelaysMs) {
@@ -1039,7 +1103,6 @@ async function retrySshPasswordSync(
 			const outcome = await queueSshPassword(() =>
 				syncSshPasswordOnce(ssh_user, deps),
 			);
-			last = outcome;
 			if (outcome === "failed") {
 				raiseSshSyncError(ssh_user);
 				continue;
@@ -1056,7 +1119,9 @@ async function retrySshPasswordSync(
 			}
 			if (outcome === "ready" || outcome === "none") return;
 		}
-		if (last === "unsaved") {
+		// Asked of the state, not of the last try: a last try that could not read
+		// the account's entry learnt nothing about a save that is still owed.
+		if (sshEntrySaveOwed) {
 			notificationBroadcast(
 				SSH_SYNC_NOTIFICATION,
 				"error",
@@ -1105,7 +1170,7 @@ export async function ensureSshPasswordSynced(
 
 	let ssh_user: string;
 	try {
-		ssh_user = resolveSshPasswordUser();
+		ssh_user = resolveSshPasswordUser(deps.readAccounts);
 	} catch (err) {
 		logger.error(`Skipping SSH password sync: ${err}`);
 		return false;

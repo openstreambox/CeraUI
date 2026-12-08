@@ -25,6 +25,7 @@ import {
 	getSshPasswordHash,
 	getSshStatus,
 	resetMockSshState,
+	resetSshPassword,
 	resetSshPasswordStateForTest,
 	resetSshPersistenceRunner,
 	resetSshServiceRunner,
@@ -95,7 +96,10 @@ afterEach(() => {
 	restore("CERALIVE_DEVICE_TYPE", savedDeviceType);
 	setup.ssh_user = savedSshUser;
 	getConfig().ssh_pass = savedSshPass;
-	getConfig().ssh_persistent = savedSshPersistent;
+	// Taken away, not set to undefined: an own member with no value is another
+	// settings object than one that never had the choice.
+	if (savedSshPersistent === undefined) delete getConfig().ssh_persistent;
+	else getConfig().ssh_persistent = savedSshPersistent;
 	setSshPasswordHash(savedSshPasswordHash);
 	resetSshPasswordStateForTest();
 	resetSshPersistenceRunner();
@@ -237,6 +241,93 @@ describe("ensureSshPasswordSynced: the settings after a re-apply", () => {
 		expect(notificationExists(STANDING)).toBeUndefined();
 	});
 
+	test("(prod) a save that is still owed is said even when the last try learnt nothing", async () => {
+		enterProd();
+		setup.ssh_user = "produser";
+		getConfig().ssh_pass = "persisted-secret";
+		setSshPasswordHash("$y$made-up$stored");
+
+		let applies = 0;
+		let reads = 0;
+		const synced = await ensureSshPasswordSynced({
+			readShadow: () => {
+				reads++;
+				// Readable around the start step's `passwd`, not after it.
+				if (reads > 2) throw new Error("EIO: i/o error");
+				return shadowLine(
+					"produser",
+					applies > 0 ? "$y$made-up$reapplied" : "$y$made-up$slot",
+				);
+			},
+			applyPassword: async () => {
+				applies++;
+			},
+			persist: () => {
+				throw new Error("ENOSPC: no space left on device");
+			},
+			retryDelaysMs: [10, 20],
+			sleep: async () => {},
+			afterLateSync: async () => {},
+		});
+		await sshPasswordSyncRetryForTest();
+
+		expect(synced).toBe(true);
+		expect(applies).toBe(1);
+		expect(reads).toBe(4);
+		expect(notificationExists(STANDING)?.msg).toContain(
+			"Failed to save the settings",
+		);
+	});
+
+	test("(prod) a Reset that worked meanwhile is not followed by the error of the save before it", async () => {
+		enterProd();
+		setup.ssh_user = "produser";
+		getConfig().ssh_pass = "persisted-secret";
+		setSshPasswordHash("$y$made-up$stored");
+
+		let entry = "$y$made-up$slot";
+		let syncApplies = 0;
+		let resetDone = false;
+		const readShadow = () => shadowLine("produser", entry);
+		const synced = await ensureSshPasswordSynced({
+			readShadow,
+			applyPassword: async () => {
+				syncApplies++;
+				// Refused at the start step, set by the one later try.
+				if (syncApplies === 1) throw new Error("passwd exited with code 1");
+				entry = "$y$made-up$reapplied";
+			},
+			persist: () => {
+				throw new Error("ENOSPC: no space left on device");
+			},
+			retryDelaysMs: [10],
+			sleep: async () => {},
+			// The last thing the tries do, and during it a Reset works.
+			afterLateSync: async () => {
+				const password = await resetSshPassword(
+					{ data: { senderId: "fixture-sender" }, send: () => {} } as never,
+					{
+						readShadow,
+						applyPassword: async () => {
+							entry = "$y$made-up$reset";
+						},
+						persist: () => {},
+						refreshStatus: async () => {},
+						readAccounts: () => "",
+					},
+				);
+				resetDone = password !== undefined;
+			},
+		});
+		await sshPasswordSyncRetryForTest();
+
+		expect(synced).toBe(false);
+		expect(syncApplies).toBe(2);
+		expect(resetDone).toBe(true);
+		expect(getSshPasswordHash() === "$y$made-up$reset").toBe(true);
+		expect(notificationExists(STANDING)).toBeUndefined();
+	});
+
 	test("(prod) an entry that cannot be read back keeps the stored one and is tried again", async () => {
 		enterProd();
 		setup.ssh_user = "produser";
@@ -304,6 +395,30 @@ describe("ensureSshPasswordSynced: an account that must not get a password", () 
 				return "root:$y$made-up$slot:19000:0:99999:7:::\n";
 			},
 			applyPassword: captureApply(calls),
+		});
+
+		expect(synced).toBe(false);
+		expect(shadowReads).toBe(0);
+		expect(calls).toHaveLength(0);
+	});
+
+	test("(prod) an account with the user id 0 under another name is refused too", async () => {
+		enterProd();
+		setup.ssh_user = "produser";
+		getConfig().ssh_pass = "persisted-secret";
+		setSshPasswordHash("$y$made-up$stored");
+
+		const calls: Array<{ user: string; password: string }> = [];
+		let shadowReads = 0;
+		const synced = await ensureSshPasswordSynced({
+			...QUIET,
+			readShadow: () => {
+				shadowReads++;
+				return shadowLine("produser", "$y$made-up$slot");
+			},
+			applyPassword: captureApply(calls),
+			readAccounts: () =>
+				"root:x:0:0:root:/root:/bin/sh\nproduser:x:0:0::/root:/bin/sh\n",
 		});
 
 		expect(synced).toBe(false);
