@@ -21,10 +21,7 @@
 // StreamingBackend seam.
 
 import { AUDIO_SOURCE_AUTO, type StartFailureClass } from "@ceraui/rpc/schemas";
-import {
-	buildSrtlaSendArgs,
-	controlSocketPath,
-} from "@ceraui/srtla-send/sender";
+import { buildSrtlaSendArgs } from "@ceraui/srtla-send/sender";
 import type { RuntimeConfig } from "../../../helpers/config-schemas.ts";
 import { logger } from "../../../helpers/logger.ts";
 import { getConfig } from "../../config.ts";
@@ -34,11 +31,16 @@ import {
 	resetActiveEncodeLiveness,
 	resetActivePassthrough,
 } from "../active-passthrough.ts";
-import { pinLaunchedAudio } from "../armed-stream-marker.ts";
+import {
+	LAUNCHED_CAPTURE_KEYS,
+	pinLaunchedAudio,
+	pinLaunchedCapture,
+} from "../armed-stream-marker.ts";
 import {
 	type AudioIdentityEvidence,
 	asrcProbe,
 	audioIdentitySuccessor,
+	getAudioDevices,
 	isPseudoAudioSource,
 	liveAudioIdentityEvidence,
 	NO_AUDIO_ID,
@@ -51,18 +53,36 @@ import {
 import { getLastCapabilities } from "../capabilities.ts";
 import { SRTLA_LISTEN_PORT } from "../constants.ts";
 import {
+	observeSafely,
+	recordSenderIntent,
+	recordSenderStarted,
+	senderPaths,
+} from "../continuity-observer.ts";
+import type { Lifetime } from "../continuity-records.ts";
+
+import { deviceRegistry } from "../devices.ts";
+import {
 	embeddedAudioActive,
 	isEmbeddedAudioPipeline,
 } from "../embedded-audio.ts";
+import {
+	ensureHdmiAudioCard,
+	type HdmiAudioCardState,
+	isHdmiAudioCardKey,
+} from "../hdmi-audio-reprobe.ts";
+import {
+	isOnboardHdmiInput,
+	readHdmiVideoSignal,
+} from "../hdmi-audio-signal.ts";
 import { clearStreamProcessExit } from "../health.ts";
 import { createLaunchTransaction } from "../launch-transaction.ts";
-import {
-	srtlaStatsFile,
-	startLinkTelemetry,
-	stopLinkTelemetry,
-} from "../link-telemetry.ts";
+import { startLinkTelemetry, stopLinkTelemetry } from "../link-telemetry.ts";
 import type { Pipeline } from "../pipelines.ts";
 import { replayPreviewEncodeMode } from "../preview-encode-replay.ts";
+import {
+	recentRelaySession,
+	relaySessionKey,
+} from "../recent-relay-session.ts";
 import { getLastPublishedBond, runWithCurrentBond } from "../srtla.ts";
 import { resolvePinnedLaunchAudio, type StartAudio } from "../start-audio.ts";
 import {
@@ -82,6 +102,7 @@ interface StartStreamBackend {
 }
 
 export interface StartStreamDeps {
+	readonly recordSenderIntent: typeof recordSenderIntent;
 	readonly getStreamingBackend: () => StartStreamBackend;
 	readonly spawnStreamingLoop: typeof spawnStreamingLoop;
 	readonly startLinkTelemetry: typeof startLinkTelemetry;
@@ -90,6 +111,7 @@ export interface StartStreamDeps {
 }
 
 const defaultStartStreamDeps: StartStreamDeps = {
+	recordSenderIntent,
 	getStreamingBackend,
 	spawnStreamingLoop,
 	startLinkTelemetry,
@@ -109,11 +131,15 @@ export function setStartStreamDepsForTest(
 }
 
 export interface AudioProbeDeps {
+	hdmiVideoSignal?: () => Promise<boolean | undefined>;
+	ensureHdmiAudio?: (origin: "start") => Promise<HdmiAudioCardState>;
 	probe?: (asrc: string) => Promise<string>;
 	networkEmbeddedAudio?: boolean;
 }
 
 export const AUDIO_SOURCE_PROBE_FAILED = "audio_source_probe_failed";
+/** The `code` of an explicit HDMI audio pick the engine does not list. */
+export const HDMI_AUDIO_NOT_DETECTED = "hdmi_audio_not_detected";
 export const IP_LIST_READ_FAILED = "ip_list_read_failed";
 export const PREVIEW_ENCODE_REPLAY_FAILED = "preview_encode_replay_failed";
 
@@ -188,6 +214,33 @@ export async function startStream(
 	startAudio: StartAudio,
 ): Promise<StartStreamResult> {
 	assertStreamLaunchOwnership();
+	const configNow = (): RuntimeConfig => ({
+		...getConfig(),
+		...(configOverride && {
+			...configOverride,
+			composition: configOverride.composition,
+		}),
+		...startAudio.config,
+	});
+	// The capture this Start checks below is the one it launches.
+	const checked = configNow();
+	const selectedInput =
+		checked.selected_video_input ?? deviceRegistry.getActiveInput();
+	// The fixed receiver node cannot establish signal on a different input.
+	if (
+		pipeline.source === "hdmi" &&
+		(await isOnboardHdmiInput(selectedInput)) &&
+		(await (audioDeps.hdmiVideoSignal ?? readHdmiVideoSignal)()) === false
+	) {
+		throw new StreamStartFailure({
+			attemptId,
+			phase: "params",
+			class: "capture_source_unavailable",
+			captureCause: "no_signal",
+			retriable: false,
+		});
+	}
+
 	// The preview-encoder fence, and the reason it lives HERE. The engine fixes
 	// the preview encoder when it builds the main graph, so the operator's mode
 	// has to be in the engine's config BEFORE the `start` below — not racing it.
@@ -221,14 +274,44 @@ export async function startStream(
 		await refreshBluetoothAudioDevices();
 		assertStreamLaunchOwnership();
 	}
-	const config: RuntimeConfig = {
-		...saved,
-		...(configOverride && {
-			...configOverride,
-			composition: configOverride.composition,
-		}),
-		...startAudio.config,
-	};
+	// Only the bitrate is read after the awaits above: a change made live
+	// meanwhile is the one written below. A capture save made meanwhile counts
+	// for the next Start, as its signal check has not run.
+	const config: RuntimeConfig = { ...checked, max_br: configNow().max_br };
+	// A parked HDMI audio card is re-probed before Auto resolves or an explicit
+	// HDMI pick launches. Auto then binds it or starts video-only; an explicit
+	// pick never falls back to another input, it fails with its own reason.
+	// A pipeline that takes no capture audio (none, or the source's embedded
+	// track) never needs the card, so a retained HDMI pick cannot refuse it.
+	const capturesAudio =
+		pipeline.supportsAudio &&
+		!embeddedAudioActive(
+			pipeline.audio_kind,
+			audioDeps.networkEmbeddedAudio ??
+				getLastCapabilities()?.network_embedded_audio,
+		);
+	const hdmiAudioPick =
+		capturesAudio && isHdmiAudioCardKey(config.asrc, getAudioDevices());
+	if (
+		hdmiAudioPick ||
+		(capturesAudio &&
+			pipeline.source === "hdmi" &&
+			config.asrc === AUDIO_SOURCE_AUTO)
+	) {
+		const hdmiAudio = await (audioDeps.ensureHdmiAudio ?? ensureHdmiAudioCard)(
+			"start",
+		);
+		assertStreamLaunchOwnership();
+		if (hdmiAudioPick && hdmiAudio === "absent")
+			throw new StreamStartFailure(
+				typedStartFailure(
+					attemptId,
+					"params",
+					"audio_source_unavailable",
+					HDMI_AUDIO_NOT_DETECTED,
+				),
+			);
+	}
 	const launchConfig = resolveLaunchConfig(config);
 	const chosen = launchConfig.asrc;
 	const wasAuto = config.asrc === AUDIO_SOURCE_AUTO;
@@ -275,10 +358,9 @@ export async function startStream(
 			failureClass: "audio_source_unavailable",
 		};
 	}
-	const statsFile = srtlaStatsFile();
+	const { statsFile, controlSocket } = senderPaths();
 	// ADR-001 control socket: telemetry rides the JSON-RPC subscription when the
 	// sender advertises it, with --stats-file as the airtight fallback poll.
-	const controlSocket = controlSocketPath(SRTLA_LISTEN_PORT);
 	const admittedBond = getLastPublishedBond();
 	let ipsContent: string;
 	try {
@@ -300,6 +382,27 @@ export async function startStream(
 		defaultBindMapSpawnDeps(() => admittedBond),
 	);
 	assertStreamLaunchOwnership();
+	const senderArgs = [
+		...buildSrtlaSendArgs({
+			listenPort: SRTLA_LISTEN_PORT,
+			srtlaHost: srtlaAddr,
+			srtlaPort,
+			ipsFile: setup.ips_file,
+			statsFile,
+			controlSocket,
+			execPath: setup.srtla_path,
+		}),
+		...bindMapArgs,
+	];
+	let lifetime: Lifetime | null | undefined;
+	await observeSafely(async () => {
+		lifetime = await startStreamDeps.recordSenderIntent(
+			[srtlaSendExec, ...senderArgs],
+			{ statsFile, controlSocket },
+			setup.ips_file ?? "",
+		);
+	});
+	assertStreamLaunchOwnership();
 	const transaction = createLaunchTransaction(attemptId, {
 		warn: (message, meta) => logger.warn(message, meta),
 	});
@@ -307,18 +410,7 @@ export async function startStream(
 		const sender = runWithCurrentBond(admittedBond, () =>
 			startStreamDeps.spawnStreamingLoop(
 				{ command: srtlaSendExec, role: "srtla_send" },
-				[
-					...buildSrtlaSendArgs({
-						listenPort: SRTLA_LISTEN_PORT,
-						srtlaHost: srtlaAddr,
-						srtlaPort,
-						ipsFile: setup.ips_file,
-						statsFile,
-						controlSocket,
-						execPath: setup.srtla_path,
-					}),
-					...bindMapArgs,
-				],
+				senderArgs,
 				(err) => {
 					const resolved = resolveProcessError("srtla", err);
 					if (resolved) {
@@ -344,7 +436,17 @@ export async function startStream(
 			senderPid: sender.proc.pid,
 		});
 		transaction.register(() => startStreamDeps.stopLinkTelemetry());
+		await observeSafely(async () => {
+			if (lifetime) await recordSenderStarted(lifetime, sender.proc.pid);
+		});
+		assertStreamLaunchOwnership();
 
+		// Its commit records this capture, whatever is saved by then.
+		pinLaunchedCapture(
+			Object.fromEntries(
+				LAUNCHED_CAPTURE_KEYS.map((key) => [key, launchConfig[key]]),
+			),
+		);
 		// The request this launch sends. The bitrate is live: a change made while
 		// starting still applies.
 		const dispatched =
@@ -406,8 +508,32 @@ export async function startStream(
 		);
 	} catch (error) {
 		await transaction.rollback();
+		if (
+			error instanceof StreamStartFailure &&
+			error.liveness === "idle" &&
+			recentRelaySession.possiblyBusy(
+				relaySessionKey(srtlaAddr, srtlaPort, streamid),
+				error.failure.message,
+			)
+		) {
+			// The relay may still hold the session that just ended. The original
+			// engine code stays in the log; the wire code drives the busy retry.
+			logger.info("relay session possibly busy after a quick restart", {
+				attemptId,
+				originalCode: error.failure.code,
+			});
+			throw new StreamStartFailure(
+				{
+					...error.failure,
+					code: "relay_session_busy",
+					retriable: true,
+				},
+				"idle",
+			);
+		}
 		throw error;
 	}
 
+	recentRelaySession.valid(relaySessionKey(srtlaAddr, srtlaPort, streamid));
 	return { success: true };
 }

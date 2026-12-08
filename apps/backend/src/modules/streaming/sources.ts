@@ -71,6 +71,7 @@ import { broadcastConfig } from "../../rpc/config-broadcast.ts";
 import { getConfig, saveConfig } from "../config.ts";
 import { getNetworkIngestInfo } from "../network/network-ingest.ts";
 import { clearHdmiSignalErrorOnRecovery } from "../system/hdmi-signal-notification.ts";
+import { pinnedLaunchedCapture } from "./armed-stream-marker.ts";
 import type { EngineAudioDevice } from "./audio-naming.ts";
 import {
 	defaultFetchEngineDevices,
@@ -1095,7 +1096,9 @@ export function configuredSelectionAnchor(
  */
 export function noteStreamedSourceCommitted(): boolean {
 	const config = getConfig();
-	const configured = config.source;
+	// The source the Start dispatched, not one saved while it launched.
+	const launched = pinnedLaunchedCapture();
+	const configured = launched === undefined ? config.source : launched.source;
 	if (configured === undefined) return false;
 
 	const sources = getSourcesMessage().sources;
@@ -1106,7 +1109,9 @@ export function noteStreamedSourceCommitted(): boolean {
 		configured,
 		sources,
 		config.last_seen_devices,
-		configuredSelectionAnchor(configured),
+		launched === undefined
+			? configuredSelectionAnchor(configured)
+			: launched.source_stable_id,
 	);
 	const stableId = resolveSelectionAnchor(sourceId, sources);
 	if (
@@ -1616,10 +1621,16 @@ function commitEngineAudioDevices(
 		engineAudioChangeHandler(current);
 }
 
-/** The audio scanner needs a new producer answer without replacing the video view. */
-export async function refreshEngineAudioDevices(): Promise<void> {
+/**
+ * The audio scanner needs a new producer answer without replacing the video view.
+ * Resolves whether the engine answered, so a caller never reads a retained list
+ * as a fresh one.
+ */
+export async function refreshEngineAudioDevices(): Promise<boolean> {
 	const probe = await probeEngineDevices(defaultEngineDeviceCacheDeps);
-	if (probe !== undefined) commitEngineAudioDevices(probe, () => true);
+	if (probe === undefined) return false;
+	commitEngineAudioDevices(probe, () => true);
+	return true;
 }
 
 /**
@@ -2081,4 +2092,11 @@ async function runSignalRecheck(
 		probe.selectionToken,
 	);
 	broadcastSourcesIfChanged();
+	// A signal that arrives after the boot probe parked the HDMI audio card gets
+	// it re-probed here, so the meter shows HDMI audio before Start.
+	void import("./hdmi-audio-reprobe.ts")
+		.then(({ ensureHdmiAudioCard }) => ensureHdmiAudioCard("signal"))
+		.catch((err) =>
+			logger.debug("sources: hdmi audio re-probe check failed", { err }),
+		);
 }
