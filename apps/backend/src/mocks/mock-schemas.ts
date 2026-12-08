@@ -310,7 +310,7 @@ export const mockDeviceStatsSchema = z.object({
 	disk: z.object({
 		used: z.number().int().nonnegative(),
 		total: z.number().int().positive(),
-		type: z.enum(["SSD", "HDD", "eMMC", "unknown"]),
+		type: z.enum(["SSD", "HDD", "eMMC", "SD", "unknown"]),
 	}),
 	cpuLoad1: z.number().nonnegative(),
 	socTemp: z.number(),

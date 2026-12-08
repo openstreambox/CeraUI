@@ -136,7 +136,7 @@ import {
 } from "./disruptive-action-reservation.ts";
 import {
 	activeImageAptSource,
-	dpkgJournalPending,
+	dpkgInterrupted,
 	imageAptSourceArgs,
 	imageAptSourceInUse,
 	imageAptSourceMode,
@@ -249,6 +249,10 @@ let softwareUpdateRecoveryRetryTimer: ReturnType<typeof setTimeout> | undefined;
 const SOFTWARE_UPDATE_RECOVERY_RETRY_MS = 3_000;
 const APT_REFRESH_TIMEOUT_MS = 5 * oneMinute;
 const APT_DISCOVERY_TIMEOUT_MS = 2 * oneMinute;
+// One local `apt-cache policy` read of an offered package for the CeraLive
+// notice: a read that stalls this long is no proof, and Install waits on the
+// check, so it is kept short.
+const CERALIVE_POLICY_READ_TIMEOUT_MS = 15_000;
 // A backstop only: apt's own per-connection timeouts end a stalled fetch first.
 const APT_DOWNLOAD_TIMEOUT_MS = 60 * oneMinute;
 
@@ -826,6 +830,7 @@ async function getCapableUpdateSize(
 					keptBackNames(simulation.stdout),
 					result.withheld,
 				),
+				(argv) => runAptCommand(argv, CERALIVE_POLICY_READ_TIMEOUT_MS),
 			);
 		return null;
 	} catch (error) {
@@ -1175,6 +1180,7 @@ async function getSoftwareUpdateSize(
 				refresh,
 				(argv) => runAptCommand(argv, APT_DISCOVERY_TIMEOUT_MS),
 			),
+			(argv) => runAptCommand(argv, CERALIVE_POLICY_READ_TIMEOUT_MS),
 		);
 
 	return null;
@@ -1454,7 +1460,7 @@ let dpkgInterruptedLogged = false;
  * would refuse the transaction and the installed state is not settled.
  */
 function imageSourceDpkgInterrupted(): boolean {
-	if (activeImageAptSource() === undefined || !dpkgJournalPending()) {
+	if (activeImageAptSource() === undefined || !dpkgInterrupted()) {
 		dpkgInterruptedLogged = false;
 		return false;
 	}
@@ -1464,6 +1470,25 @@ function imageSourceDpkgInterrupted(): boolean {
 		);
 	dpkgInterruptedLogged = true;
 	return true;
+}
+
+/**
+ * A check refused over an unfinished dpkg run. The offer an earlier check found
+ * was planned against packages dpkg has since left half set up, so it goes:
+ * the check's failure shows in its place, and the next check that runs finds
+ * the offer again. Clients keep the last `available_updates` they were sent,
+ * so the cleared offer is sent too.
+ */
+function failCheckOverInterruptedDpkg(): void {
+	pendingPackageSuccess.assertEffectsAllowed();
+	const offered = availableUpdates !== null;
+	actionableAppPackages = [];
+	actionableAllPackages = [];
+	discoveredPackages = [];
+	availableUpdates = null;
+	availableIdentity = null;
+	failCurrentCheck("dpkg_interrupted");
+	if (offered) broadcastMsg("status", { available_updates: null });
 }
 
 // Any other image: every refresh counts as before.
@@ -1522,7 +1547,7 @@ export type SoftwareUpdateError =
 	| "discovery_failed"
 	| "captive_portal"
 	// An image with its own apt source: the refresh did not reach both suites,
-	// or dpkg's journal holds an unfinished run.
+	// or an earlier dpkg run was left unfinished.
 	| "refresh_failed"
 	| "dpkg_interrupted"
 	| true
@@ -1647,7 +1672,7 @@ function checkForSoftwareUpdates(
 				return;
 			}
 			if (imageSourceDpkgInterrupted()) {
-				failCurrentCheck("discovery_failed");
+				failCheckOverInterruptedDpkg();
 				deliver("dpkg_interrupted", aptGetUpdateFailures);
 				return;
 			}
@@ -1856,7 +1881,7 @@ export async function runUpdateDiscoveryAndReport(
 			return "discovery_failed";
 		}
 		if (imageSourceDpkgInterrupted()) {
-			failCurrentCheck("discovery_failed");
+			failCheckOverInterruptedDpkg();
 			return "dpkg_interrupted";
 		}
 		// Never discovery over cached lists on an image with its own source.
@@ -2055,6 +2080,24 @@ function runPeriodicSoftwareUpdateCheck(): void {
 		periodicCycleRunning = false;
 		scheduleNextSoftwareUpdateCheck(SKIP_RETRY_DELAY_MS);
 	}
+}
+
+/**
+ * Every gate a manual check passes, other than the stream reading idle, is
+ * open right now. A refused check was then refused by the stream's liveness
+ * alone. Refusal copy reads it; it admits nothing and has no side effects.
+ */
+export function manualCheckWaitsOnlyForStream(): boolean {
+	return (
+		aptUpdatesEnabled() &&
+		!pendingPackageSuccess.pending &&
+		!isSoftwareUpdateRecoveryInconclusive() &&
+		!isUpdating() &&
+		!aptGetUpdating &&
+		!aptDiscoveryRunning &&
+		!launchFence.draining() &&
+		!(imageAptSourceInUse() && !imageClockUsable())
+	);
 }
 
 export function triggerManualUpdateCheck(): boolean {
