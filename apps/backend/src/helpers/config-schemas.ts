@@ -69,11 +69,14 @@ import {
 	resolverDecidedBySchema,
 	SRTLA_MIN_LATENCY_MS,
 	sourcesVisibilitySchema,
+	srtKeyLengthSchema,
+	srtPassphraseSchema,
 	streamProfileIdSchema,
 	streamRecoveryPreferenceSchema,
 	wifiAdapterModeSchema,
 } from "@ceraui/rpc/schemas";
 import { z } from "zod";
+import { srtForwardConfigSchema } from "./forward-config-schema.ts";
 import { logger } from "./logger.ts";
 
 export type { DetectionMethod, RelayProtocol };
@@ -196,6 +199,9 @@ export const lastSeenDeviceSchema = z.object({
 export type LastSeenDevice = z.infer<typeof lastSeenDeviceSchema>;
 
 export const runtimeConfigSchema = z.object({
+	// Write-only; never add to configMessageSchema or applied replies.
+	srt_passphrase: srtPassphraseSchema.optional(),
+	srt_pbkeylen: srtKeyLengthSchema.optional(),
 	// Authentication
 	password: z.string().optional(),
 	password_hash: z.string().optional(),
@@ -328,7 +334,12 @@ export const runtimeConfigSchema = z.object({
 	// an in-session lost row is served by the uncapped in-memory session map, not
 	// this list. Additive-optional; defaults `[]` so old configs parse.
 	last_seen_devices: z.array(lastSeenDeviceSchema).optional(),
+	captive_portal_enabled: z.boolean().optional(),
 	autostart: z.boolean().optional(),
+	// Reconnect the stream on its own after every link was lost, for up to
+	// `auto_reconnect_max_s` (stream-reconnect.ts). Absent = on, 120 s.
+	auto_reconnect: z.boolean().optional(),
+	auto_reconnect_max_s: z.number().int().min(30).max(3600).optional(),
 
 	// Remote/cloud settings
 	remote_key: z.string().optional(),
@@ -358,6 +369,26 @@ export const runtimeConfigSchema = z.object({
 	// Per-add-on runtime state (id -> AddonState): device-local metadata only,
 	// never the sysext `.raw` payload bytes.
 	addons: AddonConfigSchema.optional(),
+
+	// Experimental coordinator admission. Absence preserves serialized config bytes.
+	two_radio_enabled: z.boolean().optional(),
+
+	// Coordinated Wi-Fi roaming. `observe` reads the radios and the sender and
+	// records what a coordinator would do; it changes nothing on the box. `off`
+	// (or absence, which preserves serialized config bytes) does no IO.
+	// `exclude`: permanent MACs of radios the observer leaves out.
+	wifi_roaming: z
+		.object({
+			level: z.enum(["off", "observe"]),
+			exclude: z
+				.array(
+					z
+						.string()
+						.regex(/^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$/, "a permanent MAC"),
+				)
+				.optional(),
+		})
+		.optional(),
 
 	// Operator enable/disable of the LAN RTMP/SRT network-ingest gateways (T6). A
 	// missing key (old config) defaults both protocols enabled via the inner
@@ -391,6 +422,12 @@ export const runtimeConfigSchema = z.object({
 	// same as `station`: nothing is reconciled at boot for an adapter with no
 	// preference, so an existing device keeps today's behaviour exactly.
 	wifi_modes: z.record(z.string(), wifiAdapterModeSchema).optional(),
+	// UUIDs of the device image's setup station profiles already accounted for.
+	// A setup join leaves a new one; seeing it on the setup radio is how a
+	// restarted CeraUI learns that the setup handed the radio over, so the setup
+	// join wins over a saved hotspot intent. ABSENT means no baseline yet: the
+	// first run records the profiles that exist and clears nothing.
+	wifi_setup_stations: z.array(z.string().min(1).max(128)).max(16).optional(),
 
 	// The operator's declared role per ETHERNET port, keyed by interface name.
 	// ABSENT means `uplink` — today's behaviour — so an untouched device is
@@ -404,14 +441,17 @@ export const runtimeConfigSchema = z.object({
 	// itself bound by `connection.interface-name` — so the two agree by
 	// construction rather than by a second lookup that could disagree.
 	eth_roles: z.record(z.string(), ethernetRoleSchema).optional(),
+	// Reserved before adding a Shared LAN profile, retained after uncertain NM
+	// replies so an explicit retry can inspect the same UUID rather than clone it.
+	eth_shared_profiles: z.record(z.string(), z.uuid()).optional(),
 
 	// Operator exclusions from the SRTLA bond, keyed by the canonical physical
 	// link id. Values can only be true: absence means included. A bare ifname is
 	// never accepted as a durable identity because the Huawei twins swap names.
 	bond_opt_out: z.record(z.string().min(1), z.literal(true)).optional(),
-	// SHA-256 of vendor:serial pairs observed on distinct USB parents.
+	// Bare legacy digests or versioned vendor-scoped digests for shared USB serials.
 	usb_serial_shared: z
-		.array(z.string().regex(/^[0-9a-f]{64}$/))
+		.array(z.string().regex(/^(?:v[12]:[0-9a-f]{4}:)?[0-9a-f]{64}$/))
 		.max(64)
 		.optional(),
 
@@ -427,6 +467,9 @@ export const runtimeConfigSchema = z.object({
 	// resolves to the D-Bus observer through `DEFAULT_MODEM_BACKEND`; an explicit
 	// `"mmcli"` retains the synchronously-ready legacy rollback path.
 	modem_backend: modemBackendSchema.optional(),
+	fm350_internal_calls: z
+		.record(z.string().min(1).max(4096), z.boolean())
+		.optional(),
 
 	// Opt-in read-only D-Bus observation BESIDE mmcli (Phase-B shadow mode).
 	// DEFAULT-ABSENT ON PURPOSE, NO default entry: absent and `false` are equally
@@ -585,11 +628,15 @@ export const setupConfigSchema = z.preprocess(
 	},
 	z.object({
 		hw: hardwareTypeSchema,
-		engine: legacyTolerantStreamingEngineSchema.optional(),
+		engine: z
+			.union([z.literal("none"), legacyTolerantStreamingEngineSchema])
+			.optional(),
 		// Cerastream control-socket / exec overrides.
 		cerastream_path: z.string().optional(),
 		cerastream_socket: z.string().optional(),
 
+		// Opt-in LAN SRT termination, independent of the encoding engine.
+		srt_forward: srtForwardConfigSchema.optional().catch(undefined),
 		srtla_path: z.string().optional(),
 		sound_device_dir: z.string().optional(),
 		usb_device_dir: z.string().optional(),
