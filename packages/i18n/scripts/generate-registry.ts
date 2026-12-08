@@ -29,10 +29,11 @@
  * is what makes synchronous bracket access work under a namespace-scoped loader.
  */
 
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { messageKeys, readMergedCatalog } from "./catalog-overlay.js";
 import { toSafeModuleId } from "./module-id.js";
 
 const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -87,15 +88,6 @@ export interface GenerateResult {
 	namespaces: string[];
 	lazyNamespaces: string[];
 	keyCount: number;
-}
-
-/** Every dotted key in the base catalog, sorted, `$schema` excluded. */
-function readCatalogKeys(): string[] {
-	const raw = readFileSync(join(PACKAGE_ROOT, "messages", "en.json"), "utf8");
-	const parsed = JSON.parse(raw) as Record<string, unknown>;
-	return Object.keys(parsed)
-		.filter((key) => key !== "$schema")
-		.sort();
 }
 
 /** A key's namespace is its FIRST dotted segment — the unit `ensureNamespace` loads. */
@@ -446,7 +438,7 @@ export function generateRegistry(
 ): GenerateResult {
 	const outDir = options.outDir ?? GENERATED_DIR;
 	const paraglideDir = options.paraglideDir ?? PARAGLIDE_DIR;
-	const keys = readCatalogKeys();
+	const keys = messageKeys(readMergedCatalog("en")).sort();
 	const byNamespace = new Map<string, string[]>();
 	for (const key of keys) {
 		const ns = namespaceOf(key);
