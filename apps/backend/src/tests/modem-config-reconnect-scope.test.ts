@@ -138,7 +138,10 @@ function spyDeps(
 		modes,
 		holdReads,
 		deps: {
-			writeConnection: async (uuid) => {
+			// The real writer awaits `beforeWrite` right before it dispatches the
+			// profile write, after its own lookups and records.
+			writeConnection: async (uuid, _config, _carrier, beforeWrite) => {
+				await beforeWrite?.();
 				written.push(uuid);
 				journal.push("write");
 				writeLanded = true;
@@ -335,7 +338,7 @@ describe("the save dials what it took down, and reports the dial", () => {
 
 	test("a write that failed dials nothing", async () => {
 		seedStatus("registered");
-		const spy = spyDeps("idle", {
+		const spy = spyDeps("blocked", {
 			...readNow("idle", true),
 			writeConnection: async () => false,
 		});
@@ -351,7 +354,7 @@ describe("a save on a registered modem whose profile is down dials it", () => {
 	beforeEach(seedModem);
 
 	test("a change is dialled with nothing taken down first", async () => {
-		const spy = spyDeps("idle", readNow("idle", true));
+		const spy = spyDeps("blocked", readNow("idle", true));
 
 		expect(
 			await applyModemConfig({ ...SAVED_MSG, apn: "other.apn" }, spy.deps),
@@ -360,7 +363,7 @@ describe("a save on a registered modem whose profile is down dials it", () => {
 	});
 
 	test("saving again unchanged is the retry", async () => {
-		const spy = spyDeps("idle", readNow("idle", true));
+		const spy = spyDeps("blocked", readNow("idle", true));
 
 		expect(await applyModemConfig(SAVED_MSG, spy.deps)).toEqual({
 			ok: true,
@@ -370,7 +373,7 @@ describe("a save on a registered modem whose profile is down dials it", () => {
 	});
 
 	test("the retry that fails says so again", async () => {
-		const spy = spyDeps("idle", {
+		const spy = spyDeps("blocked", {
 			...readNow("idle", true),
 			connect: async () => false,
 		});
@@ -436,7 +439,7 @@ describe("a save on a registered modem whose profile is down dials it", () => {
 
 	test("the profile is read after the network type is written, right before the dial", async () => {
 		const order: string[] = [];
-		const spy = spyDeps("idle", {
+		const spy = spyDeps("blocked", {
 			readActivation: async () => {
 				order.push("profile");
 				return "idle";
@@ -465,7 +468,7 @@ describe("a save on a registered modem whose profile is down dials it", () => {
 
 	test("a dial NetworkManager started while the modem was asked is watched, not replaced", async () => {
 		const states: ProfileActivation[] = ["idle", "changing"];
-		const spy = spyDeps("idle", {
+		const spy = spyDeps("blocked", {
 			readActivation: async () => states.shift() ?? "changing",
 			readRegistered: async () => true,
 		});
@@ -480,7 +483,7 @@ describe("a save on a registered modem whose profile is down dials it", () => {
 
 	test("a profile that came up while the modem was asked is reported without an Up", async () => {
 		const states: ProfileActivation[] = ["idle", "up"];
-		const spy = spyDeps("idle", {
+		const spy = spyDeps("blocked", {
 			readActivation: async () => states.shift() ?? "up",
 			readRegistered: async () => true,
 		});
@@ -494,7 +497,7 @@ describe("a save on a registered modem whose profile is down dials it", () => {
 
 	test("a profile that cannot be read after the modem was asked is not dialled", async () => {
 		const states: ProfileActivation[] = ["idle", "unknown"];
-		const spy = spyDeps("idle", {
+		const spy = spyDeps("blocked", {
 			readActivation: async () => states.shift() ?? "unknown",
 			readRegistered: async () => true,
 		});
@@ -518,7 +521,7 @@ describe("a save on a registered modem whose profile is down dials it", () => {
 	});
 
 	test("a modem that is not registered is not dialled", async () => {
-		const spy = spyDeps("idle", readNow("idle", false));
+		const spy = spyDeps("blocked", readNow("idle", false));
 
 		expect(
 			await applyModemConfig({ ...SAVED_MSG, apn: "other.apn" }, spy.deps),
@@ -527,7 +530,7 @@ describe("a save on a registered modem whose profile is down dials it", () => {
 	});
 
 	test("a registration that cannot be read dials nothing", async () => {
-		const spy = spyDeps("idle", readNow("idle", undefined));
+		const spy = spyDeps("blocked", readNow("idle", undefined));
 
 		expect(await applyModemConfig(SAVED_MSG, spy.deps)).toEqual({
 			ok: true,
@@ -562,7 +565,7 @@ describe("the dial is decided on what is read now, never on the status row", () 
 		// The connection dropped after the last poll: the row is up to half a
 		// minute behind, the profile is idle and the modem is registered.
 		seedStatus("connected");
-		const spy = spyDeps("idle", readNow("idle", true));
+		const spy = spyDeps("blocked", readNow("idle", true));
 
 		expect(await applyModemConfig(SAVED_MSG, spy.deps)).toEqual({
 			ok: true,
@@ -587,7 +590,7 @@ describe("the dial is decided on what is read now, never on the status row", () 
 
 	test("a row that still shows the modem registered does not dial one that lost its registration", async () => {
 		seedStatus("registered");
-		const spy = spyDeps("idle", readNow("idle", false));
+		const spy = spyDeps("blocked", readNow("idle", false));
 
 		expect(await applyModemConfig(SAVED_MSG, spy.deps)).toEqual({
 			ok: true,
@@ -598,7 +601,7 @@ describe("the dial is decided on what is read now, never on the status row", () 
 
 	test("a row that shows the modem searching does not skip the dial of one that has registered", async () => {
 		seedStatus("searching");
-		const spy = spyDeps("idle", readNow("idle", true));
+		const spy = spyDeps("blocked", readNow("idle", true));
 
 		expect(await applyModemConfig(SAVED_MSG, spy.deps)).toEqual({
 			ok: true,
@@ -608,7 +611,7 @@ describe("the dial is decided on what is read now, never on the status row", () 
 	});
 
 	test("a modem with no row yet is decided the same way", async () => {
-		const spy = spyDeps("idle", readNow("idle", true));
+		const spy = spyDeps("blocked", readNow("idle", true));
 
 		expect(await applyModemConfig(SAVED_MSG, spy.deps)).toEqual({
 			ok: true,
@@ -644,6 +647,48 @@ describe("the take-down is decided from the profile as it was before the write",
 		).toEqual({ ok: true, reconnected: false, disconnected: true });
 		expect(spy.disconnected).toEqual([]);
 		expect(spy.dialled).toEqual([]);
+	});
+
+	test("a dial that starts while the writer prepares is taken down and dialled again", async () => {
+		// NetworkManager dials the idle profile from its OLD values while the
+		// writer still reads and records ahead of the write. That dial does not
+		// carry the change, so it must read as held, be taken down and be
+		// dialled again with the new values.
+		let dialling = false;
+		const spy = spyDeps("idle", {
+			writeConnection: async (_uuid, _config, _carrier, beforeWrite) => {
+				dialling = true;
+				await beforeWrite?.();
+				return true;
+			},
+			readConnectionHold: async () => (dialling ? "held" : "idle"),
+		});
+
+		expect(
+			await applyModemConfig({ ...SAVED_MSG, apn: "other.apn" }, spy.deps),
+		).toEqual({ ok: true, reconnected: true });
+		expect(spy.journal).toEqual(["down", "up"]);
+	});
+
+	test("a writer that does not call back leaves the hold to a read after the write", async () => {
+		let wrote = false;
+		const reads: string[] = [];
+		const spy = spyDeps("idle", {
+			writeConnection: async () => {
+				wrote = true;
+				return true;
+			},
+			readConnectionHold: async () => {
+				reads.push(wrote ? "after-write" : "before-write");
+				return "held";
+			},
+		});
+
+		expect(
+			await applyModemConfig({ ...SAVED_MSG, apn: "other.apn" }, spy.deps),
+		).toEqual({ ok: true, reconnected: true });
+		expect(reads).toEqual(["after-write"]);
+		expect(spy.journal).toEqual(["down", "up"]);
 	});
 
 	test("a profile held before the write is taken down after it and dialled once", async () => {
@@ -699,6 +744,19 @@ describe("the take-down is decided from the profile as it was before the write",
 		).toEqual({ ok: true, reconnected: true });
 		expect(spy.journal).toEqual(["write", "down", "mode", "up"]);
 		expect(spy.holdReads).toEqual(["after-write"]);
+	});
+
+	test("a blocked profile is not taken down for a network type change: mode, then the save's dial", async () => {
+		const spy = spyDeps("blocked", readNow("idle", true));
+		const modem = getModems()[2];
+		if (modem) modem.network_type.active = "3g";
+
+		expect(
+			await applyModemConfig({ ...SAVED_MSG, apn: "other.apn" }, spy.deps),
+		).toEqual({ ok: true, reconnected: true });
+		expect(spy.journal).toEqual(["write", "mode", "up"]);
+		expect(spy.holdReads).toEqual(["after-write"]);
+		expect(spy.disconnected).toEqual([]);
 	});
 });
 
