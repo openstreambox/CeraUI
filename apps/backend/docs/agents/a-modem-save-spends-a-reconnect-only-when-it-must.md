@@ -51,6 +51,18 @@ fields forced it.
   about.
 - **The hold is only read once a change is established**, so an untouched save
   costs no nmcli spawn either.
+- **The hold is read BEFORE the profile write.** NetworkManager checks
+  autoconnect again on every profile update, so a profile that is idle and
+  free to autoconnect is dialled from the new values the moment they are
+  written; read after the write, that dial looks held and the save would take
+  down the activation that applies its change. The writer reads it through
+  `beforeWrite` right before it dispatches `nmcli con modify`, after its own
+  profile lookup and carrier-intent record, so a dial that starts from the old
+  values while those run still reads held. A writer that never calls back
+  leaves it to a read after the write.
+- **A save that also changes the network type reads the hold after the
+  write**, so a dial NetworkManager started from the write is taken down
+  before the mode command; a profile blocked from autoconnect stays untouched.
 - **The profile WRITE stays unconditional.** Todo 50's ranking can re-point a
   save at a different duplicate, so skipping it would leave the operator's
   values on a profile NetworkManager is not using. Only the tear-down is gated.

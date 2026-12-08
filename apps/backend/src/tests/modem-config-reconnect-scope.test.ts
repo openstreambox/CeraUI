@@ -77,32 +77,64 @@ type Spy = {
 	readonly disconnected: string[];
 	readonly written: string[];
 	readonly modes: string[];
+	/** When the hold was read, relative to the profile write. */
+	readonly holdReads: Array<"before-write" | "after-write">;
+	/** The write, the take-down and the mode command in the order they ran. */
+	readonly order: string[];
 };
 
+/**
+ * The profile as it is before the save writes it.
+ *
+ * NetworkManager checks autoconnect again on every profile update, so the
+ * write itself starts a dial on a profile that is idle and free to
+ * autoconnect: `idle` therefore reads `held` once the write has landed. A
+ * profile somebody took down by hand stays blocked across the update and
+ * stays idle: that is `blocked`.
+ */
+type ProfileBeforeSave = ModemConnectionHold | "blocked";
+
 function spyDeps(
-	hold: ModemConnectionHold,
+	profile: ProfileBeforeSave,
 	overrides: Partial<ModemApplyDeps> = {},
 ): Spy {
 	const disconnected: string[] = [];
 	const written: string[] = [];
 	const modes: string[] = [];
+	const holdReads: Array<"before-write" | "after-write"> = [];
+	const order: string[] = [];
+	let writeLanded = false;
 	return {
 		disconnected,
 		written,
 		modes,
+		holdReads,
+		order,
 		deps: {
-			writeConnection: async (uuid) => {
+			// The real writer awaits `beforeWrite` right before it dispatches the
+			// profile write, after its own lookups and records.
+			writeConnection: async (uuid, _config, _carrier, beforeWrite) => {
+				await beforeWrite?.();
 				written.push(uuid);
+				order.push("write");
+				writeLanded = true;
 				return true;
 			},
-			readConnectionHold: async () => hold,
+			readConnectionHold: async () => {
+				holdReads.push(writeLanded ? "after-write" : "before-write");
+				if (profile === "blocked") return "idle";
+				if (profile === "idle") return writeLanded ? "held" : "idle";
+				return profile;
+			},
 			enforceAcrossProfiles: async () => 0,
 			disconnect: async (uuid) => {
 				disconnected.push(uuid);
+				order.push("down");
 				return true;
 			},
 			setNetworkTypes: async (id, allowed, preferred) => {
 				modes.push(`${id}:${allowed}:${preferred}`);
+				order.push("mode");
 				return true;
 			},
 			autoconfigSupported: () => true,
@@ -194,6 +226,130 @@ describe("the save spends a reconnect only on a real change", () => {
 
 		await applyModemConfig(SAVED_MSG, spy.deps);
 		expect(asked).toBe(0);
+	});
+});
+
+describe("the take-down is decided from the profile as it was before the write", () => {
+	beforeEach(seedModem);
+
+	test("the dial NetworkManager starts on the written profile is not taken down", async () => {
+		// Idle before the write and free to autoconnect: NetworkManager dials it
+		// from the new values the moment they are written. That dial already
+		// applies the change, so there is nothing to take down for it.
+		const spy = spyDeps("idle");
+
+		expect(
+			await applyModemConfig({ ...SAVED_MSG, apn: "other.apn" }, spy.deps),
+		).toEqual({ ok: true, reconnected: false });
+		expect(spy.disconnected).toEqual([]);
+		expect(spy.holdReads).toEqual(["before-write"]);
+	});
+
+	test("a dial that starts while the writer prepares is taken down after the write", async () => {
+		// NetworkManager dials the idle profile from its OLD values while the
+		// writer still reads and records ahead of the write. That dial does not
+		// carry the change, so it must read as held and be taken down.
+		let dialling = false;
+		const spy = spyDeps("idle", {
+			writeConnection: async (_uuid, _config, _carrier, beforeWrite) => {
+				dialling = true;
+				await beforeWrite?.();
+				return true;
+			},
+			readConnectionHold: async () => (dialling ? "held" : "idle"),
+		});
+
+		expect(
+			await applyModemConfig({ ...SAVED_MSG, apn: "other.apn" }, spy.deps),
+		).toEqual({ ok: true, reconnected: true });
+		expect(spy.disconnected).toEqual(["11ab26e2"]);
+	});
+
+	test("a writer that does not call back leaves the hold to a read after the write", async () => {
+		let wrote = false;
+		const reads: string[] = [];
+		const spy = spyDeps("idle", {
+			writeConnection: async () => {
+				wrote = true;
+				return true;
+			},
+			readConnectionHold: async () => {
+				reads.push(wrote ? "after-write" : "before-write");
+				return "held";
+			},
+		});
+
+		expect(
+			await applyModemConfig({ ...SAVED_MSG, apn: "other.apn" }, spy.deps),
+		).toEqual({ ok: true, reconnected: true });
+		expect(reads).toEqual(["after-write"]);
+		expect(spy.disconnected).toEqual(["11ab26e2"]);
+	});
+
+	test("a profile held before the write is taken down after it", async () => {
+		const spy = spyDeps("held");
+
+		expect(
+			await applyModemConfig({ ...SAVED_MSG, apn: "other.apn" }, spy.deps),
+		).toEqual({ ok: true, reconnected: true });
+		expect(spy.order).toEqual(["write", "down"]);
+		expect(spy.holdReads).toEqual(["before-write"]);
+	});
+
+	test("a blocked profile is left alone as well", async () => {
+		const spy = spyDeps("blocked");
+
+		expect(
+			await applyModemConfig({ ...SAVED_MSG, apn: "other.apn" }, spy.deps),
+		).toEqual({ ok: true, reconnected: false });
+		expect(spy.disconnected).toEqual([]);
+		expect(spy.holdReads).toEqual(["before-write"]);
+	});
+
+	test("a hold that cannot be read before the write still reconnects", async () => {
+		const spy = spyDeps("unknown");
+
+		expect(
+			await applyModemConfig({ ...SAVED_MSG, apn: "other.apn" }, spy.deps),
+		).toEqual({ ok: true, reconnected: true });
+		expect(spy.order).toEqual(["write", "down"]);
+		expect(spy.holdReads).toEqual(["before-write"]);
+	});
+
+	test("a write that failed takes nothing down, whatever the hold read", async () => {
+		const spy = spyDeps("held", { writeConnection: async () => false });
+
+		expect(
+			await applyModemConfig({ ...SAVED_MSG, apn: "other.apn" }, spy.deps),
+		).toEqual({ ok: false, reason: "write_failed" });
+		expect(spy.disconnected).toEqual([]);
+	});
+
+	test("a save that also changes the network type has the profile down before the mode command", async () => {
+		// The mode command must not land in the middle of a dial, so here the
+		// hold is read once the write has landed and a dial NetworkManager
+		// started from it is taken down first.
+		const spy = spyDeps("idle");
+		const modem = getModems()[2];
+		if (modem) modem.network_type.active = "3g";
+
+		expect(
+			await applyModemConfig({ ...SAVED_MSG, apn: "other.apn" }, spy.deps),
+		).toEqual({ ok: true, reconnected: true });
+		expect(spy.order).toEqual(["write", "down", "mode"]);
+		expect(spy.holdReads).toEqual(["after-write"]);
+	});
+
+	test("a blocked profile is not taken down for a network type change either", async () => {
+		const spy = spyDeps("blocked");
+		const modem = getModems()[2];
+		if (modem) modem.network_type.active = "3g";
+
+		expect(
+			await applyModemConfig({ ...SAVED_MSG, apn: "other.apn" }, spy.deps),
+		).toEqual({ ok: true, reconnected: false });
+		expect(spy.order).toEqual(["write", "mode"]);
+		expect(spy.holdReads).toEqual(["after-write"]);
 	});
 });
 
