@@ -28,12 +28,15 @@ import {
 
 import { updateMaxBitrate } from "$lib/components/streaming/StreamingUtils";
 import { buildEncoderSetConfig } from "$lib/streaming/encoderConfig";
+import { pipelinesFromSources } from "$lib/streaming/sources-view-model";
 import {
 	reactiveConfig,
 	reactiveSources,
 } from "../../tests/fixtures/reactive-subscriptions.svelte";
 import type { EncoderConfig } from "./EncoderDialog.svelte";
 import EncoderDialog from "./EncoderDialog.svelte";
+
+const live = vi.hoisted(() => ({ streaming: false }));
 
 vi.mock("$lib/rpc/subscriptions.svelte", async () => {
 	const { reactiveConfig, reactiveSources } = await import(
@@ -55,7 +58,7 @@ vi.mock("$lib/rpc/subscriptions.svelte", async () => {
 			sources: [],
 		}),
 		getDevices: () => undefined,
-		getIsStreaming: () => false,
+		getIsStreaming: () => live.streaming,
 		getConfig: () => reactiveConfig.value,
 		getSources: () => reactiveSources.value,
 	};
@@ -199,6 +202,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	live.streaming = false;
 	vi.unstubAllGlobals();
 	document.body.innerHTML = "";
 });
@@ -272,5 +276,509 @@ describe("EncoderDialog — Save sends exactly what the operator changed", () =>
 		) as HTMLElement;
 		await fireEvent.click(overlay);
 		expect(await saveRequest(onSave)).toEqual({ bitrate_overlay: true });
+	});
+});
+
+// An HDMI receiver locked to 1080p59.94, as an RK3588 HDMI-RX input reports it.
+const HDMI_RX: CaptureStreamSource = {
+	id: "/dev/video0",
+	origin: "capture",
+	pipelineId: "hdmi",
+	kind: "hdmi",
+	displayName: "HDMI input",
+	devicePath: "/dev/video0",
+	modes: [{ width: 1920, height: 1080, framerates: [59.94] }],
+	supportsAudio: true,
+	supportsResolutionOverride: true,
+	supportsFramerateOverride: true,
+	defaultResolution: "1080p",
+	defaultFramerate: 30,
+	audioKind: "selectable",
+	available: true,
+};
+
+const HDMI_SAVED = {
+	source: "/dev/video0",
+	pipeline: "hdmi",
+	max_br: 12000,
+	bitrate_overlay: true,
+	balancer: "fixed",
+};
+
+/** The request LiveView sends, gated on the pipeline it derives from sources. */
+async function liveViewRequest(onSave: ReturnType<typeof vi.fn>) {
+	await fireEvent.click(saveButton());
+	expect(onSave).toHaveBeenCalledTimes(1);
+	const pipeline = pipelinesFromSources(reactiveSources.value)?.["hdmi"];
+	return buildEncoderSetConfig(
+		onSave.mock.calls[0][0] as EncoderConfig,
+		pipeline,
+	);
+}
+
+describe("EncoderDialog — an axis with nothing stored is written on Save", () => {
+	beforeEach(() => {
+		reactiveSources.value = {
+			hardware: "rk3588",
+			sources: [HDMI_RX],
+		} as SourcesMessage;
+	});
+
+	it("saves the resolution the dialog shows when config has none", async () => {
+		reactiveConfig.value = { ...HDMI_SAVED, framerate: 59.94 } as never;
+		const onSave = mount();
+		const trigger = document.body.querySelector(
+			"#encoder-resolution",
+		) as HTMLElement;
+		expect(trigger.textContent).toContain("1080p");
+
+		expect(await liveViewRequest(onSave)).toEqual({
+			resolution: "1080p",
+			unset_only: ["resolution"],
+			encode_seen: {
+				source: "/dev/video0",
+				resolution: null,
+				framerate: 59.94,
+			},
+		});
+	});
+
+	it("saves both axes the dialog shows when config has neither", async () => {
+		reactiveConfig.value = { ...HDMI_SAVED } as never;
+		const onSave = mount();
+		const shownRate =
+			document.body.querySelector("#encoder-framerate")?.textContent;
+		const request = await liveViewRequest(onSave);
+		expect(request).toEqual({
+			resolution: "1080p",
+			framerate: expect.any(Number),
+			unset_only: ["resolution", "framerate"],
+			encode_seen: { source: "/dev/video0", resolution: null, framerate: null },
+		});
+		expect(shownRate).toContain(String(request.framerate));
+	});
+
+	it("still sends nothing once both axes are stored", async () => {
+		reactiveConfig.value = {
+			...HDMI_SAVED,
+			resolution: "1080p",
+			framerate: 59.94,
+		} as never;
+		const onSave = mount();
+		expect(await liveViewRequest(onSave)).toEqual({});
+	});
+
+	it("never writes a resolution for a source that cannot take one", async () => {
+		reactiveSources.value = {
+			hardware: "rk3588",
+			sources: [
+				{
+					...HDMI_RX,
+					supportsResolutionOverride: false,
+					supportsFramerateOverride: false,
+				},
+			],
+		} as SourcesMessage;
+		reactiveConfig.value = { ...HDMI_SAVED } as never;
+		const onSave = mount();
+		expect(await liveViewRequest(onSave)).toEqual({});
+	});
+
+	it("badges the unsaved resolution while live, and saves it for the next start", async () => {
+		live.streaming = true;
+		reactiveConfig.value = { ...HDMI_SAVED, framerate: 59.94 } as never;
+		const onSave = mount();
+		expect(
+			document.body.querySelector(
+				'[data-testid="resolution-applies-next-start"]',
+			),
+		).not.toBeNull();
+		expect(await liveViewRequest(onSave)).toEqual({
+			resolution: "1080p",
+			unset_only: ["resolution"],
+			encode_seen: {
+				source: "/dev/video0",
+				resolution: null,
+				framerate: 59.94,
+			},
+		});
+	});
+
+	it("shows no badge while live for a source that cannot take an override", async () => {
+		live.streaming = true;
+		reactiveSources.value = {
+			hardware: "rk3588",
+			sources: [
+				{
+					...HDMI_RX,
+					supportsResolutionOverride: false,
+					supportsFramerateOverride: false,
+				},
+			],
+		} as SourcesMessage;
+		reactiveConfig.value = { ...HDMI_SAVED } as never;
+		const onSave = mount();
+		for (const testid of [
+			"resolution-applies-next-start",
+			"framerate-applies-next-start",
+			"encoder-apply-choice",
+		]) {
+			expect(
+				document.body.querySelector(`[data-testid="${testid}"]`),
+			).toBeNull();
+		}
+		expect(await liveViewRequest(onSave)).toEqual({});
+	});
+
+	it("keeps writing the resolution after a refused save left it on the draft", async () => {
+		// LiveView keeps the draft of a save the device refused; the device still
+		// stores no resolution, so the next untouched Save must try again.
+		reactiveConfig.value = { ...HDMI_SAVED, framerate: 59.94 } as never;
+		const onSave = mount({
+			config: { ...FIRST_OPEN_DRAFT, resolution: "1080p" },
+		});
+		expect(await liveViewRequest(onSave)).toEqual({
+			resolution: "1080p",
+			unset_only: ["resolution"],
+			encode_seen: {
+				source: "/dev/video0",
+				resolution: null,
+				framerate: 59.94,
+			},
+		});
+	});
+
+	it("does not overwrite a resolution another session stores while open", async () => {
+		reactiveSources.value = {
+			hardware: "rk3588",
+			sources: [
+				{
+					...HDMI_RX,
+					modes: [
+						{ width: 1920, height: 1080, framerates: [59.94] },
+						{ width: 1280, height: 720, framerates: [59.94] },
+					],
+				},
+			],
+		} as SourcesMessage;
+		reactiveConfig.value = { ...HDMI_SAVED, framerate: 59.94 } as never;
+		const onSave = mount();
+		reactiveConfig.value = {
+			...HDMI_SAVED,
+			framerate: 59.94,
+			resolution: "720p",
+		} as never;
+		flushSync();
+		expect(await liveViewRequest(onSave)).toEqual({});
+	});
+
+	it("writes the resolution after a source switch to a device with none stored", async () => {
+		reactiveSources.value = {
+			hardware: "rk3588",
+			sources: [CAMERA, HDMI_RX],
+		} as SourcesMessage;
+		reactiveConfig.value = { ...SAVED } as never;
+		const onSave = mount();
+		reactiveConfig.value = { ...HDMI_SAVED, framerate: 59.94 } as never;
+		flushSync();
+		expect(q("encoder-source-changed-note")).not.toBeNull();
+		expect(await liveViewRequest(onSave)).toEqual({
+			resolution: "1080p",
+			unset_only: ["resolution"],
+			encode_seen: {
+				source: "/dev/video0",
+				resolution: null,
+				framerate: 59.94,
+			},
+		});
+	});
+
+	it("offers no apply-now choice for a fill-in alone and saves it for the next start", async () => {
+		live.streaming = true;
+		reactiveConfig.value = { ...HDMI_SAVED, framerate: 59.94 } as never;
+		const onSave = mount();
+		expect(
+			document.body.querySelector('[data-testid="encoder-apply-choice"]'),
+		).toBeNull();
+		expect(await liveViewRequest(onSave)).toEqual({
+			resolution: "1080p",
+			unset_only: ["resolution"],
+			encode_seen: {
+				source: "/dev/video0",
+				resolution: null,
+				framerate: 59.94,
+			},
+		});
+	});
+
+	async function pickResolution(label: RegExp) {
+		const trigger = document.body.querySelector(
+			"#encoder-resolution",
+		) as HTMLElement;
+		await fireEvent.keyDown(trigger, { key: "ArrowDown" });
+		const option = await screen.findByRole("option", { name: label });
+		await fireEvent.pointerUp(option);
+		await fireEvent.click(option);
+		flushSync();
+	}
+
+	it("sends apply now only when chosen, and a Cancel drops the choice", async () => {
+		live.streaming = true;
+		reactiveConfig.value = {
+			...HDMI_SAVED,
+			resolution: "1080p",
+			framerate: 59.94,
+		} as never;
+		const onSave = vi.fn();
+		const view = render(EncoderDialog, {
+			props: { open: true, config: { ...FIRST_OPEN_DRAFT }, onSave },
+		});
+		flushSync();
+		await pickResolution(/720p/);
+		await fireEvent.click(q("encoder-apply-now"));
+		await view.rerender({ open: false });
+		flushSync();
+		await view.rerender({ open: true });
+		flushSync();
+		await pickResolution(/720p/);
+		expect((q("encoder-apply-next-start") as HTMLInputElement).checked).toBe(
+			true,
+		);
+		await fireEvent.click(q("encoder-apply-now"));
+		expect(await liveViewRequest(onSave)).toEqual({
+			resolution: "720p",
+			apply_now: true,
+		});
+	});
+
+	it("leaves a fill-in for a later save when the operator applies an edit now", async () => {
+		live.streaming = true;
+		reactiveConfig.value = { ...HDMI_SAVED, resolution: "1080p" } as never;
+		const onSave = mount();
+		await pickResolution(/720p/);
+		await fireEvent.click(q("encoder-apply-now"));
+		expect(await liveViewRequest(onSave)).toEqual({
+			resolution: "720p",
+			apply_now: true,
+		});
+	});
+
+	it("shows no badge or timing choice while live before sources arrive", () => {
+		live.streaming = true;
+		reactiveSources.value = { hardware: "rk3588", sources: [] } as never;
+		reactiveConfig.value = { ...HDMI_SAVED, framerate: 59.94 } as never;
+		mount();
+		expect(
+			document.body.querySelector(
+				'[data-testid="resolution-applies-next-start"]',
+			),
+		).toBeNull();
+		expect(
+			document.body.querySelector('[data-testid="encoder-apply-choice"]'),
+		).toBeNull();
+	});
+
+	it("writes nothing for an unplugged camera with neither axis stored", async () => {
+		reactiveSources.value = {
+			hardware: "rk3588",
+			sources: [{ ...HDMI_RX, modes: [], available: false, lost: true }],
+		} as SourcesMessage;
+		reactiveConfig.value = { ...HDMI_SAVED } as never;
+		const onSave = mount();
+		expect(await liveViewRequest(onSave)).toEqual({});
+	});
+});
+
+// A camera whose menu pairs 1080p only with 30 fps and 720p only with 60 fps.
+const MENU_CAMERA: CaptureStreamSource = {
+	...CAMERA,
+	modes: [
+		{ width: 1920, height: 1080, framerates: [30], media_type: "video/x-h265" },
+		{ width: 1280, height: 720, framerates: [60], media_type: "video/x-h265" },
+	],
+};
+
+describe("EncoderDialog — a missing axis is written only with the companion the device keeps", () => {
+	beforeEach(() => {
+		reactiveSources.value = {
+			hardware: "rk3588",
+			sources: [MENU_CAMERA],
+		} as SourcesMessage;
+	});
+
+	const STORED_1080 = {
+		source: "cam-h265",
+		pipeline: "libuvch265",
+		resolution: "1080p",
+		max_br: 6000,
+		bitrate_overlay: false,
+	};
+
+	it("writes the missing framerate that pairs with the stored resolution", async () => {
+		reactiveConfig.value = { ...STORED_1080 } as never;
+		const onSave = mount();
+		expect(await saveRequest(onSave)).toEqual({
+			framerate: 30,
+			unset_only: ["framerate"],
+			encode_seen: { source: "cam-h265", resolution: "1080p", framerate: null },
+		});
+	});
+
+	it("keeps the fallback out when another session stores a different resolution", async () => {
+		reactiveConfig.value = { ...STORED_1080 } as never;
+		const onSave = mount();
+		reactiveConfig.value = { ...STORED_1080, resolution: "720p" } as never;
+		flushSync();
+		await fireEvent.click(q("encoder-adaptive"));
+		expect(await saveRequest(onSave)).toEqual({ balancer: "fixed" });
+	});
+
+	it("keeps the fallback out when the draft shows a refused resolution", async () => {
+		reactiveConfig.value = { ...STORED_1080 } as never;
+		const onSave = mount({
+			config: { ...FIRST_OPEN_DRAFT, resolution: "720p", framerate: 60 },
+		});
+		await fireEvent.click(q("encoder-adaptive"));
+		expect(await saveRequest(onSave)).toEqual({ balancer: "fixed" });
+	});
+
+	// A camera with an H.264 and an MJPEG ladder, H.264 selected.
+	function dualFormat(
+		h264: CaptureStreamSource["modes"],
+		mjpeg: CaptureStreamSource["modes"],
+	): CaptureStreamSource {
+		return {
+			...CAMERA,
+			id: "cam-dual",
+			pipelineId: "libuvch264",
+			kind: "uvc_h264",
+			modes: [...h264, ...mjpeg],
+			inputModes: [
+				{
+					inputMode: "uvc_h264",
+					mediaType: "video/x-h264",
+					pipelineId: "libuvch264",
+					modes: [...h264],
+				},
+				{
+					inputMode: "mjpeg",
+					mediaType: "image/jpeg",
+					pipelineId: "usb_mjpeg",
+					modes: [...mjpeg],
+				},
+			],
+			selectedInputMode: "uvc_h264",
+		};
+	}
+
+	async function balancerOnlySave(source: CaptureStreamSource) {
+		reactiveSources.value = {
+			hardware: "rk3588",
+			sources: [source],
+		} as SourcesMessage;
+		reactiveConfig.value = {
+			source: source.id,
+			pipeline: source.pipelineId,
+			max_br: 6000,
+			bitrate_overlay: false,
+		} as never;
+		const onSave = mount();
+		await fireEvent.click(q("encoder-adaptive"));
+		return saveRequest(onSave);
+	}
+
+	it("keeps a fallback pair out that the save path would refuse", async () => {
+		// H.264 delivers 1080p only at 60 fps. The save path checks the exact H.264
+		// pair, so a fallback of 1080p30 would take the balancer edit down with it;
+		// 1080p alone is delivered and stays.
+		const request = await balancerOnlySave(
+			dualFormat(
+				[
+					{
+						width: 1920,
+						height: 1080,
+						framerates: [60],
+						media_type: "video/x-h264",
+					},
+				],
+				[
+					{
+						width: 1280,
+						height: 720,
+						framerates: [30],
+						media_type: "image/jpeg",
+					},
+				],
+			),
+		);
+		expect(request).toEqual({
+			balancer: "fixed",
+			resolution: "1080p",
+			unset_only: ["resolution"],
+			encode_seen: { source: "cam-dual", resolution: null, framerate: null },
+		});
+	});
+
+	it("checks a fallback against the selected format's ladder, not every format", async () => {
+		// MJPEG offers 1080p30; H.264, the selected format, does not.
+		const request = await balancerOnlySave(
+			dualFormat(
+				[
+					{
+						width: 1920,
+						height: 1080,
+						framerates: [60],
+						media_type: "video/x-h264",
+					},
+				],
+				[
+					{
+						width: 1920,
+						height: 1080,
+						framerates: [30],
+						media_type: "image/jpeg",
+					},
+				],
+			),
+		);
+		expect(request).toEqual({
+			balancer: "fixed",
+			resolution: "1080p",
+			unset_only: ["resolution"],
+			encode_seen: { source: "cam-dual", resolution: null, framerate: null },
+		});
+	});
+
+	it("writes no fallback rate a single-mode camera does not enumerate", async () => {
+		// One reported mode is a ceiling only for an HDMI receiver; a camera
+		// negotiates what it enumerates, so 30 fps is not written for a 60-only one.
+		const request = await balancerOnlySave({
+			...CAMERA,
+			modes: [
+				{
+					width: 1920,
+					height: 1080,
+					framerates: [60],
+					media_type: "video/x-h265",
+				},
+			],
+		});
+		expect(request).toEqual({
+			balancer: "fixed",
+			resolution: "1080p",
+			unset_only: ["resolution"],
+			encode_seen: { source: "cam-h265", resolution: null, framerate: null },
+		});
+	});
+
+	it("keeps the fallback out for a receiver that reports no ladder yet", async () => {
+		reactiveSources.value = {
+			hardware: "rk3588",
+			sources: [{ ...HDMI_RX, modes: [] }],
+		} as SourcesMessage;
+		reactiveConfig.value = { ...HDMI_SAVED, balancer: "adaptive" } as never;
+		const onSave = mount();
+		await fireEvent.click(q("encoder-adaptive"));
+		expect(await liveViewRequest(onSave)).toEqual({ balancer: "fixed" });
 	});
 });

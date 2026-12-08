@@ -33,6 +33,34 @@ describe("spawn-policy registry consistency", () => {
 		const ids = SPAWN_POLICY.map((s) => s.id);
 		expect(new Set(ids).size).toBe(ids.length);
 		expect(ids.sort()).toEqual(expectedIds);
+		expect(getSpawnSite("ingest.srtForward")).toMatchObject({
+			file: "modules/ingest/srt-forward.ts",
+			class: "supervised-worker",
+			contract: {
+				startupTimeout: true,
+				shutdownCleanup: true,
+				lifetimeTimeoutExempt: true,
+			},
+		});
+		expect(getSpawnSite("moblink.relay")).toMatchObject({
+			file: "modules/moblink/relay-runner.ts",
+			class: "supervised-worker",
+			contract: {
+				startupTimeout: true,
+				shutdownCleanup: true,
+				lifetimeTimeoutExempt: true,
+			},
+		});
+		// The hotspot join trigger never returns and dies with the backend.
+		expect(getSpawnSite("wifi.iwStationEvents")).toMatchObject({
+			file: "modules/wifi/wifi-hotspot-station-events.ts",
+			class: "watcher",
+			contract: {
+				timed: false,
+				shutdownAbort: true,
+				lifetimeTimeoutExempt: true,
+			},
+		});
 		expect(getSpawnSite("updateRecovery.probe")).toMatchObject({
 			file: "modules/system/update-orchestrator/recovery-probes.ts",
 			class: "bounded-probe",
