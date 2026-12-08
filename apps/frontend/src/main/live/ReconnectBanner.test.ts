@@ -11,6 +11,7 @@
 import { m } from "@ceraui/i18n/svelte";
 import type { StreamReconnectStatus } from "@ceraui/rpc/schemas";
 import { render, screen } from "@testing-library/svelte";
+import { flushSync } from "svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../notifications/notification-presentation", () => ({
@@ -51,6 +52,49 @@ afterEach(() => {
 });
 
 describe("the band while a first start waits", () => {
+	it("replaces the first Start countdown when the device reports expiry", async () => {
+		vi.useFakeTimers({ now: NOW });
+		try {
+			const { rerender } = render(ReconnectBanner, {
+				props: {
+					reconnect: {
+						state: "reconnecting",
+						remaining_ms: 30_000,
+						first_start: true,
+						input: "rtmp",
+						token: "w1",
+					},
+				},
+			});
+			expect(screen.getByTestId("live-reconnect-left").textContent).toContain(
+				"0:30 left",
+			);
+			vi.advanceTimersByTime(29_000);
+			flushSync();
+			expect(screen.getByTestId("live-reconnect-left").textContent).toContain(
+				"0:01 left",
+			);
+
+			vi.advanceTimersByTime(1_000);
+			await rerender({
+				reconnect: {
+					state: "expired",
+					reason: "no_input",
+					first_start: true,
+					input: "rtmp",
+					resumes: true,
+					token: "w1",
+				},
+			});
+			expect(screen.queryByTestId("live-reconnect-left")).toBeNull();
+			expect(screen.getByTestId("live-reconnect-banner").textContent).toContain(
+				"No video arrived on the RTMP input.",
+			);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("says it waits for video, for how long and on which input", () => {
 		const { banner, text, left, keepTrying } = band({
 			state: "reconnecting",

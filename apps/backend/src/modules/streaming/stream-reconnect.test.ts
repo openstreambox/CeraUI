@@ -22,6 +22,8 @@ function fixture(
 		readonly maxMs?: number;
 		readonly links?: string[];
 		readonly start?: () => Promise<StartResult>;
+		readonly newestTimerFirst?: boolean;
+		readonly windowOpenDelayMs?: number;
 	} = {},
 ) {
 	let clock = 1_000;
@@ -118,7 +120,9 @@ function fixture(
 				}
 			};
 		},
-		log: () => {},
+		log: (message) => {
+			if (message === "window opened") clock += options.windowOpenDelayMs ?? 0;
+		},
 	};
 	const reconnect = createStreamReconnect(deps);
 	const flush = async () => {
@@ -128,9 +132,9 @@ function fixture(
 	const advance = async (ms: number) => {
 		const until = clock + ms;
 		for (;;) {
-			const due = timers
-				.filter((timer) => timer.live && timer.at <= until)
-				.sort((a, b) => a.at - b.at)[0];
+			const queue = timers.filter((timer) => timer.live && timer.at <= until);
+			if (options.newestTimerFirst) queue.reverse();
+			const [due] = queue.sort((a, b) => a.at - b.at);
 			if (due === undefined) break;
 			clock = due.at;
 			due.live = false;
@@ -1737,6 +1741,55 @@ describe("the window waits for the camera instead of starting the engine", () =>
 });
 
 describe("a Start with nothing publishing to the network input", () => {
+	test.each(["deadline", "probe"] as const)(
+		"at a 30 s tie, only the deadline is armed (%s timer would run first)",
+		async (firstTimer) => {
+			const f = fixture({
+				links: ["10.0.0.2"],
+				maxMs: 30_000,
+				newestTimerFirst: firstTimer === "probe",
+			});
+			f.setMissingInput("rtmp");
+			expect(f.reconnect.afterStartWithoutInput()).toBe(true);
+			await f.advance(29_999);
+			expect(f.reconnect.status()).toMatchObject({ remaining_ms: 1 });
+			const timersBeforeDeadline = f.liveTimers();
+			await f.advance(1);
+			expect(f.attempts()).toBe(0);
+			expect(f.published.at(-1)).toEqual({
+				state: "expired",
+				reason: "no_input",
+				input: "rtmp",
+				resumes: true,
+				first_start: true,
+				token: "tok-1",
+			});
+			expect(f.endedWindows).toHaveLength(1);
+			expect(timersBeforeDeadline).toBe(1);
+		},
+	);
+
+	test("a clock tick while opening the wait cannot leave room for a probe", async () => {
+		const f = fixture({
+			links: ["10.0.0.2"],
+			maxMs: 30_000,
+			windowOpenDelayMs: 1,
+		});
+		f.setMissingInput("rtmp");
+		expect(f.reconnect.afterStartWithoutInput()).toBe(true);
+		const opened = f.published.at(-1);
+		await f.advance(29_999);
+		expect(f.attempts()).toBe(0);
+		expect(f.reconnect.status()).toMatchObject({ remaining_ms: 1 });
+		await f.advance(1);
+		expect(f.published.at(-1)).toMatchObject({
+			state: "expired",
+			reason: "no_input",
+			first_start: true,
+		});
+		expect(opened).toMatchObject({ remaining_ms: 30_000 });
+	});
+
 	test("opens the window, which waits for the camera and starts the stream when it arrives", async () => {
 		const f = fixture({ links: ["10.0.0.2"] });
 		f.setMissingInput("rtmp");

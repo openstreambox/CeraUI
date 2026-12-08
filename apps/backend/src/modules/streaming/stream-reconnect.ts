@@ -29,7 +29,7 @@
   - While the input is empty, or the gateway's log cannot say (`publisherAway`),
     attempts run only at the probe interval (INPUT_PROBE_MS), whatever the
     backoff says, and `reconnecting` names the input it waits for when the log
-    is sure.
+    is sure. If a probe is due at the deadline or later, the window expires instead.
     A link coming back does not change that: it brings no camera.
   - The publisher coming back is an edge of its own (`inputReturned`): an
     attempt at once, within the same spacing as a link edge. One that was not
@@ -453,9 +453,12 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 
 	const arm = (ep: Episode) => {
 		ep.cancelTimer?.();
+		ep.cancelTimer = undefined;
+		const due = nextDue(ep);
+		if (due >= ep.deadline) return;
 		ep.cancelTimer = deps.schedule(
 			() => onTimer(ep),
-			Math.max(0, nextDue(ep) - deps.now()),
+			Math.max(0, due - deps.now()),
 		);
 	};
 
@@ -716,7 +719,10 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 	};
 
 	/** Starts retrying in `ep`, for a full window from now. */
-	const run = (ep: Episode, immediately: boolean) => {
+	const run = (
+		ep: Episode,
+		{ immediately = false, afterStartWithoutInput = false } = {},
+	) => {
 		const { maxMs } = deps.settings();
 		ep.phase = "reconnecting";
 		ep.closing = false;
@@ -724,7 +730,15 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		ep.resumeUntil = undefined;
 		ep.cancelResume?.();
 		ep.cancelResume = undefined;
-		ep.deadline = deps.now() + maxMs;
+		const beganAt = deps.now();
+		ep.deadline = beganAt + maxMs;
+		if (afterStartWithoutInput) {
+			// The failed Start counts as a try. Measure the next probe and the
+			// deadline from the same time so a minimum-length window cannot probe.
+			ep.lastAttemptStartedAt = beganAt;
+			ep.lastAttemptEndedAt = beganAt;
+			ep.nextAt = beganAt + BACKOFF_MIN_MS;
+		}
 		ep.probeMs = Math.min(NO_LINK_PROBE_MS, Math.floor(maxMs / 3));
 		refreshSavedRestoration(ep);
 		// A window that began with a Start says what it waits for before the
@@ -736,7 +750,10 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			onEdge(ep);
 		});
 		ep.cancelDeadline?.();
-		ep.cancelDeadline = deps.schedule(() => onDeadline(ep), maxMs);
+		ep.cancelDeadline = deps.schedule(
+			() => onDeadline(ep),
+			Math.max(0, ep.deadline - deps.now()),
+		);
 		publish();
 		if (ep.inFlight) return;
 		if (
@@ -822,7 +839,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 				maxMs: deps.settings().maxMs,
 				...(failure.inputLost === true ? { inputLost: true } : {}),
 			});
-			run(ep, false);
+			run(ep);
 		},
 
 		/**
@@ -880,15 +897,11 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 					current.input = undefined;
 					current.token = deps.token();
 				}
-				// The Start was a try of its own: the next one is a probe later.
-				current.lastAttemptStartedAt = deps.now();
-				current.lastAttemptEndedAt = deps.now();
-				current.nextAt = deps.now() + BACKOFF_MIN_MS;
 				deps.log("window takes a Start without input", {
 					expired,
 					...(replaced ? { replacedLaunch: true } : {}),
 				});
-				run(current, false);
+				run(current, { afterStartWithoutInput: true });
 				return true;
 			}
 			if (deps.networkInput?.() === undefined) return false;
@@ -901,7 +914,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 				startWithoutInput: true,
 				...(ep.atBoot ? { atBoot: true } : {}),
 			});
-			run(ep, false);
+			run(ep, { afterStartWithoutInput: true });
 			return true;
 		},
 
@@ -938,7 +951,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 				restoration: true,
 				cause: failure.cause,
 			});
-			run(ep, false);
+			run(ep);
 			return true;
 		},
 
@@ -967,7 +980,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			ep.endTold = false;
 			ep.token = deps.token();
 			deps.log("keep trying", { expired });
-			run(ep, expired);
+			run(ep, { immediately: expired });
 			return "reconnecting";
 		},
 
@@ -1002,7 +1015,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			ep.manual = false;
 			ep.token = deps.token();
 			deps.log("input returned, window reopened", {});
-			run(ep, true);
+			run(ep, { immediately: true });
 			return "reopened";
 		},
 
