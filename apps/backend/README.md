@@ -650,8 +650,10 @@ the persistent `connection_restart_failed` notice offers "Keep trying"
 and rearms restoration) and stream restoration is disarmed. Each attempt's Start checks
 for an operator Stop after its last await, so a Stop is never overtaken. A restart after every link was lost bypasses the five-minute stale-address
 cooldown. A restart whose Stop did not complete leaves that notice saying so. An
-operator Stop during the restart or the window leaves none, and the next committed
-session removes it. The backend
+operator Stop during the restart or the window leaves none, nor does an attempt whose
+Start was cancelled (a Stop, another Start, or the engine), which ends the window without
+retrying and spends the restoration marker of the stream the window held; the next
+committed session removes it. The backend
 publishes additive `status.stream_lifecycle` transitions and keeps legacy
 `is_streaming=false` until the engine confirms the stream. Boot/reconnect
 reconciliation adopts a stream that survived a backend process restart. A timeout,
@@ -732,7 +734,13 @@ for cleanup and a 0.5-second scheduling margin inside the unchanged 12-second
 lifecycle bound. A connection resolving after the request deadline is closed
 before it can dispatch. If an already-dispatched request misses acknowledgement,
 its outcome is unknown and the lifecycle reconciles engine truth after
-`stop_failed`.
+`stop_failed`. The launch deadline's own Stop for a dispatched legacy Start is the
+one Stop the backend may leave unsent, once the engine has cancelled that Start. A
+Stop someone asks for meanwhile does not settle on it: it waits for that flight,
+sends its own Stop and reports `stopped` only on the engine's idle reply, else
+`stop_failed`. It does so within its caller's original deadline: the engine request
+gets only what is left of it, and a Stop whose caller already has its
+`stop_timeout` is never sent.
 
 ### Cellular activation
 

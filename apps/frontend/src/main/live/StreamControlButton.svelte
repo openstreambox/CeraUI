@@ -17,6 +17,11 @@ interface Props {
 	onStop: () => void;
 	/** Ask before the Live bar stops a confirmed stream, at every width. */
 	confirmStop?: boolean;
+	/**
+	 * The Live bar's Stop, with or without the question: LiveView moves focus
+	 * to the Live heading when a pending Stop disables it.
+	 */
+	liveBarStop?: boolean;
 }
 
 const {
@@ -27,6 +32,7 @@ const {
 	onStart,
 	onStop,
 	confirmStop = false,
+	liveBarStop = false,
 }: Props = $props();
 
 let stopIntent = $state<number | null>(null);
@@ -80,7 +86,7 @@ $effect(() => {
 		class="bg-secondary text-secondary-foreground hover:bg-secondary/80 group min-h-[44px] w-full gap-3 py-6 text-base font-semibold"
 		aria-disabled={confirmStop && confirmedStopEpoch === undefined ? true : undefined}
 		aria-haspopup={confirmStop ? 'dialog' : undefined}
-		data-testid={confirmStop ? 'live-bar-stop' : undefined}
+		data-testid={confirmStop || liveBarStop ? 'live-bar-stop' : undefined}
 		disabled={isTransient}
 		onclick={handleStopClick}
 		size="lg"
