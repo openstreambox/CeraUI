@@ -128,18 +128,27 @@ import type { EngineRuntimeState } from "./streaming-backend.ts";
  * apply an edit the operator explicitly deferred to their next start. The
  * snapshot is what makes restoration restore the stream that was interrupted.
  * The saved config stands in only when no launch of this process is pinned.
+ *
+ * `saved` is for the rearm of a window whose retries start from the saved
+ * settings (a connection restart's): no stream runs then, and the pin holds the
+ * request of an attempt that did not start one. That rearm records what the
+ * window's next retry starts. The audio and the capture stay the latest
+ * launch's, with the audio's identity evidence.
  */
-export function captureArmedStreamConfig(): ArmedStreamConfig {
+export function captureArmedStreamConfig(
+	from: "launched" | "saved" = "launched",
+): ArmedStreamConfig {
 	const launched = pinnedLaunchedAudio();
-	const config = launched ?? getConfig();
+	const audio = launched ?? getConfig();
+	const config = from === "saved" ? getConfig() : audio;
 	const snapshot: Record<string, unknown> = {};
 	const copy = (key: keyof ArmedStreamConfig): void => {
 		const value = (config as unknown as Record<string, unknown>)[key];
 		if (value !== undefined) snapshot[key] = value;
 	};
 	for (const key of ["delay", "acodec", "asrc", "audio_backend"] as const)
-		copy(key);
-	snapshot.audio_inputs = config.audio_inputs ?? null;
+		if (audio[key] !== undefined) snapshot[key] = audio[key];
+	snapshot.audio_inputs = audio.audio_inputs ?? null;
 	if (launched?.audio_physical_ids !== undefined)
 		snapshot.audio_physical_ids = launched.audio_physical_ids;
 	if (launched?.audio_unverified_ids !== undefined)
