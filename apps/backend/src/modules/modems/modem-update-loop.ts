@@ -104,6 +104,7 @@ import {
 import {
 	forgetModemStatusReads,
 	mmListWithRetry,
+	modemStatusReadFailed,
 	refreshModemStatus,
 	registerModemSafe,
 } from "./modem-registration.ts";
@@ -235,6 +236,8 @@ function findModemIdByIfname(ifname: string): ModemId | undefined {
 
 let clearedOtherKeys = false;
 let heldByOtherKeys = { settings: 0, withoutPortEntry: 0 };
+/** Counts the loop's stops, so that work begun before one knows it is over. */
+let stops = 0;
 
 /**
  * Settings filed for a modem by itself are filed under a tag made with this
@@ -253,6 +256,7 @@ let heldByOtherKeys = { settings: 0, withoutPortEntry: 0 };
  */
 export async function dropPerModemSettingsOfAnotherKey(): Promise<void> {
 	if (clearedOtherKeys) return;
+	const startedIn = stops;
 	const missing = modeChoiceKeyIsMissing();
 	const inUse = missing ? undefined : modeChoiceKeyId();
 	if (!missing && inUse === undefined) return;
@@ -268,6 +272,9 @@ export async function dropPerModemSettingsOfAnotherKey(): Promise<void> {
 		};
 		count(dropBondOptOutPointers(inUse));
 		const policies = await dropUsagePolicyPointers(inUse);
+		// The loop was stopped meanwhile: this start is over. What it cleared is
+		// cleared, but it says nothing for a later start, which looks itself.
+		if (startedIn !== stops) return;
 		if (policies === undefined) return;
 		count(policies);
 		const { settings, withoutPortEntry } = heldByOtherKeys;
@@ -328,6 +335,9 @@ export async function carryPortSettingsToModems(): Promise<void> {
 	}
 }
 
+/** A row whose latest status read failed still says what an earlier read saw. */
+const statusReadAnswered = (id: ModemId): boolean => !modemStatusReadFailed(id);
+
 /** A `modem-added` event: register (or refresh if already known) then publish. */
 async function handleModemAdded(id: ModemId): Promise<void> {
 	await withModemUpdateLock(async () => {
@@ -339,9 +349,9 @@ async function handleModemAdded(id: ModemId): Promise<void> {
 			await registerModemSafe(id);
 		}
 		await refreshModemIdPaths();
-		nameModemLinks(readStarted, id);
+		const renamed = nameModemLinks(readStarted, id, statusReadAnswered);
 		await carryPortSettingsToModems();
-		noteModemListRead();
+		noteModemListRead(renamed);
 		// Publish: a freshly registered modem reconciles as `added`, which the
 		// onModemsChange handler turns into a gsm reset + full broadcast.
 		publishModemsSnapshot();
@@ -499,11 +509,11 @@ async function reconcileModemPresenceLocked(
 	noteAuthoritativeModemCycle(modemList.every((id) => getModem(id)));
 	// The rows are the modems this read listed: their links get their names
 	// (`modem-unit-key.ts`) before anything is carried or let into the bond.
-	nameModemLinks(readStarted);
+	const renamed = nameModemLinks(readStarted, undefined, statusReadAnswered);
 	await carryPortSettingsToModems();
 	// After the carry, so a link that waited for this list is judged with its
 	// modem's settings in place.
-	noteModemListRead();
+	noteModemListRead(renamed);
 	publishModemsSnapshot();
 }
 
@@ -699,12 +709,17 @@ export async function initModemUpdateLoop(
 		return;
 	}
 	initialized = true;
+	const startedIn = stops;
 
 	const { autoDiscover = true, autoUnlock = true, startPoll = true } = options;
 
-	// Before any modem registers: registering is what creates a missing key.
+	// Before any modem is read: a modem's first answered read (when it registers,
+	// or its next status read while it has no tag) is what creates a missing key.
 	setModeChoiceKeyCreationGate(() => clearedOtherKeys);
 	await dropPerModemSettingsOfAnotherKey();
+	// Stopped while the settings were cleared: nothing of this start is set up,
+	// also not when the loop was started again meanwhile.
+	if (startedIn !== stops) return;
 
 	// `resetGsmConnections()` is wired EXCLUSIVELY through the T11 hook. It fires
 	// on modem add/remove (triggered from the diff below) and on config change
@@ -851,6 +866,7 @@ export async function initModemUpdateLoop(
 
 /** Tear down the loop: clear the poll timer, unsubscribe, and stop the monitor. */
 export function stopModemUpdateLoop(): void {
+	stops++;
 	setModemListReader(undefined);
 	setModeChoiceKeyCreationGate(undefined);
 	clearedOtherKeys = false;

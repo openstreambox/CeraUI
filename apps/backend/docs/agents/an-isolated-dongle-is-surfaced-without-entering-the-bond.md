@@ -1088,16 +1088,25 @@ both collectors until a read names it, for at most `MODEM_LISTING_HOLD_MS`
 (15 seconds) from the pass that would have admitted it
 (`modem-listing-hold.ts`). The wire row reports `enabled:false` during it, and
 clients get a `netif` frame when it ends. A link that was let in is not held
-again. A launch with no usable link waits for these links, bounded per request
-at the same 15 seconds; a launch that has another link does not wait, and the
-waiting links join the running sender when they are named.
+again. Both answers, "waits" and "let in", are kept for the network device and
+not for the interface name: a device that comes up under the same name is asked
+about anew, and its 15 seconds run from then. A launch with no usable link
+waits for these links, bounded per request at the same 15 seconds, and looks
+again whenever the links change; a launch that has another link does not wait,
+and the waiting links join the running sender when they are named. The start at
+boot bounds each of its five checks in that way.
 
 A name belongs to the network device, not to the interface name. It is given by
 a read of the modem list (`nameModemLinks`), kept for as long as that device
 exists, also when the list loses the modem, and dropped at the device's
-retirement. A read that began before a retirement names nothing on the
-successor. In a boot without a usable device key no link is named, nothing
-filed for a modem by itself is read or changed, and the port entry decides.
+retirement. Only a read that ModemManager answered for the modem names its
+link: a read that began before a retirement names nothing on the successor, and
+a row whose status read failed names nothing either. A modem that has no tag is
+named only when its answered read gave an empty equipment identifier; while
+its identifier is there and no tag could be made, its link waits, and the next
+answered read gives it the tag. In a boot without a usable device key no link
+is named, nothing filed for a modem by itself is read or changed, and the port
+entry decides.
 
 `identitySettled` latches admission on an addressed publication that is no longer
 pending, or synchronously at a covering scan commit. Losing coverage in a later
