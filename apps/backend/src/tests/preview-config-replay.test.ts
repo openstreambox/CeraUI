@@ -393,6 +393,8 @@ describe("the replay fence — every start waits for the mode", () => {
 		// The framerate the Start left automatic is not recorded, so a restoration
 		// launches it automatic rather than with the 60 saved meanwhile.
 		expect(snapshot).not.toHaveProperty("framerate");
+		// A rearm from the saved settings starts from the 60 and still leaves it out.
+		expect(captureArmedStreamConfig("saved")).not.toHaveProperty("framerate");
 		noteStreamedSourceCommitted();
 		expect(getConfig().last_streamed_source).toBe("usb-capture");
 	});
