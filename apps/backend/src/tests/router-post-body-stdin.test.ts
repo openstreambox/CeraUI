@@ -34,7 +34,7 @@ afterEach(() => {
 
 function savedLoginDeps(type: 3 | 4): CredentialVerifyDeps {
 	return {
-		isRealDevice: async () => true,
+		canManageModems: async () => true,
 		resolveTarget: () => ({
 			ifname: "enx0c5b8f279a64",
 			adminUrl: "http://192.168.8.1",
