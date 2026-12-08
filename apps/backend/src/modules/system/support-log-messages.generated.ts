@@ -14,6 +14,9 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	["", " stderr: ", ""],
 	["", "output lines dropped"],
 	[
+		"A modem left the modem list while its link is up; the link keeps that modem's settings",
+	],
+	[
 		"A modem was not listed in time; its link is no longer kept out of the bond",
 	],
 	["A modem's link waits for the modem list before it is bonded"],

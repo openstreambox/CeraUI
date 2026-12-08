@@ -64,7 +64,10 @@ import {
 } from "../network/modem-listing-hold.ts";
 import { createMonitorManager } from "../network/monitor/monitor-manager.ts";
 import { onNetworkInterfacesChange } from "../network/network-interfaces.ts";
-import { withModemUpdateLock } from "../network/state/device-lock.ts";
+import {
+	modemUpdateFollowUpQueued,
+	withModemUpdateLock,
+} from "../network/state/device-lock.ts";
 import type {
 	IMonitorEmitter,
 	ModemsState,
@@ -99,6 +102,7 @@ import {
 	registerModemSafe,
 } from "./modem-registration.ts";
 import { broadcastModems } from "./modem-status.ts";
+import { modemListReadStarts, nameModemLinks } from "./modem-unit-key.ts";
 import {
 	getModemIdPath,
 	installLostModemRows,
@@ -258,6 +262,7 @@ export async function carryPortSettingsToModems(): Promise<void> {
 /** A `modem-added` event: register (or refresh if already known) then publish. */
 async function handleModemAdded(id: ModemId): Promise<void> {
 	await withModemUpdateLock(async () => {
+		const readStarted = modemListReadStarts();
 		if (getModem(id)) {
 			// Already present (e.g. discovered at startup) — refresh, don't re-register.
 			await refreshModemStatus(id);
@@ -265,6 +270,7 @@ async function handleModemAdded(id: ModemId): Promise<void> {
 			await registerModemSafe(id);
 		}
 		await refreshModemIdPaths();
+		nameModemLinks(readStarted, id);
 		await carryPortSettingsToModems();
 		noteModemListRead();
 		// Publish: a freshly registered modem reconciles as `added`, which the
@@ -362,6 +368,7 @@ async function reconcileModemPresenceLocked(
 	// No automatic restart while this read (with its retries) is unresolved:
 	// a modem could be returning right now. The shown roster is unaffected.
 	noteModemRosterReadStarted();
+	const readStarted = modemListReadStarts();
 	const modemList = await presenceDeps.listModems();
 
 	// Status reads run side by side: one modem whose reads hang costs the poll
@@ -400,7 +407,6 @@ async function reconcileModemPresenceLocked(
 			presenceChanged = true;
 		}
 	}
-
 	await refreshAll(modemList.filter((id) => getModem(id) !== undefined));
 	for (const id of modemList) {
 		if (!getModem(id)) {
@@ -422,6 +428,9 @@ async function reconcileModemPresenceLocked(
 	// whose detail read failed is absent from the state while still listed, and
 	// must never look lost because of it.
 	noteAuthoritativeModemCycle(modemList.every((id) => getModem(id)));
+	// The rows are the modems this read listed: their links get their names
+	// (`modem-unit-key.ts`) before anything is carried or let into the bond.
+	nameModemLinks(readStarted);
 	await carryPortSettingsToModems();
 	// After the carry, so a link that waited for this list is judged with its
 	// modem's settings in place.
@@ -557,11 +566,15 @@ let monitorRef: IMonitorEmitter | null = null;
  *
  * Skipped while a status read runs, for the reason {@link runStatusPollTick}
  * gives. That read reports the list too, and the wait asks again later.
+ *
+ * Skipped also while other modem work already waits for its turn: the lock
+ * keeps one follow-up, and this read would take the place of a save or a SIM
+ * operation that waits there.
  */
 async function readModemListForWaitingLinks(
 	inFlight: PollInFlight,
 ): Promise<void> {
-	if (inFlight.reconcile) return;
+	if (inFlight.reconcile || modemUpdateFollowUpQueued()) return;
 	inFlight.reconcile = true;
 	try {
 		await withModemUpdateLock(() => reconcileModemPresenceLocked(false));

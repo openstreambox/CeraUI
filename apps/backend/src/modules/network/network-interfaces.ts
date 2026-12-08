@@ -973,8 +973,13 @@ onMutationBlocksChange(() => triggerNetworkInterfacesChange());
 
 onLinkTeardownPendingChange(() => triggerNetworkInterfacesChange());
 
-// A link whose wait for the modem list ended republishes the bond.
-onModemListingHoldChange(() => triggerNetworkInterfacesChange());
+// A link whose wait for the modem list ended republishes the bond. Clients
+// are told directly: their `enabled` is the bond's answer for the link, which
+// the interface diff behind `triggerNetworkInterfacesChange` does not see.
+onModemListingHoldChange(() => {
+	triggerNetworkInterfacesChange();
+	broadcastNetif();
+});
 
 // A Wi-Fi link marked or cleared by the carrier watch republishes the bond.
 onWifiCarrierLostChange(() => triggerNetworkInterfacesChange());

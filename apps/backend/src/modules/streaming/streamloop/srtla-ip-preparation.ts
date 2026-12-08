@@ -22,7 +22,7 @@ import { isIP } from "node:net";
 
 import { isLocalIp } from "../../../helpers/ip-addresses.ts";
 import { logger } from "../../../helpers/logger.ts";
-import { modemListingHoldsEnd } from "../../network/modem-listing-hold.ts";
+import { whileModemLinksWait } from "../../network/modem-listing-hold.ts";
 import {
 	netdevCarrierUp,
 	netdevPresence,
@@ -92,10 +92,11 @@ export type SrtlaIpPreparationDeps = {
 		readonly settle: (publication: BindMapPublication) => void;
 	};
 	/**
-	 * Links that are about to be decided (`modemListingHoldsEnd`): a launch that
-	 * has no link waits for them before it gives up. `undefined` when none is.
+	 * Links that are about to be decided (`whileModemLinksWait`): a launch that
+	 * has no link waits for them, until `usable` says it has one and for a
+	 * bounded time. Resolves to whether it waited.
 	 */
-	readonly pendingLinks?: () => Promise<void> | undefined;
+	readonly whileLinksWait?: (usable: () => boolean) => Promise<boolean>;
 	/** Told when a private receiver gets the whole bond (launch only). */
 	readonly warnWholeBond?: (
 		receiver: string,
@@ -490,11 +491,12 @@ export async function prepareSrtlaIpAddresses(
 	);
 	// A launch without any link is refused. Not while a modem's link only waits
 	// for the modem list: that takes seconds and has a bound, and the link may
-	// be all this box has.
+	// be all this box has. The launch goes on with the first link it gets.
 	if (purpose === "launch" && collected.length === 0) {
-		const pending = (deps.pendingLinks ?? modemListingHoldsEnd)();
-		if (pending !== undefined) {
-			await pending;
+		const waited = await (deps.whileLinksWait ?? whileModemLinksWait)(
+			() => selectReceiverLinks(srtlaAddr, deps, "refresh").entries.length > 0,
+		);
+		if (waited) {
 			({ entries: collected, localReceiver } = selectReceiverLinks(
 				srtlaAddr,
 				deps,

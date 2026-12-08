@@ -18,7 +18,7 @@ import {
 	spyOn,
 	test,
 } from "bun:test";
-import {
+import fs, {
 	existsSync,
 	mkdtempSync,
 	readFileSync,
@@ -29,6 +29,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 import { logger } from "../helpers/logger.ts";
+import { getms } from "../helpers/time.ts";
 import {
 	getConfig,
 	loadConfig,
@@ -38,6 +39,7 @@ import {
 import * as events from "../modules/events/emit.ts";
 import {
 	carryPortSettingsToModems,
+	discoverModems,
 	initModemUpdateLoop,
 	setModemPresenceDepsForTest,
 	stopModemUpdateLoop,
@@ -52,12 +54,16 @@ import {
 import {
 	MODEM_LIST_REREAD_MS,
 	MODEM_LISTING_HOLD_MS,
-	modemListingHoldsEnd,
+	modemLinksWait,
 	noteModemListRead,
 	resetModemListingHolds,
 	setModemListReader,
+	whileModemLinksWait,
 } from "../modules/network/modem-listing-hold.ts";
-import { resetNetdevLifetimesForTest } from "../modules/network/netdev-lifetime.ts";
+import {
+	resetNetdevLifetimesForTest,
+	retireNetdev,
+} from "../modules/network/netdev-lifetime.ts";
 import {
 	getNetworkInterfaces,
 	handleNetif,
@@ -71,13 +77,16 @@ import {
 	refreshUsbNetMarkers,
 	resetUsbNetMarkers,
 } from "../modules/network/router-cellular-scan.ts";
+import { withModemUpdateLock } from "../modules/network/state/device-lock.ts";
+import type { ArmedStreamMarkerDeps } from "../modules/streaming/armed-stream-marker.ts";
 import type { BindMapPublication } from "../modules/streaming/bind-map-writer.ts";
 import * as srtla from "../modules/streaming/srtla.ts";
+import { genSrtlaBondEntries } from "../modules/streaming/srtla.ts";
 import {
-	genSrtlaBondEntries,
-	getLastPublishedBond,
-	resetPublishedBond,
-} from "../modules/streaming/srtla.ts";
+	runStreamRestoration,
+	settleStreamRestoration,
+} from "../modules/streaming/stream-restoration.ts";
+import * as orchestrator from "../modules/streaming/stream-session-orchestrator.ts";
 import * as streaming from "../modules/streaming/streaming.ts";
 import {
 	AUTOSTART_MAX_LINK_ATTEMPTS,
@@ -87,6 +96,8 @@ import {
 	prepareSrtlaIpAddresses,
 	type SrtlaIpPreparationDeps,
 } from "../modules/streaming/streamloop/srtla-ip-preparation.ts";
+import { addClient, broadcast, removeClient } from "../rpc/events.ts";
+import type { AppWebSocket } from "../rpc/types.ts";
 import {
 	clearBondNetworkFixture,
 	resetBondFixture,
@@ -100,6 +111,7 @@ import {
 	EQUIPMENT,
 	listModem,
 	loseDeviceKey,
+	loseModem,
 	restoreDeviceKey,
 	unlistModems,
 	useDeviceKey,
@@ -336,6 +348,32 @@ describe("a modem's link waits for the modem list when it could be one that is s
 		expect(reads).toBe(2);
 	});
 
+	test("when the modem loop stops, nothing asks for the modem list any more; the links that wait still end at their bound", async () => {
+		await upperModemSwitchedOff();
+		jest.useFakeTimers();
+		let reads = 0;
+		setModemListReader(() => {
+			reads += 1;
+		});
+		await boot([socket(upperSocket, 11), socket(lowerSocket, 12)]);
+		expect(bonded()).toEqual([WIRED]);
+		jest.advanceTimersByTime(1);
+		expect(reads).toBe(1);
+
+		setModemListReader(undefined);
+		jest.advanceTimersByTime(MODEM_LIST_REREAD_MS * 2);
+		expect(reads).toBe(1);
+		expect(modemLinksWait()).toBe(true);
+
+		const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+		try {
+			jest.advanceTimersByTime(MODEM_LISTING_HOLD_MS);
+		} finally {
+			warn.mockRestore();
+		}
+		expect(modemLinksWait()).toBe(false);
+	});
+
 	test("at the bound the wait ends with one log line per link, and the link is used as it was before this wait existed", async () => {
 		await upperModemSwitchedOff();
 		jest.useFakeTimers();
@@ -353,7 +391,7 @@ describe("a modem's link waits for the modem list when it could be one that is s
 			expect(
 				warn.mock.calls.filter(([message]) => message === BOUND_LINE),
 			).toHaveLength(1);
-			expect(modemListingHoldsEnd()).toBeUndefined();
+			expect(modemLinksWait()).toBe(false);
 		} finally {
 			warn.mockRestore();
 		}
@@ -362,7 +400,7 @@ describe("a modem's link waits for the modem list when it could be one that is s
 	test("no wait without an opt-out filed for a modem", async () => {
 		await boot([socket(upperSocket, 9), socket(lowerSocket, 10)]);
 		expect(bonded()).toEqual([WIRED, UPPER, LOWER].sort());
-		expect(modemListingHoldsEnd()).toBeUndefined();
+		expect(modemLinksWait()).toBe(false);
 	});
 
 	test("no wait for an opt-out a release without these keys filed: it is for the port, not for a modem", async () => {
@@ -373,7 +411,7 @@ describe("a modem's link waits for the modem list when it could be one that is s
 
 		await boot([socket(upperSocket, 11), socket(lowerSocket, 12)]);
 		expect(bonded()).toEqual([WIRED, UPPER, LOWER].sort());
-		expect(modemListingHoldsEnd()).toBeUndefined();
+		expect(modemLinksWait()).toBe(false);
 	});
 
 	test("no wait once the modem that is switched off is in the list", async () => {
@@ -388,7 +426,7 @@ describe("a modem's link waits for the modem list when it could be one that is s
 		);
 		attach([UPPER, LOWER, WIRED]);
 		expect(bonded()).toEqual([WIRED, LOWER].sort());
-		expect(modemListingHoldsEnd()).toBeUndefined();
+		expect(modemLinksWait()).toBe(false);
 	});
 
 	test("no wait for a modem with a usable serial", async () => {
@@ -398,7 +436,7 @@ describe("a modem's link waits for the modem list when it could be one that is s
 			socket(lowerSocket, 12, "F6G7H8J9K0"),
 		]);
 		expect(bonded()).toEqual([WIRED, UPPER, LOWER].sort());
-		expect(modemListingHoldsEnd()).toBeUndefined();
+		expect(modemLinksWait()).toBe(false);
 	});
 
 	test("no wait in a boot without a usable device key: the port decides alone", async () => {
@@ -407,31 +445,281 @@ describe("a modem's link waits for the modem list when it could be one that is s
 		resetModemListingHolds();
 		loseDeviceKey();
 		expect(bonded()).toEqual([WIRED, UPPER, LOWER].sort());
-		expect(modemListingHoldsEnd()).toBeUndefined();
+		expect(modemLinksWait()).toBe(false);
 	});
 
 	test("a link that was let in is never held later: ModemManager losing every modem mid-stream takes none out", async () => {
 		await upperModemSwitchedOff();
 		expect(bonded()).toEqual([WIRED, LOWER].sort());
 
-		unlistModems();
-		// The same port keys: the port entry still says off for the upper socket.
+		loseModem(0, 1);
 		expect(bonded()).toEqual([WIRED, LOWER].sort());
-		expect(modemListingHoldsEnd()).toBeUndefined();
+		expect(modemLinksWait()).toBe(false);
 	});
 
-	test("after a backend restart the first admission pass writes no link list: only a launch or a session of this process writes one", async () => {
-		await upperModemSwitchedOff();
-		resetPublishedBond();
+	describe("a link keeps the name the modem list gave it while its network device exists", () => {
+		const LEFT_LINE =
+			"A modem left the modem list while its link is up; the link keeps that modem's settings";
 
-		await boot([socket(upperSocket, 11), socket(lowerSocket, 12)]);
-		netIfBuildMsg();
-		await modemsListed([
-			[4, UPPER, EQUIPMENT.a],
-			[5, LOWER, EQUIPMENT.b],
-		]);
-		await tick();
-		expect(getLastPublishedBond()).toBeUndefined();
+		/** The upper modem switched off, then both on other port keys and listed. */
+		async function switchedOffOnAnotherPortKey(): Promise<void> {
+			await upperModemSwitchedOff();
+			await boot([socket(upperSocket, 11), socket(lowerSocket, 12)]);
+			await modemsListed([
+				[4, UPPER, EQUIPMENT.a],
+				[5, LOWER, EQUIPMENT.b],
+			]);
+			expect(bonded()).toEqual([WIRED, LOWER].sort());
+		}
+
+		test("the modem list losing a modem that is switched off leaves it off: no wait, nothing stored changes, one log line", async () => {
+			await switchedOffOnAnotherPortKey();
+			const before = readFileSync(configPath, "utf8");
+			const info = spyOn(logger, "info");
+			try {
+				loseModem(4);
+				// Its port key in this boot has no entry: only its name says off.
+				expect(bonded()).toEqual([WIRED, LOWER].sort());
+				expect(netIfBuildMsg()[UPPER]?.enabled).toBe(false);
+				expect(modemLinksWait()).toBe(false);
+
+				// Later reads of the list do not have it either.
+				await carryPortSettingsToModems();
+				noteModemListRead();
+				loseModem(4);
+				expect(bonded()).toEqual([WIRED, LOWER].sort());
+				expect(readFileSync(configPath, "utf8")).toBe(before);
+				const said = info.mock.calls.filter(
+					([message]) => message === LEFT_LINE,
+				);
+				expect(said).toEqual([
+					[LEFT_LINE, { module: "modems", ifname: UPPER }],
+				]);
+			} finally {
+				info.mockRestore();
+			}
+		});
+
+		test("the list having it again changes nothing either", async () => {
+			await switchedOffOnAnotherPortKey();
+			loseModem(4);
+			await modemsListed([[7, UPPER, EQUIPMENT.a]]);
+			expect(bonded()).toEqual([WIRED, LOWER].sort());
+			expect(modemLinksWait()).toBe(false);
+		});
+
+		test("a name given before the backend had seen the network device is not taken for that device: the link waits for a read that names it", async () => {
+			await upperModemSwitchedOff();
+			// A restart in which the modem list is read before the links are seen.
+			unlistModems();
+			resetModemListingHolds();
+			resetSessionBondOptOutForTest();
+			forgetLinks();
+			restoreDeviceKey();
+			await loadConfig();
+			listModem(4, LOWER, EQUIPMENT.a);
+			listModem(5, UPPER, EQUIPMENT.b);
+
+			await refreshUsbNetMarkers(
+				[UPPER, LOWER],
+				constructedTwinDeps([socket(upperSocket, 11), socket(lowerSocket, 12)]),
+			);
+			attach([UPPER, LOWER, WIRED]);
+			expect(bonded()).toEqual([WIRED]);
+			expect(modemLinksWait()).toBe(true);
+
+			await modemsListed([
+				[4, LOWER, EQUIPMENT.a],
+				[5, UPPER, EQUIPMENT.b],
+			]);
+			expect(bonded()).toEqual([WIRED, UPPER].sort());
+		});
+
+		/** Both modems are pulled and each goes into the other's socket. */
+		async function modemsSwapSockets(): Promise<void> {
+			retireNetdev(UPPER, true, true);
+			retireNetdev(LOWER, true, true);
+			await refreshUsbNetMarkers(
+				[UPPER, LOWER],
+				constructedTwinDeps([socket(upperSocket, 11), socket(lowerSocket, 12)]),
+			);
+			attach([UPPER, LOWER, WIRED]);
+		}
+
+		test("another network device under the same interface name is a new link: a row that still says the name does not name it, and it waits", async () => {
+			await switchedOffOnAnotherPortKey();
+			// The modem list still has both rows, each with its old interface name.
+			await modemsSwapSockets();
+			expect(bonded()).toEqual([WIRED]);
+			expect(modemLinksWait()).toBe(true);
+
+			// The list names the modems behind the new devices: the one that is
+			// switched off is now in the lower socket.
+			loseModem(4, 5);
+			await modemsListed([
+				[8, LOWER, EQUIPMENT.a],
+				[9, UPPER, EQUIPMENT.b],
+			]);
+			expect(bonded()).toEqual([WIRED, UPPER].sort());
+		});
+
+		test("a read of the modem list that began before the old devices went does not name the new ones", async () => {
+			await switchedOffOnAnotherPortKey();
+			const now = new Map<number, readonly [string, string]>();
+			let reads = 0;
+			const firstRead = Promise.withResolvers<number[]>();
+			setModemPresenceDepsForTest({
+				listModems: async () => {
+					reads += 1;
+					return reads === 1 ? firstRead.promise : [...now.keys()];
+				},
+				registerModem: async (id) => {
+					const modem = now.get(id as number);
+					if (modem !== undefined) listModem(id as number, modem[0], modem[1]);
+				},
+				refreshStatus: async () => {},
+				refreshIdPaths: async () => {},
+			});
+			await initModemUpdateLoop({
+				monitor: { on() {}, off() {}, start() {}, stop() {} },
+				autoDiscover: false,
+				autoUnlock: false,
+				startPoll: false,
+			});
+			try {
+				const reconciled = discoverModems();
+				await tick();
+				// While that read is out, the modems swap sockets.
+				await modemsSwapSockets();
+				firstRead.resolve([4, 5]);
+				await reconciled;
+				// The read still had each modem on its old interface name.
+				expect(bonded()).toEqual([WIRED]);
+				expect(modemLinksWait()).toBe(true);
+
+				// A read that began afterwards names them.
+				now.set(8, [LOWER, EQUIPMENT.a]);
+				now.set(9, [UPPER, EQUIPMENT.b]);
+				await discoverModems();
+				expect(bonded()).toEqual([WIRED, UPPER].sort());
+			} finally {
+				stopModemUpdateLoop();
+				await whenModemUpdatesSettled();
+				setModemPresenceDepsForTest(null);
+			}
+		});
+	});
+
+	describe("a stream that returns after the backend was restarted", () => {
+		// The restart ended the sender with the backend. What is left is the
+		// record that a stream was live, and the restoration launches it again.
+		const BOOT_ID = "11111111-1111-4111-8111-111111111111";
+		const markerPath = () => join(dirname(configPath), "stream.armed.json");
+		const marker = (): ArmedStreamMarkerDeps => ({
+			markerPath: markerPath(),
+			readMarker: (path) =>
+				existsSync(path) ? readFileSync(path, "utf8") : undefined,
+			writeMarker: (path, contents) => writeFileSync(path, contents),
+			removeMarker: (path) => rmSync(path, { force: true }),
+			readBootId: () => BOOT_ID,
+		});
+
+		function streamWasLive(): void {
+			fs.writeFileSync(
+				markerPath(),
+				JSON.stringify({
+					armedAt: 1_000,
+					bootId: BOOT_ID,
+					config: {
+						delay: 0,
+						pipeline: "hdmi",
+						acodec: "opus",
+						asrc: "Auto",
+						srtla_addr: "ingest.example.tv",
+						srtla_port: 5000,
+						srt_streamid: "abc",
+						srt_latency: 2000,
+						max_br: 6000,
+						resolution: "1080p",
+						framerate: 30,
+						source: "/dev/video0",
+					},
+				}),
+			);
+		}
+
+		/** The restoration as it runs; `written` gets each link list for the sender. */
+		async function restore(written: string[][]) {
+			const spies = [
+				spyOn(streaming, "validateConfig").mockResolvedValue({
+					pipeline: {} as never,
+					srtlaAddr: RECEIVER,
+					srtlaPort: 5000,
+					streamid: "constructed",
+				}),
+				spyOn(srtla, "publishSrtlaBond").mockImplementation(async (entries) => {
+					written.push(entries.map((entry) => entry.iface).sort());
+					return {} as BindMapPublication;
+				}),
+				spyOn(orchestrator, "startStreamSession").mockResolvedValue({
+					result: "started",
+				} as never),
+			];
+			try {
+				return await runStreamRestoration(
+					{
+						marker: marker(),
+						runtimeState: async () => "idle",
+						lifecycleState: () => "idle",
+						awaitRecovery: async () => {},
+						reconnect: async () => false,
+						publish: () => {},
+						now: () => 1_000,
+					},
+					"service_restart",
+				);
+			} finally {
+				for (const spy of spies) spy.mockRestore();
+			}
+		}
+
+		afterEach(() => settleStreamRestoration());
+
+		test("with another link up it returns at once on that link; the modems join when the list names them, and the one that is switched off is in no list", async () => {
+			await upperModemSwitchedOff();
+			await boot([socket(upperSocket, 11), socket(lowerSocket, 12)]);
+			streamWasLive();
+			const written: string[][] = [];
+
+			// Nothing lists a modem while this runs: it does not wait for them.
+			expect(await restore(written)).toMatchObject({ result: "recovered" });
+			expect(written).toEqual([[WIRED]]);
+			expect(bonded()).toEqual([WIRED]);
+
+			await modemsListed([
+				[4, UPPER, EQUIPMENT.a],
+				[5, LOWER, EQUIPMENT.b],
+			]);
+			expect(bonded()).toEqual([WIRED, LOWER].sort());
+		});
+
+		test("on modem links only it waits for the list, and returns without the modem that is switched off", async () => {
+			await upperModemSwitchedOff();
+			await boot([socket(upperSocket, 11), socket(lowerSocket, 12)], false);
+			streamWasLive();
+			const written: string[][] = [];
+
+			const restoring = restore(written);
+			for (let turn = 0; turn < 20; turn += 1) await tick();
+			expect(written).toEqual([]);
+
+			await modemsListed([
+				[4, UPPER, EQUIPMENT.a],
+				[5, LOWER, EQUIPMENT.b],
+			]);
+			expect(await restoring).toMatchObject({ result: "recovered" });
+			expect(written).toEqual([[LOWER]]);
+		});
 	});
 
 	test("the modem loop answers the wait with a read of the modem list, so the link joins without waiting for the next status poll", async () => {
@@ -463,13 +751,90 @@ describe("a modem's link waits for the modem list when it could be one that is s
 			await boot([socket(upperSocket, 11), socket(lowerSocket, 12)]);
 			expect(bonded()).toEqual([WIRED]);
 
-			await modemListingHoldsEnd();
+			await whileModemLinksWait(() => false);
 			expect(reads).toBe(1);
 			expect(bonded()).toEqual([WIRED, LOWER].sort());
 		} finally {
 			stopModemUpdateLoop();
 			await whenModemUpdatesSettled();
 			setModemPresenceDepsForTest(null);
+		}
+	});
+
+	test("a read for a waiting link does not take the place of modem work that already waits for its turn", async () => {
+		await upperModemSwitchedOff();
+		let reads = 0;
+		setModemPresenceDepsForTest({
+			listModems: async () => {
+				reads += 1;
+				return [];
+			},
+			registerModem: async () => {},
+			refreshStatus: async () => {},
+			refreshIdPaths: async () => {},
+		});
+		await initModemUpdateLoop({
+			monitor: { on() {}, off() {}, start() {}, stop() {} },
+			autoDiscover: false,
+			autoUnlock: false,
+			startPoll: false,
+		});
+		const running = Promise.withResolvers<void>();
+		try {
+			// Modem work runs, and a save waits behind it.
+			const first = withModemUpdateLock(() => running.promise);
+			let saved = false;
+			const save = withModemUpdateLock(async () => {
+				saved = true;
+			});
+
+			// Links begin to wait and ask for a read of the modem list.
+			await boot([socket(upperSocket, 11), socket(lowerSocket, 12)]);
+			expect(modemLinksWait()).toBe(true);
+			await new Promise((resolve) => setTimeout(resolve, 5));
+
+			running.resolve();
+			await first;
+			await save;
+			expect(saved).toBe(true);
+			expect(reads).toBe(0);
+		} finally {
+			running.resolve();
+			stopModemUpdateLoop();
+			await whenModemUpdatesSettled();
+			setModemPresenceDepsForTest(null);
+		}
+	});
+
+	const lastNetif = (sent: readonly string[]) =>
+		sent
+			.map((message) => JSON.parse(message) as Record<string, unknown>)
+			.filter((frame) => "netif" in frame)
+			.at(-1)?.netif as Record<string, { enabled: boolean }> | undefined;
+
+	test("an open page is told when a wait ends: the link it showed as not used for bonding shows as used", async () => {
+		await upperModemSwitchedOff();
+		await boot([socket(upperSocket, 11), socket(lowerSocket, 12)]);
+		const sent: string[] = [];
+		const page = {
+			data: { isAuthenticated: true, lastActive: getms() },
+			send: (message: string) => {
+				sent.push(message);
+			},
+		} as unknown as AppWebSocket;
+		addClient(page);
+		try {
+			// What the page was told last: the link waits and is not used.
+			broadcast("netif", netIfBuildMsg());
+			expect(lastNetif(sent)?.[LOWER]?.enabled).toBe(false);
+			sent.length = 0;
+
+			await modemsListed([[5, LOWER, EQUIPMENT.b]]);
+			await tick();
+			expect(lastNetif(sent)?.[LOWER]?.enabled).toBe(true);
+			expect(lastNetif(sent)?.[UPPER]?.enabled).toBe(false);
+		} finally {
+			removeClient(page);
 		}
 	});
 
@@ -485,7 +850,6 @@ describe("a modem's link waits for the modem list when it could be one that is s
 			const started = autoStartStream(AUTOSTART_MAX_LINK_ATTEMPTS);
 			await tick();
 			await tick();
-			expect(links).toHaveBeenCalledTimes(1);
 			expect(failed).not.toHaveBeenCalled();
 
 			await modemsListed([
@@ -493,7 +857,7 @@ describe("a modem's link waits for the modem list when it could be one that is s
 				[5, LOWER, EQUIPMENT.b],
 			]);
 			await started;
-			expect(links).toHaveBeenCalledTimes(2);
+			expect(links.mock.calls.length).toBeGreaterThan(1);
 			expect(failed.mock.calls).toEqual([
 				["stream_autostart_failed", { reason: "network_links_unavailable" }],
 			]);
@@ -535,6 +899,47 @@ describe("a modem's link waits for the modem list when it could be one that is s
 			]);
 			await started;
 			expect(written).toEqual([[LOWER]]);
+		});
+
+		test("it goes ahead with the first link that joins, while another still waits", async () => {
+			await upperModemSwitchedOff();
+			await boot([socket(upperSocket, 11), socket(lowerSocket, 12)], false);
+			const written: string[][] = [];
+
+			const started = launch(written);
+			await tick();
+			await modemsListed([[5, LOWER, EQUIPMENT.b]]);
+			await started;
+			expect(written).toEqual([[LOWER]]);
+			expect(modemLinksWait()).toBe(true);
+		});
+
+		test("it waits no longer than the bound from its own start, whatever began to wait since", async () => {
+			await upperModemSwitchedOff();
+			jest.useFakeTimers();
+			await boot([socket(upperSocket, 11)], false);
+			const started = launch([]);
+			const outcome = started.then(
+				() => "started",
+				(error: Error) => error.message,
+			);
+
+			// Ten seconds in, the other modem comes up and begins its own wait,
+			// and the list names the first: it is the one that is switched off.
+			jest.advanceTimersByTime(10_000);
+			await refreshUsbNetMarkers(
+				[UPPER, LOWER],
+				constructedTwinDeps([socket(upperSocket, 11), socket(lowerSocket, 12)]),
+			);
+			attach([UPPER, LOWER]);
+			await modemsListed([[4, UPPER, EQUIPMENT.a]]);
+			expect(modemLinksWait()).toBe(true);
+
+			// At its own bound the Start gives its answer; the other link's wait
+			// runs for ten more seconds.
+			jest.advanceTimersByTime(MODEM_LISTING_HOLD_MS - 10_000);
+			expect(await outcome).toBe("no_available_network_connections");
+			expect(modemLinksWait()).toBe(true);
 		});
 
 		test("on modem links only and with no list by the bound, it goes ahead on the links as it did before this wait existed", async () => {

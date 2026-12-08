@@ -12,7 +12,7 @@ import {
 	stepsToClear,
 	stepsToFile,
 } from "../modems/modem-setting-keys.ts";
-import { isModemListed, listedModemIfnames } from "../modems/modem-unit-key.ts";
+import { isModemLinkNamed, namedModemLinks } from "../modems/modem-unit-key.ts";
 import type { PhysicalBondKeys } from "../modems/physical-identity.ts";
 import { modemDeviceLinkId } from "../modems/physical-identity-source.ts";
 import {
@@ -177,12 +177,12 @@ export function dropBondOptOutPointersAtNothing(): boolean {
  * read, so the answer is no.
  */
 export function mayBeOptedOutModemNotYetListed(ifname: string): boolean {
-	if (isModemListed(ifname)) return false;
+	if (isModemLinkNamed(ifname)) return false;
 	if (peekBondKeys(ifname)?.anchor !== "id-path") return false;
 	if (loadModeChoiceKey() === undefined) return false;
 	const filed = modemsWithOwnSetting(storedKeys(getConfig().bond_opt_out));
 	if (filed.length === 0) return false;
-	const listed = new Set(listedModemIfnames().map(modemDeviceLinkId));
+	const listed = new Set(namedModemLinks().map(modemDeviceLinkId));
 	return filed.some((device) => !listed.has(device));
 }
 
