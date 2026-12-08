@@ -2331,6 +2331,68 @@ test("the layout the stream ran with is what an engine restart restores, until i
 	]);
 });
 
+test("adopting the still-running stream after a Start fails before dispatch keeps its original snapshot", async () => {
+	clearCapabilitiesCache();
+	await initPipelines({
+		fetchEngineCapabilities: async () => ({
+			caps: { ...CAPS, features: [COMPOSITION_FEATURE] },
+			schemaVersion: SCHEMA_VERSION,
+		}),
+		fetchEngineDevices: async () => ({ devices: [] }),
+	});
+	const composition = {
+		secondary_input_id: "camera-b",
+		layout: "pip-top-right",
+	} as const;
+	await streaming({ asrc: "Primary", resolution: "1080p", composition });
+	const original = readArmedStreamMarker();
+	expect(original?.config).toMatchObject({
+		asrc: "Primary",
+		resolution: "1080p",
+		composition,
+	});
+
+	// The engine is still streaming, but the next Start cannot establish its
+	// own connection. It has already prepared a different capture and layout.
+	getConfig().asrc = "No audio";
+	getConfig().resolution = "720p";
+	delete getConfig().composition;
+	spyOn(engine.backend["deps"], "connect").mockRejectedValueOnce(
+		new CerastreamConnectionError("engine connection refused"),
+	);
+	await expect(
+		startStream(
+			TEST_PIPELINE,
+			"127.0.0.1",
+			5000,
+			"next",
+			{},
+			"before-dispatch",
+			undefined,
+			acceptStartAudio(),
+		),
+	).rejects.toMatchObject({ failure: { class: "engine_unavailable" } });
+	expect(engine.startRequests).toHaveLength(1);
+	expect(captureArmedStreamConfig("saved")).toMatchObject({
+		asrc: "No audio",
+		resolution: "720p",
+	});
+
+	await adopt();
+	spyOn(streamSessionProductionDeps, "queryRuntime").mockImplementation(() =>
+		engine.backend.reconcileRuntimeState(),
+	);
+	spyOn(streamSessionProductionDeps, "canReconcileStreaming").mockReturnValue(
+		true,
+	);
+	expect(await reconcileStreamSession()).toBe("streaming");
+	expect(readArmedStreamMarker()).toEqual(original);
+	// If a running snapshot is armed again, the prepared Start cannot leak
+	// capture or layout into the dispatched session's snapshot.
+	armStreamRestoration();
+	expect(readArmedStreamMarker()?.config).toEqual(original?.config);
+});
+
 test("a video source switched live is what an engine restart restores", async () => {
 	await streaming({ selected_video_input: "/dev/video9" });
 	await OTHER_LIVE_CHANGES["the video source"]?.();

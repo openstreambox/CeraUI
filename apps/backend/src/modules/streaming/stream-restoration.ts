@@ -97,6 +97,7 @@ import {
 	LAUNCHED_CAPTURE_KEYS,
 	pinnedLaunchedAudio,
 	pinnedLaunchedCapture,
+	pinnedPreparedCapture,
 	RESTORATION_BOUND_MS,
 	RESTORATION_POLL_MS,
 	RESTORATION_UNKNOWN_DEADLINE_MS,
@@ -131,15 +132,16 @@ import type { EngineRuntimeState } from "./streaming-backend.ts";
  * `saved` is for the rearm of a window whose retries start from the saved
  * settings (a connection restart's): no stream runs then, and the pin holds the
  * request of an attempt that did not start one. That rearm records what the
- * window's next retry starts. The audio stays that of the latest request sent,
- * with its identity evidence. The capture stays that of the latest Start that
- * got as far as pinning one, and so does the layout, which names inputs of that
- * capture.
+ * window's next retry starts. It keeps the latest prepared capture and layout.
+ * When those are newer than the last dispatched request, it takes saved audio
+ * without identity evidence. Otherwise it keeps the dispatched audio and its
+ * evidence. A running snapshot always uses the dispatched pins.
  */
 export function captureArmedStreamConfig(
 	from: "launched" | "saved" = "launched",
 ): ArmedStreamConfig {
-	const launched = pinnedLaunchedAudio();
+	const prepared = from === "saved" ? pinnedPreparedCapture() : undefined;
+	const launched = prepared === undefined ? pinnedLaunchedAudio() : undefined;
 	const audio = launched ?? getConfig();
 	const config = from === "saved" ? getConfig() : audio;
 	const snapshot: Record<string, unknown> = {};
@@ -174,14 +176,14 @@ export function captureArmedStreamConfig(
 	copy("source_stable_id");
 	copy("selected_video_input");
 	copy("input_mode");
-	// The layout goes with the capture below: a Start sets both before it sends
-	// anything, so they are the same attempt's.
-	if (audio.composition !== undefined) snapshot.composition = audio.composition;
+	const composition =
+		prepared === undefined ? audio.composition : prepared.composition;
+	if (composition !== undefined) snapshot.composition = composition;
 	copy("balancer");
 	copy("failover_rate_policy");
-	// The capture the Start dispatched, not a save made while it launched. A field
-	// it left unset (automatic) is omitted, so a restoration launches it unset.
-	const capture = pinnedLaunchedCapture();
+	// A field the selected capture left automatic is omitted, so restoration
+	// launches it unset.
+	const capture = prepared?.capture ?? pinnedLaunchedCapture();
 	if (capture !== undefined)
 		for (const key of LAUNCHED_CAPTURE_KEYS)
 			if (capture[key] !== undefined) snapshot[key] = capture[key];
@@ -197,9 +199,8 @@ export type ArmRestorationOptions = {
 };
 
 /**
- * Arm the marker at the engine's own outcome gate. Called from the orchestrator's
- * `transition("streaming")` commit point — the single moment a start is known to
- * have really delivered — and from nowhere else.
+ * The orchestrator arms the running snapshot when a Start commits. A reconnect
+ * window may also arm the launch it will retry.
  *
  * A boot id we cannot read means we could not later PROVE the device had not
  * rebooted, so nothing is armed at all. Failing closed here costs a restoration;
@@ -218,9 +219,13 @@ export function armStreamRestoration(
 	}
 	const capture = options.captureConfig ?? captureArmedStreamConfig;
 	const now = options.now ?? Date.now;
+	const previous = readArmedStreamMarker(deps);
+	// Each rearm needs its own compare-and-set token, even in the same ms.
+	const armedAt =
+		previous?.bootId === bootId ? Math.max(now(), previous.armedAt + 1) : now();
 	writeArmedStreamMarker(
 		{
-			armedAt: now(),
+			armedAt,
 			bootId,
 			config: capture(),
 			...(options.diagnostics === undefined
