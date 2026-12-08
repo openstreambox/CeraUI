@@ -740,6 +740,23 @@ async function applyModemConfigClaimed(
 		nextFields.autoconfig && deps.carrierApn
 			? await deps.carrierApn(msg.device).catch(() => undefined)
 			: undefined;
+	// Whether NetworkManager holds the profile is read BEFORE the write.
+	// NetworkManager checks autoconnect again on every profile update, so a
+	// profile that is idle and free to autoconnect is dialled from the new
+	// values the moment they are written. Read after the write, that dial looks
+	// like a held profile, and the save would take down the very activation
+	// that applies its change. It is read only for a save that changes a
+	// connect-time value, so an untouched save still costs no nmcli spawn.
+	//
+	// A save that also changes the network type keeps the read after the
+	// write: the mode command must not land in the middle of a dial, so a dial
+	// NetworkManager started from the write is taken down first there.
+	const fieldsChange =
+		diffModemConnectionFields(previousFields, nextFields).length > 0;
+	const holdBeforeWrite =
+		fieldsChange && msg.network_type === modem.network_type.active
+			? await deps.readConnectionHold(connUuid)
+			: undefined;
 	const written = await deps.writeConnection(connUuid, updatedConfig, carrier);
 	if (written) {
 		// This preserves the 'conn' UUID value
@@ -759,15 +776,12 @@ async function applyModemConfigClaimed(
 	// UNCONDITIONALLY, so re-saving an untouched dialog, or toggling roaming and
 	// putting it back, tore the bearer down for nothing. A write that failed is
 	// likewise nothing to reactivate for.
-	// The hold is read only once a change is established, so an untouched save
-	// costs no nmcli spawn either.
-	const changed =
-		written && diffModemConnectionFields(previousFields, nextFields).length > 0;
+	const changed = written && fieldsChange;
 	const decision = changed
 		? decideModemReactivation({
 				previous: previousFields,
 				next: nextFields,
-				hold: await deps.readConnectionHold(connUuid),
+				hold: holdBeforeWrite ?? (await deps.readConnectionHold(connUuid)),
 			})
 		: ({ reactivate: false, reason: "unchanged" } as const);
 
