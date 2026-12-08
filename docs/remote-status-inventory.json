@@ -20388,7 +20388,7 @@
 		"apps/backend/src/modules/network/ethernet-role-outcome.ts": "e6f3bcb3746f67c700a5618c9ee5a07cbeadce140f83bafd85f1c9429e440a70",
 		"apps/backend/src/modules/network/link-discovery.ts": "9c376579be9d555fb63c7c2724ffcfdc22f618e6f8e43c05f6eb85f847f87070",
 		"apps/backend/src/modules/network/network-ingest.ts": "17351904bfccff43d6667cf220979afd7e0f8597c60ee4ed851fbd005f25a423",
-		"apps/backend/src/modules/network/network-interfaces.ts": "db9bca687f9ccbba70b073af8be1830c0769b79ac18decd4f0d3f1464b8de5f5",
+		"apps/backend/src/modules/network/network-interfaces.ts": "a3d988149ee1415321193a2d521a40579999f924749b518a4d7aa5f8c395ccc7",
 		"apps/backend/src/modules/network/sharing-diag/status.ts": "5c9a70f6835a348e4316a66a51f8af3dfa9c97ffca6cdea3235fd5872a493ef1",
 		"apps/backend/src/modules/network/uplink-health/model.ts": "2221782a8312e2ffddc545a6f4434e62cf53d0f82948d49987a5a9263fe60d26",
 		"apps/backend/src/modules/network/uplink-health/runtime.ts": "558a1eb265a8f3cbc12e3b0d36c8f85e8635573da259f47182681d68fbc6f62d",

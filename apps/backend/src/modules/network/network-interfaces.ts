@@ -108,6 +108,7 @@ import {
 import {
 	isHeldForModemListing,
 	modemListingHoldUntil,
+	noteLinksChanged,
 	onModemListingHoldChange,
 } from "./modem-listing-hold.ts";
 import { shouldUseMockMonitor } from "./monitor/mock-monitor.ts";
@@ -991,6 +992,9 @@ export function triggerNetworkInterfacesChange() {
 	// Reconcile + broadcast on any state mutation (poll, UI toggle, hotspot
 	// marking) — broadcast fires only when the diff is non-empty.
 	syncNetifState();
+	// A Start that waits for a modem's link looks again: another link may be
+	// what changed.
+	noteLinksChanged();
 	networkInterfacesEventEmitter.emit("change");
 	networkInterfacesEventEmitter.emit("sourcesChange");
 }

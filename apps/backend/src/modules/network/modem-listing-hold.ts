@@ -40,7 +40,10 @@
   NEVER A LINK THAT IS IN THE BOND. The question is asked when the link would
   otherwise join the bond. Once it was let in, it is not asked again for that
   network device's lifetime, so this wait takes no link out of a running
-  bond. A link that has been named keeps its name while its network device
+  bond. Both answers are kept for the network device they were given for, not
+  for the interface name: a device that is pulled while it waits and comes
+  back under the same name is a new link and is asked about again, whatever
+  was answered for the name in between. A link that has been named keeps its name while its network device
   exists (`modem-unit-key.ts`), so ModemManager losing a modem mid-stream
   starts no wait either and changes nothing about a link that is switched
   off.
@@ -55,7 +58,12 @@
 import { logger } from "../../helpers/logger.ts";
 import { getms } from "../../helpers/time.ts";
 import { isModemLinkNamed } from "../modems/modem-unit-key.ts";
-import { onNetdevRetired } from "./netdev-lifetime.ts";
+import {
+	type NetdevWitness,
+	netdevIsStill,
+	netdevWitness,
+	onNetdevRetired,
+} from "./netdev-lifetime.ts";
 
 /** The longest a link waits; the USB identity deadline is the same length. */
 export const MODEM_LISTING_HOLD_MS = 15_000;
@@ -63,12 +71,15 @@ export const MODEM_LIST_REREAD_MS = 5_000;
 
 type Timer = ReturnType<typeof setTimeout>;
 
+type Seen = NetdevWitness | undefined;
+
+/** Links that wait, each with the network device the wait is for. */
 const holds = new Map<
 	string,
-	{ readonly until: number; readonly timer: Timer }
+	{ readonly until: number; readonly timer: Timer; readonly seen: Seen }
 >();
-/** Links that were let into the bond, per netdev lifetime. */
-const letIn = new Set<string>();
+/** Links that were let into the bond, each with the network device let in. */
+const letIn = new Map<string, Seen>();
 const changeListeners = new Set<() => void>();
 let waiters: Array<() => void> = [];
 let readModemList: (() => void) | undefined;
@@ -92,12 +103,16 @@ function scheduleRead(delayMs: number): void {
 	}, delayMs);
 }
 
-/** A wait ended: wake whoever waits for one, and have the bond published. */
-function changed(): void {
-	if (holds.size === 0) stopRereads();
+function wake(): void {
 	const waiting = waiters;
 	waiters = [];
 	for (const resolve of waiting) resolve();
+}
+
+/** A wait ended: wake whoever waits for one, and have the bond published. */
+function changed(): void {
+	if (holds.size === 0) stopRereads();
+	wake();
 	for (const listener of changeListeners) {
 		try {
 			listener();
@@ -116,17 +131,21 @@ function end(ifname: string): boolean {
 }
 
 function start(ifname: string): void {
+	const seen = netdevWitness(ifname);
 	const timer = setTimeout(() => {
 		if (!end(ifname)) return;
-		// Released, as before this wait existed: the next pass lets it in.
-		letIn.add(ifname);
-		logger.warn(
-			"A modem was not listed in time; its link is no longer kept out of the bond",
-			{ module: "network", ifname },
-		);
+		// Another network device has the name by now: it is asked about anew.
+		if (netdevIsStill(ifname, seen)) {
+			// Released, as before this wait existed: the next pass lets it in.
+			letIn.set(ifname, netdevWitness(ifname));
+			logger.warn(
+				"A modem was not listed in time; its link is no longer kept out of the bond",
+				{ module: "network", ifname },
+			);
+		}
 		changed();
 	}, MODEM_LISTING_HOLD_MS);
-	holds.set(ifname, { until: getms() + MODEM_LISTING_HOLD_MS, timer });
+	holds.set(ifname, { until: getms() + MODEM_LISTING_HOLD_MS, timer, seen });
 	logger.info("A modem's link waits for the modem list before it is bonded", {
 		module: "network",
 		ifname,
@@ -146,10 +165,17 @@ export function isHeldForModemListing(
 	ifname: string,
 	couldBeSwitchedOff: () => boolean,
 ): boolean {
-	if (letIn.has(ifname)) return false;
-	if (holds.has(ifname)) return true;
+	if (letIn.has(ifname)) {
+		if (netdevIsStill(ifname, letIn.get(ifname))) return false;
+		letIn.delete(ifname);
+	}
+	const hold = holds.get(ifname);
+	if (hold !== undefined) {
+		if (netdevIsStill(ifname, hold.seen)) return true;
+		end(ifname);
+	}
 	if (!couldBeSwitchedOff()) {
-		letIn.add(ifname);
+		letIn.set(ifname, netdevWitness(ifname));
 		return false;
 	}
 	start(ifname);
@@ -166,18 +192,33 @@ export function modemLinksWait(): boolean {
 	return holds.size > 0;
 }
 
-/** The modem list has been read, and settings were carried to its modems. */
-export function noteModemListRead(): void {
+/**
+ * The modem list has been read, and settings were carried to its modems.
+ *
+ * `renamed`: a link that had a name is another modem's now, or is no longer
+ * (or again) told apart from another. What is filed for it may differ, so the
+ * bond is published again although no wait ended.
+ */
+export function noteModemListRead(renamed = false): void {
 	const listed = [...holds.keys()].filter(isModemLinkNamed);
 	for (const ifname of listed) end(ifname);
-	if (listed.length > 0) changed();
+	if (listed.length > 0 || renamed) changed();
+}
+
+/**
+ * The links changed in some other way than a wait ending: a Start that waits
+ * here looks again, so a link that came up meanwhile is not kept waiting
+ * behind a modem.
+ */
+export function noteLinksChanged(): void {
+	wake();
 }
 
 /**
  * For a Start that has no link: wait while links wait for the modem list.
  *
- * Asks `usable` again whenever a wait ended, and returns as soon as it says
- * yes. Gives up when no link waits any more, and `MODEM_LISTING_HOLD_MS` after
+ * Asks `usable` again whenever a wait ended or the links changed, and returns
+ * as soon as it says yes. Gives up when no link waits any more, and `MODEM_LISTING_HOLD_MS` after
  * the call at the latest, whatever links began to wait in the meantime.
  *
  * Resolves to whether it waited at all, so the caller knows to look again.
@@ -219,6 +260,11 @@ export function onModemListingHoldChange(listener: () => void): () => void {
  * How a wait asks for the modem list to be read; set by the modem loop, and
  * taken back when the loop stops. Without a reader nothing is asked for: a
  * wait then ends at its bound, or with a list read that happens anyway.
+ *
+ * Taking the reader back ends no wait. Each wait keeps its own timer, and
+ * that timer is what releases the link when nobody reads the list any more:
+ * without it the link would stay out of the bond for good, and ending the
+ * wait at once would let in a modem that may be switched off.
  */
 export function setModemListReader(reader: (() => void) | undefined): void {
 	readModemList = reader;
@@ -236,7 +282,5 @@ export function resetModemListingHolds(): void {
 	for (const ifname of [...holds.keys()]) end(ifname);
 	letIn.clear();
 	stopRereads();
-	const waiting = waiters;
-	waiters = [];
-	for (const resolve of waiting) resolve();
+	wake();
 }
