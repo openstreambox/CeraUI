@@ -29,16 +29,19 @@ test('device service starts after ModemManager without depending on it', () => {
 		serviceUnit.indexOf('[Unit]'),
 		serviceUnit.indexOf('[Service]'),
 	);
+	// systemd accepts spaces around the equals sign, so the names are read the
+	// way it reads them.
 	const directive = (name) =>
 		unitSection
 			.split('\n')
-			.filter((line) => line.startsWith(`${name}=`))
-			.flatMap((line) => line.slice(name.length + 1).split(/\s+/))
+			.map((line) => line.match(/^\s*([A-Za-z]+)\s*=(.*)$/))
+			.filter((match) => match?.[1] === name)
+			.flatMap((match) => match[2].split(/\s+/))
 			.filter(Boolean);
 
 	expect(directive('After')).toContain('ModemManager.service');
 	expect(directive('After')).toContain('network.target');
-	for (const dependency of ['Requires', 'Wants', 'BindsTo', 'PartOf', 'Requisite']) {
+	for (const dependency of ['Requires', 'Wants', 'BindsTo', 'PartOf', 'Requisite', 'Upholds']) {
 		expect(directive(dependency)).not.toContain('ModemManager.service');
 	}
 });
