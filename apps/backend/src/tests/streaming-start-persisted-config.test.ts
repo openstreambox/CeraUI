@@ -218,6 +218,31 @@ test("managed relay input clears persisted manual endpoint fields", async () => 
 	expect(getConfig().srt_streamid).toBeUndefined();
 });
 
+test("a manual destination matching a managed relay is recorded in its persisted form", async () => {
+	const result = await updateConfig({
+		srtla_addr: "127.0.0.3",
+		srtla_port: 7000,
+		srt_streamid: "managed-stream",
+	});
+
+	expect(result).toMatchObject({
+		srtlaAddr: "127.0.0.3",
+		srtlaPort: 7000,
+		streamid: "managed-stream",
+		receiver: {
+			relay_server: "managed",
+			relay_account: "account",
+			srtla_addr: undefined,
+			srtla_port: undefined,
+			srt_streamid: undefined,
+		},
+	});
+	expect(getConfig()).toMatchObject({
+		relay_server: result.receiver.relay_server,
+		relay_account: result.receiver.relay_account,
+	});
+});
+
 test("unrelated partial input preserves the saved managed destination", async () => {
 	Object.assign(getConfig(), {
 		relay_server: "managed",

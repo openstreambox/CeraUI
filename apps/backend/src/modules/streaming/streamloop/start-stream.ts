@@ -94,6 +94,7 @@ import {
 	currentStreamLaunchOwner,
 } from "../stream-launch-ownership.ts";
 import { getStreamingBackend } from "../streaming-engine.ts";
+import type { StreamReceiverSelection } from "../transport/resolve-endpoint.ts";
 import { srtlaSendExec } from "./exec-paths.ts";
 import { resolveLaunchConfig } from "./launch-config.ts";
 import { resolveProcessError } from "./process-error-patterns.ts";
@@ -200,7 +201,9 @@ export async function maybeProbeAudioSource(
  * is not that — a save with no `apply_now` persists a restart-requiring field
  * while the live session keeps encoding the previous one, so restoring from disk
  * would apply an edit the operator deferred to their next start. Absent (every
- * other caller), the live config is read exactly as before.
+ * other caller), the live capture config is read here. When a caller has
+ * selected a receiver, that selection travels with the destination used by
+ * the sender.
  *
  * `startAudio` is the audio configuration the Start was pressed with. Nothing here
  * reads the saved one: a save made meanwhile counts for the next Start. It has no
@@ -215,6 +218,7 @@ export async function startStream(
 	attemptId = "legacy-start",
 	configOverride: Partial<RuntimeConfig> | undefined,
 	startAudio: StartAudio,
+	receiver?: StreamReceiverSelection,
 ): Promise<StartStreamResult> {
 	assertStreamLaunchOwnership();
 	const configNow = (): RuntimeConfig => ({
@@ -223,6 +227,7 @@ export async function startStream(
 			...configOverride,
 			composition: configOverride.composition,
 		}),
+		...receiver,
 		...startAudio.config,
 	});
 	// The capture this Start checks below is the one it launches.
