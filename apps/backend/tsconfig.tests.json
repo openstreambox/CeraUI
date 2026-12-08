@@ -54,6 +54,9 @@
 		"src/tests/uplink-steering-rename-kernel.test.ts",
 		"src/modules/streaming/stream-reconnect.test.ts",
 		"src/modules/streaming/connection-restart.test.ts",
+		"src/modules/streaming/sender-link-report.test.ts",
+		"src/tests/wifi-carrier-loss-bond.test.ts",
+		"src/tests/netdev-carrier-flag.test.ts",
 		"src/tests/saved-login-bind-kernel.test.ts",
 		"test-harness/live-engine-restart.ts"
 	],
