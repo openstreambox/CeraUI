@@ -261,7 +261,7 @@ test("a link restart whose parked Stop is released by an engine loss stands down
 	expect(f.calls).toEqual([]);
 });
 
-test("no link restart begins while the session reconciles, so its Stop cannot end the stream", async () => {
+test("a link restart is held while the session reconciles, so its Stop cannot end the stream", async () => {
 	const answer = Promise.withResolvers<"streaming">();
 	const f = fixture({ queryRuntime: () => answer.promise });
 	await f.startLive();
@@ -269,8 +269,8 @@ test("no link restart begins while the session reconciles, so its Stop cannot en
 	const reconciling = f.session.reconcile();
 	expect(f.session.snapshot().state).toBe("reconciling");
 	const link = await f.linkRestart();
-	expect(link.result).toBe("not_current");
-	expect(await link.done).toBe("not_current");
+	expect(link.result).toBe("held");
+	expect(await link.done).toBe("held");
 	answer.resolve("streaming");
 	expect(await reconciling).toBe("streaming");
 	expect(f.runtimeStops()).toBe(0);

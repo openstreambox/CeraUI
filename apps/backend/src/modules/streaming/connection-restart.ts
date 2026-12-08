@@ -52,7 +52,8 @@
 
   A Stop during a reconcile grants no claim, so no restart begins while the
   session is reconciling: its Stop would end the stream and could not start
-  it again. The session is then not current for a restart.
+  it again. An automatic restart is held then, so its caller asks again once
+  the session settled; a tap is refused.
 */
 
 import type { RestartConnectionOutput } from "@ceraui/rpc/schemas";
@@ -178,14 +179,12 @@ function runRestart(
 			deps.log("Stop during restart; not starting", { origin });
 			return "cancelled";
 		}
-		const standDown = (): "stood_down" => {
-			deps.log("the session did not settle under this restart's Stop", {
-				origin,
-				generation,
-			});
+		const standDown = (message: string): "stood_down" => {
+			deps.log(message, { origin, generation });
 			return "stood_down";
 		};
-		if (!restartStop.current()) return standDown();
+		if (!restartStop.current())
+			return standDown("the session did not settle under this restart's Stop");
 		if (inputLost) {
 			deps.log("stopped for the empty input", { origin, generation });
 			return "waiting_for_input";
@@ -200,7 +199,8 @@ function runRestart(
 		deps.log("finished", { origin, generation, started: started.result });
 		// The claim went before admission (another Start, or a reconcile): the
 		// stream is no longer this restart's to bring back or to give up.
-		if (started.result === "cancelled" && claimLost) return standDown();
+		if (started.result === "cancelled" && claimLost)
+			return standDown("the restart lost its claim before its Start");
 		// A Stop, another Start or the engine ended the new Start: nothing may
 		// bring back the stream this restart stopped, a later heal included.
 		if (started.result === "cancelled") spendRestoration();
@@ -259,7 +259,10 @@ export function requestConnectionRestart(
 export const AUTO_RESTART_COOLDOWN_MS = 5 * 60_000;
 
 export type AutoRestartRequest = {
-	/** `held`: cooldown or a restart already running; `not_current`: the session moved on, or it is reconciling. */
+	/**
+	 * `held`: cooldown, a restart already running, or a session still settling
+	 * (a reconcile); the caller may ask again. `not_current`: the session moved on.
+	 */
 	readonly result: "restarting" | "held" | "not_current";
 	readonly done: Promise<string>;
 };
@@ -302,12 +305,14 @@ export function createAutoRestart(
 				deps.log("automatic restart held", { generation, inFlight });
 				return { result: "held", done: Promise.resolve("held") };
 			}
-			if (
-				!deps.isStreaming() ||
-				deps.generation() !== generation ||
-				!deps.restartable()
-			)
+			if (!deps.isStreaming() || deps.generation() !== generation)
 				return { result: "not_current", done: Promise.resolve("not_current") };
+			// Not settled yet (a reconcile): the caller asks again, as for the
+			// cooldown, and keeps its one stop or restart for this session.
+			if (!deps.restartable()) {
+				deps.log("automatic restart held", { generation, settling: true });
+				return { result: "held", done: Promise.resolve("held") };
+			}
 			if (!exempt) lastAt = now();
 			inFlight = true;
 			const done = runRestart(

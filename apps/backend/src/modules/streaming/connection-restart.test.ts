@@ -1,9 +1,15 @@
 import { describe, expect, test } from "bun:test";
+import type { IngestPublisher } from "../network/ingest-publisher.ts";
 import {
 	type ConnectionRestartDeps,
 	createAutoRestart,
 	requestConnectionRestart,
 } from "./connection-restart.ts";
+import {
+	createNetworkInputRecovery,
+	GONE_CONFIRM_MS,
+	STALL_CONFIRM_MS,
+} from "./network-input-recovery.ts";
 import { createStaleLinkNotice } from "./stale-link-notice.ts";
 
 /** A Stop that settled the session itself, so the restart holds the claim. */
@@ -742,12 +748,24 @@ describe("automatic restart when nothing else carries the stream", () => {
 		]);
 	});
 
-	test("no restart begins while the session reconciles", async () => {
-		const f = fixture({ restartable: () => false });
-		const request = auto().restarts.request(9, f.deps);
-		expect(request.result).toBe("not_current");
-		expect(await request.done).toBe("not_current");
+	test("held while the session reconciles, and goes ahead when asked again once it settled", async () => {
+		let settled = false;
+		const f = fixture({ restartable: () => settled });
+		const a = auto();
+		const held = a.restarts.request(9, f.deps, { inputLost: true });
+		expect(held.result).toBe("held");
+		expect(await held.done).toBe("held");
 		expect(f.calls).toEqual([]);
+		settled = true;
+		const request = a.restarts.request(9, f.deps, { inputLost: true });
+		expect(request.result).toBe("restarting");
+		expect(await request.done).toBe("waiting_for_input");
+		expect(f.calls).toEqual([
+			"restarting",
+			"stop",
+			"reconnect:input-lost",
+			"restarted",
+		]);
 	});
 });
 
@@ -790,4 +808,70 @@ describe("the restarting status", () => {
 		expect(await requestConnectionRestart("tok", f.deps).done).toBe("failed");
 		expect(up).toBe(false);
 	});
+});
+
+describe("network input recovery across a reconcile", () => {
+	test.each(["empty", "returned"] as const)(
+		"the stop or restart a reconcile held is asked again once it settled (%s)",
+		async (input) => {
+			let now = 100_000;
+			let frames = true;
+			let reconciling = true;
+			let publisher: IngestPublisher = {
+				present: true,
+				protocol: "rtmp",
+				since: now,
+			};
+			const results: string[] = [];
+			const f = fixture({ restartable: () => !reconciling });
+			const restarts = createAutoRestart(() => now);
+			const request =
+				(options: { inputLost: true } | { inputReturned: true }) =>
+				(generation: number) => {
+					const asked = restarts.request(generation, f.deps, options);
+					results.push(asked.result);
+					return asked.result;
+				};
+			const recovery = createNetworkInputRecovery({
+				now: () => now,
+				wall: () => now,
+				runningInput: () => "rtmp",
+				onAirLeg: () => "network",
+				isStreaming: f.deps.isStreaming,
+				generation: f.deps.generation,
+				framesAdvancing: () => frames,
+				automatic: () => true,
+				savedIsRunning: () => true,
+				windowInput: () => undefined,
+				watch: {
+					poll: async () => {},
+					publisher: () => publisher,
+					forget: () => {},
+				},
+				restart: request({ inputReturned: true }),
+				stop: request({ inputLost: true }),
+				inputReturned: () => "ignored",
+				windowChanged: () => {},
+				log: () => {},
+			});
+			await recovery.tick();
+			now += 1_000;
+			frames = false;
+			publisher =
+				input === "empty"
+					? { present: false }
+					: { present: true, protocol: "rtmp", since: now };
+			await recovery.tick();
+			now += input === "empty" ? GONE_CONFIRM_MS : STALL_CONFIRM_MS;
+			await recovery.tick();
+			expect(results).toEqual(["held"]);
+			expect(f.calls).toEqual([]);
+
+			reconciling = false;
+			now += 1_000;
+			await recovery.tick();
+			expect(results).toEqual(["held", "restarting"]);
+			expect(f.calls).toContain("stop");
+		},
+	);
 });

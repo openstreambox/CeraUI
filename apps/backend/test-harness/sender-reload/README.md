@@ -78,8 +78,10 @@ are carrying the stream, a notice says the link isn't contributing and offers
 seconds; nothing restarts unless you tap it. If no other link is carrying
 anything, the device restarts the connection itself and tells you afterwards.
 While a restart runs, the status bar says the connection is restarting. If the
-stream ends on its own while a restart is waiting to stop it, the device leaves
-it stopped: Live shows **Not streaming**, and **Start Stream** starts it again.
+encoder ends the stream by itself while a restart is waiting to stop it, the
+device leaves it stopped: Live shows **Not streaming**, and **Start Stream**
+starts it again. If the device loses contact with the encoder instead, it
+starts the stream again on its own, as after any encoder restart.
 
 ## Guía del operador (es-419)
 
@@ -90,6 +92,9 @@ ese enlace no está aportando y ofrece **Reiniciar conexión**. Al reiniciar, tu
 espectadores ven tu pantalla BRB unos segundos; nada se reinicia si no lo
 tocas. Si ningún otro enlace está transmitiendo nada, el equipo reinicia la
 conexión por su cuenta y te avisa después. Mientras se reinicia, la barra de
-estado indica que la conexión se está reiniciando. Si la transmisión termina
-sola mientras un reinicio espera para detenerla, el equipo la deja detenida:
-Live muestra **Sin transmitir** y **Iniciar transmisión** la vuelve a iniciar.
+estado indica que la conexión se está reiniciando. Si el codificador termina la
+transmisión por su cuenta mientras un reinicio espera para detenerla, el equipo
+la deja detenida: Live muestra **Sin transmitir** y **Iniciar transmisión** la
+vuelve a iniciar. Si en cambio el equipo pierde el contacto con el codificador,
+vuelve a iniciar la transmisión por su cuenta, como tras cualquier reinicio del
+codificador.
