@@ -262,15 +262,19 @@ therefore reads the settings before `passwd` runs, and a failed save is
 undone: the backend goes back to the previous password, `passwd` puts it back
 on the account, and the file is read and written again if it does not hold it
 (a write can fail after the new file is already in place). The owner then gets
-the 10 s "Failed to reset" notice, and it is true. If the previous password
-cannot be put back, or the file cannot be checked, the notice is a standing
-one (`ssh_pass_reset_unsettled`) that names what is left; the next Reset that
+the 10 s "Failed to reset" notice, and it is true. `passwd` puts the previous
+password back only onto an account that had it: the account's entry, read
+before the Reset touched it, has to be the saved one. If it was another one,
+none is saved or it could not be read, no second `passwd` runs. If the
+previous password is not put back for that reason, cannot be put back, or the
+file cannot be checked, the notice is a standing one
+(`ssh_pass_reset_unsettled`) that names what is left; the next Reset that
 works removes it. With no previous password there is nothing to put back: the
 account keeps a password nobody was shown until the next start makes a new
 one. Password changes run one after another, so a second Reset started
 meanwhile never takes an unsaved password for the previous one.
 
-Three more rules keep the three places on one password:
+Four more rules hold on this path:
 
 - **The password and its entry change together.** The backend reads the
   account's new entry while it still holds the previous password and entry,
@@ -286,8 +290,11 @@ Three more rules keep the three places on one password:
   now is not known. Nothing is put onto the account to make up for it: a
   standing error says that the shown password may not log in and that a
   Reset is the way out, and the status shows the account as "not set" (§4).
-  The log line for this names the exit status only, never what `passwd`
-  wrote.
+- **What `passwd` writes never reaches a log.** A `passwd` that fails is
+  reported inside the backend with its exit status alone, at the one place
+  every step calls it from, so the log lines of Reset, the first-start
+  password, the start step and the put-back carry that and nothing else of
+  it.
 - **`root` never gets a password.** Reset, first-start provisioning and the
   start step set a password only for an account that `/etc/passwd` lists with
   a user id other than 0. They refuse an `ssh_user` of `root`, an account

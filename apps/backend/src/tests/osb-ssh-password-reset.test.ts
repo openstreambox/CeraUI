@@ -5,7 +5,9 @@
  * answer only once the account, this process and the settings file hold one
  * password: the new one on success, the previous one on a failure. A save that
  * fails after `passwd` already ran is undone, and what cannot be undone is a
- * standing notice that names what is left, not the 10 s "Failed to reset".
+ * standing notice that names what is left, not the 10 s "Failed to reset". The
+ * previous password goes back only onto an account whose entry, read before
+ * the Reset, was the saved one.
  *
  * Every OS effect is injected through the SshPasswordProvisionDeps seam. All
  * passwords and shadow entries here are made up, and they are compared as
@@ -47,6 +49,8 @@ const USER = "produser";
 const PREVIOUS = "previous-made-up";
 const PREVIOUS_ENTRY = "$y$made-up$previous";
 const STANDING = "ssh_pass_reset_unsettled";
+/** What a failing `passwd` writes here. It must reach no log line. */
+const PASSWD_OUTPUT = "made-up-passwd-output";
 const START_STEP_ERROR = "ssh_pass_sync";
 
 type Notice = { name: string; duration: number; is_persistent: boolean };
@@ -69,13 +73,17 @@ function client(notices: Notice[]): MessageSocket {
 
 /**
  * The account, the file and the calls made on them. `passwd` gives each
- * password an entry of its own, as a new salt does on a device.
+ * password an entry of its own, as a new salt does on a device. Before the
+ * first `passwd` the account has the saved entry, unless `entryBefore` names
+ * another one or `unreadableBefore` says it cannot be read then.
  */
 function device(options: {
 	savedPassword?: string | undefined;
 	failSaves?: number;
 	failApplyOf?: string;
 	unreadableFile?: boolean;
+	entryBefore?: string;
+	unreadableBefore?: boolean;
 }) {
 	const state = {
 		applied: [] as string[],
@@ -86,11 +94,20 @@ function device(options: {
 	};
 	let failSaves = options.failSaves ?? 0;
 	const deps: SshPasswordProvisionDeps = {
-		readShadow: () =>
-			`root:!:19000:0:99999:7:::\n${USER}:$y$made-up$${state.applied.length}:19000:0:99999:7:::\n`,
+		readShadow: () => {
+			const before = state.applied.length === 0;
+			if (before && options.unreadableBefore) throw new Error("EIO: i/o error");
+			const entry = before
+				? (options.entryBefore ?? PREVIOUS_ENTRY)
+				: `$y$made-up$${state.applied.length}`;
+			return `root:!:19000:0:99999:7:::\n${USER}:${entry}:19000:0:99999:7:::\n`;
+		},
 		applyPassword: async (_user, password) => {
 			if (password === options.failApplyOf)
-				throw new Error("passwd exited with code 1");
+				throw Object.assign(
+					new Error(`passwd exited with code 10: ${PASSWD_OUTPUT}`),
+					{ code: 10 },
+				);
 			state.applied.push(password);
 			state.account = password;
 		},
@@ -111,6 +128,21 @@ function device(options: {
 		},
 	};
 	return { state, deps };
+}
+
+/** Every line the backend logs while `run` runs, at any level. */
+async function linesLoggedBy(run: () => Promise<unknown>): Promise<string[]> {
+	const spies = (["error", "warn", "info", "debug"] as const).map((level) =>
+		spyOn(logger, level),
+	);
+	try {
+		await run();
+		return spies.flatMap((spy) =>
+			spy.mock.calls.map((call) => JSON.stringify(call)),
+		);
+	} finally {
+		for (const spy of spies) spy.mockRestore();
+	}
 }
 
 let savedNodeEnv: string | undefined;
@@ -357,34 +389,64 @@ describe("resetSshPassword: passwd or its entry fails", () => {
 	});
 
 	test("what passwd wrote never reaches the log, only its exit status", async () => {
-		const MARKER = "made-up-stderr-marker";
 		const { state, deps } = device({ savedPassword: PREVIOUS });
-		const spies = (["error", "warn", "info", "debug"] as const).map((level) =>
-			spyOn(logger, level),
-		);
 
-		try {
-			await resetSshPassword(client([]), {
+		const logged = await linesLoggedBy(() =>
+			resetSshPassword(client([]), {
 				...deps,
 				applyPassword: async (_user, given) => {
 					state.applied.push(given);
 					state.account = given;
 					throw Object.assign(
-						new Error(`passwd exited with code 10: ${MARKER}`),
+						new Error(`passwd exited with code 10: ${PASSWD_OUTPUT}`),
 						{ code: 10 },
 					);
 				},
-			});
+			}),
+		);
 
-			const logged = spies.flatMap((spy) =>
-				spy.mock.calls.map((call) => JSON.stringify(call)),
-			);
-			expect(logged.some((line) => line.includes(MARKER))).toBe(false);
-			expect(logged.some((line) => line.includes("exit status 10"))).toBe(true);
-			expect(notificationExists(STANDING)?.msg.includes(MARKER)).toBe(false);
-		} finally {
-			for (const spy of spies) spy.mockRestore();
-		}
+		expect(logged.some((line) => line.includes(PASSWD_OUTPUT))).toBe(false);
+		expect(logged.some((line) => line.includes("exit status 10"))).toBe(true);
+		expect(notificationExists(STANDING)?.msg.includes(PASSWD_OUTPUT)).toBe(
+			false,
+		);
+	});
+
+	test("nor does it when passwd left the account as it was", async () => {
+		const { deps } = device({ savedPassword: PREVIOUS });
+
+		const logged = await linesLoggedBy(() =>
+			resetSshPassword(client([]), {
+				...deps,
+				applyPassword: async () => {
+					throw Object.assign(
+						new Error(`passwd exited with code 10: ${PASSWD_OUTPUT}`),
+						{ code: 10 },
+					);
+				},
+			}),
+		);
+
+		expect(logged.some((line) => line.includes(PASSWD_OUTPUT))).toBe(false);
+		expect(logged.some((line) => line.includes("exit status 10"))).toBe(true);
+	});
+
+	test("a passwd that failed without an exit status is logged as such", async () => {
+		const { deps } = device({ savedPassword: PREVIOUS });
+
+		const logged = await linesLoggedBy(() =>
+			resetSshPassword(client([]), {
+				...deps,
+				applyPassword: async () => {
+					throw new Error(`spawn failed: ${PASSWD_OUTPUT}`);
+				},
+			}),
+		);
+
+		expect(logged.some((line) => line.includes(PASSWD_OUTPUT))).toBe(false);
+		expect(logged.some((line) => line.includes("exit status unknown"))).toBe(
+			true,
+		);
 	});
 
 	test("a refused passwd leaves everything and looks at the account again", async () => {
@@ -415,7 +477,9 @@ describe("resetSshPassword: passwd or its entry fails", () => {
 		const password = await resetSshPassword(client(notices), {
 			...deps,
 			readShadow: () => {
-				throw new Error("EIO: i/o error");
+				// Readable before `passwd` ran, not after it.
+				if (state.applied.length > 0) throw new Error("EIO: i/o error");
+				return deps.readShadow();
 			},
 		});
 
@@ -504,6 +568,136 @@ describe("resetSshPassword: the save fails", () => {
 	});
 });
 
+describe("resetSshPassword: the previous password goes back only onto an account that had it", () => {
+	const STATUS_PROBES = {
+		systemctlIsActive: async () => ({ stdout: "inactive\n", stderr: "" }),
+		systemctlIsEnabled: async () => ({ stdout: "disabled\n", stderr: "" }),
+		broadcast: () => {},
+		readShadow: () => {
+			throw new Error("EIO: i/o error");
+		},
+	};
+
+	/** One `passwd` only, the previous pair kept, and the standing notice. */
+	async function expectNotPutBack(
+		state: ReturnType<typeof device>["state"],
+		notices: Notice[],
+		previousEntry: string | undefined,
+	) {
+		expect(state.applied).toHaveLength(1);
+		expect(state.applied.some((given) => given === PREVIOUS)).toBe(false);
+		expect(state.account === PREVIOUS).toBe(false);
+		expect(getConfig().ssh_pass === PREVIOUS).toBe(true);
+		expect(getSshPasswordHash() === previousEntry).toBe(true);
+		expect(state.savedPassword === PREVIOUS).toBe(true);
+		// Standing and for every client, not the 10 s notice.
+		expect(notices).toHaveLength(0);
+		const standing = notificationExists(STANDING);
+		expect(standing?.type).toBe("error");
+		expect(standing?.isPersistent).toBe(true);
+		expect(standing?.msg).toContain("could not be put back");
+		expect(standing?.msg).toContain("until the next restart");
+		// The dialog says that the shown password is not set.
+		expect((await getSshStatus(STATUS_PROBES))?.user_pass).toBe(true);
+	}
+
+	test("another entry than the saved one before the Reset: no second passwd", async () => {
+		const { state, deps } = device({
+			savedPassword: PREVIOUS,
+			failSaves: 1,
+			entryBefore: "$y$made-up$another",
+		});
+		const notices: Notice[] = [];
+
+		const password = await resetSshPassword(client(notices), deps);
+
+		expect(password).toBeUndefined();
+		await expectNotPutBack(state, notices, PREVIOUS_ENTRY);
+	});
+
+	test("an entry that could not be read before the Reset: no second passwd", async () => {
+		const { state, deps } = device({
+			savedPassword: PREVIOUS,
+			failSaves: 1,
+			unreadableBefore: true,
+		});
+		const notices: Notice[] = [];
+
+		const password = await resetSshPassword(client(notices), deps);
+
+		expect(password).toBeUndefined();
+		await expectNotPutBack(state, notices, PREVIOUS_ENTRY);
+	});
+
+	test("no saved entry to compare with: no second passwd", async () => {
+		setSshPasswordHash(undefined);
+		const { state, deps } = device({ savedPassword: PREVIOUS, failSaves: 1 });
+		const notices: Notice[] = [];
+
+		const password = await resetSshPassword(client(notices), deps);
+
+		expect(password).toBeUndefined();
+		await expectNotPutBack(state, notices, undefined);
+	});
+
+	test("neither a saved entry nor a readable one: no second passwd", async () => {
+		setSshPasswordHash(undefined);
+		const { state, deps } = device({
+			savedPassword: PREVIOUS,
+			failSaves: 1,
+			unreadableBefore: true,
+		});
+		const notices: Notice[] = [];
+
+		const password = await resetSshPassword(client(notices), deps);
+
+		expect(password).toBeUndefined();
+		await expectNotPutBack(state, notices, undefined);
+	});
+
+	test("a new entry that cannot be read, on an account with another entry before: no second passwd", async () => {
+		const { state, deps } = device({
+			savedPassword: PREVIOUS,
+			entryBefore: "$y$made-up$another",
+		});
+		const notices: Notice[] = [];
+
+		const password = await resetSshPassword(client(notices), {
+			...deps,
+			readShadow: () => {
+				if (state.applied.length > 0) throw new Error("EIO: i/o error");
+				return deps.readShadow();
+			},
+		});
+
+		expect(password).toBeUndefined();
+		expect(state.saves).toBe(0);
+		await expectNotPutBack(state, notices, PREVIOUS_ENTRY);
+	});
+
+	test("the file is still made to hold the previous password", async () => {
+		const { state, deps } = device({
+			savedPassword: PREVIOUS,
+			entryBefore: "$y$made-up$another",
+		});
+		let saves = 0;
+
+		await resetSshPassword(client([]), {
+			...deps,
+			persist: () => {
+				saves++;
+				state.savedPassword = getConfig().ssh_pass;
+				// The first write replaced the file and then failed.
+				if (saves === 1) throw new Error("EIO: fsync failed");
+			},
+		});
+
+		expect(saves).toBe(2);
+		expect(state.applied).toHaveLength(1);
+		expect(state.savedPassword === PREVIOUS).toBe(true);
+	});
+});
+
 describe("resetSshPassword: the failed save cannot be undone", () => {
 	test("a failed put-back is a standing notice, not the 10 s one", async () => {
 		const { state, deps } = device({
@@ -530,6 +724,24 @@ describe("resetSshPassword: the failed save cannot be undone", () => {
 		expect(standing?.isPersistent).toBe(true);
 		expect(standing?.msg).toContain("could not be put back");
 		expect(standing?.msg).toContain("until the next restart");
+	});
+
+	test("what passwd wrote in the put-back never reaches the log, only its exit status", async () => {
+		const { deps } = device({
+			savedPassword: PREVIOUS,
+			failSaves: 1,
+			failApplyOf: PREVIOUS,
+		});
+
+		const logged = await linesLoggedBy(() =>
+			resetSshPassword(client([]), deps),
+		);
+
+		expect(logged.some((line) => line.includes(PASSWD_OUTPUT))).toBe(false);
+		expect(logged.some((line) => line.includes("exit status 10"))).toBe(true);
+		expect(notificationExists(STANDING)?.msg.includes(PASSWD_OUTPUT)).toBe(
+			false,
+		);
 	});
 
 	test("after a failed put-back the status says so without a readable entry", async () => {

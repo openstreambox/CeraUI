@@ -10,11 +10,12 @@
  * Every OS effect is injected through the SshPasswordSyncDeps seam. All
  * passwords and shadow entries here are made up.
  */
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { logger } from "../helpers/logger.ts";
 import { initMockService, shouldUseMocks } from "../mocks/mock-service.ts";
 import { getConfig } from "../modules/config.ts";
 import { setup } from "../modules/setup.ts";
@@ -68,6 +69,23 @@ const QUIET: Pick<
 };
 
 const STANDING = "ssh_pass_sync";
+/** What a failing `passwd` writes here. It must reach no log line. */
+const PASSWD_OUTPUT = "made-up-passwd-output";
+
+/** Every line the backend logs while `run` runs, at any level. */
+async function linesLoggedBy(run: () => Promise<unknown>): Promise<string[]> {
+	const spies = (["error", "warn", "info", "debug"] as const).map((level) =>
+		spyOn(logger, level),
+	);
+	try {
+		await run();
+		return spies.flatMap((spy) =>
+			spy.mock.calls.map((call) => JSON.stringify(call)),
+		);
+	} finally {
+		for (const spy of spies) spy.mockRestore();
+	}
+}
 
 // A made-up account list: the accounts of these tests as ordinary ones.
 const ACCOUNTS =
@@ -516,6 +534,34 @@ describe("ensureSshPasswordSynced: passwd fails at the start step", () => {
 		getConfig().ssh_pass = "persisted-secret";
 		setSshPasswordHash("$y$made-up$stored");
 	}
+
+	test("(prod) what passwd wrote never reaches the log, only its exit status", async () => {
+		arrange();
+
+		const logged = await linesLoggedBy(async () => {
+			await ensureSshPasswordSynced({
+				...QUIET,
+				readShadow: () => shadowLine("produser", "$y$made-up$slot"),
+				applyPassword: async () => {
+					throw Object.assign(
+						new Error(`passwd exited with code 10: ${PASSWD_OUTPUT}`),
+						{ code: 10 },
+					);
+				},
+				// One later try, so that its line is looked at too.
+				retryDelaysMs: [10],
+			});
+			await sshPasswordSyncRetryForTest();
+		});
+
+		expect(logged.some((line) => line.includes(PASSWD_OUTPUT))).toBe(false);
+		expect(
+			logged.filter((line) => line.includes("exit status 10")),
+		).toHaveLength(2);
+		expect(notificationExists(STANDING)?.msg.includes(PASSWD_OUTPUT)).toBe(
+			false,
+		);
+	});
 
 	test("(prod) the start step answers at once and tries again after a pause", async () => {
 		arrange();

@@ -10,11 +10,12 @@
  * passwords and shadow entries here are made up, and generated passwords are
  * compared as equal or not equal only, so a failing assertion prints none.
  */
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { logger } from "../helpers/logger.ts";
 import {
 	getConfig,
 	getConfigFilePath,
@@ -32,6 +33,10 @@ import {
 	setSshPasswordHash,
 } from "../modules/system/ssh.ts";
 import type { MessageSocket } from "../modules/ui/message-socket.ts";
+import {
+	notificationExists,
+	notificationRemove,
+} from "../modules/ui/notifications.ts";
 
 function shadowLine(user: string, hash: string): string {
 	return `root:!:19000:0:99999:7:::\n${user}:${hash}:19000:0:99999:7:::\n`;
@@ -48,6 +53,24 @@ function captureApply(
 // A made-up account list: the account of these tests as an ordinary one.
 const ACCOUNTS =
 	"root:x:0:0:root:/root:/bin/sh\nproduser:x:1000:1000::/home/produser:/bin/sh\n";
+
+/** What a failing `passwd` writes here. It must reach no log line. */
+const PASSWD_OUTPUT = "made-up-passwd-output";
+
+/** Every line the backend logs while `run` runs, at any level. */
+async function linesLoggedBy(run: () => Promise<unknown>): Promise<string[]> {
+	const spies = (["error", "warn", "info", "debug"] as const).map((level) =>
+		spyOn(logger, level),
+	);
+	try {
+		await run();
+		return spies.flatMap((spy) =>
+			spy.mock.calls.map((call) => JSON.stringify(call)),
+		);
+	} finally {
+		for (const spy of spies) spy.mockRestore();
+	}
+}
 
 let savedNodeEnv: string | undefined;
 let savedMockMode: string | undefined;
@@ -82,6 +105,8 @@ afterEach(() => {
 	getConfig().ssh_pass = savedSshPass;
 	setSshPasswordHash(savedSshPasswordHash);
 	resetSshPasswordStateForTest();
+	if (notificationExists("ssh_pass_provision"))
+		notificationRemove("ssh_pass_provision");
 });
 
 describe("settings with an empty password", () => {
@@ -162,6 +187,35 @@ describe("a Reset is already under way", () => {
 		expect(password).toBeDefined();
 		expect(calls).toHaveLength(1);
 		expect(getConfig().ssh_pass === password).toBe(true);
+	});
+});
+
+describe("passwd fails for the first password", () => {
+	test("what passwd wrote never reaches the log, only its exit status", async () => {
+		setup.ssh_user = "produser";
+		getConfig().ssh_pass = undefined;
+		setSshPasswordHash(undefined);
+
+		const logged = await linesLoggedBy(() =>
+			ensureSshPasswordProvisioned({
+				readShadow: () => shadowLine("produser", "!"),
+				applyPassword: async () => {
+					throw Object.assign(
+						new Error(`passwd exited with code 10: ${PASSWD_OUTPUT}`),
+						{ code: 10 },
+					);
+				},
+				persist: () => {},
+				refreshStatus: async () => {},
+			}),
+		);
+
+		expect(getConfig().ssh_pass).toBeUndefined();
+		expect(logged.some((line) => line.includes(PASSWD_OUTPUT))).toBe(false);
+		expect(logged.some((line) => line.includes("exit status 10"))).toBe(true);
+		expect(
+			notificationExists("ssh_pass_provision")?.msg.includes(PASSWD_OUTPUT),
+		).toBe(false);
 	});
 });
 
