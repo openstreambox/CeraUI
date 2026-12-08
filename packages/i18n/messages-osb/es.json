@@ -845,5 +845,6 @@
 	"advanced.sshKeys.error.notFound": "Esta clave ya no está en la lista.",
 	"advanced.sshKeys.error.storeUnavailable": "No se puede leer la lista de claves en este dispositivo. No se cambió nada.",
 	"advanced.sshKeys.error.writeFailed": "No se pudo guardar la lista de claves. No se cambió nada.",
-	"settings.updates.slots.backupUnavailable": "La partición de respaldo no está disponible. Este dispositivo funciona con normalidad. Podrás volver a la versión anterior cuando se repare la partición de respaldo o se complete una actualización del sistema."
+	"settings.updates.slots.backupUnavailable": "La partición de respaldo no está disponible. Este dispositivo funciona con normalidad. Podrás volver a la versión anterior cuando se repare la partición de respaldo o se complete una actualización del sistema.",
+	"advanced.sshPasswordNotSet": "Esta contraseña aún no está establecida en el dispositivo, así que no sirve para iniciar sesión. Restablécela para obtener una nueva."
 }

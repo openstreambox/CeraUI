@@ -845,5 +845,6 @@
 	"advanced.sshKeys.error.notFound": "この鍵はもうリストにありません。",
 	"advanced.sshKeys.error.storeUnavailable": "このデバイスでは鍵リストを読み取れません。何も変更されていません。",
 	"advanced.sshKeys.error.writeFailed": "鍵リストを保存できませんでした。何も変更されていません。",
-	"settings.updates.slots.backupUnavailable": "バックアップのシステムスロットを使用できません。このデバイスは正常に動作しています。バックアップスロットが修復されるか、システムの更新が成功するまで、以前のバージョンに戻すことはできません。"
+	"settings.updates.slots.backupUnavailable": "バックアップのシステムスロットを使用できません。このデバイスは正常に動作しています。バックアップスロットが修復されるか、システムの更新が成功するまで、以前のバージョンに戻すことはできません。",
+	"advanced.sshPasswordNotSet": "このパスワードはまだデバイスに設定されていないため、ログインできません。リセットすると新しいパスワードが作成されます。"
 }
