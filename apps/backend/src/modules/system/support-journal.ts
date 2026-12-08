@@ -1,4 +1,5 @@
 import {
+	isDeviceEventMessage,
 	oversizedSupportLine,
 	renderSourceMessage,
 	WITHHELD,
@@ -181,7 +182,8 @@ export function renderSupportJournalWithCounts(
 				continuation ||
 				oversizedSupportLine(line) ||
 				oversizedSupportLine(record.MESSAGE) ||
-				/\baudit(?:\[|:|\()/i.test(record.MESSAGE)
+				(/\baudit(?:\[|:|\()/i.test(record.MESSAGE) &&
+					!isDeviceEventMessage(source, record.MESSAGE))
 			)
 				return WITHHELD;
 			// Embedded line breaks can be raw continuation chunks. A single compact
