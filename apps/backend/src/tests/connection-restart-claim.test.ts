@@ -75,6 +75,9 @@ function fixture(overrides: Partial<StreamSessionOrchestratorDeps> = {}) {
 			session.stopForProfileRestart,
 		),
 		spyOn(orchestrator, "startStreamSession").mockImplementation(start),
+		spyOn(orchestrator, "getStreamSessionSnapshot").mockImplementation(
+			session.snapshot,
+		),
 		spyOn(runtime, "start").mockResolvedValue({ success: true }) as Mock<
 			typeof runtime.start
 		>,
@@ -258,6 +261,24 @@ test("a link restart whose parked Stop is released by an engine loss stands down
 	expect(f.calls).toEqual([]);
 });
 
+test("no link restart begins while the session reconciles, so its Stop cannot end the stream", async () => {
+	const answer = Promise.withResolvers<"streaming">();
+	const f = fixture({ queryRuntime: () => answer.promise });
+	await f.startLive();
+	const generation = f.session.snapshot().generation;
+	const reconciling = f.session.reconcile();
+	expect(f.session.snapshot().state).toBe("reconciling");
+	const link = await f.linkRestart();
+	expect(link.result).toBe("not_current");
+	expect(await link.done).toBe("not_current");
+	answer.resolve("streaming");
+	expect(await reconciling).toBe("streaming");
+	expect(f.runtimeStops()).toBe(0);
+	expect(f.origins()).toEqual(["ui"]);
+	expect(f.session.snapshot()).toEqual({ state: "streaming", generation });
+	expect(f.calls).toEqual([]);
+});
+
 test("an operator Stop while the link restart's Stop is parked: no launch", async () => {
 	const f = fixture();
 	await f.startLive();
@@ -287,7 +308,7 @@ test("an operator Stop while the link restart shares a profile push's parked Sto
 	expect(f.session.snapshot().state).toBe("idle");
 });
 
-test("an operator Stop after the engine went idle under the link restart's parked Stop: no launch", async () => {
+test("an operator Stop, then the engine going idle, while the link restart's Stop is parked: no launch", async () => {
 	const f = fixture({ retireRuntime: async () => {} });
 	await f.startLive();
 	f.suspend();

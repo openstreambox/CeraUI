@@ -28,6 +28,7 @@ function fixture(overrides: Partial<ConnectionRestartDeps> = {}) {
 		generation: () => generation,
 		take: notice.take,
 		isStreaming: () => true,
+		restartable: () => true,
 		captureStopIntent: () => () => intent,
 		beginRestart: () => {
 			calls.push("restarting");
@@ -363,6 +364,49 @@ describe("restart connection tap", () => {
 		}
 	});
 
+	test("production wiring: a restart may begin while the session streams, changes its config or after a failed Stop, not while it reconciles", async () => {
+		const owner = await import("./stream-session-orchestrator.ts");
+		const { spyOn } = await import("bun:test");
+		const { connectionRestartDeps } = await import("./connection-restart.ts");
+		let state = "streaming";
+		const snapshot = spyOn(
+			owner,
+			"getStreamSessionSnapshot",
+		).mockImplementation(
+			() =>
+				({ state, generation: 3 }) as ReturnType<
+					typeof owner.getStreamSessionSnapshot
+				>,
+		);
+		try {
+			const deps = await connectionRestartDeps("link-recovery");
+			const seen: Record<string, boolean> = {};
+			for (const next of [
+				"streaming",
+				"reconfiguring",
+				"reconciling",
+				"stop_failed",
+				"starting",
+				"stopping",
+				"idle",
+			]) {
+				state = next;
+				seen[next] = deps.restartable();
+			}
+			expect(seen).toEqual({
+				streaming: true,
+				reconfiguring: true,
+				reconciling: false,
+				stop_failed: true,
+				starting: false,
+				stopping: false,
+				idle: false,
+			});
+		} finally {
+			snapshot.mockRestore();
+		}
+	});
+
 	test("production wiring: a Start the engine cancelled after the launch deadline is a cancellation", async () => {
 		const owner = await import("./stream-session-orchestrator.ts");
 		const { spyOn } = await import("bun:test");
@@ -416,6 +460,21 @@ describe("restart connection tap", () => {
 		} finally {
 			start.mockRestore();
 		}
+	});
+});
+
+describe("restart connection tap while the session reconciles", () => {
+	test("is refused without spending the offer, which works once the session settles", async () => {
+		let settled = false;
+		const f = fixture({ restartable: () => settled });
+		f.notice.offer(9, { count: 1 });
+		expect(requestConnectionRestart("tok", f.deps).output).toEqual({
+			success: false,
+			result: "refused",
+			error: "offer_not_current",
+		});
+		settled = true;
+		expect(await requestConnectionRestart("tok", f.deps).done).toBe("started");
 	});
 });
 
@@ -637,7 +696,7 @@ describe("automatic restart when nothing else carries the stream", () => {
 		expect(f.calls).toEqual(["restarting", "restarted"]);
 	});
 
-	test("the Start is wanted only while the restart still holds its claim", async () => {
+	test("a claim lost before the Start was admitted stands down and keeps the marker", async () => {
 		let claimed = true;
 		const f = fixture({
 			stop: () => ({
@@ -651,14 +710,44 @@ describe("automatic restart when nothing else carries the stream", () => {
 				return { result: "cancelled" };
 			},
 		});
-		expect(await auto().restarts.request(9, f.deps).done).toBe("cancelled");
+		expect(await auto().restarts.request(9, f.deps).done).toBe("stood_down");
 		expect(f.calls).toEqual([
 			"restarting",
 			"wanted:true",
 			"wanted:false",
+			"restarted",
+		]);
+	});
+
+	test("an operator Stop that lands with the claim lost still spends the marker", async () => {
+		let claimed = true;
+		const f = fixture({
+			stop: () => ({
+				stopped: Promise.resolve({ result: "stopped" }),
+				current: () => claimed,
+			}),
+			start: async (stillWanted) => {
+				claimed = false;
+				f.operatorStops();
+				f.calls.push(`wanted:${stillWanted()}`);
+				return { result: "cancelled" };
+			},
+		});
+		expect(await auto().restarts.request(9, f.deps).done).toBe("cancelled");
+		expect(f.calls).toEqual([
+			"restarting",
+			"wanted:false",
 			"spend-restoration",
 			"restarted",
 		]);
+	});
+
+	test("no restart begins while the session reconciles", async () => {
+		const f = fixture({ restartable: () => false });
+		const request = auto().restarts.request(9, f.deps);
+		expect(request.result).toBe("not_current");
+		expect(await request.done).toBe("not_current");
+		expect(f.calls).toEqual([]);
 	});
 });
 

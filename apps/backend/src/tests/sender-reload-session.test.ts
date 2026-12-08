@@ -168,6 +168,10 @@ beforeEach(() => {
 			current: () => true,
 		};
 	});
+	spyOn(owner, "getStreamSessionSnapshot").mockImplementation(() => ({
+		state: live ? "streaming" : "idle",
+		generation: 0,
+	}));
 	spyOn(owner, "startStreamSession").mockImplementation(async (request) => {
 		restarts.push(`start:${request.origin}`);
 		restartingAtStart.push(isConnectionRestarting());

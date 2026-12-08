@@ -42,12 +42,17 @@
 
   Only the restart whose own Stop settled the session starts it again, the
   same restart claim a profile push takes (`stopForProfileRestart`). A
-  restart that joined someone else's Stop, or whose parked Stop found the
-  engine already idle, stands down: no Start, no reconnect window, no notice,
-  and restoration's marker stays as it is. A profile push that settled the
-  Stop starts the stream itself with the pushed profile, on the addresses up
-  now. A session the engine ended under the Stop stays ended, as a launch the
-  engine cancelled does: a restart would override whoever ended it.
+  restart that joined someone else's Stop, whose parked Stop found the engine
+  already idle, or that lost the claim before its Start was admitted, stands
+  down: no Start, no reconnect window, no notice, and restoration's marker
+  stays as it is. A profile push that settled the Stop starts the stream
+  itself with the pushed profile, on the addresses up now. A session the
+  engine ended under the Stop stays ended, as a launch the engine cancelled
+  does: a restart would override whoever ended it.
+
+  A Stop during a reconcile grants no claim, so no restart begins while the
+  session is reconciling: its Stop would end the stream and could not start
+  it again. The session is then not current for a restart.
 */
 
 import type { RestartConnectionOutput } from "@ceraui/rpc/schemas";
@@ -79,6 +84,12 @@ export type ConnectionRestartDeps = {
 		generation: number | undefined,
 	) => StaleLinkOffer | undefined;
 	readonly isStreaming: () => boolean;
+	/**
+	 * The session is streaming, changing its config, or after a Stop that
+	 * failed: a Stop now is one this restart can settle and take the claim
+	 * from. False while it reconciles, starts or stops.
+	 */
+	readonly restartable: () => boolean;
 	readonly captureStopIntent: () => () => boolean;
 	/** Marks the restart as running for the status; the result ends it. */
 	readonly beginRestart: () => () => void;
@@ -167,19 +178,29 @@ function runRestart(
 			deps.log("Stop during restart; not starting", { origin });
 			return "cancelled";
 		}
-		if (!restartStop.current()) {
-			deps.log("another Stop settled the session; not starting", {
+		const standDown = (): "stood_down" => {
+			deps.log("the session did not settle under this restart's Stop", {
 				origin,
 				generation,
 			});
 			return "stood_down";
-		}
+		};
+		if (!restartStop.current()) return standDown();
 		if (inputLost) {
 			deps.log("stopped for the empty input", { origin, generation });
 			return "waiting_for_input";
 		}
-		const started = await deps.start(() => intent() && restartStop.current());
+		let claimLost = false;
+		const started = await deps.start(() => {
+			if (!intent()) return false;
+			if (restartStop.current()) return true;
+			claimLost = true;
+			return false;
+		});
 		deps.log("finished", { origin, generation, started: started.result });
+		// The claim went before admission (another Start, or a reconcile): the
+		// stream is no longer this restart's to bring back or to give up.
+		if (started.result === "cancelled" && claimLost) return standDown();
 		// A Stop, another Start or the engine ended the new Start: nothing may
 		// bring back the stream this restart stopped, a later heal included.
 		if (started.result === "cancelled") spendRestoration();
@@ -217,9 +238,10 @@ export function requestConnectionRestart(
 	token: string,
 	deps: ConnectionRestartDeps,
 ): ConnectionRestartRequest {
-	const offer = deps.isStreaming()
-		? deps.take(token, deps.generation())
-		: undefined;
+	const offer =
+		deps.isStreaming() && deps.restartable()
+			? deps.take(token, deps.generation())
+			: undefined;
 	if (offer === undefined) {
 		deps.log("refused: the offer is no longer current", {});
 		return {
@@ -237,7 +259,7 @@ export function requestConnectionRestart(
 export const AUTO_RESTART_COOLDOWN_MS = 5 * 60_000;
 
 export type AutoRestartRequest = {
-	/** `held`: cooldown or a restart already running; `not_current`: the session moved on. */
+	/** `held`: cooldown or a restart already running; `not_current`: the session moved on, or it is reconciling. */
 	readonly result: "restarting" | "held" | "not_current";
 	readonly done: Promise<string>;
 };
@@ -280,7 +302,11 @@ export function createAutoRestart(
 				deps.log("automatic restart held", { generation, inFlight });
 				return { result: "held", done: Promise.resolve("held") };
 			}
-			if (!deps.isStreaming() || deps.generation() !== generation)
+			if (
+				!deps.isStreaming() ||
+				deps.generation() !== generation ||
+				!deps.restartable()
+			)
 				return { result: "not_current", done: Promise.resolve("not_current") };
 			if (!exempt) lastAt = now();
 			inFlight = true;
@@ -321,7 +347,7 @@ export async function connectionRestartDeps(
 ): Promise<ConnectionRestartDeps> {
 	const [
 		{ captureOperatorStopIntent },
-		{ stopForProfileRestart },
+		{ getStreamSessionSnapshot, stopForProfileRestart },
 		{ getIsStreaming },
 		{ currentSessionGeneration },
 		{ staleLinkNotice },
@@ -336,6 +362,14 @@ export async function connectionRestartDeps(
 		generation: currentSessionGeneration,
 		take: staleLinkNotice.take,
 		isStreaming: getIsStreaming,
+		restartable: () => {
+			const { state } = getStreamSessionSnapshot();
+			return (
+				state === "streaming" ||
+				state === "reconfiguring" ||
+				state === "stop_failed"
+			);
+		},
 		captureStopIntent: captureOperatorStopIntent,
 		beginRestart: () => beginConnectionRestart(),
 		// The profile push's restart claim: a `reconfigure` Stop that grants the
