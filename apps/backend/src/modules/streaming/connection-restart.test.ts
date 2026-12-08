@@ -6,6 +6,13 @@ import {
 } from "./connection-restart.ts";
 import { createStaleLinkNotice } from "./stale-link-notice.ts";
 
+/** A Stop that settled the session itself, so the restart holds the claim. */
+function claimed(
+	stop: () => Promise<{ readonly result: string }>,
+): ConnectionRestartDeps["stop"] {
+	return () => ({ stopped: stop(), current: () => true });
+}
+
 function fixture(overrides: Partial<ConnectionRestartDeps> = {}) {
 	const calls: string[] = [];
 	const notice = createStaleLinkNotice({
@@ -26,10 +33,10 @@ function fixture(overrides: Partial<ConnectionRestartDeps> = {}) {
 			calls.push("restarting");
 			return () => calls.push("restarted");
 		},
-		stop: async () => {
+		stop: claimed(async () => {
 			calls.push("stop");
 			return { result: "stopped" };
-		},
+		}),
 		start: async () => {
 			calls.push("start");
 			return { result: "started" };
@@ -142,11 +149,11 @@ describe("restart connection tap", () => {
 		const f = fixture();
 		f.deps = {
 			...f.deps,
-			stop: async () => {
+			stop: claimed(async () => {
 				f.calls.push("stop");
 				f.operatorStops();
 				return { result: "stopped" };
-			},
+			}),
 		};
 		f.notice.offer(9, { count: 1 });
 		expect(await requestConnectionRestart("tok", f.deps).done).toBe(
@@ -184,7 +191,7 @@ describe("restart connection tap", () => {
 
 	test("a failed Stop does not start", async () => {
 		const f = fixture({
-			stop: async () => ({ result: "stop_failed" }),
+			stop: claimed(async () => ({ result: "stop_failed" })),
 		});
 		f.notice.offer(9, { count: 1 });
 		expect(await requestConnectionRestart("tok", f.deps).done).toBe(
@@ -235,9 +242,9 @@ describe("restart connection tap", () => {
 
 	test("a throw names the half that did not finish", async () => {
 		const stopThrows = fixture({
-			stop: async () => {
+			stop: claimed(async () => {
 				throw new Error("engine gone");
-			},
+			}),
 		});
 		stopThrows.notice.offer(9, { count: 1 });
 		await requestConnectionRestart("tok", stopThrows.deps).done;
@@ -315,12 +322,14 @@ describe("restart connection tap", () => {
 		}
 	});
 
-	test("production wiring: Stop for reconfigure, then Start from the given origin", async () => {
+	test("production wiring: the claimed Stop for reconfigure, then Start from the given origin", async () => {
 		const owner = await import("./stream-session-orchestrator.ts");
 		const { spyOn } = await import("bun:test");
 		const { connectionRestartDeps } = await import("./connection-restart.ts");
-		const stop = spyOn(owner, "stopStreamSession").mockResolvedValue({
-			result: "stopped",
+		const claim = () => false;
+		const stop = spyOn(owner, "stopForProfileRestart").mockReturnValue({
+			stopped: Promise.resolve({ result: "stopped" }),
+			current: claim,
 		});
 		const start = spyOn(owner, "startStreamSession").mockResolvedValue({
 			result: "started",
@@ -328,9 +337,12 @@ describe("restart connection tap", () => {
 		});
 		try {
 			const tap = await connectionRestartDeps("ui");
-			await tap.stop();
+			const tapStop = tap.stop();
+			expect(await tapStop.stopped).toEqual({ result: "stopped" });
+			// The restart holds the same claim a profile push takes.
+			expect(tapStop.current).toBe(claim);
+			expect(stop).toHaveBeenCalledTimes(1);
 			await tap.start(() => true);
-			expect(stop).toHaveBeenCalledWith("reconfigure");
 			expect(start.mock.calls[0]?.[0].origin).toBe("ui");
 			// The device's own restart is not the operator's: its own origin, which
 			// waits for the modem replay barrier instead of being refused.
@@ -513,10 +525,10 @@ describe("automatic restart when nothing else carries the stream", () => {
 
 	test("an operator Stop during a stop for the empty input opens no window", async () => {
 		const f = fixture({
-			stop: async () => {
+			stop: claimed(async () => {
 				f.operatorStops();
 				return { result: "stopped" };
-			},
+			}),
 		});
 		const a = auto();
 		const lost = a.restarts.request(9, f.deps, { inputLost: true });
@@ -525,7 +537,7 @@ describe("automatic restart when nothing else carries the stream", () => {
 	});
 
 	test("a stop for the empty input that does not stop the session says so", async () => {
-		const f = fixture({ stop: async () => ({ result: "failed" }) });
+		const f = fixture({ stop: claimed(async () => ({ result: "failed" })) });
 		const a = auto();
 		const lost = a.restarts.request(9, f.deps, { inputLost: true });
 		expect(await lost.done).toBe("stop_failed");
@@ -588,14 +600,65 @@ describe("automatic restart when nothing else carries the stream", () => {
 		const f = fixture();
 		f.deps = {
 			...f.deps,
-			stop: async () => {
+			stop: claimed(async () => {
 				f.calls.push("stop");
 				f.operatorStops();
 				return { result: "stopped" };
-			},
+			}),
 		};
 		expect(await auto().restarts.request(9, f.deps).done).toBe("cancelled");
 		expect(f.calls).toEqual(["restarting", "stop", "restarted"]);
+	});
+
+	test("stands down when another Stop settled the session: no Start, no window, no notice", async () => {
+		const f = fixture({
+			stop: () => {
+				f.calls.push("stop");
+				return {
+					stopped: Promise.resolve({ result: "stopped" }),
+					current: () => false,
+				};
+			},
+		});
+		expect(await auto().restarts.request(9, f.deps).done).toBe("stood_down");
+		// The marker stays for whoever owns the session now.
+		expect(f.calls).toEqual(["restarting", "stop", "restarted"]);
+	});
+
+	test("a stop for the empty input that did not settle the session opens no window", async () => {
+		const f = fixture({
+			stop: () => ({
+				stopped: Promise.resolve({ result: "stopped" }),
+				current: () => false,
+			}),
+		});
+		const lost = auto().restarts.request(9, f.deps, { inputLost: true });
+		expect(await lost.done).toBe("stood_down");
+		expect(f.calls).toEqual(["restarting", "restarted"]);
+	});
+
+	test("the Start is wanted only while the restart still holds its claim", async () => {
+		let claimed = true;
+		const f = fixture({
+			stop: () => ({
+				stopped: Promise.resolve({ result: "stopped" }),
+				current: () => claimed,
+			}),
+			start: async (stillWanted) => {
+				f.calls.push(`wanted:${stillWanted()}`);
+				claimed = false;
+				f.calls.push(`wanted:${stillWanted()}`);
+				return { result: "cancelled" };
+			},
+		});
+		expect(await auto().restarts.request(9, f.deps).done).toBe("cancelled");
+		expect(f.calls).toEqual([
+			"restarting",
+			"wanted:true",
+			"wanted:false",
+			"spend-restoration",
+			"restarted",
+		]);
 	});
 });
 
@@ -629,10 +692,10 @@ describe("the restarting status", () => {
 					up = false;
 				};
 			},
-			stop: async () => {
+			stop: claimed(async () => {
 				expect(up).toBe(true);
 				throw new Error("engine gone");
-			},
+			}),
 		});
 		f.notice.offer(9, { count: 1 });
 		expect(await requestConnectionRestart("tok", f.deps).done).toBe("failed");

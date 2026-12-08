@@ -39,6 +39,15 @@
   a restart only: a Start could not read anything, so the session stops and
   goes straight to the reconnect window, which waits for the camera. Its
   caller asks once per stream session, and the cooldown does not apply.
+
+  Only the restart whose own Stop settled the session starts it again, the
+  same restart claim a profile push takes (`stopForProfileRestart`). A
+  restart that joined someone else's Stop, or whose parked Stop found the
+  engine already idle, stands down: no Start, no reconnect window, no notice,
+  and restoration's marker stays as it is. A profile push that settled the
+  Stop starts the stream itself with the pushed profile, on the addresses up
+  now. A session the engine ended under the Stop stays ended, as a launch the
+  engine cancelled does: a restart would override whoever ended it.
 */
 
 import type { RestartConnectionOutput } from "@ceraui/rpc/schemas";
@@ -56,6 +65,12 @@ import type { StreamLaunchOrigin } from "./stream-session-contract.ts";
 type StopOutcome = { readonly result: string };
 type StartOutcome = { readonly result: string };
 
+/** The restart's Stop and its claim: `current` only while its own Stop settled the session. */
+export type RestartStop = {
+	readonly stopped: Promise<StopOutcome>;
+	readonly current: () => boolean;
+};
+
 export type ConnectionRestartDeps = {
 	/** The running session's generation, or undefined when nothing runs. */
 	readonly generation: () => number | undefined;
@@ -67,7 +82,7 @@ export type ConnectionRestartDeps = {
 	readonly captureStopIntent: () => () => boolean;
 	/** Marks the restart as running for the status; the result ends it. */
 	readonly beginRestart: () => () => void;
-	readonly stop: () => Promise<StopOutcome>;
+	readonly stop: () => RestartStop;
 	/**
 	 * Checks `stillWanted` after its last await, right before the session
 	 * supervisor takes the Start, and does not start when it says no.
@@ -107,6 +122,13 @@ export type ConnectionRestartRequest = {
 
 export type RestartFailure = "stop";
 
+/** Results after which neither the reconnect window nor a failure notice follows. */
+const ENDS_QUIETLY: ReadonlySet<string> = new Set([
+	"started",
+	"cancelled",
+	"stood_down",
+]);
+
 /** `new_address`: a link kept an old address; `reconnected`: every link was lost. */
 export type RestartAnnouncement = "new_address" | "reconnected";
 
@@ -114,8 +136,9 @@ export type RestartAnnouncement = "new_address" | "reconnected";
 export const CONNECTION_RESTART_FAILED = "connection_restart_failed";
 
 /**
- * Stop, then Start, unless an operator Stop intervenes. With `inputLost`, Stop
- * only: the result is `waiting_for_input`. Never rejects.
+ * Stop, then Start, unless an operator Stop intervenes or the Stop was not
+ * this restart's own (`stood_down`). With `inputLost`, Stop only: the result
+ * is `waiting_for_input`. Never rejects.
  */
 function runRestart(
 	deps: ConnectionRestartDeps,
@@ -133,7 +156,8 @@ function runRestart(
 	// The marker of the session this restart stops: a cancelled Start spends it.
 	const spendRestoration = deps.holdRestoration();
 	return (async () => {
-		const stopped = await deps.stop();
+		const restartStop = deps.stop();
+		const stopped = await restartStop.stopped;
 		if (stopped.result !== "stopped") {
 			deps.log("stop did not complete", { origin, stopped });
 			return "stop_failed";
@@ -143,11 +167,18 @@ function runRestart(
 			deps.log("Stop during restart; not starting", { origin });
 			return "cancelled";
 		}
+		if (!restartStop.current()) {
+			deps.log("another Stop settled the session; not starting", {
+				origin,
+				generation,
+			});
+			return "stood_down";
+		}
 		if (inputLost) {
 			deps.log("stopped for the empty input", { origin, generation });
 			return "waiting_for_input";
 		}
-		const started = await deps.start(intent);
+		const started = await deps.start(() => intent() && restartStop.current());
 		deps.log("finished", { origin, generation, started: started.result });
 		// A Stop, another Start or the engine ended the new Start: nothing may
 		// bring back the stream this restart stopped, a later heal included.
@@ -161,7 +192,7 @@ function runRestart(
 		.then(async (result) => {
 			// Before `end`: the window raises its own restarting status first, so
 			// the stream never reads as stopped between the two.
-			if (stoppedOld && result !== "started" && result !== "cancelled")
+			if (stoppedOld && !ENDS_QUIETLY.has(result))
 				await (async () =>
 					deps.reconnect(intent, {
 						totalLoss,
@@ -176,7 +207,7 @@ function runRestart(
 		.then((result) => {
 			// After `end`, so no surface still says "Restarting connection" beside
 			// a notice that the restart did not finish.
-			if (!stoppedOld && result !== "started" && result !== "cancelled")
+			if (!stoppedOld && !ENDS_QUIETLY.has(result))
 				deps.announceFailure("stop");
 			return result;
 		});
@@ -290,7 +321,7 @@ export async function connectionRestartDeps(
 ): Promise<ConnectionRestartDeps> {
 	const [
 		{ captureOperatorStopIntent },
-		{ stopStreamSession },
+		{ stopForProfileRestart },
 		{ getIsStreaming },
 		{ currentSessionGeneration },
 		{ staleLinkNotice },
@@ -307,7 +338,9 @@ export async function connectionRestartDeps(
 		isStreaming: getIsStreaming,
 		captureStopIntent: captureOperatorStopIntent,
 		beginRestart: () => beginConnectionRestart(),
-		stop: () => stopStreamSession("reconfigure"),
+		// The profile push's restart claim: a `reconfigure` Stop that grants the
+		// right to start again only to the caller whose own Stop settled it.
+		stop: () => stopForProfileRestart(),
 		start: (stillWanted) => restartStart(stillWanted, origin),
 		announce: (kind) =>
 			kind === "reconnected"
