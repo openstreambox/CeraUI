@@ -177,7 +177,9 @@ export async function collectBundleData(): Promise<BundleData> {
 	const bootFatFact = withoutHeldSecret(bootFat, secrets);
 	// An event stored before its address was held can carry it in a param.
 	// Those are cut here; any other held value in an event still refuses, also
-	// one that stood inside the part and went with it.
+	// one that stood inside the part and went with it. The event is checked as
+	// stored and as it is written to the bundle, where a line break reads as a
+	// backslash and "n".
 	let others: ReturnType<typeof buildRedactor> | undefined;
 	const events = readEvents().map((stored) => {
 		const event = withoutHeldAddressParts(stored);
@@ -185,6 +187,7 @@ export async function collectBundleData(): Promise<BundleData> {
 		others ??= buildRedactor(secrets.filter(({ host }) => host === undefined));
 		for (const text of texts(Object.values(stored.params)))
 			others.structured(text);
+		others.structured(JSON.stringify(stored));
 		return event;
 	});
 	const state = await collectBundleState({

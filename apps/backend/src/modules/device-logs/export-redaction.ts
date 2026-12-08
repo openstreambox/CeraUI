@@ -115,15 +115,19 @@ export function exportCredentialPolicy(): CredentialPolicy {
 		// A held value that reads like the marker leaves nothing to show.
 		const marker = matches("[REDACTED]") ? "" : "[REDACTED]";
 		let unmarked = false;
-		const known: KnownMatch = (text) => {
+		const cut = (text: string, entry: boolean) => {
 			const result = exact.known(text);
 			if (!matches(result.text)) return result;
-			if (marker === "") unmarked = true;
+			if (entry && marker === "") unmarked = true;
 			return { text: marker, redactions: result.redactions + 1 };
 		};
+		// Header values have a placeholder of their own; only a text taken out
+		// of an entry counts as unmarked.
+		const headerValue: KnownMatch = (text) => cut(text, false);
+		const known: KnownMatch = (text) => cut(text, true);
 		return {
 			ok: true,
-			known,
+			known: headerValue,
 			unredacted: exact.unredacted,
 			unmarked: () => unmarked,
 			changed() {

@@ -388,6 +388,21 @@ describe("the log export", () => {
 			`# complete: ${SPELLINGS.length} entries\n`,
 		);
 	});
+
+	// The header tries its own placeholder against the held values. That is
+	// no text taken out of an entry.
+	test("is complete when such a value is held and no entry was cut", async () => {
+		const held = spyOn(config, "getConfig").mockReturnValue({
+			password: "REDACTED",
+		});
+		fixture.scan.mockImplementation(journal([]));
+		try {
+			expect(await exported()).toEndWith("# complete: 0 entries\n");
+		} finally {
+			held.mockReturnValue({ password: PASSWORD });
+			fixture.scan.mockImplementation(journal(lines()));
+		}
+	});
 });
 
 async function bundle(): Promise<Array<Record<string, never>>> {
@@ -476,6 +491,27 @@ describe("an event stored with the address in it", () => {
 			});
 		} finally {
 			events.mockReturnValue([]);
+		}
+	});
+
+	// Written to the bundle, a line break reads as a backslash and "n". A held
+	// value that ends that way stands in the written event, not in the stored
+	// one, and would go with the part.
+	test("still refuses the bundle when another held value stands in the cut part as the bundle writes it", async () => {
+		const held = spyOn(config, "getConfig").mockReturnValue({
+			password: `${PART.slice(-6)}\\n`,
+		});
+		events.mockReturnValue([
+			event(1, { reason: `fetching https://${HOST}/${PART}\nfailed` }),
+		]);
+		try {
+			expect(await createBundle({})).toEqual({
+				ok: false,
+				error: "READ_FAILED",
+			});
+		} finally {
+			events.mockReturnValue([]);
+			held.mockReturnValue({ password: PASSWORD });
 		}
 	});
 
@@ -653,6 +689,26 @@ describe("a command shown in an error", () => {
 });
 
 describe("apt output the backend logs itself", () => {
+	// The token is replaced where it stands before the first part is looked
+	// at, so the rest of a longer part stands beside a marker.
+	test.each([
+		["ends with", `x${TOKEN}`],
+		["begins with", `${TOKEN}x`],
+		["holds", `x${TOKEN}y`],
+	])("cuts a first part whole that %s the token", (_label, part) => {
+		for (const [written, shown] of [
+			[
+				`Err:5 https://${PKG_HOST}/${part}/apt ${SUITE} InRelease`,
+				`Err:5 https://${PKG_HOST}/[redacted]/apt ${SUITE} InRelease`,
+			],
+			[
+				`/var/lib/apt/lists/partial/${PKG_HOST}_${part}_apt_dists`,
+				`/var/lib/apt/lists/partial/${PKG_HOST}_[redacted]_apt_dists`,
+			],
+		] as const)
+			expect(redactImageAptSecret(written)).toBe(shown);
+	});
+
 	test.each(
 		NAMES.filter(([, index]) => spelling(index).kind === "package_source"),
 	)("cuts %s", (_name, index) => {

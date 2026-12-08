@@ -92,10 +92,12 @@ one of them cannot be read, preparation refuses with bare `READ_FAILED`
 event can carry such an address in a text param from before the address was
 held; `collectBundleData()` cuts those params with the same rules before the
 structured check, which still refuses on any other held value in an event,
-also on one that stood inside the part and went with it. In a journal message
-the address cut runs once more after the other masks: a marker can make a
-short first part behind the package source's host long enough to be cut, and
-the check on the finished line would otherwise refuse a line with no secret.
+also on one that stood inside the part and went with it: an event the cut
+changed is checked as stored and as the bundle writes it, where a line break
+reads as a backslash and "n". In a journal message the address cut runs once
+more after the other masks: behind the package source's host a short first
+part is left alone until a marker stands in it, and the check on the finished
+line would otherwise refuse a line with no secret.
 
 `redaction.ts` replaces non-overlapping exact occurrences, choosing the longest
 match at each position, for secrets of at least four JavaScript string units.

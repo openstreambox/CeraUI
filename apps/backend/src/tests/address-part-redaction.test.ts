@@ -254,6 +254,42 @@ describe("an address with a shortest length for the cut by position", () => {
 			`https://${HOST}/${M}/x`,
 		);
 	});
+
+	// A part that ends with the held one, or holds it in its middle: a cut by
+	// value alone leaves the rest standing before its marker.
+	test.each([
+		[
+			"before its marker",
+			`https://${HOST}/x[redacted]/x`,
+			`https://${HOST}/${M}/x`,
+		],
+		[
+			"around its marker",
+			`https://${HOST}/x[REDACTED]y/x`,
+			`https://${HOST}/${M}/x`,
+		],
+		[
+			"before its marker in a list file name",
+			`${HOST}_x[redacted]_dists`,
+			`${HOST}_${M}_dists`,
+		],
+		[
+			"before a typed marker in a list file name",
+			`${HOST}_x[REDACTED:package_source]_dists`,
+			`${HOST}_${M}_dists`,
+		],
+		[
+			"before another rule's marker in a list file name",
+			`${HOST}_key=[REDACTED:some_kind]_dists`,
+			`${HOST}_${M}_dists`,
+		],
+	])(
+		"cuts what an earlier cut left %s, however short",
+		(_label, text, expected) => {
+			expect(cut(text, source).text).toBe(expected);
+			expect(cut(expected, source)).toEqual({ text: expected, redactions: 0 });
+		},
+	);
 });
 
 describe("a text that was cut before", () => {
@@ -449,6 +485,14 @@ describe("a long hostile line", () => {
 		["the host's name", `${HOST}/`],
 		["the host's name as in a list file", `${HOST}_`],
 		["slashes behind the host", "/", `https://${HOST}`],
+		["markers behind the host", "[REDACTED]", `https://${HOST}/`],
+		["unfinished markers behind the host", "[REDACTED:a", `https://${HOST}/`],
+		["unfinished markers in a list file name", "[REDACTED:a", `${HOST}_`],
+		[
+			"an unfinished marker behind the other host",
+			"a",
+			"https://packages.example.test/[REDACTED:",
+		],
 	])("of %s is read in linear time", (_label, unit, head = "") => {
 		const text = head + unit.repeat(Math.ceil(SIZE / unit.length));
 		const started = performance.now();

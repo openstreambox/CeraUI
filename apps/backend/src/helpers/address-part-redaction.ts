@@ -83,20 +83,21 @@ const URL_UNIT = `(?:${BACKSLASHES}u(?!000[Bb])[0-9A-Fa-f]{4}|${String.raw`%(?!(
 const LIST_UNIT = String.raw`[^\s_/\\"'\x60]`;
 /**
  * A part that is a marker and nothing more is left alone, so a cut text stays
- * as it is. A marker with more behind it is a part like any other: the rest
- * can be what an earlier cut by value left of a longer part.
+ * as it is. A part with a marker in it and more around it is cut whole: the
+ * rest can be what an earlier cut by value left of a longer part. A marker
+ * counts as one piece of a part, whatever characters it is written with.
  */
 const placed = (unit: string) =>
-	`(?!${MARKER}(?!${unit}))(?:${MARKER}${unit}*|${unit}+)`;
-const MARKER_FIRST = new RegExp(`^${MARKER}`, "i");
+	`(?!${MARKER}(?!${MARKER}|${unit}))(?:${MARKER}|${unit})+`;
+const MARKER_INSIDE = new RegExp(MARKER, "i");
 const ESCAPE = new RegExp(
 	`%(?:25)*[0-9A-Fa-f]{2}|${BACKSLASHES}u[0-9A-Fa-f]{4}`,
 	"g",
 );
 /** Whether a part found by its position is too short to be cut there. */
 function shorterThan(found: string, min: number): boolean {
-	// Behind a marker stands the rest of a part that was cut by value.
-	if (min === 0 || MARKER_FIRST.test(found)) return false;
+	// Around a marker stands the rest of a part that was cut by value.
+	if (min === 0 || MARKER_INSIDE.test(found)) return false;
 	return found.replace(ESCAPE, "x").length < min;
 }
 

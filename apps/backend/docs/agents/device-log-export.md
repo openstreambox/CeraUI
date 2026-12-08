@@ -77,6 +77,8 @@ One footer follows a file that was written: `# incomplete: REDACTION_UNMARKED`
 when a text was withheld and no marker could be shown in its place, because a
 held value reads like the marker itself (a password `REDACTED`, for one). The
 entries are there with their time and source, the affected messages are empty.
+Only a text taken out of an entry counts; header values have a placeholder of
+their own.
 
 Short values of the kinds in `SHORT_VALUE_EXPORT_KINDS` (`bundle-data.ts`):
 `stream` (a short `srt_streamid` with an unconfigured receiver or literal
@@ -131,9 +133,11 @@ Limits:
   (`host_part_…`), so a line written before the part was replaced is cut too.
   The host stays visible, and its name counts wherever it stands, also inside
   a file path or the path of another address. A part that is a marker and
-  nothing more is left alone; a marker with more behind it is cut whole. A
-  part is matched by value only when it reads as a token (16 or more of
-  `A-Z a-z 0-9 . _ ~ -`); an address without a path holds nothing. Behind the
+  nothing more is left alone; a part with a marker in it and more around it
+  is cut whole, whatever its length, since the rest can be what an earlier
+  cut by value left of a longer part. A part is matched by value only when it
+  reads as a token (16 or more of `A-Z a-z 0-9 . _ ~ -`); an address without
+  a path holds nothing. Behind the
   package source's host only a part of at least `IMAGE_APT_TOKEN_MIN`
   characters is cut by position, an escape counting as one character, so
   `dists` and `pool` stay in a line that already shows the source by its host.
