@@ -56,6 +56,9 @@
 		"src/tests/wifi-carrier-loss-bond.test.ts",
 		"src/tests/netdev-carrier-flag.test.ts",
 		"src/tests/saved-login-bind-kernel.test.ts",
+		"src/tests/stream-reconnect-rearm-saved.test.ts",
+		"src/tests/start-feature-authorization.test.ts",
+		"src/tests/preview-config-replay.test.ts",
 		"test-harness/live-engine-restart.ts"
 	],
 	"exclude": []
