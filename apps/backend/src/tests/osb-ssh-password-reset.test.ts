@@ -11,11 +11,12 @@
  * passwords and shadow entries here are made up, and they are compared as
  * equal or not equal only, so a failing assertion prints none of them.
  */
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { logger } from "../helpers/logger.ts";
 import {
 	getConfig,
 	getConfigFilePath,
@@ -25,13 +26,14 @@ import {
 } from "../modules/config.ts";
 import { setup } from "../modules/setup.ts";
 import {
-	accountHasRootUserId,
+	classifySshAccount,
 	getSshPasswordHash,
 	getSshStatus,
 	resetMockSshState,
 	resetSshPassword,
 	resetSshPasswordStateForTest,
 	type SshPasswordProvisionDeps,
+	setSshAccountListReader,
 	setSshPasswordHash,
 } from "../modules/system/ssh.ts";
 import type { MessageSocket } from "../modules/ui/message-socket.ts";
@@ -107,7 +109,6 @@ function device(options: {
 		refreshStatus: async () => {
 			state.statusRefreshes++;
 		},
-		readAccounts: () => accountList(USER, "1000"),
 	};
 	return { state, deps };
 }
@@ -133,6 +134,7 @@ beforeEach(() => {
 	setup.ssh_user = USER;
 	getConfig().ssh_pass = PREVIOUS;
 	setSshPasswordHash(PREVIOUS_ENTRY);
+	setSshAccountListReader(() => accountList(USER, "1000"));
 });
 
 afterEach(() => {
@@ -240,13 +242,11 @@ describe("resetSshPassword: an account that must not get a password", () => {
 	});
 
 	test("an account with the user id 0 under another name is refused too", async () => {
+		setSshAccountListReader(() => accountList(USER, "0"));
 		const { state, deps } = device({ savedPassword: PREVIOUS });
 		const notices: Notice[] = [];
 
-		const password = await resetSshPassword(client(notices), {
-			...deps,
-			readAccounts: () => accountList(USER, "0"),
-		});
+		const password = await resetSshPassword(client(notices), deps);
 
 		expect(password).toBeUndefined();
 		expect(state.applied).toHaveLength(0);
@@ -258,94 +258,133 @@ describe("resetSshPassword: an account that must not get a password", () => {
 	});
 
 	test("an account list that cannot be read refuses, since the id is unknown", async () => {
+		setSshAccountListReader(() => {
+			throw new Error("EIO: i/o error");
+		});
 		const { state, deps } = device({ savedPassword: PREVIOUS });
 
-		const password = await resetSshPassword(client([]), {
-			...deps,
-			readAccounts: () => {
-				throw new Error("EIO: i/o error");
-			},
-		});
+		const password = await resetSshPassword(client([]), deps);
 
 		expect(password).toBeUndefined();
 		expect(state.applied).toHaveLength(0);
 	});
 
-	test("the user id is read from the account's own line", () => {
-		expect(accountHasRootUserId(accountList(USER, "1000"), USER)).toBe(false);
-		expect(accountHasRootUserId(accountList(USER, "0"), USER)).toBe(true);
+	test("an account that the list does not hold is refused, since the id is unknown", async () => {
+		setSshAccountListReader(() => accountList("another", "1000"));
+		const { state, deps } = device({ savedPassword: PREVIOUS });
+
+		const password = await resetSshPassword(client([]), deps);
+
+		expect(password).toBeUndefined();
+		expect(state.applied).toHaveLength(0);
+	});
+
+	test("the account is looked at again at the moment passwd would run", async () => {
+		// Ordinary when the Reset begins, the user id 0 by the time it is its turn.
+		let reads = 0;
+		setSshAccountListReader(() =>
+			accountList(USER, reads++ === 0 ? "1000" : "0"),
+		);
+		const { state, deps } = device({ savedPassword: PREVIOUS });
+		const notices: Notice[] = [];
+
+		const password = await resetSshPassword(client(notices), deps);
+
+		expect(password).toBeUndefined();
+		expect(reads).toBeGreaterThan(1);
+		expect(state.applied).toHaveLength(0);
+		expect(state.saves).toBe(0);
+		expect(getConfig().ssh_pass === PREVIOUS).toBe(true);
+		expect(notices.map((n) => [n.name, n.duration])).toEqual([
+			["ssh_pass_reset", 10],
+		]);
+	});
+
+	test("the user id is read from the account's own lines", () => {
+		expect(classifySshAccount(accountList(USER, "1000"), USER)).toBe(
+			"ordinary",
+		);
+		expect(classifySshAccount(accountList(USER, "0"), USER)).toBe("user-id-0");
 		// Not `root`'s line, and not a longer name that begins the same.
-		expect(accountHasRootUserId(accountList(`${USER}2`, "0"), USER)).toBe(
-			false,
+		expect(classifySshAccount(accountList(`${USER}2`, "0"), USER)).toBe(
+			"not-listed",
 		);
 		// A second line for the same name counts as well.
 		expect(
-			accountHasRootUserId(
+			classifySshAccount(
 				`${accountList(USER, "1000")}${USER}:x:0:0::/root:/bin/sh\n`,
 				USER,
 			),
-		).toBe(true);
-		// An id that is no plain number says nothing, so it refuses.
-		expect(accountHasRootUserId(accountList(USER, "+0"), USER)).toBe(true);
-		expect(accountHasRootUserId(`${USER}:x\n`, USER)).toBe(true);
-		// An account the list does not hold is left to `passwd`.
-		expect(accountHasRootUserId(accountList("another", "0"), USER)).toBe(false);
+		).toBe("user-id-0");
+		// An id that is no plain number says nothing, so it counts as 0.
+		expect(classifySshAccount(accountList(USER, "+0"), USER)).toBe("user-id-0");
+		expect(classifySshAccount(`${USER}:x\n`, USER)).toBe("user-id-0");
+		expect(classifySshAccount("", USER)).toBe("not-listed");
 	});
 });
 
 describe("resetSshPassword: passwd or its entry fails", () => {
-	test("a passwd that reports a failure but changed the account: the previous password goes back", async () => {
+	test("a passwd that reports a failure but changed the account: nothing is put back, the state is said", async () => {
 		const { state, deps } = device({ savedPassword: PREVIOUS });
 		const notices: Notice[] = [];
-		let calls = 0;
 
 		const password = await resetSshPassword(client(notices), {
 			...deps,
 			applyPassword: async (_user, given) => {
-				calls++;
+				// On the account, yet refused.
 				state.applied.push(given);
 				state.account = given;
-				// The first call is the new password: on the account, yet refused.
-				if (calls === 1) throw new Error("passwd exited with code 1");
-			},
-		});
-
-		expect(password).toBeUndefined();
-		expect(state.applied).toHaveLength(2);
-		expect(state.applied[1] === PREVIOUS).toBe(true);
-		expect(state.account === PREVIOUS).toBe(true);
-		expect(getConfig().ssh_pass === PREVIOUS).toBe(true);
-		// The entry that `passwd` wrote for the previous password just now.
-		expect(getSshPasswordHash() === "$y$made-up$2").toBe(true);
-		expect(state.savedPassword === PREVIOUS).toBe(true);
-		expect(notices.map((n) => [n.name, n.duration])).toEqual([
-			["ssh_pass_reset", 10],
-		]);
-		expect(notificationExists(STANDING)).toBeUndefined();
-	});
-
-	test("a passwd that changed the account and then refuses the previous password is a standing error", async () => {
-		const { state, deps } = device({ savedPassword: PREVIOUS });
-		const notices: Notice[] = [];
-
-		const password = await resetSshPassword(client(notices), {
-			...deps,
-			applyPassword: async (_user, given) => {
-				if (given !== PREVIOUS) {
-					state.applied.push(given);
-					state.account = given;
-				}
 				throw new Error("passwd exited with code 1");
 			},
 		});
 
 		expect(password).toBeUndefined();
-		expect(state.account === PREVIOUS).toBe(false);
+		// No second `passwd`: the previous password is not put onto an account
+		// whose state is not known.
+		expect(state.applied).toHaveLength(1);
+		expect(state.applied.some((given) => given === PREVIOUS)).toBe(false);
 		expect(getConfig().ssh_pass === PREVIOUS).toBe(true);
+		expect(getSshPasswordHash() === PREVIOUS_ENTRY).toBe(true);
+		expect(state.saves).toBe(0);
+		expect(state.statusRefreshes).toBe(1);
+		// Standing and for every client, not the 10 s notice.
 		expect(notices).toHaveLength(0);
 		const standing = notificationExists(STANDING);
-		expect(standing?.msg).toContain("could not be put back");
+		expect(standing?.type).toBe("error");
 		expect(standing?.isPersistent).toBe(true);
+		expect(standing?.msg).toContain("is not known");
+		expect(standing?.msg).toContain("Reset it again");
+	});
+
+	test("what passwd wrote never reaches the log, only its exit status", async () => {
+		const MARKER = "made-up-stderr-marker";
+		const { state, deps } = device({ savedPassword: PREVIOUS });
+		const spies = (["error", "warn", "info", "debug"] as const).map((level) =>
+			spyOn(logger, level),
+		);
+
+		try {
+			await resetSshPassword(client([]), {
+				...deps,
+				applyPassword: async (_user, given) => {
+					state.applied.push(given);
+					state.account = given;
+					throw Object.assign(
+						new Error(`passwd exited with code 10: ${MARKER}`),
+						{ code: 10 },
+					);
+				},
+			});
+
+			const logged = spies.flatMap((spy) =>
+				spy.mock.calls.map((call) => JSON.stringify(call)),
+			);
+			expect(logged.some((line) => line.includes(MARKER))).toBe(false);
+			expect(logged.some((line) => line.includes("exit status 10"))).toBe(true);
+			expect(notificationExists(STANDING)?.msg.includes(MARKER)).toBe(false);
+		} finally {
+			for (const spy of spies) spy.mockRestore();
+		}
 	});
 
 	test("a refused passwd leaves everything and looks at the account again", async () => {

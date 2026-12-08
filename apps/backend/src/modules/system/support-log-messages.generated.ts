@@ -1227,7 +1227,11 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	["pairing: platform claim response failed validation"],
 	["pairing: platform claim returned a non-JSON body"],
 	["pairing: registered device pairing secret with platform"],
-	["passwd reported a failure for ", " but the account changed: ", ""],
+	[
+		"passwd reported a failure for ",
+		" with exit status ",
+		", but the account's entry changed",
+	],
 	["preview proxy: input-id identity resolution failed: ", ""],
 	[
 		"preview proxy: refusing a start whose node path was taken over by another device",
@@ -1810,6 +1814,10 @@ export const SUPPORT_ERROR_TEMPLATES: readonly (readonly string[])[] = [
 	],
 	[
 		"Failed to reset the SSH password for ",
+		", but the account changed all the same. Which password it has now is not known, and the one shown in the SSH settings may not log in. Reset it again.",
+	],
+	[
+		"Failed to reset the SSH password for ",
 		". The previous password could not be put back and the saved settings could not be checked. The password shown in the SSH settings does not log in until the next restart, and after it the SSH settings may show a different password.",
 	],
 	["Failed to resolve SRTLA addr ", ""],
@@ -2386,6 +2394,7 @@ export const SUPPORT_ERROR_TEMPLATES: readonly (readonly string[])[] = [
 	[
 		"ssh_user has the user id 0, and the password of such an account is never set",
 	],
+	["ssh_user is not in the account list, so no password is set for it"],
 	["ssh_user is root, whose password is never set"],
 	["staged_receipt_invalid"],
 	["stat_failed"],

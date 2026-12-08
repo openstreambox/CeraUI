@@ -28,6 +28,7 @@ import {
 	resetSshPassword,
 	resetSshPasswordStateForTest,
 	type SshPasswordProvisionDeps,
+	setSshAccountListReader,
 	setSshPasswordHash,
 } from "../modules/system/ssh.ts";
 import type { MessageSocket } from "../modules/ui/message-socket.ts";
@@ -43,6 +44,10 @@ function captureApply(
 		calls.push({ user, password });
 	};
 }
+
+// A made-up account list: the account of these tests as an ordinary one.
+const ACCOUNTS =
+	"root:x:0:0:root:/root:/bin/sh\nproduser:x:1000:1000::/home/produser:/bin/sh\n";
 
 let savedNodeEnv: string | undefined;
 let savedMockMode: string | undefined;
@@ -62,6 +67,7 @@ beforeEach(() => {
 	process.env.NODE_ENV = "production";
 	delete process.env.MOCK_MODE;
 	delete process.env.CERALIVE_DEVICE_TYPE;
+	setSshAccountListReader(() => ACCOUNTS);
 });
 
 afterEach(() => {
@@ -178,6 +184,9 @@ describe("an account that must not get a password", () => {
 	});
 
 	test("an account with the user id 0 under another name gets none", async () => {
+		setSshAccountListReader(
+			() => "root:x:0:0:root:/root:/bin/sh\nproduser:x:0:0::/root:/bin/sh\n",
+		);
 		setup.ssh_user = "produser";
 		getConfig().ssh_pass = undefined;
 		setSshPasswordHash(undefined);
@@ -188,8 +197,6 @@ describe("an account that must not get a password", () => {
 			applyPassword: captureApply(calls),
 			persist: () => {},
 			refreshStatus: async () => {},
-			readAccounts: () =>
-				"root:x:0:0:root:/root:/bin/sh\nproduser:x:0:0::/root:/bin/sh\n",
 		});
 
 		expect(calls).toHaveLength(0);
