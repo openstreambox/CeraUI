@@ -30,6 +30,7 @@ import { dirname, join, resolve } from "node:path";
 
 import { logger } from "../helpers/logger.ts";
 import { getms } from "../helpers/time.ts";
+import { AUTOSTART_RETRY_DELAY } from "../helpers/timing-constants.ts";
 import {
 	getConfig,
 	loadConfig,
@@ -866,6 +867,157 @@ describe("a modem's link waits for the modem list when it could be one that is s
 			live.mockRestore();
 			links.mockRestore();
 		}
+	});
+
+	describe("a Start at boot", () => {
+		/**
+		 * The Start at boot as it runs, up to its launch: `starts` gets the links
+		 * in the bond each time it launches.
+		 */
+		async function atBoot(
+			starts: string[][],
+			run: () => Promise<unknown>,
+		): Promise<void> {
+			const spies = [
+				spyOn(streaming, "getIsStreaming").mockReturnValue(false),
+				spyOn(streaming, "validateConfig").mockResolvedValue({
+					pipeline: {} as never,
+					srtlaAddr: RECEIVER,
+					srtlaPort: 5000,
+					streamid: "constructed",
+				}),
+				spyOn(orchestrator, "startStreamSession").mockImplementation(
+					async () => {
+						starts.push(bonded());
+						return { result: "started" } as never;
+					},
+				),
+			];
+			try {
+				await run();
+			} finally {
+				for (const spy of spies) spy.mockRestore();
+			}
+		}
+
+		test("with no modem present and no other link nothing waits: it sets its retry as before, and no other timer", async () => {
+			await upperModemSwitchedOff();
+			await boot([], false);
+			expect(modemLinksWait()).toBe(false);
+			const starts: string[][] = [];
+			const timers = spyOn(globalThis, "setTimeout").mockImplementation(
+				(() => 0) as never,
+			);
+			try {
+				await atBoot(starts, () => autoStartStream(1));
+				expect(timers.mock.calls.map((call) => call[1])).toEqual([
+					AUTOSTART_RETRY_DELAY,
+				]);
+			} finally {
+				timers.mockRestore();
+			}
+			expect(starts).toEqual([]);
+		});
+
+		test("with no modem present and another link it starts at once, also with an 'off' filed for a modem that is away", async () => {
+			await upperModemSwitchedOff();
+			await boot([]);
+			const starts: string[][] = [];
+			const timers = spyOn(globalThis, "setTimeout");
+			try {
+				await atBoot(starts, () => autoStartStream(1));
+				expect(timers).not.toHaveBeenCalled();
+			} finally {
+				timers.mockRestore();
+			}
+			expect(starts).toEqual([[WIRED]]);
+		});
+
+		test.each([
+			["the one that is switched off", upperSocket, 11],
+			["another one", lowerSocket, 12],
+		] as const)(
+			"on one modem that the list never names (%s) it waits to the bound and then starts on it, as before this wait existed",
+			async (_which, modem, portNumber) => {
+				await upperModemSwitchedOff();
+				jest.useFakeTimers();
+				await boot([socket(modem, portNumber)], false);
+				expect(modemLinksWait()).toBe(true);
+				const starts: string[][] = [];
+
+				const started = atBoot(starts, () => autoStartStream(1));
+				jest.advanceTimersByTime(MODEM_LISTING_HOLD_MS - 1);
+				for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+				expect(starts).toEqual([]);
+
+				jest.advanceTimersByTime(1);
+				await started;
+				expect(starts).toEqual([[modem.ifname]]);
+			},
+		);
+
+		test("with another link, a modem that the list never names does not hold it up: it starts at once and the modem's link joins at the bound", async () => {
+			await upperModemSwitchedOff();
+			jest.useFakeTimers();
+			await boot([socket(lowerSocket, 12)]);
+			const starts: string[][] = [];
+
+			await atBoot(starts, () => autoStartStream(1));
+			expect(starts).toEqual([[WIRED]]);
+
+			jest.advanceTimersByTime(MODEM_LISTING_HOLD_MS);
+			expect(bonded()).toEqual([WIRED, LOWER].sort());
+		});
+
+		test("a Start pressed while the Start at boot waits: the Start at boot does not start a second time", async () => {
+			await upperModemSwitchedOff();
+			await boot([socket(upperSocket, 11), socket(lowerSocket, 12)], false);
+			const starts: string[][] = [];
+			const failed = spyOn(events, "emitEvent").mockImplementation(() => {});
+			try {
+				await atBoot(starts, async () => {
+					const atBootStart = autoStartStream(1);
+					await tick();
+					// The pressed Start has the stream by the time the list is read.
+					spyOn(streaming, "getIsStreaming").mockReturnValue(true);
+					await modemsListed([
+						[4, UPPER, EQUIPMENT.a],
+						[5, LOWER, EQUIPMENT.b],
+					]);
+					await atBootStart;
+				});
+				expect(starts).toEqual([]);
+				expect(failed).not.toHaveBeenCalled();
+			} finally {
+				failed.mockRestore();
+			}
+		});
+
+		test("the Start at boot and a pressed Start that both wait go ahead with the same read of the list, each once", async () => {
+			await upperModemSwitchedOff();
+			await boot([socket(upperSocket, 11), socket(lowerSocket, 12)], false);
+			const starts: string[][] = [];
+			const first: string[][] = [];
+			const second: string[][] = [];
+
+			await atBoot(starts, async () => {
+				const waiting = [autoStartStream(1), launch(first), launch(second)];
+				for (let turn = 0; turn < 5; turn += 1) await tick();
+				expect([starts, first, second]).toEqual([[], [], []]);
+
+				await modemsListed([
+					[4, UPPER, EQUIPMENT.a],
+					[5, LOWER, EQUIPMENT.b],
+				]);
+				await Promise.all(waiting);
+			});
+			expect([starts, first, second]).toEqual([
+				[[LOWER]],
+				[[LOWER]],
+				[[LOWER]],
+			]);
+			expect(modemLinksWait()).toBe(false);
+		});
 	});
 
 	describe("a Start while links wait", () => {
