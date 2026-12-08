@@ -372,12 +372,25 @@ export function followLiveAudio(
 	if (Object.keys(change).length === 0) return;
 	if (launchedAudio !== undefined)
 		launchedAudio = { ...launchedAudio, ...change };
+	// The capture pin and the marker's list of unset capture fields follow too, or a
+	// rearm and a restoration would bring back the capture the Start dispatched.
+	const followed = LAUNCHED_CAPTURE_KEYS.filter((key) => key in change);
+	if (launchedCapture !== undefined && followed.length > 0) {
+		const capture: Record<string, unknown> = { ...launchedCapture };
+		for (const key of followed) capture[key] = change[key];
+		launchedCapture = capture as LaunchedCapture;
+	}
 	const marker = readArmedStreamMarker(deps);
 	if (marker === undefined) return;
-	writeArmedStreamMarker(
-		{ ...marker, config: { ...marker.config, ...change } },
-		deps,
-	);
+	const config = { ...marker.config, ...change };
+	if (followed.length > 0) {
+		const unset = new Set(marker.config.capture_unset ?? []);
+		for (const key of followed)
+			if (change[key] === undefined) unset.add(key);
+			else unset.delete(key);
+		config.capture_unset = unset.size > 0 ? [...unset] : undefined;
+	}
+	writeArmedStreamMarker({ ...marker, config }, deps);
 }
 
 export function clearArmedStreamMarker(
