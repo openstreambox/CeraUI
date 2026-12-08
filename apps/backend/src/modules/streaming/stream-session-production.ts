@@ -76,8 +76,8 @@ export const streamSessionProductionDeps: StreamSessionOrchestratorDeps = {
 	createAttemptId: newAttemptId,
 	setStreamingStatus: updateStatus,
 	getStreamingStatus: getIsStreaming,
-	stopRuntime: async (generation, confirmUnknown) => {
-		await stopGeneration(generation, confirmUnknown);
+	stopRuntime: async (generation, confirmUnknown, deadline) => {
+		await stopGeneration(generation, confirmUnknown, deadline);
 		if (!shouldUseMocks() && unownedSenderCensus() !== "absent")
 			throw new Error("sender_ownership_unproven");
 	},
