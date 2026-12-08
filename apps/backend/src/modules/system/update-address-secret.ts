@@ -14,8 +14,8 @@ import { updateSettingsFiles } from "./update-settings.ts";
 
 /**
  * The addresses this device fetches updates from, as redaction input: the
- * system update channel and the image's package source. Their first path part
- * can be an access token (see `address-part-redaction.ts`).
+ * system update channel and the image's package source. The channel's full
+ * path can contain access credentials (see `address-part-redaction.ts`).
  */
 export type HeldAddressSecret = HeldAddress & {
 	readonly kind: "update_address" | "package_source";
@@ -37,7 +37,14 @@ let channel:
 const earlier: HeldAddress[] = [];
 
 function sameAddress(a: HeldAddress, b: HeldAddress): boolean {
-	return a.host === b.host && a.part === b.part;
+	const aParts = a.additionalParts ?? [];
+	const bParts = b.additionalParts ?? [];
+	return (
+		a.host === b.host &&
+		a.part === b.part &&
+		aParts.length === bParts.length &&
+		aParts.every((part, index) => part === bParts[index])
+	);
 }
 
 /**
@@ -45,8 +52,8 @@ function sameAddress(a: HeldAddress, b: HeldAddress): boolean {
  * settings loader: that one is asynchronous, migrates and logs, and this runs
  * inside the logger. A file that is there but cannot be read, or whose
  * `channelUrl` is not an address the settings accept, leaves the address
- * unknown: only such an address is known to carry nothing private outside its
- * first path part. What can still be read from it is held all the same.
+ * unknown. Hold whatever can still be read from it so live diagnostics can
+ * filter those paths too.
  */
 function channelAddresses(now: number) {
 	const { paths, revision } = updateSettingsFiles();

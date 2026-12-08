@@ -57,10 +57,11 @@ interface Props {
 	/** What the package switch turns on here; it decides only the name and hint. */
 	packagesMode?: PackagesAutomationMode;
 	saving: boolean;
+	showChannelUrl?: boolean;
 	onSave: (patch: Partial<UpdateSettings>) => Promise<boolean>;
 }
 
-let { settings, system, packagesMode = 'install', saving, onSave }: Props = $props();
+let { settings, system, packagesMode = 'install', saving, onSave, showChannelUrl = $bindable(false) }: Props = $props();
 
 const PACKAGES_LABEL: Record<PackagesAutomationMode, () => string> = {
 	install: () => m['settings.updates.automation.packages'](),
@@ -75,7 +76,6 @@ let channelUrl = $derived.by(() => {
 	void appliedUrl;
 	return untrack(() => appliedUrl);
 });
-let showChannelUrl = $state(false);
 const validChannelUrl = $derived(updateChannelUrlSchema.safeParse(channelUrl).success);
 const applied = $derived(settings.schedule);
 const appliedKey = $derived(`${applied.mode}|${applied.start}|${applied.end}`);

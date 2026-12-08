@@ -21,23 +21,25 @@ const cut = (text: string, addresses = held) =>
 const escaped = (underscore: string) => PART.replaceAll("_", underscore);
 
 describe("the address a URL holds", () => {
-	test("is its host and its first path part", () => {
+	test("retains the host and first token-shaped path part", () => {
 		expect(heldAddress(`https://${HOST}/${PART}/stable/`)).toEqual({
 			host: HOST,
 			part: PART,
+			wholePath: true,
 		});
 	});
 
 	test("has the host in lower case, without port or user", () => {
 		expect(
 			heldAddress(`https://user@UPDATES.Example.Test:8443/${PART}`),
-		).toEqual({ host: HOST, part: PART });
+		).toEqual({ host: HOST, part: PART, wholePath: true });
 	});
 
 	test("has the part as it reads once decoded", () => {
 		expect(heldAddress(`https://${HOST}/${escaped("%5F")}/x`)).toEqual({
 			host: HOST,
 			part: PART,
+			wholePath: true,
 		});
 	});
 
@@ -57,12 +59,67 @@ describe("the address a URL holds", () => {
 		expect(heldAddress(`https://${HOST}/${part}/x`)).toEqual({
 			host: HOST,
 			part: "",
+			wholePath: true,
 		});
 	});
 
 	test("takes a part of exactly the shortest length as a value", () => {
 		const part = "a".repeat(ADDRESS_PART_MIN);
 		expect(heldAddress(`https://${HOST}/${part}`)?.part).toBe(part);
+	});
+});
+
+describe("an image channel path", () => {
+	const address = heldAddress(`https://${HOST}//images/${escaped("%5F")}`);
+	const addresses = address === undefined ? [] : [address];
+	const redactPath = (text: string) =>
+		cutAddressParts(text, addressPartMatcher(addresses), () => "[REDACTED]");
+
+	test("retains nested token-shaped parts for logs that omit the host", () => {
+		expect(address).toEqual({
+			host: HOST,
+			part: "",
+			wholePath: true,
+			additionalParts: [PART],
+		});
+		expect(
+			cut(`prefix images, access segment ${escaped("%255F")}`, addresses),
+		).toEqual({
+			text: `prefix images, access segment ${M}`,
+			redactions: 1,
+		});
+	});
+
+	test.each([
+		["/", ":"],
+		["%2f", "%3A"],
+		[String.raw`\/`, ":"],
+	])(
+		"cuts the whole path and keeps the host and port with %s separators",
+		(slash, colon) => {
+			const authority = `${HOST}${colon}8443${slash}`;
+			const path = ["", "images", escaped("%5F"), "channels", "stable"].join(
+				slash,
+			);
+			const expected = `fetch '${authority}[REDACTED]' timed out`;
+			const output = redactPath(`fetch '${authority}${path}' timed out`);
+			expect(output).toEqual({ text: expected, redactions: 1 });
+			expect(redactPath(expected)).toEqual({
+				text: expected,
+				redactions: 0,
+			});
+		},
+	);
+
+	test("cuts through apostrophes inside the path", () => {
+		expect(
+			redactPath(
+				`fetch 'https://${HOST}/project's/images/short-key' timed out`,
+			),
+		).toEqual({
+			text: `fetch 'https://${HOST}/[REDACTED]' timed out`,
+			redactions: 1,
+		});
 	});
 });
 

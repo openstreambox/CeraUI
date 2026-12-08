@@ -529,7 +529,11 @@ The `system.getUpdateSettings`, `system.setUpdateSettings` and
 The Software Updates dialog masks the image channel address by default. Use the
 visibility button next to the address to show it while editing. DevTools
 screenshots omit the address field in either state. Authenticated settings RPCs
-still carry `channelUrl` for editing and saving. Structured debug logs redact it.
+still carry `channelUrl` for editing and saving. Closing the dialog hides the
+address again immediately. Structured debug logs redact the field. Update
+failure diagnostics, Device Logs and support exports filter the whole path
+of the held channel URL. The update tools still receive the URL in their
+process arguments and may write it to the system journal.
 
 The real image selection and download consent are stored as
 `{"schema":1,"channel":"beta","allowSystemDownloadsOverCellular":false}` (or

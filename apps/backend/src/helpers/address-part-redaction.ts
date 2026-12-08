@@ -1,29 +1,21 @@
 /**
- * Addresses whose first path part works as an access token: whoever has the
- * part can read what is behind it. An update channel address and a package
- * source can be such addresses. Programs this backend does not write (the
- * system updater, apt) put them into the journal in full, so every way a log
- * leaves the device cuts the part, in two ways:
+ * Update tools can write access-bearing addresses to the journal. An image
+ * channel's whole path is private. A package source has one private path part,
+ * with the same part in apt's list filenames. Position matching behind the
+ * held host also protects old paths after a setting changes. The host stays.
  *
- *  - by value: the held part, wherever it stands and however it is spelled
- *    (each character as itself, as a percent escape at any depth and in either
- *    case, or as a JSON `\u00xx` escape);
- *  - by position: whatever stands as the first path part behind the held host,
- *    so a line written before the part was replaced is cut too. The host stays.
- *    An address can set a shortest length for this ({@link HeldAddress.placeMin})
- *    where shorter first parts are ordinary path words. The host's name counts
- *    wherever it stands, also inside the path of another address or of a file:
- *    a cache folder named after the host holds the same part.
- *
- * A part is matched by value only when it reads as a token
- * ({@link ADDRESS_PART_MIN} or more unreserved characters), so an ordinary
- * path word is never cut out of unrelated text.
+ * Token-shaped parts are also matched on their own, including percent and
+ * JSON escapes, without removing ordinary path words from unrelated text.
  */
 export interface HeldAddress {
 	/** Host name as configured, without a port. */
 	readonly host: string;
 	/** The first path part when it reads as a token; "" cuts by position only. */
 	readonly part: string;
+	/** Further token-shaped parts that can appear on their own. */
+	readonly additionalParts?: readonly string[];
+	/** Cut the whole URL path behind this host. */
+	readonly wholePath?: boolean;
 	/**
 	 * The shortest first path part cut by its position; any length when unset.
 	 * An escape counts as the one character it stands for.
@@ -112,17 +104,22 @@ export function heldAddress(url: string): HeldAddress | undefined {
 	} catch {
 		return undefined;
 	}
-	const raw = parsed.pathname.split("/")[1] ?? "";
-	if (raw === "" || parsed.hostname === "") return undefined;
-	let part = raw;
-	try {
-		part = decodeURIComponent(raw);
-	} catch {
-		// Not valid percent encoding: the part is matched by position only.
-	}
+	const parts = parsed.pathname.split("/").filter(Boolean);
+	if (parts.length === 0 || parsed.hostname === "") return undefined;
+	const [part = "", ...rest] = parts.map((raw) => {
+		try {
+			const decoded = decodeURIComponent(raw);
+			return TOKEN_RE.test(decoded) ? decoded : "";
+		} catch {
+			return "";
+		}
+	});
+	const additionalParts = rest.filter(Boolean);
 	return {
 		host: parsed.hostname.toLowerCase(),
-		part: TOKEN_RE.test(part) ? part : "",
+		part,
+		wholePath: true,
+		...(additionalParts.length > 0 ? { additionalParts } : {}),
 	};
 }
 
@@ -133,13 +130,18 @@ export function addressPartMatcher(
 	const rules: Array<{ pattern: RegExp; address: number; min: number }> = [];
 	const parts = new Set<string>();
 	const hosts = new Set<string>();
-	addresses.forEach(({ host, part, placeMin: min = 0 }, address) => {
-		if (TOKEN_RE.test(part) && !parts.has(part)) {
-			parts.add(part);
-			const head = [...part.slice(0, SPELLED_MAX)].map(spelled).join("");
+	const wholePathHosts = new Set<string>();
+	for (const [
+		address,
+		{ host, part, additionalParts = [], wholePath, placeMin: min = 0 },
+	] of addresses.entries()) {
+		for (const token of [part, ...additionalParts]) {
+			if (!TOKEN_RE.test(token) || parts.has(token)) continue;
+			parts.add(token);
+			const head = [...token.slice(0, SPELLED_MAX)].map(spelled).join("");
 			rules.push({
 				pattern: new RegExp(
-					`(${head}${part.length > SPELLED_MAX ? TAIL : ""})`,
+					`(${head}${token.length > SPELLED_MAX ? TAIL : ""})`,
 					"g",
 				),
 				address,
@@ -147,25 +149,36 @@ export function addressPartMatcher(
 			});
 		}
 		const name = host.toLowerCase();
-		if (name === "" || hosts.has(name)) return;
-		hosts.add(name);
+		if (name === "") continue;
 		const behind = `${HOST_START}${escapeRe(name)}(?:${COLON}\\d{1,5})?`;
-		rules.push(
-			{
+		if (wholePath && !wholePathHosts.has(name)) {
+			wholePathHosts.add(name);
+			// A literal apostrophe is valid within a URL path. Keep a
+			// closing quote when it has no path character after it.
+			const pathUnit = `(?:${SLASH}|${URL_UNIT}|'(?=${SLASH}|${URL_UNIT}|'))`;
+			rules.push({
+				pattern: new RegExp(`${behind}${SLASH}(${placed(pathUnit)})`, "gi"),
+				address,
+				min: 0,
+			});
+		}
+		if (hosts.has(name)) continue;
+		hosts.add(name);
+		if (!wholePath)
+			rules.push({
 				pattern: new RegExp(
 					`${behind}(?:${SLASH})+(${placed(URL_UNIT)})`,
 					"gi",
 				),
 				address,
 				min,
-			},
-			{
-				pattern: new RegExp(`${behind}_(${placed(LIST_UNIT)})`, "gi"),
-				address,
-				min,
-			},
-		);
-	});
+			});
+		rules.push({
+			pattern: new RegExp(`${behind}_(${placed(LIST_UNIT)})`, "gi"),
+			address,
+			min,
+		});
+	}
 	return (text) => {
 		const spans: AddressPartSpan[] = [];
 		for (const { pattern, address, min } of rules)
@@ -233,7 +246,13 @@ function retainedMatcher(): AddressPartMatcher {
 	try {
 		const addresses = retainedAddresses();
 		const key = JSON.stringify(
-			addresses.map(({ host, part, placeMin }) => [host, part, placeMin]),
+			addresses.map(({ host, part, additionalParts, wholePath, placeMin }) => [
+				host,
+				part,
+				additionalParts,
+				wholePath,
+				placeMin,
+			]),
 		);
 		if (key !== retained.key)
 			retained = { key, match: addressPartMatcher(addresses) };

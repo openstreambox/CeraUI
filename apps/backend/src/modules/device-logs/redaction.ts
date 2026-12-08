@@ -109,6 +109,8 @@ export interface HeldSecret {
 	readonly value: string;
 	readonly host?: string;
 	readonly placeMin?: number;
+	readonly additionalParts?: readonly string[];
+	readonly wholePath?: boolean;
 }
 
 export function buildRedactor(
@@ -119,14 +121,14 @@ export function buildRedactor(
 	const unredacted = new Set<string>();
 	const addresses: Array<HeldAddress & { readonly marker: string }> = [];
 	let secretBytes = 0;
-	for (const { kind, value, host, placeMin } of secrets) {
+	for (const { kind, value, host, ...pathPolicy } of secrets) {
 		if (!/^[a-z][a-z0-9_]{0,31}$/.test(kind)) throw new BundleReadError();
 		if (host !== undefined)
 			addresses.push({
 				host,
 				part: value,
 				marker: `[REDACTED:${kind}]`,
-				...(placeMin === undefined ? {} : { placeMin }),
+				...pathPolicy,
 			});
 		if (value.length < MIN_REDACTED_LENGTH) {
 			if (value.length > 0) unredacted.add(kind);

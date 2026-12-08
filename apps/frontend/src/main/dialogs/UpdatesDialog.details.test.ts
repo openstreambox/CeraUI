@@ -6,7 +6,7 @@
  * UNKNOWN; before this fix it told the operator the image "carries no release
  * version" and that "no newer system image has been found".
  */
-import { render, screen, waitFor } from "@testing-library/svelte";
+import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { reactiveUpdateState } from "../../tests/fixtures/reactive-subscriptions.svelte";
@@ -42,6 +42,7 @@ vi.mock("$lib/rpc/client", () => ({
 				systemAuto: true,
 				schedule: { mode: "any-idle", start: "03:00", end: "05:00" },
 				channel: "stable",
+				channelUrl: "https://updates.example.invalid/images/channel-123",
 				allowPackagesOverCellular: true,
 				allowSystemOverCellular: false,
 			})),
@@ -116,4 +117,32 @@ describe("UpdatesDialog — a failed details read on a capable image (C-M3)", ()
 		// And the capable image is not mislabelled as a legacy one.
 		expect(screen.queryByTestId("update-legacy-notice")).toBeNull();
 	});
+});
+
+it("masks a revealed address when reopening before the exit animation finishes", async () => {
+	const { rerender } = render(UpdatesDialog, { open: true });
+	const address = await screen.findByLabelText<HTMLInputElement>(
+		"Image channel address",
+	);
+	const dialog = screen.getByRole("dialog", { name: "Software Updates" });
+	await fireEvent.click(
+		screen.getByRole("button", { name: "Show update address" }),
+	);
+	expect(address.type).toBe("text");
+
+	const exit = Promise.withResolvers<void>();
+	Object.defineProperty(dialog, "getAnimations", {
+		value: () => [{ finished: exit.promise }],
+	});
+	try {
+		await fireEvent.click(screen.getByRole("button", { name: "Close" }));
+		expect(dialog.getAttribute("data-state")).toBe("closed");
+		expect(address.isConnected).toBe(true);
+		expect(address.type).toBe("password");
+		await rerender({ open: true });
+		expect(screen.getByLabelText("Image channel address")).toBe(address);
+		expect(address.type).toBe("password");
+	} finally {
+		exit.resolve();
+	}
 });
