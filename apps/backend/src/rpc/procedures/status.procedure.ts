@@ -16,13 +16,17 @@ import { getNetworkIngestInfo } from "../../modules/network/network-ingest.ts";
 import { netIfBuildMsg } from "../../modules/network/network-interfaces.ts";
 import { getSharingDiag } from "../../modules/network/sharing-diag/status.ts";
 import { getUnclaimedAdapters } from "../../modules/network/unclaimed-adapters.ts";
-import { getUplinksMessage } from "../../modules/network/uplink-health/state.ts";
+import {
+	getPhoneLinkCounts,
+	getUplinksMessage,
+} from "../../modules/network/uplink-health/state.ts";
 import { getUplinkShaperStatus } from "../../modules/network/uplink-shaper/status.ts";
 import { getUplinkSteeringStatus } from "../../modules/network/uplink-steering/status.ts";
 import {
 	buildRelaysMsg,
 	getRelays,
 } from "../../modules/remote/remote-relays.ts";
+import { setup } from "../../modules/setup";
 import { getActiveEncodeStatus } from "../../modules/streaming/active-encode-status.ts";
 import {
 	deriveAudioSources,
@@ -40,6 +44,7 @@ import {
 	getResolvedAsrcReason,
 } from "../../modules/streaming/auto-audio.ts";
 import { getLastCapabilities } from "../../modules/streaming/capabilities.ts";
+import { isConnectionRestarting } from "../../modules/streaming/connection-restarting.ts";
 import { getDevicesMessage } from "../../modules/streaming/devices.ts";
 import { getEngineBitrateStatus } from "../../modules/streaming/engine-bitrate-status.ts";
 import { buildBondMapping } from "../../modules/streaming/link-mapping-report.ts";
@@ -49,9 +54,12 @@ import { getPipelinesMessage } from "../../modules/streaming/pipelines.ts";
 import { getPreviewEncoderRealizedStatus } from "../../modules/streaming/preview-encoder-status.ts";
 import { getSourcesMessage } from "../../modules/streaming/sources.ts";
 import { getStreamLifecycleState } from "../../modules/streaming/stream-lifecycle-status.ts";
+import { getStreamReconnectStatus } from "../../modules/streaming/stream-reconnect-wiring.ts";
 import { getIsStreaming } from "../../modules/streaming/streaming.ts";
+import { getCarryingStatus } from "../../modules/system/carrying";
 import { getCpuInfo } from "../../modules/system/cpu.ts";
 import { getEncoderLoad } from "../../modules/system/encoder-load.ts";
+import { getPhoneBoxHealth } from "../../modules/system/readiness";
 import { getRevisions } from "../../modules/system/revisions.ts";
 import { getSensors } from "../../modules/system/sensors.ts";
 import {
@@ -60,6 +68,10 @@ import {
 	getUpdateState,
 } from "../../modules/system/software-updates.ts";
 import { getCachedSshStatus, getSshStatus } from "../../modules/system/ssh.ts";
+import {
+	getCachedTailscaleStatus,
+	getTailscaleStatus,
+} from "../../modules/system/tailscale.ts";
 import { getOrchestratorWireState } from "../../modules/system/update-orchestrator/runtime.ts";
 import { getPersistentNotifications } from "../../modules/ui/notifications.ts";
 import { wifiBuildMsg } from "../../modules/wifi/wifi.ts";
@@ -86,10 +98,15 @@ export const getStatusProcedure = authedProcedure
 	.output(statusResponseSchema)
 	.handler(() => {
 		void getSshStatus();
+		void getTailscaleStatus();
 		return {
 			is_streaming: getIsStreaming(),
 			audio_mix_active: getAudioMixActive(),
 			audio_mix_excluded: excludedAudioInputs(getConfig()),
+			carrying: getCarryingStatus(),
+			phone_box: setup.engine === "none",
+			box_health: getPhoneBoxHealth(),
+			phone_links: getPhoneLinkCounts(),
 			audio_off_active: getAudioOffActive(),
 			stream_lifecycle: getStreamLifecycleState(),
 			available_updates: getAvailableUpdates(),
@@ -97,6 +114,7 @@ export const getStatusProcedure = authedProcedure
 			update_state: getUpdateState(),
 			update_orchestrator: getOrchestratorWireState(),
 			ssh: getCachedSshStatus(),
+			tailscale: getCachedTailscaleStatus(),
 			wifi: wifiBuildMsg(),
 			modems: modemListSchema.parse(buildModemsWireMessage()),
 			asrcs: Object.keys(getAudioDevices()),
@@ -112,6 +130,8 @@ export const getStatusProcedure = authedProcedure
 			engine_bitrate: getEngineBitrateStatus(),
 			preview_encoder_realized: getPreviewEncoderRealizedStatus(),
 			cellular_initializing: !getCellularStack().ready,
+			connection_restarting: isConnectionRestarting(),
+			stream_reconnect: getStreamReconnectStatus(),
 			unclaimed_adapters: getUnclaimedAdapters(),
 		};
 	});
@@ -130,11 +150,16 @@ export const getRelaysProcedure = authedProcedure
 	});
 
 /**
- * Build initial status message for new connections
+ * Build initial status message for new connections.
+ *
+ * The USB tree is not in this object and not in `getStatus`. The authenticated
+ * adapter replays the cached tree onto the browser status push, because a
+ * later unchanged poll does not broadcast it again.
  */
 export function buildInitialStatus() {
 	const config = getConfig();
 	void getSshStatus();
+	void getTailscaleStatus();
 	return {
 		config,
 		pipelines: getPipelinesMessage(),
@@ -143,6 +168,10 @@ export function buildInitialStatus() {
 			is_streaming: getIsStreaming(),
 			audio_mix_active: getAudioMixActive(),
 			audio_mix_excluded: excludedAudioInputs(config),
+			carrying: getCarryingStatus(),
+			phone_box: setup.engine === "none",
+			box_health: getPhoneBoxHealth(),
+			phone_links: getPhoneLinkCounts(),
 			audio_off_active: getAudioOffActive(),
 			stream_lifecycle: getStreamLifecycleState(),
 			available_updates: getAvailableUpdates(),
@@ -150,6 +179,7 @@ export function buildInitialStatus() {
 			update_state: getUpdateState(),
 			update_orchestrator: getOrchestratorWireState(),
 			ssh: getCachedSshStatus(),
+			tailscale: getCachedTailscaleStatus(),
 			wifi: wifiBuildMsg(),
 			modems: modemListSchema.parse(buildModemsWireMessage()),
 			asrcs: Object.keys(getAudioDevices()),
@@ -164,6 +194,8 @@ export function buildInitialStatus() {
 			engine_bitrate: getEngineBitrateStatus(),
 			preview_encoder_realized: getPreviewEncoderRealizedStatus(),
 			cellular_initializing: !getCellularStack().ready,
+			connection_restarting: isConnectionRestarting(),
+			stream_reconnect: getStreamReconnectStatus(),
 			unclaimed_adapters: getUnclaimedAdapters(),
 		},
 		netif: netIfBuildMsg(),

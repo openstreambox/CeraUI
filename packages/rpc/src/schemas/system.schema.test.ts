@@ -266,6 +266,7 @@ describe('update-check failure reasons — additive growth', () => {
 			'discovery_failed',
 			'repos_unreachable',
 			'captive_portal',
+			'dpkg_interrupted',
 		]);
 	});
 
@@ -277,7 +278,7 @@ describe('update-check failure reasons — additive growth', () => {
 	});
 
 	test('a check_failed frame carries each new reason', () => {
-		for (const reason of ['repos_unreachable', 'captive_portal'] as const) {
+		for (const reason of ['repos_unreachable', 'captive_portal', 'dpkg_interrupted'] as const) {
 			const parsed = updateStateSchema.parse({ kind: 'check_failed', reason });
 			expect(parsed).toEqual({ kind: 'check_failed', reason });
 		}

@@ -36,6 +36,7 @@ import {
 } from '@ceralive/cerastream/dist/types.js';
 import { z } from 'zod';
 import { configChangeResultSchema } from './config-change.schema';
+import { srtKeyLengthSchema, srtPassphraseSchema } from './srt-encryption.schema';
 import { startFailureSchema, stopResultSchema } from './streaming-lifecycle.schema';
 import { regulatoryCountrySchema } from './wifi.schema';
 
@@ -458,6 +459,8 @@ export function fromEngineResolution(wxh: string): Resolution | undefined {
 
 // Streaming configuration input schema
 export const streamingConfigInputSchema = z.object({
+	srt_passphrase: srtPassphraseSchema.optional(),
+	srt_pbkeylen: srtKeyLengthSchema.optional(),
 	delay: z.number().int().min(AUDIO_DELAY_MIN).max(AUDIO_DELAY_MAX).optional(),
 	srt_latency: z.number().int().min(SRT_LATENCY_MIN).max(SRT_LATENCY_MAX).optional(),
 	pipeline: z.string().optional(),
@@ -556,6 +559,20 @@ export type StreamingConfigInput = z.infer<typeof streamingConfigInputSchema>;
  */
 export const streamingSetConfigInputSchema = streamingConfigInputSchema.extend({
 	apply_now: z.boolean().optional(),
+	// Encode axes this save fills in only while the device stores none for them:
+	// values the operator never chose (the encoder dialog's fallback). They are
+	// all or nothing, written only when the source and both encode axes are still
+	// exactly what `encode_seen` says the dialog saw, never through `apply_now`,
+	// and never when they would make the save refused. Directives
+	// like `apply_now`: never persisted, never echoed.
+	unset_only: z.array(z.enum(['resolution', 'framerate'])).optional(),
+	encode_seen: z
+		.object({
+			source: z.string().nullable(),
+			resolution: resolutionSchema.nullable(),
+			framerate: framerateSchema.nullable(),
+		})
+		.optional(),
 });
 export type StreamingSetConfigInput = z.infer<typeof streamingSetConfigInputSchema>;
 
@@ -1038,16 +1055,20 @@ export const configMessageSchema = z.object({
 	pipeline: z.string().optional(),
 	srt_latency: z.number().optional(),
 	bitrate_overlay: z.boolean().optional(),
+	captive_portal_enabled: z.boolean().optional(),
 	autostart: z.boolean().optional(),
+	// Reconnect after every link was lost; absent = on, 120 s.
+	auto_reconnect: z.boolean().optional(),
+	auto_reconnect_max_s: z.number().int().optional(),
 	srtla_addr: z.string().optional(),
 	srtla_port: z.number().optional(),
-	srt_streamid: z.string().optional(),
+	srt_streamid_configured: z.boolean().optional(),
 	remote_key: z.string().optional(),
 	remote_provider: providerSelectionSchema.optional(),
 	custom_provider: customProviderInputSchema.optional(),
 	relay_account: z.string().optional(),
 	relay_server: z.string().optional(),
-	relay_streamid_override: z.string().optional(),
+	relay_streamid_override_configured: z.boolean().optional(),
 	relay_protocol: relayProtocolSchema.optional(),
 	// endpointId of the selected platform-pushed ingest slot (T18/T19), echoed
 	// back so the UI can resolve the active slot's label and last-used selection.
@@ -1153,15 +1174,17 @@ export const GET_CONFIG_KEYS = [
 	'sources_visibility',
 	'srtla_addr',
 	'srtla_port',
-	'srt_streamid',
+	'srt_streamid_configured',
 	'remote_key',
 	'relay_account',
 	'relay_server',
-	'relay_streamid_override',
+	'relay_streamid_override_configured',
 	'relay_protocol',
 	'selected_ingest_endpoint',
 	'detectionMethod',
 	'modem_provisioning',
+	'auto_reconnect',
+	'auto_reconnect_max_s',
 ] as const satisfies readonly (keyof ConfigMessage)[];
 
 // Sent right after a `config` broadcast whose write cleared settings, on the
@@ -1188,12 +1211,72 @@ export const streamingStopOutputSchema = z
 	.and(stopResultSchema);
 export type StreamingStopOutput = z.infer<typeof streamingStopOutputSchema>;
 
+// The "Restart connection" tap on the stale-link notice. `token` is the offer's
+// own token; the device restarts only while that offer is current.
+export const restartConnectionInputSchema = z.object({
+	token: z.string().min(1).max(128),
+});
+export type RestartConnectionInput = z.infer<typeof restartConnectionInputSchema>;
+// `restarting` means the token was accepted and the restart has begun, not
+// that it has finished. A refusal carries the stable code `offer_not_current`.
+export const restartConnectionOutputSchema = z.object({
+	success: z.boolean(),
+	result: z.enum(['restarting', 'refused']),
+	error: z.literal('offer_not_current').optional(),
+});
+export type RestartConnectionOutput = z.infer<typeof restartConnectionOutputSchema>;
+
+// "Keep trying" on the reconnect notice or the Live banner. `token` is the
+// reconnect window's own (status.stream_reconnect.token): the device restarts
+// the window only while that one is current, so an old notice can't reopen it.
+export const keepReconnectingInputSchema = z.object({
+	token: z.string().min(1).max(128),
+});
+export type KeepReconnectingInput = z.infer<typeof keepReconnectingInputSchema>;
+export const keepReconnectingOutputSchema = z.object({
+	success: z.boolean(),
+	result: z.enum(['reconnecting', 'refused']),
+	error: z.literal('reconnect_not_current').optional(),
+});
+export type KeepReconnectingOutput = z.infer<typeof keepReconnectingOutputSchema>;
+
+// The box's reconnect settings: whether the stream reconnects on its own after
+// every link was lost, and for how long it keeps trying (seconds).
+export const RECONNECT_MAX_S_MIN = 30;
+export const RECONNECT_MAX_S_MAX = 3600;
+export const RECONNECT_MAX_S_DEFAULT = 120;
+export const setReconnectInputSchema = z
+	.object({
+		enabled: z.boolean().optional(),
+		max_s: z.number().int().min(RECONNECT_MAX_S_MIN).max(RECONNECT_MAX_S_MAX).optional(),
+	})
+	.refine((input) => input.enabled !== undefined || input.max_s !== undefined, {
+		message: 'enabled or max_s is required',
+	});
+export type SetReconnectInput = z.infer<typeof setReconnectInputSchema>;
+// `applied` = what was persisted, defaults included.
+export const setReconnectOutputSchema = z.object({
+	success: z.boolean(),
+	applied: z.object({
+		enabled: z.boolean(),
+		max_s: z.number().int(),
+	}),
+});
+export type SetReconnectOutput = z.infer<typeof setReconnectOutputSchema>;
+
 // Streaming setConfig output — includes applied config fields post-clamp, plus a
 // stable structured `error` code (e.g. "unknown_source") returned when a setConfig
 // carrying an unresolvable `source` is rejected (T3). Absent on success.
 export const streamingSetConfigOutputSchema = z.object({
 	success: z.boolean(),
-	applied: streamingConfigInputSchema.partial().optional(),
+	applied: streamingConfigInputSchema
+		.omit({ srt_passphrase: true, srt_streamid: true, relay_streamid_override: true })
+		.extend({
+			srt_streamid_configured: z.boolean().optional(),
+			relay_streamid_override_configured: z.boolean().optional(),
+		})
+		.partial()
+		.optional(),
 	error: z.string().optional(),
 	// Present ONLY for an apply-now save: the transaction's terminal outcome.
 	// `success` still reports whether the SAVE was accepted, so a `reverted`
@@ -1208,7 +1291,14 @@ export type StreamingSetConfigOutput = z.infer<typeof streamingSetConfigOutputSc
 const streamingStartLegacyOutputSchema = z.object({
 	success: z.boolean(),
 	is_streaming: z.boolean().optional(),
-	applied: streamingConfigInputSchema.partial().optional(),
+	applied: streamingConfigInputSchema
+		.omit({ srt_passphrase: true, srt_streamid: true, relay_streamid_override: true })
+		.extend({
+			srt_streamid_configured: z.boolean().optional(),
+			relay_streamid_override_configured: z.boolean().optional(),
+		})
+		.partial()
+		.optional(),
 	error: z.string().optional(),
 });
 
@@ -1247,7 +1337,8 @@ export const healthStateSchema = z.enum(['healthy', 'degraded', 'dead', 'idle', 
 export type HealthState = z.infer<typeof healthStateSchema>;
 
 // The single most-actionable cause behind a non-healthy state — `component`
-// names the failing subsystem (`process` | `frames` | `links`), `detail` is a
+// names the failing subsystem (`process` | `capture` | `frames` | `receiver` |
+// `links`; `receiver`: frames stopped behind output the far end takes none of), `detail` is a
 // short operator-facing sentence (e.g. "1 of 3 links down"). Present only when
 // the stream is degraded or dead; a healthy stream carries no reason.
 export const streamHealthReasonSchema = z.object({
