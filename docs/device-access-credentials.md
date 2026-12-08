@@ -232,15 +232,38 @@ OS account, persists it, and — critically — **returns the plaintext password
 directly in the RPC response**:
 
 ```ts
+const config = getConfig(); // before the account changes
+const previous = { password: config.ssh_pass, hash: sshPasswordHash };
 const password = randomBase64(24).replace(/[+/=]/g, "").substring(0, 20);
 await deps.applyPassword(ssh_user, password); // stdin-only `passwd`, never argv
 config.ssh_pass = password;
 sshPasswordHash = await probeSshUserHash(deps.readShadow, ssh_user);
-deps.persist(); // saveConfig()
-broadcastMsg("config", config);
+try {
+  deps.persist(); // saveConfig()
+} catch (err) {
+  await putBackSshPassword(ssh_user, previous, deps);
+  throw err;
+}
+broadcastConfig(config);
 await deps.refreshStatus();
 return password;
 ```
+
+**A Reset answers only when the account, the backend and the settings file
+hold one password.** The file is what the next start reads, so a Reset that
+changed the account and then could not save would leave the previous password
+to come back after a restart, while the owner was told otherwise. The path
+therefore reads the settings before `passwd` runs, and a failed save is
+undone: the backend goes back to the previous password, `passwd` puts it back
+on the account, and the file is read and written again if it does not hold it
+(a write can fail after the new file is already in place). The owner then gets
+the 10 s "Failed to reset" notice, and it is true. If the previous password
+cannot be put back, or the file cannot be checked, the notice is a standing
+one (`ssh_pass_reset_unsettled`) that names what is left; the next Reset that
+works removes it. With no previous password there is nothing to put back: the
+account keeps a password nobody was shown until the next start makes a new
+one. Password changes run one after another, so a second Reset started
+meanwhile never takes an unsaved password for the previous one.
 
 **Security caveat, restated for this path specifically:** the reset RPC's
 response is the ONE moment the password is explicitly, deliberately shown to

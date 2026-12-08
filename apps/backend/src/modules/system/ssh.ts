@@ -22,13 +22,16 @@ import { randomBase64 } from "../../helpers/crypto.ts";
 import { execFileP } from "../../helpers/exec.ts";
 import { logger } from "../../helpers/logger.ts";
 import { runWithStdin } from "../../helpers/run.ts";
+import { readRuntimeConfigAuthority } from "../../helpers/runtime-config-authority.ts";
 import { shouldUseMocks } from "../../mocks/mock-service.ts";
 import { broadcastConfig } from "../../rpc/config-broadcast.ts";
-import { getConfig, saveConfig } from "../config.ts";
+import { getConfig, getConfigFilePath, saveConfig } from "../config.ts";
 import { setup } from "../setup.ts";
 import type { MessageSocket } from "../ui/message-socket.ts";
 import {
 	notificationBroadcast,
+	notificationExists,
+	notificationRemove,
 	notificationSend,
 } from "../ui/notifications.ts";
 import { broadcastMsg } from "../ui/websocket-server.ts";
@@ -513,6 +516,16 @@ export function reconcileSshPersistence(
 	});
 }
 
+// Every change to the account's password runs one after another: each reads
+// what the one before it left on the account, in this process and in the file.
+let sshPasswordTail: Promise<unknown> = Promise.resolve();
+
+function queueSshPassword<T>(operation: () => Promise<T>): Promise<T> {
+	const result = sshPasswordTail.then(operation, operation);
+	sshPasswordTail = result;
+	return result;
+}
+
 /**
  * Injectable surface for {@link mintAndApplySshPassword}. Defaults talk to the
  * real OS (stdin-only `passwd`, JS `/etc/shadow` read) and drive a real status
@@ -526,6 +539,8 @@ export type SshPasswordProvisionDeps = {
 	applyPassword: (user: string, password: string) => Promise<void>;
 	/** Persist the mutated config (defaults to the real `saveConfig`). */
 	persist: () => void;
+	/** The password the settings file holds now; rejects when it cannot be read. */
+	readSavedPassword: () => Promise<string | undefined>;
 	/** Re-probe + broadcast the SSH status after the credential changed. */
 	refreshStatus: () => Promise<void>;
 };
@@ -538,52 +553,176 @@ const defaultSshPasswordProvisionDeps: SshPasswordProvisionDeps = {
 		await runWithStdin("passwd", [user], `${password}\n${password}\n`);
 	},
 	persist: saveConfig,
+	readSavedPassword: async () => {
+		const saved = await readRuntimeConfigAuthority(getConfigFilePath());
+		const password =
+			typeof saved === "object" && saved !== null && "ssh_pass" in saved
+				? saved.ssh_pass
+				: undefined;
+		return typeof password === "string" && password !== ""
+			? password
+			: undefined;
+	},
 	refreshStatus: async () => {
 		await getSshStatus();
 	},
 };
 
+const SSH_RESET_UNSETTLED_NOTIFICATION = "ssh_pass_reset_unsettled";
+
+/**
+ * A password change whose save failed and that could not be undone in full:
+ * the account, this process and the settings file are not all on one password.
+ * The message is the standing notice for the owner and names what is left.
+ */
+class SshPasswordUnsettledError extends Error {
+	override readonly name = "SshPasswordUnsettledError";
+}
+
+/**
+ * Undo a password change whose save failed, so that "failed" is true: this
+ * process goes back to the previous password, the account gets it back, and the
+ * settings file is made to hold it. Throws {@link SshPasswordUnsettledError}
+ * when the account or the file is left on another password.
+ */
+async function putBackSshPassword(
+	ssh_user: string,
+	previous: { password: string | undefined; hash: string | undefined },
+	deps: SshPasswordProvisionDeps,
+): Promise<void> {
+	getConfig().ssh_pass = previous.password;
+	sshPasswordHash = previous.hash;
+
+	// Without a previous password there is nothing to put back. The account
+	// keeps a password that nobody was shown until the next start makes one.
+	let accountRestored = true;
+	if (previous.password) {
+		try {
+			await deps.applyPassword(ssh_user, previous.password);
+			// `passwd` salts anew: the entry is not the one from before.
+			sshPasswordHash =
+				(await probeSshUserHash(deps.readShadow, ssh_user)) ?? previous.hash;
+		} catch (err) {
+			accountRestored = false;
+			logger.error(
+				`Failed to put the previous SSH password back for ${ssh_user}: ${err}`,
+			);
+		}
+	}
+
+	// A write can fail after the new file is already in place, so the file is
+	// read, and written again when it does not hold the previous password.
+	let fileRestored = true;
+	try {
+		const saved = await deps.readSavedPassword();
+		if (saved !== (previous.password || undefined)) deps.persist();
+	} catch (err) {
+		fileRestored = false;
+		logger.error(
+			`Failed to check the saved SSH password for ${ssh_user}: ${err}`,
+		);
+	}
+
+	try {
+		await deps.refreshStatus();
+	} catch (err) {
+		logger.warn(`Failed to refresh the SSH status for ${ssh_user}: ${err}`);
+	}
+
+	if (!accountRestored && !fileRestored)
+		throw new SshPasswordUnsettledError(
+			`Failed to reset the SSH password for ${ssh_user}. The previous password could not be put back and the saved settings could not be checked. The password shown in the SSH settings does not log in until the next restart, and after it the SSH settings may show a different password.`,
+		);
+	if (!accountRestored)
+		throw new SshPasswordUnsettledError(
+			`Failed to reset the SSH password for ${ssh_user}, and the previous password could not be put back. The password shown in the SSH settings does not log in until the next restart.`,
+		);
+	if (!fileRestored)
+		throw new SshPasswordUnsettledError(
+			`Failed to reset the SSH password for ${ssh_user}, and the saved settings could not be checked. After the next restart the SSH settings may show a different password.`,
+		);
+}
+
 /**
  * The single SSH-credential-minting path, shared verbatim by the operator
  * "Reset" RPC ({@link resetSshPassword}) and boot-time provisioning
  * ({@link ensureSshPasswordProvisioned}): generate a random password, apply it
- * stdin-only, persist it, re-probe the hash, broadcast config + status. Throws
- * only on {@link SshPasswordProvisionDeps.applyPassword} failure so callers pick
+ * stdin-only, persist it, re-probe the hash, broadcast config + status.
+ *
+ * It returns only when the account, this process and the settings file hold the
+ * new password. Any failure throws, and then all three hold the previous one
+ * again, unless the error is a {@link SshPasswordUnsettledError}. Callers pick
  * how to surface it (operator notification vs boot broadcast).
  */
 async function mintAndApplySshPassword(
 	ssh_user: string,
 	deps: SshPasswordProvisionDeps = defaultSshPasswordProvisionDeps,
 ): Promise<string> {
+	// Read before the account changes: unavailable settings throw here, while
+	// the account, this process and the file still hold one password.
+	const config = getConfig();
+	const previous = { password: config.ssh_pass, hash: sshPasswordHash };
 	const password = randomBase64(24).replace(/[+/=]/g, "").substring(0, 20);
 
 	await deps.applyPassword(ssh_user, password);
 
-	const config = getConfig();
 	config.ssh_pass = password;
 	sshPasswordHash = await probeSshUserHash(deps.readShadow, ssh_user);
-	deps.persist();
-	broadcastConfig(config);
-	await deps.refreshStatus();
+	try {
+		deps.persist();
+	} catch (err) {
+		logger.error(`Failed to save the new SSH password for ${ssh_user}: ${err}`);
+		await putBackSshPassword(ssh_user, previous, deps);
+		throw err;
+	}
+
+	// In use and saved from here on: a failed broadcast or status refresh must
+	// not report the change as failed.
+	try {
+		broadcastConfig(config);
+		await deps.refreshStatus();
+	} catch (err) {
+		logger.warn(`Failed to refresh the SSH status for ${ssh_user}: ${err}`);
+	}
 	return password;
 }
 
 export async function resetSshPassword(
 	conn: MessageSocket,
+	deps: Partial<SshPasswordProvisionDeps> = {},
 ): Promise<string | undefined> {
 	const ssh_user = resolveSshUser();
 
 	try {
-		return await mintAndApplySshPassword(ssh_user);
+		const password = await queueSshPassword(() =>
+			mintAndApplySshPassword(ssh_user, {
+				...defaultSshPasswordProvisionDeps,
+				...deps,
+			}),
+		);
+		if (notificationExists(SSH_RESET_UNSETTLED_NOTIFICATION))
+			notificationRemove(SSH_RESET_UNSETTLED_NOTIFICATION);
+		return password;
 	} catch (err) {
 		logger.error(`Failed to reset the SSH password for ${ssh_user}: ${err}`);
-		notificationSend(
-			conn,
-			"ssh_pass_reset",
-			"error",
-			`Failed to reset the SSH password for ${ssh_user}`,
-			10,
-		);
+		if (err instanceof SshPasswordUnsettledError) {
+			// Standing, and for every client: what is left does not pass in 10 s.
+			notificationBroadcast(
+				SSH_RESET_UNSETTLED_NOTIFICATION,
+				"error",
+				err.message,
+				0,
+				true,
+			);
+		} else {
+			notificationSend(
+				conn,
+				"ssh_pass_reset",
+				"error",
+				`Failed to reset the SSH password for ${ssh_user}`,
+				10,
+			);
+		}
 		return undefined;
 	}
 }
@@ -622,10 +761,12 @@ export async function ensureSshPasswordProvisioned(
 	if (getConfig().ssh_pass !== undefined) return;
 
 	try {
-		await mintAndApplySshPassword(ssh_user, {
-			...defaultSshPasswordProvisionDeps,
-			...deps,
-		});
+		await queueSshPassword(() =>
+			mintAndApplySshPassword(ssh_user, {
+				...defaultSshPasswordProvisionDeps,
+				...deps,
+			}),
+		);
 		logger.info(`Generated an initial SSH password for ${ssh_user}`);
 	} catch (err) {
 		logger.error(

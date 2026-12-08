@@ -41,6 +41,8 @@ export const NOTIFICATION_SUMMARIES: Readonly<Record<string, string>> = {
 	netif_dup_ip: "Network interfaces have conflicting addresses.",
 	ssh_pass_provision: "The initial SSH password could not be provisioned.",
 	ssh_pass_sync: "The SSH password could not be synchronized.",
+	ssh_pass_reset_unsettled:
+		"Resetting the SSH password failed and could not be undone. Check the local interface.",
 	"encoder-mode-clamped":
 		"The saved video mode was adjusted to the available encoder modes.",
 	"bluetooth-source-dropped":
