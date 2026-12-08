@@ -42,6 +42,7 @@ function sameAddress(a: HeldAddress, b: HeldAddress): boolean {
 	return (
 		a.host === b.host &&
 		a.part === b.part &&
+		a.verbatim === b.verbatim &&
 		aParts.length === bParts.length &&
 		aParts.every((part, index) => part === bParts[index])
 	);

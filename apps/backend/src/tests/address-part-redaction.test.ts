@@ -29,10 +29,14 @@ describe("the address a URL holds", () => {
 		});
 	});
 
-	test("has the host in lower case, without port or user", () => {
-		expect(
-			heldAddress(`https://user@UPDATES.Example.Test:8443/${PART}`),
-		).toEqual({ host: HOST, part: PART, wholePath: true });
+	test("keeps the canonical host and the configured spelling for redaction", () => {
+		const configured = `https://user@UPDATES.Example.Test:8443/${PART}`;
+		expect(heldAddress(configured)).toEqual({
+			host: HOST,
+			part: PART,
+			wholePath: true,
+			verbatim: configured,
+		});
 	});
 
 	test("has the part as it reads once decoded", () => {

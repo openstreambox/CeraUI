@@ -6,8 +6,17 @@
  * UNKNOWN; before this fix it told the operator the image "carries no release
  * version" and that "no newer system image has been found".
  */
-import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
+
+import { updateSettingsSchema } from "@ceraui/rpc/schemas";
+import {
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/svelte";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { rpc } from "$lib/rpc/client";
 
 import { reactiveUpdateState } from "../../tests/fixtures/reactive-subscriptions.svelte";
 
@@ -145,4 +154,33 @@ it("masks a revealed address when reopening before the exit animation finishes",
 	} finally {
 		exit.resolve();
 	}
+});
+
+it("masks a replacement address after a failed settings reload removes the field", async () => {
+	const settings = vi.mocked(rpc.system.getUpdateSettings);
+	const newAddress = "https://updates.example.invalid/images/replacement-456";
+	render(UpdatesDialog, { open: true });
+	const original = await screen.findByLabelText<HTMLInputElement>(
+		"Image channel address",
+	);
+	await fireEvent.click(
+		screen.getByRole("button", { name: "Show update address" }),
+	);
+	expect(original.type).toBe("text");
+
+	settings.mockRejectedValueOnce(new Error("settings temporarily unreadable"));
+	await fireEvent.click(
+		within(screen.getByTestId("update-details-failed")).getByRole("button"),
+	);
+	const failed = await screen.findByTestId("update-settings-failed");
+	expect(original.isConnected).toBe(false);
+	settings.mockResolvedValueOnce(
+		updateSettingsSchema.parse({ channelUrl: newAddress }),
+	);
+	await fireEvent.click(within(failed).getByRole("button"));
+	const replacement = await screen.findByLabelText<HTMLInputElement>(
+		"Image channel address",
+	);
+	expect(replacement.value).toBe(newAddress);
+	expect(replacement.type).toBe("password");
 });

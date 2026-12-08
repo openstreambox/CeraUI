@@ -57,11 +57,11 @@ interface Props {
 }
 
 let { open = $bindable(false), wifiRadioLabel }: Props = $props();
-let showChannelUrl = $state(false);
+let addressRevealEpoch = $state(0);
 
 function setOpen(value: boolean) {
 	// Close can be followed by a reopen while the same content is still mounted.
-	if (!value) showChannelUrl = false;
+	if (!value) addressRevealEpoch += 1;
 	open = value;
 }
 
@@ -79,10 +79,7 @@ const reachability = $derived(updateState && 'reachability' in updateState ? upd
 // surface's own state, which nothing in this effect reads.
 $effect(() => {
 	if (open) untrack(() => void surface.load());
-	else {
-		showChannelUrl = false;
-		untrack(() => surface.reset());
-	}
+	else untrack(() => surface.reset());
 });
 
 // A moved phase, or a session restored after a dropped link, re-pulls what an
@@ -227,7 +224,8 @@ const activityEta = $derived(activityPhase ? etaMinutes(orchestrator?.progress?.
 
 			{#if settings}
 				<AutomationSection
-					bind:showChannelUrl
+					{open}
+					{addressRevealEpoch}
 					onSave={surface.save}
 					packagesMode={surface.packagesMode}
 					saving={surface.saving}

@@ -36,6 +36,8 @@ interface PipeReader {
 	releaseLock(): void;
 }
 export interface BoundedSpawnOptions {
+	/** Exact argument values to mask in the displayed command. The child still receives them. */
+	readonly sensitiveArgs?: readonly string[];
 	readonly timeoutMs?: number;
 	readonly signal?: AbortSignal;
 	/**

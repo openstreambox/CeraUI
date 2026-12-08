@@ -16,6 +16,8 @@ export interface HeldAddress {
 	readonly additionalParts?: readonly string[];
 	/** Cut the whole URL path behind this host. */
 	readonly wholePath?: boolean;
+	/** A configured URL whose literal spelling differs from its parsed form. */
+	readonly verbatim?: string;
 	/**
 	 * The shortest first path part cut by its position; any length when unset.
 	 * An escape counts as the one character it stands for.
@@ -115,10 +117,12 @@ export function heldAddress(url: string): HeldAddress | undefined {
 		}
 	});
 	const additionalParts = rest.filter(Boolean);
+	const verbatim = url.trim();
 	return {
 		host: parsed.hostname.toLowerCase(),
 		part,
 		wholePath: true,
+		...(verbatim === parsed.href ? {} : { verbatim }),
 		...(additionalParts.length > 0 ? { additionalParts } : {}),
 	};
 }
@@ -131,10 +135,31 @@ export function addressPartMatcher(
 	const parts = new Set<string>();
 	const hosts = new Set<string>();
 	const wholePathHosts = new Set<string>();
+	const verbatimForms = new Set<string>();
 	for (const [
 		address,
-		{ host, part, additionalParts = [], wholePath, placeMin: min = 0 },
+		{
+			host,
+			part,
+			additionalParts = [],
+			wholePath,
+			verbatim,
+			placeMin: min = 0,
+		},
 	] of addresses.entries()) {
+		if (verbatim) {
+			// A raw address can contain punctuation that terminates the usual
+			// URL-in-text rule. Match the configured spelling before interpreting it.
+			for (const form of [verbatim, JSON.stringify(verbatim).slice(1, -1)]) {
+				if (verbatimForms.has(form)) continue;
+				verbatimForms.add(form);
+				rules.push({
+					pattern: new RegExp(`(${escapeRe(form)})`, "g"),
+					address,
+					min: 0,
+				});
+			}
+		}
 		for (const token of [part, ...additionalParts]) {
 			if (!TOKEN_RE.test(token) || parts.has(token)) continue;
 			parts.add(token);
@@ -245,15 +270,7 @@ export function setAddressPartRedactionSource(
 function retainedMatcher(): AddressPartMatcher {
 	try {
 		const addresses = retainedAddresses();
-		const key = JSON.stringify(
-			addresses.map(({ host, part, additionalParts, wholePath, placeMin }) => [
-				host,
-				part,
-				additionalParts,
-				wholePath,
-				placeMin,
-			]),
-		);
+		const key = JSON.stringify(addresses);
 		if (key !== retained.key)
 			retained = { key, match: addressPartMatcher(addresses) };
 	} catch {

@@ -111,6 +111,7 @@ export interface HeldSecret {
 	readonly placeMin?: number;
 	readonly additionalParts?: readonly string[];
 	readonly wholePath?: boolean;
+	readonly verbatim?: string;
 }
 
 export function buildRedactor(
