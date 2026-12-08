@@ -1435,10 +1435,12 @@ same address family is registered with the receiver: not marked, carrier not
 down right now (both states bound to the netdev's ifindex, and for every link
 the kernel's carrier flag, so an unplugged Ethernet is no backup), not a CLAT
 translator row (write-time revalidation may still drop those), its row in the
-sender's list for 2.5 s, and its own link (same interface, link id and address) shown
+sender's list for 1 s, and its own link (same interface, link id and address) shown
 registered, not timed out, not stall-gated and its payload gate not pulled or
 latched in a sender `stats` push received within the last 2.5 s and at least
-1 s after that row was listed (`streaming/sender-link-report.ts`). Media on the
+1 s after that row was listed (`streaming/sender-link-report.ts`). That second is
+the sender's own pace: it applies a reload in its once-a-second pass, so no earlier
+push can show a re-listed row's new socket. Media on the
 link is no input: an idle spare counts. Without a fresh push (stats-file poll
 only, a dropped subscription, a sender that names no interface per link)
 nothing is known and nothing counts. A registered link whose path died upstream
@@ -1446,8 +1448,10 @@ still reads registered until the sender's connection timeout (15 s); the rule
 cannot tell. Otherwise it keeps the marked entries of that family rather than
 leave the sender without a usable connection, and logs once what each other
 entry was missing (`BACKUP_SHORTFALLS`; the support download keeps the line's
-own `ifname` and `missing`). The netif poll is a separate path: an interface
-that is not RUNNING leaves the candidate set there, with no backup test. Each
+own `ifname` and `missing`). A marked entry that leaves is logged with the backup
+that let it go and that backup's row age. The netif poll is a separate path: an
+interface that is not RUNNING leaves the candidate set there, with no backup test
+and neither line. Each
 entry is judged once per
 publication; a survivor's carrier coming back republishes while a mark is held. A `launch` ignores marks, because no
 refresh would bring a link left out there back. Marks never touch membership,

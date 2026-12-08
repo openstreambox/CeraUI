@@ -41,7 +41,6 @@ import {
 } from "../bind-map-writer.ts";
 import { bondRowClock, bondRowHeldSince } from "../bond-row-age.ts";
 import {
-	SENDER_LINK_REPORT_FRESH_MS,
 	type SenderLinkReport,
 	senderLinkReport,
 	senderLinkVerdict,
@@ -148,6 +147,11 @@ const defaultSrtlaIpPreparationDeps: SrtlaIpPreparationDeps = {
   good. Such a backup lets the radio go, and the stream then depends on the
   sender's own stall handling until the radio is back and registered again.
 
+  A radio that leaves is logged with the backup that let it go and how long
+  the sender has held that backup's row. A marked radio that neither line
+  names was not judged here: it was already out of the collected list (the
+  interface poll drops a radio that is not running, with no backup test).
+
   Otherwise the list keeps the marked entries, and one log line names what
   each other entry of their family was missing: an empty list, or one with
   only links the receiver cannot be reached over, would make the sender drop
@@ -215,13 +219,28 @@ const liveRoamingMoveRule = (entries: BondEntry[]) =>
 	);
 
 /*
-  A backup's `iface ip` row must have been in every IP list the sender read
-  (`bond-row-age.ts`, stamped when the writer settles) for
-  SURVIVOR_ROW_AGE_MS, and the report that vouches for it must have been
-  received at least REPORT_AFTER_LISTING_MS after that stamp. A link that left
-  the list and came back under the same address has a new socket, and a
-  report from before the sender applied the reload still shows the old one
+  A backup's row (`bond-row-age.ts`: its interface, address and link id,
+  stamped when the writer settles) must have been in every IP list the sender
+  read since that stamp, and the report that vouches for it must have been
+  received at least REPORT_AFTER_LISTING_MS after it. A link that left the
+  list and came back under the same address has a new socket, and a report
+  from before the sender applied the reload still shows the old one
   registered.
+
+  The bound is the sender's own pace. It applies a reload in its
+  once-a-second housekeeping pass, after that pass has sent its report, and
+  registers the new socket in the same pass. On a ROCK 5B+ with two Wi-Fi
+  radios the receiver logged a re-listed link's registration 27 to 993 ms
+  after the list write (66 relists, median 349 ms). So the first report that
+  can show a re-listed row registered is the pass after that one, 1 to 2 s
+  after the write, and any report received a second or more after the stamp
+  was sampled after the reload.
+
+  SURVIVOR_ROW_AGE_MS is that same second and no wait of its own: a younger
+  row cannot have such a report yet, and reads `row-age` whatever an earlier
+  report shows. A longer row age would keep a radio without carrier in the
+  list after the sender has reported its backup registered, and the sender
+  assigns packets to that radio for as long as it is listed.
 
   This is an allowance, not a proof: it holds while the sender applies a
   reload, and a push reaches this process, within REPORT_AFTER_LISTING_MS.
@@ -229,8 +248,8 @@ const liveRoamingMoveRule = (entries: BondEntry[]) =>
   a push held up for longer than that, with none after it, would still count.
   (The session's refresh reloads the sender right after the settled write.)
 */
-export const SURVIVOR_ROW_AGE_MS = SENDER_LINK_REPORT_FRESH_MS;
 export const REPORT_AFTER_LISTING_MS = 1_000;
+export const SURVIVOR_ROW_AGE_MS = REPORT_AFTER_LISTING_MS;
 
 /**
  * What kept another entry from counting as a marked link's backup, in the
@@ -309,6 +328,43 @@ function withoutDeafWifi(
 		entries.filter((entry) => judged.get(entry) === undefined).map(family),
 	);
 	const kept = deaf.filter((entry) => !backedUp.has(family(entry)));
+	const left = deaf.filter((entry) => !kept.includes(entry));
+	if (left.length > 0) {
+		// The counterpart of the line below: which link let each radio go, and
+		// how long the sender has held its row. The line's own fields are about
+		// the first radio that leaves; of its family's backups the one listed
+		// longest stands for them.
+		const backups = entries
+			.filter((entry) => judged.get(entry) === undefined)
+			.filter((entry) => left.some((link) => family(link) === family(entry)))
+			.map((entry) => ({
+				ifname: entry.iface,
+				family: family(entry),
+				row_age_ms: Math.round(now - (bondRowHeldSince(entry) ?? now)),
+			}));
+		const first = left[0];
+		const oldest = backups
+			.filter((backup) => first && backup.family === family(first))
+			.reduce<(typeof backups)[number] | undefined>(
+				(a, b) => (a && a.row_age_ms >= b.row_age_ms ? a : b),
+				undefined,
+			);
+		logger.info(
+			"Wi-Fi links without carrier left out: backup link registered",
+			{
+				ifname: first?.iface,
+				backup: oldest?.ifname,
+				row_age_ms: oldest?.row_age_ms,
+				// How long ago the sender's report that vouches for the backups came.
+				report_age_ms:
+					report === undefined
+						? undefined
+						: Math.round(now - report.receivedAt),
+				ifnames: left.map((entry) => entry.iface),
+				backups,
+			},
+		);
+	}
 	if (kept.length > 0) {
 		// The line's own fields are about the first kept link: the other entries
 		// of its address family, and of those the one that got furthest through

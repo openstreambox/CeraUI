@@ -856,8 +856,11 @@ describe("the carrier rule at publication", () => {
 		).toEqual(["eth0"]);
 	});
 
-	test("a spare that just rejoined counts once its row has been listed for 2.5 s", async () => {
-		expect(SURVIVOR_ROW_AGE_MS).toBe(2_500);
+	test("a spare that just rejoined counts once its row has been listed for a second", async () => {
+		// The sender applies a reload within a second, so no report can vouch
+		// for a younger row, and nothing is gained by waiting longer than that.
+		expect(SURVIVOR_ROW_AGE_MS).toBe(1_000);
+		expect(SURVIVOR_ROW_AGE_MS).toBe(REPORT_AFTER_LISTING_MS);
 		const rejoined = async (age: number) => {
 			let written: readonly BondEntry[] = [];
 			resetBondRowAgesForTest();
@@ -898,7 +901,7 @@ describe("the carrier rule at publication", () => {
 	test("a report from before the sender applied the listing does not vouch for the row", async () => {
 		expect(REPORT_AFTER_LISTING_MS).toBe(1_000);
 		// wlan1 left the list and came back under the same address at 10 s. Its
-		// row is old enough at 12.5 s; what differs is when the last report came.
+		// row is old enough at 12.4 s; what differs is when the last report came.
 		const relisted = async (receivedAfterListing: number) => {
 			let written: readonly BondEntry[] = [];
 			resetBondRowAgesForTest();
@@ -928,7 +931,7 @@ describe("the carrier rule at publication", () => {
 							[linkOf(RADIO), linkOf(SPARE)],
 							10_000 + receivedAfterListing,
 						),
-					now: () => 10_000 + SURVIVOR_ROW_AGE_MS,
+					now: () => 12_400,
 				},
 				"refresh",
 				{ carrierRule: true },
@@ -1106,9 +1109,12 @@ describe("the carrier rule at publication", () => {
 					?.links.find((link) => link.ifname === "wlan1")?.missing;
 			};
 			expect(await missing(null)).toBe("no-sender-report");
-			expect(await missing(reportOf([linkOf(SPARE)], 0), AT + 1)).toBe(
-				"stale-sender-report",
-			);
+			expect(
+				await missing(
+					reportOf([linkOf(SPARE)], 0),
+					SENDER_LINK_REPORT_FRESH_MS + 1,
+				),
+			).toBe("stale-sender-report");
 			expect(await missing(reportOf([linkOf(RADIO)]))).toBe(
 				"not-in-sender-report",
 			);
@@ -1124,7 +1130,159 @@ describe("the carrier rule at publication", () => {
 			// A radio that leaves writes no such line.
 			info.mockClear();
 			expect(await publish([RADIO, SPARE], ["wlan0"])).toEqual(["wlan1"]);
-			expect(info).not.toHaveBeenCalled();
+			expect(
+				lines(info).filter(([message]) => message.includes("kept")),
+			).toEqual([]);
+		} finally {
+			info.mockRestore();
+		}
+	});
+
+	test("one log line names the backup and its row age when a radio leaves", async () => {
+		const info = spyOn(logger, "info").mockImplementation(() => logger);
+		const LEFT = "Wi-Fi links without carrier left out: backup link registered";
+		const left = () =>
+			(info.mock.calls as unknown as [string, unknown][])
+				.filter(([message]) => message === LEFT)
+				.map(([, fields]) => fields);
+		// wlan0 lost its AP. Every other row has been listed since 0 except
+		// wlan1, which came back at 10 s.
+		const pulled = async (
+			collected: BondEntry[],
+			now = 11_400,
+			reportAt = 11_200,
+		) => {
+			let written: readonly BondEntry[] = [];
+			info.mockClear();
+			resetBondRowAgesForTest();
+			setBondRowClockForTest(() => 0);
+			noteBondRowsWritten(collected.filter((row) => row !== SPARE));
+			setBondRowClockForTest(() => 10_000);
+			noteBondRowsWritten(collected);
+			setBondRowClockForTest(null);
+			await prepareSrtlaIpAddresses(
+				RECEIVER,
+				{
+					isLocal: () => false,
+					localList: () => [],
+					bondedList: () => collected,
+					writeList: async (rows) => {
+						written = rows;
+						return { ok: true, changed: true } as unknown as BindMapPublication;
+					},
+					carrierLost: (ifname) => ifname === "wlan0",
+					carrierDown: (ifname) => ifname === "wlan0",
+					carrierUp: () => true,
+					writerSettled: () => true,
+					senderLinks: () =>
+						reportOf(
+							collected.map((row) => linkOf(row)),
+							reportAt,
+						),
+					now: () => now,
+				},
+				"refresh",
+				{ carrierRule: true },
+			);
+			return written.map((e) => e.iface);
+		};
+		try {
+			// A backup listed for 1.4 s, in a report from 1.2 s after its listing.
+			expect(await pulled([RADIO, SPARE])).toEqual(["wlan1"]);
+			expect(left()).toEqual([
+				{
+					ifname: "wlan0",
+					backup: "wlan1",
+					row_age_ms: 1_400,
+					report_age_ms: 200,
+					ifnames: ["wlan0"],
+					backups: [{ ifname: "wlan1", family: 4, row_age_ms: 1_400 }],
+				},
+			]);
+			// Of several backups the one listed longest is named. The IPv6
+			// Ethernet is another family: it backs nothing up here.
+			const eth = entry("eth0", undefined, "192.0.2.3");
+			const eth6 = entry("eth1", undefined, "2001:db8::3");
+			expect(await pulled([RADIO, SPARE, eth, eth6])).toEqual([
+				"wlan1",
+				"eth0",
+				"eth1",
+			]);
+			expect(left()).toEqual([
+				{
+					ifname: "wlan0",
+					backup: "eth0",
+					row_age_ms: 11_400,
+					report_age_ms: 200,
+					ifnames: ["wlan0"],
+					backups: [
+						{ ifname: "wlan1", family: 4, row_age_ms: 1_400 },
+						{ ifname: "eth0", family: 4, row_age_ms: 11_400 },
+					],
+				},
+			]);
+			// A link that does not count yet (listed for 0.9 s) is not named.
+			expect(await pulled([RADIO, SPARE, eth], 10_900, 10_800)).toEqual([
+				"wlan1",
+				"eth0",
+			]);
+			expect(left()).toEqual([
+				{
+					ifname: "wlan0",
+					backup: "eth0",
+					row_age_ms: 10_900,
+					report_age_ms: 100,
+					ifnames: ["wlan0"],
+					backups: [{ ifname: "eth0", family: 4, row_age_ms: 10_900 }],
+				},
+			]);
+			// A kept radio writes the other line only.
+			expect(await pulled([RADIO, SPARE], 10_900, 10_800)).toEqual([
+				"wlan0",
+				"wlan1",
+			]);
+			expect(left()).toEqual([]);
+		} finally {
+			info.mockRestore();
+		}
+	});
+
+	test("a marked radio the interface poll already dropped is not judged, and neither line is logged", async () => {
+		const info = spyOn(logger, "info").mockImplementation(() => logger);
+		try {
+			// wlan0 is marked but no longer in the collected list. wlan1 came back
+			// 300 ms ago, far too young to be a backup, and is all that is written.
+			let written: readonly BondEntry[] = [];
+			resetBondRowAgesForTest();
+			setBondRowClockForTest(() => 10_000);
+			noteBondRowsWritten([RADIO, SPARE]);
+			setBondRowClockForTest(null);
+			await prepareSrtlaIpAddresses(
+				RECEIVER,
+				{
+					isLocal: () => false,
+					localList: () => [],
+					bondedList: () => [SPARE],
+					writeList: async (rows) => {
+						written = rows;
+						return { ok: true, changed: true } as unknown as BindMapPublication;
+					},
+					carrierLost: (ifname) => ifname === "wlan0",
+					carrierDown: (ifname) => ifname === "wlan0",
+					carrierUp: () => true,
+					writerSettled: () => true,
+					senderLinks: () => undefined,
+					now: () => 10_300,
+				},
+				"refresh",
+				{ carrierRule: true },
+			);
+			expect(written.map((e) => e.iface)).toEqual(["wlan1"]);
+			expect(
+				lines(info).filter(([message]) =>
+					message.startsWith("Wi-Fi links without carrier"),
+				),
+			).toEqual([]);
 		} finally {
 			info.mockRestore();
 		}
@@ -1202,13 +1360,15 @@ describe("the carrier rule at publication", () => {
 				...over,
 			});
 		const early = REPORT_AFTER_LISTING_MS - 1;
+		// From here a report received at `early` is as old as a fresh one may be.
+		const late = SENDER_LINK_REPORT_FRESH_MS + early;
 		expect(await named({})).toBe("list-write-pending");
 		expect(await named({ settled: true })).toBe("translator-row");
 		expect(await named({ translator: false })).toBe("carrier-lost");
 		expect(await named({ lost: false })).toBe("carrier-down");
 		expect(await named({ down: false })).toBe("carrier-down");
 		expect(await named({ unplugged: false })).toBe("row-age");
-		expect(await named({ now: AT + early })).toBe("no-sender-report");
+		expect(await named({ now: late })).toBe("no-sender-report");
 		expect(await named({ report: reportOf([usb({})], early - 1) })).toBe(
 			"stale-sender-report",
 		);
