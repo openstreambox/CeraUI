@@ -20089,7 +20089,7 @@
 		}
 	],
 	"dependencies": {
-		"apps/backend/src/helpers/config-schemas.ts": "b8f60b71dd2c020b312ecbf6462564978df36a69eb2f3f92424e4360c11e227c",
+		"apps/backend/src/helpers/config-schemas.ts": "3e63398ebb9d7e3c945e0fc4c3d5971a7308c015c741666b183e7cf8b8bb42fc",
 		"apps/backend/src/main.ts": "c2413cd0f5783bfbe20fe8545fbb8637f0ffdcb5bf2f08a4963f346e7329fde8",
 		"apps/backend/src/mocks/mock-service.ts": "a63bd3928b5eb26f0532d574ddf45b1930b6608267f659c16f05b389fe4ce7f4",
 		"apps/backend/src/mocks/providers/streaming.ts": "75b66fd2f9522b848218dba5f0338473434c0837c5878bab5d3747c12177c925",

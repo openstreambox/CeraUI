@@ -388,6 +388,13 @@ there is nothing on the rootfs side for it to fall out of sync with.
   `randomBase64(24)`, i.e. real, per-device cryptographic randomness. There is
   no fixed, predictable, or shared "default" value across the fleet for
   production images.
+- **The packaged settings file is empty.** `deployment/config.json`, which the
+  package installs as `/etc/ceralive/config.json` (§1), is `{}`. It used to
+  hold a `password` member with a fixed text from before the first-start
+  password prompt. Nothing compared a login with it, but it read like a
+  default password to anyone who found it. Settings on devices in the field
+  may still hold a `password` member: the settings schema keeps accepting it,
+  support bundles redact it, and setting a password clears it.
 - **A separate debug-image path exists and is out of scope for the
   production model above.** `CERALIVE_DEBUG_IMAGE=1` builds keep SSH
   enabled-by-default with a build-supplied debug password hash, strictly for

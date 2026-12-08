@@ -766,15 +766,3 @@ export const RELAYS_CACHE_DEFAULTS: RelaysCache = {
 	servers: {},
 	accounts: {},
 };
-
-// =============================================================================
-// Deployment Config (deployment/config.json)
-// This is typically just an initial password for first-time setup
-// =============================================================================
-
-export const deploymentConfigSchema = z.object({
-	password: z.string().optional(),
-	password_hash: z.string().optional(),
-});
-
-export type DeploymentConfig = z.infer<typeof deploymentConfigSchema>;
