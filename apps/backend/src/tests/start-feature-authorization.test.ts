@@ -153,8 +153,8 @@ interface Notice {
 	name: string;
 	type: string;
 	msg: string;
-	key?: string;
-	params?: Record<string, unknown>;
+	key?: string | undefined;
+	params?: Record<string, unknown> | undefined;
 }
 
 function backendFor(
@@ -210,7 +210,7 @@ async function snapshotFrom(caps: GetCapabilitiesResult) {
 	});
 }
 
-const START = { pipeline: "test", host: "127.0.0.1", port: 9000 };
+const START = { pipeline: "test", host: "127.0.0.1", port: 9000, streamid: "" };
 
 const mixConfig = (): RuntimeConfig => ({
 	pipeline: "test",
@@ -283,9 +283,12 @@ test("a custom layout is not sent to an engine that only advertises preset compo
 	expect(warnings.some((w) => w.includes("custom composition"))).toBe(true);
 });
 
-/** What a Start does at dispatch: pin the request it sends. */
+/**
+ * What a Start does at dispatch: pin the request it sends. A copy, so a later
+ * change to the settings reaches the pin only where the backend follows it.
+ */
 const pinAtDispatch = (config: RuntimeConfig) => () => {
-	pinLaunchedAudio(config as Parameters<typeof pinLaunchedAudio>[0]);
+	pinLaunchedAudio({ ...config } as Parameters<typeof pinLaunchedAudio>[0]);
 	return {};
 };
 

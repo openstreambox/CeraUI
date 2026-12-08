@@ -1294,7 +1294,10 @@ export class CerastreamBackend implements StreamingBackend {
 					// A layout this Start left out is not part of the stream that runs, so
 					// its commit records none and a restoration brings none back. Only the
 					// pin: a marker on disk stays as it is until the commit.
-					if (droppedFeatures.some((feature) => feature !== "audio-mix"))
+					if (
+						droppedFeatures.includes("composition") ||
+						droppedFeatures.includes("custom-layout")
+					)
 						amendLaunchedAudio({ composition: undefined });
 					this.audioMixInputs = startMixInputs;
 					this.launchedSessionCurrent = () =>
