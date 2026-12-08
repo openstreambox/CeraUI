@@ -115,6 +115,28 @@ describe("rpc-logging", () => {
 		expect(JSON.stringify(lines[0])).not.toContain("hunter2");
 	});
 
+	test("redacts a draft image channel address before it reaches the debug sink", async () => {
+		const { lines, deps } = makeCapture({ isEnabled: () => true });
+		const address = "https://updates.example.invalid/channel-123";
+		const settings = { channel: "beta", channelUrl: address };
+
+		const result = await instrumentRpcCall(
+			["system", "setUpdateSettings"],
+			settings,
+			undefined,
+			async () => settings,
+			deps,
+		);
+
+		expect(result).toEqual(settings);
+		expect(lines).toHaveLength(1);
+		expect(lines[0]?.meta?.args).toEqual({
+			channel: "beta",
+			channelUrl: REDACTED,
+		});
+		expect(JSON.stringify(lines)).not.toContain(address);
+	});
+
 	test("an auth call emits NO args; cid + outcome still present", async () => {
 		process.env.LOG_LEVEL = "debug";
 		const { lines, deps } = makeCapture();

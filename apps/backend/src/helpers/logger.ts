@@ -223,9 +223,11 @@ const CREDENTIAL_SENSITIVE_KEYS: ReadonlySet<string> = new Set<string>([
 	"modemusername",
 	"loginusername",
 	"gsmusername",
+	// Image channel URLs can embed access credentials in the path.
+	"channelurl",
 ]);
 
-/** Whole-key device-login test, case-, separator- and dot-insensitive. */
+/** Whole-key credential test, case-, separator- and dot-insensitive. */
 export function isCredentialSensitiveKey(key: string): boolean {
 	return CREDENTIAL_SENSITIVE_KEYS.has(key.toLowerCase().replace(/[_.-]/g, ""));
 }

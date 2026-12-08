@@ -526,6 +526,11 @@ salvage. An explicit settings save repairs both files.
 The `system.getUpdateSettings`, `system.setUpdateSettings` and
 `system.getUpdateCapabilities` RPCs expose them.
 
+The Software Updates dialog masks the image channel address by default. Use the
+visibility button next to the address to show it while editing. DevTools
+screenshots omit the address field in either state. Authenticated settings RPCs
+still carry `channelUrl` for editing and saving. Structured debug logs redact it.
+
 The real image selection and download consent are stored as
 `{"schema":1,"channel":"beta","allowSystemDownloadsOverCellular":false}` (or
 `"stable"` and the explicit consent value) in the strict private sidecar.
