@@ -311,13 +311,7 @@ describe("G19: a roaming-move mark on the published bond", () => {
 					atRename.push(current());
 					// The survivors stop delivering while the list is written.
 					cancelRoamingMoveMark("wlan0");
-					atRename.push(
-						current(),
-						current.rows(entries),
-						// The mark ended; the rows still sit on the netdevs they were
-						// read from, so a refusal here restarts no row's age.
-						current.netdevs?.(entries) === true,
-					);
+					atRename.push(current(), current.rows(entries));
 					return {
 						ok: false,
 						reason: "interface_replaced",
@@ -328,44 +322,6 @@ describe("G19: a roaming-move mark on the published bond", () => {
 			"refresh",
 			{ carrierRule: true },
 		);
-		expect(atRename).toEqual([true, false, false, true]);
-	});
-
-	test("a link that only left the bond fails the bond check, not the netdev check", async () => {
-		let optedOut = false;
-		const atRename: boolean[] = [];
-		await prepareSrtlaIpAddresses(
-			RECEIVER,
-			{
-				isLocal: () => false,
-				localList: genSrtlaBondEntriesForLocalIpAddress,
-				bondedList: () =>
-					genSrtlaBondEntries().filter(
-						(entry) => !(optedOut && entry.iface === "wwan0"),
-					),
-				writerSettled: () => true,
-				carrierUp: () => true,
-				senderLinks: registeredEverywhere,
-				now: () => SURVIVOR_ROW_AGE_MS,
-				writeList: async (entries, current) => {
-					atRename.push(current());
-					// The modem's bond toggle goes off while the list is written.
-					optedOut = true;
-					const modem = entries.filter((entry) => entry.iface === "wwan0");
-					atRename.push(
-						current(),
-						current.rows(modem),
-						// Its socket is the one the sender has held: a refusal here
-						// restarts no row's age.
-						current.netdevs?.(modem) === true,
-						current.netdevs?.(entries) === true,
-					);
-					return { ok: true, changed: false } as unknown as BindMapPublication;
-				},
-			},
-			"refresh",
-			{ carrierRule: true },
-		);
-		expect(atRename).toEqual([true, false, false, true, true]);
+		expect(atRename).toEqual([true, false, false]);
 	});
 });

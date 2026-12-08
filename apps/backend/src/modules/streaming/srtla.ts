@@ -60,7 +60,6 @@ import {
 	defaultSidecarPath,
 	invalidateBindMapReuse,
 	isBindMapIpListUncertain,
-	isUnwrittenRefusal,
 	oweBindMapReload,
 	publishBondMapping,
 } from "./bind-map-writer.ts";
@@ -69,11 +68,7 @@ import {
 	isBondLinkMappable,
 	setBondIdentityResolverForTest,
 } from "./bond-entry.ts";
-import {
-	noteBondRowsInDoubt,
-	noteBondRowsWritten,
-	noteBondWriteRefused,
-} from "./bond-row-age.ts";
+import { noteBondRowsInDoubt, noteBondRowsWritten } from "./bond-row-age.ts";
 import { registerSrtlaBond } from "./link-telemetry.ts";
 import { signalSenders } from "./streamloop/process-runner.ts";
 
@@ -428,23 +423,6 @@ export async function publishSrtlaBond(
 	// Checked against the rows this call's write carries after revalidation.
 	let written: readonly BondEntry[] = entries;
 	const current: InterfaceCheck = () => captured.rows(written);
-	// A refused write: what the row ages (`bond-row-age.ts`) make of it. One
-	// refused before its IP list was renamed, with the list on disk known, left
-	// the sender's list alone: the rows this write carried keep their age while
-	// their own netdevs are as captured, whatever else failed the check (a
-	// roaming move's hold). Every other refusal leaves the list in doubt.
-	// Callers whose submissions were written as one each do this for their
-	// own rows, so an age survives only when all of them carried and checked
-	// the row. (The writer's own republication, `onReplaced` below, only
-	// follows a write that did not reach disk: the list is in doubt already.)
-	const noteRefusal = (error: unknown) => {
-		if (isUnwrittenRefusal(error)) {
-			const netdevs = captured.netdevs ?? captured.rows;
-			noteBondWriteRefused(written.filter((row) => netdevs([row])));
-		} else {
-			noteBondRowsInDoubt();
-		}
-	};
 	try {
 		const publication = await publishBondMapping(
 			entries,
@@ -530,7 +508,7 @@ export async function publishSrtlaBond(
 		return publication;
 	} catch (error) {
 		if (error instanceof InterfaceReplacedError) {
-			noteRefusal(error);
+			noteBondRowsInDoubt();
 			requestBondReread();
 		}
 		throw error;
@@ -634,13 +612,6 @@ export type BondCheck = InterfaceCheck & {
 	 * revalidation may drop captured rows, never add uncaptured ones.
 	 */
 	readonly rows: (rows: readonly BondEntry[]) => boolean;
-	/**
-	 * Do these rows still sit on the netdevs they were read from? `rows`
-	 * without the eligibility test, and without any condition a caller added
-	 * on top (a roaming move's hold). Absent on a check built by hand, whose
-	 * `rows` stands in for it.
-	 */
-	readonly netdevs?: (rows: readonly BondEntry[]) => boolean;
 };
 
 const bondRowKey = ({ iface, ip }: BondEntry) => JSON.stringify([iface, ip]);
@@ -662,10 +633,9 @@ export function captureBond(
 			] as const;
 		}),
 	);
-	const netdevs = (subset: readonly BondEntry[]) =>
-		subset.every((entry) => witnesses.get(bondRowKey(entry))?.() === true);
 	const rows = (subset: readonly BondEntry[]) => {
-		if (!netdevs(subset)) return false;
+		if (!subset.every((entry) => witnesses.get(bondRowKey(entry))?.() === true))
+			return false;
 		const current = new Map(eligible().map((entry) => [entry.iface, entry]));
 		return subset.every((entry) => {
 			const live = current.get(entry.iface);
@@ -677,7 +647,7 @@ export function captureBond(
 			);
 		});
 	};
-	return Object.assign(() => rows(entries), { rows, netdevs });
+	return Object.assign(() => rows(entries), { rows });
 }
 
 export interface PublishedBond {

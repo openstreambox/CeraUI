@@ -18,17 +18,6 @@
   publication whose IP list did not reach disk changes nothing: the sender is
   still reading the previous list.
 
-  Two things restart an age without the row leaving a list. A write that may
-  or may not have reached disk (failed, timed out, refused after its IP list
-  landed, or refused while an earlier write could still land) leaves the list
-  in doubt, and the next written list restarts every row. A write refused
-  before its IP list was renamed, with the list on disk known, leaves the
-  sender's list as it was: the rows that write carried and whose netdevs are
-  as it read them keep their age, because a refusal for another reason (a
-  roaming move whose evidence aged) has replaced no socket. Every other row
-  starts over. Nothing checked the netdev of a row the refused write left out
-  or dropped.
-
   No imports beyond the bond entry type: srtla writes this, the preparation
   reads it.
 */
@@ -52,20 +41,6 @@ export function bondRowClock(): number {
 /** A publication's IP list did not reach disk; the next written one restarts every age. */
 export function noteBondRowsInDoubt(): void {
 	inDoubt = true;
-}
-
-/**
- * A write was refused and left the list on disk as it was. `verified` are the
- * rows it carried whose netdevs are as the write read them: they keep their
- * age. Any other row's age starts over with the next written list that
- * carries it, because the socket the sender holds for it was not checked.
- */
-export function noteBondWriteRefused(
-	verified: readonly Pick<BondEntry, "iface" | "ip" | "linkId">[],
-): void {
-	const keys = new Set(verified.map(bondRowKey));
-	for (const key of [...heldSince.keys()])
-		if (!keys.has(key)) heldSince.delete(key);
 }
 
 /**
