@@ -13,12 +13,17 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { mintLinkId } from "../modules/modems/physical-identity.ts";
 import {
+	carryUsagePolicyToModem,
+	dropUsagePolicyPointersAtNothing,
 	getCachedUsagePolicy,
 	isUsagePolicySupported,
+	readUsagePolicy,
 	refreshUsagePolicies,
 	resetUsagePolicyState,
 	usagePolicySlotKey,
+	writeModemUsagePolicy,
 	writeUsagePolicy,
 } from "../modules/modems/usage-policy.ts";
 
@@ -135,5 +140,116 @@ describe("the REAL pinned @ceralive/modem-control", () => {
 
 		expect(getCachedUsagePolicy("modem:1")).toEqual({ cycleDay: 5 });
 		expect(getCachedUsagePolicy("modem:2")).toEqual({ cycleDay: 20 });
+	});
+});
+
+describe("a policy stays with a modem whose settings are filed under its port", () => {
+	// Port keys as they differ between two boots, and two modems' own keys.
+	const PORT_9 = "platform-xhci-hcd.9.auto-usb-0:1";
+	const PORT_10 = "platform-xhci-hcd.10.auto-usb-0:1";
+	const modemA = mintLinkId(`modem-unit:${"a".repeat(64)}`);
+	const modemB = mintLinkId(`modem-unit:${"b".repeat(64)}`);
+	const on = (stableKey: string, deviceKey?: string) => ({
+		legacyId: "0",
+		stableKey,
+		deviceKey,
+	});
+	const WARNING = { cycleDay: 5, thresholdBytes: 1_000_000 };
+	const CLEAR = { cycleDay: null, thresholdBytes: null };
+	/** A restart: only the file is left. */
+	const restart = async () => {
+		resetUsagePolicyState();
+		await refreshUsagePolicies();
+	};
+	/** The released write: the port slot, and nothing else. */
+	const releasedWrite = (
+		stableKey: string,
+		change: Parameters<typeof writeUsagePolicy>[1],
+	) => writeUsagePolicy(usagePolicySlotKey("0", stableKey), change);
+
+	test("set on one port key, read on another after a restart", async () => {
+		await writeModemUsagePolicy(on(PORT_9, modemA), WARNING);
+		await restart();
+		expect(readUsagePolicy(on(PORT_10, modemA))).toEqual(WARNING);
+	});
+
+	test("it is that modem's alone: another known modem on the old port key has none", async () => {
+		await writeModemUsagePolicy(on(PORT_9, modemA), WARNING);
+		expect(readUsagePolicy(on(PORT_9, modemB))).toBeUndefined();
+		// A modem that is not known by itself has only the port to go by.
+		expect(readUsagePolicy(on(PORT_9))).toEqual(WARNING);
+	});
+
+	test("a modem with a usable serial, or one not listed yet, is filed under the port slot alone, as before", async () => {
+		const written = await writeModemUsagePolicy(on(PORT_9), WARNING);
+		expect(written).toEqual({ ok: true, policy: WARNING });
+		await restart();
+		expect(getCachedUsagePolicy(`stable:${PORT_9}`)).toEqual(WARNING);
+		expect(readUsagePolicy(on(PORT_10))).toBeUndefined();
+	});
+
+	test("a policy from before goes to the modem on that port, once", async () => {
+		await releasedWrite(PORT_9, WARNING);
+		expect(await carryUsagePolicyToModem(on(PORT_9, modemA))).toBe(true);
+		expect(await carryUsagePolicyToModem(on(PORT_9, modemA))).toBe(false);
+		// The other modem later sits on that port key: the policy is not its own.
+		expect(await carryUsagePolicyToModem(on(PORT_9, modemB))).toBe(false);
+		await restart();
+		expect(readUsagePolicy(on(PORT_10, modemA))).toEqual(WARNING);
+		expect(readUsagePolicy(on(PORT_9, modemB))).toBeUndefined();
+	});
+
+	test("cleared on a new port key, it does not come back on the old one", async () => {
+		await writeModemUsagePolicy(on(PORT_9, modemA), WARNING);
+		const cleared = await writeModemUsagePolicy(on(PORT_10, modemA), CLEAR);
+		expect(cleared).toEqual({ ok: true, policy: {} });
+		await restart();
+		expect(readUsagePolicy(on(PORT_9, modemA))).toBeUndefined();
+		expect(readUsagePolicy(on(PORT_9))).toBeUndefined();
+	});
+
+	test("changing one field on a new port key keeps the other and moves the policy there", async () => {
+		await writeModemUsagePolicy(on(PORT_9, modemA), WARNING);
+		const changed = await writeModemUsagePolicy(on(PORT_10, modemA), {
+			cycleDay: 20,
+		});
+		expect(changed).toEqual({
+			ok: true,
+			policy: { cycleDay: 20, thresholdBytes: 1_000_000 },
+		});
+		await restart();
+		expect(getCachedUsagePolicy(`stable:${PORT_9}`)).toBeUndefined();
+		expect(readUsagePolicy(on(PORT_9, modemA))).toEqual(
+			changed.ok ? changed.policy : {},
+		);
+	});
+
+	test("two modems never share a policy: one set on the port another's is filed on leaves that one alone", async () => {
+		await writeModemUsagePolicy(on(PORT_9, modemA), WARNING);
+		await writeModemUsagePolicy(on(PORT_9, modemB), { cycleDay: 28 });
+		await restart();
+		expect(readUsagePolicy(on(PORT_10, modemA))).toEqual(WARNING);
+		expect(readUsagePolicy(on(PORT_9, modemB))).toEqual({ cycleDay: 28 });
+		// Clearing the one does not clear the other.
+		await writeModemUsagePolicy(on(PORT_9, modemB), CLEAR);
+		expect(readUsagePolicy(on(PORT_10, modemA))).toEqual(WARNING);
+	});
+
+	test("what a release without these slots changes or clears on the port slot is what counts afterwards", async () => {
+		await writeModemUsagePolicy(on(PORT_9, modemA), WARNING);
+		await releasedWrite(PORT_9, { thresholdBytes: 2_000_000 });
+		await restart();
+		expect(readUsagePolicy(on(PORT_10, modemA))).toEqual({
+			cycleDay: 5,
+			thresholdBytes: 2_000_000,
+		});
+
+		await releasedWrite(PORT_9, CLEAR);
+		await restart();
+		expect(readUsagePolicy(on(PORT_10, modemA))).toBeUndefined();
+		// The slot that pointed at the cleared one goes when the modem list is read.
+		expect(await dropUsagePolicyPointersAtNothing()).toBe(true);
+		await restart();
+		expect(await dropUsagePolicyPointersAtNothing()).toBe(false);
 	});
 });

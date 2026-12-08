@@ -1,6 +1,20 @@
 import { getConfig, saveConfig } from "../config.ts";
+import {
+	isModemPointerKey,
+	type ModemSettingKeys,
+	pointersAtNothing,
+	type SettingKeyStep,
+	type StoredSettingKeys,
+	settingHome,
+	stepsToCarry,
+	stepsToClear,
+	stepsToFile,
+} from "../modems/modem-setting-keys.ts";
 import type { PhysicalBondKeys } from "../modems/physical-identity.ts";
-import { resolveBondPhysicalIdentity } from "../streaming/bond-entry.ts";
+import {
+	peekBondKeys,
+	resolveBondPhysicalIdentity,
+} from "../streaming/bond-entry.ts";
 import { onNetdevRetired } from "./netdev-lifetime.ts";
 
 const sessionOptOut = new Set<string>();
@@ -13,10 +27,60 @@ export function bondPhysicalId(ifname: string): string | undefined {
 	return identity.linkId;
 }
 
+/*
+  WHERE AN OPT-OUT IS FILED.
+
+  Under the exact link id, and nowhere else: an older serial spelling is
+  neither honoured nor migrated.
+
+  A modem whose link id comes from its USB port gets a second key beside that
+  entry once the modem is known by itself, so the opt-out holds on whatever
+  port the modem comes up. `modem-setting-keys.ts` has the key forms, who
+  writes and clears each, and what a release without them does with each. The
+  modem's key is made only for a present modem that ModemManager has listed,
+  never from a guess. Until then, and in a boot without a usable device key,
+  the port entry decides alone and nothing else is read or written.
+*/
+
+type ExactOptOut = NonNullable<ReturnType<typeof getConfig>["bond_opt_out"]>;
+
+function settingKeys(identity: PhysicalBondKeys): ModemSettingKeys {
+	return { port: identity.linkId, device: identity.deviceLinkId };
+}
+
+function storedKeys(stored: ExactOptOut | undefined): StoredSettingKeys {
+	const keys = Object.keys(stored ?? {}).filter(
+		(key) => stored?.[key] === true,
+	);
+	return {
+		ports: new Set(keys.filter((key) => !isModemPointerKey(key))),
+		pointers: keys.filter(isModemPointerKey),
+	};
+}
+
+function applied(
+	stored: ExactOptOut | undefined,
+	steps: readonly SettingKeyStep[],
+): ExactOptOut {
+	const next = { ...stored };
+	for (const step of steps) {
+		if (step.do === "keep" || step.do === "point") next[step.as] = true;
+		else if (step.do === "file-port") next[step.port] = true;
+		else if (step.do === "file-pointer") next[step.key] = true;
+		else if (step.do === "drop-port") delete next[step.port];
+		else delete next[step.key];
+	}
+	return next;
+}
+
+function saveOptOut(next: ExactOptOut): void {
+	getConfig().bond_opt_out = Object.keys(next).length === 0 ? undefined : next;
+	saveConfig();
+}
+
 /**
  * Read-only view of the exclusion change a disable would make. A stable key
- * can exclude multiple live rows. Preferences are keyed by the exact link id
- * only: an older serial spelling is neither honoured nor migrated.
+ * can exclude multiple live rows.
  */
 export function previewBondOptOut(
 	target: string,
@@ -26,7 +90,7 @@ export function previewBondOptOut(
 	const next =
 		identity === undefined || identity.anchor === "ifname"
 			? stored
-			: transitionExactOptOut(stored, identity.linkId, true);
+			: transitionOptOut(stored, identity, true);
 	return (
 		name: string,
 		peer: PhysicalBondKeys | undefined,
@@ -38,28 +102,63 @@ export function previewBondOptOut(
 	};
 }
 
-type ExactOptOut = NonNullable<ReturnType<typeof getConfig>["bond_opt_out"]>;
-
 function hasStoredOptOut(
 	identity: PhysicalBondKeys | undefined,
 	stored: ExactOptOut | undefined,
 ): boolean {
-	return (
-		identity !== undefined &&
-		identity.anchor !== "ifname" &&
-		stored?.[identity.linkId] === true
-	);
+	if (
+		identity === undefined ||
+		identity.anchor === "ifname" ||
+		stored === undefined
+	)
+		return false;
+	return settingHome(storedKeys(stored), settingKeys(identity)) !== undefined;
 }
 
-function transitionExactOptOut(
+/** The stored opt-outs after a toggle on one link. */
+function transitionOptOut(
 	stored: ExactOptOut | undefined,
-	exact: string,
+	identity: PhysicalBondKeys,
 	optOut: boolean,
 ): ExactOptOut {
-	const next = { ...stored };
-	if (optOut) next[exact] = true;
-	else delete next[exact];
-	return next;
+	const keys = settingKeys(identity);
+	const plan = optOut ? stepsToFile : stepsToClear;
+	return applied(stored, plan(storedKeys(stored), keys));
+}
+
+/**
+ * Give a port entry made without a modem's own key the key of the modem that
+ * sits there, once. Called when the modem list has been read.
+ *
+ * It covers an entry from a release without these keys and one made before
+ * ModemManager had listed the modem.
+ */
+export function carryBondOptOutToModem(ifname: string): boolean {
+	const identity = peekBondKeys(ifname);
+	const stored = getConfig().bond_opt_out;
+	if (identity === undefined || identity.anchor !== "id-path") return false;
+	const steps = stepsToCarry(storedKeys(stored), settingKeys(identity));
+	if (steps.length === 0) return false;
+	saveOptOut(applied(stored, steps));
+	return true;
+}
+
+/**
+ * Drop the keys that point at a port entry which is gone. They do not count,
+ * and dropping them keeps a later entry on that port from reviving them.
+ * Called when the modem list has been read, before entries are carried.
+ */
+export function dropBondOptOutPointersAtNothing(): boolean {
+	const stored = getConfig().bond_opt_out;
+	const gone = pointersAtNothing(storedKeys(stored));
+	if (gone.length === 0) return false;
+	saveOptOut(
+		applied(
+			stored,
+			gone.map((key) => ({ do: "drop-pointer", key })),
+		),
+	);
+	return true;
 }
 
 export function isBondOptedOut(ifname: string): boolean {
@@ -77,15 +176,8 @@ export function setPersistentBondOptOut(
 	else sessionOptOut.delete(ifname);
 	const identity = resolveBondPhysicalIdentity(ifname);
 	if (identity === undefined || identity.anchor === "ifname") return undefined;
-	const physicalId = identity.linkId;
-	const next = transitionExactOptOut(
-		getConfig().bond_opt_out,
-		physicalId,
-		optOut,
-	);
-	getConfig().bond_opt_out = Object.keys(next).length === 0 ? undefined : next;
-	saveConfig();
-	return physicalId;
+	saveOptOut(transitionOptOut(getConfig().bond_opt_out, identity, optOut));
+	return identity.linkId;
 }
 
 export function resetPersistentBondOptOutForTest(): void {

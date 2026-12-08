@@ -49,9 +49,15 @@ import { refreshRadioHealth } from "./radio-health-runtime.ts";
   the monitor wiring, the reconcile/snapshot/broadcast glue and the lifecycle.
 */
 
+import { deriveModemStableKey } from "@ceraui/rpc/schemas";
+
 import { logger } from "../../helpers/logger.ts";
 import { getDbusModemCache } from "../cellular/dbus-modem-cache.ts";
 import { getUdevProvisionalCache } from "../cellular/udev-provisional-cache.ts";
+import {
+	carryBondOptOutToModem,
+	dropBondOptOutPointersAtNothing,
+} from "../network/bond-preference.ts";
 import { createMonitorManager } from "../network/monitor/monitor-manager.ts";
 import { onNetworkInterfacesChange } from "../network/network-interfaces.ts";
 import { withModemUpdateLock } from "../network/state/device-lock.ts";
@@ -75,6 +81,7 @@ import {
 import { resetGsmConnections } from "./gsm-connections.ts";
 import type { ModemId } from "./mmcli.ts";
 import { forgetModemIdentity } from "./mode-choice-identity.ts";
+import { loadModeChoiceKey } from "./mode-choice-key.ts";
 import { recordModeEvaluations } from "./mode-choice-runtime.ts";
 import {
 	armModemReadyActivation,
@@ -89,6 +96,7 @@ import {
 } from "./modem-registration.ts";
 import { broadcastModems } from "./modem-status.ts";
 import {
+	getModemIdPath,
 	installLostModemRows,
 	noteAuthoritativeModemCycle,
 	noteModemRosterIncomplete,
@@ -103,6 +111,7 @@ import {
 	checkNetworkTypeAfterRestart,
 	notePreRestartModemGone,
 } from "./network-type-restart-check.ts";
+import { modemDeviceLinkId } from "./physical-identity-source.ts";
 import { maybeAutoUnlockSimPins } from "./sim-autounlock.ts";
 import {
 	type ModemDiffEntry,
@@ -111,7 +120,11 @@ import {
 	setModemsState,
 	triggerGsmConnectionsReset,
 } from "./state/modems-state-cache.ts";
-import { refreshUsagePolicies } from "./usage-policy.ts";
+import {
+	carryUsagePolicyToModem,
+	dropUsagePolicyPointersAtNothing,
+	refreshUsagePolicies,
+} from "./usage-policy.ts";
 import { runUsbSpeedPreparation } from "./usb-speed-preparation.ts";
 
 // Retained status poll cadence. Reduced from the old 10s self-recursive loop:
@@ -205,6 +218,39 @@ function findModemIdByIfname(ifname: string): ModemId | undefined {
 // Event-driven drivers
 // ─────────────────────────────────────────────────────────────────────────────
 
+/**
+ * Settings filed under a modem's USB port before the modem was known by itself
+ * get the modem's own key, once (`modem-setting-keys.ts`). Run after every
+ * roster read: it writes only on the first sight of such a modem on such a
+ * port, and never for a modem ModemManager has not listed.
+ *
+ * Without this device's key no modem is known by itself in this boot, and
+ * nothing filed for one is read, written or dropped.
+ */
+export async function carryPortSettingsToModems(): Promise<void> {
+	if (loadModeChoiceKey() === undefined) return;
+	try {
+		dropBondOptOutPointersAtNothing();
+		await dropUsagePolicyPointersAtNothing();
+		for (const id of getModemIds()) {
+			const ifname = getModem(id)?.ifname;
+			if (ifname === undefined) continue;
+			carryBondOptOutToModem(ifname);
+			const deviceKey = modemDeviceLinkId(ifname);
+			if (deviceKey === undefined) continue;
+			await carryUsagePolicyToModem({
+				legacyId: String(id),
+				stableKey: deriveModemStableKey(getModemIdPath(ifname)),
+				deviceKey,
+			});
+		}
+	} catch (error) {
+		logger.warn("Modem settings were not carried over to the modem", {
+			error,
+		});
+	}
+}
+
 /** A `modem-added` event: register (or refresh if already known) then publish. */
 async function handleModemAdded(id: ModemId): Promise<void> {
 	await withModemUpdateLock(async () => {
@@ -215,6 +261,7 @@ async function handleModemAdded(id: ModemId): Promise<void> {
 			await registerModemSafe(id);
 		}
 		await refreshModemIdPaths();
+		await carryPortSettingsToModems();
 		// Publish: a freshly registered modem reconciles as `added`, which the
 		// onModemsChange handler turns into a gsm reset + full broadcast.
 		publishModemsSnapshot();
@@ -370,6 +417,7 @@ async function reconcileModemPresenceLocked(
 	// whose detail read failed is absent from the state while still listed, and
 	// must never look lost because of it.
 	noteAuthoritativeModemCycle(modemList.every((id) => getModem(id)));
+	await carryPortSettingsToModems();
 	publishModemsSnapshot();
 }
 

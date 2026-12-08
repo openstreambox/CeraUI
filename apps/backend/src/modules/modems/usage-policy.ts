@@ -53,6 +53,18 @@ import {
 
 import { logger } from "../../helpers/logger.ts";
 
+import {
+	isModemPointerKey,
+	type ModemSettingKeys,
+	pointersAtNothing,
+	type SettingKeyStep,
+	type StoredSettingKeys,
+	settingHome,
+	stepsToCarry,
+	stepsToClear,
+	stepsToFile,
+} from "./modem-setting-keys.ts";
+
 /** One modem's persisted policy. Both fields absent means "no policy set". */
 export interface ModemUsagePolicy {
 	readonly cycleDay?: number;
@@ -130,6 +142,9 @@ export async function refreshUsagePolicies(): Promise<void> {
 		const state = await usagePolicyStore().load(Date.now());
 		const next = new Map<string, ModemUsagePolicy>();
 		for (const slot of state.slots) {
+			// A slot with neither field is no policy, as after a write that cleared it.
+			if (slot.cycleDay === undefined && slot.thresholdBytes === undefined)
+				continue;
 			next.set(slot.logicalSlotId, {
 				...(slot.cycleDay !== undefined ? { cycleDay: slot.cycleDay } : {}),
 				...(slot.thresholdBytes !== undefined
@@ -190,6 +205,187 @@ export async function writeUsagePolicy(
 	}
 	cache = next;
 	return { ok: true, policy };
+}
+
+/*
+  A POLICY THAT STAYS WITH THE MODEM.
+
+  A policy is filed under the modem's USB port (`stable:<port key>`). For a
+  modem that is known by itself (`deviceKey`, only given for a modem whose link
+  id comes from its port) a second slot beside it, `device:<key>@<port key>`,
+  points at that port slot, and a slot that ends in "@" holds a policy by
+  itself. `modem-setting-keys.ts` has the key forms, who writes and clears
+  each, and what a release without them does with each. The values are always
+  read from the port slot a pointing slot names, so a release that knows only
+  port slots still edits and clears the one copy that counts.
+*/
+
+/** Who a policy is read or written for. */
+export interface UsagePolicyOwner {
+	readonly legacyId: string;
+	readonly stableKey?: string | undefined;
+	/** The modem's own key, when its settings stay with it. */
+	readonly deviceKey?: string | undefined;
+}
+
+const PORT_SLOT_PREFIX = "stable:";
+const DEVICE_SLOT_PREFIX = "device:";
+
+function portSlot(port: string): string {
+	return `${PORT_SLOT_PREFIX}${port}`;
+}
+
+function pointerSlot(key: string): string {
+	return `${DEVICE_SLOT_PREFIX}${key}`;
+}
+
+function storedKeys(): StoredSettingKeys {
+	const slots = [...cache.keys()];
+	return {
+		ports: new Set(
+			slots
+				.filter((slot) => slot.startsWith(PORT_SLOT_PREFIX))
+				.map((slot) => slot.slice(PORT_SLOT_PREFIX.length)),
+		),
+		pointers: slots
+			.filter((slot) => slot.startsWith(DEVICE_SLOT_PREFIX))
+			.map((slot) => slot.slice(DEVICE_SLOT_PREFIX.length))
+			.filter(isModemPointerKey),
+	};
+}
+
+/** The owner as the key planner sees it; `undefined` without a port key. */
+function ownerKeys(owner: UsagePolicyOwner): ModemSettingKeys | undefined {
+	if (owner.stableKey === undefined || owner.stableKey.length === 0)
+		return undefined;
+	return { port: owner.stableKey, device: owner.deviceKey };
+}
+
+/** The slot that holds the owner's policy now, if any. */
+function homeSlot(owner: UsagePolicyOwner): string | undefined {
+	const keys = ownerKeys(owner);
+	if (keys === undefined) {
+		const slot = usagePolicySlotKey(owner.legacyId);
+		return cache.has(slot) ? slot : undefined;
+	}
+	const home = settingHome(storedKeys(), keys);
+	if (home === undefined) return undefined;
+	return home.own === undefined ? portSlot(home.port) : pointerSlot(home.own);
+}
+
+/** The cached policy for a modem, or `undefined` when none is persisted. */
+export function readUsagePolicy(
+	owner: UsagePolicyOwner,
+): ModemUsagePolicy | undefined {
+	const slot = homeSlot(owner);
+	return slot === undefined ? undefined : cache.get(slot);
+}
+
+type FullChange = { cycleDay: number | null; thresholdBytes: number | null };
+
+function merged(
+	current: ModemUsagePolicy | undefined,
+	change: { cycleDay?: number | null; thresholdBytes?: number | null },
+): FullChange {
+	return {
+		cycleDay:
+			change.cycleDay === undefined
+				? (current?.cycleDay ?? null)
+				: change.cycleDay,
+		thresholdBytes:
+			change.thresholdBytes === undefined
+				? (current?.thresholdBytes ?? null)
+				: change.thresholdBytes,
+	};
+}
+
+const CLEARED: FullChange = { cycleDay: null, thresholdBytes: null };
+
+function isCleared(value: FullChange): boolean {
+	return value.cycleDay === null && value.thresholdBytes === null;
+}
+
+/**
+ * Carry out planned steps in order, and stop at the first write that fails:
+ * a step that keeps another modem's policy comes before the step that would
+ * otherwise lose it.
+ */
+async function applySteps(
+	steps: readonly SettingKeyStep[],
+	value: FullChange,
+): Promise<UsagePolicyWriteOutcome | undefined> {
+	let filed: UsagePolicyWriteOutcome | undefined;
+	for (const step of steps) {
+		let result: UsagePolicyWriteOutcome;
+		if (step.do === "keep" || step.do === "point") {
+			const kept = cache.get(portSlot(step.port));
+			if (kept === undefined) continue;
+			result = await writeUsagePolicy(pointerSlot(step.as), merged(kept, {}));
+		} else if (step.do === "file-port") {
+			result = await writeUsagePolicy(portSlot(step.port), value);
+			filed = result;
+		} else if (step.do === "file-pointer") {
+			result = await writeUsagePolicy(pointerSlot(step.key), value);
+		} else {
+			const slot =
+				step.do === "drop-port" ? portSlot(step.port) : pointerSlot(step.key);
+			if (!cache.has(slot)) continue;
+			result = await writeUsagePolicy(slot, CLEARED);
+		}
+		if (!result.ok) return result;
+	}
+	return filed;
+}
+
+/**
+ * Persist a policy change for one modem, on the port it sits on now.
+ *
+ * A change that leaves no field set clears the policy. For a known modem that
+ * clears it on every port, so it does not come back when the port key changes.
+ */
+export async function writeModemUsagePolicy(
+	owner: UsagePolicyOwner,
+	change: { cycleDay?: number | null; thresholdBytes?: number | null },
+): Promise<UsagePolicyWriteOutcome> {
+	const keys = ownerKeys(owner);
+	if (keys === undefined)
+		return writeUsagePolicy(usagePolicySlotKey(owner.legacyId), change);
+	const next = merged(readUsagePolicy(owner), change);
+	const stored = storedKeys();
+	const steps = isCleared(next)
+		? stepsToClear(stored, keys)
+		: stepsToFile(stored, keys);
+	const outcome = await applySteps(steps, next);
+	return outcome ?? { ok: true, policy: {} };
+}
+
+/**
+ * Give a port slot made without a modem's own key the key of the modem that
+ * sits there, once. Called when the modem list has been read.
+ */
+export async function carryUsagePolicyToModem(
+	owner: UsagePolicyOwner,
+): Promise<boolean> {
+	const keys = ownerKeys(owner);
+	if (keys === undefined) return false;
+	const steps = stepsToCarry(storedKeys(), keys);
+	if (steps.length === 0) return false;
+	return (await applySteps(steps, CLEARED)) === undefined;
+}
+
+/**
+ * Drop the slots that point at a port slot which is gone. They do not count,
+ * and dropping them keeps a later policy on that port from reviving them.
+ * Called when the modem list has been read, before policies are carried.
+ */
+export async function dropUsagePolicyPointersAtNothing(): Promise<boolean> {
+	const gone = pointersAtNothing(storedKeys());
+	if (gone.length === 0) return false;
+	await applySteps(
+		gone.map((key) => ({ do: "drop-pointer", key })),
+		CLEARED,
+	);
+	return true;
 }
 
 /** Test seam — drops the open store and the cache, so the next call re-reads. */
