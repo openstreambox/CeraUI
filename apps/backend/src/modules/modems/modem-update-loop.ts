@@ -831,14 +831,17 @@ export async function initModemUpdateLoop(
 	// From here on: the discovery above was the first read, and it reported the
 	// list to any link that was already waiting.
 	const inFlight: PollInFlight = { reconcile: false, followUps: false };
-	setModemListReader(() => {
-		const read = readModemListForWaitingLinks(inFlight).catch(
-			(error: unknown) => {
-				logger.error("Modem status poll failed", { error });
-			},
-		);
-		trackWork(read);
-	});
+	// Not for a loop that was stopped during the reads above: the stop took the
+	// reader back, and a start after it sets its own.
+	if (startedIn === stops)
+		setModemListReader(() => {
+			const read = readModemListForWaitingLinks(inFlight).catch(
+				(error: unknown) => {
+					logger.error("Modem status poll failed", { error });
+				},
+			);
+			trackWork(read);
+		});
 
 	if (autoUnlock) {
 		await maybeAutoUnlockSimPins();

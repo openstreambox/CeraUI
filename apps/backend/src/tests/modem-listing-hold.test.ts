@@ -472,6 +472,49 @@ describe("a modem's link waits for the modem list when it could be one that is s
 		}
 	});
 
+	test("a modem loop that is stopped during its first read of the modem list does not take up reading for waiting links afterwards", async () => {
+		await upperModemSwitchedOff();
+		const reads = { count: 0 };
+		let answer: (() => void) | undefined;
+		setModemPresenceDepsForTest({
+			listModems: async () => {
+				reads.count += 1;
+				if (reads.count === 1)
+					await new Promise<void>((resolve) => {
+						answer = resolve;
+					});
+				return [];
+			},
+			registerModem: async () => {},
+			refreshStatus: async () => {},
+			refreshIdPaths: async () => {},
+		});
+		try {
+			const starting = initModemUpdateLoop({
+				monitor: { on() {}, off() {}, start() {}, stop() {} },
+				autoUnlock: false,
+				startPoll: false,
+			});
+			while (answer === undefined)
+				await new Promise((resolve) => setTimeout(resolve, 1));
+			// The start's own read of the list is under way.
+			stopModemUpdateLoop();
+			answer();
+			await starting;
+			expect(reads.count).toBe(1);
+
+			await boot([socket(upperSocket, 11), socket(lowerSocket, 12)]);
+			expect(modemLinksWait()).toBe(true);
+			await new Promise((resolve) => setTimeout(resolve, 5));
+			await whenModemUpdatesSettled();
+			expect(reads.count).toBe(1);
+		} finally {
+			stopModemUpdateLoop();
+			await whenModemUpdatesSettled();
+			setModemPresenceDepsForTest(null);
+		}
+	});
+
 	test("at the bound the wait ends with one log line per link, and the link is used as it was before this wait existed", async () => {
 		await upperModemSwitchedOff();
 		jest.useFakeTimers();
