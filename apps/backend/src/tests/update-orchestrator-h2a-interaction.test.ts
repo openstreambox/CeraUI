@@ -15,6 +15,7 @@ import {
 	runOrchestratorTick,
 	startUpdateOrchestrator,
 } from "../modules/system/update-orchestrator/runtime.ts";
+import type { RootSlotStatus } from "../modules/system/update-orchestrator/slot-status.ts";
 import { initialOrchestratorState } from "../modules/system/update-orchestrator/types.ts";
 import { setUpdateAdmissionDeadlineTimerForTest } from "../modules/system/update-orchestrator/update-admission-deadline.ts";
 import {
@@ -22,6 +23,7 @@ import {
 	deferred,
 	recoveryHarness,
 } from "./helpers/os-recovery-harness.ts";
+import { writerObservation } from "./helpers/os-recovery-resume-harness.ts";
 import { acquireTestOsStageControl } from "./helpers/os-stage-test-control.ts";
 
 const dirs: string[] = [];
@@ -31,6 +33,28 @@ afterEach(() => {
 	setOrchestratorStateFilePathForTest(null);
 	for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true });
 });
+
+/** RAUC marked rootfs.1 bad before writing; rootfs.0 stays next boot. */
+const WRITTEN_SLOTS: readonly RootSlotStatus[] = [
+	{
+		name: "rootfs.0",
+		bootname: "A",
+		state: "booted",
+		bootStatus: "good",
+		version: null,
+		lastSyncedAt: null,
+		primary: true,
+	},
+	{
+		name: "rootfs.1",
+		bootname: "B",
+		state: "inactive",
+		bootStatus: "bad",
+		version: null,
+		lastSyncedAt: null,
+		primary: false,
+	},
+];
 
 function admissionDeadline() {
 	const armed = deferred<void>();
@@ -69,24 +93,15 @@ test.each(["resolve", "reject"] as const)(
 			},
 			inspectOsOperation: async () => "idle",
 			proveOsWriterQuiescent: async () => true,
-			readRootSlots: async () => [
-				{
-					name: "rootfs.0",
-					bootname: "A",
-					state: "booted",
-					bootStatus: "good",
-					version: null,
-					lastSyncedAt: null,
-				},
-				{
-					name: "rootfs.1",
-					bootname: "B",
-					state: "inactive",
-					bootStatus: "bad",
-					version: null,
-					lastSyncedAt: null,
-				},
-			],
+			observeOsWriter: async () =>
+				writerObservation({
+					operation: "idle",
+					quiescent: true,
+					slots: WRITTEN_SLOTS,
+					receipt,
+					armed: false,
+				}),
+			readRootSlots: async () => WRITTEN_SLOTS,
 			readHealthyState: async () => ({
 				boot_id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
 				slot: "A",

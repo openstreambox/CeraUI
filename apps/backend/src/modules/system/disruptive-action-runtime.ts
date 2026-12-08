@@ -44,7 +44,9 @@ export function getDisruptiveActionDecision(options?: {
 				carryingTracker.startupChecking(performance.now()),
 		}),
 		updateBusy: [
-			...getOrchestratorDisruptionBusyReasons().filter(
+			...getOrchestratorDisruptionBusyReasons({
+				bootNeutral: options?.powerAction === undefined,
+			}).filter(
 				(reason) =>
 					options?.scope !== "stale-services" ||
 					reason !== "restarting-services",

@@ -73,17 +73,40 @@ type Holder = {
 };
 let pending: Holder | undefined;
 let retiredOwners = new WeakSet<symbol>();
-let readUpdateBusy: () => readonly UpdateBusyReason[] = () => [
-	"update-recovery",
-];
+/**
+ * `bootNeutral`: the action cannot make the device boot (SSH, a stream, an
+ * add-on or modem step). Everything else, and a caller that does not say,
+ * is treated as one that can.
+ */
+export type DisruptiveBusyOptions = { readonly bootNeutral?: boolean };
+let readUpdateBusy: (
+	options?: DisruptiveBusyOptions,
+) => readonly UpdateBusyReason[] = () => ["update-recovery"];
+let refreshPowerEvidence: () => Promise<void> = () => Promise.resolve();
 
 export function setDisruptiveUpdateBusySource(
-	read?: () => readonly UpdateBusyReason[],
+	read?: (options?: DisruptiveBusyOptions) => readonly UpdateBusyReason[],
 ): void {
 	readUpdateBusy = read ?? (() => ["update-recovery"]);
 }
-export function readDisruptiveUpdateBusy(): readonly UpdateBusyReason[] {
-	return readUpdateBusy();
+export function readDisruptiveUpdateBusy(
+	options?: DisruptiveBusyOptions,
+): readonly UpdateBusyReason[] {
+	return readUpdateBusy(options);
+}
+
+/**
+ * The update owner's fresh read for a power action, taken right before the
+ * action is decided. The orchestrator uses it for a settled `unsafe` OS record:
+ * without a read from the last few seconds, power stays refused.
+ */
+export function setDisruptivePowerEvidenceSource(
+	refresh?: () => Promise<void>,
+): void {
+	refreshPowerEvidence = refresh ?? (() => Promise.resolve());
+}
+export function refreshDisruptivePowerEvidence(): Promise<void> {
+	return refreshPowerEvidence();
 }
 
 export function isDisruptiveActionPending(): boolean {

@@ -1,4 +1,5 @@
 import type { OsStageRecovery } from "@ceraui/rpc/schemas";
+import type { OsAttemptOrigin } from "../../modules/system/update-orchestrator/os-attempt-origin.ts";
 import { osChannelManifestSchema } from "../../modules/system/update-orchestrator/os-manifest.ts";
 import { osStageCandidateKey } from "../../modules/system/update-orchestrator/os-stage-retry.ts";
 import type { RootSlotStatus } from "../../modules/system/update-orchestrator/slot-status.ts";
@@ -47,6 +48,7 @@ export const R6_SLOTS: readonly RootSlotStatus[] = [
 		bootStatus: "good",
 		version: null,
 		lastSyncedAt: null,
+		primary: true,
 	},
 	{
 		name: "rootfs.1",
@@ -55,6 +57,7 @@ export const R6_SLOTS: readonly RootSlotStatus[] = [
 		bootStatus: "bad",
 		version: null,
 		lastSyncedAt: null,
+		primary: false,
 	},
 ];
 
@@ -64,6 +67,12 @@ export type Evidence = {
 	slots: readonly RootSlotStatus[];
 	receipt: boolean;
 	armed: boolean;
+	/** RAUC's boot primary; by default the one slot marked `primary`, else none. */
+	bootPrimary?: string | null;
+	/** Whether this boot passed its health check; `true` by default. */
+	bootedHealthy?: boolean;
+	/** What the attempt recorded before RAUC could write; none by default. */
+	origin?: OsAttemptOrigin | null | "unreadable";
 };
 
 export const PROOF: Evidence = {

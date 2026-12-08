@@ -366,6 +366,19 @@ describe("labels", () => {
 		expect(actionRefusalKey("stream_active")).toBe(
 			"settings.updates.refusal.streamActive",
 		);
+		// A legacy Update press's refusals say what the Packages band says.
+		expect(actionRefusalKey("updates_disabled")).toBe(
+			"general.updateReasonDisabled",
+		);
+		expect(actionRefusalKey("streaming")).toBe(
+			"general.updateReasonClientTraffic",
+		);
+		expect(actionRefusalKey("already_updating")).toBe(
+			"general.updateReasonAlreadyUpdating",
+		);
+		expect(actionRefusalKey("check_unavailable")).toBe(
+			"general.updateReasonCheckUnavailable",
+		);
 		expect(actionRefusalKey("something_new")).toBe(
 			"settings.updates.refusal.generic",
 		);

@@ -48,6 +48,7 @@ import { hasCapability } from "../../modules/system/board-capabilities.ts";
 import { DisruptiveActionRefusedError } from "../../modules/system/disruptive-action-error.ts";
 import {
 	plannedPowerFailureMessage,
+	refreshDisruptivePowerEvidence,
 	resetDisruptiveActionReservationForTest,
 } from "../../modules/system/disruptive-action-reservation.ts";
 import {
@@ -234,7 +235,7 @@ export function resetPowerCommandRunner(): void {
 // unrecognised board and would make a real device silently skip poweroff.
 export const poweroffProcedure = authedProcedure
 	.output(powerResponseSchema)
-	.handler(() => {
+	.handler(async () => {
 		if (isDevelopment()) {
 			logger.info("dev: skipping spawn", {
 				module: "system.power",
@@ -244,12 +245,13 @@ export const poweroffProcedure = authedProcedure
 			simulateDevReboot(); // close authed sockets → frontend reconnect banner
 			return { success: true };
 		}
+		await refreshDisruptivePowerEvidence();
 		return submitPowerCommand("poweroff", powerCommandRunner);
 	});
 
 export const rebootProcedure = authedProcedure
 	.output(powerResponseSchema)
-	.handler(() => {
+	.handler(async () => {
 		if (isDevelopment()) {
 			logger.info("dev: skipping spawn", {
 				module: "system.power",
@@ -259,6 +261,7 @@ export const rebootProcedure = authedProcedure
 			simulateDevReboot(); // close authed sockets → frontend reconnect banner
 			return { success: true };
 		}
+		await refreshDisruptivePowerEvidence();
 		return submitPowerCommand("reboot", powerCommandRunner);
 	});
 

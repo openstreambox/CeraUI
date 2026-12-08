@@ -911,10 +911,10 @@ encoder (no Live page, so no Stop Stream), `notifications.disruptiveActionStillC
 says to try again in a moment. Otherwise `notifications.disruptiveActionStreamUnconfirmed`
 says the box's own stream is not yet confirmed stopped and points to Stop Stream.
 These three unknown notices go to signed-in clients only, like the carrying status
-they refine. A settled unsafe OS stage record counts as update work only until
-this process has seen RAUC idle with the writer quiescent for that record; after
-that, reboot, power-off and SSH are admitted while the record stays unsafe, and
-stream starts were never refused for it
+they refine. A settled unsafe OS stage record counts as update work only for
+power actions, and only until a read right before the action shows RAUC quiet,
+the booted slot boot primary and nothing armed; SSH and stream starts are never
+refused for it
 ([dropped download](UPDATE-RECOVERY.md#unproven-os-record-after-a-dropped-download-partial-fixture-proven-board-re-drill-owed)). The choice is made after the decision and never changes it;
 admission reads only `getStreamLiveness()`. A remote confirm is the owner's intent, not
 idle evidence, so the gate is read on receipt and again at confirm. A remote

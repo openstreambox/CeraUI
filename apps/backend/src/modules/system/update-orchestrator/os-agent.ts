@@ -13,6 +13,7 @@ import { loadUpdateSettings } from "../update-settings.ts";
 import { selectUpdateTransport } from "../update-transport/executor.ts";
 import { updatePinController } from "../update-transport/pin.ts";
 import { clearUpdateNotice } from "./notifications.ts";
+import { writeOsAttemptOrigin } from "./os-attempt-origin.ts";
 import { OsAgentError, readBoardIdentity, readBootId } from "./os-identity.ts";
 import {
 	clearInstalledImageOverlay,
@@ -573,6 +574,7 @@ export async function stageOsBundle(
 					channel: verified.channel,
 				}),
 			revalidate: () => revalidatePinnedStage(verified),
+			recordOrigin: writeOsAttemptOrigin,
 			progress: onProgress,
 			readProgress: async () => {
 				try {

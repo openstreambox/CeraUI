@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import type { OsWriterObservation } from "../modules/system/update-orchestrator/os-stage-startup.ts";
 import {
 	loadOrchestratorState,
 	saveOrchestratorState,
@@ -10,6 +11,7 @@ import {
 	startUpdateOrchestrator,
 } from "../modules/system/update-orchestrator/runtime.ts";
 import { initialOrchestratorState } from "../modules/system/update-orchestrator/types.ts";
+import { writerObservation } from "./helpers/os-recovery-resume-harness.ts";
 import {
 	GOOD_SLOTS,
 	identifiedState,
@@ -61,16 +63,43 @@ for (const writer of [
 							},
 						}
 					: original;
+		// The layout RAUC leaves once it began writing: the other slot bad and
+		// the booted slot still RAUC's next boot.
+		const slots = GOOD_SLOTS.map((slot) =>
+			slot.state === "inactive"
+				? { ...slot, bootStatus: "bad" as const, primary: false }
+				: { ...slot, primary: true },
+		);
+		const observe = (quiet: boolean): OsWriterObservation =>
+			quiet
+				? writerObservation({
+						operation: "idle",
+						quiescent: true,
+						slots,
+						receipt: false,
+						armed: false,
+					})
+				: { kind: "live" };
 		const f = runtimeFixture({
 			readOsUnlaunchedWitness: () => null,
-			readRootSlots: async () =>
-				GOOD_SLOTS.map((slot) =>
-					slot.state === "inactive" ? { ...slot, bootStatus: "bad" } : slot,
-				),
+			readRootSlots: async () => slots,
+			readOsAttemptOrigin: () => ({
+				schema: 1,
+				attemptId: original.osStageRecovery?.attemptId ?? "",
+				bootId: "before-the-attempt",
+				bootedSlot: "rootfs.1",
+				targetSlot: "rootfs.0",
+			}),
 			proveOsWriterQuiescent: () => {
 				if (!gated) return Promise.resolve(writer !== "confirmation");
 				entered.resolve();
 				return evidence.promise;
+			},
+			// Unsafe-record confirmation reads the writer through the observer.
+			observeOsWriter: () => {
+				if (!gated) return Promise.resolve(observe(writer !== "confirmation"));
+				entered.resolve();
+				return evidence.promise.then(observe);
 			},
 		});
 		fixtures.push(f);

@@ -157,11 +157,13 @@ retained and activation refused. Invalid present recovery metadata preserves the
 original file and a terminal startup outcome, never first-boot idle. Unsafe
 confirmation runs at startup, on paced `failed` ticks and on a check press. It
 requires a settled attempt, matching failure reason, one of the two typed unsafe
-OS outcomes and positive proof, including a slot layout that shows the other
-copy unwritten (`osStageUnsafeRecordBlocker`); rejection retains the unresolved
-notice and a check press answers `os_recovery_unproven`. The record refuses
-reboot, power-off and SSH only until this process has seen RAUC idle with the
-writer quiescent; see
+OS outcomes and positive proof: the booted slot is boot primary and the one the
+attempt recorded at launch (`os-attempt-origin.json`), and the other copy is
+`bad` (cannot boot) or `good` without the candidate version
+(`osStageUnsafeRecordBlocker`). Rejection retains the unresolved notice and a
+check press answers `os_recovery_unproven`. The record never refuses SSH or
+Start Stream; it refuses reboot and power-off unless a read right before the
+action shows RAUC quiet, the booted slot primary and nothing armed; see
 [dropped download](../UPDATE-RECOVERY.md#unproven-os-record-after-a-dropped-download-partial-fixture-proven-board-re-drill-owed).
 RAUC's bootloader-selected `boot_primary` is retained separately from slot state:
 unknown, ambiguous, target-selected or changed activation identity refuses admission,

@@ -362,7 +362,7 @@
 	"settings.updates.packages.systemFirst": "Instala primero la actualización del sistema. Trae sus propios paquetes, y lo que sea más nuevo se ofrece después.",
 	"settings.updates.packages.checkOnly": "Buscar solo paquetes",
 	"settings.updates.system.checkAll": "Buscar sistema y paquetes",
-	"settings.updates.refusal.osRecoveryUnproven": "El dispositivo todavía no puede comprobar que la actualización del sistema interrumpida dejó sin cambios la otra copia del sistema, así que las actualizaciones del sistema siguen en pausa. Puedes seguir transmitiendo. Reinicia el dispositivo y vuelve a buscar. Si este mensaje sigue apareciendo, contacta a soporte e incluye el registro del sistema.",
+	"settings.updates.refusal.osRecoveryUnproven": "Se interrumpió una actualización del sistema y el dispositivo todavía no puede comprobar qué dejó en la otra copia del sistema, así que las actualizaciones del sistema siguen en pausa. Puedes seguir transmitiendo. Vuelve a buscar más tarde. Si este mensaje sigue apareciendo, contacta a soporte e incluye el registro del sistema.",
 	"settings.updates.automation.packagesCheck": "Buscar actualizaciones de paquetes automáticamente",
 	"settings.updates.automation.packagesNeutral": "Actualizaciones automáticas de paquetes",
 	"settings.updates.automation.packagesManualHint": "En este dispositivo, las actualizaciones de paquetes se instalan manualmente.",

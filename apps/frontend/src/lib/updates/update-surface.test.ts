@@ -541,6 +541,32 @@ describe("a refused check is said on the page, not only in the dialog", () => {
 		);
 	});
 
+	it("a refused package update says the same reason as the Packages band", async () => {
+		// Given a legacy device whose package updater cannot start, when
+		// Update is pressed.
+		const surface = createUpdateSurface();
+		const opening = surface.load();
+		answer("system.getUpdateCapabilities", { mode: "legacy", features: [] });
+		answer("system.getUpdateSettings", SETTINGS);
+		answer("system.getUpdateDetails", OFFERED);
+		await opening;
+		const pressed = surface.installPackages();
+		await settle();
+		answer("system.startUpdate", {
+			success: false,
+			error: "check_unavailable",
+		});
+		await settle();
+		answer("system.getUpdateDetails", OFFERED);
+		await pressed;
+
+		// Then the toast carries the band's sentence, not the generic one.
+		expect(toast.warning).toHaveBeenCalledWith(
+			en.settings.updates.refusal.title,
+			{ description: en.general.updateReasonCheckUnavailable },
+		);
+	});
+
 	it("shows no toast for an accepted check", async () => {
 		await check({ success: true });
 

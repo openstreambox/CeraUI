@@ -259,7 +259,13 @@ function spawnOp(argv: string[], plannedPower = false): NonRevertibleOp {
 async function defaultAdmitDisruptiveAction(
 	type: SelfFencingType,
 ): Promise<{ ok: true } | { ok: false; refusal: string }> {
-	const gate = await import("../system/disruptive-action-runtime.ts");
+	const [gate, reservation] = await Promise.all([
+		import("../system/disruptive-action-runtime.ts"),
+		import("../system/disruptive-action-reservation.ts"),
+	]);
+	// Power evidence is read per action, right before the gate decides.
+	if (type === "system.reboot" || type === "device.factoryReset")
+		await reservation.refreshDisruptivePowerEvidence();
 	return gate.admitRemoteDisruptiveAction(type);
 }
 

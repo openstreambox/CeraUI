@@ -3,6 +3,7 @@ import {
 	isDisruptiveActionPending,
 	isPositiveDisruptiveFailure,
 	readDisruptiveUpdateBusy,
+	refreshDisruptivePowerEvidence,
 	reservePowerAction,
 } from "./disruptive-action-reservation.ts";
 import {
@@ -56,6 +57,7 @@ export function requestCompletionReboot(run: () => void | Promise<void>): void {
 	};
 	if (submit()) return;
 	cancelDeferred = retryDisruptiveEvidence(async () => {
+		await refreshDisruptivePowerEvidence();
 		if (!submit()) return false;
 		cancelDeferred = undefined;
 		return true;
