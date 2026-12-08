@@ -33,6 +33,8 @@ import {
 	saveConfig,
 	setConfigFilePath,
 } from "../modules/config.ts";
+import * as bootList from "../modules/device-logs/boots.ts";
+import { collectBundleData } from "../modules/device-logs/bundle-data.ts";
 import { modemIdentityTagForId } from "../modules/modems/mode-choice-identity.ts";
 import {
 	modeChoiceKeyId,
@@ -99,6 +101,7 @@ import {
 	EQUIPMENT,
 	listModem,
 	loseDeviceKey,
+	loseModem,
 	replaceDeviceKey,
 	restoreDeviceKey,
 	unlistModems,
@@ -408,6 +411,45 @@ describe("use for bonding: off stays with a modem without a usable serial", () =
 		}
 	});
 
+	test("the same when the modem list has lost one of the two and its link is still up: the one listed now does not read the other's entry", async () => {
+		const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+		const info = spyOn(logger, "info").mockImplementation(() => logger);
+		try {
+			await boot([socket(upperSocket, 9), socket(lowerSocket, 10)]);
+			await modemsListed([[0, UPPER, EQUIPMENT.a]]);
+			setOff(UPPER);
+			expect(stored()).toHaveLength(2);
+
+			// ModemManager loses the upper modem; its link stays and keeps its name.
+			loseModem(0);
+			expect(isBondOptedOut(UPPER)).toBe(true);
+
+			// The lower modem is listed, with the identity the upper one has.
+			await modemsListed([[1, LOWER, EQUIPMENT.a]]);
+			expect(peekBondKeys(UPPER)?.deviceLinkId).toBeUndefined();
+			expect(peekBondKeys(LOWER)?.deviceLinkId).toBeUndefined();
+			expect([isBondOptedOut(UPPER), isBondOptedOut(LOWER)]).toEqual([
+				true,
+				false,
+			]);
+			// And nothing is filed for the lower one through the key they share.
+			setOff(LOWER);
+			setOn(LOWER);
+			expect(isBondOptedOut(UPPER)).toBe(true);
+
+			expect(
+				warn.mock.calls.filter(
+					([message]) =>
+						message ===
+						"Two modems report the same identity; their settings follow the USB port",
+				),
+			).toHaveLength(1);
+		} finally {
+			warn.mockRestore();
+			info.mockRestore();
+		}
+	});
+
 	test("without a usable device key nothing filed for a modem is read, written, cleared or carried", async () => {
 		await boot([socket(upperSocket, 9)]);
 		await modemsListed([[0, UPPER, EQUIPMENT.a]]);
@@ -670,6 +712,45 @@ describe("use for bonding: off stays with a modem without a usable serial", () =
 			]);
 		});
 
+		test("no key is made while the settings file could not be written: its keys are still there for the next try, which clears them first", async () => {
+			await settingsFiled();
+			deleteDeviceKey();
+			await nextBoot();
+			const inSettingsFile = () =>
+				Object.keys(
+					(
+						JSON.parse(readFileSync(configPath, "utf8")) as {
+							bond_opt_out?: Record<string, true>;
+						}
+					).bond_opt_out ?? {},
+				).filter((key) => key.includes("@")).length;
+			const atWrite: number[] = [];
+			setModeChoiceKeyWriter((fd, key) => {
+				atWrite.push(inSettingsFile());
+				return writeSync(fd, key);
+			});
+			// The settings file cannot be replaced.
+			chmodSync(dirname(configPath), 0o500);
+			try {
+				await start();
+				await bothListed();
+				await bothListed();
+				expect(existsSync(deviceKeyFile())).toBe(false);
+				expect(inSettingsFile()).toBe(1);
+			} finally {
+				chmodSync(dirname(configPath), 0o700);
+			}
+
+			// It can be written again: the next read of the modem list clears it,
+			// and a modem listed after that gets its key.
+			await bothListed();
+			expect(inSettingsFile()).toBe(0);
+			await bothListed();
+			expect(existsSync(deviceKeyFile())).toBe(true);
+			expect(atWrite).toEqual([0]);
+			expect(isBondOptedOut(UPPER)).toBe(true);
+		});
+
 		/** The upper modem's "off" loses its port entry to the lower modem. */
 		async function upperOffWithoutPortEntry(): Promise<void> {
 			await boot([socket(upperSocket, 9), socket(lowerSocket, 10)]);
@@ -828,6 +909,7 @@ describe("use for bonding: off stays with a modem without a usable serial", () =
 		/** Both settings filed for the upper modem, in every key form. */
 		async function everyKeyFormStored(): Promise<{
 			key: string;
+			keyId: string;
 			secrets: string[];
 		}> {
 			await boot([socket(upperSocket, 9), socket(lowerSocket, 10)]);
@@ -991,6 +1073,38 @@ describe("use for bonding: off stays with a modem without a usable serial", () =
 			expect(onDisk).toContain(`${key}.${keyId}@`);
 			for (const secret of secrets.slice(0, 3))
 				expect(onDisk).not.toContain(secret);
+		});
+
+		test("what a support bundle is made of: its settings, its state record and the stored events", async () => {
+			// A log export is log lines only, and the test above searches every
+			// line. A bundle adds the parts below to them.
+			const { secrets } = await everyKeyFormStored();
+			const boots = spyOn(bootList, "listBoots").mockResolvedValue([]);
+			try {
+				const data = await collectBundleData();
+				// The parts by name, so that an emptied bundle does not pass.
+				expect(Object.keys(data).sort()).toEqual(
+					[
+						"bootRecords",
+						"boots",
+						"events",
+						"exportedBy",
+						"journalBoots",
+						"secrets",
+						"settings",
+						"state",
+					].sort(),
+				);
+				expect(data.state?.modems.length).toBeGreaterThan(0);
+				expect(data.state?.interfaces.length).toBeGreaterThan(0);
+				expect(data.events.length).toBeGreaterThan(0);
+				const bundle = JSON.stringify(data);
+				for (const secret of secrets) expect(bundle).not.toContain(secret);
+				// Neither store is among the settings a bundle carries.
+				expect(JSON.stringify(data.settings)).not.toContain("lnk_");
+			} finally {
+				boots.mockRestore();
+			}
 		});
 	});
 });

@@ -29,6 +29,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 import { logger } from "../helpers/logger.ts";
+import * as runner from "../helpers/run.ts";
+import { RunTimeoutError } from "../helpers/run.ts";
 import { getms } from "../helpers/time.ts";
 import { AUTOSTART_RETRY_DELAY } from "../helpers/timing-constants.ts";
 import {
@@ -38,6 +40,16 @@ import {
 	setConfigFilePath,
 } from "../modules/config.ts";
 import * as events from "../modules/events/emit.ts";
+import { mmcliBinary } from "../modules/modems/mmcli.ts";
+import { rememberModemIdentity } from "../modules/modems/mode-choice-identity.ts";
+import { loadModeChoiceKey } from "../modules/modems/mode-choice-key.ts";
+import { forgetModemStatusReads } from "../modules/modems/modem-registration.ts";
+import {
+	modemListReadStarts,
+	modemUnitTagForIfname,
+	nameModemLinks,
+	RETIREMENTS_KEPT,
+} from "../modules/modems/modem-unit-key.ts";
 import {
 	carryPortSettingsToModems,
 	discoverModems,
@@ -46,6 +58,7 @@ import {
 	stopModemUpdateLoop,
 	whenModemUpdatesSettled,
 } from "../modules/modems/modem-update-loop.ts";
+import { getModem, setModem } from "../modules/modems/modems-state.ts";
 import { resetPhysicalIdentityRegistry } from "../modules/modems/physical-identity.ts";
 import { resolveModemPhysicalIdentity } from "../modules/modems/physical-identity-source.ts";
 import {
@@ -53,6 +66,7 @@ import {
 	setPersistentBondOptOut,
 } from "../modules/network/bond-preference.ts";
 import {
+	isHeldForModemListing,
 	MODEM_LIST_REREAD_MS,
 	MODEM_LISTING_HOLD_MS,
 	modemLinksWait,
@@ -62,6 +76,7 @@ import {
 	whileModemLinksWait,
 } from "../modules/network/modem-listing-hold.ts";
 import {
+	noteNetdevWitness,
 	resetNetdevLifetimesForTest,
 	retireNetdev,
 } from "../modules/network/netdev-lifetime.ts";
@@ -108,6 +123,7 @@ import {
 	constructedTwins,
 } from "./helpers/constructed-usb-twins.ts";
 import {
+	deleteDeviceKey,
 	dropDeviceKey,
 	EQUIPMENT,
 	listModem,
@@ -235,6 +251,12 @@ describe("a modem's link waits for the modem list when it could be one that is s
 	const setOff = (ifname: string) => {
 		setPersistentBondOptOut(ifname, true);
 		resetSessionBondOptOutForTest();
+	};
+
+	const rowOf = (id: number) => {
+		const modem = getModem(id);
+		if (modem === undefined) throw new Error("no such row");
+		return modem;
 	};
 
 	/** Two modems, the one in the upper socket switched off, then a new boot. */
@@ -375,6 +397,81 @@ describe("a modem's link waits for the modem list when it could be one that is s
 		expect(modemLinksWait()).toBe(false);
 	});
 
+	const idleLoop = (reads: { count: number }) => {
+		setModemPresenceDepsForTest({
+			listModems: async () => {
+				reads.count += 1;
+				return [];
+			},
+			registerModem: async () => {},
+			refreshStatus: async () => {},
+			refreshIdPaths: async () => {},
+		});
+		return initModemUpdateLoop({
+			monitor: { on() {}, off() {}, start() {}, stop() {} },
+			autoDiscover: false,
+			autoUnlock: false,
+			startPoll: false,
+		});
+	};
+
+	test("stopping the modem loop ends no wait and cancels none: the link is still released at its own bound, with its line, and joins the bond", async () => {
+		await upperModemSwitchedOff();
+		await idleLoop({ count: 0 });
+		jest.useFakeTimers();
+		const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+		try {
+			await boot([socket(lowerSocket, 12)]);
+			expect(bonded()).toEqual([WIRED]);
+
+			stopModemUpdateLoop();
+			// Not let in at once: it may be the modem that is switched off.
+			expect(modemLinksWait()).toBe(true);
+			expect(bonded()).toEqual([WIRED]);
+			jest.advanceTimersByTime(MODEM_LISTING_HOLD_MS - 1);
+			expect(bonded()).toEqual([WIRED]);
+
+			// And not kept out for good: nobody reads the list any more.
+			jest.advanceTimersByTime(1);
+			expect(bonded()).toEqual([WIRED, LOWER].sort());
+			expect(
+				warn.mock.calls.filter(([message]) => message === BOUND_LINE),
+			).toHaveLength(1);
+		} finally {
+			warn.mockRestore();
+			jest.useRealTimers();
+			await whenModemUpdatesSettled();
+			setModemPresenceDepsForTest(null);
+		}
+	});
+
+	test("a modem loop that is stopped while it starts sets nothing up: a link that waits afterwards asks nobody for the modem list", async () => {
+		await upperModemSwitchedOff();
+		const reads = { count: 0 };
+		try {
+			// The start is still clearing what another device key left.
+			const starting = idleLoop(reads);
+			stopModemUpdateLoop();
+			await starting;
+
+			await boot([socket(upperSocket, 11), socket(lowerSocket, 12)]);
+			expect(modemLinksWait()).toBe(true);
+			await new Promise((resolve) => setTimeout(resolve, 5));
+			await whenModemUpdatesSettled();
+			expect(reads.count).toBe(0);
+
+			// A start after that one sets itself up, once.
+			await idleLoop(reads);
+			await new Promise((resolve) => setTimeout(resolve, 5));
+			await whenModemUpdatesSettled();
+			expect(reads.count).toBe(1);
+		} finally {
+			stopModemUpdateLoop();
+			await whenModemUpdatesSettled();
+			setModemPresenceDepsForTest(null);
+		}
+	});
+
 	test("at the bound the wait ends with one log line per link, and the link is used as it was before this wait existed", async () => {
 		await upperModemSwitchedOff();
 		jest.useFakeTimers();
@@ -456,6 +553,77 @@ describe("a modem's link waits for the modem list when it could be one that is s
 		loseModem(0, 1);
 		expect(bonded()).toEqual([WIRED, LOWER].sort());
 		expect(modemLinksWait()).toBe(false);
+	});
+
+	test("a modem that is pulled and plugged in again while its link waits is a new link: nothing answered for the device that went away lets it in, and it waits to its own bound", async () => {
+		await upperModemSwitchedOff();
+		const devices = [socket(upperSocket, 11), socket(lowerSocket, 12)];
+		jest.useFakeTimers();
+		const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+		try {
+			await boot(devices);
+			expect(bonded()).toEqual([WIRED]);
+			jest.advanceTimersByTime(MODEM_LISTING_HOLD_MS - 1000);
+			// Pulled: the interface is still in the table while its device goes.
+			retireNetdev(UPPER, true, true);
+			expect(bonded()).toEqual([WIRED]);
+			// The lower link's bound passes.
+			jest.advanceTimersByTime(1000);
+			expect(bonded()).toEqual([WIRED, LOWER].sort());
+
+			// Plugged in again: its bound runs from here, no earlier and no later.
+			await refreshUsbNetMarkers(
+				devices.map((device) => device.ifname),
+				constructedTwinDeps(devices),
+			);
+			attach([UPPER, LOWER, WIRED]);
+			expect(bonded()).toEqual([WIRED, LOWER].sort());
+			jest.advanceTimersByTime(MODEM_LISTING_HOLD_MS - 1000);
+			expect(bonded()).toEqual([WIRED, LOWER].sort());
+			jest.advanceTimersByTime(1000);
+			expect(bonded()).toEqual([WIRED, UPPER, LOWER].sort());
+			expect(modemLinksWait()).toBe(false);
+		} finally {
+			warn.mockRestore();
+			jest.useRealTimers();
+		}
+	});
+
+	test("a wait is for a network device, not for an interface name: one that began before the device was known starts again for the device, asked about or not", () => {
+		jest.useFakeTimers();
+		const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+		const info = spyOn(logger, "info").mockImplementation(() => logger);
+		const asked = "made-up-asked";
+		const quiet = "made-up-quiet";
+		const waits = (ifname: string) => isHeldForModemListing(ifname, () => true);
+		try {
+			expect([waits(asked), waits(quiet)]).toEqual([true, true]);
+			jest.advanceTimersByTime(MODEM_LISTING_HOLD_MS - 1000);
+			noteNetdevWitness(asked, { ifindex: 41, present: true });
+			noteNetdevWitness(quiet, { ifindex: 42, present: true });
+			// Asked about again now: its bound runs from here.
+			expect(waits(asked)).toBe(true);
+
+			// The bound of the waits that began without a device lets none in.
+			jest.advanceTimersByTime(1000);
+			expect(warn).not.toHaveBeenCalled();
+			expect(waits(quiet)).toBe(true);
+
+			jest.advanceTimersByTime(MODEM_LISTING_HOLD_MS - 2000);
+			expect(waits(asked)).toBe(true);
+			jest.advanceTimersByTime(1000);
+			expect(waits(asked)).toBe(false);
+			expect(waits(quiet)).toBe(true);
+			jest.advanceTimersByTime(1000);
+			expect(waits(quiet)).toBe(false);
+			expect(warn).toHaveBeenCalledTimes(2);
+		} finally {
+			warn.mockRestore();
+			info.mockRestore();
+			resetModemListingHolds();
+			retireNetdev(asked);
+			retireNetdev(quiet);
+		}
 	});
 
 	describe("a link keeps the name the modem list gave it while its network device exists", () => {
@@ -608,6 +776,297 @@ describe("a modem's link waits for the modem list when it could be one that is s
 				await whenModemUpdatesSettled();
 				setModemPresenceDepsForTest(null);
 			}
+		});
+	});
+
+	describe("only a read that answered for a modem names its link", () => {
+		/** What a status read of each modem answers; one not in here gets none. */
+		function modemManagerAnswers(answers: ReadonlyMap<number, string>) {
+			return spyOn(runner, "run").mockImplementation(((
+				cmd: string,
+				args: ReadonlyArray<string> = [],
+			) => {
+				const flag = args.indexOf("-m");
+				if (cmd !== mmcliBinary || flag < 0) return Promise.resolve("");
+				const answer = answers.get(Number(args[flag + 1]));
+				return answer === undefined
+					? Promise.reject(new RunTimeoutError(`${cmd} -K -m`, "", ""))
+					: Promise.resolve(answer);
+			}) as typeof runner.run);
+		}
+
+		const answer = (id: number, ifname: string, equipmentId?: string) =>
+			[
+				`modem.dbus-path : /org/freedesktop/ModemManager1/Modem/${id}`,
+				"modem.generic.model : Made-up",
+				...(equipmentId === undefined
+					? []
+					: [`modem.generic.equipment-identifier : ${equipmentId}`]),
+				"modem.generic.state : connected",
+				"modem.generic.ports.length : 1",
+				`modem.generic.ports.value[1] : ${ifname} (net)`,
+				"modem.3gpp.registration-state : home",
+			].join("\n");
+
+		/** A row as a read of that modem leaves it, without naming any link. */
+		function row(id: number, ifname: string, equipmentId?: string): void {
+			setModem(id, {
+				ifname,
+				name: "Modem",
+				sim_network: "",
+				network_type: { supported: {}, active: null },
+			});
+			rememberModemIdentity(id, equipmentId);
+		}
+
+		/** The modem loop with its own status reads; `listed` is ModemManager's list. */
+		async function loop(
+			listed: () => number[],
+			register: (id: number) => void = () => {},
+		): Promise<void> {
+			setModemPresenceDepsForTest({
+				listModems: async () => listed(),
+				registerModem: async (id) => register(id as number),
+				refreshIdPaths: async () => {},
+			});
+			await initModemUpdateLoop({
+				monitor: { on() {}, off() {}, start() {}, stop() {} },
+				autoDiscover: false,
+				autoUnlock: false,
+				startPoll: false,
+			});
+		}
+
+		let quiet: Array<{ mockRestore(): void }> = [];
+
+		beforeEach(() => {
+			quiet = [spyOn(logger, "error").mockImplementation(() => logger)];
+		});
+
+		afterEach(async () => {
+			stopModemUpdateLoop();
+			await whenModemUpdatesSettled();
+			setModemPresenceDepsForTest(null);
+			for (const spy of quiet) spy.mockRestore();
+			for (const id of [0, 1, 4, 5, 8, 9]) forgetModemStatusReads(id);
+		});
+
+		test("a row whose modem did not answer says what an earlier read saw: it does not name the device that has its interface name now", async () => {
+			await upperModemSwitchedOff();
+			await boot([socket(upperSocket, 11), socket(lowerSocket, 12)]);
+			await modemsListed([
+				[4, UPPER, EQUIPMENT.a],
+				[5, LOWER, EQUIPMENT.b],
+			]);
+			// Both modems restart and come back in each other's place. ModemManager
+			// still lists them, and neither answers a status read.
+			retireNetdev(UPPER, true, true);
+			retireNetdev(LOWER, true, true);
+			await refreshUsbNetMarkers(
+				[UPPER, LOWER],
+				constructedTwinDeps([socket(upperSocket, 11), socket(lowerSocket, 12)]),
+			);
+			attach([UPPER, LOWER, WIRED]);
+			quiet.push(modemManagerAnswers(new Map()));
+			await loop(() => [4, 5]);
+
+			// A read that began after the old devices went: only its rows are old.
+			await discoverModems();
+			expect(bonded()).toEqual([WIRED]);
+			expect(modemLinksWait()).toBe(true);
+
+			// Once they answer, the rows are this read's, and the modem that is
+			// switched off is the one in the lower socket now.
+			quiet.push(
+				modemManagerAnswers(
+					new Map([
+						[4, answer(4, LOWER, EQUIPMENT.a)],
+						[5, answer(5, UPPER, EQUIPMENT.b)],
+					]),
+				),
+			);
+			setModem(4, { ...rowOf(4), ifname: LOWER });
+			setModem(5, { ...rowOf(5), ifname: UPPER });
+			await discoverModems();
+			expect(bonded()).toEqual([WIRED, UPPER].sort());
+			expect(modemLinksWait()).toBe(false);
+		});
+
+		test("a modem that is listed before its own key can be made goes on waiting, and is not used when the next read shows it is the one switched off", async () => {
+			await upperModemSwitchedOff();
+			await boot([socket(upperSocket, 11)]);
+			expect(bonded()).toEqual([WIRED]);
+
+			// It registers at a moment the device key cannot be read: the read
+			// had its equipment identifier, and no tag could be made of it.
+			quiet.push(spyOn(logger, "warn").mockImplementation(() => logger));
+			loseDeviceKey();
+			row(4, UPPER, EQUIPMENT.a);
+			restoreDeviceKey();
+			nameModemLinks(modemListReadStarts());
+			await carryPortSettingsToModems();
+			noteModemListRead();
+			expect(bonded()).toEqual([WIRED]);
+			expect(modemLinksWait()).toBe(true);
+
+			// The next read of the modem gives it its tag.
+			quiet.push(
+				modemManagerAnswers(new Map([[4, answer(4, UPPER, EQUIPMENT.a)]])),
+			);
+			await loop(() => [4]);
+			await discoverModems();
+			expect(modemLinksWait()).toBe(false);
+			expect(bonded()).toEqual([WIRED]);
+			expect(netIfBuildMsg()[UPPER]?.enabled).toBe(false);
+		});
+
+		test("a modem with a row that says nothing about who it is, and never does, is used at the bound, like one that is never listed", async () => {
+			await upperModemSwitchedOff();
+			jest.useFakeTimers();
+			const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+			quiet.push(warn);
+			await boot([socket(lowerSocket, 12)]);
+			await modemsListed([[5, LOWER, undefined]]);
+			expect(bonded()).toEqual([WIRED]);
+
+			jest.advanceTimersByTime(MODEM_LISTING_HOLD_MS - 1);
+			expect(bonded()).toEqual([WIRED]);
+			jest.advanceTimersByTime(1);
+			expect(bonded()).toEqual([WIRED, LOWER].sort());
+			expect(
+				warn.mock.calls.filter(([message]) => message === BOUND_LINE),
+			).toHaveLength(1);
+		});
+
+		test.each([
+			["as the status read gives it", ""],
+			["ModemManager's own sign for none", "--"],
+		])(
+			"a modem that ModemManager says has no equipment identifier (%s) does not wait for one: its port decides at once",
+			async (_how, reported) => {
+				await upperModemSwitchedOff();
+				await boot([socket(lowerSocket, 12)]);
+				expect(bonded()).toEqual([WIRED]);
+				expect(modemLinksWait()).toBe(true);
+
+				await modemsListed([[5, LOWER, reported]]);
+				expect(modemLinksWait()).toBe(false);
+				expect(bonded()).toEqual([WIRED, LOWER].sort());
+			},
+		);
+
+		test("a modem that registered while the device had no key gets its own key with the next read that answers, without registering again", async () => {
+			await boot([socket(upperSocket, 9), socket(lowerSocket, 10)]);
+			// The key file is gone, and the loop has not started yet: nothing may
+			// make a new one.
+			deleteDeviceKey();
+			await loop(() => [0]);
+			stopModemUpdateLoop();
+			await whenModemUpdatesSettled();
+			loseDeviceKey();
+			row(0, UPPER, EQUIPMENT.a);
+			expect(nameModemLinks(modemListReadStarts())).toBe(false);
+			expect(modemUnitTagForIfname(UPPER)).toBeUndefined();
+
+			// The key can be made now. The row is there already, so the loop
+			// refreshes it and does not register the modem a second time.
+			restoreDeviceKey();
+			let registered = 0;
+			quiet.push(
+				modemManagerAnswers(new Map([[0, answer(0, UPPER, EQUIPMENT.a)]])),
+			);
+			await loop(
+				() => [0],
+				() => {
+					registered += 1;
+				},
+			);
+			await discoverModems();
+			expect(registered).toBe(0);
+			expect(loadModeChoiceKey()).toBeDefined();
+			expect(modemUnitTagForIfname(UPPER)).toBeDefined();
+			setOff(UPPER);
+			expect(
+				Object.keys(getConfig().bond_opt_out ?? {}).filter((key) =>
+					key.includes("@"),
+				),
+			).toHaveLength(1);
+		});
+
+		test("a link whose name changes has the bond published again, although no wait ended", async () => {
+			await upperModemSwitchedOff();
+			await boot([socket(upperSocket, 11), socket(lowerSocket, 12)]);
+			await modemsListed([
+				[4, UPPER, EQUIPMENT.a],
+				[5, LOWER, EQUIPMENT.b],
+			]);
+			expect(modemLinksWait()).toBe(false);
+			quiet.push(
+				spyOn(logger, "warn").mockImplementation(() => logger),
+				modemManagerAnswers(
+					new Map([
+						[4, answer(4, UPPER, EQUIPMENT.a)],
+						[6, answer(6, LOWER, EQUIPMENT.a)],
+					]),
+				),
+			);
+			let published = 0;
+			const stop = onNetworkInterfacesChange(() => {
+				published += 1;
+			});
+			try {
+				// The modem in the lower socket comes back as another object, and
+				// reports the identity the upper one has.
+				await loop(
+					() => [4, 6],
+					(id) => row(id, LOWER, EQUIPMENT.a),
+				);
+				await discoverModems();
+				expect(published).toBe(1);
+				expect(modemUnitTagForIfname(UPPER)).toBeUndefined();
+				expect(modemUnitTagForIfname(LOWER)).toBeUndefined();
+
+				// A read that changes no name publishes nothing.
+				await discoverModems();
+				expect(published).toBe(1);
+			} finally {
+				stop();
+			}
+		});
+
+		test("the record of devices that went away is bounded: a read that began before what it still holds names nothing, and the next read does", async () => {
+			await upperModemSwitchedOff();
+			await boot([socket(upperSocket, 11), socket(lowerSocket, 12)]);
+			await modemsListed([
+				[4, UPPER, EQUIPMENT.a],
+				[5, LOWER, EQUIPMENT.b],
+			]);
+			const began = modemListReadStarts();
+			retireNetdev(UPPER, true, true);
+			retireNetdev(LOWER, true, true);
+			await refreshUsbNetMarkers(
+				[UPPER, LOWER],
+				constructedTwinDeps([socket(upperSocket, 11), socket(lowerSocket, 12)]),
+			);
+			attach([UPPER, LOWER, WIRED]);
+			// More names lose their device than the record keeps: the two above
+			// are no longer in it.
+			for (let n = 0; n < RETIREMENTS_KEPT; n += 1)
+				retireNetdev(`made-up${n}`, true, true);
+
+			// The rows are as the read that began before all of that left them.
+			expect(nameModemLinks(began)).toBe(false);
+			expect(modemUnitTagForIfname(UPPER)).toBeUndefined();
+			expect(modemUnitTagForIfname(LOWER)).toBeUndefined();
+			expect(bonded()).toEqual([WIRED]);
+			expect(modemLinksWait()).toBe(true);
+
+			loseModem(4, 5);
+			await modemsListed([
+				[8, LOWER, EQUIPMENT.a],
+				[9, UPPER, EQUIPMENT.b],
+			]);
+			expect(bonded()).toEqual([WIRED, UPPER].sort());
 		});
 	});
 
@@ -969,6 +1428,74 @@ describe("a modem's link waits for the modem list when it could be one that is s
 			expect(bonded()).toEqual([WIRED, LOWER].sort());
 		});
 
+		test("each of its five checks waits no longer than the bound from that check's start: with links that begin to wait one after another it gives up 79 s after its own start, and not before", async () => {
+			await upperModemSwitchedOff();
+			jest.useFakeTimers();
+			const failed = spyOn(events, "emitEvent").mockImplementation(() => {});
+			const quiet = [
+				spyOn(logger, "error").mockImplementation(() => logger),
+				spyOn(logger, "warn").mockImplementation(() => logger),
+			];
+			const sockets = new Map<string, Device>([
+				[UPPER, socket(upperSocket, 11)],
+				[LOWER, socket(lowerSocket, 12)],
+			]);
+			const up = new Set<string>();
+			/** A modem is pulled and plugged in again: a new link, a new wait. */
+			const replug = async (ifname: string): Promise<void> => {
+				if (up.has(ifname)) retireNetdev(ifname, true, true);
+				up.add(ifname);
+				await refreshUsbNetMarkers(
+					[...up],
+					constructedTwinDeps(
+						[...up].map((name) => sockets.get(name) as Device),
+					),
+				);
+				attach([...up]);
+			};
+			const WORST_CASE_S = 79;
+			expect(WORST_CASE_S * 1000).toBe(
+				AUTOSTART_MAX_LINK_ATTEMPTS * MODEM_LISTING_HOLD_MS +
+					(AUTOSTART_MAX_LINK_ATTEMPTS - 1) * AUTOSTART_RETRY_DELAY,
+			);
+			const starts: string[][] = [];
+			const gaveUp = () =>
+				failed.mock.calls.filter(
+					([event]) => event === "stream_autostart_failed",
+				);
+			try {
+				await boot([], false);
+				await replug(UPPER);
+				await atBoot(starts, async () => {
+					// Its later checks run by themselves, each from its own timer.
+					const firstCheck = autoStartStream(1);
+					// Its own start: the first check's bound runs from here.
+					for (let turn = 0; turn < 50; turn += 1) await Promise.resolve();
+					// Each link waits 14 s and is pulled before its own bound, so at
+					// every one of the Start's checks a link waits and none can be
+					// used.
+					for (let second = 1; second <= WORST_CASE_S; second += 1) {
+						expect([second, gaveUp()]).toEqual([second, []]);
+						jest.advanceTimersByTime(1000);
+						for (let turn = 0; turn < 50; turn += 1) await Promise.resolve();
+						if (second % 14 === 10) await replug(LOWER);
+						if (second % 14 === 0) await replug(UPPER);
+						for (let turn = 0; turn < 50; turn += 1) await Promise.resolve();
+						// A link that waits is in no bond, at any second of this.
+						expect([second, bonded()]).toEqual([second, []]);
+					}
+					await firstCheck;
+				});
+				expect(gaveUp()).toEqual([
+					["stream_autostart_failed", { reason: "network_links_unavailable" }],
+				]);
+				expect(starts).toEqual([]);
+			} finally {
+				failed.mockRestore();
+				for (const spy of quiet) spy.mockRestore();
+			}
+		});
+
 		test("a Start pressed while the Start at boot waits: the Start at boot does not start a second time", async () => {
 			await upperModemSwitchedOff();
 			await boot([socket(upperSocket, 11), socket(lowerSocket, 12)], false);
@@ -1063,6 +1590,24 @@ describe("a modem's link waits for the modem list when it could be one that is s
 			await modemsListed([[5, LOWER, EQUIPMENT.b]]);
 			await started;
 			expect(written).toEqual([[LOWER]]);
+			expect(modemLinksWait()).toBe(true);
+		});
+
+		test("it goes ahead as soon as another link comes up, and does not wait behind the modems", async () => {
+			await upperModemSwitchedOff();
+			jest.useFakeTimers();
+			await boot([socket(upperSocket, 11), socket(lowerSocket, 12)], false);
+			const written: string[][] = [];
+
+			const started = launch(written);
+			jest.advanceTimersByTime(2_000);
+			for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+			expect(written).toEqual([]);
+
+			// Ethernet is plugged in; no modem has been named, and no wait ended.
+			attach([UPPER, LOWER, WIRED]);
+			await started;
+			expect(written).toEqual([[WIRED]]);
 			expect(modemLinksWait()).toBe(true);
 		});
 
