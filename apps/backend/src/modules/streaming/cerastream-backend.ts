@@ -140,6 +140,7 @@ import {
 	effectiveAudioInputs,
 	launchAudioPlan,
 } from "./audio-inputs.ts";
+import { cameraFeedReadPipeline } from "./camera-feed-read.ts";
 import {
 	beginCapabilitiesEpoch,
 	getCurrentCapabilities,
@@ -185,6 +186,7 @@ import {
 	type LaunchTransaction,
 } from "./launch-transaction.ts";
 import { touchOtaStreamMarker } from "./ota-streaming-marker.ts";
+import { sourceStartResolution } from "./pipelines.ts";
 import { asRawRequestClient } from "./raw-request.ts";
 import {
 	classifyStartFailure,
@@ -296,6 +298,18 @@ export interface CerastreamBackendDeps {
 	// assembly omits `audio.device` and the engine routes embedded audio.
 	// Injected so the assembly stays unit-testable without global state.
 	isEmbeddedAudioActive: (pipelineId: string | undefined) => boolean;
+	/**
+	 * Network camera inputs: the engine pipeline that reads the operator's
+	 * source, and the size a network source is encoded at. Absent means the
+	 * source id goes to the engine as it is, with no size of its own.
+	 */
+	cameraFeed?: {
+		readPipeline: <T extends string | undefined>(pipelineId: T) => T | "srt";
+		startResolution: (
+			pipelineId: string | undefined,
+			chosen: string | undefined,
+		) => string | undefined;
+	};
 	scheduleTimeout: (
 		callback: () => void,
 		delayMs: number,
@@ -679,7 +693,8 @@ export function defaultOnEngineUnreachable(site: string): Promise<void> {
 		});
 }
 
-function defaultCerastreamBackendDeps(
+/** The collaborators the running box wires the adapter to. */
+export function defaultCerastreamBackendDeps(
 	onSessionConnectionLost: CerastreamBackendDeps["onSessionConnectionLost"],
 ): CerastreamBackendDeps {
 	return {
@@ -695,6 +710,11 @@ function defaultCerastreamBackendDeps(
 		logger: defaultLogger,
 		getActiveInput: () => deviceRegistry.getActiveInput(),
 		isEmbeddedAudioActive: isEmbeddedAudioPipeline,
+		cameraFeed: {
+			readPipeline: (pipelineId) => cameraFeedReadPipeline(pipelineId),
+			startResolution: (pipelineId, chosen) =>
+				sourceStartResolution(pipelineId, chosen),
+		},
 		scheduleTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
 		cancelTimeout: (timer) => clearTimeout(timer),
 		onSessionConnectionLost,
@@ -1831,9 +1851,13 @@ export class CerastreamBackend implements StreamingBackend {
 	}
 
 	async changeConfig(
-		params: ChangeConfigParams,
+		requested: ChangeConfigParams,
 		clearComposition = false,
 	): Promise<ChangeConfigResult> {
+		const params =
+			requested.pipeline === undefined
+				? requested
+				: this.toEngineSource(requested, requested.pipeline);
 		// Preserve composition-only raw dispatch; nullable capture selectors need client validation.
 		if (
 			!clearComposition ||
@@ -2381,6 +2405,12 @@ export class CerastreamBackend implements StreamingBackend {
 		audio?: StartParams["audio"];
 	} {
 		const inputId = config.selected_video_input ?? this.deps.getActiveInput();
+		const resolution = this.startResolution(
+			pipelineId,
+			config.resolution === undefined
+				? undefined
+				: toEngineResolution(config.resolution),
+		);
 		const audio = deferAudio
 			? undefined
 			: this.encodeStartAudio(config, pipelineId, audioOff);
@@ -2392,9 +2422,7 @@ export class CerastreamBackend implements StreamingBackend {
 			...(config.video_passthrough !== undefined
 				? { video_passthrough: config.video_passthrough }
 				: {}),
-			...(config.resolution !== undefined
-				? { resolution: toEngineResolution(config.resolution) }
-				: {}),
+			...(resolution !== undefined ? { resolution } : {}),
 			...(config.framerate !== undefined
 				? { framerate: config.framerate }
 				: {}),
@@ -2474,7 +2502,7 @@ export class CerastreamBackend implements StreamingBackend {
 		if (opts.streamid) srt.streamid = opts.streamid;
 
 		return startParamsWithAudioModeSchema.parse({
-			pipeline: config.pipeline ?? opts.pipeline,
+			pipeline: this.enginePipeline(config.pipeline ?? opts.pipeline),
 			...(engineAdvertises("failover-rate-policy") &&
 			config.failover_rate_policy !== undefined
 				? { failover_rate_policy: config.failover_rate_policy }
@@ -2494,9 +2522,40 @@ export class CerastreamBackend implements StreamingBackend {
 		});
 	}
 
+	/** The operator's source as the engine reads it (see `camera-feed-read.ts`). */
+	private enginePipeline<T extends string | undefined>(
+		pipelineId: T,
+	): T | "srt" {
+		return this.deps.cameraFeed?.readPipeline(pipelineId) ?? pipelineId;
+	}
+
+	/** The size to name for a source: the operator's, or a network source's own. */
+	private startResolution(
+		pipelineId: string | undefined,
+		chosen: string | undefined,
+	): string | undefined {
+		return this.deps.cameraFeed === undefined
+			? chosen
+			: this.deps.cameraFeed.startResolution(pipelineId, chosen);
+	}
+
+	/** A change of source, named the way a start names it: its read and its size. */
+	private toEngineSource(
+		requested: ChangeConfigParams,
+		pipelineId: string,
+	): ChangeConfigParams {
+		const { resolution: chosen, ...rest } = requested;
+		const resolution = this.startResolution(pipelineId, chosen);
+		return {
+			...rest,
+			pipeline: this.enginePipeline(pipelineId),
+			...(resolution !== undefined ? { resolution } : {}),
+		};
+	}
+
 	private toEngineConfig(config: RuntimeConfig): PartialCerastreamConfig {
 		return {
-			pipeline: config.pipeline ?? "default",
+			pipeline: this.enginePipeline(config.pipeline) ?? "default",
 			srt: {
 				host: config.srtla_addr ?? "127.0.0.1",
 				port: config.srtla_port ?? SRTLA_LISTEN_PORT,
