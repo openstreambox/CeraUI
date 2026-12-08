@@ -409,15 +409,19 @@ describe("the replay fence — every start waits for the mode", () => {
 			pipeline: "hdmi",
 			resolution: "1080p",
 			composition: layout,
+			asrc: "Old microphone",
 		});
-		pinLaunchedAudio({ ...getConfig() } as Parameters<
-			typeof pinLaunchedAudio
-		>[0]);
+		pinLaunchedAudio({
+			...getConfig(),
+			audio_physical_ids: { "Old microphone": "old-identity" },
+		} as Parameters<typeof pinLaunchedAudio>[0]);
 		expect(captureArmedStreamConfig("saved").composition).toEqual(layout);
 		// 720p is saved and the layout removed. The next Start pins its capture and
 		// then cannot reach the engine, so it never pins its request.
 		getConfig().resolution = "720p";
+		getConfig().asrc = "No audio";
 		delete getConfig().composition;
+		delete getConfig().framerate;
 		setStartStreamDepsForTest({
 			getStreamingBackend: () => ({
 				setBitrate: () => undefined,
@@ -433,12 +437,16 @@ describe("the replay fence — every start waits for the mode", () => {
 
 		try {
 			await expect(runStart()).rejects.toThrow("engine unreachable");
+			getConfig().framerate = 60;
 
 			// What a rearm of a connection restart's window records: this attempt's
 			// capture, and no layout of the stream before beside it.
 			const rearmed = captureArmedStreamConfig("saved");
 			expect(rearmed.resolution).toBe("720p");
 			expect(rearmed.composition).toBeUndefined();
+			expect(rearmed).not.toHaveProperty("framerate");
+			expect(rearmed.asrc).toBe("No audio");
+			expect(rearmed.audio_physical_ids).toBeUndefined();
 		} finally {
 			pinLaunchedAudio(undefined);
 		}
