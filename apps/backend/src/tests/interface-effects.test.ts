@@ -520,7 +520,7 @@ function gateway(name: string, site: GatewaySite) {
 		throw new Error(`unhandled synthetic ip command ${cmd}`);
 	};
 	const deps: GatewayElectionDeps = {
-		isRealDevice: async () => true,
+		canRouteClients: async () => true,
 		resolve: async () => ({ addrs: ["203.0.113.20"], fromCache: true }),
 		validateDns: () => undefined,
 		checkConnectivity: async () => false,
@@ -530,7 +530,7 @@ function gateway(name: string, site: GatewaySite) {
 			if (site === "default interface") await at.hold();
 			return undefined;
 		},
-		installRoute: (ifname, family, current) =>
+		installRoute: (ifname, family, _admit, current) =>
 			setDefaultRoute(ifname, { runner, family, current }),
 		probes: {
 			async probeRepository() {
