@@ -7,20 +7,27 @@ import { describe, expect, test } from "bun:test";
 
 import {
 	isModemPointerKey,
+	isPortEntryKey,
 	modemPointerKey,
 	modemsWithOwnSetting,
+	pointerDeviceKeyId,
+	pointerOwner,
 	pointersAtNothing,
 	type SettingKeyStep,
 	type StoredSettingKeys,
 	settingHome,
+	settingsHeld,
 	stepsToCarry,
 	stepsToClear,
 	stepsToFile,
 } from "../modules/modems/modem-setting-keys.ts";
 
-const A = "lnk_aaaaaaaaaaaaaaaa";
-const B = "lnk_bbbbbbbbbbbbbbbb";
-const C = "lnk_cccccccccccccccc";
+/** The id of the device key the modems below are named under. */
+const KEY = "0123abcd";
+const MODEM_A = "lnk_aaaaaaaaaaaaaaaa";
+const A = `${MODEM_A}.${KEY}`;
+const B = `lnk_bbbbbbbbbbbbbbbb.${KEY}`;
+const C = `lnk_cccccccccccccccc.${KEY}`;
 const P1 = "lnk_1111111111111111";
 const P2 = "lnk_2222222222222222";
 
@@ -45,6 +52,51 @@ function after(stored: string[], steps: SettingKeyStep[]): string[] {
 }
 
 describe("the keys a modem's setting is stored under", () => {
+	test("only a key that starts with a modem's key and a device key's id is a pointer; anything else with a separator in it is neither a pointer nor a port entry", () => {
+		expect(pointerOwner(MODEM_A, KEY)).toBe(A);
+		expect(isModemPointerKey(`${A}@${P1}`)).toBe(true);
+		expect(isModemPointerKey(`${A}@`)).toBe(true);
+		expect(isPortEntryKey(P1)).toBe(true);
+		expect(isModemPointerKey(P1)).toBe(false);
+		for (const key of [
+			`not-a-key@${P1}`,
+			`@${P1}`,
+			"@",
+			`${A.toUpperCase()}@${P1}`,
+			`${A}0@`,
+			`${A.slice(0, -1)}@${P1}`,
+			// A modem's key without the id of its device key, or with one that
+			// is not in the id's form.
+			`${MODEM_A}@${P1}`,
+			`${MODEM_A}.@${P1}`,
+			`${MODEM_A}.${KEY.toUpperCase()}@`,
+			`${MODEM_A}0.${KEY}@${P1}`,
+			`.${KEY}@${P1}`,
+		]) {
+			expect(isModemPointerKey(key)).toBe(false);
+			expect(pointerDeviceKeyId(key)).toBeUndefined();
+			expect(isPortEntryKey(key)).toBe(false);
+		}
+	});
+
+	test("a pointer says which device key it was made under; a modem is named only with both its key and that id", () => {
+		expect(pointerDeviceKeyId(`${A}@${P1}`)).toBe(KEY);
+		expect(pointerDeviceKeyId(`${MODEM_A}.ffff0000@`)).toBe("ffff0000");
+		expect(pointerDeviceKeyId(P1)).toBeUndefined();
+		expect(pointerOwner(MODEM_A, undefined)).toBeUndefined();
+		expect(pointerOwner(undefined, KEY)).toBeUndefined();
+	});
+
+	test("pointers that go are counted by what they held: one at a stored port entry, one by itself, and nothing for one that points at nothing", () => {
+		expect(
+			settingsHeld(new Set([P1]), [`${A}@${P1}`, `${B}@`, `${C}@${P2}`]),
+		).toEqual({ settings: 2, withoutPortEntry: 1 });
+		expect(settingsHeld(new Set(), [])).toEqual({
+			settings: 0,
+			withoutPortEntry: 0,
+		});
+	});
+
 	test("a known modem's setting is the port entry and a pointer at it", () => {
 		const stored = after([], stepsToFile(keys(), { port: P1, device: A }));
 		expect(stored).toEqual([P1, `${A}@${P1}`].sort());
@@ -156,6 +208,7 @@ describe("the keys a modem's setting is stored under", () => {
 						: [],
 		);
 		expect(written.length).toBeGreaterThan(3);
-		for (const key of written) expect(key).toMatch(/^lnk_[0-9a-f]{16}(@.*)?$/);
+		for (const key of written)
+			expect(key).toMatch(/^lnk_[0-9a-f]{16}(\.[0-9a-f]{8}@.*)?$/);
 	});
 });

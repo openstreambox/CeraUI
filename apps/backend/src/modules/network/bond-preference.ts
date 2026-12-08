@@ -1,19 +1,26 @@
 import { getConfig, saveConfig } from "../config.ts";
-import { loadModeChoiceKey } from "../modems/mode-choice-key.ts";
+import { modeChoiceKeyId } from "../modems/mode-choice-key.ts";
 import {
 	isModemPointerKey,
+	isPortEntryKey,
 	type ModemSettingKeys,
 	modemsWithOwnSetting,
+	pointerDeviceKeyId,
+	pointerOwner,
 	pointersAtNothing,
 	type SettingKeyStep,
 	type StoredSettingKeys,
 	settingHome,
+	settingsHeld,
 	stepsToCarry,
 	stepsToClear,
 	stepsToFile,
 } from "../modems/modem-setting-keys.ts";
 import { isModemLinkNamed, namedModemLinks } from "../modems/modem-unit-key.ts";
-import type { PhysicalBondKeys } from "../modems/physical-identity.ts";
+import {
+	isMintedLinkId,
+	type PhysicalBondKeys,
+} from "../modems/physical-identity.ts";
 import { modemDeviceLinkId } from "../modems/physical-identity-source.ts";
 import {
 	peekBondKeys,
@@ -49,16 +56,38 @@ export function bondPhysicalId(ifname: string): string | undefined {
 type ExactOptOut = NonNullable<ReturnType<typeof getConfig>["bond_opt_out"]>;
 
 function settingKeys(identity: PhysicalBondKeys): ModemSettingKeys {
-	return { port: identity.linkId, device: identity.deviceLinkId };
+	return {
+		port: identity.linkId,
+		device: pointerOwner(identity.deviceLinkId, modeChoiceKeyId()),
+	};
 }
 
-function storedKeys(stored: ExactOptOut | undefined): StoredSettingKeys {
+/**
+ * What is stored, as the key planner sees it. `pointers` holds the pointers
+ * of every device key; `storedKeys` keeps those of the key in use.
+ */
+function everyStoredKey(stored: ExactOptOut | undefined): StoredSettingKeys {
 	const keys = Object.keys(stored ?? {}).filter(
 		(key) => stored?.[key] === true,
 	);
+	// A pointer names a port entry by its link id, or nothing. A key with a
+	// separator that is not such a pointer is neither kind and takes no part.
 	return {
-		ports: new Set(keys.filter((key) => !isModemPointerKey(key))),
-		pointers: keys.filter(isModemPointerKey),
+		ports: new Set(keys.filter(isPortEntryKey)),
+		pointers: keys.filter((key) => {
+			const port = key.slice(key.indexOf("@") + 1);
+			return isModemPointerKey(key) && (port === "" || isMintedLinkId(port));
+		}),
+	};
+}
+
+/** Without a usable device key no pointer is read: the ports decide alone. */
+function storedKeys(stored: ExactOptOut | undefined): StoredSettingKeys {
+	const { ports, pointers } = everyStoredKey(stored);
+	const inUse = modeChoiceKeyId();
+	return {
+		ports,
+		pointers: pointers.filter((key) => pointerDeviceKeyId(key) === inUse),
 	};
 }
 
@@ -166,6 +195,29 @@ export function dropBondOptOutPointersAtNothing(): boolean {
 }
 
 /**
+ * Drop every key that files an opt-out for a modem by itself under another
+ * device key than `inUse`; all of them when no key is in use. No modem can be
+ * matched to them again. Their port entries stay and decide alone. Returns how
+ * many settings they held, and how many of those had no port entry.
+ */
+export function dropBondOptOutPointers(
+	inUse?: string,
+): ReturnType<typeof settingsHeld> {
+	const stored = getConfig().bond_opt_out;
+	const { ports, pointers } = everyStoredKey(stored);
+	const others = pointers.filter((key) => pointerDeviceKeyId(key) !== inUse);
+	if (others.length > 0) {
+		saveOptOut(
+			applied(
+				stored,
+				others.map((key) => ({ do: "drop-pointer", key })),
+			),
+		);
+	}
+	return settingsHeld(ports, others);
+}
+
+/**
  * Could this interface belong to a modem that is switched off under its own
  * key, while nothing can say so yet?
  *
@@ -179,10 +231,15 @@ export function dropBondOptOutPointersAtNothing(): boolean {
 export function mayBeOptedOutModemNotYetListed(ifname: string): boolean {
 	if (isModemLinkNamed(ifname)) return false;
 	if (peekBondKeys(ifname)?.anchor !== "id-path") return false;
-	if (loadModeChoiceKey() === undefined) return false;
+	const inUse = modeChoiceKeyId();
+	if (inUse === undefined) return false;
 	const filed = modemsWithOwnSetting(storedKeys(getConfig().bond_opt_out));
 	if (filed.length === 0) return false;
-	const listed = new Set(namedModemLinks().map(modemDeviceLinkId));
+	const listed = new Set(
+		namedModemLinks().map((link) =>
+			pointerOwner(modemDeviceLinkId(link), inUse),
+		),
+	);
 	return filed.some((device) => !listed.has(device));
 }
 

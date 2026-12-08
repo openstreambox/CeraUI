@@ -320,6 +320,8 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 		"Package updates refused: the image apt source needs the all-packages update path",
 	],
 	["Package updates withheld: the system image ships these packages itself"],
+	["Per-modem settings could not be kept and fall back to their ports"],
+	["Per-modem settings of another device key were not cleared"],
 	[
 		"Persisted update settings rejected; update checks stop until the file is fixed",
 	],

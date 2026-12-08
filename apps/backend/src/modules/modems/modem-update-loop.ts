@@ -56,6 +56,7 @@ import { getDbusModemCache } from "../cellular/dbus-modem-cache.ts";
 import { getUdevProvisionalCache } from "../cellular/udev-provisional-cache.ts";
 import {
 	carryBondOptOutToModem,
+	dropBondOptOutPointers,
 	dropBondOptOutPointersAtNothing,
 } from "../network/bond-preference.ts";
 import {
@@ -88,7 +89,12 @@ import {
 import { resetGsmConnections } from "./gsm-connections.ts";
 import type { ModemId } from "./mmcli.ts";
 import { forgetModemIdentity } from "./mode-choice-identity.ts";
-import { loadModeChoiceKey } from "./mode-choice-key.ts";
+import {
+	loadModeChoiceKey,
+	modeChoiceKeyId,
+	modeChoiceKeyIsMissing,
+	setModeChoiceKeyCreationGate,
+} from "./mode-choice-key.ts";
 import { recordModeEvaluations } from "./mode-choice-runtime.ts";
 import {
 	armModemReadyActivation,
@@ -130,6 +136,7 @@ import {
 } from "./state/modems-state-cache.ts";
 import {
 	carryUsagePolicyToModem,
+	dropUsagePolicyPointers,
 	dropUsagePolicyPointersAtNothing,
 	refreshUsagePolicies,
 } from "./usage-policy.ts";
@@ -226,6 +233,65 @@ function findModemIdByIfname(ifname: string): ModemId | undefined {
 // Event-driven drivers
 // ─────────────────────────────────────────────────────────────────────────────
 
+let clearedOtherKeys = false;
+let heldByOtherKeys = { settings: 0, withoutPortEntry: 0 };
+
+/**
+ * Settings filed for a modem by itself are filed under a tag made with this
+ * device's key, and each carries that key's id. Under another key none of
+ * them can be matched to a modem again, so at a start they are dropped, in
+ * both stores, and their port entries decide alone again:
+ *
+ * - With a usable key: those made under any other key.
+ * - Where no key exists: all of them, because a new key is about to be made.
+ *   Only then may it be created (`setModeChoiceKeyCreationGate`): a stop
+ *   between the two steps leaves no such settings and no key, and the next
+ *   start goes on from there.
+ * - With a key file that cannot be used: nothing.
+ *
+ * One log line with counts, and only when something held a setting.
+ */
+export async function dropPerModemSettingsOfAnotherKey(): Promise<void> {
+	if (clearedOtherKeys) return;
+	const missing = modeChoiceKeyIsMissing();
+	const inUse = missing ? undefined : modeChoiceKeyId();
+	if (!missing && inUse === undefined) return;
+	try {
+		// Counted over every attempt of this start: one store can be cleared a
+		// while before the other.
+		const count = (held: typeof heldByOtherKeys): void => {
+			heldByOtherKeys = {
+				settings: heldByOtherKeys.settings + held.settings,
+				withoutPortEntry:
+					heldByOtherKeys.withoutPortEntry + held.withoutPortEntry,
+			};
+		};
+		count(dropBondOptOutPointers(inUse));
+		const policies = await dropUsagePolicyPointers(inUse);
+		if (policies === undefined) return;
+		count(policies);
+		const { settings, withoutPortEntry } = heldByOtherKeys;
+		if (settings > 0) {
+			logger.warn(
+				"Per-modem settings could not be kept and fall back to their ports",
+				{
+					module: "modems",
+					settings,
+					// Of those, the ones that have no port entry: they are gone.
+					...(withoutPortEntry > 0
+						? { without_port_entry: withoutPortEntry }
+						: {}),
+				},
+			);
+		}
+		clearedOtherKeys = true;
+	} catch (error) {
+		logger.warn("Per-modem settings of another device key were not cleared", {
+			error,
+		});
+	}
+}
+
 /**
  * Settings filed under a modem's USB port before the modem was known by itself
  * get the modem's own key, once (`modem-setting-keys.ts`). Run after every
@@ -236,6 +302,9 @@ function findModemIdByIfname(ifname: string): ModemId | undefined {
  * nothing filed for one is read, written or dropped.
  */
 export async function carryPortSettingsToModems(): Promise<void> {
+	// A start that could not clear what another key left tries again here.
+	// Work still queued when the loop was stopped does not: its start is over.
+	if (initialized) await dropPerModemSettingsOfAnotherKey();
 	if (loadModeChoiceKey() === undefined) return;
 	try {
 		dropBondOptOutPointersAtNothing();
@@ -633,6 +702,10 @@ export async function initModemUpdateLoop(
 
 	const { autoDiscover = true, autoUnlock = true, startPoll = true } = options;
 
+	// Before any modem registers: registering is what creates a missing key.
+	setModeChoiceKeyCreationGate(() => clearedOtherKeys);
+	await dropPerModemSettingsOfAnotherKey();
+
 	// `resetGsmConnections()` is wired EXCLUSIVELY through the T11 hook. It fires
 	// on modem add/remove (triggered from the diff below) and on config change
 	// (modems.ts) — never on a status poll.
@@ -779,6 +852,9 @@ export async function initModemUpdateLoop(
 /** Tear down the loop: clear the poll timer, unsubscribe, and stop the monitor. */
 export function stopModemUpdateLoop(): void {
 	setModemListReader(undefined);
+	setModeChoiceKeyCreationGate(undefined);
+	clearedOtherKeys = false;
+	heldByOtherKeys = { settings: 0, withoutPortEntry: 0 };
 	if (statusPollTimer !== null) {
 		clearInterval(statusPollTimer);
 		statusPollTimer = null;

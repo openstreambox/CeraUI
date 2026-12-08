@@ -30,15 +30,21 @@
   | -------------------- | --------------------------------- | --------------------------------- | -------------------------------- |
   | port entry           | when a setting is filed for the   | when the setting is cleared for   | reads, writes and clears it; it  |
   | `<port>`             | modem on that port                | the modem it is filed for, or for | is the only form it knows        |
-  |                      |                                   | an unknown modem on that port     |                                  |
-  | pointer              | beside the port entry when the    | with its port entry; when its     | keeps it and ignores it; when it |
-  | `<modem>@<port>`     | modem is known; once for a port   | modem's setting is filed on       | clears the port entry, the       |
-  |                      | entry without one, by the first   | another port or cleared; when it  | pointer points at nothing and    |
-  |                      | known modem seen there that has   | points at nothing and the modem   | does not count                   |
-  |                      | no setting of its own             | list is read                      |                                  |
+  |                      |                                   | an unknown modem on that port;    |                                  |
+  |                      |                                   | when its modem's setting is filed |                                  |
+  |                      |                                   | on another port (it moves there)  |                                  |
+  | pointer              | beside the port entry when the    | when its modem's setting is       | keeps it and ignores it; when it |
+  | `<modem>@<port>`     | modem is known; once for a port   | cleared or filed on another port; | clears the port entry, the       |
+  |                      | entry without one, by the first   | when it points at nothing, at a   | pointer points at nothing and    |
+  |                      | known modem seen there that has   | read of the modem list in a boot  | does not count                   |
+  |                      | no setting of its own             | with a device key; at a start     |                                  |
+  |                      |                                   | under another device key          |                                  |
   | pointer by itself    | from a pointer, when the port     | when its modem's setting is filed | keeps it and ignores it          |
-  | `<modem>@`           | entry it points at is taken or    | or cleared                        |                                  |
-  |                      | cleared for another known modem   |                                   |                                  |
+  | `<modem>@`           | entry it points at is taken or    | or cleared; at a start under      |                                  |
+  |                      | cleared for another known modem   | another device key                |                                  |
+
+  `<modem>` is the modem's key, a dot, and the id of the device key it was made
+  under: `lnk_` and 16 hex digits, ".", 8 hex digits.
 
   A POINTER ONLY POINTS. It counts while its port entry exists, and the value is
   the port entry's. A release that knows only port entries so keeps the last
@@ -51,24 +57,70 @@
   filing or clearing for it touches the port entry and nothing else, exactly as
   a release without these keys does.
 
+  A POINTER THAT POINTS AT NOTHING IS DROPPED LATE. Clearing a port entry for
+  an unknown modem leaves a pointer at it in place: that is what a release
+  without these keys does, what a boot without a device key does, and what
+  this release does in the seconds before the modem list is read. Such a
+  pointer does not count. It is dropped at the next read of the modem list in
+  a boot with a device key. Until then, a setting filed again on that same
+  port key gives the pointer its entry back, and the modem it names then has
+  that setting too, wherever it comes up later.
+
+  A POINTER COUNTS UNDER THE DEVICE KEY IT WAS MADE WITH, AND UNDER NO OTHER.
+  A modem's key is made with this device's key (`modem-unit-key.ts`), so under
+  another device key no modem can be matched to a stored pointer again. Left in
+  place, such a pointer would hold its port entry for a modem nothing can name.
+  So every pointer carries the id of its device key, and only pointers with the
+  id of the key in use are read. The others take no part, and they are dropped
+  at the next start with a usable key, wherever the other key came from: one
+  made after the key file was lost, by this release or by one without these
+  keys, or a key file that was replaced. Their port entries stay and decide
+  alone again. A pointer by itself has no port entry to fall back to, so that
+  setting ends with its key.
+
+  Where this release makes the new key itself, it drops every pointer in every
+  store first and creates the key afterwards
+  (`dropPerModemSettingsOfAnotherKey` in `modem-update-loop.ts`): a stop
+  between the two steps leaves neither. In a boot without a usable key nothing
+  is dropped.
+
   This module is pure. It knows keys, not what is stored under them, and plans
   a change as steps for the caller's store.
 */
 
+import { isMintedLinkId } from "./physical-identity.ts";
+
 const SEPARATOR = "@";
+const KEY_ID_SEPARATOR = ".";
+const KEY_ID_RE = /^[0-9a-f]{8}$/;
 
 /** The keys one modem's setting is looked up under. */
 export interface ModemSettingKeys {
 	readonly port: string;
-	/** Absent for a modem that is not known by itself (yet). */
+	/**
+	 * The modem as its pointers name it ({@link pointerOwner}). Absent for a
+	 * modem that is not known by itself (yet).
+	 */
 	readonly device?: string | undefined;
+}
+
+/**
+ * The modem as its pointers name it: its own key and the id of the device key
+ * that key was made under. `undefined` when either is missing.
+ */
+export function pointerOwner(
+	modemKey: string | undefined,
+	deviceKeyId: string | undefined,
+): string | undefined {
+	if (modemKey === undefined || deviceKeyId === undefined) return undefined;
+	return `${modemKey}${KEY_ID_SEPARATOR}${deviceKeyId}`;
 }
 
 /** What a store holds, as far as keys go. */
 export interface StoredSettingKeys {
 	/** The port entries that exist. */
 	readonly ports: ReadonlySet<string>;
-	/** Every stored pointer key, whatever it points at. */
+	/** Every stored pointer made under the device key in use, whatever it points at. */
 	readonly pointers: readonly string[];
 }
 
@@ -86,9 +138,33 @@ export function modemPointerKey(device: string, port = ""): string {
 	return `${device}${SEPARATOR}${port}`;
 }
 
-/** Whether a stored key is a pointer, of any modem. */
+/**
+ * Whether a stored key is a pointer, of any modem and any device key.
+ *
+ * Only a key that starts with a modem's name in its exact form counts: the
+ * form of every link id, a dot, and a device key's id. Anything else with a
+ * separator in it was not written here: it is no pointer and no port entry,
+ * and it is left as it is.
+ */
 export function isModemPointerKey(key: string): boolean {
-	return key.indexOf(SEPARATOR) > 0;
+	return pointerDeviceKeyId(key) !== undefined;
+}
+
+/** The id of the device key a pointer was made under; `undefined` for any other key. */
+export function pointerDeviceKeyId(key: string): string | undefined {
+	const at = key.indexOf(SEPARATOR);
+	if (at < 0) return undefined;
+	const owner = key.slice(0, at);
+	const dot = owner.indexOf(KEY_ID_SEPARATOR);
+	const id = owner.slice(dot + 1);
+	return dot > 0 && isMintedLinkId(owner.slice(0, dot)) && KEY_ID_RE.test(id)
+		? id
+		: undefined;
+}
+
+/** Whether a stored key could be a port entry: it has no separator in it. */
+export function isPortEntryKey(key: string): boolean {
+	return !key.includes(SEPARATOR);
 }
 
 function split(pointer: string): { device: string; port: string } {
@@ -118,6 +194,22 @@ export function pointersAtNothing(stored: StoredSettingKeys): string[] {
 		const { port } = split(pointer);
 		return port !== "" && !stored.ports.has(port);
 	});
+}
+
+/**
+ * How many of these pointers hold a setting, and how many of those have no
+ * port entry the setting could fall back to when the pointer goes.
+ */
+export function settingsHeld(
+	ports: ReadonlySet<string>,
+	pointers: readonly string[],
+): { settings: number; withoutPortEntry: number } {
+	const held = pointers.map(split).map(({ port }) => port);
+	const withoutPortEntry = held.filter((port) => port === "").length;
+	return {
+		settings: withoutPortEntry + held.filter((port) => ports.has(port)).length,
+		withoutPortEntry,
+	};
 }
 
 /**

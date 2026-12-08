@@ -10,11 +10,21 @@
  */
 
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+	writeSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { deriveModemStableKey } from "@ceraui/rpc/schemas";
 import { z } from "zod";
 
+import { configLogView } from "../helpers/config-log-view.ts";
 import { runtimeConfigSchema } from "../helpers/config-schemas.ts";
 import { logger } from "../helpers/logger.ts";
 import {
@@ -24,19 +34,55 @@ import {
 	setConfigFilePath,
 } from "../modules/config.ts";
 import { modemIdentityTagForId } from "../modules/modems/mode-choice-identity.ts";
-import { carryPortSettingsToModems } from "../modules/modems/modem-update-loop.ts";
+import {
+	modeChoiceKeyId,
+	setModeChoiceKeyWriter,
+} from "../modules/modems/mode-choice-key.ts";
+import {
+	carryPortSettingsToModems,
+	initModemUpdateLoop,
+	stopModemUpdateLoop,
+	whenModemUpdatesSettled,
+} from "../modules/modems/modem-update-loop.ts";
+import {
+	buildProjectedModemsMessage,
+	refreshModemIdPaths,
+	resetModemWireProducer,
+	setModemIdPathReader,
+} from "../modules/modems/modem-wire-producer.ts";
 import { resolveModemPhysicalIdentity } from "../modules/modems/physical-identity-source.ts";
 import {
+	readUsagePolicy,
+	refreshUsagePolicies,
+	resetUsagePolicyState,
+	writeModemUsagePolicy,
+} from "../modules/modems/usage-policy.ts";
+import {
 	isBondOptedOut,
+	mayBeOptedOutModemNotYetListed,
 	resetSessionBondOptOutForTest,
 	setPersistentBondOptOut,
 } from "../modules/network/bond-preference.ts";
+import { resetModemListingHolds } from "../modules/network/modem-listing-hold.ts";
 import { netIfBuildMsg } from "../modules/network/network-interfaces.ts";
 import {
 	refreshUsbNetMarkers,
 	resetUsbNetMarkers,
 } from "../modules/network/router-cellular-scan.ts";
+import {
+	resetStatusRelay,
+	setControlChannel,
+} from "../modules/remote-control/status-relay.ts";
 import { peekBondKeys } from "../modules/streaming/bond-entry.ts";
+import { buildMsg } from "../rpc/compat.ts";
+import { broadcastConfig } from "../rpc/config-broadcast.ts";
+import {
+	addClient,
+	buildMessage,
+	removeClient,
+	sendToClient,
+} from "../rpc/events.ts";
+import type { AppWebSocket } from "../rpc/types.ts";
 import {
 	attachHuaweiTwins,
 	clearBondNetworkFixture,
@@ -47,10 +93,13 @@ import {
 	constructedTwins,
 } from "./helpers/constructed-usb-twins.ts";
 import {
+	deleteDeviceKey,
+	deviceKeyFile,
 	dropDeviceKey,
 	EQUIPMENT,
 	listModem,
 	loseDeviceKey,
+	replaceDeviceKey,
 	restoreDeviceKey,
 	unlistModems,
 	useDeviceKey,
@@ -97,6 +146,7 @@ describe("use for bonding: off stays with a modem without a usable serial", () =
 	/** A boot: nothing is left but the files, and the USB scan runs again. */
 	async function boot(devices: readonly Device[]): Promise<void> {
 		unlistModems();
+		resetModemListingHolds();
 		resetSessionBondOptOutForTest();
 		resetUsbNetMarkers();
 		clearBondNetworkFixture();
@@ -126,6 +176,8 @@ describe("use for bonding: off stays with a modem without a usable serial", () =
 	};
 	const setOn = (ifname: string) => setPersistentBondOptOut(ifname, false);
 	const stored = () => Object.keys(getConfig().bond_opt_out ?? {});
+	/** The data usage policy file, in a directory of its own beside the config. */
+	const policyPath = () => join(dirname(configPath), "usage", "policy.json");
 	const portKey = (ifname: string) => {
 		const keys = peekBondKeys(ifname);
 		if (keys === undefined) throw new Error("no keys");
@@ -142,13 +194,20 @@ describe("use for bonding: off stays with a modem without a usable serial", () =
 		writeFileSync(configPath, "{}");
 		setConfigFilePath(configPath);
 		await loadConfig();
+		process.env.CERALIVE_MODEM_USAGE_POLICY_PATH = policyPath();
+		resetUsagePolicyState();
 	});
 
 	afterEach(() => {
+		resetModemListingHolds();
 		resetBondFixture();
 		resetUsbNetMarkers();
 		dropDeviceKey();
 		setConfigFilePath("config.json");
+		resetUsagePolicyState();
+		delete process.env.CERALIVE_MODEM_USAGE_POLICY_PATH;
+		if (existsSync(dirname(policyPath())))
+			chmodSync(dirname(policyPath()), 0o700);
 		rmSync(dirname(configPath), { recursive: true, force: true });
 	});
 
@@ -423,22 +482,495 @@ describe("use for bonding: off stays with a modem without a usable serial", () =
 		expect(stored()).toHaveLength(1);
 	});
 
-	test("neither the equipment identifier nor the modem's key is logged or sent, and the stored key cannot be traced to the identifier", async () => {
+	test("a boot without a usable device key leaves the settings file as it is, also a key that points at nothing", async () => {
+		await boot([socket(upperSocket, 9)]);
+		await modemsListed([[0, UPPER, EQUIPMENT.a]]);
+		setOff(UPPER);
+		// What an older release leaves when it switches the modem on.
+		releasedToggle(UPPER, false);
+		expect(stored()).toHaveLength(1);
+		const before = readFileSync(configPath, "utf8");
+
+		await boot([socket(upperSocket, 9)]);
+		loseDeviceKey();
+		const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+		await modemsListed([[0, UPPER, EQUIPMENT.a]]);
+		warn.mockRestore();
+		expect(readFileSync(configPath, "utf8")).toBe(before);
+
+		// With the key back, the same read of the modem list drops it.
+		await boot([socket(upperSocket, 9)]);
+		await modemsListed([[0, UPPER, EQUIPMENT.a]]);
+		expect(stored()).toEqual([]);
+	});
+
+	test("a key with a separator that was not written here takes no part: nothing reads it, and no clear or cleanup removes it or what it names", async () => {
+		await boot([socket(upperSocket, 9), socket(lowerSocket, 10)]);
+		await modemsListed([
+			[0, UPPER, EQUIPMENT.a],
+			[1, LOWER, EQUIPMENT.b],
+		]);
+		setOff(LOWER);
+		const upperKey = peekBondKeys(UPPER)?.deviceLinkId;
+		getConfig().bond_opt_out = {
+			...getConfig().bond_opt_out,
+			// No modem's key in front of the separator.
+			[`not-a-key@${portKey(LOWER)}`]: true,
+			[`@${portKey(LOWER)}`]: true,
+			// A modem's key, and behind it something that is no link id.
+			[`${upperKey}@not-a-link-id`]: true,
+		};
+		saveConfig();
+		const before = stored().sort();
+
+		expect(isBondOptedOut(UPPER)).toBe(false);
+		setOff(UPPER);
+		setOn(UPPER);
+		await carryPortSettingsToModems();
+		expect(stored().sort()).toEqual(before);
+		expect(isBondOptedOut(LOWER)).toBe(true);
+	});
+
+	describe("a device that comes up with another key, or has to make a new one", () => {
+		const LINE =
+			"Per-modem settings could not be kept and fall back to their ports";
+		const PORT = "platform-made-up.usb-usb-0:1";
+		const warning = () => ({
+			legacyId: "0",
+			stableKey: PORT,
+			deviceKey: peekBondKeys(UPPER)?.deviceLinkId,
+		});
+		/** How many keys file something for a modem by itself, in both stores. */
+		const ownKeysStored = () =>
+			stored().filter((key) => key.includes("@")).length +
+			(readFileSync(policyPath(), "utf8").match(/"device:/g) ?? []).length;
+		const start = () =>
+			initModemUpdateLoop({
+				monitor: { on() {}, off() {}, start() {}, stop() {} },
+				autoDiscover: false,
+				autoUnlock: false,
+				startPoll: false,
+			});
+		const bothListed = () =>
+			modemsListed([
+				[0, UPPER, EQUIPMENT.a],
+				[1, LOWER, EQUIPMENT.b],
+			]);
+		let warn: ReturnType<typeof spyOn<typeof logger, "warn">>;
+
+		beforeEach(() => {
+			warn = spyOn(logger, "warn").mockImplementation(() => logger);
+		});
+
+		afterEach(async () => {
+			warn.mockRestore();
+			setModeChoiceKeyWriter();
+			stopModemUpdateLoop();
+			await whenModemUpdatesSettled();
+		});
+
+		/** Off and a data usage warning for the upper modem, each with a key of its own. */
+		async function settingsFiled(): Promise<void> {
+			await boot([socket(upperSocket, 9), socket(lowerSocket, 10)]);
+			await bothListed();
+			setOff(UPPER);
+			await refreshUsagePolicies();
+			await writeModemUsagePolicy(warning(), { cycleDay: 5 });
+			expect(ownKeysStored()).toBe(2);
+		}
+
+		/** The next boot, on the same ports. */
+		async function nextBoot(): Promise<void> {
+			stopModemUpdateLoop();
+			await whenModemUpdatesSettled();
+			await boot([socket(upperSocket, 9), socket(lowerSocket, 10)]);
+			resetUsagePolicyState();
+			await refreshUsagePolicies();
+		}
+
+		test("what was filed for a modem by itself is dropped in both stores before the new key is written; the port entries stay and decide", async () => {
+			await settingsFiled();
+			deleteDeviceKey();
+			await nextBoot();
+			const storedAtWrite: number[] = [];
+			setModeChoiceKeyWriter((fd, key) => {
+				storedAtWrite.push(ownKeysStored());
+				return writeSync(fd, key);
+			});
+
+			await start();
+			expect(ownKeysStored()).toBe(0);
+			// The key is made when the first modem is listed, not before.
+			expect(existsSync(deviceKeyFile())).toBe(false);
+			await bothListed();
+			expect(storedAtWrite).toEqual([0]);
+			expect(existsSync(deviceKeyFile())).toBe(true);
+
+			// On their ports the settings are what they were.
+			expect(isBondOptedOut(UPPER)).toBe(true);
+			expect(isBondOptedOut(LOWER)).toBe(false);
+			expect(readUsagePolicy(warning())).toEqual({ cycleDay: 5 });
+			// One line, with a count and no key.
+			expect(warn.mock.calls.filter(([said]) => said === LINE)).toEqual([
+				[LINE, { module: "modems", settings: 2 }],
+			]);
+		});
+
+		test("a stop between the two steps leaves neither those settings nor a key, and the next start goes on from there", async () => {
+			await settingsFiled();
+			deleteDeviceKey();
+			await nextBoot();
+			setModeChoiceKeyWriter(() => {
+				throw new Error("the backend stops here");
+			});
+			await start();
+			await bothListed();
+			expect(ownKeysStored()).toBe(0);
+			expect(existsSync(deviceKeyFile())).toBe(false);
+			expect(peekBondKeys(UPPER)?.deviceLinkId).toBeUndefined();
+			expect(isBondOptedOut(UPPER)).toBe(true);
+
+			setModeChoiceKeyWriter();
+			await nextBoot();
+			await start();
+			await bothListed();
+			expect(existsSync(deviceKeyFile())).toBe(true);
+			expect(isBondOptedOut(UPPER)).toBe(true);
+			// Nothing was left to drop, so nothing is said a second time.
+			expect(warn.mock.calls.filter(([said]) => said === LINE)).toHaveLength(1);
+
+			// And the setting stays with the modem again, under the new key.
+			await boot([socket(upperSocket, 11), socket(lowerSocket, 12)]);
+			await bothListed();
+			expect(isBondOptedOut(UPPER)).toBe(true);
+		});
+
+		test("no key is made while a store could not be cleared", async () => {
+			await settingsFiled();
+			deleteDeviceKey();
+			await nextBoot();
+			// The data usage file cannot be written.
+			chmodSync(dirname(policyPath()), 0o500);
+			await start();
+			await bothListed();
+			expect(existsSync(deviceKeyFile())).toBe(false);
+			expect(peekBondKeys(UPPER)?.deviceLinkId).toBeUndefined();
+			expect(isBondOptedOut(UPPER)).toBe(true);
+			expect(warn.mock.calls.filter(([said]) => said === LINE)).toEqual([]);
+
+			// It can be written again: the next read of the modem list clears it,
+			// and a modem listed after that gets its key.
+			chmodSync(dirname(policyPath()), 0o700);
+			await bothListed();
+			expect(ownKeysStored()).toBe(0);
+			await bothListed();
+			expect(existsSync(deviceKeyFile())).toBe(true);
+			expect(warn.mock.calls.filter(([said]) => said === LINE)).toEqual([
+				[LINE, { module: "modems", settings: 2 }],
+			]);
+		});
+
+		/** The upper modem's "off" loses its port entry to the lower modem. */
+		async function upperOffWithoutPortEntry(): Promise<void> {
+			await boot([socket(upperSocket, 9), socket(lowerSocket, 10)]);
+			await bothListed();
+			setOff(UPPER);
+			await boot([socket(upperSocket, 10), socket(lowerSocket, 9)]);
+			await bothListed();
+			setOff(LOWER);
+			expect(stored().filter((key) => key.endsWith("@"))).toHaveLength(1);
+			expect(isBondOptedOut(UPPER)).toBe(true);
+			await refreshUsagePolicies();
+		}
+
+		test("a setting that had no port entry ends with the old key, and the line says how many did", async () => {
+			await upperOffWithoutPortEntry();
+			deleteDeviceKey();
+			await nextBoot();
+			await start();
+			await boot([socket(upperSocket, 10), socket(lowerSocket, 9)]);
+			await bothListed();
+			expect(isBondOptedOut(UPPER)).toBe(false);
+			// The other modem's stays on its port.
+			expect(isBondOptedOut(LOWER)).toBe(true);
+			expect(warn.mock.calls.filter(([said]) => said === LINE)).toEqual([
+				[LINE, { module: "modems", settings: 2, without_port_entry: 1 }],
+			]);
+		});
+
+		test("under another valid key, what was filed under the earlier one is not read: the ports decide, no link waits for those modems, and nothing is written", async () => {
+			await settingsFiled();
+			await boot([socket(upperSocket, 9), socket(lowerSocket, 10)]);
+			// Not listed yet, and "off" is filed for a modem by itself: a link
+			// waits for the modem list.
+			expect(mayBeOptedOutModemNotYetListed(LOWER)).toBe(true);
+
+			// The key file is another one now: replaced, or made anew by a
+			// release that drops nothing first.
+			replaceDeviceKey();
+			const before = readFileSync(configPath, "utf8");
+			await boot([socket(upperSocket, 9), socket(lowerSocket, 10)]);
+			expect(mayBeOptedOutModemNotYetListed(LOWER)).toBe(false);
+			expect(mayBeOptedOutModemNotYetListed(UPPER)).toBe(false);
+			expect(isBondOptedOut(UPPER)).toBe(true);
+			expect(isBondOptedOut(LOWER)).toBe(false);
+			// The port entry is the port's again: the other modem has it there.
+			await boot([socket(upperSocket, 10), socket(lowerSocket, 9)]);
+			listModem(0, UPPER, EQUIPMENT.a);
+			listModem(1, LOWER, EQUIPMENT.b);
+			expect(isBondOptedOut(UPPER)).toBe(false);
+			expect(isBondOptedOut(LOWER)).toBe(true);
+			expect(readFileSync(configPath, "utf8")).toBe(before);
+		});
+
+		test("at the next start under another valid key those settings are dropped in both stores, with the line, and the setting stays with the modem under the key in use", async () => {
+			await settingsFiled();
+			replaceDeviceKey();
+			await nextBoot();
+			await start();
+			expect(ownKeysStored()).toBe(0);
+			expect(warn.mock.calls.filter(([said]) => said === LINE)).toEqual([
+				[LINE, { module: "modems", settings: 2 }],
+			]);
+			await bothListed();
+			// The entry on its port goes to the modem seen there, once.
+			expect(
+				stored().filter((key) => key.includes(`.${modeChoiceKeyId()}@`)),
+			).toHaveLength(1);
+
+			await nextBoot();
+			await start();
+			await boot([socket(upperSocket, 11), socket(lowerSocket, 12)]);
+			await bothListed();
+			expect(isBondOptedOut(UPPER)).toBe(true);
+			expect(isBondOptedOut(LOWER)).toBe(false);
+			expect(readUsagePolicy(warning())).toEqual({ cycleDay: 5 });
+			expect(warn.mock.calls.filter(([said]) => said === LINE)).toHaveLength(1);
+		});
+
+		test("settings filed under the key in use are not dropped at a start", async () => {
+			await settingsFiled();
+			const filed = stored();
+			await nextBoot();
+			await start();
+			await bothListed();
+			expect(stored()).toEqual(filed);
+			expect(ownKeysStored()).toBe(2);
+			expect(warn.mock.calls.filter(([said]) => said === LINE)).toEqual([]);
+		});
+
+		test("nothing is dropped while the key file cannot be used", async () => {
+			await settingsFiled();
+			const filed = stored();
+			deleteDeviceKey();
+			writeFileSync(deviceKeyFile(), "short", { mode: 0o600 });
+			await nextBoot();
+			await start();
+			await bothListed();
+			expect(stored()).toEqual(filed);
+			expect(ownKeysStored()).toBe(2);
+			expect(readFileSync(deviceKeyFile(), "utf8")).toBe("short");
+			expect(warn.mock.calls.filter(([said]) => said === LINE)).toEqual([]);
+		});
+	});
+
+	/*
+	  WHERE A MODEM'S KEY COULD LEAVE THE DEVICE.
+
+	  No single place sees every outgoing message: each feature writes to the
+	  page's socket itself. So the outputs that read either store are listed
+	  here by name, and each is checked below. A new reader of
+	  `bond_opt_out` or of the usage policy store belongs in this list.
+
+	  - `config`, the only message that carries the stored maps. Every path
+	    goes through `publicEventData("config")`: the login snapshot
+	    (`sendToClient`), a settings writer's broadcast (`broadcastConfig`),
+	    the two message builders (`buildMsg`, `buildMessage`) and the relay to
+	    the cloud remote.
+	  - `netif` (`netIfBuildMsg`): a row says `enabled`, not where that is filed.
+	  - `modems` (`buildProjectedModemsMessage`): a row carries the usage
+	    policy's values, not the id of the slot they are filed under.
+	  - the "config loaded" log record (`configLogView`): the map is masked.
+	  - every log line. The log export and the support bundle carry log lines
+	    and a state record of closed vocabularies
+	    (`device-logs-bundle-state.test.ts`), nothing read from either store.
+	*/
+	describe("neither the equipment identifier nor the modem's key leaves the device", () => {
+		const ID_PATH = "platform-xhci-hcd.10.auto-usb-0:1:1.0";
+		const CONNECTED = {
+			connection: "connected",
+			network: "Made up",
+			network_type: "5G",
+			signal: 72,
+			roaming: false,
+		} as const;
 		const lines: unknown[] = [];
-		const spies = (["debug", "info", "warn", "error"] as const).map((level) =>
-			spyOn(logger, level).mockImplementation((...args: unknown[]) => {
-				lines.push(args);
-				return logger;
-			}),
-		);
-		try {
+		let spies: Array<{ mockRestore(): void }> = [];
+
+		beforeEach(() => {
+			lines.length = 0;
+			spies = (["debug", "info", "warn", "error"] as const).map((level) =>
+				spyOn(logger, level).mockImplementation((...args: unknown[]) => {
+					lines.push(args);
+					return logger;
+				}),
+			);
+		});
+
+		afterEach(() => {
+			for (const spy of spies) spy.mockRestore();
+			setControlChannel(null);
+			resetStatusRelay();
+			setModemIdPathReader(null);
+			resetModemWireProducer();
+		});
+
+		/** Both settings filed for the upper modem, in every key form. */
+		async function everyKeyFormStored(): Promise<{
+			key: string;
+			secrets: string[];
+		}> {
 			await boot([socket(upperSocket, 9), socket(lowerSocket, 10)]);
 			await modemsListed([
 				[0, UPPER, EQUIPMENT.a],
 				[1, LOWER, EQUIPMENT.b],
 			]);
 			setOff(UPPER);
-			const wire = JSON.stringify(netIfBuildMsg());
+			setOff(LOWER);
+			await boot([socket(upperSocket, 10), socket(lowerSocket, 9)]);
+			await modemsListed(
+				[
+					[0, UPPER, EQUIPMENT.a],
+					[1, LOWER, EQUIPMENT.b],
+				],
+				{ status: CONNECTED },
+			);
+			setOff(UPPER);
+			// A data usage warning for the upper modem, as the page files it.
+			setModemIdPathReader(async () => new Map([[UPPER, ID_PATH]]));
+			await refreshModemIdPaths();
+			await refreshUsagePolicies();
+			await writeModemUsagePolicy(
+				{
+					legacyId: "0",
+					stableKey: deriveModemStableKey(ID_PATH),
+					deviceKey: peekBondKeys(UPPER)?.deviceLinkId,
+				},
+				{ cycleDay: 5 },
+			);
+			const keyId = modeChoiceKeyId() ?? "";
+			expect(keyId).toMatch(/^[0-9a-f]{8}$/);
+			expect(readFileSync(policyPath(), "utf8")).toContain(
+				`device:${peekBondKeys(UPPER)?.deviceLinkId}.${keyId}@`,
+			);
+
+			const key = peekBondKeys(UPPER)?.deviceLinkId ?? "";
+			const other = peekBondKeys(LOWER)?.deviceLinkId ?? "";
+			const tag = modemIdentityTagForId(0) ?? "";
+			expect(key).toMatch(/^lnk_[0-9a-f]{16}$/);
+			expect(other).toMatch(/^lnk_[0-9a-f]{16}$/);
+			expect(tag).toMatch(/^[0-9a-f]{64}$/);
+			expect(stored().filter((entry) => entry.endsWith("@"))).toHaveLength(1);
+			expect(stored().filter((entry) => /@lnk_/.test(entry))).toHaveLength(1);
+			return {
+				key,
+				keyId,
+				// The device key's id is part of every stored key of a modem.
+				secrets: [EQUIPMENT.a, EQUIPMENT.b, tag, key, other, keyId],
+			};
+		}
+
+		const configPaths: ReadonlyArray<readonly [string, () => string]> = [
+			[
+				"the login snapshot (sendToClient)",
+				() => {
+					const sent: string[] = [];
+					sendToClient(
+						{ send: (m: string) => sent.push(m) } as unknown as AppWebSocket,
+						"config",
+						getConfig(),
+					);
+					return sent.join("\n");
+				},
+			],
+			[
+				"a settings writer's broadcast (broadcastConfig)",
+				() => {
+					const sent: string[] = [];
+					const page = {
+						data: { isAuthenticated: true, lastActive: 0 },
+						send: (m: string) => sent.push(m),
+					} as unknown as AppWebSocket;
+					addClient(page);
+					try {
+						broadcastConfig(getConfig());
+					} finally {
+						removeClient(page);
+					}
+					return sent.join("\n");
+				},
+			],
+			["buildMsg", () => buildMsg("config", getConfig())],
+			["buildMessage", () => buildMessage("config", getConfig(), "id-1")],
+			[
+				"the relay to the cloud remote",
+				() => {
+					const relayed: unknown[] = [];
+					setControlChannel({
+						isConnected: () => true,
+						sendFrame: (frame) => relayed.push(frame),
+					});
+					broadcastConfig(getConfig());
+					expect(relayed.length).toBeGreaterThan(0);
+					return JSON.stringify(relayed);
+				},
+			],
+		];
+
+		for (const [name, send] of configPaths) {
+			test(`config: ${name}`, async () => {
+				const { secrets } = await everyKeyFormStored();
+				// A setting that does not exist yet, filed the same way.
+				Object.assign(getConfig(), {
+					some_later_setting: Object.fromEntries(
+						stored().map((entry) => [entry, { nested: { [entry]: 1 } }]),
+					),
+				});
+				const before = JSON.stringify(getConfig());
+
+				const wire = send();
+				expect(wire.length).toBeGreaterThan(2);
+				for (const secret of secrets) expect(wire).not.toContain(secret);
+				expect(wire).not.toContain("@");
+				// The live config is not edited to build a frame.
+				expect(JSON.stringify(getConfig())).toBe(before);
+			});
+		}
+
+		test("config: the entry by link id, which the page's rows carry anyway, still goes to the page", async () => {
+			await everyKeyFormStored();
+			const frame = JSON.parse(buildMsg("config", getConfig())) as {
+				config: { bond_opt_out: Record<string, true> };
+			};
+			expect(Object.keys(frame.config.bond_opt_out)).toEqual(
+				stored().filter((entry) => !entry.includes("@")),
+			);
+			expect(Object.keys(frame.config.bond_opt_out)).toHaveLength(1);
+		});
+
+		test("netif, modems, the config log record and every log line", async () => {
+			const { key, keyId, secrets } = await everyKeyFormStored();
+			const modems = buildProjectedModemsMessage();
+			expect(
+				Object.values(modems).map((row) => row.data_usage_policy?.cycle_day),
+			).toContain(5);
+			const outputs = {
+				netif: JSON.stringify(netIfBuildMsg()),
+				modems: JSON.stringify(modems),
+				"config log record": JSON.stringify(configLogView(getConfig())),
+			};
+
+			// More of what writes log lines: the same identity twice, and an on.
 			await boot([socket(upperSocket, 10), socket(lowerSocket, 9)]);
 			await modemsListed([
 				[0, UPPER, EQUIPMENT.a],
@@ -446,29 +978,19 @@ describe("use for bonding: off stays with a modem without a usable serial", () =
 			]);
 			setOn(UPPER);
 
-			const key = (() => {
-				unlistModems();
-				listModem(0, UPPER, EQUIPMENT.a);
-				return peekBondKeys(UPPER)?.deviceLinkId ?? "";
-			})();
-			const tag = modemIdentityTagForId(0) ?? "";
-			expect(key).toMatch(/^lnk_[0-9a-f]{16}$/);
-			expect(tag).toMatch(/^[0-9a-f]{64}$/);
-
-			const said = JSON.stringify(lines);
-			for (const secret of [EQUIPMENT.a, EQUIPMENT.b, tag, key]) {
-				expect(said).not.toContain(secret);
-				expect(wire).not.toContain(secret);
+			for (const secret of secrets) {
+				for (const [name, output] of Object.entries(outputs))
+					expect(`${name}: ${output}`).not.toContain(secret);
+				expect(JSON.stringify(lines)).not.toContain(secret);
 			}
-			// The file holds the key, in the form of the other link ids, and
-			// neither the identifier nor the tag it was made from.
-			setOff(UPPER);
+
+			// The file holds the key, in the form of the other link ids and with
+			// the id of the device key, and neither the identifier nor the tag it
+			// was made from.
 			const onDisk = readFileSync(configPath, "utf8");
-			expect(onDisk).toContain(`${key}@`);
-			expect(onDisk).not.toContain(EQUIPMENT.a);
-			expect(onDisk).not.toContain(tag);
-		} finally {
-			for (const spy of spies) spy.mockRestore();
-		}
+			expect(onDisk).toContain(`${key}.${keyId}@`);
+			for (const secret of secrets.slice(0, 3))
+				expect(onDisk).not.toContain(secret);
+		});
 	});
 });

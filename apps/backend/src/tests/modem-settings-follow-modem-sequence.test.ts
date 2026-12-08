@@ -3,8 +3,8 @@
  *
  * Three modems without a usable USB serial, three sockets, and port keys that
  * are handed out anew at every boot. Each history plugs, moves and unplugs
- * modems, reboots, reads the modem list, updates a modem's firmware, and sets
- * and clears the setting. After every step the store's answer for every
+ * modems, reboots, reads the modem list, updates a modem's firmware, loses the
+ * device key, and sets and clears the setting. After every step the store's answer for every
  * present modem is compared with a model that is written in the owner's terms.
  *
  * TWO MODELS, BECAUSE THERE ARE TWO PROMISES.
@@ -21,7 +21,13 @@
  *      - an entry that is nobody's goes to the first known modem seen on that
  *        port that has no setting of its own;
  *      - "clear" and a later "set" on the same port, with no modem list read by
- *        this release in between, restores what "clear" took.
+ *        this release in between, restores what "clear" took;
+ *      - when the device has another key, every modem is a stranger again:
+ *        what is filed on a port entry is nobody's, and a setting that had no
+ *        port entry any more is gone. That holds from the first moment under
+ *        the other key, whoever made it (this release after the key file was
+ *        lost, a release without these keys, or a replaced file), and whether
+ *        or not this release has dropped the earlier key's settings yet.
  *
  * Both stores that use the keys run the same histories through their real
  * functions: the bond opt-out in `config.json` and the data usage policy file.
@@ -39,12 +45,14 @@ import {
 	saveConfig,
 	setConfigFilePath,
 } from "../modules/config.ts";
+import { modeChoiceKeyId } from "../modules/modems/mode-choice-key.ts";
 import {
 	mintLinkId,
 	type PhysicalDeviceRecord,
 } from "../modules/modems/physical-identity.ts";
 import {
 	carryUsagePolicyToModem,
+	dropUsagePolicyPointers,
 	dropUsagePolicyPointersAtNothing,
 	type ModemUsagePolicy,
 	readUsagePolicy,
@@ -56,6 +64,7 @@ import {
 } from "../modules/modems/usage-policy.ts";
 import {
 	carryBondOptOutToModem,
+	dropBondOptOutPointers,
 	dropBondOptOutPointersAtNothing,
 	isBondOptedOut,
 	resetSessionBondOptOutForTest,
@@ -63,6 +72,14 @@ import {
 } from "../modules/network/bond-preference.ts";
 import { setBondIdentityResolverForTest } from "../modules/streaming/bond-entry.ts";
 import { resetBondFixture } from "./helpers/bond-toggle-fixture.ts";
+import {
+	deleteDeviceKey,
+	dropDeviceKey,
+	loseDeviceKey,
+	replaceDeviceKey,
+	restoreDeviceKey,
+	useNewDeviceKey,
+} from "./helpers/modem-unit-fixture.ts";
 
 const MODEMS = [0, 1, 2] as const;
 const SOCKETS = [0, 1, 2] as const;
@@ -93,10 +110,21 @@ interface Store<V> {
 	olderClear(port: number): Promise<void>;
 	/** What this release does when it has read the modem list. */
 	modemListRead(seats: ReadonlyArray<readonly [number, Seat]>): Promise<void>;
+	/**
+	 * What this release does at a start: drop what was filed for a modem by
+	 * itself under another device key than the one in use, or all of it where
+	 * no key exists and a new one is about to be made.
+	 */
+	dropOtherKeys(inUse: string | undefined): Promise<void>;
 }
 
+/**
+ * Which device key the box has; another one gives every modem another key.
+ * The key file itself changes with it (`anotherDeviceKey`).
+ */
+let deviceKeyNumber = 0;
 const deviceKey = (modem: number) =>
-	mintLinkId(`modem-unit:${String(modem).repeat(64)}`);
+	mintLinkId(`modem-unit:${deviceKeyNumber}:${String(modem).repeat(64)}`);
 
 // ── The bond opt-out ─────────────────────────────────────────────────────────
 
@@ -169,6 +197,9 @@ function bondStore(): Store<true> {
 			dropBondOptOutPointersAtNothing();
 			for (const [modem, at] of listed) carryBondOptOutToModem(seat(modem, at));
 		},
+		async dropOtherKeys(inUse) {
+			dropBondOptOutPointers(inUse);
+		},
 	};
 }
 
@@ -234,6 +265,9 @@ function usageStore(): Store<ModemUsagePolicy> {
 			await dropUsagePolicyPointersAtNothing();
 			for (const [modem, at] of listed)
 				await carryUsagePolicyToModem(owner(modem, at));
+		},
+		async dropOtherKeys(inUse) {
+			expect(await dropUsagePolicyPointers(inUse)).toBeDefined();
 		},
 	};
 }
@@ -337,6 +371,13 @@ class PortRulesModel<V> {
 		for (const modem of filed) this.#own.delete(modem);
 	}
 
+	newDeviceKey(): void {
+		this.#taken.clear();
+		for (const own of this.#own.values())
+			if (own.port !== null) this.#loose.set(own.port, own.value);
+		this.#own.clear();
+	}
+
 	modemListRead(seats: ReadonlyArray<readonly [number, Seat]>): void {
 		this.#taken.clear();
 		for (const [modem, seat] of seats) {
@@ -394,6 +435,7 @@ async function runHistory<V>(
 	};
 	const owner = new OwnerModel<V>();
 	const rules = new PortRulesModel<V>();
+	deviceKeyNumber = 0;
 	const log: string[] = [];
 	let checked = 0;
 	let compared = 0;
@@ -432,8 +474,33 @@ async function runHistory<V>(
 					return key ?? 0;
 				});
 				world.listed = [false, false, false];
+				// A boot without a usable device key cannot read the key file.
+				if (world.backend === "without-device-key") loseDeviceKey();
+				else restoreDeviceKey();
 				await store.reload();
-				return `boot ${world.backend} ports ${world.portKey.join("")}`;
+				// Now and then the device has another key at a start.
+				let key = "";
+				if (portOnlyChanges && next() < 0.15) {
+					if (world.backend === "current" && next() < 0.5) {
+						// The key file was lost: this release drops everything filed
+						// for a modem by itself, and then a new key is made.
+						deleteDeviceKey();
+						await store.dropOtherKeys(undefined);
+						key = ", key lost and made anew";
+					} else key = ", another key in the file";
+					restoreDeviceKey();
+					replaceDeviceKey();
+					if (world.backend === "without-device-key") loseDeviceKey();
+					deviceKeyNumber += 1;
+					rules.newDeviceKey();
+				}
+				// The start's own step. Not every start gets to it (a store that
+				// cannot be written), and what is read must not depend on it.
+				if (world.backend === "current" && next() < 0.6) {
+					await store.dropOtherKeys(modeChoiceKeyId());
+					key += ", other keys' settings dropped";
+				}
+				return `boot ${world.backend} ports ${world.portKey.join("")}${key}`;
 			},
 		],
 		[
@@ -560,12 +627,14 @@ describe.each([
 	let store: Store<any>;
 
 	beforeEach(async () => {
+		useNewDeviceKey();
 		store = make();
 		await store.open();
 	});
 
 	afterEach(async () => {
 		await store.close();
+		dropDeviceKey();
 	});
 
 	test.each(SEEDS)(

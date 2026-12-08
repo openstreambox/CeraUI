@@ -32,7 +32,7 @@
  * `@ceralive/modem-control@1.0.0`, so while `package.json` pinned the `0.2.0`
  * floor this module resolved it through a lazy `import()` plus a structural
  * probe and answered a typed `usage_policy_unsupported` refusal when the pinned
- * release did not publish it. The pin is now `1.3.0` EXACTLY, so that question
+ * release did not publish it. The pin is now `1.4.0` EXACTLY, so that question
  * is settled at build time by `tsc` and at install time by `bun install` — both
  * strictly stronger than a runtime `typeof === "function"` check, which could
  * only report the gap after a write had already been attempted.
@@ -46,20 +46,27 @@ import { join } from "node:path";
 
 import {
 	createUsagePolicyFileStore,
+	isValidCycleDay,
+	isValidThresholdBytes,
 	type SetUsagePolicyResult,
 	setUsagePolicy,
+	USAGE_POLICY_SCHEMA_VERSION,
 	type UsagePolicyStore,
 } from "@ceralive/modem-control";
 
 import { logger } from "../../helpers/logger.ts";
 
+import { modeChoiceKeyId } from "./mode-choice-key.ts";
 import {
 	isModemPointerKey,
 	type ModemSettingKeys,
+	pointerDeviceKeyId,
+	pointerOwner,
 	pointersAtNothing,
 	type SettingKeyStep,
 	type StoredSettingKeys,
 	settingHome,
+	settingsHeld,
 	stepsToCarry,
 	stepsToClear,
 	stepsToFile,
@@ -102,7 +109,7 @@ let cache: ReadonlyMap<string, ModemUsagePolicy> = new Map();
 /**
  * Whether this build can apply a usage-policy write.
  *
- * Constant, because the exact `1.3.0` pin makes it one. It stays a function
+ * Constant, because the exact `1.4.0` pin makes it one. It stays a function
  * because `modem.data_usage_policy.supported` is an EXPLICIT wire field — the
  * modem merge preserves an omitted optional, so the claim must be published on
  * every row — and a single named answer is what keeps the wire and this module
@@ -136,23 +143,43 @@ export function usagePolicySlotKey(
 		: `modem:${legacyId}`;
 }
 
+/*
+  ONE WRITER AT A TIME. Every change to the file is a read of it followed by a
+  write of the whole document, and two of those that interleave lose one
+  change. The save from the modem dialog and the carry-over after a modem list
+  read are independent callers, so each takes its turn here.
+*/
+let turn: Promise<unknown> = Promise.resolve();
+
+function inTurn<T>(work: () => Promise<T>): Promise<T> {
+	const run = turn.then(work, work);
+	turn = run.catch(() => undefined);
+	return run;
+}
+
+/** The file's policies by slot. A slot with neither field is no policy. */
+async function loadPolicies(
+	at: number,
+): Promise<Map<string, ModemUsagePolicy>> {
+	const state = await usagePolicyStore().load(at);
+	const next = new Map<string, ModemUsagePolicy>();
+	for (const slot of state.slots) {
+		if (slot.cycleDay === undefined && slot.thresholdBytes === undefined)
+			continue;
+		next.set(slot.logicalSlotId, {
+			...(slot.cycleDay !== undefined ? { cycleDay: slot.cycleDay } : {}),
+			...(slot.thresholdBytes !== undefined
+				? { thresholdBytes: slot.thresholdBytes }
+				: {}),
+		});
+	}
+	return next;
+}
+
 /** Re-read the persisted policies into the sync cache. Never throws. */
 export async function refreshUsagePolicies(): Promise<void> {
 	try {
-		const state = await usagePolicyStore().load(Date.now());
-		const next = new Map<string, ModemUsagePolicy>();
-		for (const slot of state.slots) {
-			// A slot with neither field is no policy, as after a write that cleared it.
-			if (slot.cycleDay === undefined && slot.thresholdBytes === undefined)
-				continue;
-			next.set(slot.logicalSlotId, {
-				...(slot.cycleDay !== undefined ? { cycleDay: slot.cycleDay } : {}),
-				...(slot.thresholdBytes !== undefined
-					? { thresholdBytes: slot.thresholdBytes }
-					: {}),
-			});
-		}
-		cache = next;
+		cache = await inTurn(() => loadPolicies(Date.now()));
 	} catch (error) {
 		logger.warn("modem usage policy: refresh failed; retaining last snapshot", {
 			error,
@@ -166,7 +193,17 @@ export async function refreshUsagePolicies(): Promise<void> {
  * Tri-state per field, forwarded verbatim to the package: `undefined` leaves the
  * persisted value alone, an explicit `null` clears it.
  */
-export async function writeUsagePolicy(
+export function writeUsagePolicy(
+	slotKey: string,
+	change: {
+		cycleDay?: number | null;
+		thresholdBytes?: number | null;
+	},
+): Promise<UsagePolicyWriteOutcome> {
+	return inTurn(() => writeSlot(slotKey, change));
+}
+
+async function writeSlot(
 	slotKey: string,
 	change: {
 		cycleDay?: number | null;
@@ -212,7 +249,7 @@ export async function writeUsagePolicy(
 
   A policy is filed under the modem's USB port (`stable:<port key>`). For a
   modem that is known by itself (`deviceKey`, only given for a modem whose link
-  id comes from its port) a second slot beside it, `device:<key>@<port key>`,
+  id comes from its port) a second slot beside it, `device:<key>.<device key id>@<port key>`,
   points at that port slot, and a slot that ends in "@" holds a policy by
   itself. `modem-setting-keys.ts` has the key forms, who writes and clears
   each, and what a release without them does with each. The values are always
@@ -239,7 +276,11 @@ function pointerSlot(key: string): string {
 	return `${DEVICE_SLOT_PREFIX}${key}`;
 }
 
-function storedKeys(): StoredSettingKeys {
+/**
+ * What is stored, as the key planner sees it. `pointers` holds the pointers
+ * of every device key; `storedKeys` keeps those of the key in use.
+ */
+function everyStoredKey(): StoredSettingKeys {
 	const slots = [...cache.keys()];
 	return {
 		ports: new Set(
@@ -254,11 +295,24 @@ function storedKeys(): StoredSettingKeys {
 	};
 }
 
+/** Without a usable device key no pointer is read: the ports decide alone. */
+function storedKeys(): StoredSettingKeys {
+	const { ports, pointers } = everyStoredKey();
+	const inUse = modeChoiceKeyId();
+	return {
+		ports,
+		pointers: pointers.filter((key) => pointerDeviceKeyId(key) === inUse),
+	};
+}
+
 /** The owner as the key planner sees it; `undefined` without a port key. */
 function ownerKeys(owner: UsagePolicyOwner): ModemSettingKeys | undefined {
 	if (owner.stableKey === undefined || owner.stableKey.length === 0)
 		return undefined;
-	return { port: owner.stableKey, device: owner.deviceKey };
+	return {
+		port: owner.stableKey,
+		device: pointerOwner(owner.deviceKey, modeChoiceKeyId()),
+	};
 }
 
 /** The slot that holds the owner's policy now, if any. */
@@ -305,36 +359,91 @@ function isCleared(value: FullChange): boolean {
 	return value.cycleDay === null && value.thresholdBytes === null;
 }
 
+function isValid(value: FullChange): boolean {
+	return (
+		(value.cycleDay === null || isValidCycleDay(value.cycleDay)) &&
+		(value.thresholdBytes === null ||
+			isValidThresholdBytes(value.thresholdBytes))
+	);
+}
+
+function policyOf(value: FullChange): ModemUsagePolicy {
+	return {
+		...(value.cycleDay !== null ? { cycleDay: value.cycleDay } : {}),
+		...(value.thresholdBytes !== null
+			? { thresholdBytes: value.thresholdBytes }
+			: {}),
+	};
+}
+
+/** What a change plans, given the file as it is now. */
+type PolicyPlan = {
+	readonly steps: readonly SettingKeyStep[];
+	readonly value: FullChange;
+};
+
 /**
- * Carry out planned steps in order, and stop at the first write that fails:
- * a step that keeps another modem's policy comes before the step that would
- * otherwise lose it.
+ * Carry out one planned change as ONE write of the file.
+ *
+ * The plan is made from the file as it is read here, in this caller's turn,
+ * and every step lands in the same atomic save or none does. A policy that
+ * moves from one port slot to another is so never deleted without having been
+ * filed, and a failed save leaves the file and the cache as they were.
+ *
+ * Returns the filed policy, `undefined` when nothing was filed, or the failure.
  */
-async function applySteps(
-	steps: readonly SettingKeyStep[],
-	value: FullChange,
+function commit(
+	plan: () => PolicyPlan,
 ): Promise<UsagePolicyWriteOutcome | undefined> {
-	let filed: UsagePolicyWriteOutcome | undefined;
-	for (const step of steps) {
-		let result: UsagePolicyWriteOutcome;
-		if (step.do === "keep" || step.do === "point") {
-			const kept = cache.get(portSlot(step.port));
-			if (kept === undefined) continue;
-			result = await writeUsagePolicy(pointerSlot(step.as), merged(kept, {}));
-		} else if (step.do === "file-port") {
-			result = await writeUsagePolicy(portSlot(step.port), value);
-			filed = result;
-		} else if (step.do === "file-pointer") {
-			result = await writeUsagePolicy(pointerSlot(step.key), value);
-		} else {
-			const slot =
-				step.do === "drop-port" ? portSlot(step.port) : pointerSlot(step.key);
-			if (!cache.has(slot)) continue;
-			result = await writeUsagePolicy(slot, CLEARED);
+	return inTurn(async () => {
+		const at = Date.now();
+		let slots: Map<string, ModemUsagePolicy>;
+		let filed: ModemUsagePolicy | undefined;
+		try {
+			slots = await loadPolicies(at);
+			cache = slots;
+			const { steps, value } = plan();
+			if (steps.length === 0) return undefined;
+			const files = steps.some(
+				(step) => step.do === "file-port" || step.do === "file-pointer",
+			);
+			if (files && !isValid(value)) {
+				logger.warn("modem usage policy: write refused", {
+					status: "rejected",
+				});
+				return { ok: false, reason: "usage_policy_write_failed" };
+			}
+			slots = new Map(slots);
+			for (const step of steps) {
+				if (step.do === "keep" || step.do === "point") {
+					const kept = slots.get(portSlot(step.port));
+					if (kept !== undefined) slots.set(pointerSlot(step.as), kept);
+				} else if (step.do === "file-port") {
+					filed = policyOf(value);
+					slots.set(portSlot(step.port), filed);
+				} else if (step.do === "file-pointer") {
+					slots.set(pointerSlot(step.key), policyOf(value));
+				} else if (step.do === "drop-port") {
+					slots.delete(portSlot(step.port));
+				} else {
+					slots.delete(pointerSlot(step.key));
+				}
+			}
+			await usagePolicyStore().save({
+				schemaVersion: USAGE_POLICY_SCHEMA_VERSION,
+				savedAtMs: at,
+				slots: [...slots].map(([logicalSlotId, policy]) => ({
+					logicalSlotId,
+					...policy,
+				})),
+			});
+		} catch (error) {
+			logger.warn("modem usage policy: write threw", { error });
+			return { ok: false, reason: "usage_policy_write_failed" };
 		}
-		if (!result.ok) return result;
-	}
-	return filed;
+		cache = slots;
+		return filed === undefined ? undefined : { ok: true, policy: filed };
+	});
 }
 
 /**
@@ -350,12 +459,16 @@ export async function writeModemUsagePolicy(
 	const keys = ownerKeys(owner);
 	if (keys === undefined)
 		return writeUsagePolicy(usagePolicySlotKey(owner.legacyId), change);
-	const next = merged(readUsagePolicy(owner), change);
-	const stored = storedKeys();
-	const steps = isCleared(next)
-		? stepsToClear(stored, keys)
-		: stepsToFile(stored, keys);
-	const outcome = await applySteps(steps, next);
+	const outcome = await commit(() => {
+		const value = merged(readUsagePolicy(owner), change);
+		const stored = storedKeys();
+		return {
+			steps: isCleared(value)
+				? stepsToClear(stored, keys)
+				: stepsToFile(stored, keys),
+			value,
+		};
+	});
 	return outcome ?? { ok: true, policy: {} };
 }
 
@@ -368,9 +481,13 @@ export async function carryUsagePolicyToModem(
 ): Promise<boolean> {
 	const keys = ownerKeys(owner);
 	if (keys === undefined) return false;
-	const steps = stepsToCarry(storedKeys(), keys);
-	if (steps.length === 0) return false;
-	return (await applySteps(steps, CLEARED)) === undefined;
+	let planned = false;
+	const failed = await commit(() => {
+		const steps = stepsToCarry(storedKeys(), keys);
+		planned = steps.length > 0;
+		return { steps, value: CLEARED };
+	});
+	return planned && failed === undefined;
 }
 
 /**
@@ -379,13 +496,39 @@ export async function carryUsagePolicyToModem(
  * Called when the modem list has been read, before policies are carried.
  */
 export async function dropUsagePolicyPointersAtNothing(): Promise<boolean> {
-	const gone = pointersAtNothing(storedKeys());
-	if (gone.length === 0) return false;
-	await applySteps(
-		gone.map((key) => ({ do: "drop-pointer", key })),
-		CLEARED,
-	);
-	return true;
+	let planned = false;
+	const failed = await commit(() => {
+		const gone = pointersAtNothing(storedKeys());
+		planned = gone.length > 0;
+		return {
+			steps: gone.map((key) => ({ do: "drop-pointer", key })),
+			value: CLEARED,
+		};
+	});
+	return planned && failed === undefined;
+}
+
+/**
+ * Drop every slot that files a policy for a modem by itself under another
+ * device key than `inUse`; all of them when no key is in use. No modem can be
+ * matched to them again. Their port slots stay and decide alone. Returns how
+ * many policies they held and how many of those had no port slot, or
+ * `undefined` when the file could not be written.
+ */
+export async function dropUsagePolicyPointers(
+	inUse?: string,
+): Promise<ReturnType<typeof settingsHeld> | undefined> {
+	let held = settingsHeld(new Set(), []);
+	const failed = await commit(() => {
+		const { ports, pointers } = everyStoredKey();
+		const others = pointers.filter((key) => pointerDeviceKeyId(key) !== inUse);
+		held = settingsHeld(ports, others);
+		return {
+			steps: others.map((key) => ({ do: "drop-pointer", key })),
+			value: CLEARED,
+		};
+	});
+	return failed === undefined ? held : undefined;
 }
 
 /** Test seam — drops the open store and the cache, so the next call re-reads. */
