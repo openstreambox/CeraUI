@@ -6,7 +6,10 @@ import type {
 import { getMockHealth, shouldUseMocks } from "../../mocks/mock-service.ts";
 import { broadcast } from "../../rpc/events.ts";
 import { getActiveEncodeStatus } from "./active-encode-status.ts";
-import { getActiveEncodeLiveness } from "./active-passthrough.ts";
+import {
+	type ActiveEncodeLiveness,
+	getActiveEncodeLiveness,
+} from "./active-passthrough.ts";
 import { reportAllLinksDown } from "./lifecycle-indicators.ts";
 import { buildLinkTelemetry } from "./link-telemetry.ts";
 import { genSrtlaIpList } from "./srtla.ts";
@@ -33,6 +36,11 @@ export interface LivenessSources {
 	activeLinks: number;
 	bondActivityUnknown?: true;
 	/**
+	 * A network camera input is running, and the engine has named no incoming
+	 * video for it: the feed arrives as audio alone.
+	 */
+	videoMissing?: true;
+	/**
 	 * The engine says its output is backed up (store and forward active): the
 	 * relay server or receiver is not taking what the box sends.
 	 */
@@ -47,6 +55,14 @@ export const HEALTH_EVENT_TYPE = "health";
  * heartbeat cadence so a single dropped heartbeat does not flap the verdict.
  */
 export const FRAMES_FRESHNESS_MS = 5000;
+
+/**
+ * How long a network camera input may run before the engine has to have named
+ * its incoming video. The engine names it about a second after the first
+ * status of a feed that carries video; a feed that arrives as audio alone
+ * never gets one.
+ */
+export const INCOMING_VIDEO_GRACE_MS = 8000;
 
 let nowFn: () => number = Date.now;
 /** The clock `buffering_at` is dated with: monotonic, never stepped. */
@@ -83,6 +99,23 @@ export function deriveFramesAdvancing(
 }
 
 /**
+ * Whether the network camera input on air has sound but no video. The engine's
+ * frame counter counts what leaves the box, so it keeps rising on audio alone
+ * and cannot answer this. The answer is that the engine has had a network leg
+ * on air and named no incoming video codec for longer than the grace. Which
+ * leg is on air is the engine's word, not the saved source. An engine too old
+ * to send the frame counter or its legs is not judged.
+ */
+export function deriveVideoMissing(
+	live: Pick<ActiveEncodeLiveness, "incomingVideoAbsentSinceMs"> | undefined,
+	now: number,
+): boolean {
+	const absentSince = live?.incomingVideoAbsentSinceMs;
+	if (absentSince === undefined) return false;
+	return now - absentSince >= INCOMING_VIDEO_GRACE_MS;
+}
+
+/**
  * State machine:
  *   idle     — no stream requested (device up, liveness unknown — NOT "dead")
  *   dead     — streaming but the process is not alive
@@ -101,6 +134,12 @@ function deriveReason(s: LivenessSources): StreamHealthReason | undefined {
 		return {
 			component: "capture",
 			detail: "All cameras lost — stream on standby",
+		};
+	}
+	if (s.videoMissing) {
+		return {
+			component: "frames",
+			detail: "The camera feed has sound but no video",
 		};
 	}
 	if (s.framesAdvancing !== true) {
@@ -147,6 +186,7 @@ export function deriveStreamHealth(s: LivenessSources): StreamHealthOutput {
 		state = "dead";
 	} else if (
 		s.captureState === "standby" ||
+		s.videoMissing === true ||
 		s.framesAdvancing !== true ||
 		(!s.bondActivityUnknown &&
 			(s.linkCount === 0 || s.activeLinks < s.linkCount))
@@ -293,16 +333,23 @@ function collectRealLiveness(): LivenessSources {
 	}
 
 	const processAlive = !processExited;
-	const { framesAdvancing, frameCount } = realFrames(processAlive);
+	const frames = realFrames(processAlive);
 
 	const captureState = getActiveEncodeStatus()?.capture?.state;
+	// Asked only while the counter rises. When it does not, nothing is arriving
+	// at all, and that has its own reason below.
+	const videoMissing =
+		frames.framesAdvancing &&
+		deriveVideoMissing(getActiveEncodeLiveness(), nowFn());
 	return {
 		isStreaming: true,
 		...(captureState !== undefined ? { captureState } : {}),
+		...(videoMissing ? { videoMissing: true as const } : {}),
 		...(engineEgressBlocked() ? { egressBlocked: true } : {}),
 		processAlive,
-		framesAdvancing,
-		frameCount,
+		// No video is no frames, whatever the egress counter does.
+		framesAdvancing: frames.framesAdvancing && !videoMissing,
+		frameCount: frames.frameCount,
 		reconnecting: null,
 		reconnectCount: 0,
 		...bond,
