@@ -509,6 +509,8 @@ export async function prepareSrtlaIpAddresses(
 			: Object.assign(() => bond() && moves.holds(), {
 					rows: (rows: readonly BondEntry[]) =>
 						bond.rows(rows) && moves.holds(),
+					// A write refused because the mark ended has replaced no netdev.
+					netdevs: bond.rows,
 				});
 	const publication = await deps.writeList(entries, current, localReceiver);
 	moves?.settle(publication);

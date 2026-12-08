@@ -1325,6 +1325,106 @@ describe("bond row ages for the carrier rule", () => {
 		// The repair restarts every row, the unchanged wlan0 included.
 		expect(heldSince("wlan0", "192.0.2.1")).toBe(3_000);
 	});
+
+	const THREE = [
+		...link("wlan0", "192.0.2.1"),
+		...link("wlan1", "192.0.2.2"),
+		...link("eth0", "192.0.2.3"),
+	];
+	const ages = () =>
+		THREE.map((row) => `${row.iface} ${heldSince(row.iface, row.ip)}`);
+
+	test("a write refused before its rename, with every netdev as it was, keeps every row's age", async () => {
+		resetBondRowAgesForTest();
+		let now = 0;
+		setBondRowClockForTest(() => now);
+		const fs = memoryFs();
+		await publishSrtlaBond(THREE, fs.deps, notStreaming);
+		const before = fs.files.get(IPS);
+		now = 5_000;
+		// A list without wlan0 whose own condition ended during the write (a
+		// roaming move's hold): the check fails, the netdevs are the same.
+		const ended = Object.assign(() => false, {
+			rows: () => false,
+			netdevs: () => true,
+		});
+		await expect(
+			publishSrtlaBond(THREE.slice(1), fs.deps, {
+				...notStreaming,
+				current: ended,
+			}),
+		).rejects.toBeInstanceOf(InterfaceReplacedError);
+		// The sender still reads the three rows it has had since 0.
+		expect(fs.files.get(IPS)).toBe(before);
+		expect(ages()).toEqual(["wlan0 0", "wlan1 0", "eth0 0"]);
+		now = 6_000;
+		// The reread writes that same list: nothing starts over.
+		expect((await publishSrtlaBond(THREE, fs.deps, notStreaming)).ok).toBe(
+			true,
+		);
+		expect(ages()).toEqual(["wlan0 0", "wlan1 0", "eth0 0"]);
+	});
+
+	test("a write refused because one netdev was replaced restarts that row's age only", async () => {
+		resetBondRowAgesForTest();
+		let now = 0;
+		setBondRowClockForTest(() => now);
+		const fs = memoryFs();
+		await publishSrtlaBond(THREE, fs.deps, notStreaming);
+		now = 5_000;
+		// Another device took wlan1's name, address and link id: the same row
+		// key, and a socket the sender has not held for 5 s. A plain capture has
+		// no `netdevs`; its `rows` is that question.
+		const sameNetdevs = (rows: readonly BondEntry[]) =>
+			rows.every((row) => row.iface !== "wlan1");
+		const replaced = Object.assign(() => sameNetdevs(THREE), {
+			rows: sameNetdevs,
+		});
+		await expect(
+			publishSrtlaBond(THREE, fs.deps, { ...notStreaming, current: replaced }),
+		).rejects.toBeInstanceOf(InterfaceReplacedError);
+		expect(ages()).toEqual(["wlan0 0", "wlan1 undefined", "eth0 0"]);
+		now = 6_000;
+		expect((await publishSrtlaBond(THREE, fs.deps, notStreaming)).ok).toBe(
+			true,
+		);
+		expect(ages()).toEqual(["wlan0 0", "wlan1 6000", "eth0 0"]);
+	});
+
+	test("a write refused after its IP list landed still restarts every row's age", async () => {
+		resetBondRowAgesForTest();
+		let now = 0;
+		setBondRowClockForTest(() => now);
+		const fs = memoryFs();
+		await publishSrtlaBond(THREE, fs.deps, notStreaming);
+		now = 5_000;
+		// The condition ends between the two renames: the list without wlan0
+		// is on disk, and no settlement stamped it.
+		let holds = true;
+		const ended = Object.assign(() => holds, {
+			rows: () => holds,
+			netdevs: () => true,
+		});
+		const deps = {
+			...fs.deps,
+			renameFile: async (from: string, to: string) => {
+				await fs.deps.renameFile(from, to);
+				if (to === IPS) holds = false;
+			},
+		};
+		await expect(
+			publishSrtlaBond(THREE.slice(1), deps, {
+				...notStreaming,
+				current: ended,
+			}),
+		).rejects.toBeInstanceOf(InterfaceReplacedError);
+		expect(fs.files.get(IPS)).not.toContain("192.0.2.1");
+		now = 6_000;
+		expect((await publishSrtlaBond(THREE, fs.deps, notStreaming)).ok).toBe(
+			true,
+		);
+		expect(ages()).toEqual(["wlan0 6000", "wlan1 6000", "eth0 6000"]);
+	});
 });
 
 describe("reload delivery", () => {

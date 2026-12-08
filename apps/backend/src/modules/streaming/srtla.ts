@@ -60,6 +60,7 @@ import {
 	defaultSidecarPath,
 	invalidateBindMapReuse,
 	isBindMapIpListUncertain,
+	isUnwrittenRefusal,
 	oweBindMapReload,
 	publishBondMapping,
 } from "./bind-map-writer.ts";
@@ -68,7 +69,11 @@ import {
 	isBondLinkMappable,
 	setBondIdentityResolverForTest,
 } from "./bond-entry.ts";
-import { noteBondRowsInDoubt, noteBondRowsWritten } from "./bond-row-age.ts";
+import {
+	noteBondRowsInDoubt,
+	noteBondRowsReplaced,
+	noteBondRowsWritten,
+} from "./bond-row-age.ts";
 import { registerSrtlaBond } from "./link-telemetry.ts";
 import { signalSenders } from "./streamloop/process-runner.ts";
 
@@ -423,6 +428,21 @@ export async function publishSrtlaBond(
 	// Checked against the rows this call's write carries after revalidation.
 	let written: readonly BondEntry[] = entries;
 	const current: InterfaceCheck = () => captured.rows(written);
+	// A refused write: what the row ages (`bond-row-age.ts`) make of it. One
+	// refused before its IP list was renamed left the sender's list alone, so
+	// only the rows whose own netdev changed have a socket their age no longer
+	// describes. A check that failed for another reason (a roaming move's
+	// hold) restarts nothing. A refusal after the IP list landed leaves the
+	// list in doubt. (The writer's own republication, `onReplaced` below, only
+	// follows a write that did not reach disk: the list is in doubt already.)
+	const noteRefusal = (error: unknown) => {
+		if (isUnwrittenRefusal(error)) {
+			const netdevs = captured.netdevs ?? captured.rows;
+			noteBondRowsReplaced(written.filter((row) => !netdevs([row])));
+		} else {
+			noteBondRowsInDoubt();
+		}
+	};
 	try {
 		const publication = await publishBondMapping(
 			entries,
@@ -508,7 +528,7 @@ export async function publishSrtlaBond(
 		return publication;
 	} catch (error) {
 		if (error instanceof InterfaceReplacedError) {
-			noteBondRowsInDoubt();
+			noteRefusal(error);
 			requestBondReread();
 		}
 		throw error;
@@ -612,6 +632,12 @@ export type BondCheck = InterfaceCheck & {
 	 * revalidation may drop captured rows, never add uncaptured ones.
 	 */
 	readonly rows: (rows: readonly BondEntry[]) => boolean;
+	/**
+	 * `rows` without any condition a caller added on top (a roaming move's
+	 * hold): do these rows still sit on the netdevs they were read from?
+	 * Absent on a plain capture, whose `rows` answers exactly that.
+	 */
+	readonly netdevs?: (rows: readonly BondEntry[]) => boolean;
 };
 
 const bondRowKey = ({ iface, ip }: BondEntry) => JSON.stringify([iface, ip]);

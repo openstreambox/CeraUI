@@ -1440,7 +1440,9 @@ registered, not timed out, not stall-gated and its payload gate not pulled or
 latched in a sender `stats` push received within the last 2.5 s and at least
 1 s after that row was listed (`streaming/sender-link-report.ts`). That second is
 the sender's own pace: it applies a reload in its once-a-second pass, so no earlier
-push can show a re-listed row's new socket. Media on the
+push can show a re-listed row's new socket. A row's age (`streaming/bond-row-age.ts`)
+survives a write refused before its IP list was renamed, except for a row whose own
+netdev changed; a write that may have reached disk unseen restarts every age. Media on the
 link is no input: an idle spare counts. Without a fresh push (stats-file poll
 only, a dropped subscription, a sender that names no interface per link)
 nothing is known and nothing counts. A registered link whose path died upstream

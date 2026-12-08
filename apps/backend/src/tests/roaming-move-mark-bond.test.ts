@@ -311,7 +311,13 @@ describe("G19: a roaming-move mark on the published bond", () => {
 					atRename.push(current());
 					// The survivors stop delivering while the list is written.
 					cancelRoamingMoveMark("wlan0");
-					atRename.push(current(), current.rows(entries));
+					atRename.push(
+						current(),
+						current.rows(entries),
+						// The mark ended; the rows still sit on the netdevs they were
+						// read from, so a refusal here restarts no row's age.
+						current.netdevs?.(entries) === true,
+					);
 					return {
 						ok: false,
 						reason: "interface_replaced",
@@ -322,6 +328,6 @@ describe("G19: a roaming-move mark on the published bond", () => {
 			"refresh",
 			{ carrierRule: true },
 		);
-		expect(atRename).toEqual([true, false, false]);
+		expect(atRename).toEqual([true, false, false, true]);
 	});
 });

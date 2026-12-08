@@ -747,6 +747,8 @@ function start(submission: Submission): void {
 			if (attempt.landed) {
 				markDiskUncertain();
 				invalidateBindMapReuse();
+			} else {
+				refusedUnwritten.add(result.error);
 			}
 			// Nothing current is left to republish until the reread submits again.
 			if (newest === submission.snapshot) newest = undefined;
@@ -765,6 +767,19 @@ function start(submission: Submission): void {
 		running = false;
 		drain();
 	});
+}
+
+// Refusals of attempts whose IP list had not been renamed when their check failed.
+const refusedUnwritten = new WeakSet<InterfaceReplacedError>();
+
+/**
+ * Is `error` the refusal of a publication that left the IP list on disk as it
+ * was? Its check failed at the IP-list rename, so the sender still reads the
+ * list it had. False for a refusal after the IP list landed, and for any
+ * error this writer did not record.
+ */
+export function isUnwrittenRefusal(error: unknown): boolean {
+	return error instanceof InterfaceReplacedError && refusedUnwritten.has(error);
 }
 
 /** An abandoned attempt's file operations settled: its I/O slot is free again. */
