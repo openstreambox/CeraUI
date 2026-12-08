@@ -308,7 +308,9 @@ await guardNonCritical("ssh-password-sync", ensureSshPasswordSynced);
 - **`ensureSshPasswordProvisioned()`** — no-op if `config.ssh_pass` is already
   set; otherwise mints one through the exact same `mintAndApplySshPassword()`
   path the operator "Reset" action uses. It never *regenerates* an existing
-  credential.
+  credential. An empty `ssh_pass` is not one: `loadConfig()` drops the field
+  and keeps the rest of the file (`dropEmptySshPassword()`), since `passwd`
+  refuses an empty password and the account could never be given it.
 - **`ensureSshPasswordSynced()`** — this is the OTA-specific half, and it
   exists because of a real cross-partition fact: `config.json` (holding
   `ssh_pass`/`ssh_pass_hash`) is `/data`-persisted and survives an A/B RAUC

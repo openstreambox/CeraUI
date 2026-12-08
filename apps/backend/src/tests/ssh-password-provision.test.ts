@@ -15,9 +15,17 @@
  * reading the real shadow file.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { initMockService, shouldUseMocks } from "../mocks/mock-service.ts";
-import { getConfig } from "../modules/config.ts";
+import {
+	getConfig,
+	getConfigFilePath,
+	loadConfig,
+	setConfigFilePath,
+} from "../modules/config.ts";
 import { setup } from "../modules/setup.ts";
 import {
 	ensureSshPasswordProvisioned,
@@ -104,6 +112,54 @@ describe("ensureSshPasswordProvisioned — no password persisted yet", () => {
 		expect(persisted).toBe(1);
 		expect(statusRefreshed).toBe(1);
 		expect(Object.hasOwn(getConfig(), "ssh_persistent")).toBe(false);
+	});
+});
+
+describe("ensureSshPasswordProvisioned: settings with an empty password", () => {
+	let dir: string;
+	let file: string;
+	let previousPath: string;
+
+	beforeEach(() => {
+		previousPath = getConfigFilePath();
+		dir = mkdtempSync(join(tmpdir(), "ssh-password-provision-"));
+		file = join(dir, "config.json");
+		setConfigFilePath(file);
+	});
+
+	afterEach(async () => {
+		writeFileSync(file, "{}");
+		await loadConfig();
+		setConfigFilePath(previousPath);
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	test("(prod) an empty ssh_pass counts as none: one is made and saved", async () => {
+		enterProd();
+		setup.ssh_user = "produser";
+		// `passwd` refuses an empty password, so this file could never be put
+		// onto the account. The rest of it is still the owner's settings.
+		writeFileSync(file, '{"ssh_pass":"","max_br":4321}');
+		await loadConfig();
+
+		expect(Object.hasOwn(getConfig(), "ssh_pass")).toBe(false);
+		expect(getConfig().max_br).toBe(4321);
+
+		const calls: Array<{ user: string; password: string }> = [];
+		// The real save, into the settings file above.
+		await ensureSshPasswordProvisioned({
+			readShadow: () => shadowLine("produser", "$y$made-up$entry"),
+			applyPassword: captureApply(calls),
+			refreshStatus: async () => {},
+		});
+
+		expect(calls).toHaveLength(1);
+		const applied = calls[0]?.password ?? "";
+		expect(applied).toMatch(/^[A-Za-z0-9]{20}$/);
+		expect(getConfig().ssh_pass === applied).toBe(true);
+		const saved = JSON.parse(readFileSync(file, "utf8"));
+		expect(saved.ssh_pass === applied).toBe(true);
+		expect(saved.max_br).toBe(4321);
 	});
 });
 

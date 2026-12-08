@@ -23,6 +23,7 @@ import {
 import { configLogView } from "../helpers/config-log-view.ts";
 import {
 	coerceLegacySource,
+	dropEmptySshPassword,
 	RUNTIME_CONFIG_DEFAULTS,
 	type RuntimeConfig,
 	runtimeConfigSchema,
@@ -87,7 +88,7 @@ export async function loadConfig() {
 		RUNTIME_CONFIG_DEFAULTS,
 		{ parsed: raw },
 	);
-	config = coerceLegacySource(result.data);
+	config = dropEmptySshPassword(coerceLegacySource(result.data));
 	authorityFailure = undefined;
 
 	// Apply mock pairing AFTER file load so it overrides any absent/undefined remote_key in config.json

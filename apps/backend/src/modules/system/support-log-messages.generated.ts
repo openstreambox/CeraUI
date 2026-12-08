@@ -749,6 +749,7 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	["config-change marker resolved — candidate persisted"],
 	["config-change marker resolved — previous values retained"],
 	["config-change marker still undecided — kept for the next reconnect"],
+	["config.json: 'ssh_pass' is empty and counts as none"],
 	['config.json: audio codec "pcm" is retired — coercing to "aac" (C5)'],
 	[
 		"config.json: no 'source' field — derived source ",
