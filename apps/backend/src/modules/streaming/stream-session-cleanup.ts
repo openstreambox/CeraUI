@@ -1,7 +1,4 @@
-import {
-	type StopRequestDeadline,
-	withStopRequestDeadline,
-} from "./stop-request-deadline.ts";
+import type { StopRequestDeadline } from "./stop-request-deadline.ts";
 import type { StreamSessionOrchestratorDeps } from "./stream-session-orchestrator.ts";
 
 type Timer = ReturnType<typeof globalThis.setTimeout> | number;
@@ -68,9 +65,14 @@ export function createSessionCleanup(
 		);
 		let raw: Promise<void>;
 		try {
-			raw = withStopRequestDeadline(caller, () =>
-				deps.stopRuntime(generation, options.confirmUnknown === true),
-			);
+			raw =
+				caller === undefined
+					? deps.stopRuntime(generation, options.confirmUnknown === true)
+					: deps.stopRuntime(
+							generation,
+							options.confirmUnknown === true,
+							caller,
+						);
 		} catch (error) {
 			raw = Promise.reject(error);
 		}
