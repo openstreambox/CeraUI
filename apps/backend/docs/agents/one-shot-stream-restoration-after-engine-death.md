@@ -181,8 +181,10 @@ dispatch, the rearm uses saved audio without identity evidence. The preceding
 request and its capture and layout remain available together if the engine
 still runs that session. The receiver selection travels with the destination
 resolved for the sender, so a save during bond preparation applies to the next
-retry. Once a retry is on air, network-input recovery compares saves to the
-dispatched request until the commit updates the marker.
+retry. A launch resolved through a managed relay keeps its relay IDs and omits
+the manual fields the relay supplied. Once a retry is on air, network-input
+recovery compares saves to the dispatched request until the commit updates the
+marker.
 The cause decides whether it opens:
 `remote` (the start failed between the box and the receiver, or in the engine) and
 `no_link` (the link preparation found none) open it; a cause on the box (`local`:

@@ -434,6 +434,7 @@ async function defaultLaunch(
 					attemptId,
 					config,
 					startAudio,
+					resolved.receiver,
 				);
 			const launched = await send(launchConfig)
 				.catch((error: unknown) => {

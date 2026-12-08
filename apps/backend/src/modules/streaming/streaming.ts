@@ -27,6 +27,7 @@ import {
 import type WebSocket from "ws";
 import {
 	type Framerate,
+	parseNamespacedRelayId,
 	type RelayProtocol,
 	type Resolution,
 	type RuntimeConfig,
@@ -251,17 +252,26 @@ export async function validateConfig(
 		throw new Error("Invalid SRT latency");
 	params.srt_latency = Math.max(validated.srt_latency, SRTLA_MIN_LATENCY_MS);
 
+	const relays = getRelays();
+	const managedReceiver =
+		relays !== undefined &&
+		Boolean(parseNamespacedRelayId(validated.relay_server ?? "").serverId);
+	const managedAccount =
+		managedReceiver &&
+		Boolean(parseNamespacedRelayId(validated.relay_account ?? "").serverId);
+	// Keep only the manual fields the resolver can use for this launch.
+	// A managed launch must not carry a dormant manual fallback into its marker.
 	const receiver: StreamReceiverSelection = {
 		relay_server: validated.relay_server,
 		relay_account: validated.relay_account,
-		srtla_addr: validated.srtla_addr,
-		srtla_port: validated.srtla_port,
-		srt_streamid: validated.srt_streamid,
+		srtla_addr: managedReceiver ? undefined : validated.srtla_addr,
+		srtla_port: managedReceiver ? undefined : validated.srtla_port,
+		srt_streamid: managedAccount ? undefined : validated.srt_streamid,
 		relay_streamid_override: validated.relay_streamid_override,
 		relay_protocol: validated.relay_protocol ?? config.relay_protocol,
 		selected_ingest_endpoint: validated.selected_ingest_endpoint,
 	};
-	const endpoint = resolveStreamEndpoint(receiver, getRelays(), undefined, {
+	const endpoint = resolveStreamEndpoint(receiver, relays, undefined, {
 		ristAvailable: getSupportedTransports().includes(RIST_TRANSPORT),
 	});
 

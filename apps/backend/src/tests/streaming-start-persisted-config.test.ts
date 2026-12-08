@@ -17,15 +17,18 @@ import type { RelaysCache } from "../helpers/config-schemas.ts";
 import { initMockService, stopMockService } from "../mocks/mock-service.ts";
 import { getConfig } from "../modules/config.ts";
 import {
+	computeSubscriptionPreload,
 	getRelays,
 	setRelaysCacheMock,
 } from "../modules/remote/remote-relays.ts";
+import { savedLaunchesRunning } from "../modules/streaming/network-input-recovery.ts";
 import {
 	initPipelines,
 	setMockHardware,
 } from "../modules/streaming/pipelines.ts";
 import { mergePersistedStartConfig } from "../modules/streaming/start-config-merge.ts";
 import { updateConfig } from "../modules/streaming/streaming.ts";
+import { resolveStreamEndpoint } from "../modules/streaming/transport/resolve-endpoint.ts";
 
 const CAPS: GetCapabilitiesResult = {
 	platform: {
@@ -119,6 +122,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+	for (const key of Object.keys(getConfig()))
+		Reflect.deleteProperty(getConfig(), key);
 	Object.assign(getConfig(), previousConfig);
 	setRelaysCacheMock(previousRelays);
 	if (configFile === undefined) await rm("config.json", { force: true });
@@ -216,6 +221,37 @@ test("managed relay input clears persisted manual endpoint fields", async () => 
 	expect(getConfig().srtla_addr).toBeUndefined();
 	expect(getConfig().srtla_port).toBeUndefined();
 	expect(getConfig().srt_streamid).toBeUndefined();
+});
+
+test("a managed Start cannot restore stale manual fields left by subscription preload", async () => {
+	expect(computeSubscriptionPreload(getConfig(), RELAYS, "ceralive")).toBe(
+		true,
+	);
+	expect(getConfig()).toMatchObject({
+		srtla_addr: "127.0.0.1",
+		srtla_port: 5000,
+		srt_streamid: "persisted-stream",
+	});
+
+	const result = await updateConfig({});
+
+	expect(result).toMatchObject({
+		srtlaAddr: "127.0.0.3",
+		srtlaPort: 7000,
+		streamid: "managed-stream",
+	});
+	expect(result.receiver).toMatchObject({
+		relay_server: "ceralive:managed",
+		relay_account: "ceralive:account",
+		srtla_addr: undefined,
+		srtla_port: undefined,
+		srt_streamid: undefined,
+	});
+	const dispatched = { ...getConfig(), ...result.receiver };
+	expect(savedLaunchesRunning(dispatched, getConfig())).toBe(true);
+	expect(() => resolveStreamEndpoint(dispatched, undefined)).toThrow(
+		"Invalid SRTLA address",
+	);
 });
 
 test("a manual destination matching a managed relay is recorded in its persisted form", async () => {
