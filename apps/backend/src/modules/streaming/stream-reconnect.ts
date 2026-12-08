@@ -29,7 +29,7 @@
   - While the input is empty, or the gateway's log cannot say (`publisherAway`),
     attempts run only at the probe interval (INPUT_PROBE_MS), whatever the
     backoff says, and `reconnecting` names the input it waits for when the log
-    is sure. If a probe is due at the deadline or later, the window expires instead.
+    is sure.
     A link coming back does not change that: it brings no camera.
   - The publisher coming back is an edge of its own (`inputReturned`): an
     attempt at once, within the same spacing as a link edge. One that was not
@@ -71,10 +71,10 @@
   while links are up backs off (BACKOFF_MIN_MS doubling to BACKOFF_MAX_MS). With
   no link to try, a quiet attempt runs at most once per probe interval
   (NO_LINK_PROBE_MS, or a third of a shorter window), in case an edge was missed.
-  One attempt runs at a time, one retry timer and one deadline timer are armed,
-  and no attempt starts once the deadline has passed. An attempt already
-  running at the deadline may finish: its success is the stream coming back,
-  its failure ends the window.
+  One attempt runs at a time, with at most one retry timer and one deadline
+  timer. A backoff, probe or link retry timer is armed only when due before
+  the deadline. An attempt already running at the deadline may finish: its
+  success is the stream coming back, its failure ends the window.
 
   STOP WINS. An operator Stop ends the window at once, wherever it is, including
   during an attempt and after the window ran out. Every attempt hands its Start

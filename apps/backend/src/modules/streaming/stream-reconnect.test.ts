@@ -24,6 +24,7 @@ function fixture(
 		readonly start?: () => Promise<StartResult>;
 		readonly newestTimerFirst?: boolean;
 		readonly windowOpenDelayMs?: number;
+		readonly beginRestartDelayMs?: number;
 	} = {},
 ) {
 	let clock = 1_000;
@@ -66,12 +67,14 @@ function fixture(
 		},
 		onOperatorStop: (listener) => {
 			stopListeners.add(listener);
+			clock += options.windowOpenDelayMs ?? 0;
 			return () => stopListeners.delete(listener);
 		},
 		isStreaming: () => streaming,
 		beginRestart: () => {
 			restarting++;
 			calls.push("restarting");
+			clock += options.beginRestartDelayMs ?? 0;
 			let ended = false;
 			return () => {
 				if (ended) return;
@@ -120,9 +123,7 @@ function fixture(
 				}
 			};
 		},
-		log: (message) => {
-			if (message === "window opened") clock += options.windowOpenDelayMs ?? 0;
-		},
+		log: () => {},
 	};
 	const reconnect = createStreamReconnect(deps);
 	const flush = async () => {
@@ -1742,7 +1743,7 @@ describe("the window waits for the camera instead of starting the engine", () =>
 
 describe("a Start with nothing publishing to the network input", () => {
 	test.each(["deadline", "probe"] as const)(
-		"at a 30 s tie, only the deadline is armed (%s timer would run first)",
+		"at 30 s, only the deadline is armed with %s-first tie breaking",
 		async (firstTimer) => {
 			const f = fixture({
 				links: ["10.0.0.2"],
@@ -1788,6 +1789,25 @@ describe("a Start with nothing publishing to the network input", () => {
 			first_start: true,
 		});
 		expect(opened).toMatchObject({ remaining_ms: 30_000 });
+	});
+
+	test("time spent raising the restarting flag counts toward the deadline", async () => {
+		const f = fixture({
+			links: ["10.0.0.2"],
+			maxMs: 30_000,
+			beginRestartDelayMs: 1,
+		});
+		f.setMissingInput("rtmp");
+		expect(f.reconnect.afterStartWithoutInput()).toBe(true);
+		expect(f.published.at(-1)).toMatchObject({ remaining_ms: 29_999 });
+		await f.advance(29_998);
+		expect(f.reconnect.status()).toMatchObject({ remaining_ms: 1 });
+		await f.advance(1);
+		expect(f.published.at(-1)).toMatchObject({
+			state: "expired",
+			reason: "no_input",
+		});
+		expect(f.attempts()).toBe(0);
 	});
 
 	test("opens the window, which waits for the camera and starts the stream when it arrives", async () => {
