@@ -23,6 +23,8 @@ import type {
 	ClaimCodeOutput,
 	CompletePairingInput,
 	CompletePairingOutput,
+	EsimOperationInput,
+	EsimOperationOutput,
 	EventBootRecord,
 	EventListInput,
 	EventListOutput,
@@ -37,6 +39,8 @@ import type {
 	HotspotToggleInput,
 	HotspotToggleOutput,
 	InstallUpdatesNowInput,
+	KeepReconnectingInput,
+	KeepReconnectingOutput,
 	KioskConfigureInput,
 	KioskConfigureOutput,
 	KioskOskInput,
@@ -62,9 +66,12 @@ import type {
 	LogRetention,
 	LogStorage,
 	LogStorageOutput,
+	MoblinkResult,
+	MoblinkStatus,
 	ModemBandsInput,
 	ModemBandsOutput,
 	ModemCapabilitiesOutput,
+	ModemClearUnreadableRecordInput,
 	ModemConfigInput,
 	ModemConfigOutput,
 	ModemCredentialsInput,
@@ -86,12 +93,19 @@ import type {
 	NetifConfigOutput,
 	OpenRouterAdminInput,
 	OpenRouterAdminOutput,
+	PhoneBoxSettings,
+	PhoneWay,
+	PortalWindowInput,
+	PortalWindowStatus,
+	PowerResponse,
 	PreviewTokenOutput,
 	RelayValidateInput,
 	RelayValidateOutput,
 	ReloadAudioDelayInput,
 	ReloadAudioDelayOutput,
 	RemoteConfigInput,
+	RestartConnectionInput,
+	RestartConnectionOutput,
 	Revisions,
 	RevokeTokenInput,
 	RevokeTokenOutput,
@@ -113,6 +127,8 @@ import type {
 	SetModemGpsInput,
 	SetModemGpsOutput,
 	SetPasswordInput,
+	SetReconnectInput,
+	SetReconnectOutput,
 	SetRouterControlInput,
 	SetRouterControlOutput,
 	SetRouterNetModeInput,
@@ -144,6 +160,8 @@ import type {
 	SwitchInputInput,
 	SwitchInputOutput,
 	SyslogInput,
+	TailscaleEnabledInput,
+	TailscaleJoinInput,
 	UpdateCapabilities,
 	UpdateDetails,
 	UpdateOutcome,
@@ -168,8 +186,18 @@ import { getRpcSocketUrl } from "../env";
 import { nextBackoffDelay } from "./backoff";
 import { parseServerPing, shouldForceCloseHalfOpen } from "./half-open";
 import { createHeartbeatTracker, HEARTBEAT_THRESHOLD_MS } from "./heartbeat";
-import { NotSentError, RpcError, type RpcErrorEnvelope } from "./rpc-error";
-import { CallTimeoutError, RPC_CALL_TIMEOUT_MS } from "./rpc-timeouts";
+import {
+	NotSentError,
+	type NotSentReason,
+	RpcError,
+	type RpcErrorEnvelope,
+} from "./rpc-error";
+import {
+	CallTimeoutError,
+	PROCEDURE_TIMEOUT_MS,
+	RPC_CALL_TIMEOUT_MS,
+} from "./rpc-timeouts";
+import { mayHoldForReauth, SIGN_IN_PROCEDURE } from "./session-gate-policy";
 import { nextSocketEpoch } from "./socket-epoch.svelte";
 
 export class ConnectionResetError extends Error {
@@ -216,6 +244,14 @@ interface PendingRequest {
 type MessageHandler = (type: string, data: unknown, seq?: number) => void;
 type ConnectionHandler = (state: ConnectionState) => void;
 
+/** A call waiting for the session to be signed in again on a new socket. */
+interface HeldCall {
+	/** Monotonic time after which it may never be sent. */
+	deadline: number;
+	release: () => void;
+	fail: (error: NotSentError) => void;
+}
+
 /**
  * RPC Client class
  */
@@ -238,6 +274,17 @@ class RPCClient {
 	private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 	/** Tracks last inbound frame time; drives half-open force-close (Task 14). */
 	private heartbeatTracker = createHeartbeatTracker();
+	/**
+	 * Session gate. The device authenticates each socket, not the page: a new
+	 * socket starts signed out even when the page holds a session. While the
+	 * page holds one (`sessionActive`), a new socket is `socketSignedIn = false`
+	 * until the reconnect re-auth confirms or fails it, and calls other than the
+	 * sign-in wait in `heldCalls` instead of reaching the device and coming back
+	 * as "Authentication required".
+	 */
+	private sessionActive = false;
+	private socketSignedIn = true;
+	private heldCalls = new Set<HeldCall>();
 
 	/**
 	 * Get WebSocket URL
@@ -282,6 +329,8 @@ class RPCClient {
 			if (this.socket !== null) {
 				this.stopKeepAlive();
 				this.socket = null;
+				// Held calls belong to the socket they waited on, never its successor.
+				this.failHeldCalls("disconnected");
 				this.rejectPendingRequests();
 			}
 
@@ -291,8 +340,13 @@ class RPCClient {
 			socket.onopen = () => {
 				if (this.socket !== socket) return;
 				nextSocketEpoch();
+				// Armed before any handler hears "connected", so nothing can slip
+				// a call onto the new socket ahead of the re-auth.
+				this.socketSignedIn = !this.sessionActive;
 				this.setConnectionState("connected");
-				this.reconnectAttempts = 0;
+				// A socket that still has to be signed in is not a recovery yet: the
+				// backoff keeps growing until the re-auth confirms it.
+				if (this.socketSignedIn) this.reconnectAttempts = 0;
 				this.heartbeatTracker.recordTraffic(Date.now());
 				this.startKeepAlive();
 			};
@@ -300,6 +354,7 @@ class RPCClient {
 			socket.onclose = () => {
 				if (this.socket !== socket) return;
 				this.socket = null;
+				this.failHeldCalls("disconnected");
 				this.rejectPendingRequests();
 				this.setConnectionState("disconnected");
 				this.stopKeepAlive();
@@ -344,9 +399,89 @@ class RPCClient {
 		this.stopKeepAlive();
 		const socket = this.socket;
 		this.socket = null;
+		this.failHeldCalls("disconnected");
 		this.rejectPendingRequests();
 		socket?.close();
 		this.setConnectionState("disconnected");
+	}
+
+	/**
+	 * The page signed in (`true`) or went back to the login screen (`false`).
+	 * Signing in happens on the current socket, so it counts as signed in; on
+	 * sign-out, held calls fail as `signed-out`.
+	 */
+	setSessionActive(active: boolean): void {
+		this.sessionActive = active;
+		if (active) {
+			this.confirmSocketSignedIn();
+		} else {
+			this.socketSignedIn = true;
+			this.failHeldCalls("signed-out");
+		}
+	}
+
+	/** The reconnect re-auth signed this socket in: send what was held. */
+	confirmSocketSignedIn(): void {
+		this.socketSignedIn = true;
+		this.reconnectAttempts = 0;
+		const held = [...this.heldCalls];
+		this.heldCalls.clear();
+		for (const call of held) call.release();
+	}
+
+	/** The reconnect re-auth did not finish: drop what was held, unsent. */
+	failHeldCalls(reason: NotSentReason): void {
+		const held = [...this.heldCalls];
+		this.heldCalls.clear();
+		for (const call of held) call.fail(new NotSentError(reason));
+	}
+
+	/** Whether calls on the current socket wait for the reconnect re-auth. */
+	isAwaitingSignIn(): boolean {
+		return !this.socketSignedIn;
+	}
+
+	/**
+	 * Close the current socket so the reconnect loop opens a fresh one, and with
+	 * it a fresh re-auth. For a re-auth that could not finish on a socket that
+	 * still looks open.
+	 */
+	recycleSocket(): void {
+		this.socket?.close();
+	}
+
+	/** Monotonic clock for held-call deadlines (a test seam, like `getUrl`). */
+	private now = (): number => performance.now();
+
+	/**
+	 * Wait for the re-auth to sign this socket in. Resolves with the deadline the
+	 * call must still meet. A call whose deadline passes leaves the queue at that
+	 * moment, and one released after its deadline (its timer was late, say in a
+	 * throttled tab) is refused at release: either way it is never sent.
+	 */
+	private holdForSignIn(timeout: number): Promise<number> {
+		return new Promise<number>((resolve, reject) => {
+			const call: HeldCall = {
+				deadline: this.now() + timeout,
+				release: () => {
+					clearTimeout(timer);
+					if (this.now() >= call.deadline) {
+						reject(new NotSentError("reconnected"));
+					} else {
+						resolve(call.deadline);
+					}
+				},
+				fail: (error) => {
+					clearTimeout(timer);
+					reject(error);
+				},
+			};
+			const timer = setTimeout(() => {
+				this.heldCalls.delete(call);
+				reject(new NotSentError("reconnected"));
+			}, timeout);
+			this.heldCalls.add(call);
+		});
 	}
 
 	private rejectPendingRequests(): void {
@@ -534,12 +669,33 @@ class RPCClient {
 
 		const id = this.generateId();
 		const request: RPCRequest = { id, path, input };
+		// Serialized now: callers may scrub or reuse `input` as soon as this
+		// returns (a password field is cleared right after), held or not.
+		const frame = JSON.stringify(request);
+		let budget = timeout;
+
+		const procedure = path.join(".");
+		if (!this.socketSignedIn && procedure !== SIGN_IN_PROCEDURE) {
+			// Only reads may wait for the re-auth (session-gate-policy.ts); any
+			// other call fails now and is never sent, whatever happens next.
+			if (!mayHoldForReauth(procedure)) {
+				throw new NotSentError("reconnected");
+			}
+			const deadline = await this.holdForSignIn(timeout);
+			if (this.socket?.readyState !== WebSocket.OPEN) {
+				throw new NotSentError();
+			}
+			// The wait counts against the caller's budget, not on top of it, and a
+			// call past its deadline is never sent.
+			budget = deadline - this.now();
+			if (budget <= 0) throw new NotSentError("reconnected");
+		}
 
 		return new Promise<T>((resolve, reject) => {
 			const timeoutHandle = setTimeout(() => {
 				this.pendingRequests.delete(id);
 				reject(new CallTimeoutError(`Request timeout: ${path.join(".")}`));
-			}, timeout);
+			}, budget);
 
 			this.pendingRequests.set(id, {
 				resolve: resolve as (value: unknown) => void,
@@ -549,7 +705,7 @@ class RPCClient {
 			});
 
 			try {
-				this.socket?.send(JSON.stringify(request));
+				this.socket?.send(frame);
 			} catch (error) {
 				clearTimeout(timeoutHandle);
 				this.pendingRequests.delete(id);
@@ -644,15 +800,6 @@ class RPCClient {
  * clearAll: 10s admission + 15s drain + 4 commands + Rotate + deletion
  *           + 4 readouts = 191.5s. Late settlement is not on the reply path.
  */
-const PROCEDURE_TIMEOUT_MS: Readonly<Record<string, number>> = {
-	"streaming.start": 75_000,
-	"logs.previewBundle": 75_000,
-	"logs.createBundle": 75_000,
-	"logs.getStorage": 60_000,
-	"logs.setRetention": 135_000,
-	"logs.deleteLegacyDebug": 75_000,
-	"logs.clearAll": 210_000,
-};
 
 function createRPCProxy<T extends object>(
 	client: RPCClient,
@@ -724,6 +871,11 @@ export type AddonOpResult =
  * Maps contract structure to callable async functions
  */
 export interface TypedRPC {
+	moblink: {
+		getStatus: () => Promise<MoblinkStatus>;
+		setCredential: (input: { password: string }) => Promise<MoblinkResult>;
+		clearCredential: () => Promise<MoblinkResult>;
+	};
 	events: {
 		list: (input: EventListInput) => Promise<EventListOutput>;
 		boots: () => Promise<EventBootRecord[]>;
@@ -744,6 +896,13 @@ export interface TypedRPC {
 			input?: undefined,
 			onSent?: () => void,
 		) => Promise<StreamingStopOutput>;
+		restartConnection: (
+			input: RestartConnectionInput,
+		) => Promise<RestartConnectionOutput>;
+		keepReconnecting: (
+			input: KeepReconnectingInput,
+		) => Promise<KeepReconnectingOutput>;
+		setReconnect: (input: SetReconnectInput) => Promise<SetReconnectOutput>;
 		setBitrate: (input: BitrateInput) => Promise<BitrateOutput>;
 		getPipelines: () => Promise<unknown>;
 		getAudioCodecs: () => Promise<unknown>;
@@ -777,7 +936,14 @@ export interface TypedRPC {
 		) => Promise<ReloadAudioDelayOutput>;
 	};
 	modems: {
+		esimOperation: (input: EsimOperationInput) => Promise<EsimOperationOutput>;
 		getAll: () => Promise<unknown>;
+		getRadioHealth: () => Promise<
+			Record<string, import("@ceraui/rpc/schemas").RadioHealth>
+		>;
+		clearUnreadableRecord: (
+			input: ModemClearUnreadableRecordInput,
+		) => Promise<ModemMutationAckOutput>;
 		configure: (input: ModemConfigInput) => Promise<ModemConfigOutput>;
 		scan: (input: ModemScanInput) => Promise<ModemScanOutput>;
 		unlockSim: (input: SimUnlockInput) => Promise<SimUnlockOutput>;
@@ -918,6 +1084,7 @@ export interface TypedRPC {
 		) => Promise<ModemMutationAckOutput>;
 	};
 	wifi: {
+		portal: (input: PortalWindowInput) => Promise<PortalWindowStatus>;
 		getStatus: () => Promise<unknown>;
 		connect: (input: WifiConnectInput) => Promise<WifiOperationOutput>;
 		disconnect: (input: WifiDisconnectInput) => Promise<WifiOperationOutput>;
@@ -943,6 +1110,12 @@ export interface TypedRPC {
 		) => Promise<SetWifiAdapterModeOutput>;
 	};
 	network: {
+		getSharingPolicy: () => Promise<
+			import("@ceraui/rpc/schemas").SharingPolicy
+		>;
+		setSharingPolicy: (
+			input: import("@ceraui/rpc/schemas").SharingPolicy,
+		) => Promise<import("@ceraui/rpc/schemas").SharingPolicy>;
 		getInterfaces: () => Promise<unknown>;
 		configure: (input: NetifConfigInput) => Promise<NetifConfigOutput>;
 		/**
@@ -957,6 +1130,25 @@ export interface TypedRPC {
 		setIngestEnabled: (
 			input: SetIngestEnabledInput,
 		) => Promise<SetIngestEnabledOutput>;
+	};
+	devices: {
+		helperOffer: () => Promise<{
+			ok: boolean;
+			refusal?: string;
+			retryPort: boolean;
+			rearmExhausted: boolean;
+			usb2: boolean;
+			tokens: { key: string; token: string }[];
+		}>;
+		retryPort: (input: { confirmed: boolean }) => Promise<{
+			ok: boolean;
+			refusal?: string;
+		}>;
+		usb2: (input: {
+			confirmed: boolean;
+			key: string;
+			token: string;
+		}) => Promise<{ ok: boolean; refusal?: string }>;
 	};
 	/**
 	 * The BlueZ operator surface. Every mutation answers the ONE shared
@@ -983,12 +1175,14 @@ export interface TypedRPC {
 		) => Promise<BluetoothMutationOutput>;
 	};
 	system: {
+		getPhoneBox: () => Promise<PhoneBoxSettings>;
+		setPhoneWay: (input: PhoneWay) => Promise<PhoneWay>;
 		getRevisions: () => Promise<Revisions>;
 		getSensors: () => Promise<unknown>;
 		getLog: (input?: LogInput) => Promise<unknown>;
 		getSyslog: (input?: SyslogInput) => Promise<unknown>;
-		poweroff: () => Promise<SuccessResponse>;
-		reboot: () => Promise<SuccessResponse>;
+		poweroff: () => Promise<PowerResponse>;
+		reboot: () => Promise<PowerResponse>;
 		startUpdate: () => Promise<SuccessResponse>;
 		updateOutcome: (input: UpdateOutcomeInput) => Promise<UpdateOutcome>;
 		checkForUpdates: () => Promise<SuccessResponse>;
@@ -996,6 +1190,11 @@ export interface TypedRPC {
 		sshStop: () => Promise<SuccessResponse>;
 		sshSetPersistent: (input: SshPersistentInput) => Promise<SuccessResponse>;
 		sshResetPassword: () => Promise<{ success: boolean; password?: string }>;
+		tailscaleJoin: (input: TailscaleJoinInput) => Promise<SuccessResponse>;
+		tailscaleSetEnabled: (
+			input: TailscaleEnabledInput,
+		) => Promise<SuccessResponse>;
+		tailscaleLogout: () => Promise<SuccessResponse>;
 		getCloudProviders: () => Promise<unknown>;
 		setRemoteConfig: (input: RemoteConfigInput) => Promise<SuccessResponse>;
 		setAutostart: (input: { autostart: boolean }) => Promise<AutostartOutput>;
