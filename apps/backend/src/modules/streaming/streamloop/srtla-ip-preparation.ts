@@ -148,6 +148,14 @@ const defaultSrtlaIpPreparationDeps: SrtlaIpPreparationDeps = {
   good. Such a backup lets the radio go, and the stream then depends on the
   sender's own stall handling until the radio is back and registered again.
 
+  The decision to let a radio go is logged with the backup that allowed it
+  and how long the sender has held that backup's row. It is logged here,
+  before the roaming-move rule and before the list is written: that rule can
+  still take the backup out, a write can still be refused, and the next
+  refresh decides again. A marked radio that neither line names was not
+  judged here: it was already out of the collected list (the interface poll
+  drops a radio that is not running, with no backup test).
+
   Otherwise the list keeps the marked entries, and one log line names what
   each other entry of their family was missing: an empty list, or one with
   only links the receiver cannot be reached over, would make the sender drop
@@ -215,18 +223,36 @@ const liveRoamingMoveRule = (entries: BondEntry[]) =>
 	);
 
 /*
-  A backup's `iface ip` row must have been in every IP list the sender read
-  (`bond-row-age.ts`, stamped when the writer settles) for
-  SURVIVOR_ROW_AGE_MS, and the report that vouches for it must have been
-  received at least REPORT_AFTER_LISTING_MS after that stamp. A link that left
-  the list and came back under the same address has a new socket, and a
-  report from before the sender applied the reload still shows the old one
-  registered.
+  A backup's row (`bond-row-age.ts`: its interface, address and link id,
+  stamped when the writer settles) must have been in every IP list the sender
+  read for SURVIVOR_ROW_AGE_MS, and the report that vouches for it must have
+  been received at least REPORT_AFTER_LISTING_MS after that stamp. A link
+  that left the list and came back under the same address has a new socket,
+  and a report from before the sender applied the reload still shows the old
+  one registered.
 
-  This is an allowance, not a proof: it holds while the sender applies a
-  reload, and a push reaches this process, within REPORT_AFTER_LISTING_MS.
-  The sender does not date its pushes on a clock this process can compare, so
-  a push held up for longer than that, with none after it, would still count.
+  The sender starts reading a list when the reload signal arrives. With a
+  bind map that read runs beside its event loop and tries again, for up to
+  2 s, while the list and the map do not match yet. What it read is applied
+  at the end of the next once-a-second pass, after that pass has pushed its
+  report. With a prompt signal and a first read that matches, the first push
+  that can show a re-listed row's new socket leaves 1 to 2 s after the write.
+  (On a ROCK 5B+ with two Wi-Fi radios the receiver logged a re-listed link's
+  registration 27 to 993 ms after the list write: 66 relists, median 349 ms.)
+
+  The row age is longer than that second on purpose. The stamp is the write,
+  not the reload the sender took: a signal whose delivery fails is sent again
+  after SRTLA_RELOAD_RETRY_DELAY_MS, the sender's read can try again, and a
+  push or a pass can be late or go missing. A push sampled before the reload
+  can then arrive a second or more after the stamp and still show the old
+  socket registered. A row age of one second would count it at once; 2.5 s
+  gives later pushes time to replace it.
+
+  This is an allowance, not a proof. The sender does not date its pushes on a
+  clock this process can compare and does not say which list it has applied,
+  so a reload it took late, or a push with none after it, still counts at
+  2.5 s. Closing that needs the row dated from the list the sender has
+  applied, not from the write.
   (The session's refresh reloads the sender right after the settled write.)
 */
 export const SURVIVOR_ROW_AGE_MS = SENDER_LINK_REPORT_FRESH_MS;
@@ -309,6 +335,45 @@ function withoutDeafWifi(
 		entries.filter((entry) => judged.get(entry) === undefined).map(family),
 	);
 	const kept = deaf.filter((entry) => !backedUp.has(family(entry)));
+	const left = deaf.filter((entry) => !kept.includes(entry));
+	if (left.length > 0) {
+		// The counterpart of the line below: which link lets each radio go, and
+		// how long the sender has held its row. It is this rule's decision, not
+		// the written list: the roaming-move rule runs after it and can still
+		// take the named backup out, and the write can be refused or replaced by
+		// a newer one. The line's own fields are about the first radio; of its
+		// family's backups the one listed longest stands for them.
+		const backups = entries
+			.filter((entry) => judged.get(entry) === undefined)
+			.filter((entry) => left.some((link) => family(link) === family(entry)))
+			.map((entry) => ({
+				ifname: entry.iface,
+				family: family(entry),
+				row_age_ms: Math.round(now - (bondRowHeldSince(entry) ?? now)),
+			}));
+		const first = left[0];
+		const oldest = backups
+			.filter((backup) => first && backup.family === family(first))
+			.reduce<(typeof backups)[number] | undefined>(
+				(a, b) => (a && a.row_age_ms >= b.row_age_ms ? a : b),
+				undefined,
+			);
+		logger.info(
+			"Wi-Fi links without carrier to be left out: backup link registered",
+			{
+				ifname: first?.iface,
+				backup: oldest?.ifname,
+				row_age_ms: oldest?.row_age_ms,
+				// How long ago the sender's report that vouches for the backups came.
+				report_age_ms:
+					report === undefined
+						? undefined
+						: Math.round(now - report.receivedAt),
+				ifnames: left.map((entry) => entry.iface),
+				backups,
+			},
+		);
+	}
 	if (kept.length > 0) {
 		// The line's own fields are about the first kept link: the other entries
 		// of its address family, and of those the one that got furthest through
