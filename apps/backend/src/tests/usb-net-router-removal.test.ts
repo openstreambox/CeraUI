@@ -46,6 +46,7 @@ import {
 	defaultRouterCellularScanDeps,
 	getRouterCellularMarker,
 	getUsbPhysicalDescriptor,
+	onUsbNetScanCommitted,
 	type RouterCellularScanDeps,
 	refreshUsbNetMarkers,
 	resetUsbNetMarkers,
@@ -152,6 +153,45 @@ afterEach(() => {
 	resetPhysicalIdentityRegistry();
 	resetBondOptOut();
 	resetRouterCellularAdmin();
+});
+
+test("an unchanged down interface does not cause USB scan commits on each tick", async () => {
+	const down = "eth7";
+	const scan = firstSightScan(
+		`${firstSightIfconfig(ROUTER, IP)}\n\n${down}: flags=4099<UP,BROADCAST,MULTICAST> mtu 1500`,
+		{
+			blocked: [],
+			buses: { [ROUTER]: "usb", [down]: "pci" },
+			usbReader: routerDongleDeps(),
+			indexed: true,
+		},
+	);
+	await updateNetif();
+	expect(getRouterCellularMarker(ROUTER)).toBeDefined();
+	expect(getNetworkInterfaces()[down]).toBeUndefined();
+	expect(usbNetScanCovers(down)).toBe(true);
+
+	let commits = 0;
+	const unsubscribe = onUsbNetScanCommitted(() => {
+		commits++;
+	});
+	try {
+		// Put cadence first so the first tick also tests a settled snapshot.
+		for (let tick = 0; tick < 4; tick++) {
+			await refreshRouterCellularState();
+			await updateNetif();
+		}
+		expect(commits).toBe(0);
+		expect(usbNetScanCovers(down)).toBe(true);
+
+		scan.setOutput(firstSightIfconfig(ROUTER, IP));
+		await updateNetif();
+		await refreshRouterCellularState();
+		expect(commits).toBe(1);
+		expect(usbNetScanCovers(down)).toBe(false);
+	} finally {
+		unsubscribe();
+	}
 });
 
 for (const removal of ["monitor", "absent"] as const) {

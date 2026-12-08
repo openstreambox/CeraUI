@@ -6,9 +6,12 @@
 
 The OS producer waits up to 2 seconds before publishing interface names not
 covered by the last committed USB scan. It scans the full parsed interface set,
-rechecks after supersession and fences older OS refreshes. The periodic USB
-caller joins an in-flight scan, so a sweep of the old netif set cannot replace
-the producer's new-interface sweep.
+rechecks after supersession and fences older OS refreshes. The periodic USB scan
+uses the last published roster, including interfaces without carrier, and drops
+retired names. It joins an in-flight scan so the previous roster cannot replace
+the producer's new-interface sweep. A carrier change alone no longer removes a
+name from periodic USB coverage. Confirmed removal and replacement still retire
+the old identity, and real coverage or descriptor changes still commit.
 
 The NetworkManager dummy interface `roam-counter` is excluded by exact name
 from the netif roster on both device-state events and OS polls.
