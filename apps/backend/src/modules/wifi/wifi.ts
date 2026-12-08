@@ -15,6 +15,7 @@
     along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+import { noteLinksListed } from "../network/link-discovery.ts";
 import {
 	getNetworkInterfaceIncarnation,
 	refreshWifiApClientZones,
@@ -613,6 +614,7 @@ export function broadcastWifiState() {
 		),
 	);
 	broadcastMsg("status", { wifi }, 0, true, { wifi: legacy });
+	noteLinksListed("wifi", wifi);
 	recordHotspotClientsBroadcast();
 }
 
