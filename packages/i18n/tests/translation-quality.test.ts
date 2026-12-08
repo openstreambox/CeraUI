@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
-
-import { readdirSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
+import { CATALOG_LAYERS } from "../scripts/catalog-overlay.js";
 
 import type { LocaleCode } from "../src/locale-lifecycle.js";
 import type { CatalogValue } from "./helpers/catalog.js";
@@ -162,7 +162,16 @@ describe("catalog-wide English-copy ratchet", () => {
 	}
 
 	it("covers exactly the non-English catalog files on disk", () => {
-		const diskLocales = readdirSync(new URL("../messages/", import.meta.url))
+		const diskLocales = [
+			...new Set(
+				CATALOG_LAYERS.flatMap((layer) => {
+					const dir = new URL(`../${layer}/`, import.meta.url);
+					return layer === "messages-osb" && !existsSync(dir)
+						? []
+						: readdirSync(dir);
+				}),
+			),
+		]
 			.filter((name) => name.endsWith(".json") && name !== "en.json")
 			.map((name) => name.slice(0, -5))
 			.sort();
