@@ -1,3 +1,4 @@
+import { updateChannelUrlSchema } from "@ceraui/rpc/schemas";
 import {
 	type HeldAddress,
 	heldAddress,
@@ -43,7 +44,9 @@ function sameAddress(a: HeldAddress, b: HeldAddress): boolean {
  * The channel address as saved, from both settings files, without the
  * settings loader: that one is asynchronous, migrates and logs, and this runs
  * inside the logger. A file that is there but cannot be read, or whose
- * `channelUrl` is not an address, leaves the address unknown.
+ * `channelUrl` is not an address the settings accept, leaves the address
+ * unknown: only such an address is known to carry nothing private outside its
+ * first path part. What can still be read from it is held all the same.
  */
 function channelAddresses(now: number) {
 	const { paths, revision } = updateSettingsFiles();
@@ -62,10 +65,11 @@ function channelAddresses(now: number) {
 					? saved.channelUrl
 					: undefined;
 			if (url === undefined) continue;
-			if (typeof url !== "string" || !URL.canParse(url)) {
+			if (typeof url !== "string") {
 				unreadable = true;
 				continue;
 			}
+			if (!updateChannelUrlSchema.safeParse(url).success) unreadable = true;
 			const address = heldAddress(url);
 			if (address && !addresses.some((held) => sameAddress(held, address)))
 				addresses.push(address);

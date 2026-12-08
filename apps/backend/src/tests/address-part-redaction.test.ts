@@ -169,6 +169,22 @@ describe("the part by its place behind the host", () => {
 		).toBe(`https://${HOST}/${M}/x`);
 	});
 
+	// A cache folder or a mirror named after the host holds the same part.
+	test.each([
+		[
+			"inside a file path",
+			`/var/cache/made-up/${HOST}/${OTHER}/update.manifest`,
+			`/var/cache/made-up/${HOST}/${M}/update.manifest`,
+		],
+		[
+			"inside the path of another address",
+			`https://mirror.example.test/${HOST}/${OTHER}/x`,
+			`https://mirror.example.test/${HOST}/${M}/x`,
+		],
+	])("is cut behind the host's name %s", (_label, text, expected) => {
+		expect(cut(text).text).toBe(expected);
+	});
+
 	test.each([
 		["a longer host name", `https://my${HOST}/${OTHER}`],
 		["a host name that goes on", `https://${HOST}.invalid/${OTHER}`],
@@ -194,6 +210,14 @@ describe("an address with a shortest length for the cut by position", () => {
 			"a first part one character too short",
 			`https://${HOST}/${"a".repeat(19)}/x`,
 		],
+		[
+			"a short first part with every character escaped twice",
+			`https://${HOST}/${[..."dists"].map((char) => `%25${char.charCodeAt(0).toString(16)}`).join("")}/x`,
+		],
+		[
+			"a short first part with JSON escapes",
+			`https://${HOST}/${[..."pool"].map((char) => `\\u00${char.charCodeAt(0).toString(16)}`).join("")}/x`,
+		],
 	])("leaves %s alone", (_label, text) => {
 		expect(cut(text, source).text).toBe(text);
 	});
@@ -217,6 +241,19 @@ describe("an address with a shortest length for the cut by position", () => {
 	test("still cuts the held part by its value wherever it stands", () => {
 		expect(cut(`a ${PART} b`, source).text).toBe(`a ${M} b`);
 	});
+
+	test("cuts a part of that length with every character escaped", () => {
+		const escapedPart = [..."a".repeat(20)].map(() => "%61").join("");
+		expect(cut(`https://${HOST}/${escapedPart}/x`, source).text).toBe(
+			`https://${HOST}/${M}/x`,
+		);
+	});
+
+	test("cuts what an earlier cut by value left behind its marker, however short", () => {
+		expect(cut(`https://${HOST}/[redacted]tail/x`, source).text).toBe(
+			`https://${HOST}/${M}/x`,
+		);
+	});
 });
 
 describe("a text that was cut before", () => {
@@ -232,6 +269,34 @@ describe("a text that was cut before", () => {
 			expect(cut(text)).toEqual({ text, redactions: 0 });
 	});
 
+	// A part that begins with the held one: a cut by value alone leaves the
+	// rest standing behind its marker.
+	test.each([
+		["the untyped marker", "[REDACTED]"],
+		["a typed marker", "[REDACTED:update_address]"],
+		["a marker in lower case", "[redacted]"],
+	])("loses what stands behind %s in the same part", (_label, marker) => {
+		for (const [text, expected] of [
+			[`https://${HOST}/${marker}tail/stable`, `https://${HOST}/${M}/stable`],
+			[
+				`https:\\/\\/${HOST}\\/${marker}tail\\/stable`,
+				`https:\\/\\/${HOST}\\/${M}\\/stable`,
+			],
+			[`${HOST}_${marker}tail_dists`, `${HOST}_${M}_dists`],
+			[`https://${HOST}/${marker}%74ail`, `https://${HOST}/${M}`],
+		] as const)
+			expect(cut(text).text).toBe(expected);
+	});
+
+	test("is cut whole when a longer part begins with the held one", () => {
+		const longer = `https://${HOST}/${PART}tail/stable`;
+		expect(cut(longer).text).toBe(`https://${HOST}/${M}/stable`);
+		// Also when the held part was cut out of it before, by value alone.
+		expect(cut(longer.replace(PART, "[REDACTED]")).text).toBe(
+			`https://${HOST}/${M}/stable`,
+		);
+	});
+
 	// The support bundle checks each finished JSON line for anything left to
 	// cut and refuses the download when it finds something.
 	test("has nothing left to cut once it is written as JSON, whatever follows the host", () => {
@@ -243,6 +308,28 @@ describe("a text that was cut before", () => {
 				`https://${HOST}/${char}${OTHER}/x`,
 				`https://${HOST}/${OTHER}${char}x`,
 				`${HOST}_${char}${OTHER}_x`,
+			]) {
+				const once = cutAddressParts(text, matcher, () => "[REDACTED]").text;
+				if (matcher(JSON.stringify(once)).length !== 0) left.push(code);
+			}
+		}
+		expect(left).toEqual([]);
+	});
+
+	// The same with a shortest length: a first part left alone because it is
+	// short stays short when its control characters are written as escapes.
+	test("has nothing left to cut once it is written as JSON, with a shortest length too", () => {
+		const matcher = addressPartMatcher([
+			{ host: HOST, part: PART, placeMin: 20 },
+		]);
+		const short = "a".repeat(15);
+		const left: number[] = [];
+		for (let code = 0; code <= 0xffff; code++) {
+			const char = String.fromCharCode(code);
+			for (const text of [
+				`https://${HOST}/${char}${short}/x`,
+				`https://${HOST}/${short}${char}${char}${char}${char}/x`,
+				`${HOST}_${char}${short}${char}_x`,
 			]) {
 				const once = cutAddressParts(text, matcher, () => "[REDACTED]").text;
 				if (matcher(JSON.stringify(once)).length !== 0) left.push(code);
@@ -288,6 +375,20 @@ describe("more than one address", () => {
 		});
 	});
 
+	test("behind a host two addresses share, the first one's rule decides", () => {
+		const shared = [
+			{ host: HOST, part: PART },
+			{ host: HOST, part: "pkg_made-up_token_000731", placeMin: 20 },
+		];
+		expect(
+			cutAddressParts(
+				`https://${HOST}/dists/x`,
+				addressPartMatcher(shared),
+				() => M,
+			).text,
+		).toBe(`https://${HOST}/${M}/x`);
+	});
+
 	test("a held part behind the other host is one cut, marked as the first", () => {
 		expect(typed(`https://packages.example.test/${PART}/x`)).toEqual({
 			text: "https://packages.example.test/[0]/x",
@@ -325,6 +426,35 @@ describe("the addresses the logger cuts with", () => {
 			throw new Error("unreadable");
 		});
 		expect(redactRetainedAddressParts(PART)).toBe("[REDACTED]");
+	});
+});
+
+// The cut runs inside the logger and on every line of the viewer, and a
+// journal record can be a megabyte of anything.
+describe("a long hostile line", () => {
+	const SIZE = 1 << 18;
+	const matcher = addressPartMatcher([
+		{ host: HOST, part: PART },
+		{ host: "packages.example.test", part: OTHER, placeMin: 20 },
+	]);
+
+	test.each([
+		["backslashes", "\\"],
+		["backslashes behind the host", "\\", `https://${HOST}/`],
+		["percent signs", "%"],
+		["escaped percent signs", "%25"],
+		["the digits of a nested escape", "25"],
+		["the digits of a nested escape behind a percent sign", "25", "%"],
+		["the first character of the part", PART.slice(0, 1)],
+		["the host's name", `${HOST}/`],
+		["the host's name as in a list file", `${HOST}_`],
+		["slashes behind the host", "/", `https://${HOST}`],
+	])("of %s is read in linear time", (_label, unit, head = "") => {
+		const text = head + unit.repeat(Math.ceil(SIZE / unit.length));
+		const started = performance.now();
+		matcher(text);
+		// Quadratic reading of this length takes tens of seconds.
+		expect(performance.now() - started).toBeLessThan(2000);
 	});
 });
 

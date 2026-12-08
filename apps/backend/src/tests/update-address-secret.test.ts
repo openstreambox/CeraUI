@@ -169,6 +169,29 @@ describe("an address that cannot be read", () => {
 			"a saved address that is not text",
 			() => write("settings.json", { channelUrl: 7 }),
 		],
+		// Only an address the settings accept is known to carry nothing private
+		// outside its first path part.
+		[
+			"a saved address that is not an HTTPS address",
+			() =>
+				write(UPDATE_IMAGE_CHANNEL_FILE, {
+					channelUrl: `data:text/plain,${PART}`,
+				}),
+		],
+		[
+			"a saved address with a password in it",
+			() =>
+				write(UPDATE_IMAGE_CHANNEL_FILE, {
+					channelUrl: `https://user:made-up-password-551@${HOST}/${PART}`,
+				}),
+		],
+		[
+			"a saved address with a query",
+			() =>
+				write("settings.json", {
+					channelUrl: `https://${HOST}/${PART}?key=made-up-key-0001`,
+				}),
+		],
 		[
 			"a package source record that is not usable",
 			() =>
@@ -201,6 +224,16 @@ describe("an address that cannot be read", () => {
 			}
 		},
 	);
+
+	test("is cut from a log line by what can be read of it all the same", () => {
+		write(UPDATE_IMAGE_CHANNEL_FILE, {
+			channelUrl: `http://${HOST}/${PART}/`,
+		});
+		expect(() => heldAddressSecrets(0)).toThrow(HeldAddressUnreadableError);
+		expect(redactRetainedAddressParts(`a ${PART} b https://${HOST}/x/y`)).toBe(
+			`a [REDACTED] b https://${HOST}/[REDACTED]/y`,
+		);
+	});
 
 	test("is still cut from a log line by what was held before", () => {
 		write(UPDATE_IMAGE_CHANNEL_FILE, { channelUrl: address(PART) });

@@ -73,6 +73,11 @@ A refusal then sends only a footer:
   footer with its generated kind list would match a held value, it is just
   `# incomplete: CREDENTIAL_TOO_SHORT`, which is fixed text.
 
+One footer follows a file that was written: `# incomplete: REDACTION_UNMARKED`
+when a text was withheld and no marker could be shown in its place, because a
+held value reads like the marker itself (a password `REDACTED`, for one). The
+entries are there with their time and source, the affected messages are empty.
+
 Short values of the kinds in `SHORT_VALUE_EXPORT_KINDS` (`bundle-data.ts`):
 `stream` (a short `srt_streamid` with an unconfigured receiver or literal
 `127.0.0.1` or `::1`, and no managed/relay selection), `apn_user`, `router_user` and `serial`
@@ -124,16 +129,22 @@ Limits:
   stands as the first path part behind the held host, with `/`, `\/` or `%2F`
   as the separator, behind an optional port, and in an apt list file name
   (`host_part_…`), so a line written before the part was replaced is cut too.
-  The host stays visible. A part is matched by value only when it reads as a
-  token (16 or more of `A-Z a-z 0-9 . _ ~ -`); an address without a path holds
-  nothing. Behind the package source's host only a part of at least
-  `IMAGE_APT_TOKEN_MIN` characters is cut by position, so `dists` and `pool`
-  stay in a line that already shows the source by its host. The channel
+  The host stays visible, and its name counts wherever it stands, also inside
+  a file path or the path of another address. A part that is a marker and
+  nothing more is left alone; a marker with more behind it is cut whole. A
+  part is matched by value only when it reads as a token (16 or more of
+  `A-Z a-z 0-9 . _ ~ -`); an address without a path holds nothing. Behind the
+  package source's host only a part of at least `IMAGE_APT_TOKEN_MIN`
+  characters is cut by position, an escape counting as one character, so
+  `dists` and `pool` stay in a line that already shows the source by its host.
+  When both addresses share a host, every first part behind it is cut. The channel
   address is read from both settings files, again after a save and otherwise at
   most every three seconds; up to eight addresses replaced while the process
-  runs stay held. A settings file that cannot be read, a saved address that is
-  not one, or an unusable package source record refuses the export with
-  `READ_FAILED`. Not covered: the part in another letter case, in base64 inside
+  runs stay held. A settings file that cannot be read, a saved address the
+  settings would not accept (not HTTPS, or with credentials, a query or a
+  fragment), or an unusable package source record refuses the export with
+  `READ_FAILED`; what can be read of such an address is still cut from log
+  lines. Not covered: the part in another letter case, in base64 inside
   a longer value, or broken over two records; and after the host itself
   changed and the process restarted, lines behind the old host.
 - **Fragments.** The export does not reconstruct separate journal records,
@@ -184,5 +195,8 @@ is coordinated by the device-log-system plan's documentation todo.
 The address cut is tested in `src/tests/address-part-redaction.test.ts` (the
 rules), `src/tests/update-address-secret.test.ts` (what is held) and
 `src/tests/update-address-ways-out.test.ts`: one test per spelling and way out
-(own log line, viewer, export, bundle, stored events, command text, apt
-output), with made-up addresses.
+(own log line, viewer, export, bundle, stored events, the older log download,
+command text, apt output), with made-up addresses. The older download
+(`system.getLog`, `system.getSyslog`) needs no cut of its own: it shows a
+backend line only as its known text and known fields, and no line of the
+updater or of apt.

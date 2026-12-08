@@ -11,7 +11,9 @@
  *  - by position: whatever stands as the first path part behind the held host,
  *    so a line written before the part was replaced is cut too. The host stays.
  *    An address can set a shortest length for this ({@link HeldAddress.placeMin})
- *    where shorter first parts are ordinary path words.
+ *    where shorter first parts are ordinary path words. The host's name counts
+ *    wherever it stands, also inside the path of another address or of a file:
+ *    a cache folder named after the host holds the same part.
  *
  * A part is matched by value only when it reads as a token
  * ({@link ADDRESS_PART_MIN} or more unreserved characters), so an ordinary
@@ -24,8 +26,7 @@ export interface HeldAddress {
 	readonly part: string;
 	/**
 	 * The shortest first path part cut by its position; any length when unset.
-	 * Escapes count as written, so an escaped part is never shorter than its
-	 * plain form.
+	 * An escape counts as the one character it stands for.
 	 */
 	readonly placeMin?: number;
 }
@@ -53,27 +54,51 @@ const hexPair = (code: number) =>
 		.padStart(2, "0")
 		.replace(/[a-f]/g, (letter) => `[${letter}${letter.toUpperCase()}]`);
 
+/**
+ * The backslashes of a JSON escape, entered only at the start of their run: a
+ * long run of them in a hostile line is then read once, not once from each of
+ * its backslashes.
+ */
+const BACKSLASHES = String.raw`(?<!\\)\\+`;
+
 /** One character as itself, percent-escaped at any depth, or as a JSON escape. */
 function spelled(char: string): string {
 	const pair = hexPair(char.charCodeAt(0));
-	return `(?:${escapeRe(char)}|%(?:25)*${pair}|\\\\+u00${pair})`;
+	return `(?:${escapeRe(char)}|%(?:25)*${pair}|${BACKSLASHES}u00${pair})`;
 }
 
-const TAIL = String.raw`(?:[A-Za-z0-9._~-]|%(?:25)*[0-9A-Fa-f]{2}|\\+u00[0-9A-Fa-f]{2})*`;
+const TAIL = `(?:[A-Za-z0-9._~-]|%(?:25)*[0-9A-Fa-f]{2}|${BACKSLASHES}u00[0-9A-Fa-f]{2})*`;
 const SLASH = String.raw`(?:\\*\/|%(?:25)*2[Ff])`;
 const COLON = "(?::|%(?:25)*3[Aa])";
 /** Not inside a longer host name; a percent escape may stand right before. */
 const HOST_START = "(?:(?<![A-Za-z0-9.-])|(?<=%(?:25)*[0-9A-Fa-f]{2}))";
-/** A part that is already a marker is left alone, so a cut text stays as it is. */
-const NOT_MARKER = String.raw`(?!\[REDACTED(?::[A-Za-z0-9_]+)?\])`;
+const MARKER = String.raw`\[REDACTED(?::[A-Za-z0-9_]+)?\]`;
 /**
- * A JSON `\u` escape counts as part of it, but not the one of a vertical tab:
- * that is white space, which ends a part, and a cut text must have nothing
- * left to cut once it is written as JSON.
+ * One character of a part. A JSON `\u` escape counts as one, but not the one
+ * of a vertical tab: that is white space, which ends a part, and a cut text
+ * must have nothing left to cut once it is written as JSON.
  */
-const URL_PART = String.raw`(?:\\+u(?!000[Bb])[0-9A-Fa-f]{4}|%(?!(?:25)*2[Ff])|[^\s/\\?#"'\x60<>%])+`;
+const URL_UNIT = `(?:${BACKSLASHES}u(?!000[Bb])[0-9A-Fa-f]{4}|${String.raw`%(?!(?:25)*2[Ff])|[^\s/\\?#"'\x60<>%]`})`;
 /** apt names its list files `host_part_…`: `/` is written `_`, `_` is escaped. */
-const LIST_PART = String.raw`[^\s_/\\"'\x60]+`;
+const LIST_UNIT = String.raw`[^\s_/\\"'\x60]`;
+/**
+ * A part that is a marker and nothing more is left alone, so a cut text stays
+ * as it is. A marker with more behind it is a part like any other: the rest
+ * can be what an earlier cut by value left of a longer part.
+ */
+const placed = (unit: string) =>
+	`(?!${MARKER}(?!${unit}))(?:${MARKER}${unit}*|${unit}+)`;
+const MARKER_FIRST = new RegExp(`^${MARKER}`, "i");
+const ESCAPE = new RegExp(
+	`%(?:25)*[0-9A-Fa-f]{2}|${BACKSLASHES}u[0-9A-Fa-f]{4}`,
+	"g",
+);
+/** Whether a part found by its position is too short to be cut there. */
+function shorterThan(found: string, min: number): boolean {
+	// Behind a marker stands the rest of a part that was cut by value.
+	if (min === 0 || MARKER_FIRST.test(found)) return false;
+	return found.replace(ESCAPE, "x").length < min;
+}
 
 /**
  * The address a URL holds, or undefined when it has no path: then nothing in
@@ -127,14 +152,14 @@ export function addressPartMatcher(
 		rules.push(
 			{
 				pattern: new RegExp(
-					`${behind}(?:${SLASH})+(${NOT_MARKER}${URL_PART})`,
+					`${behind}(?:${SLASH})+(${placed(URL_UNIT)})`,
 					"gi",
 				),
 				address,
 				min,
 			},
 			{
-				pattern: new RegExp(`${behind}_(${NOT_MARKER}${LIST_PART})`, "gi"),
+				pattern: new RegExp(`${behind}_(${placed(LIST_UNIT)})`, "gi"),
 				address,
 				min,
 			},
@@ -145,10 +170,10 @@ export function addressPartMatcher(
 		for (const { pattern, address, min } of rules)
 			for (const match of text.matchAll(pattern)) {
 				// The part is always the last thing a rule matches.
-				const length = match[1]?.length ?? 0;
-				if (length < min) continue;
+				const found = match[1] ?? "";
+				if (shorterThan(found, min)) continue;
 				const end = match.index + match[0].length;
-				spans.push({ start: end - length, end, address });
+				spans.push({ start: end - found.length, end, address });
 			}
 		return spans;
 	};

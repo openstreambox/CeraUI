@@ -11,6 +11,8 @@ import {
 	getRecentLogLines,
 	logger,
 } from "../helpers/logger.ts";
+import * as run from "../helpers/run.ts";
+import * as mocks from "../mocks/mock-service.ts";
 import * as config from "../modules/config.ts";
 import * as identity from "../modules/device-logs/boot-id.ts";
 import {
@@ -34,11 +36,13 @@ import { locateAround, queryLogs } from "../modules/device-logs/query.ts";
 import { buildRedactor } from "../modules/device-logs/redaction.ts";
 import * as stored from "../modules/events/store.ts";
 import {
+	carriesImageAptSecret,
 	IMAGE_APT_ORIGIN,
 	IMAGE_APT_SOURCE_POLICY,
 	redactImageAptSecret,
 	setImageAptSourceReaderForTest,
 } from "../modules/system/image-apt-source.ts";
+import { getLog } from "../modules/system/logs.ts";
 import { forgetHeldAddressesForTest } from "../modules/system/update-address-secret.ts";
 import * as updates from "../modules/system/update-settings.ts";
 import * as versions from "../modules/system/version-context.ts";
@@ -141,6 +145,18 @@ const SPELLINGS: readonly Spelling[] = [
 		"the package source's part alone",
 		"package_source",
 		TOKEN,
+		(part) => `apt: request for /${part}/apt/dists refused`,
+	],
+	[
+		"the package source's part alone with a percent escape",
+		"package_source",
+		spelled(TOKEN, "%5f"),
+		(part) => `apt: request for /${part}/apt/dists refused`,
+	],
+	[
+		"the package source's part alone with a JSON escape",
+		"package_source",
+		spelled(TOKEN, "\\u005f"),
 		(part) => `apt: request for /${part}/apt/dists refused`,
 	],
 	[
@@ -354,6 +370,24 @@ describe("the log export", () => {
 		const { kind, cut } = spelling(index);
 		expect(text).toContain(`: ${cut(`[REDACTED:${kind}]`)}\n`);
 	});
+
+	// A held value that reads like the marker leaves a cut nothing to show.
+	test("says it is incomplete when a cut could not be marked in its place", async () => {
+		const held = spyOn(config, "getConfig").mockReturnValue({
+			password: "REDACTED",
+		});
+		try {
+			const unmarked = await exported();
+			expectNoPart(unmarked);
+			expect(unmarked).not.toContain("REDACTED");
+			expect(unmarked).toEndWith("# incomplete: REDACTION_UNMARKED\n");
+		} finally {
+			held.mockReturnValue({ password: PASSWORD });
+		}
+		expect(await exported()).toEndWith(
+			`# complete: ${SPELLINGS.length} entries\n`,
+		);
+	});
 });
 
 async function bundle(): Promise<Array<Record<string, never>>> {
@@ -431,6 +465,20 @@ describe("an event stored with the address in it", () => {
 		}
 	});
 
+	test("still refuses the bundle when another held value stands inside the part that is cut", async () => {
+		events.mockReturnValue([
+			event(1, { reason: `fetching https://${HOST}/${PASSWORD}/stable` }),
+		]);
+		try {
+			expect(await createBundle({})).toEqual({
+				ok: false,
+				error: "READ_FAILED",
+			});
+		} finally {
+			events.mockReturnValue([]);
+		}
+	});
+
 	test("still refuses the bundle when another held value stands in it", async () => {
 		events.mockReturnValue([
 			event(1, { reason: `${spelling(0).written} with ${PASSWORD}` }),
@@ -490,6 +538,105 @@ describe("a line that shows the package source by its host already", () => {
 		const redactor = buildRedactor(collectHeldSecrets());
 		expect(redactor.known(line)).toEqual({ text: line, redactions: 0 });
 		expect(() => redactor.structured(line)).not.toThrow();
+	});
+});
+
+// The download of the page's earlier versions shows a backend line only as
+// its known text and known fields, and no line of the updater or of apt.
+describe("the older log download", () => {
+	const journalOf = (written: string) =>
+		[
+			// The line that reports what the install client printed.
+			JSON.stringify({
+				level: "info",
+				msg: "update-orchestrator: OS install client settled",
+				meta: { exitCode: 1, stdout: written, stderr: written },
+			}),
+			`update-orchestrator: OS install client settled ${written}`,
+			written,
+		]
+			.map((MESSAGE, index) =>
+				JSON.stringify({
+					MESSAGE,
+					_SYSTEMD_UNIT: "ceralive.service",
+					_COMM: "ceralive",
+					_PID: "731",
+					_BOOT_ID: bootId,
+					__REALTIME_TIMESTAMP: String(1_765_000_000_000_000 + index),
+				}),
+			)
+			.join("\n");
+
+	test.each(NAMES)("does not show %s", async (_name, index) => {
+		const journalctl = spyOn(run, "run").mockResolvedValue(
+			journalOf(spelling(index).written),
+		);
+		const device = spyOn(mocks, "shouldUseMocks").mockReturnValue(false);
+		try {
+			for (const service of ["ceralive.service", undefined]) {
+				const sent: string[] = [];
+				const file = await getLog(
+					{ send: (frame: string) => sent.push(frame), data: {} } as never,
+					service,
+				);
+				// The line itself is there; what it carried is not.
+				expect(file?.contents).toContain("OS install client settled");
+				expectNoPart(file?.contents ?? PART);
+				expect(sent).toHaveLength(1);
+				expectNoPart(sent.join("\n"));
+			}
+		} finally {
+			journalctl.mockRestore();
+			device.mockRestore();
+		}
+	});
+});
+
+// Behind the package source's host a short first part is left alone. Another
+// rule's marker, or control characters written as escapes, must not make it
+// long enough afterwards for the bundle's own check to refuse the download.
+describe("a line with a short first part behind the package source's host", () => {
+	const harmless = [
+		`GET https://${PKG_HOST}/passphrase=abc 404`,
+		`GET https://${PKG_HOST}/\u0001\u0002\u0003\u0004/x 404`,
+	];
+
+	test("does not stop the support bundle", async () => {
+		fixture.scan.mockImplementation(
+			journal(
+				harmless.map((MESSAGE, index) =>
+					record(index + 1, { _SYSTEMD_UNIT: "rauc.service", MESSAGE }),
+				),
+			),
+		);
+		try {
+			const messages = (await bundle())
+				.filter((line) => line.section === "journal" && line.entry)
+				.map((line) => (line.entry as { message: string }).message);
+			// Newest first. The masked one is cut whole, the other stays.
+			expect(messages).toEqual([
+				harmless[1],
+				`GET https://${PKG_HOST}/[REDACTED:package_source] 404`,
+			]);
+		} finally {
+			fixture.scan.mockImplementation(journal(lines()));
+		}
+	});
+});
+
+describe("an address that is treated as carrying the package source's secret", () => {
+	test.each([
+		["the source's address", `https://${PKG_HOST}/${TOKEN}/apt/dists`, true],
+		["the token alone", `--header ${TOKEN}`, true],
+		[
+			"an address on the source's host with a first part as long as a token",
+			`https://${PKG_HOST}/${REPLACED_TOKEN}/apt`,
+			true,
+		],
+		["an address on the source's host", `https://${PKG_HOST}/dists/x`, false],
+		["an address on another host", `https://${HOST}/dists/x`, false],
+	])("%s", (_label, text, carries) => {
+		expect(carriesImageAptSecret(text)).toBe(carries);
 	});
 });
 

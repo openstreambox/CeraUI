@@ -487,9 +487,17 @@ export function buildRedactor(
 				position = span.end;
 				return part;
 			});
+			const masked = parts.join("") + value.slice(position);
+			// A marker can make what stands behind a held host long enough to be
+			// cut there. It is cut now, so the finished text has nothing left to
+			// cut and the check on it does not refuse a line with no secret in it.
+			const again =
+				merged.length === 0 || addressSpans(masked).length === 0
+					? { text: masked, redactions: 0 }
+					: cutAddressParts(masked, addressParts, addressMarker);
 			return {
-				text: parts.join("") + value.slice(position),
-				redactions: merged.length,
+				text: again.text,
+				redactions: merged.length + again.redactions,
 			};
 		},
 	};

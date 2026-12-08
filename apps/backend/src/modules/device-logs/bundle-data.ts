@@ -151,6 +151,11 @@ function withoutHeldSecret(
 	}
 }
 
+function texts(value: unknown): string[] {
+	if (typeof value === "string") return [value];
+	return Array.isArray(value) ? value.flatMap(texts) : [];
+}
+
 export async function collectBundleData(): Promise<BundleData> {
 	if (credentialStoresState() !== "ready") throw new BundleReadError();
 	const config = getConfig();
@@ -171,8 +176,17 @@ export async function collectBundleData(): Promise<BundleData> {
 	const disk = getDeviceStatsSnapshot()?.disk;
 	const bootFatFact = withoutHeldSecret(bootFat, secrets);
 	// An event stored before its address was held can carry it in a param.
-	// Those are cut here; any other held value in an event still refuses.
-	const events = readEvents().map(withoutHeldAddressParts);
+	// Those are cut here; any other held value in an event still refuses, also
+	// one that stood inside the part and went with it.
+	let others: ReturnType<typeof buildRedactor> | undefined;
+	const events = readEvents().map((stored) => {
+		const event = withoutHeldAddressParts(stored);
+		if (event === stored) return event;
+		others ??= buildRedactor(secrets.filter(({ host }) => host === undefined));
+		for (const text of texts(Object.values(stored.params)))
+			others.structured(text);
+		return event;
+	});
 	const state = await collectBundleState({
 		boots: available,
 		journalBoots,

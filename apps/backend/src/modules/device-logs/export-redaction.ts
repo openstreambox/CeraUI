@@ -64,6 +64,8 @@ type CredentialPolicy =
 			readonly known: KnownMatch;
 			readonly unredacted: readonly string[];
 			readonly changed: () => boolean;
+			/** A text was withheld and no marker could be shown in its place. */
+			readonly unmarked: () => boolean;
 			readonly project: (record: RawJournalRecord) => LogEntry;
 			readonly format: (entry: LogEntry) => string;
 	  };
@@ -110,19 +112,20 @@ export function exportCredentialPolicy(): CredentialPolicy {
 			canonical.known(unwrapped(decoded(text, false))).redactions > 0 ||
 			(text.includes("+") &&
 				canonical.known(unwrapped(decoded(text, true))).redactions > 0);
+		// A held value that reads like the marker leaves nothing to show.
+		const marker = matches("[REDACTED]") ? "" : "[REDACTED]";
+		let unmarked = false;
 		const known: KnownMatch = (text) => {
 			const result = exact.known(text);
 			if (!matches(result.text)) return result;
-			const marker = "[REDACTED]";
-			return {
-				text: matches(marker) ? "" : marker,
-				redactions: result.redactions + 1,
-			};
+			if (marker === "") unmarked = true;
+			return { text: marker, redactions: result.redactions + 1 };
 		};
 		return {
 			ok: true,
 			known,
 			unredacted: exact.unredacted,
+			unmarked: () => unmarked,
 			changed() {
 				try {
 					return (
@@ -153,11 +156,8 @@ export function exportCredentialPolicy(): CredentialPolicy {
 					entry.marker !== "suppressed" &&
 					joined.text !== cleanUnit.text + cleanMessage.text
 				) {
-					return {
-						...entry,
-						unit: "",
-						message: matches("[REDACTED]") ? "" : "[REDACTED]",
-					};
+					if (marker === "") unmarked = true;
+					return { ...entry, unit: "", message: marker };
 				}
 				const unit = raw?.unit === undefined ? null : known(raw.unit);
 				return {
