@@ -172,7 +172,7 @@ describe("the change from looking to none found, which happens by itself", () =>
 	};
 
 	it("is a change inside one Wi-Fi status region that stays mounted", async () => {
-		const { getByTestId, rerender } = render(WifiSection, {
+		const { container, queryByTestId, rerender } = render(WifiSection, {
 			props: {
 				...shared,
 				wifiRadios: [],
@@ -181,13 +181,17 @@ describe("the change from looking to none found, which happens by itself", () =>
 				onOpenCountry: vi.fn(),
 			},
 		});
-		const region = getByTestId("wifi-empty");
-		expect(region.getAttribute("role")).toBe("status");
+		const regions = () => container.querySelectorAll('[role="status"]');
+		expect(regions()).toHaveLength(1);
+		const region = regions()[0];
 		expect(region.textContent).toContain("Looking for Wi-Fi adapters");
+		expect(queryByTestId("wifi-no-adapter")).toBeNull();
 
 		await rerender({ looking: false });
 
-		expect(getByTestId("wifi-empty")).toBe(region);
+		expect(regions()).toHaveLength(1);
+		expect(regions()[0]).toBe(region);
+		expect(queryByTestId("wifi-no-adapter")).toBe(region);
 		expect(region.textContent).toContain(NO_WIFI);
 	});
 
@@ -203,6 +207,7 @@ describe("the change from looking to none found, which happens by itself", () =>
 		});
 		const region = getByTestId("cellular-empty");
 		expect(region.getAttribute("role")).toBe("status");
+		expect(region.querySelector('[role="status"]')).toBeNull();
 		expect(region.textContent?.trim()).toBe("");
 
 		await rerender({ cellularInitializing: false });

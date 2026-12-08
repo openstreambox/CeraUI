@@ -172,9 +172,9 @@ $effect(() => {
 		{#if wifiRadios.length === 0}
 			<!-- One status region stays mounted for as long as the list is empty, so
 			     the change from "looking" to "none found", which happens by itself,
-			     is announced. The empty statement keeps its own role inside it: a
-			     status node that is only just mounted is not announced by itself. -->
-			<div data-testid="wifi-empty" role="status">
+			     is announced. It is the empty statement's node as well: the id that
+			     names "no adapter" is on it only while that is what it says. -->
+			<div data-testid={looking ? undefined : "wifi-no-adapter"} role="status">
 				{#if looking}
 					<!-- Early in a start the list is empty because the radio has not been
 					     listed yet. "None found" would be a wrong answer that corrects
@@ -191,7 +191,7 @@ $effect(() => {
 					     needs a driver the image does not carry yet (the band above names
 					     that second case when it applies). It says so rather than leaving
 					     an unexplained blank section. -->
-					<div class="px-4 py-4 text-center" data-testid="wifi-no-adapter" role="status">
+					<div class="px-4 py-4 text-center">
 						<p class="text-sm font-medium">{m["network.view.noWifi"]()}</p>
 						<p class="text-muted-foreground mx-auto mt-1 max-w-prose text-sm">
 							{m["network.wifiCapability.noAdapterBody"]()}

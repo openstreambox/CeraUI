@@ -34,6 +34,7 @@ import * as ssh from "../modules/system/ssh.ts";
 import * as tailscale from "../modules/system/tailscale.ts";
 import { sendStatus } from "../modules/ui/status.ts";
 import { broadcastWifiState } from "../modules/wifi/wifi.ts";
+import { resetWifiCapabilitiesForTest } from "../modules/wifi/wifi-capabilities.ts";
 import { addWifiInterface } from "../modules/wifi/wifi-connections.ts";
 import type { WifiInterfaceWithHotspot } from "../modules/wifi/wifi-hotspot-types.ts";
 import { addClient, removeClient } from "../rpc/events.ts";
@@ -135,35 +136,48 @@ function localClient(): {
 	return { frames, close: () => removeClient(client) };
 }
 
+/** Publishes the modem rows as the modem loop does, and notes that it did. */
+function publishModems(): void {
+	modemsPublished = true;
+	broadcastModems();
+}
+
 // The snapshot builders refresh the SSH and Tailscale status in the background.
 // Left alone that reads the host's services and account file, and can send a
-// status frame of its own into a later case.
+// status frame of its own into a later case. A Wi-Fi capability set left
+// cached by a sibling file would do the same with a background `iw` read once
+// it is stale, so each case starts with none.
 let hostProbes: Mock<(...args: never[]) => unknown>[];
 let registry: RegistrySnapshot;
 let inheritedModems: [number, Modem][];
+let modemsPublished: boolean;
 let clients: Array<() => void>;
 beforeEach(() => {
 	hostProbes = [
 		spyOn(ssh, "getSshStatus").mockResolvedValue(undefined),
 		spyOn(tailscale, "getTailscaleStatus").mockResolvedValue({ state: "off" }),
 	];
+	resetWifiCapabilitiesForTest();
 	registry = isolateWifiRegistry();
 	inheritedModems = Object.entries(getModems()).map(([id, modem]) => [
 		Number(id),
 		modem,
 	]);
 	for (const id of getModemIds()) removeModem(id);
+	modemsPublished = false;
 	clients = [];
 });
 afterEach(() => {
 	for (const close of clients) close();
 	restoreWifiRegistry(registry);
 	settleLinkDiscoveryForTest();
-	// The modems a sibling file left behind come back, and the committed wire
-	// and radio rosters are made from them again.
+	// The modems a sibling file left behind come back. A case that published
+	// its own row has replaced the committed wire and radio rosters, so those
+	// are made again from the restored modems; every other case leaves them as
+	// it found them.
 	for (const id of getModemIds()) removeModem(id);
 	for (const [id, modem] of inheritedModems) setModem(id, modem);
-	broadcastModems();
+	if (modemsPublished) broadcastModems();
 	for (const probe of hostProbes) probe.mockRestore();
 });
 
@@ -242,7 +256,7 @@ describe("the frame that lists the first one", () => {
 		clients.push(client.close);
 
 		setModem(7, modem());
-		broadcastModems();
+		publishModems();
 
 		const lowered = client.frames.filter(
 			(status) => "modems_looking" in status,
@@ -264,7 +278,7 @@ describe("the frame that lists the first one", () => {
 		clients.push(client.close);
 
 		broadcastWifiState();
-		broadcastModems();
+		publishModems();
 
 		expect(
 			client.frames.filter(
