@@ -185,7 +185,9 @@ export function noteModemListRead(): void {
 export async function whileModemLinksWait(
 	usable: () => boolean,
 ): Promise<boolean> {
-	let waited = false;
+	// Nothing to wait for: no timer either, so a caller that only asks is not
+	// left with one.
+	if (holds.size === 0 || usable()) return false;
 	let expired = false;
 	let wake: (() => void) | undefined;
 	const timer = setTimeout(() => {
@@ -193,17 +195,16 @@ export async function whileModemLinksWait(
 		wake?.();
 	}, MODEM_LISTING_HOLD_MS);
 	try {
-		while (holds.size > 0 && !expired && !usable()) {
-			waited = true;
+		do {
 			await new Promise<void>((resolve) => {
 				wake = resolve;
 				waiters.push(resolve);
 			});
-		}
+		} while (holds.size > 0 && !expired && !usable());
 	} finally {
 		clearTimeout(timer);
 	}
-	return waited;
+	return true;
 }
 
 /** Told whenever a wait ended, to publish the bond again. */

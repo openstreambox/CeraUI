@@ -26,7 +26,10 @@ import { AUTOSTART_RETRY_DELAY } from "../../../helpers/timing-constants.ts";
 import { broadcastConfigFields } from "../../../rpc/config-broadcast.ts";
 import { getConfig, saveConfig } from "../../config.ts";
 import { emitEvent } from "../../events/emit.ts";
-import { whileModemLinksWait } from "../../network/modem-listing-hold.ts";
+import {
+	modemLinksWait,
+	whileModemLinksWait,
+} from "../../network/modem-listing-hold.ts";
 import { isUpdating } from "../../system/software-updates.ts";
 import { notificationBroadcast } from "../../ui/notifications.ts";
 import { captureOperatorStopIntent } from "../operator-stop-intent.ts";
@@ -109,8 +112,11 @@ export async function autoStartStream(
 	if (genSrtlaIpList().length < 1) {
 		// A modem's link that waits for the modem list is not "no link": the wait
 		// has a bound, and this check runs again when it ends, once per attempt.
+		// With no link waiting nothing is awaited, so the retry below is set
+		// before this call returns to its caller.
 		if (
 			!waitedForModemList &&
+			modemLinksWait() &&
 			(await whileModemLinksWait(() => genSrtlaIpList().length > 0))
 		)
 			return autoStartStream(linkAttempt, current, true);

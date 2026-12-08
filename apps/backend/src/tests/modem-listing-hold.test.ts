@@ -958,6 +958,29 @@ describe("a modem's link waits for the modem list when it could be one that is s
 			await boot([], false);
 			expect(launch([])).rejects.toThrow("no_available_network_connections");
 		});
+
+		test("it sets its bound only when it has to wait: not with no link waiting, and not when a link can carry the stream already", async () => {
+			await boot([], false);
+			const timers = spyOn(globalThis, "setTimeout");
+			try {
+				expect(modemLinksWait()).toBe(false);
+				expect(await whileModemLinksWait(() => false)).toBe(false);
+				expect(timers).not.toHaveBeenCalled();
+			} finally {
+				timers.mockRestore();
+			}
+
+			await upperModemSwitchedOff();
+			await boot([socket(upperSocket, 11), socket(lowerSocket, 12)], false);
+			expect(modemLinksWait()).toBe(true);
+			const again = spyOn(globalThis, "setTimeout");
+			try {
+				expect(await whileModemLinksWait(() => true)).toBe(false);
+				expect(again).not.toHaveBeenCalled();
+			} finally {
+				again.mockRestore();
+			}
+		});
 	});
 
 	test("switching off the only link in the bond is refused while the modems' links still wait, and goes through once one of them has joined", async () => {
