@@ -28,6 +28,7 @@ import { getConfig } from "../../config.ts";
 import { setup } from "../../setup.ts";
 import { notificationBroadcast } from "../../ui/notifications.ts";
 import {
+	beginActiveEncodeLiveness,
 	resetActiveEncodeLiveness,
 	resetActivePassthrough,
 } from "../active-passthrough.ts";
@@ -466,6 +467,7 @@ export async function startStream(
 			configOverride === undefined
 				? { ...launchConfig, max_br: saved.max_br }
 				: launchConfig;
+		beginActiveEncodeLiveness();
 		await startStreamDeps.getStreamingBackend().start(
 			dispatched,
 			{

@@ -263,6 +263,8 @@ function absentSince(
 }
 
 let cachedLiveness: ActiveEncodeLiveness | undefined;
+// Monotonic dispatch time, retained until this Start reports positive output.
+let frameStartupAt: number | undefined;
 
 /**
  * The live session's frame-liveness telemetry, or `undefined` when no `status`
@@ -274,6 +276,16 @@ export function getActiveEncodeLiveness(): ActiveEncodeLiveness | undefined {
 	return cachedLiveness;
 }
 
+export function getActiveEncodeFrameStartupAt(): number | undefined {
+	return frameStartupAt;
+}
+
+/** Begin a fresh frame observation window just before launching the engine. */
+export function beginActiveEncodeLiveness(): void {
+	cachedLiveness = undefined;
+	frameStartupAt = performance.now();
+}
+
 /**
  * Session-boundary/teardown seam: drop the cached liveness telemetry. Called by
  * a fresh stream start so a new session cannot inherit the previous session's
@@ -281,6 +293,7 @@ export function getActiveEncodeLiveness(): ActiveEncodeLiveness | undefined {
  */
 export function resetActiveEncodeLiveness(): void {
 	cachedLiveness = undefined;
+	frameStartupAt = undefined;
 }
 
 /**
@@ -292,6 +305,9 @@ export function resetActiveEncodeLiveness(): void {
 function ingestLiveness(msg: unknown, now: number = Date.now()): void {
 	const live = readLivenessFromEvent(msg);
 	if (live === undefined) return;
+	if (live.framesEmitted !== undefined && live.framesEmitted > 0) {
+		frameStartupAt = undefined;
+	}
 	const previousCount = cachedLiveness?.framesEmitted;
 	// A status that names the leg on air is believed, with or without the frame
 	// counter. One that names none clears it when it is a full status, and says
@@ -460,5 +476,5 @@ export function stopActivePassthroughBridge(): void {
 	}
 	activeSocket = undefined;
 	cachedPassthrough = undefined;
-	cachedLiveness = undefined;
+	resetActiveEncodeLiveness();
 }

@@ -8,6 +8,7 @@ import { broadcast } from "../../rpc/events.ts";
 import { getActiveEncodeStatus } from "./active-encode-status.ts";
 import {
 	type ActiveEncodeLiveness,
+	getActiveEncodeFrameStartupAt,
 	getActiveEncodeLiveness,
 } from "./active-passthrough.ts";
 import { reportAllLinksDown } from "./lifecycle-indicators.ts";
@@ -56,6 +57,9 @@ export const HEALTH_EVENT_TYPE = "health";
  */
 export const FRAMES_FRESHNESS_MS = 5000;
 
+/** Allow two 2 s engine status intervals plus 1 s for startup and delivery. */
+const FRAME_START_SETTLE_MS = 5_000;
+
 /**
  * How long a network camera input may run before the engine has to have named
  * its incoming video. The engine names it about a second after the first
@@ -65,7 +69,7 @@ export const FRAMES_FRESHNESS_MS = 5000;
 export const INCOMING_VIDEO_GRACE_MS = 8000;
 
 let nowFn: () => number = Date.now;
-/** The clock `buffering_at` is dated with: monotonic, never stepped. */
+/** Frame startup and `buffering_at` use the monotonic clock. */
 let monotonicFn: () => number = () => performance.now();
 
 /** Test seam: pin the freshness clock (null restores Date.now). */
@@ -73,7 +77,7 @@ export function setHealthClockForTest(fn: (() => number) | null): void {
 	nowFn = fn ?? Date.now;
 }
 
-/** Test seam: pin the monotonic clock the buffering report is dated with. */
+/** Test seam: pin the monotonic clock. */
 export function setHealthMonotonicClockForTest(
 	fn: (() => number) | null,
 ): void {
@@ -120,6 +124,7 @@ export function deriveVideoMissing(
  *   idle     — no stream requested (device up, liveness unknown — NOT "dead")
  *   dead     — streaming but the process is not alive
  *   degraded — alive BUT (frames not advancing OR fewer active links than expected)
+ *   unknown  - alive, no confirmed fault, and frame or bond activity unknown
  *   healthy  — alive AND frames advancing AND every bonded link active
  *
  * `reconnecting` is display-only tri-state; it never drives the state (the live
@@ -142,7 +147,7 @@ function deriveReason(s: LivenessSources): StreamHealthReason | undefined {
 			detail: "The camera feed has sound but no video",
 		};
 	}
-	if (s.framesAdvancing !== true) {
+	if (s.framesAdvancing === false) {
 		// The frame counter also stops when nothing leaves the box: the engine
 		// spools its output while the far end takes nothing, and the encoder
 		// stalls behind it. Then the source is fine, and the cause is the path
@@ -187,12 +192,12 @@ export function deriveStreamHealth(s: LivenessSources): StreamHealthOutput {
 	} else if (
 		s.captureState === "standby" ||
 		s.videoMissing === true ||
-		s.framesAdvancing !== true ||
+		s.framesAdvancing === false ||
 		(!s.bondActivityUnknown &&
 			(s.linkCount === 0 || s.activeLinks < s.linkCount))
 	) {
 		state = "degraded";
-	} else if (s.bondActivityUnknown) {
+	} else if (s.framesAdvancing === null || s.bondActivityUnknown) {
 		state = "unknown";
 	} else {
 		state = "healthy";
@@ -277,17 +282,25 @@ function deriveBond(
 }
 
 /**
- * The engine's frame verdict for a running stream. No liveness telemetry AT ALL
- * (a pre-0.7.0 engine, or the first heartbeat has not yet arrived): no frame
- * signal exists to prove advancement or a stall, so fall back to process
- * liveness. Once the engine reports `active_encode` liveness, the truthful
- * counter/PLAYING derivation takes over.
+ * The engine's frame verdict for a running stream. After a local Start, wait
+ * for positive output or the startup deadline. Outside a tracked Start, keep
+ * the process fallback for an engine with no liveness telemetry.
  */
 function realFrames(processAlive: boolean): {
-	framesAdvancing: boolean;
+	framesAdvancing: boolean | null;
 	frameCount: number | null;
 } {
 	const live = getActiveEncodeLiveness();
+	const frameStartupAt = getActiveEncodeFrameStartupAt();
+	if (frameStartupAt !== undefined) {
+		return {
+			framesAdvancing:
+				processAlive && monotonicFn() - frameStartupAt < FRAME_START_SETTLE_MS
+					? null
+					: false,
+			frameCount: live?.framesEmitted ?? null,
+		};
+	}
 	if (live === undefined)
 		return { framesAdvancing: processAlive, frameCount: null };
 	const fresh = nowFn() - live.lastStatusAtMs <= FRAMES_FRESHNESS_MS;
@@ -303,7 +316,8 @@ function realFrames(processAlive: boolean): {
 
 /**
  * The health rollup's frame verdict alone, without the bond telemetry the full
- * rollup builds: `null` while no stream runs, and on a mocked device.
+ * rollup builds: `null` while output is pending at Start, while idle, or on a
+ * mocked device.
  */
 export function framesAdvancingNow(): boolean | null {
 	if (sourcesOverride) return sourcesOverride().framesAdvancing;
@@ -339,7 +353,7 @@ function collectRealLiveness(): LivenessSources {
 	// Asked only while the counter rises. When it does not, nothing is arriving
 	// at all, and that has its own reason below.
 	const videoMissing =
-		frames.framesAdvancing &&
+		frames.framesAdvancing === true &&
 		deriveVideoMissing(getActiveEncodeLiveness(), nowFn());
 	return {
 		isStreaming: true,
@@ -348,7 +362,7 @@ function collectRealLiveness(): LivenessSources {
 		...(engineEgressBlocked() ? { egressBlocked: true } : {}),
 		processAlive,
 		// No video is no frames, whatever the egress counter does.
-		framesAdvancing: frames.framesAdvancing && !videoMissing,
+		framesAdvancing: videoMissing ? false : frames.framesAdvancing,
 		frameCount: frames.frameCount,
 		reconnecting: null,
 		reconnectCount: 0,
@@ -397,7 +411,12 @@ export function resetHealthBroadcastState(): void {
 export function broadcastHealthIfChanged(): StreamHealthOutput {
 	const sources = collectLivenessSources();
 	const health = deriveStreamHealth(sources);
-	const verdict = JSON.stringify([health.state, health.reason, health.bond]);
+	const verdict = JSON.stringify([
+		health.state,
+		health.reason,
+		health.frames.advancing,
+		health.bond,
+	]);
 	if (verdict !== lastBroadcastVerdict) {
 		lastBroadcastVerdict = verdict;
 		broadcast(HEALTH_EVENT_TYPE, health);
