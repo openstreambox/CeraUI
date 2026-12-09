@@ -3558,5 +3558,10 @@
 	"network.restart.refused.cooldown": "أُعيد تشغيل هذا المودم قبل قليل. حاول مجددًا بعد {seconds} ث.",
 	"network.restart.refused.busy": "هذا المودم مشغول بتغيير آخر. حاول مجددًا بعد قليل.",
 	"network.restart.refused.streamStarting": "يبدأ بث الآن. حاول مجددًا بعد قليل.",
-	"network.restart.refused.other": "لا يمكن إعادة تشغيل هذا المودم الآن."
+	"network.restart.refused.other": "لا يمكن إعادة تشغيل هذا المودم الآن.",
+	"network.restart.status.registered": "سُجّل {name} مرة أخرى على شبكة الهاتف المحمول. لا يزال اتصال البيانات قيد الإنشاء.",
+	"network.restart.status.lastState": "عاد {name} لكنه غير متصل بعد. آخر حالة: {state}.",
+	"network.restart.refused.staleTarget": "تغيّر المودم. افتح صفه الحالي وحاول مرة أخرى.",
+	"network.restart.refused.unitIdentity": "تعذّر تحديد هذا المودم بشكل فريد. تأكد من توصيله وحاول مرة أخرى.",
+	"network.restart.refused.streamUnknown": "لا يستطيع الجهاز بعد معرفة ما إذا كان هناك بث جارٍ. انتظر تحديث حالة البث."
 }

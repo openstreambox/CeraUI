@@ -3278,5 +3278,10 @@
 	"network.restart.refused.cooldown": "このモデムは少し前に再起動しました。{seconds} 秒後にもう一度お試しください。",
 	"network.restart.refused.busy": "このモデムは別の変更を処理中です。少ししてからお試しください。",
 	"network.restart.refused.streamStarting": "配信を開始しています。少ししてからお試しください。",
-	"network.restart.refused.other": "このモデムは今は再起動できません。"
+	"network.restart.refused.other": "このモデムは今は再起動できません。",
+	"network.restart.status.registered": "{name} がモバイルネットワークに再登録されました。データ接続は確立中です。",
+	"network.restart.status.lastState": "{name} は復帰しましたが、まだ接続していません。直近の状態：{state}。",
+	"network.restart.refused.staleTarget": "モデムが変わりました。現在の行を開き、もう一度お試しください。",
+	"network.restart.refused.unitIdentity": "このモデムを一意に識別できませんでした。接続を確認し、もう一度お試しください。",
+	"network.restart.refused.streamUnknown": "配信が実行中かどうかをまだ確認できません。配信状態が更新されるまでお待ちください。"
 }

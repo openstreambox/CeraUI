@@ -286,7 +286,9 @@ export function linkTeardownRefusal(): "stream" | "transition" | undefined {
 		return "stream";
 	if (
 		held !== undefined ||
-		[...activeMutations.values()].some((holder) => !holder.journalOnly)
+		[...activeMutations.values()].some(
+			(holder) => !holder.journalOnly || holder.restart,
+		)
 	)
 		return "transition";
 	return undefined;

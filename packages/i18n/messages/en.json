@@ -3498,5 +3498,10 @@
 	"network.restart.refused.cooldown": "This modem restarted a moment ago. Try again in {seconds} s.",
 	"network.restart.refused.busy": "This modem is busy with another change. Try again in a moment.",
 	"network.restart.refused.streamStarting": "A stream is starting. Try again in a moment.",
-	"network.restart.refused.other": "This modem can’t be restarted right now."
+	"network.restart.refused.other": "This modem can’t be restarted right now.",
+	"network.restart.status.registered": "{name} is back on the mobile network. The data connection is still coming up.",
+	"network.restart.status.lastState": "{name} is back but not connected yet. Last state: {state}.",
+	"network.restart.refused.staleTarget": "The modem changed. Open its current row and try again.",
+	"network.restart.refused.unitIdentity": "This modem could not be uniquely identified. Check that it is plugged in and try again.",
+	"network.restart.refused.streamUnknown": "The device can’t tell whether a stream is running yet. Wait for the stream status to update."
 }

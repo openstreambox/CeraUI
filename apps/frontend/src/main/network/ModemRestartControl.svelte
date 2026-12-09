@@ -17,6 +17,7 @@ import { Button } from '$lib/components/ui/button';
 import type { ModemRestartFlow } from '$lib/modem/modem-restart.svelte';
 import { modemRefusalCopyKey } from '$lib/modem/refusal-taxonomy';
 import { cn } from '$lib/utils';
+import { stateLabelKey } from './cellular-row';
 
 let { flow }: { flow: ModemRestartFlow } = $props();
 
@@ -59,6 +60,12 @@ function refusalText(refusal: RestartModemRefusal, retryAfter: number | undefine
 		case 'cooldown':
 			return m['network.restart.refused.cooldown']({ seconds: seconds(retryAfter) });
 		case 'unknown_modem':
+		case 'stale_target':
+			return m['network.restart.refused.staleTarget']();
+		case 'unit_identity_unproven':
+			return m['network.restart.refused.unitIdentity']();
+		case 'stream_liveness_unknown':
+			return m['network.restart.refused.streamUnknown']();
 		case 'only_link_live':
 			return m['network.restart.refused.other']();
 		// The shared modem-safety refusals: the two a restart meets in passing get
@@ -106,8 +113,21 @@ const line = $derived.by<Line | undefined>(() => {
 						tone: 'success',
 						text: m['network.restart.status.back']({ name, seconds: seconds(result.elapsedSeconds) }),
 					};
+				case 'back_registered':
+					return {
+						tone: 'success',
+						text: m['network.restart.status.registered']({ name }),
+					};
 				case 'back_not_connected':
-					return { tone: 'warning', text: m['network.restart.status.backNotConnected']({ name }) };
+					return {
+						tone: 'warning',
+						text: result.connection
+							? m['network.restart.status.lastState']({
+								name,
+								state: resolveMessageKey(stateLabelKey(result.connection)),
+							})
+							: m['network.restart.status.backNotConnected']({ name }),
+					};
 				case 'not_back':
 					return {
 						tone: 'error',
@@ -115,6 +135,8 @@ const line = $derived.by<Line | undefined>(() => {
 					};
 				case 'unchanged':
 					return { tone: 'warning', text: m['network.restart.status.unchanged']({ name }) };
+				case 'unconfirmed':
+					return { tone: 'warning', text: m['network.restart.status.noAnswer']() };
 				default:
 					return { tone: 'error', text: m['network.restart.status.failed']({ name }) };
 			}

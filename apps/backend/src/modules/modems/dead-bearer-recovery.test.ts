@@ -16,6 +16,7 @@ import {
 	resetLifecycleInterlock,
 	tryAcquireLifecycle,
 	tryAcquireModemMutation,
+	tryAcquireModemRestartKey,
 } from "../streaming/lifecycle-admission.ts";
 import type { LinkCarryingState } from "../streaming/link-progress.ts";
 import { resetRecoveryBarrier } from "../streaming/recovery-barrier.ts";
@@ -1148,6 +1149,19 @@ describe("runDeadBearerRecovery", () => {
 			transition?.release();
 			// Another modem's change is not stream activity: no hold restart, so
 			// the next poll reconnects.
+			expect(await pollUntil(90_000)).toEqual([90_000]);
+		});
+
+		test("another modem restarting does not restart this outage's reconnect hold", async () => {
+			others = [eth()];
+			health = dead();
+			const restart = tryAcquireModemRestartKey("other-modem");
+			expect(restart).toBeDefined();
+			try {
+				expect(await pollUntil(75_000)).toEqual([]);
+			} finally {
+				restart?.release();
+			}
 			expect(await pollUntil(90_000)).toEqual([90_000]);
 		});
 

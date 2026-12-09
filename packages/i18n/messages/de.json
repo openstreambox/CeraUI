@@ -3498,5 +3498,10 @@
 	"network.restart.refused.cooldown": "Dieses Modem wurde gerade neu gestartet. Versuche es in {seconds} s wieder.",
 	"network.restart.refused.busy": "Dieses Modem ist mit einer anderen Änderung beschäftigt. Versuche es gleich wieder.",
 	"network.restart.refused.streamStarting": "Ein Stream startet gerade. Versuche es gleich wieder.",
-	"network.restart.refused.other": "Dieses Modem lässt sich gerade nicht neu starten."
+	"network.restart.refused.other": "Dieses Modem lässt sich gerade nicht neu starten.",
+	"network.restart.status.registered": "{name} ist wieder im Mobilfunknetz registriert. Die Datenverbindung wird noch aufgebaut.",
+	"network.restart.status.lastState": "{name} ist wieder da, aber noch nicht verbunden. Letzter Status: {state}.",
+	"network.restart.refused.staleTarget": "Das Modem hat sich geändert. Öffne seinen aktuellen Eintrag und versuche es erneut.",
+	"network.restart.refused.unitIdentity": "Dieses Modem konnte nicht eindeutig erkannt werden. Prüfe, ob es angeschlossen ist, und versuche es erneut.",
+	"network.restart.refused.streamUnknown": "Das Gerät kann noch nicht feststellen, ob ein Stream läuft. Warte, bis der Streamstatus aktualisiert ist."
 }

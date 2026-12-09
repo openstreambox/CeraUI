@@ -24,27 +24,27 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
 import {
+	type ConnectionStatus,
 	MODEM_RESTART_COOLDOWN_SECONDS,
 	modemRestartQualification,
 	type RestartModemInput,
 } from "@ceraui/rpc/schemas";
 
-import { RunTimeoutError } from "../helpers/run.ts";
 import {
-	classifyMmResetError,
 	type MmResetResult,
-} from "../modules/modems/mmcli.ts";
-import {
 	type ModemRestartDeps,
 	otherBondLinkLiveIn,
 	resetModemRestartDeps,
 	restartModem,
 } from "../modules/modems/modem-restart.ts";
+import { classifyModemResetError } from "../modules/modems/modem-restart-device.ts";
 import type { Modem } from "../modules/modems/modems-state.ts";
 import {
+	linkTeardownRefusal,
 	resetLifecycleInterlock,
 	tryAcquireLifecycle,
 	tryAcquireModemJournalKey,
+	tryAcquireModemRestartKey,
 } from "../modules/streaming/lifecycle-admission.ts";
 import {
 	beginHelperRecovery,
@@ -56,7 +56,11 @@ import { event, exported } from "./support/journal-records.ts";
 const DELL_KEY = "platform-fc800000.usb-usb-0:1.4";
 const RM520_KEY = "platform-xhci-hcd.10.auto-usb-0:1";
 
-function modem(model: string, ifname: string, connection = "connected"): Modem {
+function modem(
+	model: string,
+	ifname: string,
+	connection: ConnectionStatus = "connected",
+): Modem {
 	return {
 		ifname,
 		name: model,
@@ -96,15 +100,38 @@ function scripted(opts: {
 	const deps: ModemRestartDeps = {
 		modems: roster,
 		stableKeyForId: (id) => opts.keys[id],
-		mmReset: async (id) => {
+		dispatch: async ({ id, stableKey }, mayDispatch) => {
+			const refusal = mayDispatch(
+				{
+					stableKey,
+					generation: String(id),
+					unitLinkId: stableKey,
+					endpoint: String(id),
+				},
+				roster()[id]?.ifname,
+			);
+			if (refusal) return { kind: "refused", refusal };
 			calls.push(`mm-reset ${id}`);
 			commandAt ??= now;
-			return opts.mmReset ?? "accepted";
+			return { kind: "sent", result: opts.mmReset ?? "accepted" };
+		},
+		observe: async (unit) => {
+			const match = Object.entries(roster()).find(
+				([id]) => opts.keys[Number(id)] === unit.stableKey,
+			);
+			if (!match) return { kind: "absent" };
+			return {
+				kind: "present",
+				id: Number(match[0]),
+				generation: match[0],
+				connection: (match[1].status?.connection ??
+					"unknown") as ConnectionStatus,
+			};
 		},
 		refreshRoster: async () => {
 			refreshes += 1;
 		},
-		isStreaming: () => opts.streaming ?? false,
+		streamLiveness: () => (opts.streaming ? "streaming" : "idle"),
 		otherLinkLive: () => ("otherLinkLive" in opts ? opts.otherLinkLive : true),
 		now: () => now,
 		sleep: async (ms) => {
@@ -128,6 +155,16 @@ const INPUT: RestartModemInput = {
 	confirm: true,
 };
 
+const dellBack = () =>
+	scripted({
+		before: { 4: modem("DW5821e", "wwu1u4c2") },
+		after: [
+			[7, {}],
+			[33, { 5: modem("DW5821e", "wwu1u4c2") }],
+		],
+		keys: { 4: DELL_KEY, 5: DELL_KEY },
+	});
+
 beforeEach(() => {
 	resetModemRestartDeps();
 	resetLifecycleInterlock();
@@ -140,6 +177,15 @@ afterEach(() => {
 });
 
 describe("qualification", () => {
+	test("a familiar model prefix does not qualify an unknown variant", () => {
+		expect(
+			modemRestartQualification("DW5821e Unqualified Variant"),
+		).toBeUndefined();
+		expect(
+			modemRestartQualification("RM520N-GL Unqualified Variant"),
+		).toBeUndefined();
+	});
+
 	test("the DW5821e and RM520N-GL are qualified, with their measured costs", () => {
 		expect(modemRestartQualification("DW5821e Snapdragon X20 LTE")).toEqual({
 			family: "dw5821e",
@@ -199,7 +245,21 @@ describe("qualification", () => {
 });
 
 describe("a restart that comes back", () => {
-	test("found again under a new index on the same port, connected", async () => {
+	test("registration settles and releases the lease before bearer activation", async () => {
+		const s = scripted({
+			before: { 4: modem("DW5821e", "wwu1u4c2") },
+			after: [[8, { 5: modem("DW5821e", "wwu1u4c2", "registered") }]],
+			keys: { 4: DELL_KEY, 5: DELL_KEY },
+		});
+		const result = await restartModem(INPUT, s.deps);
+		expect(result).toMatchObject({ outcome: "back_registered", device: "5" });
+		expect(result.elapsedSeconds).toBe(8);
+		const activationLease = tryAcquireModemJournalKey(DELL_KEY);
+		expect(activationLease).toBeDefined();
+		activationLease?.release();
+	});
+
+	test("reports registration before a later connected observation", async () => {
 		// Bench shape (Dell): gone at 7 s, listed as m5 at 30 s, connected at 33 s.
 		const s = scripted({
 			before: { 4: modem("DW5821e Snapdragon X20 LTE", "wwu1u4c2") },
@@ -216,16 +276,15 @@ describe("a restart that comes back", () => {
 		const result = await restartModem(INPUT, s.deps);
 		expect(result).toMatchObject({
 			started: true,
-			outcome: "back_connected",
+			outcome: "back_registered",
 			method: "mm-reset",
 			device: "5",
 		});
-		expect(result.elapsedSeconds).toBeGreaterThanOrEqual(33);
-		expect(result.elapsedSeconds).toBeLessThanOrEqual(36);
+		expect(result.elapsedSeconds).toBe(30);
 		expect(s.calls).toEqual(["mm-reset 4"]);
 	});
 
-	test("an index change alone counts as having left (the roster never saw a gap)", async () => {
+	test("a new generation can be found before the roster observes an absence", async () => {
 		const s = scripted({
 			before: { 2: modem("RM520N-GL", "wwu1i4") },
 			after: [[24, { 6: modem("RM520N-GL", "wwu1i4") }]],
@@ -255,14 +314,14 @@ describe("a restart that comes back", () => {
 			before: { 4: modem("DW5821e", "wwu1u4c2") },
 			after: [
 				[7, {}],
-				[30, { 5: modem("DW5821e", "wwu1u4c2", "registered") }],
+				[30, { 5: modem("DW5821e", "wwu1u4c2", "searching") }],
 			],
 			keys: { 4: DELL_KEY, 5: DELL_KEY },
 		});
 		expect(await restartModem(INPUT, s.deps)).toMatchObject({
 			outcome: "back_not_connected",
 			device: "5",
-			connection: "registered",
+			connection: "searching",
 		});
 	});
 
@@ -316,16 +375,6 @@ describe("one method, no retries", () => {
 });
 
 describe("guards", () => {
-	const dellBack = () =>
-		scripted({
-			before: { 4: modem("DW5821e", "wwu1u4c2") },
-			after: [
-				[7, {}],
-				[33, { 5: modem("DW5821e", "wwu1u4c2") }],
-			],
-			keys: { 4: DELL_KEY, 5: DELL_KEY },
-		});
-
 	test("cooldown: the same modem waits three minutes after an attempt", async () => {
 		const s = dellBack();
 		expect((await restartModem(INPUT, s.deps)).outcome).toBe("back_connected");
@@ -352,9 +401,9 @@ describe("guards", () => {
 		const s = dellBack();
 		const slow: ModemRestartDeps = {
 			...s.deps,
-			mmReset: async (id) => {
+			dispatch: async (...args) => {
 				await gate;
-				return s.deps.mmReset(id);
+				return s.deps.dispatch(...args);
 			},
 		};
 		const rm = scripted({
@@ -456,6 +505,108 @@ describe("guards", () => {
 });
 
 describe("review round 1", () => {
+	test("unknown stream liveness refuses both ordinary and second confirmation", async () => {
+		const s = dellBack();
+		const deps = { ...s.deps, streamLiveness: () => "unknown" as const };
+		for (const onlyLinkConfirmed of [false, true]) {
+			expect(
+				await restartModem({ ...INPUT, onlyLinkConfirmed }, deps),
+			).toMatchObject({
+				started: false,
+				refusal: "stream_liveness_unknown",
+			});
+		}
+		expect(s.calls).toEqual([]);
+	});
+
+	test("liveness lost while resolving the device refuses even after a second confirmation", async () => {
+		const s = dellBack();
+		let reads = 0;
+		const deps: ModemRestartDeps = {
+			...s.deps,
+			streamLiveness: () => (reads++ === 0 ? "streaming" : "unknown"),
+		};
+		expect(
+			await restartModem({ ...INPUT, onlyLinkConfirmed: true }, deps),
+		).toMatchObject({
+			started: false,
+			refusal: "stream_liveness_unknown",
+		});
+		expect(s.calls).toEqual([]);
+	});
+
+	test("a stale listed index cannot dispatch Reset after the bound target changed", async () => {
+		const s = dellBack();
+		const deps = {
+			...s.deps,
+			dispatch: async () => ({
+				kind: "refused" as const,
+				refusal: "stale_target" as const,
+			}),
+		};
+		expect(await restartModem(INPUT, deps)).toMatchObject({
+			started: false,
+			refusal: "stale_target",
+		});
+		expect(s.calls).toEqual([]);
+	});
+
+	test("an unreadable final observation cannot report a retained row as returned", async () => {
+		const s = scripted({
+			before: { 4: modem("DW5821e", "wwu1u4c2") },
+			after: [[8, { 5: modem("DW5821e", "wwu1u4c2", "searching") }]],
+			keys: { 4: DELL_KEY, 5: DELL_KEY },
+		});
+		const deps = {
+			...s.deps,
+			observe: async () => ({ kind: "unknown" as const }),
+		};
+		expect(await restartModem(INPUT, deps)).toMatchObject({
+			outcome: "unconfirmed",
+		});
+	});
+
+	test("a stalled final observation is cancelled before releasing the lease", async () => {
+		const s = dellBack();
+		let observed: AbortSignal | undefined;
+		const deps: ModemRestartDeps = {
+			...s.deps,
+			sleep: (ms) => s.deps.sleep(observed ? ms : 119_995),
+			observe: (_unit, signal) => {
+				observed = signal;
+				return new Promise(() => {});
+			},
+		};
+		expect(await restartModem(INPUT, deps)).toMatchObject({
+			outcome: "unconfirmed",
+			elapsedSeconds: 120,
+		});
+		expect(observed?.aborted).toBe(true);
+		expect(s.calls).toEqual(["mm-reset 4"]);
+		const release = tryAcquireModemJournalKey(DELL_KEY);
+		expect(release).toBeDefined();
+		release?.release();
+	});
+
+	test("a restart holder is a transition, not a stream, to another link's teardown", () => {
+		const restart = tryAcquireModemRestartKey(DELL_KEY);
+		try {
+			expect(linkTeardownRefusal()).toBe("transition");
+		} finally {
+			restart?.release();
+		}
+	});
+
+	test("a closed D-Bus connection cannot prove ModemManager rejected a reset", () => {
+		expect(
+			classifyModemResetError(
+				Object.assign(new Error("The connection is closed"), {
+					name: "org.freedesktop.DBus.Error.Disconnected",
+				}),
+			),
+		).toBe("unknown");
+	});
+
 	test("a timed-out or ambiguous reset is observed, never followed by another action", async () => {
 		const s = scripted({
 			before: { 4: modem("DW5821e", "wwu1u4c2") },
@@ -474,25 +625,23 @@ describe("review round 1", () => {
 	});
 
 	test("only ModemManager's own refusal counts as refused", () => {
-		const exit = (stderr: string) =>
-			Object.assign(new Error("exit 1"), { code: 1, stderr });
+		const busError = (name: string) => Object.assign(new Error(name), { name });
 		expect(
-			classifyMmResetError(
-				exit("error: couldn't reset the modem: 'Unsupported'"),
+			classifyModemResetError(
+				busError("org.freedesktop.ModemManager1.Error.Core.Unsupported"),
 			),
 		).toBe("refused");
 		expect(
-			classifyMmResetError(
-				exit("error: couldn't reset the modem: 'Timeout was reached'"),
+			classifyModemResetError(busError("org.freedesktop.DBus.Error.NoReply")),
+		).toBe("unknown");
+		expect(
+			classifyModemResetError(
+				busError("org.freedesktop.DBus.Error.UnknownObject"),
 			),
 		).toBe("unknown");
-		expect(classifyMmResetError(exit("error: couldn't find modem"))).toBe(
+		expect(classifyModemResetError(new Error("call timed out"))).toBe(
 			"unknown",
 		);
-		expect(classifyMmResetError(new RunTimeoutError("mmcli", "", ""))).toBe(
-			"unknown",
-		);
-		expect(classifyMmResetError(new Error("spawn failed"))).toBe("unknown");
 	});
 
 	test("a request whose index now names another modem is refused", async () => {
@@ -504,7 +653,7 @@ describe("review round 1", () => {
 			{ ...INPUT, stableKey: RM520_KEY },
 			s.deps,
 		);
-		expect(stale.refusal).toBe("unknown_modem");
+		expect(stale.refusal).toBe("stale_target");
 		expect(s.calls).toEqual([]);
 	});
 
@@ -513,7 +662,7 @@ describe("review round 1", () => {
 			before: { 4: modem("DW5821e", "wwu1u4c2") },
 			after: [
 				[7, {}],
-				[30, { 5: modem("DW5821e", "wwu1u4c2", "registered") }],
+				[30, { 5: modem("DW5821e", "wwu1u4c2", "searching") }],
 				[60, {}],
 			],
 			keys: { 4: DELL_KEY, 5: DELL_KEY },
@@ -533,13 +682,13 @@ describe("review round 1", () => {
 		});
 		const probing: ModemRestartDeps = {
 			...s.deps,
-			mmReset: async (id) => {
+			dispatch: async (...args) => {
 				const transition = tryAcquireLifecycle("modem-transition");
 				if (transition.admitted) transition.lease.release();
 				const stream = tryAcquireLifecycle("streaming");
 				if (stream.admitted) stream.lease.release();
 				during = { stream: stream.admitted, transition: transition.admitted };
-				return s.deps.mmReset(id);
+				return s.deps.dispatch(...args);
 			},
 		};
 		expect((await restartModem(INPUT, probing)).outcome).toBe("back_connected");

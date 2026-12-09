@@ -3513,5 +3513,10 @@
 	"network.restart.refused.cooldown": "Este módem se reinició hace un momento. Inténtalo de nuevo en {seconds} s.",
 	"network.restart.refused.busy": "Este módem está ocupado con otro cambio. Inténtalo de nuevo en un momento.",
 	"network.restart.refused.streamStarting": "Se está iniciando una transmisión. Inténtalo de nuevo en un momento.",
-	"network.restart.refused.other": "Este módem no se puede reiniciar ahora."
+	"network.restart.refused.other": "Este módem no se puede reiniciar ahora.",
+	"network.restart.status.registered": "{name} volvió a registrarse en la red móvil. La conexión de datos aún se está estableciendo.",
+	"network.restart.status.lastState": "{name} volvió, pero aún no está conectado. Último estado: {state}.",
+	"network.restart.refused.staleTarget": "El módem cambió. Abre su fila actual y vuelve a intentarlo.",
+	"network.restart.refused.unitIdentity": "No se pudo identificar este módem de forma inequívoca. Comprueba que esté conectado y vuelve a intentarlo.",
+	"network.restart.refused.streamUnknown": "El dispositivo aún no puede determinar si hay una transmisión en curso. Espera a que se actualice su estado."
 }

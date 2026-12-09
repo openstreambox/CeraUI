@@ -87,7 +87,6 @@ import { applyFiveGPreference } from "../../modules/modems/five-g-apply.ts";
 import { readModemGps, setModemGps } from "../../modules/modems/gps.ts";
 import {
 	mmGetModemPorts,
-	mmResetModem,
 	type SimPukUnlockResult,
 	type SimUnlockResult,
 	unlockSimPin,
@@ -628,7 +627,6 @@ export const restartModemProcedure = modemProcedure
 	.handler(({ input }) =>
 		restartModem(input, {
 			...defaultModemRestartDeps,
-			mmReset: mmResetModem,
 			...(shouldMockModems() ? mockModemRestartDeps() : {}),
 		}),
 	);
