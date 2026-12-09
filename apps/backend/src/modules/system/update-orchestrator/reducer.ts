@@ -24,10 +24,11 @@ import {
 	isRecordedSyncFailure,
 	isRecordedSyncRefusal,
 } from "./sync-failure-recovery.ts";
-import type {
-	OrchestratorEvent,
-	OrchestratorScheduleClock,
-	OrchestratorState,
+import {
+	type OrchestratorEvent,
+	type OrchestratorScheduleClock,
+	type OrchestratorState,
+	PACKAGE_INSTALL_REFUSED,
 } from "./types.ts";
 
 function withoutOsStageRecovery(state: OrchestratorState): OrchestratorState {
@@ -82,6 +83,52 @@ function clockAtAttemptStart(
 	now: number,
 ): OrchestratorScheduleClock {
 	return { ...clock, lastAttemptAt: now };
+}
+
+type OsCheckSucceeded = Extract<
+	OrchestratorEvent,
+	{ readonly type: "CHECK_SUCCEEDED_OS" }
+>;
+
+// An image offer replaces whatever the check started from: from `available`
+// it supersedes the package offer, because the A/B image carries its own packages.
+function enterOsOffer(
+	state: OrchestratorState,
+	event: OsCheckSucceeded,
+): OrchestratorState {
+	const superseded =
+		event.candidateKey !== undefined &&
+		state.osStageRecovery !== undefined &&
+		state.osStageRecovery.candidateKey !== event.candidateKey;
+	const migrated =
+		state.osStageDiscoveryRetryAt !== undefined &&
+		event.candidateKey !== undefined
+			? {
+					candidateKey: event.candidateKey,
+					activeAttemptId: null,
+					failedRounds: 1,
+					nextRetryAt: state.osStageDiscoveryRetryAt,
+					mode: "automatic" as const,
+					reason: "rauc_install_failed",
+				}
+			: undefined;
+	const recovery = superseded ? undefined : (migrated ?? state.osStageRecovery);
+	const retryAt = recovery?.mode === "automatic" ? recovery.nextRetryAt : null;
+	return enter(
+		superseded || migrated ? withoutOsStageRecovery(state) : state,
+		event.now,
+		{
+			phase: "os-available",
+			failureReason: null,
+			...(migrated ? { osStageRecovery: migrated } : {}),
+			osCheck: clockAfterSuccess(
+				event.now,
+				retryAt === null || retryAt === undefined
+					? event.nextAttemptAt
+					: Math.min(event.nextAttemptAt, retryAt),
+			),
+		},
+	);
 }
 
 export function reduceOrchestrator(
@@ -208,44 +255,8 @@ function reduceChecking(
 				phase: "available",
 				packageCheck: clockAfterSuccess(event.now, event.nextAttemptAt),
 			});
-		case "CHECK_SUCCEEDED_OS": {
-			const superseded =
-				event.candidateKey !== undefined &&
-				state.osStageRecovery !== undefined &&
-				state.osStageRecovery.candidateKey !== event.candidateKey;
-			const migrated =
-				state.osStageDiscoveryRetryAt !== undefined &&
-				event.candidateKey !== undefined
-					? {
-							candidateKey: event.candidateKey,
-							activeAttemptId: null,
-							failedRounds: 1,
-							nextRetryAt: state.osStageDiscoveryRetryAt,
-							mode: "automatic" as const,
-							reason: "rauc_install_failed",
-						}
-					: undefined;
-			const recovery = superseded
-				? undefined
-				: (migrated ?? state.osStageRecovery);
-			const retryAt =
-				recovery?.mode === "automatic" ? recovery.nextRetryAt : null;
-			return enter(
-				superseded || migrated ? withoutOsStageRecovery(state) : state,
-				event.now,
-				{
-					phase: "os-available",
-					failureReason: null,
-					...(migrated ? { osStageRecovery: migrated } : {}),
-					osCheck: clockAfterSuccess(
-						event.now,
-						retryAt === null || retryAt === undefined
-							? event.nextAttemptAt
-							: Math.min(event.nextAttemptAt, retryAt),
-					),
-				},
-			);
-		}
+		case "CHECK_SUCCEEDED_OS":
+			return enterOsOffer(state, event);
 		case "CHECK_FAILED": {
 			const clockPatch =
 				event.kind === "packages"
@@ -295,6 +306,44 @@ function reduceAvailable(
 				packageCheck: clockAtAttemptStart(state.packageCheck, event.now),
 			});
 		default:
+			return reduceOsCheckBesidePackages(state, event);
+	}
+}
+
+// A package offer that waits (offered, or queued for idle) must not hide a
+// system image, so the image check runs in place: the offer stays unless an
+// image is found, which replaces it. A launched install is not waiting.
+function reduceOsCheckBesidePackages(
+	state: OrchestratorState,
+	event: OrchestratorEvent,
+): OrchestratorState {
+	switch (event.type) {
+		case "OS_CHECK_STARTED":
+			return {
+				...state,
+				osCheck: clockAtAttemptStart(state.osCheck, event.now),
+			};
+		case "CHECK_SUCCEEDED_OS":
+			return enterOsOffer(state, event);
+		case "CHECK_SUCCEEDED_NONE":
+			if (event.kind !== "os") return state;
+			return {
+				...withoutOsStageRecovery(state),
+				osCheck: clockAfterSuccess(event.now, event.nextAttemptAt),
+			};
+		// The package offer is untouched; failureReason keeps its package meaning.
+		case "CHECK_FAILED":
+			if (event.kind !== "os") return state;
+			return {
+				...state,
+				osCheck: clockAfterFailure(
+					state.osCheck,
+					event.now,
+					event.rateLimited,
+					event.nextAttemptAt,
+				),
+			};
+		default:
 			return state;
 	}
 }
@@ -312,7 +361,7 @@ function reduceAwaitingIdle(
 				packageAttempt: event.packageAttempt,
 			});
 		default:
-			return state;
+			return reduceOsCheckBesidePackages(state, event);
 	}
 }
 
@@ -335,6 +384,12 @@ function reduceDownloading(
 				phase: "failed",
 				progress: null,
 				failureReason: event.reason,
+				// Nothing reached dpkg: the next package check is due now.
+				...(event.reason === PACKAGE_INSTALL_REFUSED
+					? {
+							packageCheck: { ...state.packageCheck, nextAttemptAt: event.now },
+						}
+					: {}),
 			});
 		case "DOWNLOAD_ABORTED_FOR_STREAM":
 			return enter(state, event.now, { phase: "available", progress: null });
@@ -707,6 +762,15 @@ function reduceFailed(
 	event: OrchestratorEvent,
 ): OrchestratorState {
 	switch (event.type) {
+		// An install that never launched: a fresh check (package or image)
+		// leaves it exactly as one leaves `idle`.
+		case "PACKAGE_CHECK_STARTED":
+		case "OS_CHECK_STARTED":
+			if (state.failureReason !== PACKAGE_INSTALL_REFUSED) return state;
+			return reduceIdle(
+				{ ...state, phase: "idle", progress: null, failureReason: null },
+				event,
+			);
 		case "SYNC_REFUSAL_RELEASED": {
 			if (!isRecordedSyncRefusal(state.failureReason)) return state;
 			const { recoveredNotice: _notice, ...rest } = state;
