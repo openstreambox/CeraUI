@@ -8,7 +8,7 @@ import { broadcast } from "../../rpc/events.ts";
 import { getActiveEncodeStatus } from "./active-encode-status.ts";
 import {
 	type ActiveEncodeLiveness,
-	getActiveEncodeFrameStartupAt,
+	getActiveEncodeFrameStartup,
 	getActiveEncodeLiveness,
 } from "./active-passthrough.ts";
 import { reportAllLinksDown } from "./lifecycle-indicators.ts";
@@ -282,27 +282,34 @@ function deriveBond(
 }
 
 /**
- * The engine's frame verdict for a running stream. After a local Start, wait
- * for positive output or the startup deadline. Outside a tracked Start, keep
- * the process fallback for an engine with no liveness telemetry.
+ * The engine's frame verdict for a running stream. Keep the process fallback
+ * for schemas that predate the counter and streams with no tracked Start or
+ * telemetry. For a tracked counter-capable Start, wait for positive output or
+ * the startup deadline.
  */
 function realFrames(processAlive: boolean): {
 	framesAdvancing: boolean | null;
 	frameCount: number | null;
 } {
 	const live = getActiveEncodeLiveness();
-	const frameStartupAt = getActiveEncodeFrameStartupAt();
-	if (frameStartupAt !== undefined) {
+	const startup = getActiveEncodeFrameStartup();
+	if (startup?.legacy)
+		return { framesAdvancing: processAlive, frameCount: null };
+	if (startup !== undefined && !startup.hasOutput) {
 		return {
 			framesAdvancing:
-				processAlive && monotonicFn() - frameStartupAt < FRAME_START_SETTLE_MS
+				processAlive &&
+				monotonicFn() - startup.startedAt < FRAME_START_SETTLE_MS
 					? null
 					: false,
 			frameCount: live?.framesEmitted ?? null,
 		};
 	}
 	if (live === undefined)
-		return { framesAdvancing: processAlive, frameCount: null };
+		return {
+			framesAdvancing: startup === undefined && processAlive,
+			frameCount: null,
+		};
 	const fresh = nowFn() - live.lastStatusAtMs <= FRAMES_FRESHNESS_MS;
 	return {
 		framesAdvancing: deriveFramesAdvancing(

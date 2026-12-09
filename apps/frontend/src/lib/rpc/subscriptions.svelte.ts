@@ -80,7 +80,10 @@ import {
 	resetPairingState,
 	setControlChannelConnected,
 } from "$lib/stores/pairing.svelte";
-import { ingestStreamHealth } from "$lib/stores/stream-health.svelte";
+import {
+	ingestStreamHealth,
+	resetStreamHealth,
+} from "$lib/stores/stream-health.svelte";
 import {
 	type ConfigChangeView,
 	reduceConfigChange,
@@ -799,6 +802,13 @@ function handleMessage(
 				statusData.is_streaming !== undefined &&
 				statusData.is_streaming !== isStreamingState;
 			const lifecycle = statusData.stream_lifecycle;
+			// A Stop or new Start can arrive between two periodic health pushes.
+			if (
+				(streamingChanged && statusData.is_streaming === false) ||
+				(lifecycle === "starting" &&
+					lifecycle !== statusState?.stream_lifecycle)
+			)
+				resetStreamHealth();
 			if (
 				statusData.is_streaming === false ||
 				lifecycle === "idle" ||

@@ -57,9 +57,9 @@
  *
  *   - `readStreamingFalse(msg)` in `onLine` — an engine-AUTHORED status event
  *     saying the session ended. That is ground truth and clears immediately.
- *   - a fresh stream start (`streamloop/start-stream.ts`, beside
- *     `clearStreamProcessExit()`) — so a new session never inherits the previous
- *     one's counter.
+ *   - a fresh Start, first at launch preflight and again at the actual engine
+ *     RPC. After that RPC settles, a new subscription observes the new session
+ *     without queued events from the preceding subscription.
  *   - `stopActivePassthroughBridge()` — process teardown, nothing left to describe.
  *
  * A dropped socket is NOT one of them. The retained reading ages out on its own:
@@ -263,8 +263,14 @@ function absentSince(
 }
 
 let cachedLiveness: ActiveEncodeLiveness | undefined;
-// Monotonic dispatch time, retained until this Start reports positive output.
-let frameStartupAt: number | undefined;
+interface FrameStartup {
+	readonly startedAt: number;
+	readonly legacy: boolean;
+	readonly attemptId: string | undefined;
+	dispatching: boolean;
+	hasOutput: boolean;
+}
+let frameStartup: FrameStartup | undefined;
 
 /**
  * The live session's frame-liveness telemetry, or `undefined` when no `status`
@@ -276,14 +282,35 @@ export function getActiveEncodeLiveness(): ActiveEncodeLiveness | undefined {
 	return cachedLiveness;
 }
 
-export function getActiveEncodeFrameStartupAt(): number | undefined {
-	return frameStartupAt;
+export function getActiveEncodeFrameStartup():
+	| Readonly<FrameStartup>
+	| undefined {
+	return frameStartup;
 }
 
-/** Begin a fresh frame observation window just before launching the engine. */
-export function beginActiveEncodeLiveness(): void {
+/** Opens a window at the engine RPC and returns its observation handoff. */
+export function beginActiveEncodeLiveness(
+	schemaVersion: string,
+	attemptId: string | undefined,
+): () => void {
 	cachedLiveness = undefined;
-	frameStartupAt = performance.now();
+	cachedPassthrough = undefined;
+	const startup: FrameStartup = {
+		startedAt: performance.now(),
+		legacy: Bun.semver.satisfies(schemaVersion, "<0.7.0"),
+		attemptId,
+		dispatching: true,
+		hasOutput: false,
+	};
+	frameStartup = startup;
+	return () => {
+		if (frameStartup !== startup) return;
+		// The separate raw socket can still have old status queued when the
+		// launch socket settles. Subscribe afresh, including on legacy Starts
+		// where status carries no attempt ID.
+		bridge?.refresh();
+		startup.dispatching = false;
+	};
 }
 
 /**
@@ -293,7 +320,7 @@ export function beginActiveEncodeLiveness(): void {
  */
 export function resetActiveEncodeLiveness(): void {
 	cachedLiveness = undefined;
-	frameStartupAt = undefined;
+	frameStartup = undefined;
 }
 
 /**
@@ -305,8 +332,8 @@ export function resetActiveEncodeLiveness(): void {
 function ingestLiveness(msg: unknown, now: number = Date.now()): void {
 	const live = readLivenessFromEvent(msg);
 	if (live === undefined) return;
-	if (live.framesEmitted !== undefined && live.framesEmitted > 0) {
-		frameStartupAt = undefined;
+	if (frameStartup !== undefined && (live.framesEmitted ?? 0) > 0) {
+		frameStartup.hasOutput = true;
 	}
 	const previousCount = cachedLiveness?.framesEmitted;
 	// A status that names the leg on air is believed, with or without the frame
@@ -363,10 +390,7 @@ function defaultDeps(): BridgeDeps {
 	};
 }
 
-let running = false;
-let stopRequested = false;
-let activeSocket: Awaited<ReturnType<typeof Bun.connect>> | undefined;
-let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+let bridge: { close: () => void; refresh: () => void } | undefined;
 
 /**
  * Start the persistent raw passthrough event bridge. Idempotent — a second call
@@ -377,10 +401,12 @@ let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 export function startActivePassthroughBridge(
 	partialDeps: Partial<BridgeDeps> = {},
 ): void {
-	if (running) return;
-	running = true;
-	stopRequested = false;
+	if (bridge) return;
 	const deps = { ...defaultDeps(), ...partialDeps };
+	let stopRequested = false;
+	let activeSocket: Awaited<ReturnType<typeof Bun.connect>> | undefined;
+	let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+	let connection = 0;
 	let backoff = RECONNECT_MIN_MS;
 
 	const scheduleReconnect = (): void => {
@@ -391,15 +417,26 @@ export function startActivePassthroughBridge(
 
 	const connectOnce = async (): Promise<void> => {
 		if (stopRequested) return;
+		const epoch = ++connection;
+		const current = () => !stopRequested && connection === epoch;
 		let buffer = "";
 		let nextId = 1;
 		const onLine = (line: string): void => {
+			if (frameStartup?.dispatching) return;
 			let msg: unknown;
 			try {
 				msg = JSON.parse(line);
 			} catch {
 				return;
 			}
+			const params = (msg as { params?: unknown } | null)?.params;
+			const attemptId = (params as { attempt_id?: unknown } | null)?.attempt_id;
+			if (
+				frameStartup?.attemptId !== undefined &&
+				typeof attemptId === "string" &&
+				attemptId !== frameStartup.attemptId
+			)
+				return;
 			// A genuine session boundary, authored by the engine itself: the stream
 			// is over, so the cached session state describes nothing and is dropped
 			// at once. This is the ONLY mid-run clearing path (see the module header).
@@ -412,11 +449,21 @@ export function startActivePassthroughBridge(
 			if (pt !== undefined) cachedPassthrough = pt;
 			ingestLiveness(msg);
 		};
+		// Retain the last frame reading through a transport loss. Its freshness
+		// determines health until a replacement connection reports.
+		const connectionLost = () => {
+			if (!current()) return;
+			connection++;
+			activeSocket = undefined;
+			deps.onEngineReachable(false);
+			scheduleReconnect();
+		};
 		try {
-			activeSocket = await deps.connect({
+			const socket = await deps.connect({
 				unix: deps.socketPath,
 				socket: {
 					data: (_s, chunk) => {
+						if (!current()) return;
 						buffer += chunk.toString("utf8");
 						let nl = buffer.indexOf("\n");
 						while (nl !== -1) {
@@ -426,22 +473,17 @@ export function startActivePassthroughBridge(
 							nl = buffer.indexOf("\n");
 						}
 					},
-					// Losing THIS socket says nothing about the session behind it, so
-					// neither cache is touched — the retained reading ages out through
-					// `health.ts`'s freshness window instead (see the module header).
-					close: () => {
-						activeSocket = undefined;
-						if (!stopRequested) deps.onEngineReachable(false);
-						scheduleReconnect();
-					},
-					error: () => {
-						activeSocket = undefined;
-						if (!stopRequested) deps.onEngineReachable(false);
-					},
+					close: connectionLost,
+					error: connectionLost,
 				},
 			});
+			if (!current()) {
+				socket.end();
+				return;
+			}
+			activeSocket = socket;
 		} catch {
-			scheduleReconnect();
+			if (current()) scheduleReconnect();
 			return;
 		}
 		// A fresh connection resets the backoff so a later drop retries fast.
@@ -460,21 +502,30 @@ export function startActivePassthroughBridge(
 		write("subscribe-events", { topics: ["status"] });
 	};
 
+	const close = () => {
+		stopRequested = true;
+		if (reconnectTimer) clearTimeout(reconnectTimer);
+		try {
+			activeSocket?.end();
+		} catch {
+			// Best effort for a socket already closing.
+		}
+		activeSocket = undefined;
+		bridge = undefined;
+	};
+	bridge = {
+		close,
+		refresh: () => {
+			close();
+			startActivePassthroughBridge(partialDeps);
+		},
+	};
 	void connectOnce();
 }
 
 /** Stop the bridge and drop the cached value. Idempotent. */
 export function stopActivePassthroughBridge(): void {
-	stopRequested = true;
-	running = false;
-	if (reconnectTimer) clearTimeout(reconnectTimer);
-	reconnectTimer = undefined;
-	try {
-		activeSocket?.end();
-	} catch {
-		// best-effort close; the process is tearing down.
-	}
-	activeSocket = undefined;
+	bridge?.close();
 	cachedPassthrough = undefined;
 	resetActiveEncodeLiveness();
 }

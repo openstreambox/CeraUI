@@ -23,13 +23,12 @@ bridge reconnected — while a local SRT receiver had already errored out
 `power_present: 0`. The wipe also BYPASSED `FRAMES_FRESHNESS_MS`, the mechanism
 that exists precisely to age a stale reading into `advancing: false`.
 
-The caches are therefore cleared at SESSION boundaries only, and there are
-exactly three:
+The caches are cleared at session boundaries and process teardown:
 
 | Seam | Why it is a boundary |
 |------|----------------------|
 | `readStreamingFalse(msg)` in `onLine` | an engine-AUTHORED status event saying the session ended — ground truth, clears immediately |
-| `startStream()` (beside `clearStreamProcessExit()`) | a new session must not inherit the previous one's counter; the bridge holds its connection across a stop/start, so nothing else retires it |
+| `startStream()` and the engine Start RPC | preflight retires the previous session's counter. Dispatch opens the frame observation window and suspends the old subscription's samples. |
 | `stopActivePassthroughBridge()` | process teardown — nothing left to describe |
 
 A dropped socket is NOT one of them. The retained reading ages out on its own:
@@ -40,9 +39,17 @@ same reason (a blip used to drop the "Passthrough active" state mid-session);
 it is overlaid onto `active_encode` only when the engine telemetry already
 carries one, so a retained value can never outlive a stopped session on the wire.
 
-The cold-start fallback itself is CORRECT and must not be "fixed": on a stream's
-very first heartbeat window no frame telemetry exists to judge advancement, so
-raw process liveness is the only honest signal available.
+Once the launch settles, the raw bridge subscribes on a fresh socket. Its
+subscription can observe new status without draining queued messages from
+the previous launch. On scoped Starts, a status tagged with a different
+attempt is ignored. A spontaneous reconnect during a live session keeps the
+last reading and its original freshness time.
+
+A schema older than 0.7.0 predates the counter and keeps the process
+fallback. On a Start with counter support or an unrecognized schema, frame
+health stays unknown until a positive output count, for at most five
+seconds from the engine Start RPC. At expiry a Start with no positive count
+is reported as degraded.
 
 Coverage: `tests/liveness-bridge-reconnect.test.ts` (the blip drives the real
 `close`/`error` handlers over an injected socket; the engine-authored stop, the
