@@ -114,6 +114,10 @@ import {
 	type RestorationHandOver,
 } from "./stream-reconnect-wiring.ts";
 import {
+	setStreamRestorationInFlight,
+	streamRestorationInFlight,
+} from "./stream-restoration-flight.ts";
+import {
 	getStreamSessionSnapshot,
 	reconcileStreamSession,
 } from "./stream-session-orchestrator.ts";
@@ -732,8 +736,6 @@ async function handToReconnect(
 	}
 }
 
-let inflight: Promise<RestorationRunOutcome> | undefined;
-
 async function runOnce(
 	deps: StreamRestorationDeps,
 	trigger: RestorationTrigger,
@@ -886,6 +888,7 @@ export function runStreamRestoration(
 	overrides: Partial<StreamRestorationDeps> = {},
 	trigger: RestorationTrigger = "service_restart",
 ): Promise<RestorationRunOutcome> {
+	const inflight = streamRestorationInFlight();
 	if (inflight !== undefined) return inflight;
 	const deps: StreamRestorationDeps = { ...defaultDeps(), ...overrides };
 
@@ -901,14 +904,14 @@ export function runStreamRestoration(
 			return { result: "blocked", reason: "run_failed" };
 		})
 		.finally(() => {
-			inflight = undefined;
+			setStreamRestorationInFlight(undefined);
 		});
 
-	inflight = run;
+	setStreamRestorationInFlight(run);
 	return run;
 }
 
 /** Test/teardown seam: resolve once the in-flight run has settled. */
 export function settleStreamRestoration(): Promise<unknown> {
-	return inflight ?? Promise.resolve();
+	return streamRestorationInFlight() ?? Promise.resolve();
 }
