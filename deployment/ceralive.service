@@ -1,6 +1,9 @@
 [Unit]
 Description=CeraLive service
-After=network.target
+# ModemManager is Type=dbus: once it has started it owns its bus name, so the
+# backend's modem observer finds it. Ordering only; a device without
+# ModemManager, or with it stopped, starts the backend as before.
+After=network.target ModemManager.service
 
 [Service]
 Type=notify
