@@ -158,8 +158,11 @@ import {
 	saveAuthoritativeStartupState,
 } from "./os-authoritative-settlement.ts";
 import { readInstalledImage } from "./os-installed-image.ts";
-import type { OsChannelManifest } from "./os-manifest.ts";
-import { readBootedOsReleaseVersion } from "./os-manifest.ts";
+import {
+	OS_VERSION_PATTERN,
+	type OsChannelManifest,
+	readBootedOsReleaseVersion,
+} from "./os-manifest.ts";
 import type { ReceiptFileIdentity } from "./os-receipt-file-identity.ts";
 import {
 	acknowledgeRetiredReceipt,
@@ -3289,11 +3292,12 @@ function osAttemptIntentPresent(): boolean {
 	}
 }
 
-/** Log fields for an unsafe record: the notice id and version, never the URL. */
+/** Log the notice id and only a validated version. */
 function unsafeRecordLogFields(record: OsStageRecovery) {
+	const version = osStageCandidateVersion(record.candidateKey);
 	return {
 		noticeId: osStageNoticeId(record.candidateKey),
-		version: osStageCandidateVersion(record.candidateKey),
+		version: OS_VERSION_PATTERN.test(version) ? version : "unknown",
 		reason: record.reason,
 	};
 }

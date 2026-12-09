@@ -4,10 +4,11 @@
  * defers, and a failed record leaves `failed` only on positive OS evidence
  * (deb #5's persisted `failed / rauc_install_failed` is the legacy case).
  */
-import { afterEach, describe, expect, test } from "bun:test";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { readFileSync, rmSync, type Stats, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { sha256Hex } from "../helpers/crypto.ts";
+import { logger } from "../helpers/logger.ts";
 import {
 	saveOrchestratorState,
 	setOrchestratorStateFilePathForTest,
@@ -15,6 +16,7 @@ import {
 import {
 	checkUpdatesNow,
 	getOrchestratorState,
+	type OrchestratorRuntimeDeps,
 	recoverLegacyOsStage,
 	resetOrchestratorRuntimeForTest,
 	runOrchestratorTick,
@@ -26,7 +28,10 @@ import {
 	getPersistentNotifications,
 	notificationRemove,
 } from "../modules/ui/notifications.ts";
-import { serveLegacyOsRecovery } from "../rpc/legacy-os-recovery-socket.ts";
+import {
+	serveLegacyOsRecovery,
+	startLegacyOsRecoverySocket,
+} from "../rpc/legacy-os-recovery-socket.ts";
 import { deps, dirs, tempDir } from "./helpers/os-recovery-resume-harness.ts";
 import {
 	ATTEMPT_ORIGIN,
@@ -45,16 +50,20 @@ afterEach(() => {
 });
 
 describe("support recovery of an unsafe OS record without an origin file", () => {
-	function legacyFixture(evidence = PROOF) {
+	function legacyFixture(
+		evidence = PROOF,
+		record = identifiedUnsafeRecord(),
+		overrides: Partial<OrchestratorRuntimeDeps> = {},
+	) {
 		const calls = { stages: 0 };
 		const agent = join(tempDir(), "agent.json");
 		setOrchestratorStateFilePathForTest(agent);
-		setOrchestratorRuntimeDepsForTest(deps(evidence, calls));
+		setOrchestratorRuntimeDepsForTest(deps(evidence, calls, overrides));
 		setOrchestratorStateForTest({
 			...initialOrchestratorState(0),
 			phase: "failed",
 			failureReason: "rauc_recovery_unproven",
-			osStageRecovery: identifiedUnsafeRecord(),
+			osStageRecovery: record,
 		});
 		saveOrchestratorState(getOrchestratorState());
 		const bytes = readFileSync(agent, "utf8");
@@ -81,6 +90,46 @@ describe("support recovery of an unsafe OS record without an origin file", () =>
 		expect(await recoverLegacyOsStage(request)).toBe("not-applicable");
 		await runOrchestratorTick();
 		expect(calls.stages).toBe(0);
+	});
+
+	test("logs unknown for an opaque legacy key on refusal and confirmation", async () => {
+		const candidateKey = "opaque-legacy-candidate";
+		const { request } = legacyFixture(PROOF, {
+			...identifiedUnsafeRecord(),
+			candidateKey,
+		});
+		const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+		const info = spyOn(logger, "info").mockImplementation(() => logger);
+		try {
+			expect(await checkUpdatesNow()).toEqual({
+				started: false,
+				reason: "os_recovery_unproven",
+			});
+			expect(getOrchestratorState().phase).toBe("failed");
+			expect(await recoverLegacyOsStage(request)).toBe("confirmed");
+			expect(getOrchestratorState().osStageRecovery?.mode).toBe("operator");
+
+			const [blocked, confirmed] = [
+				warn.mock.calls.find(
+					([, fields]) => fields?.event === "os-unsafe-record-blocked",
+				)?.[1],
+				info.mock.calls.find(
+					([, fields]) => fields?.event === "os-unsafe-record-confirmed",
+				)?.[1],
+			];
+			expect(blocked).toMatchObject({
+				blocker: "origin-unknown",
+				version: "unknown",
+			});
+			expect(confirmed).toMatchObject({
+				source: "local-support",
+				version: "unknown",
+			});
+			expect(JSON.stringify([blocked, confirmed])).not.toContain(candidateKey);
+		} finally {
+			warn.mockRestore();
+			info.mockRestore();
+		}
 	});
 
 	test("refuses if the agent bytes or historical attempt identity changed", async () => {
@@ -153,6 +202,12 @@ describe("support recovery of an unsafe OS record without an origin file", () =>
 				body: `{"origin":null,${body.slice(1)}`,
 			});
 			expect(invalid.status).toBe(400);
+			const oversized = await fetch(url, {
+				unix,
+				method: "POST",
+				body: "x".repeat(1025),
+			});
+			expect(oversized.status).toBe(413);
 			expect(readFileSync(agent, "utf8")).toBe(bytes);
 			const accepted = await fetch(url, { unix, method: "POST", body });
 			expect(accepted.status).toBe(200);
@@ -160,6 +215,114 @@ describe("support recovery of an unsafe OS record without an origin file", () =>
 		} finally {
 			await server.stop(true);
 		}
+	});
+
+	test("answers 409 and keeps the record when a prior boot left a history gap", async () => {
+		const origin = {
+			...ATTEMPT_ORIGIN,
+			bootId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+		};
+		const { agent, bytes, request } = legacyFixture(
+			PROOF,
+			identifiedUnsafeRecord(),
+			{
+				readRecordedBoots: () => [
+					{ bootId: origin.bootId, bootname: "A" },
+					{
+						bootId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+						bootname: null,
+					},
+				],
+			},
+		);
+		const unix = join(tempDir(), "s");
+		const server = serveLegacyOsRecovery(unix);
+		try {
+			const response = await fetch("http://localhost/recover", {
+				unix,
+				method: "POST",
+				body: JSON.stringify({ ...request, origin }),
+			});
+			expect(response.status).toBe(409);
+			expect(await response.json()).toEqual({ result: "origin-unknown" });
+			expect(readFileSync(agent, "utf8")).toBe(bytes);
+		} finally {
+			await server.stop(true);
+		}
+	});
+});
+
+describe("legacy OS recovery listener startup", () => {
+	const directory = "/run/ceralive";
+	const socket = `${directory}/legacy-os-recovery.sock`;
+	const stats = (overrides: Partial<Stats> = {}) =>
+		({ uid: 0, mode: 0o700, isDirectory: () => true, ...overrides }) as Stats;
+
+	function startup(dir = stats(), existing?: Stats, uid = 0) {
+		const stop = mock(() => Promise.resolve());
+		const server = { stop } as ReturnType<typeof serveLegacyOsRecovery>;
+		const deps = {
+			lstat: mock((path: string) => (path === directory ? dir : existing)),
+			chmod: mock((_path: string, _mode: number) => undefined),
+			getuid: mock(() => uid),
+			serve: mock(() => server),
+		};
+		return { deps, server, stop };
+	}
+
+	function start({ deps }: ReturnType<typeof startup>) {
+		// Keep any fallback to the system UID off the host runtime directory.
+		const hostUid = spyOn(process, "getuid").mockReturnValue(1000);
+		try {
+			return startLegacyOsRecoverySocket(deps);
+		} finally {
+			hostUid.mockRestore();
+		}
+	}
+
+	test("checks the UID before reading the runtime directory", () => {
+		const fixture = startup(stats(), undefined, 1000);
+		expect(start(fixture)).toBeNull();
+		expect(fixture.deps.getuid).toHaveBeenCalledTimes(1);
+		expect(fixture.deps.lstat).not.toHaveBeenCalled();
+	});
+
+	test.each([
+		["non-root owner", stats({ uid: 1000 })],
+		["public mode", stats({ mode: 0o755 })],
+		[
+			"symlink",
+			stats({ isDirectory: () => false, isSymbolicLink: () => true }),
+		],
+	] as const)("refuses a runtime directory with %s", (_condition, dir) => {
+		const fixture = startup(dir);
+		expect(() => start(fixture)).toThrow("Unsafe local recovery directory");
+		expect(fixture.deps.serve).not.toHaveBeenCalled();
+	});
+
+	test("refuses an occupied socket path", () => {
+		const fixture = startup(stats(), stats({ isDirectory: () => false }));
+		expect(() => start(fixture)).toThrow(
+			"Local recovery socket is already present",
+		);
+		expect(fixture.deps.serve).not.toHaveBeenCalled();
+	});
+
+	test("opens one socket with mode 0600", () => {
+		const fixture = startup();
+		expect(start(fixture)).toBe(fixture.server);
+		expect(fixture.deps.serve).toHaveBeenCalledWith(socket);
+		expect(fixture.deps.chmod).toHaveBeenCalledWith(socket, 0o600);
+	});
+
+	test("stops the listener when chmod fails", () => {
+		const fixture = startup();
+		const refusal = new Error("chmod refused");
+		fixture.deps.chmod.mockImplementation(() => {
+			throw refusal;
+		});
+		expect(() => start(fixture)).toThrow(refusal);
+		expect(fixture.stop).toHaveBeenCalledWith(true);
 	});
 });
 

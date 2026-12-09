@@ -1,4 +1,4 @@
-import { chmodSync, lstatSync } from "node:fs";
+import { chmodSync, lstatSync, type Stats } from "node:fs";
 import { legacyOsRecoveryRequestSchema } from "../modules/system/update-orchestrator/legacy-os-recovery.ts";
 import { recoverLegacyOsStage } from "../modules/system/update-orchestrator/runtime.ts";
 import { parseAuthorityJson } from "../modules/system/update-orchestrator/strict-authority-json.ts";
@@ -42,9 +42,25 @@ export function serveLegacyOsRecovery(socket: string) {
 	});
 }
 
-export function startLegacyOsRecoverySocket() {
-	if (process.getuid?.() !== 0) return null;
-	const directory = lstatSync(DIRECTORY, { throwIfNoEntry: false });
+interface LegacyOsRecoveryStartDeps {
+	lstat(path: string): Stats | undefined;
+	getuid(): number | undefined;
+	chmod(path: string, mode: number): void;
+	serve(socket: string): ReturnType<typeof serveLegacyOsRecovery>;
+}
+
+const systemStartDeps: LegacyOsRecoveryStartDeps = {
+	lstat: (path) => lstatSync(path, { throwIfNoEntry: false }),
+	getuid: () => process.getuid?.(),
+	chmod: chmodSync,
+	serve: serveLegacyOsRecovery,
+};
+
+export function startLegacyOsRecoverySocket(
+	deps: LegacyOsRecoveryStartDeps = systemStartDeps,
+) {
+	if (deps.getuid() !== 0) return null;
+	const directory = deps.lstat(DIRECTORY);
 	if (!directory) return null;
 	if (
 		!directory.isDirectory() ||
@@ -52,11 +68,11 @@ export function startLegacyOsRecoverySocket() {
 		(directory.mode & 0o777) !== 0o700
 	)
 		throw new Error("Unsafe local recovery directory");
-	if (lstatSync(SOCKET, { throwIfNoEntry: false }))
+	if (deps.lstat(SOCKET))
 		throw new Error("Local recovery socket is already present");
-	const server = serveLegacyOsRecovery(SOCKET);
+	const server = deps.serve(SOCKET);
 	try {
-		chmodSync(SOCKET, 0o600);
+		deps.chmod(SOCKET, 0o600);
 	} catch (error) {
 		server.stop(true);
 		throw error;

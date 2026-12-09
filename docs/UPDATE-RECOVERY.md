@@ -2335,10 +2335,11 @@ check keeps a completed stage under any other configuration unsafe.
 On proof the reducer takes `OS_STAGE_RECOVERY_CONFIRMED` exactly as a manual
 check did: the phase goes to `idle`, the OS check is due now and the next
 round needs the operator. Any blocker keeps the record, logs
-`os-unsafe-record-blocked` once per record and blocker with the notice id and
-version (never the bundle URL), and the unresolved notice stays. A check press
-against a kept record answers `os_recovery_unproven`. A check pressed while a
-tick or another settlement holds the orchestrator lock answers `busy`.
+`os-unsafe-record-blocked` once per record and blocker, and keeps the
+unresolved notice. The blocked and confirmed log entries include the notice
+id and either a validated version or `unknown`. A check press
+against a kept record answers `os_recovery_unproven`. A check pressed while
+a tick or another settlement holds the orchestrator lock answers `busy`.
 
 **Power and SSH.** A live attempt refuses every disruptive action. A settled
 `unsafe` record refuses only reboot, power-off, factory reset and a completion
