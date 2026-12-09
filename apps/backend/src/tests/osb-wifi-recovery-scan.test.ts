@@ -1,0 +1,443 @@
+import { describe, expect, test } from "bun:test";
+import {
+	type DbusTransport,
+	type DbusValue,
+	type MethodCall,
+	type SignalListener,
+	variant,
+} from "@ceralive/modem-control/transport";
+import { WifiMutationTokens } from "../modules/wifi/wifi-mutation-tokens.ts";
+import { WifiRecoveryNm } from "../modules/wifi/wifi-recovery-nm.ts";
+import { WifiRecoveryScanAssist } from "../modules/wifi/wifi-recovery-scan.ts";
+
+const NM = "org.freedesktop.NetworkManager";
+const ROOT = "/org/freedesktop/NetworkManager";
+const DEVICE = `${NM}.Device`;
+const WIRELESS = `${DEVICE}.Wireless`;
+const OWNER = ":1.10";
+const dict = (entries: Record<string, DbusValue>): DbusValue =>
+	Object.entries(entries);
+
+function model() {
+	let now = 100_000;
+	let connected = false;
+	let owner = OWNER;
+	let enabled = true;
+	let wirelessEnabled = true;
+	let hardwareEnabled = true;
+	let reads = 0;
+	const tokens = new WifiMutationTokens(() => now);
+	const requests: { call: MethodCall; at: number }[] = [];
+	const listeners = new Map<string, SignalListener>();
+	const radio = (id: number) => ({
+		id,
+		state: 100,
+		incarnation: `device-${id}`,
+		path: `${ROOT}/Devices/${id}`,
+		ifname: `wlan${id}`,
+		active: `${ROOT}/ActiveConnection/${id}`,
+		profile: `${ROOT}/Settings/${id}`,
+		lastScan: -1,
+		scanning: false,
+		profileEnabled: true,
+		saved: true,
+		reserved: false,
+		peer: "",
+		autoconnect: true,
+	});
+	const first = radio(1);
+	const second = radio(2);
+	const radios = [first, second];
+	let onRecheck: (() => void) | undefined;
+	let onRequest: (() => Promise<void>) | undefined;
+	let beforePhyRead: (() => void) | undefined;
+	const bus: DbusTransport = {
+		async connect() {
+			connected = true;
+		},
+		async disconnect() {
+			connected = false;
+		},
+		isConnected: () => connected,
+		async subscribeSignal(spec, listener) {
+			listeners.set(`${spec.interface}.${spec.member}`, listener);
+			return {
+				unsubscribe: async () => {
+					listeners.delete(`${spec.interface}.${spec.member}`);
+				},
+			};
+		},
+		on() {},
+		off() {},
+		subscriptionCount: () => listeners.size,
+		async callMethod(call) {
+			const radio = radios.find((candidate) =>
+				[candidate.path, candidate.active, candidate.profile].includes(
+					call.path,
+				),
+			);
+			const body = async (): Promise<DbusValue[]> => {
+				switch (call.member) {
+					case "GetNameOwner":
+						reads++;
+						return [owner];
+					case "GetInterface":
+						return [
+							`/fi/w1/wpa_supplicant1/Interfaces/${String(call.args?.[0]).at(-1)}`,
+						];
+					case "Get":
+						return [
+							variant(
+								"b",
+								radios.some(
+									(item) => call.path.endsWith(`/${item.id}`) && item.scanning,
+								),
+							),
+						];
+					case "GetSettings":
+						if (!radio?.saved) throw new Error("profile gone");
+						return [
+							dict({
+								connection: dict({
+									type: "802-11-wireless",
+									autoconnect: radio.profileEnabled,
+								}),
+								"802-11-wireless": dict({ mode: "infrastructure" }),
+							}),
+						];
+					case "RequestScan":
+						requests.push({ call, at: now });
+						await onRequest?.();
+						return [];
+					case "GetAllAccessPoints":
+						return [[]];
+					case "GetAll":
+						break;
+					default:
+						throw new Error(`Unexpected call ${call.member}`);
+				}
+				if (call.path === ROOT)
+					return [
+						dict({
+							Devices: radios.map((radio) => radio.path),
+							NetworkingEnabled: true,
+							WirelessEnabled: wirelessEnabled,
+							WirelessHardwareEnabled: hardwareEnabled,
+						}),
+					];
+				if (!radio) throw new Error("Unknown object");
+				const up = radio.state === 100;
+				switch (call.args?.[0]) {
+					case DEVICE:
+						onRecheck?.();
+						return [
+							dict({
+								DeviceType: 2,
+								Interface: radio.ifname,
+								State: radio.state,
+								Managed: true,
+								Autoconnect: radio.autoconnect,
+								ActiveConnection: up ? radio.active : "/",
+								AvailableConnections: radio.saved ? [radio.profile] : [],
+								Ip4Config: up ? `${ROOT}/IP4Config/${radio.id}` : "/",
+								Ip6Config: "/",
+							}),
+						];
+					case WIRELESS:
+						return [
+							dict({
+								Mode: 2,
+								ActiveAccessPoint: up ? `${ROOT}/AccessPoint/${radio.id}` : "/",
+								LastScan: BigInt(radio.lastScan),
+							}),
+						];
+					case `${NM}.Connection.Active`:
+						return [dict({ Connection: radio.profile })];
+					case `${NM}.Settings.Connection`:
+						return [dict({ Unsaved: false })];
+					default:
+						throw new Error("Unknown interface");
+				}
+			};
+			return { signature: "", body: await body() };
+		},
+	};
+	const nm = new WifiRecoveryNm({
+		open: () => bus,
+		now: () => now,
+		bootMs: () => now,
+		kernelRadio: (ifname) => {
+			const radio = radios.find((item) => item.ifname === ifname);
+			return radio && { incarnation: radio.incarnation, ifindex: radio.id };
+		},
+		reserved: (ifname) =>
+			radios.some((item) => item.ifname === ifname && item.reserved),
+		async iwDev() {
+			beforePhyRead?.();
+			return radios
+				.map(
+					(radio) =>
+						`phy#${radio.id}\n\tInterface ${radio.ifname}\n\t\tifindex ${radio.id}\n\t\ttype managed\n${radio.peer}`,
+				)
+				.join("\n");
+		},
+	});
+	const assist = new WifiRecoveryScanAssist(
+		nm,
+		() => now,
+		() => enabled,
+		() => tokens.snapshot(),
+	);
+	const state = (radio: typeof first, next: number, reason: number) => {
+		const previous = radio.state;
+		radio.state = next;
+		listeners.get(`${DEVICE}.StateChanged`)?.({
+			path: radio.path,
+			interface: DEVICE,
+			member: "StateChanged",
+			sender: owner,
+			signature: "uuu",
+			body: [next, previous, reason],
+		});
+	};
+	const tick = async (ms = 0) => {
+		now += ms;
+		await assist.observe();
+	};
+	return {
+		first,
+		second,
+		requests,
+		state,
+		tokens,
+		tick,
+		assist,
+		get reads() {
+			return reads;
+		},
+		disable() {
+			enabled = false;
+		},
+		rfkill() {
+			hardwareEnabled = false;
+		},
+		disableWireless() {
+			wirelessEnabled = false;
+		},
+		restart() {
+			owner = ":1.11";
+		},
+		deferRequest(fn: () => Promise<void>) {
+			onRequest = fn;
+		},
+		profileUpdated(radio: typeof first) {
+			const iface = `${NM}.Settings.Connection`;
+			listeners.get(`${iface}.Updated`)?.({
+				path: radio.profile,
+				interface: iface,
+				member: "Updated",
+				sender: owner,
+				signature: "",
+				body: [],
+			});
+		},
+		beforeRecheck(fn: () => void) {
+			beforePhyRead = () => {
+				onRecheck = fn;
+			};
+		},
+		async loseBoth() {
+			await tick();
+			state(second, 120, 53);
+			state(second, 30, 0);
+			await tick(1);
+			state(first, 120, 11);
+			state(first, 30, 0);
+			await tick(1);
+		},
+		complete(radio: typeof first) {
+			radio.lastScan = now;
+			radio.scanning = false;
+		},
+	};
+}
+
+type Simulation = ReturnType<typeof model>;
+
+describe("Wi-Fi recovery scan assist", () => {
+	test("starts after five seconds, prefers the last uplink and spaces scans across devices", async () => {
+		const sim = model();
+		await sim.loseBoth();
+		await sim.tick(4_998);
+		expect(sim.requests).toHaveLength(0);
+		await sim.tick(1);
+		expect(
+			sim.requests.map(({ call }) => [
+				call.path,
+				call.destination,
+				call.signature,
+				call.args,
+			]),
+		).toEqual([[sim.first.path, OWNER, "a{sv}", [[]]]]);
+		sim.complete(sim.first);
+		await sim.tick(29_999);
+		expect(sim.requests).toHaveLength(1);
+		await sim.tick(1);
+		expect(sim.requests.map(({ call }) => call.path)).toEqual([
+			sim.first.path,
+			sim.second.path,
+		]);
+	});
+
+	test("boot with disconnected radios cannot arm an episode", async () => {
+		const sim = model();
+		sim.state(sim.first, 30, 53);
+		sim.state(sim.second, 30, 53);
+		await sim.tick();
+		await sim.tick(30_000);
+		expect(sim.requests).toEqual([]);
+	});
+
+	test("active or activating stations, reserved phys, hotspot legs and P2P groups receive no requests", async () => {
+		const sim = model();
+		await sim.tick();
+		sim.state(sim.first, 30, 53);
+		await sim.tick(6_000);
+		expect(sim.requests).toEqual([]);
+		sim.state(sim.second, 30, 53);
+		await sim.tick();
+		sim.state(sim.first, 70, 0);
+		await sim.tick(6_000);
+		expect(sim.requests).toEqual([]);
+		sim.state(sim.first, 30, 0);
+		sim.first.reserved = true;
+		sim.second.peer = "\tInterface ap1\n\t\tifindex 30\n\t\ttype AP\n";
+		await sim.tick();
+		sim.first.peer = "\tInterface p2p1\n\t\tifindex 31\n\t\ttype P2P-client\n";
+		sim.first.reserved = false;
+		await sim.tick(30_000);
+		expect(sim.requests).toEqual([]);
+	});
+
+	const cancellations: [string, (sim: Simulation) => void][] = [
+		[
+			"manual disconnect during the final state read",
+			(sim) => sim.beforeRecheck(() => sim.tokens.note("wifi-disconnect")()),
+		],
+		["manual forget", (sim) => sim.tokens.note("wifi-forget")()],
+		["external disconnect", (sim) => sim.state(sim.first, 30, 39)],
+		[
+			"forgotten profile",
+			(sim) => {
+				sim.first.saved = sim.second.saved = false;
+			},
+		],
+		[
+			"disabled profile autoconnect",
+			(sim) => {
+				sim.first.profileEnabled = sim.second.profileEnabled = false;
+			},
+		],
+		[
+			"profile policy changes during the final state read",
+			(sim) =>
+				sim.beforeRecheck(() => {
+					sim.first.profileEnabled = sim.second.profileEnabled = false;
+					sim.profileUpdated(sim.first);
+				}),
+		],
+		[
+			"natural activation during the final state read",
+			(sim) => sim.beforeRecheck(() => sim.state(sim.first, 50, 0)),
+		],
+		[
+			"disabled device autoconnect",
+			(sim) => {
+				sim.first.autoconnect = sim.second.autoconnect = false;
+			},
+		],
+		["feature disabled", (sim) => sim.disable()],
+		["Wi-Fi disabled", (sim) => sim.disableWireless()],
+		["rfkill", (sim) => sim.rfkill()],
+		[
+			"device identity replacement",
+			(sim) => {
+				sim.first.incarnation = "replacement";
+			},
+		],
+		["NetworkManager replacement", (sim) => sim.restart()],
+		["Wi-Fi returned", (sim) => sim.state(sim.first, 100, 0)],
+	];
+	for (const [name, cancel] of cancellations) {
+		test(`${name} prevents scan dispatch`, async () => {
+			const sim = model();
+			await sim.loseBoth();
+			cancel(sim);
+			await sim.tick(5_000);
+			await sim.tick(60_000);
+			expect(sim.requests).toEqual([]);
+		});
+	}
+
+	test("feature off causes no requests and takes no NetworkManager observations", async () => {
+		const sim = model();
+		sim.disable();
+		await sim.loseBoth();
+		await sim.tick(100_000);
+		expect(sim.reads).toBe(0);
+		expect(sim.requests).toEqual([]);
+	});
+
+	test("a natural or recent scan prevents another request on that slot", async () => {
+		const sim = model();
+		await sim.loseBoth();
+		sim.first.scanning = true;
+		await sim.tick(4_998);
+		sim.complete(sim.second);
+		await sim.tick(1);
+		expect(sim.requests).toEqual([]);
+	});
+
+	test("a refusal spends the box-wide slot and the episode is capped at ten minutes", async () => {
+		const sim = model();
+		sim.deferRequest(async () => {
+			throw new Error(`${DEVICE}.NotAllowed: test refusal`);
+		});
+		await sim.loseBoth();
+		await sim.tick(4_999);
+		await sim.tick(29_999);
+		expect(sim.requests).toHaveLength(1);
+		await sim.tick(1);
+		expect(sim.requests).toHaveLength(2);
+		await sim.tick(565_000);
+		await sim.tick(30_000);
+		expect(sim.requests).toHaveLength(2);
+	});
+
+	test("holds the request until the reply and LastScan completion, including across cancellation", async () => {
+		const sim = model();
+		const pending = Promise.withResolvers<void>();
+		sim.deferRequest(() => pending.promise);
+		await sim.loseBoth();
+		await sim.tick(5_000);
+		expect(sim.requests).toHaveLength(1);
+		await sim.tick(30_000);
+		expect(sim.requests).toHaveLength(1);
+		const manual = sim.tokens.note("wifi-disconnect");
+		await sim.tick();
+		pending.reject(new Error("request timed out"));
+		manual();
+		sim.state(sim.first, 100, 0);
+		await sim.tick();
+		sim.state(sim.first, 30, 53);
+		await sim.tick(30_000);
+		expect(sim.requests).toHaveLength(1);
+		sim.second.reserved = true;
+		sim.complete(sim.first);
+		sim.deferRequest(async () => undefined);
+		await sim.tick();
+		expect(sim.requests).toHaveLength(1); // Recent scan defers this slot.
+		await sim.tick(30_000);
+		expect(sim.requests).toHaveLength(2);
+	});
+});

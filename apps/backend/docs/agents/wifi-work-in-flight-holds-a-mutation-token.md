@@ -53,3 +53,18 @@ still does that.
 covers. Release it from a `finally` or a settlement callback, never on a
 reply. A release is idempotent. When adding a Wi-Fi mutation path, add its
 token and a test that fails without it (`tests/wifi-mutation-tokens.test.ts`).
+
+## Recovery scan assist
+
+Set `wifi_recovery_scan_assist` to `true` in the backend runtime config before
+starting the backend to opt in. The assist requires an observed NetworkManager
+link-loss transition after the last usable infrastructure link and a compatible
+saved autoconnect profile previously observed in use. It waits five seconds from
+the loss, allows one scan attempt per 30 seconds across the box and expires
+after ten minutes. NetworkManager chooses and activates the profile.
+
+The assist reads the mutation generation before dispatch and yields to existing
+adapter locks, scans and reservations. It does not acquire a lock or hold a
+mutation token. Manual Wi-Fi work can proceed while an accepted scan finishes
+in NetworkManager. A scan reply is distinct from a later `LastScan` advance.
+The assist pauses for activation and stops when an infrastructure link returns.

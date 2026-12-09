@@ -1,0 +1,581 @@
+import { readFileSync } from "node:fs";
+import {
+	createDbusTransport,
+	type DbusTransport,
+	type DbusValue,
+	isVariant,
+	type MethodCall,
+	type SignalEvent,
+} from "@ceralive/modem-control/transport";
+import { logger } from "../../helpers/logger.ts";
+import { getms } from "../../helpers/time.ts";
+import { readNetdevWitness } from "../network/netdev-lifetime.ts";
+import { SAFE_IFNAME_RE } from "../network/safe-ifname.ts";
+import { isDeviceLocked } from "../network/state/device-lock.ts";
+import { runIw } from "./regdomain.ts";
+import { wifiAdapterLockKeyForDeviceId } from "./wifi-adapter-lock.ts";
+import { getPersistedWifiAdapterMode } from "./wifi-adapter-mode-intent.ts";
+import {
+	getWifiInterfaceByIfname,
+	wifiScanInFlightForDevice,
+} from "./wifi-connections.ts";
+import { canHotspot, isApMode, isHotspotActive } from "./wifi-hotspot-types.ts";
+import { isWifiModeTargetPending } from "./wifi-interfaces.ts";
+import { wifiRadioIdentity } from "./wifi-radio-identity.ts";
+import {
+	NM_WIFI_ACTIVATED,
+	NM_WIFI_DISCONNECTED,
+	type RecoveryRadio,
+	type RecoveryScanPort,
+	type RecoverySnapshot,
+} from "./wifi-recovery-scan.ts";
+
+const NM = "org.freedesktop.NetworkManager";
+const ROOT = "/org/freedesktop/NetworkManager";
+const DEVICE = `${NM}.Device`;
+const WIRELESS = `${DEVICE}.Wireless`;
+const SETTINGS = `${NM}.Settings.Connection`;
+const DBUS = "org.freedesktop.DBus";
+const PROPERTIES = `${DBUS}.Properties`;
+const SUPPLICANT = "fi.w1.wpa_supplicant1";
+const NM_DEVICE_WIFI = 2;
+const NM_DEVICE_WIFI_P2P = 30;
+const NM_MODE_INFRA = 2;
+const NM_REASON_USER_REQUESTED = 39;
+const NM_REASON_CONNECTION_REMOVED = 38;
+// Device.Wireless reports loss of the AP as SUPPLICANT_TIMEOUT or SSID_NOT_FOUND.
+const LINK_LOSS_REASONS = new Set([8, 11, 53]);
+const RECENT_SCAN_MS = 5_000;
+const NM_DEVICE_PATH = /^\/org\/freedesktop\/NetworkManager\/Devices\/\d+$/;
+const NM_SETTINGS_PATH = /^\/org\/freedesktop\/NetworkManager\/Settings\/\d+$/;
+const NM_AP_PATH = /^\/org\/freedesktop\/NetworkManager\/AccessPoint\/\d+$/;
+const NM_OWNER = /^:[0-9]+\.[0-9]+$/;
+const REFUSAL_MESSAGE =
+	/^(?:org\.freedesktop\.NetworkManager\.[\w.]+|org\.freedesktop\.DBus\.Error\.AccessDenied):/;
+
+function pairs(value: DbusValue | undefined): Map<string, DbusValue> {
+	const result = new Map<string, DbusValue>();
+	if (!Array.isArray(value)) return result;
+	for (const pair of value) {
+		if (
+			Array.isArray(pair) &&
+			typeof pair[0] === "string" &&
+			pair[1] !== undefined
+		) {
+			const entry = pair[1];
+			result.set(pair[0], isVariant(entry) ? entry.value : entry);
+		}
+	}
+	return result;
+}
+
+function paths(value: DbusValue | undefined, pattern: RegExp): string[] {
+	if (
+		!Array.isArray(value) ||
+		!value.every((path) => typeof path === "string" && pattern.test(path))
+	) {
+		throw new Error("Unreadable NetworkManager object list");
+	}
+	return value as string[];
+}
+
+function livePath(value: DbusValue | undefined): value is string {
+	return typeof value === "string" && value.startsWith("/") && value !== "/";
+}
+
+interface KernelRadio {
+	readonly incarnation: string;
+	readonly ifindex: number;
+}
+
+function kernelRadio(ifname: string): KernelRadio | undefined {
+	const witness = readNetdevWitness(ifname);
+	return witness.node !== undefined && witness.ifindex !== undefined
+		? {
+				incarnation: `${witness.ifindex}/${witness.node}`,
+				ifindex: witness.ifindex,
+			}
+		: undefined;
+}
+
+function reserved(ifname: string): boolean {
+	const row = getWifiInterfaceByIfname(ifname);
+	if (!row || isWifiModeTargetPending(row)) return true;
+	const identity = wifiRadioIdentity.state.rows.get(ifname);
+	const owner = wifiAdapterLockKeyForDeviceId(row.id);
+	if (
+		!owner ||
+		identity?.classification !== "verified" ||
+		identity.row !== row ||
+		isDeviceLocked(owner) ||
+		wifiScanInFlightForDevice(row.id)
+	)
+		return true;
+	const mode = getPersistedWifiAdapterMode(owner);
+	return (
+		mode === "hotspot" ||
+		mode === "hybrid" ||
+		isApMode(row) ||
+		isHotspotActive(row) ||
+		(canHotspot(row) && row.hotspot.transition !== undefined)
+	);
+}
+
+/** Require a managed netdev on this phy. An idle NM P2P device may coexist. */
+function isolatedStation(
+	dump: string,
+	radio: string,
+	index: number,
+	p2pIdle: boolean,
+): boolean {
+	const phys = dump.split(/^phy#\d+\s*$/m);
+	const own = phys.find((phy) =>
+		phy.split("\n").some((line) => line.trim() === `Interface ${radio}`),
+	);
+	if (!own) return false;
+	const legs = own
+		.split(/^\s*(?:Interface \S+|Unnamed\/non-netdev interface)\s*$/m)
+		.slice(1);
+	const managed = legs.filter((leg) => /^\s*type managed\s*$/m.test(leg));
+	return (
+		managed.length === 1 &&
+		new RegExp(`^\\s*ifindex ${index}\\s*$`, "m").test(managed[0] ?? "") &&
+		(legs.length === 1 ||
+			(legs.length === 2 &&
+				p2pIdle &&
+				legs.some((leg) => /^\s*type P2P-device\s*$/im.test(leg))))
+	);
+}
+
+export interface RecoveryNmDeps {
+	readonly open: () => DbusTransport;
+	readonly now: () => number;
+	readonly bootMs: () => number;
+	readonly kernelRadio: (ifname: string) => KernelRadio | undefined;
+	readonly reserved: (ifname: string) => boolean;
+	readonly iwDev: () => Promise<string>;
+}
+
+export function createWifiRecoveryNm(busAddress: string) {
+	return new WifiRecoveryNm({
+		open: () =>
+			createDbusTransport({ busAddress, reconnect: { enabled: false } }),
+		now: getms,
+		bootMs: () =>
+			Number(readFileSync("/proc/uptime", "utf8").split(" ")[0]) * 1000,
+		kernelRadio,
+		reserved,
+		iwDev: () => runIw(["dev"]),
+	});
+}
+
+/** Reads the device and profile paths from a single NM bus owner. */
+export class WifiRecoveryNm implements RecoveryScanPort {
+	private bus: DbusTransport | undefined;
+	private owner: string | undefined;
+	private revision = 0;
+	private intent = 0;
+	private stopped = false;
+	private readonly losses = new Map<string, number>();
+	private readonly wifiPaths = new Set<string>();
+	private p2pIdle: ReadonlySet<string> = new Set();
+
+	constructor(private readonly deps: RecoveryNmDeps) {}
+
+	async stop(): Promise<void> {
+		this.stopped = true;
+		await this.close();
+	}
+
+	private async close() {
+		const bus = this.bus;
+		this.bus = undefined;
+		this.owner = undefined;
+		this.losses.clear();
+		this.wifiPaths.clear();
+		this.intent++;
+		await bus?.disconnect();
+	}
+
+	private async connect(): Promise<void> {
+		if (this.bus?.isConnected()) return;
+		if (this.stopped) throw new Error("Wi-Fi recovery observer stopped");
+		await this.close();
+		if (this.stopped) throw new Error("Wi-Fi recovery observer stopped");
+		const bus = this.deps.open();
+		this.bus = bus;
+		try {
+			await bus.connect();
+			await Promise.all([
+				bus.subscribeSignal(
+					{ interface: DEVICE, member: "StateChanged" },
+					this.stateChanged,
+				),
+				bus.subscribeSignal(
+					{ interface: SETTINGS, member: "Updated" },
+					this.settingsChanged,
+				),
+				bus.subscribeSignal(
+					{ interface: SETTINGS, member: "Removed" },
+					this.settingsChanged,
+				),
+				bus.subscribeSignal(
+					{ interface: PROPERTIES, member: "PropertiesChanged" },
+					this.propertiesChanged,
+				),
+			]);
+		} catch (error) {
+			await this.close();
+			throw error;
+		}
+	}
+
+	private readonly stateChanged = (event: SignalEvent) => {
+		if (event.sender !== this.owner || !this.wifiPaths.has(event.path)) return;
+		const [state, before, reason] = event.body;
+		this.revision++;
+		if (state === NM_WIFI_ACTIVATED) this.losses.delete(event.path);
+		if (
+			reason === NM_REASON_USER_REQUESTED ||
+			reason === NM_REASON_CONNECTION_REMOVED
+		)
+			this.intent++;
+		if (
+			before === NM_WIFI_ACTIVATED &&
+			typeof reason === "number" &&
+			LINK_LOSS_REASONS.has(reason)
+		) {
+			this.losses.set(event.path, this.deps.now());
+		}
+	};
+
+	private readonly settingsChanged = (event: SignalEvent) => {
+		if (event.sender === this.owner) this.revision++;
+	};
+
+	private readonly propertiesChanged = (event: SignalEvent) => {
+		if (event.sender !== this.owner) return;
+		const changed = pairs(event.body[1]);
+		if (
+			event.path === ROOT &&
+			["WirelessEnabled", "WirelessHardwareEnabled", "NetworkingEnabled"].some(
+				(key) => changed.has(key),
+			)
+		) {
+			this.intent++;
+			this.revision++;
+		}
+		if (
+			this.wifiPaths.has(event.path) &&
+			[
+				"Managed",
+				"Autoconnect",
+				"AvailableConnections",
+				"ActiveConnection",
+			].some((key) => changed.has(key))
+		) {
+			this.revision++;
+			if (
+				changed.get("Autoconnect") === false ||
+				changed.get("Managed") === false
+			)
+				this.intent++;
+		}
+	};
+
+	private async call(call: MethodCall): Promise<DbusValue | undefined> {
+		if (!this.bus?.isConnected())
+			throw new Error("Wi-Fi recovery bus unavailable");
+		return (await this.bus.callMethod({ timeoutMs: 1_000, ...call })).body[0];
+	}
+
+	private async properties(destination: string, path: string, iface: string) {
+		return pairs(
+			await this.call({
+				destination,
+				path,
+				interface: PROPERTIES,
+				member: "GetAll",
+				signature: "s",
+				args: [iface],
+			}),
+		);
+	}
+
+	async read(): Promise<RecoverySnapshot> {
+		await this.connect();
+		const owner = await this.call({
+			destination: DBUS,
+			path: "/org/freedesktop/DBus",
+			interface: DBUS,
+			member: "GetNameOwner",
+			signature: "s",
+			args: [NM],
+		});
+		if (typeof owner !== "string" || !NM_OWNER.test(owner))
+			throw new Error("No NetworkManager owner");
+		if (owner !== this.owner) {
+			this.losses.clear();
+			this.wifiPaths.clear();
+			this.owner = owner;
+		}
+		const observedAt = this.deps.now();
+		const { revision, intent } = this;
+		const manager = await this.properties(owner, ROOT, NM);
+		const enabled =
+			manager.get("NetworkingEnabled") === true &&
+			manager.get("WirelessEnabled") === true &&
+			manager.get("WirelessHardwareEnabled") === true;
+		const devices = await Promise.all(
+			paths(manager.get("Devices"), NM_DEVICE_PATH).map(async (path) => ({
+				path,
+				props: await this.properties(owner, path, DEVICE),
+			})),
+		);
+		const wifi = devices.filter(
+			({ props }) => props.get("DeviceType") === NM_DEVICE_WIFI,
+		);
+		const p2p = devices.filter(
+			({ props }) => props.get("DeviceType") === NM_DEVICE_WIFI_P2P,
+		);
+		this.wifiPaths.clear();
+		for (const { path } of [...wifi, ...p2p]) this.wifiPaths.add(path);
+		for (const path of this.losses.keys()) {
+			if (!this.wifiPaths.has(path)) this.losses.delete(path);
+		}
+		const radios = await Promise.all(
+			wifi.map(({ path, props }) => this.readRadio(owner, path, props)),
+		);
+		const p2pIdle = new Set<string>();
+		for (const { props } of p2p) {
+			const ifname = props.get("Interface");
+			if (
+				typeof ifname === "string" &&
+				props.get("State") === NM_WIFI_DISCONNECTED &&
+				props.get("ActiveConnection") === "/"
+			)
+				p2pIdle.add(ifname);
+		}
+		this.p2pIdle = p2pIdle;
+		return { owner, observedAt, enabled, intent, revision, radios };
+	}
+
+	private async readRadio(
+		owner: string,
+		path: string,
+		props: Map<string, DbusValue>,
+	): Promise<RecoveryRadio> {
+		const ifname = props.get("Interface");
+		if (typeof ifname !== "string" || !SAFE_IFNAME_RE.test(ifname))
+			throw new Error("Unreadable Wi-Fi interface");
+		const kernel = this.deps.kernelRadio(ifname);
+		if (!kernel) throw new Error("Unreadable Wi-Fi lifetime");
+		const wireless = await this.properties(owner, path, WIRELESS);
+		const state = props.get("State");
+		const scan = wireless.get("LastScan");
+		const lastScan =
+			typeof scan === "bigint" || typeof scan === "number" ? Number(scan) : NaN;
+		if (
+			typeof state !== "number" ||
+			state < 10 ||
+			state > 120 ||
+			state % 10 !== 0 ||
+			!Number.isSafeInteger(lastScan) ||
+			lastScan < -1
+		)
+			throw new Error("Unreadable Wi-Fi state");
+		const active = props.get("ActiveConnection");
+		const usable =
+			state === NM_WIFI_ACTIVATED &&
+			wireless.get("Mode") === NM_MODE_INFRA &&
+			livePath(wireless.get("ActiveAccessPoint")) &&
+			livePath(active) &&
+			(livePath(props.get("Ip4Config")) || livePath(props.get("Ip6Config")));
+		const connection =
+			usable && livePath(active)
+				? (await this.properties(owner, active, `${NM}.Connection.Active`)).get(
+						"Connection",
+					)
+				: undefined;
+		return {
+			path,
+			ifname,
+			incarnation: kernel.incarnation,
+			state,
+			usable,
+			lastScan,
+			lossAt: this.losses.get(path),
+			profile:
+				typeof connection === "string" && NM_SETTINGS_PATH.test(connection)
+					? connection
+					: undefined,
+			compatible: paths(props.get("AvailableConnections"), NM_SETTINGS_PATH),
+			autoconnect:
+				props.get("Managed") === true && props.get("Autoconnect") === true,
+			idleStation:
+				state === NM_WIFI_DISCONNECTED &&
+				active === "/" &&
+				wireless.get("Mode") === NM_MODE_INFRA &&
+				wireless.get("ActiveAccessPoint") === "/",
+		};
+	}
+
+	async eligibleProfiles(
+		snapshot: RecoverySnapshot,
+		profiles: readonly string[],
+	): Promise<ReadonlySet<string>> {
+		const eligible = await Promise.all(
+			profiles.map(async (path) => {
+				if (!snapshot.radios.some((radio) => radio.compatible.includes(path)))
+					return undefined;
+				try {
+					const settings = pairs(
+						await this.call({
+							destination: snapshot.owner,
+							path,
+							interface: SETTINGS,
+							member: "GetSettings",
+						}),
+					);
+					const connection = pairs(settings.get("connection"));
+					const mode = pairs(settings.get("802-11-wireless")).get("mode");
+					const autoconnect = connection.get("autoconnect");
+					const props = await this.properties(snapshot.owner, path, SETTINGS);
+					return props.get("Unsaved") === false &&
+						connection.get("type") === "802-11-wireless" &&
+						(mode === "infrastructure" || mode === undefined) &&
+						(autoconnect === true || autoconnect === undefined)
+						? path
+						: undefined;
+				} catch {
+					return undefined;
+				}
+			}),
+		);
+		return new Set(eligible.filter((path) => path !== undefined));
+	}
+
+	async phyIdle(
+		_snapshot: RecoverySnapshot,
+		radio: RecoveryRadio,
+	): Promise<boolean> {
+		const kernel = this.deps.kernelRadio(radio.ifname);
+		return (
+			kernel?.incarnation === radio.incarnation &&
+			!this.deps.reserved(radio.ifname) &&
+			isolatedStation(
+				await this.deps.iwDev(),
+				radio.ifname,
+				kernel.ifindex,
+				this.p2pIdle.has(`p2p-dev-${radio.ifname}`),
+			)
+		);
+	}
+
+	private async supplicantIdle(radio: RecoveryRadio): Promise<boolean> {
+		const path = await this.call({
+			destination: SUPPLICANT,
+			path: "/fi/w1/wpa_supplicant1",
+			interface: SUPPLICANT,
+			member: "GetInterface",
+			signature: "s",
+			args: [radio.ifname],
+		});
+		if (!livePath(path)) return false;
+		const scanning = await this.call({
+			destination: SUPPLICANT,
+			path,
+			interface: PROPERTIES,
+			member: "Get",
+			signature: "ss",
+			args: [`${SUPPLICANT}.Interface`, "Scanning"],
+		});
+		return (
+			scanning !== undefined && isVariant(scanning) && scanning.value === false
+		);
+	}
+
+	async scanIdle(
+		_snapshot: RecoverySnapshot,
+		radio: RecoveryRadio,
+	): Promise<boolean> {
+		const age = this.deps.bootMs() - radio.lastScan;
+		return (
+			(radio.lastScan === -1 || age >= RECENT_SCAN_MS) &&
+			(await this.supplicantIdle(radio))
+		);
+	}
+
+	async observeCompletion(
+		_snapshot: RecoverySnapshot,
+		radio: RecoveryRadio,
+	): Promise<boolean> {
+		return this.supplicantIdle(radio);
+	}
+
+	async observeAccessPoints(
+		snapshot: RecoverySnapshot,
+		radio: RecoveryRadio,
+	): Promise<void> {
+		const result = await this.call({
+			destination: snapshot.owner,
+			path: radio.path,
+			interface: WIRELESS,
+			member: "GetAllAccessPoints",
+		});
+		const aps = paths(result, NM_AP_PATH);
+		// Bound the diagnostic independently of the scan policy on crowded bands.
+		if (aps.length > 32) return;
+		const seen = await Promise.all(
+			aps.map(async (path) =>
+				(await this.properties(snapshot.owner, path, `${NM}.AccessPoint`)).get(
+					"LastSeen",
+				),
+			),
+		);
+		const newest = Math.max(
+			-1,
+			...seen.filter((value) => typeof value === "number"),
+		);
+		logger.info(
+			`Wi-Fi recovery scan observed newest AP LastSeen on ${radio.ifname} at ${newest}`,
+		);
+	}
+
+	current(snapshot: RecoverySnapshot, radio: RecoveryRadio): boolean {
+		return (
+			!this.stopped &&
+			this.bus?.isConnected() === true &&
+			snapshot.owner === this.owner &&
+			snapshot.revision === this.revision &&
+			snapshot.intent === this.intent &&
+			this.deps.kernelRadio(radio.ifname)?.incarnation === radio.incarnation &&
+			!this.deps.reserved(radio.ifname)
+		);
+	}
+
+	async request(
+		snapshot: RecoverySnapshot,
+		radio: RecoveryRadio,
+	): Promise<"accepted" | "refused" | "unknown"> {
+		try {
+			await this.call({
+				destination: snapshot.owner,
+				path: radio.path,
+				interface: WIRELESS,
+				member: "RequestScan",
+				signature: "a{sv}",
+				args: [[]],
+			});
+			return "accepted";
+		} catch (error) {
+			// Transport deadlines and disconnects leave delivery unknown. Keep
+			// the slot outstanding until this radio shows a completed scan.
+			return error instanceof Error &&
+				(REFUSAL_MESSAGE.test(`${error.name}:`) ||
+					REFUSAL_MESSAGE.test(error.message))
+				? "refused"
+				: "unknown";
+		}
+	}
+}
