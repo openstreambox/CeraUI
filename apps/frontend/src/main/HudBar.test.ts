@@ -23,6 +23,7 @@ import type {
 } from "$lib/stores/stream-health.svelte";
 import type { HudState, LinkSignal } from "$lib/types/hud";
 
+import { setLiveStatus } from "../tests/fixtures/live-status.svelte.ts";
 import HudBar from "./HudBar.svelte";
 
 type SocTelemetry = {
@@ -33,6 +34,7 @@ type SocTelemetry = {
 };
 
 const state = vi.hoisted(() => ({
+	carrying: undefined as "streaming" | "unknown" | "idle" | undefined,
 	hud: undefined as HudState | undefined,
 	health: "unknown" as HealthIndicator,
 	rollup: null as HealthRollup | null,
@@ -43,6 +45,21 @@ const state = vi.hoisted(() => ({
 		isStale: false,
 	} as SocTelemetry,
 }));
+
+// `liveStatus()` is reactive, so a test can change client traffic under a
+// mounted HUD; `state.carrying` sets it for a single render.
+vi.mock("$lib/rpc/subscriptions.svelte", async () => {
+	const { liveStatus } = await import(
+		"../tests/fixtures/live-status.svelte.ts"
+	);
+	return {
+		getStatus: () => {
+			const carrying =
+				(liveStatus().carrying as typeof state.carrying) ?? state.carrying;
+			return { carrying: carrying ? { state: carrying } : undefined };
+		},
+	};
+});
 
 vi.mock("$lib/stores/hud.svelte", () => ({
 	getHudState: () => state.hud,
@@ -84,6 +101,7 @@ function makeHud(overrides: Partial<HudState> = {}): HudState {
 		temperature: null,
 		voltage: null,
 		current: null,
+		inputVoltage: null,
 		isSensorsStale: false,
 		isConnected: true,
 		isFullyStale: false,
@@ -178,6 +196,8 @@ function classesOf(el: HTMLElement): string[] {
 }
 
 beforeEach(() => {
+	setLiveStatus({});
+	state.carrying = undefined;
 	state.hud = makeHud();
 	state.health = "unknown";
 	state.rollup = null;
@@ -522,12 +542,23 @@ describe("HudBar health honesty (Todo 19) — idle dot + tri-state tiles", () =>
 
 	it("idle renders a calm idle dot (data-state=idle), never the dead cross", () => {
 		state.health = "idle";
-		state.hud = makeHud({ isStreaming: false });
+		state.hud = makeHud({ isStreaming: true });
 		render(HudBar);
 		const dot = screen.getByTestId("stream-health");
 		expect(dot.getAttribute("data-state")).toBe("idle");
 		expect(dot.getAttribute("data-state")).not.toBe("dead");
 		expect(dot.textContent).toContain("Idle");
+	});
+
+	it("leaves an idle verdict off the strip while not live: the lead badge says it", () => {
+		state.health = "idle";
+		state.hud = makeHud({ isStreaming: false });
+		render(HudBar);
+		expect(screen.queryByTestId("stream-health")).toBeNull();
+		const trigger = compactStrip().querySelector("button");
+		expect(trigger?.getAttribute("aria-labelledby")?.split(" ")).toHaveLength(
+			1,
+		);
 	});
 
 	it("idle rollup tiles render the unknown tri-state, not 'stalled'/'not running'", async () => {
@@ -623,6 +654,25 @@ describe("HudBar strip — the health reason is visible at EVERY width", () => {
 		expect(classes).not.toContain("sm:inline");
 	});
 
+	it("names a receiver cause in the operator's language, not the backend's English detail", () => {
+		state.health = "degraded";
+		state.rollup = {
+			...degradedRollup("Nothing is reaching the relay server or receiver"),
+			reason: {
+				component: "receiver",
+				detail: "Nothing is reaching the relay server or receiver",
+			},
+		};
+		state.hud = makeHud({ isStreaming: true, bitrateKbps: 4100 });
+		render(HudBar);
+
+		const reason = screen.getByTestId("stream-health-reason");
+		expect(reason.textContent?.trim()).toBe(
+			"Your stream isn't reaching the relay server or receiver.",
+		);
+		expect(reason.getAttribute("title")).toBe(reason.textContent?.trim());
+	});
+
 	it("stacks it UNDER the badge below `sm` and returns it inline from `sm` up", () => {
 		state.health = "degraded";
 		state.rollup = degradedRollup();
@@ -716,14 +766,25 @@ describe("HudBar strip — the FOUR-fact budget is locked", () => {
 describe("HudBar strip — narrow widths keep the verdict and the bitrate apart", () => {
 	// jsdom lays nothing out; the rendered geometry is measured at 320–1024 px in
 	// tests/e2e/hud-narrow-strip.spec.ts. These lock the mechanisms it relies on.
-	it("keeps the verdict cluster and the bitrate from shrinking", () => {
+	it("lets only the health label give way; the badge and the bitrate never shrink", () => {
 		state.hud = makeHud({ isStreaming: true, bitrateKbps: 12500 });
-		state.health = "healthy";
+		state.health = "degraded";
 		render(HudBar);
 
-		expect(classesOf(screen.getByTestId("stream-verdict"))).toContain(
-			"shrink-0",
+		// The verdict shrinks only when the strip would overflow (Spanish
+		// "Checking" or "Offline" at 320 px), so the temperature stays on it.
+		const verdict = classesOf(screen.getByTestId("stream-verdict"));
+		expect(verdict).toContain("min-w-0");
+		expect(verdict).not.toContain("shrink-0");
+		const badge = document.querySelector<HTMLElement>('[id$="-lifecycle"]');
+		if (!badge) throw Error("missing lead badge");
+		expect(classesOf(badge)).toContain("shrink-0");
+		const label = document.querySelector<HTMLElement>('[id$="-health"]');
+		if (!label) throw Error("missing health label");
+		expect(classesOf(label)).toEqual(
+			expect.arrayContaining(["min-w-0", "truncate"]),
 		);
+		expect(classesOf(screen.getByTestId("stream-health"))).toContain("min-w-0");
 		expect(classesOf(stripBitrate())).toContain("shrink-0");
 	});
 
@@ -737,6 +798,9 @@ describe("HudBar strip — narrow widths keep the verdict and the bitrate apart"
 
 		const classes = classesOf(screen.getByTestId("stream-health-reason"));
 		expect(classes).toContain("max-w-[9rem]");
+		// Below `sm` it takes the verdict column's width, so it shrinks with it.
+		expect(classes).toContain("self-stretch");
+		expect(classes).toContain("sm:self-auto");
 		expect(classes).toContain("truncate");
 		expect(classes).not.toContain("sm:max-w-none");
 	});
@@ -753,5 +817,447 @@ describe("HudBar strip — narrow widths keep the verdict and the bitrate apart"
 		const name = stripBitrate().getAttribute("aria-label") ?? "";
 		expect(name).toContain("4.1 Mbps");
 		expect(name).toContain("6 Mbps");
+	});
+});
+describe("client traffic lead badge", () => {
+	it.each(["streaming", "unknown"] as const)(
+		"does not announce idle for %s client traffic",
+		async (carrying) => {
+			state.carrying = carrying;
+			render(HudBar);
+			const badge = document.querySelector('[id$="-lifecycle"]');
+			expect(badge?.textContent).not.toContain("Idle");
+			expect(badge?.textContent?.trim()).not.toBe("");
+			const trigger = compactStrip().querySelector("button");
+			if (!trigger) throw Error("missing HUD trigger");
+			await fireEvent.click(trigger);
+			expect(screen.getByTestId("hud-sheet-subtitle").dataset.state).toBe(
+				carrying === "streaming" ? "forwarding" : "checking",
+			);
+		},
+	);
+});
+
+describe("client traffic on the lead badge", () => {
+	const TEXT = {
+		idle: "No client traffic through this box",
+		streaming: "Active · client traffic through this box",
+		unknown: "Checking · client traffic through this box",
+	} as const;
+	const WORD = { streaming: "Active", unknown: "Checking" } as const;
+	const ICON = {
+		streaming: "text-status-live",
+		unknown: "text-foreground",
+	} as const;
+	const lead = () => {
+		const el = compactStrip().querySelector<HTMLElement>('[id$="-lifecycle"]');
+		if (!el) throw Error("missing lead badge");
+		return el;
+	};
+	const addon = () =>
+		compactStrip().querySelector<HTMLElement>(
+			'[data-testid="hud-traffic-addon"]',
+		);
+
+	it.each([false, true])(
+		"keeps idle grey on grey with no add-on and no line (live: %s)",
+		(live) => {
+			state.carrying = "idle";
+			if (live) state.hud = makeHud({ isStreaming: true, bitrateKbps: 4100 });
+			render(HudBar);
+			expect(addon()).toBeNull();
+			expect(lead().dataset.traffic).toBeUndefined();
+			if (!live) {
+				expect(lead().textContent?.trim()).toBe("Idle");
+				expect(classesOf(lead())).toContain("bg-secondary");
+			}
+			expect(
+				compactStrip().querySelector('[data-testid="carrying-status"]'),
+			).toBeNull();
+		},
+	);
+
+	it.each(["streaming", "unknown"] as const)(
+		"shows %s as a grey pill, its word from `sm` up, while not live",
+		(carrying) => {
+			state.carrying = carrying;
+			render(HudBar);
+			const badge = lead();
+			expect(badge.dataset.traffic).toBe(carrying);
+			expect(badge.title).toBe(WORD[carrying]);
+			expect(badge.textContent?.trim()).toBe(WORD[carrying]);
+			expect(classesOf(badge)).toContain("bg-secondary");
+			const word = [...badge.querySelectorAll("span")].find(
+				(el) => el.textContent?.trim() === WORD[carrying],
+			);
+			if (!word) throw Error("missing traffic word");
+			// Phones get the icon; the word stays the accessible name.
+			expect(classesOf(word)).toEqual(
+				expect.arrayContaining(["sr-only", "sm:not-sr-only"]),
+			);
+			const icon = badge.querySelector("svg");
+			expect(icon?.getAttribute("class")).toContain(ICON[carrying]);
+			expect(icon?.getAttribute("aria-hidden")).toBe("true");
+			expect(addon()).toBeNull();
+			expect(
+				compactStrip().querySelector('[data-testid="carrying-status"]'),
+			).toBeNull();
+		},
+	);
+
+	it.each(["streaming", "unknown"] as const)(
+		"adds a grey half pill beside Live for %s",
+		(carrying) => {
+			state.carrying = carrying;
+			state.hud = makeHud({ isStreaming: true, bitrateKbps: 4100 });
+			render(HudBar);
+			const badge = lead();
+			expect(badge.dataset.traffic).toBe(carrying);
+			const seg = addon();
+			if (!seg) throw Error("missing traffic add-on");
+			expect(badge.contains(seg)).toBe(true);
+			expect(seg.title).toBe(WORD[carrying]);
+			expect(seg.querySelector(".sr-only")?.textContent).toBe(WORD[carrying]);
+			expect(classesOf(seg)).toEqual(
+				expect.arrayContaining(["bg-secondary", "rounded-e-full"]),
+			);
+			expect(seg.querySelector("svg")?.getAttribute("class")).toContain(
+				ICON[carrying],
+			);
+			const pill = seg.previousElementSibling as HTMLElement;
+			expect(pill.textContent?.trim()).toBe("Live");
+			expect(classesOf(pill)).toEqual(
+				expect.arrayContaining(["bg-status-live", "rounded-e-none"]),
+			);
+			// No second line: the add-on is the strip's whole say on it.
+			expect(
+				compactStrip().querySelector('[data-testid="carrying-status"]'),
+			).toBeNull();
+		},
+	);
+
+	it.each(["idle", "streaming", "unknown"] as const)(
+		"shows %s whole in Details",
+		async (carrying) => {
+			state.carrying = carrying;
+			render(HudBar);
+			const sheet = await openSheet();
+			const line = within(sheet).getByTestId("carrying-status");
+			expect(line.textContent?.trim()).toBe(TEXT[carrying]);
+			expect(line.className).not.toMatch(/truncate|max-w-/);
+			expect(line.getAttribute("aria-live")).toBe("polite");
+		},
+	);
+
+	it("announces client traffic changes while live, with Details closed", async () => {
+		vi.useFakeTimers();
+		try {
+			state.hud = makeHud({ isStreaming: true, bitrateKbps: 4100 });
+			setLiveStatus({ carrying: "idle" });
+			render(HudBar);
+			const region = screen.getByTestId("hud-transition-status");
+			expect(region.getAttribute("aria-live")).toBe("polite");
+			expect(region.className).not.toMatch(/(^|\s)hidden/);
+			await vi.advanceTimersByTimeAsync(2000);
+			expect(region.textContent).toBe("");
+			for (const next of ["streaming", "idle", "unknown", "idle"] as const) {
+				setLiveStatus({ carrying: next });
+				await vi.advanceTimersByTimeAsync(2000);
+				expect(region.textContent).toBe(TEXT[next]);
+			}
+			expect(screen.queryByRole("dialog")).toBeNull();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("leaves client traffic changes to the lead badge while not live", async () => {
+		vi.useFakeTimers();
+		try {
+			setLiveStatus({ carrying: "idle" });
+			render(HudBar);
+			await vi.advanceTimersByTimeAsync(2000);
+			setLiveStatus({ carrying: "streaming" });
+			await vi.advanceTimersByTimeAsync(2000);
+			expect(screen.getByTestId("hud-transition-status").textContent).toBe("");
+			expect(screen.getByTestId("hud-telemetry-status").textContent).toContain(
+				"Active",
+			);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("names no client traffic while the box is offline", async () => {
+		state.carrying = "streaming";
+		state.hud = makeHud({ isStreaming: true, isFullyStale: true });
+		render(HudBar);
+		expect(addon()).toBeNull();
+		expect(lead().dataset.traffic).toBeUndefined();
+		const sheet = await openSheet();
+		expect(within(sheet).queryByTestId("carrying-status")).toBeNull();
+	});
+});
+
+it.each(["streaming", "unknown"] as const)(
+	"retains live encoder health with %s client carrying",
+	async (carrying) => {
+		state.carrying = carrying;
+		state.hud = makeHud({ isStreaming: true, bitrateKbps: 4100 });
+		state.health = "healthy";
+		state.rollup = healthyRollup();
+		render(HudBar);
+		await openSheet();
+		expect(
+			(await screen.findByTestId("stream-health-state")).textContent,
+		).toContain("Healthy");
+	},
+);
+
+/** The sequential (Tab) focus order inside `root`, in DOM order. */
+function tabStops(root: HTMLElement): HTMLElement[] {
+	return [
+		...root.querySelectorAll<HTMLElement>(
+			"a[href], button, input, select, textarea, [tabindex]",
+		),
+	].filter(
+		(el) =>
+			el.getAttribute("tabindex") !== "-1" &&
+			!(el as HTMLButtonElement).disabled &&
+			!el.closest("[hidden], [inert]"),
+	);
+}
+
+describe("stream-health info control in the status sheet", () => {
+	beforeEach(() => {
+		state.hud = makeHud({ isStreaming: true, bitrateKbps: 4100 });
+		state.health = "healthy";
+		state.rollup = healthyRollup();
+	});
+
+	it("opening the sheet leaves the explainer closed, even with focus on its trigger", async () => {
+		render(HudBar);
+		const dialog = await openSheet();
+		const info = within(dialog).getByTestId("stream-health-info");
+		// The sheet moves focus to its first control on open; model that focus
+		// explicitly so the check does not depend on jsdom's tabbable detection.
+		info.focus();
+		await fireEvent.focus(info);
+		expect(document.activeElement).toBe(info);
+		expect(info.getAttribute("aria-expanded")).toBe("false");
+		expect(screen.queryByTestId("stream-health-info-content")).toBeNull();
+		expect(screen.queryByText(/Encoder process not running/)).toBeNull();
+	});
+
+	it("Tab reaches the trigger without opening it; Enter opens the explainer and Escape closes it", async () => {
+		render(HudBar);
+		const dialog = await openSheet();
+		const info = within(dialog).getByTestId("stream-health-info");
+		// jsdom has no Tab navigation, so walk the sheet's sequential focus order:
+		// the trigger must be in it (a `tabindex="-1"` trigger fails here), and
+		// landing on it by Tab or Shift+Tab must open nothing.
+		const stops = tabStops(dialog);
+		const at = stops.indexOf(info);
+		expect(at).toBeGreaterThanOrEqual(0);
+		expect(stops.length).toBeGreaterThan(1);
+		const next = stops[(at + 1) % stops.length];
+		next.focus();
+		await fireEvent.keyDown(next, { key: "Tab", shiftKey: true });
+		info.focus();
+		await fireEvent.focus(info);
+		expect(document.activeElement).toBe(info);
+		expect(info.getAttribute("aria-expanded")).toBe("false");
+		expect(screen.queryByTestId("stream-health-info-content")).toBeNull();
+
+		await fireEvent.keyDown(info, { key: "Enter" });
+		const content = await screen.findByTestId("stream-health-info-content");
+		expect(info.getAttribute("aria-expanded")).toBe("true");
+		expect(content.getAttribute("role")).toBe("dialog");
+		expect(content.getAttribute("aria-label")).toBe("Stream health");
+		expect(content.textContent).toContain("Healthy");
+		await fireEvent.keyDown(content, { key: "Escape" });
+		await waitFor(() =>
+			expect(screen.queryByTestId("stream-health-info-content")).toBeNull(),
+		);
+	});
+
+	it("a tap or click on the trigger opens the explainer", async () => {
+		render(HudBar);
+		const dialog = await openSheet();
+		await fireEvent.click(within(dialog).getByTestId("stream-health-info"));
+		expect(
+			await screen.findByTestId("stream-health-info-content"),
+		).toBeTruthy();
+	});
+});
+
+describe("HUD strip trims", () => {
+	const healthWord = () =>
+		document.querySelector<HTMLElement>('[id$="-health"]');
+
+	it.each([
+		["healthy", "Healthy"],
+		["unknown", "Unknown"],
+	] as const)(
+		"shows a live %s verdict as its icon, the word as name and title",
+		(health, word) => {
+			state.health = health;
+			state.hud = makeHud({ isStreaming: true, bitrateKbps: 4100 });
+			render(HudBar);
+			const indicator = screen.getByTestId("stream-health");
+			expect(indicator.title).toContain(word);
+			expect(indicator.querySelector("svg")).not.toBeNull();
+			expect(classesOf(healthWord() as HTMLElement)).toEqual(["sr-only"]);
+			expect(healthWord()?.textContent).toBe(word);
+		},
+	);
+
+	it.each([
+		["degraded", true],
+		["dead", true],
+		["degraded", false],
+		["dead", false],
+	] as const)("shows the word for a %s verdict (live: %s)", (health, live) => {
+		state.health = health;
+		state.hud = makeHud({ isStreaming: live, bitrateKbps: 4100 });
+		render(HudBar);
+		const word = healthWord();
+		if (!word) throw Error("missing health word");
+		expect(classesOf(word)).not.toContain("sr-only");
+		expect(classesOf(word)).toContain("truncate");
+	});
+
+	it.each([
+		[19900, "19.9", "19.9 Mbps"],
+		[850, "0.9", "850 kbps"],
+		[4000, "4.0", "4 Mbps"],
+		[20, "<0.1", "20 kbps"],
+		[49, "<0.1", "49 kbps"],
+		[50, "0.1", "50 kbps"],
+		[0, "0.0", "0 kbps"],
+	] as const)(
+		"shows %i kbps on phones as an arrow and %s, always in Mbps",
+		(kbps, phone, full) => {
+			state.hud = makeHud({ isStreaming: true, bitrateKbps: kbps });
+			render(HudBar);
+			const chip = stripBitrate();
+			const short = chip.querySelector<HTMLElement>(".sm\\:hidden");
+			if (!short) throw Error("missing phone bitrate");
+			expect(short.textContent?.trim()).toBe(phone);
+			expect(short.querySelector("svg")?.getAttribute("aria-hidden")).toBe(
+				"true",
+			);
+			const long = chip.querySelector<HTMLElement>(".sm\\:inline");
+			expect(long?.textContent?.trim()).toBe(full);
+			expect(classesOf(long as HTMLElement)).toContain("hidden");
+			expect(chip.getAttribute("aria-label")).toContain(full);
+		},
+	);
+
+	it("shows no arrow while there is no bitrate", () => {
+		state.hud = makeHud({ isStreaming: false });
+		render(HudBar);
+		expect(stripBitrate().querySelector("svg")).toBeNull();
+		expect(stripBitrate().textContent?.trim()).toBe("—");
+	});
+
+	it("shows the temperature on phones without the unit", () => {
+		state.soc = { temp: 45.5, voltage: null, current: null, isStale: false };
+		state.hud = makeHud({ isStreaming: true, temperature: 45.5 });
+		render(HudBar);
+		const chip = compactStrip().querySelector<HTMLElement>(
+			'[role="img"][title="Temperature"]',
+		);
+		if (!chip) throw Error("missing temperature chip");
+		expect(chip.querySelector(".sm\\:hidden")?.textContent).toBe("45.5°");
+		const long = chip.querySelector<HTMLElement>(".sm\\:inline");
+		expect(long?.textContent).toBe("45.5 °C");
+		expect(classesOf(long as HTMLElement)).toContain("hidden");
+		expect(chip.getAttribute("aria-label")).toContain("°C");
+	});
+
+	it("counts the link badges that do not fit and hides them from the compact list", async () => {
+		state.hud = makeHud({
+			isStreaming: true,
+			bitrateKbps: 4100,
+			links: Array.from(
+				{ length: 6 },
+				(_, linkIndex): LinkSignal => ({
+					id: `wwan${linkIndex}`,
+					type: "modem",
+					linkIndex,
+					signal: 75,
+					label: `Modem ${linkIndex + 1}`,
+					isConnected: true,
+					isStale: false,
+					throughputKbps: 0,
+					rateTxKbps: 0,
+					rateRxKbps: 0,
+					enabled: true,
+					connectionState: "connected",
+				}),
+			),
+		});
+		const rect = (top: number, width: number) =>
+			({
+				top,
+				width,
+				left: 0,
+				right: width,
+				bottom: top + 16,
+				height: 16,
+				x: 0,
+				y: top,
+				toJSON() {},
+			}) as DOMRect;
+		const spy = vi
+			.spyOn(HTMLElement.prototype, "getBoundingClientRect")
+			.mockImplementation(function (this: HTMLElement) {
+				if (this.dataset.testid === "strip-links-area") return rect(0, 80);
+				if (this.dataset.linkBadge !== undefined) return rect(0, 30);
+				if (
+					this.getAttribute("aria-hidden") === "true" &&
+					this.textContent === "+6"
+				)
+					return rect(0, 14);
+				return rect(0, 0);
+			});
+		try {
+			render(HudBar);
+			const total = compactStrip().querySelectorAll("[data-link-badge]").length;
+			expect(total).toBe(6);
+			// 80 px less the count's 14 leaves room for two 30 px badges.
+			const chip = await screen.findByTestId("strip-links-more");
+			expect(chip.textContent?.trim()).toBe("+4");
+			expect(chip.getAttribute("aria-label")).toBe("Links not shown: 4");
+			expect(chip.getAttribute("role")).toBe("img");
+			expect(chip.getAttribute("dir")).toBe("ltr");
+			expect(chip.style.width).toBe("14px");
+			// The badges past the count are invisible, so the compact list names
+			// only the two that show before "Links not shown: 4".
+			const badges = [
+				...compactStrip().querySelectorAll<HTMLElement>("[data-link-badge]"),
+			];
+			expect(badges.map((b) => b.classList.contains("invisible"))).toEqual([
+				false,
+				false,
+				true,
+				true,
+				true,
+				true,
+			]);
+			// While badges are hidden the area keeps the count's room.
+			expect(screen.getByTestId("strip-links-area").style.minWidth).toBe(
+				"14px",
+			);
+		} finally {
+			spy.mockRestore();
+		}
+	});
+
+	it("shows no count when every badge fits or nothing is laid out", () => {
+		state.hud = makeHud({ isStreaming: true, bitrateKbps: 4100 });
+		render(HudBar);
+		expect(screen.queryByTestId("strip-links-more")).toBeNull();
 	});
 });
