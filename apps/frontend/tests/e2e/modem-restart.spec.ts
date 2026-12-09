@@ -73,10 +73,13 @@ for (const theme of ['light', 'dark'] as const) {
 		// A second operator restarts the confirmed target while the dialog is open.
 		const list = await backendRpc.call<ModemList>(['modems', 'getAll']);
 		const stableKey = list['0']?.stable_key;
+		const confirmation = list['0']?.restart_confirmation?.token;
 		expect(stableKey).toBeTruthy();
+		expect(confirmation).toBeTruthy();
 		const returned = await backendRpc.call<RestartModemOutput>(['modems', 'restart'], {
 			device: '0',
 			stableKey,
+			confirmation,
 			confirm: true,
 		});
 		expect(returned.outcome).toBe('back_connected');
