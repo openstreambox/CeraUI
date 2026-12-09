@@ -31,6 +31,62 @@ import {
 
 const cid = "00000000-0000-4000-8000-000000000001";
 
+// The train's remote projection of the fixture radio (labels, no transition,
+// mode witness or radio token), written out so the projector is not its own oracle.
+const remoteRow = {
+	ifname: "Link 1",
+	hw: "Wi-Fi 1",
+	conn: "",
+	saved: {},
+	supports_hotspot: true,
+	mode: "station",
+	available: [],
+};
+const remoteWifi = { remote_status: true, wifi: { "Wi-Fi 1": remoteRow } };
+const remoteLocalOnly = { remote_status: true };
+const remoteLegacy = JSON.stringify({
+	status: {
+		remote_status: true,
+		is_streaming: false,
+		cellular_initializing: false,
+		stream_lifecycle: "idle",
+		remote_diagnostics: {
+			audio_present: true,
+			audio_sources_present: true,
+			updates_available: false,
+			updating: false,
+			update_state: "idle",
+		},
+		bond_mapping: null,
+		wifi: { "Wi-Fi 1": remoteRow },
+		modems: {},
+		engine_bitrate: null,
+		linkTelemetry: null,
+	},
+});
+// Serialized like upstream's pinned frames. The local-only frames are sent
+// outside the broadcast that pins `cid`, so theirs is taken from the frame
+// after checking it is a fresh UUID.
+const relayFrames = (relay: readonly string[], payloads: readonly object[]) =>
+	payloads.map((payload, index) => {
+		let frameCid = cid;
+		if (payload === remoteLocalOnly) {
+			frameCid = JSON.parse(relay[index] ?? "{}").cid;
+			expect(frameCid).toMatch(
+				/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+			);
+			expect(frameCid).not.toBe(cid);
+		}
+		return JSON.stringify({
+			v: PROTOCOL_VERSION,
+			kind: "status",
+			type: "status",
+			cid: frameCid,
+			seq: index + 1,
+			payload,
+		});
+	});
+
 test("cleanup debt keeps all legacy Wi-Fi status bytes without relocking local peers", async () => {
 	const f = await firstAp();
 	// Exercise the compat bridge and both real remote status senders, with no socket or DNS I/O.
@@ -128,14 +184,16 @@ test("cleanup debt keeps all legacy Wi-Fi status bytes without relocking local p
 		expect(localBytes).toHaveLength(5);
 		const firstSeq: number = JSON.parse(localBytes[0] ?? "").seq;
 		// Authentication may also send local-only non-Wi-Fi status between these rows.
+		// The train sends two more local-only status frames (no Wi-Fi) while the
+		// remote authenticates, so the rows after them sit two sequence numbers later.
 		expect(localBytes).toEqual(
 			(
 				[
 					[busy, 0],
 					[busy, 1],
-					[completing, 3],
-					[idle, 4],
-					[idle, 5],
+					[completing, 5],
+					[idle, 6],
+					[idle, 7],
 				] as const
 			).map(([row, offset]) =>
 				JSON.stringify({
@@ -155,20 +213,20 @@ test("cleanup debt keeps all legacy Wi-Fi status bytes without relocking local p
 			JSON.parse(frames[0] ?? "");
 		expect(JSON.stringify(initialWire.wifi)).toBe(JSON.stringify({ 0: idle }));
 		expect(telemetry).toHaveBeenCalledTimes(7);
-		expect({ relay, legacy: legacyBytes }).toEqual({
-			relay: [1, 2, 3].map((seq) =>
-				JSON.stringify({
-					v: PROTOCOL_VERSION,
-					kind: "status",
-					type: "status",
-					cid,
-					seq,
-					payload: { wifi: { 0: legacy } },
-				}),
-			),
-			legacy: [1, 2].map(() =>
-				JSON.stringify({ status: { ...initialWire, wifi: { 0: legacy } } }),
-			),
+		// Both remote transports get the projected row, never the raw local one;
+		// the relay also carries the two local-only frames, projected.
+		expect({
+			relay,
+			legacy: legacyBytes,
+		}).toEqual({
+			relay: relayFrames(relay, [
+				remoteWifi,
+				remoteWifi,
+				remoteLocalOnly,
+				remoteLocalOnly,
+				remoteWifi,
+			]),
+			legacy: [remoteLegacy, remoteLegacy],
 		});
 	} finally {
 		removeClient(client);
@@ -293,20 +351,18 @@ test("profile rejection keeps ordered legacy status bytes but retires the local 
 		);
 		expect(JSON.stringify(initial.wifi)).toBe(JSON.stringify({ 0: idle }));
 		expect(telemetry).toHaveBeenCalledTimes(7);
-		expect({ relay, legacy: wifiStatusFrames(remote.sent) }).toEqual({
-			relay: [1, 2, 3, 4].map((seq) =>
-				JSON.stringify({
-					v: PROTOCOL_VERSION,
-					kind: "status",
-					type: "status",
-					cid,
-					seq,
-					payload: { wifi: { 0: legacy } },
-				}),
-			),
-			legacy: [1, 2].map(() =>
-				JSON.stringify({ status: { ...initial, wifi: { 0: legacy } } }),
-			),
+		// Both remote transports get the projected row, never the raw local one.
+		expect({
+			relay,
+			legacy: wifiStatusFrames(remote.sent),
+		}).toEqual({
+			relay: relayFrames(relay, [
+				remoteWifi,
+				remoteWifi,
+				remoteWifi,
+				remoteWifi,
+			]),
+			legacy: [remoteLegacy, remoteLegacy],
 		});
 	} finally {
 		removeClient(client);

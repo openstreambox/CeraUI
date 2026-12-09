@@ -435,7 +435,7 @@ function gatewayDeps(
 		if (boundary === here) await at.hold();
 	};
 	return {
-		isRealDevice: async () => true,
+		canRouteClients: async () => true,
 		resolve: async () => ({ addrs: ["203.0.113.10"], fromCache: true }),
 		validateDns: () => undefined,
 		checkConnectivity: async () => false,
