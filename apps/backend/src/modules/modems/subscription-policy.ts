@@ -3,6 +3,7 @@ import {
 	type BearerIpFamilyDecision,
 	resolveBearerIpFamily,
 } from "./bearer-ip-family.ts";
+import { loadCarrierPolicies } from "./carrier-policy-data.ts";
 
 export type RequestedFamily = "ipv4" | "ipv6" | "ipv4v6";
 export type ObservedGrant = "none" | "ipv4" | "ipv6" | "ipv4v6";
@@ -58,64 +59,7 @@ export interface CarrierPolicy extends CarrierRow {
 	readonly requestFamily: RequestedFamily;
 }
 
-const ATT = ["310280", "310410"];
-const TMO = ["310240", "310260"];
-export const CARRIER_POLICIES: readonly CarrierRow[] = [
-	{
-		key: "us-mobile-att",
-		plmns: ATT,
-		gid1: "20FF",
-		apn: "ereseller",
-		qualified: true,
-		anyTransport: true,
-	},
-	{
-		key: "us-mobile-tmo",
-		plmns: TMO,
-		gid1: "6910",
-		apn: "fast.t-mobile.com",
-		qualified: true,
-		anyTransport: true,
-	},
-	{
-		key: "us-mobile-att-spn",
-		plmns: ATT,
-		spn: "usmobile",
-		apn: "ereseller",
-		qualified: true,
-		anyTransport: true,
-	},
-	// US Mobile's AT&T network is sold as "Dark Star", and its SIMs carry that
-	// name as their SPN rather than "US Mobile" (board read, 29 Nov 2026).
-	{
-		key: "us-mobile-att-darkstar",
-		plmns: ATT,
-		spn: "darkstar",
-		apn: "ereseller",
-		qualified: false,
-		anyTransport: true,
-		apnOnly: true,
-	},
-	{
-		key: "verizon",
-		plmns: ["310590", "310890", "311270", "311480", "312770"],
-		apn: "vzwinternet",
-		qualified: false,
-		anyTransport: true,
-	},
-	{
-		key: "t-mobile",
-		plmns: TMO,
-		apn: "fast.t-mobile.com",
-		qualified: true,
-	},
-	{
-		key: "att",
-		plmns: ATT,
-		apn: "broadband",
-		qualified: true,
-	},
-];
+export const CARRIER_POLICIES = loadCarrierPolicies();
 
 export type SubscriptionDecision =
 	| { readonly state: "unknown" }
