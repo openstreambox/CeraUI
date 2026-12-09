@@ -66,7 +66,9 @@ const netdevRemovals = new Map<
 	{ epoch: number; hadKernelPresence: boolean }
 >();
 const awaitingReplacementIdentity = new Set<string>();
-const scanCommittedListeners = new Set<() => void>();
+const scanCommittedListeners = new Set<
+	(usbIfnames: readonly string[]) => void
+>();
 const readingInvalidatedListeners = new Set<
 	(ifname: string, hadUsbDescriptor: boolean) => void
 >();
@@ -117,7 +119,14 @@ export function invalidateUsbNetReading(
 	replaced: boolean,
 	hadKernelPresence = false,
 ): void {
-	netdevRemovals.set(ifname, { epoch, hadKernelPresence });
+	// A duplicate retirement has no witness of its own. It still fences old
+	// reads and carries the kernel presence recorded by the first retirement.
+	netdevRemovals.set(ifname, {
+		epoch,
+		hadKernelPresence:
+			hadKernelPresence ||
+			netdevRemovals.get(ifname)?.hadKernelPresence === true,
+	});
 	if (replaced) awaitingReplacementIdentity.add(ifname);
 	const coverage = coveredIfnames.delete(ifname);
 	coveredEpochs.delete(ifname);
@@ -202,7 +211,9 @@ export function identityDeadlineExpired(
 	return true;
 }
 
-export function onUsbNetScanCommitted(listener: () => void): () => void {
+export function onUsbNetScanCommitted(
+	listener: (usbIfnames: readonly string[]) => void,
+): () => void {
 	scanCommittedListeners.add(listener);
 	return () => {
 		scanCommittedListeners.delete(listener);
@@ -211,7 +222,8 @@ export function onUsbNetScanCommitted(listener: () => void): () => void {
 
 function publishScanCommit(): void {
 	retirementCommitQueued = false;
-	for (const listener of scanCommittedListeners) listener();
+	const usbIfnames = [...physicalDescriptors.keys()];
+	for (const listener of scanCommittedListeners) listener(usbIfnames);
 }
 
 function snapshotKey(current: UsbNetMarkerSets): string {
@@ -357,6 +369,8 @@ async function runUsbNetScan(
 				stale.add(name);
 			} else {
 				noteNetdevWitness(name, current);
+				if (current.present === true && removal?.hadKernelPresence)
+					removal.hadKernelPresence = false;
 			}
 		}
 		for (const name of stale) {

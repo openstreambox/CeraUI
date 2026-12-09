@@ -288,6 +288,85 @@ for (const readable of [true, false]) {
 	});
 }
 
+for (const firstRead of ["interface poll", "periodic scan"]) {
+	test(`keeps USB identity from the ${firstRead} through a failed read and same-name return`, async () => {
+		const scan = trackedRouter(routerDown);
+		getConfig().bond_opt_out = { [ROUTER_LINK]: true };
+		scan.setDescriptorReadable(firstRead === "interface poll");
+		await updateNetif();
+		if (firstRead === "periodic scan") {
+			scan.setDescriptorReadable(true);
+			await refreshRouterCellularState();
+		}
+		expect(getNetworkInterfaces()[ROUTER]).toBeUndefined();
+		expect(getUsbPhysicalDescriptor(ROUTER)).toBeDefined();
+
+		scan.setDescriptorReadable(false);
+		await refreshRouterCellularState();
+		expect(usbNetScanCovers(ROUTER)).toBe(true);
+		expect(getUsbPhysicalDescriptor(ROUTER)).toBeUndefined();
+
+		scan.unplug();
+		await refreshRouterCellularState();
+		scan.setOutput(routerRunning);
+		scan.setIndex(ROUTER, 17);
+		await updateNetif();
+		expect(netIfBuildMsg()[ROUTER]).toMatchObject({ ip: IP, enabled: false });
+		expect(addressedBond()).toBeUndefined();
+
+		scan.setDescriptorReadable(true);
+		await refreshRouterCellularState();
+		expect(getUsbPhysicalDescriptor(ROUTER)).toBeDefined();
+		expect(addressedBond()).toBeUndefined();
+	});
+}
+
+test("duplicate down events cannot restore coverage for a removed USB router during a scan", async () => {
+	const sibling = "eth7";
+	const siblingRunning = firstSightIfconfig(sibling, "192.0.2.7");
+	const scan = trackedRouter(`${siblingRunning}\n\n${routerDown}`);
+	await updateNetif();
+	expect(getUsbPhysicalDescriptor(ROUTER)).toBeDefined();
+
+	const coveredOnCommit: boolean[] = [];
+	let invalidations = 0;
+	const offCommit = onUsbNetScanCommitted(() => {
+		coveredOnCommit.push(usbNetScanCovers(ROUTER));
+	});
+	const offInvalidated = onUsbNetReadingInvalidated(() => {
+		invalidations++;
+	});
+	scan.block(sibling);
+	const cadence = refreshRouterCellularState();
+	try {
+		await scan.enteredFor(sibling);
+		scan.unplug();
+		scan.setOutput(siblingRunning);
+		routerState("disconnected");
+		routerState("disconnected");
+		scan.release();
+		await cadence;
+		await updateNetif();
+		await refreshRouterCellularState();
+
+		expect(invalidations).toBe(1);
+		expect(coveredOnCommit).toEqual([false]);
+		expect(usbNetScanCovers(ROUTER)).toBe(false);
+
+		scan.setOutput(`${siblingRunning}\n\n${routerDown}`);
+		scan.setIndex(ROUTER, 17);
+		scan.setDescriptorReadable(true);
+		await updateNetif();
+		expect(coveredOnCommit).toEqual([false, true]);
+		expect(getUsbPhysicalDescriptor(ROUTER)).toBeDefined();
+	} finally {
+		scan.release();
+		await cadence;
+		offCommit();
+		offInvalidated();
+	}
+});
+
 for (const removal of ["monitor", "absent"] as const) {
 	test(`a removed router dongle is retracted from the roster after ${removal} removal`, async () => {
 		const scan = routerScan();

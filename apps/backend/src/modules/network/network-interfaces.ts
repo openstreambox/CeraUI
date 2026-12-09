@@ -323,16 +323,11 @@ function installScanSettlement(): void {
 			}
 		},
 	);
-	const stopScanCommitted = onUsbNetScanCommitted(() => {
+	const stopScanCommitted = onUsbNetScanCommitted((usbIfnames) => {
+		// A committed descriptor is positive evidence even before a row is published.
+		for (const name of usbIfnames) usbObservedNames.add(name);
 		let released = false;
 		for (const [name, int] of Object.entries(netif)) {
-			if (
-				isNetifPolled(name) &&
-				usbNetScanCoversCurrentPresence(name) &&
-				getUsbPhysicalDescriptor(name) !== undefined
-			) {
-				usbObservedNames.add(name);
-			}
 			if (
 				(int.usb || int.busUnreadable) &&
 				!int.identitySettled &&
