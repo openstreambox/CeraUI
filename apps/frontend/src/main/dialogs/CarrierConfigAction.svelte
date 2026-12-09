@@ -3,6 +3,7 @@ import { m } from '@ceraui/i18n/svelte';
 import type { CarrierConfigOptionsOutput, CarrierConfigStatusOutput, SetCarrierConfigInput } from '@ceraui/rpc/schemas';
 import SimpleAlertDialog from '$lib/components/custom/simple-alert-dialog.svelte';
 import { Button } from '$lib/components/ui/button';
+import { loadWithinBound } from '$lib/modem/async-surface';
 import { rpc } from '$lib/rpc';
 
 let { device, stableKey }: { device: string; stableKey: string } = $props();
@@ -20,10 +21,14 @@ const selectedName = $derived(selected === 'automatic'
 	: available?.options.find((option) => `manual:${option.id}` === selected)?.name);
 
 async function loadOptions(target: { device: string; stableKey: string }) {
-	const result = await rpc.modems.getCarrierConfigOptions(target).catch(() => undefined);
+	const result = await loadWithinBound('getCarrierConfigOptions', () => rpc.modems.getCarrierConfigOptions(target));
 	if (target.device !== device || target.stableKey !== stableKey) return;
-	offer = result;
+	offer = result.phase === 'loaded' ? result.value : undefined;
 	selected = '';
+}
+
+function readStatus(key: string) {
+	return loadWithinBound('getCarrierConfigStatus', () => rpc.modems.getCarrierConfigStatus({ stableKey: key }));
 }
 
 $effect(() => {
@@ -34,9 +39,9 @@ $effect(() => {
 $effect(() => {
 	const key = stableKey;
 	let current = true;
-	void rpc.modems.getCarrierConfigStatus({ stableKey: key }).then((result) => {
-		if (current && !submitting) status = result;
-	}, () => undefined);
+	void readStatus(key).then((result) => {
+		if (current && !submitting && result.phase === 'loaded') status = result.value;
+	});
 	return () => { current = false; };
 });
 
@@ -46,8 +51,9 @@ $effect(() => {
 	let current = true;
 	let timer: ReturnType<typeof setTimeout>;
 	async function poll() {
-		const result = await rpc.modems.getCarrierConfigStatus({ stableKey: key }).catch(() => undefined);
+		const outcome = await readStatus(key);
 		if (!current) return;
+		const result = outcome.phase === 'loaded' ? outcome.value : undefined;
 		if (result && !submitting) {
 			const settled = pending && result.status !== 'switching' && result.status !== 'restoring';
 			if (result.status !== 'idle' || pending) {
@@ -74,23 +80,19 @@ async function apply() {
 		: { mode: 'manual', id: selected.slice(7) };
 	requestFailed = false;
 	submitting = true;
-	try {
-		status = await rpc.modems.setCarrierConfig({ ...target, choice, confirmed: true });
-	} catch {
-		requestFailed = true;
-	} finally {
-		submitting = false;
-	}
+	const result = await loadWithinBound('setCarrierConfig', () => rpc.modems.setCarrierConfig({ ...target, choice, confirmed: true }));
+	if (result.phase === 'loaded') status = result.value;
+	else requestFailed = true;
+	submitting = false;
 }
 
 async function restore() {
 	if (status.status !== 'switching' || cancelling) return;
+	const target = { stableKey, operationId: status.operationId };
 	cancelling = true;
-	try {
-		status = await rpc.modems.cancelCarrierConfig({ stableKey, operationId: status.operationId });
-	} catch {
-		cancelling = false;
-	}
+	const result = await loadWithinBound('cancelCarrierConfig', () => rpc.modems.cancelCarrierConfig(target));
+	if (result.phase === 'loaded') status = result.value;
+	else cancelling = false;
 }
 
 function message(result: CarrierConfigStatusOutput): string {
