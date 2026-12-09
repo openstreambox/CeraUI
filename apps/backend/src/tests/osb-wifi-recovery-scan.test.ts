@@ -138,7 +138,7 @@ function model() {
 								Managed: true,
 								Autoconnect: radio.autoconnect,
 								ActiveConnection: up ? radio.active : "/",
-								AvailableConnections: radio.saved ? [radio.profile] : [],
+								AvailableConnections: up && radio.saved ? [radio.profile] : [],
 								Ip4Config: up ? `${ROOT}/IP4Config/${radio.id}` : "/",
 								Ip6Config: "/",
 							}),

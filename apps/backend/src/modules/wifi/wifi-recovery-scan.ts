@@ -16,7 +16,6 @@ export interface RecoveryRadio {
 	readonly usable: boolean;
 	readonly lossAt: number | undefined;
 	readonly profile: string | undefined;
-	readonly compatible: readonly string[];
 	readonly autoconnect: boolean;
 	readonly idleStation: boolean;
 	readonly lastScan: number;
@@ -87,11 +86,15 @@ function sameRoster(a: RecoverySnapshot, b: RecoverySnapshot): boolean {
 	);
 }
 
-function canAutoconnect(radio: RecoveryRadio, profiles: ReadonlySet<string>) {
-	return (
-		radio.autoconnect &&
-		radio.compatible.some((profile) => profiles.has(profile))
-	);
+function canAutoconnect(
+	radio: RecoveryRadio,
+	profiles: ReadonlySet<string>,
+	history: History,
+) {
+	// AvailableConnections can empty when the AP disappears. The previous
+	// activation proves compatibility for this profile on this radio lifetime.
+	const proven = history.profiles.get(radio.path);
+	return radio.autoconnect && proven !== undefined && profiles.has(proven);
 }
 
 function activating(radio: RecoveryRadio): boolean {
@@ -210,7 +213,9 @@ export class WifiRecoveryScanAssist {
 		const profiles = await this.eligibleProfiles(snapshot, history);
 		if (!this.valid(snapshot, history)) return;
 		if (
-			!snapshot.radios.some((radio) => canAutoconnect(radio, profiles)) ||
+			!snapshot.radios.some((radio) =>
+				canAutoconnect(radio, profiles, history),
+			) ||
 			now >= lostAt + WIFI_RECOVERY_EPISODE_LIMIT_MS
 		) {
 			this.end("no eligible outage");
@@ -252,12 +257,14 @@ export class WifiRecoveryScanAssist {
 			return;
 		episode.nextSlot = now + WIFI_RECOVERY_SCAN_INTERVAL_MS;
 		const profiles = await this.eligibleProfiles(snapshot, episode);
-		if (!snapshot.radios.some((radio) => canAutoconnect(radio, profiles))) {
+		if (
+			!snapshot.radios.some((radio) => canAutoconnect(radio, profiles, episode))
+		) {
 			this.end("no eligible saved profile");
 			return;
 		}
 		const candidates = snapshot.radios.filter(
-			(radio) => radio.idleStation && canAutoconnect(radio, profiles),
+			(radio) => radio.idleStation && canAutoconnect(radio, profiles, episode),
 		);
 		const priority = (radio: RecoveryRadio) => {
 			if (radio.path === episode.lastAttempt) return Infinity;
@@ -286,7 +293,7 @@ export class WifiRecoveryScanAssist {
 				fresh.revision !== snapshot.revision ||
 				!device?.idleStation ||
 				device.lastScan !== radio.lastScan ||
-				!canAutoconnect(device, profiles)
+				!canAutoconnect(device, profiles, episode)
 			)
 				continue;
 			if (!this.valid(fresh, episode) || !this.port.current(fresh, device))

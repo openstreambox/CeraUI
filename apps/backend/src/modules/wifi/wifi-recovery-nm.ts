@@ -178,6 +178,7 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 	private stopped = false;
 	private readonly losses = new Map<string, number>();
 	private readonly wifiPaths = new Set<string>();
+	private readonly profilesByRadio = new Map<string, string>();
 	private p2pIdle: ReadonlySet<string> = new Set();
 
 	constructor(private readonly deps: RecoveryNmDeps) {}
@@ -193,6 +194,7 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 		this.owner = undefined;
 		this.losses.clear();
 		this.wifiPaths.clear();
+		this.profilesByRadio.clear();
 		this.intent++;
 		await bus?.disconnect();
 	}
@@ -250,7 +252,9 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 	};
 
 	private readonly settingsChanged = (event: SignalEvent) => {
-		if (event.sender === this.owner) this.revision++;
+		if (event.sender !== this.owner) return;
+		this.revision++;
+		if ([...this.profilesByRadio.values()].includes(event.path)) this.intent++;
 	};
 
 	private readonly propertiesChanged = (event: SignalEvent) => {
@@ -267,12 +271,9 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 		}
 		if (
 			this.wifiPaths.has(event.path) &&
-			[
-				"Managed",
-				"Autoconnect",
-				"AvailableConnections",
-				"ActiveConnection",
-			].some((key) => changed.has(key))
+			["Managed", "Autoconnect", "ActiveConnection"].some((key) =>
+				changed.has(key),
+			)
 		) {
 			this.revision++;
 			if (
@@ -317,6 +318,7 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 		if (owner !== this.owner) {
 			this.losses.clear();
 			this.wifiPaths.clear();
+			this.profilesByRadio.clear();
 			this.owner = owner;
 		}
 		const observedAt = this.deps.now();
@@ -346,6 +348,12 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 		const radios = await Promise.all(
 			wifi.map(({ path, props }) => this.readRadio(owner, path, props)),
 		);
+		for (const path of this.profilesByRadio.keys()) {
+			if (!this.wifiPaths.has(path)) this.profilesByRadio.delete(path);
+		}
+		for (const radio of radios) {
+			if (radio.profile) this.profilesByRadio.set(radio.path, radio.profile);
+		}
 		const p2pIdle = new Set<string>();
 		for (const { props } of p2p) {
 			const ifname = props.get("Interface");
@@ -409,7 +417,6 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 				typeof connection === "string" && NM_SETTINGS_PATH.test(connection)
 					? connection
 					: undefined,
-			compatible: paths(props.get("AvailableConnections"), NM_SETTINGS_PATH),
 			autoconnect:
 				props.get("Managed") === true && props.get("Autoconnect") === true,
 			idleStation:
@@ -426,8 +433,6 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 	): Promise<ReadonlySet<string>> {
 		const eligible = await Promise.all(
 			profiles.map(async (path) => {
-				if (!snapshot.radios.some((radio) => radio.compatible.includes(path)))
-					return undefined;
 				try {
 					const settings = pairs(
 						await this.call({
