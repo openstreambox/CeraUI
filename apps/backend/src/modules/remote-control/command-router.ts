@@ -155,8 +155,14 @@ function toResultPayload(result: unknown): ResultPayload {
 			success: boolean;
 			applied?: unknown;
 			error?: unknown;
+			result?: unknown;
+			input?: unknown;
 		};
 		if (r.success) {
+			// A Start that was taken and waits for video on the network input:
+			// the receipt says so, since no stream follows it yet.
+			if (r.result === "waiting_for_input")
+				return { ok: true, applied: { waiting_for_input: r.input } };
 			return { ok: true, applied: r.applied ?? null };
 		}
 		return {

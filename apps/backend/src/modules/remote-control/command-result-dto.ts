@@ -129,7 +129,18 @@ export function projectCommandResult(
 						? payload.applied
 						: scalarAcknowledgement(src),
 			};
-		case "streaming.start":
+		case "streaming.start": {
+			// The one thing a Start's receipt says beyond "taken": it waits for
+			// video on this network input, and starts when a camera sends to it.
+			const waiting = src.waiting_for_input;
+			return {
+				...payload,
+				applied:
+					waiting === "rtmp" || waiting === "srt"
+						? { waiting_for_input: waiting }
+						: null,
+			};
+		}
 		case "streaming.stop":
 			return { ...payload, applied: null };
 		default:
