@@ -301,7 +301,7 @@ export interface CerastreamBackendDeps {
 	beginFrameObservation?: (
 		schemaVersion: string,
 		attemptId: string | undefined,
-	) => () => void;
+	) => (owned: boolean) => void;
 	connectOptions: ConnectOptions;
 	getConfig: () => RuntimeConfig;
 	saveConfig: () => void;
@@ -1263,10 +1263,19 @@ export class CerastreamBackend implements StreamingBackend {
 						// is never committed (a lost reply, a failed rollback, a backend
 						// that dies first).
 						this.deps.touchStreamMarker();
-						observeFrames = this.deps.beginFrameObservation?.(
+						const settleFrameObservation = this.deps.beginFrameObservation?.(
 							client.hello.schema_version,
 							attempt?.attempt_id,
 						);
+						if (settleFrameObservation !== undefined) {
+							observeFrames = () =>
+								settleFrameObservation(
+									startConfirmed &&
+										this.client === client &&
+										this.clientEpoch === clientEpoch &&
+										ownsLaunch(),
+								);
+						}
 						if (attempt !== undefined) {
 							dispatched = true;
 							const bound =

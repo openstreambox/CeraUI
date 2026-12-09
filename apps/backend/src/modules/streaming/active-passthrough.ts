@@ -58,8 +58,9 @@
  *   - `readStreamingFalse(msg)` in `onLine` — an engine-AUTHORED status event
  *     saying the session ended. That is ground truth and clears immediately.
  *   - a fresh Start, first at launch preflight and again at the actual engine
- *     RPC. After that RPC settles, a new subscription observes the new session
- *     without queued events from the preceding subscription.
+ *     RPC. During dispatch, evidence tagged with the current attempt is held
+ *     until settlement. A new subscription then observes the session without
+ *     queued events from the preceding subscription.
  *   - `stopActivePassthroughBridge()` — process teardown, nothing left to describe.
  *
  * A dropped socket is NOT one of them. The retained reading ages out on its own:
@@ -263,11 +264,16 @@ function absentSince(
 }
 
 let cachedLiveness: ActiveEncodeLiveness | undefined;
+interface PendingFrameObservation {
+	liveness: ActiveEncodeLiveness | undefined;
+	hasOutput: boolean;
+}
+
 interface FrameStartup {
 	readonly startedAt: number;
 	readonly legacy: boolean;
 	readonly attemptId: string | undefined;
-	dispatching: boolean;
+	pending: PendingFrameObservation | undefined;
 	hasOutput: boolean;
 }
 let frameStartup: FrameStartup | undefined;
@@ -283,7 +289,7 @@ export function getActiveEncodeLiveness(): ActiveEncodeLiveness | undefined {
 }
 
 export function getActiveEncodeFrameStartup():
-	| Readonly<FrameStartup>
+	| Readonly<Pick<FrameStartup, "startedAt" | "legacy" | "hasOutput">>
 	| undefined {
 	return frameStartup;
 }
@@ -292,24 +298,31 @@ export function getActiveEncodeFrameStartup():
 export function beginActiveEncodeLiveness(
 	schemaVersion: string,
 	attemptId: string | undefined,
-): () => void {
+): (owned: boolean) => void {
 	cachedLiveness = undefined;
 	cachedPassthrough = undefined;
 	const startup: FrameStartup = {
 		startedAt: performance.now(),
 		legacy: Bun.semver.satisfies(schemaVersion, "<0.7.0"),
 		attemptId,
-		dispatching: true,
+		pending: { liveness: undefined, hasOutput: false },
 		hasOutput: false,
 	};
 	frameStartup = startup;
-	return () => {
+	return (owned) => {
 		if (frameStartup !== startup) return;
+		const pending = startup.pending;
+		if (pending === undefined) return;
+		startup.pending = undefined;
+		if (owned) {
+			// Carry the observation's original receipt time into the new socket.
+			cachedLiveness = pending.liveness;
+			startup.hasOutput = pending.hasOutput;
+		}
 		// The separate raw socket can still have old status queued when the
 		// launch socket settles. Subscribe afresh, including on legacy Starts
 		// where status carries no attempt ID.
 		bridge?.refresh();
-		startup.dispatching = false;
 	};
 }
 
@@ -332,31 +345,39 @@ export function resetActiveEncodeLiveness(): void {
 function ingestLiveness(msg: unknown, now: number = Date.now()): void {
 	const live = readLivenessFromEvent(msg);
 	if (live === undefined) return;
-	if (frameStartup !== undefined && (live.framesEmitted ?? 0) > 0) {
-		frameStartup.hasOutput = true;
-	}
-	const previousCount = cachedLiveness?.framesEmitted;
+	const startup = frameStartup;
+	const pending = startup?.pending;
+	const previous = pending === undefined ? cachedLiveness : pending.liveness;
+	const previousCount = previous?.framesEmitted;
 	// A status that names the leg on air is believed, with or without the frame
 	// counter. One that names none clears it when it is a full status, and says
 	// nothing about the legs when it lacks the counter.
 	const onAirLeg =
 		live.onAirLeg ??
-		(live.framesEmitted !== undefined ? undefined : cachedLiveness?.onAirLeg);
-	cachedLiveness = {
+		(live.framesEmitted !== undefined ? undefined : previous?.onAirLeg);
+	const next: ActiveEncodeLiveness = {
 		framesEmitted: live.framesEmitted ?? previousCount,
 		framesAdvancing:
 			live.framesEmitted !== undefined
 				? framesAdvancedBetween(previousCount, live.framesEmitted)
-				: cachedLiveness?.framesAdvancing,
-		pipelinePlaying: live.pipelinePlaying ?? cachedLiveness?.pipelinePlaying,
+				: previous?.framesAdvancing,
+		pipelinePlaying: live.pipelinePlaying ?? previous?.pipelinePlaying,
 		lastStatusAtMs: now,
 		incomingVideoAbsentSinceMs: absentSince(
 			live,
-			cachedLiveness?.incomingVideoAbsentSinceMs,
+			previous?.incomingVideoAbsentSinceMs,
 			now,
 		),
 		...(onAirLeg !== undefined ? { onAirLeg } : {}),
 	};
+	const hasOutput = (live.framesEmitted ?? 0) > 0;
+	if (pending !== undefined) {
+		pending.liveness = next;
+		pending.hasOutput ||= hasOutput;
+		return;
+	}
+	cachedLiveness = next;
+	if (startup !== undefined) startup.hasOutput ||= hasOutput;
 }
 
 /** Test seam: fold a raw `status` frame as if the socket delivered it. */
@@ -422,7 +443,6 @@ export function startActivePassthroughBridge(
 		let buffer = "";
 		let nextId = 1;
 		const onLine = (line: string): void => {
-			if (frameStartup?.dispatching) return;
 			let msg: unknown;
 			try {
 				msg = JSON.parse(line);
@@ -431,10 +451,23 @@ export function startActivePassthroughBridge(
 			}
 			const params = (msg as { params?: unknown } | null)?.params;
 			const attemptId = (params as { attempt_id?: unknown } | null)?.attempt_id;
+			const expectedAttempt = frameStartup?.attemptId;
+			const pending = frameStartup?.pending;
+			if (pending !== undefined) {
+				if (expectedAttempt === undefined || attemptId !== expectedAttempt)
+					return;
+				if (readStreamingFalse(msg)) {
+					pending.liveness = undefined;
+					pending.hasOutput = false;
+				} else {
+					ingestLiveness(msg);
+				}
+				return;
+			}
 			if (
-				frameStartup?.attemptId !== undefined &&
+				expectedAttempt !== undefined &&
 				typeof attemptId === "string" &&
-				attemptId !== frameStartup.attemptId
+				attemptId !== expectedAttempt
 			)
 				return;
 			// A genuine session boundary, authored by the engine itself: the stream

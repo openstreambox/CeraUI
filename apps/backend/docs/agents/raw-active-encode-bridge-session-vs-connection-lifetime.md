@@ -28,7 +28,7 @@ The caches are cleared at session boundaries and process teardown:
 | Seam | Why it is a boundary |
 |------|----------------------|
 | `readStreamingFalse(msg)` in `onLine` | an engine-AUTHORED status event saying the session ended — ground truth, clears immediately |
-| `startStream()` and the engine Start RPC | preflight retires the previous session's counter. Dispatch opens the frame observation window and suspends the old subscription's samples. |
+| `startStream()` and the engine Start RPC | preflight retires the previous session's counter. Dispatch opens the frame observation window and holds only status tagged with its attempt ID. |
 | `stopActivePassthroughBridge()` | process teardown — nothing left to describe |
 
 A dropped socket is NOT one of them. The retained reading ages out on its own:
@@ -41,9 +41,12 @@ carries one, so a retained value can never outlive a stopped session on the wire
 
 Once the launch settles, the raw bridge subscribes on a fresh socket. Its
 subscription can observe new status without draining queued messages from
-the previous launch. On scoped Starts, a status tagged with a different
-attempt is ignored. A spontaneous reconnect during a live session keeps the
-last reading and its original freshness time.
+the previous launch. Matching pending frame evidence carries across this
+handoff with its receipt time if the scoped Start succeeds and still owns the
+session. Pending evidence is discarded on a failed or superseded Start.
+On scoped Starts, a status tagged with a different attempt is ignored.
+A spontaneous reconnect during a live session keeps the last reading and
+its original freshness time.
 
 A schema older than 0.7.0 predates the counter and keeps the process
 fallback. On a Start with counter support or an unrecognized schema, frame

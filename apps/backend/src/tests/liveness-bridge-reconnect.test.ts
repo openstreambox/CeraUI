@@ -66,6 +66,7 @@ import {
 import type { Pipeline } from "../modules/streaming/pipelines.ts";
 import { setPreviewEncodeReplayTransport } from "../modules/streaming/preview-encode-replay.ts";
 import { acceptStartAudio } from "../modules/streaming/start-audio.ts";
+import { withStreamLaunchOwnership } from "../modules/streaming/stream-launch-ownership.ts";
 import { updateStatus } from "../modules/streaming/streaming.ts";
 import type { StreamingProcess } from "../modules/streaming/streamloop/process-runner.ts";
 import {
@@ -585,6 +586,7 @@ async function dispatchFrameTestStart({
 		}),
 		subscribeEvents: async () => ({ close: () => {} }),
 		prepareStart: async () => ({ attempt_id: FRAME_TEST_ATTEMPT }),
+		cancelStart: async () => {},
 		rawRequest: async () => start(),
 		start,
 		close: async () => {},
@@ -637,6 +639,92 @@ async function dispatchFrameTestStart({
 }
 
 describe("stream frame health at Start", () => {
+	test("scoped Start retains fresh matching output reported before a slow reply", async () => {
+		const bridge = await startBridgeWithFakeSocket();
+		let elapsed = 100;
+		let wallTime = Date.now();
+		const advance = (ms: number) => {
+			elapsed += ms;
+			wallTime += ms;
+		};
+		const monotonic = spyOn(performance, "now").mockImplementation(
+			() => elapsed,
+		);
+		const wall = spyOn(Date, "now").mockImplementation(() => wallTime);
+		setHealthClockForTest(() => wallTime);
+		try {
+			await dispatchFrameTestStart({
+				schemaVersion: "0.26.0",
+				scoped: true,
+				onStart: () => {
+					advance(5_500);
+					bridge.deliver(
+						statusFrame(
+							{ frames_emitted: 8, pipeline_playing: true },
+							true,
+							FRAME_TEST_ATTEMPT,
+						),
+					);
+					expect(getActiveEncodeLiveness()).toBeUndefined();
+					advance(500);
+					bridge.deliver(statusFrame(undefined, false));
+					bridge.deliver(
+						statusFrame(
+							{ frames_emitted: 90, pipeline_playing: true },
+							true,
+							"50cc1000-7013-42ca-8994-6808596684eb",
+						),
+					);
+				},
+			});
+			expect(broadcastHealthIfChanged()).toMatchObject({
+				state: "healthy",
+				frames: { advancing: true, count: 8 },
+			});
+			advance(FRAMES_FRESHNESS_MS - 500 + 1);
+			expect(broadcastHealthIfChanged()).toMatchObject({
+				state: "degraded",
+				frames: { advancing: false, count: 8 },
+			});
+		} finally {
+			wall.mockRestore();
+			monotonic.mockRestore();
+		}
+	});
+
+	test("a scoped Start that loses ownership discards its pending output", async () => {
+		const bridge = await startBridgeWithFakeSocket();
+		let cancelled = false;
+		const starting = withStreamLaunchOwnership(
+			{
+				attemptId: "frame-test",
+				generation: 1,
+				origin: "ui",
+				cancelled: () => cancelled,
+			},
+			async () => {
+				await dispatchFrameTestStart({
+					schemaVersion: "0.26.0",
+					scoped: true,
+					onStart: () => {
+						bridge.deliver(
+							statusFrame(
+								{ frames_emitted: 8, pipeline_playing: true },
+								true,
+								FRAME_TEST_ATTEMPT,
+							),
+						);
+						cancelled = true;
+					},
+				});
+			},
+		);
+		await expect(starting).rejects.toMatchObject({
+			failure: { code: "cancelled_launch" },
+		});
+		expect(getActiveEncodeLiveness()).toBeUndefined();
+	});
+
 	test("publishes the new session when both healthy verdicts fall on adjacent ticks", async () => {
 		const bridge = await startBridgeWithFakeSocket();
 		const frames: string[] = [];
