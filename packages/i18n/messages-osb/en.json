@@ -291,6 +291,8 @@
 	"network.modem.carrierConfig.switched": "Connected with carrier configuration {name}.",
 	"network.modem.carrierConfig.switchedBack": "ModemManager switched it back to {name} (it picks by SIM)",
 	"network.modem.carrierConfig.switching": "Switching carrier configuration and waiting for the modem to reconnect…",
+	"network.modem.carrierConfig.identityUnavailable": "A unique modem identity could not be verified. Switching is unavailable.",
+	"network.modem.carrierConfig.optionsTimedOut": "The device didn’t answer in time when reading carrier configurations.",
 	"network.modem.carrierConfig.unavailable": "The previous carrier configuration could not be read. Switching is unavailable.",
 	"network.modem.carrierConfig.warning": "The modem restarts. This link drops for about a minute and may not come back on this network. The previous configuration is restored if it does not register.",
 	"network.modem.detail.carrierConfigRevision": "revision {revision}",

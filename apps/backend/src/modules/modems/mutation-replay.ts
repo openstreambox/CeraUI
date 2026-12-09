@@ -82,6 +82,7 @@ import { replayDeviceAbsenceProven } from "./router-subnet-recovery-device.ts";
 // the first caller to discover a kind has no way back — that would report an
 // `unavailable` rollback for a mutation that is perfectly restorable.
 import "./band-rollback.ts";
+import "./carrier-config.ts";
 import "./usb-mode-rollback.ts";
 
 export interface ReplaySummary {

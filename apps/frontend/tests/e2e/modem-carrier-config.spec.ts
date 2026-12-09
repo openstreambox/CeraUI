@@ -47,6 +47,14 @@ test.describe("carrier configuration in modem details", { tag: ["@visual", "@des
 				await page.screenshot({ path: evidencePath(`carrier-config-${mode}-${width}-read-only.png`), animations: "disabled" });
 				const dialog = page.getByRole("dialog").first();
 				await dialog.getByTestId("modem-advanced-toggle").click();
+				await armFake(page, "modems.getCarrierConfigOptions", { status: "identity_unavailable" });
+				await dialog.getByTestId("modem-advanced-toggle").click();
+				const identityNotice = details.getByRole("status");
+				await expect(identityNotice).toHaveText("A unique modem identity could not be verified. Switching is unavailable.");
+				await expect(details.getByRole("combobox")).toHaveCount(0);
+				await identityNotice.scrollIntoViewIfNeeded();
+				await page.screenshot({ path: evidencePath(`carrier-config-${mode}-${width}-identity.png`), animations: "disabled" });
+				await dialog.getByTestId("modem-advanced-toggle").click();
 				await armFake(page, "modems.getCarrierConfigOptions", {
 					status: "available",
 					activeId: "previous",

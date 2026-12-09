@@ -187,6 +187,18 @@ at an RPC boundary, where a throw becomes an opaque failure nobody can act on.
 `mutation-identity.ts` is the one resolver (mmcli index / MM object path / ifname
 → `ID_PATH` → `deriveModemStableKey`).
 
+Carrier configuration changes require a unique USB unit bound to that key. The
+inverse records the unit and the pre-write USB generation. A path renumber
+can retain the key, but a real port move leaves recovery on the held key.
+An executing inverse waits out the pre-reset incarnation before trusting a
+readback. A failed restore dispatch waits for a new incarnation before retrying.
+Switch confirmation requires the expected configuration and registration after
+the final reset. The lease then releases so APN preparation and bearer activation
+can run. The separate private carrier-choice store records a Dell manual choice
+by slot and unit. A later boot can show that ModemManager remapped the choice.
+The notice is read-only and the inverse replay clears records for a switch it
+undoes.
+
 ### The durable journal
 
 `modules/modems/mutation-journal.ts`, at the PINNED location

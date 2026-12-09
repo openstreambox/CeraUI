@@ -5,7 +5,8 @@ export type CarrierConfigReading = { name: string; revision?: string };
 export interface CarrierConfigObservation {
 	readonly config?: CarrierConfigReading;
 	readonly reset: boolean;
-	readonly connected: boolean;
+	readonly registered: boolean;
+	readonly generation: string;
 	readonly journal?: string;
 	readonly modemIndex?: string;
 }
@@ -54,24 +55,40 @@ export async function watchCarrierConfig({
 	observe: () => Promise<CarrierConfigObservation | undefined>;
 	cancelled?: () => boolean;
 }): Promise<
-	{ status: "revert" } | { status: "switched" | "switched_back"; name: string }
+	| { status: "revert"; mappingGeneration?: string }
+	| { status: "switched" | "switched_back"; name: string }
 > {
+	let mapping: { name: string; generation: string } | undefined;
 	while (!cancelled() && now() < deadline) {
 		const reading = await observe();
 		if (cancelled() || now() >= deadline) break;
 		if (reading?.reset) {
 			if (family === "dell" && active) {
 				const mapped = mappedConfig(reading, active.name);
-				if (mapped) return { status: "switched_back", name: mapped };
+				if (mapped && mapped !== mapping?.name)
+					mapping = { name: mapped, generation: reading.generation };
 			}
-			if (reading.connected && reading.config) {
-				if (active === undefined || sameCarrierConfig(active, reading.config))
+			if (reading.registered && reading.config) {
+				if (mapping) {
+					if (
+						reading.generation !== mapping.generation &&
+						reading.config.name === mapping.name
+					)
+						return { status: "switched_back", name: mapping.name };
+				} else if (
+					active === undefined ||
+					sameCarrierConfig(active, reading.config)
+				) {
 					return { status: "switched", name: reading.config.name };
-				if (family === "dell" && reading.config.name !== active.name)
+				} else if (family === "dell" && reading.config.name !== active.name) {
 					return { status: "switched_back", name: reading.config.name };
+				}
 			}
 		}
 		await wait(Math.max(0, Math.min(2000, deadline - now())));
 	}
-	return { status: "revert" };
+	return {
+		status: "revert",
+		...(mapping ? { mappingGeneration: mapping.generation } : {}),
+	};
 }

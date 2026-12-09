@@ -1,20 +1,22 @@
-import { randomUUID } from "node:crypto";
-import { realpath } from "node:fs/promises";
-import { createUsbEnumerator } from "@ceralive/modem-control";
+import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type {
 	CarrierConfigOptionsInput,
 	CarrierConfigOptionsOutput,
 	CarrierConfigStatusOutput,
 	SetCarrierConfigInput,
 } from "@ceraui/rpc/schemas";
-import { deriveModemStableKey } from "@ceraui/rpc/schemas";
 import { z } from "zod";
+import {
+	readPrivateJson,
+	writePrivateJson,
+} from "../../helpers/private-json-state.ts";
 import { isStreamSessionUnconfirmed } from "../streaming/stream-liveness.ts";
 import { getIsStreaming } from "../streaming/streaming.ts";
 import {
-	type CarrierConfigAnchor,
 	type CarrierConfigDevice,
 	findCarrierConfigDevice,
+	qualifyCarrierConfigDevice,
 	readCarrierAutoSel,
 	readCarrierConfigCatalog,
 	readCarrierConfigDevice,
@@ -32,6 +34,8 @@ import {
 	watchCarrierConfig,
 } from "./carrier-config-watch.ts";
 import { modemStableKeyForMmTarget } from "./mutation-identity.ts";
+import { readMutationEntry } from "./mutation-journal.ts";
+import { withHeldJournalKey } from "./mutation-journal-retirement.ts";
 import { withJournaledModemMutation } from "./mutation-lease.ts";
 import { registerModemConfigInverse } from "./mutation-rollback.ts";
 
@@ -43,10 +47,9 @@ const previousConfig = z.object({
 	anchor: z.object({
 		family: z.enum(["dell", "rm520"]),
 		device: z.string().startsWith("/sys/devices/"),
-		serial: z
-			.string()
-			.regex(/^[0-9a-f]{64}$/)
-			.optional(),
+		generation: z.string().min(1),
+		unitLinkId: z.string().min(1),
+		serial: z.string().regex(/^[0-9a-f]{64}$/),
 	}),
 	config: z.object({
 		id: z.string().min(1).max(192),
@@ -56,20 +59,32 @@ const previousConfig = z.object({
 	autoSel: z.boolean().optional(),
 });
 type PreviousConfig = z.infer<typeof previousConfig>;
+const manualChoice = z.object({
+	attemptId: z.string().uuid(),
+	anchor: previousConfig.shape.anchor,
+	config: previousConfig.shape.config,
+});
 
-async function targetFor(input: CarrierConfigOptionsInput) {
+function choiceLocation(key: string) {
+	return {
+		dir:
+			process.env.CERALIVE_CARRIER_CONFIG_CHOICES_DIR ??
+			"/data/ceralive/carrier-config-choices",
+		id: createHash("sha256").update(key).digest("hex"),
+	};
+}
+
+async function targetFor(
+	input: CarrierConfigOptionsInput,
+): Promise<CarrierConfigDevice | undefined> {
 	if (modemStableKeyForMmTarget(input.device) !== input.stableKey)
 		return undefined;
 	const target = await readCarrierConfigDevice(Number(input.device));
 	if (!target) return undefined;
-	const devices = await createUsbEnumerator().enumerate();
-	const physical = devices.find(
-		({ physicalUid }) => deriveModemStableKey(physicalUid) === input.stableKey,
+	const qualified = await qualifyCarrierConfigDevice(target).catch(
+		() => undefined,
 	);
-	const path =
-		physical?.sysfsPath &&
-		(await realpath(physical.sysfsPath).catch(() => undefined));
-	return path === target.device ? target : undefined;
+	return qualified?.stableKey === input.stableKey ? qualified : undefined;
 }
 
 export async function getCarrierConfigOptions(
@@ -77,6 +92,8 @@ export async function getCarrierConfigOptions(
 ): Promise<CarrierConfigOptionsOutput> {
 	const target = await targetFor(input);
 	if (!target) return { status: "unsupported" };
+	if (!target.serial || !target.unitLinkId)
+		return { status: "identity_unavailable" };
 	const catalog = await readCarrierConfigCatalog(target).catch(() => undefined);
 	if (!catalog) return { status: "unavailable" };
 	return {
@@ -100,31 +117,67 @@ const deviceOperations = {
 
 type DeviceOperations = typeof deviceOperations;
 
-function changedIncarnation(
-	before: CarrierConfigDevice,
-	after: CarrierConfigDevice,
-): boolean {
-	return before.generation !== after.generation || before.index !== after.index;
+async function findAtHeldKey(
+	key: string,
+	anchor: PreviousConfig["anchor"],
+	deps: DeviceOperations,
+) {
+	const device = await deps.find(anchor).catch(() => undefined);
+	return device?.stableKey === key &&
+		device.serial === anchor.serial &&
+		device.unitLinkId === anchor.unitLinkId
+		? device
+		: undefined;
 }
 
 async function waitForDevice(
-	anchor: CarrierConfigAnchor,
+	key: string,
+	anchor: PreviousConfig["anchor"],
 	deadline: number,
 	deps: DeviceOperations,
 	valid: (device: CarrierConfigDevice) => boolean | Promise<boolean> = () =>
 		true,
 ) {
 	while (deps.now() < deadline) {
-		const device = await deps.find(anchor).catch(() => undefined);
+		const device = await findAtHeldKey(key, anchor, deps);
 		if (device && (await valid(device)) && deps.now() < deadline) return device;
 		await deps.wait(Math.max(0, Math.min(2000, deadline - deps.now())));
 	}
 	return undefined;
 }
 
-export async function restoreCarrierConfig(
+async function readCarrierState(
+	device: CarrierConfigDevice,
+	deps: DeviceOperations,
+) {
+	if (device.family !== "rm520")
+		return { config: device.config, autoSel: undefined };
+	if (device.config?.revision && /^[0-9A-F]{8}$/.test(device.config.revision))
+		return {
+			config: device.config,
+			autoSel: await deps.autoSel(device).catch(() => undefined),
+		};
+	const catalog = await deps.catalog(device).catch(() => undefined);
+	return { config: catalog?.active, autoSel: catalog?.autoSel };
+}
+
+function verifiesPrior(
 	prior: PreviousConfig,
-	deps: DeviceOperations = deviceOperations,
+	config: CarrierConfigObservation["config"],
+	autoSel: boolean | undefined,
+) {
+	return (
+		config !== undefined &&
+		sameCarrierConfig(prior.config, config) &&
+		(prior.autoSel === undefined || autoSel === prior.autoSel)
+	);
+}
+
+async function restoreCarrierConfig(
+	key: string,
+	prior: PreviousConfig,
+	deps: DeviceOperations,
+	retiredGenerations: readonly string[] = [],
 ): Promise<boolean> {
 	if (
 		prior.anchor.family === "rm520" &&
@@ -133,48 +186,96 @@ export async function restoreCarrierConfig(
 		return false;
 	if (prior.anchor.family === "dell" && !pdcId.test(prior.config.id))
 		return false;
-	const device = await waitForDevice(prior.anchor, deps.now() + WATCH_MS, deps);
-	if (!device) return false;
-	let deadline = deps.now() + WATCH_MS;
-	const submitted = await deps
-		.write(device, prior.config, prior.autoSel ?? false, () => {
-			deadline = deps.now() + WATCH_MS;
-		})
-		.catch(() => false);
-	if (!submitted) return false;
-	const restored = await waitForDevice(
+	const dispatchDeadline = deps.now() + WATCH_MS;
+	const attempted = new Set(retiredGenerations);
+	while (deps.now() < dispatchDeadline) {
+		const device = await waitForDevice(
+			key,
+			prior.anchor,
+			dispatchDeadline,
+			deps,
+			(candidate) => !attempted.has(candidate.generation),
+		);
+		if (!device) return false;
+		attempted.add(device.generation);
+		let verifyDeadline = deps.now() + WATCH_MS;
+		let dispatchedReset = false;
+		const submitted = await deps
+			.write(device, prior.config, prior.autoSel ?? false, () => {
+				dispatchedReset = true;
+				verifyDeadline = deps.now() + WATCH_MS;
+			})
+			.catch(() => false);
+		if (!submitted) {
+			// The port can vanish after dispatch started. Observe its next
+			// incarnation before deciding whether another restore is necessary.
+			if (dispatchedReset) {
+				const returned = await waitForDevice(
+					key,
+					prior.anchor,
+					dispatchDeadline,
+					deps,
+					(candidate) => !attempted.has(candidate.generation),
+				);
+				if (!returned) return false;
+				const state = await readCarrierState(returned, deps);
+				if (verifiesPrior(prior, state.config, state.autoSel)) return true;
+			}
+			continue;
+		}
+		const restored = await waitForDevice(
+			key,
+			prior.anchor,
+			verifyDeadline,
+			deps,
+			async (candidate) => {
+				if (candidate.generation === device.generation) return false;
+				const state = await readCarrierState(candidate, deps);
+				return verifiesPrior(prior, state.config, state.autoSel);
+			},
+		);
+		return restored !== undefined;
+	}
+	return false;
+}
+
+export async function replayCarrierConfig(
+	key: string,
+	state: Readonly<Record<string, unknown>>,
+	deps: DeviceOperations = deviceOperations,
+): Promise<"restored" | "failed"> {
+	const parsed = previousConfig.safeParse(state);
+	if (!parsed.success) return "failed";
+	const prior = parsed.data;
+	// An executing entry may precede the USB drop. The outgoing MM object can
+	// still report the old config while an activation already committed in firmware.
+	const returned = await waitForDevice(
+		key,
 		prior.anchor,
-		deadline,
+		deps.now() + WATCH_MS,
 		deps,
-		async (candidate) =>
-			changedIncarnation(device, candidate) &&
-			candidate.config !== undefined &&
-			sameCarrierConfig(prior.config, candidate.config) &&
-			(prior.autoSel === undefined ||
-				(await deps.autoSel(candidate).catch(() => undefined)) ===
-					prior.autoSel),
+		(device) => device.generation !== prior.anchor.generation,
 	);
-	return restored !== undefined;
+	const device = returned ?? (await findAtHeldKey(key, prior.anchor, deps));
+	if (!device) return "failed";
+	// This read talks to the modem. MM may still be catching up with sysfs.
+	const live = await deps.catalog(device).catch(() => undefined);
+	if (verifiesPrior(prior, live?.active, live?.autoSel)) return "restored";
+	return (await restoreCarrierConfig(key, prior, deps)) ? "restored" : "failed";
 }
 
 registerModemConfigInverse(FORMAT, {
-	async rollback(_key, state) {
-		const parsed = previousConfig.safeParse(state);
-		if (!parsed.success) return "failed";
-		const device = await waitForDevice(
-			parsed.data.anchor,
-			performance.now() + WATCH_MS,
-			deviceOperations,
-		);
-		if (
-			device?.config &&
-			sameCarrierConfig(parsed.data.config, device.config) &&
-			(parsed.data.autoSel === undefined ||
-				(await readCarrierAutoSel(device)) === parsed.data.autoSel)
-		)
-			return "restored";
-		return (await restoreCarrierConfig(parsed.data)) ? "restored" : "failed";
-	},
+	rollback: (key, state) =>
+		withHeldJournalKey(key, async () => {
+			const entry = await readMutationEntry(key);
+			if (!entry || entry.state === "armed") return "restored";
+			if (!isDeepStrictEqual(entry.preState, state)) return "failed";
+			const { dir, id } = choiceLocation(key);
+			const record = manualChoice.safeParse(await readPrivateJson({ dir }, id));
+			if (record.success && record.data.attemptId === entry?.attemptId)
+				await writePrivateJson({ dir }, id, undefined);
+			return replayCarrierConfig(key, state);
+		}),
 });
 
 type PendingOperation = {
@@ -184,15 +285,48 @@ type PendingOperation = {
 };
 const operations = new Map<string, PendingOperation>();
 
-export function getCarrierConfigStatus(
-	stableKey: string,
-): CarrierConfigStatusOutput {
+function recentCarrierConfigStatus(stableKey: string) {
 	const operation = operations.get(stableKey);
 	return operation &&
 		(operation.finishedAt === undefined ||
 			Date.now() - operation.finishedAt < RESULT_LIFETIME_MS)
 		? operation.status
-		: { status: "idle" };
+		: undefined;
+}
+
+export async function getCarrierConfigStatus(
+	stableKey: string,
+	deps: DeviceOperations = deviceOperations,
+): Promise<CarrierConfigStatusOutput> {
+	const recent = recentCarrierConfigStatus(stableKey);
+	if (recent) return recent;
+	const { dir, id } = choiceLocation(stableKey);
+	const record = manualChoice.safeParse(
+		await readPrivateJson({ dir }, id).catch(() => undefined),
+	);
+	if (record.success && record.data.anchor.family === "dell") {
+		const entry = await readMutationEntry(stableKey).catch(() => null);
+		if (
+			entry === null ||
+			(entry?.attemptId === record.data.attemptId &&
+				entry.state !== "completed")
+		)
+			return recentCarrierConfigStatus(stableKey) ?? { status: "idle" };
+		const device = await findAtHeldKey(stableKey, record.data.anchor, deps);
+		if (
+			device?.registered &&
+			device.generation !== record.data.anchor.generation &&
+			device.config &&
+			device.config.name !== record.data.config.name
+		)
+			return (
+				recentCarrierConfigStatus(stableKey) ?? {
+					status: "switched_back",
+					name: device.config.name,
+				}
+			);
+	}
+	return recentCarrierConfigStatus(stableKey) ?? { status: "idle" };
 }
 
 export function cancelCarrierConfig(
@@ -205,7 +339,7 @@ export function cancelCarrierConfig(
 		operation.status.operationId === operationId
 	)
 		operation.cancelled = true;
-	return getCarrierConfigStatus(stableKey);
+	return recentCarrierConfigStatus(stableKey) ?? { status: "idle" };
 }
 
 type Refusal = Extract<
@@ -263,6 +397,12 @@ export async function switchCarrierConfig(
 			device = await deps.target(input);
 			if (!device || (automatic && device.family === "dell"))
 				return { value: refused("unsupported") };
+			if (
+				device.stableKey !== input.stableKey ||
+				!device.serial ||
+				!device.unitLinkId
+			)
+				return { value: refused("identity_unresolved") };
 			const catalog = await deps.catalog(device).catch(() => undefined);
 			if (!catalog) return { value: refused("previous_unreadable") };
 			const choice = input.choice;
@@ -280,7 +420,9 @@ export async function switchCarrierConfig(
 				anchor: {
 					family: device.family,
 					device: device.device,
-					...(device.serial ? { serial: device.serial } : {}),
+					generation: device.generation,
+					serial: device.serial,
+					unitLinkId: device.unitLinkId,
 				},
 				config: catalog.active,
 				...(catalog.autoSel === undefined ? {} : { autoSel: catalog.autoSel }),
@@ -297,11 +439,16 @@ export async function switchCarrierConfig(
 			const current = await deps.target(input);
 			if (
 				current?.device !== source.device ||
-				current.generation !== source.generation
+				current.generation !== source.generation ||
+				current.serial !== saved.anchor.serial ||
+				current.unitLinkId !== saved.anchor.unitLinkId ||
+				current.stableKey !== input.stableKey
 			)
 				return { confirmed: true, value: refused("identity_unresolved") };
 			await mutation.markExecuting();
 			return runCarrierConfigSwitch(
+				input.stableKey,
+				mutation.entry.attemptId,
 				source,
 				saved,
 				next,
@@ -315,6 +462,8 @@ export async function switchCarrierConfig(
 }
 
 async function runCarrierConfigSwitch(
+	key: string,
+	attemptId: string,
 	source: CarrierConfigDevice,
 	prior: PreviousConfig,
 	next: CarrierConfig | undefined,
@@ -324,29 +473,37 @@ async function runCarrierConfigSwitch(
 ): Promise<{ confirmed: boolean; value: CarrierConfigStatusOutput }> {
 	let deadline = deps.now() + WATCH_MS;
 	let since = Date.now();
+	const retiredGenerations: string[] = [];
 	const submitted = await deps
 		.write(source, next, automatic, () => {
+			retiredGenerations.push(source.generation);
 			deadline = deps.now() + WATCH_MS;
 			since = Date.now();
 		})
 		.catch(() => false);
 	if (submitted) {
+		let observedGeneration = source.generation;
 		const observe = async (): Promise<CarrierConfigObservation | undefined> => {
-			const target = await deps.find(prior.anchor).catch(() => undefined);
+			const target = await findAtHeldKey(key, prior.anchor, deps);
 			if (!target) return undefined;
-			const reset = changedIncarnation(source, target);
-			const connected =
-				target.connected &&
-				(source.family === "dell" ||
-					(await deps.autoSel(target).catch(() => undefined)) === automatic);
+			observedGeneration = target.generation;
+			const reset = source.generation !== target.generation;
+			const state =
+				reset && target.registered
+					? await readCarrierState(target, deps)
+					: undefined;
+			const registered =
+				target.registered &&
+				(source.family === "dell" || state?.autoSel === automatic);
 			const journal =
 				source.family === "dell" && reset
 					? await deps.readJournal(since)
 					: undefined;
 			return {
 				reset,
-				connected,
-				...(target.config ? { config: target.config } : {}),
+				generation: target.generation,
+				registered,
+				...(state?.config ? { config: state.config } : {}),
 				...(journal ? { journal, modemIndex: String(target.index) } : {}),
 			};
 		};
@@ -360,19 +517,39 @@ async function runCarrierConfigSwitch(
 			cancelled: () => operation.cancelled,
 		});
 		if (result.status !== "revert") {
-			// The mapping warning can precede a second reset. Keep the lease until it settles.
-			if (result.status === "switched_back")
-				await waitForDevice(
-					prior.anchor,
-					deadline,
-					deps,
-					(device) => device.connected && device.config?.name === result.name,
+			if (source.family === "dell" && next) {
+				const { dir, id } = choiceLocation(key);
+				const record = {
+					attemptId,
+					anchor: {
+						...prior.anchor,
+						generation:
+							result.status === "switched"
+								? observedGeneration
+								: source.generation,
+					},
+					config: next,
+				};
+				const recorded = await writePrivateJson({ dir }, id, record).then(
+					() => true,
+					() => false,
 				);
-			return { confirmed: true, value: result };
+				if (recorded) return { confirmed: true, value: result };
+				return { confirmed: false, value: refused("mutation_blocked") };
+			} else {
+				return { confirmed: true, value: result };
+			}
 		}
+		if (result.status === "revert" && result.mappingGeneration)
+			retiredGenerations.push(result.mappingGeneration);
 	}
 	operation.status = { status: "restoring" };
-	const restored = await restoreCarrierConfig(prior, deps).catch(() => false);
+	const restored = await restoreCarrierConfig(
+		key,
+		prior,
+		deps,
+		retiredGenerations,
+	).catch(() => false);
 	return restored
 		? {
 				confirmed: true,

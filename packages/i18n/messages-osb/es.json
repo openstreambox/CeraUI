@@ -291,6 +291,8 @@
 	"network.modem.carrierConfig.switched": "Conectado con la configuración del operador {name}.",
 	"network.modem.carrierConfig.switchedBack": "ModemManager volvió a cambiarla a {name} (elige según la SIM)",
 	"network.modem.carrierConfig.switching": "Cambiando la configuración del operador y esperando que el módem se vuelva a conectar…",
+	"network.modem.carrierConfig.identityUnavailable": "No se pudo verificar una identidad única para el módem. No se puede cambiar de configuración.",
+	"network.modem.carrierConfig.optionsTimedOut": "El dispositivo no respondió a tiempo al leer las configuraciones del operador.",
 	"network.modem.carrierConfig.unavailable": "No se pudo leer la configuración anterior del operador. El cambio no está disponible.",
 	"network.modem.carrierConfig.warning": "El módem se reinicia. Este enlace se interrumpe durante aproximadamente un minuto y puede que no vuelva a conectarse a esta red. Si el módem no se registra, se restaura la configuración anterior.",
 	"network.modem.detail.carrierConfigRevision": "revisión {revision}",

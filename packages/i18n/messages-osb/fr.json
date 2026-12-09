@@ -291,6 +291,8 @@
 	"network.modem.carrierConfig.switched": "Connecté avec la configuration opérateur {name}.",
 	"network.modem.carrierConfig.switchedBack": "ModemManager est revenu à {name} (sélection selon la SIM)",
 	"network.modem.carrierConfig.switching": "Changement de configuration opérateur et attente de la reconnexion du modem…",
+	"network.modem.carrierConfig.identityUnavailable": "Impossible de vérifier l’identité unique du modem. Le changement de configuration est indisponible.",
+	"network.modem.carrierConfig.optionsTimedOut": "L’appareil n’a pas répondu à temps lors de la lecture des configurations opérateur.",
 	"network.modem.carrierConfig.unavailable": "Impossible de lire la configuration opérateur précédente. Le changement est indisponible.",
 	"network.modem.carrierConfig.warning": "Le modem redémarre. Cette liaison est interrompue pendant environ une minute et pourrait ne pas revenir sur ce réseau. Si le modem ne s’enregistre pas, la configuration précédente est rétablie.",
 	"network.modem.detail.carrierConfigRevision": "révision {revision}",
