@@ -14273,6 +14273,11 @@
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
+					"path": "wifi_recovery_scan_assist",
+					"types": ["undefined", "false", "true"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
 					"path": "wifi_roaming",
 					"types": ["undefined"],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
@@ -18827,6 +18832,11 @@
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
+					"path": "wifi_recovery_scan_assist",
+					"types": ["undefined", "false", "true"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
 					"path": "wifi_roaming",
 					"types": ["undefined"],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
@@ -20342,8 +20352,8 @@
 		}
 	],
 	"dependencies": {
-		"apps/backend/src/helpers/config-schemas.ts": "84c9b39445b1be1e6a9e01c7db81b7ac4b6e8c1ab7eb4fba90ba7294f1558622",
-		"apps/backend/src/main.ts": "3c8ca972cc56db44e90700979d31bfe2f92eaeb612de1e3cb31dda6374d563cb",
+		"apps/backend/src/helpers/config-schemas.ts": "ec81d2ffa0e350b971833518637c0583d98a44cbe0554af5ba160986bd3ac46c",
+		"apps/backend/src/main.ts": "a92267d41377136fe7b5c44b3fe4e2cfc09f71496cd77b5e18d0376364448c55",
 		"apps/backend/src/mocks/mock-service.ts": "a63bd3928b5eb26f0532d574ddf45b1930b6608267f659c16f05b389fe4ce7f4",
 		"apps/backend/src/mocks/providers/streaming.ts": "75b66fd2f9522b848218dba5f0338473434c0837c5878bab5d3747c12177c925",
 		"apps/backend/src/mocks/scenario-control.ts": "3eb585b206dc2ed1a2db94313deb3deb0dda251addfc332e9327bcd147c31893",
