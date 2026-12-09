@@ -1,5 +1,5 @@
 import { expect, test } from "./fixtures/index.js";
-import { ensureAuthenticated, evidencePath, navigateTo, setTheme } from "./helpers";
+import { ensureAuthenticated, evidencePath, navigateTo } from "./helpers";
 import { armFake, installWsHarness, openTargetModemDialog, patchModem, targetModemKey } from "./modem-config-surface-fixture";
 
 const operationId = "a86cf094-9f2d-42dc-bc58-8dddb89103a8";
@@ -11,11 +11,13 @@ test.describe("carrier configuration in modem details", { tag: ["@visual", "@des
 			test(`${mode} at ${width}px`, async ({ page, browserName }, info) => {
 				test.skip(browserName !== "chromium" || info.project.name !== "desktop", "Explicit Chromium viewports");
 				await page.setViewportSize({ width, height: width === 390 ? 844 : 960 });
+				await page.emulateMedia({ colorScheme: mode });
+				await page.addInitScript((theme) => {
+					localStorage.setItem("theme", JSON.stringify(theme));
+					localStorage.setItem("mode-watcher-mode", theme);
+				}, mode);
 				await page.addInitScript(installWsHarness);
 				await page.goto("/");
-				await ensureAuthenticated(page);
-				await setTheme(page, mode);
-				await page.reload();
 				await ensureAuthenticated(page);
 				if (mode === "dark") await expect(page.locator("html")).toHaveClass(/\bdark\b/);
 				else await expect(page.locator("html")).not.toHaveClass(/\bdark\b/);
@@ -39,6 +41,7 @@ test.describe("carrier configuration in modem details", { tag: ["@visual", "@des
 				await openTargetModemDialog(page, 0);
 				const details = page.getByTestId("modem-carrier-config");
 				await expect(details).toContainText(currentName);
+				await expect(page.getByTestId("modem-iccid")).toHaveCount(0);
 				await expect(details.getByRole("combobox")).toHaveCount(0);
 				await details.scrollIntoViewIfNeeded();
 				await page.screenshot({ path: evidencePath(`carrier-config-${mode}-${width}-read-only.png`), animations: "disabled" });
