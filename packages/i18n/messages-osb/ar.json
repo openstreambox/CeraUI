@@ -766,5 +766,7 @@
 	"network.view.wifiLooking": "جارٍ البحث عن محوّلات WiFi",
 	"network.view.wifiLookingBody": "ما زال بدء التشغيل جاريًا. سيظهر المحوّل هنا فور العثور عليه.",
 	"network.view.modemsLooking": "جارٍ البحث عن مودمات",
-	"network.view.modemsLookingBody": "ما زال بدء التشغيل جاريًا. سيظهر المودم هنا فور العثور عليه."
+	"network.view.modemsLookingBody": "ما زال بدء التشغيل جاريًا. سيظهر المودم هنا فور العثور عليه.",
+	"systemLogs.events.noPreviousBoot": "لا يوجد إقلاع سابق في السجل.",
+	"systemLogs.events.timeUnverified": "الوقت غير مؤكّد"
 }

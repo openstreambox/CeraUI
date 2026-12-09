@@ -17,8 +17,8 @@ The first matching rule wins:
 | Current boot | current | none |
 | PID 1 names exactly shutdown/reboot/poweroff/final.target in UNIT | clean | shutdown_target |
 | Newest lifecycle record is journald stopped | clean | journal_stopped |
-| Following boot's systemd-journald message contains `uncleanly shut down` or `corrupted` | unclean | next_boot_unclean_journal |
-| Latest logind shutdown decision precedes PID 1 stopping the journal flush unit | clean | shutdown_journal_handoff |
+| Following boot's trusted `systemd-journald.service` message contains `uncleanly shut down` or `corrupted` | unclean | next_boot_unclean_journal |
+| Latest logind shutdown decision precedes PID 1 stopping the journal flush unit | unknown | shutdown_journal_handoff |
 | At least 20 tail records without shutdown evidence | unknown | no_shutdown_markers |
 | Empty tail | unknown | no_entries |
 | Fewer than 20 records without markers | unknown | too_few_entries |
@@ -33,12 +33,15 @@ requires the structured initiation record from `systemd-logind.service` and a
 later PID 1 stop job for `systemd-journal-flush.service` in the same journal
 tail. A cancellation or a newer flush start invalidates the corresponding
 earlier evidence. The handoff describes how far shutdown reached in the journal.
+The outcome remains unknown with handoff evidence alone and the support bundle
+keeps that evidence code.
 A stored `shutdown_requested` adds `shutdown_requested_event` only to
 `no_shutdown_markers`; intent and `service_stopping` never prove completion.
 
 `shutdown-window.ts` reads at most 100 reverse tail records or 50 forward
-journald head records scoped to the exact `_BOOT_ID`. The head filter keeps
-early kernel traffic from filling the recovery window. It uses `scanJournal` or the public
+journald head records scoped to the exact `_BOOT_ID` and trusted `_SYSTEMD_UNIT`.
+The head filter keeps early kernel traffic and syslog tags out of the recovery
+window. It uses `scanJournal` or the public
 mock adapter selected through `shouldUseMocks()`. An incomplete budget or
 unexpected cancellation fails with `READ_FAILED`; reader errors propagate.
 There is no timestamp inference, background process, timer or new spawn policy.

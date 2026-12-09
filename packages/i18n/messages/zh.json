@@ -2906,8 +2906,6 @@
 	"systemLogs.events.showAll": "显示所有事件",
 	"systemLogs.events.loadFailed": "无法读取事件历史。",
 	"systemLogs.events.rawRemoved": "本次启动的原始日志已被删除。",
-	"systemLogs.events.noPreviousBoot": "日志中没有更早的启动记录。",
-	"systemLogs.events.timeUnverified": "时间未经验证",
 	"systemLogs.events.diagnostics": "诊断信息",
 	"systemLogs.events.diagnosticsCode": "事件代码：{code}",
 	"systemLogs.raw.filters": "筛选条件",

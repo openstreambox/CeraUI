@@ -766,5 +766,7 @@
 	"network.view.wifiLooking": "WiFiアダプターを検索中",
 	"network.view.wifiLookingBody": "起動処理が続いています。アダプターが見つかり次第、ここに表示されます。",
 	"network.view.modemsLooking": "モデムを検索中",
-	"network.view.modemsLookingBody": "起動処理が続いています。モデムが見つかり次第、ここに表示されます。"
+	"network.view.modemsLookingBody": "起動処理が続いています。モデムが見つかり次第、ここに表示されます。",
+	"systemLogs.events.noPreviousBoot": "ジャーナルに以前の起動はありません。",
+	"systemLogs.events.timeUnverified": "時刻は未確認"
 }

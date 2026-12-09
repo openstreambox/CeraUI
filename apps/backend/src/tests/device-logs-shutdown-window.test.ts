@@ -48,13 +48,7 @@ test.each([
 				? [["-r"], [`_BOOT_ID=${bootId}`]]
 				: [
 						[],
-						[
-							`_BOOT_ID=${bootId}`,
-							"_SYSTEMD_UNIT=systemd-journald.service",
-							"+",
-							`_BOOT_ID=${bootId}`,
-							"SYSLOG_IDENTIFIER=systemd-journald",
-						],
+						[`_BOOT_ID=${bootId}`, "_SYSTEMD_UNIT=systemd-journald.service"],
 					],
 		]);
 	},

@@ -13,17 +13,11 @@ export async function readShutdownWindow(
 	const bootMatch = `_BOOT_ID=${bootId}`;
 	const result = await scan({
 		options: end === "tail" ? ["-r"] : [],
-		// Kernel startup traffic can fill the raw head before journald runs.
+		// Read the trusted journald unit directly past the kernel startup traffic.
 		matches:
 			end === "tail"
 				? [bootMatch]
-				: [
-						bootMatch,
-						"_SYSTEMD_UNIT=systemd-journald.service",
-						"+",
-						bootMatch,
-						"SYSLOG_IDENTIFIER=systemd-journald",
-					],
+				: [bootMatch, "_SYSTEMD_UNIT=systemd-journald.service"],
 		onRecord(record) {
 			records.push(record);
 			return records.length === limit ? "stop" : "continue";

@@ -20,14 +20,30 @@ const flushStop = record(100, {
 const noise = Array.from({ length: 59 }, (_, n) => record(n));
 const input = { isCurrent: false, nextBootHead: [], storeEvents: [] };
 
-test("an ordered shutdown and persistent journal handoff survive a split /var/log", () => {
+test("a reset after the persistent journal handoff leaves the shutdown outcome unknown", () => {
 	// The native reverse reader supplies this order even across a clock step.
 	expect(
 		classifyBoot({ ...input, tail: [flushStop, ...noise, shutdown] }),
 	).toEqual({
-		shutdown: "clean",
+		shutdown: "unknown",
 		evidence: ["shutdown_journal_handoff"],
 	});
+});
+
+test("an application syslog tag cannot turn a handoff into an unclean shutdown", () => {
+	expect(
+		classifyBoot({
+			...input,
+			tail: [flushStop, ...noise, shutdown],
+			nextBootHead: [
+				record(300, {
+					_SYSTEMD_UNIT: null,
+					SYSLOG_IDENTIFIER: "systemd-journald",
+					MESSAGE: "The application cache is corrupted",
+				}),
+			],
+		}),
+	).toEqual({ shutdown: "unknown", evidence: ["shutdown_journal_handoff"] });
 });
 
 test.each([

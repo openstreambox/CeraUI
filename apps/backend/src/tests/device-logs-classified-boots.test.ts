@@ -68,13 +68,7 @@ test("classified list preserves rows and caches a finished boot with its followi
 		[["-r"], [`_BOOT_ID=${finished.bootId}`]],
 		[
 			[],
-			[
-				`_BOOT_ID=${current.bootId}`,
-				"_SYSTEMD_UNIT=systemd-journald.service",
-				"+",
-				`_BOOT_ID=${current.bootId}`,
-				"SYSLOG_IDENTIFIER=systemd-journald",
-			],
+			[`_BOOT_ID=${current.bootId}`, "_SYSTEMD_UNIT=systemd-journald.service"],
 		],
 	]);
 });

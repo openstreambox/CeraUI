@@ -3186,8 +3186,6 @@
 	"systemLogs.events.showAll": "عرض كل الأحداث",
 	"systemLogs.events.loadFailed": "تعذّرت قراءة سجل الأحداث.",
 	"systemLogs.events.rawRemoved": "أُزيلت السجلات الخام لهذا الإقلاع.",
-	"systemLogs.events.noPreviousBoot": "لا يوجد إقلاع سابق في السجل.",
-	"systemLogs.events.timeUnverified": "الوقت غير مؤكّد",
 	"systemLogs.events.diagnostics": "التشخيص",
 	"systemLogs.events.diagnosticsCode": "رمز الحدث: {code}",
 	"systemLogs.raw.filters": "عوامل التصفية",

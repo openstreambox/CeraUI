@@ -3141,8 +3141,6 @@
 	"systemLogs.events.showAll": "Mostrar todos os eventos",
 	"systemLogs.events.loadFailed": "Não foi possível ler o histórico de eventos.",
 	"systemLogs.events.rawRemoved": "Os logs brutos desta inicialização foram removidos.",
-	"systemLogs.events.noPreviousBoot": "Não há uma inicialização anterior no diário.",
-	"systemLogs.events.timeUnverified": "Hora não verificada",
 	"systemLogs.events.diagnostics": "Diagnóstico",
 	"systemLogs.events.diagnosticsCode": "Código do evento: {code}",
 	"systemLogs.raw.filters": "Filtros",

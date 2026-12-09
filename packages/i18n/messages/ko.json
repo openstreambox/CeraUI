@@ -2906,8 +2906,6 @@
 	"systemLogs.events.showAll": "모든 이벤트 보기",
 	"systemLogs.events.loadFailed": "이벤트 기록을 읽을 수 없습니다.",
 	"systemLogs.events.rawRemoved": "이 부팅의 원본 로그가 삭제되었습니다.",
-	"systemLogs.events.noPreviousBoot": "저널에 이전 부팅 기록이 없습니다.",
-	"systemLogs.events.timeUnverified": "시간 확인 안 됨",
 	"systemLogs.events.diagnostics": "진단 정보",
 	"systemLogs.events.diagnosticsCode": "이벤트 코드: {code}",
 	"systemLogs.raw.filters": "필터",

@@ -3126,8 +3126,6 @@
 	"systemLogs.events.showAll": "Show all events",
 	"systemLogs.events.loadFailed": "Couldn't read the event history.",
 	"systemLogs.events.rawRemoved": "Raw logs for this boot were removed.",
-	"systemLogs.events.noPreviousBoot": "No earlier boot in the journal.",
-	"systemLogs.events.timeUnverified": "Time unverified",
 	"systemLogs.events.diagnostics": "Diagnostics",
 	"systemLogs.events.diagnosticsCode": "Event code: {code}",
 	"systemLogs.raw.filters": "Filters",

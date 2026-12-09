@@ -61,14 +61,14 @@ export function classifyBoot(input: {
 	if (
 		input.nextBootHead.some(
 			(record) =>
-				record.unit === "systemd-journald" &&
+				journalTextBeforeCut(record)?.unit === "systemd-journald.service" &&
 				(record.message.includes("uncleanly shut down") ||
 					record.message.includes("corrupted")),
 		)
 	)
 		return { shutdown: "unclean", evidence: ["next_boot_unclean_journal"] };
 	if (hasShutdownHandoff(input.tail))
-		return { shutdown: "clean", evidence: ["shutdown_journal_handoff"] };
+		return { shutdown: "unknown", evidence: ["shutdown_journal_handoff"] };
 	if (input.tail.length >= 20)
 		return {
 			shutdown: "unknown",
