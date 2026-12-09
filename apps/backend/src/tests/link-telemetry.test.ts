@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 
 import type {
 	SenderCapabilityDocument,
+	SenderStats,
 	TelemetryControlClient,
 } from "@ceraui/srtla-send/control";
 import {
@@ -35,6 +36,10 @@ import {
 	stopLinkTelemetry,
 } from "../modules/streaming/link-telemetry.ts";
 import { buildLinkRows } from "../modules/streaming/link-telemetry-rows.ts";
+import {
+	noteSenderLinkReport,
+	senderLinkReport,
+} from "../modules/streaming/sender-link-report.ts";
 import { addClient, removeClient } from "../rpc/events.ts";
 import type { AppWebSocket } from "../rpc/types.ts";
 
@@ -110,7 +115,9 @@ function fakeControlClient(opts: {
 	methods: Array<string>;
 	capabilitiesNull?: boolean;
 }) {
-	let onEventCb: ((s: Telemetry | null) => void) | null = null;
+	let onEventCb:
+		| ((s: Telemetry | null, activeLinks?: number, stats?: SenderStats) => void)
+		| null = null;
 	let closed = false;
 	let resolveSubscribed!: () => void;
 	const subscribed = new Promise<void>((r) => {
@@ -148,7 +155,8 @@ function fakeControlClient(opts: {
 	};
 	return {
 		client,
-		emit: (s: Telemetry | null) => onEventCb?.(s),
+		emit: (s: Telemetry | null, stats?: SenderStats) =>
+			onEventCb?.(s, stats?.links.length, stats),
 		subscribed,
 		get closed() {
 			return closed;
@@ -865,6 +873,66 @@ describe("control-socket subscription cutover + airtight file-poll fallback", ()
 		expect(isLinkTelemetryActive()).toBe(true);
 		w.emit(snapshot([{ conn_id: "0", nak_count: 9 }]));
 		expect(buildLinkTelemetry()?.links[0]?.nak_count).toBe(9);
+	});
+
+	test("only a subscription push leaves a sender link report, and it does not outlive its source", async () => {
+		const w = captureWatch();
+		const fake = fakeControlClient({ methods: ["subscribe", "unsubscribe"] });
+		setControlClientFactoryForTest(async () => fake.client);
+		setIfaceResolverForTest(() => "usb0");
+		const pushed = {
+			links: [
+				{
+					conn_id: 0,
+					ip: "10.0.0.1",
+					iface: "usb0",
+					connected: true,
+					timed_out: false,
+					stall_gated: false,
+				},
+			],
+		} as unknown as SenderStats;
+		const held = [
+			{
+				iface: "usb0",
+				ip: "10.0.0.1",
+				connected: true,
+				timedOut: false,
+				stallGated: false,
+			},
+		];
+
+		startLinkTelemetry("/tmp/stats.json", ["10.0.0.1"], {
+			watch: w.watch,
+			controlSocket: "/tmp/srtla-send-control-9000.sock",
+		});
+		// The stats file carries no registration state: its tick leaves no report.
+		w.emit(snapshot([{ conn_id: "0" }]));
+		expect(senderLinkReport()).toBeUndefined();
+		await fake.subscribed;
+
+		fake.emit(snapshot([{ conn_id: "0" }]), pushed);
+		expect(senderLinkReport()?.links).toEqual(held);
+
+		// A later tick without link states does not keep the last ones.
+		fake.emit(snapshot([{ conn_id: "0" }]));
+		expect(senderLinkReport()).toBeUndefined();
+		fake.emit(snapshot([{ conn_id: "0" }]), pushed);
+		expect(senderLinkReport()?.links).toEqual(held);
+
+		// The subscription drops and the file poll takes over: nothing is known.
+		fake.emit(null);
+		expect(senderLinkReport()).toBeUndefined();
+		w.emit(snapshot([{ conn_id: "0" }]));
+		expect(senderLinkReport()).toBeUndefined();
+
+		// A stopped stream leaves none either, and neither does the next start.
+		noteSenderLinkReport(pushed);
+		stopLinkTelemetry();
+		expect(senderLinkReport()).toBeUndefined();
+		noteSenderLinkReport(pushed);
+		startLinkTelemetry("/tmp/stats.json", ["10.0.0.1"], { watch: w.watch });
+		expect(senderLinkReport()).toBeUndefined();
 	});
 
 	test("mid-stream subscription disconnect (onEvent null) re-arms the file-poll", async () => {
