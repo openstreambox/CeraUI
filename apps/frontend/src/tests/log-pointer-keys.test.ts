@@ -7,15 +7,15 @@
  * mistake.
  */
 import { describe, expect, it } from "vitest";
+import { readMergedCatalog } from "../../../../packages/i18n/scripts/catalog-overlay.js";
 
-import enCatalog from "../../../../packages/i18n/messages/en.json" with {
-	type: "json",
-};
 import {
 	LOG_POINTER_KEYS,
 	notificationLogKey,
 } from "../lib/device-logs/log-pointer-keys";
 import { CATALOGS } from "./helpers/catalog";
+
+const enCatalog = readMergedCatalog("en");
 
 const POINTER = "Settings → System Logs";
 
