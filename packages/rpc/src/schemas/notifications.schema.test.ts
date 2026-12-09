@@ -138,6 +138,25 @@ describe('replay mark and publisher identity (additive)', () => {
 	test('rejects a publisher that is not a string', () => {
 		expect(notificationSchema.safeParse({ ...standing, publisher: 7 }).success).toBe(false);
 	});
+
+	test('a replay names the process whose complete list it is, also when the list is empty', () => {
+		const parsed = notificationsMessageSchema.parse({
+			replay: true,
+			show: [],
+			publisher: 'process-a',
+		});
+		expect(parsed.publisher).toBe('process-a');
+		expect(parsed.show).toEqual([]);
+	});
+
+	test('rejects a frame publisher that is empty or not a string', () => {
+		expect(
+			notificationsMessageSchema.safeParse({ replay: true, show: [], publisher: '' }).success,
+		).toBe(false);
+		expect(
+			notificationsMessageSchema.safeParse({ replay: true, show: [], publisher: 7 }).success,
+		).toBe(false);
+	});
 });
 
 describe('typed remove message { id, revision }', () => {
