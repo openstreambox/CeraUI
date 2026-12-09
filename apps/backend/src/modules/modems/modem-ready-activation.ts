@@ -1,6 +1,10 @@
 import { logger } from "../../helpers/logger.ts";
 import { getNetworkInterfaces } from "../network/network-interfaces.ts";
 import { nmConnect, nmConnGetFields } from "../network/network-manager.ts";
+import {
+	clearRecoveryLog,
+	noteRecoveryLeaseRefusal,
+} from "./automatic-recovery-log.ts";
 import { automaticActivationReady } from "./cellular-preparation.ts";
 import {
 	readModemNmDeviceProp,
@@ -14,7 +18,12 @@ import {
 	resolveLateModemConfig,
 	settleModemSimSwap,
 } from "./modem-registration.ts";
-import { getModem, getModemIds, setModem } from "./modems-state.ts";
+import {
+	getModem,
+	getModemIds,
+	modemRegistrationToken,
+	setModem,
+} from "./modems-state.ts";
 import { modemStableKeyForId } from "./mutation-identity.ts";
 import {
 	withBackgroundModemLease,
@@ -249,6 +258,11 @@ function isPending(id: ModemId, intent: ActivationIntent): boolean {
 	return intents.get(id) === intent && intent.state === "pending";
 }
 
+function consumeActivation(id: ModemId, intent: ActivationIntent): void {
+	intent.state = "consumed";
+	clearRecoveryLog("first_activation", id);
+}
+
 async function resolveMissingConfig(
 	id: ModemId,
 	intent: ActivationIntent,
@@ -329,7 +343,7 @@ async function readReadiness(
 			);
 		}
 		if (!takeover) {
-			intent.state = "consumed";
+			consumeActivation(id, intent);
 			return "connected";
 		}
 	} else if (code !== "30") return undefined;
@@ -433,12 +447,22 @@ async function redialAutomaticProfile(
 ): Promise<void> {
 	const uuid = getModem(id)?.config?.conn;
 	const key = deps.stableKey(id);
-	if (!uuid || !key || !redialEligible(id, uuid, key)) return;
+	if (!uuid) {
+		clearRecoveryLog("ready_redial", id);
+		return;
+	}
+	if (!key || !redialEligible(id, uuid, key)) return;
+	const registration = modemRegistrationToken(id);
+	const currentSample = () =>
+		registration !== undefined &&
+		modemRegistrationToken(id) === registration &&
+		redialEligible(id, uuid, key);
 	const state: RedialState = redials.get(key) ?? { failures: 0 };
 	redials.set(key, state);
 	const code = await readDeviceState(uuid);
 	const now = deps.now();
 	if (code === "100") {
+		if (currentSample()) clearRecoveryLog("ready_redial", id);
 		delete state.disconnectedSince;
 		state.connectedSince ??= now;
 		if (now - state.connectedSince >= REDIAL_STABLE_MS) state.failures = 0;
@@ -469,7 +493,8 @@ async function redialAutomaticProfile(
 		);
 	};
 	if (!spaced()) return;
-	await deps.backgroundMutate(key, async () => {
+	const outcome = await deps.backgroundMutate(key, async () => {
+		if (currentSample()) clearRecoveryLog("ready_redial", id);
 		if (!redialEligible(id, uuid, key) || !spaced()) return;
 		if ((await readDeviceState(uuid)) !== "30") return;
 		if (!registeredForRedial(await deps.readRegistration(id))) return;
@@ -499,6 +524,8 @@ async function redialAutomaticProfile(
 			nextSpacingS: redialDelay(state.failures) / 1000,
 		});
 	});
+	if (!outcome.ok && currentSample())
+		noteRecoveryLeaseRefusal("ready_redial", id, outcome.refusal);
 }
 
 /**
@@ -596,7 +623,7 @@ async function takeOver(
 	if (preState === undefined) {
 		// Only a modem positively off USB is given up on; otherwise try again.
 		if ((await deps.isUsb(id)) !== false) return;
-		if (isPending(id, intent)) intent.state = "consumed";
+		if (isPending(id, intent)) consumeActivation(id, intent);
 		logger.warn("modem takeover skipped: the modem is not on USB", {
 			module: "modems",
 			id,
@@ -620,7 +647,7 @@ async function takeOver(
 		await mutation.markExecuting();
 		if (!current()) return { confirmed: true, value: undefined };
 		// No await between consumption and dispatch; failure never rearms it.
-		intent.state = "consumed";
+		consumeActivation(id, intent);
 		const stamp = stampDial(key, intent.armedAt);
 		const result = await deps
 			.connect(uuid, 45, undefined, undefined, device)
@@ -740,7 +767,10 @@ export async function runModemReadyActivations(
 				await settleSwapOnce(id, intent);
 			}
 			const uuid = getModem(id)?.config?.conn;
-			if (!uuid) continue;
+			if (!uuid) {
+				if (isPending(id, intent)) clearRecoveryLog("first_activation", id);
+				continue;
+			}
 			const key = deps.stableKey(id);
 			if (!key) continue;
 			const readiness = await readReadiness(id, intent, uuid);
@@ -758,17 +788,18 @@ export async function runModemReadyActivations(
 				await takeOver(id, intent, uuid, key, cooledDown, configured);
 				continue;
 			}
-			await deps.mutate(key, async () => {
+			const outcome = await deps.mutate(key, async () => {
 				const current = (): boolean =>
 					isPending(id, intent) &&
 					deps.stableKey(id) === key &&
 					getModem(id)?.config?.conn === uuid &&
 					cooledDown();
 				if (!current()) return;
+				clearRecoveryLog("first_activation", id);
 				if ((await readReadiness(id, intent, uuid)) !== "ready" || !current())
 					return;
 				// No await between consumption and dispatch; failure never rearms it.
-				intent.state = "consumed";
+				consumeActivation(id, intent);
 				const stamp = stampDial(key, intent.armedAt);
 				const result = await deps.connect(uuid, 45);
 				if (result === true) stamp.connected = true;
@@ -784,6 +815,13 @@ export async function runModemReadyActivations(
 				}
 				logger.info("modem ready activation", { id, stableKey: key, result });
 			});
+			if (
+				!outcome.ok &&
+				isPending(id, intent) &&
+				deps.stableKey(id) === key &&
+				getModem(id)?.config?.conn === uuid
+			)
+				noteRecoveryLeaseRefusal("first_activation", id, outcome.refusal);
 		} catch (error) {
 			if (!(error instanceof Error)) throw error;
 			logger.warn("modem readiness poll did not complete", {
