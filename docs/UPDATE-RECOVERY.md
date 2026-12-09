@@ -2359,11 +2359,27 @@ origin is missing, unreadable or for another attempt; or the device now runs
 from the slot the attempt targeted.
 
 **Records from before this change.** A record settled by an older backend has
-no attempt origin, so it stays unsafe after the update: system updates stay
-paused until support clears it. Power works with fresh evidence as above, and
-SSH works. Package checks and installs never looked at the orchestrator
-phase, so such a box installs this backend from **Check packages only** and
-**Update**.
+no attempt origin, so the automatic and page proofs keep it paused.
+Power works with fresh evidence as above, and SSH works. **Check packages
+only** and **Update** can still service packages.
+
+Root support can POST to `/recover` over
+`/run/ceralive/legacy-os-recovery.sock` with `agentSha256` (the hash of the
+current agent file) and `origin` (schema 1, the failed attempt's UUID, its
+original boot ID, booted slot and target slot). The socket lives in the
+service's root-only runtime directory. The supplied origin must come from
+a trusted record captured at the start of this exact attempt, such as the
+saved baseline of its stage job. The current slot layout alone cannot yield
+that history. If support cannot establish it, the record stays paused.
+
+The backend requires an absent origin file, checks the supplied attempt and
+slot identity through the same proof under CONTROL, and rechecks the arm
+marker, the agent bytes and ownership before applying the existing
+`OS_STAGE_RECOVERY_CONFIRMED` transition. The support action observes the
+writer without trying to retire it. A present origin (including an
+unreadable one), live stream, staged receipt, armed activation or incomplete
+proof keeps the record. The transition retains manual retry policy and
+schedules discovery. The supplied origin is used only for that request.
 
 **Remaining gap.** An attempt intent that the existing intent lifecycle cannot
 settle sets the settlement persistence latch. Check then answers `busy` and
