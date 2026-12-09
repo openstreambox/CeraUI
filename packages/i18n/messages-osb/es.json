@@ -766,5 +766,7 @@
 	"network.view.wifiLooking": "Buscando adaptadores WiFi",
 	"network.view.wifiLookingBody": "El inicio aún no ha terminado. Un adaptador aparecerá aquí en cuanto se encuentre.",
 	"network.view.modemsLooking": "Buscando módems",
-	"network.view.modemsLookingBody": "El inicio aún no ha terminado. Un módem aparecerá aquí en cuanto se encuentre."
+	"network.view.modemsLookingBody": "El inicio aún no ha terminado. Un módem aparecerá aquí en cuanto se encuentre.",
+	"systemLogs.events.noPreviousBoot": "No hay un arranque anterior en el registro.",
+	"systemLogs.events.timeUnverified": "Hora sin verificar"
 }
