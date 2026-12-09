@@ -141,6 +141,8 @@ sweep still runs keeps protection, and nothing learns the engine or admits Start
 until the old sender has exited. A legacy untargeted Stop goes out only after its own socket shows the
 engine does not settle its own Stop; an old engine still receives exactly
 today's request.
+A legacy Stop queued behind Start deadline cleanup keeps its original time
+budget. If the caller receives `stop_timeout`, that Stop can no longer be sent.
 A person's Stop is never parked behind a camera recovery on such an engine: it is
 sent at once and the engine cuts it in; a parked machine Stop shares its answer,
 never a restart. After a lost control socket, local retirement holds a Stop back
