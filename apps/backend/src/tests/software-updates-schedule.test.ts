@@ -6,23 +6,21 @@
  *   Bug 2 — a check skipped while streaming/updating never ran its callback, so
  *           the periodic loop stopped rescheduling and died until backend restart.
  */
-import { afterEach, describe, expect, it, jest } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import { oneHour, oneMinute } from "../helpers/time.ts";
 import {
 	computeNextCheckDelay,
-	periodicCheckForSoftwareUpdates,
 	RETRY_DELAY_SHORT_MS,
 	resetAptReachabilityProbeForTest,
 	resetSoftwareUpdateCheckRunner,
 	resetSoftwareUpdateSizeRunner,
-	SKIP_RETRY_DELAY_MS,
 	type SoftwareUpdateError,
 	setAptReachabilityProbeForTest,
-	setPeriodicUplinkGateForTest,
 	setSoftwareUpdateCheckRunner,
 	setSoftwareUpdateSizeRunner,
 	triggerManualUpdateCheck,
 } from "../modules/system/software-updates.ts";
+import { runBackendTestFixture } from "./helpers/run-test-command.ts";
 
 describe("computeNextCheckDelay() — retry backoff", () => {
 	const err = new Error("apt-get update failed");
@@ -53,44 +51,14 @@ describe("computeNextCheckDelay() — retry backoff", () => {
 });
 
 describe("periodicCheckForSoftwareUpdates() — reschedule after a skip", () => {
-	afterEach(() => {
-		resetSoftwareUpdateCheckRunner();
-		setPeriodicUplinkGateForTest(null);
-		jest.restoreAllMocks();
-		jest.useRealTimers();
-	});
-
-	// The uplink gate settles asynchronously before the runner is asked.
-	const settleGate = async () => {
-		for (let i = 0; i < 5; i++) await Promise.resolve();
-	};
-
 	it("still schedules the next check when the current one is skipped", async () => {
-		// Force the skip path: the runner declines (streaming/updating/apt busy)
-		// and, like the real code, never invokes the reschedule callback.
-		const runner = jest.fn(() => false);
-		setSoftwareUpdateCheckRunner(runner);
-		setPeriodicUplinkGateForTest(async () => true);
-		const [seconds, nanoseconds] = process.hrtime();
-		jest.useFakeTimers();
-		// Fake timers reset hrtime, but the imported scheduler retains its deadline.
-		const clock = jest
-			.spyOn(process, "hrtime")
-			.mockReturnValue([seconds, nanoseconds]);
-		const schedule = jest.spyOn(globalThis, "setTimeout");
-		periodicCheckForSoftwareUpdates();
-		await settleGate();
-		clock.mockReturnValue([seconds + SKIP_RETRY_DELAY_MS / 1000, nanoseconds]);
-		jest.advanceTimersByTime(SKIP_RETRY_DELAY_MS);
-		await settleGate();
-
-		// Pre-fix the skip path scheduled nothing, so the loop was dead until the
-		// next backend restart.
-		expect(schedule).toHaveBeenCalledWith(
-			expect.any(Function),
-			SKIP_RETRY_DELAY_MS,
+		const { code, stderr } = await runBackendTestFixture(
+			new URL(
+				"./fixtures/software-updates-periodic-schedule.ts",
+				import.meta.url,
+			),
 		);
-		expect(runner).toHaveBeenCalledTimes(2);
+		expect(code, stderr).toBe(0);
 	});
 });
 

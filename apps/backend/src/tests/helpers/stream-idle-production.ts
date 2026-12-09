@@ -3,6 +3,10 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getConfig } from "../../modules/config.ts";
 import { setup } from "../../modules/setup.ts";
+import {
+	pinLaunchedCapture,
+	pinnedLaunchedCapture,
+} from "../../modules/streaming/armed-stream-marker.ts";
 import * as runtime from "../../modules/streaming/engine-runtime-state.ts";
 import { clearOtaStreamingMarker } from "../../modules/streaming/ota-streaming-marker.ts";
 import { setPreviewEncodeReplayTransport } from "../../modules/streaming/preview-encode-replay.ts";
@@ -39,6 +43,7 @@ export function idleProductionHarness(
 	).mockImplementation(() => engine.backend.reconcileRuntimeState());
 	const savedIps = setup.ips_file;
 	const savedPreview = getConfig().previewEncode;
+	const savedLaunchedCapture = pinnedLaunchedCapture();
 	setup.ips_file = join(directory, "ips");
 	writeFileSync(setup.ips_file, "192.0.2.1\n");
 	getConfig().previewEncode = undefined;
@@ -146,6 +151,7 @@ export function idleProductionHarness(
 			try {
 				await Promise.all(children.map((child) => child.exited));
 			} finally {
+				pinLaunchedCapture(savedLaunchedCapture);
 				clearOtaStreamingMarker();
 			}
 		},
