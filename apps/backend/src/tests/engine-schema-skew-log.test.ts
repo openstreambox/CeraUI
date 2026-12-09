@@ -1,4 +1,4 @@
-import { beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import {
 	type CerastreamClient,
 	CerastreamConnectionError,
@@ -67,6 +67,7 @@ function readCapabilities(logger: CapabilitiesLogger, schemaVersion: string) {
 beforeEach(() => {
 	clearCapabilitiesCache();
 });
+afterEach(clearCapabilitiesCache);
 
 test("one engine connection logs the schema skew once, with both versions", async () => {
 	const spy = logSpy();
