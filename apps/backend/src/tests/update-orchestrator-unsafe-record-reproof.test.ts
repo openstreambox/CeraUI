@@ -14,11 +14,20 @@ import { join } from "node:path";
 import { call } from "@orpc/server";
 import { logger } from "../helpers/logger.ts";
 import { getConfig, setConfigFilePath } from "../modules/config.ts";
+import { createSeenCidStore } from "../modules/remote-control/command-idempotency.ts";
+import { routeCommand } from "../modules/remote-control/command-router.ts";
 import { buildControlContext } from "../modules/remote-control/control-context.ts";
+import type { Command, Result } from "../modules/remote-control/protocol.ts";
+import { resetSelfFencingState } from "../modules/remote-control/self-fencing.ts";
 import { updateStreamLifecycleState } from "../modules/streaming/stream-lifecycle-status.ts";
 import { updateStatus } from "../modules/streaming/streaming.ts";
+import {
+	requestCompletionReboot,
+	resetCompletionRebootForTest,
+} from "../modules/system/deferred-completion-reboot.ts";
 import { resetDisruptiveActionReservationForTest } from "../modules/system/disruptive-action-reservation.ts";
 import { getDisruptiveActionDecision } from "../modules/system/disruptive-action-runtime.ts";
+import { setDisruptiveRetryClockForTest } from "../modules/system/disruptive-retry.ts";
 import {
 	resetSshServiceRunner,
 	setSshServiceRunner,
@@ -29,6 +38,7 @@ import type { OsAttemptOrigin } from "../modules/system/update-orchestrator/os-a
 import { OsStageError } from "../modules/system/update-orchestrator/os-stage-error.ts";
 import { defaultRaucObservationDeps } from "../modules/system/update-orchestrator/os-stage-observation.ts";
 import {
+	type OsRecordedBoot,
 	type OsStageUnsafeEvidence,
 	osStageUnsafeRecordBlocker,
 	osUnsafeEvidenceConsistent,
@@ -42,7 +52,7 @@ import {
 	checkUpdatesNow,
 	getOrchestratorState,
 	type OrchestratorRuntimeDeps,
-	refreshUnsafeRecordPowerEvidence,
+	readUnsafeRecordPowerEvidence,
 	resetOrchestratorRuntimeForTest,
 	runOrchestratorTick,
 	setOrchestratorRuntimeDepsForTest,
@@ -73,6 +83,7 @@ import {
 	writerObservation,
 } from "./helpers/os-recovery-resume-harness.ts";
 import {
+	BOOT_ID,
 	type Evidence,
 	manifest,
 	NOW,
@@ -92,6 +103,13 @@ const ORIGIN: OsAttemptOrigin = {
 	bootedSlot: "rootfs.0",
 	targetSlot: "rootfs.1",
 };
+
+/** The device's boot log: the attempt's boot on A, then this boot on A. */
+const RECORDED_BOOTS = [
+	{ bootId: ORIGIN.bootId, bootname: "A" },
+	{ bootId: BOOT_ID, bootname: "A" },
+] as const;
+const readRecordedBoots = () => RECORDED_BOOTS;
 
 function slots(
 	other: Partial<RootSlotStatus>,
@@ -195,6 +213,7 @@ function settled(
 		activationArmed: false,
 		intentPresent: false,
 		origin: ORIGIN,
+		recordedBoots: RECORDED_BOOTS,
 		...overrides,
 	};
 }
@@ -275,6 +294,64 @@ describe("osStageUnsafeRecordBlocker", () => {
 			expect(osStageUnsafeRecordBlocker(evidence, record, CANDIDATE)).toBe(
 				blocker as never,
 			);
+	});
+
+	test("needs the origin's boot to be this device's, on the same slot since", () => {
+		const boots = (
+			...entries: [string, string | null][]
+		): readonly OsRecordedBoot[] =>
+			entries.map(([bootId, bootname]) => ({ bootId, bootname }));
+		// The boot running now is the origin's, however its ID is spelled.
+		const now = {
+			...ORIGIN,
+			bootId: BOOT_ID.replaceAll("-", "").toUpperCase(),
+		};
+		expect(
+			osStageUnsafeRecordBlocker(
+				settled(PROVABLE, { origin: now, recordedBoots: [] }),
+				RECORD,
+				CANDIDATE,
+			),
+		).toBeNull();
+		const cases: [readonly OsRecordedBoot[], string | null][] = [
+			// A boot this device never recorded proves nothing.
+			[boots(), "origin-unknown"],
+			[boots([BOOT_ID, "A"]), "origin-unknown"],
+			// A boot from B in between: A only looks untouched.
+			[
+				boots([ORIGIN.bootId, "A"], ["in-between", "B"], [BOOT_ID, "A"]),
+				"booted-slot-changed",
+			],
+			// Boots before the origin's, and ones with no slot, say nothing.
+			[
+				boots(
+					["older", "B"],
+					[ORIGIN.bootId.toUpperCase(), "A"],
+					["no-slot", null],
+					[BOOT_ID, "A"],
+				),
+				null,
+			],
+		];
+		for (const [recordedBoots, blocker] of cases)
+			expect(
+				osStageUnsafeRecordBlocker(
+					settled(PROVABLE, { recordedBoots }),
+					RECORD,
+					CANDIDATE,
+				),
+			).toBe(blocker as never);
+	});
+
+	test("a good other slot needs the candidate's own version", () => {
+		for (const candidate of ["", "fixture", "2026.10"])
+			expect(osStageUnsafeRecordBlocker(settled(), RECORD, candidate)).toBe(
+				"candidate-unknown",
+			);
+		// A bad other slot cannot boot whatever the candidate was.
+		expect(
+			osStageUnsafeRecordBlocker(settled(WRITTEN_BAD), RECORD, ""),
+		).toBeNull();
 	});
 
 	test("an empty candidate version never matches an empty slot version", () => {
@@ -424,6 +501,7 @@ function unsafeNow(
 			evidence,
 			{ stages: 0 },
 			{
+				readRecordedBoots,
 				...osManifestCounter(options.checks ?? { count: 0 }),
 				...options.overrides,
 			},
@@ -616,19 +694,18 @@ describe("power evidence for an unsafe record", () => {
 		expect(await power("reboot")).toEqual(refusedPower);
 	});
 
-	test("an unreadable read withdraws earlier evidence", async () => {
+	test("an unreadable read yields no evidence", async () => {
 		const evidence = quiet(PROVABLE, { origin: null });
 		unsafeNow(evidence, { state: LEGACY_UNSAFE });
-		await refreshUnsafeRecordPowerEvidence();
-		expect(getDisruptiveActionDecision({ powerAction: "reboot" })).toEqual({
-			allowed: true,
-		});
+		const fresh = await readUnsafeRecordPowerEvidence();
+		expect(
+			getDisruptiveActionDecision({
+				powerAction: "reboot",
+				powerEvidence: fresh,
+			}),
+		).toEqual({ allowed: true });
 		evidence.operation = "unreadable";
-		await refreshUnsafeRecordPowerEvidence();
-		expect(getDisruptiveActionDecision({ powerAction: "reboot" })).toEqual({
-			allowed: false,
-			reason: "update_in_progress",
-		});
+		expect(await readUnsafeRecordPowerEvidence()).toBeNull();
 	});
 
 	test("evidence expires after five seconds", async () => {
@@ -637,28 +714,162 @@ describe("power evidence for an unsafe record", () => {
 			state: LEGACY_UNSAFE,
 			overrides: { now: () => now },
 		});
-		await refreshUnsafeRecordPowerEvidence();
+		const powerEvidence = await readUnsafeRecordPowerEvidence();
 		now += 5_000;
-		expect(getDisruptiveActionDecision({ powerAction: "reboot" })).toEqual({
-			allowed: true,
-		});
+		expect(
+			getDisruptiveActionDecision({ powerAction: "reboot", powerEvidence }),
+		).toEqual({ allowed: true });
 		now += 1;
+		expect(
+			getDisruptiveActionDecision({ powerAction: "reboot", powerEvidence }),
+		).toEqual({ allowed: false, reason: "update_in_progress" });
+	});
+
+	test("a read admits only the request that made it", async () => {
+		unsafeNow(quiet(PROVABLE, { origin: null }), { state: LEGACY_UNSAFE });
+		const powerEvidence = await readUnsafeRecordPowerEvidence();
+		expect(powerEvidence).not.toBeNull();
+		// Another press in the same moment did not read and is not admitted.
 		expect(getDisruptiveActionDecision({ powerAction: "reboot" })).toEqual({
 			allowed: false,
 			reason: "update_in_progress",
 		});
+		expect(
+			getDisruptiveActionDecision({ powerAction: "reboot", powerEvidence }),
+		).toEqual({ allowed: true });
+	});
+
+	test("refuses power when the booted slot is not the device mounted as root", async () => {
+		unsafeNow(quiet(PROVABLE, { origin: null, bootedHealthy: false }), {
+			state: LEGACY_UNSAFE,
+		});
+		expect(await readUnsafeRecordPowerEvidence()).toBeNull();
+		expect(await power("reboot")).toEqual(refusedPower);
+	});
+
+	test("a read cannot admit power for an attempt persisted while it ran", async () => {
+		const read = Promise.withResolvers<void>();
+		const answer = Promise.withResolvers<void>();
+		unsafeNow(quiet(PROVABLE, { origin: null }), {
+			state: LEGACY_UNSAFE,
+			overrides: {
+				observeOsWriter: async () => {
+					read.resolve();
+					await answer.promise;
+					return writerObservation(quiet(PROVABLE, { origin: null }));
+				},
+			},
+		});
+		const press = power("reboot");
+		await read.promise;
+		// Another process starts an attempt and persists it during the read.
+		const attempt = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+		saveOrchestratorState({
+			...LEGACY_UNSAFE,
+			phase: "os-staging",
+			failureReason: null,
+			osStageRecovery: {
+				...unsafeRecord(),
+				attemptId: attempt,
+				activeAttemptId: attempt,
+				mode: "automatic",
+				reason: null,
+			},
+		});
+		answer.resolve();
+		expect(await press).toEqual(refusedPower);
+	});
+
+	test("evidence stops admitting once the persisted record changes", async () => {
+		unsafeNow(quiet(PROVABLE, { origin: null }), { state: LEGACY_UNSAFE });
+		const powerEvidence = await readUnsafeRecordPowerEvidence();
+		saveOrchestratorState(unsafeState("dddddddd-dddd-4ddd-8ddd-dddddddddddd"));
+		expect(
+			getDisruptiveActionDecision({ powerAction: "reboot", powerEvidence }),
+		).toEqual({ allowed: false, reason: "update_in_progress" });
 	});
 
 	test("evidence read for one record does not carry to the next", async () => {
 		unsafeNow(quiet(PROVABLE, { origin: null }), { state: LEGACY_UNSAFE });
-		await refreshUnsafeRecordPowerEvidence();
+		const powerEvidence = await readUnsafeRecordPowerEvidence();
 		setOrchestratorStateForTest(
 			unsafeState("dddddddd-dddd-4ddd-8ddd-dddddddddddd"),
 		);
-		expect(getDisruptiveActionDecision({ powerAction: "reboot" })).toEqual({
-			allowed: false,
-			reason: "update_in_progress",
+		expect(
+			getDisruptiveActionDecision({ powerAction: "reboot", powerEvidence }),
+		).toEqual({ allowed: false, reason: "update_in_progress" });
+	});
+
+	test("a deferred completion reboot reads fresh evidence on each retry", async () => {
+		const wakeups: Array<() => Promise<void>> = [];
+		setDisruptiveRetryClockForTest({
+			schedule: (run) => {
+				wakeups.push(run);
+				return () => undefined;
+			},
 		});
+		const calls: string[] = [];
+		try {
+			const evidence = quiet(OTHER_NEXT_BOOT, { origin: null });
+			unsafeNow(evidence, { state: LEGACY_UNSAFE });
+			requestCompletionReboot(() => {
+				calls.push("reboot");
+			});
+			expect(calls).toEqual([]);
+			// The other slot boots next: a retry reads again and still refuses.
+			await wakeups.shift()?.();
+			expect(calls).toEqual([]);
+			evidence.slots = PROVABLE;
+			await wakeups.shift()?.();
+			expect(calls).toEqual(["reboot"]);
+			expect(getOrchestratorState().osStageRecovery?.mode).toBe("unsafe");
+		} finally {
+			resetCompletionRebootForTest();
+			setDisruptiveRetryClockForTest(null);
+			resetDisruptiveActionReservationForTest();
+		}
+	});
+
+	test("a remote reboot reads its own evidence before it is confirmed", async () => {
+		let presses = 0;
+		const remoteReboot = async () => {
+			const submitted: unknown[] = [];
+			const safe = Bun.spawnSync(["true"]);
+			const spawn = spyOn(Bun, "spawnSync").mockImplementation((argv) => {
+				submitted.push(argv);
+				return safe;
+			});
+			const frame: Command = {
+				v: 1,
+				kind: "command",
+				type: "system.reboot",
+				cid: `reproof-reboot-${++presses}`,
+				role: "owner",
+			};
+			const routeDeps = {
+				context: buildControlContext(),
+				seenCids: createSeenCidStore(),
+				sendResult: (_: Result) => true,
+				sendDeliveryAck: () => true,
+			};
+			try {
+				await routeCommand(frame, routeDeps);
+				await routeCommand(
+					{ ...frame, type: "self_fencing.confirm" },
+					routeDeps,
+				);
+				return submitted;
+			} finally {
+				spawn.mockRestore();
+				resetSelfFencingState();
+				resetDisruptiveActionReservationForTest();
+			}
+		};
+		const evidence = quiet(OTHER_NEXT_BOOT, { origin: null });
+		unsafeNow(evidence, { state: LEGACY_UNSAFE });
+		expect(await remoteReboot()).toEqual([]);
+		evidence.slots = PROVABLE;
+		expect(await remoteReboot()).toEqual([["systemctl", "reboot"]]);
 	});
 });
 
@@ -740,7 +951,11 @@ describe("after a restart", () => {
 		setOrchestratorStateFilePathForTest(join(tempDir(), "agent.json"));
 		saveOrchestratorState(persisted);
 		await startUpdateOrchestrator(
-			deps(evidence, { stages: 0 }, osManifestCounter(checks)),
+			deps(
+				evidence,
+				{ stages: 0 },
+				{ readRecordedBoots, ...osManifestCounter(checks) },
+			),
 		);
 	}
 
@@ -836,6 +1051,45 @@ describe("records that must stay unsafe", () => {
 		});
 	});
 
+	test("an origin taken on a boot this device never recorded keeps the record", async () => {
+		unsafeNow(quiet(PROVABLE), {
+			overrides: {
+				readRecordedBoots: () => [{ bootId: BOOT_ID, bootname: "A" }],
+			},
+		});
+		expect(await checkUpdatesNow()).toEqual({
+			started: false,
+			reason: "os_recovery_unproven",
+		});
+		expect(getOrchestratorState().osStageRecovery?.mode).toBe("unsafe");
+	});
+
+	test("a boot from the other slot since the origin keeps the record", async () => {
+		unsafeNow(quiet(PROVABLE), {
+			overrides: {
+				readRecordedBoots: () => [
+					{ bootId: ORIGIN.bootId, bootname: "A" },
+					{ bootId: "in-between", bootname: "B" },
+					{ bootId: BOOT_ID, bootname: "A" },
+				],
+			},
+		});
+		await runOrchestratorTick();
+		expect(getOrchestratorState().osStageRecovery?.mode).toBe("unsafe");
+	});
+
+	test("a candidate key without a version keeps a good other slot's record", async () => {
+		const record = { ...UNSAFE.osStageRecovery, candidateKey: "|fixture" };
+		unsafeNow(quiet(PROVABLE), {
+			state: { ...UNSAFE, osStageRecovery: record },
+		});
+		expect(await checkUpdatesNow()).toEqual({
+			started: false,
+			reason: "os_recovery_unproven",
+		});
+		expect(getOrchestratorState().osStageRecovery?.mode).toBe("unsafe");
+	});
+
 	test("an other slot holding the candidate version keeps the record", async () => {
 		unsafeNow(quiet(slots({ version: CANDIDATE })));
 		expect(await checkUpdatesNow()).toEqual({
@@ -881,16 +1135,23 @@ describe("through the production RAUC observer", () => {
 		readonly operation: "idle" | "installing";
 		readonly bootPrimary: "rootfs.1" | "rootfs.0";
 		readonly state?: OrchestratorState;
+		/** The device mounted as root; the booted slot's by default. */
+		readonly rootDevice?: string;
+		/** RAUC's operation per D-Bus read; `operation` by default. */
+		readonly busctl?: () => Promise<string>;
 	}) {
 		const fixture = rockHelperFixture([]).deps;
 		Object.assign(defaultRaucObservationDeps, fixture, {
+			...(options.rootDevice
+				? { rootDevice: async () => options.rootDevice }
+				: {}),
 			run: async (...args: Parameters<typeof fixture.run>) => {
 				const [argv] = args;
 				if (argv[0] === "busctl")
 					return {
 						exitCode: 0,
 						stderr: "",
-						stdout: `s "${options.operation}"\n`,
+						stdout: `s "${options.busctl ? await options.busctl() : options.operation}"\n`,
 					};
 				const reply = await fixture.run(...args);
 				if (argv[0] === "systemctl") return reply;
@@ -944,6 +1205,7 @@ describe("through the production RAUC observer", () => {
 					bootedSlot: "rootfs.1",
 					targetSlot: "rootfs.0",
 				}),
+				readRecordedBoots: () => [{ bootId: ORIGIN.bootId, bootname: "B" }],
 				readBootId: async () => "boot-B",
 				readHealthyState: async () => ({
 					boot_id: "boot-B",
@@ -986,6 +1248,64 @@ describe("through the production RAUC observer", () => {
 		await runOrchestratorTick();
 		expect(getOrchestratorState().osStageRecovery?.mode).toBe("unsafe");
 		expect(await power("reboot")).toEqual(admittedPower("reboot"));
+	});
+
+	test("refuses power when RAUC's booted slot is not the device mounted as root", async () => {
+		await realRauc({
+			operation: "idle",
+			bootPrimary: "rootfs.1",
+			state: LEGACY_UNSAFE,
+			rootDevice: "179:4",
+		});
+		expect(await power("reboot")).toEqual(refusedPower);
+	});
+
+	test("overlapping presses each need their own idle read", async () => {
+		const firstRead = Promise.withResolvers<void>();
+		const secondRead = Promise.withResolvers<void>();
+		const first = Promise.withResolvers<string>();
+		const second = Promise.withResolvers<string>();
+		let reads = 0;
+		await realRauc({
+			operation: "idle",
+			bootPrimary: "rootfs.1",
+			state: LEGACY_UNSAFE,
+			busctl: () => {
+				reads++;
+				if (reads === 1) {
+					firstRead.resolve();
+					return first.promise;
+				}
+				if (reads === 2) {
+					secondRead.resolve();
+					return second.promise;
+				}
+				return Promise.resolve("idle");
+			},
+		});
+		const commands: string[] = [];
+		let submissions = 0;
+		setPowerCommandRunner((command) => {
+			// The first press's command never reaches the system.
+			if (++submissions === 1)
+				throw Object.assign(new Error("fixture could not submit"), {
+					code: "ENOENT",
+				});
+			commands.push(command);
+			return undefined;
+		});
+		const context = { context: buildControlContext() };
+		const firstPress = call(rebootProcedure, undefined, context);
+		await firstRead.promise;
+		const secondPress = call(rebootProcedure, undefined, context);
+		await secondRead.promise;
+		first.resolve("idle");
+		await firstPress;
+		// RAUC began installing before the second press's own read answered.
+		second.resolve("installing");
+		expect(await secondPress).toEqual(refusedPower.result);
+		expect(commands).toEqual([]);
+		resetDisruptiveActionReservationForTest();
 	});
 
 	test("keeps the record and refuses power when RAUC would boot the other slot", async () => {

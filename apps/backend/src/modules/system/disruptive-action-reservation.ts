@@ -78,11 +78,21 @@ let retiredOwners = new WeakSet<symbol>();
  * add-on or modem step). Everything else, and a caller that does not say,
  * is treated as one that can.
  */
-export type DisruptiveBusyOptions = { readonly bootNeutral?: boolean };
+export type DisruptiveBusyOptions = {
+	readonly bootNeutral?: boolean;
+	readonly powerEvidence?: DisruptivePowerEvidence | null;
+};
+/**
+ * The update owner's read for one power request. It is opaque: only the
+ * source that issued it can tell what it proves, and it proves nothing for
+ * another request, a later state or a record that changed on disk.
+ */
+export type DisruptivePowerEvidence = { readonly kind: "power-evidence" };
 let readUpdateBusy: (
 	options?: DisruptiveBusyOptions,
 ) => readonly UpdateBusyReason[] = () => ["update-recovery"];
-let refreshPowerEvidence: () => Promise<void> = () => Promise.resolve();
+let readPowerEvidence: () => Promise<DisruptivePowerEvidence | null> = () =>
+	Promise.resolve(null);
 
 export function setDisruptiveUpdateBusySource(
 	read?: (options?: DisruptiveBusyOptions) => readonly UpdateBusyReason[],
@@ -96,17 +106,18 @@ export function readDisruptiveUpdateBusy(
 }
 
 /**
- * The update owner's fresh read for a power action, taken right before the
- * action is decided. The orchestrator uses it for a settled `unsafe` OS record:
- * without a read from the last few seconds, power stays refused.
+ * The update owner's fresh read for one power action, taken right before that
+ * action is decided and handed to the decision as `powerEvidence`. The
+ * orchestrator uses it for a settled `unsafe` OS record: without this
+ * request's own read from the last few seconds, power stays refused.
  */
 export function setDisruptivePowerEvidenceSource(
-	refresh?: () => Promise<void>,
+	read?: () => Promise<DisruptivePowerEvidence | null>,
 ): void {
-	refreshPowerEvidence = refresh ?? (() => Promise.resolve());
+	readPowerEvidence = read ?? (() => Promise.resolve(null));
 }
-export function refreshDisruptivePowerEvidence(): Promise<void> {
-	return refreshPowerEvidence();
+export function readDisruptivePowerEvidence(): Promise<DisruptivePowerEvidence | null> {
+	return readPowerEvidence();
 }
 
 export function isDisruptiveActionPending(): boolean {

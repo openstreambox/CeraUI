@@ -88,6 +88,7 @@ test.each(["active before check", "rejected after evidence"] as const)(
 				bootedSlot: "rootfs.0",
 				targetSlot: "rootfs.1",
 			}),
+			readRecordedBoots: () => [{ bootId: "download-boot", bootname: "A" }],
 			readActivationArmed: async () => false,
 			readOsReceipt: async () => undefined,
 			readBootId: async () => "boot",

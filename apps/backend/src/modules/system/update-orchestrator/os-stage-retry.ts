@@ -17,7 +17,7 @@
 import type { OsStageRecovery } from "@ceraui/rpc/schemas";
 import { sha256Hex } from "../../../helpers/crypto.ts";
 import type { OsAttemptOrigin } from "./os-attempt-origin.ts";
-import type { OsChannelManifest } from "./os-manifest.ts";
+import { OS_VERSION_PATTERN, type OsChannelManifest } from "./os-manifest.ts";
 import type { RaucStageSnapshot } from "./os-stage-recovery.ts";
 import type { RootSlotStatus } from "./slot-status.ts";
 
@@ -185,7 +185,14 @@ export type OsStageUnsafeBlocker =
 	| "other-slot-holds-candidate"
 	| "attempt-intent"
 	| "origin-unknown"
-	| "booted-slot-changed";
+	| "booted-slot-changed"
+	| "candidate-unknown";
+
+/** One CeraUI start this device recorded: its boot and RAUC's booted bootname. */
+export type OsRecordedBoot = {
+	readonly bootId: string;
+	readonly bootname: string | null;
+};
 
 /**
  * What a settled `unsafe` record is re-proven from. `snapshot` is RAUC's
@@ -200,7 +207,40 @@ export type OsStageUnsafeEvidence = {
 	readonly activationArmed: boolean;
 	readonly intentPresent: boolean;
 	readonly origin: OsAttemptOrigin | null | "unreadable";
+	/** This device's own boot history, oldest first. */
+	readonly recordedBoots: readonly OsRecordedBoot[];
 };
+
+/** A boot ID as the kernel (with dashes) and the journal (without) spell it. */
+function sameBoot(left: string, right: string): boolean {
+	const plain = (id: string) => id.replaceAll("-", "").toLowerCase();
+	return plain(left) === plain(right);
+}
+
+/**
+ * Whether the origin's boot is this device's: the boot running now, or one
+ * this device recorded. A boot since then that ran from another slot means
+ * the layout only looks unchanged. A boot ID the device never recorded proves
+ * nothing, so the record stays.
+ */
+function originBootBlocker(
+	evidence: OsStageUnsafeEvidence,
+	origin: OsAttemptOrigin,
+): OsStageUnsafeBlocker | null {
+	if (sameBoot(origin.bootId, evidence.snapshot.bootId)) return null;
+	const boots = evidence.recordedBoots;
+	const first = boots.findIndex((boot) => sameBoot(boot.bootId, origin.bootId));
+	if (first < 0) return "origin-unknown";
+	const bootname = evidence.rootSlots.find(
+		(slot) => slot.name === origin.bootedSlot,
+	)?.bootname;
+	if (!bootname) return "origin-unknown";
+	return boots
+		.slice(first)
+		.some((boot) => boot.bootname !== null && boot.bootname !== bootname)
+		? "booted-slot-changed"
+		: null;
+}
 
 /**
  * Whether the slot document and the RAUC snapshot describe the same layout:
@@ -239,9 +279,11 @@ export function osUnsafeEvidenceConsistent(
  * other slot must also carry a known version that is not the candidate's,
  * so a completed stage under any other configuration still stays unsafe.
  *
- * Without an origin for this very attempt the record stays: the slot it
- * started from cannot be shown, and a restart into the other slot in between
- * would otherwise look like an untouched layout.
+ * Without an origin for this very attempt, taken on a boot this device knows,
+ * the record stays: the slot it started from cannot be shown, and a restart
+ * into the other slot in between would otherwise look like an untouched
+ * layout. A good other slot under a candidate key without a manifest
+ * version stays too: nothing shows it holds something else.
  */
 export function osStageUnsafeRecordBlocker(
 	evidence: OsStageUnsafeEvidence,
@@ -268,6 +310,8 @@ export function osStageUnsafeRecordBlocker(
 		origin.targetSlot !== snapshot.targetSlot
 	)
 		return "booted-slot-changed";
+	const bootBlocker = originBootBlocker(evidence, origin);
+	if (bootBlocker) return bootBlocker;
 	const rootfs = evidence.rootSlots;
 	const booted = rootfs.filter((slot) => slot.state === "booted");
 	const others = rootfs.filter((slot) => slot.state !== "booted");
@@ -284,6 +328,9 @@ export function osStageUnsafeRecordBlocker(
 		return "slots-unexpected";
 	if (other.bootStatus === "bad") return null;
 	if (other.bootStatus !== "good" || !other.version) return "slots-unexpected";
+	// Without the candidate's own version a good other slot cannot be shown
+	// to hold something else.
+	if (!OS_VERSION_PATTERN.test(candidateVersion)) return "candidate-unknown";
 	if (other.version === candidateVersion) return "other-slot-holds-candidate";
 	return null;
 }

@@ -25,7 +25,11 @@ import {
 import { z } from "zod";
 import { writeFileAtomicSync } from "../../../helpers/config-loader.ts";
 import { syncOrchestratorDirectory } from "./orchestrator-directory-sync.ts";
-import { readStoredStateFile } from "./stored-state-file.ts";
+import {
+	readStoredStateFile,
+	readStoredStateFileSync,
+	STORED_STATE_LIMITS,
+} from "./stored-state-file.ts";
 import { parseAuthorityJson } from "./strict-authority-json.ts";
 import { initialOrchestratorState, type OrchestratorState } from "./types.ts";
 
@@ -153,6 +157,28 @@ export async function loadOrchestratorState(
 		);
 	}
 	return fromPersisted(parsed.data);
+}
+
+/**
+ * The OS recovery record as it stands on disk right now, read synchronously so
+ * a decision can compare it with the record it is about to act on. `undefined`
+ * means no valid file could be read; callers treat that as "not the same".
+ */
+export function readPersistedOsStageRecoverySync(
+	filePath = statePath,
+): OrchestratorState["osStageRecovery"] | undefined {
+	try {
+		const text = readStoredStateFileSync(filePath, STORED_STATE_LIMITS.agent);
+		if (text === null) return undefined;
+		const parsed = updateOrchestratorPersistedStateSchema.safeParse(
+			parseAuthorityJson(text),
+		);
+		return parsed.success
+			? fromPersisted(parsed.data).osStageRecovery
+			: undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 export function saveOrchestratorState(

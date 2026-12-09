@@ -128,6 +128,7 @@ describe("runtime manual check on the Rock's failed record", () => {
 				bootedSlot: "rootfs.0",
 				targetSlot: "rootfs.1",
 			}),
+			readRecordedBoots: () => [{ bootId: boundReceipt.bootId, bootname: "A" }],
 		});
 		writeFileSync(join(dir, "os-staged.json"), boundBytes);
 		setOrchestratorStateForTest({

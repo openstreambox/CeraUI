@@ -1,9 +1,10 @@
 import { logger } from "../../helpers/logger.ts";
 import {
+	type DisruptivePowerEvidence,
 	isDisruptiveActionPending,
 	isPositiveDisruptiveFailure,
+	readDisruptivePowerEvidence,
 	readDisruptiveUpdateBusy,
-	refreshDisruptivePowerEvidence,
 	reservePowerAction,
 } from "./disruptive-action-reservation.ts";
 import {
@@ -28,13 +29,17 @@ void import("./disruptive-action-runtime.ts").then(
 
 export function requestCompletionReboot(run: () => void | Promise<void>): void {
 	if (disruptiveShutdownSignal().aborted || cancelDeferred) return;
-	const submit = () => {
+	const submit = (powerEvidence: DisruptivePowerEvidence | null = null) => {
 		if (isDisruptiveActionPending()) return false;
 		// The one shared gate: stream, orchestrator, package install, recovery and
 		// maintenance. Called without a power action so a pending hold is never
 		// superseded; the deferral below simply retries. Until the orchestrator
 		// has registered its busy source, the default reads as busy: refuse.
-		if (!sharedDecision || readDisruptiveUpdateBusy().length > 0) return false;
+		if (
+			!sharedDecision ||
+			readDisruptiveUpdateBusy({ powerEvidence }).length > 0
+		)
+			return false;
 		const admission = reservePowerAction(sharedDecision(), "reboot");
 		if (!admission.allowed) return false;
 		const failed = (error: unknown) => {
@@ -57,8 +62,7 @@ export function requestCompletionReboot(run: () => void | Promise<void>): void {
 	};
 	if (submit()) return;
 	cancelDeferred = retryDisruptiveEvidence(async () => {
-		await refreshDisruptivePowerEvidence();
-		if (!submit()) return false;
+		if (!submit(await readDisruptivePowerEvidence())) return false;
 		cancelDeferred = undefined;
 		return true;
 	});

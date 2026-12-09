@@ -80,6 +80,8 @@ for (const writer of ["interrupted", "confirmation", "legacy"] as const) {
 				bootedSlot: "rootfs.1",
 				targetSlot: "rootfs.0",
 			}),
+			// The attempt's boot, which this device recorded on the same slot.
+			readRecordedBoots: () => [{ bootId: input.bootId, bootname: "B" }],
 			persist: (snapshot: ReturnType<typeof getOrchestratorState>) => {
 				snapshots.push(snapshot);
 				if (++writes === 1) throw new Error("write before rename failed");

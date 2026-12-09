@@ -90,6 +90,9 @@ for (const writer of [
 				bootedSlot: "rootfs.1",
 				targetSlot: "rootfs.0",
 			}),
+			readRecordedBoots: () => [
+				{ bootId: "before-the-attempt", bootname: "B" },
+			],
 			proveOsWriterQuiescent: () => {
 				if (!gated) return Promise.resolve(writer !== "confirmation");
 				entered.resolve();

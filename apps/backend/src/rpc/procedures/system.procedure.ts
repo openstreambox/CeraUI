@@ -48,7 +48,7 @@ import { hasCapability } from "../../modules/system/board-capabilities.ts";
 import { DisruptiveActionRefusedError } from "../../modules/system/disruptive-action-error.ts";
 import {
 	plannedPowerFailureMessage,
-	refreshDisruptivePowerEvidence,
+	readDisruptivePowerEvidence,
 	resetDisruptiveActionReservationForTest,
 } from "../../modules/system/disruptive-action-reservation.ts";
 import {
@@ -245,8 +245,8 @@ export const poweroffProcedure = authedProcedure
 			simulateDevReboot(); // close authed sockets → frontend reconnect banner
 			return { success: true };
 		}
-		await refreshDisruptivePowerEvidence();
-		return submitPowerCommand("poweroff", powerCommandRunner);
+		const powerEvidence = await readDisruptivePowerEvidence();
+		return submitPowerCommand("poweroff", powerCommandRunner, powerEvidence);
 	});
 
 export const rebootProcedure = authedProcedure
@@ -261,8 +261,8 @@ export const rebootProcedure = authedProcedure
 			simulateDevReboot(); // close authed sockets → frontend reconnect banner
 			return { success: true };
 		}
-		await refreshDisruptivePowerEvidence();
-		return submitPowerCommand("reboot", powerCommandRunner);
+		const powerEvidence = await readDisruptivePowerEvidence();
+		return submitPowerCommand("reboot", powerCommandRunner, powerEvidence);
 	});
 
 /**
