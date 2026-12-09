@@ -28,6 +28,7 @@ import {
 	settleOsStageOrphan,
 } from "./os-stage-orphan.ts";
 import { drainRetainedOsStagePin } from "./os-stage-pin-retention.ts";
+import type { RaucStageSnapshot } from "./os-stage-recovery.ts";
 import { recoverOwnedOsStageAtStartup } from "./os-stage-startup-recovery.ts";
 import { parseOsStageSystemdProperties } from "./os-stage-systemd.ts";
 import { killAndRestartRaucForStream } from "./stream-abort.ts";
@@ -241,6 +242,39 @@ export async function isOsStageReady(): Promise<boolean> {
 		snapshot.targetInactive &&
 		!snapshot.activationArmed
 	);
+}
+
+/**
+ * Whether anything may still be writing an OS slot, without judging the slot
+ * layout: `live` while startup settlement is unfinished, a stage job file is
+ * there or RAUC is busy; `unreadable` when RAUC does not answer (a stuck
+ * install thread looks like this); `quiet` with the snapshot otherwise.
+ */
+export type OsWriterObservation =
+	| { readonly kind: "live" }
+	| { readonly kind: "unreadable" }
+	| { readonly kind: "quiet"; readonly snapshot: RaucStageSnapshot };
+
+export async function observeOsWriter(
+	observe: typeof observeRaucStage = observeRaucStage,
+): Promise<OsWriterObservation> {
+	try {
+		if (!admissionReady || (await readOsStageJob())) return { kind: "live" };
+		const snapshot = await observe({
+			processes: new Set(),
+			resources: new Set(),
+		});
+		if (!snapshot) return { kind: "unreadable" };
+		return snapshot.active &&
+			snapshot.operation === "idle" &&
+			snapshot.resources.length === 0 &&
+			snapshot.processes.every((id) => id === snapshot.instance)
+			? { kind: "quiet", snapshot }
+			: { kind: "live" };
+	} catch (error) {
+		logger.warn("update-orchestrator: OS writer state unreadable", { error });
+		return { kind: "unreadable" };
+	}
 }
 
 // Writer quiescence is not evidence that staging succeeded.

@@ -10,6 +10,7 @@ import {
 	getOrchestratorState,
 	setOrchestratorStateForTest,
 } from "../modules/system/update-orchestrator/runtime.ts";
+import type { RootSlotStatus } from "../modules/system/update-orchestrator/slot-status.ts";
 import { getPersistentNotifications } from "../modules/ui/notifications.ts";
 import {
 	cleanupRecovery,
@@ -18,6 +19,29 @@ import {
 	recoveryHarness,
 	T0,
 } from "./helpers/os-recovery-harness.ts";
+import { writerObservation } from "./helpers/os-recovery-resume-harness.ts";
+
+const ATTEMPT_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const SLOTS: readonly RootSlotStatus[] = [
+	{
+		name: "rootfs.0",
+		bootname: "A",
+		state: "booted",
+		bootStatus: "good",
+		version: null,
+		lastSyncedAt: null,
+		primary: true,
+	},
+	{
+		name: "rootfs.1",
+		bootname: "B",
+		state: "inactive",
+		bootStatus: "bad",
+		version: null,
+		lastSyncedAt: null,
+		primary: false,
+	},
+];
 
 afterEach(cleanupRecovery);
 
@@ -33,6 +57,7 @@ test.each(["active before check", "rejected after evidence"] as const)(
 			nextRetryAt: null,
 			mode: "unsafe",
 			reason: "rauc_recovery_unproven",
+			attemptId: ATTEMPT_ID,
 		};
 		const entered = deferred<void>();
 		const release = deferred<void>();
@@ -40,13 +65,30 @@ test.each(["active before check", "rejected after evidence"] as const)(
 		let authoritative: ReturnType<typeof getOrchestratorState> | null = null;
 		await recoveryHarness({
 			readPersistedState: async () => authoritative,
-			inspectOsOperation: async () => {
+			inspectOsOperation: async () => "idle",
+			proveOsWriterQuiescent: async () => true,
+			// The evidence read itself: without the interleaving it would prove
+			// the record, so only the race can keep it.
+			observeOsWriter: async () => {
 				probes++;
 				entered.resolve();
 				await release.promise;
-				return "idle";
+				return writerObservation({
+					operation: "idle",
+					quiescent: true,
+					slots: SLOTS,
+					receipt: false,
+					armed: false,
+				});
 			},
-			proveOsWriterQuiescent: async () => true,
+			readOsAttemptOrigin: () => ({
+				schema: 1,
+				attemptId: ATTEMPT_ID,
+				bootId: "download-boot",
+				bootedSlot: "rootfs.0",
+				targetSlot: "rootfs.1",
+			}),
+			readRecordedBoots: () => [{ bootId: "download-boot", bootname: "A" }],
 			readActivationArmed: async () => false,
 			readOsReceipt: async () => undefined,
 			readBootId: async () => "boot",
@@ -57,24 +99,7 @@ test.each(["active before check", "rejected after evidence"] as const)(
 				dpkg_status_sha256: "d".repeat(64),
 				recorded_at: "2026-10-01T00:00:00Z",
 			}),
-			readRootSlots: async () => [
-				{
-					name: "rootfs.0",
-					bootname: "A",
-					state: "booted",
-					bootStatus: "good",
-					version: null,
-					lastSyncedAt: null,
-				},
-				{
-					name: "rootfs.1",
-					bootname: "B",
-					state: "inactive",
-					bootStatus: "bad",
-					version: null,
-					lastSyncedAt: null,
-				},
-			],
+			readRootSlots: async () => SLOTS,
 			now: () => {
 				if (interleaving === "rejected after evidence" && probes > 0)
 					record.activeAttemptId = "orphan";

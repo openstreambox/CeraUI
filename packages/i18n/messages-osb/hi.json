@@ -362,6 +362,7 @@
 	"settings.updates.packages.systemFirst": "पहले सिस्टम अपडेट इंस्टॉल करें। इसमें इसके अपने पैकेज आते हैं, और जो भी नया हो वह उसके बाद दिया जाता है।",
 	"settings.updates.packages.checkOnly": "केवल पैकेज जाँचें",
 	"settings.updates.system.checkAll": "सिस्टम और पैकेज जाँचें",
+	"settings.updates.refusal.osRecoveryUnproven": "एक सिस्टम अपडेट बाधित हुआ, और डिवाइस अभी यह साबित नहीं कर सकता कि उसने दूसरी सिस्टम कॉपी पर क्या छोड़ा है, इसलिए सिस्टम अपडेट रुके रहेंगे। आप स्ट्रीमिंग जारी रख सकते हैं। बाद में दोबारा जाँचें। यदि यह संदेश बना रहे, तो सिस्टम लॉग के साथ सहायता से संपर्क करें।",
 	"settings.updates.automation.packagesCheck": "पैकेज अपडेट अपने आप जांचें",
 	"settings.updates.automation.packagesNeutral": "स्वचालित पैकेज अपडेट",
 	"settings.updates.automation.packagesManualHint": "इस डिवाइस पर पैकेज अपडेट मैन्युअल रूप से इंस्टॉल किए जाते हैं।",

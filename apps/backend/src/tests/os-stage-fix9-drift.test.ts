@@ -5,6 +5,7 @@ import { observeRaucStage } from "../modules/system/update-orchestrator/os-stage
 import { runOsStageJob } from "../modules/system/update-orchestrator/os-stage-run.ts";
 import { useSessionOwnerForFile } from "./helpers/bind-session-owner.ts";
 import { censusDriftFixture } from "./helpers/os-stage-census-drift-fixture.ts";
+import { rockHelperFixture } from "./helpers/os-stage-rock-helper-fixture.ts";
 import { harness } from "./helpers/os-stage-run-harness.ts";
 import { manifest } from "./helpers/os-stage-run-inputs.ts";
 
@@ -53,6 +54,38 @@ test.each(["retiring-process", "appearing-process", "resource"] as const)(
 		expect(proof.resources).toEqual([]);
 		expect(deferrals).toBe(1);
 		expect(fixture.censuses()).toBe(4);
+	},
+);
+
+test.each([
+	["idle", "installing"],
+	["installing", "idle"],
+])(
+	"an Operation that turns from %s to %s during the observation proves nothing",
+	async (first, last) => {
+		// Given RAUC's census unchanged while its Operation changes between reads.
+		const fixture = rockHelperFixture([]).deps;
+		let reads = 0;
+		const reports: string[] = [];
+		const snapshot = await observeRaucStage(
+			untracked,
+			{
+				...fixture,
+				run: async (argv, options) =>
+					argv[0] === "busctl"
+						? {
+								exitCode: 0,
+								stderr: "",
+								stdout: `s "${reads++ === 0 ? first : last}"\n`,
+							}
+						: fixture.run(argv, options),
+			},
+			(report) => reports.push(report),
+		);
+		// Then neither read is returned, and the report names the read that was not idle.
+		expect(snapshot).toBeNull();
+		expect(reads).toBe(2);
+		expect(reports).toEqual(["operation-not-idle: unproven"]);
 	},
 );
 

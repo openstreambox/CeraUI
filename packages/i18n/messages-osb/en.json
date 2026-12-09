@@ -362,6 +362,7 @@
 	"settings.updates.packages.systemFirst": "Install the system update first. It brings its own packages, and anything newer is offered after it.",
 	"settings.updates.packages.checkOnly": "Check packages only",
 	"settings.updates.system.checkAll": "Check system and packages",
+	"settings.updates.refusal.osRecoveryUnproven": "A system update was interrupted, and the device cannot yet prove what it left on the other system copy, so system updates stay paused. You can keep streaming. Check again later. If this message stays, contact support and include the system log.",
 	"settings.updates.automation.packagesCheck": "Check for package updates automatically",
 	"settings.updates.automation.packagesNeutral": "Automatic package updates",
 	"settings.updates.automation.packagesManualHint": "Package updates on this device are installed by hand.",
