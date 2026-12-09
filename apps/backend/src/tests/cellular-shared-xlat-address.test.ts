@@ -202,8 +202,8 @@ describe("two RM520s on the module's own 464XLAT address", () => {
 			})),
 		} as unknown as Telemetry;
 
-		const rows = buildLinkRows(snapshot, false, true).filter((row) =>
-			PAIR.includes(row.iface),
+		const rows = buildLinkRows(snapshot, false, true, () => ({})).filter(
+			(row) => PAIR.includes(row.iface),
 		);
 		expect(rows.map((row) => row.iface).sort()).toEqual(PAIR);
 		for (const row of rows) {

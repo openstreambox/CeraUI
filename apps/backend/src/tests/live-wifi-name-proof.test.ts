@@ -15,6 +15,7 @@ import {
 	senderStatsToTelemetry,
 } from "@ceraui/srtla-send/control";
 import { netdevPresence } from "../modules/network/netdev-lifetime.ts";
+import { projectRemotePayload } from "../modules/remote/remote-status.ts";
 import { StatusSchema } from "../modules/remote-control/protocol.ts";
 import {
 	resetStatusRelay,
@@ -168,24 +169,33 @@ test("local telemetry joins only a confirmed socket and the current published ne
 					expect(wire()).toHaveProperty("wifi_incarnation", token);
 					expect(wire()).not.toHaveProperty("bind_observation");
 					broadcastLinkTelemetryIfChanged();
-					expect(relayed).toEqual([
-						{
-							links: [
-								{
-									conn_id: "0",
-									link_id: linkId,
-									iface,
-									rtt_ms: 1,
-									nak_count: 0,
-									weight_percent: 100,
-									bitrate_bps: 0,
-									stale: false,
-								},
-							],
-							measured_bps: 0,
-							lastReadMs: 0,
-						},
-					]);
+					// The relay sends the remote projection of the local row: opaque row
+					// ids and a link label, and none of the local Wi-Fi proof fields.
+					const local = {
+						links: [
+							{
+								conn_id: "0",
+								link_id: linkId,
+								iface,
+								rtt_ms: 1,
+								nak_count: 0,
+								weight_percent: 100,
+								bitrate_bps: 0,
+								stale: false,
+							},
+						],
+						measured_bps: 0,
+						lastReadMs: 0,
+					};
+					const remote = projectRemotePayload(
+						"status",
+						{ linkTelemetry: local },
+						"cloud",
+					) as { linkTelemetry: unknown };
+					expect(relayed).toEqual([remote.linkTelemetry]);
+					expect(JSON.stringify(relayed)).not.toContain(iface);
+					expect(JSON.stringify(relayed)).not.toContain(linkId);
+					expect(JSON.stringify(relayed)).not.toContain("wifi_incarnation");
 				}
 			},
 		});
