@@ -21,7 +21,7 @@ import {
 } from "../modules/device-logs/export.ts";
 import { queryLogs } from "../modules/device-logs/query.ts";
 import * as pages from "../modules/device-logs/scan-page.ts";
-import { readEvents, resolveEventsDir } from "../modules/events/store.ts";
+import { readEvents } from "../modules/events/store.ts";
 import { notifyUpdate } from "../modules/system/update-orchestrator/notifications.ts";
 import { scheduledPackageNoticeIdentity } from "../modules/system/update-orchestrator/package-notice-retirement.ts";
 import { setOrchestratorStateFilePathForTest } from "../modules/system/update-orchestrator/persistence.ts";
@@ -33,6 +33,7 @@ import {
 	queryFixture,
 	record,
 } from "./helpers/device-query.ts";
+import { privateEventStore } from "./helpers/private-event-store.ts";
 
 const previousBoot = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const context: VersionContext = {
@@ -173,6 +174,7 @@ test("the downloaded bundle preserves the modem diagnostic and masks a Bearer va
 });
 
 test("dotted versions and a numeric digest run do not block compact-offer support bundles", async () => {
+	using store = privateEventStore();
 	const offer = Array.from(
 		{ length: 40 },
 		(_, index) =>
@@ -183,7 +185,7 @@ test("dotted versions and a numeric digest run do not block compact-offer suppor
 	const rawDigest = new Bun.CryptoHasher("sha256").update(offer).digest("hex");
 	expect(rawDigest).toMatch(/(?<!\d)\d{15}(?!\d)/);
 	setOrchestratorStateFilePathForTest(
-		join(resolveEventsDir(), "../update-state/agent.json"),
+		join(store.root, "update-state", "agent.json"),
 	);
 	const id = scheduledPackageNoticeIdentity(offer);
 	try {
