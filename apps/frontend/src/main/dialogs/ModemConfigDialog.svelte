@@ -233,6 +233,7 @@ import {
 	resolveClassBand,
 	resolveRowState,
 } from '../network/cellular-row';
+import CarrierConfigAction from './CarrierConfigAction.svelte';
 import ModemEsimSection from './ModemEsimSection.svelte';
 import ModemFccUnlockSection from './ModemFccUnlockSection.svelte';
 import ModemGpsSection from './ModemGpsSection.svelte';
@@ -2440,9 +2441,7 @@ const powerReading = $derived(radioPowerReading(modem.radio_power));
 					</div>
 				{/if}
 
-				<!-- The firmware's own carrier settings package (PDC/MBN), read-only.
-				     Not the APN profile: the hint says so, because "carrier profile"
-				     already names the APN automation elsewhere in this dialog. -->
+				<!-- The firmware's carrier settings package (PDC/MBN) is separate from the APN. -->
 				{#if carrierConfiguration}
 					<div class="min-w-0 space-y-0.5" data-testid="modem-carrier-config">
 						<p class="text-muted-foreground text-xs">{m["network.modem.detail.carrierConfig"]()}</p>
@@ -2457,6 +2456,11 @@ const powerReading = $derived(radioPowerReading(modem.radio_power));
 							{/if}
 						</p>
 						<p class="text-muted-foreground/80 text-xs">{m["network.modem.detail.carrierConfigHint"]()}</p>
+						{#if open && advancedOpen && modem.stable_key}
+							{#key modem.stable_key}
+								<CarrierConfigAction device={String(deviceId)} stableKey={modem.stable_key} />
+							{/key}
+						{/if}
 					</div>
 				{/if}
 
