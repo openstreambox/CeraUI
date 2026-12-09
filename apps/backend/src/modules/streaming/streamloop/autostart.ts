@@ -29,7 +29,6 @@ import { emitEvent } from "../../events/emit.ts";
 import { isUpdating } from "../../system/software-updates.ts";
 import { notificationBroadcast } from "../../ui/notifications.ts";
 import { captureOperatorStopIntent } from "../operator-stop-intent.ts";
-import type { Pipeline } from "../pipelines.ts";
 import { awaitRecoveryBarrier } from "../recovery-barrier.ts";
 import { genSrtlaIpList, resolveSrtla } from "../srtla.ts";
 import { acceptStartAudio } from "../start-audio.ts";
@@ -148,12 +147,7 @@ export async function autoStartStream(
 	// If the config is invalid, then we won't ever be able to start, so don't retry
 	const config = getConfig();
 	const startAudio = acceptStartAudio();
-	let c: {
-		pipeline: Pipeline;
-		srtlaAddr: string;
-		srtlaPort: number;
-		streamid: string;
-	};
+	let c: Awaited<ReturnType<typeof validateConfig>>;
 	try {
 		c = await validateConfig(config);
 	} catch (err) {
@@ -196,6 +190,7 @@ export async function autoStartStream(
 				attemptId,
 				undefined,
 				startAudio,
+				c.receiver,
 			);
 			if (!launched.success) {
 				throw new StreamStartFailure(
