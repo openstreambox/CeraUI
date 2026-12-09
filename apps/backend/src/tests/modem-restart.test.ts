@@ -519,6 +519,20 @@ describe("review round 1", () => {
 		expect(s.calls).toEqual([]);
 	});
 
+	test("an errored liveness read returns the same typed refusal", async () => {
+		const s = dellBack();
+		const deps: ModemRestartDeps = {
+			...s.deps,
+			streamLiveness: () => {
+				throw new Error("stream state unavailable");
+			},
+		};
+		expect(
+			await restartModem({ ...INPUT, onlyLinkConfirmed: true }, deps),
+		).toMatchObject({ started: false, refusal: "stream_liveness_unknown" });
+		expect(s.calls).toEqual([]);
+	});
+
 	test("liveness lost while resolving the device refuses even after a second confirmation", async () => {
 		const s = dellBack();
 		let reads = 0;

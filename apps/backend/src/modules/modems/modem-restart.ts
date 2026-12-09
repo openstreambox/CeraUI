@@ -183,6 +183,14 @@ function otherModemIfnames(id: number, deps: ModemRestartDeps): string[] {
 		.map(([, modem]) => modem.ifname);
 }
 
+function restartStreamLiveness(deps: ModemRestartDeps): SessionLiveness {
+	try {
+		return deps.streamLiveness();
+	} catch {
+		return "unknown";
+	}
+}
+
 /** Every refusal goes through here, so each one leaves the same warning line. */
 function refuse(
 	refusal: RestartModemRefusal,
@@ -231,7 +239,7 @@ export async function restartModem(
 	}
 
 	const checkStream = (ifname: string | undefined) => {
-		const liveness = deps.streamLiveness();
+		const liveness = restartStreamLiveness(deps);
 		if (liveness === "unknown") return "stream_liveness_unknown";
 		if (
 			liveness === "streaming" &&
@@ -323,7 +331,7 @@ async function runRestart(
 					restartFamily: family,
 					stableKey,
 					oldDevice: id,
-					streaming: deps.streamLiveness() === "streaming",
+					streaming: restartStreamLiveness(deps) === "streaming",
 				});
 				return undefined;
 			},
