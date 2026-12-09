@@ -9,7 +9,8 @@
   One concern per dialog — never a mega-dialog.
 -->
 <script lang="ts">
-import { m } from '@ceraui/i18n/svelte';
+import { getLocale, m } from '@ceraui/i18n/svelte';
+import { type TailscaleState, WORLD_REGULATORY_DOMAIN } from '@ceraui/rpc/schemas';
 import {
 	Blocks,
 	ChevronRight,
@@ -28,8 +29,11 @@ import {
 	Rocket,
 	ScrollText,
 	SquareTerminal,
+	Usb,
+	Waypoints,
+	Wifi,
 } from '@lucide/svelte';
-import { type Component, onDestroy } from 'svelte';
+import { type Component, onDestroy, onMount, tick } from 'svelte';
 import { MediaQuery } from 'svelte/reactivity';
 
 import AsyncSwitch from '$lib/components/custom/async-switch.svelte';
@@ -37,9 +41,12 @@ import LowDiskBanner from '$lib/components/custom/LowDiskBanner.svelte';
 import LocaleSelector from '$lib/components/custom/locale-selector.svelte';
 import ModeToggle from '$lib/components/custom/mode-toggle.svelte';
 import { AppDialog, LazyDialog, lazyDialog } from '$lib/components/dialogs';
+import { Button } from '$lib/components/ui/button';
+import { Skeleton } from '$lib/components/ui/skeleton';
+import { countryLabel, countryOptions } from '$lib/helpers/countries';
 import { osCommand } from '$lib/rpc/async-operation.svelte';
 import { rpc } from '$lib/rpc/client';
-import { getConfig, getKiosk } from '$lib/rpc/subscriptions.svelte';
+import { getConfig, getIsConnected, getKiosk, getSsh, getStatus, getTailscale, getUplinks } from '$lib/rpc/subscriptions.svelte';
 import {
 	clearRequestedDialog,
 	getRequestedDialog,
@@ -49,9 +56,16 @@ import {
 import { getLinkNames } from '$lib/stores/link-names.svelte';
 import { currentNavigation } from '$lib/stores/navigation.svelte';
 import { cn } from '$lib/utils';
+import { deviceCountSentence } from './network/device-counts';
+import { devicesSummary } from './network/devices-model';
+import { consumeDevicesOpen, type DevicesOrigin } from './network/devices-open.svelte';
+import PhoneBoxHealth from './PhoneBoxHealth.svelte';
 
 import DeviceStatsSection from './settings/DeviceStatsSection.svelte';
+import ReconnectSetting from './settings/ReconnectSetting.svelte';
 import RemoteControlStatus from './settings/RemoteControlStatus.svelte';
+import { reloadApp } from './settings/reload-app';
+import ThermalNotice from './settings/ThermalNotice.svelte';
 
 // Every settings surface below opens as a dialog, so none of them is on the
 // path to first paint — each is its own chunk, fetched on first open.
@@ -59,6 +73,7 @@ const PasswordDialog = lazyDialog(() => import('./dialogs/PasswordDialog.svelte'
 const CloudRemoteDialog = lazyDialog(() => import('./dialogs/CloudRemoteDialog.svelte'));
 const NetworkIngestDialog = lazyDialog(() => import('./dialogs/NetworkIngestDialog.svelte'));
 const SshDialog = lazyDialog(() => import('./dialogs/SshDialog.svelte'));
+const RemoteAccessDialog = lazyDialog(() => import('./dialogs/RemoteAccessDialog.svelte'));
 const LogsDialog = lazyDialog(() => import('./dialogs/LogsDialog.svelte'));
 const UpdatesDialog = lazyDialog(() => import('./dialogs/UpdatesDialog.svelte'));
 const PowerDialog = lazyDialog(() => import('./dialogs/PowerDialog.svelte'));
@@ -67,9 +82,13 @@ const DeviceHealthDialog = lazyDialog(() => import('./dialogs/DeviceHealthDialog
 const OnDeviceDisplaySection = lazyDialog(() => import('./settings/OnDeviceDisplaySection.svelte'));
 const AddonsSection = lazyDialog(() => import('./settings/AddonsSection.svelte'));
 const WifiCountryDialog = lazyDialog(() => import('./dialogs/WifiCountryDialog.svelte'));
+const PortalSetting = lazyDialog(() => import('./settings/PortalSetting.svelte'));
 const ModemCapabilitiesDialog = lazyDialog(
 	() => import('./dialogs/ModemCapabilitiesDialog.svelte'),
 );
+// Devices is a page, not a dialog: it replaces the index while open. The same
+// registry caches its chunk and reports a slow or failed fetch.
+const DevicesSubpage = lazyDialog(() => import('./settings/DevicesSubpage.svelte'));
 
 interface Entry {
 	key: string;
@@ -109,6 +128,41 @@ const displayDesc = $derived.by(() => {
 	}
 });
 
+// Remote access appears only on images that ship Tailscale: an absent field
+// (older backend) or `unavailable` (not installed) hides the entry entirely.
+const tailscale = $derived(getTailscale());
+const remoteAccessAvailable = $derived(
+	tailscale !== undefined && tailscale.state !== 'unavailable',
+);
+
+// Rows that open a dialog for one setting show its current value as their
+// second line, so the index answers "what is it set to?" without opening it.
+// Until the device has reported the value, the row keeps its description.
+const config = $derived(getConfig());
+const wifiCountryDesc = $derived(
+	config === undefined
+		? m["settings.index.wifiCountryDesc"]()
+		: countryLabel(
+				countryOptions(getLocale(), m["settings.dialogs.wifiCountry.world"]()),
+				config.country ?? WORLD_REGULATORY_DOMAIN,
+			),
+);
+const ssh = $derived(getSsh());
+const sshDesc = $derived(
+	ssh === undefined ? m["settings.index.sshDesc"]() : ssh.active ? m["advanced.active"]() : m["advanced.inactive"](),
+);
+const REMOTE_ACCESS_STATE: Partial<Record<TailscaleState, () => string>> = {
+	off: () => m["advanced.remoteAccess.stateOff"](),
+	needs_key: () => m["advanced.remoteAccess.stateNeedsKey"](),
+	needs_approval: () => m["advanced.remoteAccess.stateNeedsApproval"](),
+	joining: () => m["advanced.remoteAccess.stateJoining"](),
+	connected: () => m["advanced.remoteAccess.stateConnected"](),
+	unknown: () => m["advanced.remoteAccess.stateUnknown"](),
+};
+const remoteAccessDesc = $derived(
+	(tailscale && REMOTE_ACCESS_STATE[tailscale.state]?.()) ?? m["settings.index.remoteAccessDesc"](),
+);
+
 // Autostart streaming. The switch is pessimistic (AsyncSwitch never flips
 // optimistically): `autostart` follows the authoritative config broadcast, and
 // the RPC result is adopted from `applied` (the persisted value), not the
@@ -146,6 +200,39 @@ async function handleAutostartChange(next: boolean) {
 // Mobile-only (mirrors AppDialog's `(min-width: 1024px)` query / Tailwind `lg`).
 const isDesktop = new MediaQuery('(min-width: 1024px)');
 
+// Settings › Devices. Network's Devices card and Live's calm line open it from
+// elsewhere; the origin decides where its Back leads.
+// The page replaces the index, so it opens at the top and Back returns to the
+// row it was opened from.
+let devicesOrigin = $state<DevicesOrigin | null>(null);
+let indexScroll = 0;
+function openDevices(origin: DevicesOrigin): void {
+	const page = document.scrollingElement;
+	indexScroll = page?.scrollTop ?? 0;
+	DevicesSubpage.request();
+	devicesOrigin = origin;
+	if (page) page.scrollTop = 0;
+}
+// Each row's button, by entry key, so closing Devices can hand focus back.
+const entryButtons: Record<string, HTMLButtonElement | undefined> = $state({});
+// `toIndex` is false when Back leaves Settings: the page it goes to takes focus.
+async function closeDevices(toIndex = true): Promise<void> {
+	devicesOrigin = null;
+	await tick();
+	const page = document.scrollingElement;
+	if (page) page.scrollTop = indexScroll;
+	// Back to the index lands on the Devices row.
+	if (toIndex) entryButtons.devices?.focus();
+}
+$effect(() => {
+	const origin = consumeDevicesOpen();
+	if (origin !== null) openDevices(origin);
+});
+const devicesDesc = $derived.by(() => {
+	const counts = devicesSummary(getStatus()?.usb_devices, getStatus()?.device_calm);
+	return counts === null ? m['network.devices.lede']() : deviceCountSentence(counts);
+});
+
 // Logical grouping (not alphabetical): least-destructive first, power last.
 const groups = $derived<Group[]>([
 	{
@@ -153,12 +240,20 @@ const groups = $derived<Group[]>([
 		label: m["settings.index.groups.system"](),
 		entries: [
 			{ key: 'devicePassword', title: m["settings.index.devicePassword"](), desc: m["settings.index.devicePasswordDesc"](), icon: KeyRound },
-			{ key: 'wifiCountry', title: m["settings.index.wifiCountry"](), desc: m["settings.index.wifiCountryDesc"](), icon: Globe },
+			{ key: 'wifiCountry', title: m["settings.index.wifiCountry"](), desc: wifiCountryDesc, icon: Globe },
 			{
 				key: 'modemCapabilities',
 				title: m["settings.index.modemCapabilities"](),
 				desc: m["settings.index.modemCapabilitiesDesc"](),
 				icon: RadioTower,
+			},
+			// Experimental and off by default, so one row with its state; the
+			// switch and its explanation open in their own dialog.
+			{
+				key: 'wifiSignIn',
+				title: m["settings.portal.experimentalTitle"](),
+				desc: getConfig()?.captive_portal_enabled === true ? m["settings.portal.stateOn"]() : m["settings.portal.stateOff"](),
+				icon: Wifi,
 			},
 		],
 	},
@@ -174,7 +269,17 @@ const groups = $derived<Group[]>([
 		id: 'developer',
 		label: m["settings.index.groups.developer"](),
 		entries: [
-			{ key: 'ssh', title: m["settings.index.ssh"](), desc: m["settings.index.sshDesc"](), icon: SquareTerminal },
+			{ key: 'ssh', title: m["settings.index.ssh"](), desc: sshDesc, icon: SquareTerminal },
+			...(remoteAccessAvailable
+				? [
+						{
+							key: 'remoteAccess',
+							title: m["settings.index.remoteAccess"](),
+							desc: remoteAccessDesc,
+							icon: Waypoints,
+						},
+					]
+				: []),
 			{ key: 'logs', title: m["settings.index.logs"](), desc: m["settings.index.logsViewerDesc"](), icon: ScrollText },
 		],
 	},
@@ -206,6 +311,10 @@ const groups = $derived<Group[]>([
 				desc: m["settings.index.deviceHealthDesc"](),
 				icon: Gauge,
 			},
+			// Remote status drops the USB tree, as Network drops its Devices card.
+			...(getStatus()?.remote_status === true
+				? []
+				: [{ key: 'devices', title: m['network.devices.open'](), desc: devicesDesc, icon: Usb }]),
 			{ key: 'power', title: m["settings.index.power"](), desc: m["settings.index.powerDesc"](), icon: Power, destructive: true },
 			{ key: 'versions', title: m["settings.index.versions"](), desc: m["settings.index.versionsDesc"](), icon: Info },
 		],
@@ -217,6 +326,7 @@ let passwordOpen = $state(false);
 let cloudOpen = $state(false);
 let networkIngestOpen = $state(false);
 let sshOpen = $state(false);
+let remoteAccessOpen = $state(false);
 let logsOpen = $state(false);
 let logsContext = $state<LogsDialogContext>();
 // The router notifies in the same call that changes the route: leaving Settings closes System Logs
@@ -234,6 +344,7 @@ let displayOpen = $state(false);
 let addonsOpen = $state(false);
 let wifiCountryOpen = $state(false);
 let modemCapabilitiesOpen = $state(false);
+let wifiSignInOpen = $state(false);
 
 // Fallback placeholder dialog for any not-yet-wired entries.
 let open = $state(false);
@@ -252,6 +363,9 @@ function openEntry(entry: Entry) {
 			return;
 		case 'ssh':
 			sshOpen = true;
+			return;
+		case 'remoteAccess':
+			remoteAccessOpen = true;
 			return;
 		case 'logs':
 			openLogs();
@@ -280,6 +394,12 @@ function openEntry(entry: Entry) {
 		case 'modemCapabilities':
 			modemCapabilitiesOpen = true;
 			return;
+		case 'wifiSignIn':
+			wifiSignInOpen = true;
+			return;
+		case 'devices':
+			openDevices('settings');
+			return;
 		default:
 			active = entry;
 			open = true;
@@ -303,9 +423,37 @@ $effect(() => {
 	if (target === 'logs') openLogs(getRequestedDialogContext());
 	clearRequestedDialog();
 });
+let now = $state(Date.now());
+ onMount(() => {
+  const clock = setInterval(() => { now = Date.now(); }, 1000);
+  return () => clearInterval(clock);
+ });
 </script>
 
+{#if devicesOrigin !== null}
+<div class="mx-auto w-full max-w-5xl space-y-3 p-4 sm:px-6 sm:py-5" data-testid="settings-devices">
+	{#if DevicesSubpage.current}
+		<DevicesSubpage.current origin={devicesOrigin} onClose={closeDevices} />
+	{:else if DevicesSubpage.failed}
+		<section class="bg-card space-y-3 rounded-xl border p-4" role="alert" data-testid="settings-devices-failed">
+			<p class="text-sm font-semibold">{m['errorBoundary.title']()}</p>
+			<p class="text-muted-foreground text-sm">{m['errorBoundary.description']()}</p>
+			<div class="flex flex-wrap gap-2">
+				<Button variant="outline" onclick={reloadApp}>{m['errorBoundary.retry']()}</Button>
+				<Button variant="ghost" onclick={() => closeDevices()}>{m['navigation.settings']()}</Button>
+			</div>
+		</section>
+	{:else if DevicesSubpage.pending}
+		<section class="space-y-3" aria-busy="true" aria-label={m['common.loading']()}>
+			<Skeleton class="h-6 w-40" />
+			<Skeleton class="h-24 w-full rounded-xl" />
+			<Skeleton class="h-48 w-full rounded-xl" />
+		</section>
+	{/if}
+</div>
+{:else}
 <div class="flex-col md:flex">
+{#if getStatus()?.phone_box}<PhoneBoxHealth settingsSummary reachable={getIsConnected()} health={getStatus()?.box_health} carrying={getStatus()?.carrying?.state} links={(getUplinks()??[]).filter(l=>l.staleAt>now).map(l=>({label:l.displayName??l.iface,internet:l.state==='up'?'yes':'unknown'}))} onrestart={()=>powerOpen=true}/>{/if}
 	<div class="container mx-auto max-w-3xl flex-1 space-y-8 p-4 pt-6 sm:p-8">
 		<!-- Header -->
 		<header class="space-y-2">
@@ -315,8 +463,10 @@ $effect(() => {
 
 		<!-- Grouped settings index -->
 		<div class="space-y-7">
-			<!-- Live device telemetry first: status at a glance, no dialog to open. -->
-			<DeviceStatsSection />
+			<!-- The one temperature line, only while the box is warm or hot. The full
+			     device telemetry sits below the settings groups, still always
+			     visible, so a phone opens on what a streamer changes. -->
+			<ThermalNotice onOpen={() => (deviceHealthOpen = true)} />
 
 			<!-- Production-readiness signal: low free space on /data points to Logs. -->
 			<LowDiskBanner onViewLogs={() => openLogs({ tab: 'storage' })} />
@@ -385,6 +535,7 @@ $effect(() => {
 									/>
 								</span>
 							</div>
+							<ReconnectSetting />
 						{/if}
 						<!-- Row titles and descriptions wrap instead of truncating: at 390 px a
 						     one-line description cut most of them mid-sentence ("Set the password
@@ -398,6 +549,7 @@ $effect(() => {
 									'hover:bg-muted/50 focus-visible:bg-muted/50 focus-visible:ring-ring/50 focus-visible:ring-2 focus-visible:outline-none',
 								)}
 								data-testid={`settings-entry-${entry.key}`}
+								bind:this={entryButtons[entry.key]}
 								onclick={() => openEntry(entry)}
 							>
 								<span
@@ -430,9 +582,13 @@ $effect(() => {
 					</div>
 				</section>
 			{/each}
+
+			<!-- Live device telemetry: always visible, no dialog to open. -->
+			<DeviceStatsSection />
 		</div>
 	</div>
 </div>
+{/if}
 
 <!-- Shared, reused dialog: title/description/icon driven by the active entry. -->
 <AppDialog
@@ -458,6 +614,7 @@ $effect(() => {
 <LazyDialog dialog={CloudRemoteDialog} bind:open={cloudOpen} />
 <LazyDialog dialog={NetworkIngestDialog} bind:open={networkIngestOpen} />
 <LazyDialog dialog={SshDialog} bind:open={sshOpen} />
+<LazyDialog dialog={RemoteAccessDialog} bind:open={remoteAccessOpen} />
 <LazyDialog context={logsContext} dialog={LogsDialog} bind:open={logsOpen} />
 <LazyDialog dialog={UpdatesDialog} bind:open={updatesOpen} wifiRadioLabel={(ifname: string) => getLinkNames().wifiRadioLabel?.(ifname)} />
 <LazyDialog dialog={PowerDialog} bind:open={powerOpen} />
@@ -467,3 +624,4 @@ $effect(() => {
 <LazyDialog dialog={AddonsSection} bind:open={addonsOpen} />
 <LazyDialog dialog={WifiCountryDialog} bind:open={wifiCountryOpen} />
 <LazyDialog dialog={ModemCapabilitiesDialog} bind:open={modemCapabilitiesOpen} />
+<LazyDialog dialog={PortalSetting} bind:open={wifiSignInOpen} />
