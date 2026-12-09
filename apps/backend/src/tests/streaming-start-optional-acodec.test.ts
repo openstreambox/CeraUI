@@ -20,6 +20,7 @@ import {
 	getConfigFilePath,
 	setConfigFilePath,
 } from "../modules/config.ts";
+import { clearCapabilitiesCache } from "../modules/streaming/capabilities.ts";
 import {
 	initPipelines,
 	setMockHardware,
@@ -94,6 +95,7 @@ afterAll(async () => {
 		setMockHardware("rk3588");
 		await initPipelines();
 	} finally {
+		clearCapabilitiesCache();
 		if (savedMockMode === undefined) delete process.env.MOCK_MODE;
 		else process.env.MOCK_MODE = savedMockMode;
 		setConfigFilePath(savedConfigPath);
