@@ -1122,7 +1122,8 @@ export function createStreamSessionOrchestrator(
 			// On an authority peer an Idle frame is not Idle evidence unless vacant.
 			const authority = deps.streamAuthority?.() === true;
 			// A confirmed idle engine has no lost session left to Stop.
-			if (!authority || event.vacant === true) lossRetiredGeneration = undefined;
+			if (!authority || event.vacant === true)
+				lossRetiredGeneration = undefined;
 			if (deps.canReconcileIdle?.() === false) {
 				ownership.protect();
 				if (
