@@ -17,10 +17,16 @@ The NetworkManager dummy interface `roam-counter` is excluded by exact name
 from the netif roster on both device-state events and OS polls.
 
 `onUsbNetScanCommitted(listener)` is an internal subscription, with an unsubscribe
-return value. It fires only after a changed committed snapshot; the deterministic
-snapshot key includes covered names and physical descriptors, including serial
-and idPath. It adds no wire event and never publishes raw serials. Steering
-subscribes to request reconciliation even when the netif payload is unchanged.
+return value. It fires after a changed scan snapshot or the retirement of a
+removed USB descriptor. A removal and a scan commit in the same turn notify once,
+after the retired row is withdrawn. The snapshot key includes covered names and
+physical descriptors, including serial and idPath. It adds no wire event and never
+publishes raw serials. Steering subscribes to reconcile even when the netif payload
+is unchanged.
+
+A confirmed absence is excluded from USB coverage and the queued retry. A name
+whose cached USB descriptor was retired stays held for fresh identity evidence
+on return, including when its old netdev never had a running row.
 
 `usbNetScanCovers(ifname)` accepts completed reads with or without a USB
 descriptor. `identityDeadlineExpired(ifname)` uses the shared 15 second monotonic

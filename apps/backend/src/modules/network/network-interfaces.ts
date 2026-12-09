@@ -348,16 +348,17 @@ function installScanSettlement(): void {
 			broadcastNetif();
 		}
 	});
-	const stopReadingInvalidated = onUsbNetReadingInvalidated(() => {
-		// The deferred publication keeps the monitor path honest: it invalidates
-		// before dropping the netif entry, so publishing inline would repeat the
-		// removed name. These are the frames the scan's own commit edge used to
-		// emit for the removal, and the roster must not keep the dongle's row.
-		queueMicrotask(() => {
-			broadcastNetif();
-			void broadcastModemRoster();
-		});
-	});
+	const stopReadingInvalidated = onUsbNetReadingInvalidated(
+		(name, hadUsbDescriptor) => {
+			// A down interface can have a descriptor before it has a published row.
+			if (hadUsbDescriptor) usbObservedNames.add(name);
+			// Retirement withdraws the netif row after invalidating its reading.
+			queueMicrotask(() => {
+				broadcastNetif();
+				void broadcastModemRoster();
+			});
+		},
+	);
 	stopScanSettlement = () => {
 		stopNetdevRetired();
 		stopScanCommitted();

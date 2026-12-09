@@ -61,10 +61,16 @@ let physicalDescriptors: Map<string, UsbPhysicalDescriptor> = new Map();
 let sharedSerialHashes = new Set<string>();
 let coveredIfnames = new Set<string>();
 let coveredEpochs = new Map<string, number>();
-const netdevRemovalEpochs = new Map<string, number>();
+const netdevRemovals = new Map<
+	string,
+	{ epoch: number; hadKernelPresence: boolean }
+>();
 const awaitingReplacementIdentity = new Set<string>();
 const scanCommittedListeners = new Set<() => void>();
-const readingInvalidatedListeners = new Set<() => void>();
+const readingInvalidatedListeners = new Set<
+	(ifname: string, hadUsbDescriptor: boolean) => void
+>();
+let retirementCommitQueued = false;
 const identityFirstPublishedAt = new Map<string, number>();
 const identityDeadlineWarnings = new Set<string>();
 
@@ -79,7 +85,7 @@ export function usbNetScanCovers(ifname: string): boolean {
 export function usbNetScanCoversCurrentPresence(ifname: string): boolean {
 	return (
 		coveredIfnames.has(ifname) &&
-		coveredEpochs.get(ifname) === (netdevRemovalEpochs.get(ifname) ?? 0)
+		coveredEpochs.get(ifname) === (netdevRemovals.get(ifname)?.epoch ?? 0)
 	);
 }
 
@@ -109,8 +115,9 @@ export function invalidateUsbNetReading(
 	ifname: string,
 	epoch: number,
 	replaced: boolean,
+	hadKernelPresence = false,
 ): void {
-	netdevRemovalEpochs.set(ifname, epoch);
+	netdevRemovals.set(ifname, { epoch, hadKernelPresence });
 	if (replaced) awaitingReplacementIdentity.add(ifname);
 	const coverage = coveredIfnames.delete(ifname);
 	coveredEpochs.delete(ifname);
@@ -121,18 +128,34 @@ export function invalidateUsbNetReading(
 	identityDeadlineWarnings.delete(ifname);
 	if (!(coverage || descriptor || marker || modemMarker)) return;
 	setPresentPhysicalDevices(presentDeviceRecords());
-	for (const listener of readingInvalidatedListeners) listener();
+	for (const listener of readingInvalidatedListeners)
+		listener(ifname, descriptor);
 }
 
 // A retirement discards the name's committed observations. Whether a successor
 // must also wait for fresh identity is the netif owner's call (Wi-Fi radios keep
 // their own lifetime), so the hold is set there, not here.
-onNetdevRetired((ifname, epoch) =>
-	invalidateUsbNetReading(ifname, epoch, false),
-);
+onNetdevRetired((ifname, epoch, _fencePoll, retired, replaced) => {
+	const hadUsbDescriptor = physicalDescriptors.has(ifname);
+	invalidateUsbNetReading(ifname, epoch, false, retired?.present === true);
+	if (!hadUsbDescriptor || replaced || retirementCommitQueued) return;
+	// The netif owner's retirement listener still has to withdraw the row.
+	// A scan committing other changes in this turn publishes both together.
+	retirementCommitQueued = true;
+	queueMicrotask(() => {
+		if (!retirementCommitQueued) return;
+		try {
+			publishScanCommit();
+		} catch (err) {
+			logger.debug("usb-net scan degraded", { err });
+		}
+	});
+});
 
 /** Fired once per removal that actually discarded committed USB state. */
-export function onUsbNetReadingInvalidated(listener: () => void): () => void {
+export function onUsbNetReadingInvalidated(
+	listener: (ifname: string, hadUsbDescriptor: boolean) => void,
+): () => void {
 	readingInvalidatedListeners.add(listener);
 	return () => {
 		readingInvalidatedListeners.delete(listener);
@@ -184,6 +207,11 @@ export function onUsbNetScanCommitted(listener: () => void): () => void {
 	return () => {
 		scanCommittedListeners.delete(listener);
 	};
+}
+
+function publishScanCommit(): void {
+	retirementCommitQueued = false;
+	for (const listener of scanCommittedListeners) listener();
 }
 
 function snapshotKey(current: UsbNetMarkerSets): string {
@@ -256,7 +284,7 @@ export function scanUsbNetMarkers(
 		reads
 			? (ifname) =>
 					reads.set(ifname, {
-						epoch: netdevRemovalEpochs.get(ifname) ?? 0,
+						epoch: netdevRemovals.get(ifname)?.epoch ?? 0,
 						witness: readNetdevWitness(ifname),
 					})
 			: undefined,
@@ -284,14 +312,23 @@ async function runUsbNetScan(
 			return false;
 		}
 		const stale = new Set<string>();
+		const absent = new Set<string>();
 		for (const name of ifnames) {
 			const read = reads.get(name);
-			if (!read || read.epoch !== (netdevRemovalEpochs.get(name) ?? 0)) {
+			const current = readNetdevWitness(name);
+			const previous = netdevWitness(name);
+			const removal = netdevRemovals.get(name);
+			if (
+				current.present === false &&
+				(previous?.present === true ||
+					read?.witness.present === true ||
+					removal?.hadKernelPresence)
+			)
+				absent.add(name);
+			if (!read || read.epoch !== (removal?.epoch ?? 0)) {
 				stale.add(name);
 				continue;
 			}
-			const current = readNetdevWitness(name);
-			const previous = netdevWitness(name);
 			if (
 				netdevChanged(previous, current) ||
 				netdevChanged(read.witness, current)
@@ -313,7 +350,10 @@ async function runUsbNetScan(
 					read.witness.present !== false && hasNetdevWitness(read.witness),
 				);
 				stale.add(name);
-			} else if (hasNetdevWitness(read.witness) !== hasNetdevWitness(current)) {
+			} else if (
+				absent.has(name) ||
+				hasNetdevWitness(read.witness) !== hasNetdevWitness(current)
+			) {
 				stale.add(name);
 			} else {
 				noteNetdevWitness(name, current);
@@ -377,13 +417,14 @@ async function runUsbNetScan(
 			}
 		}
 		const changed = identified || snapshotKey(cachedSets()) !== before;
-		if (changed) {
-			for (const listener of scanCommittedListeners) listener();
-		}
-		if (stale.size > 0 && resample) {
+		if (changed) publishScanCommit();
+		if (resample && [...stale].some((name) => !absent.has(name))) {
+			// A confirmed absence ends this request for the name. An appearance
+			// needs its own scan, even if the kernel reuses the same name.
+			const retryIfnames = ifnames.filter((name) => !absent.has(name));
 			queueMicrotask(() => {
 				if (generation === usbNetScanGeneration)
-					void refreshUsbNetMarkers(ifnames, deps, { resample: false });
+					void refreshUsbNetMarkers(retryIfnames, deps, { resample: false });
 			});
 		}
 		return changed;
@@ -474,13 +515,14 @@ export function resetUsbNetMarkers(): void {
 	// fenced out rather than left to repopulate the caches this just cleared.
 	usbNetScanGeneration += 1;
 	inFlightUsbNetScan = undefined;
+	retirementCommitQueued = false;
 	markers = new Map();
 	modemNetMarkers = new Map();
 	physicalDescriptors = new Map();
 	sharedSerialHashes = new Set();
 	coveredIfnames = new Set();
 	coveredEpochs = new Map();
-	netdevRemovalEpochs.clear();
+	netdevRemovals.clear();
 	awaitingReplacementIdentity.clear();
 	identityFirstPublishedAt.clear();
 	identityDeadlineWarnings.clear();

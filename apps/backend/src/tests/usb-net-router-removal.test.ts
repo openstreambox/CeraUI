@@ -46,6 +46,7 @@ import {
 	defaultRouterCellularScanDeps,
 	getRouterCellularMarker,
 	getUsbPhysicalDescriptor,
+	onUsbNetReadingInvalidated,
 	onUsbNetScanCommitted,
 	type RouterCellularScanDeps,
 	refreshUsbNetMarkers,
@@ -121,6 +122,34 @@ function routerScan(serial?: string, name = ROUTER, ip = IP) {
 	});
 }
 
+const routerRunning = firstSightIfconfig(ROUTER, IP);
+const routerDown = routerRunning.replace(",RUNNING", "");
+
+function trackedRouter(output: string) {
+	const deps = routerDongleDeps();
+	let descriptorReadable = true;
+	const scan = firstSightScan(output, {
+		blocked: [],
+		buses: { [ROUTER]: "usb" },
+		indexed: true,
+		usbReader: {
+			...deps,
+			resolveLink: async (path) =>
+				descriptorReadable ? deps.resolveLink(path) : undefined,
+		},
+	});
+	return {
+		...scan,
+		unplug: () => {
+			descriptorReadable = false;
+			scan.setOutput("");
+		},
+		setDescriptorReadable: (readable: boolean) => {
+			descriptorReadable = readable;
+		},
+	};
+}
+
 let frames: Array<{ type: string; data: unknown }> = [];
 
 function rosterFrames() {
@@ -193,6 +222,71 @@ test("an unchanged down interface does not cause USB scan commits on each tick",
 		unsubscribe();
 	}
 });
+
+for (const order of ["poll first", "cadence first"] as const) {
+	test(`removing a down USB router commits once with ${order}`, async () => {
+		const scan = trackedRouter(routerRunning);
+		await updateNetif();
+		expect(addressedBond()?.linkId).toBe(ROUTER_LINK);
+		scan.setOutput(routerDown);
+		await updateNetif();
+		expect(getNetworkInterfaces()[ROUTER]).toBeUndefined();
+		expect(getUsbPhysicalDescriptor(ROUTER)).toBeDefined();
+
+		const coveredOnCommit: boolean[] = [];
+		let invalidations = 0;
+		const offCommit = onUsbNetScanCommitted(() => {
+			coveredOnCommit.push(usbNetScanCovers(ROUTER));
+		});
+		const offInvalidated = onUsbNetReadingInvalidated(() => {
+			invalidations++;
+		});
+		try {
+			scan.unplug();
+			if (order === "poll first") await updateNetif();
+			await refreshRouterCellularState();
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			if (order === "cadence first") await updateNetif();
+			await refreshRouterCellularState();
+
+			expect(invalidations).toBe(1);
+			expect(coveredOnCommit).toEqual([false]);
+			expect(getUsbPhysicalDescriptor(ROUTER)).toBeUndefined();
+			expect(usbNetScanCovers(ROUTER)).toBe(false);
+		} finally {
+			offCommit();
+			offInvalidated();
+		}
+	});
+}
+
+for (const readable of [true, false]) {
+	test(`same-name USB return respects saved opt-out with ${readable ? "readable" : "delayed"} identity`, async () => {
+		const scan = trackedRouter(routerDown);
+		getConfig().bond_opt_out = { [ROUTER_LINK]: true };
+		await updateNetif();
+		expect(getNetworkInterfaces()[ROUTER]).toBeUndefined();
+		expect(getUsbPhysicalDescriptor(ROUTER)).toBeDefined();
+
+		scan.unplug();
+		await refreshRouterCellularState();
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		scan.setOutput(routerRunning);
+		scan.setIndex(ROUTER, 17);
+		scan.setDescriptorReadable(readable);
+		await updateNetif();
+
+		expect(netIfBuildMsg()[ROUTER]).toMatchObject({ ip: IP, enabled: false });
+		expect(addressedBond()).toBeUndefined();
+		if (!readable) {
+			expect(getUsbPhysicalDescriptor(ROUTER)).toBeUndefined();
+			scan.setDescriptorReadable(true);
+			await refreshRouterCellularState();
+		}
+		expect(getUsbPhysicalDescriptor(ROUTER)).toBeDefined();
+		expect(addressedBond()).toBeUndefined();
+	});
+}
 
 for (const removal of ["monitor", "absent"] as const) {
 	test(`a removed router dongle is retracted from the roster after ${removal} removal`, async () => {
