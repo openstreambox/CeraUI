@@ -2603,6 +2603,7 @@ export const SUPPORT_LOG_DYNAMIC_CALLS: readonly string[] = [
 	"src/modules/streaming/bluetooth-audio-resilience.ts: logger.info(message)",
 	"src/modules/streaming/cerastream-backend.ts: this.deps.logger.warn(message)",
 	"src/modules/streaming/stream-session-orchestrator.ts: logger.warn(message)",
+	"src/modules/streaming/streamloop/autostart.ts: logger.warn(message)",
 	"src/modules/streaming/streamloop/session.ts: logger.warn(message)",
 	"src/modules/streaming/streamloop/start-stream.ts: logger.warn(message)",
 	"src/modules/system/hardware-kind.ts: defaultLogger.debug(message)",
