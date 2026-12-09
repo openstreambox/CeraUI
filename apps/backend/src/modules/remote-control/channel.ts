@@ -43,10 +43,12 @@
  * `isConnected()` exported here.
  */
 
-import WebSocket, { type RawData } from "ws";
+import type { RawData } from "ws";
 
 import type { RuntimeConfig } from "../../helpers/config-schemas.ts";
 import { logger } from "../../helpers/logger.ts";
+import { openOutboundWebSocket } from "../../helpers/outbound-websocket.ts";
+import { isDevelopment } from "../../mocks/mock-config.ts";
 import { getConfig } from "../config.ts";
 import { canDialControlChannel } from "../identity/index.ts";
 import { verifyDeviceControlToken } from "../pairing/device-token.ts";
@@ -54,8 +56,13 @@ import {
 	type ControlChannelEndpoint,
 	resolveControlChannelEndpoint,
 } from "../remote/control-endpoint.ts";
+import { createNotificationPeerRelay } from "../remote/notification-relay.ts";
 import { getLastCapabilities } from "../streaming/capabilities.ts";
-import { isRealDevice } from "../system/device-detection.ts";
+import { hasCapability } from "../system/board-capabilities.ts";
+import {
+	getNotificationRelayRevision,
+	getNotificationRelaySnapshot,
+} from "../ui/notifications.ts";
 import { reportActiveProfile } from "./active-profile-reporter.ts";
 import {
 	CommandSchema,
@@ -89,6 +96,7 @@ type IntervalHandle = ReturnType<typeof setInterval>;
  */
 export interface ControlSocket {
 	send(data: string): void;
+	bufferedAmount?: number;
 	ping(): void;
 	close(): void;
 	onOpen(listener: () => void): void;
@@ -146,12 +154,15 @@ export interface ControlChannelDeps {
 function defaultCreateSocket(url: string, authToken?: string): ControlSocket {
 	const ws =
 		authToken !== undefined
-			? new WebSocket(url, {
+			? openOutboundWebSocket(url, {
 					headers: { Authorization: `Bearer ${authToken}` },
 				})
-			: new WebSocket(url);
+			: openOutboundWebSocket(url);
 	return {
 		send: (data) => ws.send(data),
+		get bufferedAmount() {
+			return ws.bufferedAmount;
+		},
 		ping: () => ws.ping(),
 		close: () => ws.close(),
 		onOpen: (listener) => ws.on("open", listener),
@@ -162,14 +173,14 @@ function defaultCreateSocket(url: string, authToken?: string): ControlSocket {
 	};
 }
 
-function defaultDeps(isReal: boolean): ControlChannelDeps {
+function defaultDeps(requireVerifiedControl: boolean): ControlChannelDeps {
 	return {
 		canDial: canDialControlChannel,
 		resolveEndpoint: () => resolveControlChannelEndpoint(),
 		createSocket: defaultCreateSocket,
 		getControlToken: () => getConfig().remote_key,
 		verifyToken: (token) =>
-			verifyDeviceControlToken(token, undefined, { isRealDevice: isReal }),
+			verifyDeviceControlToken(token, undefined, { requireVerifiedControl }),
 		getConfig,
 		getProfileCatalogVersion: () =>
 			getLastCapabilities()?.profile_catalog_version,
@@ -308,6 +319,21 @@ function stopKeepalive(): void {
 	}
 }
 
+let notificationTimer: ReturnType<typeof setInterval> | undefined;
+const notificationRelay = createNotificationPeerRelay(
+	"cloud",
+	getNotificationRelaySnapshot,
+	() => (state?.connected ? state.socket : undefined),
+	{
+		readRevision: getNotificationRelayRevision,
+		sendFrame: (frame) => sendFrame(frame as Frame),
+	},
+);
+function stopNotificationRelay() {
+	clearInterval(notificationTimer);
+	notificationTimer = undefined;
+}
+
 function handleOpen(): void {
 	if (!state) return;
 	const { deps } = state;
@@ -320,10 +346,15 @@ function handleOpen(): void {
 	// (re)connect (cloud Todo 15): the hub loses the snapshot on disconnect, so
 	// force past the de-dup even when the config is unchanged.
 	reportActiveProfile({ force: true });
+	notificationRelay.flush(true);
+	stopNotificationRelay();
+	notificationTimer = setInterval(() => notificationRelay.flush(), 250);
+	notificationTimer.unref();
 	startKeepalive();
 }
 
 function handleClose(): void {
+	stopNotificationRelay();
 	if (!state) return;
 	const { deps } = state;
 	const wasConnected = state.connected;
@@ -421,6 +452,7 @@ function dial(): void {
  * across reboots and test cases.
  */
 function teardown(): void {
+	stopNotificationRelay();
 	if (!state) return;
 	if (state.reconnectTimer !== undefined) {
 		state.deps.clearTimer(state.reconnectTimer);
@@ -472,8 +504,12 @@ export function isConnected(): boolean {
 export async function initControlChannel(
 	overrides: Partial<ControlChannelDeps> = {},
 ): Promise<void> {
-	const isReal = await isRealDevice();
-	const deps: ControlChannelDeps = { ...defaultDeps(isReal), ...overrides };
+	const canControl = await hasCapability("device-control");
+	const requireVerifiedControl = !isDevelopment();
+	const deps: ControlChannelDeps = {
+		...defaultDeps(requireVerifiedControl),
+		...overrides,
+	};
 
 	teardown();
 	state = {
@@ -486,7 +522,7 @@ export async function initControlChannel(
 	};
 
 	// Gate (spec §9): an unpaired / unresolved device MUST NOT dial.
-	if (!deps.canDial()) {
+	if ((!canControl && !isDevelopment()) || !deps.canDial()) {
 		deps.logger.info(
 			"control-channel: unpaired, control channel gated (no dial)",
 		);
