@@ -13,6 +13,7 @@ import {
 import * as eventStore from "../modules/events/store.ts";
 import { record } from "./helpers/device-query.ts";
 import { retentionFixture } from "./helpers/device-retention.ts";
+import { privateEventStore } from "./helpers/private-event-store.ts";
 
 let f: ReturnType<typeof retentionFixture>;
 let ceiling:
@@ -126,6 +127,7 @@ test("unknown ceiling allows detail only and leaves maintenance inert", async ()
 	expect(f.schedule.mock.calls).toEqual([]);
 });
 test("storage includes recursive disk accounting and a bounded source sample", async () => {
+	using _events = privateEventStore();
 	const r = await service();
 	writeFileSync(join(f.dir, "debug.log"), "legacy");
 	const storage = await r.getStorage();
