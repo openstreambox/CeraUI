@@ -43,7 +43,20 @@ test.each([
 		);
 		expect(
 			scan.mock.calls.map(([input]) => [input.options, input.matches]),
-		).toEqual([[end === "tail" ? ["-r"] : [], [`_BOOT_ID=${bootId}`]]]);
+		).toEqual([
+			end === "tail"
+				? [["-r"], [`_BOOT_ID=${bootId}`]]
+				: [
+						[],
+						[
+							`_BOOT_ID=${bootId}`,
+							"_SYSTEMD_UNIT=systemd-journald.service",
+							"+",
+							`_BOOT_ID=${bootId}`,
+							"SYSLOG_IDENTIFIER=systemd-journald",
+						],
+					],
+		]);
 	},
 );
 

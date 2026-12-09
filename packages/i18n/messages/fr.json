@@ -3141,6 +3141,8 @@
 	"systemLogs.events.showAll": "Afficher tous les événements",
 	"systemLogs.events.loadFailed": "Impossible de lire l'historique des événements.",
 	"systemLogs.events.rawRemoved": "Les journaux bruts de ce démarrage ont été supprimés.",
+	"systemLogs.events.noPreviousBoot": "Aucun démarrage antérieur dans le journal.",
+	"systemLogs.events.timeUnverified": "Heure non vérifiée",
 	"systemLogs.events.diagnostics": "Diagnostic",
 	"systemLogs.events.diagnosticsCode": "Code de l'événement : {code}",
 	"systemLogs.raw.filters": "Filtres",

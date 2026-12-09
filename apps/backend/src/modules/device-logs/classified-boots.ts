@@ -37,6 +37,23 @@ export async function classifyFinishedBoot(
 	}
 }
 
+/** The prior retained journal boot, with only the two relevant windows read. */
+export async function previousJournalBoot(): Promise<LogBootInfo | undefined> {
+	const journal = (await listUnclassifiedBoots()).filter(
+		(boot) => boot.logsAvailable,
+	);
+	const previous = journal.find((boot) => boot.index === -1 && !boot.current);
+	if (!previous) return undefined;
+	try {
+		const next = journal[journal.indexOf(previous) - 1];
+		const summary = await classifyFinishedBoot(previous, next, readEvents());
+		return { ...previous, ...summary, evidence: [...summary.evidence] };
+	} catch {
+		// Discovery succeeded. Keep the identity when the evidence read fails.
+		return previous;
+	}
+}
+
 /** Classified public boot list; the discovery module remains independently owned. */
 export async function listBoots(): Promise<LogBootInfo[]> {
 	const rows = await listUnclassifiedBoots();

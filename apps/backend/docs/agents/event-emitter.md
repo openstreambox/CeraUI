@@ -58,10 +58,14 @@ Physical device latency, CPU cost and journal volume remain unmeasured.
 
 After the guarded boot version log, `device-start.ts` collects the version
 context, appends it as an object to the boot ring, and emits flat
-`device_started` params. The classified boot list's journal `index === -1`
-supplies the previous identity, shutdown classification and unclean evidence.
-An unavailable list leaves the previous fields null; a failed boot append
-does not suppress the independent events. Version collection failure remains
+`device_started` params. The retained journal boot at `index === -1` supplies
+the previous identity, shutdown classification and unclean evidence. A successful
+discovery with no earlier journal boot records `previousShutdown: "not_retained"`.
+An unavailable list leaves the previous fields null. A bounded read of systemd's
+`NTPSynchronized` property marks the startup events `timeProvisional: true`
+when synchronization is unconfirmed. The bundle preserves that flag and the
+original timestamps. A failed boot append still allows the independent events.
+Version collection failure remains
 owned by the noncritical boot guard.
 
 Power submission records a refusal at admission or a shutdown request after

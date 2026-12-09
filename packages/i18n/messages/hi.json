@@ -3126,6 +3126,8 @@
 	"systemLogs.events.showAll": "सभी इवेंट दिखाएँ",
 	"systemLogs.events.loadFailed": "इवेंट इतिहास नहीं पढ़ा जा सका।",
 	"systemLogs.events.rawRemoved": "इस बूट के रॉ लॉग हटा दिए गए।",
+	"systemLogs.events.noPreviousBoot": "जर्नल में कोई पिछला बूट नहीं है।",
+	"systemLogs.events.timeUnverified": "समय की पुष्टि नहीं हुई",
 	"systemLogs.events.diagnostics": "निदान",
 	"systemLogs.events.diagnosticsCode": "इवेंट कोड: {code}",
 	"systemLogs.raw.filters": "फ़िल्टर",

@@ -3141,6 +3141,8 @@
 	"systemLogs.events.showAll": "Mostrar todos los eventos",
 	"systemLogs.events.loadFailed": "No se pudo leer el historial de eventos.",
 	"systemLogs.events.rawRemoved": "Se eliminaron los logs de este arranque.",
+	"systemLogs.events.noPreviousBoot": "No hay un arranque anterior en el registro.",
+	"systemLogs.events.timeUnverified": "Hora sin verificar",
 	"systemLogs.events.diagnostics": "Diagnóstico",
 	"systemLogs.events.diagnosticsCode": "Código del evento: {code}",
 	"systemLogs.raw.filters": "Filtros",

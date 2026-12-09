@@ -10,9 +10,20 @@ export async function readShutdownWindow(
 	const limit = end === "tail" ? 100 : 50;
 	const records: RawJournalRecord[] = [];
 	const scan = shouldUseMocks() ? scanMockJournal : scanJournal;
+	const bootMatch = `_BOOT_ID=${bootId}`;
 	const result = await scan({
 		options: end === "tail" ? ["-r"] : [],
-		matches: [`_BOOT_ID=${bootId}`],
+		// Kernel startup traffic can fill the raw head before journald runs.
+		matches:
+			end === "tail"
+				? [bootMatch]
+				: [
+						bootMatch,
+						"_SYSTEMD_UNIT=systemd-journald.service",
+						"+",
+						bootMatch,
+						"SYSLOG_IDENTIFIER=systemd-journald",
+					],
 		onRecord(record) {
 			records.push(record);
 			return records.length === limit ? "stop" : "continue";

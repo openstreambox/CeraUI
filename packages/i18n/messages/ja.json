@@ -2906,6 +2906,8 @@
 	"systemLogs.events.showAll": "すべてのイベントを表示",
 	"systemLogs.events.loadFailed": "イベント履歴を読み込めませんでした。",
 	"systemLogs.events.rawRemoved": "この起動の生ログは削除されました。",
+	"systemLogs.events.noPreviousBoot": "ジャーナルに以前の起動はありません。",
+	"systemLogs.events.timeUnverified": "時刻は未確認",
 	"systemLogs.events.diagnostics": "診断情報",
 	"systemLogs.events.diagnosticsCode": "イベントコード: {code}",
 	"systemLogs.raw.filters": "フィルター",

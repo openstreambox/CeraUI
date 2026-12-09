@@ -3126,6 +3126,8 @@
 	"systemLogs.events.showAll": "Alle Ereignisse anzeigen",
 	"systemLogs.events.loadFailed": "Der Ereignisverlauf konnte nicht gelesen werden.",
 	"systemLogs.events.rawRemoved": "Die Rohprotokolle dieses Systemstarts wurden entfernt.",
+	"systemLogs.events.noPreviousBoot": "Kein früherer Systemstart im Journal.",
+	"systemLogs.events.timeUnverified": "Uhrzeit nicht bestätigt",
 	"systemLogs.events.diagnostics": "Diagnose",
 	"systemLogs.events.diagnosticsCode": "Ereigniscode: {code}",
 	"systemLogs.raw.filters": "Filter",
