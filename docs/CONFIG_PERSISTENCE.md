@@ -14,6 +14,39 @@ database instead of JSON files" is a fair question to ask explicitly, once,
 and write down — rather than re-litigate it the next time someone notices
 `config.json` is a flat file.
 
+## Private file permissions
+
+Credential-bearing config, relay cache, hotspot credentials, stream markers and
+remembered-browser membership use the canonical `helpers/config-loader.ts` writer
+`writeFileAtomicSync` with `{ mode: 0o600 }`. Private modem, Bluetooth, two-radio,
+idle and update-state writers and the development browser-test token seed use
+the same writer. Public DNS/operator caches, APT pin files and signed OS artifacts
+keep their default creation mode.
+
+The canonical writer opens a random sibling temp with exclusive creation and
+the requested mode (0600 for private state), explicitly sets descriptor
+permissions before writing, syncs the file, renames it and syncs the parent
+directory. Existing permissions stricter than the requested mode are preserved.
+Non-regular targets and a symlink immediate parent are refused;
+parent directories are not chmod-ed. Temp names are
+`.<basename>.<UUID>.<pid>.tmp`, compatible with the boot orphan sweep. Failures
+before publication remove only that invocation's temp. A directory-sync failure
+after rename is reported even though the private replacement is already visible.
+This contract assumes the containing path is controlled by the service owner;
+it does not provide descriptor-relative protection against parent substitution.
+At startup, known config, credential, token and marker files are tightened to
+owner-only permissions, preserving stricter owner modes. The sweep opens regular
+files without following symlinks and checks the descriptor identity before chmod;
+missing and non-regular files are ignored. It reports one summary of changes (and
+one warning summary if any files could not be tightened), without logging contents.
+
+Disposable two-radio `status.json` is published only when its serialized view
+changes, with private permissions and atomic replacement but no file or directory
+fsync. SIM PIN and kiosk token files are ephemeral tmpfs secrets and also skip
+fsync. Durable configuration, credentials, tokens and recovery state retain both
+file and directory fsync. Status loss after a crash is acceptable; its existing
+path and consumer contract are unchanged.
+
 ## 1. Per-file placement map
 
 ### Read authority versus preferences
@@ -50,10 +83,10 @@ leave a truncated or half-written file on disk, because POSIX `rename` is
 atomic. The exact temp-file name is:
 
 ```
-.<basename>.<pid>.tmp
+.<basename>.<UUID>.<pid>.tmp
 ```
 
-e.g. `.config.json.12345.tmp`, `.auth_tokens.json.999.tmp`. `writeTextFileAtomic`
+e.g. `.config.json.<UUID>.12345.tmp`, `.auth_tokens.json.<UUID>.999.tmp`. `writeTextFileAtomic`
 (`apps/backend/src/helpers/text-files.ts:43`) is a thin wrapper that delegates
 to the same function, so every atomic writer in the table below leaves an
 orphan matching that one pattern and nothing else. T7's boot sweep
@@ -89,11 +122,21 @@ notification obligation or cross-process exactly-once guarantee.
 
 The optional `ssh_persistent` boolean in `config.json` stores the operator's
 SSH-at-boot choice across OS slots. `setSshPersistent` saves it after the unit
-confirms the change. Boot adopts the unit's enabled/disabled state when the
-field is absent; otherwise it reconciles the saved choice after SSH password
-sync. A mask is never changed, errors do not block boot, and temporary SSH
-Start/Stop never writes this field. A damaged-config rebuild loses the choice
-and adopts the current unit without changing it. See the
+confirms the change. When the field is absent, boot migrates the unit state.
+An exact `enabled` records on and other reported states record off. A failed
+or empty probe leaves the field unset and makes no unit changes during
+migration. Reconciliation runs after SSH password sync. Saved off disarms the
+current slot's persistent link and, on the first reconciliation of each boot,
+stops the SSH service and cancels a queued start. Backend restarts preserve
+temporary SSH started by the operator. Temporary SSH Start/Stop never writes
+this field. Production images disable `ssh.socket`. CeraUI manages
+`ssh.service`, so a socket enabled independently can still activate SSH.
+
+A disable performed on an older slot that only changes its systemd link
+cannot veto a saved on choice. The new slot uses the saved choice, since a
+fresh slot's default is also disabled. A damaged-config rebuild loses the
+choice and migrates the current unit state without changing the unit on that
+boot. See the
 [SSH module contract](../apps/backend/docs/agents/dev-mock-seams.md#ssh-boot-persistence-is-a-second-axis-not-a-side-effect-exists).
 
 Streaming format settings keep their existing saved keys and defaults.
@@ -111,6 +154,7 @@ See the [audio input contract](../apps/backend/docs/agents/streaming-rpc-procedu
 
 | File | Writer | Atomicity | Notes |
 |------|--------|-----------|-------|
+| `/data/ceralive/srt-forward.json`, `srt-forward.secret` | `loadForwardConfig`, `loadForwardSecret` | Private temp + file fsync + rename + directory fsync | Operator-owned forwarding settings and generated phone credential, outside the package payload. One-time migration from `setup.json.srt_forward` and its sibling secret; persistent settings win. Invalid settings fail closed; empty/corrupt private secret files regenerate. |
 | `log-settings.json` | `saveLogSettings` (`apps/backend/src/modules/device-logs/settings.ts`) | Atomic (`writeFileAtomicSync`) | CWD-relative operator retention and journal-detail settings, stored separately from `config.json` so an A/B rollback cannot remove them. Missing files default to no user limit and `debug` detail. Invalid or unreadable files warn and use defaults without being rewritten. |
 | `log-state.json` | `updateLogState` (`apps/backend/src/modules/device-logs/settings.ts`) | Atomic (`writeFileAtomicSync`) | CWD-relative device log history epoch, clear timestamp and last-maintenance result. Strictly validated on load; invalid files warn and remain untouched. |
 | `config.json` | `saveConfig` (`modules/config.ts:93`) | Atomic (`writeFileAtomicSync`) | The single runtime state file: relay target, audio/video settings, kiosk state, add-on state, and (see below) the password/SSH hashes. Pre-dates T6 (E3 guardrail). At boot a damaged file is archived to `config.json.damaged-<sha256>` and replaced by first-run settings; an unreadable one is never written and is retried after the server binds (`modules/config-boot.ts`, see UPDATE-RECOVERY.md). **Ownership consequence (pre-existing, owner decision):** when the damaged file holds no salvageable bcrypt `password_hash` (zero-byte, truncated before the hash, unparseable), the device is UNCLAIMED after the reset and any LAN client that connects first can set the password. That is identical to merge-base 23bcf379, whose permissive loader logged "Invalid JSON in config file ... using defaults" and showed the same prompt; this record does not narrow it. |
@@ -118,7 +162,7 @@ See the [audio input contract](../apps/backend/docs/agents/streaming-rpc-procedu
 | `update-image-channel.json` | `saveUpdateSettings`, one-time `loadUpdateSettings` migration (`modules/system/update-settings.ts`) | Atomic (`writeFileAtomicSync`), after the settings file | Strict schema 1 with `channel` (`beta` or `stable`) and `allowSystemDownloadsOverCellular` (boolean, missing means false). This private field alone supplies public `allowSystemOverCellular`; the old six-key check permission cannot grant downloads. Explicit download consent and Stable selection survive v2026.11.1 rollback because its writer leaves this file untouched, including when it changes the old check permission. A legacy settings file without this sidecar migrates to beta images with download consent false; failed writes warn once and retry on a later load. Reads of a present sidecar write nothing. Both files absent means beta defaults without writes. Missing authority requires fresh approval; malformed authority refuses loading; an explicit settings save repairs both files. Same durable directory as `update-settings.json`, across A/B slot changes. |
 | `/data/ceralive/update-state/idle.json` | `noteStreamEnded` (`modules/system/idle-state.ts`) | Atomic (`writeFileAtomicSync`) | Last stream-end epoch milliseconds only; survives a backend restart and OTA slot swap. Preview, remote-command, start-lease and UI heartbeat timestamps are process-local. The boot-time baseline conservatively prevents a restarted backend from declaring an immediately idle device; `getIdleStatus()` reads it for scheduled update admission. |
 | `notification_dismissals.json` | `NotificationDismissalStore.recordDismissal` (`modules/ui/notification-dismissals.ts`) | Atomic (`writeFileAtomicSync`); written before memory, so a failed write throws and remembers nothing | Durable record of which persistent notifications the operator dismissed, keyed by SEMANTIC identity so a dismissal survives a page reload AND a backend restart. Ordinary keys are LRU-capped at 256; `update:os-rollback:<version>` keys are exempt, growing by at most one per recorded OS rollback, matching `quarantine.json` `os[]`. Corruption-quarantined. Path overridable via `CERALIVE_DISMISSALS_FILE` (tests). See the dedicated subsection below. |
-| `ceralive_update_offer.json` | `reconcileCeraliveUpdateNotice` (`modules/system/ceralive-update-notice.ts`) | Atomic (`writeFileAtomicSync`), written before any broadcast and only when changed; a failed write leaves the notice unchanged | The current CeraLive offer, `{version:8, offer:[{name,arch,version}]|null}`: the last complete check's first-party offer (exact instances), or `null` once a complete check found none pending with dpkg showing any stored offer installed. Written only by a complete check; an incomplete or unknown one changes nothing; no proof is stored. Validated by the writer against the reader's schema and 4 KiB limit. CWD-relative beside `notification_dismissals.json`. Startup reads it (bounded, regular file, canonical first-party rows (`isFirstPartyPackage`, which contains the legacy roster)), and only keeps it for the next check, whose "none" needs dpkg to show a stored offer installed; startup announces, removes and writes nothing. A stored none derives nothing. A prior-version, missing, unreadable or invalid file derives nothing and is replaced by the next complete check. Written only after `initCeraliveUpdateNotice()` runs, so tests that never opt in write nothing. See [the retraction contract](../apps/backend/docs/agents/a-persistent-notification-must-be-retractable.md#the-ceralive-update-offer-is-withdrawn-only-on-positive-evidence-exists). |
+| `ceralive_update_offer.json` | `reconcileCeraliveUpdateNotice` (`modules/system/ceralive-update-notice.ts`) | Atomic (`writeFileAtomicSync`), written before any broadcast and only when changed; a failed write leaves the notice unchanged | The current CeraLive offer, `{version:8, offer:[{name,arch,version}]|null}`: the last complete check's first-party offer (exact instances), or `null` once a complete check found none pending with each instance of any stored offer installed (dpkg) or no longer apt's candidate. Written only by a complete check; an incomplete or unknown one changes nothing; no proof is stored. Validated by the writer against the reader's schema and 4 KiB limit. CWD-relative beside `notification_dismissals.json`. Startup reads it (bounded, regular file, canonical first-party rows (`isFirstPartyPackage`, which contains the legacy roster)), and only keeps it for the next check, whose "none" needs dpkg to show a stored offer installed, or apt to no longer offer it; startup announces, removes and writes nothing. A stored none derives nothing. A prior-version, missing, unreadable or invalid file derives nothing and is replaced by the next complete check. Written only after `initCeraliveUpdateNotice()` runs, so tests that never opt in write nothing. See [the retraction contract](../apps/backend/docs/agents/a-persistent-notification-must-be-retractable.md#the-ceralive-update-offer-is-withdrawn-only-on-positive-evidence-exists). |
 | `hotspot_credentials.json` | `rememberHotspotCredentials` (`modules/wifi/hotspot-credentials.ts`) | Atomic (`writeFileAtomicSync`) | Per-adapter hotspot SSID/password, keyed by the radio's PERMANENT hardware address. A BACKSTOP behind NetworkManager's own `.nmconnection` files (which stay the source of truth) for the one case they cannot cover — a profile deleted outside CeraUI. Writes are inert until `initHotspotCredentials()` runs, so a test that never opts in writes nothing. See the dedicated subsection below. |
 
 #### Hotspot credentials store — why it exists alongside NetworkManager
@@ -216,7 +260,7 @@ transient behavior.
   `notification_dismissals.json.corrupt-<timestamp>`, the event is logged, and the
   store starts fresh with an empty set. A corrupt file never throws or crashes boot.
   The quarantine sidecar uses a `.corrupt-<ts>` suffix — distinct from the atomic
-  writer's `.<basename>.<pid>.tmp` temp convention, so the T7 orphan sweep does not
+  writer's `.<basename>.<UUID>.<pid>.tmp` temp convention, so the T7 orphan sweep does not
   touch it.
 
 ### Setup / hardware identity

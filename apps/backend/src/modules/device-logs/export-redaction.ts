@@ -68,6 +68,9 @@ type CredentialPolicy =
 			readonly format: (entry: LogEntry) => string;
 	  };
 
+/** What `known` returns when it withholds a whole message. */
+const WHOLE_MESSAGE: ReadonlySet<string> = new Set(["", "[REDACTED]"]);
+
 export function exportCredentialPolicy(): CredentialPolicy {
 	const stores = credentialStoresState();
 	if (stores === "pending") return { ok: false, error: "CREDENTIALS_LOADING" };
@@ -133,7 +136,15 @@ export function exportCredentialPolicy(): CredentialPolicy {
 			project(record) {
 				const entry = toLogEntry(record);
 				const raw = journalTextBeforeCut(record);
-				const message = raw?.message ?? entry.message;
+				// Secret keys are found on the original text, before held values
+				// are replaced, so a replaced value can't hide the key beside it.
+				// When the held-value rules alone already withhold the whole
+				// message (a held value in an encoded form), that stays: masking a
+				// key first could cut the encoded value and hide it from them.
+				const original = raw?.message ?? entry.message;
+				const message = WHOLE_MESSAGE.has(known(original).text)
+					? original
+					: exact.keys(original).text;
 				const cleanUnit = known(entry.unit);
 				const cleanMessage = known(message);
 				const joined = known(entry.unit + message);

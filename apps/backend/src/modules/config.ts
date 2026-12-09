@@ -16,11 +16,11 @@
 */
 
 import type { AddonConfig, AddonState } from "@ceraui/rpc/schemas";
-
 import {
 	loadJsonConfig,
 	writeFileAtomicSync,
 } from "../helpers/config-loader.ts";
+import { configLogView } from "../helpers/config-log-view.ts";
 import {
 	coerceLegacySource,
 	RUNTIME_CONFIG_DEFAULTS,
@@ -32,6 +32,8 @@ import {
 	RuntimeConfigAuthorityError,
 	readRuntimeConfigAuthority,
 } from "../helpers/runtime-config-authority.ts";
+import { setSrtPassphraseRedactionSource } from "../helpers/srt-secret-redaction.ts";
+import { setStreamIdRedactionSource } from "../helpers/stream-id-secret.ts";
 import { MOCK_CONFIG_PAIRING_DEFAULTS } from "../mocks/mock-config.ts";
 import { shouldUseMocks } from "../mocks/mock-service.ts";
 import { getPasswordHash, setPasswordHash } from "../rpc/state/password.ts";
@@ -60,6 +62,11 @@ export function setConfigFilePath(filePath: string): void {
 }
 
 let config: RuntimeConfig = {};
+setSrtPassphraseRedactionSource(() => [config.srt_passphrase]);
+setStreamIdRedactionSource(() => [
+	config.srt_streamid,
+	config.relay_streamid_override,
+]);
 let authorityFailure: RuntimeConfigAuthorityError | undefined;
 
 export async function loadConfig() {
@@ -89,7 +96,9 @@ export async function loadConfig() {
 		Object.assign(config, MOCK_CONFIG_PAIRING_DEFAULTS);
 	}
 
-	logger.debug("config loaded", config);
+	// Allowlisted fields only: this record lands in the persistent journal on
+	// every start, and the loaded config still holds every credential here.
+	logger.debug("config loaded", configLogView(config));
 
 	// Lazy import breaks the config↔audio cycle (audio.ts imports getConfig).
 	const { warnIfConfiguredAudioSourceUnavailable } = await import(
@@ -118,7 +127,7 @@ export function saveConfig() {
 	// Must stay sync: sync callers (setBitrate/setAutostart) depend on the write
 	// finishing before return. Atomic (temp+fsync+rename) so a crash mid-write
 	// can't corrupt config.json — add-on state lives here too (E3).
-	writeFileAtomicSync(configFile, JSON.stringify(dataToSave));
+	writeFileAtomicSync(configFile, JSON.stringify(dataToSave), { mode: 0o600 });
 }
 
 /** False until a strict load has succeeded; the boot owner retries until it does. */
