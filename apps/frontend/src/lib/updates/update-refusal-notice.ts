@@ -13,6 +13,7 @@ const REASON_KEYS: ReadonlyMap<string, string> = new Map([
 	["repos_unreachable", "settings.updates.checkFailed.repos_unreachable"],
 	["refresh_failed", "general.updateCheckReasonRefreshFailed"],
 	["discovery_failed", "general.updateCheckReasonDiscoveryFailed"],
+	["dpkg_interrupted", "settings.updates.checkFailed.dpkg_interrupted"],
 ]);
 
 export const UPDATE_REFUSED_GENERIC_KEY = "notifications.updateRefusedGeneric";
