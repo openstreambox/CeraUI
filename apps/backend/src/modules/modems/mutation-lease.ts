@@ -50,13 +50,18 @@ import { MODEM_MUTATION_JOURNAL_VERSION } from "@ceraui/rpc/schemas";
 import { logger } from "../../helpers/logger.ts";
 import { isForwardActive } from "../streaming/forward-activity.ts";
 import {
+	currentLifecycleHolder,
 	getMutationBlocks,
 	isLifecycleHeld,
 	type ModemMutationLease,
 	tryAcquireModemJournalKey,
 	tryAcquireModemMutation,
+	tryAcquireModemRestartKey,
 } from "../streaming/lifecycle-admission.ts";
-import { isRecoveryPending } from "../streaming/recovery-barrier.ts";
+import {
+	isHelperRecoveryPending,
+	isRecoveryPending,
+} from "../streaming/recovery-barrier.ts";
 import { refreshMutationBlocks } from "./mutation-blocks.ts";
 import {
 	commitMutationEntry,
@@ -263,6 +268,40 @@ export async function withBackgroundModemLease<T>(
 	const refusal = backgroundModemRefusal(stableKey);
 	if (refusal) return refuse(refusal);
 	const lease = tryAcquireModemJournalKey(stableKey);
+	if (!lease) return refuse("mutation_in_progress");
+	try {
+		return { ok: true, value: await run() };
+	} finally {
+		lease.release();
+	}
+}
+
+/** Refuse an operator restart during recovery, a link transition or forwarding. */
+export function modemRestartAdmissionRefusal(
+	stableKey: string,
+): ModemMutationRefusal | undefined {
+	if (isRecoveryPending() || isHelperRecoveryPending())
+		return "recovery_pending";
+	const block = getMutationBlocks().find(
+		(candidate) => candidate.stableKey === stableKey,
+	);
+	if (block) return block.refusal;
+	if (isForwardActive()) return "streaming_active";
+	const holder = currentLifecycleHolder();
+	if (holder !== undefined)
+		return holder === "streaming" ? "streaming_active" : "mutation_in_progress";
+	return undefined;
+}
+
+export async function withModemRestartLease<T>(
+	stableKey: string | undefined,
+	run: () => Promise<T>,
+): Promise<MutationOutcome<T>> {
+	if (stableKey === undefined || stableKey === "")
+		return refuse("identity_unresolved");
+	const refusal = modemRestartAdmissionRefusal(stableKey);
+	if (refusal) return refuse(refusal);
+	const lease = tryAcquireModemRestartKey(stableKey);
 	if (!lease) return refuse("mutation_in_progress");
 	try {
 		return { ok: true, value: await run() };

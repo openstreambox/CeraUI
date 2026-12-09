@@ -49,10 +49,13 @@ import type {
 import {
 	deriveModemStableKey,
 	mayRenderModule,
+	modemRestartFirmwareMatches,
+	modemRestartQualification,
 	networkTypeChangeRestartsModem,
 } from "@ceraui/rpc/schemas";
 import { logger } from "../../helpers/logger.ts";
 import { shouldUseMocks } from "../../mocks/mock-service.ts";
+import { mockRestartConfirmation } from "../../mocks/providers/modem-restart.ts";
 import { getCellularStack } from "../cellular/cellular-stack.ts";
 import { getDbusModemCache } from "../cellular/dbus-modem-cache.ts";
 import { getUdevProvisionalCache } from "../cellular/udev-provisional-cache.ts";
@@ -89,6 +92,11 @@ import {
 	readLockOpenEvidence,
 	resolveModemLock,
 } from "./modem-lock-state.ts";
+import type { RestartTarget } from "./modem-restart.ts";
+import {
+	modemRestartDevice,
+	type RestartConfirmation,
+} from "./modem-restart-device.ts";
 import {
 	modemUsbModeForStableKey,
 	refreshModemUsbModes,
@@ -133,6 +141,13 @@ export type ModemIdPathReader = () => Promise<ReadonlyMap<string, string>>;
 
 let idPaths: ReadonlyMap<string, string> = new Map();
 let retainedSyntheticIds: ReadonlyMap<string, number> = new Map();
+let restartConfirmations = new Map<
+	number,
+	RestartConfirmation & { stableKey: string }
+>();
+let restartConfirmationRead:
+	| Promise<Map<number, RestartConfirmation>>
+	| undefined;
 const routerCellularIfnames = new Map<string, string>();
 
 /**
@@ -243,6 +258,81 @@ function collectRadioSources(): ProjectedModemSource[] {
 		);
 	}
 	return sources;
+}
+
+function restartCandidate(
+	source: ProjectedModemSource,
+): RestartTarget | undefined {
+	const qualification = modemRestartQualification(source.model);
+	if (
+		source.runtimeId === null ||
+		source.kind !== "mm-managed" ||
+		!source.stableKey ||
+		!qualification ||
+		!modemRestartFirmwareMatches(
+			qualification.family,
+			source.additive?.firmware_revision,
+		)
+	)
+		return undefined;
+	return {
+		id: source.runtimeId,
+		stableKey: source.stableKey,
+		family: qualification.family,
+	};
+}
+
+/** Use cached evidence only when the requested row still describes its port and modem. */
+export function getModemRestartConfirmation(
+	id: number,
+	stableKey: string | undefined,
+	name: string,
+): RestartConfirmation | undefined {
+	const evidence = restartConfirmations.get(id);
+	if (!evidence || evidence.stableKey !== stableKey || evidence.name !== name)
+		return undefined;
+	return { token: evidence.token, name: evidence.name };
+}
+
+/** Refresh independently of the modem update lock and publish against committed rows. */
+export function refreshModemRestartConfirmations(onChange: () => void): void {
+	if (shouldUseMocks() || restartConfirmationRead) return;
+	const targets = collectRadioSources().flatMap(
+		(source) => restartCandidate(source) ?? [],
+	);
+	if (targets.length === 0 && restartConfirmations.size === 0) return;
+	const read = modemRestartDevice().readConfirmations(
+		targets,
+		AbortSignal.timeout(8_000),
+	);
+	restartConfirmationRead = read;
+	void read
+		.catch(() => new Map<number, RestartConfirmation>())
+		.then((confirmations) => {
+			if (restartConfirmationRead !== read) return;
+			restartConfirmationRead = undefined;
+			const next = new Map<
+				number,
+				RestartConfirmation & { stableKey: string }
+			>();
+			for (const target of targets) {
+				const confirmation = confirmations.get(target.id);
+				if (confirmation)
+					next.set(target.id, { ...confirmation, stableKey: target.stableKey });
+			}
+			const changed =
+				next.size !== restartConfirmations.size ||
+				[...next].some(([id, evidence]) => {
+					const previous = restartConfirmations.get(id);
+					return (
+						previous?.token !== evidence.token ||
+						previous.name !== evidence.name
+					);
+				});
+			restartConfirmations = next;
+			if (changed) onChange();
+		})
+		.catch(() => logger.debug("modem restart confirmation publication failed"));
 }
 
 /**
@@ -734,7 +824,8 @@ function readProvisionalSources(
 export function buildProjectedModemsMessage(
 	fullState: Record<number, true> | undefined = undefined,
 ): WireModemsMessage {
-	const result = projectModemWire(collectSources(), {
+	const sources = collectSources();
+	const result = projectModemWire(sources, {
 		hasGsmAutoconfig: resolveGsmAutoconfigSupport(),
 		networkScanFor: (runtimeId) => getModem(runtimeId)?.network_scan,
 		previousSyntheticIds: retainedSyntheticIds,
@@ -754,6 +845,19 @@ export function buildProjectedModemsMessage(
 		lockFor: projectModemLock,
 		...(fullState !== undefined ? { fullState } : {}),
 	});
+	const mock = shouldUseMocks();
+	for (const source of sources) {
+		const target = restartCandidate(source);
+		if (!target) continue;
+		const confirmation = mock
+			? {
+					token: mockRestartConfirmation(target.id, target.stableKey),
+					name: source.name,
+				}
+			: getModemRestartConfirmation(target.id, target.stableKey, source.name);
+		const row = result.message[target.id];
+		if (confirmation && row) row.restart_confirmation = confirmation;
+	}
 	retainedSyntheticIds = result.syntheticIds;
 	return result.message;
 }
@@ -860,6 +964,8 @@ export function resetModemWireProducer(): void {
 	rosterReadInFlight = false;
 	idPaths = new Map();
 	retainedSyntheticIds = new Map();
+	restartConfirmations = new Map();
+	restartConfirmationRead = undefined;
 	routerCellularIfnames.clear();
 	routerCellularIdentities.clear();
 	resetPhysicalIdentityRegistry();

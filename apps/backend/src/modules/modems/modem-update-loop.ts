@@ -87,13 +87,17 @@ import {
 	refreshModemStatus,
 	registerModemSafe,
 } from "./modem-registration.ts";
-import { broadcastModems } from "./modem-status.ts";
+import {
+	broadcastModemRestartConfirmations,
+	broadcastModems,
+} from "./modem-status.ts";
 import {
 	installLostModemRows,
 	noteAuthoritativeModemCycle,
 	noteModemRosterIncomplete,
 	noteModemRosterReadStarted,
 	refreshModemIdPaths,
+	refreshModemRestartConfirmations,
 	setPendingNetworkTypeCheck,
 } from "./modem-wire-producer.ts";
 import { getModem, getModemIds, removeModem } from "./modems-state.ts";
@@ -144,6 +148,7 @@ function publishModemsSnapshot(): void {
 		}
 	}
 	setModemsState(snapshot);
+	refreshModemRestartConfirmations(broadcastModemRestartConfirmations);
 }
 
 /**

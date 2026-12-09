@@ -52,3 +52,26 @@ describe("full modem descriptor retractions", () => {
 		expect(unlocked["7"]?.sim_lock).toBeUndefined();
 	});
 });
+
+it("keeps restart confirmation through a radio update and withdraws it on explicit clearance", () => {
+	const confirmed: ModemList = {
+		"7": {
+			ifname: "wwan0",
+			name: "modem",
+			network_type: { supported: ["4g"], active: "4g" },
+			network_scan: { generation: 20, phase: "completed" },
+			restart_confirmation: { token: "verified-unit", name: "modem" },
+		},
+	};
+	const radioUpdate = { "7": { radio_health: undefined } } as ModemList;
+	const afterRadio = mergeModemList(confirmed, radioUpdate);
+	expect(afterRadio["7"]?.restart_confirmation).toEqual({
+		token: "verified-unit",
+		name: "modem",
+	});
+
+	const retracted = { "7": { restart_confirmation: null } } as ModemList;
+	const updated = mergeModemList(afterRadio, retracted);
+	expect(updated["7"]?.restart_confirmation).toBeNull();
+	expect(updated["7"]?.network_scan?.generation).toBe(20);
+});
