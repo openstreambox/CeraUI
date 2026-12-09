@@ -19,6 +19,7 @@ const NM = "org.freedesktop.NetworkManager";
 const ROOT = "/org/freedesktop/NetworkManager";
 const DEVICE = `${NM}.Device`;
 const WIRELESS = `${DEVICE}.Wireless`;
+const PROPERTIES = "org.freedesktop.DBus.Properties";
 const OWNER = ":1.10";
 const dict = (entries: Record<string, DbusValue>): DbusValue =>
 	Object.entries(entries);
@@ -48,6 +49,8 @@ function model(budgetFile?: string) {
 		scanning: false,
 		profileEnabled: true,
 		profileIfname: "",
+		profileSsid: [65],
+		hasIp: true,
 		saved: true,
 		reserved: false,
 		peer: "",
@@ -59,6 +62,9 @@ function model(budgetFile?: string) {
 	let onRecheck: (() => void) | undefined;
 	let onRequest: (() => Promise<void>) | undefined;
 	let beforePhyRead: (() => void) | undefined;
+	let afterSecondPhyRead: (() => void) | undefined;
+	let phyReads = 0;
+	let onFirstActiveRead: (() => void) | undefined;
 	const bus: DbusTransport = {
 		async connect() {
 			connected = true;
@@ -111,7 +117,10 @@ function model(budgetFile?: string) {
 									autoconnect: radio.profileEnabled,
 									"interface-name": radio.profileIfname,
 								}),
-								"802-11-wireless": dict({ mode: "infrastructure" }),
+								"802-11-wireless": dict({
+									mode: "infrastructure",
+									ssid: radio.profileSsid,
+								}),
 							}),
 						];
 					case "RequestScan":
@@ -148,7 +157,8 @@ function model(budgetFile?: string) {
 								Autoconnect: radio.autoconnect,
 								ActiveConnection: up ? radio.active : "/",
 								AvailableConnections: up && radio.saved ? [radio.profile] : [],
-								Ip4Config: up ? `${ROOT}/IP4Config/${radio.id}` : "/",
+								Ip4Config:
+									up && radio.hasIp ? `${ROOT}/IP4Config/${radio.id}` : "/",
 								Ip6Config: "/",
 							}),
 						];
@@ -161,6 +171,11 @@ function model(budgetFile?: string) {
 							}),
 						];
 					case `${NM}.Connection.Active`:
+						if (onFirstActiveRead) {
+							const edit = onFirstActiveRead;
+							onFirstActiveRead = undefined;
+							edit();
+						}
 						return [dict({ Connection: radio.profile })];
 					case `${NM}.Settings.Connection`:
 						return [dict({ Unsaved: false })];
@@ -183,14 +198,18 @@ function model(budgetFile?: string) {
 				},
 				reserved: (ifname) =>
 					radios.some((item) => item.ifname === ifname && item.reserved),
+				phyHasNoSibling: (ifname: string) =>
+					radios.some((item) => item.ifname === ifname && item.peer === ""),
 				async iwDev() {
 					beforePhyRead?.();
-					return radios
+					const dump = radios
 						.map(
 							(radio) =>
 								`phy#${radio.id}\n\tInterface ${radio.ifname}\n\t\tifindex ${radio.id}\n\t\ttype managed\n${radio.peer}`,
 						)
 						.join("\n");
+					if (++phyReads === 2) afterSecondPhyRead?.();
+					return dump;
 				},
 			},
 			wake,
@@ -208,6 +227,27 @@ function model(budgetFile?: string) {
 	const state = (radio: typeof first, next: number, reason: number) => {
 		const previous = radio.state;
 		radio.state = next;
+		if (next === 100) {
+			for (const [iface, props] of [
+				[
+					DEVICE,
+					{
+						ActiveConnection: radio.active,
+						Ip4Config: radio.hasIp ? `${ROOT}/IP4Config/${radio.id}` : "/",
+					},
+				],
+				[WIRELESS, { ActiveAccessPoint: `${ROOT}/AccessPoint/${radio.id}` }],
+			] satisfies [string, Record<string, DbusValue>][]) {
+				listeners.get(`${PROPERTIES}.PropertiesChanged`)?.({
+					path: radio.path,
+					interface: PROPERTIES,
+					member: "PropertiesChanged",
+					sender: owner,
+					signature: "sa{sv}as",
+					body: [iface, dict(props), []],
+				});
+			}
+		}
 		listeners.get(`${DEVICE}.StateChanged`)?.({
 			path: radio.path,
 			interface: DEVICE,
@@ -312,6 +352,12 @@ function model(budgetFile?: string) {
 				onRecheck = fn;
 			};
 		},
+		afterFinalPhySnapshot(fn: () => void) {
+			afterSecondPhyRead = fn;
+		},
+		duringFirstActiveRead(fn: () => void) {
+			onFirstActiveRead = fn;
+		},
 		async loseBoth() {
 			await tick();
 			state(second, 120, 53);
@@ -331,6 +377,76 @@ function model(budgetFile?: string) {
 type Simulation = ReturnType<typeof model>;
 
 describe("Wi-Fi recovery scan assist", () => {
+	test("an AP sibling added after the final PHY sample still blocks dispatch", async () => {
+		const sim = model();
+		sim.second.reserved = true;
+		await sim.loseBoth();
+		sim.afterFinalPhySnapshot(() => {
+			sim.first.peer = "\tInterface ap1\n\t\tifindex 30\n\t\ttype AP\n";
+		});
+		await sim.tick(4_999);
+		expect(sim.requests).toHaveLength(0);
+		sim.first.peer = "";
+		await sim.tick(30_000);
+		expect(sim.requests.map(({ call }) => call.path)).toEqual([sim.first.path]);
+	});
+
+	test("a profile edit during the first activation read invalidates that proof", async () => {
+		const sim = model();
+		sim.second.saved = false;
+		sim.duringFirstActiveRead(() => {
+			sim.first.profileSsid = [66];
+			sim.profileUpdated(sim.first);
+		});
+		await sim.loseBoth();
+		await sim.tick(4_999);
+		expect(sim.requests).toHaveLength(0);
+		sim.first.active = `${ROOT}/ActiveConnection/3`;
+		sim.state(sim.first, 100, 0);
+		await sim.tick();
+		sim.state(sim.first, 30, 53);
+		await sim.tick(5_000);
+		expect(sim.requests.map(({ call }) => call.path)).toEqual([sim.first.path]);
+	});
+
+	test("an activation with no usable IP config cannot extend the outage cap", async () => {
+		const sim = model();
+		await sim.loseBoth();
+		sim.elapse(599_998);
+		sim.first.hasIp = false;
+		sim.state(sim.first, 100, 0);
+		sim.state(sim.first, 30, 53);
+		await sim.tick(5_000);
+		expect(sim.requests).toHaveLength(0);
+		expect(sim.assist.observationDelay()).toBeUndefined();
+	});
+
+	test("a restored reservation expires after the cooldown when its radio is idle", async () => {
+		const directory = mkdtempSync(join(tmpdir(), "wifi-recovery-abandoned-"));
+		const file = join(directory, "budget.json");
+		try {
+			const sim = model(file);
+			wifiRecoveryBudget(file).write(130_000, {
+				owner: OWNER,
+				path: sim.first.path,
+				incarnation: sim.first.incarnation,
+				lastScan: sim.first.lastScan,
+			});
+			await sim.loseBoth();
+			await sim.tick(29_998 - 1);
+			expect(sim.requests).toHaveLength(0);
+			sim.first.scanning = true;
+			await sim.tick(1);
+			expect(sim.requests).toHaveLength(0);
+			sim.first.scanning = false;
+			await sim.tick(90_000);
+			expect(sim.requests).toHaveLength(1);
+		} finally {
+			if (existsSync(file)) unlinkSync(file);
+			rmdirSync(directory);
+		}
+	});
+
 	test("a kernel-only AP sibling appearing during the final read blocks dispatch", async () => {
 		const sim = model();
 		await sim.loseBoth();

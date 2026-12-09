@@ -87,6 +87,7 @@ export interface RecoveryScanBudget {
 
 interface PendingScan extends RecoveryScanAttempt {
 	settled: boolean;
+	readonly restored: boolean;
 }
 
 function sameRoster(a: RecoverySnapshot, b: RecoverySnapshot): boolean {
@@ -178,7 +179,8 @@ export class WifiRecoveryScanAssist {
 			const stored = this.budget?.read();
 			if (!stored) return;
 			this.nextAttempt = stored.nextAttempt;
-			if (stored.pending) this.pending = { ...stored.pending, settled: true };
+			if (stored.pending)
+				this.pending = { ...stored.pending, settled: true, restored: true };
 		} catch {
 			this.budgetAvailable = false;
 			logger.warn("Wi-Fi recovery scan budget unavailable");
@@ -365,8 +367,7 @@ export class WifiRecoveryScanAssist {
 				!(await this.port.phyIdle(fresh, device).catch(() => false))
 			)
 				continue;
-			if (!this.valid(fresh, episode) || !this.port.current(fresh, device))
-				return;
+			if (!this.valid(fresh, episode)) return;
 			if (this.now() >= episode.deadline) {
 				this.end("expired");
 				return;
@@ -392,6 +393,7 @@ export class WifiRecoveryScanAssist {
 			incarnation: radio.incarnation,
 			lastScan: radio.lastScan,
 			settled: false,
+			restored: false,
 		};
 		try {
 			this.budget?.write(nextAttempt, pending);
@@ -402,11 +404,21 @@ export class WifiRecoveryScanAssist {
 			return;
 		}
 		this.nextAttempt = nextAttempt;
-		episode.lastAttempt = radio.path;
 		this.pending = pending;
+		if (this.now() >= episode.deadline) {
+			this.clearPending();
+			this.end("expired");
+			return;
+		}
+		if (!this.valid(snapshot, episode) || !this.port.current(snapshot, radio)) {
+			this.clearPending();
+			return;
+		}
+		// Initiate the call directly after the final synchronous kernel check.
+		const reply = this.port.request(snapshot, radio);
+		episode.lastAttempt = radio.path;
 		logger.info(`Wi-Fi recovery scan requested on ${radio.ifname}`);
-		void this.port
-			.request(snapshot, radio)
+		void reply
 			.catch(() => "unknown" as const)
 			.then((result) => {
 				if (this.stopped) return;
@@ -431,17 +443,24 @@ export class WifiRecoveryScanAssist {
 			radio?.incarnation !== pending.incarnation
 		) {
 			this.clearPending();
-		} else if (
-			radio.lastScan > pending.lastScan &&
-			(await this.port.observeCompletion(snapshot, radio).catch(() => false))
-		) {
-			this.clearPending();
-			logger.info(
-				`Wi-Fi recovery scan observed LastScan advance on ${radio.ifname} to ${radio.lastScan}`,
-			);
-			void this.port
-				.observeAccessPoints(snapshot, radio)
-				.catch(() => undefined);
+			return;
 		}
+		const completed = radio.lastScan > pending.lastScan;
+		// A restored reservation may have been written just before a crash, with
+		// no request sent. Retire it after the cooldown only if the radio is idle.
+		const staleReservation =
+			pending.restored &&
+			(this.budget?.now() ?? this.now()) >= this.nextAttempt;
+		if (!completed && !staleReservation) return;
+		if (
+			!(await this.port.observeCompletion(snapshot, radio).catch(() => false))
+		)
+			return;
+		this.clearPending();
+		if (!completed) return;
+		logger.info(
+			`Wi-Fi recovery scan observed LastScan advance on ${radio.ifname} to ${radio.lastScan}`,
+		);
+		void this.port.observeAccessPoints(snapshot, radio).catch(() => undefined);
 	}
 }

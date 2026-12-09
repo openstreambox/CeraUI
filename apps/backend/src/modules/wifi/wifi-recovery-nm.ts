@@ -19,6 +19,7 @@ import {
 	wifiScanInFlightForDevice,
 } from "./wifi-connections.ts";
 import { canHotspot, isApMode, isHotspotActive } from "./wifi-hotspot-types.ts";
+import { wifiInterfaceReaders } from "./wifi-interface-creation.ts";
 import { isWifiModeTargetPending } from "./wifi-interfaces.ts";
 import { wifiRadioIdentity } from "./wifi-radio-identity.ts";
 import { wifiRecoveryBootMs } from "./wifi-recovery-budget.ts";
@@ -52,6 +53,12 @@ const NM_AP_PATH = /^\/org\/freedesktop\/NetworkManager\/AccessPoint\/\d+$/;
 const NM_OWNER = /^:[0-9]+\.[0-9]+$/;
 const REFUSAL_MESSAGE =
 	/^(?:org\.freedesktop\.NetworkManager\.[\w.]+|org\.freedesktop\.DBus\.Error\.AccessDenied):/;
+const LINK_PATHS = [
+	"ActiveConnection",
+	"ActiveAccessPoint",
+	"Ip4Config",
+	"Ip6Config",
+];
 
 function pairs(value: DbusValue | undefined): Map<string, DbusValue> {
 	const result = new Map<string, DbusValue>();
@@ -83,6 +90,16 @@ function livePath(value: DbusValue | undefined): value is string {
 	return typeof value === "string" && value.startsWith("/") && value !== "/";
 }
 
+function usableInfrastructure(link: ReadonlyMap<string, DbusValue>): boolean {
+	return (
+		link.get("State") === NM_WIFI_ACTIVATED &&
+		link.get("Mode") === NM_MODE_INFRA &&
+		livePath(link.get("ActiveConnection")) &&
+		livePath(link.get("ActiveAccessPoint")) &&
+		(livePath(link.get("Ip4Config")) || livePath(link.get("Ip6Config")))
+	);
+}
+
 interface KernelRadio {
 	readonly incarnation: string;
 	readonly ifindex: number;
@@ -96,6 +113,32 @@ function kernelRadio(ifname: string): KernelRadio | undefined {
 				ifindex: witness.ifindex,
 			}
 		: undefined;
+}
+
+function phyHasNoSibling(ifname: string): boolean {
+	const net = "/sys/class/net";
+	const phyPath = (name: string) => `${net}/${name}/phy80211`;
+	try {
+		const phy = wifiInterfaceReaders.realpath(phyPath(ifname));
+		for (const name of wifiInterfaceReaders.readdir(net)) {
+			if (name === ifname) continue;
+			try {
+				if (wifiInterfaceReaders.realpath(phyPath(name)) === phy) return false;
+			} catch (error) {
+				if (
+					!(
+						error instanceof Error &&
+						"code" in error &&
+						error.code === "ENOENT"
+					)
+				)
+					return false;
+			}
+		}
+		return true;
+	} catch {
+		return false;
+	}
 }
 
 function reserved(ifname: string): boolean {
@@ -154,6 +197,7 @@ export interface RecoveryNmDeps {
 	readonly kernelRadio: (ifname: string) => KernelRadio | undefined;
 	readonly reserved: (ifname: string) => boolean;
 	readonly iwDev: () => Promise<string>;
+	readonly phyHasNoSibling?: (ifname: string) => boolean;
 }
 
 export function createWifiRecoveryNm(busAddress: string, wake: () => void) {
@@ -180,7 +224,10 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 	private activations = 0;
 	private stopped = false;
 	private readonly losses = new Map<string, number>();
+	private readonly linkProperties = new Map<string, Map<string, DbusValue>>();
+	private readonly usableActivations = new Set<string>();
 	private readonly wifiPaths = new Set<string>();
+	private readonly profileEdits = new Map<string, number>();
 	private readonly profilesByRadio = new Map<
 		string,
 		{
@@ -206,7 +253,10 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 		this.bus = undefined;
 		this.owner = undefined;
 		this.losses.clear();
+		this.linkProperties.clear();
+		this.usableActivations.clear();
 		this.wifiPaths.clear();
+		this.profileEdits.clear();
 		this.profilesByRadio.clear();
 		this.intent++;
 		bus?.off("disconnected", this.wake);
@@ -260,28 +310,33 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 		if (event.sender !== this.owner || !this.wifiPaths.has(event.path)) return;
 		const [state, before, reason] = event.body;
 		this.revision++;
-		if (state === NM_WIFI_ACTIVATED) {
-			this.losses.delete(event.path);
-			this.activations++;
-		}
+		const link = this.linkProperties.get(event.path);
+		if (state !== undefined) link?.set("State", state);
+		if (link && state === NM_WIFI_ACTIVATED)
+			this.rememberUsableActivation(event.path, link);
 		if (
 			reason === NM_REASON_USER_REQUESTED ||
 			reason === NM_REASON_CONNECTION_REMOVED
 		)
 			this.intent++;
-		if (
-			before === NM_WIFI_ACTIVATED &&
-			typeof reason === "number" &&
-			LINK_LOSS_REASONS.has(reason)
-		) {
-			this.losses.set(event.path, this.deps.now());
+		if (before === NM_WIFI_ACTIVATED && state !== NM_WIFI_ACTIVATED) {
+			const wasUsable = this.usableActivations.delete(event.path);
+			for (const key of LINK_PATHS) link?.delete(key);
+			if (
+				wasUsable &&
+				typeof reason === "number" &&
+				LINK_LOSS_REASONS.has(reason)
+			)
+				this.losses.set(event.path, this.deps.now());
 		}
 		this.wake();
 	};
 
 	private readonly settingsChanged = (event: SignalEvent) => {
-		if (event.sender !== this.owner) return;
+		if (event.sender !== this.owner || !NM_SETTINGS_PATH.test(event.path))
+			return;
 		this.revision++;
+		this.profileEdits.set(event.path, this.revision);
 		let affected = false;
 		for (const proof of this.profilesByRadio.values()) {
 			if (proof.profile === event.path) {
@@ -298,6 +353,17 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 	private readonly propertiesChanged = (event: SignalEvent) => {
 		if (event.sender !== this.owner) return;
 		const changed = pairs(event.body[1]);
+		const invalidated = event.body[2];
+		const link = this.linkProperties.get(event.path);
+		if (link && (event.body[0] === DEVICE || event.body[0] === WIRELESS)) {
+			for (const key of ["Mode", ...LINK_PATHS]) {
+				const value = changed.get(key);
+				if (value !== undefined) link.set(key, value);
+				if (Array.isArray(invalidated) && invalidated.includes(key))
+					link.delete(key);
+			}
+			this.rememberUsableActivation(event.path, link);
+		}
 		if (
 			event.path === ROOT &&
 			["WirelessEnabled", "WirelessHardwareEnabled", "NetworkingEnabled"].some(
@@ -323,7 +389,11 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 				"ActiveAccessPoint",
 				"Mode",
 				"LastScan",
-			].some((key) => changed.has(key))
+			].some(
+				(key) =>
+					changed.has(key) ||
+					(Array.isArray(invalidated) && invalidated.includes(key)),
+			)
 		) {
 			this.revision++;
 			if (
@@ -334,6 +404,16 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 			this.wake();
 		}
 	};
+
+	private rememberUsableActivation(
+		path: string,
+		link: ReadonlyMap<string, DbusValue>,
+	) {
+		if (this.usableActivations.has(path) || !usableInfrastructure(link)) return;
+		this.usableActivations.add(path);
+		this.losses.delete(path);
+		this.activations++;
+	}
 
 	private async call(call: MethodCall): Promise<DbusValue | undefined> {
 		if (!this.bus?.isConnected())
@@ -368,11 +448,17 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 			throw new Error("No NetworkManager owner");
 		if (owner !== this.owner) {
 			this.losses.clear();
+			this.linkProperties.clear();
+			this.usableActivations.clear();
 			this.wifiPaths.clear();
+			this.profileEdits.clear();
 			this.profilesByRadio.clear();
 			this.owner = owner;
 		}
 		const observedAt = this.deps.now();
+		// Already known activations were invalidated synchronously by the signal.
+		// Keep per-profile edits from this read until all first proofs are registered.
+		this.profileEdits.clear();
 		const { revision, intent, activations } = this;
 		const manager = await this.properties(owner, ROOT, NM);
 		const enabled =
@@ -397,8 +483,16 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 			if (!this.wifiPaths.has(path)) this.losses.delete(path);
 		}
 		const radios = await Promise.all(
-			wifi.map(({ path, props }) => this.readRadio(owner, path, props)),
+			wifi.map(({ path, props }) =>
+				this.readRadio(owner, path, props, revision),
+			),
 		);
+		for (const path of this.linkProperties.keys()) {
+			if (!this.wifiPaths.has(path)) {
+				this.linkProperties.delete(path);
+				this.usableActivations.delete(path);
+			}
+		}
 		for (const path of this.profilesByRadio.keys()) {
 			if (!this.wifiPaths.has(path)) this.profilesByRadio.delete(path);
 		}
@@ -428,6 +522,7 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 		owner: string,
 		path: string,
 		props: Map<string, DbusValue>,
+		revision: number,
 	): Promise<RecoveryRadio> {
 		const ifname = props.get("Interface");
 		if (typeof ifname !== "string" || !SAFE_IFNAME_RE.test(ifname))
@@ -449,12 +544,17 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 		)
 			throw new Error("Unreadable Wi-Fi state");
 		const active = props.get("ActiveConnection");
-		const usable =
-			state === NM_WIFI_ACTIVATED &&
-			wireless.get("Mode") === NM_MODE_INFRA &&
-			livePath(wireless.get("ActiveAccessPoint")) &&
-			livePath(active) &&
-			(livePath(props.get("Ip4Config")) || livePath(props.get("Ip6Config")));
+		const link = new Map<string, DbusValue>([["State", state]]);
+		for (const key of ["Mode", ...LINK_PATHS]) {
+			const value = props.get(key) ?? wireless.get(key);
+			if (value !== undefined) link.set(key, value);
+		}
+		const usable = usableInfrastructure(link);
+		if (revision === this.revision) {
+			this.linkProperties.set(path, link);
+			if (state !== NM_WIFI_ACTIVATED) this.usableActivations.delete(path);
+			this.rememberUsableActivation(path, link);
+		}
 		const connection =
 			usable && livePath(active)
 				? (await this.properties(owner, active, `${NM}.Connection.Active`)).get(
@@ -469,12 +569,15 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 		) {
 			const previous = this.profilesByRadio.get(path);
 			if (previous?.active !== active) {
+				// An edit can arrive before the first active-path reply identifies
+				// this profile. Retire that activation even on later reads.
+				const invalidated = (this.profileEdits.get(connection) ?? 0) > revision;
 				this.profilesByRadio.set(path, {
 					active,
 					profile: connection,
-					invalidated: false,
+					invalidated,
 				});
-				profile = connection;
+				if (!invalidated) profile = connection;
 			} else if (!previous.invalidated && previous.profile === connection) {
 				profile = connection;
 			}
@@ -520,7 +623,10 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 					const autoconnect = connection.get("autoconnect");
 					const interfaceName = connection.get("interface-name");
 					const props = await this.properties(snapshot.owner, path, SETTINGS);
-					return props.get("Unsaved") === false &&
+					const proof = this.profilesByRadio.get(radio.path);
+					return proof?.profile === path &&
+						!proof.invalidated &&
+						props.get("Unsaved") === false &&
 						connection.get("type") === "802-11-wireless" &&
 						(mode === "infrastructure" || mode === undefined) &&
 						(interfaceName === undefined ||
@@ -632,7 +738,9 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 			snapshot.revision === this.revision &&
 			snapshot.intent === this.intent &&
 			this.deps.kernelRadio(radio.ifname)?.incarnation === radio.incarnation &&
-			!this.deps.reserved(radio.ifname)
+			!this.deps.reserved(radio.ifname) &&
+			// A named kernel-only AP can appear after the asynchronous iw dump.
+			(this.deps.phyHasNoSibling ?? phyHasNoSibling)(radio.ifname)
 		);
 	}
 
