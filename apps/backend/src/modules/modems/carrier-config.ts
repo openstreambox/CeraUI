@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type {
 	CarrierConfigOptionsInput,
@@ -34,7 +35,10 @@ import {
 	watchCarrierConfig,
 } from "./carrier-config-watch.ts";
 import { modemStableKeyForMmTarget } from "./mutation-identity.ts";
-import { readMutationEntry } from "./mutation-journal.ts";
+import {
+	currentMutationJournalDeps,
+	readMutationEntry,
+} from "./mutation-journal.ts";
 import { withHeldJournalKey } from "./mutation-journal-retirement.ts";
 import { withJournaledModemMutation } from "./mutation-lease.ts";
 import { registerModemConfigInverse } from "./mutation-rollback.ts";
@@ -72,6 +76,10 @@ function choiceLocation(key: string) {
 			"/data/ceralive/carrier-config-choices",
 		id: createHash("sha256").update(key).digest("hex"),
 	};
+}
+
+function carrierDispatchStore() {
+	return { dir: join(currentMutationJournalDeps().dir, "carrier-dispatches") };
 }
 
 async function targetFor(
@@ -336,6 +344,11 @@ async function readManualChoiceStatus(
 	);
 	if (!record.success || record.data.anchor.family !== "dell")
 		return { status: "idle" };
+	const latestDispatch = await readPrivateJson(
+		carrierDispatchStore(),
+		id,
+	).catch(() => undefined);
+	if (latestDispatch !== record.data.attemptId) return { status: "idle" };
 	const entry = await readMutationEntry(stableKey).catch(() => null);
 	if (
 		entry === null ||
@@ -473,6 +486,20 @@ export async function switchCarrierConfig(
 				current.stableKey !== input.stableKey
 			)
 				return { confirmed: true, value: refused("identity_unresolved") };
+			if (source.family === "dell") {
+				// Fence older notices before contacting the modem. The optional
+				// notice store can fail and later surface its previous contents.
+				const { id } = choiceLocation(input.stableKey);
+				try {
+					await writePrivateJson(
+						carrierDispatchStore(),
+						id,
+						mutation.entry.attemptId,
+					);
+				} catch {
+					return { confirmed: true, value: refused("mutation_blocked") };
+				}
+			}
 			await mutation.markExecuting();
 			const result = await runCarrierConfigSwitch(
 				input.stableKey,

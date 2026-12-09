@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -497,6 +497,60 @@ test("an unwritable notice store leaves a confirmed Dell switch and later mutati
 		status: "switched",
 		name: tx.requested.name,
 	});
+	expect(await readMutationEntry(input.stableKey)).toBeUndefined();
+	const acquired = beginModemMutation(input.stableKey);
+	expect(acquired.ok).toBe(true);
+	if (acquired.ok) acquired.lease.release();
+});
+
+test("a failed Dell notice update cannot report an older choice as switched back", async () => {
+	const tx = dellTransaction();
+	expect(await tx.switchConfig()).toEqual({
+		status: "switched",
+		name: tx.requested.name,
+	});
+
+	const next = { id: "A1:B2:C3:D4", name: "NEW_CARRIER", revision: "08E0000E" };
+	const source = { ...tx.outgoing, generation: "switch", config: tx.requested };
+	tx.deps.target = async () => source;
+	tx.deps.catalog = async () => ({
+		options: [tx.requested, next],
+		active: tx.requested,
+	});
+	tx.deps.write = async (_target, _config, _automatic, reset) => {
+		reset();
+		tx.current({ ...source, generation: "next-switch", config: next });
+		return true;
+	};
+
+	const choices = join(dir, "choices");
+	const oldChoices = join(dir, "old-choices");
+	await rename(choices, oldChoices);
+	await writeFile(choices, "notice store temporarily unavailable");
+	expect(
+		await switchCarrierConfig(
+			{ ...input, choice: { mode: "manual", id: next.id } },
+			{ status: { status: "idle" }, cancelled: false },
+			tx.deps,
+		),
+	).toEqual({ status: "switched", name: next.name });
+	await unlink(choices);
+	await rename(oldChoices, choices);
+
+	tx.current({ ...source, generation: "reboot", config: next });
+	expect(await getCarrierConfigStatus(input.stableKey, tx.deps)).toEqual({
+		status: "idle",
+	});
+});
+
+test("a failed Dell dispatch fence refuses the switch and releases the mutation lease", async () => {
+	await writeFile(join(dir, "carrier-dispatches"), "not a directory");
+	const tx = dellTransaction();
+	expect(await tx.switchConfig()).toEqual({
+		status: "refused",
+		reason: "mutation_blocked",
+	});
+	expect(tx.writes).toEqual([]);
 	expect(await readMutationEntry(input.stableKey)).toBeUndefined();
 	const acquired = beginModemMutation(input.stableKey);
 	expect(acquired.ok).toBe(true);
