@@ -1034,6 +1034,7 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	["modem reconnect left the device to its new state"],
 	["modem reconnect skipped: another modem change holds the link set"],
 	["modem reconnect skipped: its device is not resolved"],
+	["modem restart confirmation publication failed"],
 	["modem restart finished without confirmed registration"],
 	["modem restart finished"],
 	["modem restart refused"],
