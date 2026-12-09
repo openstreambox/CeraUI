@@ -20,10 +20,13 @@ ModemManager index.
 
 ## Qualified models
 
-| Model | Method | Measured downtime | Wait bound |
-| --- | --- | --- | --- |
-| DW5821e | `mmcli -m N --reset` | 32.5 to 32.8 s, 3 runs | 120 s |
-| RM520N-GL | `mmcli -m N --reset` | 51.5 to 53.6 s, 3 runs | 150 s |
+| Model | Firmware | USB ID and composition | Measured downtime | Wait bound |
+| --- | --- | --- | --- | --- |
+| DW5821e | `T77W968.F1.0.0.5.2.GC.013` | `413c:81d7`, MBIM | 32.5 to 32.8 s, 3 runs | 120 s |
+| RM520N-GL | `RM520NGLAAR03A03M4G` | `2c7c:0801`, QMI | 51.5 to 53.6 s, 3 runs | 150 s |
+
+CeraUI calls ModemManager's Reset method. The restart tests used the same
+method through mmcli.
 
 Measured on a ROCK 5B+ (kernel 7.2, ModemManager 1.24.2): the DW5821e in the M.2
 slot, the RM520N-GL on the USB-C data port.
@@ -44,7 +47,8 @@ and nothing outside it is offered or accepted.
 
 ## Guards
 
-- **Qualified models only:** the RPC refuses any other model (`not_qualified`).
+- **Qualified variants only:** the RPC verifies the live model, firmware, USB
+  ID and composition. Other variants and locked modems return `not_qualified`.
 - **One at a time:** while any modem restarts, another restart is refused
   (`restart_in_progress`).
 - **Cooldown:** 3 minutes per modem after an attempt ends, whatever the result
@@ -52,6 +56,9 @@ and nothing outside it is offered or accepted.
 - **Only connection carrying a live stream:** refused (`only_link_live`) unless
   the operator confirms that cost. The UI then asks a second time, saying the
   stream has no connection until the modem is back.
+- **Unconfirmed stream status:** when the device cannot determine liveness,
+  the RPC refuses with `stream_liveness_unknown`. That refusal also applies to a
+  second confirmation.
 - **What counts as another live link:** a link the sender is using right now: a
   fresh row with a non-zero weight and a non-zero bitrate. It must also be
   positively a different uplink: another modem's interface, Ethernet, Wi-Fi or a
@@ -63,9 +70,11 @@ and nothing outside it is offered or accepted.
   A whole-subsystem modem transition waits for it too. It never refuses a Stream
   Start. Restart waits for journal and helper recovery to finish. A blocked
   modem, a stream launch or active forwarding also prevents a restart.
-- **The confirmed modem:** the request carries the `stable_key` the operator
-  confirmed. If the index now names another modem, it is refused
-  (`unknown_modem`).
+- **The confirmed modem:** the request carries the port's `stable_key`. Under
+  that key's lease, the backend verifies the USB unit identity is unique and
+  still in the same generation. It sends Reset to the verified ModemManager
+  object on its unique bus owner. A changed target or an unproven unit
+  identity is refused.
 - **No retry loops:** one attempt per press. A modem that accepted the reset and
   didn't come back gets no second action.
 - **One method:** ModemManager's reset. If ModemManager refuses it, the result
@@ -74,17 +83,19 @@ and nothing outside it is offered or accepted.
 
 ## Finding the modem again
 
-While waiting, the backend re-lists the modems at each poll (every 3 s), so the
-row comes back as soon as ModemManager lists the modem. It waits for a modem
-with the same `stable_key` (the ID_PATH-derived key
-of its USB port) that is listed under a different index, or that was gone and is
-back, and connected. The outcome follows the last observation:
+An independent bounded read matches the same unique unit at the same port in
+a new USB generation. When it sees registration, the restart releases its
+lease. The normal preparation and activation flow can then bring up the data
+bearer. Roster refreshes publish the returning row independently.
 
-- `back_connected`
-- `back_not_connected`, with its connection state
-- `not_back`, which means unplug it and plug it back in
-- `unchanged`: the reset was accepted but the modem never left
-- `failed`: ModemManager refused the reset
+- `back_connected` means the bearer was already up when the modem returned.
+- `back_registered` means the modem registered and data may still be reconnecting.
+- `back_not_connected` includes the last state seen for a returned unit whose
+  registration did not settle in time.
+- `not_back` means the last read showed the unit absent.
+- `unchanged` means the last read still showed the original USB generation.
+- `unconfirmed` means the last read failed or could not prove an outcome.
+- `failed` means ModemManager explicitly refused the reset.
 
 The client waits up to 170 s for the reply.
 
@@ -92,8 +103,8 @@ The client waits up to 170 s for the reply.
 
 The backend logs one line when a restart starts and one with its outcome. The
 outcome line carries the stable key, model family, method, old and new index,
-the connection state (when not connected) and elapsed seconds; the stable key
-stays in the local journal only. Every refusal gets one `modem restart refused` warning with its reason.
+the observed connection state and elapsed seconds. The stable key stays in the
+local journal. Every refusal gets one `modem restart refused` warning with its reason.
 These fields are closed vocabularies or bounded numbers, so a support download
 keeps them. No IMEI, ICCID or SIM data is
 logged. Nothing is persisted: a restart changes no setting, so there is nothing
@@ -127,7 +138,10 @@ mantienen la indicación de desconectarlo y volver a conectarlo.
 - **Límites:** un reinicio a la vez y una espera de 3 minutos por módem. Hay un
   único intento por pulsación, sin reintentos automáticos. Si ModemManager
   rechaza el reinicio, el resultado indica desconectarlo y volver a conectarlo.
-- **Identificación:** el módem vuelve con otro índice de ModemManager, así que se
-  reconoce por el puerto USB (`stable_key`).
+- **Identificación:** la operación requiere una identidad USB única. El módem
+  se reconoce en el mismo puerto USB (`stable_key`) tras volver a enumerarse.
+- **Estado y conexión:** si el estado de la transmisión es desconocido, el
+  reinicio se rechaza. Cuando el módem vuelve a registrarse, el reinicio se da
+  por confirmado y el dispositivo puede reactivar la conexión de datos.
 - **Registro:** cada reinicio deja una línea al empezar y otra con el resultado,
   incluidas en la descarga de soporte.

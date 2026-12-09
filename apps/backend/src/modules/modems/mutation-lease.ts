@@ -277,7 +277,7 @@ export async function withBackgroundModemLease<T>(
 }
 
 /** Refuse an operator restart during recovery, a link transition or forwarding. */
-function modemRestartAdmissionRefusal(
+export function modemRestartAdmissionRefusal(
 	stableKey: string,
 ): ModemMutationRefusal | undefined {
 	if (isRecoveryPending() || isHelperRecoveryPending())

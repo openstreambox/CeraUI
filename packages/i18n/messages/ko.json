@@ -3278,5 +3278,10 @@
 	"network.restart.refused.cooldown": "이 모뎀은 방금 다시 시작했습니다. {seconds}초 후에 다시 시도하세요.",
 	"network.restart.refused.busy": "이 모뎀은 다른 변경을 처리하는 중입니다. 잠시 후 다시 시도하세요.",
 	"network.restart.refused.streamStarting": "방송을 시작하는 중입니다. 잠시 후 다시 시도하세요.",
-	"network.restart.refused.other": "지금은 이 모뎀을 다시 시작할 수 없습니다."
+	"network.restart.refused.other": "지금은 이 모뎀을 다시 시작할 수 없습니다.",
+	"network.restart.status.registered": "{name}이 모바일 네트워크에 다시 등록되었습니다. 데이터 연결을 설정 중입니다.",
+	"network.restart.status.lastState": "{name}이 돌아왔지만 아직 연결되지 않았습니다. 마지막 상태: {state}.",
+	"network.restart.refused.staleTarget": "모뎀이 변경되었습니다. 현재 모뎀 행을 열고 다시 시도하세요.",
+	"network.restart.refused.unitIdentity": "이 모뎀을 고유하게 식별하지 못했습니다. 연결되어 있는지 확인하고 다시 시도하세요.",
+	"network.restart.refused.streamUnknown": "장치가 아직 스트리밍 중인지 확인할 수 없습니다. 스트림 상태가 갱신될 때까지 기다리세요."
 }

@@ -3498,5 +3498,10 @@
 	"network.restart.refused.cooldown": "यह मॉडेम अभी-अभी रीस्टार्ट हुआ है। {seconds} s बाद फिर कोशिश करें।",
 	"network.restart.refused.busy": "यह मॉडेम किसी और बदलाव में व्यस्त है। थोड़ी देर में फिर कोशिश करें।",
 	"network.restart.refused.streamStarting": "एक स्ट्रीम शुरू हो रही है। थोड़ी देर में फिर कोशिश करें।",
-	"network.restart.refused.other": "इस मॉडेम को अभी रीस्टार्ट नहीं किया जा सकता।"
+	"network.restart.refused.other": "इस मॉडेम को अभी रीस्टार्ट नहीं किया जा सकता।",
+	"network.restart.status.registered": "{name} फिर से मोबाइल नेटवर्क पर दर्ज हो गया है। डेटा कनेक्शन अभी बन रहा है।",
+	"network.restart.status.lastState": "{name} वापस आ गया है, लेकिन अभी कनेक्ट नहीं है। पिछली स्थिति: {state}।",
+	"network.restart.refused.staleTarget": "मॉडेम बदल गया है। उसकी मौजूदा पंक्ति खोलें और फिर कोशिश करें।",
+	"network.restart.refused.unitIdentity": "इस मॉडेम की अलग से पहचान नहीं हो सकी। देखें कि यह लगा हुआ है और फिर कोशिश करें।",
+	"network.restart.refused.streamUnknown": "डिवाइस अभी तय नहीं कर पा रहा कि कोई स्ट्रीम चल रही है या नहीं। स्ट्रीम की स्थिति अपडेट होने तक प्रतीक्षा करें।"
 }

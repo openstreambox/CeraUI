@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { modemMutationRefusalSchema } from './modems.schema';
+import { connectionStatusSchema, modemMutationRefusalSchema } from './modems.schema';
 
 /**
  * Restart modem: which models may be restarted from software, and how long the
@@ -21,7 +21,7 @@ import { modemMutationRefusalSchema } from './modems.schema';
  *
  * `expectedSeconds` is what the confirmation tells the operator: how long the
  * link is out of the bond. `boundSeconds` is how long the backend waits for the
- * modem to show up again in its own modem list, connected, before it reports
+ * modem to show up again and register before it reports
  * that it did not. That list follows ModemManager through the status poll, which
  * lagged the link by up to about 35 s on the bench, so the bound is the slowest
  * measured restart plus two poll periods, rounded up.
@@ -29,13 +29,19 @@ import { modemMutationRefusalSchema } from './modems.schema';
 export const MODEM_RESTART_MODELS = [
 	{
 		family: 'dw5821e',
-		pattern: /^DW5821e\b/i,
+		pattern: /^DW5821e(?: Snapdragon X20 LTE)?$/i,
+		firmware: 'T77W968.F1.0.0.5.2.GC.013',
+		usbId: '413c:81d7',
+		usbMode: 'mbim',
 		expectedSeconds: 35,
 		boundSeconds: 120,
 	},
 	{
 		family: 'rm520n-gl',
-		pattern: /^RM520N-GL\b/i,
+		pattern: /^RM520N-GL$/i,
+		firmware: 'RM520NGLAAR03A03M4G',
+		usbId: '2c7c:0801',
+		usbMode: 'qmi',
 		expectedSeconds: 55,
 		boundSeconds: 150,
 	},
@@ -64,6 +70,16 @@ export function modemRestartQualification(
 			};
 }
 
+/** A firmware must match the measured variant for the same model. */
+export function modemRestartFirmwareMatches(
+	family: ModemRestartFamily,
+	firmware: string | undefined,
+): boolean {
+	return MODEM_RESTART_MODELS.some(
+		(candidate) => candidate.family === family && candidate.firmware === firmware?.trim(),
+	);
+}
+
 /** Seconds a modem must rest after a restart attempt before the next one. */
 export const MODEM_RESTART_COOLDOWN_SECONDS = 180;
 
@@ -74,7 +90,7 @@ export const restartModemInputSchema = z
 		/**
 		 * The `stable_key` of the modem the operator confirmed. The index alone can
 		 * name a different modem by the time the request lands (a replug or another
-		 * restart renumbers them), so a mismatch is refused as `unknown_modem`.
+		 * restart renumbers them), so a mismatch is refused as `stale_target`.
 		 */
 		stableKey: z.string().min(1),
 		confirm: z.literal(true),
@@ -103,28 +119,34 @@ export type RestartModemInput = z.infer<typeof restartModemInputSchema>;
 export const restartModemRefusalSchema = z.enum([
 	...modemMutationRefusalSchema.options,
 	'unknown_modem',
+	'stale_target',
+	'unit_identity_unproven',
 	'not_qualified',
 	'restart_in_progress',
 	'cooldown',
 	'only_link_live',
+	'stream_liveness_unknown',
 ]);
 export type RestartModemRefusal = z.infer<typeof restartModemRefusalSchema>;
 
 /**
  * What happened once a restart was started.
  *
- *   back_connected      the same modem (same USB port) is listed again and connected.
- *   back_not_connected  it is listed again but not connected within the wait.
- *   not_back            no modem on that port within the wait.
- *   unchanged           ModemManager accepted the reset, but the modem never left
- *                       its index within the wait, so nothing proves it restarted.
+ *   back_connected      the same unit is back in a new USB generation and already connected.
+ *   back_registered     the same unit registered. Normal activation owns the bearer.
+ *   back_not_connected  the unit is back but has not registered within the wait.
+ *   not_back            the final read saw the unit was absent.
+ *   unchanged           the last read still showed the original USB generation.
+ *   unconfirmed         the last read could not establish the result.
  *   failed              ModemManager refused the reset; nothing happened to the modem.
  */
 export const restartModemOutcomeSchema = z.enum([
 	'back_connected',
+	'back_registered',
 	'back_not_connected',
 	'not_back',
 	'unchanged',
+	'unconfirmed',
 	'failed',
 ]);
 export type RestartModemOutcome = z.infer<typeof restartModemOutcomeSchema>;
@@ -143,7 +165,7 @@ export const restartModemOutputSchema = z.object({
 	elapsedSeconds: z.number().nonnegative().optional(),
 	/** The ModemManager index the modem came back under. */
 	device: z.string().optional(),
-	/** `back_not_connected` only: the connection state it was in. */
-	connection: z.string().optional(),
+	/** The last observed ModemManager state for a returned unit. */
+	connection: connectionStatusSchema.optional(),
 });
 export type RestartModemOutput = z.infer<typeof restartModemOutputSchema>;

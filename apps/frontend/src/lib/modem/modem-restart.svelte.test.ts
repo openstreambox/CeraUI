@@ -37,7 +37,11 @@ describe("restartTargetFor", () => {
 		expect(
 			restartTargetFor(
 				"2",
-				{ model: "RM520N-GL", stable_key: "k" },
+				{
+					model: "RM520N-GL",
+					stable_key: "k",
+					firmware_revision: "RM520NGLAAR03A03M4G",
+				},
 				"RM520N-GL",
 			),
 		).toEqual({
@@ -47,6 +51,17 @@ describe("restartTargetFor", () => {
 			expectedSeconds: 55,
 		});
 		expect(restartTargetFor("2", { model: "RM520N-GL" }, "x")).toBeUndefined();
+		expect(
+			restartTargetFor(
+				"2",
+				{
+					model: "RM520N-GL",
+					stable_key: "k",
+					firmware_revision: "RM520NGLAAR01A07M4G",
+				},
+				"x",
+			),
+		).toBeUndefined();
 		expect(
 			restartTargetFor("3", { model: "FM350-GL", stable_key: "k" }, "x"),
 		).toBeUndefined();

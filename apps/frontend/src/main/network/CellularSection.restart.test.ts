@@ -93,6 +93,10 @@ function modem(
 		ifname,
 		name: model,
 		model,
+		firmware_revision:
+			model === "RM520N-GL"
+				? "RM520NGLAAR03A03M4G"
+				: "T77W968.F1.0.0.5.2.GC.013",
 		network_type: { supported: [], active: null },
 		device_class: "usb",
 		stable_key: `key-${ifname}`,
@@ -335,4 +339,45 @@ describe("Restart modem on the cellular rows", () => {
 			),
 		);
 	});
+
+	it.each([
+		[
+			{ started: false, refusal: "unknown_modem" },
+			"The modem changed. Open its current row and try again.",
+		],
+		[
+			{ started: true, outcome: "back_not_connected", connection: "searching" },
+			"Searching",
+		],
+		[
+			{ started: true, outcome: "back_registered" },
+			"is back on the mobile network. The data connection is still coming up.",
+		],
+		[
+			{ started: false, refusal: "stream_liveness_unknown" },
+			"The device can’t tell whether a stream is running yet.",
+		],
+		[
+			{ started: false, refusal: "unit_identity_unproven" },
+			"This modem could not be uniquely identified.",
+		],
+	] as const)(
+		"shows specific restart feedback for %j",
+		async (result, message) => {
+			restart.mockResolvedValue(result);
+			const view = renderRoster([["0", modem("RM520N-GL", "wwu1i4")]]);
+			await fireEvent.click(view.getByTestId("modem-restart"));
+			await waitFor(() => expect(confirmBody()).not.toBeNull());
+			const primary = [...document.body.querySelectorAll("button")].find(
+				(button) => button.textContent?.trim() === "Restart",
+			);
+			if (!primary) throw new Error("no Restart button");
+			await fireEvent.click(primary);
+			await waitFor(() =>
+				expect(view.getByTestId("modem-restart-status").textContent).toContain(
+					message,
+				),
+			);
+		},
+	);
 });

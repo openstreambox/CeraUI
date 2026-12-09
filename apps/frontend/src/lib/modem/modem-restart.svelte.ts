@@ -31,6 +31,7 @@
  */
 import {
 	type Modem,
+	modemRestartFirmwareMatches,
 	modemRestartQualification,
 	type RestartModemInput,
 	type RestartModemOutput,
@@ -75,11 +76,16 @@ export type ModemRestartPhase =
 /** What the row needs to offer the action; `undefined` when it must not be offered. */
 export function restartTargetFor(
 	device: string,
-	modem: Pick<Modem, "model" | "stable_key">,
+	modem: Pick<Modem, "model" | "stable_key" | "firmware_revision">,
 	name: string,
 ): ModemRestartTarget | undefined {
 	const qualification = modemRestartQualification(modem.model);
-	if (qualification === undefined || !modem.stable_key) return undefined;
+	if (
+		qualification === undefined ||
+		!modem.stable_key ||
+		!modemRestartFirmwareMatches(qualification.family, modem.firmware_revision)
+	)
+		return undefined;
 	return {
 		device,
 		stableKey: modem.stable_key,

@@ -15,60 +15,38 @@
     along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-/**
- * RESTART MODEM: one operator-requested restart of one qualified modem.
- *
- * The models and the expected downtime come from `MODEM_RESTART_MODELS`
- * (`@ceraui/rpc`), which only lists models a bench run qualified. The order of
- * everything below is deliberate:
- *
- * 1. Pure checks first (known modem, the confirmed modem still behind that
- *    index, qualified model, one restart at a time, cooldown), so a doomed
- *    request never contends for the modem's lease.
- * 2. The only-link guard: while a stream runs, a restart of the modem that is
- *    the only connection the sender can use stops the stream from sending until
- *    it is back. That is refused unless the operator confirmed exactly that cost.
- *    Another link counts only when the sender is using it right now (fresh row,
- *    non-zero weight and bitrate) and it is positively a different uplink.
- *    Anything less, including missing telemetry, asks the second time.
- * 3. The restart runs under {@link withModemRestartLease}: same-modem exclusion,
- *    and a whole-subsystem modem transition waits for it, but a Stream Start is
- *    never refused.
- * 4. ModemManager's reset is the only method. If ModemManager refuses it, the
- *    result is `failed` and the operator is told to replug; a timeout or transport
- *    failure may still have delivered the reset, so it is only observed. There is
- *    no second method and no retry loop anywhere in this module. (A USB rebind
- *    also brought both models back on the bench, but it never had to: the reset
- *    was never refused, and as a fallback it raced stream admission and the
- *    device's identity. It stays out until a model needs it.)
- * 5. The modem comes back under a NEW ModemManager index every time (measured on
- *    both models), so it is found again by its `stable_key`, the ID_PATH-derived
- *    key of the USB port it sits on. While waiting, the roster is re-discovered
- *    at each poll, so the row comes back as soon as ModemManager lists the
- *    modem rather than one 30 s status poll later.
- *
- * Nothing is persisted: a restart changes no setting, so there is nothing to
- * roll back, and the cooldown deliberately resets with the backend.
+/** A single ModemManager reset of a qualified USB unit. The per-port lease holds
+ * until that unit registers in its next USB generation or observation expires.
  */
 
 import {
-	connectionStatusSchema,
+	type ConnectionStatus,
 	MODEM_RESTART_COOLDOWN_SECONDS,
+	type ModemRestartFamily,
 	type ModemRestartQualification,
 	modemRestartQualification,
 	type RestartModemInput,
+	type RestartModemOutcome,
 	type RestartModemOutput,
 	type RestartModemRefusal,
 } from "@ceraui/rpc/schemas";
 
 import { logger } from "../../helpers/logger.ts";
 import { buildLinkTelemetry } from "../streaming/link-telemetry.ts";
-import { getIsStreaming } from "../streaming/streaming.ts";
+import {
+	isStreamSessionUnconfirmed,
+	streamLiveness,
+} from "../streaming/stream-liveness.ts";
+import type { SessionLiveness } from "../streaming/stream-session-ownership.ts";
 import { resolveModemIndex } from "./five-g-apply.ts";
+import { modemRestartDevice } from "./modem-restart-device.ts";
 import { discoverModems } from "./modem-update-loop.ts";
 import { getModems, type Modem } from "./modems-state.ts";
 import { modemStableKeyForId } from "./mutation-identity.ts";
-import { withModemRestartLease } from "./mutation-lease.ts";
+import {
+	modemRestartAdmissionRefusal,
+	withModemRestartLease,
+} from "./mutation-lease.ts";
 
 /**
  * What became of ModemManager's reset (the transport lives with the other
@@ -80,13 +58,44 @@ import { withModemRestartLease } from "./mutation-lease.ts";
  */
 export type MmResetResult = "accepted" | "refused" | "unknown";
 
+export type RestartUnitIdentity = {
+	readonly stableKey: string;
+	readonly unitLinkId: string;
+	readonly generation: string;
+	readonly endpoint: string;
+};
+
+export type RestartObservation =
+	| { readonly kind: "unknown" | "absent" }
+	| {
+			readonly kind: "present";
+			readonly id: number;
+			readonly generation: string;
+			readonly connection: ConnectionStatus;
+	  };
+
+type RestartDispatch =
+	| { readonly kind: "refused"; readonly refusal: RestartModemRefusal }
+	| { readonly kind: "sent"; readonly result: MmResetResult };
+
 export type ModemRestartDeps = {
 	readonly modems: () => Readonly<Record<number, Modem>>;
 	readonly stableKeyForId: (id: number) => string | undefined;
-	readonly mmReset: (id: number) => Promise<MmResetResult>;
-	/** Re-list the modems now, so the roster follows ModemManager. */
+	readonly dispatch: (
+		target: { id: number; stableKey: string; family: ModemRestartFamily },
+		mayDispatch: (
+			unit: RestartUnitIdentity,
+			ifname: string | undefined,
+		) => RestartModemRefusal | undefined,
+		signal: AbortSignal,
+	) => Promise<RestartDispatch>;
+	readonly observe: (
+		unit: RestartUnitIdentity,
+		signal: AbortSignal,
+	) => Promise<RestartObservation>;
+	/** Refreshes the shown roster independently of settlement. */
 	readonly refreshRoster: () => Promise<void>;
-	readonly isStreaming: () => boolean;
+	readonly streamLiveness: () => SessionLiveness;
 	/**
 	 * Whether the sender is using a link other than `ifname` right now (see
 	 * {@link otherBondLinkLiveIn}). `undefined` when there is no telemetry.
@@ -144,14 +153,15 @@ function otherBondLinkLive(
 	return otherBondLinkLiveIn(telemetry.links, ifname, otherModemIfnames);
 }
 
-/** Everything but the reset transport, which the caller supplies. */
-export const defaultModemRestartDeps: Omit<ModemRestartDeps, "mmReset"> = {
+export const defaultModemRestartDeps: ModemRestartDeps = {
+	...modemRestartDevice(),
 	modems: getModems,
 	stableKeyForId: modemStableKeyForId,
 	refreshRoster: discoverModems,
-	isStreaming: getIsStreaming,
+	streamLiveness: () =>
+		isStreamSessionUnconfirmed() ? "unknown" : streamLiveness(),
 	otherLinkLive: otherBondLinkLive,
-	now: () => Date.now(),
+	now: () => performance.now(),
 	sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 	pollMs: 3_000,
 };
@@ -167,29 +177,10 @@ export function resetModemRestartDeps(): void {
 	lastAttemptEnded.clear();
 }
 
-function findByStableKey(
-	stableKey: string,
-	deps: ModemRestartDeps,
-): { id: number; modem: Modem } | undefined {
-	for (const [key, modem] of Object.entries(deps.modems())) {
-		const id = Number(key);
-		if (deps.stableKeyForId(id) === stableKey) return { id, modem };
-	}
-	return undefined;
-}
-
 function otherModemIfnames(id: number, deps: ModemRestartDeps): string[] {
 	return Object.entries(deps.modems())
 		.filter(([key, modem]) => Number(key) !== id && modem.ifname !== "")
 		.map(([, modem]) => modem.ifname);
-}
-
-/** A connection state from the closed vocabulary, for logs and the result. */
-function knownConnection(value: string | undefined): string | undefined {
-	return value !== undefined &&
-		(connectionStatusSchema.options as readonly string[]).includes(value)
-		? value
-		: undefined;
 }
 
 /** Every refusal goes through here, so each one leaves the same warning line. */
@@ -226,7 +217,7 @@ export async function restartModem(
 	if (!stableKey) return refuse("identity_unresolved", { family });
 	const context = { family, stableKey };
 	// The index the operator confirmed must still be the modem they confirmed.
-	if (stableKey !== input.stableKey) return refuse("unknown_modem", context);
+	if (stableKey !== input.stableKey) return refuse("stale_target", context);
 
 	if (restarting !== undefined) return refuse("restart_in_progress", context);
 
@@ -239,25 +230,54 @@ export async function restartModem(
 			return refuse("cooldown", context, { retryAfterSeconds: left });
 	}
 
-	if (
-		deps.isStreaming() &&
-		deps.otherLinkLive(modem.ifname, otherModemIfnames(id, deps)) !== true &&
-		input.onlyLinkConfirmed !== true
-	)
-		return refuse("only_link_live", context);
+	const checkStream = (ifname: string | undefined) => {
+		const liveness = deps.streamLiveness();
+		if (liveness === "unknown") return "stream_liveness_unknown";
+		if (
+			liveness === "streaming" &&
+			input.onlyLinkConfirmed !== true &&
+			(!ifname ||
+				deps.otherLinkLive(ifname, otherModemIfnames(id, deps)) !== true)
+		)
+			return "only_link_live";
+		return undefined;
+	};
+	const streamingRefusal = checkStream(modem.ifname);
+	if (streamingRefusal) return refuse(streamingRefusal, context);
 
-	// Claimed synchronously, before the first await, so two requests in the same
-	// tick cannot both pass the one-at-a-time check.
 	restarting = stableKey;
 	try {
 		const outcome = await withModemRestartLease(stableKey, () =>
-			runRestart(id, stableKey, qualification, deps),
+			runRestart(id, stableKey, qualification, checkStream, deps),
 		);
 		if (!outcome.ok) return refuse(outcome.refusal, context);
-		lastAttemptEnded.set(stableKey, deps.now());
+		if (outcome.value.started) lastAttemptEnded.set(stableKey, deps.now());
 		return outcome.value;
 	} finally {
 		restarting = undefined;
+	}
+}
+
+/** An unresponsive read may not hold the modem lease past its deadline. */
+async function beforeTimeout<T>(
+	ms: number,
+	run: (signal: AbortSignal) => Promise<T>,
+): Promise<T | undefined> {
+	if (ms <= 0) return undefined;
+	const abort = new AbortController();
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			run(abort.signal).catch(() => undefined),
+			new Promise<undefined>((resolve) => {
+				timer = setTimeout(() => {
+					abort.abort();
+					resolve(undefined);
+				}, ms);
+			}),
+		]);
+	} finally {
+		clearTimeout(timer);
 	}
 }
 
@@ -265,81 +285,97 @@ async function runRestart(
 	id: number,
 	stableKey: string,
 	qualification: ModemRestartQualification,
+	checkStream: (ifname: string | undefined) => RestartModemRefusal | undefined,
 	deps: ModemRestartDeps,
 ): Promise<RestartModemOutput> {
 	const family = qualification.family;
 	const startedAt = deps.now();
-	const elapsed = () => Math.round((deps.now() - startedAt) / 100) / 10;
-	logger.info("modem restart started", {
-		module: "modems",
-		restartFamily: family,
-		stableKey,
-		oldDevice: id,
-		streaming: deps.isStreaming(),
-	});
-
-	const reset = await deps.mmReset(id);
-	if (reset === "refused") {
-		// Nothing happened to the modem. No second method: the operator replugs.
+	const remaining = () =>
+		qualification.boundSeconds * 1000 - (deps.now() - startedAt);
+	const finish = (
+		outcome: RestartModemOutcome,
+		modem?: Extract<RestartObservation, { kind: "present" }>,
+	): RestartModemOutput => {
 		const result: RestartModemOutput = {
 			started: true,
-			outcome: "failed",
+			outcome,
 			method: "mm-reset",
-			elapsedSeconds: elapsed(),
+			elapsedSeconds: Math.round((deps.now() - startedAt) / 100) / 10,
+			...(modem
+				? { device: String(modem.id), connection: modem.connection }
+				: {}),
 		};
 		logModemRestartOutcome(family, stableKey, id, result);
 		return result;
-	}
+	};
 
-	// Wait for the modem to leave and come back on the same port. "Left" is seen
-	// as no modem on this key, or the key under a different index; a modem that is
-	// still listed under its old index has not restarted yet. The verdict comes
-	// from the LAST observation, so a modem that came back and went again is
-	// reported as gone.
-	let left = false;
-	let last: { id: number; modem: Modem } | undefined;
-	while (deps.now() - startedAt < qualification.boundSeconds * 1000) {
-		await deps.sleep(deps.pollMs);
-		await deps.refreshRoster().catch(() => undefined);
-		last = findByStableKey(stableKey, deps);
-		if (last === undefined || last.id !== id) left = true;
-		if (left && last?.modem.status?.connection === "connected") {
-			const result: RestartModemOutput = {
-				started: true,
-				outcome: "back_connected",
-				method: "mm-reset",
-				elapsedSeconds: elapsed(),
-				device: String(last.id),
-			};
-			logModemRestartOutcome(family, stableKey, id, result);
-			return result;
+	let anchor: RestartUnitIdentity | undefined;
+	const dispatch = await beforeTimeout(remaining(), (signal) =>
+		deps.dispatch(
+			{ id, stableKey, family },
+			(verified, ifname) => {
+				const refusal =
+					modemRestartAdmissionRefusal(stableKey) ?? checkStream(ifname);
+				if (refusal) return refusal;
+				anchor = verified;
+				logger.info("modem restart started", {
+					module: "modems",
+					restartFamily: family,
+					stableKey,
+					oldDevice: id,
+					streaming: deps.streamLiveness() === "streaming",
+				});
+				return undefined;
+			},
+			signal,
+		),
+	);
+	if (dispatch?.kind === "refused")
+		return refuse(dispatch.refusal, { family, stableKey });
+	const unit = anchor;
+	if (!unit) return refuse("unit_identity_unproven", { family, stableKey });
+	if (dispatch?.result === "refused") return finish("failed");
+
+	let observed: RestartObservation = { kind: "unknown" };
+	let refreshing = false;
+	while (remaining() > 0) {
+		await deps.sleep(Math.min(deps.pollMs, remaining()));
+		if (remaining() <= 0) break;
+		if (!refreshing) {
+			refreshing = true;
+			// Publication may retain rows or wait behind another operation. The
+			// outcome comes only from the separate, bounded hardware observation.
+			void deps
+				.refreshRoster()
+				.catch(() => undefined)
+				.finally(() => {
+					refreshing = false;
+				});
+		}
+		observed = (await beforeTimeout(Math.min(remaining(), 8_000), (signal) =>
+			deps.observe(unit, signal),
+		)) ?? { kind: "unknown" };
+		if (observed.kind !== "present" || observed.generation === unit.generation)
+			continue;
+		switch (observed.connection) {
+			case "connected":
+				return finish("back_connected", observed);
+			case "registered":
+			case "connecting":
+				return finish("back_registered", observed);
 		}
 	}
-	const connection = knownConnection(last?.modem.status?.connection);
-	const result: RestartModemOutput = !left
-		? {
-				started: true,
-				outcome: "unchanged",
-				method: "mm-reset",
-				elapsedSeconds: elapsed(),
-			}
-		: last === undefined
-			? {
-					started: true,
-					outcome: "not_back",
-					method: "mm-reset",
-					elapsedSeconds: elapsed(),
-				}
-			: {
-					started: true,
-					outcome: "back_not_connected",
-					method: "mm-reset",
-					elapsedSeconds: elapsed(),
-					device: String(last.id),
-					...(connection ? { connection } : {}),
-				};
-	logModemRestartOutcome(family, stableKey, id, result);
-	return result;
+
+	switch (observed.kind) {
+		case "unknown":
+			return finish("unconfirmed");
+		case "absent":
+			return finish("not_back");
+		case "present":
+			return observed.generation === unit.generation
+				? finish("unchanged")
+				: finish("back_not_connected", observed);
+	}
 }
 
 function logModemRestartOutcome(
@@ -363,7 +399,11 @@ function logModemRestartOutcome(
 			: {}),
 		elapsedSeconds: result.elapsedSeconds,
 	};
-	if (result.outcome === "back_connected")
+	if (
+		result.outcome === "back_connected" ||
+		result.outcome === "back_registered"
+	)
 		logger.info("modem restart finished", meta);
-	else logger.warn("modem restart finished without a connection", meta);
+	else
+		logger.warn("modem restart finished without confirmed registration", meta);
 }

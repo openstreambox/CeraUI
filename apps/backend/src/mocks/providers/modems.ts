@@ -190,7 +190,7 @@ function getMockModemInfo(modemId: number): string {
 		`modem.generic.device-identifier: ${modem.imei.slice(0, 8)}`,
 		`modem.generic.manufacturer: ${modem.manufacturer}`,
 		`modem.generic.model: ${modem.model}`,
-		`modem.generic.revision: ${is5g ? "RM520NGLAAR01A07M4G" : "SWI9X30C_02.33.03.00"}`,
+		`modem.generic.revision: ${modem.model === "RM520N-GL" ? "RM520NGLAAR03A03M4G" : is5g ? "RM520NGLAAR01A07M4G" : "SWI9X30C_02.33.03.00"}`,
 		`modem.generic.carrier-configuration: default`,
 		`modem.generic.carrier-configuration-revision: --`,
 		`modem.generic.hardware-revision: --`,

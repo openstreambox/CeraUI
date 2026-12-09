@@ -25,7 +25,9 @@
  * the phase of the 30 s status poll. Nothing is written
  * anywhere.
  */
+import { connectionStatusSchema } from "@ceraui/rpc/schemas";
 import type { ModemRestartDeps } from "../../modules/modems/modem-restart.ts";
+import { getModemState, mockModems } from "../mock-service.ts";
 
 export const MOCK_RESTART_OUT_MS = 6_000;
 
@@ -68,9 +70,34 @@ export function resetMockModemRestarts(): void {
 
 export function mockModemRestartDeps(): Partial<ModemRestartDeps> {
 	return {
-		mmReset: async (id) => {
-			mockRestartModem(id);
-			return "accepted";
+		dispatch: async (target, mayDispatch) => {
+			const base = mockBaseModemId(target.id);
+			const modem = mockModems.find(({ id }) => id === base);
+			if (!modem || mockModemHidden(base))
+				return { kind: "refused", refusal: "stale_target" };
+			const refusal = mayDispatch(
+				{
+					stableKey: target.stableKey,
+					unitLinkId: String(base),
+					generation: String(target.id),
+					endpoint: String(target.id),
+				},
+				modem.interfaceName,
+			);
+			if (refusal) return { kind: "refused", refusal };
+			mockRestartModem(target.id);
+			return { kind: "sent", result: "accepted" };
+		},
+		observe: async (target) => {
+			const base = Number(target.unitLinkId);
+			if (mockModemHidden(base)) return { kind: "absent" };
+			const id = mockListedModemId(base);
+			return {
+				kind: "present",
+				id,
+				generation: String(id),
+				connection: connectionStatusSchema.parse(getModemState(base)),
+			};
 		},
 		pollMs: 1_000,
 	};

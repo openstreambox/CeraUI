@@ -86,7 +86,7 @@ for (const theme of ['light', 'dark'] as const) {
 		const accept = page.getByRole('button', { name: 'Restart', exact: true });
 		await accept.click();
 		await expect(status).toHaveAttribute('data-phase', 'refused');
-		await expect(status).toContainText('This modem can’t be restarted right now.');
+		await expect(status).toContainText('The modem changed. Open its current row and try again.');
 		await status.scrollIntoViewIfNeeded();
 		await capture('refused');
 
