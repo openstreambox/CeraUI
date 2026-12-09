@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeEach, mock, spyOn } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { setProcessSignalRunnerForTest } from "@ceraui/srtla-send/process-signals";
 import {
 	installNetworkSafetyGuard,
@@ -14,7 +14,7 @@ import { installTestTempGuard } from "./helpers/test-temp-guard.ts";
 
 // Bun's parallel workers share the filesystem and may skip process exit hooks.
 // Keep fixtures and the process guards' PATH stubs under this worker's root.
-const tempParent = tmpdir();
+const tempParent = resolve(tmpdir());
 const runtimeRoot = mkdtempSync(join(tempParent, "ceraui-backend-test-"));
 const wrapperRoot = process.env.CERAUI_TEST_TEMP_ROOT;
 const previousTmpDir = process.env.TMPDIR;
@@ -169,7 +169,6 @@ beforeEach(() => {
 afterAll(async () => {
 	// File-level teardown can still need its temp paths and PATH stubs.
 	await Bun.sleep(0);
-	await rm("stream.armed.json", { force: true });
 	if (previousStreamingMarker === undefined)
 		delete process.env.CERALIVE_STREAMING_MARKER;
 	else process.env.CERALIVE_STREAMING_MARKER = previousStreamingMarker;
@@ -219,6 +218,7 @@ afterAll(async () => {
 	const tempEscapes = join(runtimeRoot, "temp-escapes.log");
 	let violations: string | undefined;
 	try {
+		await rm("stream.armed.json", { force: true });
 		if (!wrapperRoot && existsSync(tempEscapes))
 			violations = readFileSync(tempEscapes, "utf8");
 	} finally {

@@ -14,9 +14,10 @@
  * but NEVER bypasses the D8 stream-admission block.
  */
 
-import { mkdtempSync } from "node:fs";
+import { onTestFinished } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { UpdateState } from "@ceraui/rpc/schemas";
 import { UpdateQuarantine } from "../../modules/system/update-orchestrator/quarantine.ts";
 import {
@@ -29,7 +30,15 @@ import { acquireTestOsStageControl } from "./os-stage-test-control.ts";
 export const quarantineDirs: string[] = [];
 
 export function testQuarantine(): UpdateQuarantine {
-	const dir = mkdtempSync(join(tmpdir(), "ceraui-orchestrator-runtime-"));
+	let dir: string | undefined;
+	onTestFinished(() => {
+		if (dir === undefined) return;
+		// Some callers already clean their fixtures in afterEach.
+		const index = quarantineDirs.indexOf(dir);
+		if (index !== -1) quarantineDirs.splice(index, 1);
+		rmSync(dir, { recursive: true, force: true });
+	});
+	dir = mkdtempSync(resolve(tmpdir(), "ceraui-orchestrator-runtime-"));
 	quarantineDirs.push(dir);
 	return new UpdateQuarantine(join(dir, "quarantine.json"));
 }
