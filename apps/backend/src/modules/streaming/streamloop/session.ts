@@ -539,19 +539,22 @@ export function stopGeneration(
 	}
 	setPendingAudioFollowAsrc(null);
 	const backend = getStreamingBackend();
-	// Authority settlement owns the sweep and publishes nothing itself. The
-	// engine has let the stream go by then: stamp the relay's end and give a
-	// running sender its hold, as the legacy route's engine-stopped callback does.
-	const sweep = async () => {
-		recentRelaySession.stopped();
-		if (
-			getStreamingProcesses().some(
-				(process) => process.spawnfile === srtlaSendExec,
+	// Authority settlement owns the sweep and publishes nothing itself. Only when
+	// the engine released the stream does it stamp the relay's end and give a
+	// running sender its hold, as the legacy route's engine-stopped callback
+	// does; quarantine or lost authority is no evidence the sender ended.
+	const sweep = async (released: boolean) => {
+		if (released) {
+			recentRelaySession.stopped();
+			if (
+				getStreamingProcesses().some(
+					(process) => process.spawnfile === srtlaSendExec,
+				)
 			)
-		)
-			await new Promise<void>((resolve) =>
-				setTimeout(resolve, SENDER_STOP_HOLD_MS),
-			);
+				await new Promise<void>((resolve) =>
+					setTimeout(resolve, SENDER_STOP_HOLD_MS),
+				);
+		}
 		await retireGenerationResources(generation);
 	};
 	const settled = backend.settleStop(request, sweep, deadline);
