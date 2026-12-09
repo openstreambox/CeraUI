@@ -22,12 +22,16 @@
  * complete `OK` line has arrived; `ERROR`, `+CME ERROR`, `+CMS ERROR` or no
  * final code before the deadline mean no reading.
  *
- * Only the two queries below can ever be written. There is no `ATE0`, no
- * other setter and no way to pass anything else: a command outside the list is
- * refused before the port is touched.
+ * ReadOnlyAtSession accepts the fixed query list and refuses every other
+ * command before touching the port. The same line exchange is used for
+ * carrier configuration while ModemManager has explicitly released the modem.
  */
 
-import { TtyIoError, type TtyPort } from "./free-at-tty.ts";
+import {
+	openExclusiveRawTty,
+	TtyIoError,
+	type TtyPort,
+} from "./free-at-tty.ts";
 
 /** Every byte sequence this session may write, without its trailing CR. */
 export const READ_ONLY_AT_QUERIES = Object.freeze([
@@ -86,7 +90,7 @@ const realClock: SessionClock = {
 	sleep: (ms) => Bun.sleep(ms),
 };
 
-export class AtLineSession {
+class AtLineSession {
 	/**
 	 * True until the port is known to be idle: on a fresh open (the kernel may
 	 * still hold a reply to a query a previous holder timed out on) and after any
@@ -170,6 +174,19 @@ export class AtLineSession {
 		} catch (error) {
 			throw asReadError(error);
 		}
+	}
+}
+
+/** Hold an exclusive tty while the caller owns ModemManager inhibition. */
+export async function withExclusiveAtSession<T>(
+	path: string,
+	use: (session: Pick<AtLineSession, "exchange">) => Promise<T>,
+): Promise<T> {
+	const port = await openExclusiveRawTty(path);
+	try {
+		return await use(new AtLineSession(port));
+	} finally {
+		await port.close();
 	}
 }
 

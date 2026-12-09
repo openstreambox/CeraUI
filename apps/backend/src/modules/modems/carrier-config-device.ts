@@ -11,21 +11,23 @@ import {
 	type CarrierConfig,
 	carrierName,
 	executeRm520Switch,
-	parseDellCarrierConfigs,
 	parseRm520AutoSel,
 	parseRm520CarrierConfigs,
-	pdcId,
-	qmiActivationRequested,
 	RM520_AUTO_SEL,
 	RM520_LIST,
 	RM520_RESET,
 } from "./carrier-config-protocol.ts";
 import type { CarrierConfigReading } from "./carrier-config-watch.ts";
 import { freeAtPorts } from "./free-at-port.ts";
-import { AtLineSession, FreeAtReadError } from "./free-at-session.ts";
-import { openExclusiveRawTty } from "./free-at-tty.ts";
-import { mmcliBinary, mmcliParseSep, mmList } from "./mmcli.ts";
-import { createCellularSystemTransport, inhibitControl } from "./modems.ts";
+import { FreeAtReadError, withExclusiveAtSession } from "./free-at-session.ts";
+import {
+	createCellularSystemTransport,
+	inhibitControl,
+	listDellCarrierConfigs,
+	listManagedModemIndices,
+	readManagedModemProperties,
+	requestDellCarrierConfig,
+} from "./modems.ts";
 import {
 	readUsbSerialAttribute,
 	usbSerialDigest,
@@ -81,12 +83,7 @@ export async function readCarrierConfigDevice(
 	index: number,
 ): Promise<CarrierConfigDevice | undefined> {
 	try {
-		const raw = mmcliParseSep(
-			await run(mmcliBinary, ["-K", "-m", String(index)], {
-				timeout: 2000,
-				maxBuffer: 65536,
-			}),
-		);
+		const raw = await readManagedModemProperties(index);
 		const uid = raw["modem.generic.device"];
 		if (
 			typeof uid !== "string" ||
@@ -174,38 +171,17 @@ export function matchCarrierConfigDevice(
 
 export async function findCarrierConfigDevice(anchor: CarrierConfigAnchor) {
 	const devices = (
-		await Promise.all(((await mmList()) ?? []).map(readCarrierConfigDevice))
+		await Promise.all(
+			((await listManagedModemIndices()) ?? []).map(readCarrierConfigDevice),
+		)
 	).filter((device) => device !== undefined);
 	return matchCarrierConfigDevice(anchor, devices);
-}
-
-async function qmiArgs(target: CarrierConfigDevice) {
-	const sysfs = await realpath(`/sys/class/usbmisc/${target.port}/device`);
-	if (
-		!sysfs.startsWith(`${target.device}/`) ||
-		(await usbGeneration(target.device)) !== target.generation
-	)
-		throw new Error("Carrier configuration port changed");
-	return [
-		"-d",
-		`/dev/${target.port}`,
-		"-p",
-		...(target.mbim ? ["--device-open-mbim"] : []),
-	];
 }
 
 export async function readCarrierConfigCatalog(
 	target: CarrierConfigDevice,
 ): Promise<CarrierConfigCatalog | undefined> {
-	if (target.family === "dell") {
-		const args = await qmiArgs(target);
-		return parseDellCarrierConfigs(
-			await run("qmicli", [...args, "--pdc-list-configs=software"], {
-				timeout: 10_000,
-				maxBuffer: 65536,
-			}),
-		);
-	}
+	if (target.family === "dell") return listDellCarrierConfigs(target);
 	const list = await freeAtPorts.read(target.index, RM520_LIST);
 	const autoSelReply = await freeAtPorts.read(target.index, RM520_AUTO_SEL);
 	const catalog = list.ok ? parseRm520CarrierConfigs(list.raw) : undefined;
@@ -237,26 +213,10 @@ export async function writeCarrierConfig(
 	autoSel: boolean,
 	onReset: () => void,
 ): Promise<boolean> {
-	if (target.family === "dell") {
-		if (!config || !pdcId.test(config.id)) return false;
-		const args = await qmiArgs(target);
-		onReset();
-		try {
-			return qmiActivationRequested({
-				stdout: await run(
-					"qmicli",
-					[...args, `--pdc-activate-config=software,${config.id}`],
-					{ timeout: 10_000, maxBuffer: 65536 },
-				),
-			});
-		} catch (error) {
-			return (
-				typeof error === "object" &&
-				error !== null &&
-				qmiActivationRequested(error)
-			);
-		}
-	}
+	if (target.family === "dell")
+		return config
+			? requestDellCarrierConfig(target, config.id, onReset)
+			: false;
 	const identity = await identifyUsbSerial(target.port, target.device);
 	if (identity?.generation !== target.generation) return false;
 	const transport = createCellularSystemTransport({
@@ -280,10 +240,8 @@ export async function writeCarrierConfig(
 		await inhibitControl(transport, target.device, true, 15_000);
 		const path = await resolveUsbSerial(identity);
 		if (!path) return false;
-		const tty = await openExclusiveRawTty(path);
-		try {
-			const session = new AtLineSession(tty);
-			return await executeRm520Switch(config, autoSel, async (command) => {
+		return await withExclusiveAtSession(path, (session) =>
+			executeRm520Switch(config, autoSel, async (command) => {
 				if (
 					revoked ||
 					!transport.isConnected() ||
@@ -307,10 +265,8 @@ export async function writeCarrierConfig(
 						return "";
 					throw error;
 				}
-			});
-		} finally {
-			await tty.close();
-		}
+			}),
+		);
 	} finally {
 		// Inhibition belongs to this connection and ends on disconnect, including on a lost reply.
 		await transport.disconnect();

@@ -55,6 +55,11 @@ import {
 	readCarrierIntent,
 	writeCarrierIntent,
 } from "./automatic-carrier-intent.ts";
+import {
+	parseDellCarrierConfigs,
+	pdcId,
+	qmiActivationRequested,
+} from "./carrier-config-protocol.ts";
 import { automaticProfileConnectionFlags } from "./cellular-preparation.ts";
 import { readFiveGPreference } from "./five-g-preference.ts";
 import { fm350InternalCallEnabled } from "./fm350-internal-call-gate.ts";
@@ -62,7 +67,13 @@ import { resolveGsmAutoconfigSupport } from "./gsm-autoconfig.ts";
 import { getGsmConnections, resetGsmConnections } from "./gsm-connections.ts";
 import { reconcileDuplicateGsmProfiles } from "./gsm-duplicate-reconcile.ts";
 import { setGsmOperatorName } from "./gsm-operators-cache.ts";
-import { mmcliBinary, mmSetNetworkTypes, type NetworkType } from "./mmcli.ts";
+import {
+	mmcliBinary,
+	mmcliParseSep,
+	mmList,
+	mmSetNetworkTypes,
+	type NetworkType,
+} from "./mmcli.ts";
 import { noteModeSetInModemSettings } from "./mode-choice-saved.ts";
 import { modemNetworkScan } from "./modem-network-scan.ts";
 import { sanitizeModemConfigForNetworkManager } from "./modem-nm-config.ts";
@@ -105,6 +116,74 @@ type ModemConfigMessage = {
 		network_type?: unknown;
 	};
 };
+
+export { mmList as listManagedModemIndices };
+
+/** Live modem properties, including the firmware's carrier configuration. */
+export async function readManagedModemProperties(index: number) {
+	return mmcliParseSep(
+		await run(mmcliBinary, ["-K", "-m", String(index)], {
+			timeout: 2000,
+			maxBuffer: 65536,
+		}),
+	);
+}
+
+type DellCarrierPort = {
+	port: string;
+	device: string;
+	generation: string;
+	mbim: boolean;
+};
+
+async function dellCarrierArgs(target: DellCarrierPort): Promise<string[]> {
+	const sysfs = await realpath(`/sys/class/usbmisc/${target.port}/device`);
+	if (
+		!sysfs.startsWith(`${target.device}/`) ||
+		(await usbGeneration(target.device)) !== target.generation
+	)
+		throw new Error("Carrier configuration port changed");
+	return [
+		"-d",
+		`/dev/${target.port}`,
+		"-p",
+		...(target.mbim ? ["--device-open-mbim"] : []),
+	];
+}
+
+export async function listDellCarrierConfigs(target: DellCarrierPort) {
+	const args = await dellCarrierArgs(target);
+	return parseDellCarrierConfigs(
+		await run("qmicli", [...args, "--pdc-list-configs=software"], {
+			timeout: 10_000,
+			maxBuffer: 65536,
+		}),
+	);
+}
+
+export async function requestDellCarrierConfig(
+	target: DellCarrierPort,
+	id: string,
+	onReset: () => void,
+): Promise<boolean> {
+	if (!pdcId.test(id)) return false;
+	const args = await dellCarrierArgs(target);
+	onReset();
+	try {
+		const stdout = await run(
+			"qmicli",
+			[...args, `--pdc-activate-config=software,${id}`],
+			{ timeout: 10_000, maxBuffer: 65536 },
+		);
+		return qmiActivationRequested({ stdout });
+	} catch (error) {
+		return (
+			typeof error === "object" &&
+			error !== null &&
+			qmiActivationRequested(error)
+		);
+	}
+}
 
 type ModemScanMessage = {
 	scan: {
