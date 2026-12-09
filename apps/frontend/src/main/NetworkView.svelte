@@ -159,6 +159,12 @@ const modemEntries = $derived(Object.entries(modems ?? {}) as [string, Modem][])
 // and reading that as "initializing" would band every such device forever.
 const cellularInitializing = $derived(getStatus()?.cellular_initializing === true);
 
+// The device is still starting and has not listed a radio or a modem yet, so
+// an empty list is not final. Strictly `=== true` for the same reason: absent
+// is an older backend, whose empty list reads as it always did.
+const wifiLooking = $derived(getStatus()?.wifi_looking === true);
+const modemsLooking = $derived(getStatus()?.modems_looking === true);
+
 // Wired / other interfaces: anything in netif that is not a modem (ww*),
 // not a wifi radio (wl*), and not loopback.
 //
@@ -331,6 +337,7 @@ function openModemConfig(id: string) {
 		{#if getConfig()?.captive_portal_enabled === true}<CaptivePortal />{/if}
 		<WifiSection
 			wifiRadios={wifiEntries}
+			looking={wifiLooking}
 			linkName={getLinkNames().label}
 			{netif}
 			{isFullyStale}
@@ -345,6 +352,7 @@ function openModemConfig(id: string) {
 			{isFullyStale}
 			{staleInterfaces}
 			{cellularInitializing}
+			looking={modemsLooking}
 			{recovery}
 			{isConnected}
 			onConfigure={openModemConfig}

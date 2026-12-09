@@ -276,6 +276,23 @@
 			]
 		},
 		{
+			"source": "apps/backend/src/modules/network/link-discovery.ts",
+			"call": "broadcastMsgLocal",
+			"message": "\"status\"",
+			"fields": [
+				{
+					"path": "wifi_looking",
+					"types": ["false", "true"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "modems_looking",
+					"types": ["false", "true"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				}
+			]
+		},
+		{
 			"source": "apps/backend/src/modules/streaming/stream-lifecycle-status.ts",
 			"call": "broadcastMsg",
 			"message": "\"status\"",
@@ -11408,6 +11425,276 @@
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
+					"path": "connection_restarting",
+					"types": ["false", "true"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "stream_reconnect",
+					"types": ["null"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "stream_reconnect.state",
+					"types": ["\"reconnecting\"", "\"expired\""],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "stream_reconnect.remaining_ms",
+					"types": ["number"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "stream_reconnect.input",
+					"types": ["\"srt\"", "\"rtmp\""],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "stream_reconnect.token",
+					"types": ["string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "stream_reconnect.reason",
+					"types": ["\"no_link\"", "\"start_failed\"", "\"no_input\""],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "stream_reconnect.resumes",
+					"types": ["true"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "unclaimed_adapters",
+					"types": ["undefined"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "unclaimed_adapters[].bus",
+					"types": ["\"usb\"", "\"pci\""],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "unclaimed_adapters[].vendorId",
+					"types": ["string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "unclaimed_adapters[].deviceId",
+					"types": ["string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "unclaimed_adapters[].kind",
+					"types": ["\"wifi\"", "\"bluetooth\"", "\"wireless\""],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_devices.status",
+					"types": ["\"ok\"", "\"unavailable\""],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_devices.board",
+					"types": ["\"generic\"", "\"rock-5b-plus\""],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_devices.nodes[].key",
+					"types": ["string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_devices.nodes[].parentKey",
+					"types": ["null", "string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_devices.nodes[].controller",
+					"types": ["null", "string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_devices.nodes[].portPath",
+					"types": ["null", "string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_devices.nodes[].socketKey",
+					"types": ["string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_devices.nodes[].speedClass",
+					"types": ["\"unknown\"", "\"low\"", "\"usb3\"", "\"usb2\"", "\"full\""],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_devices.nodes[].portClass",
+					"types": ["null", "\"usb3\"", "\"usb2\""],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_devices.nodes[].colour",
+					"types": ["null", "\"blue\"", "\"black\""],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_devices.nodes[].scope",
+					"types": ["\"generic\"", "\"socket\"", "\"hub-port\"", "\"built-in\"", "\"root\""],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_devices.nodes[].label",
+					"types": ["null", "string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_devices.nodes[].name",
+					"types": ["string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_devices.nodes[].kind",
+					"types": ["\"other\"", "\"capture\"", "\"wifi\"", "\"modem\"", "\"hub\""],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_devices.nodes[].product",
+					"types": ["null", "string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_devices.nodes[].vendorId",
+					"types": ["null", "string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_devices.nodes[].productId",
+					"types": ["null", "string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_devices.nodes[].presence",
+					"types": ["\"present\"", "\"nothing-detected\""],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_devices.nodes[].superspeedCapable",
+					"types": ["false", "true"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_devices.nodes[].linkId",
+					"types": ["null", "string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_devices.nodes[].speedNote",
+					"types": [
+						"undefined",
+						"\"rm520-held-usb2\"",
+						"\"rm520-pending-usb2\"",
+						"\"capture-needs-usb3\""
+					],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_devices.nodes[].exampleDetails",
+					"types": ["undefined", "false", "true"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_devices.nodes[].displayState",
+					"types": [
+						"undefined",
+						"\"off\"",
+						"\"unplugged\"",
+						"\"on\"",
+						"\"resting\"",
+						"\"not-responding\""
+					],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_devices.nodes[].reasonKey",
+					"types": [
+						"undefined",
+						"\"in-bond\"",
+						"\"video-source\"",
+						"\"hub-own-power\"",
+						"\"dropped\"",
+						"\"resting-warm\"",
+						"\"unused-heat\"",
+						"\"unplugged-wifi\"",
+						"\"turned-off\"",
+						"\"bond-hotspot\"",
+						"\"bond-venue\"",
+						"\"not-used\""
+					],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_devices.nodes[].linkSlot",
+					"types": ["undefined", "number"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_devices.nodes[].generation",
+					"types": ["undefined", "\"4g\"", "\"5g\""],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_devices.nodes[].sourceName",
+					"types": ["undefined", "string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_devices.nodes[].clock",
+					"types": ["undefined", "string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_devices.nodes[].minutesAgo",
+					"types": ["undefined", "number"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_devices.nodes[].retry",
+					"types": ["undefined", "number"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_devices.nodes[].retryMax",
+					"types": ["undefined", "number"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_devices.nodes[].hubPorts",
+					"types": ["undefined", "number"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_devices.nodes[].since",
+					"types": ["undefined", "string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "usb_devices.nodes[].drops",
+					"types": ["undefined", "number"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "wifi_looking",
+					"types": ["false", "true"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "modems_looking",
+					"types": ["false", "true"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
 					"path": "bond_mapping",
 					"types": ["null"],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
@@ -11826,266 +12113,6 @@
 					"path": "cellular_initializing",
 					"types": ["false", "true"],
 					"decision": "needed: typed scalar or closed enum"
-				},
-				{
-					"path": "connection_restarting",
-					"types": ["false", "true"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "stream_reconnect",
-					"types": ["null"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "stream_reconnect.state",
-					"types": ["\"reconnecting\"", "\"expired\""],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "stream_reconnect.remaining_ms",
-					"types": ["number"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "stream_reconnect.input",
-					"types": ["\"srt\"", "\"rtmp\""],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "stream_reconnect.token",
-					"types": ["string"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "stream_reconnect.reason",
-					"types": ["\"no_link\"", "\"start_failed\"", "\"no_input\""],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "stream_reconnect.resumes",
-					"types": ["true"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "unclaimed_adapters",
-					"types": ["undefined"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "unclaimed_adapters[].bus",
-					"types": ["\"usb\"", "\"pci\""],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "unclaimed_adapters[].vendorId",
-					"types": ["string"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "unclaimed_adapters[].deviceId",
-					"types": ["string"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "unclaimed_adapters[].kind",
-					"types": ["\"wifi\"", "\"bluetooth\"", "\"wireless\""],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_devices.status",
-					"types": ["\"ok\"", "\"unavailable\""],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_devices.board",
-					"types": ["\"generic\"", "\"rock-5b-plus\""],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_devices.nodes[].key",
-					"types": ["string"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_devices.nodes[].parentKey",
-					"types": ["null", "string"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_devices.nodes[].controller",
-					"types": ["null", "string"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_devices.nodes[].portPath",
-					"types": ["null", "string"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_devices.nodes[].socketKey",
-					"types": ["string"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_devices.nodes[].speedClass",
-					"types": ["\"unknown\"", "\"low\"", "\"usb3\"", "\"usb2\"", "\"full\""],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_devices.nodes[].portClass",
-					"types": ["null", "\"usb3\"", "\"usb2\""],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_devices.nodes[].colour",
-					"types": ["null", "\"blue\"", "\"black\""],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_devices.nodes[].scope",
-					"types": ["\"generic\"", "\"socket\"", "\"hub-port\"", "\"built-in\"", "\"root\""],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_devices.nodes[].label",
-					"types": ["null", "string"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_devices.nodes[].name",
-					"types": ["string"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_devices.nodes[].kind",
-					"types": ["\"other\"", "\"capture\"", "\"wifi\"", "\"modem\"", "\"hub\""],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_devices.nodes[].product",
-					"types": ["null", "string"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_devices.nodes[].vendorId",
-					"types": ["null", "string"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_devices.nodes[].productId",
-					"types": ["null", "string"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_devices.nodes[].presence",
-					"types": ["\"present\"", "\"nothing-detected\""],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_devices.nodes[].superspeedCapable",
-					"types": ["false", "true"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_devices.nodes[].linkId",
-					"types": ["null", "string"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_devices.nodes[].speedNote",
-					"types": [
-						"undefined",
-						"\"rm520-held-usb2\"",
-						"\"rm520-pending-usb2\"",
-						"\"capture-needs-usb3\""
-					],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_devices.nodes[].exampleDetails",
-					"types": ["undefined", "false", "true"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_devices.nodes[].displayState",
-					"types": [
-						"undefined",
-						"\"off\"",
-						"\"unplugged\"",
-						"\"on\"",
-						"\"resting\"",
-						"\"not-responding\""
-					],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_devices.nodes[].reasonKey",
-					"types": [
-						"undefined",
-						"\"in-bond\"",
-						"\"video-source\"",
-						"\"hub-own-power\"",
-						"\"dropped\"",
-						"\"resting-warm\"",
-						"\"unused-heat\"",
-						"\"unplugged-wifi\"",
-						"\"turned-off\"",
-						"\"bond-hotspot\"",
-						"\"bond-venue\"",
-						"\"not-used\""
-					],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_devices.nodes[].linkSlot",
-					"types": ["undefined", "number"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_devices.nodes[].generation",
-					"types": ["undefined", "\"4g\"", "\"5g\""],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_devices.nodes[].sourceName",
-					"types": ["undefined", "string"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_devices.nodes[].clock",
-					"types": ["undefined", "string"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_devices.nodes[].minutesAgo",
-					"types": ["undefined", "number"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_devices.nodes[].retry",
-					"types": ["undefined", "number"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_devices.nodes[].retryMax",
-					"types": ["undefined", "number"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_devices.nodes[].hubPorts",
-					"types": ["undefined", "number"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_devices.nodes[].since",
-					"types": ["undefined", "string"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "usb_devices.nodes[].drops",
-					"types": ["undefined", "number"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
 					"path": "linkTelemetry",
@@ -20356,9 +20383,10 @@
 		"apps/backend/src/modules/devices/usb-devices-wire.ts": "8354c4d4308f75262ad94be0876248c7d951ef8bde1fa5d3cc77d68404f8b8f7",
 		"apps/backend/src/modules/devices/usb-events.ts": "3eed84dd1003d7fe60a9aa9742dd74b75118a6daaaf1197546d25ed7bdd94995",
 		"apps/backend/src/modules/modems/modem-network-scan.ts": "b66e5ea40679d5fae6cf922d803f42f306e08bb53bc95ac6ead6d1f5229c00f7",
-		"apps/backend/src/modules/modems/modem-status.ts": "ae0a1531183e1203862c338cc615b6e8912e29aa2ad3ec30f183f71b83994ce6",
+		"apps/backend/src/modules/modems/modem-status.ts": "264bb68dfcab9e426f12c1de373e88f94dc43524ebf4c9ab7979c8de5405b14d",
 		"apps/backend/src/modules/modems/modems-state.ts": "40d8a99ca7e6f24c34ecd82ddad1b3ea40e5917974a08faeeb393b5c02b1062e",
 		"apps/backend/src/modules/network/ethernet-role-outcome.ts": "e6f3bcb3746f67c700a5618c9ee5a07cbeadce140f83bafd85f1c9429e440a70",
+		"apps/backend/src/modules/network/link-discovery.ts": "9c376579be9d555fb63c7c2724ffcfdc22f618e6f8e43c05f6eb85f847f87070",
 		"apps/backend/src/modules/network/network-ingest.ts": "17351904bfccff43d6667cf220979afd7e0f8597c60ee4ed851fbd005f25a423",
 		"apps/backend/src/modules/network/network-interfaces.ts": "736d29d39a35932d830f9216d62817c875836c236c9f8103cda1e6627b6700e6",
 		"apps/backend/src/modules/network/sharing-diag/status.ts": "5c9a70f6835a348e4316a66a51f8af3dfa9c97ffca6cdea3235fd5872a493ef1",
@@ -20408,13 +20436,13 @@
 		"apps/backend/src/modules/system/tailscale.ts": "b2731b7eed6258db2efef8de0187b03dbf66cdeed37cee035f4c5788dc7f2fdf",
 		"apps/backend/src/modules/system/update-orchestrator/runtime.ts": "1c52f874cb31c7e6b1a32c7a9f8a475f5006257b0022b1fa1357a369b543e607",
 		"apps/backend/src/modules/ui/notifications.ts": "ce39d108ac7e512f1a0aed46f3bad57d6523f5f5ff58d529bc2d3b5d033466bc",
-		"apps/backend/src/modules/ui/status.ts": "6f596abc98347ef8915e3a92e3fc8ecb954dcca5af74a0584718922fa0ecc9ff",
+		"apps/backend/src/modules/ui/status.ts": "08c0a8a079060ba694abaa7061658bc7cd1c5ee0027f2ed0ac6a7a28b78727f8",
 		"apps/backend/src/modules/wifi/wifi-adapter-mode-outcome.ts": "e2c3ce9b12f5eba0d9a91779327bb0990eb240656dcf5aa8d6b160e974700cac",
 		"apps/backend/src/modules/wifi/wifi-hotspot-config.ts": "cb9791e9993ca788eb0e1845ea5eb3bb9846dff9ecec1c0ebf887be9c06e91da",
 		"apps/backend/src/modules/wifi/wifi-hotspot-outcome.ts": "8e599c2a0b7b2fc1772892d89ef51346eb88b77371bf458074b8f1da6f96aea7",
 		"apps/backend/src/modules/wifi/wifi-hotspot-types.ts": "b7d3db6ad7d240419f4981f41419c26b271d4cd8fba51c80afa8ec09028846fb",
 		"apps/backend/src/modules/wifi/wifi-interfaces.ts": "029b3eb10bd5119cd00835d3eda3df7e670a4ba89a39ad0435e63e8a1f65306e",
-		"apps/backend/src/modules/wifi/wifi.ts": "4570ff7dea7e49a84ddfc606cf311ed373fb2d6ebe435e3b53cb52f963a8925a",
+		"apps/backend/src/modules/wifi/wifi.ts": "8d873f49ffadee146c6dcd2229eabc0f9ce01f6b91ba48ab3ee4e3a5b6aea101",
 		"apps/backend/src/rpc/compat.ts": "72b36615b97ab0a66ff668280a088fcef088de4dbf9c4546bd8694bf0373969c",
 		"apps/backend/src/rpc/config-broadcast.ts": "42dfc95573d9eedad94a28483e09095ac021cccb298e1c15f8a95da3a1447085",
 		"apps/backend/src/rpc/procedures/network.procedure.ts": "a44dfdcbe37ac32f9c65392671072332b072e50b841344e13dc467954d207640",
@@ -20434,8 +20462,8 @@
 		"packages/rpc/src/schemas/relay.schema.ts": "75c9b2c3e5fe91e86fc9a57280c597f9590e35ce2c1a6739c3af6ba4a22453f5",
 		"packages/rpc/src/schemas/sources-visibility.schema.ts": "254330ea41e6a19f57b8f1959e1bec7f996d7283dc7deb75f740fcbed4659313",
 		"packages/rpc/src/schemas/sources.schema.ts": "7ba666e38cfd64c5627aa8d5bbf7013bec162ae43f9c4dcdfb7cbe3c7f75eb88",
-		"packages/rpc/src/schemas/status.schema.ts": "299cf2754b006bd85bf31e8271b32e52b1b0fa26dae00fd0751ad4764c1ead88",
-		"packages/rpc/src/schemas/streaming.schema.ts": "8b050ffb704ed09579b1d5f03a484efca4bc36627c0a23bc1549b28e25769ea7",
+		"packages/rpc/src/schemas/status.schema.ts": "a41d7e4fde3807f2de59ee39af30205aa7b0e223de7ac607864e1dcc14f29d8b",
+		"packages/rpc/src/schemas/streaming.schema.ts": "2b0f650c539bd4104c7d529366f4cd5e0bb98bd4c703dc1240ba5721b29879ab",
 		"packages/rpc/src/schemas/system.schema.ts": "74a62aa47557c621205f309051072c8a36c1365a90bbfe2ea2f60b98a123eac6",
 		"packages/rpc/src/schemas/update-orchestrator.schema.ts": "ac5e6859c7723d4381f1502246d9778262c663d80d06b5b2eb5aaf1796da5613",
 		"packages/rpc/src/schemas/usb-devices.schema.ts": "0d840933a0d31877d51fd2bf6b91469ec890e96103714c2ee9bf4aaa539cdb7c",

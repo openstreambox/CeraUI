@@ -762,5 +762,9 @@
 	"network.changeSafety.notice.make": "변경하기",
 	"network.changeSafety.notice.leave": "되돌린 상태로 두기",
 	"network.changeSafety.kept.undo": "마지막 네트워크 변경 되돌리기",
-	"network.changeSafety.summary.ethernetRole": "{ifname} 포트 역할 변경"
+	"network.changeSafety.summary.ethernetRole": "{ifname} 포트 역할 변경",
+	"network.view.wifiLooking": "WiFi 어댑터를 찾는 중",
+	"network.view.wifiLookingBody": "아직 시작하는 중입니다. 어댑터를 찾으면 여기에 표시됩니다.",
+	"network.view.modemsLooking": "모뎀을 찾는 중",
+	"network.view.modemsLookingBody": "아직 시작하는 중입니다. 모뎀을 찾으면 여기에 표시됩니다."
 }
