@@ -1,4 +1,9 @@
 import { radioHealthListSchema } from "@ceraui/rpc/schemas";
+import { mockModemRestartDeps } from "../../mocks/providers/modem-restart.ts";
+import {
+	defaultModemRestartDeps,
+	restartModem,
+} from "../../modules/modems/modem-restart.ts";
 import { confirmUnreadableRecord } from "../../modules/modems/mutation-damage.ts";
 import { getRadioHealth } from "../../modules/modems/radio-health-runtime.ts";
 /**
@@ -32,6 +37,8 @@ import {
 	modemUssdInputSchema,
 	modemUssdOutputSchema,
 	readCapabilityGates,
+	restartModemInputSchema,
+	restartModemOutputSchema,
 	setFccUnlockInputSchema,
 	setFccUnlockOutputSchema,
 	setFiveGPreferenceInputSchema,
@@ -80,6 +87,7 @@ import { applyFiveGPreference } from "../../modules/modems/five-g-apply.ts";
 import { readModemGps, setModemGps } from "../../modules/modems/gps.ts";
 import {
 	mmGetModemPorts,
+	mmResetModem,
 	type SimPukUnlockResult,
 	type SimUnlockResult,
 	unlockSimPin,
@@ -609,6 +617,21 @@ export const setFiveGPreferenceProcedure = modemProcedure
 	.input(setFiveGPreferenceInputSchema)
 	.output(setFiveGPreferenceOutputSchema)
 	.handler(({ input }) => applyFiveGPreference(input.device, input.preference));
+
+/**
+ * Restart one bench-qualified modem. The reply arrives when the modem is back
+ * or the wait ends, so the client gives this procedure its own timeout.
+ */
+export const restartModemProcedure = modemProcedure
+	.input(restartModemInputSchema)
+	.output(restartModemOutputSchema)
+	.handler(({ input }) =>
+		restartModem(input, {
+			...defaultModemRestartDeps,
+			mmReset: mmResetModem,
+			...(shouldMockModems() ? mockModemRestartDeps() : {}),
+		}),
+	);
 
 /**
  * The operator surface for a device the mutation journal is holding blocked.
