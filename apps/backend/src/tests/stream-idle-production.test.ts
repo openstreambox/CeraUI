@@ -23,6 +23,7 @@ let directory = "";
 let marker = "";
 let previous: string | undefined;
 let h: ReturnType<typeof idleProductionHarness>;
+let restoreLeaf: (() => void) | undefined;
 beforeEach(async () => {
 	directory = await mkdtemp(join(tmpdir(), "fix16-b2-idle-"));
 	marker = join(directory, "streaming");
@@ -31,14 +32,15 @@ beforeEach(async () => {
 });
 afterEach(async () => {
 	await h?.dispose();
-	bindStreamLiveness(() => "unknown");
+	restoreLeaf?.();
+	restoreLeaf = undefined;
 	if (previous === undefined) delete process.env.CERALIVE_STREAMING_MARKER;
 	else process.env.CERALIVE_STREAMING_MARKER = previous;
 	await rm(directory, { recursive: true, force: true });
 });
 function boot() {
 	h = idleProductionHarness(directory);
-	bindStreamLiveness(h.session.streamLiveness);
+	restoreLeaf = bindStreamLiveness(h.session.streamLiveness);
 	return h;
 }
 async function silentProbe() {
