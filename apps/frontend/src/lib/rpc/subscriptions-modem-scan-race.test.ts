@@ -53,7 +53,7 @@ describe("full modem descriptor retractions", () => {
 	});
 });
 
-it("withdraws restart confirmation when the next status-only row has no proof", () => {
+it("keeps restart confirmation through a radio update and withdraws it on explicit clearance", () => {
 	const confirmed: ModemList = {
 		"7": {
 			ifname: "wwan0",
@@ -63,9 +63,15 @@ it("withdraws restart confirmation when the next status-only row has no proof", 
 			restart_confirmation: { token: "verified-unit", name: "modem" },
 		},
 	};
-	const partial = { "7": {} } as ModemList;
-	const updated = mergeModemList(confirmed, partial);
+	const radioUpdate = { "7": { radio_health: undefined } } as ModemList;
+	const afterRadio = mergeModemList(confirmed, radioUpdate);
+	expect(afterRadio["7"]?.restart_confirmation).toEqual({
+		token: "verified-unit",
+		name: "modem",
+	});
 
-	expect(updated["7"]?.restart_confirmation).toBeUndefined();
+	const retracted = { "7": { restart_confirmation: null } } as ModemList;
+	const updated = mergeModemList(afterRadio, retracted);
+	expect(updated["7"]?.restart_confirmation).toBeNull();
 	expect(updated["7"]?.network_scan?.generation).toBe(20);
 });
