@@ -324,6 +324,7 @@ export const cancelCarrierConfigInputSchema = carrierConfigStatusInputSchema.ext
 });
 export const carrierConfigStatusOutputSchema = z.discriminatedUnion('status', [
 	z.object({ status: z.literal('idle') }),
+	z.object({ status: z.literal('checking_remap') }),
 	z.object({ status: z.literal('switching'), operationId: z.string().uuid() }),
 	z.object({ status: z.literal('restoring') }),
 	z.object({ status: z.enum(['switched', 'switched_back', 'restored']), name: z.string() }),

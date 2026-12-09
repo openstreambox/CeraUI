@@ -234,6 +234,30 @@ export async function readCarrierAutoSel(target: CarrierConfigDevice) {
 		: undefined;
 }
 
+export async function exchangeCarrierReset(
+	exchange: () => Promise<string>,
+	onReset: () => void,
+): Promise<string> {
+	let reply: string;
+	try {
+		reply = await exchange();
+	} catch (error) {
+		if (error instanceof FreeAtReadError) {
+			// These transport failures leave the command outcome unknown. A
+			// modem ERROR is definitive, so recovery may reuse this generation.
+			if (error.reason === "port-failed") {
+				onReset();
+				return "";
+			}
+			if (error.reason === "timeout" || error.reason === "reply-too-long")
+				onReset();
+		}
+		throw error;
+	}
+	onReset();
+	return reply;
+}
+
 export async function writeCarrierConfig(
 	target: CarrierConfigDevice,
 	config: CarrierConfig | undefined,
@@ -275,23 +299,16 @@ export async function writeCarrierConfig(
 					(await usbGeneration(target.device)) !== target.generation
 				)
 					throw new Error("Carrier configuration port changed");
-				if (command === RM520_RESET) onReset();
-				try {
-					return await session.exchange(
-						command,
-						3000,
-						command === RM520_AUTO_SEL ? '+QMBNCFG: "AutoSel",' : undefined,
+				if (command === RM520_RESET)
+					return exchangeCarrierReset(
+						() => session.exchange(command, 3000),
+						onReset,
 					);
-				} catch (error) {
-					// The reset may retire its tty before acknowledging. The re-probe decides the outcome.
-					if (
-						command === RM520_RESET &&
-						error instanceof FreeAtReadError &&
-						error.reason === "port-failed"
-					)
-						return "";
-					throw error;
-				}
+				return session.exchange(
+					command,
+					3000,
+					command === RM520_AUTO_SEL ? '+QMBNCFG: "AutoSel",' : undefined,
+				);
 			}),
 		);
 	} finally {

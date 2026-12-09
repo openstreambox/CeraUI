@@ -1,18 +1,21 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type {
-	CarrierConfigStatusOutput,
-	SetCarrierConfigInput,
+import {
+	type CarrierConfigStatusOutput,
+	MODEM_MUTATION_JOURNAL_VERSION,
+	type SetCarrierConfigInput,
 } from "@ceraui/rpc/schemas";
 import {
 	getCarrierConfigStatus,
+	recoverCarrierConfigJournal,
 	replayCarrierConfig,
 	switchCarrierConfig,
 } from "../modules/modems/carrier-config.ts";
 import {
 	type CarrierConfigDevice,
+	exchangeCarrierReset,
 	matchCarrierConfigDevice,
 } from "../modules/modems/carrier-config-device.ts";
 import {
@@ -24,7 +27,9 @@ import {
 	rm520SwitchCommands,
 } from "../modules/modems/carrier-config-protocol.ts";
 import { watchCarrierConfig } from "../modules/modems/carrier-config-watch.ts";
+import { FreeAtReadError } from "../modules/modems/free-at-session.ts";
 import {
+	commitMutationEntry,
 	readMutationEntry,
 	resetMutationJournalDeps,
 	setMutationJournalDeps,
@@ -418,7 +423,7 @@ test("startup replay ignores Dell's cached old value before the activation reset
 	expect(writes).toEqual(["booted:GCF"]);
 });
 
-test("a recorded Dell manual choice reports a later boot's SIM remap without writing the modem", async () => {
+function dellTransaction() {
 	const { deps, operation } = transaction();
 	const before = { id: "7E:6C:43:BB", name: "GCF", revision: "08E0000D" };
 	const requested = { id: "04:17:EB:CD", ...active };
@@ -428,12 +433,12 @@ test("a recorded Dell manual choice reports a later boot's SIM remap without wri
 		config: before,
 	};
 	let current = outgoing;
-	let writes = 0;
+	const writes: string[] = [];
 	deps.target = async () => outgoing;
 	deps.catalog = async () => ({ options: [before, requested], active: before });
 	deps.find = async () => current;
 	deps.write = async (_target, _config, _automatic, reset) => {
-		writes++;
+		writes.push(requested.name);
 		reset();
 		current = {
 			...outgoing,
@@ -443,28 +448,121 @@ test("a recorded Dell manual choice reports a later boot's SIM remap without wri
 		};
 		return true;
 	};
-	expect(
-		await switchCarrierConfig(
-			{ ...input, choice: { mode: "manual", id: requested.id } },
-			operation,
-			deps,
-		),
-	).toEqual({
+	return {
+		before,
+		requested,
+		outgoing,
+		deps,
+		writes,
+		current: (value: CarrierConfigDevice) => {
+			current = value;
+		},
+		switchConfig: () =>
+			switchCarrierConfig(
+				{ ...input, choice: { mode: "manual", id: requested.id } },
+				operation,
+				deps,
+			),
+	};
+}
+
+test("a recorded Dell choice waits for post-reboot registration and reports the SIM remap", async () => {
+	const tx = dellTransaction();
+	expect(await tx.switchConfig()).toEqual({
 		status: "switched",
-		name: requested.name,
+		name: tx.requested.name,
 	});
 	expect(await readMutationEntry(input.stableKey)).toBeUndefined();
-	current = { ...outgoing, generation: "reboot" };
-	expect(await getCarrierConfigStatus(input.stableKey, deps)).toEqual({
-		status: "switched_back",
-		name: before.name,
+	const rebooted = { ...tx.outgoing, generation: "reboot" };
+	tx.current({ ...rebooted, registered: false });
+	expect(await getCarrierConfigStatus(input.stableKey, tx.deps)).toEqual({
+		status: "checking_remap",
 	});
-	current = { ...current, unitLinkId: "replacement-unit" };
-	expect(await getCarrierConfigStatus(input.stableKey, deps)).toEqual({
+	tx.current(rebooted);
+	expect(await getCarrierConfigStatus(input.stableKey, tx.deps)).toEqual({
+		status: "switched_back",
+		name: tx.before.name,
+	});
+	tx.current({ ...rebooted, unitLinkId: "replacement-unit" });
+	expect(await getCarrierConfigStatus(input.stableKey, tx.deps)).toEqual({
 		status: "idle",
 	});
-	expect(writes).toBe(1);
+	expect(tx.writes).toEqual([tx.requested.name]);
 });
+
+test("an unwritable notice store leaves a confirmed Dell switch and later mutations available", async () => {
+	await writeFile(join(dir, "choices"), "not a directory");
+	const tx = dellTransaction();
+	expect(await tx.switchConfig()).toEqual({
+		status: "switched",
+		name: tx.requested.name,
+	});
+	expect(await readMutationEntry(input.stableKey)).toBeUndefined();
+	const acquired = beginModemMutation(input.stableKey);
+	expect(acquired.ok).toBe(true);
+	if (acquired.ok) acquired.lease.release();
+});
+
+test.each(["rm520", "dell"] as const)(
+	"an unreadable notice store cannot stop %s hardware replay",
+	async (family) => {
+		await writeFile(join(dir, "choices"), "not a directory");
+		const { deps } = transaction();
+		const saved =
+			family === "rm520"
+				? previous
+				: { id: "7E:6C:43:BB", name: "GCF", revision: "08E0000D" };
+		const changed =
+			family === "rm520" ? pick : { id: "04:17:EB:CD", ...active };
+		const writes: string[] = [];
+		let current = { ...source, family, generation: "reboot", config: changed };
+		const preState = {
+			format: "carrier-config-v1",
+			anchor: {
+				family,
+				device: source.device,
+				generation: source.generation,
+				serial: source.serial,
+				unitLinkId: source.unitLinkId,
+			},
+			config: saved,
+			...(family === "rm520" ? { autoSel: true } : {}),
+		};
+		const at = Date.now();
+		await commitMutationEntry({
+			version: MODEM_MUTATION_JOURNAL_VERSION,
+			stableKey: input.stableKey,
+			kind: "modem-config",
+			attemptId: crypto.randomUUID(),
+			state: "executing",
+			startedAt: at,
+			updatedAt: at,
+			preState,
+			history: [
+				{ state: "armed", at },
+				{ state: "executing", at },
+			],
+		});
+		deps.catalog = async () => ({
+			options: [saved, changed],
+			active: changed,
+			autoSel: false,
+		});
+		deps.find = async () => current;
+		deps.autoSel = async () => current.generation === "restored";
+		deps.write = async (target, config, _autoSel, reset) => {
+			if (config?.id !== saved.id) return false;
+			writes.push(config.id);
+			reset();
+			current = { ...target, family, generation: "restored", config: saved };
+			return true;
+		};
+		expect(
+			await recoverCarrierConfigJournal(input.stableKey, preState, deps),
+		).toBe("restored");
+		expect(writes).toEqual([saved.id]);
+	},
+);
 
 test("journals the active MBN and AutoSel before writing, then explicitly restores them on timeout", async () => {
 	const { deps, operation, writes } = transaction();
@@ -537,6 +635,36 @@ test("cancellation waits through the outgoing incarnation and retries a disappea
 		name: previous.name,
 	});
 	expect(writes).toEqual(["first", "returning", "ready"]);
+});
+
+test("a rejected RM520 reset restores the partially changed settings on the same unit", async () => {
+	const { deps, operation } = transaction();
+	let current = source;
+	let autoSel = true;
+	const attempted: string[] = [];
+	deps.find = async () => current;
+	deps.autoSel = async () => autoSel;
+	deps.write = async (target, config, automatic, reset) => {
+		attempted.push(target.generation);
+		autoSel = automatic;
+		if (config?.id === pick.id) {
+			current = { ...source, config: pick };
+			operation.cancelled = true;
+			await exchangeCarrierReset(async () => {
+				throw new FreeAtReadError("modem-error");
+			}, reset);
+			return false;
+		}
+		await exchangeCarrierReset(async () => "OK", reset);
+		current = { ...source, generation: "restored" };
+		return true;
+	};
+	expect(await switchCarrierConfig(input, operation, deps)).toEqual({
+		status: "restored",
+		name: previous.name,
+	});
+	expect(attempted).toEqual([source.generation, source.generation]);
+	expect(await readMutationEntry(input.stableKey)).toBeUndefined();
 });
 
 test("registration on the selected MBN confirms without a bearer or an MM carrier reading", async () => {

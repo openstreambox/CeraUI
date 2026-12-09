@@ -78,3 +78,23 @@ it("explains why an unverified physical identity prevents switching", async () =
 	);
 	expect(screen.queryByRole("combobox")).toBeNull();
 });
+
+it("shows the saved remap as soon as the rebooted modem registers while the dialog is open", async () => {
+	vi.useFakeTimers();
+	modemRpc.getCarrierConfigOptions.mockResolvedValue({ status: "unsupported" });
+	modemRpc.getCarrierConfigStatus
+		.mockClear()
+		.mockResolvedValueOnce({ status: "checking_remap" })
+		.mockResolvedValueOnce({ status: "checking_remap" })
+		.mockResolvedValue({ status: "switched_back", name: "GCF" });
+	render(CarrierConfigAction, {
+		props: { device: "0", stableKey: "test-modem" },
+	});
+	await vi.advanceTimersByTimeAsync(10_000);
+	expect(screen.getByRole("status").textContent).toMatch(
+		/switched it back to GCF/i,
+	);
+	expect(modemRpc.getCarrierConfigStatus).toHaveBeenCalledTimes(3);
+	await vi.advanceTimersByTimeAsync(10_000);
+	expect(modemRpc.getCarrierConfigStatus).toHaveBeenCalledTimes(3);
+});
