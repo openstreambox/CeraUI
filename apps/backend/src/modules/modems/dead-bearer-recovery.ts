@@ -198,7 +198,12 @@ import {
 	readModemRegistrationState,
 } from "./modem-registration.ts";
 import { broadcastModems } from "./modem-status.ts";
-import { getModem, getModemIds, setModem } from "./modems-state.ts";
+import {
+	getModem,
+	getModemIds,
+	modemRegistrationToken,
+	setModem,
+} from "./modems-state.ts";
 import { modemStableKeyForId } from "./mutation-identity.ts";
 import {
 	backgroundModemRefusal,
@@ -1525,8 +1530,16 @@ export async function runDeadBearerRecovery(
 	const lostChanged: ModemId[] = [];
 	for (const id of deps.ids()) {
 		if (skip.includes(id)) continue;
+		const modem = getModem(id);
+		if (modem && (!modem.config?.conn || !modem.ifname))
+			clearRecoveryLog("data_session_reconnect", id);
 		const key = deps.stableKey(id);
 		if (!key) continue;
+		const registration = modemRegistrationToken(id);
+		const currentRegistration = () =>
+			registration !== undefined &&
+			modemRegistrationToken(id) === registration &&
+			deps.stableKey(id) === key;
 		try {
 			// A module restart this backend attempted is a change of ours too.
 			const restartAt = deps.lastModuleRestart(key);
@@ -1541,14 +1554,24 @@ export async function runDeadBearerRecovery(
 				if (dropDataPathLostWithoutProfile(id, key)) lostChanged.push(id);
 				continue;
 			}
+			const currentSample = () => {
+				const row = getModem(id);
+				return (
+					currentRegistration() &&
+					row?.config?.conn === first.uuid &&
+					row.ifname === first.iface
+				);
+			};
 			if (noteDataPathLost(id, key, first.input)) lostChanged.push(id);
 			const decision = decideDeadBearer(first.input);
 			if (check !== undefined && decision.verdict !== undefined)
 				endCheck(id, key, check, decision.verdict, decision.reason);
-			if (decision.trafficVeto !== undefined)
-				noteRecoveryTrafficVeto(id, decision.trafficVeto);
-			else if (decision.action !== "reconnect")
-				clearRecoveryLog("data_session_reconnect", id);
+			if (currentSample()) {
+				if (decision.trafficVeto !== undefined)
+					noteRecoveryTrafficVeto(id, decision.trafficVeto);
+				else if (decision.action !== "reconnect")
+					clearRecoveryLog("data_session_reconnect", id);
+			}
 			if (decision.action === "restart_modem_manager") {
 				await restartModemManagerFor(id, key, first);
 				continue;
@@ -1558,7 +1581,7 @@ export async function runDeadBearerRecovery(
 				continue;
 			}
 			const outcome = await deps.mutate(key, async () => {
-				clearRecoveryLog("data_session_reconnect", id);
+				if (currentSample()) clearRecoveryLog("data_session_reconnect", id);
 				// Memory changes only here, so a refused lease leaves it as it was.
 				const fresh = await readInput(
 					id,
@@ -1738,7 +1761,7 @@ export async function runDeadBearerRecovery(
 					changed.push(id);
 				}
 			});
-			if (!outcome.ok && deps.stableKey(id) === key)
+			if (!outcome.ok && currentSample())
 				noteRecoveryLeaseRefusal("data_session_reconnect", id, outcome.refusal);
 		} catch (error) {
 			if (!(error instanceof Error)) throw error;

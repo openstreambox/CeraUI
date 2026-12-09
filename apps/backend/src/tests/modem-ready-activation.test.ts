@@ -711,6 +711,50 @@ test("a takeover waits while another mutation of the modem runs", async () => {
 	expect(activations()).toHaveLength(1);
 });
 
+test("a SIM profile takeover clears an earlier first activation refusal", async () => {
+	modemIccid = SIM_ID;
+	await discoverModems();
+	const warn = spyOn(logger, "warn");
+	const info = spyOn(logger, "info");
+	try {
+		const lease = holdLease();
+		try {
+			await runModemStatusPoll();
+			expect(activations()).toEqual([]);
+			expect(warn.mock.calls).toContainEqual([
+				"modem recovery held back: lease refused",
+				expect.objectContaining({
+					id: 2,
+					recovery: "first_activation",
+					refusal: "mutation_in_progress",
+				}),
+			]);
+		} finally {
+			lease.release();
+		}
+		nmState = "100 (connected)";
+		mmState = "connected";
+		activeUuid = OTHER_UUID;
+		activeSimId = OTHER_SIM_ID;
+		await runModemStatusPoll();
+		await runModemStatusPoll();
+		expect(activations()).toEqual([TAKEOVER_DIAL]);
+		expect(
+			info.mock.calls.filter(
+				([msg]) => msg === "modem recovery no longer held back",
+			),
+		).toEqual([
+			[
+				"modem recovery no longer held back",
+				{ id: 2, recovery: "first_activation" },
+			],
+		]);
+	} finally {
+		warn.mockRestore();
+		info.mockRestore();
+	}
+});
+
 test("a takeover held back by the dial cooldown is logged once", async () => {
 	modemIccid = SIM_ID;
 	nmState = "100 (connected)";

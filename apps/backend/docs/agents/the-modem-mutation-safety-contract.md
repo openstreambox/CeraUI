@@ -50,6 +50,9 @@ when stream traffic on the modem is present or unknown. A later poll that sees
 the hold clear logs that transition once. The support log includes the recovery
 kind and the fixed refusal or stream-traffic code. Lease refusals also show the
 lifecycle holder and modem journal replay state observed when logged.
+Detaching a modem drops its diagnostic state even if an old poll is still
+reading. Losing the profile clears its diagnostic, as does a SIM profile
+takeover that consumes first activation.
 
 The exception covers ONLY that activation call on a positively disconnected
 device. **A takeover is not covered by it.** When NM state is 100 but the device

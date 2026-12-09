@@ -130,6 +130,7 @@ export type Modem = {
 };
 
 const modemsState: Record<ModemId, Modem> = {};
+const modemRegistrations = new Map<ModemId, symbol>();
 
 export function getModems() {
 	return modemsState;
@@ -143,12 +144,19 @@ export function getModem(id: ModemId) {
 	return modemsState[id];
 }
 
+/** An index can be reused after detach. Updates to a registered row keep its token. */
+export function modemRegistrationToken(id: ModemId): symbol | undefined {
+	return modemRegistrations.get(id);
+}
+
 export function setModem(id: ModemId, modem: Modem) {
+	if (modemsState[id] === undefined) modemRegistrations.set(id, Symbol());
 	carryRadioRegistration(modemsState[id], modem);
 	modemsState[id] = modem;
 }
 
 export function removeModem(id: ModemId) {
+	modemRegistrations.delete(id);
 	forgetModemRecoveryLogs(id);
 	delete modemsState[id];
 }
