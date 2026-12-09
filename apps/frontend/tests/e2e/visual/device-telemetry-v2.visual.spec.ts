@@ -6,7 +6,12 @@ import type { Page, WebSocketRoute } from "@playwright/test";
 
 import { mockIslandLoadAt } from "../../../src/lib/streaming/encoder-load-island-mock";
 import { expect, test } from "../fixtures/index.js";
-import { EVIDENCE_DIR, ensureAuthenticated, navigateTo } from "../helpers/index.js";
+import {
+	EVIDENCE_DIR,
+	ensureAuthenticated,
+	navigateTo,
+	openLiveDetails,
+} from "../helpers/index.js";
 
 /**
  * @visual evidence + the C5 density gate for device-telemetry-v2.
@@ -78,6 +83,9 @@ const ENCODER_IDLE = {
 
 /** The media-island shape — the arm that selects `MediaLoadHint` over the legacy renderer. */
 const ENCODER_BLOCKS = mockIslandLoadAt(Date.now());
+
+/** Media blocks without a legacy encoder measurement: the Live cell has no bars to keep. */
+const ENCODER_BLOCKS_UNMEASURED = { ...ENCODER_BLOCKS, source: null, cores: [] };
 
 const ENCODER_BINARY_IDLE = {
 	source: "clk-enable-count",
@@ -404,6 +412,8 @@ test.describe("@visual device telemetry v2", () => {
 		] as const) {
 			await page.setViewportSize(viewport);
 			await navigateTo(page, "live");
+			// Below 1024 px the strip is folded behind the Details section.
+			await openLiveDetails(page);
 			await push(page, { "encoder-load": ENCODER_PERCENT });
 
 			const cell = page.getByTestId("telemetry-encoder");
@@ -466,11 +476,31 @@ test.describe("@visual device telemetry v2", () => {
 			});
 
 			/**
-			 * The media-island BLOCKS reading, in the same cell. This leg exists
-			 * because its absence is what let PR #328 ship broken: every reading
-			 * pushed above is LEGACY-shaped, so `EncoderStatus` took its
-			 * `LegacyEncoderStatus` arm and `MediaLoadHint` — the only renderer
-			 * that carries a container query — never rendered at this mount at all.
+			 * A media-island BLOCKS reading with a legacy encoder measurement. The
+			 * Live cell keeps the encoder bars; the per-block table opens from
+			 * Media details instead.
+			 */
+			await push(page, { "encoder-load": ENCODER_BLOCKS });
+			const bars = cell.getByTestId("encoder-bars-with-details");
+			await expect(bars).toBeVisible();
+			await expect(bars.getByTestId("encoder-core-rkvenc0")).toBeVisible();
+			await expect(bars.getByTestId("encoder-core-rkvenc1")).toBeVisible();
+			await expect(bars.getByTestId("open-media-load-dialog")).toBeVisible();
+			await expect(cell.getByTestId("media-load-hint")).toHaveCount(0);
+			expect(
+				await strip.evaluate((el) => el.scrollWidth - el.clientWidth),
+				`${label}: the encoder bars push the strip sideways`,
+			).toBeLessThanOrEqual(1);
+			await strip.screenshot({
+				path: path.join(EVIDENCE_DIR, `telemetry-v2-live-strip-blocks-bars-${label}.png`),
+			});
+
+			/**
+			 * The per-block table, in the same cell: what a BLOCKS reading without
+			 * a legacy encoder measurement still renders here. This leg exists
+			 * because its absence is what let PR #328 ship broken: `MediaLoadHint`,
+			 * the only renderer that carries a container query, never rendered at
+			 * this mount at all.
 			 *
 			 * `container-type: inline-size` applies inline-size CONTAINMENT, so a
 			 * contained element reports ZERO intrinsic width. With the query on the
@@ -479,7 +509,7 @@ test.describe("@visual device telemetry v2", () => {
 			 * resulting 19px columns bled `Utilization` across `Load` and split
 			 * `87.75%` into `87`/`.7`/`5%` down four lines.
 			 */
-			await push(page, { "encoder-load": ENCODER_BLOCKS });
+			await push(page, { "encoder-load": ENCODER_BLOCKS_UNMEASURED });
 			const hint = cell.getByTestId("media-load-hint");
 			await expect(hint).toBeVisible();
 
