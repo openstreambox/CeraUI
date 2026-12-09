@@ -8,6 +8,8 @@ import { rpc } from '$lib/rpc';
 
 let { device, stableKey }: { device: string; stableKey: string } = $props();
 let offer = $state<CarrierConfigOptionsOutput>();
+let optionsError = $state<'failed' | 'timed-out'>();
+let optionsLoad = 0;
 let status = $state<CarrierConfigStatusOutput>({ status: 'idle' });
 let selected = $state('');
 let submitting = $state(false);
@@ -21,9 +23,12 @@ const selectedName = $derived(selected === 'automatic'
 	: available?.options.find((option) => `manual:${option.id}` === selected)?.name);
 
 async function loadOptions(target: { device: string; stableKey: string }) {
+	const load = ++optionsLoad;
+	optionsError = undefined;
 	const result = await loadWithinBound('getCarrierConfigOptions', () => rpc.modems.getCarrierConfigOptions(target));
-	if (target.device !== device || target.stableKey !== stableKey) return;
+	if (load !== optionsLoad || target.device !== device || target.stableKey !== stableKey) return;
 	offer = result.phase === 'loaded' ? result.value : undefined;
+	optionsError = result.phase === 'loaded' ? undefined : result.phase;
 	selected = '';
 }
 
@@ -112,6 +117,7 @@ function message(result: CarrierConfigStatusOutput): string {
 				case 'device_decommissioned': return m['network.modem.usbMode.error.device_decommissioned']();
 				case 'rebaseline_required': return m['network.modem.usbMode.error.rebaseline_required']();
 				case 'recovery_pending': return m['network.modem.usbMode.error.recovery_pending']();
+				case 'identity_unresolved': return m['network.modem.carrierConfig.identityUnavailable']();
 				case 'already_active': return m['network.modem.carrierConfig.active']();
 				case 'previous_unreadable': return m['network.modem.carrierConfig.unavailable']();
 				default: return m['network.modem.usbMode.error.transition_failed']();
@@ -120,7 +126,7 @@ function message(result: CarrierConfigStatusOutput): string {
 }
 </script>
 
-{#if offer?.status === 'available' || offer?.status === 'unavailable' || status.status !== 'idle'}
+{#if optionsError || (offer && offer.status !== 'unsupported') || status.status !== 'idle'}
 	<div class="space-y-2 pt-2" data-testid="modem-carrier-config-action">
 		{#if offer?.status === 'available' && !pending}
 			<label for={selectionId} class="text-muted-foreground text-xs">{m['network.modem.carrierConfig.change']()}</label>
@@ -155,6 +161,13 @@ function message(result: CarrierConfigStatusOutput): string {
 					{#if available && available.autoSel === undefined}<br />{m['network.modem.carrierConfig.mappingWarning']()}{/if}
 				{/snippet}
 			</SimpleAlertDialog>
+		{:else if offer?.status === 'identity_unavailable' && !pending}
+			<p class="text-muted-foreground text-xs" role="status">{m['network.modem.carrierConfig.identityUnavailable']()}</p>
+		{:else if optionsError && !pending}
+			<p class="text-muted-foreground text-xs" role="status">
+				{optionsError === 'timed-out' ? m['network.modem.carrierConfig.optionsTimedOut']() : m['network.modem.carrierConfig.unavailable']()}
+			</p>
+			<Button type="button" variant="outline" onclick={() => loadOptions({ device, stableKey })}>{m['connection.retry']()}</Button>
 		{:else if offer?.status === 'unavailable' && status.status === 'idle'}
 			<p class="text-muted-foreground text-xs">{m['network.modem.carrierConfig.unavailable']()}</p>
 		{/if}

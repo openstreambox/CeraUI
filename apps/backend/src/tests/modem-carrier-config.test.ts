@@ -6,7 +6,11 @@ import type {
 	CarrierConfigStatusOutput,
 	SetCarrierConfigInput,
 } from "@ceraui/rpc/schemas";
-import { switchCarrierConfig } from "../modules/modems/carrier-config.ts";
+import {
+	getCarrierConfigStatus,
+	replayCarrierConfig,
+	switchCarrierConfig,
+} from "../modules/modems/carrier-config.ts";
 import {
 	type CarrierConfigDevice,
 	matchCarrierConfigDevice,
@@ -157,14 +161,15 @@ test("ignores pre-reset and unregistered readings and uses the full 120 s deadli
 		observe: async () => ({
 			config: active,
 			reset: now > 30_000,
-			connected: false,
+			registered: false,
+			generation: "new",
 		}),
 	});
 	expect(result).toEqual({ status: "revert" });
 	expect(now).toBe(120_000);
 });
 
-test("returns the selected config only after the new modem incarnation connects", async () => {
+test("returns the selected config only after the new modem incarnation registers", async () => {
 	let now = 0;
 	expect(
 		await watchCarrierConfig({
@@ -178,13 +183,14 @@ test("returns the selected config only after the new modem incarnation connects"
 			observe: async () => ({
 				config: active,
 				reset: now > 30_000,
-				connected: now > 55_000,
+				registered: now > 55_000,
+				generation: "new",
 			}),
 		}),
 	).toEqual({ status: "switched", name: "ATT" });
 });
 
-test("reports the ModemManager switch-back even if the second reset is still settling", async () => {
+test("keeps watching when the mapping message precedes a second reset that never returns", async () => {
 	let now = 0;
 	const journal =
 		"<wrn> [modem2] carrier config switching needed: 'ATT' -> 'GCF'\n<msg> [modem3] carrier config switching not needed: already using 'GCF'";
@@ -199,16 +205,52 @@ test("reports the ModemManager switch-back even if the second reset is still set
 			},
 			observe: async () => ({
 				reset: true,
-				connected: false,
+				registered: false,
+				generation: "mapping",
 				journal,
 				modemIndex: "2",
 			}),
 		}),
-	).toEqual({ status: "switched_back", name: "GCF" });
-	expect(now).toBe(0);
+	).toEqual({ status: "revert", mappingGeneration: "mapping" });
+	expect(now).toBe(120_000);
 });
 
-test("ignores another modem's journal and detects a connected switch-back by comparison", async () => {
+test("mapping settles on the second USB generation and stays cancellable before it", async () => {
+	const journal =
+		"<wrn> [modem2] carrier config switching needed: 'ATT' -> 'GCF'";
+	async function attempt(cancel: boolean) {
+		let now = 0;
+		const result = await watchCarrierConfig({
+			family: "dell",
+			active,
+			deadline: 120_000,
+			now: () => now,
+			wait: async (ms) => {
+				now += ms;
+			},
+			cancelled: () => cancel && now >= 4_000,
+			observe: async () => ({
+				reset: true,
+				registered: true,
+				journal,
+				modemIndex: "2",
+				generation: now < 6_000 ? "mapping" : "mapped",
+				config: { name: "GCF", revision: "08E0000D" },
+			}),
+		});
+		return { result, now };
+	}
+	expect(await attempt(false)).toEqual({
+		result: { status: "switched_back", name: "GCF" },
+		now: 6_000,
+	});
+	expect(await attempt(true)).toEqual({
+		result: { status: "revert", mappingGeneration: "mapping" },
+		now: 4_000,
+	});
+});
+
+test("ignores another modem's journal and detects a registered switch-back by comparison", async () => {
 	let now = 0;
 	expect(
 		await watchCarrierConfig({
@@ -221,7 +263,8 @@ test("ignores another modem's journal and detects a connected switch-back by com
 			},
 			observe: async () => ({
 				reset: true,
-				connected: now >= 60_000,
+				registered: now >= 60_000,
+				generation: "new",
 				modemIndex: "3",
 				config: { name: "GCF", revision: "08E0000D" },
 				journal:
@@ -256,13 +299,18 @@ const source: CarrierConfigDevice = {
 	family: "rm520",
 	port: "ttyUSB2",
 	mbim: false,
-	connected: true,
+	registered: true,
+	stableKey: input.stableKey,
+	unitLinkId: "fixture-unit",
 	config: previous,
 };
 
 let dir: string;
+const historyDir = "CERALIVE_CARRIER_CONFIG_CHOICES_DIR";
+const originalHistoryDir = process.env[historyDir];
 beforeEach(async () => {
 	dir = await mkdtemp(join(tmpdir(), "carrier-config-journal-"));
+	process.env[historyDir] = join(dir, "choices");
 	setMutationJournalDeps({ dir });
 	resetLifecycleInterlock();
 	resetRecoveryBarrier();
@@ -272,6 +320,8 @@ afterEach(async () => {
 	setForwardActive(false);
 	resetLifecycleInterlock();
 	resetMutationJournalDeps();
+	if (originalHistoryDir === undefined) delete process.env[historyDir];
+	else process.env[historyDir] = originalHistoryDir;
 	await rm(dir, { force: true, recursive: true });
 });
 
@@ -317,7 +367,7 @@ function transaction() {
 				...source,
 				index: device.index + 1,
 				generation: `generation-${device.index + 1}`,
-				connected: config?.id !== pick.id,
+				registered: config?.id !== pick.id,
 				config: config ?? previous,
 			};
 			return true;
@@ -325,6 +375,96 @@ function transaction() {
 	};
 	return { deps, operation, writes };
 }
+
+test("startup replay ignores Dell's cached old value before the activation reset", async () => {
+	const { deps } = transaction();
+	const before = { id: "7E:6C:43:BB", name: "GCF", revision: "08E0000D" };
+	const outgoing: CarrierConfigDevice = {
+		...source,
+		family: "dell",
+		config: before,
+	};
+	const after = { ...outgoing, index: 2, generation: "booted", config: active };
+	let restored = false;
+	const writes: string[] = [];
+	deps.find = async () => {
+		if (restored) return { ...outgoing, index: 3, generation: "restored" };
+		return deps.now() < 4_000 ? outgoing : after;
+	};
+	deps.catalog = async (target) => ({
+		options: [before, { id: "04:17:EB:CD", ...active }],
+		active:
+			target.generation === outgoing.generation
+				? before
+				: { id: "04:17:EB:CD", ...active },
+	});
+	deps.write = async (target, config, _auto, reset) => {
+		writes.push(`${target.generation}:${config?.name}`);
+		reset();
+		restored = true;
+		return true;
+	};
+	expect(
+		await replayCarrierConfig(
+			input.stableKey,
+			{
+				format: "carrier-config-v1",
+				anchor: outgoing,
+				config: before,
+			},
+			deps,
+		),
+	).toBe("restored");
+	expect(writes).toEqual(["booted:GCF"]);
+});
+
+test("a recorded Dell manual choice reports a later boot's SIM remap without writing the modem", async () => {
+	const { deps, operation } = transaction();
+	const before = { id: "7E:6C:43:BB", name: "GCF", revision: "08E0000D" };
+	const requested = { id: "04:17:EB:CD", ...active };
+	const outgoing: CarrierConfigDevice = {
+		...source,
+		family: "dell",
+		config: before,
+	};
+	let current = outgoing;
+	let writes = 0;
+	deps.target = async () => outgoing;
+	deps.catalog = async () => ({ options: [before, requested], active: before });
+	deps.find = async () => current;
+	deps.write = async (_target, _config, _automatic, reset) => {
+		writes++;
+		reset();
+		current = {
+			...outgoing,
+			index: 2,
+			generation: "switch",
+			config: requested,
+		};
+		return true;
+	};
+	expect(
+		await switchCarrierConfig(
+			{ ...input, choice: { mode: "manual", id: requested.id } },
+			operation,
+			deps,
+		),
+	).toEqual({
+		status: "switched",
+		name: requested.name,
+	});
+	expect(await readMutationEntry(input.stableKey)).toBeUndefined();
+	current = { ...outgoing, generation: "reboot" };
+	expect(await getCarrierConfigStatus(input.stableKey, deps)).toEqual({
+		status: "switched_back",
+		name: before.name,
+	});
+	current = { ...current, unitLinkId: "replacement-unit" };
+	expect(await getCarrierConfigStatus(input.stableKey, deps)).toEqual({
+		status: "idle",
+	});
+	expect(writes).toBe(1);
+});
 
 test("journals the active MBN and AutoSel before writing, then explicitly restores them on timeout", async () => {
 	const { deps, operation, writes } = transaction();
@@ -354,6 +494,106 @@ test("cancellation restores the recorded package without waiting for the deadlin
 	expect(writes[1]?.at).toBe(0);
 });
 
+test("cancellation waits through the outgoing incarnation and retries a disappearing restore port", async () => {
+	const { deps, operation } = transaction();
+	const writes: string[] = [];
+	let restored = false;
+	const returning: CarrierConfigDevice = {
+		...source,
+		index: 2,
+		generation: "returning",
+		config: pick,
+	};
+	const ready: CarrierConfigDevice = {
+		...returning,
+		index: 3,
+		generation: "ready",
+	};
+	deps.find = async () => {
+		if (restored)
+			return { ...ready, index: 4, generation: "restored", config: previous };
+		if (deps.now() < 2_000) return source;
+		if (deps.now() < 4_000) return undefined;
+		return deps.now() < 6_000 ? returning : ready;
+	};
+	deps.autoSel = async () => restored;
+	deps.write = async (target, config, _automatic, reset) => {
+		writes.push(target.generation);
+		if (config?.id === pick.id) {
+			reset();
+			operation.cancelled = true;
+			return true;
+		}
+		if (target.generation !== ready.generation) {
+			reset();
+			return false;
+		}
+		reset();
+		restored = true;
+		return true;
+	};
+	expect(await switchCarrierConfig(input, operation, deps)).toEqual({
+		status: "restored",
+		name: previous.name,
+	});
+	expect(writes).toEqual(["first", "returning", "ready"]);
+});
+
+test("registration on the selected MBN confirms without a bearer or an MM carrier reading", async () => {
+	const { deps, operation } = transaction();
+	let dispatched = false;
+	const { config: _old, ...returned } = source;
+	const registered = {
+		...returned,
+		index: 2,
+		generation: "second",
+		registered: true,
+	};
+	deps.find = async () => (dispatched ? registered : source);
+	deps.catalog = async (device) =>
+		device.generation === source.generation
+			? { options: [previous, pick], active: previous, autoSel: true }
+			: { options: [previous, pick], active: pick, autoSel: false };
+	let writeCount = 0;
+	deps.write = async (_target, _config, _automatic, reset) => {
+		if (++writeCount > 1) return false;
+		dispatched = true;
+		reset();
+		return true;
+	};
+	expect(await switchCarrierConfig(input, operation, deps)).toEqual({
+		status: "switched",
+		name: pick.name,
+	});
+	expect(writeCount).toBe(1);
+	expect(await readMutationEntry(input.stableKey)).toBeUndefined();
+});
+
+test("a move to another stable key never spends the old lease on the new port", async () => {
+	const { deps, operation } = transaction();
+	const moved = {
+		...source,
+		index: 2,
+		generation: "moved",
+		stableKey: "other-port",
+		device: "/sys/devices/other",
+		config: pick,
+	};
+	deps.find = async () => moved;
+	const writes: string[] = [];
+	deps.write = async (target, _config, _automatic, reset) => {
+		writes.push(target.stableKey ?? "unresolved");
+		reset();
+		operation.cancelled = true;
+		return true;
+	};
+	expect(await switchCarrierConfig(input, operation, deps)).toEqual({
+		status: "failed",
+	});
+	expect(writes).toEqual([input.stableKey]);
+	expect((await readMutationEntry(input.stableKey))?.state).toBe("failed");
+});
+
 test("refuses streaming, another mutation, and an unreadable previous configuration without writing", async () => {
 	const { deps, operation, writes } = transaction();
 	setForwardActive(true);
@@ -381,7 +621,32 @@ test("refuses streaming, another mutation, and an unreadable previous configurat
 	expect(await readMutationEntry(input.stableKey)).toBeUndefined();
 });
 
-test("follows a USB serial or MM device path and ignores a recycled MM index", () => {
+test("an admitted model with no unique unit proof creates neither a journal entry nor a write", async () => {
+	const { deps, operation, writes } = transaction();
+	const { serial: _serial, unitLinkId: _unitLinkId, ...unproven } = source;
+	deps.target = async () => unproven;
+	expect(await switchCarrierConfig(input, operation, deps)).toEqual({
+		status: "refused",
+		reason: "identity_unresolved",
+	});
+	expect(writes).toEqual([]);
+	expect(await readMutationEntry(input.stableKey)).toBeUndefined();
+	expect(
+		await replayCarrierConfig(
+			input.stableKey,
+			{
+				format: "carrier-config-v1",
+				anchor: unproven,
+				config: previous,
+				autoSel: true,
+			},
+			deps,
+		),
+	).toBe("failed");
+	expect(writes).toEqual([]);
+});
+
+test("follows a unique USB serial and refuses reused paths and duplicate identities", () => {
 	const recycled = {
 		...source,
 		device: "/sys/devices/other",
@@ -401,8 +666,9 @@ test("follows a USB serial or MM device path and ignores a recycled MM index", (
 		matchCarrierConfigDevice({ family: "rm520", device: source.device }, [
 			recycled,
 			{ ...source, index: 7 },
-		])?.index,
-	).toBe(7);
+		]),
+	).toBeUndefined();
+	expect(matchCarrierConfigDevice(source, [source, returned])).toBeUndefined();
 	expect(
 		matchCarrierConfigDevice(source, [
 			returned,

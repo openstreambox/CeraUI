@@ -291,6 +291,8 @@
 	"network.modem.carrierConfig.switched": "已使用运营商配置 {name} 连接。",
 	"network.modem.carrierConfig.switchedBack": "ModemManager 已切回 {name}（按 SIM 卡选择）",
 	"network.modem.carrierConfig.switching": "正在切换运营商配置，等待调制解调器重新连接…",
+	"network.modem.carrierConfig.identityUnavailable": "无法验证调制解调器的唯一身份，不能切换配置。",
+	"network.modem.carrierConfig.optionsTimedOut": "读取运营商配置时，设备未在规定时间内响应。",
 	"network.modem.carrierConfig.unavailable": "无法读取上一项运营商配置，无法切换。",
 	"network.modem.carrierConfig.warning": "调制解调器将重启。此链路会中断约一分钟，可能无法重新连接此网络。如果调制解调器无法注册，将恢复上一项配置。",
 	"network.modem.detail.carrierConfigRevision": "版本 {revision}",

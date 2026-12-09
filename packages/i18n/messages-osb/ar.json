@@ -291,6 +291,8 @@
 	"network.modem.carrierConfig.switched": "الاتصال قائم باستخدام إعدادات المشغّل {name}.",
 	"network.modem.carrierConfig.switchedBack": "أعاد ModemManager الإعداد إلى {name} (يختار بحسب شريحة SIM)",
 	"network.modem.carrierConfig.switching": "جارٍ تغيير إعدادات المشغّل وانتظار إعادة اتصال المودم…",
+	"network.modem.carrierConfig.identityUnavailable": "تعذّر التحقق من هوية فريدة للمودم. لا يمكن تبديل الإعداد.",
+	"network.modem.carrierConfig.optionsTimedOut": "لم يستجب الجهاز في الوقت المحدد عند قراءة إعدادات شركة الاتصالات.",
 	"network.modem.carrierConfig.unavailable": "تعذّرت قراءة إعدادات المشغّل السابقة. التغيير غير متاح.",
 	"network.modem.carrierConfig.warning": "سيُعاد تشغيل المودم. ينقطع هذا الاتصال لمدة دقيقة تقريبًا وقد لا يعود على هذه الشبكة. إذا لم يسجّل المودم على الشبكة، فستُستعاد الإعدادات السابقة.",
 	"network.modem.detail.carrierConfigRevision": "المراجعة {revision}",

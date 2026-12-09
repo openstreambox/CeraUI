@@ -1,5 +1,7 @@
 import { readFile, realpath } from "node:fs/promises";
 import { join } from "node:path";
+import { createUsbEnumerator } from "@ceralive/modem-control";
+import { deriveModemStableKey } from "@ceraui/rpc/schemas";
 import { run } from "../../helpers/run.ts";
 import {
 	identifyUsbSerial,
@@ -28,6 +30,7 @@ import {
 	readManagedModemProperties,
 	requestDellCarrierConfig,
 } from "./modems.ts";
+import { observedUnitLinkId } from "./mutation-rollback.ts";
 import {
 	readUsbSerialAttribute,
 	usbSerialDigest,
@@ -45,9 +48,11 @@ export interface CarrierConfigAnchor {
 export interface CarrierConfigDevice extends CarrierConfigAnchor {
 	index: number;
 	generation: string;
+	stableKey?: string;
+	unitLinkId?: string;
 	port: string;
 	mbim: boolean;
-	connected: boolean;
+	registered: boolean;
 	config?: CarrierConfigReading;
 }
 
@@ -119,6 +124,7 @@ export async function readCarrierConfigDevice(
 		if (!port?.[1]) return undefined;
 		const name = raw["modem.generic.carrier-configuration"];
 		const revision = raw["modem.generic.carrier-configuration-revision"];
+		const state = raw["modem.generic.state"];
 		return {
 			family,
 			device: uid,
@@ -126,7 +132,10 @@ export async function readCarrierConfigDevice(
 			generation,
 			port: port[1],
 			mbim: port[2] === "mbim",
-			connected: raw["modem.generic.state"] === "connected",
+			registered:
+				state === "registered" ||
+				state === "connecting" ||
+				state === "connected",
 			...(serial.key &&
 			!serial.isShared(new Set(getConfig().usb_serial_shared ?? []))
 				? { serial: usbSerialDigest(serial.key) }
@@ -156,26 +165,44 @@ export function matchCarrierConfigDevice(
 	anchor: CarrierConfigAnchor,
 	devices: readonly CarrierConfigDevice[],
 ) {
+	if (!anchor.serial) return undefined;
 	const matches = devices.filter(
 		(candidate) =>
-			candidate.family === anchor.family &&
-			(anchor.serial
-				? anchor.serial === candidate.serial
-				: anchor.device === candidate.device),
+			candidate.family === anchor.family && anchor.serial === candidate.serial,
 	);
-	return (
-		matches.find(({ device }) => device === anchor.device) ??
-		(matches.length === 1 ? matches[0] : undefined)
-	);
+	return matches.length === 1 ? matches[0] : undefined;
 }
 
-export async function findCarrierConfigDevice(anchor: CarrierConfigAnchor) {
+export async function qualifyCarrierConfigDevice(
+	target: CarrierConfigDevice,
+): Promise<CarrierConfigDevice | undefined> {
+	const devices = await createUsbEnumerator().enumerate();
+	const device = devices.find(({ sysfsPath }) => sysfsPath === target.device);
+	if (!device) return undefined;
+	const stableKey = deriveModemStableKey(device.physicalUid);
+	if (!stableKey) return undefined;
+	const unitLinkId =
+		target.serial && (await observedUnitLinkId(device, devices));
+	if ((await usbGeneration(target.device)) !== target.generation)
+		return undefined;
+	return {
+		...target,
+		stableKey,
+		serial: unitLinkId ? target.serial : undefined,
+		...(unitLinkId ? { unitLinkId } : {}),
+	};
+}
+
+export async function findCarrierConfigDevice(
+	anchor: CarrierConfigAnchor,
+): Promise<CarrierConfigDevice | undefined> {
 	const devices = (
 		await Promise.all(
 			((await listManagedModemIndices()) ?? []).map(readCarrierConfigDevice),
 		)
 	).filter((device) => device !== undefined);
-	return matchCarrierConfigDevice(anchor, devices);
+	const target = matchCarrierConfigDevice(anchor, devices);
+	return target && qualifyCarrierConfigDevice(target);
 }
 
 export async function readCarrierConfigCatalog(

@@ -291,6 +291,8 @@
 	"network.modem.carrierConfig.switched": "Verbunden mit der Netzbetreiberkonfiguration {name}.",
 	"network.modem.carrierConfig.switchedBack": "ModemManager hat wieder auf {name} gewechselt (Auswahl nach SIM)",
 	"network.modem.carrierConfig.switching": "Netzbetreiberkonfiguration wird gewechselt. Warte auf die Verbindung des Modems…",
+	"network.modem.carrierConfig.identityUnavailable": "Das Modem konnte nicht eindeutig identifiziert werden. Ein Wechsel ist nicht möglich.",
+	"network.modem.carrierConfig.optionsTimedOut": "Das Gerät hat beim Lesen der Anbieter-Konfigurationen nicht rechtzeitig geantwortet.",
 	"network.modem.carrierConfig.unavailable": "Die vorherige Netzbetreiberkonfiguration konnte nicht gelesen werden. Ein Wechsel ist nicht möglich.",
 	"network.modem.carrierConfig.warning": "Das Modem startet neu. Diese Verbindung fällt etwa eine Minute aus und kommt eventuell in diesem Netz nicht wieder zustande. Wenn sich das Modem nicht registriert, wird die vorherige Konfiguration wiederhergestellt.",
 	"network.modem.detail.carrierConfigRevision": "Revision {revision}",

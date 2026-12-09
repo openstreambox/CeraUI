@@ -2462,6 +2462,10 @@ const powerReading = $derived(radioPowerReading(modem.radio_power));
 							{/key}
 						{/if}
 					</div>
+				{:else if open && advancedOpen && modem.stable_key && /^RM520NGLAAR0[13]/i.test(modem.firmware_revision ?? '')}
+					{#key modem.stable_key}
+						<CarrierConfigAction device={String(deviceId)} stableKey={modem.stable_key} />
+					{/key}
 				{/if}
 
 				<!-- ── SIM identity ─────────────────────────────────────────────

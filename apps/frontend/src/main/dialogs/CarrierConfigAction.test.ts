@@ -42,3 +42,39 @@ it("releases Restore at its request bound while still following device status", 
 	expect(restore.disabled).toBe(false);
 	expect(modemRpc.getCarrierConfigStatus.mock.calls.length).toBeGreaterThan(1);
 });
+
+it("reports an options timeout and retries the read on request", async () => {
+	vi.useFakeTimers();
+	modemRpc.getCarrierConfigStatus.mockResolvedValue({ status: "idle" });
+	modemRpc.getCarrierConfigOptions
+		.mockReturnValueOnce(new Promise(() => {}))
+		.mockResolvedValueOnce({
+			status: "available",
+			options: [{ id: "current", name: "GCF", revision: "08E0000D" }],
+			activeId: "current",
+		});
+	render(CarrierConfigAction, {
+		props: { device: "0", stableKey: "test-modem" },
+	});
+	await vi.advanceTimersByTimeAsync(modemBoundMs("getCarrierConfigOptions"));
+	expect(screen.getByRole("status").textContent).toMatch(/answer in time/i);
+	await fireEvent.click(screen.getByRole("button", { name: /retry/i }));
+	await vi.advanceTimersByTimeAsync(0);
+	expect(
+		screen.getByRole("combobox", { name: /change carrier configuration/i }),
+	).toBeTruthy();
+});
+
+it("explains why an unverified physical identity prevents switching", async () => {
+	modemRpc.getCarrierConfigStatus.mockResolvedValue({ status: "idle" });
+	modemRpc.getCarrierConfigOptions.mockResolvedValue({
+		status: "identity_unavailable",
+	});
+	render(CarrierConfigAction, {
+		props: { device: "0", stableKey: "test-modem" },
+	});
+	expect((await screen.findByRole("status")).textContent).toMatch(
+		/unique modem identity could not be verified/i,
+	);
+	expect(screen.queryByRole("combobox")).toBeNull();
+});

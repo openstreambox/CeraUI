@@ -304,6 +304,7 @@ const carrierConfigChoiceSchema = z.discriminatedUnion('mode', [
 export const carrierConfigOptionsInputSchema = carrierConfigTargetSchema;
 export const carrierConfigOptionsOutputSchema = z.discriminatedUnion('status', [
 	z.object({ status: z.literal('unsupported') }),
+	z.object({ status: z.literal('identity_unavailable') }),
 	z.object({ status: z.literal('unavailable') }),
 	z.object({
 		status: z.literal('available'),
