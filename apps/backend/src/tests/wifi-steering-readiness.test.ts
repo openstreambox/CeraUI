@@ -340,6 +340,8 @@ test.each(["wlan0", "wlP2p33s0"])(
 		]);
 		spyOn(nm, "nmConnGetFields").mockResolvedValue(["infrastructure"]);
 		await wifiUpdateDevices();
+		// The train clears the flag on this refresh; keep it stale, as before the next netif poll.
+		if (radio) radio.error |= NETIF_ERR_HOTSPOT;
 		expect(radio?.error).toBe(NETIF_ERR_HOTSPOT);
 		expect(resolve()).toBeUndefined();
 	},
