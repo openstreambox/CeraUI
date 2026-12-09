@@ -28,7 +28,10 @@ a launch refused as busy by a stream another Start runs or is starting.
 Autostart records `stream_autostart_failed` at every ending without a stream,
 with the reason: exhausted link checks (`network_links_unavailable`), invalid
 configuration (`start_invalid`), a refusal as busy (`session_busy`) and a start
-that failed (the failure's class). A failed start keeps its ordinary terminal
+that failed (the failure's class). With automatic reconnect disabled, a
+gateway-confirmed empty network input gives the boot ending the reason
+`network_input_empty`. The notice names the input and asks the operator to start
+the camera or encoder and press Start Stream. A failed start keeps its ordinary terminal
 start event, recorded first; its own start notice is not raised, because the
 request is `quietTerminalFailure`. The event has a subject of its own
 (`stream:autostart`): it follows the start failure it names at once, and in the

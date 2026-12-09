@@ -230,3 +230,19 @@ describe("the Live header during a supervised connection restart", () => {
 		expect(screen.getByText(m["live.streamingActive"]())).toBeTruthy();
 	});
 });
+
+it("shows the camera wait from its status frame before the restart flag arrives", () => {
+	hudRestart.reconnect = {
+		state: "reconnecting",
+		remaining_ms: 30_000,
+		token: "camera-wait",
+		input: "rtmp",
+	};
+	render(HudBar);
+	expect(leadBadge()).toBe("Reconnecting");
+	expect(screen.queryByTestId("stream-health")).toBeNull();
+
+	hudRestart.reconnect = null;
+	flushSync();
+	expect(leadBadge()).toBe(m["hud.idle"]());
+});

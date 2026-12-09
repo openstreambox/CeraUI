@@ -90,6 +90,7 @@ import {
 	clearNotifications,
 	getPersistent,
 	push,
+	withdraw,
 } from "$lib/stores/notifications.svelte";
 import LayoutToastHost from "$main/layout/LayoutToastHost.svelte";
 import NotificationsPanel from "$main/notifications/NotificationsPanel.svelte";
@@ -112,6 +113,48 @@ function notification(overrides: Partial<Notification> = {}): Notification {
 		...overrides,
 	} as Notification;
 }
+
+it.each(["params", "start-rpc"])(
+	"only folds the HDMI no-signal notice into an onboard HDMI boot refusal (%s)",
+	(phase) => {
+		const boot = notification({
+			name: "stream_autostart_failed",
+			key: "notifications.streamAutostartFailed",
+			params: {
+				phase,
+				class: "capture_source_unavailable",
+				captureCause: "no_signal",
+			},
+		});
+		const hdmi = notification({
+			name: "hdmi_error",
+			msg: "No HDMI signal detected",
+		});
+		push(boot);
+		push(hdmi);
+		push(notification());
+		const { queryByText } = render(PersistentNotices);
+
+		expect(queryByText(/^Automatic stream start failed\./)).not.toBeNull();
+		expect(queryByText(DUP_IP_TEXT)).not.toBeNull();
+		expect(queryByText(hdmi.msg) === null).toBe(phase === "params");
+
+		push({
+			...hdmi,
+			key: "notifications.hdmiError",
+			msg: "HDMI signal issues detected",
+		});
+		flushSync();
+		expect(getPersistent().some(({ name }) => name === "hdmi_error")).toBe(
+			true,
+		);
+
+		push(hdmi);
+		withdraw(boot.name);
+		flushSync();
+		expect(queryByText(hdmi.msg)).not.toBeNull();
+	},
+);
 
 beforeEach(() => {
 	toastCalls.length = 0;

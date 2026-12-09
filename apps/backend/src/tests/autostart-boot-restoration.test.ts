@@ -19,8 +19,10 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { logger } from "../helpers/logger.ts";
+import * as config from "../modules/config.ts";
 import * as events from "../modules/events/emit.ts";
 import { RESTORATION_BOUND_MS } from "../modules/streaming/armed-stream-marker.ts";
+import * as networkInput from "../modules/streaming/network-input-recovery.ts";
 import {
 	captureOperatorStopIntent,
 	noteOperatorStopIntent,
@@ -968,6 +970,59 @@ describe("a Start at boot whose start fails", () => {
 			waits.mockRestore();
 		}
 	});
+
+	test.each(["rtmp", "srt", undefined] as const)(
+		"reports only confirmed empty input with reconnect off (%s)",
+		async (input) => {
+			const box = await booted();
+			const saved = spyOn(config, "getConfig").mockReturnValue({
+				...config.getConfig(),
+				pipeline: input ?? "rtmp",
+				auto_reconnect: false,
+			});
+			const empty = spyOn(
+				networkInput,
+				"emptyNetworkInputAfterStart",
+			).mockResolvedValue(input);
+			const waits = spyOn(cameraWait, "startWaitsForNetworkInput");
+			box.launch.mockResolvedValueOnce({
+				success: false,
+				phase: "start-rpc",
+				failureClass: "engine_internal",
+				error: "engine diagnostic",
+			} as never);
+			try {
+				await box.autostart();
+
+				expect(empty).toHaveBeenCalledWith(input ?? "rtmp");
+				expect(waits).not.toHaveBeenCalled();
+				expect(box.noticeNames()).toEqual(["stream_autostart_failed"]);
+				expect(box.events()).toEqual([
+					{
+						reason:
+							input === undefined ? "engine_internal" : "network_input_empty",
+					},
+				]);
+				if (input !== undefined) {
+					expect(box.notices()).toEqual([
+						{
+							...FAILED_NOTICE,
+							key: "notifications.streamAutostartNoInput",
+						},
+					]);
+					expect(box.noticeParams()).toEqual([
+						{ protocol: input.toUpperCase() },
+					]);
+				} else {
+					expect(box.notices()).toEqual([FAILED_NOTICE]);
+				}
+			} finally {
+				saved.mockRestore();
+				empty.mockRestore();
+				waits.mockRestore();
+			}
+		},
+	);
 
 	test("a Start from the page that fails keeps its own notice, and leaves none of the boot's", async () => {
 		const box = await booted();

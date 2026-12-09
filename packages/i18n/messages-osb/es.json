@@ -788,7 +788,8 @@
 	"network.view.modemsLookingBody": "El inicio aún no ha terminado. Un módem aparecerá aquí en cuanto se encuentre.",
 	"systemLogs.events.noPreviousBoot": "No hay un arranque anterior en el registro.",
 	"systemLogs.events.timeUnverified": "Hora sin verificar",
-	"notifications.streamAutostartBusyFailed": "El inicio automático falló: el dispositivo seguía ocupado cuando lo intentó. Pulsa Iniciar transmisión para salir en vivo. Abre Configuración → Registros del sistema para ver los detalles.",
+	"notifications.streamAutostartBusyFailed": "El inicio automático falló porque el dispositivo estaba ocupado. Pulsa Iniciar transmisión cuando esté listo. Si sigue ocupado, abre Configuración → Registros del sistema.",
 	"notifications.streamAutostartFailed": "El inicio automático falló. {reason}",
-	"notifications.streamAutostartFailedGeneric": "El inicio automático falló. Abre Configuración → Registros del sistema para ver los detalles."
+	"notifications.streamAutostartFailedGeneric": "El inicio automático falló. Abre Configuración → Registros del sistema para ver los detalles.",
+	"notifications.streamAutostartNoInput": "El inicio automático falló. No llegó video a la entrada {protocol}. Enciende la cámara o el codificador y pulsa Iniciar transmisión."
 }
