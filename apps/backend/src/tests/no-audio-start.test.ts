@@ -37,6 +37,7 @@ import {
 import {
 	type CaptureStreamSource,
 	COMPOSITION_FEATURE,
+	toEngineResolution,
 } from "@ceraui/rpc/schemas";
 import { call } from "@orpc/server";
 import {
@@ -1768,6 +1769,48 @@ test("an engine restart keeps a resolution the Start left automatic automatic af
 	await restart();
 	expect(engine.startRequests).toHaveLength(2);
 	expect(engine.startRequests.at(-1)).not.toHaveProperty("resolution");
+});
+
+/** Rewrites the armed marker as a build with the former `capture_unset` list wrote it. */
+function markerWithCaptureUnset(
+	capture: Record<string, unknown>,
+	unset: readonly string[],
+) {
+	const marker = JSON.parse(armed ?? "null") as {
+		config: Record<string, unknown>;
+	};
+	Object.assign(marker.config, capture);
+	marker.config.capture_unset = unset;
+	armed = JSON.stringify(marker);
+}
+
+test("an engine restart keeps capture fields a marker with the former list named automatic after they are saved", async () => {
+	await running("Primary", "mix");
+	expect(engine.startRequests.at(-1)).not.toHaveProperty("resolution");
+	expect(engine.startRequests.at(-1)).not.toHaveProperty("framerate");
+	markerWithCaptureUnset({}, ["resolution", "framerate"]);
+	getConfig().resolution = "720p";
+	getConfig().framerate = 60;
+	saveConfig();
+	await restart();
+	expect(engine.startRequests).toHaveLength(2);
+	expect(engine.startRequests.at(-1)).not.toHaveProperty("resolution");
+	expect(engine.startRequests.at(-1)).not.toHaveProperty("framerate");
+});
+
+test("an engine restart restores a resolution set while live into a marker whose former list still named it", async () => {
+	await running("Primary", "mix");
+	// The live change reached the marker, the list was not updated with it.
+	markerWithCaptureUnset({ resolution: "720p" }, ["resolution", "framerate"]);
+	getConfig().resolution = "1080p";
+	saveConfig();
+	await restart();
+	expect(engine.startRequests).toHaveLength(2);
+	expect(engine.startRequests.at(-1)).toHaveProperty(
+		"resolution",
+		toEngineResolution("720p"),
+	);
+	expect(engine.startRequests.at(-1)).not.toHaveProperty("framerate");
 });
 
 test("an engine restart restores the level the engine applied, not the one asked for", async () => {
