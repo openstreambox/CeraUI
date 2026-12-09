@@ -252,6 +252,8 @@ export const NETIF_ERR_NOSIM = 0x04;
 export const NETIF_ERR_SHAREDLAN = 0x08;
 
 let netif: Record<string, NetworkInterface> = {};
+// USB coverage follows the published ifconfig roster, including names without carrier.
+let usbScanIfnames = new Set<string>();
 // A name once seen on USB keeps the USB replacement fence after it disappears.
 const usbObservedNames = new Set<string>();
 // The last MAC a published row carried. Local ingress tokens follow it, so a MAC
@@ -270,6 +272,7 @@ export function resetNetifSnapshotForTest(): void {
 	stopScanSettlement?.();
 	stopScanSettlement = undefined;
 	netif = {};
+	usbScanIfnames.clear();
 	usbObservedNames.clear();
 	publishedMacs.clear();
 	resetNetifAdmissionForTest();
@@ -280,6 +283,7 @@ function installScanSettlement(): void {
 	const stopNetdevRetired = onNetdevRetired(
 		(name, epoch, fencePoll, retired, replaced) => {
 			forgetRetiredNetif(name, epoch, fencePoll);
+			usbScanIfnames.delete(name);
 			publishedMacs.delete(name);
 			// Whoever retired the name (poll, monitor or USB scan), a different live
 			// netdev now holding it is a replacement and gets the replacement fence.
@@ -319,16 +323,11 @@ function installScanSettlement(): void {
 			}
 		},
 	);
-	const stopScanCommitted = onUsbNetScanCommitted(() => {
+	const stopScanCommitted = onUsbNetScanCommitted((usbIfnames) => {
+		// A committed descriptor is positive evidence even before a row is published.
+		for (const name of usbIfnames) usbObservedNames.add(name);
 		let released = false;
 		for (const [name, int] of Object.entries(netif)) {
-			if (
-				isNetifPolled(name) &&
-				usbNetScanCoversCurrentPresence(name) &&
-				getUsbPhysicalDescriptor(name) !== undefined
-			) {
-				usbObservedNames.add(name);
-			}
 			if (
 				(int.usb || int.busUnreadable) &&
 				!int.identitySettled &&
@@ -344,16 +343,17 @@ function installScanSettlement(): void {
 			broadcastNetif();
 		}
 	});
-	const stopReadingInvalidated = onUsbNetReadingInvalidated(() => {
-		// The deferred publication keeps the monitor path honest: it invalidates
-		// before dropping the netif entry, so publishing inline would repeat the
-		// removed name. These are the frames the scan's own commit edge used to
-		// emit for the removal, and the roster must not keep the dongle's row.
-		queueMicrotask(() => {
-			broadcastNetif();
-			void broadcastModemRoster();
-		});
-	});
+	const stopReadingInvalidated = onUsbNetReadingInvalidated(
+		(name, hadUsbDescriptor) => {
+			// A down interface can have a descriptor before it has a published row.
+			if (hadUsbDescriptor) usbObservedNames.add(name);
+			// Retirement withdraws the netif row after invalidating its reading.
+			queueMicrotask(() => {
+				broadcastNetif();
+				void broadcastModemRoster();
+			});
+		},
+	);
 	stopScanSettlement = () => {
 		stopNetdevRetired();
 		stopScanCommitted();
@@ -1234,7 +1234,8 @@ export async function refreshRouterAdminState(): Promise<void> {
 }
 
 /**
- * Re-read the USB descriptors behind the live interfaces on the netif cadence.
+ * Re-read USB descriptors for the same roster the netif poll scans, including
+ * interfaces without carrier.
  *
  * A classification edge is invisible to `triggerNetworkInterfacesChange`'s diff
  * — the netif map is byte-identical when a device merely re-enumerates into a
@@ -1244,7 +1245,7 @@ export async function refreshRouterAdminState(): Promise<void> {
 export async function refreshRouterCellularState(): Promise<void> {
 	try {
 		if (
-			!(await refreshUsbNetMarkers(Object.keys(netif), undefined, {
+			!(await refreshUsbNetMarkers([...usbScanIfnames], undefined, {
 				joinInFlight: true,
 			}))
 		)
@@ -1321,6 +1322,7 @@ function publishIfconfigEntries(
 	let wifiIncarnationChanged = false;
 	let sourcesChanged = false;
 	const newInterfaces: Record<string, NetworkInterface> = {};
+	const nextUsbScanIfnames = new Set<string>();
 	const nonRunningMacs = new Map<string, string>();
 
 	wifiDeviceListStartUpdate();
@@ -1328,6 +1330,7 @@ function publishIfconfigEntries(
 	for (const { name, block: int } of entries) {
 		try {
 			if (!isNetifRosterName(name)) continue;
+			nextUsbScanIfnames.add(name);
 
 			// Prefer the scope-annotated `ip addr` address (a routable global
 			// lease over a link-local) when present; fall back to ifconfig's single
@@ -1558,6 +1561,7 @@ function publishIfconfigEntries(
 		if (newInterfaces[name]?.error !== netif[name]?.error) intsChanged = true;
 	}
 	netif = newInterfaces;
+	usbScanIfnames = nextUsbScanIfnames;
 	publishNetifPresence(getNetworkInterfaces, previousIfnames, nonRunningMacs);
 	notePublishedNetifSnapshot(Object.keys(netif));
 

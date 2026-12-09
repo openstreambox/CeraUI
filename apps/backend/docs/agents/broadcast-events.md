@@ -6,18 +6,31 @@
 
 The OS producer waits up to 2 seconds before publishing interface names not
 covered by the last committed USB scan. It scans the full parsed interface set,
-rechecks after supersession and fences older OS refreshes. The periodic USB
-caller joins an in-flight scan, so a sweep of the old netif set cannot replace
-the producer's new-interface sweep.
+rechecks after supersession and fences older OS refreshes. The periodic USB scan
+uses the last published roster, including interfaces without carrier, and drops
+retired names. It joins an in-flight scan so the previous roster cannot replace
+the producer's new-interface sweep. A carrier change alone no longer removes a
+name from periodic USB coverage. Confirmed removal and replacement still retire
+the old identity, and real coverage or descriptor changes still commit.
 
 The NetworkManager dummy interface `roam-counter` is excluded by exact name
 from the netif roster on both device-state events and OS polls.
 
 `onUsbNetScanCommitted(listener)` is an internal subscription, with an unsubscribe
-return value. It fires only after a changed committed snapshot; the deterministic
-snapshot key includes covered names and physical descriptors, including serial
-and idPath. It adds no wire event and never publishes raw serials. Steering
-subscribes to request reconciliation even when the netif payload is unchanged.
+return value. It fires after a changed scan snapshot or the retirement of a
+removed USB descriptor. A removal and a scan commit in the same turn notify once,
+after the retired row is withdrawn. Listeners receive the names with committed
+USB descriptors. The snapshot key includes covered names and
+physical descriptors, including serial and idPath. It adds no wire event and never
+publishes raw serials. Steering subscribes to reconcile even when the netif payload
+is unchanged.
+
+A confirmed absence is excluded from USB coverage and the queued retry. A name
+whose cached USB descriptor was retired stays held for fresh identity evidence
+on return, including when its old netdev never had a running row.
+The netif owner remembers a positive USB descriptor across failed reads. A later
+retirement still holds that name for fresh identity. Repeated retirements carry
+the previous kernel presence until a scan accepts a fresh presence.
 
 `usbNetScanCovers(ifname)` accepts completed reads with or without a USB
 descriptor. `identityDeadlineExpired(ifname)` uses the shared 15 second monotonic
