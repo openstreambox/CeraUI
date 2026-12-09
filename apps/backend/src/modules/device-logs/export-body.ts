@@ -113,6 +113,9 @@ export async function* exportChunks(
 		if (!(error instanceof JournalReadError)) throw error;
 		incomplete = stopped() ?? error.code;
 	}
+	// A file with a text taken out and no marker in its place is not complete.
+	if (!incomplete && policy.ok && policy.unmarked())
+		incomplete = "REDACTION_UNMARKED";
 	yield encoder.encode(
 		incomplete
 			? `# incomplete: ${incomplete}\n`
