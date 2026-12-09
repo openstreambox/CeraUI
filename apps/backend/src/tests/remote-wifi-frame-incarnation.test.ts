@@ -10,14 +10,14 @@ import {
 } from "../modules/remote-control/status-relay.ts";
 import { broadcastMsg } from "../rpc/compat.ts";
 import { addClient, removeClient } from "../rpc/events.ts";
+import { useStubRemoteSocket } from "./helpers/remote-privacy-socket.ts";
 import { StubRemoteSocket, statusClient } from "./helpers/status-client.ts";
 
-mock.module("ws", () => ({ default: StubRemoteSocket }));
-
 let previousKey: string | undefined;
-let intervals: ReturnType<typeof spyOn<typeof globalThis, "setInterval">>;
 const localFrames: string[] = [];
 const local = statusClient((raw) => localFrames.push(raw));
+
+useStubRemoteSocket();
 
 beforeEach(() => {
 	previousKey = getConfig().remote_key;
@@ -27,15 +27,11 @@ beforeEach(() => {
 		addrs: ["127.0.0.1"],
 		fromCache: false,
 	});
-	intervals = spyOn(globalThis, "setInterval");
 	localFrames.length = 0;
 	addClient(local);
 });
 
 afterEach(() => {
-	for (const result of intervals.mock.results) {
-		if (result.type === "return") clearInterval(result.value);
-	}
 	removeClient(local);
 	getConfig().remote_key = previousKey;
 	resetStatusRelay();
