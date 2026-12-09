@@ -1476,6 +1476,8 @@
 	"network.modem.saveRefusedTitle": "Configurações não salvas",
 	"network.modem.saveUnconfirmedTitle": "Configurações não confirmadas",
 	"network.modem.saveUnconfirmedBody": "O modem aceitou estas configurações, mas não as informou de volta a tempo. Reabra esta janela para verificar se foram aplicadas.",
+	"network.modem.saveDisconnectedTitle": "Salvo, mas o modem não está conectado",
+	"network.modem.saveDisconnectedBody": "As configurações foram salvas, mas o modem ainda não se conectou com elas. Se continuar sem conexão, confira o APN e toque em Salvar para tentar de novo.",
 	"network.modem.scanFailed": "Falha na busca de redes. Tente novamente.",
 	"network.modem.scanForNetworks": "Procurar redes",
 	"network.modem.scanning": "Escaneando",

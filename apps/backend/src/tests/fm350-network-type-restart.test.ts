@@ -155,6 +155,10 @@ function harness(
 			calls.push("disconnect");
 			return true;
 		},
+		connect: async () => {
+			calls.push("connect");
+			return true;
+		},
 		setNetworkTypes: async (_id, allowed) => {
 			calls.push(`setNetworkTypes:${allowed}`);
 			opts.duringWrite?.();
@@ -184,7 +188,7 @@ describe("a network-type change on an FM350", () => {
 
 		expect(await applyModemConfig(MSG, deps)).toEqual({
 			ok: true,
-			reconnected: true,
+			reconnected: false,
 			restarting: true,
 		});
 		expect(calls).toEqual([
@@ -207,7 +211,7 @@ describe("a network-type change on an FM350", () => {
 
 		expect(await applyModemConfig(MSG, deps)).toEqual({
 			ok: true,
-			reconnected: true,
+			reconnected: false,
 			restarting: true,
 		});
 		expect(calls).toContain(`restart:${TARGET.usbDir}`);

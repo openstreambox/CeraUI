@@ -1468,6 +1468,8 @@
 	"network.modem.saveRefusedTitle": "सेटिंग्स सहेजी नहीं गईं",
 	"network.modem.saveUnconfirmedTitle": "सेटिंग्स की पुष्टि नहीं हुई",
 	"network.modem.saveUnconfirmedBody": "मॉडेम ने ये सेटिंग्स स्वीकार कर लीं, लेकिन समय पर वापस रिपोर्ट नहीं कीं। यह जाँचने के लिए कि वे लागू हुईं या नहीं, यह डायलॉग दोबारा खोलें।",
+	"network.modem.saveDisconnectedTitle": "सेव हो गया, लेकिन मॉडेम कनेक्ट नहीं है",
+	"network.modem.saveDisconnectedBody": "ये सेटिंग्स सेव हो गई हैं, लेकिन मॉडेम अभी तक इनके साथ कनेक्ट नहीं हुआ है। अगर यह बंद ही रहे, तो APN जाँचें और दोबारा कोशिश करने के लिए सेव दबाएँ।",
 	"network.modem.scanFailed": "नेटवर्क स्कैन विफल रहा। कृपया पुनः प्रयास करें।",
 	"network.modem.scanForNetworks": "नेटवर्क के लिए स्कैन करें",
 	"network.modem.scanning": "स्कैनिंग",

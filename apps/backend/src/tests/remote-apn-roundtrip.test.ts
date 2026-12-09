@@ -128,6 +128,7 @@ for (const field of ["username", "password"] as const) {
 				readConnectionHold: async () => "idle",
 				enforceAcrossProfiles: async () => 0,
 				disconnect: async () => true,
+				connect: async () => true,
 				setNetworkTypes: async () => true,
 				autoconfigSupported: () => false,
 			},

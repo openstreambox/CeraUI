@@ -426,6 +426,7 @@ $effect(() => {
 	scanFailure = undefined;
 	saveRefusal = undefined;
 	saveUnconfirmed = false;
+	saveDisconnected = false;
 	unconfirmedExpectation = undefined;
 	reconcileUnresolved = false;
 	advancedOpen = false;
@@ -562,6 +563,35 @@ let saveUnconfirmed = $state(false);
 // read it one microtask too early and band the same save twice.
 const showSaveUnconfirmed = $derived(saveUnconfirmed && saveRefusal === undefined);
 
+// The device SAVED the settings, dialled the modem with them, and the modem was
+// not up when it answered. Neither of the bands above: nothing was refused and
+// nothing is unknown. The dialog stays open on it, because the settings just
+// saved are the first thing to check, and saving again is the retry.
+let saveDisconnected = $state(false);
+const showSaveDisconnected = $derived(saveDisconnected && saveRefusal === undefined);
+// The band is the device's answer about this save, and the row is a reading
+// that can be half a minute old. So the row does not hide the band: a row that
+// still reads connected from before the save says nothing about the dial that
+// just failed. The band goes away once the row has shown the modem not
+// connected and then connected again, which is a dial that only needed longer
+// than the device waits. Cleared that way, a later drop of the modem does not
+// bring the old notice back.
+//
+// Nothing else takes it away but the next save or closing the dialog. A row
+// that reads connected is not dated, and the device sends the row again from
+// its memory on many occasions, so neither the time that has passed nor the
+// number of updates says the reading is newer than the answer.
+let saveDisconnectedSawDown = false;
+const rowConnected = $derived(modem.status?.connection === 'connected');
+$effect(() => {
+	if (!saveDisconnected) return;
+	if (!rowConnected) {
+		saveDisconnectedSawDown = true;
+		return;
+	}
+	if (saveDisconnectedSawDown) saveDisconnected = false;
+});
+
 // The echo baseline RETAINED past the unconfirmed edge, which `saveExpected`
 // cannot be: that slot is released the moment the phase goes terminal, and
 // reconciling needs to know what we were waiting for. Without it the band could
@@ -573,6 +603,29 @@ let unconfirmedExpectation = $state<ModemConfigSent | undefined>(undefined);
 // would tell an operator their check failed before they made one.
 let reconcileUnresolved = $state(false);
 let saveAttemptGeneration = 0;
+// The device answers a save only after it has dialled the modem again, which
+// takes seconds, and the echo of the stored settings usually arrives first.
+// The echo alone must not close the dialog while that answer is outstanding,
+// or a dial that failed would report into a dialog nobody is looking at.
+let saveReplied = $state(false);
+
+// The save's call to the device, from dispatch until it has ended one way or
+// the other: an answer, a refusal, a lost connection, or the call's own
+// timeout. Separate from the operation's phase, which gives up after its own
+// wait while the call can still be open for a few seconds more.
+let saveCallOpen = $state(false);
+// The wait is over, the device has shown the settings stored, and its answer
+// is still out. That answer can be a refusal or a dial that failed, so the
+// dialog stays open and busy until the call has ended. `idle` is the same
+// save a few seconds on: the registry drops a timed-out operation like every
+// finished one, while the call can still be open. With the echo baseline held
+// and the call open, nothing else reads `idle` for longer than it takes the
+// operation to begin.
+const saveAnswerOutstanding = $derived.by(() => {
+	if (!saveCallOpen || saveExpected === undefined) return false;
+	const phase = getOperationPhase(configKey);
+	return phase === 'timed_out' || phase === 'idle';
+});
 
 // Confirm a configure once a broadcast `modem` echo proves the device stored
 // what we sent (configure-echo predicate). A `connecting → connected` cycle on
@@ -583,6 +636,24 @@ $effect(() => {
 	if (!expected) return;
 	const phase = getOperationPhase(configKey);
 	if (phase === 'confirmed') {
+		saveExpected = undefined;
+		open = false;
+		return;
+	}
+	const echoed = modemConfigEchoMatches(expected, {
+		networkTypeActive: modem.network_type?.active ?? null,
+		config: modem.config,
+	});
+	// The wait is over and the device has shown the settings stored: the save is
+	// as confirmed as it was before the dialog waited for the answer. But not
+	// while the call is open. Closing here lost an answer that came a moment
+	// later, and that answer is the one that says the modem did not connect.
+	// The call always ends, and `handleSave` takes a refusal or a failed dial
+	// before this runs again. `idle` is the same wait, over for long enough
+	// that the registry has dropped the operation: the dialog still waits for
+	// the call, and closes on an answer that the save worked.
+	if ((phase === 'timed_out' || phase === 'idle') && echoed && saveCallOpen) return;
+	if ((phase === 'timed_out' || (phase === 'idle' && saveReplied)) && echoed) {
 		saveExpected = undefined;
 		open = false;
 		return;
@@ -601,13 +672,7 @@ $effect(() => {
 		saveUnconfirmed = true;
 		return;
 	}
-	if (
-		phase === 'pending' &&
-		modemConfigEchoMatches(expected, {
-			networkTypeActive: modem.network_type?.active ?? null,
-			config: modem.config,
-		})
-	) {
+	if (phase === 'pending' && saveReplied && echoed) {
 		confirmOperation(configKey);
 	}
 });
@@ -640,12 +705,16 @@ function reconcileSave() {
 }
 
 async function handleSave() {
-	if (primaryDisabled || isOperationPending(configKey)) return;
+	if (primaryDisabled || isOperationPending(configKey) || saveAnswerOutstanding) return;
 	const attempt = ++saveAttemptGeneration;
 	const generation = dialogLoadGeneration;
 	const requestedDevice = String(deviceId);
 	saveRefusal = undefined;
 	saveUnconfirmed = false;
+	saveDisconnected = false;
+	saveReplied = false;
+	saveCallOpen = true;
+	let callFailed = false;
 	unconfirmedExpectation = undefined;
 	reconcileUnresolved = false;
 	const input = {
@@ -674,7 +743,16 @@ async function handleSave() {
 	};
 	const result = await osCommand({
 		key: configKey,
-		rpc: () => rpc.modems.configure(input),
+		// The device answers after its dial, which it waits up to 10 s for.
+		pendingTtlMs: modemBoundMs('configure'),
+		rpc: async () => {
+			try {
+				return await rpc.modems.configure(input);
+			} catch (error) {
+				callFailed = true;
+				throw error;
+			}
+		},
 		// A REFUSAL resolves — it never throws — so without this the operation
 		// would settle as a success and the dialog would wait forever for an echo
 		// the device is never going to send.
@@ -683,6 +761,8 @@ async function handleSave() {
 		busyMessage: () => m["network.os.deviceBusy"](),
 		failMessage: () => m["network.os.operationFailed"](),
 	});
+	// The call has ended. A newer save owns the flag by now if there is one.
+	if (attempt === saveAttemptGeneration) saveCallOpen = false;
 	// Keep a late reply attached to its original save/open, including when the
 	// dialog was reopened after the latch timed out without another dispatch.
 	if (
@@ -691,7 +771,32 @@ async function handleSave() {
 		generation !== dialogLoadGeneration ||
 		requestedDevice !== String(deviceId)
 	) return;
-	if (result && result.success === false) {
+	// The call itself failed: the connection dropped, the answer was lost on the
+	// way, or the call ran into its own timeout, and nothing more is coming for
+	// this save. When the device has shown the settings stored, that is all the
+	// dialog ever knew before it waited for the answer, and it closes as it did
+	// then. That holds whenever the call fails, before the wait is over or
+	// after it, and also when the echo only came after the "not confirmed" band
+	// was up. Decided here and not in the effect above: a refusal fails the
+	// operation as well, and only a call that threw may be settled by the echo.
+	if (result === undefined) {
+		const sent = saveExpected ?? unconfirmedExpectation;
+		if (
+			callFailed &&
+			sent &&
+			modemConfigEchoMatches(sent, {
+				networkTypeActive: modem.network_type?.active ?? null,
+				config: modem.config,
+			})
+		) {
+			saveExpected = undefined;
+			saveUnconfirmed = false;
+			unconfirmedExpectation = undefined;
+			open = false;
+		}
+		return;
+	}
+	if (result.success === false) {
 		saveExpected = undefined;
 		saveRefusal = result.error ?? 'write_failed';
 		saveRefusedAt = Date.now();
@@ -700,7 +805,7 @@ async function handleSave() {
 	// The device restarted the modem to apply its network type. It leaves the
 	// roster for about two minutes, so no echo will confirm this save; the type
 	// it comes back with is checked by the device, which says if it differs.
-	if (result?.restarting) {
+	if (result.restarting) {
 		saveExpected = undefined;
 		confirmOperation(configKey);
 		toast.success(m["network.modem.networkTypeRestarting"]());
@@ -710,7 +815,7 @@ async function handleSave() {
 	// Release the echo baseline to the server-APPLIED (post-clamp) config, never
 	// the intended draft, so the configure-echo confirm matches what the device
 	// stored (T9-envelope convention).
-	if (result?.applied) {
+	if (result.applied) {
 		const a = result.applied;
 		saveExpected = {
 			network_type: a.network_type,
@@ -743,6 +848,18 @@ async function handleSave() {
 		// edit as if the operator had just made it.
 		usagePolicySeed = usagePolicyOf(formData);
 	}
+	// The settings landed and the modem did not come up on them. The save is
+	// over (no echo is waited for), and the dialog stays open on the band.
+	if (result.disconnected) {
+		saveExpected = undefined;
+		saveUnconfirmed = false;
+		unconfirmedExpectation = undefined;
+		confirmOperation(configKey);
+		saveDisconnectedSawDown = false;
+		saveDisconnected = true;
+		return;
+	}
+	saveReplied = true;
 }
 
 async function handleScan() {
@@ -1472,7 +1589,7 @@ const powerReading = $derived(radioPowerReading(modem.radio_power));
 	onPrimary={handleSave}
 	primaryDisabled={primaryDisabled}
 	primaryLabel={m["network.modem.save"]()}
-	primaryLoading={savePending}
+	primaryLoading={savePending || saveAnswerOutstanding}
 	title={modem.name}
 	bind:open
 >
@@ -1516,6 +1633,24 @@ const powerReading = $derived(radioPowerReading(modem.radio_power));
 						{t(saveRefusalKey)}
 					</p>
 					<ViewLogsAction at={saveRefusedAt} class="mt-2" messageKey={saveRefusalKey} />
+				</div>
+			</div>
+		{/if}
+
+		{#if showSaveDisconnected}
+			<!-- Saved, dialled, not up. Amber: the write succeeded, and what is
+			     left is for the person to check or retry. -->
+			<div
+				class="border-status-warning/60 bg-status-warning/10 flex items-start gap-3 rounded-lg border p-3"
+				data-testid="modem-save-disconnected"
+				role="alert"
+			>
+				<ShieldAlert class="text-status-warning mt-0.5 size-5 shrink-0" aria-hidden="true" />
+				<div class="min-w-0">
+					<p class="text-sm font-semibold">{m["network.modem.saveDisconnectedTitle"]()}</p>
+					<p class="text-muted-foreground mt-0.5 text-xs leading-relaxed">
+						{m["network.modem.saveDisconnectedBody"]()}
+					</p>
 				</div>
 			</div>
 		{/if}
