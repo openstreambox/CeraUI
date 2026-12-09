@@ -29,7 +29,7 @@ import { awaitUpdatePhysicalReconciliation } from "../../../helpers/boot-guard.t
 import { logger } from "../../../helpers/logger.ts";
 import { shouldUseMocks } from "../../../mocks/mock-service.ts";
 import { emitEvent } from "../../events/emit.ts";
-import { readBoots } from "../../events/store.ts";
+import { readBootHistory } from "../../events/store.ts";
 import { currentLifecycleHolder } from "../../streaming/lifecycle-admission.ts";
 import { broadcastMsg } from "../../ui/websocket-server.ts";
 import { cleanAptCache } from "../apt-cache-clean.ts";
@@ -3240,6 +3240,8 @@ export async function readUnsafeRecordPowerEvidence(): Promise<DisruptivePowerEv
 	if (record?.mode !== "unsafe" || record.activeAttemptId) return null;
 	const identity = unsafeRecordIdentity(record);
 	const generation = stateGeneration;
+	// The read is only as fresh as its first sample.
+	const at = deps.now();
 	try {
 		const writer = await (deps.observeOsWriter ?? observeRuntimeOsWriter)();
 		if (writer.kind !== "quiet") return null;
@@ -3267,7 +3269,7 @@ export async function readUnsafeRecordPowerEvidence(): Promise<DisruptivePowerEv
 	const evidence: DisruptivePowerEvidence = Object.freeze({
 		kind: "power-evidence",
 	});
-	unsafePowerEvidence.set(evidence, { identity, generation, at: deps.now() });
+	unsafePowerEvidence.set(evidence, { identity, generation, at });
 	return evidence;
 }
 
@@ -3399,9 +3401,9 @@ async function readUnsafeRecordEvidence(
 }
 
 function readDeviceRecordedBoots(): readonly OsRecordedBoot[] {
-	return readBoots().map((boot) => ({
-		bootId: boot.bootId,
-		bootname: boot.versions?.slot ?? null,
+	return readBootHistory().map((boot) => ({
+		bootId: boot?.bootId ?? null,
+		bootname: boot?.versions?.slot ?? null,
 	}));
 }
 

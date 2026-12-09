@@ -188,9 +188,12 @@ export type OsStageUnsafeBlocker =
 	| "booted-slot-changed"
 	| "candidate-unknown";
 
-/** One CeraUI start this device recorded: its boot and RAUC's booted bootname. */
+/**
+ * One CeraUI start this device recorded: its boot and RAUC's booted bootname.
+ * A null `bootId` stands for a stored entry that could not be read.
+ */
 export type OsRecordedBoot = {
-	readonly bootId: string;
+	readonly bootId: string | null;
 	readonly bootname: string | null;
 };
 
@@ -221,7 +224,8 @@ function sameBoot(left: string, right: string): boolean {
  * Whether the origin's boot is this device's: the boot running now, or one
  * this device recorded. A boot since then that ran from another slot means
  * the layout only looks unchanged. A boot ID the device never recorded proves
- * nothing, so the record stays.
+ * nothing, so the record stays; so does any entry since the origin that could
+ * not be read or names no slot, since it may have been a boot from the other.
  */
 function originBootBlocker(
 	evidence: OsStageUnsafeEvidence,
@@ -229,16 +233,28 @@ function originBootBlocker(
 ): OsStageUnsafeBlocker | null {
 	if (sameBoot(origin.bootId, evidence.snapshot.bootId)) return null;
 	const boots = evidence.recordedBoots;
-	const first = boots.findIndex((boot) => sameBoot(boot.bootId, origin.bootId));
+	const first = boots.findIndex(
+		(boot) => boot.bootId !== null && sameBoot(boot.bootId, origin.bootId),
+	);
 	if (first < 0) return "origin-unknown";
 	const bootname = evidence.rootSlots.find(
 		(slot) => slot.name === origin.bootedSlot,
 	)?.bootname;
 	if (!bootname) return "origin-unknown";
-	return boots
-		.slice(first)
-		.some((boot) => boot.bootname !== null && boot.bootname !== bootname)
-		? "booted-slot-changed"
+	const since = boots.slice(first);
+	if (
+		since.some((boot) => boot.bootname !== null && boot.bootname !== bootname)
+	)
+		return "booted-slot-changed";
+	// The origin names its own slot and the snapshot names this boot's.
+	return since.some(
+		({ bootId, bootname }) =>
+			bootId === null ||
+			(bootname === null &&
+				!sameBoot(bootId, origin.bootId) &&
+				!sameBoot(bootId, evidence.snapshot.bootId)),
+	)
+		? "origin-unknown"
 		: null;
 }
 

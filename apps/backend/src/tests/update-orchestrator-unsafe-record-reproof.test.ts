@@ -8,12 +8,13 @@
  * of a bare "busy".
  */
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { call } from "@orpc/server";
 import { logger } from "../helpers/logger.ts";
 import { getConfig, setConfigFilePath } from "../modules/config.ts";
+import { appendBoot } from "../modules/events/store.ts";
 import { createSeenCidStore } from "../modules/remote-control/command-idempotency.ts";
 import { routeCommand } from "../modules/remote-control/command-router.ts";
 import { buildControlContext } from "../modules/remote-control/control-context.ts";
@@ -298,7 +299,7 @@ describe("osStageUnsafeRecordBlocker", () => {
 
 	test("needs the origin's boot to be this device's, on the same slot since", () => {
 		const boots = (
-			...entries: [string, string | null][]
+			...entries: [string | null, string | null][]
 		): readonly OsRecordedBoot[] =>
 			entries.map(([bootId, bootname]) => ({ bootId, bootname }));
 		// The boot running now is the origin's, however its ID is spelled.
@@ -322,16 +323,30 @@ describe("osStageUnsafeRecordBlocker", () => {
 				boots([ORIGIN.bootId, "A"], ["in-between", "B"], [BOOT_ID, "A"]),
 				"booted-slot-changed",
 			],
-			// Boots before the origin's, and ones with no slot, say nothing.
+			// Boots before the origin's say nothing, readable or not.
 			[
 				boots(
 					["older", "B"],
-					[ORIGIN.bootId.toUpperCase(), "A"],
+					[null, null],
 					["no-slot", null],
+					[ORIGIN.bootId.toUpperCase(), "A"],
 					[BOOT_ID, "A"],
 				),
 				null,
 			],
+			// The origin's and this boot's slots are known without the entry.
+			[boots([ORIGIN.bootId, null], [BOOT_ID, null]), null],
+			// A boot since with no slot, or an entry that could not be read,
+			// may have run from B.
+			[
+				boots([ORIGIN.bootId, "A"], ["no-slot", null], [BOOT_ID, "A"]),
+				"origin-unknown",
+			],
+			[
+				boots([ORIGIN.bootId, "A"], [null, null], [BOOT_ID, "A"]),
+				"origin-unknown",
+			],
+			[boots([ORIGIN.bootId, "A"], [null, null]), "origin-unknown"],
 		];
 		for (const [recordedBoots, blocker] of cases)
 			expect(
@@ -432,7 +447,12 @@ afterEach(() => {
 	notificationRemove("disruptive_action_refused");
 	for (const notice of getPersistentNotifications(true).show)
 		if (notice.name.startsWith("update:")) notificationRemove(notice.name);
-	for (const key of ["NODE_ENV", "MOCK_MODE", "CERALIVE_STREAMING_MARKER"]) {
+	for (const key of [
+		"NODE_ENV",
+		"MOCK_MODE",
+		"CERALIVE_STREAMING_MARKER",
+		"CERALIVE_EVENTS_DIR",
+	]) {
 		if (env[key] === undefined) delete process.env[key];
 		else process.env[key] = env[key];
 	}
@@ -723,6 +743,45 @@ describe("power evidence for an unsafe record", () => {
 		expect(
 			getDisruptiveActionDecision({ powerAction: "reboot", powerEvidence }),
 		).toEqual({ allowed: false, reason: "update_in_progress" });
+	});
+
+	test("the five seconds count from the start of the read", async () => {
+		let now = NOW;
+		unsafeNow(quiet(PROVABLE, { origin: null }), {
+			state: LEGACY_UNSAFE,
+			overrides: {
+				now: () => now,
+				// The last check of the read answers four seconds late.
+				readActivationArmed: async () => {
+					now += 4_000;
+					return false;
+				},
+			},
+		});
+		const powerEvidence = await readUnsafeRecordPowerEvidence();
+		now += 1_000;
+		expect(
+			getDisruptiveActionDecision({ powerAction: "reboot", powerEvidence }),
+		).toEqual({ allowed: true });
+		now += 1;
+		expect(
+			getDisruptiveActionDecision({ powerAction: "reboot", powerEvidence }),
+		).toEqual({ allowed: false, reason: "update_in_progress" });
+	});
+
+	test("a read that took longer than five seconds admits nothing", async () => {
+		let now = NOW;
+		unsafeNow(quiet(PROVABLE, { origin: null }), {
+			state: LEGACY_UNSAFE,
+			overrides: {
+				now: () => now,
+				readActivationArmed: async () => {
+					now += 6_000;
+					return false;
+				},
+			},
+		});
+		expect(await power("reboot")).toEqual(refusedPower);
 	});
 
 	test("a read admits only the request that made it", async () => {
@@ -1078,6 +1137,50 @@ describe("records that must stay unsafe", () => {
 		expect(getOrchestratorState().osStageRecovery?.mode).toBe("unsafe");
 	});
 
+	test("a boot since the origin with no slot or an unreadable entry keeps the record", async () => {
+		// The boot store holds journal-style IDs: 32 hex digits.
+		const origin = { ...ORIGIN, bootId: "1".repeat(32) };
+		const versions = {
+			bootId: origin.bootId,
+			slot: "A",
+			osImage: null,
+			board: null,
+			boardModel: null,
+			ceraui: "fixture",
+			engine: null,
+			senderVersion: null,
+			kernel: null,
+			bun: null,
+		};
+		const record = (bootId: string, slot: string | null, startedAt: number) =>
+			appendBoot({
+				bootId,
+				startedAt,
+				versions: { ...versions, bootId, slot },
+			});
+		const between = [
+			() => undefined,
+			() => record("2".repeat(32), null, 2),
+			(dir: string) => appendFileSync(join(dir, "boots.jsonl"), "{\n"),
+		];
+		const modes: string[] = [];
+		for (const write of between) {
+			const dir = tempDir();
+			process.env.CERALIVE_EVENTS_DIR = dir;
+			record(origin.bootId, "A", 1);
+			write(dir);
+			record(BOOT_ID.replaceAll("-", ""), "A", 3);
+			// The runtime reads the device's own boot store.
+			unsafeNow(quiet(PROVABLE, { origin }), {
+				overrides: { readRecordedBoots: undefined },
+			});
+			await runOrchestratorTick();
+			modes.push(getOrchestratorState().osStageRecovery?.mode ?? "none");
+			resetOrchestratorRuntimeForTest();
+		}
+		expect(modes).toEqual(["operator", "unsafe", "unsafe"]);
+	});
+
 	test("a candidate key without a version keeps a good other slot's record", async () => {
 		const record = { ...UNSAFE.osStageRecovery, candidateKey: "|fixture" };
 		unsafeNow(quiet(PROVABLE), {
@@ -1257,6 +1360,20 @@ describe("through the production RAUC observer", () => {
 			state: LEGACY_UNSAFE,
 			rootDevice: "179:4",
 		});
+		expect(await power("reboot")).toEqual(refusedPower);
+	});
+
+	test("refuses power when RAUC starts installing during the read", async () => {
+		let reads = 0;
+		let pressed = false;
+		await realRauc({
+			operation: "idle",
+			bootPrimary: "rootfs.1",
+			state: LEGACY_UNSAFE,
+			// The press's first Operation read is idle, every later one not.
+			busctl: async () => (pressed && ++reads > 1 ? "installing" : "idle"),
+		});
+		pressed = true;
 		expect(await power("reboot")).toEqual(refusedPower);
 	});
 
