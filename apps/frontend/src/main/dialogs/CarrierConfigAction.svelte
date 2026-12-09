@@ -123,7 +123,7 @@ function message(result: CarrierConfigStatusOutput): string {
 		{#if offer?.status === 'available' && !pending}
 			<label for={selectionId} class="text-muted-foreground text-xs">{m['network.modem.carrierConfig.change']()}</label>
 			<select id={selectionId} bind:value={selected} disabled={submitting}
-				class="border-input bg-background block min-h-[var(--touch-target-min)] w-full rounded-md border px-2 text-sm">
+				class="border-input bg-background block min-h-11 w-full rounded-md border px-2 text-sm">
 				<option value="" disabled>{m['network.modem.carrierConfig.choose']()}</option>
 				{#if offer.autoSel !== undefined}
 					<option value="automatic" disabled={offer.autoSel}>
@@ -140,11 +140,12 @@ function message(result: CarrierConfigStatusOutput): string {
 				buttonText={m['network.modem.carrierConfig.change']()}
 				confirmButtonText={m['network.modem.carrierConfig.confirm']()}
 				confirmVariant="destructive"
-				extraButtonClasses="min-h-[var(--touch-target-min)]"
+				extraButtonClasses="min-h-11"
 				title={m['network.modem.carrierConfig.change']()}
 				triggerProps={{ disabled: !selected || submitting }}
 				onconfirm={apply}
 			>
+				{#snippet dialogTitle()}{m['network.modem.carrierConfig.change']()}{/snippet}
 				{#snippet description()}
 					{#if selectedName}<strong>{selectedName}</strong><br />{/if}
 					{m['network.modem.carrierConfig.warning']()}

@@ -15,13 +15,24 @@ test.describe("carrier configuration in modem details", { tag: ["@visual", "@des
 				await page.goto("/");
 				await ensureAuthenticated(page);
 				await setTheme(page, mode);
+				await page.reload();
+				await ensureAuthenticated(page);
+				if (mode === "dark") await expect(page.locator("html")).toHaveClass(/\bdark\b/);
+				else await expect(page.locator("html")).not.toHaveClass(/\bdark\b/);
 				await navigateTo(page, "network");
 				await expect.poll(() => page.evaluate(() => Object.keys(window.__ceraModemConfigSurface?.lastModems ?? {}).length)).toBeGreaterThan(0);
 				const modemKey = await targetModemKey(page, 0);
 				const rm520 = width === 390;
 				const currentName = rm520 ? "ROW_Commercial" : "GCF";
 				const nextName = rm520 ? "Commercial-TMO" : "ATT";
-				const snapshot = { stable_key: stableKey, carrier_config: { name: currentName, revision: "08E0000D" } };
+				const currentRevision = rm520 ? "0A010809" : "08E0000D";
+				const nextRevision = rm520 ? "0A01050F" : "08E0001A";
+				const snapshot = {
+					name: rm520 ? "RM520N-GL" : "DW5821e",
+					iccid: "",
+					stable_key: stableKey,
+					carrier_config: { name: currentName, revision: currentRevision },
+				};
 				await patchModem(page, modemKey, snapshot);
 				await armFake(page, "modems.getCarrierConfigOptions", { status: "unsupported" });
 				await armFake(page, "modems.getCarrierConfigStatus", { status: "idle" });
@@ -37,8 +48,8 @@ test.describe("carrier configuration in modem details", { tag: ["@visual", "@des
 					status: "available",
 					activeId: "previous",
 					options: [
-						{ id: "previous", name: currentName, revision: "08E0000D" },
-						{ id: "next", name: nextName, revision: "08E0001A" },
+						{ id: "previous", name: currentName, revision: currentRevision },
+						{ id: "next", name: nextName, revision: nextRevision },
 					],
 					...(rm520 ? { autoSel: true } : {}),
 				});
@@ -51,7 +62,7 @@ test.describe("carrier configuration in modem details", { tag: ["@visual", "@des
 				await page.screenshot({ path: evidencePath(`carrier-config-${mode}-${width}-options.png`), animations: "disabled" });
 				await armFake(page, "modems.setCarrierConfig", { status: "switching", operationId });
 				await details.getByRole("button", { name: "Change carrier configuration" }).click();
-				const confirm = page.getByRole("alertdialog");
+				const confirm = page.getByRole("alertdialog", { name: "Change carrier configuration" });
 				await expect(confirm).toContainText("This link drops for about a minute");
 				if (rm520) await expect(confirm).toContainText("turns off automatic selection by SIM");
 				const sent = () => page.evaluate(() => window.__ceraModemConfigSurface?.rpcInputs["modems.setCarrierConfig"]);
