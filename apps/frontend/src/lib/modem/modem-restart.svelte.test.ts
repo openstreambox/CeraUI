@@ -12,6 +12,7 @@ const TARGET_KEY = "platform-fc800000.usb-usb-0:1.4";
 const TARGET = {
 	device: "4",
 	stableKey: TARGET_KEY,
+	confirmation: "dell-confirmation",
 	name: "DW5821e",
 	expectedSeconds: 35,
 };
@@ -33,40 +34,55 @@ function flowWith(...answers: RestartModemOutput[]) {
 }
 
 describe("restartTargetFor", () => {
-	it("offers the action only for a qualified model with a stable key", () => {
-		expect(
-			restartTargetFor(
-				"2",
-				{
-					model: "RM520N-GL",
-					stable_key: "k",
-					firmware_revision: "RM520NGLAAR03A03M4G",
-				},
-				"RM520N-GL",
-			),
-		).toEqual({
+	it("hides Restart for a bench-listed variant without a verified unit", () => {
+		const unverified = {
+			name: "DW5821e",
+			model: "DW5821e",
+			stable_key: "port-1",
+			firmware_revision: "T77W968.F1.0.0.5.2.GC.013",
+		};
+		expect(restartTargetFor("4", unverified, unverified.name)).toBeUndefined();
+	});
+
+	it("offers the action only for the row named by qualified evidence", () => {
+		const verified = {
+			name: "RM520N-GL",
+			model: "RM520N-GL",
+			stable_key: "k",
+			firmware_revision: "RM520NGLAAR03A03M4G",
+			restart_confirmation: {
+				token: "quectel-confirmation",
+				name: "RM520N-GL",
+			},
+		};
+		expect(restartTargetFor("2", verified, "RM520N-GL")).toEqual({
 			device: "2",
 			stableKey: "k",
+			confirmation: "quectel-confirmation",
 			name: "RM520N-GL",
 			expectedSeconds: 55,
 		});
-		expect(restartTargetFor("2", { model: "RM520N-GL" }, "x")).toBeUndefined();
+		expect(
+			restartTargetFor("2", { ...verified, stable_key: undefined }, "x"),
+		).toBeUndefined();
+		expect(
+			restartTargetFor("2", { ...verified, name: "Previous modem" }, "x"),
+		).toBeUndefined();
 		expect(
 			restartTargetFor(
 				"2",
 				{
-					model: "RM520N-GL",
-					stable_key: "k",
+					...verified,
 					firmware_revision: "RM520NGLAAR01A07M4G",
 				},
 				"x",
 			),
 		).toBeUndefined();
 		expect(
-			restartTargetFor("3", { model: "FM350-GL", stable_key: "k" }, "x"),
+			restartTargetFor("3", { ...verified, model: "FM350-GL" }, "x"),
 		).toBeUndefined();
 		expect(
-			restartTargetFor("1", { model: "EM7455", stable_key: "k" }, "x"),
+			restartTargetFor("1", { ...verified, model: "EM7455" }, "x"),
 		).toBeUndefined();
 	});
 });
@@ -90,6 +106,7 @@ describe("ModemRestartFlow", () => {
 		expect(call).toHaveBeenCalledWith({
 			device: "4",
 			stableKey: TARGET_KEY,
+			confirmation: TARGET.confirmation,
 			confirm: true,
 		});
 		expect(flow.phase).toMatchObject({
@@ -104,13 +121,16 @@ describe("ModemRestartFlow", () => {
 			{ started: false, refusal: "only_link_live" },
 			{ started: true, outcome: "back_connected", elapsedSeconds: 34 },
 		);
-		flow.ask(TARGET, true);
+		const selected = { ...TARGET };
+		flow.ask(selected, true);
 		await flow.confirm();
 		expect(flow.phase.kind).toBe("confirm-only-link");
+		selected.confirmation = "replacement";
 		await flow.confirm();
 		expect(call).toHaveBeenLastCalledWith({
 			device: "4",
 			stableKey: TARGET_KEY,
+			confirmation: TARGET.confirmation,
 			confirm: true,
 			onlyLinkConfirmed: true,
 		});

@@ -94,6 +94,7 @@ import {
 	noteModemRosterIncomplete,
 	noteModemRosterReadStarted,
 	refreshModemIdPaths,
+	refreshModemRestartConfirmations,
 	setPendingNetworkTypeCheck,
 } from "./modem-wire-producer.ts";
 import { getModem, getModemIds, removeModem } from "./modems-state.ts";
@@ -144,6 +145,7 @@ function publishModemsSnapshot(): void {
 		}
 	}
 	setModemsState(snapshot);
+	refreshModemRestartConfirmations(() => broadcastModems({}));
 }
 
 /**

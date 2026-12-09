@@ -100,6 +100,7 @@ function modem(
 		network_type: { supported: [], active: null },
 		device_class: "usb",
 		stable_key: `key-${ifname}`,
+		restart_confirmation: { token: `confirm-${ifname}`, name: model },
 		status: {
 			connection: "connected",
 			network: "Carrier",
@@ -236,6 +237,7 @@ describe("Restart modem on the cellular rows", () => {
 			device: "4",
 			stableKey: TARGET_KEY,
 			confirm: true,
+			confirmation: "confirm-wwu1u4c2",
 		});
 		await waitFor(() =>
 			expect(view.getByTestId("modem-restart-status").dataset.outcome).toBe(
@@ -291,6 +293,7 @@ describe("Restart modem on the cellular rows", () => {
 			device: "4",
 			stableKey: TARGET_KEY,
 			confirm: true,
+			confirmation: "confirm-wwu1u4c2",
 			onlyLinkConfirmed: true,
 		});
 		await waitFor(() =>

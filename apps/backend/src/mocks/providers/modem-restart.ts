@@ -68,12 +68,21 @@ export function resetMockModemRestarts(): void {
 	nextIndex = 100;
 }
 
+export function mockRestartConfirmation(id: number, stableKey: string): string {
+	return `mock:${stableKey}:${id}`;
+}
+
 export function mockModemRestartDeps(): Partial<ModemRestartDeps> {
 	return {
 		dispatch: async (target, mayDispatch) => {
 			const base = mockBaseModemId(target.id);
 			const modem = mockModems.find(({ id }) => id === base);
-			if (!modem || mockModemHidden(base))
+			if (
+				!modem ||
+				mockModemHidden(base) ||
+				target.confirmation !==
+					mockRestartConfirmation(target.id, target.stableKey)
+			)
 				return { kind: "refused", refusal: "stale_target" };
 			const refusal = mayDispatch(
 				{

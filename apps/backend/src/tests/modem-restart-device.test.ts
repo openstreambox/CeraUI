@@ -7,6 +7,7 @@ import {
 } from "@ceralive/modem-control/transport";
 
 import { modemRestartDevice } from "../modules/modems/modem-restart-device.ts";
+import { mintLinkId } from "../modules/modems/physical-identity.ts";
 
 const KEY = "platform-usb3-usb-0:1";
 const PORT = "/sys/devices/mock/usb3/3-1";
@@ -19,6 +20,15 @@ const ANCHOR = {
 	generation: INITIAL,
 	endpoint: `:1.8${OBJECT}`,
 };
+const CONFIRMATION = mintLinkId(
+	JSON.stringify([
+		"modem-restart",
+		KEY,
+		ANCHOR.unitLinkId,
+		ANCHOR.generation,
+		ANCHOR.endpoint,
+	]),
+);
 
 const MODEM: UsbDeviceSnapshot = {
 	physicalUid: KEY,
@@ -43,9 +53,11 @@ function harness(
 		generation?: () => string;
 		object?: string;
 		path?: string;
+		physdev?: string;
 		revision?: string;
 		unit?: () => string | undefined;
 		busError?: Error;
+		resetError?: Error;
 	} = {},
 ) {
 	const calls: MethodCall[] = [];
@@ -75,6 +87,9 @@ function harness(
 											MODEM_IFACE,
 											[
 												["Device", variant("s", options.path ?? PORT)],
+												...(options.physdev === undefined
+													? []
+													: [["Physdev", variant("s", options.physdev)]]),
 												["Model", variant("s", "DW5821e Snapdragon X20 LTE")],
 												[
 													"Revision",
@@ -93,6 +108,7 @@ function harness(
 						],
 					};
 				case "Reset":
+					if (options.resetError) throw options.resetError;
 					return { signature: "", body: [] };
 				default:
 					throw new Error(`Unexpected method ${method.member}`);
@@ -107,7 +123,11 @@ function harness(
 	});
 	const signal = new AbortController().signal;
 	return {
-		dispatch: () => device.dispatch(TARGET, () => undefined, signal),
+		dispatch: (confirmation = CONFIRMATION) => {
+			const target = { ...TARGET, confirmation };
+			return device.dispatch(target, () => undefined, signal);
+		},
+		confirmations: () => device.readConfirmations([TARGET], signal),
 		observe: () => device.observe(ANCHOR, signal),
 		resets: () => calls.filter(({ member }) => member === "Reset"),
 	};
@@ -135,6 +155,52 @@ describe("verified ModemManager Restart modem transport", () => {
 		expect(h.resets()).toEqual([]);
 	});
 
+	test("an earlier confirmation refuses an equally qualified replacement in the same port and index", async () => {
+		const original = await harness().confirmations();
+		expect(original.get(TARGET.id)?.token).toBe(CONFIRMATION);
+		const replacement = harness({
+			unit: () => "unit-2",
+		});
+		expect(await replacement.dispatch(original.get(TARGET.id)?.token)).toEqual({
+			kind: "refused",
+			refusal: "stale_target",
+		});
+		expect(replacement.resets()).toEqual([]);
+		const current = (await replacement.confirmations()).get(TARGET.id);
+		expect(current?.token).toBeDefined();
+		expect(await replacement.dispatch(current?.token)).toEqual({
+			kind: "sent",
+			result: "accepted",
+		});
+	});
+
+	test("a labeled Device uses Physdev for dispatch and for the returning unit", async () => {
+		const options = { path: "slot-modem-1", physdev: PORT };
+		const original = harness(options);
+		expect(await original.dispatch()).toEqual({
+			kind: "sent",
+			result: "accepted",
+		});
+		const returning = harness({
+			...options,
+			owner: () => ":1.9",
+			generation: () => "boot:3:9",
+		});
+		expect(await returning.observe()).toMatchObject({
+			kind: "present",
+			connection: "registered",
+		});
+	});
+
+	test("the native bus Unsupported error is an explicit refusal", async () => {
+		const name = "org.freedesktop.ModemManager1.Error.Core.Unsupported";
+		const nativeOptions: ErrorOptions & { name: string } = { name };
+		const error = new Error(`${name}: Reset is not supported`, nativeOptions);
+		expect(error.name).toBe("Error");
+		const modem = harness({ resetError: error });
+		expect(await modem.dispatch()).toEqual({ kind: "sent", result: "refused" });
+	});
+
 	test("a daemon replacement or USB generation change cannot redirect Reset", async () => {
 		let ownerReads = 0;
 		const ownerChange = harness({
@@ -155,6 +221,7 @@ describe("verified ModemManager Restart modem transport", () => {
 
 	test("a missing or shared unit identity cannot authorize Reset", async () => {
 		const h = harness({ unit: () => undefined });
+		expect((await h.confirmations()).size).toBe(0);
 		expect(await h.dispatch()).toEqual({
 			kind: "refused",
 			refusal: "unit_identity_unproven",

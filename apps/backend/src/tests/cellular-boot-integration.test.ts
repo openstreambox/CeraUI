@@ -341,10 +341,17 @@ describe("cellular boot — backend selection is what the wire follows", () => {
 		const rows = Object.values(buildModemsWireMessage()).filter(
 			(row) => row.device_class !== "router-ethernet",
 		);
-		expect(
-			rows.find((row) => row.model === "RM520N-GL")?.firmware_revision,
-		).toBe("RM520NGLAAR03A03M4G");
+		const qualified = rows.find((row) => row.model === "RM520N-GL");
+		expect(qualified?.firmware_revision).toBe("RM520NGLAAR03A03M4G");
+		expect(qualified?.restart_confirmation).toEqual({
+			token: expect.any(String),
+			name: qualified?.name,
+		});
+		expect(buildModemsWireMessage({})[0]?.restart_confirmation).toEqual(
+			qualified?.restart_confirmation,
+		);
 		for (const row of rows) {
+			if (row !== qualified) expect(row.restart_confirmation).toBeUndefined();
 			expect(Object.hasOwn(row, "usb_mode")).toBe(false);
 			expect(Object.hasOwn(row, "cell_info")).toBe(false);
 			expect(Object.hasOwn(row, "data_usage")).toBe(false);

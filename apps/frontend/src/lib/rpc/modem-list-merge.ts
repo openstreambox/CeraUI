@@ -25,6 +25,11 @@ export function mergeModemList(
 			Object.hasOwn(modem, "name") &&
 			Object.hasOwn(modem, "network_type");
 		let candidate: Modem = isFullDescriptor ? modem : { ...previous, ...modem };
+		// Restart evidence describes the current unit, so even a partial frame
+		// withdraws it when the backend can no longer prove that unit.
+		if (!isFullDescriptor && modem.restart_confirmation === undefined) {
+			delete candidate.restart_confirmation;
+		}
 
 		if (
 			previous?.network_scan !== undefined &&

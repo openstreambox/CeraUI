@@ -15,16 +15,24 @@ import {
 	connectionStatusSchema,
 	deriveModemStableKey,
 	MODEM_RESTART_MODELS,
+	type RestartModemRefusal,
 } from "@ceraui/rpc/schemas";
 import { usbGeneration } from "../../helpers/usb-serial.ts";
 import { decodeMmState, runtimeIdFromPath } from "../cellular/dbus-mm-enums.ts";
 import { readMutationUdevExportDb } from "./modem-id-path-source.ts";
-import type { MmResetResult, ModemRestartDeps } from "./modem-restart.ts";
+import { modemHardwareName } from "./modem-identity.ts";
+import type {
+	MmResetResult,
+	ModemRestartDeps,
+	RestartTarget,
+	RestartUnitIdentity,
+} from "./modem-restart.ts";
 import { createCellularSystemTransport } from "./modems.ts";
 import {
 	enumerateMutationUsb,
 	observedUnitLinkId,
 } from "./mutation-rollback.ts";
+import { mintLinkId } from "./physical-identity.ts";
 
 type RestartDeviceDeps = {
 	transport: typeof createCellularSystemTransport;
@@ -89,8 +97,11 @@ async function withRestartBus<T>(
 
 /** Transport and unfamiliar method errors cannot prove Reset was not delivered. */
 export function classifyModemResetError(error: unknown): MmResetResult {
-	return error instanceof Error &&
-		error.name === "org.freedesktop.ModemManager1.Error.Core.Unsupported"
+	if (!(error instanceof Error)) return "unknown";
+	const unsupported = "org.freedesktop.ModemManager1.Error.Core.Unsupported";
+	// dbus-native encodes the remote name as a prefix of a plain Error message.
+	return error.name === unsupported ||
+		error.message.startsWith(`${unsupported}: `)
 		? "refused"
 		: "unknown";
 }
@@ -109,13 +120,25 @@ async function census(transport: DbusTransport, owner: string) {
 		const status = connectionStatusSchema.safeParse(
 			decodeMmState(numberProp(props, "State")),
 		);
+		const model = stringProp(props, "Model");
+		const firmware = stringProp(props, "Revision");
+		// Device can be a udev UID label. Physdev names the actual USB path.
+		const usbPath =
+			stringProp(props, "Physdev")?.trim() ||
+			stringProp(props, "Device")?.trim();
 		return [
 			{
 				id,
 				path,
-				usbPath: stringProp(props, "Device"),
-				model: stringProp(props, "Model"),
-				firmware: stringProp(props, "Revision"),
+				usbPath,
+				model,
+				firmware,
+				name: modemHardwareName({
+					model,
+					manufacturer: stringProp(props, "Manufacturer"),
+					firmwareRevision: firmware,
+					equipmentId: stringProp(props, "EquipmentIdentifier"),
+				}),
 				connection: status.data ?? "unknown",
 				ifname: net.length === 1 && typeof name === "string" ? name : undefined,
 			},
@@ -141,72 +164,132 @@ async function readIdentity(
 		: undefined;
 }
 
-export function modemRestartDevice(
-	deps: RestartDeviceDeps = defaults,
-): Pick<ModemRestartDeps, "dispatch" | "observe"> {
+type VerifiedRestartTarget = {
+	modem: Awaited<ReturnType<typeof census>>[number];
+	anchor: RestartUnitIdentity;
+};
+
+export type RestartConfirmation = {
+	readonly token: string;
+	readonly name: string;
+};
+
+function confirmationFor(anchor: RestartUnitIdentity): string {
+	return mintLinkId(
+		JSON.stringify([
+			"modem-restart",
+			anchor.stableKey,
+			anchor.unitLinkId,
+			anchor.generation,
+			anchor.endpoint,
+		]),
+	);
+}
+
+async function proveTarget(
+	transport: DbusTransport,
+	owner: string,
+	target: RestartTarget,
+	deps: RestartDeviceDeps,
+): Promise<VerifiedRestartTarget | RestartModemRefusal> {
+	const modem = (await census(transport, owner)).find(
+		({ id }) => id === target.id,
+	);
+	if (!modem?.usbPath?.startsWith("/sys/devices/")) return "stale_target";
+	const generation = await deps.generation(modem.usbPath);
+	const devices = await deps.enumerate();
+	const port = devices.filter((entry) => isAtKey(entry, target.stableKey));
+	const device = port[0];
+	if (port.length !== 1 || device?.sysfsPath !== modem.usbPath)
+		return "stale_target";
+	const qualified = MODEM_RESTART_MODELS.find(
+		(entry) => entry.family === target.family,
+	);
+	const usbId = `${device.vendorId}:${device.productId}`.toLowerCase();
+	const driver = qualified?.usbMode === "mbim" ? "cdc_mbim" : "qmi_wwan";
+	if (
+		!qualified ||
+		!modem.model ||
+		!qualified.pattern.test(modem.model.trim()) ||
+		qualified.firmware !== modem.firmware?.trim() ||
+		qualified.usbId !== usbId ||
+		qualified.usbMode !== detectUsbMode(device) ||
+		!device.interfaces.some((entry) => entry.driver === driver) ||
+		modem.connection === "locked"
+	)
+		return "not_qualified";
+	const identity = await readIdentity(device, devices, deps);
+	if (!identity) return "unit_identity_unproven";
+	const current = (await census(transport, owner)).find(
+		({ path }) => path === modem.path,
+	);
+	if (
+		current?.usbPath !== modem.usbPath ||
+		current.model !== modem.model ||
+		current.firmware !== modem.firmware ||
+		current.name !== modem.name ||
+		current.ifname !== modem.ifname ||
+		current.connection === "locked" ||
+		(await busOwner(transport)) !== owner ||
+		identity.generation !== generation ||
+		(await deps.generation(modem.usbPath)) !== generation ||
+		!transport.isConnected()
+	)
+		return "stale_target";
 	return {
+		modem: current,
+		anchor: {
+			...identity,
+			stableKey: target.stableKey,
+			endpoint: `${owner}${current.path}`,
+		},
+	};
+}
+
+export function modemRestartDevice(deps: RestartDeviceDeps = defaults): Pick<
+	ModemRestartDeps,
+	"dispatch" | "observe"
+> & {
+	readConfirmations: (
+		targets: readonly RestartTarget[],
+		signal: AbortSignal,
+	) => Promise<Map<number, RestartConfirmation>>;
+} {
+	return {
+		readConfirmations: async (targets, signal) => {
+			const confirmations = new Map<number, RestartConfirmation>();
+			if (targets.length === 0) return confirmations;
+			await withRestartBus(signal, deps, async (transport, owner) => {
+				for (const target of targets) {
+					signal.throwIfAborted();
+					const verified = await proveTarget(transport, owner, target, deps);
+					if (typeof verified !== "string") {
+						confirmations.set(target.id, {
+							token: confirmationFor(verified.anchor),
+							name: verified.modem.name,
+						});
+					}
+				}
+			});
+			return confirmations;
+		},
 		dispatch: async (target, mayDispatch, signal) =>
 			withRestartBus(signal, deps, async (transport, owner) => {
-				const modems = await census(transport, owner);
-				const modem = modems.find(({ id }) => id === target.id);
-				if (!modem?.usbPath?.startsWith("/sys/devices/"))
-					return { kind: "refused", refusal: "stale_target" };
-				const generation = await deps.generation(modem.usbPath);
-				const devices = await deps.enumerate();
-				const port = devices.filter((entry) =>
-					isAtKey(entry, target.stableKey),
-				);
-				const device = port[0];
-				if (port.length !== 1 || device?.sysfsPath !== modem.usbPath)
-					return { kind: "refused", refusal: "stale_target" };
-				const qualified = MODEM_RESTART_MODELS.find(
-					(entry) => entry.family === target.family,
-				);
-				const usbId = `${device.vendorId}:${device.productId}`.toLowerCase();
-				const driver = qualified?.usbMode === "mbim" ? "cdc_mbim" : "qmi_wwan";
-				if (
-					!qualified ||
-					!modem.model ||
-					!qualified.pattern.test(modem.model.trim()) ||
-					qualified.firmware !== modem.firmware?.trim() ||
-					qualified.usbId !== usbId ||
-					qualified.usbMode !== detectUsbMode(device) ||
-					!device.interfaces.some((entry) => entry.driver === driver) ||
-					modem.connection === "locked"
-				)
-					return { kind: "refused", refusal: "not_qualified" };
-				const identity = await readIdentity(device, devices, deps);
-				if (!identity)
-					return { kind: "refused", refusal: "unit_identity_unproven" };
-				const current = (await census(transport, owner)).find(
-					({ path }) => path === modem.path,
-				);
-				if (
-					current?.usbPath !== modem.usbPath ||
-					current.model !== modem.model ||
-					current.firmware !== modem.firmware ||
-					current.ifname !== modem.ifname ||
-					current.connection === "locked" ||
-					(await busOwner(transport)) !== owner ||
-					identity.generation !== generation ||
-					(await deps.generation(modem.usbPath)) !== generation ||
-					!transport.isConnected()
-				)
+				const verified = await proveTarget(transport, owner, target, deps);
+				if (typeof verified === "string")
+					return { kind: "refused", refusal: verified };
+				const { anchor, modem } = verified;
+				if (target.confirmation !== confirmationFor(anchor))
 					return { kind: "refused", refusal: "stale_target" };
 				signal.throwIfAborted();
-				const anchor = {
-					...identity,
-					stableKey: target.stableKey,
-					endpoint: `${owner}${current.path}`,
-				};
-				const refusal = mayDispatch(anchor, current.ifname);
+				const refusal = mayDispatch(anchor, modem.ifname);
 				if (refusal) return { kind: "refused", refusal };
 				// Pin the unique bus owner. A new daemon can reuse this object
 				// path, but it can never receive a call addressed to the old owner.
 				const result = await transport
 					.callMethod({
 						destination: owner,
-						path: current.path,
+						path: modem.path,
 						interface: MODEM_IFACE,
 						member: "Reset",
 						timeoutMs: 40_000,

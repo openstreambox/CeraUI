@@ -152,6 +152,7 @@ function scripted(opts: {
 const INPUT: RestartModemInput = {
 	device: "4",
 	stableKey: DELL_KEY,
+	confirmation: "test-confirmation",
 	confirm: true,
 };
 
@@ -223,12 +224,7 @@ describe("qualification", () => {
 		const s = scripted({ before: {}, keys: {} });
 		expect((await restartModem(INPUT, s.deps)).refusal).toBe("unknown_modem");
 		expect(
-			(
-				await restartModem(
-					{ device: "-m 4", stableKey: DELL_KEY, confirm: true },
-					s.deps,
-				)
-			).refusal,
+			(await restartModem({ ...INPUT, device: "-m 4" }, s.deps)).refusal,
 		).toBe("unknown_modem");
 	});
 
@@ -291,7 +287,7 @@ describe("a restart that comes back", () => {
 			keys: { 2: RM520_KEY, 6: RM520_KEY },
 		});
 		const result = await restartModem(
-			{ device: "2", stableKey: RM520_KEY, confirm: true },
+			{ ...INPUT, device: "2", stableKey: RM520_KEY },
 			s.deps,
 		);
 		expect(result).toMatchObject({ outcome: "back_connected", device: "6" });
@@ -378,17 +374,11 @@ describe("guards", () => {
 	test("cooldown: the same modem waits three minutes after an attempt", async () => {
 		const s = dellBack();
 		expect((await restartModem(INPUT, s.deps)).outcome).toBe("back_connected");
-		const again = await restartModem(
-			{ device: "5", stableKey: DELL_KEY, confirm: true },
-			s.deps,
-		);
+		const again = await restartModem({ ...INPUT, device: "5" }, s.deps);
 		expect(again.refusal).toBe("cooldown");
 		expect(again.retryAfterSeconds).toBe(MODEM_RESTART_COOLDOWN_SECONDS);
 		s.advance(MODEM_RESTART_COOLDOWN_SECONDS);
-		const later = await restartModem(
-			{ device: "5", stableKey: DELL_KEY, confirm: true },
-			s.deps,
-		);
+		const later = await restartModem({ ...INPUT, device: "5" }, s.deps);
 		expect(later.refusal).toBeUndefined();
 		expect(later.started).toBe(true);
 	});
@@ -414,7 +404,7 @@ describe("guards", () => {
 		expect(
 			(
 				await restartModem(
-					{ device: "2", stableKey: RM520_KEY, confirm: true },
+					{ ...INPUT, device: "2", stableKey: RM520_KEY },
 					rm.deps,
 				)
 			).refusal,
