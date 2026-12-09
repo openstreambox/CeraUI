@@ -110,6 +110,15 @@ describe("committed modem snapshot", () => {
 		}
 	});
 
+	test("an authoritative partial row explicitly withdraws missing restart confirmation", () => {
+		setModem(1, modem("no-proof"));
+		broadcastModems();
+		const row = capture(() => broadcastModems({})).at(-1)?.status?.modems?.[
+			"1"
+		];
+		expect(row?.restart_confirmation).toBeNull();
+	});
+
 	test("radio enrichment publishes the committed roster, never a staged change", async () => {
 		setModem(1, modem("one"));
 		setModem(2, modem("two"));

@@ -15,7 +15,7 @@
     along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-import type { RadioHealth } from "@ceraui/rpc/schemas";
+import type { RadioHealth, Modem as WireModem } from "@ceraui/rpc/schemas";
 
 import { invariant } from "../../helpers/invariant.ts";
 import { logger } from "../../helpers/logger.ts";
@@ -54,6 +54,7 @@ type ModemsResponseModemStatus = {
 
 export type ModemsResponseModemBase = {
 	radio_health?: RadioHealth | undefined;
+	restart_confirmation?: WireModem["restart_confirmation"];
 	status?: ModemsResponseModemStatus;
 };
 
@@ -260,6 +261,15 @@ export function broadcastModems(
 	// a modem's record when its committed registration changed, and every row's
 	// record when a commit changed the roster, since each names the others.
 	for (const [id, row] of Object.entries(modems)) {
+		// Only this roster publisher can clear restart evidence on a partial row.
+		// Radio samples and scan reports omit controls and leave them alone.
+		if (
+			fullState !== undefined &&
+			fullState[Number(id)] !== true &&
+			row.status
+		) {
+			row.restart_confirmation ??= null;
+		}
 		const committed = complete[id];
 		if (
 			committed &&
