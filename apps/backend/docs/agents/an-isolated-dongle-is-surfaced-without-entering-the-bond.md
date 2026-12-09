@@ -1624,8 +1624,12 @@ operator band and **the second link is never dropped in silence**:
 → names the colliding IP and the LINE positions (never `conn_id`s), and refuses to
 name WHICH physical twin survived because legacy mode cannot know;
 `legacy_unique_only` → unique links normal, a collision group would be absent.
-The band is retracted on stop (`clearBindMapReport`) — a persistent notification
-never expires on its own.
+The `srtla_bind_map` notification holds `legacy_unique_only` at launch. It gives
+the first such sender report 1.5 seconds to be superseded, or shows the writer's
+fallback after five seconds without a typed report. Other sender dispositions
+end the hold immediately. The raw report remains available to status and link
+selection throughout. The notification is retracted on stop
+(`clearBindMapReport`) because it never expires on its own.
 
 Coverage: `tests/bind-map-writer.test.ts` (the twin fixture producing 2 bonded
 rows + a coherent file pair, the flag/probe split, the opt-out, mode 0600,

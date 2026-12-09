@@ -72,8 +72,7 @@ import {
 	wireLinkPresentation,
 } from "./adapter-leases.ts";
 import type { BondEntry } from "./bind-map.ts";
-import { onBindMapReportChange } from "./bind-map-disposition.ts";
-import { announceBindMapReport } from "./bind-map-notification.ts";
+import { watchBindMapNotice } from "./bind-map-notification.ts";
 import {
 	SRTLA_CONTROL_CONNECT_TIMEOUT_MS,
 	SRTLA_LISTEN_PORT,
@@ -392,9 +391,7 @@ export function startLinkTelemetry(
 	}
 
 	if (bindMapReportCleanup) bindMapReportCleanup();
-	bindMapReportCleanup = onBindMapReportChange(() => {
-		announceBindMapReport();
-	});
+	bindMapReportCleanup = watchBindMapNotice();
 
 	// Resolve the default interface resolver eagerly (best-effort) so live reads
 	// can map conn_id -> iface without awaiting inside the broadcast path. Skip
