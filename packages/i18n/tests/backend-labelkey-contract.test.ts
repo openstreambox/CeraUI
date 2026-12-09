@@ -57,6 +57,10 @@ function catalogNamespaces(keys: Set<string>): Set<string> {
  * failing the assertion.
  */
 const NOT_I18N_KEYS = new Set<string>([
+	// NetworkManager profile property used by nmcli connection add.
+	"connection.uuid",
+	// NetworkManager profile owner name, modules/wifi/wifi-hotspot-profile.ts.
+	"connection.id",
 	// nmcli connection property, `modules/wifi/wifi-hotspot-config.ts` /
 	// `wifi-hotspot-types.ts` — collides with the `connection.*` namespace.
 	"connection.autoconnect",
@@ -89,6 +93,10 @@ const NOT_I18N_KEYS = new Set<string>([
 	// `nft list ruleset` READ, registered as its own bounded-probe class beside
 	// todo19's `network.nft` write), collides with the `network.*` namespace.
 	"network.nftRead",
+	// spawn-policy site identifier from `helpers/spawn-policy.ts` (the Wi-Fi
+	// carrier watch's `ip -o monitor link`), collides with the `network.*`
+	// namespace.
+	"network.wifiCarrierWatch",
 ]);
 
 /**
