@@ -16,6 +16,8 @@ let submitting = $state(false);
 let cancelling = $state(false);
 let requestFailed = $state(false);
 const pending = $derived(status.status === 'switching' || status.status === 'restoring');
+const checkingRemap = $derived(status.status === 'checking_remap');
+const visibleStatus = $derived(status.status !== 'idle' && !checkingRemap);
 const selectionId = $props.id();
 const available = $derived(offer?.status === 'available' ? offer : undefined);
 const selectedName = $derived(selected === 'automatic'
@@ -52,7 +54,8 @@ $effect(() => {
 
 $effect(() => {
 	const key = stableKey;
-	if (!pending && !submitting && !requestFailed) return;
+	if (!pending && !submitting && !requestFailed && !checkingRemap) return;
+	const pollMs = checkingRemap ? 5000 : 1200;
 	let current = true;
 	let timer: ReturnType<typeof setTimeout>;
 	async function poll() {
@@ -61,19 +64,19 @@ $effect(() => {
 		const result = outcome.phase === 'loaded' ? outcome.value : undefined;
 		if (result && !submitting) {
 			const settled = pending && result.status !== 'switching' && result.status !== 'restoring';
-			if (result.status !== 'idle' || pending) {
+			if (result.status !== 'idle' || pending || checkingRemap) {
 				status = result;
-				requestFailed = false;
+				if (result.status !== 'checking_remap') requestFailed = false;
 			}
-			if (settled) {
+			if (settled || (checkingRemap && result.status === 'switched_back')) {
 				cancelling = false;
 				void loadOptions({ device, stableKey: key });
 			}
 		}
-		if (current && (!result || pending || submitting)) timer = setTimeout(poll, 1200);
+		if (current && (!result || pending || submitting || checkingRemap)) timer = setTimeout(poll, pollMs);
 	}
-	// Keep polling while a switch is active, including brief socket drops.
-	timer = setTimeout(poll, 1200);
+	// An active switch or saved remap may settle after the dialog opens.
+	timer = setTimeout(poll, pollMs);
 	return () => { current = false; clearTimeout(timer); };
 });
 
@@ -102,7 +105,8 @@ async function restore() {
 
 function message(result: CarrierConfigStatusOutput): string {
 	switch (result.status) {
-		case 'idle': return '';
+		case 'idle':
+		case 'checking_remap': return '';
 		case 'switching': return m['network.modem.carrierConfig.switching']();
 		case 'restoring': return m['network.modem.carrierConfig.restoring']();
 		case 'switched': return m['network.modem.carrierConfig.switched']({ name: result.name });
@@ -126,7 +130,7 @@ function message(result: CarrierConfigStatusOutput): string {
 }
 </script>
 
-{#if optionsError || (offer && offer.status !== 'unsupported') || status.status !== 'idle'}
+{#if optionsError || (offer && offer.status !== 'unsupported') || visibleStatus || requestFailed}
 	<div class="space-y-2 pt-2" data-testid="modem-carrier-config-action">
 		{#if offer?.status === 'available' && !pending}
 			<label for={selectionId} class="text-muted-foreground text-xs">{m['network.modem.carrierConfig.change']()}</label>
@@ -168,12 +172,12 @@ function message(result: CarrierConfigStatusOutput): string {
 				{optionsError === 'timed-out' ? m['network.modem.carrierConfig.optionsTimedOut']() : m['network.modem.carrierConfig.unavailable']()}
 			</p>
 			<Button type="button" variant="outline" onclick={() => loadOptions({ device, stableKey })}>{m['connection.retry']()}</Button>
-		{:else if offer?.status === 'unavailable' && status.status === 'idle'}
+		{:else if offer?.status === 'unavailable' && !visibleStatus}
 			<p class="text-muted-foreground text-xs">{m['network.modem.carrierConfig.unavailable']()}</p>
 		{/if}
-		{#if status.status !== 'idle' || requestFailed}
+		{#if visibleStatus || requestFailed}
 			<p class="text-sm" role="status" data-testid="modem-carrier-config-status">
-				{requestFailed && status.status === 'idle' ? m['network.modem.usbMode.error.transition_failed']() : message(status)}
+				{requestFailed && !visibleStatus ? m['network.modem.usbMode.error.transition_failed']() : message(status)}
 			</p>
 		{/if}
 		{#if status.status === 'switching'}
