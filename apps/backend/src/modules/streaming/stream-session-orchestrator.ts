@@ -481,6 +481,9 @@ export function createStreamSessionOrchestrator(
 	// control connection was lost. Its engine session is this process's own,
 	// even though the retirement ended the sender that carried it.
 	let lossRetiredGeneration: number | undefined;
+	// On an authority peer, the stream that generation carried: recovery may
+	// Stop only that stream, never one the engine has since bound.
+	let lossRetiredStream: string | undefined;
 	// When that loss was retired. The Stop it authorizes is bounded by the
 	// one-shot restoration window: later evidence of a streaming session no
 	// longer shows the same session, so it stays protected.
@@ -1096,10 +1099,16 @@ export function createStreamSessionOrchestrator(
 	 */
 	const retireOwnedSession = async (
 		owner: SessionOwner,
+		observeOnly = true,
 	): Promise<LifecycleState> => {
 		reconciliationEpoch += 1;
+		// On an authority peer the retirement goes through release settlement:
+		// passive once the engine is vacant, a targeted Stop for a lost session.
+		const facts = admitStop(undefined);
 		try {
-			await stopWithinDeadline(active?.generation ?? ownership.generation);
+			await stopWithinDeadline(active?.generation ?? ownership.generation, {
+				request: { facts, observeOnly },
+			});
 		} catch (error) {
 			logger.warn("owned stream processes outlived an idle engine", {
 				reason: error instanceof Error ? error.message : "stop_failed",
@@ -1225,6 +1234,8 @@ export function createStreamSessionOrchestrator(
 			active?.launchAdmitted === true && active.generation === owner.generation
 				? owner.generation
 				: undefined;
+		lossRetiredStream =
+			deps.streamAuthority?.() === true ? deps.stopTarget?.()?.id : undefined;
 		lossRetiredAt = undefined;
 		const retirement = deps.retireRuntime?.(owner.generation);
 		lossRetirement = retirement;
@@ -1570,13 +1581,19 @@ export function createStreamSessionOrchestrator(
 				now() - lossRetiredAt > lossStopWindowMs
 			)
 				lossRetiredGeneration = undefined;
+			const authority = deps.streamAuthority?.() === true;
 			if (
 				lossRetiredGeneration !== undefined &&
 				lossRetiredGeneration === owner.generation &&
-				deps.canReconcileIdle?.() !== false
+				deps.canReconcileIdle?.() !== false &&
+				(!authority ||
+					(lossRetiredStream !== undefined &&
+						deps.stopTarget?.()?.id === lossRetiredStream))
 			) {
-				lossRetiredGeneration = undefined;
-				return await retireOwnedSession(owner);
+				// The record stays until the Stop has settled the session.
+				const state = await retireOwnedSession(owner, false);
+				if (state === "idle") lossRetiredGeneration = undefined;
+				return state;
 			}
 			// The engine can retain a session after its sender dies. Keep the
 			// inhibitor and require an explicit Stop; never launch a replacement.
