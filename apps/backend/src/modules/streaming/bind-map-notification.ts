@@ -52,8 +52,9 @@ import {
 
 export const BIND_MAP_NOTIFICATION = "srtla_bind_map";
 
-const FIRST_REPORT_TIMEOUT_MS = 5_000;
-// Stats are written once a second. Allow the next report to supersede the first.
+const STARTUP_LEGACY_FALLBACK_MS = 5_000;
+// Stats are written once a second. Give the sender at least one full update
+// to supersede its first report, even when the file poll redelivers that report.
 const STARTUP_LEGACY_SETTLE_MS = 1_500;
 
 // A collision names line positions no translated body can carry, so it stays raw.
@@ -137,38 +138,52 @@ export function announceBindMapReport(
 }
 
 /** Follow reports for one sender, holding only the unique-links startup warning. */
-export function watchBindMapNotice(): () => void {
-	let phase: "waiting" | "confirming" | "settled" = "waiting";
+export function watchBindMapNotice() {
+	let settled = false;
+	let firstLegacyReportAt: number | undefined;
 	const publishSettledWarning = () => {
 		const report = getNormalizedBindMapReport();
-		const isLegacy = report?.disposition.state === "legacy_unique_only";
-		if (isLegacy || phase === "confirming") phase = "settled";
-		if (isLegacy) announceBindMapReport(report);
+		if (report?.disposition.state !== "legacy_unique_only") return;
+		settled = true;
+		announceBindMapReport(report);
 	};
 	// Older senders may never provide a typed report. Release the writer's
 	// fallback after a bounded wait even if telemetry never arrives.
 	let timer = setTimeout(
 		publishSettledWarning,
-		FIRST_REPORT_TIMEOUT_MS,
+		STARTUP_LEGACY_FALLBACK_MS,
 	).unref();
 	const unsubscribe = onBindMapReportChange((report) => {
-		if (report === undefined || report.source === "sender") {
-			if (report?.disposition.state !== "legacy_unique_only") {
+		if (
+			report === undefined ||
+			(report.source === "sender" &&
+				report.disposition.state !== "legacy_unique_only")
+		) {
+			clearTimeout(timer);
+			settled = true;
+		}
+		announceBindMapReport(report, !settled);
+	});
+	return {
+		observeSenderReport(at: number) {
+			// A typed report has already been ingested. A non-legacy disposition
+			// settled the notice in the listener, so only a legacy report reaches here.
+			if (settled) return;
+			if (firstLegacyReportAt === undefined) {
+				firstLegacyReportAt = at;
 				clearTimeout(timer);
-				phase = "settled";
-			} else if (phase === "waiting") {
-				clearTimeout(timer);
-				phase = "confirming";
 				timer = setTimeout(
 					publishSettledWarning,
-					STARTUP_LEGACY_SETTLE_MS,
+					STARTUP_LEGACY_FALLBACK_MS,
 				).unref();
+			} else if (at - firstLegacyReportAt >= STARTUP_LEGACY_SETTLE_MS) {
+				clearTimeout(timer);
+				publishSettledWarning();
 			}
-		}
-		announceBindMapReport(report, phase !== "settled");
-	});
-	return () => {
-		clearTimeout(timer);
-		unsubscribe();
+		},
+		stop() {
+			clearTimeout(timer);
+			unsubscribe();
+		},
 	};
 }

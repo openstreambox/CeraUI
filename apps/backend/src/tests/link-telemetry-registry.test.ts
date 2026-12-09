@@ -70,7 +70,7 @@ function captureWatch() {
 		calls.push({ cb });
 		return { stop: () => {} };
 	};
-	return { watch };
+	return { watch, calls };
 }
 
 // The bench twin pair, verbatim in the properties that matter: ONE factory MAC
@@ -404,15 +404,35 @@ describe("the link mapping notice during sender startup", () => {
 		},
 	);
 
+	test("a repeated poll of the first snapshot cannot confirm an unavailable mapping", () => {
+		noteWriterBindMapReport("bind-map-passed", [TWIN_A]);
+		const { watch, calls } = captureWatch();
+		startLinkTelemetry("unused", [], { watch });
+		const tick = calls[0]?.cb;
+		if (!tick) throw new Error("no stats watcher");
+
+		const first = snapshot([{}], unmapped);
+		tick({ data: first, stale: false });
+		expect(buildBondMapping()?.disposition).toBe("legacy_unique_only");
+		jest.advanceTimersByTime(1_000);
+		tick({ data: first, stale: false });
+		jest.advanceTimersByTime(1_000);
+		expect(notificationExists(BIND_MAP_NOTIFICATION)).toBeUndefined();
+		tick({ data: snapshot([{}], mapped), stale: false });
+		jest.advanceTimersByTime(5_000);
+		expect(notificationExists(BIND_MAP_NOTIFICATION)).toBeUndefined();
+	});
+
 	test("a lasting first unmapped report raises the warning and recovery retracts it", () => {
 		startWithBond([TWIN_A]);
 		ingestTelemetryForTest(snapshot([{}], unmapped));
-		jest.advanceTimersByTime(1_499);
+		jest.advanceTimersByTime(1_000);
+		ingestTelemetryForTest(snapshot([{}], unmapped));
+		jest.advanceTimersByTime(1_000);
 		expect(notificationExists(BIND_MAP_NOTIFICATION)).toBeUndefined();
 
-		// Identical reports are deduplicated and must neither extend nor prevent the warning.
+		// The disposition is unchanged, but this snapshot confirms it persisted.
 		ingestTelemetryForTest(snapshot([{}], unmapped));
-		jest.advanceTimersByTime(1);
 		expect(notificationExists(BIND_MAP_NOTIFICATION)?.msg).toContain(
 			"Link mapping is unavailable",
 		);
@@ -434,6 +454,15 @@ describe("the link mapping notice during sender startup", () => {
 		expect(notificationExists(BIND_MAP_NOTIFICATION)?.msg).toContain(
 			"Link mapping is unavailable (unsupported)",
 		);
+	});
+
+	test("a lone unmapped report still warns when the startup fallback expires", () => {
+		startWithBond([TWIN_A]);
+		ingestTelemetryForTest(snapshot([{}], unmapped));
+		jest.advanceTimersByTime(4_999);
+		expect(notificationExists(BIND_MAP_NOTIFICATION)).toBeUndefined();
+		jest.advanceTimersByTime(1);
+		expect(notificationExists(BIND_MAP_NOTIFICATION)?.type).toBe("warning");
 	});
 
 	test("stopping telemetry cancels a held warning", () => {
