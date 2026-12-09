@@ -143,8 +143,7 @@ export const ALLOWED: Set<string> = new Set<string>([
 	"/usr/sbin/iw",
 	// Arms the transient restore timer that reverts an unattended regdomain change.
 	"systemd-run",
-	// SIM PIN2 verification only. ModemManager exposes no PIN2 operation of any
-	// kind, so this is the ONLY route to it; see modules/modems/sim-pin2.ts.
+	// Fixed-argument SIM PIN2, radio diagnostic and carrier configuration calls.
 	"qmicli",
 	// Future nftables steering rules for uplink sharing.
 	"nft",

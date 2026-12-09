@@ -285,6 +285,56 @@ export const modemMutationRefusalSchema = z.enum([
 ]);
 export type ModemMutationRefusal = z.infer<typeof modemMutationRefusalSchema>;
 
+const carrierConfigTargetSchema = z.object({
+	device: z.string().regex(/^\d+$/).max(10),
+	stableKey: z.string().min(1).max(256),
+});
+
+const carrierConfigChoiceSchema = z.discriminatedUnion('mode', [
+	z.object({ mode: z.literal('manual'), id: z.string().min(1).max(192) }),
+	z.object({ mode: z.literal('automatic') }),
+]);
+
+export const carrierConfigOptionsInputSchema = carrierConfigTargetSchema;
+export const carrierConfigOptionsOutputSchema = z.discriminatedUnion('status', [
+	z.object({ status: z.literal('unsupported') }),
+	z.object({ status: z.literal('unavailable') }),
+	z.object({
+		status: z.literal('available'),
+		options: z.array(z.object({ id: z.string(), name: z.string(), revision: z.string() })).max(128),
+		activeId: z.string(),
+		autoSel: z.boolean().optional(),
+	}),
+]);
+
+export const setCarrierConfigInputSchema = carrierConfigTargetSchema.extend({
+	choice: carrierConfigChoiceSchema,
+	confirmed: z.literal(true),
+});
+export const carrierConfigStatusInputSchema = carrierConfigTargetSchema.pick({ stableKey: true });
+export const cancelCarrierConfigInputSchema = carrierConfigStatusInputSchema.extend({
+	operationId: z.string().uuid(),
+});
+export const carrierConfigStatusOutputSchema = z.discriminatedUnion('status', [
+	z.object({ status: z.literal('idle') }),
+	z.object({ status: z.literal('switching'), operationId: z.string().uuid() }),
+	z.object({ status: z.literal('restoring') }),
+	z.object({ status: z.enum(['switched', 'switched_back', 'restored']), name: z.string() }),
+	z.object({
+		status: z.literal('refused'),
+		reason: z.union([
+			modemMutationRefusalSchema,
+			z.enum(['unsupported', 'previous_unreadable', 'choice_unavailable', 'already_active']),
+		]),
+	}),
+	z.object({ status: z.literal('failed') }),
+]);
+
+export type CarrierConfigOptionsInput = z.infer<typeof carrierConfigOptionsInputSchema>;
+export type CarrierConfigOptionsOutput = z.infer<typeof carrierConfigOptionsOutputSchema>;
+export type SetCarrierConfigInput = z.infer<typeof setCarrierConfigInputSchema>;
+export type CarrierConfigStatusOutput = z.infer<typeof carrierConfigStatusOutputSchema>;
+
 /**
  * What a CAPABILITY-MODULE mutation may answer: every shared mutation-safety
  * refusal, plus the two feature-gate ones.

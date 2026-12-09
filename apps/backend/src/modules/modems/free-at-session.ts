@@ -33,6 +33,8 @@ import { TtyIoError, type TtyPort } from "./free-at-tty.ts";
 export const READ_ONLY_AT_QUERIES = Object.freeze([
 	"AT+QTEMP",
 	'AT+QENG="servingcell"',
+	'AT+QMBNCFG="List"',
+	'AT+QMBNCFG="AutoSel"',
 ] as const);
 export type ReadOnlyAtQuery = (typeof READ_ONLY_AT_QUERIES)[number];
 
@@ -84,7 +86,7 @@ const realClock: SessionClock = {
 	sleep: (ms) => Bun.sleep(ms),
 };
 
-export class ReadOnlyAtSession {
+export class AtLineSession {
 	/**
 	 * True until the port is known to be idle: on a fresh open (the kernel may
 	 * still hold a reply to a query a previous holder timed out on) and after any
@@ -124,9 +126,12 @@ export class ReadOnlyAtSession {
 		this.dirty = false;
 	}
 
-	/** Send one allowlisted query; return the reply up to and including its final OK. */
-	async query(command: ReadOnlyAtQuery, timeoutMs: number): Promise<string> {
-		if (!isReadOnlyAtQuery(command)) throw new ReadOnlyAtRefusedError();
+	/** The caller owns command admission and exclusive access to the port. */
+	async exchange(
+		command: string,
+		timeoutMs: number,
+		prefix?: string,
+	): Promise<string> {
 		if (this.dirty) await this.drain();
 		const end = this.clock.now() + timeoutMs;
 		this.dirty = true; // until a final result code proves the port idle again
@@ -149,7 +154,7 @@ export class ReadOnlyAtSession {
 					if (bytes > MAX_REPLY_BYTES)
 						throw new FreeAtReadError("reply-too-long");
 					text += new TextDecoder("latin1").decode(chunk);
-					const final = finalCode(text, command);
+					const final = finalCode(text, command, prefix);
 					if (final === "ok") {
 						this.dirty = false;
 						return text.replace(/\r\n?/g, "\n");
@@ -168,18 +173,47 @@ export class ReadOnlyAtSession {
 	}
 }
 
+const queryPrefixes: Record<ReadOnlyAtQuery, string> = {
+	"AT+QTEMP": "+QTEMP:",
+	'AT+QENG="servingcell"': "+QENG:",
+	'AT+QMBNCFG="List"': '+QMBNCFG: "List",',
+	'AT+QMBNCFG="AutoSel"': '+QMBNCFG: "AutoSel",',
+};
+
+export class ReadOnlyAtSession {
+	private readonly session: AtLineSession;
+
+	constructor(port: TtyPort, clock?: SessionClock) {
+		this.session = new AtLineSession(port, clock);
+	}
+
+	get dirty() {
+		return this.session.dirty;
+	}
+
+	drain(): Promise<void> {
+		return this.session.drain();
+	}
+
+	async query(command: ReadOnlyAtQuery, timeoutMs: number): Promise<string> {
+		if (!isReadOnlyAtQuery(command)) throw new ReadOnlyAtRefusedError();
+		return this.session.exchange(command, timeoutMs, queryPrefixes[command]);
+	}
+}
+
 /** Only complete lines count: a final code split across reads waits for its end. */
 function finalCode(
 	text: string,
-	command: ReadOnlyAtQuery,
+	command: string,
+	prefix?: string,
 ): "ok" | "error" | undefined {
 	const lines = text.replace(/\r\n?/g, "\n").split("\n");
 	lines.pop(); // the unterminated tail, possibly a final code still arriving
-	let correlated = false;
-	const prefix = command === "AT+QTEMP" ? "+QTEMP:" : "+QENG:";
+	let correlated = prefix === undefined;
 	for (const raw of lines) {
 		const line = raw.trim();
-		if (line === command || line.startsWith(prefix)) correlated = true;
+		if (line === command || (prefix !== undefined && line.startsWith(prefix)))
+			correlated = true;
 		if (!correlated) continue;
 		if (line === "OK") return "ok";
 		if (FINAL_ERROR.test(line)) return "error";

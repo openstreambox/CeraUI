@@ -20,6 +20,9 @@ import type {
 	BluetoothToggleInput,
 	BluetoothToggleOutput,
 	BluetoothTrustInput,
+	CarrierConfigOptionsInput,
+	CarrierConfigOptionsOutput,
+	CarrierConfigStatusOutput,
 	ClaimCodeOutput,
 	CompletePairingInput,
 	CompletePairingOutput,
@@ -105,6 +108,7 @@ import type {
 	RevokeTokenOutput,
 	SetAudioMixInput,
 	SetAudioMixOutput,
+	SetCarrierConfigInput,
 	SetEthernetRoleInput,
 	SetEthernetRoleOutput,
 	SetFccUnlockInput,
@@ -935,6 +939,19 @@ export interface TypedRPC {
 		unlockSimPin2: (input: SimPin2UnlockInput) => Promise<SimPin2UnlockOutput>;
 		unlockSimPuk: (input: SimPukUnlockInput) => Promise<SimPukUnlockOutput>;
 		setUsbMode: (input: SetUsbModeInput) => Promise<SetUsbModeOutput>;
+		getCarrierConfigOptions: (
+			input: CarrierConfigOptionsInput,
+		) => Promise<CarrierConfigOptionsOutput>;
+		setCarrierConfig: (
+			input: SetCarrierConfigInput,
+		) => Promise<CarrierConfigStatusOutput>;
+		getCarrierConfigStatus: (input: {
+			stableKey: string;
+		}) => Promise<CarrierConfigStatusOutput>;
+		cancelCarrierConfig: (input: {
+			stableKey: string;
+			operationId: string;
+		}) => Promise<CarrierConfigStatusOutput>;
 		getUsbModeOptions: (
 			input: UsbModeOptionsInput,
 		) => Promise<UsbModeOptionsOutput>;

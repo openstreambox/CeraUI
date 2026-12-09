@@ -727,10 +727,11 @@ export interface InternalCellularControl extends CellularControl {
 	) => Promise<void>;
 }
 const MM_DEST = "org.freedesktop.ModemManager1";
-async function inhibitControl(
+export async function inhibitControl(
 	transport: DbusTransport,
 	uid: string,
 	inhibit: boolean,
+	timeoutMs = inhibit ? 300_000 : 10_000,
 ) {
 	const reply = await transport.callMethod({
 		destination: MM_DEST,
@@ -739,7 +740,7 @@ async function inhibitControl(
 		member: "InhibitDevice",
 		signature: "sb",
 		args: [uid, inhibit],
-		timeoutMs: inhibit ? 300_000 : 10_000,
+		timeoutMs,
 	});
 	if (reply.signature !== "" || reply.body.length)
 		throw new Error("Invalid inhibition acknowledgement");
