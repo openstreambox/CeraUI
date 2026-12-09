@@ -438,8 +438,34 @@ the existing initial-up behavior. These two bounds limit history under interface
 churn without forgetting brief disappearances.
 While streaming, down paths use active probes at the existing five-second cadence
 instead of passive sender metrics. They rejoin only after the existing five-success
-and 15-second hold-down requirements are met. Other streaming paths continue to use
-passive telemetry without active probes.
+and 15-second hold-down requirements are met. Other streaming paths are read from
+passive telemetry and not probed, as long as the sender gives the link a share.
+
+A sender row stands in for the probe only while the sender gives the link a
+share. The sender reports `weight_percent` 0 for a link that is not registered or
+has timed out, and for an active link whose share rounds to nothing. A fresh row
+with that weight is not a success, because nothing shows that the path is alive,
+and not a failure, because the receiver can be the one that went away. An
+interface whose rows in a round are all fresh and at weight 0 is probed in that
+round like any interface without a stream: it has to be an eligible probe
+candidate, and the probe target has to resolve. Three recorded probe failures
+mark it down. Without a target the active round is skipped, and the row leaves
+the record as it is. A stale or expired row is not part of this rule at any
+weight: it is judged as before, stale as degraded and expired as down, and its
+interface is not probed for it.
+
+The loss and round trip of a row at weight 0 still count against the link. When
+they show degradation and the probe answers, the round reads as degraded and not
+as a success. A probe that fails counts as a failure whatever the row shows, so
+the numbers a dropped link froze at cannot hold it up.
+
+When the receiver restarts, every link is inactive at once and each uplink gets
+one active probe per round until the sender has registered it again. Probes run
+three at a time. With more inactive links than that, a link in a later batch
+waits for the batch before it, up to the 4 s probe limit, and rounds can overlap;
+a round that is overtaken by a newer one adds no observation, so a failure counts
+when it is recorded and not when its round started. The shapes are covered in
+`apps/backend/src/tests/uplink-health-sender-link-inactive.test.ts`.
 
 Model and steering-selection regressions live in
 `apps/backend/src/tests/uplink-steering-state.test.ts`; all three recovery paths
