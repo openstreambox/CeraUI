@@ -47,9 +47,15 @@ import {
 	getNormalizedBindMapReport,
 	isOperatorVisibleDegradation,
 	type NormalizedBindMapReport,
+	onBindMapReportChange,
 } from "./bind-map-disposition.ts";
 
 export const BIND_MAP_NOTIFICATION = "srtla_bind_map";
+
+const STARTUP_LEGACY_FALLBACK_MS = 5_000;
+// Stats are written once a second. Give the sender at least one full update
+// to supersede its first report, even when the file poll redelivers that report.
+const STARTUP_LEGACY_SETTLE_MS = 1_500;
 
 // A collision names line positions no translated body can carry, so it stays raw.
 const BODY_KEYS: Partial<
@@ -102,8 +108,13 @@ export function bindMapBandMessage(
  */
 export function announceBindMapReport(
 	report: NormalizedBindMapReport | undefined = getNormalizedBindMapReport(),
+	holdStartupLegacy = false,
 ): void {
-	if (!isOperatorVisibleDegradation(report) || report === undefined) {
+	if (
+		report === undefined ||
+		!isOperatorVisibleDegradation(report) ||
+		(holdStartupLegacy && report.disposition.state === "legacy_unique_only")
+	) {
 		notificationRemove(BIND_MAP_NOTIFICATION);
 		return;
 	}
@@ -124,4 +135,55 @@ export function announceBindMapReport(
 		true,
 		BODY_KEYS[report.disposition.state],
 	);
+}
+
+/** Follow reports for one sender, holding only the unique-links startup warning. */
+export function watchBindMapNotice() {
+	let settled = false;
+	let firstLegacyReportAt: number | undefined;
+	const publishSettledWarning = () => {
+		const report = getNormalizedBindMapReport();
+		if (report?.disposition.state !== "legacy_unique_only") return;
+		settled = true;
+		announceBindMapReport(report);
+	};
+	// Older senders may never provide a typed report. Release the writer's
+	// fallback after a bounded wait even if telemetry never arrives.
+	let timer = setTimeout(
+		publishSettledWarning,
+		STARTUP_LEGACY_FALLBACK_MS,
+	).unref();
+	const unsubscribe = onBindMapReportChange((report) => {
+		if (
+			report === undefined ||
+			(report.source === "sender" &&
+				report.disposition.state !== "legacy_unique_only")
+		) {
+			clearTimeout(timer);
+			settled = true;
+		}
+		announceBindMapReport(report, !settled);
+	});
+	return {
+		observeSenderReport(at: number) {
+			// A typed report has already been ingested. A non-legacy disposition
+			// settled the notice in the listener, so only a legacy report reaches here.
+			if (settled) return;
+			if (firstLegacyReportAt === undefined) {
+				firstLegacyReportAt = at;
+				clearTimeout(timer);
+				timer = setTimeout(
+					publishSettledWarning,
+					STARTUP_LEGACY_FALLBACK_MS,
+				).unref();
+			} else if (at - firstLegacyReportAt >= STARTUP_LEGACY_SETTLE_MS) {
+				clearTimeout(timer);
+				publishSettledWarning();
+			}
+		},
+		stop() {
+			clearTimeout(timer);
+			unsubscribe();
+		},
+	};
 }
