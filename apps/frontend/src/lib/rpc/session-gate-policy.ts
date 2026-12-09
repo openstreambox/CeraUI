@@ -124,6 +124,7 @@ export const REFUSED_DURING_REAUTH: ReadonlySet<string> = new Set([
 	"modems.onStatusChange",
 	"modems.openRouterAdmin",
 	"modems.rebaselineMutation",
+	"modems.restart",
 	"modems.scan",
 	"modems.setBands",
 	"modems.setCapabilities",
