@@ -93,6 +93,8 @@ export const restartModemInputSchema = z
 		 * restart renumbers them), so a mismatch is refused as `stale_target`.
 		 */
 		stableKey: z.string().min(1),
+		/** Opaque confirmation from the displayed row for this USB unit and lifetime. */
+		confirmation: z.string().min(1).max(64),
 		confirm: z.literal(true),
 		/**
 		 * The operator confirmed that this modem is the only connection carrying

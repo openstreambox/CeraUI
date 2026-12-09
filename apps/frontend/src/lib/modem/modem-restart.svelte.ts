@@ -43,6 +43,7 @@ import { type LoadOutcome, loadWithinBound } from "./async-surface";
 export type ModemRestartTarget = {
 	readonly device: string;
 	readonly stableKey: string;
+	readonly confirmation: string;
 	readonly name: string;
 	readonly expectedSeconds: number;
 };
@@ -76,19 +77,30 @@ export type ModemRestartPhase =
 /** What the row needs to offer the action; `undefined` when it must not be offered. */
 export function restartTargetFor(
 	device: string,
-	modem: Pick<Modem, "model" | "stable_key" | "firmware_revision">,
+	modem: Pick<
+		Modem,
+		| "name"
+		| "model"
+		| "stable_key"
+		| "firmware_revision"
+		| "restart_confirmation"
+	>,
 	name: string,
 ): ModemRestartTarget | undefined {
 	const qualification = modemRestartQualification(modem.model);
+	const evidence = modem.restart_confirmation;
 	if (
 		qualification === undefined ||
 		!modem.stable_key ||
+		!evidence ||
+		evidence.name !== modem.name ||
 		!modemRestartFirmwareMatches(qualification.family, modem.firmware_revision)
 	)
 		return undefined;
 	return {
 		device,
 		stableKey: modem.stable_key,
+		confirmation: evidence.token,
 		name,
 		expectedSeconds: qualification.expectedSeconds,
 	};
@@ -121,7 +133,7 @@ export class ModemRestartFlow {
 
 	ask(target: ModemRestartTarget, streaming: boolean): void {
 		if (this.busy) return;
-		this.phase = { kind: "confirm", target, streaming };
+		this.phase = { kind: "confirm", target: { ...target }, streaming };
 	}
 
 	cancel(): void {
@@ -146,6 +158,7 @@ export class ModemRestartFlow {
 			this.call({
 				device: target.device,
 				stableKey: target.stableKey,
+				confirmation: target.confirmation,
 				confirm: true,
 				...(onlyLinkConfirmed ? { onlyLinkConfirmed: true } : {}),
 			}),

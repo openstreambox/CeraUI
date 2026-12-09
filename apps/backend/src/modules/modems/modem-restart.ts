@@ -78,11 +78,17 @@ type RestartDispatch =
 	| { readonly kind: "refused"; readonly refusal: RestartModemRefusal }
 	| { readonly kind: "sent"; readonly result: MmResetResult };
 
+export type RestartTarget = {
+	readonly id: number;
+	readonly stableKey: string;
+	readonly family: ModemRestartFamily;
+};
+
 export type ModemRestartDeps = {
 	readonly modems: () => Readonly<Record<number, Modem>>;
 	readonly stableKeyForId: (id: number) => string | undefined;
 	readonly dispatch: (
-		target: { id: number; stableKey: string; family: ModemRestartFamily },
+		target: RestartTarget & { readonly confirmation: string },
 		mayDispatch: (
 			unit: RestartUnitIdentity,
 			ifname: string | undefined,
@@ -256,7 +262,14 @@ export async function restartModem(
 	restarting = stableKey;
 	try {
 		const outcome = await withModemRestartLease(stableKey, () =>
-			runRestart(id, stableKey, qualification, checkStream, deps),
+			runRestart(
+				id,
+				stableKey,
+				qualification,
+				input.confirmation,
+				checkStream,
+				deps,
+			),
 		);
 		if (!outcome.ok) return refuse(outcome.refusal, context);
 		if (outcome.value.started) lastAttemptEnded.set(stableKey, deps.now());
@@ -293,6 +306,7 @@ async function runRestart(
 	id: number,
 	stableKey: string,
 	qualification: ModemRestartQualification,
+	confirmation: string,
 	checkStream: (ifname: string | undefined) => RestartModemRefusal | undefined,
 	deps: ModemRestartDeps,
 ): Promise<RestartModemOutput> {
@@ -320,7 +334,7 @@ async function runRestart(
 	let anchor: RestartUnitIdentity | undefined;
 	const dispatch = await beforeTimeout(remaining(), (signal) =>
 		deps.dispatch(
-			{ id, stableKey, family },
+			{ id, stableKey, family, confirmation },
 			(verified, ifname) => {
 				const refusal =
 					modemRestartAdmissionRefusal(stableKey) ?? checkStream(ifname);

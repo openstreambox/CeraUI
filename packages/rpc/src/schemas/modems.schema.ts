@@ -2030,6 +2030,8 @@ export const modemSchema = z.object({
 	// nothing else — see the derivation block above for why the numeric id,
 	// the ifname and the MAC all fail.
 	stable_key: z.string().optional(),
+	// Current restart evidence, omitted when a row cannot offer the action.
+	restart_confirmation: z.object({ token: z.string().min(1).max(64), name: z.string() }).optional(),
 	// The seven-module support-claim matrix for THIS modem. Optional so a legacy
 	// payload still parses; when present it is TOTAL — every module carries an
 	// explicit state, because an omitted key would be indistinguishable from a

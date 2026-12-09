@@ -2,8 +2,8 @@
 
 **Restart modem** restarts one cellular modem from software, so a modem that is
 registered but carries no data can be brought back without unplugging it. It is
-offered only for models whose restart was qualified on a bench board. Every
-other model keeps the "unplug it and plug it back in" advice.
+offered when both the measured variant and a unique USB unit are verified.
+Other modems keep the "unplug it and plug it back in" advice.
 
 ## Where it appears
 
@@ -70,11 +70,12 @@ and nothing outside it is offered or accepted.
   A whole-subsystem modem transition waits for it too. It never refuses a Stream
   Start. Restart waits for journal and helper recovery to finish. A blocked
   modem, a stream launch or active forwarding also prevents a restart.
-- **The confirmed modem:** the request carries the port's `stable_key`. Under
-  that key's lease, the backend verifies the USB unit identity is unique and
-  still in the same generation. It sends Reset to the verified ModemManager
-  object on its unique bus owner. A changed target or an unproven unit
-  identity is refused.
+- **The confirmed modem:** the row carries an opaque confirmation for its
+  USB unit, USB generation and ModemManager endpoint. Both prompts keep the
+  same confirmation. Under the port's lease, the backend re-reads those facts
+  before sending Reset to the verified object's unique bus owner. A replacement
+  in the same port or a new USB generation requires a new confirmation. A unit
+  with a missing, placeholder or shared serial cannot offer Restart.
 - **No retry loops:** one attempt per press. A modem that accepted the reset and
   didn't come back gets no second action.
 - **One method:** ModemManager's reset. If ModemManager refuses it, the result
