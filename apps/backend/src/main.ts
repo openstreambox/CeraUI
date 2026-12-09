@@ -35,7 +35,11 @@ import {
 	formatReadyLine,
 } from "./helpers/boot-banner.ts";
 import { cleanupOrphanedTempFiles } from "./helpers/boot-cleanup.ts";
-import { guardNonCritical, runCritical } from "./helpers/boot-guard.ts";
+import {
+	abortBoot,
+	guardNonCritical,
+	runCritical,
+} from "./helpers/boot-guard.ts";
 import {
 	armBootSignalHandler,
 	installBootSignalGuards,
@@ -246,7 +250,10 @@ import {
 	getSshStatus,
 	reconcileSshPersistence,
 } from "./modules/system/ssh.ts";
-import { noteStreamReconciliationCompleted } from "./modules/system/stream-reconciliation-latch.ts";
+import {
+	noteStreamReconciliationCompleted,
+	releaseStreamReconcileHold,
+} from "./modules/system/stream-reconciliation-latch.ts";
 import { getTailscaleStatus } from "./modules/system/tailscale.ts";
 import { reconcileAptChannel } from "./modules/system/update-apt-channel.ts";
 import { runUpdateBootstrap } from "./modules/system/update-bootstrap.ts";
@@ -468,6 +475,143 @@ wireSetProfile();
 // the device reports its EFFECTIVE SRT profile up the control channel (cloud
 // Todo 15) — the source the platform's drift detection compares against.
 wireActiveProfileReporter();
+
+async function initConfiguredWifiRoaming(): Promise<void> {
+	const config = getConfig();
+	await initWifiRoaming(config.wifi_roaming, config.two_radio_enabled === true);
+}
+
+// The modem loop's start, kept by network observation for the join further down.
+let modemLoopStart: Promise<{ error: unknown } | undefined> | undefined;
+
+// Network observation starts here and runs alongside the engine wait below.
+// The interface monitor, Wi-Fi discovery, the cellular stack and the modem
+// loop's first discovery read and publish which links exist; none of them needs
+// the engine, and the stream reconcile alone can hold the ladder for seconds.
+// What ACTS on stream state is not in here: it stays behind the stream reconcile
+// hold (stream-reconciliation-latch.ts). The steps keep the order they had in
+// line.
+async function observeNetwork(): Promise<void> {
+	await guardNonCritical("host-route-preference", initGatewayRoutes);
+	void updateGwWrapper();
+	setInterval(updateGwWrapper, UPDATE_GW_INT);
+
+	initNetworkInterfaceMonitoring();
+	await guardNonCritical("portal-reconcile", async () => {
+		const { reconcilePortalWindow } = await import(
+			"./modules/wifi/captive-portal-runtime.ts"
+		);
+		await reconcilePortalWindow();
+	});
+	initUplinkHealth();
+	await guardNonCritical("uplink-steering", initUplinkSteering);
+	await guardNonCritical("wifi-roaming", initConfiguredWifiRoaming);
+	await guardNonCritical("uplink-shaper", initUplinkShaper);
+	await tickCarrying();
+	await guardNonCritical("sharing-diag", initSharingDiag);
+
+	// Event-driven netif: monitor stream drives up/down; onResync re-polls on restart
+	const networkMonitor = createMonitorManager(() => updateNetif());
+	networkMonitor.on("monitor-event", handleNetifMonitorEvent);
+	networkMonitor.start();
+	setBondDisableGuardContext(
+		deviceAtBoot,
+		networkMonitor instanceof NmcliMonitorManager,
+	);
+
+	// Event-driven wifi: same monitor drives connection up/down + diff broadcast
+	wifiStateInit(networkMonitor, undefined, {
+		stationEvents: syncHotspotStationEvents,
+	});
+
+	// Keep bonded radios on distinct networks after a NetworkManager fallback.
+	if (!shouldUseMocks()) startWifiNetworkDiversity();
+
+	// A radio that loses its access point stops carrying on the kernel's carrier
+	// edge instead of at the next netif poll; the bond publication decides. The
+	// supplicant's state tells a lost AP from a roam, so a loss skips the hold.
+	if (!shouldUseMocks()) {
+		// A roaming move's link returns on the same conditions as a carrier mark.
+		configureRoamingMoveMark({
+			addressesHeld: (ifname) =>
+				rowAddressesBindable(ifname, getNetworkInterfaces()[ifname]),
+		});
+		startWifiCarrierWatch({
+			isWifiStation: (ifname) =>
+				isSupportedWifiIfname(ifname) &&
+				!isWifiApInterface(ifname) &&
+				(wifiInterfaceReaders.pathExists(`/sys/class/net/${ifname}/phy80211`) ||
+					wifiInterfaceReaders.pathExists(`/sys/class/net/${ifname}/wireless`)),
+			isOperational: sysfsOperational,
+			setLost: setWifiCarrierLost,
+			setDown: setWifiCarrierDown,
+			rowAddressesHeld: (ifname) =>
+				rowAddressesBindable(ifname, getNetworkInterfaces()[ifname]),
+			netdevNow: (ifname) =>
+				netdevPresence.inSysfs(ifname) === false
+					? false
+					: netdevPresence.ifindex(ifname),
+		});
+		startWifiSupplicantStateFeed(
+			{
+				state: noteWifiSupplicantState,
+				reason: noteWifiSupplicantDisconnectReason,
+				reset: forgetWifiSupplicantStates,
+			},
+			resolveSystemBusAddress(),
+		);
+	}
+
+	// Hotspot NM-confirmation: flips station↔hotspot once NM reports the switch
+	networkMonitor.on("monitor-event", handleHotspotMonitorEvent);
+
+	// MUST precede initModemUpdateLoop: the loop's first discovery + `modems`
+	// broadcast fire immediately, and every modem RPC gates on the readiness
+	// snapshot this commits — so a loop that wins the race publishes a snapshot
+	// from the default backend rather than the configured one, and refuses every
+	// modem procedure with CELLULAR_STACK_INITIALIZING until the stack lands. A
+	// dbus failure falls back to mmcli INSIDE the stack, so reaching this guard
+	// means the whole cellular subsystem is down and the device keeps its UI.
+	await guardNonCritical("cellular-stack", initCellularStack);
+	// The router-WebUI credential store. Ahead of the loop for the same reason the
+	// stack is: the first `modems` payload carries every row's lock state, and a
+	// store that has not loaded yet reports a device with a stored login as having
+	// none. It never throws — a missing or damaged file starts an empty store.
+	await guardNonCritical("modem-credentials", () => initModemCredentials());
+	// Opt-in mutation-free D-Bus-vs-mmcli comparison (the mmcli-retirement evidence
+	// collector). Also ahead of the loop so its first heartbeat window covers the
+	// same modem roster the loop is about to publish. An unconfigured device
+	// returns before the D-Bus client is imported at all.
+	await guardNonCritical("cellular-shadow", startModemShadowIfEnabled);
+	// The optimistic-row attach source (todo 18), deliberately armed BEFORE the
+	// loop: an attach observed during the rest of boot is then already in the cache
+	// when the loop's first discovery builds the first `modems` payload a client
+	// sees. Nothing is lost by starting early — the cache holds the row until
+	// something broadcasts, and the loop's own subscription takes over from there.
+	await guardNonCritical("udev-provisional", initUdevProvisionalMonitor);
+
+	// Event-driven modems share the SAME monitor (one nmcli monitor for all)
+	initCellularEvents();
+	// Not waited for, as before. Its outcome is kept, so a start that fails is
+	// not left unhandled while the engine is being asked: it ends the process at
+	// the join below, where the loop used to be started.
+	modemLoopStart = (async () => {
+		try {
+			await initModemUpdateLoop({ monitor: networkMonitor });
+			return undefined;
+		} catch (error) {
+			return { error };
+		}
+	})();
+}
+// An unguarded failure in there aborted boot when it ran in line. It still
+// does, at the join: the outcome is captured so nothing is left unhandled
+// while the engine is being asked.
+const networkObservation = observeNetwork().then(
+	() => undefined,
+	(error: unknown) => ({ error }),
+);
+
 // Built from the engine's get-capabilities IPC — the engine may be starting or
 // unreachable, so this is the likeliest awaited init to throw/hang. On failure
 // the pipeline registry stays empty (stream-start gated) but the UI is reachable.
@@ -495,6 +639,8 @@ if (!shouldUseMocks()) {
 		await reconcileStreamSession();
 		noteStreamReconciliationCompleted();
 	});
+	// Returned or thrown: what waited on the stream reconcile hold may go on.
+	releaseStreamReconcileHold();
 	await observeSafely(() => observeStartup(streamLiveness()));
 	// The first point at which the persisted config and the engine's own session
 	// are both known — so it is where a `config.inflight.json` left by a process
@@ -510,6 +656,7 @@ if (!shouldUseMocks()) {
 	void runStreamRestoration();
 } else {
 	noteStreamReconciliationCompleted(); // mock mode has no engine to adopt
+	releaseStreamReconcileHold();
 }
 
 // Resolve the runtime hardware kind (engine → device-tree → setup.hw → generic)
@@ -626,10 +773,6 @@ await guardNonCritical("hardware-identity-drift", async () => {
 });
 logger.info(bootTimer.phase("🖥️", "hardware"));
 
-await guardNonCritical("host-route-preference", initGatewayRoutes);
-void updateGwWrapper();
-setInterval(updateGwWrapper, UPDATE_GW_INT);
-
 // Self-gating: it no-ops when updates are disabled for this device or when the
 // host is a dev/mock box (a dev machine must never be handed to apt).
 await guardNonCritical("apt-channel-reconcile", async () => {
@@ -671,77 +814,20 @@ void guardNonCritical("update-bootstrap", () =>
 	}),
 );
 
-initNetworkInterfaceMonitoring();
-await guardNonCritical("portal-reconcile", async () => {
-	const { reconcilePortalWindow } = await import(
-		"./modules/wifi/captive-portal-runtime.ts"
-	);
-	await reconcilePortalWindow();
+// Join network observation. The update bootstrap above waits only for the
+// stream reconcile hold. The steps below wait for this join as well: they ran
+// after network init before, and the journal replay needs the modem roster
+// started. Whatever of the join is still outstanding here is counted in the
+// `network` phase line.
+const networkObservationFailure = await networkObservation;
+if (networkObservationFailure) throw networkObservationFailure.error;
+// The modem loop is still not waited for. A start that fails ends the process,
+// as it did when the loop was started here: nothing starts the loop a second
+// time, and a backend that ran on without it would bring up no modem until it
+// was restarted.
+void modemLoopStart?.then((failure) => {
+	if (failure) abortBoot("modem-update-loop", failure.error);
 });
-initUplinkHealth();
-await guardNonCritical("uplink-steering", initUplinkSteering);
-await guardNonCritical("wifi-roaming", async () => {
-	const config = getConfig();
-	await initWifiRoaming(config.wifi_roaming, config.two_radio_enabled === true);
-});
-await guardNonCritical("uplink-shaper", initUplinkShaper);
-await tickCarrying();
-await guardNonCritical("sharing-diag", initSharingDiag);
-
-// Event-driven netif: monitor stream drives up/down; onResync re-polls on restart
-const networkMonitor = createMonitorManager(() => updateNetif());
-networkMonitor.on("monitor-event", handleNetifMonitorEvent);
-networkMonitor.start();
-setBondDisableGuardContext(
-	deviceAtBoot,
-	networkMonitor instanceof NmcliMonitorManager,
-);
-
-// Event-driven wifi: same monitor drives connection up/down + diff broadcast
-wifiStateInit(networkMonitor, undefined, {
-	stationEvents: syncHotspotStationEvents,
-});
-
-// Keep bonded radios on distinct networks after a NetworkManager fallback.
-if (!shouldUseMocks()) startWifiNetworkDiversity();
-
-// A radio that loses its access point stops carrying on the kernel's carrier
-// edge instead of at the next netif poll; the bond publication decides. The
-// supplicant's state tells a lost AP from a roam, so a loss skips the hold.
-if (!shouldUseMocks()) {
-	// A roaming move's link returns on the same conditions as a carrier mark.
-	configureRoamingMoveMark({
-		addressesHeld: (ifname) =>
-			rowAddressesBindable(ifname, getNetworkInterfaces()[ifname]),
-	});
-	startWifiCarrierWatch({
-		isWifiStation: (ifname) =>
-			isSupportedWifiIfname(ifname) &&
-			!isWifiApInterface(ifname) &&
-			(wifiInterfaceReaders.pathExists(`/sys/class/net/${ifname}/phy80211`) ||
-				wifiInterfaceReaders.pathExists(`/sys/class/net/${ifname}/wireless`)),
-		isOperational: sysfsOperational,
-		setLost: setWifiCarrierLost,
-		setDown: setWifiCarrierDown,
-		rowAddressesHeld: (ifname) =>
-			rowAddressesBindable(ifname, getNetworkInterfaces()[ifname]),
-		netdevNow: (ifname) =>
-			netdevPresence.inSysfs(ifname) === false
-				? false
-				: netdevPresence.ifindex(ifname),
-	});
-	startWifiSupplicantStateFeed(
-		{
-			state: noteWifiSupplicantState,
-			reason: noteWifiSupplicantDisconnectReason,
-			reset: forgetWifiSupplicantStates,
-		},
-		resolveSystemBusAddress(),
-	);
-}
-
-// Hotspot NM-confirmation: flips station↔hotspot once NM reports the switch
-networkMonitor.on("monitor-event", handleHotspotMonitorEvent);
 
 // Apply-only restore starts after discovery publication and follows late radio,
 // capability and stream-clearance edges without a boot-time polling deadline.
@@ -762,35 +848,6 @@ void guardNonCritical("ethernet-roles", async () => {
 	await startNetworkChangeSafety();
 	await reconcileEthernetRoles();
 });
-
-// MUST precede initModemUpdateLoop: the loop's first discovery + `modems`
-// broadcast fire immediately, and every modem RPC gates on the readiness
-// snapshot this commits — so a loop that wins the race publishes a snapshot
-// from the default backend rather than the configured one, and refuses every
-// modem procedure with CELLULAR_STACK_INITIALIZING until the stack lands. A
-// dbus failure falls back to mmcli INSIDE the stack, so reaching this guard
-// means the whole cellular subsystem is down and the device keeps its UI.
-await guardNonCritical("cellular-stack", initCellularStack);
-// The router-WebUI credential store. Ahead of the loop for the same reason the
-// stack is: the first `modems` payload carries every row's lock state, and a
-// store that has not loaded yet reports a device with a stored login as having
-// none. It never throws — a missing or damaged file starts an empty store.
-await guardNonCritical("modem-credentials", () => initModemCredentials());
-// Opt-in mutation-free D-Bus-vs-mmcli comparison (the mmcli-retirement evidence
-// collector). Also ahead of the loop so its first heartbeat window covers the
-// same modem roster the loop is about to publish. An unconfigured device
-// returns before the D-Bus client is imported at all.
-await guardNonCritical("cellular-shadow", startModemShadowIfEnabled);
-// The optimistic-row attach source (todo 18), deliberately armed BEFORE the
-// loop: an attach observed during the rest of boot is then already in the cache
-// when the loop's first discovery builds the first `modems` payload a client
-// sees. Nothing is lost by starting early — the cache holds the row until
-// something broadcasts, and the loop's own subscription takes over from there.
-await guardNonCritical("udev-provisional", initUdevProvisionalMonitor);
-
-// Event-driven modems share the SAME monitor (one nmcli monitor for all)
-initCellularEvents();
-void initModemUpdateLoop({ monitor: networkMonitor });
 
 // Replay the durable modem-mutation journal and LOWER the admission barrier.
 // It runs after the modem roster has been started because a rollback that needs
