@@ -1,0 +1,31 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`carrier decisions for each row and synthetic SIM evidence 1`] = `
+"us-mobile-att / 310280: recognized, us-mobile-att, ereseller, ipv4, home, any transport
+us-mobile-att / 310410: recognized, us-mobile-att, ereseller, ipv4, home, any transport
+us-mobile-tmo / 310240: recognized, us-mobile-tmo, fast.t-mobile.com, ipv4v6, home, any transport
+us-mobile-tmo / 310260: recognized, us-mobile-tmo, fast.t-mobile.com, ipv4v6, home, any transport
+us-mobile-att-spn / 310280: recognized, us-mobile-att-spn, ereseller, ipv4, home, any transport
+us-mobile-att-spn / 310410: recognized, us-mobile-att-spn, ereseller, ipv4, home, any transport
+us-mobile-att-darkstar / 310280: recognized, att, broadband, ipv4, home | APN lookup: not-qualified, us-mobile-att-darkstar, ereseller, ipv4, home, any transport, APN only
+us-mobile-att-darkstar / 310410: recognized, att, broadband, ipv4, home | APN lookup: not-qualified, us-mobile-att-darkstar, ereseller, ipv4, home, any transport, APN only
+verizon / 310590: not-qualified, verizon, vzwinternet, ipv4, home, any transport
+verizon / 310890: not-qualified, verizon, vzwinternet, ipv4, home, any transport
+verizon / 311270: not-qualified, verizon, vzwinternet, ipv4, home, any transport
+verizon / 311480: not-qualified, verizon, vzwinternet, ipv4, home, any transport
+verizon / 312770: not-qualified, verizon, vzwinternet, ipv4, home, any transport
+t-mobile / 310240: recognized, t-mobile, fast.t-mobile.com, ipv4v6, home
+t-mobile / 310260: recognized, t-mobile, fast.t-mobile.com, ipv4v6, home
+att / 310280: recognized, att, broadband, ipv4, home
+att / 310410: recognized, att, broadband, ipv4, home
+GID prefix and SPN overlap: recognized, us-mobile-att, ereseller, ipv4, home, any transport
+normalized SPN: recognized, us-mobile-att-spn, ereseller, ipv4, home, any transport
+nonmatching SPN: recognized, att, broadband, ipv4, home
+GID on a different carrier: recognized, t-mobile, fast.t-mobile.com, ipv4v6, home
+home wins while roaming: recognized, att, broadband, ipv4v6, home
+unknown home wins while roaming: unknown
+missing home while roaming: unknown
+missing home on home network: recognized, t-mobile, fast.t-mobile.com, ipv4v6, serving-fallback
+IPv6 attach evidence: recognized, att, broadband, ipv4v6, home
+no SIM evidence: unknown"
+`;
