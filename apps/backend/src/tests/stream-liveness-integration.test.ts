@@ -3,10 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LIFECYCLE_STATES, type LifecycleState } from "@ceraui/rpc/schemas";
-import {
-	clearOtaStreamingMarker,
-	initialOtaStreamLiveness,
-} from "../modules/streaming/ota-streaming-marker.ts";
+import { initialOtaStreamLiveness } from "../modules/streaming/ota-streaming-marker.ts";
 import { updateStreamLifecycleState } from "../modules/streaming/stream-lifecycle-status.ts";
 import { bindStreamLiveness } from "../modules/streaming/stream-liveness.ts";
 import { createSessionOwnership } from "../modules/streaming/stream-session-ownership.ts";
@@ -145,10 +142,6 @@ test("fresh silent boot grants idle after first reconciliation without a sentine
 		expect(starting).toMatchObject({ result: "started" });
 		expect(harness.calls()).not.toContain("stop");
 	} finally {
-		try {
-			await harness.dispose();
-		} finally {
-			clearOtaStreamingMarker();
-		}
+		await harness.dispose();
 	}
 });

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import {
 	type GatewayElectionDeps,
+	NO_INTERNET_NOTIFICATION,
 	updateGw,
 } from "../modules/network/gateways.ts";
 import { netdevPresence } from "../modules/network/netdev-lifetime.ts";
@@ -22,6 +23,7 @@ import {
 	type SteeringStateBuilderDeps,
 } from "../modules/network/uplink-steering/state-builder.ts";
 import { deriveVerdict } from "../modules/system/apt-reachability.ts";
+import { notificationRemove } from "../modules/ui/notifications.ts";
 import { mockWifiNameEvidence } from "./helpers/wifi-name-evidence.ts";
 
 type Link = Parameters<typeof mockWifiNameEvidence>[0][string];
@@ -103,7 +105,10 @@ beforeEach(() => {
 	setUplinkHealthEngineForTest(new UplinkHealthEngine());
 });
 
-afterEach(() => setUplinkHealthEngineForTest(null));
+afterEach(() => {
+	setUplinkHealthEngineForTest(null);
+	notificationRemove(NO_INTERNET_NOTIFICATION);
+});
 
 // ─── Steering: the route-planning await (state-builder) ─────────────────────
 

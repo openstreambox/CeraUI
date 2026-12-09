@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { getConfig } from "../../modules/config.ts";
 import { setup } from "../../modules/setup.ts";
 import * as runtime from "../../modules/streaming/engine-runtime-state.ts";
+import { clearOtaStreamingMarker } from "../../modules/streaming/ota-streaming-marker.ts";
 import { setPreviewEncodeReplayTransport } from "../../modules/streaming/preview-encode-replay.ts";
 import { acceptStartAudio } from "../../modules/streaming/start-audio.ts";
 import {
@@ -142,7 +143,11 @@ export function idleProductionHarness(
 			setPreviewEncodeReplayTransport(null);
 			setStartStreamDepsForTest(null);
 			engine.dispose();
-			await Promise.all(children.map((child) => child.exited));
+			try {
+				await Promise.all(children.map((child) => child.exited));
+			} finally {
+				clearOtaStreamingMarker();
+			}
 		},
 	};
 }
