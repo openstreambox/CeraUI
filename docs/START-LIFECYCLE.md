@@ -159,25 +159,35 @@ Refusal or observer failure unwinds the pending generation; refusal payloads
 A dead-bearer reconnect holds the lifecycle interlock while it takes one modem's
 link down (`tryAcquireLinkTeardown`), until NetworkManager shows the device has
 let go of the connection and at most `LINK_TEARDOWN_MAX_HOLD_MS` (6 s); the hold
-releases itself at that bound. A Start of any origin that arrives then waits for
-the hold (`linkTeardownSettled`) instead of failing with
-`modem_transition_active`, because no start origin retries that refusal and
-restoration would lose the stream it exists to bring back. No new teardown begins
-while a Start waits (`beginLinkTeardownWait`), so the wait is at most one hold.
-It is budgeted at `START_LINK_TEARDOWN_WAIT_MS` (8 s) on the monotonic clock, so
-an NTP step at boot cannot end it early; with the launch's
-60 s retry budget stays inside the 75 s `streaming.start` RPC deadline. During the
-wait the Start request is simply still pending, as for any slow start. If the
-budget ran out with the interlock still held (not reachable while the hold
-releases itself), admission refuses the Start as today: class
-`modem_transition_active`, whose copy now says a modem is switching USB mode or
-reconnecting and asks the operator to wait for it and start again. The wait comes after the reconciliation awaits and before the
-duplicate-start check; it is asked again after each wake, and the last ask, the
-end of the wait and the admission run with no await between them, so a new
-teardown cannot slip in. Operator Stop intent is read after the wait, so a Stop
-during it cancels the Start. A teardown that has not settled by the bound keeps
-its link out of the bond instead (`network/link-teardown-pending.ts`) until a
-status poll reads the device settled.
+releases itself at that bound. A Start of any origin waits for that hold.
+Restoration also waits for active per-device mutations, including a modem's
+first activation after registration. Both holds share one monotonic budget,
+`START_MODEM_ADMISSION_WAIT_MS` (8 s). A journaled mutation keeps its lease
+through publication of the resulting journal state. Restoration can wait past
+an in-progress row backed by that lease. Rows without a matching live owner
+still follow the journal's admission rules.
+
+The wait comes after reconciliation and before the duplicate-start check.
+No new teardown begins while a Start waits (`beginLinkTeardownWait`). The
+Start rechecks for holds after each wake, and the last check, end of the wait
+and admission run without an await between them. Start intent and the modem
+recovery guards are checked again after the wait. An operator Stop or a raised
+replay barrier wakes the waiter immediately, and exiting the wait removes its
+listeners. A teardown that has not settled by its own bound keeps its link out
+of the bond (`network/link-teardown-pending.ts`) until a status poll reads the
+device settled.
+
+A restoration Start has a 75 s server-side deadline from entry to the session
+orchestrator. Admission, backoff and launch attempts share the time before the
+cutoff, which reserves the 12 s cleanup deadline and a 500 ms scheduling margin.
+The launch deadline can move for a pending pre-engine gate only within that
+cutoff. Cancellation and timeout keep the existing generation cleanup and
+liveness rules.
+
+A deadline during D8 returns the Start result and discards pre-launch adapter
+holders. The lifecycle lease stays with the pending update work until that work
+settles. In particular, a successor Start cannot launch between the timeout
+response and completion of RAUC restart submission.
 
 Restoration intent and physical OTA liveness are separate. Every Stop caller
 reports intent before joining/parking shared work. Operator intent requests
