@@ -184,6 +184,11 @@ The launch deadline can move for a pending pre-engine gate only within that
 cutoff. Cancellation and timeout keep the existing generation cleanup and
 liveness rules.
 
+A deadline during D8 returns the Start result and discards pre-launch adapter
+holders. The lifecycle lease stays with the pending update work until that work
+settles. In particular, a successor Start cannot launch between the timeout
+response and completion of RAUC restart submission.
+
 Restoration intent and physical OTA liveness are separate. Every Stop caller
 reports intent before joining/parking shared work. Operator intent requests
 marker removal and immediately revokes pending commitment and delayed arming

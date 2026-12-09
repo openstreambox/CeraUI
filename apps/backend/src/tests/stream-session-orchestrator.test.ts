@@ -507,7 +507,7 @@ describe("stream session orchestrator", () => {
 		}
 	});
 
-	test("restoration releases admission when an update guard misses the launch cutoff", async () => {
+	test("restoration answers at the launch cutoff and releases admission when the update guard settles", async () => {
 		let now = 0;
 		let expire = () => {};
 		const guardEntered = deferred();
@@ -545,6 +545,7 @@ describe("stream session orchestrator", () => {
 				result: "failed",
 				failure: { class: "start_timeout", code: "start_admission_deadline" },
 			});
+			expect(orchestrator.snapshot().state).toBe("starting");
 			guard.resolve({ allowed: true });
 			await settleMicrotasks();
 			expect(launches).toBe(0);

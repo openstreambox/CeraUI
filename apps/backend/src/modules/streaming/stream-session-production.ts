@@ -5,6 +5,7 @@ import { ensureEncoderShutdownProtection } from "../system/shutdown-protection.t
 import { admitAndPrepareStreamStart } from "../system/update-orchestrator/runtime.ts";
 import { notificationBroadcast } from "../ui/notifications.ts";
 import { notifyWifiAdapterModeEdge } from "../wifi/wifi-adapter-mode-events.ts";
+import { closeAdapterLeases } from "./adapter-leases.ts";
 import { noteStreamStopped } from "./armed-stream-marker.ts";
 import { asrcProbeRemainingMs } from "./audio.ts";
 import {
@@ -221,6 +222,9 @@ export const streamSessionProductionDeps: StreamSessionOrchestratorDeps = {
 	senderAdmissionSafe: () =>
 		shouldUseMocks() || unownedSenderCensus() === "absent",
 	admitUpdate: admitAndPrepareStreamStart,
+	onUpdateAdmissionTimeout: () => {
+		void closeAdapterLeases();
+	},
 	markStreamingForOta: setOtaStreamingMarker,
 	unmarkStreamingForOta: clearOtaStreamingMarker,
 	confirmStreamingForOta: adoptOtaStreamingMarker,

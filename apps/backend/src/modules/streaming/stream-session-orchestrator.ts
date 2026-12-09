@@ -336,6 +336,8 @@ export type StreamSessionOrchestratorDeps = {
 	 * on this type.
 	 */
 	readonly admitUpdate?: () => Promise<StreamStartUpdateAdmission>;
+	/** Discard preparation for a timed-out Start that still owns admission. */
+	readonly onUpdateAdmissionTimeout?: () => void;
 	/**
 	 * Sets/clears `/run/ceralive/streaming` — the same sentinel the image-side
 	 * `ceralive-rauc-activate.sh` (Todo 28) checks before staging an OTA
@@ -775,7 +777,19 @@ export function createStreamSessionOrchestrator(
 		// lease-busy answer) and before the attempt goes in-flight below, because
 		// a modem re-enumeration admitted alongside it would tear a bond link out
 		// from under a launch that has already spawned the sender.
-		const admitLifecycle = deps.admitLifecycle;
+		const admission = deps.admitLifecycle?.();
+		if (admission?.admitted === false) {
+			// The dedicated modem class tells the operator to wait for the transition.
+			const failureClass =
+				admission.refusal === MODEM_TRANSITION_ACTIVE
+					? "modem_transition_active"
+					: "start_invalid";
+			return refuseStart(attemptId, failureClass, admission.refusal);
+		}
+		const earlyResponse =
+			launchDeadlineAt === undefined
+				? undefined
+				: Promise.withResolvers<StartResult>();
 		const launch = async () =>
 			refuseUnownedSender(attemptId) ??
 			(await admittedStart(
@@ -783,29 +797,15 @@ export function createStreamSessionOrchestrator(
 				request,
 				currentIntent,
 				launchDeadlineAt,
+				earlyResponse?.resolve,
 			));
-		if (admitLifecycle === undefined) return await launch();
-
-		const admission = admitLifecycle();
-		if (!admission.admitted) {
-			// `start_invalid` renders as "check your settings", which is wrong
-			// advice for a modem that is re-enumerating — nothing is misconfigured.
-			const failureClass =
-				admission.refusal === MODEM_TRANSITION_ACTIVE
-					? "modem_transition_active"
-					: "start_invalid";
-			return {
-				result: "failed",
-				attemptId,
-				failure: typedStartFailure(
-					attemptId,
-					"params",
-					failureClass,
-					admission.refusal,
-				),
-			};
-		}
-		return await releasingLease(admission.lease, launch);
+		const completion =
+			admission === undefined
+				? launch()
+				: releasingLease(admission.lease, launch);
+		return await (earlyResponse === undefined
+			? completion
+			: Promise.race([completion, earlyResponse.promise]));
 	};
 
 	/**
@@ -840,6 +840,7 @@ export function createStreamSessionOrchestrator(
 		request: StreamStartRequest,
 		currentIntent: () => boolean,
 		launchDeadlineAt: number | undefined,
+		answerBeforeSettlement: ((result: StartResult) => void) | undefined,
 	): Promise<StartResult> => {
 		const owner = ownership.begin();
 		// Only an admitted Start replaces the lost session; a refused or busy one
@@ -856,18 +857,28 @@ export function createStreamSessionOrchestrator(
 		// D8 may yield even on an idle device. Stop must own this generation
 		// before that await, and a cancelled admission must never mark or launch.
 		try {
+			const pendingUpdate = deps.admitUpdate?.();
 			const updateAdmission =
-				deps.admitUpdate === undefined
+				pendingUpdate === undefined
 					? undefined
-					: await beforeStartDeadline(deps.admitUpdate(), launchDeadlineAt);
-			if (attempt.cancelled || active !== attempt || !ownership.owns(owner))
-				return cancelledStart(attempt);
-			if (updateAdmission === START_DEADLINE_ELAPSED)
-				return refuseStart(
-					attemptId,
-					"start_timeout",
-					"start_admission_deadline",
-				);
+					: await beforeStartDeadline(pendingUpdate, launchDeadlineAt);
+			const cancelled =
+				attempt.cancelled || active !== attempt || !ownership.owns(owner);
+			if (updateAdmission === START_DEADLINE_ELAPSED) {
+				const result: StartResult = cancelled
+					? cancelledStart(attempt)
+					: refuseStart(attemptId, "start_timeout", "start_admission_deadline");
+				answerBeforeSettlement?.(result);
+				// D8 may already be terminating or restarting RAUC. The deadline
+				// ends the caller's wait. Only D8 settlement releases the lease.
+				try {
+					if (!cancelled) deps.onUpdateAdmissionTimeout?.();
+				} finally {
+					await pendingUpdate?.catch(() => undefined);
+				}
+				return result;
+			}
+			if (cancelled) return cancelledStart(attempt);
 			if (updateAdmission !== undefined && !updateAdmission.allowed) {
 				return {
 					result: "failed",
