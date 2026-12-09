@@ -21,6 +21,10 @@ att / 310410: recognized, att, broadband, ipv4, home
 GID prefix and SPN overlap: recognized, us-mobile-att, ereseller, ipv4, home, any transport
 normalized SPN: recognized, us-mobile-att-spn, ereseller, ipv4, home, any transport
 nonmatching SPN: recognized, att, broadband, ipv4, home
+SPN near US Mobile: recognized, att, broadband, ipv4, home
+SPN near Dark Star: recognized, att, broadband, ipv4, home
+GID near AT&T reseller: recognized, att, broadband, ipv4, home
+GID near T-Mobile reseller: recognized, t-mobile, fast.t-mobile.com, ipv4v6, home
 GID on a different carrier: recognized, t-mobile, fast.t-mobile.com, ipv4v6, home
 home wins while roaming: recognized, att, broadband, ipv4v6, home
 unknown home wins while roaming: unknown

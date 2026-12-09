@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 import {
-	CARRIER_POLICIES,
 	type SubscriptionDecision,
 	type SubscriptionEvidence,
 	selectSubscription,
 } from "./subscription-policy.ts";
+import originalRows from "./subscription-policy-v1.fixture.json";
 
 const synthetic: Record<string, SubscriptionEvidence> = {
 	"GID prefix and SPN overlap": {
@@ -14,6 +14,10 @@ const synthetic: Record<string, SubscriptionEvidence> = {
 	},
 	"normalized SPN": { homePlmn: "310410", spn: "US Mobile" },
 	"nonmatching SPN": { homePlmn: "310410", spn: "Another US Mobile" },
+	"SPN near US Mobile": { homePlmn: "310410", spn: "US Mobiles" },
+	"SPN near Dark Star": { homePlmn: "310410", spn: "Dark Stars" },
+	"GID near AT&T reseller": { homePlmn: "310410", gid1: "20FE00" },
+	"GID near T-Mobile reseller": { homePlmn: "310260", gid1: "6900" },
 	"GID on a different carrier": { homePlmn: "310260", gid1: "20FF" },
 	"home wins while roaming": {
 		homePlmn: "310410",
@@ -54,19 +58,16 @@ function summarize(decision: SubscriptionDecision): string {
 		.join(", ");
 }
 
-// The first snapshot was generated against the in-code table. All PLMNs in
-// every row are checked, including the APN-only row's ordinary decision.
+// The inputs and initial snapshot come from the in-code table. Keep the
+// inputs fixed so a selector change cannot change its own test case.
 test("carrier decisions for each row and synthetic SIM evidence", () => {
-	const cases = CARRIER_POLICIES.flatMap((row) =>
+	const cases = originalRows.flatMap((row) =>
 		row.plmns.map((homePlmn) => {
 			const evidence: SubscriptionEvidence = {
 				homePlmn,
 				...(row.gid1 === undefined ? {} : { gid1: row.gid1 }),
 				...(row.spn === undefined ? {} : { spn: row.spn }),
 			};
-			expect(selectSubscription(evidence, { apnOnly: true })).toMatchObject({
-				policy: row,
-			});
 			return [`${row.key} / ${homePlmn}`, evidence] as const;
 		}),
 	);

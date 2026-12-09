@@ -1,5 +1,4 @@
 import { z } from "zod";
-import builtInData from "./carrier-policies.fallback.json";
 import type { CarrierRow } from "./subscription-policy.ts";
 
 const SCHEMA = 1;
@@ -42,8 +41,6 @@ const carrierData = z.strictObject({
 });
 const newerSchema = z.looseObject({ schema: z.int().gt(SCHEMA) });
 
-const builtInRows = carrierData.parse(builtInData).rows;
-
 // Bun embeds a literal require in the executable. Keeping the read inside the
 // guarded load also lets source runs recover from missing or malformed JSON.
 function readPackagedData(): unknown {
@@ -52,6 +49,8 @@ function readPackagedData(): unknown {
 
 export function loadCarrierPolicies(
 	read: () => unknown = readPackagedData,
+	readFallback: () => unknown = () =>
+		require("./carrier-policies.fallback.json"),
 ): readonly CarrierRow[] {
 	let reason = "is invalid";
 	try {
@@ -68,7 +67,9 @@ export function loadCarrierPolicies(
 			reason = "is missing";
 		}
 	}
+	// Validate the recovery copy only when the primary cannot be used.
+	const rows = carrierData.parse(readFallback()).rows;
 	// This module loads during startup, before the device logger is configured.
 	console.warn(`Carrier policy data ${reason}. Using built-in policies.`);
-	return builtInRows;
+	return rows;
 }
