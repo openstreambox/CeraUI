@@ -36,19 +36,13 @@ const carrierData = z.strictObject({
 	rows: z
 		.array(carrierRow)
 		.min(1)
-		.refine((rows) => new Set(rows.map((row) => row.key)).size === rows.length),
+		.refine((rows) => new Set(rows.map((row) => row.key)).size === rows.length)
+		// JSON omits absent optional fields. It cannot provide explicit undefined.
+		.transform((rows) => rows as readonly CarrierRow[]),
 });
 const newerSchema = z.looseObject({ schema: z.int().gt(SCHEMA) });
 
-function isCarrierData(
-	data: unknown,
-): data is { readonly rows: readonly CarrierRow[] } {
-	return carrierData.safeParse(data).success;
-}
-
-if (!isCarrierData(builtInData))
-	throw new Error("Invalid built-in carrier policy data");
-const builtInRows: readonly CarrierRow[] = builtInData.rows;
+const builtInRows = carrierData.parse(builtInData).rows;
 
 // Bun embeds a literal require in the executable. Keeping the read inside the
 // guarded load also lets source runs recover from missing or malformed JSON.
@@ -58,12 +52,12 @@ function readPackagedData(): unknown {
 
 export function loadCarrierPolicies(
 	read: () => unknown = readPackagedData,
-	warn: (message: string) => void = console.warn,
 ): readonly CarrierRow[] {
 	let reason = "is invalid";
 	try {
 		const data = read();
-		if (isCarrierData(data)) return data.rows;
+		const checked = carrierData.safeParse(data);
+		if (checked.success) return checked.data.rows;
 		if (newerSchema.safeParse(data).success) reason = "uses a newer schema";
 	} catch (error) {
 		if (
@@ -74,6 +68,7 @@ export function loadCarrierPolicies(
 			reason = "is missing";
 		}
 	}
-	warn(`Carrier policy data ${reason}. Using built-in policies.`);
+	// This module loads during startup, before the device logger is configured.
+	console.warn(`Carrier policy data ${reason}. Using built-in policies.`);
 	return builtInRows;
 }
