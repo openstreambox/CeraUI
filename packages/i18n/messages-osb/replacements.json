@@ -467,6 +467,48 @@
 			"text": "您已连接到设备的网络或热点"
 		}
 	},
+	"settings.deviceHealth.cores.headlineEncoding": {
+		"en": {
+			"upstream": "Encoding",
+			"text": "Encoder busy"
+		},
+		"ar": {
+			"upstream": "يُرمِّز",
+			"text": "المُرمِّز مشغول"
+		},
+		"de": {
+			"upstream": "Encodiert",
+			"text": "Encoder belegt"
+		},
+		"es": {
+			"upstream": "Codificando",
+			"text": "Codificador ocupado"
+		},
+		"fr": {
+			"upstream": "Encodage",
+			"text": "Encodeur occupé"
+		},
+		"hi": {
+			"upstream": "एन्कोडिंग",
+			"text": "एन्कोडर व्यस्त"
+		},
+		"ja": {
+			"upstream": "エンコード中",
+			"text": "エンコーダー稼働中"
+		},
+		"ko": {
+			"upstream": "인코딩 중",
+			"text": "인코더 사용 중"
+		},
+		"pt-BR": {
+			"upstream": "Codificando",
+			"text": "Codificador ocupado"
+		},
+		"zh": {
+			"upstream": "编码中",
+			"text": "编码器忙碌"
+		}
+	},
 	"settings.networkIngest.explanation": {
 		"hi": {
 			"upstream": "भेजने वाले फ़ोन या एन्कोडर को उस नेटवर्क से जोड़ें जिसका प्रकाशन पता CeraUI में दिखता है। ईथरनेट को प्राथमिकता मिलती है (भेजने के लिए उसी नेटवर्क पर WiFi इस्तेमाल कर सकते हैं)। ईथरनेट का पता न होने पर डिवाइस का ऐसा हॉटस्पॉट इस्तेमाल किया जा सकता है जो नेटवर्क इनजेस्ट का समर्थन करता हो। अगर डिवाइस सिर्फ़ WiFi क्लाइंट के तौर पर जुड़ा है, तो प्रकाशन पता नहीं दिखेगा।",

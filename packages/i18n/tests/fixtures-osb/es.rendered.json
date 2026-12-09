@@ -4,5 +4,6 @@
 	"live.networkIngest.instructions": "Apunta tu app de streaming o codificador a esta dirección y comienza a publicar.",
 	"live.networkIngest.subtitle": "Conecta el equipo emisor a la red de la dirección de publicación que muestra CeraUI.",
 	"network.view.totalBandwidth": "Todo el tráfico",
+	"settings.deviceHealth.cores.headlineEncoding": "Codificador ocupado",
 	"settings.pairing.scanToPair": "O escanea este código QR para vincular al instante."
 }
