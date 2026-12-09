@@ -282,7 +282,19 @@ function restartCandidate(
 	};
 }
 
-/** Refresh independently of the modem update lock and publish only evidence changes. */
+/** Use cached evidence only when the requested row still describes its port and modem. */
+export function getModemRestartConfirmation(
+	id: number,
+	stableKey: string | undefined,
+	name: string,
+): RestartConfirmation | undefined {
+	const evidence = restartConfirmations.get(id);
+	if (!evidence || evidence.stableKey !== stableKey || evidence.name !== name)
+		return undefined;
+	return { token: evidence.token, name: evidence.name };
+}
+
+/** Refresh independently of the modem update lock and publish against committed rows. */
 export function refreshModemRestartConfirmations(onChange: () => void): void {
 	if (shouldUseMocks() || restartConfirmationRead) return;
 	const targets = collectRadioSources().flatMap(
@@ -837,19 +849,14 @@ export function buildProjectedModemsMessage(
 	for (const source of sources) {
 		const target = restartCandidate(source);
 		if (!target) continue;
-		const evidence = restartConfirmations.get(target.id);
-		const token = mock
-			? mockRestartConfirmation(target.id, target.stableKey)
-			: evidence?.stableKey === target.stableKey &&
-					evidence.name === source.name
-				? evidence.token
-				: undefined;
+		const confirmation = mock
+			? {
+					token: mockRestartConfirmation(target.id, target.stableKey),
+					name: source.name,
+				}
+			: getModemRestartConfirmation(target.id, target.stableKey, source.name);
 		const row = result.message[target.id];
-		if (token && row)
-			row.restart_confirmation = {
-				token,
-				name: source.name,
-			};
+		if (confirmation && row) row.restart_confirmation = confirmation;
 	}
 	retainedSyntheticIds = result.syntheticIds;
 	return result.message;

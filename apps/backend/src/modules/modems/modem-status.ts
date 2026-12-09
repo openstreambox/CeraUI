@@ -25,7 +25,10 @@ import { broadcastMsg } from "../ui/websocket-server.ts";
 
 import { resolveGsmAutoconfigSupport } from "./gsm-autoconfig.ts";
 import type { ModemId } from "./mmcli.ts";
-import { buildProjectedModemsMessage } from "./modem-wire-producer.ts";
+import {
+	buildProjectedModemsMessage,
+	getModemRestartConfirmation,
+} from "./modem-wire-producer.ts";
 import {
 	type AvailableNetwork,
 	getAvailableNetworksForModem,
@@ -55,6 +58,7 @@ type ModemsResponseModemStatus = {
 export type ModemsResponseModemBase = {
 	radio_health?: RadioHealth | undefined;
 	restart_confirmation?: WireModem["restart_confirmation"];
+	stable_key?: NonNullable<WireModem["stable_key"]>;
 	status?: ModemsResponseModemStatus;
 };
 
@@ -261,7 +265,7 @@ export function broadcastModems(
 	// a modem's record when its committed registration changed, and every row's
 	// record when a commit changed the roster, since each names the others.
 	for (const [id, row] of Object.entries(modems)) {
-		// Only this roster publisher can clear restart evidence on a partial row.
+		// A roster update explicitly clears missing restart evidence on a partial row.
 		// Radio samples and scan reports omit controls and leave them alone.
 		if (
 			fullState !== undefined &&
@@ -300,6 +304,33 @@ export function broadcastModems(
 	} catch (error) {
 		logger.warn("roaming advisory evaluation failed", { error });
 	}
+}
+
+/** Publish restart evidence without replacing or rereading the committed roster. */
+export function broadcastModemRestartConfirmations(): void {
+	const modems: Record<
+		string,
+		Pick<ModemsResponseModemBase, "restart_confirmation">
+	> = {};
+	let changed = false;
+	for (const [id, row] of Object.entries(committedModemsWireMessage)) {
+		const confirmation =
+			"name" in row
+				? getModemRestartConfirmation(Number(id), row.stable_key, row.name)
+				: undefined;
+		if (
+			row.restart_confirmation?.token !== confirmation?.token ||
+			row.restart_confirmation?.name !== confirmation?.name
+		) {
+			committedModemsWireMessage[id] = {
+				...row,
+				restart_confirmation: confirmation ?? null,
+			};
+			changed = true;
+		}
+		modems[id] = { restart_confirmation: confirmation ?? null };
+	}
+	if (changed) broadcastMsg("status", { modems });
 }
 
 /**

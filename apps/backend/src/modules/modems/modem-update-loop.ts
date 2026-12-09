@@ -87,7 +87,10 @@ import {
 	refreshModemStatus,
 	registerModemSafe,
 } from "./modem-registration.ts";
-import { broadcastModems } from "./modem-status.ts";
+import {
+	broadcastModemRestartConfirmations,
+	broadcastModems,
+} from "./modem-status.ts";
 import {
 	installLostModemRows,
 	noteAuthoritativeModemCycle,
@@ -145,7 +148,7 @@ function publishModemsSnapshot(): void {
 		}
 	}
 	setModemsState(snapshot);
-	refreshModemRestartConfirmations(() => broadcastModems({}));
+	refreshModemRestartConfirmations(broadcastModemRestartConfirmations);
 }
 
 /**

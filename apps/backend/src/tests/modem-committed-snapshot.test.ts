@@ -1,16 +1,23 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { call } from "@orpc/server";
 import {
 	initCellularStack,
 	resetCellularStack,
 } from "../modules/cellular/cellular-stack.ts";
+import * as restartDevice from "../modules/modems/modem-restart-device.ts";
 import {
 	broadcastModems,
 	broadcastRadioHealth,
 	getCommittedModemsWireMessage as getCommittedState,
 } from "../modules/modems/modem-status.ts";
 import {
+	discoverModems,
+	setModemPresenceDepsForTest,
+} from "../modules/modems/modem-update-loop.ts";
+import { setModemUsbModeReaderForTest } from "../modules/modems/modem-usb-mode-source.ts";
+import {
 	refreshModemIdPaths,
+	resetModemWireProducer,
 	setModemIdPathReader,
 } from "../modules/modems/modem-wire-producer.ts";
 import {
@@ -117,6 +124,78 @@ describe("committed modem snapshot", () => {
 			"1"
 		];
 		expect(row?.restart_confirmation).toBeNull();
+	});
+
+	test("restart evidence only updates confirmation on the committed roster during reconciliation", async () => {
+		const evidence =
+			Promise.withResolvers<Map<number, restartDevice.RestartConfirmation>>();
+		const survivorRead = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		const published = Promise.withResolvers<Record<string, unknown>>();
+		const confirmation = { token: "verified-unit", name: "RM520N-GL" };
+		const adapter = restartDevice.modemRestartDevice();
+		const read = spyOn(restartDevice, "modemRestartDevice").mockReturnValue({
+			...adapter,
+			readConfirmations: () => evidence.promise,
+		});
+		let removing = false;
+		let reconcile = Promise.resolve();
+		const client = {
+			data: { isAuthenticated: true, lastActive: Date.now() },
+			send: (frame: string) => {
+				const rows = JSON.parse(frame).status?.modems;
+				if (rows?.["1"]?.restart_confirmation?.token === confirmation.token) {
+					published.resolve(rows);
+				}
+			},
+		} as unknown as AppWebSocket;
+		try {
+			setModem(1, {
+				...modem(confirmation.name),
+				model: confirmation.name,
+				firmware: "RM520NGLAAR03A03M4G",
+			});
+			setModem(2, modem("departing"));
+			setModemIdPathReader(
+				async () => new Map([["wwan-RM520N-GL", "platform-usb3-usb-0:1"]]),
+			);
+			setModemUsbModeReaderForTest(async () => new Map());
+			setModemPresenceDepsForTest({
+				listModems: async () => (removing ? [1] : [1, 2]),
+				refreshStatus: async () => {
+					if (!removing) return;
+					survivorRead.resolve();
+					await resume.promise;
+				},
+			});
+			await discoverModems();
+			broadcastModems();
+			expect(read).toHaveBeenCalledTimes(1);
+			addClient(client);
+			removing = true;
+			reconcile = discoverModems();
+			await survivorRead.promise;
+			expect(getModemState(2)).toBeUndefined();
+
+			evidence.resolve(new Map([[1, confirmation]]));
+			const rows = await published.promise;
+			expect(Object.keys(rows)).toEqual(["1", "2"]);
+			expect(rows["1"]).toEqual({ restart_confirmation: confirmation });
+			expect(rows["2"]).toEqual({ restart_confirmation: null });
+			const committed = await call(getAllModemsProcedure, undefined, {
+				context: context(),
+			});
+			expect(Object.keys(committed)).toEqual(["1", "2"]);
+			expect(committed["1"]?.restart_confirmation).toEqual(confirmation);
+		} finally {
+			removeClient(client);
+			evidence.resolve(new Map());
+			resume.resolve();
+			await reconcile;
+			read.mockRestore();
+			setModemPresenceDepsForTest(null);
+			resetModemWireProducer();
+		}
 	});
 
 	test("radio enrichment publishes the committed roster, never a staged change", async () => {

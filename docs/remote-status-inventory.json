@@ -6233,6 +6233,11 @@
 					"decision": "not needed remotely: withhold local network identity, account or management detail"
 				},
 				{
+					"path": "modems.*.stable_key",
+					"types": ["undefined", "string"],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
 					"path": "modems.*.status.connection",
 					"types": ["string"],
 					"decision": "needed: typed modem diagnostic"
@@ -6389,6 +6394,28 @@
 				{
 					"path": "modems.*.network_scan.failure",
 					"types": ["\"failed\"", "\"timed_out\""],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				}
+			]
+		},
+		{
+			"source": "apps/backend/src/modules/modems/modem-status.ts",
+			"call": "broadcastMsg",
+			"message": "\"status\"",
+			"fields": [
+				{
+					"path": "modems.*.restart_confirmation",
+					"types": ["undefined", "null"],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "modems.*.restart_confirmation.token",
+					"types": ["string"],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "modems.*.restart_confirmation.name",
+					"types": ["string"],
 					"decision": "not needed remotely: withhold local network identity, account or management detail"
 				}
 			]
@@ -20398,7 +20425,7 @@
 		"apps/backend/src/modules/devices/usb-devices-wire.ts": "8354c4d4308f75262ad94be0876248c7d951ef8bde1fa5d3cc77d68404f8b8f7",
 		"apps/backend/src/modules/devices/usb-events.ts": "3eed84dd1003d7fe60a9aa9742dd74b75118a6daaaf1197546d25ed7bdd94995",
 		"apps/backend/src/modules/modems/modem-network-scan.ts": "b66e5ea40679d5fae6cf922d803f42f306e08bb53bc95ac6ead6d1f5229c00f7",
-		"apps/backend/src/modules/modems/modem-status.ts": "901230404d5bdf68ae077ccc1c9f7c89518c580bd0b09127f169c8db07700cac",
+		"apps/backend/src/modules/modems/modem-status.ts": "4fc11d5bece5ab0ab54fe44a587a7bd75f8598c89f7cf5ca5633d398fd6fe19e",
 		"apps/backend/src/modules/modems/modems-state.ts": "40d8a99ca7e6f24c34ecd82ddad1b3ea40e5917974a08faeeb393b5c02b1062e",
 		"apps/backend/src/modules/network/ethernet-role-outcome.ts": "e6f3bcb3746f67c700a5618c9ee5a07cbeadce140f83bafd85f1c9429e440a70",
 		"apps/backend/src/modules/network/link-discovery.ts": "9c376579be9d555fb63c7c2724ffcfdc22f618e6f8e43c05f6eb85f847f87070",
