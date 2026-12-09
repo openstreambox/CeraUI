@@ -26,6 +26,10 @@ import { AUTOSTART_RETRY_DELAY } from "../../../helpers/timing-constants.ts";
 import { broadcastConfigFields } from "../../../rpc/config-broadcast.ts";
 import { getConfig, saveConfig } from "../../config.ts";
 import { emitEvent } from "../../events/emit.ts";
+import {
+	modemLinksWait,
+	whileModemLinksWait,
+} from "../../network/modem-listing-hold.ts";
 import { isUpdating } from "../../system/software-updates.ts";
 import { notificationBroadcast } from "../../ui/notifications.ts";
 import { captureOperatorStopIntent } from "../operator-stop-intent.ts";
@@ -91,6 +95,7 @@ export async function autostartWaitsForInput(
 export async function autoStartStream(
 	linkAttempt = 1,
 	current = captureOperatorStopIntent(),
+	waitedForModemList = false,
 ): Promise<void> {
 	// Autostart records a failed result and never retries, so it is invoked only
 	// once modem-mutation replay has finished — a refusal here is not a deferral,
@@ -105,6 +110,16 @@ export async function autoStartStream(
 	/* Populate the connections list file for srtla_send
        If no interfaces are available, retry later as we won't be able to stream yet */
 	if (genSrtlaIpList().length < 1) {
+		// A modem's link that waits for the modem list is not "no link": the wait
+		// has a bound, and this check runs again when it ends, once per attempt.
+		// With no link waiting nothing is awaited, so the retry below is set
+		// before this call returns to its caller.
+		if (
+			!waitedForModemList &&
+			modemLinksWait() &&
+			(await whileModemLinksWait(() => genSrtlaIpList().length > 0))
+		)
+			return autoStartStream(linkAttempt, current, true);
 		if (linkAttempt < AUTOSTART_MAX_LINK_ATTEMPTS) {
 			setTimeout(
 				() => void autoStartStream(linkAttempt + 1, current),

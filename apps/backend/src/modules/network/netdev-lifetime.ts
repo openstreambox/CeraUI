@@ -204,6 +204,23 @@ export function netdevEvidenceContinues(
 }
 
 /**
+ * Whether the interface NAME is still the netdev that had the witness `seen`
+ * when something was remembered about it. `undefined` is a name that had no
+ * netdev on record then: it stands only while there is still none, so what
+ * was remembered between one netdev's retirement and the next one's arrival
+ * does not pass to the netdev that arrives.
+ */
+export function netdevIsStill(
+	name: string,
+	seen: NetdevWitness | undefined,
+): boolean {
+	const now = witnesses.get(name);
+	return seen === undefined
+		? now === undefined
+		: now !== undefined && netdevEvidenceContinues(seen, now);
+}
+
+/**
  * Whether a request bound to the interface NAME still reaches the netdev it was
  * issued for. Continuity must be shown, not assumed: the issuing read must share
  * a matching index or node with the recorded witness, and every check re-reads

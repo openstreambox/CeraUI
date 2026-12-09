@@ -93,7 +93,10 @@ import {
 	parseModemUnlockInfo,
 	type SimInfo,
 } from "./mmcli.ts";
-import { rememberModemIdentity } from "./mode-choice-identity.ts";
+import {
+	modemIdentityTagForId,
+	rememberModemIdentity,
+} from "./mode-choice-identity.ts";
 import { readModemIdPaths } from "./modem-id-path-source.ts";
 import { isHimiUfiRouter, modemHardwareName } from "./modem-identity.ts";
 import { sanitizeModemConfigForNetworkManager } from "./modem-nm-config.ts";
@@ -1216,6 +1219,14 @@ export function forgetModemStatusReads(id: ModemId): void {
 	failedStatusReads.delete(id);
 }
 
+/**
+ * Whether the latest status read of this modem got no answer. Its row then
+ * still says what an earlier read saw.
+ */
+export function modemStatusReadFailed(id: ModemId): boolean {
+	return failedStatusReads.has(id);
+}
+
 /** List modem ids with a bounded backoff retry for transient mmcli failures. */
 export async function mmListWithRetry(): Promise<Array<ModemId> | undefined> {
 	return pollWithBackoff(() => mmList(), {
@@ -1553,6 +1564,11 @@ export async function refreshModemStatus(id: ModemId): Promise<void> {
 		return;
 	}
 	failedStatusReads.delete(id);
+	// A modem that registered while no tag could be made (the device key did not
+	// exist yet, or could not be read) gets its tag with the first read that can
+	// give it one, instead of staying without for as long as it is listed.
+	if (modemIdentityTagForId(id) === undefined)
+		rememberModemIdentity(id, modemInfo["modem.generic.equipment-identifier"]);
 
 	const merged = mergeRefreshedModem(modem, modemInfo);
 	// `false`, not absent: a status-only frame has to carry the cleared reason.
