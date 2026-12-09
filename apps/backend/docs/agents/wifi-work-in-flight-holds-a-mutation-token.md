@@ -68,3 +68,11 @@ adapter locks, scans and reservations. It does not acquire a lock or hold a
 mutation token. Manual Wi-Fi work can proceed while an accepted scan finishes
 in NetworkManager. A scan reply is distinct from a later `LastScan` advance.
 The assist pauses for activation and stops when an infrastructure link returns.
+
+A final kernel PHY read follows the fresh NetworkManager device read. A new
+loss starts a new five-second wait, even if the brief return fell between
+reads. Editing a saved profile retires the proof from its current activation.
+The outstanding scan and the box-wide cooldown live in the private runtime
+directory across backend restarts. An idle observer listens to NetworkManager
+signals and schedules periodic observations only during an outage or to recover
+an unavailable transport.

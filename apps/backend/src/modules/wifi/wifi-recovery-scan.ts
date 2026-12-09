@@ -27,6 +27,7 @@ export interface RecoverySnapshot {
 	readonly enabled: boolean;
 	readonly intent: number;
 	readonly revision: number;
+	readonly activations: number;
 	readonly radios: readonly RecoveryRadio[];
 }
 
@@ -34,7 +35,7 @@ export interface RecoveryScanPort {
 	read(): Promise<RecoverySnapshot>;
 	eligibleProfiles(
 		snapshot: RecoverySnapshot,
-		profiles: readonly string[],
+		profiles: ReadonlyMap<string, string>,
 	): Promise<ReadonlySet<string>>;
 	phyIdle(snapshot: RecoverySnapshot, radio: RecoveryRadio): Promise<boolean>;
 	scanIdle(snapshot: RecoverySnapshot, radio: RecoveryRadio): Promise<boolean>;
@@ -61,15 +62,30 @@ interface History {
 }
 
 interface Episode extends History {
+	readonly lostAt: number;
+	readonly activations: number;
 	readonly deadline: number;
 	readonly preference: readonly string[];
 	nextSlot: number;
 	lastAttempt?: string;
 }
 
-interface PendingScan {
+export interface RecoveryScanAttempt {
 	readonly owner: string;
-	readonly radio: RecoveryRadio;
+	readonly path: string;
+	readonly incarnation: string;
+	readonly lastScan: number;
+}
+
+export interface RecoveryScanBudget {
+	readonly now: () => number;
+	read():
+		| { nextAttempt: number; pending?: RecoveryScanAttempt | undefined }
+		| undefined;
+	write(nextAttempt: number, pending?: RecoveryScanAttempt): void;
+}
+
+interface PendingScan extends RecoveryScanAttempt {
 	settled: boolean;
 }
 
@@ -88,13 +104,11 @@ function sameRoster(a: RecoverySnapshot, b: RecoverySnapshot): boolean {
 
 function canAutoconnect(
 	radio: RecoveryRadio,
-	profiles: ReadonlySet<string>,
-	history: History,
+	eligibleRadios: ReadonlySet<string>,
 ) {
 	// AvailableConnections can empty when the AP disappears. The previous
 	// activation proves compatibility for this profile on this radio lifetime.
-	const proven = history.profiles.get(radio.path);
-	return radio.autoconnect && proven !== undefined && profiles.has(proven);
+	return radio.autoconnect && eligibleRadios.has(radio.path);
 }
 
 function activating(radio: RecoveryRadio): boolean {
@@ -107,6 +121,9 @@ export class WifiRecoveryScanAssist {
 	private episode: Episode | undefined;
 	private pending: PendingScan | undefined;
 	private nextAttempt = 0;
+	private budgetLoaded = false;
+	private budgetAvailable = true;
+	private readFailed = false;
 	private observing = false;
 	private stopped = false;
 
@@ -115,7 +132,14 @@ export class WifiRecoveryScanAssist {
 		private readonly now: () => number,
 		private readonly enabled: () => boolean,
 		private readonly mutations: () => WifiMutationSnapshot,
+		private readonly budget?: RecoveryScanBudget,
 	) {}
+
+	observationDelay(): number | undefined {
+		if (this.stopped || !this.enabled()) return;
+		if (this.readFailed) return 10_000;
+		return this.episode ? 1_000 : undefined;
+	}
 
 	stop(): void {
 		this.stopped = true;
@@ -130,17 +154,44 @@ export class WifiRecoveryScanAssist {
 		}
 		this.observing = true;
 		try {
+			this.restoreBudget();
 			const generation = this.mutations().generation;
 			const snapshot = await this.port.read();
+			this.readFailed = false;
 			if (this.mutations().generation !== generation) {
 				this.end("Wi-Fi work changed");
 				return;
 			}
 			await this.update(snapshot);
 		} catch {
+			this.readFailed = true;
 			this.end("state unavailable");
 		} finally {
 			this.observing = false;
+		}
+	}
+
+	private restoreBudget(): void {
+		if (this.budgetLoaded) return;
+		this.budgetLoaded = true;
+		try {
+			const stored = this.budget?.read();
+			if (!stored) return;
+			this.nextAttempt = stored.nextAttempt;
+			if (stored.pending) this.pending = { ...stored.pending, settled: true };
+		} catch {
+			this.budgetAvailable = false;
+			logger.warn("Wi-Fi recovery scan budget unavailable");
+		}
+	}
+
+	private clearPending(): void {
+		this.pending = undefined;
+		try {
+			this.budget?.write(this.nextAttempt);
+		} catch {
+			this.budgetAvailable = false;
+			logger.warn("Wi-Fi recovery scan budget unavailable");
 		}
 	}
 
@@ -175,6 +226,10 @@ export class WifiRecoveryScanAssist {
 
 	private async update(snapshot: RecoverySnapshot): Promise<void> {
 		await this.checkPending(snapshot);
+		if (!this.budgetAvailable) {
+			this.end("scan budget unavailable");
+			return;
+		}
 		if (!this.valid(snapshot, this.history)) return;
 		const now = this.now();
 		const uplinks = snapshot.radios.filter((radio) => radio.usable);
@@ -195,27 +250,38 @@ export class WifiRecoveryScanAssist {
 			};
 			return;
 		}
-		if (this.episode) {
-			await this.scanSlot(snapshot, this.episode);
-			return;
-		}
 		const history = this.history;
 		if (!history) return;
-		const losses = snapshot.radios.filter(
+		const recentLosses = snapshot.radios.filter(
 			(radio) =>
-				history.lastUp.paths.includes(radio.path) &&
-				radio.lossAt !== undefined &&
-				radio.lossAt >= history.lastUp.at,
+				radio.lossAt !== undefined && radio.lossAt >= history.lastUp.at,
+		);
+		const lostAt = Math.max(
+			0,
+			...recentLosses.map((radio) => radio.lossAt ?? 0),
+		);
+		if (this.episode) {
+			if (
+				lostAt <= this.episode.lostAt &&
+				snapshot.activations === this.episode.activations
+			) {
+				await this.scanSlot(snapshot, this.episode);
+				return;
+			}
+			const renewedLoss = lostAt > this.episode.lostAt;
+			this.end("Wi-Fi returned between observations");
+			if (!renewedLoss) return;
+			this.history = history;
+		}
+		const losses = recentLosses.filter((radio) =>
+			history.lastUp.paths.includes(radio.path),
 		);
 		if (losses.length !== history.lastUp.paths.length) return;
 		losses.sort((a, b) => (b.lossAt ?? 0) - (a.lossAt ?? 0));
-		const lostAt = losses[0]?.lossAt ?? now;
 		const profiles = await this.eligibleProfiles(snapshot, history);
 		if (!this.valid(snapshot, history)) return;
 		if (
-			!snapshot.radios.some((radio) =>
-				canAutoconnect(radio, profiles, history),
-			) ||
+			!snapshot.radios.some((radio) => canAutoconnect(radio, profiles)) ||
 			now >= lostAt + WIFI_RECOVERY_EPISODE_LIMIT_MS
 		) {
 			this.end("no eligible outage");
@@ -223,6 +289,8 @@ export class WifiRecoveryScanAssist {
 		}
 		this.episode = {
 			...history,
+			lostAt,
+			activations: snapshot.activations,
 			deadline: lostAt + WIFI_RECOVERY_EPISODE_LIMIT_MS,
 			nextSlot: lostAt + WIFI_RECOVERY_FIRST_SCAN_MS,
 			preference: [
@@ -235,9 +303,7 @@ export class WifiRecoveryScanAssist {
 	}
 
 	private eligibleProfiles(snapshot: RecoverySnapshot, history: History) {
-		return this.port.eligibleProfiles(snapshot, [
-			...new Set(history.profiles.values()),
-		]);
+		return this.port.eligibleProfiles(snapshot, history.profiles);
 	}
 
 	private async scanSlot(
@@ -250,21 +316,20 @@ export class WifiRecoveryScanAssist {
 			return;
 		}
 		if (
-			now < Math.max(episode.nextSlot, this.nextAttempt) ||
+			now < episode.nextSlot ||
+			(this.budget?.now() ?? now) < this.nextAttempt ||
 			this.pending ||
 			snapshot.radios.some(activating)
 		)
 			return;
 		episode.nextSlot = now + WIFI_RECOVERY_SCAN_INTERVAL_MS;
 		const profiles = await this.eligibleProfiles(snapshot, episode);
-		if (
-			!snapshot.radios.some((radio) => canAutoconnect(radio, profiles, episode))
-		) {
+		if (!snapshot.radios.some((radio) => canAutoconnect(radio, profiles))) {
 			this.end("no eligible saved profile");
 			return;
 		}
 		const candidates = snapshot.radios.filter(
-			(radio) => radio.idleStation && canAutoconnect(radio, profiles, episode),
+			(radio) => radio.idleStation && canAutoconnect(radio, profiles),
 		);
 		const priority = (radio: RecoveryRadio) => {
 			if (radio.path === episode.lastAttempt) return Infinity;
@@ -274,10 +339,7 @@ export class WifiRecoveryScanAssist {
 		candidates.sort((a, b) => priority(a) - priority(b));
 		for (const radio of candidates) {
 			if (!this.valid(snapshot, episode)) return;
-			if (
-				!(await this.port.phyIdle(snapshot, radio).catch(() => false)) ||
-				!(await this.port.scanIdle(snapshot, radio).catch(() => false))
-			)
+			if (!(await this.port.phyIdle(snapshot, radio).catch(() => false)))
 				continue;
 			const fresh = await this.port.read();
 			if (!this.valid(fresh, episode)) return;
@@ -293,7 +355,14 @@ export class WifiRecoveryScanAssist {
 				fresh.revision !== snapshot.revision ||
 				!device?.idleStation ||
 				device.lastScan !== radio.lastScan ||
-				!canAutoconnect(device, profiles, episode)
+				!canAutoconnect(device, profiles)
+			)
+				continue;
+			// Check the kernel roster after the last NM read. A sibling AP can
+			// appear without changing the station's NM device or identity.
+			if (
+				!(await this.port.scanIdle(fresh, device).catch(() => false)) ||
+				!(await this.port.phyIdle(fresh, device).catch(() => false))
 			)
 				continue;
 			if (!this.valid(fresh, episode) || !this.port.current(fresh, device))
@@ -315,22 +384,35 @@ export class WifiRecoveryScanAssist {
 		radio: RecoveryRadio,
 		episode: Episode,
 	): void {
-		this.nextAttempt = this.now() + WIFI_RECOVERY_SCAN_INTERVAL_MS;
-		episode.lastAttempt = radio.path;
+		const nextAttempt =
+			(this.budget?.now() ?? this.now()) + WIFI_RECOVERY_SCAN_INTERVAL_MS;
 		const pending: PendingScan = {
 			owner: snapshot.owner,
-			radio,
+			path: radio.path,
+			incarnation: radio.incarnation,
+			lastScan: radio.lastScan,
 			settled: false,
 		};
+		try {
+			this.budget?.write(nextAttempt, pending);
+		} catch {
+			this.budgetAvailable = false;
+			logger.warn("Wi-Fi recovery scan budget unavailable");
+			this.end("scan budget unavailable");
+			return;
+		}
+		this.nextAttempt = nextAttempt;
+		episode.lastAttempt = radio.path;
 		this.pending = pending;
 		logger.info(`Wi-Fi recovery scan requested on ${radio.ifname}`);
 		void this.port
 			.request(snapshot, radio)
 			.catch(() => "unknown" as const)
 			.then((result) => {
+				if (this.stopped) return;
 				pending.settled = true;
 				if (result === "refused") {
-					this.pending = undefined;
+					this.clearPending();
 					logger.info("Wi-Fi recovery scan refused by NetworkManager");
 				} else if (result === "unknown") {
 					logger.info("Wi-Fi recovery scan reply unavailable");
@@ -342,18 +424,18 @@ export class WifiRecoveryScanAssist {
 		const pending = this.pending;
 		if (!pending?.settled) return;
 		const radio = snapshot.radios.find(
-			(device) => device.path === pending.radio.path,
+			(device) => device.path === pending.path,
 		);
 		if (
 			snapshot.owner !== pending.owner ||
-			radio?.incarnation !== pending.radio.incarnation
+			radio?.incarnation !== pending.incarnation
 		) {
-			this.pending = undefined;
+			this.clearPending();
 		} else if (
-			radio.lastScan > pending.radio.lastScan &&
+			radio.lastScan > pending.lastScan &&
 			(await this.port.observeCompletion(snapshot, radio).catch(() => false))
 		) {
-			this.pending = undefined;
+			this.clearPending();
 			logger.info(
 				`Wi-Fi recovery scan observed LastScan advance on ${radio.ifname} to ${radio.lastScan}`,
 			);

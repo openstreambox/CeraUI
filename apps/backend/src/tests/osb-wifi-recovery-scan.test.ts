@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, rmdirSync, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
 	type DbusTransport,
 	type DbusValue,
@@ -7,7 +10,9 @@ import {
 	variant,
 } from "@ceralive/modem-control/transport";
 import { WifiMutationTokens } from "../modules/wifi/wifi-mutation-tokens.ts";
+import { wifiRecoveryBudget } from "../modules/wifi/wifi-recovery-budget.ts";
 import { WifiRecoveryNm } from "../modules/wifi/wifi-recovery-nm.ts";
+import { runWifiRecoveryObserver } from "../modules/wifi/wifi-recovery-runtime.ts";
 import { WifiRecoveryScanAssist } from "../modules/wifi/wifi-recovery-scan.ts";
 
 const NM = "org.freedesktop.NetworkManager";
@@ -18,8 +23,10 @@ const OWNER = ":1.10";
 const dict = (entries: Record<string, DbusValue>): DbusValue =>
 	Object.entries(entries);
 
-function model() {
+function model(budgetFile?: string) {
 	let now = 100_000;
+	let backendStarted = 0;
+	const backendNow = () => now - backendStarted;
 	let connected = false;
 	let owner = OWNER;
 	let enabled = true;
@@ -40,6 +47,7 @@ function model() {
 		lastScan: -1,
 		scanning: false,
 		profileEnabled: true,
+		profileIfname: "",
 		saved: true,
 		reserved: false,
 		peer: "",
@@ -101,6 +109,7 @@ function model() {
 								connection: dict({
 									type: "802-11-wireless",
 									autoconnect: radio.profileEnabled,
+									"interface-name": radio.profileIfname,
 								}),
 								"802-11-wireless": dict({ mode: "infrastructure" }),
 							}),
@@ -162,32 +171,40 @@ function model() {
 			return { signature: "", body: await body() };
 		},
 	};
-	const nm = new WifiRecoveryNm({
-		open: () => bus,
-		now: () => now,
-		bootMs: () => now,
-		kernelRadio: (ifname) => {
-			const radio = radios.find((item) => item.ifname === ifname);
-			return radio && { incarnation: radio.incarnation, ifindex: radio.id };
-		},
-		reserved: (ifname) =>
-			radios.some((item) => item.ifname === ifname && item.reserved),
-		async iwDev() {
-			beforePhyRead?.();
-			return radios
-				.map(
-					(radio) =>
-						`phy#${radio.id}\n\tInterface ${radio.ifname}\n\t\tifindex ${radio.id}\n\t\ttype managed\n${radio.peer}`,
-				)
-				.join("\n");
-		},
-	});
-	const assist = new WifiRecoveryScanAssist(
-		nm,
-		() => now,
-		() => enabled,
-		() => tokens.snapshot(),
-	);
+	const createNm = (wake?: () => void) =>
+		new WifiRecoveryNm(
+			{
+				open: () => bus,
+				now: backendNow,
+				bootMs: () => now,
+				kernelRadio: (ifname) => {
+					const radio = radios.find((item) => item.ifname === ifname);
+					return radio && { incarnation: radio.incarnation, ifindex: radio.id };
+				},
+				reserved: (ifname) =>
+					radios.some((item) => item.ifname === ifname && item.reserved),
+				async iwDev() {
+					beforePhyRead?.();
+					return radios
+						.map(
+							(radio) =>
+								`phy#${radio.id}\n\tInterface ${radio.ifname}\n\t\tifindex ${radio.id}\n\t\ttype managed\n${radio.peer}`,
+						)
+						.join("\n");
+				},
+			},
+			wake,
+		);
+	let nm = createNm();
+	const createAssist = () =>
+		new WifiRecoveryScanAssist(
+			nm,
+			backendNow,
+			() => enabled,
+			() => tokens.snapshot(),
+			budgetFile ? wifiRecoveryBudget(budgetFile, () => now) : undefined,
+		);
+	let assist = createAssist();
 	const state = (radio: typeof first, next: number, reason: number) => {
 		const previous = radio.state;
 		radio.state = next;
@@ -212,6 +229,55 @@ function model() {
 		tokens,
 		tick,
 		assist,
+		startRuntime() {
+			let timer: { readonly at: number; readonly tick: () => void } | undefined;
+			let opens = 0;
+			const stop = runWifiRecoveryObserver({
+				enabled: () => enabled,
+				now: () => now,
+				mutations: () => tokens.snapshot(),
+				open: (wake) => {
+					opens++;
+					nm = createNm(wake);
+					return nm;
+				},
+				schedule(tick, ms) {
+					const entry = { tick, at: now + ms };
+					timer = entry;
+					return () => {
+						if (entry === timer) timer = undefined;
+					};
+				},
+			});
+			return {
+				get pendingTimer() {
+					return timer !== undefined;
+				},
+				get opens() {
+					return opens;
+				},
+				stop,
+				async advance(ms = 0) {
+					now += ms;
+					const scheduled = timer;
+					if (scheduled && scheduled.at <= now) {
+						timer = undefined;
+						scheduled.tick();
+					}
+					await Bun.sleep(0);
+				},
+			};
+		},
+		async restartBackend() {
+			assist.stop();
+			await nm.stop();
+			backendStarted = now;
+			nm = createNm();
+			assist = createAssist();
+		},
+		elapse(ms: number) {
+			now += ms;
+		},
 		get reads() {
 			return reads;
 		},
@@ -265,6 +331,131 @@ function model() {
 type Simulation = ReturnType<typeof model>;
 
 describe("Wi-Fi recovery scan assist", () => {
+	test("a kernel-only AP sibling appearing during the final read blocks dispatch", async () => {
+		const sim = model();
+		await sim.loseBoth();
+		sim.second.reserved = true;
+		sim.beforeRecheck(() => {
+			sim.first.peer = "\tInterface ap1\n\t\tifindex 30\n\t\ttype AP\n";
+		});
+		await sim.tick(4_999);
+		expect(sim.requests).toHaveLength(0);
+	});
+
+	test.each(["outstanding scan", "refused scan"])(
+		"backend restart preserves the box-wide budget (%s)",
+		async (previous) => {
+			const directory = mkdtempSync(join(tmpdir(), "wifi-recovery-budget-"));
+			const file = join(directory, "budget.json");
+			try {
+				const sim = model(file);
+				const outstanding = previous === "outstanding scan";
+				if (!outstanding)
+					sim.deferRequest(async () => {
+						throw new Error(`${DEVICE}.NotAllowed: test refusal`);
+					});
+				await sim.loseBoth();
+				await sim.tick(4_999);
+				expect(sim.requests).toHaveLength(1);
+				await Bun.sleep(0);
+				sim.first.scanning = outstanding;
+				await sim.restartBackend();
+				sim.deferRequest(async () => undefined);
+				sim.state(sim.second, 100, 0);
+				await sim.tick(1_000);
+				sim.state(sim.second, 30, 53);
+				await sim.tick(5_000);
+				expect(sim.requests).toHaveLength(1);
+				await sim.tick(25_000);
+				if (!outstanding) {
+					expect(sim.requests).toHaveLength(2);
+					return;
+				}
+				expect(sim.requests).toHaveLength(1);
+				sim.complete(sim.first);
+				await sim.tick();
+				expect(sim.requests).toHaveLength(2);
+			} finally {
+				if (existsSync(file)) unlinkSync(file);
+				rmdirSync(directory);
+			}
+		},
+	);
+
+	test("a return and new loss between observations restarts the five-second wait", async () => {
+		const sim = model();
+		await sim.loseBoth();
+		await sim.tick(4_000);
+		sim.state(sim.first, 100, 0);
+		sim.elapse(100);
+		sim.state(sim.first, 30, 53);
+		await sim.tick(899);
+		expect(sim.requests).toHaveLength(0);
+		await sim.tick(4_100);
+		expect(sim.requests).toHaveLength(0);
+		await sim.tick(1);
+		expect(sim.requests).toHaveLength(1);
+	});
+
+	test("repeated reads of the same active connection do not re-prove an edited profile", async () => {
+		const sim = model();
+		sim.second.saved = false;
+		await sim.tick();
+		sim.first.profileIfname = "wlan99";
+		sim.profileUpdated(sim.first);
+		await sim.tick(1_000);
+		await sim.tick(1_000);
+		await sim.loseBoth();
+		await sim.tick(4_999);
+		expect(sim.requests).toHaveLength(0);
+		sim.first.profileIfname = sim.first.ifname;
+		sim.profileUpdated(sim.first);
+		sim.first.active = `${ROOT}/ActiveConnection/3`;
+		sim.state(sim.first, 100, 0);
+		await sim.tick();
+		sim.state(sim.first, 30, 53);
+		await sim.tick(5_000);
+		expect(sim.requests).toHaveLength(1);
+	});
+
+	test.each(["return", "expiry"])(
+		"runtime stops its outage timer at %s",
+		async (end) => {
+			const sim = model();
+			const runtime = sim.startRuntime();
+			try {
+				await runtime.advance();
+				expect(runtime.pendingTimer).toBe(false);
+				sim.state(sim.first, 30, 53);
+				sim.state(sim.second, 30, 53);
+				await runtime.advance(1_000);
+				expect(runtime.pendingTimer).toBe(true);
+				if (end === "return") sim.state(sim.first, 100, 0);
+				await runtime.advance(end === "return" ? 1_000 : 600_000);
+				expect(runtime.pendingTimer).toBe(false);
+				const reads = sim.reads;
+				await runtime.advance(60_000);
+				expect(sim.reads).toBe(reads);
+				sim.state(sim.first, 100, 0);
+				await runtime.advance();
+				sim.state(sim.first, 30, 53);
+				await runtime.advance();
+				expect(runtime.pendingTimer).toBe(true);
+			} finally {
+				runtime.stop?.();
+			}
+		},
+	);
+
+	test("runtime default-off opens no transport and schedules no timer", async () => {
+		const sim = model();
+		sim.disable();
+		const runtime = sim.startRuntime();
+		await runtime.advance();
+		expect(runtime.opens).toBe(0);
+		expect(runtime.pendingTimer).toBe(false);
+	});
+
 	test("starts after five seconds, prefers the last uplink and spaces scans across devices", async () => {
 		const sim = model();
 		await sim.loseBoth();

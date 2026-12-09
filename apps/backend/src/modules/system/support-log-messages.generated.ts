@@ -524,6 +524,7 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	],
 	["Wi-Fi profile ", " is the device image's setup AP; CeraUI leaves it alone"],
 	["Wi-Fi profile authority retired"],
+	["Wi-Fi recovery scan budget unavailable"],
 	["Wi-Fi recovery scan episode ended (", ")"],
 	["Wi-Fi recovery scan episode started"],
 	["Wi-Fi recovery scan observed LastScan advance on ", " to ", ""],

@@ -1,36 +1,85 @@
 import { getms } from "../../helpers/time.ts";
 import { getConfig } from "../config.ts";
 import { wifiMutationSnapshot } from "./wifi-mutation-tokens.ts";
+import { wifiRecoveryBudget } from "./wifi-recovery-budget.ts";
 import { createWifiRecoveryNm } from "./wifi-recovery-nm.ts";
-import { WifiRecoveryScanAssist } from "./wifi-recovery-scan.ts";
+import {
+	type RecoveryScanBudget,
+	type RecoveryScanPort,
+	WifiRecoveryScanAssist,
+} from "./wifi-recovery-scan.ts";
 
-const OBSERVE_INTERVAL_MS = 1_000;
 let stop: (() => void) | undefined;
 
 export function startWifiRecoveryScanAssist(busAddress: string): void {
-	const enabled = () => getConfig().wifi_recovery_scan_assist === true;
-	if (stop || !enabled()) return;
-	const nm = createWifiRecoveryNm(busAddress);
+	stop ??= runWifiRecoveryObserver({
+		enabled: () => getConfig().wifi_recovery_scan_assist === true,
+		open: (wake) => createWifiRecoveryNm(busAddress, wake),
+		budget: wifiRecoveryBudget(),
+		now: getms,
+		mutations: wifiMutationSnapshot,
+		schedule: (tick, ms) => {
+			const timer = setTimeout(tick, ms).unref();
+			return () => clearTimeout(timer);
+		},
+	});
+}
+
+interface ObserverDeps {
+	readonly enabled: () => boolean;
+	readonly open: (
+		wake: () => void,
+	) => RecoveryScanPort & { stop(): Promise<void> };
+	readonly now: () => number;
+	readonly mutations: typeof wifiMutationSnapshot;
+	readonly budget?: RecoveryScanBudget;
+	readonly schedule: (tick: () => void, ms: number) => () => void;
+}
+
+export function runWifiRecoveryObserver(
+	deps: ObserverDeps,
+): (() => void) | undefined {
+	if (!deps.enabled()) return;
+	const nm = deps.open(() => queueMicrotask(wake));
 	const assist = new WifiRecoveryScanAssist(
 		nm,
-		getms,
-		enabled,
-		wifiMutationSnapshot,
+		deps.now,
+		deps.enabled,
+		deps.mutations,
+		deps.budget,
 	);
-	let timer: ReturnType<typeof setTimeout> | undefined;
+	let cancel: (() => void) | undefined;
 	let stopped = false;
-	const tick = () => {
-		void assist.observe().finally(() => {
-			if (!stopped) timer = setTimeout(tick, OBSERVE_INTERVAL_MS).unref();
-		});
-	};
-	stop = () => {
+	let running = false;
+	let wakePending = false;
+	async function observe() {
+		do {
+			wakePending = false;
+			await assist.observe();
+		} while (wakePending && !stopped);
+		running = false;
+		if (stopped) return;
+		const delay = assist.observationDelay();
+		if (delay !== undefined) cancel = deps.schedule(wake, delay);
+	}
+	function wake() {
+		if (stopped) return;
+		cancel?.();
+		cancel = undefined;
+		if (running) {
+			wakePending = true;
+			return;
+		}
+		running = true;
+		void observe();
+	}
+	wake();
+	return () => {
 		stopped = true;
-		clearTimeout(timer);
+		cancel?.();
 		assist.stop();
 		void nm.stop().catch(() => undefined);
 	};
-	tick();
 }
 
 export function stopWifiRecoveryScanAssist(): void {

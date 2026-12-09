@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import {
 	createDbusTransport,
 	type DbusTransport,
@@ -22,6 +21,7 @@ import {
 import { canHotspot, isApMode, isHotspotActive } from "./wifi-hotspot-types.ts";
 import { isWifiModeTargetPending } from "./wifi-interfaces.ts";
 import { wifiRadioIdentity } from "./wifi-radio-identity.ts";
+import { wifiRecoveryBootMs } from "./wifi-recovery-budget.ts";
 import {
 	NM_WIFI_ACTIVATED,
 	NM_WIFI_DISCONNECTED,
@@ -156,17 +156,19 @@ export interface RecoveryNmDeps {
 	readonly iwDev: () => Promise<string>;
 }
 
-export function createWifiRecoveryNm(busAddress: string) {
-	return new WifiRecoveryNm({
-		open: () =>
-			createDbusTransport({ busAddress, reconnect: { enabled: false } }),
-		now: getms,
-		bootMs: () =>
-			Number(readFileSync("/proc/uptime", "utf8").split(" ")[0]) * 1000,
-		kernelRadio,
-		reserved,
-		iwDev: () => runIw(["dev"]),
-	});
+export function createWifiRecoveryNm(busAddress: string, wake: () => void) {
+	return new WifiRecoveryNm(
+		{
+			open: () =>
+				createDbusTransport({ busAddress, reconnect: { enabled: false } }),
+			now: getms,
+			bootMs: wifiRecoveryBootMs,
+			kernelRadio,
+			reserved,
+			iwDev: () => runIw(["dev"]),
+		},
+		wake,
+	);
 }
 
 /** Reads the device and profile paths from a single NM bus owner. */
@@ -175,13 +177,24 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 	private owner: string | undefined;
 	private revision = 0;
 	private intent = 0;
+	private activations = 0;
 	private stopped = false;
 	private readonly losses = new Map<string, number>();
 	private readonly wifiPaths = new Set<string>();
-	private readonly profilesByRadio = new Map<string, string>();
+	private readonly profilesByRadio = new Map<
+		string,
+		{
+			readonly active: string;
+			readonly profile: string;
+			invalidated: boolean;
+		}
+	>();
 	private p2pIdle: ReadonlySet<string> = new Set();
 
-	constructor(private readonly deps: RecoveryNmDeps) {}
+	constructor(
+		private readonly deps: RecoveryNmDeps,
+		private readonly wake: () => void = () => undefined,
+	) {}
 
 	async stop(): Promise<void> {
 		this.stopped = true;
@@ -196,6 +209,7 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 		this.wifiPaths.clear();
 		this.profilesByRadio.clear();
 		this.intent++;
+		bus?.off("disconnected", this.wake);
 		await bus?.disconnect();
 	}
 
@@ -208,7 +222,17 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 		this.bus = bus;
 		try {
 			await bus.connect();
+			bus.on("disconnected", this.wake);
 			await Promise.all([
+				bus.subscribeSignal(
+					{ interface: DBUS, member: "NameOwnerChanged", sender: DBUS },
+					(event) => {
+						if (event.body[0] === NM) {
+							this.revision++;
+							this.wake();
+						}
+					},
+				),
 				bus.subscribeSignal(
 					{ interface: DEVICE, member: "StateChanged" },
 					this.stateChanged,
@@ -236,7 +260,10 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 		if (event.sender !== this.owner || !this.wifiPaths.has(event.path)) return;
 		const [state, before, reason] = event.body;
 		this.revision++;
-		if (state === NM_WIFI_ACTIVATED) this.losses.delete(event.path);
+		if (state === NM_WIFI_ACTIVATED) {
+			this.losses.delete(event.path);
+			this.activations++;
+		}
 		if (
 			reason === NM_REASON_USER_REQUESTED ||
 			reason === NM_REASON_CONNECTION_REMOVED
@@ -249,12 +276,23 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 		) {
 			this.losses.set(event.path, this.deps.now());
 		}
+		this.wake();
 	};
 
 	private readonly settingsChanged = (event: SignalEvent) => {
 		if (event.sender !== this.owner) return;
 		this.revision++;
-		if ([...this.profilesByRadio.values()].includes(event.path)) this.intent++;
+		let affected = false;
+		for (const proof of this.profilesByRadio.values()) {
+			if (proof.profile === event.path) {
+				proof.invalidated = true;
+				affected = true;
+			}
+		}
+		if (affected) {
+			this.intent++;
+			this.wake();
+		}
 	};
 
 	private readonly propertiesChanged = (event: SignalEvent) => {
@@ -268,12 +306,24 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 		) {
 			this.intent++;
 			this.revision++;
+			this.wake();
+		}
+		if (event.path === ROOT && changed.has("Devices")) {
+			this.revision++;
+			this.wake();
 		}
 		if (
 			this.wifiPaths.has(event.path) &&
-			["Managed", "Autoconnect", "ActiveConnection"].some((key) =>
-				changed.has(key),
-			)
+			[
+				"Managed",
+				"Autoconnect",
+				"ActiveConnection",
+				"Ip4Config",
+				"Ip6Config",
+				"ActiveAccessPoint",
+				"Mode",
+				"LastScan",
+			].some((key) => changed.has(key))
 		) {
 			this.revision++;
 			if (
@@ -281,6 +331,7 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 				changed.get("Managed") === false
 			)
 				this.intent++;
+			this.wake();
 		}
 	};
 
@@ -322,7 +373,7 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 			this.owner = owner;
 		}
 		const observedAt = this.deps.now();
-		const { revision, intent } = this;
+		const { revision, intent, activations } = this;
 		const manager = await this.properties(owner, ROOT, NM);
 		const enabled =
 			manager.get("NetworkingEnabled") === true &&
@@ -351,9 +402,6 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 		for (const path of this.profilesByRadio.keys()) {
 			if (!this.wifiPaths.has(path)) this.profilesByRadio.delete(path);
 		}
-		for (const radio of radios) {
-			if (radio.profile) this.profilesByRadio.set(radio.path, radio.profile);
-		}
 		const p2pIdle = new Set<string>();
 		for (const { props } of p2p) {
 			const ifname = props.get("Interface");
@@ -365,7 +413,15 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 				p2pIdle.add(ifname);
 		}
 		this.p2pIdle = p2pIdle;
-		return { owner, observedAt, enabled, intent, revision, radios };
+		return {
+			owner,
+			observedAt,
+			enabled,
+			intent,
+			revision,
+			activations,
+			radios,
+		};
 	}
 
 	private async readRadio(
@@ -405,6 +461,24 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 						"Connection",
 					)
 				: undefined;
+		let profile: string | undefined;
+		if (
+			livePath(active) &&
+			typeof connection === "string" &&
+			NM_SETTINGS_PATH.test(connection)
+		) {
+			const previous = this.profilesByRadio.get(path);
+			if (previous?.active !== active) {
+				this.profilesByRadio.set(path, {
+					active,
+					profile: connection,
+					invalidated: false,
+				});
+				profile = connection;
+			} else if (!previous.invalidated && previous.profile === connection) {
+				profile = connection;
+			}
+		}
 		return {
 			path,
 			ifname,
@@ -413,10 +487,7 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 			usable,
 			lastScan,
 			lossAt: this.losses.get(path),
-			profile:
-				typeof connection === "string" && NM_SETTINGS_PATH.test(connection)
-					? connection
-					: undefined,
+			profile,
 			autoconnect:
 				props.get("Managed") === true && props.get("Autoconnect") === true,
 			idleStation:
@@ -429,10 +500,12 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 
 	async eligibleProfiles(
 		snapshot: RecoverySnapshot,
-		profiles: readonly string[],
+		profiles: ReadonlyMap<string, string>,
 	): Promise<ReadonlySet<string>> {
 		const eligible = await Promise.all(
-			profiles.map(async (path) => {
+			snapshot.radios.map(async (radio) => {
+				const path = profiles.get(radio.path);
+				if (!path) return undefined;
 				try {
 					const settings = pairs(
 						await this.call({
@@ -445,12 +518,16 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 					const connection = pairs(settings.get("connection"));
 					const mode = pairs(settings.get("802-11-wireless")).get("mode");
 					const autoconnect = connection.get("autoconnect");
+					const interfaceName = connection.get("interface-name");
 					const props = await this.properties(snapshot.owner, path, SETTINGS);
 					return props.get("Unsaved") === false &&
 						connection.get("type") === "802-11-wireless" &&
 						(mode === "infrastructure" || mode === undefined) &&
+						(interfaceName === undefined ||
+							interfaceName === "" ||
+							interfaceName === radio.ifname) &&
 						(autoconnect === true || autoconnect === undefined)
-						? path
+						? radio.path
 						: undefined;
 				} catch {
 					return undefined;
