@@ -1779,9 +1779,9 @@ test("an engine restart restores the stream after an active modem mutation relea
 	const reachedAdmission = Promise.withResolvers<void>();
 	const blockingMutation = streamSessionProductionDeps.blockingMutation;
 	spyOn(streamSessionProductionDeps, "blockingMutation").mockImplementation(
-		() => {
+		(deferActiveMutation) => {
 			reachedAdmission.resolve();
-			return blockingMutation?.();
+			return blockingMutation?.(deferActiveMutation);
 		},
 	);
 	const restoring = restore();

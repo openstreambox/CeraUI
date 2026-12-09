@@ -53,6 +53,11 @@ exclude other writers of the same device without holding Start, unless upgraded
 to a full mutation lease. Remote self-fencing takes the global `"modem-transition"`
 holder and retains immediate refusal.
 
+A published `armed` or `executing` row with a matching live mutation lease is
+part of that wait. The journaled mutation holds the lease through the block
+refresh, so restoration observes the resulting publication before admission.
+An unresolved row without that live lease still refuses Start.
+
 **The dead-bearer reconnect takes it across its `down`** (`tryAcquireLinkTeardown`,
 called from `modules/modems/dead-bearer-recovery.ts`). The reconnect's own
 background lease (`withBackgroundModemLease`) is a journal-only key, which this
@@ -97,12 +102,12 @@ admitted during those reads launched onto a link that went down a moment later.
   per outage, counted afresh when the outage ends: a stream flapping at every
   eligible poll would otherwise keep a dead link dead. Past the cap only the
   checks before the `down` still apply.
-- **A waiting Start.** A Stream Start that meets the hold waits for it
-  (`linkTeardownSettled`, budgeted, see START-LIFECYCLE.md) rather than failing,
-  because no start origin retries the refusal, and no new teardown begins while
-  it waits. Engine-less forwarding is refused for the span and retried by the
-  forwarding listener's backoff. Every other journal-only holder keeps its
-  semantics: it never refuses a Start.
+- **A waiting Start.** A Stream Start uses a bounded wait for this hold, and no
+  new teardown begins while it waits. A release wakes Start to check the holds
+  again. Operator Stop and a raised replay barrier also wake the waiter. The
+  waiter removes its listeners on release, interruption or timeout. Engine-less
+  forwarding is refused for the span and retried by the forwarding listener's
+  backoff. A journal-only holder by itself never refuses a Start.
 
 **The refusal has its OWN failure class and its own operator copy.**
 `MODEM_TRANSITION_ACTIVE` used to ride the generic `start_invalid` class, which the

@@ -266,6 +266,7 @@ export function tryAcquireLinkTeardown(
 		if (linkTeardown !== current) return;
 		linkTeardown = undefined;
 		current.resolve();
+		notifyModemHoldRelease();
 	};
 	const expiry = setTimeout(release, maxHoldMs);
 	teardownExpiry = expiry;
@@ -342,8 +343,8 @@ export function resetLifecycleInterlock(): void {
 	clearTimeout(teardownExpiry);
 	teardown?.resolve();
 	activeMutations.clear();
-	wakeStreamingMutationWaiters();
 	mutationBlocks.clear();
+	notifyModemHoldRelease();
 	for (const key of [...releaseWaiters.keys()]) wakeReleaseWaiters(key);
 }
 
@@ -380,22 +381,20 @@ const activeMutations = new Map<
 >();
 const mutationBlocks = new Map<string, MutationBlock>();
 let nextMutationToken = 0;
-let streamingMutationRelease:
-	| ReturnType<typeof Promise.withResolvers<void>>
-	| undefined;
+const modemHoldReleaseListeners = new Set<() => void>();
 
-/** Wait for a stream-blocking mutation to release, then check admission again. */
-export function streamingMutationSettled(): Promise<void> | undefined {
-	if (![...activeMutations.values()].some((holder) => !holder.journalOnly))
-		return undefined;
-	streamingMutationRelease ??= Promise.withResolvers<void>();
-	return streamingMutationRelease.promise;
+export function hasStreamingMutation(): boolean {
+	return [...activeMutations.values()].some((holder) => !holder.journalOnly);
 }
 
-function wakeStreamingMutationWaiters(): void {
-	const release = streamingMutationRelease;
-	streamingMutationRelease = undefined;
-	release?.resolve();
+/** A wake-up is an invitation to reread the holds before attempting admission. */
+export function onModemHoldRelease(listener: () => void): () => void {
+	modemHoldReleaseListeners.add(listener);
+	return () => modemHoldReleaseListeners.delete(listener);
+}
+
+function notifyModemHoldRelease(): void {
+	for (const listener of modemHoldReleaseListeners) listener();
 }
 
 /**
@@ -471,7 +470,7 @@ function grantKeyLease(
 			const owner = activeMutations.get(stableKey);
 			if (owner?.token !== token) return;
 			activeMutations.delete(stableKey);
-			if (!owner.journalOnly) wakeStreamingMutationWaiters();
+			if (!owner.journalOnly) notifyModemHoldRelease();
 			wakeReleaseWaiters(stableKey);
 		},
 	};
@@ -625,10 +624,19 @@ export function streamingBlockingMutation(): MutationBlock | undefined {
  * other links. A mutation still in flight (`mutation_in_progress`) keeps holding
  * every start until it settles.
  */
-export function globalStreamHold(): MutationBlock | undefined {
+export function globalStreamHold(
+	deferActiveMutation = false,
+): MutationBlock | undefined {
 	for (const block of mutationBlocks.values()) {
-		if (block.blocksStreaming && block.refusal !== "mutation_blocked")
-			return block;
+		if (!block.blocksStreaming || block.refusal === "mutation_blocked")
+			continue;
+		if (
+			deferActiveMutation &&
+			block.refusal === "mutation_in_progress" &&
+			activeMutations.get(block.stableKey)?.journalOnly === false
+		)
+			continue;
+		return block;
 	}
 	return undefined;
 }

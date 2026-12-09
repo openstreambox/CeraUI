@@ -162,18 +162,27 @@ let go of the connection and at most `LINK_TEARDOWN_MAX_HOLD_MS` (6 s); the hold
 releases itself at that bound. A Start of any origin waits for that hold.
 Restoration also waits for active per-device mutations, including a modem's
 first activation after registration. Both holds share one monotonic budget,
-`START_MODEM_ADMISSION_WAIT_MS` (8 s). With the 60 s launch retry budget, the
-wait fits inside the 75 s `streaming.start` RPC deadline. If a hold remains
-when the budget expires, admission returns `modem_transition_active`.
+`START_MODEM_ADMISSION_WAIT_MS` (8 s). A journaled mutation keeps its lease
+through publication of the resulting journal state. Restoration can wait past
+an in-progress row backed by that lease. Rows without a matching live owner
+still follow the journal's admission rules.
 
 The wait comes after reconciliation and before the duplicate-start check.
 No new teardown begins while a Start waits (`beginLinkTeardownWait`). The
 Start rechecks for holds after each wake, and the last check, end of the wait
 and admission run without an await between them. Start intent and the modem
-recovery guards are checked again after the wait. An operator Stop cancels the
-pending Start. A teardown that has not settled by its own bound keeps its link out
+recovery guards are checked again after the wait. An operator Stop or a raised
+replay barrier wakes the waiter immediately, and exiting the wait removes its
+listeners. A teardown that has not settled by its own bound keeps its link out
 of the bond (`network/link-teardown-pending.ts`) until a status poll reads the
 device settled.
+
+A restoration Start has a 75 s server-side deadline from entry to the session
+orchestrator. Admission, backoff and launch attempts share the time before the
+cutoff, which reserves the 12 s cleanup deadline and a 500 ms scheduling margin.
+The launch deadline can move for a pending pre-engine gate only within that
+cutoff. Cancellation and timeout keep the existing generation cleanup and
+liveness rules.
 
 Restoration intent and physical OTA liveness are separate. Every Stop caller
 reports intent before joining/parking shared work. Operator intent requests

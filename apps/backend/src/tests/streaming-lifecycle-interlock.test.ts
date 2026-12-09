@@ -36,6 +36,7 @@ import {
 	leaseRefusal,
 	linkTeardownSettled,
 	MODEM_TRANSITION_ACTIVE,
+	onModemHoldRelease,
 	resetLifecycleInterlock,
 	START_MODEM_ADMISSION_WAIT_MS,
 	STREAMING_ACTIVE,
@@ -47,7 +48,11 @@ import {
 	tryAcquireModemMutation,
 	withLifecycleLock,
 } from "../modules/streaming/lifecycle-admission.ts";
-import { DEFAULT_START_RETRY_POLICY } from "../modules/streaming/start-failure-taxonomy.ts";
+import {
+	beginRecoveryBarrier,
+	isRecoveryPending,
+	resetRecoveryBarrier,
+} from "../modules/streaming/recovery-barrier.ts";
 import { createStreamSessionOrchestrator } from "../modules/streaming/stream-session-orchestrator.ts";
 import { streamSessionProductionDeps } from "../modules/streaming/stream-session-production.ts";
 import { updateStatus } from "../modules/streaming/streaming.ts";
@@ -99,7 +104,8 @@ function interlockedOrchestrator(
 }
 
 const realLinkTeardown = {
-	settled: linkTeardownSettled,
+	held: () => linkTeardownSettled() !== undefined,
+	onRelease: onModemHoldRelease,
 	beginWait: beginLinkTeardownWait,
 	budgetMs: 60_000,
 };
@@ -301,14 +307,60 @@ describe("lifecycle interlock — streaming admission (both race orders)", () =>
 		journal.release();
 	});
 
+	test.each(["Stop", "replay"] as const)(
+		"restoration leaves its modem wait as soon as %s intervenes",
+		async (interruption) => {
+			const lease = tryAcquireModemMutation("registering-modem");
+			if (!lease.admitted) throw new Error("expected a mutation lease");
+			const orchestrator = interlockedOrchestrator({
+				modemAdmissionWait,
+				recoveryPending: isRecoveryPending,
+			});
+			const restoring = orchestrator.start({
+				origin: "restoration",
+				launch: async () => {
+					throw new Error("unexpected launch");
+				},
+			});
+			try {
+				await settleMicrotasks();
+				if (interruption === "Stop") await orchestrator.stop("operator");
+				else beginRecoveryBarrier();
+				expect(
+					await Promise.race([restoring, Bun.sleep(0).then(() => "waiting")]),
+				).toMatchObject(
+					interruption === "Stop"
+						? { result: "cancelled" }
+						: { result: "failed", failure: { class: "recovery_pending" } },
+				);
+			} finally {
+				lease.lease.release();
+				await restoring;
+				resetRecoveryBarrier();
+			}
+		},
+	);
+
 	test.each(["restoration", "ui"] as const)(
 		"a %s start returns the existing refusal while a mutation still holds admission",
 		async (origin) => {
 			const mutation = tryAcquireModemMutation("registering-modem");
 			if (!mutation.admitted) throw new Error("expected the modem lease");
 			const beginWait = spyOn(modemAdmissionWait, "beginWait");
+			let releaseListeners = 0;
 			const orchestrator = interlockedOrchestrator({
-				modemAdmissionWait: { ...modemAdmissionWait, budgetMs: 20 },
+				modemAdmissionWait: {
+					...modemAdmissionWait,
+					budgetMs: 20,
+					onRelease: (listener) => {
+						const remove = modemAdmissionWait.onRelease(listener);
+						releaseListeners += 1;
+						return () => {
+							remove();
+							releaseListeners -= 1;
+						};
+					},
+				},
 			});
 			const launch = async () => {
 				throw new Error("a refused Start must never launch");
@@ -322,6 +374,7 @@ describe("lifecycle interlock — streaming admission (both race orders)", () =>
 				expect(beginWait).toHaveBeenCalledTimes(
 					origin === "restoration" ? 1 : 0,
 				);
+				expect(releaseListeners).toBe(0);
 			} finally {
 				beginWait.mockRestore();
 				mutation.lease.release();
@@ -352,6 +405,31 @@ describe("lifecycle interlock — streaming admission (both race orders)", () =>
 		]);
 		mutation.lease.release();
 		expect(await restoring).toMatchObject({
+			result: "failed",
+			failure: { class: "mutation_blocked" },
+		});
+	});
+
+	test("restoration refuses an unresolved journal row with no live lease", async () => {
+		setMutationBlocks([
+			{
+				stableKey: "interrupted-modem",
+				refusal: "mutation_in_progress",
+				blocksStreaming: true,
+			},
+		]);
+		const orchestrator = interlockedOrchestrator({
+			modemAdmissionWait,
+			blockingMutation: globalStreamHold,
+		});
+		expect(
+			await orchestrator.start({
+				origin: "restoration",
+				launch: async () => {
+					throw new Error("unexpected launch");
+				},
+			}),
+		).toMatchObject({
 			result: "failed",
 			failure: { class: "mutation_blocked" },
 		});
@@ -407,17 +485,17 @@ describe("lifecycle interlock — streaming admission (both race orders)", () =>
 	});
 
 	test("a start asks again after every wake: a second teardown is waited out too", async () => {
-		const first = deferred();
-		const second = deferred();
+		let wake = () => {};
 		let phase = 0;
 		const orchestrator = interlockedOrchestrator({
 			modemAdmissionWait: {
-				settled: () =>
-					phase === 0
-						? first.promise
-						: phase === 1
-							? second.promise
-							: undefined,
+				held: () => phase < 2,
+				onRelease: (listener) => {
+					wake = listener;
+					return () => {
+						wake = () => {};
+					};
+				},
 				beginWait: () => () => {},
 				budgetMs: 60_000,
 			},
@@ -430,11 +508,11 @@ describe("lifecycle interlock — streaming admission (both race orders)", () =>
 			},
 		});
 		phase = 1;
-		first.resolve();
+		wake();
 		await settleMicrotasks();
 		expect(launches).toBe(0);
 		phase = 2;
-		second.resolve();
+		wake();
 		expect((await starting).result).toBe("started");
 		expect(launches).toBe(1);
 	});
@@ -483,15 +561,10 @@ describe("lifecycle interlock — streaming admission (both race orders)", () =>
 		teardown.release();
 	});
 
-	test("a Start's teardown wait plus its launch budget stays inside the Start RPC deadline", () => {
-		// apps/frontend/src/lib/rpc/rpc-timeouts.ts: "streaming.start": 75_000.
-		const START_RPC_DEADLINE_MS = 75_000;
+	test("the modem wait budget covers a full dead-bearer teardown", () => {
 		expect(LINK_TEARDOWN_MAX_HOLD_MS).toBeLessThan(
 			START_MODEM_ADMISSION_WAIT_MS,
 		);
-		expect(
-			START_MODEM_ADMISSION_WAIT_MS + DEFAULT_START_RETRY_POLICY.totalBudgetMs,
-		).toBeLessThan(START_RPC_DEADLINE_MS);
 	});
 
 	test("a forward wall-clock step during the wait does not end it while the hold is live", async () => {

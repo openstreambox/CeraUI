@@ -143,19 +143,20 @@ describe("stream session orchestrator", () => {
 		let launches = 0;
 		let wanted = true;
 		let release: () => void = () => {};
-		let teardown: Promise<void> | undefined = new Promise<void>((resolve) => {
-			release = () => {
-				teardown = undefined;
-				resolve();
-			};
-		});
+		let teardown = true;
 		const orchestrator = createStreamSessionOrchestrator({
 			createAttemptId: attemptIds(),
 			setStreamingStatus: () => {},
 			stopRuntime: async () => {},
 			queryRuntime: async () => "idle",
 			modemAdmissionWait: {
-				settled: () => teardown,
+				held: () => teardown,
+				onRelease: (listener) => {
+					release = listener;
+					return () => {
+						release = () => {};
+					};
+				},
 				beginWait: () => () => {},
 				budgetMs: 10_000,
 			},
@@ -171,6 +172,7 @@ describe("stream session orchestrator", () => {
 		// Wanted when the start was asked; a reconnect window takes over while
 		// the start waits for the teardown.
 		wanted = false;
+		teardown = false;
 		release();
 		expect(await starting).toEqual({
 			result: "cancelled",
@@ -436,6 +438,119 @@ describe("stream session orchestrator", () => {
 			});
 		} finally {
 			launchBarrier.resolve();
+			await starting;
+		}
+	});
+
+	test("restoration counts admission, retries and final cleanup in its 75-second deadline", async () => {
+		let now = 0;
+		let attempts = 0;
+		const hung = deferred();
+		const lastLaunch = deferred();
+		const deadlines: Array<{ at: number; fire: () => void }> = [];
+		const orchestrator = createStreamSessionOrchestrator({
+			createAttemptId: attemptIds(),
+			setStreamingStatus: () => {},
+			stopRuntime: async () => {},
+			queryRuntime: async () => "idle",
+			awaitRecovery: async () => {
+				now += 7_999;
+			},
+			admitUpdate: async () => {
+				now += 1_000;
+				return { allowed: true };
+			},
+			now: () => now,
+			scheduleTimeout: (callback, delayMs) => {
+				now += delayMs;
+				queueMicrotask(callback);
+				return 1;
+			},
+			cancelTimeout: () => {},
+			scheduleLaunchDeadline: (fire, delayMs) => {
+				deadlines.push({ at: now + delayMs, fire });
+				return deadlines.length;
+			},
+			cancelLaunchDeadline: () => {},
+		});
+		const starting = orchestrator.start({
+			origin: "restoration",
+			launch: async ({ attemptId }) => {
+				attempts += 1;
+				if (attempts === 5) {
+					lastLaunch.resolve();
+					return hung.promise;
+				}
+				now += 5_000;
+				throw retriableFailure(attemptId);
+			},
+		});
+		try {
+			await lastLaunch.promise;
+			const lastDeadline = deadlines.at(-1);
+			if (!lastDeadline) throw new Error("expected a launch deadline");
+			now = lastDeadline.at;
+			lastDeadline.fire();
+			const cleanupDeadline = deadlines.at(-1);
+			if (!cleanupDeadline || cleanupDeadline === lastDeadline)
+				throw new Error("expected a cleanup deadline");
+			now = cleanupDeadline.at;
+			cleanupDeadline.fire();
+			expect(await starting).toMatchObject({
+				result: "failed",
+				failure: { class: "start_timeout", code: "start_cleanup_timeout" },
+			});
+			expect(now).toBeLessThan(75_000);
+		} finally {
+			hung.resolve();
+			await starting;
+		}
+	});
+
+	test("restoration releases admission when an update guard misses the launch cutoff", async () => {
+		let now = 0;
+		let expire = () => {};
+		const guardEntered = deferred();
+		const guard = Promise.withResolvers<{ allowed: true }>();
+		let launches = 0;
+		const orchestrator = createStreamSessionOrchestrator({
+			createAttemptId: attemptIds(),
+			setStreamingStatus: () => {},
+			stopRuntime: async () => {},
+			queryRuntime: async () => "idle",
+			admitUpdate: () => {
+				guardEntered.resolve();
+				return guard.promise;
+			},
+			now: () => now,
+			scheduleLaunchDeadline: (fire, delayMs) => {
+				expire = () => {
+					now += delayMs;
+					fire();
+				};
+				return 1;
+			},
+			cancelLaunchDeadline: () => {},
+		});
+		const starting = orchestrator.start({
+			origin: "restoration",
+			launch: async () => {
+				launches += 1;
+			},
+		});
+		try {
+			await guardEntered.promise;
+			expire();
+			expect(await starting).toMatchObject({
+				result: "failed",
+				failure: { class: "start_timeout", code: "start_admission_deadline" },
+			});
+			guard.resolve({ allowed: true });
+			await settleMicrotasks();
+			expect(launches).toBe(0);
+			expect(orchestrator.snapshot().state).toBe("idle");
+		} finally {
+			guard.resolve({ allowed: true });
 			await starting;
 		}
 	});
