@@ -25,6 +25,7 @@ import { buildSrtlaSendArgs } from "@ceraui/srtla-send/sender";
 import type { RuntimeConfig } from "../../../helpers/config-schemas.ts";
 import { logger } from "../../../helpers/logger.ts";
 import { getConfig } from "../../config.ts";
+import { InterfaceReplacedError } from "../../network/interface-effect.ts";
 import { setup } from "../../setup.ts";
 import { notificationBroadcast } from "../../ui/notifications.ts";
 import {
@@ -103,6 +104,27 @@ import { spawnStreamingLoop, stopProcessAndWait } from "./process-runner.ts";
 interface StartStreamBackend {
 	setBitrate: ReturnType<typeof getStreamingBackend>["setBitrate"];
 	start: ReturnType<typeof getStreamingBackend>["start"];
+}
+
+/**
+ * How often one launch reads the published bond before it gives up: the first
+ * read and two more. Reading again costs a read of the IP list and a write of
+ * the launch record; the sender's capabilities are asked once per launch. A
+ * publication that writes the same list and bind map again keeps the bond; one
+ * that changes them, owes a reload or did not reach disk replaces it
+ * (`publishSrtlaBond`). Publications run one at a time, and a link coming up or
+ * going down is one or two of them. A bond replaced three times while one
+ * launch was reading it is still moving, and the launch fails as it did before
+ * rather than chase it.
+ */
+export const LAUNCH_BOND_TRIES = 3;
+
+/** The spawn would be refused: every bond this launch read was replaced. */
+export class BondKeptChangingError extends InterfaceReplacedError {
+	constructor(readonly tries: number) {
+		super();
+		this.message = `The bond's IP list kept changing while the sender was prepared (read ${tries} times)`;
+	}
 }
 
 export interface StartStreamDeps {
@@ -369,48 +391,85 @@ export async function startStream(
 	const { statsFile, controlSocket } = senderPaths();
 	// ADR-001 control socket: telemetry rides the JSON-RPC subscription when the
 	// sender advertises it, with --stats-file as the airtight fallback poll.
-	const admittedBond = getLastPublishedBond();
+	//
+	// Everything the sender is spawned with is read from ONE published bond. The
+	// reads below take a few awaits, and the bond can be republished meanwhile
+	// (a link came up, an address changed). The spawn is refused on a replaced
+	// bond, so the launch takes the new one and reads again instead: the sender
+	// is still only ever spawned from the bond that is published at that moment.
+	let admittedBond: ReturnType<typeof getLastPublishedBond>;
 	let ipsContent: string;
-	try {
-		ipsContent = await Bun.file(setup.ips_file ?? "").text();
-		assertStreamLaunchOwnership();
-	} catch (error) {
-		logger.warn("startStream: IP list read failed; aborting start", { error });
-		return {
-			success: false,
-			error: IP_LIST_READ_FAILED,
-			reason: IP_LIST_READ_FAILED,
-			phase: "params",
-		};
-	}
-	// ADR-003 §7: the capability probe runs BEFORE the argument vector is built,
-	// so a new CeraUI against an OLD sender emits the byte-identical legacy vector.
-	const bindMapArgs = await resolveBindMapArgs(
-		srtlaSendExec,
-		defaultBindMapSpawnDeps(() => admittedBond),
-	);
-	assertStreamLaunchOwnership();
-	const senderArgs = [
-		...buildSrtlaSendArgs({
-			listenPort: SRTLA_LISTEN_PORT,
-			srtlaHost: srtlaAddr,
-			srtlaPort,
-			ipsFile: setup.ips_file,
-			statsFile,
-			controlSocket,
-			execPath: setup.srtla_path,
-		}),
-		...bindMapArgs,
-	];
+	let senderArgs: string[];
 	let lifetime: Lifetime | null | undefined;
-	await observeSafely(async () => {
-		lifetime = await startStreamDeps.recordSenderIntent(
-			[srtlaSendExec, ...senderArgs],
-			{ statsFile, controlSocket },
-			setup.ips_file ?? "",
+	// The sender binary is the same for every read: its capability probe (a
+	// process with a timeout of its own) runs once per launch.
+	const bondSpawnDeps = defaultBindMapSpawnDeps(() => admittedBond);
+	let senderCapabilities: ReturnType<typeof bondSpawnDeps.probe> | undefined;
+	const launchSpawnDeps: typeof bondSpawnDeps = {
+		...bondSpawnDeps,
+		probe: (execPath) => {
+			senderCapabilities ??= bondSpawnDeps.probe(execPath);
+			return senderCapabilities;
+		},
+	};
+	for (let tries = 1; ; tries++) {
+		admittedBond = getLastPublishedBond();
+		lifetime = undefined;
+		try {
+			ipsContent = await Bun.file(setup.ips_file ?? "").text();
+			assertStreamLaunchOwnership();
+		} catch (error) {
+			logger.warn("startStream: IP list read failed; aborting start", {
+				error,
+			});
+			return {
+				success: false,
+				error: IP_LIST_READ_FAILED,
+				reason: IP_LIST_READ_FAILED,
+				phase: "params",
+			};
+		}
+		// ADR-003 §7: the capability probe runs BEFORE the argument vector is built,
+		// so a new CeraUI against an OLD sender emits the byte-identical legacy vector.
+		const bindMapArgs = await resolveBindMapArgs(
+			srtlaSendExec,
+			launchSpawnDeps,
 		);
-	});
-	assertStreamLaunchOwnership();
+		assertStreamLaunchOwnership();
+		senderArgs = [
+			...buildSrtlaSendArgs({
+				listenPort: SRTLA_LISTEN_PORT,
+				srtlaHost: srtlaAddr,
+				srtlaPort,
+				ipsFile: setup.ips_file,
+				statsFile,
+				controlSocket,
+				execPath: setup.srtla_path,
+			}),
+			...bindMapArgs,
+		];
+		await observeSafely(async () => {
+			lifetime = await startStreamDeps.recordSenderIntent(
+				[srtlaSendExec, ...senderArgs],
+				{ statsFile, controlSocket },
+				setup.ips_file ?? "",
+			);
+		});
+		assertStreamLaunchOwnership();
+		// Nothing awaits between this check and the guarded spawn below.
+		if (getLastPublishedBond() === admittedBond) break;
+		if (tries >= LAUNCH_BOND_TRIES) {
+			logger.warn(
+				"startStream: the bond's IP list kept changing while the sender was prepared; giving up",
+				{ attemptId, tries },
+			);
+			throw new BondKeptChangingError(tries);
+		}
+		logger.info(
+			"startStream: the bond was republished while the sender was prepared; reading its IP list again",
+			{ attemptId, tries },
+		);
+	}
 	const transaction = createLaunchTransaction(attemptId, {
 		warn: (message, meta) => logger.warn(message, meta),
 	});
