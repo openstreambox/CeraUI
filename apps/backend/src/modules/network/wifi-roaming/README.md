@@ -199,7 +199,9 @@ out only if a second look, just before it is sent, still agrees.
 - **What must be true first** (`steer-receipt.ts`, `steer-sender.ts`): for a
   planned change the other links must just have carried the stream by the
   sender's own counters. Where they cannot show that with the radio in the bond,
-  its link is taken out first (`steer-mark-first.ts`).
+  its link is taken out first (`steer-mark-first.ts`). A radio that
+  has lost its carrier is never one of those other links, and a link stays in
+  while it is the only backup of such a radio (`only-backup`).
 - **Carrying it out** (`steer-runner.ts`, `steer-operation.ts`): one change at a
   time, over only when a live read of the radio says so, never because a timer
   ran out.

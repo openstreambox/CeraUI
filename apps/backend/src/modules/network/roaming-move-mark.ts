@@ -20,6 +20,16 @@
   Without such a survivor the list keeps the link and the mark ends
   (`no-survivor`, or `survivor-lost` once the link has been out).
 
+  The carrier rule runs on the same list first, and the two share one
+  decision. A radio that has a carrier mark is no survivor, whether the list
+  keeps it or not: its last ACK is from before it lost its access point. That
+  is read from the mark itself in every check, the one before the rename
+  included, so a mark set after the list was judged counts at once and a
+  cleared one stops counting at once. And the list keeps a link that is the
+  only backup of a radio the carrier rule took out of it
+  ({@link CarrierVerdict}); that mark ends `only-backup`, because a move can
+  wait.
+
   A published mark is checked again on every sender report and every tick,
   with a rule that fits the sender's one sample a second: the survivor's ACK
   was at most 1 s old in the sample, and the sample is at most 1.5 s old. A
@@ -254,6 +264,7 @@ function linksOf(
 export type MoveMarkEnd =
 	| "no-survivor"
 	| "survivor-lost"
+	| "only-backup"
 	| "no-withdrawal"
 	| "expired"
 	| "released"
@@ -345,6 +356,8 @@ export type RoamingMoveMarkDeps = {
 	readonly clearInterval: (timer: unknown) => void;
 	/** The carrier watch's readmission conditions hold for `ifname` right now. */
 	readonly readmissionReady: (ifname: string) => boolean;
+	/** `ifname` has a carrier mark right now: its link is nobody's survivor. */
+	readonly carrierLost: (ifname: string) => boolean;
 };
 
 function readMonotonic(): number | undefined {
@@ -371,6 +384,7 @@ const defaultDeps: RoamingMoveMarkDeps = {
 		wifiCarrierDownState(ifname) === undefined &&
 		wifiCarrierLostMark(ifname) === undefined &&
 		addressesHeld(ifname),
+	carrierLost: (ifname) => wifiCarrierLostMark(ifname) !== undefined,
 };
 
 let deps: RoamingMoveMarkDeps = defaultDeps;
@@ -730,6 +744,27 @@ export type RoamingMoveDecision = Readonly<{
 	settle(publication: { ok: boolean; generation?: number }): void;
 }>;
 
+/**
+ * What the carrier rule, which judges the same list first, decided on it
+ * (`streaming/streamloop/srtla-ip-preparation.ts`).
+ */
+export type CarrierVerdict = Readonly<{
+	/**
+	 * A radio without carrier left this list with no backup but the links of
+	 * this interface: they stay.
+	 */
+	onlyBackup(ifname: string): boolean;
+}>;
+
+const NO_CARRIER_VERDICT: CarrierVerdict = { onlyBackup: () => false };
+
+/**
+ * The rows that can be a survivor. A radio with a carrier mark is none,
+ * however fresh its last ACK: read now, not when the list was judged.
+ */
+const withCarrier = (rows: readonly ListEntry[]): ListEntry[] =>
+	rows.filter((entry) => !deps.carrierLost(entry.iface));
+
 /** Taking a link out needs the strict rule, leaving it out the keeping one. */
 const ruleFor = (out: boolean): DeliveryRule =>
 	out ? keepsDelivering : deliversFreshly;
@@ -746,7 +781,7 @@ function stillOut(
 		report?.session === mark.session &&
 		survivorsCover(
 			mark.families,
-			list.filter((entry) => !belongsTo(entry, mark.ifname)),
+			withCarrier(list.filter((entry) => !belongsTo(entry, mark.ifname))),
 			report,
 			now,
 			rule,
@@ -779,11 +814,14 @@ export function roamingMoveListsHold(): boolean {
  * has in the list keeps another entry that delivers freshly (gate open, an
  * original ACKed within 1 s by the sample's true age); one that is out already
  * stays out by the keeping rule (`keepsDelivering`). A marked link that cannot be left out stays and its mark ends. A mark on a netdev that has
- * been replaced (`live` false) ends.
+ * been replaced (`live` false) ends. A radio with a carrier mark is no
+ * survivor, and a mark on an interface that the carrier rule's removals from
+ * the same list rest on ends, whatever that link's survivors show.
  */
 export function applyRoamingMoveMarks<E extends ListEntry>(
 	entries: readonly E[],
 	live: (ifname: string, ifindex: number | undefined) => boolean,
+	carrier: CarrierVerdict = NO_CARRIER_VERDICT,
 ): Readonly<{
 	entries: E[];
 	holds: RoamingMoveDecision["holds"];
@@ -804,7 +842,7 @@ export function applyRoamingMoveMarks<E extends ListEntry>(
 	const marked = [...marks.values()];
 	const isMarked = (entry: ListEntry) =>
 		marked.some((mark) => belongsTo(entry, mark.ifname));
-	const others = entries.filter((entry) => !isMarked(entry));
+	const others = withCarrier(entries.filter((entry) => !isMarked(entry)));
 	const out: Mark[] = [];
 	// This list takes these links out for the first time.
 	const first = new Set<Mark>();
@@ -828,6 +866,12 @@ export function applyRoamingMoveMarks<E extends ListEntry>(
 			!survivorsCover(mark.families, others, report, now, ruleFor(mark.out))
 		) {
 			end(mark, mark.out ? "survivor-lost" : "no-survivor", false);
+			continue;
+		}
+		// The move rule alone would let the link go, but a radio without
+		// carrier left this list on its word.
+		if (carrier.onlyBackup(mark.ifname)) {
+			end(mark, "only-backup", false);
 			continue;
 		}
 		out.push(mark);

@@ -1496,6 +1496,25 @@ netif rows or toggles; a mark change republishes through
 `triggerNetworkInterfacesChange`. Coverage: `tests/wifi-carrier-loss-bond.test.ts`,
 `streaming/sender-link-report.test.ts`, `tests/netdev-carrier-flag.test.ts`.
 
+**A carrier loss and a roaming move are judged on the one list they leave.**
+The roaming-move rule (`network/roaming-move-mark.ts`) runs in the same
+refresh, after the carrier rule and on its result, and each needs a link that
+stays. Two things keep them from taking each other's last link. The carrier
+rule tells the move rule which interface its removals rest on
+(`CarrierVerdict.onlyBackup`): when every backup a radio it took out has in an
+address family sits on the interface marked for a move, that link stays and the
+move's mark ends `only-backup`; the coordinator may ask again on its next round.
+With a second backup both links leave. And a radio that has a carrier mark is
+no survivor for a move, whether the list keeps it or not: the move rule reads
+the mark itself at the judgement, before the rename and on every tick and
+sender report, so a mark set during the write refuses that list and a cleared
+one counts again without a new list. The move gives way because it is this
+process's own choice and can wait; a radio without carrier carries nothing.
+After a refused rename the row ages start over, so for 2.5 s nothing backs a
+radio without carrier and it is listed again; that is recorded as a case, not
+promised. Coverage: `tests/carrier-and-move-rules-one-list.test.ts`,
+`network/roaming-move-mark.test.ts`.
+
 **The supplicant tells a loss from a roam.** `network/wifi-supplicant-state.ts`
 reads wpa_supplicant's interface `State`, and the `DisconnectReason` signalled
 with it, off the system bus (only `GetNameOwner` and `Properties.Get`, never a
