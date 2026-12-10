@@ -1,18 +1,33 @@
 // @vitest-environment jsdom
-import type { AudioLevelMessage } from "@ceraui/rpc/schemas";
+import type {
+	AudioLevelMessage,
+	ConfigMessage,
+	SourcesMessage,
+	StatusUpdate,
+} from "@ceraui/rpc/schemas";
 import { render } from "@testing-library/svelte";
 import { flushSync } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 let currentLevel: AudioLevelMessage | undefined;
+let config: ConfigMessage | undefined;
+let sources: SourcesMessage | undefined;
+let status: StatusUpdate | undefined;
 
 vi.mock("$lib/rpc/subscriptions.svelte", () => ({
 	getAudioLevel: () => currentLevel,
-	getConfig: () => undefined,
-	getStatus: () => undefined,
+	getConfig: () => config,
+	getSources: () => sources,
+	getStatus: () => status,
 }));
 
 import LiveAudioMeter from "./LiveAudioMeter.svelte";
+
+afterEach(() => {
+	config = undefined;
+	sources = undefined;
+	status = undefined;
+});
 
 function meter(container: HTMLElement): HTMLElement | null {
 	return container.querySelector<HTMLElement>(
@@ -54,6 +69,41 @@ describe("LiveAudioMeter — always-mounted inline meter + staleness watchdog", 
 		expect(
 			innerMeter(container)?.querySelectorAll('[data-testid="audio-channel"]'),
 		).toHaveLength(0);
+	});
+
+	it("shows Checking audio after HDMI locks while the last no-device level is stale", () => {
+		config = { source: "hdmi-in", asrc: "Auto" };
+		status = {
+			is_streaming: true,
+			resolved_asrc_reason: "hdmi",
+			resolved_asrc: "HDMI",
+		};
+		sources = {
+			hardware: "rk3588",
+			sources: [
+				{
+					id: "hdmi-in",
+					pipelineId: "hdmi",
+					origin: "capture",
+					kind: "hdmi",
+					displayName: "HDMI Input",
+					devicePath: "/dev/video0",
+					signal: "present",
+					available: true,
+					modes: [],
+					supportsAudio: true,
+					supportsResolutionOverride: false,
+					supportsFramerateOverride: false,
+					audioKind: "selectable",
+				},
+			],
+		};
+		currentLevel = { unavailable: true, reason: "no_device" };
+		const { container } = render(LiveAudioMeter);
+		vi.advanceTimersByTime(600_000);
+		flushSync();
+		expect(innerMeter(container)?.textContent).toContain("Checking audio…");
+		expect(innerMeter(container)?.dataset.channels).toBe("0");
 	});
 
 	it("renders the meter live from a real level frame (not stale)", () => {

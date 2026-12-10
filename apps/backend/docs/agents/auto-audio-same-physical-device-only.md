@@ -186,9 +186,18 @@ FAIL-OPEN only for missing evidence (no engine answer for the current scan, or
 rows without `alsa_card_id`); an answered empty list is evidence.
 `hdmi-audio-reprobe.ts` (`ensureHdmiAudioCard`) re-probes ONLY that card with a
 udev `remove` then `change` (an `add` lacks `SOUND_INITIALIZED` and loses the
-card) when HDMI video has a signal and the engine does not list it: before Start
-resolves audio for Auto on the HDMI pipeline or for an explicit HDMI pick, and
-from the idle signal recheck (`sources.ts` `runSignalRecheck`). At most once per
+card) when HDMI video has a signal and the engine does not list it. Start runs
+the check before resolving Auto on HDMI, launching an explicit HDMI pick, or
+launching a supported mix with an HDMI leg. Fresh evidence for the same fixed
+kernel card can recover a parked mix leg without changing other accepted audio
+identities. If that leg stays unavailable, the normal mix input and track
+routing rules apply.
+The operator's explicit `No audio` bypasses saved mix legs. Auto's
+`no-capture-audio` result still permits a saved mix to supply audio, which the
+Source card's notice explains.
+
+The same re-probe runs from the idle signal recheck (`sources.ts`
+`runSignalRecheck`). At most once per
 30 s and three times per signal episode; the engine is asked again right before
 the `remove`, and the recheck never probes while streaming. An explicit HDMI pick
 that stays unlisted fails `audio_source_unavailable` with code

@@ -3210,6 +3210,48 @@ async function answerPhysicalMics(
 	});
 }
 
+test("the engine receives the HDMI mix leg that recovered during Start", async () => {
+	setEngineAudioChangeHandler(() => {});
+	try {
+		await audio.updateAudioDevices(await physicalMicScan(["HDMIIN"]));
+		await answerPhysicalMics();
+		const pressed = acceptStartAudio({
+			asrc: "Primary",
+			audio_inputs: [entry("Primary", [1]), entry("HDMIIN", [2])],
+		});
+		expect(pressed.audioEvidence.get("HDMIIN")).toEqual({
+			kind: "unavailable",
+		});
+		expect(
+			await startStream(
+				TEST_PIPELINE,
+				"192.0.2.10",
+				5000,
+				"hdmi-mix",
+				{
+					ensureHdmiAudio: async () => {
+						await answerPhysicalMics(["HDMIIN", "card:HDMIIN"]);
+						return "listed";
+					},
+				},
+				"hdmi-mix",
+				undefined,
+				pressed,
+			),
+		).toEqual({ success: true });
+		expect(launchedAudio()).toEqual([
+			mixed(wire("Primary", [1]), {
+				...wire("HDMIIN", [2]),
+				input_id: "hw:CARD=HDMIIN",
+			}),
+		]);
+	} finally {
+		await audio.updateAudioDevices(await physicalMicScan([]));
+		await answerPhysicalMics();
+		setEngineAudioChangeHandler(undefined);
+	}
+});
+
 test.each([
 	{ name: "the coherent original", instance: "original" },
 	{ name: "an indistinguishable same-report replacement", instance: "other" },

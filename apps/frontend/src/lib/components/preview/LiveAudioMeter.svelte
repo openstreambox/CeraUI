@@ -43,6 +43,7 @@
 import { resolveMessageKey } from '@ceraui/i18n/svelte';
 
 import type { AudioLevelMessage } from '@ceraui/rpc/schemas';
+import { AUDIO_SOURCE_AUTO } from '@ceraui/rpc/schemas';
 import { untrack } from 'svelte';
 import AudioLevelMeter from '$lib/components/preview/AudioLevelMeter.svelte';
 import {
@@ -58,8 +59,8 @@ import {
 	trackMeterSelection,
 } from '$lib/components/preview/audio-meter-liveness';
 
-import { getAudioLevel, getConfig, getStatus } from '$lib/rpc/subscriptions.svelte';
-import { meteredAudioLabel, resolveAudioSourceList } from '$lib/streaming/sourceSummary';
+import { getAudioLevel, getConfig, getSources, getStatus } from '$lib/rpc/subscriptions.svelte';
+import { AUDIO_SOURCE_NO_AUDIO, findSourceById, meteredAudioLabel, resolveAudioSourceList } from '$lib/streaming/sourceSummary';
 import { cn } from '$lib/utils';
 
 interface Props {
@@ -173,6 +174,24 @@ const gapHeld = $derived(
 const dead = $derived(hardDead || (transientGap && !gapHeld));
 const displayLevel = $derived(gapHeld ? heldLevel : level);
 
+// HDMI video can lock while the engine's audio meter is still backing off.
+// Use the reported lock to explain the gap, and wait for a real level to draw bars.
+const checking = $derived.by(() => {
+	if (!dead || superseded || selection === AUDIO_SOURCE_NO_AUDIO) return false;
+	if (level?.reason !== undefined && level.reason !== 'no_device') return false;
+	const status = getStatus();
+	if (status?.audio_off_active === true) return false;
+	const hdmiAudio = selection === AUDIO_SOURCE_AUTO
+		? status?.resolved_asrc_reason === 'hdmi'
+		: status?.audio_sources?.some(({ id, transport }) => id === selection && transport === 'hdmi');
+	if (!hdmiAudio) return false;
+	const config = getConfig();
+	const sourceId = config?.source ?? config?.selected_video_input;
+	if (sourceId === undefined) return false;
+	const source = findSourceById(sourceId, getSources(true)?.sources);
+	return source?.origin === 'capture' && source.kind === 'hdmi' && source.signal === 'present';
+});
+
 // WHICH device these bars belong to. Only shown while they are real: a retired,
 // stale or unavailable reading has no device to name, and labelling one would be
 // the same "bars under the wrong name" the selection gate exists to prevent.
@@ -197,6 +216,7 @@ const meteredDevice = $derived(
 >
 	<AudioLevelMeter
 		class="space-y-1"
+		{checking}
 		peakDb={dead ? [] : (displayLevel?.peak_db ?? [])}
 		reason={pending || stale || superseded ? undefined : displayLevel?.reason}
 		rmsDb={dead ? [] : (displayLevel?.rms_db ?? [])}
