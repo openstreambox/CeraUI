@@ -756,7 +756,7 @@
 	"network.changeSafety.kept.undo": "Deshacer el último cambio de red",
 	"network.changeSafety.summary.ethernetRole": "Cambio de función del puerto {ifname}",
 	"network.otherHotspot.row": "Un dispositivo configurado para otro punto de acceso",
-	"network.otherHotspot.rowHint": "Mantén funcionando su dirección de ingesta y su nombre Wi-Fi guardados",
+	"network.otherHotspot.rowHint": "Sigue funcionando sin volver a configurarlo",
 	"network.otherHotspot.title": "Dispositivo configurado para otro punto de acceso",
 	"network.otherHotspot.desc": "Para una cámara o codificador que aún tiene guardada la dirección de ingesta o el nombre Wi-Fi de otro punto de acceso.",
 	"network.otherHotspot.ingestHeading": "Direcciones de ingesta guardadas",

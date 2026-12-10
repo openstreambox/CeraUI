@@ -756,7 +756,7 @@
 	"network.changeSafety.kept.undo": "마지막 네트워크 변경 되돌리기",
 	"network.changeSafety.summary.ethernetRole": "{ifname} 포트 역할 변경",
 	"network.otherHotspot.row": "다른 핫스팟용으로 설정된 기기",
-	"network.otherHotspot.rowHint": "저장된 인제스트 주소와 Wi-Fi 이름을 그대로 사용",
+	"network.otherHotspot.rowHint": "다시 설정하지 않고 그대로 사용",
 	"network.otherHotspot.title": "다른 핫스팟용으로 설정된 기기",
 	"network.otherHotspot.desc": "다른 핫스팟의 인제스트 주소나 Wi-Fi 이름이 아직 저장된 카메라나 인코더용입니다.",
 	"network.otherHotspot.ingestHeading": "저장된 인제스트 주소",

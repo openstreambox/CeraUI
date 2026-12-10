@@ -756,7 +756,7 @@
 	"network.changeSafety.kept.undo": "Annuler le dernier changement réseau",
 	"network.changeSafety.summary.ethernetRole": "Changement du rôle du port {ifname}",
 	"network.otherHotspot.row": "Un appareil configuré pour un autre point d'accès",
-	"network.otherHotspot.rowHint": "Garder son adresse d'ingestion et son nom Wi-Fi enregistrés",
+	"network.otherHotspot.rowHint": "Le garder en service sans le reconfigurer",
 	"network.otherHotspot.title": "Appareil configuré pour un autre point d'accès",
 	"network.otherHotspot.desc": "Pour une caméra ou un encodeur qui a encore enregistré l'adresse d'ingestion ou le nom Wi-Fi d'un autre point d'accès.",
 	"network.otherHotspot.ingestHeading": "Adresses d'ingestion enregistrées",

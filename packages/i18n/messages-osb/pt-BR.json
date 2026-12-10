@@ -756,7 +756,7 @@
 	"network.changeSafety.kept.undo": "Desfazer a última mudança de rede",
 	"network.changeSafety.summary.ethernetRole": "Mudança da função da porta {ifname}",
 	"network.otherHotspot.row": "Um dispositivo configurado para outro ponto de acesso",
-	"network.otherHotspot.rowHint": "Mantenha funcionando o endereço de ingestão e o nome Wi-Fi salvos",
+	"network.otherHotspot.rowHint": "Continua funcionando sem configurar de novo",
 	"network.otherHotspot.title": "Dispositivo configurado para outro ponto de acesso",
 	"network.otherHotspot.desc": "Para uma câmera ou codificador que ainda tem salvo o endereço de ingestão ou o nome Wi-Fi de outro ponto de acesso.",
 	"network.otherHotspot.ingestHeading": "Endereços de ingestão salvos",

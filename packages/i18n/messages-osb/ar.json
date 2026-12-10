@@ -756,7 +756,7 @@
 	"network.changeSafety.kept.undo": "التراجع عن آخر تغيير في الشبكة",
 	"network.changeSafety.summary.ethernetRole": "تغيير دور المنفذ {ifname}",
 	"network.otherHotspot.row": "جهاز مُعدّ لنقطة اتصال أخرى",
-	"network.otherHotspot.rowHint": "إبقاء عنوان الاستقبال واسم Wi-Fi المحفوظين يعملان",
+	"network.otherHotspot.rowHint": "يبقى يعمل دون إعداده من جديد",
 	"network.otherHotspot.title": "جهاز مُعدّ لنقطة اتصال أخرى",
 	"network.otherHotspot.desc": "لكاميرا أو مُرمِّز لا يزال يحفظ عنوان الاستقبال أو اسم Wi-Fi لنقطة اتصال أخرى.",
 	"network.otherHotspot.ingestHeading": "عناوين الاستقبال المحفوظة",

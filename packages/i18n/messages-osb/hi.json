@@ -756,7 +756,7 @@
 	"network.changeSafety.kept.undo": "आखिरी नेटवर्क बदलाव वापस लें",
 	"network.changeSafety.summary.ethernetRole": "{ifname} पर पोर्ट भूमिका बदलाव",
 	"network.otherHotspot.row": "किसी दूसरे हॉटस्पॉट के लिए सेट किया गया डिवाइस",
-	"network.otherHotspot.rowHint": "उसका सहेजा इनजेस्ट पता और Wi-Fi नाम काम करता रखें",
+	"network.otherHotspot.rowHint": "इसे दोबारा सेट किए बिना चालू रखें",
 	"network.otherHotspot.title": "दूसरे हॉटस्पॉट के लिए सेट किया गया डिवाइस",
 	"network.otherHotspot.desc": "ऐसे कैमरे या एनकोडर के लिए जिसमें अब भी किसी दूसरे हॉटस्पॉट का इनजेस्ट पता या Wi-Fi नाम सहेजा है।",
 	"network.otherHotspot.ingestHeading": "सहेजे गए इनजेस्ट पते",

@@ -756,7 +756,7 @@
 	"network.changeSafety.kept.undo": "撤销上一次网络更改",
 	"network.changeSafety.summary.ethernetRole": "{ifname} 端口角色更改",
 	"network.otherHotspot.row": "为另一个热点设置的设备",
-	"network.otherHotspot.rowHint": "让其保存的推流地址和 Wi-Fi 名称继续可用",
+	"network.otherHotspot.rowHint": "无需重新设置即可继续使用",
 	"network.otherHotspot.title": "为另一个热点设置的设备",
 	"network.otherHotspot.desc": "适用于仍保存着另一个热点推流地址或 Wi-Fi 名称的摄像机或编码器。",
 	"network.otherHotspot.ingestHeading": "已保存的推流地址",

@@ -756,7 +756,7 @@
 	"network.changeSafety.kept.undo": "直前のネットワーク変更を元に戻す",
 	"network.changeSafety.summary.ethernetRole": "{ifname} のポート役割の変更",
 	"network.otherHotspot.row": "別のホットスポット用に設定された機器",
-	"network.otherHotspot.rowHint": "保存済みのインジェストアドレスとWi-Fi名をそのまま使う",
+	"network.otherHotspot.rowHint": "設定し直さずにそのまま使う",
 	"network.otherHotspot.title": "別のホットスポット用に設定された機器",
 	"network.otherHotspot.desc": "別のホットスポットのインジェストアドレスやWi-Fi名が保存されたままのカメラやエンコーダー向けです。",
 	"network.otherHotspot.ingestHeading": "保存済みのインジェストアドレス",

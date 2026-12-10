@@ -756,7 +756,7 @@
 	"network.changeSafety.kept.undo": "Letzte Netzwerkänderung rückgängig machen",
 	"network.changeSafety.summary.ethernetRole": "Änderung der Port-Rolle an {ifname}",
 	"network.otherHotspot.row": "Ein Gerät, das für einen anderen Hotspot eingerichtet ist",
-	"network.otherHotspot.rowHint": "Gespeicherte Ingest-Adresse und WLAN-Name weiter nutzen",
+	"network.otherHotspot.rowHint": "Weiter nutzen, ohne es neu einzurichten",
 	"network.otherHotspot.title": "Gerät für einen anderen Hotspot",
 	"network.otherHotspot.desc": "Für eine Kamera oder einen Encoder, der noch die Ingest-Adresse oder den WLAN-Namen eines anderen Hotspots gespeichert hat.",
 	"network.otherHotspot.ingestHeading": "Gespeicherte Ingest-Adressen",
