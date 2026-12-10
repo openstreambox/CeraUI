@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
 import { portLabelFromIdPath } from "@ceraui/rpc/schemas";
 import type {
 	Telemetry,
@@ -12,6 +12,8 @@ import {
 	noteWriterBindMapReport,
 	resetBindMapReportListeners,
 } from "../modules/streaming/bind-map-disposition.ts";
+import { BIND_MAP_NOTIFICATION } from "../modules/streaming/bind-map-notification.ts";
+import { defaultBindMapSpawnDeps } from "../modules/streaming/bind-map-spawn.ts";
 import { buildBondMapping } from "../modules/streaming/link-mapping-report.ts";
 import { setLinkIdentityDetailResolverForTest } from "../modules/streaming/link-registry.ts";
 import {
@@ -22,6 +24,10 @@ import {
 	startLinkTelemetry,
 	stopLinkTelemetry,
 } from "../modules/streaming/link-telemetry.ts";
+import {
+	notificationExists,
+	notificationRemove,
+} from "../modules/ui/notifications.ts";
 
 // The pinned @ceraui/srtla-send build predates todo 8's additive telemetry
 // fields and its Zod reader STRIPS unknown keys, so the production reader is
@@ -64,7 +70,7 @@ function captureWatch() {
 		calls.push({ cb });
 		return { stop: () => {} };
 	};
-	return { watch };
+	return { watch, calls };
 }
 
 // The bench twin pair, verbatim in the properties that matter: ONE factory MAC
@@ -354,5 +360,118 @@ describe("the normalized disposition reaches the wire", () => {
 		);
 
 		expect(buildBondMapping()?.source).toBe("writer");
+	});
+});
+
+describe("the link mapping notice during sender startup", () => {
+	const unmapped = {
+		bind_map_status: { state: "absent" },
+		disposition: { state: "legacy_unique_only" },
+	};
+	const mapped = {
+		bind_map_status: { state: "active" },
+		disposition: { state: "mapped" },
+	};
+
+	beforeEach(() => {
+		jest.useFakeTimers();
+		notificationRemove(BIND_MAP_NOTIFICATION);
+	});
+
+	afterEach(() => {
+		jest.useRealTimers();
+		notificationRemove(BIND_MAP_NOTIFICATION);
+	});
+
+	test.each([0, 4_000, 6_000])(
+		"a first unmapped report at %d ms that recovers never raises the warning",
+		(delay) => {
+			startWithBond([TWIN_A]);
+			jest.advanceTimersByTime(delay);
+			ingestTelemetryForTest(snapshot([{}], unmapped));
+			expect(buildBondMapping()?.disposition).toBe("legacy_unique_only");
+			expect(notificationExists(BIND_MAP_NOTIFICATION)).toBeUndefined();
+			jest.advanceTimersByTime(1_030);
+			expect(notificationExists(BIND_MAP_NOTIFICATION)).toBeUndefined();
+
+			ingestTelemetryForTest(snapshot([{}], mapped));
+			jest.advanceTimersByTime(5_000);
+			expect(notificationExists(BIND_MAP_NOTIFICATION)).toBeUndefined();
+
+			// A later loss is an established sender's report and is shown immediately.
+			ingestTelemetryForTest(snapshot([{}], unmapped));
+			expect(notificationExists(BIND_MAP_NOTIFICATION)?.type).toBe("warning");
+		},
+	);
+
+	test("a repeated poll of the first snapshot cannot confirm an unavailable mapping", () => {
+		noteWriterBindMapReport("bind-map-passed", [TWIN_A]);
+		const { watch, calls } = captureWatch();
+		startLinkTelemetry("unused", [], { watch });
+		const tick = calls[0]?.cb;
+		if (!tick) throw new Error("no stats watcher");
+
+		const first = snapshot([{}], unmapped);
+		tick({ data: first, stale: false });
+		expect(buildBondMapping()?.disposition).toBe("legacy_unique_only");
+		jest.advanceTimersByTime(1_000);
+		tick({ data: first, stale: false });
+		jest.advanceTimersByTime(1_000);
+		expect(notificationExists(BIND_MAP_NOTIFICATION)).toBeUndefined();
+		tick({ data: snapshot([{}], mapped), stale: false });
+		jest.advanceTimersByTime(5_000);
+		expect(notificationExists(BIND_MAP_NOTIFICATION)).toBeUndefined();
+	});
+
+	test("a lasting first unmapped report raises the warning and recovery retracts it", () => {
+		startWithBond([TWIN_A]);
+		ingestTelemetryForTest(snapshot([{}], unmapped));
+		jest.advanceTimersByTime(1_000);
+		ingestTelemetryForTest(snapshot([{}], unmapped));
+		jest.advanceTimersByTime(1_000);
+		expect(notificationExists(BIND_MAP_NOTIFICATION)).toBeUndefined();
+
+		// The disposition is unchanged, but this snapshot confirms it persisted.
+		ingestTelemetryForTest(snapshot([{}], unmapped));
+		expect(notificationExists(BIND_MAP_NOTIFICATION)?.msg).toContain(
+			"Link mapping is unavailable",
+		);
+		jest.advanceTimersByTime(5_000);
+		expect(notificationExists(BIND_MAP_NOTIFICATION)?.type).toBe("warning");
+
+		ingestTelemetryForTest(snapshot([{}], mapped));
+		expect(notificationExists(BIND_MAP_NOTIFICATION)).toBeUndefined();
+	});
+
+	test("a legacy sender without a typed report still gets the launch warning", () => {
+		defaultBindMapSpawnDeps(() => undefined).announce("capability-unsupported");
+		expect(notificationExists(BIND_MAP_NOTIFICATION)).toBeUndefined();
+		startLinkTelemetry("unused", [], { watch: captureWatch().watch });
+		ingestTelemetryForTest(snapshot([{}]));
+		jest.advanceTimersByTime(4_999);
+		expect(notificationExists(BIND_MAP_NOTIFICATION)).toBeUndefined();
+		jest.advanceTimersByTime(1);
+		expect(notificationExists(BIND_MAP_NOTIFICATION)?.msg).toContain(
+			"Link mapping is unavailable (unsupported)",
+		);
+	});
+
+	test("a lone unmapped report still warns when the startup fallback expires", () => {
+		startWithBond([TWIN_A]);
+		ingestTelemetryForTest(snapshot([{}], unmapped));
+		jest.advanceTimersByTime(4_999);
+		expect(notificationExists(BIND_MAP_NOTIFICATION)).toBeUndefined();
+		jest.advanceTimersByTime(1);
+		expect(notificationExists(BIND_MAP_NOTIFICATION)?.type).toBe("warning");
+	});
+
+	test("stopping telemetry cancels a held warning", () => {
+		startWithBond([TWIN_A]);
+		ingestTelemetryForTest(snapshot([{}], unmapped));
+		expect(notificationExists(BIND_MAP_NOTIFICATION)).toBeUndefined();
+
+		stopLinkTelemetry();
+		jest.advanceTimersByTime(5_000);
+		expect(notificationExists(BIND_MAP_NOTIFICATION)).toBeUndefined();
 	});
 });

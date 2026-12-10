@@ -72,8 +72,7 @@ import {
 	wireLinkPresentation,
 } from "./adapter-leases.ts";
 import type { BondEntry } from "./bind-map.ts";
-import { onBindMapReportChange } from "./bind-map-disposition.ts";
-import { announceBindMapReport } from "./bind-map-notification.ts";
+import { watchBindMapNotice } from "./bind-map-notification.ts";
 import {
 	SRTLA_CONTROL_CONNECT_TIMEOUT_MS,
 	SRTLA_LISTEN_PORT,
@@ -299,9 +298,8 @@ function retireControlSession(): void {
 	subscriptionCleanup?.();
 	subscriptionCleanup = null;
 }
-// Cleanup for the disposition subscription: the operator band follows the ONE
-// normalized stream for the whole session rather than being re-announced per tick.
-let bindMapReportCleanup: (() => void) | null = null;
+// The mapping notice follows the normalized report for this sender's lifetime.
+let bindMapNotice: ReturnType<typeof watchBindMapNotice> | undefined;
 
 // Only the three calls the cutover makes, so a test double is three members
 // rather than the sender's whole method table. `createControlClient` is
@@ -373,7 +371,9 @@ function ingestTelemetry(
 		}
 		// The sender's own verdict REPLACES the writer's synthesized one, and it
 		// is the only half that can observe a degraded reload.
-		ingestSenderBindMapReport(telemetry);
+		if (ingestSenderBindMapReport(telemetry)) {
+			bindMapNotice?.observeSenderReport(telemetry.last_updated_ms);
+		}
 		feedCarrying(telemetry);
 		void confirmAdapterLeases(telemetry.connections, liveGetStats);
 	} else {
@@ -435,10 +435,8 @@ export function startLinkTelemetry(
 		});
 	}
 
-	if (bindMapReportCleanup) bindMapReportCleanup();
-	bindMapReportCleanup = onBindMapReportChange(() => {
-		announceBindMapReport();
-	});
+	bindMapNotice?.stop();
+	bindMapNotice = watchBindMapNotice();
 
 	// Resolve the default interface resolver eagerly (best-effort) so live reads
 	// can map conn_id -> iface without awaiting inside the broadcast path. Skip
@@ -604,10 +602,8 @@ export function stopLinkTelemetry(forwardOwner = false): void {
 	clearContinuityTelemetry();
 	retireControlSession();
 	void closeAdapterLeases();
-	if (bindMapReportCleanup) {
-		bindMapReportCleanup();
-		bindMapReportCleanup = null;
-	}
+	bindMapNotice?.stop();
+	bindMapNotice = undefined;
 	if (handle) {
 		handle.stop();
 		handle = null;
