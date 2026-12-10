@@ -363,6 +363,20 @@ export async function fetchAsOta(
 	return true;
 }
 
+export async function fetchOsChannelFiles(
+	base: string,
+	dir: string,
+	uid: number,
+	fetch = fetchAsOta,
+): Promise<{ json: string; sig: string } | null> {
+	const json = join(dir, "manifest.json");
+	if (!(await fetch(base, json, uid))) return null;
+	const sig = join(dir, "manifest.sig");
+	if (!(await fetch(`${base}.sig`, sig, uid)))
+		throw new OsAgentError("signature_invalid");
+	return { json, sig };
+}
+
 type SignedOsChannel = {
 	readonly data: Uint8Array;
 	readonly signature: Uint8Array;
@@ -384,7 +398,6 @@ export async function checkOsChannel(
 ): Promise<OsChannelManifest | null | undefined> {
 	const signed = await read(settingsChannel, quarantine);
 	if (signed === null) return null;
-	if (!signed) return undefined;
 	const result = await discoverSignedOsManifest(
 		signed.data,
 		signed.signature,
@@ -429,7 +442,7 @@ export async function checkOsChannel(
 async function readSignedOsChannel(
 	settingsChannel: "stable" | "beta",
 	quarantine: UpdateQuarantine,
-): Promise<SignedOsChannel | null | undefined> {
+): Promise<SignedOsChannel | null> {
 	const { board, compatible } = await readBoardIdentity();
 	const bootedVersion = await readBootedOsReleaseVersion();
 	if (!bootedVersion) throw new OsAgentError("booted_version_unknown");
@@ -456,11 +469,8 @@ async function readSignedOsChannel(
 		const dir = await mkdtemp(join(tmpdir(), "ceraui-manifest-"));
 		try {
 			await chown(dir, file.ota_uid, 0);
-			const json = join(dir, "manifest.json");
-			const sig = join(dir, "manifest.sig");
-			if (!(await fetchAsOta(base, json, file.ota_uid))) return null;
-			if (!(await fetchAsOta(`${base}.sig`, sig, file.ota_uid)))
-				return undefined;
+			const files = await fetchOsChannelFiles(base, dir, file.ota_uid);
+			if (files === null) return null;
 			const installed = (
 				await command([
 					"dpkg-query",
@@ -470,8 +480,8 @@ async function readSignedOsChannel(
 				])
 			).trim();
 			return {
-				data: new Uint8Array(await Bun.file(json).arrayBuffer()),
-				signature: new Uint8Array(await Bun.file(sig).arrayBuffer()),
+				data: new Uint8Array(await Bun.file(files.json).arrayBuffer()),
+				signature: new Uint8Array(await Bun.file(files.sig).arrayBuffer()),
 				context: {
 					board,
 					compatible,

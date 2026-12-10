@@ -578,7 +578,9 @@ rule in the maintenance probes.
 - **OS agent** (`os-manifest.ts`, `os-agent.ts`; needs `apt-all-packages` +
   `rauc-verity-streaming`). `checkOsChannel()` fetches
   `channels/<channel>/<board>.json` and `.sig` as `ota_uid` under
-  `updatePinController.run("os", ...)`; `validateSignedOsManifest()` accepts only
+  `updatePinController.run("os", ...)`. Missing JSON reports an unpublished
+  channel. Missing `.sig` beside published JSON fails the check.
+  `validateSignedOsManifest()` accepts only
   a CMS verified against `/etc/rauc/ceralive-keyring.pem` with codeSigning and
   no emailProtection, and a signer CN plus RFC2253 issuer DN that form one pair in
   `MANIFEST_SIGNER_IDENTITIES` (`os-manifest-signer.ts`): `CeraLive OTA Manifest

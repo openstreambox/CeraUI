@@ -1267,8 +1267,8 @@ Active only with `apt-all-packages` and `rauc-verity-streaming`.
 - A 404/410 for the image-channel JSON completes discovery with no candidate
   and sets the in-memory `os.channelUnpublished` detail. The System image section
   then says the channel has no image yet. Any other completed check clears the
-  flag; older backends omit it. Signature fetching, CMS verification and serial
-  replay rules are unchanged.
+  flag; older backends omit it. If the channel JSON exists and its detached
+  signature is missing, the check fails with `signature_invalid`.
 
 ## Transport selection and pinning
 
@@ -1294,11 +1294,9 @@ For an OS channel, the plain-HTTP `generate_204` probe still requires exactly
 Only a completed, certificate-verified HTTPS HEAD to the expected
 `images.ceralive.tv` channel `.json.sig` object may treat 404/410 as a **healthy
 transport with an absent publication**; TLS errors, resets, timeouts and 5xx
-remain unhealthy. The subsequent pinned JSON and signature GETs independently
-require both objects. A verified 404/410 on either returns a successful OS check
-with no candidate (`idle`, no failure notification), not `no-transport`; a
-different fetch or signature failure still refuses. This fix is fixture-tested,
-**not yet board-proven on the fixed build**.
+remain unhealthy. A verified 404/410 on the subsequent pinned JSON GET reports an
+unpublished channel. When the JSON exists, the detached signature must be
+downloaded and verified for the check to succeed. This behavior is fixture-tested.
 
 **Package transactions use the `apt` job on an image declaring
 `transport-uidrange`** (with `apt-all-packages`, on a real device). The refresh,

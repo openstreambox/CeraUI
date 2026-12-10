@@ -4,6 +4,7 @@ import {
 	notifyUpdate,
 } from "../modules/system/update-orchestrator/notifications.ts";
 import { checkOsChannel } from "../modules/system/update-orchestrator/os-agent.ts";
+import { OsAgentError } from "../modules/system/update-orchestrator/os-identity.ts";
 import { UpdateQuarantine } from "../modules/system/update-orchestrator/quarantine.ts";
 import {
 	checkOsManifestResult,
@@ -113,6 +114,31 @@ describe("trusted OS no-candidate discovery", () => {
 			expect(getOsUpdateSummary().candidate).toBeNull();
 			expect(stages()).toBe(0);
 			expect(getPersistentNotifications(true)).toEqual(noticesBefore);
+		},
+	);
+
+	test.each([2, 4])(
+		"fails the OS check on a comparison error at serial watermark %i",
+		async (serial) => {
+			const signed = signedChannel("2026.11.0", serial);
+			const result = await checkOsManifestResult(
+				"stable",
+				(channel, quarantine) =>
+					checkOsChannel(channel, quarantine, async () => ({
+						...signed,
+						verification: {
+							...signed.verification,
+							compare: async () => {
+								throw new OsAgentError("version_comparison_failed");
+							},
+						},
+					})),
+			);
+			expect(result).toMatchObject({
+				available: false,
+				failed: true,
+				reason: "version_comparison_failed",
+			});
 		},
 	);
 

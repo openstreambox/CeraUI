@@ -1,9 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
-	checkOsChannel,
 	fetchAsOta,
+	fetchOsChannelFiles,
 } from "../modules/system/update-orchestrator/os-agent.ts";
-import { UpdateQuarantine } from "../modules/system/update-orchestrator/quarantine.ts";
 import {
 	checkOsManifestResult,
 	checkUpdatesNow,
@@ -80,17 +79,13 @@ describe("OS channel publication over a healthy transport", () => {
 					};
 				},
 			};
-			if (!(await fetchAsOta(base, "/tmp/manifest.json", 987, fetchDeps)))
-				return checkOsChannel(
-					"stable",
-					new UpdateQuarantine(),
-					async () => null,
-				);
-			if (
-				!(await fetchAsOta(`${base}.sig`, "/tmp/manifest.sig", 987, fetchDeps))
-			)
-				return undefined;
-			return candidate;
+			const files = await fetchOsChannelFiles(
+				base,
+				"/tmp",
+				987,
+				(url, path, uid) => fetchAsOta(url, path, uid, fetchDeps),
+			);
+			return files === null ? null : candidate;
 		};
 		setup({
 			runPackageCheck: async () => null,
@@ -129,18 +124,22 @@ describe("OS channel publication over a healthy transport", () => {
 		},
 	);
 
-	test("a missing signature beside a published JSON is also not available", async () => {
-		const { state, urls } = await checkFromHttp(200, 404);
-		expect(state.phase).toBe("idle");
-		expect(state.failureReason).toBeNull();
-		expect(state.osCheck.consecutiveFailures).toBe(0);
-		expect(state.osCheck.lastSuccessAt).not.toBeNull();
-		expect(getOsUpdateSummary().channelUnpublished).toBe(false);
-		expect(urls).toEqual([
-			"https://images.ceralive.tv/channels/stable/rock-5b-plus.json",
-			"https://images.ceralive.tv/channels/stable/rock-5b-plus.json.sig",
-		]);
-	});
+	test.each([404, 410])(
+		"a missing signature (%i) beside published JSON fails the check",
+		async (status) => {
+			const { state, urls } = await checkFromHttp(200, status);
+			expect(state.phase).toBe("idle");
+			expect(state.failureReason).toBe("signature_invalid");
+			expect(state.osCheck.consecutiveFailures).toBe(1);
+			expect(state.osCheck.lastSuccessAt).toBeNull();
+			expect(getOsUpdateSummary().channelUnpublished).toBe(false);
+			expect(getOsUpdateSummary().candidate).toBeNull();
+			expect(urls).toEqual([
+				"https://images.ceralive.tv/channels/stable/rock-5b-plus.json",
+				"https://images.ceralive.tv/channels/stable/rock-5b-plus.json.sig",
+			]);
+		},
+	);
 
 	test("a published channel still offers the verified candidate", async () => {
 		const { state, urls } = await checkFromHttp(200);
@@ -160,19 +159,23 @@ describe("OS channel publication over a healthy transport", () => {
 		expect(state.osCheck.consecutiveFailures).toBe(1);
 	});
 
-	test("curl TLS verification failure cannot be mistaken for an unpublished channel", async () => {
-		const outcome = await fetchAsOta(
-			"https://images.ceralive.tv/channels/stable/rock-5b-plus.json",
-			"/tmp/manifest.json",
-			987,
-			{
-				readUid: async () => "987",
-				run: async () => ({ exitCode: 60, stdout: "404", stderr: "TLS" }),
-			},
-		).then(
-			() => "resolved",
-			(error: unknown) => error,
-		);
-		expect(outcome).toMatchObject({ reason: "manifest_fetch_failed" });
-	});
+	test.each([
+		["TLS verification failure", 60],
+		["timeout", 28],
+	] as const)(
+		"curl %s cannot be mistaken for an unpublished channel",
+		async (label, exitCode) => {
+			await expect(
+				fetchAsOta(
+					"https://images.ceralive.tv/channels/stable/rock-5b-plus.json",
+					"/tmp/manifest.json",
+					987,
+					{
+						readUid: async () => "987",
+						run: async () => ({ exitCode, stdout: "404", stderr: label }),
+					},
+				),
+			).rejects.toMatchObject({ reason: "manifest_fetch_failed" });
+		},
+	);
 });
