@@ -578,7 +578,8 @@ export const SPAWN_POLICY: readonly SpawnSite[] = [
 		id: "system.power",
 		file: "rpc/procedures/system.procedure.ts",
 		symbol: "defaultPowerCommandRunner",
-		command: "[poweroff|reboot] (spawnSync)",
+		command:
+			"[/usr/bin/ceralive-poweroff|ceralive-reboot, --no-wait] (spawnSync, 20 s timeout) when the image's power broker is installed, else [busctl, --system, --timeout=25, call, login1 PowerOffWithFlags|RebootWithFlags, t, 0] (spawnSync, 30 s timeout); no fallback to a direct target start",
 		class: "terminal-spawnSync",
 		contract: {
 			timed: false,
@@ -590,6 +591,24 @@ export const SPAWN_POLICY: readonly SpawnSite[] = [
 		status: "enforced",
 		mechanism: "synchronous host power-down; terminal by design",
 	},
+	{
+		id: "moblink.relay",
+		file: "modules/moblink/relay-runner.ts",
+		symbol: "createRelayRunner",
+		command: "moblink-relay-service (private argv)",
+		class: "supervised-worker",
+		contract: {
+			timed: false,
+			startupTimeout: true,
+			shutdownCleanup: true,
+			shutdownAbort: false,
+			lifetimeTimeoutExempt: true,
+		},
+		status: "enforced",
+		mechanism:
+			"constant-label supervisor; launch readiness only, owned shutdown; child output discarded",
+	},
+
 	{
 		id: "streamloop.srtlaSend",
 		file: "modules/streaming/streamloop/process-runner.ts",
@@ -625,6 +644,23 @@ export const SPAWN_POLICY: readonly SpawnSite[] = [
 			"superviseWorker startup-readiness gate + stopSRTIngest() shutdown cleanup; no process-lifetime timeout",
 	},
 	{
+		id: "ingest.srtForward",
+		file: "modules/ingest/srt-forward.ts",
+		symbol: "initSrtForward",
+		command: "[srt-live-transmit, ...]",
+		class: "supervised-worker",
+		contract: {
+			timed: false,
+			startupTimeout: true,
+			shutdownCleanup: true,
+			shutdownAbort: false,
+			lifetimeTimeoutExempt: true,
+		},
+		status: "enforced",
+		mechanism:
+			"superviseWorker startup-readiness gate + stopSrtForward() shutdown cleanup; no process-lifetime timeout",
+	},
+	{
 		id: "selfFencing.spawnOp",
 		file: "modules/remote-control/self-fencing.ts",
 		symbol: "spawnOp",
@@ -657,6 +693,40 @@ export const SPAWN_POLICY: readonly SpawnSite[] = [
 		status: "enforced",
 		mechanism:
 			"spawnWatcher runs dmesg -w with shutdown-abort cleanup and no process-lifetime timeout",
+	},
+	{
+		id: "wifi.iwStationEvents",
+		file: "modules/wifi/wifi-hotspot-station-events.ts",
+		symbol: "HotspotStationEvents (spawnWatcher iw event)",
+		command: "[iw, event]",
+		class: "watcher",
+		contract: {
+			timed: false,
+			startupTimeout: false,
+			shutdownCleanup: false,
+			shutdownAbort: true,
+			lifetimeTimeoutExempt: true,
+		},
+		status: "enforced",
+		mechanism:
+			"spawnWatcher runs iw event only while a hotspot is up; stopHotspotStationEvents aborts it at shutdown and when the last hotspot stops; restarts back off to one a minute",
+	},
+	{
+		id: "network.wifiCarrierWatch",
+		file: "modules/network/wifi-carrier-watch.ts",
+		symbol: "WifiCarrierWatch (spawnWatcher ip -o monitor link)",
+		command: "[ip, -o, monitor, link]",
+		class: "watcher",
+		contract: {
+			timed: false,
+			startupTimeout: false,
+			shutdownCleanup: false,
+			shutdownAbort: true,
+			lifetimeTimeoutExempt: true,
+		},
+		status: "enforced",
+		mechanism:
+			"spawnWatcher runs ip monitor link on a device (never under mocks) with stderr discarded; stopWifiCarrierWatch aborts it at shutdown and a failed reader reaps its child; restarts back off to one a minute unless a child lived 30 s, its marks are cleared meanwhile and the 5 s netif poll covers the gap",
 	},
 	{
 		id: "sensors.dmesgRk3588",
@@ -1125,10 +1195,11 @@ export const SPAWN_POLICY: readonly SpawnSite[] = [
 			"spawnWithTimeout/collectBoundedChild rejects termination-induced zero; enable maps typed timeout to addon_validation_failed auto-disable",
 	},
 	{
-		id: "revisions.readRevision",
+		id: "revisions.probe",
 		file: "modules/system/revisions.ts",
-		symbol: "readRevision",
-		command: "cmd.split(' ') (spawnSync, version probes)",
+		symbol: "probe",
+		command:
+			"git rev-parse --short HEAD (dpkg-query via revisions.installedPackageVersion)",
 		class: "bounded-probe",
 		contract: {
 			timed: true,
@@ -1139,7 +1210,7 @@ export const SPAWN_POLICY: readonly SpawnSite[] = [
 		},
 		status: "enforced",
 		mechanism:
-			"git rev-parse / `<exec> -v` quick probes; Bun.spawnSync timeout caps a hung probe → 'unknown revision'",
+			"spawnWithTimeout bounds TERM/KILL cleanup; a timed-out git probe provides no build commit. The SRTLA version read goes through execFileP in refreshSenderRevision",
 	},
 	{
 		id: "revisions.installedPackageVersion",
@@ -1156,7 +1227,7 @@ export const SPAWN_POLICY: readonly SpawnSite[] = [
 		},
 		status: "enforced",
 		mechanism:
-			"isRealDevice()-gated one-shot at boot; Bun.spawnSync timeout caps a hung dpkg lock, and a non-zero exit or empty stdout resolves `undefined` so the ladder falls through to the git rung rather than throwing",
+			"one-shot at boot gated by the system-control capability; spawnWithTimeout bounds a hung child, and a timeout, non-zero exit or empty stdout resolves `undefined` so the ladder falls through to the git rung rather than throwing",
 	},
 	{
 		id: "srtlaSend.capabilityProbe",
@@ -1342,6 +1413,40 @@ export const SPAWN_POLICY: readonly SpawnSite[] = [
 		status: "enforced",
 		mechanism: "run() bounds scoped conntrack flushes during hard-down",
 	},
+	{
+		id: "devices.helperUnit",
+		file: "modules/devices/usb-helper-start.ts",
+		symbol: "startHelperUnit",
+		command: "[systemctl, start, <allowlisted unit>]",
+		class: "bounded-command",
+		contract: {
+			timed: true,
+			startupTimeout: false,
+			shutdownCleanup: false,
+			shutdownAbort: false,
+			lifetimeTimeoutExempt: false,
+		},
+		status: "enforced",
+		mechanism:
+			"spawnWithTimeout starts only ceralive-typec-recheck.service (70s) or ceralive-modem-usbspeed@<kernel port>.service (310s). The argv is built from an allowlist. The Type-C oneshot keeps its own re-arm file. The USB 2 oneshot takes the ModemManager inhibit itself; this site does not call mmcli. Failures are rethrown without the command.",
+	},
+	{
+		id: "devices.helperUnitState",
+		file: "modules/devices/usb-helper-start.ts",
+		symbol: "helperUnitIsActive",
+		command: "[systemctl, show, -p, ActiveState,Job, <allowlisted unit>]",
+		class: "bounded-probe",
+		contract: {
+			timed: true,
+			startupTimeout: false,
+			shutdownCleanup: false,
+			shutdownAbort: false,
+			lifetimeTimeoutExempt: false,
+		},
+		status: "enforced",
+		mechanism:
+			"spawnWithTimeout reads ActiveState and Job (5s) for the same allowlisted units as devices.helperUnit. A non-empty job is busy. The caller sees only a busy/idle boolean.",
+	},
 ] as const;
 
 /**
@@ -1449,6 +1554,7 @@ import {
 	SpawnTimeoutError,
 	type SpawnWithTimeoutResult,
 } from "./bounded-spawn.ts";
+import { activeSpawnOverride, assertOwnerMayRun } from "./effect-owner.ts";
 
 /** Rejection raised when a supervised worker fails to become ready in time. */
 export class StartupTimeoutError extends Error {
@@ -1468,11 +1574,15 @@ export async function spawnWithTimeout(
 	argv: string[],
 	opts?: BoundedSpawnOptions,
 ): Promise<SpawnWithTimeoutResult> {
+	// The one owner check of this primitive: refused before it starts.
+	assertOwnerMayRun(opts?.owner, argv);
 	const timeoutMs = opts?.timeoutMs ?? DEFAULT_SPAWN_TIMEOUT_MS;
 	const command = argv.join(" ");
 	if (opts?.signal?.aborted) {
 		throw new SpawnTimeoutError(command);
 	}
+	const override = activeSpawnOverride();
+	if (override) return override(argv);
 
 	const child = Bun.spawn(argv, {
 		stdin: "ignore",
