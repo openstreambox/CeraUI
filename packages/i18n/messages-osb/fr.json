@@ -788,7 +788,8 @@
 	"network.view.modemsLookingBody": "Le démarrage est encore en cours. Un modem apparaîtra ici dès qu'il sera trouvé.",
 	"systemLogs.events.noPreviousBoot": "Aucun démarrage antérieur dans le journal.",
 	"systemLogs.events.timeUnverified": "Heure non vérifiée",
-	"notifications.streamAutostartBusyFailed": "Échec du démarrage automatique : l'appareil était encore occupé au moment de l'essai. Appuyez sur Démarrer la diffusion pour passer en direct. Ouvrez Paramètres → Journaux système pour plus de détails.",
+	"notifications.streamAutostartBusyFailed": "Le démarrage automatique a échoué car l’appareil était occupé. Sélectionnez Démarrer la diffusion quand il est prêt. S’il reste occupé, ouvrez Paramètres → Journaux système.",
 	"notifications.streamAutostartFailed": "Échec du démarrage automatique. {reason}",
-	"notifications.streamAutostartFailedGeneric": "Échec du démarrage automatique. Ouvrez Paramètres → Journaux système pour plus de détails."
+	"notifications.streamAutostartFailedGeneric": "Échec du démarrage automatique. Ouvrez Paramètres → Journaux système pour plus de détails.",
+	"notifications.streamAutostartNoInput": "Le démarrage automatique a échoué. Aucune vidéo n’est arrivée sur l’entrée {protocol}. Démarrez votre caméra ou votre encodeur, puis sélectionnez Démarrer la diffusion."
 }

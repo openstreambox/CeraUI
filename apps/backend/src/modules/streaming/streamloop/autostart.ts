@@ -48,6 +48,11 @@ import {
 	startWaitsForNetworkInput,
 } from "../start-without-input.ts";
 import { assertStreamLaunchOwnership } from "../stream-launch-ownership.ts";
+import type { NetworkInputKind } from "../stream-reconnect.ts";
+import {
+	type BootInputCheck,
+	reconnectAfterStartWithoutInput,
+} from "../stream-reconnect-wiring.ts";
 import { streamRestorationInFlight } from "../stream-restoration-flight.ts";
 import {
 	getStreamSessionSnapshot,
@@ -104,11 +109,20 @@ export async function autostartWaitsForInput(
 	result: EndedStart,
 	waits: typeof startWaitsForNetworkInput = startWaitsForNetworkInput,
 	current: () => boolean = () => true,
+	bootInput?: BootInputCheck,
 ): Promise<"rtmp" | "srt" | undefined> {
 	if (!current()) return undefined;
 	// The Start at boot raised no start notice of its own (it is quiet), so
 	// the wait has none to take back: one that stands is another Start's.
-	const input = await waits(result, { removeNotice: () => undefined }, current);
+	const input = await waits(
+		result,
+		{
+			removeNotice: () => undefined,
+			waitForNetworkInput: (current) =>
+				reconnectAfterStartWithoutInput(current, bootInput),
+		},
+		current,
+	);
 	if (input !== undefined)
 		logger.info("autostart waits for the network input", { input });
 	return input;
@@ -257,6 +271,7 @@ export async function autoStartStream(
 
 	// If the config is invalid, then we won't ever be able to start, so don't retry
 	const config = getConfig();
+	const pipelineId = config.pipeline;
 	const startAudio = acceptStartAudio();
 	let c: Awaited<ReturnType<typeof validateConfig>>;
 	try {
@@ -357,15 +372,22 @@ export async function autoStartStream(
 		storeEventsBefore("stream_autostart_failed", {
 			reason: result.failure.class,
 		});
-	if (
-		(await autostartWaitsForInput(
-			result,
-			startWaitsForNetworkInput,
-			current,
-		)) !== undefined
-	)
-		return;
 	if (result.result === "failed") {
+		let missingInput: NetworkInputKind | undefined;
+		if (
+			(await autostartWaitsForInput(
+				result,
+				startWaitsForNetworkInput,
+				current,
+				{
+					pipeline: pipelineId,
+					onReconnectDisabled: (input) => {
+						missingInput = input;
+					},
+				},
+			)) !== undefined
+		)
+			return;
 		logger.error("autostart failed", {
 			attemptId: result.attemptId,
 			phase: result.failure.phase,
@@ -376,7 +398,16 @@ export async function autoStartStream(
 			retryState: result.failure.retriable ? "exhausted" : "not_retriable",
 		});
 		// An operator Stop that came with the failure ended the Start at boot.
-		if (current())
+		if (!current()) return;
+		if (missingInput !== undefined) {
+			const protocol = missingInput.toUpperCase();
+			tellAutostartFailed({
+				reason: "network_input_empty",
+				message: `Automatic stream start failed. No video arrived on the ${protocol} input. Start your camera or encoder, then press Start Stream.`,
+				key: "notifications.streamAutostartNoInput",
+				params: { protocol },
+			});
+		} else {
 			tellAutostartFailed({
 				reason: result.failure.class,
 				message:
@@ -394,6 +425,7 @@ export async function autoStartStream(
 					retryState: result.failure.retriable ? "exhausted" : "not_retriable",
 				},
 			});
+		}
 		return;
 	}
 	if (result.result === "busy") {
@@ -402,7 +434,7 @@ export async function autoStartStream(
 			tellAutostartFailed({
 				reason: "session_busy",
 				message:
-					"Automatic stream start failed: the device was still busy when it tried. Press Start Stream to go live. Open Settings → System Logs for details.",
+					"Automatic stream start failed because the device was busy. Try Start Stream when the device is ready. If it stays busy, open Settings → System Logs.",
 				key: "notifications.streamAutostartBusyFailed",
 				params: {
 					phase: "params",

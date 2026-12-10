@@ -2458,6 +2458,7 @@ export const SUPPORT_REASON_TEMPLATES: readonly (readonly string[])[] = [
 	["module did not re-enumerate"],
 	["module reset pending"],
 	["netif"],
+	["network_input_empty"],
 	["network_links_unavailable"],
 	["nm-gone"],
 	["no data after a module restart and a reconnect"],

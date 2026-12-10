@@ -788,7 +788,8 @@
 	"network.view.modemsLookingBody": "ما زال بدء التشغيل جاريًا. سيظهر المودم هنا فور العثور عليه.",
 	"systemLogs.events.noPreviousBoot": "لا يوجد إقلاع سابق في السجل.",
 	"systemLogs.events.timeUnverified": "الوقت غير مؤكّد",
-	"notifications.streamAutostartBusyFailed": "فشل بدء البث التلقائي: كان الجهاز لا يزال مشغولًا عند المحاولة. اضغط «بدء البث» للبث المباشر. افتح الإعدادات ← سجلات النظام لمعرفة التفاصيل.",
+	"notifications.streamAutostartBusyFailed": "تعذّر بدء البث تلقائيًا لأن الجهاز كان مشغولًا. اضغط «بدء البث» عندما يصبح الجهاز جاهزًا. إذا ظلّ مشغولًا، فافتح الإعدادات ← سجلات النظام.",
 	"notifications.streamAutostartFailed": "فشل بدء البث التلقائي. {reason}",
-	"notifications.streamAutostartFailedGeneric": "فشل بدء البث التلقائي. افتح الإعدادات ← سجلات النظام لمعرفة التفاصيل."
+	"notifications.streamAutostartFailedGeneric": "فشل بدء البث التلقائي. افتح الإعدادات ← سجلات النظام لمعرفة التفاصيل.",
+	"notifications.streamAutostartNoInput": "تعذّر بدء البث تلقائيًا. لم يصل فيديو إلى مدخل {protocol}. شغّل الكاميرا أو جهاز الترميز، ثم اضغط «بدء البث»."
 }

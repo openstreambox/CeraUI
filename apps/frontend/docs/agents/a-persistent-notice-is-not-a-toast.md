@@ -113,6 +113,11 @@ sentences from the catalog). Two failures have their sentence under another
 name: unsupported SRT encryption settings, which the device tells by the
 failure's code, and too many pending starts.
 
+When a Start at boot fails at the onboard HDMI signal check, its notice also
+tells the operator that the device tried to start. Both surfaces show that
+notice in place of the sensor's matching no-signal notice while both stand.
+The sensor notice keeps its own recovery and dismissal lifetime in the store.
+
 `src/tests/notification-locale.test.ts` covers both persistent surfaces,
 parameter translation, stable entries and rows across a locale switch, and
 literal device messages.
