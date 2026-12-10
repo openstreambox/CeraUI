@@ -187,8 +187,13 @@ export function compactPlainMessages() {
 			if (id === PLAIN_MESSAGE_RUNTIME) {
 				return `import { experimentalStaticLocale, getLocale } from ${JSON.stringify(path.join(PARAGLIDE_OUTDIR, "runtime.js"))};
 const locales = ${JSON.stringify(PLAIN_LOCALES)};
-export const plainMessage = (base, messages) => (_inputs, options = {}) =>
-	messages[locales.indexOf(experimentalStaticLocale ?? options.locale ?? getLocale())] ?? base;
+export const plainMessage = (base, table) => {
+	const messages = typeof table === "string" ? table.split("|") : table;
+	return (_inputs, options = {}) => {
+		const message = messages[locales.indexOf(experimentalStaticLocale ?? options.locale ?? getLocale())];
+		return message ?? base;
+	};
+};
 export const templateMessage = (key, packed) => {
 	const parts = packed.split("|");
 	return (i, options = {}) => {
@@ -200,7 +205,8 @@ export const templateMessage = (key, packed) => {
 			if (!PER_MESSAGE_MODULE.test(id)) return null;
 			const source = readFileSync(id, "utf8");
 			const match = PLAIN_LOOKUP.exec(source);
-			if (!match?.[1] || !match[2] || !PLAIN_PREAMBLE.test(source.slice(0, match.index)))
+			const base = match?.[2];
+			if (!match?.[1] || !base || !PLAIN_PREAMBLE.test(source.slice(0, match.index)))
 				return compactTemplate(source);
 			const translations = new Map<string, string>();
 			for (const [, locale, message] of match[1].matchAll(PLAIN_BRANCH)) {
@@ -208,8 +214,17 @@ export const templateMessage = (key, packed) => {
 					return null;
 				translations.set(locale, message);
 			}
-			const table = PLAIN_LOCALES.map((locale) => translations.get(locale) ?? "null").join(",");
-			const replacement = `plainMessage(${match[2]},[${table}]);`;
+			// Pack one string per message to remove repeated JS string delimiters.
+			// Keep the array when a translation itself uses the separator.
+			const literals = PLAIN_LOCALES.map((locale) => translations.get(locale) ?? base);
+			let table = `[${literals.join(",")}]`;
+			try {
+				const values = literals.map((literal) => JSON.parse(literal) as string);
+				if (values.every((text) => !text.includes("|"))) table = JSON.stringify(values.join("|"));
+			} catch {
+				// Keep valid JS literals even if a future generator uses non-JSON escapes.
+			}
+			const replacement = `plainMessage(${base},${table});`;
 			return `import { plainMessage } from ${JSON.stringify(PLAIN_MESSAGE_RUNTIME)};\n${source.replace(match[0], () => replacement)}`;
 		},
 	};

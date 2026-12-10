@@ -197,7 +197,11 @@ export function resolveNotificationText(
 			? translate({ features })
 			: notification.msg;
 	}
-	if (notification.key === AUTOSTART_FAILED_NOTICE_KEY) {
+	// Hosted dialogs never subscribe to the device's boot notices.
+	if (
+		!import.meta.env.CERAUI_FEDERATION &&
+		notification.key === AUTOSTART_FAILED_NOTICE_KEY
+	) {
 		// The failure's own sentence, or the copy that points to the device log.
 		const reasonKey = autostartFailureReasonKey(notification.params);
 		const reason =

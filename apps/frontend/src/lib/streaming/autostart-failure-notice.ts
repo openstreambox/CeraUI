@@ -16,27 +16,29 @@ export const AUTOSTART_FAILED_GENERIC_KEY =
 const REASON_PREFIX = "live.startFailure.class.";
 
 // The catalog's own list: `autostart-failure-notice.test.ts` derives it.
-export const AUTOSTART_FAILURE_REASON_KEYS: ReadonlySet<string> = new Set(
-	[
-		"audio_source_unavailable",
-		"capture_source_unavailable.composition-unsupported",
-		"capture_source_unavailable.device_busy",
-		"capture_source_unavailable.negotiation_failed",
-		"capture_source_unavailable.no_signal",
-		"capture_source_unavailable.secondary-unavailable",
-		"engine_internal",
-		"engine_restarting",
-		"engine_unavailable",
-		"modem_transition_active",
-		"mutation_blocked",
-		"protocol_incompatible",
-		"receiver_unreachable",
-		"recovery_pending",
-		"start_invalid",
-		"start_timeout",
-		"update_in_progress",
-	].map((token) => `${REASON_PREFIX}${token}`),
-);
+export const AUTOSTART_FAILURE_REASON_KEYS: ReadonlySet<string> =
+	/* @__PURE__ */ (() =>
+		new Set(
+			[
+				"audio_source_unavailable",
+				"capture_source_unavailable.composition-unsupported",
+				"capture_source_unavailable.device_busy",
+				"capture_source_unavailable.negotiation_failed",
+				"capture_source_unavailable.no_signal",
+				"capture_source_unavailable.secondary-unavailable",
+				"engine_internal",
+				"engine_restarting",
+				"engine_unavailable",
+				"modem_transition_active",
+				"mutation_blocked",
+				"protocol_incompatible",
+				"receiver_unreachable",
+				"recovery_pending",
+				"start_invalid",
+				"start_timeout",
+				"update_in_progress",
+			].map((token) => `${REASON_PREFIX}${token}`),
+		))();
 
 /** Sentences the Live page keeps outside `live.startFailure.class.`. */
 export const AUTOSTART_SRT_ENCRYPTION_KEY =

@@ -48,6 +48,9 @@ via `bun run build:federation` from the CeraUI root (delegates to the frontend
   Tailwind's scan of `federation.css`. Hosted dialogs and their shared
   dependencies remain scanned. The same exclusion list rejects imports from
   those directories so a new component cannot silently lose its utility styles.
+  The shared notification store also drops its device-only boot failure
+  formatter in the hosted builds. Hosted dialogs never subscribe to boot
+  notices, so their signed catalog does not need the device's failure sentences.
 - **CI ordering caveat**: the backend `build` script does `rm -rf ../../dist/`, so
   `build:federation` MUST run AFTER `bun run build` (the full SPA/backend build) — never before,
   or its output is wiped.
