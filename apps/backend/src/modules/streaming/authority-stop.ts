@@ -162,8 +162,12 @@ export function admissionDecision(
 
 export type BoundFlight = {
 	readonly settled: Promise<void>;
-	/** A person's press joined this flight: write `operator` unless the open still will. */
-	readonly upgrade: () => void;
+	/**
+	 * A person's press joined this flight: write `operator` unless the open
+	 * still will. The press is its own caller, so its write runs on `deadline`
+	 * rather than on the first caller's.
+	 */
+	readonly upgrade: (deadline?: StopRequestDeadline) => void;
 };
 
 /**
@@ -178,7 +182,12 @@ export function settleBound(
 	io: AuthorityIo,
 	facts: StopFacts,
 	observeOnly: boolean,
-	sweep: () => Promise<void>,
+	/**
+	 * Local cleanup. `released` is true only when the engine itself released the
+	 * stream; on quarantine, replacement or lost authority the sweep must not
+	 * treat the sender as ended.
+	 */
+	sweep: (released: boolean) => Promise<void>,
 	callerDeadline?: StopRequestDeadline,
 ): BoundFlight {
 	const target = facts.target;
@@ -198,12 +207,18 @@ export function settleBound(
 	let swept: "no" | "running" | "done" = "no";
 	let sweeping: Promise<void> | undefined;
 	let after: Outcome | undefined;
+	/** The deadline of the person's press that joined this flight, if any. */
+	let operatorDeadline: StopRequestDeadline | undefined;
 	// Read at write time, so a press that joins before the write makes it the person's.
 	const wanted = (): StopCause | undefined => {
 		if (target === undefined || processChanged) return undefined;
 		// A queued Stop whose caller already got stop_timeout writes nothing new.
+		// A person's press is judged on its own deadline, not the first caller's.
+		if (facts.cause === "operator") {
+			const deadline = operatorDeadline ?? callerDeadline;
+			return deadline?.expired() === true ? undefined : "operator";
+		}
 		if (callerDeadline?.expired() === true) return undefined;
-		if (facts.cause === "operator") return "operator";
 		return observeOnly ? undefined : engineStopCause(facts.cause);
 	};
 	const fenced = () =>
@@ -261,9 +276,9 @@ export function settleBound(
 			void open();
 		}, delay);
 	};
-	const startSweep = () => {
+	const startSweep = (released: boolean) => {
 		swept = "running";
-		sweeping = sweep();
+		sweeping = sweep(released);
 		void sweeping.then(
 			() => {
 				if (done) return;
@@ -284,7 +299,7 @@ export function settleBound(
 	const settleAfterSweep = (outcome: Outcome) => {
 		after = outcome;
 		if (swept === "done") finish(outcome);
-		else if (swept === "no") startSweep();
+		else if (swept === "no") startSweep(false);
 	};
 	const judge = (frame: Status, afterSweep: boolean) => {
 		const decision = admissionDecision(frame, target?.id);
@@ -306,7 +321,7 @@ export function settleBound(
 			case "vacant":
 				arm("B");
 				if (!fenced()) return;
-				if (swept === "no") startSweep();
+				if (swept === "no") startSweep(true);
 				else if (swept === "done" && afterSweep) finish({ kind: "released" });
 		}
 	};
@@ -387,7 +402,8 @@ export function settleBound(
 			if (client === next) retry();
 		}
 	};
-	const upgrade = () => {
+	const upgrade = (deadline?: StopRequestDeadline) => {
+		if (deadline !== undefined) operatorDeadline = deadline;
 		if (done || processChanged || target === undefined) return;
 		if (written === "operator") return;
 		// Not at its write point yet: the open reads the person's cause itself.
@@ -397,6 +413,9 @@ export function settleBound(
 		void (async () => {
 			const next = await io.connect();
 			try {
+				// Ownership at dispatch: a flight that settled, or a press whose
+				// caller already got its answer, writes nothing.
+				if (done || operatorDeadline?.expired() === true) return;
 				if (next.hello.instance_id !== target.instance) return;
 				await next.stop({ attempt_id: target.id, cause: "operator" });
 				target.stopAnswered = true;

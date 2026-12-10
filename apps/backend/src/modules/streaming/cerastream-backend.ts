@@ -1589,8 +1589,8 @@ export class CerastreamBackend implements StreamingBackend {
 	}
 
 	/** A person's press joining the running Stop. */
-	upgradeBoundStop(): void {
-		this.boundFlight?.upgrade();
+	upgradeBoundStop(deadline?: StopRequestDeadline): void {
+		this.boundFlight?.upgrade(deadline);
 	}
 
 	/**
@@ -1600,7 +1600,7 @@ export class CerastreamBackend implements StreamingBackend {
 	 */
 	settleStop(
 		request: StopRequest,
-		sweep: () => Promise<void>,
+		sweep: (released: boolean) => Promise<void>,
 		deadline?: StopRequestDeadline,
 	): Promise<void> | undefined {
 		const { facts } = request;
