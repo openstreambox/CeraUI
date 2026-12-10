@@ -28,9 +28,9 @@
  * wire value (`leaseRefusal` below is the one table both sides read, so the two
  * refusals can never drift apart). Release is idempotent, so an outer `finally`
  * may release after the body already did, and a stale lease can never free a
- * later holder. The one exception is outside this primitive: a Stream Start
- * waits, for a bounded time, for a dead-bearer link teardown to release
- * (`linkTeardownSettled`) before it asks.
+ * later holder. The bounded wait sits outside this primitive: a Stream Start
+ * waits for dead-bearer teardown, and restoration also waits for active
+ * per-device mutations, before asking for admission.
  *
  * SCOPE: this module is the PRIMITIVE plus its streaming-side wiring, GENERALIZED
  * from the single `"modem-transition"` holder to a PER-PHYSICAL-DEVICE mutation
@@ -231,11 +231,11 @@ export function streamingAdmissionCount(): number {
 export const LINK_TEARDOWN_MAX_HOLD_MS = 6_000;
 
 /**
- * How long a Start waits for a link teardown before it is admitted or refused
- * as usual. Longer than one hold, and no new teardown begins while a Start
- * waits, so the wait ends because the hold ended.
+ * How long a Start waits for modem holds before admission. This covers one
+ * complete link teardown, and bounds the wait for per-device mutations whose
+ * own deadlines may run much longer.
  */
-export const START_LINK_TEARDOWN_WAIT_MS = 8_000;
+export const START_MODEM_ADMISSION_WAIT_MS = 8_000;
 
 /**
  * A dead-bearer reconnect taking one modem's link down: the interlock held as
@@ -266,6 +266,7 @@ export function tryAcquireLinkTeardown(
 		if (linkTeardown !== current) return;
 		linkTeardown = undefined;
 		current.resolve();
+		notifyModemHoldRelease();
 	};
 	const expiry = setTimeout(release, maxHoldMs);
 	teardownExpiry = expiry;
@@ -306,7 +307,7 @@ export function linkTeardownSettled(): Promise<void> | undefined {
 }
 
 /**
- * Mark a Start as waiting for a link teardown; no new teardown begins until
+ * Mark a Start as waiting for modem admission; no new teardown begins until
  * the returned function runs. Idempotent, so a `finally` may call it twice.
  */
 export function beginLinkTeardownWait(): () => void {
@@ -343,6 +344,7 @@ export function resetLifecycleInterlock(): void {
 	teardown?.resolve();
 	activeMutations.clear();
 	mutationBlocks.clear();
+	notifyModemHoldRelease();
 	for (const key of [...releaseWaiters.keys()]) wakeReleaseWaiters(key);
 }
 
@@ -379,6 +381,21 @@ const activeMutations = new Map<
 >();
 const mutationBlocks = new Map<string, MutationBlock>();
 let nextMutationToken = 0;
+const modemHoldReleaseListeners = new Set<() => void>();
+
+export function hasStreamingMutation(): boolean {
+	return [...activeMutations.values()].some((holder) => !holder.journalOnly);
+}
+
+/** A wake-up is an invitation to reread the holds before attempting admission. */
+export function onModemHoldRelease(listener: () => void): () => void {
+	modemHoldReleaseListeners.add(listener);
+	return () => modemHoldReleaseListeners.delete(listener);
+}
+
+function notifyModemHoldRelease(): void {
+	for (const listener of modemHoldReleaseListeners) listener();
+}
 
 /**
  * Try to take the mutation lease for one physical device.
@@ -450,8 +467,10 @@ function grantKeyLease(
 			return true;
 		},
 		release: () => {
-			if (activeMutations.get(stableKey)?.token !== token) return;
+			const owner = activeMutations.get(stableKey);
+			if (owner?.token !== token) return;
 			activeMutations.delete(stableKey);
+			if (!owner.journalOnly) notifyModemHoldRelease();
 			wakeReleaseWaiters(stableKey);
 		},
 	};
@@ -605,10 +624,19 @@ export function streamingBlockingMutation(): MutationBlock | undefined {
  * other links. A mutation still in flight (`mutation_in_progress`) keeps holding
  * every start until it settles.
  */
-export function globalStreamHold(): MutationBlock | undefined {
+export function globalStreamHold(
+	deferActiveMutation = false,
+): MutationBlock | undefined {
 	for (const block of mutationBlocks.values()) {
-		if (block.blocksStreaming && block.refusal !== "mutation_blocked")
-			return block;
+		if (!block.blocksStreaming || block.refusal === "mutation_blocked")
+			continue;
+		if (
+			deferActiveMutation &&
+			block.refusal === "mutation_in_progress" &&
+			activeMutations.get(block.stableKey)?.journalOnly === false
+		)
+			continue;
+		return block;
 	}
 	return undefined;
 }
