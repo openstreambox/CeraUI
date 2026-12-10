@@ -186,6 +186,9 @@ export type StreamSessionOrchestratorDeps = {
 		request?: StopRequest,
 		deadline?: StopRequestDeadline,
 	) => Promise<void>;
+	readonly stopHealthUnknown?: () => boolean;
+	/** Success requires the replacement engine and local sender cleanup. */
+	readonly restartEngineAfterStopTimeout?: () => Promise<void>;
 	/** True while the backend holds a stream negotiated with `lifecycle-authority`. */
 	readonly streamAuthority?: () => boolean;
 	/** The stream a Stop admitted now may write to. */
@@ -393,6 +396,7 @@ export type StreamSessionOrchestratorDeps = {
  * periods.
  */
 export const SILENT_WITNESS_QUERIES = 2;
+const STOP_RECOVERY_COOLDOWN_MS = 60_000;
 
 /**
  * How long a Start at boot waits for a read of the engine that is under way.
@@ -527,6 +531,7 @@ export function createStreamSessionOrchestrator(
 	// clock step at boot neither extends nor ends it.
 	let lossRetiredAt: number | undefined;
 	const now = deps.now ?? (() => performance.now());
+	let nextStopRecoveryAt = Number.NEGATIVE_INFINITY;
 	const lossStopWindowMs =
 		deps.lossStopWindowMs ?? RESTORATION_UNKNOWN_DEADLINE_MS;
 	const stopDeadlineMs = deps.stopDeadlineMs ?? STOP_DEADLINE_MS;
@@ -1524,6 +1529,41 @@ export function createStreamSessionOrchestrator(
 				: joinFlight(stopFlight, cause),
 		);
 	};
+	const recoverTimedOutStop = async (facts: StopFacts, owner: SessionOwner) => {
+		const restart = deps.restartEngineAfterStopTimeout;
+		if (
+			restart === undefined ||
+			facts.cause !== "operator" ||
+			facts.authority ||
+			deps.streamAuthority?.() === true ||
+			active?.launchAdmitted !== true ||
+			active.cancelled ||
+			active.generation !== owner.generation ||
+			!ownership.owns(owner) ||
+			cleanup.pending ||
+			now() < nextStopRecoveryAt
+		)
+			return false;
+
+		nextStopRecoveryAt = now() + STOP_RECOVERY_COOLDOWN_MS;
+		logger.warn("restarting cerastream after a timed-out operator Stop", {
+			generation: owner.generation,
+		});
+		try {
+			await restart();
+			if (!ownership.commit(owner, "idle", "idle")) return false;
+			active = undefined;
+			logger.info("cerastream restarted after a timed-out operator Stop", {
+				generation: owner.generation,
+			});
+			return true;
+		} catch (error) {
+			logger.warn("cerastream restart after a timed-out operator Stop failed", {
+				error,
+			});
+			return false;
+		}
+	};
 	const runStop = async (
 		facts: StopFacts,
 		claimRestart: ClaimRestart | undefined,
@@ -1607,6 +1647,10 @@ export function createStreamSessionOrchestrator(
 
 		const stoppedGeneration = active?.generation ?? ownership.generation;
 		const cancellingStart = ownership.state === "starting";
+		// Stop itself retires telemetry. Recovery uses the last health verdict
+		// before the runtime Stop changes the sources behind it.
+		const healthUnknownAtAdmission =
+			!facts.authority && deps.stopHealthUnknown?.() === true;
 		if (cancellingStart && active !== undefined) {
 			active.cancelled = true;
 			active.cancelFacts = facts;
@@ -1652,7 +1696,6 @@ export function createStreamSessionOrchestrator(
 				reconcileAfterFlight = true;
 				return { result: "stop_failed", reason: error.message };
 			}
-			ownership.commit(owner, "stop_failed", "unknown");
 			// Protection holds once; then the replacement peer's own state is learned.
 			if (peerChanged(error)) reconcileAfterFlight = true;
 			const reason = error instanceof Error ? error.message : "stop_failed";
@@ -1666,6 +1709,13 @@ export function createStreamSessionOrchestrator(
 					reason,
 				},
 			);
+			if (
+				reason === "stop_timeout" &&
+				healthUnknownAtAdmission &&
+				(await recoverTimedOutStop(facts, owner))
+			)
+				return { result: "stopped" };
+			ownership.commit(owner, "stop_failed", "unknown");
 			return { result: "stop_failed", reason };
 		}
 	};

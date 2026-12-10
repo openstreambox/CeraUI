@@ -198,3 +198,109 @@ describe("a stop that never settles must not poison the session", () => {
 		).toMatchObject({ result: "started" });
 	});
 });
+
+test("an operator Stop waits for engine recovery after an unknown-health timeout", async () => {
+	const restart = Promise.withResolvers<void>();
+	const restartEntered = Promise.withResolvers<void>();
+	let restarts = 0;
+	const deps = {
+		createAttemptId: () => crypto.randomUUID(),
+		setStreamingStatus: () => {},
+		stopRuntime: async () => {
+			throw new Error("stop_timeout");
+		},
+		queryRuntime: async () => "unknown" as const,
+		stopHealthUnknown: () => true,
+		restartEngineAfterStopTimeout: () => {
+			restarts++;
+			restartEntered.resolve();
+			return restart.promise;
+		},
+	};
+	const session = createStreamSessionOrchestrator(deps);
+	const start = () => session.start({ origin: "ui", launch: async () => {} });
+	expect(await start()).toMatchObject({ result: "started" });
+	const stop = session.stop("operator");
+	const first = await Promise.race([
+		stop.then(({ result }) => result),
+		restartEntered.promise.then(() => "restarting"),
+	]);
+	const concurrentStart = await start();
+	const secondStop = session.stop("operator");
+	restart.resolve();
+
+	expect(first).toBe("restarting");
+	expect(concurrentStart).toMatchObject({ result: "busy" });
+	expect(await stop).toEqual({ result: "stopped" });
+	expect(await secondStop).toEqual({ result: "stopped" });
+	expect(restarts).toBe(1);
+	expect(session.streamLiveness()).toBe("idle");
+	expect(await start()).toMatchObject({ result: "started" });
+	expect(await session.stop("operator")).toEqual({
+		result: "stop_failed",
+		reason: "stop_timeout",
+	});
+	expect(restarts).toBe(1);
+});
+
+test.each([
+	[false, { result: "stop_failed", reason: "stop_timeout" }, 0],
+	[true, { result: "stopped" }, 1],
+] as const)(
+	"uses unknown health at Stop admission (%s) even when health changes in cleanup",
+	async (initialUnknown, result, expectedRestarts) => {
+		let unknown = initialUnknown;
+		let restarts = 0;
+		const session = createStreamSessionOrchestrator({
+			createAttemptId: () => crypto.randomUUID(),
+			setStreamingStatus: () => {},
+			stopRuntime: async () => {
+				unknown = !initialUnknown;
+				throw new Error("stop_timeout");
+			},
+			queryRuntime: async () => "unknown",
+			stopHealthUnknown: () => unknown,
+			restartEngineAfterStopTimeout: async () => {
+				restarts++;
+			},
+		});
+		await session.start({ origin: "ui", launch: async () => {} });
+		expect(await session.stop("operator")).toEqual(result);
+		expect(restarts).toBe(expectedRestarts);
+	},
+);
+
+test.each([
+	["known health", "operator", false, false, 0],
+	["automatic Stop", "reconfigure", true, false, 0],
+	["authority engine", "operator", true, true, 0],
+	["failed restart", "operator", true, false, 1],
+] as const)(
+	"keeps Stop failed with %s",
+	async (_label, cause, unknown, authority, expectedRestarts) => {
+		let restarts = 0;
+		const session = createStreamSessionOrchestrator({
+			createAttemptId: () => crypto.randomUUID(),
+			setStreamingStatus: () => {},
+			stopRuntime: async () => {
+				throw new Error("stop_timeout");
+			},
+			queryRuntime: async () => "unknown",
+			streamAuthority: () => authority,
+			stopHealthUnknown: () => unknown,
+			restartEngineAfterStopTimeout: async () => {
+				restarts++;
+				throw new Error("engine_restart_unconfirmed");
+			},
+		});
+		await session.start({ origin: "ui", launch: async () => {} });
+		for (let retry = 0; retry < 2; retry++) {
+			expect(await session.stop(cause)).toEqual({
+				result: "stop_failed",
+				reason: "stop_timeout",
+			});
+		}
+		expect(restarts).toBe(expectedRestarts);
+		expect(session.streamLiveness()).toBe("unknown");
+	},
+);

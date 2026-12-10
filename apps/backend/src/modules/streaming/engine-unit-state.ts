@@ -19,6 +19,64 @@ import { run } from "../../helpers/run.ts";
 
 export const ENGINE_UNIT = "cerastream.service";
 
+function engineUnitProperties(stdout: string): Map<string, string> {
+	const rows = new Map<string, string>();
+	for (const line of stdout.split("\n")) {
+		const at = line.indexOf("=");
+		if (at > 0) rows.set(line.slice(0, at), line.slice(at + 1).trim());
+	}
+	return rows;
+}
+
+function hasRunningMainProcess(rows: Map<string, string>): boolean {
+	return (
+		rows.get("LoadState") === "loaded" &&
+		rows.get("ActiveState") === "active" &&
+		rows.get("SubState") === "running" &&
+		/^[1-9]\d*$/.test(rows.get("MainPID") ?? "")
+	);
+}
+
+async function runningEngineInvocation(): Promise<string | undefined> {
+	const rows = engineUnitProperties(
+		await run(
+			"systemctl",
+			[
+				"show",
+				ENGINE_UNIT,
+				"--property=LoadState,ActiveState,SubState,MainPID,InvocationID",
+			],
+			{ timeout: 2_000, maxBuffer: 4096 },
+		),
+	);
+	const invocation = rows.get("InvocationID");
+	return hasRunningMainProcess(rows) &&
+		invocation !== undefined &&
+		/^(?!0{32}$)[0-9a-f]{32}$/.test(invocation)
+		? invocation
+		: undefined;
+}
+
+/** Recover a legacy engine whose teardown is blocked inside the process. */
+export async function restartWedgedEngine(): Promise<void> {
+	const original = await runningEngineInvocation();
+	if (original === undefined) throw new Error("engine_restart_unconfirmed");
+	// An ordinary restart waits out the unit's SIGTERM grace period on a wedge.
+	// End the blocked main process before waiting for the replacement start job.
+	await run(
+		"systemctl",
+		["kill", "--signal=SIGKILL", "--kill-whom=main", ENGINE_UNIT],
+		{ timeout: 3_000, maxBuffer: 4096 },
+	);
+	await run("systemctl", ["restart", ENGINE_UNIT], {
+		timeout: 10_000,
+		maxBuffer: 4096,
+	});
+	const replacement = await runningEngineInvocation();
+	if (replacement === undefined || replacement === original)
+		throw new Error("engine_restart_unconfirmed");
+}
+
 /**
  * `systemctl show` output proves a stopped engine only when the unit is
  * known, has no main process, and is inactive, failed, or waiting to restart
@@ -26,11 +84,7 @@ export const ENGINE_UNIT = "cerastream.service";
  * under this name, unparseable) proves nothing.
  */
 export function parseEngineUnitStopped(stdout: string): boolean {
-	const rows = new Map<string, string>();
-	for (const line of stdout.split("\n")) {
-		const at = line.indexOf("=");
-		if (at > 0) rows.set(line.slice(0, at), line.slice(at + 1).trim());
-	}
+	const rows = engineUnitProperties(stdout);
 	if (rows.get("LoadState") !== "loaded" || rows.get("MainPID") !== "0")
 		return false;
 	const active = rows.get("ActiveState");
@@ -66,20 +120,8 @@ export async function engineUnitStopped(
  * process. Read as `systemctl show --timestamp=unix` (`@<seconds>`).
  */
 export function parseEngineMainStartedAt(stdout: string): number | undefined {
-	const rows = new Map<string, string>();
-	for (const line of stdout.split("\n")) {
-		const at = line.indexOf("=");
-		if (at > 0) rows.set(line.slice(0, at), line.slice(at + 1).trim());
-	}
-	const pid = rows.get("MainPID");
-	if (
-		rows.get("LoadState") !== "loaded" ||
-		rows.get("ActiveState") !== "active" ||
-		rows.get("SubState") !== "running" ||
-		pid === undefined ||
-		!/^[1-9]\d*$/.test(pid)
-	)
-		return undefined;
+	const rows = engineUnitProperties(stdout);
+	if (!hasRunningMainProcess(rows)) return undefined;
 	const stamp = /^@(\d+)$/.exec(rows.get("ExecMainStartTimestamp") ?? "");
 	if (stamp === null) return undefined;
 	const seconds = Number(stamp[1]);
