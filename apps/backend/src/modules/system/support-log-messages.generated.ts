@@ -2211,6 +2211,7 @@ export const SUPPORT_ERROR_TEMPLATES: readonly (readonly string[])[] = [
 	["tailscaled ", ": ", " ", ""],
 	["tc_apply_failed"],
 	["terminal unit probe failed"],
+	["the hotspot was activated again"],
 	["the install's unit"],
 	["the interface is not an access point"],
 	["the mock BT mic seed is missing"],

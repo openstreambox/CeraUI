@@ -74,6 +74,10 @@ let nameProblems = $state<{ index: number; field: 'name' | 'password'; reason: H
 
 const supported = $derived(names?.supported === true);
 
+// Each opening starts a new generation. A load or write that answers after a
+// later opening belongs to a dialog that is gone, and is dropped.
+let generation = 0;
+
 function applyIngest(status: SavedIngestStatus): void {
 	urls = status.entries.map((entry) => entry.url);
 	urlReasons = status.entries.map((entry) => entry.reason);
@@ -86,7 +90,9 @@ function applyNames(status: HotspotExtraNamesStatus): void {
 }
 
 async function load(): Promise<void> {
+	const current = ++generation;
 	loading = true;
+	saving = false;
 	savedNotice = false;
 	ingestFailed = false;
 	namesFailed = false;
@@ -95,6 +101,7 @@ async function load(): Promise<void> {
 		rpc.network.getSavedIngest(),
 		rpc.network.getHotspotExtraNames(),
 	]);
+	if (current !== generation) return;
 	ingestLoadFailed = ingest.status !== 'fulfilled';
 	if (ingest.status === 'fulfilled') applyIngest(ingest.value);
 	// A device that cannot answer the names call has no names part at all.
@@ -111,9 +118,10 @@ function nonEmptyUrls(): string[] {
 	return urls.map((url) => url.trim()).filter((url) => url !== '');
 }
 
-async function saveIngest(): Promise<boolean> {
+async function saveIngest(current: number): Promise<boolean> {
 	try {
 		const result = await rpc.network.setSavedIngest({ urls: nonEmptyUrls() });
+		if (current !== generation) return false;
 		if (result.saved) {
 			applyIngest(result.status);
 			return true;
@@ -121,12 +129,12 @@ async function saveIngest(): Promise<boolean> {
 		const reasons = new Map(result.status.entries.map((entry) => [entry.url, entry.reason]));
 		urlReasons = urls.map((url) => reasons.get(url.trim()));
 	} catch {
-		ingestFailed = true;
+		if (current === generation) ingestFailed = true;
 	}
 	return false;
 }
 
-async function saveNames(): Promise<boolean> {
+async function saveNames(current: number): Promise<boolean> {
 	try {
 		const extra = await rpc.network.setHotspotExtraNames({
 			entries: rows.map((row) => ({
@@ -134,6 +142,7 @@ async function saveNames(): Promise<boolean> {
 				...(row.password === '' ? {} : { password: row.password }),
 			})),
 		});
+		if (current !== generation) return false;
 		if (extra.saved) {
 			applyNames(extra.status);
 			return true;
@@ -141,13 +150,14 @@ async function saveNames(): Promise<boolean> {
 		names = extra.status;
 		nameProblems = extra.problems;
 	} catch {
-		namesFailed = true;
+		if (current === generation) namesFailed = true;
 	}
 	return false;
 }
 
 async function save(): Promise<void> {
 	if (saving) return;
+	const current = generation;
 	saving = true;
 	savedNotice = false;
 	ingestFailed = false;
@@ -155,10 +165,11 @@ async function save(): Promise<void> {
 	nameProblems = [];
 	// Neither write waits on or is skipped by the other.
 	const writes = [
-		...(ingestLoadFailed ? [] : [saveIngest()]),
-		...(supported ? [saveNames()] : []),
+		...(ingestLoadFailed ? [] : [saveIngest(current)]),
+		...(supported ? [saveNames(current)] : []),
 	];
 	const results = await Promise.all(writes);
+	if (current !== generation) return;
 	saving = false;
 	savedNotice = results.length > 0 && results.every(Boolean);
 }

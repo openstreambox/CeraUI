@@ -333,3 +333,35 @@ describe("one part failing", () => {
 		expect(screen.queryByTestId("other-hotspot-ingest-failed")).toBeNull();
 	});
 });
+
+describe("close and reopen", () => {
+	it("a load from an earlier opening never replaces the current one", async () => {
+		const URL_OLD = "rtmp://172.20.10.1:1935/live/old-key";
+		let finishFirst: (status: SavedIngestStatus) => void = () => undefined;
+		network.getHotspotExtraNames.mockResolvedValue(ABSENT);
+		network.getSavedIngest.mockImplementationOnce(
+			() =>
+				new Promise<SavedIngestStatus>((resolve) => {
+					finishFirst = resolve;
+				}),
+		);
+		network.getSavedIngest.mockRejectedValueOnce(new Error("offline"));
+		const { rerender } = render(OtherHotspotDeviceDialog, {
+			props: { open: true },
+		});
+		await waitFor(() =>
+			expect(network.getSavedIngest).toHaveBeenCalledTimes(1),
+		);
+		await rerender({ open: false });
+		await rerender({ open: true });
+		expect(
+			await screen.findByTestId("other-hotspot-ingest-load-failed"),
+		).toBeTruthy();
+		finishFirst(ingest([{ url: URL_OLD, served: true }], "active"));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(screen.getByTestId("other-hotspot-ingest-load-failed")).toBeTruthy();
+		expect(screen.queryByDisplayValue(URL_OLD)).toBeNull();
+		await save();
+		expect(network.setSavedIngest).not.toHaveBeenCalled();
+	});
+});

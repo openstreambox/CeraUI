@@ -265,6 +265,8 @@ type FakeAp = {
 	pointed?: boolean;
 	/** The file contents the last accepted reload took, if it was pointed. */
 	loaded?: string;
+	/** NetworkManager's active connection for the AP; a new one is a new block. */
+	activation?: string;
 };
 
 type Fake = {
@@ -283,6 +285,8 @@ type Fake = {
 		busy: boolean;
 		/** Runs once the locks are taken, before anything is mutated. */
 		onLock?: () => void;
+		/** Runs on every `wpa_cli status`, after its answer was read. */
+		onStatus?: (ap: FakeAp) => void;
 		saveFails: boolean;
 	};
 };
@@ -323,6 +327,10 @@ function fake(init: Partial<Fake["state"]> = {}): Fake {
 			return { success: true, result: await fn() };
 		},
 		mainNames: () => state.mainNames,
+		activation: async (ifname) => {
+			const ap = state.aps.find((entry) => entry.ifname === ifname);
+			return ap ? (ap.activation ?? "/ActiveConnection/1") : undefined;
+		},
 		readFile: async () => state.file,
 		writeFile: async (contents) => {
 			state.file = contents;
@@ -336,10 +344,13 @@ function fake(init: Partial<Fake["state"]> = {}): Fake {
 			calls.push([ifname, ...args]);
 			const ap = state.aps.find((entry) => entry.ifname === ifname);
 			if (!ap) throw new Error("no such interface");
-			if (args[0] === "status")
-				return `bssid=02:00:00:00:00:01\nfreq=2437\nssid=Main\nid=${
+			if (args[0] === "status") {
+				const answer = `bssid=02:00:00:00:00:01\nfreq=2437\nssid=Main\nid=${
 					ap.id ?? "0"
 				}\nmode=${ap.mode ?? "AP"}\nwpa_state=COMPLETED\n`;
+				state.onStatus?.(ap);
+				return answer;
+			}
 			if (args[0] === "raw" && args[1] === "RELOAD_WPA_PSK") {
 				if (ap.refuseReload) return "FAIL\n";
 				ap.loaded = ap.pointed ? state.file : undefined;
@@ -616,6 +627,80 @@ describe("applyHotspotExtraNames when something fails", () => {
 		const status = await applyHotspotExtraNames(f.deps);
 		expect(f.calls.filter(([, cmd]) => cmd === "set_network")).toEqual([]);
 		expect(status.wpa3Skipped).toBe(true);
+	});
+
+	test("after a restart, a refusal returns a hotspot that held the previous file to it", async () => {
+		const f = fake({ aps: twoAps() });
+		f.config.hotspot_extra_name_passwords = OLD;
+		expect((await applyHotspotExtraNames(f.deps)).state).toBe("active");
+		stopHotspotExtraNamesForTest();
+		const [wlan0, wlan1] = f.state.aps as [FakeAp, FakeAp];
+		wlan1.refuseReload = true;
+		f.config.hotspot_extra_name_passwords = NEW;
+		expect((await applyHotspotExtraNames(f.deps)).state).toBe("failed");
+		expect(f.state.file).toBe(OLD_FILE);
+		expect(wlan0).toMatchObject({ pointed: true, loaded: OLD_FILE });
+		expect(wlan1).toMatchObject({ pointed: true, loaded: OLD_FILE });
+	});
+
+	test("a clear before any hotspot is found keeps the file until one is, then clears it", async () => {
+		const f = fake({ aps: [{ ifname: "wlan0", security: "wpa2" }] });
+		f.config.hotspot_extra_name_passwords = NEW;
+		await applyHotspotExtraNames(f.deps);
+		stopHotspotExtraNamesForTest();
+		const aps = f.state.aps;
+		f.state.aps = [];
+		delete f.config.hotspot_extra_name_passwords;
+		const early = await applyHotspotExtraNames(f.deps);
+		expect(early.state).toBe("waiting");
+		expect(f.state.file).toBe("");
+		f.state.aps = aps;
+		expect((await applyHotspotExtraNames(f.deps)).state).toBe("off");
+		const [wlan0] = aps as [FakeAp];
+		expect(wlan0.pointed).toBe(false);
+		expect(wlan0.loaded).toBeUndefined();
+		expect(f.state.file).toBeUndefined();
+	});
+
+	test("a clear with no hotspot removes a file no hotspot was pointed at", async () => {
+		const f = fake();
+		f.config.hotspot_extra_name_passwords = NEW;
+		expect((await applyHotspotExtraNames(f.deps)).state).toBe("waiting");
+		delete f.config.hotspot_extra_name_passwords;
+		expect((await applyHotspotExtraNames(f.deps)).state).toBe("off");
+		expect(f.state.file).toBeUndefined();
+	});
+
+	test("a hotspot activated again between its status read and the change keeps its new block", async () => {
+		const f = fake({
+			aps: [{ ifname: "wlan0", security: "wpa2", activation: "/a/1" }],
+		});
+		f.state.onStatus = (ap) => {
+			f.state.onStatus = undefined;
+			Object.assign(ap, { activation: "/a/2", id: "1", pointed: false });
+		};
+		f.config.hotspot_extra_name_passwords = NEW;
+		expect((await applyHotspotExtraNames(f.deps)).state).toBe("active");
+		const sets = f.calls.filter(([, cmd]) => cmd === "set_network");
+		expect(sets.map(([, , id]) => id)).toEqual(["1"]);
+		expect(f.state.aps[0]).toMatchObject({ pointed: true });
+	});
+
+	test("a clear skips a hotspot activated again between its status read and the unset", async () => {
+		const f = fake({
+			aps: [{ ifname: "wlan0", security: "wpa2", activation: "/a/1" }],
+		});
+		f.config.hotspot_extra_name_passwords = NEW;
+		await applyHotspotExtraNames(f.deps);
+		f.calls.length = 0;
+		f.state.onStatus = (ap) => {
+			f.state.onStatus = undefined;
+			Object.assign(ap, { activation: "/a/2", id: "1", pointed: false });
+		};
+		delete f.config.hotspot_extra_name_passwords;
+		expect((await applyHotspotExtraNames(f.deps)).state).toBe("off");
+		const sets = f.calls.filter(([, cmd]) => cmd === "set_network");
+		expect(sets.map(([, , id]) => id)).toEqual(["1"]);
 	});
 
 	test("a hotspot whose adapter is busy is not touched", async () => {

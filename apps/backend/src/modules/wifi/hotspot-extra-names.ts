@@ -37,6 +37,7 @@ import { execFileP } from "../../helpers/exec.ts";
 import { logger } from "../../helpers/logger.ts";
 import { getConfig, saveConfig } from "../config.ts";
 import { onNetworkInterfacesChange } from "../network/network-interfaces.ts";
+import { nmDeviceProp } from "../network/network-manager.ts";
 import { hasRecordedCapability } from "../system/board-capabilities.ts";
 import { getAllHotspotCredentials } from "./hotspot-credentials.ts";
 import {
@@ -100,6 +101,11 @@ export interface HotspotExtraNamesDeps {
 	) => Promise<{ success: true; result: T } | { success: false }>;
 	/** Every hotspot's own name, running or not. */
 	mainNames: () => string[];
+	/**
+	 * NetworkManager's active connection on the AP interface, or undefined
+	 * while none is fully up. A new one means a new network block.
+	 */
+	activation: (ifname: string) => Promise<string | undefined>;
 	readFile: () => Promise<string | undefined>;
 	/** Replace the file atomically, mode 0600. */
 	writeFile: (contents: string) => Promise<void>;
@@ -271,6 +277,12 @@ export const defaultHotspotExtraNamesDeps: HotspotExtraNamesDeps = {
 		return locked.success ? locked : { success: false };
 	},
 	mainNames: mainNamesNow,
+	activation: async (ifname) => {
+		const state = await nmDeviceProp(ifname, "GENERAL.STATE,GENERAL.CON-PATH");
+		return Number.parseInt(state?.[0] ?? "", 10) === 100 && state?.[1]
+			? state[1]
+			: undefined;
+	},
 	readFile: readFileIfPresent,
 	writeFile: (contents) => writeFileAtomically(contents),
 	removeFile: removeFileIfPresent,
@@ -282,6 +294,8 @@ export const defaultHotspotExtraNamesDeps: HotspotExtraNamesDeps = {
 
 /** Hotspots this process pointed at the file, to unset when the list empties. */
 const applied = new Set<string>();
+/** This process wrote the file where there was none and pointed nothing at it. */
+let fileUnreferenced = false;
 let lastStatus: HotspotExtraNamesStatus | undefined;
 
 function networkId(statusText: string): string {
@@ -301,22 +315,43 @@ async function expectOk(
 	if (out.trim() !== "OK") throw new Error(`${args[0]} was refused`);
 }
 
-/** Point one hotspot's network `id` at the file, or unset it (`NULL`), and reload. */
+/** A hotspot's network block: its id, as read under one activation. */
+type Block = { ifname: string; id: string; activation: string };
+
+class ActivationChanged extends Error {
+	constructor() {
+		super("the hotspot was activated again");
+	}
+}
+
+/**
+ * Point one hotspot's block at the file, or unset it (`NULL`), and reload.
+ * The block is checked to still be the one its id was read from: after a new
+ * activation the id may name another block.
+ */
 async function pointAt(
 	deps: HotspotExtraNamesDeps,
-	ifname: string,
-	id: string,
+	block: Block,
 	value: string,
 ): Promise<void> {
+	const { ifname, id } = block;
+	if ((await deps.activation(ifname)) !== block.activation)
+		throw new ActivationChanged();
 	await expectOk(deps, ifname, ["set_network", id, "wpa_psk_file", value]);
 	await expectOk(deps, ifname, ["raw", "RELOAD_WPA_PSK"]);
 }
 
-async function readNetworkId(
+async function readBlock(
 	deps: HotspotExtraNamesDeps,
 	ifname: string,
-): Promise<string> {
-	return networkId(await deps.wpaCli(ifname, ["status"]));
+): Promise<Block> {
+	const activation = await deps.activation(ifname);
+	if (activation === undefined) throw new ActivationChanged();
+	return {
+		ifname,
+		id: networkId(await deps.wpaCli(ifname, ["status"])),
+		activation,
+	};
 }
 
 function message(error: unknown): string {
@@ -443,12 +478,22 @@ async function clearNames(
 	// A tracked hotspot that is no longer running restarts with a fresh block.
 	for (const ifname of applied)
 		if (!running.has(ifname)) applied.delete(ifname);
+	// With nothing found to unset, a hotspot not discovered yet may still read
+	// the file: it stays, emptied, until one is found and let go of it.
+	if (targets.length === 0 && !fileUnreferenced) {
+		const file = await deps.readFile();
+		if (file !== undefined) {
+			if (file !== "") await deps.writeFile("");
+			return { kind: "done", state: "waiting" };
+		}
+	}
 	let refused = false;
 	for (const { ifname } of targets) {
 		try {
-			await pointAt(deps, ifname, await readNetworkId(deps, ifname), "NULL");
+			await pointAt(deps, await readBlock(deps, ifname), "NULL");
 			applied.delete(ifname);
 		} catch (error) {
+			if (error instanceof ActivationChanged) return { kind: "changed" };
 			refused = true;
 			applied.add(ifname);
 			deps.log(`hotspot extra names: unset on ${ifname}: ${message(error)}`);
@@ -456,6 +501,7 @@ async function clearNames(
 	}
 	if (refused) return { kind: "done", state: "failed" };
 	await deps.removeFile().catch(() => undefined);
+	fileUnreferenced = false;
 	return { kind: "done", state: "off" };
 }
 
@@ -467,23 +513,27 @@ async function pointNames(
 	const previous = await deps.readFile();
 	const contents = renderHotspotNamesFile(entries);
 	if (previous !== contents) await deps.writeFile(contents);
-	if (targets.length === 0) return { kind: "done", state: "waiting" };
+	if (targets.length === 0) {
+		if (previous === undefined) fileUnreferenced = true;
+		return { kind: "done", state: "waiting" };
+	}
 
-	const before = new Set(applied);
-	const touched: { ifname: string; id: string }[] = [];
+	const touched: Block[] = [];
 	for (const { ifname } of targets) {
-		let id: string | undefined;
 		try {
-			id = await readNetworkId(deps, ifname);
-			touched.push({ ifname, id });
-			await pointAt(deps, ifname, id, `"${HOTSPOT_EXTRA_NAMES_FILE}"`);
+			const block = await readBlock(deps, ifname);
+			touched.push(block);
+			await pointAt(deps, block, `"${HOTSPOT_EXTRA_NAMES_FILE}"`);
 			applied.add(ifname);
+			fileUnreferenced = false;
 		} catch (error) {
 			deps.log(
 				`hotspot extra names: ${ifname} did not take the names: ${message(error)}`,
 			);
-			await restore(deps, touched, before, previous);
-			return { kind: "done", state: "failed" };
+			await restore(deps, touched, previous);
+			return error instanceof ActivationChanged
+				? { kind: "changed" }
+				: { kind: "done", state: "failed" };
 		}
 	}
 	deps.log(
@@ -496,14 +546,15 @@ async function pointNames(
 
 /**
  * Put the previous file back after a refusal, best effort, and return every
- * hotspot this pass touched to what it had: pointed at the previous file and
- * reloaded when it was pointed before, unset otherwise. A hotspot whose undo
- * is refused stays tracked, so a later clear still unsets it.
+ * hotspot this pass touched to it: pointed at the previous file and reloaded
+ * when there was one, unset otherwise. The previous file is the evidence that
+ * survives a restart: while it exists, the running hotspots were pointed at
+ * it. A hotspot whose undo is refused stays tracked, so a later clear still
+ * unsets it; one activated again has a fresh block that never read the file.
  */
 async function restore(
 	deps: HotspotExtraNamesDeps,
-	touched: readonly { ifname: string; id: string }[],
-	before: ReadonlySet<string>,
+	touched: readonly Block[],
 	previous: string | undefined,
 ): Promise<void> {
 	try {
@@ -511,18 +562,22 @@ async function restore(
 	} catch (error) {
 		deps.log(`hotspot extra names: restore the file: ${message(error)}`);
 	}
-	for (const { ifname, id } of touched) {
-		const repoint = previous !== undefined && before.has(ifname);
+	const repoint = previous !== undefined;
+	for (const block of touched) {
+		const { ifname } = block;
 		try {
 			await pointAt(
 				deps,
-				ifname,
-				id,
+				block,
 				repoint ? `"${HOTSPOT_EXTRA_NAMES_FILE}"` : "NULL",
 			);
 			if (repoint) applied.add(ifname);
 			else applied.delete(ifname);
 		} catch (error) {
+			if (error instanceof ActivationChanged) {
+				applied.delete(ifname);
+				continue;
+			}
 			applied.add(ifname);
 			deps.log(`hotspot extra names: restore on ${ifname}: ${message(error)}`);
 		}
@@ -686,6 +741,7 @@ export function stopHotspotExtraNamesForTest(): void {
 	unsubscribe?.();
 	unsubscribe = undefined;
 	applied.clear();
+	fileUnreferenced = false;
 	lastStatus = undefined;
 	rerun = false;
 }
