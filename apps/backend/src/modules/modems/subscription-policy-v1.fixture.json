@@ -1,0 +1,54 @@
+[
+	{
+		"key": "us-mobile-att",
+		"plmns": ["310280", "310410"],
+		"gid1": "20FF",
+		"apn": "ereseller",
+		"qualified": true,
+		"anyTransport": true
+	},
+	{
+		"key": "us-mobile-tmo",
+		"plmns": ["310240", "310260"],
+		"gid1": "6910",
+		"apn": "fast.t-mobile.com",
+		"qualified": true,
+		"anyTransport": true
+	},
+	{
+		"key": "us-mobile-att-spn",
+		"plmns": ["310280", "310410"],
+		"spn": "usmobile",
+		"apn": "ereseller",
+		"qualified": true,
+		"anyTransport": true
+	},
+	{
+		"key": "us-mobile-att-darkstar",
+		"plmns": ["310280", "310410"],
+		"spn": "darkstar",
+		"apn": "ereseller",
+		"qualified": false,
+		"anyTransport": true,
+		"apnOnly": true
+	},
+	{
+		"key": "verizon",
+		"plmns": ["310590", "310890", "311270", "311480", "312770"],
+		"apn": "vzwinternet",
+		"qualified": false,
+		"anyTransport": true
+	},
+	{
+		"key": "t-mobile",
+		"plmns": ["310240", "310260"],
+		"apn": "fast.t-mobile.com",
+		"qualified": true
+	},
+	{
+		"key": "att",
+		"plmns": ["310280", "310410"],
+		"apn": "broadband",
+		"qualified": true
+	}
+]
