@@ -17,11 +17,11 @@ import {
 import { getModem } from "../../modules/modems/modems-state.ts";
 import { modemStableKeyForId } from "../../modules/modems/mutation-identity.ts";
 import { withJournaledModemMutation } from "../../modules/modems/mutation-lease.ts";
+import { modemDeviceLinkId } from "../../modules/modems/physical-identity-source.ts";
 import {
-	getCachedUsagePolicy,
 	type ModemUsagePolicy,
-	usagePolicySlotKey,
-	writeUsagePolicy,
+	readUsagePolicy,
+	writeModemUsagePolicy,
 } from "../../modules/modems/usage-policy.ts";
 import { withModemUpdateLock } from "../../modules/network/state/device-lock.ts";
 
@@ -201,17 +201,18 @@ async function applyUsagePolicyChange(input: {
 > {
 	const ifname = getModem(Number(input.device))?.ifname;
 	const idPath = ifname !== undefined ? getModemIdPath(ifname) : undefined;
-	const slotKey = usagePolicySlotKey(
-		input.device,
-		deriveModemStableKey(idPath),
-	);
+	const owner = {
+		legacyId: input.device,
+		stableKey: deriveModemStableKey(idPath),
+		deviceKey: ifname !== undefined ? modemDeviceLinkId(ifname) : undefined,
+	};
 	const touchesPolicy =
 		input.data_usage_cycle_day !== undefined ||
 		input.data_usage_threshold_bytes !== undefined;
 	if (!touchesPolicy) {
-		return { ok: true, policy: getCachedUsagePolicy(slotKey) ?? {} };
+		return { ok: true, policy: readUsagePolicy(owner) ?? {} };
 	}
-	const written = await writeUsagePolicy(slotKey, {
+	const written = await writeModemUsagePolicy(owner, {
 		...(input.data_usage_cycle_day !== undefined
 			? { cycleDay: input.data_usage_cycle_day }
 			: {}),

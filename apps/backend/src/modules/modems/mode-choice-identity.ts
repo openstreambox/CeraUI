@@ -53,8 +53,13 @@ export function modemIdentityTag(
 }
 
 const tags = new Map<number, string>();
+/** Modems whose latest answer gave an empty equipment identifier. */
+const withoutIdentifier = new Set<number>();
 
-/** Called when a modem registers; the identifier is used once and dropped. */
+/**
+ * Called with what a read of the modem answered; the identifier is used once
+ * and dropped. `undefined` is a read that did not answer on the identifier.
+ */
 export function rememberModemIdentity(
 	id: number,
 	equipmentId: string | undefined,
@@ -67,17 +72,35 @@ export function rememberModemIdentity(
 			: modemIdentityTag(key, equipmentId);
 	if (tag === undefined) tags.delete(id);
 	else tags.set(id, tag);
+	const reported = equipmentId?.trim();
+	if (reported === "" || reported === MMCLI_EMPTY) withoutIdentifier.add(id);
+	else withoutIdentifier.delete(id);
 }
 
 export function modemIdentityTagForId(id: number): string | undefined {
 	return tags.get(id);
 }
 
+/**
+ * Whether ModemManager answered that this modem has no equipment identifier.
+ * Not the same as having no tag: a modem also has none while the device has
+ * no usable key, or could not read it when the modem registered.
+ *
+ * An empty answer is taken at its word. ModemManager reads the identifier
+ * while it sets a modem up and lists the modem afterwards, so one that is
+ * listed without an identifier does not get one later as the same object.
+ */
+export function modemReportsNoIdentifier(id: number): boolean {
+	return withoutIdentifier.has(id);
+}
+
 export function forgetModemIdentity(id: number): void {
 	tags.delete(id);
+	withoutIdentifier.delete(id);
 }
 
 /** Tests only. */
 export function resetModemIdentities(): void {
 	tags.clear();
+	withoutIdentifier.clear();
 }
