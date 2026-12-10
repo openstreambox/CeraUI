@@ -9,7 +9,9 @@
  * login is sent the slot's copy, so every connected tab holds the slot's copy.
  * Every shipped frontend removes this notice by name, whatever release a tab
  * shows, so a removal is sent only live, to the tabs connected then, never at
- * login:
+ * login. (The login list names this process, so a tab that was away drops a
+ * copy this process published and the slot no longer holds; an earlier
+ * process's copy stays.) A removal is sent:
  * - after the update's own successful result, when the slot still holds the
  *   offer the update was taken against (nothing wrote it meanwhile) and dpkg
  *   shows it installed at or above its offered version (the readback
@@ -605,9 +607,9 @@ async function offerGone(
 /**
  * The update's own successful result: when the slot holds the offer it was taken
  * against, nothing wrote the slot while dpkg was read, and dpkg shows the offer
- * installed, connected tabs drop it. A tab that logs in later is not told (its
- * copy may be another release's); the record keeps the offer for the next
- * complete check. Never throws.
+ * installed, connected tabs drop it. A tab that logs in later is sent no
+ * removal (a copy from an earlier process may be another release's); the record
+ * keeps the offer for the next complete check. Never throws.
  */
 export async function withdrawCeraliveOfferIfInstalled(
 	offer: readonly OfferedPackage[] | null,

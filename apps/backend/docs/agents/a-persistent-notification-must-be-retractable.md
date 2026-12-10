@@ -237,20 +237,24 @@ nothing: not the slot, not the record. (2) No removal is ever sent at login. A l
 is sent the slot's current copy (its identity key and revision) when the slot holds
 one, and nothing for this notice otherwise. A removal is sent only live, to the tabs
 connected then, and only where no copy any of them holds can be of another pending
-offer. Unknown always keeps the offer.
+offer. Unknown always keeps the offer. The login replay names this process
+(`publisher` on the frame), so a tab that signs in drops only a copy this process
+published and no longer holds, which is the withdrawal the connected tabs were
+sent live. A copy from an earlier process stays until a complete check here
+speaks. Coverage: `tests/initial-notification-replay.test.ts`.
 
 | Rule | How it is met |
 |---|---|
 | Who writes the slot | Only `reconcileCeraliveUpdateNotice`, from a complete check of this process. Startup announces, removes and runs nothing. No login, record, recovery or proof writes it. A write bumps the slot generation. Each new release reaches every connected tab (a release-scoped notice's new release bypasses the one-second limiter), and each login gets the slot's copy. So while the slot holds an offer, every connected tab was sent it. A send the socket itself dropped is not detected. |
 | Removal (a): the update's own result | `createSoftwareUpdateProcessMonitor` fixes the stored offer when it takes the update. `settle()`, after the cache cleanup and before it releases `softUpdateStatus` (`isUpdating()` still refuses every check and start), reads dpkg for it only if the slot holds that offer (its key, which includes every architecture). If dpkg shows it installed and no write to the slot happened during the read, connected tabs drop it: each was sent that copy. Nothing is written. A process that never showed the offer (a recovery after a package-script restart, before any check of its own) removes nothing. |
-| Removal (b): a complete check | It found none pending (with dpkg showing any stored offer installed, or, for each instance dpkg does not show installed, apt's own `apt-cache policy` answer, exactly one record of that package with one `Candidate:` line, naming another candidate or none: a pin holding the installed version, a pin to another version, or a newer version pulled from the archive retires it, since Install would not take it; a failed read, any stderr warning, no output, a malformed answer, another package's record, or any instance still the candidate, keeps it) or exactly the dismissed set. Then no copy a tab holds can be of another pending offer, so connected tabs are sent the removal, on every such check. Nothing outlives the check: no later login, reconnect or check acts on it. |
+| Removal (b): a complete check | It found none pending (with dpkg showing any stored offer installed, or, for each instance dpkg does not show installed, apt's own `apt-cache policy` answer, exactly one record of that package with one `Candidate:` line, naming another candidate or none: a pin holding the installed version, a pin to another version, or a newer version pulled from the archive retires it, since Install would not take it; a failed read, any stderr warning, no output, a malformed answer, another package's record, or any instance still the candidate, keeps it) or exactly the dismissed set. Then no copy a tab holds can be of another pending offer, so connected tabs are sent the removal, on every such check. Nothing outlives the check: no later login, reconnect or check acts on it. A current tab that was away then drops this process's copy at its next login only because the login list no longer names it. |
 | The readback | #664's `targetsAttained` (`software-update-outcome.ts`): one complete `dpkg-query -W`, each offered instance (name and architecture) `ii ` or `hi `, `dpkg --compare-versions <installed> ge <offered>` exiting 0. 5 s per command, 20 s in all. A check that recorded another offer while dpkg was read wins. |
 | Conclusive | The refresh exits 0 with no `Err:`, `E:`, failed-fetch or stale-index line and no captive signature, and hit or fetched the `InRelease`/`Release` of **every** CeraLive source the check's own `apt-cache policy` inventory lists (same URI and suite), with no `Ign:`/`Err:` for it. Legacy: `dist-upgrade --assume-no` exits 0, or 1 after its own `Abort.`, with no `E:`; not the kept-back fallback; the upgrade and NEW lists name exactly what the summary counts, each once. Capable: one summary line and exactly the `Inst`/`Remv` rows it counts; another architecture's instance of a roster package is unknown. |
 | Complete | Conclusive, APT reports no package a transaction left unfinished (no `N not fully installed or removed.` line: an unpacked or half-configured package's setup is still pending, with no `Inst` row and no newer candidate), the kept-back list names exactly what the summary counts as not upgraded, and no first-party name it, the upgrade, NEW, REMOVED or DOWNGRADED list carries is left out of the offer (a held or solver-kept-back package, a new install, a removal or downgrade, another architecture; capable refuses removals and its summary admits no downgrade). Anything less is unknown: a verified subset is not shown, recorded, dismissable or proven installed in place of the standing offer, and "nothing pending" is not read as none. |
 | The offer | What the check found Install would take, each an exact instance (which names count: the eligibility table below). Capable: every first-party row of the check's own discovery, actionable with origin `apt.ceralive.tv`, its instance the check's own simulated `Inst` row (`admittedTargets`). Legacy: the actionable first-party names, each with its `apt-cache policy` candidate from CeraLive's own source and that candidate's architecture from `apt-cache show --no-all-versions` (exactly one record of that name and version). One unverified row makes the verdict unknown. |
 | Identity and record | Dismissal key `update:<name:arch=version,...>`, sorted. `ceralive_update_offer.json` is `{version:8, offer:[{name,arch,version}]|null}`, written only by a complete check, before anything is broadcast, validated by the writer with the reader's schema and limits. It is read only by the next check's "none" (dpkg must show it installed, or apt must no longer offer it). No proof is ever stored. |
-| Dismissal | `releaseScoped`: `notifications.dismiss` carries the shown `revision` and `publisher`; only the current release is dismissed durably, and then removed from connected tabs (each was sent that copy). A tab that logs in later is not told. The store writes before it remembers. |
-| Wire | Additive only: optional `revision`/`publisher` on the dismiss input and separate live removal frames (typed, then the pre-#183 bare name). The login frame is main's. |
+| Dismissal | `releaseScoped`: `notifications.dismiss` carries the shown `revision` and `publisher`; only the current release is dismissed durably, and then removed from connected tabs (each was sent that copy). A tab that logs in later is sent no removal: a current frontend drops the copy this process published, because the login list no longer names it; a copy from an earlier process, and a pre-#183 tab's, stay. The store writes before it remembers. |
+| Wire | Additive only: optional `revision`/`publisher` on the dismiss input and separate live removal frames (typed, then the pre-#183 bare name). The login frame is main's plus this process's `publisher`, which older frontends ignore. |
 
 **Which packages count, per image.** Audited against main's two producers
 (`541ae1e2:software-updates.ts`) and each image's Install vector (#664's
@@ -265,9 +269,11 @@ The record accepts any name `isFirstPartyPackage` admits (the roster is part of 
 
 Limits, each a stale banner cleared by a later complete check while the tab is
 connected (checks run at boot, then about hourly), or by dismissing it:
-- a tab that was not connected when a removal was sent (reloading, offline, or
-  connected to a predecessor) keeps its copy, including one that reconnects after
-  the update's own restarts once that process's first check has finished;
+- a tab that was connected to a predecessor when a removal was sent keeps its
+  copy, including one that reconnects after the update's own restarts once that
+  process's first check has finished; so does a pre-#183 tab that was reloading or
+  offline then. A current tab that was offline drops this process's copy at its
+  next login, by the login list;
 - any copy after a restart until that process's first complete check (fresh tabs
   see no banner until then); a recovery after a package-script restart removes
   nothing itself;
