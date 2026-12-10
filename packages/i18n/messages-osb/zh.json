@@ -762,5 +762,9 @@
 	"network.changeSafety.notice.make": "进行更改",
 	"network.changeSafety.notice.leave": "保持撤销",
 	"network.changeSafety.kept.undo": "撤销上一次网络更改",
-	"network.changeSafety.summary.ethernetRole": "{ifname} 端口角色更改"
+	"network.changeSafety.summary.ethernetRole": "{ifname} 端口角色更改",
+	"network.view.wifiLooking": "正在查找 WiFi 适配器",
+	"network.view.wifiLookingBody": "仍在启动中。找到适配器后会显示在这里。",
+	"network.view.modemsLooking": "正在查找调制解调器",
+	"network.view.modemsLookingBody": "仍在启动中。找到调制解调器后会显示在这里。"
 }

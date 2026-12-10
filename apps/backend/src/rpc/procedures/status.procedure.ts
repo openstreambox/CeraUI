@@ -12,6 +12,7 @@ import { os } from "@orpc/server";
 import { getCellularStack } from "../../modules/cellular/cellular-stack.ts";
 import { getConfig } from "../../modules/config.ts";
 import { buildModemsWireMessage } from "../../modules/modems/modem-status.ts";
+import { linkLookingStatus } from "../../modules/network/link-discovery.ts";
 import { getNetworkIngestInfo } from "../../modules/network/network-ingest.ts";
 import { netIfBuildMsg } from "../../modules/network/network-interfaces.ts";
 import { getSharingDiag } from "../../modules/network/sharing-diag/status.ts";
@@ -102,6 +103,8 @@ export const getStatusProcedure = authedProcedure
 	.handler(() => {
 		void getSshStatus();
 		void getTailscaleStatus();
+		const wifi = wifiBuildMsg();
+		const modems = modemListSchema.parse(buildModemsWireMessage());
 		return {
 			is_streaming: getIsStreaming(),
 			audio_mix_active: getAudioMixActive(),
@@ -119,8 +122,8 @@ export const getStatusProcedure = authedProcedure
 			update_orchestrator: getOrchestratorWireState(),
 			ssh: getCachedSshStatus(),
 			tailscale: getCachedTailscaleStatus(),
-			wifi: wifiBuildMsg(),
-			modems: modemListSchema.parse(buildModemsWireMessage()),
+			wifi,
+			modems,
 			asrcs: Object.keys(getAudioDevices()),
 			audio_sources: deriveAudioSources(),
 			resolved_asrc: getResolvedAsrc(),
@@ -134,6 +137,7 @@ export const getStatusProcedure = authedProcedure
 			engine_bitrate: getEngineBitrateStatus(),
 			preview_encoder_realized: getPreviewEncoderRealizedStatus(),
 			cellular_initializing: !getCellularStack().ready,
+			...linkLookingStatus({ wifi, modems }),
 			connection_restarting: isConnectionRestarting(),
 			stream_reconnect: getStreamReconnectStatus(),
 			unclaimed_adapters: getUnclaimedAdapters(),
@@ -164,6 +168,8 @@ export function buildInitialStatus() {
 	const config = getConfig();
 	void getSshStatus();
 	void getTailscaleStatus();
+	const wifi = wifiBuildMsg();
+	const modems = modemListSchema.parse(buildModemsWireMessage());
 	return {
 		config,
 		pipelines: getPipelinesMessage(),
@@ -185,8 +191,8 @@ export function buildInitialStatus() {
 			update_orchestrator: getOrchestratorWireState(),
 			ssh: getCachedSshStatus(),
 			tailscale: getCachedTailscaleStatus(),
-			wifi: wifiBuildMsg(),
-			modems: modemListSchema.parse(buildModemsWireMessage()),
+			wifi,
+			modems,
 			asrcs: Object.keys(getAudioDevices()),
 			audio_sources: deriveAudioSources(),
 			resolved_asrc: getResolvedAsrc(),
@@ -199,6 +205,7 @@ export function buildInitialStatus() {
 			engine_bitrate: getEngineBitrateStatus(),
 			preview_encoder_realized: getPreviewEncoderRealizedStatus(),
 			cellular_initializing: !getCellularStack().ready,
+			...linkLookingStatus({ wifi, modems }),
 			connection_restarting: isConnectionRestarting(),
 			stream_reconnect: getStreamReconnectStatus(),
 			unclaimed_adapters: getUnclaimedAdapters(),
