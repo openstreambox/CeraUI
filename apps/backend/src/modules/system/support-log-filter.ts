@@ -96,6 +96,26 @@ const STATES = new Set([
 	"enabled",
 	"disabled",
 ]);
+// What a link lacked as a backup for a Wi-Fi link without carrier
+// (`BACKUP_SHORTFALLS` in the streaming module, and the case with no other
+// link at all).
+export const SUPPORT_BACKUP_SHORTFALLS: ReadonlySet<string> = new Set([
+	"list-write-pending",
+	"translator-row",
+	"carrier-lost",
+	"carrier-down",
+	"row-age",
+	"no-sender-report",
+	"stale-sender-report",
+	"not-in-sender-report",
+	"not-registered",
+	"timed-out",
+	"stall-state-unknown",
+	"stall-gated",
+	"payload-gated",
+	"report-before-reload",
+	"no-other-link",
+]);
 const MODULES = new Set([
 	"streaming",
 	"streamloop",
@@ -299,6 +319,12 @@ function safeMetadata(
 			isInterfaceName(inner)
 		)
 			out[key] = inner.replace(/^(wlx|enx|wwx)[0-9a-f]{12}$/i, "$1[address]");
+		else if (
+			key === "missing" &&
+			typeof inner === "string" &&
+			SUPPORT_BACKUP_SHORTFALLS.has(inner)
+		)
+			out[key] = inner;
 		else if (
 			[
 				"latency_ms",
