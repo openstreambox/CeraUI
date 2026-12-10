@@ -44,10 +44,25 @@ describe("disarming a waiting activation", () => {
 		await disarmOsActivation(
 			lease(() => true),
 			run,
+			async () => false,
 		);
 		expect(starts(calls)).toEqual([
 			["systemctl", "start", "ceralive-rauc-arm@disarm.service"],
 		]);
+	});
+
+	test("an arm from outside that lands after the disarm is not reported as disarmed", async () => {
+		// The operator's own arm takes only the helper's lock, so both probes can
+		// see an idle unit while the marker is back.
+		const { run, calls } = runner(IDLE);
+		await expect(
+			disarmOsActivation(
+				lease(() => true),
+				run,
+				async () => true,
+			),
+		).rejects.toMatchObject({ reason: "activation_arm_unsettled" });
+		expect(starts(calls)).toHaveLength(1);
 	});
 
 	test("refuses while an earlier arm is still running", async () => {

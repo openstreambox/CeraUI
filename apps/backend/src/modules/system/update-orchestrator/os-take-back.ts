@@ -9,6 +9,7 @@ import { writeFileAtomicSync } from "../../../helpers/config-loader.ts";
 import { spawnWithTimeout } from "../../../helpers/spawn-policy.ts";
 import { helperUnitBusyFromShow } from "../../devices/usb-helper-start.ts";
 import { assertBoardUpdateAdmission } from "../board-update-admission.ts";
+import { readActivationArmed } from "./os-activation-marker.ts";
 import type { OsStageReceipt } from "./os-agent.ts";
 import { OsAgentError } from "./os-identity.ts";
 import { OS_UPDATE_STATE_DIR, type OsChannelManifest } from "./os-manifest.ts";
@@ -134,6 +135,7 @@ async function assertArmUnitSettled(run: SpawnWithTimeout): Promise<void> {
 export async function disarmOsActivation(
 	control: OsStageControlLease,
 	run: SpawnWithTimeout = spawnWithTimeout,
+	readArmed: () => Promise<boolean> = readActivationArmed,
 ): Promise<void> {
 	assertBoardUpdateAdmission();
 	if (!control.held()) throw new OsStageError("rauc_recovery_unproven");
@@ -149,4 +151,7 @@ export async function disarmOsActivation(
 			code: result.exitCode,
 		});
 	await assertArmUnitSettled(run);
+	// An operator arm outside this process takes only the helper's own lock and
+	// can finish between the two probes; the marker itself is the last word.
+	if (await readArmed()) throw new OsAgentError("activation_arm_unsettled");
 }
