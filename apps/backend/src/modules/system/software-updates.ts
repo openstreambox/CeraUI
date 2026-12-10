@@ -3004,7 +3004,7 @@ async function prepareSoftwareUpdate(
 		return false;
 	}
 	if (stopped()) return false;
-	// Fetch under the pin so the unit's own download stage is a cache hit.
+	// On pinned transports, this is the only archive download for the install.
 	let prefetched = "";
 	if (capable && network.pinned) {
 		// The transfer runs before the unit exists: name it.
@@ -3108,7 +3108,13 @@ async function prepareSoftwareUpdate(
 	const release = attempt === null ? undefined : launchFence.hold(attempt);
 	const launched = monitor.finish(
 		capable
-			? runDetachedAptAll(detachedArgs, finalFamily, handlers, unit)
+			? runDetachedAptAll(
+					detachedArgs,
+					finalFamily,
+					handlers,
+					unit,
+					network.pinned,
+				)
 			: runDetachedAptUpgrade(args, handlers, unit),
 		capable ? onCommitSucceeded : undefined,
 	);

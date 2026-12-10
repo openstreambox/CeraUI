@@ -219,7 +219,7 @@ export function buildAptAllDiscoveryArgs(family: readonly string[]): string[] {
 	];
 }
 
-// The detached unit's first stage, run earlier so the unit's own fetch finds every archive cached.
+// Prefetch under the route pin before launching the cache-only install.
 export function buildAptAllDownloadArgs(family: readonly string[]): string[] {
 	return [
 		"/usr/bin/apt-get",

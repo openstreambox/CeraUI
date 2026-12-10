@@ -353,12 +353,14 @@ export async function runDetachedAptAll(
 	verdict: "any" | "force_ipv4" | "force_ipv6",
 	handlers: SoftwareUpdateOutputHandlers,
 	deps: DetachedAptUpgradeDeps = defaultDetachedAptServiceDeps(),
+	cacheOnly = false,
 ): Promise<number> {
 	await prepareLaunch(deps, handlers);
 	const command = buildDetachedAptAllCommand(
 		installArgs,
 		verdict,
 		deps.outputPaths,
+		cacheOnly,
 	);
 	// The submission is one step: nothing may come between `systemd-run` and
 	// what its result is taken for. It rejects only when no unit was submitted.

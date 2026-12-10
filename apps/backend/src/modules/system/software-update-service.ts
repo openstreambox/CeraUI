@@ -27,6 +27,7 @@ import {
 	UnsafeSoftwareUpdateOutputPathError,
 } from "./software-update-output.ts";
 import {
+	cacheOnlyAptInstallArgv,
 	DetachedAptServiceCommandError,
 	DetachedAptServiceIdentityError,
 	expectedAptAllScript,
@@ -153,6 +154,7 @@ export function buildDetachedAptAllCommand(
 	installArgs: readonly string[],
 	verdict: "any" | "force_ipv4" | "force_ipv6",
 	outputPaths: SoftwareUpdateOutputPaths,
+	cacheOnly = false,
 ): string[] {
 	const family =
 		verdict === "any"
@@ -166,7 +168,9 @@ export function buildDetachedAptAllCommand(
 		!isImageAptSourcePair(installArgs.slice(at - 4, at))
 	)
 		throw new InvalidDetachedAptUpgradeArgumentsError();
-	const script = expectedAptAllScript(installArgs, family);
+	const apt = cacheOnly
+		? cacheOnlyAptInstallArgv(installArgs)
+		: ["/bin/sh", "-ec", expectedAptAllScript(installArgs, family)];
 	const trusted = softwareUpdateOutputPaths();
 	if (
 		outputPaths.stdout !== trusted.stdout ||
@@ -193,9 +197,7 @@ export function buildDetachedAptAllCommand(
 		"/usr/bin/flock",
 		"-x",
 		SOFTWARE_UPDATE_LOCK,
-		"/bin/sh",
-		"-ec",
-		script,
+		...apt,
 	];
 }
 
