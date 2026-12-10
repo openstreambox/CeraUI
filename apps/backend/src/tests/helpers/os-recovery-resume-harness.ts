@@ -68,6 +68,7 @@ export function deps(
 		stageOs: async () => {
 			calls.stages++;
 		},
+		armOs: async () => undefined,
 		inspectSlotSync: async () => ({ kind: "absent" }),
 		inspectOsOperation: async () => {
 			if (evidence.operation === "unreadable")

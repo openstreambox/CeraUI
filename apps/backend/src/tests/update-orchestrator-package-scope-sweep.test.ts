@@ -165,6 +165,6 @@ test.each([undefined, {}])(
 		// Then both take the original OS route rather than a package refusal.
 		expect(outcome).toEqual({ started: true });
 		expect(f.stages()).toBe(1);
-		expect(getOrchestratorState().phase).toBe("os-staged");
+		expect(getOrchestratorState().phase).toBe("os-activation-armed");
 	},
 );

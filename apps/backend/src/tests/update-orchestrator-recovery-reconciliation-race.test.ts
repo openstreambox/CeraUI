@@ -61,5 +61,5 @@ test("C-R2 ignores an interrupted-stage probe when D8 admits a replacement durin
 	);
 	stageDone.resolve();
 	expect(await install).toEqual({ started: true });
-	expect(getOrchestratorState().phase).toBe("os-staged");
+	expect(getOrchestratorState().phase).toBe("os-activation-armed");
 });

@@ -152,7 +152,8 @@ describe("OS install dispatch", () => {
 		});
 		expect(await installUpdatesNow()).toEqual({ started: true });
 		expect(stages()).toBe(1);
-		expect(getOrchestratorState().phase).toBe("os-staged");
+		expect(getOrchestratorState().phase).toBe("os-activation-armed");
+		expect(calls).toEqual([false]);
 		await runOrchestratorTick();
 		expect(calls).toEqual([false]);
 		expect(getOrchestratorState().phase).toBe("os-activation-armed");

@@ -80,6 +80,9 @@ export function fakeDeps(
 			failed: false,
 			reason: "",
 		}),
+		armOs: async () => {
+			// Fixture stages must not dispatch the host activation service.
+		},
 		startSlotSync: async () => {
 			// Package fixtures must not dispatch the host mirror service.
 		},

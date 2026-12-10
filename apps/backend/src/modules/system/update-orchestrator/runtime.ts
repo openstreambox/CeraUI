@@ -2572,11 +2572,6 @@ async function maybeStartOsStage(
 		dispatch({ type: "OS_STAGE_SETTLED", now: deps.now(), attemptId });
 		osCandidate = undefined;
 		clearOsStageNotices(osStageNoticeId(candidateKey));
-		notifyUpdate({
-			kind: "os-staged",
-			id: manifest.version,
-			version: manifest.version,
-		});
 	} catch (error) {
 		if (error instanceof OsAttemptPublicationError) {
 			logger.warn(
@@ -2626,6 +2621,7 @@ async function maybeStartOsStage(
 		}
 		if (getOrchestratorState().phase !== "os-staging") return;
 		settleOsStageFailure(error, manifest, attemptId);
+		return;
 	} finally {
 		try {
 			if (activeOsStage === token)
@@ -2641,6 +2637,14 @@ async function maybeStartOsStage(
 			}
 		}
 	}
+	// The stage job and its attempt intent are settled. Keep CONTROL and hand
+	// the power-action hold straight from staging to arming.
+	await armSettledOsStage(controlLease);
+	notifyUpdate({
+		kind: "os-staged",
+		id: manifest.version,
+		version: manifest.version,
+	});
 	return undefined;
 }
 
@@ -2762,40 +2766,50 @@ async function maybeCheckPackagesWhileOsWaits(): Promise<void> {
 	await runPackageCheckAfterCellularGate(settings);
 }
 
+async function armSettledOsStage(control: OsStageControlLease): Promise<void> {
+	if (osActivationInFlight || osSettlementPersistence.pending) return;
+	osActivationInFlight = true;
+	try {
+		if (
+			!(await updateAdmissionReady()) ||
+			!control.held() ||
+			isDisruptiveActionPending() ||
+			osStageInProcess ||
+			state.phase !== "os-staged" ||
+			state.osStageRecovery?.activeAttemptId
+		)
+			return;
+		await deps.armOs(false, control);
+		if (!control.held()) return;
+		dispatch({ type: "OS_ACTIVATION_ARMED", now: deps.now() });
+	} catch (error) {
+		logger.warn("update-orchestrator: activation arming deferred", { error });
+	} finally {
+		osActivationInFlight = false;
+	}
+}
+
 async function reconcileOsActivation(): Promise<void> {
-	if (isDisruptiveActionPending()) return;
+	if (isDisruptiveActionPending() || osActivationInFlight) return;
 	// OS_STAGED is published under the job lock; arming must wait for settlement.
 	if (osStageInProcess) return;
 	if (state.phase === "os-staged" && state.osStageRecovery?.activeAttemptId) {
 		await settleInterruptedOsStage();
 		return;
 	}
-	if (state.phase === "os-staged" && !(await updateAdmissionReady())) return;
 	if (state.phase !== "os-staged" && state.phase !== "os-activation-armed")
 		return;
 	await using control = await acquireRuntimeOsStageControl();
 	if (
 		!control.held() ||
 		isDisruptiveActionPending() ||
+		osActivationInFlight ||
 		osStageInProcess ||
 		(state.phase !== "os-staged" && state.phase !== "os-activation-armed") ||
 		state.osStageRecovery?.activeAttemptId
 	)
 		return;
-	if (state.phase === "os-staged") {
-		try {
-			osActivationInFlight = true;
-			try {
-				await deps.armOs(false, control);
-			} finally {
-				osActivationInFlight = false;
-			}
-			if (!control.held()) return;
-			dispatch({ type: "OS_ACTIVATION_ARMED", now: deps.now() });
-		} catch (error) {
-			logger.warn("update-orchestrator: activation arming deferred", { error });
-		}
-	}
+	if (state.phase === "os-staged") await armSettledOsStage(control);
 	if (state.phase !== "os-activation-armed") return;
 	const receipt = await deps.readOsReceipt();
 	if (!receipt) return;

@@ -302,7 +302,7 @@ describe("metered scheduled checks", () => {
 			allowCellularOnce(manifest.version);
 			await runOrchestratorTick();
 			expect(h.calls.stages).toBe(1);
-			expect(getOrchestratorState().phase).toBe("os-staged");
+			expect(getOrchestratorState().phase).toBe("os-activation-armed");
 		},
 	);
 });
@@ -331,7 +331,7 @@ describe("OS staging recovery in the scheduler", () => {
 		expect(persistedAtStage?.osStageRecovery?.activeAttemptId).toBe(
 			"00000000-0000-4000-8000-000000000099",
 		);
-		expect(getOrchestratorState().phase).toBe("os-staged");
+		expect(getOrchestratorState().phase).toBe("os-activation-armed");
 		expect(getOrchestratorState().osStageRecovery).toBeUndefined();
 	});
 
@@ -360,7 +360,7 @@ describe("OS staging recovery in the scheduler", () => {
 
 		await runOrchestratorTick();
 		expect(h.calls.stages).toBe(2);
-		expect(getOrchestratorState().phase).toBe("os-staged");
+		expect(getOrchestratorState().phase).toBe("os-activation-armed");
 		expect(getOrchestratorState().osStageRecovery).toBeUndefined();
 		expect(osNotices()).toEqual([]);
 		expect(h.attemptIds).toEqual([
@@ -380,7 +380,7 @@ describe("OS staging recovery in the scheduler", () => {
 		expect(h.calls.stages).toBe(1);
 		expect(await installUpdatesNow()).toEqual({ started: true });
 		expect(h.calls.stages).toBe(2);
-		expect(getOrchestratorState().phase).toBe("os-staged");
+		expect(getOrchestratorState().phase).toBe("os-activation-armed");
 	});
 
 	test("an unsafe failure is terminal and announced as unresolved", async () => {

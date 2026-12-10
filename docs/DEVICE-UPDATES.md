@@ -1156,8 +1156,10 @@ Active only with `apt-all-packages` and `rauc-verity-streaming`.
   the final attempt check, synchronous `os-staged.json` and per-channel serial
   writes, and `OS_STAGED` publication have no intervening await. They run under
   the job lock. Activation waits until the producer has completely settled.
-- Activation is armed through `ceralive-rauc-arm@arm.service` (next idle
-  shutdown). After seven days pending with no live stream, `@now` is used.
+- After the stage job and its attempt intent settle, the runtime arms
+  activation through `ceralive-rauc-arm@arm.service` for the next idle shutdown.
+  The updater tick retries if that attempt could not arm the image. After
+  seven days pending with no live stream, `@now` is used.
 - After a reboot (the receipt's boot id no longer matches), a booted CalVer equal
   to the staged version goes straight to verification. Otherwise RAUC is asked
   whether the activation ran at all (`parseStagedActivation()`, the same test

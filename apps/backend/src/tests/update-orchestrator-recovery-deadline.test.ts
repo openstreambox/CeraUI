@@ -40,7 +40,7 @@ test("C-R3 refresh then package-none still discovers and stages exactly once at 
 	// Then refresh has not replaced retry permission with the twelve-hour cadence.
 	expect(h.calls.stages).toBe(2);
 	expect(refreshedClock).toBe(T0 + RETRY_DELAY);
-	expect(getOrchestratorState().phase).toBe("os-staged");
+	expect(getOrchestratorState().phase).toBe("os-activation-armed");
 });
 
 test("C-R3 idle discovery consults the persisted retry even when the discovery clock is later", async () => {

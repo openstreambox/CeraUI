@@ -122,5 +122,5 @@ test("CR reconciliation fences a replacement across B's writer-proof await", asy
 		stageDone.resolve();
 		await install;
 	}
-	expect(getOrchestratorState().phase).toBe("os-staged");
+	expect(getOrchestratorState().phase).toBe("os-activation-armed");
 });

@@ -8,6 +8,7 @@ import { updateStreamLifecycleState } from "../modules/streaming/stream-lifecycl
 import { updateStatus } from "../modules/streaming/streaming.ts";
 import {
 	admitAndPrepareStreamStart,
+	getOrchestratorState,
 	installUpdatesNow,
 	resetOrchestratorRuntimeForTest,
 	runOrchestratorTick,
@@ -43,6 +44,70 @@ afterEach(() => {
 	if (nodeEnv === undefined) delete process.env.NODE_ENV;
 	else process.env.NODE_ENV = nodeEnv;
 	rmSync(dir, { recursive: true, force: true });
+});
+
+test("the first reboot after OS staging has activation armed before any tick", async () => {
+	const stage = Promise.withResolvers<void>();
+	const stagingPublished = Promise.withResolvers<void>();
+	const arming = Promise.withResolvers<void>();
+	const finishArming = Promise.withResolvers<void>();
+	const effects: string[] = [];
+	setup({
+		stageOs: async (_manifest, _onProgress, control) => {
+			if (!control?.commit) throw new Error("missing stage commit fence");
+			control.commit(receipt);
+			stagingPublished.resolve();
+			await stage.promise;
+			effects.push("stage released");
+		},
+		armOs: async (now, control) => {
+			arming.resolve();
+			await finishArming.promise;
+			if (!now && control.held()) effects.push("armed");
+		},
+	});
+	const reboot = () =>
+		call(rebootProcedure, undefined, { context: buildControlContext() });
+	setPowerCommandRunner(() => {
+		effects.push("reboot submitted");
+	});
+	const install = installUpdatesNow();
+	await stagingPublished.promise;
+	const earlyReboot = await reboot();
+	stage.resolve();
+	const enteredArming = await Promise.race([
+		arming.promise.then(() => true),
+		install.then(() => false),
+	]);
+	const rebootDuringArming = enteredArming ? await reboot() : undefined;
+	finishArming.resolve();
+	expect(await install).toEqual({ started: true });
+	expect(earlyReboot).toEqual({ success: false, error: "update_in_progress" });
+	expect(await reboot()).toEqual({ success: true });
+	expect(effects).toEqual(["stage released", "armed", "reboot submitted"]);
+	expect(rebootDuringArming).toEqual({
+		success: false,
+		error: "update_in_progress",
+	});
+});
+
+test("a failed arm after OS staging leaves the tick to retry without restaging", async () => {
+	const armCalls: boolean[] = [];
+	const { stages } = setup({
+		armOs: async (now) => {
+			armCalls.push(now);
+			if (armCalls.length === 1) throw new Error("arm failed");
+		},
+	});
+	expect(await installUpdatesNow()).toEqual({ started: true });
+	expect(armCalls).toEqual([false]);
+	expect(getOrchestratorState().phase).toBe("os-staged");
+
+	await runOrchestratorTick();
+
+	expect(stages()).toBe(1);
+	expect(armCalls).toEqual([false, false]);
+	expect(getOrchestratorState().phase).toBe("os-activation-armed");
 });
 
 test("timed OS arming excludes starts through successful reboot submission", async () => {

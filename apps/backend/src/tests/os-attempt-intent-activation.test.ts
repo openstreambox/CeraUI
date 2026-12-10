@@ -55,8 +55,9 @@ test(
 		expect(await f.deps.readOsStageJob?.()).toBeNull();
 		expect(f.intentStore.read()).toBeNull();
 		expect(getOrchestratorState().osStageRecovery).toBeUndefined();
+		expect(f.effects.arms).toBe(1);
 		await f.restart();
-		expect(getOrchestratorState().phase).toBe("os-staged");
+		expect(getOrchestratorState().phase).toBe("os-activation-armed");
 	},
 	DURABLE_IO_TIMEOUT_MS,
 );

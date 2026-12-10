@@ -50,7 +50,7 @@ for (const wrapped of [false, true]) {
 				expect(writes).toBe(0);
 				await runOrchestratorTick();
 				expect(writes).toBe(1);
-				expect(getOrchestratorState().phase).toBe("os-staged");
+				expect(getOrchestratorState().phase).toBe("os-activation-armed");
 			},
 		);
 	});

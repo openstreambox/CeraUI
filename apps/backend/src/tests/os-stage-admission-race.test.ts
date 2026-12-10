@@ -139,6 +139,7 @@ test("a parked admission read cannot reconcile the newly live producer", async (
 				entered.resolve();
 				await finish.promise;
 			},
+			armOs: async () => undefined,
 			readOsReceipt: async () => undefined,
 		}),
 	);
