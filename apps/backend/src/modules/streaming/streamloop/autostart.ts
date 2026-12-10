@@ -38,6 +38,10 @@ import {
 	StreamStartFailure,
 	typedStartFailure,
 } from "../start-failure-taxonomy.ts";
+import {
+	type EndedStart,
+	startWaitsForNetworkInput,
+} from "../start-without-input.ts";
 import { startStreamSession } from "../stream-session-orchestrator.ts";
 import { getIsStreaming, validateConfig } from "../streaming.ts";
 import { startStream } from "./start-stream.ts";
@@ -61,6 +65,28 @@ export async function checkAutoStartStream(current: () => boolean) {
 		void autoStartStream(1, current);
 	}
 	fs.writeFileSync(AUTOSTART_CHECK_FILE, "");
+}
+
+/**
+ * The box started before its camera: the Start at boot failed in the engine
+ * with nothing publishing to the network input. The reconnect window waits for
+ * the camera, as after the Start button (start-without-input.ts); the input it
+ * waits for, or `undefined` when the result stands.
+ *
+ * `current` is the boot intent this autostart carries from before the control
+ * server bound. An operator Stop since then cancelled the autostart: no wait
+ * opens for it, whichever way its Start ended.
+ */
+export async function autostartWaitsForInput(
+	result: EndedStart,
+	waits: typeof startWaitsForNetworkInput = startWaitsForNetworkInput,
+	current: () => boolean = () => true,
+): Promise<"rtmp" | "srt" | undefined> {
+	if (!current()) return undefined;
+	const input = await waits(result, {}, current);
+	if (input !== undefined)
+		logger.info("autostart waits for the network input", { input });
+	return input;
 }
 
 export async function autoStartStream(
@@ -186,6 +212,14 @@ export async function autoStartStream(
 		},
 	});
 	const result = await startAudio.whileInFlight(starting);
+	if (
+		(await autostartWaitsForInput(
+			result,
+			startWaitsForNetworkInput,
+			current,
+		)) !== undefined
+	)
+		return;
 	if (result.result === "failed") {
 		logger.error("autostart failed", {
 			attemptId: result.attemptId,
