@@ -90,7 +90,7 @@ test("manual Install retires a stale launching intent and publishes the new atte
 	expect(f.intentStore.read()).toBeNull();
 	resetOrchestratorRuntimeForTest();
 	await startUpdateOrchestrator(f.deps);
-	expect(getOrchestratorState().phase).toBe("os-staged");
+	expect(getOrchestratorState().phase).toBe("os-activation-armed");
 });
 
 for (const barrier of [

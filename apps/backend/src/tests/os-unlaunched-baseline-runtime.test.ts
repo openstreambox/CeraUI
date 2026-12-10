@@ -94,7 +94,7 @@ test.each([true, false])(
 		// Then a positive never-launched witness admits retry, but an unrecorded installation stays unsafe.
 		expect(producers).toBe(neverLaunched ? 1 : 0);
 		expect(getOrchestratorState().phase).toBe(
-			neverLaunched ? "os-staged" : "failed",
+			neverLaunched ? "os-activation-armed" : "failed",
 		);
 		if (!neverLaunched)
 			expect(getOrchestratorState().osStageRecovery?.mode).toBe("unsafe");

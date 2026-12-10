@@ -174,7 +174,7 @@ test("a superseded producer cannot publish progress, success or clear its replac
 	expect(replacementStages).toBe(1);
 	newFinish.resolve();
 	await newInstall;
-	expect(getOrchestratorState().phase).toBe("os-staged");
+	expect(getOrchestratorState().phase).toBe("os-activation-armed");
 });
 
 test("cancellation at the readiness await prevents launch even after a positive answer", async () => {

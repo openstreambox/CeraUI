@@ -91,7 +91,7 @@ for (const boundary of ["idle", "ready"] as const) {
 			const allowed = choice === "enabled" || choice === "override";
 			expect(downloads).toBe(allowed ? 1 : 0);
 			expect(getOrchestratorState().phase).toBe(
-				allowed ? "os-staged" : "os-available",
+				allowed ? "os-activation-armed" : "os-available",
 			);
 			if (choice === "revoked" || choice === "other-candidate")
 				expect(getOsUpdateSummary().pendingCellular).toEqual({
@@ -147,7 +147,7 @@ test.each(["enabled", "revoked", "override"] as const)(
 		const allowed = choice !== "revoked";
 		expect(h.attempts()).toBe(allowed ? 2 : 0);
 		expect(getOrchestratorState().phase).toBe(
-			allowed ? "os-staged" : "os-available",
+			allowed ? "os-activation-armed" : "os-available",
 		);
 		if (!allowed)
 			expect(getOrchestratorState().failureReason).toBe(

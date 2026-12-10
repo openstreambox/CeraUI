@@ -84,6 +84,7 @@ export async function recoveryHarness(
 			runPackageCheck: async () => null,
 			getPackageInstallWireState: () => ({ kind: "idle" }),
 			killAndRestartRaucForStream: async () => undefined,
+			armOs: async () => undefined,
 			persist: () => undefined,
 			...overrides,
 			checkOsManifest: async (channel) => {

@@ -73,6 +73,7 @@ function setup(stage: Parameters<typeof setOrchestratorRuntimeDepsForTest>[0]) {
 				features: ["apt-all-packages", "rauc-verity-streaming"],
 			}),
 			onlyMeteredCandidateExists: async () => false,
+			armOs: async () => undefined,
 			checkOsManifest: async () => ({
 				available: true,
 				failed: false,
@@ -188,7 +189,8 @@ test("C's persisted attempt and B's synchronous commit eligibility share one ide
 	});
 	// When staging completes through the real runtime.
 	await installUpdatesNow();
-	// Then metadata cleared once at the callback, with no later transition.
+	// Then the callback publishes staging before settlement clears its attempt.
 	expect(phases).toEqual(["os-staged"]);
 	expect(getOrchestratorState().osStageRecovery).toBeUndefined();
+	expect(getOrchestratorState().phase).toBe("os-activation-armed");
 });

@@ -193,7 +193,7 @@ describe("stream start during an in-flight OS stage", () => {
 			expect(notices.entries()).toHaveLength(1);
 			await runOrchestratorTick();
 			expect(stages).toBe(2);
-			expect(getOrchestratorState().phase).toBe("os-staged");
+			expect(getOrchestratorState().phase).toBe("os-activation-armed");
 		});
 	}
 });

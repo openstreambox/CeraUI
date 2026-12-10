@@ -138,11 +138,12 @@ describe("pending cellular approval + wire push", () => {
 		allowCellularOnce("2026.10.0");
 		expect(await installUpdatesNow()).toEqual({ started: true });
 		expect(stages()).toBe(1);
-		expect(getOrchestratorState().phase).toBe("os-staged");
+		expect(getOrchestratorState().phase).toBe("os-activation-armed");
 		expect(getOsUpdateSummary().pendingCellular).toBeNull();
-		// Every transition was pushed; the last one is the staged phase.
+		// Staging and arming are both published.
 		expect(published.map((wire) => wire.phase)).toContain("os-staging");
-		expect(published.at(-1)?.phase).toBe("os-staged");
+		expect(published.map((wire) => wire.phase)).toContain("os-staged");
+		expect(published.at(-1)?.phase).toBe("os-activation-armed");
 	});
 
 	test("switch approval reaches staging without a persisted grant and turning it off blocks retry", async () => {
@@ -195,6 +196,6 @@ describe("pending cellular approval + wire push", () => {
 		});
 		expect(await installUpdatesNow()).toEqual({ started: true });
 		expect(stages()).toBe(1);
-		expect(getOrchestratorState().phase).toBe("os-staged");
+		expect(getOrchestratorState().phase).toBe("os-activation-armed");
 	});
 });
