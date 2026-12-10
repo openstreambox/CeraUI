@@ -675,7 +675,7 @@ function ingestAcross(
 		...defaultNetworkIngestDeps,
 		shouldUseMocks: () => false,
 		getSourceKinds: () => new Set(["rtmp"]),
-		isRealDevice: async () => {
+		canManageIngest: async () => {
 			if (boundary === "device probe") await at.hold();
 			return true;
 		},
