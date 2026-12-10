@@ -1293,6 +1293,8 @@ export class CerastreamBackend implements StreamingBackend {
 						return "start-rpc";
 					},
 				);
+				// The operator's Stop owns settlement as soon as the Start RPC answers.
+				if (operatorSettlesLaunch()) assertStreamLaunchOwnership();
 				await launchTransaction.runPhase("playing-wait", async () => {
 					const parsed = startResultSchema.parse(result);
 					if (parsed.state !== "streaming") await streamingStatus;

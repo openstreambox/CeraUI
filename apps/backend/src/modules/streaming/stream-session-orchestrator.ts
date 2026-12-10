@@ -1245,6 +1245,12 @@ export function createStreamSessionOrchestrator(
 			ownership.commit(ownership.capture(), "idle", "idle");
 			return { result: "stopped" };
 		}
+		if (
+			cause !== "operator" &&
+			active?.operatorSettlesReconnect === true &&
+			ownership.launchPending
+		)
+			return { result: "stop_failed", reason: "stop_timeout" };
 		if (ownership.state === "reconciling") {
 			reconciliationEpoch += 1;
 			const owner = ownership.invalidate();

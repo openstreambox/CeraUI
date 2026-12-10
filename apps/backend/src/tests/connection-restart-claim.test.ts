@@ -234,9 +234,19 @@ test("an unresolved reconnect Start uses the Stop deadline and leaves cleanup to
 	});
 	await dispatched.promise;
 	const stop = await f.session.stop("operator");
+	const restart = f.session.stopForProfileRestart();
+	const restartStop = await restart.stopped;
+	const restartClaim = restart.current();
+	const livenessDuringLaunch = f.session.streamLiveness();
 	launch.resolve();
 	expect(await reconnecting).toMatchObject({ result: "cancelled" });
 	expect(stop).toEqual({ result: "stop_failed", reason: "stop_timeout" });
+	expect(restartStop).toEqual({
+		result: "stop_failed",
+		reason: "stop_timeout",
+	});
+	expect(restartClaim).toBe(false);
+	expect(livenessDuringLaunch).toBe("unknown");
 	expect(f.runtimeStops()).toBe(0);
 	expect(f.session.streamLiveness()).toBe("unknown");
 	expect(await f.session.stop("operator")).toEqual({ result: "stopped" });

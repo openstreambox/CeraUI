@@ -4,6 +4,7 @@ import { CerastreamBackend } from "../modules/streaming/cerastream-backend.ts";
 import { startCancelledByEngine } from "../modules/streaming/cerastream-start-attempt.ts";
 import { createLaunchTransaction } from "../modules/streaming/launch-transaction.ts";
 import { asRawRequestClient } from "../modules/streaming/raw-request.ts";
+import { START_PHASE_DEADLINES_MS } from "../modules/streaming/start-lifecycle-timing.ts";
 import { createStreamReconnect } from "../modules/streaming/stream-reconnect.ts";
 import { createStreamSessionOrchestrator } from "../modules/streaming/stream-session-orchestrator.ts";
 import { scopedStartPeer } from "./helpers/scoped-start-peer.ts";
@@ -20,72 +21,87 @@ const target = {
 	streamid: "test",
 };
 
-test("an operator Stop waits for the reconnect Start RPC past its local phase deadline", async () => {
-	const peer = await scopedStartPeer("legacy-success");
-	const dispatched = Promise.withResolvers<void>();
-	const releaseStart = Promise.withResolvers<void>();
-	onTestFinished(() => releaseStart.resolve());
-	let phaseDeadline: (() => void) | undefined;
-	let firstClient = true;
-	const backend = new CerastreamBackend({
-		connect: async (options) => {
-			const client = await connect({ ...options, socketPath: peer.path });
-			if (firstClient) {
-				firstClient = false;
-				const raw = asRawRequestClient(client, "delayed-start");
-				const request = raw.rawRequest.bind(raw);
-				raw.rawRequest = async (method, params) => {
-					if (method === "start") {
-						dispatched.resolve();
-						await releaseStart.promise;
-					}
-					return request(method, params);
-				};
-			}
-			return client;
-		},
-		getConfig: () => config,
-		touchStreamMarker: () => {},
-	});
-	const session = createStreamSessionOrchestrator({
-		createAttemptId: () => "reconnect-start-rpc-deadline",
-		setStreamingStatus: () => {},
-		queryRuntime: () => backend.reconcileRuntimeState(),
-		stopRuntime: backendStop(backend),
-	});
-	const starting = session.start({
-		origin: "link-recovery",
-		launch: ({ attemptId }) =>
-			backend.start(
-				config,
-				target,
-				createLaunchTransaction(attemptId, {
-					timers: {
-						schedule: (callback) => {
-							phaseDeadline = callback;
-							return 1;
+test.each([
+	["the local phase deadline expires", true, "streaming"],
+	["the engine replies starting", false, "starting"],
+	["the engine replies streaming", false, "streaming"],
+] as const)(
+	"an operator Stop settles the reconnect Start RPC when %s",
+	async (_label, expirePhase, state) => {
+		const peer = await scopedStartPeer("legacy-success");
+		const dispatched = Promise.withResolvers<void>();
+		const releaseStart = Promise.withResolvers<void>();
+		onTestFinished(() => releaseStart.resolve());
+		let phaseDeadline: (() => void) | undefined;
+		let waitedForPlaying = false;
+		let firstClient = true;
+		const backend = new CerastreamBackend({
+			connect: async (options) => {
+				const client = await connect({ ...options, socketPath: peer.path });
+				if (firstClient) {
+					firstClient = false;
+					const raw = asRawRequestClient(client, "delayed-start");
+					const request = raw.rawRequest.bind(raw);
+					raw.rawRequest = async (method, params) => {
+						if (method === "start") {
+							dispatched.resolve();
+							await releaseStart.promise;
+							await request(method, params);
+							return { session_id: "reconnecting", state };
+						}
+						return request(method, params);
+					};
+				}
+				return client;
+			},
+			getConfig: () => config,
+			touchStreamMarker: () => {},
+		});
+		const session = createStreamSessionOrchestrator({
+			createAttemptId: () => "reconnect-start-rpc-deadline",
+			setStreamingStatus: () => {},
+			queryRuntime: () => backend.reconcileRuntimeState(),
+			stopRuntime: backendStop(backend),
+		});
+		const starting = session.start({
+			origin: "link-recovery",
+			launch: ({ attemptId }) =>
+				backend.start(
+					config,
+					target,
+					createLaunchTransaction(attemptId, {
+						timers: {
+							schedule: (callback, delayMs) => {
+								phaseDeadline = callback;
+								if (delayMs === START_PHASE_DEADLINES_MS["playing-wait"]) {
+									waitedForPlaying = true;
+									if (state === "starting") queueMicrotask(callback);
+								}
+								return 1;
+							},
+							cancel: () => {},
 						},
-						cancel: () => {},
-					},
-				}),
-			),
-	});
-	await dispatched.promise;
-	const stopping = session.stop("operator");
-	expect(phaseDeadline).toBeDefined();
-	phaseDeadline?.();
-	const beforeReply = await Promise.race([
-		stopping.then(({ result }) => result),
-		Bun.sleep(30).then(() => "pending"),
-	]);
-	releaseStart.resolve();
-	expect(await stopping).toEqual({ result: "stopped" });
-	expect(await starting).toMatchObject({ result: "cancelled" });
-	expect(beforeReply).toBe("pending");
-	expect(peer.starts()).toEqual([{ method: "start", peer: 1 }]);
-	expect(peer.stops()).toEqual([{ method: "stop", peer: 2 }]);
-	expect(peer.physical()).toBe("idle");
-});
+					}),
+				),
+		});
+		await dispatched.promise;
+		const stopping = session.stop("operator");
+		expect(phaseDeadline).toBeDefined();
+		if (expirePhase) phaseDeadline?.();
+		const beforeReply = await Promise.race([
+			stopping.then(({ result }) => result),
+			Bun.sleep(30).then(() => "pending"),
+		]);
+		releaseStart.resolve();
+		expect(await stopping).toEqual({ result: "stopped" });
+		expect(await starting).toMatchObject({ result: "cancelled" });
+		expect(beforeReply).toBe("pending");
+		expect(waitedForPlaying).toBe(false);
+		expect(peer.starts()).toEqual([{ method: "start", peer: 1 }]);
+		expect(peer.stops()).toEqual([{ method: "stop", peer: 2 }]);
+		expect(peer.physical()).toBe("idle");
+	},
+);
 
 /*
   A legacy Start the engine cancelled (`start_cancelled`) owns no stream, and its
