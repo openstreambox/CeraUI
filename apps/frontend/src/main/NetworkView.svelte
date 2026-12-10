@@ -58,6 +58,7 @@ import { wifiTokenWithheld } from './network/wifi-radio-binding';
 const NetifDialog = lazyDialog(() => import('./dialogs/NetifDialog.svelte'));
 const WifiSelectorDialog = lazyDialog(() => import('./dialogs/WifiSelectorDialog.svelte'));
 const HotspotDialog = lazyDialog(() => import('./dialogs/HotspotDialog.svelte'));
+const OtherHotspotDeviceDialog = lazyDialog(() => import('./dialogs/OtherHotspotDeviceDialog.svelte'));
 const ModemConfigDialog = lazyDialog(() => import('./dialogs/ModemConfigDialog.svelte'));
 const SimUnlockDialog = lazyDialog(() => import('./dialogs/SimUnlockDialog.svelte'));
 const RouterDongleDialog = lazyDialog(() => import('./dialogs/RouterDongleDialog.svelte'));
@@ -131,6 +132,7 @@ function openHotspotDialog() {
 	hotspotDialogOpen = true;
 }
 let wifiCountryOpen = $state(false);
+let otherHotspotDeviceOpen = $state(false);
 const deviceCounts = $derived(devicesSummary(getStatus()?.usb_devices, getStatus()?.device_calm));
 
 function entryCounts(): string {
@@ -364,6 +366,7 @@ function openModemConfig(id: string) {
 			selectionLost={hotspotRadioChoice.lost === true}
 			onSelect={(id) => { hotspotRadioChoice = pickHotspotRadio(wifiEntries, id); }}
 			onSetup={openHotspotDialog}
+			onOtherDevice={() => { otherHotspotDeviceOpen = true; }}
 		/>
 		<BluetoothSection status={bluetooth} {audioBackend} />
 		<button
@@ -421,6 +424,7 @@ function openModemConfig(id: string) {
 {/if}
 
 <LazyDialog dialog={WifiCountryDialog} bind:open={wifiCountryOpen} />
+<LazyDialog dialog={OtherHotspotDeviceDialog} bind:open={otherHotspotDeviceOpen} />
 
 {#if configModem && configModemId}
 	<LazyDialog

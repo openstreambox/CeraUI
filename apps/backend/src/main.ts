@@ -257,6 +257,7 @@ import {
 } from "./modules/system/update-orchestrator/runtime.ts";
 import { logBootRecord } from "./modules/system/version-context.ts";
 import { initHotspotCredentials } from "./modules/wifi/hotspot-credentials.ts";
+import { initHotspotExtraNames } from "./modules/wifi/hotspot-extra-names.ts";
 import { applyPersistedCountry } from "./modules/wifi/regdomain.ts";
 import { startWifiAdapterModeRestore } from "./modules/wifi/wifi-adapter-mode-transition.ts";
 import { wifiStateInit } from "./modules/wifi/wifi-connections.ts";
@@ -905,6 +906,7 @@ void reconcileIngestDesiredState();
 // Saved ingest URLs: hand the stored list and the current client networks to
 // the image carrier, then follow interface changes. Never gates boot.
 void guardNonCritical("ingest-alias", initIngestAlias);
+void guardNonCritical("hotspot-extra-names", initHotspotExtraNames);
 
 // Bluetooth: reconcile the units to the operator's persisted preference, observe
 // BlueZ, register the pairing agent and run the one bounded boot reconnect.

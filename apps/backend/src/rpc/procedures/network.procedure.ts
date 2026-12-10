@@ -10,6 +10,7 @@ import {
 	changeSafetyIdInputSchema,
 	changeSafetyNoticeInputSchema,
 	changeSafetyStatusSchema,
+	hotspotExtraNamesStatusSchema,
 	NETWORK_INGEST_UNAVAILABLE_ERROR,
 	netifConfigInputSchema,
 	netifConfigOutputSchema,
@@ -17,6 +18,8 @@ import {
 	savedIngestStatusSchema,
 	setEthernetRoleInputSchema,
 	setEthernetRoleOutputSchema,
+	setHotspotExtraNamesInputSchema,
+	setHotspotExtraNamesOutputSchema,
 	setIngestEnabledInputSchema,
 	setIngestEnabledOutputSchema,
 	setSavedIngestInputSchema,
@@ -28,6 +31,7 @@ import {
 	setMockNetifConfig,
 	shouldUseMocks,
 } from "../../mocks/mock-service.ts";
+import { mockHotspotExtraNamesCapabilities } from "../../mocks/providers/hotspot-extra-names.ts";
 import { setMockNetworkIngestActive } from "../../mocks/providers/network-ingest.ts";
 import { setMockGatewayActive } from "../../mocks/providers/streaming.ts";
 import { getConfig } from "../../modules/config.ts";
@@ -68,6 +72,12 @@ import { sharingPolicyOwner } from "../../modules/network/uplink-steering/policy
 import { requestUplinkSteeringReconcile } from "../../modules/network/uplink-steering/runtime.ts";
 import { broadcastSources } from "../../modules/streaming/sources.ts";
 import { hasCapability } from "../../modules/system/board-capabilities.ts";
+import {
+	defaultHotspotExtraNamesDeps,
+	getHotspotExtraNamesStatus,
+	previewHotspotExtraNamesStatus,
+	setHotspotExtraNames,
+} from "../../modules/wifi/hotspot-extra-names.ts";
 import { broadcastMsg } from "../compat.ts";
 import { authMiddleware } from "../middleware/auth.middleware.ts";
 import type { RPCContext } from "../types.ts";
@@ -340,6 +350,43 @@ export const setSavedIngestProcedure = authedProcedure
 			return { saved: false, status: previewSavedIngestStatus(getConfig()) };
 
 		return setSavedIngestUrls(input.urls);
+	});
+
+/**
+ * Extra Wi-Fi names the hotspot also answers: the saved names (never their
+ * passwords) and whether they are answered. `supported: false` on every image
+ * whose release record does not list the capability.
+ */
+export const getHotspotExtraNamesProcedure = authedProcedure
+	.output(hotspotExtraNamesStatusSchema)
+	.handler(async () => {
+		if (shouldUseMocks())
+			return previewHotspotExtraNamesStatus(
+				getConfig(),
+				mockHotspotExtraNamesCapabilities(),
+			);
+		return getHotspotExtraNamesStatus();
+	});
+
+/**
+ * Replace the extra names. A list with a problem is refused as a whole.
+ *   1. mocks: check and persist with the mock capability, apply nothing;
+ *   2. anything else: the module stores nothing unless the image is capable.
+ */
+export const setHotspotExtraNamesProcedure = authedProcedure
+	.input(setHotspotExtraNamesInputSchema)
+	.output(setHotspotExtraNamesOutputSchema)
+	.handler(async ({ input }) => {
+		if (shouldUseMocks())
+			return setHotspotExtraNames(
+				input,
+				{
+					...defaultHotspotExtraNamesDeps,
+					capabilities: async () => mockHotspotExtraNamesCapabilities(),
+				},
+				{ apply: false },
+			);
+		return setHotspotExtraNames(input);
 	});
 
 export const getSharingPolicyProcedure = authedProcedure

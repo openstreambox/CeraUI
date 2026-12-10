@@ -18,6 +18,7 @@ import { getHardwareKindCached } from "../system/hardware-kind.ts";
 import { readUpdateChannel } from "../system/update-settings.ts";
 import { collectVersionContext } from "../system/version-context.ts";
 import { getAllHotspotCredentials } from "../wifi/hotspot-credentials.ts";
+import { hotspotExtraNamePasswords } from "../wifi/hotspot-extra-names.ts";
 import { listBoots } from "./boots.ts";
 import { type BundleStateRecord, collectBundleState } from "./bundle-state.ts";
 import {
@@ -108,6 +109,8 @@ export function collectHeldSecrets(): Array<{ kind: string; value: string }> {
 		add("relay", account.ingest_key);
 	for (const hotspot of getAllHotspotCredentials())
 		add("hotspot", hotspot.password);
+	for (const password of hotspotExtraNamePasswords(config))
+		add("hotspot", password);
 	for (const modem of Object.values(getModems())) {
 		add("apn_user", modem.config?.username);
 		add("apn_password", modem.config?.password);
