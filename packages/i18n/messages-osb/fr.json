@@ -774,6 +774,7 @@
 	"network.otherHotspot.remove": "Retirer",
 	"network.otherHotspot.wpa3Skipped": "Cette image système ne peut pas ajouter de noms à un point d'accès WPA3. Passez le point d'accès en WPA2 pour les utiliser.",
 	"network.otherHotspot.saved": "Enregistré",
+	"network.otherHotspot.loadFailed": "Impossible de lire les adresses enregistrées : Enregistrer les laisse donc inchangées. Rouvrez cette fenêtre pour réessayer.",
 	"network.otherHotspot.state.off": "Désactivé",
 	"network.otherHotspot.state.waiting": "Enregistré, pas encore utilisé",
 	"network.otherHotspot.state.active": "Utilisé",

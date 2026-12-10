@@ -774,6 +774,7 @@
 	"network.otherHotspot.remove": "Remover",
 	"network.otherHotspot.wpa3Skipped": "Esta imagem do sistema não consegue adicionar nomes a um ponto de acesso WPA3. Mude o ponto de acesso para WPA2 para usá-los.",
 	"network.otherHotspot.saved": "Salvo",
+	"network.otherHotspot.loadFailed": "Não foi possível ler os endereços salvos, então Salvar os mantém inalterados. Abra esta janela novamente para tentar de novo.",
 	"network.otherHotspot.state.off": "Desligado",
 	"network.otherHotspot.state.waiting": "Salvo, ainda sem uso",
 	"network.otherHotspot.state.active": "Em uso",

@@ -774,6 +774,7 @@
 	"network.otherHotspot.remove": "Remove",
 	"network.otherHotspot.wpa3Skipped": "This system image cannot add names to a WPA3 hotspot. Set the hotspot to WPA2 to use them.",
 	"network.otherHotspot.saved": "Saved",
+	"network.otherHotspot.loadFailed": "Couldn't read the saved addresses, so Save leaves them unchanged. Open this window again to retry.",
 	"network.otherHotspot.state.off": "Off",
 	"network.otherHotspot.state.waiting": "Saved, not in use yet",
 	"network.otherHotspot.state.active": "In use",

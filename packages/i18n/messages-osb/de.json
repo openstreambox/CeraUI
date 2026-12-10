@@ -774,6 +774,7 @@
 	"network.otherHotspot.remove": "Entfernen",
 	"network.otherHotspot.wpa3Skipped": "Dieses Systemabbild kann einem WPA3-Hotspot keine Namen hinzufügen. Stelle den Hotspot auf WPA2, um sie zu nutzen.",
 	"network.otherHotspot.saved": "Gespeichert",
+	"network.otherHotspot.loadFailed": "Die gespeicherten Adressen konnten nicht gelesen werden. Speichern lässt sie daher unverändert. Öffne dieses Fenster erneut, um es noch einmal zu versuchen.",
 	"network.otherHotspot.state.off": "Aus",
 	"network.otherHotspot.state.waiting": "Gespeichert, noch nicht in Gebrauch",
 	"network.otherHotspot.state.active": "In Gebrauch",

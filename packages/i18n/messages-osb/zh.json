@@ -774,6 +774,7 @@
 	"network.otherHotspot.remove": "移除",
 	"network.otherHotspot.wpa3Skipped": "此系统镜像无法为 WPA3 热点添加名称。要使用它们，请将热点设为 WPA2。",
 	"network.otherHotspot.saved": "已保存",
+	"network.otherHotspot.loadFailed": "无法读取已保存的地址，因此保存不会更改它们。请重新打开此窗口重试。",
 	"network.otherHotspot.state.off": "关闭",
 	"network.otherHotspot.state.waiting": "已保存，尚未使用",
 	"network.otherHotspot.state.active": "使用中",

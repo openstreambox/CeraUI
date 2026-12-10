@@ -9,8 +9,10 @@
  *
  * The all-zero address lets any station use the line. The file is written
  * 0600 and replaced by rename, then every running hotspot is pointed at it
- * with `wpa_cli set_network <id> wpa_psk_file` and `RELOAD_WPA_PSK`. A refused
- * reload puts the previous file back.
+ * with `wpa_cli set_network <id> wpa_psk_file` and `RELOAD_WPA_PSK`, under
+ * each hotspot adapter's lock. A refused reload puts the previous file back on
+ * every hotspot the pass touched, and a clear removes the file only once every
+ * hotspot has let it go.
  *
  * Only images whose access point reads `ssid=` lines say so in the release
  * record (`hotspot-extra-names`, and `hotspot-extra-names-sae` when WPA3
@@ -37,6 +39,11 @@ import { getConfig, saveConfig } from "../config.ts";
 import { onNetworkInterfacesChange } from "../network/network-interfaces.ts";
 import { hasRecordedCapability } from "../system/board-capabilities.ts";
 import { getAllHotspotCredentials } from "./hotspot-credentials.ts";
+import {
+	afterWifiAdapterLockRelease,
+	wifiAdapterLockKey,
+	withWifiAdapterLocks,
+} from "./wifi-adapter-lock.ts";
 import { getWifiInterfacesByMacAddress } from "./wifi-connections.ts";
 import type { HotspotSecurityId } from "./wifi-hotspot-security.ts";
 import { canHotspot, hotspotApIfname } from "./wifi-hotspot-types.ts";
@@ -48,8 +55,14 @@ export const WPA_CTRL_DIR = "/run/wpa_supplicant";
 
 const NAME_MAX_BYTES = 32;
 const PASSWORD_RE = /^[ -~]{8,63}$/;
-/** C0 and C1 control characters and DEL. */
+const UNPAIRED_SURROGATE =
+	/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+/**
+ * C0 and C1 control characters and DEL. An unpaired surrogate counts too: it
+ * encodes as U+FFFD, which is the bytes of a different name.
+ */
 function hasControlCharacter(name: string): boolean {
+	if (UNPAIRED_SURROGATE.test(name)) return true;
 	for (const char of name) {
 		const code = char.codePointAt(0) ?? 0;
 		if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) return true;
@@ -64,13 +77,27 @@ export type HotspotExtraNameInput = {
 };
 export type HotspotExtraNameIssue =
 	SetHotspotExtraNamesOutput["problems"][number];
-export type RunningHotspot = { ifname: string; security: HotspotSecurityId };
+export type RunningHotspot = {
+	ifname: string;
+	/** Undefined until discovery has read the hotspot profile's security. */
+	security: HotspotSecurityId | undefined;
+	/** The adapter lock this hotspot's radio is mutated under. */
+	lockKey: string;
+};
 
 export interface HotspotExtraNamesDeps {
 	getConfig: () => RuntimeConfig;
 	saveConfig: () => void;
 	capabilities: () => Promise<{ supported: boolean; wpa3: boolean }>;
 	runningHotspots: () => RunningHotspot[];
+	/**
+	 * Hold the adapter locks of `hotspots` while `fn` runs. A lock that is
+	 * already held elsewhere is not waited for: the pass is skipped.
+	 */
+	withHotspotLocks: <T>(
+		hotspots: readonly RunningHotspot[],
+		fn: () => Promise<T>,
+	) => Promise<{ success: true; result: T } | { success: false }>;
 	/** Every hotspot's own name, running or not. */
 	mainNames: () => string[];
 	readFile: () => Promise<string | undefined>;
@@ -95,8 +122,9 @@ export function validateHotspotExtraNames(
 ): { entries: HotspotExtraName[]; problems: HotspotExtraNameIssue[] } {
 	const entries: HotspotExtraName[] = [];
 	const problems: HotspotExtraNameIssue[] = [];
+	// SSIDs are bytes: compare names as the UTF-8 the file will carry.
 	const seen = new Set<string>();
-	const main = new Set(mainNames);
+	const main = new Set(mainNames.map(hex));
 	const problem = (
 		index: number,
 		field: "name" | "password",
@@ -105,12 +133,13 @@ export function validateHotspotExtraNames(
 
 	input.forEach(({ name, password }, index) => {
 		const bytes = new TextEncoder().encode(name).length;
+		const key = hex(name);
 		if (bytes < 1 || bytes > NAME_MAX_BYTES)
 			problem(index, "name", "name_length");
 		else if (hasControlCharacter(name)) problem(index, "name", "name_charset");
-		else if (main.has(name)) problem(index, "name", "same_as_main");
-		else if (seen.has(name)) problem(index, "name", "duplicate");
-		seen.add(name);
+		else if (main.has(key)) problem(index, "name", "same_as_main");
+		else if (seen.has(key)) problem(index, "name", "duplicate");
+		seen.add(key);
 
 		let secret = password;
 		if (secret === undefined || secret === "")
@@ -199,11 +228,19 @@ async function removeFileIfPresent(): Promise<void> {
 }
 
 function runningHotspotsNow(): RunningHotspot[] {
-	return Object.values(getWifiInterfacesByMacAddress()).flatMap((iface) => {
-		const ifname = hotspotApIfname(iface);
-		if (ifname === undefined || !canHotspot(iface)) return [];
-		return [{ ifname, security: iface.hotspot.security ?? "wpa2" }];
-	});
+	return Object.entries(getWifiInterfacesByMacAddress()).flatMap(
+		([mac, iface]) => {
+			const ifname = hotspotApIfname(iface);
+			if (ifname === undefined || !canHotspot(iface)) return [];
+			return [
+				{
+					ifname,
+					security: iface.hotspot.security,
+					lockKey: wifiAdapterLockKey(mac),
+				},
+			];
+		},
+	);
 }
 
 function mainNamesNow(): string[] {
@@ -226,6 +263,13 @@ export const defaultHotspotExtraNamesDeps: HotspotExtraNamesDeps = {
 		};
 	},
 	runningHotspots: runningHotspotsNow,
+	withHotspotLocks: async (hotspots, fn) => {
+		const locked = await withWifiAdapterLocks(
+			hotspots.map(({ lockKey }) => lockKey),
+			fn,
+		);
+		return locked.success ? locked : { success: false };
+	},
 	mainNames: mainNamesNow,
 	readFile: readFileIfPresent,
 	writeFile: (contents) => writeFileAtomically(contents),
@@ -280,13 +324,40 @@ function message(error: unknown): string {
 	return error instanceof Error ? error.message : "unknown error";
 }
 
+type Outcome =
+	| { kind: "done"; state: HotspotExtraNamesStatus["state"] }
+	| { kind: "changed" };
+
+/** The hotspots the names can go on: security known and carried by the image. */
+function eligible(
+	running: readonly RunningHotspot[],
+	caps: { wpa3: boolean },
+): RunningHotspot[] {
+	return running.filter(
+		({ security }) =>
+			security === "wpa2" || (security === "wpa3-sae" && caps.wpa3),
+	);
+}
+
+function sameHotspots(
+	a: readonly RunningHotspot[],
+	b: readonly RunningHotspot[],
+): boolean {
+	const key = ({ ifname, security, lockKey }: RunningHotspot) =>
+		`${ifname}|${security}|${lockKey}`;
+	return (
+		a.length === b.length &&
+		a.map(key).sort().join() === b.map(key).sort().join()
+	);
+}
+
 /** Bring every running hotspot in line with the saved names. */
 export async function applyHotspotExtraNames(
 	deps: HotspotExtraNamesDeps = defaultHotspotExtraNamesDeps,
 ): Promise<HotspotExtraNamesStatus> {
 	const caps = await deps.capabilities();
-	const entries = readHotspotExtraNames(deps.getConfig());
-	const names = entries.map(({ name }) => name);
+	const stored = readHotspotExtraNames(deps.getConfig());
+	const names = stored.map(({ name }) => name);
 	const status = (
 		state: HotspotExtraNamesStatus["state"],
 		wpa3Skipped = false,
@@ -301,45 +372,118 @@ export async function applyHotspotExtraNames(
 	if (!caps.supported)
 		return status(names.length === 0 ? "off" : "unsupported");
 
-	const running = deps.runningHotspots();
-	const runningNames = new Set(running.map(({ ifname }) => ifname));
-
-	if (entries.length === 0) {
-		for (const ifname of applied) {
-			if (!runningNames.has(ifname)) continue;
-			try {
-				await pointAt(deps, ifname, await readNetworkId(deps, ifname), "NULL");
-			} catch (error) {
-				deps.log(`hotspot extra names: unset on ${ifname}: ${message(error)}`);
-			}
-		}
-		applied.clear();
-		await deps.removeFile().catch(() => undefined);
-		return status("off");
-	}
-
-	const targets = running.filter(
-		({ security }) => security !== "wpa3-sae" || caps.wpa3,
+	// The stored list passes the same check as a new one, against the main
+	// names as they are now. A list that fails is taken off the hotspots.
+	const { entries, problems } = validateHotspotExtraNames(
+		stored,
+		[],
+		deps.mainNames(),
 	);
-	const wpa3Skipped = targets.length < running.length;
+	if (problems.length > 0)
+		deps.log(
+			`hotspot extra names: saved list refused (${problems
+				.map(({ index, reason }) => `${index}: ${reason}`)
+				.join(", ")})`,
+		);
+	const clearing = entries.length === 0;
 
+	// A hotspot can change between the read and the lock: read again inside it
+	// and start over if the set moved.
+	for (let attempt = 0; attempt < 3; attempt++) {
+		const running = deps.runningHotspots();
+		const wpa3Skipped =
+			!clearing &&
+			running.some(({ security }) => security === "wpa3-sae") &&
+			!caps.wpa3;
+		const touched = clearing
+			? await clearTargets(deps, running)
+			: eligible(running, caps);
+		const locked = await deps.withHotspotLocks(touched, async () => {
+			const now = deps.runningHotspots();
+			const nowTouched = clearing
+				? await clearTargets(deps, now)
+				: eligible(now, caps);
+			if (!sameHotspots(touched, nowTouched))
+				return { kind: "changed" } as Outcome;
+			return clearing
+				? clearNames(deps, touched)
+				: pointNames(deps, entries, touched);
+		});
+		if (!locked.success) {
+			deps.log("hotspot extra names: a hotspot adapter is busy");
+			return status(clearing ? "failed" : "waiting", wpa3Skipped);
+		}
+		const outcome = locked.result;
+		if (outcome.kind === "changed") continue;
+		if (problems.length > 0) return status("failed");
+		return status(outcome.state, wpa3Skipped);
+	}
+	return status("failed");
+}
+
+/**
+ * The hotspots a clear has to unset: those this process pointed at the file,
+ * and every running one while the file is still there (after a restart this
+ * process cannot know which hotspots still read it).
+ */
+async function clearTargets(
+	deps: HotspotExtraNamesDeps,
+	running: readonly RunningHotspot[],
+): Promise<RunningHotspot[]> {
+	const fileThere = (await deps.readFile()) !== undefined;
+	return running.filter(({ ifname }) => fileThere || applied.has(ifname));
+}
+
+/** Unset the file everywhere; the file goes only once every hotspot took it. */
+async function clearNames(
+	deps: HotspotExtraNamesDeps,
+	targets: readonly RunningHotspot[],
+): Promise<Outcome> {
+	const running = new Set(targets.map(({ ifname }) => ifname));
+	// A tracked hotspot that is no longer running restarts with a fresh block.
+	for (const ifname of applied)
+		if (!running.has(ifname)) applied.delete(ifname);
+	let refused = false;
+	for (const { ifname } of targets) {
+		try {
+			await pointAt(deps, ifname, await readNetworkId(deps, ifname), "NULL");
+			applied.delete(ifname);
+		} catch (error) {
+			refused = true;
+			applied.add(ifname);
+			deps.log(`hotspot extra names: unset on ${ifname}: ${message(error)}`);
+		}
+	}
+	if (refused) return { kind: "done", state: "failed" };
+	await deps.removeFile().catch(() => undefined);
+	return { kind: "done", state: "off" };
+}
+
+async function pointNames(
+	deps: HotspotExtraNamesDeps,
+	entries: readonly HotspotExtraName[],
+	targets: readonly RunningHotspot[],
+): Promise<Outcome> {
 	const previous = await deps.readFile();
 	const contents = renderHotspotNamesFile(entries);
 	if (previous !== contents) await deps.writeFile(contents);
-	if (targets.length === 0) return status("waiting", wpa3Skipped);
+	if (targets.length === 0) return { kind: "done", state: "waiting" };
 
+	const before = new Set(applied);
+	const touched: { ifname: string; id: string }[] = [];
 	for (const { ifname } of targets) {
 		let id: string | undefined;
 		try {
 			id = await readNetworkId(deps, ifname);
+			touched.push({ ifname, id });
 			await pointAt(deps, ifname, id, `"${HOTSPOT_EXTRA_NAMES_FILE}"`);
 			applied.add(ifname);
 		} catch (error) {
 			deps.log(
 				`hotspot extra names: ${ifname} did not take the names: ${message(error)}`,
 			);
-			await restore(deps, ifname, id, previous);
-			return status("failed", wpa3Skipped);
+			await restore(deps, touched, before, previous);
+			return { kind: "done", state: "failed" };
 		}
 	}
 	deps.log(
@@ -347,32 +491,46 @@ export async function applyHotspotExtraNames(
 			.map(({ ifname }) => ifname)
 			.join(", ")}`,
 	);
-	return status("active", wpa3Skipped);
+	return { kind: "done", state: "active" };
 }
 
 /**
- * Put the previous file back after a refusal, best effort. `id` is unset when
- * the hotspot was never touched (it did not report an access point).
+ * Put the previous file back after a refusal, best effort, and return every
+ * hotspot this pass touched to what it had: pointed at the previous file and
+ * reloaded when it was pointed before, unset otherwise. A hotspot whose undo
+ * is refused stays tracked, so a later clear still unsets it.
  */
 async function restore(
 	deps: HotspotExtraNamesDeps,
-	ifname: string,
-	id: string | undefined,
+	touched: readonly { ifname: string; id: string }[],
+	before: ReadonlySet<string>,
 	previous: string | undefined,
 ): Promise<void> {
 	try {
-		if (previous !== undefined) {
-			await deps.writeFile(previous);
-			if (id !== undefined)
-				await expectOk(deps, ifname, ["raw", "RELOAD_WPA_PSK"]);
-		} else {
-			await deps.removeFile();
-			if (id !== undefined) await pointAt(deps, ifname, id, "NULL");
-			applied.delete(ifname);
-		}
+		if (previous !== undefined) await deps.writeFile(previous);
 	} catch (error) {
-		deps.log(`hotspot extra names: restore on ${ifname}: ${message(error)}`);
+		deps.log(`hotspot extra names: restore the file: ${message(error)}`);
 	}
+	for (const { ifname, id } of touched) {
+		const repoint = previous !== undefined && before.has(ifname);
+		try {
+			await pointAt(
+				deps,
+				ifname,
+				id,
+				repoint ? `"${HOTSPOT_EXTRA_NAMES_FILE}"` : "NULL",
+			);
+			if (repoint) applied.add(ifname);
+			else applied.delete(ifname);
+		} catch (error) {
+			applied.add(ifname);
+			deps.log(`hotspot extra names: restore on ${ifname}: ${message(error)}`);
+		}
+	}
+	if (previous === undefined)
+		await deps.removeFile().catch((error: unknown) => {
+			deps.log(`hotspot extra names: remove the file: ${message(error)}`);
+		});
 }
 
 let inFlight: Promise<HotspotExtraNamesStatus> | undefined;
@@ -439,17 +597,29 @@ export function previewHotspotExtraNamesStatus(
 	};
 }
 
+/**
+ * Store a list. A failed save puts the previous list back in memory, so a
+ * later pass cannot apply a change the device did not keep.
+ */
 export function persistHotspotExtraNames(
 	entries: readonly HotspotExtraName[],
 	deps: Pick<HotspotExtraNamesDeps, "getConfig" | "saveConfig">,
 ): void {
 	const config = deps.getConfig();
+	const had = "hotspot_extra_name_passwords" in config;
+	const prior = config.hotspot_extra_name_passwords;
 	if (entries.length === 0) delete config.hotspot_extra_name_passwords;
 	else
 		config.hotspot_extra_name_passwords = entries.map((entry) => ({
 			...entry,
 		}));
-	deps.saveConfig();
+	try {
+		deps.saveConfig();
+	} catch (error) {
+		if (had) config.hotspot_extra_name_passwords = prior;
+		else delete config.hotspot_extra_name_passwords;
+		throw error;
+	}
 }
 
 /**
@@ -502,8 +672,12 @@ export async function initHotspotExtraNames(
 ): Promise<void> {
 	if (unsubscribe !== undefined) return;
 	if (!(await deps.capabilities()).supported) return;
+	// Outside any adapter lock the change was reported under, so the pass
+	// takes that lock itself instead of running inside its holder.
 	unsubscribe = onNetworkInterfacesChange(() => {
-		void requestHotspotExtraNamesReconcile(deps);
+		afterWifiAdapterLockRelease(() => {
+			void requestHotspotExtraNamesReconcile(deps);
+		});
 	});
 	await requestHotspotExtraNamesReconcile(deps);
 }

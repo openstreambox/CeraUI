@@ -774,6 +774,7 @@
 	"network.otherHotspot.remove": "إزالة",
 	"network.otherHotspot.wpa3Skipped": "لا يمكن لصورة النظام هذه إضافة أسماء إلى نقطة اتصال WPA3. اضبط نقطة الاتصال على WPA2 لاستخدامها.",
 	"network.otherHotspot.saved": "تم الحفظ",
+	"network.otherHotspot.loadFailed": "تعذّرت قراءة العناوين المحفوظة، لذا يتركها الحفظ دون تغيير. افتح هذه النافذة مرة أخرى للمحاولة من جديد.",
 	"network.otherHotspot.state.off": "متوقف",
 	"network.otherHotspot.state.waiting": "محفوظ، غير مستخدم بعد",
 	"network.otherHotspot.state.active": "قيد الاستخدام",

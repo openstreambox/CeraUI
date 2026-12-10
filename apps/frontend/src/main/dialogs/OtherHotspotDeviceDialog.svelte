@@ -15,8 +15,10 @@
   "Saved password kept" and sends no password, which keeps the saved one; typing
   a new one replaces it.
 
-  Each part is written on its own and reports its own refusal inline, so a
-  refused address never hides a stored name or the other way round.
+  Each part is written on its own and reports its own refusal or failure
+  inline, so a refused address never hides a stored name or the other way
+  round. Addresses that could not be read are not written at all: saving an
+  empty or stale list would erase the device's saved ones.
 -->
 <script lang="ts">
 import { m } from '@ceraui/i18n/svelte';
@@ -47,15 +49,20 @@ type State = SavedIngestStatus['state'];
 type NameRow = {
 	name: string;
 	password: string;
-	/** Loaded from the device: an empty password keeps the saved one. */
-	saved: boolean;
+	/**
+	 * The name this row was loaded with. While the name is unchanged an empty
+	 * password keeps the saved one.
+	 */
+	savedName?: string;
 	show: boolean;
 };
 
 let loading = $state(false);
 let saving = $state(false);
 let savedNotice = $state(false);
-let failed = $state(false);
+let ingestLoadFailed = $state(false);
+let ingestFailed = $state(false);
+let namesFailed = $state(false);
 
 let urls = $state<string[]>([]);
 let urlReasons = $state<(SavedIngestRejection | undefined)[]>([]);
@@ -75,20 +82,21 @@ function applyIngest(status: SavedIngestStatus): void {
 
 function applyNames(status: HotspotExtraNamesStatus): void {
 	names = status;
-	rows = status.names.map((name) => ({ name, password: '', saved: true, show: false }));
+	rows = status.names.map((name) => ({ name, password: '', savedName: name, show: false }));
 }
 
 async function load(): Promise<void> {
 	loading = true;
 	savedNotice = false;
-	failed = false;
+	ingestFailed = false;
+	namesFailed = false;
 	nameProblems = [];
 	const [ingest, extra] = await Promise.allSettled([
 		rpc.network.getSavedIngest(),
 		rpc.network.getHotspotExtraNames(),
 	]);
+	ingestLoadFailed = ingest.status !== 'fulfilled';
 	if (ingest.status === 'fulfilled') applyIngest(ingest.value);
-	else failed = true;
 	// A device that cannot answer the names call has no names part at all.
 	if (extra.status === 'fulfilled') applyNames(extra.value);
 	else names = null;
@@ -103,44 +111,56 @@ function nonEmptyUrls(): string[] {
 	return urls.map((url) => url.trim()).filter((url) => url !== '');
 }
 
-async function save(): Promise<void> {
-	if (saving) return;
-	saving = true;
-	savedNotice = false;
-	failed = false;
-	nameProblems = [];
-	let ok = true;
+async function saveIngest(): Promise<boolean> {
 	try {
 		const result = await rpc.network.setSavedIngest({ urls: nonEmptyUrls() });
 		if (result.saved) {
 			applyIngest(result.status);
-		} else {
-			ok = false;
-			const reasons = new Map(result.status.entries.map((entry) => [entry.url, entry.reason]));
-			urlReasons = urls.map((url) => reasons.get(url.trim()));
+			return true;
 		}
-		if (supported) {
-			const extra = await rpc.network.setHotspotExtraNames({
-				entries: rows.map((row) => ({
-					name: row.name,
-					...(row.password === '' ? {} : { password: row.password }),
-				})),
-			});
-			if (extra.saved) {
-				applyNames(extra.status);
-			} else {
-				ok = false;
-				names = extra.status;
-				nameProblems = extra.problems;
-			}
-		}
+		const reasons = new Map(result.status.entries.map((entry) => [entry.url, entry.reason]));
+		urlReasons = urls.map((url) => reasons.get(url.trim()));
 	} catch {
-		ok = false;
-		failed = true;
-	} finally {
-		saving = false;
+		ingestFailed = true;
 	}
-	savedNotice = ok;
+	return false;
+}
+
+async function saveNames(): Promise<boolean> {
+	try {
+		const extra = await rpc.network.setHotspotExtraNames({
+			entries: rows.map((row) => ({
+				name: row.name,
+				...(row.password === '' ? {} : { password: row.password }),
+			})),
+		});
+		if (extra.saved) {
+			applyNames(extra.status);
+			return true;
+		}
+		names = extra.status;
+		nameProblems = extra.problems;
+	} catch {
+		namesFailed = true;
+	}
+	return false;
+}
+
+async function save(): Promise<void> {
+	if (saving) return;
+	saving = true;
+	savedNotice = false;
+	ingestFailed = false;
+	namesFailed = false;
+	nameProblems = [];
+	// Neither write waits on or is skipped by the other.
+	const writes = [
+		...(ingestLoadFailed ? [] : [saveIngest()]),
+		...(supported ? [saveNames()] : []),
+	];
+	const results = await Promise.all(writes);
+	saving = false;
+	savedNotice = results.length > 0 && results.every(Boolean);
 }
 
 function problemOf(index: number, field: 'name' | 'password'): HotspotExtraNameProblem | undefined {
@@ -198,6 +218,9 @@ const problemText = $derived({
 				</div>
 				<p class="text-muted-foreground text-xs">{m["network.otherHotspot.ingestHint"]()}</p>
 			</div>
+			{#if ingestLoadFailed}
+				<p class="text-destructive text-xs" data-testid="other-hotspot-ingest-load-failed" role="status">{m["network.otherHotspot.loadFailed"]()}</p>
+			{:else}
 			{#each urls as _, index (index)}
 				{const reason = $derived(urlReasons[index])}
 				<div class="space-y-1">
@@ -250,6 +273,10 @@ const problemText = $derived({
 					<Plus class="size-4" />
 					{m["network.otherHotspot.addUrl"]()}
 				</Button>
+			{/if}
+			{/if}
+			{#if ingestFailed}
+				<p class="text-destructive text-xs" data-testid="other-hotspot-ingest-failed" role="status">{m["network.otherHotspot.state.failed"]()}</p>
 			{/if}
 		</section>
 
@@ -320,7 +347,7 @@ const problemText = $derived({
 									class="pe-10"
 									data-testid={`other-hotspot-password-${index}`}
 									maxlength={63}
-									placeholder={row.saved ? m["network.otherHotspot.passwordKept"]() : ''}
+									placeholder={row.savedName !== undefined && row.name === row.savedName ? m["network.otherHotspot.passwordKept"]() : ''}
 									spellcheck={false}
 									type={row.show ? 'text' : 'password'}
 									bind:value={row.password}
@@ -350,7 +377,7 @@ const problemText = $derived({
 					<Button
 						class="gap-1.5"
 						data-testid="other-hotspot-add-name"
-						onclick={() => rows.push({ name: '', password: '', saved: false, show: false })}
+						onclick={() => rows.push({ name: '', password: '', show: false })}
 						size="sm"
 						type="button"
 						variant="outline"
@@ -359,19 +386,14 @@ const problemText = $derived({
 						{m["network.otherHotspot.addName"]()}
 					</Button>
 				{/if}
+				{#if namesFailed}
+					<p class="text-destructive text-xs" data-testid="other-hotspot-names-failed" role="status">{m["network.otherHotspot.state.failed"]()}</p>
+				{/if}
 			</section>
 		{/if}
 
 		{#if savedNotice}
 			<p class="text-muted-foreground text-sm" data-testid="other-hotspot-saved" role="status">{m["network.otherHotspot.saved"]()}</p>
-		{:else if failed}
-			<div
-				class="border-status-warning/30 bg-status-warning/10 rounded-lg border px-4 py-3 text-sm"
-				data-testid="other-hotspot-failed"
-				role="status"
-			>
-				{m["network.otherHotspot.state.failed"]()}
-			</div>
 		{/if}
 	</div>
 </AppDialog>

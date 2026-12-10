@@ -114,7 +114,7 @@ describe("capability absent", () => {
 		network.getHotspotExtraNames.mockRejectedValue(new Error("not found"));
 		await openDialog();
 		expect(screen.queryByTestId("other-hotspot-names")).toBeNull();
-		expect(screen.queryByTestId("other-hotspot-failed")).toBeNull();
+		expect(screen.queryByTestId("other-hotspot-ingest-load-failed")).toBeNull();
 	});
 
 	it("Save writes the addresses only", async () => {
@@ -257,5 +257,79 @@ describe("capability present", () => {
 		) as HTMLInputElement;
 		expect(password.type).toBe("text");
 		expect(password.value).toBe("");
+	});
+
+	it("a renamed row loses the saved-password hint", async () => {
+		network.getHotspotExtraNames.mockResolvedValue(names({ names: ["Cam"] }));
+		await openDialog();
+		const password = (await screen.findByTestId(
+			"other-hotspot-password-0",
+		)) as HTMLInputElement;
+		expect(password.placeholder).toBe(m["network.otherHotspot.passwordKept"]());
+		await fireEvent.input(screen.getByTestId("other-hotspot-name-0"), {
+			target: { value: "Other" },
+		});
+		expect(password.placeholder).toBe("");
+		await fireEvent.input(screen.getByTestId("other-hotspot-name-0"), {
+			target: { value: "Cam" },
+		});
+		expect(password.placeholder).toBe(m["network.otherHotspot.passwordKept"]());
+	});
+});
+
+describe("one part failing", () => {
+	it("addresses that could not be read are never written, names still are", async () => {
+		network.getSavedIngest.mockRejectedValue(new Error("offline"));
+		network.getHotspotExtraNames.mockResolvedValue(names({ names: ["Cam"] }));
+		network.setHotspotExtraNames.mockResolvedValue({
+			saved: true,
+			problems: [],
+			status: names({ names: ["Cam"], state: "active" }),
+		});
+		render(OtherHotspotDeviceDialog, { props: { open: true } });
+		expect(
+			await screen.findByTestId("other-hotspot-ingest-load-failed"),
+		).toBeTruthy();
+		await screen.findByTestId("other-hotspot-names");
+		await save();
+		await waitFor(() =>
+			expect(network.setHotspotExtraNames).toHaveBeenCalled(),
+		);
+		expect(network.setSavedIngest).not.toHaveBeenCalled();
+	});
+
+	it("a failed address write does not stop the names write", async () => {
+		network.getHotspotExtraNames.mockResolvedValue(names({ names: ["Cam"] }));
+		network.setSavedIngest.mockRejectedValue(new Error("offline"));
+		network.setHotspotExtraNames.mockResolvedValue({
+			saved: true,
+			problems: [],
+			status: names({ names: ["Cam"], state: "active" }),
+		});
+		await openDialog();
+		await screen.findByTestId("other-hotspot-names");
+		await save();
+		await waitFor(() =>
+			expect(screen.getByTestId("other-hotspot-ingest-failed")).toBeTruthy(),
+		);
+		expect(network.setHotspotExtraNames).toHaveBeenCalled();
+		expect(screen.queryByTestId("other-hotspot-names-failed")).toBeNull();
+		expect(screen.getByTestId("other-hotspot-names-state").textContent).toBe(
+			m["network.otherHotspot.state.active"](),
+		);
+		expect(screen.queryByTestId("other-hotspot-saved")).toBeNull();
+	});
+
+	it("a failed names write is reported in the names part", async () => {
+		network.getHotspotExtraNames.mockResolvedValue(names({ names: ["Cam"] }));
+		network.setHotspotExtraNames.mockRejectedValue(new Error("offline"));
+		await openDialog();
+		await screen.findByTestId("other-hotspot-names");
+		await save();
+		await waitFor(() =>
+			expect(screen.getByTestId("other-hotspot-names-failed")).toBeTruthy(),
+		);
+		expect(network.setSavedIngest).toHaveBeenCalledWith({ urls: [URL_A] });
+		expect(screen.queryByTestId("other-hotspot-ingest-failed")).toBeNull();
 	});
 });

@@ -774,6 +774,7 @@
 	"network.otherHotspot.remove": "삭제",
 	"network.otherHotspot.wpa3Skipped": "이 시스템 이미지는 WPA3 핫스팟에 이름을 추가할 수 없습니다. 사용하려면 핫스팟을 WPA2로 설정하세요.",
 	"network.otherHotspot.saved": "저장됨",
+	"network.otherHotspot.loadFailed": "저장된 주소를 읽지 못해 저장해도 변경되지 않습니다. 다시 시도하려면 이 창을 다시 여세요.",
 	"network.otherHotspot.state.off": "꺼짐",
 	"network.otherHotspot.state.waiting": "저장됨, 아직 사용 안 함",
 	"network.otherHotspot.state.active": "사용 중",

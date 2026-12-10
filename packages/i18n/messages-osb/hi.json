@@ -774,6 +774,7 @@
 	"network.otherHotspot.remove": "हटाएँ",
 	"network.otherHotspot.wpa3Skipped": "यह सिस्टम इमेज WPA3 हॉटस्पॉट में नाम नहीं जोड़ सकती। इन्हें इस्तेमाल करने के लिए हॉटस्पॉट को WPA2 पर सेट करें।",
 	"network.otherHotspot.saved": "सहेजा गया",
+	"network.otherHotspot.loadFailed": "सहेजे गए पते पढ़े नहीं जा सके, इसलिए सहेजें उन्हें नहीं बदलेगा। फिर से कोशिश करने के लिए यह विंडो दोबारा खोलें।",
 	"network.otherHotspot.state.off": "बंद",
 	"network.otherHotspot.state.waiting": "सहेजा गया, अभी उपयोग में नहीं",
 	"network.otherHotspot.state.active": "उपयोग में",

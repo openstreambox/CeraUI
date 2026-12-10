@@ -774,6 +774,7 @@
 	"network.otherHotspot.remove": "削除",
 	"network.otherHotspot.wpa3Skipped": "このシステムイメージはWPA3のホットスポットに名前を追加できません。使うにはホットスポットをWPA2にしてください。",
 	"network.otherHotspot.saved": "保存しました",
+	"network.otherHotspot.loadFailed": "保存済みのアドレスを読み込めなかったため、保存しても変更されません。再試行するには、このウィンドウを開き直してください。",
 	"network.otherHotspot.state.off": "オフ",
 	"network.otherHotspot.state.waiting": "保存済み、まだ未使用",
 	"network.otherHotspot.state.active": "使用中",

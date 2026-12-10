@@ -422,9 +422,22 @@ export const runtimeConfigSchema = z.object({
 	// through `network.getHotspotExtraNames`.
 	hotspot_extra_name_passwords: z
 		.array(
+			// No control characters in a name, and only printable ASCII in a
+			// password: a stored value can never add a line to the file. The
+			// full check runs again before anything is applied.
 			z.object({
-				name: z.string().min(1).max(64),
-				password: z.string().min(8).max(63),
+				name: z
+					.string()
+					.min(1)
+					.max(64)
+					.refine(
+						(name) =>
+							![...name].some((char) => {
+								const code = char.codePointAt(0) ?? 0;
+								return code < 0x20 || (code >= 0x7f && code <= 0x9f);
+							}),
+					),
+				password: z.string().regex(/^[ -~]{8,63}$/),
 			}),
 		)
 		.max(HOTSPOT_EXTRA_NAME_LIMIT)
