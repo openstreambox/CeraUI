@@ -53,14 +53,17 @@ import { argMatch, ID_RE } from "../../../helpers/run.ts";
 import {
 	type AdmittedWrite,
 	type Applied,
+	ATTEMPT_STATES,
 	admitWrite,
 	appliedOf,
 	buildBssidWrite,
 	buildFence,
 	buildProbe,
 	buildTick,
+	type ClientBox,
 	COUNTER_CONNECTION_ID,
 	type Confirmation,
+	classify,
 	classifyReply,
 	commitOf,
 	confirmWrite,
@@ -72,6 +75,7 @@ import {
 	isInstanceId,
 	isNonce,
 	type KernelEntry,
+	LAST_READ_MS,
 	type NmInstance,
 	normalizeBssid,
 	type OwnedFile,
@@ -91,11 +95,14 @@ import {
 	type Sample,
 	type SentWrite,
 	sameInstance,
+	sameRoster,
 	serializeOwned,
+	settingsWifi,
 	takenOver,
 	type WriteRefusal,
 	type WriteRequest,
 } from "./actuator-rules.ts";
+import type { ApSecurity, OwnScan } from "./steer-candidates.ts";
 
 // ─── Names ───────────────────────────────────────────────────────────────────
 
@@ -145,6 +152,8 @@ export const DPKG_STATUS = "/var/lib/dpkg/status";
 
 /** NetworkManager's own limit on explicit scans while activated. */
 export const SCAN_SPACING_MS = 8_000;
+/** How long a scan of ours may run before another one is asked for. */
+export const SCAN_RUNS_MS = 15_000;
 /** D-Bus's default timeout, after which a reapply's reply counts as lost. */
 export const REAPPLY_TIMEOUT_MS = 25_000;
 const READ_TIMEOUT_MS = 2_000;
@@ -154,6 +163,13 @@ const NM_STATE_ACTIVATED = 100;
 const NM_ACTIVE_ACTIVATED = 2;
 const NM_DEVICE_TYPE_WIFI = 2;
 const NM_802_11_MODE_INFRA = 2;
+/** `NM_802_11_AP_FLAGS_PRIVACY`. */
+const AP_FLAG_PRIVACY = 0x1;
+/** How the bus answers for an object that has gone. */
+const OBJECT_GONE: ReadonlySet<string> = new Set([
+	"org.freedesktop.DBus.Error.UnknownObject",
+	"org.freedesktop.DBus.Error.UnknownMethod",
+]);
 
 // ─── Values ──────────────────────────────────────────────────────────────────
 
@@ -246,11 +262,42 @@ export type WriteFailure =
 	| "no-counter"
 	| "tick-conflict"
 	| "prechecked-out"
+	/** The look after the tick: the radio is in an attempt. */
+	| "attempt"
+	| "client-unreadable"
+	/** The Wi-Fi client runs other interfaces than before the tick. */
+	| "roster-changed"
+	| "reads-too-old"
+	| Failure
 	| "station-changed";
+
+/** The look after the tick; `states` are the client's, by interface. */
+export interface Fresh {
+	readonly sample: Sample;
+	readonly states: ReadonlyMap<string, string>;
+}
+
+/**
+ * What a request must pass on its way out. Between the decision and the send
+ * lies the counter's tick, so what was read before it proves nothing.
+ */
+export interface SendGuard {
+	/** Asked in one step with the tick; false sends neither. */
+	readonly tick: () => boolean;
+	/** What `send` needs besides the radio and the client's states. */
+	readonly look?: (() => Promise<void>) | undefined;
+	/** Asked in one step with the send, on what was read after the tick. */
+	readonly send: (fresh: Fresh) => boolean;
+}
 
 export type Sent<T> =
 	| ({ readonly ok: true } & T)
 	| { readonly ok: false; readonly reason: WriteFailure };
+
+/** How long the look after the tick took; not there when it never began. */
+export interface Looked {
+	readonly lookMs?: number;
+}
 
 /** A sent BSSID write: the wire values and its reply. */
 export interface PendingWrite extends SentWrite {
@@ -263,6 +310,12 @@ export interface PendingWrite extends SentWrite {
 	readonly origin: AdmittedWrite["origin"];
 	readonly reply: Promise<ReplyOutcome>;
 }
+
+/** One activation and the client objects that belong to it. */
+type ActivationRef = Pick<
+	Station,
+	"device" | "activeConnection" | "client" | "clientInterface" | "network"
+>;
 
 export interface PendingFence {
 	readonly attempt: FenceAttempt;
@@ -287,10 +340,20 @@ export interface AccessPointRead {
 	readonly path: string;
 	readonly bssid: string;
 	readonly ssid: Uint8Array;
+	/** Null when a part of it is missing: it fits no network then. */
+	readonly security: ApSecurity | null;
 	readonly strength: number;
 	readonly frequency: number;
 	/** CLOCK_BOOTTIME s of the last sighting, -1 never. */
 	readonly lastSeen: number;
+}
+
+/** An activated Wi-Fi station radio, whoever uses it. */
+export interface WifiRadio {
+	readonly identity: RadioIdentity;
+	readonly activeConnection: string;
+	/** The SSID of its applied connection; empty without one. */
+	readonly ssid: Uint8Array;
 }
 
 export type Runner = (
@@ -311,6 +374,8 @@ export interface ActuatorDeps {
 	readonly instance: string;
 	/** Runs `iw` read-only. */
 	readonly run: Runner;
+	/** This process's timers, ms. */
+	readonly now: () => number;
 	/** CLOCK_BOOTTIME ms; undefined if unreadable. */
 	readonly boottimeMs: () => number | undefined;
 	readonly readIfindex: (ifname: string) => number | null;
@@ -394,15 +459,17 @@ export interface NmActuator {
 	/** Drop the station's pair; resolves once the owned file is written. */
 	forget(s: Station): Promise<void>;
 	/**
-	 * A BSSID write: tick, then `precheck` and the reapply in one synchronous
-	 * step. `precheck` returning false sends nothing; the tick changes nothing.
+	 * A BSSID write: the tick, a new look at the radio, then the guard and the
+	 * reapply in one synchronous step. The look must admit the same write, show
+	 * no attempt, and be at most `LAST_READ_MS` old. What is refused after the
+	 * tick sends nothing; the tick changes nothing.
 	 */
 	write(
 		s: Station,
 		req: WriteRequest,
 		admission: Sample,
-		precheck: () => boolean,
-	): Promise<Sent<{ readonly write: PendingWrite }>>;
+		guard: SendGuard,
+	): Promise<Sent<{ readonly write: PendingWrite }> & Looked>;
 	/** What a station read says about a sent write; ends the barrier once known. */
 	commit(w: PendingWrite, a: Applied): ReturnType<typeof commitOf>;
 	/**
@@ -421,18 +488,32 @@ export interface NmActuator {
 	/**
 	 * A fence: a new nonce, the BSSID and marker unchanged, compare-and-swap
 	 * on `base`'s version id. A timeout fence takes its own tick first; a
-	 * restart fence takes none and claims nothing.
+	 * restart fence takes none and claims nothing. `precheck` is in the same
+	 * step as the tick and the send.
 	 */
 	fence(
 		s: Station,
 		mode: "restart" | "timeout",
 		base: Applied,
+		precheck: () => boolean,
 	): Promise<Sent<{ readonly fence: PendingFence }>>;
+	/** A live read shows the binding's activation is over; a failed read does not. */
+	ended(s: Station): Promise<boolean>;
+	/** The Wi-Fi client's interfaces; null when they cannot be read. */
+	clientBox(): Promise<ClientBox | null>;
+	/** The `State` of every one of them now, by name; null when any is unread. */
+	clientStates(box: ClientBox): Promise<ReadonlyMap<string, string> | null>;
 	/** Every version id held by an active connection now. */
 	held(): Promise<ReadonlySet<bigint>>;
 	/** The wrong-version probe, only on an `ACTIVATED` station. */
 	probe(s: Station): Promise<ProbeAnswer>;
 	accessPoints(s: Station): Promise<AccessPointRead[] | null>;
+	/** `LastScan`: CLOCK_BOOTTIME ms of the last finished scan, -1 never. */
+	lastScan(s: Station): Promise<number | null>;
+	/** The last scan of ours this NetworkManager took; null when none. */
+	ownScan(s: Station): Promise<OwnScan | null>;
+	/** Every activated Wi-Fi station radio; null when they cannot be read. */
+	wifiRadios(): Promise<WifiRadio[] | null>;
 	requestScan(
 		s: Station,
 		ssid: Uint8Array,
@@ -456,7 +537,9 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 	let tickSeq = 0;
 	/** device → the write between its send and its provenance read. */
 	const barrier = new Map<string, PendingWrite>();
-	const lastScan = new Map<string, number>();
+	const scannedAt = new Map<string, number>();
+	/** Of those, the last one NetworkManager took. */
+	const askedAt = new Map<string, number>();
 
 	// A new connection may reach a new daemon under the old unique name:
 	// every binding ends until the next bind reads the instance again.
@@ -545,7 +628,8 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 		}
 		if (known === null || !sameInstance(known, next)) {
 			barrier.clear();
-			lastScan.clear();
+			scannedAt.clear();
+			askedAt.clear();
 		}
 		nm = next;
 		known = next;
@@ -785,6 +869,45 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 		}
 	}
 
+	async function clientBox(): Promise<ClientBox | null> {
+		try {
+			const client = await nameOwner(CLIENT_SERVICE);
+			if (client === null) return null;
+			const paths = asPaths(await clientGet(client, CLIENT_PATH, "interfaces"));
+			const interfaces: ClientBox["interfaces"][number][] = [];
+			for (const [i, ifname] of (
+				await Promise.all(paths.map((p) => clientGet(client, p, "ifname")))
+			)
+				.map(asString)
+				.entries()) {
+				if (ifname === null) return null;
+				const ifindex = deps.readIfindex(ifname);
+				interfaces.push({ path: paths[i] as string, ifname, ifindex });
+			}
+			return { client, interfaces };
+		} catch {
+			return null;
+		}
+	}
+
+	async function clientStates(
+		box: ClientBox,
+	): Promise<ReadonlyMap<string, string> | null> {
+		try {
+			const out = new Map<string, string>();
+			const { client } = box;
+			await Promise.all(
+				box.interfaces.map(async ({ path, ifname }) => {
+					const state = asString(await clientGet(client, path, "state"));
+					if (state !== null) out.set(ifname, state);
+				}),
+			);
+			return out.size === box.interfaces.length ? out : null;
+		} catch {
+			return null;
+		}
+	}
+
 	/** The counter connection: its device and applied connection, or null. */
 	async function counter(
 		at: string,
@@ -816,9 +939,11 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 	/** Tick the counter connection, then read its version id P. */
 	async function tick(
 		at: string,
+		allowed: () => boolean,
 	): Promise<{ ok: true; p: bigint } | { ok: false; reason: WriteFailure }> {
 		const c = await counter(at);
 		if (c === null) return { ok: false, reason: "no-counter" };
+		if (!allowed()) return { ok: false, reason: "prechecked-out" };
 		tickSeq += 1;
 		const marker = { instance, seq: tickSeq, bssid: null };
 		const settings = buildTick(c.applied.settings, marker);
@@ -893,31 +1018,64 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 		s: Station,
 		req: WriteRequest,
 		admission: Sample,
-		precheck: () => boolean,
-	): Promise<Sent<{ readonly write: PendingWrite }>> {
-		const no = (reason: WriteFailure) => ({ ok: false as const, reason });
+		guard: SendGuard,
+	): Promise<Sent<{ readonly write: PendingWrite }> & Looked> {
+		const no = (reason: WriteFailure) => ({
+			ok: false as const,
+			reason,
+			...(readMs === null ? {} : { lookMs: deps.now() - readMs }),
+		});
+		let readMs: number | null = null;
+		const owned = () => ownedPairOf(ownedFile, s.nm, s.device);
 		if (!stillBound(s)) return no("station-changed");
 		if (barrier.has(s.device)) return no("barrier");
 		if (admission.a2.activeConnection !== s.activeConnection)
 			return no("station-changed");
-		const admitted = admitWrite(
-			req,
-			admission,
-			ownedPairOf(ownedFile, s.nm, s.device),
-		);
-		if (typeof admitted === "string") return no(admitted);
+		const before = admitWrite(req, admission, owned());
+		if (typeof before === "string") return no(before);
+		const box = await clientBox();
+		if (box === null) return no("client-unreadable");
 		let p: bigint;
 		try {
-			const t = await tick(s.nm.name);
+			const t = await tick(s.nm.name, guard.tick);
 			if (!t.ok) return no(t.reason);
 			p = t.p;
 		} catch {
 			return no("no-counter");
 		}
+		readMs = deps.now();
+		const [sampled, [roster, states]] = await Promise.all([
+			sample(s),
+			// Read anew: one that came during the tick may be in an attempt.
+			clientBox().then(
+				async (b) => [b, b === null ? null : await clientStates(b)] as const,
+			),
+			guard.look?.(),
+		]);
+		if (!sampled.ok) return no(sampled.reason);
+		if (roster === null || states === null) return no("client-unreadable");
+		if (!sameRoster(box, roster)) return no("roster-changed");
+		const fresh = sampled.value;
+		if (
+			classify(fresh).phase === "attempt" ||
+			ATTEMPT_STATES.has(states.get(s.identity.ifname) ?? "")
+		)
+			return no("attempt");
+		const admitted = admitWrite(req, fresh, owned());
+		if (typeof admitted === "string") return no(admitted);
+		if (
+			admitted.va !== before.va ||
+			admitted.activeConnection !== before.activeConnection ||
+			admitted.origin?.bssid !== before.origin?.bssid ||
+			admitted.origin?.t !== before.origin?.t
+		)
+			return no("station-changed");
 		// From here to the send nothing awaits: the checks and the write are
 		// one step.
 		if (!stillBound(s) || barrier.has(s.device)) return no("station-changed");
-		if (!precheck()) return no("prechecked-out");
+		const lookMs = deps.now() - readMs;
+		if (lookMs > LAST_READ_MS) return no("reads-too-old");
+		if (!guard.send({ sample: fresh, states })) return no("prechecked-out");
 		const seq = markerSeq + 1;
 		const settings = buildBssidWrite(admitted.settings, {
 			target: admitted.target,
@@ -947,7 +1105,7 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 			if (o.kind === "refused" && barrier.get(s.device) === w)
 				barrier.delete(s.device);
 		});
-		return { ok: true, write: w };
+		return { ok: true, write: w, lookMs };
 	}
 
 	function commit(w: PendingWrite, a: Applied) {
@@ -963,19 +1121,39 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 			const inst = await bindNm();
 			// A new instance has already dropped every barrier.
 			if (inst === null) return barrier.get(w.device) !== w;
-			let now: string | null;
-			try {
-				now = asString(
-					await get(inst.name, w.device, NM_DEVICE, "ActiveConnection"),
-				);
-			} catch (e) {
-				const f = busFailure(e);
-				if (f.ok || f.reason !== "teardown") return false;
-				now = null;
-			}
-			if (now === w.activeConnection && !(await clientGone(w))) return false;
+			if (!(await activationGone(inst.name, w))) return false;
 			if (barrier.get(w.device) === w) barrier.delete(w.device);
 			return true;
+		} catch {
+			return false;
+		}
+	}
+
+	/** The device is on another activation (or gone), or its client network is. */
+	async function activationGone(
+		at: string,
+		w: ActivationRef,
+	): Promise<boolean> {
+		let now: string | null;
+		try {
+			now = asString(await get(at, w.device, NM_DEVICE, "ActiveConnection"));
+		} catch (e) {
+			const f = busFailure(e);
+			if (f.ok || f.reason !== "teardown") return false;
+			now = null;
+		}
+		return now !== w.activeConnection || (await clientGone(w));
+	}
+
+	async function ended(s: Station): Promise<boolean> {
+		try {
+			if ((await nameOwner(NM_SERVICE)) === null) return true;
+			const inst = await bindNm();
+			if (inst === null) return false;
+			if (!sameInstance(inst, s.nm)) return true;
+			if (deps.readIfindex(s.identity.ifname) !== s.identity.ifindex)
+				return true;
+			return await activationGone(inst.name, s);
 		} catch {
 			return false;
 		}
@@ -985,7 +1163,7 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 	 * The client network the write was meant for is gone: another client
 	 * process, or the network left its interface. A failed read is not.
 	 */
-	async function clientGone(w: PendingWrite): Promise<boolean> {
+	async function clientGone(w: ActivationRef): Promise<boolean> {
 		try {
 			if ((await nameOwner(CLIENT_SERVICE)) !== w.client) return true;
 			return !asPaths(
@@ -1063,6 +1241,7 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 		s: Station,
 		mode: "restart" | "timeout",
 		base: Applied,
+		precheck: () => boolean,
 	): Promise<Sent<{ readonly fence: PendingFence }>> {
 		const no = (reason: WriteFailure) => ({ ok: false as const, reason });
 		if (!stillBound(s) || base.activeConnection !== s.activeConnection)
@@ -1070,7 +1249,7 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 		let p: bigint | null = null;
 		if (mode === "timeout") {
 			try {
-				const t = await tick(s.nm.name);
+				const t = await tick(s.nm.name, precheck);
 				if (!t.ok) return no(t.reason);
 				p = t.p;
 			} catch {
@@ -1079,7 +1258,7 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 			if (!stillBound(s)) return no("station-changed");
 		}
 		const nonce = deps.nonce();
-		if (!isNonce(nonce)) return no("prechecked-out");
+		if (!isNonce(nonce) || !precheck()) return no("prechecked-out");
 		const args = reapplyArgs(buildFence(base.settings, nonce), base.v, "write");
 		const attempt: FenceAttempt = {
 			nonce,
@@ -1146,6 +1325,65 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 		});
 	}
 
+	async function wifiRadios(): Promise<WifiRadio[] | null> {
+		try {
+			const inst = await bindNm();
+			if (inst === null) return null;
+			const at = inst.name;
+			const out: WifiRadio[] = [];
+			const r = await call("devices", at, NM_PATH, "", []);
+			for (const path of asPaths(r.body[0])) {
+				const dev = await getAll(at, path, NM_DEVICE);
+				if (
+					dev.get("DeviceType") !== NM_DEVICE_TYPE_WIFI ||
+					dev.get("State") !== NM_STATE_ACTIVATED
+				)
+					continue;
+				const wifi = await getAll(at, path, NM_WIRELESS);
+				if (wifi.get("Mode") !== NM_802_11_MODE_INFRA) continue;
+				const ifname = asString(dev.get("Interface"));
+				const permMac = normalizeBssid(asString(wifi.get("PermHwAddress")));
+				const activeConnection = asString(dev.get("ActiveConnection"));
+				if (ifname === null || activeConnection === null) return null;
+				const ifindex = deps.readIfindex(ifname);
+				// Without these it cannot be bound, so nothing of ours is on it.
+				if (permMac === null || ifindex === null) continue;
+				const a = await appliedOn(at, path, activeConnection);
+				if (!a.ok) return null;
+				out.push({
+					identity: { ifname, ifindex, permMac },
+					activeConnection,
+					ssid: settingsWifi(a.value.settings).ssid,
+				});
+			}
+			return out;
+		} catch {
+			return null;
+		}
+	}
+
+	/** An access point's properties, null when it has left the list since. */
+	async function accessPoint(at: string, path: string) {
+		try {
+			return await getAll(at, path, NM_ACCESS_POINT);
+		} catch (e) {
+			if (OBJECT_GONE.has(dbusErrorParts(e)?.name ?? "")) return null;
+			throw e;
+		}
+	}
+
+	async function lastScan(s: Station): Promise<number | null> {
+		if (!stillBound(s)) return null;
+		try {
+			const x = asBigint(
+				await get(s.nm.name, s.device, NM_WIRELESS, "LastScan"),
+			);
+			return stillBound(s) && x !== null ? Number(x) : null;
+		} catch {
+			return null;
+		}
+	}
+
 	async function accessPoints(s: Station): Promise<AccessPointRead[] | null> {
 		if (!stillBound(s)) return null;
 		try {
@@ -1154,7 +1392,8 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 			);
 			const out: AccessPointRead[] = [];
 			for (const path of paths) {
-				const ap = await getAll(s.nm.name, path, NM_ACCESS_POINT);
+				const ap = await accessPoint(s.nm.name, path);
+				if (ap === null) continue;
 				const bssid = normalizeBssid(asString(ap.get("HwAddress")));
 				const ssid = ap.get("Ssid");
 				if (bssid === null || !(ssid instanceof Uint8Array)) continue;
@@ -1162,10 +1401,25 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 					const x = ap.get(k);
 					return typeof x === "number" ? x : -1;
 				};
+				const u32 = (k: string) => {
+					const x = num(k);
+					return Number.isInteger(x) && x >= 0 && x < 2 ** 32 ? x : null;
+				};
+				const flags = u32("Flags");
+				const wpaFlags = u32("WpaFlags");
+				const rsnFlags = u32("RsnFlags");
 				out.push({
 					path,
 					bssid,
 					ssid,
+					security:
+						flags === null || wpaFlags === null || rsnFlags === null
+							? null
+							: {
+									wpaFlags,
+									rsnFlags,
+									privacy: (flags & AP_FLAG_PRIVACY) !== 0,
+								},
 					strength: num("Strength"),
 					frequency: num("Frequency"),
 					lastSeen: num("LastSeen"),
@@ -1177,6 +1431,14 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 		}
 	}
 
+	async function ownScan(s: Station): Promise<OwnScan | null> {
+		const endedMs = await lastScan(s);
+		const askedMs = stillBound(s) ? askedAt.get(s.device) : undefined;
+		return askedMs === undefined || endedMs === null
+			? null
+			: { askedMs, endedMs };
+	}
+
 	async function requestScan(
 		s: Station,
 		ssid: Uint8Array,
@@ -1185,13 +1447,23 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 			return "refused";
 		const now = deps.boottimeMs();
 		if (now === undefined) return "refused";
-		const last = lastScan.get(s.device);
+		const last = scannedAt.get(s.device);
 		if (last !== undefined && now - last < SCAN_SPACING_MS) return "spacing";
-		lastScan.set(s.device, now);
+		// NetworkManager takes a request during a scan too, and the client then
+		// refuses it: what is being heard would count as heard before we asked.
+		const asked = askedAt.get(s.device);
+		if (asked !== undefined && now - asked < SCAN_RUNS_MS) {
+			const ended = await lastScan(s);
+			if (ended === null || ended < asked) return "spacing";
+			if (!stillBound(s)) return "refused";
+			if (scannedAt.get(s.device) !== last) return "spacing";
+		}
+		scannedAt.set(s.device, now);
 		try {
 			await call("scan", s.nm.name, s.device, "a{sv}", [
 				[["ssids", variant("aay", [ssid])]],
 			]);
+			if (stillBound(s)) askedAt.set(s.device, now);
 			return "requested";
 		} catch {
 			return "refused";
@@ -1249,12 +1521,18 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 		write,
 		commit,
 		release,
+		ended,
+		clientBox,
+		clientStates,
 		prove,
 		confirm,
 		fence,
 		held,
 		probe,
 		accessPoints,
+		lastScan,
+		wifiRadios,
+		ownScan,
 		requestScan,
 		dispose() {
 			transport.off("disconnected", bump);

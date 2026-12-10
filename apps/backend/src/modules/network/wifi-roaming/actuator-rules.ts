@@ -139,6 +139,40 @@ function bssidFromBytes(bytes: Uint8Array): string | null {
 		.join(":");
 }
 
+/** What an applied connection says about the network it is for. */
+export interface WifiSettings {
+	/** `802-11-wireless.ssid`, empty when unset. */
+	readonly ssid: Uint8Array;
+	readonly band: "a" | "bg" | null;
+	readonly channel: number | null;
+	/** `802-11-wireless-security.key-mgmt`, "" when unset. */
+	readonly keyMgmt: string;
+	/** Enterprise authentication, whose handshake needs a server. */
+	readonly eap: boolean;
+}
+
+const EAP_KEY_MGMT: ReadonlySet<string> = new Set([
+	"wpa-eap",
+	"wpa-eap-suite-b-192",
+	"ieee8021x",
+]);
+
+export function settingsWifi(s: Settings): WifiSettings {
+	const ssid = prop(s, "802-11-wireless", "ssid")?.value;
+	const band = prop(s, "802-11-wireless", "band")?.value;
+	const channel = prop(s, "802-11-wireless", "channel")?.value;
+	const mgmt = prop(s, "802-11-wireless-security", "key-mgmt")?.value;
+	const keyMgmt = typeof mgmt === "string" ? mgmt : "";
+	return {
+		ssid: ssid instanceof Uint8Array ? ssid : new Uint8Array(),
+		band: band === "a" || band === "bg" ? band : null,
+		channel: typeof channel === "number" && channel > 0 ? channel : null,
+		keyMgmt,
+		eap:
+			EAP_KEY_MGMT.has(keyMgmt) || s.some(([setting]) => setting === "802-1x"),
+	};
+}
+
 function bssidToBytes(bssid: string): Uint8Array {
 	return new Uint8Array(bssid.split(":").map((h) => Number.parseInt(h, 16)));
 }
@@ -373,9 +407,38 @@ export function singleAssociation(
 	return { bssid: e.mac, t: e.assocAtMs };
 }
 
+/** Every interface the Wi-Fi client runs, as one read found them. */
+export interface ClientBox {
+	/** The Wi-Fi client's unique name. */
+	readonly client: string;
+	readonly interfaces: readonly {
+		readonly path: string;
+		readonly ifname: string;
+		/** The kernel's device of that name then. */
+		readonly ifindex: number | null;
+	}[];
+}
+
+/** The same client with the same interfaces, on the same devices. */
+export function sameRoster(a: ClientBox, b: ClientBox): boolean {
+	return (
+		a.client === b.client &&
+		a.interfaces.length === b.interfaces.length &&
+		a.interfaces.every((x) =>
+			b.interfaces.some(
+				(y) =>
+					y.path === x.path && y.ifname === x.ifname && y.ifindex === x.ifindex,
+			),
+		)
+	);
+}
+
 // ─── settled(L, lock) ────────────────────────────────────────────────────────
 
 /** The client's states inside one attempt. */
+/** What a request goes out on is read at most this long before it. */
+export const LAST_READ_MS = 100;
+
 export const ATTEMPT_STATES: ReadonlySet<string> = new Set([
 	"authenticating",
 	"associating",
@@ -575,6 +638,34 @@ export function owns(pair: OwnedPair | null, a: Applied): boolean {
 
 export type WriteKind = "lock" | "move" | "clear";
 
+/** What a clear is decided on, and must still find when it goes. */
+export interface DecidedOn {
+	readonly conn: string;
+	readonly v: bigint;
+	/** The association; null when there is none, or none with a date. */
+	readonly association: string | null;
+}
+
+/**
+ * A radio whose link is lost has none, whatever the kernel still lists: there
+ * the loss itself is what must still be so.
+ */
+export function decidedOn(
+	s: Readonly<{
+		a2: Pick<Applied, "activeConnection" | "v">;
+		state: string;
+		k2: Sample["k2"];
+	}>,
+): DecidedOn {
+	const { activeConnection: conn, v } = s.a2;
+	if (LINK_LOSS_STATES.has(s.state)) return { conn, v, association: "lost" };
+	const own = s.k2.filter((e) => !e.tdls);
+	const dated = own.filter((e) => (e.assocAtMs ?? 0) > 0);
+	const known = own.length > 0 && dated.length === own.length;
+	const association = own.map((e) => `${e.mac} ${e.assocAtMs}`).join(", ");
+	return { conn, v, association: known ? association : null };
+}
+
 export type WriteRequest =
 	| { readonly kind: "lock" }
 	| {
@@ -583,9 +674,11 @@ export type WriteRequest =
 			/** The origin O the operation selected when it started. */
 			readonly origin: string;
 	  }
-	| { readonly kind: "clear" };
+	| { readonly kind: "clear"; readonly on: DecidedOn };
 
 export type WriteRefusal =
+	| "association-changed"
+	| "association-unknown"
 	| "not-settled"
 	| "mismatched"
 	| "not-owned"
@@ -627,6 +720,14 @@ export function admitWrite(
 		if (!c.bracketed) return "not-bracketed";
 		if (a.bssid === null) return "not-locked";
 		if (!owns(owned, a)) return "not-owned";
+		const now = decidedOn(sample);
+		if (now.association === null) return "association-unknown";
+		if (
+			now.conn !== req.on.conn ||
+			now.v !== req.on.v ||
+			now.association !== req.on.association
+		)
+			return "association-changed";
 		return {
 			kind: "clear",
 			target: null,

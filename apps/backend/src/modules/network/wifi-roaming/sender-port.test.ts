@@ -65,8 +65,10 @@ function fake() {
 		connects: 0,
 		closes: 0,
 		calls: [] as string[],
+		passed: [] as (SenderStats | null)[],
 	};
 	const deps: SenderPortDeps = {
+		reply: (stats) => state.passed.push(stats),
 		now: () => state.now,
 		owner: () => state.owner,
 		connect: async (owner) => {
@@ -100,6 +102,57 @@ function fake() {
 }
 
 describe("the sender read port", () => {
+	test("passes each reply on as it came, and that the sender is gone", async () => {
+		const { state, port } = fake();
+		const first = stats([link()]);
+		state.replies.push(first);
+		await port.poll();
+		expect(state.passed).toEqual([first]);
+		// One read without an answer says nothing about the sender.
+		await port.poll();
+		expect(state.passed).toEqual([first]);
+		state.reachable = false;
+		await port.poll();
+		expect(state.passed).toEqual([first]);
+		// No owned sender, said once.
+		state.owner = null;
+		state.replies.push(first);
+		await port.poll();
+		await port.poll();
+		expect(state.passed).toEqual([first, null]);
+	});
+
+	test("another sender is never mistaken for the one before", async () => {
+		const { state, port } = fake();
+		const first = stats([link()]);
+		const second = stats([link()]);
+		state.replies.push(first);
+		await port.poll();
+		// Replaced while the connection was already lost.
+		await port.poll();
+		state.owner = { ...OWNER, lifetime: "another" };
+		state.replies.push(second);
+		await port.poll();
+		expect(state.passed).toEqual([first, null, second]);
+		// And replaced during a read.
+		state.statsGate = Promise.resolve().then(() => {
+			state.owner = { ...OWNER, lifetime: "a third" };
+		});
+		state.replies.push(stats([link()]));
+		await port.poll();
+		expect(state.passed).toEqual([first, null, second, null]);
+	});
+
+	test("a reply read while the owned sender changed is not passed on", async () => {
+		const { state, port } = fake();
+		state.replies.push(stats([link()]));
+		state.statsGate = Promise.resolve().then(() => {
+			state.owner = { ...OWNER, lifetime: "another" };
+		});
+		await port.poll();
+		expect(state.passed.filter((p) => p !== null)).toEqual([]);
+	});
+
 	test("maps a get_stats reply onto the interfaces, stamped on the caller's clock", async () => {
 		const { state, port } = fake();
 		expect(port.snapshot()).toBeUndefined();
