@@ -22,6 +22,7 @@ interface Props {
 	// When set, render the unavailable state instead of bars, so a dead meter is
 	// visibly distinct from real digital silence.
 	unavailable?: boolean;
+	checking?: boolean;
 	reason?: AudioLevelUnavailableReason;
 	class?: string;
 }
@@ -30,6 +31,7 @@ const {
 	rmsDb = [],
 	peakDb = [],
 	unavailable = false,
+	checking = false,
 	reason = undefined,
 	class: className = undefined,
 }: Props = $props();
@@ -78,7 +80,7 @@ const silent = $derived(channels.length === 0 || channels.every((c) => c.peak ==
 			data-testid="audio-unavailable"
 			role="status"
 		>
-			{m["live.preview.audioUnavailable"]()}{#if reasonLabel}<span class="opacity-70">
+			{checking ? m["live.preview.audioChecking"]() : m["live.preview.audioUnavailable"]()}{#if !checking && reasonLabel}<span class="opacity-70">
 					{' \u00b7 '}{reasonLabel}</span
 				>{/if}
 		</p>
