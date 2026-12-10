@@ -8,39 +8,18 @@
  * new enum value without copy fails this gate before a raw code can reach a row.
  */
 
-import { readFileSync } from "node:fs";
 import { EVENT_REGISTRY } from "@ceraui/rpc/events";
 import { EVENT_FAMILIES } from "@ceraui/rpc/schemas";
 import { describe, expect, it } from "vitest";
-
-const LOCALES = [
-	"en",
-	"ar",
-	"de",
-	"es",
-	"fr",
-	"hi",
-	"ja",
-	"ko",
-	"pt-BR",
-	"zh",
-] as const;
+import {
+	CATALOG_LOCALES as LOCALES,
+	readMergedCatalog,
+} from "../../../../packages/i18n/scripts/catalog-overlay.js";
 
 type Catalog = Record<string, unknown>;
 
 const CATALOGS: Record<string, Catalog> = Object.fromEntries(
-	LOCALES.map((locale) => [
-		locale,
-		JSON.parse(
-			readFileSync(
-				new URL(
-					`../../../../packages/i18n/messages/${locale}.json`,
-					import.meta.url,
-				),
-				"utf8",
-			),
-		) as Catalog,
-	]),
+	LOCALES.map((locale) => [locale, readMergedCatalog(locale)]),
 );
 
 const NAMESPACES = ["systemLogs", "timeline"] as const;

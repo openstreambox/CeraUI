@@ -10,6 +10,11 @@ Start upstream-bound topics from upstream `main`, then open their pull requests 
 
 The eSIM integration adds its helper, source recipe and supporting engineering instructions to development application archives. Host provisioning remains an explicit administrator action.
 
+## Fork-only tests
+
+Put new fork-only tests in separate `osb-*.test.ts` files alongside the upstream
+suites. Keeping fork assertions in their own files reduces rebase conflicts.
+
 ## Building artifacts
 
 Use Bun 1.4.3, Node 26 and the frozen lockfile. The reusable container supplies packaging tools and native test prerequisites.
