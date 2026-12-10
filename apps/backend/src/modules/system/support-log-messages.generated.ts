@@ -1599,6 +1599,7 @@ export const SUPPORT_ERROR_TEMPLATES: readonly (readonly string[])[] = [
 	["", " maxBuffer length exceeded"],
 	["", " ms ip budget spent"],
 	["", " path does not match"],
+	["", " was refused"],
 	["APT routing: ", ""],
 	["AT command not in the read-only allowlist"],
 	["Absence unknown"],
@@ -2211,6 +2212,7 @@ export const SUPPORT_ERROR_TEMPLATES: readonly (readonly string[])[] = [
 	["tc_apply_failed"],
 	["terminal unit probe failed"],
 	["the install's unit"],
+	["the interface is not an access point"],
 	["the mock BT mic seed is missing"],
 	[
 		"the previous software update's stopped unit is still loaded; restart the device before installing again",
@@ -2582,6 +2584,7 @@ export const SUPPORT_LOG_DYNAMIC_CALLS: readonly string[] = [
 	"src/modules/system/software-updates.ts: logger.info(redactImageAptSecret(stdout))",
 	"src/modules/system/software-updates.ts: logger.info(stdout)",
 	"src/modules/system/update-orchestrator/stream-abort.ts: warn(error)",
+	"src/modules/wifi/hotspot-extra-names.ts: logger.info(msg)",
 	"src/modules/wifi/wifi-hybrid-target-diagnostics.ts: logger.warn(message)",
 	"src/rpc/procedures/streaming.procedure.ts: logger.warn(message)",
 	"src/rpc/rpc-logging.ts: logger.debug(message)",

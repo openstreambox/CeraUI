@@ -14256,6 +14256,21 @@
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
+					"path": "hotspot_extra_name_passwords",
+					"types": ["undefined"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "hotspot_extra_name_passwords[].name",
+					"types": ["string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "hotspot_extra_name_passwords[].password",
+					"types": ["string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
 					"path": "sources_visibility",
 					"types": ["undefined"],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
@@ -18609,6 +18624,21 @@
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
+					"path": "hotspot_extra_name_passwords",
+					"types": ["undefined"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "hotspot_extra_name_passwords[].name",
+					"types": ["string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "hotspot_extra_name_passwords[].password",
+					"types": ["string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
 					"path": "sources_visibility",
 					"types": ["undefined"],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
@@ -20089,8 +20119,8 @@
 		}
 	],
 	"dependencies": {
-		"apps/backend/src/helpers/config-schemas.ts": "fe483d80452b04377e1772f6754aed57958852c282bc8b523ffcfd47f37d6794",
-		"apps/backend/src/main.ts": "95ad98b887af03e177f8de9e489cbe0672807a5482aafdbf8215ba63ab459569",
+		"apps/backend/src/helpers/config-schemas.ts": "625b504e6af761a29b90d6ad4108ae8a19b4731971d515b6ad7e3ffb2d81bbc0",
+		"apps/backend/src/main.ts": "cf0b6680614923a9f1548fab71ec068fa1ff503067c7dd78cf0ed7abed882da6",
 		"apps/backend/src/mocks/mock-service.ts": "a63bd3928b5eb26f0532d574ddf45b1930b6608267f659c16f05b389fe4ce7f4",
 		"apps/backend/src/mocks/providers/streaming.ts": "75b66fd2f9522b848218dba5f0338473434c0837c5878bab5d3747c12177c925",
 		"apps/backend/src/mocks/scenario-control.ts": "3eb585b206dc2ed1a2db94313deb3deb0dda251addfc332e9327bcd147c31893",
@@ -20161,7 +20191,7 @@
 		"apps/backend/src/modules/wifi/wifi.ts": "41822ba3990ad7d010e615dc680a3ad3c107c4078b817d553472dbbe558953d8",
 		"apps/backend/src/rpc/compat.ts": "72b36615b97ab0a66ff668280a088fcef088de4dbf9c4546bd8694bf0373969c",
 		"apps/backend/src/rpc/config-broadcast.ts": "42dfc95573d9eedad94a28483e09095ac021cccb298e1c15f8a95da3a1447085",
-		"apps/backend/src/rpc/procedures/network.procedure.ts": "99c187e1b6d3409b352acd2ea04968dc4cec96200abd0f10a4dc561da270863e",
+		"apps/backend/src/rpc/procedures/network.procedure.ts": "0d37c578b04433159c573a593a75f74687c8367df0f0144d665d0520ad949449",
 		"apps/backend/src/rpc/procedures/streaming.procedure.ts": "f66b2bfae192b2576049936392f3bb0d3e16d1a997ecbedf8c2bca5992dbfb08",
 		"bun.lock": "47f019594564a2f0e46d1a9f3eeebc20e5521a5c2cdc819b88ede62e19d4d0c6",
 		"packages/rpc/src/schemas/addons.schema.ts": "4d03862d5f9a8a2353a37ece742a96213d926e0e7ddc735b98329959dbb22ae6",
@@ -20172,7 +20202,7 @@
 		"packages/rpc/src/schemas/fan.schema.ts": "8f4ab6b8b302d408994350eb66089f8d0fb195e0bccfc498e2d1b333a3fde841",
 		"packages/rpc/src/schemas/logs.schema.ts": "d56584362e084a92eeb4c5d91d753a317b9f29140b4909ebc3f714e05a723038",
 		"packages/rpc/src/schemas/media-load.schema.ts": "4720073507e38b00c908a915f17560b7920e448c58dc6f6cce5a255499cdc434",
-		"packages/rpc/src/schemas/network.schema.ts": "653a5fdeb23a26a16d556e6ab7819fa4921e27ca426fd67520bcef82b01a90f3",
+		"packages/rpc/src/schemas/network.schema.ts": "46da0563b864ca26fc7f29d5f98598334b9d5d2d5cec4f38be49bae390cb3fb6",
 		"packages/rpc/src/schemas/notifications.schema.ts": "e5f04138079183ac1aca0e7599ee4693d5f0924852c2b31357eccdb81af9380f",
 		"packages/rpc/src/schemas/radio-health.schema.ts": "6c3d104d9f42caa7bb0af332471bab940a2935e9ab297508e0474c8b5a399580",
 		"packages/rpc/src/schemas/relay.schema.ts": "75c9b2c3e5fe91e86fc9a57280c597f9590e35ce2c1a6739c3af6ba4a22453f5",
