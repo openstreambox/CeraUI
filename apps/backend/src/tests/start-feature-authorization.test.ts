@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import fs, { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type {
 	CerastreamClient,
 	GetCapabilitiesResult,
@@ -9,6 +12,13 @@ import {
 } from "@ceraui/rpc/schemas";
 
 import type { RuntimeConfig } from "../helpers/config-schemas.ts";
+import {
+	defaultArmedStreamMarkerDeps,
+	launchedStreamToken,
+	pinLaunchedAudio,
+	pinnedLaunchedAudio,
+	writeArmedStreamMarker,
+} from "../modules/streaming/armed-stream-marker.ts";
 import { setMockAudioDevicesProvider } from "../modules/streaming/audio.ts";
 import {
 	clearCapabilitiesCache,
@@ -23,6 +33,7 @@ import {
 } from "../modules/streaming/cerastream-backend.ts";
 import { resetStartFeatureNoticeForTest } from "../modules/streaming/start-feature-notice.ts";
 import { START_CAPABILITY_PREFLIGHT_DEADLINE_MS } from "../modules/streaming/start-lifecycle-timing.ts";
+import { captureArmedStreamConfig } from "../modules/streaming/stream-restoration.ts";
 
 // The start request carries feature-gated fields (an audio mix, a custom
 // composition rectangle) that only some engines accept. They must be checked
@@ -77,15 +88,26 @@ const OLDER_ENGINE = engineCaps({
 
 interface Recorded {
 	starts: Array<Record<string, unknown>>;
+	bitrates: number[];
 	capabilityReads: number;
+}
+
+/** What a case does while the engine works on the Start it was sent. */
+interface EngineHooks {
+	onStart?: () => void;
 }
 
 /** What the receiving engine answers to `get-capabilities`. */
 type CapsAnswer = GetCapabilitiesResult | "fail" | "hang";
 
-function fakeClient(caps: CapsAnswer, recorded: Recorded) {
+function fakeClient(
+	caps: CapsAnswer,
+	recorded: Recorded,
+	hooks: EngineHooks = {},
+) {
 	const started = (params: unknown) => {
 		recorded.starts.push(structuredClone(params) as Record<string, unknown>);
+		hooks.onStart?.();
 		return { session_id: "s1", state: "streaming" as const };
 	};
 	return {
@@ -102,6 +124,10 @@ function fakeClient(caps: CapsAnswer, recorded: Recorded) {
 			if (caps === "fail") throw new Error("get-capabilities failed");
 			if (caps === "hang") return new Promise<never>(() => {});
 			return structuredClone(caps);
+		},
+		setBitrate: async ({ max_bitrate }: { max_bitrate: number }) => {
+			recorded.bitrates.push(max_bitrate);
+			return { bitrate_control: "encoder", applied: { max_bitrate } };
 		},
 		stop: async () => ({ state: "idle" as const }),
 		listDevices: async () => ({ devices: [] }),
@@ -127,19 +153,20 @@ interface Notice {
 	name: string;
 	type: string;
 	msg: string;
-	key?: string;
-	params?: Record<string, unknown>;
+	key?: string | undefined;
+	params?: Record<string, unknown> | undefined;
 }
 
 function backendFor(
 	config: RuntimeConfig,
 	caps: CapsAnswer,
 	scheduleTimeout?: CerastreamBackendDeps["scheduleTimeout"],
+	hooks?: EngineHooks,
 ) {
-	const recorded: Recorded = { starts: [], capabilityReads: 0 };
+	const recorded: Recorded = { starts: [], bitrates: [], capabilityReads: 0 };
 	const notices: Notice[] = [];
 	const backend = new CerastreamBackend({
-		connect: async () => fakeClient(caps, recorded),
+		connect: async () => fakeClient(caps, recorded, hooks),
 		connectOptions: {},
 		getConfig: () => config,
 		saveConfig: () => {},
@@ -183,7 +210,7 @@ async function snapshotFrom(caps: GetCapabilitiesResult) {
 	});
 }
 
-const START = { pipeline: "test", host: "127.0.0.1", port: 9000 };
+const START = { pipeline: "test", host: "127.0.0.1", port: 9000, streamid: "" };
 
 const mixConfig = (): RuntimeConfig => ({
 	pipeline: "test",
@@ -254,6 +281,137 @@ test("a custom layout is not sent to an engine that only advertises preset compo
 
 	expect(recorded.starts[0]).not.toHaveProperty("composition");
 	expect(warnings.some((w) => w.includes("custom composition"))).toBe(true);
+});
+
+/**
+ * What a Start does at dispatch: pin the request it sends. A copy, so a later
+ * change to the settings reaches the pin only where the backend follows it.
+ */
+const pinAtDispatch = (config: RuntimeConfig) => () => {
+	pinLaunchedAudio({ ...config } as Parameters<typeof pinLaunchedAudio>[0]);
+	return {};
+};
+
+test("a layout the Start left out is not recorded for a restoration", async () => {
+	await snapshotFrom(GEOMETRY_ENGINE);
+	const config = customLayoutConfig();
+	const { backend, recorded } = backendFor(config, OLDER_ENGINE);
+
+	try {
+		await backend.start(config, {
+			...START,
+			audioAtDispatch: pinAtDispatch(config),
+		});
+
+		expect(recorded.starts[0]).not.toHaveProperty("composition");
+		expect(pinnedLaunchedAudio()?.max_br).toBe(6000);
+		expect(pinnedLaunchedAudio()?.composition).toBeUndefined();
+		// What the commit writes into the marker.
+		expect(captureArmedStreamConfig().composition).toBeUndefined();
+	} finally {
+		pinLaunchedAudio(undefined);
+	}
+});
+
+test("a layout the engine was sent stays recorded for a restoration", async () => {
+	await snapshotFrom(GEOMETRY_ENGINE);
+	const config = customLayoutConfig();
+	const { backend, recorded } = backendFor(config, GEOMETRY_ENGINE);
+
+	try {
+		await backend.start(config, {
+			...START,
+			audioAtDispatch: pinAtDispatch(config),
+		});
+
+		expect(recorded.starts[0]).toHaveProperty("composition");
+		expect(captureArmedStreamConfig().composition).toEqual(config.composition);
+	} finally {
+		pinLaunchedAudio(undefined);
+	}
+});
+
+test("a marker on disk is left as it is until the Start that left a layout out commits", async () => {
+	await snapshotFrom(GEOMETRY_ENGINE);
+	const config = customLayoutConfig();
+	const { backend } = backendFor(config, OLDER_ENGINE);
+	const dir = mkdtempSync(join(tmpdir(), "ceraui-start-feature-"));
+	const previous = { ...defaultArmedStreamMarkerDeps };
+	const markerPath = join(dir, "stream.armed.json");
+	let writes = 0;
+	Object.assign(defaultArmedStreamMarkerDeps, {
+		markerPath,
+		writeMarker: (path: string, contents: string) => {
+			writes += 1;
+			fs.writeFileSync(path, contents);
+		},
+	});
+
+	try {
+		// The stream that ran before, with its layout: still what a restoration
+		// brings back if this Start never commits.
+		writeArmedStreamMarker({
+			armedAt: 1_000,
+			bootId: "11111111-1111-4111-8111-111111111111",
+			config: { ...config, max_br: 4500 },
+		});
+		const before = fs.readFileSync(markerPath, "utf8");
+		expect(JSON.parse(before).config).toHaveProperty("composition");
+		writes = 0;
+
+		await backend.start(config, {
+			...START,
+			audioAtDispatch: pinAtDispatch(config),
+		});
+
+		expect(pinnedLaunchedAudio()?.composition).toBeUndefined();
+		expect(writes).toBe(0);
+		expect(fs.readFileSync(markerPath, "utf8")).toBe(before);
+	} finally {
+		pinLaunchedAudio(undefined);
+		Object.assign(defaultArmedStreamMarkerDeps, previous);
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("leaving a layout out keeps the launch, so a bitrate set while starting is still followed", async () => {
+	await snapshotFrom(GEOMETRY_ENGINE);
+	const config = customLayoutConfig();
+	const { backend, recorded } = backendFor(config, OLDER_ENGINE, undefined, {
+		// The operator moves the bitrate while the engine works on the Start.
+		onStart: () => {
+			expect(backend.setBitrate({ max_br: 4000 })).toBe(4000);
+		},
+	});
+	const dir = mkdtempSync(join(tmpdir(), "ceraui-start-feature-"));
+	const previous = { ...defaultArmedStreamMarkerDeps };
+	Object.assign(defaultArmedStreamMarkerDeps, {
+		markerPath: join(dir, "stream.armed.json"),
+	});
+	let dispatched = -1;
+
+	try {
+		await backend.start(config, {
+			...START,
+			audioAtDispatch: () => {
+				pinAtDispatch(config)();
+				dispatched = launchedStreamToken();
+				return {};
+			},
+		});
+		for (let i = 0; i < 50 && recorded.bitrates.length === 0; i++)
+			await Bun.sleep(0);
+		await Bun.sleep(0);
+
+		expect(recorded.bitrates).toEqual([4000]);
+		expect(launchedStreamToken()).toBe(dispatched);
+		expect(pinnedLaunchedAudio()?.composition).toBeUndefined();
+		expect(pinnedLaunchedAudio()?.max_br).toBe(4000);
+	} finally {
+		pinLaunchedAudio(undefined);
+		Object.assign(defaultArmedStreamMarkerDeps, previous);
+		rmSync(dir, { recursive: true, force: true });
+	}
 });
 
 test("a preset layout still goes to an engine that only advertises preset composition", async () => {

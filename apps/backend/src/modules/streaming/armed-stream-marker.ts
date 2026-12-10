@@ -360,6 +360,18 @@ export function writeArmedStreamMarker(
 }
 
 /**
+ * A Start's correction of the request it pinned, once the engine acknowledged
+ * it: what the Start left out is not part of the stream that runs. The pin only.
+ * The launch token stays where it is, and no marker is read or written: the one
+ * on disk describes an earlier stream until this Start commits, and the commit
+ * writes this one from the pin.
+ */
+export function amendLaunchedAudio(change: Partial<LaunchedAudio>): void {
+	if (launchedAudio !== undefined)
+		launchedAudio = { ...launchedAudio, ...change };
+}
+
+/**
  * A live change the engine acknowledged is part of the running stream, so a
  * restoration brings it back: the pin carries it into a marker still to be armed,
  * the marker carries it past a backend restart, after which the adopted stream has
