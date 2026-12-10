@@ -840,6 +840,65 @@ describe("what an earlier backend left", () => {
 		expect(locks(b)).toEqual([null, null]);
 	});
 
+	test("switched off before boot has asked the engine: steering ends with them on file, the sweep after takes them off", async () => {
+		const b = await left();
+		b.settled = false;
+		// The bus answers only once it is open, as the system bus does.
+		const bus = b.io.transport;
+		let opened = false;
+		const transport = Object.assign(Object.create(bus), {
+			async connect() {
+				opened = true;
+				await bus.connect();
+			},
+			async callMethod(c: Parameters<typeof bus.callMethod>[0]) {
+				if (!opened) throw new Error("not connected");
+				return bus.callMethod(c);
+			},
+		});
+		const s = createSteering(
+			{
+				...b.io,
+				transport,
+				actuator: { ...b.io.actuator, instance: "c0ffee02" },
+			},
+			{
+				movePath: "in-bond",
+				stream: () => b.stream,
+				poll: async () => undefined,
+				journal: (l) => b.lines.push(l),
+			},
+		);
+		s.round(READ, null);
+		await b.step(100);
+		const stopped = s.stop("flag-off");
+		b.settled = true;
+		for (let i = 0; i < 410; i++) {
+			s.round(READ, null);
+			await b.step(100);
+		}
+		await stopped;
+		expect(opened).toBe(false);
+		expect(sent(b)).toEqual([]);
+		expect(locks(b)).toEqual([O, X]);
+		expect(ownedLeft(b.owned)).toBe(true);
+		const dir = await mkdtemp(join(tmpdir(), "roaming-"));
+		try {
+			await writeFile(join(dir, "owned.json"), b.owned ?? "");
+			await sweepLeftovers(dir, () => ({
+				...b.io,
+				actuator: { ...b.io.actuator, instance: "c0ffee03" },
+			}));
+			for (let i = 0; i < 80; i++) await b.step(100);
+			expect(locks(b)).toEqual([null, null]);
+			// Let it end, so the next one may start.
+			for (let i = 0; i < 1_300; i++) await b.step(100);
+			expect(ownedLeft(b.owned)).toBe(false);
+		} finally {
+			await rm(dir, { recursive: true });
+		}
+	});
+
 	test("a clean stop leaves nothing to sweep at the next start", async () => {
 		const b = make();
 		const { s, rounds } = steering(b);

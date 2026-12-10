@@ -29,6 +29,8 @@ Runtime config (`config.json`):
   taking its locks off.
   At any level, nothing is locked, moved or taken off before boot has asked
   the engine what the stream is.
+  Switched off before then, what an earlier backend left is taken off once
+  boot has asked, as at a start with level `off`.
 - `steer_move_path`: only for `steer`. `auto` (the default): a planned move
   keeps its link in the bond where the sender's reports vouch for it, and takes
   it out first otherwise. `in-bond` never takes it out, `mark-first` always.
