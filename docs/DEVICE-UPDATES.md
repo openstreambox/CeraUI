@@ -1003,19 +1003,20 @@ it dispatches `COMMIT_PHASE_ENTERED` and refuses. The second is the commit-stage
 probe (`update-orchestrator/commit-stage-probe.ts`), which reads the unit's own
 processes through its `ControlGroup`, `cgroup.procs` and `/proc/<pid>/comm` +
 `cmdline`. The commit stage is running when any process is `dpkg`/`dpkg-*` or an
-`apt-get` whose argv contains `--no-download` (the second stage, which starts
-before dpkg). The first `apt-get -d … upgrade` stage does not count, so a genuine
-download stays abortable. The probe fails closed: a running unit whose process
+`apt-get` whose argv contains `--no-download` (the cache-only install, which starts
+before dpkg). The unbound unit's `apt-get -d … upgrade` stage stays abortable.
+The probe fails closed: a running unit whose process
 list cannot be read refuses, and so does a probe that throws. A probe-only refusal
-dispatches nothing and the phase stays `downloading`: a running second stage is
-not proof that dpkg ran, and a second stage that fails before dpkg must still
+dispatches nothing and the phase stays `downloading`: a running cache-only install is
+not proof that dpkg ran, and an install that fails before dpkg must still
 end as `DOWNLOAD_FAILED` (`failed`, nothing quarantined), not a quarantining
 `COMMIT_FAILED`. The next start probes again.
 
 For an existing unit the orchestrator launched itself and is tracking in `downloading`,
-what the stop can still reach depends on the image. A capable image runs the
-two-stage unit, where the remaining exposure is the check-then-stop gap: a
-second-stage `apt-get` that starts inside it is stopped, normally before it
+what the stop can still reach depends on the image. A capable image runs a
+cache-only install in the unit, optionally after a download stage on unbound
+transport. The remaining exposure is the check-then-stop gap: a
+cache-only `apt-get` that starts inside it is stopped, normally before it
 spawns the unpacking dpkg (not measured). A non-capable image runs the
 single-stage `runDetachedAptUpgrade` unit, which has no `--no-download` stage, so
 the probe detects only a running `dpkg` and the gap sits right before the dpkg
@@ -1058,8 +1059,9 @@ path in `apt-all-packages.ts`:
 - the commit is an explicit `apt-get install name=version ...` with
   `--no-download --no-remove`, after a second simulation proves resolution added
   nothing;
-- one PID-1-owned transient service runs download and commit inside a single
-  `flock -x /run/lock/ceralive-update.lock`.
+- one PID-1-owned transient service runs commit inside `flock -x
+  /run/lock/ceralive-update.lock`. On pinned transport the archive prefetch
+  runs before the unit. On unbound transport the unit runs both stages.
 
 The package check reads `update_state.available.actionable_count` rather than
 the inclusive `package_count`: a successful discovery listing only platform or
@@ -1293,13 +1295,12 @@ different fetch or signature failure still refuses. This fix is fixture-tested,
 `transport-uidrange`** (with `apt-all-packages`, on a real device). The refresh,
 the discovery simulations and the install's pinned simulation each run under the
 selected pair's rule for `apt_uid`, the sandbox user apt's fetch methods run as.
-The refresh and a new archive pre-fetch (`apt-get -d -y upgrade --with-new-pkgs`,
-the detached unit's own first stage) fail over to the next clear pair when apt
-reports a fetch failure or the bounded runner times out; local apt failures do not
-fail over. The pre-fetch is awaited under the pin, but cache/list drift before
-the detached unit can still cause an **unpinned** download in its unchanged first
-stage. Complete D13 coverage is not claimed for that interval. A
-stream start in `downloading` latches cancellation from admission and aborts the
+The refresh and archive prefetch (`apt-get -d -y upgrade --with-new-pkgs`)
+fail over to the next clear pair when apt reports a fetch failure or the bounded
+runner times out. Local apt failures do not fail over. After prefetch releases
+the pin, the detached unit installs from cached archives. A missing archive
+fails before dpkg, and a new attempt repeats prefetch under current transport
+admission. A stream start in `downloading` latches cancellation from admission and aborts the
 in-flight pre-fetch; teardown failure retains journaled ownership rather than
 admitting another APT job. See [APT ownership and residuals](APT-TRANSPORT-OWNERSHIP.md).
 Successful teardown removes its rule. No healthy pair folds into the existing `repos_unreachable` /
@@ -1439,9 +1440,9 @@ priority above the origin pin's 990 and within APT's 32767). An image without th
 parse, falls back to `ceralive-device`, `libmm-glib0` and `modemmanager`.
 Withheld rows still count for the CeraLive update notice: its verdict stays
 unknown unless every first-party row of the plan is either checked or withheld.
-Other packages are offered as before. The unit's download stage still fetches
-every upgradable archive, so a withheld package's archive can be downloaded
-without being installed.
+Other packages are offered as before. The archive download stage fetches every
+upgradable archive, so a withheld package's archive can be downloaded without
+being installed.
 
 An image can instead ship its own signed apt source and record it in
 `/usr/lib/ceralive/image-apt-source.json` (schema 1: the deb822 `sourcesFile`

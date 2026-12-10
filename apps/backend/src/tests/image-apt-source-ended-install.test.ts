@@ -855,10 +855,10 @@ describe("the launcher's first look for a unit", () => {
 			const earlier = await acceptedInstall("orchestrated");
 			await earlier.sequencer.drain();
 			await expectLaunched(earlier);
-			const script = earlier.unit.unit.script;
+			const argv = earlier.unit.unit.argv;
 			await teardownInstall();
 			const { box } = await standingAt("orchestrated", REINSPECT);
-			box.unit.unit.script = script;
+			box.unit.unit.argv = argv;
 			box.unit.unit.state = "running";
 			expect(await admitStream(box)).toEqual({ allowed: true });
 			const mark = box.mark();

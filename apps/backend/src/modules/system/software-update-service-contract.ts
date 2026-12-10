@@ -30,6 +30,8 @@ const APT_UPGRADE_PREFIX = [
 	"Dpkg::Options::=--force-confold",
 ] as const;
 
+const CACHE_ONLY_APT_PREFIX = ["/usr/bin/apt-get", "--no-fix-missing"] as const;
+
 export class DetachedAptServiceCommandError extends Error {
 	constructor(
 		readonly command: readonly string[],
@@ -153,6 +155,13 @@ export function expectedAptAllScript(
 	return `/usr/bin/apt-get -d -y upgrade --with-new-pkgs${download.length ? ` ${download.join(" ")}` : ""} && /usr/bin/apt-get ${install.join(" ")}`;
 }
 
+export function cacheOnlyAptInstallArgv(install: readonly string[]): string[] {
+	if (!isExpectedAptAllInstallArgv(["/usr/bin/apt-get", ...install]))
+		throw new InvalidDetachedAptUpgradeArgumentsError();
+	// Override any apt.conf setting that would let APT skip missing archives.
+	return [...CACHE_ONLY_APT_PREFIX, ...install];
+}
+
 export function validateDetachedAptServiceIdentity(output: string): void {
 	if (
 		output.split("\n").filter((line) => line.startsWith("ExecStart="))
@@ -192,7 +201,7 @@ export function validateDetachedAptServiceIdentity(output: string): void {
 	const argvStart = execStart.indexOf(argvMarker);
 	const argvEnd = execStart.indexOf(" ;", argvStart);
 	if (execStart.startsWith("{ path=/usr/bin/flock ; ")) {
-		const prefix = `{ path=/usr/bin/flock ; argv[]=/usr/bin/flock -x ${SOFTWARE_UPDATE_LOCK} /bin/sh -ec `;
+		const prefix = `{ path=/usr/bin/flock ; argv[]=/usr/bin/flock -x ${SOFTWARE_UPDATE_LOCK} `;
 		const scriptEnd = execStart.indexOf(" ; ignore_errors=", prefix.length);
 		if (
 			!execStart.startsWith(prefix) ||
@@ -203,20 +212,30 @@ export function validateDetachedAptServiceIdentity(output: string): void {
 		) {
 			throw new DetachedAptServiceIdentityError("flock wrapper does not match");
 		}
-		const script = execStart.slice(prefix.length, scriptEnd);
+		const command = execStart.slice(prefix.length, scriptEnd);
+		const cacheOnlyPrefix = `${CACHE_ONLY_APT_PREFIX.join(" ")} `;
+		if (
+			command.startsWith(cacheOnlyPrefix) &&
+			isExpectedAptAllInstallArgv([
+				"/usr/bin/apt-get",
+				...command.slice(cacheOnlyPrefix.length).split(" "),
+			])
+		)
+			return;
+		// Keep adopting two-stage units submitted by older backends or unpinned installs.
 		const match =
-			/^\/usr\/bin\/apt-get -d -y upgrade --with-new-pkgs(?<family> -o Acquire::ForceIPv[46]=true)?(?: -o Dir::Etc::SourceList=\S+ -o Dir::Etc::SourceParts=\/dev\/null)? && \/usr\/bin\/apt-get (?<install>.+)$/.exec(
-				script,
+			/^\/bin\/sh -ec \/usr\/bin\/apt-get -d -y upgrade --with-new-pkgs(?<family> -o Acquire::ForceIPv[46]=true)?(?: -o Dir::Etc::SourceList=\S+ -o Dir::Etc::SourceParts=\/dev\/null)? && \/usr\/bin\/apt-get (?<install>.+)$/.exec(
+				command,
 			);
 		const family = match?.groups?.family?.trim().split(" ") ?? [];
 		const install = match?.groups?.install?.split(" ") ?? [];
-		let canonical = "";
+		let canonical: string | undefined;
 		try {
-			canonical = expectedAptAllScript(install, family);
+			canonical = `/bin/sh -ec ${expectedAptAllScript(install, family)}`;
 		} catch {
 			/* a foreign command is not adoptable */
 		}
-		if (canonical !== script) {
+		if (canonical !== command) {
 			throw new DetachedAptServiceIdentityError("flock wrapper does not match");
 		}
 		return;

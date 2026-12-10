@@ -84,7 +84,6 @@ import { setDetachedAptServiceDepsForTest } from "../../modules/system/software-
 import {
 	SOFTWARE_UPDATE_DESCRIPTION,
 	SOFTWARE_UPDATE_FRAGMENT_PATH,
-	SOFTWARE_UPDATE_LOCK,
 	SOFTWARE_UPDATE_UNIT,
 } from "../../modules/system/software-update-service-contract.ts";
 import {
@@ -314,8 +313,8 @@ function fakeUnit() {
 		createdDespiteClientError: false,
 		// Stopped, or the test is over: whatever looks finds it gone or finished.
 		ended: null as "absent" | "finished" | null,
-		/** The script `systemd-run` was given. */
-		script: "",
+		/** The command `systemd-run` was given. */
+		argv: [] as readonly string[],
 		wake: Promise.withResolvers<void>(),
 	};
 	// `systemctl show`, in the shape systemd prints it.
@@ -326,7 +325,7 @@ function fakeUnit() {
 			now === "finished"
 				? "LoadState=loaded\nActiveState=failed\nSubState=failed\nExecMainCode=1\nExecMainStatus=100\n"
 				: "LoadState=loaded\nActiveState=active\nSubState=running\nExecMainCode=0\nExecMainStatus=0\n";
-		return `Id=${SOFTWARE_UPDATE_UNIT}\nFragmentPath=${SOFTWARE_UPDATE_FRAGMENT_PATH}\nDescription=${SOFTWARE_UPDATE_DESCRIPTION}\n${states}Transient=yes\nType=exec\nRemainAfterExit=yes\nStandardOutput=append\nStandardError=append\nUser=\nExecStartPre=\nExecStartPost=\nExecStart={ path=/usr/bin/flock ; argv[]=/usr/bin/flock -x ${SOFTWARE_UPDATE_LOCK} /bin/sh -ec ${unit.script} ; ignore_errors=no ; start_time=[Thu 2026-11-26 09:00:00 UTC] ; stop_time=[n/a] ; pid=4242 ; code=(null) ; status=0/0 }\n`;
+		return `Id=${SOFTWARE_UPDATE_UNIT}\nFragmentPath=${SOFTWARE_UPDATE_FRAGMENT_PATH}\nDescription=${SOFTWARE_UPDATE_DESCRIPTION}\n${states}Transient=yes\nType=exec\nRemainAfterExit=yes\nStandardOutput=append\nStandardError=append\nUser=\nExecStartPre=\nExecStartPost=\nExecStart={ path=${unit.argv[0]} ; argv[]=${unit.argv.join(" ")} ; ignore_errors=no ; start_time=[Thu 2026-11-26 09:00:00 UTC] ; stop_time=[n/a] ; pid=4242 ; code=(null) ; status=0/0 }\n`;
 	};
 	return {
 		unit,
@@ -334,7 +333,7 @@ function fakeUnit() {
 		/** `systemd-run` was asked for. */
 		submitting(argv: readonly string[]) {
 			unit.submissions++;
-			unit.script = argv.at(-1) ?? "";
+			unit.argv = argv.slice(argv.indexOf("--") + 1);
 		},
 		stop() {
 			unit.stops++;

@@ -70,19 +70,18 @@ Local callbacks receive the actual pinned family, including after an OS-shared
 hold. URI estimation now runs through `within()`. The successful transfer family
 also determines the detached argv and reported reachability.
 
-## R4 remaining conditional network gap
+## Detached install
 
-The detached unit still runs a network-capable download stage after the attached
-prefetch releases its pin. Cache equality is not network authority: another
-permitted actor can change lists/cache in the interval, causing that unit to fetch
-unpinned on the main route. The stale-family defect is fixed, but this routing
-gap is NOT fixed and complete D13 transaction coverage is not claimed.
+On a pinned transport, the archive prefetch completes under the pin. The detached
+unit then runs `apt-get --no-fix-missing ... --no-download` under the update flock.
+If the lists or archives change after prefetch and the install lacks a required
+archive, APT reports the missing archives before starting dpkg. A new install
+attempt repeats prefetch with current transport admission. Recovery recognizes
+the cache-only command and still adopts existing two-stage units. Images using
+unbound transport still launch the two-stage unit.
 
-Closing it is not a small command deletion: it requires a single lock-owned
-download/commit lifetime or a strictly cached-only unit variant, with matching
-identity validators and restart/adoption contracts. Those command/recovery
-contracts are deliberately unchanged by this fix. Review must assess this
-explicit residual; it is not a waiver invented by the implementation.
+Some older shutdown drains retain the transient unit after cleanup. Those
+images can start another install once systemd releases the unit name.
 
 Progress during the buffered attached prefetch still updates only at fetch exit.
 A slow transfer can appear stalled until then. Probe data cost and apt-method
