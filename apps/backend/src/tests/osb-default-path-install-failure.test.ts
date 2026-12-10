@@ -1,0 +1,240 @@
+import { afterEach, expect, spyOn, test } from "bun:test";
+import { randomUUID } from "node:crypto";
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { EVENT_TEXT_LIMIT } from "@ceraui/rpc/events";
+import { resetEventEmitterForTest } from "../modules/events/emit.ts";
+import { setImageAptSourceReaderForTest } from "../modules/system/image-apt-source.ts";
+import { setImageOwnedPackagesReaderForTest } from "../modules/system/image-owned-packages.ts";
+import {
+	getUpdateState,
+	resetAptReachabilityProbeForTest,
+	resetSoftwareUpdateState,
+	runSoftwareUpdateCheck,
+	setAptCommandRunnerForTest,
+	setAptReachabilityProbeForTest,
+	startSoftwareUpdate,
+} from "../modules/system/software-updates.ts";
+import { setCeraliveSourcesFileForTest } from "../modules/system/update-apt-channel.ts";
+import { setUpdateCapabilityPathForTest } from "../modules/system/update-capabilities.ts";
+import { UpdateQuarantine } from "../modules/system/update-orchestrator/quarantine.ts";
+import {
+	checkUpdatesNow,
+	getOrchestratorState,
+	installUpdatesNow,
+	resetOrchestratorRuntimeForTest,
+	runOrchestratorTick,
+	setOrchestratorRuntimeDepsForTest,
+	setOrchestratorStateForTest,
+} from "../modules/system/update-orchestrator/runtime.ts";
+import { initialOrchestratorState } from "../modules/system/update-orchestrator/types.ts";
+import * as compat from "../rpc/compat.ts";
+import { useSessionOwnerForFile } from "./helpers/bind-session-owner.ts";
+import {
+	fakeDeps,
+	testQuarantine,
+} from "./helpers/orchestrator-runtime-harness.ts";
+
+useSessionOwnerForFile();
+
+afterEach(() => {
+	resetOrchestratorRuntimeForTest();
+	resetSoftwareUpdateState();
+	resetAptReachabilityProbeForTest();
+	resetEventEmitterForTest();
+	setAptCommandRunnerForTest(null);
+	setImageAptSourceReaderForTest(null);
+	setImageOwnedPackagesReaderForTest(null);
+	setCeraliveSourcesFileForTest(null);
+	setUpdateCapabilityPathForTest(null);
+});
+
+test("default-path install simulation and hold-query failures release the updater for the next check", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "default-path-install-"));
+	const capabilities = {
+		mode: "capable",
+		features: ["apt-all-packages", "rauc-verity-streaming"],
+	} as const;
+	const capabilityFile = join(dir, "capabilities.json");
+	await writeFile(
+		capabilityFile,
+		JSON.stringify({
+			schema: 1,
+			features: capabilities.features,
+			ota_uid: 42041,
+			apt_uid: 42042,
+		}),
+	);
+	setUpdateCapabilityPathForTest(capabilityFile);
+	setImageAptSourceReaderForTest(() => null);
+	setImageOwnedPackagesReaderForTest(null, join(dir, "no-image-pins"));
+	setCeraliveSourcesFileForTest(join(dir, "ceralive.sources"));
+	setAptReachabilityProbeForTest(async () => ({
+		ipv4: "ok",
+		ipv6: "ok",
+		used: "any",
+		verdict: "any",
+		detail: [],
+	}));
+
+	const source = "https://apt.ceralive.tv/apt stable/main arm64 Packages";
+	const quarantine = testQuarantine();
+	const outcomes = [];
+	for (const failing of ["simulation", "holds"] as const) {
+		resetOrchestratorRuntimeForTest();
+		resetSoftwareUpdateState();
+		const seen = { simulation: 0, holds: 0 };
+		const ok = (stdout = "") => ({ exitCode: 0, stdout, stderr: "" });
+		const failure = {
+			exitCode: 100,
+			stdout: "",
+			stderr: "E: fixture discovery failed",
+		};
+		setAptCommandRunnerForTest(async (argv) => {
+			if (argv[1] === "update") return ok();
+			if (argv[0] === "/usr/bin/apt-mark") {
+				seen.holds++;
+				return failing === "holds" && seen.holds === 2 ? failure : ok();
+			}
+			if (argv[0] === "/usr/bin/apt-cache") {
+				return argv.at(-1) === "policy"
+					? ok(
+							`Package files:\n 500 ${source}\n     release o=CeraLive,l=CeraLive,n=stable\n     origin apt.ceralive.tv\nPinned packages:\n`,
+						)
+					: ok(
+							`cerastream:\n  Installed: 1.0\n  Candidate: 2.0\n  Version table:\n     2.0 500\n        500 ${source}\n`,
+						);
+			}
+			if (argv.includes("-s") && argv.includes("upgrade")) {
+				seen.simulation++;
+				return failing === "simulation" && seen.simulation === 2
+					? failure
+					: ok(
+							"1 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\nInst cerastream [1.0] (2.0 CeraLive:stable [arm64])\n",
+						);
+			}
+			throw new Error(`Unexpected APT command: ${argv.join(" ")}`);
+		});
+
+		let imageChecks = 0;
+		setOrchestratorRuntimeDepsForTest(
+			fakeDeps({
+				quarantine,
+				loadCapabilities: async () => capabilities,
+				runPackageCheck: runSoftwareUpdateCheck,
+				startPackageInstall: (ticket) => startSoftwareUpdate(undefined, ticket),
+				getPackageInstallWireState: getUpdateState,
+				checkOsManifest: async () => {
+					imageChecks++;
+					return {
+						available: false,
+						rateLimited: false,
+						failed: false,
+						reason: "",
+					};
+				},
+			}),
+		);
+		setOrchestratorStateForTest(initialOrchestratorState(0));
+		expect(await checkUpdatesNow()).toEqual({ started: true });
+		expect(getOrchestratorState().phase).toBe("available");
+
+		const terminal = Promise.withResolvers<void>();
+		const broadcast = spyOn(compat, "broadcastMsg").mockImplementation(
+			(type, data) => {
+				if (
+					type === "status" &&
+					(data as { updating?: unknown }).updating === null
+				)
+					terminal.resolve();
+			},
+		);
+		try {
+			expect(await installUpdatesNow({ scope: "packages" })).toEqual({
+				started: true,
+			});
+			expect(getOrchestratorState().phase).toBe("downloading");
+			await terminal.promise;
+		} finally {
+			broadcast.mockRestore();
+		}
+		expect(seen[failing]).toBe(2);
+		const wire = getUpdateState().kind;
+		// A separate package check can supersede the wire before the next tick.
+		if (failing === "holds") {
+			expect(await runSoftwareUpdateCheck()).toBeNull();
+			expect(getUpdateState().kind).toBe("available");
+		}
+		await runOrchestratorTick();
+		const phase = getOrchestratorState().phase;
+		const before = imageChecks;
+		const nextCheck = await checkUpdatesNow();
+		outcomes.push({
+			failing,
+			wire,
+			phase,
+			nextCheck,
+			nextWire: getUpdateState().kind,
+			imageChecked: imageChecks > before,
+		});
+	}
+	expect(outcomes).toEqual(
+		["simulation", "holds"].map((failing) => ({
+			failing,
+			wire: "failed",
+			phase: "failed",
+			nextCheck: { started: true },
+			nextWire: "available",
+			imageChecked: true,
+		})),
+	);
+});
+
+test("a long package commit failure reason still produces an update event", async () => {
+	setImageAptSourceReaderForTest(() => null);
+	const recorded: unknown[] = [];
+	resetEventEmitterForTest({
+		bootId: () => "66d8d1808694489b8c3a3fb4795cab24",
+		tailSeq: () => 0,
+		readEvents: () => [],
+		appendEvent: ({ code, params }) => {
+			recorded.push({ code, params });
+		},
+		log: () => {},
+	});
+	const reason = `dpkg failed: ${"x".repeat(EVENT_TEXT_LIMIT)}`;
+	const id = randomUUID();
+	const dir = await mkdtemp(join(tmpdir(), "default-path-commit-"));
+	const quarantine = new UpdateQuarantine(
+		join(dir, "quarantine.json"),
+		async () => {},
+	);
+	setOrchestratorRuntimeDepsForTest(
+		fakeDeps({
+			quarantine,
+			getPackageInstallWireState: () => ({
+				kind: "failed",
+				reason,
+				failure_id: id,
+			}),
+		}),
+	);
+	setOrchestratorStateForTest({
+		...initialOrchestratorState(0),
+		phase: "committing",
+	});
+	await runOrchestratorTick();
+	expect(getOrchestratorState()).toMatchObject({
+		phase: "quarantined",
+		failureReason: reason,
+	});
+	expect(recorded).toContainEqual({
+		code: "update_failed",
+		params: { stage: "commit", reason: reason.slice(0, EVENT_TEXT_LIMIT), id },
+	});
+	expect(recorded).toContainEqual({
+		code: "update_refused",
+		params: { reason: reason.slice(0, EVENT_TEXT_LIMIT), id: "commit:1000000" },
+	});
+});

@@ -16,6 +16,7 @@ import { readBoardUpdates } from "../board-updates.ts";
 
 // allow: SIZE_OK — Existing process-global scheduler composition root; preserve its admission/state owners and keep new notice I/O in separate modules.
 import { randomUUID } from "node:crypto";
+import { EVENT_TEXT_LIMIT } from "@ceraui/rpc/events";
 import type {
 	InstallUpdatesNowInput,
 	OsStageRecovery,
@@ -27,7 +28,7 @@ import type {
 import { OS_STAGE_CONFIRMABLE_UNSAFE_REASONS } from "@ceraui/rpc/schemas";
 import { redactRetainedAddressParts } from "../../../helpers/address-part-redaction.ts";
 import { awaitUpdatePhysicalReconciliation } from "../../../helpers/boot-guard.ts";
-import { logger } from "../../../helpers/logger.ts";
+import { logger, logRedact } from "../../../helpers/logger.ts";
 import { shouldUseMocks } from "../../../mocks/mock-service.ts";
 import { emitEvent } from "../../events/emit.ts";
 import { readBootHistory } from "../../events/store.ts";
@@ -351,14 +352,10 @@ export interface OrchestratorRuntimeDeps {
 	 */
 	readonly packageInstallAttempt: () => InstallAttempt | null;
 	/**
-	 * Image apt source: the terminal state of that install if it ended before
-	 * its unit launched, kept with it until taken here (once). A recheck by
-	 * the Packages card may have cleared what the wire shows meanwhile, and a
-	 * later start may have taken its place as the install in progress.
+	 * The pre-launch failure, kept under the image-source attempt or the default
+	 * path's ticket until taken. A later check or install can replace the wire.
 	 */
-	readonly takePackageAttemptEnd: (
-		attempt: InstallAttempt,
-	) => UpdateState | null;
+	readonly takePackageAttemptEnd: (key: object) => UpdateState | null;
 	/** Image apt source: an install that ended still has a wait in flight. */
 	readonly packageInstallDraining: () => boolean;
 	/**
@@ -655,10 +652,10 @@ let packageInstallStarting = false;
 // Image apt source: the install this orchestrator started, to take its
 // terminal state from if it ends before launch.
 let startedPackageAttempt: InstallAttempt | null = null;
-const takeStartedPackageAttemptEnd = (): UpdateState | null =>
-	startedPackageAttempt === null
-		? null
-		: deps.takePackageAttemptEnd(startedPackageAttempt);
+function takeStartedPackageAttemptEnd(): UpdateState | null {
+	const key = startedPackageAttempt ?? startedLaunch;
+	return key === null ? null : deps.takePackageAttemptEnd(key);
+}
 // Image apt source: an install launches only for a request made in this
 // process (installUpdatesNow); a queued or persisted plan is not one.
 let manualPackageAdmission = false;
@@ -1004,7 +1001,7 @@ function dispatch(event: OrchestratorEvent): OrchestratorState {
 				case "COMMIT_FAILED":
 					emitEvent("update_failed", {
 						stage: "commit",
-						reason: event.reason,
+						reason: String(logRedact(event.reason)).slice(0, EVENT_TEXT_LIMIT),
 						...(event.failureId === undefined ? {} : { id: event.failureId }),
 					});
 					break;
@@ -1397,6 +1394,7 @@ export async function admitAndPrepareStreamStart(): Promise<StreamStartUpdateAdm
 	}
 
 	if (state.phase === "downloading") {
+		if (settlePackageAttemptEnd()) return admitAfterRefusedLaunch();
 		// A refused launch first: another start's commit on the wire is not
 		// this install's to latch.
 		const refusedFirst = settleRefusedLaunch();
@@ -1419,6 +1417,7 @@ export async function admitAndPrepareStreamStart(): Promise<StreamStartUpdateAdm
 			return COMMIT_STAGE_REFUSAL;
 		}
 		if (pendingPackageSuccess.pending) return COMMIT_STAGE_REFUSAL;
+		if (settlePackageAttemptEnd()) return admitStreamStart(state);
 		// The probe waited. A launch refused meanwhile (settled here or by the
 		// tick) has no unit to stop: whatever holds the name is not this
 		// install's, and the probe above was its commit guard.
@@ -1435,6 +1434,7 @@ export async function admitAndPrepareStreamStart(): Promise<StreamStartUpdateAdm
 		// cannot slip in between.
 		await deps.stopPackageInstallUnit();
 		if (pendingPackageSuccess.pending) return COMMIT_STAGE_REFUSAL;
+		if (settlePackageAttemptEnd()) return admitStreamStart(state);
 		dispatch({ type: "DOWNLOAD_ABORTED_FOR_STREAM", now: deps.now() });
 		// The notice is informational. Restart-safe dedup, rehydration and acknowledgement
 		// are guaranteed for every intent that reached the ledger. If the backend dies
@@ -1869,32 +1869,29 @@ async function admitAfterRefusedLaunch(): Promise<StreamStartUpdateAdmission> {
 	return admitStreamStart(state);
 }
 
+/** A pre-launch failure leaves the next check due and has no dpkg outcome. */
+function settlePackageAttemptEnd(): boolean {
+	if (state.phase !== "downloading") return false;
+	const ended = takeStartedPackageAttemptEnd();
+	if (ended === null) return false;
+	dispatch({
+		type: "DOWNLOAD_FAILED",
+		now: deps.now(),
+		reason: PACKAGE_INSTALL_REFUSED,
+		...(ended.kind === "failed" && ended.failure_id !== undefined
+			? { failureId: ended.failure_id }
+			: {}),
+	});
+	return true;
+}
+
 async function pollPackageInstallProgress(): Promise<void> {
 	if (state.phase !== "downloading" && state.phase !== "committing") return;
 	const refused = settleRefusedLaunch();
 	if (refused && (await refused)) return;
+	if (settlePackageAttemptEnd()) return;
 	const wire = deps.getPackageInstallWireState();
 	const now = deps.now();
-	// Image apt source: an install that ended before its unit launched is one
-	// failure origin. Nothing reached dpkg, so nothing is quarantined, and the
-	// next package or image check leaves it. Its terminal state is read from
-	// where the package code keeps it for this poll, not from the wire: the
-	// Packages card's own recheck may have cleared the wire's failure already.
-	const ended =
-		state.phase === "downloading" && imageAptSourceInUse()
-			? takeStartedPackageAttemptEnd()
-			: null;
-	if (ended !== null) {
-		dispatch({
-			type: "DOWNLOAD_FAILED",
-			now,
-			reason: PACKAGE_INSTALL_REFUSED,
-			...(ended.kind === "failed" && ended.failure_id !== undefined
-				? { failureId: ended.failure_id }
-				: {}),
-		});
-		return;
-	}
 	if (wire.kind === "downloading") {
 		if (state.phase === "committing") return; // never regress commit->download
 		dispatch({
@@ -3760,7 +3757,7 @@ export async function runOrchestratorTick(): Promise<void> {
 }
 
 /**
- * Leaving an image-source install that never launched: nothing reached dpkg,
+ * Leaving an install that never launched: nothing reached dpkg,
  * so its pending vector goes (quarantine records only a failed commit). Only
  * then is there an await before the check's own dispatch.
  */
@@ -3772,7 +3769,7 @@ function refusedInstallPending(): boolean {
 
 /**
  * The due scheduled package check, then the due image check, as from `idle`.
- * Also run from an image-source install that never launched (`failed` with
+ * Also run from an install that never launched (`failed` with
  * PACKAGE_INSTALL_REFUSED), which a check leaves as it would leave `idle`.
  */
 async function runScheduledChecks(): Promise<void> {
