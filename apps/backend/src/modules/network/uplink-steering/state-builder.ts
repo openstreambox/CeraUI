@@ -1,3 +1,4 @@
+import type { SharingPolicy } from "@ceraui/rpc/schemas";
 import { resolveModemPhysicalIdentity } from "../../modems/physical-identity-source.ts";
 import {
 	getRegisteredHybridBinding,
@@ -33,6 +34,7 @@ import {
 	SteeringUnavailableError,
 	type SteeringUplink,
 } from "./contracts.ts";
+import { applySharingPolicy, sharingPolicyOwner } from "./policy.ts";
 import { planUplinkRoute, type UplinkRouteCandidate } from "./route-manager.ts";
 import { stableUplinkMark } from "./ruleset.ts";
 import { cidrsOverlap, subnetCidr } from "./subnet.ts";
@@ -40,6 +42,7 @@ import { cidrsOverlap, subnetCidr } from "./subnet.ts";
 type NetworkSnapshot = Record<string, NetworkInterface | undefined>;
 
 export interface SteeringStateBuilderDeps {
+	readonly policy?: () => SharingPolicy;
 	readonly netifReady: () => boolean;
 	readonly zonesReady: () => boolean;
 	readonly identityCovered: (ifname: string) => boolean;
@@ -61,6 +64,7 @@ export interface SteeringStateBuilderDeps {
 }
 
 const defaultDeps: SteeringStateBuilderDeps = {
+	policy: () => sharingPolicyOwner.get(),
 	netifReady: hasNetifSnapshot,
 	zonesReady: wifiZonesReady,
 	identityCovered: usbNetScanCovers,
@@ -135,14 +139,18 @@ export async function readDesiredSteeringState(
 	const health = new Map(deps.health().map((record) => [record.iface, record]));
 	const collected = collectUplinkCandidates(interfaces, zones, health, deps);
 	if ("pending" in collected) return collected;
-	const { candidates, identityPending } = collected;
+	const { candidates: rawCandidates, identityPending } = collected;
 	if (!context.hasAppliedState && identityPending)
 		return { pending: true, netifReady: true, reason: "identity" };
-	assertNoOverlap(zones, candidates);
-	assertDistinctMarks(candidates);
+	const candidates = deps.policy
+		? applySharingPolicy(rawCandidates, deps.policy())
+		: rawCandidates;
+	assertNoOverlap(zones, rawCandidates);
+	assertDistinctMarks(rawCandidates);
+	// Every candidate has a planned route, also those the sharing policy leaves out.
 	const netdevs = [
 		...zones.map(({ ifname }) => ({ ifname, wifiIdentity: undefined })),
-		...candidates.map(({ uplink, wifiIdentity }) => ({
+		...rawCandidates.map(({ uplink, wifiIdentity }) => ({
 			ifname: uplink.ifname,
 			wifiIdentity,
 		})),
@@ -176,7 +184,7 @@ export async function readDesiredSteeringState(
 		reason: "replaced",
 	};
 	const routes: UplinkRoutePlan[] = [];
-	for (const candidate of candidates) {
+	for (const candidate of rawCandidates) {
 		routes.push(
 			await deps.planRoute({
 				identity: candidate.uplink.identity,
@@ -188,7 +196,9 @@ export async function readDesiredSteeringState(
 		);
 		// Only a planned zone or uplink can invalidate the plan: health and other
 		// names mark the coordinator dirty instead, so this plan applies first.
-		if (!samePlannedInputs(zones, candidates, deps.interfaces(), health, deps))
+		if (
+			!samePlannedInputs(zones, rawCandidates, deps.interfaces(), health, deps)
+		)
 			return replaced;
 	}
 	if (!current()) return replaced;
