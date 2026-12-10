@@ -967,11 +967,19 @@ handling still never does. It reads the gate before it takes anything, acquires 
 same transient service reservation at the final synchronous decision and keeps it
 until the restart is positively done, with the same resolver after a timeout. A
 refusal is not a step of the check: it waits and asks again at the next status poll,
-inside the check's ten minutes. Only once the reservation is granted, in that same
-synchronous step and right before the command, does it read its ten minutes again,
-take the link teardown hold and mark every modem link pending, so a Start that
-follows leaves those links out of the bond until a status poll reads their devices
-settled. A restart the gate refuses marks nothing: a running stream never has its
+inside the check's ten minutes. Those ten minutes do not run out under a stream: they
+count again from the first status poll that sees it ended, and so do the settle
+before the check may pass and the hold before its next step. A stream that is being
+started counts as one that runs, for as long as its launch takes, and so does
+forwarding. A Start is also counted when it is admitted, so the poll after one counts
+as well. The check looks at the stream once more after it has read the modem, in the
+turn it decides in, so a Start that arrives during those reads holds it too. Only
+once the reservation is granted, in that same synchronous step and right before the
+command, does it read its ten minutes again, take the link teardown hold, look at the
+stream a last time and mark every modem link pending. A stream that came and went
+while the restart read the modem is found by that last look, and the restart waits
+one more hold after it. A Start that follows a restart leaves the marked links out of
+the bond until a status poll reads their devices settled. A restart the gate refuses marks nothing: a running stream never has its
 links taken out of the bond for a restart that is not sent. While a stream runs the
 check takes no step of its own at all. A profile CeraUI set up is recovered by the
 ordinary dead-session rules, a manual profile is left alone until the stream has
