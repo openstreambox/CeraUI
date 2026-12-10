@@ -53,6 +53,7 @@ import {
 	RECONFIGURE_DEADLINE_MS,
 	STOP_DEADLINE_MS,
 } from "./start-lifecycle-timing.ts";
+import type { StopRequestDeadline } from "./stop-request-deadline.ts";
 import {
 	type LaunchRollback,
 	withStreamLaunchOwnership,
@@ -91,6 +92,8 @@ export type StreamLaunchContext = {
 	readonly origin: StreamLaunchOrigin;
 	readonly cancelled: () => boolean;
 	readonly registerRollback?: (rollback: LaunchRollback) => void;
+	/** The engine cancelled this launch's Start (`start_cancelled`). */
+	readonly noteEngineCancelled?: () => void;
 };
 
 export type StreamStartRequest = {
@@ -112,8 +115,9 @@ export type StreamStartRequest = {
 	 */
 	readonly stillWanted?: () => boolean;
 	/**
-	 * The launch deadline ended this Start, and the engine had cancelled it by
-	 * the time the launch settled. The result stays the deadline's failure;
+	 * The launch deadline ended this Start, and the engine had cancelled it
+	 * before the deadline answered (its rollback may still be draining). The
+	 * result stays the deadline's failure, a cleanup timeout included;
 	 * this tells an automatic caller (a restart, the reconnect window,
 	 * restoration) that someone else ended the Start, so it does not retry.
 	 */
@@ -163,10 +167,16 @@ export type StreamSessionOrchestratorDeps = {
 	readonly createAttemptId: () => string;
 	readonly setStreamingStatus: (streaming: boolean) => void;
 	readonly getStreamingStatus?: () => boolean;
+	/**
+	 * `deadline`: what is left of a queued explicit Stop's own deadline. It
+	 * bounds only this Stop's engine request, and none is sent once it has
+	 * expired.
+	 */
 	readonly stopRuntime: (
 		generation: number,
 		confirmUnknown?: boolean,
 		request?: StopRequest,
+		deadline?: StopRequestDeadline,
 	) => Promise<void>;
 	/** True while the backend holds a stream negotiated with `lifecycle-authority`. */
 	readonly streamAuthority?: () => boolean;
@@ -815,6 +825,7 @@ export function createStreamSessionOrchestrator(
 		}
 		ownership.protect();
 		const deadlineCancelledLaunches = new Set<number>();
+		const engineCancelledLaunches = new Set<number>();
 		let launchRollback: LaunchRollback | undefined;
 
 		const launchResult = await runStartWithRetry({
@@ -833,6 +844,9 @@ export function createStreamSessionOrchestrator(
 						if (!deadlineCancelledLaunches.has(launchNumber))
 							launchRollback = rollback;
 					},
+					noteEngineCancelled: () => {
+						engineCancelledLaunches.add(launchNumber);
+					},
 				};
 				return ownership.trackLaunch(
 					withStreamLaunchOwnership(context, () => request.launch(context)),
@@ -844,6 +858,8 @@ export function createStreamSessionOrchestrator(
 				}),
 			cancelled: () => attempt.cancelled || active !== attempt,
 			launchRollback: () => launchRollback,
+			launchCancelledByEngine: (launchNumber) =>
+				engineCancelledLaunches.has(launchNumber),
 			onLaunchTimeout: async (launchNumber, rollback) => {
 				deadlineCancelledLaunches.add(launchNumber);
 				if (active !== attempt) return;

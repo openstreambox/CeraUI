@@ -56,8 +56,9 @@ export type StartRetryRunResult =
 			readonly observeRuntime?: true;
 			/**
 			 * The launch deadline ended this Start, and the engine had cancelled
-			 * it by the time the launch settled: the failure stays the deadline's,
-			 * but nothing may start it again on its own.
+			 * it before the deadline answered, even with the rollback still
+			 * draining: the failure stays the deadline's, but nothing may start
+			 * it again on its own.
 			 */
 			readonly engineCancelled?: true;
 	  };
@@ -72,6 +73,12 @@ export type StartRetryRunDeps = {
 		rollback?: LaunchRollback,
 	) => Promise<void>;
 	readonly launchRollback?: () => LaunchRollback | undefined;
+	/**
+	 * The engine cancelled this launch's Start, known as soon as its error is
+	 * classified: before the launch settles, so also when its rollback outlasts
+	 * the cleanup bound.
+	 */
+	readonly launchCancelledByEngine?: (attempt: number) => boolean;
 	readonly setCancelWait: (cancel: (() => void) | undefined) => void;
 	readonly schedule: (callback: () => void, delayMs: number) => RetryTimer;
 	readonly cancelTimer: (timer: RetryTimer) => void;
@@ -178,7 +185,9 @@ function runLaunchWithinDeadline(
 			// stream of this Start runs, but another session may, so the session
 			// observes the engine instead of reading idle.
 			const finishTimedOut = (result: "timed_out" | "cleanup_failed") => {
-				const engineCancelled = launchSettled?.result === "cancelled";
+				const engineCancelled =
+					launchSettled?.result === "cancelled" ||
+					deps.launchCancelledByEngine?.(attempt) === true;
 				finish({
 					result,
 					observeRuntime:
