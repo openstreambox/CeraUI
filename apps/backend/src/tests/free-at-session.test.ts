@@ -137,6 +137,8 @@ describe("read-only AT session on a pty", () => {
 			"AT+QTEMP\r",
 			"at+qtemp",
 			'AT+QENG="neighbourcell"',
+			'AT+QMBNCFG="AutoSel",0',
+			'AT+QMBNCFG="Select","ROW_Commercial"',
 			"ATI",
 			"AT",
 		]) {
@@ -149,6 +151,8 @@ describe("read-only AT session on a pty", () => {
 		expect([...READ_ONLY_AT_QUERIES]).toEqual([
 			"AT+QTEMP",
 			'AT+QENG="servingcell"',
+			'AT+QMBNCFG="List"',
+			'AT+QMBNCFG="AutoSel"',
 		]);
 	});
 
