@@ -73,6 +73,7 @@ function detailsDeps(
 			orchestratorState: () => base,
 			osSummary: () => ({ candidate: null, pendingCellular: null }),
 			lastTransport: () => undefined,
+			supportsOsTakeBack: async () => true,
 			...overrides,
 		},
 	};
@@ -210,6 +211,7 @@ describe("readUpdateDetails", () => {
 			{
 				readStagedActivation: async () => "pending",
 				inspectOsOperation: async () => "idle",
+				readWaitingOsInstall: async () => "rootfs.1 2026-09-30T08:38:53Z 4",
 			},
 			{ phase: "os-staged" },
 		);

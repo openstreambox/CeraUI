@@ -551,6 +551,7 @@ export function createKernelRuntime(port: KernelRuntimePort) {
 			if (staged === undefined)
 				throw new KernelUpdateError("kernel_staged_timestamp_missing");
 			const now =
+				record.state === "armed" &&
 				port.now() - Date.parse(staged) >= KERNEL_ACTIVATION_ESCALATION_MS &&
 				forced !== record.attempt;
 			if (record.state === "staged" || now) {

@@ -9,7 +9,11 @@
  * install, no `activated` stamp at all.
  */
 import { describe, expect, test } from "bun:test";
-import { parseStagedActivation } from "../modules/system/update-orchestrator/slot-status.ts";
+import {
+	parseStagedActivation,
+	parseWaitingOsInstall,
+} from "../modules/system/update-orchestrator/slot-status.ts";
+import { activationPendingGate } from "../modules/system/update-orchestrator/slot-sync-gate.ts";
 
 const FIXTURE_DIR = `${import.meta.dir}/fixtures/rauc`;
 const cleanRauc = await Bun.file(
@@ -63,7 +67,7 @@ describe("parseStagedActivation", () => {
 		const selected = edit(document, (status) => {
 			status.boot_primary = "rootfs.0";
 		});
-		expect(parseStagedActivation(selected, cancellation)).toBe("consumed");
+		expect(parseStagedActivation(selected, cancellation)).toBe("other-primary");
 	});
 
 	test("an install newer than an older activation stamp is pending", () => {
@@ -87,11 +91,42 @@ describe("parseStagedActivation", () => {
 		expect(parseStagedActivation(activatedThenFellBack)).toBe("consumed");
 	});
 
-	test("booting a slot other than the primary is consumed", () => {
+	test("booting a slot other than the primary reports a selected fallback", () => {
 		const fallback = edit(crashRauc, (document) => {
 			document.boot_primary = "rootfs.0";
 		});
-		expect(parseStagedActivation(fallback)).toBe("consumed");
+		expect(parseStagedActivation(fallback)).toBe("other-primary");
+	});
+
+	test("a selected inactive factory slot is not eligible for mirroring", async () => {
+		const selected = edit(crashRauc, (document) => {
+			document.boot_primary = "rootfs.0";
+			delete slotStatus(document, "rootfs.0").installed;
+		});
+		expect(
+			await activationPendingGate(async () => parseStagedActivation(selected)),
+		).toEqual({
+			allowed: false,
+			reason: "os-install-pending",
+		});
+	});
+
+	test("identity-less receipts can bind an older current install of the same version", () => {
+		const document = edit(crashRauc, (status) => {
+			const slot = slotStatus(status, "rootfs.0");
+			slot.bundle = { version: "2026.9.30" };
+			slot.installed = { timestamp: "2026-09-30T08:38:53Z", count: 4 };
+		});
+		const stagedAt = Date.parse("2026-09-30T08:38:55Z");
+		expect(parseWaitingOsInstall(document, "2026.9.30", stagedAt)).toBe(
+			"rootfs.0 2026-09-30T08:38:53Z 4",
+		);
+		expect(
+			parseWaitingOsInstall(document, "2026.9.29", stagedAt),
+		).toBeUndefined();
+		expect(
+			parseWaitingOsInstall(document, "2026.9.30", stagedAt - 2500),
+		).toBeUndefined();
 	});
 
 	test("an activation stamp equal to the install is consumed", () => {

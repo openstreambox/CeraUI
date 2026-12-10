@@ -1180,9 +1180,11 @@ Active only with `apt-all-packages` and `rauc-verity-streaming`.
   can take back a confirmed waiting install from Updates
   (`system.takeBackSystemUpdate`). The button and deadline are hidden while RAUC
   status is busy or unknown. The intent in `os-taken-back.json` lets an interrupted
-  take-back finish on a later pass. The helper requires an identity-bearing staged
-  receipt and a matching pending install. The backend refuses once RAUC selects
-  the image or the device runs it.
+  take-back finish on a later pass. For a receipt without install identity, the
+  backend can bind a pending RAUC install that matches the version and predates
+  the receipt, then the image helper checks that exact install under its lock.
+  The backend offers take-back only when the image declares the helper interface.
+  Once RAUC selects the image or the device runs it, take-back refuses.
 - After a reboot (the receipt's boot id no longer matches), a booted CalVer equal
   to the staged version goes straight to verification. Otherwise RAUC is asked
   whether the activation ran at all (`parseStagedActivation()`, the same test

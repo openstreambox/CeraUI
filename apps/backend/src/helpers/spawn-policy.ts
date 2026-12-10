@@ -316,6 +316,24 @@ export const SPAWN_POLICY: readonly SpawnSite[] = [
 			"argv-only spawnWithTimeout; RAUC install stays inside the UID pin through confirmed completion",
 	})),
 	{
+		id: "osManifest.raucOperation",
+		file: "modules/system/update-orchestrator/os-agent.ts",
+		symbol: "inspectOsOperation",
+		command:
+			"[busctl, get-property, de.pengutronix.rauc, /, de.pengutronix.rauc.Installer, Operation]",
+		class: "bounded-probe",
+		status: "enforced",
+		contract: {
+			timed: true,
+			startupTimeout: false,
+			shutdownCleanup: false,
+			shutdownAbort: false,
+			lifetimeTimeoutExempt: false,
+		},
+		mechanism:
+			"Read-only argv probe bounded at 5 seconds; an unknown operation cannot authorize take-back",
+	},
+	{
 		id: "osManifest.disarm",
 		file: "modules/system/update-orchestrator/os-take-back.ts",
 		symbol: "disarmOsActivation",

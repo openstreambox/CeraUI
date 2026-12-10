@@ -997,7 +997,7 @@ the resolver waits for the unit and its job to settle before reopening admission
 | Set | Final synchronous allowed decision acquires before invoking the effect |
 | Held | Other owners/Go Live/update work refuse; same active service owner may nest |
 | Uncertain | Client timeout/untyped failure retains its depth and starts the resolver |
-| Resolved | No job + settled service state releases that depth; arm success retains shutdown; arm failure releases |
+| Resolved | No job + settled service state releases that service depth |
 | Released | Last service depth settles; repeated releases are inert and the old owner is retired |
 | Superseded | Same power action passes every safety fence; successful retry replaces the hold, positive retry failure restores it |
 | Restart | Process-local state resets; installed shutdown ordering is NOT proven by host tests |

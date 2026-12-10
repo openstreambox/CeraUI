@@ -195,7 +195,7 @@ export async function activationPendingGate(
 	} catch {
 		return { allowed: true };
 	}
-	return activation === "pending"
+	return activation === "pending" || activation === "other-primary"
 		? { allowed: false, reason: "os-install-pending" }
 		: { allowed: true };
 }
