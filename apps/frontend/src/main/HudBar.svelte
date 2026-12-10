@@ -363,10 +363,13 @@ $effect(() => {
 	} else if (live && !prevLive) {
 		message = m["hud.announceStreamStarted"]();
 	} else if (!live && prevLive) {
-		// Read without tracking: the flag dropping later must not cancel this.
-		message = untrack(() => restarting)
-			? m["hud.announceConnectionRestarting"]()
-			: m["hud.announceStreamStopped"]();
+		// A stale connection cannot establish that the stream stopped.
+		if (!isOffline) {
+			// The flag dropping later must not cancel this announcement.
+			message = untrack(() => restarting)
+				? m["hud.announceConnectionRestarting"]()
+				: m["hud.announceStreamStopped"]();
+		}
 	} else if (links < prevActiveLinks) {
 		message = m["hud.announceLinkDropped"]();
 	} else if (live && seen && prevCarrying && seen !== prevCarrying) {

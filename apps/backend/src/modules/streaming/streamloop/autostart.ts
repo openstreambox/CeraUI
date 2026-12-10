@@ -34,7 +34,6 @@ import { isUpdating } from "../../system/software-updates.ts";
 import { notificationBroadcast } from "../../ui/notifications.ts";
 import { closeAdapterLeases } from "../adapter-leases.ts";
 import { RESTORATION_BOUND_MS } from "../armed-stream-marker.ts";
-import { emptyNetworkInputAfterStart } from "../network-input-recovery.ts";
 import { captureOperatorStopIntent } from "../operator-stop-intent.ts";
 import { awaitRecoveryBarrier } from "../recovery-barrier.ts";
 import { genSrtlaIpList, resolveSrtla } from "../srtla.ts";
@@ -49,7 +48,11 @@ import {
 	startWaitsForNetworkInput,
 } from "../start-without-input.ts";
 import { assertStreamLaunchOwnership } from "../stream-launch-ownership.ts";
-import { reconnectSettings } from "../stream-reconnect.ts";
+import type { NetworkInputKind } from "../stream-reconnect.ts";
+import {
+	type BootInputCheck,
+	reconnectAfterStartWithoutInput,
+} from "../stream-reconnect-wiring.ts";
 import { streamRestorationInFlight } from "../stream-restoration-flight.ts";
 import {
 	getStreamSessionSnapshot,
@@ -106,11 +109,20 @@ export async function autostartWaitsForInput(
 	result: EndedStart,
 	waits: typeof startWaitsForNetworkInput = startWaitsForNetworkInput,
 	current: () => boolean = () => true,
+	bootInput?: BootInputCheck,
 ): Promise<"rtmp" | "srt" | undefined> {
 	if (!current()) return undefined;
 	// The Start at boot raised no start notice of its own (it is quiet), so
 	// the wait has none to take back: one that stands is another Start's.
-	const input = await waits(result, { removeNotice: () => undefined }, current);
+	const input = await waits(
+		result,
+		{
+			removeNotice: () => undefined,
+			waitForNetworkInput: (current) =>
+				reconnectAfterStartWithoutInput(current, bootInput),
+		},
+		current,
+	);
 	if (input !== undefined)
 		logger.info("autostart waits for the network input", { input });
 	return input;
@@ -361,25 +373,21 @@ export async function autoStartStream(
 			reason: result.failure.class,
 		});
 	if (result.result === "failed") {
-		const reconnectEnabled = reconnectSettings(getConfig()).enabled;
+		let missingInput: NetworkInputKind | undefined;
 		if (
-			reconnectEnabled &&
 			(await autostartWaitsForInput(
 				result,
 				startWaitsForNetworkInput,
 				current,
+				{
+					pipeline: pipelineId,
+					onReconnectDisabled: (input) => {
+						missingInput = input;
+					},
+				},
 			)) !== undefined
 		)
 			return;
-		// The same gateway evidence can explain the failure even when the
-		// operator has turned automatic reconnect off.
-		const missingInput =
-			!reconnectEnabled &&
-			current() &&
-			result.failure.phase === "start-rpc" &&
-			result.failure.class === "engine_internal"
-				? await emptyNetworkInputAfterStart(pipelineId).catch(() => undefined)
-				: undefined;
 		logger.error("autostart failed", {
 			attemptId: result.attemptId,
 			phase: result.failure.phase,

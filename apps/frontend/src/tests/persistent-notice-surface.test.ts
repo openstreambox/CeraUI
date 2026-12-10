@@ -114,9 +114,13 @@ function notification(overrides: Partial<Notification> = {}): Notification {
 	} as Notification;
 }
 
-it.each(["params", "start-rpc"])(
-	"only folds the HDMI no-signal notice into an onboard HDMI boot refusal (%s)",
-	(phase) => {
+it.each([
+	["params", "hdmi_error"],
+	["params", "stream_autostart_failed"],
+	["start-rpc", "stream_autostart_failed"],
+] as const)(
+	"only folds the HDMI no-signal notice into an onboard HDMI boot refusal (%s, removing %s first)",
+	(phase, removeFirst) => {
 		const boot = notification({
 			name: "stream_autostart_failed",
 			key: "notifications.streamAutostartFailed",
@@ -139,6 +143,18 @@ it.each(["params", "start-rpc"])(
 		expect(queryByText(DUP_IP_TEXT)).not.toBeNull();
 		expect(queryByText(hdmi.msg) === null).toBe(phase === "params");
 
+		withdraw(removeFirst);
+		flushSync();
+		const bootRemoved = removeFirst === boot.name;
+		expect(queryByText(hdmi.msg) !== null).toBe(bootRemoved);
+		expect(queryByText(/^Automatic stream start failed\./) === null).toBe(
+			bootRemoved,
+		);
+		withdraw(bootRemoved ? hdmi.name : boot.name);
+		flushSync();
+		expect(getPersistent().map(({ name }) => name)).toEqual(["netif_dup_ip"]);
+
+		push(boot);
 		push({
 			...hdmi,
 			key: "notifications.hdmiError",
@@ -148,11 +164,6 @@ it.each(["params", "start-rpc"])(
 		expect(getPersistent().some(({ name }) => name === "hdmi_error")).toBe(
 			true,
 		);
-
-		push(hdmi);
-		withdraw(boot.name);
-		flushSync();
-		expect(queryByText(hdmi.msg)).not.toBeNull();
 	},
 );
 
