@@ -1959,6 +1959,26 @@ describe("runDeadBearerRecovery", () => {
 			expect(at).toEqual([315_000]);
 		});
 
+		test("unknown traffic first seen at the ordinary decision cannot bypass the cap", async () => {
+			others = [eth()];
+			health = dead();
+			const starts = new Set([75_000, 150_000, 225_000, 300_000]);
+			onOwnerRead = () => {
+				if (!starts.delete(now)) return;
+				const admitted = tryAcquireLifecycle("streaming");
+				expect(admitted.admitted).toBe(true);
+				if (admitted.admitted) admitted.lease.release();
+				streaming = true;
+			};
+			const at: number[] = [];
+			while (now < 315_000) {
+				at.push(...(await pollUntil(now + 15_000)));
+				streaming = false;
+			}
+			expect(starts.size).toBe(0);
+			expect(at).toEqual([315_000]);
+		});
+
 		test("an outage that ends while a Start holds the interlock is forgotten, also past the cap", async () => {
 			others = [eth()];
 			health = dead();

@@ -60,7 +60,8 @@
   The ordinary poll samples stream traffic and admissions again after the
   owner reads. Carrying traffic seen before the reads ends the old outage
   even if the stream has stopped by the decision. A hold restarted by a
-  new admission counts from the later sample.
+  new admission counts from the later sample. Unknown stream traffic vetoes
+  the poll and can restart the hold within the same cap.
 
   The interlock is held from just before the `down` until NetworkManager shows
   the device has let go of the connection, at most LINK_TEARDOWN_MAX_HOLD_MS,
@@ -638,11 +639,25 @@ export function decideDeadBearer(input: DeadBearerInput): DeadBearerDecision {
 			...none("carrying stream traffic"),
 			trafficVeto: "carrying_stream_traffic",
 		};
-	if (input.stream === "unknown")
+	if (input.stream === "unknown") {
+		const reason = "stream traffic on this link unknown";
+		const trafficVeto = "stream_traffic_unknown";
+		if (
+			input.carriedBeforeDecision === true ||
+			input.nmState !== "100" ||
+			!modemRegistered(input.mmState)
+		)
+			return { ...none(reason), trafficVeto };
+		// Unknown traffic vetoes teardown without proving the outage ended.
+		// Restart only a hold that has begun and still has restarts left.
 		return {
-			...none("stream traffic on this link unknown"),
-			trafficVeto: "stream_traffic_unknown",
+			action: "wait",
+			reason,
+			memory:
+				memory.downSince === undefined ? memory : restartOutageHold(memory),
+			trafficVeto,
 		};
+	}
 	if (!inactive && input.nmState !== "100") return none("bearer not connected");
 	if (!modemRegistered(input.mmState)) return none("modem not registered");
 	// A stream admitted since the outage began (one that came and went between
