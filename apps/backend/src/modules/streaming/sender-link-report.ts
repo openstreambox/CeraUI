@@ -40,7 +40,7 @@
   an interface name and address: a report that still names the previous
   device's id describes the socket that is gone.
 */
-import type { SenderStats } from "@ceraui/srtla-send/control";
+import type { AppliedBindMap, SenderStats } from "@ceraui/srtla-send/control";
 
 import { bondRowClock } from "./bond-row-age.ts";
 
@@ -51,6 +51,7 @@ export type SenderLinkState = Readonly<{
 	iface: string | undefined;
 	/** The identity the bind map gave the link; absent on an unmapped one. */
 	linkId?: string | undefined;
+	boundIfindex?: string | undefined;
 	ip: string | undefined;
 	connected: boolean;
 	timedOut: boolean;
@@ -61,6 +62,7 @@ export type SenderLinkState = Readonly<{
 export type SenderLinkReport = Readonly<{
 	/** When this process received it (`bondRowClock`, monotonic ms). */
 	receivedAt: number;
+	appliedBindMap?: AppliedBindMap | null | undefined;
 	links: readonly SenderLinkState[];
 }>;
 
@@ -84,14 +86,21 @@ let latest: SenderLinkReport | undefined;
  * no report behind.
  */
 export function noteSenderLinkReport(
-	stats: Pick<SenderStats, "links"> | null | undefined,
+	stats: Pick<SenderStats, "links" | "applied_bind_map"> | null | undefined,
 ): void {
 	latest = stats
 		? {
 				receivedAt: bondRowClock(),
+				...(stats.applied_bind_map === undefined
+					? {}
+					: { appliedBindMap: stats.applied_bind_map }),
 				links: stats.links.map((link) => ({
 					iface: link.iface,
 					linkId: link.link_id,
+					...(stats.applied_bind_map == null ||
+					link.bind_observation === undefined
+						? {}
+						: { boundIfindex: link.bind_observation.ifindex }),
 					ip: link.ip,
 					connected: link.connected,
 					timedOut: link.timed_out,
@@ -119,6 +128,7 @@ export function senderLinkVerdict(
 	entry: Readonly<{ iface: string; ip: string; linkId?: string | undefined }>,
 	report: SenderLinkReport | undefined,
 	now: number,
+	expectedIfindex?: string,
 ): SenderLinkVerdict {
 	if (report === undefined) return "no-sender-report";
 	const age = now - report.receivedAt;
@@ -131,7 +141,11 @@ export function senderLinkVerdict(
 		(link) => link.iface === entry.iface && link.ip === entry.ip,
 	);
 	const link = matches.length === 1 ? matches[0] : undefined;
-	if (link === undefined || link.linkId !== entry.linkId)
+	if (
+		link === undefined ||
+		link.linkId !== entry.linkId ||
+		(expectedIfindex !== undefined && link.boundIfindex !== expectedIfindex)
+	)
 		return "not-in-sender-report";
 	if (!link.connected) return "not-registered";
 	if (link.timedOut) return "timed-out";

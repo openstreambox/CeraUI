@@ -40,7 +40,12 @@ import {
 	type BindMapPublication,
 	isBindMapWriterSettled,
 } from "../bind-map-writer.ts";
-import { bondRowClock, bondRowHeldSince } from "../bond-row-age.ts";
+import {
+	bondRowClock,
+	bondRowHeldSince,
+	bondRowListApplied,
+	bondRowStamp,
+} from "../bond-row-age.ts";
 import {
 	SENDER_LINK_REPORT_FRESH_MS,
 	type SenderLinkReport,
@@ -133,9 +138,8 @@ const defaultSrtlaIpPreparationDeps: SrtlaIpPreparationDeps = {
   carrier is up right now (the carrier watch's word for a Wi-Fi station and
   the kernel's carrier flag for every link, so an Ethernet cable pulled since
   the last interface poll is no backup), that is not a CLAT translator row
-  (write-time revalidation may still drop those), whose interface and address
-  have been in every applied publication for SURVIVOR_ROW_AGE_MS, and whose
-  own sender link, in a fresh report from the sender
+  (write-time revalidation may still drop those), whose row is covered by
+  the sender's applied list, and whose link in a fresh report
   (`sender-link-report.ts`), is registered, not timed out and not held out of
   the payload rotation. Whether that link has carried media lately is no input: a
   sender that parks a low-rate stream on one radio leaves the other idle as
@@ -229,39 +233,8 @@ const liveRoamingMoveRule = (entries: BondEntry[]) =>
 		liveFor(ifname, () => ({ ifindex })),
 	);
 
-/*
-  A backup's row (`bond-row-age.ts`: its interface, address and link id,
-  stamped when the writer settles) must have been in every IP list the sender
-  read for SURVIVOR_ROW_AGE_MS, and the report that vouches for it must have
-  been received at least REPORT_AFTER_LISTING_MS after that stamp. A link
-  that left the list and came back under the same address has a new socket,
-  and a report from before the sender applied the reload still shows the old
-  one registered.
-
-  The sender starts reading a list when the reload signal arrives. With a
-  bind map that read runs beside its event loop and tries again, for up to
-  2 s, while the list and the map do not match yet. What it read is applied
-  at the end of the next once-a-second pass, after that pass has pushed its
-  report. With a prompt signal and a first read that matches, the first push
-  that can show a re-listed row's new socket leaves 1 to 2 s after the write.
-  (On a ROCK 5B+ with two Wi-Fi radios the receiver logged a re-listed link's
-  registration 27 to 993 ms after the list write: 66 relists, median 349 ms.)
-
-  The row age is longer than that second on purpose. The stamp is the write,
-  not the reload the sender took: a signal whose delivery fails is sent again
-  after SRTLA_RELOAD_RETRY_DELAY_MS, the sender's read can try again, and a
-  push or a pass can be late or go missing. A push sampled before the reload
-  can then arrive a second or more after the stamp and still show the old
-  socket registered. A row age of one second would count it at once; 2.5 s
-  gives later pushes time to replace it.
-
-  This is an allowance, not a proof. The sender does not date its pushes on a
-  clock this process can compare and does not say which list it has applied,
-  so a reload it took late, or a push with none after it, still counts at
-  2.5 s. Closing that needs the row dated from the list the sender has
-  applied, not from the write.
-  (The session's refresh reloads the sender right after the settled write.)
-*/
+// With older senders, use the settled write time and allow for signal
+// delivery, an asynchronous map read and a push from the previous pass.
 export const SURVIVOR_ROW_AGE_MS = SENDER_LINK_REPORT_FRESH_MS;
 export const REPORT_AFTER_LISTING_MS = 1_000;
 
@@ -325,16 +298,26 @@ function withoutDeafWifi(
 		if (entry.parentIface !== undefined) return "translator-row";
 		if (s?.lost) return "carrier-lost";
 		if (s?.down) return "carrier-down";
-		const since = bondRowHeldSince(entry);
-		if (since === undefined || now - since < SURVIVOR_ROW_AGE_MS)
-			return "row-age";
-		const verdict = senderLinkVerdict(entry, report, now);
-		if (verdict !== "registered") return verdict;
+		const stamp = bondRowStamp(entry);
+		const applied = report?.appliedBindMap;
 		if (
-			report === undefined ||
-			report.receivedAt - since < REPORT_AFTER_LISTING_MS
+			stamp === undefined ||
+			(applied === undefined && now - stamp.since < SURVIVOR_ROW_AGE_MS)
 		)
-			return "report-before-reload";
+			return "row-age";
+		const verdict = senderLinkVerdict(
+			entry,
+			report,
+			now,
+			applied === undefined ? undefined : stamp.netdev?.ifindex,
+		);
+		if (verdict !== "registered") return verdict;
+		const appliedInTime =
+			applied === undefined
+				? report !== undefined &&
+					report.receivedAt - stamp.since >= REPORT_AFTER_LISTING_MS
+				: bondRowListApplied(stamp, applied);
+		if (!appliedInTime) return "report-before-reload";
 		return undefined;
 	};
 	const judged = new Map(entries.map((entry) => [entry, shortfall(entry)]));
@@ -540,6 +523,7 @@ export async function prepareSrtlaIpAddresses(
 			: Object.assign(() => bond() && moves.holds(), {
 					rows: (rows: readonly BondEntry[]) =>
 						bond.rows(rows) && moves.holds(),
+					netdev: bond.netdev,
 				});
 	const publication = await deps.writeList(entries, current, localReceiver);
 	moves?.settle(publication);

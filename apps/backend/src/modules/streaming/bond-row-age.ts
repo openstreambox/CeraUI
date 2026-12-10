@@ -7,9 +7,8 @@
   sender held when it was made, so right after a link returns to the list it
   can still describe the socket the link had before it left. This record says
   since when each row has been in every IP list that reached the sender. A row
-  is its interface, its address and its link id: the sender keeps a link's
-  socket across a reload only while all three stay the same, so another device
-  under the same interface name and address is a new row.
+  is its interface, address, link id and the netdev that held them. The local
+  record alone does not say when the sender applied the publication.
 
   It is stamped in the writer's own settlement (`publishSrtlaBond`'s
   `onSettled`), so it follows publication order for every caller and for the
@@ -18,13 +17,30 @@
   publication whose IP list did not reach disk changes nothing: the sender is
   still reading the previous list.
 
-  No imports beyond the bond entry type: srtla writes this, the preparation
-  reads it.
+  A sender with applied-map evidence must name a known publication from this
+  writer lifetime that is at least as recent as the row's first publication.
 */
+import type { AppliedBindMap } from "@ceraui/srtla-send/control";
 import type { BondEntry } from "./bind-map.ts";
 
+export type BondRowNetdev = Readonly<{
+	current: () => boolean;
+	ifindex: string | undefined;
+}>;
+
+type BondRowStamp = Readonly<{
+	since: number;
+	generation: number | undefined;
+	netdev: BondRowNetdev | undefined;
+}>;
+
 let clock: () => number = () => performance.now();
-const heldSince = new Map<string, number>();
+const stamps = new Map<string, BondRowStamp>();
+// Only recent successful receipts can corroborate an applied identity. If
+// the sender falls this far behind, wait for a map that can still be checked.
+const MAX_KNOWN_LISTS = 64;
+const knownLists = new Map<number, string>();
+let lastIpListEpoch: number | undefined;
 // A publication whose IP list did not reach disk (failed, timed out, possibly
 // still landing late): until the next one that does, what the sender reads is
 // in doubt.
@@ -50,26 +66,79 @@ export function noteBondRowsInDoubt(): void {
  */
 export function noteBondRowsWritten(
 	entries: readonly BondEntry[],
-	options: { readonly restart?: boolean } = {},
+	options: {
+		readonly restart?: boolean;
+		readonly ipListEpoch?: number;
+		readonly publication?: AppliedBindMap;
+		readonly netdev?:
+			| ((entry: BondEntry) => BondRowNetdev | undefined)
+			| undefined;
+	} = {},
 ): void {
 	const at = clock();
-	if (options.restart || inDoubt) heldSince.clear();
+	const { ipListEpoch, publication, netdev } = options;
+	const repaired = ipListEpoch !== undefined && lastIpListEpoch !== ipListEpoch;
+	if (options.restart || inDoubt || repaired) stamps.clear();
+	if (ipListEpoch !== undefined) lastIpListEpoch = ipListEpoch;
 	inDoubt = false;
+	if (publication !== undefined) {
+		knownLists.set(publication.generation, publication.ips_file_sha256);
+		if (knownLists.size > MAX_KNOWN_LISTS) {
+			const oldest = knownLists.keys().next();
+			if (!oldest.done) knownLists.delete(oldest.value);
+		}
+	}
 	const keys = new Set(entries.map(bondRowKey));
-	for (const key of [...heldSince.keys()])
-		if (!keys.has(key)) heldSince.delete(key);
-	for (const key of keys) if (!heldSince.has(key)) heldSince.set(key, at);
+	for (const key of stamps.keys()) if (!keys.has(key)) stamps.delete(key);
+	for (const entry of entries) {
+		const key = bondRowKey(entry);
+		const prior = stamps.get(key);
+		const keep = prior !== undefined && prior.netdev?.current() !== false;
+		stamps.set(key, {
+			since: keep ? prior.since : at,
+			generation:
+				publication === undefined
+					? undefined
+					: ((keep ? prior.generation : undefined) ?? publication.generation),
+			netdev: netdev?.(entry) ?? (keep ? prior.netdev : undefined),
+		});
+	}
 }
 
-/** Since when `entry` has been in every IP list the sender read, if it is. */
+export function bondRowNetdevReplaced(entry: BondEntry): boolean {
+	return stamps.get(bondRowKey(entry))?.netdev?.current() === false;
+}
+
+export function bondRowStamp(
+	entry: Pick<BondEntry, "iface" | "ip" | "linkId">,
+): BondRowStamp | undefined {
+	const stamp = stamps.get(bondRowKey(entry));
+	return stamp?.netdev?.current() === false ? undefined : stamp;
+}
+
+export function bondRowListApplied(
+	stamp: BondRowStamp,
+	applied: AppliedBindMap | null,
+): boolean {
+	return (
+		!inDoubt &&
+		applied !== null &&
+		stamp.generation !== undefined &&
+		applied.generation >= stamp.generation &&
+		knownLists.get(applied.generation) === applied.ips_file_sha256
+	);
+}
+
 export function bondRowHeldSince(
 	entry: Pick<BondEntry, "iface" | "ip" | "linkId">,
 ): number | undefined {
-	return heldSince.get(bondRowKey(entry));
+	return bondRowStamp(entry)?.since;
 }
 
 export function resetBondRowAgesForTest(): void {
-	heldSince.clear();
+	stamps.clear();
+	knownLists.clear();
+	lastIpListEpoch = undefined;
 	inDoubt = false;
 	clock = () => performance.now();
 }

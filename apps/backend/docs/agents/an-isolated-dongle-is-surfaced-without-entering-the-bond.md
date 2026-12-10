@@ -1463,18 +1463,20 @@ is judged as published. It drops a marked entry only while another entry of the
 same address family is registered with the receiver: not marked, carrier not
 down right now (both states bound to the netdev's ifindex, and for every link
 the kernel's carrier flag, so an unplugged Ethernet is no backup), not a CLAT
-translator row (write-time revalidation may still drop those), its row in the
-sender's list for 2.5 s, and its own link (same interface, link id and address) shown
-registered, not timed out, not stall-gated and its payload gate not pulled or
-latched in a sender `stats` push received within the last 2.5 s and at least
-1 s after that row was listed (`streaming/sender-link-report.ts`). The sender
-applies a reload at the end of its once-a-second pass, after that pass's push,
-so with a prompt reload signal and a first read that matches, a push from a
-second after the listing shows the re-listed row's new socket. The 2.5 s is an
-allowance for what that leaves open, not a proof: the row is dated from the
-write, and a signal sent again after a failed delivery, a read the sender has
-to repeat, or a late or missing push can bring a push from before the reload a
-second or more after it. The sender does not say which list it has applied.
+translator row (write-time revalidation may still drop those), and its own link
+(same interface, link id and address) shown registered, not timed out,
+not stall-gated and its payload gate open in a sender `stats` push received
+within the last 2.5 s (`streaming/sender-link-report.ts`). A push with
+`applied_bind_map` must name a known generation and IP-list digest from this
+writer lifetime. The generation must cover the row's first publication, and
+the socket's sampled ifindex must match the row's netdev when known. A same-key
+replacement gets a new generation even when both files' rows are identical.
+The map at launch counts, and a no-op rewrite keeps its generation. Clean
+refusals preserve stamps, while repair after an uncertain overwrite renews
+them. The generation counter belongs to the backend process, which supervises
+the sender for its stream lifetime. A push from an older sender that omits
+the field still requires a row age of 2.5 s and receipt at least 1 s after the
+row was listed. An explicit null leaves a sender with no applied-map evidence.
 Media on the
 link is no input: an idle spare counts. Without a fresh push (stats-file poll
 only, a dropped subscription, a sender that names no interface per link)
@@ -1494,7 +1496,8 @@ publication; a survivor's carrier coming back republishes while a mark is held. 
 refresh would bring a link left out there back. Marks never touch membership,
 netif rows or toggles; a mark change republishes through
 `triggerNetworkInterfacesChange`. Coverage: `tests/wifi-carrier-loss-bond.test.ts`,
-`streaming/sender-link-report.test.ts`, `tests/netdev-carrier-flag.test.ts`.
+`streaming/sender-link-report.test.ts`, `tests/netdev-carrier-flag.test.ts`
+and `tests/osb-carrier-applied-list.test.ts`.
 
 **The supplicant tells a loss from a roam.** `network/wifi-supplicant-state.ts`
 reads wpa_supplicant's interface `State`, and the `DisconnectReason` signalled

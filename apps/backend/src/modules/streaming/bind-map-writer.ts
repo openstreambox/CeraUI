@@ -116,6 +116,8 @@ export interface BindMapWriterDeps {
 	readonly prepareEntries?: (
 		entries: readonly BondEntry[],
 	) => Promise<readonly BondEntry[]>;
+	/** Same row bytes may now describe a replacement kernel device. */
+	readonly netdevReplaced?: (entries: readonly BondEntry[]) => boolean;
 	/**
 	 * Runs inside the serialized writer, once per publication that ran or timed
 	 * out, in execution order and before any caller sees its receipt. The
@@ -306,6 +308,9 @@ let uncertainIpRenames = 0;
 export function isBindMapIpListUncertain(): boolean {
 	return ipListUncertain || uncertainIpRenames > 0;
 }
+
+/** Changes when an IP-list overwrite may have invalidated old row stamps. */
+export const bindMapIpListEpoch = (): number => ipUncertainEpoch;
 
 /* Reloads owed to the sender whatever the next list holds, and the last one paid. */
 let reloadOwed = 0;
@@ -940,10 +945,12 @@ async function publishBondMappingSerial(
 	if (!isLive(attempt)) throw new AbandonedPublication();
 	const entries = snapshot.entries;
 	const owed = reloadOwed;
+	const netdevReplaced = deps.netdevReplaced?.(entries) === true;
 	const ipsContent = renderIpsFile(entries),
 		digest = createHash("sha256").update(ipsContent, "utf8").digest("hex"),
 		mappable = entries.every(isMappableEntry),
 		identical =
+			!netdevReplaced &&
 			!!lastSuccessful &&
 			lastSuccessful.generation === generation &&
 			lastSuccessful.digest === digest &&
@@ -952,6 +959,7 @@ async function publishBondMappingSerial(
 			sameMapping(lastSuccessful.entries, entries),
 		listChanged =
 			owed !== reloadPaid ||
+			netdevReplaced ||
 			diskUncertain ||
 			lastPublished === undefined ||
 			!sameMapping(lastPublished, entries) ||
