@@ -98,7 +98,7 @@ const installable = $derived(activation === 'os-available' && !os?.boardNotOffer
 // A staged image the device has not restarted into yet can still be taken back,
 // unless the boot loader already points at it.
 const waiting = $derived(
-	appliesAfterRestart(activation) && os?.staged && !os.staged.selected ? os.staged : undefined,
+	appliesAfterRestart(activation) && os?.staged?.selected === false ? os.staged : undefined,
 );
 const takeBackBy = $derived(waiting ? formatUpdateTime(waiting.stagedAt + OS_STAGED_WAIT_MS, locale) : undefined);
 </script>

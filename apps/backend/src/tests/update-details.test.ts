@@ -207,16 +207,23 @@ describe("readUpdateDetails", () => {
 
 	test("a staged image RAUC already selected is marked as no longer waiting", async () => {
 		const pending = detailsDeps(
-			{ readStagedActivation: async () => "pending" },
+			{
+				readStagedActivation: async () => "pending",
+				inspectOsOperation: async () => "idle",
+			},
 			{ phase: "os-staged" },
 		);
 		expect((await readUpdateDetails(pending.deps)).os.staged).toEqual({
 			version: "2026.10.0",
 			stagedAt: 77,
+			selected: false,
 		});
 
 		const consumed = detailsDeps(
-			{ readStagedActivation: async () => "consumed" },
+			{
+				readStagedActivation: async () => "consumed",
+				inspectOsOperation: async () => "idle",
+			},
 			{ phase: "os-activation-armed" },
 		);
 		expect((await readUpdateDetails(consumed.deps)).os.staged).toEqual({
@@ -247,6 +254,17 @@ describe("readUpdateDetails", () => {
 		expect(
 			(await readUpdateDetails(unreadable.deps)).os.staged?.selected,
 		).toBeUndefined();
+	});
+
+	test("a busy RAUC installer cannot confirm a still-waiting install", async () => {
+		const { deps } = detailsDeps(
+			{
+				readStagedActivation: async () => "pending",
+				inspectOsOperation: async () => "running",
+			},
+			{ phase: "os-activation-armed" },
+		);
+		expect((await readUpdateDetails(deps)).os.staged?.selected).toBeUndefined();
 	});
 
 	test("check clocks, candidate and pending approval pass through", async () => {

@@ -57,11 +57,13 @@ const timedNotice = `update:os-taken-back:${staged.version}:${staged.stagedAt}`;
 let dir = "";
 let disarms = 0;
 let arms: boolean[] = [];
+let cancelled = false;
 
 beforeEach(() => {
 	dir = mkdtempSync(join(tmpdir(), "ceraui-os-take-back-"));
 	disarms = 0;
 	arms = [];
+	cancelled = false;
 	resetOrchestratorRuntimeForTest();
 	writeFileSync(join(dir, "os-staged.json"), JSON.stringify(staged));
 	writeFileSync(
@@ -83,13 +85,14 @@ function waiting(
 ) {
 	const harness = setup({
 		now: () => staged.stagedAt + 60_000,
-		readStagedActivation: async () => "pending",
+		readStagedActivation: async () => (cancelled ? "taken-back" : "pending"),
 		readBootId: async () => BOOT,
 		armOs: async (now) => {
 			arms.push(now);
 		},
 		disarmOs: async () => {
 			disarms += 1;
+			cancelled = true;
 		},
 		readOsReceipt: () => readStagedReceipt(dir),
 		readOsReceiptEvidence: () => readStagedReceiptEvidence(dir),
@@ -193,6 +196,7 @@ describe("owner take-back of a waiting system image", () => {
 			disarmOs: async () => {
 				disarms += 1;
 				if (failDisarm) throw new Error("disarm unit failed");
+				cancelled = true;
 			},
 		});
 		expect(await takeBackStagedOsNow()).toEqual({
@@ -212,6 +216,19 @@ describe("owner take-back of a waiting system image", () => {
 });
 
 describe("take-back against a moving activation", () => {
+	test("a settled unit without a matching cancellation preserves the receipt", async () => {
+		waiting("os-activation-armed", {
+			readStagedActivation: async () => "pending",
+		});
+		expect(await takeBackStagedOsNow()).toEqual({
+			takenBack: false,
+			reason: "busy",
+		});
+		expect(disarms).toBe(1);
+		expect(receiptPresent()).toBe(true);
+		expect(await serial()).toBe(candidate.serial);
+	});
+
 	test("after the tick has armed the image, take-back disarms it", async () => {
 		waiting("os-staged");
 		await runOrchestratorTick();
@@ -359,6 +376,7 @@ describe("seven-day wait bound", () => {
 				disarms += 1;
 				entered.resolve();
 				await finish.promise;
+				cancelled = true;
 			},
 		});
 		const tick = runOrchestratorTick();

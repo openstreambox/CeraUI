@@ -131,7 +131,7 @@ async function assertArmUnitSettled(run: SpawnWithTimeout): Promise<void> {
 		throw new OsAgentError("activation_arm_unsettled");
 }
 
-/** Drops the shutdown-time activation marker; the running slot stays as it is. */
+/** Commits cancellation under the image helper's activation lock. */
 export async function disarmOsActivation(
 	control: OsStageControlLease,
 	run: SpawnWithTimeout = spawnWithTimeout,
@@ -143,7 +143,7 @@ export async function disarmOsActivation(
 	// The probe awaited; the disarm starts only while CONTROL is still ours.
 	if (!control.held()) throw new OsStageError("rauc_recovery_unproven");
 	const result = await run(
-		["systemctl", "start", "ceralive-rauc-arm@disarm.service"],
+		["systemctl", "start", "ceralive-rauc-arm@take-back.service"],
 		{ timeoutMs: 30_000 },
 	);
 	if (result.exitCode !== 0)

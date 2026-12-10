@@ -120,8 +120,8 @@ export const updateDetailsSchema = z.object({
 				version: z.string(),
 				stagedAt: z.number(),
 				/**
-				 * True once the boot loader already points at the staged image or
-				 * the device runs it; it can no longer be taken back.
+				 * True once selected or booted, false only when RAUC confirms the
+				 * install is still waiting. Absent when eligibility is unknown.
 				 */
 				selected: z.boolean().optional(),
 			})

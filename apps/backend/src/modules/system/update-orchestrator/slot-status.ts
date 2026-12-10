@@ -1,7 +1,9 @@
 import { z } from "zod";
 import { spawnWithTimeout } from "../../../helpers/spawn-policy.ts";
+import { OS_UPDATE_STATE_DIR } from "./os-manifest.ts";
 import { SYNC_RECEIPT_FILE, syncReceiptSchema } from "./slot-sync-state.ts";
 import {
+	readStoredStateFile,
 	readStoredStateJson,
 	STORED_STATE_LIMITS,
 } from "./stored-state-file.ts";
@@ -9,7 +11,9 @@ import { parseAuthorityJson } from "./strict-authority-json.ts";
 
 const slotContentSchema = {
 	bundle: z.object({ version: z.string().nullish() }).nullish(),
-	installed: z.object({ timestamp: z.string().nullish() }).nullish(),
+	installed: z
+		.object({ timestamp: z.string().nullish(), count: z.unknown().optional() })
+		.nullish(),
 	activated: z.object({ timestamp: z.string().nullish() }).nullish(),
 };
 // RAUC 1.15 reports a non-bootable slot (certs.0) with null bootname and
@@ -94,6 +98,8 @@ export function parseBothSlotStatus(
  *   last activation, or has none (RAUC drops the `activated` stamp when it
  *   installs). Nothing was activated, so a reboot in this state (crash,
  *   watchdog, power loss) is not a rollback.
+ * - `taken-back`: the install is still pending in RAUC, but the image helper
+ *   cancelled this exact slot, install timestamp and count under its lock.
  * - `consumed`: positive evidence that the activation already ran: the other
  *   rootfs slot is the primary (the bootloader fell back from it), or its
  *   activation stamp is at or after its install stamp. Only then may the
@@ -103,7 +109,11 @@ export function parseBothSlotStatus(
  *   must not reach a verdict. A hook that did nothing because metadata was
  *   missing is not evidence that activation ran.
  */
-export type StagedActivation = "pending" | "consumed" | "unknown";
+export type StagedActivation =
+	| "pending"
+	| "taken-back"
+	| "consumed"
+	| "unknown";
 
 type Stamp =
 	| { readonly kind: "absent" }
@@ -116,7 +126,10 @@ function readStamp(value: string | null | undefined): Stamp {
 	return Number.isFinite(ms) ? { kind: "at", ms } : { kind: "unusable" };
 }
 
-export function parseStagedActivation(stdout: string): StagedActivation {
+export function parseStagedActivation(
+	stdout: string,
+	cancellation?: string | null,
+): StagedActivation {
 	let document: unknown;
 	try {
 		document = parseAuthorityJson(stdout);
@@ -138,17 +151,25 @@ export function parseStagedActivation(stdout: string): StagedActivation {
 	const primary = parsed.data.boot_primary;
 	if (primary === otherName) return "consumed";
 	if (primary !== bootedName) return "unknown";
-	const installed = readStamp(
-		slot.slot_status?.installed?.timestamp ?? slot.installed?.timestamp,
-	);
+	const nested = slot.slot_status?.installed;
+	const install = nested?.timestamp != null ? nested : slot.installed;
+	const installed = readStamp(install?.timestamp);
 	const activated = readStamp(
 		slot.slot_status?.activated?.timestamp ?? slot.activated?.timestamp,
 	);
 	if (installed.kind !== "at" || activated.kind === "unusable")
 		return "unknown";
-	return activated.kind === "absent" || installed.ms > activated.ms
-		? "pending"
-		: "consumed";
+	if (activated.kind === "at" && installed.ms <= activated.ms)
+		return "consumed";
+	const count = install?.count;
+	if (
+		typeof count === "number" &&
+		Number.isSafeInteger(count) &&
+		count > 0 &&
+		cancellation === `${otherName} ${install?.timestamp} ${count}\n`
+	)
+		return "taken-back";
+	return "pending";
 }
 
 async function readRaucStatusDetailed(
@@ -183,5 +204,10 @@ export async function readRootSlots(
 export async function readStagedActivation(
 	run: typeof spawnWithTimeout = spawnWithTimeout,
 ): Promise<StagedActivation> {
-	return parseStagedActivation(await readRaucStatusDetailed(run));
+	const stdout = await readRaucStatusDetailed(run);
+	const cancellation = await readStoredStateFile(
+		`${OS_UPDATE_STATE_DIR}/activation-taken-back`,
+		STORED_STATE_LIMITS.scalar,
+	).catch(() => null);
+	return parseStagedActivation(stdout, cancellation);
 }

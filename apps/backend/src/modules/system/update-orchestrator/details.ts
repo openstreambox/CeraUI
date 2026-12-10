@@ -29,7 +29,7 @@ import {
 	getLastTransportSelectionForProfile,
 } from "../update-transport/last-selection.ts";
 import { credentialDetails } from "./credential-notice-observer.ts";
-import { readStagedReceipt } from "./os-agent.ts";
+import { inspectOsOperation, readStagedReceipt } from "./os-agent.ts";
 import { readBootedOsReleaseVersion } from "./os-manifest.ts";
 import {
 	getKernelUpdateSummary,
@@ -66,6 +66,7 @@ export type UpdateDetailsDeps = {
 	>;
 	readonly orchestratorState: () => OrchestratorState;
 	readonly readStagedActivation?: () => Promise<StagedActivation>;
+	readonly inspectOsOperation?: typeof inspectOsOperation;
 	readonly osSummary: typeof getOsUpdateSummary;
 	readonly lastTransport: typeof getLastTransportSelection;
 	readonly lastAptTransport?: typeof getLastTransportSelection;
@@ -81,6 +82,7 @@ export const defaultUpdateDetailsDeps: UpdateDetailsDeps = {
 	readStagedReceipt,
 	orchestratorState: getOrchestratorState,
 	readStagedActivation: () => readStagedActivation(),
+	inspectOsOperation,
 	osSummary: getOsUpdateSummary,
 	lastTransport: getLastTransportSelection,
 	lastAptTransport: () => getLastTransportSelectionForProfile("apt"),
@@ -126,14 +128,23 @@ export async function readUpdateDetails(
 			? settle("staged-receipt", deps.readStagedReceipt)
 			: Promise.resolve(undefined),
 	]);
-	const selected =
-		receipt !== undefined &&
-		WAITING_PHASES.has(state.phase) &&
-		(bootedVersion === receipt.version ||
-			(deps.readStagedActivation
-				? (await settle("staged-activation", deps.readStagedActivation)) ===
-					"consumed"
-				: false));
+	let selected: boolean | undefined;
+	if (receipt && WAITING_PHASES.has(state.phase)) {
+		if (bootedVersion === receipt.version) selected = true;
+		else if (deps.readStagedActivation) {
+			const activation = await settle(
+				"staged-activation",
+				deps.readStagedActivation,
+			);
+			if (activation === "consumed") selected = true;
+			if (
+				activation === "pending" &&
+				deps.inspectOsOperation &&
+				(await settle("rauc-operation", deps.inspectOsOperation)) === "idle"
+			)
+				selected = false;
+		}
+	}
 	const os = deps.osSummary();
 	const kernel =
 		capabilities?.features.includes("kernel-apt-stage") && deps.kernelSummary
@@ -162,7 +173,7 @@ export async function readUpdateDetails(
 				? {
 						version: receipt.version,
 						stagedAt: receipt.stagedAt,
-						...(selected ? { selected: true } : {}),
+						...(selected === undefined ? {} : { selected }),
 					}
 				: null,
 			candidate: os.candidate,

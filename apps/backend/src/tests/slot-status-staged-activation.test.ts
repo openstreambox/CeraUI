@@ -44,6 +44,28 @@ describe("parseStagedActivation", () => {
 		expect(parseStagedActivation(crashRauc)).toBe("pending");
 	});
 
+	test("only a cancellation for the exact inactive install clears pending", () => {
+		const document = edit(crashRauc, (status) => {
+			slotStatus(status, "rootfs.0").installed = {
+				timestamp: "2026-09-30T08:38:53Z",
+				count: 4,
+			};
+		});
+		const cancellation = "rootfs.0 2026-09-30T08:38:53Z 4\n";
+		expect(parseStagedActivation(document, cancellation)).toBe("taken-back");
+		for (const stale of [
+			"rootfs.1 2026-09-30T08:38:53Z 4\n",
+			"rootfs.0 2026-09-30T08:38:53Z 3\n",
+			"rootfs.0 2026-09-30T08:38:52Z 4\n",
+		]) {
+			expect(parseStagedActivation(document, stale)).toBe("pending");
+		}
+		const selected = edit(document, (status) => {
+			status.boot_primary = "rootfs.0";
+		});
+		expect(parseStagedActivation(selected, cancellation)).toBe("consumed");
+	});
+
 	test("an install newer than an older activation stamp is pending", () => {
 		const withOldStamp = edit(crashRauc, (document) => {
 			slotStatus(document, "rootfs.0").activated = {

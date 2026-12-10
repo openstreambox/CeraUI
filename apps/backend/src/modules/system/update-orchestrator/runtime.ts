@@ -777,8 +777,7 @@ const kernelRuntime = createKernelRuntime({
 		if (now)
 			await withServiceReservation(action, {
 				unit: "ceralive-rauc-arm@now.service",
-				decision: () => getDisruptiveActionDecision({ powerAction: "reboot" }),
-				shutdownAction: "reboot",
+				decision: getDisruptiveActionDecision,
 			});
 		else await action();
 		return true;
@@ -2968,8 +2967,12 @@ async function takeBackWaitingOs(
 		// once RAUC has selected the image, nothing here may be undone.
 		if (receipt) {
 			const waiting = await stagedImageWaiting(receipt);
+			if (!control.held()) return OS_TAKE_BACK_BUSY;
 			if (waiting === "selected") return dropTakeBack(record);
-			if (waiting !== "waiting") return OS_TAKE_BACK_BUSY;
+			if (waiting !== "waiting" && waiting !== "taken-back")
+				return OS_TAKE_BACK_BUSY;
+		} else if ((await deps.readStagedActivation()) !== "taken-back") {
+			return OS_TAKE_BACK_BUSY;
 		}
 		if (!record) {
 			if (!receipt) return OS_TAKE_BACK_BUSY;
@@ -2995,13 +2998,15 @@ async function takeBackWaitingOs(
 	const taken = record;
 	try {
 		osActivationInFlight = true;
-		await (deps.disarmOs ?? disarmOsActivation)(control);
 		if (judged) {
+			await (deps.disarmOs ?? disarmOsActivation)(control);
 			// Selection could have happened before the disarm took the helper's
-			// lock; the receipt is retired only while the image still waits.
+			// lock. Also retain the receipt if the cancellation no longer covers
+			// the RAUC install visible after the unit settled.
 			const waiting = await stagedImageWaiting(judged.receipt);
+			if (!control.held()) return OS_TAKE_BACK_BUSY;
 			if (waiting === "selected") return dropTakeBack(taken);
-			if (waiting !== "waiting" || !control.held()) return OS_TAKE_BACK_BUSY;
+			if (waiting !== "taken-back") return OS_TAKE_BACK_BUSY;
 			if (!(deps.retireOsReceipt ?? retireStagedReceipt)(judged))
 				return OS_TAKE_BACK_BUSY;
 		}
@@ -3062,10 +3067,11 @@ async function takeBackWaitingOs(
  */
 async function stagedImageWaiting(
 	receipt: OsStageReceipt,
-): Promise<"waiting" | "selected" | "unknown"> {
+): Promise<"waiting" | "taken-back" | "selected" | "unknown"> {
 	if ((await deps.readBootedVersion()) === receipt.version) return "selected";
 	const activation = await deps.readStagedActivation();
 	if (activation === "pending") return "waiting";
+	if (activation === "taken-back") return activation;
 	return activation === "consumed" ? "selected" : "unknown";
 }
 
@@ -3139,6 +3145,8 @@ async function rebootFollowedActivation(
 			return false;
 		case "unknown":
 			logger.warn("update-orchestrator: activation state inconclusive");
+			return false;
+		case "taken-back":
 			return false;
 		default: {
 			const unreachable: never = activation;

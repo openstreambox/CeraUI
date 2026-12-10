@@ -14,12 +14,12 @@ import { CAPABLE_CAPABILITIES, capableDetails, installUpdateWire, orchestratorSt
 const UPDATES_DIALOG = 'Software Updates';
 const STAGED_VERSION = '2026.10.1';
 
-function stagedDetails() {
+function stagedDetails(selected?: false) {
 	return capableDetails({
 		os: {
 			bootedVersion: '2026.9.3',
 			// Staged two days ago, so the deadline lies five days ahead.
-			staged: { version: STAGED_VERSION, stagedAt: Date.now() - 2 * 86_400_000 },
+			staged: { version: STAGED_VERSION, stagedAt: Date.now() - 2 * 86_400_000, selected },
 			candidate: null,
 		},
 		pendingCellular: null,
@@ -45,7 +45,7 @@ for (const theme of ['light', 'dark'] as const satisfies readonly ThemeMode[]) {
 			orchestrator: orchestratorState('os-staged'),
 			fakes: {
 				'system.getUpdateCapabilities': CAPABLE_CAPABILITIES,
-				'system.getUpdateDetails': stagedDetails(),
+				'system.getUpdateDetails': stagedDetails(false),
 				'system.takeBackSystemUpdate': { success: false, error: 'activation_selected' },
 			},
 		});
@@ -87,6 +87,31 @@ for (const theme of ['light', 'dark'] as const satisfies readonly ThemeMode[]) {
 
 		// The deadline is the staged time plus the wait bound.
 		expect(OS_STAGED_WAIT_MS).toBe(7 * 86_400_000);
+	});
+
+	test(`unknown system activation, ${theme} @visual`, { tag: '@visual' }, async ({ page }, testInfo) => {
+		test.skip(testInfo.project.name.endsWith('-dev'), 'preview projects only');
+		await installUpdateWire(page, {
+			orchestrator: orchestratorState('os-activation-armed'),
+			fakes: {
+				'system.getUpdateCapabilities': CAPABLE_CAPABILITIES,
+				'system.getUpdateDetails': stagedDetails(),
+			},
+		});
+		await page.goto('/');
+		await ensureAuthenticated(page);
+		await setTheme(page, theme);
+		await page.reload();
+		await ensureAuthenticated(page);
+		await navigateTo(page, 'settings');
+		await page.getByTestId('settings-entry-updates').click();
+		const system = page.getByRole('dialog', { name: UPDATES_DIALOG }).getByTestId('updates-system');
+		await expect(system).toContainText(STAGED_VERSION);
+		await system.scrollIntoViewIfNeeded();
+		await settle(page);
+		await page.screenshot({ path: evidencePath(`unknown-activation-${theme}-${testInfo.project.name}.png`) });
+		await expect(system.getByTestId('update-system-take-back')).toHaveCount(0);
+		await expect(system.getByTestId('update-system-take-back-deadline')).toHaveCount(0);
 	});
 
 	test(`a system image taken back after its wait, ${theme} @visual`, { tag: '@visual' }, async ({ page }, testInfo) => {

@@ -183,8 +183,8 @@ export function slotSyncGate(input: SlotSyncGateInput): SlotSyncGate {
  * mirror from starting at all. Only a positive `pending` refuses: an image
  * that was flashed rather than installed has no install stamps and reads
  * `unknown`, and an unreadable RAUC is left to the unit, which refuses it as
- * before. The `activation-armed` marker is not consulted: the activation hook
- * leaves it in place when nothing is pending, so it can outlive its install.
+ * before. A durable cancellation for the exact current install is classified
+ * as `taken-back` and lets the unit recheck its own mirror gates.
  */
 export async function activationPendingGate(
 	readStagedActivation: () => Promise<StagedActivation>,
