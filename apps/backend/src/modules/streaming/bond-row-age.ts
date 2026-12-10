@@ -32,6 +32,9 @@ type BondRowStamp = Readonly<{
 	since: number;
 	generation: number | undefined;
 	netdev: BondRowNetdev | undefined;
+	/** When the ifindex cannot distinguish the sockets, require a birth
+	 * under the replacement's map. Null waits for the first usable map. */
+	minimumBirthMap: number | null | undefined;
 }>;
 
 let clock: () => number = () => performance.now();
@@ -78,7 +81,7 @@ export function noteBondRowsWritten(
 	const at = clock();
 	const { ipListEpoch, publication, netdev } = options;
 	const repaired = ipListEpoch !== undefined && lastIpListEpoch !== ipListEpoch;
-	if (options.restart || inDoubt || repaired) stamps.clear();
+	const restart = options.restart || inDoubt || repaired;
 	if (ipListEpoch !== undefined) lastIpListEpoch = ipListEpoch;
 	inDoubt = false;
 	if (publication !== undefined) {
@@ -93,14 +96,30 @@ export function noteBondRowsWritten(
 	for (const entry of entries) {
 		const key = bondRowKey(entry);
 		const prior = stamps.get(key);
-		const keep = prior !== undefined && prior.netdev?.current() !== false;
+		const replaced = prior?.netdev?.current() === false;
+		const keep = prior !== undefined && !replaced && !restart;
+		const witness = netdev?.(entry) ?? (replaced ? undefined : prior?.netdev);
+		let minimumBirthMap = prior?.minimumBirthMap;
+		if (replaced) {
+			// A reused ifindex cannot distinguish the departed socket from
+			// one opened on its replacement.
+			minimumBirthMap =
+				witness?.ifindex === undefined ||
+				prior?.netdev?.ifindex === undefined ||
+				witness.ifindex === prior.netdev.ifindex
+					? (publication?.generation ?? null)
+					: undefined;
+		} else if (minimumBirthMap === null && publication !== undefined) {
+			minimumBirthMap = publication.generation;
+		}
 		stamps.set(key, {
 			since: keep ? prior.since : at,
 			generation:
 				publication === undefined
 					? undefined
 					: ((keep ? prior.generation : undefined) ?? publication.generation),
-			netdev: netdev?.(entry) ?? (keep ? prior.netdev : undefined),
+			netdev: witness,
+			minimumBirthMap,
 		});
 	}
 }

@@ -309,7 +309,12 @@ function withoutDeafWifi(
 			entry,
 			report,
 			now,
-			applied === undefined ? undefined : stamp.netdev?.ifindex,
+			applied === undefined
+				? undefined
+				: {
+						ifindex: stamp.netdev?.ifindex,
+						minimumBirthMap: stamp.minimumBirthMap,
+					},
 		);
 		if (verdict !== "registered") return verdict;
 		const appliedInTime =

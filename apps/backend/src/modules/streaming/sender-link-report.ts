@@ -52,6 +52,7 @@ export type SenderLinkState = Readonly<{
 	/** The identity the bind map gave the link; absent on an unmapped one. */
 	linkId?: string | undefined;
 	boundIfindex?: string | undefined;
+	birthMap?: string | undefined;
 	ip: string | undefined;
 	connected: boolean;
 	timedOut: boolean;
@@ -100,7 +101,10 @@ export function noteSenderLinkReport(
 					...(stats.applied_bind_map == null ||
 					link.bind_observation === undefined
 						? {}
-						: { boundIfindex: link.bind_observation.ifindex }),
+						: {
+								boundIfindex: link.bind_observation.ifindex,
+								birthMap: link.bind_observation.birth_map,
+							}),
 					ip: link.ip,
 					connected: link.connected,
 					timedOut: link.timed_out,
@@ -128,7 +132,10 @@ export function senderLinkVerdict(
 	entry: Readonly<{ iface: string; ip: string; linkId?: string | undefined }>,
 	report: SenderLinkReport | undefined,
 	now: number,
-	expectedIfindex?: string,
+	socket?: {
+		ifindex: string | undefined;
+		minimumBirthMap: number | null | undefined;
+	},
 ): SenderLinkVerdict {
 	if (report === undefined) return "no-sender-report";
 	const age = now - report.receivedAt;
@@ -144,9 +151,15 @@ export function senderLinkVerdict(
 	if (
 		link === undefined ||
 		link.linkId !== entry.linkId ||
-		(expectedIfindex !== undefined && link.boundIfindex !== expectedIfindex)
+		(socket?.ifindex !== undefined && link.boundIfindex !== socket.ifindex)
 	)
 		return "not-in-sender-report";
+	const minimum = socket?.minimumBirthMap;
+	if (minimum !== undefined) {
+		const birth = Number(link.birthMap);
+		if (minimum === null || !Number.isSafeInteger(birth) || birth < minimum)
+			return "not-in-sender-report";
+	}
 	if (!link.connected) return "not-registered";
 	if (link.timedOut) return "timed-out";
 	if (link.stallGated === undefined) return "stall-state-unknown";

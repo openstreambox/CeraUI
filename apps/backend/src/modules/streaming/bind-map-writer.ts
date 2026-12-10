@@ -94,6 +94,9 @@ export interface BindMapPublicationOrigin {
 	 * waiting on it: after a timeout or after a late effect of an abandoned write.
 	 * Nobody else will request the reload such a publication may owe. */
 	readonly republished: boolean;
+	/** IP-list uncertainty at dispatch. A publication cannot repair an
+	 * overwrite that was discovered after it started. */
+	readonly ipListEpoch: number;
 }
 
 export interface BindMapWriterDeps {
@@ -308,9 +311,6 @@ let uncertainIpRenames = 0;
 export function isBindMapIpListUncertain(): boolean {
 	return ipListUncertain || uncertainIpRenames > 0;
 }
-
-/** Changes when an IP-list overwrite may have invalidated old row stamps. */
-export const bindMapIpListEpoch = (): number => ipUncertainEpoch;
 
 /* Reloads owed to the sender whatever the next list holds, and the last one paid. */
 let reloadOwed = 0;
@@ -737,13 +737,13 @@ function start(submission: Submission): void {
 				deadlineMs: deadlineOf(deps),
 			});
 			const publication = timedOut(attempt.ipsRename === "landed");
-			notifySettled(submission, publication);
+			notifySettled(submission, publication, attempt.ipUncertainEpoch);
 			finish(submission, { publication });
 			noteFailure("timed_out");
 			void outcome.then(() => abandonedSettled(attempt));
 		} else if ("publication" in result) {
 			const publication = settleWrittenList(attempt, result.publication);
-			notifySettled(submission, publication);
+			notifySettled(submission, publication, attempt.ipUncertainEpoch);
 			finish(submission, { publication });
 			noteResult(submission.snapshot, publication, attempt);
 		} else if (result.error instanceof InterfaceReplacedError) {
@@ -844,12 +844,13 @@ function noteFailure(reason: BindMapStaleReason): void {
 function notifySettled(
 	submission: Submission,
 	publication: BindMapPublication,
+	ipListEpoch = ipUncertainEpoch,
 ): void {
 	try {
 		submission.snapshot.deps.onSettled?.(
 			submission.snapshot.entries,
 			publication,
-			{ republished: submission.waiters.length === 0 },
+			{ republished: submission.waiters.length === 0, ipListEpoch },
 		);
 	} catch (error) {
 		logger.error("bind-map: publication observer failed", { error });

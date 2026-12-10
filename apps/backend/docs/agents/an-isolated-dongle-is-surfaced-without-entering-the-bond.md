@@ -1471,6 +1471,8 @@ within the last 2.5 s (`streaming/sender-link-report.ts`). A push with
 writer lifetime. The generation must cover the row's first publication, and
 the socket's sampled ifindex must match the row's netdev when known. A same-key
 replacement gets a new generation even when both files' rows are identical.
+If the replacement reuses the ifindex, the socket must also have been admitted
+under its new map or a later one.
 The map at launch counts, and a no-op rewrite keeps its generation. Clean
 refusals preserve stamps, while repair after an uncertain overwrite renews
 them. The generation counter belongs to the backend process, which supervises

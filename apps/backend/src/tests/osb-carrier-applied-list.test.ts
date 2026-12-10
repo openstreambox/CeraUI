@@ -2,7 +2,10 @@ import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { senderStatsSchema } from "@ceraui/srtla-send/control";
 import { logger } from "../helpers/logger.ts";
 import { InterfaceReplacedError } from "../modules/network/interface-effect.ts";
-import { netdevPresence } from "../modules/network/netdev-lifetime.ts";
+import {
+	netdevPresence,
+	retireNetdev,
+} from "../modules/network/netdev-lifetime.ts";
 import { getNetworkInterfaces } from "../modules/network/network-interfaces.ts";
 import type { BondEntry } from "../modules/streaming/bind-map.ts";
 import {
@@ -95,7 +98,12 @@ const publish = (entries: readonly BondEntry[], deps = writer) =>
 		isStreaming: async () => false,
 	});
 
-function push(list?: List | null, ifindex = spareIndex, connected = true) {
+function push(
+	list?: List | null,
+	ifindex = spareIndex,
+	connected = true,
+	birthMap = list?.generation,
+) {
 	noteSenderLinkReport(
 		senderStatsSchema.parse({
 			mode: "classic",
@@ -121,6 +129,7 @@ function push(list?: List | null, ifindex = spareIndex, connected = true) {
 						dev: "1",
 						inode: "1",
 						ifindex: String(ifindex),
+						birth_map: birthMap?.toString(),
 					},
 				},
 			],
@@ -320,5 +329,83 @@ test("a caller repair after a late overwrite restarts the stamps", async () => {
 	push(beforeOverwrite);
 	expect(await carrierDecision()).toEqual(rows.map((row) => row.iface));
 	push(readList());
+	expect(await carrierDecision()).toEqual([spare.iface]);
+});
+
+test("the repair after an overlapping write renews row stamps", async () => {
+	await publish(rows);
+	const releaseOld = Promise.withResolvers<void>();
+	const retried = Promise.withResolvers<void>();
+	let delayFirstRename = true;
+	const slow = {
+		...writer,
+		deadlineMs: 20,
+		renameFile: async (from: string, to: string) => {
+			if (to === ips && delayFirstRename) {
+				delayFirstRename = false;
+				await releaseOld.promise;
+			}
+			await writer.renameFile(from, to);
+			if (to === map) retried.resolve();
+		},
+	};
+	expect(await publish([radio], slow)).toMatchObject({ reason: "timed_out" });
+	await retried.promise;
+	now = 2_000;
+	expect(await publish(rows)).toMatchObject({ ok: true });
+
+	const staged = Promise.withResolvers<void>();
+	const releaseCurrent = Promise.withResolvers<void>();
+	const held = {
+		...writer,
+		renameFile: async (from: string, to: string) => {
+			if (to === map) {
+				staged.resolve();
+				await releaseCurrent.promise;
+			}
+			await writer.renameFile(from, to);
+		},
+	};
+	now = 2_500;
+	const overlapping = publish(rows, held);
+	await staged.promise;
+	const repaired = Promise.withResolvers<Awaited<ReturnType<typeof publish>>>();
+	const warns = spyOn(logger, "warn").mockImplementation((message) => {
+		if (message === "bind-map: an abandoned IP-list rename settled late") {
+			repaired.resolve(
+				publish(rows, {
+					...writer,
+					prepareEntries: async (entries) => {
+						now = 3_000;
+						return entries;
+					},
+				}),
+			);
+			releaseCurrent.resolve();
+		}
+		return logger;
+	});
+
+	try {
+		releaseOld.resolve();
+		expect(await overlapping).toMatchObject({ ok: true });
+		expect(await repaired.promise).toMatchObject({ ok: true, changed: true });
+	} finally {
+		warns.mockRestore();
+	}
+	expect(isBindMapWriterSettled()).toBe(true);
+	expect(bondRowHeldSince(spare)).toBe(3_000);
+});
+
+test("a replacement that reuses the ifindex needs a socket admitted under its new map", async () => {
+	await publish(rows);
+	const first = readList();
+	retireNetdev(spare.iface, false, true);
+	now = 5_000;
+	expect(await publish(rows)).toMatchObject({ ok: true, changed: true });
+	const replacement = readList();
+	push(replacement, spareIndex, true, first.generation);
+	expect(await carrierDecision()).toEqual(rows.map((row) => row.iface));
+	push(replacement);
 	expect(await carrierDecision()).toEqual([spare.iface]);
 });

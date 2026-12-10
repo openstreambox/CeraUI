@@ -57,7 +57,6 @@ import { type BondEntry, sameMapping } from "./bind-map.ts";
 import {
 	type BindMapPublication,
 	type BindMapWriterDeps,
-	bindMapIpListEpoch,
 	defaultBindMapWriterDeps,
 	defaultSidecarPath,
 	invalidateBindMapReuse,
@@ -485,7 +484,7 @@ export async function publishSrtlaBond(
 							: undefined;
 						noteBondRowsWritten(published, {
 							restart: origin.republished,
-							ipListEpoch: bindMapIpListEpoch(),
+							ipListEpoch: origin.ipListEpoch,
 							netdev: captured.netdev,
 							...(publication.ok && digest !== undefined
 								? {
