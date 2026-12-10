@@ -34,7 +34,7 @@ export const updateSettingsSchema = z
 		systemAuto: z.boolean().default(true),
 		schedule: updateScheduleSchema.default({ mode: 'any-idle', start: '03:00', end: '05:00' }),
 		channel: z.enum(['stable', 'beta']).default('beta'),
-		allowPackagesOverCellular: z.boolean().default(true),
+		allowPackagesOverCellular: z.boolean().default(false),
 		allowSystemOverCellular: z.boolean().default(false),
 	})
 	.strict();

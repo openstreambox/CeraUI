@@ -214,6 +214,9 @@ describe("update settings persistence", () => {
 	});
 
 	test("returns migrated settings and warns once across three read-only loads, then retries successfully", async () => {
+		const migrated = updateSettingsSchema.parse({
+			allowPackagesOverCellular: true,
+		});
 		writeFileSync(
 			file,
 			JSON.stringify(
@@ -224,9 +227,7 @@ describe("update settings persistence", () => {
 		chmodSync(dir, 0o500);
 		try {
 			for (let tick = 0; tick < 3; tick++) {
-				expect(await loadUpdateSettings(file)).toEqual(
-					updateSettingsSchema.parse({}),
-				);
+				expect(await loadUpdateSettings(file)).toEqual(migrated);
 			}
 			expect(
 				warn.mock.calls.filter(([message]) => String(message).includes(file)),
@@ -236,10 +237,8 @@ describe("update settings persistence", () => {
 			chmodSync(dir, 0o700);
 			warn.mockRestore();
 		}
-		expect(await loadUpdateSettings(file)).toEqual(
-			updateSettingsSchema.parse({}),
-		);
-		expectRollbackCompatible({});
+		expect(await loadUpdateSettings(file)).toEqual(migrated);
+		expectRollbackCompatible(migrated);
 		expect(JSON.parse(readFileSync(sidecar, "utf8"))).toEqual({
 			schema: 1,
 			channel: "beta",
@@ -248,6 +247,9 @@ describe("update settings persistence", () => {
 	});
 
 	test("a failed sidecar write leaves stable legacy settings and retries the migration", async () => {
+		const migrated = updateSettingsSchema.parse({
+			allowPackagesOverCellular: true,
+		});
 		writeFileSync(
 			file,
 			JSON.stringify(
@@ -258,14 +260,10 @@ describe("update settings persistence", () => {
 			),
 		);
 		setUpdateImageChannelFilePathForTest(join(dir, "missing", "image.json"));
-		expect(await loadUpdateSettings(file)).toEqual(
-			updateSettingsSchema.parse({}),
-		);
-		expectRollbackCompatible({});
+		expect(await loadUpdateSettings(file)).toEqual(migrated);
+		expectRollbackCompatible(migrated);
 		setUpdateImageChannelFilePathForTest(null);
-		expect(await loadUpdateSettings(file)).toEqual(
-			updateSettingsSchema.parse({}),
-		);
+		expect(await loadUpdateSettings(file)).toEqual(migrated);
 		expect(JSON.parse(readFileSync(sidecar, "utf8"))).toEqual({
 			schema: 1,
 			channel: "beta",

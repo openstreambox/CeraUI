@@ -520,7 +520,7 @@ salvage. An explicit settings save repairs both files.
 | `systemAuto` | `true` | the scheduled OS pipeline |
 | `schedule` | `{mode: "any-idle", start: "03:00", end: "05:00"}` | any idle moment, or a local HH:mm window |
 | `channel` | `beta` | system-image channel only: `stable` or `beta`; packages always use stable APT, and the bench `drill` channel is not selectable |
-| `allowPackagesOverCellular` | `true` | package check and install on a metered-only uplink |
+| `allowPackagesOverCellular` | `false` | opt in to metered links for pinned APT probes, checks and installs |
 | `allowSystemOverCellular` | `false` | OS bundle and kernel download on a metered-only uplink without asking; off = one-time approval per candidate |
 
 The `system.getUpdateSettings`, `system.setUpdateSettings` and
