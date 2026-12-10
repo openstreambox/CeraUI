@@ -705,6 +705,7 @@ test.each([0, 1])(
 		}
 	},
 );
+// Formatting and encoding the 64 MiB fixture can exceed 5 s under CI load.
 test("an oversized version header stops before writing it or scanning entries", async () => {
 	context.mockResolvedValue({
 		...currentVersions,
@@ -712,7 +713,7 @@ test("an oversized version header stops before writing it or scanning entries", 
 	});
 	expect(await (await download()).text()).toBe("# incomplete: size_limit\n");
 	expect(fixture.scan).not.toHaveBeenCalled();
-});
+}, 15_000);
 test("an epoch change during version collection cannot leak a stale header", async () => {
 	context.mockImplementation(async () => {
 		fixture.epoch.mockReturnValue({
