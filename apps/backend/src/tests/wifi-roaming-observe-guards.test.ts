@@ -381,6 +381,9 @@ describe("the roaming observer acts on nothing", () => {
 				"../../../helpers/time.ts": ["getms"],
 				"../../bluetooth/bluetooth-constants.ts": ["resolveSystemBusAddress"],
 				"../../streaming/bind-map-writer.ts": ["isBindMapWriterSettled"],
+				"../../system/stream-reconciliation-latch.ts": [
+					"isStreamReconcileHoldReleased",
+				],
 				"../../wifi/wifi-adapter-admission.ts": ["wifiRadioPublicationPending"],
 				"../../wifi/wifi-adapter-mode-intent.ts": [
 					"getPersistedWifiAdapterModes",

@@ -8,6 +8,7 @@ import { logger } from "../../../helpers/logger.ts";
 import { createTurnOffWifiRoamingProcedure } from "../../../rpc/procedures/wifi-roaming.procedure.ts";
 import { NmV1Model, settingBssid } from "../../../tests/helpers/nm-v1-model.ts";
 import { FakeMarks, ID, O, X, Y } from "../../../tests/helpers/steer-rig.ts";
+import { setStreamReconcileHoldReleasedForTest } from "../../system/stream-reconciliation-latch.ts";
 import {
 	noteWifiMutation,
 	resetWifiMutationTokensForTests,
@@ -65,6 +66,7 @@ function box(over: Partial<SteerIo> = {}) {
 		busListeners: 0,
 		calls: 0,
 		publishing: false,
+		settled: true,
 		connects: 0,
 		polls: 0,
 		reports: [] as SenderStats[],
@@ -166,6 +168,7 @@ function box(over: Partial<SteerIo> = {}) {
 		},
 		hotspotModes: () => b.hotspots,
 		publishing: () => b.publishing,
+		settled: () => b.settled,
 		now: () => nm.now,
 		monotonicMs: () => nm.now,
 		timers: {
@@ -266,6 +269,20 @@ describe("the level steer, put together", () => {
 		for (let i = 0; i < 50; i++) await b.step(100);
 		expect(b.calls).toBe(calls);
 		expect(b.jobs).toEqual([]);
+	});
+
+	test("before boot has asked the engine, an idle stream moves nothing; then it does", async () => {
+		const b = make();
+		b.settled = false;
+		const { rounds } = steering(b);
+		await rounds(8_000);
+		expect(sent(b)).toEqual([]);
+		expect(locks(b)).toEqual([null, null]);
+		expect(b.calls).toBe(0);
+		b.settled = true;
+		await rounds(8_000);
+		expect(sent(b)).toEqual(["split lock", "split move"]);
+		expect(locks(b)).toEqual([O, X]);
 	});
 
 	test("the stop returns in its time, and names what stayed", async () => {
@@ -807,6 +824,22 @@ describe("what an earlier backend left", () => {
 		expect(b.jobs).toEqual([]);
 	});
 
+	test("before boot has asked the engine, nothing is taken off; then it is", async () => {
+		const b = await left();
+		b.settled = false;
+		createLeftoverSweep(
+			{ ...b.io, actuator: { ...b.io.actuator, instance: "c0ffee02" } },
+			(l) => b.lines.push(l),
+		);
+		for (let i = 0; i < 80; i++) await b.step(100);
+		expect(sent(b)).toEqual([]);
+		expect(locks(b)).toEqual([O, X]);
+		b.settled = true;
+		for (let i = 0; i < 80; i++) await b.step(100);
+		expect(sent(b)).toEqual(["start-sweep clear", "start-sweep clear"]);
+		expect(locks(b)).toEqual([null, null]);
+	});
+
 	test("a clean stop leaves nothing to sweep at the next start", async () => {
 		const b = make();
 		const { s, rounds } = steering(b);
@@ -1041,5 +1074,16 @@ describe("the box's own parts", () => {
 		expect(io.wifiWork().quiet).toBe(false);
 		// No stream session: the list is not the sender's.
 		expect(io.lists(undefined)).toEqual({ adoptedMs: null, pending: true });
+	});
+
+	test("settled follows the boot's stream reconcile hold", () => {
+		const io = defaultSteerIo();
+		try {
+			setStreamReconcileHoldReleasedForTest(false);
+			expect(io.settled()).toBe(false);
+		} finally {
+			setStreamReconcileHoldReleasedForTest(true);
+		}
+		expect(io.settled()).toBe(true);
 	});
 });
