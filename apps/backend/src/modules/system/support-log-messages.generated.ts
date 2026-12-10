@@ -2280,6 +2280,7 @@ export const SUPPORT_ERROR_TEMPLATES: readonly (readonly string[])[] = [
 	["sha256 mismatch for ", ": expected ", ", got ", ""],
 	["short archive write"],
 	["signature download failed: HTTP ", ""],
+	["signature_invalid"],
 	["signer_ambiguous"],
 	["software-update transient service vanished after launch"],
 	["srt-live-transmit exited during startup"],
