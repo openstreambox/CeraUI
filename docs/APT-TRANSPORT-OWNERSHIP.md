@@ -80,6 +80,9 @@ attempt repeats prefetch with current transport admission. Recovery recognizes
 the cache-only command and still adopts existing two-stage units. Images using
 unbound transport still launch the two-stage unit.
 
+Some older shutdown drains retain the transient unit after cleanup. Those
+images can start another install once systemd releases the unit name.
+
 Progress during the buffered attached prefetch still updates only at fetch exit.
 A slow transfer can appear stalled until then. Probe data cost and apt-method
 descendant retirement still need board measurements; these fixes do not qualify
