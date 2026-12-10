@@ -1474,8 +1474,8 @@ replacement gets a new generation even when both files' rows are identical.
 If the replacement reuses the ifindex, the socket must also have been admitted
 under its new map or a later one.
 The map at launch counts, and a no-op rewrite keeps its generation. Clean
-refusals preserve stamps, while repair after an uncertain overwrite renews
-them. The generation counter belongs to the backend process, which supervises
+refusals preserve stamps, while repair after an uncertain overwrite of either
+file renews them. The generation counter belongs to the backend process, which supervises
 the sender for its stream lifetime. A push from an older sender that omits
 the field still requires a row age of 2.5 s and receipt at least 1 s after the
 row was listed. An explicit null leaves a sender with no applied-map evidence.

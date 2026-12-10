@@ -484,7 +484,7 @@ export async function publishSrtlaBond(
 							: undefined;
 						noteBondRowsWritten(published, {
 							restart: origin.republished,
-							ipListEpoch: origin.ipListEpoch,
+							uncertaintyEpoch: origin.uncertaintyEpoch,
 							netdev: captured.netdev,
 							...(publication.ok && digest !== undefined
 								? {

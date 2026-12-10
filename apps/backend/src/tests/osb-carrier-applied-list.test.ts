@@ -332,70 +332,88 @@ test("a caller repair after a late overwrite restarts the stamps", async () => {
 	expect(await carrierDecision()).toEqual([spare.iface]);
 });
 
-test("the repair after an overlapping write renews row stamps", async () => {
-	await publish(rows);
-	const releaseOld = Promise.withResolvers<void>();
-	const retried = Promise.withResolvers<void>();
-	let delayFirstRename = true;
-	const slow = {
-		...writer,
-		deadlineMs: 20,
-		renameFile: async (from: string, to: string) => {
-			if (to === ips && delayFirstRename) {
-				delayFirstRename = false;
-				await releaseOld.promise;
-			}
-			await writer.renameFile(from, to);
-			if (to === map) retried.resolve();
-		},
-	};
-	expect(await publish([radio], slow)).toMatchObject({ reason: "timed_out" });
-	await retried.promise;
-	now = 2_000;
-	expect(await publish(rows)).toMatchObject({ ok: true });
+test.each(["IP list", "sidecar"])(
+	"the repair after an overlapping %s overwrite renews row stamps",
+	async (file) => {
+		await publish(rows);
+		const releaseOld = Promise.withResolvers<void>();
+		const retried = Promise.withResolvers<void>();
+		let delayFirstRename = true;
+		const lateTarget = file === "IP list" ? ips : map;
+		const obsolete =
+			lateTarget === ips ? [radio] : [radio, { ...spare, linkId: "obsolete" }];
+		const slow = {
+			...writer,
+			deadlineMs: 20,
+			renameFile: async (from: string, to: string) => {
+				if (to === lateTarget && delayFirstRename) {
+					delayFirstRename = false;
+					await releaseOld.promise;
+				}
+				await writer.renameFile(from, to);
+				if (to === map) retried.resolve();
+			},
+		};
+		expect(await publish(obsolete, slow)).toMatchObject({
+			reason: "timed_out",
+		});
+		await retried.promise;
+		now = 2_000;
+		expect(await publish(rows)).toMatchObject({ ok: true });
+		const beforeOverwrite = readList();
+		push(beforeOverwrite);
 
-	const staged = Promise.withResolvers<void>();
-	const releaseCurrent = Promise.withResolvers<void>();
-	const held = {
-		...writer,
-		renameFile: async (from: string, to: string) => {
-			if (to === map) {
-				staged.resolve();
-				await releaseCurrent.promise;
+		const staged = Promise.withResolvers<void>();
+		const releaseCurrent = Promise.withResolvers<void>();
+		const held = {
+			...writer,
+			renameFile: async (from: string, to: string) => {
+				if (to === map) {
+					staged.resolve();
+					await releaseCurrent.promise;
+				}
+				await writer.renameFile(from, to);
+			},
+		};
+		now = 2_500;
+		const overlapping = publish(rows, held);
+		await staged.promise;
+		const repaired =
+			Promise.withResolvers<Awaited<ReturnType<typeof publish>>>();
+		const warns = spyOn(logger, "warn").mockImplementation((message) => {
+			const lateWarning =
+				lateTarget === ips
+					? "bind-map: an abandoned IP-list rename settled late"
+					: "bind-map: an abandoned publication landed late";
+			if (message === lateWarning) {
+				repaired.resolve(
+					publish(rows, {
+						...writer,
+						prepareEntries: async (entries) => {
+							now = 3_000;
+							return entries;
+						},
+					}),
+				);
+				releaseCurrent.resolve();
 			}
-			await writer.renameFile(from, to);
-		},
-	};
-	now = 2_500;
-	const overlapping = publish(rows, held);
-	await staged.promise;
-	const repaired = Promise.withResolvers<Awaited<ReturnType<typeof publish>>>();
-	const warns = spyOn(logger, "warn").mockImplementation((message) => {
-		if (message === "bind-map: an abandoned IP-list rename settled late") {
-			repaired.resolve(
-				publish(rows, {
-					...writer,
-					prepareEntries: async (entries) => {
-						now = 3_000;
-						return entries;
-					},
-				}),
-			);
-			releaseCurrent.resolve();
+			return logger;
+		});
+
+		try {
+			releaseOld.resolve();
+			expect(await overlapping).toMatchObject({ ok: true });
+			expect(await repaired.promise).toMatchObject({ ok: true, changed: true });
+		} finally {
+			warns.mockRestore();
 		}
-		return logger;
-	});
-
-	try {
-		releaseOld.resolve();
-		expect(await overlapping).toMatchObject({ ok: true });
-		expect(await repaired.promise).toMatchObject({ ok: true, changed: true });
-	} finally {
-		warns.mockRestore();
-	}
-	expect(isBindMapWriterSettled()).toBe(true);
-	expect(bondRowHeldSince(spare)).toBe(3_000);
-});
+		expect(isBindMapWriterSettled()).toBe(true);
+		expect(bondRowHeldSince(spare)).toBe(3_000);
+		expect(await carrierDecision()).toEqual(rows.map((row) => row.iface));
+		push(readList());
+		expect(await carrierDecision()).toEqual([spare.iface]);
+	},
+);
 
 test("a replacement that reuses the ifindex needs a socket admitted under its new map", async () => {
 	await publish(rows);

@@ -43,7 +43,7 @@ const stamps = new Map<string, BondRowStamp>();
 // the sender falls this far behind, wait for a map that can still be checked.
 const MAX_KNOWN_LISTS = 64;
 const knownLists = new Map<number, string>();
-let lastIpListEpoch: number | undefined;
+let lastUncertaintyEpoch: number | undefined;
 // A publication whose IP list did not reach disk (failed, timed out, possibly
 // still landing late): until the next one that does, what the sender reads is
 // in doubt.
@@ -71,7 +71,7 @@ export function noteBondRowsWritten(
 	entries: readonly BondEntry[],
 	options: {
 		readonly restart?: boolean;
-		readonly ipListEpoch?: number;
+		readonly uncertaintyEpoch?: number;
 		readonly publication?: AppliedBindMap;
 		readonly netdev?:
 			| ((entry: BondEntry) => BondRowNetdev | undefined)
@@ -79,10 +79,11 @@ export function noteBondRowsWritten(
 	} = {},
 ): void {
 	const at = clock();
-	const { ipListEpoch, publication, netdev } = options;
-	const repaired = ipListEpoch !== undefined && lastIpListEpoch !== ipListEpoch;
+	const { uncertaintyEpoch, publication, netdev } = options;
+	const repaired =
+		uncertaintyEpoch !== undefined && lastUncertaintyEpoch !== uncertaintyEpoch;
 	const restart = options.restart || inDoubt || repaired;
-	if (ipListEpoch !== undefined) lastIpListEpoch = ipListEpoch;
+	if (uncertaintyEpoch !== undefined) lastUncertaintyEpoch = uncertaintyEpoch;
 	inDoubt = false;
 	if (publication !== undefined) {
 		knownLists.set(publication.generation, publication.ips_file_sha256);
@@ -157,7 +158,7 @@ export function bondRowHeldSince(
 export function resetBondRowAgesForTest(): void {
 	stamps.clear();
 	knownLists.clear();
-	lastIpListEpoch = undefined;
+	lastUncertaintyEpoch = undefined;
 	inDoubt = false;
 	clock = () => performance.now();
 }

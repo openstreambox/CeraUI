@@ -94,9 +94,9 @@ export interface BindMapPublicationOrigin {
 	 * waiting on it: after a timeout or after a late effect of an abandoned write.
 	 * Nobody else will request the reload such a publication may owe. */
 	readonly republished: boolean;
-	/** IP-list uncertainty at dispatch. A publication cannot repair an
-	 * overwrite that was discovered after it started. */
-	readonly ipListEpoch: number;
+	/** Uncertainty about either file at dispatch. A publication cannot repair
+	 * an overwrite that was discovered after it started. */
+	readonly uncertaintyEpoch: number;
 }
 
 export interface BindMapWriterDeps {
@@ -737,13 +737,13 @@ function start(submission: Submission): void {
 				deadlineMs: deadlineOf(deps),
 			});
 			const publication = timedOut(attempt.ipsRename === "landed");
-			notifySettled(submission, publication, attempt.ipUncertainEpoch);
+			notifySettled(submission, publication, attempt.uncertainEpoch);
 			finish(submission, { publication });
 			noteFailure("timed_out");
 			void outcome.then(() => abandonedSettled(attempt));
 		} else if ("publication" in result) {
 			const publication = settleWrittenList(attempt, result.publication);
-			notifySettled(submission, publication, attempt.ipUncertainEpoch);
+			notifySettled(submission, publication, attempt.uncertainEpoch);
 			finish(submission, { publication });
 			noteResult(submission.snapshot, publication, attempt);
 		} else if (result.error instanceof InterfaceReplacedError) {
@@ -844,13 +844,13 @@ function noteFailure(reason: BindMapStaleReason): void {
 function notifySettled(
 	submission: Submission,
 	publication: BindMapPublication,
-	ipListEpoch = ipUncertainEpoch,
+	uncertaintyEpoch = uncertainEpoch,
 ): void {
 	try {
 		submission.snapshot.deps.onSettled?.(
 			submission.snapshot.entries,
 			publication,
-			{ republished: submission.waiters.length === 0, ipListEpoch },
+			{ republished: submission.waiters.length === 0, uncertaintyEpoch },
 		);
 	} catch (error) {
 		logger.error("bind-map: publication observer failed", { error });
