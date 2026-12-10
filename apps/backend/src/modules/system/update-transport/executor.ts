@@ -565,7 +565,9 @@ async function probeUpdateTransport(
 	const readConsent =
 		deps.readPackageCellularConsent ?? readPackageCellularConsent;
 	const eligibleCandidates =
-		profile.profile === "apt" && (await readConsent()) !== true
+		profile.profile === "apt" &&
+		candidates.some(({ metered }) => metered !== false) &&
+		(await readConsent()) !== true
 			? candidates.filter(({ metered }) => metered === false)
 			: candidates;
 	// Every probe that was started is waited for, also when one is refused.

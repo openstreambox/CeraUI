@@ -866,6 +866,10 @@ describe("manual and periodic checks", () => {
 	])(
 		"a %s check withdraws only after a conclusive refresh",
 		async (_label, start) => {
+			await writeFile(
+				join(dir, "settings.json"),
+				'{"allowPackagesOverCellular":true}',
+			);
 			await check({ upgradable: [cerastream("2")] });
 			const refreshed =
 				Promise.withResolvers<
