@@ -6,7 +6,10 @@ import { admitAndPrepareStreamStart } from "../system/update-orchestrator/runtim
 import { notificationBroadcast } from "../ui/notifications.ts";
 import { notifyWifiAdapterModeEdge } from "../wifi/wifi-adapter-mode-events.ts";
 import { closeAdapterLeases } from "./adapter-leases.ts";
-import { noteStreamStopped } from "./armed-stream-marker.ts";
+import {
+	noteStreamStopped,
+	readArmedStreamMarker,
+} from "./armed-stream-marker.ts";
 import { asrcProbeRemainingMs } from "./audio.ts";
 import {
 	broadcastConfigChangePhase,
@@ -51,7 +54,10 @@ import {
 	updateStreamLifecycleState,
 } from "./stream-lifecycle-status.ts";
 import { publishStreamSessionUnconfirmed } from "./stream-liveness.ts";
-import type { StreamSessionOrchestratorDeps } from "./stream-session-orchestrator.ts";
+import {
+	type StreamSessionOrchestratorDeps,
+	streamLiveness,
+} from "./stream-session-orchestrator.ts";
 import {
 	getStartSuppressionContext,
 	reportStartRetry,
@@ -235,6 +241,33 @@ export const streamSessionProductionDeps: StreamSessionOrchestratorDeps = {
 		const written = otaStreamMarkerWrittenAt();
 		if (written === undefined) return false;
 		return engineStartedAfterMarker(await engineMainStartedAt(), written);
+	},
+	onReconciledIdle: () => {
+		const pending = readArmedStreamMarker();
+		if (pending?.deferredUntilIdle !== true || pending.attempt !== undefined)
+			return;
+		void import("./stream-restoration.ts")
+			.then(async ({ runStreamRestoration, settleStreamRestoration }) => {
+				// An engine-loss run may still be unwinding. Wait for it before
+				// checking whether this witness still has an attempt to resume.
+				await settleStreamRestoration();
+				const armed = readArmedStreamMarker();
+				if (
+					armed?.armedAt !== pending.armedAt ||
+					armed.deferredUntilIdle !== true ||
+					armed.attempt !== undefined
+				)
+					return;
+				// Re-use the confirmed observation. A silent engine cannot supply
+				// the same witness again after reconciliation cleared the sentinel.
+				await runStreamRestoration({
+					expectedArmedAt: pending.armedAt,
+					runtimeState: async () => streamLiveness(),
+				});
+			})
+			.catch((error) =>
+				logger.warn("deferred stream restoration failed", { error }),
+			);
 	},
 	engineStopped: () => engineUnitStopped(),
 	onStreamStopped: (cause) => {

@@ -40,6 +40,39 @@ async function settleMicrotasks(): Promise<void> {
 }
 
 describe("stream session orchestrator", () => {
+	test("passive authority release notifies when an unconfirmed session becomes idle", async () => {
+		const released = Promise.withResolvers<void>();
+		let resumption = 0;
+		const orchestrator = createStreamSessionOrchestrator({
+			initialLiveness: "unknown",
+			createAttemptId: attemptIds(),
+			setStreamingStatus: () => {},
+			streamAuthority: () => true,
+			stopRuntime: async (_generation, _confirm, request) => {
+				expect(request?.observeOnly).toBe(true);
+				await released.promise;
+			},
+			queryRuntime: async () => "unknown",
+			onReconciledIdle: () => {
+				resumption++;
+			},
+		});
+		orchestrator.noteEngineStatus({
+			type: "status",
+			seq: 1,
+			state: "idle",
+			streaming: false,
+			vacant: true,
+		});
+		expect(orchestrator.streamLiveness()).toBe("unknown");
+		expect(resumption).toBe(0);
+
+		released.resolve();
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		expect(orchestrator.streamLiveness()).toBe("idle");
+		expect(resumption).toBe(1);
+	});
+
 	test("characterizes merged one-shot behavior for a retriable connect failure", async () => {
 		// Given merged Todo 27 behavior and a connect-phase engine outage.
 		let launches = 0;

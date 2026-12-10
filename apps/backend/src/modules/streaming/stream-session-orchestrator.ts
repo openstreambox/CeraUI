@@ -377,6 +377,8 @@ export type StreamSessionOrchestratorDeps = {
 	 * none of this process's encoder-session processes left.
 	 */
 	readonly silenceSettlesUnconfirmed?: () => Promise<boolean>;
+	/** A previously unconfirmed session has reconciled to authoritative idle. */
+	readonly onReconciledIdle?: () => void;
 	/**
 	 * True only when the engine provably has no process (its unit is stopped,
 	 * failed or waiting to restart, with no main process). Asked only while an
@@ -1271,6 +1273,19 @@ export function createStreamSessionOrchestrator(
 			);
 	};
 
+	const sessionUnconfirmed = () =>
+		ownership.state === "reconciling" || ownership.state === "stop_failed";
+
+	const commitObservedIdle = (
+		owner: SessionOwner,
+		unconfirmed = sessionUnconfirmed(),
+	): boolean => {
+		if (!ownership.commit(owner, "idle", "idle")) return false;
+		if (unconfirmed && ownership.streamLiveness() === "idle")
+			deps.onReconciledIdle?.();
+		return true;
+	};
+
 	/**
 	 * The engine ended the session itself while our own session children still
 	 * run. Retire them through the single cleanup owner (their handles, never a
@@ -1304,7 +1319,7 @@ export function createStreamSessionOrchestrator(
 		if (
 			!ownership.launchPending &&
 			ownership.owns(owner) &&
-			ownership.commit(owner, "idle", "idle")
+			commitObservedIdle(owner)
 		)
 			active = undefined;
 		return ownership.state;
@@ -1350,9 +1365,10 @@ export function createStreamSessionOrchestrator(
 						void retireOwnedSession(owner);
 				} else {
 					const ended = active?.generation;
+					const unconfirmed = sessionUnconfirmed();
 					if (
 						transition("reconciling") &&
-						ownership.commit(owner, "idle", "idle")
+						commitObservedIdle(owner, unconfirmed)
 					) {
 						active = undefined;
 						retireEndedAttempt(ended);
@@ -1695,8 +1711,7 @@ export function createStreamSessionOrchestrator(
 			return ownership.state;
 		// Read before this reconcile commits `reconciling` itself: from a
 		// confirmed `idle` or `streaming`, silence keeps proving nothing.
-		const unconfirmed =
-			ownership.state === "reconciling" || ownership.state === "stop_failed";
+		const unconfirmed = sessionUnconfirmed();
 		const owner = ownership.invalidate();
 		if (!ownership.commit(owner, "reconciling", "unknown"))
 			return ownership.state;
@@ -1809,11 +1824,9 @@ export function createStreamSessionOrchestrator(
 		if (runtimeState === "idle" && deps.ownedSessionRemains?.() === true)
 			return await retireOwnedSession(owner);
 		const ended = active?.generation;
-		if (
-			runtimeState !== "unknown" &&
-			ownership.commit(owner, runtimeState, runtimeState) &&
-			runtimeState === "idle"
-		) {
+		if (runtimeState === "streaming")
+			ownership.commit(owner, "streaming", "streaming");
+		if (runtimeState === "idle" && commitObservedIdle(owner, unconfirmed)) {
 			active = undefined;
 			retireEndedAttempt(ended);
 		}
@@ -1863,7 +1876,7 @@ export function createStreamSessionOrchestrator(
 		})
 			.then(
 				(): StopResult => {
-					if (ownership.commit(owner, "idle", "idle")) active = undefined;
+					if (commitObservedIdle(owner)) active = undefined;
 					return { result: "stopped" };
 				},
 				(error: unknown): StopResult => {

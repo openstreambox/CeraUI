@@ -62,15 +62,14 @@
  * and short-circuits, so a backend-only restart against a still-streaming engine
  * never launches a second session. Reconciliation retains such a session only
  * with this process's own sender and Start evidence; a predecessor's session
- * stays unconfirmed (`unknown`), so the run waits, gives up after its unknown
- * deadline and leaves recovery to an operator Stop. That is the whole reason the
- * check is not "did we leave a marker behind" — a marker survives a backend
- * restart exactly as it survives an engine death.
+ * stays unconfirmed (`unknown`). When the boot poll expires while that session
+ * is still protected, the marker waits for reconciliation to confirm idle.
+ * The deadline ends polling without spending a Start. An operator Stop can
+ * clear the marker throughout that wait.
  *
- * THE RUN IS SELF-SERIALISING. Three seams trigger it — the engine-loss
- * retirement, backend boot, and the engine-reconnect heal — and they overlap in
- * practice. A second caller JOINS the in-flight run instead of racing it, which
- * is what makes a repeatedly-firing reconnect hook harmless.
+ * THE RUN IS SELF-SERIALISING. Engine-loss retirement, backend boot, the
+ * engine-reconnect boot heal and a later idle settlement can overlap. A second
+ * caller JOINS the in-flight run instead of racing it.
  */
 
 import type { LifecycleState, StartFailureClass } from "@ceraui/rpc/schemas";
@@ -107,6 +106,7 @@ import {
 	writeArmedStreamMarker,
 } from "./armed-stream-marker.ts";
 import { captureOperatorStopIntent } from "./operator-stop-intent.ts";
+import { otaStreamMarkerWrittenAt } from "./ota-streaming-marker.ts";
 import { awaitRecoveryBarrier } from "./recovery-barrier.ts";
 import type { RestorationFailure } from "./stream-reconnect.ts";
 import {
@@ -120,6 +120,7 @@ import {
 import {
 	getStreamSessionSnapshot,
 	reconcileStreamSession,
+	streamLiveness,
 } from "./stream-session-orchestrator.ts";
 import type { EngineRuntimeState } from "./streaming-backend.ts";
 
@@ -295,6 +296,8 @@ export interface RestorationLogger {
 
 export interface StreamRestorationDeps {
 	readonly marker: ArmedStreamMarkerDeps;
+	/** A late idle witness resumes only the marker it found at settlement. */
+	readonly expectedArmedAt?: number;
 	readonly runtimeState: () => Promise<EngineRuntimeState>;
 	readonly lifecycleState: () => LifecycleState;
 	readonly launch: (
@@ -748,18 +751,33 @@ async function runOnce(
 		// the marker stays as the window left it.
 		if (deps.reconnectWindowOpen())
 			return { result: "blocked", reason: "reconnect_window" };
-		const runtimeState = await deps.runtimeState();
+		const protectedAtProbe =
+			trigger === "service_restart" && otaStreamMarkerWrittenAt() !== undefined;
+		const observed = await deps.runtimeState();
+		// A probe can yield to another reconciliation. If it released the
+		// stream's protection, prefer that committed idle to the stale sample.
+		const runtimeState =
+			observed === "unknown" && protectedAtProbe && streamLiveness() === "idle"
+				? "idle"
+				: observed;
 		// A window may have opened during that read: it owns the retries, and
 		// a give-up here would spend the marker beside it.
 		if (deps.reconnectWindowOpen())
 			return { result: "blocked", reason: "reconnect_window" };
 		const marker = readArmedStreamMarker(deps.marker);
+		if (
+			deps.expectedArmedAt !== undefined &&
+			(marker?.armedAt !== deps.expectedArmedAt ||
+				marker.deferredUntilIdle !== true)
+		)
+			return { result: "blocked", reason: "marker_changed" };
 		if (marker !== undefined && !current())
 			return { result: "blocked", reason: "start_cancelled" };
+		const lifecycleState = deps.lifecycleState();
 		const decision = decideStreamRestoration({
 			marker,
 			runtimeState,
-			lifecycleState: deps.lifecycleState(),
+			lifecycleState,
 			currentBootId: deps.marker.readBootId(),
 			elapsedMs: deps.now() - startedAt,
 			unknownDeadlineMs: deps.unknownDeadlineMs,
@@ -787,6 +805,12 @@ async function runOnce(
 			return { result: "blocked", reason: decision.reason };
 		}
 
+		if (
+			(decision.action === "wait" || decision.action === "give_up") &&
+			marker?.deferredUntilIdle === true
+		)
+			return { result: "blocked", reason: "awaiting_idle" };
+
 		if (decision.action === "wait") {
 			await deps.wait(deps.pollIntervalMs);
 			continue;
@@ -794,6 +818,23 @@ async function runOnce(
 
 		const elapsedMs = deps.now() - startedAt;
 		if (decision.action === "give_up") {
+			if (
+				marker !== undefined &&
+				trigger === "service_restart" &&
+				decision.reason === "runtime_state_unknown" &&
+				lifecycleState === "reconciling" &&
+				otaStreamMarkerWrittenAt() !== undefined
+			) {
+				writeArmedStreamMarker(
+					{ ...marker, deferredUntilIdle: true },
+					deps.marker,
+				);
+				deps.logger.info("stream restoration deferred until idle", {
+					module: "streaming",
+					elapsedMs,
+				});
+				return { result: "blocked", reason: "awaiting_idle" };
+			}
 			if (marker !== undefined)
 				recordAttempt(deps, marker, "failed", elapsedMs, decision.reason);
 			deps.logger.warn("stream restoration gave up", {
@@ -811,13 +852,28 @@ async function runOnce(
 		}
 
 		if (marker === undefined) return { result: "blocked", reason: "no_marker" };
+		if (marker.deferredUntilIdle === true) {
+			// Claim the late attempt before launch so a second backend restart
+			// cannot repeat it. A failed write retires the marker and refuses launch.
+			recordAttempt(deps, marker, "started", elapsedMs);
+			const claimed = readArmedStreamMarker(deps.marker);
+			if (
+				claimed?.armedAt !== marker.armedAt ||
+				claimed.attempt?.outcome !== "started"
+			)
+				return { result: "blocked", reason: "marker_changed" };
+		}
 
 		// Fenced to the session's admission: the launch checks this after its
 		// last await, so a window that opened meanwhile (a connection restart's)
 		// stays the only one starting the stream.
 		const launched = await deps.launch(
 			marker.config,
-			() => current() && !deps.reconnectWindowOpen(),
+			() =>
+				current() &&
+				!deps.reconnectWindowOpen() &&
+				(deps.expectedArmedAt === undefined ||
+					readArmedStreamMarker(deps.marker)?.armedAt === deps.expectedArmedAt),
 		);
 		if (!current()) return { result: "blocked", reason: "start_cancelled" };
 		if (!launched.ok && deps.reconnectWindowOpen())

@@ -111,13 +111,12 @@ config snapshot plus the current `boot_id`, and nothing else that matters.
 **A RUNNING ENGINE WINS, UNCONDITIONALLY AND FIRST.** The runtime-state check
 runs ahead of every marker gate and short-circuits: restoration never launches
 beside an engine streaming session. Reconciliation retains (`adopt`) only a
-session this process launched and still owns; a predecessor's session after a
-backend restart stays unconfirmed (`unknown`), so the run waits, gives up after
-its unknown deadline with `runtime_state_unknown`, and leaves recovery to an
-operator Stop. This is what makes a backend-only restart safe — a marker survives a
-backend restart exactly as it survives an engine death, and only the engine can
-say which occurred. Asking about the marker first is how a device ends up with
-two sessions.
+session this process launched and still owns. A predecessor's session after a
+backend restart stays unconfirmed (`unknown`). When the initial poll expires
+with the session's protection still in place, the armed marker defers to the
+next confirmed idle reconciliation. The existing idle witness can settle an
+unconfirmed session after engine replacement, then restoration uses the same
+armed configuration. No Stop is sent to settle the predecessor's session.
 
 **Restoration fires only when ALL of these hold**, and each is independently
 blocking (one test per condition, each proven load-bearing by neutering it):
@@ -156,13 +155,16 @@ the post-update backend.
 `unknown` both while it is down and while a probe is transitional, so the runner
 polls at `RESTORATION_POLL_MS` (1 s) for up to `RESTORATION_UNKNOWN_DEADLINE_MS`
 (10 s). Resolving to `idle` proceeds to eligibility, resolving to `streaming`
-adopts, and expiry writes a terminal `stream_recovery_failed{runtime_state_unknown}`
-that does NOT re-arm on a later restart. A busy LIFECYCLE (a config-change
-transaction settling, a stop finishing) waits the same way rather than racing it.
+adopts, and expiry normally records `runtime_state_unknown`. If the service
+restart still has a protected, unconfirmed session, expiry stops polling and
+leaves the marker pending without publishing a failure. Later engine-loss
+triggers respect the deferral. A busy LIFECYCLE (a config-change transaction
+settling, a stop finishing) waits the same way rather than racing it.
 
-**ONE-SHOT IS THE FEATURE.** Every outcome (recovered, failed, cancelled) writes
-a terminal attempted-state onto the marker, so the answer to "what happens on the
-next backend restart" is always "nothing". The run itself never retries.
+**ONE-SHOT IS THE FEATURE.** Launch outcomes (recovered, failed, cancelled) spend
+the marker. The deferred path claims its attempt on disk before launching, so
+another backend restart during that attempt cannot spend it again. A successful
+Start arms a new marker for the new session. The run itself never retries.
 
 **A FAILED ATTEMPT GOES ON IN THE RECONNECT WINDOW [EXISTS].** When the launch
 did not start the stream and no operator Stop came in between, the run hands it to
@@ -220,12 +222,13 @@ a second deadline — the launch already owns its own bounded retry machinery, a
 racing a competing timer against it would report a healthy-but-slow start as a
 failure.
 
-**THREE TRIGGERS, ONE SELF-SERIALISING RUN**: the engine-loss retirement
+**ONE SELF-SERIALISING RUN**: the engine-loss retirement
 (`cerastream-backend.ts`, after revoking and retiring the local session; the
-post-loss availability loop can observe unresolved lifecycle but does not run
-restoration), backend boot (`main.ts`, immediately AFTER `reconcileStreamSession()`
-so adoption has already happened), and the engine-reconnect BOOT heal. A second
-caller JOINS the in-flight run.
+post-loss availability loop can observe unresolved lifecycle), backend boot
+(`main.ts`, immediately AFTER `reconcileStreamSession()` so adoption has already
+happened), and the engine-reconnect BOOT heal share the same run. Confirmed idle
+reconciliation also resumes the deferred marker once that flight has settled.
+A second caller JOINS the in-flight run.
 
 **It does NOT move todo 22's `last_streamed_source` slot.** Restoration re-runs
 the configuration that was already live, and `noteStreamedSourceCommitted` is

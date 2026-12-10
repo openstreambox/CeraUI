@@ -1021,6 +1021,26 @@ describe("the runner — adopt vs restore vs neither", () => {
 		expect(second.launches).toHaveLength(0);
 	});
 
+	test("a same-boot runner cannot repeat a deferred attempt claimed before a backend restart", async () => {
+		plant({
+			deferredUntilIdle: true,
+			attempt: {
+				outcome: "started",
+				at: 2_000,
+				elapsedMs: 0,
+				withinBound: true,
+			},
+		});
+		const restarted = harness({});
+
+		expect(await runStreamRestoration(restarted.deps)).toEqual({
+			result: "blocked",
+			reason: "already_attempted",
+		});
+		expect(restarted.launches).toHaveLength(0);
+		expect(onDisk()?.attempt?.outcome).toBe("started");
+	});
+
 	test("a FAILED attempt is just as terminal as a successful one", async () => {
 		plant();
 		const first = harness({

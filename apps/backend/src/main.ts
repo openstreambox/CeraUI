@@ -651,8 +651,8 @@ if (!shouldUseMocks()) {
 	void runInflightConfigChangeReconciliation();
 	// The backend-restart half of restoration. `reconcileStreamSession()` above
 	// has already judged an engine session that outlived this process: it stays
-	// unconfirmed without this process's sender, so the run waits and gives up —
-	// a backend-only restart can never produce a second session.
+	// unconfirmed without this process's sender. Restoration may defer to a
+	// later idle witness if the session outlasts its boot poll.
 	void runStreamRestoration();
 } else {
 	noteStreamReconciliationCompleted(); // mock mode has no engine to adopt

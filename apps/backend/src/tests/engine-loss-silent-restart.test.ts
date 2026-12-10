@@ -35,19 +35,28 @@ import {
 } from "@ceralive/cerastream";
 import { ENGINE_STATE_RECONCILE_TIMEOUT } from "../helpers/timing-constants.ts";
 import { getConfigFilePath, setConfigFilePath } from "../modules/config.ts";
-import { defaultArmedStreamMarkerDeps } from "../modules/streaming/armed-stream-marker.ts";
+import {
+	defaultArmedStreamMarkerDeps,
+	readArmedStreamMarker,
+	writeArmedStreamMarker,
+} from "../modules/streaming/armed-stream-marker.ts";
 import { MINIMAL_SAFE_CAPABILITIES } from "../modules/streaming/capabilities.ts";
 import {
 	CerastreamBackend,
 	cerastreamBackend,
 } from "../modules/streaming/cerastream-backend.ts";
 import * as engineUnit from "../modules/streaming/engine-unit-state.ts";
-import { otaStreamingMarkerPath } from "../modules/streaming/ota-streaming-marker.ts";
+import {
+	otaStreamingMarkerPath,
+	setOtaStreamingMarker,
+} from "../modules/streaming/ota-streaming-marker.ts";
 import * as restoration from "../modules/streaming/stream-restoration.ts";
 import {
 	getStreamSessionSnapshot,
+	noteStreamSessionEngineStatus,
 	reconcileLostStreamSession,
 	reconcileStreamSession,
+	retireLostStreamSession,
 	startStreamSession,
 	stopStreamSession,
 	streamLiveness,
@@ -87,6 +96,7 @@ type Field = {
 		answer?: "engine" | "unknown",
 	) => Promise<void>;
 	readonly launches: () => number;
+	readonly endPredecessor: () => void;
 	/** What the reconnect window was handed: the cause of each failure. */
 	readonly handedOver: () => readonly string[];
 	/** That restoration's outcome. */
@@ -105,6 +115,11 @@ async function liveStreamOnEngine(
 		readonly scoped?: boolean;
 		/** Every RPC method the engine was asked, in order. */
 		readonly methods?: string[];
+		/** A backend that just booted, with the old engine session still running. */
+		readonly predecessor?: boolean;
+		readonly restoreStream?: boolean;
+		readonly failStop?: boolean;
+		readonly awaitLateRecovery?: () => Promise<void>;
 	} = {},
 ): Promise<Field> {
 	const dir = await mkdtemp(join(tmpdir(), "elsr"));
@@ -258,7 +273,12 @@ async function liveStreamOnEngine(
 	});
 	const spies = [
 		spyOn(cerastreamBackend, "stop").mockImplementation(
-			backend.stop.bind(backend),
+			hooks.failStop
+				? (_onStopped, onFailed) => {
+						onFailed?.(new Error("stop timeout"));
+						return true;
+					}
+				: backend.stop.bind(backend),
 		),
 		spyOn(cerastreamBackend, "confirmStop").mockImplementation(
 			backend.confirmStop.bind(backend),
@@ -273,6 +293,34 @@ async function liveStreamOnEngine(
 		),
 		spyOn(engineUnit, "engineUnitStopped").mockResolvedValue(false),
 	];
+	let savedMarker: string | undefined = JSON.stringify({
+		bootId: "test",
+		armedAt: 1,
+		config: { pipeline: "hdmi" },
+	});
+	if (hooks.predecessor) {
+		spies.push(
+			spyOn(defaultArmedStreamMarkerDeps, "readMarker").mockImplementation(
+				() => savedMarker,
+			),
+			spyOn(defaultArmedStreamMarkerDeps, "readBootId").mockReturnValue("test"),
+			spyOn(defaultArmedStreamMarkerDeps, "writeMarker").mockImplementation(
+				(_path, contents) => {
+					savedMarker = contents;
+				},
+			),
+			spyOn(defaultArmedStreamMarkerDeps, "removeMarker").mockImplementation(
+				() => {
+					savedMarker = undefined;
+				},
+			),
+		);
+	}
+	const launch = () =>
+		backend.start(
+			{ max_br: 8000, srt_latency: 2000, balancer: "adaptive" },
+			{ pipeline: "hdmi", host: "127.0.0.1", port: 9000, streamid: "field" },
+		);
 	let launches = 0;
 	const handedOver: string[] = [];
 	let observed:
@@ -286,32 +334,51 @@ async function liveStreamOnEngine(
 	const restoreSpy = spyOn(
 		restoration,
 		"runStreamRestoration",
-	).mockImplementation((_overrides, trigger) => {
+	).mockImplementation((overrides, trigger) => {
 		const run = runRestoration(
 			{
-				marker: {
-					...defaultArmedStreamMarkerDeps,
-					readMarker: () =>
-						JSON.stringify({
-							bootId: "test",
-							armedAt: 1,
-							config: { pipeline: "hdmi" },
+				...(hooks.predecessor
+					? {}
+					: {
+							marker: {
+								...defaultArmedStreamMarkerDeps,
+								readMarker: () => savedMarker,
+								readBootId: () => "test",
+								writeMarker: () => {},
+							},
 						}),
-					readBootId: () => "test",
-					writeMarker: () => {},
-				},
-				awaitRecovery: async () => {},
+				awaitRecovery:
+					overrides?.expectedArmedAt === undefined
+						? async () => {}
+						: (hooks.awaitLateRecovery ?? (async () => {})),
 				...(answer === "unknown"
 					? { runtimeState: async () => "unknown" as const }
 					: {}),
+				...overrides,
 				now: () => clock,
 				wait: async (ms) => {
 					clock += ms;
 				},
 				publish: () => {},
-				// The receiver is still gone: the relaunch fails at its handshake.
-				launch: async () => {
+				launch: async (_config, stillWanted) => {
+					if (hooks.predecessor) {
+						expect(streamLiveness()).toBe("idle");
+						const armed = readArmedStreamMarker();
+						if (armed?.deferredUntilIdle === true)
+							expect(armed.attempt?.outcome).toBe("started");
+					}
 					launches++;
+					if (hooks.restoreStream) {
+						expect(
+							await startStreamSession({
+								origin: "restoration",
+								stillWanted,
+								launch,
+							}),
+						).toMatchObject({ result: "started" });
+						return { ok: true };
+					}
+					// The receiver is still gone: the relaunch fails at its handshake.
 					return {
 						ok: false,
 						reason: "start_failed",
@@ -340,36 +407,40 @@ async function liveStreamOnEngine(
 		await rm(dir, { recursive: true, force: true });
 	});
 
-	expect(
-		await startStreamSession({
-			origin: "ui",
-			launch: () =>
-				backend.start(
-					{ max_br: 8000, srt_latency: 2000, balancer: "adaptive" },
-					{
-						pipeline: "hdmi",
-						host: "127.0.0.1",
-						port: 9000,
-						streamid: "field",
-					},
-				),
-		}),
-	).toMatchObject({ result: "started" });
+	if (hooks.predecessor) {
+		setOtaStreamingMarker();
+		engine.streaming = true;
+		engine.session = "predecessor";
+		expect(await reconcileStreamSession()).toBe("reconciling");
+	} else {
+		expect(await startStreamSession({ origin: "ui", launch })).toMatchObject({
+			result: "started",
+		});
+	}
 	expect(existsSync(otaStreamingMarkerPath())).toBe(true);
-
 	return {
 		mutations,
 		backend,
 		launches: () => launches,
+		endPredecessor: () => {
+			engine.streaming = false;
+			delete engine.session;
+			noteStreamSessionEngineStatus({
+				type: "status",
+				seq: 2,
+				state: "idle",
+				streaming: false,
+			});
+		},
 		handedOver: () => handedOver,
 		restart: async (next, engineStartedAt, with_ = "engine") => {
-			if (breakControl === undefined)
-				throw new Error("Expected a control peer");
 			answer = with_;
 			engine.streaming = false;
 			engine = next;
 			startedAt = engineStartedAt;
 			observed = Promise.withResolvers();
+			if (breakControl === undefined)
+				throw new Error("Expected a control peer");
 			await breakControl();
 			// The device poll is how production first meets the dead socket.
 			expect(await backend.listDevicesIfActive()).toBeNull();
@@ -414,6 +485,163 @@ function foreignSender(): () => void {
 }
 
 const afterTheMarker = () => Date.now() + 60_000;
+
+const awaitingIdle = { result: "blocked", reason: "awaiting_idle" };
+
+async function settleReplacement(): Promise<void> {
+	await reconcileLostStreamSession(() => true);
+	// Let the reconciliation hook load its lazy production edge.
+	await Bun.sleep(0);
+	await restoration.settleStreamRestoration();
+}
+
+test("a backend restart under a stream restores after the watchdog's replacement settles idle", async () => {
+	const field = await liveStreamOnEngine({
+		predecessor: true,
+		restoreStream: true,
+	});
+	expect(await restoration.runStreamRestoration()).toEqual(awaitingIdle);
+	expect(streamLiveness()).toBe("unknown");
+	expect(
+		await startStreamSession({
+			origin: "ui",
+			launch: async () => {
+				throw new Error(
+					"a Start must not launch over the predecessor's session",
+				);
+			},
+		}),
+	).toMatchObject({ result: "busy" });
+	expect(field.mutations).toEqual([]);
+
+	await field.restart(
+		{ streaming: false, silent: true },
+		afterTheMarker(),
+		"unknown",
+	);
+	expect(await field.restored()).toEqual(awaitingIdle);
+	await settleReplacement();
+
+	expect(field.launches()).toBe(1);
+	expect(field.mutations).toEqual(["start"]);
+	expect(streamLiveness()).toBe("streaming");
+});
+
+test("an Idle event for the predecessor resumes deferred restoration", async () => {
+	const field = await liveStreamOnEngine({
+		predecessor: true,
+		restoreStream: true,
+	});
+	expect(await restoration.runStreamRestoration()).toEqual(awaitingIdle);
+	field.endPredecessor();
+	expect(streamLiveness()).toBe("idle");
+	await Bun.sleep(0);
+	await restoration.settleStreamRestoration();
+
+	expect(field.launches()).toBe(1);
+	expect(field.mutations).toEqual(["start"]);
+});
+
+test("a delayed idle handoff cannot spend a replacement marker", async () => {
+	const entered = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const field = await liveStreamOnEngine({
+		predecessor: true,
+		awaitLateRecovery: () => {
+			entered.resolve();
+			return release.promise;
+		},
+	});
+	expect(await restoration.runStreamRestoration()).toEqual(awaitingIdle);
+	field.endPredecessor();
+	await entered.promise;
+
+	const replacement = {
+		armedAt: 2,
+		bootId: "test",
+		config: { pipeline: "hdmi" },
+	};
+	writeArmedStreamMarker(replacement);
+	const expected = readArmedStreamMarker();
+	release.resolve();
+	await restoration.settleStreamRestoration();
+
+	expect(field.launches()).toBe(0);
+	expect(readArmedStreamMarker()).toEqual(expected);
+});
+
+test("the final unknown probe cannot spend the marker after concurrent idle evidence", async () => {
+	const field = await liveStreamOnEngine({
+		predecessor: true,
+		restoreStream: true,
+	});
+	const restored = await restoration.runStreamRestoration({
+		unknownDeadlineMs: 0,
+		runtimeState: async () => {
+			// The probe yielded unknown while the other observer owned the read.
+			// Its idle commit arrives before restoration can judge that answer.
+			field.endPredecessor();
+			expect(streamLiveness()).toBe("idle");
+			return "unknown";
+		},
+	});
+
+	expect(restored).toMatchObject({ result: "recovered" });
+	expect(field.mutations).toEqual(["start"]);
+});
+
+test("an operator Stop disarms deferred restoration even when the Stop cannot confirm idle", async () => {
+	const field = await liveStreamOnEngine({ predecessor: true, failStop: true });
+	expect(await restoration.runStreamRestoration()).toEqual(awaitingIdle);
+	expect(field.mutations).toEqual([]);
+	expect(await stopStreamSession("operator")).toMatchObject({
+		result: "stop_failed",
+	});
+	expect(readArmedStreamMarker()).toBeUndefined();
+	expect(streamLiveness()).toBe("unknown");
+
+	await field.restart(
+		{ streaming: false, silent: true },
+		afterTheMarker(),
+		"unknown",
+	);
+	expect(await field.restored()).toEqual({
+		result: "blocked",
+		reason: "no_marker",
+	});
+	await settleReplacement();
+	expect(streamLiveness()).toBe("idle");
+	expect(field.launches()).toBe(0);
+	expect(field.handedOver()).toEqual([]);
+	expect(field.mutations).toEqual([]);
+});
+
+test("a second idle settlement cannot launch the same deferred marker again", async () => {
+	const field = await liveStreamOnEngine({ predecessor: true });
+	expect(await restoration.runStreamRestoration()).toEqual(awaitingIdle);
+	await field.restart(
+		{ streaming: false, silent: true },
+		afterTheMarker(),
+		"unknown",
+	);
+	expect(await field.restored()).toEqual(awaitingIdle);
+	await settleReplacement();
+	expect(field.launches()).toBe(1);
+	expect(field.handedOver()).toEqual(["remote"]);
+	expect(readArmedStreamMarker()?.attempt).toMatchObject({
+		outcome: "failed",
+		reason: "start_failed",
+	});
+
+	setOtaStreamingMarker();
+	await retireLostStreamSession();
+	expect(streamLiveness()).toBe("unknown");
+	await settleReplacement();
+	expect(streamLiveness()).toBe("idle");
+	expect(field.launches()).toBe(1);
+	expect(field.handedOver()).toEqual(["remote"]);
+	expect(field.mutations).toEqual([]);
+});
 
 test("a silent engine restarted under the stream ends idle once restoration gives up", async () => {
 	writeDeadSenderLifetime();
