@@ -22,8 +22,20 @@
 
 import type WebSocket from "ws";
 import { logger } from "../../../helpers/logger.ts";
-import { onNetworkInterfacesChange } from "../../network/network-interfaces.ts";
+import { getConfig } from "../../config.ts";
+import { InterfaceReplacedError } from "../../network/interface-effect.ts";
+import { onNetworkInterfaceSourcesChange } from "../../network/network-interfaces.ts";
+import {
+	beginRoamingMoveSession,
+	endRoamingMoveSession,
+	noteRoamingListAdopted,
+	roamingMoveCarriedBy,
+	roamingMoveListsHold,
+	roamingMoveReloads,
+	tickRoamingMoveMarks,
+} from "../../network/roaming-move-mark.ts";
 import { onUsbNetScanCommitted } from "../../network/router-cellular-scan.ts";
+import { wifiCarrierReadmissions } from "../../network/wifi-carrier-lost.ts";
 import { isUpdating } from "../../system/software-updates.ts";
 import { sendStatus } from "../../ui/status.ts";
 import { getSocketSenderId } from "../../ui/websocket-server.ts";
@@ -33,9 +45,33 @@ import type { StopRequest } from "../authority-stop.ts";
 import { setPendingAudioFollowAsrc } from "../auto-audio.ts";
 import { clearBindMapReport } from "../bind-map-disposition.ts";
 import { announceBindMapReport } from "../bind-map-notification.ts";
-import { stopLinkTelemetry } from "../link-telemetry.ts";
+import { autoRestart, connectionRestartDeps } from "../connection-restart.ts";
+import {
+	CARRY_WINDOW_MS,
+	type CarryVerdict,
+	createCarryTracker,
+} from "../link-carrying.ts";
+import { resolveLinkLabel } from "../link-label.ts";
+import { buildLinkTelemetry, stopLinkTelemetry } from "../link-telemetry.ts";
 import type { Pipeline } from "../pipelines.ts";
-import { restartSrtla } from "../srtla.ts";
+import { recentRelaySession } from "../recent-relay-session.ts";
+import {
+	createObservationFailureLog,
+	createReloadQueue,
+	SENDER_RELOAD_POLL_MS,
+	SENDER_RELOAD_WINDOW_MS,
+	SENDER_STOP_HOLD_MS,
+	verifySenderReload,
+	waitForReload,
+} from "../sender-reload.ts";
+import { senderSocketSources } from "../sender-sockets.ts";
+import {
+	getLastPublishedBond,
+	observeSenderReload,
+	restartSrtla,
+	runWithPublishedBond,
+} from "../srtla.ts";
+import { staleLinkNotice, staleSourceResponse } from "../stale-link-notice.ts";
 import { acceptStartAudio } from "../start-audio.ts";
 import {
 	classifyStartFailure,
@@ -45,6 +81,7 @@ import {
 	assertStreamLaunchOwnership,
 	currentStreamLaunchOwner,
 } from "../stream-launch-ownership.ts";
+import { reconnectSettings } from "../stream-reconnect.ts";
 import {
 	type ConfigParameters,
 	getIsStreaming,
@@ -53,6 +90,7 @@ import {
 	updateStatus,
 } from "../streaming.ts";
 import { getStreamingBackend } from "../streaming-engine.ts";
+import { srtlaSendExec } from "./exec-paths.ts";
 import { getStreamingProcesses, stopProcessAndWait } from "./process-runner.ts";
 import { reportSessionInvariant } from "./resource-invariant.ts";
 import { prepareSrtlaIpAddresses } from "./srtla-ip-preparation.ts";
@@ -66,22 +104,244 @@ export {
 
 type SessionResources = {
 	readonly generation: number;
+	/** Closes the address-adoption check and withdraws its offer. Idempotent. */
+	readonly closeReloadCheck: () => void;
 	readonly removeNetworkInterfacesChangeListener: () => void;
 };
 
 let sessionResources: SessionResources | undefined;
 
+/** The generation whose session resources are live, for the restart offer. */
+export function currentSessionGeneration(): number | undefined {
+	return sessionResources?.generation;
+}
+
+export { SENDER_STOP_HOLD_MS };
+
+const DEFAULT_RELOAD_TIMING = {
+	windowMs: SENDER_RELOAD_WINDOW_MS,
+	pollMs: SENDER_RELOAD_POLL_MS,
+	carryWindowMs: CARRY_WINDOW_MS,
+};
+let reloadTiming = DEFAULT_RELOAD_TIMING;
+export function setSenderReloadTimingForTest(
+	timing: typeof DEFAULT_RELOAD_TIMING | null,
+): void {
+	reloadTiming = timing ?? DEFAULT_RELOAD_TIMING;
+}
+
+// Process-wide, so an unreadable /proc logs once a minute, not once a poll.
+const observationFailures = createObservationFailureLog();
+
+async function respondToStaleSource(
+	generation: number,
+	stale: readonly string[],
+	ifaceFor: (ip: string) => string | undefined,
+	verdict: CarryVerdict,
+	current: () => boolean,
+	totalLoss: boolean,
+): Promise<void> {
+	const ifaces = stale.map(ifaceFor);
+	const known = ifaces.every((iface) => iface !== undefined);
+	const links = known ? new Set(ifaces).size : stale.length;
+	// Name the link only when there is exactly one and its interface is known.
+	const [only] = ifaces;
+	const name =
+		known && links === 1 && only !== undefined
+			? await resolveLinkLabel(only)
+			: undefined;
+	// Stop, or a newer publication, can land during any await here.
+	if (!current()) return;
+	const offer = (options?: { readonly pastCooldown?: boolean }) =>
+		staleLinkNotice.offer(
+			generation,
+			{
+				count: Math.max(links, 1),
+				...(name === undefined ? {} : { name }),
+				othersCarrying: verdict === "others_carrying",
+			},
+			options,
+		);
+	const response = staleSourceResponse(verdict);
+	switch (response) {
+		case "offer":
+			offer();
+			return;
+		case "restart": {
+			const deps = await connectionRestartDeps("link-recovery");
+			if (!current()) return;
+			// The stream is already down: a restart costs nothing extra. Held by the
+			// cooldown (or one already running), the operator gets the offer
+			// instead, even inside the notice's own cooldown: nothing else is
+			// carrying, so silence would leave the operator with no word at all.
+			// Every link gone is not the stale-address loop the cooldown guards;
+			// with reconnecting on, the reconnect window bounds it instead.
+			const request = autoRestart.request(generation, deps, {
+				totalLoss: totalLoss && reconnectSettings(getConfig()).enabled,
+			});
+			if (request.result === "held") offer({ pastCooldown: true });
+			void request.done;
+			return;
+		}
+		default: {
+			const exhaustive: never = response;
+			return exhaustive;
+		}
+	}
+}
+
+/**
+ * Check that the sender adopts each published link list, and answer a source
+ * it keeps using after the list dropped it (an offer, or a restart when
+ * nothing else carries). Returns the check's close, which is idempotent.
+ *
+ * `markedOnly`: check only lists that leave a link out for a roaming move,
+ * and only report adoption (a restored session; see `followNetworkChanges`).
+ */
+function checkSenderReloads(
+	generation: number,
+	ownsLaunch: () => boolean,
+	{ markedOnly = false }: { readonly markedOnly?: boolean } = {},
+): () => void {
+	let sessionOpen = true;
+	const reloads = createReloadQueue();
+	const ownsSession = () =>
+		sessionOpen && sessionResources?.generation === generation && ownsLaunch();
+	// Which interface each source belonged to in this session, so a stale (no
+	// longer published) source can still be named by its link.
+	const ifaceBySource = new Map<string, string>();
+	const rememberBond = () => {
+		for (const entry of getLastPublishedBond()?.entries ?? [])
+			ifaceBySource.set(entry.ip, entry.iface);
+	};
+	rememberBond();
+	const removeReloadObserver = observeSenderReload((delivery) => {
+		const deliveredPromise = delivery;
+		const bond = getLastPublishedBond();
+		const publication = bond?.publication;
+		if (!bond || !publication) return;
+		if (
+			markedOnly &&
+			!(publication.ok && roamingMoveCarriedBy(publication.generation))
+		)
+			return;
+		rememberBond();
+		const sources = bond.entries.map((entry) => entry.ip);
+		reloads.enqueue(JSON.stringify([publication, sources]), async (signal) => {
+			const delivered = await deliveredPromise;
+			let first = true;
+			const sender = () =>
+				getStreamingProcesses().find((p) => p.spawnfile === srtlaSendExec);
+			const log = (_event: string, meta: Record<string, unknown>) =>
+				logger.info("sender reload", meta);
+			// Watches the other links over the same ~20 s, so a stuck link's cost
+			// is judged on what was actually carried.
+			const carrying = createCarryTracker(Date.now, reloadTiming.carryWindowMs);
+			const result = await verifySenderReload(
+				publication.ok ? publication.generation : undefined,
+				sources,
+				{
+					signal,
+					now: Date.now,
+					wait: (ms) => waitForReload(ms, signal),
+					windowMs: reloadTiming.windowMs,
+					pollMs: reloadTiming.pollMs,
+					hup: async () => {
+						if (first) {
+							first = false;
+							return delivered;
+						}
+						const owned = sender();
+						if (!owned || !ownsSession()) return false;
+						// A list that leaves a link out for a roaming move can be on disk
+						// before its publication is recorded: never signal while such a
+						// mark no longer holds. Its end queues the list that puts the link
+						// back, which supersedes this check.
+						if (!roamingMoveListsHold()) {
+							tickRoamingMoveMarks();
+							return false;
+						}
+						// The re-signal follows the same bond check as every reload.
+						try {
+							runWithPublishedBond(() => owned.proc.kill("SIGHUP"));
+						} catch (error) {
+							if (error instanceof InterfaceReplacedError) return false;
+							throw error;
+						}
+						logger.info("sender reload signal delivered", {
+							pid: owned.proc.pid,
+						});
+						return true;
+					},
+					read: async () => {
+						carrying.sample(buildLinkTelemetry());
+						const owned = sender();
+						if (!owned || !ownsSession()) return undefined;
+						return { sources: await senderSocketSources(owned.proc.pid) };
+					},
+					log,
+					observationFailed: (error) => observationFailures.report(error, log),
+				},
+			);
+			if (signal.aborted || !ownsSession()) return;
+			// The withdrawal receipt of a roaming move starts here.
+			if (result.outcome === "adopted" && publication.ok)
+				noteRoamingListAdopted(publication.generation);
+			if (markedOnly) return;
+			if (result.outcome === "adopted") staleLinkNotice.retract(generation);
+			if (result.outcome === "stale")
+				await respondToStaleSource(
+					generation,
+					result.stale,
+					(ip) => ifaceBySource.get(ip),
+					carrying.judge(
+						result.stale.map((ip) => ifaceBySource.get(ip)),
+						bond.entries.map((entry) => entry.iface),
+					),
+					() => !signal.aborted && ownsSession(),
+					// The publication being checked withdrew the last link.
+					sources.length === 0,
+				);
+		});
+	});
+
+	const closeReloadCheck = () => {
+		sessionOpen = false;
+		reloads.close();
+		removeReloadObserver();
+		staleLinkNotice.retract(generation);
+	};
+	return closeReloadCheck;
+}
+
 /**
  * Republish the link list, and reload the sender, when the networks change.
- * Lasts until `generation` is retired or its launch fails.
+ * Lasts until `generation` is retired or its launch fails. Start also checks
+ * that the sender adopts each list (`checkAdoption`); a restored stream only
+ * follows the networks, because the check's automatic restart would relaunch
+ * from the saved settings rather than from the restored snapshot. A restored
+ * stream still checks the lists that leave a link out for a roaming move, and
+ * only reports their adoption: a move needs that receipt, and a list the
+ * sender never adopts ends the mark, which puts the link back.
  */
 export function followNetworkChanges(
 	srtlaAddr: string,
 	generation: number,
+	{ checkAdoption = false }: { readonly checkAdoption?: boolean } = {},
 ): void {
 	const ownsLaunch = currentStreamLaunchOwner();
 	sessionResources?.removeNetworkInterfacesChangeListener();
+	const closeReloadCheck = checkSenderReloads(generation, ownsLaunch, {
+		markedOnly: !checkAdoption,
+	});
+	beginRoamingMoveSession(generation);
+
 	let refreshing = Promise.resolve();
+	// A Wi-Fi link readmitted since the last refresh is reloaded even when
+	// the list comes out unchanged (`wifiCarrierReadmissions`).
+	let readmissionsSeen = wifiCarrierReadmissions();
+	// The same for a roaming-move mark cleared or a readmission retried.
+	let moveReloadsSeen = roamingMoveReloads();
 	const refreshSrtlaIpAddresses = () => {
 		refreshing = refreshing.then(refreshBond);
 		return refreshing;
@@ -93,20 +353,35 @@ export function followNetworkChanges(
 			// from one interface to another leaves the IP bytes byte-identical, so a
 			// SIGHUP keyed on the list alone would skip the very reload that carries
 			// the new mapping.
-			const publication = await prepareSrtlaIpAddresses(srtlaAddr);
+			const readmissions = wifiCarrierReadmissions();
+			const moveReloads = roamingMoveReloads();
+			const publication = await prepareSrtlaIpAddresses(
+				srtlaAddr,
+				undefined,
+				"refresh",
+				// The Wi-Fi carrier rule: this sender is reloaded right after the write.
+				{ carrierRule: true },
+			);
 			if (sessionResources?.generation !== generation || !ownsLaunch()) return;
-			if (publication.changed && getIsStreaming()) restartSrtla();
+			const readmitted =
+				readmissions !== readmissionsSeen || moveReloads !== moveReloadsSeen;
+			readmissionsSeen = readmissions;
+			moveReloadsSeen = moveReloads;
+			if ((publication.changed || readmitted) && getIsStreaming())
+				void restartSrtla();
 		} catch (error) {
 			logger.warn("Failed to refresh SRTLA IP addresses", { error });
 		}
 	};
-	const removeNetifListener = onNetworkInterfacesChange(
+	const removeNetifListener = onNetworkInterfaceSourcesChange(
 		refreshSrtlaIpAddresses,
 	);
 	const removeScanListener = onUsbNetScanCommitted(refreshSrtlaIpAddresses);
 	sessionResources = {
 		generation,
+		closeReloadCheck,
 		removeNetworkInterfacesChangeListener: () => {
+			closeReloadCheck();
 			removeNetifListener();
 			removeScanListener();
 		},
@@ -117,6 +392,7 @@ export function stopFollowingNetworkChanges(generation: number): void {
 	if (sessionResources?.generation !== generation) return;
 	sessionResources.removeNetworkInterfacesChangeListener();
 	sessionResources = undefined;
+	endRoamingMoveSession(generation);
 }
 
 export async function start(
@@ -193,7 +469,7 @@ export async function start(
 			}),
 		);
 	}
-	followNetworkChanges(c.srtlaAddr, generation);
+	followNetworkChanges(c.srtlaAddr, generation, { checkAdoption: true });
 
 	let result: StartStreamResult;
 	try {
@@ -237,6 +513,12 @@ export async function start(
 export async function retireGenerationResources(
 	generation: number,
 ): Promise<void> {
+	// Only the adoption check closes before the engine stops. The interface and
+	// USB listeners stay until the stop has finished, so a Stop that does not
+	// complete keeps publishing address changes to a stream that is still up.
+	if (sessionResources?.generation === generation) {
+		sessionResources.closeReloadCheck();
+	}
 	// A deferred auto-audio follow (T7) only applies at the NEXT start; a stop
 	// cancels it so the picker never keeps a stale "follows on restart" hint.
 	setPendingAudioFollowAsrc(null);
@@ -252,6 +534,12 @@ export function stopGeneration(
 	confirmUnknown = false,
 	request: StopRequest = {},
 ): Promise<void> {
+	// The adoption check closes before the engine stops (the retirement after
+	// the stop repeats it harmlessly); the interface and USB listeners stay
+	// until the stop has finished.
+	if (sessionResources?.generation === generation) {
+		sessionResources.closeReloadCheck();
+	}
 	setPendingAudioFollowAsrc(null);
 	const backend = getStreamingBackend();
 	const sweep = () => retireGenerationResources(generation);
@@ -291,7 +579,20 @@ export function stopGeneration(
 		// then sweep the rest once it has exited.
 		const foundEngine = backend.stop(
 			() => {
-				void finish();
+				recentRelaySession.stopped();
+				// Keep forwarding alive briefly after the engine has emitted its real SRT
+				// shutdown. Never synthesize a packet or infer shutdown from link loss.
+				if (
+					getStreamingProcesses().some(
+						(process) => process.spawnfile === srtlaSendExec,
+					)
+				) {
+					setTimeout(() => {
+						void finish();
+					}, SENDER_STOP_HOLD_MS);
+				} else {
+					void finish();
+				}
 			},
 			(error) => {
 				void finish({ ok: false, error });

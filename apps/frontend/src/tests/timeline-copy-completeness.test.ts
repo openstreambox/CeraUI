@@ -104,7 +104,9 @@ function variantKeys(): string[] {
 			keys.push(
 				code === "stream_start_failed" && value === "attempt_capacity"
 					? "notifications.streamStartAttemptCapacity"
-					: `timeline.${code}.detail.${value}`,
+					: code === "stream_start_failed" && value === "receiver_unreachable"
+						? "live.startFailure.class.receiver_unreachable"
+						: `timeline.${code}.detail.${value}`,
 			);
 	}
 	for (const [code, variants] of Object.entries(FIXED_VARIANTS)) {
