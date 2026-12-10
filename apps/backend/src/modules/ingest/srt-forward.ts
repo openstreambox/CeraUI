@@ -364,6 +364,7 @@ export async function runForwardAttempt(
 					controlSocket: socket,
 					// Only the sender this attempt launched may confirm a held adapter.
 					senderPid: sender.proc.pid,
+					senderExecutable: srtlaSendExec,
 				});
 				await Bun.sleep(0);
 				if (sender.proc.exitCode !== null) throw Error("sender_start_failed");
