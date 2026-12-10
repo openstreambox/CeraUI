@@ -19,6 +19,10 @@ import {
 import * as senderPort from "../modules/network/wifi-roaming/sender-port.ts";
 import * as wiring from "../modules/network/wifi-roaming/steer-wiring.ts";
 import * as supplicant from "../modules/network/wifi-supplicant-state.ts";
+import {
+	isStreamReconcileHoldReleased,
+	setStreamReconcileHoldReleasedForTest,
+} from "../modules/system/stream-reconciliation-latch.ts";
 import { createTurnOffWifiRoamingProcedure } from "../rpc/procedures/wifi-roaming.procedure.ts";
 
 const SRC = join(import.meta.dir, "..");
@@ -276,6 +280,27 @@ describe("boot and shutdown", () => {
 			// Nothing runs: nothing to switch off.
 			await turnOffWifiRoaming();
 			expect(stops).toHaveLength(2);
+		});
+
+		test("switched off before boot has asked the engine, what an earlier start left is swept after", async () => {
+			const held = isStreamReconcileHoldReleased();
+			try {
+				onFile = true;
+				for (const released of [true, false]) {
+					setStreamReconcileHoldReleasedForTest(released);
+					off = Promise.withResolvers<void>();
+					await start({ level: "steer" });
+					const done = turnOffWifiRoaming();
+					off.resolve();
+					await done;
+					expect(wifiRoamingRunning()).toBe(false);
+				}
+				// A steering that has run takes its own off: only the early one.
+				expect(sweeps).toHaveLength(1);
+				expect(stops).toEqual(["flag-off", "stop", "flag-off", "stop"]);
+			} finally {
+				setStreamReconcileHoldReleasedForTest(held);
+			}
 		});
 
 		test("steer itself takes care of what is left, so no sweep is built", async () => {

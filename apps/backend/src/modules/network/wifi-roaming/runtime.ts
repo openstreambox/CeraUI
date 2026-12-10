@@ -36,6 +36,7 @@ import {
 } from "node:fs/promises";
 import { logger } from "../../../helpers/logger.ts";
 import { run } from "../../../helpers/run.ts";
+import { isStreamReconcileHoldReleased } from "../../system/stream-reconciliation-latch.ts";
 import { normalizeMacAddress } from "../../wifi/wifi-permanent-mac.ts";
 import {
 	defaultLossWatchDeps,
@@ -449,6 +450,8 @@ export function createObserverRuntime(deps: RuntimeDeps): ObserverRuntime {
 }
 
 let current: ObserverRuntime | null = null;
+/** Where the running observer keeps its files. */
+let currentDir = WIFI_ROAMING_RUN_DIR;
 let sweep: ReturnType<typeof createLeftoverSweep> | null = null;
 let session: () => StreamSession | undefined = () => undefined;
 
@@ -538,6 +541,7 @@ export async function initWifiRoaming(
 		clearInterval: (h) => clearInterval(h as ReturnType<typeof setInterval>),
 	});
 	current = runtime;
+	currentDir = dir;
 	logger.info(
 		steering
 			? "wifi-roaming: started (level steer, moves and locks radios)"
@@ -549,13 +553,19 @@ export async function initWifiRoaming(
  * The level was set to off in a running backend. A lock of ours comes off once
  * its radio is not in an attempt, for up to 40 s; nothing else is touched. A
  * no-op when nothing runs, and when it is on its way already.
+ *
+ * Before boot has asked the engine what the stream is, steering has not run a
+ * round and its end reaches no radio. What an earlier start left is then swept
+ * as at a start with level off, once boot has asked.
  */
 export async function turnOffWifiRoaming(): Promise<void> {
 	const runtime = current;
 	if (runtime === null) return;
 	logger.info("wifi-roaming: switched off");
+	const early = !isStreamReconcileHoldReleased();
 	await runtime.flagOff();
 	if (current === runtime) current = null;
+	if (early && current === null) await sweepLeftovers(currentDir);
 }
 
 /** Stop the observer and drain its round in flight; a no-op when off. */

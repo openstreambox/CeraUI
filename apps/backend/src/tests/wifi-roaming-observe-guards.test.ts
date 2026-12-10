@@ -164,6 +164,7 @@ const ALLOWED_IMPORTS = new Set([
 	"../../../helpers/run.ts",
 	"../../streaming/continuity-observer.ts",
 	"../../setup.ts",
+	"../../system/stream-reconciliation-latch.ts",
 	"../../wifi/wifi-adapter-admission.ts",
 	"../../wifi/wifi-connections.ts",
 	"../../wifi/wifi-interfaces.ts",
@@ -192,6 +193,9 @@ const ALLOWED_SYMBOLS: Record<string, string[]> = {
 		"ownedSenderLifetime",
 	],
 	"../../setup.ts": ["setup"],
+	"../../system/stream-reconciliation-latch.ts": [
+		"isStreamReconcileHoldReleased",
+	],
 	"../../wifi/wifi-adapter-admission.ts": [
 		"WifiAdapterAdmission",
 		"admitWifiAdapter",
