@@ -1541,7 +1541,6 @@ export function createStreamSessionOrchestrator(
 			active.generation !== owner.generation ||
 			!ownership.owns(owner) ||
 			cleanup.pending ||
-			deps.stopHealthUnknown?.() !== true ||
 			now() < nextStopRecoveryAt
 		)
 			return false;
@@ -1648,6 +1647,10 @@ export function createStreamSessionOrchestrator(
 
 		const stoppedGeneration = active?.generation ?? ownership.generation;
 		const cancellingStart = ownership.state === "starting";
+		// Stop itself retires telemetry. Recovery uses the last health verdict
+		// before the runtime Stop changes the sources behind it.
+		const healthUnknownAtAdmission =
+			!facts.authority && deps.stopHealthUnknown?.() === true;
 		if (cancellingStart && active !== undefined) {
 			active.cancelled = true;
 			active.cancelFacts = facts;
@@ -1708,6 +1711,7 @@ export function createStreamSessionOrchestrator(
 			);
 			if (
 				reason === "stop_timeout" &&
+				healthUnknownAtAdmission &&
 				(await recoverTimedOutStop(facts, owner))
 			)
 				return { result: "stopped" };

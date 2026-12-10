@@ -8,6 +8,7 @@ import {
 	engineUnitStopped,
 	parseEngineMainStartedAt,
 	parseEngineUnitStopped,
+	restartWedgedEngine,
 } from "../modules/streaming/engine-unit-state.ts";
 
 const show = (rows: Record<string, string>) =>
@@ -131,6 +132,37 @@ const running = {
 	MainPID: "2164213",
 	ExecMainStartTimestamp: "@1795986612",
 };
+
+test.each([
+	["same invocation", "1".repeat(32), "2164213", false],
+	["stale invocation with a different PID", "1".repeat(32), "2164223", false],
+	["new invocation", "2".repeat(32), "2164223", true],
+] as const)(
+	"restart requires a new running engine invocation: %s",
+	async (_label, invocation, pid, replaced) => {
+		const reads = [
+			show({ ...running, InvocationID: "1".repeat(32) }),
+			show({ ...running, MainPID: pid, InvocationID: invocation }),
+		];
+		const ran = spyOn(runModule, "run").mockImplementation(
+			async (_command, [action]) =>
+				action === "show" ? (reads.shift() ?? "") : "",
+		);
+		try {
+			const restart = restartWedgedEngine();
+			if (replaced) await expect(restart).resolves.toBeUndefined();
+			else await expect(restart).rejects.toThrow("engine_restart_unconfirmed");
+			expect(ran.mock.calls.map(([, argv]) => argv[0])).toEqual([
+				"show",
+				"kill",
+				"restart",
+				"show",
+			]);
+		} finally {
+			ran.mockRestore();
+		}
+	},
+);
 
 test("only a running unit with a main process has a start time", () => {
 	expect(parseEngineMainStartedAt(show(running))).toBe(1_795_986_612_000);

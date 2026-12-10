@@ -244,6 +244,33 @@ test("an operator Stop waits for engine recovery after an unknown-health timeout
 });
 
 test.each([
+	[false, { result: "stop_failed", reason: "stop_timeout" }, 0],
+	[true, { result: "stopped" }, 1],
+] as const)(
+	"uses unknown health at Stop admission (%s) even when health changes in cleanup",
+	async (initialUnknown, result, expectedRestarts) => {
+		let unknown = initialUnknown;
+		let restarts = 0;
+		const session = createStreamSessionOrchestrator({
+			createAttemptId: () => crypto.randomUUID(),
+			setStreamingStatus: () => {},
+			stopRuntime: async () => {
+				unknown = !initialUnknown;
+				throw new Error("stop_timeout");
+			},
+			queryRuntime: async () => "unknown",
+			stopHealthUnknown: () => unknown,
+			restartEngineAfterStopTimeout: async () => {
+				restarts++;
+			},
+		});
+		await session.start({ origin: "ui", launch: async () => {} });
+		expect(await session.stop("operator")).toEqual(result);
+		expect(restarts).toBe(expectedRestarts);
+	},
+);
+
+test.each([
 	["known health", "operator", false, false, 0],
 	["automatic Stop", "reconfigure", true, false, 0],
 	["authority engine", "operator", true, true, 0],
