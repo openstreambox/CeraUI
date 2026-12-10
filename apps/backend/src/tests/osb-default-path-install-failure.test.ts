@@ -4,6 +4,7 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EVENT_TEXT_LIMIT } from "@ceraui/rpc/events";
+import type { UpdateState } from "@ceraui/rpc/schemas";
 import { resetEventEmitterForTest } from "../modules/events/emit.ts";
 import { setImageAptSourceReaderForTest } from "../modules/system/image-apt-source.ts";
 import { setImageOwnedPackagesReaderForTest } from "../modules/system/image-owned-packages.ts";
@@ -50,12 +51,13 @@ afterEach(() => {
 	setUpdateCapabilityPathForTest(null);
 });
 
-test("default-path install simulation and hold-query failures release the updater for the next check", async () => {
+const capabilities = {
+	mode: "capable",
+	features: ["apt-all-packages", "rauc-verity-streaming"],
+} as const;
+
+async function defaultPathFixture() {
 	const dir = await mkdtemp(join(tmpdir(), "default-path-install-"));
-	const capabilities = {
-		mode: "capable",
-		features: ["apt-all-packages", "rauc-verity-streaming"],
-	} as const;
 	const capabilityFile = join(dir, "capabilities.json");
 	await writeFile(
 		capabilityFile,
@@ -79,11 +81,7 @@ test("default-path install simulation and hold-query failures release the update
 	}));
 
 	const source = "https://apt.ceralive.tv/apt stable/main arm64 Packages";
-	const quarantine = testQuarantine();
-	const outcomes = [];
-	for (const failing of ["simulation", "holds"] as const) {
-		resetOrchestratorRuntimeForTest();
-		resetSoftwareUpdateState();
+	return (failing: "simulation" | "holds") => {
 		const seen = { simulation: 0, holds: 0 };
 		const ok = (stdout = "") => ({ exitCode: 0, stdout, stderr: "" });
 		const failure = {
@@ -116,6 +114,35 @@ test("default-path install simulation and hold-query failures release the update
 			}
 			throw new Error(`Unexpected APT command: ${argv.join(" ")}`);
 		});
+		return seen;
+	};
+}
+
+async function installEnd(start: () => void | Promise<void>) {
+	const terminal = Promise.withResolvers<UpdateState | undefined>();
+	const broadcast = spyOn(compat, "broadcastMsg").mockImplementation(
+		(type, data) => {
+			if (type !== "status") return;
+			const frame = data as { updating?: unknown; update_state?: UpdateState };
+			if (frame.updating === null) terminal.resolve(frame.update_state);
+		},
+	);
+	try {
+		await start();
+		return await terminal.promise;
+	} finally {
+		broadcast.mockRestore();
+	}
+}
+
+test("default-path install simulation and hold-query failures release the updater for the next check", async () => {
+	const failDuringInstall = await defaultPathFixture();
+	const quarantine = testQuarantine();
+	const outcomes = [];
+	for (const failing of ["simulation", "holds"] as const) {
+		resetOrchestratorRuntimeForTest();
+		resetSoftwareUpdateState();
+		const seen = failDuringInstall(failing);
 
 		let imageChecks = 0;
 		setOrchestratorRuntimeDepsForTest(
@@ -140,27 +167,13 @@ test("default-path install simulation and hold-query failures release the update
 		expect(await checkUpdatesNow()).toEqual({ started: true });
 		expect(getOrchestratorState().phase).toBe("available");
 
-		const terminal = Promise.withResolvers<void>();
-		const broadcast = spyOn(compat, "broadcastMsg").mockImplementation(
-			(type, data) => {
-				if (
-					type === "status" &&
-					(data as { updating?: unknown }).updating === null
-				)
-					terminal.resolve();
-			},
-		);
-		try {
+		const wire = await installEnd(async () => {
 			expect(await installUpdatesNow({ scope: "packages" })).toEqual({
 				started: true,
 			});
 			expect(getOrchestratorState().phase).toBe("downloading");
-			await terminal.promise;
-		} finally {
-			broadcast.mockRestore();
-		}
+		});
 		expect(seen[failing]).toBe(2);
-		const wire = getUpdateState().kind;
 		// A separate package check can supersede the wire before the next tick.
 		if (failing === "holds") {
 			expect(await runSoftwareUpdateCheck()).toBeNull();
@@ -172,7 +185,7 @@ test("default-path install simulation and hold-query failures release the update
 		const nextCheck = await checkUpdatesNow();
 		outcomes.push({
 			failing,
-			wire,
+			wire: wire?.kind,
 			phase,
 			nextCheck,
 			nextWire: getUpdateState().kind,
@@ -189,6 +202,19 @@ test("default-path install simulation and hold-query failures release the update
 			imageChecked: true,
 		})),
 	);
+});
+
+test("standalone install discovery failure publishes a plain failure and the next check clears it", async () => {
+	const failDuringInstall = await defaultPathFixture();
+	const seen = failDuringInstall("simulation");
+	expect(await runSoftwareUpdateCheck()).toBeNull();
+	const wire = await installEnd(() => {
+		expect(startSoftwareUpdate()).toEqual({ started: true });
+	});
+	expect(seen.simulation).toBe(2);
+	expect(wire).toEqual({ kind: "failed", reason: "discovery_failed" });
+	expect(await runSoftwareUpdateCheck()).toBeNull();
+	expect(getUpdateState().kind).toBe("available");
 });
 
 test("a long package commit failure reason still produces an update event", async () => {

@@ -382,10 +382,8 @@ export async function runAptCommand(
 
 let availableIdentity: UpdateIdentity | null = null;
 let currentUpdateIdentity: UpdateIdentity | null = null;
-type PackageUpdateFailure = UpdateFailure & {
-	readonly installDiscovery?: true;
-};
-let lastUpdateFailure: PackageUpdateFailure | null = null;
+let lastUpdateFailure: UpdateFailure | null = null;
+let installDiscoveryFailure: UpdateFailure | undefined;
 let lastUpdateSucceeded = false;
 let lastPreflightFailure: UpdatePreflightReason | null = null;
 let lastCleanupWarning: Extract<
@@ -465,6 +463,7 @@ export function resetSoftwareUpdateState(): void {
 	softUpdateStatus = null;
 	currentUpdateIdentity = null;
 	lastUpdateFailure = null;
+	installDiscoveryFailure = undefined;
 	lastUpdateSucceeded = false;
 	lastCheckFailure = null;
 	lastPreflightFailure = null;
@@ -805,10 +804,11 @@ async function getCapableUpdateSize(
 		aptAllRefusal = null;
 		// A successful check rediscovers the offer after a pre-launch failure.
 		if (
-			lastUpdateFailure?.installDiscovery ||
+			lastUpdateFailure === installDiscoveryFailure ||
 			(activeImageAptSource() !== undefined && packageFailedBeforeLaunch())
 		) {
 			lastUpdateFailure = null;
+			installDiscoveryFailure = undefined;
 			lastPreflightFailure = null;
 		}
 		actionableAllPackages = result.actionable;
@@ -1320,7 +1320,7 @@ function notifyUpdateRefused(): void {
 
 type AttemptEnd = {
 	/** The failure as the wire shows it, when it is more than a reason. */
-	readonly failure?: PackageUpdateFailure;
+	readonly failure?: UpdateFailure;
 	/** The space preflight's own terminal state instead of `failed`. */
 	readonly preflight?: UpdatePreflightReason;
 	readonly notify?: () => void;
@@ -2862,17 +2862,13 @@ async function prepareSoftwareUpdate(
 			const reason = aptAllRefusal?.reason ?? "discovery_failed";
 			if (refused(reason)) return false;
 			if (startingStatus !== null && softUpdateStatus === startingStatus) {
-				publishAttemptEnd(
+				// The orchestrator uses the ID to link the failure to its event.
+				const failure = {
 					reason,
-					{
-						failure: {
-							reason,
-							failure_id: randomUUID(),
-							installDiscovery: true,
-						},
-					},
-					ticket,
-				);
+					...(ticket === null ? {} : { failure_id: randomUUID() }),
+				};
+				installDiscoveryFailure = failure;
+				publishAttemptEnd(reason, { failure }, ticket);
 			}
 			return false;
 		}
