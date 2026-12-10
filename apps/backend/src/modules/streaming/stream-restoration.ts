@@ -120,6 +120,7 @@ import {
 import {
 	getStreamSessionSnapshot,
 	reconcileStreamSession,
+	streamLiveness,
 } from "./stream-session-orchestrator.ts";
 import type { EngineRuntimeState } from "./streaming-backend.ts";
 
@@ -750,7 +751,15 @@ async function runOnce(
 		// the marker stays as the window left it.
 		if (deps.reconnectWindowOpen())
 			return { result: "blocked", reason: "reconnect_window" };
-		const runtimeState = await deps.runtimeState();
+		const protectedAtProbe =
+			trigger === "service_restart" && otaStreamMarkerWrittenAt() !== undefined;
+		const observed = await deps.runtimeState();
+		// A probe can yield to another reconciliation. If it released the
+		// stream's protection, prefer that committed idle to the stale sample.
+		const runtimeState =
+			observed === "unknown" && protectedAtProbe && streamLiveness() === "idle"
+				? "idle"
+				: observed;
 		// A window may have opened during that read: it owns the retries, and
 		// a give-up here would spend the marker beside it.
 		if (deps.reconnectWindowOpen())
@@ -758,7 +767,8 @@ async function runOnce(
 		const marker = readArmedStreamMarker(deps.marker);
 		if (
 			deps.expectedArmedAt !== undefined &&
-			marker?.armedAt !== deps.expectedArmedAt
+			(marker?.armedAt !== deps.expectedArmedAt ||
+				marker.deferredUntilIdle !== true)
 		)
 			return { result: "blocked", reason: "marker_changed" };
 		if (marker !== undefined && !current())

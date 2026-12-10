@@ -252,7 +252,11 @@ export const streamSessionProductionDeps: StreamSessionOrchestratorDeps = {
 				// checking whether this witness still has an attempt to resume.
 				await settleStreamRestoration();
 				const armed = readArmedStreamMarker();
-				if (armed?.armedAt !== pending.armedAt || armed.attempt !== undefined)
+				if (
+					armed?.armedAt !== pending.armedAt ||
+					armed.deferredUntilIdle !== true ||
+					armed.attempt !== undefined
+				)
 					return;
 				// Re-use the confirmed observation. A silent engine cannot supply
 				// the same witness again after reconciliation cleared the sentinel.
