@@ -373,6 +373,8 @@ type ActiveAttempt = {
 	cancelCause?: StreamStopCause;
 	cancelStop?: Promise<boolean>;
 	cancelRetryWait?: () => void;
+	reconnectLaunch?: Promise<void>;
+	operatorSettlesReconnect?: true;
 };
 
 type ActiveConfigChange = {
@@ -497,6 +499,9 @@ export function createStreamSessionOrchestrator(
 		byEngine = false,
 	): Promise<StartResult> => {
 		if (active !== attempt)
+			return { result: "cancelled", attemptId: attempt.attemptId };
+		// The operator's Stop settles this launch after its runtime work drains.
+		if (attempt.operatorSettlesReconnect)
 			return { result: "cancelled", attemptId: attempt.attemptId };
 		// Cancellation must not race the engine mutex that parked the operator Stop.
 		const parked = engineQueuedStop ?? queuedStop;
@@ -781,9 +786,15 @@ export function createStreamSessionOrchestrator(
 						engineCancelledLaunches.add(launchNumber);
 					},
 				};
-				return ownership.trackLaunch(
+				const launching = ownership.trackLaunch(
 					withStreamLaunchOwnership(context, () => request.launch(context)),
 				);
+				if (request.origin === "link-recovery")
+					attempt.reconnectLaunch = launching.then(
+						() => undefined,
+						() => undefined,
+					);
+				return launching;
 			},
 			classifyUnknown: (error) =>
 				classifyStartFailure("start-rpc", error, attemptId, {
@@ -1271,19 +1282,44 @@ export function createStreamSessionOrchestrator(
 		const owner = ownership.invalidate();
 
 		try {
+			let deadline: StopRequestDeadline | undefined;
+			const cancelledAttempt = active?.cancelled ? active : undefined;
+			if (
+				cause === "operator" &&
+				cancelledAttempt?.reconnectLaunch !== undefined
+			) {
+				// An idle reply while Start is still running may predate the session.
+				// Keep its socket open and use what remains of this Stop's budget.
+				cancelledAttempt.operatorSettlesReconnect = true;
+				const expiresAt = now() + stopDeadlineMs;
+				deadline = {
+					expired: () => now() >= expiresAt,
+					remainingMs: () => Math.max(0, expiresAt - now()),
+				};
+				await settledWithin(cancelledAttempt.reconnectLaunch, stopDeadlineMs);
+				if (ownership.launchPending || deadline.expired())
+					throw new Error("stop_timeout");
+			}
 			// An explicit Stop reaches the engine: it never settles on the
 			// deadline's Stop, which the engine's cancellation may have withheld.
-			const stopping = stopWithinDeadline(stoppedGeneration, {
-				confirmUnknown: cause === "operator",
-				explicit: true,
-			});
+			const stopping = stopWithinDeadline(
+				stoppedGeneration,
+				{
+					confirmUnknown: cause === "operator",
+					explicit: true,
+				},
+				deadline,
+			);
 			if (cancellingStart && active !== undefined)
 				active.cancelStop = stopping.then(
 					() => true,
 					() => false,
 				);
 			await stopping;
-			if (!cancellingStart && ownership.commit(owner, "idle", "idle")) {
+			if (
+				(!cancellingStart || deadline !== undefined) &&
+				ownership.commit(owner, "idle", "idle")
+			) {
 				active = undefined;
 				if (cause === "reconfigure") claimRestart?.(owner);
 			}

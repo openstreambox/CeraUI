@@ -22,6 +22,10 @@ import {
 	connectionRestartDeps,
 	createAutoRestart,
 } from "../modules/streaming/connection-restart.ts";
+import {
+	StreamStartFailure,
+	typedStartFailure,
+} from "../modules/streaming/start-failure-taxonomy.ts";
 import * as orchestrator from "../modules/streaming/stream-session-orchestrator.ts";
 import {
 	createStreamSessionOrchestrator,
@@ -166,6 +170,78 @@ test("a link restart alone settles its own Stop and starts the stream again", as
 		generation: generation + 1,
 	});
 	expect(f.calls).toEqual(["announce:new_address"]);
+});
+
+test("operator Stop waits for a reconnect Start that can outlive its reply", async () => {
+	const dispatched = Promise.withResolvers<void>();
+	const acceptStart = Promise.withResolvers<void>();
+	let engineStreaming = false;
+	const f = fixture({
+		stopRuntime: async () => {
+			engineStreaming = false;
+		},
+	});
+	const reconnecting = f.session.start({
+		origin: "link-recovery",
+		launch: async ({ attemptId }) => {
+			dispatched.resolve();
+			await acceptStart.promise;
+			engineStreaming = true;
+			throw new StreamStartFailure(
+				typedStartFailure(attemptId, "start-rpc", "engine_unavailable"),
+				"unknown",
+			);
+		},
+	});
+	await dispatched.promise;
+	const stopping = f.session.stop("operator");
+	const beforeStartSettles = await Promise.race([
+		stopping.then(({ result }) => result),
+		new Promise<"pending">((resolve) =>
+			setTimeout(() => resolve("pending"), 0),
+		),
+	]);
+	acceptStart.resolve();
+	const stopped = await stopping;
+	const engineAtStopReply = engineStreaming;
+	const reconnectResult = await reconnecting;
+
+	expect(beforeStartSettles).toBe("pending");
+	expect(stopped).toEqual({ result: "stopped" });
+	expect(engineAtStopReply).toBe(false);
+	expect(reconnectResult.result).toBe("cancelled");
+	expect(f.session.snapshot().state).toBe("idle");
+	expect(
+		await f.session.start({
+			origin: "ui",
+			launch: async () => {
+				if (engineStreaming) throw new Error("already streaming");
+			},
+		}),
+	).toMatchObject({ result: "started" });
+});
+
+test("an unresolved reconnect Start uses the Stop deadline and leaves cleanup to the next press", async () => {
+	const launch = Promise.withResolvers<void>();
+	const dispatched = Promise.withResolvers<void>();
+	const f = fixture({ stopDeadlineMs: 20 });
+	const reconnecting = f.session.start({
+		origin: "link-recovery",
+		launch: () => {
+			dispatched.resolve();
+			return launch.promise;
+		},
+	});
+	await dispatched.promise;
+	const stop = await f.session.stop("operator");
+	launch.resolve();
+	expect(await reconnecting).toMatchObject({ result: "cancelled" });
+	expect(stop).toEqual({ result: "stop_failed", reason: "stop_timeout" });
+	expect(f.runtimeStops()).toBe(0);
+	expect(f.session.streamLiveness()).toBe("unknown");
+	expect(await f.session.stop("operator")).toEqual({ result: "stopped" });
+	expect(f.runtimeStops()).toBe(1);
+	expect(f.session.streamLiveness()).toBe("idle");
 });
 
 test("a link restart that shares a profile push's parked Stop stands down; the push starts the stream", async () => {
