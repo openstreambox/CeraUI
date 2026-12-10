@@ -199,6 +199,7 @@ export const REFUSED_DURING_REAUTH: ReadonlySet<string> = new Set([
 	"system.tailscaleJoin",
 	"system.tailscaleLogout",
 	"system.tailscaleSetEnabled",
+	"system.takeBackSystemUpdate",
 	"ui.heartbeat",
 	"wifi.connect",
 	"wifi.connectNew",

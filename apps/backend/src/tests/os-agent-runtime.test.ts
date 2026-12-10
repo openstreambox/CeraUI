@@ -176,34 +176,24 @@ describe("OS install dispatch", () => {
 		expect(calls).toEqual([]);
 	});
 
-	test("seven-day pending slot activates with --now only while no stream is live", async () => {
+	test("seven-day pending slot is never activated with --now, streaming or not", async () => {
 		const calls: boolean[] = [];
-		setup({
-			now: () => receipt.stagedAt + 7 * 24 * 60 * 60_000,
-			armOs: async (now) => {
-				calls.push(now);
-			},
-		});
-		setOrchestratorStateForTest({
-			...initialOrchestratorState(0),
-			phase: "os-activation-armed",
-		});
-		await runOrchestratorTick();
-		expect(calls).toEqual([true]);
-		resetOrchestratorRuntimeForTest();
-		setup({
-			now: () => receipt.stagedAt + 7 * 24 * 60 * 60_000,
-			isStreamLive: () => true,
-			armOs: async (now) => {
-				calls.push(now);
-			},
-		});
-		setOrchestratorStateForTest({
-			...initialOrchestratorState(0),
-			phase: "os-activation-armed",
-		});
-		await runOrchestratorTick();
-		expect(calls).toEqual([true]);
+		for (const live of [false, true]) {
+			resetOrchestratorRuntimeForTest();
+			setup({
+				now: () => receipt.stagedAt + 7 * 24 * 60 * 60_000,
+				isStreamLive: () => live,
+				armOs: async (now) => {
+					calls.push(now);
+				},
+			});
+			setOrchestratorStateForTest({
+				...initialOrchestratorState(0),
+				phase: "os-activation-armed",
+			});
+			await runOrchestratorTick();
+		}
+		expect(calls).toEqual([]);
 	});
 
 	test("post-reboot mismatch quarantines the expected staged version", async () => {

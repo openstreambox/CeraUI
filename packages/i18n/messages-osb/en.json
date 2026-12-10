@@ -816,5 +816,15 @@
 	"notifications.startWaitExpiredNoLink": "Couldn't start the stream: no network link came back. Nothing is retrying now.",
 	"notifications.startWaitExpiredStartFailed": "Couldn't start the stream on the links that are up. Nothing is retrying now.",
 	"notifications.startWaitExpiredNoInput": "No video arrived on the {protocol} input. The stream starts when your camera or encoder sends to it.",
-	"notifications.startWaitExpiredNoInputEnded": "No video arrived on the {protocol} input. Nothing is retrying now."
+	"notifications.startWaitExpiredNoInputEnded": "No video arrived on the {protocol} input. Nothing is retrying now.",
+	"settings.updates.system.takeBack": "Take back install",
+	"settings.updates.system.takingBack": "Taking back…",
+	"settings.updates.system.takeBackTitle": "Take back system version {version}?",
+	"settings.updates.system.takeBackBody": "The device keeps running its current system, and version {version} is not applied at the next restart. Automatic updates do not install it again. You can still install it by hand.",
+	"settings.updates.system.takeBackConfirm": "Take back",
+	"settings.updates.system.takeBackDeadline": "If the device has not restarted into it by {time}, the install is taken back.",
+	"settings.updates.refusal.activationSelected": "The device has already selected this version for the next restart, so it can no longer be taken back.",
+	"notifications.updateSystemTakenBack": "System version {version} waited 7 days without a restart and was taken back. You can install it again.",
+	"timeline.update_os_taken_back.title": "System install taken back",
+	"timeline.update_os_taken_back.detail": "System version {version} is no longer applied at the next restart."
 }

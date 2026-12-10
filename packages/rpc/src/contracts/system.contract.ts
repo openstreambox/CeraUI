@@ -86,6 +86,11 @@ export const systemContract = oc.router({
 	 */
 	checkUpdatesNow: oc.output(successResponseSchema),
 	installUpdatesNow: oc.input(installUpdatesNowInputSchema).output(successResponseSchema),
+	/**
+	 * Takes back a staged system image that is still waiting for its restart.
+	 * The running system stays as it is; the image can be installed again.
+	 */
+	takeBackSystemUpdate: oc.output(successResponseSchema),
 	allowCellularOnce: oc.input(allowCellularOnceInputSchema).output(successResponseSchema),
 
 	/**

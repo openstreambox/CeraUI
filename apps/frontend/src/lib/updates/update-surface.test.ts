@@ -603,3 +603,58 @@ describe("a refused check is said on the page, not only in the dialog", () => {
 		expect(toast.warning).not.toHaveBeenCalled();
 	});
 });
+
+describe("taking back a waiting system image", () => {
+	async function openStaged(): Promise<UpdateSurface> {
+		const surface = createUpdateSurface();
+		const opening = surface.load();
+		answer("system.getUpdateCapabilities", CAPABLE);
+		answer("system.getUpdateSettings", SETTINGS);
+		answer("system.getUpdateDetails", STAGED);
+		await opening;
+		return surface;
+	}
+
+	it("asks the device to take it back and settles once the staged image is gone", async () => {
+		const surface = await openStaged();
+
+		const takeBack = surface.takeBack();
+		await settle();
+		expect(surface.pending("takeBack")).toBe(true);
+		answer("system.takeBackSystemUpdate", { success: true });
+		await settle();
+		answer(
+			"system.getUpdateDetails",
+			details({ staged: null, candidate: null }),
+		);
+		await takeBack;
+
+		expect(requests("system.takeBackSystemUpdate")).toHaveLength(1);
+		expect(surface.pending("takeBack")).toBe(false);
+		expect(surface.refusal).toBeUndefined();
+		expect(surface.details?.os.staged).toBeNull();
+	});
+
+	it("says why when the device has already selected the image for the next restart", async () => {
+		const surface = await openStaged();
+
+		const takeBack = surface.takeBack();
+		await settle();
+		answer("system.takeBackSystemUpdate", {
+			success: false,
+			error: "activation_selected",
+		});
+		await settle();
+		answer("system.getUpdateDetails", STAGED);
+		await takeBack;
+
+		expect(surface.refusal).toEqual({
+			action: "takeBack",
+			reason: "activation_selected",
+		});
+		expect(toast.warning).toHaveBeenCalledWith(
+			en.settings.updates.refusal.title,
+			{ description: en.settings.updates.refusal.activationSelected },
+		);
+	});
+});

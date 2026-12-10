@@ -194,6 +194,7 @@ import {
 	tailscaleJoinProcedure,
 	tailscaleLogoutProcedure,
 	tailscaleSetEnabledProcedure,
+	takeBackSystemUpdateProcedure,
 	updateOutcomeProcedure,
 } from "./procedures/system.procedure.ts";
 import { heartbeatProcedure } from "./procedures/ui.procedure.ts";
@@ -385,6 +386,7 @@ const stableRoutes = {
 		checkForUpdates: checkForUpdatesProcedure,
 		checkUpdatesNow: checkUpdatesNowProcedure,
 		installUpdatesNow: installUpdatesNowProcedure,
+		takeBackSystemUpdate: takeBackSystemUpdateProcedure,
 		allowCellularOnce: allowCellularOnceProcedure,
 		getUpdateDetails: getUpdateDetailsProcedure,
 		sshStart: sshStartProcedure,

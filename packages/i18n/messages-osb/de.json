@@ -813,5 +813,15 @@
 	"notifications.startWaitExpiredNoLink": "Stream nicht gestartet: Keine Netzwerkverbindung kam zurück. Es wird nicht mehr versucht.",
 	"notifications.startWaitExpiredStartFailed": "Stream nicht gestartet: Über die aktiven Verbindungen startete er nicht. Es wird nicht mehr versucht.",
 	"notifications.startWaitExpiredNoInput": "Am {protocol}-Eingang kam kein Video an. Der Stream startet, sobald Kamera oder Encoder dorthin senden.",
-	"notifications.startWaitExpiredNoInputEnded": "Am {protocol}-Eingang kam kein Video an. Es wird nicht mehr versucht."
+	"notifications.startWaitExpiredNoInputEnded": "Am {protocol}-Eingang kam kein Video an. Es wird nicht mehr versucht.",
+	"settings.updates.system.takeBack": "Installation zurücknehmen",
+	"settings.updates.system.takingBack": "Wird zurückgenommen…",
+	"settings.updates.system.takeBackTitle": "Systemversion {version} zurücknehmen?",
+	"settings.updates.system.takeBackBody": "Das Gerät läuft mit seinem aktuellen System weiter, und Version {version} wird beim nächsten Neustart nicht aktiviert. Automatische Updates installieren sie nicht erneut. Du kannst sie weiterhin von Hand installieren.",
+	"settings.updates.system.takeBackConfirm": "Zurücknehmen",
+	"settings.updates.system.takeBackDeadline": "Wenn das Gerät bis {time} nicht mit dieser Version neu gestartet ist, wird die Installation zurückgenommen.",
+	"settings.updates.refusal.activationSelected": "Das Gerät hat diese Version bereits für den nächsten Neustart ausgewählt, daher kann sie nicht mehr zurückgenommen werden.",
+	"notifications.updateSystemTakenBack": "Systemversion {version} hat 7 Tage ohne Neustart gewartet und wurde zurückgenommen. Du kannst sie erneut installieren.",
+	"timeline.update_os_taken_back.title": "Systeminstallation zurückgenommen",
+	"timeline.update_os_taken_back.detail": "Systemversion {version} wird beim nächsten Neustart nicht mehr aktiviert."
 }

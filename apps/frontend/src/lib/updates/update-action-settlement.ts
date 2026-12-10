@@ -4,7 +4,7 @@
  * it is the action's start phase or an outcome the dialog already states; a
  * details read that STARTED after the request settles it when the action's own
  * facts changed from what the dialog showed when the request left: a check's
- * clocks moved, or a different image is staged. The legacy Packages control
+ * clocks moved, a different image is staged, or a staged image is gone. The legacy Packages control
  * (`packages`, `system.startUpdate`) is settled by a CHANGE of the legacy
  * `update_state` kind instead: the install running, or its outcome.
  */
@@ -20,7 +20,8 @@ export type UpdateActionKind =
 	| "install"
 	| "kernel"
 	| "cellular"
-	| "packages";
+	| "packages"
+	| "takeBack";
 export type LegacyKind = UpdateState["kind"];
 
 type CheckClocks = UpdateDetails["checks"];
@@ -56,6 +57,8 @@ const STARTED_BY: Readonly<
 	kernel: KERNEL_UPDATE_PHASES,
 	cellular: INSTALL_STARTED,
 	packages: [],
+	// A taken-back image leaves the update idle.
+	takeBack: ["idle"],
 };
 
 const LEGACY_SETTLES: readonly LegacyKind[] = [
@@ -132,6 +135,12 @@ export function readSettles(
 			return (
 				watch.staged !== undefined &&
 				stagedChanged(watch.staged, details.os.staged)
+			);
+		case "takeBack":
+			return (
+				watch.staged !== undefined &&
+				watch.staged !== null &&
+				details.os.staged === null
 			);
 		case "packages":
 			return false;

@@ -813,5 +813,15 @@
 	"notifications.startWaitExpiredNoLink": "No se pudo iniciar la transmisión: no volvió ningún enlace de red. Ya no se está reintentando.",
 	"notifications.startWaitExpiredStartFailed": "No se pudo iniciar la transmisión con los enlaces que están activos. Ya no se está reintentando.",
 	"notifications.startWaitExpiredNoInput": "No llegó video a la entrada {protocol}. La transmisión inicia cuando tu cámara o codificador le envíe video.",
-	"notifications.startWaitExpiredNoInputEnded": "No llegó video a la entrada {protocol}. Ya no se está reintentando."
+	"notifications.startWaitExpiredNoInputEnded": "No llegó video a la entrada {protocol}. Ya no se está reintentando.",
+	"settings.updates.system.takeBack": "Retirar instalación",
+	"settings.updates.system.takingBack": "Retirando…",
+	"settings.updates.system.takeBackTitle": "¿Retirar la versión {version} del sistema?",
+	"settings.updates.system.takeBackBody": "El dispositivo sigue con su sistema actual y la versión {version} no se aplicará en el próximo reinicio. Las actualizaciones automáticas no la volverán a instalar. Todavía puedes instalarla manualmente.",
+	"settings.updates.system.takeBackConfirm": "Retirar",
+	"settings.updates.system.takeBackDeadline": "Si el dispositivo no se reinicia con esta versión antes de {time}, la instalación se retirará.",
+	"settings.updates.refusal.activationSelected": "El dispositivo ya seleccionó esta versión para el próximo reinicio, así que ya no se puede retirar.",
+	"notifications.updateSystemTakenBack": "La versión {version} del sistema esperó 7 días sin un reinicio y se retiró. Puedes volver a instalarla.",
+	"timeline.update_os_taken_back.title": "Instalación del sistema retirada",
+	"timeline.update_os_taken_back.detail": "La versión {version} del sistema ya no se aplicará en el próximo reinicio."
 }

@@ -813,5 +813,15 @@
 	"notifications.startWaitExpiredNoLink": "Démarrage impossible : aucun lien réseau n'est revenu. Plus aucune tentative en cours.",
 	"notifications.startWaitExpiredStartFailed": "Démarrage impossible : la diffusion n'a pas démarré sur les liens actifs. Plus aucune tentative en cours.",
 	"notifications.startWaitExpiredNoInput": "Aucune vidéo n'est arrivée sur l'entrée {protocol}. La diffusion démarre quand votre caméra ou votre encodeur y envoie de la vidéo.",
-	"notifications.startWaitExpiredNoInputEnded": "Aucune vidéo n'est arrivée sur l'entrée {protocol}. Plus aucune tentative en cours."
+	"notifications.startWaitExpiredNoInputEnded": "Aucune vidéo n'est arrivée sur l'entrée {protocol}. Plus aucune tentative en cours.",
+	"settings.updates.system.takeBack": "Annuler l'installation",
+	"settings.updates.system.takingBack": "Annulation…",
+	"settings.updates.system.takeBackTitle": "Annuler l'installation de la version système {version} ?",
+	"settings.updates.system.takeBackBody": "L'appareil continue d'utiliser son système actuel, et la version {version} ne sera pas appliquée au prochain redémarrage. Les mises à jour automatiques ne la réinstalleront pas. Vous pouvez toujours l'installer manuellement.",
+	"settings.updates.system.takeBackConfirm": "Annuler l'installation",
+	"settings.updates.system.takeBackDeadline": "Si l'appareil n'a pas redémarré sur cette version avant le {time}, l'installation est annulée.",
+	"settings.updates.refusal.activationSelected": "L'appareil a déjà sélectionné cette version pour le prochain redémarrage : l'installation ne peut plus être annulée.",
+	"notifications.updateSystemTakenBack": "La version système {version} a attendu 7 jours sans redémarrage et son installation a été annulée. Vous pouvez la réinstaller.",
+	"timeline.update_os_taken_back.title": "Installation système annulée",
+	"timeline.update_os_taken_back.detail": "La version système {version} ne sera plus appliquée au prochain redémarrage."
 }

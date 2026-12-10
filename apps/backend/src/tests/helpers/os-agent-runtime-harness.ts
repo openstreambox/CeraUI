@@ -84,6 +84,12 @@ export function setup(
 					// Activation I/O is supplied only by cases that exercise it.
 				},
 				readOsReceipt: async () => receipt,
+				// Take-back I/O stays in memory unless a case supplies its own.
+				disarmOs: async () => undefined,
+				readOsTakeBack: async () => undefined,
+				recordOsTakeBack: () => undefined,
+				readOsSerial: async () => candidate.serial,
+				rewindOsSerial: async () => undefined,
 				readBootId: async () => receipt.bootId,
 				readBootedVersion: async () => "2026.9.0",
 				persist: () => {

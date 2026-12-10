@@ -51,6 +51,7 @@ import {
 	type OsStageRunDeps,
 	runOsStageJob,
 } from "./os-stage-run.ts";
+import { clearOsTakeBack } from "./os-take-back.ts";
 import { UpdateQuarantine } from "./quarantine.ts";
 import {
 	readStoredStateFile,
@@ -162,6 +163,7 @@ export function commitStagedManifest(
 	receipt: OsStageReceipt,
 	dir = OS_UPDATE_STATE_DIR,
 ): OsStageReceipt {
+	clearOsTakeBack(dir);
 	writeFileAtomicSync(join(dir, "os-staged.json"), JSON.stringify(receipt));
 	// This MUST follow confirmed RAUC success; mere signature verification never advances replay protection.
 	writeFileAtomicSync(
@@ -173,8 +175,8 @@ export function commitStagedManifest(
 
 /**
  * Moves the receipt to the current boot after a reboot that activated nothing,
- * so the next reboot is judged afresh and the seven-day `@now` clock (keyed on
- * the unchanged `stagedAt`) keeps running on this boot.
+ * so the next reboot is judged afresh and the seven-day wait (keyed on the
+ * unchanged `stagedAt`) keeps running on this boot.
  */
 export async function rebindStagedReceipt(
 	receipt: OsStageReceipt,

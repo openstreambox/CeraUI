@@ -193,6 +193,7 @@ export const EVENT_REGISTRY = {
 	update_download_paused: update('download_paused', updateIdentity, 'info'),
 	update_os_staged: update('os_staged', updateVersion, 'info'),
 	update_os_activation_requested: update('os_activation_requested', updateVersion, 'info'),
+	update_os_taken_back: update('os_taken_back', updateVersion, 'info'),
 	update_os_activated: update('os_activated', updateVersion, 'success'),
 	update_os_rollback: update('os_rollback', updateVersion, 'error'),
 	update_slots_current: update('slots_current', updateIdentity, 'success'),

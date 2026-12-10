@@ -252,6 +252,7 @@ const ACTION_REFUSAL_KEYS: ReadonlyMap<string, string> = new Map([
 	["booted_version_unknown", "settings.updates.refusal.bootedVersionUnknown"],
 	["not_connected", "settings.updates.refusal.notConnected"],
 	["os_recovery_unproven", "settings.updates.refusal.osRecoveryUnproven"],
+	["activation_selected", "settings.updates.refusal.activationSelected"],
 ]);
 
 /** A known refusal token resolves to its own sentence; anything else is generic. */

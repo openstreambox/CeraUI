@@ -25,6 +25,7 @@ const ACTION_LABEL = {
 	kernel: () => m['settings.updates.kernel.installNow'](),
 	cellular: () => m['settings.updates.cellular.approve'](),
 	packages: () => m['general.updateButton'](),
+	takeBack: () => m['settings.updates.system.takeBack'](),
 } satisfies Readonly<Record<UpdateActionKind, () => string>>;
 </script>
 

@@ -102,6 +102,7 @@ import {
 	allowCellularOnce,
 	checkUpdatesNow,
 	installUpdatesNow,
+	takeBackStagedOsNow,
 } from "../../modules/system/update-orchestrator/runtime.ts";
 import {
 	loadUpdateSettings,
@@ -314,6 +315,18 @@ export const installUpdatesNowProcedure = authedProcedure
 			return { success: false, error: outcome.reason };
 		}
 		logger.info("System: manual update install started (orchestrator)");
+		return { success: true };
+	});
+
+export const takeBackSystemUpdateProcedure = authedProcedure
+	.output(successResponseSchema)
+	.handler(async () => {
+		const outcome = await takeBackStagedOsNow();
+		if (!outcome.takenBack) {
+			logger.info(`System: system image take-back refused (${outcome.reason})`);
+			return { success: false, error: outcome.reason };
+		}
+		logger.info(`System: staged system image ${outcome.version} taken back`);
 		return { success: true };
 	});
 

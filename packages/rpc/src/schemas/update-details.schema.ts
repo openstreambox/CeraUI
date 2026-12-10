@@ -102,6 +102,12 @@ export const updateCredentialsSchema = z.object({
 });
 export type UpdateCredentials = z.infer<typeof updateCredentialsSchema>;
 
+/**
+ * How long a staged system image may wait for its restart before the device
+ * takes it back. `staged.stagedAt` plus this is the take-back deadline.
+ */
+export const OS_STAGED_WAIT_MS = 7 * 24 * 60 * 60_000;
+
 export const updateDetailsSchema = z.object({
 	/** `null` unless the image declares `slot-sync` AND `rauc status` answered. */
 	slots: z.array(updateSlotStatusSchema).nullable(),

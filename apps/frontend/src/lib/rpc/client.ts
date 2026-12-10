@@ -1238,6 +1238,7 @@ export interface TypedRPC {
 		installUpdatesNow: (
 			input?: InstallUpdatesNowInput,
 		) => Promise<SuccessResponse>;
+		takeBackSystemUpdate: () => Promise<SuccessResponse>;
 		allowCellularOnce: (
 			input: AllowCellularOnceInput,
 		) => Promise<SuccessResponse>;

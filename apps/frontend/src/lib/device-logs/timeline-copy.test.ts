@@ -271,6 +271,11 @@ describe("eventCopy: a detail sentence for every code", () => {
 			fill(t.update_os_activation_requested.detail, { version: "2026.11.5" }),
 		],
 		[
+			"update_os_taken_back",
+			{ id: "u", version: "2026.11.5" },
+			fill(t.update_os_taken_back.detail, { version: "2026.11.5" }),
+		],
+		[
 			"update_os_activated",
 			{ id: "u", version: "2026.11.6" },
 			fill(t.update_os_activated.detail, { version: "2026.11.6" }),

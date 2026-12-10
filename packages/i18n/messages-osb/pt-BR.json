@@ -813,5 +813,15 @@
 	"notifications.startWaitExpiredNoLink": "Não foi possível iniciar a transmissão: nenhum link de rede voltou. Nada está sendo tentado agora.",
 	"notifications.startWaitExpiredStartFailed": "Não foi possível iniciar a transmissão com os links ativos. Nada está sendo tentado agora.",
 	"notifications.startWaitExpiredNoInput": "Nenhum vídeo chegou na entrada {protocol}. A transmissão inicia quando sua câmera ou encoder enviar para ela.",
-	"notifications.startWaitExpiredNoInputEnded": "Nenhum vídeo chegou na entrada {protocol}. Nada está sendo tentado agora."
+	"notifications.startWaitExpiredNoInputEnded": "Nenhum vídeo chegou na entrada {protocol}. Nada está sendo tentado agora.",
+	"settings.updates.system.takeBack": "Desfazer instalação",
+	"settings.updates.system.takingBack": "Desfazendo…",
+	"settings.updates.system.takeBackTitle": "Desfazer a instalação da versão {version} do sistema?",
+	"settings.updates.system.takeBackBody": "O dispositivo continua com o sistema atual, e a versão {version} não será aplicada na próxima reinicialização. As atualizações automáticas não vão instalá-la de novo. Você ainda pode instalá-la manualmente.",
+	"settings.updates.system.takeBackConfirm": "Desfazer",
+	"settings.updates.system.takeBackDeadline": "Se o dispositivo não reiniciar nesta versão até {time}, a instalação será desfeita.",
+	"settings.updates.refusal.activationSelected": "O dispositivo já selecionou esta versão para a próxima reinicialização, então a instalação não pode mais ser desfeita.",
+	"notifications.updateSystemTakenBack": "A versão {version} do sistema esperou 7 dias sem uma reinicialização e a instalação foi desfeita. Você pode instalá-la de novo.",
+	"timeline.update_os_taken_back.title": "Instalação do sistema desfeita",
+	"timeline.update_os_taken_back.detail": "A versão {version} do sistema não será mais aplicada na próxima reinicialização."
 }

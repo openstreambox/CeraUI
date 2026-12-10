@@ -197,9 +197,11 @@ const activityEta = $derived(activityPhase ? etaMinutes(orchestrator?.progress?.
 					checking={surface.pending('check')}
 					{details}
 					installing={surface.pending('install')}
+					takingBack={surface.pending('takeBack')}
 					nothingNewer={surface.osNothingNewer(orchestrator?.phase)}
 					onCheck={() => void surface.checkNow()}
 					onInstall={() => void surface.installNow()}
+					onTakeBack={() => surface.takeBack()}
 					wire={orchestrator}
 				/>
 			{/if}

@@ -117,6 +117,8 @@ export interface UpdateSurface {
 	installKernel(): Promise<void>;
 	installPackages(): Promise<void>;
 	approveCellular(id: string): Promise<void>;
+	/** Hands back a staged system image that the device has not restarted into. */
+	takeBack(): Promise<void>;
 	reset(): void;
 }
 
@@ -329,6 +331,8 @@ export function createUpdateSurface(): UpdateSurface {
 		checkNow: () => actions.run("check", [() => rpc.system.checkUpdatesNow()]),
 		installNow: () =>
 			actions.run("install", [() => rpc.system.installUpdatesNow()]),
+		takeBack: () =>
+			actions.run("takeBack", [() => rpc.system.takeBackSystemUpdate()]),
 		installKernel: async () => {
 			if (!kernelReady()) return;
 			await actions.run("kernel", [

@@ -13,13 +13,8 @@ import {
 	resetSshServiceRunner,
 	setSshServiceRunner,
 } from "../modules/system/ssh.ts";
-import {
-	resetOrchestratorRuntimeForTest,
-	runOrchestratorTick,
-	setOrchestratorStateForTest,
-} from "../modules/system/update-orchestrator/runtime.ts";
+import { resetOrchestratorRuntimeForTest } from "../modules/system/update-orchestrator/runtime.ts";
 import { reconcileStaleUnits } from "../modules/system/update-orchestrator/stale-services.ts";
-import { initialOrchestratorState } from "../modules/system/update-orchestrator/types.ts";
 import {
 	poweroffProcedure,
 	rebootProcedure,
@@ -27,7 +22,6 @@ import {
 	setPowerCommandRunner,
 	sshStopProcedure,
 } from "../rpc/procedures/system.procedure.ts";
-import { receipt, setup } from "./helpers/os-agent-runtime-harness.ts";
 
 const context = buildControlContext();
 const env = { ...process.env };
@@ -109,39 +103,6 @@ test("SSH timeout releases on positive evidence and a healthy retry is admitted"
 		});
 		await call(sshStopProcedure, undefined, { context });
 		expect(calls).toEqual(["stop"]);
-	} finally {
-		probe.mockRestore();
-	}
-});
-
-test("timed arm uncertainty releases only on positively failed terminal arm evidence", async () => {
-	// Given the actual timed arm path and PID 1's completed failure.
-	const probe = spyOn(spawnPolicy, "spawnWithTimeout").mockResolvedValue({
-		exitCode: 0,
-		stdout:
-			"Job=0\nActiveState=failed\nSubState=failed\nExecMainCode=1\nExecMainStatus=1\nResult=exit-code\n",
-		stderr: "",
-	});
-	setup({
-		now: () => receipt.stagedAt + 7 * 24 * 60 * 60_000,
-		armOs: async () => {
-			throw new SpawnTimeoutError("arm");
-		},
-	});
-	setOrchestratorStateForTest({
-		...initialOrchestratorState(0),
-		phase: "os-activation-armed",
-	});
-	try {
-		// When the real tick submits and observes uncertain arm completion.
-		await expect(runOrchestratorTick()).rejects.toBeInstanceOf(
-			SpawnTimeoutError,
-		);
-		await Promise.resolve();
-		await Promise.resolve();
-		// Then terminal failure resolves the reservation, not an arbitrary exception.
-		expect(isDisruptiveActionPending()).toBe(false);
-		expect(probe).toHaveBeenCalledTimes(1);
 	} finally {
 		probe.mockRestore();
 	}

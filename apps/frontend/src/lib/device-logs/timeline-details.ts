@@ -138,6 +138,7 @@ export const DETAILS: { readonly [C in EventCode]: Detail<C> | null } = {
 	update_download_paused: () => plain("update_download_paused"),
 	update_os_staged: version("update_os_staged"),
 	update_os_activation_requested: version("update_os_activation_requested"),
+	update_os_taken_back: version("update_os_taken_back"),
 	update_os_activated: version("update_os_activated"),
 	update_os_rollback: version("update_os_rollback"),
 	update_slots_current: null,

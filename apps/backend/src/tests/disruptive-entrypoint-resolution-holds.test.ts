@@ -19,7 +19,6 @@ import {
 } from "../modules/system/ssh.ts";
 import {
 	resetOrchestratorRuntimeForTest,
-	runOrchestratorTick,
 	setOrchestratorStateForTest,
 } from "../modules/system/update-orchestrator/runtime.ts";
 import { reconcileStaleUnits } from "../modules/system/update-orchestrator/stale-services.ts";
@@ -31,7 +30,6 @@ import {
 	setPowerCommandRunner,
 	sshStopProcedure,
 } from "../rpc/procedures/system.procedure.ts";
-import { receipt, setup } from "./helpers/os-agent-runtime-harness.ts";
 
 const env = { ...process.env };
 const context = buildControlContext();
@@ -59,7 +57,7 @@ afterEach(() => {
 	rmSync(dir, { recursive: true, force: true });
 });
 
-for (const entry of ["stale", "ssh", "arm"] as const) {
+for (const entry of ["stale", "ssh"] as const) {
 	for (const evidence of ["running-job", "unreachable"] as const) {
 		test(`${entry} timeout holds while ${evidence} and resolves only with positive completion`, async () => {
 			// Given a real entry point and PID 1 initially unable to prove settlement.
@@ -110,21 +108,6 @@ for (const entry of ["stale", "ssh", "arm"] as const) {
 							await call(sshStopProcedure, undefined, { context }),
 						).toEqual({ success: false });
 						break;
-					case "arm":
-						setup({
-							now: () => receipt.stagedAt + 7 * 24 * 60 * 60_000,
-							armOs: async () => {
-								throw new SpawnTimeoutError("arm");
-							},
-						});
-						setOrchestratorStateForTest({
-							...initialOrchestratorState(0),
-							phase: "os-activation-armed",
-						});
-						await expect(runOrchestratorTick()).rejects.toBeInstanceOf(
-							SpawnTimeoutError,
-						);
-						break;
 					default: {
 						const exhaustive: never = entry;
 						throw exhaustive;
@@ -166,44 +149,6 @@ test("failed power retry preserves an earlier possibly accepted shutdown", async
 		success: false,
 		error: "update_in_progress",
 	});
-});
-
-test("uncertain timed arm with successful terminal evidence retains shutdown and permits explicit reboot retry", async () => {
-	// Given an unknown client outcome but positive terminal arm success.
-	const probe = spyOn(spawnPolicy, "spawnWithTimeout").mockResolvedValue({
-		exitCode: 0,
-		stdout:
-			"Job=0\nActiveState=inactive\nSubState=dead\nExecMainCode=1\nExecMainStatus=0\nResult=success\n",
-		stderr: "",
-	});
-	setup({
-		now: () => receipt.stagedAt + 7 * 24 * 60 * 60_000,
-		armOs: async () => {
-			throw new Error("uncertain arm");
-		},
-	});
-	setOrchestratorStateForTest({
-		...initialOrchestratorState(0),
-		phase: "os-activation-armed",
-	});
-	const calls: string[] = [];
-	setPowerCommandRunner((command) => {
-		calls.push(command);
-	});
-	try {
-		// When the real arm entry receives its uncertain result and the operator retries.
-		await expect(runOrchestratorTick()).rejects.toThrow("uncertain arm");
-		await Promise.resolve();
-		await Promise.resolve();
-		expect(isDisruptiveActionPending()).toBe(true);
-		const retry = await call(rebootProcedure, undefined, { context });
-		// Then successful arming cannot open a start window but has a fenced escape.
-		expect(retry).toEqual({ success: true });
-		expect(calls).toEqual(["reboot"]);
-		expect(isDisruptiveActionPending()).toBe(true);
-	} finally {
-		probe.mockRestore();
-	}
 });
 
 for (const phase of ["committing", "os-staging", "syncing"] as const) {
