@@ -19,6 +19,7 @@ import { run } from "../../../helpers/run.ts";
 import { getms } from "../../../helpers/time.ts";
 import { resolveSystemBusAddress } from "../../bluetooth/bluetooth-constants.ts";
 import { isBindMapWriterSettled } from "../../streaming/bind-map-writer.ts";
+import { isStreamReconcileHoldReleased } from "../../system/stream-reconciliation-latch.ts";
 import { wifiRadioPublicationPending } from "../../wifi/wifi-adapter-admission.ts";
 import { getPersistedWifiAdapterModes } from "../../wifi/wifi-adapter-mode-intent.ts";
 import { wifiMutationSnapshot } from "../../wifi/wifi-mutation-tokens.ts";
@@ -96,6 +97,12 @@ export type SteerIo = Readonly<{
 	/** Permanent MACs of radios set up as a hotspot, normalized. */
 	hotspotModes(): ReadonlySet<string>;
 	publishing(): boolean;
+	/**
+	 * Boot has asked the engine what the stream is (the reconcile returned or
+	 * threw). Before that the stream reads idle without proof, so no round runs:
+	 * nothing is locked, moved or swept until it is true.
+	 */
+	settled(): boolean;
 	now(): number;
 	monotonicMs(): number | undefined;
 	timers: LoopTimers;
@@ -225,6 +232,8 @@ function assemble(
 	});
 	const loop: SteerLoop = new SteerLoop({
 		round: (view) => {
+			// The observer's next read or the sweep's next second asks again.
+			if (!io.settled()) return Promise.resolve();
 			connect();
 			poll.check();
 			return round(coordinator, view);
@@ -478,6 +487,7 @@ export function defaultSteerIo(dir?: string): SteerIo {
 				),
 			),
 		publishing: wifiRadioPublicationPending,
+		settled: isStreamReconcileHoldReleased,
 		now: () => performance.now(),
 		monotonicMs: () => orUndefined(monotonicMs),
 		timers: {

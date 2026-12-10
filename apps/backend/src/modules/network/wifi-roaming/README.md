@@ -27,6 +27,8 @@ Runtime config (`config.json`):
   in the file needs a restart of the backend. The `network.turnOffWifiRoaming`
   command needs none: it saves `off` and ends `steer` in the running backend,
   taking its locks off.
+  At any level, nothing is locked, moved or taken off before boot has asked
+  the engine what the stream is.
 - `steer_move_path`: only for `steer`. `auto` (the default): a planned move
   keeps its link in the bond where the sender's reports vouch for it, and takes
   it out first otherwise. `in-bond` never takes it out, `mark-first` always.
