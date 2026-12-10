@@ -110,6 +110,7 @@ import {
 	readArmedStreamMarker,
 	writeArmedStreamMarker,
 } from "./armed-stream-marker.ts";
+import type { BindMapPublication } from "./bind-map-writer.ts";
 import { captureOperatorStopIntent } from "./operator-stop-intent.ts";
 import { awaitRecoveryBarrier } from "./recovery-barrier.ts";
 import type { RestorationFailure } from "./stream-reconnect.ts";
@@ -357,9 +358,10 @@ async function defaultLaunch(
 ): Promise<RestorationLaunchOutcome> {
 	const [
 		{ validateConfig },
-		{ resolveSrtla },
+		{ landedIpList, resolveSrtla },
 		{
 			followNetworkChanges,
+			IP_LIST_WRITE_FAILED,
 			prepareSrtlaIpAddresses,
 			stopFollowingNetworkChanges,
 		},
@@ -385,11 +387,12 @@ async function defaultLaunch(
 	const launchConfig = { ...unset, ...config, ...startAudio.config };
 	let resolved: Awaited<ReturnType<typeof validateConfig>>;
 	let receiver: string | undefined;
+	let publication: BindMapPublication;
 	try {
 		resolved = await validateConfig(launchConfig, startAudio);
 		receiver = resolved.srtlaAddr;
 		if (!current()) return { ok: false, reason: "start_cancelled" };
-		await prepareSrtlaIpAddresses(resolved.srtlaAddr);
+		publication = await prepareSrtlaIpAddresses(resolved.srtlaAddr);
 	} catch (error) {
 		if (
 			error instanceof Error &&
@@ -413,6 +416,16 @@ async function defaultLaunch(
 	if (!current()) {
 		await releaseUnownedHolders();
 		return { ok: false, reason: "start_cancelled" };
+	}
+	if (!landedIpList(publication)) {
+		await releaseUnownedHolders();
+		return {
+			ok: false,
+			reason: "start_failed",
+			receiver: resolved.srtlaAddr,
+			failureClass: "start_invalid",
+			failureCode: IP_LIST_WRITE_FAILED,
+		};
 	}
 	// The engine ended the launch after its deadline: still a cancellation here.
 	let engineCancelled = false;
@@ -892,6 +905,9 @@ async function runOnce(
 		deps.logger.warn("stream restoration attempt failed", {
 			module: "streaming",
 			reason: launched.reason,
+			...(launched.failureCode === undefined
+				? {}
+				: { code: launched.failureCode }),
 			elapsedMs: attemptElapsedMs,
 			reconnecting,
 		});

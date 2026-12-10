@@ -66,6 +66,7 @@ import {
 import { senderSocketSources } from "../sender-sockets.ts";
 import {
 	getLastPublishedBond,
+	landedIpList,
 	observeSenderReload,
 	restartSrtla,
 	runWithPublishedBond,
@@ -75,6 +76,7 @@ import { acceptStartAudio } from "../start-audio.ts";
 import {
 	classifyStartFailure,
 	StreamStartFailure,
+	typedStartFailure,
 } from "../start-failure-taxonomy.ts";
 import type { StopRequestDeadline } from "../stop-request-deadline.ts";
 import {
@@ -395,6 +397,37 @@ export function stopFollowingNetworkChanges(generation: number): void {
 	endRoamingMoveSession(generation);
 }
 
+export const IP_LIST_WRITE_FAILED = "ip_list_write_failed";
+
+/** Require this launch's IP list before installing the follower or spawning. */
+export async function publishLaunchIpList(
+	address: string,
+	attemptId: string,
+): Promise<void> {
+	try {
+		const publication = await prepareSrtlaIpAddresses(address);
+		assertStreamLaunchOwnership();
+		if (!landedIpList(publication))
+			throw new StreamStartFailure(
+				typedStartFailure(
+					attemptId,
+					"params",
+					"start_invalid",
+					IP_LIST_WRITE_FAILED,
+				),
+			);
+	} catch (error) {
+		// Publication may have opened adapter holders that no sender will use.
+		await closeAdapterLeases();
+		if (error instanceof StreamStartFailure) throw error;
+		throw new StreamStartFailure(
+			classifyStartFailure("params", error, attemptId, {
+				warn: (message, meta) => logger.warn(message, meta),
+			}),
+		);
+	}
+}
+
 export async function start(
 	conn: WebSocket,
 	params: ConfigParameters,
@@ -452,18 +485,7 @@ export async function start(
 		sessionResources.removeNetworkInterfacesChangeListener();
 	}
 
-	try {
-		await prepareSrtlaIpAddresses(c.srtlaAddr);
-		assertStreamLaunchOwnership();
-	} catch (error) {
-		// Publication opened adapter holders that no sender will ever use.
-		await closeAdapterLeases();
-		throw new StreamStartFailure(
-			classifyStartFailure("params", error, attemptId, {
-				warn: (message, meta) => logger.warn(message, meta),
-			}),
-		);
-	}
+	await publishLaunchIpList(c.srtlaAddr, attemptId);
 	followNetworkChanges(c.srtlaAddr, generation, { checkAdoption: true });
 
 	let result: StartStreamResult;

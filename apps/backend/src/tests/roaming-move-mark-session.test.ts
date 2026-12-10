@@ -168,8 +168,11 @@ beforeEach(() => {
 		shown.push(name);
 	});
 	spyOn(preparation, "prepareSrtlaIpAddresses").mockResolvedValue({
+		ok: true,
+		generation: 1,
 		changed: false,
-	} as never);
+		sidecarPath: "bind-map.json",
+	});
 	spyOn(streaming, "getIsStreaming").mockImplementation(() => true);
 });
 

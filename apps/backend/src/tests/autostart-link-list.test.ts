@@ -346,8 +346,9 @@ describe("the list of links at a Start at boot", () => {
 		expect(b.list()).toBe("192.0.2.1");
 	});
 
-	test("a Start at boot that ends before a sender is started stops following and closes the adapter holders", async () => {
+	test("Start at boot refuses a failed publication instead of using an old IP list", async () => {
 		const b = box();
+		writeFileSync(setup.ips_file ?? "", "198.51.100.4");
 		// The writer answers that the list did not reach the disk.
 		b.listWrites(async () => ({
 			ok: false,
@@ -357,14 +358,14 @@ describe("the list of links at a Start at boot", () => {
 
 		await b.autostart();
 
-		expect(b.warnings()).toContain(
-			"startStream: IP list read failed; aborting start",
-		);
 		expect(b.starts).toEqual(["failed"]);
-		expect(b.endings[0]?.failure?.phase).toBe("params");
+		expect(b.endings[0]?.failure).toMatchObject({
+			phase: "params",
+			code: "ip_list_write_failed",
+			retriable: false,
+		});
 		expect(b.senderRead).toEqual([]);
-		// It followed the networks until the launch ended.
-		expect(b.followed).toHaveBeenCalledTimes(1);
+		expect(b.followed).not.toHaveBeenCalled();
 		expect(b.followers.size).toBe(0);
 		expect(b.closedLeases).toHaveBeenCalledTimes(1);
 	});

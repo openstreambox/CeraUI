@@ -557,7 +557,7 @@ const wroteIpList = (publication: BindMapPublication) =>
 
 /** The publication's IP list is on disk, including one whose rename landed
  * before the publication timed out. */
-const landedIpList = (publication: BindMapPublication) =>
+export const landedIpList = (publication: BindMapPublication) =>
 	wroteIpList(publication) ||
 	(!publication.ok && publication.ipListLanded === true);
 
