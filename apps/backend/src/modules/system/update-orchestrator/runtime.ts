@@ -107,6 +107,10 @@ import {
 } from "./kernel-runtime.ts";
 import { KernelUpdateError } from "./kernel-state.ts";
 import {
+	type LegacyOsRecoveryRequest,
+	legacyOsRecoveryAgentMatches,
+} from "./legacy-os-recovery.ts";
+import {
 	inspectSlotSync,
 	resetSlotSyncFailure,
 	type SlotSyncProbeState,
@@ -154,8 +158,11 @@ import {
 	saveAuthoritativeStartupState,
 } from "./os-authoritative-settlement.ts";
 import { readInstalledImage } from "./os-installed-image.ts";
-import type { OsChannelManifest } from "./os-manifest.ts";
-import { readBootedOsReleaseVersion } from "./os-manifest.ts";
+import {
+	OS_VERSION_PATTERN,
+	type OsChannelManifest,
+	readBootedOsReleaseVersion,
+} from "./os-manifest.ts";
 import type { ReceiptFileIdentity } from "./os-receipt-file-identity.ts";
 import {
 	acknowledgeRetiredReceipt,
@@ -3285,11 +3292,12 @@ function osAttemptIntentPresent(): boolean {
 	}
 }
 
-/** Log fields for an unsafe record: the notice id and version, never the URL. */
+/** Log the notice id and only a validated version. */
 function unsafeRecordLogFields(record: OsStageRecovery) {
+	const version = osStageCandidateVersion(record.candidateKey);
 	return {
 		noticeId: osStageNoticeId(record.candidateKey),
-		version: osStageCandidateVersion(record.candidateKey),
+		version: OS_VERSION_PATTERN.test(version) ? version : "unknown",
 		reason: record.reason,
 	};
 }
@@ -3300,7 +3308,9 @@ function unsafeRecordLogFields(record: OsStageRecovery) {
  * UNSAFE_REPROOF_INTERVAL_MS) and on a check press. On proof the reducer
  * hands the candidate to the operator and makes the OS check due now.
  */
-async function maybeConfirmOsStageRecovery(): Promise<UnsafeRecordProof> {
+async function maybeConfirmOsStageRecovery(
+	support?: LegacyOsRecoveryRequest,
+): Promise<UnsafeRecordProof> {
 	const record = state.osStageRecovery;
 	if (
 		state.phase !== "failed" ||
@@ -3323,13 +3333,17 @@ async function maybeConfirmOsStageRecovery(): Promise<UnsafeRecordProof> {
 	}
 	await using settlement = begun;
 	const generation = stateGeneration;
-	const evidence = await readUnsafeRecordEvidence(settlement.lease);
+	const evidence = await readUnsafeRecordEvidence(
+		settlement.lease,
+		support === undefined,
+	);
 	if (stateGeneration !== generation) return "superseded";
 	if (evidence === "unreadable" || evidence === "install-live") return evidence;
+	if (support && evidence.origin !== null) return "not-applicable";
 	const identity = unsafeRecordIdentity(record);
 	unsafeQuietSeenFor = identity;
 	const blocker = osStageUnsafeRecordBlocker(
-		evidence,
+		support ? { ...evidence, origin: support.origin } : evidence,
 		record,
 		osStageCandidateVersion(record.candidateKey),
 	);
@@ -3346,6 +3360,18 @@ async function maybeConfirmOsStageRecovery(): Promise<UnsafeRecordProof> {
 		return blocker;
 	}
 	if (!(await settlement.matches())) return "superseded";
+	if (support) {
+		if (await deps.readActivationArmed()) return "activation-armed";
+		if (
+			!legacyOsRecoveryAgentMatches(support.agentSha256) ||
+			stateGeneration !== generation ||
+			osSettlementPersistence.pending ||
+			!settlement.lease.held()
+		)
+			return "superseded";
+		if (deps.isStreamLive() || isDisruptiveActionPending())
+			return "install-live";
+	}
 	const beforeConfirmation = state;
 	dispatchOsSettlement({
 		type: "OS_STAGE_RECOVERY_CONFIRMED",
@@ -3356,9 +3382,23 @@ async function maybeConfirmOsStageRecovery(): Promise<UnsafeRecordProof> {
 	clearOsStageNotices(osStageNoticeId(record.candidateKey));
 	logger.info("update-orchestrator: unsafe OS record proven safe", {
 		event: "os-unsafe-record-confirmed",
+		...(support ? { source: "local-support" } : {}),
 		...unsafeRecordLogFields(record),
 	});
 	return "confirmed";
+}
+
+/** Only the root Unix socket may supply historical evidence for a legacy record. */
+export async function recoverLegacyOsStage(
+	support: LegacyOsRecoveryRequest,
+): Promise<UnsafeRecordProof> {
+	if (
+		!isDisruptiveUpdateAuthoritySettled() ||
+		publishingIntentPending(deps.osAttemptIntentStore)
+	)
+		return "unreadable";
+	if (deps.isStreamLive() || isDisruptiveActionPending()) return "install-live";
+	return maybeConfirmOsStageRecovery(support);
 }
 
 /**
@@ -3368,10 +3408,11 @@ async function maybeConfirmOsStageRecovery(): Promise<UnsafeRecordProof> {
  */
 async function readUnsafeRecordEvidence(
 	lease: OsStageControlLease,
+	reconcile: boolean,
 ): Promise<OsStageUnsafeEvidence | "unreadable" | "install-live"> {
 	try {
 		const writer = await (deps.observeOsWriter ?? observeRuntimeOsWriter)(
-			lease,
+			reconcile ? lease : undefined,
 		);
 		if (writer.kind === "unreadable") return "unreadable";
 		if (writer.kind === "live") return "install-live";
