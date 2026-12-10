@@ -20,6 +20,7 @@ import {
 	type RestartFailure,
 	type RestorationFailure,
 	reconnectSettings,
+	type StartWithoutInputBy,
 	type StreamReconnect,
 	type StreamReconnectExpiry,
 	type StreamReconnectStatus,
@@ -62,7 +63,37 @@ const EXPIRED_NO_INPUT_RESUMES = {
 	msg: "Couldn't reconnect: no video is arriving on the {protocol} input. The stream starts again when your camera or encoder sends to it.",
 } as const;
 
+/**
+ * The same ends for a window that began with a Start, with no stream before
+ * it: nothing was reconnected, and nothing starts "again".
+ */
+const FIRST_START_EXPIRED_MESSAGES: typeof EXPIRED_MESSAGES = {
+	no_link: {
+		key: "notifications.startWaitExpiredNoLink",
+		msg: "Couldn't start the stream: no network link came back. Nothing is retrying now.",
+	},
+	start_failed: {
+		key: "notifications.startWaitExpiredStartFailed",
+		msg: "Couldn't start the stream on the links that are up. Nothing is retrying now.",
+	},
+	no_input: {
+		key: "notifications.startWaitExpiredNoInputEnded",
+		msg: "No video arrived on the {protocol} input. Nothing is retrying now.",
+	},
+};
+
+const FIRST_START_NO_INPUT_RESUMES = {
+	key: "notifications.startWaitExpiredNoInput",
+	msg: "No video arrived on the {protocol} input. The stream starts when your camera or encoder sends to it.",
+} as const;
+
 const INPUT_LABELS = { rtmp: "RTMP", srt: "SRT" } as const;
+
+/**
+ * The window's end is told with the notice of the Start at boot, which the
+ * window then takes away where it takes away its own.
+ */
+let endToldAsAutostart = false;
 
 async function build(): Promise<StreamReconnect> {
 	const [
@@ -76,6 +107,8 @@ async function build(): Promise<StreamReconnect> {
 		{ restartStart, CONNECTION_RESTART_FAILED },
 		{ broadcastMsg },
 		{ notificationBroadcast, notificationRemove },
+		{ tellAutostartWaitEnded },
+		{ clearAutostartFailureNotice },
 		{
 			clearArmedStreamMarker,
 			holdArmedStreamMarker,
@@ -99,6 +132,8 @@ async function build(): Promise<StreamReconnect> {
 		import("./connection-restart.ts"),
 		import("../ui/websocket-server.ts"),
 		import("../ui/notifications.ts"),
+		import("./streamloop/autostart.ts"),
+		import("./streamloop/autostart-failed-notice.ts"),
 		import("./armed-stream-marker.ts"),
 		import("./stream-restoration.ts"),
 		import("./network-input-recovery.ts"),
@@ -130,46 +165,73 @@ async function build(): Promise<StreamReconnect> {
 		beginRestart: () => beginConnectionRestart(),
 		start: (stillWanted) => restartStart(stillWanted, "link-recovery"),
 		publish: (status) => broadcastMsg("status", { stream_reconnect: status }),
-		announceReconnected: () =>
+		// A window that began with a Start reconnected nothing: it started.
+		announceReconnected: ({ firstStart }) =>
 			notificationBroadcast(
 				"connection_restarted",
 				"info",
-				"Stream reconnected.",
+				firstStart ? "Stream started." : "Stream reconnected.",
 				10,
 				false,
 				true,
 				true,
-				"notifications.streamReconnected",
+				firstStart
+					? "notifications.streamStarted"
+					: "notifications.streamReconnected",
 			),
-		announceExpired: (reason, token, input, resumes) => {
+		announceExpired: (reason, token, input, resumes, window) => {
+			const firstStart = window?.firstStart === true;
 			const { key, msg } =
 				reason === "no_input" && resumes === true
-					? EXPIRED_NO_INPUT_RESUMES
-					: EXPIRED_MESSAGES[reason];
+					? firstStart
+						? FIRST_START_NO_INPUT_RESUMES
+						: EXPIRED_NO_INPUT_RESUMES
+					: (firstStart ? FIRST_START_EXPIRED_MESSAGES : EXPIRED_MESSAGES)[
+							reason
+						];
 			const protocol = input !== undefined ? INPUT_LABELS[input] : undefined;
+			const message =
+				protocol !== undefined ? msg.replace("{protocol}", protocol) : msg;
+			const action = {
+				schema: 1,
+				kind: "command",
+				command: "keep-reconnecting",
+				token,
+				labelKey: "notifications.keepTrying",
+			} as const;
+			if (window?.atBoot === true) {
+				// The ending of the Start at boot, told once: its notice, not a
+				// second one beside it.
+				endToldAsAutostart = true;
+				tellAutostartWaitEnded({
+					missing: reason,
+					message,
+					...(protocol !== undefined ? { protocol } : {}),
+					resumes: resumes === true,
+					recorded: window.toldBefore,
+					action,
+				});
+				return;
+			}
 			notificationBroadcast(
 				CONNECTION_RESTART_FAILED,
 				"error",
-				protocol !== undefined ? msg.replace("{protocol}", protocol) : msg,
+				message,
 				0,
 				true,
 				true,
 				true,
 				key,
 				protocol !== undefined ? { protocol } : undefined,
-				{
-					action: {
-						schema: 1,
-						kind: "command",
-						command: "keep-reconnecting",
-						token,
-						labelKey: "notifications.keepTrying",
-					},
-				},
+				{ action },
 			);
 		},
 		clearExpired: () => {
 			notificationRemove(CONNECTION_RESTART_FAILED);
+			if (endToldAsAutostart) {
+				endToldAsAutostart = false;
+				clearAutostartFailureNotice();
+			}
 		},
 		networkInput: () => networkInputOfPipeline(getConfig().pipeline),
 		publisherAway: networkInputPublisherAway,
@@ -258,10 +320,11 @@ export async function reconnectAfterRestorationFailure(
  * pipeline reads a network input and the gateway's log is sure nothing
  * publishes to it, the window opens and waits for the camera; the input it
  * waits for, or `undefined` when the Start's own failure stands. `current` is
- * that Start's fence, taken before it began.
+ * that Start's fence, taken before it began, and `by` who asked for it.
  */
 export async function reconnectAfterStartWithoutInput(
 	current?: () => boolean,
+	by: StartWithoutInputBy = "operator",
 ): Promise<NetworkInputKind | undefined> {
 	// A Stop that came before this was called is one the listener below never
 	// hears; only the Start's own fence can still tell. It is asked in the same
@@ -282,7 +345,7 @@ export async function reconnectAfterStartWithoutInput(
 		if (input === undefined || stopped) return undefined;
 		const reconnect = await streamReconnect();
 		if (stopped) return undefined;
-		return reconnect.afterStartWithoutInput() ? input : undefined;
+		return reconnect.afterStartWithoutInput(by) ? input : undefined;
 	} finally {
 		removeStopListener();
 	}
@@ -321,6 +384,7 @@ export function noteStreamCommittedForReconnect(): void {
 
 /** Tests only: drop the window and rebuild it with the current modules. */
 export function resetStreamReconnectForTest(): void {
+	endToldAsAutostart = false;
 	instance?.resetForTest();
 	instance = undefined;
 	building = undefined;

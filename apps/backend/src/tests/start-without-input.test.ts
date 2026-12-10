@@ -6,8 +6,16 @@ import {
 	captureOperatorStopIntent,
 	noteOperatorStopIntent,
 } from "../modules/streaming/operator-stop-intent.ts";
-import { startWaitsForNetworkInput } from "../modules/streaming/start-without-input.ts";
+import {
+	startMayWaitForNetworkInput,
+	startWaitsForNetworkInput,
+} from "../modules/streaming/start-without-input.ts";
 import { autostartWaitsForInput } from "../modules/streaming/streamloop/autostart.ts";
+import {
+	notificationBroadcast,
+	notificationExists,
+	notificationRemove,
+} from "../modules/ui/notifications.ts";
 import * as websocket from "../modules/ui/websocket-server.ts";
 
 const engineFailed = {
@@ -20,28 +28,45 @@ describe("a Start that failed in the engine with nothing publishing", () => {
 		mock.restore();
 	});
 
-	test("is taken by the window, and its failure notice is removed by name", async () => {
+	test("is taken by the window, and no start notice is taken back", async () => {
+		// The Start that may wait held its own notice, and the Start at boot
+		// raises none: one that stands when the wait opens is another Start's.
+		notificationBroadcast("stream_start_failed", "error", "Other.", 0, true);
 		const sent = spyOn(websocket, "broadcastMsg");
-		// The real removal: the frame every page gets.
-		const input = await startWaitsForNetworkInput(engineFailed, {
-			waitForNetworkInput: async () => "rtmp",
-		});
-		expect(input).toBe("rtmp");
-		const removals = sent.mock.calls.filter(
-			([type]) => type === "notification",
+		try {
+			const input = await startWaitsForNetworkInput(engineFailed, {
+				waitForNetworkInput: async () => "rtmp",
+			});
+			expect(input).toBe("rtmp");
+			expect(
+				sent.mock.calls.filter(([type]) => type === "notification"),
+			).toEqual([]);
+			expect(notificationExists("stream_start_failed")).toBeDefined();
+		} finally {
+			notificationRemove("stream_start_failed");
+		}
+	});
+
+	test("says who asked: a person by default, the box for its Start at boot", async () => {
+		const asked: unknown[] = [];
+		const waitForNetworkInput = async (_current: unknown, by: unknown) => {
+			asked.push(by);
+			return "rtmp" as const;
+		};
+		await startWaitsForNetworkInput(engineFailed, { waitForNetworkInput });
+		await startWaitsForNetworkInput(
+			engineFailed,
+			{ waitForNetworkInput },
+			undefined,
+			"boot",
 		);
-		expect(removals).toHaveLength(1);
-		expect(removals[0]?.[1]).toEqual({
-			remove: [{ id: "stream_start_failed", revision: expect.any(Number) }],
-		});
+		expect(asked).toEqual(["operator", "boot"]);
 	});
 
 	test("stands when the input is not known to be empty, or the check fails", async () => {
-		const removed = mock((_name: string) => {});
 		expect(
 			await startWaitsForNetworkInput(engineFailed, {
 				waitForNetworkInput: async () => undefined,
-				removeNotice: removed,
 			}),
 		).toBeUndefined();
 		expect(
@@ -49,15 +74,12 @@ describe("a Start that failed in the engine with nothing publishing", () => {
 				waitForNetworkInput: async () => {
 					throw new Error("journal unreadable");
 				},
-				removeNotice: removed,
 			}),
 		).toBeUndefined();
-		expect(removed).not.toHaveBeenCalled();
 	});
 
 	test("any other result never asks about the input", async () => {
 		const waited = mock(async () => "rtmp" as const);
-		const removed = mock((_name: string) => {});
 		for (const ended of [
 			{ result: "started" },
 			{ result: "busy" },
@@ -75,28 +97,24 @@ describe("a Start that failed in the engine with nothing publishing", () => {
 			expect(
 				await startWaitsForNetworkInput(ended, {
 					waitForNetworkInput: waited,
-					removeNotice: removed,
 				}),
 			).toBeUndefined();
 		expect(waited).not.toHaveBeenCalled();
-		expect(removed).not.toHaveBeenCalled();
 	});
 
 	test("a Start the operator stopped since it began never asks about the input", async () => {
 		const waited = mock(async () => "rtmp" as const);
-		const removed = mock((_name: string) => {});
 		// Taken before the Start, as the Start button and autostart do.
 		const current = captureOperatorStopIntent();
 		noteOperatorStopIntent();
 		expect(
 			await startWaitsForNetworkInput(
 				engineFailed,
-				{ waitForNetworkInput: waited, removeNotice: removed },
+				{ waitForNetworkInput: waited },
 				current,
 			),
 		).toBeUndefined();
 		expect(waited).not.toHaveBeenCalled();
-		expect(removed).not.toHaveBeenCalled();
 	});
 
 	test("without a Stop the Start's own fence goes on to the window", async () => {
@@ -110,12 +128,38 @@ describe("a Start that failed in the engine with nothing publishing", () => {
 						handed.push(fence);
 						return "srt";
 					},
-					removeNotice: () => {},
 				},
 				current,
 			),
 		).toBe("srt");
 		expect(handed).toEqual([current]);
+	});
+});
+
+describe("a Start's failure notice, before it is known whether the Start waits", () => {
+	test("is held for the one failure that can turn into a wait, with the window on", () => {
+		const on = () => true;
+		expect(
+			startMayWaitForNetworkInput(
+				{ phase: "start-rpc", class: "engine_internal" },
+				on,
+			),
+		).toBe(true);
+		for (const failure of [
+			{ phase: "start-rpc", class: "start_invalid" },
+			{ phase: "connect", class: "engine_internal" },
+			{ phase: "start-rpc", class: "receiver_unreachable" },
+		])
+			expect(startMayWaitForNetworkInput(failure, on)).toBe(false);
+	});
+
+	test("is raised as before with the reconnect window switched off: no wait opens then", () => {
+		expect(
+			startMayWaitForNetworkInput(
+				{ phase: "start-rpc", class: "engine_internal" },
+				() => false,
+			),
+		).toBe(false);
 	});
 });
 
@@ -130,23 +174,14 @@ describe("the Start at boot, before the camera", () => {
 		expect(asked).toEqual([engineFailed]);
 	});
 
-	test("its wait takes no start notice back: it raised none, and one that stands is another Start's", async () => {
-		const removed: string[] = [];
-		const opens = (async (ended, deps, current) =>
-			startWaitsForNetworkInput(
-				ended,
-				{
-					removeNotice: (name) => removed.push(name),
-					...deps,
-					waitForNetworkInput: async () => "rtmp",
-				},
-				current,
-			)) as typeof startWaitsForNetworkInput;
-		expect(await autostartWaitsForInput(engineFailed, opens)).toBe("rtmp");
-		expect(removed).toEqual([]);
-		// The Start button's wait takes its own notice back, as before.
-		expect(await opens(engineFailed, {})).toBe("rtmp");
-		expect(removed).toEqual(["stream_start_failed"]);
+	test("says that the box asked, so a wait that runs out is told as its ending", async () => {
+		const asked: unknown[] = [];
+		const waits = (async (_ended, _deps, _current, by) => {
+			asked.push(by);
+			return "rtmp" as const;
+		}) as typeof startWaitsForNetworkInput;
+		expect(await autostartWaitsForInput(engineFailed, waits)).toBe("rtmp");
+		expect(asked).toEqual(["boot"]);
 	});
 
 	test("a result that stands is left to the usual handling", async () => {
