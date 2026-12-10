@@ -1500,6 +1500,8 @@
 	"network.modem.saveRefusedTitle": "لم يتم حفظ الإعدادات",
 	"network.modem.saveUnconfirmedTitle": "لم يتم تأكيد الإعدادات",
 	"network.modem.saveUnconfirmedBody": "قبل المودم هذه الإعدادات لكنه لم يُبلغ عنها في الوقت المحدد. أعد فتح هذا المربع للتحقق مما إذا كانت قد سرت.",
+	"network.modem.saveDisconnectedTitle": "تم الحفظ، لكن المودم غير متصل",
+	"network.modem.saveDisconnectedBody": "تم حفظ هذه الإعدادات، لكن المودم لم يتصل بها بعد. إذا بقي غير متصل، تحقق من APN ثم اضغط حفظ للمحاولة مجددًا.",
 	"network.modem.scanFailed": "فشل البحث عن الشبكات. يرجى المحاولة مرة أخرى.",
 	"network.modem.scanForNetworks": "البحث عن شبكات",
 	"network.modem.scanning": "جاري الفحص",

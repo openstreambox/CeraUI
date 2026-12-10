@@ -955,6 +955,7 @@ describe("turning Automatic APN on", () => {
 				readConnectionHold: async () => "held",
 				enforceAcrossProfiles: async () => 0,
 				disconnect: async () => true,
+				connect: async () => true,
 				setNetworkTypes: async () => true,
 			},
 		);

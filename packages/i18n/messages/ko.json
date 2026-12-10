@@ -1353,6 +1353,8 @@
 	"network.modem.saveRefusedTitle": "설정이 저장되지 않음",
 	"network.modem.saveUnconfirmedTitle": "설정이 확인되지 않음",
 	"network.modem.saveUnconfirmedBody": "모뎀이 이 설정을 수락했지만 제한 시간 내에 보고하지 않았습니다. 이 대화상자를 다시 열어 적용 여부를 확인하세요.",
+	"network.modem.saveDisconnectedTitle": "저장했지만 모뎀이 연결되지 않았습니다",
+	"network.modem.saveDisconnectedBody": "설정은 저장되었지만 모뎀이 아직 이 설정으로 연결되지 않았습니다. 계속 연결되지 않으면 APN을 확인한 뒤 저장을 눌러 다시 시도하세요.",
 	"network.modem.scanFailed": "네트워크 스캔에 실패했습니다. 다시 시도하세요.",
 	"network.modem.scanForNetworks": "네트워크 스캔",
 	"network.modem.scanning": "스캔 중",

@@ -300,6 +300,27 @@ describe("async-operation reactive reconnect reconciliation", () => {
 	});
 });
 
+describe("async-operation sweep and an operation's own wait", () => {
+	afterEach(() => {
+		destroyAsyncOperations();
+	});
+
+	it("a sweep leaves an operation the wait it was begun with", () => {
+		// The timed sweep always did. The sweep a caller runs by hand passed the
+		// default wait on top, which ended a longer one at 15 s.
+		const started = Date.now();
+		beginOperation("slow", undefined, 25_000);
+		beginOperation("plain");
+
+		sweepOperations(started + ASYNC_OP_TTL_MS + 1_000);
+		expect(getOperationPhase("plain")).toBe("timed_out");
+		expect(getOperationPhase("slow")).toBe("pending");
+
+		sweepOperations(started + 26_000);
+		expect(getOperationPhase("slow")).toBe("timed_out");
+	});
+});
+
 /**
  * Wiring contract for `subscriptions.svelte.ts → handleConnectionChange`, which
  * calls `reconcileOperationsOnReconnect(previous, state)` with the SAME computed
