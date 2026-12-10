@@ -16,14 +16,21 @@
     hotspot channel-width property, so the control could not act.
   • Save  → rpc.wifi.hotspotConfigure, Start → rpc.wifi.hotspotStart,
     Stop → rpc.wifi.hotspotStop — all dispatched through `osCommand` (the single
-    OS-op feedback path: keyed spinner, DEVICE_BUSY + failure toasts).
+    OS-op feedback path: keyed spinner, DEVICE_BUSY + failure toasts). Save and
+    New Wi-Fi password share one bound write (`writeHotspotConfig`: radio token,
+    entry retry, terminal receipt, one keyed op).
   • Start never dispatches directly (#413): it opens `HotspotActivationConfirm`,
     which shows the exact credentials the AP will broadcast (or stores the
-    operator's own) and needs an explicit acknowledgement. While the hotspot is
-    off, the edit form is NOT rendered — `hotspotConfigure` only reconfigures a
-    live AP, so fields typed here used to be silently ignored by the start.
-  • When the hotspot is active, ONE QR encoding the live credentials is rendered
-    so phones can join by scan. Its `T:` token follows the LIVE security mode
+    operator's own) and needs an explicit acknowledgement.
+  • While the hotspot is off, the live form is NOT rendered (`hotspotConfigure`
+    only reconfigures a live AP). `HotspotOffEditor` edits the name and password
+    instead, through `hotspotPrepare` with the chosen pair: it modifies the
+    owned profile, or before a first start stores the choice durably. Saving
+    never brings the AP up. Channel and security stay live-only.
+  • When the hotspot is active, ONE QR encoding the live credentials can be shown
+    so phones can join by scan. It sits behind Show code in `WifiCode` (hidden by
+    default, hides itself again) together with the join line and New Wi-Fi
+    password. Its `T:` token follows the LIVE security mode
     (`hotspotQrSecurity`): a WPA3-SAE AP advertised as `T:WPA` yields a code that
     scans perfectly and then refuses to join.
 -->
@@ -36,11 +43,11 @@ import {
 	EyeOff,
 	Loader2,
 	Power,
-	QrCode,
 	Radio,
 	Router,
 	Save,
 	ShieldCheck,
+	Trash2,
 	Wifi,
 } from '@lucide/svelte';
 import { onDestroy, untrack } from 'svelte';
@@ -55,10 +62,10 @@ import { Input } from '$lib/components/ui/input';
 import { Label } from '$lib/components/ui/label';
 import * as Select from '$lib/components/ui/select';
 import { copyToClipboard } from '$lib/helpers/clipboard';
-import { generateWifiQr, hotspotQrSecurity } from '$lib/helpers/NetworkHelper';
 import { classifyWifiMutation, wifiFailureReason } from '$lib/helpers/wifi-mode-outcome';
 import {
 	confirmOperation,
+	getOperationAttempt,
 	getOperationPhase,
 	getOperationReason,
 	getOperationTarget,
@@ -67,10 +74,21 @@ import {
 import { rpc } from '$lib/rpc/client';
 import { hotspotIsActive, hotspotToggleConfirmed } from '$lib/rpc/os-toggle-predicates';
 import { getLinkEpoch } from '$lib/rpc/session-epoch.svelte';
+import { getStatus } from '$lib/rpc/subscriptions.svelte';
 import { getWifiAdapterModeEntry } from '$lib/rpc/wifi-adapter-modes.svelte';
-import { withWifiConfigReceipt, withWifiStartReceipt } from '$lib/rpc/wifi-status-receipt';
+import { withWifiStartReceipt } from '$lib/rpc/wifi-status-receipt';
+import { getHotspotLifetime } from '$lib/stores/hotspot-joins.svelte';
 import { cn } from '$lib/utils';
 import HotspotActivationConfirm from '$main/network/HotspotActivationConfirm.svelte';
+import HotspotOffEditor from '$main/network/HotspotOffEditor.svelte';
+import { type HotspotConfigFields, writeHotspotConfig } from '$main/network/hotspot-config-write';
+import {
+	canRenewHotspotPassword,
+	mayCarryStream,
+	newHotspotPasswordFields,
+} from '$main/network/hotspot-new-password';
+import { generateHotspotPassword } from '$main/network/hotspot-password';
+import WifiCode from '$main/network/WifiCode.svelte';
 import WifiModeBadge from '$main/network/WifiModeBadge.svelte';
 import WifiModeSelector from '$main/network/WifiModeSelector.svelte';
 import {
@@ -81,7 +99,7 @@ import {
 	wifiModeTarget,
 } from '$main/network/wifi-adapter-mode-view';
 import { withWifiEntryRetry } from '$main/network/wifi-entry-request';
-import { sameWifiRadio, type WifiRadioBinding, wifiRadioChanged } from '$main/network/wifi-radio-binding';
+import { sameWifiRadio, type WifiRadioBinding, wifiRadioChanged, wifiTokenWithheld } from '$main/network/wifi-radio-binding';
 import { deriveWifiStationLock, wifiHotspotConfigOpKey, wifiHotspotOpKey, wifiModeOpKey } from '$main/network/wifi-station-lock';
 
 import {
@@ -96,10 +114,18 @@ interface Props {
 	deviceId: string;
 	/** The target WiFi interface — carries the live hotspot config when active. */
 	iface?: WifiInterface;
+	/**
+	 * The token of the row the operator opened this editor from, captured at the
+	 * click. The editor binds to it rather than to the row it first renders,
+	 * which may already be withholding its token for a restart.
+	 */
+	openedIncarnation?: string;
+	/** Where focus goes on close when the control that opened the dialog is gone. */
+	returnFocus?: () => HTMLElement | null;
 	radioLabel?: string | undefined;
 }
 
-let { open = $bindable(false), deviceId, iface, radioLabel }: Props = $props();
+let { open = $bindable(false), deviceId, iface, openedIncarnation, returnFocus, radioLabel }: Props = $props();
 
 const bounds = networkConstraints.hotspot;
 
@@ -108,6 +134,10 @@ const isActive = $derived(hotspotIsActive(iface));
 const radioDevice = $derived(deviceId);
 const radioToken = $derived(iface?.incarnation);
 const radioReason = $derived(iface?.degraded_reason);
+// The page-local lifetime of the AP this row shows (see `hotspot-joins.ts`):
+// it changes on a Stop and Start, another radio, or an AP recreated in another
+// mode or from another profile.
+const apLifetime = $derived(isActive ? getHotspotLifetime(deviceId, iface) : undefined);
 let ownerSession = $state(0);
 let formBinding = $state.raw<WifiRadioBinding | undefined>(undefined);
 let radioNotice = $state(false);
@@ -122,6 +152,54 @@ let startAdmission = $state.raw<{ readonly key: string; readonly controller: Abo
 // A start's failure toast is retired with its inline refusal by the next start
 // on the same radio (op key); this dialog stays mounted across radio picks.
 const startRefusalToasts = new SvelteMap<string, ReturnType<typeof toast.error>>();
+// A Start already sent when the dialog closed for a changed radio keeps its
+// receipt; its correlated refusal then arrives as a notice.
+let detachedStart: AbortController | undefined;
+let detachedExpiry: ReturnType<typeof setTimeout> | undefined;
+const START_RECEIPT_TTL_MS = 60_000;
+
+// A Save already sent when the dialog closed for a changed radio keeps its
+// receipt too, one per outstanding Save under its op key. Each is keyed to its
+// own radio's token, so reopening the editor on another radio, or a later Save
+// detaching, leaves it to settle; only its own terminal, its own bound or the
+// view going away ends it.
+// biome-ignore lint/nursery/useSvelteReactiveClasses: Detached receipts are imperative bookkeeping that the effect writes; tracking them would subscribe it to its own ledger.
+const detachedSaves = new Map<string, {
+	readonly controller: AbortController;
+	readonly expiry: ReturnType<typeof setTimeout>;
+}>();
+
+/** At most one detached Start receipt, bounded on its own and gone with the view. */
+function retireDetachedStart() {
+	clearTimeout(detachedExpiry);
+	detachedExpiry = undefined;
+	detachedStart?.abort();
+	detachedStart = undefined;
+}
+
+function retireDetachedSave(key: string, controller?: AbortController) {
+	const detached = detachedSaves.get(key);
+	if (!detached || (controller && detached.controller !== controller)) return;
+	detachedSaves.delete(key);
+	clearTimeout(detached.expiry);
+	detached.controller.abort();
+}
+
+function retireDetachedSaves() {
+	for (const key of [...detachedSaves.keys()]) retireDetachedSave(key);
+}
+
+/** The dialog's own refusal wording for a Start it no longer shows. */
+function startRefusalNotice(result: { error?: string; reason?: string }): string {
+	if (result.reason === 'deactivation-failed') return m['network.wifiMode.error.notConfirmed']();
+	if (result.error === 'radio-changed') return m['hotspotConfirm.radioChangedNotStarted']();
+	if (result.error === 'DEVICE_BUSY') return m['network.os.deviceBusy']();
+	if (wifiFailureReason(result) === 'hotspot-radio-not-idle') return radioNotIdleMessage();
+	if (wifiFailureReason(result) === 'hybrid-channel-not-permitted')
+		return m['network.wifiMode.error.hybridChannelNotPermitted']();
+	if (result.error === 'radio-unverified') return m['hotspotConfirm.radioUnverified']();
+	return m['network.os.operationFailed']();
+}
 
 function capture(): WifiRadioBinding {
 	return { device: deviceId, incarnation: radioToken, link: getLinkEpoch(), session: ownerSession };
@@ -131,7 +209,7 @@ function current(binding: WifiRadioBinding): boolean {
 	return open && sameWifiRadio(binding, capture());
 }
 
-onDestroy(() => { ownerSession += 1; admission?.abort(); });
+onDestroy(() => { ownerSession += 1; admission?.abort(); retireDetachedStart(); retireDetachedSaves(); });
 
 function beginAdmission(binding: WifiRadioBinding): AbortController {
 	admission?.abort();
@@ -181,7 +259,7 @@ const configuring = $derived(getOperationPhase(configKey) === 'pending');
 const configFailure = $derived(getOperationReason(configKey));
 const toggleFailure = $derived(getOperationReason(toggleKey));
 const radioNotIdleMessage = () =>
-	m['network.wifiMode.error.hotspotRadioNotIdle']({ button: m['network.status.enableHotspot']() });
+	m['network.wifiMode.error.hotspotRadioNotIdle']({ button: m['hotspotConfirm.activate']() });
 const followsStationChannel = $derived(
 	modeView?.desiredMode === 'hybrid' && iface?.capabilities?.staApCombo.sameChannelOnly === true,
 );
@@ -253,16 +331,66 @@ const securityChoice = $derived(deriveHotspotSecurityChoice(iface?.hotspot));
 const radioTruth = $derived(deriveHotspotRadioTruth(iface?.hotspot, iface?.capabilities));
 
 let prevOpen = false;
+let openedTarget: { device: string; incarnation: string | undefined } | undefined;
 let prevActive = false;
+// The last resolved lifetime of the live AP this dialog showed.
+let shownLifetime: number | undefined;
 $effect.pre(() => {
 	const opened = open;
 	const active = isActive;
+	const lifetime = apLifetime;
 	const hasModeView = modeView !== undefined;
 	const next = { device: radioDevice, incarnation: radioToken, link: getLinkEpoch() };
 	const reason = radioReason;
 	const locked = stationLock.locked;
 	const refreshOnSettlement = refreshFormOnSettlement;
+	// A restart withholds the token for a moment; only another radio, or a token
+	// gone outside a transition, ends this dialog's radio lifetime.
+	const withheld = wifiTokenWithheld(iface);
+	const clicked = openedIncarnation;
 	untrack(() => {
+		if (opened && !prevOpen) {
+			retireDetachedStart();
+			openedTarget = { device: next.device, incarnation: clicked ?? next.incarnation };
+		}
+		// The dialog is bound to the radio lifetime it opened on. A changed or
+		// vanished pair closes it with a notice, also on the first render after
+		// the click; it never follows a new incarnation of the same id, which
+		// needs a fresh pick.
+		if (opened && openedTarget && (openedTarget.device !== next.device ||
+			(openedTarget.incarnation !== next.incarnation && !withheld))) {
+			// A pending Start or Save keeps its receipt, bounded like the Start, so
+			// its terminal still settles the op after the dialog has closed.
+			const startPending = startAdmission !== undefined && startAdmission.controller === admission &&
+				getOperationPhase(startAdmission.key) === 'pending';
+			const savePending = !startPending && configAdmissionKey !== undefined &&
+				getOperationPhase(configAdmissionKey) === 'pending';
+			if (admission && startPending) {
+				retireDetachedStart();
+				const detached = admission;
+				detachedStart = detached;
+				admission = undefined;
+				// Bounded like the Start operation itself.
+				detachedExpiry = setTimeout(() => {
+					if (detachedStart === detached) retireDetachedStart();
+				}, START_RECEIPT_TTL_MS);
+			} else if (admission && savePending && configAdmissionKey !== undefined) {
+				// Never retires an older detached Save: it is another radio's key.
+				const key = configAdmissionKey;
+				const controller = admission;
+				retireDetachedSave(key);
+				detachedSaves.set(key, {
+					controller,
+					expiry: setTimeout(() => retireDetachedSave(key, controller), START_RECEIPT_TTL_MS),
+				});
+				admission = undefined;
+			} else admission?.abort();
+			confirmingStart = false;
+			openedTarget = undefined;
+			open = false;
+			toast.warning(m['network.view.hotspotRadioLost']());
+			return;
+		}
 		if (!opened || (admissionOwner &&
 			(admissionOwner.device !== next.device || admissionOwner.link !== next.link))) {
 			admission?.abort();
@@ -281,7 +409,12 @@ $effect.pre(() => {
 		if (!opened || !prevOpen || !hasModeView) confirmingMode = undefined;
 		if (opened && !prevOpen) confirmingStart = false;
 		if (opened && active) confirmingStart = false;
-		if (opened && ((!prevOpen) || (active && !prevActive) || changed)) {
+		// A live AP replaced by another lifetime of the same radio (recreated in
+		// another mode or from another profile) loads like a fresh Start: the form
+		// holds the AP that is up now, never one that is gone.
+		const replaced = active && prevActive && shownLifetime !== undefined &&
+			lifetime !== undefined && lifetime !== shownLifetime;
+		if (opened && ((!prevOpen) || (active && !prevActive) || changed || replaced)) {
 			bindingUnsupported = false;
 			radioNotice = formBinding !== undefined && (changed || !prevOpen);
 			formBinding = { ...next, session: ownerSession };
@@ -295,6 +428,8 @@ $effect.pre(() => {
 		}
 		prevOpen = opened;
 		prevActive = active;
+		if (!active) shownLifetime = undefined;
+		else if (lifetime !== undefined) shownLifetime = lifetime;
 	});
 });
 
@@ -354,26 +489,93 @@ const passwordError = $derived(
 			: m["hotspotConfigurator.validation.passwordMaxLength"](),
 );
 
-// ── QR for the LIVE active credentials (not the unsaved form) ──
-let qrDataUrl = $state('');
+// ── New Wi-Fi password: the live setup with only the password changed ──
+// Offered only while the hotspot runs and this form is bound to its radio; it
+// goes through Save's own write (`writeConfig`: same binding, keyed op and
+// terminal receipt), so the two can never run at once. A completed renewal
+// also refreshes the form's password, so a later Save cannot put the old one back.
+//
+// The record belongs to one owner: the form binding (radio, link, dialog
+// session), the AP lifetime it was asked on, the config key and the op attempt
+// it began. Only THAT attempt can write the field, from an authoritative
+// signal: the device's confirmation, or
+// live credentials on the bound radio that already carry the new password. The
+// dispatch ack is not waited for: the confirmation already re-enables Save, so a
+// form still holding the revoked password in that gap could send it straight
+// back. A timeout also writes the field: the operator asked to revoke the old
+// password and accepted the drop, so a later Save completes the renewal instead
+// of undoing it. The ack only drops a dispatch that was refused or never sent.
+// An operator edit of the password field wins over the renewal. Closing,
+// rebinding, a Stop, a restarted or replaced AP, a failure or a replacing
+// dispatch drops the record, so a late completion can never write into a form
+// it no longer owns.
+type Renewal = {
+	readonly id: object;
+	readonly binding: WifiRadioBinding;
+	readonly lifetime: number | undefined;
+	readonly key: string;
+	readonly password: string;
+	readonly attempt: symbol | undefined;
+};
+let renewal = $state.raw<Renewal | undefined>(undefined);
+
+function startRenewal() {
+	const binding = formBinding;
+	if (!isActive || !binding?.incarnation || !current(binding) || configuring) return;
+	const next = generateHotspotPassword();
+	const fields = newHotspotPasswordFields(deviceId, iface, next);
+	if (!fields) return;
+	const id = {};
+	renewal = { id, binding, lifetime: apLifetime, key: configKey, password: next, attempt: undefined };
+	void writeConfig(binding, fields, (attempt) => {
+		if (renewal?.id === id) renewal = { ...renewal, attempt };
+	}).then((result) => {
+		if (renewal?.id === id && result?.success !== true) renewal = undefined;
+	});
+}
+
 $effect(() => {
-	const controller = new AbortController();
-	const hs = iface?.hotspot;
-	if (open && hs?.name && hs?.password) {
-		// The LIVE mode, not the draft: this QR carries the credentials the AP is
-		// broadcasting right now, so its auth token must describe that AP too.
-		generateWifiQr(hs.name, hs.password, hotspotQrSecurity(hs.security))
-			.then((url) => {
-				if (!controller.signal.aborted) qrDataUrl = url;
-			})
-			.catch(() => {
-				if (!controller.signal.aborted) qrDataUrl = '';
-			});
-	} else {
-		qrDataUrl = '';
-	}
-	return () => controller.abort();
+	const record = renewal;
+	if (record === undefined) return;
+	// Another known lifetime ends the record; a lifetime not resolved yet (the
+	// roster feed has not matched this frame) only holds the write back.
+	const sameAp = apLifetime === record.lifetime;
+	const owned = isActive && record.key === configKey && current(record.binding) &&
+		(sameAp || apLifetime === undefined);
+	const phase = getOperationPhase(record.key);
+	const attempt = getOperationAttempt(record.key);
+	const live = iface?.hotspot?.password;
+	untrack(() => {
+		if (!owned) {
+			renewal = undefined;
+			return;
+		}
+		if (record.attempt === undefined || !sameAp) return;
+		// Replaced by another dispatch or released: never ours to write again.
+		if (attempt !== record.attempt) {
+			renewal = undefined;
+			return;
+		}
+		if (phase === 'failed') {
+			renewal = undefined;
+			return;
+		}
+		if (phase === 'confirmed' || phase === 'timed_out' || live === record.password) {
+			password = record.password;
+			renewal = undefined;
+		}
+	});
 });
+
+const renewOffer = $derived(
+	isActive && canEditNow && canRenewHotspotPassword(deviceId, iface)
+		? {
+				phase: getOperationPhase(configKey),
+				streaming: mayCarryStream(getStatus()),
+				onrenew: startRenewal,
+			}
+		: undefined,
+);
 
 // Save dispatches the reconfigure; `hotspotConfigure` resolves immediately with a
 // dispatch ack, so we DON'T confirmOnResolve — the real outcome arrives later as
@@ -383,40 +585,44 @@ $effect(() => {
 async function handleSave() {
 	const original = formBinding;
 	if (!isFormValid || configuring || !canEditNow || !original?.incarnation) return;
+	await writeConfig(original, {
+		name, password, channel,
+		...(security !== undefined ? { security } : {}),
+	});
+}
+
+// The one config write of this dialog, shared by Save and New Wi-Fi password:
+// the form's radio binding, one admission (closing or rebinding aborts the
+// wait for the terminal frame) and Save's keyed op. The op stays on the
+// approved radio's key: the entry retry resends only on that token, and a
+// replaced radio keeps the first refusal (#675).
+async function writeConfig(
+	original: WifiRadioBinding,
+	fields: HotspotConfigFields,
+	onDispatch?: (attempt: symbol | undefined) => void,
+) {
+	const incarnation = original.incarnation;
+	if (!incarnation) return undefined;
 	const controller = beginAdmission(original);
 	saveReceiptOwner = original;
-	const input = {
-		device: original.device, name, password, channel,
-		...(security !== undefined ? { security } : {}),
-	};
-	const key = wifiHotspotConfigOpKey(original.device, original.incarnation);
-	configAdmissionKey = key;
+	configAdmissionKey = wifiHotspotConfigOpKey(original.device, incarnation);
 	let replaced = false;
-	await osCommand({
-		key,
-		classify: classifyWifiMutation,
-		rpc: async (handoff) => {
-			const result = await withWifiEntryRetry(original,
-				(incarnation, unobserved) => withWifiConfigReceipt(
-					{ device: original.device, incarnation },
-					() => rpc.wifi.hotspotConfigure({ ...input, incarnation }),
-					{ signal: controller.signal, unobserved },
-				),
-				{
-					signal: controller.signal,
-					current: () => ownsAdmission(original),
-					currentToken: () => radioToken,
-					canRetry: () => current(original) && handoff(key),
-					onReplacement: () => { replaced = handoff(key); },
-				},
-			);
-			if (!result && !controller.signal.aborted && ownsAdmission(original)) bindingUnsupported = true;
-			return result ?? { success: false, error: 'binding-required' };
-		},
+	const result = await writeHotspotConfig({ ...original, incarnation }, fields, {
+		signal: controller.signal,
+		current: () => ownsAdmission(original),
+		currentToken: () => radioToken,
+		canRetry: () => current(original),
 		isCurrent: () => admission === controller && !controller.signal.aborted &&
 			ownsAdmission(original) && (replaced || saveReceiptOwner === original),
-		onResult: (result) => {
-			if (wifiRadioChanged(result) && current(original)) {
+		...(onDispatch ? { onDispatch: (_key: string, attempt: symbol | undefined) => onDispatch(attempt) } : {}),
+		onReplacement: (owned) => {
+			replaced = owned;
+		},
+		onUnsupported: () => {
+			bindingUnsupported = true;
+		},
+		onResult: (outcome) => {
+			if (wifiRadioChanged(outcome) && current(original)) {
 				radioNotice = true;
 				formBinding = capture();
 				// A restart row still carries pre-commit credentials.
@@ -424,19 +630,15 @@ async function handleSave() {
 				else reloadForm();
 			}
 		},
-		failMessage: (result) => wifiFailureReason(result ?? {}) === 'hybrid-channel-not-permitted'
-			? m['network.wifiMode.error.hybridChannelNotPermitted']()
-			: result?.error === 'radio-unverified'
-			? m['hotspotConfigurator.radioUnverified']() : m["network.os.operationFailed"](),
-		busyMessage: () => m["network.os.deviceBusy"](),
-		// NO confirmOnResolve — confirm comes from the deferred hotspot.config event.
 	});
 	controller.abort();
+	retireDetachedSave(wifiHotspotConfigOpKey(original.device, incarnation), controller);
+	return result;
 }
 
 // Start/stop through the shared keyed op. Stay `pending` after dispatch; the
 // confirm $effect below flips to `confirmed` once the snapshot reports the target
-// mode (the 15 s TTL valve is the backstop if the device never reports back).
+// mode (the 60 s Start TTL valve is the backstop if the device never reports back).
 async function handleToggle() {
 	if (stationLock.locked) return;
 	if (isActive) {
@@ -463,6 +665,7 @@ async function handleToggle() {
 }
 
 async function startConfirmed(incarnation: string) {
+	retireDetachedStart();
 	const original = capture();
 	if (stationLock.locked || incarnation !== original.incarnation || radioReason) return;
 	startRefused = undefined;
@@ -479,6 +682,8 @@ async function startConfirmed(incarnation: string) {
 	await osCommand({
 		key,
 		target: 'hotspot',
+		// The terminal waits for verified client steering after NM confirms.
+		pendingTtlMs: START_RECEIPT_TTL_MS,
 		classify: classifyWifiMutation,
 		rpc: async (handoff) => {
 			startAdmission = { key, controller };
@@ -496,6 +701,8 @@ async function startConfirmed(incarnation: string) {
 				},
 			);
 			correlated = result?.correlated === true;
+			if (correlated && result && !result.success && detachedStart === controller)
+				toast.error(startRefusalNotice(result));
 			if (!result && ownsStart()) reopenStartGate(true);
 			return result ?? { success: false, error: 'binding-required', reason: undefined };
 		},
@@ -518,6 +725,7 @@ async function startConfirmed(incarnation: string) {
 		onFailureToast: (id) => { startRefusalToasts.set(key, id); },
 	});
 	if (startAdmission?.controller === controller) startAdmission = undefined;
+	if (detachedStart === controller) retireDetachedStart();
 }
 
 // Confirm a pending start/stop as soon as the authoritative `wifi` snapshot
@@ -525,7 +733,7 @@ async function startConfirmed(incarnation: string) {
 // naturally (post-confirm).
 $effect(() => {
 	if (getOperationPhase(toggleKey) !== 'pending') return;
-	if (hotspotToggleConfirmed(toggleTarget, isActive)) {
+	if (hotspotToggleConfirmed(toggleTarget, isActive, iface?.transition)) {
 		confirmOperation(toggleKey);
 	}
 });
@@ -558,7 +766,9 @@ async function copyPassword() {
 	bind:open
 	contentClass="sm:max-w-md"
 	description={m["hotspotConfigurator.help.description"]()}
+	hideFooter={confirmingStart}
 	icon={Router}
+	{returnFocus}
 	title={m["hotspotConfigurator.dialog.configHotspot"]()}
 >
 	<div class="space-y-5">
@@ -607,7 +817,7 @@ async function copyPassword() {
 				<Wifi class="size-4" />
 			</span>
 			<div class="min-w-0 flex-1">
-				<p class="text-sm font-medium">
+				<p class="text-sm font-medium" data-testid="hotspot-status" data-active={isActive}>
 					{isActive ? m["network.status.active"]() : m["network.status.inactive"]()}
 				</p>
 				{#if iface?.ifname}
@@ -674,6 +884,14 @@ async function copyPassword() {
 				<p class="text-muted-foreground text-xs" data-testid="hotspot-inactive-hint">
 					{m["hotspotConfirm.inactiveHint"]()}
 				</p>
+				{#if radioReason !== 'permanent-mac-unresolved'}
+					<HotspotOffEditor
+						device={deviceId}
+						incarnation={radioToken}
+						degradedReason={radioReason}
+						session={ownerSession}
+					/>
+				{/if}
 			{/if}
 		{:else}
 		<!-- Name -->
@@ -728,6 +946,10 @@ async function copyPassword() {
 					placeholder={m["hotspotConfigurator.hotspot.placeholderPassword"]()}
 					type={showPassword ? 'text' : 'password'}
 					aria-invalid={Boolean(passwordError)}
+					oninput={() => {
+						// The operator's own password wins over a renewal in flight.
+						renewal = undefined;
+					}}
 					bind:value={password}
 				/>
 				<div class="absolute end-1 top-1/2 flex -translate-y-1/2 items-center gap-0.5">
@@ -856,57 +1078,55 @@ async function copyPassword() {
 		{/if}
 		{/if}
 
-		<!-- Live QR for the active hotspot credentials -->
-		{#if isActive && qrDataUrl}
-			<div class="bg-muted/40 flex flex-col items-center gap-2 rounded-lg border p-4">
-				<div class="text-muted-foreground flex items-center gap-1.5 text-xs font-medium">
-					<QrCode class="size-3.5" />
-					<span>{m["network.accessibility.wifiQrCode"]()}</span>
-				</div>
-				<img
-					class="size-40 rounded-md bg-white p-2"
-					alt={m["network.accessibility.wifiQrCode"]()}
-					src={qrDataUrl}
-				/>
+		<!-- The live hotspot's join code, hidden until Show (WifiCode) -->
+		{#if isActive}
+			<div class="bg-muted/40 space-y-2 rounded-lg border p-4" data-testid="hotspot-wifi-code">
+				<p class="text-muted-foreground text-center text-xs font-medium">
+					{m["network.accessibility.wifiQrCode"]()}
+				</p>
 				{#if iface?.hotspot?.name}
-					<p class="text-sm font-medium">{iface.hotspot.name}</p>
+					<p class="text-center text-sm font-medium">{iface.hotspot.name}</p>
 				{/if}
+				<WifiCode
+					name={iface?.hotspot?.name}
+					password={iface?.hotspot?.password}
+					security={iface?.hotspot?.security}
+					owner={{ device: deviceId, incarnation: radioToken, lifetime: apLifetime }}
+					renew={renewOffer}
+				/>
 			</div>
 		{/if}
 	</div>
 
 	{#snippet actions()}
-		<Button class="sm:min-w-24" onclick={() => (open = false)} variant="outline">
-			{m["network.dialog.close"]()}
-		</Button>
-		<!-- One action row at a time: while the credential gate is open, its own
-		     Cancel / Turn on are the only way forward, and Save exists only for a
-		     live AP (`hotspotConfigure` refuses anything else). -->
-		{#if !confirmingStart && (isActive || radioReason !== 'permanent-mac-unresolved')}
-		<Button
-			bind:ref={toggleButton}
-			class="sm:min-w-28"
-			disabled={stationLock.locked || (!isActive && modeOwnsConsent)}
-			onclick={handleToggle}
-			title={toggleDisabledReason}
-			variant="outline"
-		>
-			{#if toggling}
-				<Loader2 class="size-4 animate-spin motion-reduce:animate-none" />
-			{:else}
-				<Power class="size-4" />
-			{/if}
-			{isActive ? m["network.status.turnOff"]() : m["network.status.enableHotspot"]()}
-		</Button>
-		{/if}
-		{#if isActive && radioReason !== 'permanent-mac-unresolved'}
-		<Button class="sm:min-w-24" disabled={!canEditNow || !isFormValid || configuring} onclick={handleSave}>
+		{#if !confirmingStart && isActive && radioReason !== 'permanent-mac-unresolved'}
+		<Button class="sm:min-w-24" data-testid="hotspot-save" disabled={!canEditNow || !isFormValid || configuring} onclick={handleSave}>
 			{#if configuring}
 				<Loader2 class="size-4 animate-spin motion-reduce:animate-none" />
 			{:else}
 				<Save class="size-4" />
 			{/if}
 			{configuring ? m["hotspotConfigurator.dialog.saving"]() : m["hotspotConfigurator.dialog.save"]()}
+		</Button>
+		{/if}
+		<!-- One action row at a time: while the credential gate is open, its own
+		     Cancel / Turn on are the only way forward. -->
+		{#if !confirmingStart && (isActive || radioReason !== 'permanent-mac-unresolved')}
+		<Button
+			bind:ref={toggleButton}
+			class="sm:min-w-28"
+			data-testid="hotspot-toggle"
+			disabled={stationLock.locked || (!isActive && modeOwnsConsent)}
+			onclick={handleToggle}
+			title={toggleDisabledReason}
+			variant={isActive ? 'outline' : 'default'}
+		>
+			{#if toggling}
+				<Loader2 class="size-4 animate-spin motion-reduce:animate-none" />
+			{:else}
+				<Power class="size-4" />
+			{/if}
+			{isActive ? m["network.status.turnOff"]() : m["hotspotConfirm.activate"]()}
 		</Button>
 		{/if}
 	{/snippet}

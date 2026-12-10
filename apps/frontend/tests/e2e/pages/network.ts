@@ -20,7 +20,7 @@
  */
 import { expect, type Page } from '@playwright/test';
 
-import { closeDialog, openDialog } from '../helpers/aria.js';
+import { closeDialog } from '../helpers/aria.js';
 import { ShellPage } from './shell.js';
 
 export class NetworkPage {
@@ -57,21 +57,30 @@ export class NetworkPage {
 
 	// ── Hotspot ───────────────────────────────────────────────────────────────
 
-	async openHotspot(): Promise<void> {
-		await openDialog(
-			this.page,
-			this.page.getByTestId('open-hotspot-dialog'),
-			'Configure Hotspot',
-		);
+	async openHotspot(): Promise<string | undefined> {
+		const setup = this.page.getByTestId('open-hotspot-dialog');
+		let device: string | undefined;
+		await setup.click();
+		if ((await setup.getAttribute('aria-haspopup')) === 'menu') {
+			const radio = this.page
+				.getByRole('menu', { name: 'Hotspot radio' })
+				.getByRole('menuitem')
+				.filter({ hasNot: this.page.getByText('Active', { exact: true }) })
+				.first();
+			device = (await radio.getAttribute('data-testid'))?.replace(/^hotspot-radio-/, '');
+			await radio.click();
+		}
+		await expect(this.page.getByRole('dialog', { name: 'Configure Hotspot' })).toBeVisible();
+		return device;
 	}
 
 	/**
-	 * #413: Enable Hotspot opens the credential gate instead of starting. Resolves
+	 * #413: Turn on hotspot opens the credential gate instead of starting. Resolves
 	 * once the gate shows the device's own credentials.
 	 */
 	async openHotspotGate(): Promise<void> {
 		const dialog = this.page.getByRole('dialog', { name: 'Configure Hotspot' });
-		await dialog.getByRole('button', { name: 'Enable Hotspot', exact: true }).click();
+		await dialog.getByRole('button', { name: 'Turn on hotspot', exact: true }).click();
 		await expect(
 			this.page.locator('[data-testid="hotspot-activation-confirm"][data-phase="ready"]'),
 		).toBeVisible();
@@ -111,8 +120,8 @@ export class NetworkPage {
 		await trigger.click();
 		const dialog = this.page.getByRole('dialog', { name: 'Available Networks' });
 		await expect(dialog).toBeVisible();
-		// Web-first wait for scan results: a network row (SSID paragraph) appears.
-		await expect(dialog.locator('p[title]').first()).toBeVisible({ timeout: 15_000 });
+		// Web-first wait for scan results: a network row appears.
+		await expect(dialog.getByTestId('wifi-network-row').first()).toBeVisible({ timeout: 15_000 });
 	}
 
 	async closeWifiSelector(): Promise<void> {
