@@ -173,23 +173,39 @@ const gapHeld = $derived(
 const dead = $derived(hardDead || (transientGap && !gapHeld));
 const displayLevel = $derived(gapHeld ? heldLevel : level);
 
-// HDMI video can lock while the engine's audio meter is still backing off.
-// Use the reported lock to explain the gap, and wait for a real level to draw bars.
-const checking = $derived.by(() => {
-	if (!dead || superseded || !selection || selection === AUDIO_SOURCE_NO_AUDIO) return false;
-	if (level?.reason !== undefined && level.reason !== 'no_device') return false;
+const lockedHdmiSource = $derived.by(() => {
+	if (!selection || selection === AUDIO_SOURCE_NO_AUDIO) return undefined;
 	const config = getConfig();
 	const sourceId = config?.source ?? config?.selected_video_input;
-	if (sourceId === undefined) return false;
+	if (sourceId === undefined) return undefined;
 	const status = getStatus();
-	if (status?.audio_off_active === true) return false;
+	if (status?.audio_off_active === true) return undefined;
 	const hdmiAudio = selection === AUDIO_SOURCE_AUTO
 		? status?.resolved_asrc_reason === 'hdmi'
 		: status?.audio_sources?.some(({ id, transport }) => id === selection && transport === 'hdmi');
-	if (!hdmiAudio) return false;
+	if (!hdmiAudio) return undefined;
 	const source = findSourceById(sourceId, getSources(true)?.sources);
-	return source?.origin === 'capture' && source.kind === 'hdmi' && source.signal === 'present';
+	return source?.origin === 'capture' && source.kind === 'hdmi' && source.signal === 'present'
+		? source.id : undefined;
 });
+
+// The engine can back off for up to five minutes. Each observed HDMI lock
+// opens one window, which ends early on the first usable level.
+const HDMI_METER_CHECKING_MS = 5 * 60_000;
+let checkingWindowOpen = $state(false);
+$effect(() => {
+	checkingWindowOpen = lockedHdmiSource !== undefined;
+	if (lockedHdmiSource === undefined) return;
+	const timer = setTimeout(() => { checkingWindowOpen = false; }, HDMI_METER_CHECKING_MS);
+	return () => clearTimeout(timer);
+});
+$effect(() => {
+	if (checkingWindowOpen && !dead) checkingWindowOpen = false;
+});
+const checking = $derived(
+	checkingWindowOpen && dead && !superseded &&
+		(level?.reason === undefined || level.reason === 'no_device'),
+);
 
 // WHICH device these bars belong to. Only shown while they are real: a retired,
 // stale or unavailable reading has no device to name, and labelling one would be

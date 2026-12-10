@@ -3210,25 +3210,30 @@ async function answerPhysicalMics(
 	});
 }
 
-test("the engine receives the HDMI mix leg that recovered during Start", async () => {
-	setEngineAudioChangeHandler(() => {});
-	try {
-		await audio.updateAudioDevices(await physicalMicScan(["HDMIIN"]));
-		await answerPhysicalMics();
-		const pressed = acceptStartAudio({
-			asrc: "Primary",
-			audio_inputs: [entry("Primary", [1]), entry("HDMIIN", [2])],
-		});
-		expect(pressed.audioEvidence.get("HDMIIN")).toEqual({
-			kind: "unavailable",
-		});
-		expect(
-			await startStream(
+test.each([false, true])(
+	"the recovered HDMI mix leg must still be listed at dispatch (dropped: %s)",
+	async (dropped) => {
+		setEngineAudioChangeHandler(() => {});
+		try {
+			await audio.updateAudioDevices(await physicalMicScan(["HDMIIN"]));
+			await answerPhysicalMics();
+			const pressed = acceptStartAudio({
+				asrc: "Primary",
+				audio_inputs: [entry("Primary", [1]), entry("HDMIIN", [2])],
+			});
+			expect(pressed.audioEvidence.get("HDMIIN")).toEqual({
+				kind: "unavailable",
+			});
+			const started = startStream(
 				TEST_PIPELINE,
 				"192.0.2.10",
 				5000,
 				"hdmi-mix",
 				{
+					probe: async (asrc) => {
+						if (dropped) await answerPhysicalMics();
+						return asrc;
+					},
 					ensureHdmiAudio: async () => {
 						await answerPhysicalMics(["HDMIIN", "card:HDMIIN"]);
 						return "listed";
@@ -3237,20 +3242,28 @@ test("the engine receives the HDMI mix leg that recovered during Start", async (
 				"hdmi-mix",
 				undefined,
 				pressed,
-			),
-		).toEqual({ success: true });
-		expect(launchedAudio()).toEqual([
-			mixed(wire("Primary", [1]), {
-				...wire("HDMIIN", [2]),
-				input_id: "hw:CARD=HDMIIN",
-			}),
-		]);
-	} finally {
-		await audio.updateAudioDevices(await physicalMicScan([]));
-		await answerPhysicalMics();
-		setEngineAudioChangeHandler(undefined);
-	}
-});
+			);
+			if (dropped) {
+				await expect(started).rejects.toMatchObject({
+					failure: { class: "audio_source_unavailable" },
+				});
+				expect(launchedAudio()).toEqual([]);
+				return;
+			}
+			expect(await started).toEqual({ success: true });
+			expect(launchedAudio()).toEqual([
+				mixed(wire("Primary", [1]), {
+					...wire("HDMIIN", [2]),
+					input_id: "hw:CARD=HDMIIN",
+				}),
+			]);
+		} finally {
+			await audio.updateAudioDevices(await physicalMicScan([]));
+			await answerPhysicalMics();
+			setEngineAudioChangeHandler(undefined);
+		}
+	},
+);
 
 test.each([
 	{ name: "the coherent original", instance: "original" },

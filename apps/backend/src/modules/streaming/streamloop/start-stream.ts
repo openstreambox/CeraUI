@@ -364,14 +364,17 @@ export async function startStream(
 			const currentDevices = getAudioDevices();
 			const verifiedMix = new Map(audioEvidence);
 			for (const { id } of hdmiMixLegs) {
+				const cardId = audioDevices[id];
 				if (
 					audioEvidence.get(id)?.kind !== "unavailable" ||
-					currentDevices[id] !== audioDevices[id]
+					cardId === undefined ||
+					currentDevices[id] !== cardId
 				)
 					continue;
-				const evidence = refreshed.get(id);
-				if (evidence === undefined) verifiedMix.delete(id);
-				else verifiedMix.set(id, evidence);
+				verifiedMix.set(
+					id,
+					refreshed.get(id) ?? { kind: "fixed-hdmi-card", cardId },
+				);
 			}
 			audioEvidence = verifiedMix;
 		}

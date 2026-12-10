@@ -7,17 +7,28 @@ import type {
 } from "@ceraui/rpc/schemas";
 import { render } from "@testing-library/svelte";
 import { flushSync } from "svelte";
+import { createSubscriber } from "svelte/reactivity";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 let currentLevel: AudioLevelMessage | undefined;
 let config: ConfigMessage | undefined;
 let sources: SourcesMessage | undefined;
 let status: StatusUpdate | undefined;
+let updateSources: (() => void) | undefined;
+const subscribeSources = createSubscriber((update) => {
+	updateSources = update;
+	return () => {
+		updateSources = undefined;
+	};
+});
 
 vi.mock("$lib/rpc/subscriptions.svelte", () => ({
 	getAudioLevel: () => currentLevel,
 	getConfig: () => config,
-	getSources: () => sources,
+	getSources: () => {
+		subscribeSources();
+		return sources;
+	},
 	getStatus: () => status,
 }));
 
@@ -71,7 +82,7 @@ describe("LiveAudioMeter — always-mounted inline meter + staleness watchdog", 
 		).toHaveLength(0);
 	});
 
-	it("shows Checking audio after HDMI locks while the last no-device level is stale", () => {
+	it("shows Checking audio only during recovery after HDMI locks again", () => {
 		config = { source: "hdmi-in", asrc: "Auto" };
 		status = {
 			is_streaming: true,
@@ -88,7 +99,7 @@ describe("LiveAudioMeter — always-mounted inline meter + staleness watchdog", 
 					kind: "hdmi",
 					displayName: "HDMI Input",
 					devicePath: "/dev/video0",
-					signal: "present",
+					signal: "absent",
 					available: true,
 					modes: [],
 					supportsAudio: true,
@@ -101,9 +112,22 @@ describe("LiveAudioMeter — always-mounted inline meter + staleness watchdog", 
 		currentLevel = { unavailable: true, reason: "no_device" };
 		const { container } = render(LiveAudioMeter);
 		vi.advanceTimersByTime(600_000);
+		expect(innerMeter(container)?.textContent).toContain("Meter unavailable");
+		sources = {
+			...sources,
+			sources: sources.sources.map((source) => ({
+				...source,
+				signal: "present",
+			})),
+		};
+		updateSources?.();
 		flushSync();
 		expect(innerMeter(container)?.textContent).toContain("Checking audio…");
 		expect(innerMeter(container)?.dataset.channels).toBe("0");
+		vi.advanceTimersByTime(300_001);
+		flushSync();
+		expect(innerMeter(container)?.textContent).toContain("Meter unavailable");
+		expect(innerMeter(container)?.textContent).not.toContain("Checking audio…");
 	});
 
 	it("renders the meter live from a real level frame (not stale)", () => {
