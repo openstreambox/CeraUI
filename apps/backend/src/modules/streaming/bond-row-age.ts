@@ -39,6 +39,17 @@ type BondRowStamp = Readonly<{
 
 let clock: () => number = () => performance.now();
 const stamps = new Map<string, BondRowStamp>();
+// A sender can skip publications, including ones that omit this interface.
+// Keep the kernel witness and highest observed ifindex per name across those
+// writes. A lower or repeated index might still belong to an older socket.
+const netdevHistory = new Map<
+	string,
+	{
+		netdev: BondRowNetdev;
+		highestIfindex: number | null;
+		minimumBirthMap: number | null | undefined;
+	}
+>();
 // Only recent successful receipts can corroborate an applied identity. If
 // the sender falls this far behind, wait for a map that can still be checked.
 const MAX_KNOWN_LISTS = 64;
@@ -97,21 +108,33 @@ export function noteBondRowsWritten(
 	for (const entry of entries) {
 		const key = bondRowKey(entry);
 		const prior = stamps.get(key);
-		const replaced = prior?.netdev?.current() === false;
+		const history = netdevHistory.get(entry.iface);
+		const replaced = history?.netdev.current() === false;
 		const keep = prior !== undefined && !replaced && !restart;
-		const witness = netdev?.(entry) ?? (replaced ? undefined : prior?.netdev);
-		let minimumBirthMap = prior?.minimumBirthMap;
+		const witness = netdev?.(entry) ?? (replaced ? undefined : history?.netdev);
+		const ifindex =
+			witness?.ifindex === undefined ? null : Number(witness.ifindex);
+		const highest = history?.highestIfindex;
+		let minimumBirthMap = history?.minimumBirthMap;
 		if (replaced) {
-			// A reused ifindex cannot distinguish the departed socket from
-			// one opened on its replacement.
 			minimumBirthMap =
-				witness?.ifindex === undefined ||
-				prior?.netdev?.ifindex === undefined ||
-				witness.ifindex === prior.netdev.ifindex
+				ifindex === null ||
+				highest === null ||
+				(highest !== undefined && ifindex <= highest)
 					? (publication?.generation ?? null)
 					: undefined;
 		} else if (minimumBirthMap === null && publication !== undefined) {
 			minimumBirthMap = publication.generation;
+		}
+		if (witness !== undefined) {
+			netdevHistory.set(entry.iface, {
+				netdev: witness,
+				highestIfindex:
+					ifindex === null || highest === null
+						? null
+						: Math.max(ifindex, highest ?? ifindex),
+				minimumBirthMap,
+			});
 		}
 		stamps.set(key, {
 			since: keep ? prior.since : at,
@@ -126,7 +149,7 @@ export function noteBondRowsWritten(
 }
 
 export function bondRowNetdevReplaced(entry: BondEntry): boolean {
-	return stamps.get(bondRowKey(entry))?.netdev?.current() === false;
+	return netdevHistory.get(entry.iface)?.netdev.current() === false;
 }
 
 export function bondRowStamp(
@@ -157,6 +180,7 @@ export function bondRowHeldSince(
 
 export function resetBondRowAgesForTest(): void {
 	stamps.clear();
+	netdevHistory.clear();
 	knownLists.clear();
 	lastUncertaintyEpoch = undefined;
 	inDoubt = false;

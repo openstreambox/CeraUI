@@ -427,3 +427,23 @@ test("a replacement that reuses the ifindex needs a socket admitted under its ne
 	push(replacement);
 	expect(await carrierDecision()).toEqual([spare.iface]);
 });
+
+test.each([false, true])(
+	"an index reused from an earlier netdev still needs a new socket (omitted=%s)",
+	async (omitted) => {
+		await publish(rows);
+		const first = readList();
+		spareIndex = 101;
+		expect(await publish(rows)).toMatchObject({ ok: true, changed: true });
+		if (omitted) await publish([radio]);
+		spareIndex = 100;
+		expect(await publish(rows)).toMatchObject({ ok: true, changed: true });
+		const replacement = readList();
+		// The sender can miss the publication at index 101 and still hold the
+		// original socket when it commits the last map.
+		push(replacement, spareIndex, true, first.generation);
+		expect(await carrierDecision()).toEqual(rows.map((row) => row.iface));
+		push(replacement);
+		expect(await carrierDecision()).toEqual([spare.iface]);
+	},
+);
