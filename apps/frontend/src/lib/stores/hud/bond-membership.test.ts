@@ -128,3 +128,58 @@ describe("buildBond keeps two same-address, same-model devices independent", () 
 		expect(snapshot.links[1]?.rateTxKbps).toBe(1);
 	});
 });
+
+it("a translated IPv6-only modem renders as one modem with its own signal and rates", () => {
+	const roster: ModemList = {
+		"1": {
+			ifname: "wwan0",
+			name: "Mobile",
+			network_type: { supported: [], active: null },
+			status: { connection: "connected", signal: 73 },
+		},
+	};
+	const netif: NetifMessage = {
+		wwan0: {
+			ip: "10.254.0.3",
+			enabled: true,
+			tp: 128000,
+			tx_bps: 1000000,
+			rx_bps: 2000000,
+		},
+	};
+	const result = buildBond(roster, undefined, netif, false, false, false);
+	expect(result.links).toHaveLength(1);
+	expect(result.links[0]).toMatchObject({
+		id: "wwan0",
+		type: "modem",
+		label: "Mobile",
+		signal: 73,
+		rateTxKbps: 1000,
+		rateRxKbps: 2000,
+	});
+	expect(result.unbondedCount).toBe(0);
+});
+
+describe("a modem's data function nobody describes is still a modem link", () => {
+	it("is never typed or named as Ethernet", () => {
+		// Measured: ModemManager lost the FM350, its RNDIS interface
+		// stayed, and the HUD read it as "Ethernet (1314)".
+		const netif: NetifMessage = {
+			enx000011121314: {
+				ip: "192.0.2.7",
+				enabled: true,
+				tp: 0,
+				usb_modem_net: {
+					vendor: "Fibocom Wireless Inc.",
+					model: "FM350-GL",
+					vid_pid: "0e8d:7127",
+					kind: "modem-net",
+				},
+			},
+		};
+		const bond = buildBond(undefined, undefined, netif, false, false, false);
+		expect(
+			bond.links.map(({ id, type, label }) => ({ id, type, label })),
+		).toEqual([{ id: "enx000011121314", type: "modem", label: "FM350-GL" }]);
+	});
+});
