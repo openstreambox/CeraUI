@@ -264,6 +264,30 @@ describe("owner take-back of a waiting system image", () => {
 });
 
 describe("take-back against a moving activation", () => {
+	test("recovers a committed cancellation when a replacement arrives before receipt retirement", async () => {
+		recordOsTakeBack(
+			{
+				schema: 1,
+				channel: staged.channel,
+				version: staged.version,
+				stagedAt: staged.stagedAt,
+				serial: candidate.serial,
+				origin: "owner",
+			},
+			dir,
+		);
+		waiting("os-activation-armed", {
+			readActivationCancellation: async () =>
+				"rootfs.1 2026-09-30T08:38:53Z 4\n",
+			disarmOs: async () => {
+				throw new Error("a replacement is pending");
+			},
+		});
+		await runOrchestratorTick();
+		expect(getOrchestratorState().phase).toBe("idle");
+		expect(receiptPresent()).toBe(false);
+		expect(await serial()).toBe(candidate.serial - 1);
+	});
 	test("recovers after retirement even if a different install is pending", async () => {
 		let cutAfterRetirement = true;
 		let replaced = false;

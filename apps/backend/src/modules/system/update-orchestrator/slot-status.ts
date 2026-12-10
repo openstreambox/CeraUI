@@ -1,9 +1,8 @@
 import { z } from "zod";
 import { spawnWithTimeout } from "../../../helpers/spawn-policy.ts";
-import { OS_UPDATE_STATE_DIR } from "./os-manifest.ts";
+import { readActivationCancellation } from "./os-activation-marker.ts";
 import { SYNC_RECEIPT_FILE, syncReceiptSchema } from "./slot-sync-state.ts";
 import {
-	readStoredStateFile,
 	readStoredStateJson,
 	STORED_STATE_LIMITS,
 } from "./stored-state-file.ts";
@@ -255,10 +254,7 @@ export async function readStagedActivation(
 	const stdout = await readRaucStatusDetailed(run);
 	const activation = parseStagedActivation(stdout);
 	if (activation !== "pending") return activation;
-	const cancellation = await readStoredStateFile(
-		`${OS_UPDATE_STATE_DIR}/activation-taken-back`,
-		STORED_STATE_LIMITS.scalar,
-	);
+	const cancellation = await readActivationCancellation();
 	if (
 		cancellation !== null &&
 		!/^rootfs\.[0-9]+ [0-9TZ:.-]+ [1-9][0-9]*\n$/.test(cancellation)

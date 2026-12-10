@@ -123,7 +123,10 @@ import {
 	hydrateOsRollbackNotices,
 	notifyUpdate,
 } from "./notifications.ts";
-import { readActivationArmed } from "./os-activation-marker.ts";
+import {
+	readActivationArmed,
+	readActivationCancellation,
+} from "./os-activation-marker.ts";
 import {
 	armOsActivation,
 	checkOsChannel,
@@ -420,6 +423,7 @@ export interface OrchestratorRuntimeDeps {
 		lease?: OsStageControlLease,
 	) => Promise<boolean>;
 	readonly readActivationArmed: () => Promise<boolean>;
+	readonly readActivationCancellation?: typeof readActivationCancellation;
 	/**
 	 * Whether a RAUC writer is left and, if none, RAUC's view of the slots;
 	 * the re-proof of a settled `unsafe` record and its power evidence read it.
@@ -3021,15 +3025,11 @@ async function takeBackWaitingOs(
 	try {
 		osActivationInFlight = true;
 		if (judged) {
+			let disarmFailure: { error: unknown } | undefined;
 			try {
 				await (deps.disarmOs ?? disarmOsActivation)(control);
 			} catch (error) {
-				const waiting = await stagedImageWaiting(judged.receipt).catch(
-					() => "unknown",
-				);
-				if (waiting === "selected" && control.held())
-					return dropTakeBack(taken);
-				throw error;
+				disarmFailure = { error };
 			}
 			// Selection could have happened before the disarm took the helper's
 			// lock. Also retain the receipt if the cancellation no longer covers
@@ -3037,7 +3037,25 @@ async function takeBackWaitingOs(
 			const waiting = await stagedImageWaiting(judged.receipt);
 			if (!control.held()) return OS_TAKE_BACK_BUSY;
 			if (waiting === "selected") return dropTakeBack(taken);
-			if (waiting !== "taken-back") return OS_TAKE_BACK_BUSY;
+			const identity = judged.receipt.installedImage;
+			const installKey =
+				taken.installKey ??
+				(identity &&
+					`${identity.slot} ${identity.installedAt} ${identity.installedCount}`);
+			// A standalone install may replace RAUC's pending evidence before
+			// retirement. The image's still-matching cancellation proves that
+			// this receipt was cancelled without cancelling the replacement.
+			const recovered =
+				waiting === "waiting" &&
+				installKey !== undefined &&
+				(await (
+					deps.readActivationCancellation ?? readActivationCancellation
+				)()) === `${installKey}\n`;
+			if (!control.held()) return OS_TAKE_BACK_BUSY;
+			if (!recovered) {
+				if (disarmFailure) throw disarmFailure.error;
+				if (waiting !== "taken-back") return OS_TAKE_BACK_BUSY;
+			}
 			// The cancellation covers this receipt even if a later RAUC install
 			// replaces it while the old transaction is finishing its serial rewind.
 			(deps.recordOsTakeBack ?? recordOsTakeBack)({
