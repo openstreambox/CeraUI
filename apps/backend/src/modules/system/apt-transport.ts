@@ -29,6 +29,7 @@ import {
 	reachabilityFromSelection,
 } from "./apt-transport-result.ts";
 import { isStreamConfirmedIdle } from "./stream-liveness-source.ts";
+import { readPackageCellularConsent } from "./update-settings.ts";
 import type { TransportSelection } from "./update-transport/core.ts";
 
 export {
@@ -244,7 +245,13 @@ export async function openPinnedAptTransaction(
 				return await pinController().run(
 					"apt",
 					selection,
-					async ({ family }, _flags, attempt) => {
+					async ({ candidate, family }, _flags, attempt) => {
+						// A failed fetch may have left an old opt-in in the ranking.
+						if (candidate.metered !== false) {
+							const consent = await readPackageCellularConsent();
+							if (owner?.ended()) throw new OwnerEndedError("an apt run");
+							if (consent !== true) throw new UpdatePinError("no-transport");
+						}
 						reachability = {
 							...reachability,
 							verdict: forced(family),

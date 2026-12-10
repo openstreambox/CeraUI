@@ -13,8 +13,10 @@ re-discovers the `netif` candidates, NetworkManager metering, ModemManager
 interfaces and USB router classification and re-probes both address families.
 For pinned APT, only unmetered candidates enter the probe and failover list
 unless the primary update settings explicitly allow package updates over
-cellular. Missing or invalid consent uses that same unmetered list. No family
-choice or route preference is persisted. The NetworkManager reader
+cellular. Missing or invalid consent uses that same unmetered list. APT reads
+consent again before starting a fetch on a metered or unknown-cost link, so a
+revocation during a transfer also applies to the next attempt. No family choice
+or route preference is persisted. The NetworkManager reader
 uses `GENERAL.DEVICE,GENERAL.TYPE,GENERAL.STATE,GENERAL.METERED` with `device
 show`: `DEVICE,TYPE,STATE,GENERAL.METERED device show` is **invalid** on the
 installed NetworkManager CLI (it mixes status and detail field names).
