@@ -3,5 +3,6 @@
 	"live.networkIngest.instructions": "配信アプリまたはエンコーダーをこのアドレスに向けて、配信を開始します。",
 	"live.networkIngest.subtitle": "配信側を、CeraUI に表示される配信先アドレスと同じネットワークに接続してください。",
 	"network.view.totalBandwidth": "すべての通信",
+	"settings.deviceHealth.cores.headlineEncoding": "エンコーダー稼働中",
 	"settings.pairing.scanToPair": "または、このQRコードをスキャンしてすぐにペアリングします。"
 }
