@@ -129,7 +129,12 @@ export interface LinkTelemetryMessage {
 	stale?: true;
 	/** Local Wi-Fi naming must not fall back to joining by interface name. */
 	wifi_proof_required?: true;
-	/** Count from the fresh sender control snapshot; absent for file-only or stale telemetry. */
+	/**
+	 * Count from the fresh sender control snapshot. Absent when there is no
+	 * verdict to give: file-only or stale telemetry, a bond being reconfirmed
+	 * after a gap, or a just-started sender whose listed links have not come
+	 * up yet.
+	 */
 	active_links?: number;
 	/** Sum of every link's measured rate, bits/s; absent if any rate is unknown. */
 	measured_bps?: number;
