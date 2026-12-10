@@ -1303,6 +1303,39 @@ describe("runDeadBearerRecovery", () => {
 		}
 	});
 
+	test("a stream that starts carrying while the poll reads the modem is the one the poll decides on", async () => {
+		others = [eth()];
+		health = dead();
+		// The poll looks at the link before the owner reads and sees no stream.
+		// The Start comes during those reads, and the link carries it.
+		onOwnerRead = () => {
+			streaming = true;
+			carrying = { wwan0: "carrying" };
+		};
+		const warn = spyOn(logger, "warn");
+		try {
+			expect(await pollUntil(15_000)).toEqual([]);
+			expect(getModem(2)?.data_path_lost).toBeUndefined();
+			expect(broadcasts).toEqual([]);
+			expect(
+				warn.mock.calls.filter(([message]) =>
+					message.startsWith("modem recovery held back"),
+				),
+			).toEqual([
+				[
+					"modem recovery held back: stream traffic veto",
+					{
+						id: 2,
+						recovery: "data_session_reconnect",
+						recoveryTraffic: "carrying_stream_traffic",
+					},
+				],
+			]);
+		} finally {
+			warn.mockRestore();
+		}
+	});
+
 	test.each(["after", "during"] as const)(
 		"a stale traffic veto cannot survive detach when the index is reused %s the read",
 		async (reuse) => {

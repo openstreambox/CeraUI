@@ -1559,23 +1559,34 @@ function sampleStreamForChecks(): void {
 }
 
 /**
- * The check a decision is taken on, after the owner reads. Those awaited, for
+ * The input a decision is taken on, after the owner reads. Those awaited, for
  * this modem and for the ones before it in the poll, and a stream admitted
  * meanwhile is in neither the poll's look nor the sample taken before the
- * reads. So the check gets another look at the stream in the turn the
- * decision is taken in: a stream seen there moves its settle and its hold to
- * now, and no verdict or step comes from the sample.
+ * reads. So the decision takes the stream as it is in the turn it is taken
+ * in: its traffic vetoes, its cycle restarts the hold, and the row's
+ * "No data" is judged on it. The check gets the same look: a stream seen
+ * there moves its settle and its hold to now, and no verdict or step comes
+ * from the sample.
  */
-function inputAtDecision(key: string, input: DeadBearerInput): DeadBearerInput {
+function inputAtDecision(
+	key: string,
+	iface: string,
+	input: DeadBearerInput,
+): DeadBearerInput {
+	const now = {
+		...input,
+		stream: streamState(iface),
+		streamCycle: deps.streamCycle(),
+	};
 	const running = checks.get(key);
-	if (input.check === undefined || running === undefined) return input;
+	if (input.check === undefined || running === undefined) return now;
 	const again = checkAfterStreamSample(running, streamSample());
 	// A second look in the same poll: what the first one left for the next
 	// poll to count stays.
 	const check =
 		running.streamRan === true ? { ...again, streamRan: true as const } : again;
 	checks.set(key, check);
-	return { ...input, check };
+	return { ...now, check };
 }
 
 /**
@@ -1699,7 +1710,7 @@ export async function runDeadBearerRecovery(
 					row.ifname === first.iface
 				);
 			};
-			const input = inputAtDecision(key, first.input);
+			const input = inputAtDecision(key, first.iface, first.input);
 			if (noteDataPathLost(id, key, input)) lostChanged.push(id);
 			const decision = decideDeadBearer(input);
 			if (check !== undefined && decision.verdict !== undefined)
