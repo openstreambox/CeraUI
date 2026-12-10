@@ -19,7 +19,9 @@ import {
 	engineMainStartedAt,
 	engineStartedAfterMarker,
 	engineUnitStopped,
+	restartWedgedEngine,
 } from "./engine-unit-state.ts";
+import { getStreamHealth } from "./health.ts";
 import {
 	beginLinkTeardownWait,
 	globalStreamHold,
@@ -82,6 +84,15 @@ export const streamSessionProductionDeps: StreamSessionOrchestratorDeps = {
 	stopRuntime: async (generation, confirmUnknown, request, deadline) => {
 		await stopGeneration(generation, confirmUnknown, request, deadline);
 		if (!shouldUseMocks() && unownedSenderCensus() !== "absent")
+			throw new Error("sender_ownership_unproven");
+	},
+	stopHealthUnknown: () =>
+		!shouldUseMocks() && getStreamHealth().state === "unknown",
+	restartEngineAfterStopTimeout: async () => {
+		if (ownedSessionProcessesRemain() || unownedSenderCensus() !== "absent")
+			throw new Error("sender_ownership_unproven");
+		await restartWedgedEngine();
+		if (ownedSessionProcessesRemain() || unownedSenderCensus() !== "absent")
 			throw new Error("sender_ownership_unproven");
 	},
 	queryRuntime: async () => {

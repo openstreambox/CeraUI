@@ -19,6 +19,23 @@ import { run } from "../../helpers/run.ts";
 
 export const ENGINE_UNIT = "cerastream.service";
 
+/** Recover a legacy engine whose teardown is blocked inside the process. */
+export async function restartWedgedEngine(): Promise<void> {
+	// An ordinary restart waits out the unit's SIGTERM grace period on a wedge.
+	// End the blocked main process before waiting for the replacement start job.
+	await run(
+		"systemctl",
+		["kill", "--signal=SIGKILL", "--kill-whom=main", ENGINE_UNIT],
+		{ timeout: 3_000, maxBuffer: 4096 },
+	);
+	await run("systemctl", ["restart", ENGINE_UNIT], {
+		timeout: 10_000,
+		maxBuffer: 4096,
+	});
+	if ((await engineMainStartedAt()) === undefined)
+		throw new Error("engine_restart_unconfirmed");
+}
+
 /**
  * `systemctl show` output proves a stopped engine only when the unit is
  * known, has no main process, and is inactive, failed, or waiting to restart
