@@ -222,13 +222,19 @@ it("delivers the shared production runtime and preserves every compacted catalog
 	});
 }, 90_000);
 
-const dollars = [
+const plainFixtures = [
 	{ key: "double", en: "Show $$", de: "Zeige $$", ja: "$$ を表示" },
 	{ key: "match", en: "Use $&", de: "Nutze $&", ja: "$& を使用" },
 	{ key: "capture", en: "Keep $1", de: "Behalte $1", ja: "$1 を保持" },
+	{
+		key: "pipe",
+		en: "Input | Output",
+		de: "Eingang | Ausgang",
+		ja: "入力 | 出力",
+	},
 ] as const;
 
-it("preserves real Paraglide dollar literals and locale precedence in executable ESM", async () => {
+it("preserves real Paraglide special characters and locale precedence in executable ESM", async () => {
 	await withScratch(async (dir) => {
 		const root = join(dir, "packages/i18n");
 		const project = join(root, "project.inlang");
@@ -247,7 +253,10 @@ it("preserves real Paraglide dollar literals and locale precedence in executable
 			JSON.stringify({ ...settings, locales: fixtureLocales }),
 		);
 		for (const locale of fixtureLocales) {
-			const entries = dollars.map((message) => [message.key, message[locale]]);
+			const entries = plainFixtures.map((message) => [
+				message.key,
+				message[locale],
+			]);
 			writeFileSync(
 				join(catalogs, `${locale}.json`),
 				JSON.stringify({
@@ -267,11 +276,11 @@ it("preserves real Paraglide dollar literals and locale precedence in executable
 		} as const;
 		await compile(compileOptions);
 		const runtime = join(output, "runtime.js");
-		const paths = dollars.map(({ key }) =>
+		const paths = plainFixtures.map(({ key }) =>
 			join(output, "messages", `${key}.js`),
 		);
 		const plugin = await productionPlugin();
-		for (const [index, { key, en, de, ja }] of dollars.entries()) {
+		for (const [index, { key, en, de, ja }] of plainFixtures.entries()) {
 			const path = paths[index];
 			if (path === undefined)
 				throw new Error(`Missing compiled message ${key}`);
@@ -317,7 +326,7 @@ it("preserves real Paraglide dollar literals and locale precedence in executable
 			runtime,
 		);
 		expect(after.compacted).toEqual(new Set(staticPaths));
-		for (const [index, { key, ja }] of dollars.entries()) {
+		for (const [index, { key, ja }] of plainFixtures.entries()) {
 			for (const locale of [undefined, "en"]) {
 				expect(render(before.modules[index], key, locale)).toBe(ja);
 				expect(
@@ -337,7 +346,7 @@ it("preserves real Paraglide dollar literals and locale precedence in executable
 			});
 			expect(
 				invoke(
-					output.modules[dollars.length],
+					output.modules[plainFixtures.length],
 					"single",
 					{ name: "USB" },
 					options,

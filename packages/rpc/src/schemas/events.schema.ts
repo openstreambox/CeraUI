@@ -80,6 +80,9 @@ function entry<S extends z.ZodType>(
 	params: S,
 	severity: EventSeverity | ((params: Readonly<Record<string, unknown>>) => EventSeverity),
 	subject: (params: Readonly<Record<string, unknown>>) => string,
+	// The subject whose events this one comes after. What that subject still
+	// holds back is stored first, so the timeline keeps the order it happened in.
+	follows?: (params: Readonly<Record<string, unknown>>) => string,
 ) {
 	return {
 		family,
@@ -89,6 +92,7 @@ function entry<S extends z.ZodType>(
 				? severity
 				: (_params: Readonly<Record<string, unknown>>): EventSeverity => severity,
 		subject,
+		follows,
 	};
 }
 
@@ -102,6 +106,10 @@ function update<S extends z.ZodType<{ id: string }>>(
 
 const streamSubject = (): string => 'stream';
 const engineSubject = (): string => 'engine';
+// The Start at boot's ending is told beside the stream's own events, never
+// folded into them: it comes within the moment of the failed start it names,
+// and that one is stored before it (`follows`).
+const autostartSubject = (): string => 'stream:autostart';
 const linkSubject = (params: Readonly<Record<string, unknown>>): string => `link:${params.iface}`;
 const modemSubject = (params: Readonly<Record<string, unknown>>): string =>
 	`modem:${params.modemKey}`;
@@ -146,6 +154,7 @@ export const EVENT_REGISTRY = {
 		'stream',
 		z.strictObject({ reason: text }),
 		'error',
+		autostartSubject,
 		streamSubject,
 	),
 	engine_lost: entry('stream', engine, 'error', engineSubject),

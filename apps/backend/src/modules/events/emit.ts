@@ -149,6 +149,28 @@ function closeWindow(subject: string, window: Window): void {
 	if (window.latest) publish(window.latest, deps.now(), window.suppressed);
 }
 
+function storeFollowed(subject: string | undefined): void {
+	const held = subject === undefined ? undefined : windows.get(subject);
+	if (subject !== undefined && held) closeWindow(subject, held);
+}
+
+/**
+ * Stores now what an event `code` would follow, without emitting that event:
+ * for a caller that knows the event's cause and waits before it can say the
+ * event itself. An event of the followed subject that came during the wait
+ * would take the held one's place, and the cause would never be stored.
+ */
+export function storeEventsBefore<C extends EventCode>(
+	code: C,
+	params: EventParams<C>,
+): void {
+	attempt(() => {
+		const definition = EVENT_REGISTRY[code];
+		const parsed = definition.params.safeParse(params);
+		if (parsed.success) storeFollowed(definition.follows?.(parsed.data));
+	});
+}
+
 export function emitEvent<C extends EventCode>(
 	code: C,
 	params: EventParams<C>,
@@ -201,6 +223,10 @@ export function emitEvent<C extends EventCode>(
 			if (updates.has(subject) || updates.size >= MAX_SUBJECTS) return;
 			updates.add(subject);
 		} else {
+			// This event comes after another subject's: what that subject still
+			// holds back is stored first, and its window ends there. Otherwise the
+			// held event would be stored after this one.
+			storeFollowed(definition.follows?.(parsed.data));
 			let window = windows.get(subject);
 			if (window && at >= window.until) {
 				closeWindow(subject, window);

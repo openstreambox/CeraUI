@@ -101,6 +101,18 @@ dismisses a release-scoped notice only for the release this tab showed. Coverage
 `src/tests/notification-recovery-ingestion.test.ts`,
 `src/main/notifications/notification-presentation.test.ts`.
 
+A notice may carry a machine token for the page to put into words. The notice
+of a Start at boot that failed (`notifications.streamAutostartFailed`) carries
+the failure's class and capture cause: `resolveNotificationText` reads it as
+"Automatic stream start failed." followed by the Live page's own sentence for
+that failure (`live.startFailure.class.*`), or as
+`notifications.streamAutostartFailedGeneric`, which points to System Logs and
+so earns View logs, when the page has no sentence for it
+(`lib/streaming/autostart-failure-notice.ts`, whose test derives the list of
+sentences from the catalog). Two failures have their sentence under another
+name: unsupported SRT encryption settings, which the device tells by the
+failure's code, and too many pending starts.
+
 `src/tests/notification-locale.test.ts` covers both persistent surfaces,
 parameter translation, stable entries and rows across a locale switch, and
 literal device messages.

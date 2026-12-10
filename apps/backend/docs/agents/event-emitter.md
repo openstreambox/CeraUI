@@ -21,6 +21,16 @@ folded occurrences in `suppressed`, then releases the subject. An occurrence at
 or after the deadline closes a delayed timer before opening another window.
 Publishing the trailing event can re-enter emission through the sink; the outer
 occurrence folds into any window that call opened for the same subject.
+A code whose registry entry names a subject it `follows` first closes that
+subject's window: the state held there is stored before the event that comes
+after it, and the next occurrence of that subject opens a new window.
+`stream_autostart_failed` follows the stream's subject, because it names the
+start failure recorded a moment before it.
+A caller that knows such an event's cause and waits before it can emit the
+event calls `storeEventsBefore(code, params)` first: it closes the followed
+window as the event would, and emits nothing. An occurrence of the followed
+subject during the wait would otherwise take the held one's place. The Start at
+boot does so for a failed start, before it reads whether a camera is on its way.
 Reset and boot changes cancel retained timers; stale callbacks cannot publish.
 Each subject collection holds at most 1024 identities. New subjects beyond that
 bound are dropped; normal windows release capacity at expiry, while update

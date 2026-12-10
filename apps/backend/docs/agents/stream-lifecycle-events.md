@@ -23,9 +23,45 @@ does not hide a retry from history. Raw errors, destination URLs, keys and strea
 identifiers never enter these event params.
 
 The restoration publisher records recovered and failed attempts, including the
-existing failure reason. Adoption and blocked restoration are silent. Autostart
-records exhausted link checks and invalid configuration at their existing
-refusals; a launch failure keeps its ordinary terminal start event.
+existing failure reason. Adoption and blocked restoration are silent, and so is
+a launch refused as busy by a stream another Start runs or is starting.
+Autostart records `stream_autostart_failed` at every ending without a stream,
+with the reason: exhausted link checks (`network_links_unavailable`), invalid
+configuration (`start_invalid`), a refusal as busy (`session_busy`) and a start
+that failed (the failure's class). A failed start keeps its ordinary terminal
+start event, recorded first; its own start notice is not raised, because the
+request is `quietTerminalFailure`. The event has a subject of its own
+(`stream:autostart`): it follows the start failure it names at once, and in the
+stream's 30 second window one would take the other's place, or a Start pressed
+right after would take its. Its registry entry says that it `follows` the
+stream's subject, so a start failure that the window still holds back after a
+retry is stored first and is not lost to a Start that comes next. Autostart
+knows the failure before it knows the ending: it first reads whether a camera
+is on its way. It stores what the stream's window holds before that read
+(`storeEventsBefore`), so a Start that commits during the read does not take
+the failure's place. Each of the four endings raises the persistent
+notice `stream_autostart_failed`. It is kept until a stream runs or it is
+dismissed: the session's `setStreamingStatus` takes it away at every commit to
+streaming, a start of any origin and a stream a read of the engine adopted
+alike (`clearAutostartFailureNotice` in `streamloop/autostart-failed-notice.ts`,
+called in the same turn so that it cannot take a later ending's notice). An ending that is known only after
+another Start brought the stream up (the camera check reads the journal first)
+records its event and raises no notice. One stands at a time, a later ending
+replaces an earlier one's; it is held in memory, so a backend restart drops it
+and the event stays. The failed ending and invalid configuration send the key
+`notifications.streamAutostartFailed` with the failure's class and capture
+cause, which the page turns into words, and the failure's code only where the
+page has a sentence for it (`srt_encryption_unavailable`): any other code is
+whatever the failing step gave and stays in the log. A refusal as busy is told
+only when it leaves the box without a stream: the session is still reading the
+engine, stopping, or held by a failed stop. Nothing is recorded when a stream
+runs or is starting (a read adopted one, the stream restoration launched its
+own, a running one is being changed), when an operator Stop came first, or
+while the reconnect window waits for the network input after a failed start
+(`start-without-input.ts`). That wait takes no start notice back for a Start at
+boot, which raised none: one that stands is another Start's. Coverage:
+`tests/autostart-boot-restoration.test.ts`, `tests/events-stream-emits.test.ts`,
+`tests/events-emit.test.ts`, `tests/start-without-input.test.ts`.
 
 The engine indicator records loss and recovery edges while streaming. The
 reconnect loop records idle boot unavailability once and recovery when its heal
