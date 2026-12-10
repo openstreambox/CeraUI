@@ -70,11 +70,13 @@ describe("trusted OS no-candidate discovery", () => {
 		["current", "2026.10.0", 2],
 		["post-OTA current", "2026.10.0", 3],
 		["current below watermark", "2026.10.0", 4],
+		["older above the watermark", "2026.11.0", 2],
 		["superseded post-OTA", "2026.11.0", 3],
+		["older below the watermark", "2026.11.0", 4],
 	] as const)(
 		"succeeds without staging when the pointer is %s",
 		async (_label, bootedVersion, serial) => {
-			// Given prior failures and an authenticated current or superseded consumed pointer.
+			// Given prior failures and an authenticated current or older pointer.
 			const signed = signedChannel(bootedVersion, serial);
 			const { stages } = setup({
 				now: () => checkTime,
@@ -153,18 +155,14 @@ describe("trusted OS no-candidate discovery", () => {
 		}
 	});
 
-	test.each(["expired", "unsigned", "newer replay", "superseded"] as const)(
-		"keeps stale notices when discovery is %s rather than trusted-current",
+	test.each(["expired", "unsigned", "malformed", "newer replay"] as const)(
+		"keeps stale notices when discovery fails on a %s pointer",
 		async (condition) => {
 			// Given old notices and a pointer that does not prove trusted-current freshness.
 			for (const id of obsolete)
 				notifyUpdate({ kind: "refused", id, reason: id });
 			const signed = signedChannel(
-				condition === "newer replay"
-					? "2026.9.0"
-					: condition === "superseded"
-						? "2026.11.0"
-						: candidate.version,
+				condition === "newer replay" ? "2026.9.0" : candidate.version,
 				3,
 			);
 			const input = {
@@ -177,7 +175,9 @@ describe("trusted OS no-candidate discovery", () => {
 									expires_at: "2026-09-24T00:00:00Z",
 								}),
 							)
-						: signed.data,
+						: condition === "malformed"
+							? new TextEncoder().encode("{")
+							: signed.data,
 				verification: {
 					...signed.verification,
 					verifyCms: async () => {
@@ -194,9 +194,28 @@ describe("trusted OS no-candidate discovery", () => {
 					checkOsChannel(channel, quarantine, async () => input),
 			);
 			// Then no current-only clearance can hide a standing refusal.
-			expect(result.failed).toBe(condition !== "superseded");
+			expect(result.failed).toBe(true);
 			expect(result.available).toBe(false);
 			expect(getPersistentNotifications(true)).toEqual(before);
 		},
 	);
+
+	test("an older pointer clears the outdated downgrade notice and leaves replay notices", async () => {
+		for (const id of [...obsolete, ...unrelated])
+			notifyUpdate({ kind: "refused", id, reason: id });
+		const signed = signedChannel("2026.11.0", 2);
+		expect(
+			await checkOsChannel(
+				"stable",
+				new UpdateQuarantine(),
+				async () => signed,
+			),
+		).toBeUndefined();
+		const names = getPersistentNotifications(true).show.map(
+			(item) => item.name,
+		);
+		expect(names).not.toContain(`update:refused:${obsolete[0]}`);
+		for (const id of [obsolete[1], ...unrelated])
+			expect(names).toContain(`update:refused:${id}`);
+	});
 });

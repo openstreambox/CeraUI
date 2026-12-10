@@ -108,11 +108,11 @@ ORCHESTRATOR. The feature notes, stated at the level a CeraUI change needs:
   unchanged fail-closed resume rule.
 - **[PARTIAL] Signed OS agent.** CMS-verified channel manifests, RAUC staging,
   authenticated discovery distinct from strict installation admission: an
-  unexpired current pointer (at any serial watermark), or a non-quarantined
-  consumed pointer positively older than booted at exactly the stored serial,
-  succeeds with no candidate and normal check cadence. Discovery never advances
-  the serial watermark; newer replayed targets still refuse. Trusted-current
-  discovery clears only obsolete equality/replay OS-check refusal notices.
+  unexpired current pointer, or an unexpired non-quarantined pointer for an
+  older release, succeeds with no candidate and normal check cadence at any
+  serial watermark. Discovery never advances the watermark. Newer replayed
+  targets still refuse. Either success clears the obsolete downgrade OS-check
+  notice. An exact current result also clears the replay OS-check notice.
   Staging revalidates through strict admission. These discovery regressions are
   hermetically tested, not hardware-qualified. The agent also handles
   deferred activation, post-boot verification by that boot's healthcheck

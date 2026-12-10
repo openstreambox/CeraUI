@@ -1152,15 +1152,15 @@ Active only with `apt-all-packages` and `rauc-verity-streaming`.
 - `discoverSignedOsManifest()` separates discovery from installation admission.
   After trust, expiry and a known booted version, an exact current version is a
   successful check with no candidate, regardless of the serial watermark or
-  installation-only CeraUI floor. A non-current pointer is also no candidate when
-  its serial equals the stored serial, its version is positively older than the
-  booted release and it is not quarantined. All other pointers pass strict
-  admission; a replayed newer target remains refused, including after rollback.
+  installation-only CeraUI floor. An authenticated, unexpired, non-quarantined
+  pointer whose version comparison finds nothing newer also completes discovery
+  with no candidate at any serial. A replayed newer target remains refused,
+  including after rollback. An installation offer still requires strict admission.
   Neither discovery outcome advances `manifest-serial.<channel>` or stages an
   image. No-candidate success resets check failures, records a fresh success and
-  uses the normal 11–13 h cadence without a new notice. Trusted-current discovery
-  retracts only `os-check:downgrade_or_same` and `os-check:serial_replayed`
-  refusal notices; expired, untrusted and unrelated notices are not cleared.
+  uses the normal 11–13 h cadence without a new notice. A successful current or
+  older pointer check retracts `os-check:downgrade_or_same`. Only an exact current
+  version also retracts `os-check:serial_replayed`.
 - `stageOsBundle()` delegates to the guarded OS job below. Every selected pair
   strictly revalidates the signed candidate through its existing OTA UID pin.
   Confirmed RAUC completion and pin teardown precede receipt preparation;

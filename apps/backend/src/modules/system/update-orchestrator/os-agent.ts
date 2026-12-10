@@ -395,10 +395,9 @@ export async function checkOsChannel(
 		case "candidate":
 			return result.manifest;
 		case "none":
-			if (result.classification === "current") {
-				clearUpdateNotice("refused", "os-check:downgrade_or_same");
+			clearUpdateNotice("refused", "os-check:downgrade_or_same");
+			if (result.classification === "current")
 				clearUpdateNotice("refused", "os-check:serial_replayed");
-			}
 			return undefined;
 		case "refused":
 			if (result.reason === "serial_replayed" && result.version !== undefined) {

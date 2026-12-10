@@ -74,7 +74,7 @@ export type OsManifestDiscovery =
 	| { readonly kind: "candidate"; readonly manifest: OsChannelManifest }
 	| {
 			readonly kind: "none";
-			readonly classification: "current" | "installed-serial";
+			readonly classification: "current" | "not-newer";
 	  }
 	| {
 			readonly kind: "refused";
@@ -199,7 +199,7 @@ export async function validateSignedOsManifest(
 	}
 }
 
-/** No-candidate discovery is not permission to install a consumed pointer. */
+/** An authenticated non-newer pointer can complete discovery without an offer. */
 export async function discoverSignedOsManifest(
 	data: Uint8Array,
 	signature: Uint8Array,
@@ -232,15 +232,15 @@ export async function discoverSignedOsManifest(
 		return { kind: "refused", reason: "booted_version_unknown" };
 	if (manifest.version === context.bootedVersion)
 		return { kind: "none", classification: "current" };
-	if (
-		manifest.serial === context.serial &&
-		(await deps.compare(context.bootedVersion, manifest.version)) &&
-		!(await deps.isQuarantined(manifest.version))
-	)
-		return { kind: "none", classification: "installed-serial" };
 	const admitted = await admitTrustedOsManifest(manifest, context, deps);
 	switch (admitted.ok) {
-		case false:
+		case false: {
+			const notNewer =
+				admitted.reason === "downgrade_or_same" ||
+				(admitted.reason === "serial_replayed" &&
+					!(await deps.compare(manifest.version, context.bootedVersion)));
+			if (notNewer && !(await deps.isQuarantined(manifest.version)))
+				return { kind: "none", classification: "not-newer" };
 			return {
 				kind: "refused",
 				reason: admitted.reason,
@@ -248,6 +248,7 @@ export async function discoverSignedOsManifest(
 					? { version: manifest.version }
 					: {}),
 			};
+		}
 		case true:
 			return { kind: "candidate", manifest: admitted.manifest };
 		default: {
