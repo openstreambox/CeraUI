@@ -241,6 +241,7 @@
 		"notifications.startFeatures.unconfirmed",
 		"notifications.startFeatures.unsupported",
 		"notifications.stopNotSent",
+		"notifications.streamAutostartFailed",
 		"notifications.streamHealthDead",
 		"notifications.streamHealthDegraded",
 		"notifications.streamHealthLinksDegraded",
