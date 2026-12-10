@@ -26,6 +26,7 @@ import type { LocaleCode } from "../../src/locale-lifecycle.js";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PACKAGE_ROOT = join(HERE, "..", "..");
 const FIXTURES_DIR = join(PACKAGE_ROOT, "tests", "fixtures");
+const FORK_FIXTURES_DIR = join(PACKAGE_ROOT, "tests", "fixtures-osb");
 
 /** The ten shipped locales, base locale first. */
 export const ALL_LOCALES: readonly LocaleCode[] = CATALOG_LOCALES;
@@ -72,11 +73,28 @@ export function catalogKeys(locale: LocaleCode): string[] {
 	return Object.keys(readCatalog(locale)).sort();
 }
 
-/** The frozen rendered oracle for a locale (todo 19; immutable). */
-export function readRenderedOracle(
+/** Upstream's frozen rendered oracle for a locale (todo 19; immutable). */
+export function readUpstreamOracle(
 	locale: LocaleCode,
 ): Record<string, RenderedValue> {
 	return readJson(join(FIXTURES_DIR, `${locale}.rendered.json`));
+}
+
+/**
+ * The frozen renders of the fork's catalog replacements that the upstream
+ * oracle also covers. Compared as exactly as the oracle itself.
+ */
+export function readReplacedOracle(
+	locale: LocaleCode,
+): Record<string, RenderedValue> {
+	return readJson(join(FORK_FIXTURES_DIR, `${locale}.rendered.json`));
+}
+
+/** The frozen render of every covered key as this fork ships it. */
+export function readRenderedOracle(
+	locale: LocaleCode,
+): Record<string, RenderedValue> {
+	return { ...readUpstreamOracle(locale), ...readReplacedOracle(locale) };
 }
 
 /** True when the entry carries plural variants rather than a plain pattern. */
