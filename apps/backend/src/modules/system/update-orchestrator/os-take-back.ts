@@ -7,6 +7,7 @@ import { OS_STAGED_WAIT_MS } from "@ceraui/rpc/schemas";
 import { z } from "zod";
 import { writeFileAtomicSync } from "../../../helpers/config-loader.ts";
 import { spawnWithTimeout } from "../../../helpers/spawn-policy.ts";
+import { helperUnitBusyFromShow } from "../../devices/usb-helper-start.ts";
 import { assertBoardUpdateAdmission } from "../board-update-admission.ts";
 import type { OsStageReceipt } from "./os-agent.ts";
 import { OsAgentError } from "./os-identity.ts";
@@ -108,12 +109,29 @@ export function takenBackCandidate(
 	);
 }
 
+const ARM_UNIT = "ceralive-rauc-arm@arm.service";
+
+/**
+ * An arm whose `systemctl start` timed out can still be running. The helper
+ * serialises its actions on one lock, so a disarm that ran first would be
+ * undone by that arm. The disarm only counts once the arm unit is settled.
+ */
+async function assertArmUnitSettled(): Promise<void> {
+	const result = await spawnWithTimeout(
+		["systemctl", "show", "-p", "ActiveState,Job", ARM_UNIT],
+		{ timeoutMs: 5_000 },
+	);
+	if (result.exitCode !== 0 || helperUnitBusyFromShow(result.stdout))
+		throw new OsAgentError("activation_arm_unsettled");
+}
+
 /** Drops the shutdown-time activation marker; the running slot stays as it is. */
 export async function disarmOsActivation(
 	control: OsStageControlLease,
 ): Promise<void> {
 	assertBoardUpdateAdmission();
 	if (!control.held()) throw new OsStageError("rauc_recovery_unproven");
+	await assertArmUnitSettled();
 	const result = await spawnWithTimeout(
 		["systemctl", "start", "ceralive-rauc-arm@disarm.service"],
 		{ timeoutMs: 30_000 },
@@ -122,4 +140,5 @@ export async function disarmOsActivation(
 		throw Object.assign(new OsAgentError("activation_disarm_failed"), {
 			code: result.exitCode,
 		});
+	await assertArmUnitSettled();
 }

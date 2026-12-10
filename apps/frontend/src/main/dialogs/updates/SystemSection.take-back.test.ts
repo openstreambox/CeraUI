@@ -115,6 +115,11 @@ describe("nothing to take back", () => {
 		["os-available", details(null)],
 		// Once the device runs the image, it is no longer waiting.
 		["os-verifying", WAITING],
+		// The boot loader already points at the image, so the next restart runs it.
+		[
+			"os-activation-armed",
+			details({ version: "2026.10.76", stagedAt: STAGED_AT, selected: true }),
+		],
 	] as const)("offers no take-back in %s", (phase, value) => {
 		renderSection(value, phase);
 		expect(screen.queryByTestId("update-system-take-back")).toBeNull();

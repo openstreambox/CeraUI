@@ -205,6 +205,50 @@ describe("readUpdateDetails", () => {
 		});
 	});
 
+	test("a staged image RAUC already selected is marked as no longer waiting", async () => {
+		const pending = detailsDeps(
+			{ readStagedActivation: async () => "pending" },
+			{ phase: "os-staged" },
+		);
+		expect((await readUpdateDetails(pending.deps)).os.staged).toEqual({
+			version: "2026.10.0",
+			stagedAt: 77,
+		});
+
+		const consumed = detailsDeps(
+			{ readStagedActivation: async () => "consumed" },
+			{ phase: "os-activation-armed" },
+		);
+		expect((await readUpdateDetails(consumed.deps)).os.staged).toEqual({
+			version: "2026.10.0",
+			stagedAt: 77,
+			selected: true,
+		});
+
+		const running = detailsDeps(
+			{
+				readBootedVersion: async () => "2026.10.0",
+				readStagedActivation: async () => "unknown",
+			},
+			{ phase: "os-staged" },
+		);
+		expect((await readUpdateDetails(running.deps)).os.staged?.selected).toBe(
+			true,
+		);
+
+		const unreadable = detailsDeps(
+			{
+				readStagedActivation: async () => {
+					throw new Error("rauc status failed");
+				},
+			},
+			{ phase: "os-staged" },
+		);
+		expect(
+			(await readUpdateDetails(unreadable.deps)).os.staged?.selected,
+		).toBeUndefined();
+	});
+
 	test("check clocks, candidate and pending approval pass through", async () => {
 		const { deps } = detailsDeps(
 			{

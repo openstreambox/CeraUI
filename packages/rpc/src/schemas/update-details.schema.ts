@@ -115,7 +115,17 @@ export const updateDetailsSchema = z.object({
 		/** The release-cut CalVer stamp; `null` on every image that lacks one. */
 		bootedVersion: z.string().nullable(),
 		/** Present only while a staged image is waiting to be activated/verified. */
-		staged: z.object({ version: z.string(), stagedAt: z.number() }).nullable(),
+		staged: z
+			.object({
+				version: z.string(),
+				stagedAt: z.number(),
+				/**
+				 * True once the boot loader already points at the staged image or
+				 * the device runs it; it can no longer be taken back.
+				 */
+				selected: z.boolean().optional(),
+			})
+			.nullable(),
 		/** The verified manifest the last channel check found, not yet staged. */
 		candidate: z.object({ version: z.string(), sizeBytes: z.number() }).nullable(),
 		boardNotOffered: z.boolean().optional(),

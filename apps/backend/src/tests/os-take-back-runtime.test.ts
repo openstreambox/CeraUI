@@ -2,6 +2,11 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { DeviceEvent } from "@ceraui/rpc/schemas";
+import {
+	resetEventEmitterForTest,
+	setEventSink,
+} from "../modules/events/emit.ts";
 import {
 	type OsStageReceipt,
 	readManifestSerial,
@@ -10,6 +15,7 @@ import {
 } from "../modules/system/update-orchestrator/os-agent.ts";
 import { retireStagedReceipt } from "../modules/system/update-orchestrator/os-staged-receipt-retirement.ts";
 import {
+	clearOsTakeBack,
 	OS_STAGED_WAIT_MS,
 	type OsTakeBackRecord,
 	readOsTakeBack,
@@ -65,6 +71,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	resetEventEmitterForTest();
 	resetOrchestratorRuntimeForTest();
 	notificationRemove(timedNotice);
 	rmSync(dir, { recursive: true, force: true });
@@ -89,6 +96,7 @@ function waiting(
 		retireOsReceipt: (judged) => retireStagedReceipt(judged, dir),
 		readOsTakeBack: () => readOsTakeBack(dir),
 		recordOsTakeBack: (record) => recordOsTakeBack(record, dir),
+		clearOsTakeBack: () => clearOsTakeBack(dir),
 		readOsSerial: (channel) => readManifestSerial(channel, dir),
 		rewindOsSerial: (record) =>
 			rewindManifestSerial(
@@ -203,6 +211,106 @@ describe("owner take-back of a waiting system image", () => {
 	});
 });
 
+describe("take-back against a moving activation", () => {
+	test("after the tick has armed the image, take-back disarms it", async () => {
+		waiting("os-staged");
+		await runOrchestratorTick();
+		expect(arms).toEqual([false]);
+		expect(getOrchestratorState().phase).toBe("os-activation-armed");
+		expect(await takeBackStagedOsNow()).toMatchObject({ takenBack: true });
+		expect(disarms).toBe(1);
+		expect(receiptPresent()).toBe(false);
+		expect(getOrchestratorState().phase).toBe("idle");
+	});
+
+	test("a recorded take-back is dropped, not finished, once RAUC selected the image", async () => {
+		let activation: "pending" | "consumed" = "pending";
+		waiting("os-activation-armed", {
+			readStagedActivation: async () => activation,
+			disarmOs: async () => {
+				disarms += 1;
+				throw new Error("disarm unit failed");
+			},
+		});
+		expect(await takeBackStagedOsNow()).toMatchObject({ reason: "busy" });
+		expect(await readOsTakeBack(dir)).toMatchObject({ origin: "owner" });
+		activation = "consumed";
+		await runOrchestratorTick();
+		expect(disarms).toBe(1);
+		expect(receiptPresent()).toBe(true);
+		expect(await serial()).toBe(candidate.serial);
+		expect(await readOsTakeBack(dir)).toBeUndefined();
+		expect(getOrchestratorState().phase).toBe("os-activation-armed");
+	});
+
+	test("a recorded take-back is dropped once the staged image is running", async () => {
+		let booted = "2026.9.0";
+		waiting("os-activation-armed", {
+			readBootedVersion: async () => booted,
+			disarmOs: async () => {
+				disarms += 1;
+				throw new Error("disarm unit failed");
+			},
+		});
+		expect(await takeBackStagedOsNow()).toMatchObject({ reason: "busy" });
+		booted = staged.version;
+		await runOrchestratorTick();
+		expect(disarms).toBe(1);
+		expect(await serial()).toBe(candidate.serial);
+		expect(await readOsTakeBack(dir)).toBeUndefined();
+	});
+
+	test("a selection that lands during the disarm keeps the receipt", async () => {
+		let activation: "pending" | "consumed" = "pending";
+		waiting("os-activation-armed", {
+			readStagedActivation: async () => activation,
+			disarmOs: async () => {
+				disarms += 1;
+				activation = "consumed";
+			},
+		});
+		expect(await takeBackStagedOsNow()).toEqual({
+			takenBack: false,
+			reason: "activation_selected",
+		});
+		expect(receiptPresent()).toBe(true);
+		expect(await serial()).toBe(candidate.serial);
+		expect(await readOsTakeBack(dir)).toBeUndefined();
+		expect(getOrchestratorState().phase).toBe("os-activation-armed");
+	});
+
+	test("CONTROL held elsewhere answers busy", async () => {
+		waiting("os-activation-armed", {
+			acquireOsStageControl: async () => {
+				throw new Error("os_update_lock_held");
+			},
+		});
+		expect(await takeBackStagedOsNow()).toEqual({
+			takenBack: false,
+			reason: "busy",
+		});
+		expect(disarms).toBe(0);
+		expect(receiptPresent()).toBe(true);
+	});
+
+	test("the owner's take-back is recorded in the event history", async () => {
+		const pushed: DeviceEvent[] = [];
+		resetEventEmitterForTest({
+			now: () => 10_000,
+			bootId: () => "66d8d1808694489b8c3a3fb4795cab24",
+			readEvents: () => [],
+			appendEvent: () => true,
+			tailSeq: () => 0,
+			log: () => {},
+		});
+		setEventSink((event) => pushed.push(event));
+		waiting("os-activation-armed");
+		await takeBackStagedOsNow();
+		expect(pushed.map((event) => event.code)).toContain("update_os_taken_back");
+		expect(notificationExists(timedNotice)).toBeUndefined();
+	});
+});
+
 describe("seven-day wait bound", () => {
 	const due = staged.stagedAt + OS_STAGED_WAIT_MS;
 
@@ -239,6 +347,21 @@ describe("seven-day wait bound", () => {
 		const after = await admitAndPrepareStreamStart();
 		expect(during).toMatchObject({ allowed: true });
 		expect(after).toMatchObject({ allowed: true });
+	});
+
+	test("the bound holds while arming keeps failing", async () => {
+		waiting("os-staged", {
+			now: () => due,
+			armOs: async (now) => {
+				arms.push(now);
+				throw new Error("arm unit failed");
+			},
+		});
+		await runOrchestratorTick();
+		expect(arms).toEqual([]);
+		expect(disarms).toBe(1);
+		expect(receiptPresent()).toBe(false);
+		expect(getOrchestratorState().phase).toBe("idle");
 	});
 
 	test("one minute short of seven days the image keeps waiting", async () => {

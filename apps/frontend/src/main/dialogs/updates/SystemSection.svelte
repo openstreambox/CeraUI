@@ -95,8 +95,11 @@ const scheduleLines = $derived(checkScheduleLines(details?.checks.os, { autoEnab
 // Only a candidate the channel offered and the orchestrator is holding can be
 // installed by hand; anywhere else the device would refuse the request.
 const installable = $derived(activation === 'os-available' && !os?.boardNotOffered && os?.candidate != null);
-// A staged image the device has not restarted into yet can still be taken back.
-const waiting = $derived(appliesAfterRestart(activation) && os?.staged ? os.staged : undefined);
+// A staged image the device has not restarted into yet can still be taken back,
+// unless the boot loader already points at it.
+const waiting = $derived(
+	appliesAfterRestart(activation) && os?.staged && !os.staged.selected ? os.staged : undefined,
+);
 const takeBackBy = $derived(waiting ? formatUpdateTime(waiting.stagedAt + OS_STAGED_WAIT_MS, locale) : undefined);
 </script>
 

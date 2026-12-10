@@ -88,6 +88,7 @@ export function setup(
 				disarmOs: async () => undefined,
 				readOsTakeBack: async () => undefined,
 				recordOsTakeBack: () => undefined,
+				clearOsTakeBack: () => undefined,
 				readOsSerial: async () => candidate.serial,
 				rewindOsSerial: async () => undefined,
 				readBootId: async () => receipt.bootId,
