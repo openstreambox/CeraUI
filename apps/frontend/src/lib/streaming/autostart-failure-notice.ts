@@ -60,10 +60,9 @@ const WAIT_ENDED_KEYS: Readonly<Record<string, string>> = {
 const WAIT_ENDED_RESUMES_KEY = "notifications.startWaitExpiredNoInput";
 
 /** Every key `autostartFailureReasonKey` can name for a wait that ran out. */
-export const AUTOSTART_WAIT_ENDED_KEYS: ReadonlySet<string> = new Set([
-	...Object.values(WAIT_ENDED_KEYS),
-	WAIT_ENDED_RESUMES_KEY,
-]);
+export const AUTOSTART_WAIT_ENDED_KEYS: ReadonlySet<string> =
+	/* @__PURE__ */ (() =>
+		new Set([...Object.values(WAIT_ENDED_KEYS), WAIT_ENDED_RESUMES_KEY]))();
 
 /** The key of the sentence that names this failure, when there is one. */
 export function autostartFailureReasonKey(
