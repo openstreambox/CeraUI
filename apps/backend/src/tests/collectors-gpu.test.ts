@@ -19,8 +19,7 @@
  * sysfs collector actually breaks.
  */
 import { describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { DEVFREQ_DIR } from "../modules/system/collectors/ddr.ts";
@@ -32,6 +31,7 @@ import {
 	KBASE_UTILISATION_CANDIDATES,
 	parseKbaseUtilisation,
 } from "../modules/system/collectors/gpu.ts";
+import { createTestTempDir } from "./helpers/test-temp-dir.ts";
 
 /** One devfreq GPU device's fixture content; `undefined` means the node is absent. */
 type DevfreqFixture = {
@@ -53,7 +53,7 @@ type Fixture = {
  * absent leg, which is what a board publishing no GPU load actually looks like.
  */
 async function fixtureRoot(fixture: Fixture = {}): Promise<string> {
-	const root = await mkdtemp(join(tmpdir(), "ceraui-gpu-"));
+	const root = createTestTempDir("ceraui-gpu-");
 	for (const [path, body] of Object.entries(fixture.kbase ?? {})) {
 		const file = join(root, path);
 		await mkdir(dirname(file), { recursive: true });
