@@ -20,6 +20,73 @@ const target = {
 	streamid: "test",
 };
 
+test("an operator Stop waits for the reconnect Start RPC past its local phase deadline", async () => {
+	const peer = await scopedStartPeer("legacy-success");
+	const dispatched = Promise.withResolvers<void>();
+	const releaseStart = Promise.withResolvers<void>();
+	onTestFinished(() => releaseStart.resolve());
+	let phaseDeadline: (() => void) | undefined;
+	let firstClient = true;
+	const backend = new CerastreamBackend({
+		connect: async (options) => {
+			const client = await connect({ ...options, socketPath: peer.path });
+			if (firstClient) {
+				firstClient = false;
+				const raw = asRawRequestClient(client, "delayed-start");
+				const request = raw.rawRequest.bind(raw);
+				raw.rawRequest = async (method, params) => {
+					if (method === "start") {
+						dispatched.resolve();
+						await releaseStart.promise;
+					}
+					return request(method, params);
+				};
+			}
+			return client;
+		},
+		getConfig: () => config,
+		touchStreamMarker: () => {},
+	});
+	const session = createStreamSessionOrchestrator({
+		createAttemptId: () => "reconnect-start-rpc-deadline",
+		setStreamingStatus: () => {},
+		queryRuntime: () => backend.reconcileRuntimeState(),
+		stopRuntime: backendStop(backend),
+	});
+	const starting = session.start({
+		origin: "link-recovery",
+		launch: ({ attemptId }) =>
+			backend.start(
+				config,
+				target,
+				createLaunchTransaction(attemptId, {
+					timers: {
+						schedule: (callback) => {
+							phaseDeadline = callback;
+							return 1;
+						},
+						cancel: () => {},
+					},
+				}),
+			),
+	});
+	await dispatched.promise;
+	const stopping = session.stop("operator");
+	expect(phaseDeadline).toBeDefined();
+	phaseDeadline?.();
+	const beforeReply = await Promise.race([
+		stopping.then(({ result }) => result),
+		Bun.sleep(30).then(() => "pending"),
+	]);
+	releaseStart.resolve();
+	expect(await stopping).toEqual({ result: "stopped" });
+	expect(await starting).toMatchObject({ result: "cancelled" });
+	expect(beforeReply).toBe("pending");
+	expect(peer.starts()).toEqual([{ method: "start", peer: 1 }]);
+	expect(peer.stops()).toEqual([{ method: "stop", peer: 2 }]);
+	expect(peer.physical()).toBe("idle");
+});
+
 /*
   A legacy Start the engine cancelled (`start_cancelled`) owns no stream, and its
   rollback skips the engine Stop. While a slow local rollback (the sender's

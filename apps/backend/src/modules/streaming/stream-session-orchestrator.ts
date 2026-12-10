@@ -78,6 +78,7 @@ export type StreamLaunchContext = {
 	readonly generation: number;
 	readonly origin: StreamLaunchOrigin;
 	readonly cancelled: () => boolean;
+	readonly operatorSettlesLaunch?: () => boolean;
 	readonly registerRollback?: (rollback: LaunchRollback) => void;
 	/** The engine cancelled this launch's Start (`start_cancelled`). */
 	readonly noteEngineCancelled?: () => void;
@@ -778,6 +779,8 @@ export function createStreamSessionOrchestrator(
 						attempt.cancelled ||
 						active !== attempt ||
 						deadlineCancelledLaunches.has(launchNumber),
+					operatorSettlesLaunch: () =>
+						attempt.operatorSettlesReconnect === true,
 					registerRollback: (rollback) => {
 						if (!deadlineCancelledLaunches.has(launchNumber))
 							launchRollback = rollback;
