@@ -363,17 +363,17 @@ export async function fetchAsOta(
 	return true;
 }
 
+/** Null means the JSON is unpublished; undefined means only the signature is absent. */
 export async function fetchOsChannelFiles(
 	base: string,
 	dir: string,
 	uid: number,
 	fetch = fetchAsOta,
-): Promise<{ json: string; sig: string } | null> {
+): Promise<{ json: string; sig: string } | null | undefined> {
 	const json = join(dir, "manifest.json");
 	if (!(await fetch(base, json, uid))) return null;
 	const sig = join(dir, "manifest.sig");
-	if (!(await fetch(`${base}.sig`, sig, uid)))
-		throw new OsAgentError("signature_invalid");
+	if (!(await fetch(`${base}.sig`, sig, uid))) return undefined;
 	return { json, sig };
 }
 
@@ -398,6 +398,7 @@ export async function checkOsChannel(
 ): Promise<OsChannelManifest | null | undefined> {
 	const signed = await read(settingsChannel, quarantine);
 	if (signed === null) return null;
+	if (signed === undefined) throw new OsAgentError("signature_invalid");
 	const result = await discoverSignedOsManifest(
 		signed.data,
 		signed.signature,
@@ -442,7 +443,7 @@ export async function checkOsChannel(
 async function readSignedOsChannel(
 	settingsChannel: "stable" | "beta",
 	quarantine: UpdateQuarantine,
-): Promise<SignedOsChannel | null> {
+): Promise<SignedOsChannel | null | undefined> {
 	const { board, compatible } = await readBoardIdentity();
 	const bootedVersion = await readBootedOsReleaseVersion();
 	if (!bootedVersion) throw new OsAgentError("booted_version_unknown");
@@ -470,7 +471,7 @@ async function readSignedOsChannel(
 		try {
 			await chown(dir, file.ota_uid, 0);
 			const files = await fetchOsChannelFiles(base, dir, file.ota_uid);
-			if (files === null) return null;
+			if (!files) return files;
 			const installed = (
 				await command([
 					"dpkg-query",

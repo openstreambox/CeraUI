@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
+	checkOsChannel,
 	fetchAsOta,
 	fetchOsChannelFiles,
 } from "../modules/system/update-orchestrator/os-agent.ts";
+import { UpdateQuarantine } from "../modules/system/update-orchestrator/quarantine.ts";
 import {
 	checkOsManifestResult,
 	checkUpdatesNow,
@@ -14,7 +16,13 @@ import {
 import { initialOrchestratorState } from "../modules/system/update-orchestrator/types.ts";
 import { selectUpdateTransport } from "../modules/system/update-transport/executor.ts";
 import { getPersistentNotifications } from "../modules/ui/notifications.ts";
-import { candidate, setup } from "./helpers/os-agent-runtime-harness.ts";
+import { setup } from "./helpers/os-agent-runtime-harness.ts";
+import {
+	context,
+	deps,
+	signature,
+	signed,
+} from "./helpers/os-manifest-fixture.ts";
 
 afterEach(() => resetOrchestratorRuntimeForTest());
 
@@ -79,13 +87,16 @@ describe("OS channel publication over a healthy transport", () => {
 					};
 				},
 			};
-			const files = await fetchOsChannelFiles(
-				base,
-				"/tmp",
-				987,
-				(url, path, uid) => fetchAsOta(url, path, uid, fetchDeps),
-			);
-			return files === null ? null : candidate;
+			return checkOsChannel("stable", new UpdateQuarantine(), async () => {
+				const files = await fetchOsChannelFiles(
+					base,
+					"/tmp",
+					987,
+					(url, path, uid) => fetchAsOta(url, path, uid, fetchDeps),
+				);
+				if (!files) return files;
+				return { data: signed, signature, context, verification: deps };
+			});
 		};
 		setup({
 			runPackageCheck: async () => null,
