@@ -1,3 +1,4 @@
+import { phonePartSchema } from './phone-box.schema';
 /**
  * Status Zod schemas (full application status)
  */
@@ -6,7 +7,22 @@ import { captureStatusSchema } from '@ceralive/cerastream/dist/capture-status.js
 import { sessionSwitchTargetSchema } from '@ceralive/cerastream/dist/session-switch.js';
 import { z } from 'zod';
 
+export const streamReconnectStatusSchema = z.discriminatedUnion('state', [
+	z.object({
+		state: z.literal('reconnecting'),
+		remaining_ms: z.number().int().nonnegative(),
+		token: z.string().min(1).max(128),
+	}),
+	z.object({
+		state: z.literal('expired'),
+		reason: z.enum(['no_link', 'start_failed']),
+		token: z.string().min(1).max(128),
+	}),
+]);
+export type StreamReconnectStatus = z.infer<typeof streamReconnectStatusSchema>;
+
 // The engine's known `active_encode.route_reason` tokens; the wire accepts future ones too.
+
 export { ROUTE_REASONS } from '@ceralive/cerastream/dist/constants.js';
 export type { SessionSwitchTarget } from '@ceralive/cerastream/dist/session-switch.js';
 
@@ -17,10 +33,13 @@ import { lifecycleStateSchema } from './streaming-lifecycle.schema';
 import {
 	availableUpdatesSchema,
 	sshStatusSchema,
+	tailscaleStatusSchema,
 	updateStateSchema,
 	updatingStatusSchema,
 } from './system.schema';
 import { updateOrchestratorWireStateSchema } from './update-orchestrator.schema';
+import { deviceCalmSchema, usbDevicesWireSchema, usbEventsWireSchema } from './usb-devices.schema';
+import { usbHelperSchema } from './usb-helper.schema';
 import { wifiIncarnationSchema, wifiStatusSchema } from './wifi.schema';
 
 // Audio sources enum
@@ -93,6 +112,8 @@ export const statusMessageSchema = z.object({
 	// progress). Absent on a backend that has not started the orchestrator yet.
 	update_orchestrator: updateOrchestratorWireStateSchema.optional(),
 	ssh: sshStatusSchema,
+	// Optional: absent on backends that predate remote access.
+	tailscale: tailscaleStatusSchema.optional(),
 	wifi: wifiStatusSchema,
 	asrcs: z.array(z.string()),
 	// Typed audio-source model (Task 4/6). Additive + optional beside the legacy
@@ -162,6 +183,13 @@ export const linkTelemetryEntrySchema = z.object({
 	identity_state: bondLinkIdentityStateSchema.optional(),
 	iface: z.string(),
 	/**
+	 * The device interface this row's traffic belongs to, when it differs from
+	 * `iface`: a CLAT translator's row (`clat0`) names its modem (`wwan0`), and
+	 * a claimed dongle's row (`dongle3`) names its veth (`dg3h`), the id a
+	 * per-device view such as the HUD joins on. Absent: `iface` itself.
+	 */
+	device_iface: z.string().optional(),
+	/**
 	 * The physical port this link's device sits in (`USB 0-1.3.1`), derived from
 	 * the writer's published `ID_PATH`. This is what tells two same-model dongles
 	 * apart when they share a factory MAC, a factory subnet and a model name.
@@ -203,6 +231,14 @@ export const linkTelemetryEntrySchema = z.object({
 	 * Additive + optional: absent means UNKNOWN, not zero.
 	 */
 	bytes_sent_total: z.number().int().nonnegative().optional(),
+	/**
+	 * Whether stream data is going out on this link, judged by the backend from
+	 * its byte counter across distinct fresh snapshots: `true` when it moved
+	 * recently, `false` when it stayed still for a few seconds while the sender
+	 * kept reporting (the link is in the bond but carries nothing, which may be
+	 * a fault or a deliberate spare). Additive + optional: absent makes no claim.
+	 */
+	carrying: z.boolean().optional(),
 	stale: z.boolean(),
 });
 export type LinkTelemetryEntry = z.infer<typeof linkTelemetryEntrySchema>;
@@ -237,6 +273,12 @@ export const linkTelemetryMessageSchema = z.object({
 	 * only on a genuinely new stream. Absent means UNKNOWN, not zero.
 	 */
 	bytes_sent_total: z.number().int().nonnegative().optional(),
+	/**
+	 * Device interfaces whose every telemetry row is `carrying: false` (a CLAT
+	 * translator's row counts for its modem), sorted. One card per device reads
+	 * this rather than picking one of several rows. Absent: no claim.
+	 */
+	not_carrying_ifaces: z.array(z.string()).optional(),
 });
 export type LinkTelemetryMessage = z.infer<typeof linkTelemetryMessageSchema>;
 
@@ -475,7 +517,54 @@ export const unclaimedAdapterSchema = z.object({
 export type UnclaimedAdapter = z.infer<typeof unclaimedAdapterSchema>;
 
 // Status response message schema (what server sends)
+export const remoteDiagnosticsSchema = z.object({
+	audio_present: z.boolean().optional(),
+	audio_sources_present: z.boolean().optional(),
+	policy_route_missing: z.boolean().optional(),
+	ssh: z
+		.object({
+			active: z.boolean().optional(),
+			enabled: z.boolean().optional(),
+			user_pass: z.boolean().optional(),
+		})
+		.optional(),
+	relay: z
+		.object({
+			active: z.boolean().optional(),
+			connected: z.boolean().optional(),
+			enabled: z.boolean().optional(),
+		})
+		.optional(),
+	updates_available: z.boolean().optional(),
+	updating: z.boolean().optional(),
+	update_state: z
+		.enum([
+			'idle',
+			'checking',
+			'check_failed',
+			'available',
+			'downloading',
+			'installing',
+			'update_preflight_failed',
+			'success',
+			'failed',
+		])
+		.optional(),
+});
 export const statusResponseSchema = z.object({
+	remote_diagnostics: remoteDiagnosticsSchema.optional(),
+	remote_status: z.literal(true).optional(),
+	phone_box: z.boolean().optional(),
+	phone_links: z
+		.object({
+			ready: z.number().int().nonnegative(),
+			sending: z.number().int().nonnegative().nullable(),
+		})
+		.optional(),
+	box_health: z.array(z.object({ part: phonePartSchema, since: z.number() })).optional(),
+	carrying: z
+		.object({ state: z.enum(['streaming', 'idle', 'unknown']), startup: z.boolean().optional() })
+		.optional(),
 	is_streaming: z.boolean().optional(),
 	audio_mix_active: z.boolean().optional(),
 	audio_mix_excluded: z.array(audioMixExcludedInputSchema).optional(),
@@ -489,6 +578,7 @@ export const statusResponseSchema = z.object({
 	update_state: updateStateSchema.optional(),
 	update_orchestrator: updateOrchestratorWireStateSchema.optional(),
 	ssh: sshStatusSchema.optional(),
+	tailscale: tailscaleStatusSchema.optional(),
 	wifi: wifiStatusSchema.optional(),
 	modems: modemListSchema.optional(),
 	asrcs: z.array(z.string()).optional(),
@@ -523,11 +613,35 @@ export const statusResponseSchema = z.object({
 	// omitted field, so a true-only flag could be raised and never lowered — the
 	// `policy_route_missing` latch, exactly. Absent = an older backend.
 	cellular_initializing: z.boolean().optional(),
+	// A supervised connection restart (the stale-link tap, or the device's own
+	// restart when nothing else carried the stream) is between its Stop and its
+	// Start. Explicit boolean on every snapshot and on each change, for the same
+	// latch reason as `cellular_initializing`. Absent = an older backend.
+	connection_restarting: z.boolean().optional(),
+	// The reconnect window after every link was lost: `reconnecting` with the
+	// time left when published (a client counts down from its own receipt), or
+	// `expired`, when nothing retries until "Keep trying" or Stop. `null` on
+	// every snapshot without one, so a missed frame cannot latch it. Absent = an
+	// older backend.
+	stream_reconnect: streamReconnectStatusSchema.nullable().optional(),
 	// Every enumerated wireless/BT adapter this host bound NO driver to. Emitted
 	// as an EXPLICIT array — `[]` included — from the moment the probe has run,
 	// so a consumer can tell "every adapter is driven" (a positive answer) from
 	// "this device never answered" (an older backend, or a boot that has not
 	// reached the first probe). Absence therefore means UNASKED, never all-clear.
 	unclaimed_adapters: z.array(unclaimedAdapterSchema).optional(),
+	// Read-only USB tree. Explicit on every frame after the first probe so a
+	// client can tell "not read yet" (status unavailable) from an empty bus.
+	usb_devices: usbDevicesWireSchema.optional(),
+	// Plug and unplug since boot. Local only, same as the tree. The first
+	// tree is a baseline and is not a list of events.
+	usb_events: usbEventsWireSchema.optional(),
+	// Intentional rests and switch-offs. Absent means none. Faults do not
+	// belong here. Heat rest and the off-by-you record are not on this branch,
+	// so the field stays absent until those writers exist.
+	device_calm: deviceCalmSchema.optional(),
+	// J11, the Type-C rebind marker, and the RM520 USB 2 hold. Local only.
+	// Absent until the first read. Remote frames drop the object.
+	usb_helper: usbHelperSchema.optional(),
 });
 export type StatusResponse = z.infer<typeof statusResponseSchema>;

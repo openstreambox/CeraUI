@@ -1,3 +1,9 @@
+import { moblinkOwner, stopMoblinkRelay } from "./modules/moblink/runtime";
+import {
+	initCarrying,
+	tickCarrying,
+} from "./modules/system/carrying-runtime.ts";
+import { initShutdownProtection } from "./modules/system/shutdown-protection.ts";
 /*
 	CeraUI - web UI for the CeraLive project
 	Copyright (C) 2024-2025 CeraLive project
@@ -20,6 +26,7 @@ import pkg from "../package.json" with { type: "json" };
 import {
 	backendSingletonApplies,
 	enforceBackendSingleton,
+	holdsBackendSingletonLease,
 } from "./helpers/backend-singleton.ts";
 import {
 	APP_NAME,
@@ -34,11 +41,12 @@ import {
 	installBootSignalGuards,
 } from "./helpers/boot-signals.ts";
 import { checkExecPath } from "./helpers/exec.ts";
-import killall from "./helpers/killall.ts";
 import { logger } from "./helpers/logger.ts";
+import { tightenPrivateFiles } from "./helpers/private-startup.ts";
 // allow: SIZE_OK — Sequential boot composition root; ordering and signal wiring are pinned by boot contract tests.
 import { terminationHandlers } from "./helpers/shutdown.ts";
 import { notifyServiceReady } from "./helpers/systemd-ready.ts";
+import { startServiceWatchdog } from "./helpers/systemd-watchdog.ts";
 import { isDevelopment } from "./mocks/mock-config.ts";
 import {
 	initMockService,
@@ -56,6 +64,7 @@ import {
 	getMockPreviewEncoderRealized,
 } from "./mocks/providers/streaming.ts";
 import { runAddonReconciler } from "./modules/addons/reconciler.ts";
+import { resolveSystemBusAddress } from "./modules/bluetooth/bluetooth-constants.ts";
 import { initBluetooth } from "./modules/bluetooth/bluetooth-runtime.ts";
 import { initCellularStack } from "./modules/cellular/cellular-stack.ts";
 import { startModemShadowIfEnabled } from "./modules/cellular/shadow.ts";
@@ -75,7 +84,10 @@ import { initIdentity } from "./modules/identity/index.ts";
 import { initRTMPIngestStats } from "./modules/ingest/rtmp.ts";
 import { initSRTIngest, stopSRTIngest } from "./modules/ingest/srt.ts";
 import { initFccUnlockModule } from "./modules/modems/fcc-unlock.ts";
-import { initModemCredentials } from "./modules/modems/modem-credentials.ts";
+import {
+	initModemCredentials,
+	modemCredentialsPath,
+} from "./modules/modems/modem-credentials.ts";
 import { initModemUpdateLoop } from "./modules/modems/modem-update-loop.ts";
 import { setMockDbusModemViews } from "./modules/modems/modem-wire-producer.ts";
 import { stopMutationRecovery } from "./modules/modems/mutation-recovery-owner.ts";
@@ -86,10 +98,13 @@ import {
 	stopGatewayRoutes,
 } from "./modules/network/gateway-route-lifecycle.ts";
 import { UPDATE_GW_INT, updateGwWrapper } from "./modules/network/gateways.ts";
+import { rowAddressesBindable } from "./modules/network/kernel-addresses.ts";
 import {
 	createMonitorManager,
 	NmcliMonitorManager,
 } from "./modules/network/monitor/monitor-manager.ts";
+import { netdevPresence } from "./modules/network/netdev-lifetime.ts";
+import { startNetworkChangeSafety } from "./modules/network/network-change-runtime.ts";
 import {
 	buildGatewayProbe,
 	refreshAndBroadcastNetworkIngest,
@@ -98,11 +113,14 @@ import {
 import { reconcileIngestDesiredState } from "./modules/network/network-ingest-control.ts";
 import {
 	bondDisableSimulationSelected,
+	getNetworkInterfaces,
 	handleNetifMonitorEvent,
 	initNetworkInterfaceMonitoring,
+	isWifiApInterface,
 	setBondDisableGuardContext,
 	updateNetif,
 } from "./modules/network/network-interfaces.ts";
+import { configureRoamingMoveMark } from "./modules/network/roaming-move-mark.ts";
 import { initSharingDiag } from "./modules/network/sharing-diag/runtime.ts";
 import { initUplinkHealth } from "./modules/network/uplink-health/runtime.ts";
 import {
@@ -111,9 +129,37 @@ import {
 	tickUplinkShaper,
 } from "./modules/network/uplink-shaper/runtime.ts";
 import { initUplinkSteering } from "./modules/network/uplink-steering/runtime.ts";
-import { initRemote } from "./modules/remote/remote.ts";
+import {
+	setWifiCarrierDown,
+	setWifiCarrierLost,
+} from "./modules/network/wifi-carrier-lost.ts";
+import {
+	forgetWifiSupplicantStates,
+	noteWifiSupplicantDisconnectReason,
+	noteWifiSupplicantState,
+	startWifiCarrierWatch,
+	stopWifiCarrierWatch,
+	sysfsOperational,
+} from "./modules/network/wifi-carrier-watch.ts";
+import {
+	initWifiRoaming,
+	stopWifiRoaming,
+} from "./modules/network/wifi-roaming/runtime.ts";
+import {
+	startWifiSupplicantStateFeed,
+	stopWifiSupplicantStateFeed,
+} from "./modules/network/wifi-supplicant-state.ts";
+import {
+	getRemoteWebSocket,
+	initRemote,
+	isRemotePowerPeerAuthenticated,
+} from "./modules/remote/remote.ts";
 import { wireActiveProfileReporter } from "./modules/remote-control/active-profile-wiring.ts";
-import { initControlChannel } from "./modules/remote-control/channel.ts";
+import {
+	initControlChannel,
+	isConnected as powerControlConnected,
+	sendFrame as sendPowerControlFrame,
+} from "./modules/remote-control/channel.ts";
 import { wireSetProfile } from "./modules/remote-control/set-profile-wiring.ts";
 import {
 	recordTelemetryTick,
@@ -132,6 +178,10 @@ import { checkCamlinkUsb2 } from "./modules/streaming/camlink.ts";
 import { checkEngineCompatibilityOnStartup } from "./modules/streaming/cerastream-backend.ts";
 import { runInflightConfigChangeReconciliation } from "./modules/streaming/config-change-reconcile-wiring.ts";
 import { reconcilePersistedPipeline } from "./modules/streaming/config-migration.ts";
+import {
+	observeSafely,
+	observeStartup,
+} from "./modules/streaming/continuity-observer.ts";
 import { startDeviceDiscovery } from "./modules/streaming/devices.ts";
 import { initEngineConnection } from "./modules/streaming/engine-reconnect.ts";
 import { setGatewayProbe } from "./modules/streaming/gateway-availability.ts";
@@ -143,10 +193,16 @@ import {
 import { captureOperatorStopIntent } from "./modules/streaming/operator-stop-intent.ts";
 import { getPipelineList } from "./modules/streaming/pipelines.ts";
 import { setMockPreviewEncoderRealizedProvider } from "./modules/streaming/preview-encoder-status.ts";
-import { beginRecoveryBarrier } from "./modules/streaming/recovery-barrier.ts";
+import {
+	beginHelperRecovery,
+	beginRecoveryBarrier,
+} from "./modules/streaming/recovery-barrier.ts";
 import { refreshAndBroadcastSources } from "./modules/streaming/sources.ts";
 import { runStreamRestoration } from "./modules/streaming/stream-restoration.ts";
-import { reconcileStreamSession } from "./modules/streaming/stream-session-orchestrator.ts";
+import {
+	reconcileStreamSession,
+	streamLiveness,
+} from "./modules/streaming/stream-session-orchestrator.ts";
 import {
 	getStreamingProcesses,
 	gracefulShutdown,
@@ -155,11 +211,12 @@ import {
 	checkAutoStartStream,
 	srtlaSendExec,
 } from "./modules/streaming/streamloop.ts";
+import { hasCapability } from "./modules/system/board-capabilities.ts";
 import { initCeraliveUpdateNotice } from "./modules/system/ceralive-update-notice.ts";
 import { initCpu } from "./modules/system/cpu.ts";
+import { wipePrivateCurlConfigs } from "./modules/system/curl-private-url.ts";
 import {
 	detectHardwareKindFromDeviceTree,
-	isRealDevice,
 	observeRealDeviceAtBoot,
 	warnOnHardwareIdentityDrift,
 } from "./modules/system/device-detection.ts";
@@ -167,6 +224,8 @@ import { initDeviceStats } from "./modules/system/device-stats.ts";
 import { initEncoderLoad } from "./modules/system/encoder-load.ts";
 import { initFan } from "./modules/system/fan.ts";
 import { getHardwareKind } from "./modules/system/hardware-kind.ts";
+import { publishPowerAdmissionStatus } from "./modules/system/power-admission.ts";
+import { deliverPowerSensors } from "./modules/system/power-delivery.ts";
 import {
 	initRevisions,
 	readBuildIdentity,
@@ -178,6 +237,7 @@ import {
 import {
 	periodicCheckForSoftwareUpdates,
 	recoverSoftwareUpdateIfRunning,
+	retireCeraliveOfferOnImageSource,
 } from "./modules/system/software-updates.ts";
 import {
 	ensureSshPasswordProvisioned,
@@ -186,6 +246,7 @@ import {
 	reconcileSshPersistence,
 } from "./modules/system/ssh.ts";
 import { noteStreamReconciliationCompleted } from "./modules/system/stream-reconciliation-latch.ts";
+import { getTailscaleStatus } from "./modules/system/tailscale.ts";
 import { reconcileAptChannel } from "./modules/system/update-apt-channel.ts";
 import { runUpdateBootstrap } from "./modules/system/update-bootstrap.ts";
 import { readUpdateCapabilities } from "./modules/system/update-capabilities.ts";
@@ -200,7 +261,20 @@ import { applyPersistedCountry } from "./modules/wifi/regdomain.ts";
 import { startWifiAdapterModeRestore } from "./modules/wifi/wifi-adapter-mode-transition.ts";
 import { wifiStateInit } from "./modules/wifi/wifi-connections.ts";
 import { handleWifiMonitorEvent as handleHotspotMonitorEvent } from "./modules/wifi/wifi-hotspot-monitor.ts";
+import {
+	stopHotspotStationEvents,
+	syncHotspotStationEvents,
+} from "./modules/wifi/wifi-hotspot-station-events.ts";
+import {
+	isSupportedWifiIfname,
+	wifiInterfaceReaders,
+} from "./modules/wifi/wifi-interface-creation.ts";
 import { terminateWifiDiscovery } from "./modules/wifi/wifi-interfaces.ts";
+import {
+	startWifiNetworkDiversity,
+	stopWifiNetworkDiversity,
+} from "./modules/wifi/wifi-network-diversity.ts";
+import { startProvisioningMarkerWatch } from "./modules/wifi/wifi-provisioning-handoff.ts";
 import { wifiRadioObservation } from "./modules/wifi/wifi-radio-observation.ts";
 import { broadcastMsgLocal } from "./rpc/compat.ts";
 import { onHeartbeatTick, startHeartbeat } from "./rpc/heartbeat.ts";
@@ -211,6 +285,11 @@ import { stopLegacyTokenMigration } from "./rpc/procedures/auth.procedure.ts";
 /* Disable localization for any CLI commands we run */
 process.env.LANG = "C.UTF-8";
 process.env.LANGUAGE = "C";
+
+if (!isDevelopment()) {
+	initCarrying();
+	initShutdownProtection();
+}
 
 /* Make sure apt-get doesn't expect any interactive user input */
 process.env.DEBIAN_FRONTEND = "noninteractive";
@@ -262,6 +341,19 @@ if (backendSingletonApplies()) {
 	);
 }
 
+tightenPrivateFiles(process.cwd(), [
+	modemCredentialsPath(),
+	"/data/ceralive/fcc-unlock-policy.json",
+	...[
+		"idle.json",
+		"agent.json",
+		"quarantine.json",
+		"pending-packages.json",
+		"kernel-state.json",
+		"kernel-quarantine.json",
+	].map((name) => `/data/ceralive/update-state/${name}`),
+]);
+
 checkExecPath(srtlaSendExec);
 
 // An unreadable or damaged config.json must not abort boot: the control server
@@ -295,6 +387,7 @@ if (configAvailableAtBind) reseedMockPipeline();
 // device cannot say whether a modem is mid-rollback. Internal boot origins await
 // this promise; external arrivals get the typed `recovery_pending` refusal.
 beginRecoveryBarrier();
+beginHelperRecovery();
 
 // Clean up orphaned atomic-write temp files from a prior crash (fail-soft).
 // This must run after config load so we know the config dir exists.
@@ -321,6 +414,7 @@ logger.info(bootTimer.phase("🚀", "server"));
 // Type=notify holds the add-on poke until the guard exists, including the
 // native-runtime/import window before this module could install any handler.
 await runCritical("systemd-ready", notifyServiceReady);
+startServiceWatchdog();
 
 if (!configAvailableAtBind) {
 	await awaitRuntimeConfig();
@@ -333,9 +427,15 @@ if (!configAvailableAtBind) {
 //     /api/health via the boot-readiness rollup), and is swallowed so boot never
 //     crashes and the WS server (bound above) stays reachable. ---
 
+// Before anything can probe: private curl configs an earlier process left
+// (each holds the image apt source's access token) go with their directory.
+await guardNonCritical("private-curl-configs", () =>
+	wipePrivateCurlConfigs(holdsBackendSingletonLease()),
+);
+
 // Recovery must finish before an update may install any new UID routing rule.
 const deviceAtBoot = observeRealDeviceAtBoot(bondDisableSimulationSelected());
-if (await deviceAtBoot.ready)
+if (await hasCapability("os-updates"))
 	void guardNonCritical("update-route-sweep", async () => {
 		await reconcileOsStageStartup();
 	});
@@ -348,7 +448,7 @@ await guardNonCritical("hotspot-credentials", initHotspotCredentials);
 // first hotspot channel derivation already reflects the operator's domain
 // rather than the world default the kernel boots with.
 await guardNonCritical("wifi-regdomain", async () => {
-	if (!(await isRealDevice())) return;
+	if (!(await hasCapability("wifi-country"))) return;
 	await applyPersistedCountry(getConfig().country);
 });
 
@@ -394,6 +494,7 @@ if (!shouldUseMocks()) {
 		await reconcileStreamSession();
 		noteStreamReconciliationCompleted();
 	});
+	await observeSafely(() => observeStartup(streamLiveness()));
 	// The first point at which the persisted config and the engine's own session
 	// are both known — so it is where a `config.inflight.json` left by a process
 	// that died mid transaction can finally be judged. Fire-and-forget: with a
@@ -402,9 +503,9 @@ if (!shouldUseMocks()) {
 	// second or two from now), and that must not delay the rest of boot.
 	void runInflightConfigChangeReconciliation();
 	// The backend-restart half of restoration. `reconcileStreamSession()` above
-	// has already adopted an engine session that outlived this process, so the
-	// run sees `streaming` and correctly declines — a backend-only restart can
-	// never produce a second session.
+	// has already judged an engine session that outlived this process: it stays
+	// unconfirmed without this process's sender, so the run waits and gives up —
+	// a backend-only restart can never produce a second session.
 	void runStreamRestoration();
 } else {
 	noteStreamReconciliationCompleted(); // mock mode has no engine to adopt
@@ -454,12 +555,27 @@ await guardNonCritical("mock-preview", () => {
 	startMockPreviewServer();
 });
 
+await moblinkOwner.restore();
 void guardNonCritical("boot-record", async () => {
 	await initRevisions();
 	await logBootRecord();
 	await recordDeviceStart();
 });
-initHardwareMonitoring();
+initHardwareMonitoring((data) =>
+	deliverPowerSensors(data, {
+		legacy: () => {
+			const socket = getRemoteWebSocket();
+			return socket
+				? {
+						authenticated: isRemotePowerPeerAuthenticated(),
+						send: (text) => socket.send(text),
+					}
+				: undefined;
+		},
+		controlConnected: powerControlConnected,
+		sendControl: sendPowerControlFrame,
+	}),
+);
 initDeviceStats();
 initCpu();
 await guardNonCritical("log-settings", initLogSettings);
@@ -467,6 +583,9 @@ await guardNonCritical("log-retention", initLogRetention);
 await guardNonCritical("encoder-load", initEncoderLoad);
 await guardNonCritical("fan", initFan);
 await guardNonCritical("rtmp-ingest", initRTMPIngestStats);
+// Unowned senders may still carry a stream. Never signal them by name.
+// Session reconciliation refuses adoption and Start until ownership is proven
+// or explicit recovery has confirmed that no sender remains.
 await guardNonCritical("srt-ingest", initSRTIngest);
 // Raw passthrough event bridge: the typed cerastream binding strips
 // active_encode.passthrough, so a persistent raw subscription reads it for the
@@ -493,12 +612,14 @@ await guardNonCritical("ssh-persistence", () =>
 	reconcileSshPersistence(sshPasswordSynced),
 );
 void getSshStatus();
+// Optional remote access: probe once so the first status carries it.
+void getTailscaleStatus();
 
 await guardNonCritical("hardware-identity-drift", async () => {
 	await warnOnHardwareIdentityDrift({
 		detectKind: () => detectHardwareKindFromDeviceTree(),
 		configuredHw: () => setup.hw,
-		isRealDevice: () => isRealDevice(),
+		canInspectSystem: () => hasCapability("system-control"),
 		warn: (message) => logger.warn(message),
 	});
 });
@@ -517,6 +638,8 @@ await guardNonCritical("apt-channel-reconcile", async () => {
 // Loads the stored CeraLive offer before recovery takes an update against it; only this
 // process's own conclusive check announces or withdraws the notice.
 initCeraliveUpdateNotice();
+// An image with its own apt source has no CeraLive offer: retire a stored one now.
+retireCeraliveOfferOnImageSource();
 // Todo 36: the packages+OS+slot-sync orchestrator. Its own resume path (G17)
 // is the ONLY thing that reattaches to a persisted `committing` phase's
 // detached apt unit on this boot — running it BEFORE the general standalone
@@ -548,9 +671,20 @@ void guardNonCritical("update-bootstrap", () =>
 );
 
 initNetworkInterfaceMonitoring();
+await guardNonCritical("portal-reconcile", async () => {
+	const { reconcilePortalWindow } = await import(
+		"./modules/wifi/captive-portal-runtime.ts"
+	);
+	await reconcilePortalWindow();
+});
 initUplinkHealth();
 await guardNonCritical("uplink-steering", initUplinkSteering);
+await guardNonCritical("wifi-roaming", async () => {
+	const config = getConfig();
+	await initWifiRoaming(config.wifi_roaming, config.two_radio_enabled === true);
+});
 await guardNonCritical("uplink-shaper", initUplinkShaper);
+await tickCarrying();
 await guardNonCritical("sharing-diag", initSharingDiag);
 
 // Event-driven netif: monitor stream drives up/down; onResync re-polls on restart
@@ -563,7 +697,47 @@ setBondDisableGuardContext(
 );
 
 // Event-driven wifi: same monitor drives connection up/down + diff broadcast
-wifiStateInit(networkMonitor);
+wifiStateInit(networkMonitor, undefined, {
+	stationEvents: syncHotspotStationEvents,
+});
+
+// Keep bonded radios on distinct networks after a NetworkManager fallback.
+if (!shouldUseMocks()) startWifiNetworkDiversity();
+
+// A radio that loses its access point stops carrying on the kernel's carrier
+// edge instead of at the next netif poll; the bond publication decides. The
+// supplicant's state tells a lost AP from a roam, so a loss skips the hold.
+if (!shouldUseMocks()) {
+	// A roaming move's link returns on the same conditions as a carrier mark.
+	configureRoamingMoveMark({
+		addressesHeld: (ifname) =>
+			rowAddressesBindable(ifname, getNetworkInterfaces()[ifname]),
+	});
+	startWifiCarrierWatch({
+		isWifiStation: (ifname) =>
+			isSupportedWifiIfname(ifname) &&
+			!isWifiApInterface(ifname) &&
+			(wifiInterfaceReaders.pathExists(`/sys/class/net/${ifname}/phy80211`) ||
+				wifiInterfaceReaders.pathExists(`/sys/class/net/${ifname}/wireless`)),
+		isOperational: sysfsOperational,
+		setLost: setWifiCarrierLost,
+		setDown: setWifiCarrierDown,
+		rowAddressesHeld: (ifname) =>
+			rowAddressesBindable(ifname, getNetworkInterfaces()[ifname]),
+		netdevNow: (ifname) =>
+			netdevPresence.inSysfs(ifname) === false
+				? false
+				: netdevPresence.ifindex(ifname),
+	});
+	startWifiSupplicantStateFeed(
+		{
+			state: noteWifiSupplicantState,
+			reason: noteWifiSupplicantDisconnectReason,
+			reset: forgetWifiSupplicantStates,
+		},
+		resolveSystemBusAddress(),
+	);
+}
 
 // Hotspot NM-confirmation: flips station↔hotspot once NM reports the switch
 networkMonitor.on("monitor-event", handleHotspotMonitorEvent);
@@ -571,12 +745,22 @@ networkMonitor.on("monitor-event", handleHotspotMonitorEvent);
 // Apply-only restore starts after discovery publication and follows late radio,
 // capability and stream-clearance edges without a boot-time polling deadline.
 const stopWifiAdapterModeRestore = startWifiAdapterModeRestore();
+// Restore deferred on the device image's setup marker resumes when it goes.
+const stopProvisioningMarkerWatch = startProvisioningMarkerWatch();
 
 // Re-apply the operator's persisted shared-LAN Ethernet roles. Deliberately NOT
 // awaited, for the reason above: it rewrites NetworkManager profiles, and a
 // wired port must not sit on the boot critical path. It is idempotent and never
 // throws, so a device with no stated role pays one map lookup.
-void guardNonCritical("ethernet-roles", reconcileEthernetRoles);
+//
+// A protected network change left pending by a previous process is settled
+// first (resumed, undone or rolled forward), so the role reconcile works on
+// NetworkManager's settled state. With the change-safety flag off and no
+// journal on disk this is a no-op.
+void guardNonCritical("ethernet-roles", async () => {
+	await startNetworkChangeSafety();
+	await reconcileEthernetRoles();
+});
 
 // MUST precede initModemUpdateLoop: the loop's first discovery + `modems`
 // broadcast fire immediately, and every modem RPC gates on the readiness
@@ -621,7 +805,12 @@ void initModemUpdateLoop({ monitor: networkMonitor });
 initFccUnlockModule();
 
 await guardNonCritical("modem-mutation-recovery", async () => {
-	await initMutationRecovery();
+	const { restoreHelperInterlock } = await import(
+		"./modules/devices/usb-helper-actions.ts"
+	);
+	await initMutationRecovery({
+		beforeLower: () => restoreHelperInterlock(),
+	});
 });
 logger.info(bootTimer.phase("🌐", "network"));
 
@@ -653,10 +842,6 @@ armBootSignalHandler("SIGUSR2", function udevDeviceUpdate() {
 	void updateAudioDevices();
 });
 
-// make sure we didn't inherit orphan processes (cerastream is systemd-owned and
-// never spawned by CeraUI, so only srtla_send needs the orphan sweep)
-void killall(["srtla_send"]);
-
 // Server→client heartbeat: periodic app-level ping for half-open detection
 startHeartbeat();
 
@@ -666,8 +851,12 @@ onHeartbeatTick(broadcastHealthIfChanged);
 // srtla link telemetry: fold into the status flow on the same tick, on-change
 onHeartbeatTick(broadcastLinkTelemetryIfChanged);
 onHeartbeatTick(() => {
+	void tickCarrying();
 	void tickUplinkShaper();
 });
+
+// The image's power broker: say when a power-off waits for a running update.
+onHeartbeatTick(() => publishPowerAdmissionStatus());
 
 // Network-ingest gateway status (Todo 16): probe the rtmp/srt ingest gateways on
 // the heartbeat cadence and fold the result into the `status` flow on change. The
@@ -731,13 +920,22 @@ const termination = terminationHandlers({
 	stopRecoveryRetries,
 	terminateWifiObservation: () => {
 		stopWifiAdapterModeRestore();
+		stopProvisioningMarkerWatch();
+		stopHotspotStationEvents();
+		void stopWifiSupplicantStateFeed();
+		stopWifiCarrierWatch();
+		stopWifiNetworkDiversity();
 		wifiRadioObservation.terminate();
 	},
 	terminateWifiDiscovery,
 	gracefulShutdown,
-	stopSrtIngest: stopSRTIngest,
+	stopSrtIngest: async () => {
+		await stopMoblinkRelay();
+		await stopSRTIngest();
+	},
 	stopDmesgWatchers,
 	stopUplinkShaper,
+	stopWifiRoaming,
 	stopGatewayRoutes,
 	exit: process.exit,
 });

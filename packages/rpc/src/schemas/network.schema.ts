@@ -86,6 +86,9 @@ export type EthernetRole = z.infer<typeof ethernetRoleSchema>;
 // Network interface entry schema
 export const netifEntrySchema = z.object({
 	ip: z.string().optional(),
+	ipv6: z.string().optional(),
+	/** Present means a complete address snapshot; absent retains legacy merge semantics. */
+	addresses: z.array(z.string()).optional(),
 	tp: z.number(),
 	enabled: z.boolean(),
 	error: z.string().optional(),
@@ -311,11 +314,69 @@ const ethernetRoleOperationIdSchema = z
 	.max(64)
 	.regex(/^[A-Za-z0-9_-]+$/);
 
+// Safe network changes (behind the device's network-change flag). The two
+// ask-before answers are the only ones the device accepts: the protected change
+// (undone unless confirmed) and the deliberate "keep it" that skips the undo.
+export const changeSafetyAnswerSchema = z.enum(['undo-automatically', 'keep-change']);
+export type ChangeSafetyAnswer = z.infer<typeof changeSafetyAnswerSchema>;
+
+export const changeSafetyResultSchema = z.discriminatedUnion('kind', [
+	z.object({
+		kind: z.literal('ask-before'),
+		messageKey: z.string(),
+		via: z.string().optional(),
+		seconds: z.number().int().positive(),
+		primary: z.object({ answer: z.literal('undo-automatically'), labelKey: z.string() }),
+		deliberate: z.object({ answer: z.literal('keep-change'), labelKey: z.string() }),
+	}),
+	z.object({ kind: z.literal('pending'), id: z.string(), expiresAt: z.number() }),
+	z.object({ kind: z.literal('kept'), id: z.string() }),
+]);
+export type ChangeSafetyResult = z.infer<typeof changeSafetyResultSchema>;
+
+export const changeSafetyStatusSchema = z.object({
+	enabled: z.boolean(),
+	pending: z.object({ id: z.string(), expiresAt: z.number(), path: z.string() }).nullable(),
+	kept: z.object({ id: z.string(), undoKey: z.string() }).nullable(),
+	undoIncomplete: z.boolean(),
+	commitIncomplete: z.boolean(),
+	notice: z
+		.object({
+			id: z.string(),
+			reason: z.enum(['disconnected', 'restart']),
+			messageKey: z.string(),
+			summary: z.object({
+				key: z.string(),
+				params: z.record(z.string(), z.string()).optional(),
+			}),
+		})
+		.nullable(),
+});
+export type ChangeSafetyStatus = z.infer<typeof changeSafetyStatusSchema>;
+
+export const changeSafetyIdInputSchema = z.object({ id: z.string().min(1).max(64) }).strict();
+
+export const changeSafetyNoticeInputSchema = z
+	.object({
+		id: z.string().min(1).max(64),
+		answer: z.enum(['make-change', 'leave-undone']),
+		changeAnswer: changeSafetyAnswerSchema.optional(),
+	})
+	.strict();
+
+export const changeSafetyActionOutputSchema = z.object({
+	success: z.boolean(),
+	error: z.string().optional(),
+	changeSafety: changeSafetyResultSchema.optional(),
+});
+export type ChangeSafetyActionOutput = z.infer<typeof changeSafetyActionOutputSchema>;
+
 export const setEthernetRoleInputSchema = z
 	.object({
 		name: z.string().min(1),
 		role: ethernetRoleSchema,
 		op: ethernetRoleOperationIdSchema.optional(),
+		changeAnswer: changeSafetyAnswerSchema.optional(),
 	})
 	.strict();
 export type SetEthernetRoleInput = z.infer<typeof setEthernetRoleInputSchema>;
@@ -337,6 +398,7 @@ export const setEthernetRoleOutputSchema = z.object({
 	success: z.boolean(),
 	applied: ethernetRoleSchema.optional(),
 	error: ethernetRoleErrorSchema.optional(),
+	changeSafety: changeSafetyResultSchema.optional(),
 });
 export type SetEthernetRoleOutput = z.infer<typeof setEthernetRoleOutputSchema>;
 
@@ -378,3 +440,15 @@ export const setIngestEnabledOutputSchema = z.object({
 	error: z.string().optional(),
 });
 export type SetIngestEnabledOutput = z.infer<typeof setIngestEnabledOutputSchema>;
+
+/** Runtime-only policy for forwarded shared clients, independent of bonding. */
+export const sharingPolicySchema = z.object({
+	mode: z.enum(['automatic', 'wired-only', 'cellular-only']),
+	priorities: z.object({
+		wired: z.number().int().min(0).max(100),
+		cellular: z.number().int().min(0).max(100),
+		wifi: z.number().int().min(0).max(100),
+	}),
+	administrativelyDown: z.array(z.string().regex(/^[a-zA-Z0-9_.:-]{1,15}$/)).max(64),
+});
+export type SharingPolicy = z.infer<typeof sharingPolicySchema>;
