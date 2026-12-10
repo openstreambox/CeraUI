@@ -606,9 +606,20 @@ describe("a restored stream keeps following network changes", () => {
 				"prepareSrtlaIpAddresses",
 			).mockImplementation(async () => ({ ok: true, changed }) as never);
 			const reload = spyOn(srtla, "restartSrtla").mockImplementation(() => {});
+			const start = spyOn(launch, "startStream").mockResolvedValue(
+				outcome === "refused"
+					? {
+							success: false,
+							error: "refused",
+							reason: "refused",
+							phase: "spawn-sender",
+						}
+					: { success: true },
+			);
 			const spies = [
 				prepare,
 				reload,
+				start,
 				spyOn(streaming, "getIsStreaming").mockReturnValue(true),
 				spyOn(streaming, "validateConfig").mockResolvedValue({
 					pipeline: {} as never,
@@ -618,16 +629,6 @@ describe("a restored stream keeps following network changes", () => {
 				}),
 				// The receiver name resolves to a private address; the sender gets it.
 				spyOn(srtla, "resolveSrtla").mockResolvedValue("10.20.30.40"),
-				spyOn(launch, "startStream").mockResolvedValue(
-					outcome === "refused"
-						? {
-								success: false,
-								error: "refused",
-								reason: "refused",
-								phase: "spawn-sender",
-							}
-						: { success: true },
-				),
 				spyOn(orchestrator, "startStreamSession").mockImplementation(
 					async (request) => {
 						const refusal = await request
@@ -664,6 +665,9 @@ describe("a restored stream keeps following network changes", () => {
 						? { result: "failed", reason: "start_failed" }
 						: { result: "recovered" },
 				);
+				expect(prepare.mock.calls[0]?.[0]).toBe("receiver.example");
+				expect(start.mock.calls[0]?.[1]).toBe("10.20.30.40");
+				expect(start.mock.calls[0]?.[9]).toBe("receiver.example");
 				if (outcome === "retired") {
 					await session.retireGenerationResources(91);
 				}
