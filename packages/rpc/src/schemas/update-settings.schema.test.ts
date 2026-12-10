@@ -14,7 +14,7 @@ describe('update settings wire contract', () => {
 			systemAuto: true,
 			schedule: { mode: 'any-idle', start: '03:00', end: '05:00' },
 			channel: 'beta',
-			allowPackagesOverCellular: true,
+			allowPackagesOverCellular: false,
 			allowSystemOverCellular: false,
 		});
 	});

@@ -27,6 +27,7 @@ for (const action of [installUpdatesNow, checkUpdatesNow]) {
 			isUpdateAdmissionReady: () =>
 				++probes === 1 ? first.promise : second.promise,
 			isStreamLive: () => false,
+			onlyMeteredCandidateExists: async () => false,
 			loadCapabilities: async () => ({ mode: "legacy", features: [] }),
 			persist: () => {},
 			publishWireState: () => {},

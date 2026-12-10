@@ -1,7 +1,9 @@
 import { expect, spyOn, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { logger } from "../helpers/logger.ts";
+import { readPackageCellularConsent } from "../modules/system/update-settings.ts";
 import { UPDATE_INVENTORY_NMCLI_FIELDS } from "../modules/system/update-transport/candidate-inventory.ts";
 import { selectUpdateTransport } from "../modules/system/update-transport/executor.ts";
 import { assertNmDeviceShowFields } from "./helpers/nm-device-show-fixture.ts";
@@ -122,6 +124,88 @@ type SettledCalls = {
 	tlsAfterCertificate: readonly boolean[];
 };
 
+test.each([
+	["opted out", '{"allowPackagesOverCellular":false}', false],
+	["opted in", '{"allowPackagesOverCellular":true}', true],
+	["missing", undefined, false],
+	["older file without consent", '{"packagesAuto":false}', false],
+	["corrupt", "{", false],
+	["unreadable", null, false],
+] as const)(
+	"APT only probes and ranks metered links with consent (%s)",
+	async (_name, contents, allowed) => {
+		const dir = mkdtempSync(join(tmpdir(), "ceraui-apt-consent-"));
+		const file = join(dir, "update-settings.json");
+		try {
+			if (contents === null) mkdirSync(file);
+			else if (contents !== undefined) writeFileSync(file, contents);
+			writeFileSync(join(dir, "update-image-channel.json"), "{");
+			const calls: string[][] = [];
+			const selection = await selectUpdateTransport(
+				{ profile: "apt", board: "apt", channel: "stable" },
+				{
+					listIfnames: () => ["eth0", "wlan0", "wwan0", "eth1"],
+					readSources: async () =>
+						"deb [signed-by=/tmp/debian.gpg] https://apt.example.test stable main",
+					credentials: async () => undefined,
+					mmIfnames: () => ["wwan0"],
+					routerIfnames: () => [],
+					dongleIfnames: () => [],
+					readPackageCellularConsent: () => readPackageCellularConsent(file),
+					run: async (argv) => {
+						calls.push(argv);
+						let stdout = "";
+						if (argv[0] === "nmcli") {
+							stdout = [
+								"eth0:ethernet:connected:no",
+								"wlan0:wifi:connected:no",
+								"eth1:ethernet:connected:unknown",
+								modemInventory,
+							].join("\n\n");
+						} else if (argv[0] === "resolvectl") {
+							stdout = `${argv.at(-1)}: ${argv[1] === "-6" ? "2001:db8::1" : "192.0.2.1"}`;
+						} else if (argv[0] === "curl") {
+							const url = argv.at(-1) ?? "";
+							if (url.endsWith("/generate_204")) {
+								stdout = "\n<<<update-probe>>>204 0.01";
+							} else if (url.endsWith("/__tls-probe")) {
+								stdout = '{"certVerified":true}\n<<<update-probe>>>200 0.01';
+							} else {
+								stdout = "signed data\n<<<update-probe>>>200 0.01";
+							}
+						}
+						return { exitCode: 0, stdout, stderr: "" };
+					},
+				},
+			);
+			const interfaces = allowed
+				? ["eth0", "eth1", "wlan0", "wwan0"]
+				: ["eth0", "wlan0"];
+			const boundTo = (command: string, option: string) =>
+				[
+					...new Set(
+						calls
+							.filter(([name]) => name === command)
+							.map((argv) => argv[argv.indexOf(option) + 1]),
+					),
+				].sort();
+			expect(boundTo("resolvectl", "-i")).toEqual(interfaces);
+			expect(boundTo("curl", "--interface")).toEqual(
+				interfaces.map((name) => `if!${name}`),
+			);
+			expect(selection.status).toBe("selected");
+			expect(
+				selection.ranked
+					.filter(({ healthy }) => healthy)
+					.map(({ candidate }) => candidate.ifname)
+					.sort(),
+			).toEqual(interfaces.flatMap((name) => [name, name]));
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	},
+);
+
 test("an OS selection logs every failed cellular interface and family once", async () => {
 	const calls: string[][] = [];
 	const logged: unknown[][] = [];
@@ -229,6 +313,7 @@ test.each([
 				{ profile, board: "rock-5b-plus", channel: "stable" },
 				{
 					listIfnames: () => [ifname],
+					readPackageCellularConsent: async () => true,
 					readSources: async () =>
 						"Types: deb\nURIs: https://deb.debian.org/debian\nSuites: trixie\nSigned-By: /tmp/debian.gpg",
 					credentials: async () => ({

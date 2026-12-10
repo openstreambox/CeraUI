@@ -39,6 +39,7 @@ import {
 } from "../image-apt-source.ts";
 import { updateChannelUrl } from "../update-channel-url.ts";
 import { parseAuthorityJson } from "../update-orchestrator/strict-authority-json.ts";
+import { readPackageCellularConsent } from "../update-settings.ts";
 import { UPDATE_INVENTORY_NMCLI_FIELDS } from "./candidate-inventory.ts";
 import {
 	classifyHttp,
@@ -68,6 +69,7 @@ export type UpdateTransportDeps = {
 	listIfnames: () => string[];
 	readSources: () => Promise<string>;
 	credentials: () => Promise<AptClientPaths | undefined>;
+	readPackageCellularConsent?: () => Promise<boolean | null>;
 	/**
 	 * Runs one bounded command. A curl URL that carries the image source's
 	 * access token comes as `privateUrl` and is left out of `argv`: it must
@@ -558,10 +560,20 @@ async function probeUpdateTransport(
 	const credentials = firstParty ? await deps.credentials() : undefined;
 	// Live verification against the Todo-12-deployed apt.ceralive.tv is deferred; fixture contracts are the current evidence.
 	const imageBase = profile.profile === "os" ? await updateChannelUrl() : "";
+	// Filter before interface-bound DNS or HTTP. Only these pairs may also
+	// become the pinned APT route or a failover target.
+	const readConsent =
+		deps.readPackageCellularConsent ?? readPackageCellularConsent;
+	const eligibleCandidates =
+		profile.profile === "apt" &&
+		candidates.some(({ metered }) => metered !== false) &&
+		(await readConsent()) !== true
+			? candidates.filter(({ metered }) => metered === false)
+			: candidates;
 	// Every probe that was started is waited for, also when one is refused.
 	const samples: TransportSample[] = await ownedAll(
 		deps.owner,
-		candidates.flatMap((candidate) =>
+		eligibleCandidates.flatMap((candidate) =>
 			([4, 6] as const).map(async (family) => ({
 				candidate,
 				family,

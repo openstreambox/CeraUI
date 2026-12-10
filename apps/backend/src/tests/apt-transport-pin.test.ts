@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { SpawnWithTimeoutResult } from "../helpers/spawn-policy.ts";
 import { abortAptTransferForStream } from "../modules/system/apt-transfer-abort.ts";
 import {
@@ -7,6 +10,7 @@ import {
 	reachabilityFromSelection,
 	setAptTransportDepsForTest,
 } from "../modules/system/apt-transport.ts";
+import { setUpdateSettingsFilePathForTest } from "../modules/system/update-settings.ts";
 import {
 	rankTransports,
 	type TransportSample,
@@ -57,6 +61,42 @@ describe("pinned APT transfer", () => {
 		expect(result).toBe(OK);
 		expect(active()).toBe(false);
 	});
+
+	test.each([
+		["still granted", '{"allowPackagesOverCellular":true}', 2],
+		["revoked", '{"allowPackagesOverCellular":false}', 1],
+		["invalid", "{", 1],
+	] as const)(
+		"rechecks metered consent before failover (%s)",
+		async (_name, saved, count) => {
+			const dir = mkdtempSync(join(tmpdir(), "ceraui-apt-failover-"));
+			const path = join(dir, "update-settings.json");
+			setUpdateSettingsFilePathForTest(path);
+			try {
+				writeFileSync(path, '{"allowPackagesOverCellular":true}');
+				const wifi = sample("wlan0", "wifi", 4);
+				const { tx, active } = await open([
+					sample("eth0", "ethernet", 6),
+					{ ...wifi, candidate: { ...wifi.candidate, metered: true } },
+				]);
+				const attempts: string[] = [];
+				const result = await tx.transfer(async ({ verdict }) => {
+					attempts.push(verdict);
+					if (verdict === "force_ipv4") return OK;
+					writeFileSync(path, saved);
+					return FETCH_FAILURE;
+				});
+				expect(attempts).toEqual(
+					count === 2 ? ["force_ipv6", "force_ipv4"] : ["force_ipv6"],
+				);
+				expect(result.exitCode === 0).toBe(count === 2);
+				expect(active()).toBe(false);
+			} finally {
+				setUpdateSettingsFilePathForTest(null);
+				rmSync(dir, { recursive: true, force: true });
+			}
+		},
+	);
 
 	test("returns a non-network apt failure without moving to another pair", async () => {
 		// Given the first pair answers with a local apt lock failure.
