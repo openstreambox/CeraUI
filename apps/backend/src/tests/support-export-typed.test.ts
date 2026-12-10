@@ -17,7 +17,7 @@ import {
 	collectReasonTemplates,
 } from "../../scripts/support-log-messages.ts";
 import { classifyToolFailure, execFileP, redactArgv } from "../helpers/exec.ts";
-import { formatProdEntry } from "../helpers/logger.ts";
+import { formatProdEntry, redact } from "../helpers/logger.ts";
 import * as runModule from "../helpers/run.ts";
 import { BACKUP_SHORTFALLS } from "../modules/streaming/streamloop/srtla-ip-preparation.ts";
 import { getLog } from "../modules/system/logs.ts";
@@ -34,7 +34,10 @@ import {
 	LINE_SHAPE_SOURCES,
 	STRICT_INTERFACE_PATTERN,
 } from "../modules/system/support-line-shapes.ts";
-import { SUPPORT_BACKUP_SHORTFALLS } from "../modules/system/support-log-filter.ts";
+import {
+	renderSourceMessage,
+	SUPPORT_BACKUP_SHORTFALLS,
+} from "../modules/system/support-log-filter.ts";
 import { SUPPORT_REASON_TEMPLATES } from "../modules/system/support-log-messages.generated.ts";
 import {
 	ceralive,
@@ -50,6 +53,56 @@ import {
 const failed = (err: Record<string, unknown>) =>
 	event({ level: "error", msg: "Failed to start stream", meta: { err } });
 const errorText = (message: string) => failed({ name: "Error", message });
+
+test("modem recovery diagnostics export the fixed message and only bounded metadata", () => {
+	const valid = {
+		recovery: "ready_redial",
+		refusal: "streaming_active",
+		lifecycleHolder: "streaming",
+		recoveryPending: false,
+	};
+	const render = (message: string, meta: Record<string, unknown>) => {
+		const entry = { level: "warn", message, ...meta };
+		redact().transform(entry);
+		return JSON.parse(renderSourceMessage("ceralive", formatProdEntry(entry)));
+	};
+	const refusal = "modem recovery held back: lease refused";
+	expect(render(refusal, { ...valid, id: 2 })).toEqual({
+		msg: refusal,
+		level: "warn",
+		meta: valid,
+	});
+	const veto = "modem recovery held back: stream traffic veto";
+	const traffic = {
+		recovery: "data_session_reconnect",
+		recoveryTraffic: "stream_traffic_unknown",
+	};
+	expect(render(veto, traffic)).toEqual({
+		msg: veto,
+		level: "warn",
+		meta: traffic,
+	});
+	const clear = "modem recovery no longer held back";
+	expect(render(clear, { recovery: valid.recovery })).toEqual({
+		msg: clear,
+		level: "warn",
+		meta: { recovery: valid.recovery },
+	});
+	expect(
+		render(
+			refusal,
+			Object.fromEntries(
+				[...Object.keys(valid), "recoveryTraffic"].map((key) => [
+					key,
+					"private-value",
+				]),
+			),
+		),
+	).toEqual({
+		msg: refusal,
+		level: "warn",
+	});
+});
 
 // [label, record, planted value]
 const planted: [string, Record<string, unknown>, string][] = [

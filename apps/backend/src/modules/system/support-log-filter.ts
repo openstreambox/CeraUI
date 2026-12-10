@@ -8,11 +8,17 @@
 import { appContract } from "@ceraui/rpc/contracts";
 import { EVENT_REGISTRY } from "@ceraui/rpc/events";
 import {
+	modemMutationRefusalSchema,
 	START_FAILURE_CAPTURE_CAUSES,
 	START_FAILURE_CLASSES,
 	START_FAILURE_PHASES,
 } from "@ceraui/rpc/schemas";
 import { classifyToolFailure } from "../../helpers/exec.ts";
+import {
+	AUTOMATIC_RECOVERIES,
+	RECOVERY_TRAFFIC_VETOES,
+} from "../modems/automatic-recovery-codes.ts";
+import { LIFECYCLE_HOLDERS } from "../streaming/lifecycle-admission.ts";
 import {
 	interfaceField,
 	isInterfaceName,
@@ -28,6 +34,13 @@ import {
 
 export const WITHHELD = "[REDACTED support log line]";
 export const MAX_SUPPORT_LINE_BYTES = 8192;
+
+const RECOVERY_FIELDS = new Map<string, ReadonlySet<string>>([
+	["recovery", new Set(AUTOMATIC_RECOVERIES)],
+	["recoveryTraffic", new Set(RECOVERY_TRAFFIC_VETOES)],
+	["refusal", new Set(modemMutationRefusalSchema.options)],
+	["lifecycleHolder", new Set([...LIFECYCLE_HOLDERS, "none"])],
+]);
 
 const CODES = new Set([
 	"no_route",
@@ -258,7 +271,12 @@ function safeMetadata(
 		if (["err", "error"].includes(key)) {
 			const error = safeError(inner);
 			if (error) out[key] = error;
-		} else if (["reason", "code"].includes(key) && safeCode(inner))
+		} else if (
+			(typeof inner === "string" && RECOVERY_FIELDS.get(key)?.has(inner)) ||
+			(key === "recoveryPending" && typeof inner === "boolean")
+		)
+			out[key] = inner;
+		else if (["reason", "code"].includes(key) && safeCode(inner))
 			out[key] = inner;
 		else if (
 			key === "class" &&
