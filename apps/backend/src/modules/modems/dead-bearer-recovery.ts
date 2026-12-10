@@ -57,6 +57,11 @@
     times per outage; a skip because another modem change holds the
     interlock does neither.
 
+  The ordinary poll samples stream traffic and admissions again after the
+  owner reads. Carrying traffic seen before the reads ends the old outage
+  even if the stream has stopped by the decision. A hold restarted by a
+  new admission counts from the later sample.
+
   The interlock is held from just before the `down` until NetworkManager shows
   the device has let go of the connection, at most LINK_TEARDOWN_MAX_HOLD_MS,
   and the link is marked pending (`network/link-teardown-pending.ts`) so the
@@ -369,6 +374,8 @@ export interface DeadBearerInput {
 	 * stream data goes out on this interface (`linkCarryingState`).
 	 */
 	readonly stream: "idle" | LinkCarryingState;
+	/** The link carried traffic before the decision's fresh stream sample. */
+	readonly carriedBeforeDecision?: boolean;
 	/** NetworkManager device state code of the modem's profile. */
 	readonly nmState: string | undefined;
 	/** ModemManager `modem.generic.state`. */
@@ -377,6 +384,8 @@ export interface DeadBearerInput {
 	readonly lastDial: number | undefined;
 	/** Stream admissions so far (`streamingAdmissionCount`). */
 	readonly streamCycle: number;
+	/** Monotonic time of the stream sample when newer than the path sample. */
+	readonly streamSampleAt?: number;
 	readonly memory: DeadBearerMemory;
 	/** A data-path check after a change of ours is running. */
 	readonly check?: DataPathCheck;
@@ -479,6 +488,7 @@ export function dataPathLost(input: DeadBearerInput): boolean {
 		input.recordFresh !== false &&
 		(downOnProbes(input.record) || downWithoutAddress(input.record)) &&
 		!input.nativeAnswers &&
+		input.carriedBeforeDecision !== true &&
 		(input.stream === "idle" || input.stream === "not_carrying") &&
 		input.nmState === "100" &&
 		modemRegistered(input.mmState)
@@ -502,7 +512,12 @@ export function dataPathStillLost(
 	seenAt: number,
 ): boolean {
 	if (pathAnswers(input)) return false;
-	if (input.nativeAnswers || input.stream === "carrying") return false;
+	if (
+		input.nativeAnswers ||
+		input.stream === "carrying" ||
+		input.carriedBeforeDecision === true
+	)
+		return false;
 	if (input.check !== undefined) return true;
 	if (input.nmState === undefined || input.nmState === "100") return true;
 	return input.now - seenAt < DATA_CHECK_SETTLE_MS;
@@ -574,6 +589,11 @@ export function decideDeadBearer(input: DeadBearerInput): DeadBearerDecision {
 		const { holdRestarts: _restarts, ...rest } = without(memory, "downSince");
 		return { action: "none", reason, memory: rest };
 	};
+	if (
+		input.carriedBeforeDecision === true &&
+		(input.stream === "idle" || input.stream === "not_carrying")
+	)
+		return none("stream traffic carried before the owner reads");
 	// A change of ours is checked whoever owns the profile.
 	if (!input.owned && check === undefined) {
 		// Its check waits out the stream, and the time under it is no evidence:
@@ -635,8 +655,9 @@ export function decideDeadBearer(input: DeadBearerInput): DeadBearerDecision {
 	// Under a check a failed-probe outage's hold counts from when health read
 	// the path down and, after a step, from that step (the failures counted
 	// since began no earlier), not from the poll that happened to see it.
-	const checkedFrom =
-		check === undefined || heldAgain || unprobed
+	const checkedFrom = heldAgain
+		? (input.streamSampleAt ?? now)
+		: check === undefined || unprobed
 			? now
 			: (lastStepOf(check) ?? now - (input.downFor ?? 0));
 	// Nor from before the last look that saw a stream: the check took no step
@@ -1563,30 +1584,33 @@ function sampleStreamForChecks(): void {
  * this modem and for the ones before it in the poll, and a stream admitted
  * meanwhile is in neither the poll's look nor the sample taken before the
  * reads. So the decision takes the stream as it is in the turn it is taken
- * in: its traffic vetoes, its cycle restarts the hold, and the row's
- * "No data" is judged on it. The check gets the same look: a stream seen
- * there moves its settle and its hold to now, and no verdict or step comes
- * from the sample.
+ * in: its traffic vetoes and its cycle can restart the hold. Traffic carried
+ * before the reads still ends the outage and clears "No data". The check
+ * gets the same look: a stream seen there moves its settle and its hold to
+ * now, and no verdict or step comes from the sample.
  */
 function inputAtDecision(
 	key: string,
 	iface: string,
 	input: DeadBearerInput,
 ): DeadBearerInput {
-	const now = {
+	const sample = streamSample();
+	const decisionInput = {
 		...input,
 		stream: streamState(iface),
-		streamCycle: deps.streamCycle(),
+		streamCycle: sample.streamCycle,
+		streamSampleAt: sample.now,
+		carriedBeforeDecision: input.stream === "carrying",
 	};
 	const running = checks.get(key);
-	if (input.check === undefined || running === undefined) return now;
-	const again = checkAfterStreamSample(running, streamSample());
+	if (input.check === undefined || running === undefined) return decisionInput;
+	const again = checkAfterStreamSample(running, sample);
 	// A second look in the same poll: what the first one left for the next
 	// poll to count stays.
 	const check =
 		running.streamRan === true ? { ...again, streamRan: true as const } : again;
 	checks.set(key, check);
-	return { ...now, check };
+	return { ...decisionInput, check };
 }
 
 /**
@@ -1710,17 +1734,16 @@ export async function runDeadBearerRecovery(
 					row.ifname === first.iface
 				);
 			};
+			if (!currentSample()) continue;
 			const input = inputAtDecision(key, first.iface, first.input);
 			if (noteDataPathLost(id, key, input)) lostChanged.push(id);
 			const decision = decideDeadBearer(input);
 			if (check !== undefined && decision.verdict !== undefined)
 				endCheck(id, key, check, decision.verdict, decision.reason);
-			if (currentSample()) {
-				if (decision.trafficVeto !== undefined)
-					noteRecoveryTrafficVeto(id, decision.trafficVeto);
-				else if (decision.action !== "reconnect")
-					clearRecoveryLog("data_session_reconnect", id);
-			}
+			if (decision.trafficVeto !== undefined)
+				noteRecoveryTrafficVeto(id, decision.trafficVeto);
+			else if (decision.action !== "reconnect")
+				clearRecoveryLog("data_session_reconnect", id);
 			if (decision.action === "restart_modem_manager") {
 				await restartModemManagerFor(id, key, first);
 				continue;

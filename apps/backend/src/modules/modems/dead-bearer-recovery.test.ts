@@ -1336,6 +1336,49 @@ describe("runDeadBearerRecovery", () => {
 		}
 	});
 
+	test("traffic seen before a Stop during the owner reads ends the old outage", async () => {
+		others = [eth()];
+		health = dead();
+		expect(await pollUntil(60_000)).toEqual([]);
+		expect(getModem(2)?.data_path_lost).toBe(true);
+
+		streaming = true;
+		carrying = { wwan0: "carrying" };
+		onOwnerRead = () => {
+			streaming = false;
+			onOwnerRead = undefined;
+		};
+		expect(await pollUntil(75_000)).toEqual([]);
+		expect(getModem(2)?.data_path_lost).toBe(false);
+		// The next failed poll at 90 s starts a new 60 s hold.
+		expect(await pollUntil(135_000)).toEqual([]);
+		expect(await pollUntil(150_000)).toEqual([150_000]);
+	});
+
+	test("a Start seen after the owner reads restarts the hold at that sample", async () => {
+		others = [eth()];
+		health = dead();
+		expect(await pollUntil(60_000)).toEqual([]);
+		onOwnerRead = () => {
+			now += 3_000;
+			wall += 3_000;
+			const admitted = tryAcquireLifecycle("streaming");
+			expect(admitted.admitted).toBe(true);
+			if (admitted.admitted) admitted.lease.release();
+			onOwnerRead = undefined;
+		};
+		expect(await pollUntil(75_000)).toEqual([]);
+		expect(now).toBe(78_000);
+		// Poll at exactly one hold after each of the two samples.
+		now = 120_000;
+		wall = WALL + now;
+		expect(await pollUntil(135_000)).toEqual([]);
+		now += 3_000;
+		wall += 3_000;
+		await runDeadBearerRecovery();
+		expect(dials.get(KEY)).toBe(138_000);
+	});
+
 	test.each(["after", "during"] as const)(
 		"a stale traffic veto cannot survive detach when the index is reused %s the read",
 		async (reuse) => {
