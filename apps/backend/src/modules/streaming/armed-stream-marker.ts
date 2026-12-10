@@ -57,6 +57,7 @@
  */
 
 import fs from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import {
 	compositionConfigSchema,
 	failoverRatePolicyInputSchema,
@@ -145,6 +146,15 @@ const armedStreamConfigSchema = z.object({
 });
 export type ArmedStreamConfig = z.infer<typeof armedStreamConfigSchema>;
 
+/** Compares a captured snapshot with a marker that has passed through the schema. */
+export function matchesArmedStreamConfig(
+	recorded: ArmedStreamConfig,
+	captured: ArmedStreamConfig,
+): boolean {
+	const parsed = armedStreamConfigSchema.safeParse(captured);
+	return parsed.success && isDeepStrictEqual(recorded, parsed.data);
+}
+
 /** What a marker omits, the stream ran without: a launch never fills it from a save. */
 export const ARMED_STREAM_FIELDS = armedStreamConfigSchema.keyof().options;
 
@@ -191,6 +201,25 @@ export type LaunchedCapture = Pick<
 	(typeof LAUNCHED_CAPTURE_KEYS)[number]
 >;
 let launchedCapture: LaunchedCapture | undefined;
+let preparedCapture:
+	| { capture: LaunchedCapture; composition: ArmedStreamConfig["composition"] }
+	| undefined;
+
+/** Capture and layout a Start prepared before it could resolve and send audio. */
+export function pinPreparedCapture(
+	capture: LaunchedCapture,
+	composition: ArmedStreamConfig["composition"],
+): () => void {
+	const prepared = { capture, composition };
+	preparedCapture = prepared;
+	return () => {
+		if (preparedCapture === prepared) pinLaunchedCapture(capture);
+	};
+}
+
+export function pinnedPreparedCapture(): typeof preparedCapture {
+	return preparedCapture;
+}
 
 /**
  * The capture the latest launch dispatched, which its commit records for a
@@ -199,6 +228,7 @@ let launchedCapture: LaunchedCapture | undefined;
  */
 export function pinLaunchedCapture(capture: LaunchedCapture | undefined): void {
 	launchedCapture = capture;
+	preparedCapture = undefined;
 }
 
 export function pinnedLaunchedCapture(): LaunchedCapture | undefined {
@@ -348,8 +378,8 @@ export function writeArmedStreamMarker(
 }
 
 /**
- * A Start's correction of the request it pinned, once the engine acknowledged
- * it: what the Start left out is not part of the stream that runs. The pin only.
+ * A correction to the dispatched request, such as a layout the engine could
+ * not accept. Start preparation keeps its capture and layout in a separate pin.
  * The launch token stays where it is, and no marker is read or written: the one
  * on disk describes an earlier stream until this Start commits, and the commit
  * writes this one from the pin.

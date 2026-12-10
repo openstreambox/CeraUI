@@ -27,6 +27,7 @@ import {
 import type WebSocket from "ws";
 import {
 	type Framerate,
+	parseNamespacedRelayId,
 	type RelayProtocol,
 	type Resolution,
 	type RuntimeConfig,
@@ -61,7 +62,10 @@ import { noteSourceSelectionWrite } from "./sources.ts";
 import { resolveSrtla } from "./srtla.ts";
 import { acceptStartAudio, type StartAudio } from "./start-audio.ts";
 import { mergePersistedStartConfig } from "./start-config-merge.ts";
-import { resolveStreamEndpoint } from "./transport/resolve-endpoint.ts";
+import {
+	resolveStreamEndpoint,
+	type StreamReceiverSelection,
+} from "./transport/resolve-endpoint.ts";
 
 export type StartMessage = { start: ConfigParameters };
 
@@ -77,6 +81,7 @@ export type ConfigParameters = {
 	srtla_addr?: string | undefined;
 	srtla_port?: number | undefined;
 	srt_streamid?: string | undefined;
+	selected_ingest_endpoint?: string | undefined;
 	asrc?: string | undefined;
 	audio_inputs?: RuntimeConfig["audio_inputs"] | null;
 	bitrate_overlay?: boolean | undefined;
@@ -247,36 +252,30 @@ export async function validateConfig(
 		throw new Error("Invalid SRT latency");
 	params.srt_latency = Math.max(validated.srt_latency, SRTLA_MIN_LATENCY_MS);
 
-	const { srtlaAddr, srtlaPort, streamid } = resolveStreamEndpoint(
-		{
-			...(params.relay_server !== undefined
-				? { relay_server: params.relay_server }
-				: {}),
-			...(params.relay_account !== undefined
-				? { relay_account: params.relay_account }
-				: {}),
-			...(params.srtla_addr !== undefined
-				? { srtla_addr: params.srtla_addr }
-				: {}),
-			...(params.srtla_port !== undefined
-				? { srtla_port: params.srtla_port }
-				: {}),
-			...(params.srt_streamid !== undefined
-				? { srt_streamid: params.srt_streamid }
-				: {}),
-			...(params.relay_streamid_override !== undefined
-				? { relay_streamid_override: params.relay_streamid_override }
-				: {}),
-			...(params.relay_protocol !== undefined
-				? { relay_protocol: params.relay_protocol }
-				: {}),
-		},
-		getRelays(),
-		config.relay_protocol,
-		{ ristAvailable: getSupportedTransports().includes(RIST_TRANSPORT) },
-	);
+	const relays = getRelays();
+	const managedReceiver =
+		relays !== undefined &&
+		Boolean(parseNamespacedRelayId(validated.relay_server ?? "").serverId);
+	const managedAccount =
+		managedReceiver &&
+		Boolean(parseNamespacedRelayId(validated.relay_account ?? "").serverId);
+	// Keep only the manual fields the resolver can use for this launch.
+	// A managed launch must not carry a dormant manual fallback into its marker.
+	const receiver: StreamReceiverSelection = {
+		relay_server: validated.relay_server,
+		relay_account: validated.relay_account,
+		srtla_addr: managedReceiver ? undefined : validated.srtla_addr,
+		srtla_port: managedReceiver ? undefined : validated.srtla_port,
+		srt_streamid: managedAccount ? undefined : validated.srt_streamid,
+		relay_streamid_override: validated.relay_streamid_override,
+		relay_protocol: validated.relay_protocol ?? config.relay_protocol,
+		selected_ingest_endpoint: validated.selected_ingest_endpoint,
+	};
+	const endpoint = resolveStreamEndpoint(receiver, relays, undefined, {
+		ristAvailable: getSupportedTransports().includes(RIST_TRANSPORT),
+	});
 
-	return { pipeline, srtlaAddr, srtlaPort, streamid };
+	return { pipeline, ...endpoint, receiver };
 }
 
 export async function updateConfig(
@@ -298,6 +297,7 @@ export async function updateConfig(
 		srtlaAddr: initialAddr,
 		srtlaPort,
 		streamid,
+		receiver,
 	} = await validateConfig(params, startAudio);
 
 	const srtlaAddr = await resolveSrtla(initialAddr);
@@ -354,10 +354,13 @@ export async function updateConfig(
 
 	if (!params.relay_server || !params.relay_account) {
 		convertManualToRemoteRelay();
+		// Record the equivalent relay selection even when the sender was
+		// resolved from its manual fields.
+		convertManualToRemoteRelay(receiver);
 	}
 
 	saveConfig();
 	broadcastConfig(config);
 
-	return { pipeline, srtlaAddr, srtlaPort, streamid };
+	return { pipeline, srtlaAddr, srtlaPort, streamid, receiver };
 }

@@ -56,7 +56,8 @@
   that launch dials, and rearms restoration from the same snapshot, all from
   the configuration the stream was running rather than the saved one. While
   any window is open, restoration itself stands down: the window owns the
-  retries.
+  retries. A window that retries from saved settings arms its next launch
+  when it opens and follows saves until a stream is running again.
 
   A BOX-SIDE FAILURE ENDS AN AUTOMATIC WINDOW. An attempt whose Start says its
   cause is on the box (`local`) moves the window to its end state at once,
@@ -83,9 +84,8 @@
   Start was cancelled (by a Stop, another Start, or the streaming engine itself)
   ends the window the same way, without the end state: nothing failed, and a
   retry would override whoever ended it. It also spends restoration's marker
-  for the stream the window held (the one it opened with, or the one "Keep
-  trying" rearmed), so a later heal or engine loss does not start it either; a
-  newer session's marker stays.
+  for the stream the window held, so a later heal or engine loss does not start
+  it either; a newer session's marker stays.
 
   WHAT EVERY SURFACE SEES. While the window runs, `connection_restarting` stays
   up (the box is reconnecting, the receiver shows its BRB scene), and
@@ -223,7 +223,7 @@ export type StreamReconnectDeps = {
 	readonly inputLikelyEmpty?: () => boolean;
 	readonly clearExpired: () => void;
 	readonly disarmRestoration: () => void;
-	/** "Keep trying" asks for the stream again: restoration may bring it back. */
+	/** Arms the settings a connection retry would launch. */
 	readonly rearmRestoration: () => void;
 	/**
 	 * Names restoration's marker armed now; the returned function spends that
@@ -288,7 +288,7 @@ type Episode = {
 	start: ReconnectStart;
 	linkSources: () => readonly string[];
 	rearm: () => void;
-	/** Spends the marker this window would restore: the one it opened with, or Keep trying's. */
+	/** Spends the marker this window would restore, refreshed after a rearm. */
 	spendRestoration: () => void;
 	/** The network input every attempt reads, if it reads one. */
 	networkInput: () => NetworkInputKind | undefined;
@@ -399,6 +399,15 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 
 	const automaticOff = (ep: Episode) => !ep.manual && !deps.settings().enabled;
 	const overdue = (ep: Episode) => deps.now() >= ep.deadline;
+
+	const rearm = (ep: Episode) => {
+		if (episode !== ep || deps.isStreaming()) return;
+		ep.rearm();
+		ep.spendRestoration = deps.holdRestoration();
+	};
+	const refreshSavedRestoration = (ep: Episode) => {
+		if (ep.start === deps.start && !automaticOff(ep)) rearm(ep);
+	};
 
 	const nextDue = (ep: Episode): number => {
 		if (ep.linkSources().length === 0)
@@ -538,6 +547,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 					if (!lastChance(ep)) expire(ep);
 					return;
 				}
+				refreshSavedRestoration(ep);
 				if (returned(ep) && onInputEdge(ep) !== "ignored") return;
 				if (ep.edgePending && onEdge(ep)) return;
 				arm(ep);
@@ -673,6 +683,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		ep.cancelResume = undefined;
 		ep.deadline = deps.now() + maxMs;
 		ep.probeMs = Math.min(NO_LINK_PROBE_MS, Math.floor(maxMs / 3));
+		refreshSavedRestoration(ep);
 		ep.endRestart ??= deps.beginRestart();
 		ep.removeLinkListener ??= deps.onLinkChange(() => {
 			onEdge(ep);
@@ -800,13 +811,6 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 				current.edgePending = false;
 				const expired = current.phase === "expired";
 				if (expired) deps.clearExpired();
-				// Restoration was armed with the older stream, or disarmed when the
-				// window ran out: now with this one, and a cancelled attempt from
-				// here on spends this marker.
-				if (replaced || expired) {
-					current.rearm();
-					current.spendRestoration = deps.holdRestoration();
-				}
 				if (expired) {
 					current.failures = 0;
 					current.lastSources = new Set(current.linkSources());
@@ -886,8 +890,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			const expired = ep.phase === "expired";
 			if (expired) {
 				deps.clearExpired();
-				ep.rearm();
-				ep.spendRestoration = deps.holdRestoration();
+				if (ep.start !== deps.start) rearm(ep);
 				ep.failures = 0;
 				ep.lastSources = new Set();
 				ep.nextAt = deps.now();
@@ -922,8 +925,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 				return "ignored";
 			}
 			deps.clearExpired();
-			ep.rearm();
-			ep.spendRestoration = deps.holdRestoration();
+			if (ep.start !== deps.start) rearm(ep);
 			ep.failures = 0;
 			ep.lastSources = new Set();
 			ep.nextAt = deps.now();
@@ -944,6 +946,12 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			if (ep === undefined) return undefined;
 			if (ep.phase === "expired" && !resumes(ep)) return undefined;
 			return ep.networkInput();
+		},
+
+		/** A successful save updates the next launch of a saved-settings window. */
+		savedLaunchChanged(): void {
+			const ep = episode;
+			if (ep?.phase === "reconnecting") refreshSavedRestoration(ep);
 		},
 
 		/**

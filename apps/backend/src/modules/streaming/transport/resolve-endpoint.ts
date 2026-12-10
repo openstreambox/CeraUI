@@ -57,20 +57,25 @@ export interface ResolveEndpointOptions {
 /** Resolution input — the relay/manual selection plus the editable streamid. */
 export interface StreamResolutionInput {
 	/** Selected relay server id (flat or provider-namespaced). */
-	relay_server?: string;
+	relay_server?: string | undefined;
 	/** Selected relay account id (flat or provider-namespaced). */
-	relay_account?: string;
+	relay_account?: string | undefined;
 	/** Manual SRTLA address (used when no relay server is selected). */
-	srtla_addr?: string;
+	srtla_addr?: string | undefined;
 	/** Manual SRTLA port (used when no relay server is selected). */
-	srtla_port?: number;
+	srtla_port?: number | undefined;
 	/** Manual stream id (used when no relay account is selected). */
-	srt_streamid?: string;
+	srt_streamid?: string | undefined;
 	/** User-entered stream id override (highest precedence when non-empty). */
-	relay_streamid_override?: string;
+	relay_streamid_override?: string | undefined;
 	/** Transport protocol; falls back to the caller fallback then "srtla". */
-	relay_protocol?: RelayProtocol;
+	relay_protocol?: RelayProtocol | undefined;
 }
+
+/** Receiver selection used to resolve the sender destination, including cleared fields. */
+export type StreamReceiverSelection = Required<StreamResolutionInput> & {
+	selected_ingest_endpoint: string | undefined;
+};
 
 /** The endpoint shape `streaming.ts` forwards to `startStream`. */
 export interface ResolvedStreamEndpoint {
