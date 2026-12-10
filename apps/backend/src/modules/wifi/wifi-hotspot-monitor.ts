@@ -330,6 +330,23 @@ export function adoptPendingStart(
 	return true;
 }
 
+/**
+ * An already-up Start that has confirmed this exact activation itself settles
+ * it with its own ticket: the pending activation's transition ends here, so a
+ * steering wait can own the AP, and the older Start publishes nothing. An
+ * activation the cache no longer matches stays adopted for the monitor.
+ */
+export function confirmPendingStart(
+	row: WifiInterfaceWithHotspot,
+	uuid: string,
+	start: HotspotStartOwner,
+): boolean {
+	if (!adoptPendingStart(row, uuid, start)) return false;
+	const pending = pendingByRow.get(row);
+	if (pending?.matches()) void settleCaptured(pending, true);
+	return true;
+}
+
 /** Events trigger selected-AP observation; names or parent connectivity are not proof. */
 export async function handleWifiMonitorEvent(
 	event: MonitorEvent,
