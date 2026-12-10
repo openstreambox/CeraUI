@@ -42,8 +42,7 @@
 <script lang="ts">
 import { resolveMessageKey } from '@ceraui/i18n/svelte';
 
-import type { AudioLevelMessage } from '@ceraui/rpc/schemas';
-import { AUDIO_SOURCE_AUTO } from '@ceraui/rpc/schemas';
+import { AUDIO_SOURCE_AUTO, type AudioLevelMessage } from '@ceraui/rpc/schemas';
 import { untrack } from 'svelte';
 import AudioLevelMeter from '$lib/components/preview/AudioLevelMeter.svelte';
 import {
@@ -177,17 +176,17 @@ const displayLevel = $derived(gapHeld ? heldLevel : level);
 // HDMI video can lock while the engine's audio meter is still backing off.
 // Use the reported lock to explain the gap, and wait for a real level to draw bars.
 const checking = $derived.by(() => {
-	if (!dead || superseded || selection === AUDIO_SOURCE_NO_AUDIO) return false;
+	if (!dead || superseded || !selection || selection === AUDIO_SOURCE_NO_AUDIO) return false;
 	if (level?.reason !== undefined && level.reason !== 'no_device') return false;
+	const config = getConfig();
+	const sourceId = config?.source ?? config?.selected_video_input;
+	if (sourceId === undefined) return false;
 	const status = getStatus();
 	if (status?.audio_off_active === true) return false;
 	const hdmiAudio = selection === AUDIO_SOURCE_AUTO
 		? status?.resolved_asrc_reason === 'hdmi'
 		: status?.audio_sources?.some(({ id, transport }) => id === selection && transport === 'hdmi');
 	if (!hdmiAudio) return false;
-	const config = getConfig();
-	const sourceId = config?.source ?? config?.selected_video_input;
-	if (sourceId === undefined) return false;
 	const source = findSourceById(sourceId, getSources(true)?.sources);
 	return source?.origin === 'capture' && source.kind === 'hdmi' && source.signal === 'present';
 });
