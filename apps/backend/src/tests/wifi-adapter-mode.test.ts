@@ -29,6 +29,7 @@ import {
 	setConfigFilePath,
 } from "../modules/config.ts";
 import * as nm from "../modules/network/network-manager.ts";
+import * as streaming from "../modules/streaming/streaming.ts";
 import {
 	getWifiState,
 	onWifiChange,
@@ -48,13 +49,20 @@ import {
 	reconcileWifiAdapterModes,
 	setWifiAdapterMode,
 } from "../modules/wifi/wifi-adapter-mode-transition.ts";
+import { cancelWifiAdapterReconciliation } from "../modules/wifi/wifi-adapter-reconcile-retry.ts";
 import { startHotspotForInterface } from "../modules/wifi/wifi-hotspot-activation.ts";
 import type { HotspotOutcomePublisher } from "../modules/wifi/wifi-hotspot-outcome.ts";
+import { advanceHotspotOperation } from "../modules/wifi/wifi-hotspot-readiness.ts";
 import type {
 	HotspotActivationDeps,
 	WifiInterfaceWithHotspot,
 } from "../modules/wifi/wifi-hotspot-types.ts";
 import type { WifiInterface } from "../modules/wifi/wifi-interfaces.ts";
+import { clearWifiDiscoveryRetry } from "../modules/wifi/wifi-interfaces.ts";
+import {
+	resetWifiMutationTokensForTests,
+	wifiMutationSnapshot,
+} from "../modules/wifi/wifi-mutation-tokens.ts";
 import { mockQualifiedHybridDriver } from "./helpers/wifi-hybrid-qualification.ts";
 
 const MAC = "dc:a6:32:aa:bb:c0";
@@ -409,6 +417,28 @@ describe("the six transitions", () => {
 		}
 	});
 
+	test("a steering deadline preserves pending rather than confirming the mode", async () => {
+		const { deps, recorder } = makeDeps(
+			{ [MAC]: makeIface() },
+			{
+				startHotspot: async (device, publish) => {
+					publish("start", device, {
+						success: true,
+						pending: true,
+						reason: "steering-readiness-timeout",
+					});
+					return { success: true };
+				},
+			},
+		);
+		await setWifiAdapterMode(0, "hotspot", deps);
+		expect(terminalFrames(recorder)).toEqual([]);
+		expect(recorder.frames.at(-1)?.outcome).toEqual({
+			pending: true,
+			mode: "hotspot",
+		});
+	});
+
 	test("an accepted transition whose confirmation publisher is lost reaches a typed timeout terminal", async () => {
 		let expire: (() => void) | undefined;
 		const { deps, recorder } = makeDeps(
@@ -433,6 +463,80 @@ describe("the six transitions", () => {
 		expect(terminalFrames(recorder)).toEqual([
 			{ device: 0, outcome: { success: false, error: "not-confirmed" } },
 		]);
+	});
+
+	for (const superseded of [false, true]) {
+		test(`the chained backstop of a ${superseded ? "superseded" : "current"} Start ${superseded ? "publishes nothing" : "reaches not-confirmed"}`, async () => {
+			const iface = makeIface() as WifiInterfaceWithHotspot;
+			let expire: (() => void) | undefined;
+			let cancelled = false;
+			const { deps, recorder } = makeDeps(
+				{ [MAC]: iface },
+				{
+					// The Start takes its ticket and is accepted; its terminal is late.
+					startHotspot: async (_device, publish) => {
+						publish.startTicket?.(advanceHotspotOperation(iface));
+						return { success: true };
+					},
+					armTerminalTimeout: (callback) => {
+						expire = callback;
+						return () => {
+							cancelled = true;
+						};
+					},
+				},
+			);
+
+			await setWifiAdapterMode(0, "hotspot", deps);
+			// A newer Start (or Stop, or reconfigure) owns the row now.
+			if (superseded) advanceHotspotOperation(iface);
+			expire?.();
+
+			expect(cancelled).toBe(false);
+			expect(terminalFrames(recorder)).toEqual(
+				superseded
+					? []
+					: [
+							{
+								device: 0,
+								outcome: { success: false, error: "not-confirmed" },
+							},
+						],
+			);
+		});
+	}
+
+	test("asking for an AP mode the radio is already in settles through Start", async () => {
+		for (const mode of ["hotspot", "hybrid"] as const) {
+			const iface = makeIface({
+				conn: mode === "hotspot" ? "ap" : "home",
+				hotspotConn: "ap",
+				concurrentActive: mode === "hybrid",
+				supportsApStaConcurrency: mode === "hybrid",
+			});
+			const { deps, recorder } = makeDeps(
+				{ [MAC]: iface },
+				{
+					// The Start's own steering-aware terminal, here still pending.
+					startHotspot: async (device, publish) => {
+						recorder.calls.push(`start:${device}`);
+						publish("start", device, {
+							success: true,
+							pending: true,
+							reason: "steering-readiness-timeout",
+						});
+						return { success: true };
+					},
+				},
+			);
+			expect(observedWifiAdapterMode(iface)).toBe(mode);
+			const result = await setWifiAdapterMode(0, mode, deps);
+			expect(result).toEqual({ success: true, accepted: true, applied: mode });
+			expect(recorder.calls).toEqual(["start:0"]);
+			// The mode is not confirmed ahead of the AP's verified client zone.
+			expect(terminalFrames(recorder)).toEqual([]);
+			expect(recorder.frames.at(-1)?.outcome).toEqual({ pending: true, mode });
+		}
 	});
 
 	test("a busy adapter is refused without persisting or dispatching", async () => {
@@ -661,6 +765,68 @@ describe("boot reconciliation is idempotent and fail-soft", () => {
 			reconcileWifiAdapterModes(deps, () => ({ [MAC]: "hotspot" })),
 		).resolves.toBeUndefined();
 		expect(getPersistedWifiAdapterMode(MAC)).toBe("hotspot");
+	});
+
+	test("a restore holds a Wi-Fi mutation token while its start runs, and only then", async () => {
+		resetWifiMutationTokensForTests();
+		let restore: Promise<void> | undefined;
+		const answer = Promise.withResolvers<{ success: true }>();
+		const open = () =>
+			wifiMutationSnapshot().outstanding.map((token) => token.source);
+		try {
+			// Already in its stated mode: nothing dispatched, no token.
+			persistWifiAdapterMode(MAC, "station");
+			const idle = makeDeps({ [MAC]: makeIface() });
+			await reconcileWifiAdapterModes(idle.deps, () => ({ [MAC]: "station" }));
+			expect(wifiMutationSnapshot().generation).toBe(0);
+
+			persistWifiAdapterMode(MAC, "hybrid");
+			const started = Promise.withResolvers<void>();
+			const { deps } = makeDeps(
+				{ [MAC]: makeIface({ supportsApStaConcurrency: true }) },
+				{
+					startHotspot: async () => {
+						started.resolve();
+						return answer.promise;
+					},
+				},
+			);
+			restore = reconcileWifiAdapterModes(deps, () => ({
+				[MAC]: "hybrid",
+			}));
+			// A restore that returns without dispatching must not hang the test.
+			await Promise.race([started.promise, restore]);
+			await Promise.resolve();
+			expect(open()).toEqual(["mode-restore"]);
+			answer.resolve({ success: true });
+			await restore;
+			expect(open()).toEqual([]);
+		} finally {
+			// Drain the held start even when an assertion failed.
+			answer.resolve({ success: true });
+			await restore;
+			// The fake start leaves the row in station mode, which arms a retry.
+			cancelWifiAdapterReconciliation();
+			clearWifiDiscoveryRetry();
+			resetWifiMutationTokensForTests();
+		}
+	});
+
+	test("a hotspot restore that waits for the stream to end takes no token", async () => {
+		resetWifiMutationTokensForTests();
+		const live = spyOn(streaming, "getIsStreaming").mockReturnValue(true);
+		try {
+			persistWifiAdapterMode(MAC, "hotspot");
+			const { deps, recorder } = makeDeps({
+				[MAC]: makeIface({ conn: "station-uuid" }),
+			});
+			await reconcileWifiAdapterModes(deps, () => ({ [MAC]: "hotspot" }));
+			expect(recorder.calls).toEqual([]);
+			expect(wifiMutationSnapshot().generation).toBe(0);
+		} finally {
+			live.mockRestore();
+			resetWifiMutationTokensForTests();
+		}
 	});
 
 	test("a throwing preference read never rejects either", async () => {
