@@ -146,9 +146,9 @@ export interface SelfFencingDeps {
 	admitDisruptiveAction: (
 		type: SelfFencingType,
 	) => Promise<{ ok: true } | { ok: false; refusal: string }>;
-	prepareDisruptiveReservation: () => Promise<
-		(type?: string) => DisruptiveReservationOutcome
-	>;
+	prepareDisruptiveReservation: (
+		type: SelfFencingType,
+	) => Promise<(type?: string) => DisruptiveReservationOutcome>;
 }
 
 /**
@@ -259,8 +259,17 @@ function spawnOp(argv: string[], plannedPower = false): NonRevertibleOp {
 async function defaultAdmitDisruptiveAction(
 	type: SelfFencingType,
 ): Promise<{ ok: true } | { ok: false; refusal: string }> {
-	const gate = await import("../system/disruptive-action-runtime.ts");
-	return gate.admitRemoteDisruptiveAction(type);
+	const [gate, reservation] = await Promise.all([
+		import("../system/disruptive-action-runtime.ts"),
+		import("../system/disruptive-action-reservation.ts"),
+	]);
+	// Power evidence is read per action, right before the gate decides, and
+	// only this decision sees it.
+	const powerEvidence =
+		type === "system.reboot" || type === "device.factoryReset"
+			? await reservation.readDisruptivePowerEvidence()
+			: null;
+	return gate.admitRemoteDisruptiveAction(type, powerEvidence);
 }
 
 function defaultDeps(): SelfFencingDeps {
@@ -274,19 +283,32 @@ function defaultDeps(): SelfFencingDeps {
 		logger,
 		acquireMutationLease: defaultAcquireMutationLease,
 		admitDisruptiveAction: defaultAdmitDisruptiveAction,
-		prepareDisruptiveReservation: async () => {
+		prepareDisruptiveReservation: async (prepared) => {
 			const [
 				{ getDisruptiveActionDecision },
-				{ reserveDisruptiveAction, reservePowerAction },
+				{
+					readDisruptivePowerEvidence,
+					reserveDisruptiveAction,
+					reservePowerAction,
+				},
 			] = await Promise.all([
 				import("../system/disruptive-action-runtime.ts"),
 				import("../system/disruptive-action-reservation.ts"),
 			]);
+			// The reservation's own read: the admission's evidence answered only
+			// the admission.
+			const powerEvidence =
+				prepared === "system.reboot" || prepared === "device.factoryReset"
+					? await readDisruptivePowerEvidence()
+					: null;
 			return (type) => {
 				const action = type === "system.reboot" ? "reboot" : "factory-reset";
 				return type === "system.reboot" || type === "device.factoryReset"
 					? reservePowerAction(
-							getDisruptiveActionDecision({ powerAction: action }),
+							getDisruptiveActionDecision({
+								powerAction: action,
+								powerEvidence: type === prepared ? powerEvidence : null,
+							}),
 							action,
 						)
 					: reserveDisruptiveAction(getDisruptiveActionDecision());
@@ -604,7 +626,9 @@ export async function handleSelfFencingConfirm(cid: string): Promise<void> {
 			);
 			return;
 		}
-		const reserve = await deps.prepareDisruptiveReservation();
+		const reserve = await deps.prepareDisruptiveReservation(
+			frame.type as SelfFencingType,
+		);
 		const admission = reserve(frame.type);
 		if (!admission.allowed) {
 			deps.sendResult(

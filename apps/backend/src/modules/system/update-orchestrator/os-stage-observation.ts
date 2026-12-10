@@ -71,6 +71,26 @@ export function processIdentity(pid: string, raw: string): string {
 	return `${pid}:${ticks}`;
 }
 
+/** RAUC's Installer Operation, or null when the read fails. */
+async function readOperation(
+	deps: RaucObservationDeps,
+): Promise<string | null> {
+	const reply = await deps.run(
+		[
+			"busctl",
+			"get-property",
+			"de.pengutronix.rauc",
+			"/",
+			"de.pengutronix.rauc.Installer",
+			"Operation",
+		],
+		{ timeoutMs: 2_000 },
+	);
+	return reply.exitCode === 0
+		? (/^s "([^"\n]+)"\s*$/.exec(reply.stdout)?.[1] ?? null)
+		: null;
+}
+
 export async function observeRaucStage(
 	tracked: {
 		readonly processes: ReadonlySet<string>;
@@ -123,17 +143,7 @@ export async function observeRaucStage(
 		if (!census) return refuse();
 		const { pids, processIds, resources } = census;
 		at("operation-command");
-		const operation = await deps.run(
-			[
-				"busctl",
-				"get-property",
-				"de.pengutronix.rauc",
-				"/",
-				"de.pengutronix.rauc.Installer",
-				"Operation",
-			],
-			{ timeoutMs: 2_000 },
-		);
+		const operation = await readOperation(deps);
 		at("status-command");
 		const status = await deps.run(
 			["rauc", "status", "--detailed", "--output-format=json"],
@@ -170,10 +180,7 @@ export async function observeRaucStage(
 		const snapshot: RaucStageSnapshot = {
 			instance,
 			active: properties.get("ActiveState") === "active",
-			operation:
-				operation.exitCode === 0
-					? (/^s "([^"\n]+)"\s*$/.exec(operation.stdout)?.[1] ?? null)
-					: null,
+			operation,
 			processes: [...processIds],
 			resources: [...resources],
 			bootId,
@@ -221,16 +228,27 @@ export async function observeRaucStage(
 			return refuse();
 		const finalCensus = await observeStageCensus({ deps, tracked, group, at });
 		if (!finalCensus) return refuse();
+		// RAUC can start or finish an install while the census runs; both
+		// Operation reads must agree for the snapshot to stand.
+		at("final-operation-command");
+		const finalOperation = await readOperation(deps);
 		if (
 			!sameStageSet(processIds, finalCensus.processIds) ||
-			!sameStageSet(resources, finalCensus.resources)
+			!sameStageSet(resources, finalCensus.resources) ||
+			finalOperation !== operation
 		) {
-			// This projection checks non-census evidence only; it is never returned.
-			const refusal = failedAdmissionPredicate({
-				...snapshot,
-				processes: [instance],
-				resources: [],
-			});
+			// These projections check non-census evidence only; neither is returned.
+			// A failed first sample stays failed whatever the second one reads.
+			const refusal = [operation, finalOperation]
+				.map((sample) =>
+					failedAdmissionPredicate({
+						...snapshot,
+						operation: sample,
+						processes: [instance],
+						resources: [],
+					}),
+				)
+				.find((reason) => reason !== null);
 			notifyObservation(
 				report,
 				refusal ? `${refusal}: unproven` : STAGE_CENSUS_DRIFT,
