@@ -48,7 +48,13 @@
   during an attempt and after the window ran out. Every attempt hands its Start
   a check that the window is still current, which the Start makes after its
   last await and before the session supervisor takes it, so a Stop in between
-  cannot be overtaken. The window never retries after a Stop.
+  cannot be overtaken. The window never retries after a Stop. An attempt whose
+  Start was cancelled (by a Stop, another Start, or the streaming engine itself)
+  ends the window the same way, without the end state: nothing failed, and a
+  retry would override whoever ended it. It also spends restoration's marker
+  for the stream the window held (the one it opened with, or the one "Keep
+  trying" rearmed), so a later heal or engine loss does not start it either; a
+  newer session's marker stays.
 
   WHAT EVERY SURFACE SEES. While the window runs, `connection_restarting` stays
   up (the box is reconnecting, the receiver shows its BRB scene), and
@@ -97,6 +103,15 @@ export const BACKOFF_MIN_MS = 2_000;
 export const BACKOFF_MAX_MS = 30_000;
 export const NO_LINK_PROBE_MS = 30_000;
 
+/**
+ * An attempt's Start results that mean someone else ended it: the session's
+ * `cancelled` (a restart's Start) and restoration's `start_cancelled`.
+ */
+const CANCELLED_RESULTS: ReadonlySet<string> = new Set([
+	"cancelled",
+	"start_cancelled",
+]);
+
 export type StreamReconnectDeps = {
 	readonly now: () => number;
 	/** Runs `run` after `ms`; the returned function cancels it. */
@@ -130,6 +145,11 @@ export type StreamReconnectDeps = {
 	readonly disarmRestoration: () => void;
 	/** "Keep trying" asks for the stream again: restoration may bring it back. */
 	readonly rearmRestoration: () => void;
+	/**
+	 * Names restoration's marker armed now; the returned function spends that
+	 * marker, and keeps a newer one (holdArmedStreamMarker).
+	 */
+	readonly holdRestoration: () => () => void;
 	readonly log: (event: string, meta: Record<string, unknown>) => void;
 };
 
@@ -172,6 +192,8 @@ type Episode = {
 	readonly start: ReconnectStart;
 	readonly linkSources: () => readonly string[];
 	readonly rearm: () => void;
+	/** Spends the marker this window would restore: the one it opened with, or Keep trying's. */
+	spendRestoration: () => void;
 	/** Set when the window ran out: what was missing then. */
 	reason: StreamReconnectExpiry;
 	deadline: number;
@@ -296,6 +318,15 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 					succeed(ep);
 					return;
 				}
+				if (CANCELLED_RESULTS.has(result)) {
+					// A Stop, another Start or the engine itself ended this Start:
+					// nothing failed, and nothing here may start it again, nor may a
+					// later restoration bring back the stream this window held.
+					deps.log("attempt cancelled", { attempt: ep.attempts, result });
+					ep.spendRestoration();
+					end(ep, "start cancelled");
+					return;
+				}
 				ep.failures++;
 				const backoff = Math.min(
 					BACKOFF_MIN_MS * 2 ** (ep.failures - 1),
@@ -402,6 +433,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			start: restoration?.start ?? deps.start,
 			linkSources,
 			rearm: restoration?.rearm ?? deps.rearmRestoration,
+			spendRestoration: deps.holdRestoration(),
 			reason: "no_link",
 			deadline: deps.now(),
 			closing: false,
@@ -504,6 +536,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			if (expired) {
 				deps.clearExpired();
 				ep.rearm();
+				ep.spendRestoration = deps.holdRestoration();
 				ep.failures = 0;
 				ep.lastSources = new Set();
 				ep.nextAt = deps.now();

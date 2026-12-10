@@ -29,8 +29,10 @@ export type LaunchRollback =
 			/**
 			 * Told the Stop the launch deadline sends for this attempt, so the
 			 * launch's own rollback does not send a second one once it succeeded.
+			 * `own` is false when that Stop joined someone else's: the backend
+			 * may then never withhold it.
 			 */
-			readonly timeoutStop?: (stop: Promise<void>) => void;
+			readonly timeoutStop?: (stop: Promise<void>, own: boolean) => void;
 	  };
 
 export function registerLaunchRollback(rollback: LaunchRollback): void {
