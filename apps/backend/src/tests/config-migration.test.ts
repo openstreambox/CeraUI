@@ -16,6 +16,7 @@ import { BITRATE_MAX, BITRATE_MIN } from "@ceraui/rpc/schemas";
 import { call } from "@orpc/server";
 import { logger } from "../helpers/logger.ts";
 import { getConfig } from "../modules/config.ts";
+import { clearCapabilitiesCache } from "../modules/streaming/capabilities.ts";
 import {
 	getPipelineMigrationState,
 	isPersistedPipelineUnavailable,
@@ -193,6 +194,7 @@ describe("streaming.start — persisted pipeline vs offered set", () => {
 	afterAll(async () => {
 		setMockHardware("rk3588");
 		await initPipelines(provide("rk3588"));
+		clearCapabilitiesCache();
 	});
 
 	it("offered set really lacks the retired pipeline on this hardware", () => {
