@@ -20,6 +20,8 @@ import {
 } from "./stored-state-file.ts";
 import { parseAuthorityJson } from "./strict-authority-json.ts";
 
+type SpawnWithTimeout = typeof spawnWithTimeout;
+
 export const OS_TAKE_BACK_FILE = "os-taken-back.json";
 
 export { OS_STAGED_WAIT_MS };
@@ -74,9 +76,12 @@ export function rewindManifestSerial(
 	record: OsTakeBackRecord,
 	readSerial: () => Promise<number>,
 	dir = OS_UPDATE_STATE_DIR,
+	held: () => boolean = () => true,
 ): Promise<void> {
 	return readSerial().then((stored) => {
 		if (stored !== record.serial) return;
+		// The read awaited; another owner of CONTROL may have staged since.
+		if (!held()) throw new OsStageError("rauc_recovery_unproven");
 		writeFileAtomicSync(
 			join(dir, `manifest-serial.${record.channel}`),
 			`${record.serial - 1}\n`,
@@ -116,8 +121,8 @@ const ARM_UNIT = "ceralive-rauc-arm@arm.service";
  * serialises its actions on one lock, so a disarm that ran first would be
  * undone by that arm. The disarm only counts once the arm unit is settled.
  */
-async function assertArmUnitSettled(): Promise<void> {
-	const result = await spawnWithTimeout(
+async function assertArmUnitSettled(run: SpawnWithTimeout): Promise<void> {
+	const result = await run(
 		["systemctl", "show", "-p", "ActiveState,Job", ARM_UNIT],
 		{ timeoutMs: 5_000 },
 	);
@@ -128,11 +133,14 @@ async function assertArmUnitSettled(): Promise<void> {
 /** Drops the shutdown-time activation marker; the running slot stays as it is. */
 export async function disarmOsActivation(
 	control: OsStageControlLease,
+	run: SpawnWithTimeout = spawnWithTimeout,
 ): Promise<void> {
 	assertBoardUpdateAdmission();
 	if (!control.held()) throw new OsStageError("rauc_recovery_unproven");
-	await assertArmUnitSettled();
-	const result = await spawnWithTimeout(
+	await assertArmUnitSettled(run);
+	// The probe awaited; the disarm starts only while CONTROL is still ours.
+	if (!control.held()) throw new OsStageError("rauc_recovery_unproven");
+	const result = await run(
 		["systemctl", "start", "ceralive-rauc-arm@disarm.service"],
 		{ timeoutMs: 30_000 },
 	);
@@ -140,5 +148,5 @@ export async function disarmOsActivation(
 		throw Object.assign(new OsAgentError("activation_disarm_failed"), {
 			code: result.exitCode,
 		});
-	await assertArmUnitSettled();
+	await assertArmUnitSettled(run);
 }

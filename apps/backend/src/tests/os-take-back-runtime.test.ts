@@ -243,6 +243,28 @@ describe("take-back against a moving activation", () => {
 		expect(getOrchestratorState().phase).toBe("os-activation-armed");
 	});
 
+	test("from os-staged, a dropped take-back after the restart goes on to verify, not to arm", async () => {
+		let boot = BOOT;
+		let booted = "2026.9.0";
+		waiting("os-staged", {
+			readBootId: async () => boot,
+			readBootedVersion: async () => booted,
+			disarmOs: async () => {
+				disarms += 1;
+				throw new Error("disarm unit failed");
+			},
+		});
+		expect(await takeBackStagedOsNow()).toMatchObject({ reason: "busy" });
+		boot = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+		booted = staged.version;
+		await runOrchestratorTick();
+		expect(await readOsTakeBack(dir)).toBeUndefined();
+		expect(arms).toEqual([]);
+		expect(["os-staged", "os-activation-armed"]).not.toContain(
+			getOrchestratorState().phase,
+		);
+	});
+
 	test("a recorded take-back is dropped once the staged image is running", async () => {
 		let booted = "2026.9.0";
 		waiting("os-activation-armed", {

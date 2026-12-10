@@ -2827,26 +2827,40 @@ async function reconcileOsActivation(): Promise<void> {
 		if (outcome.takenBack || outcome.reason !== "activation_selected") return;
 	}
 	if (state.phase === "os-staged") {
-		// The bound holds even when arming keeps failing.
 		const staged = await deps.readOsReceipt();
+		const stagedBoot = await deps.readBootId();
 		if (
 			staged &&
-			staged.bootId === (await deps.readBootId()) &&
+			staged.bootId !== stagedBoot &&
+			(await stagedImageSelected(staged))
+		) {
+			// RAUC already selected the image and the board restarted: the
+			// helper would refuse to arm it again, so the reboot is verified
+			// below instead.
+			if (!control.held()) return;
+			dispatch({ type: "OS_ACTIVATION_ARMED", now: deps.now() });
+		} else if (
+			// The bound holds even when arming keeps failing.
+			staged &&
+			staged.bootId === stagedBoot &&
 			(await timedTakeBackDue(control, staged))
 		)
 			return;
-		try {
-			osActivationInFlight = true;
+		else
 			try {
-				await deps.armOs(false, control);
-			} finally {
-				osActivationInFlight = false;
+				osActivationInFlight = true;
+				try {
+					await deps.armOs(false, control);
+				} finally {
+					osActivationInFlight = false;
+				}
+				if (!control.held()) return;
+				dispatch({ type: "OS_ACTIVATION_ARMED", now: deps.now() });
+			} catch (error) {
+				logger.warn("update-orchestrator: activation arming deferred", {
+					error,
+				});
 			}
-			if (!control.held()) return;
-			dispatch({ type: "OS_ACTIVATION_ARMED", now: deps.now() });
-		} catch (error) {
-			logger.warn("update-orchestrator: activation arming deferred", { error });
-		}
 	}
 	if (state.phase !== "os-activation-armed") return;
 	const receipt = await deps.readOsReceipt();
@@ -2995,8 +3009,11 @@ async function takeBackWaitingOs(
 		await (
 			deps.rewindOsSerial ??
 			((next: OsTakeBackRecord) =>
-				rewindManifestSerial(next, () =>
-					(deps.readOsSerial ?? readManifestSerial)(next.channel),
+				rewindManifestSerial(
+					next,
+					() => (deps.readOsSerial ?? readManifestSerial)(next.channel),
+					undefined,
+					() => control.held(),
 				))
 		)(taken);
 	} catch (error) {
@@ -3050,6 +3067,15 @@ async function stagedImageWaiting(
 	const activation = await deps.readStagedActivation();
 	if (activation === "pending") return "waiting";
 	return activation === "consumed" ? "selected" : "unknown";
+}
+
+async function stagedImageSelected(receipt: OsStageReceipt): Promise<boolean> {
+	try {
+		return (await stagedImageWaiting(receipt)) === "selected";
+	} catch (error) {
+		logger.warn("update-orchestrator: activation state unreadable", { error });
+		return false;
+	}
 }
 
 /** A recorded take-back that can no longer happen is dropped, not retried. */
