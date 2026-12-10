@@ -243,13 +243,13 @@ export {
 } from "@ceraui/rpc/events";
 
 /**
- * The terminal attempted-state. Its PRESENCE — not its outcome — is the
- * one-shot guarantee: a marker that carries an attempt can never be attempted
- * again, so no number of backend restarts turns this into a retry loop.
+ * The attempted-state. A marker that carries an attempt is spent. The deferred
+ * path records `started` before launch so even a backend restart during that
+ * attempt cannot repeat it.
  */
 const restorationAttemptSchema = z.object({
 	/** `cancelled`: a Stop, another Start or the engine ended the launch. */
-	outcome: z.enum(["recovered", "failed", "cancelled"]),
+	outcome: z.enum(["started", "recovered", "failed", "cancelled"]),
 	reason: recoveryFailureReasonSchema.optional(),
 	at: z.number(),
 	/**
@@ -280,6 +280,8 @@ const armedStreamMarkerSchema = z.object({
 		.optional(),
 	/** Set by an OTA/update/shutdown path; suppresses restoration outright. */
 	plannedShutdown: z.object({ reason: z.string(), at: z.number() }).optional(),
+	/** The service restart found the predecessor's session still unresolved. */
+	deferredUntilIdle: z.literal(true).optional(),
 	attempt: restorationAttemptSchema.optional(),
 });
 export type ArmedStreamMarker = z.infer<typeof armedStreamMarkerSchema>;

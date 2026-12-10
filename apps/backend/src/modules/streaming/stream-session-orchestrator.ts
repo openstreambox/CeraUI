@@ -377,6 +377,8 @@ export type StreamSessionOrchestratorDeps = {
 	 * none of this process's encoder-session processes left.
 	 */
 	readonly silenceSettlesUnconfirmed?: () => Promise<boolean>;
+	/** A previously unconfirmed session has reconciled to authoritative idle. */
+	readonly onReconciledIdle?: () => void;
 	/**
 	 * True only when the engine provably has no process (its unit is stopped,
 	 * failed or waiting to restart, with no main process). Asked only while an
@@ -1816,6 +1818,8 @@ export function createStreamSessionOrchestrator(
 		) {
 			active = undefined;
 			retireEndedAttempt(ended);
+			if (unconfirmed && ownership.streamLiveness() === "idle")
+				deps.onReconciledIdle?.();
 		}
 		if (runtimeState === "unknown") {
 			ownership.settleUnprotectedObservation(owner);
