@@ -10,9 +10,14 @@ export async function readShutdownWindow(
 	const limit = end === "tail" ? 100 : 50;
 	const records: RawJournalRecord[] = [];
 	const scan = shouldUseMocks() ? scanMockJournal : scanJournal;
+	const bootMatch = `_BOOT_ID=${bootId}`;
 	const result = await scan({
 		options: end === "tail" ? ["-r"] : [],
-		matches: [`_BOOT_ID=${bootId}`],
+		// Read the trusted journald unit directly past the kernel startup traffic.
+		matches:
+			end === "tail"
+				? [bootMatch]
+				: [bootMatch, "_SYSTEMD_UNIT=systemd-journald.service"],
 		onRecord(record) {
 			records.push(record);
 			return records.length === limit ? "stop" : "continue";

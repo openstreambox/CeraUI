@@ -393,6 +393,25 @@ describe("EventsTab: rows", () => {
 			expect.arrayContaining(["flex-col", "md:flex-row", "md:justify-between"]),
 		);
 	});
+
+	it("shows missing prior history and unverified time on the startup row", async () => {
+		const started = event(2, "device_started", {
+			previousBootId: null,
+			previousShutdown: "not_retained",
+			timeProvisional: true,
+		});
+		await shown([started]);
+		const startup = row("device_started");
+		expect(within(startup).getByTestId("event-detail").textContent).toBe(
+			ev.noPreviousBoot,
+		);
+		const time = startup.querySelector("time");
+		const expected = eventTime(started.at, "en");
+		expect(time?.getAttribute("datetime")).toBe(expected.iso);
+		expect([...(time?.children ?? [])].map((node) => node.textContent)).toEqual(
+			[expected.absolute, ev.timeUnverified],
+		);
+	});
 });
 
 describe("EventsTab: boot separators", () => {

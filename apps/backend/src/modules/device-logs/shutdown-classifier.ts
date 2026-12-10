@@ -1,5 +1,34 @@
 import type { DeviceEvent, LogBootInfo } from "@ceraui/rpc/schemas";
-import type { RawJournalRecord } from "./parse.ts";
+import { journalTextBeforeCut, type RawJournalRecord } from "./parse.ts";
+
+const SHUTDOWN_INITIATED = "98268866d1d54a499c4e98921d93bc40";
+const SHUTDOWN_CANCELLED = "249f6fb9e6e2428c96f3f0875681ffa3";
+const UNIT_STOPPING = "de5b426a63be47a7b6ac3eaac82e2f6f";
+const UNIT_STARTING = "7d4958e842da4a758f6c1cdc7b36dcc5";
+const UNIT_STARTED = "39f53479d3a045ac8e11786248231fbf";
+
+function hasShutdownHandoff(tail: readonly RawJournalRecord[]): boolean {
+	// On a separate /var/log mount, PID 1 stops the flush unit before
+	// journald switches to /run. The later shutdown records are then volatile.
+	const flush = tail.findIndex(
+		(record) =>
+			record.pid === 1 &&
+			record.unitField === "systemd-journal-flush.service" &&
+			(record.messageId === UNIT_STOPPING ||
+				record.messageId === UNIT_STARTING ||
+				record.messageId === UNIT_STARTED),
+	);
+	if (tail[flush]?.messageId !== UNIT_STOPPING) return false;
+	// A manual flush stop alone is not evidence of system shutdown. Use the
+	// latest logind decision from its trusted unit and require journal order.
+	const decision = tail.findIndex(
+		(record) =>
+			(record.messageId === SHUTDOWN_INITIATED ||
+				record.messageId === SHUTDOWN_CANCELLED) &&
+			journalTextBeforeCut(record)?.unit === "systemd-logind.service",
+	);
+	return decision > flush && tail[decision]?.messageId === SHUTDOWN_INITIATED;
+}
 
 export function classifyBoot(input: {
 	readonly isCurrent: boolean;
@@ -32,15 +61,17 @@ export function classifyBoot(input: {
 	if (
 		input.nextBootHead.some(
 			(record) =>
-				record.unit === "systemd-journald" &&
+				journalTextBeforeCut(record)?.unit === "systemd-journald.service" &&
 				(record.message.includes("uncleanly shut down") ||
 					record.message.includes("corrupted")),
 		)
 	)
 		return { shutdown: "unclean", evidence: ["next_boot_unclean_journal"] };
+	if (hasShutdownHandoff(input.tail))
+		return { shutdown: "unknown", evidence: ["shutdown_journal_handoff"] };
 	if (input.tail.length >= 20)
 		return {
-			shutdown: "unclean",
+			shutdown: "unknown",
 			evidence: [
 				"no_shutdown_markers",
 				...(input.storeEvents.some(
