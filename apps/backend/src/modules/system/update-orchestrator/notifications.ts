@@ -1,4 +1,5 @@
 import type { EventCode } from "@ceraui/rpc/events";
+import { redactRetainedAddressParts } from "../../../helpers/address-part-redaction.ts";
 import { logger } from "../../../helpers/logger.ts";
 import { emitEvent } from "../../events/emit.ts";
 import {
@@ -222,15 +223,17 @@ export function notifyUpdate(
 		case "installed":
 			params.packages = event.packages.join(", ");
 			break;
-		case "refused":
+		case "refused": {
+			const reason = redactRetainedAddressParts(event.reason);
 			// The frontend shows a known token as its own sentence and anything
 			// else as generic copy, so the raw diagnostic lives here.
 			logger.warn("update-orchestrator: update refused", {
 				id: event.id,
-				reason: event.reason,
+				reason,
 			});
-			params.reason = event.reason;
+			params.reason = reason;
 			break;
+		}
 		case "os-staged":
 		case "kernel-staged":
 		case "kernel-succeeded":
