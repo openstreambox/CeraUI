@@ -93,7 +93,8 @@ export type ModemRowState =
 	| "router-down"
 	| "undriveable"
 	| "not-responding"
-	| "restarting";
+	| "restarting"
+	| "no-data";
 
 /**
  * The state dot's register. `idle` is "nothing was reported", not "off".
@@ -188,6 +189,9 @@ const AVAILABILITY_REASON_KEYS: Readonly<Record<string, string>> = {
 	// port (`lost-modem-rows.ts`).
 	modem_not_responding: "network.cellular.reason.notResponding",
 	modem_restarting: "network.cellular.reason.restarting",
+	// The bearer reads connected while its probes fail and no stream traffic
+	// says otherwise: the row must not say "Connected".
+	modem_no_data: "network.cellular.reason.noData",
 };
 
 /**
@@ -202,6 +206,7 @@ const PROVISIONAL_REASON = "modem_initializing";
 const UNDRIVEABLE_REASON = "undriveable";
 const NOT_RESPONDING_REASON = "modem_not_responding";
 const RESTARTING_REASON = "modem_restarting";
+const NO_DATA_REASON = "modem_no_data";
 
 /**
  * Rows with nothing behind them to control: a device no modem service can
@@ -321,6 +326,7 @@ const STATE_LABEL_KEYS: Readonly<Record<ModemRowState, string>> = {
 	undriveable: "network.cellular.state.undriveable",
 	"not-responding": "network.cellular.state.notResponding",
 	restarting: "network.cellular.state.restarting",
+	"no-data": "network.cellular.state.noData",
 	unknown: "network.cellular.state.unknown",
 };
 
@@ -389,6 +395,8 @@ const STATE_TONES: Readonly<Record<ModemRowState, ModemRowTone>> = {
 	undriveable: "attention",
 	"not-responding": "error",
 	restarting: "pending",
+	// A bearer that carries nothing is a fault, whatever the radio reports.
+	"no-data": "error",
 	unknown: "idle",
 };
 
@@ -457,6 +465,7 @@ export function resolveRowState(
 	// radio is genuinely doing, with no lock indication anywhere.
 	if (lock !== undefined && BLOCKING_SIM_LOCKS.has(lock)) return "locked";
 
+	if (carriesNoData(modem)) return "no-data";
 	if (connection !== undefined) return connection;
 
 	// Band-agnostic ON PURPOSE, unlike the router tokens below. A provisional row
@@ -478,6 +487,20 @@ export function resolveRowState(
 	}
 
 	return "unknown";
+}
+
+/**
+ * The radio reads registered or connected, but the backend found its bearer
+ * carrying nothing: probes on its interface fail and no stream traffic says
+ * otherwise. Every surface that would say "Connected" says no data instead.
+ */
+export function carriesNoData(modem: Modem): boolean {
+	const connection = modem.status?.connection;
+	return (
+		modem.availability_reason === NO_DATA_REASON &&
+		connection !== undefined &&
+		DATA_EXPECTED_STATES.has(connection)
+	);
 }
 
 /**
