@@ -33,6 +33,7 @@ import type {
 	GetEngineOutput,
 	HotspotConfigInput,
 	HotspotConfigOutput,
+	HotspotExtraNamesStatus,
 	HotspotPrepareInput,
 	HotspotPrepareOutput,
 	HotspotStartInput,
@@ -118,6 +119,8 @@ import type {
 	SetFccUnlockOutput,
 	SetFiveGPreferenceInput,
 	SetFiveGPreferenceOutput,
+	SetHotspotExtraNamesInput,
+	SetHotspotExtraNamesOutput,
 	SetIngestEnabledInput,
 	SetIngestEnabledOutput,
 	SetModemBandsInput,
@@ -1137,6 +1140,10 @@ export interface TypedRPC {
 		setSavedIngest: (
 			input: SetSavedIngestInput,
 		) => Promise<SetSavedIngestOutput>;
+		getHotspotExtraNames: () => Promise<HotspotExtraNamesStatus>;
+		setHotspotExtraNames: (
+			input: SetHotspotExtraNamesInput,
+		) => Promise<SetHotspotExtraNamesOutput>;
 	};
 	devices: {
 		helperOffer: () => Promise<{

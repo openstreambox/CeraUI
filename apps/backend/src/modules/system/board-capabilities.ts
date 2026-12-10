@@ -22,7 +22,11 @@ export type BoardCapability =
 	| "fan"
 	| "hw-encoder"
 	| "hdmi-rx"
-	| "b-key-modem";
+	| "b-key-modem"
+	// The access point answers extra Wi-Fi names from a `wpa_psk_file`
+	// (`ssid=` lines), on WPA2 hotspots and, with the second name, on WPA3.
+	| "hotspot-extra-names"
+	| "hotspot-extra-names-sae";
 
 export interface BoardIdentity {
 	board: string;
@@ -97,6 +101,26 @@ export async function hasCapability(
 	const grant = recordCapability(release, capability);
 	if (grant !== undefined) return grant;
 	return isRealDevice(deps);
+}
+
+/**
+ * True only when the image's release record lists the capability. Unlike
+ * {@link hasCapability}, an image without a record is NOT capable: use this for
+ * a capability that no image shipped before the record existed.
+ */
+export async function hasRecordedCapability(
+	capability: BoardCapability,
+	deps: DeviceDetectionDeps = defaultDeviceDetectionDeps,
+): Promise<boolean> {
+	if (deps.getDeviceTypeOverride() === "emulated") return false;
+	if (deps.isDevelopment()) return false;
+	let release = "";
+	try {
+		release = await deps.readCeraliveRelease();
+	} catch {
+		return false;
+	}
+	return recordCapability(release, capability) === true;
 }
 
 export const boardAdmissionDeps = {

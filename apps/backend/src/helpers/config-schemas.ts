@@ -53,6 +53,7 @@ import {
 	deviceKindSchema,
 	ethernetRoleSchema,
 	failoverRatePolicyInputSchema,
+	HOTSPOT_EXTRA_NAME_LIMIT,
 	inputModeSchema,
 	isNamespacedRelayId,
 	kioskDisplaySchema,
@@ -412,6 +413,21 @@ export const runtimeConfigSchema = z.object({
 	saved_ingest_key_urls: z
 		.array(z.string().min(1).max(SAVED_INGEST_URL_MAX_LENGTH))
 		.max(SAVED_INGEST_URL_LIMIT)
+		.optional(),
+
+	// Extra Wi-Fi names the hotspot also answers, each with its password, for a
+	// device that was set up for another hotspot. Named as the passwords it
+	// holds, so `isSensitiveKey` keeps it out of log records and out of the
+	// config frames local clients receive. The owner reads only the names,
+	// through `network.getHotspotExtraNames`.
+	hotspot_extra_name_passwords: z
+		.array(
+			z.object({
+				name: z.string().min(1).max(64),
+				password: z.string().min(8).max(63),
+			}),
+		)
+		.max(HOTSPOT_EXTRA_NAME_LIMIT)
 		.optional(),
 
 	// Device-wide source visibility (config-only row visibility for the virtual

@@ -496,6 +496,77 @@ export const setSavedIngestOutputSchema = z.object({
 });
 export type SetSavedIngestOutput = z.infer<typeof setSavedIngestOutputSchema>;
 
+// Extra Wi-Fi names the hotspot also answers, each with its own password, for a
+// device that was set up for another hotspot. Only images whose access point
+// can carry more than one name offer this.
+export const HOTSPOT_EXTRA_NAME_LIMIT = 4;
+// Bounds on what a client can send; the real rules are checked by the device.
+export const HOTSPOT_EXTRA_NAME_INPUT_MAX = 128;
+
+export const hotspotExtraNameProblemSchema = z.enum([
+	// The name is empty or longer than 32 bytes.
+	'name_length',
+	// The name holds a control character.
+	'name_charset',
+	// The name is the main name of one of this device's hotspots.
+	'same_as_main',
+	// The name is listed twice.
+	'duplicate',
+	// A new name without a password.
+	'password_missing',
+	// The password is not 8 to 63 characters long.
+	'password_length',
+	// The password holds a character outside printable ASCII, or starts or
+	// ends with a space.
+	'password_charset',
+]);
+export type HotspotExtraNameProblem = z.infer<typeof hotspotExtraNameProblemSchema>;
+
+export const hotspotExtraNamesStatusSchema = z.object({
+	// Whether this system image can answer extra names at all. When false the
+	// form does not show the extra names.
+	supported: z.boolean(),
+	// Whether the names are also answered on a WPA3 hotspot.
+	wpa3: z.boolean(),
+	// off: nothing saved. waiting: no hotspot is running. active: answered on
+	// every running hotspot that can carry them. unsupported: this image cannot
+	// answer them. failed: the access point refused the names.
+	state: z.enum(['off', 'waiting', 'active', 'unsupported', 'failed']),
+	// The saved names. Passwords are never returned.
+	names: z.array(z.string()),
+	// A running WPA3 hotspot does not answer the names on this image.
+	wpa3Skipped: z.boolean(),
+});
+export type HotspotExtraNamesStatus = z.infer<typeof hotspotExtraNamesStatusSchema>;
+
+export const setHotspotExtraNamesInputSchema = z.object({
+	entries: z
+		.array(
+			z.object({
+				name: z.string().max(HOTSPOT_EXTRA_NAME_INPUT_MAX),
+				// Left out: keep the saved password of the entry with this name.
+				password: z.string().max(HOTSPOT_EXTRA_NAME_INPUT_MAX).optional(),
+			}),
+		)
+		.max(HOTSPOT_EXTRA_NAME_LIMIT),
+});
+export type SetHotspotExtraNamesInput = z.infer<typeof setHotspotExtraNamesInputSchema>;
+
+export const setHotspotExtraNamesOutputSchema = z.object({
+	// false: nothing was stored. `problems` says which entry and field is wrong;
+	// it is empty when this image cannot answer extra names.
+	saved: z.boolean(),
+	problems: z.array(
+		z.object({
+			index: z.number().int().min(0),
+			field: z.enum(['name', 'password']),
+			reason: hotspotExtraNameProblemSchema,
+		}),
+	),
+	status: hotspotExtraNamesStatusSchema,
+});
+export type SetHotspotExtraNamesOutput = z.infer<typeof setHotspotExtraNamesOutputSchema>;
+
 /** Runtime-only policy for forwarded shared clients, independent of bonding. */
 export const sharingPolicySchema = z.object({
 	mode: z.enum(['automatic', 'wired-only', 'cellular-only']),

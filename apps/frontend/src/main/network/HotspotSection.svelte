@@ -53,6 +53,8 @@ interface Props {
 	onSelect?: (id: string) => void;
 	/** The operator's earlier pick expired (restart, replug, changed radio). */
 	selectionLost?: boolean;
+	/** Opens the form for a device that was set up for another hotspot. */
+	onOtherDevice?: (() => void) | undefined;
 }
 
 const {
@@ -63,6 +65,7 @@ const {
 	radios = [],
 	onSelect,
 	selectionLost = false,
+	onOtherDevice,
 }: Props = $props();
 
 const capableRadios = $derived(hotspotCapableRadios(radios));
@@ -244,6 +247,20 @@ const CATEGORY_PROBE_PERCENT = { excellent: 80, good: 60, fair: 40, weak: 10 } a
 					{/snippet}
 				</NetworkRow>
 			{/each}
+		{/if}
+		{#if onOtherDevice}
+			<button
+				type="button"
+				class="hover:bg-accent focus-visible:ring-ring flex min-h-11 w-full items-center gap-3 px-4 py-2 text-start focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset"
+				data-testid="open-other-hotspot-device"
+				onclick={onOtherDevice}
+			>
+				<span class="min-w-0 flex-1">
+					<span class="block text-sm">{m["network.otherHotspot.row"]()}</span>
+					<span class="text-muted-foreground block text-xs">{m["network.otherHotspot.rowHint"]()}</span>
+				</span>
+				<ChevronRight aria-hidden="true" class="text-muted-foreground size-4 shrink-0 rtl:rotate-180" />
+			</button>
 		{/if}
 	</div>
 </section>
