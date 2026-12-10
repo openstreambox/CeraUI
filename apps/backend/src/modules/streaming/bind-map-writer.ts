@@ -67,6 +67,8 @@ export type BindMapPublishFailure =
 	| "unmappable"
 	| "ips_write_failed"
 	| "sidecar_write_failed"
+	/** A later caller replaced this launch's submission before it ran. */
+	| "superseded"
 	/** The write did not settle before its deadline; the writer has moved on. */
 	| "timed_out";
 
@@ -273,19 +275,20 @@ let diskUncertain = false;
  * may have landed in the middle of an earlier one. */
 let uncertainEpoch = 0;
 
-/** Like `diskUncertain`, for the IP list alone: a publication whose IP list
- * landed clears it even when its sidecar then fails, because the list the
- * sender reads is known again. */
-let ipListUncertain = false;
+/** A rename left the IP contents unknown, or a retry is owed despite known
+ * contents. A publication that lands clears both even if its sidecar fails. */
+let ipListUncertainty: "rename" | "retry" | undefined;
 /** Bumped only when the IP list becomes uncertain, so a sidecar-only late
  * effect cannot stop a publication that landed its IP list from clearing it. */
 let ipUncertainEpoch = 0;
 
-/** `ipList: false` for a late effect that can only have touched the sidecar. */
-function markDiskUncertain(ipList = true): void {
+/** A sidecar-only late effect leaves the IP list's state alone. */
+function markDiskUncertain(
+	ipList: false | "rename" | "retry" = "rename",
+): void {
 	diskUncertain = true;
 	if (ipList) {
-		ipListUncertain = true;
+		ipListUncertainty = ipList;
 		ipUncertainEpoch += 1;
 	}
 	uncertainEpoch += 1;
@@ -294,17 +297,27 @@ function markDiskUncertain(ipList = true): void {
 /** Abandoned attempts whose IP-list rename was issued and has not settled: it
  * may still land over whatever a later publication put on disk. */
 let uncertainIpRenames = 0;
+/** A live rename has been issued, but settlement has not installed its bond. */
+let liveIpRename = false;
 
 /**
  * True while the IP list on disk may not be the one the last settled
  * publication reports: a timeout or late effect is not repaired yet, an IP
  * rename failed without telling whether it landed (the directory sync after
  * `rename(2)`), or an abandoned IP rename is still outstanding. A reload
- * signalled now could make the sender read a list nobody checked, so guarded
- * reloads refuse until a publication lands, and that landing reports `changed`.
+ * signalled now could make the sender read a list nobody checked. Reloads also
+ * wait until a retry pays the reload owed after a timeout with known contents.
+ * A new sender may use those contents but waits for every dispatched IP rename
+ * to be accounted for in the published bond.
  */
-export function isBindMapIpListUncertain(): boolean {
-	return ipListUncertain || uncertainIpRenames > 0;
+export function isBindMapIpListUncertain(
+	purpose: "reload" | "spawn" = "reload",
+): boolean {
+	return (
+		uncertainIpRenames > 0 ||
+		ipListUncertainty === "rename" ||
+		(purpose === "spawn" ? liveIpRename : ipListUncertainty === "retry")
+	);
 }
 
 /* Reloads owed to the sender whatever the next list holds, and the last one paid. */
@@ -409,12 +422,13 @@ export function resetBindMapWriter(): void {
 	reservedGeneration = 0;
 	tempCounter = 0;
 	diskUncertain = false;
-	ipListUncertain = false;
+	ipListUncertainty = undefined;
 	uncertainEpoch = 0;
 	ipUncertainEpoch = 0;
 	reloadOwed = 0;
 	reloadPaid = 0;
 	uncertainIpRenames = 0;
+	liveIpRename = false;
 	lastPublished = undefined;
 	lastSuccessful = undefined;
 	running = false;
@@ -548,7 +562,8 @@ function settleWrittenList(
 	const changed = publication.changed || reloadOwed !== reloadPaid;
 	if (changed) reloadPaid = reloadOwed;
 	// Unless a later uncertainty (a late rename) intervened.
-	if (attempt.ipUncertainEpoch === ipUncertainEpoch) ipListUncertain = false;
+	if (attempt.ipUncertainEpoch === ipUncertainEpoch)
+		ipListUncertainty = undefined;
 	return changed === publication.changed
 		? publication
 		: { ...publication, changed };
@@ -576,7 +591,10 @@ async function publishAtomically(
 		// Checked in the rename's own turn, after the temp write.
 		await effect(attempt, () =>
 			interfaceEffect(current, async () => {
-				if (ipList) attempt.ipsRename = "pending";
+				if (ipList) {
+					attempt.ipsRename = "pending";
+					liveIpRename = true;
+				}
 				await deps.renameFile(temp, target);
 				renamed = true;
 			}),
@@ -719,6 +737,7 @@ function start(submission: Submission): void {
 			finish(submission, result === "timed_out" ? undefined : result);
 			return;
 		}
+		liveIpRename = false;
 		if (result === "timed_out") {
 			attempt.abandoned = true;
 			abandonedUnsettled += 1;
@@ -726,7 +745,14 @@ function start(submission: Submission): void {
 				attempt.ipsRenameUncertain = true;
 				uncertainIpRenames += 1;
 			}
-			markDiskUncertain();
+			// A timeout before the IP rename cannot change the prior list. A
+			// timeout after its rename can keep the landed list, unless a late
+			// effect has put its contents in doubt in the meantime.
+			const listKnown =
+				(attempt.ipsRename === undefined && ipListUncertainty !== "rename") ||
+				(attempt.ipsRename === "landed" &&
+					attempt.ipUncertainEpoch === ipUncertainEpoch);
+			markDiskUncertain(listKnown ? "retry" : "rename");
 			invalidateBindMapReuse();
 			logger.error("bind-map: publication did not settle before its deadline", {
 				deadlineMs: deadlineOf(deps),

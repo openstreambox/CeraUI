@@ -14,7 +14,15 @@
  * real on-disk marker rather than by reading the code.
  */
 
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	mock,
+	spyOn,
+	test,
+} from "bun:test";
 import fs, { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -183,19 +191,27 @@ test("restoration refuses a failed publication and reports the cause", async () 
 		}),
 	];
 	try {
+		const reconnect = mock<StreamRestorationDeps["reconnect"]>(
+			async () => false,
+		);
 		const outcome = await runStreamRestoration({
 			marker: markerDeps(),
 			runtimeState: async () => "idle",
 			lifecycleState: () => "idle",
 			awaitRecovery: async () => {},
 			reconnectWindowOpen: () => false,
-			reconnect: async () => false,
+			reconnect,
 			now: () => 1_000,
 		});
 
 		expect(outcome).toMatchObject({ result: "failed", reason: "start_failed" });
 		expect(start).not.toHaveBeenCalled();
 		expect(released).toHaveBeenCalledTimes(1);
+		expect(reconnect).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.any(Function),
+			{ cause: "local" },
+		);
 		expect(warn.mock.calls).toContainEqual([
 			"stream restoration attempt failed",
 			expect.objectContaining({ code: "ip_list_write_failed" }),

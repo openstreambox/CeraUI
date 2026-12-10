@@ -394,6 +394,28 @@ async function launchWith(hooks: {
 
 describe("a Start while the links list is republished", () => {
 	test(
+		"a publication for another receiver before spawn refuses the launch",
+		async () => {
+			const h = await launchWith({
+				beforeSpawn: async (attempt) => {
+					if (attempt !== 1) return;
+					await publishSrtlaBond(
+						getLastPublishedBond()?.entries ?? [],
+						undefined,
+						{ receiver: "192.0.2.55" },
+					);
+				},
+			});
+			expect(h.spawns).toEqual([]);
+			expect(h.result).toMatchObject({
+				result: "failed",
+				failure: { phase: "params", code: "ip_list_write_failed" },
+			});
+		},
+		PATIENT,
+	);
+
+	test(
 		"a republication that changes nothing does not refuse the Start",
 		async () => {
 			let rewrites = 0;

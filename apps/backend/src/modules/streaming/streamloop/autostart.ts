@@ -65,8 +65,7 @@ import { getIsStreaming, validateConfig } from "../streaming.ts";
 import { AUTOSTART_FAILED_NOTICE } from "./autostart-failed-notice.ts";
 import {
 	currentSessionGeneration,
-	followNetworkChanges,
-	publishLaunchIpList,
+	prepareLaunchNetworks,
 	stopFollowingNetworkChanges,
 } from "./session.ts";
 import { type StartStreamResult, startStream } from "./start-stream.ts";
@@ -359,8 +358,7 @@ export async function autoStartStream(
 			// The sender reads the list of links from a file, and after a boot
 			// nothing has written it yet. As the Start button does: write it for
 			// this receiver, then keep it current while the stream runs.
-			await publishLaunchIpList(srtlaAddr, attemptId);
-			followNetworkChanges(srtlaAddr, generation, { checkAdoption: true });
+			await prepareLaunchNetworks(srtlaAddr, attemptId, generation);
 			// A launch that ends without a stream gives back what it took, while
 			// it is still this launch's: a Stop that retired the session already
 			// did, and the holders open by then belong to whatever came next.

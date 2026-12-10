@@ -75,6 +75,7 @@ import { staleLinkNotice, staleSourceResponse } from "../stale-link-notice.ts";
 import { acceptStartAudio } from "../start-audio.ts";
 import {
 	classifyStartFailure,
+	IP_LIST_WRITE_FAILED,
 	StreamStartFailure,
 	typedStartFailure,
 } from "../start-failure-taxonomy.ts";
@@ -397,12 +398,11 @@ export function stopFollowingNetworkChanges(generation: number): void {
 	endRoamingMoveSession(generation);
 }
 
-export const IP_LIST_WRITE_FAILED = "ip_list_write_failed";
-
 /** Require this launch's IP list before installing the follower or spawning. */
-export async function publishLaunchIpList(
+export async function prepareLaunchNetworks(
 	address: string,
 	attemptId: string,
+	generation: number,
 ): Promise<void> {
 	try {
 		const publication = await prepareSrtlaIpAddresses(address);
@@ -426,6 +426,7 @@ export async function publishLaunchIpList(
 			}),
 		);
 	}
+	followNetworkChanges(address, generation, { checkAdoption: true });
 }
 
 export async function start(
@@ -485,8 +486,7 @@ export async function start(
 		sessionResources.removeNetworkInterfacesChangeListener();
 	}
 
-	await publishLaunchIpList(c.srtlaAddr, attemptId);
-	followNetworkChanges(c.srtlaAddr, generation, { checkAdoption: true });
+	await prepareLaunchNetworks(c.srtlaAddr, attemptId, generation);
 
 	let result: StartStreamResult;
 	try {

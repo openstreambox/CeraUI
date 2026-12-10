@@ -350,6 +350,10 @@ export interface SrtlaReloadOptions {
 }
 
 export interface SrtlaPublishOptions extends SrtlaReloadOptions {
+	/** Which receiver's links were selected, including an unfiltered selection. */
+	readonly receiver?: string;
+	/** A launch must get its own result when the writer coalesces submissions. */
+	readonly requireOwnPublication?: boolean;
 	/** Keep local-subnet admission when a queued CLAT row is revalidated. */
 	readonly localReceiver?: string;
 	/** Requests the reload that a writer-started republication owes. */
@@ -422,6 +426,7 @@ export async function publishSrtlaBond(
 	const captured = options.current ?? captureBond(entries);
 	// Checked against the rows this call's write carries after revalidation.
 	let written: readonly BondEntry[] = entries;
+	let ownPublication: BindMapPublication | undefined;
 	const current: InterfaceCheck = () => captured.rows(written);
 	try {
 		const publication = await publishBondMapping(
@@ -446,6 +451,10 @@ export async function publishSrtlaBond(
 					return written;
 				},
 				onSettled: (published, publication, origin) => {
+					ownPublication = publication;
+					const receiver = landedIpList(publication)
+						? options.receiver
+						: lastBond?.receiver;
 					writerDeps.onSettled?.(published, publication, origin);
 					// The netdevs changed after the write: the reread publishes the
 					// ones now holding the names, and this bond is never current.
@@ -454,7 +463,12 @@ export async function publishSrtlaBond(
 						// These rows are on disk: record them, so every guarded effect
 						// refuses until the reread publishes, and that publication reloads.
 						if (landedIpList(publication)) {
-							lastBond = { entries: [...published], publication, current };
+							lastBond = {
+								entries: [...published],
+								publication,
+								current,
+								receiver,
+							};
 							invalidateBindMapReuse();
 							oweBindMapReload();
 							// The files changed since a launch's spawn read them.
@@ -477,6 +491,7 @@ export async function publishSrtlaBond(
 					}
 					if (
 						lastBond !== undefined &&
+						lastBond.receiver === receiver &&
 						rewroteBond(lastBond, published, publication)
 					) {
 						// The same list and bind map are on disk again: the record stays,
@@ -490,6 +505,7 @@ export async function publishSrtlaBond(
 						lastBond = {
 							entries: [...published],
 							publication,
+							receiver,
 							// The sender reads the list on disk: a write that did not land
 							// keeps that list's check, failing or not. An IP rename that landed
 							// before its publication timed out put this list there.
@@ -514,6 +530,8 @@ export async function publishSrtlaBond(
 			},
 			current,
 		);
+		if (options.requireOwnPublication && ownPublication !== publication)
+			return { ok: false, reason: "superseded", changed: false };
 		// A timed-out caller is answered before its abandoned attempt settles (if it
 		// ever does), so the writer's observer never sees it: the list it leaves
 		// behind may still land, and the next written list restarts every row age.
@@ -665,6 +683,7 @@ export function captureBond(
 
 export interface PublishedBond {
 	readonly current?: InterfaceCheck;
+	readonly receiver?: string | undefined;
 	readonly entries: readonly BondEntry[];
 	readonly publication: BindMapPublication;
 }
@@ -726,10 +745,13 @@ const requestBondReread = coalesceInterfaceReread(async () => {
 	}
 }, 100);
 
+export class IpListNotReadyError extends InterfaceReplacedError {}
+
 export function runWithCurrentBond<T>(
 	bond: PublishedBond | undefined,
 	effect: () => T,
 ): T {
+	if (isBindMapIpListUncertain("spawn")) throw new IpListNotReadyError();
 	try {
 		return interfaceEffect(
 			bond && (() => bond === lastBond && bond.current?.() !== false),

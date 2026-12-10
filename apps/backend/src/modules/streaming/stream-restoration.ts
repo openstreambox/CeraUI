@@ -361,14 +361,18 @@ async function defaultLaunch(
 		{ landedIpList, resolveSrtla },
 		{
 			followNetworkChanges,
-			IP_LIST_WRITE_FAILED,
 			prepareSrtlaIpAddresses,
 			stopFollowingNetworkChanges,
 		},
 		{ startStream },
 		{ restoredStartAudio },
 		{ startStreamSession },
-		{ StreamStartFailure, classifyStartFailure, typedStartFailure },
+		{
+			IP_LIST_WRITE_FAILED,
+			StreamStartFailure,
+			classifyStartFailure,
+			typedStartFailure,
+		},
 	] = await Promise.all([
 		import("./streaming.ts"),
 		import("./srtla.ts"),
@@ -456,6 +460,7 @@ async function defaultLaunch(
 					config,
 					startAudio,
 					resolved.receiver,
+					resolved.srtlaAddr,
 				);
 			const launched = await send(launchConfig)
 				.catch((error: unknown) => {

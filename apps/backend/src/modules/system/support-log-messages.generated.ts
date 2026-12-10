@@ -2582,6 +2582,7 @@ export const SUPPORT_REASON_TEMPLATES: readonly (readonly string[])[] = [
 	["stream_start_unavailable"],
 	["streaming"],
 	["subnet_conflict"],
+	["superseded"],
 	["switched off (no-usbspeed)"],
 	["the mutation lease is not held"],
 	["the stream session is unconfirmed"],
