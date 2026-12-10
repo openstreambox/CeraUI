@@ -3,6 +3,7 @@ import type { StopRequestDeadline } from "./stop-request-deadline.ts";
 import type { StreamSessionOrchestratorDeps } from "./stream-session-orchestrator.ts";
 
 type Timer = ReturnType<typeof globalThis.setTimeout> | number;
+type CleanupDeadline = StopRequestDeadline & { readonly expire: () => void };
 type CleanupFlight = {
 	readonly result: Promise<void>;
 	/** Settles once the submitted cleanup itself has, whatever its outcome. */
@@ -51,7 +52,7 @@ export function createSessionCleanup(
 	const run = (
 		generation: number,
 		options: SessionCleanupOptions = {},
-		caller?: StopRequestDeadline,
+		caller?: CleanupDeadline,
 	): Promise<void> => {
 		if (flight?.mayWithhold === true && options.explicit === true)
 			return runAfter(flight, generation, options, caller);
@@ -67,7 +68,11 @@ export function createSessionCleanup(
 		};
 		flight = current;
 		const timer = clock.schedule(
-			() => current.reject(new Error("stop_timeout")),
+			() => {
+				// Submitted cleanup can outlive the answer. Fence any unsent Stop.
+				caller?.expire();
+				current.reject(new Error("stop_timeout"));
+			},
 			caller?.remainingMs() ?? options.deadlineMs ?? clock.deadlineMs,
 		);
 		let raw: Promise<void>;
@@ -124,12 +129,15 @@ export function createSessionCleanup(
 		const budgetMs =
 			inherited?.remainingMs() ?? options.deadlineMs ?? clock.deadlineMs;
 		let expired = false;
-		const caller: StopRequestDeadline = {
+		const caller: CleanupDeadline = {
 			expired: () => expired || inherited?.expired() === true,
 			remainingMs: () => Math.max(0, budgetMs - (now() - startedAt)),
+			expire: () => {
+				expired = true;
+			},
 		};
 		const timer = clock.schedule(() => {
-			expired = true;
+			caller.expire();
 			answer.reject(new Error("stop_timeout"));
 		}, budgetMs);
 		void prior.settled
