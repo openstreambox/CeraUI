@@ -27,16 +27,9 @@ test("power peer authentication belongs to the current socket and clears on clos
 	expect(isRemotePowerPeerAuthenticated()).toBe(false);
 	second.emit("message", Buffer.from('{"remote":{"auth/encoder":true}}'));
 	expect(isRemotePowerPeerAuthenticated()).toBe(true);
-	const timers = spyOn(globalThis, "setTimeout");
-	try {
-		second.emit("close");
-		expect(isRemotePowerPeerAuthenticated()).toBe(false);
-		expect(getRemoteWebSocket()).toBeUndefined();
-	} finally {
-		for (const result of timers.mock.results)
-			if (result.type === "return") clearTimeout(result.value);
-		timers.mockRestore();
-	}
+	second.emit("close");
+	expect(isRemotePowerPeerAuthenticated()).toBe(false);
+	expect(getRemoteWebSocket()).toBeUndefined();
 });
 
 test("initial authenticated sensors keep hardware and allowlisted power fields only", async () => {
