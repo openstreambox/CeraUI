@@ -285,19 +285,28 @@ const traceSummary = $derived.by(() => {
 
 // The widget's headline is real text, not colour, and it belongs in the panel's
 // EXISTING polite region rather than a second one competing with it.
+const encoderActivity = $derived(deriveEncoderActivity(encoderLoad));
 const encoderHeadline = $derived.by(() => {
-	const activity = deriveEncoderActivity(encoderLoad);
-	if (activity === 'encoding') return m["settings.deviceHealth.cores.headlineEncoding"]();
-	if (activity === 'idle') return m["settings.deviceHealth.cores.headlineIdle"]();
+	if (encoderActivity === 'encoding') return m["settings.deviceHealth.cores.headlineEncoding"]();
+	if (encoderActivity === 'idle') return m["settings.deviceHealth.cores.headlineIdle"]();
 	return m["settings.deviceHealth.cores.headlineUnreported"]();
 });
+
+// The busy headline names the encoder itself ("Encoder busy"), so the section
+// title in front of it would say the noun twice. "Idle" and "Not reported" say
+// nothing about what they describe and keep the title.
+const encoderCoresAnnouncement = $derived(
+	encoderActivity === 'encoding'
+		? encoderHeadline
+		: `${m["settings.deviceHealth.cores.title"]()} ${encoderHeadline}`,
+);
 
 const announcement = $derived(
 	[
 		tempStatus.value === null ? null : formatTemp(tempStatus.value),
 		loadStatus.value === null ? null : formatLoad(loadStatus.value),
 		encoderCondition,
-		`${m["settings.deviceHealth.cores.title"]()} ${encoderHeadline}`,
+		encoderCoresAnnouncement,
 	]
 		.filter((part): part is string => part !== null)
 		.join(' \u00b7 '),
