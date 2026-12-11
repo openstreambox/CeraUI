@@ -53,7 +53,6 @@ import {
 } from "../link-carrying.ts";
 import { resolveLinkLabel } from "../link-label.ts";
 import { buildLinkTelemetry, stopLinkTelemetry } from "../link-telemetry.ts";
-import type { Pipeline } from "../pipelines.ts";
 import { recentRelaySession } from "../recent-relay-session.ts";
 import {
 	createObservationFailureLog,
@@ -426,12 +425,7 @@ export async function start(
 
 	const senderId = getSocketSenderId(conn);
 
-	let c: {
-		pipeline: Pipeline;
-		srtlaAddr: string;
-		srtlaPort: number;
-		streamid: string;
-	};
+	let c: Awaited<ReturnType<typeof updateConfig>>;
 	try {
 		c = await updateConfig(params, startAudio);
 		assertStreamLaunchOwnership();
@@ -483,6 +477,7 @@ export async function start(
 			attemptId,
 			undefined,
 			startAudio,
+			c.receiver,
 		);
 	} catch (err) {
 		if (sessionResources?.generation === generation) {

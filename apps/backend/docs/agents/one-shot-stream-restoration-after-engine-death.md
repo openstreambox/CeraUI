@@ -174,13 +174,19 @@ trying and Stop as after every link was lost. The window retries this launch wit
 the marker's snapshot, judges links for the snapshot's receiver, and Keep trying
 rearms the marker with that same snapshot. The rule for both windows: a rearm arms
 what its own window's next retry starts. The window a connection restart opens
-(every link lost, or waiting for a camera) retries from the saved settings, so its
-rearm (Keep trying or the camera's return after it ran out, and a Start without
-input) records the saved receiver and stream settings, with the audio of the latest
-request sent and the capture and the layout of the latest Start that pinned its
-capture (`captureArmedStreamConfig("saved")`). A Start sets the layout beside its
-capture before it sends anything, so a Start that fails before its request goes out
-leaves no layout of an earlier stream beside its own capture.
+(every link lost, or waiting for a camera) arms the saved receiver and stream
+settings when it opens or reopens, and follows successful saves while it is
+open and the stream is down. It keeps the audio and identity evidence of the
+latest dispatched request, and the capture and layout of the latest Start that
+prepared them (`captureArmedStreamConfig("saved")`). If that Start has yet to
+dispatch, the rearm uses saved audio without identity evidence. The preceding
+request and its capture and layout remain available together if the engine
+still runs that session. The receiver selection travels with the destination
+resolved for the sender, so a save during bond preparation applies to the next
+retry. A launch resolved through a managed relay keeps its relay IDs and omits
+the manual fields the relay supplied. Once a retry is on air, network-input
+recovery compares saves to the dispatched request until the commit updates the
+marker.
 The cause decides whether it opens:
 `remote` (the start failed between the box and the receiver, or in the engine) and
 `no_link` (the link preparation found none) open it; a cause on the box (`local`:
@@ -191,7 +197,7 @@ streaming engine's own `start_cancelled`, also when the launch deadline ran out
 first) is no failure: the run spends the attempt as `cancelled`, publishes nothing,
 opens no window and returns `blocked` (`start_cancelled`). A window attempt that is
 cancelled ends the window quietly, without the end state, and spends the marker the
-window would restore (the one it opened with, or the one Keep trying rearmed); a
+window would restore (the latest one it armed or took over); a
 newer session's marker stays. A later attempt failing for a local
 cause ends an automatic window. The run's own attempt reports its failure as
 before; the window's attempts are quiet (no start-failure or retry notice). While

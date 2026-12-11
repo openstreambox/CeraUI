@@ -82,6 +82,7 @@ import {
 	type StagedConfigFields,
 	stageConfigChange,
 } from "../modules/streaming/config-change-staging.ts";
+import { savedSettingsMatchActiveStream } from "../modules/streaming/network-input-recovery.ts";
 import {
 	initPipelines,
 	type Pipeline,
@@ -93,6 +94,12 @@ import {
 } from "../modules/streaming/sources.ts";
 import * as srtla from "../modules/streaming/srtla.ts";
 import { acceptStartAudio } from "../modules/streaming/start-audio.ts";
+import {
+	getStreamReconnectStatus,
+	keepReconnecting,
+	reconnectAfterRestartFailure,
+	resetStreamReconnectForTest,
+} from "../modules/streaming/stream-reconnect-wiring.ts";
 import {
 	armStreamRestoration,
 	captureArmedStreamConfig,
@@ -198,6 +205,7 @@ let previousConfig: ReturnType<typeof getConfig>;
 let previousIps: string | undefined;
 const env = { ...process.env };
 let engine: ReturnType<typeof evidenceHarness>;
+let senderArgs: string[];
 let probe: { mock: { calls: unknown[][] } };
 let gate: ReturnType<typeof Promise.withResolvers<void>>;
 let reached: ReturnType<typeof Promise.withResolvers<void>>;
@@ -300,14 +308,17 @@ beforeEach(async () => {
 	gate = Promise.withResolvers<void>();
 	reached = Promise.withResolvers<void>();
 	engine = evidenceHarness(false, { schemaVersion: "0.24.0" });
+	senderArgs = [];
 	setStartStreamDepsForTest({
 		getStreamingBackend: () => engine.backend,
-		spawnStreamingLoop: () =>
-			({
+		spawnStreamingLoop: (_command, args) => {
+			senderArgs = args;
+			return {
 				proc: { exited: Promise.resolve(0) },
 				spawnfile: "srtla_send",
 				exitListeners: [],
-			}) as unknown as StreamingProcess,
+			} as unknown as StreamingProcess;
+		},
 		startLinkTelemetry: () => {},
 		stopLinkTelemetry: () => {},
 		stopProcessAndWait: async () => {},
@@ -1582,6 +1593,62 @@ function keepMarker() {
 		armStreamRestoration();
 	});
 }
+
+test("a reconnect retry records its selected receiver when another is saved during bond preparation", async () => {
+	const selected = {
+		srtla_addr: "b.ingest.example",
+		srtla_port: 5100,
+		srt_streamid: "feed-b",
+		selected_ingest_endpoint: "slot-b",
+	};
+	const next = {
+		srtla_addr: "c.ingest.example",
+		srtla_port: 5200,
+		srt_streamid: "feed-c",
+		selected_ingest_endpoint: "slot-c",
+	};
+	Object.assign(getConfig(), selected, { auto_reconnect: false });
+	saveConfig();
+	keepMarker();
+	const committed = Promise.withResolvers<void>();
+	spyOn(streamSessionProductionDeps, "onStreamArmed").mockImplementation(() => {
+		armStreamRestoration();
+		committed.resolve();
+	});
+	const reply = Promise.withResolvers<void>();
+	engine.holdStart(reply.promise);
+	spyOn(srtla, "resolveSrtla").mockResolvedValue("192.0.2.10");
+	spyOn(preparation, "receiverLinkSources").mockReturnValue(["192.0.2.2"]);
+	GATES["bond preparation"]?.();
+
+	resetStreamReconnectForTest();
+	try {
+		await reconnectAfterRestartFailure({ totalLoss: true }, () => true);
+		const expired = getStreamReconnectStatus();
+		expect(expired?.state).toBe("expired");
+		expect(await keepReconnecting(expired?.token ?? "")).toBe("reconnecting");
+		await reached.promise;
+		Object.assign(getConfig(), next);
+		saveConfig();
+		gate.resolve();
+		await engine.started;
+		const savedMatchesRetry = savedSettingsMatchActiveStream();
+		reply.resolve();
+		await committed.promise;
+
+		expect(senderArgs.slice(1, 3)).toEqual(["192.0.2.10", "5100"]);
+		expect(await disk()).toMatchObject(next);
+		expect({
+			savedMatchesRetry,
+			committed: readArmedStreamMarker()?.config,
+		}).toMatchObject({ savedMatchesRetry: false, committed: selected });
+	} finally {
+		gate.resolve();
+		reply.resolve();
+		resetStreamReconnectForTest();
+	}
+});
+
 /** The control link drops; the engine itself may still run. */
 function loseLink() {
 	Object.assign(engine.backend["deps"], {
@@ -2330,6 +2397,68 @@ test("the layout the stream ran with is what an engine restart restores, until i
 		layout,
 		undefined,
 	]);
+});
+
+test("adopting the still-running stream after a Start fails before dispatch keeps its original snapshot", async () => {
+	clearCapabilitiesCache();
+	await initPipelines({
+		fetchEngineCapabilities: async () => ({
+			caps: { ...CAPS, features: [COMPOSITION_FEATURE] },
+			schemaVersion: SCHEMA_VERSION,
+		}),
+		fetchEngineDevices: async () => ({ devices: [] }),
+	});
+	const composition = {
+		secondary_input_id: "camera-b",
+		layout: "pip-top-right",
+	} as const;
+	await streaming({ asrc: "Primary", resolution: "1080p", composition });
+	const original = readArmedStreamMarker();
+	expect(original?.config).toMatchObject({
+		asrc: "Primary",
+		resolution: "1080p",
+		composition,
+	});
+
+	// The engine is still streaming, but the next Start cannot establish its
+	// own connection. It has already prepared a different capture and layout.
+	getConfig().asrc = "No audio";
+	getConfig().resolution = "720p";
+	delete getConfig().composition;
+	spyOn(engine.backend["deps"], "connect").mockRejectedValueOnce(
+		new CerastreamConnectionError("engine connection refused"),
+	);
+	await expect(
+		startStream(
+			TEST_PIPELINE,
+			"127.0.0.1",
+			5000,
+			"next",
+			{},
+			"before-dispatch",
+			undefined,
+			acceptStartAudio(),
+		),
+	).rejects.toMatchObject({ failure: { class: "engine_unavailable" } });
+	expect(engine.startRequests).toHaveLength(1);
+	expect(captureArmedStreamConfig("saved")).toMatchObject({
+		asrc: "No audio",
+		resolution: "720p",
+	});
+
+	await adopt();
+	spyOn(streamSessionProductionDeps, "queryRuntime").mockImplementation(() =>
+		engine.backend.reconcileRuntimeState(),
+	);
+	spyOn(streamSessionProductionDeps, "canReconcileStreaming").mockReturnValue(
+		true,
+	);
+	expect(await reconcileStreamSession()).toBe("streaming");
+	expect(readArmedStreamMarker()).toEqual(original);
+	// If a running snapshot is armed again, the prepared Start cannot leak
+	// capture or layout into the dispatched session's snapshot.
+	armStreamRestoration();
+	expect(readArmedStreamMarker()?.config).toEqual(original?.config);
 });
 
 test("a video source switched live is what an engine restart restores", async () => {

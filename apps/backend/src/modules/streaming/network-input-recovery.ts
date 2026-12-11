@@ -54,15 +54,22 @@
   retries or waits for the camera.
 */
 
+import { getConfig } from "../config.ts";
 import type {
 	IngestPublisher,
 	IngestPublisherWatch,
 } from "../network/ingest-publisher.ts";
-import type { ArmedStreamConfig } from "./armed-stream-marker.ts";
+import {
+	type ArmedStreamConfig,
+	pinnedLaunchedAudio,
+	pinnedLaunchedCapture,
+	readArmedStreamMarker,
+} from "./armed-stream-marker.ts";
 import type {
 	InputReturnResult,
 	NetworkInputKind,
 } from "./stream-reconnect.ts";
+import { getStreamReconnectStatus } from "./stream-reconnect-wiring.ts";
 
 /** How long the frames must have stood still before the stream is stopped. */
 export const GONE_CONFIRM_MS = 1_000;
@@ -120,6 +127,20 @@ export function savedLaunchesRunning(
 		(key) =>
 			JSON.stringify(running[key] ?? null) ===
 			JSON.stringify(saved[key] ?? null),
+	);
+}
+
+/** Called for a stream the engine reports running. */
+export function savedSettingsMatchActiveStream(): boolean {
+	// Before a reconnecting Start commits, the marker still describes the
+	// window's next retry. A save after dispatch can change that intent.
+	const request =
+		getStreamReconnectStatus()?.state === "reconnecting"
+			? pinnedLaunchedAudio()
+			: undefined;
+	return savedLaunchesRunning(
+		request ?? readArmedStreamMarker()?.config,
+		getConfig(),
 	);
 }
 
@@ -456,14 +477,12 @@ export async function startNetworkInputRecovery(): Promise<void> {
 	const [
 		{ logger },
 		{ shouldUseMocks },
-		{ getConfig },
 		{ createIngestPublisherWatch, readGatewayJournal },
 		{ getNetworkIngestInfo },
 		{ getIsStreaming },
 		{ currentSessionGeneration },
 		{ framesAdvancingNow },
 		{ getActiveEncodeLiveness },
-		{ pinnedLaunchedCapture, readArmedStreamMarker },
 		{
 			getStreamReconnectInput,
 			noteInputReturnedForReconnect,
@@ -474,14 +493,12 @@ export async function startNetworkInputRecovery(): Promise<void> {
 	] = await Promise.all([
 		import("../../helpers/logger.ts"),
 		import("../../mocks/mock-service.ts"),
-		import("../config.ts"),
 		import("../network/ingest-publisher.ts"),
 		import("../network/network-ingest.ts"),
 		import("./streaming.ts"),
 		import("./streamloop/session.ts"),
 		import("./health.ts"),
 		import("./active-passthrough.ts"),
-		import("./armed-stream-marker.ts"),
 		import("./stream-reconnect-wiring.ts"),
 		import("./stream-reconnect.ts"),
 		import("./connection-restart.ts"),
@@ -518,8 +535,7 @@ export async function startNetworkInputRecovery(): Promise<void> {
 		generation: currentSessionGeneration,
 		framesAdvancing: framesAdvancingNow,
 		automatic: () => reconnectSettings(getConfig()).enabled,
-		savedIsRunning: () =>
-			savedLaunchesRunning(readArmedStreamMarker()?.config, getConfig()),
+		savedIsRunning: savedSettingsMatchActiveStream,
 		windowInput: getStreamReconnectInput,
 		watch: createIngestPublisherWatch({
 			read: (cursor) => readGatewayJournal(cursor),
