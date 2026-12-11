@@ -1070,6 +1070,25 @@ export function createStreamSessionOrchestrator(
 	};
 
 	/**
+	 * An attempt that ends idle with no process left to Stop (the sender may have
+	 * exited before) still owns its network listeners and sender reload check.
+	 * Retire them as a Stop would, or the next Start finds them and reports a
+	 * session invariant. Not awaited: with no owned child left, the retirement's
+	 * process wait has nothing to wait for, so its unguarded tail (link
+	 * telemetry, bind-map report) runs within microtasks, long before a new
+	 * Start can launch. Mock mode reports no owned child even when mock children
+	 * run, so there the tail may land later.
+	 */
+	const retireEndedAttempt = (generation: number | undefined): void => {
+		if (generation === undefined) return;
+		void deps
+			.retireRuntime?.(generation)
+			.catch((error: unknown) =>
+				logger.warn("idle engine session cleanup failed", { error }),
+			);
+	};
+
+	/**
 	 * The engine ended the session itself while our own session children still
 	 * run. Retire them through the single cleanup owner (their handles, never a
 	 * name), then settle idle. A failed retirement stays unknown and protected so
@@ -1133,11 +1152,16 @@ export function createStreamSessionOrchestrator(
 				if (deps.ownedSessionRemains?.() === true) {
 					if (ownership.commit(owner, "reconciling", "unknown"))
 						void retireOwnedSession(owner);
-				} else if (
-					transition("reconciling") &&
-					ownership.commit(owner, "idle", "idle")
-				)
-					active = undefined;
+				} else {
+					const ended = active?.generation;
+					if (
+						transition("reconciling") &&
+						ownership.commit(owner, "idle", "idle")
+					) {
+						active = undefined;
+						retireEndedAttempt(ended);
+					}
+				}
 			}
 			clearEngineTransition();
 			return;
@@ -1566,12 +1590,15 @@ export function createStreamSessionOrchestrator(
 		}
 		if (runtimeState === "idle" && deps.ownedSessionRemains?.() === true)
 			return await retireOwnedSession(owner);
+		const ended = active?.generation;
 		if (
 			runtimeState !== "unknown" &&
 			ownership.commit(owner, runtimeState, runtimeState) &&
 			runtimeState === "idle"
-		)
+		) {
 			active = undefined;
+			retireEndedAttempt(ended);
+		}
 		if (runtimeState === "unknown") {
 			ownership.settleUnprotectedObservation(owner);
 			observeRelease();
@@ -1719,8 +1746,11 @@ export function createStreamSessionOrchestrator(
 			ownership.commit(ownership.capture(), "reconciling", "unknown");
 			return ownership.state;
 		}
-		if (ownership.commit(ownership.capture(), "idle", "idle"))
+		const ended = active?.generation;
+		if (ownership.commit(ownership.capture(), "idle", "idle")) {
 			active = undefined;
+			retireEndedAttempt(ended);
+		}
 		return ownership.state;
 	};
 

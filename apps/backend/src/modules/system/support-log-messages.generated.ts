@@ -951,6 +951,7 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 		"identity: paired but device_id missing; control channel stays closed until identity resolves",
 	],
 	["identity: resolution failed, falling back to unpaired: ", ""],
+	["idle engine session cleanup failed"],
 	["idle state stream-end persistence failed"],
 	["ingest-slots: dropped malformed ingest.slots payload"],
 	["ingest-slots: listener threw: ", ""],

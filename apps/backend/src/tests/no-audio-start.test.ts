@@ -106,6 +106,10 @@ import { streamSessionProductionDeps } from "../modules/streaming/stream-session
 import { updateStatus } from "../modules/streaming/streaming.ts";
 import { autoStartStream } from "../modules/streaming/streamloop/autostart.ts";
 import type { StreamingProcess } from "../modules/streaming/streamloop/process-runner.ts";
+import {
+	currentSessionGeneration,
+	retireGenerationResources,
+} from "../modules/streaming/streamloop/session.ts";
 import * as preparation from "../modules/streaming/streamloop/srtla-ip-preparation.ts";
 import {
 	setStartStreamDepsForTest,
@@ -196,6 +200,20 @@ let engine: ReturnType<typeof evidenceHarness>;
 let probe: { mock: { calls: unknown[][] } };
 let gate: ReturnType<typeof Promise.withResolvers<void>>;
 let reached: ReturnType<typeof Promise.withResolvers<void>>;
+
+/**
+ * An explicit Stop that reaches `stopRuntime`: once the engine confirms it,
+ * production's `stopGeneration` retires the generation's session resources
+ * (the network-change listeners and the sender reload check; it closes the
+ * reload check before sending Stop, which this fake engine does not need).
+ * Without the retirement such a Stop would leave them registered for the next
+ * Start. Stops that begin with the engine already idle are retired by the
+ * session itself.
+ */
+const stopRuntime = async (generation: number) => {
+	await engine.backend.confirmStop();
+	await retireGenerationResources(generation);
+};
 
 const hold = async () => {
 	reached.resolve();
@@ -300,7 +318,7 @@ beforeEach(async () => {
 		async () => "idle",
 	);
 	spyOn(streamSessionProductionDeps, "stopRuntime").mockImplementation(
-		async () => engine.backend.confirmStop(),
+		stopRuntime,
 	);
 	spyOn(streamSessionProductionDeps, "onStreamArmed").mockImplementation(
 		() => {},
@@ -1514,9 +1532,9 @@ test.each(["its stop", "update admission"])(
 		GATES[point]?.();
 		if (point === "its stop")
 			spyOn(streamSessionProductionDeps, "stopRuntime").mockImplementation(
-				async () => {
+				async (generation) => {
 					await hold();
-					return engine.backend.confirmStop();
+					return stopRuntime(generation);
 				},
 			);
 		try {
@@ -1778,6 +1796,8 @@ test("a live mute answered after Stop and Start does not save into the new sessi
 		expect(
 			await call(streamingStopProcedure, undefined, context()),
 		).toMatchObject({ success: true, result: "stopped" });
+		// The confirmed Stop retired the session's resources before the next Start.
+		expect(currentSessionGeneration()).toBeUndefined();
 		expect(await start()).toMatchObject({ success: true });
 		expect(launchedAudio().at(-1)).toEqual(PRESSED.Primary.mix);
 	} finally {
@@ -1806,10 +1826,10 @@ test.each(["during Stop", "after Stop"] as const)(
 		});
 		await running("Primary", "mix");
 		spyOn(streamSessionProductionDeps, "stopRuntime").mockImplementation(
-			async () => {
+			async (generation) => {
 				stopping.resolve();
 				await finishStop.promise;
-				await engine.backend.confirmStop();
+				await stopRuntime(generation);
 			},
 		);
 		const before = structuredClone(getConfig().audio_inputs);
@@ -2838,9 +2858,9 @@ const ENTRIES: Record<
 	"a restart for a new stream profile": async (saveBackend) => {
 		expect(await start()).toMatchObject({ success: true });
 		spyOn(streamSessionProductionDeps, "stopRuntime").mockImplementation(
-			async () => {
+			async (generation) => {
 				await hold();
-				return engine.backend.confirmStop();
+				return stopRuntime(generation);
 			},
 		);
 		const configured = setProfile();
