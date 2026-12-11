@@ -342,7 +342,8 @@ matching confirmed overlay, not equality of the unchanged OS version. Rollback
 uses the producer's terminal record and the original booted slot. Terminal
 acknowledgement retains every field and changes only `acknowledged`; it never
 deletes overlay or quarantine evidence. Other updates resume after settlement.
-Staged kernels use the OS lane's seven-day idle activation escalation.
+Staged kernels can select the next boot slot after seven days at idle. A
+service reservation protects selection and reopens Start once the unit settles.
 
 Both installed-image roles consult their overlay before retained RAUC bundle
 identity. Invalid or inconsistent pending records yield unknown (`null`);
@@ -1170,13 +1171,20 @@ Active only with `apt-all-packages` and `rauc-verity-streaming`.
 - Activation is armed through `ceralive-rauc-arm@arm.service` (next idle
   shutdown). An image that still waits seven days after staging
   (`OS_STAGED_WAIT_MS`) is taken back instead of forced: under the stage
-  control, `ceralive-rauc-arm@disarm.service` returns the activation to staged,
-  the receipt is retired and the channel serial is rewound, so the next check
-  offers the image again. The owner can do the same earlier from the Updates
-  page (`system.takeBackSystemUpdate`). A record in `os-taken-back.json`, written
-  before anything is undone, lets an interrupted take-back finish on a later
-  pass. Both refuse once RAUC has selected the image or the device runs it, and
-  the disarm refuses while the `@arm` unit is still queued or running.
+  control, `ceralive-rauc-arm@take-back.service` disarms the install and records
+  its identity under the same lock used by operator arm and shutdown. CeraUI
+  confirms the cancellation still covers the current RAUC install before retiring
+  the receipt and rewinding the channel serial. The mirror gates can then allow
+  that slot through their normal health and fallback checks. A later manual
+  install gets its own RAUC install identity and can be armed normally. The owner
+  can take back a confirmed waiting install from Updates
+  (`system.takeBackSystemUpdate`). The button and deadline are hidden while RAUC
+  status is busy or unknown. The intent in `os-taken-back.json` lets an interrupted
+  take-back finish on a later pass. For a receipt without install identity, the
+  backend can bind a pending RAUC install that matches the version and predates
+  the receipt, then the image helper checks that exact install under its lock.
+  The backend offers take-back only when the image declares the helper interface.
+  Once RAUC selects the image or the device runs it, take-back refuses.
 - After a reboot (the receipt's boot id no longer matches), a booted CalVer equal
   to the staged version goes straight to verification. Otherwise RAUC is asked
   whether the activation ran at all (`parseStagedActivation()`, the same test

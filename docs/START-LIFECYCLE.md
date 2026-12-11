@@ -985,10 +985,10 @@ check takes no step of its own at all. A profile CeraUI set up is recovered by t
 ordinary dead-session rules, a manual profile is left alone until the stream has
 ended, and the check's hold then starts again.
 
-Timed activation uses the same resolver on `ceralive-rauc-arm@now.service`, with
-terminal `ExecMainCode`, `ExecMainStatus` and `Result` evidence in addition. Positive
-arm failure releases; positive arm success retains shutdown exclusion and permits
-the same explicit reboot retry. Unknown terminal outcome keeps observation.
+Timed kernel selection uses a service reservation on
+`ceralive-rauc-arm@now.service`. The unit selects the next boot slot and returns.
+A successful invocation releases the reservation. After an uncertain invocation,
+the resolver waits for the unit and its job to settle before reopening admission.
 
 ### Reservation state table and owner seam
 
@@ -997,7 +997,7 @@ the same explicit reboot retry. Unknown terminal outcome keeps observation.
 | Set | Final synchronous allowed decision acquires before invoking the effect |
 | Held | Other owners/Go Live/update work refuse; same active service owner may nest |
 | Uncertain | Client timeout/untyped failure retains its depth and starts the resolver |
-| Resolved | No job + settled service state releases that depth; arm success retains shutdown; arm failure releases |
+| Resolved | No job + settled service state releases that service depth |
 | Released | Last service depth settles; repeated releases are inert and the old owner is retired |
 | Superseded | Same power action passes every safety fence; successful retry replaces the hold, positive retry failure restores it |
 | Restart | Process-local state resets; installed shutdown ordering is NOT proven by host tests |

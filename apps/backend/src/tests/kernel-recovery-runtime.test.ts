@@ -6,6 +6,7 @@ import type { UpdateCapabilities } from "@ceraui/rpc/schemas";
 import { SpawnTimeoutError } from "../helpers/bounded-spawn.ts";
 import { logger } from "../helpers/logger.ts";
 import { defaultDeviceDetectionDeps } from "../modules/system/device-detection.ts";
+import { isDisruptiveActionPending } from "../modules/system/disruptive-action-reservation.ts";
 import {
 	defaultKernelEffects,
 	KERNEL_RECOVERY_RETRY_MS,
@@ -23,6 +24,7 @@ import {
 } from "../modules/system/update-orchestrator/kernel-state.ts";
 import { saveOrchestratorState } from "../modules/system/update-orchestrator/persistence.ts";
 import {
+	admitAndPrepareStreamStart,
 	checkUpdatesNow,
 	getOrchestratorState,
 	installUpdatesNow,
@@ -267,6 +269,52 @@ test("a committed staged record with a stale nonzero stage exit arms from the sc
 	});
 	expect(device.arms).toEqual([false]);
 	expect(device.recoveries).toEqual([]);
+});
+
+test("day-seven kernel selection protects submission and reopens Start after the unit completes", async () => {
+	await using device = await producer(recoverable);
+	await device.write("kernel-state.json", { ...kernelState, state: "armed" });
+	await device.write("slot-overlay-B.json", kernelOverlay);
+	device.advance(7 * 24 * 60 * 60_000);
+	let heldDuringSelection = false;
+	const entered = Promise.withResolvers<void>();
+	const finish = Promise.withResolvers<void>();
+	const arm = device.kernel.arm;
+	device.kernel.arm = async (now) => {
+		heldDuringSelection = isDisruptiveActionPending();
+		entered.resolve();
+		await finish.promise;
+		await arm(now);
+	};
+	adopt(device);
+	const tick = runOrchestratorTick();
+	try {
+		await Promise.race([entered.promise, tick]);
+		expect(await admitAndPrepareStreamStart()).toMatchObject({
+			allowed: false,
+			reason: "update_in_progress",
+		});
+	} finally {
+		finish.resolve();
+		await tick;
+	}
+	expect(device.arms).toEqual([true]);
+	expect(heldDuringSelection).toBe(true);
+	expect(isDisruptiveActionPending()).toBe(false);
+	expect(await admitAndPrepareStreamStart()).toMatchObject({ allowed: true });
+});
+
+test("day-seven selection still arms a staged kernel before trying immediate selection", async () => {
+	await using device = await producer(recoverable);
+	await device.write("kernel-state.json", kernelState);
+	await device.write("slot-overlay-B.json", kernelOverlay);
+	device.advance(7 * 24 * 60 * 60_000);
+	adopt(device);
+	await runOrchestratorTick();
+	expect(device.arms).toEqual([false]);
+	await device.write("kernel-state.json", { ...kernelState, state: "armed" });
+	await runOrchestratorTick();
+	expect(device.arms).toEqual([false, true]);
 });
 
 test.each([

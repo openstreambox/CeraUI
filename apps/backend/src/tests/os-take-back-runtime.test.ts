@@ -51,17 +51,26 @@ const staged: OsStageReceipt = {
 	channel: candidate.channel,
 	stagedAt: 1_000,
 	bootId: BOOT,
+	installedImage: {
+		slot: "rootfs.1",
+		bundleHash: "a".repeat(64),
+		checksum: "b".repeat(64),
+		installedAt: "2026-09-30T08:38:53Z",
+		installedCount: 4,
+	},
 };
 const timedNotice = `update:os-taken-back:${staged.version}:${staged.stagedAt}`;
 
 let dir = "";
 let disarms = 0;
 let arms: boolean[] = [];
+let cancelled = false;
 
 beforeEach(() => {
 	dir = mkdtempSync(join(tmpdir(), "ceraui-os-take-back-"));
 	disarms = 0;
 	arms = [];
+	cancelled = false;
 	resetOrchestratorRuntimeForTest();
 	writeFileSync(join(dir, "os-staged.json"), JSON.stringify(staged));
 	writeFileSync(
@@ -83,13 +92,16 @@ function waiting(
 ) {
 	const harness = setup({
 		now: () => staged.stagedAt + 60_000,
-		readStagedActivation: async () => "pending",
+		readStagedActivation: async () => (cancelled ? "taken-back" : "pending"),
+		supportsOsTakeBack: async () => true,
+		inspectOsOperation: async () => "idle",
 		readBootId: async () => BOOT,
 		armOs: async (now) => {
 			arms.push(now);
 		},
 		disarmOs: async () => {
 			disarms += 1;
+			cancelled = true;
 		},
 		readOsReceipt: () => readStagedReceipt(dir),
 		readOsReceiptEvidence: () => readStagedReceiptEvidence(dir),
@@ -114,6 +126,45 @@ const receiptPresent = () => existsSync(join(dir, "os-staged.json"));
 const serial = () => readManifestSerial(candidate.channel, dir);
 
 describe("owner take-back of a waiting system image", () => {
+	test("an older image keeps its normal arm path and writes no take-back intent", async () => {
+		waiting("os-staged", {
+			now: () => staged.stagedAt + OS_STAGED_WAIT_MS,
+			supportsOsTakeBack: async () => false,
+		});
+		expect(await takeBackStagedOsNow()).toEqual({
+			takenBack: false,
+			reason: "not_available",
+		});
+		await runOrchestratorTick();
+		expect(arms).toEqual([false]);
+		expect(disarms).toBe(0);
+		expect(await readOsTakeBack(dir)).toBeUndefined();
+	});
+
+	test("a busy RAUC installer leaves no write-ahead take-back intent", async () => {
+		waiting("os-activation-armed", {
+			inspectOsOperation: async () => "running",
+		});
+		expect(await takeBackStagedOsNow()).toMatchObject({
+			takenBack: false,
+			reason: "busy",
+		});
+		expect(await readOsTakeBack(dir)).toBeUndefined();
+		expect(disarms).toBe(0);
+	});
+
+	test("a receipt without install identity writes the observed install into the intent", async () => {
+		const { installedImage: _installedImage, ...olderReceipt } = staged;
+		writeFileSync(join(dir, "os-staged.json"), JSON.stringify(olderReceipt));
+		waiting("os-activation-armed", {
+			readWaitingOsInstall: async () => "rootfs.1 2026-09-30T08:38:53Z 4",
+		});
+		expect(await takeBackStagedOsNow()).toMatchObject({ takenBack: true });
+		expect(await readOsTakeBack(dir)).toMatchObject({
+			installKey: "rootfs.1 2026-09-30T08:38:53Z 4",
+			confirmed: true,
+		});
+	});
 	for (const phase of ["os-staged", "os-activation-armed"] as const) {
 		test(`from ${phase} it disarms, retires the receipt and rewinds the serial`, async () => {
 			waiting(phase);
@@ -193,6 +244,7 @@ describe("owner take-back of a waiting system image", () => {
 			disarmOs: async () => {
 				disarms += 1;
 				if (failDisarm) throw new Error("disarm unit failed");
+				cancelled = true;
 			},
 		});
 		expect(await takeBackStagedOsNow()).toEqual({
@@ -212,6 +264,64 @@ describe("owner take-back of a waiting system image", () => {
 });
 
 describe("take-back against a moving activation", () => {
+	test("recovers a committed cancellation when a replacement arrives before receipt retirement", async () => {
+		recordOsTakeBack(
+			{
+				schema: 1,
+				channel: staged.channel,
+				version: staged.version,
+				stagedAt: staged.stagedAt,
+				serial: candidate.serial,
+				origin: "owner",
+			},
+			dir,
+		);
+		waiting("os-activation-armed", {
+			readActivationCancellation: async () =>
+				"rootfs.1 2026-09-30T08:38:53Z 4\n",
+			disarmOs: async () => {
+				throw new Error("a replacement is pending");
+			},
+		});
+		await runOrchestratorTick();
+		expect(getOrchestratorState().phase).toBe("idle");
+		expect(receiptPresent()).toBe(false);
+		expect(await serial()).toBe(candidate.serial - 1);
+	});
+	test("recovers after retirement even if a different install is pending", async () => {
+		let cutAfterRetirement = true;
+		let replaced = false;
+		waiting("os-activation-armed", {
+			readStagedActivation: async () =>
+				cancelled && !replaced ? "taken-back" : "pending",
+			retireOsReceipt: (receipt) => {
+				const retired = retireStagedReceipt(receipt, dir);
+				if (cutAfterRetirement) throw new Error("interrupted after retirement");
+				return retired;
+			},
+		});
+		expect(await takeBackStagedOsNow()).toMatchObject({ takenBack: false });
+		expect(receiptPresent()).toBe(false);
+		cutAfterRetirement = false;
+		replaced = true;
+		await runOrchestratorTick();
+		expect(getOrchestratorState().phase).toBe("idle");
+		expect(disarms).toBe(1);
+		expect(await serial()).toBe(candidate.serial - 1);
+	});
+	test("a settled unit without a matching cancellation preserves the receipt", async () => {
+		waiting("os-activation-armed", {
+			readStagedActivation: async () => "pending",
+		});
+		expect(await takeBackStagedOsNow()).toEqual({
+			takenBack: false,
+			reason: "busy",
+		});
+		expect(disarms).toBe(1);
+		expect(receiptPresent()).toBe(true);
+		expect(await serial()).toBe(candidate.serial);
+	});
+
 	test("after the tick has armed the image, take-back disarms it", async () => {
 		waiting("os-staged");
 		await runOrchestratorTick();
@@ -289,6 +399,7 @@ describe("take-back against a moving activation", () => {
 			disarmOs: async () => {
 				disarms += 1;
 				activation = "consumed";
+				throw new Error("selection won the helper lock");
 			},
 		});
 		expect(await takeBackStagedOsNow()).toEqual({
@@ -359,6 +470,7 @@ describe("seven-day wait bound", () => {
 				disarms += 1;
 				entered.resolve();
 				await finish.promise;
+				cancelled = true;
 			},
 		});
 		const tick = runOrchestratorTick();

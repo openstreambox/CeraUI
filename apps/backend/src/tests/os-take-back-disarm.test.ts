@@ -47,7 +47,7 @@ describe("disarming a waiting activation", () => {
 			async () => false,
 		);
 		expect(starts(calls)).toEqual([
-			["systemctl", "start", "ceralive-rauc-arm@disarm.service"],
+			["systemctl", "start", "ceralive-rauc-arm@take-back.service"],
 		]);
 	});
 

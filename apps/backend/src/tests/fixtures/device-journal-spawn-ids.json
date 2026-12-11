@@ -33,6 +33,7 @@
 	"osManifest.compare",
 	"osManifest.disarm",
 	"osManifest.fetch",
+	"osManifest.raucOperation",
 	"osManifest.raucProgress",
 	"osStage.bundleHead",
 	"osStage.guardInspect",

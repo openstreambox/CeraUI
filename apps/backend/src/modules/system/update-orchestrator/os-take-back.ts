@@ -25,6 +25,16 @@ type SpawnWithTimeout = typeof spawnWithTimeout;
 
 export const OS_TAKE_BACK_FILE = "os-taken-back.json";
 
+/** Image-owned so a separately upgraded backend can recognize older helpers. */
+export async function supportsOsTakeBack(): Promise<boolean> {
+	return (
+		(await readStoredStateFile(
+			"/usr/libexec/ceralive/rauc-take-back-version",
+			STORED_STATE_LIMITS.scalar,
+		).catch(() => null)) === "1\n"
+	);
+}
+
 export { OS_STAGED_WAIT_MS };
 
 const takeBackSchema = z
@@ -35,6 +45,11 @@ const takeBackSchema = z
 		stagedAt: z.number().int().nonnegative(),
 		serial: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
 		origin: z.enum(["owner", "timed"]),
+		installKey: z
+			.string()
+			.regex(/^rootfs\.[0-9]+ [0-9TZ:.-]+ [1-9][0-9]*$/)
+			.optional(),
+		confirmed: z.literal(true).optional(),
 	})
 	.strict();
 export type OsTakeBackRecord = z.infer<typeof takeBackSchema>;
@@ -131,7 +146,7 @@ async function assertArmUnitSettled(run: SpawnWithTimeout): Promise<void> {
 		throw new OsAgentError("activation_arm_unsettled");
 }
 
-/** Drops the shutdown-time activation marker; the running slot stays as it is. */
+/** Commits cancellation under the image helper's activation lock. */
 export async function disarmOsActivation(
 	control: OsStageControlLease,
 	run: SpawnWithTimeout = spawnWithTimeout,
@@ -143,7 +158,7 @@ export async function disarmOsActivation(
 	// The probe awaited; the disarm starts only while CONTROL is still ours.
 	if (!control.held()) throw new OsStageError("rauc_recovery_unproven");
 	const result = await run(
-		["systemctl", "start", "ceralive-rauc-arm@disarm.service"],
+		["systemctl", "start", "ceralive-rauc-arm@take-back.service"],
 		{ timeoutMs: 30_000 },
 	);
 	if (result.exitCode !== 0)

@@ -123,7 +123,10 @@ import {
 	hydrateOsRollbackNotices,
 	notifyUpdate,
 } from "./notifications.ts";
-import { readActivationArmed } from "./os-activation-marker.ts";
+import {
+	readActivationArmed,
+	readActivationCancellation,
+} from "./os-activation-marker.ts";
 import {
 	armOsActivation,
 	checkOsChannel,
@@ -239,6 +242,7 @@ import {
 	readOsTakeBack,
 	recordOsTakeBack,
 	rewindManifestSerial,
+	supportsOsTakeBack,
 	takeBackMatchesReceipt,
 	takenBackCandidate,
 } from "./os-take-back.ts";
@@ -286,6 +290,7 @@ import {
 	readBothSlotStatus,
 	readRootSlots,
 	readStagedActivation,
+	readWaitingOsInstall,
 	type StagedActivation,
 } from "./slot-status.ts";
 import {
@@ -418,6 +423,7 @@ export interface OrchestratorRuntimeDeps {
 		lease?: OsStageControlLease,
 	) => Promise<boolean>;
 	readonly readActivationArmed: () => Promise<boolean>;
+	readonly readActivationCancellation?: typeof readActivationCancellation;
 	/**
 	 * Whether a RAUC writer is left and, if none, RAUC's view of the slots;
 	 * the re-proof of a settled `unsafe` record and its power evidence read it.
@@ -449,6 +455,8 @@ export interface OrchestratorRuntimeDeps {
 		bootId: string,
 	) => Promise<void>;
 	readonly readStagedActivation: () => Promise<StagedActivation>;
+	readonly readWaitingOsInstall?: typeof readWaitingOsInstall;
+	readonly supportsOsTakeBack?: typeof supportsOsTakeBack;
 	readonly readBootId: typeof readBootId;
 	readonly readBootedVersion: typeof readBootedOsReleaseVersion;
 	readonly inspectOsOperation: typeof inspectOsOperation;
@@ -777,8 +785,7 @@ const kernelRuntime = createKernelRuntime({
 		if (now)
 			await withServiceReservation(action, {
 				unit: "ceralive-rauc-arm@now.service",
-				decision: () => getDisruptiveActionDecision({ powerAction: "reboot" }),
-				shutdownAction: "reboot",
+				decision: getDisruptiveActionDecision,
 			});
 		else await action();
 		return true;
@@ -2824,7 +2831,7 @@ async function reconcileOsActivation(): Promise<void> {
 		// A stale one (the image was selected meanwhile) is dropped and the
 		// normal path below verifies the reboot.
 		const outcome = await takeBackWaitingOs(control, takeBack.origin);
-		if (outcome.takenBack || outcome.reason !== "activation_selected") return;
+		if (outcome.takenBack || outcome.reason === "busy") return;
 	}
 	if (state.phase === "os-staged") {
 		const staged = await deps.readOsReceipt();
@@ -2897,6 +2904,7 @@ async function timedTakeBackDue(
 		osTimedTakeBackSettled = osTakeBackKey(receipt);
 		return false;
 	}
+	if (!outcome.takenBack && outcome.reason === "not_available") return false;
 	return true;
 }
 
@@ -2954,6 +2962,8 @@ async function takeBackWaitingOs(
 	origin: OsTakeBackOrigin,
 ): Promise<OsTakeBackOutcome> {
 	if (!control.held() || osTakeBackBlocked()) return OS_TAKE_BACK_BUSY;
+	if (!(await (deps.supportsOsTakeBack ?? supportsOsTakeBack)()))
+		return { takenBack: false, reason: "not_available" };
 	let judged: JudgedOsReceipt | undefined;
 	let record: OsTakeBackRecord | undefined;
 	try {
@@ -2968,9 +2978,19 @@ async function takeBackWaitingOs(
 		// once RAUC has selected the image, nothing here may be undone.
 		if (receipt) {
 			const waiting = await stagedImageWaiting(receipt);
+			if (!control.held()) return OS_TAKE_BACK_BUSY;
 			if (waiting === "selected") return dropTakeBack(record);
-			if (waiting !== "waiting") return OS_TAKE_BACK_BUSY;
+			if (waiting !== "waiting" && waiting !== "taken-back")
+				return OS_TAKE_BACK_BUSY;
+			if ((await deps.inspectOsOperation()) !== "idle")
+				return OS_TAKE_BACK_BUSY;
+		} else if (
+			!record?.confirmed &&
+			(await deps.readStagedActivation()) !== "taken-back"
+		) {
+			return OS_TAKE_BACK_BUSY;
 		}
+		const existing = record;
 		if (!record) {
 			if (!receipt) return OS_TAKE_BACK_BUSY;
 			const serial = await (deps.readOsSerial ?? readManifestSerial)(
@@ -2986,8 +3006,17 @@ async function takeBackWaitingOs(
 				serial,
 				origin,
 			};
-			(deps.recordOsTakeBack ?? recordOsTakeBack)(record);
 		}
+		if (receipt && !receipt.installedImage && !record.installKey) {
+			const installKey = await (
+				deps.readWaitingOsInstall ?? readWaitingOsInstall
+			)(receipt.version, receipt.stagedAt);
+			if (!installKey) return { takenBack: false, reason: "not_available" };
+			record = { ...record, installKey };
+		}
+		if (!control.held() || osTakeBackBlocked()) return OS_TAKE_BACK_BUSY;
+		if (record !== existing)
+			(deps.recordOsTakeBack ?? recordOsTakeBack)(record);
 	} catch (error) {
 		logger.warn("update-orchestrator: take-back deferred", { error });
 		return OS_TAKE_BACK_BUSY;
@@ -2995,13 +3024,44 @@ async function takeBackWaitingOs(
 	const taken = record;
 	try {
 		osActivationInFlight = true;
-		await (deps.disarmOs ?? disarmOsActivation)(control);
 		if (judged) {
+			let disarmFailure: { error: unknown } | undefined;
+			try {
+				await (deps.disarmOs ?? disarmOsActivation)(control);
+			} catch (error) {
+				disarmFailure = { error };
+			}
 			// Selection could have happened before the disarm took the helper's
-			// lock; the receipt is retired only while the image still waits.
+			// lock. Also retain the receipt if the cancellation no longer covers
+			// the RAUC install visible after the unit settled.
 			const waiting = await stagedImageWaiting(judged.receipt);
+			if (!control.held()) return OS_TAKE_BACK_BUSY;
 			if (waiting === "selected") return dropTakeBack(taken);
-			if (waiting !== "waiting" || !control.held()) return OS_TAKE_BACK_BUSY;
+			const identity = judged.receipt.installedImage;
+			const installKey =
+				taken.installKey ??
+				(identity &&
+					`${identity.slot} ${identity.installedAt} ${identity.installedCount}`);
+			// A standalone install may replace RAUC's pending evidence before
+			// retirement. The image's still-matching cancellation proves that
+			// this receipt was cancelled without cancelling the replacement.
+			const recovered =
+				waiting === "waiting" &&
+				installKey !== undefined &&
+				(await (
+					deps.readActivationCancellation ?? readActivationCancellation
+				)()) === `${installKey}\n`;
+			if (!control.held()) return OS_TAKE_BACK_BUSY;
+			if (!recovered) {
+				if (disarmFailure) throw disarmFailure.error;
+				if (waiting !== "taken-back") return OS_TAKE_BACK_BUSY;
+			}
+			// The cancellation covers this receipt even if a later RAUC install
+			// replaces it while the old transaction is finishing its serial rewind.
+			(deps.recordOsTakeBack ?? recordOsTakeBack)({
+				...taken,
+				confirmed: true,
+			});
 			if (!(deps.retireOsReceipt ?? retireStagedReceipt)(judged))
 				return OS_TAKE_BACK_BUSY;
 		}
@@ -3062,11 +3122,14 @@ async function takeBackWaitingOs(
  */
 async function stagedImageWaiting(
 	receipt: OsStageReceipt,
-): Promise<"waiting" | "selected" | "unknown"> {
+): Promise<"waiting" | "taken-back" | "selected" | "unknown"> {
 	if ((await deps.readBootedVersion()) === receipt.version) return "selected";
 	const activation = await deps.readStagedActivation();
 	if (activation === "pending") return "waiting";
-	return activation === "consumed" ? "selected" : "unknown";
+	if (activation === "taken-back") return activation;
+	return activation === "consumed" || activation === "other-primary"
+		? "selected"
+		: "unknown";
 }
 
 async function stagedImageSelected(receipt: OsStageReceipt): Promise<boolean> {
@@ -3122,6 +3185,7 @@ async function rebootFollowedActivation(
 	}
 	switch (activation) {
 		case "consumed":
+		case "other-primary":
 			return true;
 		case "pending":
 			logger.warn(
@@ -3139,6 +3203,8 @@ async function rebootFollowedActivation(
 			return false;
 		case "unknown":
 			logger.warn("update-orchestrator: activation state inconclusive");
+			return false;
+		case "taken-back":
 			return false;
 		default: {
 			const unreachable: never = activation;

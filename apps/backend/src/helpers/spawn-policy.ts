@@ -316,10 +316,28 @@ export const SPAWN_POLICY: readonly SpawnSite[] = [
 			"argv-only spawnWithTimeout; RAUC install stays inside the UID pin through confirmed completion",
 	})),
 	{
+		id: "osManifest.raucOperation",
+		file: "modules/system/update-orchestrator/os-agent.ts",
+		symbol: "inspectOsOperation",
+		command:
+			"[busctl, get-property, de.pengutronix.rauc, /, de.pengutronix.rauc.Installer, Operation]",
+		class: "bounded-probe",
+		status: "enforced",
+		contract: {
+			timed: true,
+			startupTimeout: false,
+			shutdownCleanup: false,
+			shutdownAbort: false,
+			lifetimeTimeoutExempt: false,
+		},
+		mechanism:
+			"Read-only argv probe bounded at 5 seconds; an unknown operation cannot authorize take-back",
+	},
+	{
 		id: "osManifest.disarm",
 		file: "modules/system/update-orchestrator/os-take-back.ts",
 		symbol: "disarmOsActivation",
-		command: "[systemctl, start, ceralive-rauc-arm@disarm.service]",
+		command: "[systemctl, start, ceralive-rauc-arm@take-back.service]",
 		class: "bounded-command",
 		status: "enforced",
 		contract: {
@@ -330,7 +348,7 @@ export const SPAWN_POLICY: readonly SpawnSite[] = [
 			lifetimeTimeoutExempt: false,
 		},
 		mechanism:
-			"argv-only spawnWithTimeout bounded at 30 seconds; the image helper returns an armed activation to staged, and a 5 second systemctl show of the @arm unit before and after refuses while an arm is still queued or running",
+			"argv-only spawnWithTimeout bounded at 30 seconds; the image helper cancels the exact OS install under its activation lock, and bounded probes reject an unsettled arm unit",
 	},
 	{
 		id: "deviceLogs.journalFollow",

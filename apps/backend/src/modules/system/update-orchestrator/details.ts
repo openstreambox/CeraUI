@@ -29,8 +29,13 @@ import {
 	getLastTransportSelectionForProfile,
 } from "../update-transport/last-selection.ts";
 import { credentialDetails } from "./credential-notice-observer.ts";
-import { readStagedReceipt } from "./os-agent.ts";
+import {
+	inspectOsOperation,
+	type OsStageReceipt,
+	readStagedReceipt,
+} from "./os-agent.ts";
 import { readBootedOsReleaseVersion } from "./os-manifest.ts";
+import { supportsOsTakeBack } from "./os-take-back.ts";
 import {
 	getKernelUpdateSummary,
 	getOrchestratorState,
@@ -41,6 +46,7 @@ import {
 	type RootSlotStatus,
 	readBothSlotStatus,
 	readStagedActivation,
+	readWaitingOsInstall,
 	type StagedActivation,
 } from "./slot-status.ts";
 import type { OrchestratorPhase, OrchestratorState } from "./types.ts";
@@ -62,10 +68,13 @@ export type UpdateDetailsDeps = {
 	readonly readSlots: () => Promise<readonly RootSlotStatus[]>;
 	readonly readBootedVersion: () => Promise<string | undefined>;
 	readonly readStagedReceipt: () => Promise<
-		{ readonly version: string; readonly stagedAt: number } | undefined
+		Pick<OsStageReceipt, "version" | "stagedAt" | "installedImage"> | undefined
 	>;
 	readonly orchestratorState: () => OrchestratorState;
 	readonly readStagedActivation?: () => Promise<StagedActivation>;
+	readonly inspectOsOperation?: typeof inspectOsOperation;
+	readonly readWaitingOsInstall?: typeof readWaitingOsInstall;
+	readonly supportsOsTakeBack?: typeof supportsOsTakeBack;
 	readonly osSummary: typeof getOsUpdateSummary;
 	readonly lastTransport: typeof getLastTransportSelection;
 	readonly lastAptTransport?: typeof getLastTransportSelection;
@@ -81,6 +90,9 @@ export const defaultUpdateDetailsDeps: UpdateDetailsDeps = {
 	readStagedReceipt,
 	orchestratorState: getOrchestratorState,
 	readStagedActivation: () => readStagedActivation(),
+	inspectOsOperation,
+	readWaitingOsInstall,
+	supportsOsTakeBack,
 	osSummary: getOsUpdateSummary,
 	lastTransport: getLastTransportSelection,
 	lastAptTransport: () => getLastTransportSelectionForProfile("apt"),
@@ -126,14 +138,32 @@ export async function readUpdateDetails(
 			? settle("staged-receipt", deps.readStagedReceipt)
 			: Promise.resolve(undefined),
 	]);
-	const selected =
-		receipt !== undefined &&
-		WAITING_PHASES.has(state.phase) &&
-		(bootedVersion === receipt.version ||
-			(deps.readStagedActivation
-				? (await settle("staged-activation", deps.readStagedActivation)) ===
-					"consumed"
-				: false));
+	let selected: boolean | undefined;
+	if (receipt && WAITING_PHASES.has(state.phase)) {
+		if (bootedVersion === receipt.version) selected = true;
+		else if (deps.readStagedActivation) {
+			const activation = await settle(
+				"staged-activation",
+				deps.readStagedActivation,
+			);
+			if (activation === "consumed" || activation === "other-primary")
+				selected = true;
+			const readInstall = deps.readWaitingOsInstall;
+			if (
+				activation === "pending" &&
+				deps.supportsOsTakeBack &&
+				(await deps.supportsOsTakeBack()) &&
+				deps.inspectOsOperation &&
+				(await settle("rauc-operation", deps.inspectOsOperation)) === "idle" &&
+				(receipt.installedImage ||
+					(readInstall &&
+						(await settle("staged-install", () =>
+							readInstall(receipt.version, receipt.stagedAt),
+						))))
+			)
+				selected = false;
+		}
+	}
 	const os = deps.osSummary();
 	const kernel =
 		capabilities?.features.includes("kernel-apt-stage") && deps.kernelSummary
@@ -162,7 +192,7 @@ export async function readUpdateDetails(
 				? {
 						version: receipt.version,
 						stagedAt: receipt.stagedAt,
-						...(selected ? { selected: true } : {}),
+						...(selected === undefined ? {} : { selected }),
 					}
 				: null,
 			candidate: os.candidate,
