@@ -102,12 +102,17 @@ export type NotificationDismissInput = z.infer<typeof notificationDismissInputSc
 export const notificationsMessageSchema = z.object({
 	// Set by the producer for snapshots, independent of when the socket opened.
 	replay: z.boolean().optional(),
+	// On a replay: the backend process whose complete standing list `show` is. A
+	// client drops the notices this process published that the list no longer
+	// names. A replay without it (an older backend, a partial list) only adds.
+	publisher: z.string().min(1).optional(),
 	show: z.array(notificationSchema).optional(),
 	remove: z.array(notificationRemoveSchema).optional(),
 	// Remote relay only. `full: true` means `show` is the device's complete
 	// persistent list, so a client replaces its persistent notices with it. A
 	// backend restart changes `epoch` (a per-process id); names and revisions are
-	// scoped to it. Local frames omit both and keep add/update/remove semantics.
+	// scoped to it. Local frames omit both and keep add/update/remove semantics,
+	// except a replay that names its `publisher` (above).
 	epoch: z.string().optional(),
 	full: z.boolean().optional(),
 });

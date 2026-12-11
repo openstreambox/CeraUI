@@ -77,7 +77,7 @@ import {
 	getTailscaleStatus,
 } from "../../modules/system/tailscale.ts";
 import { getOrchestratorWireState } from "../../modules/system/update-orchestrator/runtime.ts";
-import { getPersistentNotifications } from "../../modules/ui/notifications.ts";
+import { getPersistentNotificationReplay } from "../../modules/ui/notifications.ts";
 import { wifiBuildMsg } from "../../modules/wifi/wifi.ts";
 import { authMiddleware } from "../middleware/auth.middleware.ts";
 import type { RPCContext } from "../types.ts";
@@ -242,5 +242,5 @@ export function buildInitialStatus() {
  * unnoticed until a board proof used a genuinely one-shot one.
  */
 export function buildInitialNotifications() {
-	return { ...getPersistentNotifications(true), replay: true as const };
+	return getPersistentNotificationReplay(true);
 }

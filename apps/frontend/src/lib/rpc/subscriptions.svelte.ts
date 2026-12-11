@@ -1406,12 +1406,20 @@ function handleMessage(
 			if (!parsed.success) break;
 			const message = parsed.data;
 			notificationsState = message;
-			if (message.full) {
-				// Remote relay frame: `show` is the complete persistent list (and
-				// after a device restart the only way to retract older notices).
+			// Two frames carry a complete list. A remote relay frame (`full`) is the
+			// complete persistent list, and after a device restart the only way to
+			// retract older notices. A sign-in replay that names its backend process
+			// is that process's complete standing list: a notice it published and no
+			// longer lists was withdrawn while this page had no socket. There,
+			// another process's notices stay (a restarted backend has not looked
+			// yet), as do the ones sent to this page alone, which carry no publisher.
+			const listOf = message.replay ? message.publisher : undefined;
+			if (message.full || listOf !== undefined) {
 				const listed = new Set((message.show ?? []).map((n) => n.name));
 				for (const notice of getPersistentNotifications()) {
-					if (!listed.has(notice.name)) dismissNotification(notice.name);
+					if (listed.has(notice.name)) continue;
+					if (message.full || notice.publisher === listOf)
+						dismissNotification(notice.name);
 				}
 			}
 			for (const notification of message.show ?? []) {
