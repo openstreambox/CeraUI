@@ -114,6 +114,36 @@ describe("durable/cache atomic writers", () => {
 		}
 	});
 
+	it("logs, without throwing, a failed directory close after publishing the file", () => {
+		const filePath = path.join(tempDir, "config.json");
+		const error = Object.assign(new Error("directory close failed"), {
+			code: "EIO",
+		});
+		const close = fs.closeSync;
+		let directoryClosed = false;
+		const closing = spyOn(fs, "closeSync").mockImplementation((fd) => {
+			const directory = fs.fstatSync(fd).isDirectory();
+			close(fd);
+			if (directory) {
+				directoryClosed = true;
+				throw error;
+			}
+		});
+		const logged = spyOn(logger, "error").mockImplementation(() => logger);
+
+		try {
+			// The rename already published the file, so callers must see a save.
+			writeFileAtomicSync(filePath, '{"saved":true}');
+			expect(directoryClosed).toBe(true);
+			expect(logged).toHaveBeenCalledTimes(1);
+			expect(fs.readFileSync(filePath, "utf8")).toBe('{"saved":true}');
+			expect(fs.readdirSync(tempDir)).toEqual(["config.json"]);
+		} finally {
+			closing.mockRestore();
+			logged.mockRestore();
+		}
+	});
+
 	it("sets a requested mode on the temp file before the rename publishes it", () => {
 		// Given a leftover temp file that kept a world-readable mode.
 		const filePath = path.join(tempDir, "secret.json");
