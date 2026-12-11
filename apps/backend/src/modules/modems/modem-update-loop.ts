@@ -49,12 +49,26 @@ import { refreshRadioHealth } from "./radio-health-runtime.ts";
   the monitor wiring, the reconcile/snapshot/broadcast glue and the lifecycle.
 */
 
+import { deriveModemStableKey } from "@ceraui/rpc/schemas";
+
 import { logger } from "../../helpers/logger.ts";
 import { getDbusModemCache } from "../cellular/dbus-modem-cache.ts";
 import { getUdevProvisionalCache } from "../cellular/udev-provisional-cache.ts";
+import {
+	carryBondOptOutToModem,
+	dropBondOptOutPointers,
+	dropBondOptOutPointersAtNothing,
+} from "../network/bond-preference.ts";
+import {
+	noteModemListRead,
+	setModemListReader,
+} from "../network/modem-listing-hold.ts";
 import { createMonitorManager } from "../network/monitor/monitor-manager.ts";
 import { onNetworkInterfacesChange } from "../network/network-interfaces.ts";
-import { withModemUpdateLock } from "../network/state/device-lock.ts";
+import {
+	modemUpdateFollowUpQueued,
+	withModemUpdateLock,
+} from "../network/state/device-lock.ts";
 import type {
 	IMonitorEmitter,
 	ModemsState,
@@ -75,6 +89,12 @@ import {
 import { resetGsmConnections } from "./gsm-connections.ts";
 import type { ModemId } from "./mmcli.ts";
 import { forgetModemIdentity } from "./mode-choice-identity.ts";
+import {
+	loadModeChoiceKey,
+	modeChoiceKeyId,
+	modeChoiceKeyIsMissing,
+	setModeChoiceKeyCreationGate,
+} from "./mode-choice-key.ts";
 import { recordModeEvaluations } from "./mode-choice-runtime.ts";
 import {
 	armModemReadyActivation,
@@ -84,11 +104,14 @@ import {
 import {
 	forgetModemStatusReads,
 	mmListWithRetry,
+	modemStatusReadFailed,
 	refreshModemStatus,
 	registerModemSafe,
 } from "./modem-registration.ts";
 import { broadcastModems } from "./modem-status.ts";
+import { modemListReadStarts, nameModemLinks } from "./modem-unit-key.ts";
 import {
+	getModemIdPath,
 	installLostModemRows,
 	noteAuthoritativeModemCycle,
 	noteModemRosterIncomplete,
@@ -103,6 +126,7 @@ import {
 	checkNetworkTypeAfterRestart,
 	notePreRestartModemGone,
 } from "./network-type-restart-check.ts";
+import { modemDeviceLinkId } from "./physical-identity-source.ts";
 import { maybeAutoUnlockSimPins } from "./sim-autounlock.ts";
 import {
 	type ModemDiffEntry,
@@ -111,7 +135,12 @@ import {
 	setModemsState,
 	triggerGsmConnectionsReset,
 } from "./state/modems-state-cache.ts";
-import { refreshUsagePolicies } from "./usage-policy.ts";
+import {
+	carryUsagePolicyToModem,
+	dropUsagePolicyPointers,
+	dropUsagePolicyPointersAtNothing,
+	refreshUsagePolicies,
+} from "./usage-policy.ts";
 import { runUsbSpeedPreparation } from "./usb-speed-preparation.ts";
 
 // Retained status poll cadence. Reduced from the old 10s self-recursive loop:
@@ -205,9 +234,114 @@ function findModemIdByIfname(ifname: string): ModemId | undefined {
 // Event-driven drivers
 // ─────────────────────────────────────────────────────────────────────────────
 
+let clearedOtherKeys = false;
+let heldByOtherKeys = { settings: 0, withoutPortEntry: 0 };
+/** Counts the loop's stops, so that work begun before one knows it is over. */
+let stops = 0;
+
+/**
+ * Settings filed for a modem by itself are filed under a tag made with this
+ * device's key, and each carries that key's id. Under another key none of
+ * them can be matched to a modem again, so at a start they are dropped, in
+ * both stores, and their port entries decide alone again:
+ *
+ * - With a usable key: those made under any other key.
+ * - Where no key exists: all of them, because a new key is about to be made.
+ *   Only then may it be created (`setModeChoiceKeyCreationGate`): a stop
+ *   between the two steps leaves no such settings and no key, and the next
+ *   start goes on from there.
+ * - With a key file that cannot be used: nothing.
+ *
+ * One log line with counts, and only when something held a setting.
+ */
+export async function dropPerModemSettingsOfAnotherKey(): Promise<void> {
+	if (clearedOtherKeys) return;
+	const startedIn = stops;
+	const missing = modeChoiceKeyIsMissing();
+	const inUse = missing ? undefined : modeChoiceKeyId();
+	if (!missing && inUse === undefined) return;
+	try {
+		// Counted over every attempt of this start: one store can be cleared a
+		// while before the other.
+		const count = (held: typeof heldByOtherKeys): void => {
+			heldByOtherKeys = {
+				settings: heldByOtherKeys.settings + held.settings,
+				withoutPortEntry:
+					heldByOtherKeys.withoutPortEntry + held.withoutPortEntry,
+			};
+		};
+		count(dropBondOptOutPointers(inUse));
+		const policies = await dropUsagePolicyPointers(inUse);
+		// The loop was stopped meanwhile: this start is over. What it cleared is
+		// cleared, but it says nothing for a later start, which looks itself.
+		if (startedIn !== stops) return;
+		if (policies === undefined) return;
+		count(policies);
+		const { settings, withoutPortEntry } = heldByOtherKeys;
+		if (settings > 0) {
+			logger.warn(
+				"Per-modem settings could not be kept and fall back to their ports",
+				{
+					module: "modems",
+					settings,
+					// Of those, the ones that have no port entry: they are gone.
+					...(withoutPortEntry > 0
+						? { without_port_entry: withoutPortEntry }
+						: {}),
+				},
+			);
+		}
+		clearedOtherKeys = true;
+	} catch (error) {
+		logger.warn("Per-modem settings of another device key were not cleared", {
+			error,
+		});
+	}
+}
+
+/**
+ * Settings filed under a modem's USB port before the modem was known by itself
+ * get the modem's own key, once (`modem-setting-keys.ts`). Run after every
+ * roster read: it writes only on the first sight of such a modem on such a
+ * port, and never for a modem ModemManager has not listed.
+ *
+ * Without this device's key no modem is known by itself in this boot, and
+ * nothing filed for one is read, written or dropped.
+ */
+export async function carryPortSettingsToModems(): Promise<void> {
+	// A start that could not clear what another key left tries again here.
+	// Work still queued when the loop was stopped does not: its start is over.
+	if (initialized) await dropPerModemSettingsOfAnotherKey();
+	if (loadModeChoiceKey() === undefined) return;
+	try {
+		dropBondOptOutPointersAtNothing();
+		await dropUsagePolicyPointersAtNothing();
+		for (const id of getModemIds()) {
+			const ifname = getModem(id)?.ifname;
+			if (ifname === undefined) continue;
+			carryBondOptOutToModem(ifname);
+			const deviceKey = modemDeviceLinkId(ifname);
+			if (deviceKey === undefined) continue;
+			await carryUsagePolicyToModem({
+				legacyId: String(id),
+				stableKey: deriveModemStableKey(getModemIdPath(ifname)),
+				deviceKey,
+			});
+		}
+	} catch (error) {
+		logger.warn("Modem settings were not carried over to the modem", {
+			error,
+		});
+	}
+}
+
+/** A row whose latest status read failed still says what an earlier read saw. */
+const statusReadAnswered = (id: ModemId): boolean => !modemStatusReadFailed(id);
+
 /** A `modem-added` event: register (or refresh if already known) then publish. */
 async function handleModemAdded(id: ModemId): Promise<void> {
 	await withModemUpdateLock(async () => {
+		const readStarted = modemListReadStarts();
 		if (getModem(id)) {
 			// Already present (e.g. discovered at startup) — refresh, don't re-register.
 			await refreshModemStatus(id);
@@ -215,6 +349,9 @@ async function handleModemAdded(id: ModemId): Promise<void> {
 			await registerModemSafe(id);
 		}
 		await refreshModemIdPaths();
+		const renamed = nameModemLinks(readStarted, id, statusReadAnswered);
+		await carryPortSettingsToModems();
+		noteModemListRead(renamed);
 		// Publish: a freshly registered modem reconciles as `added`, which the
 		// onModemsChange handler turns into a gsm reset + full broadcast.
 		publishModemsSnapshot();
@@ -310,6 +447,7 @@ async function reconcileModemPresenceLocked(
 	// No automatic restart while this read (with its retries) is unresolved:
 	// a modem could be returning right now. The shown roster is unaffected.
 	noteModemRosterReadStarted();
+	const readStarted = modemListReadStarts();
 	const modemList = await presenceDeps.listModems();
 
 	// Status reads run side by side: one modem whose reads hang costs the poll
@@ -348,7 +486,6 @@ async function reconcileModemPresenceLocked(
 			presenceChanged = true;
 		}
 	}
-
 	await refreshAll(modemList.filter((id) => getModem(id) !== undefined));
 	for (const id of modemList) {
 		if (!getModem(id)) {
@@ -370,6 +507,13 @@ async function reconcileModemPresenceLocked(
 	// whose detail read failed is absent from the state while still listed, and
 	// must never look lost because of it.
 	noteAuthoritativeModemCycle(modemList.every((id) => getModem(id)));
+	// The rows are the modems this read listed: their links get their names
+	// (`modem-unit-key.ts`) before anything is carried or let into the bond.
+	const renamed = nameModemLinks(readStarted, undefined, statusReadAnswered);
+	await carryPortSettingsToModems();
+	// After the carry, so a link that waited for this list is judged with its
+	// modem's settings in place.
+	noteModemListRead(renamed);
 	publishModemsSnapshot();
 }
 
@@ -494,6 +638,30 @@ async function runModemPollFollowUps(): Promise<void> {
 
 let initialized = false;
 let monitorRef: IMonitorEmitter | null = null;
+/**
+ * A read of the modem list for a link that waits for it
+ * (`network/modem-listing-hold.ts`): the status read without the steps after
+ * it, so a modem that came up since the last tick is named within seconds.
+ *
+ * Skipped while a status read runs, for the reason {@link runStatusPollTick}
+ * gives. That read reports the list too, and the wait asks again later.
+ *
+ * Skipped also while other modem work already waits for its turn: the lock
+ * keeps one follow-up, and this read would take the place of a save or a SIM
+ * operation that waits there.
+ */
+async function readModemListForWaitingLinks(
+	inFlight: PollInFlight,
+): Promise<void> {
+	if (inFlight.reconcile || modemUpdateFollowUpQueued()) return;
+	inFlight.reconcile = true;
+	try {
+		await withModemUpdateLock(() => reconcileModemPresenceLocked(false));
+	} finally {
+		inFlight.reconcile = false;
+	}
+}
+
 let monitorListener: ((event: MonitorEvent) => void) | null = null;
 let statusPollTimer: ReturnType<typeof setTimeout> | null = null;
 let unsubModemsChange: (() => void) | null = null;
@@ -541,8 +709,17 @@ export async function initModemUpdateLoop(
 		return;
 	}
 	initialized = true;
+	const startedIn = stops;
 
 	const { autoDiscover = true, autoUnlock = true, startPoll = true } = options;
+
+	// Before any modem is read: a modem's first answered read (when it registers,
+	// or its next status read while it has no tag) is what creates a missing key.
+	setModeChoiceKeyCreationGate(() => clearedOtherKeys);
+	await dropPerModemSettingsOfAnotherKey();
+	// Stopped while the settings were cleared: nothing of this start is set up,
+	// also not when the loop was started again meanwhile.
+	if (startedIn !== stops) return;
 
 	// `resetGsmConnections()` is wired EXCLUSIVELY through the T11 hook. It fires
 	// on modem add/remove (triggered from the diff below) and on config change
@@ -651,6 +828,21 @@ export async function initModemUpdateLoop(
 		}
 	}
 
+	// From here on: the discovery above was the first read, and it reported the
+	// list to any link that was already waiting.
+	const inFlight: PollInFlight = { reconcile: false, followUps: false };
+	// Not for a loop that was stopped during the reads above: the stop took the
+	// reader back, and a start after it sets its own.
+	if (startedIn === stops)
+		setModemListReader(() => {
+			const read = readModemListForWaitingLinks(inFlight).catch(
+				(error: unknown) => {
+					logger.error("Modem status poll failed", { error });
+				},
+			);
+			trackWork(read);
+		});
+
 	if (autoUnlock) {
 		await maybeAutoUnlockSimPins();
 	}
@@ -659,7 +851,6 @@ export async function initModemUpdateLoop(
 		// Self-rescheduling jittered timeout (not setInterval) so a fleet of
 		// devices de-correlates its 30s polls instead of all hitting mmcli — and,
 		// downstream, the modems broadcast — on the same wall-clock boundary.
-		const inFlight: PollInFlight = { reconcile: false, followUps: false };
 		const scheduleStatusPoll = (): void => {
 			statusPollTimer = setTimeout(() => {
 				// Handled here, when it fails: `trackWork` only reaches this tick once
@@ -678,6 +869,11 @@ export async function initModemUpdateLoop(
 
 /** Tear down the loop: clear the poll timer, unsubscribe, and stop the monitor. */
 export function stopModemUpdateLoop(): void {
+	stops++;
+	setModemListReader(undefined);
+	setModeChoiceKeyCreationGate(undefined);
+	clearedOtherKeys = false;
+	heldByOtherKeys = { settings: 0, withoutPortEntry: 0 };
 	if (statusPollTimer !== null) {
 		clearInterval(statusPollTimer);
 		statusPollTimer = null;

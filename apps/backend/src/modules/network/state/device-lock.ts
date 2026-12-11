@@ -70,6 +70,15 @@ let modemUpdateDrain: Promise<void> | undefined;
 let trailingModemUpdate: (() => Promise<void>) | undefined;
 
 /**
+ * Whether a follow-up already waits behind the running modem work. There is
+ * room for one, and a later caller takes its place: work that can simply run
+ * again later (a background read) asks here first and stays out of its way.
+ */
+export function modemUpdateFollowUpQueued(): boolean {
+	return trailingModemUpdate !== undefined;
+}
+
+/**
  * Serialize modem work and retain exactly one latest-state follow-up while a
  * run is active. Every coalesced caller joins the same bounded drain.
  */
