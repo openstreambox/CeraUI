@@ -23,6 +23,7 @@ import {
 import { initPreviewSocketData } from "../modules/ui/preview-proxy.ts";
 import { createServerWebSocketHandler, initSocketData } from "./adapter.ts";
 import { permitsE2eWorkerProxyRequest } from "./e2e-worker-admission.ts";
+import { startLegacyOsRecoverySocket } from "./legacy-os-recovery-socket.ts";
 import { startLocalIngress } from "./local-ingress.ts";
 import { issueKioskSessionToken } from "./procedures/auth.procedure.ts";
 import { permitsScenarioDriver } from "./scenario-driver-admission.ts";
@@ -269,6 +270,7 @@ function startServer(): void {
 }
 
 let localIngress: ReturnType<typeof startLocalIngress> = null;
+let legacyOsRecovery: ReturnType<typeof startLegacyOsRecoverySocket> = null;
 
 /**
  * Initialize and start the HTTP/WebSocket server
@@ -279,6 +281,13 @@ export function initServer(): void {
 		if (localIngress) logger.info("Local ingress listener started");
 	} catch (error) {
 		logger.warn(`Local ingress unavailable: ${error}`);
+	}
+	if (process.env.NODE_ENV === "production") {
+		try {
+			legacyOsRecovery ??= startLegacyOsRecoverySocket();
+		} catch (error) {
+			logger.warn(`Local OS recovery unavailable: ${error}`);
+		}
 	}
 	const systemdSocket = getSystemdSocket();
 	if (systemdSocket) {
@@ -311,6 +320,8 @@ export function getServer(): typeof server {
  * Stop the server
  */
 export function stopServer(): void {
+	legacyOsRecovery?.stop(true);
+	legacyOsRecovery = null;
 	localIngress?.stop(true);
 	localIngress = null;
 	if (server) {
