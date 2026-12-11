@@ -205,5 +205,6 @@ export const updateOrchestratorWireStateSchema = z.object({
 	failure_reason: z.string().nullable(),
 	cellular_override_id: z.string().nullable(),
 	rollbackAttemptId: z.uuid().optional(),
+	inactiveSlotUnavailable: z.literal(true).optional(),
 });
 export type UpdateOrchestratorWireState = z.infer<typeof updateOrchestratorWireStateSchema>;

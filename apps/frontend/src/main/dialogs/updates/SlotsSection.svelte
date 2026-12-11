@@ -25,15 +25,22 @@ import {
 interface Props {
 	/** `null` = the device answered but could not read the slots; `undefined` = not read. */
 	slots: readonly UpdateSlotStatus[] | null | undefined;
+	unavailable?: boolean;
 }
 
-let { slots }: Props = $props();
+let { slots, unavailable }: Props = $props();
 
 const locale = $derived(getLocale());
 </script>
 
 <section aria-labelledby="updates-slots-heading" class="space-y-2.5" data-testid="updates-slots">
 	<h3 class="text-sm font-semibold" id="updates-slots-heading">{m['settings.updates.slots.title']()}</h3>
+
+	{#if unavailable}
+		<p class="border-status-warning/40 bg-status-warning/10 rounded-lg border px-4 py-3 text-sm" role="status" data-testid="inactive-slot-unavailable">
+			{m['settings.updates.slots.backupUnavailable']()}
+		</p>
+	{/if}
 
 	{#if slots === null || slots === undefined || slots.length === 0}
 		<p

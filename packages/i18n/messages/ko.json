@@ -2679,6 +2679,7 @@
 	"settings.updates.system.checkNow": "지금 확인",
 	"settings.updates.system.installNow": "지금 설치",
 	"settings.updates.slots.title": "시스템 슬롯",
+	"settings.updates.slots.backupUnavailable": "백업 시스템 슬롯을 사용할 수 없습니다. 이 기기는 정상적으로 작동하고 있습니다. 백업 슬롯이 복구되거나 시스템 업데이트가 성공할 때까지 이전 버전으로 되돌릴 수 없습니다.",
 	"settings.updates.slots.slot": "슬롯 {letter}",
 	"settings.updates.slots.running": "실행 중",
 	"settings.updates.slots.standby": "대기",

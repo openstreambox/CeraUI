@@ -2679,6 +2679,7 @@
 	"settings.updates.system.checkNow": "立即检查",
 	"settings.updates.system.installNow": "立即安装",
 	"settings.updates.slots.title": "系统槽位",
+	"settings.updates.slots.backupUnavailable": "备用系统槽位不可用。此设备运行正常。修复备用槽位或成功更新系统后，才能回退到上一版本。",
 	"settings.updates.slots.slot": "槽位 {letter}",
 	"settings.updates.slots.running": "运行中",
 	"settings.updates.slots.standby": "备用",

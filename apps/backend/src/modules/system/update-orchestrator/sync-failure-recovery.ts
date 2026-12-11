@@ -18,6 +18,13 @@ export function isRecordedSyncFailure(reason: string | null): boolean {
 	);
 }
 
+export function isRecordedInactiveSlotFailure(reason: string): boolean {
+	return (
+		reason === "slot-sync-incomplete" ||
+		/^slot-sync failed \(exit [1-9][0-9]{0,2}\)$/.test(reason)
+	);
+}
+
 export function syncUnitClean(probe: SlotSyncProbeState): boolean {
 	switch (probe.kind) {
 		case "inactive-clean":

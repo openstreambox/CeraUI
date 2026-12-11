@@ -67,6 +67,9 @@ export interface OrchestratorState {
 	readonly packageCheck: OrchestratorScheduleClock;
 	readonly osCheck: OrchestratorScheduleClock;
 	readonly slotSync?: UpdateOrchestratorPersistedState["slotSync"];
+	readonly inactiveSlotFailure?:
+		| { readonly at: number; readonly reason: string }
+		| undefined;
 	// One-time approval is spent on an attempt, not on success.
 	readonly cellularOverrideId: string | null;
 	readonly packageAttempt?: UpdateOrchestratorPersistedState["packageAttempt"];
@@ -224,6 +227,7 @@ export type OrchestratorEvent =
 	| { readonly type: "SYNC_SKIPPED"; readonly now: number }
 	| { readonly type: "SYNC_STARTED"; readonly now: number }
 	| { readonly type: "SYNC_SUCCEEDED"; readonly now: number }
+	| { readonly type: "INACTIVE_SLOT_RECOVERED" }
 	| {
 			readonly type: "SYNC_REFUSED";
 			readonly now: number;
@@ -233,7 +237,9 @@ export type OrchestratorEvent =
 			readonly type: "SYNC_FAILED";
 			readonly now: number;
 			readonly reason: string;
+			readonly inactiveSlotUnavailable?: true;
 	  }
+	| { readonly type: "LEGACY_INACTIVE_SLOT_FAILURE"; readonly now: number }
 	| { readonly type: "SYNC_SETTLED"; readonly now: number }
 	| { readonly type: "SYNC_FAILURE_SUPERSEDED"; readonly now: number }
 	| { readonly type: "SYNC_REFUSAL_RELEASED"; readonly now: number }

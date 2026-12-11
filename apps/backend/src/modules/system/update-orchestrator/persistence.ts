@@ -16,7 +16,7 @@
  * corrupt or foreign file is never silently trusted.
  */
 
-import { mkdirSync } from "node:fs";
+import { mkdirSync, unlinkSync } from "node:fs";
 import { dirname } from "node:path";
 import {
 	type UpdateOrchestratorPersistedState,
@@ -32,6 +32,29 @@ import { initialOrchestratorState, type OrchestratorState } from "./types.ts";
 export const ORCHESTRATOR_STATE_FILE = "/data/ceralive/update-state/agent.json";
 
 let statePath = ORCHESTRATOR_STATE_FILE;
+
+// Older images strictly validate agent.json after rollback. Keep the advisory
+// record next to it so those images can still load their update authority.
+const inactiveSlotFailureSchema = z
+	.object({ at: z.number(), reason: z.string() })
+	.strict();
+
+function inactiveSlotFailurePath(filePath: string): string {
+	return `${filePath}.inactive-slot`;
+}
+
+async function loadInactiveSlotFailure(
+	filePath: string,
+): Promise<OrchestratorState["inactiveSlotFailure"]> {
+	try {
+		const bytes = await readStoredStateFile(inactiveSlotFailurePath(filePath));
+		if (bytes !== null)
+			return inactiveSlotFailureSchema.parse(JSON.parse(bytes));
+	} catch {
+		// Advisory data does not determine whether an update can proceed.
+	}
+	return undefined;
+}
 
 export class OrchestratorRecoveryLoadError extends Error {
 	override readonly name = "OrchestratorRecoveryLoadError";
@@ -152,7 +175,9 @@ export async function loadOrchestratorState(
 			{ cause: parsed.error },
 		);
 	}
-	return fromPersisted(parsed.data);
+	const state = fromPersisted(parsed.data);
+	const failure = await loadInactiveSlotFailure(filePath);
+	return failure ? { ...state, inactiveSlotFailure: failure } : state;
 }
 
 export function saveOrchestratorState(
@@ -161,6 +186,16 @@ export function saveOrchestratorState(
 	syncParent: (filePath: string) => void = syncOrchestratorDirectory,
 ): void {
 	mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
+	const healthPath = inactiveSlotFailurePath(filePath);
+	if (state.inactiveSlotFailure) {
+		writeFileAtomicSync(healthPath, JSON.stringify(state.inactiveSlotFailure));
+	} else {
+		try {
+			unlinkSync(healthPath);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		}
+	}
 	writeFileAtomicSync(filePath, JSON.stringify(toPersisted(state)));
 	syncParent(filePath);
 }

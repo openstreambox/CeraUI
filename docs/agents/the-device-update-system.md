@@ -402,6 +402,13 @@ Known gaps, recorded rather than smoothed over:
   ordering only instead of `Requires=` (or drop the healthcheck from the
   reconcile's restart list); in CeraUI, treat exit 143 as an interrupted run
   and probe again, with a bound, before persisting a verdict.
+- A confirmed background mirror failure now returns the update phase to idle
+  and records an inactive-slot warning beside the update authority. The warning
+  blocks automatic mirrors until a newer matching receipt and good slots prove
+  recovery, or a staged system update boots and passes verification. OTA checks
+  and staging continue through their existing admission gates. Exit 75 keeps its
+  existing backoff. An absent unit without a receipt keeps its existing failure
+  handling.
 - **Credential-date limits.** Independent public-certificate observation now
   produces durable 90/30/7-day and expired notices and the optional details RPC
   block. The Updates dialog renders that block's verdict and date, omitting the

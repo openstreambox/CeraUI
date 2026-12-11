@@ -2899,6 +2899,7 @@
 	"settings.updates.system.checkNow": "Check now",
 	"settings.updates.system.installNow": "Install now",
 	"settings.updates.slots.title": "System slots",
+	"settings.updates.slots.backupUnavailable": "Backup system slot unavailable. This device is running normally. Rollback is unavailable until the backup slot is repaired or a system update succeeds.",
 	"settings.updates.slots.slot": "Slot {letter}",
 	"settings.updates.slots.running": "Running",
 	"settings.updates.slots.standby": "Standby",

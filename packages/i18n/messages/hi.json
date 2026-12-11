@@ -2899,6 +2899,7 @@
 	"settings.updates.system.checkNow": "अभी जांचें",
 	"settings.updates.system.installNow": "अभी इंस्टॉल करें",
 	"settings.updates.slots.title": "सिस्टम स्लॉट",
+	"settings.updates.slots.backupUnavailable": "बैकअप सिस्टम स्लॉट उपलब्ध नहीं है। यह डिवाइस सामान्य रूप से काम कर रहा है। बैकअप स्लॉट की मरम्मत होने या सिस्टम अपडेट सफल होने तक पिछले संस्करण पर वापस नहीं जा सकते।",
 	"settings.updates.slots.slot": "स्लॉट {letter}",
 	"settings.updates.slots.running": "चल रहा",
 	"settings.updates.slots.standby": "स्टैंडबाय",

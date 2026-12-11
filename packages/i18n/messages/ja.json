@@ -2679,6 +2679,7 @@
 	"settings.updates.system.checkNow": "今すぐ確認",
 	"settings.updates.system.installNow": "今すぐインストール",
 	"settings.updates.slots.title": "システムスロット",
+	"settings.updates.slots.backupUnavailable": "バックアップのシステムスロットを使用できません。このデバイスは正常に動作しています。バックアップスロットが修復されるか、システムの更新が成功するまで、以前のバージョンに戻すことはできません。",
 	"settings.updates.slots.slot": "スロット {letter}",
 	"settings.updates.slots.running": "実行中",
 	"settings.updates.slots.standby": "待機",

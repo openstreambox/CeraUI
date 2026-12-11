@@ -2914,6 +2914,7 @@
 	"settings.updates.system.checkNow": "Verificar agora",
 	"settings.updates.system.installNow": "Instalar agora",
 	"settings.updates.slots.title": "Slots do sistema",
+	"settings.updates.slots.backupUnavailable": "O slot de reserva do sistema está indisponível. Este dispositivo está funcionando normalmente. Só será possível voltar à versão anterior depois que o slot de reserva for reparado ou uma atualização do sistema for concluída com sucesso.",
 	"settings.updates.slots.slot": "Slot {letter}",
 	"settings.updates.slots.running": "Em execução",
 	"settings.updates.slots.standby": "Reserva",

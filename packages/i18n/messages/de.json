@@ -2899,6 +2899,7 @@
 	"settings.updates.system.checkNow": "Jetzt prüfen",
 	"settings.updates.system.installNow": "Jetzt installieren",
 	"settings.updates.slots.title": "System-Slots",
+	"settings.updates.slots.backupUnavailable": "Der Ersatz-System-Slot ist nicht verfügbar. Dieses Gerät funktioniert normal. Eine Rückkehr zur vorherigen Version ist erst möglich, wenn der Ersatz-Slot repariert wurde oder ein Systemupdate erfolgreich war.",
 	"settings.updates.slots.slot": "Slot {letter}",
 	"settings.updates.slots.running": "Aktiv",
 	"settings.updates.slots.standby": "Reserve",

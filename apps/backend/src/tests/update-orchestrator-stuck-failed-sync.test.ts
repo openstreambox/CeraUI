@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import type { SlotSyncProbeState } from "../modules/system/update-orchestrator/lock.ts";
 import {
 	getOrchestratorState,
+	getOrchestratorWireState,
 	resetOrchestratorRuntimeForTest,
 	runOrchestratorTick,
 	setOrchestratorRuntimeDepsForTest,
@@ -99,6 +100,35 @@ test("a later matching successful mirror supersedes the recorded interruption", 
 			n.name.startsWith("update:slot-sync-recovered:"),
 		),
 	).toBe(true);
+});
+
+test("idle publishes slot health until a later mirror proves both slots good", async () => {
+	let receipt = { ...evidence, receiptCompletedAt: "2026-10-19T15:00:00Z" };
+	let starts = 0;
+	const deps = fakeDeps({
+		now: () => Date.parse("2026-10-19T15:20:00Z"),
+		readSlotSyncEvidence: async () => receipt,
+		inspectSlotSync: async () => ({ kind: "inactive-clean" }),
+		readRootSlots: async () => slots,
+		readBootedVersion: async () => "2026.10.69",
+		startSlotSync: async () => {
+			starts++;
+		},
+	});
+	setOrchestratorRuntimeDepsForTest(deps);
+	setOrchestratorStateForTest({
+		...initialOrchestratorState(failureAt),
+		inactiveSlotFailure: { at: failureAt, reason: failed.failureReason },
+	});
+	await runOrchestratorTick();
+	expect(getOrchestratorWireState()).toMatchObject({
+		phase: "idle",
+		inactiveSlotUnavailable: true,
+	});
+	receipt = evidence;
+	await runOrchestratorTick();
+	expect(getOrchestratorWireState().inactiveSlotUnavailable).toBeUndefined();
+	expect(starts).toBe(0);
 });
 
 for (const [name, patch] of [

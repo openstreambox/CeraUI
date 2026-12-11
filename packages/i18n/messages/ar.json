@@ -2959,6 +2959,7 @@
 	"settings.updates.system.checkNow": "افحص الآن",
 	"settings.updates.system.installNow": "ثبّت الآن",
 	"settings.updates.slots.title": "فتحات النظام",
+	"settings.updates.slots.backupUnavailable": "فتحة النظام الاحتياطية غير متاحة. يعمل هذا الجهاز بشكل طبيعي. لا يمكن الرجوع إلى الإصدار السابق حتى تُصلَح الفتحة الاحتياطية أو ينجح تحديث النظام.",
 	"settings.updates.slots.slot": "الفتحة {letter}",
 	"settings.updates.slots.running": "قيد التشغيل",
 	"settings.updates.slots.standby": "احتياطية",

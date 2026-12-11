@@ -229,7 +229,7 @@ test.each(["downloading", "committing"] as const)(
 	},
 );
 
-test("a slot-sync hard failure records its existing reason", async () => {
+test("a slot-sync hard failure records its existing reason without failing OTA", async () => {
 	setOrchestratorRuntimeDepsForTest(
 		fakeDeps({
 			inspectSlotSync: async () => ({ kind: "failed", exitCode: 2 }),
@@ -240,7 +240,11 @@ test("a slot-sync hard failure records its existing reason", async () => {
 		phase: "syncing",
 	});
 	await runOrchestratorTick();
-	expect(getOrchestratorState().phase).toBe("failed");
+	expect(getOrchestratorState()).toMatchObject({
+		phase: "idle",
+		failureReason: null,
+		inactiveSlotFailure: { reason: "slot-sync failed (exit 2)" },
+	});
 	expect(events()).toEqual([
 		{
 			code: "update_failed",

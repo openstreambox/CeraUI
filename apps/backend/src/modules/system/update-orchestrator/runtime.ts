@@ -257,6 +257,7 @@ import {
 	killAndRestartRaucForStream,
 	stopPackageInstallUnitForStream,
 } from "./stream-abort.ts";
+import { laterSyncProven, syncUnitClean } from "./sync-failure-recovery.ts";
 import {
 	initialOrchestratorState,
 	type OrchestratorEvent,
@@ -788,6 +789,7 @@ export function getOrchestratorWireState(): UpdateOrchestratorWireState {
 		failure_reason: state.failureReason,
 		cellular_override_id: state.cellularOverrideId,
 		...(rollbackAttemptId === undefined ? {} : { rollbackAttemptId }),
+		...(state.inactiveSlotFailure ? { inactiveSlotUnavailable: true } : {}),
 	};
 }
 
@@ -1563,6 +1565,30 @@ function noteSlotIdentityGate(gate: SlotSyncGate): void {
 
 async function maybeFindSlotSyncCandidate(): Promise<void> {
 	if (state.phase !== "idle") return;
+	const before = state;
+	const failure = before.inactiveSlotFailure;
+	if (failure) {
+		try {
+			if (!syncUnitClean(await deps.inspectSlotSync())) return;
+			const evidence = await deps.readSlotSyncEvidence();
+			if (
+				laterSyncProven({
+					evidence,
+					slots: await deps.readRootSlots(),
+					version: await deps.readBootedVersion(),
+					failureAt: failure.at,
+					now: deps.now(),
+				}) &&
+				syncUnitClean(await deps.inspectSlotSync()) &&
+				state === before
+			)
+				dispatch({ type: "INACTIVE_SLOT_RECOVERED" });
+		} catch (error) {
+			noteSlotSyncUndecided("inactive-slot-recovery", error);
+		}
+		// A hard failure needs fresh proof or an OS update before we mirror again.
+		return;
+	}
 	if (deps.now() < (state.slotSync?.nextAttemptAt ?? 0)) return;
 	try {
 		const gate = await checkSlotSyncGate();
@@ -1703,7 +1729,12 @@ async function failIncompleteUnlessRerunning(now: number): Promise<void> {
 		case "absent":
 		case "succeeded":
 		case "inactive-clean":
-			dispatch({ type: "SYNC_FAILED", now, reason: "slot-sync-incomplete" });
+			dispatch({
+				type: "SYNC_FAILED",
+				now,
+				reason: "slot-sync-incomplete",
+				inactiveSlotUnavailable: true,
+			});
 			return;
 		default: {
 			const unreachable: never = recheck;
@@ -1731,6 +1762,7 @@ async function failSlotSyncFromUnit(
 			type: "SYNC_FAILED",
 			now,
 			reason: `slot-sync failed (exit ${probe.exitCode})`,
+			inactiveSlotUnavailable: true,
 		});
 	}
 	await deps.resetSlotSyncFailure().catch((error) => {
@@ -3257,6 +3289,13 @@ async function startOrchestratorRuntime(
 	await maybeSettleRecordedOsRollback();
 	if (state.phase === "failed") await maybeMigrateLegacyOsFailure();
 	const recoveredFailure = await maybeRecoverFailedUpdate();
+	if (!recoveredFailure && state.phase === "failed")
+		adoptState(
+			reduceOrchestrator(state, {
+				type: "LEGACY_INACTIVE_SLOT_FAILURE",
+				now: deps.now(),
+			}),
+		);
 	if (state.phase === "idle" && !recoveredFailure)
 		await maybeFindSlotSyncCandidate();
 	if (state.phase === "sync-eligible") await maybeStartSlotSync();

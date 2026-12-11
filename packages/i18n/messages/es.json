@@ -2914,6 +2914,7 @@
 	"settings.updates.system.checkNow": "Comprobar ahora",
 	"settings.updates.system.installNow": "Instalar ahora",
 	"settings.updates.slots.title": "Particiones del sistema",
+	"settings.updates.slots.backupUnavailable": "La partición de respaldo no está disponible. Este dispositivo funciona con normalidad. Podrás volver a la versión anterior cuando se repare la partición de respaldo o se complete una actualización del sistema.",
 	"settings.updates.slots.slot": "Partición {letter}",
 	"settings.updates.slots.running": "En ejecución",
 	"settings.updates.slots.standby": "En reserva",

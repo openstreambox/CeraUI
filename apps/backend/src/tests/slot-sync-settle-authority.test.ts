@@ -84,7 +84,7 @@ function harness(options: {
 	readonly evidence?: SlotSyncEvidence;
 }) {
 	const cleanup: string[] = [];
-	const persisted: { phase: string; failureReason: string | null }[] = [];
+	const persisted: ReturnType<typeof getOrchestratorState>[] = [];
 	let slotReads = 0;
 	setOrchestratorRuntimeDepsForTest({
 		...defaultOrchestratorRuntimeDeps,
@@ -110,10 +110,7 @@ function harness(options: {
 			cleanup.push("slots");
 		},
 		persist: (next) => {
-			persisted.push({
-				phase: next.phase,
-				failureReason: next.failureReason,
-			});
+			persisted.push(next);
 		},
 	});
 	setOrchestratorStateForTest({
@@ -127,11 +124,10 @@ describe("N2: success needs the CURRENT boot's facts and a good mirror target", 
 	test("a surviving receipt with the target slot bad is an interrupted mark-good, persisted first", async () => {
 		const h = harness({ slots: async () => targetBad });
 		await runOrchestratorTick();
-		expect(getOrchestratorState().phase).toBe("failed");
-		expect(getOrchestratorState().failureReason).toBe("slot-sync-incomplete");
-		expect(h.persisted[0]).toEqual({
-			phase: "failed",
-			failureReason: "slot-sync-incomplete",
+		expect(h.persisted[0]).toMatchObject({
+			phase: "idle",
+			failureReason: null,
+			inactiveSlotFailure: { reason: "slot-sync-incomplete" },
 		});
 		expect(h.persisted.map((entry) => entry.phase)).not.toContain("synced");
 		expect(h.cleanup).toEqual([]);
@@ -267,8 +263,11 @@ describe("a resumed mirror is judged by this boot's RAUC facts, not by a previou
 	test("a mirror whose mark-good was lost is slot-sync-incomplete, not unit-absent", async () => {
 		harness({ slots: async () => targetBad, evidence: previousBoot });
 		await runOrchestratorTick();
-		expect(getOrchestratorState().phase).toBe("failed");
-		expect(getOrchestratorState().failureReason).toBe("slot-sync-incomplete");
+		expect(getOrchestratorState()).toMatchObject({
+			phase: "idle",
+			failureReason: null,
+			inactiveSlotFailure: { reason: "slot-sync-incomplete" },
+		});
 	});
 
 	test("a receipt RAUC shows naming the now-booted slot fails once, without looping", async () => {

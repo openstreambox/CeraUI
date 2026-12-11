@@ -2914,6 +2914,7 @@
 	"settings.updates.system.checkNow": "Vérifier maintenant",
 	"settings.updates.system.installNow": "Installer maintenant",
 	"settings.updates.slots.title": "Emplacements système",
+	"settings.updates.slots.backupUnavailable": "L’emplacement système de secours est indisponible. Cet appareil fonctionne normalement. Le retour à la version précédente sera possible après la réparation de l’emplacement de secours ou une mise à jour système réussie.",
 	"settings.updates.slots.slot": "Emplacement {letter}",
 	"settings.updates.slots.running": "En cours",
 	"settings.updates.slots.standby": "En réserve",

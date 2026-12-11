@@ -207,7 +207,7 @@ const activityEta = $derived(activityPhase ? etaMinutes(orchestrator?.progress?.
 			{/if}
 
 			{#if view.slots}
-				<SlotsSection slots={details === undefined ? undefined : details.slots} />
+				<SlotsSection slots={details?.slots} unavailable={orchestrator?.inactiveSlotUnavailable} />
 			{/if}
 
 			<SettingsSaveBand outcome={surface.saveOutcome} />
