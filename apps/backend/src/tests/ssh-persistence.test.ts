@@ -1027,6 +1027,43 @@ describe("reconcileSshPersistence - persisted boot choice", () => {
 		},
 	);
 
+	test.each([true, false])(
+		"a backend restart leaves a unit adopted as enabled=%p this boot alone",
+		async (enabled) => {
+			await reconcileSshPersistence(true, statusDeps({ enabled }));
+			expect(storedChoice()).toBe(enabled);
+
+			// The unit changes outside the backend, then the backend restarts.
+			await reconcileSshPersistence(true, statusDeps({ enabled: !enabled }));
+
+			expect(calls).toEqual([]);
+			expect(storedChoice()).toBe(enabled);
+		},
+	);
+
+	test("an explicit save ends this boot's adoption exemption", async () => {
+		let unit = "enabled";
+		const deps: Partial<SshStatusDeps> = {
+			...statusDeps(),
+			systemctlIsEnabled: async () => ({ stdout: `${unit}\n`, stderr: "" }),
+		};
+		setSshPersistenceRunner(async (action) => {
+			calls.push(action);
+			unit = action === "enable" ? "enabled" : "disabled";
+		});
+		await reconcileSshPersistence(true, deps);
+		expect(storedChoice()).toBe(true);
+
+		expect(await setSshPersistent(false, deps)).toBe(true);
+		unit = "enabled";
+		calls.length = 0;
+
+		// After a restart the explicit choice is enforced again.
+		await reconcileSshPersistence(true, deps);
+		expect(calls).toEqual(["disable"]);
+		expect(storedChoice()).toBe(false);
+	});
+
 	test("saved off cancels a pending boot start even with the link gone", async () => {
 		getConfig().ssh_persistent = false;
 		let pendingStart = true;

@@ -381,7 +381,9 @@ wire status intentionally maps both masks and probe failures to false:
 
 - With no saved choice and no fence, record on for an exact `enabled` reading
   and off for other reported unit states, without changing the unit on that
-  boot. A failed or empty probe leaves the choice unset. An existing or
+  boot. A `/run/ceralive/ssh-persistence-adopted` marker keeps that exemption
+  through backend restarts until an explicit save ends it. A failed or empty
+  probe leaves the choice unset. An existing or
   unreadable fence blocks adoption even after a damaged-config rebuild, which
   discards non-credential fields. The unit is left alone and the operator can
   save an explicit choice.
