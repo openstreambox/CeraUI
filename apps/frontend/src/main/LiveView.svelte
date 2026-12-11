@@ -1321,6 +1321,8 @@ const configRows = $derived<ConfigRow[]>([
 		unconfirmed={streamOutcomeUnknown}
 		restarting={connectionHeld}
 		reconnect={streamReconnect?.state ?? null}
+		firstStart={streamReconnect?.first_start === true}
+		awaitsInput={streamReconnect?.input !== undefined}
 	/>
 	<span role="status" aria-live="polite" class="sr-only" data-testid="live-stop-status">{deviceStopping ? m["live.stopping"]() : ''}</span>
 	<PowerStatus {sensors} connected={getConnectionState() === "connected"} />

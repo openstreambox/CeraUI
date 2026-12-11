@@ -54,6 +54,7 @@ import { publishStreamSessionUnconfirmed } from "./stream-liveness.ts";
 import type { StreamSessionOrchestratorDeps } from "./stream-session-orchestrator.ts";
 import {
 	getStartSuppressionContext,
+	raiseStartTerminalNotice,
 	reportStartRetry,
 	reportStartTerminalFailure,
 } from "./stream-start-retry-reporting.ts";
@@ -172,6 +173,7 @@ export const streamSessionProductionDeps: StreamSessionOrchestratorDeps = {
 	suppressionContext: getStartSuppressionContext,
 	reportRetry: reportStartRetry,
 	reportTerminalFailure: reportStartTerminalFailure,
+	raiseTerminalNotice: raiseStartTerminalNotice,
 	changeRuntimeConfig: changeEngineRuntimeConfig,
 	publishConfigChangePhase: broadcastConfigChangePhase,
 	// Lazy graph edges retain initialization order; ownership is checked after import.

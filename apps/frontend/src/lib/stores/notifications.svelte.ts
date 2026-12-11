@@ -204,10 +204,15 @@ export function resolveNotificationText(
 	) {
 		// The failure's own sentence, or the copy that points to the device log.
 		const reasonKey = autostartFailureReasonKey(notification.params);
+		// A wait that ran out names its input; no other sentence takes a value.
+		const protocol = notification.params?.protocol;
 		const reason =
 			reasonKey === undefined
 				? undefined
-				: lookupTranslation(translations, reasonKey)?.();
+				: lookupTranslation(
+						translations,
+						reasonKey,
+					)?.(typeof protocol === "string" ? { protocol } : {});
 		return (
 			(reason === undefined
 				? lookupTranslation(translations, AUTOSTART_FAILED_GENERIC_KEY)?.()

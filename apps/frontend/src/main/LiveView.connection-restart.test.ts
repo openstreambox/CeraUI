@@ -217,6 +217,40 @@ describe("LiveView during a supervised connection restart", () => {
 	});
 });
 
+describe("LiveView while a first start waits for its video", () => {
+	it("says it waits for video in the header and the band, and never that it reconnects", () => {
+		render(LiveView);
+		// A Start with nothing on the input: no stream ran, the window opens.
+		hudRestart.reconnect = {
+			state: "reconnecting",
+			remaining_ms: 84_000,
+			token: "w1",
+			first_start: true,
+			input: "rtmp",
+		};
+		flushSync();
+		hudRestart.restarting = true;
+		flushSync();
+
+		expect(headerChip()).toBe("Waiting for video");
+		expect(document.body.textContent).not.toContain("Reconnecting");
+		expect(screen.queryByText(m["live.notStreaming"]())).toBeNull();
+
+		// It ran out: still a start that did not happen, not a reconnection.
+		hudRestart.reconnect = {
+			state: "expired",
+			reason: "no_input",
+			input: "rtmp",
+			resumes: true,
+			token: "w1",
+			first_start: true,
+		};
+		flushSync();
+		expect(headerChip()).toBe("Couldn't start");
+		expect(document.body.textContent).not.toContain("reconnect");
+	});
+});
+
 describe("LiveView after every link was lost", () => {
 	it("says the stream is reconnecting through the window, then holds the session with the window's end until Stop", () => {
 		const { container } = render(LiveView);

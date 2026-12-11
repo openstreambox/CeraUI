@@ -124,6 +124,27 @@ describe("the HUD during a supervised connection restart", () => {
 		expect(screen.queryByTestId("stream-health")).toBeNull();
 	});
 
+	it.each([
+		["waits for video", { input: "rtmp" } as const, "Waiting for video"],
+		["waits for a link", {}, "Starting"],
+	])(
+		"says a first start %s, and never that it reconnects",
+		(_case, extra, label) => {
+			hudRestart.restarting = true;
+			hudRestart.reconnect = {
+				state: "reconnecting",
+				remaining_ms: 60_000,
+				token: "w1",
+				first_start: true,
+				...extra,
+			};
+			render(HudBar);
+			expect(leadBadge()).toBe(label);
+			expect(leadBadge()).not.toContain("Reconnecting");
+			for (const phrase of NEVER) expect(leadBadge()).not.toContain(phrase);
+		},
+	);
+
 	it("announces the restart instead of 'Streaming stopped' when its Stop lands", async () => {
 		hudRestart.streaming = true;
 		render(HudBar);
@@ -222,6 +243,37 @@ describe("the Live header during a supervised connection restart", () => {
 		const chip = screen.getByTestId("live-header-restarting");
 		expect(chip.textContent?.trim()).toBe("Restarting connection");
 		expect(screen.queryByText(m["live.notStreaming"]())).toBeNull();
+	});
+
+	it.each([
+		[
+			"a wait for video",
+			{ reconnect: "reconnecting", firstStart: true, awaitsInput: true },
+			"Waiting for video",
+		],
+		[
+			"a wait for a link",
+			{ reconnect: "reconnecting", firstStart: true },
+			"Starting",
+		],
+		[
+			"a wait that ran out",
+			{ reconnect: "expired", firstStart: true, awaitsInput: true },
+			"Couldn't start",
+		],
+		["a reconnection", { reconnect: "reconnecting" }, "Reconnecting"],
+		[
+			"a reconnection that ran out",
+			{ reconnect: "expired" },
+			"Couldn't reconnect",
+		],
+	] as const)("names %s for what it is", (_case, props, chip) => {
+		render(LiveHeader, {
+			props: { isStreaming: false, restarting: true, ...props },
+		});
+		expect(
+			screen.getByTestId("live-header-restarting").textContent?.trim(),
+		).toBe(chip);
 	});
 
 	it("is live, not restarting, once the stream runs", () => {
