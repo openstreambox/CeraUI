@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
 	CerastreamConnectionError,
 	type GetCapabilitiesResult,
@@ -88,6 +88,7 @@ const silent: CapabilitiesLogger = {
 beforeEach(() => {
 	clearCapabilitiesCache();
 });
+afterEach(clearCapabilitiesCache);
 
 describe("getCapabilities — live", () => {
 	test("a live engine fetch returns the caps and populates the cache", async () => {
