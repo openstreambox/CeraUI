@@ -15,6 +15,18 @@ import { usePrivacyConfig } from "./helpers/remote-privacy-config.ts";
 usePrivacyConfig();
 afterEach(resetSelfFencingState);
 
+/** Results never echo `remote_key` (command-result-dto.ts); the live config shows the outcome. */
+async function expectSettled(
+	result: Promise<Result["payload"]>,
+	reverted: boolean,
+	remoteKey: string,
+) {
+	const payload = await result;
+	expect(payload).toMatchObject({ ok: true, reverted, applied: {} });
+	expect(JSON.stringify(payload)).not.toContain(remoteKey);
+	expect(getConfig().remote_key).toBe(remoteKey);
+}
+
 async function rotate(cid: string, remoteKey: string) {
 	const result = Promise.withResolvers<Result["payload"]>();
 	let expire = () => {};
@@ -52,17 +64,13 @@ test("overlapping expirations restore the original setting in either order", asy
 		const newer = await rotate("newer", "second-key");
 		const [first, second] = olderFirst ? [older, newer] : [newer, older];
 		first.expire();
-		expect(await first.result).toMatchObject({
-			ok: true,
-			reverted: true,
-			applied: { remote_key: olderFirst ? "second-key" : "first-key" },
-		});
+		await expectSettled(
+			first.result,
+			true,
+			olderFirst ? "second-key" : "first-key",
+		);
 		second.expire();
-		expect(await second.result).toMatchObject({
-			ok: true,
-			reverted: true,
-			applied: { remote_key: AUTH_KEY },
-		});
+		await expectSettled(second.result, true, AUTH_KEY);
 		expect(getConfig().remote_key).toBe(AUTH_KEY);
 		expect((await Bun.file(getConfigFilePath()).json()).remote_key).toBe(
 			AUTH_KEY,
@@ -76,34 +84,18 @@ test("expiring an older write cannot undo a newer write of the same value", asyn
 	const newer = await rotate("newer", "first-key");
 	for (const pending of [older, middle]) {
 		pending.expire();
-		expect(await pending.result).toMatchObject({
-			ok: true,
-			reverted: true,
-			applied: { remote_key: "first-key" },
-		});
+		await expectSettled(pending.result, true, "first-key");
 	}
 	newer.expire();
-	expect(await newer.result).toMatchObject({
-		ok: true,
-		reverted: true,
-		applied: { remote_key: AUTH_KEY },
-	});
+	await expectSettled(newer.result, true, AUTH_KEY);
 });
 
 test("confirming a rotation to an already provisional value keeps it", async () => {
 	const older = await rotate("older", "confirmed-key");
 	const newer = await rotate("newer", "confirmed-key");
 	await handleSelfFencingConfirm("newer");
-	expect(await newer.result).toMatchObject({
-		ok: true,
-		reverted: false,
-		applied: { remote_key: "confirmed-key" },
-	});
+	await expectSettled(newer.result, false, "confirmed-key");
 	older.expire();
-	expect(await older.result).toMatchObject({
-		ok: true,
-		reverted: true,
-		applied: { remote_key: "confirmed-key" },
-	});
+	await expectSettled(older.result, true, "confirmed-key");
 	expect(getConfig().remote_key).toBe("confirmed-key");
 });

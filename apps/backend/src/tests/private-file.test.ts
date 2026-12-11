@@ -6,6 +6,7 @@ import {
 	writeFileAtomicSync,
 	writePrivateStatusSync,
 } from "../helpers/config-loader.ts";
+import { logger } from "../helpers/logger.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -139,7 +140,7 @@ test("a public cache keeps the generic writer's mode", async () => {
 	expect(fs.statSync(file).mode & 0o777).toBe(0o644);
 });
 
-test("reports directory sync failure after publishing private bytes", () => {
+test("logs, without throwing, a directory sync failure after publishing private bytes", () => {
 	const { dir, file } = fixture();
 	const sync = fs.fsyncSync;
 	spyOn(fs, "fsyncSync").mockImplementation((fd) => {
@@ -147,9 +148,11 @@ test("reports directory sync failure after publishing private bytes", () => {
 			throw new Error("directory sync failed");
 		sync(fd);
 	});
-	expect(() =>
-		writeFileAtomicSync(file, "synthetic secret", { mode: 0o600 }),
-	).toThrow("directory sync failed");
+	const logged = spyOn(logger, "error").mockImplementation(() => logger);
+	// The renamed file is already the saved state, so a throw would misreport it as unchanged.
+	writeFileAtomicSync(file, "synthetic secret", { mode: 0o600 });
+	expect(logged).toHaveBeenCalledTimes(1);
+	expect(String(logged.mock.calls[0]?.[0])).not.toContain("synthetic secret");
 	expect(fs.readFileSync(file, "utf8")).toBe("synthetic secret");
 	expect(fs.statSync(file).mode & 0o777).toBe(0o600);
 	expect(fs.readdirSync(dir)).toEqual(["state.json"]);

@@ -44,7 +44,11 @@ describe("durable/cache atomic writers", () => {
 
 	it("flushes the complete temp file before rename and its parent directory after rename", () => {
 		const filePath = path.join(tempDir, "config.json");
-		const tmpPath = path.join(tempDir, `.config.json.${process.pid}.tmp`);
+		// The writer picks a random sibling temp name, so find it while it exists.
+		const tempName = new RegExp(
+			`^\\.config\\.json\\.[0-9a-f-]{36}\\.${process.pid}\\.tmp$`,
+		);
+		let tmpPath = "";
 		fs.writeFileSync(filePath, "{}");
 		const contents = '{"bitrate":5000}';
 		const fsync = fs.fsyncSync;
@@ -53,6 +57,11 @@ describe("durable/cache atomic writers", () => {
 			const { dev, ino } = fs.fstatSync(fd);
 			const target = fs.readFileSync(filePath, "utf8");
 			expect(target).toBe(syncedPaths.length === 0 ? "{}" : contents);
+			if (target !== contents) {
+				const temps = fs.readdirSync(tempDir).filter((n) => tempName.test(n));
+				expect(temps).toHaveLength(1);
+				tmpPath = path.join(tempDir, temps[0] as string);
+			}
 			const syncedPath = target === contents ? tempDir : tmpPath;
 			const expected = fs.statSync(syncedPath);
 			expect({ dev, ino }).toEqual({ dev: expected.dev, ino: expected.ino });
@@ -67,6 +76,7 @@ describe("durable/cache atomic writers", () => {
 			writeFileAtomicSync(filePath, contents);
 			expect(syncedPaths).toEqual([tmpPath, tempDir]);
 			expect(fs.readFileSync(filePath, "utf8")).toBe(contents);
+			expect(fs.readdirSync(tempDir)).toEqual(["config.json"]);
 		} finally {
 			sync.mockRestore();
 		}
@@ -126,7 +136,12 @@ describe("durable/cache atomic writers", () => {
 		// Then the unpublished temp already had 0600, and so does the published file.
 		expect(modesAtFlush).toEqual([0o600]);
 		expect(fs.statSync(filePath).mode & 0o777).toBe(0o600);
-		expect(fs.readdirSync(tempDir)).toEqual(["secret.json"]);
+		// The writer opens a fresh exclusive temp, so the leftover is neither reused nor removed.
+		expect(fs.readdirSync(tempDir).sort()).toEqual([
+			`.secret.json.${process.pid}.tmp`,
+			"secret.json",
+		]);
+		expect(fs.readFileSync(tmpPath, "utf8")).toBe("stale");
 	});
 
 	describe("auth_tokens.json", () => {
