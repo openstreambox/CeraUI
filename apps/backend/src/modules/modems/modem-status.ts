@@ -20,6 +20,7 @@ import type { RadioHealth } from "@ceraui/rpc/schemas";
 import { invariant } from "../../helpers/invariant.ts";
 import { logger } from "../../helpers/logger.ts";
 
+import { noteLinksListed } from "../network/link-discovery.ts";
 import { broadcastMsg } from "../ui/websocket-server.ts";
 
 import { resolveGsmAutoconfigSupport } from "./gsm-autoconfig.ts";
@@ -273,6 +274,9 @@ export function broadcastModems(
 			);
 	}
 	broadcastMsg("status", { modems });
+	// After the frame that lists the first row, never ahead of it: a client told
+	// that looking has ended must already hold the row.
+	noteLinksListed("modems", complete);
 
 	// The roaming advisory reconciles AFTER the payload is on the wire, and is
 	// fenced: it is informational, so a failure in it must cost an operator a

@@ -36,6 +36,8 @@ const unrelatedFields: ReadonlySet<string> = new Set([
 	"preview_encoder_realized",
 	"network_ingest",
 	"cellular_initializing",
+	"wifi_looking",
+	"modems_looking",
 	"connection_restarting",
 	"stream_reconnect",
 	"unclaimed_adapters",
