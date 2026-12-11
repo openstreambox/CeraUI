@@ -164,6 +164,7 @@ interface Overrides {
 	relays?: RelayMessage | undefined;
 	managedSlots?: readonly ManagedIngestAccount[] | undefined;
 	destinationValidated?: boolean;
+	lifecycle?: Parameters<typeof assessStart>[0]["lifecycle"];
 	rowOptions?: RowOptions;
 }
 
@@ -191,7 +192,7 @@ function renderChain(over: Overrides = {}) {
 	const assessment = assessStart({
 		...props,
 		caps: "caps" in over ? props.caps : {},
-		lifecycle: "idle",
+		lifecycle: over.lifecycle ?? "idle",
 		optimism: props.optimismState,
 		streaming: props.isStreaming,
 		outcomeUnknown: false,
@@ -266,6 +267,36 @@ describe("StreamSetupChain — three rows in signal order", () => {
 		expect(
 			within(container).getAllByRole("button", { name: /start stream/i }),
 		).toHaveLength(1);
+	});
+});
+
+describe("StreamSetupChain: unconfirmed stream state", () => {
+	it("points to the band's Stop instead of 'Ready to go live', and disables Start", () => {
+		const ready = renderChain({
+			config: { source: "cam-1", relay_server: "fra" } as ConfigMessage,
+		});
+		expect(ready.container.textContent).toContain("Ready to go live");
+		ready.unmount();
+
+		for (const lifecycle of ["reconciling", "stop_failed"] as const) {
+			const { container, unmount } = renderChain({
+				config: { source: "cam-1", relay_server: "fra" } as ConfigMessage,
+				lifecycle,
+			});
+			expect(container.textContent).not.toContain("Ready to go live");
+			// The bar points to the band's Stop, the next step; no fix of its own.
+			expect(container.textContent).toContain("Stop the stream above first");
+			expect(
+				container
+					.querySelector('[data-testid="live-bar"]')
+					?.getAttribute("data-state"),
+			).toBe("pending");
+			const start = within(container).getByRole("button", {
+				name: /start stream/i,
+			});
+			expect((start as HTMLButtonElement).disabled).toBe(true);
+			unmount();
+		}
 	});
 });
 
