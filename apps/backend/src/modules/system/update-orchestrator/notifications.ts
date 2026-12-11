@@ -210,10 +210,9 @@ export function notifyUpdate(
 			case "refused":
 				emitEvent(eventCodes.refused, {
 					id: event.id,
-					reason: String(logRedact(redactRetainedAddressParts(event.reason))).slice(
-						0,
-						EVENT_TEXT_LIMIT,
-					),
+					reason: String(
+						logRedact(redactRetainedAddressParts(event.reason)),
+					).slice(0, EVENT_TEXT_LIMIT),
 				});
 				break;
 			default: {

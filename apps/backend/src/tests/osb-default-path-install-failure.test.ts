@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EVENT_TEXT_LIMIT } from "@ceraui/rpc/events";
 import type { UpdateState } from "@ceraui/rpc/schemas";
+import { setAddressPartRedactionSource } from "../helpers/address-part-redaction.ts";
 import { resetEventEmitterForTest } from "../modules/events/emit.ts";
 import { setImageAptSourceReaderForTest } from "../modules/system/image-apt-source.ts";
 import { setImageOwnedPackagesReaderForTest } from "../modules/system/image-owned-packages.ts";
@@ -19,6 +20,7 @@ import {
 } from "../modules/system/software-updates.ts";
 import { setCeraliveSourcesFileForTest } from "../modules/system/update-apt-channel.ts";
 import { setUpdateCapabilityPathForTest } from "../modules/system/update-capabilities.ts";
+import { notifyUpdate } from "../modules/system/update-orchestrator/notifications.ts";
 import { UpdateQuarantine } from "../modules/system/update-orchestrator/quarantine.ts";
 import {
 	checkUpdatesNow,
@@ -215,6 +217,47 @@ test("standalone install discovery failure publishes a plain failure and the nex
 	expect(wire).toEqual({ kind: "failed", reason: "discovery_failed" });
 	expect(await runSoftwareUpdateCheck()).toBeNull();
 	expect(getUpdateState().kind).toBe("available");
+});
+
+test("refusal events redact the full reason before limiting its length", () => {
+	const recorded: unknown[] = [];
+	resetEventEmitterForTest({
+		bootId: () => "66d8d1808694489b8c3a3fb4795cab24",
+		tailSeq: () => 0,
+		readEvents: () => [],
+		appendEvent: ({ code, params }) => {
+			recorded.push({ code, params });
+		},
+		log: () => {},
+	});
+
+	const host = "updates.example.test";
+	const part = "Zq3_fixture_address_part_0042";
+	const prefix = "x".repeat(EVENT_TEXT_LIMIT - 13);
+	const previous = setAddressPartRedactionSource(() => [{ host, part }]);
+	try {
+		notifyUpdate({
+			kind: "refused",
+			id: "test-address",
+			reason: `${prefix} ${part} tail`,
+		});
+		notifyUpdate({
+			kind: "refused",
+			id: "test-credential",
+			reason: `${prefix} ${part} eyJfixture.payload.signature`,
+		});
+
+		expect(recorded).toContainEqual({
+			code: "update_refused",
+			params: { id: "test-address", reason: `${prefix} [REDACTED] t` },
+		});
+		expect(recorded).toContainEqual({
+			code: "update_refused",
+			params: { id: "test-credential", reason: "[REDACTED]" },
+		});
+	} finally {
+		setAddressPartRedactionSource(previous);
+	}
 });
 
 test("a long package commit failure reason still produces an update event", async () => {
