@@ -80,7 +80,8 @@ interface Redactor {
 	 * an older build logged stays out even when it is no longer held. A value
 	 * that is exactly one held secret, or a key's value widened over a held
 	 * secret that crosses it, gets that secret's typed marker; SRT passphrase
-	 * fields get theirs. The export applies this before `known`; the bundle
+	 * fields get theirs. Credential members are masked too, by their parent
+	 * keys as well (`{"ssh":{"hash":…}}`). The export applies this before `known`; the bundle
 	 * passes `{ keys: true }` to `text` instead, which merges these spans with
 	 * its other matches on the same original text.
 	 */
@@ -287,7 +288,12 @@ export function buildRedactor(
 			let text = "";
 			let position = 0;
 			let redactions = 0;
-			for (const span of keySpans(value)) {
+			// Credential members too, parent keys included; where they overlap
+			// a key's value the earlier span's marker is kept.
+			const spans = [...keySpans(value), ...credentialSpans(value)].sort(
+				(a, b) => a.start - b.start || b.end - a.end,
+			);
+			for (const span of spans) {
 				if (span.end <= position) continue;
 				const start = Math.max(span.start, position);
 				text += value.slice(position, start) + markerFor(span.marker);

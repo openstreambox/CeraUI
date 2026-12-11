@@ -11,6 +11,7 @@ import {
 import { credentialWordMarker } from "../../helpers/secret-key-words.ts";
 import { isSensitiveProcedure } from "../../rpc/rpc-logging.ts";
 import { sourceOfUnit } from "./catalog.ts";
+import { maskCredentialMembers } from "./credential-members.ts";
 
 export type RawJournalRecord = LogEntry & {
 	readonly messageId: string | null;
@@ -235,6 +236,11 @@ export function toLogEntry(record: RawJournalRecord): LogEntry {
  */
 export function toViewerEntry(record: RawJournalRecord): LogEntry {
 	const entry = toLogEntry(record);
-	const message = clipJournalMessage(redactTextSecrets(entry.message));
+	// On the text before the cut, so a clipped JSON object still parses and
+	// a credential under a parent key (`{"ssh":{"hash":…}}`) is still found.
+	const original = journalTextBeforeCut(record)?.message ?? entry.message;
+	const message = clipJournalMessage(
+		redactTextSecrets(maskCredentialMembers(original)),
+	);
 	return message === entry.message ? entry : { ...entry, message };
 }

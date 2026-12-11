@@ -4,7 +4,7 @@ import winston from "winston";
 import { isDevelopment } from "../mocks/mock-config.ts";
 import { retainedAddressPartSpans } from "./address-part-redaction.ts";
 import { BEARER_RE, modemBearerDiagnosticSpan } from "./bearer-redaction.ts";
-import { isSecretWordKey } from "./secret-key-words.ts";
+import { credentialWordMarker, isSecretWordKey } from "./secret-key-words.ts";
 import {
 	maskSecretValues,
 	type SecretTextRules,
@@ -425,11 +425,13 @@ export function redactTextSecrets(text: string): string {
 /**
  * JSON fields only, SRT passphrase fields left out: the export and the bundle
  * mask those, and `key=` assignments, themselves with typed markers, which a
- * generic marker written first would pre-empt.
+ * generic marker written first would pre-empt. A credential word key keeps its
+ * labelled marker (`ssh_pass` gives `[REDACTED:ssh]`), so the export and the
+ * bundle, which read the text after this, still name what was taken out.
  */
 const JSON_TEXT_RULES: SecretTextRules = {
 	isSecretKey: (key) => isSensitiveKey(key) && !/passphrase/i.test(key),
-	marker: () => REDACTED,
+	marker: (key) => credentialWordMarker(key) ?? REDACTED,
 	assignments: false,
 };
 
