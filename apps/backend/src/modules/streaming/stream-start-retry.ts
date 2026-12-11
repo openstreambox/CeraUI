@@ -88,6 +88,8 @@ export type StartRetryRunDeps = {
 	) => RetryTimer;
 	readonly cancelDeadline: (timer: RetryTimer) => void;
 	readonly cleanupDeadlineMs: number;
+	/** Absolute cutoff for media attempts, with cleanup reserved by the caller. */
+	readonly launchDeadlineAt?: number;
 	/**
 	 * Remaining grace of a bounded pre-engine gate the launch is legitimately
 	 * sitting in, else 0. While positive the attempt deadline is deferred rather
@@ -127,6 +129,12 @@ const NO_SUPPRESSION: SuppressionContext = {
 // Slack added when deferring the attempt deadline behind a pre-engine gate, so
 // the gate's own timeout always resolves first instead of tying with it.
 const GATE_DEFERRAL_SLACK_MS = 500;
+
+function remainingLaunchTime(deps: StartRetryRunDeps): number {
+	return deps.launchDeadlineAt === undefined
+		? Infinity
+		: deps.launchDeadlineAt - (deps.now ?? Date.now)();
+}
 
 type LaunchOutcome =
 	| { readonly result: "started" }
@@ -171,10 +179,11 @@ function runLaunchWithinDeadline(
 		const onDeadline = () => {
 			if (settled) return;
 			const gateRemainingMs = deps.pendingGateRemainingMs?.() ?? 0;
-			if (gateRemainingMs > 0) {
+			const hardRemainingMs = remainingLaunchTime(deps);
+			if (gateRemainingMs > 0 && hardRemainingMs > 0) {
 				timer = deps.scheduleDeadline(
 					onDeadline,
-					gateRemainingMs + GATE_DEFERRAL_SLACK_MS,
+					Math.min(gateRemainingMs + GATE_DEFERRAL_SLACK_MS, hardRemainingMs),
 				);
 				return;
 			}
@@ -205,7 +214,10 @@ function runLaunchWithinDeadline(
 			const cleanupDeadline = new Promise<false>((resolveDeadline) => {
 				cleanupTimer = deps.scheduleDeadline(
 					() => resolveDeadline(false),
-					deps.cleanupDeadlineMs,
+					Math.max(
+						0,
+						deps.cleanupDeadlineMs + Math.min(0, remainingLaunchTime(deps)),
+					),
 				);
 			});
 			void Promise.race([cleanup, cleanupDeadline]).then(
@@ -213,10 +225,16 @@ function runLaunchWithinDeadline(
 				() => finishTimedOut("cleanup_failed"),
 			);
 		};
-		timer = deps.scheduleDeadline(onDeadline, deadlineMs);
+		timer = deps.scheduleDeadline(
+			onDeadline,
+			Math.max(0, Math.min(deadlineMs, remainingLaunchTime(deps))),
+		);
 		deps.setCancelWait(() => {
 			if (settled) return;
-			if (timer !== undefined) deps.cancelDeadline(timer);
+			// A cancelled restoration can still have a hung dispatch. Keep its
+			// deadline so the cleanup bound applies in that case as well.
+			if (deps.launchDeadlineAt === undefined && timer !== undefined)
+				deps.cancelDeadline(timer);
 			deps.setCancelWait(undefined);
 		});
 	});
@@ -268,6 +286,22 @@ export async function runStartWithRetry(
 	let attempts = 0;
 
 	while (true) {
+		const hardRemainingMs = remainingLaunchTime(deps);
+		if (hardRemainingMs <= 0) {
+			return deps.cancelled()
+				? { result: "cancelled", liveness: "idle" }
+				: {
+						result: "failed",
+						liveness: "idle",
+						failure: {
+							attemptId: deps.attemptId,
+							phase: "connect",
+							class: "start_timeout",
+							code: "start_attempt_deadline",
+							retriable: false,
+						},
+					};
+		}
 		attempts += 1;
 		const remainingBeforeLaunch = Math.max(
 			0,
@@ -281,6 +315,7 @@ export async function runStartWithRetry(
 					DEFAULT_START_RETRY_POLICY.attemptTimeoutMs ??
 					policy.totalBudgetMs,
 				remainingBeforeLaunch,
+				hardRemainingMs,
 			),
 		);
 		if (launch.result === "cancelled" || deps.cancelled()) {
@@ -360,7 +395,10 @@ export async function runStartWithRetry(
 					: policy;
 			policy = retryPolicy;
 			const delayMs = nextBackoffDelayMs(attempts - 1, retryPolicy);
-			const remainingMs = retryPolicy.totalBudgetMs - elapsedMs;
+			const remainingMs = Math.min(
+				retryPolicy.totalBudgetMs - elapsedMs,
+				remainingLaunchTime(deps),
+			);
 
 			if (
 				liveness === "idle" &&

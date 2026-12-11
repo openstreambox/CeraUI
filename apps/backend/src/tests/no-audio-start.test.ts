@@ -83,6 +83,7 @@ import {
 	type StagedConfigFields,
 	stageConfigChange,
 } from "../modules/streaming/config-change-staging.ts";
+import { tryAcquireModemMutation } from "../modules/streaming/lifecycle-admission.ts";
 import { savedSettingsMatchActiveStream } from "../modules/streaming/network-input-recovery.ts";
 import {
 	initPipelines,
@@ -1772,6 +1773,30 @@ async function running(asrc: string, shape: Shape) {
 	savePressed(asrc, shape);
 	expect(await start()).toMatchObject({ success: true });
 }
+
+test("an engine restart restores the stream after an active modem mutation releases", async () => {
+	await running("Primary", "mix");
+	await loseEngine();
+	const mutation = tryAcquireModemMutation("modem-under-test");
+	if (!mutation.admitted) throw new Error("expected the modem mutation lease");
+	const reachedAdmission = Promise.withResolvers<void>();
+	const blockingMutation = streamSessionProductionDeps.blockingMutation;
+	spyOn(streamSessionProductionDeps, "blockingMutation").mockImplementation(
+		(deferActiveMutation) => {
+			reachedAdmission.resolve();
+			return blockingMutation?.(deferActiveMutation);
+		},
+	);
+	const restoring = restore();
+	try {
+		await Promise.race([reachedAdmission.promise, restoring]);
+		expect(engine.startRequests).toHaveLength(1);
+	} finally {
+		mutation.lease.release();
+	}
+	expect(await restoring).toMatchObject({ result: "recovered" });
+	expect(engine.startRequests).toHaveLength(2);
+});
 
 const mutedSecond = mixed(wire("Primary", [1]), {
 	...wire("Second", [2]),
