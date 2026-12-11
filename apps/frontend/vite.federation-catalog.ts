@@ -1,3 +1,4 @@
+import { messageKeys, readMergedCatalog } from "../../packages/i18n/scripts/catalog-overlay.js";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -52,12 +53,9 @@ const BARREL_ENTRY = /^\t\[("(?:[^"\\]|\\.)*")\]: (_\d+),$/;
 
 const EMPTY_BARREL = "export const messages = {};\n";
 
-/** Every dotted key in the base catalog, `$schema` excluded. */
+/** Every dotted key in the merged English catalog. */
 export function readCatalogKeys(): string[] {
-	const catalog = JSON.parse(
-		readFileSync(join(i18n, "messages/en.json"), "utf8"),
-	) as Record<string, unknown>;
-	return Object.keys(catalog).filter((key) => key !== "$schema");
+	return messageKeys(readMergedCatalog("en"));
 }
 
 /**

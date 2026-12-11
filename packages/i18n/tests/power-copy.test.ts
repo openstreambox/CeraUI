@@ -1,11 +1,13 @@
 import {expect,test} from "bun:test";
 import {POWER_COPY,localizePowerText,powerText} from "../src/power-copy.ts";
-test("all catalogs cover every power sentence and parameter", async()=> {
- for (const file of new Bun.Glob("*.json").scanSync({cwd:new URL("../messages",import.meta.url).pathname})) {
-  const catalog=await Bun.file(new URL(`../messages/${file}`,import.meta.url)).json();
+import { CATALOG_LOCALES, readMergedCatalog } from "../scripts/catalog-overlay.js";
+test("all catalogs cover every power sentence and parameter", () => {
+ for (const locale of CATALOG_LOCALES) {
+  const catalog = readMergedCatalog(locale);
   for (const [key,text] of Object.entries(POWER_COPY)) {
-   expect(catalog[`notifications.power.${key}`]).toBeString();
-   expect(catalog[`notifications.power.${key}`].match(/\{\w+\}/g) ?? []).toEqual(text.match(/\{\w+\}/g) ?? []);
+   const pattern = catalog[`notifications.power.${key}`];
+   if (typeof pattern !== "string") throw new Error(`${locale}: missing power copy for ${key}`);
+   expect(pattern.match(/\{\w+\}/g) ?? []).toEqual(text.match(/\{\w+\}/g) ?? []);
   }
  }
 });
