@@ -64,6 +64,8 @@ const TERMINAL_NOTIFICATION_KEYS: Readonly<Record<StartFailureClass, string>> =
 		capture_source_unavailable:
 			"notifications.streamStartCaptureSourceUnavailableFailed",
 		update_in_progress: "notifications.streamStartUpdateInProgressFailed",
+		// The Live toast's own line: it already says what to check.
+		receiver_unreachable: "live.startFailure.class.receiver_unreachable",
 	};
 
 // The class alone names no operator action — an unsupported signal format, a
@@ -99,6 +101,11 @@ const CAPTURE_TERMINAL_FALLBACK_MESSAGES: Readonly<
 
 function terminalNotificationKey(diagnostic: StartRetryDiagnostic): string {
 	if (
+		diagnostic.class === "start_invalid" &&
+		diagnostic.code === "srt_encryption_unavailable"
+	)
+		return "notifications.streamStartSrtEncryptionUnavailableFailed";
+	if (
 		diagnostic.class === "capture_source_unavailable" &&
 		diagnostic.captureCause !== undefined
 	) {
@@ -111,6 +118,11 @@ function terminalFallbackMessage(
 	diagnostic: StartRetryDiagnostic,
 ): string | undefined {
 	if (
+		diagnostic.class === "start_invalid" &&
+		diagnostic.code === "srt_encryption_unavailable"
+	)
+		return "Saved SRT encryption settings are not supported. Clear them before starting.";
+	if (
 		diagnostic.class === "capture_source_unavailable" &&
 		diagnostic.captureCause !== undefined
 	) {
@@ -122,10 +134,12 @@ function terminalFallbackMessage(
 // A class whose terminal cause has nothing to do with the engine needs its own
 // untranslated fallback — the generic one points at the in-app log viewer.
 const TERMINAL_FALLBACK_MESSAGES: Partial<Record<StartFailureClass, string>> = {
+	receiver_unreachable:
+		"The relay server or receiver didn't answer. Check it's running and the address is right.",
 	audio_source_unavailable:
 		"Stream failed to start: the selected audio input is not available. Reconnect it or choose another audio source.",
 	modem_transition_active:
-		"Stream failed to start: a modem is switching USB mode and its link is about to change. Wait for the switch to finish, then start again.",
+		"Stream failed to start: a modem is switching USB mode or reconnecting, and its link is about to change. Wait for it to finish, then start again.",
 	recovery_pending:
 		"Stream failed to start: the device is still finishing modem recovery after a restart. Try again in a moment.",
 	mutation_blocked:
@@ -163,7 +177,10 @@ function notificationParams(
 	};
 }
 
-export function reportStartRetry(diagnostic: StartRetryDiagnostic): void {
+export function reportStartRetry(
+	diagnostic: StartRetryDiagnostic,
+	options: { readonly notify?: boolean } = {},
+): void {
 	logger.warn("stream start retry scheduled", diagnostic);
 	if (diagnostic.retry.state === "scheduled") {
 		try {
@@ -179,6 +196,8 @@ export function reportStartRetry(diagnostic: StartRetryDiagnostic): void {
 	}
 	if (diagnostic.retry.state !== "scheduled" || diagnostic.retry.suppressed)
 		return;
+	// The caller says what is happening itself (the reconnect window).
+	if (options.notify === false) return;
 	if (!isRetryableStartClass(diagnostic.class)) {
 		logger.error("stream start retry invariant violated", diagnostic);
 		return;
@@ -199,6 +218,7 @@ export function reportStartRetry(diagnostic: StartRetryDiagnostic): void {
 
 export function reportStartTerminalFailure(
 	diagnostic: StartRetryDiagnostic,
+	options: { readonly notify?: boolean } = {},
 ): void {
 	logger.error("stream start failed", diagnostic);
 	try {
@@ -215,6 +235,10 @@ export function reportStartTerminalFailure(
 		// Event history must not alter stream control.
 	}
 	notificationRemove("stream_start_retry");
+	// The caller explains this failure itself (a connection restart, or the
+	// reconnect window that keeps trying): a second, scarier notice would
+	// contradict it.
+	if (options.notify === false) return;
 	// Deliberately NOT persistent: a capture failure already has its own standing
 	// mechanism (`hdmi_error`, raised and retracted by the signal watcher), and a
 	// second permanent band for the same physical condition is one an operator

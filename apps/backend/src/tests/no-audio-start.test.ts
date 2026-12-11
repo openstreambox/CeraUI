@@ -357,6 +357,55 @@ async function stop() {
 const launchedAudio = () => engine.startRequests.map(({ audio }) => audio);
 const disk = () => Bun.file(getConfigFilePath()).json();
 
+test("a start with a balancer override sends the applied balancer to the engine and saves it", async () => {
+	getConfig().balancer = "adaptive";
+	saveConfig();
+
+	const result = await start({ balancer: "fixed" });
+
+	expect(result).toMatchObject({
+		success: true,
+		applied: { balancer: "fixed" },
+	});
+	expect(engine.startRequests).toHaveLength(1);
+	expect(engine.startRequests[0]?.bitrate.balancer).toBe(
+		result.applied?.balancer,
+	);
+	expect(await disk()).toMatchObject({ balancer: "fixed" });
+});
+
+test("a start without a balancer override uses the saved balancer", async () => {
+	getConfig().balancer = "fixed";
+	saveConfig();
+
+	expect(await start()).toMatchObject({ success: true });
+
+	expect(engine.startRequests).toHaveLength(1);
+	expect(engine.startRequests[0]?.bitrate.balancer).toBe("fixed");
+	expect(await disk()).toMatchObject({ balancer: "fixed" });
+});
+
+test("a start without a balancer keeps the setting saved during relay lookup", async () => {
+	getConfig().balancer = "adaptive";
+	saveConfig();
+	GATES["relay address lookup"]?.();
+
+	const started = start();
+	await reached.promise;
+	const saved = await call(
+		setConfigProcedure,
+		{ balancer: "aimd" },
+		{ context: makeRpcContext() },
+	);
+	expect(saved).toMatchObject({ success: true, applied: { balancer: "aimd" } });
+	gate.resolve();
+
+	expect(await started).toMatchObject({ success: true });
+	expect(engine.startRequests).toHaveLength(1);
+	expect(engine.startRequests[0]?.bitrate.balancer).toBe("aimd");
+	expect(await disk()).toMatchObject({ balancer: "aimd" });
+});
+
 test.each(Object.keys(GATES))(
 	"a microphone picked during %s leaves the accepted No audio Start without audio, and the next Start uses the pick",
 	async (stage) => {
@@ -1656,6 +1705,53 @@ test.each([
 		);
 	},
 );
+
+test("an engine restart restores the single input a Start's engine took instead of the saved mix", async () => {
+	// The engine receiving the Start does not advertise the mix; the one the
+	// restoration reaches does.
+	spyOn(
+		CerastreamBackend.prototype as unknown as {
+			readStartCapabilities: () => Promise<GetCapabilitiesResult | undefined>;
+		},
+		"readStartCapabilities",
+	).mockResolvedValueOnce({ ...CAPS, audio_mix: undefined });
+	await running("Primary", "mix");
+	expect(launchedAudio()).toEqual([device("Primary")]);
+	expect(captureArmedStreamConfig().audio_inputs).toBeNull();
+	expect(await restart()).toEqual(device("Primary"));
+});
+
+test("an engine restart restores the single input a Start sent when the shared snapshot had no mix", async () => {
+	// Assembly leaves the mix out before any engine is asked; the engine the
+	// restoration reaches does advertise it.
+	const snapshot = async (caps: GetCapabilitiesResult) => {
+		clearCapabilitiesCache();
+		await initPipelines({
+			fetchEngineCapabilities: async () => ({
+				caps,
+				schemaVersion: SCHEMA_VERSION,
+			}),
+			fetchEngineDevices: async () => ({ devices: [] }),
+		});
+	};
+	await snapshot({ ...CAPS, audio_mix: undefined });
+	await running("Primary", "mix");
+	expect(launchedAudio()).toEqual([device("Primary")]);
+	expect(captureArmedStreamConfig().audio_inputs).toBeNull();
+	await snapshot(CAPS);
+	expect(await restart()).toEqual(device("Primary"));
+});
+
+test("an engine restart keeps a resolution the Start left automatic automatic after one is saved", async () => {
+	await running("Primary", "mix");
+	expect(engine.startRequests.at(-1)).not.toHaveProperty("resolution");
+	// Saved after the Start without applying to the running stream.
+	getConfig().resolution = "720p";
+	saveConfig();
+	await restart();
+	expect(engine.startRequests).toHaveLength(2);
+	expect(engine.startRequests.at(-1)).not.toHaveProperty("resolution");
+});
 
 test("an engine restart restores the level the engine applied, not the one asked for", async () => {
 	liveEngine(undefined, (update) => ({ ...update, gain_db: -11 }));
@@ -2972,7 +3068,9 @@ test.each([
 		missing,
 		legacy,
 	}) => {
-		const peer = await scopedStartPeer("legacy-success");
+		const peer = await scopedStartPeer("legacy-success", {
+			audio_mix: CAPS.audio_mix,
+		});
 		const clients: CerastreamClient[] = [];
 		onTestFinished(async () => {
 			for (const client of clients) await client.close();
