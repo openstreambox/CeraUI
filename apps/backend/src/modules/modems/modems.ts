@@ -61,6 +61,11 @@ import {
 	readCarrierIntent,
 	writeCarrierIntent,
 } from "./automatic-carrier-intent.ts";
+import {
+	parseDellCarrierConfigs,
+	pdcId,
+	qmiActivationRequested,
+} from "./carrier-config-protocol.ts";
 import { selectCarrierProfile } from "./carrier-profile-scope.ts";
 import { automaticProfileConnectionFlags } from "./cellular-preparation.ts";
 import { requestDataPathCheck } from "./data-path-check.ts";
@@ -72,13 +77,20 @@ import { reconcileDuplicateGsmProfiles } from "./gsm-duplicate-reconcile.ts";
 import { setGsmOperatorName } from "./gsm-operators-cache.ts";
 import {
 	mmcliBinary,
+	mmcliParseSep,
 	mmGetModem,
+	mmList,
+	mmReadModem,
 	mmSetNetworkTypes,
 	type NetworkType,
 } from "./mmcli.ts";
 import { noteModeSetInModemSettings } from "./mode-choice-saved.ts";
 import { modemNetworkScan } from "./modem-network-scan.ts";
 import { sanitizeModemConfigForNetworkManager } from "./modem-nm-config.ts";
+import {
+	noteModemDial,
+	noteModemDialConnected,
+} from "./modem-ready-activation.ts";
 import {
 	isModemPairAtStableKey,
 	type ReadyModemSim,
@@ -89,6 +101,12 @@ import { getModem, type Modem, type ModemConfig } from "./modems-state.ts";
 import { modemStableKeyForId } from "./mutation-identity.ts";
 import { tryClaimNetworkModeWrite } from "./network-mode-slot.ts";
 import { expectNetworkTypeAfterRestart } from "./network-type-restart-check.ts";
+import {
+	dialModemProfile,
+	type ProfileActivation,
+	readProfileActivationWithin,
+	watchModemProfile,
+} from "./save-dial.ts";
 import type { RequestedFamily } from "./subscription-policy.ts";
 import type { InitialEpsSettings } from "./transport-policy.ts";
 import {
@@ -128,6 +146,74 @@ type ModemConfigMessage = {
 		network_type?: unknown;
 	};
 };
+
+export { mmList as listManagedModemIndices };
+
+/** Live modem properties, including the firmware's carrier configuration. */
+export async function readManagedModemProperties(index: number) {
+	return mmcliParseSep(
+		await run(mmcliBinary, ["-K", "-m", String(index)], {
+			timeout: 2000,
+			maxBuffer: 65536,
+		}),
+	);
+}
+
+type DellCarrierPort = {
+	port: string;
+	device: string;
+	generation: string;
+	mbim: boolean;
+};
+
+async function dellCarrierArgs(target: DellCarrierPort): Promise<string[]> {
+	const sysfs = await realpath(`/sys/class/usbmisc/${target.port}/device`);
+	if (
+		!sysfs.startsWith(`${target.device}/`) ||
+		(await usbGeneration(target.device)) !== target.generation
+	)
+		throw new Error("Carrier configuration port changed");
+	return [
+		"-d",
+		`/dev/${target.port}`,
+		"-p",
+		...(target.mbim ? ["--device-open-mbim"] : []),
+	];
+}
+
+export async function listDellCarrierConfigs(target: DellCarrierPort) {
+	const args = await dellCarrierArgs(target);
+	return parseDellCarrierConfigs(
+		await run("qmicli", [...args, "--pdc-list-configs=software"], {
+			timeout: 10_000,
+			maxBuffer: 65536,
+		}),
+	);
+}
+
+export async function requestDellCarrierConfig(
+	target: DellCarrierPort,
+	id: string,
+	onReset: () => void,
+): Promise<boolean> {
+	if (!pdcId.test(id)) return false;
+	const args = await dellCarrierArgs(target);
+	onReset();
+	try {
+		const stdout = await run(
+			"qmicli",
+			[...args, `--pdc-activate-config=software,${id}`],
+			{ timeout: 10_000, maxBuffer: 65536 },
+		);
+		return qmiActivationRequested({ stdout });
+	} catch (error) {
+		return (
+			typeof error === "object" &&
+			error !== null &&
+			qmiActivationRequested(error)
+		);
+	}
+}
 
 type ModemScanMessage = {
 	scan: {
@@ -398,6 +484,37 @@ export type ModemApplyDeps = {
 		config: ModemConfig,
 	) => Promise<number>;
 	readonly disconnect: (connectionUuid: ConnectionUUID) => Promise<unknown>;
+	/**
+	 * Dial the profile and say whether it is up once NetworkManager has
+	 * settled: false when it is not, or when the wait ran out.
+	 */
+	readonly connect: (
+		connectionUuid: ConnectionUUID,
+		device: number,
+	) => Promise<boolean>;
+	/**
+	 * Wait for a dial NetworkManager is already running on the profile, without
+	 * starting one. `undefined`: its state could not be read. Optional so a
+	 * harness that never meets such a profile need not name it; absent, that
+	 * dial is not waited for.
+	 */
+	readonly watch?: (
+		connectionUuid: ConnectionUUID,
+	) => Promise<boolean | undefined>;
+	/**
+	 * The profile's state in NetworkManager at this moment, for a save that
+	 * took nothing down. Optional like `watch`; absent, such a save neither
+	 * dials nor waits.
+	 */
+	readonly readActivation?: (
+		connectionUuid: ConnectionUUID,
+	) => Promise<ProfileActivation>;
+	/**
+	 * Whether ModemManager has the modem registered and without a connection
+	 * at this moment. `undefined`: it could not be read. Asked only for a
+	 * profile that read idle.
+	 */
+	readonly readRegistered?: (device: number) => Promise<boolean | undefined>;
 	readonly setNetworkTypes: (
 		id: number,
 		allowed: string,
@@ -496,11 +613,42 @@ export function setNetworkTypeRestartDepsForTest(
 	defaultNetworkTypeRestartDeps = deps ?? realNetworkTypeRestartDeps;
 }
 
+/**
+ * How long each of the two reads behind the decision to dial may take. Both
+ * answer in well under 100 ms on a board; one that is not there by then is
+ * not waited for, and nothing is dialled on a state nobody read.
+ */
+const DIAL_DECISION_READ_MS = 3000;
+
 export const defaultModemApplyDeps: ModemApplyDeps = {
 	writeConnection: updateModemConnection,
 	readConnectionHold: readModemConnectionHold,
 	enforceAcrossProfiles: enforceModemConfigAcrossProfiles,
 	disconnect: nmDisconnect,
+	connect: async (connectionUuid, device) => {
+		// On the clock the redial and the first activation space themselves by,
+		// so neither dials this modem again on top of the save's own dial. A dial
+		// that ended connected is marked as one: the next registration then waits
+		// the short return delay, not the five minutes that follow a failed dial.
+		const key = modemStableKeyForId(device);
+		if (key !== undefined) noteModemDial(key);
+		const up = await dialModemProfile(connectionUuid);
+		if (up && key !== undefined) noteModemDialConnected(key);
+		return up;
+	},
+	watch: (connectionUuid) => watchModemProfile(connectionUuid),
+	readActivation: (connectionUuid) =>
+		readProfileActivationWithin(connectionUuid, DIAL_DECISION_READ_MS),
+	readRegistered: async (device) => {
+		const read = await mmReadModem(device, {
+			timeoutMs: DIAL_DECISION_READ_MS,
+		});
+		// `connected` is not asked for: the modem then has a bearer on another
+		// profile, and a dial of this one would take that away.
+		return read.ok
+			? read.info["modem.generic.state"] === "registered"
+			: undefined;
+	},
 	setNetworkTypes: mmSetNetworkTypes,
 	autoconfigSupported: resolveGsmAutoconfigSupport,
 	carrierApn: readCarrierApn,
@@ -522,7 +670,14 @@ export type ModemConfigRefusal =
 	| "write_failed";
 
 export type ModemConfigOutcome =
-	| { ok: true; reconnected: boolean; restarting?: true }
+	| {
+			ok: true;
+			/** The save dialled the modem and NetworkManager reported it up. */
+			reconnected: boolean;
+			restarting?: true;
+			/** The save dialled the modem and it is not up: the save landed, the link did not. */
+			disconnected?: true;
+	  }
 	| { ok: false; reason: ModemConfigRefusal };
 
 /**
@@ -759,8 +914,7 @@ async function applyModemConfigClaimed(
 	// UNCONDITIONALLY, so re-saving an untouched dialog, or toggling roaming and
 	// putting it back, tore the bearer down for nothing. A write that failed is
 	// likewise nothing to reactivate for.
-	// The hold is read only once a change is established, so an untouched save
-	// costs no nmcli spawn either.
+	// The hold is read only once a change is established.
 	const changed =
 		written && diffModemConnectionFields(previousFields, nextFields).length > 0;
 	const decision = changed
@@ -778,7 +932,6 @@ async function applyModemConfigClaimed(
 		);
 		await deps.disconnect(connUuid);
 	}
-
 	// A refused radio-mode write is a FAILED save, not a footnote. This used to
 	// be swallowed on the theory that the configure-echo reported it — but the
 	// echo parrots the REQUEST, so a mode the modem rejected reached the operator
@@ -856,6 +1009,73 @@ async function applyModemConfigClaimed(
 			);
 		}
 	}
+	// `nmcli conn down` is a disconnect the user asked for as far as
+	// NetworkManager is concerned: it holds the profile back from autoconnect
+	// until something activates it again, and neither the first-activation
+	// intent (one per ModemManager object) nor the redial (profiles preparation
+	// owns) does that for a hand-set profile. Measured on a ROCK 5B+ with a
+	// cellular modem: after a save that changed the APN the modem stayed
+	// registered and disconnected for the 10 minutes it was watched. So the
+	// save that takes the bearer down also dials it, after the network type is
+	// written, and reports NetworkManager's answer. A restarting module is
+	// dialled when it is back, by the first-activation intent.
+	//
+	// A registered modem whose profile NetworkManager is not holding is dialled
+	// as well, changed or not: a profile left down by an earlier save or a
+	// failed dial has nothing else that would start it, and "save again" is the
+	// one retry the dialog can offer.
+	//
+	// Whether to dial is read now, from NetworkManager and ModemManager, and
+	// never taken from the status row: the row is up to half a minute old, so a
+	// modem it still shows connected can be off the network, and one it shows
+	// registered can have lost its registration. The reads come here, after the
+	// writes above, because NetworkManager dials a changed profile by itself and
+	// a read taken earlier would miss that.
+	//
+	//  - The profile is up: nothing to do, and the save claims no reconnect.
+	//  - NetworkManager is working on it: not dialled, because an Up would
+	//    restart that activation. The save waits for it and reports what came of
+	//    it, so a dial that fails there is not answered with a plain "saved".
+	//  - The profile is idle and the modem is registered: the save dials.
+	//  - The profile is idle and the modem is not registered: left to connect in
+	//    its own time, as before.
+	//  - A state that could not be read is no evidence for any of these.
+	//
+	// The read of the modem takes time, up to its 3 s limit when ModemManager is
+	// slow, and NetworkManager can have started its own dial by the end of it.
+	// So the profile is read once more after it, and only a profile that is
+	// still idle is dialled. What is left between that read and the Up is one
+	// process start.
+	//
+	// An unchanged save on a connected modem costs one `nmcli` read for this.
+	let afterSave: "dial" | "watch" | undefined;
+	if (restarting) {
+		afterSave = undefined;
+	} else if (decision.reactivate) {
+		afterSave = "dial";
+	} else if (written) {
+		const state = (await deps.readActivation?.(connUuid)) ?? "unknown";
+		if (state === "changing") {
+			afterSave = "watch";
+		} else if (
+			state === "idle" &&
+			(await deps.readRegistered?.(msg.device)) === true
+		) {
+			const now = (await deps.readActivation?.(connUuid)) ?? "unknown";
+			if (now === "idle") afterSave = "dial";
+			// Activating, or already up, by NetworkManager's own dial: the watch
+			// reports it without an Up.
+			else if (now !== "unknown") afterSave = "watch";
+		}
+	}
+	let up: boolean | undefined;
+	if (afterSave === "dial") up = await deps.connect(connUuid, msg.device);
+	else if (afterSave === "watch") up = await deps.watch?.(connUuid);
+	if (up === false) {
+		logger.warn(
+			`Modem ${msg.device} did not connect after its settings were saved`,
+		);
+	}
 	delete modem.inhibit;
 
 	// Send the updated settings to the clients
@@ -865,9 +1085,14 @@ async function applyModemConfigClaimed(
 		return { ok: false, reason: "write_failed" };
 	}
 	if (restarting) {
-		return { ok: true, reconnected: true, restarting: true };
+		// Not connected again yet: the module is off for about two minutes and is
+		// dialled when it is back.
+		return { ok: true, reconnected: false, restarting: true };
 	}
-	return { ok: true, reconnected: decision.reactivate };
+	if (up === false) {
+		return { ok: true, reconnected: false, disconnected: true };
+	}
+	return { ok: true, reconnected: up === true };
 }
 
 async function handleModemScan(
@@ -1110,10 +1335,11 @@ export interface InternalCellularControl extends CellularControl {
 	) => Promise<void>;
 }
 const MM_DEST = "org.freedesktop.ModemManager1";
-async function inhibitControl(
+export async function inhibitControl(
 	transport: DbusTransport,
 	uid: string,
 	inhibit: boolean,
+	timeoutMs = inhibit ? 300_000 : 10_000,
 ) {
 	const reply = await transport.callMethod({
 		destination: MM_DEST,
@@ -1122,7 +1348,7 @@ async function inhibitControl(
 		member: "InhibitDevice",
 		signature: "sb",
 		args: [uid, inhibit],
-		timeoutMs: inhibit ? 300_000 : 10_000,
+		timeoutMs,
 	});
 	if (reply.signature !== "" || reply.body.length)
 		throw new Error("Invalid inhibition acknowledgement");

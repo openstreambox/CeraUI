@@ -63,6 +63,7 @@ function model(budgetFile?: string) {
 	let onRequest: (() => Promise<void>) | undefined;
 	let beforePhyRead: (() => void) | undefined;
 	let afterSecondPhyRead: (() => void) | undefined;
+	let onBudgetWrite: (() => void) | undefined;
 	let phyReads = 0;
 	let onFirstActiveRead: (() => void) | undefined;
 	const bus: DbusTransport = {
@@ -215,13 +216,23 @@ function model(budgetFile?: string) {
 			wake,
 		);
 	let nm = createNm();
+	const fileBudget = budgetFile
+		? wifiRecoveryBudget(budgetFile, () => now, 0)
+		: undefined;
+	const budget = fileBudget && {
+		...fileBudget,
+		write(...args: Parameters<typeof fileBudget.write>) {
+			fileBudget.write(...args);
+			onBudgetWrite?.();
+		},
+	};
 	const createAssist = () =>
 		new WifiRecoveryScanAssist(
 			nm,
 			backendNow,
 			() => enabled,
 			() => tokens.snapshot(),
-			budgetFile ? wifiRecoveryBudget(budgetFile, () => now) : undefined,
+			budget,
 		);
 	let assist = createAssist();
 	const state = (radio: typeof first, next: number, reason: number) => {
@@ -355,6 +366,12 @@ function model(budgetFile?: string) {
 		afterFinalPhySnapshot(fn: () => void) {
 			afterSecondPhyRead = fn;
 		},
+		afterBudgetWrite(fn: () => void) {
+			onBudgetWrite = () => {
+				onBudgetWrite = undefined;
+				fn();
+			};
+		},
 		duringFirstActiveRead(fn: () => void) {
 			onFirstActiveRead = fn;
 		},
@@ -377,6 +394,48 @@ function model(budgetFile?: string) {
 type Simulation = ReturnType<typeof model>;
 
 describe("Wi-Fi recovery scan assist", () => {
+	test("a scan starting during the final PHY dump blocks dispatch", async () => {
+		const sim = model();
+		sim.second.reserved = true;
+		await sim.loseBoth();
+		sim.afterFinalPhySnapshot(() => {
+			sim.first.scanning = true;
+		});
+		await sim.tick(4_999);
+		expect(sim.requests).toHaveLength(0);
+		sim.first.scanning = false;
+		await sim.tick(30_000);
+		expect(sim.requests.map(({ call }) => call.path)).toEqual([sim.first.path]);
+	});
+
+	test("a slow budget write cannot shrink the dispatch interval", async () => {
+		const directory = mkdtempSync(join(tmpdir(), "wifi-recovery-budget-"));
+		const file = join(directory, "budget.json");
+		try {
+			const sim = model(file);
+			sim.deferRequest(async () => {
+				throw new Error(`${DEVICE}.NotAllowed: test refusal`);
+			});
+			await sim.loseBoth();
+			sim.afterBudgetWrite(() => sim.elapse(2_000));
+			await sim.tick(4_999);
+			await Bun.sleep(0);
+			expect(sim.requests).toHaveLength(1);
+			await sim.tick(29_999);
+			expect(sim.requests).toHaveLength(1);
+			const firstDispatch = sim.requests[0]?.at;
+			await sim.tick(1);
+			expect(firstDispatch).toBeDefined();
+			expect(sim.requests.map(({ at }) => at)).toEqual([
+				firstDispatch,
+				Number(firstDispatch) + 30_000,
+			]);
+		} finally {
+			if (existsSync(file)) unlinkSync(file);
+			rmdirSync(directory);
+		}
+	});
+
 	test("an AP sibling added after the final PHY sample still blocks dispatch", async () => {
 		const sim = model();
 		sim.second.reserved = true;
@@ -445,6 +504,41 @@ describe("Wi-Fi recovery scan assist", () => {
 			if (existsSync(file)) unlinkSync(file);
 			rmdirSync(directory);
 		}
+	});
+
+	test("a restart before recording the dispatch time waits a full interval", async () => {
+		const directory = mkdtempSync(join(tmpdir(), "wifi-recovery-unrecorded-"));
+		const file = join(directory, "budget.json");
+		try {
+			const sim = model(file);
+			wifiRecoveryBudget(file).write(0, {
+				owner: OWNER,
+				path: sim.first.path,
+				incarnation: sim.first.incarnation,
+				lastScan: sim.first.lastScan,
+				awaitingDispatchTime: true,
+			});
+			await sim.loseBoth();
+			await sim.tick(29_998 - 1);
+			expect(sim.requests).toHaveLength(0);
+			await sim.tick(1);
+			expect(sim.requests).toHaveLength(1);
+		} finally {
+			if (existsSync(file)) unlinkSync(file);
+			rmdirSync(directory);
+		}
+	});
+
+	test("a station becoming unavailable during final admission is skipped", async () => {
+		const sim = model();
+		sim.second.reserved = true;
+		await sim.loseBoth();
+		sim.afterFinalPhySnapshot(() => sim.state(sim.first, 20, 35));
+		await sim.tick(4_999);
+		expect(sim.requests).toHaveLength(0);
+		sim.state(sim.first, 30, 0);
+		await sim.tick(30_000);
+		expect(sim.requests.map(({ call }) => call.path)).toEqual([sim.first.path]);
 	});
 
 	test("a kernel-only AP sibling appearing during the final read blocks dispatch", async () => {

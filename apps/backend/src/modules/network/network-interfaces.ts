@@ -84,6 +84,7 @@ import { scheduleWifiUpdate } from "../wifi/wifi-interfaces.ts";
 import {
 	bondPhysicalId,
 	isBondOptedOut,
+	mayBeOptedOutModemNotYetListed,
 	previewBondOptOut,
 	resetPersistentBondOptOutForTest,
 	resetSessionBondOptOutForTest,
@@ -104,6 +105,12 @@ import {
 	isLinkTeardownPending,
 	onLinkTeardownPendingChange,
 } from "./link-teardown-pending.ts";
+import {
+	isHeldForModemListing,
+	modemListingHoldUntil,
+	noteLinksChanged,
+	onModemListingHoldChange,
+} from "./modem-listing-hold.ts";
 import { shouldUseMockMonitor } from "./monitor/mock-monitor.ts";
 import { type NetDevCounters, netdevCounterSource } from "./netdev-counters.ts";
 import {
@@ -252,6 +259,8 @@ export const NETIF_ERR_NOSIM = 0x04;
 export const NETIF_ERR_SHAREDLAN = 0x08;
 
 let netif: Record<string, NetworkInterface> = {};
+// USB coverage follows the published ifconfig roster, including names without carrier.
+let usbScanIfnames = new Set<string>();
 // A name once seen on USB keeps the USB replacement fence after it disappears.
 const usbObservedNames = new Set<string>();
 // The last MAC a published row carried. Local ingress tokens follow it, so a MAC
@@ -270,6 +279,7 @@ export function resetNetifSnapshotForTest(): void {
 	stopScanSettlement?.();
 	stopScanSettlement = undefined;
 	netif = {};
+	usbScanIfnames.clear();
 	usbObservedNames.clear();
 	publishedMacs.clear();
 	resetNetifAdmissionForTest();
@@ -280,6 +290,7 @@ function installScanSettlement(): void {
 	const stopNetdevRetired = onNetdevRetired(
 		(name, epoch, fencePoll, retired, replaced) => {
 			forgetRetiredNetif(name, epoch, fencePoll);
+			usbScanIfnames.delete(name);
 			publishedMacs.delete(name);
 			// Whoever retired the name (poll, monitor or USB scan), a different live
 			// netdev now holding it is a replacement and gets the replacement fence.
@@ -319,16 +330,11 @@ function installScanSettlement(): void {
 			}
 		},
 	);
-	const stopScanCommitted = onUsbNetScanCommitted(() => {
+	const stopScanCommitted = onUsbNetScanCommitted((usbIfnames) => {
+		// A committed descriptor is positive evidence even before a row is published.
+		for (const name of usbIfnames) usbObservedNames.add(name);
 		let released = false;
 		for (const [name, int] of Object.entries(netif)) {
-			if (
-				isNetifPolled(name) &&
-				usbNetScanCoversCurrentPresence(name) &&
-				getUsbPhysicalDescriptor(name) !== undefined
-			) {
-				usbObservedNames.add(name);
-			}
 			if (
 				(int.usb || int.busUnreadable) &&
 				!int.identitySettled &&
@@ -344,16 +350,17 @@ function installScanSettlement(): void {
 			broadcastNetif();
 		}
 	});
-	const stopReadingInvalidated = onUsbNetReadingInvalidated(() => {
-		// The deferred publication keeps the monitor path honest: it invalidates
-		// before dropping the netif entry, so publishing inline would repeat the
-		// removed name. These are the frames the scan's own commit edge used to
-		// emit for the removal, and the roster must not keep the dongle's row.
-		queueMicrotask(() => {
-			broadcastNetif();
-			void broadcastModemRoster();
-		});
-	});
+	const stopReadingInvalidated = onUsbNetReadingInvalidated(
+		(name, hadUsbDescriptor) => {
+			// A down interface can have a descriptor before it has a published row.
+			if (hadUsbDescriptor) usbObservedNames.add(name);
+			// Retirement withdraws the netif row after invalidating its reading.
+			queueMicrotask(() => {
+				broadcastNetif();
+				void broadcastModemRoster();
+			});
+		},
+	);
 	stopScanSettlement = () => {
 		stopNetdevRetired();
 		stopScanCommitted();
@@ -504,6 +511,12 @@ export function isHeldOutByModemBlock(
 	return int === undefined || int.usb === true || int.busUnreadable === true;
 }
 
+/** The interface whose settings decide for `name`: a translator's modem. */
+function bondOwner(name: string, int: NetworkInterface): string {
+	if (!isClatTunName(name) || !int.ip) return name;
+	return clatTranslationFor(name, int.ip)?.parent ?? name;
+}
+
 /**
  * May this interface be offered to the bond?
  *
@@ -520,6 +533,15 @@ const observedBondView = {
 	deadlineElapsed: identityDeadlineExpired,
 	optedOut: isBondOptedOut,
 	mappable: isBondLinkMappable,
+	// Asked last, for a link that would otherwise be admitted: the first answer
+	// for a netdev stands (`modem-listing-hold.ts`).
+	awaitsModemList: (owner: string) =>
+		!shouldUseMocks() &&
+		isHeldForModemListing(
+			owner,
+			() =>
+				isModemDataInterface(owner) && mayBeOptedOutModemNotYetListed(owner),
+		),
 };
 
 function admitsBondLink(
@@ -529,6 +551,7 @@ function admitsBondLink(
 		deadlineElapsed: (name: string) => boolean;
 		optedOut: (name: string) => boolean;
 		mappable: (name: string, ip: string) => boolean;
+		awaitsModemList: (owner: string) => boolean;
 	},
 ): boolean {
 	if (isWifiApInterface(name)) return false;
@@ -559,8 +582,9 @@ function admitsBondLink(
 	if ((int.error & ~NETIF_ERR_DUPIPV4) !== 0) return false;
 	if (view.optedOut(name)) return false;
 	if (!int.enabled) return false;
-	if (isDupIpOnly(int)) return view.mappable(name, int.ip ?? int.ipv6 ?? "");
-	return true;
+	if (isDupIpOnly(int) && !view.mappable(name, int.ip ?? int.ipv6 ?? ""))
+		return false;
+	return !view.awaitsModemList(owner);
 }
 
 /*
@@ -950,6 +974,14 @@ onMutationBlocksChange(() => triggerNetworkInterfacesChange());
 
 onLinkTeardownPendingChange(() => triggerNetworkInterfacesChange());
 
+// A link whose wait for the modem list ended republishes the bond. Clients
+// are told directly: their `enabled` is the bond's answer for the link, which
+// the interface diff behind `triggerNetworkInterfacesChange` does not see.
+onModemListingHoldChange(() => {
+	triggerNetworkInterfacesChange();
+	broadcastNetif();
+});
+
 // A Wi-Fi link marked or cleared by the carrier watch republishes the bond.
 onWifiCarrierLostChange(() => triggerNetworkInterfacesChange());
 
@@ -960,6 +992,9 @@ export function triggerNetworkInterfacesChange() {
 	// Reconcile + broadcast on any state mutation (poll, UI toggle, hotspot
 	// marking) — broadcast fires only when the diff is non-empty.
 	syncNetifState();
+	// A Start that waits for a modem's link looks again: another link may be
+	// what changed.
+	noteLinksChanged();
 	networkInterfacesEventEmitter.emit("change");
 	networkInterfacesEventEmitter.emit("sourcesChange");
 }
@@ -1234,7 +1269,8 @@ export async function refreshRouterAdminState(): Promise<void> {
 }
 
 /**
- * Re-read the USB descriptors behind the live interfaces on the netif cadence.
+ * Re-read USB descriptors for the same roster the netif poll scans, including
+ * interfaces without carrier.
  *
  * A classification edge is invisible to `triggerNetworkInterfacesChange`'s diff
  * — the netif map is byte-identical when a device merely re-enumerates into a
@@ -1244,7 +1280,7 @@ export async function refreshRouterAdminState(): Promise<void> {
 export async function refreshRouterCellularState(): Promise<void> {
 	try {
 		if (
-			!(await refreshUsbNetMarkers(Object.keys(netif), undefined, {
+			!(await refreshUsbNetMarkers([...usbScanIfnames], undefined, {
 				joinInFlight: true,
 			}))
 		)
@@ -1321,6 +1357,7 @@ function publishIfconfigEntries(
 	let wifiIncarnationChanged = false;
 	let sourcesChanged = false;
 	const newInterfaces: Record<string, NetworkInterface> = {};
+	const nextUsbScanIfnames = new Set<string>();
 	const nonRunningMacs = new Map<string, string>();
 
 	wifiDeviceListStartUpdate();
@@ -1328,6 +1365,7 @@ function publishIfconfigEntries(
 	for (const { name, block: int } of entries) {
 		try {
 			if (!isNetifRosterName(name)) continue;
+			nextUsbScanIfnames.add(name);
 
 			// Prefer the scope-annotated `ip addr` address (a routable global
 			// lease over a link-local) when present; fall back to ifconfig's single
@@ -1558,6 +1596,7 @@ function publishIfconfigEntries(
 		if (newInterfaces[name]?.error !== netif[name]?.error) intsChanged = true;
 	}
 	netif = newInterfaces;
+	usbScanIfnames = nextUsbScanIfnames;
 	publishNetifPresence(getNetworkInterfaces, previousIfnames, nonRunningMacs);
 	notePublishedNetifSnapshot(Object.keys(netif));
 
@@ -2149,6 +2188,7 @@ function wouldRemoveLastBondCandidate(target: string): boolean {
 	let earliestAfter = Infinity;
 	const projection = {
 		deadlineElapsed: () => true,
+		awaitsModemList: () => false,
 		mappable: (iface: string, ip: string) => {
 			const linkId = keys(iface)?.linkId;
 			return linkId !== undefined && isMappableEntry({ iface, ip, linkId });
@@ -2163,9 +2203,14 @@ function wouldRemoveLastBondCandidate(target: string): boolean {
 		optedOut: (name: string) => optedOut(name, keys(name), "after"),
 	};
 	for (const [name, int] of Object.entries(netif)) {
-		const readyAt = bondIdentityPending(name, int, () => false)
+		const identityReadyAt = bondIdentityPending(name, int, () => false)
 			? (getIdentityDeadlineAt(name) ?? Infinity)
 			: -Infinity;
+		// A link that waits for the modem list counts from the end of that wait.
+		const readyAt = Math.max(
+			identityReadyAt,
+			modemListingHoldUntil(bondOwner(name, int)) ?? -Infinity,
+		);
 		if (readyAt < earliestAfter && admitsBondLink(name, int, after))
 			earliestAfter = readyAt;
 		if (readyAt < earliestBefore && admitsBondLink(name, int, before))

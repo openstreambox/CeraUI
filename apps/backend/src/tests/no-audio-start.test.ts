@@ -37,6 +37,7 @@ import {
 import {
 	type CaptureStreamSource,
 	COMPOSITION_FEATURE,
+	toEngineResolution,
 } from "@ceraui/rpc/schemas";
 import { call } from "@orpc/server";
 import {
@@ -59,6 +60,7 @@ import {
 import * as audio from "../modules/streaming/audio.ts";
 import * as autoAudio from "../modules/streaming/auto-audio.ts";
 import * as bindMapSpawn from "../modules/streaming/bind-map-spawn.ts";
+import { resetBindMapWriter } from "../modules/streaming/bind-map-writer.ts";
 import {
 	bluetoothAudioSourceId,
 	isBluetoothAudioSourceId,
@@ -81,6 +83,8 @@ import {
 	type StagedConfigFields,
 	stageConfigChange,
 } from "../modules/streaming/config-change-staging.ts";
+import { tryAcquireModemMutation } from "../modules/streaming/lifecycle-admission.ts";
+import { savedSettingsMatchActiveStream } from "../modules/streaming/network-input-recovery.ts";
 import {
 	initPipelines,
 	type Pipeline,
@@ -92,6 +96,12 @@ import {
 } from "../modules/streaming/sources.ts";
 import * as srtla from "../modules/streaming/srtla.ts";
 import { acceptStartAudio } from "../modules/streaming/start-audio.ts";
+import {
+	getStreamReconnectStatus,
+	keepReconnecting,
+	reconnectAfterRestartFailure,
+	resetStreamReconnectForTest,
+} from "../modules/streaming/stream-reconnect-wiring.ts";
 import {
 	armStreamRestoration,
 	captureArmedStreamConfig,
@@ -112,6 +122,7 @@ import {
 } from "../modules/streaming/streamloop/session.ts";
 import * as preparation from "../modules/streaming/streamloop/srtla-ip-preparation.ts";
 import {
+	LAUNCH_BOND_TRIES,
 	setStartStreamDepsForTest,
 	startStream,
 } from "../modules/streaming/streamloop/start-stream.ts";
@@ -196,6 +207,7 @@ let previousConfig: ReturnType<typeof getConfig>;
 let previousIps: string | undefined;
 const env = { ...process.env };
 let engine: ReturnType<typeof evidenceHarness>;
+let senderArgs: string[];
 let probe: { mock: { calls: unknown[][] } };
 let gate: ReturnType<typeof Promise.withResolvers<void>>;
 let reached: ReturnType<typeof Promise.withResolvers<void>>;
@@ -298,14 +310,17 @@ beforeEach(async () => {
 	gate = Promise.withResolvers<void>();
 	reached = Promise.withResolvers<void>();
 	engine = evidenceHarness(false, { schemaVersion: "0.24.0" });
+	senderArgs = [];
 	setStartStreamDepsForTest({
 		getStreamingBackend: () => engine.backend,
-		spawnStreamingLoop: () =>
-			({
+		spawnStreamingLoop: (_command, args) => {
+			senderArgs = args;
+			return {
 				proc: { exited: Promise.resolve(0) },
 				spawnfile: "srtla_send",
 				exitListeners: [],
-			}) as unknown as StreamingProcess,
+			} as unknown as StreamingProcess;
+		},
 		startLinkTelemetry: () => {},
 		stopLinkTelemetry: () => {},
 		stopProcessAndWait: async () => {},
@@ -1580,6 +1595,62 @@ function keepMarker() {
 		armStreamRestoration();
 	});
 }
+
+test("a reconnect retry records its selected receiver when another is saved during bond preparation", async () => {
+	const selected = {
+		srtla_addr: "b.ingest.example",
+		srtla_port: 5100,
+		srt_streamid: "feed-b",
+		selected_ingest_endpoint: "slot-b",
+	};
+	const next = {
+		srtla_addr: "c.ingest.example",
+		srtla_port: 5200,
+		srt_streamid: "feed-c",
+		selected_ingest_endpoint: "slot-c",
+	};
+	Object.assign(getConfig(), selected, { auto_reconnect: false });
+	saveConfig();
+	keepMarker();
+	const committed = Promise.withResolvers<void>();
+	spyOn(streamSessionProductionDeps, "onStreamArmed").mockImplementation(() => {
+		armStreamRestoration();
+		committed.resolve();
+	});
+	const reply = Promise.withResolvers<void>();
+	engine.holdStart(reply.promise);
+	spyOn(srtla, "resolveSrtla").mockResolvedValue("192.0.2.10");
+	spyOn(preparation, "receiverLinkSources").mockReturnValue(["192.0.2.2"]);
+	GATES["bond preparation"]?.();
+
+	resetStreamReconnectForTest();
+	try {
+		await reconnectAfterRestartFailure({ totalLoss: true }, () => true);
+		const expired = getStreamReconnectStatus();
+		expect(expired?.state).toBe("expired");
+		expect(await keepReconnecting(expired?.token ?? "")).toBe("reconnecting");
+		await reached.promise;
+		Object.assign(getConfig(), next);
+		saveConfig();
+		gate.resolve();
+		await engine.started;
+		const savedMatchesRetry = savedSettingsMatchActiveStream();
+		reply.resolve();
+		await committed.promise;
+
+		expect(senderArgs.slice(1, 3)).toEqual(["192.0.2.10", "5100"]);
+		expect(await disk()).toMatchObject(next);
+		expect({
+			savedMatchesRetry,
+			committed: readArmedStreamMarker()?.config,
+		}).toMatchObject({ savedMatchesRetry: false, committed: selected });
+	} finally {
+		gate.resolve();
+		reply.resolve();
+		resetStreamReconnectForTest();
+	}
+});
+
 /** The control link drops; the engine itself may still run. */
 function loseLink() {
 	Object.assign(engine.backend["deps"], {
@@ -1702,6 +1773,30 @@ async function running(asrc: string, shape: Shape) {
 	expect(await start()).toMatchObject({ success: true });
 }
 
+test("an engine restart restores the stream after an active modem mutation releases", async () => {
+	await running("Primary", "mix");
+	await loseEngine();
+	const mutation = tryAcquireModemMutation("modem-under-test");
+	if (!mutation.admitted) throw new Error("expected the modem mutation lease");
+	const reachedAdmission = Promise.withResolvers<void>();
+	const blockingMutation = streamSessionProductionDeps.blockingMutation;
+	spyOn(streamSessionProductionDeps, "blockingMutation").mockImplementation(
+		(deferActiveMutation) => {
+			reachedAdmission.resolve();
+			return blockingMutation?.(deferActiveMutation);
+		},
+	);
+	const restoring = restore();
+	try {
+		await Promise.race([reachedAdmission.promise, restoring]);
+		expect(engine.startRequests).toHaveLength(1);
+	} finally {
+		mutation.lease.release();
+	}
+	expect(await restoring).toMatchObject({ result: "recovered" });
+	expect(engine.startRequests).toHaveLength(2);
+});
+
 const mutedSecond = mixed(wire("Primary", [1]), {
 	...wire("Second", [2]),
 	mute: true,
@@ -1768,6 +1863,48 @@ test("an engine restart keeps a resolution the Start left automatic automatic af
 	await restart();
 	expect(engine.startRequests).toHaveLength(2);
 	expect(engine.startRequests.at(-1)).not.toHaveProperty("resolution");
+});
+
+/** Rewrites the armed marker as a build with the former `capture_unset` list wrote it. */
+function markerWithCaptureUnset(
+	capture: Record<string, unknown>,
+	unset: readonly string[],
+) {
+	const marker = JSON.parse(armed ?? "null") as {
+		config: Record<string, unknown>;
+	};
+	Object.assign(marker.config, capture);
+	marker.config.capture_unset = unset;
+	armed = JSON.stringify(marker);
+}
+
+test("an engine restart keeps capture fields a marker with the former list named automatic after they are saved", async () => {
+	await running("Primary", "mix");
+	expect(engine.startRequests.at(-1)).not.toHaveProperty("resolution");
+	expect(engine.startRequests.at(-1)).not.toHaveProperty("framerate");
+	markerWithCaptureUnset({}, ["resolution", "framerate"]);
+	getConfig().resolution = "720p";
+	getConfig().framerate = 60;
+	saveConfig();
+	await restart();
+	expect(engine.startRequests).toHaveLength(2);
+	expect(engine.startRequests.at(-1)).not.toHaveProperty("resolution");
+	expect(engine.startRequests.at(-1)).not.toHaveProperty("framerate");
+});
+
+test("an engine restart restores a resolution set while live into a marker whose former list still named it", async () => {
+	await running("Primary", "mix");
+	// The live change reached the marker, the list was not updated with it.
+	markerWithCaptureUnset({ resolution: "720p" }, ["resolution", "framerate"]);
+	getConfig().resolution = "1080p";
+	saveConfig();
+	await restart();
+	expect(engine.startRequests).toHaveLength(2);
+	expect(engine.startRequests.at(-1)).toHaveProperty(
+		"resolution",
+		toEngineResolution("720p"),
+	);
+	expect(engine.startRequests.at(-1)).not.toHaveProperty("framerate");
 });
 
 test("an engine restart restores the level the engine applied, not the one asked for", async () => {
@@ -2286,6 +2423,68 @@ test("the layout the stream ran with is what an engine restart restores, until i
 		layout,
 		undefined,
 	]);
+});
+
+test("adopting the still-running stream after a Start fails before dispatch keeps its original snapshot", async () => {
+	clearCapabilitiesCache();
+	await initPipelines({
+		fetchEngineCapabilities: async () => ({
+			caps: { ...CAPS, features: [COMPOSITION_FEATURE] },
+			schemaVersion: SCHEMA_VERSION,
+		}),
+		fetchEngineDevices: async () => ({ devices: [] }),
+	});
+	const composition = {
+		secondary_input_id: "camera-b",
+		layout: "pip-top-right",
+	} as const;
+	await streaming({ asrc: "Primary", resolution: "1080p", composition });
+	const original = readArmedStreamMarker();
+	expect(original?.config).toMatchObject({
+		asrc: "Primary",
+		resolution: "1080p",
+		composition,
+	});
+
+	// The engine is still streaming, but the next Start cannot establish its
+	// own connection. It has already prepared a different capture and layout.
+	getConfig().asrc = "No audio";
+	getConfig().resolution = "720p";
+	delete getConfig().composition;
+	spyOn(engine.backend["deps"], "connect").mockRejectedValueOnce(
+		new CerastreamConnectionError("engine connection refused"),
+	);
+	await expect(
+		startStream(
+			TEST_PIPELINE,
+			"127.0.0.1",
+			5000,
+			"next",
+			{},
+			"before-dispatch",
+			undefined,
+			acceptStartAudio(),
+		),
+	).rejects.toMatchObject({ failure: { class: "engine_unavailable" } });
+	expect(engine.startRequests).toHaveLength(1);
+	expect(captureArmedStreamConfig("saved")).toMatchObject({
+		asrc: "No audio",
+		resolution: "720p",
+	});
+
+	await adopt();
+	spyOn(streamSessionProductionDeps, "queryRuntime").mockImplementation(() =>
+		engine.backend.reconcileRuntimeState(),
+	);
+	spyOn(streamSessionProductionDeps, "canReconcileStreaming").mockReturnValue(
+		true,
+	);
+	expect(await reconcileStreamSession()).toBe("streaming");
+	expect(readArmedStreamMarker()).toEqual(original);
+	// If a running snapshot is armed again, the prepared Start cannot leak
+	// capture or layout into the dispatched session's snapshot.
+	armStreamRestoration();
+	expect(readArmedStreamMarker()?.config).toEqual(original?.config);
 });
 
 test("a video source switched live is what an engine restart restores", async () => {
@@ -3718,4 +3917,80 @@ test("a re-enumerated mix input whose new id is already in the mix is not sent t
 		"Second",
 		"Third",
 	]);
+});
+
+test("a Start whose bond keeps changing fails without a sender, as a launch failure", async () => {
+	// The bond this route would publish is mocked above, so the test publishes a
+	// real one (in memory) and replaces it every time the launch has read it.
+	resetBindMapWriter();
+	srtla.resetPublishedBond();
+	onTestFinished(() => {
+		resetBindMapWriter();
+		srtla.resetPublishedBond();
+	});
+	const files = new Map<string, string>();
+	const memory = {
+		ipsFile: join(directory, "ips"),
+		sidecarFile: join(directory, "ips.bindmap.json"),
+		writeFile: async (path: string, bytes: string) => {
+			files.set(path, bytes);
+		},
+		renameFile: async (from: string, to: string) => {
+			files.set(to, files.get(from) ?? "");
+			files.delete(from);
+		},
+		removeFile: async (path: string) => {
+			files.delete(path);
+		},
+	};
+	// The rows are synthetic: no netdev holds them, so none can be replaced.
+	const rows = Object.assign(() => true, { rows: () => true });
+	let addresses = 0;
+	const publish = () =>
+		srtla.publishSrtlaBond(
+			[
+				{
+					ip: `192.0.2.${10 + ++addresses}`,
+					iface: "eth7",
+					linkId: "lnk_example",
+				},
+			],
+			memory,
+			{ current: rows, isStreaming: async () => false },
+		);
+	await publish();
+	let reads = 0;
+	let spawns = 0;
+	setStartStreamDepsForTest({
+		getStreamingBackend: () => engine.backend,
+		recordSenderIntent: async () => {
+			reads++;
+			await publish();
+			return null;
+		},
+		spawnStreamingLoop: () => {
+			spawns++;
+			throw new Error("no sender may be spawned");
+		},
+		startLinkTelemetry: () => {},
+		stopLinkTelemetry: () => {},
+		stopProcessAndWait: async () => {},
+	});
+
+	const result = await start();
+
+	expect({ reads, spawns }).toEqual({ reads: LAUNCH_BOND_TRIES, spawns: 0 });
+	// The button's route reports the refused launch as it did before the launch
+	// read the bond again: a launch failure that is not retried.
+	expect(result).toMatchObject({
+		success: false,
+		is_streaming: false,
+		error: "engine_internal",
+		result: "failed",
+		failure: {
+			phase: "spawn-sender",
+			class: "start_invalid",
+			retriable: false,
+		},
+	});
 });

@@ -13,6 +13,7 @@ const budgetSchema = z.object({
 				.regex(/^\/org\/freedesktop\/NetworkManager\/Devices\/\d+$/),
 			incarnation: z.string().min(1).max(128),
 			lastScan: z.number().int().min(-1),
+			awaitingDispatchTime: z.boolean().optional(),
 		})
 		.optional(),
 });
@@ -28,9 +29,12 @@ export function wifiRecoveryBootMs(): number {
 export function wifiRecoveryBudget(
 	file = "/run/ceralive/wifi-recovery-scan.json",
 	now = wifiRecoveryBootMs,
+	clockTickMs = 10,
 ): RecoveryScanBudget {
 	return {
 		now,
+		// /proc/uptime truncates to centiseconds. Round the deadline outward.
+		clockTickMs,
 		read() {
 			try {
 				return budgetSchema.parse(

@@ -22,6 +22,7 @@ import { isIP } from "node:net";
 
 import { isLocalIp } from "../../../helpers/ip-addresses.ts";
 import { logger } from "../../../helpers/logger.ts";
+import { whileModemLinksWait } from "../../network/modem-listing-hold.ts";
 import {
 	netdevCarrierUp,
 	netdevPresence,
@@ -90,6 +91,12 @@ export type SrtlaIpPreparationDeps = {
 		readonly holds: () => boolean;
 		readonly settle: (publication: BindMapPublication) => void;
 	};
+	/**
+	 * Links that are about to be decided (`whileModemLinksWait`): a launch that
+	 * has no link waits for them, until `usable` says it has one and for a
+	 * bounded time. Resolves to whether it waited.
+	 */
+	readonly whileLinksWait?: (usable: () => boolean) => Promise<boolean>;
 	/** Told when a private receiver gets the whole bond (launch only). */
 	readonly warnWholeBond?: (
 		receiver: string,
@@ -477,11 +484,26 @@ export async function prepareSrtlaIpAddresses(
 	options: { readonly carrierRule?: boolean } = {},
 ): Promise<BindMapPublication> {
 	const at = (deps.now ?? bondRowClock)();
-	const { entries: collected, localReceiver } = selectReceiverLinks(
+	let { entries: collected, localReceiver } = selectReceiverLinks(
 		srtlaAddr,
 		deps,
 		purpose,
 	);
+	// A launch without any link is refused. Not while a modem's link only waits
+	// for the modem list: that takes seconds and has a bound, and the link may
+	// be all this box has. The launch goes on with the first link it gets.
+	if (purpose === "launch" && collected.length === 0) {
+		const waited = await (deps.whileLinksWait ?? whileModemLinksWait)(
+			() => selectReceiverLinks(srtlaAddr, deps, "refresh").entries.length > 0,
+		);
+		if (waited) {
+			({ entries: collected, localReceiver } = selectReceiverLinks(
+				srtlaAddr,
+				deps,
+				purpose,
+			));
+		}
+	}
 	const liveRefresh = purpose === "refresh" && options.carrierRule === true;
 	const final = liveRefresh
 		? withoutDeafWifi(

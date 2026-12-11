@@ -76,6 +76,11 @@ export async function dispatchStart(
 			return;
 		}
 		if (getIsStreaming()) return;
+		// A person's Stop ended this Start: the Stop explains it, not a failure.
+		if ("stopCause" in startResult && startResult.stopCause === "operator") {
+			supersedeStartingOptimism(attempt);
+			return;
+		}
 		// The device took the Start and waits for video on the network input:
 		// its reconnect status says the rest, and nothing failed.
 		if ("result" in startResult && startResult.result === "waiting_for_input") {

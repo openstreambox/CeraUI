@@ -54,7 +54,10 @@ import { AUDIO_CODECS } from "../../modules/streaming/pipeline-sources.ts";
 import { getPipelinesMessage } from "../../modules/streaming/pipelines.ts";
 import { getPreviewEncoderRealizedStatus } from "../../modules/streaming/preview-encoder-status.ts";
 import { getSourcesMessage } from "../../modules/streaming/sources.ts";
-import { getStreamLifecycleState } from "../../modules/streaming/stream-lifecycle-status.ts";
+import {
+	getStreamLifecycleState,
+	getStreamStopAuthority,
+} from "../../modules/streaming/stream-lifecycle-status.ts";
 import { getStreamReconnectStatus } from "../../modules/streaming/stream-reconnect-wiring.ts";
 import { getIsStreaming } from "../../modules/streaming/streaming.ts";
 import { getCarryingStatus } from "../../modules/system/carrying";
@@ -74,7 +77,7 @@ import {
 	getTailscaleStatus,
 } from "../../modules/system/tailscale.ts";
 import { getOrchestratorWireState } from "../../modules/system/update-orchestrator/runtime.ts";
-import { getPersistentNotifications } from "../../modules/ui/notifications.ts";
+import { getPersistentNotificationReplay } from "../../modules/ui/notifications.ts";
 import { wifiBuildMsg } from "../../modules/wifi/wifi.ts";
 import { authMiddleware } from "../middleware/auth.middleware.ts";
 import type { RPCContext } from "../types.ts";
@@ -112,6 +115,7 @@ export const getStatusProcedure = authedProcedure
 			phone_links: getPhoneLinkCounts(),
 			audio_off_active: getAudioOffActive(),
 			stream_lifecycle: getStreamLifecycleState(),
+			...(getStreamStopAuthority() ? { stop_authority: true } : {}),
 			available_updates: getAvailableUpdates(),
 			updating: getSoftUpdateStatus(),
 			update_state: getUpdateState(),
@@ -180,6 +184,7 @@ export function buildInitialStatus() {
 			phone_links: getPhoneLinkCounts(),
 			audio_off_active: getAudioOffActive(),
 			stream_lifecycle: getStreamLifecycleState(),
+			...(getStreamStopAuthority() ? { stop_authority: true } : {}),
 			available_updates: getAvailableUpdates(),
 			updating: getSoftUpdateStatus(),
 			update_state: getUpdateState(),
@@ -237,5 +242,5 @@ export function buildInitialStatus() {
  * unnoticed until a board proof used a genuinely one-shot one.
  */
 export function buildInitialNotifications() {
-	return { ...getPersistentNotifications(true), replay: true as const };
+	return getPersistentNotificationReplay(true);
 }

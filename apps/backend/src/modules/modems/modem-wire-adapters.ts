@@ -134,10 +134,8 @@ export interface MmcliAdapterOptions {
  * entry is byte-identical to the live broadcast. The MM runtime id keys the row.
  *
  * Of the Phase-B additive DETAIL block, mmcli observes only what it genuinely
- * reads — the registration rejection, the packet-service state, and the SIM's
- * own number. Every other additive field stays absent here, because
- * manufacturing one from a poorer source is how a UI ends up rendering a
- * confident value nobody measured.
+ * reads. ModemManager's cached firmware revision is an observed detail from
+ * the registration read, just as a D-Bus Revision is for that adapter.
  *
  * `modem.status` MUST be present — the live builder skips a modem without one,
  * so callers filter on that before adapting.
@@ -215,8 +213,10 @@ export function fromMmcliModem(
 	}
 
 	// The wire `status` block is byte-locked against the pre-Phase-B builder, so
-	// these two must travel as additive top-level fields and never inside it.
+	// observed detail travels as additive top-level fields.
 	const additive: Mutable<ProjectedModemAdditive> = {};
+	const firmware = modem.firmware?.trim();
+	if (firmware) additive.firmware_revision = firmware;
 	if (modem.status.himi_ufi_router === true) {
 		additive.availability_reason =
 			modem.data_connection_failed === true &&

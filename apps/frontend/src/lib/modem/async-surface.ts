@@ -63,7 +63,8 @@
  *   machines, whose windows are armed at RPC resolution and expire to an
  *   explicitly-unconfirmed phase.
  * - `async-op-ttl` — `lib/rpc/async-operation.svelte.ts`, whose sweep flips a
- *   stale `pending` to `timed_out` at `ASYNC_OP_TTL_MS`.
+ *   stale `pending` to `timed_out` at `ASYNC_OP_TTL_MS`, or at the surface's
+ *   own bound where the caller passes one (`configure`).
  * - `scan-lifecycle` — the same keyed operation store with the modem scan's
  *   device-declared 240 s work budget plus transport/broadcast grace.
  * - `ussd-session` — the dialogue's own machine, which folds the device's
@@ -73,6 +74,8 @@
  *   The bound is then the surface's own {@link loadWithinBound} race, which
  *   turns a write nobody answered into an unknown outcome rather than a
  *   spinner.
+ * - `operation-reply` uses {@link loadWithinBound} for the reply to a switch
+ *   or restore request. A separate status read provides the device outcome.
  */
 export type ModemBoundKind =
 	| "read-bound"
@@ -81,7 +84,8 @@ export type ModemBoundKind =
 	| "async-op-ttl"
 	| "scan-lifecycle"
 	| "ussd-session"
-	| "reply-bounded";
+	| "reply-bounded"
+	| "operation-reply";
 
 /**
  * The phases a bounded wait can END in.
@@ -178,6 +182,13 @@ export const MODEM_ASYNC_SURFACES = {
 		terminal: ["applied", "refused", "failed", "timed-out"],
 		staleAfterMs: undefined,
 	},
+	restart: {
+		what: "restarting one qualified modem, verdict from the modem coming back on its port",
+		bound: "reply-bounded",
+		boundMs: 170_000,
+		terminal: ["applied", "refused", "failed", "timed-out"],
+		staleAfterMs: undefined,
+	},
 	getCapabilities: {
 		what: "the device-wide capability gates, read on every open",
 		bound: "read-bound",
@@ -195,7 +206,11 @@ export const MODEM_ASYNC_SURFACES = {
 	configure: {
 		what: "saving a modem's APN / roaming / network-type settings",
 		bound: "async-op-ttl",
-		boundMs: 15_000,
+		// The device answers a save after it has dialled the modem again, and it
+		// waits up to 10 s for that dial on top of about 4 s of writes. At 15 s
+		// the slowest honest answer, "saved, but not connected", arrived after
+		// the dialog had stopped waiting for it.
+		boundMs: 25_000,
 		terminal: ["applied", "refused", "failed", "timed-out"],
 		staleAfterMs: undefined,
 	},
@@ -218,6 +233,35 @@ export const MODEM_ASYNC_SURFACES = {
 		bound: "usb-mode-flow",
 		boundMs: 20_000,
 		terminal: ["applied", "refused", "timed-out"],
+		staleAfterMs: undefined,
+	},
+	getCarrierConfigOptions: {
+		what: "reading the installed carrier configurations and selection modes",
+		bound: "read-bound",
+		// Some modems need separate catalog and automatic-selection reads.
+		boundMs: 25_000,
+		terminal: ["loaded", "empty", "refused", "failed", "timed-out"],
+		staleAfterMs: MODEM_READING_STALE_AFTER_MS,
+	},
+	setCarrierConfig: {
+		what: "requesting a confirmed carrier configuration switch",
+		bound: "operation-reply",
+		boundMs: MODEM_READ_BOUND_MS,
+		terminal: ["loaded", "refused", "failed", "timed-out"],
+		staleAfterMs: undefined,
+	},
+	getCarrierConfigStatus: {
+		what: "reading one snapshot of the carrier configuration switch or restore",
+		bound: "read-bound",
+		boundMs: MODEM_READ_BOUND_MS,
+		terminal: ["loaded", "empty", "failed", "timed-out"],
+		staleAfterMs: MODEM_READING_STALE_AFTER_MS,
+	},
+	cancelCarrierConfig: {
+		what: "requesting a restore for the identified carrier configuration switch",
+		bound: "operation-reply",
+		boundMs: MODEM_READ_BOUND_MS,
+		terminal: ["loaded", "failed", "timed-out"],
 		staleAfterMs: undefined,
 	},
 	getFccUnlock: {

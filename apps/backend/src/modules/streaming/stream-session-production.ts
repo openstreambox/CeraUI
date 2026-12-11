@@ -5,6 +5,7 @@ import { ensureEncoderShutdownProtection } from "../system/shutdown-protection.t
 import { admitAndPrepareStreamStart } from "../system/update-orchestrator/runtime.ts";
 import { notificationBroadcast } from "../ui/notifications.ts";
 import { notifyWifiAdapterModeEdge } from "../wifi/wifi-adapter-mode-events.ts";
+import { closeAdapterLeases } from "./adapter-leases.ts";
 import { noteStreamStopped } from "./armed-stream-marker.ts";
 import { asrcProbeRemainingMs } from "./audio.ts";
 import {
@@ -22,8 +23,10 @@ import {
 import {
 	beginLinkTeardownWait,
 	globalStreamHold,
+	hasStreamingMutation,
 	linkTeardownSettled,
-	START_LINK_TEARDOWN_WAIT_MS,
+	onModemHoldRelease,
+	START_MODEM_ADMISSION_WAIT_MS,
 	tryAcquireLifecycle,
 } from "./lifecycle-admission.ts";
 import {
@@ -76,8 +79,8 @@ export const streamSessionProductionDeps: StreamSessionOrchestratorDeps = {
 	createAttemptId: newAttemptId,
 	setStreamingStatus: updateStatus,
 	getStreamingStatus: getIsStreaming,
-	stopRuntime: async (generation, confirmUnknown, deadline) => {
-		await stopGeneration(generation, confirmUnknown, deadline);
+	stopRuntime: async (generation, confirmUnknown, request, deadline) => {
+		await stopGeneration(generation, confirmUnknown, request, deadline);
 		if (!shouldUseMocks() && unownedSenderCensus() !== "absent")
 			throw new Error("sender_ownership_unproven");
 	},
@@ -93,6 +96,9 @@ export const streamSessionProductionDeps: StreamSessionOrchestratorDeps = {
 		}
 		return runtime;
 	},
+	streamAuthority: () => getStreamingBackend().authorityPeer(),
+	stopTarget: () => getStreamingBackend().stopTarget(),
+	upgradeStop: (deadline) => getStreamingBackend().upgradeBoundStop(deadline),
 	onEngineUnavailable: () => requestEngineReachabilityCheck("start"),
 	canReconcileIdle: () =>
 		shouldUseMocks() || unownedSenderCensus() === "absent",
@@ -129,7 +135,7 @@ export const streamSessionProductionDeps: StreamSessionOrchestratorDeps = {
 	},
 	setLifecycleState: (state) => {
 		const previous = getStreamLifecycleState();
-		updateStreamLifecycleState(state);
+		updateStreamLifecycleState(state, getStreamingBackend().authorityPeer());
 		if (previous === "starting" && state === "streaming") {
 			streamStartedAt = Date.now();
 			recordEvent(() => emitEvent("stream_started", {}));
@@ -202,10 +208,13 @@ export const streamSessionProductionDeps: StreamSessionOrchestratorDeps = {
 	ensureShutdownProtection: ensureEncoderShutdownProtection,
 	claimLaunchMarker: claimOtaMarkerForLaunch,
 	admitLifecycle: () => tryAcquireLifecycle("streaming"),
-	linkTeardown: {
-		settled: linkTeardownSettled,
+	modemAdmissionWait: {
+		held: (origin) =>
+			linkTeardownSettled() !== undefined ||
+			(origin === "restoration" && hasStreamingMutation()),
+		onRelease: onModemHoldRelease,
 		beginWait: beginLinkTeardownWait,
-		budgetMs: START_LINK_TEARDOWN_WAIT_MS,
+		budgetMs: START_MODEM_ADMISSION_WAIT_MS,
 	},
 	awaitRecovery: awaitRecoveryBarrier,
 	recoveryPending: isRecoveryPending,
@@ -213,6 +222,9 @@ export const streamSessionProductionDeps: StreamSessionOrchestratorDeps = {
 	senderAdmissionSafe: () =>
 		shouldUseMocks() || unownedSenderCensus() === "absent",
 	admitUpdate: admitAndPrepareStreamStart,
+	onUpdateAdmissionTimeout: () => {
+		void closeAdapterLeases();
+	},
 	markStreamingForOta: setOtaStreamingMarker,
 	unmarkStreamingForOta: clearOtaStreamingMarker,
 	confirmStreamingForOta: adoptOtaStreamingMarker,

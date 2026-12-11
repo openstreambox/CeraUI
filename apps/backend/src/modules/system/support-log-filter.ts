@@ -8,11 +8,22 @@
 import { appContract } from "@ceraui/rpc/contracts";
 import { EVENT_REGISTRY } from "@ceraui/rpc/events";
 import {
+	connectionStatusSchema,
+	MODEM_RESTART_MODELS,
+	modemMutationRefusalSchema,
+	restartModemMethodSchema,
+	restartModemOutcomeSchema,
+	restartModemRefusalSchema,
 	START_FAILURE_CAPTURE_CAUSES,
 	START_FAILURE_CLASSES,
 	START_FAILURE_PHASES,
 } from "@ceraui/rpc/schemas";
 import { classifyToolFailure } from "../../helpers/exec.ts";
+import {
+	AUTOMATIC_RECOVERIES,
+	RECOVERY_TRAFFIC_VETOES,
+} from "../modems/automatic-recovery-codes.ts";
+import { LIFECYCLE_HOLDERS } from "../streaming/lifecycle-admission.ts";
 import {
 	interfaceField,
 	isInterfaceName,
@@ -28,6 +39,13 @@ import {
 
 export const WITHHELD = "[REDACTED support log line]";
 export const MAX_SUPPORT_LINE_BYTES = 8192;
+
+const RECOVERY_FIELDS = new Map<string, ReadonlySet<string>>([
+	["recovery", new Set(AUTOMATIC_RECOVERIES)],
+	["recoveryTraffic", new Set(RECOVERY_TRAFFIC_VETOES)],
+	["refusal", new Set(modemMutationRefusalSchema.options)],
+	["lifecycleHolder", new Set([...LIFECYCLE_HOLDERS, "none"])],
+]);
 
 const CODES = new Set([
 	"no_route",
@@ -211,6 +229,16 @@ const START_PHASES = new Set<string>(START_FAILURE_PHASES);
 const CAPTURE_CAUSES = new Set<string>(START_FAILURE_CAPTURE_CAUSES);
 const RETRY_STATES = new Set(["scheduled", "exhausted", "not_retriable"]);
 
+/** Restart modem's own closed vocabularies (`modem-restart.ts`). */
+const RESTART_FIELDS: Readonly<Record<string, ReadonlySet<string>>> = {
+	restartFamily: new Set(MODEM_RESTART_MODELS.map((model) => model.family)),
+	restartMethod: new Set(restartModemMethodSchema.options),
+	restartOutcome: new Set(restartModemOutcomeSchema.options),
+	restartRefusal: new Set(restartModemRefusalSchema.options),
+	restartReset: new Set(["accepted", "refused", "unknown"]),
+	connection: new Set(connectionStatusSchema.options),
+};
+
 function boundedCount(value: unknown, max: number): value is number {
 	return (
 		typeof value === "number" &&
@@ -258,7 +286,12 @@ function safeMetadata(
 		if (["err", "error"].includes(key)) {
 			const error = safeError(inner);
 			if (error) out[key] = error;
-		} else if (["reason", "code"].includes(key) && safeCode(inner))
+		} else if (
+			(typeof inner === "string" && RECOVERY_FIELDS.get(key)?.has(inner)) ||
+			(key === "recoveryPending" && typeof inner === "boolean")
+		)
+			out[key] = inner;
+		else if (["reason", "code"].includes(key) && safeCode(inner))
 			out[key] = inner;
 		else if (
 			key === "class" &&
@@ -341,10 +374,29 @@ function safeMetadata(
 		)
 			out[key] = Math.round(inner);
 		else if (
-			["ok", "retryable", "available"].includes(key) &&
+			["ok", "retryable", "available", "streaming"].includes(key) &&
 			typeof inner === "boolean"
 		)
 			out[key] = inner;
+		else if (
+			key in RESTART_FIELDS &&
+			typeof inner === "string" &&
+			RESTART_FIELDS[key]?.has(inner)
+		)
+			out[key] = inner;
+		else if (
+			["oldDevice", "newDevice"].includes(key) &&
+			boundedCount(inner, 100000)
+		)
+			out[key] = inner;
+		else if (
+			["elapsedSeconds", "retryAfterSeconds"].includes(key) &&
+			typeof inner === "number" &&
+			Number.isFinite(inner) &&
+			inner >= 0 &&
+			inner <= 3600
+		)
+			out[key] = Math.round(inner * 10) / 10;
 	}
 	return out;
 }

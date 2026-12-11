@@ -44,6 +44,16 @@ synchronous immediately before `nmConnect(config.conn, 45)`; failure never
 retries. NM state 100 consumes intent without dispatch, before MM eligibility.
 Unknown reads and identity/lease refusals preserve pending intent.
 
+The data-session reconnect, automatic redial and first ready activation log a
+lease refusal once per modem registration and reason. A reconnect also logs
+when stream traffic on the modem is present or unknown. A later poll that sees
+the hold clear logs that transition once. The support log includes the recovery
+kind and the fixed refusal or stream-traffic code. Lease refusals also show the
+lifecycle holder and modem journal replay state observed when logged.
+Detaching a modem drops its diagnostic state even if an old poll is still
+reading. Losing the profile clears its diagnostic, as does a SIM profile
+takeover that consumes first activation.
+
 The exception covers ONLY that activation call on a positively disconnected
 device. **A takeover is not covered by it.** When NM state is 100 but the device
 is up on a profile that is not `config.conn`, names a SIM id, and that id
@@ -186,6 +196,20 @@ written and before anything is mutated. It is deliberately not a throw: this run
 at an RPC boundary, where a throw becomes an opaque failure nobody can act on.
 `mutation-identity.ts` is the one resolver (mmcli index / MM object path / ifname
 → `ID_PATH` → `deriveModemStableKey`).
+
+Carrier configuration changes require a unique USB unit bound to that key. The
+inverse records the unit and the pre-write USB generation. A path renumber
+can retain the key, but a real port move leaves recovery on the held key.
+An executing inverse waits out the pre-reset incarnation before trusting a
+readback. A failed restore dispatch waits for a new incarnation before retrying.
+Switch confirmation requires the expected configuration and registration after
+the final reset. The lease then releases so APN preparation and bearer activation
+can run. The separate private carrier-choice store records a Dell manual choice
+by slot and unit after the journaled change settles. A dialog opened during
+registration keeps checking a saved choice until the post-reset reading
+settles. Notice storage is optional and its failures leave hardware replay and
+mutation admission available. A rejected RM520 reset still permits recovery on
+the proven current generation. A lost reset reply calls for a fresh incarnation.
 
 ### The durable journal
 

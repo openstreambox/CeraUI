@@ -286,6 +286,11 @@ export const BACKEND_RPC_PARITY: ParityRecord = {
 		reason:
 			"ModemEsimSection provides acknowledged inspection and confirmed profile management through the journaled helper.",
 	},
+	"modems.restart": {
+		disposition: "wired",
+		reason:
+			"The cellular row's Details and Radio health's no-data next step offer Restart modem for bench-qualified models, with the cost confirmed first.",
+	},
 	"modems.getAll": {
 		disposition: "wired",
 		reason:
@@ -325,6 +330,26 @@ export const BACKEND_RPC_PARITY: ParityRecord = {
 		disposition: "wired",
 		reason:
 			"The same card reads the certified target set once per open, so only transitions the device would accept are offered.",
+	},
+	"modems.getCarrierConfigOptions": {
+		disposition: "wired",
+		reason:
+			"CarrierConfigAction offers the modem's installed configurations and its supported selection modes in Advanced details.",
+	},
+	"modems.setCarrierConfig": {
+		disposition: "wired",
+		reason:
+			"CarrierConfigAction requests a switch after the operator confirms the change.",
+	},
+	"modems.getCarrierConfigStatus": {
+		disposition: "wired",
+		reason:
+			"CarrierConfigAction reads the current state on open and polls for the device's switch or restore outcome.",
+	},
+	"modems.cancelCarrierConfig": {
+		disposition: "wired",
+		reason:
+			"CarrierConfigAction lets the operator request a restore for the current switch and waits for device status.",
 	},
 	"modems.getFccUnlock": {
 		disposition: "wired",

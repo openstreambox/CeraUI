@@ -71,7 +71,7 @@ for (const action of ["enable", "disable", "refresh"] as const) {
 					expect(isDisruptiveActionPending()).toBe(false);
 					expect(getDisruptiveActionDecision()).toEqual({ allowed: true });
 				} finally {
-					await f.cleanup();
+					f.cleanup();
 				}
 			}, 45000);
 		}
@@ -109,6 +109,6 @@ test("recovered identity survives an early file removal and capped cancellation 
 		expect(f.delays).toHaveLength(10);
 		expect(isDisruptiveActionPending()).toBe(true);
 	} finally {
-		await f.cleanup();
+		f.cleanup();
 	}
 }, 45000);

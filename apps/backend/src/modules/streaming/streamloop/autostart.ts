@@ -26,10 +26,15 @@ import { AUTOSTART_RETRY_DELAY } from "../../../helpers/timing-constants.ts";
 import { broadcastConfigFields } from "../../../rpc/config-broadcast.ts";
 import { getConfig, saveConfig } from "../../config.ts";
 import { emitEvent } from "../../events/emit.ts";
+import {
+	modemLinksWait,
+	whileModemLinksWait,
+} from "../../network/modem-listing-hold.ts";
 import { isUpdating } from "../../system/software-updates.ts";
 import { notificationBroadcast } from "../../ui/notifications.ts";
+import { closeAdapterLeases } from "../adapter-leases.ts";
+import { RESTORATION_BOUND_MS } from "../armed-stream-marker.ts";
 import { captureOperatorStopIntent } from "../operator-stop-intent.ts";
-import type { Pipeline } from "../pipelines.ts";
 import { awaitRecoveryBarrier } from "../recovery-barrier.ts";
 import { genSrtlaIpList, resolveSrtla } from "../srtla.ts";
 import { acceptStartAudio } from "../start-audio.ts";
@@ -42,12 +47,26 @@ import {
 	type EndedStart,
 	startWaitsForNetworkInput,
 } from "../start-without-input.ts";
+import { assertStreamLaunchOwnership } from "../stream-launch-ownership.ts";
+import { streamRestorationInFlight } from "../stream-restoration-flight.ts";
 import { startStreamSession } from "../stream-session-orchestrator.ts";
 import { getIsStreaming, validateConfig } from "../streaming.ts";
-import { startStream } from "./start-stream.ts";
+import {
+	currentSessionGeneration,
+	followNetworkChanges,
+	prepareSrtlaIpAddresses,
+	stopFollowingNetworkChanges,
+} from "./session.ts";
+import { type StartStreamResult, startStream } from "./start-stream.ts";
 
 export const AUTOSTART_CHECK_FILE = "/tmp/ceralive_restarted";
 export const AUTOSTART_MAX_LINK_ATTEMPTS = 5;
+/**
+ * How long the Start at boot waits for a stream restoration run in flight: the
+ * time that run records as its target for bringing a stream back. The run
+ * itself may take longer; the Start at boot then goes on without it.
+ */
+const AUTOSTART_RESTORATION_WAIT_MS = RESTORATION_BOUND_MS;
 
 export function setAutostart(value: boolean): boolean {
 	const config = getConfig();
@@ -89,23 +108,59 @@ export async function autostartWaitsForInput(
 	return input;
 }
 
+/**
+ * The stream restoration goes first. Its run waits for the same barrier and
+ * was started earlier in boot, so it is reading the engine, or bringing back
+ * the stream this boot was interrupted in, when the Start at boot gets here.
+ * Asking beside it would be refused as busy, or would take the session from
+ * the run's own launch. The wait has a limit: past it the Start at boot goes
+ * on, and the session's admission decides.
+ */
+async function afterStreamRestoration(run: Promise<unknown>): Promise<void> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const elapsed = new Promise<"elapsed">((resolve) => {
+		timer = setTimeout(() => resolve("elapsed"), AUTOSTART_RESTORATION_WAIT_MS);
+	});
+	const waited = await Promise.race([run, elapsed]).finally(() =>
+		clearTimeout(timer),
+	);
+	if (waited === "elapsed")
+		logger.warn("autostart stopped waiting for the stream restoration", {
+			waitedMs: AUTOSTART_RESTORATION_WAIT_MS,
+		});
+}
+
 export async function autoStartStream(
 	linkAttempt = 1,
 	current = captureOperatorStopIntent(),
+	waitedForModemList = false,
 ): Promise<void> {
 	// Autostart records a failed result and never retries, so it is invoked only
 	// once modem-mutation replay has finished — a refusal here is not a deferral,
 	// it is the whole boot intent being discarded.
 	await awaitRecoveryBarrier();
+	// No run in flight: no wait at all, not even a tick.
+	const restoration = streamRestorationInFlight();
+	if (restoration !== undefined) await afterStreamRestoration(restoration);
 
 	if (!current() || getIsStreaming() || isUpdating()) {
 		logger.info("autostart aborted");
 		return;
 	}
 
-	/* Populate the connections list file for srtla_send
-       If no interfaces are available, retry later as we won't be able to stream yet */
+	/* If no interfaces are available, retry later as we won't be able to stream yet.
+       The launch below writes the list of them for srtla_send. */
 	if (genSrtlaIpList().length < 1) {
+		// A modem's link that waits for the modem list is not "no link": the wait
+		// has a bound, and this check runs again when it ends, once per attempt.
+		// With no link waiting nothing is awaited, so the retry below is set
+		// before this call returns to its caller.
+		if (
+			!waitedForModemList &&
+			modemLinksWait() &&
+			(await whileModemLinksWait(() => genSrtlaIpList().length > 0))
+		)
+			return autoStartStream(linkAttempt, current, true);
 		if (linkAttempt < AUTOSTART_MAX_LINK_ATTEMPTS) {
 			setTimeout(
 				() => void autoStartStream(linkAttempt + 1, current),
@@ -148,12 +203,7 @@ export async function autoStartStream(
 	// If the config is invalid, then we won't ever be able to start, so don't retry
 	const config = getConfig();
 	const startAudio = acceptStartAudio();
-	let c: {
-		pipeline: Pipeline;
-		srtlaAddr: string;
-		srtlaPort: number;
-		streamid: string;
-	};
+	let c: Awaited<ReturnType<typeof validateConfig>>;
 	try {
 		c = await validateConfig(config);
 	} catch (err) {
@@ -185,19 +235,54 @@ export async function autoStartStream(
 	const starting = startStreamSession({
 		origin: "autostart",
 		admissionCurrent: current,
-		launch: async ({ attemptId }) => {
+		launch: async ({ attemptId, generation }) => {
 			const srtlaAddr: string = await resolveSrtla(c.srtlaAddr);
-			const launched = await startStream(
-				c.pipeline,
-				srtlaAddr,
-				c.srtlaPort,
-				c.streamid,
-				{},
-				attemptId,
-				undefined,
-				startAudio,
-			);
+			// An operator Stop while the receiver was looked up: nothing is
+			// written and nothing follows the networks for a launch that is over.
+			assertStreamLaunchOwnership();
+			// The sender reads the list of links from a file, and after a boot
+			// nothing has written it yet. As the Start button does: write it for
+			// this receiver, then keep it current while the stream runs.
+			try {
+				await prepareSrtlaIpAddresses(srtlaAddr);
+				assertStreamLaunchOwnership();
+			} catch (error) {
+				// Publication opened adapter holders that no sender will ever use.
+				await closeAdapterLeases();
+				throw new StreamStartFailure(
+					classifyStartFailure("params", error, attemptId, {
+						warn: (message, meta) => logger.warn(message, meta),
+					}),
+				);
+			}
+			followNetworkChanges(srtlaAddr, generation, { checkAdoption: true });
+			// A launch that ends without a stream gives back what it took, while
+			// it is still this launch's: a Stop that retired the session already
+			// did, and the holders open by then belong to whatever came next.
+			const giveBackLinks = async () => {
+				if (currentSessionGeneration() !== generation) return;
+				stopFollowingNetworkChanges(generation);
+				await closeAdapterLeases();
+			};
+			let launched: StartStreamResult;
+			try {
+				launched = await startStream(
+					c.pipeline,
+					srtlaAddr,
+					c.srtlaPort,
+					c.streamid,
+					{},
+					attemptId,
+					undefined,
+					startAudio,
+					c.receiver,
+				);
+			} catch (error) {
+				await giveBackLinks();
+				throw error;
+			}
 			if (!launched.success) {
+				await giveBackLinks();
 				throw new StreamStartFailure(
 					launched.failureClass !== undefined
 						? typedStartFailure(

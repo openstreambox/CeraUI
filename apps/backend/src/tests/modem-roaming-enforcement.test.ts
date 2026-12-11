@@ -340,6 +340,7 @@ function applySpy(over: Partial<ModemApplyDeps> = {}): ApplySpy {
 				journal.push(`down:${uuid}`);
 				return true;
 			},
+			connect: async () => true,
 			setNetworkTypes: async () => true,
 			autoconfigSupported: () => true,
 			...over,

@@ -72,8 +72,7 @@ import {
 	wireLinkPresentation,
 } from "./adapter-leases.ts";
 import type { BondEntry } from "./bind-map.ts";
-import { onBindMapReportChange } from "./bind-map-disposition.ts";
-import { announceBindMapReport } from "./bind-map-notification.ts";
+import { watchBindMapNotice } from "./bind-map-notification.ts";
 import {
 	SRTLA_CONTROL_CONNECT_TIMEOUT_MS,
 	SRTLA_LISTEN_PORT,
@@ -173,6 +172,22 @@ let observedActiveLinks: number | undefined;
 // require two timely all-up observations before returning to Healthy.
 const HEALTHY_BOND_REACQUIRE_GAP_MS = 2_000;
 let healthyBond: { at: number | null; confirmed: boolean } | undefined;
+/**
+ * How long a newly launched sender may report none of its listed links
+ * active before that report is passed on.
+ *
+ * A sender lists its links as soon as it starts and reports none of them
+ * active until one has registered with the receiver. That first zero means
+ * "not connected yet", not "lost". On a local network registration completes
+ * two of the sender's one-second housekeeping steps after launch, sometimes
+ * three, and its report reaches this process up to a second later. The bound
+ * leaves several more steps for a link that is slow to answer. After it, a
+ * sender that has brought no link up is reported as having none.
+ */
+export const SENDER_LINK_SETTLE_MS = 10_000;
+// Both describe the sender launched by the last `startLinkTelemetry`.
+let senderStartedAt: number | undefined;
+let senderHadActiveLink = false;
 // Whether the most recent watch tick delivered fresh data. False => stale/absent.
 let lastTickFresh = false;
 // CeraUI-side wall-clock ms of the last successful (non-null) read; 0 until one.
@@ -225,6 +240,30 @@ export function setCarryingClockForTest(fn: (() => number) | null): void {
 	carryingNowFn = fn ?? monotonicNow;
 }
 
+// Monotonic: the wall clock can step while a stream starts at boot.
+let senderClockFn: () => number = monotonicNow;
+
+/** Test seam: pin the sender's settling clock (null restores the monotonic one). */
+export function setSenderSettleClockForTest(fn: (() => number) | null): void {
+	senderClockFn = fn ?? monotonicNow;
+}
+
+/**
+ * The sender's zero is not yet a verdict: it lists a link, has never had one
+ * active and is still within its settling time. Once a link has been active,
+ * a zero is a loss and is passed on at once. A sender that lists no link has
+ * nothing to wait for.
+ */
+function senderLinksSettling(): boolean {
+	return (
+		observedActiveLinks === 0 &&
+		(lastSnapshot?.connections.length ?? 0) > 0 &&
+		!senderHadActiveLink &&
+		senderStartedAt !== undefined &&
+		senderClockFn() - senderStartedAt < SENDER_LINK_SETTLE_MS
+	);
+}
+
 export interface StartLinkTelemetryOptions {
 	intervalMs?: number;
 	/** Test seam: inject a fake watch implementation. */
@@ -259,9 +298,8 @@ function retireControlSession(): void {
 	subscriptionCleanup?.();
 	subscriptionCleanup = null;
 }
-// Cleanup for the disposition subscription: the operator band follows the ONE
-// normalized stream for the whole session rather than being re-announced per tick.
-let bindMapReportCleanup: (() => void) | null = null;
+// The mapping notice follows the normalized report for this sender's lifetime.
+let bindMapNotice: ReturnType<typeof watchBindMapNotice> | undefined;
 
 // Only the three calls the cutover makes, so a test double is three members
 // rather than the sender's whole method table. `createControlClient` is
@@ -304,6 +342,8 @@ function ingestTelemetry(
 		recordSenderTelemetry(telemetry);
 		lastSnapshot = telemetry;
 		observedActiveLinks = activeLinks;
+		if (activeLinks !== undefined && activeLinks > 0)
+			senderHadActiveLink = true;
 		lastTickFresh = true;
 		lastReadMs = now;
 		if (activeLinks === undefined) {
@@ -331,7 +371,9 @@ function ingestTelemetry(
 		}
 		// The sender's own verdict REPLACES the writer's synthesized one, and it
 		// is the only half that can observe a degraded reload.
-		ingestSenderBindMapReport(telemetry);
+		if (ingestSenderBindMapReport(telemetry)) {
+			bindMapNotice?.observeSenderReport(telemetry.last_updated_ms);
+		}
 		feedCarrying(telemetry);
 		void confirmAdapterLeases(telemetry.connections, liveGetStats);
 	} else {
@@ -372,6 +414,8 @@ export function startLinkTelemetry(
 
 	lastSnapshot = null;
 	observedActiveLinks = undefined;
+	senderStartedAt = senderClockFn();
+	senderHadActiveLink = false;
 	healthyBond = undefined;
 	lastTickFresh = false;
 	lastReadMs = 0;
@@ -391,10 +435,8 @@ export function startLinkTelemetry(
 		});
 	}
 
-	if (bindMapReportCleanup) bindMapReportCleanup();
-	bindMapReportCleanup = onBindMapReportChange(() => {
-		announceBindMapReport();
-	});
+	bindMapNotice?.stop();
+	bindMapNotice = watchBindMapNotice();
 
 	// Resolve the default interface resolver eagerly (best-effort) so live reads
 	// can map conn_id -> iface without awaiting inside the broadcast path. Skip
@@ -560,16 +602,16 @@ export function stopLinkTelemetry(forwardOwner = false): void {
 	clearContinuityTelemetry();
 	retireControlSession();
 	void closeAdapterLeases();
-	if (bindMapReportCleanup) {
-		bindMapReportCleanup();
-		bindMapReportCleanup = null;
-	}
+	bindMapNotice?.stop();
+	bindMapNotice = undefined;
 	if (handle) {
 		handle.stop();
 		handle = null;
 	}
 	lastSnapshot = null;
 	observedActiveLinks = undefined;
+	senderStartedAt = undefined;
+	senderHadActiveLink = false;
 	healthyBond = undefined;
 	lastTickFresh = false;
 	lastReadMs = 0;
@@ -601,6 +643,11 @@ function snapshotStale(snapshot: Telemetry): boolean {
  *   - watching, never received a fresh snapshot   -> null (telemetry unavailable)
  *   - watching, last tick stale/absent (cached)   -> cached links, stale: true
  *   - watching, fresh snapshot                    -> live links, stale: false
+ *
+ * `active_links` is the sender's own count and is left out whenever that count
+ * is not a verdict: no control subscription, a bond still being reconfirmed
+ * after a gap, or a sender that has only just started and whose listed links
+ * have not come up yet (`SENDER_LINK_SETTLE_MS`).
  */
 export function buildLinkTelemetry(): LinkTelemetryMessage | null {
 	const mock = mockLinkTelemetryProvider?.();
@@ -637,7 +684,9 @@ export function buildLinkTelemetry(): LinkTelemetryMessage | null {
 		...(wifiProofRequired ? { wifi_proof_required: true } : {}),
 		...(stale
 			? { stale: true }
-			: observedActiveLinks === undefined || healthyBond?.confirmed === false
+			: observedActiveLinks === undefined ||
+					healthyBond?.confirmed === false ||
+					senderLinksSettling()
 				? {}
 				: { active_links: observedActiveLinks }),
 		...(stale ? {} : { not_carrying_ifaces: carrying.notCarryingIfaces(now) }),

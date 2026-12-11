@@ -27,8 +27,10 @@ import {
 	cleanupRecovery,
 	recoveryHarness,
 } from "./helpers/os-recovery-harness.ts";
+import { writerObservation } from "./helpers/os-recovery-resume-harness.ts";
 
 const ROCK_BOOT = "11111111-1111-4111-8111-111111111111";
+const ATTEMPT_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const installedImage = {
 	slot: "rootfs.0",
 	bundleHash: "a".repeat(64),
@@ -60,6 +62,7 @@ describe("runtime manual check on the Rock's failed record", () => {
 		nextRetryAt: null,
 		mode: "unsafe",
 		reason: "rauc_recovery_unproven",
+		attemptId: ATTEMPT_ID,
 	};
 	const slots = (other: "good" | "bad"): readonly RootSlotStatus[] => [
 		{
@@ -69,6 +72,7 @@ describe("runtime manual check on the Rock's failed record", () => {
 			bootStatus: "good",
 			version: null,
 			lastSyncedAt: null,
+			primary: true,
 		},
 		{
 			name: "rootfs.1",
@@ -77,6 +81,7 @@ describe("runtime manual check on the Rock's failed record", () => {
 			bootStatus: other,
 			version: null,
 			lastSyncedAt: null,
+			primary: false,
 		},
 	];
 	async function rockCheck(other: "good" | "bad") {
@@ -107,6 +112,23 @@ describe("runtime manual check on the Rock's failed record", () => {
 				recorded_at: "2026-10-09T10:00:00Z",
 			}),
 			readRootSlots: async () => slots(other),
+			observeOsWriter: async () =>
+				writerObservation({
+					operation: "idle",
+					quiescent: true,
+					slots: slots(other),
+					receipt: false,
+					armed: false,
+				}),
+			// The attempt recorded where it started, so only the slots decide.
+			readOsAttemptOrigin: () => ({
+				schema: 1,
+				attemptId: ATTEMPT_ID,
+				bootId: boundReceipt.bootId,
+				bootedSlot: "rootfs.0",
+				targetSlot: "rootfs.1",
+			}),
+			readRecordedBoots: () => [{ bootId: boundReceipt.bootId, bootname: "A" }],
 		});
 		writeFileSync(join(dir, "os-staged.json"), boundBytes);
 		setOrchestratorStateForTest({

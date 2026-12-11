@@ -57,6 +57,7 @@
  */
 
 import fs from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import {
 	compositionConfigSchema,
 	failoverRatePolicyInputSchema,
@@ -139,10 +140,20 @@ const armedStreamConfigSchema = z.object({
 	composition: compositionConfigSchema.optional(),
 	balancer: balancerSchema.optional(),
 	failover_rate_policy: failoverRatePolicyInputSchema.optional(),
-	/** Capture fields the launch left unset (automatic), which a restoration keeps unset. */
-	capture_unset: z.array(z.string()).optional(),
+	// An older marker's `capture_unset` list is dropped on read. A capture field
+	// the marker holds is launched, one it omits launches unset, whatever the list
+	// named.
 });
 export type ArmedStreamConfig = z.infer<typeof armedStreamConfigSchema>;
+
+/** Compares a captured snapshot with a marker that has passed through the schema. */
+export function matchesArmedStreamConfig(
+	recorded: ArmedStreamConfig,
+	captured: ArmedStreamConfig,
+): boolean {
+	const parsed = armedStreamConfigSchema.safeParse(captured);
+	return parsed.success && isDeepStrictEqual(recorded, parsed.data);
+}
 
 /** What a marker omits, the stream ran without: a launch never fills it from a save. */
 export const ARMED_STREAM_FIELDS = armedStreamConfigSchema.keyof().options;
@@ -185,24 +196,30 @@ export const LAUNCHED_CAPTURE_KEYS = [
 	"video_passthrough",
 ] as const satisfies readonly (keyof ArmedStreamConfig)[];
 
-/**
- * The launch override a restoration starts from: capture fields the recorded
- * launch left unset stay unset instead of taking a value saved since.
- */
-export function restorationLaunchOverride(
-	config: ArmedStreamConfig,
-): Partial<ArmedStreamConfig> {
-	const { capture_unset: unset, ...recorded } = config;
-	const override: Partial<ArmedStreamConfig> = { ...recorded };
-	for (const key of LAUNCHED_CAPTURE_KEYS)
-		if (unset?.includes(key)) override[key] = undefined;
-	return override;
-}
 export type LaunchedCapture = Pick<
 	ArmedStreamConfig,
 	(typeof LAUNCHED_CAPTURE_KEYS)[number]
 >;
 let launchedCapture: LaunchedCapture | undefined;
+let preparedCapture:
+	| { capture: LaunchedCapture; composition: ArmedStreamConfig["composition"] }
+	| undefined;
+
+/** Capture and layout a Start prepared before it could resolve and send audio. */
+export function pinPreparedCapture(
+	capture: LaunchedCapture,
+	composition: ArmedStreamConfig["composition"],
+): () => void {
+	const prepared = { capture, composition };
+	preparedCapture = prepared;
+	return () => {
+		if (preparedCapture === prepared) pinLaunchedCapture(capture);
+	};
+}
+
+export function pinnedPreparedCapture(): typeof preparedCapture {
+	return preparedCapture;
+}
 
 /**
  * The capture the latest launch dispatched, which its commit records for a
@@ -211,6 +228,7 @@ let launchedCapture: LaunchedCapture | undefined;
  */
 export function pinLaunchedCapture(capture: LaunchedCapture | undefined): void {
 	launchedCapture = capture;
+	preparedCapture = undefined;
 }
 
 export function pinnedLaunchedCapture(): LaunchedCapture | undefined {
@@ -360,8 +378,8 @@ export function writeArmedStreamMarker(
 }
 
 /**
- * A Start's correction of the request it pinned, once the engine acknowledged
- * it: what the Start left out is not part of the stream that runs. The pin only.
+ * A correction to the dispatched request, such as a layout the engine could
+ * not accept. Start preparation keeps its capture and layout in a separate pin.
  * The launch token stays where it is, and no marker is read or written: the one
  * on disk describes an earlier stream until this Start commits, and the commit
  * writes this one from the pin.
@@ -384,8 +402,8 @@ export function followLiveAudio(
 	if (Object.keys(change).length === 0) return;
 	if (launchedAudio !== undefined)
 		launchedAudio = { ...launchedAudio, ...change };
-	// The capture pin and the marker's list of unset capture fields follow too, or a
-	// rearm and a restoration would bring back the capture the Start dispatched.
+	// The capture pin follows too, or a rearm would bring back the capture the
+	// Start dispatched.
 	const followed = LAUNCHED_CAPTURE_KEYS.filter((key) => key in change);
 	if (launchedCapture !== undefined && followed.length > 0) {
 		const capture: Record<string, unknown> = { ...launchedCapture };
@@ -394,15 +412,10 @@ export function followLiveAudio(
 	}
 	const marker = readArmedStreamMarker(deps);
 	if (marker === undefined) return;
-	const config = { ...marker.config, ...change };
-	if (followed.length > 0) {
-		const unset = new Set(marker.config.capture_unset ?? []);
-		for (const key of followed)
-			if (change[key] === undefined) unset.add(key);
-			else unset.delete(key);
-		config.capture_unset = unset.size > 0 ? [...unset] : undefined;
-	}
-	writeArmedStreamMarker({ ...marker, config }, deps);
+	writeArmedStreamMarker(
+		{ ...marker, config: { ...marker.config, ...change } },
+		deps,
+	);
 }
 
 export function clearArmedStreamMarker(

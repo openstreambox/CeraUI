@@ -23,8 +23,11 @@ import {
 } from "@ceraui/rpc/schemas";
 
 import {
+	getPersistentNotificationReplay,
 	notificationBroadcast,
 	notificationRemove,
+	notificationSendPersistent,
+	notificationWithdraw,
 } from "../modules/ui/notifications.ts";
 import * as websocket from "../modules/ui/websocket-server.ts";
 import { buildInitialNotifications } from "../rpc/procedures/status.procedure.ts";
@@ -162,4 +165,95 @@ describe("the replay and its publisher are on the wire", () => {
 		expect(first.publisher).toBeString();
 		expect(second.publisher).not.toBe(first.publisher);
 	}, 0);
+});
+
+// A tab that had no socket when a notice was withdrawn is sent no removal. Its
+// next login names the process and lists everything that process still holds,
+// so the tab can drop the copies of that process the list no longer names.
+describe("the login replay is the process's complete list", () => {
+	const PUBLIC = "test-public-standing-notification";
+
+	afterEach(() => {
+		notificationRemove(NAME);
+		notificationRemove(PUBLIC);
+	});
+
+	test("it names the process that published its entries", () => {
+		notificationBroadcast(NAME, "warning", "x", 0, true, true, true);
+
+		const replay = notificationsMessageSchema.parse(
+			buildInitialNotifications(),
+		);
+
+		expect(replay.publisher).toBeString();
+		expect(replay.show?.find((entry) => entry.name === NAME)?.publisher).toBe(
+			replay.publisher,
+		);
+	});
+
+	test("after a withdrawal it still names the process and no longer lists the notice", () => {
+		notificationBroadcast(NAME, "warning", "x", 0, true, true, true);
+		const before = notificationsMessageSchema.parse(
+			buildInitialNotifications(),
+		);
+
+		notificationWithdraw(NAME);
+		const after = notificationsMessageSchema.parse(buildInitialNotifications());
+
+		expect(after.publisher).toBe(before.publisher);
+		expect(after.show?.some((entry) => entry.name === NAME)).toBe(false);
+	});
+
+	test("it lists a notice whose latest update was rate limited", () => {
+		const broadcast = spyOn(websocket, "broadcastMsg");
+		try {
+			// The first raise and the first update are sent; the second update falls
+			// inside the one-second window the first update opened.
+			notificationBroadcast(NAME, "warning", "first", 0, true, true, true);
+			notificationBroadcast(NAME, "warning", "second", 0, true, true, true);
+			notificationBroadcast(NAME, "warning", "third", 0, true, true, true);
+
+			const sent = broadcast.mock.calls.flatMap(([type, payload]) =>
+				type === "notification"
+					? ((payload as { show?: { name: string; msg: string }[] }).show ?? [])
+					: [],
+			);
+			expect(
+				sent.filter((entry) => entry.name === NAME).map((entry) => entry.msg),
+			).toEqual(["first", "second"]);
+			expect(
+				buildInitialNotifications().show.find((entry) => entry.name === NAME)
+					?.msg,
+			).toBe("third");
+		} finally {
+			broadcast.mockRestore();
+		}
+	});
+
+	test("the relay sender's authenticated frame is the same list", () => {
+		notificationBroadcast(NAME, "warning", "x", 0, true, true, true);
+		const sent: string[] = [];
+
+		notificationSendPersistent(
+			{ send: (frame: string) => sent.push(frame) },
+			true,
+		);
+
+		expect(sent).toHaveLength(1);
+		expect(JSON.parse(sent[0] ?? "{}").notification).toEqual(
+			JSON.parse(JSON.stringify(buildInitialNotifications())),
+		);
+	});
+
+	test("the public subset names no process, so it can only add", () => {
+		notificationBroadcast(NAME, "warning", "x", 0, true, true, true);
+		notificationBroadcast(PUBLIC, "warning", "x", 0, true, true, false);
+
+		const subset = getPersistentNotificationReplay(false);
+
+		expect(subset.replay).toBe(true);
+		expect("publisher" in subset).toBe(false);
+		expect(subset.show.map((entry) => entry.name)).toContain(PUBLIC);
+		expect(subset.show.map((entry) => entry.name)).not.toContain(NAME);
+	});
 });

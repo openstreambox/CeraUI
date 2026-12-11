@@ -33,6 +33,36 @@ The OTA sentinel follows physical liveness: retain through parked,
 failed or unknown stops and clear only on confirmed idle/cleanup. Reconciliation
 sets/clears that sentinel on authoritative streaming/idle and retains it on unknown.
 Host regression coverage does not qualify image activation on either board.
+The Start at boot (autostart) is asked once and nobody retries it, so it waits
+where another origin is refused. A stream restoration run that is in flight when
+autostart begins (the boot's run) goes first: autostart waits for it for at most
+30 s, the time the run records as its target, so a stream the run brings back is
+not started again and the run's launch is not refused as busy. A run that an
+engine reconnect starts later is not waited for. At admission this origin also
+waits for a read of the engine that holds the session at `reconciling`, for at
+most `RECONCILE_WAIT_MS` (10 s). The wait lasts through the stop of the box's
+own sender that such a read may lead to. When a wait ends, at its limit or
+before, the Start is judged on the state it finds then: an idle session goes on
+to the checks every Start passes, and a session still unconfirmed or a stream
+the read adopted refuses it as busy. A
+wait that ends at its limit logs a warning, and an operator Stop during either
+cancels the Start. Any other origin that meets a read under way is refused as
+busy, as before (`tests/autostart-boot-restoration.test.ts`).
+
+The sender reads its links from a list file. A launch writes that file before
+it spawns the sender, a session's follower rewrites it while the session is
+open, and the SRT forwarder writes it when it starts its own sender. After a
+boot none of them has run, so the file does not exist. The launch of a Start at
+boot therefore takes the steps of the Start button's launch (`start` in
+`streamloop/session.ts`): once the receiver is resolved it checks that it still
+owns the launch, writes the list for that receiver (`prepareSrtlaIpAddresses`),
+checks again, and then follows network changes for its session with the sender
+adoption check, so a link that becomes eligible later joins the bond.
+
+A launch that ends without a stream stops following and closes the adapter
+holders, unless a Stop has retired the session by then. A publication that
+throws fails the Start in phase `params` (`tests/autostart-link-list.test.ts`).
+
 At boot and after an engine reconnect, `reconcileRuntimeState()` subscribes to the
 engine's actual status. Production reconciliation retains a streaming session only
 with three pieces of evidence from this backend process: it still retains a launch
@@ -153,6 +183,56 @@ wire changes forbidden, unknown still returns `busy`/`START_IN_PROGRESS`; a trut
 typed refusal and rendered Stop availability are owner/integration decisions, not
 closed by this core correction. Production-path host tests cover these transitions;
 cross-connection Stop versus in-flight Start and real media remain unqualified.
+
+### Lifecycle-authority Stop [PARTIAL]
+
+When the engine advertises `lifecycle-authority` (bindings `2026.12.0`, schema
+`0.30.0`), `authority-stop.ts` settles Stop. Start binds the stream identity; Stop
+sends one targeted Stop with its cause, and a person's press joining a profile or
+loss Stop upgrades it with one `operator` write. Authority is sticky for the
+admitted flight: a reconnect to a peer without the feature never falls back to
+bare-Idle rules. That first failure (`authority_lost`, after the local sweep) keeps
+protection, drops the binding and reconciles, so the next press uses the
+replacement peer's own Stop. The backend remembers whether its peer speaks the
+feature (Start, every runtime probe, a refused legacy Stop; forgotten on
+control-socket loss). A Stop's facts are fixed at its press, before any await:
+its cause (a person's press upgrades every admitted Stop at once, even one still
+waiting on loss retirement), whether its peer spoke the feature, and the bound
+stream it may target. Park decisions, the backstop, restart grants and the
+caller's wait read that record, never the latest capability or binding, and a
+parked Stop is released on it, never re-admitted. A Stop admitted with no target
+only observes: another live stream is adopted through reconcile, and only a
+fresh press may stop it. No untargeted Stop goes out without the carrying
+socket's own negotiation: an engine whose hello has no instance id (0.26) gets
+exactly today's hello and Stop; any other answers capabilities first, and one
+that speaks the feature gets no write (`authority_negotiated`), keeps protection
+and is learned through reconcile. A runtime probe never adopts over
+a Stop that is settling. The target's own Idle is not release proof. Vacancy needs the
+engine's admission read with a real launch fence; the local sweep runs after it,
+and admission is read again before Idle commits. While the same target stays live
+(a profile Stop behind camera recovery) the wait is the engine's worst-case
+transition bound; once it ends, a separate 25 s bound covers release and sweep,
+and a sweep past it publishes nothing late. A Stop answered while its sweep still
+runs (a lost peer, another stream, a deadline) keeps protection: reconcile, the
+passive observer, an Idle frame and Start wait until that sweep ends, so learning
+a replacement engine never clears protection while the old sender may hold its
+port. Right after a CeraUI restart, before startup reconcile binds a live stream
+on such an engine, a press has no target and writes nothing; a second press after
+adoption stops it (an old engine still stops on the first). Another stream
+confirmed live is adopted through `stopping -> reconciling`. Engine-ended streams and failed Applies
+get one passive observer; a parked Stop is released first, and an Apply terminal
+is never release proof. `streaming.stop` answers within `STOP_DEADLINE_MS`; a
+release still running answers `stopping`. A person's Stop is never parked behind
+a camera recovery (the engine cuts it in); a parked machine Stop shares its
+answer, never a restart. A lost socket's local retirement holds a Stop back at
+most `LOSS_HANDOFF_BOUND_MS`. Status carries `stop_authority: true` beside the
+lifecycle (a lifecycle frame without it means none); a browser Stop that saw it
+never resends by itself for its whole life, even after a rollback clears it. An
+older open tab keeps its one automatic resend: an accepted limit (owner,
+2026-12-07). Peers without the feature keep the
+untargeted Stop and the browser watchdog unchanged. The SDK is public on npm as
+`@ceralive/cerastream@2026.12.0` (registry `gitHead` `f4476001`). Coverage is
+limited to host tests against a fake engine; hardware remains unqualified.
 
 ### Engine status snapshot [EXISTS]
 

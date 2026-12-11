@@ -125,6 +125,8 @@ export interface PhysicalObservation {
 	readonly routerAdmin?: RouterAdmin;
 	/** Twin discriminator — appended to the display name, never an identity input. */
 	readonly unitLabel?: string;
+	/** The registered modem's own identity tag (`modem-unit-key.ts`), when known. */
+	readonly modemUnitTag?: string | undefined;
 }
 
 /** The canonical record every consumer of a physical device reads. */
@@ -136,6 +138,12 @@ export interface PhysicalDeviceRecord {
 	readonly legacyLinkId?: string;
 	/** Canonical serial ID kept for bond preferences when falling back to the port. */
 	readonly serialLinkId?: string;
+	/**
+	 * The modem's own key, for settings that stay with a modem whose `linkId`
+	 * comes from its USB port. Absent for every other anchor and while the modem
+	 * is not known by itself. A lookup key only: it is never a link's id.
+	 */
+	readonly deviceLinkId?: string;
 	/** The ID_PATH-derived wire key, omitted when the device reports no ID_PATH. */
 	readonly stableKey?: string;
 	readonly ifname: string;
@@ -150,7 +158,7 @@ export interface PhysicalDeviceRecord {
 
 export type PhysicalBondKeys = Pick<
 	PhysicalDeviceRecord,
-	"anchor" | "linkId" | "legacyLinkId"
+	"anchor" | "linkId" | "legacyLinkId" | "deviceLinkId"
 >;
 
 const LINK_ID_PREFIX = "lnk_";
@@ -296,6 +304,7 @@ type BondKeyObservation = {
 	readonly vid?: string | undefined;
 	readonly legacyLinkId?: string | undefined;
 	readonly idPath?: string | undefined;
+	readonly modemUnitTag?: string | undefined;
 };
 
 /** The identity key and the rung it came from. */
@@ -474,11 +483,18 @@ function physicalBondKeys(
 		(legacyKey !== undefined && legacyKey !== key
 			? mintLinkId(`usb-serial:${legacyKey}`)
 			: undefined);
+	// Only a modem filed under its port gets a key of its own: a usable serial
+	// already is one, and an interface name is no place to file anything.
+	const deviceLinkId =
+		anchor === "id-path" && observation.modemUnitTag
+			? mintLinkId(`modem-unit:${observation.modemUnitTag}`)
+			: undefined;
 	return {
 		identityKey,
 		anchor,
 		linkId: mintLinkId(identityKey),
 		...(legacyLinkId !== undefined ? { legacyLinkId } : {}),
+		...(deviceLinkId !== undefined ? { deviceLinkId } : {}),
 	};
 }
 

@@ -1,12 +1,9 @@
 <!--
   RadioHealthPanel.svelte: read-only radio readout inside a cellular row's
-  Details. Status first (a chip with its own icon and word, one short line that
-  says the signal in a word, the next step if there is one), then registration
-  and network when they were read. Nothing that was not observed gets a row.
-  The whole card opens a dialog: signal, quality and transmit power with units
-  and a word, network, other modems that were seen, history, and behind
-  "Readings and sources" every raw reading with its source. No modem action
-  controls.
+  Details. Status, suggested next steps and observed readings lead the card.
+  The card opens a dialog with signal, quality, transmit power, network,
+  neighbour history and sources. The row can supply a restart action for a
+  "no data" finding. The readout never initiates a restart.
 -->
 <script lang="ts">
 import { getLocale, m } from '@ceraui/i18n/svelte';
@@ -26,6 +23,7 @@ import {
 	SignalMedium,
 	TriangleAlert,
 } from '@lucide/svelte';
+import type { Snippet } from 'svelte';
 
 import Badge from '$lib/components/custom/Badge.svelte';
 import AppDialog from '$lib/components/dialogs/AppDialog.svelte';
@@ -62,6 +60,8 @@ let {
 	noSim = false,
 	connected = false,
 	modemName = (other: string) => m['network.radio.neighbour']({ id: other }),
+	restartAction,
+	restartSeconds,
 }: {
 	radio: RadioHealth;
 	id: string;
@@ -72,6 +72,14 @@ let {
 	connected?: boolean;
 	/** How the cellular section names another modem's row. */
 	modemName?: (id: string) => string;
+	/**
+	 * The row's Restart modem button, passed only for a model with a qualified
+	 * software restart. With it, a "no data" finding suggests restarting instead
+	 * of replugging and shows the button under the next step.
+	 */
+	restartAction?: Snippet | undefined;
+	/** How long the restart takes this model, for the next-step wording. */
+	restartSeconds?: number | undefined;
 } = $props();
 
 const headingId = $derived(`radio-health-${id}`);
@@ -213,7 +221,9 @@ const next = $derived.by(() => {
 		case 'sim-account':
 			return m['network.radio.next.sim']();
 		case 'data-path':
-			return m['network.radio.next.data']();
+			return restartAction && restartSeconds !== undefined
+				? m['network.radio.next.restart']({ seconds: String(restartSeconds) })
+				: m['network.radio.next.data']();
 		case 'disturbed':
 			return m['network.radio.next.disturbed']();
 		case 'no-sim':
@@ -409,6 +419,13 @@ const history = $derived<HistoryRow[]>(
 				<ArrowRight class="mt-0.5 size-3.5 shrink-0 rtl:rotate-180" aria-hidden="true" />
 				<span><span class="sr-only">{m['network.radio.nextStep']()}: </span>{next}</span>
 			</p>
+		{/if}
+		{#if status === 'data-path' && restartAction}
+			<!-- Above the stretched card button, so a click restarts rather than
+			     opening the readings. -->
+			<div class="relative z-10 pt-1" data-testid="radio-health-restart">
+				{@render restartAction()}
+			</div>
 		{/if}
 	</div>
 	<ChevronRight

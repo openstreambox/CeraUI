@@ -45,7 +45,7 @@ attempt on it.
 |---------|-------|---------|
 | `started` | `{ result:'started', attemptId }` | The engine confirmed the stream reached PLAYING. |
 | `busy` | `{ result:'busy', attemptId }` | A concurrent start was already in flight (Todo 26 returns this for concurrent entry). |
-| `cancelled` | `{ result:'cancelled', attemptId }` | A stop arrived during start and cleanly cancelled this attempt (Todo 26). |
+| `cancelled` | `{ result:'cancelled', attemptId, stopCause? }` | A stop arrived during start and cleanly cancelled this attempt (Todo 26). `stopCause` names that Stop's cause; the Live view reports no start failure for an `operator` cancel. |
 | `failed` | `{ result:'failed', attemptId, failure: StartFailure }` | The attempt failed; `failure` carries the taxonomy. |
 
 **`busy` and `cancelled` are FIRST-CLASS results, not failure classes.** They are
@@ -127,6 +127,30 @@ A stop that cancels an in-flight start produces a first-class **`cancelled`
 StartResult** for that attempt (above); the stop call itself returns a
 `StopResult`. Todo 27 makes stop return a bounded `stopping → stopped | stop_failed`.
 
+On an engine that advertises `lifecycle-authority`, `streaming.stop` answers
+within `STOP_DEADLINE_MS` (12 s), the same bound a legacy Stop answers in:
+settled, or `stopping` while the release runs on. The device keeps observing
+until it proves release, and a later press joins that same Stop. The remote
+control channel reports `stopping` as `{ ok:false, error:'stop_pending' }`.
+A Stop's cause, peer class and target are fixed when it is pressed. With no
+target it only observes, and another live stream is adopted for a fresh press to
+stop. So right after a CeraUI restart, before startup reconcile has bound a live
+stream, the first press on such an engine writes nothing and a second press stops
+it; an old engine still stops on the first press. A Stop answered while its local
+sweep still runs keeps protection, and nothing learns the engine or admits Start
+until the old sender has exited. A legacy untargeted Stop goes out only after its own socket shows the
+engine does not settle its own Stop; an old engine still receives exactly
+today's request.
+A legacy Stop queued behind Start deadline cleanup keeps its original time
+budget. If the caller receives `stop_timeout`, that Stop can no longer be sent.
+A person's Stop is never parked behind a camera recovery on such an engine: it is
+sent at once and the engine cuts it in; a parked machine Stop shares its answer,
+never a restart. After a lost control socket, local retirement holds a Stop back
+at most `LOSS_HANDOFF_BOUND_MS` (11 s). Status carries `stop_authority: true` for
+such a device. For the whole life of a Stop that saw it, the browser watchdog
+only observes and never resends without a person's press, even after a rollback
+clears the field.
+
 The generation is registered as `starting` before awaiting D8 admission, including
 on an idle update runtime. Stop invalidates that pending generation before any
 sender/engine launch or OTA marking. An allowed admission arriving afterward
@@ -137,25 +161,35 @@ Refusal or observer failure unwinds the pending generation; refusal payloads
 A dead-bearer reconnect holds the lifecycle interlock while it takes one modem's
 link down (`tryAcquireLinkTeardown`), until NetworkManager shows the device has
 let go of the connection and at most `LINK_TEARDOWN_MAX_HOLD_MS` (6 s); the hold
-releases itself at that bound. A Start of any origin that arrives then waits for
-the hold (`linkTeardownSettled`) instead of failing with
-`modem_transition_active`, because no start origin retries that refusal and
-restoration would lose the stream it exists to bring back. No new teardown begins
-while a Start waits (`beginLinkTeardownWait`), so the wait is at most one hold.
-It is budgeted at `START_LINK_TEARDOWN_WAIT_MS` (8 s) on the monotonic clock, so
-an NTP step at boot cannot end it early; with the launch's
-60 s retry budget stays inside the 75 s `streaming.start` RPC deadline. During the
-wait the Start request is simply still pending, as for any slow start. If the
-budget ran out with the interlock still held (not reachable while the hold
-releases itself), admission refuses the Start as today: class
-`modem_transition_active`, whose copy now says a modem is switching USB mode or
-reconnecting and asks the operator to wait for it and start again. The wait comes after the reconciliation awaits and before the
-duplicate-start check; it is asked again after each wake, and the last ask, the
-end of the wait and the admission run with no await between them, so a new
-teardown cannot slip in. Operator Stop intent is read after the wait, so a Stop
-during it cancels the Start. A teardown that has not settled by the bound keeps
-its link out of the bond instead (`network/link-teardown-pending.ts`) until a
-status poll reads the device settled.
+releases itself at that bound. A Start of any origin waits for that hold.
+Restoration also waits for active per-device mutations, including a modem's
+first activation after registration. Both holds share one monotonic budget,
+`START_MODEM_ADMISSION_WAIT_MS` (8 s). A journaled mutation keeps its lease
+through publication of the resulting journal state. Restoration can wait past
+an in-progress row backed by that lease. Rows without a matching live owner
+still follow the journal's admission rules.
+
+The wait comes after reconciliation and before the duplicate-start check.
+No new teardown begins while a Start waits (`beginLinkTeardownWait`). The
+Start rechecks for holds after each wake, and the last check, end of the wait
+and admission run without an await between them. Start intent and the modem
+recovery guards are checked again after the wait. An operator Stop or a raised
+replay barrier wakes the waiter immediately, and exiting the wait removes its
+listeners. A teardown that has not settled by its own bound keeps its link out
+of the bond (`network/link-teardown-pending.ts`) until a status poll reads the
+device settled.
+
+A restoration Start has a 75 s server-side deadline from entry to the session
+orchestrator. Admission, backoff and launch attempts share the time before the
+cutoff, which reserves the 12 s cleanup deadline and a 500 ms scheduling margin.
+The launch deadline can move for a pending pre-engine gate only within that
+cutoff. Cancellation and timeout keep the existing generation cleanup and
+liveness rules.
+
+A deadline during D8 returns the Start result and discards pre-launch adapter
+holders. The lifecycle lease stays with the pending update work until that work
+settles. In particular, a successor Start cannot launch between the timeout
+response and completion of RAUC restart submission.
 
 Restoration intent and physical OTA liveness are separate. Every Stop caller
 reports intent before joining/parking shared work. Operator intent requests
@@ -199,7 +233,7 @@ from before Start cannot establish current idle. No fresh evidence is UNKNOWN.
 | `starting` | confirmed launch → `streaming`; rolled-back failure/refusal → `idle`; Stop → `stopping`; unknown cleanup → `reconciling` | Unknown once launch is submitted |
 | `streaming` | Stop → `stopping`; query → `reconciling`; config → `reconfiguring` | Last confirmed live |
 | `reconfiguring` | applied/reverted → `streaming`; engine-confirmed rollback idle → `idle`; deadline/socket loss → `reconciling` | Live until positive contrary evidence |
-| `stopping` | acknowledged cleanup → `idle`; timeout/rejection → `stop_failed` | Unknown; last confirmed status retained |
+| `stopping` | acknowledged cleanup → `idle`; timeout/rejection → `stop_failed`; `lifecycle-authority`: another stream confirmed live, or release unproved → `reconciling` | Unknown; last confirmed status retained |
 | `stop_failed` | retry → `stopping`; authoritative query → `reconciling` | Unknown |
 | `reconciling` | authoritative idle/live → `idle`/`streaming`; unknown → remain | Unknown; last confirmed status retained |
 
@@ -543,6 +577,7 @@ streaming   → stopping      (stop requested)
 streaming   → reconciling   (backend reconnect while streaming)
 stopping    → idle          (stopped)
 stopping    → stop_failed   (stop did not settle within the bound)
+stopping    → reconciling   (target ended, release unproved or another stream holds the device)
 stop_failed → stopping      (retry the stop)
 stop_failed → idle          (reconciled / abandoned to idle)
 reconciling → streaming     (engine was streaming and this process owns the session)
@@ -888,7 +923,11 @@ encoder (no Live page, so no Stop Stream), `notifications.disruptiveActionStillC
 says to try again in a moment. Otherwise `notifications.disruptiveActionStreamUnconfirmed`
 says the box's own stream is not yet confirmed stopped and points to Stop Stream.
 These three unknown notices go to signed-in clients only, like the carrying status
-they refine. The choice is made after the decision and never changes it;
+they refine. A settled unsafe OS stage record counts as update work only for
+power actions, and only until a read right before the action shows RAUC quiet,
+the booted slot boot primary and nothing armed; SSH and stream starts are never
+refused for it
+([dropped download](UPDATE-RECOVERY.md#unproven-os-record-after-a-dropped-download-partial-fixture-proven-board-re-drill-owed)). The choice is made after the decision and never changes it;
 admission reads only `getStreamLiveness()`. A remote confirm is the owner's intent, not
 idle evidence, so the gate is read on receipt and again at confirm. A remote
 reboot/factory-reset command that exits nonzero answers `ok:false` with its status.

@@ -8,10 +8,10 @@
 	(at your option) any later version.
 */
 
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
 	fromPersisted,
 	loadOrchestratorState,
@@ -25,8 +25,10 @@ import {
 	ORCHESTRATOR_PHASES,
 } from "../modules/system/update-orchestrator/types.ts";
 
-const dir = mkdtempSync(join(tmpdir(), "ceraui-orch-persist-"));
+const dir = mkdtempSync(resolve(tmpdir(), "ceraui-orch-persist-"));
 const file = join(dir, "agent.json");
+
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 afterEach(() => {
 	setOrchestratorStateFilePathForTest(null);

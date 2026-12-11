@@ -8,10 +8,12 @@ import {
 	type VersionContext,
 	versionContextSchema,
 } from "@ceraui/rpc/schemas";
+import * as commands from "../helpers/run.ts";
 import * as classified from "../modules/device-logs/classified-boots.ts";
 import * as emitter from "../modules/events/emit.ts";
 import * as store from "../modules/events/store.ts";
 import * as context from "../modules/system/version-context.ts";
+import { privateEventStore } from "./helpers/private-event-store.ts";
 
 const BOOT = "66d8d1808694489b8c3a3fb4795cab24";
 const PREVIOUS = "123456788694489b8c3a3fb4795cab24";
@@ -56,9 +58,10 @@ function recording() {
 	);
 	return { calls, emit };
 }
-function startup(rows: LogBootInfo[] = []) {
+function startup(prior?: LogBootInfo) {
 	keep(spyOn(context, "collectVersionContext")).mockResolvedValue(versions);
-	keep(spyOn(classified, "listBoots")).mockResolvedValue(rows);
+	keep(spyOn(classified, "previousJournalBoot")).mockResolvedValue(prior);
+	keep(spyOn(commands, "run")).mockResolvedValue("b true\n");
 	const append = keep(spyOn(store, "appendBoot")).mockImplementation(() => {});
 	keep(spyOn(Date, "now")).mockReturnValue(1234);
 	return { ...recording(), append };
@@ -77,7 +80,11 @@ test("startup stores object versions and emits only flat, wire-preserved params"
 	expect(h.calls).toEqual([
 		{
 			code: "device_started",
-			params: { ...flat, previousBootId: null, previousShutdown: null },
+			params: {
+				...flat,
+				previousBootId: null,
+				previousShutdown: "not_retained",
+			},
 		},
 	]);
 	const event: DeviceEvent = {
@@ -88,24 +95,14 @@ test("startup stores object versions and emits only flat, wire-preserved params"
 		family: "device",
 		severity: "info",
 		code: "device_started",
-		params: { ...flat, previousBootId: null, previousShutdown: null },
+		params: { ...flat, previousBootId: null, previousShutdown: "not_retained" },
 	};
 	expect(deviceEventSchema.parse(event)).toEqual(event);
 });
 
 for (const shutdown of ["clean", "unclean", "unknown"] as const) {
-	test(`startup selects journal index -1 and reports ${shutdown}`, async () => {
-		const h = startup([
-			{
-				...previous,
-				index: 0,
-				bootId: BOOT,
-				shutdown: "current",
-				current: true,
-			},
-			{ ...previous, shutdown },
-			{ ...previous, index: -2, bootId: "a".repeat(32), shutdown: "unclean" },
-		]);
+	test(`startup reports the previous retained boot as ${shutdown}`, async () => {
+		const h = startup({ ...previous, shutdown });
 		const { recordDeviceStart } = await import(
 			"../modules/events/device-start.ts"
 		);
@@ -132,35 +129,53 @@ for (const shutdown of ["clean", "unclean", "unknown"] as const) {
 	});
 }
 
-test("a missing index -1 never substitutes an older stored boot", async () => {
-	const h = startup([{ ...previous, index: -2 }]);
+test("a missing previous journal boot has its own state", async () => {
+	const h = startup();
 	const { recordDeviceStart } = await import(
 		"../modules/events/device-start.ts"
 	);
 	await recordDeviceStart();
 	expect(h.calls[0]?.params).toMatchObject({
 		previousBootId: null,
-		previousShutdown: null,
+		previousShutdown: "not_retained",
 	});
 	expect(h.calls).toHaveLength(1);
 });
 
+test("unsynchronized or unavailable clock status marks both startup events", async () => {
+	const h = startup(previous);
+	spyOn(commands, "run")
+		.mockResolvedValueOnce("b false\n")
+		.mockRejectedValueOnce(new Error("system bus unavailable"));
+	const { recordDeviceStart } = await import(
+		"../modules/events/device-start.ts"
+	);
+	await recordDeviceStart();
+	await recordDeviceStart();
+	expect(h.calls.map(({ params }) => params.timeProvisional)).toEqual([
+		true,
+		true,
+		true,
+		true,
+	]);
+});
+
 test("a current classification is never sent as a previous shutdown value", async () => {
-	const h = startup([{ ...previous, shutdown: "current" }]);
+	const h = startup({ ...previous, shutdown: "current" });
 	const { recordDeviceStart } = await import(
 		"../modules/events/device-start.ts"
 	);
 	await recordDeviceStart();
 	expect(h.calls[0]?.params).toMatchObject({
 		previousBootId: PREVIOUS,
-		previousShutdown: null,
+		previousShutdown: "unknown",
 	});
 	expect(h.calls).toHaveLength(1);
 });
 
 test("a boot-list failure still stores and emits the current version context", async () => {
 	const h = startup();
-	keep(spyOn(classified, "listBoots")).mockRejectedValue(
+	keep(spyOn(classified, "previousJournalBoot")).mockRejectedValue(
 		new Error("journal unavailable"),
 	);
 	const { recordDeviceStart } = await import(
@@ -189,7 +204,7 @@ test("a failed version collection never appends or emits an invented boot", asyn
 });
 
 test("a throwing boot store does not erase the start or previous-boot event", async () => {
-	const h = startup([previous]);
+	const h = startup(previous);
 	h.append.mockImplementation(() => {
 		throw new Error("disk failure");
 	});
@@ -204,7 +219,7 @@ test("a throwing boot store does not erase the start or previous-boot event", as
 });
 
 test("throwing start emitters cannot prevent the next event or reject startup", async () => {
-	const h = startup([previous]);
+	const h = startup(previous);
 	h.emit.mockImplementation((code) => {
 		h.calls.push({ code, params: {} });
 		throw new Error("consumer failed");
@@ -321,8 +336,10 @@ test("throwing disk consumers do not escape or replay an edge", async () => {
 });
 
 test("startup reaches the real typed registry, durable rings, journal and throwing subscriber", async () => {
+	using _store = privateEventStore();
 	keep(spyOn(context, "collectVersionContext")).mockResolvedValue(versions);
-	keep(spyOn(classified, "listBoots")).mockResolvedValue([previous]);
+	keep(spyOn(classified, "previousJournalBoot")).mockResolvedValue(previous);
+	keep(spyOn(commands, "run")).mockResolvedValue("b false\n");
 	keep(spyOn(Date, "now")).mockReturnValue(2345);
 	const journal: unknown[][] = [];
 	const pushed: DeviceEvent[] = [];
@@ -345,6 +362,10 @@ test("startup reaches the real typed registry, durable rings, journal and throwi
 		{ bootId: BOOT, startedAt: 2345, versions },
 	]);
 	const events = store.readEvents();
+	expect(events.map(({ params }) => params.timeProvisional)).toEqual([
+		true,
+		true,
+	]);
 	expect(events.map(({ code }) => code)).toEqual([
 		"device_started",
 		"previous_boot_unclean",

@@ -86,7 +86,10 @@ export type ImageAptSourceMode =
 
 const HOST_RE =
 	/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
-const SUITE_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*-\d{4}\.\d{1,2}\.\d{1,4}$/;
+// `<board>-<version>` as the image build writes it: a board id, then the
+// release version, whose month and build number have no fixed length
+// (2026.12.12022 as well as 2026.11.6).
+const SUITE_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*-\d{4}\.\d+\.\d+$/;
 const SOURCES_FILE_RE =
 	/^\/etc\/apt\/sources\.list\.d\/[A-Za-z0-9_][A-Za-z0-9_.-]*\.sources$/;
 const URI_RE =

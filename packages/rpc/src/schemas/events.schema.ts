@@ -9,11 +9,14 @@ import {
 	startFailureCaptureCauseSchema,
 	startFailureClassSchema,
 	startFailurePhaseSchema,
+	streamStopCauseSchema,
 } from './streaming-lifecycle.schema';
 
-export const STREAM_STOP_CAUSES = ['operator', 'engine_loss', 'reconfigure'] as const;
-export const streamStopCauseSchema = z.enum(STREAM_STOP_CAUSES);
-export type StreamStopCause = z.infer<typeof streamStopCauseSchema>;
+export {
+	STREAM_STOP_CAUSES,
+	type StreamStopCause,
+	streamStopCauseSchema,
+} from './streaming-lifecycle.schema';
 export const RECOVERY_FAILURE_REASONS = [
 	'runtime_state_unknown',
 	'lifecycle_busy',
@@ -234,14 +237,15 @@ export const EVENT_REGISTRY = {
 			kernel: text.nullable(),
 			bun: text.nullable(),
 			previousBootId: bootId.nullable(),
-			previousShutdown: z.enum(['clean', 'unclean', 'unknown']).nullable(),
+			previousShutdown: z.enum(['clean', 'unclean', 'unknown', 'not_retained']).nullable(),
+			timeProvisional: z.literal(true).optional(),
 		}),
 		'info',
 		() => 'device:boot',
 	),
 	previous_boot_unclean: entry(
 		'device',
-		z.strictObject({ bootId, evidence: strings }),
+		z.strictObject({ bootId, evidence: strings, timeProvisional: z.literal(true).optional() }),
 		'warning',
 		(params) => `device:previous-boot:${params.bootId}`,
 	),

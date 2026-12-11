@@ -291,6 +291,58 @@ export const modemMutationRefusalSchema = z.enum([
 ]);
 export type ModemMutationRefusal = z.infer<typeof modemMutationRefusalSchema>;
 
+const carrierConfigTargetSchema = z.object({
+	device: z.string().regex(/^\d+$/).max(10),
+	stableKey: z.string().min(1).max(256),
+});
+
+const carrierConfigChoiceSchema = z.discriminatedUnion('mode', [
+	z.object({ mode: z.literal('manual'), id: z.string().min(1).max(192) }),
+	z.object({ mode: z.literal('automatic') }),
+]);
+
+export const carrierConfigOptionsInputSchema = carrierConfigTargetSchema;
+export const carrierConfigOptionsOutputSchema = z.discriminatedUnion('status', [
+	z.object({ status: z.literal('unsupported') }),
+	z.object({ status: z.literal('identity_unavailable') }),
+	z.object({ status: z.literal('unavailable') }),
+	z.object({
+		status: z.literal('available'),
+		options: z.array(z.object({ id: z.string(), name: z.string(), revision: z.string() })).max(128),
+		activeId: z.string(),
+		autoSel: z.boolean().optional(),
+	}),
+]);
+
+export const setCarrierConfigInputSchema = carrierConfigTargetSchema.extend({
+	choice: carrierConfigChoiceSchema,
+	confirmed: z.literal(true),
+});
+export const carrierConfigStatusInputSchema = carrierConfigTargetSchema.pick({ stableKey: true });
+export const cancelCarrierConfigInputSchema = carrierConfigStatusInputSchema.extend({
+	operationId: z.string().uuid(),
+});
+export const carrierConfigStatusOutputSchema = z.discriminatedUnion('status', [
+	z.object({ status: z.literal('idle') }),
+	z.object({ status: z.literal('checking_remap') }),
+	z.object({ status: z.literal('switching'), operationId: z.string().uuid() }),
+	z.object({ status: z.literal('restoring') }),
+	z.object({ status: z.enum(['switched', 'switched_back', 'restored']), name: z.string() }),
+	z.object({
+		status: z.literal('refused'),
+		reason: z.union([
+			modemMutationRefusalSchema,
+			z.enum(['unsupported', 'previous_unreadable', 'choice_unavailable', 'already_active']),
+		]),
+	}),
+	z.object({ status: z.literal('failed') }),
+]);
+
+export type CarrierConfigOptionsInput = z.infer<typeof carrierConfigOptionsInputSchema>;
+export type CarrierConfigOptionsOutput = z.infer<typeof carrierConfigOptionsOutputSchema>;
+export type SetCarrierConfigInput = z.infer<typeof setCarrierConfigInputSchema>;
+export type CarrierConfigStatusOutput = z.infer<typeof carrierConfigStatusOutputSchema>;
+
 /**
  * What a CAPABILITY-MODULE mutation may answer: every shared mutation-safety
  * refusal, plus the two feature-gate ones.
@@ -2030,6 +2082,11 @@ export const modemSchema = z.object({
 	// nothing else — see the derivation block above for why the numeric id,
 	// the ifname and the MAC all fail.
 	stable_key: z.string().optional(),
+	// An authoritative partial update uses null to withdraw earlier evidence.
+	restart_confirmation: z
+		.object({ token: z.string().min(1).max(64), name: z.string() })
+		.nullable()
+		.optional(),
 	// The seven-module support-claim matrix for THIS modem. Optional so a legacy
 	// payload still parses; when present it is TOTAL — every module carries an
 	// explicit state, because an omitted key would be indistinguishable from a
@@ -2139,11 +2196,20 @@ export const modemConfigOutputSchema = z.object({
 	success: z.boolean(),
 	applied: modemConfigAppliedSchema.optional(),
 	error: modemConfigRefusalSchema.optional(),
-	// Whether the device had to re-establish the bearer to apply the save. An
+	// Whether a dial around the save ended with the connection up: the dial the
+	// save started after taking the bearer down or finding the profile idle, or
+	// one NetworkManager was already running and the save waited for. True only
+	// once NetworkManager shows the profile activated, read after the dial, so it
+	// is false while the modem restarts for a network type (`restarting`). An
 	// operator who is told a reconnect is coming and gets none is misinformed
 	// exactly as badly as the reverse, so this reports what actually happened
 	// rather than what the dialog predicted.
 	reconnected: z.boolean().optional(),
+	// The save landed, a dial ran, and the profile was not up when the answer
+	// was sent: the dial failed, or it was still running after the wait. The
+	// dialog stays open and says so. Absent on every other save, and on a save
+	// that is refused or fails, whose own reason is shown.
+	disconnected: z.boolean().optional(),
 	// The save restarted the modem to apply its network type: it is offline for
 	// about two minutes, and the type it comes back with is checked then.
 	restarting: z.boolean().optional(),

@@ -171,19 +171,23 @@ export function appendBoot(
 const storedEventSchema = eventRecordSchema.extend({ v: z.literal(1) });
 const storedBootSchema = eventBootRecordSchema.extend({ v: z.literal(1) });
 
-function read<T extends { v: number }>(
+/** Stored records oldest first; null where a record or generation was unreadable. */
+function readWithGaps<T extends { v: number }>(
 	ring: Ring,
 	schema: z.ZodType<T>,
 	deps: EventStoreDeps,
-): Omit<T, "v">[] {
+): (Omit<T, "v"> | null)[] {
 	return contain(deps, [], () => {
 		const io = deps.fs ?? fs;
 		const base = deps.baseDir ?? resolveEventsDir();
-		const records: Omit<T, "v">[] = [];
+		const records: (Omit<T, "v"> | null)[] = [];
 		for (let gen = ring.files - 1; gen >= 0; gen -= 1) {
 			const file = filePath(base, ring, gen);
 			if (!io.existsSync(file)) continue;
-			if (io.statSync(file).size > ring.bytes) continue;
+			if (io.statSync(file).size > ring.bytes) {
+				records.push(null);
+				continue;
+			}
 			const text = io.readFileSync(file, "utf8");
 			// Only newline-terminated records committed by the writer are complete.
 			for (const line of text.split("\n").slice(0, -1)) {
@@ -191,18 +195,27 @@ function read<T extends { v: number }>(
 				try {
 					value = JSON.parse(line);
 				} catch (error) {
-					if (error instanceof SyntaxError) continue;
-					throw error;
+					if (!(error instanceof SyntaxError)) throw error;
+					records.push(null);
+					continue;
 				}
 				const parsed = schema.safeParse(value);
 				if (parsed.success) {
 					const { v: _version, ...record } = parsed.data;
 					records.push(record);
-				}
+				} else records.push(null);
 			}
 		}
 		return records;
 	});
+}
+
+function read<T extends { v: number }>(
+	ring: Ring,
+	schema: z.ZodType<T>,
+	deps: EventStoreDeps,
+): Omit<T, "v">[] {
+	return readWithGaps(ring, schema, deps).filter((record) => record !== null);
 }
 
 export function readEvents(deps: EventStoreDeps = {}): DeviceEvent[] {
@@ -211,6 +224,16 @@ export function readEvents(deps: EventStoreDeps = {}): DeviceEvent[] {
 
 export function readBoots(deps: EventStoreDeps = {}): EventBootRecord[] {
 	return read(BOOTS, storedBootSchema, deps);
+}
+
+/**
+ * The boot records oldest first, with null where a stored record could not be
+ * read, so a reader can tell a gap in the history from a boot that never was.
+ */
+export function readBootHistory(
+	deps: EventStoreDeps = {},
+): (EventBootRecord | null)[] {
+	return readWithGaps(BOOTS, storedBootSchema, deps);
 }
 
 export function tailSeq(deps: EventStoreDeps = {}): number {

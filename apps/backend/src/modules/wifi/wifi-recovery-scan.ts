@@ -75,10 +75,12 @@ export interface RecoveryScanAttempt {
 	readonly path: string;
 	readonly incarnation: string;
 	readonly lastScan: number;
+	readonly awaitingDispatchTime?: boolean | undefined;
 }
 
 export interface RecoveryScanBudget {
 	readonly now: () => number;
+	readonly clockTickMs: number;
 	read():
 		| { nextAttempt: number; pending?: RecoveryScanAttempt | undefined }
 		| undefined;
@@ -179,6 +181,10 @@ export class WifiRecoveryScanAssist {
 			const stored = this.budget?.read();
 			if (!stored) return;
 			this.nextAttempt = stored.nextAttempt;
+			// A crash can leave a reservation on either side of the dispatch.
+			// Start a full cooldown from recovery when the dispatch time is unknown.
+			if (stored.pending?.awaitingDispatchTime)
+				this.nextAttempt = Math.max(this.nextAttempt, this.cooldownFromNow());
 			if (stored.pending)
 				this.pending = { ...stored.pending, settled: true, restored: true };
 		} catch {
@@ -189,12 +195,27 @@ export class WifiRecoveryScanAssist {
 
 	private clearPending(): void {
 		this.pending = undefined;
+		this.writeBudget();
+	}
+
+	private writeBudget(pending?: RecoveryScanAttempt): boolean {
 		try {
-			this.budget?.write(this.nextAttempt);
+			this.budget?.write(this.nextAttempt, pending);
+			return true;
 		} catch {
 			this.budgetAvailable = false;
 			logger.warn("Wi-Fi recovery scan budget unavailable");
+			this.end("scan budget unavailable");
+			return false;
 		}
+	}
+
+	private cooldownFromNow(): number {
+		return (
+			(this.budget?.now() ?? this.now()) +
+			WIFI_RECOVERY_SCAN_INTERVAL_MS +
+			(this.budget?.clockTickMs ?? 0)
+		);
 	}
 
 	private end(reason: string): void {
@@ -362,31 +383,25 @@ export class WifiRecoveryScanAssist {
 				continue;
 			// Check the kernel roster after the last NM read. A sibling AP can
 			// appear without changing the station's NM device or identity.
-			if (
-				!(await this.port.scanIdle(fresh, device).catch(() => false)) ||
-				!(await this.port.phyIdle(fresh, device).catch(() => false))
-			)
+			if (!(await this.port.phyIdle(fresh, device).catch(() => false)))
 				continue;
 			if (!this.valid(fresh, episode)) return;
 			if (this.now() >= episode.deadline) {
 				this.end("expired");
 				return;
 			}
-			this.request(fresh, device, episode);
-			return;
+			if (await this.request(fresh, device, episode)) return;
 		}
 		logger.info(
 			"Wi-Fi recovery scan slot skipped because no disconnected radio was ready",
 		);
 	}
 
-	private request(
+	private async request(
 		snapshot: RecoverySnapshot,
 		radio: RecoveryRadio,
 		episode: Episode,
-	): void {
-		const nextAttempt =
-			(this.budget?.now() ?? this.now()) + WIFI_RECOVERY_SCAN_INTERVAL_MS;
+	): Promise<boolean> {
 		const pending: PendingScan = {
 			owner: snapshot.owner,
 			path: radio.path,
@@ -395,27 +410,28 @@ export class WifiRecoveryScanAssist {
 			settled: false,
 			restored: false,
 		};
-		try {
-			this.budget?.write(nextAttempt, pending);
-		} catch {
-			this.budgetAvailable = false;
-			logger.warn("Wi-Fi recovery scan budget unavailable");
-			this.end("scan budget unavailable");
-			return;
-		}
-		this.nextAttempt = nextAttempt;
+		if (!this.writeBudget({ ...pending, awaitingDispatchTime: true }))
+			return true;
 		this.pending = pending;
+		// A scan can start during the PHY dump or while recording the reservation.
+		const idle = await this.port.scanIdle(snapshot, radio).catch(() => false);
 		if (this.now() >= episode.deadline) {
 			this.clearPending();
 			this.end("expired");
-			return;
+			return true;
 		}
 		if (!this.valid(snapshot, episode) || !this.port.current(snapshot, radio)) {
 			this.clearPending();
-			return;
+			return true;
+		}
+		if (!idle) {
+			this.clearPending();
+			return !this.budgetAvailable;
 		}
 		// Initiate the call directly after the final synchronous kernel check.
 		const reply = this.port.request(snapshot, radio);
+		this.nextAttempt = this.cooldownFromNow();
+		this.writeBudget(pending);
 		episode.lastAttempt = radio.path;
 		logger.info(`Wi-Fi recovery scan requested on ${radio.ifname}`);
 		void reply
@@ -430,6 +446,7 @@ export class WifiRecoveryScanAssist {
 					logger.info("Wi-Fi recovery scan reply unavailable");
 				}
 			});
+		return true;
 	}
 
 	private async checkPending(snapshot: RecoverySnapshot): Promise<void> {

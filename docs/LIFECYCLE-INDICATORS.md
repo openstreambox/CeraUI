@@ -151,7 +151,11 @@ detects zero-of-N active links while streaming;
 (`reportAllLinksDown`) raises the dedicated persistent notification, and
 `deriveReason` returns a message **distinct** from the partial-drop case ("All N
 links down — no data can be sent"); `apps/frontend/src/main/live/LiveCockpit.svelte:150-207`
-renders the `all-links-down-banner` from telemetry.
+renders the `all-links-down-banner` from telemetry. A zero from a sender that
+has only just been launched, lists a link and has not had one active yet is
+not an outage: link telemetry withholds the count for at most `SENDER_LINK_SETTLE_MS`
+(see `docs/agents/live-screen.md`), so neither the notification, the reason
+nor the banner appears while the sender is still registering.
 **Status: FIXED** (CERALIVE/CeraUI PR #180, `cf70527e`) — **logic is
 implemented and covered by unit (`reportAllLinksDown`, distinct HUD reason) and
 render (`all-links-down-banner`) tests, but the LIVE drill was DEFERRED**: the
@@ -194,6 +198,15 @@ show `healthy`. After the fix, `process.alive`/`frames.advancing` are real
 (`null` while idle = honestly unknown, never faked); proven live on the board
 across idle/streaming/kill-srtla states (`task-19-device-stability-wrapup.md`
 STATE 1-3).
+
+At Start, frame advancement stays unknown until the engine reports positive
+output for that launch. The wait is capped at five seconds from the engine
+Start RPC, allowing two status intervals plus delivery time. At expiry, the
+next health sample reports a stall even if no status
+arrived. Engines whose schema predates the frame counter use process liveness.
+A process exit, capture standby or a confirmed bond fault still takes effect
+immediately. Live clears the previous session's verdict on Stop or Start and
+receives a fresh verdict on the next health tick.
 
 ### `engine-recovered`
 **Current indicator:** `apps/backend/src/modules/streaming/engine-reconnect.ts:231-353`

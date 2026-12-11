@@ -41,6 +41,7 @@ import { sendStatus } from "../../ui/status.ts";
 import { getSocketSenderId } from "../../ui/websocket-server.ts";
 import { closeAdapterLeases } from "../adapter-leases.ts";
 import { clearAsrcProbeReject, isAsrcProbeRejectResolved } from "../audio.ts";
+import type { StopRequest } from "../authority-stop.ts";
 import { setPendingAudioFollowAsrc } from "../auto-audio.ts";
 import { clearBindMapReport } from "../bind-map-disposition.ts";
 import { announceBindMapReport } from "../bind-map-notification.ts";
@@ -52,7 +53,6 @@ import {
 } from "../link-carrying.ts";
 import { resolveLinkLabel } from "../link-label.ts";
 import { buildLinkTelemetry, stopLinkTelemetry } from "../link-telemetry.ts";
-import type { Pipeline } from "../pipelines.ts";
 import { recentRelaySession } from "../recent-relay-session.ts";
 import {
 	createObservationFailureLog,
@@ -425,12 +425,7 @@ export async function start(
 
 	const senderId = getSocketSenderId(conn);
 
-	let c: {
-		pipeline: Pipeline;
-		srtlaAddr: string;
-		srtlaPort: number;
-		streamid: string;
-	};
+	let c: Awaited<ReturnType<typeof updateConfig>>;
 	try {
 		c = await updateConfig(params, startAudio);
 		assertStreamLaunchOwnership();
@@ -482,6 +477,7 @@ export async function start(
 			attemptId,
 			undefined,
 			startAudio,
+			c.receiver,
 		);
 	} catch (err) {
 		if (sessionResources?.generation === generation) {
@@ -532,6 +528,7 @@ export async function retireGenerationResources(
 export function stopGeneration(
 	generation: number,
 	confirmUnknown = false,
+	request: StopRequest = {},
 	deadline?: StopRequestDeadline,
 ): Promise<void> {
 	// The adoption check closes before the engine stops (the retirement after
@@ -541,6 +538,27 @@ export function stopGeneration(
 		sessionResources.closeReloadCheck();
 	}
 	setPendingAudioFollowAsrc(null);
+	const backend = getStreamingBackend();
+	// Authority settlement owns the sweep and publishes nothing itself. Only when
+	// the engine released the stream does it stamp the relay's end and give a
+	// running sender its hold, as the legacy route's engine-stopped callback
+	// does; quarantine or lost authority is no evidence the sender ended.
+	const sweep = async (released: boolean) => {
+		if (released) {
+			recentRelaySession.stopped();
+			if (
+				getStreamingProcesses().some(
+					(process) => process.spawnfile === srtlaSendExec,
+				)
+			)
+				await new Promise<void>((resolve) =>
+					setTimeout(resolve, SENDER_STOP_HOLD_MS),
+				);
+		}
+		await retireGenerationResources(generation);
+	};
+	const settled = backend.settleStop(request, sweep, deadline);
+	if (settled !== undefined) return settled;
 	return new Promise((resolve, reject) => {
 		let finishPromise: Promise<void> | undefined;
 		const finish = (
@@ -572,7 +590,7 @@ export function stopGeneration(
 
 		// Bring the engine down first (it owns the engine-first shutdown ordering),
 		// then sweep the rest once it has exited.
-		const foundEngine = getStreamingBackend().stop(
+		const foundEngine = backend.stop(
 			() => {
 				recentRelaySession.stopped();
 				// Keep forwarding alive briefly after the engine has emitted its real SRT
@@ -605,7 +623,13 @@ export function stopGeneration(
 					"engine session missing while generation-owned resources remained",
 				);
 			}
-			confirmUnownedEngineStop(finish, undefined, confirmUnknown, deadline);
+			// The Stop's own facts decide when the probe answers, not a copy made before it.
+			confirmUnownedEngineStop(
+				finish,
+				undefined,
+				() => confirmUnknown || request.facts?.cause === "operator",
+				deadline,
+			);
 		}
 	});
 }

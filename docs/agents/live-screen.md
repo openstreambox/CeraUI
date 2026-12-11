@@ -201,7 +201,14 @@ it at the existing five-second limit. After a gap in an otherwise healthy
 bond, require two all-up pushes no more than two seconds apart (the normal
 interval plus one missed push) to restore Healthy. A fresh report showing a
 link down still applies immediately, and one fresh all-up report after a
-confirmed link fault restores Healthy. This does not change rate freshness,
+confirmed link fault restores Healthy. The one report that does not apply
+immediately is a new sender's "no link active": a sender lists its links
+before any has registered with the receiver, so until it has had a link active
+its zero is read as unknown, for at most `SENDER_LINK_SETTLE_MS` (10 s) from
+its launch. After that time the sender's latest fresh zero applies at the next
+heartbeat, without waiting for another report, and raises All bonded links
+down like any other. A sender that lists no link is not held back. This does
+not change rate freshness,
 the stats-file fallback or the sender wire format.
 
 `telemetry-card` keeps `StreamTelemetryStrip` and `IngestStats` mounted in
@@ -698,6 +705,13 @@ must keep that ABI.
   not answered the first, but does not mark more edits as save-only. Only a
   newer composition write drops a waiting placement, the round-2 rule, wherever
   the transitions fall.
+- When status carries `stop_authority: true` at the press or at any read during
+  that Stop, the device settles its own Stop and may adopt another live stream
+  when the target ends. The stop watchdog then only reads for the rest of that
+  Stop, even if a rollback later clears the field: it never resends by itself,
+  and only its Retry (a person's press) sends again. The field travels with
+  `stream_lifecycle`: a lifecycle frame or full pull without it clears it.
+  Without the field the watchdog keeps its one resend.
 - A save-only entry never sends `apply_now`, even if a Start answers before the
   entry is sent. If reconnect withdraws Stop before it is sent, or Stop fails,
   the entries marked at the press still only save. If the stream keeps running,

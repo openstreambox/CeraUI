@@ -58,6 +58,7 @@ import {
 	resetDismissalStoreForTests,
 } from "../modules/ui/notification-dismissals.ts";
 import {
+	getPersistentNotificationReplay,
 	getPersistentNotifications,
 	notificationBroadcast,
 	notificationDismiss,
@@ -187,16 +188,35 @@ function liveFrames(): unknown[] {
 	);
 }
 
-// What the current frontend applies: frames that fail the schema are skipped.
-function currentTab(frames: readonly unknown[], start: string[] = []) {
-	const shown = new Set(start);
+// A process id nothing in this file has: the copies of a tab that was connected
+// to the backend before a restart.
+const EARLIER = "an-earlier-process";
+
+// What the current frontend applies: frames that fail the schema are skipped,
+// and a login replay that names its process drops the copies that process
+// published and no longer lists. The copies the tab starts with were published
+// by this process unless `from` names another.
+function currentTab(
+	frames: readonly unknown[],
+	start: string[] = [],
+	from: string | undefined = getPersistentNotificationReplay(true).publisher,
+) {
+	const shown = new Map<string, string | undefined>(
+		start.map((name) => [name, from]),
+	);
 	for (const frame of frames) {
 		const parsed = notificationsMessageSchema.safeParse(frame);
 		if (!parsed.success) continue;
-		for (const { name } of parsed.data.show ?? []) shown.add(name);
-		for (const { id } of parsed.data.remove ?? []) shown.delete(id);
+		const { show = [], remove = [], replay, publisher } = parsed.data;
+		if (replay && publisher !== undefined) {
+			const listed = new Set(show.map(({ name }) => name));
+			for (const [name, by] of shown)
+				if (by === publisher && !listed.has(name)) shown.delete(name);
+		}
+		for (const entry of show) shown.set(entry.name, entry.publisher);
+		for (const { id } of remove) shown.delete(id);
 	}
-	return [...shown].sort();
+	return [...shown.keys()].sort();
 }
 
 // The v2026.7.2 frontend (subscriptions.svelte.ts:583-596): no validation, and
@@ -339,7 +359,7 @@ describe("legacy image", () => {
 		});
 	});
 
-	test("nothing pending after the update withdraws it live in current and pre-#183 tabs; a later login is not told", async () => {
+	test("nothing pending after the update withdraws it live in current and pre-#183 tabs; a later login is sent no removal", async () => {
 		// Given the offer that was installed, plus OS and kernel notices on the same surface.
 		standing(OS_OFFER);
 		standing(KERNEL);
@@ -351,10 +371,13 @@ describe("legacy image", () => {
 		const open = [NOTICE, OS_OFFER, KERNEL];
 		expect(currentTab(liveFrames(), open)).toEqual([KERNEL, OS_OFFER].sort());
 		expect(legacyTab(liveFrames(), open)).toEqual([KERNEL, OS_OFFER].sort());
-		// And a tab of either generation that logs in later is not told: its copy may be
-		// another release's. The next complete check while it is connected tells it.
+		// And a tab that logs in later is sent no removal. A current tab drops the copy
+		// this process published, because the login list no longer names it.
 		expect(replayedRemovals()).toEqual([]);
-		expect(currentTab(replayFrames(), open)).toEqual([...open].sort());
+		expect(currentTab(replayFrames(), open)).toEqual([KERNEL, OS_OFFER].sort());
+		// A copy from before a restart may be another release's, and a pre-#183 tab
+		// cannot tell: both keep theirs until the next complete check while connected.
+		expect(currentTab(replayFrames(), open, EARLIER)).toEqual([...open].sort());
 		expect(legacyTab(replayFrames(), open)).toEqual([...open].sort());
 		await check(installedRelease);
 		expect(liveRemovals()).toEqual([NOTICE]);
@@ -606,11 +629,13 @@ describe("legacy image", () => {
 			{ context: context([]) },
 		);
 		// When the same release is discovered again, it stays hidden and is withdrawn live; a
-		// reconnecting tab is not told.
+		// reconnecting tab is sent no removal and drops this process's copy by the login list.
 		await check({ upgradable: [cerastream("2")] });
 		expect(notificationExists(NOTICE)).toBeUndefined();
 		expect(liveRemovals()).toEqual([NOTICE]);
-		expect(currentTab(replayFrames(), [NOTICE])).toEqual([NOTICE]);
+		expect(replayedRemovals()).toEqual([]);
+		expect(currentTab(replayFrames(), [NOTICE])).toEqual([]);
+		expect(currentTab(replayFrames(), [NOTICE], EARLIER)).toEqual([NOTICE]);
 		// When a new release of the same package with the same size appears.
 		await check({ upgradable: [cerastream("3")] });
 		// Then it is offered again.
@@ -620,15 +645,20 @@ describe("legacy image", () => {
 		expect(replayedRemovals()).toEqual([]);
 	});
 
-	test("a dismissal removes the notice from connected tabs; a tab that missed it keeps its copy on reconnect", async () => {
+	test("a dismissal removes the notice from connected tabs; a tab that missed it drops this process's copy on reconnect", async () => {
 		await check({ upgradable: [cerastream("2")] });
 		const seen = shown();
 		// When one tab dismisses the release it shows.
 		notificationDismiss(NOTICE, seen);
-		// Then connected tabs of either generation drop it, and a reconnecting one is not told.
+		// Then connected tabs of either generation drop it, and a reconnecting one is sent no removal.
 		expect(liveRemovals()).toEqual([NOTICE]);
 		expect(legacyTab(liveFrames(), [NOTICE])).toEqual([]);
-		expect(currentTab(replayFrames(), [NOTICE])).toEqual([NOTICE]);
+		expect(replayedRemovals()).toEqual([]);
+		// A current tab that was away drops the copy this process published: the login
+		// list no longer names it.
+		expect(currentTab(replayFrames(), [NOTICE])).toEqual([]);
+		// A copy from before a restart and a pre-#183 tab's copy stay.
+		expect(currentTab(replayFrames(), [NOTICE], EARLIER)).toEqual([NOTICE]);
 		expect(legacyTab(replayFrames(), [NOTICE])).toEqual([NOTICE]);
 	});
 
@@ -685,10 +715,13 @@ describe("legacy image", () => {
 		recordNotificationDismissal("update:cerastream:arm64=3");
 		// When a conclusive check finds that dismissed release.
 		await check({ upgradable: [cerastream("3")] });
-		// Then the older offer leaves every connected tab; a reconnecting one is not told.
+		// Then the older offer leaves every connected tab. A reconnecting one is sent no
+		// removal: it drops this process's copy by the login list and keeps an earlier one's.
 		expect(liveRemovals()).toEqual([NOTICE]);
 		expect(notificationExists(NOTICE)).toBeUndefined();
-		expect(currentTab(replayFrames(), [NOTICE])).toEqual([NOTICE]);
+		expect(replayedRemovals()).toEqual([]);
+		expect(currentTab(replayFrames(), [NOTICE])).toEqual([]);
+		expect(currentTab(replayFrames(), [NOTICE], EARLIER)).toEqual([NOTICE]);
 	});
 
 	test("the legacy relay replay sends the show frame only, never a removal", async () => {
@@ -704,7 +737,11 @@ describe("legacy image", () => {
 		const frames = sent.map((frame) => JSON.parse(frame).notification);
 		expect(frames).toHaveLength(1);
 		expect(frames[0]).toMatchObject({ replay: true });
-		expect(currentTab(frames, [NOTICE])).toEqual([NOTICE, OS_OFFER]);
+		expect(frames[0]).not.toHaveProperty("remove");
+		// The frame names this process, so a current tab drops the copy this process
+		// published and no longer lists; an earlier copy and a pre-#183 tab's stay.
+		expect(currentTab(frames, [NOTICE])).toEqual([OS_OFFER]);
+		expect(currentTab(frames, [NOTICE], EARLIER)).toEqual([NOTICE, OS_OFFER]);
 		expect(legacyTab(frames, [NOTICE])).toEqual([NOTICE, OS_OFFER]);
 	});
 });
@@ -777,7 +814,7 @@ describe("capable image", () => {
 		});
 		expect(getUpdateState()).toMatchObject({ actionable_count: 1 });
 		expect(liveRemovals()).toEqual([NOTICE]);
-		// And a tab that logs in to this process later is not told.
+		// And a tab that logs in to this process later is sent no removal.
 		expect(replayedRemovals()).toEqual([]);
 	});
 
@@ -898,9 +935,10 @@ describe("a finished install", () => {
 		expect(getUpdateState()).toEqual({ kind: "success" });
 		expect(notificationExists(NOTICE)).toBeUndefined();
 		expect(currentTab(replayFrames())).toEqual([]);
-		// But a tab that logs in later is not told: its copy may be another release's.
+		// But a tab that logs in later is sent no removal. It was connected to the
+		// process before the restart, so its copy may be another release's and stays.
 		expect(replayedRemovals()).toEqual([]);
-		expect(currentTab(replayFrames(), [NOTICE])).toEqual([NOTICE]);
+		expect(currentTab(replayFrames(), [NOTICE], EARLIER)).toEqual([NOTICE]);
 		expect(legacyTab(replayFrames(), [NOTICE])).toEqual([NOTICE]);
 		// And the record still names the offer, so the update's own restart reads dpkg again.
 		expect(await readFile(join(dir, "offer.json"), "utf8")).toBe(before);
@@ -1510,7 +1548,7 @@ for (const capable of [false, true])
 			await check({ upgradable: [cerastream("2")] });
 			await check(installedRelease);
 			expect(replayedRemovals()).toEqual([]);
-			// When the next check's refresh fails, a tab that logs in is still not told.
+			// When the next check's refresh fails, a tab that logs in is still sent none.
 			await check({
 				...installedRelease,
 				refresh: { exitCode: 100, stderr: "E: Could not get lock\n" },
@@ -1531,7 +1569,9 @@ for (const capable of [false, true])
 		});
 
 		// Each sequence ends with the copy a connected tab holds (it started with a copy a
-		// predecessor raised) and the copy a tab keeps when it logs in afterwards.
+		// predecessor raised) and the copy a tab keeps when it logs in afterwards: a tab
+		// holding a predecessor's copy and a pre-#183 tab. A current tab holding a copy
+		// this process published follows the slot instead.
 		type Steps = { a?: ReturnType<typeof standingCeraliveOffer> };
 		const step = {
 			offerA: async (c: Steps) => {
@@ -1761,11 +1801,14 @@ for (const capable of [false, true])
 				const state = (names: string[]) =>
 					names.includes(NOTICE) ? "kept" : "removed";
 				expect([
-					state(currentTab(frames, [NOTICE])),
+					state(currentTab(frames, [NOTICE], EARLIER)),
 					state(legacyTab(frames, [NOTICE])),
-					state(currentTab(replayFrames(), [NOTICE])),
+					state(currentTab(replayFrames(), [NOTICE], EARLIER)),
 					state(legacyTab(replayFrames(), [NOTICE])),
 				]).toEqual([connected, connected, login, login]);
+				expect(state(currentTab(replayFrames(), [NOTICE]))).toBe(
+					notificationExists(NOTICE) ? "kept" : "removed",
+				);
 			});
 	});
 

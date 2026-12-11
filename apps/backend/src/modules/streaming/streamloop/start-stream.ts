@@ -25,6 +25,7 @@ import { buildSrtlaSendArgs } from "@ceraui/srtla-send/sender";
 import type { RuntimeConfig } from "../../../helpers/config-schemas.ts";
 import { logger } from "../../../helpers/logger.ts";
 import { getConfig } from "../../config.ts";
+import { InterfaceReplacedError } from "../../network/interface-effect.ts";
 import { setup } from "../../setup.ts";
 import { notificationBroadcast } from "../../ui/notifications.ts";
 import {
@@ -32,10 +33,9 @@ import {
 	resetActivePassthrough,
 } from "../active-passthrough.ts";
 import {
-	amendLaunchedAudio,
 	LAUNCHED_CAPTURE_KEYS,
 	pinLaunchedAudio,
-	pinLaunchedCapture,
+	pinPreparedCapture,
 } from "../armed-stream-marker.ts";
 import {
 	type AudioIdentityEvidence,
@@ -90,8 +90,12 @@ import {
 	StreamStartFailure,
 	typedStartFailure,
 } from "../start-failure-taxonomy.ts";
-import { assertStreamLaunchOwnership } from "../stream-launch-ownership.ts";
+import {
+	assertStreamLaunchOwnership,
+	currentStreamLaunchOwner,
+} from "../stream-launch-ownership.ts";
 import { getStreamingBackend } from "../streaming-engine.ts";
+import type { StreamReceiverSelection } from "../transport/resolve-endpoint.ts";
 import { srtlaSendExec } from "./exec-paths.ts";
 import { resolveLaunchConfig } from "./launch-config.ts";
 import { resolveProcessError } from "./process-error-patterns.ts";
@@ -100,6 +104,27 @@ import { spawnStreamingLoop, stopProcessAndWait } from "./process-runner.ts";
 interface StartStreamBackend {
 	setBitrate: ReturnType<typeof getStreamingBackend>["setBitrate"];
 	start: ReturnType<typeof getStreamingBackend>["start"];
+}
+
+/**
+ * How often one launch reads the published bond before it gives up: the first
+ * read and two more. Reading again costs a read of the IP list and a write of
+ * the launch record; the sender's capabilities are asked once per launch. A
+ * publication that writes the same list and bind map again keeps the bond; one
+ * that changes them, owes a reload or did not reach disk replaces it
+ * (`publishSrtlaBond`). Publications run one at a time, and a link coming up or
+ * going down is one or two of them. A bond replaced three times while one
+ * launch was reading it is still moving, and the launch fails as it did before
+ * rather than chase it.
+ */
+export const LAUNCH_BOND_TRIES = 3;
+
+/** The spawn would be refused: every bond this launch read was replaced. */
+export class BondKeptChangingError extends InterfaceReplacedError {
+	constructor(readonly tries: number) {
+		super();
+		this.message = `The bond's IP list kept changing while the sender was prepared (read ${tries} times)`;
+	}
 }
 
 export interface StartStreamDeps {
@@ -198,7 +223,9 @@ export async function maybeProbeAudioSource(
  * is not that — a save with no `apply_now` persists a restart-requiring field
  * while the live session keeps encoding the previous one, so restoring from disk
  * would apply an edit the operator deferred to their next start. Absent (every
- * other caller), the live config is read exactly as before.
+ * other caller), the live capture config is read here. When a caller has
+ * selected a receiver, that selection travels with the destination used by
+ * the sender.
  *
  * `startAudio` is the audio configuration the Start was pressed with. Nothing here
  * reads the saved one: a save made meanwhile counts for the next Start. It has no
@@ -213,6 +240,7 @@ export async function startStream(
 	attemptId = "legacy-start",
 	configOverride: Partial<RuntimeConfig> | undefined,
 	startAudio: StartAudio,
+	receiver?: StreamReceiverSelection,
 ): Promise<StartStreamResult> {
 	assertStreamLaunchOwnership();
 	const configNow = (): RuntimeConfig => ({
@@ -221,6 +249,7 @@ export async function startStream(
 			...configOverride,
 			composition: configOverride.composition,
 		}),
+		...receiver,
 		...startAudio.config,
 	});
 	// The capture this Start checks below is the one it launches.
@@ -362,48 +391,85 @@ export async function startStream(
 	const { statsFile, controlSocket } = senderPaths();
 	// ADR-001 control socket: telemetry rides the JSON-RPC subscription when the
 	// sender advertises it, with --stats-file as the airtight fallback poll.
-	const admittedBond = getLastPublishedBond();
+	//
+	// Everything the sender is spawned with is read from ONE published bond. The
+	// reads below take a few awaits, and the bond can be republished meanwhile
+	// (a link came up, an address changed). The spawn is refused on a replaced
+	// bond, so the launch takes the new one and reads again instead: the sender
+	// is still only ever spawned from the bond that is published at that moment.
+	let admittedBond: ReturnType<typeof getLastPublishedBond>;
 	let ipsContent: string;
-	try {
-		ipsContent = await Bun.file(setup.ips_file ?? "").text();
-		assertStreamLaunchOwnership();
-	} catch (error) {
-		logger.warn("startStream: IP list read failed; aborting start", { error });
-		return {
-			success: false,
-			error: IP_LIST_READ_FAILED,
-			reason: IP_LIST_READ_FAILED,
-			phase: "params",
-		};
-	}
-	// ADR-003 §7: the capability probe runs BEFORE the argument vector is built,
-	// so a new CeraUI against an OLD sender emits the byte-identical legacy vector.
-	const bindMapArgs = await resolveBindMapArgs(
-		srtlaSendExec,
-		defaultBindMapSpawnDeps(() => admittedBond),
-	);
-	assertStreamLaunchOwnership();
-	const senderArgs = [
-		...buildSrtlaSendArgs({
-			listenPort: SRTLA_LISTEN_PORT,
-			srtlaHost: srtlaAddr,
-			srtlaPort,
-			ipsFile: setup.ips_file,
-			statsFile,
-			controlSocket,
-			execPath: setup.srtla_path,
-		}),
-		...bindMapArgs,
-	];
+	let senderArgs: string[];
 	let lifetime: Lifetime | null | undefined;
-	await observeSafely(async () => {
-		lifetime = await startStreamDeps.recordSenderIntent(
-			[srtlaSendExec, ...senderArgs],
-			{ statsFile, controlSocket },
-			setup.ips_file ?? "",
+	// The sender binary is the same for every read: its capability probe (a
+	// process with a timeout of its own) runs once per launch.
+	const bondSpawnDeps = defaultBindMapSpawnDeps(() => admittedBond);
+	let senderCapabilities: ReturnType<typeof bondSpawnDeps.probe> | undefined;
+	const launchSpawnDeps: typeof bondSpawnDeps = {
+		...bondSpawnDeps,
+		probe: (execPath) => {
+			senderCapabilities ??= bondSpawnDeps.probe(execPath);
+			return senderCapabilities;
+		},
+	};
+	for (let tries = 1; ; tries++) {
+		admittedBond = getLastPublishedBond();
+		lifetime = undefined;
+		try {
+			ipsContent = await Bun.file(setup.ips_file ?? "").text();
+			assertStreamLaunchOwnership();
+		} catch (error) {
+			logger.warn("startStream: IP list read failed; aborting start", {
+				error,
+			});
+			return {
+				success: false,
+				error: IP_LIST_READ_FAILED,
+				reason: IP_LIST_READ_FAILED,
+				phase: "params",
+			};
+		}
+		// ADR-003 §7: the capability probe runs BEFORE the argument vector is built,
+		// so a new CeraUI against an OLD sender emits the byte-identical legacy vector.
+		const bindMapArgs = await resolveBindMapArgs(
+			srtlaSendExec,
+			launchSpawnDeps,
 		);
-	});
-	assertStreamLaunchOwnership();
+		assertStreamLaunchOwnership();
+		senderArgs = [
+			...buildSrtlaSendArgs({
+				listenPort: SRTLA_LISTEN_PORT,
+				srtlaHost: srtlaAddr,
+				srtlaPort,
+				ipsFile: setup.ips_file,
+				statsFile,
+				controlSocket,
+				execPath: setup.srtla_path,
+			}),
+			...bindMapArgs,
+		];
+		await observeSafely(async () => {
+			lifetime = await startStreamDeps.recordSenderIntent(
+				[srtlaSendExec, ...senderArgs],
+				{ statsFile, controlSocket },
+				setup.ips_file ?? "",
+			);
+		});
+		assertStreamLaunchOwnership();
+		// Nothing awaits between this check and the guarded spawn below.
+		if (getLastPublishedBond() === admittedBond) break;
+		if (tries >= LAUNCH_BOND_TRIES) {
+			logger.warn(
+				"startStream: the bond's IP list kept changing while the sender was prepared; giving up",
+				{ attemptId, tries },
+			);
+			throw new BondKeptChangingError(tries);
+		}
+		logger.info(
+			"startStream: the bond was republished while the sender was prepared; reading its IP list again",
+			{ attemptId, tries },
+		);
+	}
 	const transaction = createLaunchTransaction(attemptId, {
 		warn: (message, meta) => logger.warn(message, meta),
 	});
@@ -443,15 +509,16 @@ export async function startStream(
 		});
 		assertStreamLaunchOwnership();
 
-		// Its commit records this capture, whatever is saved by then.
-		pinLaunchedCapture(
-			Object.fromEntries(
-				LAUNCHED_CAPTURE_KEYS.map((key) => [key, launchConfig[key]]),
-			),
+		const capture = Object.fromEntries(
+			LAUNCHED_CAPTURE_KEYS.map((key) => [key, launchConfig[key]]),
 		);
-		// Its layout goes with it: a rearm records the layout beside this capture,
-		// also when this Start fails before it pins its request below.
-		amendLaunchedAudio({ composition: launchConfig.composition });
+		// A rearm can use this capture and layout even if Start fails before
+		// dispatch. Until then, the preceding request and its capture stay paired.
+		const pinDispatchedCapture = pinPreparedCapture(
+			capture,
+			launchConfig.composition,
+		);
+		const ownsLaunch = currentStreamLaunchOwner();
 		// The request this launch sends. The bitrate is live: a change made while
 		// starting still applies.
 		const dispatched =
@@ -506,11 +573,15 @@ export async function startStream(
 						audio_physical_ids: resolved.audio_physical_ids,
 						audio_unverified_ids: resolved.audio_unverified_ids,
 					});
+					pinDispatchedCapture();
 					return { asrc: resolved.asrc, audio_inputs: resolved.audio_inputs };
 				},
 			},
 			transaction,
 		);
+		// Adapters without a dispatch callback can pin on success. A cancellation
+		// leaves the outcome and cleanup to the session supervisor.
+		if (ownsLaunch()) pinDispatchedCapture();
 	} catch (error) {
 		await transaction.rollback();
 		if (

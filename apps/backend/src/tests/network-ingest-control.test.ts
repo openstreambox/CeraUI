@@ -54,11 +54,13 @@ import {
 	reconcileIngestDesiredState,
 	setIngestEnabled,
 } from "../modules/network/network-ingest-control.ts";
+import { clearCapabilitiesCache } from "../modules/streaming/capabilities.ts";
 import {
 	initPipelines,
 	setMockHardware,
 } from "../modules/streaming/pipelines.ts";
 import { buildSources } from "../modules/streaming/sources.ts";
+import { reconcileStreamSession } from "../modules/streaming/stream-session-orchestrator.ts";
 import { updateStatus } from "../modules/streaming/streaming.ts";
 import { withDeviceType } from "../modules/system/device-detection.ts";
 import { streamingStartProcedure } from "../rpc/procedures/streaming.procedure.ts";
@@ -457,18 +459,21 @@ describe("network.setIngestEnabled handler — mocks (zero spawns)", () => {
 		getConfig().pipeline = undefined;
 		getConfig().network_ingest = { rtmp_enabled: true, srt_enabled: true };
 	});
-	afterEach(() => {
+	afterEach(async () => {
 		setStreamingState(false);
 		updateStatus(false);
 		resetMockState();
 		// The real setIngestEnabled RPC writes the module-level network-ingest
 		// cache; clear it so an rtmp-active snapshot never leaks into a later file.
 		resetNetworkIngestState();
+		// Let the shared session observe idle while mock mode is still active.
+		expect(await reconcileStreamSession()).toBe("idle");
 	});
 	afterAll(async () => {
 		stopMockService();
 		setMockHardware("rk3588");
 		await initPipelines();
+		clearCapabilitiesCache();
 		resetNetworkIngestState();
 		if (savedMockMode === undefined) delete process.env.MOCK_MODE;
 		else process.env.MOCK_MODE = savedMockMode;

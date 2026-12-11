@@ -1,4 +1,9 @@
 import { radioHealthListSchema } from "@ceraui/rpc/schemas";
+import { mockModemRestartDeps } from "../../mocks/providers/modem-restart.ts";
+import {
+	defaultModemRestartDeps,
+	restartModem,
+} from "../../modules/modems/modem-restart.ts";
 import { confirmUnreadableRecord } from "../../modules/modems/mutation-damage.ts";
 import { getRadioHealth } from "../../modules/modems/radio-health-runtime.ts";
 /**
@@ -8,6 +13,11 @@ import { getRadioHealth } from "../../modules/modems/radio-health-runtime.ts";
 
 import {
 	CAPABILITY_MODULE_CONFIG_KEY,
+	cancelCarrierConfigInputSchema,
+	carrierConfigOptionsInputSchema,
+	carrierConfigOptionsOutputSchema,
+	carrierConfigStatusInputSchema,
+	carrierConfigStatusOutputSchema,
 	fccUnlockOptionsInputSchema,
 	fccUnlockOptionsOutputSchema,
 	isCapabilityGateEnabled,
@@ -32,6 +42,9 @@ import {
 	modemUssdInputSchema,
 	modemUssdOutputSchema,
 	readCapabilityGates,
+	restartModemInputSchema,
+	restartModemOutputSchema,
+	setCarrierConfigInputSchema,
 	setFccUnlockInputSchema,
 	setFccUnlockOutputSchema,
 	setFiveGPreferenceInputSchema,
@@ -72,6 +85,12 @@ import {
 } from "../../modules/modems/band-capability.ts";
 import { applyBandLock, unlockedFrom } from "../../modules/modems/band-lock.ts";
 import { IMPLEMENTED_MODEM_CAPABILITY_MODULES } from "../../modules/modems/capability-evidence.ts";
+import {
+	cancelCarrierConfig,
+	getCarrierConfigOptions,
+	getCarrierConfigStatus,
+	setCarrierConfig,
+} from "../../modules/modems/carrier-config.ts";
 import {
 	readFccUnlockState,
 	setFccUnlockEnabled,
@@ -144,6 +163,37 @@ export const authedProcedure = baseProcedure.use(authMiddleware);
 // Procedures that access modems require a ready cellular stack. Disk-only recovery
 // and configuration remain available while ModemManager is initializing.
 export const modemProcedure = authedProcedure.use(cellularReadyMiddleware);
+
+export const getCarrierConfigOptionsProcedure = modemProcedure
+	.input(carrierConfigOptionsInputSchema)
+	.output(carrierConfigOptionsOutputSchema)
+	.handler(async ({ input }) =>
+		shouldMockModems() || !(await hasCapability("modem-control"))
+			? { status: "unsupported" }
+			: getCarrierConfigOptions(input),
+	);
+
+export const setCarrierConfigProcedure = modemProcedure
+	.input(setCarrierConfigInputSchema)
+	.output(carrierConfigStatusOutputSchema)
+	.handler(async ({ input }) =>
+		shouldMockModems() || !(await hasCapability("modem-control"))
+			? { status: "refused", reason: "unsupported" }
+			: setCarrierConfig(input),
+	);
+
+// Polling and cancellation remain available while ModemManager rediscovers the modem.
+export const getCarrierConfigStatusProcedure = authedProcedure
+	.input(carrierConfigStatusInputSchema)
+	.output(carrierConfigStatusOutputSchema)
+	.handler(({ input }) => getCarrierConfigStatus(input.stableKey));
+
+export const cancelCarrierConfigProcedure = authedProcedure
+	.input(cancelCarrierConfigInputSchema)
+	.output(carrierConfigStatusOutputSchema)
+	.handler(({ input }) =>
+		cancelCarrierConfig(input.stableKey, input.operationId),
+	);
 
 /**
  * Get all modems procedure
@@ -609,6 +659,20 @@ export const setFiveGPreferenceProcedure = modemProcedure
 	.input(setFiveGPreferenceInputSchema)
 	.output(setFiveGPreferenceOutputSchema)
 	.handler(({ input }) => applyFiveGPreference(input.device, input.preference));
+
+/**
+ * Restart one bench-qualified modem. The reply arrives when the modem is back
+ * or the wait ends, so the client gives this procedure its own timeout.
+ */
+export const restartModemProcedure = modemProcedure
+	.input(restartModemInputSchema)
+	.output(restartModemOutputSchema)
+	.handler(({ input }) =>
+		restartModem(input, {
+			...defaultModemRestartDeps,
+			...(shouldMockModems() ? mockModemRestartDeps() : {}),
+		}),
+	);
 
 /**
  * The operator surface for a device the mutation journal is holding blocked.

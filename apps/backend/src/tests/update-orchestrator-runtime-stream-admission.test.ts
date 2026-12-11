@@ -31,6 +31,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 import type { UpdateState } from "@ceraui/rpc/schemas";
+import { tryAcquireLifecycle } from "../modules/streaming/lifecycle-admission.ts";
+import { createStreamSessionOrchestrator } from "../modules/streaming/stream-session-orchestrator.ts";
 import { setDownloadPausedNoticesForTest } from "../modules/system/update-orchestrator/download-paused-runtime-notices.ts";
 import { startOsStageAttempt } from "../modules/system/update-orchestrator/os-stage-retry.ts";
 import {
@@ -225,5 +227,104 @@ describe("admitAndPrepareStreamStart — D8 wired to real abort I/O", () => {
 		expect(calls.stop).toBe(0);
 		// OS_STAGING_ABORTED_FOR_STREAM resets phase to "os-available".
 		expect(getOrchestratorState().phase).toBe("os-available");
+	});
+
+	test("a restoration timeout keeps a successor Start out until RAUC restart submission settles", async () => {
+		expectedNotices = 1;
+		const submitting = Promise.withResolvers<void>();
+		const releaseRauc = Promise.withResolvers<void>();
+		const releasedAdmission = Promise.withResolvers<void>();
+		const { deps } = abortSpyDeps({
+			killAndRestartRaucForStream: async () => {
+				submitting.resolve();
+				await releaseRauc.promise;
+			},
+		});
+		setOrchestratorRuntimeDepsForTest(deps);
+		setOrchestratorStateForTest({
+			...initialOrchestratorState(0),
+			phase: "os-staging",
+			osStageRecovery: startOsStageAttempt(
+				undefined,
+				"candidate",
+				"11111111-1111-4111-8111-111111111111",
+			),
+		});
+		let now = 0;
+		let deadline: (() => void) | undefined;
+		let d8: ReturnType<typeof admitAndPrepareStreamStart> | undefined;
+		let attempts = 0;
+		let preparationsDiscarded = 0;
+		const launches: string[] = [];
+		const session = createStreamSessionOrchestrator({
+			createAttemptId: () => `start-${++attempts}`,
+			setStreamingStatus: () => {},
+			stopRuntime: async () => {},
+			queryRuntime: async () => "idle",
+			admitLifecycle: () => {
+				const admission = tryAcquireLifecycle("streaming");
+				if (!admission.admitted) return admission;
+				return {
+					...admission,
+					lease: {
+						...admission.lease,
+						release: () => {
+							admission.lease.release();
+							releasedAdmission.resolve();
+						},
+					},
+				};
+			},
+			admitUpdate: () => {
+				const result = admitAndPrepareStreamStart();
+				d8 ??= result;
+				return result;
+			},
+			onUpdateAdmissionTimeout: () => {
+				preparationsDiscarded += 1;
+			},
+			now: () => now,
+			scheduleLaunchDeadline: (fire, duration) => {
+				deadline = () => {
+					now += duration;
+					fire();
+				};
+				return 1;
+			},
+			cancelLaunchDeadline: () => {},
+		});
+		const restore = session.start({
+			origin: "restoration",
+			launch: async () => {
+				launches.push("restoration");
+			},
+		});
+		const manualStart = () =>
+			session.start({
+				origin: "ui",
+				launch: async () => {
+					launches.push("ui");
+				},
+			});
+		try {
+			await submitting.promise;
+			expect(getOrchestratorState().phase).toBe("os-available");
+			if (!deadline) throw new Error("expected the restoration deadline");
+			deadline();
+			expect(await restore).toMatchObject({
+				result: "failed",
+				failure: { class: "start_timeout", code: "start_admission_deadline" },
+			});
+			expect((await manualStart()).result).toBe("busy");
+			expect(launches).toEqual([]);
+			expect(preparationsDiscarded).toBe(1);
+			releaseRauc.resolve();
+			await releasedAdmission.promise;
+			expect((await manualStart()).result).toBe("started");
+			expect(launches).toEqual(["ui"]);
+		} finally {
+			releaseRauc.resolve();
+			await d8;
+		}
 	});
 });

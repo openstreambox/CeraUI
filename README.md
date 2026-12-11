@@ -700,8 +700,9 @@ original entry; any repair/restore error warns without failing configure. See
 [retention and mount limits](docs/BUILD_PIPELINE.md#frontend-link-repair-exists-host-tested-board-proof-owed).
 To check a device: `readlink /opt/ceralive/public` must print `/var/www/ceralive`.
 
-CeraUI pins the published `@ceralive/cerastream@2026.11.4` in both
-the backend and shared RPC package. It adds the opt-in status snapshot on
+CeraUI pins the published `@ceralive/cerastream@2026.12.0` in both
+the backend and shared RPC package. It adds the `lifecycle-authority` Stop
+(2026.12.0, schema 0.30.0), the opt-in status snapshot on
 subscribe (2026.11.4) and attempt-scoped Start and Cancel (2026.11.3) to
 schema 0.23.0's optional
 `encoder.default_codec` and `active_encode.route_reason` alongside capture status,
@@ -737,6 +738,7 @@ See [BUILD_PIPELINE.md](docs/BUILD_PIPELINE.md) for full build documentation.
 | [BRANDING.md](docs/BRANDING.md) | Branding guidelines |
 | [TOUCHSCREEN.md](docs/TOUCHSCREEN.md) | Touch/kiosk layout mode |
 | [UPLINK_STEERING.md](docs/UPLINK_STEERING.md), [es-419](docs/es-419/UPLINK_STEERING.md) | Shared-client flow steering and all-down operator behaviour, in English and es-419, plus route/NAT ownership and validation status |
+| [SYSTEM-UPDATE-PAUSED-RECOVERY.md](docs/SYSTEM-UPDATE-PAUSED-RECOVERY.md), [es-419](docs/es-419/SYSTEM-UPDATE-PAUSED-RECOVERY.md) | Operator guide for system updates paused after an interrupted download, in English and es-419 |
 | [UPLINK_SHAPING.md](docs/UPLINK_SHAPING.md) | SRT-priority qdisc hierarchy, adaptive client caps, ownership, and validation status |
 | [TECHNICAL_DEBT.md](docs/TECHNICAL_DEBT.md) | Machine-checkable tech-debt register (source-experience overhaul) |
 | [CONVENTIONS.md](docs/CONVENTIONS.md) | CeraUI-local conventions including tech-debt register contract |

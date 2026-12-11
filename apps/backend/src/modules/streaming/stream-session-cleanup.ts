@@ -1,7 +1,9 @@
+import { retiringSweep, type StopRequest } from "./authority-stop.ts";
 import type { StopRequestDeadline } from "./stop-request-deadline.ts";
 import type { StreamSessionOrchestratorDeps } from "./stream-session-orchestrator.ts";
 
 type Timer = ReturnType<typeof globalThis.setTimeout> | number;
+type CleanupDeadline = StopRequestDeadline & { readonly expire: () => void };
 type CleanupFlight = {
 	readonly result: Promise<void>;
 	/** Settles once the submitted cleanup itself has, whatever its outcome. */
@@ -27,6 +29,10 @@ export type SessionCleanupOptions = {
 	 * has answered, the Stop is not sent at all.
 	 */
 	readonly explicit?: boolean;
+	/** The Stop's facts, fixed at its press, for the backend's authority settlement. */
+	readonly request?: StopRequest;
+	/** This flight's own deadline, when not the clock's (an authority backstop). */
+	readonly deadlineMs?: number;
 };
 
 /** A deadline ends the caller's wait, not the ownership of submitted cleanup. */
@@ -36,6 +42,8 @@ export function createSessionCleanup(
 		readonly schedule: (callback: () => void, delayMs: number) => Timer;
 		readonly cancel: (timer: Timer) => void;
 		readonly deadlineMs: number;
+		/** The device is no longer owned by a cleanup. */
+		readonly onRetired?: () => void;
 		readonly now?: () => number;
 	},
 ) {
@@ -44,7 +52,7 @@ export function createSessionCleanup(
 	const run = (
 		generation: number,
 		options: SessionCleanupOptions = {},
-		caller?: StopRequestDeadline,
+		caller?: CleanupDeadline,
 	): Promise<void> => {
 		if (flight?.mayWithhold === true && options.explicit === true)
 			return runAfter(flight, generation, options, caller);
@@ -60,17 +68,26 @@ export function createSessionCleanup(
 		};
 		flight = current;
 		const timer = clock.schedule(
-			() => current.reject(new Error("stop_timeout")),
-			caller?.remainingMs() ?? clock.deadlineMs,
+			() => {
+				// Submitted cleanup can outlive the answer. Fence any unsent Stop.
+				caller?.expire();
+				current.reject(new Error("stop_timeout"));
+			},
+			caller?.remainingMs() ?? options.deadlineMs ?? clock.deadlineMs,
 		);
 		let raw: Promise<void>;
 		try {
 			raw =
 				caller === undefined
-					? deps.stopRuntime(generation, options.confirmUnknown === true)
+					? deps.stopRuntime(
+							generation,
+							options.confirmUnknown === true,
+							options.request,
+						)
 					: deps.stopRuntime(
 							generation,
 							options.confirmUnknown === true,
+							options.request,
 							caller,
 						);
 		} catch (error) {
@@ -80,6 +97,7 @@ export function createSessionCleanup(
 			clock.cancel(timer);
 			if (flight === current) flight = undefined;
 			done.resolve();
+			clock.onRetired?.();
 		};
 		void raw.then(
 			() => {
@@ -87,7 +105,13 @@ export function createSessionCleanup(
 				current.release();
 			},
 			(error: unknown) => {
-				retire();
+				// An answer that came before its sweep ended keeps the device until then.
+				const retiring = retiringSweep(error);
+				if (retiring === undefined) retire();
+				else {
+					clock.cancel(timer);
+					void retiring.then(retire, retire);
+				}
 				current.reject(error);
 			},
 		);
@@ -102,14 +126,18 @@ export function createSessionCleanup(
 	): Promise<void> => {
 		const answer = Promise.withResolvers<void>();
 		const startedAt = now();
-		const budgetMs = inherited?.remainingMs() ?? clock.deadlineMs;
+		const budgetMs =
+			inherited?.remainingMs() ?? options.deadlineMs ?? clock.deadlineMs;
 		let expired = false;
-		const caller: StopRequestDeadline = {
+		const caller: CleanupDeadline = {
 			expired: () => expired || inherited?.expired() === true,
 			remainingMs: () => Math.max(0, budgetMs - (now() - startedAt)),
+			expire: () => {
+				expired = true;
+			},
 		};
 		const timer = clock.schedule(() => {
-			expired = true;
+			caller.expire();
 			answer.reject(new Error("stop_timeout"));
 		}, budgetMs);
 		void prior.settled

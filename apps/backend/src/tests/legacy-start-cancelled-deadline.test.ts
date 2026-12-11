@@ -316,7 +316,7 @@ type StopRuntime = Parameters<
 
 /** The session's Stop: the backend's own, else a confirming one. */
 function backendStop(backend: CerastreamBackend): StopRuntime {
-	return (_generation, _confirmUnknown, deadline) =>
+	return (_generation, _confirmUnknown, _request, deadline) =>
 		new Promise<void>((resolve, reject) => {
 			if (!backend.stop(resolve, reject, deadline))
 				void backend.confirmStop(deadline).then(resolve, reject);
@@ -339,6 +339,10 @@ async function heldDeadlineStop<Early>(
 	> = {},
 	stopRuntime: (backend: CerastreamBackend) => StopRuntime = (backend) =>
 		backendStop(backend),
+	scheduleBackendTimeout: (
+		run: () => void,
+		ms: number,
+	) => ReturnType<typeof setTimeout> = setTimeout,
 ) {
 	const peer = await scopedStartPeer("legacy-cancelled");
 	const replyArrived = Promise.withResolvers<unknown>();
@@ -355,6 +359,7 @@ async function heldDeadlineStop<Early>(
 		for (const client of clients) await client.close();
 	});
 	const backend = new CerastreamBackend({
+		scheduleTimeout: scheduleBackendTimeout,
 		connect: async (options) => {
 			const connection = ++connections;
 			if (connection > 2) await later(connection);
@@ -482,7 +487,7 @@ test("a deadline joining an operator Stop never withholds it", async () => {
 /** Long enough for a late Stop to reach the test peer if one is sent. */
 const wireQuiet = () => new Promise((resolve) => setTimeout(resolve, 100));
 
-function heldStopTimers() {
+function heldStopTimers(...additionalDelays: number[]) {
 	let clock = 0;
 	const stopTimers: Array<() => void> = [];
 	return {
@@ -493,7 +498,8 @@ function heldStopTimers() {
 		clocks: {
 			now: () => clock,
 			scheduleTimeout: (run: () => void, ms: number) => {
-				if (ms !== 12_000) return setTimeout(run, ms);
+				if (ms !== 12_000 && !additionalDelays.includes(ms))
+					return setTimeout(run, ms);
 				stopTimers.push(run);
 				return 0;
 			},
@@ -543,6 +549,58 @@ test("an operator Stop whose connection outlasts what is left of its deadline is
 	allowOwnConnection.resolve();
 	await rig.starting;
 	await wireQuiet();
+	expect(rig.peer.stops()).toEqual([]);
+	expect(rig.peer.physical()).toBe("foreign");
+});
+
+test("an operator Stop stays off the wire when the cleanup timer answers first", async () => {
+	const remainingMs = 50;
+	const timers = heldStopTimers(remainingMs);
+	const ownConnecting = Promise.withResolvers<void>();
+	const allowOwnConnection = Promise.withResolvers<void>();
+	const backendTimerArmed = Promise.withResolvers<void>();
+	const ownSettled = Promise.withResolvers<void>();
+	onTestFinished(() => allowOwnConnection.resolve());
+	const rig = await heldDeadlineStop(
+		async () => {
+			ownConnecting.resolve();
+			await allowOwnConnection.promise;
+		},
+		undefined,
+		timers.clocks,
+		(backend) => {
+			const stop = backendStop(backend);
+			return (...args) => {
+				const stopping = stop(...args);
+				if (args[3] !== undefined)
+					void stopping.then(ownSettled.resolve, ownSettled.resolve);
+				return stopping;
+			};
+		},
+		(run, ms) => {
+			if (ms !== remainingMs) return setTimeout(run, ms);
+			// Keep the request timeout pending while the cleanup timer answers.
+			backendTimerArmed.resolve();
+			return setTimeout(() => {}, 0);
+		},
+	);
+	const stopping = rig.session.stop("operator");
+	timers.advance(12_000 - remainingMs);
+	await rig.cancel();
+	await ownConnecting.promise;
+	await backendTimerArmed.promise;
+	timers.advance(remainingMs);
+	// The deadline flight and the waiting caller armed the first two timers.
+	// Only the timer around submitted cleanup fires before the connection opens.
+	expect(timers.stopTimers).toHaveLength(3);
+	timers.stopTimers[2]?.();
+	expect(await stopping).toEqual({
+		result: "stop_failed",
+		reason: "stop_timeout",
+	});
+	allowOwnConnection.resolve();
+	await ownSettled.promise;
+	await rig.starting;
 	expect(rig.peer.stops()).toEqual([]);
 	expect(rig.peer.physical()).toBe("foreign");
 });
