@@ -68,7 +68,11 @@ export interface OrchestratorState {
 	readonly osCheck: OrchestratorScheduleClock;
 	readonly slotSync?: UpdateOrchestratorPersistedState["slotSync"];
 	readonly inactiveSlotFailure?:
-		| { readonly at: number; readonly reason: string }
+		| {
+				readonly at: number;
+				readonly reason: string;
+				readonly syncStartedAt?: number | undefined;
+		  }
 		| undefined;
 	// One-time approval is spent on an attempt, not on success.
 	readonly cellularOverrideId: string | null;

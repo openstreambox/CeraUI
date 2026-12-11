@@ -36,7 +36,11 @@ let statePath = ORCHESTRATOR_STATE_FILE;
 // Older images strictly validate agent.json after rollback. Keep the advisory
 // record next to it so those images can still load their update authority.
 const inactiveSlotFailureSchema = z
-	.object({ at: z.number(), reason: z.string() })
+	.object({
+		at: z.number(),
+		reason: z.string(),
+		syncStartedAt: z.number().optional(),
+	})
 	.strict();
 
 function inactiveSlotFailurePath(filePath: string): string {
@@ -187,14 +191,15 @@ export function saveOrchestratorState(
 ): void {
 	mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
 	const healthPath = inactiveSlotFailurePath(filePath);
-	if (state.inactiveSlotFailure) {
-		writeFileAtomicSync(healthPath, JSON.stringify(state.inactiveSlotFailure));
-	} else {
-		try {
-			unlinkSync(healthPath);
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-		}
+	try {
+		if (state.inactiveSlotFailure)
+			writeFileAtomicSync(
+				healthPath,
+				JSON.stringify(state.inactiveSlotFailure),
+			);
+		else unlinkSync(healthPath);
+	} catch {
+		// Sidecar I/O is advisory. Always attempt the authoritative write.
 	}
 	writeFileAtomicSync(filePath, JSON.stringify(toPersisted(state)));
 	syncParent(filePath);

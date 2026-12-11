@@ -9,7 +9,13 @@
 */
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -31,6 +37,7 @@ const file = join(dir, "agent.json");
 afterEach(() => {
 	setOrchestratorStateFilePathForTest(null);
 	rmSync(file, { force: true });
+	rmSync(`${file}.inactive-slot`, { recursive: true, force: true });
 });
 
 async function expectMaintenanceLatch(): Promise<void> {
@@ -46,6 +53,18 @@ async function expectMaintenanceLatch(): Promise<void> {
 }
 
 describe("update-orchestrator persistence", () => {
+	test("a directory at the advisory path cannot block agent writes", async () => {
+		mkdirSync(`${file}.inactive-slot`);
+		const state = initialOrchestratorState(42);
+		for (const warning of [
+			undefined,
+			{ at: 41, reason: "slot-sync-incomplete" },
+		]) {
+			saveOrchestratorState({ ...state, inactiveSlotFailure: warning }, file);
+			expect(await loadOrchestratorState(file)).toEqual(state);
+		}
+	});
+
 	test("loadOrchestratorState returns null when the file does not exist", async () => {
 		setOrchestratorStateFilePathForTest(file);
 		expect(await loadOrchestratorState()).toBeNull();

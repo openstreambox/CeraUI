@@ -680,7 +680,11 @@ function reduceSyncing(
 				phase: "idle",
 				progress: null,
 				failureReason: null,
-				inactiveSlotFailure: { at: event.now, reason: event.reason },
+				inactiveSlotFailure: {
+					at: event.now,
+					reason: event.reason,
+					syncStartedAt: state.enteredAt,
+				},
 			});
 		default:
 			return state;

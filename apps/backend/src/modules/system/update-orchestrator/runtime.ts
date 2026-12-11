@@ -3233,6 +3233,7 @@ async function startOrchestratorRuntime(
 		return;
 	}
 	const baseline = persisted ?? initialOrchestratorState(now);
+	const slotFailure = baseline.inactiveSlotFailure;
 	pendingPackageSuccess.configure(
 		osRecoverySettlementPort(),
 		(success) => {
@@ -3268,6 +3269,19 @@ async function startOrchestratorRuntime(
 			await adjudicateInterruptedDownload(baseline, resumeDeps()),
 			generation,
 			false,
+		);
+	} else if (
+		baseline.phase === "syncing" &&
+		slotFailure?.syncStartedAt === baseline.enteredAt
+	) {
+		// The failure verdict reached disk before the corresponding agent write.
+		adoptState(
+			reduceOrchestrator(baseline, {
+				type: "SYNC_FAILED",
+				now: slotFailure.at,
+				reason: slotFailure.reason,
+				inactiveSlotUnavailable: true,
+			}),
 		);
 	} else {
 		adoptState(await resumeOrchestratorState(baseline, resumeDeps()));

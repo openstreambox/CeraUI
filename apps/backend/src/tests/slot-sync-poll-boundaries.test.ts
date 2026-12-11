@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { classifySlotSyncProbe } from "../modules/system/update-orchestrator/lock.ts";
 import {
+	loadOrchestratorState,
 	saveOrchestratorState,
 	setOrchestratorStateFilePathForTest,
 } from "../modules/system/update-orchestrator/persistence.ts";
@@ -18,6 +19,7 @@ import {
 import {
 	deps,
 	inactiveClean,
+	matching,
 	show,
 	syncing,
 	unitFailed,
@@ -33,6 +35,42 @@ afterEach(async () => {
 });
 
 describe("B1: the failure verdict is durable before the systemd record is cleared", () => {
+	test("startup settles a recorded mirror verdict when the agent write was interrupted", async () => {
+		root = await mkdtemp(join(tmpdir(), "ceraui-slot-sync-cut-"));
+		const file = join(root, "agent.json");
+		setOrchestratorStateFilePathForTest(file);
+		syncing();
+		saveOrchestratorState(getOrchestratorState());
+		const before = readFileSync(file);
+		setOrchestratorRuntimeDepsForTest(
+			deps({
+				persist: saveOrchestratorState,
+				inspectSlotSync: async () => classifySlotSyncProbe(unitFailed),
+			}).value,
+		);
+		await runOrchestratorTick();
+		// At the cut only the sidecar rename survived.
+		writeFileSync(file, before);
+		resetOrchestratorRuntimeForTest();
+		setOrchestratorStateFilePathForTest(file);
+		const restart = deps({
+			now: () => 100_000,
+			persist: saveOrchestratorState,
+			readSlotSyncEvidence: async () => ({
+				...matching,
+				receiptStateSha256: null,
+			}),
+			inspectSlotSync: async () => classifySlotSyncProbe(inactiveClean),
+		});
+		await startUpdateOrchestrator(restart.value);
+		await runOrchestratorTick();
+		expect(await loadOrchestratorState(file)).toMatchObject({
+			phase: "idle",
+			failureReason: null,
+			inactiveSlotFailure: { reason: "slot-sync failed (exit 1)" },
+		});
+	});
+
 	test("a backend that dies inside reset-failed restarts with a separate durable slot warning", async () => {
 		root = await mkdtemp(join(tmpdir(), "ceraui-slot-sync-b1-"));
 		const file = join(root, "agent.json");
