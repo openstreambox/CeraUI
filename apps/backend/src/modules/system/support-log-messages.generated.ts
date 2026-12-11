@@ -257,6 +257,7 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 		" could not be restarted after a network type write (",
 		"); it may stay unresponsive until it is replugged",
 	],
+	["Modem ", " did not connect after its settings were saved"],
 	["Modem ", " is not responding to status reads"],
 	["Modem ", " removed"],
 	["Modem config"],

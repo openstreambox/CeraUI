@@ -1468,6 +1468,8 @@
 	"network.modem.saveRefusedTitle": "Settings not saved",
 	"network.modem.saveUnconfirmedTitle": "Settings not confirmed",
 	"network.modem.saveUnconfirmedBody": "The modem accepted these settings but did not report them back in time. Reopen this dialog to check whether they took effect.",
+	"network.modem.saveDisconnectedTitle": "Saved, but the modem is not connected",
+	"network.modem.saveDisconnectedBody": "These settings were saved, but the modem has not connected with them yet. If it stays off, check the APN and press Save to try again.",
 	"network.modem.scanFailed": "Network scan failed. Please try again.",
 	"network.modem.scanForNetworks": "Scan for networks",
 	"network.modem.scanning": "Scanning",

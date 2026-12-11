@@ -1191,10 +1191,13 @@ class StatusReadTimedOut extends Error {
  * retried, because the next attempt waits on the same stuck modem. Other
  * failures keep the usual short backoff.
  */
-async function readModemStatus(id: ModemId): Promise<ModemInfo | undefined> {
+async function readModemStatus(
+	id: ModemId,
+	timeoutMs: number = STATUS_READ_TIMEOUT_MS,
+): Promise<ModemInfo | undefined> {
 	return pollWithBackoff(
 		async () => {
-			const read = await mmReadModem(id, { timeoutMs: STATUS_READ_TIMEOUT_MS });
+			const read = await mmReadModem(id, { timeoutMs });
 			if (read.ok) return read.info;
 			if (read.reason === "timed_out") throw new StatusReadTimedOut(id);
 			return undefined;
@@ -1525,13 +1528,24 @@ export async function registerModemSafe(id: ModemId): Promise<void> {
  * so the T11 cache can detect the change by value — mutating in place would
  * make the cached previous snapshot point at the same (now-updated) object and
  * the diff would be empty.
+ *
+ * `timeoutMs` shortens the read for a caller that answers someone afterwards.
+ * Such a read can say `failureCounts: false`: cut shorter than a poll's, its
+ * failure is weaker evidence and is left out of the count towards "not
+ * responding". A read that answers clears that count either way.
  */
-export async function refreshModemStatus(id: ModemId): Promise<void> {
+export async function refreshModemStatus(
+	id: ModemId,
+	opts: {
+		readonly timeoutMs?: number;
+		readonly failureCounts?: boolean;
+	} = {},
+): Promise<void> {
 	if (!getModem(id)) {
 		return;
 	}
 
-	const modemInfo = await readModemStatus(id);
+	const modemInfo = await readModemStatus(id, opts.timeoutMs);
 	const registrationCapturedAt = Date.now();
 	// Late SIM resolution can update configuration while this read is in flight.
 	const modem = getModem(id);
@@ -1539,6 +1553,7 @@ export async function refreshModemStatus(id: ModemId): Promise<void> {
 		return;
 	}
 	if (!modemInfo) {
+		if (opts.failureCounts === false) return;
 		// The row stays, with its last reading; after a second failed read in a
 		// row it says the modem is not responding, until a read answers again.
 		const failed = (failedStatusReads.get(id) ?? 0) + 1;
