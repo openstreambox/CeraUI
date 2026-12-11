@@ -10,6 +10,7 @@ import {
 } from "../modules/wifi/wifi-hotspot-activation.ts";
 import { handleWifiMonitorEvent } from "../modules/wifi/wifi-hotspot-monitor.ts";
 import * as profiles from "../modules/wifi/wifi-hotspot-profile-operation.ts";
+import type { HotspotSteeringDeps } from "../modules/wifi/wifi-hotspot-readiness.ts";
 import { bindingForRow } from "../modules/wifi/wifi-operation-binding.ts";
 import { suspendWifiRadioRow } from "../modules/wifi/wifi-radio-publication.ts";
 import { ACTIVE_PATH, RUN_ID } from "./helpers/wifi-active-observation.ts";
@@ -18,6 +19,7 @@ import { hybridFixture, MAC } from "./helpers/wifi-hybrid-start.ts";
 async function idleStartFixture(
 	saved: WifiAdapterMode | undefined,
 	resolveUnspecifiedToLeg = false,
+	steering?: HotspotSteeringDeps,
 ) {
 	const f = await hybridFixture(false, true, true);
 	f.target.parentLink("Not connected.\n");
@@ -80,6 +82,7 @@ async function idleStartFixture(
 	const outcomes: unknown[] = [];
 	const deps = {
 		...f.activationDeps,
+		...(steering ? { steering } : {}),
 		recordIntent: defaultHotspotDeps.recordIntent,
 		readProfileInstance: async () => instance,
 		publishOutcome: (_kind: unknown, _device: unknown, result: unknown) => {
@@ -257,6 +260,47 @@ test.each([undefined, "station"] as const)(
 		}
 	},
 );
+
+test("a repeat Start that confirms the parent AP publishes success without the earlier Start's confirmation", async () => {
+	const f = await idleStartFixture("station");
+	try {
+		expect(await f.start()).toEqual({ success: true });
+		expect(f.outcomes).toEqual([]);
+		// A state refresh shows the AP up before its NM event is handled.
+		f.alreadyRunning();
+		expect(await f.start()).toEqual({ success: true });
+		expect(f.outcomes).toEqual([{ success: true }]);
+		await f.confirm();
+		expect(f.outcomes).toEqual([{ success: true }]);
+		expect(f.activeAp()).toEqual({ ifname: f.row.ifname, uuid: "test-ap" });
+		f.expectUntouchedLeg();
+	} finally {
+		await f.restore();
+	}
+});
+
+test("with steering, a repeat Start that confirms the parent AP settles the earlier activation and publishes once steered", async () => {
+	const f = await idleStartFixture("station", false, {
+		reconcile: async () => {},
+		verified: () => true,
+		active: () => true,
+	});
+	try {
+		expect(await f.start()).toEqual({ success: true });
+		f.alreadyRunning();
+		expect(await f.start()).toEqual({ success: true });
+		// The steering wait settles over a few microtasks (verified at once here).
+		for (let i = 0; i < 50 && f.outcomes.length === 0; i++)
+			await Promise.resolve();
+		expect(f.outcomes).toEqual([{ success: true }]);
+		expect(f.row.hotspot.transition).toBeUndefined();
+		await f.confirm();
+		expect(f.outcomes).toEqual([{ success: true }]);
+		f.expectUntouchedLeg();
+	} finally {
+		await f.restore();
+	}
+});
 
 test("a cached parent AP cannot make Start succeed for a different live UUID", async () => {
 	const f = await idleStartFixture("station");
