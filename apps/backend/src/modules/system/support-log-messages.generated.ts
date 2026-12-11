@@ -1300,6 +1300,12 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	["start: the engine did not answer get-capabilities within the bound"],
 	["startStream: IP list read failed; aborting start"],
 	["startStream: audio source probe failed; aborting start"],
+	[
+		"startStream: the bond was republished while the sender was prepared; reading its IP list again",
+	],
+	[
+		"startStream: the bond's IP list kept changing while the sender was prepared; giving up",
+	],
 	["stop: SIGKILL timeout (", "ms) exceeded for ", "; sending SIGKILL"],
 	["stop: all processes terminated"],
 	["stop: still waiting for ", " to terminate..."],

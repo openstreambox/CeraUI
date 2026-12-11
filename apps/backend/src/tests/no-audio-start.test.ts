@@ -60,6 +60,7 @@ import {
 import * as audio from "../modules/streaming/audio.ts";
 import * as autoAudio from "../modules/streaming/auto-audio.ts";
 import * as bindMapSpawn from "../modules/streaming/bind-map-spawn.ts";
+import { resetBindMapWriter } from "../modules/streaming/bind-map-writer.ts";
 import {
 	bluetoothAudioSourceId,
 	isBluetoothAudioSourceId,
@@ -120,6 +121,7 @@ import {
 } from "../modules/streaming/streamloop/session.ts";
 import * as preparation from "../modules/streaming/streamloop/srtla-ip-preparation.ts";
 import {
+	LAUNCH_BOND_TRIES,
 	setStartStreamDepsForTest,
 	startStream,
 } from "../modules/streaming/streamloop/start-stream.ts";
@@ -3939,4 +3941,80 @@ test("a re-enumerated mix input whose new id is already in the mix is not sent t
 		"Second",
 		"Third",
 	]);
+});
+
+test("a Start whose bond keeps changing fails without a sender, as a launch failure", async () => {
+	// The bond this route would publish is mocked above, so the test publishes a
+	// real one (in memory) and replaces it every time the launch has read it.
+	resetBindMapWriter();
+	srtla.resetPublishedBond();
+	onTestFinished(() => {
+		resetBindMapWriter();
+		srtla.resetPublishedBond();
+	});
+	const files = new Map<string, string>();
+	const memory = {
+		ipsFile: join(directory, "ips"),
+		sidecarFile: join(directory, "ips.bindmap.json"),
+		writeFile: async (path: string, bytes: string) => {
+			files.set(path, bytes);
+		},
+		renameFile: async (from: string, to: string) => {
+			files.set(to, files.get(from) ?? "");
+			files.delete(from);
+		},
+		removeFile: async (path: string) => {
+			files.delete(path);
+		},
+	};
+	// The rows are synthetic: no netdev holds them, so none can be replaced.
+	const rows = Object.assign(() => true, { rows: () => true });
+	let addresses = 0;
+	const publish = () =>
+		srtla.publishSrtlaBond(
+			[
+				{
+					ip: `192.0.2.${10 + ++addresses}`,
+					iface: "eth7",
+					linkId: "lnk_example",
+				},
+			],
+			memory,
+			{ current: rows, isStreaming: async () => false },
+		);
+	await publish();
+	let reads = 0;
+	let spawns = 0;
+	setStartStreamDepsForTest({
+		getStreamingBackend: () => engine.backend,
+		recordSenderIntent: async () => {
+			reads++;
+			await publish();
+			return null;
+		},
+		spawnStreamingLoop: () => {
+			spawns++;
+			throw new Error("no sender may be spawned");
+		},
+		startLinkTelemetry: () => {},
+		stopLinkTelemetry: () => {},
+		stopProcessAndWait: async () => {},
+	});
+
+	const result = await start();
+
+	expect({ reads, spawns }).toEqual({ reads: LAUNCH_BOND_TRIES, spawns: 0 });
+	// The button's route reports the refused launch as it did before the launch
+	// read the bond again: a launch failure that is not retried.
+	expect(result).toMatchObject({
+		success: false,
+		is_streaming: false,
+		error: "engine_internal",
+		result: "failed",
+		failure: {
+			phase: "spawn-sender",
+			class: "start_invalid",
+			retriable: false,
+		},
+	});
 });
