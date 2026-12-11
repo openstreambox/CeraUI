@@ -201,7 +201,14 @@ it at the existing five-second limit. After a gap in an otherwise healthy
 bond, require two all-up pushes no more than two seconds apart (the normal
 interval plus one missed push) to restore Healthy. A fresh report showing a
 link down still applies immediately, and one fresh all-up report after a
-confirmed link fault restores Healthy. This does not change rate freshness,
+confirmed link fault restores Healthy. The one report that does not apply
+immediately is a new sender's "no link active": a sender lists its links
+before any has registered with the receiver, so until it has had a link active
+its zero is read as unknown, for at most `SENDER_LINK_SETTLE_MS` (10 s) from
+its launch. After that time the sender's latest fresh zero applies at the next
+heartbeat, without waiting for another report, and raises All bonded links
+down like any other. A sender that lists no link is not held back. This does
+not change rate freshness,
 the stats-file fallback or the sender wire format.
 
 `telemetry-card` keeps `StreamTelemetryStrip` and `IngestStats` mounted in
