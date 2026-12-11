@@ -3,6 +3,7 @@ import {
 	guardNonCritical,
 	retainUpdatePhysicalReconciliation,
 } from "../helpers/boot-guard.ts";
+import { resetBootReadiness } from "../modules/system/readiness.ts";
 import {
 	getUpdateState,
 	recoverSoftwareUpdateIfRunning,
@@ -21,6 +22,7 @@ const fixtures: ReturnType<typeof runtimeFixture>[] = [];
 afterEach(() => {
 	retainUpdatePhysicalReconciliation(Promise.resolve(true));
 	for (const f of fixtures.splice(0)) f.cleanup();
+	resetBootReadiness();
 });
 
 test("held physical startup cannot let standalone recovery consume a finished committing unit first", async () => {

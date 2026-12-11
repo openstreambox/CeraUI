@@ -33,6 +33,7 @@ import {
 	resetWifiCapabilitiesForTest,
 	setWifiCapabilityDepsForTest,
 } from "../../modules/wifi/wifi-capabilities.ts";
+import { resetConcurrentInterfaceDepsForTest } from "../../modules/wifi/wifi-concurrent-interface.ts";
 import {
 	addWifiInterface,
 	getWifiInterfacesByMacAddress,
@@ -209,6 +210,7 @@ export function autoconnectFixture(ifname = "wlan0") {
 		wifiRadioObservation.stop();
 		await wifiRadioObservation.settled;
 		resetWifiInterfaceDiscoveryForTest();
+		resetConcurrentInterfaceDepsForTest();
 		resetWifiConnectionModeCache();
 		wifiCancelScanRefresh();
 		resetHotspotCredentialsForTest();
@@ -245,6 +247,7 @@ export function autoconnectFixture(ifname = "wlan0") {
 		wifiRadioObservation.stop();
 		await wifiRadioObservation.settled;
 		resetWifiInterfaceDiscoveryForTest();
+		resetConcurrentInterfaceDepsForTest();
 		resetWifiConnectionModeCache();
 		wifiCancelScanRefresh();
 		resetWifiCapabilitiesForTest();
