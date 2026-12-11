@@ -15,6 +15,14 @@ export const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const CATALOG_LOCALES = LOCALES.map(({ code }) => code);
 export const CATALOG_LAYERS = ["messages", "messages-osb"] as const;
 
+// Fork messages explicitly shipping with English copy until translated. All
+// other keys are still subject to the full merged-catalog parity check.
+const ENGLISH_FALLBACK_KEYS = [
+	"live.preview.audioChecking",
+	"live.source.audioAutoCaptureUnavailable",
+	"live.source.audioAutoCaptureUnavailableHint",
+];
+
 export interface ComplexMessage {
 	declarations: string[];
 	selectors: string[];
@@ -215,7 +223,15 @@ export function readMergedCatalog(locale: string): Catalog {
 			`messages-osb/${locale}.json: keys already in base (${collisions.join(", ")}) in messages/${locale}.json`,
 		);
 	}
-	return { ...applyReplacements(replacements, locale, base), ...overlay };
+	const merged = { ...applyReplacements(replacements, locale, base), ...overlay };
+	if (locale !== "en") {
+		const englishOverlay = readLayer("messages-osb", "en");
+		for (const key of ENGLISH_FALLBACK_KEYS) {
+			const english = englishOverlay[key];
+			if (english !== undefined && !Object.hasOwn(merged, key)) merged[key] = english;
+		}
+	}
+	return merged;
 }
 
 export function messageKeys(catalog: Catalog): string[] {

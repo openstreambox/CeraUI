@@ -545,6 +545,7 @@ export function resetRememberedAudioIdentities(): void {
 
 export type AudioIdentityEvidence =
 	| { readonly kind: "physical"; readonly stableId: string }
+	| { readonly kind: "fixed-hdmi-card"; readonly cardId: string }
 	| {
 			readonly kind: "address-only";
 			readonly stableId: string;
@@ -614,6 +615,13 @@ export function audioAddressForEvidence(
 	switch (evidence.kind) {
 		case "unavailable":
 			return undefined;
+		case "fixed-hdmi-card":
+			// The legacy engine row has no physical identity, but the fixed
+			// onboard card can still be checked against the current engine list.
+			return scannedAudioCards[id] === evidence.cardId &&
+				roster.get(id)?.kind !== "unavailable"
+				? id
+				: undefined;
 		case "address-only": {
 			const present = roster.get(id);
 			return present?.kind === "address-only" &&

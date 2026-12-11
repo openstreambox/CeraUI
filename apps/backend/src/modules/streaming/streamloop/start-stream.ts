@@ -40,6 +40,7 @@ import {
 import {
 	type AudioIdentityEvidence,
 	asrcProbe,
+	audioAddressForEvidence,
 	audioIdentitySuccessor,
 	getAudioDevices,
 	isPseudoAudioSource,
@@ -308,22 +309,34 @@ export async function startStream(
 	// meanwhile is the one written below. A capture save made meanwhile counts
 	// for the next Start, as its signal check has not run.
 	const config: RuntimeConfig = { ...checked, max_br: configNow().max_br };
-	// A parked HDMI audio card is re-probed before Auto resolves or an explicit
-	// HDMI pick launches. Auto then binds it or starts video-only; an explicit
-	// pick never falls back to another input, it fails with its own reason.
-	// A pipeline that takes no capture audio (none, or the source's embedded
-	// track) never needs the card, so a retained HDMI pick cannot refuse it.
+	// An embedded pipeline doesn't use the single capture pick, but a mix can
+	// still route a separate HDMI capture leg alongside the embedded track.
+	const capabilities = getLastCapabilities();
+	const audioOff = config.asrc === NO_AUDIO_ID;
 	const capturesAudio =
 		pipeline.supportsAudio &&
 		!embeddedAudioActive(
 			pipeline.audio_kind,
-			audioDeps.networkEmbeddedAudio ??
-				getLastCapabilities()?.network_embedded_audio,
+			audioDeps.networkEmbeddedAudio ?? capabilities?.network_embedded_audio,
 		);
+	const audioDevices = getAudioDevices();
 	const hdmiAudioPick =
-		capturesAudio && isHdmiAudioCardKey(config.asrc, getAudioDevices());
+		capturesAudio && isHdmiAudioCardKey(config.asrc, audioDevices);
+	const hdmiMixLegs =
+		!audioOff && pipeline.supportsAudio && capabilities?.audio_mix !== undefined
+			? config.audio_inputs?.filter(({ id }) => {
+					const evidence = startAudio.audioEvidence.get(id);
+					const address =
+						evidence === undefined || evidence.kind === "unavailable"
+							? id
+							: audioAddressForEvidence(id, evidence);
+					return isHdmiAudioCardKey(address, audioDevices);
+				})
+			: undefined;
+	let audioEvidence = startAudio.audioEvidence;
 	if (
 		hdmiAudioPick ||
+		hdmiMixLegs?.length ||
 		(capturesAudio &&
 			pipeline.source === "hdmi" &&
 			config.asrc === AUDIO_SOURCE_AUTO)
@@ -332,6 +345,8 @@ export async function startStream(
 			"start",
 		);
 		assertStreamLaunchOwnership();
+		// A secondary leg still follows the mix's normal availability and
+		// track-routing checks if re-probing didn't recover it.
 		if (hdmiAudioPick && hdmiAudio === "absent")
 			throw new StreamStartFailure(
 				typedStartFailure(
@@ -341,6 +356,28 @@ export async function startStream(
 					HDMI_AUDIO_NOT_DETECTED,
 				),
 			);
+		if (hdmiAudio === "listed" && hdmiMixLegs?.length) {
+			// The engine didn't know the parked card when Start was pressed. The
+			// fixed HDMI-RX port can recover its evidence after a fresh listing of
+			// the same kernel card. Leave all other frozen identities alone.
+			const refreshed = liveAudioIdentityEvidence();
+			const currentDevices = getAudioDevices();
+			const verifiedMix = new Map(audioEvidence);
+			for (const { id } of hdmiMixLegs) {
+				const cardId = audioDevices[id];
+				if (
+					audioEvidence.get(id)?.kind !== "unavailable" ||
+					cardId === undefined ||
+					currentDevices[id] !== cardId
+				)
+					continue;
+				verifiedMix.set(
+					id,
+					refreshed.get(id) ?? { kind: "fixed-hdmi-card", cardId },
+				);
+			}
+			audioEvidence = verifiedMix;
+		}
 	}
 	const launchConfig = resolveLaunchConfig(config);
 	const chosen = launchConfig.asrc;
@@ -349,14 +386,13 @@ export async function startStream(
 		wasAuto && chosen !== undefined && configOverride === undefined
 			? liveAudioIdentityEvidence().get(chosen)
 			: undefined;
-	const audioEvidence =
-		// Auto's later lookup cannot clear uncertainty frozen for a saved mix leg.
+	// Auto's lookup cannot clear uncertainty left after the targeted re-probe.
+	if (
 		autoEvidence !== undefined &&
 		chosen !== undefined &&
-		startAudio.audioEvidence.get(chosen)?.kind !== "unavailable"
-			? new Map(startAudio.audioEvidence).set(chosen, autoEvidence)
-			: startAudio.audioEvidence;
-	const audioOff = config.asrc === NO_AUDIO_ID;
+		audioEvidence.get(chosen)?.kind !== "unavailable"
+	)
+		audioEvidence = new Map(audioEvidence).set(chosen, autoEvidence);
 	// A recovery launch uses the armed ceiling without rewriting the next Start.
 	if (configOverride === undefined)
 		startStreamDeps

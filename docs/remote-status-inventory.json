@@ -20476,7 +20476,7 @@
 		"apps/backend/src/modules/remote/remote-relays.ts": "a25f135be27d0c011850230647fc138a943d6ecda363c662f09aabd8b503b4ed",
 		"apps/backend/src/modules/remote/remote.ts": "8b2d62504d309a1066070fd23e5bc1e7c48f1ef444e6561e01be4c561cb253a2",
 		"apps/backend/src/modules/streaming/audio-meter-bridge.ts": "d416b84d6d8ee44273da7292aa96ee6f9d605b2fe16ef55e85db9de9bd38e621",
-		"apps/backend/src/modules/streaming/audio.ts": "9afba6dca4f9a5e538d72df06f5c417e9e67b983355cd6cd29c8f9858f9286e5",
+		"apps/backend/src/modules/streaming/audio.ts": "250a8895dd30e02a46009a88b5b62b638ab325563f4ef82aa370f15920fa52dd",
 		"apps/backend/src/modules/streaming/auto-audio.ts": "2df481e49704f2998dae50fc328b9bcccfe79983352308df41d614c3309fda96",
 		"apps/backend/src/modules/streaming/capabilities.ts": "4ef50d3ab986628b127be8bb2a548438e3f60dc6b76a580ef586d8b8455adc3e",
 		"apps/backend/src/modules/streaming/cerastream-backend.ts": "0700eb7bc187f80e09f1675e44cb742a832b4792bd8f85a5c03973532f774686",

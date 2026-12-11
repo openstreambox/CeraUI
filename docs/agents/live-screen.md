@@ -538,6 +538,12 @@ must keep that ABI.
 
 #### The Audio card's mixer [EXISTS]
 
+The selected Source card badge shows `No audio` when audio is disabled. A
+running session's reported audio state takes precedence over the next Start's
+saved choice. With HDMI audio selected and HDMI video locked, a missing meter
+reading can show `Checking audio…` during the engine's backoff. This ends on
+the first usable level or after five minutes. It describes the local meter.
+
 - A saved input that is unplugged or belongs to another network source stays in
   the mixer with a reason and a Remove button. It is excluded when the server
   validates edits to other inputs, but keeps its saved slot so it can return
