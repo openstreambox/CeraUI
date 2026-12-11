@@ -8,7 +8,10 @@ import {
 	setOrchestratorRuntimeDepsForTest,
 	setOrchestratorStateForTest,
 } from "../modules/system/update-orchestrator/runtime.ts";
-import type { RootSlotStatus } from "../modules/system/update-orchestrator/slot-status.ts";
+import {
+	parseBothSlotStatus,
+	type RootSlotStatus,
+} from "../modules/system/update-orchestrator/slot-status.ts";
 import type { SlotSyncEvidence } from "../modules/system/update-orchestrator/slot-sync-gate.ts";
 import { initialOrchestratorState } from "../modules/system/update-orchestrator/types.ts";
 import {
@@ -129,6 +132,46 @@ test("idle publishes slot health until a later mirror proves both slots good", a
 	await runOrchestratorTick();
 	expect(getOrchestratorWireState().inactiveSlotUnavailable).toBeUndefined();
 	expect(starts).toBe(0);
+});
+
+test("an overwritten mirror cannot clear the inactive-slot warning", async () => {
+	const warning = { at: failureAt, reason: failed.failureReason };
+	let installedAt = "2026-10-19T15:15:00Z";
+	setOrchestratorRuntimeDepsForTest(
+		fakeDeps({
+			now: () => Date.parse("2026-10-19T15:20:00Z"),
+			readSlotSyncEvidence: async () => evidence,
+			inspectSlotSync: async () => ({ kind: "inactive-clean" }),
+			readRootSlots: async () =>
+				parseBothSlotStatus(
+					JSON.stringify({
+						slots: slots.map((slot) => ({
+							[slot.name]: {
+								class: "rootfs",
+								state: slot.state,
+								bootname: slot.bootname,
+								boot_status: slot.bootStatus,
+								slot_status:
+									slot.state === "inactive"
+										? { installed: { timestamp: installedAt } }
+										: null,
+							},
+						})),
+					}),
+					null,
+				),
+			readBootedVersion: async () => "2026.10.69",
+		}),
+	);
+	setOrchestratorStateForTest({
+		...initialOrchestratorState(failureAt),
+		inactiveSlotFailure: warning,
+	});
+	await runOrchestratorTick();
+	expect(getOrchestratorState().inactiveSlotFailure).toEqual(warning);
+	installedAt = "2026-10-19T15:12:00Z";
+	await runOrchestratorTick();
+	expect(getOrchestratorState().inactiveSlotFailure).toBeUndefined();
 });
 
 for (const [name, patch] of [

@@ -54,6 +54,7 @@ export function laterSyncProven(input: {
 		? Date.parse(evidence.receiptCompletedAt)
 		: NaN;
 	const booted = slots.find((slot) => slot.state === "booted");
+	const target = slots.find((slot) => slot.state === "inactive");
 	return (
 		Number.isFinite(completed) &&
 		completed > input.failureAt &&
@@ -69,6 +70,8 @@ export function laterSyncProven(input: {
 		(evidence.healthyState.slot === booted?.name ||
 			evidence.healthyState.slot === booted?.bootname) &&
 		judgeMirrorTarget(slots, evidence.receiptTargetSlot) === "good" &&
+		(target?.installedAt === undefined ||
+			Date.parse(target.installedAt) < completed) &&
 		slots.every((slot) => slot.bootStatus === "good")
 	);
 }

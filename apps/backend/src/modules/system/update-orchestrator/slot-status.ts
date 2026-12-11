@@ -35,6 +35,7 @@ export type RootSlotStatus = {
 	readonly bootStatus: string | null;
 	readonly version: string | null;
 	readonly lastSyncedAt: string | null;
+	readonly installedAt?: string;
 };
 
 /** Internal read seam for Todo 41. Never widens the S1-locked raucSlot scalar. */
@@ -69,6 +70,9 @@ export function parseBothSlotStatus(
 					bootStatus: slot.boot_status ?? null,
 					version: mirror?.image_version || bundleVersion || null,
 					lastSyncedAt: mirror?.completed_at ?? null,
+					...(installedAt === null || installedAt === undefined
+						? {}
+						: { installedAt }),
 				},
 			];
 		}),
