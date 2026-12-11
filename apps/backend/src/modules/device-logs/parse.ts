@@ -8,6 +8,7 @@ import {
 	redactSensitiveKeys,
 	redactTextSecrets,
 } from "../../helpers/logger.ts";
+import { credentialWordMarker } from "../../helpers/secret-key-words.ts";
 import { isSensitiveProcedure } from "../../rpc/rpc-logging.ts";
 import { sourceOfUnit } from "./catalog.ts";
 
@@ -37,18 +38,46 @@ const stringField = (value: unknown): string | null =>
 
 const RPC_TRACE_RE = /^RPC ([A-Za-z0-9.]{1,200}) (?:ok|err)$/;
 
+/** A `config loaded` record that already carries key names only. */
+function isKeyNameList(meta: object): boolean {
+	const keys = Object.keys(meta);
+	if (keys.length !== 1 || keys[0] !== "keys") return false;
+	const list: unknown = (meta as { keys: unknown }).keys;
+	return Array.isArray(list) && list.every((key) => typeof key === "string");
+}
+
 /**
  * Write-time rules an older build didn't have, applied to its records on
- * replay: a `config loaded` record keeps only the allowlisted config fields,
+ * replay: a `config loaded` record keeps only the allowlisted config fields
+ * (a record of key names only is already safe),
  * and an RPC trace of a procedure whose arguments are never logged loses them.
  */
 function replayedMeta(msg: string, meta: object): object {
 	if (Array.isArray(meta)) return meta;
-	if (msg === "config loaded") return configLogView(meta as RuntimeConfig);
+	if (msg === "config loaded")
+		return isKeyNameList(meta) ? meta : configLogView(meta as RuntimeConfig);
 	const rpc = RPC_TRACE_RE.exec(msg);
 	if (rpc?.[1] && "args" in meta && isSensitiveProcedure(rpc[1].split(".")))
 		return { ...meta, args: REDACTED };
 	return meta;
+}
+
+/**
+ * A replayed value masked with the generic marker gets its credential label
+ * where the key has one (`ssh_pass` gives `[REDACTED:ssh]`), so the replayed
+ * line still says which credential it held.
+ */
+function labelReplayed(value: unknown, parentKey?: string): unknown {
+	if (value === null || typeof value !== "object") return value;
+	if (Array.isArray(value))
+		return value.map((item) => labelReplayed(item, parentKey));
+	const out: Record<string, unknown> = {};
+	for (const [key, inner] of Object.entries(value))
+		out[key] =
+			inner === REDACTED
+				? (credentialWordMarker(key, parentKey) ?? REDACTED)
+				: labelReplayed(inner, key);
+	return out;
 }
 
 export function parseRecord(input: unknown): RawJournalRecord | null {
@@ -116,7 +145,7 @@ export function parseRecord(input: unknown): RawJournalRecord | null {
 				}
 				text = `${typeof data.module === "string" && data.module ? `[${data.module}] ` : ""}${data.msg}${
 					data.meta !== null && typeof data.meta === "object"
-						? ` ${JSON.stringify(redactSensitiveKeys(replayedMeta(String(data.msg), data.meta)))}`
+						? ` ${JSON.stringify(labelReplayed(redactSensitiveKeys(replayedMeta(String(data.msg), data.meta))))}`
 						: ""
 				}`;
 				if (

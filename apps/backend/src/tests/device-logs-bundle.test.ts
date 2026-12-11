@@ -147,7 +147,7 @@ async function download() {
 	return handleLogBundleRequest(new Request(`http://device${created.url}`));
 }
 
-test("bundle masks retired relay keys in parsed startup records without masking ordinary stream IDs", async () => {
+test("bundle masks retired relay keys in parsed startup records, labelled, and an older record's stream ID too", async () => {
 	source.journalBoots = [bootId];
 	source.secrets = [];
 	const message = JSON.stringify({
@@ -164,7 +164,9 @@ test("bundle masks retired relay keys in parsed startup records without masking 
 	expect(lines.find((line) => line.section === "journal")).toMatchObject({
 		entry: {
 			message:
-				'config loaded {"relay_streamid_override":"[REDACTED:relay]","srt_streamid":"studio-camera"}',
+				// An older build's `config loaded` record is replayed through the
+				// allowlist, which keeps no stream ID: this line is log and export only.
+				'config loaded {"relay_streamid_override":"[REDACTED:relay]","srt_streamid":"[REDACTED]"}',
 		},
 	});
 });
@@ -172,8 +174,8 @@ test("bundle masks retired relay keys in parsed startup records without masking 
 test("bundle masks credentials before the journal text cutoff and keeps adjacent diagnostics", async () => {
 	source.journalBoots = [bootId];
 	source.secrets = [];
-	const log = (meta: Record<string, unknown>) =>
-		JSON.stringify({ ts: "2026-01-01T00:00:00Z", msg: "config loaded", meta });
+	const log = (meta: Record<string, unknown>, msg = "config loaded") =>
+		JSON.stringify({ ts: "2026-01-01T00:00:00Z", msg, meta });
 	const input = record(1, {
 		MESSAGE: log({
 			ssh_pass: `synthetic-clipped-credential-${"x".repeat(17_000)}`,
@@ -181,9 +183,12 @@ test("bundle masks credentials before the journal text cutoff and keeps adjacent
 		}),
 	});
 	const ordinary = record(2, {
-		MESSAGE: log({ description: "x".repeat(17_000) }),
+		// Not a `config loaded` record: its allowlist would mask this field.
+		MESSAGE: log({ description: "x".repeat(17_000) }, "status"),
 	});
-	expect(input.truncated).toBe(true);
+	// The replayed credential is masked when the record is read, before the
+	// cutoff, so only the ordinary record still reaches it.
+	expect(input.truncated).toBe(false);
 	expect(ordinary.truncated).toBe(true);
 	fixture.scan.mockImplementation(journal([input, ordinary]));
 
@@ -193,7 +198,7 @@ test("bundle masks credentials before the journal text cutoff and keeps adjacent
 		{
 			entry: {
 				cursor: input.cursor,
-				truncated: true,
+				truncated: false,
 				message:
 					'config loaded {"ssh_pass":"[REDACTED:ssh]","autostart":false}',
 			},

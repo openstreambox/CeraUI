@@ -10,6 +10,7 @@ import {
 	modemBearerDiagnosticSpan,
 } from "../../helpers/bearer-redaction.ts";
 import { isSensitiveKey, REDACTED } from "../../helpers/logger.ts";
+import { credentialWordMarker } from "../../helpers/secret-key-words.ts";
 import {
 	type SecretTextRules,
 	secretValueSpans,
@@ -93,10 +94,16 @@ interface Redactor {
 
 const PASSPHRASE_MARKER = "[REDACTED:srt_passphrase]";
 
-/** Secret keys in journal message text; SRT passphrase fields keep their typed marker. */
+/**
+ * Secret keys in journal message text; SRT passphrase fields keep their typed
+ * marker and credential word keys their labelled one (`[REDACTED:ssh]`).
+ */
 const MESSAGE_KEY_RULES: SecretTextRules = {
 	isSecretKey: isSensitiveKey,
-	marker: (key) => (/passphrase/i.test(key) ? PASSPHRASE_MARKER : REDACTED),
+	marker: (key) =>
+		/passphrase/i.test(key)
+			? PASSPHRASE_MARKER
+			: (credentialWordMarker(key) ?? REDACTED),
 };
 
 /**
@@ -173,6 +180,18 @@ export function buildRedactor(
 	const exact = alternatives.length
 		? new RegExp(alternatives.join("|"), "g")
 		: null;
+	/**
+	 * A labelled marker whose label holds a held value (a password that reads
+	 * `remote_key`) would make the finished line fail the held-value check;
+	 * that span gets the generic marker.
+	 */
+	const markerFor = (marker: string) => {
+		if (exact === null || marker === REDACTED) return marker;
+		exact.lastIndex = 0;
+		const holds = exact.test(marker);
+		exact.lastIndex = 0;
+		return holds ? REDACTED : marker;
+	};
 	const bootForms = [...(bootIds ?? [])]
 		.filter((id) => /^[0-9a-f]{32}$/i.test(id))
 		.flatMap((id) => [
@@ -271,7 +290,7 @@ export function buildRedactor(
 			for (const span of keySpans(value)) {
 				if (span.end <= position) continue;
 				const start = Math.max(span.start, position);
-				text += value.slice(position, start) + span.marker;
+				text += value.slice(position, start) + markerFor(span.marker);
 				position = span.end;
 				redactions++;
 			}
@@ -490,7 +509,7 @@ export function buildRedactor(
 			}
 			let position = 0;
 			const parts = merged.map((span) => {
-				const part = value.slice(position, span.start) + span.marker;
+				const part = value.slice(position, span.start) + markerFor(span.marker);
 				position = span.end;
 				return part;
 			});

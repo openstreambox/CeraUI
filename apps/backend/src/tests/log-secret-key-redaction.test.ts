@@ -110,8 +110,6 @@ describe("logger key rules: credentials whose names the substring rule missed", 
 		const input = {
 			video_passthrough: "auto",
 			passthrough: true,
-			passThrough: true,
-			"pass-through": "auto",
 			deviceKey: "d-0123456789abcdef",
 			bypass: false,
 			compass: 3,
@@ -124,6 +122,15 @@ describe("logger key rules: credentials whose names the substring rule missed", 
 		};
 
 		expect(logRedact(input)).toEqual(input);
+	});
+
+	test("a separate pass word is masked even when it reads as pass-through", () => {
+		// The word rule is stricter than the substring rules: a name whose own
+		// word is "pass" is masked, so these two lose their value in logs.
+		expect(logRedact({ passThrough: true, "pass-through": "auto" })).toEqual({
+			passThrough: REDACTED,
+			"pass-through": REDACTED,
+		});
 	});
 
 	test("an Error carrying a credential field is projected without it", () => {
@@ -457,9 +464,11 @@ describe("config loaded: allowlisted fields only", () => {
 		const line = lines[0] ?? "";
 		for (const secret of [...SECRETS, RELAY_ACCOUNT])
 			expect(line).not.toContain(secret);
-		// Still useful: allowlisted values survive, masked keys stay visible.
-		expect(line).toContain('"max_br":5000');
-		expect(line).toContain(`"ssh_pass":"${REDACTED}"`);
+		// Still useful: the record names every key and carries no value.
+		const meta = (JSON.parse(line) as { meta: { keys: string[] } }).meta;
+		expect(Object.keys(meta)).toEqual(["keys"]);
+		expect(meta.keys).toContain("max_br");
+		expect(meta.keys).toContain("ssh_pass");
 	});
 
 	test("a config field nobody has classified yet is masked by default", () => {

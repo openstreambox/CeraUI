@@ -21,7 +21,10 @@
  * marker is already masked; one that merely starts with a marker is not.
  */
 import { isSensitiveKey } from "../../helpers/logger.ts";
-import { isSecretWordKey, keyWords } from "../../helpers/secret-key-words.ts";
+import {
+	credentialKind,
+	isSecretWordKey,
+} from "../../helpers/secret-key-words.ts";
 
 export interface CredentialSpan {
 	readonly start: number;
@@ -47,18 +50,6 @@ const MEMBERS: readonly RegExp[] = [
 
 /** Cheap gate before the member scan: no `"` followed by `:` means no member. */
 const MEMBER_HINT = /"\s*:/;
-
-function credentialKind(...keys: readonly string[]): string {
-	const words = keys.flatMap((key) => keyWords(key));
-	if (words.slice(-3).join("_") === "relay_streamid_override") return "relay";
-	if (words.includes("ssh")) return "ssh";
-	if (words.includes("remote")) return "remote_key";
-	if (words.includes("pairing")) return "pairing";
-	if (words.includes("passphrase")) return "passphrase";
-	if (words.some((word) => word.startsWith("pass") || word === "pwd"))
-		return "password";
-	return "credential";
-}
 
 function escapeJson(text: string): string {
 	return JSON.stringify(text).slice(1, -1);

@@ -330,11 +330,20 @@ export function isSecretTokenKey(key: string): boolean {
  * projection and the top-level record format can't drift apart.
  */
 export function isSensitiveKey(key: string, parentKey?: string): boolean {
+	return isSettingSecretKey(key) || isSecretWordKey(key, parentKey);
+}
+
+/**
+ * The key rules a value leaving the device as a setting is withheld by: the
+ * local `config` frame and add-on state. The whole-word rule is left out
+ * there, because it masks names such as `passThrough` that the token rules
+ * read as a mode; logs, exports and the bundle apply both.
+ */
+export function isSettingSecretKey(key: string): boolean {
 	return (
 		isStreamIdKey(key) ||
 		SENSITIVE_KEY_RE.test(key) ||
 		isSecretTokenKey(key) ||
-		isSecretWordKey(key, parentKey) ||
 		isSmsSensitiveKey(key) ||
 		isGpsSensitiveKey(key) ||
 		isUssdSensitiveKey(key) ||
