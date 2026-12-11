@@ -35,6 +35,7 @@ import {
 	InterfaceReplacedError,
 	interfaceEffect,
 } from "../network/interface-effect.ts";
+import { netdevPresence } from "../network/netdev-lifetime.ts";
 import {
 	getNetworkInterfaces,
 	isBondCandidate,
@@ -68,7 +69,12 @@ import {
 	isBondLinkMappable,
 	setBondIdentityResolverForTest,
 } from "./bond-entry.ts";
-import { noteBondRowsInDoubt, noteBondRowsWritten } from "./bond-row-age.ts";
+import {
+	type BondRowNetdev,
+	bondRowNetdevReplaced,
+	noteBondRowsInDoubt,
+	noteBondRowsWritten,
+} from "./bond-row-age.ts";
 import { registerSrtlaBond } from "./link-telemetry.ts";
 import { signalSenders } from "./streamloop/process-runner.ts";
 
@@ -432,9 +438,11 @@ export async function publishSrtlaBond(
 					writerDeps.captureAdapterProof ?? adapterCaptureHook(),
 				onReplaced: () => {
 					writerDeps.onReplaced?.();
-					noteBondRowsInDoubt();
 					requestBondReread();
 				},
+				netdevReplaced: (rows) =>
+					writerDeps.netdevReplaced?.(rows) === true ||
+					rows.some(bondRowNetdevReplaced),
 				prepareEntries: async (submitted) => {
 					const prepared =
 						(await writerDeps.prepareEntries?.(submitted)) ?? submitted;
@@ -471,7 +479,22 @@ export async function publishSrtlaBond(
 					// write the sender still reads the previous list.
 					if (wroteIpList(publication)) {
 						(options.registerBond ?? registerSrtlaBond)(published);
-						noteBondRowsWritten(published, { restart: origin.republished });
+						const digest = publication.ok
+							? publication.ipsFileSha256
+							: undefined;
+						noteBondRowsWritten(published, {
+							restart: origin.republished,
+							uncertaintyEpoch: origin.uncertaintyEpoch,
+							netdev: captured.netdev,
+							...(publication.ok && digest !== undefined
+								? {
+										publication: {
+											generation: publication.generation,
+											ips_file_sha256: digest,
+										},
+									}
+								: {}),
+						});
 					} else {
 						noteBondRowsInDoubt();
 					}
@@ -521,7 +544,6 @@ export async function publishSrtlaBond(
 		return publication;
 	} catch (error) {
 		if (error instanceof InterfaceReplacedError) {
-			noteBondRowsInDoubt();
 			requestBondReread();
 		}
 		throw error;
@@ -625,6 +647,9 @@ export type BondCheck = InterfaceCheck & {
 	 * revalidation may drop captured rows, never add uncaptured ones.
 	 */
 	readonly rows: (rows: readonly BondEntry[]) => boolean;
+	readonly netdev?:
+		| ((entry: BondEntry) => BondRowNetdev | undefined)
+		| undefined;
 };
 
 const bondRowKey = ({ iface, ip }: BondEntry) => JSON.stringify([iface, ip]);
@@ -635,19 +660,28 @@ export function captureBond(
 ): BondCheck {
 	const witnesses = new Map(
 		entries.map((entry) => {
-			const { iface, ip } = entry;
+			const { iface } = entry;
 			return [
 				bondRowKey(entry),
-				captureInterface(iface, () => {
-					const live = getNetworkInterfaces()[iface];
-					// A bond row carries the link's IPv4 or, toward an IPv6-only receiver, its IPv6.
-					return live?.ip === ip || live?.ipv6 === ip;
-				}),
+				{
+					current: captureInterface(iface),
+					ifindex: netdevPresence.ifindex(iface)?.toString(),
+				},
 			] as const;
 		}),
 	);
+	const netdev = (entry: BondEntry) => witnesses.get(bondRowKey(entry));
 	const rows = (subset: readonly BondEntry[]) => {
-		if (!subset.every((entry) => witnesses.get(bondRowKey(entry))?.() === true))
+		if (
+			!subset.every((entry) => {
+				const live = getNetworkInterfaces()[entry.iface];
+				// A row can carry the link's IPv4 or its IPv6 toward an IPv6-only receiver.
+				return (
+					(live?.ip === entry.ip || live?.ipv6 === entry.ip) &&
+					netdev(entry)?.current() === true
+				);
+			})
+		)
 			return false;
 		const current = new Map(eligible().map((entry) => [entry.iface, entry]));
 		return subset.every((entry) => {
@@ -660,7 +694,7 @@ export function captureBond(
 			);
 		});
 	};
-	return Object.assign(() => rows(entries), { rows });
+	return Object.assign(() => rows(entries), { rows, netdev });
 }
 
 export interface PublishedBond {

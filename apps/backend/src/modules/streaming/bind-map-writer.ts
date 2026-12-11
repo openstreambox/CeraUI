@@ -94,6 +94,9 @@ export interface BindMapPublicationOrigin {
 	 * waiting on it: after a timeout or after a late effect of an abandoned write.
 	 * Nobody else will request the reload such a publication may owe. */
 	readonly republished: boolean;
+	/** Uncertainty about either file at dispatch. A publication cannot repair
+	 * an overwrite that was discovered after it started. */
+	readonly uncertaintyEpoch: number;
 }
 
 export interface BindMapWriterDeps {
@@ -116,6 +119,8 @@ export interface BindMapWriterDeps {
 	readonly prepareEntries?: (
 		entries: readonly BondEntry[],
 	) => Promise<readonly BondEntry[]>;
+	/** Same row bytes may now describe a replacement kernel device. */
+	readonly netdevReplaced?: (entries: readonly BondEntry[]) => boolean;
 	/**
 	 * Runs inside the serialized writer, once per publication that ran or timed
 	 * out, in execution order and before any caller sees its receipt. The
@@ -732,13 +737,13 @@ function start(submission: Submission): void {
 				deadlineMs: deadlineOf(deps),
 			});
 			const publication = timedOut(attempt.ipsRename === "landed");
-			notifySettled(submission, publication);
+			notifySettled(submission, publication, attempt.uncertainEpoch);
 			finish(submission, { publication });
 			noteFailure("timed_out");
 			void outcome.then(() => abandonedSettled(attempt));
 		} else if ("publication" in result) {
 			const publication = settleWrittenList(attempt, result.publication);
-			notifySettled(submission, publication);
+			notifySettled(submission, publication, attempt.uncertainEpoch);
 			finish(submission, { publication });
 			noteResult(submission.snapshot, publication, attempt);
 		} else if (result.error instanceof InterfaceReplacedError) {
@@ -839,12 +844,13 @@ function noteFailure(reason: BindMapStaleReason): void {
 function notifySettled(
 	submission: Submission,
 	publication: BindMapPublication,
+	uncertaintyEpoch = uncertainEpoch,
 ): void {
 	try {
 		submission.snapshot.deps.onSettled?.(
 			submission.snapshot.entries,
 			publication,
-			{ republished: submission.waiters.length === 0 },
+			{ republished: submission.waiters.length === 0, uncertaintyEpoch },
 		);
 	} catch (error) {
 		logger.error("bind-map: publication observer failed", { error });
@@ -940,10 +946,12 @@ async function publishBondMappingSerial(
 	if (!isLive(attempt)) throw new AbandonedPublication();
 	const entries = snapshot.entries;
 	const owed = reloadOwed;
+	const netdevReplaced = deps.netdevReplaced?.(entries) === true;
 	const ipsContent = renderIpsFile(entries),
 		digest = createHash("sha256").update(ipsContent, "utf8").digest("hex"),
 		mappable = entries.every(isMappableEntry),
 		identical =
+			!netdevReplaced &&
 			!!lastSuccessful &&
 			lastSuccessful.generation === generation &&
 			lastSuccessful.digest === digest &&
@@ -952,6 +960,7 @@ async function publishBondMappingSerial(
 			sameMapping(lastSuccessful.entries, entries),
 		listChanged =
 			owed !== reloadPaid ||
+			netdevReplaced ||
 			diskUncertain ||
 			lastPublished === undefined ||
 			!sameMapping(lastPublished, entries) ||
