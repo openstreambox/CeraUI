@@ -155,6 +155,36 @@ afterEach(() => {
 	vi.clearAllMocks();
 });
 
+it("replaces a failed image check with the no-newer-image result after a successful check", async () => {
+	const failed = nothingFound(1_000);
+	await openDialog({
+		...failed,
+		checks: {
+			...failed.checks,
+			os: {
+				...failed.checks.os,
+				lastAttemptAt: 2_000,
+				consecutiveFailures: 1,
+			},
+		},
+	});
+	const system = document.querySelector('[data-testid="updates-system"]');
+	expect(system?.textContent).toContain(NOT_KNOWN);
+	expect(system?.textContent).toMatch(/The last check, at .+, didn't finish\./);
+
+	await pushPhase("checking");
+	await answerDetails(failed);
+	await pushPhase("idle");
+	await answerDetails(nothingFound(3_000));
+
+	expect(system?.textContent).toContain(NO_NEWER);
+	expect(system?.textContent).not.toContain(NOT_KNOWN);
+	expect(system?.textContent).not.toContain("didn't finish");
+	expect(
+		system?.querySelector('[data-testid="update-system-install"]'),
+	).toBeNull();
+});
+
 describe("F2: 'No newer system image' is withdrawn with the link that witnessed it", () => {
 	it("leaves the screen at the drop and stays gone after a failed read on the same phase", async () => {
 		// Given the dialog saw a check complete with nothing offered.
