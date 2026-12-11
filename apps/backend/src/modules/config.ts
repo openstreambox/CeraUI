@@ -16,7 +16,6 @@
 */
 
 import type { AddonConfig, AddonState } from "@ceraui/rpc/schemas";
-
 import {
 	loadJsonConfig,
 	writeFileAtomicSync,
@@ -32,6 +31,8 @@ import {
 	RuntimeConfigAuthorityError,
 	readRuntimeConfigAuthority,
 } from "../helpers/runtime-config-authority.ts";
+import { setSrtPassphraseRedactionSource } from "../helpers/srt-secret-redaction.ts";
+import { setStreamIdRedactionSource } from "../helpers/stream-id-secret.ts";
 import { MOCK_CONFIG_PAIRING_DEFAULTS } from "../mocks/mock-config.ts";
 import { shouldUseMocks } from "../mocks/mock-service.ts";
 import { getPasswordHash, setPasswordHash } from "../rpc/state/password.ts";
@@ -60,6 +61,11 @@ export function setConfigFilePath(filePath: string): void {
 }
 
 let config: RuntimeConfig = {};
+setSrtPassphraseRedactionSource(() => [config.srt_passphrase]);
+setStreamIdRedactionSource(() => [
+	config.srt_streamid,
+	config.relay_streamid_override,
+]);
 let authorityFailure: RuntimeConfigAuthorityError | undefined;
 
 export async function loadConfig() {
@@ -130,7 +136,7 @@ function writeConfigSnapshot(snapshot: RuntimeConfig): void {
 	// Must stay sync: sync callers (setBitrate/setAutostart) depend on the write
 	// finishing before return. Atomic (temp+fsync+rename) so a crash mid-write
 	// can't corrupt config.json — add-on state lives here too (E3).
-	writeFileAtomicSync(configFile, JSON.stringify(dataToSave));
+	writeFileAtomicSync(configFile, JSON.stringify(dataToSave), { mode: 0o600 });
 }
 
 /** False until a strict load has succeeded; the boot owner retries until it does. */
