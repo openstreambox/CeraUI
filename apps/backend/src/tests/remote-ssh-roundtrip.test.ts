@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { getConfig, getConfigFilePath } from "../modules/config.ts";
 import { routeCommand } from "../modules/remote-control/command-router.ts";
@@ -84,10 +85,22 @@ test.each(["before", "after"])(
 			payload: { country: "US" },
 		});
 		const rollback = Promise.withResolvers<Result["payload"]>();
+		// Results withhold both fields, so record what the rollback settled on.
+		let settled: unknown;
 		let expireNetwork: (() => void) | undefined;
 		await routeCommand(network, {
 			sendResult: (frame) => {
-				if (!frame.self_fencing) rollback.resolve(frame.payload);
+				if (!frame.self_fencing) {
+					const saved = JSON.parse(readFileSync(getConfigFilePath(), "utf8"));
+					settled = {
+						live: {
+							country: getConfig().country,
+							ssh_pass: getConfig().ssh_pass,
+						},
+						saved: { country: saved.country, ssh_pass: saved.ssh_pass },
+					};
+					rollback.resolve(frame.payload);
+				}
 				return true;
 			},
 			selfFencing: {
@@ -119,9 +132,13 @@ test.each(["before", "after"])(
 			payload: { ...config, country: "US", ssh_pass: password },
 		});
 		const saved = Promise.withResolvers<Result["payload"]>();
+		let committedPassword: unknown;
 		await routeCommand(sshSave, {
 			sendResult: (frame) => {
-				if (!frame.self_fencing) saved.resolve(frame.payload);
+				if (!frame.self_fencing) {
+					committedPassword = getConfig().ssh_pass;
+					saved.resolve(frame.payload);
+				}
 				return true;
 			},
 			selfFencing: { admitDisruptiveAction: async () => ({ ok: true }) },
@@ -136,9 +153,15 @@ test.each(["before", "after"])(
 		const committed = await saved.promise;
 		expect(committed.ok).toBe(true);
 		expect(committed.reverted).toBe(false);
+		expect(committedPassword).toBe(password);
 		const reverted = await rollback.promise;
 		expect(reverted.ok).toBe(true);
 		expect(reverted.reverted).toBe(true);
+		// Checked when the rollback settles, so a later confirm cannot repair it.
+		expect(settled).toEqual({
+			live: { country: "BO", ssh_pass: password },
+			saved: { country: "BO", ssh_pass: password },
+		});
 		// Results never echo either field; the live and saved config show the outcome.
 		for (const result of [committed, reverted]) {
 			expect(result.applied).not.toHaveProperty("country");
