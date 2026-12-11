@@ -341,6 +341,18 @@ describe("isVideoSignalLost", () => {
 // ============================================
 
 describe("parseHealthRollup", () => {
+	it("accepts an unknown frame verdict while the bond is known", () => {
+		const rollup = parseHealthRollup({
+			state: "unknown",
+			process: { alive: true },
+			frames: { advancing: null, count: 0 },
+			srt: { reconnecting: null, reconnectCount: 0 },
+			bond: { linkCount: 1, activeLinks: 1 },
+		});
+		expect(rollup?.state).toBe("unknown");
+		expect(rollup?.frames.advancing).toBeNull();
+	});
+
 	it("preserves an explicit null (idle / unknown) — never coerces to false", () => {
 		const rollup = parseHealthRollup({
 			state: "idle",

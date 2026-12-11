@@ -199,6 +199,15 @@ show `healthy`. After the fix, `process.alive`/`frames.advancing` are real
 across idle/streaming/kill-srtla states (`task-19-device-stability-wrapup.md`
 STATE 1-3).
 
+At Start, frame advancement stays unknown until the engine reports positive
+output for that launch. The wait is capped at five seconds from the engine
+Start RPC, allowing two status intervals plus delivery time. At expiry, the
+next health sample reports a stall even if no status
+arrived. Engines whose schema predates the frame counter use process liveness.
+A process exit, capture standby or a confirmed bond fault still takes effect
+immediately. Live clears the previous session's verdict on Stop or Start and
+receives a fresh verdict on the next health tick.
+
 ### `engine-recovered`
 **Current indicator:** `apps/backend/src/modules/streaming/engine-reconnect.ts:231-353`
 runs the pre-existing retry/recovery/rebroadcast/watchdog loop that resolves

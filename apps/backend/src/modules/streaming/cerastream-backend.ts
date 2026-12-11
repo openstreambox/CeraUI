@@ -128,6 +128,7 @@ import {
 	notificationExists,
 	notificationRemove,
 } from "../ui/notifications.ts";
+import { beginActiveEncodeLiveness } from "./active-passthrough.ts";
 import {
 	amendLaunchedAudio,
 	followLiveAudio,
@@ -300,6 +301,11 @@ export interface CerastreamBackendDeps {
 	 * that answered on this connection (`touchOtaStreamMarker`).
 	 */
 	touchStreamMarker: () => void;
+	/** Arms frame health at dispatch and hands off to a fresh raw subscription. */
+	beginFrameObservation?: (
+		schemaVersion: string,
+		attemptId: string | undefined,
+	) => (owned: boolean) => void;
 	connectOptions: ConnectOptions;
 	getConfig: () => RuntimeConfig;
 	saveConfig: () => void;
@@ -1023,6 +1029,7 @@ export class CerastreamBackend implements StreamingBackend {
 		let negotiatingCapabilities = false;
 		let attempt: CancelStart | undefined;
 		let startConfirmed = false;
+		let observeFrames: (() => void) | undefined;
 		let confirmedIdle = false;
 		let clientReleased = false;
 		// The launch deadline's Stop for this attempt, when it sent one.
@@ -1260,6 +1267,19 @@ export class CerastreamBackend implements StreamingBackend {
 						// is never committed (a lost reply, a failed rollback, a backend
 						// that dies first).
 						this.deps.touchStreamMarker();
+						const settleFrameObservation = this.deps.beginFrameObservation?.(
+							client.hello.schema_version,
+							attempt?.attempt_id,
+						);
+						if (settleFrameObservation !== undefined) {
+							observeFrames = () =>
+								settleFrameObservation(
+									startConfirmed &&
+										this.client === client &&
+										this.clientEpoch === clientEpoch &&
+										ownsLaunch(),
+								);
+						}
 						if (attempt !== undefined) {
 							dispatched = true;
 							const bound =
@@ -1379,6 +1399,8 @@ export class CerastreamBackend implements StreamingBackend {
 					: "idle",
 				negotiatingCapabilities || scoped || refusedBeforeAdmission,
 			);
+		} finally {
+			observeFrames?.();
 		}
 	}
 
@@ -2867,7 +2889,9 @@ export class CerastreamBackend implements StreamingBackend {
 
 // Process-wide singleton; the engine registry (streaming-engine.ts) hands this
 // out to every streaming call site.
-export const cerastreamBackend = new CerastreamBackend();
+export const cerastreamBackend = new CerastreamBackend({
+	beginFrameObservation: beginActiveEncodeLiveness,
+});
 
 /** The persistent notification name for an engine-protocol incompatibility. */
 export const ENGINE_COMPAT_NOTIFICATION = "cerastream-engine-compat";
