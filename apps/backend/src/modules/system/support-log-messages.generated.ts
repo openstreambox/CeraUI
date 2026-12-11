@@ -531,7 +531,7 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	["Wi-Fi identity sample lost (", ") for ", "; retry ", "/3"],
 	["Wi-Fi interface creation receipt unavailable for ", "; refusing ownership"],
 	["Wi-Fi join cleanup withheld: profile ownership is unconfirmed"],
-	["Wi-Fi links without carrier kept: no other bond link"],
+	["Wi-Fi links without carrier kept: no backup link"],
 	[
 		"Wi-Fi profile ",
 		" is the AP the device image's setup runs on wlan0; CeraUI leaves it alone",
