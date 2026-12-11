@@ -1,9 +1,9 @@
 /**
  * System ORPC Contract
  */
+
 import { oc } from '@orpc/contract';
 import { z } from 'zod';
-
 import {
 	allowCellularOnceInputSchema,
 	autostartInputSchema,
@@ -17,12 +17,17 @@ import {
 	kioskToggleOutputSchema,
 	logInputSchema,
 	logOutputSchema,
+	phoneBoxSettingsSchema,
+	phoneWaySchema,
+	powerResponseSchema,
 	remoteConfigInputSchema,
 	revisionsSchema,
 	sensorsStatusSchema,
 	sshPersistentInputSchema,
 	successResponseSchema,
 	syslogInputSchema,
+	tailscaleEnabledInputSchema,
+	tailscaleJoinInputSchema,
 	updateCapabilitiesSchema,
 	updateDetailsSchema,
 	updateOutcomeInputSchema,
@@ -55,17 +60,19 @@ export const systemContract = oc.router({
 	/**
 	 * Power off the device
 	 */
-	poweroff: oc.output(successResponseSchema),
+	poweroff: oc.output(powerResponseSchema),
 
 	/**
 	 * Reboot the device
 	 */
-	reboot: oc.output(successResponseSchema),
+	reboot: oc.output(powerResponseSchema),
 
 	/**
 	 * Start software update
 	 */
 	startUpdate: oc.output(successResponseSchema),
+	getPhoneBox: oc.output(phoneBoxSettingsSchema),
+	setPhoneWay: oc.input(phoneWaySchema).output(phoneWaySchema),
 	/** Read-only: what an install a tab watched did, once CeraUI restarted under it. */
 	updateOutcome: oc.input(updateOutcomeInputSchema).output(updateOutcomeSchema),
 	getUpdateSettings: oc.output(updateSettingsSchema),
@@ -106,6 +113,23 @@ export const systemContract = oc.router({
 	 * without committing it to boot, or arm it for boot without starting it now.
 	 */
 	sshSetPersistent: oc.input(sshPersistentInputSchema).output(successResponseSchema),
+
+	/**
+	 * Join this device to a Tailscale network with a pasted auth key. The key is
+	 * handed to tailscale on stdin and is never stored, logged or echoed.
+	 */
+	tailscaleJoin: oc.input(tailscaleJoinInputSchema).output(successResponseSchema),
+
+	/**
+	 * The owner's off switch: stop (and disable at boot) or start tailscaled.
+	 * Turning it off keeps the login, so turning it on again reconnects.
+	 */
+	tailscaleSetEnabled: oc.input(tailscaleEnabledInputSchema).output(successResponseSchema),
+
+	/**
+	 * Forget this device: log out of the tailnet. A new key is needed to join again.
+	 */
+	tailscaleLogout: oc.output(successResponseSchema),
 
 	/**
 	 * Reset SSH password

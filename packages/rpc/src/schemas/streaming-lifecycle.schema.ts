@@ -88,6 +88,11 @@ export const START_FAILURE_CLASSES = [
 	// D8 admission refusal; see docs/DEVICE-UPDATES.md and root AGENTS.md's
 	// "D8 stream/update admission: what it does NOT cover".
 	'update_in_progress',
+	// The relay server or receiver did not answer the SRT handshake (SRT reject
+	// reason 16, a handshake timeout). The engine reports it as an internal
+	// error, but nothing in the engine failed: the far end is down, the address
+	// is wrong, or no link reaches it.
+	'receiver_unreachable',
 ] as const;
 export const startFailureClassSchema = z.enum(START_FAILURE_CLASSES);
 export type StartFailureClass = z.infer<typeof startFailureClassSchema>;
@@ -313,6 +318,10 @@ export const START_FAILURE_RETRIABILITY: Record<
 	update_in_progress: {
 		retriablePhases: [],
 		why: 'Wait for the update-admission refusal condition to clear rather than retry automatically. A positive or fail-closed commit-stage probe can refuse without a known commit; reaching `settled` is not required.',
+	},
+	receiver_unreachable: {
+		retriablePhases: [],
+		why: 'The handshake already timed out; tell the operator to check the receiver.',
 	},
 };
 
