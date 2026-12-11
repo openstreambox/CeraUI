@@ -178,7 +178,7 @@ async function stage(
 		...(retire === undefined ? {} : { retireRuntime: () => retire }),
 		streamAuthority: () => backend.authorityPeer(),
 		stopTarget: () => backend.stopTarget(),
-		upgradeStop: () => backend.upgradeBoundStop(),
+		upgradeStop: (deadline) => backend.upgradeBoundStop(deadline),
 		changeRuntimeConfig: async () => {
 			const result = await backend.changeConfig({ resolution: "1280x720" });
 			return result.reason === undefined
