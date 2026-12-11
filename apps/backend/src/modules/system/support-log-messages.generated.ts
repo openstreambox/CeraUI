@@ -104,6 +104,8 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	],
 	["Could not apply and save SSH boot persistence"],
 	["Could not clear SSH boot adoption fence"],
+	["Could not close ", " after replacing ", ": ", ""],
+	["Could not end SSH boot adoption for this boot"],
 	[
 		"Could not flush ",
 		" after replacing ",
