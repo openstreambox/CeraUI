@@ -239,6 +239,32 @@ test("bundle withholds clipped messages above the redaction work limit", async (
 	});
 });
 
+test("the downloaded bundle preserves the modem diagnostic and masks a Bearer value in its metadata", async () => {
+	const message = "modem bearer carries no traffic; reconnecting";
+	source.journalBoots = [bootId];
+	fixture.scan.mockImplementation(
+		journal([
+			record(1, {
+				MESSAGE: JSON.stringify({
+					ts: "2026-01-01T00:00:00Z",
+					level: "warn",
+					msg: message,
+					module: "modems",
+					meta: { detail: "Bearer planted-opaque" },
+				}),
+			}),
+		]),
+	);
+
+	const bundle = await unpack(await download());
+	expect(bundle.lines.find((line) => line.section === "journal")).toMatchObject(
+		{
+			entry: { message: `[modems] ${message} {"detail":"[REDACTED:token]"}` },
+		},
+	);
+	expect(bundle.text).not.toContain("planted-opaque");
+});
+
 test("dotted versions and a numeric digest run do not block compact-offer support bundles", async () => {
 	const offer = Array.from(
 		{ length: 40 },
