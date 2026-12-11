@@ -7,8 +7,7 @@
  * where two were plugged in, with no explanation anywhere.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { probeExclusionReason } from "../modules/network/connectivity-candidates.ts";
 import {
@@ -40,6 +39,7 @@ import {
 	resetBindMapWriter,
 } from "../modules/streaming/bind-map-writer.ts";
 import { genSrtlaBondEntries } from "../modules/streaming/srtla.ts";
+import { createTestTempDir } from "./helpers/test-temp-dir.ts";
 
 const TWIN_IP = "192.168.8.100";
 
@@ -76,7 +76,7 @@ function iface(over: Partial<NetworkInterface> = {}): NetworkInterface {
 }
 
 function writerDeps(): ReturnType<typeof defaultBindMapWriterDeps> {
-	const dir = mkdtempSync(join(tmpdir(), "bindmap-"));
+	const dir = createTestTempDir("bindmap-");
 	const ips = join(dir, "srtla_ips");
 	return defaultBindMapWriterDeps(ips, defaultSidecarPath(ips));
 }
