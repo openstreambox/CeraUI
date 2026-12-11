@@ -182,6 +182,8 @@ async function captureScreenshotWithTheme(
 		quality: 1.0,
 		pixelRatio: 2, // Higher pixel ratio for better quality (retina)
 		backgroundColor, // Theme-appropriate background
+		// html-to-image copies input values into its clone even when masked.
+		filter: (node: HTMLElement) => !node.hasAttribute?.('data-screenshot-private'),
 		skipFonts: false, // Include custom fonts
 		allowTaint: true, // Allow cross-origin images
 		useCORS: true, // Better cross-origin handling

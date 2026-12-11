@@ -474,6 +474,8 @@
 	"carrying.idle": "이 박스를 통한 클라이언트 트래픽이 없습니다",
 	"settings.updates.system.boardNotOffered": "이 보드에는 아직 업데이트가 제공되지 않습니다.",
 	"settings.updates.channel.address": "이미지 채널 주소",
+	"settings.updates.channel.showAddress": "업데이트 주소 표시",
+	"settings.updates.channel.hideAddress": "업데이트 주소 숨기기",
 	"settings.updates.channel.saveAddress": "주소 저장",
 	"live.phone.home": "홈",
 	"live.phone.active": "박스를 통한 업로드 감지됨",

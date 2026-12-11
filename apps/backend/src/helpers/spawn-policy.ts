@@ -1593,7 +1593,9 @@ export async function spawnWithTimeout(
 	// The one owner check of this primitive: refused before it starts.
 	assertOwnerMayRun(opts?.owner, argv);
 	const timeoutMs = opts?.timeoutMs ?? DEFAULT_SPAWN_TIMEOUT_MS;
-	const command = argv.join(" ");
+	const command = argv
+		.map((arg) => (opts?.sensitiveArgs?.includes(arg) ? "[REDACTED]" : arg))
+		.join(" ");
 	if (opts?.signal?.aborted) {
 		throw new SpawnTimeoutError(command);
 	}

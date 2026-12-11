@@ -526,6 +526,8 @@
 	"carrying.idle": "Kein Client-Verkehr über diese Box",
 	"settings.updates.system.boardNotOffered": "Auf diesem Board werden noch keine Updates angeboten.",
 	"settings.updates.channel.address": "Adresse des Image-Kanals",
+	"settings.updates.channel.showAddress": "Update-Adresse anzeigen",
+	"settings.updates.channel.hideAddress": "Update-Adresse verbergen",
 	"settings.updates.channel.saveAddress": "Adresse speichern",
 	"live.phone.home": "Übersicht",
 	"live.phone.active": "Upload über die Box erkannt",

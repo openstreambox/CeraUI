@@ -30,6 +30,7 @@
 <script lang="ts">
 import { m, resolveMessageKey } from '@ceraui/i18n/svelte';
 import { type UpdateSettings, updateChannelUrlSchema } from '@ceraui/rpc/schemas';
+import { Eye, EyeOff } from '@lucide/svelte';
 import { RadioGroup } from 'bits-ui';
 import { untrack } from 'svelte';
 
@@ -56,10 +57,12 @@ interface Props {
 	/** What the package switch turns on here; it decides only the name and hint. */
 	packagesMode?: PackagesAutomationMode;
 	saving: boolean;
+	open?: boolean;
+	addressRevealEpoch?: number;
 	onSave: (patch: Partial<UpdateSettings>) => Promise<boolean>;
 }
 
-let { settings, system, packagesMode = 'install', saving, onSave }: Props = $props();
+let { settings, system, packagesMode = 'install', saving, onSave, open = true, addressRevealEpoch = 0 }: Props = $props();
 
 const PACKAGES_LABEL: Record<PackagesAutomationMode, () => string> = {
 	install: () => m['settings.updates.automation.packages'](),
@@ -73,6 +76,15 @@ const appliedUrl = $derived(settings.channelUrl ?? 'https://images.ceralive.tv')
 let channelUrl = $derived.by(() => {
 	void appliedUrl;
 	return untrack(() => appliedUrl);
+});
+// Reveal belongs to this field and its current address. A new address or a
+// field that disappears gives up the reveal, even if the dialog remains open.
+let showChannelUrl = $derived.by(() => {
+	void open;
+	void system;
+	void addressRevealEpoch;
+	void appliedUrl;
+	return false;
 });
 const validChannelUrl = $derived(updateChannelUrlSchema.safeParse(channelUrl).success);
 const applied = $derived(settings.schedule);
@@ -263,7 +275,37 @@ const rung =
 	{#if system}
 		<div class="space-y-2 pt-1" data-testid="update-channel">
 			<Label for="update-channel-url">{m['settings.updates.channel.address']()}</Label>
-			<Input id="update-channel-url" data-testid="update-channel-url" bind:value={channelUrl} readonly={saving} />
+			<div class="flex items-center gap-1.5">
+				<Input
+					id="update-channel-url"
+					data-testid="update-channel-url"
+					data-screenshot-private
+					class="min-h-[var(--touch-target-min)]"
+					autocomplete="off"
+					autocapitalize="none"
+					spellcheck={false}
+					dir="ltr"
+					type={showChannelUrl ? 'text' : 'password'}
+					bind:value={channelUrl}
+					readonly={saving}
+				/>
+				<Button
+					aria-controls="update-channel-url"
+					aria-label={showChannelUrl
+						? m['settings.updates.channel.hideAddress']()
+						: m['settings.updates.channel.showAddress']()}
+					class="min-h-[var(--touch-target-min)] min-w-[var(--touch-target-min)]"
+					onclick={() => (showChannelUrl = open && !showChannelUrl)}
+					size="icon"
+					variant="outline"
+				>
+					{#if showChannelUrl}
+						<EyeOff aria-hidden="true" />
+					{:else}
+						<Eye aria-hidden="true" />
+					{/if}
+				</Button>
+			</div>
 			{#if channelUrl !== appliedUrl}
 				<Button data-testid="update-channel-url-save" disabled={saving || !validChannelUrl} onclick={() => onSave({ channelUrl })}>
 					{m['settings.updates.channel.saveAddress']()}
