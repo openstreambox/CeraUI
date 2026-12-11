@@ -57,6 +57,12 @@
     times per outage; a skip because another modem change holds the
     interlock does neither.
 
+  The ordinary poll samples stream traffic and admissions again after the
+  owner reads. Carrying traffic seen before the reads ends the old outage
+  even if the stream has stopped by the decision. A hold restarted by a
+  new admission counts from the later sample. Unknown stream traffic vetoes
+  the poll and can restart the hold within the same cap.
+
   The interlock is held from just before the `down` until NetworkManager shows
   the device has let go of the connection, at most LINK_TEARDOWN_MAX_HOLD_MS,
   and the link is marked pending (`network/link-teardown-pending.ts`) so the
@@ -118,8 +124,16 @@
   While a stream runs a check takes no step of its own, whatever the sender
   reports about the link: an owned profile is recovered by the rules above,
   a manual profile is left alone, and the check's hold starts again when the
-  stream has ended. A step's failure count is sampled in the synchronous
-  step that sends it, and a record gone stale is no outage for a check.
+  stream has ended. Nor does a check end while a stream runs. It does not
+  pass: health takes the sender's row for its probe then, so an `up` record
+  with counted successes is no proof that a probe got through, and for up to
+  one round after the stream that record is still the one health holds. And
+  it does not run out: a stream can outlast the bound, and the modem is as
+  dead after it. Both the settle and the bound therefore count from the last
+  poll that saw a stream running or just ended (`checkAfterStreamSample`),
+  and the check goes on from the step it had reached. A step's failure count
+  is sampled in the synchronous step that sends it, and a record gone stale
+  is no outage for a check.
 
   No step is sent past the bound, also when the reads of a poll that began
   inside it ran over, and a check ends at its bound whether or not its modem
@@ -264,11 +278,55 @@ export interface DataPathCheck {
 	readonly stepFailures?: number;
 	/** The modem the check was started for, once it was seen (a keyed tag). */
 	readonly identity?: string;
+	/**
+	 * Monotonic time of the last look at which a stream ran, or had run since
+	 * the look before. The time under a stream is no part of a check: its
+	 * settle, its holds and its bound count from here.
+	 */
+	readonly streamAt?: number;
+	/** At the last look a stream ran, or one had just been admitted. */
+	readonly streamRan?: true;
+	/** Stream admissions at the last look (`streamingAdmissionCount`). */
+	readonly streamCycle?: number;
 }
 
-/** A check past its bound takes no further step. */
-function checkExpired(check: DataPathCheck, now: number): boolean {
-	return now - check.since > DATA_CHECK_BOUND_MS;
+/**
+ * Pure: the check after a look at the stream. A stream that runs, one that
+ * ran at the look before and one admitted in between (it may have come and
+ * gone) all move `streamAt` to this look. An admission is counted before its
+ * stream runs, so the look after one counts as well: that stream may start
+ * and end before anyone looks again.
+ */
+export function checkAfterStreamSample(
+	check: DataPathCheck,
+	sample: {
+		readonly now: number;
+		readonly streaming: boolean;
+		readonly streamCycle: number;
+	},
+): DataPathCheck {
+	const { streamRan: _ran, ...rest } = check;
+	const admitted =
+		check.streamCycle !== undefined && check.streamCycle !== sample.streamCycle;
+	const seen = sample.streaming || check.streamRan === true || admitted;
+	return {
+		...rest,
+		streamCycle: sample.streamCycle,
+		...(seen ? { streamAt: sample.now } : {}),
+		...(sample.streaming || admitted ? { streamRan: true as const } : {}),
+	};
+}
+
+/**
+ * Pure: a check past its bound takes no further step. The bound counts from
+ * the check's start or from the last poll that saw a stream, whichever is
+ * later, so it does not run out under a stream.
+ */
+export function checkExpired(check: DataPathCheck, now: number): boolean {
+	return (
+		now - Math.max(check.since, check.streamAt ?? check.since) >
+		DATA_CHECK_BOUND_MS
+	);
 }
 
 function lastCheckStep(check: DataPathCheck): number {
@@ -317,6 +375,8 @@ export interface DeadBearerInput {
 	 * stream data goes out on this interface (`linkCarryingState`).
 	 */
 	readonly stream: "idle" | LinkCarryingState;
+	/** The link carried traffic before the decision's fresh stream sample. */
+	readonly carriedBeforeDecision?: boolean;
 	/** NetworkManager device state code of the modem's profile. */
 	readonly nmState: string | undefined;
 	/** ModemManager `modem.generic.state`. */
@@ -325,6 +385,8 @@ export interface DeadBearerInput {
 	readonly lastDial: number | undefined;
 	/** Stream admissions so far (`streamingAdmissionCount`). */
 	readonly streamCycle: number;
+	/** Monotonic time of the stream sample when newer than the path sample. */
+	readonly streamSampleAt?: number;
 	readonly memory: DeadBearerMemory;
 	/** A data-path check after a change of ours is running. */
 	readonly check?: DataPathCheck;
@@ -427,6 +489,7 @@ export function dataPathLost(input: DeadBearerInput): boolean {
 		input.recordFresh !== false &&
 		(downOnProbes(input.record) || downWithoutAddress(input.record)) &&
 		!input.nativeAnswers &&
+		input.carriedBeforeDecision !== true &&
 		(input.stream === "idle" || input.stream === "not_carrying") &&
 		input.nmState === "100" &&
 		modemRegistered(input.mmState)
@@ -450,7 +513,12 @@ export function dataPathStillLost(
 	seenAt: number,
 ): boolean {
 	if (pathAnswers(input)) return false;
-	if (input.nativeAnswers || input.stream === "carrying") return false;
+	if (
+		input.nativeAnswers ||
+		input.stream === "carrying" ||
+		input.carriedBeforeDecision === true
+	)
+		return false;
 	if (input.check !== undefined) return true;
 	if (input.nmState === undefined || input.nmState === "100") return true;
 	return input.now - seenAt < DATA_CHECK_SETTLE_MS;
@@ -495,11 +563,16 @@ export function decideDeadBearer(input: DeadBearerInput): DeadBearerDecision {
 				: { ...memory, upSince };
 		// A record from before the change still reads `up` for a few rounds, so
 		// the check passes only once the settle has gone by, and only on a
-		// record a probe has earned.
+		// record a probe has earned. Under a stream the sender's row stands in
+		// for the probe, and the record it leaves behind lasts a round into the
+		// time after: no pass while a stream runs, and the settle starts again
+		// at the last poll that saw one.
 		const passed =
 			input.check !== undefined &&
+			input.stream === "idle" &&
 			pathAnswers(input) &&
-			now - lastCheckStep(input.check) >= DATA_CHECK_SETTLE_MS;
+			now - Math.max(lastCheckStep(input.check), input.check.streamAt ?? 0) >=
+				DATA_CHECK_SETTLE_MS;
 		return {
 			action: "none",
 			reason: "link up",
@@ -517,6 +590,11 @@ export function decideDeadBearer(input: DeadBearerInput): DeadBearerDecision {
 		const { holdRestarts: _restarts, ...rest } = without(memory, "downSince");
 		return { action: "none", reason, memory: rest };
 	};
+	if (
+		input.carriedBeforeDecision === true &&
+		(input.stream === "idle" || input.stream === "not_carrying")
+	)
+		return none("stream traffic carried before the owner reads");
 	// A change of ours is checked whoever owns the profile.
 	if (!input.owned && check === undefined) {
 		// Its check waits out the stream, and the time under it is no evidence:
@@ -561,11 +639,25 @@ export function decideDeadBearer(input: DeadBearerInput): DeadBearerDecision {
 			...none("carrying stream traffic"),
 			trafficVeto: "carrying_stream_traffic",
 		};
-	if (input.stream === "unknown")
+	if (input.stream === "unknown") {
+		const reason = "stream traffic on this link unknown";
+		const trafficVeto = "stream_traffic_unknown";
+		if (
+			input.carriedBeforeDecision === true ||
+			input.nmState !== "100" ||
+			!modemRegistered(input.mmState)
+		)
+			return { ...none(reason), trafficVeto };
+		// Unknown traffic vetoes teardown without proving the outage ended.
+		// Restart only a hold that has begun and still has restarts left.
 		return {
-			...none("stream traffic on this link unknown"),
-			trafficVeto: "stream_traffic_unknown",
+			action: "wait",
+			reason,
+			memory:
+				memory.downSince === undefined ? memory : restartOutageHold(memory),
+			trafficVeto,
 		};
+	}
 	if (!inactive && input.nmState !== "100") return none("bearer not connected");
 	if (!modemRegistered(input.mmState)) return none("modem not registered");
 	// A stream admitted since the outage began (one that came and went between
@@ -578,11 +670,17 @@ export function decideDeadBearer(input: DeadBearerInput): DeadBearerDecision {
 	// Under a check a failed-probe outage's hold counts from when health read
 	// the path down and, after a step, from that step (the failures counted
 	// since began no earlier), not from the poll that happened to see it.
-	const checkedFrom =
-		check === undefined || heldAgain || unprobed
+	const checkedFrom = heldAgain
+		? (input.streamSampleAt ?? now)
+		: check === undefined || unprobed
 			? now
 			: (lastStepOf(check) ?? now - (input.downFor ?? 0));
-	const downSince = memory.downSince ?? checkedFrom;
+	// Nor from before the last look that saw a stream: the check took no step
+	// under it, and its hold starts again once the stream is gone.
+	const downSince = Math.max(
+		memory.downSince ?? checkedFrom,
+		check?.streamAt ?? Number.NEGATIVE_INFINITY,
+	);
 	memory = { ...memory, downSince, cycle: input.streamCycle };
 	const hold =
 		check !== undefined
@@ -1038,8 +1136,26 @@ async function readInput(
 	};
 }
 
+/**
+ * The stream as it is at this moment, for a check to be told. One that is
+ * being started counts as running: the live flag comes only once the launch
+ * has settled, which with its retries can be a minute after the admission,
+ * and a check that knew only of the admission would have stopped waiting by
+ * then. So does forwarding, which sends over the same links.
+ */
+function streamSample() {
+	return {
+		now: deps.now(),
+		streaming: deps.streaming() || deps.teardownRefusal() === "stream",
+		streamCycle: deps.streamCycle(),
+	};
+}
+
 function armCheck(key: string, cause: DataPathCheckCause): void {
-	checks.set(key, { cause, since: deps.now() });
+	// A check armed under a stream knows of it from the start, also when the
+	// stream is gone by the next poll.
+	const sample = streamSample();
+	checks.set(key, checkAfterStreamSample({ cause, since: sample.now }, sample));
 	logger.info("checking the modem data path", { stableKey: key, cause });
 }
 
@@ -1272,7 +1388,7 @@ async function restartModemManagerFor(
 			links: string[];
 			failures: number;
 			begun: boolean;
-			skipped?: "expired" | "busy";
+			skipped?: "expired" | "busy" | "stream";
 		} = { hold: undefined, links: [], failures: 0, begun: false };
 		// The last look, in the synchronous step in which the reservation is
 		// granted and right before the command goes out. The reads above
@@ -1288,6 +1404,14 @@ async function restartModemManagerFor(
 			step.hold = deps.holdTeardown(LINK_TEARDOWN_MAX_HOLD_MS);
 			if (step.hold === undefined) {
 				step.skipped = "busy";
+				return false;
+			}
+			// The hold is granted, so no Start is being admitted now. One that
+			// was admitted during the reads above and is over again left no
+			// other trace than its count: the restart waits one more hold after
+			// it, as after any stream.
+			if (streamSeenBeforeStep(key)) {
+				step.skipped = "stream";
 				return false;
 			}
 			// Every modem's link goes down with ModemManager. A Start admitted
@@ -1323,6 +1447,11 @@ async function restartModemManagerFor(
 			if (step.skipped === "busy")
 				logger.info(
 					"ModemManager restart skipped this poll: the link set is busy",
+					{ id, stableKey: key },
+				);
+			else if (step.skipped === "stream")
+				logger.info(
+					"ModemManager restart skipped this poll: a stream ran meanwhile",
 					{ id, stableKey: key },
 				);
 			// The gate closed between the two reads: not a step, tried again later.
@@ -1457,6 +1586,63 @@ export async function seedPendingTeardowns(): Promise<void> {
 	await reconcilePendingTeardowns();
 }
 
+/** Give every running check this poll's look at the stream. */
+function sampleStreamForChecks(): void {
+	if (checks.size === 0) return;
+	const sample = streamSample();
+	for (const [key, check] of checks)
+		checks.set(key, checkAfterStreamSample(check, sample));
+}
+
+/**
+ * The input a decision is taken on, after the owner reads. Those awaited, for
+ * this modem and for the ones before it in the poll, and a stream admitted
+ * meanwhile is in neither the poll's look nor the sample taken before the
+ * reads. So the decision takes the stream as it is in the turn it is taken
+ * in: its traffic vetoes and its cycle can restart the hold. Traffic carried
+ * before the reads still ends the outage and clears "No data". The check
+ * gets the same look: a stream seen there moves its settle and its hold to
+ * now, and no verdict or step comes from the sample.
+ */
+function inputAtDecision(
+	key: string,
+	iface: string,
+	input: DeadBearerInput,
+): DeadBearerInput {
+	const sample = streamSample();
+	const decisionInput = {
+		...input,
+		stream: streamState(iface),
+		streamCycle: sample.streamCycle,
+		streamSampleAt: sample.now,
+		carriedBeforeDecision: input.stream === "carrying",
+	};
+	const running = checks.get(key);
+	if (input.check === undefined || running === undefined) return decisionInput;
+	const again = checkAfterStreamSample(running, sample);
+	// A second look in the same poll: what the first one left for the next
+	// poll to count stays.
+	const check =
+		running.streamRan === true ? { ...again, streamRan: true as const } : again;
+	checks.set(key, check);
+	return { ...decisionInput, check };
+}
+
+/**
+ * The look right before a step that is not sent under a stream. True when a
+ * stream runs or was admitted since the check last looked: the check is told,
+ * so its hold starts again, and the step is left for a later poll.
+ */
+function streamSeenBeforeStep(key: string): boolean {
+	const running = checks.get(key);
+	if (running === undefined) return false;
+	const sample = streamSample();
+	if (!sample.streaming && running.streamCycle === sample.streamCycle)
+		return false;
+	checks.set(key, checkAfterStreamSample(running, sample));
+	return true;
+}
+
 /**
  * End every check past its bound, whether or not its modem is listed, and
  * forget the "No data" memory of modems that have been gone that long.
@@ -1526,6 +1712,7 @@ export async function runDeadBearerRecovery(
 		});
 	}
 	for (const [key, cause] of deps.takeCheckRequests()) armCheck(key, cause);
+	sampleStreamForChecks();
 	expireChecks();
 	const lostChanged: ModemId[] = [];
 	for (const id of deps.ids()) {
@@ -1562,16 +1749,16 @@ export async function runDeadBearerRecovery(
 					row.ifname === first.iface
 				);
 			};
-			if (noteDataPathLost(id, key, first.input)) lostChanged.push(id);
-			const decision = decideDeadBearer(first.input);
+			if (!currentSample()) continue;
+			const input = inputAtDecision(key, first.iface, first.input);
+			if (noteDataPathLost(id, key, input)) lostChanged.push(id);
+			const decision = decideDeadBearer(input);
 			if (check !== undefined && decision.verdict !== undefined)
 				endCheck(id, key, check, decision.verdict, decision.reason);
-			if (currentSample()) {
-				if (decision.trafficVeto !== undefined)
-					noteRecoveryTrafficVeto(id, decision.trafficVeto);
-				else if (decision.action !== "reconnect")
-					clearRecoveryLog("data_session_reconnect", id);
-			}
+			if (decision.trafficVeto !== undefined)
+				noteRecoveryTrafficVeto(id, decision.trafficVeto);
+			else if (decision.action !== "reconnect")
+				clearRecoveryLog("data_session_reconnect", id);
 			if (decision.action === "restart_modem_manager") {
 				await restartModemManagerFor(id, key, first);
 				continue;

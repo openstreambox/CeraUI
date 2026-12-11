@@ -277,6 +277,7 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	["ModemManager restart failed"],
 	["ModemManager restart finished"],
 	["ModemManager restart for a modem without data waits"],
+	["ModemManager restart skipped this poll: a stream ran meanwhile"],
 	["ModemManager restart skipped this poll: the link set is busy"],
 	["NM keyfile restoration failed"],
 	["NM profile rollback could not be verified"],
