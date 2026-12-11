@@ -28,6 +28,7 @@ import { getConfig, saveConfig } from "../../config.ts";
 import { emitEvent } from "../../events/emit.ts";
 import { isUpdating } from "../../system/software-updates.ts";
 import { notificationBroadcast } from "../../ui/notifications.ts";
+import { closeAdapterLeases } from "../adapter-leases.ts";
 import { RESTORATION_BOUND_MS } from "../armed-stream-marker.ts";
 import { captureOperatorStopIntent } from "../operator-stop-intent.ts";
 import { awaitRecoveryBarrier } from "../recovery-barrier.ts";
@@ -42,10 +43,17 @@ import {
 	type EndedStart,
 	startWaitsForNetworkInput,
 } from "../start-without-input.ts";
+import { assertStreamLaunchOwnership } from "../stream-launch-ownership.ts";
 import { streamRestorationInFlight } from "../stream-restoration-flight.ts";
 import { startStreamSession } from "../stream-session-orchestrator.ts";
 import { getIsStreaming, validateConfig } from "../streaming.ts";
-import { startStream } from "./start-stream.ts";
+import {
+	currentSessionGeneration,
+	followNetworkChanges,
+	prepareSrtlaIpAddresses,
+	stopFollowingNetworkChanges,
+} from "./session.ts";
+import { type StartStreamResult, startStream } from "./start-stream.ts";
 
 export const AUTOSTART_CHECK_FILE = "/tmp/ceralive_restarted";
 export const AUTOSTART_MAX_LINK_ATTEMPTS = 5;
@@ -135,8 +143,8 @@ export async function autoStartStream(
 		return;
 	}
 
-	/* Populate the connections list file for srtla_send
-       If no interfaces are available, retry later as we won't be able to stream yet */
+	/* If no interfaces are available, retry later as we won't be able to stream yet.
+       The launch below writes the list of them for srtla_send. */
 	if (genSrtlaIpList().length < 1) {
 		if (linkAttempt < AUTOSTART_MAX_LINK_ATTEMPTS) {
 			setTimeout(
@@ -212,20 +220,54 @@ export async function autoStartStream(
 	const starting = startStreamSession({
 		origin: "autostart",
 		admissionCurrent: current,
-		launch: async ({ attemptId }) => {
+		launch: async ({ attemptId, generation }) => {
 			const srtlaAddr: string = await resolveSrtla(c.srtlaAddr);
-			const launched = await startStream(
-				c.pipeline,
-				srtlaAddr,
-				c.srtlaPort,
-				c.streamid,
-				{},
-				attemptId,
-				undefined,
-				startAudio,
-				c.receiver,
-			);
+			// An operator Stop while the receiver was looked up: nothing is
+			// written and nothing follows the networks for a launch that is over.
+			assertStreamLaunchOwnership();
+			// The sender reads the list of links from a file, and after a boot
+			// nothing has written it yet. As the Start button does: write it for
+			// this receiver, then keep it current while the stream runs.
+			try {
+				await prepareSrtlaIpAddresses(srtlaAddr);
+				assertStreamLaunchOwnership();
+			} catch (error) {
+				// Publication opened adapter holders that no sender will ever use.
+				await closeAdapterLeases();
+				throw new StreamStartFailure(
+					classifyStartFailure("params", error, attemptId, {
+						warn: (message, meta) => logger.warn(message, meta),
+					}),
+				);
+			}
+			followNetworkChanges(srtlaAddr, generation, { checkAdoption: true });
+			// A launch that ends without a stream gives back what it took, while
+			// it is still this launch's: a Stop that retired the session already
+			// did, and the holders open by then belong to whatever came next.
+			const giveBackLinks = async () => {
+				if (currentSessionGeneration() !== generation) return;
+				stopFollowingNetworkChanges(generation);
+				await closeAdapterLeases();
+			};
+			let launched: StartStreamResult;
+			try {
+				launched = await startStream(
+					c.pipeline,
+					srtlaAddr,
+					c.srtlaPort,
+					c.streamid,
+					{},
+					attemptId,
+					undefined,
+					startAudio,
+					c.receiver,
+				);
+			} catch (error) {
+				await giveBackLinks();
+				throw error;
+			}
 			if (!launched.success) {
+				await giveBackLinks();
 				throw new StreamStartFailure(
 					launched.failureClass !== undefined
 						? typedStartFailure(
