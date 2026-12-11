@@ -49,8 +49,16 @@ async function fixture() {
 		bootId: FALLBACK_BOOT,
 		healthy: healthyFor(FALLBACK_BOOT),
 	});
+	let packageChecks = 0;
 	const deps = fakeDeps({
-		...b.deps,
+		// Only what the board sets itself: `b.deps` also carries the production
+		// defaults, which would replace fakeDeps' stand-ins, and Check would
+		// run the host's own `apt-get update` behind its mirror probes.
+		...b.overrides,
+		runPackageCheck: async () => {
+			packageChecks++;
+			return null;
+		},
 		persist: saveOrchestratorState,
 		readPersistedState: loadOrchestratorState,
 		quarantine,
@@ -64,7 +72,7 @@ async function fixture() {
 		}),
 		isUpdateAdmissionReady: async () => true,
 	});
-	return { path, quarantine, deps };
+	return { path, quarantine, deps, packageChecks: () => packageChecks };
 }
 
 test("rollback returns idle after recording protection and notification, so Check works", async () => {
@@ -85,6 +93,7 @@ test("rollback returns idle after recording protection and notification, so Chec
 	expect(await f.quarantine.isOsVersionQuarantined("2026.10.76")).toBe(true);
 	expect(notices("os-rollback", "2026.10.76")).toBe(1);
 	expect(await checkUpdatesNow()).toEqual({ started: true });
+	expect(f.packageChecks()).toBe(1);
 });
 
 test.each(["startup", "tick"] as const)(
