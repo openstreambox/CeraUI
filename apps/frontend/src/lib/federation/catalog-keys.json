@@ -104,6 +104,7 @@
 		"live.inputPicker.groups.uvc_dual",
 		"live.inputPicker.groups.uvc_h264",
 		"live.inputPicker.groups.uvc_h265",
+		"live.preview.audioChecking",
 		"live.preview.audioLabel",
 		"live.preview.audioSilent",
 		"live.preview.audioUnavailable",
