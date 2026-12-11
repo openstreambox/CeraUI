@@ -224,6 +224,7 @@ import {
 	ENGINE_STOP_REQUEST_DEADLINE_MS,
 	START_CAPABILITY_PREFLIGHT_DEADLINE_MS,
 } from "./start-lifecycle-timing.ts";
+import { currentStopRequestDeadline } from "./stop-request-deadline.ts";
 import {
 	assertStreamLaunchOwnership,
 	currentStreamLaunchOwner,
@@ -886,6 +887,12 @@ export class CerastreamBackend implements StreamingBackend {
 	private subscription: Subscription | undefined;
 	private active = false;
 	private launchedSessionCurrent: (() => boolean) | undefined;
+	/**
+	 * Set while the launch deadline's Stop for a dispatched legacy Start is in
+	 * flight: true once the engine has cancelled that Start, which then owns no
+	 * stream. Asked right before the Stop goes on the wire.
+	 */
+	private deadlineStopWithheld: (() => boolean) | undefined;
 
 	/** Only the unchanged client that acknowledged our Start is session proof. */
 	ownsLaunchedSession(): boolean {
@@ -1259,8 +1266,18 @@ export class CerastreamBackend implements StreamingBackend {
 						dispatched = true;
 						registerLaunchRollback({
 							kind: "legacy-dispatched",
-							timeoutStop: (stop) => {
+							timeoutStop: (stop, own) => {
 								timeoutStop = stop;
+								if (!own) return;
+								// The engine's cancellation may still arrive before this Stop
+								// is sent; a device-wide Stop then could only end a successor.
+								const withheld = () => engineCancelled;
+								this.deadlineStopWithheld = withheld;
+								const release = () => {
+									if (this.deadlineStopWithheld === withheld)
+										this.deadlineStopWithheld = undefined;
+								};
+								void stop.then(release, release);
 							},
 						});
 						return this.dispatchStart(client, startParams);
@@ -1268,6 +1285,14 @@ export class CerastreamBackend implements StreamingBackend {
 					(error) => {
 						// runPhase only classifies the error that wins the phase deadline.
 						engineCancelled = startCancelledByEngine(error);
+						// The launch deadline would Stop a dispatched legacy Start while the
+						// local rollback drains. After the engine's cancellation it owns no
+						// stream, so the deadline waits for that rollback instead.
+						if (engineCancelled && !scoped)
+							registerLaunchRollback({
+								kind: "transaction",
+								run: launchTransaction.rollback,
+							});
 						refusedBeforeAdmission =
 							startRefusedBeforeAdmission(
 								error,
@@ -1424,20 +1449,40 @@ export class CerastreamBackend implements StreamingBackend {
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		let stopClient: CerastreamClient | undefined;
 		let sessionClose: Promise<void> | undefined;
+		// A Stop that waited for other cleanup gets what is left of its caller's
+		// deadline, not a fresh request budget.
+		const caller = currentStopRequestDeadline();
+		const requestDeadlineMs = Math.min(
+			ENGINE_STOP_REQUEST_DEADLINE_MS,
+			caller?.remainingMs() ?? ENGINE_STOP_REQUEST_DEADLINE_MS,
+		);
 		const request = (async () => {
 			const candidate = await this.deps.connect(this.deps.connectOptions);
+			const expired = () => deadlineExpired || caller?.expired() === true;
 			// This socket decides, never a cached decision: an engine that settles its
 			// own Stop gets no device-wide one. An old engine's hello settles it locally.
-			const authority = deadlineExpired
+			const authority = expired()
 				? undefined
 				: await speaksAuthority(candidate).catch(() => undefined);
-			if (deadlineExpired) {
+			if (expired()) {
 				await this.closeWithinDeadline(candidate);
 				throw new Error("stop_timeout");
 			}
 			stopClient = candidate;
+			if (authority === true) this.peerAuthority = true;
+			// Asked once, by the deadline's own Stop: an explicit Stop never waits
+			// on that flight, so it never reaches this with the question pending.
+			const withheld = this.deadlineStopWithheld;
+			this.deadlineStopWithheld = undefined;
+			if (withheld?.() === true) {
+				// Only the local cleanup remains: the engine already ended the Start.
+				this.deps.logger.info(
+					"cerastream: no deadline stop after the engine cancelled the start",
+					{ module: "streaming" },
+				);
+				return;
+			}
 			if (authority !== false) {
-				if (authority === true) this.peerAuthority = true;
 				throw new StreamStopUnconfirmed(
 					authority === true ? "authority_negotiated" : "authority_unreadable",
 				);
@@ -1451,7 +1496,7 @@ export class CerastreamBackend implements StreamingBackend {
 			timer = this.deps.scheduleTimeout(() => {
 				deadlineExpired = true;
 				reject(new Error("stop_timeout"));
-			}, ENGINE_STOP_REQUEST_DEADLINE_MS);
+			}, requestDeadlineMs);
 		});
 
 		try {

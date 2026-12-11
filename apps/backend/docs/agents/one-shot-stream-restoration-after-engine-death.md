@@ -159,9 +159,9 @@ adopts, and expiry writes a terminal `stream_recovery_failed{runtime_state_unkno
 that does NOT re-arm on a later restart. A busy LIFECYCLE (a config-change
 transaction settling, a stop finishing) waits the same way rather than racing it.
 
-**ONE-SHOT IS THE FEATURE.** Both outcomes write a terminal attempted-state onto
-the marker, so the answer to "what happens on the next backend restart" is always
-"nothing". The run itself never retries.
+**ONE-SHOT IS THE FEATURE.** Every outcome (recovered, failed, cancelled) writes
+a terminal attempted-state onto the marker, so the answer to "what happens on the
+next backend restart" is always "nothing". The run itself never retries.
 
 **A FAILED ATTEMPT GOES ON IN THE RECONNECT WINDOW [EXISTS].** When the launch
 did not start the stream and no operator Stop came in between, the run hands it to
@@ -174,7 +174,13 @@ rearms the marker with that same snapshot. The cause decides whether it opens:
 `no_link` (the link preparation found none) open it; a cause on the box (`local`:
 a capture or audio input gone, an unusable config, a refused preview mode, a modem
 switching mode or still replaying its recovery) keeps the one-shot failure notice,
-as does a launch refused as busy or cancelled. A later attempt failing for a local
+as does a launch refused as busy. A cancelled launch (a Stop, another Start, or the
+streaming engine's own `start_cancelled`, also when the launch deadline ran out
+first) is no failure: the run spends the attempt as `cancelled`, publishes nothing,
+opens no window and returns `blocked` (`start_cancelled`). A window attempt that is
+cancelled ends the window quietly, without the end state, and spends the marker the
+window would restore (the one it opened with, or the one Keep trying rearmed); a
+newer session's marker stays. A later attempt failing for a local
 cause ends an automatic window. The run's own attempt reports its failure as
 before; the window's attempts are quiet (no start-failure or retry notice). While
 any window is open, a run started by a heal or an engine loss stands down

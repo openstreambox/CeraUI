@@ -37,6 +37,7 @@ import {
 	notificationBroadcast,
 	notificationRemove,
 } from "../ui/notifications.ts";
+import { holdArmedStreamMarker } from "./armed-stream-marker.ts";
 import { beginConnectionRestart } from "./connection-restarting.ts";
 import type { StaleLinkOffer } from "./stale-link-notice.ts";
 import type { StreamLaunchOrigin } from "./stream-session-contract.ts";
@@ -75,6 +76,11 @@ export type ConnectionRestartDeps = {
 	) => void | Promise<void>;
 	/** The old session did not stop. Never for an operator Stop. */
 	readonly announceFailure: (failed: RestartFailure) => void;
+	/**
+	 * Names restoration's marker armed now; the returned function spends that
+	 * marker, and keeps a newer one (holdArmedStreamMarker).
+	 */
+	readonly holdRestoration: () => () => void;
 	readonly log: (message: string, meta: Record<string, unknown>) => void;
 };
 
@@ -104,6 +110,8 @@ function runRestart(
 	// `reconfigure`, not `operator`: this Stop is the first half of a restart,
 	// so restoration stays armed. An operator Stop during it still wins.
 	const intent = deps.captureStopIntent();
+	// The marker of the session this restart stops: a cancelled Start spends it.
+	const spendRestoration = deps.holdRestoration();
 	return (async () => {
 		const stopped = await deps.stop();
 		if (stopped.result !== "stopped") {
@@ -117,6 +125,9 @@ function runRestart(
 		}
 		const started = await deps.start(intent);
 		deps.log("finished", { origin, generation, started: started.result });
+		// A Stop, another Start or the engine ended the new Start: nothing may
+		// bring back the stream this restart stopped, a later heal included.
+		if (started.result === "cancelled") spendRestoration();
 		return started.result;
 	})()
 		.catch((error: unknown) => {
@@ -282,6 +293,7 @@ export async function connectionRestartDeps(
 				await reconnectAfterRestartFailure(failure, stillWanted);
 		},
 		announceFailure: announceRestartFailure,
+		holdRestoration: () => holdArmedStreamMarker(),
 		log: (event, meta) => logger.info("connection restart", { event, ...meta }),
 	};
 }
@@ -320,12 +332,19 @@ export async function restartStart(
 		import("./start-failure-taxonomy.ts"),
 	]);
 	if (!stillWanted()) return { result: "cancelled" };
+	// The engine ended this Start after the launch deadline: the session keeps
+	// the deadline's failure, but for the restart and the window it is a
+	// cancellation, which nothing retries.
+	let engineCancelled = false;
 	try {
-		return await startStreamSession({
+		const started = await startStreamSession({
 			origin,
 			quietTerminalFailure: true,
 			// Asked again at admission, after any wait for a link teardown.
 			stillWanted,
+			onEngineCancelled: () => {
+				engineCancelled = true;
+			},
 			launch: async ({ attemptId, generation }) => {
 				// Empty params: the start reads the persisted config of the session
 				// that just stopped.
@@ -349,6 +368,7 @@ export async function restartStart(
 				}
 			},
 		});
+		return engineCancelled ? { result: "cancelled" } : started;
 	} catch (error) {
 		logger.warn("connection restart start threw", { error });
 		return { result: "failed" };

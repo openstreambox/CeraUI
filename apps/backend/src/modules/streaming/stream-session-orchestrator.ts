@@ -58,7 +58,10 @@ import {
 	withStreamLaunchOwnership,
 } from "./stream-launch-ownership.ts";
 import { bindStreamLiveness } from "./stream-liveness.ts";
-import { createSessionCleanup } from "./stream-session-cleanup.ts";
+import {
+	createSessionCleanup,
+	type SessionCleanupOptions,
+} from "./stream-session-cleanup.ts";
 import {
 	createSessionOwnership,
 	type SessionOwner,
@@ -108,6 +111,13 @@ export type StreamStartRequest = {
 	 * window took over meanwhile).
 	 */
 	readonly stillWanted?: () => boolean;
+	/**
+	 * The launch deadline ended this Start, and the engine had cancelled it by
+	 * the time the launch settled. The result stays the deadline's failure;
+	 * this tells an automatic caller (a restart, the reconnect window,
+	 * restoration) that someone else ended the Start, so it does not retry.
+	 */
+	readonly onEngineCancelled?: () => void;
 };
 
 export type StreamSessionSnapshot = {
@@ -496,21 +506,19 @@ export function createStreamSessionOrchestrator(
 		cancel: cancelTimeout,
 		deadlineMs: stopDeadlineMs,
 		onRetired: () => reconcileAfterStop(),
+		now,
 	});
 	const stopWithinDeadline = (
 		generation: number,
-		confirmUnknown = false,
-		request: StopRequest = {},
+		options: SessionCleanupOptions = {},
 	) =>
-		cleanup.run(
-			generation,
-			confirmUnknown,
-			request,
+		cleanup.run(generation, {
+			...options,
 			// Authority settlement bounds itself; this is only its backstop.
-			request.facts?.authority === true
-				? AUTHORITY_STOP_BACKSTOP_MS
-				: undefined,
-		);
+			...(options.request?.facts?.authority === true
+				? { deadlineMs: AUTHORITY_STOP_BACKSTOP_MS }
+				: {}),
+		});
 	const transition = ownership.transition;
 
 	/** A Stop's facts, fixed at admission: everything later reads these, never the latest. */
@@ -567,11 +575,10 @@ export function createStreamSessionOrchestrator(
 				parkedResult?.result !== "stopped" &&
 				(liveness !== "idle" || (await attempt.cancelStop) !== true)
 			)
-				await stopWithinDeadline(
-					attempt.generation,
-					cancelFacts?.cause === "operator",
-					{ facts: cancelFacts ?? admitStop(undefined) },
-				);
+				await stopWithinDeadline(attempt.generation, {
+					confirmUnknown: cancelFacts?.cause === "operator",
+					request: { facts: cancelFacts ?? admitStop(undefined) },
+				});
 			if (active === attempt && ownership.commit(owner, "idle", "idle"))
 				active = undefined;
 		} catch (error) {
@@ -843,8 +850,13 @@ export function createStreamSessionOrchestrator(
 				try {
 					switch (rollback?.kind) {
 						case "legacy-dispatched": {
-							const stopping = stopWithinDeadline(attempt.generation);
-							rollback.timeoutStop?.(stopping);
+							// Only a flight of its own may leave the device alone: one it
+							// joined is someone else's Stop.
+							const own = !cleanup.pending;
+							const stopping = stopWithinDeadline(attempt.generation, {
+								mayWithhold: true,
+							});
+							rollback.timeoutStop?.(stopping, own);
 							await stopping;
 							break;
 						}
@@ -894,11 +906,16 @@ export function createStreamSessionOrchestrator(
 				: {}),
 			...(deps.reportTerminalFailure !== undefined
 				? {
-						reportTerminalFailure:
-							request.quietTerminalFailure === true
-								? (diagnostic: StartRetryDiagnostic) =>
-										deps.reportTerminalFailure?.(diagnostic, { notify: false })
-								: deps.reportTerminalFailure,
+						reportTerminalFailure: (
+							diagnostic: StartRetryDiagnostic,
+							outcome?: { readonly engineCancelled?: true },
+						) =>
+							// A Start the engine cancelled is no failure to announce, even
+							// when the launch deadline ran out first.
+							request.quietTerminalFailure === true ||
+							outcome?.engineCancelled === true
+								? deps.reportTerminalFailure?.(diagnostic, { notify: false })
+								: deps.reportTerminalFailure?.(diagnostic),
 					}
 				: {}),
 			...(deps.onEngineUnavailable !== undefined
@@ -922,6 +939,16 @@ export function createStreamSessionOrchestrator(
 				)
 					void reconcile(currentIntent);
 			} else if (ownership.commit(owner, "idle", "idle")) active = undefined;
+			if (launchResult.engineCancelled === true) {
+				try {
+					request.onEngineCancelled?.();
+				} catch (error) {
+					logger.warn("engine cancellation bookkeeping failed", {
+						attemptId,
+						error,
+					});
+				}
+			}
 			return {
 				result: "failed",
 				attemptId,
@@ -1317,11 +1344,11 @@ export function createStreamSessionOrchestrator(
 			reconciliationEpoch += 1;
 			const owner = ownership.invalidate();
 			try {
-				await stopWithinDeadline(
-					active?.generation ?? ownership.generation,
-					facts.cause === "operator",
-					{ facts },
-				);
+				await stopWithinDeadline(active?.generation ?? ownership.generation, {
+					confirmUnknown: facts.cause === "operator",
+					explicit: true,
+					request: { facts },
+				});
 			} catch (error) {
 				if (error instanceof StreamReplacedDuringStop || peerChanged(error))
 					reconcileAfterFlight = true;
@@ -1356,11 +1383,13 @@ export function createStreamSessionOrchestrator(
 		const owner = ownership.invalidate();
 
 		try {
-			const stopping = stopWithinDeadline(
-				stoppedGeneration,
-				facts.cause === "operator",
-				{ facts },
-			);
+			// An explicit Stop reaches the engine: it never settles on the
+			// deadline's Stop, which the engine's cancellation may have withheld.
+			const stopping = stopWithinDeadline(stoppedGeneration, {
+				confirmUnknown: facts.cause === "operator",
+				explicit: true,
+				request: { facts },
+			});
 			if (cancellingStart && active !== undefined)
 				active.cancelStop = stopping.then(
 					() => true,
@@ -1568,7 +1597,9 @@ export function createStreamSessionOrchestrator(
 		const facts = admitStop(undefined);
 		stopFlight = reserved.promise;
 		stopFacts = facts;
-		void stopWithinDeadline(generation, false, { facts, observeOnly: true })
+		void stopWithinDeadline(generation, {
+			request: { facts, observeOnly: true },
+		})
 			.then(
 				(): StopResult => {
 					if (ownership.commit(owner, "idle", "idle")) active = undefined;
