@@ -6218,6 +6218,26 @@
 					"decision": "not needed remotely: withhold local network identity, account or management detail"
 				},
 				{
+					"path": "modems.*.restart_confirmation",
+					"types": ["undefined", "null"],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "modems.*.restart_confirmation.token",
+					"types": ["string"],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "modems.*.restart_confirmation.name",
+					"types": ["string"],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "modems.*.stable_key",
+					"types": ["undefined", "string"],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
 					"path": "modems.*.status.connection",
 					"types": ["string"],
 					"decision": "needed: typed modem diagnostic"
@@ -6374,6 +6394,28 @@
 				{
 					"path": "modems.*.network_scan.failure",
 					"types": ["\"failed\"", "\"timed_out\""],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				}
+			]
+		},
+		{
+			"source": "apps/backend/src/modules/modems/modem-status.ts",
+			"call": "broadcastMsg",
+			"message": "\"status\"",
+			"fields": [
+				{
+					"path": "modems.*.restart_confirmation",
+					"types": ["undefined", "null"],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "modems.*.restart_confirmation.token",
+					"types": ["string"],
+					"decision": "not needed remotely: withhold local network identity, account or management detail"
+				},
+				{
+					"path": "modems.*.restart_confirmation.name",
+					"types": ["string"],
 					"decision": "not needed remotely: withhold local network identity, account or management detail"
 				}
 			]
@@ -20388,8 +20430,8 @@
 		"apps/backend/src/modules/devices/usb-devices-wire.ts": "8354c4d4308f75262ad94be0876248c7d951ef8bde1fa5d3cc77d68404f8b8f7",
 		"apps/backend/src/modules/devices/usb-events.ts": "3eed84dd1003d7fe60a9aa9742dd74b75118a6daaaf1197546d25ed7bdd94995",
 		"apps/backend/src/modules/modems/modem-network-scan.ts": "b66e5ea40679d5fae6cf922d803f42f306e08bb53bc95ac6ead6d1f5229c00f7",
-		"apps/backend/src/modules/modems/modem-status.ts": "264bb68dfcab9e426f12c1de373e88f94dc43524ebf4c9ab7979c8de5405b14d",
-		"apps/backend/src/modules/modems/modems-state.ts": "3e0c98c0d6ef610aebbd94179f5a888053292f81beccd06df266ea014dad2bff",
+		"apps/backend/src/modules/modems/modem-status.ts": "4fc11d5bece5ab0ab54fe44a587a7bd75f8598c89f7cf5ca5633d398fd6fe19e",
+		"apps/backend/src/modules/modems/modems-state.ts": "40d8a99ca7e6f24c34ecd82ddad1b3ea40e5917974a08faeeb393b5c02b1062e",
 		"apps/backend/src/modules/network/ethernet-role-outcome.ts": "e6f3bcb3746f67c700a5618c9ee5a07cbeadce140f83bafd85f1c9429e440a70",
 		"apps/backend/src/modules/network/link-discovery.ts": "9c376579be9d555fb63c7c2724ffcfdc22f618e6f8e43c05f6eb85f847f87070",
 		"apps/backend/src/modules/network/network-ingest.ts": "17351904bfccff43d6667cf220979afd7e0f8597c60ee4ed851fbd005f25a423",
@@ -20461,6 +20503,7 @@
 		"packages/rpc/src/schemas/fan.schema.ts": "8f4ab6b8b302d408994350eb66089f8d0fb195e0bccfc498e2d1b333a3fde841",
 		"packages/rpc/src/schemas/logs.schema.ts": "d56584362e084a92eeb4c5d91d753a317b9f29140b4909ebc3f714e05a723038",
 		"packages/rpc/src/schemas/media-load.schema.ts": "4720073507e38b00c908a915f17560b7920e448c58dc6f6cce5a255499cdc434",
+		"packages/rpc/src/schemas/modems.schema.ts": "25ff25026f9c904394f0e1cdff0679b987471f803a9fffbe2c4456bfd11009cf",
 		"packages/rpc/src/schemas/network.schema.ts": "fd3ccb0b89bd33488e52125e541f4a68ad9a6d9eaa2119769972d58bf961220e",
 		"packages/rpc/src/schemas/notifications.schema.ts": "8a44473481e1a0b9112c575b1474f1e955e5d26b3d698ea987ddab15070cced4",
 		"packages/rpc/src/schemas/radio-health.schema.ts": "6c3d104d9f42caa7bb0af332471bab940a2935e9ab297508e0474c8b5a399580",
