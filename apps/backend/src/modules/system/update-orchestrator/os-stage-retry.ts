@@ -177,6 +177,7 @@ export function osStageFailureSettledSafely(
  */
 export type OsStageUnsafeBlocker =
 	| "install-live"
+	| "stream-startup-hold"
 	| "staged-receipt"
 	| "activation-armed"
 	| "boot-unproven"
