@@ -119,6 +119,7 @@ import {
 } from "./lock.ts";
 import {
 	clearOsStageNotices,
+	clearUpdateNotice,
 	hydrateOsRollbackNotices,
 	notifyUpdate,
 } from "./notifications.ts";
@@ -127,11 +128,13 @@ import {
 	armOsActivation,
 	checkOsChannel,
 	inspectOsOperation,
+	type JudgedOsReceipt,
 	OsAgentError,
 	type OsStageBundleControl,
 	type OsStageReceipt,
 	QuarantinedOsReplayError,
 	readBootId,
+	readManifestSerial,
 	readStagedReceipt,
 	readStagedReceiptEvidence,
 	rebindStagedReceipt,
@@ -227,6 +230,18 @@ import {
 	retireConsumedStagedReceipt,
 	retireStagedReceipt,
 } from "./os-staged-receipt-retirement.ts";
+import {
+	clearOsTakeBack,
+	disarmOsActivation,
+	OS_STAGED_WAIT_MS,
+	type OsTakeBackOrigin,
+	type OsTakeBackRecord,
+	readOsTakeBack,
+	recordOsTakeBack,
+	rewindManifestSerial,
+	takeBackMatchesReceipt,
+	takenBackCandidate,
+} from "./os-take-back.ts";
 import { settleOsUnlaunchedWitness } from "./os-unlaunched-adapter.ts";
 import {
 	retireFulfilledPackageNotices,
@@ -418,6 +433,14 @@ export interface OrchestratorRuntimeDeps {
 	readonly readOsStageJob?: typeof readOsStageJob;
 	readonly osStageStartupDeps?: Partial<OsStartupDeps>;
 	readonly armOs: (now: boolean, control: OsStageControlLease) => Promise<void>;
+	readonly disarmOs?: (control: OsStageControlLease) => Promise<void>;
+	readonly readOsTakeBack?: () => Promise<OsTakeBackRecord | undefined>;
+	readonly recordOsTakeBack?: (record: OsTakeBackRecord) => void;
+	readonly clearOsTakeBack?: () => void;
+	readonly readOsSerial?: (
+		channel: OsTakeBackRecord["channel"],
+	) => Promise<number>;
+	readonly rewindOsSerial?: (record: OsTakeBackRecord) => Promise<void>;
 	readonly readOsReceipt: typeof readStagedReceipt;
 	readonly readOsReceiptEvidence?: typeof readStagedReceiptEvidence;
 	readonly readOsReceiptIdentity?: () => ReceiptFileIdentity | null;
@@ -671,7 +694,9 @@ let launchRefusalSettling: Promise<boolean> | null = null;
 let refusedPlanStale = false;
 let packageHoldAttempt: DownloadInterruption | undefined;
 let updateAdmissionProbe: Promise<boolean> | undefined;
-let osForceActivated = false;
+// The staged install whose timed take-back found the activation already
+// selected; it applies at the next restart and is not judged again.
+let osTimedTakeBackSettled: string | null = null;
 let osActivationInFlight = false;
 let slotSyncUndecidedReason: string | null = null;
 let slotIdentityUnknownWarned = false;
@@ -850,7 +875,7 @@ export function resetOrchestratorRuntimeForTest(): void {
 	raucStreamAbortInProcess = false;
 	packageInstallStarting = false;
 	updateAdmissionProbe = undefined;
-	osForceActivated = false;
+	osTimedTakeBackSettled = null;
 	osActivationInFlight = false;
 	slotSyncUndecidedReason = null;
 	slotIdentityUnknownWarned = false;
@@ -2386,8 +2411,6 @@ async function pollSlotSync(): Promise<void> {
 	}
 }
 
-const OS_FORCE_ACTIVATION_MS = 7 * 24 * 60 * 60_000;
-
 // os-available is entered before a stream abort finishes restarting RAUC and
 // before the aborted stage settles; a new stage in that window would race
 // both, and the old stage's catch would fail the new one.
@@ -2415,6 +2438,10 @@ async function maybeStartOsStage(
 	}
 	const candidate = osCandidate;
 	const candidateKey = osStageCandidateKey(candidate);
+	// Only the owner's Install stages again an image they took back, or one
+	// that waited too long for its restart.
+	if (!bypassIdle && takenBackCandidate(await readTakeBackRecord(), candidate))
+		return;
 	const recovery = state.osStageRecovery;
 	const permission = osStagePermission(
 		recovery,
@@ -2788,19 +2815,52 @@ async function reconcileOsActivation(): Promise<void> {
 		state.osStageRecovery?.activeAttemptId
 	)
 		return;
+	const takeBack = await readTakeBackRecord();
+	if (
+		takeBack &&
+		takeBackMatchesReceipt(takeBack, await deps.readOsReceipt())
+	) {
+		// An interrupted take-back finishes before anything is armed again.
+		// A stale one (the image was selected meanwhile) is dropped and the
+		// normal path below verifies the reboot.
+		const outcome = await takeBackWaitingOs(control, takeBack.origin);
+		if (outcome.takenBack || outcome.reason !== "activation_selected") return;
+	}
 	if (state.phase === "os-staged") {
-		try {
-			osActivationInFlight = true;
-			try {
-				await deps.armOs(false, control);
-			} finally {
-				osActivationInFlight = false;
-			}
+		const staged = await deps.readOsReceipt();
+		const stagedBoot = await deps.readBootId();
+		if (
+			staged &&
+			staged.bootId !== stagedBoot &&
+			(await stagedImageSelected(staged))
+		) {
+			// RAUC already selected the image and the board restarted: the
+			// helper would refuse to arm it again, so the reboot is verified
+			// below instead.
 			if (!control.held()) return;
 			dispatch({ type: "OS_ACTIVATION_ARMED", now: deps.now() });
-		} catch (error) {
-			logger.warn("update-orchestrator: activation arming deferred", { error });
-		}
+		} else if (
+			// The bound holds even when arming keeps failing.
+			staged &&
+			staged.bootId === stagedBoot &&
+			(await timedTakeBackDue(control, staged))
+		)
+			return;
+		else
+			try {
+				osActivationInFlight = true;
+				try {
+					await deps.armOs(false, control);
+				} finally {
+					osActivationInFlight = false;
+				}
+				if (!control.held()) return;
+				dispatch({ type: "OS_ACTIVATION_ARMED", now: deps.now() });
+			} catch (error) {
+				logger.warn("update-orchestrator: activation arming deferred", {
+					error,
+				});
+			}
 	}
 	if (state.phase !== "os-activation-armed") return;
 	const receipt = await deps.readOsReceipt();
@@ -2812,48 +2872,233 @@ async function reconcileOsActivation(): Promise<void> {
 		await verifyOsBoot();
 		return;
 	}
+	// A staged image waits at most OS_STAGED_WAIT_MS for the owner's restart.
+	// After that it is taken back rather than forced: the running slot stays,
+	// nothing reserves the next power action, and Start keeps working.
+	await timedTakeBackDue(control, receipt);
+}
+
+/**
+ * Takes back an image that has waited OS_STAGED_WAIT_MS. True when the bound
+ * has passed and the image was not selected meanwhile: the caller must not
+ * arm it then, whether or not this pass managed the take-back.
+ */
+async function timedTakeBackDue(
+	control: OsStageControlLease,
+	receipt: OsStageReceipt,
+): Promise<boolean> {
 	if (
-		!osForceActivated &&
-		deps.now() - receipt.stagedAt >= OS_FORCE_ACTIVATION_MS &&
-		!deps.isStreamLive()
-	) {
-		if (!control.held()) return;
-		const { getDisruptiveActionDecision } = await import(
-			"../disruptive-action-runtime.ts"
-		);
-		if (
-			!control.held() ||
-			deps.isStreamLive() ||
-			osForceActivated ||
-			state.phase !== "os-activation-armed" ||
-			!(deps.now() - receipt.stagedAt >= OS_FORCE_ACTIVATION_MS)
-		)
-			return;
-		if (!getDisruptiveActionDecision().allowed) return;
-		try {
-			await withServiceReservation(
-				() => {
-					osActivationInFlight = true;
-					return deps.armOs(true, control);
-				},
-				{
-					unit: "ceralive-rauc-arm@now.service",
-					decision: () =>
-						getDisruptiveActionDecision({ powerAction: "reboot" }),
-					shutdownAction: "reboot",
-				},
-			);
-		} finally {
-			osActivationInFlight = false;
-		}
-		if (!control.held()) return;
-		osForceActivated = true;
-		notifyUpdate({
-			kind: "os-activation-requested",
-			id: receipt.version,
-			version: receipt.version,
-		});
+		deps.now() - receipt.stagedAt < OS_STAGED_WAIT_MS ||
+		osTimedTakeBackSettled === osTakeBackKey(receipt)
+	)
+		return false;
+	const outcome = await takeBackWaitingOs(control, "timed");
+	if (!outcome.takenBack && outcome.reason === "activation_selected") {
+		osTimedTakeBackSettled = osTakeBackKey(receipt);
+		return false;
 	}
+	return true;
+}
+
+export type OsTakeBackOutcome =
+	| { readonly takenBack: true; readonly version: string }
+	| {
+			readonly takenBack: false;
+			readonly reason: "not_available" | "busy" | "activation_selected";
+	  };
+
+const OS_TAKE_BACK_BUSY = { takenBack: false, reason: "busy" } as const;
+
+function osTakeBackKey(
+	receipt: Pick<OsStageReceipt, "version" | "stagedAt">,
+): string {
+	return `${receipt.version}:${receipt.stagedAt}`;
+}
+
+function osInstallWaiting(): boolean {
+	return state.phase === "os-staged" || state.phase === "os-activation-armed";
+}
+
+function osTakeBackBlocked(): boolean {
+	return (
+		startupFlight.inFlight ||
+		isDisruptiveActionPending() ||
+		osStageInProcess ||
+		osActivationInFlight ||
+		osSettlementPersistence.pending ||
+		!osInstallWaiting() ||
+		Boolean(state.osStageRecovery?.activeAttemptId)
+	);
+}
+
+async function readTakeBackRecord(): Promise<OsTakeBackRecord | undefined> {
+	try {
+		return await (deps.readOsTakeBack ?? readOsTakeBack)();
+	} catch (error) {
+		logger.warn("update-orchestrator: take-back record unreadable", {
+			error,
+		});
+		return undefined;
+	}
+}
+
+/**
+ * Hands back a staged image that is still waiting for its restart: the
+ * shutdown-time activation is dropped, the receipt retired and the manifest
+ * serial moved back so the same image can be installed again. The running
+ * slot is never touched. Once RAUC has already selected the other slot, the
+ * image applies at the next restart and this refuses.
+ */
+async function takeBackWaitingOs(
+	control: OsStageControlLease,
+	origin: OsTakeBackOrigin,
+): Promise<OsTakeBackOutcome> {
+	if (!control.held() || osTakeBackBlocked()) return OS_TAKE_BACK_BUSY;
+	let judged: JudgedOsReceipt | undefined;
+	let record: OsTakeBackRecord | undefined;
+	try {
+		judged = await (deps.readOsReceiptEvidence ?? readStagedReceiptEvidence)();
+		record = await readTakeBackRecord();
+		if (record && !takeBackMatchesReceipt(record, judged?.receipt))
+			record = undefined;
+		const receipt = judged?.receipt;
+		if (!record && (!receipt || receipt.bootId !== (await deps.readBootId())))
+			return OS_TAKE_BACK_BUSY;
+		// Fresh evidence on every pass, a retry of a recorded take-back too:
+		// once RAUC has selected the image, nothing here may be undone.
+		if (receipt) {
+			const waiting = await stagedImageWaiting(receipt);
+			if (waiting === "selected") return dropTakeBack(record);
+			if (waiting !== "waiting") return OS_TAKE_BACK_BUSY;
+		}
+		if (!record) {
+			if (!receipt) return OS_TAKE_BACK_BUSY;
+			const serial = await (deps.readOsSerial ?? readManifestSerial)(
+				receipt.channel,
+			);
+			if (serial < 1 || !control.held() || osTakeBackBlocked())
+				return OS_TAKE_BACK_BUSY;
+			record = {
+				schema: 1,
+				channel: receipt.channel,
+				version: receipt.version,
+				stagedAt: receipt.stagedAt,
+				serial,
+				origin,
+			};
+			(deps.recordOsTakeBack ?? recordOsTakeBack)(record);
+		}
+	} catch (error) {
+		logger.warn("update-orchestrator: take-back deferred", { error });
+		return OS_TAKE_BACK_BUSY;
+	}
+	const taken = record;
+	try {
+		osActivationInFlight = true;
+		await (deps.disarmOs ?? disarmOsActivation)(control);
+		if (judged) {
+			// Selection could have happened before the disarm took the helper's
+			// lock; the receipt is retired only while the image still waits.
+			const waiting = await stagedImageWaiting(judged.receipt);
+			if (waiting === "selected") return dropTakeBack(taken);
+			if (waiting !== "waiting" || !control.held()) return OS_TAKE_BACK_BUSY;
+			if (!(deps.retireOsReceipt ?? retireStagedReceipt)(judged))
+				return OS_TAKE_BACK_BUSY;
+		}
+		if (!control.held()) return OS_TAKE_BACK_BUSY;
+		await (
+			deps.rewindOsSerial ??
+			((next: OsTakeBackRecord) =>
+				rewindManifestSerial(
+					next,
+					() => (deps.readOsSerial ?? readManifestSerial)(next.channel),
+					undefined,
+					() => control.held(),
+				))
+		)(taken);
+	} catch (error) {
+		// The record stays, so the next pass finishes what was started here.
+		logger.warn("update-orchestrator: take-back interrupted", { error });
+		return OS_TAKE_BACK_BUSY;
+	} finally {
+		osActivationInFlight = false;
+	}
+	if (
+		!control.held() ||
+		!osInstallWaiting() ||
+		state.osStageRecovery?.activeAttemptId
+	)
+		return OS_TAKE_BACK_BUSY;
+	dispatch({ type: "OS_STAGE_TAKEN_BACK", now: deps.now() });
+	osCandidate = undefined;
+	clearUpdateNotice("os-staged", taken.version);
+	logger.info("update-orchestrator: staged system image taken back", {
+		version: taken.version,
+		origin: taken.origin,
+	});
+	const event = {
+		kind: "os-taken-back",
+		id: osTakeBackKey(taken),
+		version: taken.version,
+	} as const;
+	// The owner saw the result on the page; history records both origins.
+	if (taken.origin === "timed") notifyUpdate(event);
+	else
+		try {
+			emitEvent("update_os_taken_back", {
+				id: event.id,
+				version: event.version,
+			});
+		} catch {
+			// Event history must not interrupt the take-back.
+		}
+	return { takenBack: true, version: taken.version };
+}
+
+/**
+ * `selected` once the staged image is running or RAUC has made its slot the
+ * boot primary; `waiting` only while the running slot is still primary and
+ * the other slot's install is not yet activated.
+ */
+async function stagedImageWaiting(
+	receipt: OsStageReceipt,
+): Promise<"waiting" | "selected" | "unknown"> {
+	if ((await deps.readBootedVersion()) === receipt.version) return "selected";
+	const activation = await deps.readStagedActivation();
+	if (activation === "pending") return "waiting";
+	return activation === "consumed" ? "selected" : "unknown";
+}
+
+async function stagedImageSelected(receipt: OsStageReceipt): Promise<boolean> {
+	try {
+		return (await stagedImageWaiting(receipt)) === "selected";
+	} catch (error) {
+		logger.warn("update-orchestrator: activation state unreadable", { error });
+		return false;
+	}
+}
+
+/** A recorded take-back that can no longer happen is dropped, not retried. */
+function dropTakeBack(record: OsTakeBackRecord | undefined): OsTakeBackOutcome {
+	if (record) (deps.clearOsTakeBack ?? clearOsTakeBack)();
+	return { takenBack: false, reason: "activation_selected" };
+}
+
+/** The owner's way back from a staged image that has not been restarted into. */
+export async function takeBackStagedOsNow(): Promise<OsTakeBackOutcome> {
+	if (!osInstallWaiting()) return { takenBack: false, reason: "not_available" };
+	if (osTakeBackBlocked()) return OS_TAKE_BACK_BUSY;
+	let control: OsStageControlLease;
+	try {
+		control = await acquireRuntimeOsStageControl();
+	} catch (error) {
+		logger.warn("update-orchestrator: take-back found CONTROL held", { error });
+		return OS_TAKE_BACK_BUSY;
+	}
+	await using _control = control;
+	if (!osInstallWaiting()) return { takenBack: false, reason: "not_available" };
+	// Awaited here so the CONTROL lease outlives the whole take-back.
+	return await takeBackWaitingOs(control, "owner");
 }
 
 // A new boot id alone does not mean the activation reboot happened: a crash,

@@ -1,6 +1,6 @@
 /**
  * The Updates dialog's operator actions (check, install, cellular approval,
- * and the legacy Packages Update): a thin rune shell around the pure machine
+ * take-back of a waiting image, and the legacy Packages Update): a thin rune shell around the pure machine
  * in `update-action-outcome.ts`, which decides every outcome.
  *
  * The shell owns only what is asynchronous: it gives each dispatched request a
@@ -37,6 +37,7 @@ export type { UpdateActionKind } from "./update-action-outcome";
 export const UPDATE_CHECK_NOW_OP = "update-check-now";
 export const UPDATE_INSTALL_NOW_OP = "update-install-now";
 export const UPDATE_CELLULAR_OP = "update-cellular-approve";
+export const UPDATE_TAKE_BACK_OP = "update-take-back";
 /** The legacy start keeps its historical key: the dialog's spinner reads it. */
 export const UPDATE_PACKAGES_OP = "update";
 
@@ -46,6 +47,7 @@ const ACTION_OPS: Readonly<Record<UpdateActionKind, string>> = {
 	kernel: "update-kernel-install",
 	cellular: UPDATE_CELLULAR_OP,
 	packages: UPDATE_PACKAGES_OP,
+	takeBack: UPDATE_TAKE_BACK_OP,
 };
 
 /**

@@ -21,19 +21,25 @@
   the surface's `osNothingNewer`): the candidate lives in the device's memory
   and a restart loses it while the clock survives (round-3 review C, C3-2).
   Otherwise whether a newer image exists is an open question.
+
+  While a staged image still waits for its restart, the owner can take it back
+  (after a confirmation), and the section says by when the device takes it back
+  on its own.
 -->
 <script lang="ts">
 import { formatBytes, formatPercent } from '@ceraui/i18n/formatters';
 import { getLocale, m, resolveMessageKey } from '@ceraui/i18n/svelte';
-import type {
-	UpdateDetails,
-	UpdateOrchestratorWireState,
-	UpdateSettings,
+import {
+	OS_STAGED_WAIT_MS,
+	type UpdateDetails,
+	type UpdateOrchestratorWireState,
+	type UpdateSettings,
 } from '@ceraui/rpc/schemas';
 import { RefreshCw } from '@lucide/svelte';
 
 import Badge from '$lib/components/custom/Badge.svelte';
-import { Button } from '$lib/components/ui/button';
+import SimpleAlertDialog from '$lib/components/custom/simple-alert-dialog.svelte';
+import { Button, buttonVariants } from '$lib/components/ui/button';
 import { Progress } from '$lib/components/ui/progress';
 import { createDeadlineClock } from '$lib/updates/deadline-clock.svelte';
 import { systemImagePhase } from '$lib/updates/update-dialog-view';
@@ -55,8 +61,10 @@ interface Props {
 	autoEnabled?: boolean;
 	/** Positive evidence that the latest OS check found no newer image. */
 	nothingNewer?: boolean;
+	takingBack?: boolean;
 	onCheck: () => void;
 	onInstall: () => void;
+	onTakeBack?: () => Promise<void>;
 }
 
 let {
@@ -67,8 +75,10 @@ let {
 	installing,
 	autoEnabled = true,
 	nothingNewer = false,
+	takingBack = false,
 	onCheck,
 	onInstall,
+	onTakeBack,
 }: Props = $props();
 
 const locale = $derived(getLocale());
@@ -85,6 +95,12 @@ const scheduleLines = $derived(checkScheduleLines(details?.checks.os, { autoEnab
 // Only a candidate the channel offered and the orchestrator is holding can be
 // installed by hand; anywhere else the device would refuse the request.
 const installable = $derived(activation === 'os-available' && !os?.boardNotOffered && os?.candidate != null);
+// A staged image the device has not restarted into yet can still be taken back,
+// unless the boot loader already points at it.
+const waiting = $derived(
+	appliesAfterRestart(activation) && os?.staged && !os.staged.selected ? os.staged : undefined,
+);
+const takeBackBy = $derived(waiting ? formatUpdateTime(waiting.stagedAt + OS_STAGED_WAIT_MS, locale) : undefined);
 </script>
 
 <section aria-labelledby="updates-system-heading" class="space-y-2.5" data-testid="updates-system">
@@ -153,6 +169,11 @@ const installable = $derived(activation === 'os-available' && !os?.boardNotOffer
 				{m['settings.updates.system.staged']({ version: os.staged.version })}
 			</p>
 		{/if}
+		{#if takeBackBy}
+			<p class="text-muted-foreground text-xs" data-testid="update-system-take-back-deadline">
+				{m['settings.updates.system.takeBackDeadline']({ time: takeBackBy })}
+			</p>
+		{/if}
 		{#if os?.boardNotOffered}
 			<p class="text-muted-foreground" data-testid="update-system-board-not-offered">
 				{m['settings.updates.system.boardNotOffered']()}
@@ -198,6 +219,22 @@ const installable = $derived(activation === 'os-available' && !os?.boardNotOffer
 			>
 				{installing ? m['network.os.applying']() : m['settings.updates.system.installNow']()}
 			</Button>
+		{/if}
+		{#if waiting && onTakeBack}
+			<SimpleAlertDialog
+				buttonClasses="{buttonVariants({ variant: 'outline' })} flex-1 text-foreground"
+				buttonText={takingBack ? m['settings.updates.system.takingBack']() : m['settings.updates.system.takeBack']()}
+				confirmButtonText={m['settings.updates.system.takeBackConfirm']()}
+				onconfirm={onTakeBack}
+				triggerProps={{ disabled: takingBack, 'aria-busy': takingBack, 'data-testid': 'update-system-take-back' }}
+			>
+				{#snippet dialogTitle()}
+					{m['settings.updates.system.takeBackTitle']({ version: waiting.version })}
+				{/snippet}
+				{#snippet description()}
+					{m['settings.updates.system.takeBackBody']({ version: waiting.version })}
+				{/snippet}
+			</SimpleAlertDialog>
 		{/if}
 		<Button
 			aria-busy={checking}

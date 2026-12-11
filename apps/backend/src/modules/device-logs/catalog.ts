@@ -26,6 +26,7 @@ export const SOURCE_UNITS: Readonly<Record<LogSource, readonly string[]>> = {
 		"ceralive-rauc-activate.service",
 		"ceralive-rauc-arm@now.service",
 		"ceralive-rauc-arm@arm.service",
+		"ceralive-rauc-arm@disarm.service",
 		"ceralive-os-stage-guard.service",
 		"ceralive-dpkg-recover.service",
 		"apt-daily.service",

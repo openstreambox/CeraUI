@@ -31,6 +31,7 @@
 	"osManifest.activate",
 	"osManifest.cmsAndMetadata",
 	"osManifest.compare",
+	"osManifest.disarm",
 	"osManifest.fetch",
 	"osManifest.raucProgress",
 	"osStage.bundleHead",

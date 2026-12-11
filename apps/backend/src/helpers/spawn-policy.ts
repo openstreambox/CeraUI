@@ -316,6 +316,23 @@ export const SPAWN_POLICY: readonly SpawnSite[] = [
 			"argv-only spawnWithTimeout; RAUC install stays inside the UID pin through confirmed completion",
 	})),
 	{
+		id: "osManifest.disarm",
+		file: "modules/system/update-orchestrator/os-take-back.ts",
+		symbol: "disarmOsActivation",
+		command: "[systemctl, start, ceralive-rauc-arm@disarm.service]",
+		class: "bounded-command",
+		status: "enforced",
+		contract: {
+			timed: true,
+			startupTimeout: false,
+			shutdownCleanup: false,
+			shutdownAbort: false,
+			lifetimeTimeoutExempt: false,
+		},
+		mechanism:
+			"argv-only spawnWithTimeout bounded at 30 seconds; the image helper returns an armed activation to staged, and a 5 second systemctl show of the @arm unit before and after refuses while an arm is still queued or running",
+	},
+	{
 		id: "deviceLogs.journalFollow",
 		file: "modules/device-logs/follow.ts",
 		symbol: "nativeFollow",

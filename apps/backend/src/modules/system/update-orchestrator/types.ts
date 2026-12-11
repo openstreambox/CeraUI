@@ -217,6 +217,8 @@ export type OrchestratorEvent =
 	  }
 	| { readonly type: "OS_STAGING_ABORTED_FOR_STREAM"; readonly now: number }
 	| { readonly type: "OS_ACTIVATION_ARMED"; readonly now: number }
+	// The waiting image was taken back; the running slot was never touched.
+	| { readonly type: "OS_STAGE_TAKEN_BACK"; readonly now: number }
 	| { readonly type: "OS_REBOOT_OBSERVED"; readonly now: number }
 	| { readonly type: "OS_VERIFIED"; readonly now: number }
 	| {

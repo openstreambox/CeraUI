@@ -1168,7 +1168,15 @@ Active only with `apt-all-packages` and `rauc-verity-streaming`.
   writes, and `OS_STAGED` publication have no intervening await. They run under
   the job lock. Activation waits until the producer has completely settled.
 - Activation is armed through `ceralive-rauc-arm@arm.service` (next idle
-  shutdown). After seven days pending with no live stream, `@now` is used.
+  shutdown). An image that still waits seven days after staging
+  (`OS_STAGED_WAIT_MS`) is taken back instead of forced: under the stage
+  control, `ceralive-rauc-arm@disarm.service` returns the activation to staged,
+  the receipt is retired and the channel serial is rewound, so the next check
+  offers the image again. The owner can do the same earlier from the Updates
+  page (`system.takeBackSystemUpdate`). A record in `os-taken-back.json`, written
+  before anything is undone, lets an interrupted take-back finish on a later
+  pass. Both refuse once RAUC has selected the image or the device runs it, and
+  the disarm refuses while the `@arm` unit is still queued or running.
 - After a reboot (the receipt's boot id no longer matches), a booted CalVer equal
   to the staged version goes straight to verification. Otherwise RAUC is asked
   whether the activation ran at all (`parseStagedActivation()`, the same test

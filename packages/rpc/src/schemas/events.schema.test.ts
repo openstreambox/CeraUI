@@ -94,6 +94,7 @@ const samples = {
 	update_download_paused: { id: 'txn-1' },
 	update_os_staged: { id: 'txn-1', version: '2026.11.1' },
 	update_os_activation_requested: { id: 'txn-1', version: '2026.11.1' },
+	update_os_taken_back: { id: 'txn-1', version: '2026.11.1' },
 	update_os_activated: { id: 'txn-1', version: '2026.11.1' },
 	update_os_rollback: { id: 'txn-1', version: '2026.11.1' },
 	update_slots_current: { id: 'txn-1' },

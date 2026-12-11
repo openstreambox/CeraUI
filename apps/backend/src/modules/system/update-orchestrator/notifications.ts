@@ -34,6 +34,11 @@ export type UpdateNotice =
 			readonly version: string;
 	  }
 	| {
+			readonly kind: "os-taken-back";
+			readonly id: string;
+			readonly version: string;
+	  }
+	| {
 			readonly kind: "os-activated";
 			readonly id: string;
 			readonly version: string;
@@ -122,6 +127,10 @@ const notices = {
 		key: "notifications.updateSystemActivationRequested",
 		tone: "info",
 	},
+	"os-taken-back": {
+		key: "notifications.updateSystemTakenBack",
+		tone: "info",
+	},
 	"os-activated": {
 		key: "notifications.updateSystemActivated",
 		tone: "success",
@@ -171,6 +180,7 @@ const eventCodes = {
 	"download-paused": "update_download_paused",
 	"os-staged": "update_os_staged",
 	"os-activation-requested": "update_os_activation_requested",
+	"os-taken-back": "update_os_taken_back",
 	"os-activated": "update_os_activated",
 	"os-rollback": "update_os_rollback",
 	"slots-current": "update_slots_current",
@@ -239,6 +249,7 @@ export function notifyUpdate(
 		case "kernel-succeeded":
 		case "kernel-rolled-back":
 		case "os-activation-requested":
+		case "os-taken-back":
 		case "os-activated":
 		case "os-rollback":
 		case "os-stage-retry":

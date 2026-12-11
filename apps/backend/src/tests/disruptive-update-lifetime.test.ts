@@ -10,7 +10,6 @@ import {
 	admitAndPrepareStreamStart,
 	installUpdatesNow,
 	resetOrchestratorRuntimeForTest,
-	runOrchestratorTick,
 	setOrchestratorStateForTest,
 } from "../modules/system/update-orchestrator/runtime.ts";
 import { reconcileStaleUnits } from "../modules/system/update-orchestrator/stale-services.ts";
@@ -20,7 +19,7 @@ import {
 	resetPowerCommandRunner,
 	setPowerCommandRunner,
 } from "../rpc/procedures/system.procedure.ts";
-import { receipt, setup } from "./helpers/os-agent-runtime-harness.ts";
+import { setup } from "./helpers/os-agent-runtime-harness.ts";
 
 let dir = "";
 const marker = process.env.CERALIVE_STREAMING_MARKER;
@@ -43,71 +42,6 @@ afterEach(() => {
 	if (nodeEnv === undefined) delete process.env.NODE_ENV;
 	else process.env.NODE_ENV = nodeEnv;
 	rmSync(dir, { recursive: true, force: true });
-});
-
-test("timed OS arming excludes starts through successful reboot submission", async () => {
-	// Given a due activation with its external arm command held at submission.
-	const entered = Promise.withResolvers<void>();
-	const finished = Promise.withResolvers<void>();
-	setup({
-		now: () => receipt.stagedAt + 7 * 24 * 60 * 60_000,
-		armOs: () => {
-			entered.resolve();
-			return finished.promise;
-		},
-	});
-	setOrchestratorStateForTest({
-		...initialOrchestratorState(0),
-		phase: "os-activation-armed",
-	});
-	const tick = runOrchestratorTick();
-	await entered.promise;
-	// When a start arrives while arming and again after successful submission.
-	const during = await admitAndPrepareStreamStart();
-	finished.resolve();
-	await tick;
-	const after = await admitAndPrepareStreamStart();
-	// Then both orders refuse; command completion cannot end pending shutdown.
-	expect(during).toEqual({
-		allowed: false,
-		reason: "update_in_progress",
-		phase: "committing",
-		percent: 0,
-		etaSeconds: 0,
-	});
-	expect(after).toEqual({
-		allowed: false,
-		reason: "update_in_progress",
-		phase: "committing",
-		percent: 0,
-		etaSeconds: 0,
-	});
-});
-
-test("timed activation rechecks the final clock after asynchronous preparation", async () => {
-	// Given a due age snapshot whose clock rolls back before final dispatch.
-	let observingActivation = false;
-	let ageReads = 0;
-	const due = receipt.stagedAt + 7 * 24 * 60 * 60_000;
-	const armed: boolean[] = [];
-	setup({
-		readBootId: async () => {
-			observingActivation = true;
-			return receipt.bootId;
-		},
-		now: () => (observingActivation && ageReads++ > 0 ? due - 1 : due),
-		armOs: async (now) => {
-			armed.push(now);
-		},
-	});
-	setOrchestratorStateForTest({
-		...initialOrchestratorState(0),
-		phase: "os-activation-armed",
-	});
-	// When the actual timed activation boundary evaluates its final predicates.
-	await runOrchestratorTick();
-	// Then stale elapsed-time permission does not submit an early reboot.
-	expect(armed).toEqual([]);
 });
 
 test("stale restart refuses a stream queued inside its final idle await", async () => {

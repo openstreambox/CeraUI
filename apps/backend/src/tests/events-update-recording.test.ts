@@ -106,6 +106,10 @@ const notices: readonly (readonly [EventCode, UpdateNotice])[] = [
 		{ kind: "os-activated", id: "ok", version: "2026.10.2" },
 	],
 	[
+		"update_os_taken_back",
+		{ kind: "os-taken-back", id: "tb", version: "2026.10.4" },
+	],
+	[
 		"update_os_rollback",
 		{ kind: "os-rollback", id: "or", version: "2026.10.3" },
 	],

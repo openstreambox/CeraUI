@@ -813,5 +813,15 @@
 	"notifications.startWaitExpiredNoLink": "配信を開始できませんでした：ネットワーク回線が戻りませんでした。現在は再試行していません。",
 	"notifications.startWaitExpiredStartFailed": "使える回線で配信を開始できませんでした。現在は再試行していません。",
 	"notifications.startWaitExpiredNoInput": "{protocol}入力に映像が届きませんでした。カメラまたはエンコーダーが送信すると配信が始まります。",
-	"notifications.startWaitExpiredNoInputEnded": "{protocol}入力に映像が届きませんでした。現在は再試行していません。"
+	"notifications.startWaitExpiredNoInputEnded": "{protocol}入力に映像が届きませんでした。現在は再試行していません。",
+	"settings.updates.system.takeBack": "インストールを取り消す",
+	"settings.updates.system.takingBack": "取り消し中…",
+	"settings.updates.system.takeBackTitle": "システムバージョン {version} のインストールを取り消しますか？",
+	"settings.updates.system.takeBackBody": "デバイスは現在のシステムのまま動作し、バージョン {version} は次回の再起動で適用されません。自動更新で再びインストールされることはありません。手動でインストールすることはできます。",
+	"settings.updates.system.takeBackConfirm": "取り消す",
+	"settings.updates.system.takeBackDeadline": "{time} までにこのバージョンで再起動されなかった場合、インストールは取り消されます。",
+	"settings.updates.refusal.activationSelected": "デバイスはすでに次回の再起動でこのバージョンを使うよう選択しているため、取り消せません。",
+	"notifications.updateSystemTakenBack": "システムバージョン {version} は再起動されないまま 7 日が経過したため、インストールを取り消しました。もう一度インストールできます。",
+	"timeline.update_os_taken_back.title": "システムのインストールを取り消しました",
+	"timeline.update_os_taken_back.detail": "システムバージョン {version} は次回の再起動で適用されなくなりました。"
 }

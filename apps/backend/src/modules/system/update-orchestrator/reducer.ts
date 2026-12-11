@@ -630,6 +630,20 @@ function reduceOsStagingFailed(
 	});
 }
 
+// A live attempt still owns the slot; only a settled stage can be taken back.
+function reduceOsStageTakenBack(
+	state: OrchestratorState,
+	now: number,
+): OrchestratorState {
+	if (state.osStageRecovery?.activeAttemptId) return state;
+	return enter(withoutOsStageRecovery(state), now, {
+		phase: "idle",
+		progress: null,
+		failureReason: null,
+		osCheck: { ...state.osCheck, nextAttemptAt: now },
+	});
+}
+
 function reduceOsStaged(
 	state: OrchestratorState,
 	event: OrchestratorEvent,
@@ -649,6 +663,8 @@ function reduceOsStaged(
 		case "OS_ACTIVATION_ARMED":
 			if (state.osStageRecovery?.activeAttemptId) return state;
 			return enter(state, event.now, { phase: "os-activation-armed" });
+		case "OS_STAGE_TAKEN_BACK":
+			return reduceOsStageTakenBack(state, event.now);
 		default:
 			return state;
 	}
@@ -661,6 +677,8 @@ function reduceOsActivationArmed(
 	switch (event.type) {
 		case "OS_REBOOT_OBSERVED":
 			return enter(state, event.now, { phase: "os-verifying" });
+		case "OS_STAGE_TAKEN_BACK":
+			return reduceOsStageTakenBack(state, event.now);
 		default:
 			return state;
 	}

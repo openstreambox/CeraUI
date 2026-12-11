@@ -102,6 +102,12 @@ export const updateCredentialsSchema = z.object({
 });
 export type UpdateCredentials = z.infer<typeof updateCredentialsSchema>;
 
+/**
+ * How long a staged system image may wait for its restart before the device
+ * takes it back. `staged.stagedAt` plus this is the take-back deadline.
+ */
+export const OS_STAGED_WAIT_MS = 7 * 24 * 60 * 60_000;
+
 export const updateDetailsSchema = z.object({
 	/** `null` unless the image declares `slot-sync` AND `rauc status` answered. */
 	slots: z.array(updateSlotStatusSchema).nullable(),
@@ -109,7 +115,17 @@ export const updateDetailsSchema = z.object({
 		/** The release-cut CalVer stamp; `null` on every image that lacks one. */
 		bootedVersion: z.string().nullable(),
 		/** Present only while a staged image is waiting to be activated/verified. */
-		staged: z.object({ version: z.string(), stagedAt: z.number() }).nullable(),
+		staged: z
+			.object({
+				version: z.string(),
+				stagedAt: z.number(),
+				/**
+				 * True once the boot loader already points at the staged image or
+				 * the device runs it; it can no longer be taken back.
+				 */
+				selected: z.boolean().optional(),
+			})
+			.nullable(),
 		/** The verified manifest the last channel check found, not yet staged. */
 		candidate: z.object({ version: z.string(), sizeBytes: z.number() }).nullable(),
 		boardNotOffered: z.boolean().optional(),

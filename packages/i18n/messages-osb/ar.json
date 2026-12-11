@@ -813,5 +813,15 @@
 	"notifications.startWaitExpiredNoLink": "تعذّر بدء البث: لم يعد أي رابط شبكة. لا توجد محاولات الآن.",
 	"notifications.startWaitExpiredStartFailed": "تعذّر بدء البث على الروابط المتاحة. لا توجد محاولات الآن.",
 	"notifications.startWaitExpiredNoInput": "لم يصل أي فيديو إلى مدخل {protocol}. يبدأ البث عندما ترسل الكاميرا أو المُرمِّز إليه.",
-	"notifications.startWaitExpiredNoInputEnded": "لم يصل أي فيديو إلى مدخل {protocol}. لا توجد محاولات الآن."
+	"notifications.startWaitExpiredNoInputEnded": "لم يصل أي فيديو إلى مدخل {protocol}. لا توجد محاولات الآن.",
+	"settings.updates.system.takeBack": "التراجع عن التثبيت",
+	"settings.updates.system.takingBack": "جارٍ التراجع…",
+	"settings.updates.system.takeBackTitle": "هل تريد التراجع عن تثبيت إصدار النظام {version}؟",
+	"settings.updates.system.takeBackBody": "سيواصل الجهاز العمل بنظامه الحالي، ولن يُطبَّق الإصدار {version} عند إعادة التشغيل التالية. لن تثبّته التحديثات التلقائية مرة أخرى. لا يزال بإمكانك تثبيته يدويًا.",
+	"settings.updates.system.takeBackConfirm": "تراجع",
+	"settings.updates.system.takeBackDeadline": "إذا لم يُعِد الجهاز التشغيل على هذا الإصدار بحلول {time}، فسيُتراجع عن التثبيت.",
+	"settings.updates.refusal.activationSelected": "اختار الجهاز هذا الإصدار بالفعل لإعادة التشغيل التالية، لذا لم يعد التراجع عنه ممكنًا.",
+	"notifications.updateSystemTakenBack": "انتظر إصدار النظام {version} مدة 7 أيام دون إعادة تشغيل، فتم التراجع عن تثبيته. يمكنك تثبيته مرة أخرى.",
+	"timeline.update_os_taken_back.title": "تم التراجع عن تثبيت النظام",
+	"timeline.update_os_taken_back.detail": "لن يُطبَّق إصدار النظام {version} بعد الآن عند إعادة التشغيل التالية."
 }

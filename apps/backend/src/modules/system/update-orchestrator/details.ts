@@ -37,13 +37,24 @@ import {
 	getOsUpdateSummary,
 	getPackageCheckDeferral,
 } from "./runtime.ts";
-import { type RootSlotStatus, readBothSlotStatus } from "./slot-status.ts";
+import {
+	type RootSlotStatus,
+	readBothSlotStatus,
+	readStagedActivation,
+	type StagedActivation,
+} from "./slot-status.ts";
 import type { OrchestratorPhase, OrchestratorState } from "./types.ts";
 
 const STAGED_PHASES: ReadonlySet<OrchestratorPhase> = new Set([
 	"os-staged",
 	"os-activation-armed",
 	"os-verifying",
+]);
+
+// Phases where the Updates page offers to take a waiting image back.
+const WAITING_PHASES: ReadonlySet<OrchestratorPhase> = new Set([
+	"os-staged",
+	"os-activation-armed",
 ]);
 
 export type UpdateDetailsDeps = {
@@ -54,6 +65,7 @@ export type UpdateDetailsDeps = {
 		{ readonly version: string; readonly stagedAt: number } | undefined
 	>;
 	readonly orchestratorState: () => OrchestratorState;
+	readonly readStagedActivation?: () => Promise<StagedActivation>;
 	readonly osSummary: typeof getOsUpdateSummary;
 	readonly lastTransport: typeof getLastTransportSelection;
 	readonly lastAptTransport?: typeof getLastTransportSelection;
@@ -68,6 +80,7 @@ export const defaultUpdateDetailsDeps: UpdateDetailsDeps = {
 	readBootedVersion: () => readBootedOsReleaseVersion(),
 	readStagedReceipt,
 	orchestratorState: getOrchestratorState,
+	readStagedActivation: () => readStagedActivation(),
 	osSummary: getOsUpdateSummary,
 	lastTransport: getLastTransportSelection,
 	lastAptTransport: () => getLastTransportSelectionForProfile("apt"),
@@ -113,6 +126,14 @@ export async function readUpdateDetails(
 			? settle("staged-receipt", deps.readStagedReceipt)
 			: Promise.resolve(undefined),
 	]);
+	const selected =
+		receipt !== undefined &&
+		WAITING_PHASES.has(state.phase) &&
+		(bootedVersion === receipt.version ||
+			(deps.readStagedActivation
+				? (await settle("staged-activation", deps.readStagedActivation)) ===
+					"consumed"
+				: false));
 	const os = deps.osSummary();
 	const kernel =
 		capabilities?.features.includes("kernel-apt-stage") && deps.kernelSummary
@@ -138,7 +159,11 @@ export async function readUpdateDetails(
 		os: {
 			bootedVersion: bootedVersion ?? null,
 			staged: receipt
-				? { version: receipt.version, stagedAt: receipt.stagedAt }
+				? {
+						version: receipt.version,
+						stagedAt: receipt.stagedAt,
+						...(selected ? { selected: true } : {}),
+					}
 				: null,
 			candidate: os.candidate,
 			...(os.boardNotOffered || (await readBoardUpdates()) === null

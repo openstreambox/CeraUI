@@ -813,5 +813,15 @@
 	"notifications.startWaitExpiredNoLink": "स्ट्रीम शुरू नहीं हो सकी: कोई नेटवर्क लिंक वापस नहीं आया। अब कोई कोशिश नहीं हो रही।",
 	"notifications.startWaitExpiredStartFailed": "चालू लिंक पर स्ट्रीम शुरू नहीं हो सकी। अब कोई कोशिश नहीं हो रही।",
 	"notifications.startWaitExpiredNoInput": "{protocol} इनपुट पर कोई वीडियो नहीं आया। आपका कैमरा या एनकोडर भेजेगा तो स्ट्रीम शुरू होगी।",
-	"notifications.startWaitExpiredNoInputEnded": "{protocol} इनपुट पर कोई वीडियो नहीं आया। अब कोई कोशिश नहीं हो रही।"
+	"notifications.startWaitExpiredNoInputEnded": "{protocol} इनपुट पर कोई वीडियो नहीं आया। अब कोई कोशिश नहीं हो रही।",
+	"settings.updates.system.takeBack": "इंस्टॉल वापस लें",
+	"settings.updates.system.takingBack": "वापस लिया जा रहा है…",
+	"settings.updates.system.takeBackTitle": "सिस्टम संस्करण {version} का इंस्टॉल वापस लें?",
+	"settings.updates.system.takeBackBody": "डिवाइस अपने मौजूदा सिस्टम पर चलता रहेगा, और संस्करण {version} अगली रीस्टार्ट पर लागू नहीं होगा। स्वचालित अपडेट इसे दोबारा इंस्टॉल नहीं करेंगे। आप इसे अब भी खुद इंस्टॉल कर सकते हैं।",
+	"settings.updates.system.takeBackConfirm": "वापस लें",
+	"settings.updates.system.takeBackDeadline": "अगर डिवाइस {time} तक इस संस्करण में रीस्टार्ट नहीं होता, तो इंस्टॉल वापस ले लिया जाएगा।",
+	"settings.updates.refusal.activationSelected": "डिवाइस ने यह संस्करण अगली रीस्टार्ट के लिए पहले ही चुन लिया है, इसलिए इसे अब वापस नहीं लिया जा सकता।",
+	"notifications.updateSystemTakenBack": "सिस्टम संस्करण {version} बिना रीस्टार्ट के 7 दिन तक प्रतीक्षा में रहा और उसका इंस्टॉल वापस ले लिया गया। आप इसे फिर से इंस्टॉल कर सकते हैं।",
+	"timeline.update_os_taken_back.title": "सिस्टम इंस्टॉल वापस लिया गया",
+	"timeline.update_os_taken_back.detail": "सिस्टम संस्करण {version} अब अगली रीस्टार्ट पर लागू नहीं होगा।"
 }
