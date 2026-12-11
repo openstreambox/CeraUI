@@ -766,5 +766,7 @@
 	"network.view.wifiLooking": "WiFi अडैप्टर खोजे जा रहे हैं",
 	"network.view.wifiLookingBody": "स्टार्टअप अभी चल रहा है। अडैप्टर मिलते ही यहाँ दिखेगा।",
 	"network.view.modemsLooking": "मॉडेम खोजे जा रहे हैं",
-	"network.view.modemsLookingBody": "स्टार्टअप अभी चल रहा है। मॉडेम मिलते ही यहाँ दिखेगा।"
+	"network.view.modemsLookingBody": "स्टार्टअप अभी चल रहा है। मॉडेम मिलते ही यहाँ दिखेगा।",
+	"systemLogs.events.noPreviousBoot": "जर्नल में कोई पिछला बूट नहीं है।",
+	"systemLogs.events.timeUnverified": "समय की पुष्टि नहीं हुई"
 }

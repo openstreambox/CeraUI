@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { PACKAGE_ROOT, readMergedCatalog } from "../scripts/catalog-overlay.js";
 import { ALL_LOCALES } from "./helpers/catalog.js";
 import { withCatalogs } from "./helpers/scratch-package.js";
 
@@ -23,6 +24,24 @@ function writeOverlay(root: string, excludedLocale?: string) {
 		}
 	}
 }
+
+test("boot timeline labels survive replacing the upstream catalogs", async () => {
+	const keys = [
+		"systemLogs.events.noPreviousBoot",
+		"systemLogs.events.timeUnverified",
+	];
+	for (const locale of ALL_LOCALES) {
+		const file = `${locale}.json`;
+		const catalog = await Bun.file(join(PACKAGE_ROOT, "messages", file)).json();
+		const overlay = await Bun.file(join(PACKAGE_ROOT, "messages-osb", file)).json();
+		const merged = readMergedCatalog(locale);
+		for (const key of keys) {
+			expect(Object.hasOwn(catalog, key)).toBe(false);
+			expect(overlay[key]).toBeString();
+			expect(merged[key]).toBe(overlay[key]);
+		}
+	}
+});
 
 test("compiles both layers in every locale and registers the fork key", async () => {
 	await withCatalogs(async (root, compile) => {

@@ -2,7 +2,10 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import type { DeviceEvent, LogBootInfo } from "@ceraui/rpc/schemas";
 import * as mocks from "../mocks/mock-service.ts";
 import * as boots from "../modules/device-logs/boots.ts";
-import { listBoots } from "../modules/device-logs/classified-boots.ts";
+import {
+	listBoots,
+	previousJournalBoot,
+} from "../modules/device-logs/classified-boots.ts";
 import * as reader from "../modules/device-logs/reader.ts";
 import * as store from "../modules/events/store.ts";
 import { journal, record } from "./helpers/device-query.ts";
@@ -63,7 +66,10 @@ test("classified list preserves rows and caches a finished boot with its followi
 		scan.mock.calls.map(([input]) => [input.options, input.matches]),
 	).toEqual([
 		[["-r"], [`_BOOT_ID=${finished.bootId}`]],
-		[[], [`_BOOT_ID=${current.bootId}`]],
+		[
+			[],
+			[`_BOOT_ID=${current.bootId}`, "_SYSTEMD_UNIT=systemd-journald.service"],
+		],
 	]);
 });
 
@@ -183,4 +189,32 @@ test("a cached classification survives journal cleanup with current availability
 		evidence: ["journal_stopped"],
 	});
 	expect(scan).toHaveBeenCalledTimes(2);
+});
+
+test("the startup read classifies the previous retained boot only", async () => {
+	const current = row(true);
+	const previous = row();
+	const older = { ...row(), index: -2 };
+	const scan = fixture([current, previous, older]);
+	expect(await previousJournalBoot()).toMatchObject({
+		bootId: previous.bootId,
+		shutdown: "clean",
+	});
+	expect(scan.mock.calls.map(([input]) => input.matches[0])).toEqual([
+		`_BOOT_ID=${previous.bootId}`,
+		`_BOOT_ID=${current.bootId}`,
+	]);
+});
+
+test("a stored-only boot at index -1 does not stand in for the previous journal boot", async () => {
+	const scan = fixture([row(true), { ...row(), logsAvailable: false }]);
+	expect(await previousJournalBoot()).toBeUndefined();
+	expect(scan).not.toHaveBeenCalled();
+});
+
+test("a failed evidence scan preserves the previous boot identity with unknown shutdown", async () => {
+	const previous = row();
+	const scan = fixture([row(true), previous]);
+	scan.mockRejectedValueOnce(new reader.JournalReadError("READ_FAILED"));
+	expect(await previousJournalBoot()).toEqual(previous);
 });
