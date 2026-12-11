@@ -380,6 +380,7 @@
 	"settings.updates.packages.systemFirst": "先にシステムアップデートをインストールしてください。必要なパッケージが含まれており、それより新しいものはその後に提供されます。",
 	"settings.updates.packages.checkOnly": "パッケージのみ確認",
 	"settings.updates.system.checkAll": "システムとパッケージを確認",
+	"settings.updates.refusal.osRecoveryUnproven": "システム更新が中断され、もう一方のシステムコピーに何が残ったかをデバイスはまだ証明できないため、システム更新は一時停止したままです。配信は続けられます。しばらくしてからもう一度確認してください。このメッセージが消えない場合は、システムログを添えてサポートに連絡してください。",
 	"settings.updates.automation.packagesCheck": "パッケージの更新を自動で確認",
 	"settings.updates.automation.packagesNeutral": "パッケージの自動更新",
 	"settings.updates.automation.packagesManualHint": "このデバイスでは、パッケージの更新は手動でインストールされます。",

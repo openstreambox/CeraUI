@@ -48,6 +48,7 @@ describe("parseBothSlotStatus on real RAUC 1.15 output", () => {
 				bootStatus: "good",
 				version: "36d8131",
 				lastSyncedAt: null,
+				primary: true,
 			},
 			{
 				name: "rootfs.0",
@@ -56,6 +57,7 @@ describe("parseBothSlotStatus on real RAUC 1.15 output", () => {
 				bootStatus: "good",
 				version: "36d8131",
 				lastSyncedAt: null,
+				primary: false,
 			},
 		]);
 	});
