@@ -284,6 +284,10 @@ import {
 } from "./modules/wifi/wifi-network-diversity.ts";
 import { startProvisioningMarkerWatch } from "./modules/wifi/wifi-provisioning-handoff.ts";
 import { wifiRadioObservation } from "./modules/wifi/wifi-radio-observation.ts";
+import {
+	startWifiRecoveryScanAssist,
+	stopWifiRecoveryScanAssist,
+} from "./modules/wifi/wifi-recovery-runtime.ts";
 import { broadcastMsgLocal } from "./rpc/compat.ts";
 import { onHeartbeatTick, startHeartbeat } from "./rpc/heartbeat.ts";
 import { getServer, initServer } from "./rpc/index.ts";
@@ -560,6 +564,7 @@ async function observeNetwork(): Promise<void> {
 			},
 			resolveSystemBusAddress(),
 		);
+		startWifiRecoveryScanAssist(resolveSystemBusAddress());
 	}
 
 	// Hotspot NM-confirmation: flips station↔hotspot once NM reports the switch
@@ -993,6 +998,7 @@ const termination = terminationHandlers({
 		void stopWifiSupplicantStateFeed();
 		stopWifiCarrierWatch();
 		stopWifiNetworkDiversity();
+		stopWifiRecoveryScanAssist();
 		wifiRadioObservation.terminate();
 	},
 	terminateWifiDiscovery,

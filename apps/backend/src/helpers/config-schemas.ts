@@ -372,6 +372,7 @@ export const runtimeConfigSchema = z.object({
 
 	// Experimental coordinator admission. Absence preserves serialized config bytes.
 	two_radio_enabled: z.boolean().optional(),
+	wifi_recovery_scan_assist: z.boolean().optional(),
 
 	// Coordinated Wi-Fi roaming. `observe` reads the radios and the sender and
 	// records what a coordinator would do; it changes nothing on the box. `off`
