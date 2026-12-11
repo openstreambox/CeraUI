@@ -221,6 +221,84 @@ describe("the image's apt source record", () => {
 
 	const record = (patch: Record<string, unknown>) =>
 		JSON.stringify({ ...JSON.parse(POLICY), ...patch });
+	const release = (suite: string) =>
+		[
+			record({ suites: [suite, `${suite}-emergency`] }),
+			SOURCES.replace(`${SUITE} ${EMERGENCY}`, `${suite} ${suite}-emergency`),
+		] as const;
+
+	// The image build names a suite `<board>-<version>` and takes a month and
+	// a build number of any length; a release of the 12th has five digits.
+	it.each([
+		["a five-digit build number", "rock-5b-plus-2026.12.12022"],
+		["a four-digit build number", "rock-5b-plus-2026.9.9301"],
+		["a one-digit build number", "rock-5b-plus-2026.11.6"],
+		["a three-digit month", "rock-5b-plus-2026.100.1"],
+		["a board id of one word", "rock5-2026.12.12022"],
+	])("reads a release with %s", (_label, suite) => {
+		const [policy, sources] = release(suite);
+		useImageFiles({
+			[IMAGE_APT_SOURCE_POLICY]: policy,
+			[SOURCES_FILE]: sources,
+		});
+		const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+		try {
+			expect(imageAptSourceMode()).toMatchObject({
+				kind: "active",
+				source: { suites: [suite, `${suite}-emergency`] },
+			});
+			expect(warn).not.toHaveBeenCalled();
+			expect(imageAptSourceIndexes()?.map(({ url }) => url)).toEqual([
+				`${URI}/dists/${suite}/InRelease`,
+				`${URI}/dists/${suite}-emergency/InRelease`,
+			]);
+			// The refresh of exactly these two suites counts, dots and all.
+			const source = activeImageAptSource();
+			expect(source).toBeDefined();
+			if (source === undefined) return;
+			const hit = (name: string) => `Hit:1 ${URI} ${name} InRelease`;
+			expect(
+				refreshedImageSuites(
+					`${hit(suite)}\n${hit(`${suite}-emergency`)}`,
+					source,
+				),
+			).toBe(true);
+			expect(
+				refreshedImageSuites(
+					`${hit(suite.replaceAll(".", "x"))}\n${hit(`${suite}-emergency`)}`,
+					source,
+				),
+			).toBe(false);
+		} finally {
+			warn.mockRestore();
+		}
+	});
+
+	it.each([
+		["a version of two parts", "rock-5b-plus-2026.12"],
+		["a version of four parts", "rock-5b-plus-2026.12.12022.1"],
+		["a two-digit year", "rock-5b-plus-26.12.12022"],
+		["a five-digit year", "rock-5b-plus-20261.12.12022"],
+		["an empty month", "rock-5b-plus-2026..12022"],
+		["an empty build number", "rock-5b-plus-2026.12."],
+		["a letter in the build number", "rock-5b-plus-2026.12.12022a"],
+		["a suffix after the version", "rock-5b-plus-2026.12.12022-rc1"],
+		["a version without its board", "2026.12.12022"],
+		["an upper-case board id", "ROCK-5B-PLUS-2026.12.12022"],
+		["a path in the suite", "rock-5b-plus-2026.12.12022/../x"],
+		["a space in the suite", "rock-5b-plus 2026.12.12022"],
+		["a line break after the version", "rock-5b-plus-2026.12.12022\n"],
+	])(
+		"refuses %s as a suite, though the source names it too",
+		(_label, suite) => {
+			const [policy, sources] = release(suite);
+			expect(parseImageAptSource(policy, () => sources)).toEqual({
+				kind: "invalid",
+				problem: "record_schema",
+			});
+		},
+	);
+
 	it.each([
 		["another schema", record({ schema: 2 }), SOURCES],
 		["an unknown key", record({ channel: "stable" }), SOURCES],

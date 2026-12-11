@@ -225,6 +225,27 @@ describe("apt argv on an image with its own source", () => {
 		).toBe(true);
 	});
 
+	it("launch and adoption accept the pair on an image whose build number has five digits", () => {
+		const suite = "rock-5b-plus-2026.12.12022";
+		setImageAptSourceReaderForTest((file) =>
+			file === IMAGE_APT_SOURCE_POLICY
+				? POLICY.replaceAll(SUITE, suite)
+				: file === SOURCES_FILE
+					? SOURCES.replaceAll(SUITE, suite)
+					: null,
+		);
+		expect(imageAptSourceArgs()).toEqual(PAIR);
+		const argv = install(...PAIR);
+		expect(isExpectedAptAllInstallArgv(argv)).toBe(true);
+		const script = expectedAptAllScript(argv.slice(1), []);
+		expect(script).toBe(
+			`/usr/bin/apt-get -d -y upgrade --with-new-pkgs ${PAIR.join(" ")} && ${argv.join(" ")}`,
+		);
+		expect(() =>
+			validateDetachedAptServiceIdentity(unit(script)),
+		).not.toThrow();
+	});
+
 	it("adoption refuses a download stage that reads another source", () => {
 		withImageSource();
 		const installStage = `/usr/bin/apt-get ${CONFOLD.join(" ")} ${PAIR.join(" ")} ${PINNED}`;
