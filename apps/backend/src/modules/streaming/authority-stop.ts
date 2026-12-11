@@ -10,6 +10,7 @@ import {
 import type { StopResult } from "@ceraui/rpc/schemas";
 import type { StreamStopCause } from "./armed-stream-marker.ts";
 import { STOP_DEADLINE_MS } from "./start-lifecycle-timing.ts";
+import type { StopRequestDeadline } from "./stop-request-deadline.ts";
 
 /** Release and local sweep, once the engine no longer reports the stream live. */
 export const STOP_RELEASE_DEADLINE_MS = 25_000;
@@ -178,6 +179,7 @@ export function settleBound(
 	facts: StopFacts,
 	observeOnly: boolean,
 	sweep: () => Promise<void>,
+	callerDeadline?: StopRequestDeadline,
 ): BoundFlight {
 	const target = facts.target;
 	const settled = Promise.withResolvers<void>();
@@ -199,6 +201,8 @@ export function settleBound(
 	// Read at write time, so a press that joins before the write makes it the person's.
 	const wanted = (): StopCause | undefined => {
 		if (target === undefined || processChanged) return undefined;
+		// A queued Stop whose caller already got stop_timeout writes nothing new.
+		if (callerDeadline?.expired() === true) return undefined;
 		if (facts.cause === "operator") return "operator";
 		return observeOnly ? undefined : engineStopCause(facts.cause);
 	};

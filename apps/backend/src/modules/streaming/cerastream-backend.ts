@@ -1605,6 +1605,7 @@ export class CerastreamBackend implements StreamingBackend {
 	settleStop(
 		request: StopRequest,
 		sweep: () => Promise<void>,
+		deadline?: StopRequestDeadline,
 	): Promise<void> | undefined {
 		const { facts } = request;
 		if (facts?.authority !== true) return undefined;
@@ -1613,7 +1614,13 @@ export class CerastreamBackend implements StreamingBackend {
 		const observeOnly = request.observeOnly === true;
 		if (!observeOnly) this.retireSessionObservers();
 		const target = facts.target;
-		const flight = settleBound(this.authorityIo(), facts, observeOnly, sweep);
+		const flight = settleBound(
+			this.authorityIo(),
+			facts,
+			observeOnly,
+			sweep,
+			deadline,
+		);
 		const settled: Promise<void> = flight.settled
 			.then(
 				() => this.endFlight(target, undefined, observeOnly, session),
@@ -1943,7 +1950,9 @@ export class CerastreamBackend implements StreamingBackend {
 			if (ownsProbe() && status !== undefined && runtimeState === "unknown")
 				uncertainStatus();
 			const stillSilent = () => !heard && ownsProbe();
-			if (status === undefined && timedOut && stillSilent()) {
+			// On an authority peer silence is never vacancy: only the release
+			// observer's vacant frame may settle the slot.
+			if (!authority && status === undefined && timedOut && stillSilent()) {
 				const reply = await askEngineSession(client);
 				if (
 					silenceShowsNoSession(reply, client.hello.schema_version) &&
