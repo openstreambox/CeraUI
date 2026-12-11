@@ -46,8 +46,7 @@ import { logger } from "../../helpers/logger.ts";
 let usbModes: ReadonlyMap<string, CanonicalUsbMode> = new Map();
 
 /** Test seam, mirroring the `set*Runner` convention used across this family. */
-let readUsbModes: () => Promise<ReadonlyMap<string, CanonicalUsbMode>> =
-	readUsbModesFromUdev;
+let readUsbModes = readUsbModesFromUdev;
 
 export function setModemUsbModeReaderForTest(
 	reader: (() => Promise<ReadonlyMap<string, CanonicalUsbMode>>) | null,
@@ -55,11 +54,13 @@ export function setModemUsbModeReaderForTest(
 	readUsbModes = reader ?? readUsbModesFromUdev;
 }
 
-async function readUsbModesFromUdev(): Promise<
-	ReadonlyMap<string, CanonicalUsbMode>
-> {
+async function readUsbModesFromUdev(
+	readUdevDatabase?: () => Promise<string>,
+): Promise<ReadonlyMap<string, CanonicalUsbMode>> {
 	const modes = new Map<string, CanonicalUsbMode>();
-	for (const device of await createUsbEnumerator().enumerate()) {
+	const options =
+		readUdevDatabase === undefined ? undefined : { readUdevDatabase };
+	for (const device of await createUsbEnumerator(options).enumerate()) {
 		const key = deriveModemStableKey(device.physicalUid);
 		const mode = detectUsbMode(device);
 		if (key === undefined || mode === undefined) continue;
@@ -79,9 +80,11 @@ async function readUsbModesFromUdev(): Promise<
  * A composition change is itself a presence edge — the device physically
  * re-enumerates — so the poll cannot miss one.
  */
-export async function refreshModemUsbModes(): Promise<void> {
+export async function refreshModemUsbModes(
+	readUdevDatabase?: () => Promise<string>,
+): Promise<void> {
 	try {
-		usbModes = await readUsbModes();
+		usbModes = await readUsbModes(readUdevDatabase);
 	} catch (error) {
 		logger.debug("modem usb-mode refresh failed; retaining previous map", {
 			error,

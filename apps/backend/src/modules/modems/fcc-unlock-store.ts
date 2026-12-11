@@ -45,7 +45,6 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 
 import { FCC_UNLOCK_KEY_RE } from "@ceraui/rpc/schemas";
-
 import { writeFileAtomicSync } from "../../helpers/config-loader.ts";
 import { logger } from "../../helpers/logger.ts";
 import {
