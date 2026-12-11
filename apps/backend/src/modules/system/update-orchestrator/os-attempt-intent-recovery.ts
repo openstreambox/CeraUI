@@ -116,7 +116,12 @@ export async function recoverOsAttemptIntent(
 		evidence.rootSlots.filter((slot) => slot.state === "inactive").length !== 1
 	)
 		throw new OsStageError("rauc_recovery_unproven");
-	const restored = fromPersisted(intent.before);
+	const restored = {
+		...fromPersisted(intent.before),
+		...(fresh.inactiveSlotFailure
+			? { inactiveSlotFailure: fresh.inactiveSlotFailure }
+			: {}),
+	};
 	port.adopt(restored);
 	if (port.persistSnapshot) port.persistSnapshot(persisted, restored);
 	else port.persist(restored);
