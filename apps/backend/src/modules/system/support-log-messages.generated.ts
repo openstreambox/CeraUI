@@ -1342,6 +1342,9 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	["stream restoration gave up"],
 	["stream restoration run failed"],
 	["stream restoration suppressed by a planned shutdown"],
+	[
+		"stream restoration: another start holds the session, adopted, not restored",
+	],
 	["stream restoration: no boot id available; the session is not armed"],
 	["stream restoration: no link left to bond"],
 	[
@@ -2544,6 +2547,7 @@ export const SUPPORT_REASON_TEMPLATES: readonly (readonly string[])[] = [
 	["schema-unsupported"],
 	["schema_invalid"],
 	["serial_replayed"],
+	["session_busy"],
 	["setter readback differs"],
 	["setter readback missing"],
 	["setup-ap-active"],

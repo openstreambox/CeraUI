@@ -130,6 +130,25 @@ describe("the Start at boot, before the camera", () => {
 		expect(asked).toEqual([engineFailed]);
 	});
 
+	test("its wait takes no start notice back: it raised none, and one that stands is another Start's", async () => {
+		const removed: string[] = [];
+		const opens = (async (ended, deps, current) =>
+			startWaitsForNetworkInput(
+				ended,
+				{
+					removeNotice: (name) => removed.push(name),
+					...deps,
+					waitForNetworkInput: async () => "rtmp",
+				},
+				current,
+			)) as typeof startWaitsForNetworkInput;
+		expect(await autostartWaitsForInput(engineFailed, opens)).toBe("rtmp");
+		expect(removed).toEqual([]);
+		// The Start button's wait takes its own notice back, as before.
+		expect(await opens(engineFailed, {})).toBe("rtmp");
+		expect(removed).toEqual(["stream_start_failed"]);
+	});
+
 	test("a result that stands is left to the usual handling", async () => {
 		const waits = (async () => undefined) as typeof startWaitsForNetworkInput;
 		expect(await autostartWaitsForInput(engineFailed, waits)).toBeUndefined();

@@ -41,6 +41,10 @@
  * one-shot failure notice, as a connection restart does: waiting for a link
  * does not fix a cause on the box, so the streamer sees it at once.
  *
+ * A LAUNCH REFUSED BECAUSE ANOTHER START HAS THE STREAM IS NOT A FAILURE. The
+ * session is starting, streaming or being reconfigured: the run ends as
+ * adopted, its attempt spent, and nothing is published.
+ *
  * A CANCELLED LAUNCH IS NOT A FAILURE. A Stop, another Start or the streaming
  * engine itself ended it (also when the launch deadline ran out first): the
  * attempt is spent as `cancelled`, nothing is published and no window opens,
@@ -640,6 +644,16 @@ const RETRIED_FAILURES: ReadonlySet<RecoveryFailureReason> = new Set([
 ]);
 
 /**
+ * The session states in which a stream runs or is on its way. A launch refused
+ * as busy in one of them lost the session to another Start, not to a fault.
+ */
+const STREAM_HELD_STATES: ReadonlySet<LifecycleState> = new Set([
+	"starting",
+	"streaming",
+	"reconfiguring",
+]);
+
+/**
  * Start failures whose cause is on the box, not between it and the receiver: a
  * capture or audio input gone, a refused or incompatible request, an update, a
  * modem switching mode or still replaying its recovery. As after a connection
@@ -849,6 +863,20 @@ async function runOnce(
 				elapsedMs: attemptElapsedMs,
 			});
 			return { result: "blocked", reason: "start_cancelled" };
+		}
+		if (
+			launched.reason === "start_busy" &&
+			STREAM_HELD_STATES.has(deps.lifecycleState())
+		) {
+			// Another Start took the session after this run judged it idle, and
+			// has the stream running or on its way: nothing is left to restore
+			// and nothing failed. The attempt is spent as after a cancelled
+			// launch; the stream's own commit arms a fresh marker.
+			recordAttempt(deps, marker, "cancelled", attemptElapsedMs);
+			deps.logger.info(
+				"stream restoration: another start holds the session, adopted, not restored",
+			);
+			return { result: "adopted" };
 		}
 		recordAttempt(deps, marker, "failed", attemptElapsedMs, launched.reason);
 		const reconnecting =

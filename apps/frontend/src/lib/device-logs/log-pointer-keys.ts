@@ -6,6 +6,11 @@
 import type { Notification } from "@ceraui/rpc/schemas";
 
 import {
+	AUTOSTART_FAILED_GENERIC_KEY,
+	AUTOSTART_FAILED_NOTICE_KEY,
+	autostartFailureReasonKey,
+} from "../streaming/autostart-failure-notice";
+import {
 	UPDATE_REFUSED_NOTICE_KEY,
 	updateRefusalReasonKey,
 } from "../updates/update-refusal-notice";
@@ -17,6 +22,8 @@ export const LOG_POINTER_KEYS: ReadonlySet<string | undefined> = new Set([
 	"live.startFailure.retriedThenFailed",
 	"network.modem.refusal.writeFailed",
 	"network.modem.usbMode.reason.transaction_error",
+	"notifications.streamAutostartBusyFailed",
+	"notifications.streamAutostartFailedGeneric",
 	"notifications.streamAutostartNoLinksFailed",
 	"notifications.streamRecoveryFailed",
 	"notifications.streamRecoveryFailedAfterRestart",
@@ -41,11 +48,20 @@ export const LOG_POINTER_KEYS: ReadonlySet<string | undefined> = new Set([
 	"settings.updates.update_preflight_failed.value_out_of_range",
 ]);
 
-/** The key a notification's text comes from; a refusal reads as its reason's sentence. */
+/**
+ * The key a notification's text comes from; a refusal reads as its reason's
+ * sentence, and a failed automatic start with no sentence of its own as the
+ * copy that points to the logs.
+ */
 export function notificationLogKey(
 	notification: Pick<Notification, "key" | "params">,
 ): string | undefined {
-	return notification.key === UPDATE_REFUSED_NOTICE_KEY
-		? updateRefusalReasonKey(notification.params?.reason)
-		: notification.key;
+	if (notification.key === UPDATE_REFUSED_NOTICE_KEY)
+		return updateRefusalReasonKey(notification.params?.reason);
+	if (
+		notification.key === AUTOSTART_FAILED_NOTICE_KEY &&
+		autostartFailureReasonKey(notification.params) === undefined
+	)
+		return AUTOSTART_FAILED_GENERIC_KEY;
+	return notification.key;
 }

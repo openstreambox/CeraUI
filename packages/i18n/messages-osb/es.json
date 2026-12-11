@@ -787,5 +787,8 @@
 	"network.view.modemsLooking": "Buscando módems",
 	"network.view.modemsLookingBody": "El inicio aún no ha terminado. Un módem aparecerá aquí en cuanto se encuentre.",
 	"systemLogs.events.noPreviousBoot": "No hay un arranque anterior en el registro.",
-	"systemLogs.events.timeUnverified": "Hora sin verificar"
+	"systemLogs.events.timeUnverified": "Hora sin verificar",
+	"notifications.streamAutostartBusyFailed": "El inicio automático falló: el dispositivo seguía ocupado cuando lo intentó. Pulsa Iniciar transmisión para salir en vivo. Abre Configuración → Registros del sistema para ver los detalles.",
+	"notifications.streamAutostartFailed": "El inicio automático falló. {reason}",
+	"notifications.streamAutostartFailedGeneric": "El inicio automático falló. Abre Configuración → Registros del sistema para ver los detalles."
 }

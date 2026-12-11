@@ -59,6 +59,7 @@ import {
 } from "./stream-start-retry-reporting.ts";
 import { getIsStreaming, updateStatus } from "./streaming.ts";
 import { getStreamingBackend } from "./streaming-engine.ts";
+import { clearAutostartFailureNotice } from "./streamloop/autostart-failed-notice.ts";
 import {
 	retireGenerationResources,
 	stopGeneration,
@@ -77,7 +78,15 @@ let streamStartedAt: number | undefined;
 export const streamSessionProductionDeps: StreamSessionOrchestratorDeps = {
 	initialLiveness: encoderOtaStreamLiveness,
 	createAttemptId: newAttemptId,
-	setStreamingStatus: updateStatus,
+	setStreamingStatus: (streaming) => {
+		updateStatus(streaming);
+		// Every commit to streaming comes through here, a launch of any origin
+		// and a stream a read of the engine adopted alike. "The automatic start
+		// failed" is out of date either way: the box has its stream now.
+		// In the same turn: a later one would take the notice of an ending that
+		// came after this stream.
+		if (streaming) clearAutostartFailureNotice();
+	},
 	getStreamingStatus: getIsStreaming,
 	stopRuntime: async (generation, confirmUnknown, request, deadline) => {
 		await stopGeneration(generation, confirmUnknown, request, deadline);

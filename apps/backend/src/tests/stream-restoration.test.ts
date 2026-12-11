@@ -1456,6 +1456,61 @@ describe("a failed attempt goes on in the reconnect window", () => {
 		expect(h.published).toEqual([outcome]);
 	});
 
+	test.each(["starting", "streaming", "reconfiguring"] as const)(
+		"a start_busy launch that finds the session %s ends as adopted: nothing published, the attempt spent",
+		async (held) => {
+			// Another Start took the session after the run judged it idle.
+			plant();
+			const h = harness({
+				lifecycleStates: ["idle", held],
+				launchOutcome: { ok: false, reason: "start_busy" },
+				reconnect: true,
+			});
+			expect(await runStreamRestoration(h.deps)).toEqual({ result: "adopted" });
+			expect(h.handed).toHaveLength(0);
+			expect(h.published).toEqual([]);
+			expect(onDisk()?.attempt).toMatchObject({ outcome: "cancelled" });
+			expect(onDisk()?.attempt?.reason).toBeUndefined();
+			// Still one-shot: a later trigger does not launch it again.
+			expect(await runStreamRestoration(h.deps)).toEqual({
+				result: "blocked",
+				reason: "already_attempted",
+			});
+			expect(h.launches).toHaveLength(1);
+		},
+	);
+
+	test("a start_busy launch leaves the marker of the stream that won the session armed", async () => {
+		plant();
+		const h = harness({
+			lifecycleStates: ["idle", "streaming"],
+			launchOutcome: { ok: false, reason: "start_busy" },
+			// The other Start committed while this launch was refused.
+			onLaunch: () => plant({ armedAt: 2_000 }),
+		});
+		expect(await runStreamRestoration(h.deps)).toEqual({ result: "adopted" });
+		expect(onDisk()).toMatchObject({ armedAt: 2_000 });
+		expect(onDisk()?.attempt).toBeUndefined();
+	});
+
+	test.each(["idle", "reconciling", "stopping", "stop_failed"] as const)(
+		"a start_busy launch that finds the session %s is a failure",
+		async (state) => {
+			plant();
+			const h = harness({
+				lifecycleStates: ["idle", state],
+				launchOutcome: { ok: false, reason: "start_busy" },
+			});
+			const outcome = await runStreamRestoration(h.deps);
+			expect(outcome).toMatchObject({ result: "failed", reason: "start_busy" });
+			expect(h.published).toEqual([outcome]);
+			expect(onDisk()?.attempt).toMatchObject({
+				outcome: "failed",
+				reason: "start_busy",
+			});
+		},
+	);
+
 	test("a cancelled launch spends the attempt without a failure: nothing published, no window", async () => {
 		// A Stop, another Start, or the engine's own start_cancelled ended it.
 		plant();
