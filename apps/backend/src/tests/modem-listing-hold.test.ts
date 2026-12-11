@@ -1162,7 +1162,12 @@ describe("a modem's link waits for the modem list when it could be one that is s
 				}),
 				spyOn(srtla, "publishSrtlaBond").mockImplementation(async (entries) => {
 					written.push(entries.map((entry) => entry.iface).sort());
-					return {} as BindMapPublication;
+					return {
+						ok: true,
+						generation: 1,
+						changed: true,
+						sidecarPath: join(dirname(configPath), "bind-map.json"),
+					};
 				}),
 				spyOn(orchestrator, "startStreamSession").mockResolvedValue({
 					result: "started",

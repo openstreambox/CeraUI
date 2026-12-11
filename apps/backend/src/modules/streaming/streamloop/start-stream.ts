@@ -85,9 +85,14 @@ import {
 	recentRelaySession,
 	relaySessionKey,
 } from "../recent-relay-session.ts";
-import { getLastPublishedBond, runWithCurrentBond } from "../srtla.ts";
+import {
+	getLastPublishedBond,
+	IpListNotReadyError,
+	runWithCurrentBond,
+} from "../srtla.ts";
 import { resolvePinnedLaunchAudio, type StartAudio } from "../start-audio.ts";
 import {
+	IP_LIST_WRITE_FAILED,
 	StreamStartFailure,
 	typedStartFailure,
 } from "../start-failure-taxonomy.ts";
@@ -228,6 +233,9 @@ export async function maybeProbeAudioSource(
  * selected a receiver, that selection travels with the destination used by
  * the sender.
  *
+ * Restoration prepares the bond for the saved receiver before the DNS lookup;
+ * its follower uses the resolved address. Either can publish this launch's list.
+ *
  * `startAudio` is the audio configuration the Start was pressed with. Nothing here
  * reads the saved one: a save made meanwhile counts for the next Start. It has no
  * default, so no caller can launch without taking one.
@@ -242,6 +250,7 @@ export async function startStream(
 	configOverride: Partial<RuntimeConfig> | undefined,
 	startAudio: StartAudio,
 	receiver?: StreamReceiverSelection,
+	preparedBondReceiver = srtlaAddr,
 ): Promise<StartStreamResult> {
 	assertStreamLaunchOwnership();
 	const configNow = (): RuntimeConfig => ({
@@ -514,6 +523,12 @@ export async function startStream(
 		warn: (message, meta) => logger.warn(message, meta),
 	});
 	try {
+		if (
+			admittedBond?.receiver !== undefined &&
+			admittedBond.receiver !== srtlaAddr &&
+			admittedBond.receiver !== preparedBondReceiver
+		)
+			throw new IpListNotReadyError();
 		const sender = runWithCurrentBond(admittedBond, () =>
 			startStreamDeps.spawnStreamingLoop(
 				{ command: srtlaSendExec, role: "srtla_send" },
@@ -624,6 +639,15 @@ export async function startStream(
 		if (ownsLaunch()) pinDispatchedCapture();
 	} catch (error) {
 		await transaction.rollback();
+		if (error instanceof IpListNotReadyError)
+			throw new StreamStartFailure(
+				typedStartFailure(
+					attemptId,
+					"params",
+					"start_invalid",
+					IP_LIST_WRITE_FAILED,
+				),
+			);
 		if (
 			error instanceof StreamStartFailure &&
 			error.liveness === "idle" &&

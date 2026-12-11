@@ -80,7 +80,8 @@ export async function resolveBindMapArgs(
 		if (
 			bond !== undefined &&
 			!bond.publication.ok &&
-			bond.publication.reason === "timed_out"
+			bond.publication.reason === "timed_out" &&
+			bond.publication.ipListLanded !== true
 		) {
 			// The sender starts on whatever IP list is on disk, without a bind map.
 			// The writer keeps republishing; once it lands the sender is reloaded,

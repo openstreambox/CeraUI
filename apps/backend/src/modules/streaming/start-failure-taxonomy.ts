@@ -56,6 +56,8 @@ import { randomBase64 } from "../../helpers/crypto.ts";
 import { redactStreamIdText } from "../../helpers/stream-id-secret.ts";
 import type { OrchestratorPhase } from "../system/update-orchestrator/types.ts";
 
+export const IP_LIST_WRITE_FAILED = "ip_list_write_failed";
+
 export class StreamStartFailure extends Error {
 	override readonly name = "StreamStartFailure";
 
