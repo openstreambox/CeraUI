@@ -19,7 +19,7 @@ import { logger } from "../../helpers/logger.ts";
 import { run } from "../../helpers/run.ts";
 import { getms } from "../../helpers/time.ts";
 import { emitEvent } from "../events/emit.ts";
-import { isRealDevice } from "../system/device-detection.ts";
+import { hasCapability } from "../system/board-capabilities.ts";
 import {
 	notificationBroadcast,
 	notificationRemove,
@@ -28,6 +28,7 @@ import {
 	decideConnectivityClaim,
 	deviceBoundProbeExclusionReason,
 	eligibleProbeCandidates,
+	type ProbeCandidate,
 	probeExclusionReason,
 } from "./connectivity-candidates.ts";
 import {
@@ -37,7 +38,10 @@ import {
 	logConnectivityElection,
 	raceConnectivityAddresses,
 } from "./connectivity-election.ts";
-import type { DefaultRouteReleaseCondition } from "./default-route.ts";
+import type {
+	DefaultRouteAdmission,
+	DefaultRouteReleaseCondition,
+} from "./default-route.ts";
 import { dnsCacheResolve, dnsCacheValidate } from "./dns.ts";
 import { resolveDefaultRouteInterface } from "./gateway-default-interface.ts";
 import { recoverNaturalGateway } from "./gateway-natural-recovery.ts";
@@ -83,7 +87,7 @@ export function queueUpdateGw() {
 }
 
 export type GatewayElectionDeps = {
-	readonly isRealDevice: () => Promise<boolean>;
+	readonly canRouteClients: () => Promise<boolean>;
 	readonly resolve: () => ReturnType<typeof dnsCacheResolve>;
 	readonly validateDns: () => void;
 	readonly checkConnectivity: typeof checkConnectivity;
@@ -93,10 +97,12 @@ export type GatewayElectionDeps = {
 	readonly installRoute: (
 		ifname: string,
 		family: 4 | 6,
+		admit: DefaultRouteAdmission | undefined,
 		current: InterfaceCheck,
 	) => Promise<void>;
 	readonly releaseRoutes?: (
 		condition?: DefaultRouteReleaseCondition,
+		admit?: DefaultRouteAdmission,
 	) => Promise<void>;
 	readonly probes: ConnectivityProbes;
 	readonly routeRunner?: typeof run;
@@ -106,7 +112,7 @@ export type GatewayElectionDeps = {
 
 function defaultGatewayElectionDeps(): GatewayElectionDeps {
 	return {
-		isRealDevice,
+		canRouteClients: () => hasCapability("client-internet"),
 		resolve: () => dnsCacheResolve(CONNECTIVITY_CHECK_DOMAIN),
 		validateDns: () => {
 			void dnsCacheValidate(CONNECTIVITY_CHECK_DOMAIN);
@@ -115,21 +121,38 @@ function defaultGatewayElectionDeps(): GatewayElectionDeps {
 		interfaces: getNetworkInterfaces,
 		eligible: isUplinkClientSteeringEligible,
 		defaultInterface: resolveDefaultRouteInterface,
-		installRoute: (ifname, family, current) =>
-			gatewayRoutePreference.apply(ifname, family, current),
-		releaseRoutes: (condition) =>
+		installRoute: (ifname, family, admit, current) =>
+			gatewayRoutePreference.apply(ifname, family, admit, current),
+		releaseRoutes: (condition, admit) =>
 			condition
-				? gatewayRoutePreference.release(condition)
-				: gatewayRoutePreference.apply(undefined),
+				? gatewayRoutePreference.release(condition, admit)
+				: gatewayRoutePreference.apply(undefined, 4, admit),
 		probes: defaultConnectivityProbes,
 		routeRunner: run,
 	};
 }
 
+function candidateRosterIdentity(
+	candidates: readonly ProbeCandidate[],
+): string {
+	return JSON.stringify(
+		candidates
+			.map(({ name, ip, binding }) =>
+				JSON.stringify([
+					name,
+					ip,
+					binding.kind,
+					binding.kind === "device" ? binding.ifname : binding.ip,
+				]),
+			)
+			.sort(),
+	);
+}
+
 export async function updateGw(
 	deps: GatewayElectionDeps = defaultGatewayElectionDeps(),
 ): Promise<boolean> {
-	if (!(await deps.isRealDevice())) return true;
+	if (!(await deps.canRouteClients())) return true;
 	let addrs: Array<string> = [];
 	let fromCache = false;
 	try {
@@ -163,6 +186,14 @@ export async function updateGw(
 	const candidates = eligibleProbeCandidates(netif).filter((candidate) =>
 		deps.eligible(candidate.name),
 	);
+	// Capture values before the awaits; the underlying netif records may mutate.
+	const capturedRoster = candidateRosterIdentity(candidates);
+	const currentRoster: DefaultRouteAdmission = () =>
+		candidateRosterIdentity(
+			eligibleProbeCandidates(deps.interfaces()).filter((candidate) =>
+				deps.eligible(candidate.name),
+			),
+		) === capturedRoster;
 	const netdevs = new Map(
 		candidates.map((candidate) => [
 			candidate.name,
@@ -170,13 +201,25 @@ export async function updateGw(
 		]),
 	);
 	let invalidated = false;
+	// An unreadable roster is no evidence that a candidate is still current.
+	const eligibleNow = (name: string) => {
+		try {
+			return deps.eligible(name);
+		} catch {
+			return false;
+		}
+	};
+	// The netdev and address a candidate was read with. Eligibility and probe
+	// exclusions are the roster's question, admitted once at the first route write.
+	const sameNetdev = (candidate: (typeof candidates)[number]) =>
+		deps.interfaces()[candidate.name]?.ip === candidate.ip &&
+		netdevs.get(candidate.name)?.() === true;
 	const isCurrent = (candidate: (typeof candidates)[number]) => {
-		const live = deps.interfaces()[candidate.name];
 		const current =
-			live?.ip === candidate.ip &&
-			deviceBoundProbeExclusionReason(live) === undefined &&
-			deps.eligible(candidate.name) &&
-			netdevs.get(candidate.name)?.() === true;
+			sameNetdev(candidate) &&
+			deviceBoundProbeExclusionReason(deps.interfaces()[candidate.name]) ===
+				undefined &&
+			eligibleNow(candidate.name);
 		if (!current) invalidated = true;
 		return current;
 	};
@@ -244,32 +287,29 @@ export async function updateGw(
 		deps.probes,
 		isCurrent,
 	);
+	// Also carried to the owner's first mutation; neither sampled check is a lease.
+	if (!currentRoster()) {
+		logger.info(
+			"Gateway candidates changed during probing; withholding result",
+		);
+		return false;
+	}
 	logConnectivityElection(election);
 
 	const elected = election.elected;
 	const goodIf = elected?.name;
-	if (goodIf && !fromCache && addrs.length > 0) deps.validateDns();
 
 	if (elected && goodIf) {
 		const current = () => isCurrent(elected);
 		if (!current()) return replaced();
-		// Connectivity and route application are distinct claims; retract only the former.
-		recordInternetConnectivity(true);
-		notificationRemove(NO_INTERNET_NOTIFICATION);
-		if (
-			election.results.find(({ candidate }) => candidate.name === goodIf)
-				?.repository.used === "none"
-		) {
-			logger.warn(
-				"Using connectivity-only host uplink; repository HTTPS unavailable",
-				{ ifname: goodIf },
-			);
-		}
-
 		try {
 			const family = election.family ?? 4;
+			// Admitted once on the roster, the route transaction and its rollback
+			// stop only for a replaced netdev, not for a later eligibility change.
 			await interfaceEffect(current, () =>
-				deps.installRoute(goodIf, family, current),
+				deps.installRoute(goodIf, family, currentRoster, () =>
+					sameNetdev(elected),
+				),
 			);
 			if (deps.routeRunner)
 				await naturalUplinkRecovery(deps.routeRunner).observeOwnership();
@@ -282,6 +322,18 @@ export async function updateGw(
 				error: err,
 			});
 			return false;
+		}
+		if (!fromCache && addrs.length > 0) deps.validateDns();
+		recordInternetConnectivity(true);
+		notificationRemove(NO_INTERNET_NOTIFICATION);
+		if (
+			election.results.find(({ candidate }) => candidate.name === goodIf)
+				?.repository.used === "none"
+		) {
+			logger.warn(
+				"Using connectivity-only host uplink; repository HTTPS unavailable",
+				{ ifname: goodIf },
+			);
 		}
 
 		return true;
@@ -308,7 +360,7 @@ export async function updateGw(
 		return false;
 	}
 	try {
-		await deps.releaseRoutes?.();
+		await deps.releaseRoutes?.(undefined, currentRoster);
 	} catch (error) {
 		if (error instanceof InterfaceReplacedError) return replaced();
 		logger.warn("Default-route release failed", { error });

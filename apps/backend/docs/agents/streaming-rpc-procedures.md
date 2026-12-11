@@ -57,7 +57,7 @@ shared, server-owned config snapshot.
 
 ### Cleared settings and out-of-date pages [EXISTS]
 
-Every `config` broadcast goes through `broadcastConfig` (`rpc/config-broadcast.ts`), never `broadcastMsg("config", ...)` (`tests/config-broadcast-guard.test.ts` fails on one): after a write that cleared keys clients were sent, it follows the unchanged `config` frame with `config_clear { keys }` (the login snapshot counts as sent). Every `saveConfig` is followed by a check (`modules/config-save-listeners.ts`): a key clients hold that the device no longer has is published in the same tick, also when the disk write fails and when the writer broadcasts nothing. A writer that SETS a value tabs show still calls `broadcastConfig` itself, synchronously after its save. Every clearable setting and writer is a row in `tests/config-clear-sites.test.ts`; a new one adds a row. `GET_CONFIG_KEYS` (`@ceraui/rpc`) equals the keys `getConfig` returns; the frontend's reconnect hydrate depends on it (`tests/config-clear.test.ts`). `start`, `setConfig`, `setSourceVisibility`, `setAudioMix`, `switchInput`, `switchAudio` and `reloadAudioDelay` are gated by the page's build: a UI socket whose page named another build than `/opt/ceralive/build-id` (or none) is refused before its input is read, so before any change or engine call, and sent the notice "This page is out of date. Reload to continue." (key `notifications.uiOutOfDate`; `msg` is the English an older bundle without the key shows). A refused `start` resolves with its own `{ success: false, is_streaming, error: "UI_OUT_OF_DATE" }` (`uiBuildStartMiddleware`), because a page reads a thrown Start as a lost reply and shows nothing; every other call throws (`uiBuildMiddleware`), because the audio pick answers a resolved `success: false` with a second, silent try. Both shapes are pinned on the page from before the check and on today's, each against the real device, in the frontend's `src/tests/harness/refused-live-writes.test.ts`. A page that signs in to a backend of its own build, or to one with no identity, has an earlier backend's notice withdrawn (`syncOutOfDateNotice`). `stop` and `setBitrate` stay open, so a stale page can always end or lower a running stream. The device-control channel and reads are never gated, nor is anything on a backend with no identity (`tests/ui-build-admission.test.ts`; `tests/ui-build-wiring.test.ts` boots the shipped entrypoint).
+Every `config` broadcast goes through `broadcastConfig` (`rpc/config-broadcast.ts`), never `broadcastMsg("config", ...)` (`tests/config-broadcast-guard.test.ts` fails on one): after a write that cleared keys clients were sent, it follows the unchanged `config` frame with `config_clear { keys }` (the login snapshot counts as sent). Every `saveConfig` is followed by a check (`modules/config-save-listeners.ts`): a key clients hold that the device no longer has is published in the same tick, also when the disk write fails and when the writer broadcasts nothing. A writer that SETS a value tabs show still calls `broadcastConfig` itself, synchronously after its save; a writer that only sets values it cannot clear (Autostart, the hotel sign-in switch) calls `broadcastConfigFields(config, keys)` instead, which echoes those keys plus the two Stream ID flags and relays the whole config to the cloud allowlist. Every local `config` frame (broadcast, login snapshot, single-socket push) is built by `publicLocalConfig` (`helpers/local-config-projection.ts`): Stream IDs become their `*_configured` flags, then every key the log redactor's `isSensitiveKey` matches is dropped at any depth unless its value is a boolean. The pairing seed, password fields and the SRT passphrase never reach a tab in a `config` frame; the `addons` frame and the `addons.list` and `addons.getStatus` replies give each add-on's `userConfig` the same rule (`publicAddonState`); `ssh_pass` and `remote_key` stay at the top level because the SSH and cloud-remote dialogs read them (`tests/local-config-secrets.test.ts`). Every clearable setting and writer is a row in `tests/config-clear-sites.test.ts`; a new one adds a row. `GET_CONFIG_KEYS` (`@ceraui/rpc`) equals the keys `getConfig` returns; the frontend's reconnect hydrate depends on it (`tests/config-clear.test.ts`). `start`, `setConfig`, `setSourceVisibility`, `setAudioMix`, `switchInput`, `switchAudio` and `reloadAudioDelay` are gated by the page's build: a UI socket whose page named another build than `/opt/ceralive/build-id` (or none) is refused before its input is read, so before any change or engine call, and sent the notice "This page is out of date. Reload to continue." (key `notifications.uiOutOfDate`; `msg` is the English an older bundle without the key shows). A refused `start` resolves with its own `{ success: false, is_streaming, error: "UI_OUT_OF_DATE" }` (`uiBuildStartMiddleware`), because a page reads a thrown Start as a lost reply and shows nothing; every other call throws (`uiBuildMiddleware`), because the audio pick answers a resolved `success: false` with a second, silent try. Both shapes are pinned on the page from before the check and on today's, each against the real device, in the frontend's `src/tests/harness/refused-live-writes.test.ts`. A page that signs in to a backend of its own build, or to one with no identity, has an earlier backend's notice withdrawn (`syncOutOfDateNotice`). `stop` and `setBitrate` stay open, so a stale page can always end or lower a running stream. The device-control channel and reads are never gated, nor is anything on a backend with no identity (`tests/ui-build-admission.test.ts`; `tests/ui-build-wiring.test.ts` boots the shipped entrypoint).
 
 ### Composition placement [EXISTS]
 
@@ -83,6 +83,10 @@ echoes it in `applied`, and includes it in config broadcasts and `getConfig`.
 Unknown algorithms fail input validation before persistence. Remote
 `streaming.setConfig` dispatches to this same procedure.
 
+`streaming.start` saves an explicit `balancer` during start configuration and
+sends it as `bitrate.balancer` in the engine's start request. When the request
+omits it, the engine request uses the saved balancer or the default if unset.
+
 `video_codec: null` clears the saved codec; omission leaves the saved selection
 alone. Disk and config messages retain an optional, non-null codec. The next
 start therefore omits engine `codec` after a clear. Balancer saves and codec
@@ -92,6 +96,19 @@ Explicit non-null codec choices retain the existing apply-now transaction.
 saved settings does not rewrite values, and runtime defaults and start assembly
 are unchanged. Coverage: `streaming-format-settings.test.ts` and the unedited
 `on-air-baseline.test.ts`.
+
+`unset_only: ["resolution" | "framerate"]` with `encode_seen: { source,
+resolution, framerate }` (each `null` when unset) marks axes a save fills in:
+the encoder dialog sends them for values it chose itself because the device
+stored none. They are all or nothing. The handler first keeps them only on a
+save without `apply_now` whose config still holds exactly the `encode_seen`
+source and axes, with the filled ones unset. Just before the override and
+device-mode gates it asks those gates about the save with the fills, and drops
+the fills if either would refuse. So a value another session stored is never
+replaced, a fill never commits later through an apply-now transaction, and a
+fill never makes the operator's own edit refused. Like `apply_now` these are
+directives: never persisted, never echoed. Coverage:
+`capability-truth-save.test.ts`.
 
 ### Audio inputs [EXISTS]
 
@@ -235,3 +252,26 @@ the push that owns and settles its own reconfigure Stop may restart, and only
 while its original operator intent and stream generation still hold at Start
 admission. Retries of the same command share one application and acknowledgement.
 
+### Manual relay reachability
+
+`relay.validate` resolves all endpoint addresses and tries them in family-interleaved order,
+stopping on the first successful UDP reply. Each attempt has at most a 3-second timeout;
+a refused or silent address permits the next answer, including the other address
+family. The socket binds `::` for IPv6 and `0.0.0.0` for IPv4. Bun setup codes
+ENETUNREACH, EHOSTUNREACH, EAFNOSUPPORT and EADDRNOTAVAIL are probe refusals;
+unexpected setup failures propagate only if no address succeeds. Message text alone
+is not a system-error classifier. If every address fails, the last probe reason
+is returned. This probe demonstrates UDP reachability, not an SRT handshake.
+
+Validation interleaves IPv4 and IPv6 answers, starting with IPv4 (the live
+sender's preference when an IPv4 bond is available). A nine-second total budget
+includes DNS and socket setup, with at most three seconds per probe. This leaves
+21 seconds of margin before the client's 30-second RPC timeout. DNS expiry
+returns a DNS failure; exhausted silent probes return `probe / timeout`. Late
+DNS answers cannot start probes, and late socket setup closes its socket.
+Unexpected setup errors are retained while other answers are tried, and surface
+only if none succeeds.
+
+Success reports the answering family (`IPv4` or `IPv6`) in the validation result
+and manual endpoint dialog. This proves one address replied, not that every
+address or the address later selected by the live sender is reachable.
