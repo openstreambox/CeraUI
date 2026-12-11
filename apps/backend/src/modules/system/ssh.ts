@@ -477,6 +477,13 @@ export function setSshPersistent(
 					return { saved: false, observedEnabled: previous === "enabled" };
 				}
 
+				// Before any change: an explicit choice must not stay exempt from
+				// enforcement because the marker that exempts it outlived the save.
+				if (!endSshBootAdoption()) {
+					clearSshBootAdoptionFence(ownedFence);
+					return { saved: false, observedEnabled: previous === "enabled" };
+				}
+
 				const requested = enabled ? "enabled" : "disabled";
 				let confirmed: string | undefined;
 				let commandsSettled = false;
@@ -487,7 +494,6 @@ export function setSshPersistent(
 					if (confirmed === requested) {
 						saveSshPersistenceChoice(enabled);
 						clearSshBootAdoptionFence(ownedFence);
-						endSshBootAdoption();
 						return { saved: true, observedEnabled: enabled };
 					}
 				} catch (err) {
@@ -547,13 +553,17 @@ export function setSshPersistent(
 // Set by reconciliation; an explicit save ends this boot's adoption exemption.
 let sshBootAdoptionMarker = "/run/ceralive/ssh-persistence-adopted";
 
-function endSshBootAdoption(): void {
+/** False when the marker is still there: the caller must not save. */
+function endSshBootAdoption(): boolean {
 	try {
 		unlinkSync(sshBootAdoptionMarker);
 	} catch (err) {
-		if ((err as NodeJS.ErrnoException).code !== "ENOENT")
-			logger.warn("Could not end SSH boot adoption for this boot", { err });
+		if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+			logger.error("Could not end SSH boot adoption for this boot", { err });
+			return false;
+		}
 	}
+	return true;
 }
 
 /**
@@ -587,10 +597,12 @@ export function reconcileSshPersistence(
 			const isEnabled =
 				deps.systemctlIsEnabled ?? defaultSshStatusDeps.systemctlIsEnabled;
 			const choice = config.ssh_persistent;
+			// A new boot clears /run, so the marker means this boot adopted the
+			// choice, also when the backend stopped before marking the boot
+			// reconciled: the unit and the running service stay as they are.
+			const adopted = choice !== undefined && existsSync(adoptedThisBoot);
 			try {
-				// Only a reconciled boot can have adopted; a new boot clears /run.
-				if (choice !== undefined && !firstRun && existsSync(adoptedThisBoot))
-					return;
+				if (adopted) return;
 				const state = await readSshEnabledState(isEnabled);
 				if (choice === false) {
 					if (state === "enabled") {
@@ -621,7 +633,7 @@ export function reconcileSshPersistence(
 				if (firstRun) {
 					// Stop replaces a waiting start job even if removing the link
 					// failed. A failed stop leaves the marker absent for retry.
-					if (choice === false) await sshServiceRunner("stop");
+					if (choice === false && !adopted) await sshServiceRunner("stop");
 					writeFileSync(bootMarker, "", { flag: "wx", mode: 0o600 });
 				}
 			}
