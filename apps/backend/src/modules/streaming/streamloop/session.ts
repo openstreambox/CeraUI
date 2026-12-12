@@ -482,6 +482,7 @@ export async function start(
 			undefined,
 			startAudio,
 			c.snapshot,
+			c.receiver,
 		);
 	} catch (err) {
 		if (sessionResources?.generation === generation) {
