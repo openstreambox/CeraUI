@@ -11,6 +11,7 @@ import {
 	beforeEach,
 	describe,
 	expect,
+	spyOn,
 	test,
 } from "bun:test";
 import {
@@ -25,6 +26,7 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
+import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -369,6 +371,22 @@ describe("addSshKey and removeSshKey", () => {
 		expect(after.gid).toBe(before.gid);
 		expect(after.ino).not.toBe(before.ino);
 		expect(tempLeftovers()).toEqual([]);
+	});
+
+	test("gives the new file the store's owner before it replaces the store", async () => {
+		// Without root every new file is ours anyway, so watch the call itself.
+		writeStore("", 0o600);
+		const { uid, gid } = statSync(store);
+		const probe = await open(store, "r");
+		const fileHandle = Object.getPrototypeOf(probe);
+		await probe.close();
+		const chown = spyOn(fileHandle, "chown");
+		try {
+			expect((await addSshKey(ed25519Line())).success).toBe(true);
+			expect(chown.mock.calls).toEqual([[uid, gid]]);
+		} finally {
+			chown.mockRestore();
+		}
 	});
 
 	test("hands the store's own owner to the writer", async () => {
