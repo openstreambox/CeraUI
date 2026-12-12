@@ -22,6 +22,9 @@ function fixture(
 		readonly maxMs?: number;
 		readonly links?: string[];
 		readonly start?: () => Promise<StartResult>;
+		readonly newestTimerFirst?: boolean;
+		readonly windowOpenDelayMs?: number;
+		readonly beginRestartDelayMs?: number;
 	} = {},
 ) {
 	let clock = 1_000;
@@ -38,6 +41,9 @@ function fixture(
 	const calls: string[] = [];
 	const published: Array<StreamReconnectStatus | null> = [];
 	const wanted: Array<() => boolean> = [];
+	/** What kind of window each announcement was made for. */
+	const backWindows: unknown[] = [];
+	const endedWindows: unknown[] = [];
 	let restarting = 0;
 	let nextStart: (() => Promise<StartResult>) | undefined = options.start;
 	/** Restoration's marker, by name: the session's own until something arms another. */
@@ -61,12 +67,14 @@ function fixture(
 		},
 		onOperatorStop: (listener) => {
 			stopListeners.add(listener);
+			clock += options.windowOpenDelayMs ?? 0;
 			return () => stopListeners.delete(listener);
 		},
 		isStreaming: () => streaming,
 		beginRestart: () => {
 			restarting++;
 			calls.push("restarting");
+			clock += options.beginRestartDelayMs ?? 0;
 			let ended = false;
 			return () => {
 				if (ended) return;
@@ -84,11 +92,16 @@ function fixture(
 			published.push(status);
 			calls.push(`publish:${status?.state ?? "none"}`);
 		},
-		announceReconnected: () => calls.push("announce:reconnected"),
-		announceExpired: (reason, token, input, resumes) =>
+		announceReconnected: (window) => {
+			backWindows.push(window);
+			calls.push("announce:reconnected");
+		},
+		announceExpired: (reason, token, input, resumes, window) => {
+			endedWindows.push(window);
 			calls.push(
 				`announce:expired:${reason}:${token}${input ? `:${input}` : ""}${resumes ? ":resumes" : ""}`,
-			),
+			);
+		},
 		networkInput: () => networkInput,
 		publisherAway: () => away,
 		inputLikelyEmpty: () => likelyEmpty,
@@ -120,9 +133,9 @@ function fixture(
 	const advance = async (ms: number) => {
 		const until = clock + ms;
 		for (;;) {
-			const due = timers
-				.filter((timer) => timer.live && timer.at <= until)
-				.sort((a, b) => a.at - b.at)[0];
+			const queue = timers.filter((timer) => timer.live && timer.at <= until);
+			if (options.newestTimerFirst) queue.reverse();
+			const [due] = queue.sort((a, b) => a.at - b.at);
 			if (due === undefined) break;
 			clock = due.at;
 			due.live = false;
@@ -142,6 +155,8 @@ function fixture(
 			nextMarker = marker;
 		},
 		wanted,
+		backWindows,
+		endedWindows,
 		advance,
 		flush,
 		liveTimers: () => timers.filter((timer) => timer.live).length,
@@ -988,6 +1003,42 @@ describe("the reconnect window after a failed stream restoration", () => {
 		expect(f.markers.armed).toBeUndefined();
 	});
 
+	test("a boot Start taking over an expired restoration wait refreshes once and cancellation spends the saved marker", async () => {
+		const f = fixture({ links: ["10.0.0.2"], maxMs: 30_000 });
+		const r = restoration([], () => ["192.0.2.9"]);
+		f.setAway("empty");
+		f.reconnect.afterRestorationFailed(
+			{ ...r.episode, networkInput: () => "srt" },
+			REMOTE,
+		);
+		await f.advance(30_000);
+		expect(f.reconnect.status()?.state).toBe("expired");
+
+		f.setMissingInput("rtmp");
+		f.setNextMarker("boot start");
+		expect(f.reconnect.afterStartWithoutInput("boot")).toBe(true);
+		expect(f.reconnect.status()).toMatchObject({
+			first_start: true,
+			input: "rtmp",
+		});
+		expect(f.markers.armed).toBe("boot start");
+		expect(f.calls.filter((call) => call === "rearm-restoration")).toHaveLength(
+			1,
+		);
+
+		f.nextStart(async () => {
+			f.setNextMarker("saved during retry");
+			f.reconnect.savedLaunchChanged();
+			return { result: "cancelled" };
+		});
+		f.setAway(undefined);
+		expect(f.reconnect.inputReturned()).toBe("pending");
+		await f.advance(EDGE_SPACING_MS);
+		expect(f.reconnect.status()).toBeNull();
+		expect(f.calls).toContain("spend-restoration:saved during retry");
+		expect(f.markers.armed).toBeUndefined();
+	});
+
 	test("a cancelled attempt after the camera's return reopened the window spends the marker armed then", async () => {
 		const f = fixture({ links: ["10.0.0.2"], maxMs: 30_000 });
 		f.setMissingInput("rtmp");
@@ -1691,6 +1742,74 @@ describe("the window waits for the camera instead of starting the engine", () =>
 });
 
 describe("a Start with nothing publishing to the network input", () => {
+	test.each(["deadline", "probe"] as const)(
+		"at 30 s, only the deadline is armed with %s-first tie breaking",
+		async (firstTimer) => {
+			const f = fixture({
+				links: ["10.0.0.2"],
+				maxMs: 30_000,
+				newestTimerFirst: firstTimer === "probe",
+			});
+			f.setMissingInput("rtmp");
+			expect(f.reconnect.afterStartWithoutInput()).toBe(true);
+			await f.advance(29_999);
+			expect(f.reconnect.status()).toMatchObject({ remaining_ms: 1 });
+			const timersBeforeDeadline = f.liveTimers();
+			await f.advance(1);
+			expect(f.attempts()).toBe(0);
+			expect(f.published.at(-1)).toEqual({
+				state: "expired",
+				reason: "no_input",
+				input: "rtmp",
+				resumes: true,
+				first_start: true,
+				token: "tok-1",
+			});
+			expect(f.endedWindows).toHaveLength(1);
+			expect(timersBeforeDeadline).toBe(1);
+		},
+	);
+
+	test("a clock tick while opening the wait cannot leave room for a probe", async () => {
+		const f = fixture({
+			links: ["10.0.0.2"],
+			maxMs: 30_000,
+			windowOpenDelayMs: 1,
+		});
+		f.setMissingInput("rtmp");
+		expect(f.reconnect.afterStartWithoutInput()).toBe(true);
+		const opened = f.published.at(-1);
+		await f.advance(29_999);
+		expect(f.attempts()).toBe(0);
+		expect(f.reconnect.status()).toMatchObject({ remaining_ms: 1 });
+		await f.advance(1);
+		expect(f.published.at(-1)).toMatchObject({
+			state: "expired",
+			reason: "no_input",
+			first_start: true,
+		});
+		expect(opened).toMatchObject({ remaining_ms: 30_000 });
+	});
+
+	test("time spent raising the restarting flag counts toward the deadline", async () => {
+		const f = fixture({
+			links: ["10.0.0.2"],
+			maxMs: 30_000,
+			beginRestartDelayMs: 1,
+		});
+		f.setMissingInput("rtmp");
+		expect(f.reconnect.afterStartWithoutInput()).toBe(true);
+		expect(f.published.at(-1)).toMatchObject({ remaining_ms: 29_999 });
+		await f.advance(29_998);
+		expect(f.reconnect.status()).toMatchObject({ remaining_ms: 1 });
+		await f.advance(1);
+		expect(f.published.at(-1)).toMatchObject({
+			state: "expired",
+			reason: "no_input",
+		});
+		expect(f.attempts()).toBe(0);
+	});
+
 	test("opens the window, which waits for the camera and starts the stream when it arrives", async () => {
 		const f = fixture({ links: ["10.0.0.2"] });
 		f.setMissingInput("rtmp");
@@ -1699,6 +1818,7 @@ describe("a Start with nothing publishing to the network input", () => {
 			state: "reconnecting",
 			remaining_ms: 120_000,
 			input: "rtmp",
+			first_start: true,
 			token: "tok-1",
 		});
 		expect(f.restarting()).toBe(1);
@@ -1787,10 +1907,12 @@ describe("a Start with nothing publishing to the network input", () => {
 		});
 		const attempts = f.attempts();
 		expect(f.reconnect.afterStartWithoutInput()).toBe(true);
+		// The stream that window reconnected is given up: this Start starts one.
 		expect(f.reconnect.status()).toEqual({
 			state: "reconnecting",
 			remaining_ms: 120_000,
 			input: "rtmp",
+			first_start: true,
 			token: "tok-2",
 		});
 		expect(f.calls).toContain("clear-expired");
@@ -1815,5 +1937,223 @@ describe("a Start with nothing publishing to the network input", () => {
 		const before = f.reconnect.status();
 		expect(f.reconnect.afterStartWithoutInput()).toBe(false);
 		expect(f.reconnect.status()).toEqual(before);
+	});
+});
+
+describe("a window that began with a Start, with no stream before it", () => {
+	const STARTED = { firstStart: true, atBoot: false };
+
+	test("says so in its first status, which goes out before the restarting flag", () => {
+		const f = fixture({ links: ["10.0.0.2"] });
+		f.setMissingInput("rtmp");
+		expect(f.reconnect.afterStartWithoutInput()).toBe(true);
+		// A page that had the flag alone would say a connection is restarting.
+		expect(f.calls.slice(0, 3)).toEqual([
+			"rearm-restoration",
+			"publish:reconnecting",
+			"restarting",
+		]);
+		expect(f.published[0]).toMatchObject({
+			state: "reconnecting",
+			first_start: true,
+			input: "rtmp",
+		});
+	});
+
+	test("a window for a stream that ran says nothing of the kind, and raises the flag first", () => {
+		const f = fixture({ links: [] });
+		f.lose();
+		expect(f.calls.slice(0, 3)).toEqual([
+			"rearm-restoration",
+			"restarting",
+			"publish:reconnecting",
+		]);
+		for (const status of f.published)
+			expect(status).not.toHaveProperty("first_start");
+	});
+
+	test("the stream that then starts is announced as started, not as back", async () => {
+		const f = fixture({ links: ["10.0.0.2"] });
+		f.setMissingInput("rtmp");
+		f.reconnect.afterStartWithoutInput();
+		f.setAway(undefined);
+		f.nextStart(() => Promise.resolve({ result: "started" }));
+		f.reconnect.inputReturned();
+		await f.advance(EDGE_SPACING_MS);
+		expect(f.reconnect.status()).toBeNull();
+		expect(f.backWindows).toEqual([STARTED]);
+	});
+
+	test("a stream that comes back after every link was lost is announced as back", async () => {
+		const f = fixture({ links: [] });
+		f.lose();
+		f.nextStart(() => Promise.resolve({ result: "started" }));
+		await f.setLinks(["10.0.0.2"]);
+		await f.advance(EDGE_SPACING_MS);
+		expect(f.backWindows).toEqual([{ firstStart: false, atBoot: false }]);
+	});
+
+	test("running out, it ends as a start that did not happen, and the end state says so too", async () => {
+		const f = fixture({ links: ["10.0.0.2"] });
+		f.setMissingInput("rtmp");
+		f.reconnect.afterStartWithoutInput();
+		await f.advance(120_000);
+		expect(f.reconnect.status()).toMatchObject({
+			state: "expired",
+			reason: "no_input",
+			first_start: true,
+		});
+		expect(f.endedWindows).toEqual([{ ...STARTED, toldBefore: false }]);
+		// The wait for the camera ends: the same ending, said again, not another.
+		await f.advance(INPUT_WAIT_MAX_MS);
+		expect(f.endedWindows).toEqual([
+			{ ...STARTED, toldBefore: false },
+			{ ...STARTED, toldBefore: true },
+		]);
+		expect(f.reconnect.status()).toMatchObject({ first_start: true });
+	});
+
+	test("Keep trying keeps it a start", async () => {
+		const f = fixture({ links: ["10.0.0.2"] });
+		f.setMissingInput("rtmp");
+		f.reconnect.afterStartWithoutInput();
+		await f.advance(120_000);
+		const token = f.reconnect.status()?.token ?? "";
+		expect(f.reconnect.keepTrying(token)).toBe("reconnecting");
+		expect(f.reconnect.status()).toMatchObject({
+			state: "reconnecting",
+			first_start: true,
+		});
+	});
+
+	test("a window still reconnecting a stream that ran keeps saying that when it takes a Start", async () => {
+		const f = fixture({ links: ["10.0.0.2"] });
+		f.setMissingInput("rtmp");
+		f.reconnect.afterRestartStartFailed({ totalLoss: false, inputLost: true });
+		await f.advance(INPUT_PROBE_MS);
+		expect(f.reconnect.afterStartWithoutInput()).toBe(true);
+		// Its viewers still wait for that stream.
+		expect(f.reconnect.status()).not.toHaveProperty("first_start");
+		await f.advance(120_000);
+		expect(f.endedWindows).toEqual([
+			{ firstStart: false, atBoot: false, toldBefore: false },
+		]);
+	});
+
+	test("a window for a stream that ran ends as before", async () => {
+		const f = fixture({ links: [] });
+		f.lose();
+		await f.advance(120_000);
+		expect(f.reconnect.status()).not.toHaveProperty("first_start");
+		expect(f.endedWindows).toEqual([
+			{ firstStart: false, atBoot: false, toldBefore: false },
+		]);
+	});
+});
+
+describe("the window a Start at boot opened", () => {
+	const BOOT = { firstStart: true, atBoot: true };
+
+	test("is the box's own: its end is told as that Start's ending", async () => {
+		const f = fixture({ links: ["10.0.0.2"] });
+		f.setMissingInput("rtmp");
+		expect(f.reconnect.afterStartWithoutInput("boot")).toBe(true);
+		expect(f.reconnect.status()).toMatchObject({ first_start: true });
+		await f.advance(120_000);
+		expect(f.endedWindows).toEqual([{ ...BOOT, toldBefore: false }]);
+	});
+
+	test("a stream that starts in it is announced as started", async () => {
+		const f = fixture({ links: ["10.0.0.2"] });
+		f.setMissingInput("rtmp");
+		f.reconnect.afterStartWithoutInput("boot");
+		f.setAway(undefined);
+		f.nextStart(() => Promise.resolve({ result: "started" }));
+		f.reconnect.inputReturned();
+		await f.advance(EDGE_SPACING_MS);
+		expect(f.backWindows).toEqual([BOOT]);
+	});
+
+	test("Keep trying makes it the person's: a second end is theirs, not the boot's", async () => {
+		const f = fixture({ links: ["10.0.0.2"] });
+		f.setMissingInput("rtmp");
+		f.reconnect.afterStartWithoutInput("boot");
+		await f.advance(120_000);
+		const token = f.reconnect.status()?.token ?? "";
+		expect(f.reconnect.keepTrying(token)).toBe("reconnecting");
+		await f.advance(120_000);
+		expect(f.endedWindows.at(-1)).toEqual({
+			firstStart: true,
+			atBoot: false,
+			toldBefore: false,
+		});
+	});
+
+	test("a Start a person presses while it waits makes it theirs as well", async () => {
+		const f = fixture({ links: ["10.0.0.2"] });
+		f.setMissingInput("rtmp");
+		f.reconnect.afterStartWithoutInput("boot");
+		await f.advance(INPUT_PROBE_MS);
+		expect(f.reconnect.afterStartWithoutInput()).toBe(true);
+		await f.advance(120_000);
+		expect(f.endedWindows).toEqual([
+			{ firstStart: true, atBoot: false, toldBefore: false },
+		]);
+	});
+
+	test("a Start at boot that joins a window still reconnecting a stream that ran leaves it that stream's", async () => {
+		const f = fixture({ links: ["10.0.0.2"] });
+		f.setMissingInput("rtmp");
+		f.reconnect.afterRestartStartFailed({ totalLoss: false, inputLost: true });
+		await f.advance(INPUT_PROBE_MS);
+		expect(f.reconnect.afterStartWithoutInput("boot")).toBe(true);
+		// The page keeps saying "Reconnecting", so the ending is the window's.
+		expect(f.reconnect.status()).not.toHaveProperty("first_start");
+		await f.advance(120_000);
+		expect(f.endedWindows).toEqual([
+			{ firstStart: false, atBoot: false, toldBefore: false },
+		]);
+	});
+
+	test("the camera's return reopens it, and running out again is no second ending of that Start", async () => {
+		const f = fixture({ links: ["10.0.0.2"], maxMs: 30_000 });
+		f.setMissingInput("rtmp");
+		f.reconnect.afterStartWithoutInput("boot");
+		await f.advance(30_000);
+		expect(f.endedWindows).toEqual([{ ...BOOT, toldBefore: false }]);
+		// The camera publishes, the window opens again, and no attempt starts it.
+		f.setMissingInput(undefined);
+		f.nextStart(() => Promise.resolve({ result: "failed" }));
+		expect(f.reconnect.inputReturned()).toBe("reopened");
+		await f.advance(30_000);
+		expect(f.reconnect.status()).toMatchObject({ state: "expired" });
+		expect(f.endedWindows).toEqual([
+			{ ...BOOT, toldBefore: false },
+			{ ...BOOT, toldBefore: true },
+		]);
+	});
+
+	test("a Start that takes the window after an ending begins a new one", async () => {
+		const f = fixture({ links: ["10.0.0.2"], maxMs: 30_000 });
+		f.setMissingInput("rtmp");
+		f.reconnect.afterStartWithoutInput("boot");
+		await f.advance(30_000);
+		expect(f.reconnect.afterStartWithoutInput()).toBe(true);
+		await f.advance(30_000);
+		expect(f.endedWindows.at(-1)).toEqual({
+			firstStart: true,
+			atBoot: false,
+			toldBefore: false,
+		});
+	});
+
+	test("a Start at boot that takes a window which ran out makes it the box's own", async () => {
+		const f = fixture({ links: ["10.0.0.2"] });
+		f.setMissingInput("rtmp");
+		f.reconnect.afterRestartStartFailed({ totalLoss: false, inputLost: true });
+		await f.advance(120_000);
+		expect(f.reconnect.afterStartWithoutInput("boot")).toBe(true);
+		await f.advance(120_000);
+		expect(f.endedWindows.at(-1)).toEqual({ ...BOOT, toldBefore: false });
 	});
 });
