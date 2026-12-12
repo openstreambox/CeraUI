@@ -4,5 +4,6 @@
 	"live.networkIngest.instructions": "وجِّه تطبيق البث أو المُشفِّر إلى هذا العنوان ثم ابدأ النشر.",
 	"live.networkIngest.subtitle": "صِل جهاز الإرسال بالشبكة التي ينتمي إليها عنوان النشر الظاهر في CeraUI.",
 	"network.view.totalBandwidth": "كل حركة البيانات",
+	"settings.deviceHealth.cores.headlineEncoding": "المُرمِّز مشغول",
 	"settings.pairing.scanToPair": "أو امسح رمز QR هذا للإقران فورًا."
 }

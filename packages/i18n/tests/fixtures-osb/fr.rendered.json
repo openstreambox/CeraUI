@@ -3,5 +3,6 @@
 	"live.networkIngest.instructions": "Pointez votre app de streaming ou votre encodeur vers cette adresse, puis commencez à publier.",
 	"live.networkIngest.subtitle": "Connectez l’émetteur au réseau correspondant à l’adresse de publication affichée dans CeraUI.",
 	"network.view.totalBandwidth": "Tout le trafic",
+	"settings.deviceHealth.cores.headlineEncoding": "Encodeur occupé",
 	"settings.pairing.scanToPair": "Ou scannez ce QR code pour appairer instantanément."
 }
