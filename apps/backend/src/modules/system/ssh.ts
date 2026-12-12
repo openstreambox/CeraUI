@@ -17,7 +17,8 @@
 
 /* SSH control */
 
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { SpawnTimeoutError } from "../../helpers/bounded-spawn.ts";
 import { randomBase64 } from "../../helpers/crypto.ts";
 import { execFileP } from "../../helpers/exec.ts";
@@ -486,6 +487,7 @@ export function setSshPersistent(
 					if (confirmed === requested) {
 						saveSshPersistenceChoice(enabled);
 						clearSshBootAdoptionFence(ownedFence);
+						endSshBootAdoption();
 						return { saved: true, observedEnabled: enabled };
 					}
 				} catch (err) {
@@ -542,12 +544,26 @@ export function setSshPersistent(
 	});
 }
 
+// Set by reconciliation; an explicit save ends this boot's adoption exemption.
+let sshBootAdoptionMarker = "/run/ceralive/ssh-persistence-adopted";
+
+function endSshBootAdoption(): void {
+	try {
+		unlinkSync(sshBootAdoptionMarker);
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code !== "ENOENT")
+			logger.warn("Could not end SSH boot adoption for this boot", { err });
+	}
+}
+
 /**
  * Restore the /data-backed boot choice on this slot, after password sync.
  * Migration records on only for a persistent link, and learns nothing while
  * an unresolved boot-persistence change fences this slot. On the first
  * reconciliation this boot, an explicit off stops the service, including a
- * queued start. Boot must continue after any probe, command or save error.
+ * queued start. A choice adopted from the unit leaves the unit alone for the
+ * rest of the boot, also after a backend restart, until an explicit save.
+ * Boot must continue after any probe, command or save error.
  */
 export function reconcileSshPersistence(
 	passwordSynced: boolean,
@@ -561,12 +577,20 @@ export function reconcileSshPersistence(
 		const bootMarker =
 			deps.bootMarkerPath ?? "/run/ceralive/ssh-persistence-reconciled";
 		const firstRun = !existsSync(bootMarker);
+		const adoptedThisBoot = join(
+			dirname(bootMarker),
+			"ssh-persistence-adopted",
+		);
+		sshBootAdoptionMarker = adoptedThisBoot;
 		const config = getConfig();
 		try {
 			const isEnabled =
 				deps.systemctlIsEnabled ?? defaultSshStatusDeps.systemctlIsEnabled;
 			const choice = config.ssh_persistent;
 			try {
+				// Only a reconciled boot can have adopted; a new boot clears /run.
+				if (choice !== undefined && !firstRun && existsSync(adoptedThisBoot))
+					return;
 				const state = await readSshEnabledState(isEnabled);
 				if (choice === false) {
 					if (state === "enabled") {
@@ -577,6 +601,8 @@ export function reconcileSshPersistence(
 				if (choice === undefined) {
 					if (!state) return;
 					if (canAdoptSshBootState()) {
+						// Marked first: a restart must not enforce a choice this boot adopted.
+						writeFileSync(adoptedThisBoot, "", { mode: 0o600 });
 						saveSshPersistenceChoice(parseSystemctlIsEnabled(state));
 					} else {
 						logger.warn("SSH boot preference not learned from this slot");
