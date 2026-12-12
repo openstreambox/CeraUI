@@ -1,3 +1,4 @@
+import { isStreamReconcileHoldReleased } from "../system/stream-reconciliation-latch.ts";
 import type { SessionLiveness } from "./stream-session-ownership.ts";
 
 // The composition root installs its reader; early/cyclic consumers stay unknown.
@@ -29,7 +30,10 @@ export function publishStreamSessionUnconfirmed(next: boolean): boolean {
 	return true;
 }
 
-/** True while the session cannot confirm that no stream is running. */
+/** True while the session cannot confirm that no stream is running. That
+ * includes boot before the reconcile has returned or thrown: with no session
+ * marker the session publishes idle until the reconcile begins, and radios and
+ * modems are already listed by then. */
 export function isStreamSessionUnconfirmed(): boolean {
-	return unconfirmed;
+	return unconfirmed || !isStreamReconcileHoldReleased();
 }
