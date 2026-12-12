@@ -721,10 +721,14 @@ runs a package check just because the two disagree: a tick that did would
 check packages where the settings or the cellular rule say not to, and would
 hold up the image check that is due.
 
-Images without the record keep their behaviour throughout: the fence is not
-consulted, a stream during the download returns the plan to the offer
-(`DOWNLOAD_ABORTED_FOR_STREAM`), install failures keep their own reasons and
-the shared `failed`, and the legacy loop runs as before.
+Images without the record keep the default launch path. A stream during an
+active download returns the plan to the offer (`DOWNLOAD_ABORTED_FOR_STREAM`).
+If the capable path's install-time discovery fails before launch, the wire
+publishes `failed` with the cleared progress and keeps the outcome under the
+install's ticket. The orchestrator records `package_install_refused`, even if
+the Packages card has already rechecked. A successful discovery supersedes
+the wire failure, and both package and image checks can run again. Commit
+failure events use the event schema's reason limit.
 
 `dpkg_interrupted` reaches the wire as an install failure's reason and as a
 package check's failure reason. Either means an earlier dpkg run was left
