@@ -63,6 +63,7 @@ import {
 } from "./automatic-carrier-intent.ts";
 import { selectCarrierProfile } from "./carrier-profile-scope.ts";
 import { automaticProfileConnectionFlags } from "./cellular-preparation.ts";
+import { requestDataPathCheck } from "./data-path-check.ts";
 import { readFiveGPreference } from "./five-g-preference.ts";
 import { fm350InternalCallEnabled } from "./fm350-internal-call-gate.ts";
 import { resolveGsmAutoconfigSupport } from "./gsm-autoconfig.ts";
@@ -832,6 +833,15 @@ async function applyModemConfigClaimed(
 		} else if (result) {
 			const before = readFiveGPreference(modem.radio_modes);
 			modem.network_type.active = msg.network_type;
+			// The write landing says nothing about the data session: on one FM350
+			// firmware it died within seconds while every listing still read
+			// connected. The status poll checks the path itself.
+			requestDataPathCheck(
+				(deps.networkTypeRestart ?? defaultNetworkTypeRestartDeps).stableKeyFor(
+					msg.device,
+				),
+				"network-type",
+			);
 			// The saved 5G/LTE choice follows this write, so the two controls
 			// cannot disagree. Saving is bookkeeping: its failure is logged, and
 			// the save itself still reports what the radio did.
