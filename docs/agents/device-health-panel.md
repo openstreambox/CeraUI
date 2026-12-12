@@ -83,6 +83,12 @@ body is 632 px, so the strip keeps three columns and the panel does not scroll.
 `telemetry-grid-fit.spec.ts` sweeps both, the kiosk and the modem detail card,
 in six locales, at a 12 px floor.
 
+**The status region names the encoder once.** The panel's one polite region
+ends with the encoder cores. For Idle and Not reported that is the section
+title and the headline. The busy headline names the encoder itself, so it is
+announced alone. `DeviceHealthDialog.test.ts` reads the region for each state
+in all ten locales.
+
 
 **The power band shows the board's DC-in voltage where the board can measure
 it, and nothing more.** Which boards can is a per-board schematic fact kept in
