@@ -22,6 +22,10 @@ import {
 	remoteConfigInputSchema,
 	revisionsSchema,
 	sensorsStatusSchema,
+	sshKeyAddInputSchema,
+	sshKeyAddResponseSchema,
+	sshKeyRemoveInputSchema,
+	sshKeysResponseSchema,
 	sshPersistentInputSchema,
 	successResponseSchema,
 	syslogInputSchema,
@@ -86,6 +90,11 @@ import {
 	startStopSsh,
 } from "../../modules/system/ssh.ts";
 import { sshDisruptiveResponse } from "../../modules/system/ssh-disruptive-response.ts";
+import {
+	addSshKey,
+	listSshKeys,
+	removeSshKey,
+} from "../../modules/system/ssh-keys.ts";
 import { isHeldOnlyByCarryingStartup } from "../../modules/system/stream-liveness-source.ts";
 import {
 	joinTailscaleResult,
@@ -458,6 +467,26 @@ export const sshResetPasswordProcedure = authedProcedure
 			? { success: false }
 			: { success: true, password };
 	});
+
+/**
+ * SSH public keys of the default SSH user.
+ *
+ * Not gated on streaming or updates: saving the key list touches neither the
+ * SSH service nor the running stream. Password login is not changed.
+ */
+export const sshKeysListProcedure = authedProcedure
+	.output(sshKeysResponseSchema)
+	.handler(async () => listSshKeys());
+
+export const sshKeyAddProcedure = authedProcedure
+	.input(sshKeyAddInputSchema)
+	.output(sshKeyAddResponseSchema)
+	.handler(async ({ input }) => addSshKey(input.key));
+
+export const sshKeyRemoveProcedure = authedProcedure
+	.input(sshKeyRemoveInputSchema)
+	.output(sshKeysResponseSchema)
+	.handler(async ({ input }) => removeSshKey(input.fingerprint));
 
 /**
  * Get available cloud providers

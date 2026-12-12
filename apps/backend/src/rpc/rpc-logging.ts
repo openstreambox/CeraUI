@@ -55,6 +55,9 @@ const SENSITIVE_PROCEDURES: ReadonlySet<string> = new Set([
 	// Free-form add-on settings: nothing says which of them are secrets.
 	"addons.install",
 	"addons.configure",
+	// The pasted text of an SSH key: a private key pasted by mistake is refused,
+	// but the trace would still keep it.
+	"system.sshKeyAdd",
 ]);
 
 /** Length of the per-call correlation id (first hex chars of a UUIDv4). */

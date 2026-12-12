@@ -53,6 +53,7 @@ bun run test:federation-abi
 | EVERY REFUSAL AN OPERATOR CAN TRIGGER HAS ITS OWN… / A CLIPPED DISCLOSURE MUST BE HIDDEN, NOT MERELY… | [Contract 29](docs/agents/every-refusal-an-operator-can-trigger-has-its-own-message.md); [Contract 30](docs/agents/a-clipped-disclosure-must-be-hidden-not-merely-unpainted.md) |
 | AN UNCHANGED TICK MUST BE A NO-OP / AN UPDATE ACTION'S OUTCOME IS DECIDED BY EVIDENCE | [Contract 31](docs/agents/an-unchanged-tick-must-be-a-no-op.md); [Contract 32](docs/agents/an-update-action-outcome-is-decided-by-evidence.md) |
 | HARD RULES: update evidence, Start/Stop settlement, SSH and disruptive refusals | [Contract 33](docs/agents/update-and-stream-evidence-hard-rules.md) |
+| SSH KEYS ARE THE DEVICE'S LIST, NOT A DRAFT | [Contract 34](docs/agents/ssh-keys-are-the-device-s-list.md) |
 
 ## HARD RULES
 

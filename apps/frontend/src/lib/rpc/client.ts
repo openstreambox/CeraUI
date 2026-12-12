@@ -155,6 +155,10 @@ import type {
 	SimPukUnlockOutput,
 	SimUnlockInput,
 	SimUnlockOutput,
+	SshKeyAddInput,
+	SshKeyAddResponse,
+	SshKeyRemoveInput,
+	SshKeysResponse,
 	SshPersistentInput,
 	StreamingConfigInput,
 	StreamingSetConfigOutput,
@@ -1219,6 +1223,9 @@ export interface TypedRPC {
 			input: TailscaleEnabledInput,
 		) => Promise<SuccessResponse>;
 		tailscaleLogout: () => Promise<SuccessResponse>;
+		sshKeysList: () => Promise<SshKeysResponse>;
+		sshKeyAdd: (input: SshKeyAddInput) => Promise<SshKeyAddResponse>;
+		sshKeyRemove: (input: SshKeyRemoveInput) => Promise<SshKeysResponse>;
 		getCloudProviders: () => Promise<unknown>;
 		setRemoteConfig: (input: RemoteConfigInput) => Promise<SuccessResponse>;
 		setAutostart: (input: { autostart: boolean }) => Promise<AutostartOutput>;

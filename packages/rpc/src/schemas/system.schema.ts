@@ -142,6 +142,83 @@ export const tailscaleEnabledInputSchema = z
 	.strict();
 export type TailscaleEnabledInput = z.infer<typeof tailscaleEnabledInputSchema>;
 
+// SSH public keys of the default SSH user (the device's authorized-keys store).
+//
+// Every refusal is a named token so each one reaches the operator as its own
+// translated sentence: the consumer maps them with an exhaustive switch.
+export const sshKeyRefusalSchema = z.enum([
+	'empty',
+	'multiple_lines',
+	'too_long',
+	'private_key',
+	'options_not_allowed',
+	'unknown_type',
+	'malformed',
+	'weak_key',
+	'duplicate',
+	'too_many_keys',
+	// The store has no room for the line in bytes, whatever the key count: long
+	// comments or lines the list does not show can fill it.
+	'store_full',
+	'not_found',
+	'store_unavailable',
+	'write_failed',
+]);
+export type SshKeyRefusal = z.infer<typeof sshKeyRefusalSchema>;
+
+// The longest text an add request may carry. The backend's own per-key bound is
+// lower; this only keeps an oversized paste from reaching the parser at all.
+export const SSH_KEY_INPUT_MAX_LENGTH = 16384;
+
+// Text that carries a private key: refused wherever it is seen, and the client
+// does not send it at all.
+export const SSH_PRIVATE_KEY_RE = /PRIVATE KEY/;
+
+// A key as the list shows it. The key material itself never goes back to the
+// client: the fingerprint identifies a key for removal.
+export const sshPublicKeySchema = z.object({
+	type: z.string(),
+	fingerprint: z.string(),
+	comment: z.string(),
+	bits: z.number().int().positive().optional(),
+});
+export type SshPublicKey = z.infer<typeof sshPublicKeySchema>;
+
+export const sshKeysResponseSchema = z.object({
+	success: z.boolean(),
+	error: sshKeyRefusalSchema.optional(),
+	keys: z.array(sshPublicKeySchema),
+	// Lines in the store this list does not show (an entry with options, for
+	// instance). They are kept as they are on every write.
+	otherLines: z.number().int().nonnegative(),
+});
+export type SshKeysResponse = z.infer<typeof sshKeysResponseSchema>;
+
+// An add names the key it saved, so the confirmation never has to guess which
+// new row is the operator's own (another client may have added one meanwhile).
+// Set on success only.
+export const sshKeyAddResponseSchema = sshKeysResponseSchema.extend({
+	added: sshPublicKeySchema.optional(),
+});
+export type SshKeyAddResponse = z.infer<typeof sshKeyAddResponseSchema>;
+
+// `.strict()`: these mutations decide who can log in.
+export const sshKeyAddInputSchema = z
+	.object({
+		key: z.string().max(SSH_KEY_INPUT_MAX_LENGTH),
+	})
+	.strict();
+export type SshKeyAddInput = z.infer<typeof sshKeyAddInputSchema>;
+
+export const SSH_KEY_FINGERPRINT_RE = /^SHA256:[A-Za-z0-9+/]{43}$/;
+
+export const sshKeyRemoveInputSchema = z
+	.object({
+		fingerprint: z.string().regex(SSH_KEY_FINGERPRINT_RE),
+	})
+	.strict();
+export type SshKeyRemoveInput = z.infer<typeof sshKeyRemoveInputSchema>;
+
 // Available updates schema
 export const availableUpdatesSchema = z.object({
 	package_count: z.number(),

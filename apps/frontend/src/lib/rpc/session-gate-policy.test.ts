@@ -123,8 +123,11 @@ describe("reconnect session gate policy", () => {
 		for (const procedure of HELD_DURING_REAUTH) {
 			const name = procedure.split(".")[1] ?? "";
 			// updateOutcome is a read: what an install did, from dpkg and the unit state.
+			// sshKeysList is a read: the public keys in the user's authorized_keys.
 			expect(
-				/^(get|list|kioskStatus$|streamHealth$|updateOutcome$)/.test(name),
+				/^(get|list|kioskStatus$|sshKeysList$|streamHealth$|updateOutcome$)/.test(
+					name,
+				),
 				procedure,
 			).toBe(true);
 		}
