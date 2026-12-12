@@ -222,11 +222,11 @@ export function validateRemoteRelays(
 	}
 }
 
-export function convertManualToRemoteRelay() {
+export function convertManualToRemoteRelay(selection?: RuntimeConfig) {
 	if (!relaysCache) return false;
 
 	let modified = false;
-	const config = getConfig();
+	const config = selection ?? getConfig();
 	if (!config.relay_server && config.srtla_addr && config.srtla_port) {
 		for (const s in relaysCache.servers) {
 			const server = relaysCache.servers[s];

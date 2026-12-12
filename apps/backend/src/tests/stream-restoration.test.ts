@@ -1723,6 +1723,19 @@ describe("holdArmedStreamMarker", () => {
 		expect(onDisk()?.armedAt).toBe(2_000);
 	});
 
+	test("keeps a marker rearmed in the same millisecond", () => {
+		const options = {
+			marker: markerDeps(),
+			captureConfig: () => SAMPLE_CONFIG,
+			now: () => 1_000,
+		};
+		armStreamRestoration(options);
+		const spend = holdArmedStreamMarker(options.marker);
+		armStreamRestoration(options);
+		spend();
+		expect(onDisk()?.armedAt).toBe(1_001);
+	});
+
 	test("keeps a marker that already records its attempt", () => {
 		plant({
 			attempt: { outcome: "failed", at: 1, elapsedMs: 1, withinBound: true },
