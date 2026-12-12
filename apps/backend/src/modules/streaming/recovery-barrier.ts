@@ -47,6 +47,13 @@ let helperPending = false;
 let raisedAgain = false;
 let settled: Promise<void> = Promise.resolve();
 let lower: (() => void) | undefined;
+const raiseListeners = new Set<() => void>();
+
+/** Wake an admission waiting on a different hold when replay begins. */
+export function onRecoveryBarrierRaised(listener: () => void): () => void {
+	raiseListeners.add(listener);
+	return () => raiseListeners.delete(listener);
+}
 
 /**
  * Who retries a barrier raised AFTER startup replay (a journal read failing at
@@ -75,6 +82,7 @@ export function beginRecoveryBarrier(): void {
 	settled = new Promise<void>((resolve) => {
 		lower = resolve;
 	});
+	for (const listener of raiseListeners) listener();
 	retryOwner?.schedule();
 }
 

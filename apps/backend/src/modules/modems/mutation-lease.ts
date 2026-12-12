@@ -223,8 +223,13 @@ export async function withJournaledModemMutation<T>(
 		);
 		throw err;
 	} finally {
-		acquired.lease.release();
-		await refreshMutationBlocks().catch(() => undefined);
+		// A published in-flight row remains authoritative until the journal is
+		// refreshed. Keep its live lease through that publication.
+		try {
+			await refreshMutationBlocks().catch(() => undefined);
+		} finally {
+			acquired.lease.release();
+		}
 	}
 }
 
