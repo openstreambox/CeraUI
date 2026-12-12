@@ -3,5 +3,6 @@
 	"live.networkIngest.instructions": "将直播应用或编码器指向此地址，然后开始推流。",
 	"live.networkIngest.subtitle": "请将推流端连接到 CeraUI 所显示的推流地址所在的网络。",
 	"network.view.totalBandwidth": "全部流量",
+	"settings.deviceHealth.cores.headlineEncoding": "编码器忙碌",
 	"settings.pairing.scanToPair": "或扫描此二维码以立即配对。"
 }
