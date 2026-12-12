@@ -176,7 +176,22 @@ export function firstApInstances(
 				"802-11-wireless.ssid": "Unrelated",
 				"802-11-wireless.mac-address": "dc:a6:32:aa:bb:ff",
 			};
+			// nmcli leaves out a setting the profile does not have, such as the
+			// security setting of an open network.
+			const security = Object.keys(values).some((key) =>
+				key.startsWith("802-11-wireless-security."),
+			);
+			const absent = (field: string) =>
+				(field === "match.path" && !Object.hasOwn(values, field)) ||
+				(!security && field.startsWith("802-11-wireless-security."));
 			const rendered = requested.map((field) => {
+				if (absent(field)) return "";
+				// nmcli prints a secret only with --show-secrets.
+				if (
+					field === "802-11-wireless-security.psk" &&
+					!args.includes("--show-secrets")
+				)
+					return "<hidden>";
 				if (field === "802-11-wireless-security.psk-flags")
 					return values[field] ?? "0";
 				if (field === "connection.type")
@@ -206,9 +221,7 @@ export function firstApInstances(
 			return named
 				? `${requested
 						.flatMap((field, index) =>
-							field === "match.path" && !Object.hasOwn(values, field)
-								? []
-								: [`${field}:${rendered[index] ?? ""}`],
+							absent(field) ? [] : [`${field}:${rendered[index] ?? ""}`],
 						)
 						.join("\n")}\n`
 				: rendered.join("\n");
