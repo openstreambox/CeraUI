@@ -21,7 +21,11 @@ import type {
 	GetCapabilitiesResult,
 } from "@ceralive/cerastream";
 import { DEVICE_KIND_TO_PIPELINE_ID as SHARED_DEVICE_KIND_TO_PIPELINE_ID } from "@ceraui/rpc";
-import type { PipelineAudioKind, RequiresGateway } from "@ceraui/rpc/schemas";
+import {
+	type PipelineAudioKind,
+	type RequiresGateway,
+	toEngineResolution,
+} from "@ceraui/rpc/schemas";
 import {
 	framerateSchema,
 	resolutionSchema,
@@ -46,6 +50,11 @@ export type Pipeline = {
 	hardware: PipelineHardwareType;
 	description: string;
 	defaultResolution?: Resolution;
+	/**
+	 * The engine's default size for a network source in the WxH form a start
+	 * takes, whether the engine advertised it as a preset or as pixels.
+	 */
+	defaultEngineResolution?: string;
 	defaultFramerate?: Framerate;
 	supportsAudio: boolean;
 	supportsResolutionOverride: boolean;
@@ -159,6 +168,14 @@ function toResolution(value: string): Resolution | undefined {
 	return parsed.success ? parsed.data : undefined;
 }
 
+// The same default in the engine's own form. A preset is spelled out; a size
+// already given as pixels is the engine's own word and passes as it is.
+function toEngineSize(value: string): string | undefined {
+	const preset = toResolution(value);
+	if (preset !== undefined) return toEngineResolution(preset);
+	return /^[1-9]\d*x[1-9]\d*$/.test(value) ? value : undefined;
+}
+
 function toFramerate(value: number): Framerate | undefined {
 	const parsed = framerateSchema.safeParse(value);
 	return parsed.success ? parsed.data : undefined;
@@ -199,8 +216,11 @@ function buildPipelineRegistry(
 		const framerate = toFramerate(cap.default_framerate);
 		if (framerate !== undefined) pipeline.defaultFramerate = framerate;
 		const requiresGateway = GATEWAY_SOURCES[cap.id];
-		if (requiresGateway !== undefined)
+		if (requiresGateway !== undefined) {
 			pipeline.requires_gateway = requiresGateway;
+			const size = toEngineSize(cap.default_resolution);
+			if (size !== undefined) pipeline.defaultEngineResolution = size;
+		}
 		ps[cap.id] = pipeline;
 	}
 	return ps;
@@ -222,6 +242,35 @@ export async function initPipelines(
 export function searchPipelines(id: string): Pipeline | null {
 	if (pipelines[id]) return pipelines[id];
 	return null;
+}
+
+/**
+ * The size a start, or a change of source, names for `id`, in the engine's WxH
+ * form. `chosen` is the operator's size in that form.
+ *
+ * A capture source takes the operator's size as it is. A network source is
+ * different: the engine advertises one default for it, which is what the
+ * encoder dialog shows, but does not apply that default by itself. A start that
+ * names no size is encoded at 640x480 whatever arrives, so a 1080p camera feed
+ * leaves the box squashed to 4:3. So a network source always gets the
+ * advertised size named, unless the engine says it takes the operator's size
+ * and the operator chose one. A size saved for another source is never used.
+ */
+export function sourceStartResolution(
+	id: string | undefined,
+	chosen: string | undefined,
+	find: (
+		id: string,
+	) => Pick<
+		Pipeline,
+		"defaultEngineResolution" | "supportsResolutionOverride"
+	> | null = searchPipelines,
+): string | undefined {
+	if (id === undefined || !isNetworkIngestPipeline(id)) return chosen;
+	const pipeline = find(id);
+	if (pipeline?.supportsResolutionOverride && chosen !== undefined)
+		return chosen;
+	return pipeline?.defaultEngineResolution;
 }
 
 // Pipeline list in the format needed by the frontend
