@@ -788,7 +788,8 @@
 	"network.view.modemsLookingBody": "स्टार्टअप अभी चल रहा है। मॉडेम मिलते ही यहाँ दिखेगा।",
 	"systemLogs.events.noPreviousBoot": "जर्नल में कोई पिछला बूट नहीं है।",
 	"systemLogs.events.timeUnverified": "समय की पुष्टि नहीं हुई",
-	"notifications.streamAutostartBusyFailed": "स्वचालित स्ट्रीम शुरू नहीं हुई: कोशिश के समय डिवाइस अभी व्यस्त था। लाइव होने के लिए स्ट्रीम शुरू करें दबाएँ। विवरण के लिए सेटिंग्स → सिस्टम लॉग खोलें।",
+	"notifications.streamAutostartBusyFailed": "डिवाइस व्यस्त होने के कारण स्वचालित स्ट्रीम शुरू नहीं हुई। डिवाइस तैयार होने पर स्ट्रीम शुरू करें दबाएँ। अगर वह व्यस्त रहे, तो सेटिंग्स → सिस्टम लॉग खोलें।",
 	"notifications.streamAutostartFailed": "स्वचालित स्ट्रीम शुरू नहीं हुई। {reason}",
-	"notifications.streamAutostartFailedGeneric": "स्वचालित स्ट्रीम शुरू नहीं हुई। विवरण के लिए सेटिंग्स → सिस्टम लॉग खोलें।"
+	"notifications.streamAutostartFailedGeneric": "स्वचालित स्ट्रीम शुरू नहीं हुई। विवरण के लिए सेटिंग्स → सिस्टम लॉग खोलें।",
+	"notifications.streamAutostartNoInput": "स्वचालित स्ट्रीम शुरू नहीं हुई। {protocol} इनपुट पर वीडियो नहीं आया। अपना कैमरा या एनकोडर चालू करें, फिर स्ट्रीम शुरू करें दबाएँ।"
 }
