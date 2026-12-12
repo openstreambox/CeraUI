@@ -28,6 +28,9 @@ export interface UplinkSteeringCoordinatorDeps {
 		next: PreparedSteeringState,
 	): Promise<void>;
 	publishAvailability(status: SteeringAvailability): void;
+	verifyApplied?(state: PreparedSteeringState): Promise<void>;
+	/** Publishes a verified state's readiness, once it is committed as current and settled. */
+	publishReady?(state: PreparedSteeringState): void;
 	/** Whether an applied state still names the netdevs it was built from. */
 	isCurrent?(state: PreparedSteeringState): boolean;
 	waitBeforeRetry?(delayMs: number): Promise<void>;
@@ -41,6 +44,7 @@ export class UplinkSteeringCoordinator {
 	readonly #deps: UplinkSteeringCoordinatorDeps;
 	#applied: PreparedSteeringState | undefined;
 	#dirty = false;
+	#applyUncertain = false;
 	#cancelReread: (() => void) | undefined;
 	#needsApply = false;
 	// From a detected replacement until the one ready on settled inputs.
@@ -153,6 +157,7 @@ export class UplinkSteeringCoordinator {
 						this.#deps.isCurrent?.(this.#applied) === false;
 					const current = () => this.#deps.isCurrent?.(desired) !== false;
 					if (
+						this.#applyUncertain ||
 						this.#needsApply ||
 						stale ||
 						stateKey(this.#applied) !== desiredKey
@@ -161,13 +166,22 @@ export class UplinkSteeringCoordinator {
 							this.#deps.apply(this.#applied, desired),
 						);
 					}
+					try {
+						await this.#deps.verifyApplied?.(desired);
+					} catch (error) {
+						// A readback that crossed a replacement is a reread, not a ruleset failure.
+						if (!current()) throw new InterfaceReplacedError({ cause: error });
+						throw error;
+					}
 					interfaceEffect(current, () => {
+						this.#applyUncertain = false;
 						this.#applied = desired;
 						this.#needsApply = false;
 						this.#lastFailure = undefined;
 						// While settling, a pass that received a notification is not settled.
 						if (!this.#settling || !this.#dirty) {
 							this.#settling = false;
+							this.#deps.publishReady?.(desired);
 							this.#deps.publishAvailability({ available: true });
 						}
 					});
@@ -192,6 +206,8 @@ export class UplinkSteeringCoordinator {
 					this.#reread();
 					return;
 				}
+				// A partial apply can leave the live ruleset unlike the last completed state.
+				this.#applyUncertain = true;
 				const reason =
 					error instanceof SteeringUnavailableError
 						? error.reason

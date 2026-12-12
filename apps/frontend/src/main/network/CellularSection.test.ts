@@ -180,6 +180,99 @@ describe("CellularSection — attached but undriveable modem", () => {
 	});
 });
 
+/*
+ * A modem the modem service LOST while its USB device stayed (measured:
+ * ModemManager marked an FM350 invalid, its RNDIS interface stayed up
+ * with no IPv4). The backend lists that interface here as its own row so it is
+ * never offered as an Ethernet port.
+ */
+describe("CellularSection — a modem that stopped responding", () => {
+	const lost = (reason: string) =>
+		renderSection({
+			modem: {
+				ifname: "enx000011121314",
+				name: "Fibocom Wireless Inc. FM350-GL",
+				network_type: { supported: [], active: null },
+				status: undefined,
+				availability_reason: reason,
+			},
+			netif: {
+				enx000011121314: {
+					tp: 0,
+					enabled: true,
+					usb_modem_net: {
+						vendor: "Fibocom Wireless Inc.",
+						model: "FM350-GL",
+						vid_pid: "0e8d:7127",
+						kind: "modem-net",
+					},
+				},
+			},
+		});
+
+	it("says it is not responding, with its bond toggle and settings disabled", () => {
+		const { container, getByTestId } = lost("modem_not_responding");
+
+		expect(getByTestId("modem-row").dataset.modemState).toBe("not-responding");
+		expect(getByTestId("modem-state-badge").textContent?.trim()).toBe(
+			"Not responding",
+		);
+		expect(
+			container.querySelector<HTMLButtonElement>('button[role="switch"]')
+				?.disabled,
+		).toBe(true);
+		expect(
+			(getByTestId("open-modem-config-dialog") as HTMLButtonElement).disabled,
+		).toBe(true);
+		expect(container.textContent).toContain("Unplug it and plug it back in");
+		expect(container.textContent).not.toContain("modem_not_responding");
+		expect(container.textContent).not.toContain("network.cellular");
+	});
+
+	it("does not offer the bond while it waits, whatever address it still holds", () => {
+		const { container } = renderSection({
+			modem: {
+				ifname: "enx000011121314",
+				name: "Fibocom Wireless Inc. FM350-GL",
+				network_type: { supported: [], active: null },
+				status: undefined,
+				availability_reason: "modem_initializing",
+			},
+			netif: {
+				enx000011121314: {
+					tp: 0,
+					enabled: true,
+					ip: "192.0.2.7",
+					usb_modem_net: {
+						vendor: "Fibocom Wireless Inc.",
+						model: "FM350-GL",
+						vid_pid: "0e8d:7127",
+						kind: "modem-net",
+					},
+				},
+			},
+		});
+		expect(
+			container.querySelector<HTMLButtonElement>('button[role="switch"]')
+				?.disabled,
+		).toBe(true);
+	});
+
+	it("says it is restarting while a restart is in progress", () => {
+		const { container, getByTestId } = lost("modem_restarting");
+
+		expect(getByTestId("modem-row").dataset.modemState).toBe("restarting");
+		expect(getByTestId("modem-state-badge").textContent?.trim()).toBe(
+			"Restarting",
+		);
+		expect(
+			container.querySelector<HTMLButtonElement>('button[role="switch"]')
+				?.disabled,
+		).toBe(true);
+		expect(container.textContent).toContain("about 2 minutes");
+	});
+});
+
 // ── todo 26 — every device class renders a row, none hidden ──────────────────
 
 /** The wire fixtures Wave 4 actually produces, one per state the plan lists. */
