@@ -59,7 +59,7 @@ async function build(): Promise<StreamReconnect> {
 		{ restartStart, CONNECTION_RESTART_FAILED },
 		{ broadcastMsg },
 		{ notificationBroadcast, notificationRemove },
-		{ clearArmedStreamMarker },
+		{ clearArmedStreamMarker, holdArmedStreamMarker },
 		{ armStreamRestoration },
 	] = await Promise.all([
 		import("../config.ts"),
@@ -144,6 +144,7 @@ async function build(): Promise<StreamReconnect> {
 		rearmRestoration: () => {
 			armStreamRestoration();
 		},
+		holdRestoration: () => holdArmedStreamMarker(),
 		log: (event, meta) => logger.info("stream reconnect", { event, ...meta }),
 	});
 }
