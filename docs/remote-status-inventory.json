@@ -20542,7 +20542,7 @@
 		"packages/rpc/src/schemas/sources.schema.ts": "7ba666e38cfd64c5627aa8d5bbf7013bec162ae43f9c4dcdfb7cbe3c7f75eb88",
 		"packages/rpc/src/schemas/status.schema.ts": "ece8a15cc3fe6d5d6f1abb4bbef2e8cd875122b32f1423f390b8192abdbf62a0",
 		"packages/rpc/src/schemas/streaming.schema.ts": "8b050ffb704ed09579b1d5f03a484efca4bc36627c0a23bc1549b28e25769ea7",
-		"packages/rpc/src/schemas/system.schema.ts": "74a62aa47557c621205f309051072c8a36c1365a90bbfe2ea2f60b98a123eac6",
+		"packages/rpc/src/schemas/system.schema.ts": "8578407a6b6647c678be7d19a977a3d795fc62f6767ba5cd1f91c0cb937085e9",
 		"packages/rpc/src/schemas/update-orchestrator.schema.ts": "ac5e6859c7723d4381f1502246d9778262c663d80d06b5b2eb5aaf1796da5613",
 		"packages/rpc/src/schemas/usb-devices.schema.ts": "0d840933a0d31877d51fd2bf6b91469ec890e96103714c2ee9bf4aaa539cdb7c",
 		"packages/rpc/src/schemas/usb-helper.schema.ts": "08cbf5027f8a0b6ce74de10472ba28efacdd2dfb873846b7eaacf5aaa28713a0",
