@@ -1,5 +1,6 @@
 import { logger } from "../../helpers/logger.ts";
 import { nmConnGetFields } from "../network/network-manager.ts";
+import { isStreamSessionUnconfirmed } from "../streaming/stream-liveness.ts";
 import { getIsStreaming } from "../streaming/streaming.ts";
 import {
 	getHotspotCredentials,
@@ -38,14 +39,19 @@ import {
 	getWifiCapabilityEvidenceRevision,
 } from "./wifi-capabilities.ts";
 import { HYBRID_CHANNEL_REFUSAL } from "./wifi-concurrent-interface.ts";
+import { captureWifiFrameIncarnation } from "./wifi-frame-binding.ts";
+import { withWifiFrameIncarnation } from "./wifi-frame-incarnation.ts";
 import { canHotspot } from "./wifi-hotspot-types.ts";
 import { restoreLimitedHotspot } from "./wifi-limited-hotspot-restore.ts";
+import { noteWifiMutation } from "./wifi-mutation-tokens.ts";
 import {
 	bindingForRow,
 	soleWifiPortAlias,
 	verifiedWifiPortKey,
 } from "./wifi-operation-binding.ts";
 import { wifiAdapterKeyMac } from "./wifi-permanent-mac.ts";
+import { isProvisioningSetupHeld } from "./wifi-provisioning-ap.ts";
+import { settleProvisioningHandoff } from "./wifi-provisioning-handoff.ts";
 import { wifiRadioIdentity } from "./wifi-radio-identity.ts";
 
 type Preferences = typeof getPersistedWifiAdapterModes;
@@ -86,6 +92,19 @@ async function applyWifiAdapterModes(
 				async () => {
 					if (cycle?.stopped() || deps.resolveInterfaces()[registryKey] !== row)
 						return;
+					// The image's setup join wins over a saved intent on its radio.
+					const handoff = await settleProvisioningHandoff(row, registryKey, [
+						observedOwner,
+						...(key === undefined ? [] : [key]),
+					]);
+					// Unknown never restores: the bounded discovery retry decides later.
+					if (handoff === "hold") {
+						retryWifiAdapterReconcile(owner, undefined, "restore");
+						return;
+					}
+					if (cycle?.stopped() || deps.resolveInterfaces()[registryKey] !== row)
+						return;
+					const held = isProvisioningSetupHeld(row.ifname);
 					const desiredMode = () => {
 						const modes = readPreferences();
 						const alias = verifiedWifiPortKey(bindingForRow(registryKey, row));
@@ -139,7 +158,8 @@ async function applyWifiAdapterModes(
 						row.conn,
 						capability.staApComboSupported,
 						getWifiCapabilityEvidenceRevision(row.ifname),
-						getIsStreaming(),
+						getIsStreaming() || isStreamSessionUnconfirmed(),
+						held,
 						...(!verified ? Object.keys(deps.resolveInterfaces()) : []),
 					]);
 					await reconcileWifiAdapterRestoreLocked(owner, {
@@ -154,6 +174,13 @@ async function applyWifiAdapterModes(
 							admitWifiRequest(
 								row,
 								async () => {
+									// Deferred, not failed: the marker's removal is a new edge.
+									if (isProvisioningSetupHeld(row.ifname)) {
+										logger.info(
+											`wifi mode restore: the device image's setup is in progress on ${row.ifname}; restore waits for it`,
+										);
+										return undefined;
+									}
 									if (!verified)
 										return restoreLimitedHotspot(
 											row,
@@ -170,6 +197,18 @@ async function applyWifiAdapterModes(
 											wifiAdapterModeOptions(capability),
 										)
 									) {
+										// A saved hybrid intent on a radio that does not qualify stays
+										// saved, credentials included: it is refused visibly and never
+										// translated into an exclusive AP that would drop the station.
+										if (desired === "hybrid")
+											withWifiFrameIncarnation(
+												captureWifiFrameIncarnation(row.id, "mode"),
+												() =>
+													deps.publishOutcome(row.id, {
+														success: false,
+														error: "capability-unproven",
+													}),
+											);
 										if (
 											desired === "hybrid" &&
 											rawCapability?.staApCombo.supported === true &&
@@ -189,7 +228,11 @@ async function applyWifiAdapterModes(
 										);
 										return undefined;
 									}
-									if (desired === "hotspot" && row.conn && getIsStreaming()) {
+									if (
+										desired === "hotspot" &&
+										row.conn &&
+										(getIsStreaming() || isStreamSessionUnconfirmed())
+									) {
 										logger.warn(
 											`wifi mode restore: streaming keeps the station link on ${row.ifname}; leaving hotspot pending`,
 										);
@@ -202,30 +245,36 @@ async function applyWifiAdapterModes(
 												owner,
 												wifiRadioIdentity.state.rows,
 											));
-									return deps.startHotspot(
-										row.id,
-										(...args) => {
-											deps.publishHotspotOutcome(...args);
-											if (args[2].success || args[2].error !== "DEVICE_BUSY")
-												settle(args[2].success);
-										},
-										attempt,
-										binding && {
-											...binding,
-											bootRestore:
-												plainNeedsPortPin || restoreProfile
-													? "require-port-pin"
-													: "verified",
-											...(solePort && restoreProfile
-												? {
-														restoreProfile: {
-															owner: solePort,
-															uuid: restoreProfile,
-														},
-													}
-												: {}),
-										},
-									);
+									// Only a dispatched start is a Wi-Fi change; the deferrals above are not.
+									const restoring = noteWifiMutation("mode-restore");
+									try {
+										return await deps.startHotspot(
+											row.id,
+											(...args) => {
+												deps.publishHotspotOutcome(...args);
+												if (args[2].success || args[2].error !== "DEVICE_BUSY")
+													settle(args[2].success);
+											},
+											attempt,
+											binding && {
+												...binding,
+												bootRestore:
+													plainNeedsPortPin || restoreProfile
+														? "require-port-pin"
+														: "verified",
+												...(solePort && restoreProfile
+													? {
+															restoreProfile: {
+																owner: solePort,
+																uuid: restoreProfile,
+															},
+														}
+													: {}),
+											},
+										);
+									} finally {
+										restoring();
+									}
 								},
 								(refusal) => refusal,
 							),

@@ -5,6 +5,7 @@ import type { WifiStatus } from "@ceraui/rpc/schemas";
 import { type BackendRpc, expect, type Page, test } from "./fixtures/index.js";
 
 import { evidencePath, navigateTo } from "./helpers";
+import { NetworkPage } from "./pages/network.js";
 
 /**
  * T18 — Hotspot surface clobber regressions (ceraui-os-interaction-ux), @functional.
@@ -305,31 +306,14 @@ async function emitHotspotActive(page: Page, device: string, backendRpc: Backend
 		{ device, incarnation },
 	);
 	if (!started.success) throw new Error("mock hotspot start failed");
-	await page.evaluate((dev) => {
-		const harness = (window as HotspotTestWindow).__ceraHotspot;
-		const wifi = {
-			...harness.lastWifi,
-			[dev]: {
-				...(harness.lastWifi?.[dev] ?? { ifname: dev }),
-				hotspot: { name: "CeraTestAP", password: "cerapass123", channel: "auto" },
-			},
-		};
-		return harness.emit("status", { wifi });
-	}, device);
+	const active = await backendRpc.call<WifiStatus>(["wifi", "getStatus"]);
+	await emit(page, "status", { wifi: active });
 }
 
 function dialog(page: Page) {
 	return page.getByRole("dialog", { name: HOTSPOT_DIALOG });
 }
 
-async function openHotspotDialog(page: Page): Promise<void> {
-	await page.locator("header").first().waitFor({ state: "visible", timeout: 30_000 });
-	await navigateTo(page, "network");
-	const trigger = page.locator('[data-testid="open-hotspot-dialog"]');
-	await expect(trigger).toBeEnabled();
-	await trigger.click();
-	await expect(dialog(page)).toBeVisible();
-}
 
 /**
  * #413: a start goes through the credential gate. Waits for the device's own
@@ -337,7 +321,7 @@ async function openHotspotDialog(page: Page): Promise<void> {
  */
 async function startThroughGate(page: Page): Promise<void> {
 	await dialog(page)
-		.getByRole("button", { name: "Enable Hotspot", exact: true })
+		.getByRole("button", { name: "Turn on hotspot", exact: true })
 		.click();
 	const gate = page.locator(
 		'[data-testid="hotspot-activation-confirm"][data-phase="ready"]',
@@ -351,16 +335,9 @@ async function startThroughGate(page: Page): Promise<void> {
  * The edit form exists only for a LIVE AP (#413), so configure scenarios first
  * inject a snapshot where the dialog's adapter is broadcasting.
  */
-async function makeHotspotActive(page: Page, backendRpc: BackendRpc): Promise<string> {
-	await awaitWifiSnapshot(page);
-	const device = await page.evaluate(() => {
-		const wifi = (window as HotspotTestWindow).__ceraHotspot.lastWifi ?? {};
-		return Object.keys(wifi).find((k) => wifi[k]?.supports_hotspot) ?? Object.keys(wifi)[0];
-	});
-	if (!device) throw new Error("No Wi-Fi row in the hotspot test snapshot");
+async function makeHotspotActive(page: Page, device: string, backendRpc: BackendRpc): Promise<void> {
 	await emitHotspotActive(page, device, backendRpc);
 	await expect(page.locator("#hotspot-name")).toBeVisible();
-	return device;
 }
 
 /** Fill name + password so isFormValid is true (save is gated on it). */
@@ -381,6 +358,8 @@ test.describe(
 			"single-browser integration proof",
 		);
 
+		let pickedDevice: string;
+
 		test.beforeEach(async ({ page }, testInfo) => {
 			test.skip(
 				testInfo.project.name !== "desktop",
@@ -394,7 +373,11 @@ test.describe(
 				})
 				.catch(() => undefined);
 			await page.evaluate(() => document.getElementById("js-failed")?.remove());
-			await openHotspotDialog(page);
+			await page.locator("header").first().waitFor({ state: "visible", timeout: 30_000 });
+			await navigateTo(page, "network");
+			const device = await new NetworkPage(page).openHotspot();
+			if (!device) throw new Error("The hotspot picker must offer multiple radios");
+			pickedDevice = device;
 		});
 
 		test.afterAll(async () => {
@@ -413,7 +396,7 @@ test.describe(
 			);
 		});
 
-		test("a replacement radio requires a fresh hotspot confirmation after an unobserved Start", async ({
+		test("a replacement radio closes the hotspot dialog after an unobserved Start and resends nothing", async ({
 			page,
 			backendRpc,
 		}) => {
@@ -427,7 +410,7 @@ test.describe(
 			});
 			await startThroughGate(page);
 			await expect(
-				dialog(page).getByRole("button", { name: "Enable Hotspot", exact: true }),
+				dialog(page).getByRole("button", { name: "Turn on hotspot", exact: true }),
 			).toBeDisabled();
 
 			const device = await lastHotspotDevice(page);
@@ -454,11 +437,13 @@ test.describe(
 				});
 			}, wifi);
 
-			const gate = dialog(page).getByTestId("hotspot-activation-confirm");
-			await expect(gate.getByTestId("hotspot-confirm-radio-changed")).toBeVisible();
-			await expect(gate.getByTestId("hotspot-confirm-name")).toBeVisible();
-			await expect(gate.getByRole("checkbox")).not.toBeChecked();
-			await expect(gate.getByTestId("hotspot-confirm-activate")).toBeDisabled();
+			// The dialog is bound to the radio lifetime it opened on: a replacement
+			// closes it with a notice, and starting on the new radio needs a fresh
+			// pick and a fresh confirmation.
+			await expect(dialog(page)).toBeHidden();
+			const notice = page.getByTestId("hotspot-radio-lost");
+			await expect(notice).toBeVisible();
+			await expect(notice).toHaveText("The radio you chose changed or was disconnected. Choose the hotspot radio again.");
 			expect(await page.evaluate(() => (window as HotspotTestWindow).__ceraHotspot.startTokens)).toEqual([incarnation]);
 		});
 
@@ -471,15 +456,15 @@ test.describe(
 			await armFake(page, "wifi.hotspotStart", { success: true });
 
 			const enable = dialog(page).getByRole("button", {
-				name: "Enable Hotspot",
+				name: "Turn on hotspot",
 				exact: true,
 			});
 			await expect(enable).toBeEnabled();
 			await startThroughGate(page);
 
-			// Op pending: the toggle disables and HOLDS its "Enable Hotspot" label.
+			// Op pending: the toggle disables and HOLDS its "Turn on hotspot" label.
 			await expect(enable).toBeDisabled();
-			record('clicked "Enable Hotspot" → op pending (button disabled, label held)');
+			record('clicked "Turn on hotspot" → op pending (button disabled, label held)');
 
 			const device = await lastHotspotDevice(page);
 			expect(device, "hotspot start must capture a device key").toBeTruthy();
@@ -513,7 +498,7 @@ test.describe(
 			backendRpc,
 		}) => {
 			record("── hotspot configure: deferred success ──");
-			await makeHotspotActive(page, backendRpc);
+			await makeHotspotActive(page, pickedDevice, backendRpc);
 			await fillValidForm(page);
 			await armFake(page, "wifi.hotspotConfigure", { success: true });
 
@@ -552,7 +537,7 @@ test.describe(
 			backendRpc,
 		}) => {
 			record("── hotspot configure: deferred error ──");
-			await makeHotspotActive(page, backendRpc);
+			await makeHotspotActive(page, pickedDevice, backendRpc);
 			await fillValidForm(page);
 			await armFake(page, "wifi.hotspotConfigure", { success: true });
 
