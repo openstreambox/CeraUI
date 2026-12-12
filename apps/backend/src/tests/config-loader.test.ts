@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -9,8 +9,9 @@ import {
 	loadCacheFileWithStatus,
 	loadJsonConfig,
 	loadJsonConfigSync,
-	saveJsonConfigAsync,
+	writeFileAtomicSync,
 } from "../helpers/config-loader.ts";
+import { logger } from "../helpers/logger.ts";
 
 // Import the internal type guards and accessor for testing
 // These are not exported but we test them indirectly through the config-loader behavior
@@ -99,6 +100,71 @@ describe("loadJsonConfig", () => {
 		expect(result.data.enabled).toBe(false); // from defaults
 	});
 
+	it("warns about a missing file by default", async () => {
+		const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+		const info = spyOn(logger, "info").mockImplementation(() => logger);
+		try {
+			await loadJsonConfig(
+				path.join(tempDir, "nonexistent.json"),
+				testConfigSchema,
+				testDefaults,
+			);
+			expect(warn.mock.calls.map(([message]) => message)).toEqual([
+				`Config file not found: ${path.join(tempDir, "nonexistent.json")}, using defaults`,
+			]);
+			expect(info).not.toHaveBeenCalled();
+		} finally {
+			warn.mockRestore();
+			info.mockRestore();
+		}
+	});
+
+	it("logs an expected missing file at info", async () => {
+		const missing = path.join(tempDir, "cache.json");
+		const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+		const info = spyOn(logger, "info").mockImplementation(() => logger);
+		try {
+			const result = await loadJsonConfig(
+				missing,
+				testConfigSchema,
+				testDefaults,
+				undefined,
+				{ missingFileLevel: "info" },
+			);
+			expect(result.loaded).toBe(false);
+			expect(result.data.count).toBe(10);
+			expect(info.mock.calls.map(([message]) => message)).toEqual([
+				`Config file not found: ${missing}, using defaults`,
+			]);
+			expect(warn).not.toHaveBeenCalled();
+		} finally {
+			warn.mockRestore();
+			info.mockRestore();
+		}
+	});
+
+	it("still warns about an unreadable expected file", async () => {
+		fs.writeFileSync(testFilePath, "{ invalid json }");
+		const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+		try {
+			await loadJsonConfig(
+				testFilePath,
+				testConfigSchema,
+				testDefaults,
+				undefined,
+				{
+					missingFileLevel: "info",
+				},
+			);
+			expect(warn).toHaveBeenCalledTimes(1);
+			expect(String(warn.mock.calls[0]?.[0])).toStartWith(
+				`Invalid JSON in config file: ${testFilePath}`,
+			);
+		} finally {
+			warn.mockRestore();
+		}
+	});
+
 	it("should not throw and return defaults for a path in a missing directory", async () => {
 		const deepMissing = path.join(tempDir, "no", "such", "dir", "config.json");
 
@@ -178,7 +244,7 @@ describe("loadJsonConfigSync", () => {
 	});
 });
 
-describe("saveJsonConfigAsync", () => {
+describe("writeFileAtomicSync", () => {
 	let tempDir: string;
 	let testFilePath: string;
 
@@ -194,7 +260,7 @@ describe("saveJsonConfigAsync", () => {
 	it("should save config as compact JSON by default", async () => {
 		const config = { name: "test", count: 42 };
 
-		await saveJsonConfigAsync(testFilePath, config);
+		writeFileAtomicSync(testFilePath, JSON.stringify(config));
 
 		const contents = fs.readFileSync(testFilePath, "utf8");
 		expect(contents).toBe('{"name":"test","count":42}');
@@ -203,17 +269,17 @@ describe("saveJsonConfigAsync", () => {
 	it("should save config as pretty JSON when requested", async () => {
 		const config = { name: "test", count: 42 };
 
-		await saveJsonConfigAsync(testFilePath, config, true);
+		writeFileAtomicSync(testFilePath, JSON.stringify(config, null, "\t"));
 
 		const contents = fs.readFileSync(testFilePath, "utf8");
 		expect(contents).toContain("\n");
 		expect(contents).toContain("\t");
 	});
 
-	it("should save config async using Bun.write", async () => {
+	it("should save a complete JSON replacement", async () => {
 		const config = { name: "async-test", count: 99 };
 
-		await saveJsonConfigAsync(testFilePath, config);
+		writeFileAtomicSync(testFilePath, JSON.stringify(config));
 
 		const contents = fs.readFileSync(testFilePath, "utf8");
 		expect(contents).toBe('{"name":"async-test","count":99}');
