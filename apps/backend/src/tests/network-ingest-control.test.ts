@@ -54,6 +54,7 @@ import {
 	reconcileIngestDesiredState,
 	setIngestEnabled,
 } from "../modules/network/network-ingest-control.ts";
+import { clearCapabilitiesCache } from "../modules/streaming/capabilities.ts";
 import {
 	initPipelines,
 	setMockHardware,
@@ -469,6 +470,7 @@ describe("network.setIngestEnabled handler — mocks (zero spawns)", () => {
 		stopMockService();
 		setMockHardware("rk3588");
 		await initPipelines();
+		clearCapabilitiesCache();
 		resetNetworkIngestState();
 		if (savedMockMode === undefined) delete process.env.MOCK_MODE;
 		else process.env.MOCK_MODE = savedMockMode;

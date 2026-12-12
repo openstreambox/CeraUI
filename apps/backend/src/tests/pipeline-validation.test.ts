@@ -5,6 +5,7 @@ import {
 	SCHEMA_VERSION,
 } from "@ceralive/cerastream";
 import { BITRATE_MAX, BITRATE_MIN } from "@ceraui/rpc/schemas";
+import { clearCapabilitiesCache } from "../modules/streaming/capabilities.ts";
 import type {
 	PipelineHardwareType,
 	VideoSource,
@@ -89,6 +90,7 @@ describe("pipeline init + lookup", () => {
 	afterAll(async () => {
 		setMockHardware("rk3588");
 		await initPipelines(provide("rk3588"));
+		clearCapabilitiesCache();
 	});
 
 	it("populates a non-empty registry after initPipelines()", () => {
@@ -147,6 +149,7 @@ describe("validateConfig capability + override rejection", () => {
 	afterAll(async () => {
 		setMockHardware("rk3588");
 		await initPipelines(provide("rk3588"));
+		clearCapabilitiesCache();
 	});
 
 	it("rejects an unknown pipeline id", async () => {
