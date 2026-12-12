@@ -344,12 +344,7 @@ describe("federation save-failure surface", () => {
 			}),
 		});
 
-		const catalog = JSON.parse(
-			readFileSync(
-				join(ROOT, "packages", "i18n", "messages", "en.json"),
-				"utf8",
-			),
-		) as Record<string, string>;
+		const catalog = readCatalog("en");
 		const expected = catalog["live.encoder.deviceModeUnsupported"];
 		expect(expected).toBeTypeOf("string");
 

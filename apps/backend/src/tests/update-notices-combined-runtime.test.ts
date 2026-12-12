@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
-import { Glob } from "bun";
+import {
+	CATALOG_LOCALES,
+	readMergedCatalog,
+} from "../../../../packages/i18n/scripts/catalog-overlay.js";
 import { notifyUpdate } from "../modules/system/update-orchestrator/notifications.ts";
 import { startOsStageAttempt } from "../modules/system/update-orchestrator/os-stage-retry.ts";
 import { reduceOrchestrator } from "../modules/system/update-orchestrator/reducer.ts";
@@ -216,21 +219,16 @@ test("both notice families keep separate names and durable acknowledgements for 
 	}
 });
 
-test("both notice families resolve keys in all ten catalogs", async () => {
+test("both notice families resolve keys in all ten catalogs", () => {
 	// Given shipped catalogs; when resolving producer keys; then none is missing.
-	const catalogs = [
-		...new Glob("*.json").scanSync("../../packages/i18n/messages"),
-	];
 	const keys = [
 		"notifications.updateCredentialsExpiring",
 		"notifications.updateCredentialsExpired",
 		"notifications.updatePausedForStream",
 	];
-	expect(catalogs).toHaveLength(10);
-	for (const catalog of catalogs) {
-		const messages: unknown = await Bun.file(
-			`../../packages/i18n/messages/${catalog}`,
-		).json();
+	expect(CATALOG_LOCALES).toHaveLength(10);
+	for (const locale of CATALOG_LOCALES) {
+		const messages = readMergedCatalog(locale);
 		for (const key of keys)
 			expect(messages).toHaveProperty([key], expect.any(String));
 	}
