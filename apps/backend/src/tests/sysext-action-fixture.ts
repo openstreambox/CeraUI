@@ -56,6 +56,12 @@ export const sysextDescriptor: AddonDescriptor = {
 export function sysextFixture() {
 	const dir = mkdtempSync(join(tmpdir(), "sysext-action-"));
 	const previousPath = getConfigFilePath();
+	const config = getConfig();
+	const savedConfig = {
+		addons: config.addons,
+		kiosk_enabled: config.kiosk_enabled,
+		kiosk_last_state: config.kiosk_last_state,
+	};
 	const savedEnv = {
 		NODE_ENV: process.env.NODE_ENV,
 		MOCK_MODE: process.env.MOCK_MODE,
@@ -75,7 +81,7 @@ export function sysextFixture() {
 	updateStatus(false);
 	updateStreamLifecycleState("idle");
 	setStreamReconciliationCompletedForTest(true);
-	Object.assign(getConfig(), {
+	Object.assign(config, {
 		addons: {
 			"cog-display": {
 				enabled: true,
@@ -159,6 +165,7 @@ export function sysextFixture() {
 			updateStatus(false);
 			updateStreamLifecycleState("idle");
 			setStreamReconciliationCompletedForTest(true);
+			Object.assign(config, savedConfig);
 			setConfigFilePath(previousPath);
 			for (const [key, value] of Object.entries(savedEnv)) {
 				if (value === undefined) delete process.env[key];
