@@ -1015,8 +1015,104 @@ describe("runDeadBearerRecovery", () => {
 		others = [eth()];
 		health = dead();
 		streaming = true;
-		expect(await pollUntil(3_600_000)).toEqual([]);
+		const warn = spyOn(logger, "warn");
+		try {
+			expect(await pollUntil(3_600_000)).toEqual([]);
+			expect(
+				warn.mock.calls.filter(([message]) =>
+					message.startsWith("modem recovery held back"),
+				),
+			).toEqual([
+				[
+					"modem recovery held back: stream traffic veto",
+					{
+						id: 2,
+						recovery: "data_session_reconnect",
+						recoveryTraffic: "stream_traffic_unknown",
+					},
+				],
+			]);
+		} finally {
+			warn.mockRestore();
+		}
 	});
+
+	test.each(["after", "during"] as const)(
+		"a stale traffic veto cannot survive detach when the index is reused %s the read",
+		async (reuse) => {
+			health = dead();
+			streaming = true;
+			const started = Promise.withResolvers<void>();
+			const read = Promise.withResolvers<string>();
+			setDeadBearerDepsForTest({
+				...deps(),
+				readAutoconnect: () => {
+					started.resolve();
+					return read.promise;
+				},
+			});
+			const warn = spyOn(logger, "warn");
+			const vetoes = () =>
+				warn.mock.calls.filter(
+					([msg]) => msg === "modem recovery held back: stream traffic veto",
+				);
+			try {
+				const poll = runDeadBearerRecovery();
+				await started.promise;
+				removeModem(2);
+				if (reuse === "during") setModem(2, modem());
+				read.resolve(autoconnect);
+				await poll;
+				if (reuse === "after") setModem(2, modem());
+				const afterStalePoll = vetoes().length;
+				await runDeadBearerRecovery();
+				await runDeadBearerRecovery();
+				expect([afterStalePoll, vetoes().length]).toEqual([0, 1]);
+			} finally {
+				warn.mockRestore();
+			}
+		},
+	);
+
+	test.each(["retained", "missing"] as const)(
+		"a missing profile clears the stream traffic veto with identity %s",
+		async (identity) => {
+			health = dead();
+			streaming = true;
+			const warn = spyOn(logger, "warn");
+			const info = spyOn(logger, "info");
+			try {
+				await runDeadBearerRecovery();
+				const { config: _config, ...withoutProfile } = modem();
+				setModem(2, withoutProfile);
+				if (identity === "missing") delete stableKeys[2];
+				await runDeadBearerRecovery();
+				await runDeadBearerRecovery();
+				stableKeys[2] = KEY;
+				setModem(2, modem());
+				await runDeadBearerRecovery();
+				await runDeadBearerRecovery();
+				expect(
+					info.mock.calls.filter(
+						([msg]) => msg === "modem recovery no longer held back",
+					),
+				).toEqual([
+					[
+						"modem recovery no longer held back",
+						{ id: 2, recovery: "data_session_reconnect" },
+					],
+				]);
+				expect(
+					warn.mock.calls.filter(
+						([msg]) => msg === "modem recovery held back: stream traffic veto",
+					),
+				).toHaveLength(2);
+			} finally {
+				warn.mockRestore();
+				info.mockRestore();
+			}
+		},
+	);
 
 	test("while streaming, a link the sender reports as carrying nothing is reconnected", async () => {
 		others = [eth()];
