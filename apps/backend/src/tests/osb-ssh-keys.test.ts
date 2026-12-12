@@ -49,6 +49,7 @@ import {
 	ecdsaLine,
 	ed25519Line,
 	rsaLine,
+	skEcdsaLine,
 	skEd25519Line,
 	sshString,
 } from "./helpers/ssh-test-keys.ts";
@@ -103,6 +104,7 @@ describe("validateNewSshKey: plain keys of known types", () => {
 			ecdsaLine("nistp521", "b c"),
 			rsa2048,
 			skEd25519Line("token"),
+			skEcdsaLine("token-p256"),
 		];
 		for (const line of lines) expect(refusal(line)).toBe("accepted");
 	});
@@ -451,6 +453,28 @@ describe("addSshKey and removeSshKey", () => {
 		expect((await addSshKey(ed25519Line())).error).toBe("too_many_keys");
 	});
 
+	test("a store with no room in bytes is full, not over the key count", async () => {
+		// 256 comment lines of 1 KiB each: no key listed, no byte to spare.
+		const content = `# ${"x".repeat(1021)}\n`.repeat(MAX_STORE_BYTES / 1024);
+		writeStore(content);
+		const result = await addSshKey(ed25519Line());
+		expect(result).toMatchObject({ success: false, error: "store_full" });
+		expect(result.keys).toEqual([]);
+		expect(readFileSync(store, "utf8")).toBe(content);
+	});
+
+	test("an add names the key it saved, not the first new row", async () => {
+		writeStore("");
+		const a = ed25519Line("a");
+		const b = ed25519Line("b");
+		const [first, second] = await Promise.all([addSshKey(a), addSshKey(b)]);
+		expect(first.added?.comment).toBe("a");
+		expect(second.added?.comment).toBe("b");
+		// The second answer lists both keys; its own is the second row.
+		expect(second.keys.map((k) => k.comment)).toEqual(["a", "b"]);
+		expect(second.added?.fingerprint).toBe(second.keys[1]?.fingerprint);
+	});
+
 	test("two adds at once both land", async () => {
 		writeStore("");
 		const a = ed25519Line("a");
@@ -496,6 +520,26 @@ describe("addSshKey and removeSshKey", () => {
 			expect(tempLeftovers()).toEqual([]);
 		},
 	);
+
+	test("a write that fails after the temp file exists removes it", async () => {
+		const key = ed25519Line();
+		writeStore(`${key}\n`);
+		const probe = await open(store, "r");
+		const fileHandle = Object.getPrototypeOf(probe);
+		await probe.close();
+		const sync = spyOn(fileHandle, "sync").mockImplementation(async () => {
+			throw Object.assign(new Error("I/O error"), { code: "EIO" });
+		});
+		try {
+			const result = await addSshKey(ed25519Line());
+			expect(sync).toHaveBeenCalledTimes(1);
+			expect(result).toMatchObject({ success: false, error: "write_failed" });
+		} finally {
+			sync.mockRestore();
+		}
+		expect(readFileSync(store, "utf8")).toBe(`${key}\n`);
+		expect(tempLeftovers()).toEqual([]);
+	});
 
 	test("a writer that throws is reported as write_failed", async () => {
 		const io: SshKeyStoreIo = {

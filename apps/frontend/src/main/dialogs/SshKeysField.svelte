@@ -10,16 +10,21 @@
   answer, the outcome is `unknown` and the list is read again, so the operator
   sees what the device holds before trying again.
 
-  A PASTED PRIVATE KEY DOES NOT STAY ON SCREEN. The backend refuses it before
-  anything is written, and the field clears the text area so the secret is not
-  left in the page.
+  A PASTED PRIVATE KEY IS NOT SENT AND DOES NOT STAY ON SCREEN. The field
+  refuses it before any call and clears the text area; the backend refuses it
+  too, should one arrive. A paste longer than the request may carry is refused
+  here as well, with its own sentence, rather than sent to fail as a bad call.
+
+  THE CONFIRMATION NAMES THE KEY THE DEVICE SAVED. An add answers with the key
+  it wrote, so another client's key added meanwhile is never announced as this
+  one.
 
   Entries the list does not show (an entry with options, for instance) are
   counted, not hidden: the operator is told they exist and stay in place.
 -->
 <script lang="ts">
 import { m } from '@ceraui/i18n/svelte';
-import type { SshKeysResponse, SshPublicKey } from '@ceraui/rpc/schemas';
+import type { SshKeyAddResponse, SshKeysResponse, SshPublicKey } from '@ceraui/rpc/schemas';
 import { KeyRound, LoaderCircle, Plus, Trash2 } from '@lucide/svelte';
 import { onMount } from 'svelte';
 
@@ -27,7 +32,7 @@ import MutationOutcomeBand from '$lib/components/custom/MutationOutcomeBand.svel
 import { Button } from '$lib/components/ui/button';
 import { Label } from '$lib/components/ui/label';
 import { Textarea } from '$lib/components/ui/textarea';
-import { type SshKeyRow, sshKeyRefusalMessage, sshKeyRow } from '$lib/helpers/ssh-keys';
+import { localSshKeyRefusal, type SshKeyRow, sshKeyRefusalMessage, sshKeyRow } from '$lib/helpers/ssh-keys';
 import { type MutationOutcome, mutationOutcome } from '$lib/modem/mutation-outcome';
 import { rpc } from '$lib/rpc/client';
 import { cn } from '$lib/utils';
@@ -38,6 +43,7 @@ interface Props {
 }
 
 let { user }: Props = $props();
+const uid = $props.id();
 
 type Phase = 'loading' | 'ready' | 'unavailable' | 'load_failed';
 
@@ -78,18 +84,27 @@ function refused(res: SshKeysResponse): MutationOutcome | undefined {
 		: mutationOutcome('refused', sshKeyRefusalMessage(res.error));
 }
 
+function addedMessage(res: SshKeyAddResponse): string {
+	return res.added
+		? m['advanced.sshKeys.added']({ name: sshKeyRow(res.added).name })
+		: m['advanced.sshKeys.addedNoName']();
+}
+
 async function add(): Promise<void> {
 	if (busy) return;
+	const local = localSshKeyRefusal(draft);
+	if (local !== undefined) {
+		outcome = mutationOutcome('refused', sshKeyRefusalMessage(local));
+		if (local === 'private_key') draft = '';
+		return;
+	}
 	busy = true;
 	outcome = undefined;
-	const before = new Set(keys.map((key) => key.fingerprint));
 	try {
 		const res = await rpc.system.sshKeyAdd({ key: draft });
 		adopt(res);
 		if (res.success) {
-			const added = res.keys.find((key) => !before.has(key.fingerprint));
-			const name = added ? sshKeyRow(added).name : m['advanced.sshKeys.noComment']();
-			outcome = mutationOutcome('applied', m['advanced.sshKeys.added']({ name }));
+			outcome = mutationOutcome('applied', addedMessage(res));
 			draft = '';
 		} else {
 			outcome = refused(res);
@@ -159,7 +174,7 @@ onMount(() => {
 			</p>
 		{:else}
 			<ul class="divide-y rounded-lg border" data-testid="ssh-keys-list">
-				{#each rows as row (row.fingerprint)}
+				{#each rows as row, index (row.fingerprint)}
 					<li class="flex items-center gap-3 px-3 py-2.5" data-testid="ssh-key-row">
 						<KeyRound aria-hidden="true" class="text-muted-foreground size-4 shrink-0" />
 						<div class="min-w-0 flex-1">
@@ -170,11 +185,16 @@ onMount(() => {
 								>
 								<span class="text-muted-foreground shrink-0 text-xs" data-testid="ssh-key-type">{row.typeLabel}</span>
 							</p>
-							<p class="text-muted-foreground font-mono text-xs break-all" data-testid="ssh-key-fingerprint">
+							<p
+								id="{uid}-fingerprint-{index}"
+								class="text-muted-foreground font-mono text-xs break-all"
+								data-testid="ssh-key-fingerprint"
+							>
 								{row.fingerprint}
 							</p>
 						</div>
 						<Button
+							aria-describedby="{uid}-fingerprint-{index}"
 							aria-label={m['advanced.sshKeys.remove']({ name: row.name })}
 							class="size-8 shrink-0 rounded-md"
 							data-testid="ssh-key-remove"
@@ -199,7 +219,7 @@ onMount(() => {
 			<Label class="text-sm font-medium" for="ssh-key-input">{m['advanced.sshKeys.inputLabel']()}</Label>
 			<Textarea
 				id="ssh-key-input"
-				class="max-h-40 font-mono break-all"
+				class="max-h-40 font-mono wrap-anywhere"
 				autocapitalize="off"
 				autocomplete="off"
 				bind:value={draft}

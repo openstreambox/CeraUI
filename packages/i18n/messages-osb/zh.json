@@ -823,6 +823,7 @@
 	"advanced.sshKeys.placeholder": "粘贴 .pub 文件中的一行",
 	"advanced.sshKeys.add": "添加密钥",
 	"advanced.sshKeys.added": "已添加密钥：{name}",
+	"advanced.sshKeys.addedNoName": "已添加密钥。",
 	"advanced.sshKeys.remove": "移除密钥 {name}",
 	"advanced.sshKeys.removed": "已移除密钥：{name}",
 	"advanced.sshKeys.noComment": "未命名密钥",
@@ -840,6 +841,7 @@
 	"advanced.sshKeys.error.weakKey": "此 RSA 密钥短于 2048 位。请使用更长的 RSA 密钥或 Ed25519 密钥。",
 	"advanced.sshKeys.error.duplicate": "此密钥已在列表中。",
 	"advanced.sshKeys.error.tooManyKeys": "列表中已有 64 个密钥。请先移除一个。",
+	"advanced.sshKeys.error.storeFull": "此设备上的密钥文件已满，因此未保存此密钥。请移除一个不再使用的密钥，或通过 SSH 删除 ~/.ssh/authorized_keys 中的旧行。",
 	"advanced.sshKeys.error.notFound": "此密钥已不在列表中。",
 	"advanced.sshKeys.error.storeUnavailable": "无法在此设备上读取密钥列表。未做任何更改。",
 	"advanced.sshKeys.error.writeFailed": "无法保存密钥列表。未做任何更改。"

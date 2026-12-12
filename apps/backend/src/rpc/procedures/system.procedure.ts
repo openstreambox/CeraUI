@@ -23,6 +23,7 @@ import {
 	revisionsSchema,
 	sensorsStatusSchema,
 	sshKeyAddInputSchema,
+	sshKeyAddResponseSchema,
 	sshKeyRemoveInputSchema,
 	sshKeysResponseSchema,
 	sshPersistentInputSchema,
@@ -479,7 +480,7 @@ export const sshKeysListProcedure = authedProcedure
 
 export const sshKeyAddProcedure = authedProcedure
 	.input(sshKeyAddInputSchema)
-	.output(sshKeysResponseSchema)
+	.output(sshKeyAddResponseSchema)
 	.handler(async ({ input }) => addSshKey(input.key));
 
 export const sshKeyRemoveProcedure = authedProcedure

@@ -39,10 +39,12 @@ import { constants as fsConstants } from "node:fs";
 import { lstat, open, rename, unlink } from "node:fs/promises";
 import path from "node:path";
 
-import type {
-	SshKeyRefusal,
-	SshKeysResponse,
-	SshPublicKey,
+import {
+	SSH_PRIVATE_KEY_RE,
+	type SshKeyAddResponse,
+	type SshKeyRefusal,
+	type SshKeysResponse,
+	type SshPublicKey,
 } from "@ceraui/rpc/schemas";
 
 import { syncParentDirectory } from "../../helpers/config-loader.ts";
@@ -220,7 +222,9 @@ export function parseSshKeyLine(line: string): SshKeyParse {
 	if (Buffer.byteLength(text, "utf8") > MAX_KEY_LINE_BYTES) {
 		return { ok: false, reason: "too_long" };
 	}
-	if (/PRIVATE KEY/.test(text)) return { ok: false, reason: "private_key" };
+	if (SSH_PRIVATE_KEY_RE.test(text)) {
+		return { ok: false, reason: "private_key" };
+	}
 	if (CONTROL_RE.test(text)) return { ok: false, reason: "malformed" };
 
 	const tokens = text.split(/[ \t]+/);
@@ -267,7 +271,9 @@ export function validateNewSshKey(input: string): SshKeyParse {
 	if (Buffer.byteLength(input, "utf8") > MAX_KEY_LINE_BYTES * 2) {
 		return { ok: false, reason: "too_long" };
 	}
-	if (/PRIVATE KEY/.test(input)) return { ok: false, reason: "private_key" };
+	if (SSH_PRIVATE_KEY_RE.test(input)) {
+		return { ok: false, reason: "private_key" };
+	}
 	const text = input.trim();
 	if (/[\r\n\u2028\u2029]/.test(text)) {
 		return { ok: false, reason: "multiple_lines" };
@@ -313,19 +319,23 @@ function serializeStore(lines: readonly StoreLine[]): string {
 		: `${lines.map((line) => line.text).join("\n")}\n`;
 }
 
+function publicKey(key: ParsedSshKey): SshPublicKey {
+	const entry: SshPublicKey = {
+		type: key.type,
+		fingerprint: key.fingerprint,
+		comment: key.comment,
+	};
+	if (key.bits !== undefined) entry.bits = key.bits;
+	return entry;
+}
+
 function listedKeys(lines: readonly StoreLine[]): SshPublicKey[] {
 	const seen = new Set<string>();
 	const keys: SshPublicKey[] = [];
 	for (const line of lines) {
 		if (line.kind !== "key" || seen.has(line.key.fingerprint)) continue;
 		seen.add(line.key.fingerprint);
-		const entry: SshPublicKey = {
-			type: line.key.type,
-			fingerprint: line.key.fingerprint,
-			comment: line.key.comment,
-		};
-		if (line.key.bits !== undefined) entry.bits = line.key.bits;
-		keys.push(entry);
+		keys.push(publicKey(line.key));
 	}
 	return keys;
 }
@@ -561,7 +571,7 @@ export async function listSshKeys(
 export function addSshKey(
 	input: string,
 	account: SshKeyAccount = "user",
-): Promise<SshKeysResponse> {
+): Promise<SshKeyAddResponse> {
 	const parsed = validateNewSshKey(input);
 	return serialized(async () => {
 		const read = await readLines(account);
@@ -585,13 +595,13 @@ export function addSshKey(
 			{ kind: "key", text: formatSshKeyLine(key), key },
 		];
 		if (Buffer.byteLength(serializeStore(lines), "utf8") > MAX_STORE_BYTES) {
-			return refuse("too_many_keys", read.lines);
+			return refuse("store_full", read.lines);
 		}
 		if (!(await save(account, lines, read.snapshot))) {
 			return refuse("write_failed", read.lines);
 		}
 		logger.info(`SSH keys: added ${key.type} key ${key.fingerprint}`);
-		return respond(lines);
+		return { ...respond(lines), added: publicKey(key) };
 	});
 }
 

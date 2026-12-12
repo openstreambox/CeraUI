@@ -26,6 +26,12 @@ import {
 	sshKeysListProcedure,
 } from "../rpc/procedures/system.procedure.ts";
 import { appRouter } from "../rpc/router.ts";
+import {
+	instrumentRpcCall,
+	isSensitiveProcedure,
+	newCorrelationId,
+	type RpcLoggingDeps,
+} from "../rpc/rpc-logging.ts";
 import type { AppWebSocket, RPCContext } from "../rpc/types.ts";
 import { ed25519Line } from "./helpers/ssh-test-keys.ts";
 
@@ -130,5 +136,64 @@ describe("system.sshKeys* RPCs", () => {
 			await expect(attempt()).rejects.toMatchObject({ code: "BAD_REQUEST" });
 		}
 		expect(readFileSync(store, "utf8")).toBe("");
+	});
+});
+
+describe("the debug trace of an SSH key add", () => {
+	// A synthetic marker, not a key: the trace must not keep what was pasted.
+	const pasted = `-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n`;
+
+	function capture(): {
+		lines: { message: string; meta?: Record<string, unknown> }[];
+		deps: RpcLoggingDeps;
+	} {
+		const lines: { message: string; meta?: Record<string, unknown> }[] = [];
+		return {
+			lines,
+			deps: {
+				sink: { debug: (message, meta) => lines.push({ message, meta }) },
+				now: () => 0,
+				genCorrelationId: newCorrelationId,
+				isEnabled: () => true,
+			},
+		};
+	}
+
+	test("treats the add as sensitive, and only the add", () => {
+		expect(isSensitiveProcedure(["system", "sshKeyAdd"])).toBe(true);
+		expect(isSensitiveProcedure(["system", "sshKeysList"])).toBe(false);
+		expect(isSensitiveProcedure(["system", "sshKeyRemove"])).toBe(false);
+	});
+
+	test("keeps no args on success or on error", async () => {
+		const { lines, deps } = capture();
+		const input = { key: pasted };
+		await instrumentRpcCall(
+			["system", "sshKeyAdd"],
+			input,
+			undefined,
+			async () => ({ success: false }),
+			deps,
+		);
+		await expect(
+			instrumentRpcCall(
+				["system", "sshKeyAdd"],
+				input,
+				undefined,
+				async () => {
+					throw new Error("refused");
+				},
+				deps,
+			),
+		).rejects.toThrow("refused");
+		expect(lines.map((line) => line.message)).toEqual([
+			"RPC system.sshKeyAdd ok",
+			"RPC system.sshKeyAdd err",
+		]);
+		for (const line of lines) {
+			expect(line.meta?.args).toBeUndefined();
+			expect(JSON.stringify(line)).not.toContain("PRIVATE KEY");
+			expect(JSON.stringify(line)).not.toContain("b3BlbnNzaC1rZXkt");
+		}
 	});
 });

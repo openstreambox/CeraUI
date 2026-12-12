@@ -823,6 +823,7 @@
 	"advanced.sshKeys.placeholder": "Cole uma linha do seu arquivo .pub",
 	"advanced.sshKeys.add": "Adicionar chave",
 	"advanced.sshKeys.added": "Chave adicionada: {name}",
+	"advanced.sshKeys.addedNoName": "Chave adicionada.",
 	"advanced.sshKeys.remove": "Remover a chave {name}",
 	"advanced.sshKeys.removed": "Chave removida: {name}",
 	"advanced.sshKeys.noComment": "Chave sem nome",
@@ -840,6 +841,7 @@
 	"advanced.sshKeys.error.weakKey": "Esta chave RSA tem menos de 2048 bits. Use uma chave RSA mais longa ou uma chave Ed25519.",
 	"advanced.sshKeys.error.duplicate": "Esta chave já está na lista.",
 	"advanced.sshKeys.error.tooManyKeys": "A lista já tem 64 chaves. Remova uma primeiro.",
+	"advanced.sshKeys.error.storeFull": "O arquivo de chaves deste dispositivo está cheio, por isso esta chave não foi salva. Remova uma chave que você não usa mais ou apague linhas antigas de ~/.ssh/authorized_keys por SSH.",
 	"advanced.sshKeys.error.notFound": "Esta chave não está mais na lista.",
 	"advanced.sshKeys.error.storeUnavailable": "Não é possível ler a lista de chaves neste dispositivo. Nada foi alterado.",
 	"advanced.sshKeys.error.writeFailed": "Não foi possível salvar a lista de chaves. Nada foi alterado."

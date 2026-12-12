@@ -24,6 +24,7 @@ import {
 	revisionsSchema,
 	sensorsStatusSchema,
 	sshKeyAddInputSchema,
+	sshKeyAddResponseSchema,
 	sshKeyRemoveInputSchema,
 	sshKeysResponseSchema,
 	sshPersistentInputSchema,
@@ -153,9 +154,10 @@ export const systemContract = oc.router({
 	sshKeysList: oc.output(sshKeysResponseSchema),
 
 	/**
-	 * Add one public key for the default SSH user. Answers with the new list.
+	 * Add one public key for the default SSH user. Answers with the new list
+	 * and, on success, the key it saved.
 	 */
-	sshKeyAdd: oc.input(sshKeyAddInputSchema).output(sshKeysResponseSchema),
+	sshKeyAdd: oc.input(sshKeyAddInputSchema).output(sshKeyAddResponseSchema),
 
 	/**
 	 * Remove a public key by its SHA256 fingerprint. Answers with the new list.

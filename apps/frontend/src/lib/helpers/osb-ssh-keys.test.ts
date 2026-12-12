@@ -7,10 +7,18 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { m } from "@ceraui/i18n/svelte";
-import { sshKeyRefusalSchema } from "@ceraui/rpc/schemas";
+import {
+	SSH_KEY_INPUT_MAX_LENGTH,
+	sshKeyRefusalSchema,
+} from "@ceraui/rpc/schemas";
 import { describe, expect, it } from "vitest";
 
-import { sshKeyRefusalMessage, sshKeyRow, sshKeyTypeLabel } from "./ssh-keys";
+import {
+	localSshKeyRefusal,
+	sshKeyRefusalMessage,
+	sshKeyRow,
+	sshKeyTypeLabel,
+} from "./ssh-keys";
 
 const SOURCE_PATH = path.resolve(
 	path.dirname(fileURLToPath(import.meta.url)),
@@ -48,6 +56,13 @@ describe("sshKeyRefusalMessage", () => {
 		);
 	});
 
+	it("tells a full key file apart from the key count", () => {
+		expect(sshKeyRefusalMessage("store_full")).toMatch(/full/);
+		expect(sshKeyRefusalMessage("store_full")).not.toBe(
+			sshKeyRefusalMessage("too_many_keys"),
+		);
+	});
+
 	it("has no default arm and no nullish fallback in the shipped source", () => {
 		const source = strippedSource();
 		expect(source).not.toMatch(/\bdefault\s*:/);
@@ -57,6 +72,31 @@ describe("sshKeyRefusalMessage", () => {
 	it("the detector finds a planted default arm", () => {
 		const planted = `${strippedSource()}\n\t\tdefault:\n\t\t\treturn "";`;
 		expect(planted).toMatch(/\bdefault\s*:/);
+	});
+});
+
+describe("localSshKeyRefusal", () => {
+	it("refuses a private key before it is sent", () => {
+		expect(
+			localSshKeyRefusal(
+				"-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----",
+			),
+		).toBe("private_key");
+	});
+
+	it("refuses text past the input bound, and not at the bound", () => {
+		expect(SSH_KEY_INPUT_MAX_LENGTH).toBe(16384);
+		expect(localSshKeyRefusal("x".repeat(SSH_KEY_INPUT_MAX_LENGTH + 1))).toBe(
+			"too_long",
+		);
+		expect(
+			localSshKeyRefusal("x".repeat(SSH_KEY_INPUT_MAX_LENGTH)),
+		).toBeUndefined();
+	});
+
+	it("leaves every other check to the device", () => {
+		expect(localSshKeyRefusal("ssh-ed25519 AAAA laptop")).toBeUndefined();
+		expect(localSshKeyRefusal('command="x" ssh-ed25519 AAAA')).toBeUndefined();
 	});
 });
 

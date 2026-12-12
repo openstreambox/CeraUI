@@ -7,8 +7,10 @@
  *   2. Add and remove send exactly the pasted text and the row's fingerprint,
  *      and every outcome lands in the outcome band: applied, refused with its
  *      own sentence, or unknown when the call got no answer.
- *   3. A refused private key does not stay in the text area.
- *   4. The SSH Access dialog mounts the field.
+ *   3. A private key and an oversized paste are refused in the page and never
+ *      sent; a private key does not stay in the text area.
+ *   4. The confirmation names the key the device saved.
+ *   5. The SSH Access dialog mounts the field.
  */
 
 import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
@@ -67,6 +69,7 @@ vi.mock("$lib/helpers/SystemHelper", () => ({
 
 const FP_LAPTOP = `SHA256:${"L".repeat(43)}`;
 const FP_DESK = `SHA256:${"D".repeat(43)}`;
+const FP_OTHER = `SHA256:${"O".repeat(43)}`;
 const LAPTOP = {
 	type: "ssh-ed25519",
 	fingerprint: FP_LAPTOP,
@@ -78,6 +81,11 @@ const DESK = {
 	comment: "",
 	bits: 3072,
 };
+const OTHER = {
+	type: "ssh-ed25519",
+	fingerprint: FP_OTHER,
+	comment: "other-tab",
+};
 // Synthetic text only: the field never inspects it, the backend does.
 const PASTED = "ssh-ed25519 AAAAsynthetic laptop";
 
@@ -85,6 +93,10 @@ type Key = typeof LAPTOP | typeof DESK;
 
 function listed(keys: Key[], otherLines = 0) {
 	return { success: true, keys, otherLines };
+}
+
+function added(keys: Key[], key: Key) {
+	return { ...listed(keys), added: key };
 }
 
 function refusal(error: string, keys: Key[] = []) {
@@ -167,6 +179,23 @@ describe("the list", () => {
 		expect(screen.queryByTestId("ssh-keys-empty")).toBeNull();
 	});
 
+	it("ties each remove button to its own fingerprint", async () => {
+		const unnamed = { ...LAPTOP, comment: "" };
+		await mount(listed([unnamed, DESK]));
+		const buttons = screen.getAllByTestId("ssh-key-remove");
+		// Two keys without a name share a label; the description tells them apart.
+		expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual([
+			"Remove key Unnamed key",
+			"Remove key Unnamed key",
+		]);
+		const described = buttons.map((b) => {
+			const id = b.getAttribute("aria-describedby");
+			expect(id).toBeTruthy();
+			return document.getElementById(id as string)?.textContent?.trim();
+		});
+		expect(described).toEqual([FP_LAPTOP, FP_DESK]);
+	});
+
 	it("counts the entries it does not show", async () => {
 		await mount(listed([LAPTOP], 2));
 		expect(screen.getByTestId("ssh-keys-other").textContent?.trim()).toBe(
@@ -198,7 +227,7 @@ describe("the list", () => {
 describe("adding a key", () => {
 	it("sends the pasted text, adopts the new list and clears the input", async () => {
 		await mount(listed([]));
-		sshKeyAdd.mockResolvedValueOnce(listed([LAPTOP]));
+		sshKeyAdd.mockResolvedValueOnce(added([LAPTOP], LAPTOP));
 		await paste(PASTED);
 		await fireEvent.click(screen.getByTestId("ssh-key-add"));
 
@@ -232,17 +261,80 @@ describe("adding a key", () => {
 		expect(screen.getAllByTestId("ssh-key-row")).toHaveLength(1);
 	});
 
-	it("clears a refused private key from the text area", async () => {
+	it("names the key the device saved, not another new row", async () => {
 		await mount(listed([]));
-		sshKeyAdd.mockResolvedValueOnce(refusal("private_key"));
+		// Another tab added a key meanwhile: it is listed first.
+		sshKeyAdd.mockResolvedValueOnce(added([OTHER, LAPTOP], LAPTOP));
+		await paste(PASTED);
+		await fireEvent.click(screen.getByTestId("ssh-key-add"));
+
+		await waitFor(() => expect(outcome().kind).toBe("applied"));
+		expect(outcome().text).toBe("Key added: laptop");
+		expect(screen.getAllByTestId("ssh-key-row")).toHaveLength(2);
+	});
+
+	it("confirms without a name when the answer does not say which key", async () => {
+		await mount(listed([]));
+		sshKeyAdd.mockResolvedValueOnce(listed([OTHER, LAPTOP]));
+		await paste(PASTED);
+		await fireEvent.click(screen.getByTestId("ssh-key-add"));
+
+		await waitFor(() => expect(outcome().kind).toBe("applied"));
+		expect(outcome().text).toBe("Key added.");
+	});
+
+	it("refuses a private key in the page, never sends it, and clears it", async () => {
+		await mount(listed([]));
 		await paste("-----BEGIN OPENSSH PRIVATE KEY-----\nsynthetic\n");
 		await fireEvent.click(screen.getByTestId("ssh-key-add"));
 
 		await waitFor(() => expect(outcome().kind).toBe("refused"));
 		expect(outcome().text).toMatch(/^This is a private key/);
+		expect(sshKeyAdd).not.toHaveBeenCalled();
 		expect(
 			(screen.getByTestId("ssh-key-input") as HTMLTextAreaElement).value,
 		).toBe("");
+	});
+
+	it("clears a private key the device refused", async () => {
+		await mount(listed([]));
+		sshKeyAdd.mockResolvedValueOnce(refusal("private_key"));
+		// No marker the page knows: only the device recognises it.
+		await paste("synthetic-private-material");
+		await fireEvent.click(screen.getByTestId("ssh-key-add"));
+
+		await waitFor(() => expect(outcome().kind).toBe("refused"));
+		expect(sshKeyAdd).toHaveBeenCalledTimes(1);
+		expect(outcome().text).toMatch(/^This is a private key/);
+		expect(
+			(screen.getByTestId("ssh-key-input") as HTMLTextAreaElement).value,
+		).toBe("");
+	});
+
+	it("refuses an oversized paste in the page and keeps it to fix", async () => {
+		await mount(listed([]));
+		const oversized = `${PASTED} ${"x".repeat(16384)}`;
+		await paste(oversized);
+		await fireEvent.click(screen.getByTestId("ssh-key-add"));
+
+		await waitFor(() => expect(outcome().kind).toBe("refused"));
+		expect(outcome().text).toBe("This text is too long for a public key.");
+		expect(sshKeyAdd).not.toHaveBeenCalled();
+		expect(sshKeysList).toHaveBeenCalledTimes(1);
+		expect(
+			(screen.getByTestId("ssh-key-input") as HTMLTextAreaElement).value,
+		).toBe(oversized);
+	});
+
+	it("shows a full key file as its own refusal", async () => {
+		await mount(listed([]));
+		sshKeyAdd.mockResolvedValueOnce(refusal("store_full"));
+		await paste(PASTED);
+		await fireEvent.click(screen.getByTestId("ssh-key-add"));
+
+		await waitFor(() => expect(outcome().kind).toBe("refused"));
+		expect(outcome().text).toMatch(/full/);
+		expect(outcome().text).not.toMatch(/64 keys/);
 	});
 
 	it("reports an unknown outcome and reads the list again when the call throws", async () => {

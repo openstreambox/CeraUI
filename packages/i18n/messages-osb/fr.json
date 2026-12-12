@@ -823,6 +823,7 @@
 	"advanced.sshKeys.placeholder": "Collez une ligne de votre fichier .pub",
 	"advanced.sshKeys.add": "Ajouter la clé",
 	"advanced.sshKeys.added": "Clé ajoutée : {name}",
+	"advanced.sshKeys.addedNoName": "Clé ajoutée.",
 	"advanced.sshKeys.remove": "Supprimer la clé {name}",
 	"advanced.sshKeys.removed": "Clé supprimée : {name}",
 	"advanced.sshKeys.noComment": "Clé sans nom",
@@ -840,6 +841,7 @@
 	"advanced.sshKeys.error.weakKey": "Cette clé RSA fait moins de 2048 bits. Utilisez une clé RSA plus longue ou une clé Ed25519.",
 	"advanced.sshKeys.error.duplicate": "Cette clé figure déjà dans la liste.",
 	"advanced.sshKeys.error.tooManyKeys": "La liste contient déjà 64 clés. Supprimez-en une d'abord.",
+	"advanced.sshKeys.error.storeFull": "Le fichier de clés de cet appareil est plein, cette clé n'a donc pas été enregistrée. Supprimez une clé que vous n'utilisez plus, ou effacez d'anciennes lignes de ~/.ssh/authorized_keys via SSH.",
 	"advanced.sshKeys.error.notFound": "Cette clé ne figure plus dans la liste.",
 	"advanced.sshKeys.error.storeUnavailable": "Impossible de lire la liste des clés sur cet appareil. Rien n'a été modifié.",
 	"advanced.sshKeys.error.writeFailed": "Impossible d'enregistrer la liste des clés. Rien n'a été modifié."

@@ -826,6 +826,7 @@
 	"advanced.sshKeys.placeholder": "Paste one line from your .pub file",
 	"advanced.sshKeys.add": "Add key",
 	"advanced.sshKeys.added": "Key added: {name}",
+	"advanced.sshKeys.addedNoName": "Key added.",
 	"advanced.sshKeys.remove": "Remove key {name}",
 	"advanced.sshKeys.removed": "Key removed: {name}",
 	"advanced.sshKeys.noComment": "Unnamed key",
@@ -843,6 +844,7 @@
 	"advanced.sshKeys.error.weakKey": "This RSA key is shorter than 2048 bits. Use a longer RSA key or an Ed25519 key.",
 	"advanced.sshKeys.error.duplicate": "This key is already in the list.",
 	"advanced.sshKeys.error.tooManyKeys": "The list already holds 64 keys. Remove one first.",
+	"advanced.sshKeys.error.storeFull": "The key file on this device is full, so this key was not saved. Remove a key you no longer use, or delete old lines from ~/.ssh/authorized_keys over SSH.",
 	"advanced.sshKeys.error.notFound": "This key is no longer in the list.",
 	"advanced.sshKeys.error.storeUnavailable": "The key list can't be read on this device. Nothing was changed.",
 	"advanced.sshKeys.error.writeFailed": "The key list couldn't be saved. Nothing was changed."

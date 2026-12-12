@@ -823,6 +823,7 @@
 	"advanced.sshKeys.placeholder": "الصق سطراً واحداً من ملف .pub الخاص بك",
 	"advanced.sshKeys.add": "إضافة المفتاح",
 	"advanced.sshKeys.added": "تمت إضافة المفتاح: {name}",
+	"advanced.sshKeys.addedNoName": "تمت إضافة المفتاح.",
 	"advanced.sshKeys.remove": "إزالة المفتاح {name}",
 	"advanced.sshKeys.removed": "تمت إزالة المفتاح: {name}",
 	"advanced.sshKeys.noComment": "مفتاح بلا اسم",
@@ -840,6 +841,7 @@
 	"advanced.sshKeys.error.weakKey": "مفتاح RSA هذا أقصر من 2048 بت. استخدم مفتاح RSA أطول أو مفتاح Ed25519.",
 	"advanced.sshKeys.error.duplicate": "هذا المفتاح موجود في القائمة بالفعل.",
 	"advanced.sshKeys.error.tooManyKeys": "تحتوي القائمة على 64 مفتاحاً بالفعل. أزل واحداً أولاً.",
+	"advanced.sshKeys.error.storeFull": "ملف المفاتيح على هذا الجهاز ممتلئ، لذلك لم يُحفظ هذا المفتاح. أزل مفتاحاً لم تعد تستخدمه، أو احذف الأسطر القديمة من ~/.ssh/authorized_keys عبر SSH.",
 	"advanced.sshKeys.error.notFound": "لم يعد هذا المفتاح في القائمة.",
 	"advanced.sshKeys.error.storeUnavailable": "تتعذر قراءة قائمة المفاتيح على هذا الجهاز. لم يتغير شيء.",
 	"advanced.sshKeys.error.writeFailed": "تعذر حفظ قائمة المفاتيح. لم يتغير شيء."

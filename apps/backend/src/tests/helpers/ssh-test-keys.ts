@@ -50,22 +50,26 @@ const CURVES = {
 	nistp521: { node: "secp521r1", size: 66 },
 } as const;
 
-export function ecdsaLine(
-	curve: keyof typeof CURVES,
-	comment?: string,
-): string {
+/** An uncompressed point of a fresh key pair on the curve. */
+function ecdsaPoint(curve: keyof typeof CURVES): Buffer {
 	const { node, size } = CURVES[curve];
 	const { publicKey } = generateKeyPairSync("ec", { namedCurve: node });
 	const jwk = publicKey.export({ format: "jwk" });
 	const pad = (b: Buffer) => Buffer.concat([Buffer.alloc(size - b.length), b]);
-	const point = Buffer.concat([
+	return Buffer.concat([
 		Buffer.from([0x04]),
 		pad(fromBase64Url(jwk.x)),
 		pad(fromBase64Url(jwk.y)),
 	]);
+}
+
+export function ecdsaLine(
+	curve: keyof typeof CURVES,
+	comment?: string,
+): string {
 	return blobLine(
 		`ecdsa-sha2-${curve}`,
-		[sshString(curve), sshString(point)],
+		[sshString(curve), sshString(ecdsaPoint(curve))],
 		comment,
 	);
 }
@@ -85,6 +89,19 @@ export function skEd25519Line(comment?: string): string {
 	return blobLine(
 		"sk-ssh-ed25519@openssh.com",
 		[sshString(randomBytes(32)), sshString("ssh:")],
+		comment,
+	);
+}
+
+/** A security-key ECDSA P-256 entry: a real point plus an application. */
+export function skEcdsaLine(comment?: string): string {
+	return blobLine(
+		"sk-ecdsa-sha2-nistp256@openssh.com",
+		[
+			sshString("nistp256"),
+			sshString(ecdsaPoint("nistp256")),
+			sshString("ssh:"),
+		],
 		comment,
 	);
 }

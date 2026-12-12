@@ -823,6 +823,7 @@
 	"advanced.sshKeys.placeholder": ".pub ファイルの1行を貼り付けてください",
 	"advanced.sshKeys.add": "鍵を追加",
 	"advanced.sshKeys.added": "鍵を追加しました: {name}",
+	"advanced.sshKeys.addedNoName": "鍵を追加しました。",
 	"advanced.sshKeys.remove": "鍵 {name} を削除",
 	"advanced.sshKeys.removed": "鍵を削除しました: {name}",
 	"advanced.sshKeys.noComment": "名前のない鍵",
@@ -840,6 +841,7 @@
 	"advanced.sshKeys.error.weakKey": "この RSA 鍵は 2048 ビット未満です。より長い RSA 鍵か Ed25519 鍵を使用してください。",
 	"advanced.sshKeys.error.duplicate": "この鍵はすでにリストにあります。",
 	"advanced.sshKeys.error.tooManyKeys": "リストにはすでに 64 個の鍵があります。先にいずれかを削除してください。",
+	"advanced.sshKeys.error.storeFull": "このデバイスの鍵ファイルがいっぱいのため、この鍵は保存されませんでした。使わなくなった鍵を削除するか、SSH で ~/.ssh/authorized_keys から古い行を削除してください。",
 	"advanced.sshKeys.error.notFound": "この鍵はもうリストにありません。",
 	"advanced.sshKeys.error.storeUnavailable": "このデバイスでは鍵リストを読み取れません。何も変更されていません。",
 	"advanced.sshKeys.error.writeFailed": "鍵リストを保存できませんでした。何も変更されていません。"

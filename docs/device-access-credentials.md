@@ -280,6 +280,12 @@ login stays on; a key is an additional way in, not a replacement.
   at least 2048 bits, and their security-key variants), a well-formed key blob
   and no options prefix. A pasted private key is refused and not logged. Lines
   the module does not manage are kept as they are on every write.
+- The page refuses text with a private key marker before it sends anything, and
+  clears it. `system.sshKeyAdd` is listed in `SENSITIVE_PROCEDURES`
+  (`apps/backend/src/rpc/rpc-logging.ts`), so the debug RPC trace never records
+  its arguments, on success or on error.
+- The store has two bounds: a key count (`too_many_keys`) and a byte size
+  (`store_full`). A successful add answers with the saved key (`added`).
 - Keys are identified by their SHA256 fingerprint. Responses carry the type,
   fingerprint and comment, never the key blob.
 

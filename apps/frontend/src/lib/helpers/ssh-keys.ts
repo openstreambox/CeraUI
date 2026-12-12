@@ -6,7 +6,12 @@
  * compile until it has copy, and the test checks the shipped source for that.
  */
 import { m } from "@ceraui/i18n/svelte";
-import type { SshKeyRefusal, SshPublicKey } from "@ceraui/rpc/schemas";
+import {
+	SSH_KEY_INPUT_MAX_LENGTH,
+	SSH_PRIVATE_KEY_RE,
+	type SshKeyRefusal,
+	type SshPublicKey,
+} from "@ceraui/rpc/schemas";
 
 export function sshKeyRefusalMessage(reason: SshKeyRefusal): string {
 	switch (reason) {
@@ -30,6 +35,8 @@ export function sshKeyRefusalMessage(reason: SshKeyRefusal): string {
 			return m["advanced.sshKeys.error.duplicate"]();
 		case "too_many_keys":
 			return m["advanced.sshKeys.error.tooManyKeys"]();
+		case "store_full":
+			return m["advanced.sshKeys.error.storeFull"]();
 		case "not_found":
 			return m["advanced.sshKeys.error.notFound"]();
 		case "store_unavailable":
@@ -37,6 +44,17 @@ export function sshKeyRefusalMessage(reason: SshKeyRefusal): string {
 		case "write_failed":
 			return m["advanced.sshKeys.error.writeFailed"]();
 	}
+}
+
+/**
+ * The refusals the field gives before it sends anything. A private key never
+ * leaves the page, and a paste longer than the request may carry would only
+ * come back as a rejected call, without its reason.
+ */
+export function localSshKeyRefusal(draft: string): SshKeyRefusal | undefined {
+	if (SSH_PRIVATE_KEY_RE.test(draft)) return "private_key";
+	if (draft.length > SSH_KEY_INPUT_MAX_LENGTH) return "too_long";
+	return undefined;
 }
 
 const TYPE_LABELS: Readonly<Record<string, string>> = {

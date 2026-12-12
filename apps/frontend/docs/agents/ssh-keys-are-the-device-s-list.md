@@ -15,17 +15,32 @@ Password login is a separate control, and this field never changes it.
   (`lib/helpers/ssh-keys.ts`) is a `switch` over `SshKeyRefusal` with no
   `default` arm and no `??` fallback ([Contract 29](every-refusal-an-operator-can-trigger-has-its-own-message.md)).
   A new refusal token fails `check` until it has copy.
+- **Two checks run in the page, the rest on the device.** `localSshKeyRefusal`
+  refuses text with a `PRIVATE KEY` marker (`private_key`) and text past
+  `SSH_KEY_INPUT_MAX_LENGTH` (`too_long`) before any call, so neither reaches
+  the wire. Both use the constants the backend and the schema use. Every other
+  check is the device's.
 - **A refused draft stays, except a private key.** The operator can fix a
-  malformed line in place. Pasted private key material (`private_key`) is
-  cleared at once and never echoed back.
+  malformed line in place. A private key is cleared at once, whether the page
+  or the device refused it, and never echoed back.
+- **The confirmation names the saved key.** A successful add answers with
+  `added`, the key the device saved, and the band names it. Without `added` the
+  band says "Key added." rather than guessing from the list, which another tab
+  may have changed meanwhile.
 - **"No keys" and "couldn't read" are different answers.** `store_unavailable`
   (a device without the key store) hides the input and shows a plain notice. A
   failed load shows a retry button, never an empty list.
-- **Lines the backend does not manage stay put.** `otherLines` counts entries
-  with options, comments and keys of other types. The field shows only the count,
-  and the backend keeps those lines on every write.
+- **Lines the backend does not manage stay put.** `otherLines` counts lines the
+  list does not show: keys with options, keys of other types and malformed
+  lines. Blank and `#` comment lines are not counted. The field shows only the
+  count, and the backend keeps all of those lines on every write.
+- **A full key file is its own refusal.** `too_many_keys` is the key count;
+  `store_full` is the file's byte bound, which lines the list does not show can
+  fill on their own. Each has its own sentence.
 - **Rows are keyed and removed by SHA256 fingerprint.** The comment is only a
-  label. A key without one renders the "Unnamed key" stand-in.
+  label. A key without one renders the "Unnamed key" stand-in. Each remove
+  button is described by its row's fingerprint (`aria-describedby`), so two
+  unnamed keys stay distinguishable.
 - **Room to grow.** The backend module takes an account, `user` only today, and
   the wire does not carry one yet. Root's keys and turning password login off
   would be separate controls with their own outcomes, not options of this field.
