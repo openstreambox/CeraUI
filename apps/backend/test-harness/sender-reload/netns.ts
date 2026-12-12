@@ -307,22 +307,32 @@ class Rig {
 			generation: () => 1,
 			take,
 			isStreaming: () => this.active,
+			restartable: () => this.active,
 			captureStopIntent: () => () => true,
 			beginRestart: () => {
 				calls.push("restarting");
 				return () => calls.push("restarted");
 			},
-			stop: async () => {
-				calls.push("stop");
-				await this.stopSession();
-				return { result: "stopped" };
-			},
+			// This rig owns its one session: its Stop always settles it.
+			stop: () => ({
+				stopped: (async () => {
+					calls.push("stop");
+					await this.stopSession();
+					return { result: "stopped" };
+				})(),
+				current: () => true,
+			}),
 			start: async () => {
 				calls.push("start");
 				await this.startSession();
 				return { result: "started" };
 			},
 			announce: () => calls.push("announce"),
+			reconnect: () => {
+				calls.push("reconnect");
+			},
+			announceFailure: () => calls.push("failed"),
+			holdRestoration: () => () => {},
 			log: (event, meta) => this.log.push(`${event} ${JSON.stringify(meta)}`),
 		};
 	}
