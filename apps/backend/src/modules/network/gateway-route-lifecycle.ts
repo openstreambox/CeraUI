@@ -1,6 +1,7 @@
 import { run } from "../../helpers/run.ts";
-import { isRealDevice } from "../system/device-detection.ts";
+import { hasCapability } from "../system/board-capabilities.ts";
 import {
+	type DefaultRouteAdmission,
 	type DefaultRouteReleaseCondition,
 	setDefaultRoute,
 } from "./default-route.ts";
@@ -27,12 +28,18 @@ export class GatewayRoutePreference {
 	async apply(
 		ifname: string | undefined,
 		family: 4 | 6 = 4,
+		admit?: DefaultRouteAdmission,
 		current?: import("./interface-effect.ts").InterfaceCheck,
 	): Promise<void> {
 		await this.start();
 		if (this.#stopped)
 			throw new GatewayRouteError(ifname ?? "", "apply-failed");
-		await setDefaultRoute(ifname, { runner: this.runner, family, current });
+		await setDefaultRoute(ifname, {
+			runner: this.runner,
+			family,
+			current,
+			...(admit ? { admit } : {}),
+		});
 	}
 
 	async stop(): Promise<void> {
@@ -41,12 +48,16 @@ export class GatewayRoutePreference {
 		await setDefaultRoute(undefined, { runner: this.runner });
 	}
 
-	async release(condition: DefaultRouteReleaseCondition): Promise<void> {
+	async release(
+		condition: DefaultRouteReleaseCondition,
+		admit?: DefaultRouteAdmission,
+	): Promise<void> {
 		await this.start();
 		if (this.#stopped) throw new GatewayRouteError("", "apply-failed");
 		await setDefaultRoute(undefined, {
 			runner: this.runner,
 			releaseCondition: condition,
+			...(admit ? { admit } : {}),
 		});
 	}
 }
@@ -54,9 +65,11 @@ export class GatewayRoutePreference {
 export const gatewayRoutePreference = new GatewayRoutePreference();
 
 export async function initGatewayRoutes(): Promise<void> {
-	if (await isRealDevice()) await gatewayRoutePreference.start();
+	if (await hasCapability("client-internet"))
+		await gatewayRoutePreference.start();
 }
 
 export async function stopGatewayRoutes(): Promise<void> {
-	if (await isRealDevice()) await gatewayRoutePreference.stop();
+	if (await hasCapability("client-internet"))
+		await gatewayRoutePreference.stop();
 }
