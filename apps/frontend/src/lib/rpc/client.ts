@@ -156,6 +156,7 @@ import type {
 	SimUnlockInput,
 	SimUnlockOutput,
 	SshKeyAddInput,
+	SshKeyAddResponse,
 	SshKeyRemoveInput,
 	SshKeysResponse,
 	SshPersistentInput,
@@ -1223,7 +1224,7 @@ export interface TypedRPC {
 		) => Promise<SuccessResponse>;
 		tailscaleLogout: () => Promise<SuccessResponse>;
 		sshKeysList: () => Promise<SshKeysResponse>;
-		sshKeyAdd: (input: SshKeyAddInput) => Promise<SshKeysResponse>;
+		sshKeyAdd: (input: SshKeyAddInput) => Promise<SshKeyAddResponse>;
 		sshKeyRemove: (input: SshKeyRemoveInput) => Promise<SshKeysResponse>;
 		getCloudProviders: () => Promise<unknown>;
 		setRemoteConfig: (input: RemoteConfigInput) => Promise<SuccessResponse>;

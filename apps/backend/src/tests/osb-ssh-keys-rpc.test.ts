@@ -74,13 +74,16 @@ describe("system.sshKeys* RPCs", () => {
 		const context = makeContext();
 		const { sshKeyAdd, sshKeyRemove, sshKeysList } = appRouter.system;
 		const key = ed25519Line("rpc");
-		const added = await call(sshKeyAdd, { key }, { context });
-		expect(added.success).toBe(true);
+		const answer = await call(sshKeyAdd, { key }, { context });
+		expect(answer.success).toBe(true);
 		expect(readFileSync(store, "utf8")).toBe(`${key}\n`);
 
 		const listed = await call(sshKeysList, undefined, { context });
 		expect(listed.keys.map((k) => k.comment)).toEqual(["rpc"]);
 		const fingerprint = listed.keys[0]?.fingerprint ?? "";
+		// The output schema must let the saved key through, or the dialog cannot name it.
+		expect(answer.added?.fingerprint).toBe(fingerprint);
+		expect(answer.added?.comment).toBe("rpc");
 
 		const removed = await call(sshKeyRemove, { fingerprint }, { context });
 		expect(removed).toEqual({ success: true, keys: [], otherLines: 0 });
