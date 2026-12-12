@@ -23,6 +23,7 @@ import { reduceOsUnlaunchedSettlement } from "./os-unlaunched-state.ts";
 import {
 	isRecordedSyncFailure,
 	isRecordedSyncRefusal,
+	isTransientSyncFailure,
 } from "./sync-failure-recovery.ts";
 import {
 	type OrchestratorEvent,
@@ -795,12 +796,33 @@ function reduceFailed(
 				},
 			});
 		}
+		// A transient mirror failure holds nothing back: the image check runs
+		// again, and the mirror is retried on the refusal back-off.
+		case "SYNC_FAILURE_RETRY_SCHEDULED": {
+			if (!isTransientSyncFailure(state.failureReason)) return state;
+			const { recoveredNotice: _notice, ...rest } = state;
+			return enter(rest, event.now, {
+				phase: "idle",
+				progress: null,
+				failureReason: null,
+				slotSync: {
+					nextAttemptAt: event.retryAt,
+					consecutiveRefusals:
+						Math.min(
+							state.slotSync?.consecutiveRefusals ?? 0,
+							Number.MAX_SAFE_INTEGER - 1,
+						) + 1,
+				},
+			});
+		}
 		case "SYNC_FAILURE_SUPERSEDED":
 			if (!isRecordedSyncFailure(state.failureReason)) return state;
+			// A proven later mirror is a success: retries start over.
 			return enter(state, event.now, {
 				phase: "idle",
 				progress: null,
 				failureReason: null,
+				slotSync: { nextAttemptAt: null, consecutiveRefusals: 0 },
 				recoveredNotice: {
 					kind: "slot-sync-recovered",
 					id: `sync:${state.enteredAt}`,

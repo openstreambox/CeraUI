@@ -120,6 +120,8 @@ function diskSourceForType(type: MockDeviceStats["disk"]["type"]): string {
 	switch (type) {
 		case "eMMC":
 			return "/dev/mmcblk0p2";
+		case "SD":
+			return "/dev/mmcblk1p3";
 		case "SSD":
 			return "/dev/nvme0n1p2";
 		case "HDD":
@@ -132,6 +134,11 @@ function diskSourceForType(type: MockDeviceStats["disk"]["type"]): string {
 /** The `/sys/block/<dev>/queue/rotational` flag a media type implies ("1" spinning). */
 function rotationalForType(type: MockDeviceStats["disk"]["type"]): string {
 	return type === "HDD" ? "1\n" : "0\n";
+}
+
+/** The MMC core's `/sys/block/mmcblk<n>/device/type` for an SD card or eMMC. */
+function mmcTypeFor(type: MockDeviceStats["disk"]["type"]): string {
+	return type === "SD" ? "SD\n" : "MMC\n";
 }
 
 /** Reproduce `df -B1 --output=used,size,source /data` for the disk fixture. */
@@ -337,6 +344,7 @@ export function getMockDeviceStatsDeps(): DeviceStatsDeps {
 	const dfOutput = buildDfOutput(disk);
 	const raucOutput = buildRaucOutput(raucSlot);
 	const rotational = rotationalForType(disk.type);
+	const mmcType = mmcTypeFor(disk.type);
 	const meminfo = buildMeminfo(MOCK_DEVICE_STATS);
 	const cpufreq = buildCpuFreq(MOCK_DEVICE_STATS.cpuFreq);
 	const ddr = buildDdr(MOCK_DEVICE_STATS.ddr);
@@ -370,7 +378,7 @@ export function getMockDeviceStatsDeps(): DeviceStatsDeps {
 				return sysfsNode;
 			}
 			if (path.startsWith("/sys/block/")) {
-				return rotational;
+				return path.endsWith("/device/type") ? mmcType : rotational;
 			}
 			throw new Error(`mock device-stats: unexpected readText(${path})`);
 		},
