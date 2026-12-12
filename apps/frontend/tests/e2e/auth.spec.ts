@@ -304,7 +304,9 @@ test.describe('Remember-me', { tag: '@functional' }, () => {
 			await readStoredCredential(page),
 			'a transport failure is not a credential rejection',
 		).not.toBeNull();
-		await expect(page.locator(PASSWORD_FIELD)).toBeVisible();
+		// A stalled re-auth leaves the existing shell up while the socket retries.
+		await expect(page.locator(MAIN_CONTENT)).toBeVisible();
+		await expect(page.locator(PASSWORD_FIELD)).toHaveCount(0);
 
 		// (b) Reload while the backend is still refusing.
 		await page.reload();
