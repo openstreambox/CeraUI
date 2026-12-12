@@ -139,19 +139,9 @@ describe("argMatch() — dynamic argument validation", () => {
 });
 
 describe("runWithStdin() — secret stays in stdin, never on argv", () => {
-	it("writes the secret to child.stdin and keeps it out of argv", async () => {
-		const stdinWrites: string[] = [];
+	it("hands the secret to the child's stdin and keeps it out of argv", async () => {
 		const fakeProc = {
-			stdin: {
-				write: (d: string | Uint8Array) => {
-					stdinWrites.push(
-						typeof d === "string" ? d : Buffer.from(d).toString(),
-					);
-					return typeof d === "string" ? d.length : d.byteLength;
-				},
-				end: () => 0,
-				flush: () => 0,
-			},
+			stdin: undefined,
 			stdout: new Response("ok\n").body,
 			stderr: new Response("").body,
 			exited: Promise.resolve(0),
@@ -165,16 +155,21 @@ describe("runWithStdin() — secret stays in stdin, never on argv", () => {
 
 		expect(spy).toHaveBeenCalledTimes(1);
 		// Bun.spawn is argv-only: ([bin, ...args], opts) — no `sh -c`, no string.
-		const [argv] = spy.mock.calls[0] as [string[], unknown];
+		const [argv, opts] = spy.mock.calls[0] as unknown as [
+			string[],
+			{ stdin?: unknown; stdout?: unknown; stderr?: unknown },
+		];
 		expect(argv).toEqual(["passwd", "user"]);
 
 		// The secret must NEVER appear in argv (process table leak).
 		expect(argv).not.toContain(secret);
 		expect(argv.join(" ")).not.toContain("pw");
 
-		// It must appear ONLY in what was written to stdin.
-		expect(stdinWrites.join("")).toBe(secret);
-		expect(stdinWrites.join("")).toContain("pw");
+		// It must appear ONLY as the child's stdin: bytes Bun hands over as an
+		// in-memory file (openable by path, unlike a socketpair "pipe").
+		expect(opts.stdin).toBeInstanceOf(Uint8Array);
+		expect(Buffer.from(opts.stdin as Uint8Array).toString()).toBe(secret);
+		expect(JSON.stringify([opts.stdout, opts.stderr])).not.toContain("pw");
 	});
 
 	it("rejects a non-allowlisted binary before spawning", async () => {
@@ -188,6 +183,10 @@ describe("runWithStdin() — secret stays in stdin, never on argv", () => {
 });
 
 describe("ALLOWED — Wave 2 binary coverage", () => {
+	it("includes busctl for NetworkManager checkpoint calls", () => {
+		expect(ALLOWED.has("busctl")).toBe(true);
+	});
+
 	it("includes every binary the Wave 2 hardening tasks depend on", () => {
 		for (const bin of [
 			"nmcli",
@@ -255,4 +254,13 @@ describe("run() — argv redaction covers BOTH secret shapes", () => {
 		expect(logged).toContain("--uim-get-card-status");
 		expect(logged).toContain("/dev/cdc-wdm0");
 	});
+});
+
+it("does not grant arbitrary Python interpretation", async () => {
+	await expect(run("python3", ["-c", "print(1)"])).rejects.toThrow(
+		"not allowlisted",
+	);
+	await expect(runWithStdin("python3", ["other.py"], "")).rejects.toThrow(
+		"not allowlisted",
+	);
 });
