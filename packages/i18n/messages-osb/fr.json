@@ -762,5 +762,9 @@
 	"network.changeSafety.notice.make": "Faire le changement",
 	"network.changeSafety.notice.leave": "Laisser annulé",
 	"network.changeSafety.kept.undo": "Annuler le dernier changement réseau",
-	"network.changeSafety.summary.ethernetRole": "Changement du rôle du port {ifname}"
+	"network.changeSafety.summary.ethernetRole": "Changement du rôle du port {ifname}",
+	"network.view.wifiLooking": "Recherche d'adaptateurs WiFi",
+	"network.view.wifiLookingBody": "Le démarrage est encore en cours. Un adaptateur apparaîtra ici dès qu'il sera trouvé.",
+	"network.view.modemsLooking": "Recherche de modems",
+	"network.view.modemsLookingBody": "Le démarrage est encore en cours. Un modem apparaîtra ici dès qu'il sera trouvé."
 }
