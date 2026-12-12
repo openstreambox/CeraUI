@@ -954,8 +954,8 @@ async function runOnce(
 		if (!current()) return { result: "blocked", reason: "start_cancelled" };
 		if (!launched.ok && deps.reconnectWindowOpen())
 			return { result: "blocked", reason: "reconnect_window" };
-		if (!launched.ok && launched.reason === "start_cancelled")
-			return { result: "blocked", reason: "start_cancelled" };
+		// A launch the engine itself cancelled is not returned here: it spends
+		// the attempt below, so no later trigger starts it again.
 		const attemptElapsedMs = deps.now() - startedAt;
 		if (launched.ok) {
 			recordAttempt(deps, marker, "recovered", attemptElapsedMs);

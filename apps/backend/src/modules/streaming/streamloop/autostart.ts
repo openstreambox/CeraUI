@@ -317,8 +317,6 @@ export async function autoStartStream(
 		return;
 	}
 
-	// The pipeline whose camera the wait after a failed start reads.
-	const pipelineId = getConfig().pipeline;
 	const startAudio = acceptStartAudio();
 	let prepared:
 		| {
@@ -415,7 +413,9 @@ export async function autoStartStream(
 				startWaitsForNetworkInput,
 				current,
 				{
-					pipeline: pipelineId,
+					// The pipeline the admitted Start launched, whose camera the
+					// wait after a failed start reads.
+					pipeline: prepared?.config.pipeline,
 					onReconnectDisabled: (input) => {
 						missingInput = input;
 					},

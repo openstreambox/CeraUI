@@ -68,7 +68,6 @@ import {
 	PreviewEncodeRejectedError,
 	setPreviewEncodeReplayTransport,
 } from "../modules/streaming/preview-encode-replay.ts";
-import { noteStreamedSourceCommitted } from "../modules/streaming/sources.ts";
 import { acceptStartAudio } from "../modules/streaming/start-audio.ts";
 import { captureArmedStreamConfig } from "../modules/streaming/stream-restoration.ts";
 import type { StreamingProcess } from "../modules/streaming/streamloop/process-runner.ts";
@@ -282,12 +281,8 @@ describe("the replay fence — every start waits for the mode", () => {
 	test("a bitrate changed live during the replay is the one Start writes and dispatches", async () => {
 		getConfig().previewEncode = "hardware";
 		getConfig().max_br = 5000;
-		const written: Array<number | undefined> = [];
 		setStartStreamDepsForTest({
 			getStreamingBackend: () => ({
-				setBitrate: (config) => {
-					written.push(config.max_br);
-				},
 				start: async (config) => {
 					launchedConfigs.push(config);
 					dispatches.push({ kind: "start" });
@@ -305,7 +300,6 @@ describe("the replay fence — every start waits for the mode", () => {
 		});
 
 		expect(await runStart()).toEqual({ success: true });
-		expect(written).toEqual([4000]);
 		expect(launchedConfigs.map((config) => config.max_br)).toEqual([4000]);
 	});
 
@@ -386,7 +380,8 @@ describe("the replay fence — every start waits for the mode", () => {
 		// cannot read it from there: the capture pinned before the dispatch is what
 		// keeps the save out.
 		expect(pinnedLaunchedAudio()).toBeUndefined();
-		// The two commit paths: the restoration snapshot and the last-streamed slot.
+		// The restoration snapshot commits what was dispatched. The last-streamed
+		// slot takes the engine-confirmed source, which this adapter never reports.
 		const snapshot = captureArmedStreamConfig();
 		expect(snapshot).toMatchObject(dispatched);
 		// The framerate the Start left automatic is not recorded, so a restoration
@@ -394,8 +389,6 @@ describe("the replay fence — every start waits for the mode", () => {
 		expect(snapshot).not.toHaveProperty("framerate");
 		// A rearm from the saved settings starts from the 60 and still leaves it out.
 		expect(captureArmedStreamConfig("saved")).not.toHaveProperty("framerate");
-		noteStreamedSourceCommitted();
-		expect(getConfig().last_streamed_source).toBe("usb-capture");
 	});
 
 	test("a Start that fails before it sends its request leaves its layout with its capture", async () => {
@@ -423,7 +416,6 @@ describe("the replay fence — every start waits for the mode", () => {
 		delete getConfig().framerate;
 		setStartStreamDepsForTest({
 			getStreamingBackend: () => ({
-				setBitrate: () => undefined,
 				start: async () => {
 					throw new Error("engine unreachable");
 				},

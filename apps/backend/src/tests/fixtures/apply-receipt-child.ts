@@ -284,8 +284,8 @@ if (mode === "reopen-live") {
 			firstWait.resolve();
 			return wake.promise;
 		},
-		launch: async (_initial, current, eligible) => {
-			const latest = eligible();
+		launch: async (_initial, current, options) => {
+			const latest = options?.readEligibleConfig?.();
 			if (!current() || latest === undefined)
 				return { ok: false, reason: "start_cancelled" };
 			const result = await start("restoration", {
@@ -358,8 +358,8 @@ if (mode === "reopen-live") {
 		...(process.argv[3] === "try-save" ? { unknownDeadlineMs: 0 } : {}),
 		runtimeState: () => engine.reconcileRuntimeState(),
 		lifecycleState: () => session.snapshot().state,
-		launch: async (_initial, _current, eligible) => {
-			const latest = eligible();
+		launch: async (_initial, _current, options) => {
+			const latest = options?.readEligibleConfig?.();
 			if (latest === undefined) return { ok: false, reason: "start_cancelled" };
 			const result = await start("restoration", {
 				...getConfig(),
