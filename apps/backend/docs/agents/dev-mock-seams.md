@@ -295,6 +295,12 @@ explicitly are unaffected.
 - `setSshPersistenceRunner(runner)` is its SIBLING for the `enable`/`disable` verb
   (see SSH BOOT PERSISTENCE below). Keeping the two seams apart is what lets a
   test prove a persistence change provably never touched the running service.
+- SSH public keys (`modules/system/ssh-keys.ts`): under `shouldUseMocks()` the key
+  store is an in-memory file, so the dialog's key list can be driven without a
+  device. `resetMockSshKeys(content)` seeds or clears it. Tests point the real
+  file store elsewhere with `setSshKeyStorePathForTest(account, file)`, replace
+  store access with `setSshKeyStoreIoForTest(io)`, and restore both with
+  `resetSshKeyStoreForTest()`.
 - `MessageSocket` (`modules/ui/message-socket.ts`) is exactly
   `{ readonly data?: { readonly senderId?: string }; send(message: string): void }`;
   SSH, log, and notification producers accept Bun `AppWebSocket` structurally

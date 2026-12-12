@@ -261,6 +261,28 @@ applyPassword: async (user, password) => {
 },
 ```
 
+### SSH public keys
+
+The SSH Access dialog also manages the public keys the same user can log in
+with (`system.sshKeysList`, `system.sshKeyAdd`, `system.sshKeyRemove`). Password
+login stays on; a key is an additional way in, not a replacement.
+
+- The image keeps the keys on the data partition,
+  `/data/ceralive/ssh/authorized_keys` (owned by the user, mode 0600, in a
+  root-owned directory), and links `~/.ssh/authorized_keys` to it at every boot.
+  A key added here therefore survives an A/B slot change.
+- `apps/backend/src/modules/system/ssh-keys.ts` reads that store without
+  following a link and replaces it atomically: an exclusive temp file with mode
+  0600 and the store's owner, flushed, renamed over the store, then the
+  directory flushed. It never creates the store; a device without one answers
+  `store_unavailable`.
+- Only plain keys are accepted: one line, a known type (Ed25519, ECDSA, RSA of
+  at least 2048 bits, and their security-key variants), a well-formed key blob
+  and no options prefix. A pasted private key is refused and not logged. Lines
+  the module does not manage are kept as they are on every write.
+- Keys are identified by their SHA256 fingerprint. Responses carry the type,
+  fingerprint and comment, never the key blob.
+
 ## 4. First-boot provisioning + OTA reapply behavior
 
 Unlike the UI password (which is purely operator-driven — nothing mints it
@@ -371,8 +393,9 @@ documentation todo, not this doc, and this document does not touch
   `ensureSshPasswordProvisioned`, `ensureSshPasswordSynced`).
 - `apps/backend/src/rpc/procedures/auth.procedure.ts` — `setPasswordProcedure`,
   `loginProcedure`.
+- `apps/backend/src/modules/system/ssh-keys.ts` — the SSH public key store.
 - `apps/backend/src/rpc/procedures/system.procedure.ts` —
-  `sshResetPasswordProcedure`.
+  `sshResetPasswordProcedure` and the SSH key procedures.
 - `apps/frontend/src/main/Auth.svelte` — first-boot password wizard.
 - `apps/frontend/src/main/dialogs/PasswordDialog.svelte` — password change
   dialog.

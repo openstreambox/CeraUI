@@ -1,0 +1,34 @@
+## SSH KEYS ARE THE DEVICE'S LIST, NOT A DRAFT [EXISTS]
+
+`SshKeysField.svelte` sits in `SshDialog.svelte` under the password block. It
+lists, adds and removes the public keys the default SSH user can log in with.
+Password login is a separate control, and this field never changes it.
+
+- **The list on screen is the device's answer.** Every add and remove response
+  carries the full list (`keys`, `otherLines`), and the field adopts it after a
+  success and after a refusal alike. It never inserts or drops a row on its own.
+- **Three outcomes, one band.** Results go through `MutationOutcomeBand`
+  (`name="ssh-keys"`): `applied`, `refused` with the reason's own sentence, or
+  `unknown` when the call threw. After `unknown` the field reloads the list
+  quietly, because the write may or may not have landed.
+- **Every refusal has its own sentence.** `sshKeyRefusalMessage`
+  (`lib/helpers/ssh-keys.ts`) is a `switch` over `SshKeyRefusal` with no
+  `default` arm and no `??` fallback ([Contract 29](every-refusal-an-operator-can-trigger-has-its-own-message.md)).
+  A new refusal token fails `check` until it has copy.
+- **A refused draft stays, except a private key.** The operator can fix a
+  malformed line in place. Pasted private key material (`private_key`) is
+  cleared at once and never echoed back.
+- **"No keys" and "couldn't read" are different answers.** `store_unavailable`
+  (a device without the key store) hides the input and shows a plain notice. A
+  failed load shows a retry button, never an empty list.
+- **Lines the backend does not manage stay put.** `otherLines` counts entries
+  with options, comments and keys of other types. The field shows only the count,
+  and the backend keeps those lines on every write.
+- **Rows are keyed and removed by SHA256 fingerprint.** The comment is only a
+  label. A key without one renders the "Unnamed key" stand-in.
+- **Room to grow.** The backend module takes an account, `user` only today, and
+  the wire does not carry one yet. Root's keys and turning password login off
+  would be separate controls with their own outcomes, not options of this field.
+
+Tests: `lib/helpers/osb-ssh-keys.test.ts`, `main/dialogs/osb-SshKeysField.test.ts`;
+backend `src/tests/osb-ssh-keys.test.ts`, `src/tests/osb-ssh-keys-rpc.test.ts`.
