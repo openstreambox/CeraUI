@@ -474,6 +474,8 @@
 	"carrying.idle": "Nenhum tráfego de clientes por esta caixa",
 	"settings.updates.system.boardNotOffered": "Atualizações ainda não são oferecidas neste fórum.",
 	"settings.updates.channel.address": "Endereço do canal de imagem",
+	"settings.updates.channel.showAddress": "Mostrar endereço de atualização",
+	"settings.updates.channel.hideAddress": "Ocultar endereço de atualização",
 	"settings.updates.channel.saveAddress": "Salvar endereço",
 	"live.phone.home": "Início",
 	"live.phone.active": "Envio detectado pela caixa",

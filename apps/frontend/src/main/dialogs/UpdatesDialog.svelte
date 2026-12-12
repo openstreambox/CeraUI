@@ -57,6 +57,13 @@ interface Props {
 }
 
 let { open = $bindable(false), wifiRadioLabel }: Props = $props();
+let addressRevealEpoch = $state(0);
+
+function setOpen(value: boolean) {
+	// Close can be followed by a reopen while the same content is still mounted.
+	if (!value) addressRevealEpoch += 1;
+	open = value;
+}
 
 const surface = createUpdateSurface();
 const locale = $derived(getLocale());
@@ -90,7 +97,7 @@ const activityEta = $derived(activityPhase ? etaMinutes(orchestrator?.progress?.
 </script>
 
 <AppDialog
-	bind:open
+	bind:open={() => open, setOpen}
 	description={m["settings.index.updatesDesc"]()}
 	hideFooter
 	icon={RefreshCw}
@@ -217,6 +224,8 @@ const activityEta = $derived(activityPhase ? etaMinutes(orchestrator?.progress?.
 
 			{#if settings}
 				<AutomationSection
+					{open}
+					{addressRevealEpoch}
 					onSave={surface.save}
 					packagesMode={surface.packagesMode}
 					saving={surface.saving}
