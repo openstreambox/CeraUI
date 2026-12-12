@@ -34,14 +34,17 @@ import {
 	mock,
 	spyOn,
 } from "bun:test";
+import { randomUUID } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { logInputSchema } from "@ceraui/rpc/schemas";
 
 import * as runModule from "../helpers/run.ts";
 import { getLog } from "../modules/system/logs.ts";
 
-const PWNED = "/tmp/pwned";
-const MALICIOUS = "ssh; touch /tmp/pwned";
+const PWNED = join(tmpdir(), `ceraui-log-injection-${randomUUID()}`);
+const MALICIOUS = `ssh; touch ${PWNED}`;
 
 /** Minimal WebSocket stand-in: getSocketSenderId reads `data.senderId`. */
 function fakeConn() {
@@ -86,15 +89,31 @@ describe("logs.ts getLog() — journalctl command injection", () => {
 		// Allow any (pre-fix) real exec() callback to fire before asserting.
 		await new Promise((resolve) => setTimeout(resolve, 300));
 
-		const calls = journalctlCalls(runSpy);
+		// The boot list is a second, fixed-argv journalctl call.
+		const bootLists = journalctlCalls(runSpy).filter((call) =>
+			call[1].includes("--list-boots"),
+		);
+		for (const [, args] of bootLists)
+			expect(args).toEqual(["--list-boots", "--no-pager"]);
+		const calls = journalctlCalls(runSpy).filter(
+			(call) => !call[1].includes("--list-boots"),
+		);
 		// Exactly one journalctl invocation — pre-fix there are ZERO (getLog used
 		// exec()), and a second would mean the argv was split.
 		expect(calls.length).toBe(1);
 		const [bin, args, opts] = calls[0] as RunCall;
 		expect(bin).toBe("journalctl");
 		// The malicious string is a single argv token — NOT split on ';'.
-		expect(args).toEqual(["-b", "-u", MALICIOUS]);
-		expect(args[2]).toBe(MALICIOUS);
+		expect(args).toEqual([
+			"--since=-7days",
+			"--lines=10000",
+			"--no-pager",
+			"--output=json",
+			"--output-fields=MESSAGE,_SYSTEMD_UNIT,SYSLOG_IDENTIFIER,_COMM,_TRANSPORT,_PID,_STREAM_ID,_LINE_BREAK,_BOOT_ID,__REALTIME_TIMESTAMP",
+			"-u",
+			MALICIOUS,
+		]);
+		expect(args[6]).toBe(MALICIOUS);
 		// 10 MiB ceiling preserved from the original exec() call.
 		expect(opts.maxBuffer).toBe(10 * 1024 * 1024);
 		// No shell was reached for the log path, whatever else the process ran.
@@ -136,4 +155,56 @@ describe("oRPC boundary — Zod SERVICE_RE on the log `service` input", () => {
 		expect(logInputSchema.safeParse({}).success).toBe(true);
 		expect(logInputSchema.safeParse(undefined).success).toBe(true);
 	});
+});
+
+// The two tests below check what leaves the box, not how getLog builds it, so
+// they hold for the plain journal download and for a filtered support journal.
+it("keeps historical Stream IDs and SRT passphrases out of the returned journal and the download event", async () => {
+	const record = JSON.stringify({
+		MESSAGE: "dialing srt://relay.example:5000?streamid=dummy-json-key",
+		_SYSTEMD_UNIT: "ceralive.service",
+		_COMM: "ceralive",
+	});
+	spyOn(runModule, "run").mockResolvedValue(
+		`ordinary line\n{"srt_streamid":"dummy-old-publish-key"}\nstreamid=dummy-uri-key\n{"srt_passphrase":"dummy-passphrase"}\n${record}\nlast line`,
+	);
+	const sent: string[] = [];
+	const conn = {
+		send: (message: string) => sent.push(message),
+		data: { senderId: "test" },
+	} as never;
+	const result = await getLog(conn, "ceralive.service");
+	expect(result).toBeDefined();
+	expect(sent.some((message) => message.includes('"log"'))).toBe(true);
+	expect(result?.contents).not.toContain("dummy-");
+	expect(JSON.stringify(sent)).not.toContain("dummy-");
+});
+
+it("keeps a retained Stream ID out of the log and the notice when the journal read fails", async () => {
+	const { clearRecentLogLines, getRecentLogLines } = await import(
+		"../helpers/logger.ts"
+	);
+	const { setStreamIdRedactionSource } = await import(
+		"../helpers/stream-id-secret.ts"
+	);
+	const previous = setStreamIdRedactionSource(() => ["dummy-publish-key"]);
+	spyOn(runModule, "run").mockRejectedValue(
+		new Error("journal failed: dummy-publish-key"),
+	);
+	const sent: string[] = [];
+	const conn = {
+		send: (message: string) => sent.push(message),
+		data: { senderId: "test" },
+	} as never;
+	clearRecentLogLines();
+	try {
+		expect(await getLog(conn)).toBeUndefined();
+		const logged = getRecentLogLines().join("\n");
+		expect(logged).toContain('"level":"error"');
+		expect(logged).not.toContain("dummy-publish-key");
+		expect(sent.some((message) => message.includes("log_error"))).toBe(true);
+		expect(JSON.stringify(sent)).not.toContain("dummy-publish-key");
+	} finally {
+		setStreamIdRedactionSource(previous);
+	}
 });
