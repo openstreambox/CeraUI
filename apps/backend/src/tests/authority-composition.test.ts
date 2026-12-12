@@ -1,6 +1,9 @@
 import { expect, spyOn, test } from "bun:test";
 import { connect } from "@ceralive/cerastream";
-import { newBoundStream } from "../modules/streaming/authority-stop.ts";
+import {
+	newBoundStream,
+	type StopFacts,
+} from "../modules/streaming/authority-stop.ts";
 import { CerastreamBackend } from "../modules/streaming/cerastream-backend.ts";
 import { recentRelaySession } from "../modules/streaming/recent-relay-session.ts";
 import { createStreamSessionOrchestrator } from "../modules/streaming/stream-session-orchestrator.ts";
@@ -180,4 +183,134 @@ test("an authority Stop stamps the relay session's end in its sweep", async () =
 		stamped.mockRestore();
 		observer.mockRestore();
 	}
+});
+
+test("a quarantined authority Stop runs its local cleanup without stamping the relay session's end", async () => {
+	const engine = await authorityEnginePeer();
+	engine.setFacts({
+		state: "streaming",
+		stream_id: STREAM_X,
+		vacant: false,
+		settled: true,
+	});
+	engine.handleStop((_params, reply) => reply("quarantined"));
+	const backend = new CerastreamBackend({
+		connect: (options) => connect({ ...options, socketPath: engine.path }),
+		scheduleTimeout: (callback, ms) => setTimeout(callback, Math.min(ms, 50)),
+	});
+	const observer = spyOn(registry, "getStreamingBackend").mockReturnValue(
+		backend,
+	);
+	const stamped = spyOn(recentRelaySession, "stopped");
+	try {
+		const [outcome] = await Promise.allSettled([
+			stopGeneration(1, true, {
+				facts: {
+					authority: true,
+					cause: "operator",
+					target: newBoundStream(INSTANCE_A, STREAM_X, true),
+				},
+			}),
+		]);
+		expect(outcome.status).toBe("rejected");
+		expect(engine.stops()).toHaveLength(1);
+		expect(stamped).not.toHaveBeenCalled();
+	} finally {
+		stamped.mockRestore();
+		observer.mockRestore();
+	}
+});
+
+test("a person's press joining a queued Stop writes on its own deadline, not on the first caller's expired one", async () => {
+	const engine = await authorityEnginePeer();
+	engine.setFacts({
+		state: "streaming",
+		stream_id: STREAM_X,
+		vacant: false,
+		settled: true,
+	});
+	engine.handleStop((_params, reply) => {
+		engine.setFacts(vacantFacts);
+		reply("released");
+	});
+	const connected = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	let held = true;
+	const backend = new CerastreamBackend({
+		connect: async (options) => {
+			if (held) {
+				held = false;
+				connected.resolve();
+				await release.promise;
+			}
+			return connect({ ...options, socketPath: engine.path });
+		},
+		scheduleTimeout: (callback, ms) => setTimeout(callback, Math.min(ms, 50)),
+	});
+	const facts: StopFacts = {
+		authority: true,
+		cause: "engine_loss",
+		target: newBoundStream(INSTANCE_A, STREAM_X, true),
+	};
+	let expired = false;
+	const settled = backend.settleStop({ facts }, async () => {}, {
+		expired: () => expired,
+		remainingMs: () => (expired ? 0 : 100),
+	});
+	await connected.promise;
+	// The first caller got its answer; then a person presses Stop.
+	expired = true;
+	facts.cause = "operator";
+	backend.upgradeBoundStop({ expired: () => false, remainingMs: () => 100 });
+	release.resolve();
+	await Promise.allSettled([settled]);
+	expect(engine.stops()).toEqual([{ attempt_id: STREAM_X, cause: "operator" }]);
+});
+
+test("a press's upgrade whose connection returns after the flight settled writes nothing", async () => {
+	const engine = await authorityEnginePeer();
+	engine.setFacts({
+		state: "streaming",
+		stream_id: STREAM_X,
+		vacant: false,
+		settled: true,
+	});
+	const received = Promise.withResolvers<() => void>();
+	engine.handleStop((_params, reply) => {
+		received.resolve(() => {
+			engine.setFacts(vacantFacts);
+			reply("released");
+		});
+	});
+	let gate: Promise<void> | undefined;
+	const gated = Promise.withResolvers<void>();
+	const backend = new CerastreamBackend({
+		connect: async (options) => {
+			const hold = gate;
+			gate = undefined;
+			if (hold !== undefined) {
+				gated.resolve();
+				await hold;
+			}
+			return connect({ ...options, socketPath: engine.path });
+		},
+	});
+	const facts: StopFacts = {
+		authority: true,
+		cause: "engine_loss",
+		target: newBoundStream(INSTANCE_A, STREAM_X, true),
+	};
+	const settled = backend.settleStop({ facts }, async () => {});
+	const answer = await received.promise;
+	const late = Promise.withResolvers<void>();
+	gate = late.promise;
+	facts.cause = "operator";
+	backend.upgradeBoundStop({ expired: () => false, remainingMs: () => 100 });
+	await gated.promise;
+	answer();
+	await settled;
+	late.resolve();
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	expect(engine.stops()).toHaveLength(1);
+	expect(engine.stops()[0]?.cause).not.toBe("operator");
 });
