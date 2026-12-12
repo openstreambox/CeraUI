@@ -22,9 +22,37 @@ interface Props {
 	 * nothing retries until the streamer picks "Keep trying" or Stop.
 	 */
 	reconnect?: 'reconnecting' | 'expired' | null;
+	/**
+	 * That window began with a Start, and no stream ran before it: the box
+	 * waits to start, and for video when `awaitsInput`. Nothing reconnects.
+	 */
+	firstStart?: boolean;
+	awaitsInput?: boolean;
 }
 
-const { isStreaming, stopping = false, unconfirmed = false, restarting = false, reconnect = null }: Props = $props();
+const {
+	isStreaming,
+	stopping = false,
+	unconfirmed = false,
+	restarting = false,
+	reconnect = null,
+	firstStart = false,
+	awaitsInput = false,
+}: Props = $props();
+
+const reconnectChip = $derived(
+	reconnect === 'reconnecting'
+		? firstStart
+			? awaitsInput
+				? m['live.startWaitChip']()
+				: m['live.startRetryChip']()
+			: m['live.reconnectingChip']()
+		: reconnect === 'expired'
+			? firstStart
+				? m['live.startWaitExpiredChip']()
+				: m['live.reconnectExpiredChip']()
+			: m['live.restartingConnection'](),
+);
 </script>
 
 <!-- Header: stream status + title only (T12 demotion). The server destination now
@@ -53,11 +81,7 @@ const { isStreaming, stopping = false, unconfirmed = false, restarting = false, 
 			data-testid="live-header-restarting"
 		>
 			<span class={['bg-status-warning h-2 w-2 shrink-0 rounded-full', reconnect !== 'expired' && 'motion-safe:animate-pulse']}></span>
-			{reconnect === 'reconnecting'
-				? m["live.reconnectingChip"]()
-				: reconnect === 'expired'
-					? m["live.reconnectExpiredChip"]()
-					: m["live.restartingConnection"]()}
+			{reconnectChip}
 		</span>
 	{:else if !unconfirmed}
 		<span

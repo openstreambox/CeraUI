@@ -80,7 +80,13 @@ const restarting = $derived(!isLive && !isOffline && (
 	getStatus()?.connection_restarting === true || getStatus()?.stream_reconnect?.state === 'reconnecting'
 ));
 const reconnecting = $derived(restarting && getStatus()?.stream_reconnect?.state === 'reconnecting');
-const clientLabel = $derived(reconnecting ? m['hud.reconnecting']() : restarting ? m['hud.restartingConnection']() : carrying === 'streaming' ? m['hud.active']() : carrying === 'unknown' ? m['hud.checking']() : null);
+// A window that began with a Start reconnects nothing: it waits to start.
+const reconnectingLabel = $derived.by(() => {
+	const reconnect = getStatus()?.stream_reconnect;
+	if (reconnect?.first_start !== true) return m['hud.reconnecting']();
+	return reconnect.input !== undefined ? m['hud.startWait']() : m['hud.startRetry']();
+});
+const clientLabel = $derived(reconnecting ? reconnectingLabel : restarting ? m['hud.restartingConnection']() : carrying === 'streaming' ? m['hud.active']() : carrying === 'unknown' ? m['hud.checking']() : null);
 // Client traffic as the badge shows it: absent offline and while idle.
 const traffic = $derived(!isOffline && (carrying === 'streaming' || carrying === 'unknown') ? carrying : undefined);
 const trafficLabel = $derived(traffic === 'streaming' ? m['hud.active']() : traffic === 'unknown' ? m['hud.checking']() : undefined);
