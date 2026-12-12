@@ -22,7 +22,10 @@ import { isIP } from "node:net";
 
 import { isLocalIp } from "../../../helpers/ip-addresses.ts";
 import { logger } from "../../../helpers/logger.ts";
-import { netdevPresence } from "../../network/netdev-lifetime.ts";
+import {
+	netdevCarrierUp,
+	netdevPresence,
+} from "../../network/netdev-lifetime.ts";
 import {
 	applyRoamingMoveMarks,
 	noteRoamingListLanded,
@@ -38,11 +41,11 @@ import {
 } from "../bind-map-writer.ts";
 import { bondRowClock, bondRowHeldSince } from "../bond-row-age.ts";
 import {
-	LINK_CARRYING_EVIDENCE_MS,
-	LINK_CARRYING_SHOW_MS,
-} from "../link-progress.ts";
-import { buildLinkTelemetry } from "../link-telemetry.ts";
-import type { LinkTelemetryMessage } from "../link-telemetry-rows.ts";
+	SENDER_LINK_REPORT_FRESH_MS,
+	type SenderLinkReport,
+	senderLinkReport,
+	senderLinkVerdict,
+} from "../sender-link-report.ts";
 import {
 	type BondCheck,
 	captureBond,
@@ -67,8 +70,10 @@ export type SrtlaIpPreparationDeps = {
 	readonly carrierLost?: (ifname: string) => boolean;
 	/** A Wi-Fi link whose carrier is down right now, marked or not. */
 	readonly carrierDown?: (ifname: string) => boolean;
-	/** Interfaces the sender's telemetry shows carrying the stream right now. */
-	readonly carryingIfaces?: () => ReadonlySet<string>;
+	/** The kernel's carrier flag of any link, read now (`netdevCarrierUp`). */
+	readonly carrierUp?: (ifname: string) => boolean;
+	/** The sender's last per-link report, whatever its age (`senderLinkReport`). */
+	readonly senderLinks?: () => SenderLinkReport | undefined;
 	/** The clock row ages are measured on (`bondRowClock`, monotonic). */
 	readonly now?: () => number;
 	/** The writer has nothing in flight, waiting or stale (`isBindMapWriterSettled`). */
@@ -117,26 +122,45 @@ const defaultSrtlaIpPreparationDeps: SrtlaIpPreparationDeps = {
   (`network/wifi-carrier-lost.ts`), and a live refresh leaves it out of the
   list for whichever receiver this bond serves (a LAN receiver's subnet subset
   included). It is left out only while another entry of the same address
-  family is carrying: one that is not marked, whose carrier is not down right
-  now, that the sender's own telemetry shows carrying the stream (a fresh row
-  with `carrying: true`, so a link that is up but cannot reach the receiver is
-  no backup), whose interface and address have been in every applied
-  publication for longer than that flag's window (so its progress was made on
-  the socket for this address, not on one an address change replaced), and
-  that is not a CLAT translator row
-  (write-time revalidation may still drop those). Without that evidence nothing
-  counts as a backup. The telemetry's `carrying` is transmit progress over a
-  short dwell, not a receiver acknowledgement: a backup that stops delivering
-  inside that dwell while a radio loses its AP can still let the radio go, at
-  the cost of one re-registration when it returns. Otherwise the list keeps those entries: an empty list, or one
-  with only links the receiver cannot be reached over, would make the sender
-  drop its last usable connection, and radios that lost one access point
-  together usually re-associate within a second or two with their sockets
-  intact. (A working CLAT backup therefore does not displace a marked radio:
-  the conservative choice, as before this rule.)
+  family is registered with the receiver: one that is not marked, whose
+  carrier is up right now (the carrier watch's word for a Wi-Fi station and
+  the kernel's carrier flag for every link, so an Ethernet cable pulled since
+  the last interface poll is no backup), that is not a CLAT translator row
+  (write-time revalidation may still drop those), whose interface and address
+  have been in every applied publication for SURVIVOR_ROW_AGE_MS, and whose
+  own sender link, in a fresh report from the sender
+  (`sender-link-report.ts`), is registered, not timed out and not held out of
+  the payload rotation. Whether that link has carried media lately is no input: a
+  sender that parks a low-rate stream on one radio leaves the other idle as
+  its normal state, and an idle link still exchanges a keepalive with the
+  receiver every second.
+
+  The evidence is per address: the report link must name the entry's interface
+  and link id and carry its address, so an interface's other address family,
+  the address it had before a new lease, or the device that held the name and
+  address before, lends nothing. Without a fresh report
+  nothing is known and nothing counts as a backup; the same holds for a
+  sender that does not report the stall flag.
+
+  What the evidence cannot show: a registered link whose path died upstream
+  reads as registered until the sender's connection timeout (15 s as CeraUI
+  starts it), and one that answers keepalives but drops media reads so for
+  good. Such a backup lets the radio go, and the stream then depends on the
+  sender's own stall handling until the radio is back and registered again.
+
+  Otherwise the list keeps the marked entries, and one log line names what
+  each other entry of their family was missing: an empty list, or one with
+  only links the receiver cannot be reached over, would make the sender drop
+  its last usable connection, and radios that lost one access point together
+  usually re-associate within a second or two with their sockets intact. The
+  rule never takes the last entry of a family out: its backup is an entry
+  that stays. (A working CLAT backup therefore does not displace a marked
+  radio: the conservative choice, as before this rule.)
 
   Each entry's state is read once per publication, so one refresh cannot judge
-  an entry two ways.
+  an entry two ways. A backup is judged when the list is prepared: evidence
+  that is fresh then is not judged again while the list is written and the
+  sender reloads.
 
   The rule applies only to the stream session's own live refresh
   (`carrierRule`), whose sender is reloaded right after the write settles. A
@@ -145,6 +169,15 @@ const defaultSrtlaIpPreparationDeps: SrtlaIpPreparationDeps = {
   whose sender is reloaded on its own schedule. While the writer is retrying
   or has a publication in flight, nothing counts as a backup: settlement order
   can still change which rows the sender holds.
+
+  The roaming-move marks (`network/roaming-move-mark.ts`) keep their own,
+  stricter test on the list this rule leaves: a planned move is this
+  process's own doing, so it waits for a backup that provably delivers
+  (payload gate open, an original acknowledged within 1 s). A carrier mark
+  is about a radio that already carries nothing, so registration is enough
+  for it. The two rules share no backup: a link that backs a marked radio
+  here may itself leave on a roaming move, and the list then keeps the link
+  whose delivery that move was proven on.
 */
 function liveFor(
 	ifname: string,
@@ -181,72 +214,128 @@ const liveRoamingMoveRule = (entries: BondEntry[]) =>
 		liveFor(ifname, () => ({ ifindex })),
 	);
 
-/** The fresh telemetry rows that are carrying. Stale or missing: none. */
-export function carryingIfacesFrom(
-	telemetry: LinkTelemetryMessage | null,
-): ReadonlySet<string> {
-	if (!telemetry || telemetry.stale) return new Set();
-	return new Set(
-		telemetry.links
-			.filter((row) => !row.stale && row.carrying === true)
-			.map((row) => row.iface),
-	);
-}
-
 /*
-  A survivor's `iface ip` row must have been in every IP list the sender read
-  (`bond-row-age.ts`, stamped when the writer settles) for longer than the
-  telemetry's carrying window plus its largest snapshot gap: `carrying` means
-  progress within LINK_CARRYING_SHOW_MS over snapshots at most
-  LINK_CARRYING_EVIDENCE_MS apart, so that progress was made while the sender
-  held this address. (It assumes the sender's reload follows the settled write
-  within the snapshot gap, which the session's refresh does at once.)
+  A backup's `iface ip` row must have been in every IP list the sender read
+  (`bond-row-age.ts`, stamped when the writer settles) for
+  SURVIVOR_ROW_AGE_MS, and the report that vouches for it must have been
+  received at least REPORT_AFTER_LISTING_MS after that stamp. A link that left
+  the list and came back under the same address has a new socket, and a
+  report from before the sender applied the reload still shows the old one
+  registered.
+
+  This is an allowance, not a proof: it holds while the sender applies a
+  reload, and a push reaches this process, within REPORT_AFTER_LISTING_MS.
+  The sender does not date its pushes on a clock this process can compare, so
+  a push held up for longer than that, with none after it, would still count.
+  (The session's refresh reloads the sender right after the settled write.)
 */
-export const SURVIVOR_ROW_AGE_MS =
-	LINK_CARRYING_SHOW_MS + LINK_CARRYING_EVIDENCE_MS;
+export const SURVIVOR_ROW_AGE_MS = SENDER_LINK_REPORT_FRESH_MS;
+export const REPORT_AFTER_LISTING_MS = 1_000;
+
+/**
+ * What kept another entry from counting as a marked link's backup, in the
+ * order an entry is checked: the first one that applies is the one named.
+ * (An answer of the sender's report that is missing here does not compile.)
+ */
+export const BACKUP_SHORTFALLS = [
+	"list-write-pending",
+	"translator-row",
+	"carrier-lost",
+	"carrier-down",
+	"row-age",
+	"no-sender-report",
+	"stale-sender-report",
+	"not-in-sender-report",
+	"not-registered",
+	"timed-out",
+	"stall-state-unknown",
+	"stall-gated",
+	"payload-gated",
+	"report-before-reload",
+] as const;
+export type BackupShortfall = (typeof BACKUP_SHORTFALLS)[number];
 
 function withoutDeafWifi(
 	entries: BondEntry[],
 	carrierLost: (ifname: string) => boolean,
 	carrierDown: (ifname: string) => boolean,
-	carryingIfaces: () => ReadonlySet<string>,
+	carrierUp: (ifname: string) => boolean,
+	senderLinks: () => SenderLinkReport | undefined,
 	now: number,
 	writerSettled: () => boolean,
 ): BondEntry[] {
+	const lost = new Map(
+		entries.map((entry) => [entry, carrierLost(entry.iface)]),
+	);
+	const deaf = entries.filter((entry) => lost.get(entry));
+	if (deaf.length === 0) return entries;
+	// Only a publication with a marked radio reads the other links' carrier.
 	const state = new Map(
 		entries.map((entry) => [
 			entry,
-			{ lost: carrierLost(entry.iface), down: carrierDown(entry.iface) },
+			{
+				lost: lost.get(entry) === true,
+				down:
+					lost.get(entry) === true ||
+					carrierDown(entry.iface) ||
+					!carrierUp(entry.iface),
+			},
 		]),
 	);
-	const deaf = entries.filter((entry) => state.get(entry)?.lost);
-	if (deaf.length === 0) return entries;
 	const family = (entry: BondEntry) => isIP(entry.ip);
 	const settled = writerSettled();
-	const carrying = carryingIfaces();
-	const heldLongEnough = (entry: BondEntry) => {
+	const report = senderLinks();
+	/** The first thing `entry` is missing as a backup; `undefined`: it counts. */
+	const shortfall = (entry: BondEntry): BackupShortfall | undefined => {
+		const s = state.get(entry);
+		if (!settled) return "list-write-pending";
+		if (entry.parentIface !== undefined) return "translator-row";
+		if (s?.lost) return "carrier-lost";
+		if (s?.down) return "carrier-down";
 		const since = bondRowHeldSince(entry);
-		return since !== undefined && now - since >= SURVIVOR_ROW_AGE_MS;
+		if (since === undefined || now - since < SURVIVOR_ROW_AGE_MS)
+			return "row-age";
+		const verdict = senderLinkVerdict(entry, report, now);
+		if (verdict !== "registered") return verdict;
+		if (
+			report === undefined ||
+			report.receivedAt - since < REPORT_AFTER_LISTING_MS
+		)
+			return "report-before-reload";
+		return undefined;
 	};
-	const carriers = new Set(
-		entries
-			.filter((entry) => {
-				const s = state.get(entry);
-				return (
-					settled &&
-					entry.parentIface === undefined &&
-					!s?.lost &&
-					!s?.down &&
-					carrying.has(entry.iface) &&
-					heldLongEnough(entry)
-				);
-			})
-			.map(family),
+	const judged = new Map(entries.map((entry) => [entry, shortfall(entry)]));
+	const backedUp = new Set(
+		entries.filter((entry) => judged.get(entry) === undefined).map(family),
 	);
-	const kept = deaf.filter((entry) => !carriers.has(family(entry)));
+	const kept = deaf.filter((entry) => !backedUp.has(family(entry)));
 	if (kept.length > 0) {
-		logger.info("Wi-Fi links without carrier kept: no other bond link", {
+		// The line's own fields are about the first kept link: the other entries
+		// of its address family, and of those the one that got furthest through
+		// the checks stands for them in `missing`.
+		const first = kept[0];
+		const others = entries
+			.filter((entry) => !kept.includes(entry))
+			.filter((entry) => first && family(first) === family(entry))
+			.map((entry) => judged.get(entry));
+		const nearest = BACKUP_SHORTFALLS.filter((name) =>
+			others.includes(name),
+		).at(-1);
+		logger.info("Wi-Fi links without carrier kept: no backup link", {
+			// A support download keeps these two fields of the line and no lists.
+			ifname: first?.iface,
+			missing: nearest ?? "no-other-link",
 			ifnames: kept.map((entry) => entry.iface),
+			// Every entry of a kept link's address family and what it lacks as a
+			// backup. A kept link itself reads `carrier-lost`, or
+			// `list-write-pending` like every entry while the writer is unsettled.
+			links: entries
+				.filter((entry) => kept.some((link) => family(link) === family(entry)))
+				.map((entry) => ({
+					ifname: entry.iface,
+					family: family(entry),
+					missing: judged.get(entry),
+				})),
 		});
 	}
 	return entries.filter(
@@ -334,7 +423,8 @@ export async function prepareSrtlaIpAddresses(
 				collected,
 				deps.carrierLost ?? liveCarrierLost,
 				deps.carrierDown ?? liveCarrierDown,
-				deps.carryingIfaces ?? (() => carryingIfacesFrom(buildLinkTelemetry())),
+				deps.carrierUp ?? netdevCarrierUp,
+				deps.senderLinks ?? senderLinkReport,
 				at,
 				deps.writerSettled ?? isBindMapWriterSettled,
 			)
