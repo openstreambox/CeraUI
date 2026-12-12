@@ -788,7 +788,8 @@
 	"network.view.modemsLookingBody": "A inicialização ainda não terminou. Um modem aparece aqui assim que for encontrado.",
 	"systemLogs.events.noPreviousBoot": "Não há uma inicialização anterior no diário.",
 	"systemLogs.events.timeUnverified": "Hora não verificada",
-	"notifications.streamAutostartBusyFailed": "Falha no início automático: o dispositivo ainda estava ocupado quando tentou. Pressione Iniciar transmissão para entrar ao vivo. Abra Configurações → Logs do sistema para ver os detalhes.",
+	"notifications.streamAutostartBusyFailed": "A transmissão automática não iniciou porque o dispositivo estava ocupado. Pressione Iniciar transmissão quando ele estiver pronto. Se continuar ocupado, abra Configurações → Logs do sistema.",
 	"notifications.streamAutostartFailed": "Falha no início automático. {reason}",
-	"notifications.streamAutostartFailedGeneric": "Falha no início automático. Abra Configurações → Logs do sistema para ver os detalhes."
+	"notifications.streamAutostartFailedGeneric": "Falha no início automático. Abra Configurações → Logs do sistema para ver os detalhes.",
+	"notifications.streamAutostartNoInput": "A transmissão automática não iniciou. Nenhum vídeo chegou à entrada {protocol}. Ligue a câmera ou o codificador e pressione Iniciar transmissão."
 }

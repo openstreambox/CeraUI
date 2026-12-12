@@ -76,7 +76,9 @@ const isLive = $derived(hud.isStreaming && !isOffline);
 const carrying = $derived(getStatus()?.carrying?.state);
 // A supervised connection restart is between its Stop and its Start: say that,
 // never "Idle" or "Streaming stopped". Nobody stopped the stream.
-const restarting = $derived(!isLive && !isOffline && getStatus()?.connection_restarting === true);
+const restarting = $derived(!isLive && !isOffline && (
+	getStatus()?.connection_restarting === true || getStatus()?.stream_reconnect?.state === 'reconnecting'
+));
 const reconnecting = $derived(restarting && getStatus()?.stream_reconnect?.state === 'reconnecting');
 const clientLabel = $derived(reconnecting ? m['hud.reconnecting']() : restarting ? m['hud.restartingConnection']() : carrying === 'streaming' ? m['hud.active']() : carrying === 'unknown' ? m['hud.checking']() : null);
 // Client traffic as the badge shows it: absent offline and while idle.
@@ -361,10 +363,13 @@ $effect(() => {
 	} else if (live && !prevLive) {
 		message = m["hud.announceStreamStarted"]();
 	} else if (!live && prevLive) {
-		// Read without tracking: the flag dropping later must not cancel this.
-		message = untrack(() => getStatus()?.connection_restarting === true)
-			? m["hud.announceConnectionRestarting"]()
-			: m["hud.announceStreamStopped"]();
+		// A stale connection cannot establish that the stream stopped.
+		if (!isOffline) {
+			// The flag dropping later must not cancel this announcement.
+			message = untrack(() => restarting)
+				? m["hud.announceConnectionRestarting"]()
+				: m["hud.announceStreamStopped"]();
+		}
 	} else if (links < prevActiveLinks) {
 		message = m["hud.announceLinkDropped"]();
 	} else if (live && seen && prevCarrying && seen !== prevCarrying) {
