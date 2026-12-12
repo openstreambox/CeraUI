@@ -49,6 +49,20 @@ const L = {
 	suppressed: "Suppressed 609 messages from ceralive-rtmp-gateway.service",
 };
 
+// From the v1.19.2 Linux arm64 binary with RTMP and SRT enabled.
+const gatewayStart = [
+	"2026/12/12 17:10:25 INF MediaMTX v1.19.2, linux, arm64",
+	"2026/12/12 17:10:25 INF configuration loaded from /etc/mediamtx.yml",
+	"2026/12/12 17:10:25 INF [RTMP] started with listener on :1935 (TCP/RTMP)",
+	"2026/12/12 17:10:25 INF [SRT] started with listener on :4001 (UDP/SRT)",
+] as const;
+const gatewayStop = [
+	"2026/12/12 17:10:27 INF shutting down gracefully",
+	"2026/12/12 17:10:27 INF [SRT] closing",
+	"2026/12/12 17:10:27 INF [RTMP] closing",
+	"2026/12/12 17:10:27 INF waiting for running hooks",
+] as const;
+
 describe("parseGatewayLogLine", () => {
 	test("reads a publisher taking the path, over RTMP and SRT", () => {
 		expect(parseGatewayLogLine(L.publishing)).toEqual({
@@ -86,6 +100,26 @@ describe("parseGatewayLogLine", () => {
 		expect(
 			parseGatewayLogLine("Stopped cerastream.service - Stream engine.", false),
 		).toBeUndefined();
+	});
+
+	test("recognizes complete MediaMTX lifecycle records", () => {
+		for (const line of [
+			gatewayStart[0],
+			gatewayStart[0].replace("arm64", "amd64"),
+			gatewayStop[0],
+		]) {
+			expect(readGatewayLogLine(line, true)).toEqual({
+				event: { kind: "gateway_restarted" },
+				whole: true,
+			});
+			expect(readGatewayLogLine(line, false)).toEqual({ whole: true });
+		}
+		for (const line of [...gatewayStart.slice(1), ...gatewayStop.slice(1)])
+			expect(readGatewayLogLine(line, true)).toEqual({ whole: true });
+		for (const line of [...gatewayStart, ...gatewayStop])
+			expect(readGatewayLogLine(`${line} extra text`, true)).toEqual({
+				whole: false,
+			});
 	});
 
 	test("reads the path taken over, addresses in brackets, and journald's notice", () => {
@@ -369,6 +403,27 @@ describe("createIngestPublisherWatch", () => {
 		j.push(L.available, L.publishing, L.unitStopped, L.banner);
 		await watch.poll();
 		expect(watch.publisher().present).toBe(false);
+	});
+
+	test("a MediaMTX stop and immediate restart leave the new publisher readable", async () => {
+		const j = journal();
+		const watch = createIngestPublisherWatch({ read: j.read });
+		j.at(1_000, L.available, L.publishing);
+		await watch.poll();
+		expect(watch.publisher().present).toBe(true);
+
+		j.at(2_000, ...gatewayStop);
+		await watch.poll();
+		expect(watch.publisher()).toEqual({ present: false, protocol: "rtmp" });
+
+		j.at(2_100, ...gatewayStart);
+		j.at(2_200, L.available, L.srtPublishing);
+		await watch.poll();
+		expect(watch.publisher()).toEqual({
+			present: true,
+			protocol: "srt",
+			since: 2_200,
+		});
 	});
 
 	test("an unreadable journal forgets the answer and the cursor", async () => {
