@@ -23,6 +23,9 @@ import {
 	remoteConfigInputSchema,
 	revisionsSchema,
 	sensorsStatusSchema,
+	sshKeyAddInputSchema,
+	sshKeyRemoveInputSchema,
+	sshKeysResponseSchema,
 	sshPersistentInputSchema,
 	successResponseSchema,
 	syslogInputSchema,
@@ -140,6 +143,24 @@ export const systemContract = oc.router({
 			password: z.string().optional(),
 		}),
 	),
+
+	/**
+	 * List the default SSH user's public keys.
+	 *
+	 * The keys, adding and removal are separate from the password: password
+	 * login is not changed by any of them.
+	 */
+	sshKeysList: oc.output(sshKeysResponseSchema),
+
+	/**
+	 * Add one public key for the default SSH user. Answers with the new list.
+	 */
+	sshKeyAdd: oc.input(sshKeyAddInputSchema).output(sshKeysResponseSchema),
+
+	/**
+	 * Remove a public key by its SHA256 fingerprint. Answers with the new list.
+	 */
+	sshKeyRemove: oc.input(sshKeyRemoveInputSchema).output(sshKeysResponseSchema),
 
 	/**
 	 * Get available cloud providers
