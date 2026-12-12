@@ -19,8 +19,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 import type {
@@ -67,6 +66,7 @@ import {
 	genSrtlaBondEntries,
 	setBondIdentityResolverForTest,
 } from "../modules/streaming/srtla.ts";
+import { createTestTempDir } from "./helpers/test-temp-dir.ts";
 
 const HEALTHY_IF = "eth0";
 const HEALTHY_IP = "192.168.78.132";
@@ -110,7 +110,7 @@ function failIdentityFor(ifname: string): void {
 }
 
 function writerDeps(): ReturnType<typeof defaultBindMapWriterDeps> {
-	const dir = mkdtempSync(join(tmpdir(), "degraded-bindmap-"));
+	const dir = createTestTempDir("degraded-bindmap-");
 	const ips = join(dir, "srtla_ips");
 	return defaultBindMapWriterDeps(ips, defaultSidecarPath(ips));
 }

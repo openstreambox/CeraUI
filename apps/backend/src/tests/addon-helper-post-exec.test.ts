@@ -71,7 +71,7 @@ for (const action of ["enable", "disable", "refresh"] as const) {
 				expect(isDisruptiveActionPending()).toBe(false);
 				expect(getDisruptiveActionDecision()).toEqual({ allowed: true });
 			} finally {
-				await f.cleanup();
+				f.cleanup();
 			}
 		}, 45000);
 	}
@@ -107,7 +107,7 @@ for (const action of ["enable", "disable", "refresh"] as const) {
 			expect(f.delays).toHaveLength(10);
 			expect(isDisruptiveActionPending()).toBe(true);
 		} finally {
-			await f.cleanup();
+			f.cleanup();
 		}
 	}, 45000);
 }

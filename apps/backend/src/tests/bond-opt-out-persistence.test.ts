@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { call } from "@orpc/server";
 
@@ -43,16 +42,14 @@ import {
 	constructedTwinDeps,
 	constructedTwins,
 } from "./helpers/constructed-usb-twins.ts";
+import { createTestTempDir } from "./helpers/test-temp-dir.ts";
 
 describe("operator bond opt-out — config.json restart persistence", () => {
 	let configPath = "";
 
 	beforeEach(async () => {
 		resetBondFixture();
-		configPath = join(
-			mkdtempSync(join(tmpdir(), "bond-opt-out-")),
-			"config.json",
-		);
+		configPath = join(createTestTempDir("bond-opt-out-"), "config.json");
 		writeFileSync(configPath, "{}");
 		setConfigFilePath(configPath);
 		await loadConfig();
