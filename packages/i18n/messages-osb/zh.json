@@ -787,5 +787,8 @@
 	"network.view.modemsLooking": "正在查找调制解调器",
 	"network.view.modemsLookingBody": "仍在启动中。找到调制解调器后会显示在这里。",
 	"systemLogs.events.noPreviousBoot": "日志中没有更早的启动记录。",
-	"systemLogs.events.timeUnverified": "时间未经验证"
+	"systemLogs.events.timeUnverified": "时间未经验证",
+	"notifications.streamAutostartBusyFailed": "自动流启动失败：尝试启动时设备仍在忙。按“开始直播”即可开播。打开 设置 → 系统日志 查看详情。",
+	"notifications.streamAutostartFailed": "自动流启动失败。{reason}",
+	"notifications.streamAutostartFailedGeneric": "自动流启动失败。打开 设置 → 系统日志 查看详情。"
 }
