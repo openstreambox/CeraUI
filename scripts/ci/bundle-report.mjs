@@ -143,15 +143,15 @@ const SPA_BASELINE = {
 // Original 16 KiB sizing stays recorded above; baselines and route/chunk limits
 // are unchanged. Track reduction in TD-spa-i18n-catalog-size. #662 adds an
 // approved 2 KiB to both absolute ceilings (TD-spa-i18n-catalog-size); #784
-// adds 2 more and #806 1 more.
-const SPA_TOTAL_ABSOLUTE_HEADROOM = 37 * KIB;
+// adds 2 more, #806 1 more, and #424/#425 10 more.
+const SPA_TOTAL_ABSOLUTE_HEADROOM = 47 * KIB;
 
 // The precache aggregate's binding constraint, added 2026-09-04 for exactly the
 // reason the total has one: re-deriving it under the 1.12 ratio alone would
 // release ~135 KiB of unearned headroom, 20x the growth that forced the
 // re-derivation. Same sizing as the total — roughly 32 further message keys,
-// plus #662's approved 2 KiB, #784's 2 KiB and #806's 1 KiB.
-const SPA_PRECACHE_ABSOLUTE_HEADROOM = 37 * KIB;
+// plus #662's approved 2 KiB, #784's 2 KiB, #806's 1 KiB and #424/#425's 10 KiB.
+const SPA_PRECACHE_ABSOLUTE_HEADROOM = 47 * KIB;
 
 // The baselines a tracked, accepted regression displaced, newest last. Kept so a
 // budget above can never read as "the size it has always been", and re-stated on
