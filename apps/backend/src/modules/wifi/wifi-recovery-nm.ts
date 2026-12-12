@@ -274,7 +274,9 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 	private readonly linkProperties = new Map<string, Map<string, DbusValue>>();
 	private readonly usableActivations = new Set<string>();
 	private readonly wifiPaths = new Set<string>();
-	private readonly profileEdits = new Map<string, number>();
+	/** Profiles signalled while a read is in progress, cleared when it ends. */
+	private readonly profileEdits = new Set<string>();
+	private readsInFlight = 0;
 	private readonly profilesByRadio = new Map<string, ProfileProof>();
 	private p2pIdle: ReadonlySet<string> = new Set();
 
@@ -376,7 +378,7 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 		if (event.sender !== this.owner || !NM_SETTINGS_PATH.test(event.path))
 			return false;
 		this.revision++;
-		this.profileEdits.set(event.path, this.revision);
+		if (this.readsInFlight) this.profileEdits.add(event.path);
 		return true;
 	}
 
@@ -531,6 +533,17 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 	}
 
 	async read(): Promise<RecoverySnapshot> {
+		// A profile signal from here on may be an edit that a first proof read
+		// below already sees. Signals outside reads are not kept.
+		this.readsInFlight++;
+		try {
+			return await this.readState();
+		} finally {
+			if (--this.readsInFlight === 0) this.profileEdits.clear();
+		}
+	}
+
+	private async readState(): Promise<RecoverySnapshot> {
 		await this.connect();
 		const owner = await this.call({
 			destination: DBUS,
@@ -555,8 +568,6 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 		// and moves intent before this read takes its numbers.
 		await this.verifyUpdates(owner);
 		const observedAt = this.deps.now();
-		// Keep per-profile signals from this read until all first proofs are registered.
-		this.profileEdits.clear();
 		const { revision, intent, activations } = this;
 		const manager = await this.properties(owner, ROOT, NM);
 		const enabled =
@@ -672,8 +683,7 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 				);
 				// A signal that arrives before the content is read may be an edit
 				// this read cannot compare with anything. Retire that activation.
-				const invalidated =
-					!content || (this.profileEdits.get(connection) ?? 0) > revision;
+				const invalidated = !content || this.profileEdits.has(connection);
 				this.profilesByRadio.set(path, {
 					active,
 					profile: connection,

@@ -66,8 +66,11 @@ interface Episode extends History {
 	readonly activations: number;
 	readonly deadline: number;
 	readonly preference: readonly string[];
-	/** Radios with a proven profile at the start. The episode serves each until it is usable. */
-	readonly targets: readonly string[];
+	/**
+	 * Radios with a proven profile at the start. A radio leaves when it is usable
+	 * again; a later loss of it is served only after the last link is lost.
+	 */
+	targets: readonly string[];
 	nextSlot: number;
 	lastAttempt?: string;
 	/** Some radio is usable again while a target is still down. */
@@ -228,11 +231,12 @@ export class WifiRecoveryScanAssist {
 		);
 	}
 
-	private end(reason: string): void {
+	/** A partial episode keeps the history of the radio that is up, so its loss can start a new one. */
+	private end(reason: string, keepHistory = false): void {
 		if (this.episode)
 			logger.info(`Wi-Fi recovery scan episode ended (${reason})`);
 		this.episode = undefined;
-		this.history = undefined;
+		if (!keepHistory) this.history = undefined;
 	}
 
 	private valid(snapshot: RecoverySnapshot, history?: History): boolean {
@@ -274,6 +278,10 @@ export class WifiRecoveryScanAssist {
 			// One usable radio ends the outage but not the episode: NM's own scans
 			// on a radio that is still down may be minutes apart by now.
 			const episode = this.episode;
+			if (episode)
+				episode.targets = episode.targets.filter(
+					(path) => !uplinks.some((radio) => radio.path === path),
+				);
 			const continuing = episode && stillDown(snapshot, episode).length > 0;
 			if (!continuing) this.end("Wi-Fi returned");
 			this.history = {
@@ -360,7 +368,7 @@ export class WifiRecoveryScanAssist {
 	): Promise<void> {
 		const now = this.now();
 		if (now >= episode.deadline) {
-			this.end("expired");
+			this.end("expired", episode.partial);
 			return;
 		}
 		if (
@@ -374,7 +382,7 @@ export class WifiRecoveryScanAssist {
 		const profiles = await this.eligibleProfiles(snapshot, episode);
 		const down = stillDown(snapshot, episode);
 		if (!down.some((radio) => canAutoconnect(radio, profiles))) {
-			this.end("no eligible saved profile");
+			this.end("no eligible saved profile", episode.partial);
 			return;
 		}
 		const candidates = down.filter(
@@ -393,7 +401,7 @@ export class WifiRecoveryScanAssist {
 			const fresh = await this.port.read();
 			if (!this.valid(fresh, episode)) return;
 			if (!stillDown(fresh, episode).length) {
-				this.end("Wi-Fi returned");
+				this.end("Wi-Fi returned", episode.partial);
 				return;
 			}
 			if (fresh.radios.some(activating)) return;
@@ -413,7 +421,7 @@ export class WifiRecoveryScanAssist {
 				continue;
 			if (!this.valid(fresh, episode)) return;
 			if (this.now() >= episode.deadline) {
-				this.end("expired");
+				this.end("expired", episode.partial);
 				return;
 			}
 			if (await this.request(fresh, device, episode)) return;
@@ -443,7 +451,7 @@ export class WifiRecoveryScanAssist {
 		const idle = await this.port.scanIdle(snapshot, radio).catch(() => false);
 		if (this.now() >= episode.deadline) {
 			this.clearPending();
-			this.end("expired");
+			this.end("expired", episode.partial);
 			return true;
 		}
 		if (!this.valid(snapshot, episode) || !this.port.current(snapshot, radio)) {

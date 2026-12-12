@@ -24,7 +24,7 @@ const OWNER = ":1.10";
 const dict = (entries: Record<string, DbusValue>): DbusValue =>
 	Object.entries(entries);
 
-function model(budgetFile?: string) {
+function model(budgetFile?: string, withThird = false) {
 	let now = 100_000;
 	let backendStarted = 0;
 	const backendNow = () => now - backendStarted;
@@ -59,7 +59,8 @@ function model(budgetFile?: string) {
 	});
 	const first = radio(1);
 	const second = radio(2);
-	const radios = [first, second];
+	const third = radio(3);
+	const radios = withThird ? [first, second, third] : [first, second];
 	let onRecheck: (() => void) | undefined;
 	let onRequest: (() => Promise<void>) | undefined;
 	let beforePhyRead: (() => void) | undefined;
@@ -67,6 +68,7 @@ function model(budgetFile?: string) {
 	let onBudgetWrite: (() => void) | undefined;
 	let phyReads = 0;
 	let onFirstActiveRead: (() => void) | undefined;
+	let onSettingsRead: { path: string; fn: () => void } | undefined;
 	const bus: DbusTransport = {
 		async connect() {
 			connected = true;
@@ -112,6 +114,11 @@ function model(budgetFile?: string) {
 						];
 					case "GetSettings":
 						if (!radio?.saved) throw new Error("profile gone");
+						if (onSettingsRead?.path === call.path) {
+							const { fn } = onSettingsRead;
+							onSettingsRead = undefined;
+							fn();
+						}
 						return [
 							dict({
 								connection: dict({
@@ -275,9 +282,21 @@ function model(budgetFile?: string) {
 		now += ms;
 		await assist.observe();
 	};
+	const settingsSignal = (path: string, member: string) => {
+		const iface = `${NM}.Settings.Connection`;
+		listeners.get(`${iface}.${member}`)?.({
+			path,
+			interface: iface,
+			member,
+			sender: owner,
+			signature: "",
+			body: [],
+		});
+	};
 	return {
 		first,
 		second,
+		third,
 		requests,
 		state,
 		tokens,
@@ -351,15 +370,11 @@ function model(budgetFile?: string) {
 			onRequest = fn;
 		},
 		profileUpdated(radio: typeof first, member = "Updated") {
-			const iface = `${NM}.Settings.Connection`;
-			listeners.get(`${iface}.${member}`)?.({
-				path: radio.profile,
-				interface: iface,
-				member,
-				sender: owner,
-				signature: "",
-				body: [],
-			});
+			settingsSignal(radio.profile, member);
+		},
+		settingsSignal,
+		get nm() {
+			return nm;
 		},
 		beforeRecheck(fn: () => void) {
 			beforePhyRead = () => {
@@ -377,6 +392,9 @@ function model(budgetFile?: string) {
 		},
 		duringFirstActiveRead(fn: () => void) {
 			onFirstActiveRead = fn;
+		},
+		duringSettingsRead(radio: typeof first, fn: () => void) {
+			onSettingsRead = { path: radio.profile, fn };
 		},
 		async loseBoth() {
 			await tick();
@@ -773,6 +791,114 @@ describe("Wi-Fi recovery scan assist", () => {
 		expect(count).toBe(20);
 		await sim.tick(60_000);
 		expect(sim.requests).toHaveLength(count);
+	});
+
+	test("an edit to a newly active profile during another profile's Updated check retires the new proof", async () => {
+		const sim = model();
+		await sim.tick();
+		sim.state(sim.second, 30, 53);
+		await sim.tick(1_000);
+		sim.second.active = `${ROOT}/ActiveConnection/4`;
+		sim.state(sim.second, 100, 0);
+		// A secrets read on the first profile, then an edit to the second one
+		// while the first profile's settings are compared.
+		sim.profileUpdated(sim.first);
+		sim.duringSettingsRead(sim.first, () => {
+			sim.second.profileSsid = [66];
+			sim.profileUpdated(sim.second);
+		});
+		await sim.tick(1_000);
+		await sim.loseBoth();
+		await sim.tick(4_999);
+		sim.complete(sim.first);
+		await sim.tick(30_000);
+		expect(sim.requests.map(({ call }) => call.path)).toEqual([
+			sim.first.path,
+			sim.first.path,
+		]);
+	});
+
+	test("the loss of the returned radio after a partial episode expires starts a new episode", async () => {
+		const sim = model();
+		await sim.loseBoth();
+		await sim.tick(4_999);
+		sim.complete(sim.first);
+		sim.state(sim.first, 100, 0);
+		await sim.tick(30_000);
+		expect(sim.requests.map(({ call }) => call.path)).toEqual([
+			sim.first.path,
+			sim.second.path,
+		]);
+		sim.complete(sim.second);
+		// The first observation past the original limit ends the episode.
+		await sim.tick(600_000);
+		sim.state(sim.first, 120, 11);
+		sim.state(sim.first, 30, 0);
+		await sim.tick(1);
+		await sim.tick(4_998);
+		expect(sim.requests).toHaveLength(2);
+		await sim.tick(1);
+		expect(sim.requests.map(({ call }) => call.path)).toEqual([
+			sim.first.path,
+			sim.second.path,
+			sim.first.path,
+		]);
+	});
+
+	test("a radio that returned is not scanned again until the last link is lost", async () => {
+		const sim = model(undefined, true);
+		const { first, second, third } = sim;
+		const lose = async (radio: typeof first) => {
+			sim.state(radio, 120, 11);
+			sim.state(radio, 30, 0);
+			await sim.tick(1);
+		};
+		await sim.tick();
+		await lose(first);
+		await lose(second);
+		await lose(third);
+		await sim.tick(4_999);
+		sim.complete(third);
+		sim.state(first, 100, 0);
+		sim.state(second, 100, 0);
+		await sim.tick(1_000);
+		// The first radio drops again while the second one is still up.
+		await lose(first);
+		await sim.tick(28_999);
+		expect(sim.requests.map(({ call }) => call.path)).toEqual([
+			third.path,
+			third.path,
+		]);
+		sim.complete(third);
+		await lose(second);
+		await sim.tick(30_000);
+		expect(sim.requests.map(({ call }) => call.path)).toEqual([
+			third.path,
+			third.path,
+			second.path,
+		]);
+	});
+
+	test("profile signals are kept only while a read is in progress", async () => {
+		const sim = model();
+		await sim.tick();
+		const edits = (sim.nm as unknown as { profileEdits: ReadonlySet<string> })
+			.profileEdits;
+		for (let id = 100; id < 1_100; id++)
+			sim.settingsSignal(`${ROOT}/Settings/${id}`, "Removed");
+		expect(edits.size).toBe(0);
+		sim.state(sim.first, 30, 53);
+		await sim.tick(1_000);
+		sim.first.active = `${ROOT}/ActiveConnection/3`;
+		sim.state(sim.first, 100, 0);
+		let during = 0;
+		sim.duringFirstActiveRead(() => {
+			sim.settingsSignal(`${ROOT}/Settings/99`, "Removed");
+			during = edits.size;
+		});
+		await sim.tick(1_000);
+		expect(during).toBe(1);
+		expect(edits.size).toBe(0);
 	});
 
 	test("boot with disconnected radios cannot arm an episode", async () => {

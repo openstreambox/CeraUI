@@ -67,7 +67,11 @@ The assist reads the mutation generation before dispatch and yields to existing
 adapter locks, scans and reservations. It does not acquire a lock or hold a
 mutation token. Manual Wi-Fi work can proceed while an accepted scan finishes
 in NetworkManager. A scan reply is distinct from a later `LastScan` advance.
-The assist pauses for activation and stops when an infrastructure link returns.
+The assist pauses for activation. When an infrastructure link returns, the
+episode keeps its slots for the radios that are still down until each is
+usable, the original ten-minute limit passes or none stays eligible. A radio
+that returns leaves the episode. Its next loss starts a new episode only once
+no link is left.
 
 A final kernel PHY read follows the fresh NetworkManager device read. The
 supplicant scan check follows that read and the budget reservation, so a scan
@@ -78,5 +82,7 @@ The outstanding scan and cooldown live in the private runtime directory.
 
 A new loss starts a new five-second wait, even if the brief return fell between
 reads. Editing a saved profile retires the proof from its current activation.
+NetworkManager also reports a profile as updated when only its secrets were
+read, so the assist compares the saved settings before it retires a proof.
 An idle observer listens to NetworkManager signals and schedules periodic
 observations only during an outage or to recover an unavailable transport.
