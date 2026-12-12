@@ -248,6 +248,9 @@ modem.generic.ports.length : 1
 modem.generic.ports.value[1] : wwan0 (net)`;
 		}
 		if (binary === "nmcli") {
+			if (args.join(" ") === "--get-values VERSION general status")
+				return "1.54.3\n";
+			if (args.join(" ") === "--version") return "nmcli tool, version 1.54.3\n";
 			if (args.includes("device") && args.includes("show")) {
 				const fields = args[args.indexOf("--get-values") + 1];
 				if (fields === undefined) throw new Error("missing device show fields");
