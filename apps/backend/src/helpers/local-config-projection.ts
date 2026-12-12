@@ -16,10 +16,18 @@
  * Add-on state (`addons` frames and the `addons.list` and `addons.getStatus`
  * replies) gets the same rule for its owner-typed `userConfig`.
  *
+ * A key that files a setting for a modem by itself (`modem-setting-keys.ts`)
+ * is withheld the same way, at every depth and whatever setting it is under:
+ * it is built from the modem's own identity and is a lookup key for this
+ * device only. The entry by link id beside it, which the page's rows carry
+ * anyway, stays.
+ *
  * Two top-level keys are read back on purpose by the signed-in owner's own
  * dialogs, and stay: {@link OWNER_READABLE_CONFIG_KEYS}. Remote transports never
  * see them; they build their frames from a separate allowlist.
  */
+import { isModemPointerKey } from "../modules/modems/modem-setting-keys.ts";
+
 import { isSensitiveKey } from "./logger.ts";
 import { publicSrtConfig } from "./srt-secret-redaction.ts";
 import { publicStreamIds } from "./stream-id-secret.ts";
@@ -39,6 +47,7 @@ export const OWNER_READABLE_CONFIG_KEYS: ReadonlySet<string> = new Set([
 const MAX_DEPTH = 16;
 
 function withhold(key: string, value: unknown): boolean {
+	if (isModemPointerKey(key)) return true;
 	return isSensitiveKey(key) && typeof value !== "boolean";
 }
 
