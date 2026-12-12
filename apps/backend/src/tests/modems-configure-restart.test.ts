@@ -106,8 +106,9 @@ beforeEach(async () => {
 			if (args[0] === "con" && args[1] === "modify") return "";
 			if (args.join(" ") === "--terse --fields uuid,type,state connection show")
 				return `${UUID}:gsm:`;
-			if (args[4] === "--get-values")
-				return (args[5] ?? "")
+			const getValues = args.indexOf("--get-values");
+			if (getValues >= 0)
+				return (args[getValues + 1] ?? "")
 					.split(",")
 					.map(() => "\n")
 					.join("");
