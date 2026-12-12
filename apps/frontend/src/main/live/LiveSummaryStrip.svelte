@@ -38,6 +38,11 @@ interface Props {
 	/** Show the read-only "Embedded audio" copy instead of a device label. */
 	audioEmbedded?: boolean;
 	onOpenAudioSettings?: () => void;
+	/**
+	 * The session is held while the connection restarts or reconnects: nothing
+	 * is going out, so the strip names the setup instead of "Now streaming".
+	 */
+	held?: boolean;
 }
 
 const {
@@ -47,6 +52,7 @@ const {
 	audioPending = undefined,
 	audioEmbedded = false,
 	onOpenAudioSettings,
+	held = false,
 }: Props = $props();
 
 // The ordered main-line segments. Each segment carries one or more atomic value
@@ -89,9 +95,9 @@ const hasAudioLine = $derived(audioEmbedded || Boolean(audioCurrent) || Boolean(
 >
 	<div class="flex flex-wrap items-center gap-2">
 		<span class="inline-flex items-center gap-1.5">
-			<span aria-hidden={true} class="bg-primary size-1.5 animate-pulse rounded-full"></span>
-			<span class="text-primary text-[0.65rem] font-semibold tracking-wide uppercase">
-				{m["live.summary.nowStreaming"]()}
+			<span aria-hidden={true} class={['size-1.5 rounded-full', held ? 'bg-muted-foreground/50' : 'bg-primary animate-pulse']}></span>
+			<span class={['text-[0.65rem] font-semibold tracking-wide uppercase', held ? 'text-muted-foreground' : 'text-primary']} data-testid="live-summary-label">
+				{held ? m["live.summary.held"]() : m["live.summary.nowStreaming"]()}
 			</span>
 		</span>
 		{#if onOpenAudioSettings}

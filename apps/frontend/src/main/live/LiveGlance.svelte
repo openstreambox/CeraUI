@@ -5,15 +5,19 @@
  * A streamer checks the phone between moments: is it sending, how much, and
  * is every link carrying. This card answers that in one look: the headline
  * bitrate (measured, or the target while nothing is measured yet), one
- * verdict, and one bar per link with its share of the bond. Round-trip times,
- * retransmits, link weights as numbers, trend lines and the encoder load stay
- * in the Details section below it. From 1024 px the screen keeps its two
+ * verdict, and one bar per link with its share of the bond. A link the sender
+ * keeps in reserve reads Standby, as on the status sheet, Network and Ingest
+ * stats (`$lib/streaming/link-standby`). Round-trip times, retransmits,
+ * headroom, trend lines and the encoder load stay in the Details section below
+ * it. From 1024 px the screen keeps its two
  * columns and this card is not shown.
  *
  * Presentational: every value is a prop, nothing is derived from a store.
  */
 import { m } from '@ceraui/i18n/svelte';
 import type { IngestLink } from '$lib/components/custom/ingest-link-view';
+import LinkStandbyBadge from '$lib/components/custom/LinkStandbyBadge.svelte';
+import { isStandbyRow, linkShare, STANDBY_SHARE } from '$lib/streaming/link-standby';
 
 import { formatBitrate } from './bitrate-display';
 import CompactRate from './CompactRate.svelte';
@@ -27,8 +31,24 @@ interface Props {
 
 const { bitrateKbps, bitrateMeasured = false, rows, feed }: Props = $props();
 
-const sending = $derived(feed === 'fresh' && rows.length > 0 &&
-	rows.every(({ link }) => (link.bitrate_bps ?? 0) > 0));
+// Standby only on a fresh feed: the stale and waiting states keep their own verdict.
+const bond = $derived({ links: rows.map((row) => row.link) });
+const standby = $derived(feed === 'fresh' ? rows.map(({ link }) => isStandbyRow(link, bond)) : []);
+// Not standby and sending no stream data, as Network's "No stream data" line: the backend
+// saw its counter stand still, or it moves nothing. Without the backend's word either way,
+// a link the sender scores 0 that moves under the standby share is inferred to carry only a
+// trickle. A score can round to 0, so a `carrying: true` row is never put there by that
+// inference; like Network and Ingest stats, it then reads as carrying.
+const noData = $derived(rows.map(({ link }, i) => !standby[i] && (
+	link.bitrate_bps === 0 || link.carrying === false ||
+	(link.carrying !== true && link.weight_percent <= 0 &&
+		(linkShare(link, bond) ?? 1) < STANDBY_SHARE))));
+const carrying = $derived(rows.map(({ link }, i) =>
+	!standby[i] && !noData[i] && (link.bitrate_bps ?? 0) > 0));
+const sending = $derived(feed === 'fresh' && rows.length > 0 && carrying.every(Boolean));
+// A standby link is ready, not a fault: the stream sends and the dot stays green.
+const sendingWithStandby = $derived(!sending && feed === 'fresh' && rows.length > 0 &&
+	rows.every((_, i) => carrying[i] || standby[i]));
 const verdict = $derived.by(() => {
 	switch (feed) {
 		case 'disconnected': return m["live.glance.disconnected"]();
@@ -38,7 +58,8 @@ const verdict = $derived.by(() => {
 		case 'fresh':
 			if (rows.length === 0) return m["live.glance.empty"]();
 			if (sending) return rows.length === 1 ? m["live.glance.linkSending"]() : m["live.glance.allSending"]();
-			if (rows.some(({ link }) => link.bitrate_bps === 0)) return m["live.glance.linkIdle"]();
+			if (noData.some(Boolean)) return m["live.glance.linkNoData"]();
+			if (sendingWithStandby) return m["live.glance.standbyReady"]();
 			return m["live.glance.down"]();
 	}
 });
@@ -67,7 +88,7 @@ const total = $derived(rows.reduce((sum, { link }) => sum + (link.bitrate_bps ??
 			<span
 				aria-hidden={true}
 				class="size-2 shrink-0 rounded-full"
-				style:background={sending ? 'var(--status-success)' : 'var(--muted-foreground)'}
+				style:background={sending || sendingWithStandby ? 'var(--status-success)' : 'var(--muted-foreground)'}
 			></span>
 			{verdict}
 		</p>
@@ -76,7 +97,7 @@ const total = $derived(rows.reduce((sum, { link }) => sum + (link.bitrate_bps ??
 	{#if rows.length > 0}
 		<!-- biome-ignore lint/a11y/noRedundantRoles: Safari drops the list role once Tailwind removes the markers. -->
 		<ul class="space-y-2" role="list">
-			{#each rows as { link, key, label, color, identity } (key)}
+			{#each rows as { link, key, label, color, identity }, i (key)}
 				{const rate = $derived(feed === 'fresh' ? link.bitrate_bps : undefined)}
 				<li class="space-y-1">
 					<div class="flex items-baseline justify-between gap-3 text-sm">
@@ -86,9 +107,13 @@ const total = $derived(rows.reduce((sum, { link }) => sum + (link.bitrate_bps ??
 								<small class="text-muted-foreground block">{identity}</small>
 							{/if}
 						</span>
-						<span class="text-muted-foreground shrink-0 font-mono text-xs tabular-nums" dir="ltr">
-							{formatBitrate(rate === undefined ? undefined : rate / 1000)}
-						</span>
+						{#if standby[i]}
+							<LinkStandbyBadge iface={link.iface} />
+						{:else}
+							<span class="text-muted-foreground shrink-0 font-mono text-xs tabular-nums" dir="ltr">
+								{formatBitrate(rate === undefined ? undefined : rate / 1000)}
+							</span>
+						{/if}
 					</div>
 					<div aria-hidden={true} class="bg-muted h-1.5 overflow-hidden rounded-full">
 						{#if rate && total > 0}
