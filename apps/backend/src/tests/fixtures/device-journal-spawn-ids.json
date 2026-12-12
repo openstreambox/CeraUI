@@ -9,6 +9,7 @@
 	"deviceLogs.journalScan",
 	"devices.helperUnit",
 	"devices.helperUnitState",
+	"events.clockSynchronized",
 	"exec.execFileP",
 	"ingest.srtForward",
 	"ingest.srtLiveTransmit",

@@ -334,6 +334,22 @@ export const SPAWN_POLICY: readonly SpawnSite[] = [
 			"Socket-owned abort; bounded batches; TERM/KILL and reap before replacement",
 	},
 	{
+		id: "events.clockSynchronized",
+		file: "modules/events/device-start.ts",
+		symbol: "clockSynchronized",
+		command: "[busctl, --system, get-property, timedate1, NTPSynchronized]",
+		class: "bounded-probe",
+		status: "enforced",
+		contract: {
+			timed: true,
+			startupTimeout: false,
+			shutdownCleanup: false,
+			shutdownAbort: false,
+			lifetimeTimeoutExempt: false,
+		},
+		mechanism: "One read through run() with a 500 ms deadline",
+	},
+	{
 		id: "deviceLogs.journalScan",
 		file: "modules/device-logs/reader.ts",
 		symbol: "scanJournal",

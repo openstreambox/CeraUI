@@ -766,5 +766,7 @@
 	"network.view.wifiLooking": "WiFi 어댑터를 찾는 중",
 	"network.view.wifiLookingBody": "아직 시작하는 중입니다. 어댑터를 찾으면 여기에 표시됩니다.",
 	"network.view.modemsLooking": "모뎀을 찾는 중",
-	"network.view.modemsLookingBody": "아직 시작하는 중입니다. 모뎀을 찾으면 여기에 표시됩니다."
+	"network.view.modemsLookingBody": "아직 시작하는 중입니다. 모뎀을 찾으면 여기에 표시됩니다.",
+	"systemLogs.events.noPreviousBoot": "저널에 이전 부팅 기록이 없습니다.",
+	"systemLogs.events.timeUnverified": "시간 확인 안 됨"
 }
