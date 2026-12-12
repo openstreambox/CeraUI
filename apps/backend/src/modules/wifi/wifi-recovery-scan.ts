@@ -66,8 +66,12 @@ interface Episode extends History {
 	readonly activations: number;
 	readonly deadline: number;
 	readonly preference: readonly string[];
+	/** Radios with a proven profile at the start. The episode serves each until it is usable. */
+	readonly targets: readonly string[];
 	nextSlot: number;
 	lastAttempt?: string;
+	/** Some radio is usable again while a target is still down. */
+	partial?: boolean;
 }
 
 export interface RecoveryScanAttempt {
@@ -116,6 +120,12 @@ function canAutoconnect(
 
 function activating(radio: RecoveryRadio): boolean {
 	return radio.state > NM_WIFI_DISCONNECTED && radio.state < NM_WIFI_ACTIVATED;
+}
+
+function stillDown(snapshot: RecoverySnapshot, episode: Episode) {
+	return snapshot.radios.filter(
+		(radio) => episode.targets.includes(radio.path) && !radio.usable,
+	);
 }
 
 /** Observes NM's lifecycle and requests scans. It never owns a Wi-Fi transaction. */
@@ -261,7 +271,11 @@ export class WifiRecoveryScanAssist {
 			for (const radio of uplinks) {
 				if (radio.profile) profiles.set(radio.path, radio.profile);
 			}
-			this.end("Wi-Fi returned");
+			// One usable radio ends the outage but not the episode: NM's own scans
+			// on a radio that is still down may be minutes apart by now.
+			const episode = this.episode;
+			const continuing = episode && stillDown(snapshot, episode).length > 0;
+			if (!continuing) this.end("Wi-Fi returned");
 			this.history = {
 				snapshot,
 				generation: this.mutations().generation,
@@ -271,6 +285,14 @@ export class WifiRecoveryScanAssist {
 				},
 				profiles,
 			};
+			if (!episode || !continuing) return;
+			if (!episode.partial) {
+				episode.partial = true;
+				logger.info(
+					"Wi-Fi recovery scan episode continues for radios still down",
+				);
+			}
+			await this.scanSlot(snapshot, episode);
 			return;
 		}
 		const history = this.history;
@@ -320,6 +342,9 @@ export class WifiRecoveryScanAssist {
 				...losses.map((radio) => radio.path),
 				...history.profiles.keys(),
 			],
+			targets: snapshot.radios
+				.filter((radio) => canAutoconnect(radio, profiles))
+				.map((radio) => radio.path),
 		};
 		logger.info("Wi-Fi recovery scan episode started");
 		await this.scanSlot(snapshot, this.episode);
@@ -347,11 +372,12 @@ export class WifiRecoveryScanAssist {
 			return;
 		episode.nextSlot = now + WIFI_RECOVERY_SCAN_INTERVAL_MS;
 		const profiles = await this.eligibleProfiles(snapshot, episode);
-		if (!snapshot.radios.some((radio) => canAutoconnect(radio, profiles))) {
+		const down = stillDown(snapshot, episode);
+		if (!down.some((radio) => canAutoconnect(radio, profiles))) {
 			this.end("no eligible saved profile");
 			return;
 		}
-		const candidates = snapshot.radios.filter(
+		const candidates = down.filter(
 			(radio) => radio.idleStation && canAutoconnect(radio, profiles),
 		);
 		const priority = (radio: RecoveryRadio) => {
@@ -366,7 +392,7 @@ export class WifiRecoveryScanAssist {
 				continue;
 			const fresh = await this.port.read();
 			if (!this.valid(fresh, episode)) return;
-			if (fresh.radios.some((device) => device.usable)) {
+			if (!stillDown(fresh, episode).length) {
 				this.end("Wi-Fi returned");
 				return;
 			}

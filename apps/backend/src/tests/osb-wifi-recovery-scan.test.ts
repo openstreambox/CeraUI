@@ -50,6 +50,7 @@ function model(budgetFile?: string) {
 		profileEnabled: true,
 		profileIfname: "",
 		profileSsid: [65],
+		seenBssids: [] as string[],
 		hasIp: true,
 		saved: true,
 		reserved: false,
@@ -117,10 +118,12 @@ function model(budgetFile?: string) {
 									type: "802-11-wireless",
 									autoconnect: radio.profileEnabled,
 									"interface-name": radio.profileIfname,
+									timestamp: BigInt(Math.floor(now / 1_000)),
 								}),
 								"802-11-wireless": dict({
 									mode: "infrastructure",
 									ssid: radio.profileSsid,
+									"seen-bssids": radio.seenBssids,
 								}),
 							}),
 						];
@@ -347,12 +350,12 @@ function model(budgetFile?: string) {
 		deferRequest(fn: () => Promise<void>) {
 			onRequest = fn;
 		},
-		profileUpdated(radio: typeof first) {
+		profileUpdated(radio: typeof first, member = "Updated") {
 			const iface = `${NM}.Settings.Connection`;
-			listeners.get(`${iface}.Updated`)?.({
+			listeners.get(`${iface}.${member}`)?.({
 				path: radio.profile,
 				interface: iface,
-				member: "Updated",
+				member,
 				sender: owner,
 				signature: "",
 				body: [],
@@ -640,7 +643,10 @@ describe("Wi-Fi recovery scan assist", () => {
 				sim.state(sim.second, 30, 53);
 				await runtime.advance(1_000);
 				expect(runtime.pendingTimer).toBe(true);
-				if (end === "return") sim.state(sim.first, 100, 0);
+				if (end === "return") {
+					sim.state(sim.first, 100, 0);
+					sim.state(sim.second, 100, 0);
+				}
 				await runtime.advance(end === "return" ? 1_000 : 600_000);
 				expect(runtime.pendingTimer).toBe(false);
 				const reads = sim.reads;
@@ -649,6 +655,7 @@ describe("Wi-Fi recovery scan assist", () => {
 				sim.state(sim.first, 100, 0);
 				await runtime.advance();
 				sim.state(sim.first, 30, 53);
+				if (end === "return") sim.state(sim.second, 30, 53);
 				await runtime.advance();
 				expect(runtime.pendingTimer).toBe(true);
 			} finally {
@@ -688,6 +695,84 @@ describe("Wi-Fi recovery scan assist", () => {
 			sim.first.path,
 			sim.second.path,
 		]);
+	});
+
+	test("Updated signals that leave the saved settings unchanged keep the proof and the episode", async () => {
+		const sim = model();
+		await sim.tick();
+		// Secrets reads and NetworkManager's need-auth step emit Updated without an edit.
+		sim.profileUpdated(sim.first);
+		sim.profileUpdated(sim.second);
+		sim.first.seenBssids = ["02:00:00:00:00:02"];
+		await sim.tick(1_000);
+		sim.profileUpdated(sim.first);
+		await sim.loseBoth();
+		sim.profileUpdated(sim.first);
+		sim.profileUpdated(sim.second);
+		await sim.tick(2_000);
+		sim.profileUpdated(sim.second);
+		await sim.tick(2_998);
+		expect(sim.requests).toHaveLength(0);
+		await sim.tick(1);
+		expect(sim.requests.map(({ call }) => call.path)).toEqual([sim.first.path]);
+		sim.complete(sim.first);
+		sim.profileUpdated(sim.first);
+		await sim.tick(29_999);
+		expect(sim.requests).toHaveLength(1);
+		await sim.tick(1);
+		expect(sim.requests.map(({ call }) => call.path)).toEqual([
+			sim.first.path,
+			sim.second.path,
+		]);
+	});
+
+	test("a radio still down after the other returns keeps its scans until it returns", async () => {
+		const sim = model();
+		await sim.loseBoth();
+		await sim.tick(4_999);
+		expect(sim.requests.map(({ call }) => call.path)).toEqual([sim.first.path]);
+		sim.complete(sim.first);
+		sim.state(sim.first, 100, 0);
+		await sim.tick(1_000);
+		await sim.tick(28_999);
+		expect(sim.requests).toHaveLength(1);
+		await sim.tick(1);
+		expect(sim.requests.map(({ call }) => call.path)).toEqual([
+			sim.first.path,
+			sim.second.path,
+		]);
+		sim.complete(sim.second);
+		await sim.tick(30_000);
+		expect(sim.requests.map(({ call }) => call.path)).toEqual([
+			sim.first.path,
+			sim.second.path,
+			sim.second.path,
+		]);
+		sim.complete(sim.second);
+		sim.state(sim.second, 100, 0);
+		await sim.tick(30_000);
+		await sim.tick(60_000);
+		expect(sim.requests).toHaveLength(3);
+	});
+
+	test("a radio still down after the other returns is not scanned past the ten-minute cap", async () => {
+		const sim = model();
+		sim.deferRequest(async () => {
+			throw new Error(`${DEVICE}.NotAllowed: test refusal`);
+		});
+		await sim.loseBoth();
+		await sim.tick(4_999);
+		sim.state(sim.first, 100, 0);
+		for (let elapsed = 0; elapsed < 660_000; elapsed += 1_000)
+			await sim.tick(1_000);
+		expect(sim.requests.at(-1)?.at).toBeLessThan(100_001 + 600_000);
+		expect(
+			sim.requests.slice(1).every(({ call }) => call.path === sim.second.path),
+		).toBe(true);
+		const count = sim.requests.length;
+		expect(count).toBe(20);
+		await sim.tick(60_000);
+		expect(sim.requests).toHaveLength(count);
 	});
 
 	test("boot with disconnected radios cannot arm an episode", async () => {
@@ -767,7 +852,29 @@ describe("Wi-Fi recovery scan assist", () => {
 			},
 		],
 		["NetworkManager replacement", (sim) => sim.restart()],
-		["Wi-Fi returned", (sim) => sim.state(sim.first, 100, 0)],
+		[
+			"Wi-Fi returned",
+			(sim) => {
+				sim.state(sim.first, 100, 0);
+				sim.state(sim.second, 100, 0);
+			},
+		],
+		[
+			"profile edit reported by Updated",
+			(sim) => {
+				sim.first.profileSsid = sim.second.profileSsid = [66];
+				sim.profileUpdated(sim.first);
+				sim.profileUpdated(sim.second);
+			},
+		],
+		[
+			"removed profile",
+			(sim) => {
+				sim.first.saved = sim.second.saved = false;
+				sim.profileUpdated(sim.first, "Removed");
+				sim.profileUpdated(sim.second, "Removed");
+			},
+		],
 	];
 	for (const [name, cancel] of cancellations) {
 		test(`${name} prevents scan dispatch`, async () => {

@@ -59,6 +59,11 @@ const LINK_PATHS = [
 	"Ip4Config",
 	"Ip6Config",
 ];
+// NetworkManager rewrites these while a profile is in use. They are not edits.
+const VOLATILE_SETTINGS = new Set([
+	"connection.timestamp",
+	"802-11-wireless.seen-bssids",
+]);
 
 function pairs(value: DbusValue | undefined): Map<string, DbusValue> {
 	const result = new Map<string, DbusValue>();
@@ -86,6 +91,38 @@ function paths(value: DbusValue | undefined, pattern: RegExp): string[] {
 	return value as string[];
 }
 
+function canonical(value: DbusValue): unknown {
+	if (typeof value === "bigint") return `${value}n`;
+	if (value instanceof Uint8Array) return [...value];
+	if (Array.isArray(value)) return value.map(canonical);
+	if (isVariant(value)) return [value.signature, canonical(value.value)];
+	return value;
+}
+
+/** A profile's saved settings by "setting.property", without volatile ones. */
+function profileContent(
+	value: DbusValue | undefined,
+): ReadonlyMap<string, string> {
+	const content = new Map<string, string>();
+	for (const [setting, properties] of pairs(value)) {
+		for (const [property, entry] of pairs(properties)) {
+			const key = `${setting}.${property}`;
+			if (!VOLATILE_SETTINGS.has(key))
+				content.set(key, JSON.stringify(canonical(entry)));
+		}
+	}
+	return content;
+}
+
+function changedSettings(
+	before: ReadonlyMap<string, string>,
+	after: ReadonlyMap<string, string>,
+): string[] {
+	return [...new Set([...before.keys(), ...after.keys()])]
+		.filter((key) => before.get(key) !== after.get(key))
+		.sort();
+}
+
 function livePath(value: DbusValue | undefined): value is string {
 	return typeof value === "string" && value.startsWith("/") && value !== "/";
 }
@@ -98,6 +135,16 @@ function usableInfrastructure(link: ReadonlyMap<string, DbusValue>): boolean {
 		livePath(link.get("ActiveAccessPoint")) &&
 		(livePath(link.get("Ip4Config")) || livePath(link.get("Ip6Config")))
 	);
+}
+
+/** An activation of a saved profile on one radio, and the profile's content then. */
+interface ProfileProof {
+	readonly active: string;
+	readonly profile: string;
+	readonly content: ReadonlyMap<string, string>;
+	invalidated: boolean;
+	/** NetworkManager reported an update that has not been compared yet. */
+	updated: boolean;
 }
 
 interface KernelRadio {
@@ -228,14 +275,7 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 	private readonly usableActivations = new Set<string>();
 	private readonly wifiPaths = new Set<string>();
 	private readonly profileEdits = new Map<string, number>();
-	private readonly profilesByRadio = new Map<
-		string,
-		{
-			readonly active: string;
-			readonly profile: string;
-			invalidated: boolean;
-		}
-	>();
+	private readonly profilesByRadio = new Map<string, ProfileProof>();
 	private p2pIdle: ReadonlySet<string> = new Set();
 
 	constructor(
@@ -289,11 +329,11 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 				),
 				bus.subscribeSignal(
 					{ interface: SETTINGS, member: "Updated" },
-					this.settingsChanged,
+					this.settingsUpdated,
 				),
 				bus.subscribeSignal(
 					{ interface: SETTINGS, member: "Removed" },
-					this.settingsChanged,
+					this.settingsRemoved,
 				),
 				bus.subscribeSignal(
 					{ interface: PROPERTIES, member: "PropertiesChanged" },
@@ -332,11 +372,31 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 		this.wake();
 	};
 
-	private readonly settingsChanged = (event: SignalEvent) => {
+	private settingsEvent(event: SignalEvent): boolean {
 		if (event.sender !== this.owner || !NM_SETTINGS_PATH.test(event.path))
-			return;
+			return false;
 		this.revision++;
 		this.profileEdits.set(event.path, this.revision);
+		return true;
+	}
+
+	// NetworkManager also emits Updated when it only loads a profile's secrets
+	// (a settings read that asks for them, a need-auth step) and nothing was
+	// edited. Mark the proof and compare the profile's content on the next read.
+	private readonly settingsUpdated = (event: SignalEvent) => {
+		if (!this.settingsEvent(event)) return;
+		let affected = false;
+		for (const proof of this.profilesByRadio.values()) {
+			if (proof.profile === event.path && !proof.invalidated) {
+				proof.updated = true;
+				affected = true;
+			}
+		}
+		if (affected) this.wake();
+	};
+
+	private readonly settingsRemoved = (event: SignalEvent) => {
+		if (!this.settingsEvent(event)) return;
 		let affected = false;
 		for (const proof of this.profilesByRadio.values()) {
 			if (proof.profile === event.path) {
@@ -349,6 +409,42 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 			this.wake();
 		}
 	};
+
+	private retire(proof: ProfileProof, changed: readonly string[]) {
+		if (proof.invalidated) return;
+		proof.invalidated = true;
+		this.intent++;
+		logger.info(
+			`Wi-Fi recovery profile proof retired (${changed.join(", ") || "profile unreadable"})`,
+		);
+	}
+
+	private async readContent(owner: string, profile: string) {
+		return profileContent(
+			await this.call({
+				destination: owner,
+				path: profile,
+				interface: SETTINGS,
+				member: "GetSettings",
+			}),
+		);
+	}
+
+	/** Compares each profile reported as updated with its content when proven. */
+	private async verifyUpdates(owner: string): Promise<void> {
+		for (const proof of [...this.profilesByRadio.values()]) {
+			if (!proof.updated || proof.invalidated) continue;
+			proof.updated = false;
+			const content = await this.readContent(owner, proof.profile).catch(
+				() => undefined,
+			);
+			if (!content) this.retire(proof, []);
+			else {
+				const changed = changedSettings(proof.content, content);
+				if (changed.length) this.retire(proof, changed);
+			}
+		}
+	}
 
 	private readonly propertiesChanged = (event: SignalEvent) => {
 		if (event.sender !== this.owner) return;
@@ -455,9 +551,11 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 			this.profilesByRadio.clear();
 			this.owner = owner;
 		}
+		// Settle reported updates first, so a changed profile retires its proof
+		// and moves intent before this read takes its numbers.
+		await this.verifyUpdates(owner);
 		const observedAt = this.deps.now();
-		// Already known activations were invalidated synchronously by the signal.
-		// Keep per-profile edits from this read until all first proofs are registered.
+		// Keep per-profile signals from this read until all first proofs are registered.
 		this.profileEdits.clear();
 		const { revision, intent, activations } = this;
 		const manager = await this.properties(owner, ROOT, NM);
@@ -569,13 +667,19 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 		) {
 			const previous = this.profilesByRadio.get(path);
 			if (previous?.active !== active) {
-				// An edit can arrive before the first active-path reply identifies
-				// this profile. Retire that activation even on later reads.
-				const invalidated = (this.profileEdits.get(connection) ?? 0) > revision;
+				const content = await this.readContent(owner, connection).catch(
+					() => undefined,
+				);
+				// A signal that arrives before the content is read may be an edit
+				// this read cannot compare with anything. Retire that activation.
+				const invalidated =
+					!content || (this.profileEdits.get(connection) ?? 0) > revision;
 				this.profilesByRadio.set(path, {
 					active,
 					profile: connection,
+					content: content ?? new Map(),
 					invalidated,
+					updated: false,
 				});
 				if (!invalidated) profile = connection;
 			} else if (!previous.invalidated && previous.profile === connection) {
@@ -610,20 +714,23 @@ export class WifiRecoveryNm implements RecoveryScanPort {
 				const path = profiles.get(radio.path);
 				if (!path) return undefined;
 				try {
-					const settings = pairs(
-						await this.call({
-							destination: snapshot.owner,
-							path,
-							interface: SETTINGS,
-							member: "GetSettings",
-						}),
-					);
+					const raw = await this.call({
+						destination: snapshot.owner,
+						path,
+						interface: SETTINGS,
+						member: "GetSettings",
+					});
+					const settings = pairs(raw);
 					const connection = pairs(settings.get("connection"));
 					const mode = pairs(settings.get("802-11-wireless")).get("mode");
 					const autoconnect = connection.get("autoconnect");
 					const interfaceName = connection.get("interface-name");
 					const props = await this.properties(snapshot.owner, path, SETTINGS);
 					const proof = this.profilesByRadio.get(radio.path);
+					if (proof?.profile === path) {
+						const changed = changedSettings(proof.content, profileContent(raw));
+						if (changed.length) this.retire(proof, changed);
+					}
 					return proof?.profile === path &&
 						!proof.invalidated &&
 						props.get("Unsaved") === false &&
