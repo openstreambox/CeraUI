@@ -33,6 +33,7 @@ import {
 	rpcRequestSchema,
 	SCHEMA_VERSION,
 } from "@ceralive/cerastream";
+import { ENGINE_STATE_RECONCILE_TIMEOUT } from "../helpers/timing-constants.ts";
 import { getConfigFilePath, setConfigFilePath } from "../modules/config.ts";
 import { defaultArmedStreamMarkerDeps } from "../modules/streaming/armed-stream-marker.ts";
 import { MINIMAL_SAFE_CAPABILITIES } from "../modules/streaming/capabilities.ts";
@@ -248,9 +249,12 @@ async function liveStreamOnEngine(
 			clients.push(client);
 			return client;
 		},
-		// The 2.5 s status window, shortened; the order of events is unchanged.
+		// Shorten the status observation window for the silent engine fixture.
 		scheduleTimeout: (callback, delayMs) =>
-			setTimeout(callback, Math.min(delayMs, 40)),
+			setTimeout(
+				callback,
+				delayMs === ENGINE_STATE_RECONCILE_TIMEOUT ? 40 : delayMs,
+			),
 	});
 	const spies = [
 		spyOn(cerastreamBackend, "stop").mockImplementation(
