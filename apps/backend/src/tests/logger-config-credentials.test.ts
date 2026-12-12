@@ -31,6 +31,8 @@ const CONFIG_CREDENTIAL_KEYS = [
 	"remote_key",
 	"ssh_pass",
 	"ssh_pass_hash",
+	"srt_passphrase",
+	"srt_streamid",
 ];
 
 const SSH_PASS = "ssh-pass-value-7f3a";
@@ -141,7 +143,9 @@ describe("nested qualifiers", () => {
 		expect(out.remote.key_pem).toBe(REDACTED);
 		expect(out.stream.keyCount).toBe(3);
 		expect(out.stream.key).toBe(REDACTED);
-		expect(out.streamKeyCount).toBe(4);
+		// The stream-key token rule is stricter: a stream key name is masked
+		// even when it only counts keys.
+		expect(out.streamKeyCount).toBe(REDACTED);
 	});
 });
 
