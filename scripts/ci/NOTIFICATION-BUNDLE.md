@@ -6,7 +6,8 @@ executes emitted JavaScript; do not point it at an untrusted bundle.
 
 The TypeScript parser collects complete `notifications.*` literals from backend
 production source, including constants and event/reason tables. It also covers
-the existing out-of-namespace notification `network.os.deviceBusy`. Tests and
+the listed out-of-namespace notifications `network.os.deviceBusy` and
+`live.startFailure.class.receiver_unreachable` (`OUT_OF_NAMESPACE_KEYS`). Tests and
 mocks do not define the production requirement. Computed notification template
 or concatenation families are refused: enumerate their complete keys instead.
 New non-notification-namespace emissions need an explicit scanner extension.
@@ -18,6 +19,15 @@ catalog pattern. Missing functions, wrong copy, wrong locale dispatch and wrong
 interpolation fail. It never imports the generated source registry, eager test
 registration or sourcemaps. An empty scan or missing/ambiguous namespace chunk
 also fails rather than passing vacuously.
+
+Namespace discovery matches the complete `namespace-[hash].js` name using
+Vite's default eight-character hash (including `-` and `_`). A helper such as
+`network-speed-[hash].js` is not a second `network` namespace. Natural chunk
+boundaries can also give application code a namespace's exact name (the lazy
+dialog components emit `dialogs-[hash].js` beside the `dialogs` namespace), so
+a match must also export `messages` at the top level. The guard parses that
+export; it never runs a chunk to find out. Missing or duplicate namespace chunks
+still fail.
 
 The chunk naming/export contract is intentional: a bundler-layout change must
 update the guard, not silently fall back to source translations. Notification
