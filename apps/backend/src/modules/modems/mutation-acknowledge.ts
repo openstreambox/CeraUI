@@ -169,6 +169,18 @@ async function acknowledgeHeld(
 	if (device.status !== "present") return fail("read_failed");
 
 	if (mode === "verified-rollback") {
+		// A different unit at the journaled port is not the original device.
+		// Its unit comes from the same observation as the state compared below.
+		if (
+			entry.unitLinkId !== undefined &&
+			device.identity === "usb-descriptor" &&
+			device.unitLinkId !== entry.unitLinkId
+		)
+			return quarantine(entry);
+		// Its unit was never proven, so matching descriptors could be a replacement.
+		if (entry.unitUnproven === true) return fail("state_mismatch");
+		// Descriptor equality cannot verify an irreversible eUICC profile operation.
+		if (entry.kind === "esim") return fail("state_mismatch");
 		if (entry.kind === "router-subnet") {
 			const result = await verifyRouterSubnet(entry.preState, device.ifname);
 			if (!isMutationJournalRevisionCurrent(revision))
