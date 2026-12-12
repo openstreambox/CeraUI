@@ -1064,6 +1064,51 @@ describe("reconcileSshPersistence - persisted boot choice", () => {
 		expect(storedChoice()).toBe(false);
 	});
 
+	test("a restart before the adopting boot was marked reconciled leaves the unit and sshd alone", async () => {
+		// The backend stopped after saving the adopted off, before marking the
+		// boot reconciled; the adoption marker is already written.
+		getConfig().ssh_persistent = false;
+		saveConfig();
+		writeFileSync(join(configRoot, "ssh-persistence-adopted"), "");
+
+		await reconcileSshPersistence(
+			true,
+			statusDeps({ enabled: false, active: true }),
+		);
+
+		expect(calls).toEqual([]);
+		expect(storedChoice()).toBe(false);
+		expect(existsSync(join(configRoot, "ssh-persistence-reconciled"))).toBe(
+			true,
+		);
+	});
+
+	test("an explicit save that cannot end the adoption changes nothing", async () => {
+		let unit = "enabled";
+		const deps: Partial<SshStatusDeps> = {
+			...statusDeps(),
+			systemctlIsEnabled: async () => ({ stdout: `${unit}\n`, stderr: "" }),
+		};
+		setSshPersistenceRunner(async (action) => {
+			calls.push(action);
+			unit = action === "enable" ? "enabled" : "disabled";
+		});
+		await reconcileSshPersistence(true, deps);
+		expect(storedChoice()).toBe(true);
+		// The adoption marker can no longer be removed.
+		const marker = join(configRoot, "ssh-persistence-adopted");
+		rmSync(marker);
+		mkdirSync(marker);
+		writeFileSync(join(marker, "held"), "");
+
+		expect(await setSshPersistent(false, deps)).toBe(false);
+
+		expect(calls).toEqual([]);
+		expect(unit).toBe("enabled");
+		expect(storedChoice()).toBe(true);
+		expect(existsSync(join(configRoot, "ssh-persistence.pending"))).toBe(false);
+	});
+
 	test("saved off cancels a pending boot start even with the link gone", async () => {
 		getConfig().ssh_persistent = false;
 		let pendingStart = true;
@@ -1170,8 +1215,10 @@ describe("reconcileSshPersistence - persisted boot choice", () => {
 			expect(storedChoice()).toBe(false);
 			expect(calls).toEqual([]);
 
-			// The other slot may still have an enabled link from an earlier boot.
+			// The next boot clears /run. The other slot may still have an
+			// enabled link from an earlier boot.
 			rmSync(join(configRoot, "ssh-persistence-reconciled"));
+			rmSync(join(configRoot, "ssh-persistence-adopted"), { force: true });
 			await reconcileSshPersistence(true, statusDeps({ enabled: true }));
 			expect(storedChoice()).toBe(false);
 			expect(calls).toEqual(["disable", "stop"]);
