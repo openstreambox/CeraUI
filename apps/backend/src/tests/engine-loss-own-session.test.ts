@@ -1,5 +1,14 @@
 import { expect, test } from "bun:test";
+import {
+	type BoundStream,
+	newBoundStream,
+} from "../modules/streaming/authority-stop.ts";
 import { createStreamSessionOrchestrator } from "../modules/streaming/stream-session-orchestrator.ts";
+import {
+	INSTANCE_A,
+	INSTANCE_B,
+	STREAM_X,
+} from "./helpers/authority-engine-peer.ts";
 
 // After a control-connection loss the local retirement ends this process's
 // sender, so #124 refuses to adopt the still-streaming engine session. A
@@ -8,7 +17,13 @@ function harness(opts: {
 	readonly unownedSenderPresent?: boolean;
 	readonly launched: boolean;
 	readonly retirement?: Promise<void>;
+	/** The engine settles its own Stop, bound to instance A's stream X. */
+	readonly authority?: boolean;
 }) {
+	let peer = opts.authority === true;
+	let target: BoundStream | undefined = peer
+		? newBoundStream(INSTANCE_A, STREAM_X, true)
+		: undefined;
 	let runtime: "idle" | "streaming" = "streaming";
 	let ownedEvidence = false;
 	let clock = 0;
@@ -33,6 +48,9 @@ function harness(opts: {
 		onStreamStopped: (cause) => {
 			stopCauses.push(cause);
 		},
+		...(opts.authority === undefined
+			? {}
+			: { streamAuthority: () => peer, stopTarget: () => target }),
 	});
 	return {
 		session,
@@ -47,6 +65,10 @@ function harness(opts: {
 		},
 		advance: (ms: number) => {
 			clock += ms;
+		},
+		setPeer: (authority: boolean, next: BoundStream | undefined) => {
+			peer = authority;
+			target = next;
 		},
 	};
 }
@@ -178,4 +200,30 @@ test("a sender that takes the full kill timeout to exit does not use up the wind
 	await h.session.reconcileLostSession(() => true);
 	expect(h.stops).toHaveLength(1);
 	expect(h.session.snapshot().state).toBe("idle");
+});
+
+test("on an authority peer, recovery Stops the lost session while the engine still binds it", async () => {
+	const h = harness({ launched: true, authority: true });
+	await h.session.start({ origin: "ui", launch });
+	await h.session.retireLostSession();
+	expect(await h.session.reconcile()).toBe("idle");
+	expect(h.stops).toHaveLength(1);
+});
+
+test("a replacement engine instance reusing the stream id gets no recovery Stop", async () => {
+	const h = harness({ launched: true, authority: true });
+	await h.session.start({ origin: "ui", launch });
+	await h.session.retireLostSession();
+	h.setPeer(true, newBoundStream(INSTANCE_B, STREAM_X, true));
+	expect(await h.session.reconcile()).toBe("reconciling");
+	expect(h.stops).toEqual([]);
+});
+
+test("a downgrade after an authority loss never sends the legacy recovery Stop", async () => {
+	const h = harness({ launched: true, authority: true });
+	await h.session.start({ origin: "ui", launch });
+	await h.session.retireLostSession();
+	h.setPeer(false, undefined);
+	expect(await h.session.reconcile()).toBe("reconciling");
+	expect(h.stops).toEqual([]);
 });
