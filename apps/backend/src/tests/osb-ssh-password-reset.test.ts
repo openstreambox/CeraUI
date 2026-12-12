@@ -29,6 +29,7 @@ import {
 import { setup } from "../modules/setup.ts";
 import {
 	classifySshAccount,
+	ensureSshPasswordSynced,
 	getSshPasswordHash,
 	getSshStatus,
 	resetMockSshState,
@@ -37,6 +38,7 @@ import {
 	type SshPasswordProvisionDeps,
 	setSshAccountListReader,
 	setSshPasswordHash,
+	sshPasswordSyncRetryForTest,
 } from "../modules/system/ssh.ts";
 import type { MessageSocket } from "../modules/ui/message-socket.ts";
 import {
@@ -356,6 +358,68 @@ describe("resetSshPassword: an account that must not get a password", () => {
 });
 
 describe("resetSshPassword: passwd or its entry fails", () => {
+	test("an unreadable refresh still disables Copy after passwd changes the entry and fails", async () => {
+		const { state, deps } = device({ savedPassword: PREVIOUS });
+		const unreadable = () => {
+			throw new Error("shadow unavailable");
+		};
+		const password = await resetSshPassword(client([]), {
+			...deps,
+			applyPassword: async (user, given) => {
+				await deps.applyPassword(user, given);
+				throw new Error("passwd exited with code 1");
+			},
+			refreshStatus: async () => {
+				const status = await getSshStatus({
+					systemctlIsActive: async () => ({ stdout: "active", stderr: "" }),
+					systemctlIsEnabled: async () => ({ stdout: "enabled", stderr: "" }),
+					readShadow: unreadable,
+					broadcast: () => {},
+				});
+				expect(status?.user_pass).toBe(true);
+				state.statusRefreshes++;
+			},
+		});
+		expect(password).toBeUndefined();
+		expect(state.statusRefreshes).toBe(1);
+	});
+
+	test("a boot retry clears the reset warning once the saved password is restored", async () => {
+		const { state, deps } = device({
+			savedPassword: PREVIOUS,
+			failSaves: 1,
+			entryBefore: "$y$made-up$other",
+		});
+		const retry = Promise.withResolvers<void>();
+		try {
+			let first = true;
+			const synced = await ensureSshPasswordSynced({
+				...deps,
+				applyPassword: async (user, password) => {
+					if (first) {
+						first = false;
+						throw new Error("passwd exited with code 1");
+					}
+					await deps.applyPassword(user, password);
+				},
+				retryDelaysMs: [1],
+				sleep: () => retry.promise,
+				afterLateSync: async () => {},
+			});
+			expect(synced).toBe(false);
+			// Substitute a successful retry after Reset has finished.
+			expect(await resetSshPassword(client([]), deps)).toBeUndefined();
+			expect(notificationExists(STANDING)?.msg).toContain(
+				"until the next restart",
+			);
+		} finally {
+			retry.resolve();
+			await sshPasswordSyncRetryForTest();
+		}
+		expect(state.account).toBe(PREVIOUS);
+		expect(notificationExists(STANDING)).toBeUndefined();
+	});
+
 	test("a passwd that reports a failure but changed the account: nothing is put back, the state is said", async () => {
 		const { state, deps } = device({ savedPassword: PREVIOUS });
 		const notices: Notice[] = [];

@@ -213,10 +213,15 @@ let sshPasswordNotOnAccount = false;
 // save that stores the entry failed.
 let sshEntrySaveOwed = false;
 
+// A reset can leave both the account and the saved settings unsettled.
+// A later account match alone cannot clear the file part of its notice.
+let sshResetFileWarning: string | undefined;
+
 /** Test seam: forget what earlier password steps in this process left. */
 export function resetSshPasswordStateForTest(): void {
 	sshPasswordNotOnAccount = false;
 	sshEntrySaveOwed = false;
+	sshResetFileWarning = undefined;
 	resetSshAccountListReader();
 }
 
@@ -860,6 +865,13 @@ async function refreshSshStatusQuietly(
  */
 class SshPasswordUnsettledError extends Error {
 	override readonly name = "SshPasswordUnsettledError";
+
+	constructor(
+		message: string,
+		readonly fileWarning?: string,
+	) {
+		super(message);
+	}
 }
 
 /**
@@ -928,18 +940,18 @@ async function putBackSshPassword(
 
 	await refreshSshStatusQuietly(ssh_user, deps);
 
+	const fileWarning = `Failed to reset the SSH password for ${ssh_user}, and the saved settings could not be checked. After the next restart the SSH settings may show a different password.`;
 	if (!accountRestored && !fileRestored)
 		throw new SshPasswordUnsettledError(
 			`Failed to reset the SSH password for ${ssh_user}. The previous password could not be put back and the saved settings could not be checked. The password shown in the SSH settings does not log in until the next restart, and after it the SSH settings may show a different password.`,
+			fileWarning,
 		);
 	if (!accountRestored)
 		throw new SshPasswordUnsettledError(
 			`Failed to reset the SSH password for ${ssh_user}, and the previous password could not be put back. The password shown in the SSH settings does not log in until the next restart.`,
 		);
 	if (!fileRestored)
-		throw new SshPasswordUnsettledError(
-			`Failed to reset the SSH password for ${ssh_user}, and the saved settings could not be checked. After the next restart the SSH settings may show a different password.`,
-		);
+		throw new SshPasswordUnsettledError(fileWarning, fileWarning);
 }
 
 /**
@@ -972,6 +984,8 @@ async function mintAndApplySshPassword(
 		await setAccountPassword(ssh_user, password, deps.applyPassword);
 	} catch (err) {
 		const entryAfter = await probeSshUserHash(deps.readShadow, ssh_user);
+		if (previous.password !== undefined && entryAfter !== undefined)
+			sshPasswordNotOnAccount = entryAfter !== previous.hash;
 		await refreshSshStatusQuietly(ssh_user, deps);
 		if (
 			entryBefore !== undefined &&
@@ -1044,6 +1058,7 @@ export async function resetSshPassword(
 		);
 		// The account holds a saved password again: neither standing error is
 		// true any more.
+		sshResetFileWarning = undefined;
 		dropNotification(SSH_RESET_UNSETTLED_NOTIFICATION);
 		dropNotification(SSH_SYNC_NOTIFICATION);
 		return password;
@@ -1051,6 +1066,7 @@ export async function resetSshPassword(
 		logger.error(`Failed to reset the SSH password for ${ssh_user}: ${err}`);
 		if (err instanceof SshPasswordUnsettledError) {
 			// Standing, and for every client: what is left does not pass in 10 s.
+			sshResetFileWarning = err.fileWarning;
 			notificationBroadcast(
 				SSH_RESET_UNSETTLED_NOTIFICATION,
 				"error",
@@ -1217,6 +1233,7 @@ function saveSyncedSshEntry(
 		return "unsaved";
 	}
 	sshEntrySaveOwed = false;
+	sshResetFileWarning = undefined;
 	return "ready";
 }
 
@@ -1304,9 +1321,25 @@ async function retrySshPasswordSync(
 	try {
 		for (const delay of deps.retryDelaysMs) {
 			await deps.sleep(delay);
-			const outcome = await queueSshPassword(() =>
-				syncSshPasswordOnce(ssh_user, deps),
-			);
+			const outcome = await queueSshPassword(async () => {
+				const result = await syncSshPasswordOnce(ssh_user, deps);
+				if (result !== "ready") return result;
+				const resetWarning = notificationExists(
+					SSH_RESET_UNSETTLED_NOTIFICATION,
+				);
+				if (!resetWarning) return result;
+				if (sshResetFileWarning === undefined)
+					dropNotification(SSH_RESET_UNSETTLED_NOTIFICATION);
+				else if (resetWarning.msg !== sshResetFileWarning)
+					notificationBroadcast(
+						SSH_RESET_UNSETTLED_NOTIFICATION,
+						"error",
+						sshResetFileWarning,
+						0,
+						true,
+					);
+				return result;
+			});
 			if (outcome === "failed") {
 				raiseSshSyncError(ssh_user);
 				continue;
