@@ -1,4 +1,5 @@
 import type { OsStageRecovery } from "@ceraui/rpc/schemas";
+import type { OsAttemptOrigin } from "../../modules/system/update-orchestrator/os-attempt-origin.ts";
 import { osChannelManifestSchema } from "../../modules/system/update-orchestrator/os-manifest.ts";
 import { osStageCandidateKey } from "../../modules/system/update-orchestrator/os-stage-retry.ts";
 import type { RootSlotStatus } from "../../modules/system/update-orchestrator/slot-status.ts";
@@ -47,6 +48,7 @@ export const R6_SLOTS: readonly RootSlotStatus[] = [
 		bootStatus: "good",
 		version: null,
 		lastSyncedAt: null,
+		primary: true,
 	},
 	{
 		name: "rootfs.1",
@@ -55,6 +57,7 @@ export const R6_SLOTS: readonly RootSlotStatus[] = [
 		bootStatus: "bad",
 		version: null,
 		lastSyncedAt: null,
+		primary: false,
 	},
 ];
 
@@ -64,6 +67,12 @@ export type Evidence = {
 	slots: readonly RootSlotStatus[];
 	receipt: boolean;
 	armed: boolean;
+	/** RAUC's boot primary; by default the one slot marked `primary`, else none. */
+	bootPrimary?: string | null;
+	/** Whether this boot passed its health check; `true` by default. */
+	bootedHealthy?: boolean;
+	/** What the attempt recorded before RAUC could write; none by default. */
+	origin?: OsAttemptOrigin | null | "unreadable";
 };
 
 export const PROOF: Evidence = {
@@ -73,6 +82,21 @@ export const PROOF: Evidence = {
 	receipt: false,
 	armed: false,
 };
+
+/** The attempt that wrote `identifiedUnsafeRecord()`. */
+export const ATTEMPT_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+
+/** What that attempt recorded right before RAUC could write rootfs.1. */
+export const ATTEMPT_ORIGIN: OsAttemptOrigin = {
+	schema: 1,
+	attemptId: ATTEMPT_ID,
+	bootId: BOOT_ID,
+	bootedSlot: "rootfs.0",
+	targetSlot: "rootfs.1",
+};
+
+/** `PROOF` plus the origin of the attempt, as a build that records it reads. */
+export const PROOF_WITH_ORIGIN: Evidence = { ...PROOF, origin: ATTEMPT_ORIGIN };
 
 export const LEGACY_R6: OrchestratorState = {
 	...initialOrchestratorState(0),
@@ -89,4 +113,9 @@ export function unsafeRecord(): OsStageRecovery {
 		mode: "unsafe",
 		reason: "rauc_recovery_unproven",
 	};
+}
+
+/** An unsafe record from an attempt that recorded its origin. */
+export function identifiedUnsafeRecord(): OsStageRecovery {
+	return { ...unsafeRecord(), attemptId: ATTEMPT_ID };
 }

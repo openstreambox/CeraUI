@@ -46,7 +46,8 @@ for (const drift of [
 			// Then invalid non-census evidence grants neither pacing nor replacement.
 			expect(sleeps).toBe(0);
 			expect(replacements).toBe(0);
-			expect(fixture.operations()).toBe(1);
+			// One observation: its Operation sample before and after the final census.
+			expect(fixture.operations()).toBe(2);
 		},
 	);
 }

@@ -1,6 +1,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { OsWriterObservation } from "../../modules/system/update-orchestrator/os-stage-startup.ts";
 import {
 	saveOrchestratorState,
 	setOrchestratorStateFilePathForTest,
@@ -94,6 +95,8 @@ export function deps(
 		readBootId: async () => BOOT_ID,
 		readActivationArmed: async () => evidence.armed,
 		proveOsWriterQuiescent: async () => evidence.quiescent,
+		observeOsWriter: async () => writerObservation(evidence),
+		readOsAttemptOrigin: () => evidence.origin ?? null,
 		persist: saveOrchestratorState,
 		quarantine: new UpdateQuarantine(
 			join(tempDir(), "quarantine.json"),
@@ -102,6 +105,45 @@ export function deps(
 			},
 		),
 		...overrides,
+	};
+}
+
+/**
+ * The writer observation `evidence` describes, with RAUC's slot view derived
+ * from `slots`.
+ */
+export function writerObservation(evidence: Evidence): OsWriterObservation {
+	if (evidence.operation === "unreadable") return { kind: "unreadable" };
+	if (evidence.operation === "running" || !evidence.quiescent)
+		return { kind: "live" };
+	const booted = evidence.slots.find((slot) => slot.state === "booted");
+	const other = evidence.slots.find((slot) => slot.state !== "booted");
+	if (!booted || !other) return { kind: "unreadable" };
+	const primaries = evidence.slots.filter((slot) => slot.primary === true);
+	const bootPrimary =
+		evidence.bootPrimary !== undefined
+			? evidence.bootPrimary
+			: primaries.length === 1
+				? (primaries[0]?.name ?? null)
+				: null;
+	return {
+		kind: "quiet",
+		snapshot: {
+			instance: "rauc-fixture",
+			active: true,
+			operation: "idle",
+			processes: [],
+			resources: [],
+			bootId: BOOT_ID,
+			bootPrimary,
+			bootedSlot: booted.name,
+			bootedDevice: "/dev/fixture-booted",
+			bootedHealthy: evidence.bootedHealthy ?? true,
+			targetSlot: other.name,
+			targetDevice: "/dev/fixture-other",
+			targetInactive: other.state === "inactive",
+			activationArmed: evidence.armed,
+		},
 	};
 }
 

@@ -30,6 +30,7 @@ import {
 	reduceActions,
 	type UpdateActionKind,
 } from "./update-action-outcome";
+import { announceActionRefusal } from "./update-refusal-toast";
 
 export type { UpdateActionKind } from "./update-action-outcome";
 
@@ -136,7 +137,13 @@ export function createUpdateActions(
 			call,
 			verdict: verdict ?? { kind: "uncertain", cause: "lost" },
 		});
-		if (session === machine.session) await source.reloadDetails();
+		if (session !== machine.session) return;
+		// The band shows only inside the dialog, so the page hears a refusal
+		// too. A reply-level refusal can lose to start evidence seen before it
+		// (`update-action-outcome.ts`): only a refusal the band shows is said.
+		const shown = machine.outcomes.find((outcome) => outcome.call === call);
+		if (shown?.state === "refused") announceActionRefusal(shown.reason);
+		await source.reloadDetails();
 	}
 
 	return {
