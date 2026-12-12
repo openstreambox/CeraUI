@@ -474,6 +474,8 @@
 	"carrying.idle": "このボックス経由のクライアント通信はありません",
 	"settings.updates.system.boardNotOffered": "この掲示板ではまだ更新情報が提供されていません。",
 	"settings.updates.channel.address": "画像チャンネルアドレス",
+	"settings.updates.channel.showAddress": "更新アドレスを表示",
+	"settings.updates.channel.hideAddress": "更新アドレスを非表示",
 	"settings.updates.channel.saveAddress": "保存アドレス",
 	"live.phone.home": "ホーム",
 	"live.phone.active": "ボックス経由のアップロードを検出",

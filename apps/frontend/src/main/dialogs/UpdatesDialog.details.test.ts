@@ -6,8 +6,17 @@
  * UNKNOWN; before this fix it told the operator the image "carries no release
  * version" and that "no newer system image has been found".
  */
-import { render, screen, waitFor } from "@testing-library/svelte";
+
+import { updateSettingsSchema } from "@ceraui/rpc/schemas";
+import {
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/svelte";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { rpc } from "$lib/rpc/client";
 
 import { reactiveUpdateState } from "../../tests/fixtures/reactive-subscriptions.svelte";
 
@@ -42,6 +51,7 @@ vi.mock("$lib/rpc/client", () => ({
 				systemAuto: true,
 				schedule: { mode: "any-idle", start: "03:00", end: "05:00" },
 				channel: "stable",
+				channelUrl: "https://updates.example.invalid/images/channel-123",
 				allowPackagesOverCellular: true,
 				allowSystemOverCellular: false,
 			})),
@@ -116,4 +126,61 @@ describe("UpdatesDialog — a failed details read on a capable image (C-M3)", ()
 		// And the capable image is not mislabelled as a legacy one.
 		expect(screen.queryByTestId("update-legacy-notice")).toBeNull();
 	});
+});
+
+it("masks a revealed address when reopening before the exit animation finishes", async () => {
+	const { rerender } = render(UpdatesDialog, { open: true });
+	const address = await screen.findByLabelText<HTMLInputElement>(
+		"Image channel address",
+	);
+	const dialog = screen.getByRole("dialog", { name: "Software Updates" });
+	await fireEvent.click(
+		screen.getByRole("button", { name: "Show update address" }),
+	);
+	expect(address.type).toBe("text");
+
+	const exit = Promise.withResolvers<void>();
+	Object.defineProperty(dialog, "getAnimations", {
+		value: () => [{ finished: exit.promise }],
+	});
+	try {
+		await fireEvent.click(screen.getByRole("button", { name: "Close" }));
+		expect(dialog.getAttribute("data-state")).toBe("closed");
+		expect(address.isConnected).toBe(true);
+		expect(address.type).toBe("password");
+		await rerender({ open: true });
+		expect(screen.getByLabelText("Image channel address")).toBe(address);
+		expect(address.type).toBe("password");
+	} finally {
+		exit.resolve();
+	}
+});
+
+it("masks a replacement address after a failed settings reload removes the field", async () => {
+	const settings = vi.mocked(rpc.system.getUpdateSettings);
+	const newAddress = "https://updates.example.invalid/images/replacement-456";
+	render(UpdatesDialog, { open: true });
+	const original = await screen.findByLabelText<HTMLInputElement>(
+		"Image channel address",
+	);
+	await fireEvent.click(
+		screen.getByRole("button", { name: "Show update address" }),
+	);
+	expect(original.type).toBe("text");
+
+	settings.mockRejectedValueOnce(new Error("settings temporarily unreadable"));
+	await fireEvent.click(
+		within(screen.getByTestId("update-details-failed")).getByRole("button"),
+	);
+	const failed = await screen.findByTestId("update-settings-failed");
+	expect(original.isConnected).toBe(false);
+	settings.mockResolvedValueOnce(
+		updateSettingsSchema.parse({ channelUrl: newAddress }),
+	);
+	await fireEvent.click(within(failed).getByRole("button"));
+	const replacement = await screen.findByLabelText<HTMLInputElement>(
+		"Image channel address",
+	);
+	expect(replacement.value).toBe(newAddress);
+	expect(replacement.type).toBe("password");
 });
