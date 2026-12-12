@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { existsSync, readdirSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { CATALOG_LAYERS } from "../scripts/catalog-overlay.js";
+import { REPLACEMENTS_FILE } from "../scripts/catalog-replacements.js";
 
 import type { LocaleCode } from "../src/locale-lifecycle.js";
 import type { CatalogValue } from "./helpers/catalog.js";
@@ -166,9 +167,10 @@ describe("catalog-wide English-copy ratchet", () => {
 			...new Set(
 				CATALOG_LAYERS.flatMap((layer) => {
 					const dir = new URL(`../${layer}/`, import.meta.url);
-					return layer === "messages-osb" && !existsSync(dir)
-						? []
-						: readdirSync(dir);
+					if (layer === "messages-osb" && !existsSync(dir)) return [];
+					return readdirSync(dir).filter(
+						(name) => `${layer}/${name}` !== REPLACEMENTS_FILE,
+					);
 				}),
 			),
 		]

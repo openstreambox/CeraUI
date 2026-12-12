@@ -1,0 +1,7 @@
+{
+	"live.networkIngest.infoBody": "스트리밍 앱이나 OBS 같은 인코더에서 이 주소로 송출하세요. 기기가 로컬 네트워크로 수신하여 스트리밍용으로 인코딩합니다.",
+	"live.networkIngest.instructions": "스트리밍 앱이나 인코더를 이 주소로 지정한 다음 송출을 시작하세요.",
+	"live.networkIngest.subtitle": "송출 기기를 CeraUI에 표시된 송출 주소와 같은 네트워크에 연결하세요.",
+	"network.view.totalBandwidth": "전체 트래픽",
+	"settings.pairing.scanToPair": "또는 이 QR 코드를 스캔하여 바로 페어링하세요."
+}
