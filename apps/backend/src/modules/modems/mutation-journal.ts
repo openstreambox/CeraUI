@@ -15,6 +15,8 @@
     along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+import { writeFileAtomicSync } from "../../helpers/config-loader.ts";
+
 /**
  * The DURABLE modem-mutation journal.
  *
@@ -99,13 +101,12 @@ function resolveJournalDir(): string {
 		: MUTATION_JOURNAL_DIR;
 }
 
-const FILE_MODE = 0o600;
 const DIR_MODE = 0o700;
 
 /** The four durability primitives, plus the reads. Injected for fault injection. */
 export interface MutationJournalFs {
 	ensureDir(dir: string): Promise<void>;
-	writeTemp(path: string, data: string): Promise<void>;
+	writeTemp(path: string, data: string, target?: string): Promise<void>;
 	fsyncFile(path: string): Promise<void>;
 	rename(from: string, to: string): Promise<void>;
 	fsyncDir(dir: string): Promise<void>;
@@ -127,16 +128,8 @@ export const defaultMutationJournalFs: MutationJournalFs = {
 	ensureDir: async (dir) => {
 		await mkdir(dir, { recursive: true, mode: DIR_MODE });
 	},
-	writeTemp: async (path, data) => {
-		const handle = await open(path, "w", FILE_MODE);
-		try {
-			await handle.writeFile(data, "utf8");
-			// A file created by an earlier run under a different umask keeps its old
-			// mode through `open`, so the mode is re-asserted rather than assumed.
-			await handle.chmod(FILE_MODE);
-		} finally {
-			await handle.close();
-		}
+	writeTemp: async (path, data, target) => {
+		writeFileAtomicSync(path, data, { mode: 0o600, permissionSource: target });
 	},
 	fsyncFile: (path) => fsyncPath(path, fsConstants.O_RDONLY),
 	rename: async (from, to) => {
@@ -192,6 +185,10 @@ export const defaultMutationJournalDeps: MutationJournalDeps = {
 
 let activeDeps: MutationJournalDeps = defaultMutationJournalDeps;
 
+export function currentMutationJournalDeps(): MutationJournalDeps {
+	return activeDeps;
+}
+
 export function setMutationJournalDeps(
 	deps: Partial<MutationJournalDeps>,
 ): void {
@@ -227,7 +224,7 @@ export async function commitMutationEntry(
 		await deps.fs.ensureDir(deps.dir);
 		const payload = `${JSON.stringify(modemMutationEntrySchema.parse(entry))}\n`;
 		try {
-			await deps.fs.writeTemp(temp, payload);
+			await deps.fs.writeTemp(temp, payload, target);
 			await deps.fs.fsyncFile(temp);
 		} catch (err) {
 			await deps.fs.unlink(temp).catch(() => undefined);
@@ -268,32 +265,45 @@ export async function readMutationEntry(
 	return parseEntry(raw, slotFile(stableKey));
 }
 
-/**
- * Every readable entry on disk. `onUnreadable` names each damaged slot and keeps
- * reading; without it a read fault still throws.
- */
-export async function listMutationEntries(
+/** Inventory either reports each unreadable slot and continues, or the caller
+ * throws to reject a partial census. Failure to list the directory still throws. */
+export async function scanMutationEntries(
+	onUnreadable: (slot: string, readError?: unknown) => void,
 	deps: MutationJournalDeps = activeDeps,
-	requireComplete = false,
-	onUnreadable?: (slot: string) => void,
 ): Promise<readonly ModemMutationEntry[]> {
 	const names = await deps.fs.listDir(deps.dir);
 	const entries: ModemMutationEntry[] = [];
 	for (const name of names) {
 		if (!name.endsWith(".json")) continue;
-		let entry: ModemMutationEntry | undefined;
+		let raw: string | undefined;
 		try {
-			const raw = await deps.fs.readText(join(deps.dir, name));
-			if (raw === undefined) continue;
-			entry = parseEntry(raw, name);
+			raw = await deps.fs.readText(join(deps.dir, name));
 		} catch (error) {
-			if (onUnreadable === undefined) throw error;
+			onUnreadable(name, error);
+			continue;
 		}
-		if (entry !== undefined) entries.push(entry);
-		else if (onUnreadable !== undefined) onUnreadable(name);
-		else if (requireComplete) throw new MutationJournalInventoryError(name);
+		if (raw === undefined) continue;
+		const entry = parseEntry(raw, name);
+		if (entry === undefined) onUnreadable(name);
+		else entries.push(entry);
 	}
 	return entries;
+}
+
+/**
+ * Every readable entry on disk. `onUnreadable` names each damaged slot and keeps
+ * reading; without it a read fault still throws.
+ */
+export function listMutationEntries(
+	deps: MutationJournalDeps = activeDeps,
+	requireComplete = false,
+	onUnreadable?: (slot: string) => void,
+): Promise<readonly ModemMutationEntry[]> {
+	return scanMutationEntries((name, readError) => {
+		if (onUnreadable !== undefined) return onUnreadable(name);
+		if (readError !== undefined) throw readError;
+		if (requireComplete) throw new MutationJournalInventoryError(name);
+	}, deps);
 }
 
 export class MutationJournalInventoryError extends Error {
@@ -308,7 +318,7 @@ export async function listUnreadableSlots(
 	deps: MutationJournalDeps = activeDeps,
 ): Promise<readonly string[]> {
 	const bad: string[] = [];
-	await listMutationEntries(deps, false, (slot) => bad.push(slot));
+	await scanMutationEntries((name) => bad.push(name), deps);
 	return bad;
 }
 

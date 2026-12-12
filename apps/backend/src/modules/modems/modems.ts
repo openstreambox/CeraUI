@@ -19,33 +19,101 @@
   ModemManager / NetworkManager based modem management
 */
 
+import { constants } from "node:fs";
+import { open, readFile, realpath } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
+import {
+	createDbusTransport,
+	type DbusTransport,
+	type DbusTransportOptions,
+} from "@ceralive/modem-control/transport";
 import {
 	decideModemReactivation,
 	diffModemConnectionFields,
 	type ModemConnectionHold,
+	networkTypeChangeRestartsModem,
 	normalizeModemConnectionFields,
 } from "@ceraui/rpc/schemas";
 import type WebSocket from "ws";
-
 import { logger } from "../../helpers/logger.ts";
+import { run } from "../../helpers/run.ts";
 import { extractMessage } from "../../helpers/types.ts";
-
+import {
+	exchangeUsbSerial,
+	identifyUsbSerial,
+	type UsbSerialIdentity,
+	usbGeneration,
+} from "../../helpers/usb-serial.ts";
 import {
 	type ConnectionUUID,
 	nmConnGetFields,
 	nmConnSetFields,
 	nmDisconnect,
 } from "../network/network-manager.ts";
-
+import {
+	readApnProvenance,
+	resolveApnOrigin,
+	writeApnProvenance,
+} from "./apn-provenance.ts";
+import {
+	newCarrierIntent,
+	newPendingCarrierIntent,
+	readCarrierIntent,
+	writeCarrierIntent,
+} from "./automatic-carrier-intent.ts";
+import { selectCarrierProfile } from "./carrier-profile-scope.ts";
+import { automaticProfileConnectionFlags } from "./cellular-preparation.ts";
+import { readFiveGPreference } from "./five-g-preference.ts";
+import { fm350InternalCallEnabled } from "./fm350-internal-call-gate.ts";
 import { resolveGsmAutoconfigSupport } from "./gsm-autoconfig.ts";
 import { getGsmConnections, resetGsmConnections } from "./gsm-connections.ts";
 import { reconcileDuplicateGsmProfiles } from "./gsm-duplicate-reconcile.ts";
 import { setGsmOperatorName } from "./gsm-operators-cache.ts";
-import { mmSetNetworkTypes } from "./mmcli.ts";
+import {
+	mmcliBinary,
+	mmGetModem,
+	mmSetNetworkTypes,
+	type NetworkType,
+} from "./mmcli.ts";
+import { noteModeSetInModemSettings } from "./mode-choice-saved.ts";
 import { modemNetworkScan } from "./modem-network-scan.ts";
 import { sanitizeModemConfigForNetworkManager } from "./modem-nm-config.ts";
+import {
+	isModemPairAtStableKey,
+	type ReadyModemSim,
+	readReadyModemSim,
+} from "./modem-registration.ts";
 import { broadcastModems } from "./modem-status.ts";
-import { getModem, type ModemConfig } from "./modems-state.ts";
+import { getModem, type Modem, type ModemConfig } from "./modems-state.ts";
+import { modemStableKeyForId } from "./mutation-identity.ts";
+import { tryClaimNetworkModeWrite } from "./network-mode-slot.ts";
+import { expectNetworkTypeAfterRestart } from "./network-type-restart-check.ts";
+import type { RequestedFamily } from "./subscription-policy.ts";
+import type { InitialEpsSettings } from "./transport-policy.ts";
+import {
+	type InternalContext,
+	type InternalGrant,
+	type InternalRegistration,
+	internalContextCommand,
+	type ModemTransportIdentity,
+	parseInternalContext,
+	parseInternalContextActive,
+	parseInternalContextDns,
+	parseInternalGrant,
+	parseInternalIpv4Grant,
+	parseInternalRegistration,
+	parseQcfgUsbSpeed,
+	parseQmapAutoConnect,
+	resolveTransportQuirk,
+} from "./transport-policy.ts";
+import {
+	claimUsbRestart,
+	resolveUsbRestartTarget,
+	type UsbRestartAdmission,
+	type UsbRestartClaim,
+	type UsbRestartTarget,
+	usbDeviceReadable,
+} from "./usb-modem-restart.ts";
 
 type ModemConfigMessage = {
 	config: {
@@ -70,14 +138,195 @@ export type ModemsMessage = {
 	modems: ModemConfigMessage | ModemScanMessage;
 };
 
+/** The carrier table's APN for the SIM a modem holds right now. */
+export type CarrierApn = { readonly apn: string; readonly simId: string };
+
+async function readCarrierApn(device: number): Promise<CarrierApn | undefined> {
+	const sim = await readReadyModemSim(device);
+	if (sim === undefined || sim === "unreadable") return undefined;
+	const choice = selectCarrierProfile(sim);
+	if (choice === undefined) return undefined;
+	return {
+		apn: choice.policy.apn,
+		simId: sim.simInfo["sim.properties.iccid"],
+	};
+}
+
 async function updateModemConnection(
 	connectionUuid: ConnectionUUID,
 	config: ModemConfig,
+	carrier?: CarrierApn,
 ) {
-	// This also modifies config in place to clear apn/username/password if autoconfig is set
-	const nmConfig = sanitizeModemConfigForNetworkManager(config);
-
-	return await nmConnSetFields(connectionUuid, nmConfig);
+	// The profile write already runs under the caller's lifecycle lease/journal.
+	const connections = await getGsmConnections();
+	if (!connections) return false;
+	const selected = connections.byUuid[connectionUuid];
+	if (!selected) return false;
+	const identity =
+		selected?.deviceId && selected.simId
+			? {
+					uuid: connectionUuid,
+					deviceId: selected.deviceId,
+					simId: selected.simId,
+				}
+			: undefined;
+	const before = identity ? await readCarrierIntent(identity) : undefined;
+	const provenance =
+		identity && before ? await readApnProvenance(identity) : undefined;
+	// Automatic APN on a profile whose APN the provider database chose keeps
+	// that choice: NetworkManager's own lookup is what the APN was written to
+	// avoid, so a save of roaming or the network leaves it in place.
+	const databaseApn =
+		identity && config.autoconfig && before?.pendingApn
+			? resolveApnOrigin(before, provenance, false, selected.apn)
+			: undefined;
+	if (
+		identity &&
+		before?.pendingApn &&
+		selected.apnOrigin?.origin === "provider-database" &&
+		databaseApn?.origin === "provider-database"
+	) {
+		const {
+			"gsm.apn": _apn,
+			"gsm.username": _username,
+			"gsm.password": _password,
+			"gsm.password-flags": _passwordFlags,
+			...fields
+		} = sanitizeModemConfigForNetworkManager(config);
+		Object.assign(config, {
+			apn: before.pendingApn,
+			username: selected.username,
+			password: selected.password,
+			apn_hint: {
+				source: "provider-database",
+				homeNetwork: databaseApn.network,
+				apn: before.pendingApn,
+				username: selected.username,
+				password: selected.password,
+			},
+		} satisfies Partial<ModemConfig>);
+		const kept = await nmConnSetFields(connectionUuid, {
+			...fields,
+			"gsm.auto-config": "no",
+			...(await automaticProfileConnectionFlags(identity, true)),
+		});
+		if (kept) resetGsmConnections();
+		return kept;
+	}
+	// Automatic APN on a SIM the carrier table knows: CeraUI applies the row's
+	// APN itself, exactly as the carrier takeover would on its next pass
+	// (`automatic-carrier-profile.ts`), so the reconnect this save may cause
+	// never dials NetworkManager's own lookup (`vzwims` on Verizon). When the
+	// SIM can't be read for this save, an APN the table already applied to this
+	// profile stays: a roaming toggle must not hand the profile to the lookup.
+	const tableApn =
+		carrier?.simId === identity?.simId
+			? carrier?.apn
+			: carrier === undefined &&
+					before?.mode === "automatic" &&
+					before.phase === "applied" &&
+					before.appliedApn !== undefined &&
+					before.appliedApn === selected.apn
+				? before.appliedApn
+				: undefined;
+	if (
+		identity &&
+		config.autoconfig &&
+		tableApn !== undefined &&
+		resolveGsmAutoconfigSupport()
+	) {
+		const nmConfig = {
+			...sanitizeModemConfigForNetworkManager({
+				...config,
+				autoconfig: false,
+				apn: tableApn,
+				username: "",
+				password: "",
+			}),
+			...(await automaticProfileConnectionFlags(identity, true)),
+		};
+		await writeCarrierIntent(
+			identity,
+			newCarrierIntent(identity, "automatic", tableApn),
+		);
+		// A write whose reply was lost may still have committed: then the
+		// applied intent is the one that describes the profile, and putting the
+		// old one back would make it read as a manual profile. It counts as
+		// committed only when NetworkManager holds every field this save wrote.
+		const committed = async () => {
+			// Secrets and their flags read back in another form; not compared.
+			const names = Object.keys(nmConfig).filter(
+				(name) => !name.startsWith("gsm.password"),
+			);
+			const now = await nmConnGetFields(connectionUuid, names).catch(
+				() => undefined,
+			);
+			return (
+				now !== undefined &&
+				now.length === names.length &&
+				names.every(
+					(name, i) =>
+						(now[i] ?? "") ===
+						String((nmConfig as Record<string, unknown>)[name]),
+				)
+			);
+		};
+		try {
+			const written = await nmConnSetFields(connectionUuid, nmConfig);
+			if (!written) {
+				// Committed after all: the save did what it was asked.
+				if (!(await committed())) {
+					await writeCarrierIntent(identity, before);
+					return false;
+				}
+			}
+			Object.assign(config, { apn: tableApn, username: "", password: "" });
+			delete config.apn_hint;
+			if (provenance)
+				await writeApnProvenance(identity, undefined).catch(() =>
+					logger.warn("APN provenance could not be removed", {
+						module: "modems",
+					}),
+				);
+			resetGsmConnections();
+			return true;
+		} catch (error) {
+			if (!(await committed())) await writeCarrierIntent(identity, before);
+			throw error;
+		}
+	}
+	const nmConfig = {
+		...sanitizeModemConfigForNetworkManager(config),
+		...(identity
+			? await automaticProfileConnectionFlags(identity, config.autoconfig)
+			: {}),
+	};
+	if (identity)
+		await writeCarrierIntent(
+			identity,
+			config.autoconfig
+				? newPendingCarrierIntent(identity, "")
+				: newCarrierIntent(identity, "manual"),
+		);
+	try {
+		const written = await nmConnSetFields(connectionUuid, nmConfig);
+		if (!written && identity) await writeCarrierIntent(identity, before);
+		// The new intent no longer carries the recorded APN, so neither may its
+		// provenance; a record left by a failed removal no longer matches it.
+		if (written && identity && provenance)
+			await writeApnProvenance(identity, undefined).catch(() =>
+				logger.warn("APN provenance could not be removed", {
+					module: "modems",
+				}),
+			);
+		// The cached index carries each profile's origin, which this write
+		// changed; a template read from it must not still say "database".
+		if (written) resetGsmConnections();
+		return written;
+	} catch (error) {
+		if (identity) await writeCarrierIntent(identity, before);
+		throw error;
+	}
 }
 
 /**
@@ -138,6 +387,7 @@ export type ModemApplyDeps = {
 	readonly writeConnection: (
 		connectionUuid: ConnectionUUID,
 		config: ModemConfig,
+		carrier?: CarrierApn,
 	) => Promise<boolean>;
 	readonly readConnectionHold: (
 		connectionUuid: ConnectionUUID,
@@ -153,7 +403,97 @@ export type ModemApplyDeps = {
 		preferred: string,
 	) => Promise<unknown>;
 	readonly autoconfigSupported: () => boolean;
+	/** The carrier table's APN for the modem's SIM; absent: none is applied. */
+	readonly carrierApn?: (device: number) => Promise<CarrierApn | undefined>;
+	/**
+	 * The restart a network-type change needs on a modem whose firmware hangs
+	 * on that write (`networkTypeChangeRestartsModem`). Optional so a harness
+	 * that never touches such a modem need not name it.
+	 */
+	readonly networkTypeRestart?: NetworkTypeRestartDeps;
 };
+
+export interface NetworkTypeRestartDeps {
+	readonly stableKeyFor: (id: number) => string | undefined;
+	readonly resolve: (
+		ifname: string,
+		stableKey: string | undefined,
+	) => Promise<UsbRestartTarget | undefined>;
+	/**
+	 * Whether this interface's USB device reads at all: a device that reads with
+	 * another id has no qualified restart, one that does not read is unknown.
+	 */
+	readonly readable: (ifname: string) => Promise<boolean>;
+	/**
+	 * Whether this index, asked now, is still the physical device the restart
+	 * targets: ModemManager names exactly one net port for it, and that port's
+	 * USB device is the target's (same sysfs directory, same bus and device
+	 * number). The mode write goes to the index and the restart to the device;
+	 * after a ModemManager restart two modems can trade indices, so this is
+	 * asked before the slot is taken AND again right before the mode command,
+	 * since other reads (a carrier lookup, the profile write) sit in between.
+	 */
+	readonly bound: (id: number, target: UsbRestartTarget) => Promise<boolean>;
+	/**
+	 * Take the restart slot BEFORE the write. It is held until the restart ran,
+	 * so no other restart can take it during the write (about 30 s on a hang).
+	 */
+	readonly claim: (
+		target: UsbRestartTarget,
+	) =>
+		| { readonly ok: true; readonly claim: UsbRestartClaim }
+		| { readonly ok: false; readonly why: UsbRestartAdmission };
+	readonly expect: (
+		stableKey: string,
+		requested: string,
+		label: string,
+		previousId: number,
+	) => void;
+}
+
+const realNetworkTypeRestartDeps: NetworkTypeRestartDeps = {
+	// Lambdas, not references: these modules sit in an import cycle with this
+	// one, so their bindings are read at call time, never at module init.
+	stableKeyFor: (id) => modemStableKeyForId(id),
+	resolve: (ifname, stableKey) => resolveUsbRestartTarget(ifname, stableKey),
+	readable: (ifname) => usbDeviceReadable(ifname),
+	bound: async (id, target) => {
+		const info = await mmGetModem(id);
+		const net = info?.["modem.generic.ports"]?.filter((port) =>
+			port.endsWith(" (net)"),
+		);
+		if (net?.length !== 1 || net[0] === undefined) return false;
+		const now = await resolveUsbRestartTarget(
+			net[0].slice(0, -" (net)".length),
+			target.stableKey,
+		);
+		return (
+			now !== undefined &&
+			now.usbDir === target.usbDir &&
+			now.device === target.device &&
+			now.vidPid === target.vidPid
+		);
+	},
+	claim: (target) => claimUsbRestart(target),
+	expect: (stableKey, requested, label, previousId) =>
+		expectNetworkTypeAfterRestart(
+			stableKey,
+			requested,
+			label,
+			Date.now(),
+			previousId,
+		),
+};
+
+let defaultNetworkTypeRestartDeps: NetworkTypeRestartDeps =
+	realNetworkTypeRestartDeps;
+
+/** Test seam for callers that cannot pass deps (the configure procedure). */
+export function setNetworkTypeRestartDepsForTest(
+	deps: NetworkTypeRestartDeps | null,
+): void {
+	defaultNetworkTypeRestartDeps = deps ?? realNetworkTypeRestartDeps;
+}
 
 export const defaultModemApplyDeps: ModemApplyDeps = {
 	writeConnection: updateModemConnection,
@@ -162,6 +502,7 @@ export const defaultModemApplyDeps: ModemApplyDeps = {
 	disconnect: nmDisconnect,
 	setNetworkTypes: mmSetNetworkTypes,
 	autoconfigSupported: resolveGsmAutoconfigSupport,
+	carrierApn: readCarrierApn,
 };
 
 /**
@@ -171,6 +512,7 @@ export const defaultModemApplyDeps: ModemApplyDeps = {
  */
 export type ModemConfigRefusal =
 	| "device_busy"
+	| "restart_unavailable"
 	| "unknown_modem"
 	| "unconfigured_modem"
 	| "invalid_config"
@@ -179,7 +521,7 @@ export type ModemConfigRefusal =
 	| "write_failed";
 
 export type ModemConfigOutcome =
-	| { ok: true; reconnected: boolean }
+	| { ok: true; reconnected: boolean; restarting?: true }
 	| { ok: false; reason: ModemConfigRefusal };
 
 /**
@@ -252,6 +594,109 @@ export async function applyModemConfig(
 		return { ok: false, reason: "unavailable_network" };
 	}
 
+	// A radio-mode write shares ONE slot with the 5G/LTE choice, taken before
+	// anything is written, so two mode writes never race and a busy slot is an
+	// honest "busy" with nothing changed — not a half-applied save.
+	const writesMode = msg.network_type !== modem.network_type.active;
+
+	// A build whose firmware hangs on this write is restarted right after it,
+	// so the restart is resolved and its slot TAKEN before anything is written:
+	// a write that cannot be followed by its restart would leave the modem hung.
+	// If the build's USB device has no qualified restart, the plain write stays;
+	// only a qualified restart that cannot start now refuses the save.
+	let restartPlan: RestartPlan | undefined;
+	if (
+		writesMode &&
+		networkTypeChangeRestartsModem(modem.model, modem.firmware)
+	) {
+		const restart = deps.networkTypeRestart ?? defaultNetworkTypeRestartDeps;
+		const target = await restart.resolve(
+			modem.ifname,
+			restart.stableKeyFor(msg.device),
+		);
+		if (target === undefined) {
+			// This build hangs on the write. A restart that cannot be resolved is
+			// refused, never skipped: a transient sysfs failure must not turn into
+			// a hung modem. (Its USB mode reading with another id is the same
+			// answer: no measured restart, so no write either.)
+			const readable = await restart.readable(modem.ifname);
+			logger.warn(
+				`Refusing a network type change on modem ${msg.device}: it needs a restart, and ${readable ? "its USB device has no qualified one" : "its USB device could not be read"}`,
+			);
+			return { ok: false, reason: "restart_unavailable" };
+		} else if (!(await restart.bound(msg.device, target))) {
+			logger.warn(
+				`Refusing a network type change on modem ${msg.device}: it is no longer the USB device behind ${modem.ifname}`,
+			);
+			return { ok: false, reason: "restart_unavailable" };
+		} else {
+			const taken = restart.claim(target);
+			if (!taken.ok) {
+				logger.warn(
+					`Refusing a network type change on modem ${msg.device}: it needs a restart that cannot start now (${taken.why})`,
+				);
+				return { ok: false, reason: "restart_unavailable" };
+			}
+			restartPlan = { target, claim: taken.claim };
+		}
+	}
+
+	const releaseModeSlot = writesMode ? tryClaimNetworkModeWrite() : undefined;
+	if (writesMode && releaseModeSlot === undefined) {
+		restartPlan?.claim.release();
+		return { ok: false, reason: "device_busy" };
+	}
+	try {
+		return await applyModemConfigClaimed(
+			{
+				device: msg.device,
+				roaming: msg.roaming,
+				autoconfig: msg.autoconfig,
+				apn: msg.apn,
+				username: msg.username,
+				password: msg.password,
+				network: msg.network,
+				network_type: msg.network_type,
+			},
+			modem,
+			modem.config,
+			connUuid,
+			networkType,
+			deps,
+			restartPlan,
+		);
+	} finally {
+		releaseModeSlot?.();
+		// A save that never reached its write leaves the slot unused.
+		restartPlan?.claim.release();
+	}
+}
+
+type RestartPlan = {
+	readonly target: UsbRestartTarget;
+	readonly claim: UsbRestartClaim;
+};
+
+type ValidatedModemConfig = {
+	readonly device: number;
+	readonly roaming: boolean;
+	readonly autoconfig: boolean;
+	readonly apn: string;
+	readonly username: string;
+	readonly password: string;
+	readonly network: string;
+	readonly network_type: string;
+};
+
+async function applyModemConfigClaimed(
+	msg: ValidatedModemConfig,
+	modem: Modem,
+	modemConfig: ModemConfig,
+	connUuid: ConnectionUUID,
+	networkType: NetworkType,
+	deps: ModemApplyDeps,
+	restartPlan?: RestartPlan,
+): Promise<ModemConfigOutcome> {
 	// If a new network is selected, write it to the GSM operators cache
 	const newNetwork =
 		msg.network &&
@@ -265,7 +710,7 @@ export async function applyModemConfig(
 	// normalizes `modem.config` in place on its way through.
 	const autoconfigSupported = deps.autoconfigSupported();
 	const previousFields = normalizeModemConnectionFields(
-		modem.config,
+		modemConfig,
 		autoconfigSupported,
 	);
 
@@ -277,15 +722,27 @@ export async function applyModemConfig(
 		password: msg.password,
 		roaming: msg.roaming,
 		network: msg.network,
+		// The database lists nothing for this SIM whatever is saved; that note
+		// stays while NetworkManager picks the APN. A database APN's note is put
+		// back by the write only when the save keeps that APN.
+		apn_hint:
+			msg.autoconfig && modemConfig.apn_hint?.source === "not-listed"
+				? modemConfig.apn_hint
+				: undefined,
 	};
 	const nextFields = normalizeModemConnectionFields(
 		updatedConfig,
 		autoconfigSupported,
 	);
-	const written = await deps.writeConnection(connUuid, updatedConfig);
+	// Read before the write, so the write itself never waits on mmcli.
+	const carrier =
+		nextFields.autoconfig && deps.carrierApn
+			? await deps.carrierApn(msg.device).catch(() => undefined)
+			: undefined;
+	const written = await deps.writeConnection(connUuid, updatedConfig, carrier);
 	if (written) {
 		// This preserves the 'conn' UUID value
-		Object.assign(modem.config, updatedConfig);
+		Object.assign(modemConfig, updatedConfig);
 		// Ahead of any reconnect below, so the profile NetworkManager brings back
 		// up already agrees with the operator whichever one it picks.
 		await deps.enforceAcrossProfiles(connUuid, updatedConfig);
@@ -326,14 +783,62 @@ export async function applyModemConfig(
 	// echo parrots the REQUEST, so a mode the modem rejected reached the operator
 	// as "Saved" with the requested value locked into the dialog.
 	let networkTypeWritten = true;
-	if (msg.network_type !== modem.network_type.active) {
+	let restarting = false;
+	// Asked again right before the mode command: everything since the first
+	// check (a carrier lookup, the profile write, a disconnect) took time, and
+	// a ModemManager restart in between can hand this index to another modem.
+	// Then nothing reaches the radio and nothing is restarted.
+	const stillBound =
+		restartPlan === undefined ||
+		msg.network_type === modem.network_type.active ||
+		(await (deps.networkTypeRestart ?? defaultNetworkTypeRestartDeps).bound(
+			msg.device,
+			restartPlan.target,
+		));
+	if (!stillBound) {
+		networkTypeWritten = false;
+		logger.warn(
+			`Not writing network type ${msg.network_type} to modem ${msg.device}: its index no longer names the USB device the restart targets`,
+		);
+	} else if (msg.network_type !== modem.network_type.active) {
 		const result = await deps.setNetworkTypes(
 			msg.device,
 			networkType.allowed,
 			networkType.preferred,
 		);
-		if (result) {
+		if (restartPlan !== undefined) {
+			// Whatever mmcli answered, the AT port is hung now (a timeout is the
+			// usual answer), so the module is restarted. Whether it stored the new
+			// type is read when it comes back, never claimed here.
+			const restart = deps.networkTypeRestart ?? defaultNetworkTypeRestartDeps;
+			logger.info(
+				`Restarting modem ${msg.device} to apply network type ${msg.network_type} (write ${result ? "confirmed" : "unconfirmed"})`,
+			);
+			const outcome = await restartPlan.claim.run("network-type");
+			if (outcome.kind === "dispatched") {
+				restart.expect(
+					restartPlan.target.stableKey,
+					msg.network_type,
+					modem.model?.trim() || modem.name,
+					msg.device,
+				);
+				restarting = true;
+			} else {
+				networkTypeWritten = false;
+				logger.error(
+					`Modem ${msg.device} could not be restarted after a network type write (${outcome.kind}); it may stay unresponsive until it is replugged`,
+				);
+			}
+		} else if (result) {
+			const before = readFiveGPreference(modem.radio_modes);
 			modem.network_type.active = msg.network_type;
+			// The saved 5G/LTE choice follows this write, so the two controls
+			// cannot disagree. Saving is bookkeeping: its failure is logged, and
+			// the save itself still reports what the radio did.
+			noteModeSetInModemSettings(msg.device, before, {
+				supported: modem.radio_modes?.supported ?? [],
+				current: networkType,
+			});
 		} else {
 			networkTypeWritten = false;
 			logger.error(
@@ -348,6 +853,9 @@ export async function applyModemConfig(
 
 	if (!written || !networkTypeWritten) {
 		return { ok: false, reason: "write_failed" };
+	}
+	if (restarting) {
+		return { ok: true, reconnected: true, restarting: true };
 	}
 	return { ok: true, reconnected: decision.reactivate };
 }
@@ -377,5 +885,612 @@ export function handleModems(conn: WebSocket, msg: ModemsMessage["modems"]) {
 				);
 				break;
 		}
+	}
+}
+
+/** Private transport projection. Subscriber identifiers never enter the wire roster. */
+/** System-bus sessions for the cellular owners. Address selection lives at
+ * this facade, rather than depending on the D-Bus package's session-bus default.
+ */
+export function createCellularSystemTransport(
+	options: Pick<DbusTransportOptions, "reconnect" | "callTimeoutMs"> = {},
+	factory: typeof createDbusTransport = createDbusTransport,
+): DbusTransport {
+	return factory({
+		...(options.reconnect !== undefined
+			? { reconnect: options.reconnect }
+			: {}),
+		...(options.callTimeoutMs !== undefined
+			? { callTimeoutMs: options.callTimeoutMs }
+			: {}),
+		busAddress:
+			process.env.DBUS_SYSTEM_BUS_ADDRESS ??
+			"unix:path=/run/dbus/system_bus_socket",
+	});
+}
+export interface CellularControlTarget {
+	readonly id: number;
+	readonly key: string;
+	readonly deviceId: string;
+	readonly simId: string;
+	readonly subscriber: string;
+	readonly equipment: string;
+	readonly ifname: string;
+	readonly netDevice: string;
+	readonly ifindex: string;
+	readonly usbDevice: string;
+	readonly generation: string;
+	readonly serial?: UsbSerialIdentity;
+	readonly identity: ModemTransportIdentity;
+	readonly sim: ReadyModemSim;
+	readonly initialEps?: InitialEpsSettings;
+}
+export async function readCellularControlTarget(
+	id: number,
+	key: string,
+): Promise<CellularControlTarget | undefined> {
+	const sim = await readReadyModemSim(id);
+	if (!sim || sim === "unreadable") return undefined;
+	const info = sim.modemInfo;
+	const net = info["modem.generic.ports"].filter((p) => p.endsWith(" (net)"));
+	if (net.length !== 1) return undefined;
+	const ifname = net[0]?.slice(0, -6);
+	if (!ifname || !/^[a-zA-Z0-9_-]{1,15}$/.test(ifname)) return undefined;
+	const netDevice = await realpath(`/sys/class/net/${ifname}/device`);
+	let usbDevice = netDevice;
+	while (usbDevice !== dirname(usbDevice)) {
+		try {
+			await readFile(join(usbDevice, "devnum"));
+			break;
+		} catch {
+			usbDevice = dirname(usbDevice);
+		}
+	}
+	if (usbDevice === dirname(usbDevice)) return undefined;
+	const mode = info["modem.generic.ports"].some((p) => p.endsWith(" (qmi)"))
+		? "qmi"
+		: info["modem.generic.ports"].some((p) => p.endsWith(" (mbim)"))
+			? "mbim"
+			: "rndis";
+	const driver = basename(await realpath(join(netDevice, "driver")));
+	if (
+		(mode === "qmi" && driver !== "qmi_wwan") ||
+		(mode === "mbim" && driver !== "cdc_mbim") ||
+		(mode === "rndis" && driver !== "rndis_host")
+	)
+		return undefined;
+	if (mode === "rndis") {
+		const descriptor = await Promise.all(
+			["bInterfaceClass", "bInterfaceSubClass", "bInterfaceProtocol"].map(
+				(name) => readFile(join(netDevice, name), "utf8"),
+			),
+		);
+		if (
+			descriptor.map((value) => value.trim().toLowerCase()).join("/") !==
+			"e0/01/03"
+		)
+			return undefined;
+	}
+	const identity = {
+		model: info["modem.generic.model"],
+		firmware: info["modem.generic.revision"] ?? "",
+		mode,
+	} as const;
+	if (!resolveTransportQuirk(identity)) return undefined;
+	const deviceId = info["modem.generic.device-identifier"],
+		simId = sim.simInfo["sim.properties.iccid"];
+	if (!(await isModemPairAtStableKey(key, { deviceId, simId })))
+		return undefined;
+	const candidates: UsbSerialIdentity[] = [];
+	const primaryCandidates: UsbSerialIdentity[] = [];
+	for (const port of info["modem.generic.ports"].filter((p) =>
+		p.endsWith(" (at)"),
+	)) {
+		const candidate = await identifyUsbSerial(port.slice(0, -5), usbDevice);
+		if (
+			candidate &&
+			!candidates.some((c) => c.usbInterface === candidate.usbInterface)
+		) {
+			candidates.push(candidate);
+			const name = port.slice(0, -5);
+			const dev = (await readFile(`/sys/class/tty/${name}/dev`, "utf8")).trim();
+			if (/^\d+:\d+$/.test(dev)) {
+				try {
+					const data = await readFile(`/run/udev/data/c${dev}`, "utf8");
+					if (/^E:ID_MM_PORT_TYPE_AT_PRIMARY=1$/m.test(data))
+						primaryCandidates.push(candidate);
+				} catch {
+					/* Missing udev authority cannot select between AT interfaces. */
+				}
+			}
+		}
+	}
+	const family = info["modem.3gpp.eps.initial-bearer.settings.ip-type"];
+	const apn = info["modem.3gpp.eps.initial-bearer.settings.apn"];
+	return {
+		id,
+		key,
+		deviceId,
+		simId,
+		subscriber: sim.simInfo["sim.properties.imsi"] ?? "",
+		equipment: info["modem.generic.equipment-identifier"],
+		ifname,
+		netDevice,
+		usbDevice,
+		ifindex: (
+			await readFile(`/sys/class/net/${ifname}/ifindex`, "utf8")
+		).trim(),
+		generation: await usbGeneration(usbDevice),
+		identity,
+		sim,
+		...(primaryCandidates.length === 1 && primaryCandidates[0]
+			? { serial: primaryCandidates[0] }
+			: primaryCandidates.length === 0 &&
+					candidates.length === 1 &&
+					candidates[0]
+				? { serial: candidates[0] }
+				: {}),
+		...(apn !== undefined &&
+		(family === "ipv4" || family === "ipv6" || family === "ipv4v6")
+			? { initialEps: { apn, family } }
+			: {}),
+	};
+}
+export async function cellularTargetPresent(
+	target: CellularControlTarget,
+): Promise<boolean> {
+	try {
+		return (
+			(await usbGeneration(target.usbDevice)) === target.generation &&
+			(await realpath(`/sys/class/net/${target.ifname}/device`)) ===
+				target.netDevice &&
+			(
+				await readFile(`/sys/class/net/${target.ifname}/ifindex`, "utf8")
+			).trim() === target.ifindex
+		);
+	} catch {
+		return false;
+	}
+}
+export function parseCellularSubscriber(reply: string): string | undefined {
+	const lines = reply
+		.split(/[\r\n]+/)
+		.map((line) => line.trim())
+		.filter((line) => line && line !== "AT+CIMI" && line !== "OK");
+	return lines.length === 1 && /^\d{14,16}$/.test(lines[0] ?? "")
+		? lines[0]
+		: undefined;
+}
+export interface CellularControl {
+	readonly valid: () => Promise<boolean>;
+	readonly verifySubscriber: () => Promise<boolean>;
+	readonly readAutoConnect: () => Promise<number | undefined>;
+	readonly disableAutoConnect: () => Promise<boolean>;
+	readonly readUsbSpeed: () => Promise<string | undefined>;
+	/** Writes the value and returns the readback; the caller resets after. */
+	readonly setUsbSpeed: (value: "20") => Promise<string | undefined>;
+	readonly reset: () => Promise<void>;
+	readonly registration: () => Promise<boolean>;
+	readonly defineContext: (
+		cid: number,
+		apn: string,
+		family: RequestedFamily,
+	) => Promise<void>;
+	readonly activateContext: (cid: number, active: boolean) => Promise<void>;
+	readonly readIpv4Grant: (cid: number) => Promise<string | undefined>;
+	readonly close: () => Promise<void>;
+}
+export interface InternalCellularControl extends CellularControl {
+	/** Positive digit-only observation; unreadable is not a different SIM. */
+	readonly readSubscriber: () => Promise<string | undefined>;
+	readonly newCallAllowed?: () => boolean;
+	readonly registrationState: () => Promise<InternalRegistration>;
+	readonly readContext: (cid: number) => Promise<InternalContext | undefined>;
+	readonly contextActive: (cid: number) => Promise<boolean | undefined>;
+	readonly readGrant: (cid: number) => Promise<InternalGrant | undefined>;
+	readonly readContextDns: (
+		cid: number,
+	) => Promise<readonly string[] | undefined>;
+	readonly onRevoked: (callback: () => void) => () => void;
+	readonly defineContext: (
+		cid: number,
+		apn: string,
+		family: RequestedFamily,
+		settings?: readonly string[],
+	) => Promise<void>;
+}
+const MM_DEST = "org.freedesktop.ModemManager1";
+async function inhibitControl(
+	transport: DbusTransport,
+	uid: string,
+	inhibit: boolean,
+) {
+	const reply = await transport.callMethod({
+		destination: MM_DEST,
+		path: "/org/freedesktop/ModemManager1",
+		interface: MM_DEST,
+		member: "InhibitDevice",
+		signature: "sb",
+		args: [uid, inhibit],
+		timeoutMs: inhibit ? 300_000 : 10_000,
+	});
+	if (reply.signature !== "" || reply.body.length)
+		throw new Error("Invalid inhibition acknowledgement");
+}
+export interface CellularControlAcquireDeps {
+	readonly enabled?: (target: CellularControlTarget) => boolean;
+	readonly scopeCurrent?: () => boolean;
+	readonly present: typeof cellularTargetPresent;
+	readonly pair: typeof isModemPairAtStableKey;
+	readonly resolveUid: (path: string) => Promise<string>;
+	readonly transport: typeof createCellularSystemTransport;
+	readonly exchange: typeof exchangeUsbSerial;
+}
+export const defaultCellularControlAcquireDeps: CellularControlAcquireDeps = {
+	present: cellularTargetPresent,
+	pair: isModemPairAtStableKey,
+	resolveUid: realpath,
+	transport: createCellularSystemTransport,
+	exchange: exchangeUsbSerial,
+};
+/** Own a dedicated, non-reconnecting bus connection for the inhibition lifetime. */
+export async function acquireCellularControl(
+	target: CellularControlTarget,
+	signal?: AbortSignal,
+	deps: CellularControlAcquireDeps = defaultCellularControlAcquireDeps,
+): Promise<InternalCellularControl> {
+	target = Object.freeze({
+		...target,
+		identity: Object.freeze({ ...target.identity }),
+		...(target.serial ? { serial: Object.freeze({ ...target.serial }) } : {}),
+		sim: Object.freeze({
+			modemInfo: Object.freeze({ ...target.sim.modemInfo }),
+			simInfo: Object.freeze({ ...target.sim.simInfo }),
+		}),
+	});
+	const enabled = () =>
+		resolveTransportQuirk(target.identity)?.owner !== "internal-call" ||
+		(deps.enabled?.(target) ??
+			fm350InternalCallEnabled(target.key, target.identity));
+	if (
+		!enabled() ||
+		!target.serial ||
+		!/^\d{14,16}$/.test(target.subscriber) ||
+		!(await deps.present(target)) ||
+		!(await deps.pair(target.key, target))
+	)
+		throw new Error("Cellular control identity unresolved");
+	const uid = (target.sim.modemInfo as unknown as Record<string, unknown>)[
+		"modem.generic.device"
+	];
+	if (
+		typeof uid !== "string" ||
+		!uid ||
+		(await deps.resolveUid(uid)) !== target.usbDevice
+	)
+		throw new Error("Inhibition identity unresolved");
+	const serial = target.serial;
+	const transport = deps.transport({
+		reconnect: { enabled: false },
+		callTimeoutMs: 300_000,
+	});
+	let held = false,
+		closed = false,
+		revoked = false;
+	let closing: Promise<void> | undefined;
+	let closingRequested = false;
+	const revocationListeners = new Set<() => void>();
+	const revoke = () => {
+		if (revoked) return;
+		revoked = true;
+		for (const callback of revocationListeners) callback();
+	};
+	transport.on("disconnected", revoke);
+	signal?.addEventListener("abort", revoke, { once: true });
+	const valid = async () =>
+		held &&
+		deps.scopeCurrent?.() !== false &&
+		!closed &&
+		!closingRequested &&
+		!closing &&
+		!revoked &&
+		!signal?.aborted &&
+		transport.isConnected() &&
+		(await deps.present(target));
+	const exchange = async (command: string) => {
+		if (!(await valid()))
+			throw new Error("Internal control authority was revoked");
+		const reply = await deps.exchange(serial, command, valid, signal);
+		if (!(await valid()))
+			throw new Error("Internal control authority was revoked");
+		return reply;
+	};
+	const readSubscriber = async () =>
+		parseCellularSubscriber(await exchange("AT+CIMI"));
+	const verifySubscriber = async () =>
+		(await readSubscriber()) === target.subscriber;
+	const requireSubscriber = async () => {
+		if (!(await verifySubscriber()))
+			throw new Error("Cellular subscription changed");
+	};
+	const cidArg = (cid: number) => {
+		if (!Number.isInteger(cid) || cid < 1 || cid > 16)
+			throw new Error("Invalid context");
+		return cid;
+	};
+	const close = async () => {
+		if (closed) return;
+		if (closing) return closing;
+		closingRequested = true;
+		closing = (async () => {
+			try {
+				if (held && !revoked && transport.isConnected())
+					await inhibitControl(transport, uid, false);
+			} finally {
+				held = false;
+				signal?.removeEventListener("abort", revoke);
+				await transport.disconnect();
+			}
+		})();
+		try {
+			await closing;
+			closed = true;
+		} finally {
+			closing = undefined;
+		}
+	};
+	try {
+		await transport.connect();
+		await transport.subscribeSignal(
+			{
+				interface: "org.freedesktop.DBus",
+				member: "NameOwnerChanged",
+				path: "/org/freedesktop/DBus",
+				sender: "org.freedesktop.DBus",
+			},
+			(event) => {
+				if (event.body[0] === MM_DEST) revoke();
+			},
+		);
+		await inhibitControl(transport, uid, true);
+		held = true;
+		// A successful call is the ownership acknowledgement; the dedicated connection
+		// must remain alive. A disconnected/replaced bus never regains ownership.
+		if (!(await valid()) || !(await verifySubscriber()))
+			throw new Error("Cellular control not verified");
+		const quirk = resolveTransportQuirk(target.identity);
+		const requireQmap = () => {
+			if (!quirk?.qmapReadback)
+				throw new Error("Transport operation not admitted");
+		};
+		const requireUsbSpeed = (value?: string) => {
+			if (!quirk?.usbSpeed || (value !== undefined && value !== quirk.usbSpeed))
+				throw new Error("Transport operation not admitted");
+		};
+		const requireInternal = () => {
+			if (quirk?.owner !== "internal-call")
+				throw new Error("Transport operation not admitted");
+		};
+		return {
+			valid,
+			readSubscriber,
+			newCallAllowed: enabled,
+			verifySubscriber,
+			onRevoked: (callback) => {
+				revocationListeners.add(callback);
+				if (revoked || closed || closingRequested || signal?.aborted)
+					callback();
+				return () => {
+					revocationListeners.delete(callback);
+				};
+			},
+			registrationState: async () =>
+				parseInternalRegistration(await exchange("AT+CEREG?")),
+			readContext: async (cid) => {
+				requireInternal();
+				return parseInternalContext(await exchange("AT+CGDCONT?"), cidArg(cid));
+			},
+			contextActive: async (cid) => {
+				requireInternal();
+				return parseInternalContextActive(
+					await exchange("AT+CGACT?"),
+					cidArg(cid),
+				);
+			},
+			readGrant: async (cid) => {
+				requireInternal();
+				return parseInternalGrant(
+					await exchange(`AT+CGPADDR=${cidArg(cid)}`),
+					cid,
+				);
+			},
+			readContextDns: async (cid) => {
+				requireInternal();
+				return parseInternalContextDns(
+					await exchange(`AT+CGCONTRDP=${cidArg(cid)}`),
+					cid,
+				);
+			},
+			readAutoConnect: async () => {
+				requireQmap();
+				return parseQmapAutoConnect(await exchange('AT+QMAP="auto_connect"'));
+			},
+			disableAutoConnect: async () => {
+				requireQmap();
+				await requireSubscriber();
+				await exchange('AT+QMAP="auto_connect",0,0');
+				return (
+					parseQmapAutoConnect(await exchange('AT+QMAP="auto_connect"')) === 0
+				);
+			},
+			readUsbSpeed: async () => {
+				requireUsbSpeed();
+				return parseQcfgUsbSpeed(await exchange('AT+QCFG="usbspeed"'));
+			},
+			setUsbSpeed: async (value) => {
+				requireUsbSpeed(value);
+				await requireSubscriber();
+				await exchange(`AT+QCFG="usbspeed","${value}"`);
+				return parseQcfgUsbSpeed(await exchange('AT+QCFG="usbspeed"'));
+			},
+			reset: async () => {
+				if (resolveTransportQuirk(target.identity)?.owner === "internal-call")
+					throw new Error("FM350 internal calls cannot reset the modem");
+				await requireSubscriber();
+				await exchange("AT+CFUN=1,1");
+			},
+			registration: async () => {
+				const reply = await exchange("AT+CEREG?");
+				return ["home", "roaming"].includes(parseInternalRegistration(reply));
+			},
+			defineContext: async (cid, apn, family, settings) => {
+				requireInternal();
+				const command = internalContextCommand(
+					cidArg(cid),
+					apn,
+					family,
+					settings,
+				);
+				await requireSubscriber();
+				await exchange(command);
+			},
+			activateContext: async (cid, active) => {
+				requireInternal();
+				if (active && !enabled())
+					throw new Error("Internal new-call permission was withdrawn");
+				await requireSubscriber();
+				if (active && !enabled())
+					throw new Error("Internal new-call permission was withdrawn");
+				await exchange(`AT+CGACT=${active ? 1 : 0},${cidArg(cid)}`);
+			},
+			readIpv4Grant: async (cid) => {
+				requireInternal();
+				return parseInternalIpv4Grant(
+					await exchange(`AT+CGPADDR=${cidArg(cid)}`),
+					cid,
+				);
+			},
+			close,
+		};
+	} catch (error) {
+		await close().catch(() => undefined);
+		throw error;
+	}
+}
+
+export async function setCellularInitialEps(
+	target: CellularControlTarget,
+	settings: InitialEpsSettings,
+): Promise<boolean> {
+	if (
+		!/^[a-zA-Z0-9._-]{1,100}$/.test(settings.apn) ||
+		!(await cellularTargetPresent(target)) ||
+		!(await isModemPairAtStableKey(target.key, target))
+	)
+		return false;
+	try {
+		await run(
+			mmcliBinary,
+			[
+				"-m",
+				String(target.id),
+				`--3gpp-set-initial-eps-bearer-settings=apn=${settings.apn},ip-type=${settings.family}`,
+			],
+			{ timeout: 60_000, maxBuffer: 16384 },
+		);
+		return true;
+	} catch {
+		return false;
+	}
+}
+export async function resetCellularTarget(
+	target: CellularControlTarget,
+): Promise<boolean> {
+	if (
+		!(await cellularTargetPresent(target)) ||
+		!(await isModemPairAtStableKey(target.key, target))
+	)
+		return false;
+	try {
+		await run(mmcliBinary, ["-m", String(target.id), "--reset"], {
+			timeout: 60_000,
+			maxBuffer: 16384,
+		});
+		return true;
+	} catch {
+		return false;
+	}
+}
+export async function readCellularRawIp(
+	target: CellularControlTarget,
+): Promise<"Y" | "N" | undefined> {
+	if (!(await cellularTargetPresent(target))) return undefined;
+	const value = (
+		await readFile(`/sys/class/net/${target.ifname}/qmi/raw_ip`, "utf8")
+	).trim();
+	return value === "Y" || value === "N" ? value : undefined;
+}
+
+export async function writeCellularRawIp(
+	target: CellularControlTarget,
+	wanted: "Y" | "N",
+): Promise<boolean> {
+	if (
+		!resolveTransportQuirk(target.identity)?.rawIpBeforeCall ||
+		!(await cellularTargetPresent(target))
+	)
+		return false;
+	const state: unknown = JSON.parse(
+		await run("ip", ["-j", "address", "show", "dev", target.ifname], {
+			timeout: 5000,
+			maxBuffer: 65536,
+		}),
+	);
+	if (!Array.isArray(state) || state.length !== 1) return false;
+	const row = state[0] as { ifindex?: unknown; addr_info?: unknown };
+	if (
+		String(row.ifindex) !== target.ifindex ||
+		!Array.isArray(row.addr_info) ||
+		row.addr_info.some(
+			(address: unknown) =>
+				!address ||
+				typeof address !== "object" ||
+				!("scope" in address) ||
+				address.scope === "global",
+		)
+	)
+		return false;
+	const handle = await open(
+		`/sys/class/net/${target.ifname}/qmi/raw_ip`,
+		constants.O_WRONLY | constants.O_NOFOLLOW,
+	);
+	try {
+		if (!(await cellularTargetPresent(target))) return false;
+		await run("ip", ["link", "set", "dev", target.ifname, "down"], {
+			timeout: 5000,
+			maxBuffer: 4096,
+		});
+		if (!(await cellularTargetPresent(target))) return false;
+		await handle.writeFile(wanted);
+	} finally {
+		await handle.close();
+	}
+	return (
+		(await cellularTargetPresent(target)) &&
+		(await readCellularRawIp(target)) === wanted
+	);
+}
+
+/** The USB link speed of the modem's own device in Mbit/s, as sysfs reports it. */
+export async function readCellularUsbSpeed(
+	target: CellularControlTarget,
+): Promise<number | undefined> {
+	try {
+		const value = Number(
+			(await readFile(join(target.usbDevice, "speed"), "utf8")).trim(),
+		);
+		return Number.isFinite(value) && value > 0 ? value : undefined;
+	} catch {
+		return undefined;
 	}
 }

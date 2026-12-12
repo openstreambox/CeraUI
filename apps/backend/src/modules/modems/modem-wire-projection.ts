@@ -47,6 +47,7 @@
 
 import type {
 	CapabilityModuleClaims,
+	ModemCarrierConfig,
 	ModemCellInfo,
 	ModemDataUsage,
 	ModemDataUsagePolicy,
@@ -61,6 +62,7 @@ import type {
 	ModemRegistrationRejection,
 	ModemSignalDetail,
 	ModemSimPresenceEvidence,
+	RadioHealth,
 	RouterAdmin,
 	UsbCompositionMode,
 } from "@ceraui/rpc/schemas";
@@ -72,6 +74,11 @@ import type { ResolvedModemLock } from "./modem-lock-state.ts";
 // to use this one is that `getAvailableNetworksForModem` and the live builder are
 // typed with it — swapping in the schema type just relocates the cast.
 import type { AvailableNetwork, Modem } from "./modems-state.ts";
+import {
+	type ApnHint,
+	type ApnSource,
+	deriveApnSource,
+} from "./provider-apn.ts";
 import { claimsNoSim, type SimPresence } from "./sim-presence.ts";
 
 /** Wire status block — identical shape to `modem-status.ts`'s internal type. */
@@ -97,6 +104,8 @@ export interface ProjectedModemConfig {
 	readonly roaming: boolean;
 	readonly network: string;
 	readonly autoconfig: boolean;
+	/** Internal: where CeraUI chose the APN from (`provider-apn.ts`). */
+	readonly apn_hint?: ApnHint;
 }
 
 /**
@@ -137,6 +146,7 @@ export interface ProjectedModemAdditive {
 	readonly recommended_usb_mode?: UsbCompositionMode;
 	readonly data_usage?: ModemDataUsage;
 	readonly firmware_revision?: string;
+	readonly carrier_config?: ModemCarrierConfig;
 	/**
 	 * The SIM's own number(s). SENSITIVE — displayed behind an explicit reveal in
 	 * the UI, and redacted from every log regardless (`helpers/logger.ts`).
@@ -164,6 +174,7 @@ export interface ProjectedModemAdditive {
  * this; the projector consumes only this.
  */
 export interface ProjectedModemSource {
+	readonly tac?: string;
 	readonly kind: ProjectedDeviceKind;
 	/**
 	 * The ModemManager runtime id for an `mm-managed` device — the wire key.
@@ -191,6 +202,8 @@ export interface ProjectedModemSource {
 	readonly ifname: string;
 	readonly name: string;
 	readonly model?: string;
+	/** A network-type change restarts this modem (`networkTypeChangeRestartsModem`). */
+	readonly networkTypeRestart?: true;
 	readonly manufacturer?: string;
 	readonly networkType: {
 		readonly supported: readonly string[];
@@ -231,16 +244,19 @@ export interface WireModemConfig {
 	readonly network: string;
 	readonly autoconfig: boolean;
 	readonly autoconfig_supported: boolean;
+	readonly apn_source?: ApnSource;
 }
 
 /** One projected wire entry — same field set + key ORDER as `buildModemMessage`. */
 export type WireModemEntry = {
+	radio_health?: RadioHealth | undefined;
 	status?: WireModemStatus;
 	ifname?: string;
 	name?: string;
 	model?: string;
 	manufacturer?: string;
 	network_type?: { supported: string[]; active: string | null };
+	network_type_restart?: true;
 	config?: WireModemConfig;
 	no_sim?: true;
 	sim_presence?: SimPresence;
@@ -256,6 +272,7 @@ export type WireModemEntry = {
 	data_usage?: ModemDataUsage;
 	data_usage_policy?: ModemDataUsagePolicy;
 	firmware_revision?: string;
+	carrier_config?: ModemCarrierConfig;
 	own_numbers?: string[];
 	iccid?: string;
 	esim?: ModemEsim;
@@ -392,14 +409,17 @@ export function resolveWireConfig(
 	config: ProjectedModemConfig,
 	hasGsmAutoconfig: boolean,
 ): WireModemConfig {
+	const autoconfig = hasGsmAutoconfig && config.autoconfig;
+	const apnSource = deriveApnSource(config.apn_hint, { ...config, autoconfig });
 	return {
 		apn: config.apn,
 		username: config.username,
 		password: config.password,
 		roaming: config.roaming,
 		network: config.network,
-		autoconfig: hasGsmAutoconfig && config.autoconfig,
+		autoconfig,
 		autoconfig_supported: hasGsmAutoconfig,
+		...(apnSource !== undefined ? { apn_source: apnSource } : {}),
 	};
 }
 
@@ -514,6 +534,9 @@ function buildWireEntry(
 		supported: [...source.networkType.supported],
 		active: source.networkType.active,
 	};
+	if (source.networkTypeRestart === true) {
+		entry.network_type_restart = true;
+	}
 
 	// Both slot keys are for a device whose SIM CeraUI can see. An opaque device
 	// emits NONE of them rather than guessing which lie to tell — its slot is not
@@ -582,6 +605,9 @@ function appendAdditive(
 		}
 		if (additive.firmware_revision !== undefined) {
 			entry.firmware_revision = additive.firmware_revision;
+		}
+		if (additive.carrier_config !== undefined) {
+			entry.carrier_config = { ...additive.carrier_config };
 		}
 		// Non-empty by contract: a carrier that published none omits the key, so an
 		// empty array here would be a claim the schema deliberately cannot express.
