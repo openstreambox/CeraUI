@@ -1756,6 +1756,7 @@ export class CerastreamBackend implements StreamingBackend {
 	settleStop(
 		request: StopRequest,
 		sweep: () => Promise<void>,
+		deadline?: StopRequestDeadline,
 	): Promise<void> | undefined {
 		const { facts } = request;
 		if (facts === undefined) return undefined;
@@ -1766,13 +1767,14 @@ export class CerastreamBackend implements StreamingBackend {
 		// Read through the transport that dispatched the legacy Stop.
 		if (request.recoverAdmission && facts.legacy?.settleAdmission)
 			return facts.legacy.settleAdmission(request, sweep);
-		return this.settleBoundStop(request, sweep, facts);
+		return this.settleBoundStop(request, sweep, facts, deadline);
 	}
 
 	private settleBoundStop(
 		request: StopRequest,
 		sweep: () => Promise<void>,
 		facts: StopFacts | undefined,
+		deadline?: StopRequestDeadline,
 	): Promise<void> | undefined {
 		if (facts === undefined) return undefined;
 		if (this.boundFlight !== undefined) return this.boundFlight.settled;
@@ -1786,6 +1788,7 @@ export class CerastreamBackend implements StreamingBackend {
 			observeOnly,
 			sweep,
 			request,
+			deadline,
 		);
 		const settled: Promise<void> = flight.settled
 			.then(
@@ -2226,7 +2229,9 @@ export class CerastreamBackend implements StreamingBackend {
 			if (ownsProbe() && status !== undefined && runtimeState === "unknown")
 				uncertainStatus();
 			const stillSilent = () => !heard && ownsProbe();
-			if (status === undefined && timedOut && stillSilent()) {
+			// On an authority peer silence is never vacancy: only the release
+			// observer's vacant frame may settle the slot.
+			if (!authority && status === undefined && timedOut && stillSilent()) {
 				const reply = await askEngineSession(client);
 				if (
 					silenceShowsNoSession(reply, client.hello.schema_version) &&

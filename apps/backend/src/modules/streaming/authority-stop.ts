@@ -16,6 +16,7 @@ import {
 	RETIREMENT_OBSERVER_LIMIT_MS,
 	retirementStep,
 } from "./stop-retirement-state.ts";
+import type { StopRequestDeadline } from "./stop-request-deadline.ts";
 
 /** Release and local sweep, once the engine no longer reports the stream live. */
 export const STOP_RELEASE_DEADLINE_MS = 25_000;
@@ -314,6 +315,7 @@ export function settleBound(
 		| "recoverAdmission"
 		| "noteAdmissionHandback"
 	> = {},
+	callerDeadline?: StopRequestDeadline,
 ): BoundFlight {
 	const target = facts.target;
 	const checkingHandback = request.recoverAdmission === true;
@@ -697,6 +699,9 @@ export function settleBound(
 				initialWritePassed = true;
 				const cause = facts.cause;
 				if (
+					// A queued Stop whose caller already got stop_timeout writes
+					// nothing new.
+					callerDeadline?.expired() !== true &&
 					(!observeOnly || cause === "operator") &&
 					(await writeStop(next, engineStopCause(cause))) === "lost"
 				) {
