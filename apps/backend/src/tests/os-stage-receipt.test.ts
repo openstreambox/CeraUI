@@ -16,7 +16,7 @@ const manifest = osChannelManifestSchema.parse({
 	version: "2026.10.0",
 	serial: 3,
 	published_at: "2026-09-24T12:00:00Z",
-	expires_at: "2026-12-30T12:00:00Z",
+	expires_at: "2099-12-30T12:00:00Z",
 	os_version_id: "13",
 	min_ceraui_version: "2026.9.3",
 	bundle: {

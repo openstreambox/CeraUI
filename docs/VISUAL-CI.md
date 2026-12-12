@@ -50,7 +50,9 @@ Prepare the same frontend and checksum/metadata-checked sender artifacts as CI:
 ```bash
 set -euo pipefail
 bun install --frozen-lockfile
-bun run build:frontend
+# The container's development backend reads CERAUI_BUILD_ID=dev from .env.development;
+# a bundle built without it shows "This page is out of date" in every capture.
+CERAUI_BUILD_ID=dev bun run build:frontend
 sender_step="$(bun scripts/ci/visual-container.mjs sender)"
 bash -euo pipefail -c "$sender_step"
 
@@ -147,7 +149,8 @@ container options and environment. Install Bun 1.4.5 and Node 26, then:
 
 ```bash
 bun install --frozen-lockfile
-bun run build:frontend
+# Same build identity as the development backend (see the comparison recipe above).
+CERAUI_BUILD_ID=dev bun run build:frontend
 # Prepare dist/ci-runtime with the exact checksum/metadata-checked srtla payload
 # from Build Check's "Prepare pinned srtla-send runtime" step.
 CHANGED_SNAPSHOTS='[]' bash scripts/ci/run-visual-pr.sh \

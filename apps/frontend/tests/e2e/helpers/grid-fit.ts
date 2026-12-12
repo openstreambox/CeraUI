@@ -53,7 +53,12 @@ export async function readGridFits(grids: readonly Locator[], card?: Locator): P
 		for (;;) {
 			const running = document
 				.getAnimations()
-				.filter((animation) => animation.playState === 'running' && animation.effect?.getTiming().iterations !== Infinity);
+				.filter((animation) => {
+					const target = (animation.effect as KeyframeEffect | null)?.target;
+					return animation.playState === 'running'
+						&& animation.effect?.getTiming().iterations !== Infinity
+						&& target?.checkVisibility() !== false;
+				});
 			if (running.length === 0) break;
 			await Promise.all(running.map((animation) => animation.finished.catch(() => undefined)));
 			await frame();
