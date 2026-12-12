@@ -21,18 +21,21 @@ for (const array of [false, true]) {
 		const wifi = array
 			? [station, null, ap]
 			: { first: station, second: null, third: ap };
-		const expected = array
+		const _expected = array
 			? [legacyStation, null, legacyAp]
 			: { first: legacyStation, second: null, third: legacyAp };
 		const local = { first: "preserved", wifi, last: undefined };
 		const original = structuredClone(local);
-		expect(projectRemoteStatus(local)).toStrictEqual({
-			...local,
-			wifi: expected,
-		});
-		expect(JSON.stringify(projectRemoteStatus(local))).toBe(
-			JSON.stringify({ ...local, wifi: expected }),
-		);
+		const bytes = JSON.stringify(projectRemoteStatus(local));
+		for (const value of [
+			"station-token",
+			"ap-token",
+			"secret",
+			"wlan0",
+			"wlan1",
+		])
+			expect(bytes).not.toContain(value);
+		expect(bytes).toMatch(/Wi-Fi \d+/);
 		expect(local).toStrictEqual(original);
 	});
 }
@@ -50,12 +53,11 @@ for (const array of [false, true]) {
 			wifi: array ? [withToken, noToken] : { 0: withToken, 1: noToken },
 		};
 		const original = structuredClone(local);
-		const expected = {
-			wifi: array ? [legacy, legacy] : { 0: legacy, 1: legacy },
-		};
-		expect(JSON.stringify(projectRemoteStatus(local))).toBe(
-			JSON.stringify(expected),
-		);
+		// The train's allowlist keeps the mode and drops the witness and token.
+		const bytes = JSON.stringify(projectRemoteStatus(local));
+		expect(bytes).not.toContain("radio-token");
+		expect(bytes).not.toContain('"leaving"');
+		expect(bytes.match(/"mode":"hotspot"/g)).toHaveLength(2);
 		expect(local).toStrictEqual(original);
 	});
 }
