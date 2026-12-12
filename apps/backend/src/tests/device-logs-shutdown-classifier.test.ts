@@ -89,7 +89,7 @@ test("the last lifecycle stop proves clean regardless of later ordinary records"
 	).toEqual({ shutdown: "clean", evidence: ["journal_stopped"] });
 });
 
-test("restart followed by a power cut is unclean despite an earlier stop", () => {
+test("a restart invalidates the earlier stop when the next boot has no recovery record", () => {
 	expect(
 		classifyBoot({
 			...input(),
@@ -99,7 +99,7 @@ test("restart followed by a power cut is unclean despite an earlier stop", () =>
 				record(1, { MESSAGE_ID: stopped }),
 			],
 		}),
-	).toEqual({ shutdown: "unclean", evidence: ["no_shutdown_markers"] });
+	).toEqual({ shutdown: "unknown", evidence: ["no_shutdown_markers"] });
 });
 
 test("a PID 1 shutdown target anywhere in the tail outranks a later journal start", () => {
@@ -150,10 +150,10 @@ test.each([
 );
 
 test.each([20, 21, 100])(
-	"%i records without clean markers prove unclean",
+	"%i records without clean markers stay unknown",
 	(count) => {
 		expect(classifyBoot({ ...input(), tail: ordinary(count) })).toEqual({
-			shutdown: "unclean",
+			shutdown: "unknown",
 			evidence: ["no_shutdown_markers"],
 		});
 	},
@@ -180,7 +180,7 @@ test("no records stay unknown even when the store recorded shutdown intent", () 
 
 test("a shutdown request is intent, never a clean shutdown receipt", () => {
 	expect(classifyBoot({ ...input(), storeEvents: [request] })).toEqual({
-		shutdown: "unclean",
+		shutdown: "unknown",
 		evidence: ["no_shutdown_markers", "shutdown_requested_event"],
 	});
 });
@@ -191,5 +191,5 @@ test("service stopping alone does not claim a shutdown request", () => {
 			...input(),
 			storeEvents: [{ ...request, code: "service_stopping" }],
 		}),
-	).toEqual({ shutdown: "unclean", evidence: ["no_shutdown_markers"] });
+	).toEqual({ shutdown: "unknown", evidence: ["no_shutdown_markers"] });
 });

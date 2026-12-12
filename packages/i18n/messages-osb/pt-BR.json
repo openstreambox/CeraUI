@@ -766,5 +766,7 @@
 	"network.view.wifiLooking": "Procurando adaptadores WiFi",
 	"network.view.wifiLookingBody": "A inicialização ainda não terminou. Um adaptador aparece aqui assim que for encontrado.",
 	"network.view.modemsLooking": "Procurando modems",
-	"network.view.modemsLookingBody": "A inicialização ainda não terminou. Um modem aparece aqui assim que for encontrado."
+	"network.view.modemsLookingBody": "A inicialização ainda não terminou. Um modem aparece aqui assim que for encontrado.",
+	"systemLogs.events.noPreviousBoot": "Não há uma inicialização anterior no diário.",
+	"systemLogs.events.timeUnverified": "Hora não verificada"
 }
