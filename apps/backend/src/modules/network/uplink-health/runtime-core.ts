@@ -119,7 +119,7 @@ export class UplinkHealthRuntimeCore {
 		const present = new Set(Object.keys(interfaces));
 		this.#engine.removeMissing(present, now);
 		this.#sampleInterfaces(interfaces);
-		const passive = this.#passiveIfaces(now, round);
+		const { passive, poor } = this.#passiveIfaces(now, round);
 		const candidates = this.#deps.candidates(interfaces);
 
 		for (const iface of present) {
@@ -226,7 +226,12 @@ export class UplinkHealthRuntimeCore {
 				{
 					iface: candidate.name,
 					...this.#deps.identity(candidate.name),
-					outcome,
+					// The probe answered, and the sender's row shows loss or a long
+					// round trip on that path.
+					outcome:
+						outcome === "success" && poor.has(candidate.name)
+							? "passive_degraded"
+							: outcome,
 					now,
 				},
 				round,
@@ -302,16 +307,25 @@ export class UplinkHealthRuntimeCore {
 		this.#engine.observe(observation);
 	}
 
-	#passiveIfaces(now: number, round: number): ReadonlySet<string> {
+	/**
+	 * Reads the sender's rows. `passive` are the interfaces a row answers for in
+	 * this round, which are not probed. `poor` are probed interfaces whose row
+	 * shows loss or a long round trip.
+	 */
+	#passiveIfaces(
+		now: number,
+		round: number,
+	): { passive: ReadonlySet<string>; poor: ReadonlySet<string> } {
 		const passive = new Set<string>();
+		const poor = new Set<string>();
 		if (!this.#deps.streaming()) {
 			this.#recentNaks.clear();
-			return passive;
+			return { passive, poor };
 		}
 		const telemetry = this.#deps.telemetry();
 		if (!telemetry) {
 			this.#recentNaks.clear();
-			return passive;
+			return { passive, poor };
 		}
 		const seen = new Set<string>();
 		const observations = new Map<string, UplinkHealthOutcome>();
@@ -326,9 +340,18 @@ export class UplinkHealthRuntimeCore {
 			}
 			// Down paths need active recovery; passive degradation resets the streak.
 			if (this.#engine.get(link.iface)?.state === "down") continue;
-			passive.add(link.iface);
 			const expired =
 				now - telemetry.lastReadMs >= UPLINK_HEALTH_CONFIG.telemetryExpiryMs;
+			// A fresh row stands in for the probe only while the sender gives the
+			// link a share. It reports a weight of 0 for a link that is not
+			// registered or has timed out, and for an active one whose share
+			// rounds to nothing. Such a row carries no sign of a live path,
+			// whatever round trip it last measured. It is no failure either, since
+			// the receiver can be the one that went away. An interface with only
+			// such rows in this round is probed like one without a stream. Stale
+			// and expired rows are judged below as before, at any weight.
+			const unweighted = !expired && !link.stale && link.weight_percent === 0;
+			if (!unweighted) passive.add(link.iface);
 			const key = JSON.stringify([link.iface, link.link_id ?? link.conn_id]);
 			seen.add(key);
 			const entry = this.#deps.interfaces()[link.iface];
@@ -349,6 +372,12 @@ export class UplinkHealthRuntimeCore {
 				link.stale ||
 				link.rtt_ms >= UPLINK_HEALTH_CONFIG.passiveRttDegradedMs ||
 				nakDegraded;
+			if (unweighted) {
+				// Its loss and round trip cannot mark the link down, but they keep
+				// a probe that answers from reading the path as clean.
+				if (degraded) poor.add(link.iface);
+				continue;
+			}
 			const outcome = expired
 				? "definitive_loss"
 				: degraded
@@ -373,7 +402,7 @@ export class UplinkHealthRuntimeCore {
 				round,
 			);
 		}
-		return passive;
+		return { passive, poor };
 	}
 
 	#publishIfChanged(): void {
