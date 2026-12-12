@@ -1,12 +1,15 @@
 import { logger } from "../../helpers/logger.ts";
+import { shouldUseMocks } from "../../mocks/mock-service.ts";
 import { emitEvent, emitEventOnce } from "../events/emit.ts";
 import { reportActiveProfile } from "../remote-control/active-profile-reporter.ts";
+import { ensureEncoderShutdownProtection } from "../system/shutdown-protection.ts";
 import {
 	hasStreamRuntimeObservation,
 	noteStreamRuntimeObserved,
 } from "../system/stream-reconciliation-latch.ts";
 import { admitAndPrepareStreamStart } from "../system/update-orchestrator/runtime.ts";
 import { notificationBroadcast } from "../ui/notifications.ts";
+import { notifyWifiAdapterModeEdge } from "../wifi/wifi-adapter-mode-events.ts";
 import { noteStreamStopped } from "./armed-stream-marker.ts";
 import { asrcProbeRemainingMs } from "./audio.ts";
 import {
@@ -14,17 +17,35 @@ import {
 	changeEngineRuntimeConfig,
 } from "./config-change-bridge.ts";
 import { requestEngineReachabilityCheck } from "./engine-control-loss.ts";
+import { currentRuntimeObservationUncertainty } from "./engine-runtime-observation.ts";
 import { queryEngineRuntimeStreaming } from "./engine-runtime-state.ts";
 import {
-	streamingBlockingMutation,
+	engineMainStartedAt,
+	engineStartedAfterMarker,
+	engineUnitStopped,
+} from "./engine-unit-state.ts";
+import {
+	beginLinkTeardownWait,
+	globalStreamHold,
+	linkTeardownSettled,
+	START_LINK_TEARDOWN_WAIT_MS,
 	tryAcquireLifecycle,
 } from "./lifecycle-admission.ts";
 import {
+	adoptOtaStreamingMarker,
+	claimOtaMarkerForLaunch,
 	clearOtaStreamingMarker,
-	initialOtaStreamLiveness,
+	encoderOtaStreamLiveness,
+	otaMarkerAwaitsIdleWitness,
+	otaStreamMarkerWrittenAt,
 	setOtaStreamingMarker,
 } from "./ota-streaming-marker.ts";
 import { awaitRecoveryBarrier, isRecoveryPending } from "./recovery-barrier.ts";
+import {
+	ownedSessionProcessesRemain,
+	ownsSessionSender,
+	unownedSenderCensus,
+} from "./sender-ownership.ts";
 import { newAttemptId } from "./start-failure-taxonomy.ts";
 import {
 	clearStreamStopOutcome,
@@ -34,6 +55,7 @@ import {
 	setStreamStopRestartRequired,
 	updateStreamLifecycleState,
 } from "./stream-lifecycle-status.ts";
+import { publishStreamSessionUnconfirmed } from "./stream-liveness.ts";
 import type { StreamSessionOrchestratorDeps } from "./stream-session-orchestrator.ts";
 import {
 	getStartSuppressionContext,
@@ -68,22 +90,65 @@ function reportStreamEnded(
 }
 
 export const streamSessionProductionDeps: StreamSessionOrchestratorDeps = {
-	initialLiveness: initialOtaStreamLiveness,
+	initialLiveness: encoderOtaStreamLiveness,
 	createAttemptId: newAttemptId,
 	setStreamingStatus: updateStatus,
 	noteStopHandback: noteStreamStopHandback,
 	clearStopOutcome: clearStreamStopOutcome,
 	setStopRestartRequired: setStreamStopRestartRequired,
 	getStreamingStatus: getIsStreaming,
-	stopRuntime: stopGeneration,
-	retireRuntime: retireGenerationResources,
-	queryRuntime: queryEngineRuntimeStreaming,
+	stopRuntime: async (generation, confirmUnknown, request) => {
+		await stopGeneration(generation, confirmUnknown, request);
+		if (!shouldUseMocks() && unownedSenderCensus() !== "absent")
+			throw new Error("sender_ownership_unproven");
+	},
+	queryRuntime: async () => {
+		const runtime = await queryEngineRuntimeStreaming();
+		if (
+			!shouldUseMocks() &&
+			runtime === "idle" &&
+			unownedSenderCensus() !== "absent"
+		) {
+			currentRuntimeObservationUncertainty()();
+			return "unknown";
+		}
+		return runtime;
+	},
 	onRuntimeObserved: noteStreamRuntimeObserved,
 	hasRuntimeObservation: hasStreamRuntimeObservation,
 	streamAuthority: () => getStreamingBackend().authorityPeer(),
 	stopTarget: () => getStreamingBackend().stopTarget(),
 	upgradeStop: () => getStreamingBackend().upgradeBoundStop(),
 	onEngineUnavailable: () => requestEngineReachabilityCheck("start"),
+	canReconcileIdle: () =>
+		shouldUseMocks() || unownedSenderCensus() === "absent",
+	ownedSessionRemains: () => !shouldUseMocks() && ownedSessionProcessesRemain(),
+	setLivenessUnconfirmed: (unconfirmed) => {
+		// Clearing reopens the Wi-Fi mode restore that `is_streaming` alone gates.
+		if (
+			publishStreamSessionUnconfirmed(unconfirmed) &&
+			!unconfirmed &&
+			!getIsStreaming()
+		)
+			void notifyWifiAdapterModeEdge();
+	},
+	protectUnownedEngineSession: () => {
+		// A running engine is enough to retire the carrying-only explanation,
+		// but is not enough to establish successful data-path adoption.
+		claimOtaMarkerForLaunch();
+	},
+	// Evidence from this process only: an attempt it launched is retained, a
+	// live sender child with the configured executable runs, and the engine client
+	// that acknowledged this process's Start is unchanged. The three are not bound
+	// to one generation number; together they rule out a predecessor's session.
+	canReconcileStreaming: (generation) =>
+		shouldUseMocks() ||
+		(generation !== undefined &&
+			ownsSessionSender() &&
+			getStreamingBackend().ownsLaunchedSession?.() === true),
+	// A lost control connection retires this process's local resources only;
+	// no Stop is sent, so the engine's session is settled by fresh evidence.
+	retireRuntime: retireGenerationResources,
 	seedLifecycleState: seedStreamLifecycleState,
 	setLifecycleState: (state, profile) => {
 		const previous = getStreamLifecycleState();
@@ -123,13 +188,35 @@ export const streamSessionProductionDeps: StreamSessionOrchestratorDeps = {
 	publishConfigChangePhase: broadcastConfigChangePhase,
 	// Lazy graph edges retain initialization order; ownership is checked after import.
 	onStreamCommitted: (current, source) => {
-		if (source === undefined) return;
-		void import("./sources.ts")
-			.then(({ noteStreamedSourceCommitted }) => {
-				if (current()) noteStreamedSourceCommitted(source);
+		// Only the source bookkeeping needs a confirmed source; the rest runs anyway.
+		if (source !== undefined)
+			void import("./sources.ts")
+				.then(({ noteStreamedSourceCommitted }) => {
+					if (current()) noteStreamedSourceCommitted(source);
+				})
+				.catch((error) =>
+					logger.warn("stream commit bookkeeping failed", { error }),
+				);
+		// A session runs again, so a "restart didn't finish" notice is out of date,
+		// and a reconnect window has done its job.
+		void import("./connection-restart.ts")
+			.then(({ clearRestartFailureNotice }) => clearRestartFailureNotice())
+			.catch((error) =>
+				logger.warn("restart failure notice cleanup failed", { error }),
+			);
+		void import("./stream-reconnect-wiring.ts")
+			.then(({ noteStreamCommittedForReconnect }) => {
+				if (current()) noteStreamCommittedForReconnect();
 			})
 			.catch((error) =>
-				logger.warn("stream commit bookkeeping failed", { error }),
+				logger.warn("reconnect window cleanup failed", { error }),
+			);
+		// A bond published between the spawn and this commit skipped its reload,
+		// because nothing was marked streaming yet; deliver it now.
+		void import("./srtla.ts")
+			.then((srtla) => srtla.reloadOwedAtLaunchCommit(current))
+			.catch((error) =>
+				logger.warn("owed sender reload after commit failed", { error }),
 			);
 	},
 	onStreamArmed: (current) => {
@@ -141,13 +228,32 @@ export const streamSessionProductionDeps: StreamSessionOrchestratorDeps = {
 				logger.warn("stream restoration arming failed", { error }),
 			);
 	},
+	ensureShutdownProtection: ensureEncoderShutdownProtection,
+	claimLaunchMarker: claimOtaMarkerForLaunch,
 	admitLifecycle: () => tryAcquireLifecycle("streaming"),
+	linkTeardown: {
+		settled: linkTeardownSettled,
+		beginWait: beginLinkTeardownWait,
+		budgetMs: START_LINK_TEARDOWN_WAIT_MS,
+	},
 	awaitRecovery: awaitRecoveryBarrier,
 	recoveryPending: isRecoveryPending,
-	blockingMutation: streamingBlockingMutation,
+	blockingMutation: globalStreamHold,
+	senderAdmissionSafe: () =>
+		shouldUseMocks() || unownedSenderCensus() === "absent",
 	admitUpdate: admitAndPrepareStreamStart,
 	markStreamingForOta: setOtaStreamingMarker,
 	unmarkStreamingForOta: clearOtaStreamingMarker,
+	confirmStreamingForOta: adoptOtaStreamingMarker,
+	awaitsIdleWitness: otaMarkerAwaitsIdleWitness,
+	silenceSettlesUnconfirmed: async () => {
+		if (shouldUseMocks()) return false;
+		// Without the stream's marker there is nothing to compare: no spawn.
+		const written = otaStreamMarkerWrittenAt();
+		if (written === undefined) return false;
+		return engineStartedAfterMarker(await engineMainStartedAt(), written);
+	},
+	engineStopped: () => engineUnitStopped(),
 	onStreamStopped: (cause) => {
 		noteStreamStopped(cause);
 	},
