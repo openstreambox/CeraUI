@@ -2,6 +2,7 @@
 import { Writable } from "node:stream";
 import winston from "winston";
 import { isDevelopment } from "../mocks/mock-config.ts";
+import { retainedAddressPartSpans } from "./address-part-redaction.ts";
 import { BEARER_RE, modemBearerDiagnosticSpan } from "./bearer-redaction.ts";
 import { isSecretWordKey } from "./secret-key-words.ts";
 import {
@@ -354,7 +355,8 @@ export function redactKeyValueText(text: string): string {
 
 /**
  * Every text rule, so nothing is left behind. Held values (SRT passphrases,
- * stream IDs), labelled stream-ID lines and their continuations, and
+ * stream IDs, the access part of an update address), labelled stream-ID lines
+ * and their continuations, and
  * secret-key values (the shared lexer) are all found on the original text and
  * replaced as one set of spans: a held value with a space in it isn't cut by a
  * key rule, a held value that happens to be a key's name can't hide that key,
@@ -368,7 +370,8 @@ export function redactTextSecrets(text: string): string {
 		...retainedSrtPassphraseSpans(text),
 		...retainedStreamIdSpans(text),
 		...labelledStreamIdLineSpans(text),
-	].map((span) => ({ ...span, marker: REDACTED, key: false }));
+		...retainedAddressPartSpans(text),
+	].map(({ start, end }) => ({ start, end, marker: REDACTED, key: false }));
 	const keys = secretValueSpans(text, TEXT_RULES).map((span) => ({
 		...span,
 		key: true,

@@ -25,6 +25,11 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
+import {
+	addressPartMatcher,
+	cutAddressParts,
+	type HeldAddress,
+} from "../../helpers/address-part-redaction.ts";
 import { logger } from "../../helpers/logger.ts";
 import {
 	readStoredStateFileSync,
@@ -248,11 +253,14 @@ let clockFlag = IMAGE_CLOCK_GATE_FLAG;
 let dpkgUpdatesDir = DPKG_UPDATES_DIR;
 // Both files are part of the booted image: read once per process.
 let cached: ImageAptSourceMode | undefined;
+// The same answer, read for redaction before anything asked for the mode.
+let loaded: ImageAptSourceMode | undefined;
 
 /** Test seam: replace the file reader (null restores it) and forget the cached answer. */
 export function setImageAptSourceReaderForTest(next: Reader | null): void {
 	reader = next ?? defaultReader;
 	cached = undefined;
+	loaded = undefined;
 }
 
 /** Test seam: the clock gate's flag path (null restores it). */
@@ -283,7 +291,8 @@ function load(): ImageAptSourceMode {
 /** Whether, and how, the booted image ships its own apt source. Never throws. */
 export function imageAptSourceMode(): ImageAptSourceMode {
 	if (cached === undefined) {
-		cached = load();
+		loaded ??= load();
+		cached = loaded;
 		if (cached.kind === "invalid")
 			logger.warn(
 				"Image apt source record unusable; package updates are refused",
@@ -302,6 +311,28 @@ export function activeImageAptSource(): ImageAptSource | undefined {
 	const mode = imageAptSourceMode();
 	return mode.kind === "active" ? mode.source : undefined;
 }
+
+/**
+ * The source's host and token as redaction input: `null` when the record is
+ * there but unusable, so its token is not known. Reads the record at most once
+ * and never logs; the logger itself asks this.
+ */
+export function heldImageAptAddress(): HeldAddress | null | undefined {
+	loaded ??= load();
+	if (loaded.kind === "absent") return undefined;
+	return loaded.kind === "active" ? sourceAddress(loaded.source) : null;
+}
+
+/**
+ * Behind the source's host only a part as long as a token is cut by its
+ * position: `dists` and `pool` stand there in a line that already shows the
+ * source by its host.
+ */
+const sourceAddress = (source: ImageAptSource): HeldAddress => ({
+	host: source.host,
+	part: source.token,
+	placeMin: IMAGE_APT_TOKEN_MIN,
+});
 
 /**
  * apt options that make one invocation read only the image's source file,
@@ -436,9 +467,26 @@ export function redactImageAptSecret(text: string): string {
 	let out = text;
 	for (const uri of new Set([source.uri, `https://${source.host}${path}`]))
 		out = out.split(uri).join(`https://${source.host}`);
-	// Every bare copy too, whatever the token's length.
-	return out.split(source.token).join("[redacted]");
+	// Every bare copy too, whatever the token's length, and however it is
+	// spelled: apt writes `_` as `%5f` in the names of its list files. Behind
+	// the source's host a first path part as long as a token is cut too.
+	if (spelledToken?.source !== source)
+		spelledToken = {
+			source,
+			match: addressPartMatcher([sourceAddress(source)]),
+		};
+	return cutAddressParts(
+		out.split(source.token).join("[redacted]"),
+		spelledToken.match,
+		() => "[redacted]",
+	).text;
 }
+let spelledToken:
+	| {
+			readonly source: ImageAptSource;
+			readonly match: ReturnType<typeof addressPartMatcher>;
+	  }
+	| undefined;
 
 /** Whether `text` holds the image source's URI or its token. */
 export function carriesImageAptSecret(text: string): boolean {
