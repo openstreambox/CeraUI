@@ -356,21 +356,28 @@ second time as a mystery adapter.
   claim and KEEPS the row (the interface is still enumerated; it merely stopped
   classifying). Publishing it true-only would repeat the `policy_route_missing`
   latch.
-- **The marker is what makes the claim SAFE to act on.** The frontend rule is
-  "claimed by a modem row AND carrying a cellular-device marker", so a modem row
-  naming an ordinary NIC can never take the board's management link off the
-  Ethernet list. Frontend half: `apps/frontend/AGENTS.md` → "An MM-managed modem's
-  data function".
-- **Nothing is hidden.** The row is not suppressed — it is REPRESENTED, by the
-  Cellular row for the same device, which carries the modem's state, its bond
-  toggle and its whole configuration surface. In the handover window before that
-  row exists (the two broadcasts are independent), the Ethernet row stays and is
-  NAMED from the same descriptors (`Fibocom Wireless Inc. FM350-GL · 0e8d:7127`)
-  plus a sentence saying which modem it belongs to.
+- **A `usb_modem_net` interface is never an Ethernet port.** Unlike
+  `router_cellular`, the frontend does not wait for a modem row's claim: the
+  marker alone takes the interface out of the Ethernet list, and the device
+  withholds its `ethRole` (and refuses `setEthernetRole`) for it, and for a USB
+  interface the sweep has not classified yet. A modem row naming an ordinary NIC
+  still cannot take the management link off the list, because that NIC carries
+  no marker.
+- **Nothing is hidden.** The interface is REPRESENTED by a Cellular row: the
+  modem's own row while ModemManager lists it, and otherwise a lost-modem row
+  from `modems/lost-modem-rows.ts` (2026-11): ModemManager marks a modem invalid
+  when its control port stops answering but leaves the USB device and this
+  interface, so the roster lists every marked interface no modem row claims,
+  "waiting for the modem service" for two minutes and "not responding" after.
+  An FM350 (`0e8d:7127`) that stays lost is restarted once by USB
+  re-authorisation (`modems/usb-modem-restart.ts`). Before this, such an
+  interface was listed under Ethernet as "Ethernet (1314)", with a bond toggle
+  and a shared-LAN role.
 
 Coverage: `tests/router-cellular-classification.test.ts` — the FM350 fixture, the
-disjoint-sets assertion across the whole roster, and the wire stamp + one-frame
-retraction.
+disjoint-sets assertion across the whole roster, the wire stamp + one-frame
+retraction, the withheld role and the lost-modem roster row;
+`modems/lost-modem-rows.test.ts` and `modems/usb-modem-restart.test.ts`.
 
 ## …AND IT IS LISTED AS A MODEM, WITH THE ONLY SURFACE IT REALLY HAS [EXISTS]
 
@@ -1384,8 +1391,10 @@ neither fsyncs nor sets a mode — is deliberately not used here).
   resolves an identity by the derived interface name: `legacyIface` picks the
   first interface holding a shared address, which is exactly the ambiguity rung 3
   is gated on.
-- **`generation` is monotonic per WRITER PROCESS** and increments on EVERY
-  publication, including one whose IP bytes did not change. That is the only
+- **`generation` is monotonic per WRITER PROCESS** and increments on mapping
+  changes, including changes whose IP bytes did not change. A successful no-op
+  publication keeps the same generation and exact IP-byte SHA; a failed
+  publication invalidates reuse, so a retry requests a reload. That is the only
   signal a MAPPING-ONLY change can produce — moving a link between interfaces
   leaves the digest identical — so the session's SIGHUP is keyed on
   `publication.changed`, never on an IP-list diff.
@@ -1415,6 +1424,50 @@ cancellation or fencing, a late rename could race a newer publication.
 Coverage: `tests/bond-session-restart-obligation.test.ts` exercises overlap,
 rejection recovery, failed IP writes, scan-only refreshes and Ethernet neutrality.
 
+**A Wi-Fi link without carrier carries nothing on a live refresh.** Every bond
+publication goes through `prepareSrtlaIpAddresses`; never hand collector output
+to the writer directly. On a `refresh` it drops the entries the carrier watch
+marked (`network/wifi-carrier-lost.ts`, set by `network/wifi-carrier-watch.ts`
+when a station's kernel carrier stays down past the hold, bound to the netdev's
+ifindex), after the receiver's own selection, so a LAN receiver's subnet subset
+is judged as published. It drops a marked entry only while another entry of the
+same address family is carrying: not marked, carrier not down right now (both
+states bound to the netdev's ifindex), a fresh sender telemetry row with
+`carrying: true`, and not a CLAT translator row (write-time revalidation may
+still drop those). Otherwise it keeps the marked entries of that family rather
+than leave the sender without a usable connection. Each entry is judged once per
+publication; a survivor's carrier coming back republishes while a mark is held. A `launch` ignores marks, because no
+refresh would bring a link left out there back. Marks never touch membership,
+netif rows or toggles; a mark change republishes through
+`triggerNetworkInterfacesChange`. Coverage: `tests/wifi-carrier-loss-bond.test.ts`.
+
+**The supplicant tells a loss from a roam.** `network/wifi-supplicant-state.ts`
+reads wpa_supplicant's interface `State`, and the `DisconnectReason` signalled
+with it, off the system bus (only `GetNameOwner` and `Properties.Get`, never a
+stored reason, signals only from the name's current owner) and feeds them to
+the carrier watch, the state before the reason. A down carrier whose supplicant
+reports `disconnected`, `scanning`, `inactive` or `interface_disabled` after the
+AP deauthenticated it with reason 3 (leaving) is marked at once, after the same
+sysfs check, and only if the supplicant said so without a break while sysfs
+answered (else the hold resumes for the time it had left). Every other reason
+(a beacon loss's local 4 included), a roam, a reason from before the last
+completed association and a missing feed keep the hold. A radio readmitted from
+such an early mark within `EARLY_MARK_QUIET_MS` waits the hold on its next loss.
+Any mark is cleared only once the interface holds every address its bond row
+lists, bindable (`network/kernel-addresses.ts`: IPv4 on the interface, IPv6 on
+it and neither tentative nor DAD-failed). A mark that clears because its link
+is back (the settle, or the 5 s check for a station) counts a readmission
+(`wifiCarrierReadmissions`); a deleted or replaced netdev, a link that stopped
+being a station and a stop do not. The stream session's live refresh reloads
+the sender when that count moved, even if the list is unchanged, so a link that
+failed its fresh bind while its address was briefly gone is bound again. While
+no link-monitor child reads, no hold or settle decides (marks and down states
+stay; only the sysfs-based 5 s check can readmit), and the next child starts by
+reconciling every track with sysfs. The settle asks sysfs before it readmits.
+Coverage adds `network/kernel-addresses.test.ts` and
+`tests/sender-reload-session.test.ts`.
+Coverage: `network/wifi-carrier-watch.test.ts`, `network/wifi-supplicant-state.test.ts`.
+
 ### THE DUPLICATE-IP POLICY SPLIT
 
 **Wire projection:** `netifEntrySchema.error` is an optional string.
@@ -1437,10 +1490,11 @@ correct answers once a mapping exists:
 
 The flag stays raised on the per-interface `netif` wire, and `isBondCandidate`
 answers bond membership separately. **Two identical lines in `BIND_IPS_FILE` are
-LEGAL** and covered. `enabled` still governs membership — but a dup-IP link's
-`enabled` is forced false by the flag itself, so the operator's own choice lives
-in `operatorBondOptOut` (`setBondOptOut`, written by `handleNetif`) rather than in
-a bit the error path overwrites. A link that cannot be DESCRIBED
+LEGAL** and covered. `enabled` still governs membership, and the flag never
+writes it: it is the bond intent the operator's toggle (`handleNetif`, which also
+records `operatorBondOptOut`) and the holding gates (SIM-less, hotspot,
+shared-LAN) share, so a duplicate joins only while `enabled` and mappable, and
+the end of a collision has nothing to undo. A link that cannot be DESCRIBED
 (`isMappableEntry`: valid iface name, valid `link_id`, non-empty ip) is not made
 eligible by wishing.
 
@@ -1633,3 +1687,49 @@ each twin keeps its own stats, the sender-echo precedence, both legacy rungs, an
 the disposition's trip to the wire). Rule-E proof: keying the registry so a
 reload is a no-op reddens the order-swap test; letting the file position outrank
 the sender's echo reddens the precedence test.
+
+### Contract-2 discovery and publication identity
+
+The probe recognizes exactly `bind_map_contract: 2` and preserves exact-boolean
+`bind_map_required` / `bind_map_required_empty_reload` claims only alongside it:
+under any other, missing or mistyped contract version the strict flags are
+dropped, because their meaning is defined by contract 2. Discovery alone
+does not enable required mode. Existing senders keep the same spawn arguments.
+Successful publications expose `ipsFileSha256` (optional in the compatibility
+type), and unchanged mappings at the same paths reuse their generation.
+Mapping-only changes and recovery after write failures advance it. Publications
+capture caller rows at submission and run on one promise chain; identity comparison
+and both atomic writes execute inside that chain. Each receipt returns the generation
+actually serialized. A failed reload signal invalidates reuse behind pending writes,
+so the next publication advances and requests another reload. Signal delivery is
+not an applied acknowledgement.
+
+Publication hardening:
+
+- **One in flight, one waiting.** A newer submission replaces the waiting
+  snapshot (latest wins); the replaced callers resolve with the receipt of the
+  publication that replaced them. A flapping link costs two publications, not
+  one fsynced write pair per event. The bond record and the telemetry registry
+  are updated inside the queue (`onSettled`) from the snapshot actually written,
+  so they follow publication order for every caller.
+- **Deadline.** A publication that has not settled after
+  `BIND_MAP_PUBLICATION_DEADLINE_MS` resolves `timed_out` (with `changed: false`)
+  and is abandoned: it renames nothing further and touches no writer state, and
+  reuse is cleared. Unless a newer submission is already waiting, the newest
+  snapshot is republished at once; nobody waits on that republication, so it
+  requests its own reload while streaming. If an abandoned rename or unlink still
+  lands later, the newest snapshot is republished again at a fresh generation,
+  so the late effect is never the last one on disk. A rename that is still in
+  the kernel when its deadline passes cannot be cancelled; the repair after it
+  is what makes the result converge.
+- **Reload.** One delivery runs at a time; requests made during it share one
+  follow-up. A failed delivery invalidates reuse and is re-sent once while the
+  stream is live, because a publication made during the failed delivery may have
+  been a no-op that requested nothing. `supervisedSenderDelivery(count)` turns a
+  count of supervised senders signalled into a delivery result (at least one),
+  for a reload by tracked process handle.
+
+Applied/pending telemetry identities, pending dispositions, process-bound
+startup/live admission, empty withdrawal and joined cleanup remain a separate
+integration slice. Until that exists, a published map is intent, not proof of
+sender application; no strict safety claim follows from capability discovery.
