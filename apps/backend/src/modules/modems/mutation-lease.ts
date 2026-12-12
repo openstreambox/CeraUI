@@ -133,7 +133,12 @@ export async function withModemMutation<T>(
 export async function withJournaledModemMutation<T>(
 	stableKey: string | undefined,
 	kind: ModemMutationKind,
-	preState: Readonly<Record<string, unknown>>,
+	preState:
+		| Readonly<Record<string, unknown>>
+		| (() => Promise<
+				| { readonly preState: Readonly<Record<string, unknown>> }
+				| { readonly value: T }
+		  >),
 	run: (mutation: JournaledMutation) => Promise<{
 		readonly confirmed: boolean;
 		readonly value: T;
@@ -143,6 +148,22 @@ export async function withJournaledModemMutation<T>(
 	const acquired = beginModemMutation(stableKey);
 	if (!acquired.ok) return refuse(acquired.refusal);
 	const key = acquired.lease.stableKey;
+	let captured: Readonly<Record<string, unknown>>;
+	try {
+		if (typeof preState === "function") {
+			const prepared = await preState();
+			if ("value" in prepared) {
+				acquired.lease.release();
+				return { ok: true, value: prepared.value };
+			}
+			captured = prepared.preState;
+		} else {
+			captured = preState;
+		}
+	} catch (error) {
+		acquired.lease.release();
+		throw error;
+	}
 
 	// A census that failed proves no unit; descriptors alone must not verify it.
 	const identity = await captureModemJournalIdentity(key).catch(() => ({
@@ -158,7 +179,7 @@ export async function withJournaledModemMutation<T>(
 		attemptId: randomUUID(),
 		startedAt: at,
 		updatedAt: at,
-		preState: { ...preState },
+		preState: { ...captured },
 		history: [{ state: "armed", at }],
 	};
 
