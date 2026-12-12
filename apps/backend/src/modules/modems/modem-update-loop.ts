@@ -62,6 +62,7 @@ import type {
 	StateDiff,
 } from "../network/state-types.ts";
 import { applyJitter } from "../streaming/constants.ts";
+import { isStreamReconcileHoldReleased } from "../system/stream-reconciliation-latch.ts";
 import { notificationBroadcast } from "../ui/notifications.ts";
 import { runAutomaticCarrierProfiles } from "./automatic-carrier-profile.ts";
 import { runCellularPreparation } from "./cellular-preparation.ts";
@@ -452,6 +453,10 @@ async function runStatusPollTick(inFlight: PollInFlight): Promise<void> {
 
 /** The poll's steps after the status read, outside the modem update lock. */
 async function runModemPollFollowUps(): Promise<void> {
+	// These steps can reset a module and read the stream as idle to do it. Until
+	// boot reconciliation has returned or thrown, that idle is not evidence; the
+	// next poll runs them.
+	if (!isStreamReconcileHoldReleased()) return;
 	// The USB 2 switch is a transport fix for any SIM, so it comes before the
 	// carrier-dependent steps and does not wait for registration.
 	const reset = await runUsbSpeedPreparation();
