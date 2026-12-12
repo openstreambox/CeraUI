@@ -77,8 +77,7 @@ export function board(staged: string, start: Partial<Board> = {}) {
 		stagedAt: 1_790_803_104_176,
 		bootId: STAGE_BOOT,
 	};
-	const deps = {
-		...defaultOrchestratorRuntimeDeps,
+	const overrides = {
 		acquireOsStageControl: acquireTestOsStageControl,
 		startupRetryClock: { wait: () => Promise.resolve() },
 		now: () => 1_790_803_448_030,
@@ -113,8 +112,15 @@ export function board(staged: string, start: Partial<Board> = {}) {
 			phases.push(next.phase);
 		},
 		quarantine: new MemoryQuarantine(),
+	} satisfies Partial<typeof defaultOrchestratorRuntimeDeps>;
+	// `deps` is this board on the production defaults. A fixture that layers
+	// the board on other stand-ins spreads `overrides` instead, so that the
+	// defaults do not replace them.
+	const deps = {
+		...defaultOrchestratorRuntimeDeps,
+		...overrides,
 	} satisfies typeof defaultOrchestratorRuntimeDeps;
-	return { now, deps, healthReads, phases, effects };
+	return { now, deps, overrides, healthReads, phases, effects };
 }
 
 export function notices(kind: "os-activated" | "os-rollback", version: string) {
