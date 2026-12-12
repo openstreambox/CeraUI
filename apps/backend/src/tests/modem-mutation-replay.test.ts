@@ -62,9 +62,11 @@ import {
 } from "../modules/modems/router-subnet-recovery-device.ts";
 import {
 	getMutationBlocks,
+	globalStreamHold,
 	heldModemMutations,
 	resetLifecycleInterlock,
 	streamingBlockingMutation,
+	tryAcquireLifecycle,
 	tryAcquireModemJournalKey,
 	tryAcquireModemMutation,
 } from "../modules/streaming/lifecycle-admission.ts";
@@ -75,6 +77,8 @@ import {
 	isRecoveryPending,
 	resetRecoveryBarrier,
 } from "../modules/streaming/recovery-barrier.ts";
+import { createStreamSessionOrchestrator } from "../modules/streaming/stream-session-orchestrator.ts";
+import { streamSessionProductionDeps } from "../modules/streaming/stream-session-production.ts";
 
 const KEY = "platform-xhci-hcd.0.auto-usb-0:1.4.1";
 const CONTROLLER = "/devices/platform/xhci-hcd.0.auto/usb1";
@@ -213,6 +217,69 @@ function useUdevDevice(serial: string | undefined, rawSerial?: string): void {
 		readDevnum: async () => "4",
 	});
 }
+
+test.each([true, false])(
+	"restoration waits through mutation publication (row published before Start: %p)",
+	async (publishedBeforeStart) => {
+		useDevice(present());
+		const executing = Promise.withResolvers<void>();
+		const finished = Promise.withResolvers<void>();
+		const mutation = withJournaledModemMutation(
+			KEY,
+			"modem-config",
+			PRE_STATE,
+			async (context) => {
+				await context.markExecuting();
+				executing.resolve();
+				await finished.promise;
+				return { confirmed: true, value: undefined };
+			},
+		);
+		const refreshing = Promise.withResolvers<void>();
+		const publish = Promise.withResolvers<void>();
+		try {
+			await executing.promise;
+			if (publishedBeforeStart) await refreshMutationBlocks();
+			const { modemAdmissionWait } = streamSessionProductionDeps;
+			if (modemAdmissionWait === undefined)
+				throw new Error("expected modem admission wiring");
+			const orchestrator = createStreamSessionOrchestrator({
+				createAttemptId: () => "restoration",
+				setStreamingStatus: () => {},
+				stopRuntime: async () => {},
+				queryRuntime: async () => "idle",
+				admitLifecycle: () => tryAcquireLifecycle("streaming"),
+				modemAdmissionWait,
+				blockingMutation: globalStreamHold,
+			});
+			const launch = Promise.withResolvers<void>();
+			const restoring = orchestrator.start({
+				origin: "restoration",
+				launch: async () => launch.resolve(),
+			});
+			if (!publishedBeforeStart) await refreshMutationBlocks();
+			setMutationBlockDeps({
+				listEntries: async () => {
+					refreshing.resolve();
+					await publish.promise;
+					return listMutationEntries();
+				},
+			});
+			finished.resolve();
+			await refreshing.promise;
+			expect(
+				await Promise.race([restoring, Bun.sleep(0).then(() => "waiting")]),
+			).toBe("waiting");
+			publish.resolve();
+			expect(await restoring).toMatchObject({ result: "started" });
+			await launch.promise;
+		} finally {
+			finished.resolve();
+			publish.resolve();
+			await mutation;
+		}
+	},
+);
 
 test("the journal captures a unit and replay does not verify a different unit on its port", async () => {
 	useUdevDevice("fixture-original-5b2");
