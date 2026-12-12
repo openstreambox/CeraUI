@@ -363,6 +363,20 @@ export async function fetchAsOta(
 	return true;
 }
 
+/** Null means the JSON is unpublished; undefined means only the signature is absent. */
+export async function fetchOsChannelFiles(
+	base: string,
+	dir: string,
+	uid: number,
+	fetch = fetchAsOta,
+): Promise<{ json: string; sig: string } | null | undefined> {
+	const json = join(dir, "manifest.json");
+	if (!(await fetch(base, json, uid))) return null;
+	const sig = join(dir, "manifest.sig");
+	if (!(await fetch(`${base}.sig`, sig, uid))) return undefined;
+	return { json, sig };
+}
+
 type SignedOsChannel = {
 	readonly data: Uint8Array;
 	readonly signature: Uint8Array;
@@ -384,7 +398,7 @@ export async function checkOsChannel(
 ): Promise<OsChannelManifest | null | undefined> {
 	const signed = await read(settingsChannel, quarantine);
 	if (signed === null) return null;
-	if (!signed) return undefined;
+	if (signed === undefined) throw new OsAgentError("signature_invalid");
 	const result = await discoverSignedOsManifest(
 		signed.data,
 		signed.signature,
@@ -395,10 +409,9 @@ export async function checkOsChannel(
 		case "candidate":
 			return result.manifest;
 		case "none":
-			if (result.classification === "current") {
-				clearUpdateNotice("refused", "os-check:downgrade_or_same");
+			clearUpdateNotice("refused", "os-check:downgrade_or_same");
+			if (result.classification === "current")
 				clearUpdateNotice("refused", "os-check:serial_replayed");
-			}
 			return undefined;
 		case "refused":
 			if (result.reason === "serial_replayed" && result.version !== undefined) {
@@ -457,11 +470,8 @@ async function readSignedOsChannel(
 		const dir = await mkdtemp(join(tmpdir(), "ceraui-manifest-"));
 		try {
 			await chown(dir, file.ota_uid, 0);
-			const json = join(dir, "manifest.json");
-			const sig = join(dir, "manifest.sig");
-			if (!(await fetchAsOta(base, json, file.ota_uid))) return null;
-			if (!(await fetchAsOta(`${base}.sig`, sig, file.ota_uid)))
-				return undefined;
+			const files = await fetchOsChannelFiles(base, dir, file.ota_uid);
+			if (!files) return files;
 			const installed = (
 				await command([
 					"dpkg-query",
@@ -471,8 +481,8 @@ async function readSignedOsChannel(
 				])
 			).trim();
 			return {
-				data: new Uint8Array(await Bun.file(json).arrayBuffer()),
-				signature: new Uint8Array(await Bun.file(sig).arrayBuffer()),
+				data: new Uint8Array(await Bun.file(files.json).arrayBuffer()),
+				signature: new Uint8Array(await Bun.file(files.sig).arrayBuffer()),
 				context: {
 					board,
 					compatible,
