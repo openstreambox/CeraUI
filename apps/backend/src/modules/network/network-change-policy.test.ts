@@ -1,6 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+	CATALOG_LOCALES,
+	readMergedCatalog,
+} from "../../../../../packages/i18n/scripts/catalog-overlay.js";
 import {
 	askBeforePrompt,
 	CHANGE_SAFETY_COPY,
@@ -10,18 +12,6 @@ import {
 	isAskBeforeAnswer,
 	needsAskBefore,
 } from "./network-change-policy.ts";
-
-const MESSAGES = join(
-	import.meta.dir,
-	"..",
-	"..",
-	"..",
-	"..",
-	"..",
-	"packages",
-	"i18n",
-	"messages",
-);
 
 describe("who is asked, and when", () => {
 	it("classifies the session's path from trusted evidence only", () => {
@@ -84,23 +74,19 @@ describe("ask before: a primary action and a deliberate one, nothing preselected
 });
 
 describe("change-safety copy", () => {
-	const locales = readdirSync(MESSAGES).filter((f) => f.endsWith(".json"));
-	const en = JSON.parse(
-		readFileSync(join(MESSAGES, "en.json"), "utf8"),
-	) as Record<string, string>;
+	const en = readMergedCatalog("en");
 	const placeholders = (text: string) =>
 		[...text.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
 	it("exists in every catalog with the same placeholders", () => {
-		expect(locales.length).toBeGreaterThanOrEqual(10);
-		for (const file of locales) {
-			const catalog = JSON.parse(
-				readFileSync(join(MESSAGES, file), "utf8"),
-			) as Record<string, string>;
+		expect(CATALOG_LOCALES.length).toBeGreaterThanOrEqual(10);
+		for (const locale of CATALOG_LOCALES) {
+			const catalog = readMergedCatalog(locale);
 			for (const key of Object.values(CHANGE_SAFETY_COPY)) {
-				expect(typeof catalog[key], `${file} ${key}`).toBe("string");
-				expect(placeholders(catalog[key] as string), `${file} ${key}`).toEqual(
-					placeholders(en[key] as string),
-				);
+				expect(typeof catalog[key], `${locale} ${key}`).toBe("string");
+				expect(
+					placeholders(catalog[key] as string),
+					`${locale} ${key}`,
+				).toEqual(placeholders(en[key] as string));
 			}
 		}
 	});
