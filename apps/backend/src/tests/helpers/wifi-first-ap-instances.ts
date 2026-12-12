@@ -177,6 +177,12 @@ export function firstApInstances(
 				"802-11-wireless.mac-address": "dc:a6:32:aa:bb:ff",
 			};
 			const rendered = requested.map((field) => {
+				// nmcli prints a secret only with --show-secrets.
+				if (
+					field === "802-11-wireless-security.psk" &&
+					!args.includes("--show-secrets")
+				)
+					return "<hidden>";
 				if (field === "802-11-wireless-security.psk-flags")
 					return values[field] ?? "0";
 				if (field === "connection.type")
