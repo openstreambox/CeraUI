@@ -74,7 +74,7 @@ async function build(): Promise<StreamReconnect> {
 		{ broadcastMsg },
 		{ notificationBroadcast, notificationRemove },
 		{ clearArmedStreamMarker, holdArmedStreamMarker },
-		{ armStreamRestoration },
+		{ armStreamRestoration, captureArmedStreamConfig },
 		{
 			networkInputOfPipeline,
 			networkInputPublisherAway,
@@ -167,8 +167,12 @@ async function build(): Promise<StreamReconnect> {
 		publisherAway: networkInputPublisherAway,
 		inputLikelyEmpty: networkInputLikelyEmpty,
 		disarmRestoration: () => clearArmedStreamMarker(),
+		// This window's retries start from the saved settings, so its rearm records
+		// those, not the request of an attempt that did not start the stream.
 		rearmRestoration: () => {
-			armStreamRestoration();
+			armStreamRestoration({
+				captureConfig: () => captureArmedStreamConfig("saved"),
+			});
 		},
 		holdRestoration: () => holdArmedStreamMarker(),
 		log: (event, meta) => logger.info("stream reconnect", { event, ...meta }),
