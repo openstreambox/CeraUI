@@ -38,6 +38,7 @@ import type {
 } from "@ceraui/rpc/schemas";
 
 import { logger } from "../../helpers/logger.ts";
+import { isStreamSessionUnconfirmed } from "../streaming/stream-liveness.ts";
 import { getIsStreaming } from "../streaming/streaming.ts";
 import {
 	awaitWifiStopHandoff,
@@ -83,6 +84,11 @@ import { captureWifiFrameIncarnation } from "./wifi-frame-binding.ts";
 import { withWifiFrameIncarnation } from "./wifi-frame-incarnation.ts";
 import type { HotspotStopResult } from "./wifi-hotspot-config.ts";
 import type { HotspotOutcomePublisher } from "./wifi-hotspot-outcome.ts";
+import {
+	HOTSPOT_READINESS_GRACE_S,
+	type HotspotOperationTicket,
+	hotspotOperationCurrent,
+} from "./wifi-hotspot-readiness.ts";
 import type { HotspotStartResult } from "./wifi-hotspot-types.ts";
 import { canHotspot, HOTSPOT_UP_TO } from "./wifi-hotspot-types.ts";
 import type { HybridRestoreAttempt } from "./wifi-hybrid-target-diagnostics.ts";
@@ -97,6 +103,7 @@ import {
 	wifiOperationGuard,
 } from "./wifi-operation-binding.ts";
 import { wifiAdapterKeyMac } from "./wifi-permanent-mac.ts";
+import { isProvisioningSetupHeld } from "./wifi-provisioning-ap.ts";
 
 export {
 	reconcileWifiAdapterModes,
@@ -138,6 +145,10 @@ export interface AdapterModeTransitionDeps {
  * Forward the hotspot's own terminal outcome AND settle the mode change with it,
  * at most once. The hotspot frame is still published by exactly the branch that
  * always published it; this only adds the mode's terminal beside it.
+ *
+ * The backstop timeout belongs to the Start this chain dispatched: once that
+ * Start is superseded (a newer Start, Stop or reconfigure took a ticket on the
+ * row) the Start publishes nothing and neither does this timeout.
  */
 function chainModeTerminal(
 	device: number,
@@ -145,12 +156,22 @@ function chainModeTerminal(
 	deps: AdapterModeTransitionDeps,
 ): HotspotOutcomePublisher {
 	let settled = false;
-	const cancelTimeout = deps.armTerminalTimeout?.(() => {
-		if (settled) return;
-		settled = true;
-		deps.publishOutcome(device, { success: false, error: "not-confirmed" });
-	}, HOTSPOT_UP_TO * 1000);
-	return (kind, hotspotDevice, outcome) => {
+	let ticket: HotspotOperationTicket | undefined;
+	// The hotspot's own terminal waits for its client zone after NM confirms.
+	const cancelTimeout = deps.armTerminalTimeout?.(
+		() => {
+			if (settled) return;
+			settled = true;
+			if (ticket && !hotspotOperationCurrent(ticket)) return;
+			deps.publishOutcome(device, { success: false, error: "not-confirmed" });
+		},
+		(HOTSPOT_UP_TO + HOTSPOT_READINESS_GRACE_S) * 1000,
+	);
+	const publish = (
+		kind: Parameters<HotspotOutcomePublisher>[0],
+		hotspotDevice: Parameters<HotspotOutcomePublisher>[1],
+		outcome: Parameters<HotspotOutcomePublisher>[2],
+	): void => {
 		deps.publishHotspotOutcome(kind, hotspotDevice, outcome);
 		if (settled) return;
 		settled = true;
@@ -158,7 +179,9 @@ function chainModeTerminal(
 		deps.publishOutcome(
 			device,
 			outcome.success
-				? { success: true, mode: target }
+				? outcome.pending
+					? { pending: true, mode: target }
+					: { success: true, mode: target }
 				: {
 						success: false,
 						error: outcome.error,
@@ -166,6 +189,11 @@ function chainModeTerminal(
 					},
 		);
 	};
+	return Object.assign(publish, {
+		startTicket: (next: HotspotOperationTicket) => {
+			ticket = next;
+		},
+	});
 }
 
 function refuse(
@@ -255,6 +283,13 @@ export async function setWifiAdapterMode(
 				wifiInterface.degradedReason === "permanent-mac-unresolved")
 		)
 			return refuse(id, "radio-unverified", publishRefusal);
+		// While the image's setup marker exists, the setup radio is the image's.
+		if (target !== "station" && isProvisioningSetupHeld(wifiInterface.ifname)) {
+			logger.warn(
+				`wifi mode switch: the device image's setup is in progress on ${wifiInterface.ifname}`,
+			);
+			return refuse(id, "DEVICE_BUSY", publishRefusal, "setup-in-progress");
+		}
 		const rawCapability = (
 			deps.readCapabilities ?? getWifiCapabilitiesForInterface
 		)(wifiInterface.ifname);
@@ -299,7 +334,7 @@ export async function setWifiAdapterMode(
 			target === "hotspot" &&
 			current !== "hotspot" &&
 			wifiInterface.conn &&
-			getIsStreaming()
+			(getIsStreaming() || isStreamSessionUnconfirmed())
 		) {
 			logger.warn(
 				`wifi mode switch: streaming keeps the station link on ${wifiInterface.ifname}`,

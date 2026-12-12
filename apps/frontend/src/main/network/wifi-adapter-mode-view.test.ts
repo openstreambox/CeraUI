@@ -216,20 +216,46 @@ describe("the interface fallback — before getAdapterModes answers", () => {
 	});
 
 	it("derives hybrid from a live AP on a proven radio (the wire says station)", () => {
+		// Live: the device reads clients only from an AP that is up.
 		const v = view({
 			iface: iface({
 				mode: "station",
 				supports_hotspot: true,
 				supports_ap_sta_concurrency: true,
-				hotspot: { name: "AP", password: "pw", available_channels: {} },
+				hotspot: {
+					name: "AP",
+					password: "pw",
+					available_channels: {},
+					clients: { count: 0, stations: [] },
+				},
 			} as Partial<WifiInterface>),
 		});
 		expect(v.displayMode).toBe("hybrid");
 	});
 
+	it("a backend without `mode` keeps reading hotspot presence as a live AP", () => {
+		const v = view({
+			iface: iface({
+				supports_hotspot: true,
+				hotspot: { name: "AP", password: "pw", available_channels: {} },
+			} as Partial<WifiInterface>),
+		});
+		expect(v.displayMode).toBe("hotspot");
+	});
+
 	it("an AP-mode radio reads hotspot", () => {
 		const v = view({ iface: iface({ mode: "hotspot" }) });
 		expect(v.displayMode).toBe("hotspot");
+	});
+
+	it("the device's answer OUTRANKS the interface fallback", () => {
+		// The wire cannot tell hybrid from station (both `mode: "station"`), so
+		// the device's own answer decides between them.
+		const v = view({
+			iface: iface({ mode: "station", supports_ap_sta_concurrency: true }),
+			entry: entry({ mode: "hybrid" }),
+		});
+		expect(v.displayMode).toBe("hybrid");
 	});
 
 	it("the device's answer names hybrid or hotspot while both agree an AP is up", () => {
@@ -245,13 +271,16 @@ describe("the interface fallback — before getAdapterModes answers", () => {
 	});
 });
 
-describe("an AP the radio's own snapshot shows up outranks a stale `station` answer", () => {
-	it("an AP-mode radio reads hotspot even when the cached answer still says station", () => {
+describe("a stale pulled answer never outlives the wire", () => {
+	// getAdapterModes is a pull; the wifi snapshot is every tick. A Start or Stop
+	// from the API, another client or the device moves the wire first.
+	it("an external Start: wire says hotspot, the pull still says station → hotspot", () => {
 		const v = view({
 			iface: iface({ mode: "hotspot" }),
 			entry: entry({ mode: "station" }),
 		});
 		expect(v.displayMode).toBe("hotspot");
+		expect(v.observedMode).toBe("hotspot");
 	});
 
 	it("a station radio broadcasting an AP reads hybrid against a stale station answer", () => {
@@ -263,6 +292,29 @@ describe("an AP the radio's own snapshot shows up outranks a stale `station` ans
 			entry: entry({ mode: "station" }),
 		});
 		expect(v.displayMode).toBe("hybrid");
+	});
+
+	it("an external Stop: wire observes station, the pull still says hotspot → station", () => {
+		const v = view({
+			iface: iface({
+				mode: "station",
+				observed_mode: "station",
+				supports_hotspot: true,
+				hotspot: { name: "AP", password: "pw", available_channels: {} },
+			} as Partial<WifiInterface>),
+			entry: entry({ mode: "hotspot" }),
+		});
+		expect(v.displayMode).toBe("station");
+	});
+
+	it("a pending transition still holds the prior mode over a moved wire", () => {
+		const v = view({
+			iface: iface({ mode: "hotspot" }),
+			entry: entry({ mode: "station", desired: "station" }),
+			phase: "pending",
+			target: "hotspot",
+		});
+		expect(v.displayMode).toBe("station");
 	});
 });
 
@@ -560,6 +612,63 @@ describe("wifiModeTarget narrows the opaque async-op target", () => {
 		for (const value of [undefined, null, "", "station2", 7, {}]) {
 			expect(wifiModeTarget(value)).toBeUndefined();
 		}
+	});
+});
+
+describe("a saved hybrid this radio cannot run", () => {
+	const unqualified = entry({
+		desired: "hybrid",
+		options: [
+			{ mode: "station", available: true },
+			{ mode: "hotspot", available: true },
+			{ mode: "hybrid", available: false, reason: "capability-unknown" },
+		],
+	});
+
+	it("is stated while the radio stays a station", () => {
+		const v = view({ entry: unqualified });
+		expect(v.savedHybridRefused).toBe(true);
+		expect(v.displayMode).toBe("station");
+		expect(v.desiredMode).toBe("hybrid");
+	});
+
+	it("absorbs the device's capability-unproven terminal instead of stating it twice", () => {
+		const v = view({
+			entry: unqualified,
+			phase: "failed",
+			failureReason: "capability-unproven",
+		});
+		expect(v.savedHybridRefused).toBe(true);
+		expect(v.errorKey).toBeUndefined();
+	});
+
+	it("keeps every other terminal failure", () => {
+		const v = view({
+			entry: unqualified,
+			phase: "failed",
+			failureReason: "activation-failed",
+		});
+		expect(v.errorKey).toBe("network.wifiMode.error.activationFailed");
+	});
+
+	it("is not raised for a qualified radio, a running hybrid, another preference or a pending switch", () => {
+		expect(
+			view({ entry: entry({ desired: "hybrid" }) }).savedHybridRefused,
+		).toBe(undefined);
+		expect(
+			view({
+				entry: { ...unqualified, mode: "hybrid" },
+				iface: iface({ mode: "station" }),
+			}).savedHybridRefused,
+		).toBe(undefined);
+		expect(
+			view({ entry: { ...unqualified, desired: "station" } })
+				.savedHybridRefused,
+		).toBe(undefined);
+		expect(
+			view({ entry: unqualified, phase: "pending", target: "hotspot" })
+				.savedHybridRefused,
+		).toBe(undefined);
 	});
 });
 

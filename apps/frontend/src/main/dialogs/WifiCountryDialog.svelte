@@ -20,9 +20,9 @@ import { AppDialog } from '$lib/components/dialogs';
 import { Button } from '$lib/components/ui/button';
 import { Input } from '$lib/components/ui/input';
 import {
+	countryLabel,
 	countryOptions,
 	filterCountries,
-	findCountryName,
 } from '$lib/helpers/countries';
 import { getOperationPhase, osCommand } from '$lib/rpc/async-operation.svelte';
 import { rpc } from '$lib/rpc/client';
@@ -142,6 +142,15 @@ async function apply() {
 			</div>
 		{/if}
 
+		<!-- The confirmed setting reads as a fact at the top, not as a footnote. -->
+		<div
+			class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5 rounded-lg border px-4 py-3 text-sm"
+			data-testid="wifi-country-current"
+		>
+			<span class="text-muted-foreground">{m["settings.dialogs.wifiCountry.current"]()}</span>
+			<span class="min-w-0 text-end" data-testid="wifi-country-saved">{countryLabel(options, savedCountry)}</span>
+		</div>
+
 		<div class="space-y-2">
 			<label class="text-sm font-semibold" for="wifi-country-search">{m["settings.dialogs.wifiCountry.label"]()}</label>
 			<div class="relative">
@@ -209,9 +218,5 @@ async function apply() {
 				{busy ? m["settings.dialogs.wifiCountry.applying"]() : m["settings.dialogs.wifiCountry.apply"]()}
 			</Button>
 		</div>
-
-		<p class="text-muted-foreground text-xs" data-testid="wifi-country-saved">
-			{findCountryName(options, savedCountry) ?? savedCountry}
-		</p>
 	</div>
 </AppDialog>
