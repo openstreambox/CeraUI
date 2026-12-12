@@ -572,6 +572,15 @@ describe("modem wire projection — router-ethernet rows", () => {
 });
 
 describe("modem wire projection — D-Bus rows", () => {
+	test("a reported mmcli firmware reaches the same wire field as a D-Bus revision", () => {
+		const mmcli = fromMmcliModem(1, {
+			...buildModemFixture(),
+			firmware: "RM520NGLAAR03A03M4G",
+		});
+		const { message } = projectModemWire([mmcli], { hasGsmAutoconfig: false });
+		expect(message["1"]?.firmware_revision).toBe("RM520NGLAAR03A03M4G");
+	});
+
 	test("additive detail observed over D-Bus reaches the wire", () => {
 		const projected = projectModemWire([fromDbusView(buildDbusViewFixture())], {
 			hasGsmAutoconfig: false,
