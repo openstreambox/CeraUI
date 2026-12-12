@@ -41,6 +41,7 @@ export type RootSlotStatus = {
 	 * Absent in hand-built fixtures, which every reader treats as unknown.
 	 */
 	readonly primary?: boolean | null;
+	readonly installedAt?: string;
 };
 
 /** Internal read seam for Todo 41. Never widens the S1-locked raucSlot scalar. */
@@ -79,6 +80,9 @@ export function parseBothSlotStatus(
 						typeof parsed.boot_primary === "string"
 							? parsed.boot_primary === name
 							: null,
+					...(installedAt === null || installedAt === undefined
+						? {}
+						: { installedAt }),
 				},
 			];
 		}),

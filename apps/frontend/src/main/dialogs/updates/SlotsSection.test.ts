@@ -25,6 +25,15 @@ afterEach(() => {
 });
 
 describe("SlotsSection", () => {
+	it("shows the backup warning independently of the slot table and clears it on new status", async () => {
+		const view = render(SlotsSection, { slots: [slot({})], unavailable: true });
+		expect(
+			screen.getByTestId("inactive-slot-unavailable").textContent,
+		).toContain(slotsCopy.backupUnavailable);
+		expect(screen.getByTestId("update-slot-A")).toBeTruthy();
+		await view.rerender({ slots: [slot({})], unavailable: undefined });
+		expect(screen.queryByTestId("inactive-slot-unavailable")).toBeNull();
+	});
 	it("omits the booted slot mirror line when it has never synced", () => {
 		render(SlotsSection, {
 			slots: [
