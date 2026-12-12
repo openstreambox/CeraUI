@@ -11,7 +11,7 @@ import { ensureAuthenticated, evidencePath, navigateTo } from "./helpers/index.j
  *
  * Builds on Task 14 (the tri-state dot). Proves the per-subsystem breakdown
  * (process / frames / SRT / bond) the backend already rolls up is surfaced in
- * the expandable HUD sheet with a tooltip explaining each state, that the dead
+ * the expandable HUD sheet with an info popover explaining each state, that the dead
  * state carries a non-color cue (icon SHAPE + text, legible in mono), and that
  * under the e-ink profile the rollup is FROZEN until a manual display refresh.
  *
@@ -22,6 +22,9 @@ import { ensureAuthenticated, evidencePath, navigateTo } from "./helpers/index.j
  */
 
 const HEALTH_INDICATOR = "[data-testid='stream-health']";
+// Not live, an idle or unknown verdict stays off the strip; wait for the strip
+// itself, then the first emitted verdict brings the indicator in.
+const HUD_STRIP = "[data-hud-region]";
 
 type HealthState = "healthy" | "degraded" | "dead";
 
@@ -80,7 +83,7 @@ function record(line: string): void {
 }
 
 
-test.describe("stream-health rollup + tooltip (dev.emit driven)", () => {
+test.describe("stream-health rollup + info popover (dev.emit driven)", () => {
 	test.skip(({ browserName }) => browserName !== "chromium", "single-browser integration proof");
 
 	test.beforeEach(async ({}, testInfo) => {
@@ -91,7 +94,7 @@ test.describe("stream-health rollup + tooltip (dev.emit driven)", () => {
 		fs.writeFileSync(
 			evidencePath("task-15-health.txt"),
 			[
-				"Task 15 — Stream-health rollup + tooltip + e-ink freeze in the HUD",
+				"Task 15 — Stream-health rollup + info popover + e-ink freeze in the HUD",
 				"Driver: real frontend (stream-health store + HudBar rollup) vs. real dev backend;",
 				"        `health` broadcasts injected via dev.emit (Task 5).",
 				`Generated: ${new Date().toISOString()}`,
@@ -103,14 +106,14 @@ test.describe("stream-health rollup + tooltip (dev.emit driven)", () => {
 		);
 	});
 
-	test("degraded health → rollup shows process/frames/SRT/bond + tooltip explains each state", async ({
+	test("degraded health → rollup shows process/frames/SRT/bond + info popover explains each state", async ({
 		page,
 		pageRpc,
 	}) => {
 		await page.goto("/");
 		await ensureAuthenticated(page);
 		await navigateTo(page, "live");
-		await expect(page.locator(HEALTH_INDICATOR).first()).toBeVisible({ timeout: 15_000 });
+		await expect(page.locator(HUD_STRIP).first()).toBeVisible({ timeout: 15_000 });
 		await settleBackendHealthBroadcast(pageRpc);
 
 		await driveHealth(page, pageRpc, "degraded");
@@ -130,19 +133,78 @@ test.describe("stream-health rollup + tooltip (dev.emit driven)", () => {
 		await expect(page.getByTestId("health-bond")).toContainText("1/2");
 		record("breakdown: Process=Running · Frames=Stalled · SRT=Reconnecting · Bond=1/2 ✓");
 
-		// Tooltip explains each state — focus the info trigger, assert the copy.
-		await page.getByTestId("stream-health-info").focus();
+		// The info popover explains each state — open it, assert the copy.
+		await page.getByTestId("stream-health-info").click();
 		await expect(page.getByText("frames stalled or some bonded links")).toBeVisible();
 		await expect(page.getByText("Process running, frames advancing")).toBeVisible();
 		await expect(page.getByText("Encoder process not running")).toBeVisible();
-		record("tooltip explains healthy / degraded / dead on focus of the info control ✓");
+		record("info popover explains healthy / degraded / dead on click of the info control ✓");
+	});
+
+	test("opening the sheet leaves the info popover closed; Tab + Enter opens it", async ({ page, pageRpc }) => {
+		await page.goto("/");
+		await ensureAuthenticated(page);
+		await navigateTo(page, "live");
+		await expect(page.locator(HUD_STRIP).first()).toBeVisible({ timeout: 15_000 });
+		await settleBackendHealthBroadcast(pageRpc);
+		await driveHealth(page, pageRpc, "degraded");
+
+		const info = page.getByTestId("stream-health-info");
+		const explainer = page.getByTestId("stream-health-info-content");
+
+		// Record any popover or tooltip panel that appears from here on, so the
+		// "nothing opened by itself" check spans both sheet opens without a sleep.
+		await page.evaluate(() => {
+			const w = window as unknown as { __floatingSeen?: string[] };
+			w.__floatingSeen = [];
+			const sel = "[data-slot='popover-content'], [data-slot='tooltip-content']";
+			new MutationObserver(() => {
+				for (const el of document.querySelectorAll(sel)) {
+					w.__floatingSeen?.push(el.getAttribute("data-slot") ?? "?");
+				}
+			}).observe(document.body, { childList: true, subtree: true });
+		});
+		const floatingSeen = () =>
+			page.evaluate(() => (window as unknown as { __floatingSeen?: string[] }).__floatingSeen ?? []);
+
+		// Pointer open: the sheet moves focus to its first control, the info trigger.
+		await openHud(page);
+		await expect(info).toBeFocused();
+		await expect(info).toHaveAttribute("aria-expanded", "false");
+		await expect(info).not.toHaveAttribute("data-tooltip-trigger", /.*/);
+		await closeHud(page);
+		record("pointer-opened sheet: focus on the info control, nothing opens ✓");
+
+		// Keyboard open: Enter on the HUD strip lands on the same control.
+		await page.locator("[data-hud-region]").first().getByRole("button").first().focus();
+		await page.keyboard.press("Enter");
+		await expect(page.getByRole("dialog", { name: "Status" })).toBeVisible();
+		await expect(info).toBeFocused();
+
+		// Tab away and back to the trigger: focus alone still opens nothing.
+		await page.keyboard.press("Tab");
+		await expect(info).not.toBeFocused();
+		await page.keyboard.press("Shift+Tab");
+		await expect(info).toBeFocused();
+		await expect(explainer).toHaveCount(0);
+		expect(await floatingSeen()).toEqual([]);
+		record("keyboard-opened sheet + Tab/Shift+Tab: no popover or tooltip appeared ✓");
+
+		// Enter opens it; Escape closes only the popover, not the sheet.
+		await page.keyboard.press("Enter");
+		await expect(explainer).toBeVisible();
+		await expect(page.getByText("Encoder process not running")).toBeVisible();
+		await page.keyboard.press("Escape");
+		await expect(explainer).toHaveCount(0);
+		await expect(page.getByRole("dialog", { name: "Status" })).toBeVisible();
+		record("Tab to the info control + Enter opens the popover; Escape closes only the popover ✓");
 	});
 
 	test("e-ink profile freezes the rollup until a manual refresh", async ({ page, pageRpc }) => {
 		await page.goto("/?display=eink");
 		await ensureAuthenticated(page);
 		await navigateTo(page, "live");
-		await expect(page.locator(HEALTH_INDICATOR).first()).toBeVisible({ timeout: 15_000 });
+		await expect(page.locator(HUD_STRIP).first()).toBeVisible({ timeout: 15_000 });
 		await settleBackendHealthBroadcast(pageRpc);
 
 		// Seed healthy and pull it into the frozen snapshot via a manual refresh.
@@ -179,7 +241,7 @@ test.describe("stream-health dead-state cue (non-color, mono-legible)", () => {
 		await page.goto("/?display=mono");
 		await ensureAuthenticated(page);
 		await navigateTo(page, "live");
-		await expect(page.locator(HEALTH_INDICATOR).first()).toBeVisible({ timeout: 15_000 });
+		await expect(page.locator(HUD_STRIP).first()).toBeVisible({ timeout: 15_000 });
 		await settleBackendHealthBroadcast(pageRpc);
 
 		await driveHealth(page, pageRpc, "dead");
