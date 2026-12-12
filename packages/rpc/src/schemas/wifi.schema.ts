@@ -569,6 +569,7 @@ export type HotspotToggleError = z.infer<typeof hotspotToggleErrorSchema>;
   outcome itself, `success: false` carries the reason.
 */
 export const hotspotToggleOutputSchema = z.object({
+	pending: z.literal(true).optional(),
 	success: z.boolean(),
 	accepted: z.literal(true).optional(),
 	error: hotspotToggleErrorSchema.optional(),
@@ -643,6 +644,7 @@ export type WifiOperationOutput = z.infer<typeof wifiOperationOutputSchema>;
 
 // A terminal hotspot start/stop frame: the deferred half of an `accepted` reply.
 export const hotspotToggleResultSchema = z.object({
+	pending: z.literal(true).optional(),
 	device: z.union([z.number(), z.string()]),
 	success: z.boolean().optional(),
 	error: hotspotToggleErrorSchema.optional(),
@@ -685,3 +687,28 @@ export const wifiMessageSchema = z.object({
 		.optional(),
 });
 export type WifiMessage = z.infer<typeof wifiMessageSchema>;
+
+/** Optional expiry keeps older clients and idle responses compatible. */
+export const portalWindowStatusSchema = z.object({
+	phase: z.enum([
+		'idle',
+		'signing_in',
+		'checking',
+		'web_available',
+		'needs_sign_in',
+		'cleanup_unknown',
+	]),
+	expiresAt: z.number().int().nonnegative().optional(),
+});
+export type PortalWindowStatus = z.infer<typeof portalWindowStatusSchema>;
+
+export const portalWindowInputSchema = z.object({
+	action: z.enum(['start', 'finish', 'status', 'configure']),
+	radio: z.number().int().nonnegative().optional(),
+	// The venue row's published `incarnation` when it was chosen. A start
+	// requires it; a rotated or missing publication refuses instead of binding
+	// whatever radio now holds the numeric id.
+	incarnation: wifiIncarnationSchema.optional(),
+	enabled: z.boolean().optional(),
+});
+export type PortalWindowInput = z.infer<typeof portalWindowInputSchema>;
