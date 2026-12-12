@@ -1639,6 +1639,110 @@ describe("per-interface staleness threads onto one link, not its siblings", () =
 		expect(state.staleInterfaces.size).toBe(0);
 		expect(state.links.every((l) => !l.isStale)).toBe(true);
 	});
+
+	// A two-link run: the modem is registered but kept idle and nothing else
+	// uses it, so it moves the same few keepalive bytes every poll and its
+	// fingerprint stops changing, while the sender reports it every second.
+	const reserveTelemetry = {
+		links: [
+			{
+				conn_id: "0",
+				iface: "wlan0",
+				rtt_ms: 120,
+				nak_count: 2,
+				weight_percent: 4,
+				bitrate_bps: 2_663_000,
+				stale: false,
+			},
+			{
+				conn_id: "1",
+				iface: "wwan0",
+				rtt_ms: 160,
+				nak_count: 478,
+				weight_percent: 96,
+				bitrate_bps: 26_000,
+				stale: false,
+			},
+		],
+	};
+
+	it("does not grey a link the sender reports as connected, and marks it standby", () => {
+		const state = deriveHudState(
+			makeSources({ linkTelemetry: reserveTelemetry }),
+			makeTimestamps(T0),
+			T0,
+			new Set(["wwan0"]),
+		);
+		const modem = state.links.find((l) => l.id === "wwan0");
+		expect(modem?.isStale).toBe(false);
+		expect(modem?.isStandby).toBe(true);
+		// The interface panels still see their own data as stale.
+		expect(state.staleInterfaces.has("wwan0")).toBe(true);
+		expect(
+			state.links.find((l) => l.id === "wlan0")?.isStandby,
+		).toBeUndefined();
+	});
+
+	it("carries the stream's own rate on each link while streaming", () => {
+		const state = deriveHudState(
+			makeSources({ linkTelemetry: reserveTelemetry }),
+			makeTimestamps(T0),
+			T0,
+		);
+		expect(state.links.find((l) => l.id === "wlan0")?.streamKbps).toBe(2663);
+		expect(state.links.find((l) => l.id === "wwan0")?.streamKbps).toBe(26);
+	});
+
+	it("carries no stream rate from a stale feed, an idle box or a lost connection", () => {
+		for (const sources of [
+			makeSources({
+				linkTelemetry: { ...reserveTelemetry, stale: true as const },
+			}),
+			makeSources({ linkTelemetry: reserveTelemetry, isStreaming: false }),
+			makeSources({ linkTelemetry: reserveTelemetry, isConnected: false }),
+		]) {
+			const state = deriveHudState(sources, makeTimestamps(T0), T0);
+			expect(state.links.every((l) => l.streamKbps === undefined)).toBe(true);
+		}
+	});
+
+	it("keeps the stale greying when the sender does not count the link as connected", () => {
+		const unregistered = {
+			links: [
+				reserveTelemetry.links[0],
+				{ ...reserveTelemetry.links[1], weight_percent: 0, bitrate_bps: 0 },
+			],
+		};
+		const state = deriveHudState(
+			makeSources({ linkTelemetry: unregistered }),
+			makeTimestamps(T0),
+			T0,
+			new Set(["wwan0"]),
+		);
+		const modem = state.links.find((l) => l.id === "wwan0");
+		expect(modem?.isStale).toBe(true);
+		expect(modem?.isStandby).toBeUndefined();
+	});
+
+	it("reads no standby from a stale feed, an idle box or a lost connection", () => {
+		for (const sources of [
+			makeSources({
+				linkTelemetry: { ...reserveTelemetry, stale: true as const },
+			}),
+			makeSources({ linkTelemetry: reserveTelemetry, isStreaming: false }),
+			makeSources({ linkTelemetry: reserveTelemetry, isConnected: false }),
+		]) {
+			const state = deriveHudState(
+				sources,
+				makeTimestamps(T0),
+				T0,
+				new Set(["wwan0"]),
+			);
+			const modem = state.links.find((l) => l.id === "wwan0");
+			expect(modem?.isStandby).toBeUndefined();
+			expect(modem?.isStale).toBe(true);
+		}
+	});
 });
 
 /**
