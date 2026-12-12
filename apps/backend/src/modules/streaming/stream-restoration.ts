@@ -764,6 +764,7 @@ async function handToReconnect(
 			{
 				start,
 				receiver: () => dialled,
+				pipeline: () => config.pipeline,
 				// "Keep trying" asks for this stream again: the same snapshot.
 				rearm: () => {
 					armStreamRestoration({

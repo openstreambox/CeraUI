@@ -40,7 +40,11 @@ function fixture(overrides: Partial<ConnectionRestartDeps> = {}) {
 				stillWanted()
 					? failure.totalLoss
 						? "reconnect:total-loss"
-						: "reconnect"
+						: failure.inputReturned
+							? "reconnect:input-returned"
+							: failure.inputLost
+								? "reconnect:input-lost"
+								: "reconnect"
 					: "reconnect:unwanted",
 			);
 		},
@@ -461,6 +465,71 @@ describe("automatic restart when nothing else carries the stream", () => {
 		expect(a.restarts.request(9, f.deps).result).toBe("held");
 		a.advance(1);
 		expect(a.restarts.request(9, f.deps).result).toBe("restarting");
+	});
+
+	test("a restart for a returning camera skips the cooldown, says reconnected, and hands a failed Start to the window", async () => {
+		const f = fixture();
+		const a = auto();
+		await a.restarts.request(9, f.deps).done;
+		a.advance(60_000);
+		const back = a.restarts.request(9, f.deps, { inputReturned: true });
+		expect(back.result).toBe("restarting");
+		await back.done;
+		expect(f.calls.at(-1)).toBe("announce:reconnected");
+		const failing = fixture({ start: async () => ({ result: "failed" }) });
+		await a.restarts.request(9, failing.deps, { inputReturned: true }).done;
+		expect(failing.calls).toContain("reconnect:input-returned");
+		// The stale-address cooldown is untouched by it.
+		a.advance(239_999);
+		expect(a.restarts.request(9, f.deps).result).toBe("held");
+		a.advance(1);
+		expect(a.restarts.request(9, f.deps).result).toBe("restarting");
+	});
+
+	test("a stop for the empty input stops, starts nothing, and hands the session to the window", async () => {
+		const f = fixture();
+		const a = auto();
+		await a.restarts.request(9, f.deps).done;
+		a.advance(60_000);
+		f.calls.length = 0;
+		// Inside the stale-address cooldown too.
+		const lost = a.restarts.request(9, f.deps, { inputLost: true });
+		expect(lost.result).toBe("restarting");
+		expect(await lost.done).toBe("waiting_for_input");
+		// The window opens before the restarting status drops, and nothing says
+		// the stream reconnected or that the restart failed.
+		expect(f.calls).toEqual([
+			"restarting",
+			"stop",
+			"reconnect:input-lost",
+			"restarted",
+		]);
+		// The stale-address cooldown is untouched by it.
+		a.advance(239_999);
+		expect(a.restarts.request(9, f.deps).result).toBe("held");
+		a.advance(1);
+		expect(a.restarts.request(9, f.deps).result).toBe("restarting");
+	});
+
+	test("an operator Stop during a stop for the empty input opens no window", async () => {
+		const f = fixture({
+			stop: async () => {
+				f.operatorStops();
+				return { result: "stopped" };
+			},
+		});
+		const a = auto();
+		const lost = a.restarts.request(9, f.deps, { inputLost: true });
+		expect(await lost.done).toBe("cancelled");
+		expect(f.calls).toEqual(["restarting", "restarted"]);
+	});
+
+	test("a stop for the empty input that does not stop the session says so", async () => {
+		const f = fixture({ stop: async () => ({ result: "failed" }) });
+		const a = auto();
+		const lost = a.restarts.request(9, f.deps, { inputLost: true });
+		expect(await lost.done).toBe("stop_failed");
+		expect(f.calls).toEqual(["restarting", "restarted", "failed:stop"]);
 	});
 
 	test("a total-loss restart still runs one at a time", async () => {
