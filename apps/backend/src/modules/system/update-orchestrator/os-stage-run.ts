@@ -1,4 +1,5 @@
 // allow: SIZE_OK — One leased stage lifetime shares cancellation, pin drainage and release authority across this coordinated loop.
+import { logger } from "../../../helpers/logger.ts";
 import { currentLifecycleHolder } from "../../streaming/lifecycle-admission.ts";
 import { isStreamConfirmedIdle } from "../stream-liveness-source.ts";
 import type {
@@ -10,6 +11,7 @@ import {
 	UpdateTransferError,
 	updatePinController,
 } from "../update-transport/pin.ts";
+import type { OsAttemptOrigin } from "./os-attempt-origin.ts";
 import type { OsChannelManifest } from "./os-manifest.ts";
 import {
 	type ReceiptFileIdentity,
@@ -71,6 +73,11 @@ export type OsStageRunDeps<T> = {
 	readonly prepareReceipt: () => Promise<() => T>;
 	readonly progress: (percent: number) => void;
 	readonly readProgress: () => Promise<number | null>;
+	/**
+	 * Records the slots right before RAUC may touch the target. Best effort: a
+	 * missing or stale origin only keeps a later `unsafe` record unproven.
+	 */
+	readonly recordOrigin?: (origin: OsAttemptOrigin) => void;
 };
 
 export { assertOsStageToken } from "./os-stage-run-control.ts";
@@ -316,6 +323,7 @@ async function runLeasedOsStageJob<T>(
 					});
 				if (transport.candidate.metered !== false && !approved())
 					throw new OsStageError("os_cellular_approval_required");
+				recordAttemptOrigin(deps.recordOrigin, control.attemptId, before);
 				owner.beginAttempt(
 					before,
 					`${transport.candidate.ifname}/${transport.family}`,
@@ -488,6 +496,28 @@ async function runLeasedOsStageJob<T>(
 				diagnostics: { attemptedPairs: cause.attemptedPairs.join(",") },
 			});
 		throw new OsStageError("rauc_install_failed", { cause });
+	}
+}
+
+function recordAttemptOrigin(
+	record: ((origin: OsAttemptOrigin) => void) | undefined,
+	attemptId: string,
+	before: RaucStageSnapshot,
+): void {
+	if (!record) return;
+	try {
+		record({
+			schema: 1,
+			attemptId,
+			bootId: before.bootId,
+			bootedSlot: before.bootedSlot,
+			targetSlot: before.targetSlot,
+		});
+	} catch (error) {
+		logger.warn("update-orchestrator: OS attempt origin not recorded", {
+			event: "os-attempt-origin-unwritten",
+			error: error instanceof Error ? error.message : String(error),
+		});
 	}
 }
 

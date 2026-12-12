@@ -18,6 +18,7 @@ import { readBoardUpdates } from "../board-updates.ts";
 import { randomUUID } from "node:crypto";
 import type {
 	InstallUpdatesNowInput,
+	OsStageRecovery,
 	UpdateCapabilities,
 	UpdateOrchestratorWireState,
 	UpdateSettings,
@@ -28,6 +29,7 @@ import { awaitUpdatePhysicalReconciliation } from "../../../helpers/boot-guard.t
 import { logger } from "../../../helpers/logger.ts";
 import { shouldUseMocks } from "../../../mocks/mock-service.ts";
 import { emitEvent } from "../../events/emit.ts";
+import { readBootHistory } from "../../events/store.ts";
 import { currentLifecycleHolder } from "../../streaming/lifecycle-admission.ts";
 import { broadcastMsg } from "../../ui/websocket-server.ts";
 import { cleanAptCache } from "../apt-cache-clean.ts";
@@ -40,8 +42,11 @@ import {
 	updatePhaseBusyReasons,
 } from "../disruptive-action-gate.ts";
 import {
+	type DisruptiveBusyOptions,
+	type DisruptivePowerEvidence,
 	isDisruptiveActionPending,
 	resetDisruptiveActionReservationForTest,
+	setDisruptivePowerEvidenceSource,
 	setDisruptiveUpdateBusySource,
 } from "../disruptive-action-reservation.ts";
 import { withServiceReservation } from "../disruptive-service-reservation.ts";
@@ -135,7 +140,11 @@ import {
 	finishOsAttemptIntent,
 	recoverOsAttemptLifecycle,
 } from "./os-attempt-intent-cleanup.ts";
-import type { OsAttemptIntentStore } from "./os-attempt-intent-store.ts";
+import {
+	type OsAttemptIntentStore,
+	osAttemptIntentStore,
+} from "./os-attempt-intent-store.ts";
+import { readOsAttemptOrigin } from "./os-attempt-origin.ts";
 import {
 	OsAttemptPublicationError,
 	publishOsAttempt,
@@ -160,6 +169,7 @@ import {
 } from "./os-recovery-notice.ts";
 import {
 	acquireRuntimeOsStageControl as acquireRuntimeControl,
+	observeRuntimeOsWriter,
 	proveRuntimeOsWriterQuiescent,
 } from "./os-runtime-control.ts";
 import { readRuntimeOsSettlementEvidence } from "./os-runtime-evidence.ts";
@@ -182,16 +192,23 @@ import { acquireOsOrphanLock } from "./os-stage-orphan-lock.ts";
 import { OsStageUnpublishedSuccessError } from "./os-stage-outcome-error.ts";
 import {
 	OS_STAGE_FIRST_RETRY_DELAY_MS,
+	type OsRecordedBoot,
 	type OsStageSettlementEvidence,
+	type OsStageUnsafeBlocker,
+	type OsStageUnsafeEvidence,
 	osStageCandidateKey,
+	osStageCandidateVersion,
 	osStageFailureSettledSafely,
 	osStageNoticeId,
 	osStagePermission,
+	osStageUnsafeRecordBlocker,
+	osUnsafeEvidenceConsistent,
 } from "./os-stage-retry.ts";
 import {
 	ensureOsUpdateAdmissionReady,
 	isOsStageReady,
 	type OsStartupDeps,
+	type OsWriterObservation,
 	setOsStageLiveProducerProbe,
 } from "./os-stage-startup.ts";
 import {
@@ -217,6 +234,7 @@ import { fencePackageSuccessEffects } from "./pending-success-runtime.ts";
 import {
 	loadOrchestratorState,
 	OrchestratorRecoveryLoadError,
+	readPersistedOsStageRecoverySync,
 	saveOrchestratorState,
 } from "./persistence.ts";
 import { UpdateQuarantine } from "./quarantine.ts";
@@ -377,6 +395,16 @@ export interface OrchestratorRuntimeDeps {
 		lease?: OsStageControlLease,
 	) => Promise<boolean>;
 	readonly readActivationArmed: () => Promise<boolean>;
+	/**
+	 * Whether a RAUC writer is left and, if none, RAUC's view of the slots;
+	 * the re-proof of a settled `unsafe` record and its power evidence read it.
+	 */
+	readonly observeOsWriter?: (
+		lease?: OsStageControlLease,
+	) => Promise<OsWriterObservation>;
+	readonly readOsAttemptOrigin?: typeof readOsAttemptOrigin;
+	/** This device's recorded boots, oldest first; defaults to the event store. */
+	readonly readRecordedBoots?: () => readonly OsRecordedBoot[];
 	readonly isOsStageReady?: () => Promise<boolean>;
 	readonly isUpdateAdmissionReady?: () => Promise<boolean>;
 	readonly readOsStageJob?: typeof readOsStageJob;
@@ -827,6 +855,9 @@ export function resetOrchestratorRuntimeForTest(): void {
 	deferredDownloadGeneration = null;
 	failedRecoveryInFlight = false;
 	packageProvenance = undefined;
+	unsafeQuietSeenFor = null;
+	unsafeReproofDueAt = 0;
+	unsafeBlockerLogged = null;
 }
 
 export function getOrchestratorState(): OrchestratorState {
@@ -834,7 +865,9 @@ export function getOrchestratorState(): OrchestratorState {
 }
 
 /** Every orchestrator-owned state in which a power or restart action loses work. */
-export function getOrchestratorDisruptionBusyReasons(): readonly UpdateBusyReason[] {
+export function getOrchestratorDisruptionBusyReasons(
+	options?: DisruptiveBusyOptions,
+): readonly UpdateBusyReason[] {
 	const reasons: UpdateBusyReason[] = [...updatePhaseBusyReasons(state.phase)];
 	if (packageInstallStarting) reasons.push("package-install");
 	if (osStageInProcess || activeOsStage) reasons.push("os-staging");
@@ -843,9 +876,19 @@ export function getOrchestratorDisruptionBusyReasons(): readonly UpdateBusyReaso
 	if (!recoveryPersistenceValid) reasons.push("update-recovery");
 	if (startupFlight.inFlight) reasons.push("update-recovery");
 	if (failedRecoveryInFlight) reasons.push("update-recovery");
+	// A live attempt refuses everything. A settled `unsafe` record refuses only
+	// what can make the device boot, and only without this request's own power
+	// evidence from the last few seconds (`readUnsafeRecordPowerEvidence`): no
+	// writer left, the booted slot is RAUC's boot primary, mounted as root and
+	// healthy, and nothing is armed. SSH, the
+	// stream and add-on or modem steps never touch the boot slots, and SSH is
+	// how support reaches a device in this state.
+	const recovery = state.osStageRecovery;
 	if (
-		state.osStageRecovery?.mode === "unsafe" ||
-		state.osStageRecovery?.activeAttemptId
+		recovery?.activeAttemptId ||
+		(recovery?.mode === "unsafe" &&
+			options?.bootNeutral !== true &&
+			!unsafePowerGranted(recovery, options?.powerEvidence))
 	)
 		reasons.push("update-recovery");
 	if (osSettlementPersistence.pending || osSettlementPersistence.replayPending)
@@ -863,6 +906,7 @@ export function isDisruptiveUpdateAuthoritySettled(): boolean {
 }
 
 setDisruptiveUpdateBusySource(getOrchestratorDisruptionBusyReasons);
+setDisruptivePowerEvidenceSource(readUnsafeRecordPowerEvidence);
 
 export function setOrchestratorStateForTest(next: OrchestratorState): void {
 	// An injected state is this process's own, never one resumed from disk.
@@ -984,7 +1028,12 @@ function notePackageCommitSucceeded(): void {
 
 export type ManualCheckOutcome =
 	| { readonly started: true }
-	| { readonly started: false; readonly reason: "busy" };
+	| {
+			readonly started: false;
+			// `os_recovery_unproven`: an `unsafe` OS record the device checked
+			// and could not prove safe (see `osStageUnsafeRecordBlocker`).
+			readonly reason: "busy" | "os_recovery_unproven";
+	  };
 
 function updateAdmissionReady(): Promise<boolean> {
 	if (osSettlementPersistence.pending)
@@ -1022,16 +1071,30 @@ export async function checkUpdatesNow(): Promise<ManualCheckOutcome> {
 		return { started: false, reason: "busy" };
 	if (await kernelRuntime.reconcile())
 		return { started: false, reason: "busy" };
-	await maybeRetireConsumedOsReceipt();
-	await maybeSettleOsUnlaunchedWitness();
-	if (osSettlementPersistence.pending)
-		return { started: false, reason: "busy" };
-	if (state.phase === "failed" && !(await maybeRecoverFailedUpdate())) {
-		await maybeMigrateLegacyOsFailure();
-		await maybeConfirmOsStageRecovery();
+	let unsafeOutcome: UnsafeRecordProof = "not-applicable";
+	try {
+		await maybeRetireConsumedOsReceipt();
+		await maybeSettleOsUnlaunchedWitness();
+		if (osSettlementPersistence.pending)
+			return { started: false, reason: "busy" };
+		if (state.phase === "failed" && !(await maybeRecoverFailedUpdate())) {
+			await maybeMigrateLegacyOsFailure();
+			unsafeOutcome = await maybeConfirmOsStageRecovery();
+		}
+	} catch (error) {
+		// A tick or another settlement holds CONTROL: the press is busy, not
+		// an error the page has to explain.
+		if (error instanceof OsStageError && error.reason === "os_update_lock_held")
+			return { started: false, reason: "busy" };
+		throw error;
 	}
 	if (!canStartManualCheck(state.phase, state.failureReason))
-		return { started: false, reason: "busy" };
+		return {
+			started: false,
+			reason: unsafeRecordStaysUnsafe(unsafeOutcome)
+				? "os_recovery_unproven"
+				: "busy",
+		};
 	await runPackageCheckCycle();
 	// Found packages must not hide a system image either, and neither does an
 	// image-source install that never launched (the package check may not
@@ -3086,7 +3149,158 @@ async function maybeMigrateLegacyOsFailure(): Promise<void> {
 	});
 }
 
-async function maybeConfirmOsStageRecovery(): Promise<void> {
+/**
+ * What one re-proof of a settled `unsafe` record found. `confirmed` cleared
+ * it; a blocker name means the device read the evidence and the record has
+ * to stay; `unreadable` means RAUC or the files did not answer (a stuck
+ * install thread looks like this), so nothing was learnt.
+ */
+type UnsafeRecordProof =
+	| "not-applicable"
+	| "confirmed"
+	| "superseded"
+	| "unreadable"
+	| OsStageUnsafeBlocker;
+
+/** A blocker other than a live or unreadable install: the person must act. */
+function unsafeRecordStaysUnsafe(proof: UnsafeRecordProof): boolean {
+	return (
+		proof !== "not-applicable" &&
+		proof !== "confirmed" &&
+		proof !== "superseded" &&
+		proof !== "unreadable" &&
+		proof !== "install-live"
+	);
+}
+
+/** Record identity for the flags below; survives state object rewrites. */
+function unsafeRecordIdentity(record: OsStageRecovery): string {
+	return `${record.candidateKey}\u0000${record.attemptId ?? ""}\u0000${record.reason ?? ""}`;
+}
+
+// The unsafe record this process has seen RAUC quiet for: it only paces the
+// tick's re-proof and grants nothing. Never persisted.
+let unsafeQuietSeenFor: string | null = null;
+let unsafeReproofDueAt = 0;
+let unsafeBlockerLogged: string | null = null;
+// Power evidence issued by this process, one per power request. A token is
+// only good for the request that read it: the record, the state generation
+// and the record on disk must all still be the ones the read started from.
+const unsafePowerEvidence = new WeakMap<
+	DisruptivePowerEvidence,
+	{
+		readonly identity: string;
+		readonly generation: number;
+		readonly at: number;
+	}
+>();
+
+/** Once RAUC is seen quiet, a blocked record is re-read this often. */
+const UNSAFE_REPROOF_INTERVAL_MS = 10 * 60_000;
+/** How long one power evidence read admits power for an unsafe record. */
+const UNSAFE_POWER_EVIDENCE_MS = 5_000;
+
+function unsafeRecordMatches(
+	record: OsStageRecovery | undefined,
+	identity: string,
+): boolean {
+	return (
+		record?.mode === "unsafe" &&
+		!record.activeAttemptId &&
+		unsafeRecordIdentity(record) === identity
+	);
+}
+
+function unsafePowerGranted(
+	record: OsStageRecovery,
+	evidence: DisruptivePowerEvidence | null | undefined,
+): boolean {
+	const read = evidence ? unsafePowerEvidence.get(evidence) : undefined;
+	if (!read || read.generation !== stateGeneration) return false;
+	const age = deps.now() - read.at;
+	return (
+		age >= 0 &&
+		age <= UNSAFE_POWER_EVIDENCE_MS &&
+		unsafeRecordMatches(record, read.identity) &&
+		unsafeRecordMatches(readPersistedOsStageRecoverySync(), read.identity)
+	);
+}
+
+/**
+ * Fresh power evidence for a settled `unsafe` record, read right before each
+ * power action (reboot, power off, factory reset, a completion reboot) and
+ * handed to that action's decision only. It admits power for a few seconds
+ * when no writer is left, RAUC's boot primary is the booted slot, the booted
+ * slot is the device mounted as root and is healthy, the other slot is
+ * inactive and no activation is armed: the device then boots the slot it runs
+ * now. Any other read, including an unreadable one, yields no evidence.
+ */
+export async function readUnsafeRecordPowerEvidence(): Promise<DisruptivePowerEvidence | null> {
+	const record = state.osStageRecovery;
+	if (record?.mode !== "unsafe" || record.activeAttemptId) return null;
+	const identity = unsafeRecordIdentity(record);
+	const generation = stateGeneration;
+	// The read is only as fresh as its first sample.
+	const at = deps.now();
+	try {
+		const writer = await (deps.observeOsWriter ?? observeRuntimeOsWriter)();
+		if (writer.kind !== "quiet") return null;
+		const { snapshot } = writer;
+		if (
+			!snapshot.bootedHealthy ||
+			!snapshot.targetInactive ||
+			snapshot.bootPrimary !== snapshot.bootedSlot ||
+			snapshot.activationArmed ||
+			(await deps.readActivationArmed())
+		)
+			return null;
+	} catch (error) {
+		logger.warn("update-orchestrator: OS power evidence unreadable", {
+			error,
+		});
+		return null;
+	}
+	if (
+		stateGeneration !== generation ||
+		!unsafeRecordMatches(state.osStageRecovery, identity) ||
+		!unsafeRecordMatches(readPersistedOsStageRecoverySync(), identity)
+	)
+		return null;
+	const evidence: DisruptivePowerEvidence = Object.freeze({
+		kind: "power-evidence",
+	});
+	unsafePowerEvidence.set(evidence, { identity, generation, at });
+	return evidence;
+}
+
+function osAttemptIntentPresent(): boolean {
+	try {
+		return (
+			(deps.osAttemptIntentStore ?? osAttemptIntentStore()).read() !== null
+		);
+	} catch (error) {
+		// An unreadable intent proves nothing about the slot it may name.
+		if (error instanceof OsStageError) return true;
+		throw error;
+	}
+}
+
+/** Log fields for an unsafe record: the notice id and version, never the URL. */
+function unsafeRecordLogFields(record: OsStageRecovery) {
+	return {
+		noticeId: osStageNoticeId(record.candidateKey),
+		version: osStageCandidateVersion(record.candidateKey),
+		reason: record.reason,
+	};
+}
+
+/**
+ * Re-proves a settled `unsafe` record without a person: at startup, on each
+ * tick in `failed` (every tick until RAUC is seen quiet, then every
+ * UNSAFE_REPROOF_INTERVAL_MS) and on a check press. On proof the reducer
+ * hands the candidate to the operator and makes the OS check due now.
+ */
+async function maybeConfirmOsStageRecovery(): Promise<UnsafeRecordProof> {
 	const record = state.osStageRecovery;
 	if (
 		state.phase !== "failed" ||
@@ -3097,27 +3311,111 @@ async function maybeConfirmOsStageRecovery(): Promise<void> {
 		) ||
 		state.failureReason !== record.reason
 	)
-		return;
-	await using settlement = await beginOsRecoverySettlement(
-		osRecoverySettlementPort(),
-	);
+		return "not-applicable";
+	let begun: Awaited<ReturnType<typeof beginOsRecoverySettlement>>;
+	try {
+		begun = await beginOsRecoverySettlement(osRecoverySettlementPort());
+	} catch (error) {
+		// Another settlement (the tick's) holds CONTROL: nothing was read.
+		if (isOsStageError(error) && error.reason === "os_update_lock_held")
+			return "unreadable";
+		throw error;
+	}
+	await using settlement = begun;
 	const generation = stateGeneration;
-	const evidence = await readOsStageSettlementEvidence(settlement.lease);
-	if (
-		stateGeneration !== generation ||
-		!evidence ||
-		!osStageFailureSettledSafely(evidence)
-	)
-		return;
-	if (!(await settlement.matches())) return;
+	const evidence = await readUnsafeRecordEvidence(settlement.lease);
+	if (stateGeneration !== generation) return "superseded";
+	if (evidence === "unreadable" || evidence === "install-live") return evidence;
+	const identity = unsafeRecordIdentity(record);
+	unsafeQuietSeenFor = identity;
+	const blocker = osStageUnsafeRecordBlocker(
+		evidence,
+		record,
+		osStageCandidateVersion(record.candidateKey),
+	);
+	if (blocker !== null) {
+		const logKey = `${identity}\u0000${blocker}`;
+		if (unsafeBlockerLogged !== logKey) {
+			unsafeBlockerLogged = logKey;
+			logger.warn("update-orchestrator: unsafe OS record not yet proven", {
+				event: "os-unsafe-record-blocked",
+				...unsafeRecordLogFields(record),
+				blocker,
+			});
+		}
+		return blocker;
+	}
+	if (!(await settlement.matches())) return "superseded";
 	const beforeConfirmation = state;
 	dispatchOsSettlement({
 		type: "OS_STAGE_RECOVERY_CONFIRMED",
 		now: deps.now(),
 		candidateKey: record.candidateKey,
 	});
-	if (state !== beforeConfirmation)
-		clearOsStageNotices(osStageNoticeId(record.candidateKey));
+	if (state === beforeConfirmation) return "superseded";
+	clearOsStageNotices(osStageNoticeId(record.candidateKey));
+	logger.info("update-orchestrator: unsafe OS record proven safe", {
+		event: "os-unsafe-record-confirmed",
+		...unsafeRecordLogFields(record),
+	});
+	return "confirmed";
+}
+
+/**
+ * The evidence for one re-proof, read under the CONTROL lease. RAUC's
+ * snapshot comes from the writer observation itself; the slot document read
+ * after it has to describe the same layout, or nothing was learnt.
+ */
+async function readUnsafeRecordEvidence(
+	lease: OsStageControlLease,
+): Promise<OsStageUnsafeEvidence | "unreadable" | "install-live"> {
+	try {
+		const writer = await (deps.observeOsWriter ?? observeRuntimeOsWriter)(
+			lease,
+		);
+		if (writer.kind === "unreadable") return "unreadable";
+		if (writer.kind === "live") return "install-live";
+		const rootSlots = await deps.readRootSlots();
+		if (!osUnsafeEvidenceConsistent(writer.snapshot, rootSlots))
+			return "unreadable";
+		const receipt = await deps.readOsReceipt();
+		const activationArmed = await deps.readActivationArmed();
+		const intentPresent = osAttemptIntentPresent();
+		const origin = (deps.readOsAttemptOrigin ?? readOsAttemptOrigin)();
+		const recordedBoots = (deps.readRecordedBoots ?? readDeviceRecordedBoots)();
+		return {
+			snapshot: writer.snapshot,
+			rootSlots,
+			stagedReceiptPresent: receipt !== undefined,
+			activationArmed,
+			intentPresent,
+			origin,
+			recordedBoots,
+		};
+	} catch (error) {
+		logger.warn("update-orchestrator: unsafe OS record evidence unreadable", {
+			error,
+		});
+		return "unreadable";
+	}
+}
+
+function readDeviceRecordedBoots(): readonly OsRecordedBoot[] {
+	return readBootHistory().map((boot) => ({
+		bootId: boot?.bootId ?? null,
+		bootname: boot?.versions?.slot ?? null,
+	}));
+}
+
+/** The tick's paced re-proof; see `maybeConfirmOsStageRecovery`. */
+async function maybeReproveUnsafeRecordOnTick(): Promise<void> {
+	const record = state.osStageRecovery;
+	if (record?.mode !== "unsafe") return;
+	const quietSeen = unsafeQuietSeenFor === unsafeRecordIdentity(record);
+	if (quietSeen && deps.now() < unsafeReproofDueAt) return;
+	const proof = await maybeConfirmOsStageRecovery();
+	unsafeReproofDueAt = deps.now() + UNSAFE_REPROOF_INTERVAL_MS;
+	if (proof === "confirmed") unsafeReproofDueAt = 0;
 }
 
 // ─── interrupted download (resume, then deferred re-adjudication) ──────────
@@ -3390,8 +3688,10 @@ export async function runOrchestratorTick(): Promise<void> {
 		// Never stranded: the due package check (immediately) and image check run.
 		await runScheduledChecks();
 	} else if (state.phase === "failed") {
-		if (!(await maybeRecoverFailedUpdate()))
+		if (!(await maybeRecoverFailedUpdate())) {
 			await maybeMigrateLegacyOsFailure();
+			await maybeReproveUnsafeRecordOnTick();
+		}
 	} else if (
 		state.phase === "os-staged" ||
 		state.phase === "os-activation-armed"
@@ -3871,7 +4171,10 @@ async function startOrchestratorRuntime(
 		await reconcileOsActivation();
 	if (state.phase === "os-verifying") await verifyOsBoot();
 	await maybeSettleRecordedOsRollback();
-	if (state.phase === "failed") await maybeMigrateLegacyOsFailure();
+	if (state.phase === "failed") {
+		await maybeMigrateLegacyOsFailure();
+		await maybeConfirmOsStageRecovery();
+	}
 	const recoveredFailure = await maybeRecoverFailedUpdate();
 	if (state.phase === "idle" && !recoveredFailure)
 		await maybeFindSlotSyncCandidate();

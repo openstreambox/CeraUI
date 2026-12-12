@@ -5,6 +5,7 @@ import {
 	decideDisruptiveAction,
 } from "./disruptive-action-gate.ts";
 import {
+	type DisruptivePowerEvidence,
 	isActiveDisruptiveOwner,
 	isDisruptiveActionPending,
 	type PowerAction,
@@ -23,6 +24,8 @@ export function getDisruptiveActionDecision(options?: {
 	readonly heldBy?: symbol;
 	readonly scope?: "stale-services";
 	readonly powerAction?: PowerAction;
+	/** This request's own read from `readDisruptivePowerEvidence`. */
+	readonly powerEvidence?: DisruptivePowerEvidence | null;
 }): DisruptiveActionDecision {
 	if (options?.heldBy !== undefined && !isActiveDisruptiveOwner(options.heldBy))
 		return { allowed: false, reason: "update_in_progress" };
@@ -44,7 +47,10 @@ export function getDisruptiveActionDecision(options?: {
 				carryingTracker.startupChecking(performance.now()),
 		}),
 		updateBusy: [
-			...getOrchestratorDisruptionBusyReasons().filter(
+			...getOrchestratorDisruptionBusyReasons({
+				bootNeutral: options?.powerAction === undefined,
+				powerEvidence: options?.powerEvidence ?? null,
+			}).filter(
 				(reason) =>
 					options?.scope !== "stale-services" ||
 					reason !== "restarting-services",
@@ -71,10 +77,12 @@ const REMOTE_DISRUPTIVE_TYPES: ReadonlySet<string> = new Set([
 /** Remote self_fencing admission: reboot and factory reset use the same gate. */
 export function admitRemoteDisruptiveAction(
 	type: string,
+	powerEvidence: DisruptivePowerEvidence | null = null,
 ): { ok: true } | { ok: false; refusal: string } {
 	if (!REMOTE_DISRUPTIVE_TYPES.has(type)) return { ok: true };
 	const decision = getDisruptiveActionDecision({
 		powerAction: type === "system.reboot" ? "reboot" : "factory-reset",
+		powerEvidence,
 	});
 	return decision.allowed
 		? { ok: true }
