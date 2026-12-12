@@ -27,6 +27,14 @@ export function confirmUnownedEngineStop(
 	confirmUnknown: () => boolean = () => false,
 	request: Pick<StopRequest, "requireRelease" | "noteRetiring" | "facts"> = {},
 	deadline?: StopRequestDeadline,
+	/**
+	 * The Stop is confirmed. The caller's engine-stopped callback, so a fallback
+	 * Stop stamps the relay's end as its own does; `hold` only when an engine
+	 * stopped a stream it was sending, as there is nothing else to forward.
+	 */
+	confirmed: (hold: boolean) => void = () => {
+		void finish({ ok: true });
+	},
 ): void {
 	const fail = (error: unknown) => {
 		void finish({ ok: false, error });
@@ -43,9 +51,7 @@ export function confirmUnownedEngineStop(
 			case "streaming":
 				if (
 					!deps.stop(
-						() => {
-							void finish({ ok: true });
-						},
+						() => confirmed(true),
 						fail,
 						request.noteRetiring,
 						request.facts,
@@ -60,7 +66,7 @@ export function confirmUnownedEngineStop(
 				else
 					void deps
 						.confirmStop(request.noteRetiring, request.facts, deadline)
-						.then(() => finish({ ok: true }), fail);
+						.then(() => confirmed(false), fail);
 				break;
 		}
 	}, fail);

@@ -97,6 +97,28 @@ describe("restart connection tap", () => {
 		]);
 	});
 
+	test("the restart spends its release when it ends, started or not", async () => {
+		for (const result of ["stopped", "stop_failed"]) {
+			const calls: string[] = [];
+			const f = fixture({
+				stop: () => ({
+					stopped: Promise.resolve({ result }),
+					current: () => true,
+					retire: () => calls.push("retire"),
+				}),
+				start: async () => {
+					calls.push("start");
+					return { result: "started" };
+				},
+			});
+			f.notice.offer(9, { count: 1 });
+			await requestConnectionRestart("tok", f.deps).done;
+			expect(calls).toEqual(
+				result === "stopped" ? ["start", "retire"] : ["retire"],
+			);
+		}
+	});
+
 	test("nothing restarts without the offer that is on screen", async () => {
 		const f = fixture();
 		const request = requestConnectionRestart("tok", f.deps);
@@ -337,6 +359,7 @@ describe("restart connection tap", () => {
 		const stop = spyOn(owner, "stopForProfileRestart").mockReturnValue({
 			stopped: Promise.resolve({ result: "stopped" }),
 			current: claim,
+			retire: () => {},
 		});
 		const start = spyOn(owner, "startStreamSession").mockResolvedValue({
 			result: "started",
@@ -367,6 +390,26 @@ describe("restart connection tap", () => {
 		} finally {
 			stop.mockRestore();
 			start.mockRestore();
+		}
+	});
+
+	test("production wiring: an idle or unconfirmed answer grants no restart", async () => {
+		const owner = await import("./stream-session-orchestrator.ts");
+		const { spyOn } = await import("bun:test");
+		const { connectionRestartDeps } = await import("./connection-restart.ts");
+		const stop = spyOn(owner, "stopForProfileRestart");
+		try {
+			const deps = await connectionRestartDeps("ui");
+			for (const answer of [undefined, "unconfirmed"] as const) {
+				stop.mockReturnValue(answer);
+				const restart = deps.stop();
+				expect(await restart.stopped).toEqual({
+					result: answer ?? "idle",
+				});
+				expect(restart.current()).toBe(false);
+			}
+		} finally {
+			stop.mockRestore();
 		}
 	});
 

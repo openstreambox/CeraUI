@@ -97,6 +97,28 @@ afterEach(() => {
 	resetStatusRelay();
 });
 
+/**
+ * Dial the real control channel. Outside development it dials only on a board
+ * granted `device-control`, which a test host is not; development mode
+ * stands in for that grant while the channel is set up.
+ */
+async function dialControlChannel(
+	deps: Parameters<typeof initControlChannel>[0],
+): Promise<void> {
+	const nodeEnv = process.env.NODE_ENV;
+	const mockMode = process.env.MOCK_MODE;
+	process.env.NODE_ENV = "development";
+	delete process.env.MOCK_MODE;
+	try {
+		await initControlChannel(deps);
+	} finally {
+		if (nodeEnv === undefined) delete process.env.NODE_ENV;
+		else process.env.NODE_ENV = nodeEnv;
+		if (mockMode === undefined) delete process.env.MOCK_MODE;
+		else process.env.MOCK_MODE = mockMode;
+	}
+}
+
 describe("device.activeProfile — registry membership", () => {
 	test("is an advertised status + relayable type", () => {
 		expect([...STATUS_TYPES]).toContain("device.activeProfile");
@@ -476,7 +498,9 @@ describe("device.activeProfile — reported from the stream lifecycle", () => {
 			});
 			firstReply.resolve();
 			expect(await restart).toMatchObject({ result: "started" });
-			expect(h.engine.clients[0]?.calls).toContain("stop");
+			// The rollback Stop goes on a fresh engine connection: the Start's own
+			// connection can still be occupied by a session request.
+			expect(h.engine.clients[1]?.calls).toContain("stop");
 			expect(h.engine.startRequests.map(({ srt }) => srt.latency_ms)).toEqual([
 				2000, 2000,
 			]);
@@ -550,7 +574,7 @@ describe("device.activeProfile — reported from the stream lifecycle", () => {
 		resetStatusRelay();
 		seedStreamLifecycleState("starting");
 		try {
-			await initControlChannel({
+			await dialControlChannel({
 				canDial: () => true,
 				resolveEndpoint: () => ({
 					url: "wss://test.invalid",
@@ -606,7 +630,7 @@ describe("device.activeProfile — reported from the stream lifecycle", () => {
 		resetStatusRelay();
 		seedStreamLifecycleState("starting");
 		try {
-			await initControlChannel({
+			await dialControlChannel({
 				canDial: () => true,
 				resolveEndpoint: () => ({
 					url: "wss://test.invalid",

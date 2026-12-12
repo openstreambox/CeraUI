@@ -5,6 +5,7 @@ import {
 	beforeEach,
 	describe,
 	expect,
+	mock,
 	spyOn,
 	test,
 } from "bun:test";
@@ -19,10 +20,14 @@ import {
 	type PlatformFetch,
 	platformClaimErrorForStatus,
 } from "../modules/pairing/platform-claim.ts";
+import { getRemoteWebSocket } from "../modules/remote/remote.ts";
 import { createContext } from "../rpc/context.ts";
 import { completePairingProcedure } from "../rpc/procedures/pairing.procedure.ts";
 import type { RPCContext, SocketData } from "../rpc/types.ts";
-import { disconnectRemote, useStubRemoteSocket } from "./helpers/remote-privacy-socket.ts";
+import {
+	disconnectRemote,
+	useStubRemoteSocket,
+} from "./helpers/remote-privacy-socket.ts";
 import { StubRemoteSocket } from "./helpers/status-client.ts";
 
 const SERIAL = "CERATESTSERIAL22";
