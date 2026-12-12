@@ -12,7 +12,7 @@
 import { m } from "@ceraui/i18n/svelte";
 import type { StartFailure } from "@ceraui/rpc/schemas";
 
-type StartFailureCopyInput = Pick<
+export type StartFailureCopyInput = Pick<
 	StartFailure,
 	"class" | "retriable" | "captureCause" | "phase" | "code"
 >;
@@ -25,7 +25,8 @@ type StartFailureCopyInput = Pick<
  * - the engine classes and a start timeout: Try again, and Restart box when
  *   the same kind of failure comes back right after a retry;
  * - `start_invalid`: Open stream setup;
- * - `mutation_blocked`: Open Network, where the modem controls live.
+ * - `mutation_blocked`: Open Network, where the modem controls live;
+ * - an explicit HDMI audio pick the engine cannot list: Use No audio.
  *
  * Every other class keeps its existing copy and View logs.
  */
@@ -33,7 +34,11 @@ type StartFailureNextStep =
 	| "tryAgain"
 	| "restartBox"
 	| "openSetup"
-	| "openNetwork";
+	| "openNetwork"
+	| "useNoAudio";
+
+/** The backend's `code` for an explicit HDMI audio pick it cannot list. */
+export const HDMI_AUDIO_NOT_DETECTED = "hdmi_audio_not_detected";
 
 function startFailureNextStep(
 	failure: StartFailureCopyInput,
@@ -52,14 +57,19 @@ function startFailureNextStep(
 		case "engine_internal":
 			if (!admitted || failure.code === -32002) return "blockedEngine";
 			return repeated ? "restartBox" : "tryAgain";
+		case "receiver_unreachable":
+			return "tryAgain";
 		case "start_invalid":
 			return "openSetup";
 		case "mutation_blocked":
 			return "openNetwork";
+		case "audio_source_unavailable":
+			return failure.code === HDMI_AUDIO_NOT_DETECTED
+				? "useNoAudio"
+				: undefined;
 		case "engine_restarting":
 		case "attempt_capacity":
 		case "protocol_incompatible":
-		case "audio_source_unavailable":
 		case "modem_transition_active":
 		case "recovery_pending":
 		case "capture_source_unavailable":
@@ -75,11 +85,16 @@ function classReason(failure: StartFailureCopyInput): string {
 	)
 		return m["notifications.streamStartCaptureSourceUnavailableFailed"]();
 	if (failure.class === "audio_source_unavailable")
-		return m["notifications.streamStartAudioSourceUnavailableFailed"]();
+		return failure.code === HDMI_AUDIO_NOT_DETECTED
+			? m["live.startFailure.hdmiAudioNotDetected"]()
+			: m["notifications.streamStartAudioSourceUnavailableFailed"]();
 	const key =
-		failure.captureCause !== undefined
-			? `live.startFailure.class.${failure.class}.${failure.captureCause}`
-			: `live.startFailure.class.${failure.class}`;
+		failure.class === "start_invalid" &&
+		failure.code === "srt_encryption_unavailable"
+			? "live.startFailure.srtEncryptionUnavailable"
+			: failure.captureCause !== undefined
+				? `live.startFailure.class.${failure.class}.${failure.captureCause}`
+				: `live.startFailure.class.${failure.class}`;
 	const cls = m[key];
 	return typeof cls === "function" ? cls() : m["live.startFailed.generic"]();
 }
@@ -101,7 +116,7 @@ export function startFailureMessage(
 		return {
 			step: next,
 			message:
-				next === "openNetwork"
+				next === "openNetwork" || next === "useNoAudio"
 					? reason
 					: `${reason} ${m[`live.startFailure.next.${next}`]()}`,
 		};
