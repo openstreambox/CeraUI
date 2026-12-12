@@ -1,13 +1,22 @@
-import { afterEach, beforeEach } from "vitest";
+import { afterAll, afterEach, beforeEach } from "vitest";
 import {
 	installProcessSafetyGuard,
+	removeProcessSafetyStubs,
 	takeSafetyViolations,
 } from "../../scripts/test-safety.ts";
 
 installProcessSafetyGuard();
-afterEach(() => {
+function assertNoSafetyViolations(): void {
 	const violations = takeSafetyViolations();
 	if (violations.length) throw new Error(violations.join("\n"));
+}
+afterEach(assertNoSafetyViolations);
+afterAll(() => {
+	try {
+		assertNoSafetyViolations();
+	} finally {
+		removeProcessSafetyStubs();
+	}
 });
 
 /**
