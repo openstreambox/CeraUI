@@ -1,3 +1,4 @@
+import type { StopRequestDeadline } from "./stop-request-deadline.ts";
 /*
     CeraUI - web UI for the CERALIVE project
     Copyright (C) 2024-2025 CeraLive project
@@ -111,9 +112,14 @@ export interface StreamingBackend {
 		onFailed?: (error: unknown) => void,
 		noteRetiring?: () => void,
 		facts?: StopFacts,
+		deadline?: StopRequestDeadline,
 	): boolean;
 	/** Explicit operator Stop for an unowned/unknown engine, never a passive probe. */
-	confirmStop?(noteRetiring?: () => void, facts?: StopFacts): Promise<void>;
+	confirmStop?(
+		noteRetiring?: () => void,
+		facts?: StopFacts,
+		deadline?: StopRequestDeadline,
+	): Promise<void>;
 	/**
 	 * Save an offline preference, or wait for the live engine to apply a ceiling
 	 * before saving it. A live request must not fall back to an offline save.
