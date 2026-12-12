@@ -534,6 +534,40 @@ describe("why a Wi-Fi link without carrier was kept", () => {
 	});
 });
 
+describe("which Wi-Fi link without carrier the rule let go", () => {
+	const leaving = (ifname: string) =>
+		exported(
+			event({
+				level: "info",
+				msg: "Wi-Fi links without carrier to be left out: backup link registered",
+				meta: {
+					ifname,
+					backup: "wlan1",
+					row_age_ms: 2_900,
+					report_age_ms: 200,
+					ifnames: [ifname],
+					backups: [{ ifname: "wlan1", family: 4, row_age_ms: 2_900 }],
+				},
+			}),
+		);
+
+	test("the link's name survives; the backup and the ages stay in the journal", () => {
+		const line = leaving("wlan0");
+		expect(line).toContain(
+			"Wi-Fi links without carrier to be left out: backup link registered",
+		);
+		expect(line).toContain('"meta":{"ifname":"wlan0"}');
+		expect(line).not.toContain("wlan1");
+		expect(line).not.toContain("row_age_ms");
+	});
+
+	test("a name built from a MAC address is masked like everywhere else", () => {
+		const line = leaving("wlx0013ef112233");
+		expect(line).toContain('"meta":{"ifname":"wlx[address]"}');
+		expect(line).not.toContain("112233");
+	});
+});
+
 describe("typed values survive", () => {
 	test.each(typed)("%#: %p", (record, evidence) => {
 		expect(exported(record)).toContain(evidence);
