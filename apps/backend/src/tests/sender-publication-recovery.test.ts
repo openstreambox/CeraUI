@@ -678,6 +678,44 @@ describe("a bond replaced after the writer's last check", () => {
 });
 
 describe("an IP list whose landing is uncertain", () => {
+	test("a queued launch receives a refusal when a later caller replaces its publication", async () => {
+		const fs = memoryFs();
+		const release = Promise.withResolvers<void>();
+		const older = publishSrtlaBond(
+			link("eth0", "192.0.2.1"),
+			{
+				...fs.deps,
+				writeFile: async (path, bytes) => {
+					await release.promise;
+					await fs.deps.writeFile(path, bytes);
+				},
+			},
+			notStreaming,
+		);
+		const launch = publishSrtlaBond(link("eth0", "192.0.2.2"), fs.deps, {
+			...notStreaming,
+			requireOwnPublication: true,
+		});
+		const replacement = publishSrtlaBond(
+			link("eth0", "192.0.2.3"),
+			fs.deps,
+			notStreaming,
+		);
+		release.resolve();
+		const [, refused, published] = await Promise.all([
+			older,
+			launch,
+			replacement,
+		]);
+		expect(refused).toEqual({
+			ok: false,
+			reason: "superseded",
+			changed: false,
+		});
+		expect(published.ok).toBe(true);
+		expect(fs.files.get(IPS)).toContain("192.0.2.3");
+	});
+
 	test("a list that landed before its publication timed out carries its own check, and reloads wait for the repair", async () => {
 		const fs = memoryFs();
 		let previousCurrent = true;
@@ -718,6 +756,9 @@ describe("an IP list whose landing is uncertain", () => {
 		expect(srtla.getLastPublishedBond()?.current?.()).toBe(true);
 		// Until a repair lands, a reload refuses although that check passes.
 		expect(isBindMapIpListUncertain()).toBe(true);
+		expect(
+			srtla.runWithCurrentBond(srtla.getLastPublishedBond(), () => 1),
+		).toBe(1);
 		const signals = spyOn(processRunner, "signalSenders").mockReturnValue(1);
 		quiet.push(signals as unknown as Mock<(...args: unknown[]) => unknown>);
 		expect(() => srtla.runWithPublishedBond(() => 1)).toThrow(
@@ -874,10 +915,16 @@ describe("an IP list whose landing is uncertain", () => {
 		// The writer's own retry lands the list; the abandoned rename is still out.
 		await eventually(() => !getBindMapPublicationHealth().stale);
 		expect(isBindMapIpListUncertain()).toBe(true);
-		expect(() => srtla.runWithPublishedBond(() => 1)).toThrow(
-			InterfaceReplacedError,
-		);
-		releaseRename();
+		try {
+			expect(() =>
+				srtla.runWithCurrentBond(srtla.getLastPublishedBond(), () => 1),
+			).toThrow(InterfaceReplacedError);
+			expect(() => srtla.runWithPublishedBond(() => 1)).toThrow(
+				InterfaceReplacedError,
+			);
+		} finally {
+			releaseRename();
+		}
 		// Rejected after it may have landed: uncertain before its cleanup starts.
 		await eventually(() => uncertainAtCleanup !== undefined);
 		expect(uncertainAtCleanup).toBe(true);
@@ -887,6 +934,9 @@ describe("an IP list whose landing is uncertain", () => {
 		);
 		expect(getBindMapPublicationHealth().abandonedUnsettled).toBe(1);
 		expect(fs.files.get(IPS)).toContain("192.0.2.2");
+		expect(
+			srtla.runWithCurrentBond(srtla.getLastPublishedBond(), () => 1),
+		).toBe(1);
 		expect(srtla.runWithPublishedBond(() => 1)).toBe(1);
 	});
 

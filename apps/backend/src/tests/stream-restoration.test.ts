@@ -14,13 +14,22 @@
  * real on-disk marker rather than by reading the code.
  */
 
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	mock,
+	spyOn,
+	test,
+} from "bun:test";
 import fs, { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { LifecycleState } from "@ceraui/rpc/schemas";
 
+import { logger } from "../helpers/logger.ts";
 import { triggerNetworkInterfacesChange } from "../modules/network/network-interfaces.ts";
 import * as leases from "../modules/streaming/adapter-leases.ts";
 import {
@@ -37,6 +46,7 @@ import {
 	type StreamStopCause,
 	writeArmedStreamMarker,
 } from "../modules/streaming/armed-stream-marker.ts";
+import type { BindMapPublication } from "../modules/streaming/bind-map-writer.ts";
 import { noteOperatorStopIntent } from "../modules/streaming/operator-stop-intent.ts";
 import * as srtla from "../modules/streaming/srtla.ts";
 import {
@@ -64,6 +74,13 @@ import * as notifications from "../modules/ui/notifications.ts";
 
 const BOOT_A = "11111111-1111-4111-8111-111111111111";
 const BOOT_B = "22222222-2222-4222-8222-222222222222";
+
+const PUBLISHED = {
+	ok: true,
+	generation: 1,
+	changed: true,
+	sidecarPath: "bind-map.json",
+} satisfies BindMapPublication;
 
 const SAMPLE_CONFIG: ArmedStreamConfig = {
 	delay: 0,
@@ -144,6 +161,69 @@ const eligible = {
 	elapsedMs: 0,
 };
 
+test("restoration refuses a failed publication and reports the cause", async () => {
+	plant();
+	const broadcast = spyOn(
+		notifications,
+		"notificationBroadcast",
+	).mockImplementation(() => {});
+	const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+	const released = spyOn(leases, "closeAdapterLeases");
+	const start = spyOn(orchestrator, "startStreamSession").mockResolvedValue({
+		result: "started",
+		attemptId: "restore",
+	});
+	const spies = [
+		broadcast,
+		warn,
+		released,
+		start,
+		spyOn(streaming, "validateConfig").mockResolvedValue({
+			pipeline: {} as never,
+			srtlaAddr: "203.0.113.1",
+			srtlaPort: 5000,
+			streamid: "constructed",
+		}),
+		spyOn(preparation, "prepareSrtlaIpAddresses").mockResolvedValue({
+			ok: false,
+			reason: "ips_write_failed",
+			changed: false,
+		}),
+	];
+	try {
+		const reconnect = mock<StreamRestorationDeps["reconnect"]>(
+			async () => false,
+		);
+		const outcome = await runStreamRestoration({
+			marker: markerDeps(),
+			runtimeState: async () => "idle",
+			lifecycleState: () => "idle",
+			awaitRecovery: async () => {},
+			reconnectWindowOpen: () => false,
+			reconnect,
+			now: () => 1_000,
+		});
+
+		expect(outcome).toMatchObject({ result: "failed", reason: "start_failed" });
+		expect(start).not.toHaveBeenCalled();
+		expect(released).toHaveBeenCalledTimes(1);
+		expect(reconnect).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.any(Function),
+			{ cause: "local" },
+		);
+		expect(warn.mock.calls).toContainEqual([
+			"stream restoration attempt failed",
+			expect.objectContaining({ code: "ip_list_write_failed" }),
+		]);
+		expect(broadcast.mock.calls.map(([name]) => name)).toEqual([
+			"stream_recovery_failed",
+		]);
+	} finally {
+		for (const spy of spies) spy.mockRestore();
+	}
+});
+
 describe("a refused restoration releases the adapter holders", () => {
 	test.each(["preparation", "publication, then stopped", "launch"] as const)(
 		"refused at %s",
@@ -164,6 +244,7 @@ describe("a refused restoration releases the adapter holders", () => {
 						if (stage === "publication, then stopped") {
 							noteOperatorStopIntent();
 						}
+						return PUBLISHED;
 					},
 				),
 				spyOn(launch, "startStream").mockResolvedValue({
@@ -229,6 +310,7 @@ describe("a refused restoration releases the adapter holders", () => {
 					await leases.captureAdapterLeases(++generation, [
 						{ ip: "127.0.0.1", iface: "lo", linkId: "lnk_a" },
 					]);
+					return PUBLISHED;
 				},
 			),
 			spyOn(launch, "startStream").mockImplementation(async () => {
@@ -321,9 +403,10 @@ describe("a refused restoration releases the adapter holders", () => {
 				spyOn(preparation, "prepareSrtlaIpAddresses").mockImplementation(
 					async () => {
 						await publish();
-						if (stage === "launch") return;
+						if (stage === "launch") return PUBLISHED;
 						await replaced();
 						if (stage === "preparation") throw new Error("overtaken");
+						return PUBLISHED;
 					},
 				),
 				spyOn(orchestrator, "startStreamSession").mockImplementation(
@@ -384,7 +467,7 @@ describe("a launch the engine cancelled after its deadline", () => {
 				streamid: "constructed",
 			}),
 			spyOn(preparation, "prepareSrtlaIpAddresses").mockResolvedValue(
-				undefined as never,
+				PUBLISHED,
 			),
 			spyOn(orchestrator, "startStreamSession").mockImplementation(
 				async (request) => {
@@ -464,7 +547,7 @@ describe("a launch the engine cancelled after its deadline", () => {
 				streamid: "constructed",
 			}),
 			spyOn(preparation, "prepareSrtlaIpAddresses").mockResolvedValue(
-				undefined as never,
+				PUBLISHED,
 			),
 			spyOn(orchestrator, "startStreamSession").mockImplementation((request) =>
 				session.start({
@@ -523,9 +606,20 @@ describe("a restored stream keeps following network changes", () => {
 				"prepareSrtlaIpAddresses",
 			).mockImplementation(async () => ({ ok: true, changed }) as never);
 			const reload = spyOn(srtla, "restartSrtla").mockImplementation(() => {});
+			const start = spyOn(launch, "startStream").mockResolvedValue(
+				outcome === "refused"
+					? {
+							success: false,
+							error: "refused",
+							reason: "refused",
+							phase: "spawn-sender",
+						}
+					: { success: true },
+			);
 			const spies = [
 				prepare,
 				reload,
+				start,
 				spyOn(streaming, "getIsStreaming").mockReturnValue(true),
 				spyOn(streaming, "validateConfig").mockResolvedValue({
 					pipeline: {} as never,
@@ -535,16 +629,6 @@ describe("a restored stream keeps following network changes", () => {
 				}),
 				// The receiver name resolves to a private address; the sender gets it.
 				spyOn(srtla, "resolveSrtla").mockResolvedValue("10.20.30.40"),
-				spyOn(launch, "startStream").mockResolvedValue(
-					outcome === "refused"
-						? {
-								success: false,
-								error: "refused",
-								reason: "refused",
-								phase: "spawn-sender",
-							}
-						: { success: true },
-				),
 				spyOn(orchestrator, "startStreamSession").mockImplementation(
 					async (request) => {
 						const refusal = await request
@@ -581,6 +665,9 @@ describe("a restored stream keeps following network changes", () => {
 						? { result: "failed", reason: "start_failed" }
 						: { result: "recovered" },
 				);
+				expect(prepare.mock.calls[0]?.[0]).toBe("receiver.example");
+				expect(start.mock.calls[0]?.[1]).toBe("10.20.30.40");
+				expect(start.mock.calls[0]?.[9]).toBe("receiver.example");
 				if (outcome === "retired") {
 					await session.retireGenerationResources(91);
 				}
