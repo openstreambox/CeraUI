@@ -247,14 +247,20 @@ modem.generic.ports.value[1] : wwan${index} (net)`;
 			}
 			const uuid = args.at(-1);
 			const profile = uuid === undefined ? undefined : saved[uuid];
+			// nmcli prints a secret only with --show-secrets.
+			const read = args.filter((arg) => arg !== "--show-secrets");
+			const shown = read.length < args.length;
 			if (
 				profile &&
-				args.slice(0, 5).join(" ") ===
-					"--terse --escape no --show-secrets --get-values"
+				read.slice(0, 4).join(" ") === "--terse --escape no --get-values"
 			) {
-				const fields = args[5]?.split(",");
+				const fields = read[4]?.split(",");
 				if (fields?.every((field) => field in profile))
-					return fields.map((field) => profile[field]).join("\n");
+					return fields
+						.map((field) =>
+							field === "gsm.password" && !shown ? "<hidden>" : profile[field],
+						)
+						.join("\n");
 			}
 		}
 		throw new Error(`Unexpected command: ${binary} ${args.join(" ")}`);

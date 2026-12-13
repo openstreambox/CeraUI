@@ -348,16 +348,21 @@ async function observeHotspotConn(
 			)
 		)
 			return;
-		const fields = await nmConnGetFields(uuid, [
-			"802-11-wireless.mode",
-			"802-11-wireless.ssid",
-			"802-11-wireless-security.psk",
-			"802-11-wireless.band",
-			"802-11-wireless.channel",
-			"802-11-wireless-security.key-mgmt",
-			"802-11-wireless.mac-address",
-			"connection.id",
-		] as const);
+		const fields = await nmConnGetFields(
+			uuid,
+			[
+				"802-11-wireless.mode",
+				"802-11-wireless.ssid",
+				"802-11-wireless-security.psk",
+				"802-11-wireless.band",
+				"802-11-wireless.channel",
+				"802-11-wireless-security.key-mgmt",
+				"802-11-wireless.mac-address",
+				"connection.id",
+			] as const,
+			undefined,
+			true,
+		);
 		if (
 			!isCurrent() ||
 			getWifiInterfaceByMacAddress(macAddress_) !== row ||
@@ -437,22 +442,27 @@ async function observeHotspotConn(
 	if (deletingHotspotConns.has(uuid)) return;
 	using read = trackHotspotProfileRead();
 	const epoch = read.epoch;
-	const fields = await nmConnGetFields(uuid, [
-		"connection.autoconnect-priority",
-		"802-11-wireless.ssid",
-		"802-11-wireless-security.psk",
-		"802-11-wireless.band",
-		"802-11-wireless.channel",
-		"802-11-wireless.hidden",
-		"802-11-wireless-security.key-mgmt",
-		"802-11-wireless-security.pairwise",
-		"802-11-wireless-security.group",
-		"802-11-wireless-security.proto",
-		"802-11-wireless-security.pmf",
-		"connection.interface-name",
-		"802-11-wireless.mac-address",
-		...PROVISIONING_AP_FIELDS,
-	] as const);
+	const fields = await nmConnGetFields(
+		uuid,
+		[
+			"connection.autoconnect-priority",
+			"802-11-wireless.ssid",
+			"802-11-wireless-security.psk",
+			"802-11-wireless.band",
+			"802-11-wireless.channel",
+			"802-11-wireless.hidden",
+			"802-11-wireless-security.key-mgmt",
+			"802-11-wireless-security.pairwise",
+			"802-11-wireless-security.group",
+			"802-11-wireless-security.proto",
+			"802-11-wireless-security.pmf",
+			"connection.interface-name",
+			"802-11-wireless.mac-address",
+			...PROVISIONING_AP_FIELDS,
+		] as const,
+		undefined,
+		true,
+	);
 	if (!isCurrent() || wasHotspotConnDeletedSince(uuid, epoch)) return;
 	if (
 		observeProvisioningApProfile(uuid, { id: fields?.[13], mode: fields?.[14] })
@@ -935,7 +945,8 @@ export type HotspotProfileDeps = {
 };
 
 export const defaultHotspotProfileDeps: HotspotProfileDeps = {
-	getApProfileFields: (uuid) => nmConnGetFields(uuid, AP_PROFILE_FIELDS),
+	getApProfileFields: (uuid) =>
+		nmConnGetFields(uuid, AP_PROFILE_FIELDS, undefined, true),
 	listConnections: nmConnsGet,
 	readProfileInstance: readNmPruneProfileInstance,
 	deleteConnection: (uuid, classified, stillSuperseded) =>
