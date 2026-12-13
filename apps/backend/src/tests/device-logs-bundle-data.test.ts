@@ -9,6 +9,7 @@ import {
 	previewBundle,
 } from "../modules/device-logs/bundle.ts";
 import { collectBundleData } from "../modules/device-logs/bundle-data.ts";
+import * as bundleState from "../modules/device-logs/bundle-state.ts";
 import { buildRedactor } from "../modules/device-logs/redaction.ts";
 import * as stored from "../modules/events/store.ts";
 import * as credentials from "../modules/modems/modem-credentials.ts";
@@ -19,6 +20,7 @@ import {
 } from "../modules/modems/physical-identity.ts";
 import * as routers from "../modules/network/router-cellular-scan.ts";
 import * as relays from "../modules/remote/remote-relays.ts";
+import * as bootFat from "../modules/system/boot-fat-fault.ts";
 import * as stats from "../modules/system/device-stats-snapshot.ts";
 import * as hardware from "../modules/system/hardware-kind.ts";
 import * as ssh from "../modules/system/ssh.ts";
@@ -26,6 +28,7 @@ import * as updates from "../modules/system/update-settings.ts";
 import * as versions from "../modules/system/version-context.ts";
 import * as hotspots from "../modules/wifi/hotspot-credentials.ts";
 import * as password from "../rpc/state/password.ts";
+import { bundleStateFixture } from "./helpers/bundle-state.ts";
 import {
 	bootId,
 	journal,
@@ -52,6 +55,12 @@ function restore(spy: { mockRestore(): void }) {
 }
 beforeEach(() => {
 	fixture = queryFixture();
+	// Host files (dpkg status, boot state, rauc) are never read by these tests.
+	restore(
+		spyOn(bundleState, "collectBundleState").mockResolvedValue(
+			bundleStateFixture(),
+		),
+	);
 	restore(spyOn(versions, "collectVersionContext").mockResolvedValue(current));
 	restore(
 		spyOn(updates, "readUpdateChannel").mockResolvedValue(
@@ -70,6 +79,9 @@ beforeEach(() => {
 			pairing_secret: "pairing-key",
 			autostart: false,
 		}),
+	);
+	restore(
+		spyOn(bootFat, "readBootFatFault").mockResolvedValue({ state: "absent" }),
 	);
 	restore(
 		spyOn(relays, "getRelays").mockReturnValue({
@@ -261,6 +273,7 @@ test.each([false, true])(
 			autostart: false,
 			hardwareKind: "rk3588",
 			data: { used: 123, total: 456 },
+			bootFat: { state: "absent" },
 		});
 		const facts = JSON.stringify({ ...result, secrets: undefined });
 		for (const secret of [
@@ -274,6 +287,41 @@ test.each([false, true])(
 			expect(facts).not.toContain(secret);
 	},
 );
+
+test("the device state is collected for the bundle's own boots and events", async () => {
+	const base = (await fixture.list())[0];
+	if (!base) throw new Error("missing base");
+	const prev = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+	const rows = [
+		{ ...base, current: true, index: 0 },
+		{ ...base, bootId: prev, index: -1 },
+	];
+	fixture.list.mockResolvedValue(rows);
+	const event = {
+		id: "event-one",
+		seq: 1,
+		bootId: prev,
+		at: 1,
+		code: "shutdown_requested",
+		family: "device" as const,
+		severity: "info" as const,
+		params: {},
+	};
+	spyOn(stored, "readEvents").mockReturnValue([event]);
+	const state = { ...bundleStateFixture(), uptimeSeconds: 42 };
+	const collect = spyOn(bundleState, "collectBundleState").mockResolvedValue(
+		state,
+	);
+	const result = await collectBundleData();
+	expect(collect).toHaveBeenCalledWith({
+		boots: rows,
+		journalBoots: [bootId, prev],
+		events: [event],
+		secrets: result.secrets,
+	});
+	expect(result.state).toEqual(state);
+	expect(result.events).toEqual([event]);
+});
 
 test("every held credential class including disconnected router logins is collected solely for redaction", async () => {
 	restore(
@@ -340,4 +388,34 @@ test("the credential snapshot returns copies without private identity or verific
 	expect(credentials.getStoredModemCredentials()).toEqual([
 		{ username: "router-user", password: "router-pass" },
 	]);
+});
+
+test("the /boot FAT fault marker's classification goes into the bundle settings", async () => {
+	for (const fault of [
+		{ state: "present", reason: "fsck_findings", exit: 1, errno: null },
+		{ state: "present", reason: "os_error", exit: null, errno: "EBUSY" },
+		{ state: "unreadable", errno: "EIO" },
+	] as const) {
+		restore(spyOn(bootFat, "readBootFatFault").mockResolvedValue(fault));
+		expect((await collectBundleData()).settings.bootFat).toEqual(fault);
+	}
+});
+
+test("a boot FAT fact that matches a held credential is left out, and the bundle still collects", async () => {
+	restore(
+		spyOn(hotspots, "getAllHotspotCredentials").mockReturnValue([
+			{ ssid: "private-network", password: "geometry" },
+		]),
+	);
+	restore(
+		spyOn(bootFat, "readBootFatFault").mockResolvedValue({
+			state: "present",
+			reason: "geometry",
+			exit: null,
+			errno: null,
+		}),
+	);
+	const result = await collectBundleData();
+	expect(result.settings).not.toHaveProperty("bootFat");
+	expect(result.secrets).toContainEqual({ kind: "hotspot", value: "geometry" });
 });
