@@ -23,16 +23,16 @@ import AppDialog from '$lib/components/dialogs/AppDialog.svelte';
 import { Badge } from '$lib/components/ui/badge';
 import { Button } from '$lib/components/ui/button';
 import { notificationLogKey } from '$lib/device-logs/log-pointer-keys';
-import { requestDialog } from '$lib/stores/dialog-request.svelte';
 import { getDisplayProfile, prefersEinkTheme } from '$lib/stores/display-profile.svelte';
 import { getPersistent } from '$lib/stores/notifications.svelte';
 import { cn } from '$lib/utils';
-
 import KeepWords from '../system-logs/KeepWords.svelte';
+import ModemRecoveryAction from './ModemRecoveryAction.svelte';
 import {
 	dismissPersistentNotification,
 	NOTIFICATION_ICONS,
 	persistentNotificationText,
+	runNotificationAction,
 } from './notification-presentation';
 
 function lookupLabel(key: string): string {
@@ -103,15 +103,17 @@ const TONES: Record<NotificationType, string> = {
 						<p class="text-foreground text-sm leading-relaxed break-words text-pretty [word-break:auto-phrase] [&:lang(ko)]:break-keep [&:lang(zh)]:break-keep [&:lang(zh)]:text-balance">
 							<KeepWords text={persistentNotificationText(item)} />
 						</p>
-						{#if item.action?.kind === 'navigate'}
+						{#if item.action?.kind === 'confirm-modem-record'}
+							{#key item.action.token}<ModemRecoveryAction token={item.action.token} />{/key}
+						{:else if item.action}
+							{const action = item.action}
 							<Button
 								class="mt-2 me-2 h-7 px-2 text-xs"
 								size="sm"
 								variant="outline"
 								data-testid="notification-action"
 								onclick={() => {
-									const target = item.action?.target;
-									if (target) requestDialog(target);
+									void runNotificationAction(action, item.name);
 									open = false;
 								}}
 							>
