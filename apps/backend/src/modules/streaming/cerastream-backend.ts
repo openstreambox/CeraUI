@@ -149,7 +149,6 @@ import {
 	effectiveAudioInputs,
 	launchAudioPlan,
 } from "./audio-inputs.ts";
-import { cameraFeedReadPipeline } from "./camera-feed-read.ts";
 import {
 	type AuthorityIo,
 	authorityLost,
@@ -166,6 +165,7 @@ import {
 	settleBound,
 	speaksAuthority,
 } from "./authority-stop.ts";
+import { cameraFeedReadPipeline } from "./camera-feed-read.ts";
 import {
 	beginCapabilitiesEpoch,
 	getCurrentCapabilities,
