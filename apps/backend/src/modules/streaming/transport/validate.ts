@@ -39,6 +39,8 @@
  * the procedure does that resolution and hands the IP down here.
  */
 
+import { isIP } from "node:net";
+
 import { logger } from "../../../helpers/logger.ts";
 
 /** Hard upper bound on how long a single probe may run. */
@@ -64,7 +66,9 @@ export async function probeReachability(
 	port: number,
 	timeoutMs: number = PROBE_TIMEOUT_MS,
 ): Promise<ProbeResult> {
-	return await new Promise<ProbeResult>((resolve) => {
+	if (isIP(ip) === 0)
+		throw new TypeError("UDP reachability requires an IP literal");
+	return await new Promise<ProbeResult>((resolve, reject) => {
 		let settled = false;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		let socket: Awaited<ReturnType<typeof Bun.udpSocket>> | undefined;
@@ -81,19 +85,28 @@ export async function probeReachability(
 			resolve(result);
 		};
 
-		Bun.udpSocket({
-			connect: { hostname: ip, port },
-			socket: {
-				// Any inbound datagram from the connected peer proves reachability.
-				data(): void {
-					finish({ reachable: true });
-				},
-				// On a connected UDP socket an ICMP port-unreachable surfaces here.
-				error(): void {
-					finish({ reachable: false, reason: "refused" });
-				},
-			},
-		})
+		timer = setTimeout(
+			() => finish({ reachable: false, reason: "timeout" }),
+			timeoutMs,
+		);
+
+		Promise.resolve()
+			.then(() =>
+				Bun.udpSocket({
+					hostname: isIP(ip) === 6 ? "::" : "0.0.0.0",
+					connect: { hostname: ip, port },
+					socket: {
+						// Any inbound datagram from the connected peer proves reachability.
+						data(): void {
+							finish({ reachable: true });
+						},
+						// On a connected UDP socket an ICMP port-unreachable surfaces here.
+						error(): void {
+							finish({ reachable: false, reason: "refused" });
+						},
+					},
+				}),
+			)
 			.then((s) => {
 				if (settled) {
 					try {
@@ -104,10 +117,7 @@ export async function probeReachability(
 					return;
 				}
 				socket = s;
-				timer = setTimeout(
-					() => finish({ reachable: false, reason: "timeout" }),
-					timeoutMs,
-				);
+
 				try {
 					s.send(PROBE_PAYLOAD);
 				} catch {
@@ -117,11 +127,26 @@ export async function probeReachability(
 				}
 			})
 			.catch((err) => {
-				// Socket creation/connect failed — treat as a hard refusal, but
-				// surface the discarded cause at debug so a systemic bind/socket
-				// failure is not invisible behind every "refused" verdict.
-				logger.debug("probeReachability: socket setup failed", { err });
-				finish({ reachable: false, reason: "refused" });
+				// Bun system errors carry a code; family availability is a normal
+				// reachability failure, while unexpected setup errors must reject.
+				if (
+					err instanceof Error &&
+					"code" in err &&
+					[
+						"ENETUNREACH",
+						"EHOSTUNREACH",
+						"EAFNOSUPPORT",
+						"EADDRNOTAVAIL",
+					].includes(String(err.code))
+				) {
+					logger.debug("probeReachability: socket setup failed", { err });
+					finish({ reachable: false, reason: "refused" });
+				} else {
+					if (settled) return;
+					settled = true;
+					clearTimeout(timer);
+					reject(err);
+				}
 			});
 	}).catch((err: unknown): ProbeResult => {
 		if (
