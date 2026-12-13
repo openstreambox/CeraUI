@@ -211,20 +211,25 @@ describe("run() trace lines for routine network reads", () => {
 		expect(traces("run: ip rule add fwmark 0x1 table 100")).toBe(3);
 	});
 
-	test("a failing polled read is traced, and so is the next success", async () => {
+	test("a failing polled read names itself in its error, and the next run is traced", async () => {
 		await run("ip", ["rule", "show"]);
 		await run("ip", ["rule", "show"]);
 		expect(traces("run: ip rule show")).toBe(1);
 
+		// Nothing is logged after the fact: the failure's own error says which
+		// command it was, and a line written once the call has returned would
+		// land after its caller may already have moved on.
 		writeFileSync(failMarker, "");
-		await expect(run("ip", ["rule", "show"])).rejects.toBeInstanceOf(Error);
-		expect(traces("run: ip rule show")).toBe(2);
+		await expect(run("ip", ["rule", "show"])).rejects.toThrow(
+			"Command failed: ip rule show",
+		);
+		expect(traces("run: ip rule show")).toBe(1);
 
 		rmSync(failMarker);
 		await run("ip", ["rule", "show"]);
-		expect(traces("run: ip rule show")).toBe(3);
+		expect(traces("run: ip rule show")).toBe(2);
 		await run("ip", ["rule", "show"]);
-		expect(traces("run: ip rule show")).toBe(3);
+		expect(traces("run: ip rule show")).toBe(2);
 	});
 
 	test("quiet still skips the trace entirely", async () => {

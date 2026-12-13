@@ -25,7 +25,7 @@
  *
  * A routine read (a read-only shape of ip, tc, nft, iw, ifconfig, nmcli or
  * mmcli, classified from its argv alone) is traced the first time it runs,
- * again after it failed, and otherwise at most once per
+ * again on the run after it failed, and otherwise at most once per
  * {@link ROUTINE_READ_TRACE_INTERVAL_MS}. Every other command, and every
  * change, is traced on every run as before. The classification is
  * deliberately narrow: anything it does not recognise as a read keeps its line.
