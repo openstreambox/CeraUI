@@ -2,12 +2,12 @@
  * Modem Zod schemas
  */
 import { z } from 'zod';
-
 import {
 	CAPABILITY_MODULE_MUTATION_KINDS,
 	CAPABILITY_MODULE_MUTATION_REFUSALS,
 	capabilityModuleClaimsSchema,
 } from './capability-modules.schema';
+import { radioHealthSchema } from './radio-health.schema';
 
 // Modem network type enum
 export const modemNetworkTypeSchema = z.enum(['3g', '4g', '4g3g', '5g', '5g4g', '5g3g', '5g4g3g']);
@@ -68,6 +68,12 @@ export const modemConfigSchema = z.object({
 	// then silently discard. ABSENT = a backend that predates the field: the
 	// switch stays offered, exactly as before.
 	autoconfig_supported: z.boolean().optional(),
+	// Where the APN came from, so the dialog can say it was chosen for the
+	// operator to check. `provider-database`: the APN listed for the SIM's own
+	// network, written because Automatic APN would have picked a different one.
+	// `not-listed`: Automatic APN is on, but the database lists nothing for the
+	// SIM's own network. ABSENT = nothing to say (or an older backend).
+	apn_source: z.enum(['provider-database', 'not-listed']).optional(),
 });
 export type ModemConfig = z.infer<typeof modemConfigSchema>;
 
@@ -502,6 +508,16 @@ export const MODEM_MUTATION_HISTORY_CAP = 32;
 export const modemMutationEntrySchema = z.object({
 	version: z.literal(MODEM_MUTATION_JOURNAL_VERSION),
 	stableKey: z.string().min(1),
+	// A verified USB serial identity can supplement, but never replace, the port key.
+	unitLinkId: z.string().min(1).optional(),
+	// At creation the modem had a serial, but no device number proved it was
+	// this device's: its unit is unknown, not absent, so descriptor equality
+	// cannot verify a rollback of this entry.
+	unitUnproven: z.literal(true).optional(),
+	deviceVidPid: z
+		.string()
+		.regex(/^[0-9a-f]{4}:[0-9a-f]{4}$/)
+		.optional(),
 	kind: modemMutationKindSchema,
 	state: modemMutationStateSchema,
 	attemptId: z.string().min(1),
@@ -577,10 +593,27 @@ export const modemMutationDecommissionInputSchema = z
 	.strict();
 export type ModemMutationDecommissionInput = z.infer<typeof modemMutationDecommissionInputSchema>;
 
+export const modemClearUnreadableRecordInputSchema = z
+	.object({
+		token: z.uuid(),
+		confirm: z.literal(true),
+	})
+	.strict();
+
+export type ModemClearUnreadableRecordInput = z.infer<typeof modemClearUnreadableRecordInputSchema>;
+
 export const modemMutationRebaselineInputSchema = z
 	.object({ stableKey: z.string().min(1), confirm: z.literal(true) })
 	.strict();
 export type ModemMutationRebaselineInput = z.infer<typeof modemMutationRebaselineInputSchema>;
+
+// The modem firmware's active carrier configuration (Qualcomm PDC/MBN), as
+// ModemManager publishes it. Read-only; see `carrier_config` on the modem row.
+export const modemCarrierConfigSchema = z.object({
+	name: z.string().min(1),
+	revision: z.string().min(1).optional(),
+});
+export type ModemCarrierConfig = z.infer<typeof modemCarrierConfigSchema>;
 
 export const modemDataUsageSchema = z.object({
 	session_bytes: z.number().int().nonnegative(),
@@ -1575,7 +1608,14 @@ export function modemRecoveryPort(idPath: string | undefined) {
 // re-derived rather than imported — the vocabulary differs too (mmcli speaks
 // `2g/3g/4g/5g`, the D-Bus library speaks `gsm/umts/lte/5gnr`), so this is a
 // translation boundary and not a duplication.
-export const FIVE_G_PREFERENCES = ['5g-only', 'prefer-5g', 'prefer-4g', '5g-off'] as const;
+export const FIVE_G_PREFERENCES = [
+	'auto',
+	'lte-only',
+	'5g-only',
+	'prefer-5g',
+	'prefer-4g',
+	'5g-off',
+] as const;
 export const fiveGPreferenceSchema = z.enum(FIVE_G_PREFERENCES);
 export type FiveGPreference = z.infer<typeof fiveGPreferenceSchema>;
 
@@ -1601,6 +1641,48 @@ export const nrModeSelectionSchema = z.object({
 });
 export type NrModeSelection = z.infer<typeof nrModeSelectionSchema>;
 
+export const modeTrialRecordSchema = z.object({
+	at: z.number(),
+	source: z.enum(['manual', 'evaluator']),
+	current: fiveGPreferenceSchema.nullable(),
+	target: fiveGPreferenceSchema.nullable(),
+	window: z.enum(['covered', 'preflight', 'idle', 'unavailable']).optional(),
+	hint: z.string().nullable().optional(),
+	coverage: z
+		.object({
+			share: z.number().nullable(),
+			requiredRoom: z.number().nullable(),
+			measuredRoom: z.number().nullable(),
+			others: z
+				.array(
+					z.object({
+						ready: z.boolean(),
+						load: z.number().optional(),
+						cleanPeak: z.number().optional(),
+						peakAge: z.number().optional(),
+						rttP95: z.number().optional(),
+						nakRising: z.boolean().optional(),
+					}),
+				)
+				.nullable(),
+		})
+		.optional(),
+	beforeBucket: z
+		.string()
+		.regex(/^[a-f0-9]{64}$/)
+		.nullable(),
+	afterBucket: z
+		.string()
+		.regex(/^[a-f0-9]{64}$/)
+		.nullable(),
+	beforeDeliveredUpload: z.number().nullable(),
+	afterDeliveredUpload: z.number().nullable(),
+	outcome: z.enum(['would-try', 'would-not-try', 'applied', 'not-confirmed']),
+	reasons: z.array(z.string()),
+	estimatedLinkOutSeconds: z.number().nullable(),
+});
+export type ModeTrialRecord = z.infer<typeof modeTrialRecordSchema>;
+export const MODE_HISTORY_WIRE_LIMIT = 10;
 /**
  * The module's READ half, stamped on a modem row only when its claim is
  * surfaceable (`capable` / `certified`).
@@ -1612,6 +1694,15 @@ export type NrModeSelection = z.infer<typeof nrModeSelectionSchema>;
  * never made and cannot get back to.
  */
 export const modemFiveGPreferenceSchema = z.object({
+	/** The streamer's saved choice: an intent, never the live read (`active`). */
+	lock: fiveGPreferenceSchema.optional(),
+	/**
+	 * Whether the radio's live pair is the saved choice's pair. `false` is shown
+	 * plainly with an offer to apply it again; nothing re-applies it by itself.
+	 */
+	lock_matches: z.boolean().optional(),
+	/** The newest records only; the full bounded history stays on the device. */
+	history: z.array(modeTrialRecordSchema).max(MODE_HISTORY_WIRE_LIMIT).optional(),
 	offered: z.array(fiveGPreferenceSchema),
 	active: fiveGPreferenceSchema.nullable(),
 	nr_mode: nrModeSelectionSchema,
@@ -1668,6 +1759,11 @@ export type SetFiveGPreferenceFailure = z.infer<typeof setFiveGPreferenceFailure
 export const setFiveGPreferenceOutputSchema = z.object({
 	success: z.boolean(),
 	applied: fiveGPreferenceSchema.optional(),
+	/**
+	 * Success only: whether the choice was also saved on this device. `false`
+	 * means the modem DID change but the choice is not kept as the saved one.
+	 */
+	saved: z.boolean().optional(),
 	refusal: capabilityMutationRefusalSchema.optional(),
 	error: setFiveGPreferenceFailureSchema.optional(),
 });
@@ -1856,6 +1952,9 @@ export const modemSchema = z.object({
 	// Why this modem/slot is currently unusable, in operator-facing terms. Drives
 	// the disabled-with-reason row rather than a silently missing entry.
 	availability_reason: z.string().optional(),
+	// A network-type change restarts this modem (`networkTypeChangeRestartsModem`),
+	// so the settings dialog says so before the save. Absent otherwise.
+	network_type_restart: z.boolean().optional(),
 	// Display label for the active SIM slot on a multi-slot board.
 	slot_label: z.string().optional(),
 	// Short USB port label for display; not unique across controllers.
@@ -1866,6 +1965,11 @@ export const modemSchema = z.object({
 	data_usage: modemDataUsageSchema.optional(),
 	data_usage_policy: modemDataUsagePolicySchema.optional(),
 	firmware_revision: z.string().optional(),
+	// The modem firmware's active carrier configuration as ModemManager reads it
+	// (`Modem.CarrierConfiguration` + `…Revision`; Qualcomm PDC/MBN such as `GCF`,
+	// `ATT`, `VZW`). Read-only, and NOT the APN profile. OMITTED when MM reports
+	// none; `revision` is omitted on its own when MM gives a name without one.
+	carrier_config: modemCarrierConfigSchema.optional(),
 	// The SIM's OWN number(s) — ModemManager's `Modem.OwnNumbers`. SENSITIVE: it
 	// is the subscriber's telephone number, so it is redacted from every log even
 	// though the UI DISPLAYS it behind an explicit reveal.
@@ -1888,6 +1992,7 @@ export const modemSchema = z.object({
 	iccid: z.string().min(1).optional(),
 	esim: modemEsimSchema.optional(),
 	cell_info: modemCellInfoSchema.optional(),
+	radio_health: radioHealthSchema.optional(),
 	// Why the radio is not registered, when the network said so. Absent means
 	// "the network stated no rejection", never "there is no problem".
 	registration_rejection: modemRegistrationRejectionSchema.optional(),
@@ -1998,6 +2103,12 @@ export type ModemConfigApplied = z.infer<typeof modemConfigAppliedSchema>;
  */
 export const modemConfigRefusalSchema = z.enum([
 	'device_busy',
+	// A network-type change on a build that applies it only after a restart
+	// (`networkTypeChangeRestartsModem`) was refused before anything was written,
+	// because that restart cannot run: another restart is running or ran
+	// recently, or the modem's USB device could not be read or has no qualified
+	// restart. Without the restart the write would leave the modem hung.
+	'restart_unavailable',
 	'unknown_modem',
 	'unconfigured_modem',
 	'invalid_config',
@@ -2033,8 +2144,36 @@ export const modemConfigOutputSchema = z.object({
 	// exactly as badly as the reverse, so this reports what actually happened
 	// rather than what the dialog predicted.
 	reconnected: z.boolean().optional(),
+	// The save restarted the modem to apply its network type: it is offline for
+	// about two minutes, and the type it comes back with is checked then.
+	restarting: z.boolean().optional(),
 });
 export type ModemConfigOutput = z.infer<typeof modemConfigOutputSchema>;
+
+/**
+ * Modem builds whose firmware hangs its AT port on a network-type write, keyed
+ * on model AND exact firmware, like every other measured quirk: another build
+ * of the same model has its own evidence or none.
+ *
+ * Measured on the Fibocom FM350-GL, firmware 81600.0000.00.29.18.01, USB mode
+ * 41: every `AT+GTACT` write, which is what ModemManager's allowed-modes change
+ * sends, left the AT port silent until a module restart, and ModemManager then
+ * dropped the modem as invalid. So a network-type change on that build needs a
+ * restart: the dialog says so before the save, and the device restarts the
+ * module right after the write. The device decides, from the same rule, and
+ * publishes it per row as `network_type_restart`.
+ */
+const NETWORK_TYPE_RESTART_BUILDS: ReadonlySet<string> = new Set([
+	'FM350-GL\u000081600.0000.00.29.18.01',
+]);
+
+export function networkTypeChangeRestartsModem(
+	model: string | undefined,
+	firmware: string | undefined,
+): boolean {
+	if (model === undefined || firmware === undefined) return false;
+	return NETWORK_TYPE_RESTART_BUILDS.has(`${model.trim()}\u0000${firmware.trim()}`);
+}
 
 // Modem scan input schema
 export const modemScanInputSchema = z.object({

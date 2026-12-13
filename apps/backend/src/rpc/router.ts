@@ -1,9 +1,11 @@
+import { moblinkOwner } from "../modules/moblink/runtime";
+import { createMoblinkProcedures } from "./procedures/moblink.procedure";
+import { runtimeAllowsDevelopment } from "./runtime-mode.ts";
 /**
  * RPC Router - Main router combining all procedures
  */
 
 import { os } from "@orpc/server";
-
 import {
 	configureAddonProcedure,
 	getAddonStatusProcedure,
@@ -30,10 +32,20 @@ import {
 	bluetoothTrustProcedure,
 	getBluetoothStatusProcedure,
 } from "./procedures/bluetooth.procedure.ts";
+import { captivePortalProcedure } from "./procedures/captive-portal.procedure.ts";
 import {
 	devEmitProcedure,
 	devRebindWifiProcedure,
+	devScenarioApplyProcedure,
+	devScenarioResetProcedure,
+	devScenarioStatusProcedure,
 } from "./procedures/dev.procedure.ts";
+import {
+	helperOfferProcedure,
+	helperRetryPortProcedure,
+	helperUsb2Procedure,
+} from "./procedures/devices.procedure.ts";
+import { esimOperationProcedure } from "./procedures/esim.procedure.ts";
 import {
 	clearEventsProcedure,
 	eventBootsProcedure,
@@ -55,6 +67,7 @@ import {
 } from "./procedures/logs.procedure.ts";
 import {
 	acknowledgeMutationProcedure,
+	clearUnreadableRecordProcedure,
 	configureModemProcedure,
 	decommissionMutationProcedure,
 	getAllModemsProcedure,
@@ -64,6 +77,7 @@ import {
 	getModemGpsProcedure,
 	getModemSmsProcedure,
 	getModemUssdProcedure,
+	getRadioHealthProcedure,
 	getUsbModeOptionsProcedure,
 	listMutationBlocksProcedure,
 	rebaselineMutationProcedure,
@@ -93,10 +107,16 @@ import {
 	setRouterSubnetProcedure,
 } from "./procedures/modems-router.procedure.ts";
 import {
+	answerNetworkChangeNoticeProcedure,
 	configureNetworkInterfaceProcedure,
+	confirmNetworkChangeProcedure,
+	getChangeSafetyStatusProcedure,
 	getNetworkInterfacesProcedure,
+	getSharingPolicyProcedure,
 	setEthernetRoleProcedure,
 	setNetworkIngestEnabledProcedure,
+	setSharingPolicyProcedure,
+	undoKeptNetworkChangeProcedure,
 } from "./procedures/network.procedure.ts";
 import {
 	dismissNotificationProcedure,
@@ -106,6 +126,10 @@ import {
 	completePairingProcedure,
 	generateClaimCodeProcedure,
 } from "./procedures/pairing.procedure.ts";
+import {
+	getPhoneBoxProcedure,
+	setPhoneWayProcedure,
+} from "./procedures/phone-box.procedure";
 import { relayValidateProcedure } from "./procedures/relay.procedure.ts";
 import {
 	getRelaysProcedure,
@@ -117,12 +141,15 @@ import {
 	getEngineProcedure,
 	getMockHardwareProcedure,
 	getPipelinesProcedure,
+	keepReconnectingProcedure,
 	listDevicesProcedure,
 	reloadAudioDelayProcedure,
+	restartConnectionProcedure,
 	setBitrateProcedure,
 	setConfigProcedure,
 	setMockDeviceAttachedProcedure,
 	setMockHardwareProcedure,
+	setReconnectProcedure,
 	setSourceVisibilityProcedure,
 	streamHealthProcedure,
 	streamingStartProcedure,
@@ -159,6 +186,9 @@ import {
 	sshStartProcedure,
 	sshStopProcedure,
 	startUpdateProcedure,
+	tailscaleJoinProcedure,
+	tailscaleLogoutProcedure,
+	tailscaleSetEnabledProcedure,
 	updateOutcomeProcedure,
 } from "./procedures/system.procedure.ts";
 import { heartbeatProcedure } from "./procedures/ui.procedure.ts";
@@ -186,6 +216,7 @@ import type { RPCContext } from "./types.ts";
 const base = os.$context<RPCContext>();
 
 const stableRoutes = {
+	moblink: base.router(createMoblinkProcedures(moblinkOwner)),
 	ui: base.router({ heartbeat: heartbeatProcedure }),
 	logs: base.router({
 		query: queryLogsProcedure,
@@ -216,6 +247,9 @@ const stableRoutes = {
 	streaming: base.router({
 		start: streamingStartProcedure,
 		stop: streamingStopProcedure,
+		restartConnection: restartConnectionProcedure,
+		keepReconnecting: keepReconnectingProcedure,
+		setReconnect: setReconnectProcedure,
 		setBitrate: setBitrateProcedure,
 		getPipelines: getPipelinesProcedure,
 		getAudioCodecs: getAudioCodecsProcedure,
@@ -238,6 +272,8 @@ const stableRoutes = {
 
 	modems: base.router({
 		getAll: getAllModemsProcedure,
+		getRadioHealth: getRadioHealthProcedure,
+		esimOperation: esimOperationProcedure,
 		configure: configureModemProcedure,
 		scan: scanModemProcedure,
 		unlockSim: unlockSimProcedure,
@@ -268,11 +304,13 @@ const stableRoutes = {
 		ussdCancel: ussdCancelProcedure,
 		listMutationBlocks: listMutationBlocksProcedure,
 		acknowledgeMutation: acknowledgeMutationProcedure,
+		clearUnreadableRecord: clearUnreadableRecordProcedure,
 		decommissionMutation: decommissionMutationProcedure,
 		rebaselineMutation: rebaselineMutationProcedure,
 	}),
 
 	wifi: base.router({
+		portal: captivePortalProcedure,
 		getStatus: getWifiStatusProcedure,
 		connect: wifiConnectProcedure,
 		disconnect: wifiDisconnectProcedure,
@@ -286,6 +324,12 @@ const stableRoutes = {
 		setCountry: setWifiCountryProcedure,
 		getAdapterModes: getWifiAdapterModesProcedure,
 		setAdapterMode: setWifiAdapterModeProcedure,
+	}),
+
+	devices: base.router({
+		helperOffer: helperOfferProcedure,
+		retryPort: helperRetryPortProcedure,
+		usb2: helperUsb2Procedure,
 	}),
 
 	bluetooth: base.router({
@@ -305,10 +349,18 @@ const stableRoutes = {
 		getInterfaces: getNetworkInterfacesProcedure,
 		configure: configureNetworkInterfaceProcedure,
 		setIngestEnabled: setNetworkIngestEnabledProcedure,
+		getSharingPolicy: getSharingPolicyProcedure,
+		setSharingPolicy: setSharingPolicyProcedure,
 		setEthernetRole: setEthernetRoleProcedure,
+		getChangeSafety: getChangeSafetyStatusProcedure,
+		confirmChange: confirmNetworkChangeProcedure,
+		undoKeptChange: undoKeptNetworkChangeProcedure,
+		answerChangeNotice: answerNetworkChangeNoticeProcedure,
 	}),
 
 	system: base.router({
+		getPhoneBox: getPhoneBoxProcedure,
+		setPhoneWay: setPhoneWayProcedure,
 		getRevisions: getRevisionsProcedure,
 		getSensors: getSensorsProcedure,
 		getLog: getLogProcedure,
@@ -329,6 +381,9 @@ const stableRoutes = {
 		sshStop: sshStopProcedure,
 		sshSetPersistent: sshSetPersistentProcedure,
 		sshResetPassword: sshResetPasswordProcedure,
+		tailscaleJoin: tailscaleJoinProcedure,
+		tailscaleSetEnabled: tailscaleSetEnabledProcedure,
+		tailscaleLogout: tailscaleLogoutProcedure,
 		getCloudProviders: getCloudProvidersProcedure,
 		setRemoteConfig: setRemoteConfigProcedure,
 		setAutostart: setAutostartProcedure,
@@ -371,12 +426,17 @@ const stableRoutes = {
 // HARD-GATED: the `dev` namespace is registered ONLY outside production, so in a
 // production build `dev.*` paths resolve to "Unknown procedure path".
 export const appRouter = os.$context<RPCContext>().router(
-	process.env.NODE_ENV !== "production"
+	process.env.NODE_ENV !== "production" && runtimeAllowsDevelopment()
 		? {
 				...stableRoutes,
 				dev: base.router({
 					emit: devEmitProcedure,
 					rebindWifi: devRebindWifiProcedure,
+					scenario: base.router({
+						apply: devScenarioApplyProcedure,
+						reset: devScenarioResetProcedure,
+						status: devScenarioStatusProcedure,
+					}),
 				}),
 			}
 		: stableRoutes,

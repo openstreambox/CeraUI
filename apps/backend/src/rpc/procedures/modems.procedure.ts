@@ -1,3 +1,6 @@
+import { radioHealthListSchema } from "@ceraui/rpc/schemas";
+import { confirmUnreadableRecord } from "../../modules/modems/mutation-damage.ts";
+import { getRadioHealth } from "../../modules/modems/radio-health-runtime.ts";
 /**
  * Modems Procedures
  * Wraps existing modem logic from modules/modems/
@@ -11,6 +14,7 @@ import {
 	modemBandsInputSchema,
 	modemBandsOutputSchema,
 	modemCapabilitiesOutputSchema,
+	modemClearUnreadableRecordInputSchema,
 	modemConfigInputSchema,
 	modemConfigOutputSchema,
 	modemGpsInputSchema,
@@ -121,8 +125,9 @@ import {
 } from "../../modules/modems/ussd.ts";
 import { withModemUpdateLock } from "../../modules/network/state/device-lock.ts";
 import { isRecoveryPending } from "../../modules/streaming/recovery-barrier.ts";
+import { isStreamSessionUnconfirmed } from "../../modules/streaming/stream-liveness.ts";
 import { getIsStreaming } from "../../modules/streaming/streaming.ts";
-import { isRealDevice } from "../../modules/system/device-detection.ts";
+import { hasCapability } from "../../modules/system/board-capabilities.ts";
 import { authMiddleware } from "../middleware/auth.middleware.ts";
 import { cellularReadyMiddleware } from "../middleware/cellular.middleware.ts";
 import type { RPCContext } from "../types.ts";
@@ -136,12 +141,21 @@ const baseProcedure = os.$context<RPCContext>();
 // three deliberately skip the cellular readiness gate below.
 export const authedProcedure = baseProcedure.use(authMiddleware);
 
-// Procedures that read the live cellular backend must pass this readiness gate.
+// Procedures that access modems require a ready cellular stack. Disk-only recovery
+// and configuration remain available while ModemManager is initializing.
 export const modemProcedure = authedProcedure.use(cellularReadyMiddleware);
 
 /**
  * Get all modems procedure
  */
+export const getRadioHealthProcedure = modemProcedure
+	.output(radioHealthListSchema)
+	.handler(() =>
+		radioHealthListSchema.parse(
+			getRadioHealth(getCommittedModemsWireMessage()),
+		),
+	);
+
 export const getAllModemsProcedure = modemProcedure
 	.output(modemListSchema)
 	.handler(() => {
@@ -462,7 +476,7 @@ export const getUsbModeOptionsProcedure = modemProcedure
 			);
 			return getMockUsbModeOptions(input.device);
 		}
-		if (!(await isRealDevice())) {
+		if (!(await hasCapability("modem-control"))) {
 			return { certified: [], suppressed: "unavailable_in_emulated_mode" };
 		}
 		return resolveUsbModeOptions(input.device, getUsbModeDispatchDeps());
@@ -493,10 +507,10 @@ export const setFccUnlockProcedure = modemProcedure
 	.input(setFccUnlockInputSchema)
 	.output(setFccUnlockOutputSchema)
 	.handler(async ({ input }) => {
-		if (!(await isRealDevice())) {
+		if (!(await hasCapability("modem-control"))) {
 			return { success: false, error: "unavailable_in_emulated_mode" } as const;
 		}
-		if (getIsStreaming()) {
+		if (getIsStreaming() || isStreamSessionUnconfirmed()) {
 			return { success: false, refusal: "streaming_active" } as const;
 		}
 		try {
@@ -545,11 +559,11 @@ export const setUsbModeProcedure = modemProcedure
 			return { success: false, error: "provisioning_disabled" };
 		}
 
-		if (!(await isRealDevice())) {
+		if (!(await hasCapability("modem-control"))) {
 			return { success: false, error: "unavailable_in_emulated_mode" };
 		}
 
-		if (getIsStreaming()) {
+		if (getIsStreaming() || isStreamSessionUnconfirmed()) {
 			return { success: false, error: "streaming_active" };
 		}
 
@@ -584,8 +598,8 @@ export const setUsbModeProcedure = modemProcedure
  *     lease is taken or anything is journaled;
  *   - the streaming refusal and the per-device lease are the shared
  *     mutation-safety contract's, reached through that same helper;
- *   - the catalog check is the module's own, and it runs FIRST, so a posture this
- *     radio never advertised never contends for a device lease.
+ *   - the catalog check is the module's own, after acquiring the shared mode
+ *     write slot and reading the current pair.
  *
  * The emulated-mode case needs no branch either: a dev host has no modem for
  * `resolveModemIndex` to find, so it answers the honest `unknown_modem` rather
@@ -622,6 +636,13 @@ export const acknowledgeMutationProcedure = authedProcedure
 	.handler(({ input, signal }) =>
 		acknowledgeMutation(input.stableKey, input.mode, signal),
 	);
+
+// Operates only on an outstanding journal offer. It needs authentication but
+// no initialized MM adapter or modem row to repair on-disk recovery state.
+export const clearUnreadableRecordProcedure = authedProcedure
+	.input(modemClearUnreadableRecordInputSchema)
+	.output(modemMutationAckOutputSchema)
+	.handler(({ input }) => confirmUnreadableRecord(input.token));
 
 export const decommissionMutationProcedure = authedProcedure
 	.input(modemMutationDecommissionInputSchema)
@@ -752,7 +773,7 @@ export const setModemBandsProcedure = modemProcedure
 	.input(setModemBandsInputSchema)
 	.output(setModemBandsOutputSchema)
 	.handler(async ({ input }) => {
-		if (!(await isRealDevice())) {
+		if (!(await hasCapability("modem-control"))) {
 			return { success: false, error: "unsupported" as const };
 		}
 		const outcome = await applyBandLock(input.device, input.bands);
