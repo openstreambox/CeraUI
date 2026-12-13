@@ -1,12 +1,13 @@
 import type {
 	AudioCodecs,
-	ConfigMessage,
 	CustomProviderInput,
 	ProviderSelection,
 	StreamingConfigInput,
 } from "@ceraui/rpc/schemas";
 
-import { rpc } from "$lib/rpc/client";
+import { rpc, rpcClient } from "$lib/rpc/client";
+import { NotSentError } from "$lib/rpc/rpc-error";
+import { noticeStopNotSent, stopOnceSignedIn } from "$lib/rpc/stop-intent";
 import { createPassword } from "$lib/stores/auth-status.svelte";
 import { sendSessionTransition } from "$lib/streaming/compositionWrites.svelte";
 
@@ -129,20 +130,45 @@ export const stopStreaming = async (
 	onSent?: () => void,
 	to: "idle" | "stop-resend" = "idle",
 ) => {
+	let declined = false;
+	const send = (transition: "idle" | "stop-resend") =>
+		sendSessionTransition(transition, () => {
+			if (prepareDispatch?.() === false) {
+				declined = true;
+				return undefined;
+			}
+			return rpc.streaming.stop(undefined, onSent);
+		});
 	try {
-		await sendSessionTransition(to, () =>
-			prepareDispatch?.() === false
-				? undefined
-				: rpc.streaming.stop(undefined, onSent),
-		);
+		await send(to);
 	} catch (error) {
+		if (
+			error instanceof NotSentError &&
+			error.reason === "reconnected" &&
+			rpcClient.isAwaitingSignIn()
+		) {
+			// Refused while the new socket is being signed in: keep it as the one
+			// pending Stop, sent once the session is back (rpc/stop-intent.ts).
+			await stopOnceSignedIn(async () => {
+				declined = false;
+				// The press already marked the edits waiting then as save-only.
+				await send("stop-resend");
+				// A later link change withdrew this Stop's claim while it waited
+				// (streaming-optimism): nothing went out, so say so.
+				if (declined) {
+					noticeStopNotSent();
+					throw new NotSentError("reconnected");
+				}
+			});
+			return;
+		}
 		console.error("Failed to stop streaming:", error);
 		throw error;
 	}
 };
 
 export const startStreaming = async (
-	readmit: () => ConfigMessage | undefined,
+	readmit: () => StreamingConfigInput | undefined,
 	onSent?: () => void,
 ) => {
 	try {

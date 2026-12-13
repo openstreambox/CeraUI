@@ -42,6 +42,63 @@ Missing priority defaults to info. Missing message remains empty with an
 explicit truncation flag; oversized messages retain their first 16 KiB.
 Journal byte arrays decode as UTF-8, retaining replacement characters for
 invalid message bytes. Invalid UTF-8 in the JSON transport itself is an error.
+
+Read-side key redaction: records written before a key joined the logger's
+rules stay in the persistent journal for its retention, so `parseRecord`
+applies the logger's key rules again before clipping. A parsed backend record's
+metadata first gets the write-time rules an older build lacked (a `config
+loaded` record keeps only the allowlisted config fields; an RPC trace of a
+procedure whose arguments are never logged loses them), then goes through
+`redactSensitiveKeys` (key rules only, no held-value matchers, so a scan stays
+within its budget). All text rules use the shared lexer in
+`helpers/secret-text-lexer.ts` with the logger's `isSensitiveKey`. It decodes
+each string with its own escapes, recursively, and masks a sensitive key's JSON
+string or number value, URI query assignment or prose assignment, to the end of
+the text when the value is cut off; only exactly a marker counts as already
+masked. A record that journald split can start inside an escaped string whose
+opening quote went to the previous piece; the text up to its first unescaped
+quote is then read again as that string's content.
+
+- `parseRecord` reads every message's JSON fields with
+  `redactJsonKeyValueText`, SRT passphrase fields left out, so a JSON value
+  under a secret key is already the plain marker when a download sees it.
+- The export (`export-redaction.ts`) applies `Redactor.keys` to each message's
+  original text before `known`, unless the held-value rules alone already
+  withhold the whole message (a held value in an encoded form). The bundle
+  (`bundle-body.ts`) passes `{ keys: true }` to `Redactor.text` for messages,
+  which merges the key spans with its other matches (held values, Bearer and
+  identifier patterns) on the same original text. Both cover every secret key:
+  SRT passphrase fields get `[REDACTED:srt_passphrase]`, a `key=` value that is
+  exactly one held secret keeps that secret's typed marker, and a held value
+  that crosses a key's value is masked with it as one span.
+- The viewer (query, around, follow) projects with `toViewerEntry`, which runs
+  the logger's text rules (`redactTextSecrets`); the logger writes with the
+  same function. Held values (SRT passphrases, stream IDs), labelled stream-ID
+  lines with their continuations, and the lexer's secret-key values are all
+  found on the original text and replaced as one set of spans: a held value
+  with a space in it isn't cut, a held value that is the name of a key the
+  lexer reads (`key=`, `"key":`) can't hide that key, and a line-ending opener
+  (`streamid={`) still marks its continuation lines. The older SRT field
+  patterns run after, on text the lexer already masked.
+- The fragment pass starts when the text before the first unescaped quote holds
+  an escaped quote, and follows up to 32 escaping levels. At a fragment's own
+  level it reads JSON fields only, not `key=` assignments, so decoding text that
+  was never a string doesn't make prose out of it.
+- An unquoted `key=` value ends at whitespace, at `#` in a URI, or at an `&`
+  that starts the next `name=`; an HTML entity such as `&#45;` stays inside it.
+
+Not covered: a split piece that starts inside a value, and an object or array
+under a sensitive key in unparsed text. Both are rare at journald's 48 KiB line
+limit.
+Accepted, all over-masking or failing closed rather than leaking: a key right
+after `\n`, `\t` or another escape letter is read without that letter, so a
+literal path such as `C:\npsk=x` has its `x` masked exactly like a split
+message's serialized line break; literal text that only looks escaped
+(`path=\"C:\\qpsk=x\"`) can have a value masked after decoding; a line whose
+secret value is itself a stream-ID label word (`ssh_pass=streamid mode=x`) is
+blanked whole by the labelled-line rule; and a held
+secret whose value is literally a marker word (`REDACTED`) makes the bundle
+refuse with `collision` once any marker is written.
 Classifier fields `messageId`, `unitField` and `pid` stay internal;
 `toLogEntry` removes them at the wire boundary.
 
