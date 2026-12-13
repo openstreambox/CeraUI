@@ -47,6 +47,7 @@ import {
 	withFailureClass,
 } from "./exec.ts";
 import { logger } from "./logger.ts";
+import { isRoutineRead, routineReadTraces } from "./run-trace.ts";
 
 /** Default stdout/stderr ceiling for buffered (execFile) commands: 10 MiB. */
 export const DEFAULT_MAX_BUFFER = 10 * 1024 * 1024;
@@ -61,8 +62,9 @@ export const DEFAULT_TIMEOUT_MS = 30_000;
 
 export type RunOpts = {
 	/**
-	 * Skip the per-call debug trace. Only for routine read-only probes that run
-	 * every second, where the trace would fill the device journal.
+	 * Skip the per-call debug trace, failures included. Only for read-only
+	 * probes that run every second. The network reads polled on the 5 s tick
+	 * need no flag: their repeat trace is already limited (run-trace.ts).
 	 */
 	quiet?: boolean;
 	/** Select stderr for commands whose machine receipt is on that channel. */
@@ -341,9 +343,16 @@ export async function run(
 	// Asked before anything is logged or started: an ended owner is silent.
 	assertOwnerMayRun(opts?.owner, [bin, ...args]);
 	const redacted = `${bin} ${redactArgv(args)}`.trim();
-	if (!opts?.quiet) logger.debug(`run: ${redacted}`);
+	// A polled read is traced on its first run, on the run after a failure
+	// and at a heartbeat (run-trace.ts); everything else on every run.
+	const routine = !opts?.quiet && isRoutineRead(bin, args);
+	const traced =
+		!opts?.quiet && (!routine || routineReadTraces.shouldTrace(redacted));
+	if (traced) logger.debug(`run: ${redacted}`);
 
 	if (opts?.signal?.aborted) {
+		// It never ran: its first real run is still traced.
+		if (routine) routineReadTraces.failed(redacted);
 		throw new RunAbortError(redacted);
 	}
 
@@ -357,6 +366,9 @@ export async function run(
 		});
 		return opts?.output === "stderr" ? stderr : stdout;
 	} catch (err) {
+		// The error names the command; the next run, failing or recovered, is
+		// traced again.
+		if (routine) routineReadTraces.failed(redacted);
 		if (err instanceof SpawnTimeoutError) {
 			throw err instanceof SpawnAbortError
 				? new RunAbortError(redacted, err.partialStdout, err.partialStderr)
