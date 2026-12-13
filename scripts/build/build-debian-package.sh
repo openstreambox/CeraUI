@@ -104,6 +104,7 @@ cp dist/99-ceralive-check-usb-devices.rules "$TEMP_DIR/etc/udev/rules.d/"
 cp -r dist/public/* "$TEMP_DIR/var/www/ceralive/"
 cp dist/config.json "$TEMP_DIR/etc/ceralive/"
 cp apps/backend/setup.json "$TEMP_DIR/opt/ceralive/"
+install -m 0755 deployment/captive-portal-window.py "$TEMP_DIR/opt/ceralive/captive-portal-window.py"
 # Stamp the build commit into the packaged tree so the backend's initRevisions()
 # reads it at runtime (WorkingDirectory=/opt/ceralive). A deployed /opt/ceralive is
 # not a git checkout, so without this file both the primary read AND its
@@ -326,6 +327,15 @@ if [ "$1" = "configure" ]; then
     # $2 is the previously configured version, so a non-empty value means UPGRADE.
     # A fresh install keeps today's behaviour: installed and enabled, never started.
     if [ -n "$2" ] && [ -d "$SYSTEMD_RUN_DIR" ]; then
+        # An upgrade on a running system is a restart within this boot: a
+        # backend may have held client traffic in memory. Packages before the
+        # boot claim never wrote it, and an old prerm may already have stopped,
+        # disabled and unloaded the unit (which clears systemd's record of its
+        # start), so write it unconditionally here. /run is cleared at boot, so
+        # the claim never outlives this boot; at worst a backend that had not
+        # run yet gets the two-minute restart hold.
+        claim="${CERALIVE_CARRYING_BOOT_CLAIM:-/run/ceralive/carrying-boot-claim}"
+        { : >> "$claim" && chmod 0600 "$claim"; } 2>/dev/null || true
         if command -v deb-systemd-invoke >/dev/null 2>&1; then
             deb-systemd-invoke restart ceralive.service || true
         else
@@ -333,6 +343,56 @@ if [ "$1" = "configure" ]; then
         fi
     fi
 fi
+EOF
+
+# Preserve legacy operator settings before dpkg replaces package-owned setup.json.
+cat > dist/debian/preinst << 'EOF'
+#!/bin/bash
+set -euo pipefail
+# Snapshot migration is best effort and must never block dpkg, even on I/O failure.
+tmp=""
+published=false
+finish_snapshot() {
+    status=$?
+    [ -z "$tmp" ] || rm -f -- "$tmp" || true
+    if [ "$status" -ne 0 ]; then
+        if [ "$published" = true ]; then
+            echo "SRT forwarding snapshot saved but directory sync failed; continuing package installation" >&2 || true
+        else
+            echo "SRT forwarding snapshot unavailable; continuing package installation" >&2 || true
+        fi
+    fi
+    exit 0
+}
+trap '' PIPE
+trap finish_snapshot EXIT
+case "${1:-}" in
+    install|upgrade) ;;
+    *) exit 0 ;;
+esac
+# Empty on devices; the prefix seam is for the fake-root package contract.
+root="${CERALIVE_FORWARD_MIGRATION_TEST_ROOT:-}"
+dir="$root/data/ceralive"
+source="$root/opt/ceralive/setup.json"
+snapshot="$dir/srt-forward-legacy-setup.json"
+if [ -e "$dir/srt-forward.json" ] || [ -L "$dir/srt-forward.json" ]; then
+    rm -f -- "$snapshot"
+    exit 0
+fi
+[ ! -e "$snapshot" ] && [ ! -L "$snapshot" ] || exit 0
+[ -f "$source" ] && [ ! -L "$source" ] || exit 0
+# No runtime or JSON parser dependency in the package hook. False positives
+# only cause an unnecessary private snapshot; boot validates the actual JSON.
+grep -q '"srt_forward"' "$source" || exit 0
+umask 077
+mkdir -p -- "$dir"
+tmp=$(mktemp "$dir/.srt-forward-legacy-setup.XXXXXX")
+cat -- "$source" > "$tmp"
+sync -f "$tmp"
+mv -T -- "$tmp" "$snapshot"
+tmp=""
+published=true
+sync -f "$dir"
 EOF
 
 # Create pre-remove script
@@ -381,7 +441,7 @@ fi
 EOF
 
 # Make scripts executable
-chmod +x dist/debian/{postinst,prerm,postrm}
+chmod +x dist/debian/{preinst,postinst,prerm,postrm}
 
 log_step "Building Debian package with FPM"
 
@@ -405,6 +465,12 @@ fpm -s dir -t deb \
     --depends "adduser" \
     --depends "sudo" \
     --depends "util-linux" \
+    --depends "python3" \
+    --depends "nftables" \
+    --depends "conntrack" \
+    --depends "iproute2" \
+    --depends "curl" \
+    --depends "iw" \
     --depends "gpgv" \
     --depends "debian-archive-keyring" \
     --depends "network-manager" \
@@ -414,6 +480,7 @@ fpm -s dir -t deb \
     --conflicts "belaui" \
     --replaces "belaui" \
     --provides "ceralive" \
+    --before-install preinst \
     --after-install postinst \
     --before-remove prerm \
     --after-remove postrm \
@@ -562,7 +629,7 @@ bundle optimization, and shared build functions.
 EOF
 
 # Cleanup
-rm -rf dist/debian/temp dist/debian/{postinst,prerm,postrm}
+rm -rf dist/debian/temp dist/debian/{preinst,postinst,prerm,postrm}
 
 log_success "Debian package created successfully!"
 log_info "Architecture: $ARCHITECTURE"
