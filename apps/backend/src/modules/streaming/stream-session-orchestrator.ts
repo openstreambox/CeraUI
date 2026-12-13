@@ -122,6 +122,8 @@ export type StreamLaunchContext = {
 	readonly profileRestart?: { firstWritten?: StreamProfile };
 	/** The engine cancelled this launch's Start (`start_cancelled`). */
 	readonly noteEngineCancelled?: () => void;
+	/** This launch may write a Start to the engine from here on. */
+	readonly noteStartMayBeWritten?: () => void;
 };
 
 type SessionStartResult = StartResult & {
@@ -476,6 +478,10 @@ type ActiveAttempt = {
 	readonly generation: number;
 	cancelled: boolean;
 	launchAdmitted: boolean;
+	/** Some launch of this Start reached the point of writing a Start. */
+	startMayBeWritten?: true;
+	/** This Start failed with the engine's state left unknown. */
+	failedUnresolved?: true;
 	/** The facts of the Stop that cancelled this Start. */
 	cancelFacts?: StopFacts;
 	shutdownAdmission?: AbortController | undefined;
@@ -1337,6 +1343,11 @@ export function createStreamSessionOrchestrator(
 					noteEngineCancelled: () => {
 						engineCancelledLaunches.add(launchNumber);
 					},
+					// Recorded even after the deadline cancelled the launch: a Start
+					// written late still counts.
+					noteStartMayBeWritten: () => {
+						attempt.startMayBeWritten = true;
+					},
 				};
 				return ownership.trackLaunch(
 					withStreamLaunchOwnership(context, () => request.launch(context)),
@@ -1457,6 +1468,7 @@ export function createStreamSessionOrchestrator(
 			if (active !== attempt || !ownership.owns(owner))
 				return cancelledStart(attempt);
 			if (launchResult.liveness === "unknown") {
+				attempt.failedUnresolved = true;
 				if (
 					ownership.commit(owner, "reconciling", "unknown") &&
 					launchResult.observeRuntime
@@ -2174,6 +2186,15 @@ export function createStreamSessionOrchestrator(
 			deps.silenceSettlesUnconfirmed !== undefined &&
 			(await deps.silenceSettlesUnconfirmed().catch(() => false)) &&
 			!superseded();
+		// A failed Start that never got as far as writing its Start to the engine
+		// (a deadline while connecting, say) left nothing there of its own. An
+		// engine that reports no status while idle would otherwise never let
+		// this state settle, and every disruptive action would stay refused.
+		const failedBeforeStartWritten = (): boolean =>
+			unconfirmed &&
+			active?.failedUnresolved === true &&
+			active.startMayBeWritten !== true &&
+			!superseded();
 		try {
 			for (let silentQueries = 0; ; ) {
 				let silent = false;
@@ -2212,10 +2233,14 @@ export function createStreamSessionOrchestrator(
 						((await deps.engineStopped?.().catch(() => false)) === true &&
 							!superseded());
 					if (!noSession) break;
-				} else if (!emptySnapshot || !(await engineReplaced())) {
+				} else if (
+					!emptySnapshot ||
+					!(failedBeforeStartWritten() || (await engineReplaced()))
+				) {
 					// Beside the stream's own marker only a replaced engine's valid
-					// answer naming no session counts: no stopped-unit shortcut and
-					// no answer that reports nothing.
+					// answer naming no session counts, or one from an engine our failed
+					// Start never wrote to: no stopped-unit shortcut and no answer that
+					// reports nothing.
 					break;
 				}
 				if (++silentQueries < SILENT_WITNESS_QUERIES) continue;

@@ -78,6 +78,14 @@ export function noteStartCancelledByEngine(): void {
 	launches.getStore()?.noteEngineCancelled?.();
 }
 
+/**
+ * Called before a launch can first write its Start to the engine. A failed
+ * launch that never called it left no session of its own on the engine.
+ */
+export function noteStartMayBeWritten(): void {
+	launches.getStore()?.noteStartMayBeWritten?.();
+}
+
 export function assertStreamLaunchOwnership(): void {
 	const context = launches.getStore();
 	if (context?.cancelled())
