@@ -48,12 +48,15 @@ const connected = vi.hoisted(() => ({ value: true }));
 // The switch control only exists for a device that reports a CERTIFIED target,
 // so every refusal case below needs one to have something to be withdrawn.
 const usbModeOptions = vi.hoisted(() => vi.fn());
+const carrierConfigOptions = vi.hoisted(() => vi.fn());
 
 vi.mock("$lib/rpc", () => ({
 	rpc: {
 		modems: {
 			setUsbMode,
 			getUsbModeOptions: usbModeOptions,
+			getCarrierConfigOptions: carrierConfigOptions,
+			getCarrierConfigStatus: async () => ({ status: "idle" }),
 			configure: vi.fn(),
 			scan: vi.fn(),
 		},
@@ -172,6 +175,7 @@ beforeEach(() => {
 	setUsbMode.mockReset();
 	usbModeOptions.mockReset();
 	usbModeOptions.mockResolvedValue({ certified: ["mbim", "ecm-ncm"] });
+	carrierConfigOptions.mockReset().mockResolvedValue({ status: "unsupported" });
 	resetModemsFeed();
 	connected.value = true;
 });
@@ -334,6 +338,25 @@ describe("cell detail", () => {
 		mount(fullModem({ carrier_config: { name: "ROW_Commercial" } }));
 		await screen.findByTestId("modem-carrier-config");
 		expect(screen.queryByTestId("modem-carrier-config-revision")).toBeNull();
+	});
+
+	it("offers the RM520 R03 catalog without an MM carrier reading", async () => {
+		carrierConfigOptions.mockResolvedValue({
+			status: "available",
+			activeId: "previous",
+			options: [
+				{ id: "previous", name: "ROW_Commercial", revision: "0A010809" },
+			],
+			autoSel: false,
+		});
+		mount(fullModem({ firmware_revision: "RM520NGLAAR03A03M4G" }));
+		await fireEvent.click(await screen.findByTestId("modem-advanced-toggle"));
+		expect(
+			await screen.findByRole("combobox", {
+				name: /change carrier configuration/i,
+			}),
+		).toBeTruthy();
+		expect(screen.queryByTestId("modem-carrier-config-name")).toBeNull();
 	});
 });
 

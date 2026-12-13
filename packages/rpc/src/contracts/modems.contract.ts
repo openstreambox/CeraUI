@@ -3,6 +3,11 @@
  */
 import { oc } from '@orpc/contract';
 import {
+	cancelCarrierConfigInputSchema,
+	carrierConfigOptionsInputSchema,
+	carrierConfigOptionsOutputSchema,
+	carrierConfigStatusInputSchema,
+	carrierConfigStatusOutputSchema,
 	esimOperationInputSchema,
 	esimOperationOutputSchema,
 	modemBandsInputSchema,
@@ -25,6 +30,7 @@ import {
 	modemScanOutputSchema,
 	modemSmsInputSchema,
 	modemSmsOutputSchema,
+	setCarrierConfigInputSchema,
 	setFiveGPreferenceInputSchema,
 	setFiveGPreferenceOutputSchema,
 	setModemBandsInputSchema,
@@ -96,6 +102,16 @@ export const modemsContract = oc.router({
 	 * refused exactly like a UI one.
 	 */
 	setUsbMode: oc.input(setUsbModeInputSchema).output(setUsbModeOutputSchema),
+	getCarrierConfigOptions: oc
+		.input(carrierConfigOptionsInputSchema)
+		.output(carrierConfigOptionsOutputSchema),
+	setCarrierConfig: oc.input(setCarrierConfigInputSchema).output(carrierConfigStatusOutputSchema),
+	getCarrierConfigStatus: oc
+		.input(carrierConfigStatusInputSchema)
+		.output(carrierConfigStatusOutputSchema),
+	cancelCarrierConfig: oc
+		.input(cancelCarrierConfigInputSchema)
+		.output(carrierConfigStatusOutputSchema),
 
 	/**
 	 * Which composition modes are CERTIFIED for this exact device — a pure read
