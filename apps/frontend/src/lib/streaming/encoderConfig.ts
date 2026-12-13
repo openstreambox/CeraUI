@@ -92,6 +92,18 @@ export function buildEncoderSetConfig(
 	if (gate.framerate && draft.framerate !== undefined) {
 		input.framerate = draft.framerate;
 	}
+	// Axes the dialog filled in itself are written only while the device stores
+	// none and both encode axes are still what the dialog saw, so a value another
+	// session saved first is never overwritten. Without that snapshot they go.
+	const unsetOnly = (draft.automaticAxes ?? []).filter(
+		(axis) => input[axis] !== undefined,
+	);
+	if (unsetOnly.length > 0 && draft.encodeSeen !== undefined) {
+		input.unset_only = unsetOnly;
+		input.encode_seen = draft.encodeSeen;
+	} else {
+		for (const axis of unsetOnly) delete input[axis];
+	}
 
 	// The apply-now directive rides the same payload but is NEVER persisted —
 	// it only chooses whether the already-validated save restarts the stream now
