@@ -166,6 +166,12 @@ export const balancerSchema = balancerAlgorithmSchema;
 
 export type Balancer = z.infer<typeof balancerSchema>;
 
+// The device's own default balancer, used in RUNTIME_CONFIG_DEFAULTS and as the
+// fallback in every engine request, in place of the engine package's
+// `DEFAULT_BALANCER` (still `adaptive`). `adaptive` can hold the bitrate at the
+// floor after a link cut; `aimd` drops on the cut and climbs back.
+export const DEVICE_DEFAULT_BALANCER: Balancer = "aimd";
+
 export const modemBackendSchema = z.enum(["mmcli", "dbus"]);
 
 export type ModemBackend = z.infer<typeof modemBackendSchema>;
@@ -261,6 +267,9 @@ export const runtimeConfigSchema = z.object({
 	max_br: z.number().int().min(500).max(50000).optional(),
 	delay: z.number().int().min(-2000).max(2000).optional(),
 	balancer: balancerSchema.optional(),
+	// Set once `migrateAdaptiveBalancer` has run, so a later explicit `adaptive`
+	// is kept. Bookkeeping only: nothing reads it as a setting.
+	balancer_aimd_migrated: z.boolean().optional(),
 	pipeline: z.string().optional(),
 	resolution: resolutionSchema.optional(),
 	framerate: framerateSchema.optional(),
@@ -499,7 +508,7 @@ export const RUNTIME_CONFIG_DEFAULTS: Partial<RuntimeConfig> = {
 	srt_latency: 2000,
 	max_br: 5000,
 	delay: 0,
-	balancer: "adaptive",
+	balancer: DEVICE_DEFAULT_BALANCER,
 	video_passthrough: "auto",
 	failover_rate_policy: "retime",
 	bitrate_overlay: false,
@@ -515,6 +524,23 @@ export const RUNTIME_CONFIG_DEFAULTS: Partial<RuntimeConfig> = {
 };
 
 export const DEFAULT_RELAY_PROVIDER_ID = "ceralive";
+
+// One-time move from the old default balancer. `adaptive` was the default before
+// `aimd`, and defaults are written back on save, so a stored `adaptive` cannot
+// tell an operator's choice from the old default. It becomes `aimd` once; the
+// marker records that the move ran, so choosing `adaptive` again afterwards
+// sticks. Any other balancer is left alone. Pure and idempotent.
+export function migrateAdaptiveBalancer(config: RuntimeConfig): RuntimeConfig {
+	if (config.balancer_aimd_migrated === true) return config;
+	const next: RuntimeConfig = { ...config, balancer_aimd_migrated: true };
+	if (next.balancer === "adaptive") {
+		next.balancer = DEVICE_DEFAULT_BALANCER;
+		logger.info(
+			'config.json: stored balancer "adaptive" moved to the default "aimd" (one time)',
+		);
+	}
+	return next;
+}
 
 // Pure, idempotent migration: upgrades legacy flat relay ids ("0") to the
 // provider-qualified form ("ceralive:0") on read; pass-through otherwise.

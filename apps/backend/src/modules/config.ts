@@ -22,6 +22,7 @@ import {
 } from "../helpers/config-loader.ts";
 import {
 	coerceLegacySource,
+	migrateAdaptiveBalancer,
 	RUNTIME_CONFIG_DEFAULTS,
 	type RuntimeConfig,
 	runtimeConfigSchema,
@@ -89,8 +90,36 @@ export async function loadConfig() {
 		RUNTIME_CONFIG_DEFAULTS,
 		{ parsed: raw },
 	);
-	config = coerceLegacySource(result.data);
+	const loaded = coerceLegacySource(result.data);
+	config = migrateAdaptiveBalancer(loaded);
 	authorityFailure = undefined;
+	// Write a moved balancer back at once, so the file says what the device
+	// sends. Only the two balancer keys change in the file as it was read:
+	// defaults, derived fields and keys this version does not know stay as
+	// they are until an ordinary save. A marker-only change waits for that save.
+	if (
+		config.balancer !== loaded.balancer &&
+		raw !== null &&
+		typeof raw === "object" &&
+		!Array.isArray(raw)
+	) {
+		try {
+			writeFileAtomicSync(
+				configFile,
+				JSON.stringify({
+					...raw,
+					balancer: config.balancer,
+					balancer_aimd_migrated: true,
+				}),
+				{ mode: 0o600 },
+			);
+		} catch (err) {
+			logger.warn(
+				"config: could not save the balancer move to aimd; the next save writes it",
+				{ err },
+			);
+		}
+	}
 
 	// Apply mock pairing AFTER file load so it overrides any absent/undefined remote_key in config.json
 	// shouldUseMocks() is false on real devices.

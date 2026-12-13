@@ -51,7 +51,7 @@ describe("unified runtime config schema", () => {
 	});
 
 	it("treats balancer as an additive field defaulted on load", () => {
-		expect(RUNTIME_CONFIG_DEFAULTS.balancer).toBe("adaptive");
+		expect(RUNTIME_CONFIG_DEFAULTS.balancer).toBe("aimd");
 	});
 });
 
@@ -82,7 +82,7 @@ describe("legacy config.json migration", () => {
 		expect(result.loaded).toBe(true);
 		expect(result.invalidFields).toEqual([]);
 		// Additive fields the legacy shape never had:
-		expect(result.data.balancer).toBe("adaptive");
+		expect(result.data.balancer).toBe("aimd");
 		expect(result.data.addons).toEqual({});
 		expect(result.defaultedFields).toContain("balancer");
 		expect(result.defaultedFields).toContain("addons");
