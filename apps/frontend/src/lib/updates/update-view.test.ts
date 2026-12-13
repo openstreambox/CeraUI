@@ -151,6 +151,15 @@ describe("busy and refusing phases", () => {
 		expect(refusing).toEqual(["committing", "restarting-services"]);
 	});
 
+	it("refuses a start in any phase while an activation waits for a restart", () => {
+		for (const phase of ORCHESTRATOR_PHASES) {
+			expect(
+				isUpdateRefusingStart({ ...wire(phase), startAwaitsRestart: true }),
+				phase,
+			).toBe(true);
+		}
+	});
+
 	it("a short check and the resting phases are not busy", () => {
 		for (const phase of [
 			"idle",

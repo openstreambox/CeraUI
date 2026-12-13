@@ -1522,6 +1522,9 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	["update-orchestrator: slot-sync verdict deferred"],
 	["update-orchestrator: staged receipt rebind deferred"],
 	["update-orchestrator: staged receipt retirement durability pending"],
+	[
+		"update-orchestrator: staged slot already selected; the next restart applies it",
+	],
 	["update-orchestrator: stale launched intent retired"],
 	["update-orchestrator: startup deferred; retry scheduled"],
 	[

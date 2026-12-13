@@ -34,6 +34,8 @@ type Input = Omit<GoLiveReadinessInput, "gatewayStatus" | "audio"> & {
 	streaming: boolean;
 	outcomeUnknown: boolean;
 	updateRefused?: boolean;
+	/** The update's refusal ends only with a restart of the device. */
+	updateRestartRequired?: boolean;
 };
 
 export interface StartBlocker {
@@ -143,7 +145,9 @@ export function assessStart(input: Input) {
 	if (input.updateRefused)
 		blockers.push({
 			id: "update",
-			reasonKey: "live.updateInProgress.title",
+			reasonKey: input.updateRestartRequired
+				? "live.updateRestartRequired.title"
+				: "live.updateInProgress.title",
 			fix: "none",
 		});
 

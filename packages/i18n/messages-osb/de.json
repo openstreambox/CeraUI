@@ -845,5 +845,10 @@
 	"advanced.sshKeys.error.notFound": "Dieser Schlüssel ist nicht mehr in der Liste.",
 	"advanced.sshKeys.error.storeUnavailable": "Die Schlüsselliste kann auf diesem Gerät nicht gelesen werden. Es wurde nichts geändert.",
 	"advanced.sshKeys.error.writeFailed": "Die Schlüsselliste konnte nicht gespeichert werden. Es wurde nichts geändert.",
-	"settings.updates.slots.backupUnavailable": "Der Ersatz-System-Slot ist nicht verfügbar. Dieses Gerät funktioniert normal. Eine Rückkehr zur vorherigen Version ist erst möglich, wenn der Ersatz-Slot repariert wurde oder ein Systemupdate erfolgreich war."
+	"settings.updates.slots.backupUnavailable": "Der Ersatz-System-Slot ist nicht verfügbar. Dieses Gerät funktioniert normal. Eine Rückkehr zur vorherigen Version ist erst möglich, wenn der Ersatz-Slot repariert wurde oder ein Systemupdate erfolgreich war.",
+	"live.updateRestartRequired.title": "Neustart schließt das Systemupdate ab",
+	"live.updateRestartRequired.body": "Die neue Systemversion wird übernommen, wenn das Gerät neu startet. Bis dahin können keine Streams starten, und das Gerät startet nicht von selbst neu.",
+	"live.startFailure.updateRestartRequired": "Ein Systemupdate wartet auf einen Neustart. Bis dahin kann das Gerät keinen Stream starten.",
+	"live.startFailure.next.restartForUpdate": "Starte das Gerät neu, um es zu übernehmen, und starte den Stream dann erneut.",
+	"notifications.streamStartUpdateRestartRequiredFailed": "Start nicht möglich: Ein Systemupdate wartet auf einen Neustart. Starte das Gerät neu, um es zu übernehmen, und starte dann erneut."
 }
