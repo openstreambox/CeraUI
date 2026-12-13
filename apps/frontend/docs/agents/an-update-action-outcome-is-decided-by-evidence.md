@@ -320,9 +320,10 @@ on the CURRENT link, AND `osCheckFoundNothing()` (the latest attempt succeeded,
 the phase is known and could show a held offer). Every other combination,
 including an ordinary restart in a package phase, renders "It is not known yet
 whether a newer system image is available." A witness survives closing the
-dialog on the same link. What it means exactly: the latest check this dialog
-saw complete left no offer, either nothing was found or the device's own
-admission rejected what was (expired, replayed, quarantined, not newer).
+dialog on the same link. The sentence reports that the latest check this dialog
+saw succeed left no offer. A signed channel pointer for the current or an older
+release can return that result. A failed check still reports "The last check, at
+{time}, didn't finish."
 
 ### Residuals
 
