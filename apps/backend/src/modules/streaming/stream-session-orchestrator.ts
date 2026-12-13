@@ -486,10 +486,31 @@ export type WedgedStop = {
 export type WedgeProbe = "wedged" | "released" | "replaced" | "unknown";
 
 /**
- * At most one engine restart for a wedged Stop within this window. A wedge
- * inside it waits for the window to end rather than staying off air.
+ * Wedge restarts back off short, then long. After the only restart in the
+ * budget window, the next one waits this long after it, so a second wedge
+ * soon after a restart is back on air quickly.
+ */
+export const WEDGE_RESTART_SHORT_HOLD_OFF_MS = 20_000;
+
+/**
+ * After two or more restarts in the budget window, the next one waits this
+ * long after the last. A wedge inside a hold-off waits for it to end rather
+ * than staying off air.
  */
 export const WEDGE_RESTART_HOLD_OFF_MS = 60_000;
+
+/**
+ * At most this many wedge restarts, failed ones included, within
+ * `WEDGE_RESTART_BUDGET_WINDOW_MS`. A wedge past the budget is left failed
+ * for the operator: no probe and no restart, so a wedge that keeps coming
+ * back cannot loop. Five leaves room for a burst of wedges that each come
+ * back on air (one every link restart or two on a flapping input) and still
+ * stops a loop after five restarts, a few minutes at the long hold-off.
+ */
+export const WEDGE_RESTART_BUDGET = 5;
+
+/** The sliding window the restart budget counts in. */
+export const WEDGE_RESTART_BUDGET_WINDOW_MS = 10 * 60_000;
 
 /**
  * A Stop whose sender cleanup still runs when its deadline ends is examined
@@ -2493,18 +2514,39 @@ export function createStreamSessionOrchestrator(
 		return true;
 	};
 
-	/** No engine restart for a wedged Stop before this time (`now`). */
-	let nextWedgeRestartAt = Number.NEGATIVE_INFINITY;
+	/** When each wedge restart in the budget window began (`now`), oldest first. */
+	const wedgeRestarts: number[] = [];
+	/**
+	 * The earliest time (`now`) the next wedge restart may begin, or undefined
+	 * once the window's budget is spent. The back-off is short after the only
+	 * restart in the window and long after more.
+	 */
+	const nextWedgeRestartAt = (): number | undefined => {
+		const windowStart = now() - WEDGE_RESTART_BUDGET_WINDOW_MS;
+		while (wedgeRestarts.length > 0 && (wedgeRestarts[0] ?? 0) <= windowStart)
+			wedgeRestarts.shift();
+		const count = wedgeRestarts.length;
+		if (count >= WEDGE_RESTART_BUDGET) return undefined;
+		const last = wedgeRestarts[count - 1];
+		if (last === undefined) return Number.NEGATIVE_INFINITY;
+		return (
+			last +
+			(count === 1
+				? WEDGE_RESTART_SHORT_HOLD_OFF_MS
+				: WEDGE_RESTART_HOLD_OFF_MS)
+		);
+	};
 	/**
 	 * A legacy engine that deadlocked while it drained the pipeline under a
 	 * connection restart's own Stop does not release the session until its
 	 * process restarts. Restart it once, then settle idle under that Stop.
 	 * A wedge inside the hold-off waits for it to run out, then is examined
-	 * afresh. A Stop the engine proves settled late (its cleanup confirms it,
-	 * the probe or a late answer finds the engine idle) settles idle without a
-	 * restart. Returns the owner that settled it, or undefined: not that wedge
-	 * (an operator Stop, an authority peer, a restart already under way), or
-	 * the restart did not prove a new engine.
+	 * afresh. A wedge past the restart budget is left failed. A Stop the
+	 * engine proves settled late (its cleanup confirms it, the probe or a late
+	 * answer finds the engine idle) settles idle without a restart. Returns
+	 * the owner that settled it, or undefined: not that wedge (an operator
+	 * Stop, an authority peer, a restart already under way, the budget spent),
+	 * or the restart did not prove a new engine.
 	 */
 	const recoverWedgedStop = async (
 		record: StopRecord,
@@ -2632,7 +2674,22 @@ export function createStreamSessionOrchestrator(
 			admittedAtMs,
 			current: () => record.probing === true && wedged(),
 		};
-		const holdOffMs = nextWedgeRestartAt - now();
+		// Past the budget: no probe and no restart, the Stop stays failed.
+		const budgetSpent = (): boolean => {
+			if (nextWedgeRestartAt() !== undefined) return false;
+			logger.warn(
+				"cerastream not restarted after a timed-out connection-restart Stop",
+				{
+					generation,
+					verdict: "restart_budget_spent",
+					restarts: wedgeRestarts.length,
+					windowMs: WEDGE_RESTART_BUDGET_WINDOW_MS,
+				},
+			);
+			return true;
+		};
+		if (budgetSpent()) return;
+		const holdOffMs = (nextWedgeRestartAt() ?? 0) - now();
 		if (holdOffMs > 0) {
 			// Nothing is held meanwhile: an operator Stop or Start still acts, and
 			// the check below then finds the wedge gone.
@@ -2670,15 +2727,20 @@ export function createStreamSessionOrchestrator(
 			const verdict = await probe(stop).catch((): WedgeProbe => "unknown");
 			// The engine released the session after the Stop's deadline: no wedge.
 			if (verdict === "released" && wedged()) return settleReleased(verdict);
-			if (verdict !== "wedged" || !wedged() || now() < nextWedgeRestartAt) {
+			if (verdict === "wedged" && wedged() && budgetSpent()) return;
+			if (
+				verdict !== "wedged" ||
+				!wedged() ||
+				now() < (nextWedgeRestartAt() ?? Number.POSITIVE_INFINITY)
+			) {
 				logger.info(
 					"cerastream not restarted after a timed-out connection-restart Stop",
 					{ generation, verdict },
 				);
 				return;
 			}
-			// Armed before the restart, so a failed one cannot be retried in a loop.
-			nextWedgeRestartAt = now() + WEDGE_RESTART_HOLD_OFF_MS;
+			// Counted before the restart, so a failed one cannot be retried in a loop.
+			wedgeRestarts.push(now());
 			logger.warn(
 				"restarting cerastream after a wedged connection-restart Stop",
 				{

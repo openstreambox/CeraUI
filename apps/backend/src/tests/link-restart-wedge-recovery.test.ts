@@ -34,7 +34,10 @@ import {
 	createStreamSessionOrchestrator,
 	type StreamSessionOrchestratorDeps,
 	WEDGE_RELEASED_LATE,
+	WEDGE_RESTART_BUDGET,
+	WEDGE_RESTART_BUDGET_WINDOW_MS,
 	WEDGE_RESTART_HOLD_OFF_MS,
+	WEDGE_RESTART_SHORT_HOLD_OFF_MS,
 	type WedgeProbe,
 } from "../modules/streaming/stream-session-orchestrator.ts";
 import * as runtime from "../modules/streaming/streamloop/session.ts";
@@ -63,7 +66,9 @@ function fixture(overrides: Partial<StreamSessionOrchestratorDeps> = {}) {
 	let restartFails = false;
 	let onProbe: (() => void) | undefined;
 	let onRestart: (() => Promise<void>) | undefined;
-	// Hold-off waits: kept here so a test runs them, every other timer is real.
+	// Hold-off waits (over 12 s, above the Stop deadline and the 10 s cleanup
+	// and reconcile waits): kept here so a test runs them, every other timer
+	// is real.
 	const holdOffs: Array<{ readonly ms: number; readonly run: () => void }> = [];
 	const stops: Array<string | undefined> = [];
 	const probes: number[] = [];
@@ -75,7 +80,7 @@ function fixture(overrides: Partial<StreamSessionOrchestratorDeps> = {}) {
 		createAttemptId: () => crypto.randomUUID(),
 		now: () => clock,
 		scheduleTimeout: (callback, delayMs) => {
-			if (delayMs < 30_000 || delayMs > WEDGE_RESTART_HOLD_OFF_MS)
+			if (delayMs <= 12_000 || delayMs > WEDGE_RESTART_HOLD_OFF_MS)
 				return globalThis.setTimeout(callback, delayMs);
 			holdOffs.push({ ms: delayMs, run: callback });
 			return 0;
@@ -271,17 +276,17 @@ test("the restart claim recovers a wedge once; the session reads idle under it",
 	expect(f.restarts()).toBe(1);
 });
 
-test("a second wedge inside the hold-off waits for it to end, then is restarted", async () => {
+test("a second wedge soon after a restart waits only the short hold-off, then is restarted", async () => {
 	const f = fixture();
 	await f.startLive();
 	expect(await (await f.linkRestart()).done).toBe("started");
 	expect(f.restarts()).toBe(1);
 
-	// The engine wedges again 20 s later.
+	// The engine wedges again 5 s later.
 	f.wedge();
-	f.advance(20_000);
+	f.advance(5_000);
 	const held = await f.linkRestart();
-	expect(await f.holdOffs()).toEqual([WEDGE_RESTART_HOLD_OFF_MS - 20_000]);
+	expect(await f.holdOffs()).toEqual([WEDGE_RESTART_SHORT_HOLD_OFF_MS - 5_000]);
 	expect(f.restarts()).toBe(1);
 	expect(f.session.snapshot().state).toBe("stop_failed");
 	// Nothing is examined or restarted before the hold-off ends.
@@ -301,7 +306,7 @@ test("an operator Stop while a wedge waits out the hold-off: no engine restart a
 	expect(await (await f.linkRestart()).done).toBe("started");
 	f.wedge();
 	const held = await f.linkRestart();
-	expect(await f.holdOffs()).toEqual([WEDGE_RESTART_HOLD_OFF_MS]);
+	expect(await f.holdOffs()).toEqual([WEDGE_RESTART_SHORT_HOLD_OFF_MS]);
 	const origins = f.origins().length;
 
 	void f.session.stop("operator");
@@ -312,15 +317,110 @@ test("an operator Stop while a wedge waits out the hold-off: no engine restart a
 	expect(f.origins()).toHaveLength(origins);
 });
 
-test("after the hold-off a new wedge is restarted again", async () => {
+test("after the short hold-off a new wedge is restarted at once", async () => {
 	const f = fixture();
 	await f.startLive();
 	expect(await (await f.linkRestart()).done).toBe("started");
 	f.wedge();
-	f.advance(WEDGE_RESTART_HOLD_OFF_MS);
+	f.advance(WEDGE_RESTART_SHORT_HOLD_OFF_MS);
 	expect(await (await f.linkRestart()).done).toBe("started");
 	expect(f.restarts()).toBe(2);
 	expect(f.session.snapshot().state).toBe("streaming");
+});
+
+test("a wedge after two restarts in the window waits the long hold-off", async () => {
+	const f = fixture();
+	await f.startLive();
+	expect(await (await f.linkRestart()).done).toBe("started");
+	f.wedge();
+	f.advance(25_000);
+	expect(await (await f.linkRestart()).done).toBe("started");
+	expect(f.restarts()).toBe(2);
+
+	f.wedge();
+	f.advance(5_000);
+	const held = await f.linkRestart();
+	expect(await f.holdOffs()).toEqual([WEDGE_RESTART_HOLD_OFF_MS - 5_000]);
+	expect(f.restarts()).toBe(2);
+	f.endHoldOff();
+	expect(await held.done).toBe("started");
+	expect(f.restarts()).toBe(3);
+});
+
+// Restarts as close together as the back-off lets them come.
+const restartAtBudget = async (f: ReturnType<typeof fixture>) => {
+	await f.startLive();
+	expect(await (await f.linkRestart()).done).toBe("started");
+	for (let restart = 2; restart <= WEDGE_RESTART_BUDGET; restart++) {
+		f.wedge();
+		f.advance(
+			restart === 2
+				? WEDGE_RESTART_SHORT_HOLD_OFF_MS
+				: WEDGE_RESTART_HOLD_OFF_MS,
+		);
+		expect(await (await f.linkRestart()).done).toBe("started");
+	}
+	expect(f.restarts()).toBe(WEDGE_RESTART_BUDGET);
+};
+
+test("a wedge past the restart budget is left failed: no probe, no restart and no Start", async () => {
+	const f = fixture();
+	await restartAtBudget(f);
+	const probes = f.probes.length;
+	const origins = f.origins().length;
+
+	f.wedge();
+	f.advance(WEDGE_RESTART_HOLD_OFF_MS);
+	const link = await f.linkRestart();
+	expect(await link.done).toBe("stop_failed");
+	expect(await f.holdOffs()).toEqual([]);
+	expect(f.restarts()).toBe(WEDGE_RESTART_BUDGET);
+	expect(f.probes).toHaveLength(probes);
+	expect(f.origins()).toHaveLength(origins);
+	expect(f.session.snapshot().state).toBe("stop_failed");
+});
+
+test("a restart that leaves the budget window frees its place", async () => {
+	// The budget's restarts span 20 s plus three long hold-offs; the first
+	// leaves the window this long after the last.
+	const span = WEDGE_RESTART_SHORT_HOLD_OFF_MS + 3 * WEDGE_RESTART_HOLD_OFF_MS;
+
+	const early = fixture();
+	await restartAtBudget(early);
+	early.wedge();
+	early.advance(WEDGE_RESTART_BUDGET_WINDOW_MS - span - 1);
+	expect(await (await early.linkRestart()).done).toBe("stop_failed");
+	expect(early.restarts()).toBe(WEDGE_RESTART_BUDGET);
+
+	const f = fixture();
+	await restartAtBudget(f);
+	f.wedge();
+	f.advance(WEDGE_RESTART_BUDGET_WINDOW_MS - span);
+	expect(await (await f.linkRestart()).done).toBe("started");
+	expect(f.restarts()).toBe(WEDGE_RESTART_BUDGET + 1);
+	expect(f.session.snapshot().state).toBe("streaming");
+});
+
+test("restarts older than the window no longer lengthen the hold-off", async () => {
+	const f = fixture();
+	await f.startLive();
+	expect(await (await f.linkRestart()).done).toBe("started");
+	f.wedge();
+	f.advance(WEDGE_RESTART_SHORT_HOLD_OFF_MS);
+	expect(await (await f.linkRestart()).done).toBe("started");
+	expect(f.restarts()).toBe(2);
+
+	// Both restarts leave the window; the next pair backs off short again.
+	f.wedge();
+	f.advance(WEDGE_RESTART_BUDGET_WINDOW_MS);
+	expect(await (await f.linkRestart()).done).toBe("started");
+	f.wedge();
+	f.advance(5_000);
+	const held = await f.linkRestart();
+	expect(await f.holdOffs()).toEqual([WEDGE_RESTART_SHORT_HOLD_OFF_MS - 5_000]);
+	f.endHoldOff();
+	expect(await held.done).toBe("started");
+	expect(f.restarts()).toBe(4);
 });
 
 test("an operator Stop that times out never restarts the engine", async () => {
@@ -618,7 +718,7 @@ test("a background release check still running when the hold-off ends delays the
 
 	wedged = true;
 	const held = await f.linkRestart();
-	expect(await f.holdOffs()).toEqual([WEDGE_RESTART_HOLD_OFF_MS]);
+	expect(await f.holdOffs()).toEqual([WEDGE_RESTART_SHORT_HOLD_OFF_MS]);
 	// The engine monitor checks for a release just as the hold-off ends.
 	const reconciled = f.session.reconcileLostSession(() => true);
 	await turns();
