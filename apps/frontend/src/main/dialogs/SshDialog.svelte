@@ -6,6 +6,8 @@
   the live subscriptions surface (getSsh / getConfig). The start/stop toggle is an
   OS op routed through `osCommand` (raw rpc.system.sshStart/sshStop); the password
   reset is a one-shot helper call (resetSSHPasword) with its own success toast.
+  The same user's public keys are listed and edited in SshKeysField.svelte,
+  under the password; password login is unaffected by them.
 
   TWO INDEPENDENT AXES, and they are deliberately NOT fused. The Start/Stop button
   answers "is SSH running right now"; the boot-persistence switch answers "will it
@@ -51,6 +53,8 @@ import {
 } from '$lib/rpc/os-toggle-predicates';
 import { getConfig, getSsh } from '$lib/rpc/subscriptions.svelte';
 import { cn } from '$lib/utils';
+
+import SshKeysField from './SshKeysField.svelte';
 
 interface Props {
 	open?: boolean;
@@ -289,6 +293,9 @@ $effect(() => {
 				{m["advanced.reset"]()}
 			</Button>
 		</div>
+
+		<!-- Public keys for the same user. Password login above stays on. -->
+		<SshKeysField {user} />
 
 		<!-- Start / stop -->
 		<Button
