@@ -406,6 +406,22 @@ test("a save during the restart Start's modem wait keeps it from launching", asy
 	expect(f.session.snapshot().state).toBe("idle");
 });
 
+test("a save during the restart's Stop leaves the stream idle and spends its restoration", async () => {
+	const f = fixture();
+	await f.startLive();
+	const link = await f.linkRestart({
+		inputReturned: true,
+		// The operator saved a USB microphone while the restart stopped HDMI:
+		// the restart asks the check first once its Stop settled.
+		launchCurrent: () => false,
+	});
+	expect(await link.done).toBe("cancelled");
+	expect(f.savedLaunches()).toBe(0);
+	expect(f.session.snapshot().state).toBe("idle");
+	// A backend restart on this boot must not bring the old stream back.
+	expect(f.calls).toEqual(["spend-restoration"]);
+});
+
 test("a save after the restart Start's admission keeps it from reading the saved settings", async () => {
 	let armed = false;
 	let current = true;

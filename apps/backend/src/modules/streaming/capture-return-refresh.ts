@@ -47,8 +47,11 @@
   Start these fallbacks cause: it is read before the fallback asks, after the
   restart's Stop, at the Start's admission (after any modem wait), right
   before the launch reads the saved settings, and before every attempt of the
-  reconnect window a failed Start opens. A no there keeps the stream off air.
-  Keep trying in that window is the operator's own Start and no longer asks.
+  reconnect window a failed Start opens. A no there keeps the stream off air
+  and spends its restoration marker, so a backend restart on the same boot
+  does not bring the old stream back. Keep trying in that window is the
+  operator's own Start and no longer asks, also for an attempt already on its
+  way.
 
   THE PAGE. The refresh and its recovery raise the connection-restarting flag:
   while live the page keeps showing the stream as live, and an operator Stop
@@ -126,6 +129,11 @@ export type CaptureReturnRefreshDeps = {
 	readonly startAgain: (stillWanted: () => boolean) => Promise<string>;
 	/** The reconnect window after a failed Start, asking `stillWanted` before every attempt. Never rejects. */
 	readonly reconnect: (stillWanted: () => boolean) => Promise<void>;
+	/**
+	 * Names restoration's marker armed now; the returned function spends that
+	 * marker, and keeps a newer one (holdArmedStreamMarker).
+	 */
+	readonly holdRestoration: () => () => void;
 	/** Raises the connection-restarting flag; returns its end. */
 	readonly begin: () => () => void;
 	readonly log: (event: string, meta: Record<string, unknown>) => void;
@@ -198,6 +206,10 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 		stillWanted: () => boolean,
 		unchanged: () => boolean,
 	) => {
+		// The marker of the stream the rollback ended: a Start this refresh
+		// declines or that is cancelled spends it, so no later heal brings back
+		// a stream the launch check kept off.
+		const spendRestoration = deps.holdRestoration();
 		const deadline = deps.now() + RELEASE_WAIT_MS;
 		while (!deps.released()) {
 			if (!stillWanted()) return;
@@ -216,6 +228,7 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 			if (!stillWanted()) return;
 			if (!unchanged()) {
 				deps.log("launch changed since the refresh", { generation });
+				spendRestoration();
 				return;
 			}
 			started = await deps.startAgain(launchWanted);
@@ -223,6 +236,7 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 			if (attempt < BUSY_RETRIES) await sleep(SETTLE_MS);
 		}
 		deps.log("started again", { generation, result: started });
+		if (started === "cancelled") spendRestoration();
 		if (started === "started" || started === "cancelled" || started === "busy")
 			return;
 		if (launchWanted()) await deps.reconnect(launchWanted);
@@ -488,6 +502,7 @@ async function build(): Promise<CaptureReturnRefresh | undefined> {
 		{ currentSessionGeneration },
 		{
 			ARMED_STREAM_FIELDS,
+			holdArmedStreamMarker,
 			pinnedLaunchedAudio,
 			pinnedLaunchedCapture,
 			readArmedStreamMarker,
@@ -590,6 +605,7 @@ async function build(): Promise<CaptureReturnRefresh | undefined> {
 				{ totalLoss: false, inputReturned: true, launchCurrent: stillWanted },
 				stillWanted,
 			),
+		holdRestoration: () => holdArmedStreamMarker(),
 		begin: () => beginConnectionRestart(),
 		log,
 	});

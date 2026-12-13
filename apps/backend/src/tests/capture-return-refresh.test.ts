@@ -38,6 +38,8 @@ function fixture() {
 		restartCurrent: undefined as (() => boolean) | undefined,
 		/** The check the last reconnect window was given. */
 		reconnectWanted: undefined as (() => boolean) | undefined,
+		/** Restoration markers the refresh spent. */
+		spent: 0,
 	};
 	const timers = new Map<number, { at: number; fn: () => void }>();
 	let nextTimer = 0;
@@ -87,6 +89,9 @@ function fixture() {
 		reconnect: async (stillWanted) => {
 			calls.push("reconnect");
 			state.reconnectWanted = stillWanted;
+		},
+		holdRestoration: () => () => {
+			state.spent++;
 		},
 		begin: () => {
 			restarting++;
@@ -524,7 +529,29 @@ describe("capture return refresh", () => {
 				"refused at admission",
 				"end",
 			]);
+			// The stream stays off: a later heal must not bring the old one back.
+			expect(f.state.spent).toBe(1);
 		}
+	});
+
+	test("a save before the ended stream's Start spends its restoration; a Start that runs keeps it", async () => {
+		const f = fixture();
+		f.state.results = ["rollback_failed"];
+		f.state.released = false;
+		f.sourceReturns();
+		await f.advance(SETTLE_MS);
+		f.state.intent = "saved-usb-mic";
+		f.state.released = true;
+		await f.advance(RELEASE_POLL_MS);
+		expect(f.calls).toEqual(["begin", "refresh:hdmi", "end"]);
+		expect(f.state.spent).toBe(1);
+
+		const g = fixture();
+		g.state.results = ["rollback_failed"];
+		g.sourceReturns();
+		await g.advance(SETTLE_MS);
+		expect(g.calls).toEqual(["begin", "refresh:hdmi", "start:true", "end"]);
+		expect(g.state.spent).toBe(0);
 	});
 
 	test("the restart's own Start keeps the launch check", async () => {

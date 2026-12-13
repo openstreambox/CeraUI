@@ -192,13 +192,6 @@ function runRestart(
 				deps.log("Stop during restart; not starting", { origin });
 				return "cancelled";
 			}
-			if (launchCurrent && !launchCurrent()) {
-				deps.log("the launch changed during the restart; not starting", {
-					origin,
-					generation,
-				});
-				return "cancelled";
-			}
 			const standDown = (message: string): "stood_down" => {
 				deps.log(message, { origin, generation });
 				return "stood_down";
@@ -207,6 +200,15 @@ function runRestart(
 				return standDown(
 					"the session did not settle under this restart's Stop",
 				);
+			if (launchCurrent && !launchCurrent()) {
+				deps.log("the launch changed during the restart; not starting", {
+					origin,
+					generation,
+				});
+				// The stream stays stopped: a later heal must not bring it back.
+				spendRestoration();
+				return "cancelled";
+			}
 			if (inputLost) {
 				deps.log("stopped for the empty input", { origin, generation });
 				return "waiting_for_input";

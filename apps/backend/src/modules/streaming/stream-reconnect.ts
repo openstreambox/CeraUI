@@ -566,14 +566,14 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		ep.lastAttemptStartedAt = deps.now();
 		ep.attempts++;
 		deps.log("attempt", { attempt: ep.attempts, links: sources.length });
+		// Read live: Keep trying makes an attempt already on its way the
+		// streamer's own, so the restart's check stops applying to it.
 		const launchCurrent = ep.launchCurrent;
+		const launchWanted = () => ep.launchCurrent?.() ?? true;
 		void ep
 			.start(
-				() =>
-					episode === ep &&
-					ep.phase === "reconnecting" &&
-					(launchCurrent?.() ?? true),
-				launchCurrent,
+				() => episode === ep && ep.phase === "reconnecting" && launchWanted(),
+				launchCurrent === undefined ? undefined : launchWanted,
 			)
 			.then(
 				(outcome) => outcome,
@@ -585,6 +585,21 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 				ep.lastAttemptEndedAt = deps.now();
 				if (result === "started") {
 					succeed(ep);
+					return;
+				}
+				if (
+					CANCELLED_RESULTS.has(result) &&
+					launchCurrent !== undefined &&
+					ep.launchCurrent !== launchCurrent &&
+					ep.phase === "reconnecting" &&
+					!launchCurrent()
+				) {
+					// The restart's check refused this attempt just before Keep trying
+					// made the window the streamer's own: that window tries again.
+					deps.log("attempt refused by a check Keep trying dropped", {
+						attempt: ep.attempts,
+					});
+					arm(ep);
 					return;
 				}
 				if (CANCELLED_RESULTS.has(result)) {

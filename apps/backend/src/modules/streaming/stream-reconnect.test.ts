@@ -414,6 +414,62 @@ describe("the reconnect window after every link was lost", () => {
 		expect(asked).toBe(true);
 	});
 
+	test("Keep trying during an attempt the restart's check would refuse lets that attempt start", async () => {
+		let current = true;
+		const f = fixture();
+		f.reconnect.afterRestartStartFailed({
+			totalLoss: true,
+			launchCurrent: () => current,
+		});
+		await f.advance(5_000);
+		const pending = Promise.withResolvers<StartResult>();
+		f.nextStart(() => pending.promise);
+		await f.setLinks(["10.0.0.2"]);
+		expect(f.attempts()).toBe(1);
+		const wanted = f.wanted.at(-1);
+		// A USB microphone saved while the attempt waits, then Keep trying.
+		current = false;
+		expect(f.reconnect.keepTrying("tok-1")).toBe("reconnecting");
+		// The attempt now launches for the streamer, with what is saved now.
+		expect(wanted?.()).toBe(true);
+		pending.resolve({ result: "started" });
+		await f.flush();
+		expect(f.reconnect.status()).toBeNull();
+		expect(f.calls.some((call) => call.startsWith("spend-restoration"))).toBe(
+			false,
+		);
+	});
+
+	test("an attempt the restart's check refused just before Keep trying leaves the new window to try again", async () => {
+		let current = true;
+		const f = fixture();
+		f.reconnect.afterRestartStartFailed({
+			totalLoss: true,
+			launchCurrent: () => current,
+		});
+		await f.advance(5_000);
+		const pending = Promise.withResolvers<StartResult>();
+		f.nextStart(() => pending.promise);
+		await f.setLinks(["10.0.0.2"]);
+		expect(f.attempts()).toBe(1);
+		// The check refused the launch; Keep trying lands before the result.
+		current = false;
+		pending.resolve({ result: "cancelled" });
+		expect(f.reconnect.keepTrying("tok-1")).toBe("reconnecting");
+		await f.flush();
+		expect(f.reconnect.status()).toMatchObject({
+			state: "reconnecting",
+			token: "tok-2",
+		});
+		expect(f.calls.some((call) => call.startsWith("spend-restoration"))).toBe(
+			false,
+		);
+		f.nextStart(async () => ({ result: "started" }));
+		await f.advance(60_000);
+		expect(f.attempts()).toBe(2);
+		expect(f.reconnect.status()).toBeNull();
+	});
+
 	test("Keep trying after expiry with no link waits a full window for one", async () => {
 		const f = fixture({ maxMs: 60_000 });
 		f.lose();
