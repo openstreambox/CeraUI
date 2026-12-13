@@ -451,14 +451,15 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		ep.spendRestoration = deps.holdRestoration();
 	};
 	const refreshSavedRestoration = (ep: Episode) => {
-		if (ep.start !== deps.start || automaticOff(ep)) return;
+		if (ep.start !== deps.start) return;
 		if (ep.launchCurrent?.() === false) {
 			// The restart caller's check keeps the saved settings off air until
 			// Keep trying: restoration may bring back neither them nor the
-			// stream the window held.
+			// stream the window held, whether automatic reconnect is on or off.
 			ep.spendRestoration();
 			return;
 		}
+		if (automaticOff(ep)) return;
 		rearm(ep);
 	};
 

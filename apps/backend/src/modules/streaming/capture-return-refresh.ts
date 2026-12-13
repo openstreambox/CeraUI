@@ -42,7 +42,9 @@
   change whose rollback failed ended the stream: once the engine confirmed the
   release, a supervised Start, then the reconnect window when it failed. When
   the saved settings would launch another stream, nothing starts and the ended
-  stream's restoration marker is spent. An engine cancellation is final.
+  stream's restoration marker is spent once the release confirms it ended; a
+  failed Start after the launch changed spends it too. An engine cancellation
+  is final.
 
   The launch check (operator Stop, saved launch, live mute) goes with each
   Start these fallbacks cause: it is read before the fallback asks, after the
@@ -124,6 +126,12 @@ export type CaptureReturnRefreshDeps = {
 	/** Has the engine released the session a failed rollback ended? */
 	readonly released: () => boolean;
 	/**
+	 * Is the session confirmed streaming, not reconciling or ending? A local
+	 * deadline or a lost reply leaves it so once the read of the engine finds
+	 * the stream; a failed rollback the engine reported never does.
+	 */
+	readonly sessionLive: () => boolean;
+	/**
 	 * A supervised Start from the saved settings, asking `stillWanted` at
 	 * admission and right before the launch. Never rejects.
 	 */
@@ -201,6 +209,30 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 		);
 	};
 
+	/**
+	 * True once the engine released the session a failed rollback reported.
+	 * A local deadline or a lost reply reads as a failed rollback too, while
+	 * the stream may still run: only the release confirms that it ended.
+	 */
+	const awaitRelease = async (
+		generation: number,
+		stillWanted: () => boolean,
+	): Promise<boolean> => {
+		const deadline = deps.now() + RELEASE_WAIT_MS;
+		while (!deps.released()) {
+			if (!stillWanted()) return false;
+			// Someone else started a stream meanwhile, or the session is back.
+			if (deps.isStreaming() && deps.generation() !== generation) return false;
+			if (deps.sessionLive()) return false;
+			if (deps.now() >= deadline) {
+				deps.log("release not confirmed", { generation });
+				return false;
+			}
+			await sleep(RELEASE_POLL_MS);
+		}
+		return true;
+	};
+
 	/** The stream a failed rollback ended: wait for its release, then start it. */
 	const startEnded = async (
 		generation: number,
@@ -208,20 +240,11 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 		unchanged: () => boolean,
 	) => {
 		// The marker of the stream the rollback ended: a Start this refresh
-		// declines or that is cancelled spends it, so no later heal brings back
-		// a stream the launch check kept off.
+		// declines, that is cancelled or that fails once the launch changed
+		// spends it, so no later heal brings back a stream the launch check
+		// kept off.
 		const spendRestoration = deps.holdRestoration();
-		const deadline = deps.now() + RELEASE_WAIT_MS;
-		while (!deps.released()) {
-			if (!stillWanted()) return;
-			// Someone else started a stream meanwhile.
-			if (deps.isStreaming() && deps.generation() !== generation) return;
-			if (deps.now() >= deadline) {
-				deps.log("release not confirmed", { generation });
-				return;
-			}
-			await sleep(RELEASE_POLL_MS);
-		}
+		if (!(await awaitRelease(generation, stillWanted))) return;
 		// The Start and the window ask both, up to the launch itself.
 		const launchWanted = () => stillWanted() && unchanged();
 		let started = "cancelled";
@@ -241,6 +264,7 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 		if (started === "started" || started === "cancelled" || started === "busy")
 			return;
 		if (launchWanted()) await deps.reconnect(launchWanted);
+		else spendRestoration();
 	};
 
 	const run = async (generation: number, pipeline: string) => {
@@ -251,8 +275,8 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 		const relaunchable = deps.savedIsRunning();
 		const intent = deps.relaunchIntent();
 		const unchanged = () => deps.relaunchIntent() === intent;
-		// The marker of the stream this refresh may end: spent when a failed
-		// rollback ends it and nothing here starts it again.
+		// The marker of the stream this refresh may end: spent once a failed
+		// rollback's release confirms it ended and nothing here starts it again.
 		const spendRestoration = deps.holdRestoration();
 		const startedAt = deps.now();
 		/** The floor runs from a change the engine took; a busy one leaves it. */
@@ -300,11 +324,21 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 			if (result === "applied" || result === "busy") return;
 			if (result === "rollback_failed") {
 				if (!stillWanted()) return;
+				// A local deadline or a lost reply reads as a failed rollback too,
+				// and the read of the engine that follows may find the stream
+				// still live: then the rollback ended nothing, and its
+				// restoration stays for whatever ends it later.
+				if (deps.sessionLive() && deps.generation() === generation) {
+					deps.log("stream still live after the failed rollback", {
+						generation,
+					});
+					return;
+				}
 				if (!relaunchable) {
 					deps.log("saved settings differ from the stream that ran", {
 						generation,
 					});
-					spendRestoration();
+					if (await awaitRelease(generation, stillWanted)) spendRestoration();
 					return;
 				}
 				await startEnded(generation, stillWanted, unchanged);
@@ -599,6 +633,7 @@ async function build(): Promise<CaptureReturnRefresh | undefined> {
 			return asked.result;
 		},
 		captureStopIntent: captureOperatorStopIntent,
+		sessionLive: () => getStreamSessionSnapshot().state === "streaming",
 		released: () =>
 			!getIsStreaming() &&
 			getStreamSessionSnapshot().state === "idle" &&

@@ -29,11 +29,17 @@ function fixture() {
 		/** Operator Stops so far, compared as the production intent does. */
 		stops: 0,
 		released: true,
+		/** A failed rollback ends the stream, as the session reports it. */
+		rollbackEnds: true,
+		/** The session snapshot reads streaming; follows `streaming` when unset. */
+		live: undefined as boolean | undefined,
 		startResults: [] as string[],
 		/** Runs inside each refresh call, as the engine works. */
 		duringRefresh: () => {},
 		/** Runs inside each Start before its admission asks again. */
 		duringStart: () => {},
+		/** Runs inside each Start after the launch went out. */
+		afterStart: () => {},
 		/** The launch check the last restart was given. */
 		restartCurrent: undefined as (() => boolean) | undefined,
 		/** The check the last reconnect window was given. */
@@ -62,7 +68,10 @@ function fixture() {
 		refresh: async (pipeline) => {
 			calls.push(`refresh:${pipeline}`);
 			state.duringRefresh();
-			return state.results.shift() ?? "applied";
+			const result = await (state.results.shift() ?? "applied");
+			if (result === "rollback_failed" && state.rollbackEnds)
+				state.streaming = false;
+			return result;
 		},
 		savedIsRunning: () => state.savedIsRunning,
 		relaunchIntent: () => state.intent,
@@ -76,6 +85,7 @@ function fixture() {
 			return () => state.stops === captured;
 		},
 		released: () => state.released,
+		sessionLive: () => state.live ?? state.streaming,
 		startAgain: async (stillWanted) => {
 			calls.push(`start:${stillWanted()}`);
 			// As the session does: the modem wait, then admission asks again.
@@ -84,7 +94,9 @@ function fixture() {
 				calls.push("refused at admission");
 				return "cancelled";
 			}
-			return state.startResults.shift() ?? "started";
+			const result = state.startResults.shift() ?? "started";
+			state.afterStart();
+			return result;
 		},
 		reconnect: async (stillWanted) => {
 			calls.push("reconnect");
@@ -355,6 +367,112 @@ describe("capture return refresh", () => {
 		expect(f.calls).toEqual(["begin", "refresh:hdmi", "end"]);
 		// The rollback ended the stream and nothing starts it again: a backend
 		// restart on the same boot must not bring it back either.
+		expect(f.state.spent).toBe(1);
+	});
+
+	test("a failed rollback whose stream never ends keeps its restoration when the saved settings differ", async () => {
+		// A local deadline or a lost reply also reads as a failed rollback, and
+		// the stream may still run: its restoration stays until it ends.
+		const f = fixture();
+		f.state.results = ["rollback_failed"];
+		f.state.savedIsRunning = false;
+		f.state.released = false;
+		f.sourceReturns();
+		await f.advance(SETTLE_MS + RELEASE_WAIT_MS + RELEASE_POLL_MS);
+		expect(f.calls).toEqual(["begin", "refresh:hdmi", "end"]);
+		expect(f.state.spent).toBe(0);
+		expect(f.logs.some((l) => l.event === "release not confirmed")).toBe(true);
+	});
+
+	test("a failed rollback whose stream is still reported live keeps its restoration", async () => {
+		// A local deadline or a lost reply, and the read of the engine finds
+		// the stream still live.
+		const f = fixture();
+		f.state.results = ["rollback_failed"];
+		f.state.savedIsRunning = false;
+		f.state.rollbackEnds = false;
+		f.sourceReturns();
+		await f.advance(SETTLE_MS);
+		expect(f.calls).toEqual(["begin", "refresh:hdmi", "end"]);
+		expect(f.state.spent).toBe(0);
+		expect(
+			f.logs.some(
+				(l) => l.event === "stream still live after the failed rollback",
+			),
+		).toBe(true);
+		// A loss that ends it later is not the rollback's end.
+		f.state.streaming = false;
+		await f.advance(RELEASE_WAIT_MS + RELEASE_POLL_MS);
+		expect(f.state.spent).toBe(0);
+	});
+
+	test("a failed rollback the engine reported starts again while the session reconciles", async () => {
+		// The streaming flag stays set while the session reconciles its release.
+		const f = fixture();
+		f.state.results = ["rollback_failed"];
+		f.state.rollbackEnds = false;
+		f.state.live = false;
+		f.state.released = false;
+		f.sourceReturns();
+		await f.advance(SETTLE_MS + RELEASE_POLL_MS * 2);
+		expect(f.calls).toEqual(["begin", "refresh:hdmi"]);
+		f.state.streaming = false;
+		f.state.released = true;
+		await f.advance(RELEASE_POLL_MS);
+		expect(f.calls).toEqual(["begin", "refresh:hdmi", "start:true", "end"]);
+	});
+
+	test("a failed rollback the engine reported spends its restoration once released when the saved settings differ", async () => {
+		const f = fixture();
+		f.state.results = ["rollback_failed"];
+		f.state.savedIsRunning = false;
+		f.state.rollbackEnds = false;
+		f.state.live = false;
+		f.state.released = false;
+		f.sourceReturns();
+		await f.advance(SETTLE_MS + RELEASE_POLL_MS * 2);
+		expect(f.state.spent).toBe(0);
+		f.state.streaming = false;
+		f.state.released = true;
+		await f.advance(RELEASE_POLL_MS);
+		expect(f.state.spent).toBe(1);
+	});
+
+	test("a failed rollback whose stream is still reported live starts nothing", async () => {
+		const f = fixture();
+		f.state.results = ["rollback_failed"];
+		f.state.rollbackEnds = false;
+		f.sourceReturns();
+		await f.advance(SETTLE_MS);
+		expect(f.calls).toEqual(["begin", "refresh:hdmi", "end"]);
+		expect(f.state.spent).toBe(0);
+	});
+
+	test("a failed rollback whose stream ends late spends its restoration when the saved settings differ", async () => {
+		const f = fixture();
+		f.state.results = ["rollback_failed"];
+		f.state.savedIsRunning = false;
+		f.state.released = false;
+		f.sourceReturns();
+		await f.advance(SETTLE_MS + RELEASE_POLL_MS * 2);
+		expect(f.state.spent).toBe(0);
+		f.state.released = true;
+		f.state.streaming = false;
+		await f.advance(RELEASE_POLL_MS);
+		expect(f.calls).toEqual(["begin", "refresh:hdmi", "end"]);
+		expect(f.state.spent).toBe(1);
+	});
+
+	test("a save after the ended stream's Start went out, then a failed Start, spends its restoration", async () => {
+		const f = fixture();
+		f.state.results = ["rollback_failed"];
+		f.state.startResults = ["failed"];
+		f.state.afterStart = () => {
+			f.state.intent = "saved-usb-mic";
+		};
+		f.sourceReturns();
+		await f.advance(SETTLE_MS);
+		expect(f.calls).toEqual(["begin", "refresh:hdmi", "start:true", "end"]);
 		expect(f.state.spent).toBe(1);
 	});
 

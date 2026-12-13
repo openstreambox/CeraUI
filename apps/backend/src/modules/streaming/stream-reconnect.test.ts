@@ -625,6 +625,22 @@ describe("the reconnect window after every link was lost", () => {
 		expect(f.markers.armed).toBe("receiver B");
 	});
 
+	test("a save the restart's check refuses spends the marker with automatic reconnect turned off", async () => {
+		let current = true;
+		const f = fixture();
+		f.reconnect.afterRestartStartFailed({
+			totalLoss: true,
+			launchCurrent: () => current,
+		});
+		expect(f.markers.armed).toBe("rearmed");
+		f.setEnabled(false);
+		current = false;
+		f.setNextMarker("receiver B");
+		f.reconnect.savedLaunchChanged();
+		expect(f.markers.armed).toBeUndefined();
+		expect(f.calls).toContain("spend-restoration:rearmed");
+	});
+
 	test("a cancelled retry spends the newest marker after a save", async () => {
 		const f = fixture({
 			links: ["10.0.0.2"],
