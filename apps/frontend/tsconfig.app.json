@@ -41,6 +41,7 @@
   "include": [
     "src", "src/**/*.d.ts", "src/**/*.ts", "src/**/*.js", "src/**/*.svelte",
     "../../packages/i18n/scripts/catalog-overlay.ts",
+    "../../packages/i18n/scripts/catalog-replacements.ts",
     "../../packages/i18n/src/locale-lifecycle.ts"
   ],
   "exclude": ["src/**/*.test.ts"]
