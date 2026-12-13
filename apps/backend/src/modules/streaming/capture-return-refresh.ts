@@ -39,31 +39,24 @@
   as read before the refresh, and when neither the saved launch nor the live
   mute changed since. A refused or reverted change leaves the stream as it
   was, still silent: one supervised connection restart (Stop, then Start). A
-  change whose rollback failed ended the stream: once the session committed
-  Idle (the release confirmed it), a supervised Start, then the reconnect
-  window when it failed. When the saved settings would launch another stream,
-  nothing starts and the ended stream's restoration marker is spent with that
-  Idle commit, however long the session takes to settle, including an Idle
-  committed while the change's verdict was still on its way. The session
-  hands the refresh its verdict before it acts on it, so an Idle that follows
-  any other verdict spends nothing. The marker stays when the engine's own
-  answer to this change arrives after a local deadline or a lost reply and
-  says the change took or was undone, or when another stream took over. A
-  read that the stream runs may reuse a sample from before the change, and
-  program frames carry no attempt, so neither confirms it. An operator Stop
-  ends the wait at once. The session's own state changes and the change's
-  answers decide this, nothing polls. A Start the release came too late for is not sent, and
-  the marker follows the same outcome. A
-  failed Start after the launch changed spends it too. An engine cancellation
-  is final.
+  change whose rollback failed may have ended the stream: once the session
+  commits Idle (the release confirms it ended) within RELEASE_WAIT_MS, a
+  supervised Start, then the reconnect window when it failed. A local
+  deadline or a lost reply reads as a failed rollback too, while the stream
+  may still run, so nothing starts without the release. Nothing starts either
+  when the saved settings would launch another stream, when the release comes
+  too late, or when another stream took over, and an operator Stop ends the
+  wait at once. The session's own state changes decide this, nothing polls.
+  After a failed rollback the refresh leaves the ended stream's restoration
+  marker as the session left it. An engine cancellation is final.
 
   The launch check (operator Stop, saved launch, live mute) goes with each
   Start these fallbacks cause: it is read before the fallback asks, after the
   restart's Stop, at the Start's admission (after any modem wait), right
   before the launch reads the saved settings, and before every attempt of the
-  reconnect window a failed Start opens. A no there keeps the stream off air
-  and spends its restoration marker, so a backend restart on the same boot
-  does not bring the old stream back. Keep trying in that window is the
+  reconnect window a failed Start opens. A no there keeps the stream off air.
+  In the restart and in that window it also spends the restoration marker,
+  so a backend restart on the same boot does not bring the old stream back. Keep trying in that window is the
   operator's own Start and no longer asks, also for an attempt already on its
   way.
 
@@ -97,7 +90,7 @@ const CAUSE_RETURN = "source-changed";
 const CAUSE_LOSS = "no_signal";
 
 /** Where a failed rollback's session went: Idle, live again, or another stream's. */
-type RollbackOutcome = "released" | "live" | "replaced" | "stopped";
+type RollbackOutcome = "released" | "replaced" | "stopped";
 
 export type RefreshResult =
 	| "applied"
@@ -105,16 +98,6 @@ export type RefreshResult =
 	| "rejected"
 	| "reverted"
 	| "rollback_failed";
-
-/** What the session tells a refresh about its change before the answer returns. */
-export type RefreshObserver = {
-	/** The verdict, before the session commits anything for it. */
-	readonly onVerdict: (verdict: { readonly result: RefreshResult }) => void;
-	/** The engine's own phase for this change, after a local verdict closed it. */
-	readonly onLateAnswer: (
-		phase: "applied" | "reverted" | "rollback_failed",
-	) => void;
-};
 
 export type CaptureReturnRefreshDeps = {
 	/** Monotonic ms. */
@@ -128,11 +111,8 @@ export type CaptureReturnRefreshDeps = {
 	 * comes from the HDMI card; `undefined` otherwise, or when silenced live.
 	 */
 	readonly target: () => string | undefined;
-	/** Re-sends the pipeline as a live change, telling `observe` its verdict and late answer. */
-	readonly refresh: (
-		pipeline: string,
-		observe: RefreshObserver,
-	) => Promise<RefreshResult>;
+	/** Re-sends the pipeline as a live change. */
+	readonly refresh: (pipeline: string) => Promise<RefreshResult>;
 	/** Would a Start from the saved settings launch the stream that runs, audio included? */
 	readonly savedIsRunning: () => boolean;
 	/**
@@ -175,11 +155,6 @@ export type CaptureReturnRefreshDeps = {
 	readonly startAgain: (stillWanted: () => boolean) => Promise<string>;
 	/** The reconnect window after a failed Start, asking `stillWanted` before every attempt. Never rejects. */
 	readonly reconnect: (stillWanted: () => boolean) => Promise<void>;
-	/**
-	 * Names restoration's marker armed now; the returned function spends that
-	 * marker, and keeps a newer one (holdArmedStreamMarker).
-	 */
-	readonly holdRestoration: () => () => void;
 	/** Raises the connection-restarting flag; returns its end. */
 	readonly begin: () => () => void;
 	readonly log: (event: string, meta: Record<string, unknown>) => void;
@@ -260,128 +235,65 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 	};
 
 	/**
-	 * Watches the session a change may end, from before the change goes out,
-	 * so a state the session commits while the change's verdict is still on
-	 * its way is seen too. While the change is in doubt (sent, or answered
-	 * with a failed rollback), an Idle commit spends the restoration at once
-	 * when `launchBarred` says no Start will bring the stream back.
-	 *
-	 * The watch settles once: "live" when the engine's late answer to this
-	 * change says it took or was undone while the session has not released
-	 * the stream, and, once `follow` is called (the rollback failed),
-	 * "released" when the session commits Idle, "replaced" when another
-	 * stream took over, and "stopped" on an operator Stop. A session that
-	 * reads streaming is not enough: its read may reuse a sample from before
-	 * the change. Program frames carry no attempt, so frames queued before
-	 * the change could not be told apart: only the change's own answer
-	 * confirms it. A stream this process launches commits Idle first, so a
-	 * live session without Idle in between is the same stream back, with or
-	 * without its local generation, unless another generation is on air.
-	 * Nothing polls; settling ends every listener.
+	 * Follows the session a failed rollback reported and calls `then` once:
+	 * "released" when it commits Idle, "replaced" when another stream took
+	 * over, "stopped" on an operator Stop or when the returned function ends
+	 * the wait. A stream this process launches commits Idle first, so a live
+	 * session without Idle in between is the same stream back, unless another
+	 * generation is on air. Nothing polls; settling ends every listener.
 	 */
-	const watchSession = (
+	const followSession = (
 		generation: number,
 		stillWanted: () => boolean,
-		launchBarred: () => boolean,
-		spendRestoration: () => void,
-	) => {
+		then: (outcome: RollbackOutcome) => void,
+	): (() => void) => {
 		let outcome: RollbackOutcome | undefined;
-		let settled: ((outcome: RollbackOutcome) => void) | undefined;
-		let following = false;
-		let barred = false;
-		let spent = false;
-		const spend = () => {
-			if (spent) return;
-			spent = true;
-			spendRestoration();
-			deps.log("restoration spent", { generation });
-		};
 		const ends: (() => void)[] = [];
 		const finish = (next: RollbackOutcome) => {
 			if (outcome !== undefined) return;
 			outcome = next;
 			for (const end of ends.splice(0)) end();
-			if (next === "live" || next === "replaced")
-				deps.log("restoration kept", { generation, why: next });
-			settled?.(next);
+			if (next === "replaced")
+				deps.log("another stream took over", { generation });
+			then(next);
 		};
-		ends.push(
-			deps.onSessionTransition((state) => {
-				if (outcome !== undefined) return;
-				if (!stillWanted()) {
-					finish("stopped");
-					return;
-				}
-				if (state === "idle") {
-					// Before anything that runs after the commit.
-					if (barred || launchBarred()) spend();
-					if (following) finish("released");
-					return;
-				}
-				if (following && state === "streaming" && replaced(generation))
-					finish("replaced");
-			}),
-			deps.onOperatorStop(() => finish("stopped")),
-		);
-		return {
-			/** The change was answered without a failed rollback: nothing to follow. */
-			end: () => {
-				if (outcome === undefined) finish("stopped");
-			},
-			/** The rollback failed: calls `then` with the session's outcome, once. */
-			follow: (then: (outcome: RollbackOutcome) => void) => {
-				settled = then;
-				following = true;
-				if (outcome !== undefined) {
-					then(outcome);
-					return;
-				}
-				if (!stillWanted()) finish("stopped");
-				else if (deps.released()) {
-					if (launchBarred()) spend();
-					finish("released");
-				} else if (replaced(generation)) finish("replaced");
-			},
-			/**
-			 * The engine's own answer after a local verdict: a change it took or
-			 * undid left the stream running. Its failed rollback leaves the wait
-			 * on Idle as it is.
-			 */
-			answered: (phase: "applied" | "reverted" | "rollback_failed") => {
-				if (outcome !== undefined || phase === "rollback_failed") return;
-				if (deps.released()) return;
-				finish(replaced(generation) ? "replaced" : "live");
-			},
-			/** No Start follows any more: a later Idle spends. */
-			bar: () => {
-				barred = true;
-			},
-			spend,
-		};
+		if (!stillWanted()) finish("stopped");
+		else if (deps.released()) finish("released");
+		else if (replaced(generation)) finish("replaced");
+		if (outcome === undefined)
+			ends.push(
+				deps.onSessionTransition((state) => {
+					if (!stillWanted()) finish("stopped");
+					else if (state === "idle") finish("released");
+					else if (state === "streaming" && replaced(generation))
+						finish("replaced");
+				}),
+				deps.onOperatorStop(() => finish("stopped")),
+			);
+		return () => finish("stopped");
 	};
-	type SessionWatch = ReturnType<typeof watchSession>;
 
 	/**
 	 * True once the session a failed rollback reported commits Idle within
 	 * the time a Start may wait for it. A local deadline or a lost reply reads
 	 * as a failed rollback too, while the stream may still run: only the
-	 * release confirms that it ended. Past the wait, no Start, and the same
-	 * watch spends the restoration once the release comes, however late.
+	 * release confirms that it ended.
 	 */
 	const awaitRelease = (
 		generation: number,
-		watch: SessionWatch,
+		stillWanted: () => boolean,
 	): Promise<boolean> =>
 		new Promise((resolve) => {
 			let waiting = true;
+			let stop: (() => void) | undefined;
 			const timer = deps.setTimer(() => {
 				if (!waiting) return;
 				waiting = false;
-				watch.bar();
 				deps.log("release not confirmed", { generation });
+				stop?.();
 				resolve(false);
 			}, RELEASE_WAIT_MS);
-			watch.follow((outcome) => {
+			stop = followSession(generation, stillWanted, (outcome) => {
 				if (!waiting) return;
 				waiting = false;
 				deps.clearTimer(timer);
@@ -394,14 +306,8 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 		generation: number,
 		stillWanted: () => boolean,
 		unchanged: () => boolean,
-		watch: SessionWatch,
 	) => {
-		// A Start this refresh declines, that is cancelled or that fails once
-		// the launch changed spends the ended stream's marker, so no later heal
-		// brings back a stream the launch check kept off.
-		const spendRestoration = watch.spend;
-		// No Start without the release; the restoration follows the outcome.
-		if (!(await awaitRelease(generation, watch))) return;
+		if (!(await awaitRelease(generation, stillWanted))) return;
 		// The Start and the window ask both, up to the launch itself.
 		const launchWanted = () => stillWanted() && unchanged();
 		let started = "cancelled";
@@ -409,7 +315,6 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 			if (!stillWanted()) return;
 			if (!unchanged()) {
 				deps.log("launch changed since the refresh", { generation });
-				spendRestoration();
 				return;
 			}
 			started = await deps.startAgain(launchWanted);
@@ -417,11 +322,9 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 			if (attempt < BUSY_RETRIES) await sleep(SETTLE_MS);
 		}
 		deps.log("started again", { generation, result: started });
-		if (started === "cancelled") spendRestoration();
 		if (started === "started" || started === "cancelled" || started === "busy")
 			return;
 		if (launchWanted()) await deps.reconnect(launchWanted);
-		else spendRestoration();
 	};
 
 	const run = async (generation: number, pipeline: string) => {
@@ -432,34 +335,13 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 		const relaunchable = deps.savedIsRunning();
 		const intent = deps.relaunchIntent();
 		const unchanged = () => deps.relaunchIntent() === intent;
-		// The marker of the stream this refresh may end: spent once a failed
-		// rollback's release confirms it ended and nothing here starts it again.
-		const spendRestoration = deps.holdRestoration();
-		const launchBarred = () => !relaunchable || !unchanged();
 		const startedAt = deps.now();
-		let watch: SessionWatch | undefined;
 		/** The floor runs from a change the engine took; a busy one leaves it. */
 		const dispatch = async () => {
 			const before = lastRefreshAt;
 			lastRefreshAt = deps.now();
-			// Watching before the change goes out: the session may commit Idle
-			// while its verdict is still on the way.
-			const current = watchSession(
-				generation,
-				stillWanted,
-				launchBarred,
-				spendRestoration,
-			);
-			watch = current;
-			const answer = await deps.refresh(pipeline, {
-				// Before the session commits anything for it.
-				onVerdict: ({ result }) => {
-					if (result !== "rollback_failed") current.end();
-				},
-				onLateAnswer: (phase) => current.answered(phase),
-			});
+			const answer = await deps.refresh(pipeline);
 			if (answer === "busy") lastRefreshAt = before;
-			if (answer !== "rollback_failed") watch.end();
 			return answer;
 		};
 		let end = deps.begin();
@@ -497,23 +379,15 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 				ms: Math.round(deps.now() - startedAt),
 			});
 			if (result === "applied" || result === "busy") return;
-			if (result === "rollback_failed" && watch !== undefined) {
-				if (!stillWanted()) {
-					watch.end();
-					return;
-				}
-				// A local deadline or a lost reply reads as a failed rollback too,
-				// and the stream may still run: the watch tells which.
+			if (result === "rollback_failed") {
+				if (!stillWanted()) return;
 				if (!relaunchable) {
 					deps.log("saved settings differ from the stream that ran", {
 						generation,
 					});
-					watch.follow(() => {
-						// The watch spends the restoration at Idle; nothing starts.
-					});
 					return;
 				}
-				await startEnded(generation, stillWanted, unchanged, watch);
+				await startEnded(generation, stillWanted, unchanged);
 				return;
 			}
 			// Refused or reverted: the stream runs as it was, still silent.
@@ -533,7 +407,6 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 				result: deps.restart(generation, unchanged),
 			});
 		} catch (error) {
-			watch?.end();
 			deps.log("refresh failed", { generation, error: String(error) });
 		} finally {
 			end();
@@ -714,7 +587,6 @@ async function build(): Promise<CaptureReturnRefresh | undefined> {
 		{ currentSessionGeneration },
 		{
 			ARMED_STREAM_FIELDS,
-			holdArmedStreamMarker,
 			pinnedLaunchedAudio,
 			pinnedLaunchedCapture,
 			readArmedStreamMarker,
@@ -780,9 +652,8 @@ async function build(): Promise<CaptureReturnRefresh | undefined> {
 				? pipeline
 				: undefined;
 		},
-		refresh: async (pipeline, observe) =>
-			(await changeStreamSessionConfig({ pipeline }, undefined, observe))
-				.result,
+		refresh: async (pipeline) =>
+			(await changeStreamSessionConfig({ pipeline })).result,
 		savedIsRunning: () =>
 			savedSettingsMatchActiveStream() &&
 			savedAudioIsRunning(
@@ -823,7 +694,6 @@ async function build(): Promise<CaptureReturnRefresh | undefined> {
 				{ totalLoss: false, inputReturned: true, launchCurrent: stillWanted },
 				stillWanted,
 			),
-		holdRestoration: () => holdArmedStreamMarker(),
 		begin: () => beginConnectionRestart(),
 		log,
 	});
