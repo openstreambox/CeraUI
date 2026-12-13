@@ -15,6 +15,7 @@ import { chmodSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { currentRuntimeObservationSilence } from "../modules/streaming/engine-runtime-observation.ts";
 import * as marker from "../modules/streaming/ota-streaming-marker.ts";
+import { noteStartMayBeWritten } from "../modules/streaming/stream-launch-ownership.ts";
 import {
 	createStreamSessionOrchestrator,
 	type StreamLaunchContext,
@@ -120,7 +121,8 @@ function sessionWithEngine(engine: () => Engine) {
 /**
  * A launch that hangs until the deadline rolls its transaction back, the way
  * a connect to an engine that stopped answering does. `writeStart` lets it get
- * as far as writing its Start first.
+ * as far as writing its Start first, noting it through the launch's ownership
+ * scope as the engine backend does right before each Start goes out.
  */
 function hangingLaunch(writeStart: boolean) {
 	return async (context: StreamLaunchContext) => {
@@ -132,7 +134,7 @@ function hangingLaunch(writeStart: boolean) {
 			kind: "transaction",
 			run: async () => rolledBack(),
 		});
-		if (writeStart) context.noteStartMayBeWritten?.();
+		if (writeStart) noteStartMayBeWritten();
 		await rollback;
 	};
 }
@@ -142,7 +144,8 @@ const refusesReboot = (streamLiveness: "idle" | "streaming" | "unknown") =>
 
 async function failStartWhileEngineHangs(writeStart: boolean) {
 	let engine: Engine = "unreachable";
-	const harness = sessionWithEngine(() => engine);
+	const queued: Engine[] = [];
+	const harness = sessionWithEngine(() => queued.shift() ?? engine);
 	const start = harness.session.start({
 		origin: "ui",
 		launch: hangingLaunch(writeStart),
@@ -161,14 +164,28 @@ async function failStartWhileEngineHangs(writeStart: boolean) {
 		answer: (next: Engine) => {
 			engine = next;
 		},
+		/** The next query gets `first`, every later one `then`. */
+		answerOnce: (first: Engine, then: Engine) => {
+			queued.push(first);
+			engine = then;
+		},
 	};
 }
 
 test("a Start that timed out before writing settles idle once the silent engine answers again", async () => {
-	const { session, answer } = await failStartWhileEngineHangs(false);
+	const { session, answer, answerOnce } =
+		await failStartWhileEngineHangs(false);
+	expect(inhibitorHeld).toBe(true);
 	// While the engine does not answer, nothing is proved.
 	expect(await session.reconcile()).toBe("reconciling");
 	expect(refusesReboot(session.streamLiveness())).toBe(true);
+	expect(inhibitorHeld).toBe(true);
+
+	// One silent answer is not enough: the engine stops answering again.
+	answerOnce("silent", "unreachable");
+	expect(await session.reconcile()).toBe("reconciling");
+	expect(session.streamLiveness()).toBe("unknown");
+	expect(inhibitorHeld).toBe(true);
 
 	answer("silent");
 	expect(await session.reconcile()).toBe("idle");
