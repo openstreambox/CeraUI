@@ -3,5 +3,6 @@
 	"live.networkIngest.instructions": "스트리밍 앱이나 인코더를 이 주소로 지정한 다음 송출을 시작하세요.",
 	"live.networkIngest.subtitle": "송출 기기를 CeraUI에 표시된 송출 주소와 같은 네트워크에 연결하세요.",
 	"network.view.totalBandwidth": "전체 트래픽",
+	"settings.deviceHealth.cores.headlineEncoding": "인코더 사용 중",
 	"settings.pairing.scanToPair": "또는 이 QR 코드를 스캔하여 바로 페어링하세요."
 }
