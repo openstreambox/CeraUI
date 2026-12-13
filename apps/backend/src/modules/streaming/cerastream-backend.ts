@@ -1748,6 +1748,43 @@ export class CerastreamBackend implements StreamingBackend {
 		return this.boundStream;
 	}
 
+	/**
+	 * One question on a fresh control connection: does the engine still report
+	 * a session? Bounded by `boundMs`: a connect or reply that does not arrive
+	 * in time is `no-reply`. Never binds, adopts or subscribes.
+	 */
+	async askEngineSessionOnce(boundMs: number): Promise<EngineSessionReply> {
+		let client: CerastreamClient | undefined;
+		const asked = (async (): Promise<EngineSessionReply> => {
+			try {
+				client = await this.deps.connect({
+					...this.deps.connectOptions,
+					autoReconnect: false,
+				});
+			} catch {
+				return "no-reply";
+			}
+			return askEngineSession(client);
+		})();
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		try {
+			return await Promise.race([
+				asked,
+				new Promise<EngineSessionReply>((resolve) => {
+					timer = this.deps.scheduleTimeout(() => resolve("no-reply"), boundMs);
+				}),
+			]);
+		} finally {
+			if (timer !== undefined) this.deps.cancelTimeout(timer);
+			// A connection that arrives after the bound is closed all the same.
+			void asked
+				.then(() => client?.close())
+				.catch(() => {
+					// Closing a late client is best effort.
+				});
+		}
+	}
+
 	getAudioOffActive(): boolean | undefined {
 		const session = this.delaySession;
 		const launched = pinnedLaunchedAudio();

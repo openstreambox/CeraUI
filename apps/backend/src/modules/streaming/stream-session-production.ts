@@ -24,7 +24,13 @@ import {
 	engineMainStartedAt,
 	engineStartedAfterMarker,
 	engineUnitStopped,
+	restartWedgedEngine,
+	runningEngine,
 } from "./engine-unit-state.ts";
+import {
+	probeWedgedEngine,
+	WEDGE_PROBE_ASK_MS,
+} from "./engine-wedge-recovery.ts";
 import {
 	beginLinkTeardownWait,
 	globalStreamHold,
@@ -274,6 +280,21 @@ export const streamSessionProductionDeps: StreamSessionOrchestratorDeps = {
 		return engineStartedAfterMarker(await engineMainStartedAt(), written);
 	},
 	engineStopped: () => engineUnitStopped(),
+	probeWedgedStop: async ({ admittedAtMs }) =>
+		shouldUseMocks()
+			? "unknown"
+			: probeWedgedEngine(admittedAtMs, {
+					running: runningEngine,
+					ask: () =>
+						getStreamingBackend().askEngineSessionOnce(WEDGE_PROBE_ASK_MS),
+				}),
+	restartWedgedEngine: async ({ admittedAtMs }) => {
+		if (shouldUseMocks()) throw new Error("engine_restart_unavailable");
+		// A sender left over would outlive the engine and hold the relay session.
+		if (ownedSessionProcessesRemain() || unownedSenderCensus() !== "absent")
+			throw new Error("sender_ownership_unproven");
+		await restartWedgedEngine(admittedAtMs);
+	},
 	onStreamStopped: (cause) => {
 		noteStreamStopped(cause);
 	},

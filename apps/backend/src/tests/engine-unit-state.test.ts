@@ -8,6 +8,8 @@ import {
 	engineUnitStopped,
 	parseEngineMainStartedAt,
 	parseEngineUnitStopped,
+	parseRunningEngine,
+	restartWedgedEngine,
 } from "../modules/streaming/engine-unit-state.ts";
 
 const show = (rows: Record<string, string>) =>
@@ -131,6 +133,78 @@ const running = {
 	MainPID: "2164213",
 	ExecMainStartTimestamp: "@1795986612",
 };
+
+test.each([
+	["same invocation", "1".repeat(32), "2164213", false],
+	["stale invocation with a different PID", "1".repeat(32), "2164223", false],
+	["new invocation", "2".repeat(32), "2164223", true],
+] as const)(
+	"restart requires a new running engine invocation: %s",
+	async (_label, invocation, pid, replaced) => {
+		const reads = [
+			show({ ...running, InvocationID: "1".repeat(32) }),
+			show({ ...running, MainPID: pid, InvocationID: invocation }),
+		];
+		const ran = spyOn(runModule, "run").mockImplementation(
+			async (_command, [action]) =>
+				action === "show" ? (reads.shift() ?? "") : "",
+		);
+		try {
+			const restart = restartWedgedEngine();
+			if (replaced) await expect(restart).resolves.toBeUndefined();
+			else await expect(restart).rejects.toThrow("engine_restart_unconfirmed");
+			expect(ran.mock.calls.map(([, argv]) => argv[0])).toEqual([
+				"show",
+				"kill",
+				"restart",
+				"show",
+			]);
+		} finally {
+			ran.mockRestore();
+		}
+	},
+);
+
+test("restart leaves an engine alone that started after the wedged Stop was admitted", async () => {
+	const startedAtMs = 1_795_986_612_000;
+	for (const [admittedAtMs, restarted] of [
+		[startedAtMs + ENGINE_RESTART_MARGIN_MS + 1, true],
+		[startedAtMs + ENGINE_RESTART_MARGIN_MS, false],
+		[startedAtMs - 60_000, false],
+	] as const) {
+		const reads = [
+			show({ ...running, InvocationID: "1".repeat(32) }),
+			show({ ...running, MainPID: "2164223", InvocationID: "2".repeat(32) }),
+		];
+		const ran = spyOn(runModule, "run").mockImplementation(
+			async (_command, [action]) =>
+				action === "show" ? (reads.shift() ?? "") : "",
+		);
+		try {
+			const restart = restartWedgedEngine(admittedAtMs);
+			if (restarted) await expect(restart).resolves.toBeUndefined();
+			else await expect(restart).rejects.toThrow("engine_restart_unconfirmed");
+			expect(ran.mock.calls.map(([, argv]) => argv[0])).toEqual(
+				restarted ? ["show", "kill", "restart", "show"] : ["show"],
+			);
+		} finally {
+			ran.mockRestore();
+		}
+	}
+});
+
+test("a running engine is named by its invocation and start time", () => {
+	expect(
+		parseRunningEngine(show({ ...running, InvocationID: "a".repeat(32) })),
+	).toEqual({ invocation: "a".repeat(32), startedAtMs: 1_795_986_612_000 });
+	for (const rows of [
+		{ ...running, InvocationID: "0".repeat(32) },
+		{ ...running, InvocationID: "" },
+		{ ...running, InvocationID: "a".repeat(32), MainPID: "0" },
+		{ ...running, InvocationID: "a".repeat(32), SubState: "stop-sigterm" },
+	])
+		expect(parseRunningEngine(show(rows))).toBeUndefined();
+});
 
 test("only a running unit with a main process has a start time", () => {
 	expect(parseEngineMainStartedAt(show(running))).toBe(1_795_986_612_000);

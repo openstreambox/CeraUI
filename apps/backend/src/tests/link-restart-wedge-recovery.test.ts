@@ -1,0 +1,390 @@
+/*
+  A wedged engine under the automatic link restart's own Stop.
+
+  The engine can deadlock while it drains a pipeline that just had an input
+  reattached: the Stop never settles and ends in `stop_timeout`, and only a
+  restart of the engine process clears it. When that happens to the Stop the
+  automatic link restart issued, the engine is restarted once, the session
+  settles idle under that Stop, and the restart starts the stream again.
+
+  An operator Stop never restarts the engine. A Stop that settled late (the
+  engine reports no session) is not a wedge. A restart already in flight
+  (the engine process changed under the Stop) is not raced. One restart per
+  wedge, and a hold-off between restarts.
+*/
+
+import {
+	afterEach,
+	beforeEach,
+	expect,
+	type Mock,
+	spyOn,
+	test,
+} from "bun:test";
+
+import {
+	type ConnectionRestartDeps,
+	connectionRestartDeps,
+	createAutoRestart,
+} from "../modules/streaming/connection-restart.ts";
+import * as orchestrator from "../modules/streaming/stream-session-orchestrator.ts";
+import {
+	createStreamSessionOrchestrator,
+	type StreamSessionOrchestratorDeps,
+	WEDGE_RESTART_HOLD_OFF_MS,
+	type WedgeProbe,
+} from "../modules/streaming/stream-session-orchestrator.ts";
+import * as runtime from "../modules/streaming/streamloop/session.ts";
+
+const encoding = {
+	codec: "h264",
+	resolution: "1920x1080",
+	framerate: 30,
+} as const;
+
+let spies: Array<{ mockRestore: () => void }> = [];
+
+beforeEach(() => {
+	spies = [];
+});
+
+afterEach(() => {
+	for (const spy of spies) spy.mockRestore();
+});
+
+function fixture(overrides: Partial<StreamSessionOrchestratorDeps> = {}) {
+	let live = false;
+	let clock = 1_000_000;
+	let wedged = true;
+	let probe: WedgeProbe = "wedged";
+	let restartFails = false;
+	let onProbe: (() => void) | undefined;
+	let onRestart: (() => Promise<void>) | undefined;
+	const stops: Array<string | undefined> = [];
+	const probes: number[] = [];
+	const origins: string[] = [];
+	const calls: string[] = [];
+	let restarts = 0;
+	const session = createStreamSessionOrchestrator({
+		createAttemptId: () => crypto.randomUUID(),
+		now: () => clock,
+		setStreamingStatus: (value) => {
+			live = value;
+		},
+		// A legacy engine: Stop reaches it, and a wedged one never answers.
+		stopRuntime: async (_generation, _confirm, request) => {
+			stops.push(request?.facts?.cause);
+			if (!wedged) return;
+			if (request?.facts !== undefined)
+				request.facts.legacy = { instance: undefined };
+			throw new Error("stop_timeout");
+		},
+		queryRuntime: async () => "idle",
+		probeWedgedStop: async ({ admittedAtMs }) => {
+			probes.push(admittedAtMs);
+			onProbe?.();
+			return probe;
+		},
+		restartWedgedEngine: async () => {
+			restarts++;
+			await onRestart?.();
+			if (restartFails) throw new Error("engine_restart_unconfirmed");
+			wedged = false;
+		},
+		wedgeSettleGraceMs: 0,
+		...overrides,
+	});
+	const start = (
+		request: Parameters<typeof session.start>[0],
+	): ReturnType<typeof session.start> => {
+		origins.push(request.origin);
+		return session.start(request);
+	};
+	spies.push(
+		spyOn(orchestrator, "stopStreamSession").mockImplementation(session.stop),
+		spyOn(orchestrator, "stopForProfileRestart").mockImplementation(
+			session.stopForProfileRestart,
+		),
+		spyOn(orchestrator, "startStreamSession").mockImplementation(start),
+		spyOn(orchestrator, "getStreamSessionSnapshot").mockImplementation(
+			session.snapshot,
+		),
+		spyOn(runtime, "start").mockResolvedValue({ success: true }) as Mock<
+			typeof runtime.start
+		>,
+	);
+	const launch = async () => {};
+	const restartDeps = async (
+		origin: "ui" | "link-recovery",
+	): Promise<ConnectionRestartDeps> => ({
+		...(await connectionRestartDeps(origin)),
+		generation: () => session.snapshot().generation,
+		isStreaming: () => live,
+		beginRestart: () => () => {},
+		announce: (kind) => calls.push(`announce:${kind}`),
+		reconnect: () => {
+			calls.push("reconnect");
+		},
+		announceFailure: (failed) => calls.push(`failed:${failed}`),
+		holdRestoration: () => () => calls.push("spend-restoration"),
+		log: () => {},
+	});
+	return {
+		session,
+		calls,
+		stops,
+		probes,
+		origins: () => origins,
+		restarts: () => restarts,
+		live: () => live,
+		advance: (ms: number) => {
+			clock += ms;
+		},
+		wedge: () => {
+			wedged = true;
+		},
+		setProbe: (next: WedgeProbe) => {
+			probe = next;
+		},
+		failRestart: () => {
+			restartFails = true;
+		},
+		duringProbe: (callback: () => void) => {
+			onProbe = callback;
+		},
+		duringRestart: (callback: () => Promise<void>) => {
+			onRestart = callback;
+		},
+		startLive: async () => {
+			expect((await start({ origin: "ui", launch })).result).toBe("started");
+		},
+		suspend: () =>
+			session.noteEngineStatus({
+				type: "status",
+				state: "streaming",
+				streaming: true,
+				active_encode: {
+					...encoding,
+					capture: {
+						state: "degraded",
+						live_inputs: ["camera-a"],
+						degraded_inputs: [],
+						failover_rate_policy: "retime",
+						transition: { kind: "suspend", since_ms: 1 },
+					},
+				},
+			}),
+		resume: () =>
+			session.noteEngineStatus({
+				type: "status",
+				state: "streaming",
+				streaming: true,
+				active_encode: encoding,
+			}),
+		linkRestart: async (options: { readonly inputLost?: boolean } = {}) =>
+			createAutoRestart().request(
+				session.snapshot().generation,
+				await restartDeps("link-recovery"),
+				options,
+			),
+		profilePush: async () => {
+			const restart = session.stopForProfileRestart();
+			if (typeof restart !== "object") return "no_claim";
+			const stopped = await restart.stopped;
+			if (stopped.result !== "stopped" || !restart.current()) return "no_claim";
+			return (
+				await start({
+					origin: "set-profile",
+					admissionCurrent: restart.current,
+					launch,
+				})
+			).result;
+		},
+	};
+}
+
+test("a wedged link-restart Stop restarts the engine once and the restart brings the stream back", async () => {
+	const f = fixture();
+	await f.startLive();
+	const generation = f.session.snapshot().generation;
+	const link = await f.linkRestart();
+	expect(link.result).toBe("restarting");
+	expect(await link.done).toBe("started");
+	expect(f.restarts()).toBe(1);
+	expect(f.probes).toHaveLength(1);
+	expect(f.stops).toEqual(["reconfigure"]);
+	expect(f.origins()).toEqual(["ui", "link-recovery"]);
+	expect(f.session.snapshot()).toEqual({
+		state: "streaming",
+		generation: generation + 1,
+	});
+	expect(f.live()).toBe(true);
+	// The stream came back on its own: no failure notice, no reconnect window.
+	expect(f.calls).toEqual(["announce:new_address"]);
+});
+
+test("the restart claim recovers a wedge once; the session reads idle under it", async () => {
+	const f = fixture();
+	await f.startLive();
+	const restart = f.session.stopForProfileRestart();
+	if (typeof restart !== "object") throw new Error("expected a restart claim");
+	expect(await restart.stopped).toMatchObject({
+		result: "stop_failed",
+		reason: "stop_timeout",
+	});
+	expect(f.session.snapshot().state).toBe("stop_failed");
+	expect(restart.current()).toBe(false);
+	expect(await restart.recoverWedge?.()).toBe(true);
+	expect(restart.current()).toBe(true);
+	expect(f.session.snapshot().state).toBe("idle");
+	expect(f.session.streamLiveness()).toBe("idle");
+	expect(f.live()).toBe(false);
+	// Single use: the same claim never restarts the engine again.
+	expect(await restart.recoverWedge?.()).toBe(false);
+	expect(f.restarts()).toBe(1);
+});
+
+test("a second wedge inside the hold-off is not restarted; after the hold-off it is", async () => {
+	const f = fixture();
+	await f.startLive();
+	expect(await (await f.linkRestart()).done).toBe("started");
+	expect(f.restarts()).toBe(1);
+
+	// The engine wedges again a minute later.
+	f.wedge();
+	f.advance(60_000);
+	const held = await f.linkRestart();
+	expect(await held.done).toBe("stop_failed");
+	expect(f.restarts()).toBe(1);
+	expect(f.session.snapshot().state).toBe("stop_failed");
+	expect(f.calls).toContain("failed:stop");
+});
+
+test("after the hold-off a new wedge is restarted again", async () => {
+	const f = fixture();
+	await f.startLive();
+	expect(await (await f.linkRestart()).done).toBe("started");
+	f.wedge();
+	f.advance(WEDGE_RESTART_HOLD_OFF_MS);
+	expect(await (await f.linkRestart()).done).toBe("started");
+	expect(f.restarts()).toBe(2);
+	expect(f.session.snapshot().state).toBe("streaming");
+});
+
+test("an operator Stop that times out never restarts the engine", async () => {
+	const f = fixture();
+	await f.startLive();
+	expect(await f.session.stop("operator")).toMatchObject({
+		result: "stop_failed",
+		reason: "stop_timeout",
+	});
+	expect(f.probes).toEqual([]);
+	expect(f.restarts()).toBe(0);
+	expect(f.session.snapshot().state).toBe("stop_failed");
+});
+
+test("an operator Stop during the wedge probe: no engine restart and no Start", async () => {
+	const f = fixture();
+	await f.startLive();
+	f.duringProbe(() => {
+		void f.session.stop("operator");
+	});
+	const link = await f.linkRestart();
+	expect(await link.done).toBe("stop_failed");
+	expect(f.probes).toHaveLength(1);
+	expect(f.restarts()).toBe(0);
+	expect(f.origins()).toEqual(["ui"]);
+});
+
+test("a Stop that settled late (the engine reports no session) is not a wedge", async () => {
+	const f = fixture();
+	f.setProbe("released");
+	await f.startLive();
+	const link = await f.linkRestart();
+	expect(await link.done).toBe("stop_failed");
+	expect(f.probes).toHaveLength(1);
+	expect(f.restarts()).toBe(0);
+	expect(f.origins()).toEqual(["ui"]);
+});
+
+test("an engine restart already in flight is not raced", async () => {
+	const f = fixture();
+	f.setProbe("replaced");
+	await f.startLive();
+	expect(await (await f.linkRestart()).done).toBe("stop_failed");
+	expect(f.restarts()).toBe(0);
+});
+
+test("an engine that cannot answer the probe either way is left alone", async () => {
+	const f = fixture();
+	f.setProbe("unknown");
+	await f.startLive();
+	expect(await (await f.linkRestart()).done).toBe("stop_failed");
+	expect(f.restarts()).toBe(0);
+});
+
+test("a failed engine restart keeps the failed Stop and still arms the hold-off", async () => {
+	const f = fixture();
+	f.failRestart();
+	await f.startLive();
+	expect(await (await f.linkRestart()).done).toBe("stop_failed");
+	expect(f.restarts()).toBe(1);
+	expect(f.session.snapshot().state).toBe("stop_failed");
+	expect(f.origins()).toEqual(["ui"]);
+});
+
+test("an engine-loss retirement during the restart owns the recovery: no idle commit over it and no second Start", async () => {
+	const f = fixture();
+	await f.startLive();
+	let retired: string | undefined;
+	f.duringRestart(async () => {
+		await f.session.retireLostSession();
+		retired = f.session.snapshot().state;
+	});
+	expect(await (await f.linkRestart()).done).toBe("stop_failed");
+	expect(f.restarts()).toBe(1);
+	expect(retired).toBe("reconciling");
+	// The engine-loss path settles the session; the link restart starts nothing.
+	expect(f.session.snapshot().state).toBe(retired);
+	expect(f.origins()).toEqual(["ui"]);
+});
+
+test("a Stop on an authority peer is never recovered by restarting the engine", async () => {
+	const f = fixture({ streamAuthority: () => true });
+	await f.startLive();
+	const restart = f.session.stopForProfileRestart();
+	if (typeof restart !== "object") throw new Error("expected a restart claim");
+	await restart.stopped;
+	expect(await restart.recoverWedge?.()).not.toBe(true);
+	expect(f.restarts()).toBe(0);
+});
+
+test("a link restart that joined another caller's grant does not recover its wedge", async () => {
+	const f = fixture();
+	await f.startLive();
+	f.suspend();
+	const push = f.profilePush();
+	const link = await f.linkRestart();
+	expect(link.result).toBe("restarting");
+	f.resume();
+	expect(await push).toBe("no_claim");
+	expect(await link.done).toBe("stop_failed");
+	expect(f.restarts()).toBe(0);
+});
+
+test("a tap restart whose Stop wedges does not restart the engine", async () => {
+	const f = fixture();
+	await f.startLive();
+	const restart = f.session.stopForProfileRestart();
+	if (typeof restart !== "object") throw new Error("expected a restart claim");
+	const deps = await connectionRestartDeps("ui");
+	spies.push(
+		spyOn(orchestrator, "stopForProfileRestart").mockImplementation(
+			() => restart,
+		),
+	);
+	const tapStop = deps.stop();
+	expect(tapStop.recoverWedge).toBeUndefined();
+	await tapStop.stopped;
+	expect(f.restarts()).toBe(0);
+});
