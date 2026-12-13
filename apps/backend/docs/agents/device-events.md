@@ -54,10 +54,12 @@ subprocess or threshold for an event. Named exception: `disk_low` and
 
 | Fact | Source |
 |---|---|
-| Window per non-update subject: 30 s; repeats inside it replace the pending state and increment `suppressed`, which is published when the window closes | `emit.ts:67,250-277,159-164` |
-| Update family: one emission per subject per boot in this process; the set is seeded once per boot from stored events | `emit.ts:228-249` |
-| At most 1024 subjects per collection; new subjects past that are dropped | `emit.ts:69,248,261` |
-| A keyed event (`emitEventOnce`) first publishes its subject's folded window, is never folded itself, and is stored at most once per key in the ring | `emit.ts:193-216` |
+| Window per non-update subject: 30 s; repeats inside it replace the pending state and increment `suppressed`, which is published when the window closes | `emit.ts:67,277-307,159-164` |
+| A code whose registry entry `follows` a subject closes that subject's window first, so the state held there is stored before it. Only `stream_autostart_failed` does, after the stream's subject | `emit.ts:215,223-226,278-281`, `events.schema.ts` (`follows`) |
+| `storeEventsBefore(code, params)` closes the window that `code` follows without emitting it, for a caller that waits before it can emit the event. Autostart calls it for a failed start before the camera check | `emit.ts:228-243`, `streamloop/autostart.ts` |
+| Update family: one emission per subject per boot in this process; the set is seeded once per boot from stored events | `emit.ts:255-276` |
+| At most 1024 subjects per collection; new subjects past that are dropped | `emit.ts:69,275,292` |
+| A keyed event (`emitEventOnce`) first publishes its subject's folded window, is never folded itself, and is stored at most once per key in the ring | `emit.ts:197-221` |
 
 ## Store
 
