@@ -125,17 +125,19 @@ strictEqual(
 	1,
 	"cellular observation was not started once",
 );
-deepStrictEqual(calls, ["read revisions", "discover"]);
+// The revision read and the modem discovery start independently of each other,
+// so their order is not pinned. Both have started, and nothing of the version
+// record has run, by the time the entrypoint has finished.
+const started = [...calls].sort();
+deepStrictEqual(started, ["discover", "read revisions"]);
 
 revisionRead.resolve();
 await setImmediate();
-deepStrictEqual(calls, ["read revisions", "discover", "write version log"]);
+deepStrictEqual(calls.slice(2), ["write version log"]);
 
 logWrite.resolve();
 await setImmediate();
-deepStrictEqual(calls, [
-	"read revisions",
-	"discover",
+deepStrictEqual(calls.slice(2), [
 	"write version log",
 	"version log written",
 	"record device start",
