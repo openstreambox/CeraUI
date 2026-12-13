@@ -2,8 +2,14 @@
  * RPC Event System
  * Manages subscriptions and broadcasts for real-time data
  */
+
+import {
+	publicAddonStates,
+	publicLocalConfig,
+} from "../helpers/local-config-projection.ts";
 import { logger } from "../helpers/logger.ts";
 import { isDevelopment } from "../mocks/mock-config.ts";
+import { ADDON_EVENT } from "../modules/addons/manager.ts";
 import {
 	type CoalesceState,
 	getCoalesceWindowMs,
@@ -244,7 +250,7 @@ export function broadcast(
 	updateCoalesceState(coalesceState, type, data, now);
 
 	const seq = advanceSeq(seqCounters, type);
-	const message = JSON.stringify({ [type]: data, seq });
+	const message = JSON.stringify({ [type]: publicEventData(type, data), seq });
 
 	// Per-client failure isolation. `send` is fired synchronously per client in
 	// iteration order (so a given socket keeps receiving in seq order — the
@@ -273,8 +279,18 @@ export function broadcast(
 		});
 	}
 
-	logger.debug("broadcast", { event: type, clients: recipients });
+	if (recipients > 0 && !UNLOGGED_BROADCAST_EVENTS.has(type)) {
+		logger.debug("broadcast", { event: type, clients: recipients });
+	}
 }
+
+/**
+ * Events whose per-push debug line is never written. The file transport logs
+ * at debug on devices and sits on the SD card, so a line per push of a ~10 Hz
+ * meter was most of debug.log's volume while saying nothing a reader uses.
+ * Pushes that reached no client are skipped for the same reason.
+ */
+const UNLOGGED_BROADCAST_EVENTS: ReadonlySet<string> = new Set(["audio-level"]);
 
 /**
  * Dispatch one message to one client, isolating its failure. `send` runs
@@ -306,7 +322,7 @@ export function sendToClient(
 	data: unknown,
 ): void {
 	try {
-		ws.send(JSON.stringify({ [type]: data }));
+		ws.send(JSON.stringify({ [type]: publicEventData(type, data) }));
 	} catch (error) {
 		logger.error("Send error", { err: error });
 	}
@@ -320,9 +336,20 @@ export function buildMessage(
 	data: unknown,
 	id?: string | null,
 ): string {
-	const obj: Record<string, unknown> = { [type]: data };
+	const obj: Record<string, unknown> = { [type]: publicEventData(type, data) };
 	if (id !== undefined) {
 		obj.id = id;
 	}
 	return JSON.stringify(obj);
+}
+
+/**
+ * The local wire form of an event. `config` and `addons` drop secret-named
+ * keys (the config frame keeps the owner's `ssh_pass` and `remote_key`); see
+ * `helpers/local-config-projection.ts`.
+ */
+export function publicEventData(type: string, data: unknown): unknown {
+	if (type === "config") return publicLocalConfig(data);
+	if (type === ADDON_EVENT) return publicAddonStates(data);
+	return data;
 }
