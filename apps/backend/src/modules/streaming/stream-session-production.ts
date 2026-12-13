@@ -118,7 +118,7 @@ export const streamSessionProductionDeps: StreamSessionOrchestratorDeps = {
 	hasRuntimeObservation: hasStreamRuntimeObservation,
 	streamAuthority: () => getStreamingBackend().authorityPeer(),
 	stopTarget: () => getStreamingBackend().stopTarget(),
-	upgradeStop: () => getStreamingBackend().upgradeBoundStop(),
+	upgradeStop: (deadline) => getStreamingBackend().upgradeBoundStop(deadline),
 	onEngineUnavailable: () => requestEngineReachabilityCheck("start"),
 	canReconcileIdle: () =>
 		shouldUseMocks() || unownedSenderCensus() === "absent",
