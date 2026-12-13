@@ -8,6 +8,13 @@ export const SHAPER_CONFIG = {
 	additiveStepBps: 500_000,
 	multiplicativeDecrease: 0.7,
 	rttInflationRatio: 1.35,
+	/**
+	 * RTT inflation also needs this much absolute excess over the baseline. On a
+	 * 3.4 ms LAN path 1.35 times the baseline is 1.2 ms of jitter, which cut the
+	 * cap every few ticks and replaced it on every tick in between. From a 29 ms
+	 * baseline upwards (cellular) the ratio is the larger margin and decides.
+	 */
+	rttInflationMinMs: 10,
 	baselineEwmaAlpha: 0.15,
 	backlogThresholdBytes: 32_768,
 	backlogCongestedTicks: 2,

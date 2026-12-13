@@ -79,6 +79,13 @@ sustained client-qdisc backlog reduces it by 0.7. The result is clamped between 
 floor and ceiling. Stale telemetry holds the last cap. The stream-stop edge applies
 idle/no-ceiling state even though link telemetry disappears at that same boundary.
 
+RTT counts as inflated only when it is at least 1.35 times the baseline and also at
+least 10 ms above it. On a 3.4 ms LAN path the ratio alone is 1.2 ms of jitter: the
+cap was cut every few ticks and replaced on nearly every tick in between, and each
+replace is a logged tc command. With the absolute floor such a path climbs to the
+ceiling once and then issues no tc command. From a 29 ms baseline upwards the ratio
+is the larger margin, so cellular paths behave as before.
+
 `bitrate_bps` remains an observation of current throughput and is deliberately not
 treated as a capacity estimate.
 
@@ -124,6 +131,9 @@ backstop and is intentionally not authored in this repository.
 
 - Pure golden snapshots cover CAKE, HTB fallback, streaming, and idle command plans.
 - Table tests cover AIMD clamps, congestion inputs, starvation resistance, and stale hold.
+- `uplink-shaper-low-rtt.test.ts` drives an hour of ticks with 3 to 6 ms RTT on a
+  3.4 ms path through the coordinator, applier and fake kernel: no cut, one climb to
+  the ceiling, 36 tc commands in the hour (522 before the absolute floor).
 - Ownership tests cover all recognized defaults, module-owned restart recovery,
   foreign-root refusal, fallback, and restoration order.
 - `uplink-shaper-transitions.test.ts` runs the applier against a fake tc kernel that

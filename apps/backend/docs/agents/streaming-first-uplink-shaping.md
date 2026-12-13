@@ -18,7 +18,8 @@ The streaming hierarchy is root `prio`: tc band 1 is the design's zero-indexed
 local band 0 and carries only `fq_codel`; tc band 2 is selected by the steering
 `CLIENT_FLOW` fwmark/mask and alone receives CAKE `bandwidth`, or HTB `rate == ceil`
 plus an `fq_codel` leaf when the bounded CAKE child apply is refused. AIMD uses RTT
-inflation, NAK delta, and sustained client-child backlog on a 5 s cadence. All
+inflation (1.35 times the baseline and at least 10 ms above it), NAK delta, and
+sustained client-child backlog on a 5 s cadence. All
 constants are in `SHAPER_CONFIG`; current `bitrate_bps` is never treated as capacity.
 
 Root ownership is fail-closed: recognized kernel defaults may be recorded and
