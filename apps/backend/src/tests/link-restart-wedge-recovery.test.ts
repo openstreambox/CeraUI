@@ -25,6 +25,14 @@ import {
 } from "bun:test";
 
 import {
+	type ArmedStreamMarkerDeps,
+	decideStreamRestoration,
+	holdArmedStreamMarker,
+	noteStreamStopped,
+	readArmedStreamMarker,
+	writeArmedStreamMarker,
+} from "../modules/streaming/armed-stream-marker.ts";
+import {
 	type ConnectionRestartDeps,
 	connectionRestartDeps,
 	createAutoRestart,
@@ -769,6 +777,103 @@ test("a successor's Idle that hands admission back before the Stop's deadline gr
 	expect(f.restarts()).toBe(0);
 	expect(f.origins()).toEqual(["ui"]);
 	expect(f.session.snapshot().state).toBe("idle");
+});
+
+/** An armed-stream marker kept in memory, on one boot. */
+function memoryMarker() {
+	let saved: string | undefined;
+	const marker: ArmedStreamMarkerDeps = {
+		markerPath: "stream.armed.json",
+		readBootId: () => "boot-a",
+		readMarker: () => saved,
+		writeMarker: (_path, contents) => {
+			saved = contents;
+		},
+		removeMarker: () => {
+			saved = undefined;
+		},
+	};
+	return {
+		marker,
+		arm: () =>
+			writeArmedStreamMarker(
+				{
+					armedAt: 10,
+					bootId: "boot-a",
+					config: { pipeline: "hdmi", srtla_addr: "192.0.2.1" },
+				},
+				marker,
+			),
+		restoration: () =>
+			decideStreamRestoration({
+				marker: readArmedStreamMarker(marker),
+				currentBootId: "boot-a",
+				runtimeState: "idle",
+				lifecycleState: "idle",
+				elapsedMs: 0,
+			}).action,
+	};
+}
+
+for (const [when, delayMs] of [
+	["before", 0],
+	["after", 120],
+] as const)
+	test(`a successor's Idle that hands admission back ${when} the Stop's deadline leaves the displaced stream nothing to restore`, async () => {
+		const armed = memoryMarker();
+		let first = true;
+		const f = fixture({
+			stopDeadlineMs: 40,
+			onStreamStopped: (cause) => noteStreamStopped(cause, armed.marker),
+			holdRestoration: () => holdArmedStreamMarker(armed.marker),
+			stopRuntime: async (_generation, _confirm, request) => {
+				if (request?.facts !== undefined)
+					request.facts.legacy = { instance: undefined };
+				if (!first) return;
+				first = false;
+				await new Promise((resolve) => setTimeout(resolve, delayMs));
+				request?.noteAdmissionHandback?.();
+			},
+		});
+		await f.startLive();
+		armed.arm();
+		expect(armed.restoration()).toBe("restore");
+		const link = await f.linkRestart();
+		expect(await link.done).toBe("stop_failed");
+		await new Promise((resolve) => setTimeout(resolve, delayMs + 20));
+		expect(f.session.snapshot().state).toBe("idle");
+		expect(f.restarts()).toBe(0);
+		// The handback started nothing, so the stream it displaced stays ended:
+		// a later restoration on this boot must not send it again.
+		expect(armed.restoration()).toBe("blocked");
+	});
+
+test("a handback spends only the marker its Stop displaced, not one armed after it", async () => {
+	const armed = memoryMarker();
+	const f = fixture({
+		holdRestoration: () => holdArmedStreamMarker(armed.marker),
+		stopRuntime: async (_generation, _confirm, request) => {
+			if (request?.facts !== undefined)
+				request.facts.legacy = { instance: undefined };
+			// A newer stream was armed between the Stop's admission and the
+			// handback its successor's Idle makes.
+			writeArmedStreamMarker(
+				{
+					armedAt: 20,
+					bootId: "boot-a",
+					config: { pipeline: "hdmi", srtla_addr: "192.0.2.2" },
+				},
+				armed.marker,
+			);
+			request?.noteAdmissionHandback?.();
+		},
+	});
+	await f.startLive();
+	armed.arm();
+	const link = await f.linkRestart();
+	expect(await link.done).toBe("stop_failed");
+	expect(f.session.snapshot().state).toBe("idle");
+	expect(readArmedStreamMarker(armed.marker)?.armedAt).toBe(20);
 });
 
 test("a background release check still running when the hold-off ends delays the wedge, it does not drop it", async () => {

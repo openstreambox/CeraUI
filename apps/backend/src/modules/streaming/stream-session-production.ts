@@ -11,7 +11,10 @@ import { admitAndPrepareStreamStart } from "../system/update-orchestrator/runtim
 import { notificationBroadcast } from "../ui/notifications.ts";
 import { notifyWifiAdapterModeEdge } from "../wifi/wifi-adapter-mode-events.ts";
 import { closeAdapterLeases } from "./adapter-leases.ts";
-import { noteStreamStopped } from "./armed-stream-marker.ts";
+import {
+	holdArmedStreamMarker,
+	noteStreamStopped,
+} from "./armed-stream-marker.ts";
 import { asrcProbeRemainingMs } from "./audio.ts";
 import {
 	broadcastConfigChangePhase,
@@ -303,6 +306,7 @@ export const streamSessionProductionDeps: StreamSessionOrchestratorDeps = {
 	onStreamStopped: (cause) => {
 		noteStreamStopped(cause);
 	},
+	holdRestoration: () => holdArmedStreamMarker(),
 	onStopConfirmed: reportStreamEnded,
 	onStopFailed: () => recordEvent(() => emitEvent("stream_stop_failed", {})),
 	onFailedApplyStreamEnd: (stream) => {

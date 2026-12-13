@@ -341,6 +341,14 @@ export type StreamSessionOrchestratorDeps = {
 	 * restart a stream the operator deliberately ended.
 	 */
 	readonly onStreamStopped?: (cause: StreamStopCause) => void;
+	/**
+	 * Names restoration's marker armed when an explicit Stop is admitted; the
+	 * returned function spends that marker and keeps a newer one
+	 * (holdArmedStreamMarker). Spent when a successor's Idle hands the Stop's
+	 * admission back: that handback starts nothing, so the stream it displaced
+	 * stays ended, and a later restoration must not bring it back.
+	 */
+	readonly holdRestoration?: () => () => void;
 	readonly onStopConfirmed?: (
 		cause: StreamStopCause,
 		durationSec?: number,
@@ -829,6 +837,8 @@ export function createStreamSessionOrchestrator(
 	};
 	const transition = ownership.transition;
 
+	/** The marker each explicit Stop displaced, spent by its handback. */
+	const restorationHolds = new WeakMap<StopFacts, () => void>();
 	/** A Stop's facts, fixed at admission: everything later reads these, never the latest. */
 	const admitStop = (cause: StreamStopCause | undefined): StopFacts => {
 		const held = hold();
@@ -836,7 +846,7 @@ export function createStreamSessionOrchestrator(
 			held.cause = cause;
 			return held;
 		}
-		return {
+		const facts: StopFacts = {
 			cause,
 			authority: deps.streamAuthority?.() === true,
 			target: deps.stopTarget?.(),
@@ -845,6 +855,10 @@ export function createStreamSessionOrchestrator(
 				ownership.state === "streaming" ||
 				ownership.state === "reconfiguring",
 		};
+		// An explicit Stop names the stream it displaces; a retirement does not.
+		const spend = cause === undefined ? undefined : deps.holdRestoration?.();
+		if (spend !== undefined) restorationHolds.set(facts, spend);
+		return facts;
 	};
 	const reportStopFailure = (facts: StopFacts): void => {
 		if (facts.failureReported) return;
@@ -886,6 +900,8 @@ export function createStreamSessionOrchestrator(
 		stopRecord = undefined;
 		active = undefined;
 		newStream();
+		// Nothing restarts the stream this Stop displaced: neither may restoration.
+		restorationHolds.get(record.facts)?.();
 		deps.onRuntimeObserved?.();
 		deps.setStopRestartRequired?.(false);
 		return true;
