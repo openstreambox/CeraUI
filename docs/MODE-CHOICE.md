@@ -92,6 +92,19 @@ means nothing on another device and two devices' records cannot be linked.
   the directory while the backend is stopped resets the store. Restart the backend
   after an administrator repairs or removes the key directory.
 - Raw cell and subscriber identities never enter history, the UI or the wire.
+- The same key makes the key under which "use for bonding: off" and the data
+  usage warning stay with a modem that has no usable USB serial. Each such
+  setting carries an id of the key it was filed under (eight hex digits, a
+  keyed hash of a fixed label). Only settings with the id of the key in use
+  are read.
+- Under another key, whether the file was lost and made anew or replaced, the
+  settings filed for a modem by itself under the earlier key take no part: the
+  entries by USB port decide again. At the next start with a usable key the
+  backend drops them, in the settings file and in the usage policy file, and
+  one log line gives the number of settings that fell back and, of those, how
+  many had no port entry any more and so ended. Where the key file is missing
+  at a start, it drops all of them first and makes the new key afterwards, at
+  the first modem it lists. In a start without a usable key nothing is dropped.
 
 Memory trusts an exact continuously held bucket for 30 minutes, uses a result
 only as a hint for seven days, and discards it after 30 days or an invalidating
