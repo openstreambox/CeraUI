@@ -106,13 +106,17 @@ test.each(["before", "after"])(
 		const initial = remote.sent.find((frame) => "config" in JSON.parse(frame));
 		const config: unknown = JSON.parse(initial ?? "{}").config;
 		if (!object(config)) throw new Error("missing remote config");
-		expect(config.country).toBe("US");
+		// The remote status allowlist sends neither field; the provisional value is live.
+		expect(config).not.toHaveProperty("country");
+		expect(config).not.toHaveProperty("ssh_pass");
+		expect(getConfig().country).toBe("US");
 
 		const password = `${secrets.ssh_pass}-owner-edit`;
+		// A legacy full-config save echoes the provisional country it last saw.
 		const sshSave = CommandSchema.parse({
 			...network,
 			cid: crypto.randomUUID(),
-			payload: { ...config, ssh_pass: password },
+			payload: { ...config, country: "US", ssh_pass: password },
 		});
 		const saved = Promise.withResolvers<Result["payload"]>();
 		await routeCommand(sshSave, {
@@ -132,12 +136,15 @@ test.each(["before", "after"])(
 		const committed = await saved.promise;
 		expect(committed.ok).toBe(true);
 		expect(committed.reverted).toBe(false);
-		expect(committed.applied).toHaveProperty("ssh_pass", password);
 		const reverted = await rollback.promise;
 		expect(reverted.ok).toBe(true);
 		expect(reverted.reverted).toBe(true);
-		expect(reverted.applied).toHaveProperty("country", "BO");
-		expect(reverted.applied).toHaveProperty("ssh_pass", password);
+		// Results never echo either field; the live and saved config show the outcome.
+		for (const result of [committed, reverted]) {
+			expect(result.applied).not.toHaveProperty("country");
+			expect(result.applied).not.toHaveProperty("ssh_pass");
+			expect(JSON.stringify(result)).not.toContain(password);
+		}
 		expect(getConfig().country).toBe("BO");
 		expect(getConfig().ssh_pass).toBe(password);
 		const persisted = JSON.parse(await readFile(getConfigFilePath(), "utf8"));
