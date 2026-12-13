@@ -42,6 +42,10 @@ let writer: BindMapWriterDeps;
 const netif = getNetworkInterfaces();
 let restoreIfindex: () => void;
 
+function admit({ iface, ip }: (typeof rows)[number]) {
+	netif[iface] = { ip, enabled: true, error: 0, tp: 0, txb: 0, rxb: 0 };
+}
+
 beforeEach(() => {
 	resetBindMapWriter();
 	resetPublishedBond();
@@ -50,9 +54,7 @@ beforeEach(() => {
 	now = 0;
 	spareIndex = 100;
 	setBondRowClockForTest(() => now);
-	for (const { iface, ip } of rows) {
-		netif[iface] = { ip, enabled: true, error: 0, tp: 0, txb: 0, rxb: 0 };
-	}
+	for (const row of rows) admit(row);
 	const indices = spyOn(netdevPresence, "ifindex").mockImplementation((name) =>
 		name === spare.iface ? spareIndex : undefined,
 	);
@@ -419,6 +421,9 @@ test("a replacement that reuses the ifindex needs a socket admitted under its ne
 	await publish(rows);
 	const first = readList();
 	retireNetdev(spare.iface, false, true);
+	// Retirement withdraws the old netdev's row once the netif owner listens;
+	// the poll then admits the successor under the same name and address.
+	admit(spare);
 	now = 5_000;
 	expect(await publish(rows)).toMatchObject({ ok: true, changed: true });
 	const replacement = readList();
