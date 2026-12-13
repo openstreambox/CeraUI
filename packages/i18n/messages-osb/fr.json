@@ -845,5 +845,10 @@
 	"advanced.sshKeys.error.notFound": "Cette clé ne figure plus dans la liste.",
 	"advanced.sshKeys.error.storeUnavailable": "Impossible de lire la liste des clés sur cet appareil. Rien n'a été modifié.",
 	"advanced.sshKeys.error.writeFailed": "Impossible d'enregistrer la liste des clés. Rien n'a été modifié.",
-	"settings.updates.slots.backupUnavailable": "L’emplacement système de secours est indisponible. Cet appareil fonctionne normalement. Le retour à la version précédente sera possible après la réparation de l’emplacement de secours ou une mise à jour système réussie."
+	"settings.updates.slots.backupUnavailable": "L’emplacement système de secours est indisponible. Cet appareil fonctionne normalement. Le retour à la version précédente sera possible après la réparation de l’emplacement de secours ou une mise à jour système réussie.",
+	"live.updateRestartRequired.title": "Redémarre pour terminer la mise à jour du système",
+	"live.updateRestartRequired.body": "La nouvelle version du système s'applique au redémarrage du boîtier. D'ici là, aucune diffusion ne peut démarrer, et le boîtier ne redémarre pas tout seul.",
+	"live.startFailure.updateRestartRequired": "Une mise à jour du système attend un redémarrage, et le boîtier ne peut pas démarrer de diffusion d'ici là.",
+	"live.startFailure.next.restartForUpdate": "Redémarre le boîtier pour l'appliquer, puis relance la diffusion.",
+	"notifications.streamStartUpdateRestartRequiredFailed": "Démarrage impossible : une mise à jour du système attend un redémarrage. Redémarrez le boîtier pour l'appliquer, puis relancez."
 }

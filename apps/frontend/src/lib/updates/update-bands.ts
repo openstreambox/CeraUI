@@ -21,6 +21,8 @@ export interface GoLiveUpdateRefusal {
 	readonly etaMinutes?: number | undefined;
 	/** `live` = the pushed orchestrator state; `refusal` = the last start's answer. */
 	readonly source: "live" | "refusal";
+	/** Waiting does not end this refusal: only a restart of the device does. */
+	readonly restartRequired?: true;
 }
 
 function wholePercent(percent: number | undefined): number | undefined {
@@ -44,6 +46,7 @@ export function goLiveUpdateRefusal(
 			percent: progressPercent(wire),
 			etaMinutes: etaMinutes(wire.progress?.etaSeconds),
 			source: "live",
+			...(wire.startAwaitsRestart ? { restartRequired: true } : {}),
 		};
 	}
 	if (failure?.class !== "update_in_progress") return undefined;
@@ -51,6 +54,7 @@ export function goLiveUpdateRefusal(
 		phase: failure.updatePhase,
 		percent: wholePercent(failure.updatePercent),
 		source: "refusal",
+		...(failure.updateRestartRequired ? { restartRequired: true } : {}),
 	};
 }
 

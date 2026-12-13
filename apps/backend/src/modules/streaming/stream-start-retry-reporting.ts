@@ -105,6 +105,8 @@ function terminalNotificationKey(diagnostic: StartRetryDiagnostic): string {
 		diagnostic.code === "srt_encryption_unavailable"
 	)
 		return "notifications.streamStartSrtEncryptionUnavailableFailed";
+	if (diagnostic.updateRestartRequired)
+		return "notifications.streamStartUpdateRestartRequiredFailed";
 	if (
 		diagnostic.class === "capture_source_unavailable" &&
 		diagnostic.captureCause !== undefined
@@ -122,6 +124,7 @@ function terminalFallbackMessage(
 		diagnostic.code === "srt_encryption_unavailable"
 	)
 		return "Saved SRT encryption settings are not supported. Clear them before starting.";
+	if (diagnostic.updateRestartRequired) return UPDATE_RESTART_REQUIRED_MESSAGE;
 	if (
 		diagnostic.class === "capture_source_unavailable" &&
 		diagnostic.captureCause !== undefined
@@ -130,6 +133,9 @@ function terminalFallbackMessage(
 	}
 	return TERMINAL_FALLBACK_MESSAGES[diagnostic.class];
 }
+
+const UPDATE_RESTART_REQUIRED_MESSAGE =
+	"Stream failed to start: a system update is waiting for a restart. Restart the device to apply it, then start again.";
 
 // A class whose terminal cause has nothing to do with the engine needs its own
 // untranslated fallback — the generic one points at the in-app log viewer.
