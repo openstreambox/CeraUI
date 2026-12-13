@@ -302,6 +302,10 @@ const orderedSources = $derived(sources?.sources ?? []);
 const activeSource = $derived(
 	config?.source ? orderedSources.find((s) => s.id === config.source) : undefined,
 );
+const audioOff = $derived(
+	(isStreaming ? audioStatus?.audio_off_active : undefined) ??
+		((selectedAudioSource ?? config?.asrc) === AUDIO_SOURCE_NO_AUDIO),
+);
 
 // ── Audio-surface visibility gate (C1) ─────────────────────────────────────
 // The one audio surface renders ONLY when an effective source exists — an
@@ -341,7 +345,7 @@ const hasSources = $derived(visibleSources.length > 0);
 const selectedRowVisible = $derived(
 	visibleSources.some((source) => source.id === config?.source),
 );
-// A network option already says "Includes audio" itself; its summary does not.
+// A network option has its own audio badge, including when audio is off.
 const capAudioShown = $derived(
 	summary?.audioSupported === true &&
 		!(selectedRowVisible && activeSource?.origin === 'network' && activeSource.supportsAudio),
@@ -716,8 +720,7 @@ const audioEmbeddedActive = $derived(activeSource?.audioKind === 'embedded');
 // resolver reported the embedded reason (distinguishes the two null cases, R9-1).
 // An explicit "No audio" sends nothing, so it outranks both and keeps the picker.
 const showEmbedded = $derived(
-	selectedAudioSource !== AUDIO_SOURCE_NO_AUDIO &&
-		(audioEmbeddedActive || resolvedAudio.embedded),
+	!audioOff && (audioEmbeddedActive || resolvedAudio.embedded),
 );
 </script>
 
@@ -749,7 +752,7 @@ const showEmbedded = $derived(
 					{#if capAudioShown}
 						<span class="{CHIP} border-border bg-muted text-muted-foreground" data-testid="cap-audio">
 							<Volume2 aria-hidden={true} class="size-3" />
-							{m["live.networkIngest.includesAudio"]()}
+							{audioOff ? m["audio.sources.noAudio"]() : m["live.networkIngest.includesAudio"]()}
 						</span>
 					{/if}
 				</span>
@@ -1036,7 +1039,7 @@ const showEmbedded = $derived(
 														data-testid={`source-network-audio-${source.requiresGateway}`}
 													>
 														<Volume2 aria-hidden={true} class="size-3" />
-														{m["live.networkIngest.includesAudio"]()}
+													{selected && audioOff ? m["audio.sources.noAudio"]() : m["live.networkIngest.includesAudio"]()}
 													</span>
 												{/if}
 											</span>
@@ -1557,7 +1560,7 @@ const showEmbedded = $derived(
 					<!-- Auto found several, or no, audio devices on the camera's OWN physical
 					     device. It deliberately does not guess across devices, so the operator
 					     is told which state they are in and asked to pick. -->
-					{#if audioIsAuto && !showEmbedded && resolvedAudio.sameDeviceState !== undefined}
+					{#if audioIsAuto && !audioOff && !showEmbedded && resolvedAudio.sameDeviceState !== undefined}
 						<div
 							class="border-status-warning/60 bg-status-warning/10 space-y-1 rounded-lg border px-3 py-2"
 							data-testid={resolvedAudio.sameDeviceState === 'ambiguous'
@@ -1571,14 +1574,14 @@ const showEmbedded = $derived(
 								{resolvedAudio.sameDeviceState === 'ambiguous'
 									? m["live.source.audioAmbiguousTitle"]()
 									: resolvedAudio.sameDeviceState === 'no-capture'
-										? m["live.source.audioNoCaptureTitle"]()
+									? m["live.source.audioAutoCaptureUnavailable"]()
 										: m["live.source.audioNoSameDeviceTitle"]()}
 							</p>
 							<p class="text-muted-foreground text-xs">
 								{resolvedAudio.sameDeviceState === 'ambiguous'
 									? m["live.source.audioAmbiguousBody"]()
 									: resolvedAudio.sameDeviceState === 'no-capture'
-										? m["live.source.audioNoCaptureBody"]()
+									? m["live.source.audioAutoCaptureUnavailableHint"]()
 										: m["live.source.audioNoSameDeviceBody"]()}
 							</p>
 							{#if resolvedAudio.sameDeviceCandidates.length > 0}
