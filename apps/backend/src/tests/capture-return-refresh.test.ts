@@ -23,6 +23,8 @@ function fixture() {
 		target: "hdmi" as string | undefined,
 		results: [] as (RefreshResult | Promise<RefreshResult>)[],
 		savedIsRunning: true,
+		/** What a Start would launch now, live mute included. */
+		intent: "saved-a",
 		restartResult: "restarting" as "restarting" | "held" | "not_current",
 		/** Operator Stops so far, compared as the production intent does. */
 		stops: 0,
@@ -55,6 +57,7 @@ function fixture() {
 			return state.results.shift() ?? "applied";
 		},
 		savedIsRunning: () => state.savedIsRunning,
+		relaunchIntent: () => state.intent,
 		restart: (generation) => {
 			calls.push(`restart:${generation}`);
 			return state.restartResult;
@@ -441,6 +444,70 @@ describe("capture return refresh", () => {
 		await f.advance(1);
 		expect(f.calls.filter((c) => c.startsWith("refresh"))).toHaveLength(2);
 	});
+
+	test("a save or a live mute after the refresh went out cancels the Start", async () => {
+		const f = fixture();
+		f.state.results = ["rollback_failed"];
+		f.state.duringRefresh = () => {
+			f.state.intent = "muted";
+		};
+		f.sourceReturns();
+		await f.advance(SETTLE_MS * 4);
+		expect(f.calls).toEqual(["begin", "refresh:hdmi", "end"]);
+		expect(
+			f.logs.some((l) => l.event === "launch changed since the refresh"),
+		).toBe(true);
+	});
+
+	test("a save during the release wait cancels the Start", async () => {
+		const f = fixture();
+		f.state.results = ["rollback_failed"];
+		f.state.released = false;
+		f.sourceReturns();
+		await f.advance(SETTLE_MS + RELEASE_POLL_MS * 2);
+		f.state.intent = "saved-b";
+		f.state.released = true;
+		f.state.streaming = false;
+		await f.advance(RELEASE_POLL_MS);
+		expect(f.calls).toEqual(["begin", "refresh:hdmi", "end"]);
+	});
+
+	test("a busy Start is not asked again once the launch changed", async () => {
+		const f = fixture();
+		f.state.results = ["rollback_failed"];
+		f.state.startResults = ["busy"];
+		f.sourceReturns();
+		await f.advance(SETTLE_MS);
+		f.state.intent = "saved-b";
+		await f.advance(SETTLE_MS * 4);
+		expect(f.calls).toEqual(["begin", "refresh:hdmi", "start:true", "end"]);
+	});
+
+	test("no restart once the launch changed during a refused refresh", async () => {
+		const f = fixture();
+		f.state.results = ["rejected"];
+		f.state.duringRefresh = () => {
+			f.state.intent = "saved-b";
+		};
+		f.sourceReturns();
+		await f.advance(SETTLE_MS);
+		expect(f.calls).toEqual(["begin", "refresh:hdmi", "end"]);
+	});
+
+	test("the floor runs from the change the engine took, not a busy one", async () => {
+		const f = fixture();
+		f.state.results = ["busy", "applied"];
+		f.sourceReturns();
+		await f.advance(SETTLE_MS);
+		// Asked again one settle period later, and taken.
+		await f.advance(SETTLE_MS);
+		expect(f.calls.filter((c) => c.startsWith("refresh"))).toHaveLength(2);
+		f.sourceReturns();
+		await f.advance(REFRESH_FLOOR_MS - 1);
+		expect(f.calls.filter((c) => c.startsWith("refresh"))).toHaveLength(2);
+		await f.advance(1);
+		expect(f.calls.filter((c) => c.startsWith("refresh"))).toHaveLength(3);
+	});
 });
 
 describe("which audio a refresh is for", () => {
@@ -450,6 +517,7 @@ describe("which audio a refresh is for", () => {
 		resolvedAuto: undefined,
 		isHdmi,
 		auto: "auto",
+		none: "No audio",
 	};
 
 	test("the pick on air, or what Auto resolved to", () => {
@@ -487,6 +555,21 @@ describe("which audio a refresh is for", () => {
 			hdmiAudioOnAir(
 				{ asrc: "hdmi-card", audio_inputs: [{ id: "hdmi-card" }] },
 				{ ...options, embedded: true },
+			),
+		).toBe(true);
+	});
+
+	test("an explicit No audio launch carries none, whatever mix was saved", () => {
+		expect(
+			hdmiAudioOnAir(
+				{ asrc: "No audio", audio_inputs: [{ id: "hdmi-card" }] },
+				options,
+			),
+		).toBe(false);
+		expect(
+			hdmiAudioOnAir(
+				{ asrc: "auto", audio_inputs: [{ id: "hdmi-card" }] },
+				options,
 			),
 		).toBe(true);
 	});

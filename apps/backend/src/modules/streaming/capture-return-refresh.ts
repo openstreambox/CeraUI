@@ -18,7 +18,8 @@
 
   ONLY WHERE IT HELPS. The stream's audio must come from the HDMI card: the
   pick on air (live switches included, or what Auto resolved to) or a leg of
-  the mix, and the operator has not silenced it live. When the program level
+  the mix, the launch did not pick No audio, and the operator has not silenced
+  it live. When the program level
   shows audio flowing (at least LEVEL_MIN_FRAMES frames in the window, every
   one at or above LEVEL_LIVE_DB) nothing happens, so an engine that keeps its
   audio across a return is left alone while its level meter reports. A mix
@@ -26,7 +27,8 @@
   the refresh runs.
 
   BOUNDED. At most SESSION_REFRESH_CAP refreshes per stream session, and at
-  least REFRESH_FLOOR_MS between two of them; a return during the floor waits
+  least REFRESH_FLOOR_MS between two changes the engine took (a busy answer
+  does not count); a return during the floor waits
   for both the floor and its own settle time. One refresh runs at a time; a
   return seen meanwhile is kept for after it. An engine busy with another
   change is asked again up to BUSY_RETRIES times, each time only while the
@@ -34,7 +36,8 @@
 
   WHEN THE REFRESH FAILS. Both fallbacks start from the saved settings, so
   they run only when those would launch the stream that runs, audio included,
-  both before the refresh and after it. A refused or reverted change leaves
+  as read before the refresh, and when neither the saved launch nor the live
+  mute changed since; that is read again before every Start. A refused or reverted change leaves
   the stream as it was, still silent: one supervised connection restart (Stop,
   then Start). A change whose rollback failed ended the stream: once the
   engine confirmed the release, a supervised Start, then the reconnect window
@@ -92,6 +95,11 @@ export type CaptureReturnRefreshDeps = {
 	readonly refresh: (pipeline: string) => Promise<RefreshResult>;
 	/** Would a Start from the saved settings launch the stream that runs, audio included? */
 	readonly savedIsRunning: () => boolean;
+	/**
+	 * What a Start would launch now: the saved launch settings and the live
+	 * mute. Compared with its value before the refresh, before every Start.
+	 */
+	readonly relaunchIntent: () => string;
 	/** One supervised Stop and Start of this session. */
 	readonly restart: (
 		generation: number,
@@ -171,7 +179,11 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 	};
 
 	/** The stream a failed rollback ended: wait for its release, then start it. */
-	const startEnded = async (generation: number, stillWanted: () => boolean) => {
+	const startEnded = async (
+		generation: number,
+		stillWanted: () => boolean,
+		unchanged: () => boolean,
+	) => {
 		const deadline = deps.now() + RELEASE_WAIT_MS;
 		while (!deps.released()) {
 			if (!stillWanted()) return;
@@ -186,6 +198,10 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 		let started = "cancelled";
 		for (let attempt = 0; attempt <= BUSY_RETRIES; attempt++) {
 			if (!stillWanted()) return;
+			if (!unchanged()) {
+				deps.log("launch changed since the refresh", { generation });
+				return;
+			}
 			started = await deps.startAgain(stillWanted);
 			if (started !== "busy") break;
 			if (attempt < BUSY_RETRIES) await sleep(SETTLE_MS);
@@ -202,10 +218,20 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 		const loss = losses;
 		// Read before the refresh: a failed rollback leaves no stream to compare.
 		const relaunchable = deps.savedIsRunning();
+		const intent = deps.relaunchIntent();
+		const unchanged = () => deps.relaunchIntent() === intent;
 		const startedAt = deps.now();
+		/** The floor runs from a change the engine took; a busy one leaves it. */
+		const dispatch = async () => {
+			const before = lastRefreshAt;
+			lastRefreshAt = deps.now();
+			const answer = await deps.refresh(pipeline);
+			if (answer === "busy") lastRefreshAt = before;
+			return answer;
+		};
 		let end = deps.begin();
 		try {
-			let result = await deps.refresh(pipeline);
+			let result = await dispatch();
 			for (let retry = 0; result === "busy" && retry < BUSY_RETRIES; retry++) {
 				// Another change holds the engine: its banner, not ours.
 				end();
@@ -229,7 +255,7 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 					return;
 				}
 				end = deps.begin();
-				result = await deps.refresh(pipeline);
+				result = await dispatch();
 			}
 			deps.log("refreshed", {
 				generation,
@@ -246,7 +272,7 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 					});
 					return;
 				}
-				await startEnded(generation, stillWanted);
+				await startEnded(generation, stillWanted, unchanged);
 				return;
 			}
 			// Refused or reverted: the stream runs as it was, still silent.
@@ -255,6 +281,10 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 				deps.log("saved settings differ from the running stream", {
 					generation,
 				});
+				return;
+			}
+			if (!unchanged()) {
+				deps.log("launch changed since the refresh", { generation });
 				return;
 			}
 			deps.log("restart", { generation, result: deps.restart(generation) });
@@ -308,7 +338,6 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 		}
 		disarm();
 		count++;
-		lastRefreshAt = deps.now();
 		void run(generation, pipeline);
 	}
 
@@ -376,8 +405,9 @@ export type RunningAudio = {
 };
 
 /**
- * Does the HDMI card's audio go on air? Not once silenced live. A mix counts
- * its legs; an embedded-audio input does not use the single pick.
+ * Does the HDMI card's audio go on air? Not for a launch that picked No audio,
+ * which keeps the saved mix but sends none of it, and not once silenced live.
+ * A mix counts its legs; an embedded-audio input does not use the single pick.
  */
 export function hdmiAudioOnAir(
 	running: RunningAudio | undefined,
@@ -386,14 +416,17 @@ export function hdmiAudioOnAir(
 		resolvedAuto,
 		isHdmi,
 		auto,
+		none,
 	}: {
 		readonly embedded: boolean;
 		readonly resolvedAuto: string | undefined;
 		readonly isHdmi: (key: string | undefined) => boolean;
 		readonly auto: string;
+		readonly none: string;
 	},
 ): boolean {
 	if (running === undefined || running.audio_silenced === true) return false;
+	if (running.asrc === none) return false;
 	if (running.audio_inputs?.some(({ id }) => isHdmi(id)) === true) return true;
 	if (embedded) return false;
 	return isHdmi(running.asrc === auto ? resolvedAuto : running.asrc);
@@ -434,10 +467,15 @@ async function build(): Promise<CaptureReturnRefresh | undefined> {
 		{ shouldUseMocks },
 		{ getIsStreaming },
 		{ currentSessionGeneration },
-		{ pinnedLaunchedAudio, pinnedLaunchedCapture, readArmedStreamMarker },
+		{
+			ARMED_STREAM_FIELDS,
+			pinnedLaunchedAudio,
+			pinnedLaunchedCapture,
+			readArmedStreamMarker,
+		},
 		{ getResolvedAsrc },
 		{ isHdmiAudioCardKey },
-		{ getAudioDevices },
+		{ getAudioDevices, NO_AUDIO_ID },
 		{ changeStreamSessionConfig, getStreamSessionSnapshot, streamLiveness },
 		{ savedSettingsMatchActiveStream },
 		{ autoRestart, connectionRestartDeps, restartStart },
@@ -489,6 +527,7 @@ async function build(): Promise<CaptureReturnRefresh | undefined> {
 				resolvedAuto: getResolvedAsrc() ?? undefined,
 				isHdmi: (key) => isHdmiAudioCardKey(key, devices),
 				auto: AUDIO_SOURCE_AUTO,
+				none: NO_AUDIO_ID,
 			})
 				? pipeline
 				: undefined;
@@ -503,6 +542,15 @@ async function build(): Promise<CaptureReturnRefresh | undefined> {
 					: (readArmedStreamMarker()?.config ?? pinnedLaunchedAudio()),
 				getConfig(),
 			),
+		relaunchIntent: () => {
+			const saved: Record<string, unknown> = getConfig();
+			return JSON.stringify({
+				saved: ARMED_STREAM_FIELDS.map((key) => saved[key] ?? null),
+				silenced:
+					pinnedLaunchedAudio()?.audio_silenced === true ||
+					readArmedStreamMarker()?.config.audio_silenced === true,
+			});
+		},
 		restart: (generation) => {
 			const asked = autoRestart.request(generation, restartDeps, {
 				inputReturned: true,
