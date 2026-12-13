@@ -12288,6 +12288,11 @@
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
+					"path": "balancer_aimd_migrated",
+					"types": ["undefined", "false", "true"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
 					"path": "pipeline",
 					"types": ["undefined", "string"],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
@@ -18432,6 +18437,11 @@
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
+					"path": "balancer_aimd_migrated",
+					"types": ["undefined", "false", "true"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
 					"path": "pipeline",
 					"types": ["undefined", "string"],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
@@ -20339,7 +20349,7 @@
 		}
 	],
 	"dependencies": {
-		"apps/backend/src/helpers/config-schemas.ts": "ec81d2ffa0e350b971833518637c0583d98a44cbe0554af5ba160986bd3ac46c",
+		"apps/backend/src/helpers/config-schemas.ts": "3068a772da0f189cb9cdc78db4f3f9e2d0be2c30abb01c7b4178c56c40bf2210",
 		"apps/backend/src/main.ts": "0cd2afdeb4716affafd4cd8e5db4d6df6859fbabd3b6fd9425356b8d2ba8d6ec",
 		"apps/backend/src/mocks/mock-service.ts": "6ae24e1466c4a9807583b680224b70b1151fee6e2109665fa3588a19b3f97ffd",
 		"apps/backend/src/mocks/providers/streaming.ts": "75b66fd2f9522b848218dba5f0338473434c0837c5878bab5d3747c12177c925",
@@ -20370,7 +20380,7 @@
 		"apps/backend/src/modules/streaming/audio.ts": "250a8895dd30e02a46009a88b5b62b638ab325563f4ef82aa370f15920fa52dd",
 		"apps/backend/src/modules/streaming/auto-audio.ts": "2df481e49704f2998dae50fc328b9bcccfe79983352308df41d614c3309fda96",
 		"apps/backend/src/modules/streaming/capabilities.ts": "4ef50d3ab986628b127be8bb2a548438e3f60dc6b76a580ef586d8b8455adc3e",
-		"apps/backend/src/modules/streaming/cerastream-backend.ts": "e712dc8475cd68a739a4915d05bd69a603e55ae9336961995031db3bf79a1319",
+		"apps/backend/src/modules/streaming/cerastream-backend.ts": "b194e5e0239b5fa6d300126ef8e410e9126a4704e2b11a88c5a992f441b64b80",
 		"apps/backend/src/modules/streaming/config-change-bridge.ts": "00a2e3edfe2a5972969d1a8e29263489fb4dfea7aaf0257f9e70a43e6164dd34",
 		"apps/backend/src/modules/streaming/connection-restarting.ts": "61efbdeb6bfa9a171a1225473cd0b0eaa43679033ffee7496fe8c47f4ca82c25",
 		"apps/backend/src/modules/streaming/devices.ts": "451e0a5c23063f83f2e7024267dd4156910f735a4203e8e889de07b80cf4aec3",
@@ -20414,7 +20424,7 @@
 		"apps/backend/src/rpc/compat.ts": "72b36615b97ab0a66ff668280a088fcef088de4dbf9c4546bd8694bf0373969c",
 		"apps/backend/src/rpc/config-broadcast.ts": "9301d4256ee85dc5f0fe1a1d5af1f058ad39aa085bf4e9cccb007ecbf0f22e77",
 		"apps/backend/src/rpc/procedures/network.procedure.ts": "a44dfdcbe37ac32f9c65392671072332b072e50b841344e13dc467954d207640",
-		"apps/backend/src/rpc/procedures/streaming.procedure.ts": "4936ac9169c5ab90e49dbdf48d9b484178f63ae97a87e5f43e2209a50e21e0b7",
+		"apps/backend/src/rpc/procedures/streaming.procedure.ts": "7997c4acd9847986b20127747afd9e665a92f3faac568f4c7d1b2372ddce5193",
 		"bun.lock": "916d8be76dbfdd751f7c9478cedf6694d1270da2f198a800801e9664f9eddfbc",
 		"packages/rpc/src/schemas/addons.schema.ts": "4d03862d5f9a8a2353a37ece742a96213d926e0e7ddc735b98329959dbb22ae6",
 		"packages/rpc/src/schemas/audio-level.schema.ts": "eb4bd01a1d605776e8f11eab8c8acb5f8333c6868e0bbab5802a4118f507a225",

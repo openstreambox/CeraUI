@@ -534,8 +534,8 @@ must keep that ABI.
   it off saves `video_codec: null`, which returns the device to the automatic
   format.
 - The switch `encoder-adaptive` ("Adapt bitrate to the network") is on for a
-  saved balancer of `adaptive`, `aimd` or none and writes `fixed` or `adaptive`
-  only when the operator flips it. It is disabled while live, beside the
+  saved balancer of `adaptive`, `aimd` or none and writes `fixed` or `aimd`
+  (the device default) only when the operator flips it. It is disabled while live, beside the
   "Applies on next start" text.
 - The route line `encoder-route` (`data-route` names the outcome) comes from
   `resolveRoute` in `apps/frontend/src/lib/streaming/outputFormat.ts`: the
