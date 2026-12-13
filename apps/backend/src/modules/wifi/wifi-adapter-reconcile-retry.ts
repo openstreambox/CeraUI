@@ -5,6 +5,7 @@ import {
 	clearWifiDiscoveryRetry,
 	scheduleWifiDiscoveryRetry,
 } from "./wifi-interfaces.ts";
+import { noteWifiMutation } from "./wifi-mutation-tokens.ts";
 
 export type WifiPendingTeardownResult = {
 	readonly complete: boolean;
@@ -103,25 +104,37 @@ export async function reconcileWifiAdapterTeardownLocked(
 	owner: string,
 ): Promise<WifiPendingTeardownResult> {
 	const state = owners.get(owner);
-	const release = state?.legRelease;
-	if (release && state) {
-		const released = await release();
-		if (state.legRelease === release) {
-			if (released) {
-				delete state.legRelease;
-				clearWifiAdapterReconcile(owner, "leg-release");
-			} else retryWifiAdapterReconcile(owner, undefined, "leg-release");
+	if (!state?.legRelease && !state?.teardown)
+		return { complete: true, stopped: true };
+	// Only a pending obligation takes the token: it can take an AP down.
+	const settled = noteWifiMutation("hotspot-reconcile");
+	try {
+		const release = state.legRelease;
+		if (release) {
+			const released = await release();
+			if (state.legRelease === release) {
+				if (released) {
+					delete state.legRelease;
+					clearWifiAdapterReconcile(owner, "leg-release");
+				} else retryWifiAdapterReconcile(owner, undefined, "leg-release");
+			}
 		}
+		if (!state.teardown) return { complete: true, stopped: true };
+		const result = await state.teardown();
+		if (result.complete) {
+			delete state.teardown;
+			clearWifiAdapterReconcile(owner, "cleanup");
+		} else {
+			retryWifiAdapterReconcile(
+				owner,
+				"first-start cleanup pending",
+				"cleanup",
+			);
+		}
+		return result;
+	} finally {
+		settled();
 	}
-	if (!state?.teardown) return { complete: true, stopped: true };
-	const result = await state.teardown();
-	if (result.complete) {
-		delete state.teardown;
-		clearWifiAdapterReconcile(owner, "cleanup");
-	} else {
-		retryWifiAdapterReconcile(owner, "first-start cleanup pending", "cleanup");
-	}
-	return result;
 }
 
 /** One owner budget, using the existing coalesced discovery timer for all causes. */
