@@ -108,8 +108,10 @@ const AVAILABLE_RE = new RegExp(
 const REPLACED_RE = new RegExp(
 	`${STAMP}\\[path ${PATH}\\] closing existing publisher$`,
 );
-// The gateway's start banner, and systemd's own lines for the unit.
-const GATEWAY_START_RE = new RegExp(`${STAMP}MediaMTX v\\d[0-9A-Za-z.+-]*$`);
+// MediaMTX's startup and shutdown notices, and systemd's own lines for the unit.
+const GATEWAY_RESTART_RE = new RegExp(
+	`${STAMP}(?:MediaMTX v\\d[0-9A-Za-z.+-]*(?:, linux, (?:amd64|arm64))?|shutting down gracefully)$`,
+);
 const UNIT = RTMP_GATEWAY_UNIT.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
 const UNIT_STOP_RE = new RegExp(
 	`^(?:Stopping|Stopped|Started) ${UNIT}(?: - .*)?\\.$|^${UNIT}: (?:Main process exited|Failed with result)\\b`,
@@ -119,7 +121,8 @@ const UNIT_STOP_RE = new RegExp(
 const SUPPRESSED_RE = new RegExp(`^Suppressed \\d+ messages? from ${UNIT}$`);
 
 // Lines that say nothing about the publisher and are all the gateway's own: a
-// connection opening, a track it does not relay, and what it logs as it starts.
+// connection opening, a track it does not relay, and lifecycle details.
+const LISTEN_ADDR = `(?:${ADDR}|:\\d+)`;
 const PLAIN_RES = [
 	new RegExp(`${STAMP}\\[(?:RTMP|SRT)\\] ${CONN} opened$`),
 	new RegExp(
@@ -128,6 +131,15 @@ const PLAIN_RES = [
 	new RegExp(`${STAMP}configuration loaded from [\\w./-]+$`),
 	new RegExp(
 		`${STAMP}\\[[A-Za-z]+\\] listener opened on [0-9A-Za-z:.,()/\\[\\] -]+$`,
+	),
+	new RegExp(
+		`${STAMP}\\[RTMP\\] started with listener on ${LISTEN_ADDR} \\(TCP/RTMP\\)$`,
+	),
+	new RegExp(
+		`${STAMP}\\[SRT\\] started with listener on ${LISTEN_ADDR} \\(UDP/SRT\\)$`,
+	),
+	new RegExp(
+		`${STAMP}(?:\\[(?:RTMP|SRT)\\] closing|waiting for running hooks)$`,
 	),
 ];
 
@@ -186,7 +198,7 @@ export function readGatewayLogLine(
 			whole: CLOSE_REASON_RE.test(reason),
 		};
 	}
-	if (GATEWAY_START_RE.test(message))
+	if (GATEWAY_RESTART_RE.test(message))
 		return { event: { kind: "gateway_restarted" }, whole: true };
 	return { whole: PLAIN_RES.some((re) => re.test(message)) };
 }
