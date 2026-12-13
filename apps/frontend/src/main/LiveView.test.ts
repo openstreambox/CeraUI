@@ -141,6 +141,16 @@ describe("LiveView Apply progress", () => {
 		expect(queryByTestId("config-change-pending")).toBeNull();
 		expect(queryByTestId("config-change-applying")).toBeNull();
 	});
+
+	it("shows no restarting banner while the engine applies the device's own refresh", () => {
+		state.isStreaming = true;
+		state.lifecycle = "reconfiguring";
+		state.restarting = true;
+		state.change = { attemptId: "engine-refresh", phase: "applying" };
+		const { queryByTestId } = render(LiveView);
+		expect(queryByTestId("config-change-applying")).toBeNull();
+		expect(queryByTestId("config-change-pending")).toBeNull();
+	});
 });
 
 describe("LiveView — idle/live cockpit split", () => {
