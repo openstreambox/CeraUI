@@ -12,6 +12,7 @@ mock.module("ws", () => ({ default: StubRemoteSocket }));
 const keepalives: ReturnType<typeof setInterval>[] = [];
 
 export function useRemotePrivacySocket(): void {
+	let timeouts: ReturnType<typeof spyOn<typeof globalThis, "setTimeout">>;
 	let intervals: ReturnType<typeof spyOn<typeof globalThis, "setInterval">>;
 	beforeEach(() => {
 		spyOn(mockService, "shouldUseMocks").mockReturnValue(false);
@@ -21,11 +22,14 @@ export function useRemotePrivacySocket(): void {
 		});
 		spyOn(ssh, "getSshStatus").mockResolvedValue(undefined);
 		intervals = spyOn(globalThis, "setInterval");
+		timeouts = spyOn(globalThis, "setTimeout");
 	});
 	afterEach(() => {
 		disconnectRemote();
 		for (const result of intervals.mock.results)
 			if (result.type === "return") clearInterval(result.value);
+		for (const result of timeouts.mock.results)
+			if (result.type === "return") clearTimeout(result.value);
 		mock.restore();
 	});
 }
