@@ -82,8 +82,12 @@ import {
 
 const wedgeRecovery = createWedgeRecovery({
 	running: runningEngine,
-	ask: (onLateReply) =>
-		getStreamingBackend().askEngineSessionOnce(WEDGE_PROBE_ASK_MS, onLateReply),
+	ask: (onLateReply, current) =>
+		getStreamingBackend().askEngineSessionOnce(
+			WEDGE_PROBE_ASK_MS,
+			onLateReply,
+			current,
+		),
 	restart: restartWedgedEngine,
 });
 

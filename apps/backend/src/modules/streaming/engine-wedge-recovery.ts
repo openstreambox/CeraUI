@@ -32,9 +32,13 @@ export const WEDGE_PROBE_ASK_MS = 2_000;
 
 export type WedgeProbeIo = {
 	readonly running: () => Promise<RunningEngine | undefined>;
-	/** `onLateReply` hears an answer that came after the ask gave up. */
+	/**
+	 * `onLateReply` hears an answer that came after the ask gave up. `current`
+	 * is read after the snapshot, before an empty one is confirmed by a Stop.
+	 */
 	readonly ask: (
 		onLateReply: (reply: EngineSessionReply) => void,
+		current: () => boolean,
 	) => Promise<EngineSessionReply>;
 };
 
@@ -47,6 +51,7 @@ type Examined = {
 async function examine(
 	admittedAtMs: number,
 	io: WedgeProbeIo,
+	current: () => boolean,
 ): Promise<Examined> {
 	let before: RunningEngine | undefined;
 	try {
@@ -60,7 +65,7 @@ async function examine(
 	const reply = await io
 		.ask((late) => {
 			if (late === "none") releasedLate = true;
-		})
+		}, current)
 		.catch((): EngineSessionReply => "no-reply");
 	let after: RunningEngine | undefined;
 	try {
@@ -89,8 +94,9 @@ async function examine(
 export async function probeWedgedEngine(
 	admittedAtMs: number,
 	io: WedgeProbeIo,
+	current: () => boolean = () => true,
 ): Promise<WedgeProbe> {
-	return (await examine(admittedAtMs, io)).verdict;
+	return (await examine(admittedAtMs, io, current)).verdict;
 }
 
 export type WedgeRecoveryIo = WedgeProbeIo & {
@@ -116,6 +122,7 @@ export function createWedgeRecovery(io: WedgeRecoveryIo): {
 			const { verdict, engine, released } = await examine(
 				stop.admittedAtMs,
 				io,
+				stop.current,
 			);
 			if (engine !== undefined && released !== undefined)
 				found.set(stop, { engine, released });

@@ -6,6 +6,7 @@ import {
 
 import {
 	CerastreamBackend,
+	confirmedNoSession,
 	type EngineSessionReply,
 } from "../modules/streaming/cerastream-backend.ts";
 import { ENGINE_RESTART_MARGIN_MS } from "../modules/streaming/engine-unit-state.ts";
@@ -140,6 +141,23 @@ describe("one wedge, one probed engine", () => {
 		expect(restarts).toEqual([{ engine, current: true }]);
 	});
 
+	test("the question reads the wedged Stop's own current check", async () => {
+		let current = true;
+		const asked: boolean[] = [];
+		const recovery = createWedgeRecovery({
+			running: async () => engine,
+			ask: async (_onLateReply, stillCurrent) => {
+				asked.push(stillCurrent());
+				current = false;
+				asked.push(stillCurrent());
+				return "no-report";
+			},
+			restart: async () => {},
+		});
+		expect(await recovery.probe(wedgedStop(() => current))).toBe("unknown");
+		expect(asked).toEqual([true, false]);
+	});
+
 	test("a Stop no longer current withdraws the restart", async () => {
 		let current = true;
 		const { recovery, restarts } = recoveryWith("session");
@@ -198,12 +216,16 @@ describe("asking a possibly wedged engine once", () => {
 		expect(late).toEqual([]);
 	});
 
-	test("an answer that comes after the bound still reaches the caller", async () => {
+	test("an empty snapshot that comes after the bound sends no Stop and proves nothing", async () => {
 		const answer = Promise.withResolvers<{ switch_targets: [] }>();
 		let closed = 0;
+		const stops: unknown[] = [];
 		const client = {
 			listSwitchTargets: () => answer.promise,
-			stop: async () => ({ state: "idle" }),
+			stop: async (params: unknown) => {
+				stops.push(params);
+				return { state: "idle" };
+			},
 			close: async () => {
 				closed += 1;
 			},
@@ -214,10 +236,54 @@ describe("asking a possibly wedged engine once", () => {
 		await settle();
 		expire();
 		expect(await reply).toBe("no-reply");
+		// By now a successor may run: a no-target Stop would end it.
 		answer.resolve({ switch_targets: [] });
 		await settle();
-		expect(late).toEqual(["none"]);
+		expect(stops).toEqual([]);
+		expect(late).toEqual([]);
 		expect(closed).toBe(1);
+	});
+
+	test("a reported session that comes after the bound still reaches the caller", async () => {
+		const answer = Promise.withResolvers<{
+			session_id: string;
+			switch_targets: [];
+		}>();
+		const client = {
+			listSwitchTargets: () => answer.promise,
+			close: async () => {},
+		} as unknown as CerastreamClient;
+		const { backend, expire } = backendWith(async () => client);
+		const late: EngineSessionReply[] = [];
+		const reply = backend.askEngineSessionOnce(2_000, (r) => late.push(r));
+		await settle();
+		expire();
+		expect(await reply).toBe("no-reply");
+		answer.resolve({ session_id: "s1", switch_targets: [] });
+		await settle();
+		expect(late).toEqual(["session"]);
+	});
+
+	test("an empty snapshot for a Stop that is no longer current sends no Stop", async () => {
+		const answer = Promise.withResolvers<{ switch_targets: [] }>();
+		const stops: unknown[] = [];
+		const client = {
+			listSwitchTargets: () => answer.promise,
+			stop: async (params: unknown) => {
+				stops.push(params);
+				return { state: "idle" };
+			},
+			close: async () => {},
+		} as unknown as CerastreamClient;
+		const { backend } = backendWith(async () => client);
+		let current = true;
+		const reply = backend.askEngineSessionOnce(2_000, undefined, () => current);
+		await settle();
+		// An operator Stop or Start took over while the snapshot was out.
+		current = false;
+		answer.resolve({ switch_targets: [] });
+		expect(await reply).toBe("no-report");
+		expect(stops).toEqual([]);
 	});
 
 	// A legacy engine wedged in its pipeline drain answers the snapshot at once
@@ -275,5 +341,55 @@ describe("asking a possibly wedged engine once", () => {
 		const { backend } = backendWith(async () => client);
 		expect(await backend.askEngineSessionOnce(2_000)).toBe("session");
 		expect(asked).toEqual(["list-switch-targets"]);
+	});
+});
+
+describe("confirming an empty snapshot in a handback check", () => {
+	function client(snapshot: Promise<{ switch_targets: [] }>) {
+		const stops: unknown[] = [];
+		return {
+			stops,
+			client: {
+				listSwitchTargets: () => snapshot,
+				stop: async (params: unknown) => {
+					stops.push(params);
+					return { state: "idle" };
+				},
+			} as unknown as CerastreamClient,
+		};
+	}
+
+	test("an empty snapshot is confirmed by a no-target Stop while the check still asks", async () => {
+		const engine = client(Promise.resolve({ switch_targets: [] }));
+		expect(
+			await confirmedNoSession(
+				engine.client,
+				() => true,
+				async (c) => {
+					await c.stop({});
+					return true;
+				},
+			),
+		).toBe(true);
+		expect(engine.stops).toEqual([{}]);
+	});
+
+	test("an empty snapshot that arrives after the check gave up sends no Stop", async () => {
+		const snapshot = Promise.withResolvers<{ switch_targets: [] }>();
+		const engine = client(snapshot.promise);
+		let asking = true;
+		const shown = confirmedNoSession(
+			engine.client,
+			() => asking,
+			async (c) => {
+				await c.stop({});
+				return true;
+			},
+		);
+		// The check's bound passed, or it moved to another connection.
+		asking = false;
+		snapshot.resolve({ switch_targets: [] });
+		expect(await shown).toBe(false);
+		expect(engine.stops).toEqual([]);
 	});
 });

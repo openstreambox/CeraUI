@@ -914,6 +914,22 @@ export async function confirmEngineIdle(
 }
 
 /**
+ * Whether an engine shows no session, for a check that still asks after the
+ * snapshot: an empty snapshot is confirmed by `confirm`'s no-target Stop only
+ * while `stillAsking` holds. A snapshot that comes after the check gave up
+ * proves nothing and sends no Stop, which by then could end a successor.
+ */
+export async function confirmedNoSession(
+	client: CerastreamClient,
+	stillAsking: () => boolean,
+	confirm: (client: CerastreamClient) => Promise<boolean>,
+): Promise<boolean> {
+	if ((await askEngineSession(client)) !== "none") return false;
+	if (!stillAsking()) return false;
+	return confirm(client);
+}
+
+/**
  * Whether a silent window plus that reply shows no running session. A
  * snapshot without a session is enough on any schema, which also settles an
  * engine newer than the binding. A reply that reports nothing only counts
@@ -1778,10 +1794,15 @@ export class CerastreamBackend implements StreamingBackend {
 	 * a session? No session is confirmed with a no-target Stop (only a wedged
 	 * Stop's probe asks this). Bounded by `boundMs`: a connect or reply that
 	 * does not arrive in time is `no-reply`. Never binds, adopts or subscribes.
+	 * The confirming Stop goes out only while the bound holds and `current`
+	 * still says the wedged Stop is the one to end; otherwise an empty snapshot
+	 * proves nothing (`no-report`, or nothing late), since a no-target Stop
+	 * then could end a successor admitted meanwhile.
 	 */
 	async askEngineSessionOnce(
 		boundMs: number,
 		onLateReply?: (reply: EngineSessionReply) => void,
+		current: () => boolean = () => true,
 	): Promise<EngineSessionReply> {
 		let client: CerastreamClient | undefined;
 		let expired = false;
@@ -1797,7 +1818,10 @@ export class CerastreamBackend implements StreamingBackend {
 			// A connection that arrives after the bound asks nothing more.
 			if (expired) return undefined;
 			const reply = await askEngineSession(client);
-			return reply === "none" ? confirmEngineIdle(client) : reply;
+			if (reply !== "none") return reply;
+			if (expired) return undefined;
+			if (!current()) return "no-report";
+			return confirmEngineIdle(client);
 		})();
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		try {
@@ -1954,9 +1978,10 @@ export class CerastreamBackend implements StreamingBackend {
 			schedule: this.deps.scheduleTimeout,
 			cancel: this.deps.cancelTimeout,
 			warn: (message, meta) => this.deps.logger.warn(message, meta),
-			showsNoSession: async (client) =>
-				(await askEngineSession(client)) === "none" &&
-				(await this.confirmEngineIdleWithin(client)),
+			showsNoSession: (client, stillAsking) =>
+				confirmedNoSession(client, stillAsking, (asked) =>
+					this.confirmEngineIdleWithin(asked),
+				),
 		};
 	}
 
