@@ -64,6 +64,14 @@ adoption check, so a link that becomes eligible later joins the bond.
 A launch that ends without a stream stops following and closes the adapter
 holders, unless a Stop has retired the session by then. A publication that
 throws fails the Start in phase `params` (`tests/autostart-link-list.test.ts`).
+The Start button, Start at boot and restoration all refuse a publication
+that did not land the IP list, even if an old list is still readable. They
+report `ip_list_write_failed` and show the usual failure notice. A launch
+cannot use the receipt of a submission that replaced its own. Before spawning,
+the backend checks that the current list belongs to that receiver and that
+no outstanding or unrepaired IP rename can leave unknown contents on disk.
+When the IP list landed and is known, the sender can still launch with its
+legacy list if the bind map is unavailable.
 
 At boot and after an engine reconnect, `reconcileRuntimeState()` subscribes to the
 engine's actual status. Production reconciliation retains a streaming session only
