@@ -332,6 +332,7 @@ afterAll(() => {
 });
 afterEach(() => {
 	setMockPreviewEncoderRealizedProvider(null);
+	clearCapabilitiesCache();
 });
 
 function makeContext(): RPCContext {

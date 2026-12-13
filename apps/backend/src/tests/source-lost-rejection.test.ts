@@ -36,6 +36,7 @@ import {
 	stopMockService,
 } from "../mocks/mock-service.ts";
 import { getConfig } from "../modules/config.ts";
+import { clearCapabilitiesCache } from "../modules/streaming/capabilities.ts";
 import {
 	initPipelines,
 	setMockHardware,
@@ -162,6 +163,7 @@ describe("streaming source availability rejection (C7)", () => {
 		stopMockService();
 		setMockHardware("rk3588");
 		await initPipelines();
+		clearCapabilitiesCache();
 		if (savedMockMode === undefined) delete process.env.MOCK_MODE;
 		else process.env.MOCK_MODE = savedMockMode;
 		if (savedNodeEnv === undefined) delete process.env.NODE_ENV;
