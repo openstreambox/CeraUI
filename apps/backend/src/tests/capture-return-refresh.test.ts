@@ -32,6 +32,12 @@ function fixture() {
 		startResults: [] as string[],
 		/** Runs inside each refresh call, as the engine works. */
 		duringRefresh: () => {},
+		/** Runs inside each Start before its admission asks again. */
+		duringStart: () => {},
+		/** The launch check the last restart was given. */
+		restartCurrent: undefined as (() => boolean) | undefined,
+		/** The check the last reconnect window was given. */
+		reconnectWanted: undefined as (() => boolean) | undefined,
 	};
 	const timers = new Map<number, { at: number; fn: () => void }>();
 	let nextTimer = 0;
@@ -58,8 +64,9 @@ function fixture() {
 		},
 		savedIsRunning: () => state.savedIsRunning,
 		relaunchIntent: () => state.intent,
-		restart: (generation) => {
+		restart: (generation, launchCurrent) => {
 			calls.push(`restart:${generation}`);
+			state.restartCurrent = launchCurrent;
 			return state.restartResult;
 		},
 		captureStopIntent: () => {
@@ -69,10 +76,17 @@ function fixture() {
 		released: () => state.released,
 		startAgain: async (stillWanted) => {
 			calls.push(`start:${stillWanted()}`);
+			// As the session does: the modem wait, then admission asks again.
+			state.duringStart();
+			if (!stillWanted()) {
+				calls.push("refused at admission");
+				return "cancelled";
+			}
 			return state.startResults.shift() ?? "started";
 		},
-		reconnect: async () => {
+		reconnect: async (stillWanted) => {
 			calls.push("reconnect");
+			state.reconnectWanted = stillWanted;
 		},
 		begin: () => {
 			restarting++;
@@ -492,6 +506,56 @@ describe("capture return refresh", () => {
 		f.sourceReturns();
 		await f.advance(SETTLE_MS);
 		expect(f.calls).toEqual(["begin", "refresh:hdmi", "end"]);
+	});
+
+	test("a save or a live mute during the Start's admission keeps it off air", async () => {
+		for (const intent of ["saved-usb-mic", "muted"]) {
+			const f = fixture();
+			f.state.results = ["rollback_failed"];
+			f.state.duringStart = () => {
+				f.state.intent = intent;
+			};
+			f.sourceReturns();
+			await f.advance(SETTLE_MS * 4);
+			expect(f.calls).toEqual([
+				"begin",
+				"refresh:hdmi",
+				"start:true",
+				"refused at admission",
+				"end",
+			]);
+		}
+	});
+
+	test("the restart's own Start keeps the launch check", async () => {
+		const f = fixture();
+		f.state.results = ["rejected"];
+		f.sourceReturns();
+		await f.advance(SETTLE_MS);
+		expect(f.calls).toEqual(["begin", "refresh:hdmi", "restart:1", "end"]);
+		expect(f.state.restartCurrent?.()).toBe(true);
+		// A save or a live mute while that restart stops, waits or is admitted.
+		f.state.intent = "saved-usb-mic";
+		expect(f.state.restartCurrent?.()).toBe(false);
+		f.state.intent = "saved-a";
+		expect(f.state.restartCurrent?.()).toBe(true);
+		f.state.intent = "muted";
+		expect(f.state.restartCurrent?.()).toBe(false);
+	});
+
+	test("the reconnect window after a failed Start keeps the launch check", async () => {
+		const f = fixture();
+		f.state.results = ["rollback_failed"];
+		f.state.startResults = ["failed"];
+		f.sourceReturns();
+		await f.advance(SETTLE_MS);
+		expect(f.calls).toContain("reconnect");
+		expect(f.state.reconnectWanted?.()).toBe(true);
+		f.state.intent = "saved-usb-mic";
+		expect(f.state.reconnectWanted?.()).toBe(false);
+		f.state.intent = "saved-a";
+		f.state.stops++;
+		expect(f.state.reconnectWanted?.()).toBe(false);
 	});
 
 	test("the floor runs from the change the engine took, not a busy one", async () => {

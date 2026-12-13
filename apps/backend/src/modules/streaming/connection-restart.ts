@@ -100,9 +100,15 @@ export type ConnectionRestartDeps = {
 	readonly stop: () => RestartStop;
 	/**
 	 * Checks `stillWanted` after its last await, right before the session
-	 * supervisor takes the Start, and does not start when it says no.
+	 * supervisor takes the Start, and again at admission, and does not start
+	 * when it says no. `launchWanted`, when given, is asked right before the
+	 * launch reads the saved settings: admission spent the claim `stillWanted`
+	 * also asks, so it cannot be asked there.
 	 */
-	readonly start: (stillWanted: () => boolean) => Promise<StartOutcome>;
+	readonly start: (
+		stillWanted: () => boolean,
+		launchWanted?: () => boolean,
+	) => Promise<StartOutcome>;
 	/** After an automatic restart has started the new session. */
 	readonly announce: (kind: RestartAnnouncement) => void;
 	/**
@@ -117,6 +123,8 @@ export type ConnectionRestartDeps = {
 			readonly totalLoss: boolean;
 			readonly inputReturned?: boolean;
 			readonly inputLost?: boolean;
+			/** The caller's launch check; the window asks it before every attempt. */
+			readonly launchCurrent?: () => boolean;
 		},
 	) => void | Promise<void>;
 	/** The old session did not stop. Never for an operator Stop. */
@@ -162,6 +170,7 @@ function runRestart(
 	totalLoss = false,
 	inputReturned = false,
 	inputLost = false,
+	launchCurrent?: () => boolean,
 ): Promise<string> {
 	const end = deps.beginRestart();
 	let stoppedOld = false;
@@ -183,6 +192,13 @@ function runRestart(
 				deps.log("Stop during restart; not starting", { origin });
 				return "cancelled";
 			}
+			if (launchCurrent && !launchCurrent()) {
+				deps.log("the launch changed during the restart; not starting", {
+					origin,
+					generation,
+				});
+				return "cancelled";
+			}
 			const standDown = (message: string): "stood_down" => {
 				deps.log(message, { origin, generation });
 				return "stood_down";
@@ -196,12 +212,18 @@ function runRestart(
 				return "waiting_for_input";
 			}
 			let claimLost = false;
+			// Only a caller's launch check is asked again at the launch itself.
+			const launchWanted = launchCurrent
+				? () => intent() && launchCurrent()
+				: undefined;
 			const started = await deps.start(() => {
 				if (!intent()) return false;
+				// The caller's launch check fails without losing the claim.
+				if (launchCurrent && !launchCurrent()) return false;
 				if (restartStop.current()) return true;
 				claimLost = true;
 				return false;
-			});
+			}, launchWanted);
 			deps.log("finished", { origin, generation, started: started.result });
 			// The claim went before admission (another Start, or a reconcile): the
 			// stream is no longer this restart's to bring back or to give up.
@@ -230,6 +252,7 @@ function runRestart(
 						totalLoss,
 						...(inputReturned ? { inputReturned: true } : {}),
 						...(inputLost ? { inputLost: true } : {}),
+						...(launchCurrent ? { launchCurrent } : {}),
 					}))().catch((error: unknown) =>
 					deps.log("reconnect failed to open", { error: String(error) }),
 				);
@@ -294,6 +317,13 @@ export type AutoRestartOptions = {
 	 * only, then the reconnect window. Asked once per session by its caller.
 	 */
 	readonly inputLost?: boolean;
+	/**
+	 * The caller's own check that the stream it restarts is still the one to
+	 * launch (saved settings and live mute unchanged). Asked after the Stop, at
+	 * the Start's admission, right before its launch, and by the reconnect
+	 * window a failed Start opens. A no ends the restart as `cancelled`.
+	 */
+	readonly launchCurrent?: () => boolean;
 };
 
 export function createAutoRestart(
@@ -333,6 +363,7 @@ export function createAutoRestart(
 				totalLoss,
 				inputReturned,
 				inputLost,
+				options.launchCurrent,
 			).then((result) => {
 				inFlight = false;
 				if (result === "started")
@@ -406,7 +437,8 @@ export async function connectionRestartDeps(
 				? { stopped: restart.stopped, current: restart.current }
 				: restart;
 		},
-		start: (stillWanted) => restartStart(stillWanted, origin),
+		start: (stillWanted, launchWanted) =>
+			restartStart(stillWanted, origin, launchWanted),
 		announce: (kind) =>
 			kind === "reconnected"
 				? notificationBroadcast(
@@ -460,11 +492,15 @@ const restartSocket = {
  * the restart and the window say what happened instead. `stillWanted` is
  * checked after the last await, so an operator Stop that landed while the
  * modules loaded is not overtaken: the supervisor takes the Start in the same
- * turn and captures the Stop intent as it is now. Never rejects.
+ * turn and captures the Stop intent as it is now. It is asked again at
+ * admission. `launchWanted`, when given, is asked right before the launch
+ * reads the saved settings, where a no ends the Start as `cancelled` without
+ * launching. Never rejects.
  */
 export async function restartStart(
 	stillWanted: () => boolean,
 	origin: ConnectionRestartOrigin,
+	launchWanted?: () => boolean,
 ): Promise<StartOutcome> {
 	const [
 		{ startStreamSession },
@@ -480,6 +516,8 @@ export async function restartStart(
 	// the deadline's failure, but for the restart and the window it is a
 	// cancellation, which nothing retries.
 	let engineCancelled = false;
+	// `launchWanted` said no right before the launch: nothing went on air.
+	let launchRefused = false;
 	try {
 		const started = await startStreamSession({
 			origin,
@@ -490,6 +528,19 @@ export async function restartStart(
 				engineCancelled = true;
 			},
 			launch: async ({ attemptId, generation }) => {
+				// The last turn before the start reads the saved settings: a save or
+				// a live mute since admission (a caller's `launchWanted`) keeps this
+				// launch off air. A params failure is idle and never retried.
+				if (launchWanted !== undefined && !launchWanted()) {
+					launchRefused = true;
+					throw new StreamStartFailure({
+						attemptId,
+						phase: "params",
+						class: "start_invalid",
+						code: "cancelled_launch",
+						retriable: false,
+					});
+				}
 				// Empty params: the start reads the persisted config of the session
 				// that just stopped.
 				const result = await startStream(
@@ -512,7 +563,7 @@ export async function restartStart(
 				}
 			},
 		});
-		return engineCancelled ? { result: "cancelled" } : started;
+		return engineCancelled || launchRefused ? { result: "cancelled" } : started;
 	} catch (error) {
 		logger.warn("connection restart start threw", { error });
 		return { result: "failed" };

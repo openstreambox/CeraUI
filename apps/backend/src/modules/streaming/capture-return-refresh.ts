@@ -37,11 +37,18 @@
   WHEN THE REFRESH FAILS. Both fallbacks start from the saved settings, so
   they run only when those would launch the stream that runs, audio included,
   as read before the refresh, and when neither the saved launch nor the live
-  mute changed since; that is read again before every Start. A refused or reverted change leaves
-  the stream as it was, still silent: one supervised connection restart (Stop,
-  then Start). A change whose rollback failed ended the stream: once the
-  engine confirmed the release, a supervised Start, then the reconnect window
-  when it failed. An engine cancellation is final.
+  mute changed since. A refused or reverted change leaves the stream as it
+  was, still silent: one supervised connection restart (Stop, then Start). A
+  change whose rollback failed ended the stream: once the engine confirmed the
+  release, a supervised Start, then the reconnect window when it failed. An
+  engine cancellation is final.
+
+  The launch check (operator Stop, saved launch, live mute) goes with each
+  Start these fallbacks cause: it is read before the fallback asks, after the
+  restart's Stop, at the Start's admission (after any modem wait), right
+  before the launch reads the saved settings, and before every attempt of the
+  reconnect window a failed Start opens. A no there keeps the stream off air.
+  Keep trying in that window is the operator's own Start and no longer asks.
 
   THE PAGE. The refresh and its recovery raise the connection-restarting flag:
   while live the page keeps showing the stream as live, and an operator Stop
@@ -100,17 +107,24 @@ export type CaptureReturnRefreshDeps = {
 	 * mute. Compared with its value before the refresh, before every Start.
 	 */
 	readonly relaunchIntent: () => string;
-	/** One supervised Stop and Start of this session. */
+	/**
+	 * One supervised Stop and Start of this session. `launchCurrent` goes with
+	 * its Start and with the reconnect window a failed Start opens.
+	 */
 	readonly restart: (
 		generation: number,
+		launchCurrent: () => boolean,
 	) => "restarting" | "held" | "not_current";
 	/** The operator's Stop intent as it is now: false once they stopped. */
 	readonly captureStopIntent: () => () => boolean;
 	/** Has the engine released the session a failed rollback ended? */
 	readonly released: () => boolean;
-	/** A supervised Start from the saved settings. Never rejects. */
+	/**
+	 * A supervised Start from the saved settings, asking `stillWanted` at
+	 * admission and right before the launch. Never rejects.
+	 */
 	readonly startAgain: (stillWanted: () => boolean) => Promise<string>;
-	/** The reconnect window after a failed Start. Never rejects. */
+	/** The reconnect window after a failed Start, asking `stillWanted` before every attempt. Never rejects. */
 	readonly reconnect: (stillWanted: () => boolean) => Promise<void>;
 	/** Raises the connection-restarting flag; returns its end. */
 	readonly begin: () => () => void;
@@ -195,6 +209,8 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 			}
 			await sleep(RELEASE_POLL_MS);
 		}
+		// The Start and the window ask both, up to the launch itself.
+		const launchWanted = () => stillWanted() && unchanged();
 		let started = "cancelled";
 		for (let attempt = 0; attempt <= BUSY_RETRIES; attempt++) {
 			if (!stillWanted()) return;
@@ -202,14 +218,14 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 				deps.log("launch changed since the refresh", { generation });
 				return;
 			}
-			started = await deps.startAgain(stillWanted);
+			started = await deps.startAgain(launchWanted);
 			if (started !== "busy") break;
 			if (attempt < BUSY_RETRIES) await sleep(SETTLE_MS);
 		}
 		deps.log("started again", { generation, result: started });
 		if (started === "started" || started === "cancelled" || started === "busy")
 			return;
-		if (stillWanted()) await deps.reconnect(stillWanted);
+		if (launchWanted()) await deps.reconnect(launchWanted);
 	};
 
 	const run = async (generation: number, pipeline: string) => {
@@ -287,7 +303,10 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 				deps.log("launch changed since the refresh", { generation });
 				return;
 			}
-			deps.log("restart", { generation, result: deps.restart(generation) });
+			deps.log("restart", {
+				generation,
+				result: deps.restart(generation, unchanged),
+			});
 		} catch (error) {
 			deps.log("refresh failed", { generation, error: String(error) });
 		} finally {
@@ -551,9 +570,10 @@ async function build(): Promise<CaptureReturnRefresh | undefined> {
 					readArmedStreamMarker()?.config.audio_silenced === true,
 			});
 		},
-		restart: (generation) => {
+		restart: (generation, launchCurrent) => {
 			const asked = autoRestart.request(generation, restartDeps, {
 				inputReturned: true,
+				launchCurrent,
 			});
 			void asked.done;
 			return asked.result;
@@ -564,10 +584,10 @@ async function build(): Promise<CaptureReturnRefresh | undefined> {
 			getStreamSessionSnapshot().state === "idle" &&
 			streamLiveness() === "idle",
 		startAgain: async (stillWanted) =>
-			(await restartStart(stillWanted, "link-recovery")).result,
+			(await restartStart(stillWanted, "link-recovery", stillWanted)).result,
 		reconnect: (stillWanted) =>
 			reconnectAfterRestartFailure(
-				{ totalLoss: false, inputReturned: true },
+				{ totalLoss: false, inputReturned: true, launchCurrent: stillWanted },
 				stillWanted,
 			),
 		begin: () => beginConnectionRestart(),

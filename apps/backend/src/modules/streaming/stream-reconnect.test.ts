@@ -376,6 +376,44 @@ describe("the reconnect window after every link was lost", () => {
 		expect(f.reconnect.status()).toBeNull();
 	});
 
+	test("a restart's launch check rides every attempt of the window it opened", async () => {
+		let current = true;
+		const f = fixture();
+		f.reconnect.afterRestartStartFailed({
+			totalLoss: true,
+			launchCurrent: () => current,
+		});
+		await f.advance(5_000);
+		await f.setLinks(["10.0.0.2"]);
+		expect(f.attempts()).toBe(1);
+		const wanted = f.wanted.at(-1);
+		expect(wanted?.()).toBe(true);
+		// A save or a live mute since the restart: no attempt may launch it.
+		current = false;
+		expect(wanted?.()).toBe(false);
+	});
+
+	test("Keep trying is the streamer's own Start: the restart's launch check no longer applies", async () => {
+		let current = true;
+		const f = fixture();
+		f.reconnect.afterRestartStartFailed({
+			totalLoss: true,
+			launchCurrent: () => current,
+		});
+		await f.advance(120_000);
+		expect(f.reconnect.status()?.state).toBe("expired");
+		current = false;
+		await f.setLinks(["10.0.0.2"]);
+		let asked: boolean | undefined;
+		f.nextStart(async () => {
+			asked = f.wanted.at(-1)?.();
+			return { result: "started" };
+		});
+		expect(f.reconnect.keepTrying("tok-1")).toBe("reconnecting");
+		await f.flush();
+		expect(asked).toBe(true);
+	});
+
 	test("Keep trying after expiry with no link waits a full window for one", async () => {
 		const f = fixture({ maxMs: 60_000 });
 		f.lose();
