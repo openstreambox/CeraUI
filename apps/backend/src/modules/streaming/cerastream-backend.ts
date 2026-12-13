@@ -254,6 +254,7 @@ import {
 	assertStreamLaunchOwnership,
 	currentStreamLaunchOwner,
 	noteStartCancelledByEngine,
+	noteStartMayBeWritten,
 	noteStartSent,
 	registerLaunchRollback,
 	type StartRequestEnd,
@@ -1441,6 +1442,7 @@ export class CerastreamBackend implements StreamingBackend {
 						// is never committed (a lost reply, a failed rollback, a backend
 						// that dies first).
 						this.deps.touchStreamMarker();
+						noteStartMayBeWritten();
 						const recorded = (reply: unknown) => {
 							opts.onStartWritten?.();
 							return reply;
