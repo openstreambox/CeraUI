@@ -58,11 +58,23 @@ import {
 const FORWARD_PORT = forwardSenderPort(SRTLA_LISTEN_PORT);
 let stop: (() => Promise<void>) | undefined;
 
+/** Only fixed machine tokens reach the log: resolver and spawn errors can
+ * carry receiver hostnames, so anything else is reported by its kind. */
+const REASON_TOKEN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+function reasonToken(error: unknown, fallback: string): string {
+	const message = error instanceof Error ? error.message : "";
+	return REASON_TOKEN.test(message) ? message : fallback;
+}
+
 /** A failed attempt must clean up before rejecting. Only the backend owns this
  * listener; restarting it never restarts the encoder or backend service. */
 export function superviseForwardListener(deps: {
 	report(state: boolean | null): void;
-	attempt(signal: AbortSignal, accepted: () => void): Promise<void>;
+	/** Resolves with the reason the attempt ended, as a fixed token. */
+	attempt(
+		signal: AbortSignal,
+		accepted: () => void,
+	): Promise<string | undefined>;
 	schedule?: typeof setTimeout;
 }) {
 	const abort = new AbortController();
@@ -70,16 +82,23 @@ export function superviseForwardListener(deps: {
 	let running = Promise.resolve();
 	let failures = 0;
 	const run = async () => {
+		let reason = "attempt_ended";
+		let failed = false;
 		try {
-			await deps.attempt(abort.signal, () => {
-				failures = 0;
-			});
-		} catch {
-			logger.warn("SRT forwarding listener retrying");
+			reason =
+				(await deps.attempt(abort.signal, () => {
+					failures = 0;
+				})) || reason;
+		} catch (error) {
+			failed = true;
+			reason = reasonToken(error, "attempt_failed");
 		}
 		if (abort.signal.aborted) return;
 		deps.report(false);
 		const delay = Math.min(8000, 250 * 2 ** Math.min(failures++, 5));
+		const line = `SRT forwarding listener restarting in ${delay} ms: ${reason}`;
+		if (failed) logger.warn(line);
+		else logger.info(line);
 		timer = (deps.schedule ?? setTimeout)(() => {
 			running = run();
 		}, delay);
@@ -140,9 +159,9 @@ export async function runForwardAttempt(
 	accepted: () => void = () => {
 		/* Optional session observer. */
 	},
-): Promise<void> {
+): Promise<string | undefined> {
 	const input = setup.srt_forward;
-	if (!input || signal.aborted) return;
+	if (!input || signal.aborted) return undefined;
 	const report = (state: boolean | null) =>
 		carryingTracker.session("srt-forward", state, performance.now());
 	if (input.port === FORWARD_PORT || input.port === SRTLA_LISTEN_PORT)
@@ -205,8 +224,12 @@ export async function runForwardAttempt(
 	let relayAccepted = false;
 	let publisherAccepted = false;
 	let connectTimer: ReturnType<typeof setTimeout> | undefined;
-	const reset = () => {
+	// Session observability: the first reason wins, later teardown echoes don't.
+	let endReason: string | undefined;
+	let inputAcceptedAt: number | undefined;
+	const reset = (reason: string) => {
 		if (!stopping) {
+			endReason ??= reason;
 			restarting = true;
 			rejectAttempt();
 		}
@@ -328,7 +351,7 @@ export async function runForwardAttempt(
 						// A replaced netdev is reread; that netif change refreshes again
 						// and delivers any reload still owed.
 						if (error instanceof InterfaceReplacedError) return;
-						if (!retired) reset();
+						if (!retired) reset("bond_refresh_failed");
 					}
 				});
 				return refresh;
@@ -352,12 +375,12 @@ export async function runForwardAttempt(
 					} catch (error) {
 						// Refused: still owed, paid by the next written refresh or repair.
 						if (error instanceof InterfaceReplacedError) return;
-						if (!retired) reset();
+						if (!retired) reset("bond_reload_failed");
 					}
 				});
 			});
 			sender.exitListeners.push(() => {
-				if (!retired) reset();
+				if (!retired) reset("sender_exited");
 			});
 			try {
 				deps.startLinkTelemetry(stats, ips.split("\n"), {
@@ -432,47 +455,66 @@ export async function runForwardAttempt(
 					if (stopping || restarting) continue;
 					if (line.includes("Accepted SRT source connection")) {
 						if (connectTimer) continue;
-						connectTimer = setTimeout(reset, 10000);
-						void controller.publisher(true).catch(() => {
-							reset();
+						// srt-live-transmit drops source input until its target is
+						// connected, so the session starts at a later keyframe.
+						inputAcceptedAt = performance.now();
+						logger.info("SRT forwarding input accepted");
+						connectTimer = setTimeout(
+							() => reset("output_connect_timeout"),
+							10000,
+						);
+						void controller.publisher(true).catch((error) => {
+							reset(`start_failed${failureSuffix(error)}`);
 						});
 					} else if (line.includes("SRT target connected")) {
+						if (inputAcceptedAt !== undefined && !relayAccepted)
+							logger.info(
+								`SRT forwarding output connected after ${Math.round(performance.now() - inputAcceptedAt)} ms`,
+							);
 						relayAccepted = true;
 						accepted();
 						clearTimeout(connectTimer);
 						// The target is end-to-end SRT through the bonded sender.
 						releaseForwardAdmission();
 						if (publisherAccepted) report(true);
-					} else if (
-						line.includes("SRT source disconnected") ||
-						line.includes("SRT target disconnected")
-					) {
-						reset();
+					} else if (line.includes("SRT source disconnected")) {
+						reset("input_disconnected");
+					} else if (line.includes("SRT target disconnected")) {
+						reset("output_disconnected");
 					}
 				}
 				if (pending.length > 65536) {
 					pending = "";
-					reset();
+					reset("status_overflow");
 				}
 			}
 			if (!stopping) {
-				reset();
+				reset("status_ended");
 			}
 		})().catch(() => {
 			if (!stopping) {
-				reset();
+				reset("status_unreadable");
 			}
 		});
 		void transmitter.proc.exited.then(() => {
-			if (!stopping) reset();
+			if (!stopping) reset("listener_exited");
 		});
 		await transmitter.ready;
 		// Preserve acceptance evidence arriving before readiness.
 		controller.listening();
 		if (!signal.aborted) await ended;
+		return signal.aborted ? undefined : endReason;
 	} finally {
 		stopping = true;
 		clearTimeout(connectTimer);
+		if (inputAcceptedAt !== undefined) {
+			const seconds = (performance.now() - inputAcceptedAt) / 1000;
+			const reason =
+				endReason ?? (signal.aborted ? "stopped" : "attempt_failed");
+			logger.info(
+				`SRT forwarding session ended after ${seconds.toFixed(1)} s: ${reason}`,
+			);
+		}
 		signal.removeEventListener("abort", onAbort);
 		try {
 			await transmitter?.shutdown();
@@ -480,6 +522,12 @@ export async function runForwardAttempt(
 			await controller.stop();
 		}
 	}
+}
+
+/** `:<token>` for a fixed refusal token, nothing for free-form error text. */
+function failureSuffix(error: unknown): string {
+	const token = reasonToken(error, "");
+	return token ? `:${token}` : "";
 }
 
 export async function stopSrtForward(): Promise<void> {

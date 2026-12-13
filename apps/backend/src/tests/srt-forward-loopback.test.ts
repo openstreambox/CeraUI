@@ -145,3 +145,102 @@ test.skipIf(!process.env.SRT_FORWARD_LOOPBACK)(
 	},
 	20000,
 );
+
+// The relay starts the bonded sender only once a phone is accepted. Input that
+// arrives before the output connects is dropped by srt-live-transmit, never
+// queued and replayed: the session starts late, not with a standing delay.
+test.skipIf(!process.env.SRT_FORWARD_LOOPBACK)(
+	"pre-connect input is dropped, not queued",
+	async () => {
+		const tool = process.env.SRT_FORWARD_TRANSMIT ?? "";
+		const urls = forwardUrls(
+			{ host: "127.0.0.1", port: 19411, passphrase: "phone-secret" },
+			{ port: 19412, streamid: "pin", latency: 200 },
+		);
+		const procs: Bun.Subprocess[] = [];
+		const spawn = (args: string[]) => {
+			const p = Bun.spawn(args, {
+				stdin: "pipe",
+				stdout: "pipe",
+				stderr: "pipe",
+			});
+			procs.push(p);
+			return p;
+		};
+		const packet = (seq: number) => {
+			const b = Buffer.alloc(1316, 0x47);
+			b.writeUInt32BE(seq, 0);
+			return b;
+		};
+		try {
+			const relay = spawn([tool, urls.input, urls.output]);
+			let relayLog = "";
+			void (async () => {
+				for await (const chunk of relay.stderr)
+					relayLog += new TextDecoder().decode(chunk);
+			})();
+			await Bun.sleep(300);
+			// One packet per SRT message, so sequence numbers stay framed.
+			const pub = spawn([
+				tool,
+				"-chunk",
+				"1316",
+				"file://con",
+				"srt://127.0.0.1:19411?mode=caller&passphrase=phone-secret&pbkeylen=32&latency=120",
+			]);
+			void new Response(pub.stderr).text();
+			let seq = 0;
+			const send = async (count: number) => {
+				for (let end = seq + count; seq < end; ) {
+					for (let i = 0; i < 5; i++) pub.stdin.write(packet(seq++));
+					await pub.stdin.flush();
+					await Bun.sleep(20);
+				}
+			};
+			// No output yet: this input has nowhere to go.
+			await send(150);
+			expect(relayLog).toContain("Accepted SRT source connection");
+			const preConnect = seq;
+			// Longer than the input latency, so nothing is still in flight.
+			await Bun.sleep(500);
+			const sink = spawn([
+				tool,
+				"-chunk",
+				"1316",
+				"srt://127.0.0.1:19412?mode=listener&latency=200",
+				"file://con",
+			]);
+			void new Response(sink.stderr).text();
+			const seen: number[] = [];
+			void (async () => {
+				let buf = Buffer.alloc(0);
+				for await (const chunk of sink.stdout) {
+					buf = Buffer.concat([buf, Buffer.from(chunk)]);
+					while (buf.length >= 1316) {
+						seen.push(buf.readUInt32BE(0));
+						buf = buf.subarray(1316);
+					}
+				}
+			})();
+			for (
+				let i = 0;
+				i < 300 && !relayLog.includes("SRT target connected");
+				i++
+			)
+				await Bun.sleep(20);
+			expect(relayLog).toContain("SRT target connected");
+			const postConnect = seq;
+			await send(150);
+			await Bun.sleep(600);
+			expect(seen.filter((s) => s < preConnect)).toEqual([]);
+			expect(seen.every((s) => s < seq)).toBe(true);
+			expect(
+				seen.filter((s) => s >= postConnect).length,
+			).toBeGreaterThanOrEqual(140);
+		} finally {
+			for (const p of procs) if (p.exitCode === null) p.kill("SIGKILL");
+			await Promise.all(procs.map((p) => p.exited));
+		}
+	},
+	20000,
+);
