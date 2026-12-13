@@ -147,6 +147,69 @@ describe("CerastreamBackend buffering bridge", () => {
 		expect(bridgeH.bufferingBroadcasts).toEqual([{ active: false }]);
 	});
 
+	test("the cached report is dated, kept across a partial frame, and ends with the session", () => {
+		const { backend } = makeBackend();
+		const cached = () =>
+			backend.getTelemetry() as {
+				buffering?: BufferingStatus;
+				buffering_at?: number;
+			};
+		const before = performance.now();
+		backend.handleEvent({
+			type: "status",
+			seq: 3,
+			state: "streaming",
+			streaming: true,
+			buffering: true,
+		} as Parameters<CerastreamBackend["handleEvent"]>[0]);
+		const dated = cached().buffering_at ?? 0;
+		expect(dated).toBeGreaterThanOrEqual(before);
+		// A frame without the field keeps the last report, and its date.
+		backend.handleEvent({
+			type: "status",
+			seq: 4,
+			state: "streaming",
+			streaming: true,
+		});
+		expect(cached().buffering?.active).toBe(true);
+		expect(cached().buffering_at).toBe(dated);
+		// The engine says the session is over: its backlog is history.
+		backend.handleEvent({
+			type: "status",
+			seq: 5,
+			state: "idle",
+			streaming: false,
+			buffering: true,
+		} as Parameters<CerastreamBackend["handleEvent"]>[0]);
+		expect(cached().buffering).toBeUndefined();
+		expect(cached().buffering_at).toBeUndefined();
+	});
+
+	test("an operator Stop retires the report with the rest of the session's telemetry", () => {
+		const { backend } = makeBackend();
+		backend.handleEvent({
+			type: "status",
+			seq: 6,
+			state: "streaming",
+			streaming: true,
+			buffering: true,
+		} as Parameters<CerastreamBackend["handleEvent"]>[0]);
+		// A session this backend runs (set as a Start would; no engine needed).
+		(backend as unknown as { active: boolean }).active = true;
+		expect(
+			backend.stop(
+				() => {},
+				() => {},
+			),
+		).toBe(true);
+		const telemetry = backend.getTelemetry() as {
+			buffering?: BufferingStatus;
+			buffering_at?: number;
+		};
+		expect(telemetry.buffering).toBeUndefined();
+		expect(telemetry.buffering_at).toBeUndefined();
+	});
+
 	test("a plain status event (no buffering) never broadcasts buffering (capability absent)", () => {
 		const { backend, bridgeH } = makeBackend();
 
