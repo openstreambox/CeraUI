@@ -33,7 +33,9 @@ failed install removes the partial tree, and matching ticks run only the command
 that changed. Release deletes only a live owned root, restores the recorded kind
 with `tc qdisc add ... root handle ca0f:` only over the unnamed `0:` default or a
 device that lists no root (the kernel refuses that add over any named root), retries
-a failed read once and keeps the record until the restore succeeds. The first
+a failed read once (a cut-off or unrecognized listing is a failed read, never "no
+root"), fails while `ca00:` is still the root after the delete, and keeps the
+record until the restore succeeds. The first
 recorded root survives rollback and the HTB fallback. Tick failures are logged through
 `UplinkShaperFailureReporter`: once per change, a reminder at most every 5 minutes,
 and retry backoff after repeated identical failures. Removed interfaces

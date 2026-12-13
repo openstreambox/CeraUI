@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { ShaperUnavailableError } from "../modules/network/uplink-shaper/contracts.ts";
+import {
+	NoRootQdiscError,
+	ShaperUnavailableError,
+} from "../modules/network/uplink-shaper/contracts.ts";
 import { UplinkShaperFailureReporter } from "../modules/network/uplink-shaper/failure-report.ts";
 import {
 	getUplinkShaperStatus,
@@ -23,6 +26,28 @@ describe("uplink shaper runtime boundaries", () => {
 			handle: "ca00:",
 		});
 		expect(parseBacklogBytes(" backlog 32Kb 7p requeues 0\n")).toBe(32_000);
+	});
+
+	test("only a well-formed listing without a root counts as no root", () => {
+		const noRoot = (output: string) => {
+			try {
+				parseRootQdisc(output);
+			} catch (error) {
+				return error instanceof NoRootQdiscError;
+			}
+			throw new Error("parsed a root");
+		};
+		expect(noRoot("")).toBe(true);
+		expect(noRoot("\n")).toBe(true);
+		expect(
+			noRoot("qdisc ingress ffff: parent ffff:fff1 ----------------\n"),
+		).toBe(true);
+		// A cut-off or otherwise unrecognized listing is a failed read.
+		expect(noRoot("qdisc prio ca00: roo")).toBe(false);
+		expect(noRoot("qdisc fq_codel ca10: parent ca00:1 limit 10240p\n")).toBe(
+			false,
+		);
+		expect(noRoot("Error: Cannot find device\n")).toBe(false);
 	});
 
 	test("wire reports the active fallback algorithm and hydrates it", () => {

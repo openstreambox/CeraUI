@@ -2372,6 +2372,7 @@ export const SUPPORT_ERROR_TEMPLATES: readonly (readonly string[])[] = [
 	["unproven"],
 	["unreadable mutation journal inventory"],
 	["unrecognized detached apt service state: ", "/", ""],
+	["unrecognized tc qdisc listing: ", ""],
 	["unsafe interface: ", ""],
 	["unsafe software-update output path: ", ""],
 	["unsafe-file"],

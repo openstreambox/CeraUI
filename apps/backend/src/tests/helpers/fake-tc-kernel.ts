@@ -362,3 +362,34 @@ export function rootOnlyTc(
 		readFilters: async () => [],
 	};
 }
+
+/**
+ * Deps for an applier whose devices report an owned `ca00:` root until a
+ * `tc qdisc del ... ca00:` passes through `runTc`; the kernel default
+ * (`noqueue 0:`) then takes its place, as on a real device. Every command is
+ * appended to `commands`.
+ */
+export function ownedRootTc(
+	commands: string[][],
+	kind = "prio",
+): {
+	readQdiscs: (ifname: string) => Promise<QdiscTree>;
+	readFilters: (ifname: string) => Promise<ShaperFilter[]>;
+	runTc: (argv: readonly string[]) => Promise<void>;
+} {
+	const released = new Set<string>();
+	return {
+		readQdiscs: async (ifname) => ({
+			root: released.has(ifname)
+				? { kind: "noqueue", handle: "0:" }
+				: { kind, handle: "ca00:" },
+			children: [],
+		}),
+		readFilters: async () => [],
+		runTc: async (argv) => {
+			commands.push([...argv]);
+			if (argv[1] === "del" && argv.includes("ca00:") && argv[3])
+				released.add(argv[3]);
+		},
+	};
+}

@@ -104,7 +104,10 @@ another recognized kind is in place, or when no root is listed (a device that wa
 down when its root was deleted holds the noop qdisc, which tc omits). The kernel
 refuses that add over any named root, so a foreign root installed between the read
 and the add is kept. A failed read is retried once; if it still fails, nothing is
-restored and the record is kept. The record is kept until the restore succeeds, so
+restored and the record is kept. Only an empty listing, or one with nothing but an
+ingress or clsact qdisc, counts as no root; a cut-off or unrecognized listing is a
+failed read. While `ca00:` is still the root after the delete, the release fails
+and keeps the record. The record is kept until the restore succeeds, so
 a refused or skipped restore is retried on the next release. A root that is no
 longer owned is left alone and only the record is dropped. The first recorded root
 is kept for the life of the record: a rollback that leaves `pfifo_fast`, or a
@@ -144,7 +147,8 @@ backstop and is intentionally not authored in this repository.
   a refusal on one of two interfaces, an interface first read by the HTB fallback,
 a foreign root that appears during release, a refused restore that is retried, a
 failed read during release (record kept, nothing restored), a read retried once, a
-device that lists no root, a foreign root that appears just before the restore, the
+cut-off listing during release, a misread that leaves `ca00:` installed, a device
+that lists no root, a foreign root that appears just before the restore, the
 recorded root kept through a CAKE refusal and a failed apply, and teardown of
 recorded and inherited roots.
 - `uplink-shaper-failure-report.test.ts` pins the warn rate over an hour of failing

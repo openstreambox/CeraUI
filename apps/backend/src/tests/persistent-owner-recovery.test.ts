@@ -34,7 +34,7 @@ import {
 	isRecoveryPending,
 	resetRecoveryBarrier,
 } from "../modules/streaming/recovery-barrier.ts";
-import { rootOnlyTc } from "./helpers/fake-tc-kernel.ts";
+import { ownedRootTc } from "./helpers/fake-tc-kernel.ts";
 
 let root: string;
 beforeEach(() => {
@@ -139,11 +139,8 @@ test("the shaper coordinator reads repaired ownership after one rejected update"
 			reads++;
 			return readShaperOwnership(path);
 		},
-		...rootOnlyTc("prio", "ca00:"),
+		...ownedRootTc(commands),
 		readBacklog: async () => 0,
-		runTc: async (argv) => {
-			commands.push([...argv]);
-		},
 	});
 	const coordinator = new UplinkShaperCoordinator({
 		apply: (request) => applier.apply(request),

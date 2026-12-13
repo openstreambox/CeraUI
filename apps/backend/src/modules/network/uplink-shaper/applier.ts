@@ -247,17 +247,24 @@ export class UplinkShaperApplier {
 	 *
 	 * The restore never acts on a failed read: the read is tried twice, and if
 	 * both fail the record is kept and the release fails, so the next release
-	 * (a later tick or teardown) reads again. Any failure keeps the record.
+	 * (a later tick or teardown) reads again. The live root is read again after
+	 * the delete, and while it is still `ca00:` (an earlier read was wrong) the
+	 * release fails too. Any failure keeps the record.
 	 */
 	async #release(ifname: string, recorded: RootQdisc): Promise<void> {
 		this.#installed.delete(ifname);
 		if ((await this.#liveRoot(ifname))?.handle === SHAPER_CONFIG.rootHandle)
 			await this.#deps.runTc(deleteOwnedRootArgv(ifname));
+		const live = await this.#liveRoot(ifname);
+		if (live?.handle === SHAPER_CONFIG.rootHandle)
+			throw new ShaperUnavailableError(
+				"qdisc_inventory_failed",
+				`${SHAPER_CONFIG.rootHandle} is still the root of ${ifname} after release`,
+			);
 		if (
 			recorded.handle !== SHAPER_CONFIG.rootHandle &&
 			recorded.kind !== "noqueue"
 		) {
-			const live = await this.#liveRoot(ifname);
 			if (
 				live === undefined ||
 				(live.handle === KERNEL_DEFAULT_HANDLE &&

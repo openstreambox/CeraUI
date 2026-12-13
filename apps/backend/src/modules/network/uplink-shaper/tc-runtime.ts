@@ -75,12 +75,24 @@ export function parseShaperFilters(output: string): ShaperFilter[] {
 	return filters;
 }
 
+/**
+ * The root line of a `tc qdisc show` listing. Only a listing that is empty or
+ * holds nothing but an ingress or clsact qdisc means the device has no root
+ * (the kernel's noop qdisc, which tc omits). Anything else without a root
+ * line, such as cut-off output, is a failed read: the caller retries it and
+ * never treats it as an answer about the device.
+ */
 export function parseRootQdisc(output: string): RootQdisc {
+	let wellFormed = true;
 	for (const line of output.split("\n")) {
 		const match = line.match(/^qdisc\s+(\S+)\s+(\S+)\s+root\b/);
 		if (match?.[1] && match[2]) return { kind: match[1], handle: match[2] };
+		if (line.trim() === "" || /^\s/.test(line)) continue;
+		if (!/^qdisc\s+(?:ingress|clsact)\s+\S+\s+parent\s+\S+/.test(line))
+			wellFormed = false;
 	}
-	throw new NoRootQdiscError();
+	if (wellFormed) throw new NoRootQdiscError();
+	throw new Error(`unrecognized tc qdisc listing: ${output.slice(0, 120)}`);
 }
 
 export async function readClientBacklog(ifname: string): Promise<number> {

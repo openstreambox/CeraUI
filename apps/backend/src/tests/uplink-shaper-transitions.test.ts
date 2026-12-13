@@ -7,6 +7,7 @@ import {
 	type ShaperApplyRequest,
 	UplinkShaperApplier,
 } from "../modules/network/uplink-shaper/index.ts";
+import { parseQdiscTree } from "../modules/network/uplink-shaper/tc-runtime.ts";
 import { stableUplinkMark } from "../modules/network/uplink-steering/ruleset.ts";
 import { FakeTcKernel } from "./helpers/fake-tc-kernel.ts";
 
@@ -552,6 +553,76 @@ describe("uplink shaper tree transitions against kernel qdisc rules", () => {
 		]);
 		expect(applier.recordedRoots()).toEqual({});
 	});
+
+	for (const recorded of ["fq_codel", "noqueue"] as const) {
+		test(`a cut-off read during release keeps the ${recorded} record until ca00: is gone`, async () => {
+			const kernel = new FakeTcKernel({ eth0: "noqueue" });
+			let cutOff = false;
+			const applier = new UplinkShaperApplier({
+				readQdiscs: async (ifname): Promise<QdiscTree> => {
+					if (cutOff) {
+						cutOff = false;
+						return parseQdiscTree("qdisc prio ca00: roo");
+					}
+					return await kernel.readQdiscs(ifname);
+				},
+				readFilters: kernel.readFilters,
+				runTc: kernel.runTc,
+				readBacklog: async () => 0,
+			});
+			if (recorded === "fq_codel")
+				await kernel.runTc([
+					"qdisc",
+					"replace",
+					"dev",
+					"eth0",
+					"root",
+					"fq_codel",
+				]);
+			await applier.apply(streaming(4_000_000));
+			cutOff = true;
+
+			await applier.teardown();
+			expect(kernel.tree("eth0")[0]).not.toContain("ca00:");
+			expect(applier.recordedRoots()).toEqual({});
+		});
+
+		test(`a release that misreads no root keeps the ${recorded} record while ca00: remains`, async () => {
+			const kernel = new FakeTcKernel({ eth0: "noqueue" });
+			let misread = false;
+			const applier = new UplinkShaperApplier({
+				readQdiscs: async (ifname): Promise<QdiscTree> => {
+					if (misread) {
+						misread = false;
+						throw new NoRootQdiscError();
+					}
+					return await kernel.readQdiscs(ifname);
+				},
+				readFilters: kernel.readFilters,
+				runTc: kernel.runTc,
+				readBacklog: async () => 0,
+			});
+			if (recorded === "fq_codel")
+				await kernel.runTc([
+					"qdisc",
+					"replace",
+					"dev",
+					"eth0",
+					"root",
+					"fq_codel",
+				]);
+			await applier.apply(streaming(4_000_000));
+			misread = true;
+
+			await expect(applier.teardown()).rejects.toThrow();
+			expect(kernel.tree("eth0")[0]).toContain("ca00:");
+			expect(applier.recordedRoots()).toHaveProperty("eth0");
+
+			await applier.teardown();
+			expect(kernel.tree("eth0")[0]).not.toContain("ca00:");
+			expect(applier.recordedRoots()).toEqual({});
+		});
+	}
 
 	test("a foreign root that appears just before the restore makes the kernel refuse it", async () => {
 		const kernel = new FakeTcKernel({ eth0: "pfifo_fast" });

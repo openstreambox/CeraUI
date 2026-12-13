@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { UplinkShaperApplier } from "../modules/network/uplink-shaper/applier.ts";
 import { UplinkShaperCoordinator } from "../modules/network/uplink-shaper/coordinator.ts";
 import { readShaperOwnership } from "../modules/network/uplink-shaper/ownership-authority.ts";
-import { rootOnlyTc } from "./helpers/fake-tc-kernel.ts";
+import { ownedRootTc } from "./helpers/fake-tc-kernel.ts";
 
 test.each(["retained", "absent"] as const)(
 	"backend restart applies %s roots on the first idle tick only",
@@ -25,11 +25,8 @@ test.each(["retained", "absent"] as const)(
 			writeRecordedRoots: async (roots) => {
 				writeFileSync(path, JSON.stringify(roots));
 			},
-			...rootOnlyTc("prio", "ca00:"),
+			...ownedRootTc(commands),
 			readBacklog: async () => 0,
-			runTc: async (argv) => {
-				commands.push([...argv]);
-			},
 		});
 		const coordinator = new UplinkShaperCoordinator({
 			apply: (request) => applier.apply(request),

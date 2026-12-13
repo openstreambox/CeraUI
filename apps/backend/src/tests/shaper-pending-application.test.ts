@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { UplinkShaperApplier } from "../modules/network/uplink-shaper/applier.ts";
 import { UplinkShaperCoordinator } from "../modules/network/uplink-shaper/coordinator.ts";
 import { readShaperOwnership } from "../modules/network/uplink-shaper/ownership-authority.ts";
-import { rootOnlyTc } from "./helpers/fake-tc-kernel.ts";
+import { ownedRootTc, rootOnlyTc } from "./helpers/fake-tc-kernel.ts";
 
 test("failed shaper application retries empty idle intent and restores retained roots", async () => {
 	// Given retained ownership and a leaf read that fails until storage is repaired.
@@ -21,11 +21,8 @@ test("failed shaper application retries empty idle intent and restores retained 
 			if (!repaired) throw Object.assign(new Error("EIO"), { code: "EIO" });
 			return readShaperOwnership(path);
 		},
-		...rootOnlyTc("prio", "ca00:"),
+		...ownedRootTc(commands),
 		readBacklog: async () => 0,
-		runTc: async (argv) => {
-			commands.push([...argv]);
-		},
 	});
 	const coordinator = new UplinkShaperCoordinator({
 		apply: (r) => applier.apply(r),
