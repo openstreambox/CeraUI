@@ -324,12 +324,11 @@ describe("cellular boot — backend selection is what the wire follows", () => {
 	});
 
 	/**
-	 * The other direction, and the one that matters on real hardware today: a
-	 * `dbus` request whose backend does NOT commit degrades to mmcli, and mmcli
-	 * observes none of the additive detail. Advertising it anyway would put a
-	 * confident value on the wire that nothing measured.
+	 * When a D-Bus request degrades to mmcli, the wire still carries the
+	 * firmware revision read by mmcli. The remaining detail needs the live
+	 * D-Bus observer and stays absent.
 	 */
-	test("a dbus request that FALLS BACK projects mmcli rows, detail-free", async () => {
+	test("a D-Bus fallback publishes observed firmware without observer-only detail", async () => {
 		await bootLikeCellular("multi-modem-wifi", {
 			backend: "dbus",
 			failDbusBackend: true,
@@ -342,12 +341,20 @@ describe("cellular boot — backend selection is what the wire follows", () => {
 		const rows = Object.values(buildModemsWireMessage()).filter(
 			(row) => row.device_class !== "router-ethernet",
 		);
-		expect(rows.length).toBeGreaterThan(0);
+		const qualified = rows.find((row) => row.model === "RM520N-GL");
+		expect(qualified?.firmware_revision).toBe("RM520NGLAAR03A03M4G");
+		expect(qualified?.restart_confirmation).toEqual({
+			token: expect.any(String),
+			name: qualified?.name,
+		});
+		expect(buildModemsWireMessage({})[0]?.restart_confirmation).toEqual(
+			qualified?.restart_confirmation,
+		);
 		for (const row of rows) {
+			if (row !== qualified) expect(row.restart_confirmation).toBeUndefined();
 			expect(Object.hasOwn(row, "usb_mode")).toBe(false);
 			expect(Object.hasOwn(row, "cell_info")).toBe(false);
-			expect(Object.hasOwn(row, "firmware_revision")).toBe(false);
-			// …but the operator still has a working modem list.
+			expect(Object.hasOwn(row, "data_usage")).toBe(false);
 			expect(row.ifname).toBeDefined();
 			expect(row.status).toBeDefined();
 		}

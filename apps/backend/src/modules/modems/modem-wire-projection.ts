@@ -285,6 +285,7 @@ export type WireModemEntry = {
 	sim_presence_evidence?: ModemSimPresenceEvidence;
 	router_admin?: RouterAdmin;
 	stable_key?: string;
+	restart_confirmation?: { token: string; name: string };
 	port_label?: string;
 	capability_modules?: CapabilityModuleClaims;
 	five_g_preference?: ModemFiveGPreference;
