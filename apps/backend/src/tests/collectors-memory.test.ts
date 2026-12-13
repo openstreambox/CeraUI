@@ -13,8 +13,7 @@
  *   absent    — no /proc/meminfo at all → every field omitted
  */
 import { describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { createCollectorFs } from "../modules/system/collectors/fs.ts";
@@ -22,6 +21,7 @@ import {
 	collectMemory,
 	memoryStatsFromMeminfo,
 } from "../modules/system/collectors/memory.ts";
+import { createTestTempDir } from "./helpers/test-temp-dir.ts";
 
 /** kB → bytes, the unit `/proc/meminfo` actually reports (KiB, despite "kB"). */
 const KIB = 1024;
@@ -31,7 +31,7 @@ const KIB = 1024;
  * `meminfo` is undefined — the absent-source leg).
  */
 async function fixtureRoot(meminfo?: string): Promise<string> {
-	const root = await mkdtemp(join(tmpdir(), "ceraui-meminfo-"));
+	const root = createTestTempDir("ceraui-meminfo-");
 	await mkdir(join(root, "proc"), { recursive: true });
 	if (meminfo !== undefined) {
 		await writeFile(join(root, "proc", "meminfo"), meminfo);
