@@ -137,6 +137,11 @@ export async function authorityEnginePeer(
 	let startMode: "reply" | "hold" | "unread" = "reply";
 	let enforceStartVacancy = false;
 	let onStop: StopHandler | undefined;
+	/**
+	 * A legacy engine that deadlocked while it drained its pipeline: its
+	 * snapshot names no session, and an untargeted Stop gets no answer.
+	 */
+	let wedged = false;
 	let onChange: ChangeHandler | undefined;
 	let receiptLookupDrops = false;
 	const keptReceipts = new Map<string, ChangeReceipt>();
@@ -353,6 +358,7 @@ export async function authorityEnginePeer(
 						}
 						case "stop": {
 							stopSeen.shift()?.();
+							if (wedged && params?.attempt_id === undefined) break;
 							const answer = (outcome: TargetedStopOutcome) =>
 								reply({
 									state: facts.state,
@@ -459,7 +465,8 @@ export async function authorityEnginePeer(
 						case "list-switch-targets":
 							reply({
 								// A running session names itself; an idle engine has none.
-								...(facts.state !== "idle" && { session_id: SESSION_ID }),
+								...(facts.state !== "idle" &&
+									!wedged && { session_id: SESSION_ID }),
 								switch_targets: (options.captureTargets ?? []).map(
 									(input_id) => ({ input_id, kind: "capture" }),
 								),
@@ -642,6 +649,10 @@ export async function authorityEnginePeer(
 			new Promise<void>((resolve) => {
 				changeClosed.push(resolve);
 			}),
+		/** Wedge the engine (see `wedged`), or with false let it answer again. */
+		wedge: (on = true) => {
+			wedged = on;
+		},
 		stops: () =>
 			requests
 				.filter(({ method }) => method === "stop")

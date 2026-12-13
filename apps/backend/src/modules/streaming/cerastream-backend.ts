@@ -269,6 +269,11 @@ import { PROCESS_ERROR_CODES } from "./streamloop/process-error-patterns.ts";
 const CERASTREAM_PIPELINE_PATH = "/tmp/cerastream-pipeline.txt";
 /** The engine's wire id for the silent leg of a live audio switch. */
 const AUDIO_SILENCE_LEG_ID = "silence";
+/**
+ * How long a no-target Stop that confirms an empty session snapshot may wait
+ * for its answer. An idle engine answers at once; a wedged one never does.
+ */
+export const LEGACY_IDLE_CONFIRM_MS = 2_000;
 
 function engineAdvertises(feature: string): boolean {
 	const capabilities = getLastCapabilities();
@@ -1950,8 +1955,33 @@ export class CerastreamBackend implements StreamingBackend {
 			cancel: this.deps.cancelTimeout,
 			warn: (message, meta) => this.deps.logger.warn(message, meta),
 			showsNoSession: async (client) =>
-				(await askEngineSession(client)) === "none",
+				(await askEngineSession(client)) === "none" &&
+				(await this.confirmEngineIdleWithin(client)),
 		};
+	}
+
+	/**
+	 * A wedged legacy engine shows the same empty snapshot as an idle one, so
+	 * a handback check also needs a no-target Stop answered within
+	 * LEGACY_IDLE_CONFIRM_MS. No answer leaves the Stop unproven.
+	 */
+	private async confirmEngineIdleWithin(
+		client: CerastreamClient,
+	): Promise<boolean> {
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		try {
+			return await Promise.race([
+				confirmEngineIdle(client).then((reply) => reply === "none"),
+				new Promise<boolean>((resolve) => {
+					timer = this.deps.scheduleTimeout(
+						() => resolve(false),
+						LEGACY_IDLE_CONFIRM_MS,
+					);
+				}),
+			]);
+		} finally {
+			if (timer !== undefined) this.deps.cancelTimeout(timer);
+		}
 	}
 
 	private stopOwnsAttempt(attemptId: string): boolean {
