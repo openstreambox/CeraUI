@@ -6,6 +6,7 @@ import {
 	netdevPresence,
 	retireNetdev,
 } from "../modules/network/netdev-lifetime.ts";
+import * as netifAdmission from "../modules/network/netif-admission.ts";
 import { getNetworkInterfaces } from "../modules/network/network-interfaces.ts";
 import type { BondEntry } from "../modules/streaming/bind-map.ts";
 import {
@@ -41,6 +42,7 @@ let files: Map<string, string>;
 let writer: BindMapWriterDeps;
 const netif = getNetworkInterfaces();
 let restoreIfindex: () => void;
+let restoreRefresh: () => void;
 
 function admit({ iface, ip }: (typeof rows)[number]) {
 	netif[iface] = { ip, enabled: true, error: 0, tp: 0, txb: 0, rxb: 0 };
@@ -59,6 +61,13 @@ beforeEach(() => {
 		name === spare.iface ? spareIndex : undefined,
 	);
 	restoreIfindex = () => indices.mockRestore();
+	// A refusal rereads the interfaces; keep the host's out of this fixture but
+	// let the reread install the retirement listener as it does on a device.
+	const refresh = spyOn(
+		netifAdmission,
+		"refreshNetifFromOs",
+	).mockImplementation(async (ports) => ports.installScanSettlement());
+	restoreRefresh = () => refresh.mockRestore();
 	files = new Map();
 	writer = {
 		ipsFile: ips,
@@ -83,6 +92,7 @@ beforeEach(() => {
 afterEach(() => {
 	for (const { iface } of rows) delete netif[iface];
 	restoreIfindex();
+	restoreRefresh();
 	resetBindMapWriter();
 	resetPublishedBond();
 	resetBondRowAgesForTest();
