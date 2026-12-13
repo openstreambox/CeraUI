@@ -23,7 +23,9 @@ import type {
 	SimLockRequired,
 } from "./mmcli.ts";
 import type { ModemStatus } from "./modem-registration.ts";
+import type { ApnHint } from "./provider-apn.ts";
 import type { SimPresence } from "./sim-presence.ts";
+import { carryRadioRegistration } from "./state/radio-registration.ts";
 
 export type SimLock = {
 	required: SimLockRequired;
@@ -38,6 +40,14 @@ export type ModemConfig = {
 	password: string;
 	roaming: boolean;
 	network: string;
+	/**
+	 * What the dialog may say about the APN, from CeraUI's records: the provider
+	 * database chose the APN in use (`apn-provenance.ts`), or it lists nothing
+	 * for the SIM's network while NetworkManager picks the APN. Not written to
+	 * NetworkManager; the wire derives `apn_source` from it. `undefined` clears
+	 * it on a save that no longer applies.
+	 */
+	apn_hint?: ApnHint | undefined;
 };
 
 export type AvailableNetwork = {
@@ -46,11 +56,14 @@ export type AvailableNetwork = {
 };
 
 export type Modem = {
+	tac?: string; // Model allocation only; never retain the full IMEI here.
 	ifname: string; // e.g. wwan0
 	name: string; // e.g. "QUECTEL Broadband Module - 00000"
 	sim_network: string;
+	home_network?: string | undefined;
 	model?: string; // raw mmcli model, e.g. "RM520N-GL" — undefined if mmcli has no data
 	manufacturer?: string; // raw mmcli manufacturer, e.g. "Quectel" — undefined if absent
+	firmware?: string; // raw mmcli revision — undefined if absent
 	network_type: {
 		supported: Record<string, NetworkType>; // e.g. { '2g': '2g', '3g': '3g', '3g4g': '3g4g', '4g': '4g' }
 		active: string | null; // e.g. '3g4g'
@@ -75,6 +88,12 @@ export type Modem = {
 	status?: ModemStatus;
 	/** The existing ready-activation request returned false; cleared on recovery. */
 	data_connection_failed?: true;
+	/**
+	 * Status reads stopped answering (`refreshModemStatus`): `true` after two
+	 * failed reads in a row, `false` once a read answers again, absent if it
+	 * never happened. The row keeps its last reading either way.
+	 */
+	not_responding?: boolean;
 	/**
 	 * Whether ModemManager can SEE a card in this modem. Absent means the read
 	 * could not answer — never "no SIM"; see `sim-presence.ts`, which owns the
@@ -118,6 +137,7 @@ export function getModem(id: ModemId) {
 }
 
 export function setModem(id: ModemId, modem: Modem) {
+	carryRadioRegistration(modemsState[id], modem);
 	modemsState[id] = modem;
 }
 

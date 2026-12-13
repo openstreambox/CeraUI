@@ -196,6 +196,7 @@ const CONFIG_CASES: readonly Case[] = (
 		["unsupported", "unsupported_network_type"],
 		["blocked-by-state", "unconfigured_modem"],
 		["device-busy", "mutation_in_progress"],
+		["restart-unavailable", "restart_unavailable"],
 		["admission-refused", "streaming_active"],
 		["reconciliation-required", "mutation_blocked"],
 		["identity-unresolved", "identity_unresolved"],
