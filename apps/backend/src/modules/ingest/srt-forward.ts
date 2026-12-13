@@ -19,7 +19,11 @@ import {
 } from "../streaming/bind-map-spawn.ts";
 import { SRTLA_LISTEN_PORT } from "../streaming/constants.ts";
 import { setForwardActive } from "../streaming/forward-activity.ts";
-import { tryAcquireLifecycle } from "../streaming/lifecycle-admission.ts";
+import {
+	MODEM_TRANSITION_ACTIVE,
+	STREAMING_ACTIVE,
+	tryAcquireLifecycle,
+} from "../streaming/lifecycle-admission.ts";
 import {
 	srtlaStatsFile,
 	startLinkTelemetry,
@@ -58,12 +62,26 @@ import {
 const FORWARD_PORT = forwardSenderPort(SRTLA_LISTEN_PORT);
 let stop: (() => Promise<void>) | undefined;
 
-/** Only fixed machine tokens reach the log: resolver and spawn errors can
- * carry receiver hostnames, so anything else is reported by its kind. */
-const REASON_TOKEN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+/** Only the refusal codes this module throws reach the log. A dependency's
+ * error text can carry a receiver hostname or stream ID, even one shaped like
+ * a token, so any other error is reported by its kind. */
+const OWN_REASONS: ReadonlySet<string> = new Set([
+	"srt_forward_port_collision",
+	"srt_forward_requires_srtla",
+	"receiver_changed",
+	"stream_or_update_busy",
+	"update_or_recovery_busy",
+	"sender_start_failed",
+	"listener_start_failed",
+	"forward_status_unreadable",
+	MODEM_TRANSITION_ACTIVE,
+	STREAMING_ACTIVE,
+	// The bonded sender's IP list preparation: no uplink to send on.
+	"no_available_network_connections",
+]);
 function reasonToken(error: unknown, fallback: string): string {
 	const message = error instanceof Error ? error.message : "";
-	return REASON_TOKEN.test(message) ? message : fallback;
+	return OWN_REASONS.has(message) ? message : fallback;
 }
 
 /** A failed attempt must clean up before rejecting. Only the backend owns this
@@ -234,7 +252,11 @@ export async function runForwardAttempt(
 			rejectAttempt();
 		}
 	};
-	const onAbort = () => rejectAttempt();
+	// A stop is the session's end reason, even if the input drops during shutdown.
+	const onAbort = () => {
+		endReason ??= "stopped";
+		rejectAttempt();
+	};
 	signal.addEventListener("abort", onAbort, { once: true });
 	const controller = createSrtForwardController({
 		report: (state) => {

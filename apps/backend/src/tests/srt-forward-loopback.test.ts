@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -153,6 +154,8 @@ test.skipIf(!process.env.SRT_FORWARD_LOOPBACK)(
 	"pre-connect input is dropped, not queued",
 	async () => {
 		const tool = process.env.SRT_FORWARD_TRANSMIT ?? "";
+		const dir = await mkdtemp(join(tmpdir(), "srt-forward-pin-"));
+		const stats = join(dir, "relay-stats.json");
 		const urls = forwardUrls(
 			{ host: "127.0.0.1", port: 19411, passphrase: "phone-secret" },
 			{ port: 19412, streamid: "pin", latency: 200 },
@@ -167,18 +170,44 @@ test.skipIf(!process.env.SRT_FORWARD_LOOPBACK)(
 			procs.push(p);
 			return p;
 		};
+		const collect = (stream: ReadableStream<Uint8Array>) => {
+			const log = { text: "" };
+			void (async () => {
+				const decoder = new TextDecoder();
+				for await (const chunk of stream)
+					log.text += decoder.decode(chunk, { stream: true });
+			})();
+			return log;
+		};
+		const until = async (ok: () => boolean, what: string) => {
+			const end = performance.now() + 8000;
+			while (!ok() && performance.now() < end) await Bun.sleep(20);
+			expect({ what, ok: ok() }).toEqual({ what, ok: true });
+		};
+		// Interval stats of the relay's input socket: their sum is what reached it.
+		const relayIngress = () => {
+			const text = existsSync(stats) ? readFileSync(stats, "utf8") : "";
+			let sum = 0;
+			for (const m of text.matchAll(/"recv":\{"packets":(\d+)/g))
+				sum += Number(m[1]);
+			return sum;
+		};
+		const MARK = 0xffffffff;
 		const packet = (seq: number) => {
 			const b = Buffer.alloc(1316, 0x47);
 			b.writeUInt32BE(seq, 0);
 			return b;
 		};
 		try {
-			const relay = spawn([tool, urls.input, urls.output]);
-			let relayLog = "";
-			void (async () => {
-				for await (const chunk of relay.stderr)
-					relayLog += new TextDecoder().decode(chunk);
-			})();
+			const relay = spawn([
+				tool,
+				"-s:10",
+				"-pf:json",
+				`-statsout:${stats}`,
+				urls.input,
+				urls.output,
+			]);
+			const relayLog = collect(relay.stderr);
 			await Bun.sleep(300);
 			// One packet per SRT message, so sequence numbers stay framed.
 			const pub = spawn([
@@ -188,21 +217,33 @@ test.skipIf(!process.env.SRT_FORWARD_LOOPBACK)(
 				"file://con",
 				"srt://127.0.0.1:19411?mode=caller&passphrase=phone-secret&pbkeylen=32&latency=120",
 			]);
-			void new Response(pub.stderr).text();
+			const pubLog = collect(pub.stderr);
+			// The publisher drops input until it is connected too: send nothing before.
+			await until(
+				() =>
+					pubLog.text.includes("SRT target connected") &&
+					relayLog.text.includes("Accepted SRT source connection"),
+				"phone connected and accepted",
+			);
+			const sentAt: number[] = [];
 			let seq = 0;
-			const send = async (count: number) => {
-				for (let end = seq + count; seq < end; ) {
-					for (let i = 0; i < 5; i++) pub.stdin.write(packet(seq++));
+			let sending = true;
+			// A steady 250 packets/s through the whole transition, with no quiet gap a
+			// short replay buffer could expire in.
+			const pump = (async () => {
+				while (sending) {
+					for (let i = 0; i < 5; i++) {
+						sentAt[seq] = performance.now();
+						pub.stdin.write(packet(seq++));
+					}
 					await pub.stdin.flush();
 					await Bun.sleep(20);
 				}
-			};
-			// No output yet: this input has nowhere to go.
-			await send(150);
-			expect(relayLog).toContain("Accepted SRT source connection");
-			const preConnect = seq;
-			// Longer than the input latency, so nothing is still in flight.
-			await Bun.sleep(500);
+			})();
+			// No output yet: this input reached the relay and has nowhere to go.
+			await until(() => relayIngress() >= 150, "relay ingress before output");
+			expect(relayLog.text).not.toContain("SRT target connected");
+			const sinkAt = performance.now();
 			const sink = spawn([
 				tool,
 				"-chunk",
@@ -222,25 +263,38 @@ test.skipIf(!process.env.SRT_FORWARD_LOOPBACK)(
 					}
 				}
 			})();
-			for (
-				let i = 0;
-				i < 300 && !relayLog.includes("SRT target connected");
-				i++
-			)
-				await Bun.sleep(20);
-			expect(relayLog).toContain("SRT target connected");
-			const postConnect = seq;
-			await send(150);
-			await Bun.sleep(600);
-			expect(seen.filter((s) => s < preConnect)).toEqual([]);
-			expect(seen.every((s) => s < seq)).toBe(true);
+			await until(
+				() => relayLog.text.includes("SRT target connected"),
+				"output connected",
+			);
+			const connected = seq;
+			await until(() => seq >= connected + 150, "post-connect input sent");
+			sending = false;
+			await pump;
+			// The publisher's input reader buffers a short tail, so repeat the marker
+			// until it arrives: everything sent before it has arrived by then.
+			const marking = setInterval(() => {
+				for (let i = 0; i < 5; i++) pub.stdin.write(packet(MARK));
+				void pub.stdin.flush();
+			}, 20);
+			try {
+				await until(() => seen.includes(MARK), "final marker delivered");
+			} finally {
+				clearInterval(marking);
+			}
+			const frames = seen.filter((s) => s !== MARK);
+			expect(new Set(frames).size).toBe(frames.length);
+			// Input latency is 120 ms: anything sent 300 ms before the output existed
+			// had already reached the relay, and none of it may come out.
+			expect(frames.filter((s) => (sentAt[s] ?? 0) < sinkAt - 300)).toEqual([]);
 			expect(
-				seen.filter((s) => s >= postConnect).length,
+				new Set(frames.filter((s) => s >= connected)).size,
 			).toBeGreaterThanOrEqual(140);
 		} finally {
 			for (const p of procs) if (p.exitCode === null) p.kill("SIGKILL");
 			await Promise.all(procs.map((p) => p.exited));
+			await rm(dir, { recursive: true, force: true });
 		}
 	},
-	20000,
+	30000,
 );
