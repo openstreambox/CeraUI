@@ -149,16 +149,19 @@ let lastSenderReportJson: string | undefined;
  *
  * The boundary notifies its listeners on every write, so re-asserting an
  * unchanged verdict at the telemetry cadence would re-broadcast the operator
- * band once a second for a bond whose state never moved.
+ * band once a second for a bond whose state never moved. Returns whether this
+ * snapshot contains a typed report, including when its verdict is unchanged.
  */
-export function ingestSenderBindMapReport(snapshot: unknown): void {
+export function ingestSenderBindMapReport(snapshot: unknown): boolean {
 	const report = readSenderBindMapReport(snapshot);
-	if (report === undefined) return;
+	if (report === undefined) return false;
 
 	const json = JSON.stringify(report);
-	if (json === lastSenderReportJson) return;
-	lastSenderReportJson = json;
-	noteSenderBindMapReport(report);
+	if (json !== lastSenderReportJson) {
+		lastSenderReportJson = json;
+		noteSenderBindMapReport(report);
+	}
+	return true;
 }
 
 /** Forget the last sender verdict — a new session makes no claim from an old one. */
