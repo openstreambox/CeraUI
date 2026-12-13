@@ -1,0 +1,7 @@
+{
+	"live.networkIngest.infoBody": "Publish to this address from a streaming app or an encoder such as OBS. The device receives it over your local network and encodes it for streaming.",
+	"live.networkIngest.instructions": "Point your streaming app or encoder at this address, then start publishing.",
+	"live.networkIngest.subtitle": "Connect the sender to the network for the publish address shown in CeraUI.",
+	"network.view.totalBandwidth": "All traffic",
+	"settings.pairing.scanToPair": "Or scan this QR code to pair instantly."
+}
