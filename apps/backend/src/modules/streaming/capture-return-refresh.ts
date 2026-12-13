@@ -44,12 +44,15 @@
   window when it failed. When the saved settings would launch another stream,
   nothing starts and the ended stream's restoration marker is spent with that
   Idle commit, however long the session takes to settle, including an Idle
-  committed while the change's verdict was still on its way. It stays when
-  the same stream delivers program level frames again after the verdict (a
-  read that the stream runs may reuse a sample from before the change, so it
-  is not enough) or another stream took over. An operator Stop ends the wait
-  at once. The session's own state changes and the program frames decide
-  this, nothing polls. A Start the release came too late for is not sent, and
+  committed while the change's verdict was still on its way. The session
+  hands the refresh its verdict before it acts on it, so an Idle that follows
+  any other verdict spends nothing. The marker stays when the engine's own
+  answer to this change arrives after a local deadline or a lost reply and
+  says the change took or was undone, or when another stream took over. A
+  read that the stream runs may reuse a sample from before the change, and
+  program frames carry no attempt, so neither confirms it. An operator Stop
+  ends the wait at once. The session's own state changes and the change's
+  answers decide this, nothing polls. A Start the release came too late for is not sent, and
   the marker follows the same outcome. A
   failed Start after the launch changed spends it too. An engine cancellation
   is final.
@@ -103,6 +106,16 @@ export type RefreshResult =
 	| "reverted"
 	| "rollback_failed";
 
+/** What the session tells a refresh about its change before the answer returns. */
+export type RefreshObserver = {
+	/** The verdict, before the session commits anything for it. */
+	readonly onVerdict: (verdict: { readonly result: RefreshResult }) => void;
+	/** The engine's own phase for this change, after a local verdict closed it. */
+	readonly onLateAnswer: (
+		phase: "applied" | "reverted" | "rollback_failed",
+	) => void;
+};
+
 export type CaptureReturnRefreshDeps = {
 	/** Monotonic ms. */
 	readonly now: () => number;
@@ -115,8 +128,11 @@ export type CaptureReturnRefreshDeps = {
 	 * comes from the HDMI card; `undefined` otherwise, or when silenced live.
 	 */
 	readonly target: () => string | undefined;
-	/** Re-sends the pipeline as a live change. */
-	readonly refresh: (pipeline: string) => Promise<RefreshResult>;
+	/** Re-sends the pipeline as a live change, telling `observe` its verdict and late answer. */
+	readonly refresh: (
+		pipeline: string,
+		observe: RefreshObserver,
+	) => Promise<RefreshResult>;
 	/** Would a Start from the saved settings launch the stream that runs, audio included? */
 	readonly savedIsRunning: () => boolean;
 	/**
@@ -243,9 +259,6 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 		);
 	};
 
-	/** Program level frames as they arrive, for the watches that wait on them. */
-	const levelWatchers = new Set<(db: number | undefined) => void>();
-
 	/**
 	 * Watches the session a change may end, from before the change goes out,
 	 * so a state the session commits while the change's verdict is still on
@@ -253,15 +266,18 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 	 * with a failed rollback), an Idle commit spends the restoration at once
 	 * when `launchBarred` says no Start will bring the stream back.
 	 *
-	 * Once `follow` is called (the rollback failed), the watch settles once:
+	 * The watch settles once: "live" when the engine's late answer to this
+	 * change says it took or was undone while the session has not released
+	 * the stream, and, once `follow` is called (the rollback failed),
 	 * "released" when the session commits Idle, "replaced" when another
-	 * stream took over, "stopped" on an operator Stop, and "live" once the
-	 * running session delivers LEVEL_MIN_FRAMES program level frames after
-	 * the verdict. A session that reads streaming is not enough: its read may
-	 * reuse a sample from before the change. A stream this process launches
-	 * commits Idle first, so a live session without Idle in between is the
-	 * same stream back, with or without its local generation, unless another
-	 * generation is on air. Nothing polls; settling ends every listener.
+	 * stream took over, and "stopped" on an operator Stop. A session that
+	 * reads streaming is not enough: its read may reuse a sample from before
+	 * the change. Program frames carry no attempt, so frames queued before
+	 * the change could not be told apart: only the change's own answer
+	 * confirms it. A stream this process launches commits Idle first, so a
+	 * live session without Idle in between is the same stream back, with or
+	 * without its local generation, unless another generation is on air.
+	 * Nothing polls; settling ends every listener.
 	 */
 	const watchSession = (
 		generation: number,
@@ -273,7 +289,6 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 		let settled: ((outcome: RollbackOutcome) => void) | undefined;
 		let following = false;
 		let barred = false;
-		let frames = 0;
 		let spent = false;
 		const spend = () => {
 			if (spent) return;
@@ -303,23 +318,11 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 					if (following) finish("released");
 					return;
 				}
-				frames = 0;
 				if (following && state === "streaming" && replaced(generation))
 					finish("replaced");
 			}),
 			deps.onOperatorStop(() => finish("stopped")),
 		);
-		const onLevel = (db: number | undefined) => {
-			if (outcome !== undefined || !following || db === undefined) return;
-			if (!deps.sessionLive()) {
-				frames = 0;
-				return;
-			}
-			if (++frames >= LEVEL_MIN_FRAMES)
-				finish(replaced(generation) ? "replaced" : "live");
-		};
-		levelWatchers.add(onLevel);
-		ends.push(() => levelWatchers.delete(onLevel));
 		return {
 			/** The change was answered without a failed rollback: nothing to follow. */
 			end: () => {
@@ -338,6 +341,16 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 					if (launchBarred()) spend();
 					finish("released");
 				} else if (replaced(generation)) finish("replaced");
+			},
+			/**
+			 * The engine's own answer after a local verdict: a change it took or
+			 * undid left the stream running. Its failed rollback leaves the wait
+			 * on Idle as it is.
+			 */
+			answered: (phase: "applied" | "reverted" | "rollback_failed") => {
+				if (outcome !== undefined || phase === "rollback_failed") return;
+				if (deps.released()) return;
+				finish(replaced(generation) ? "replaced" : "live");
 			},
 			/** No Start follows any more: a later Idle spends. */
 			bar: () => {
@@ -431,13 +444,20 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 			lastRefreshAt = deps.now();
 			// Watching before the change goes out: the session may commit Idle
 			// while its verdict is still on the way.
-			watch = watchSession(
+			const current = watchSession(
 				generation,
 				stillWanted,
 				launchBarred,
 				spendRestoration,
 			);
-			const answer = await deps.refresh(pipeline);
+			watch = current;
+			const answer = await deps.refresh(pipeline, {
+				// Before the session commits anything for it.
+				onVerdict: ({ result }) => {
+					if (result !== "rollback_failed") current.end();
+				},
+				onLateAnswer: (phase) => current.answered(phase),
+			});
 			if (answer === "busy") lastRefreshAt = before;
 			if (answer !== "rollback_failed") watch.end();
 			return answer;
@@ -588,7 +608,6 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 		audioLevel(rmsDb: number | undefined): void {
 			levels.push({ at: deps.now(), db: rmsDb });
 			pruneLevels();
-			for (const watcher of [...levelWatchers]) watcher(rmsDb);
 		},
 	};
 }
@@ -761,8 +780,9 @@ async function build(): Promise<CaptureReturnRefresh | undefined> {
 				? pipeline
 				: undefined;
 		},
-		refresh: async (pipeline) =>
-			(await changeStreamSessionConfig({ pipeline })).result,
+		refresh: async (pipeline, observe) =>
+			(await changeStreamSessionConfig({ pipeline }, undefined, observe))
+				.result,
 		savedIsRunning: () =>
 			savedSettingsMatchActiveStream() &&
 			savedAudioIsRunning(

@@ -15,6 +15,7 @@ import {
 	LEVEL_MIN_FRAMES,
 	REFRESH_FLOOR_MS,
 	RELEASE_WAIT_MS,
+	type RefreshObserver,
 	type RefreshResult,
 	SESSION_REFRESH_CAP,
 	SETTLE_MS,
@@ -50,7 +51,9 @@ function fixture(overrides: Partial<CaptureReturnRefreshDeps> = {}) {
 		live: undefined as boolean | undefined,
 		startResults: [] as string[],
 		/** Runs inside each refresh call, as the engine works. */
-		duringRefresh: () => {},
+		duringRefresh: (_observe: RefreshObserver) => {},
+		/** What the last refresh call was given to hear its verdict and late answer. */
+		observe: undefined as RefreshObserver | undefined,
 		/** Runs inside each Start before its admission asks again. */
 		duringStart: () => {},
 		/** Runs inside each Start after the launch went out. */
@@ -85,9 +88,10 @@ function fixture(overrides: Partial<CaptureReturnRefreshDeps> = {}) {
 		isStreaming: () => state.streaming,
 		generation: () => state.generation,
 		target: () => state.target,
-		refresh: async (pipeline) => {
+		refresh: async (pipeline, observe) => {
 			calls.push(`refresh:${pipeline}`);
-			state.duringRefresh();
+			state.observe = observe;
+			state.duringRefresh(observe);
 			const result = await (state.results.shift() ?? "applied");
 			if (result === "rollback_failed" && state.rollbackEnds)
 				state.streaming = false;
@@ -189,6 +193,11 @@ function fixture(overrides: Partial<CaptureReturnRefreshDeps> = {}) {
 		sourceReturns,
 		publish,
 		session,
+		/** The engine's own answer to the last change, after its local verdict. */
+		lateAnswer: (phase: "applied" | "reverted" | "rollback_failed") => {
+			if (state.observe === undefined) throw new Error("no change observed");
+			state.observe.onLateAnswer(phase);
+		},
 		/** Program level frames from the running stream; `null` for unavailable ones. */
 		levels: (frames: number, db: number | null = -20) => {
 			for (let n = 0; n < frames; n++) refresh.audioLevel(db ?? undefined);
@@ -436,7 +445,7 @@ describe("capture return refresh", () => {
 		expect(f.logs.some((l) => l.event === "restoration spent")).toBe(true);
 	});
 
-	test("a failed rollback still reconciling keeps its restoration once the same stream is live again", async () => {
+	test("a failed rollback still reconciling keeps its restoration once the engine's late answer says the change took", async () => {
 		const f = fixture();
 		f.state.results = ["rollback_failed"];
 		f.state.savedIsRunning = false;
@@ -449,7 +458,7 @@ describe("capture return refresh", () => {
 		await f.advance(0);
 		// Streaming alone may be a read from before the change: not yet.
 		expect(f.observers()).toBe(1);
-		f.levels(LEVEL_MIN_FRAMES);
+		f.lateAnswer("applied");
 		expect(f.logs.some((l) => l.event === "restoration kept")).toBe(true);
 		expect(f.observers()).toBe(0);
 		// A loss that ends it later is not the rollback's end.
@@ -514,33 +523,36 @@ describe("capture return refresh", () => {
 		expect(f.state.spent).toBe(1);
 	});
 
-	test("a failed rollback whose stream still delivers program frames keeps its restoration", async () => {
-		// A local deadline or a lost reply, and the stream still runs.
-		const f = fixture();
-		f.state.results = ["rollback_failed"];
-		f.state.savedIsRunning = false;
-		f.state.rollbackEnds = false;
-		f.state.released = false;
-		f.sourceReturns();
-		await f.advance(SETTLE_MS);
-		expect(f.calls).toEqual(["begin", "refresh:hdmi", "end"]);
-		f.levels(LEVEL_MIN_FRAMES - 1);
-		expect(f.observers()).toBe(1);
-		f.levels(1);
-		expect(
-			f.logs.some(
-				(l) => l.event === "restoration kept" && l.meta.why === "live",
-			),
-		).toBe(true);
-		expect(f.observers()).toBe(0);
-		// A loss that ends it later is not the rollback's end.
-		f.session("idle");
-		await f.advance(RELEASE_WAIT_MS + MOMENT_MS);
-		expect(f.state.spent).toBe(0);
-	});
+	for (const phase of ["applied", "reverted"] as const)
+		test(`a failed rollback keeps its restoration on the engine's late ${phase}, not on program frames`, async () => {
+			// A local deadline or a lost reply, and the stream still runs.
+			const f = fixture();
+			f.state.results = ["rollback_failed"];
+			f.state.savedIsRunning = false;
+			f.state.rollbackEnds = false;
+			f.state.released = false;
+			f.sourceReturns();
+			await f.advance(SETTLE_MS);
+			expect(f.calls).toEqual(["begin", "refresh:hdmi", "end"]);
+			// Frames carry no attempt: they may be queued from before the change.
+			f.levels(LEVEL_MIN_FRAMES * 2);
+			expect(f.observers()).toBe(1);
+			f.lateAnswer(phase);
+			expect(
+				f.logs.some(
+					(l) => l.event === "restoration kept" && l.meta.why === "live",
+				),
+			).toBe(true);
+			expect(f.observers()).toBe(0);
+			// A loss that ends it later is not the rollback's end.
+			f.session("idle");
+			await f.advance(RELEASE_WAIT_MS + MOMENT_MS);
+			expect(f.state.spent).toBe(0);
+		});
 
-	test("a failed rollback whose stream reads live with no new program frame spends its restoration at Idle", async () => {
-		// The read after a lost reply may reuse a sample from before the change.
+	test("a failed rollback whose stream reads live and delivers frames, with no late answer, spends its restoration at Idle", async () => {
+		// The read after a lost reply may reuse a sample from before the change,
+		// and frames carry no attempt.
 		const f = fixture();
 		f.state.results = ["rollback_failed"];
 		f.state.savedIsRunning = false;
@@ -553,6 +565,7 @@ describe("capture return refresh", () => {
 		f.state.live = false;
 		f.levels(LEVEL_MIN_FRAMES);
 		f.state.live = undefined;
+		f.levels(LEVEL_MIN_FRAMES);
 		expect(f.observers()).toBe(1);
 		expect(f.state.spent).toBe(0);
 		f.session("idle");
@@ -590,7 +603,7 @@ describe("capture return refresh", () => {
 		expect(f.state.spent).toBe(1);
 	});
 
-	test("a failed rollback whose stream still delivers program frames starts nothing", async () => {
+	test("a failed rollback the engine's late answer says took starts nothing", async () => {
 		const f = fixture();
 		f.state.results = ["rollback_failed"];
 		f.state.rollbackEnds = false;
@@ -598,11 +611,69 @@ describe("capture return refresh", () => {
 		f.sourceReturns();
 		await f.advance(SETTLE_MS);
 		expect(f.calls).toEqual(["begin", "refresh:hdmi"]);
-		f.levels(LEVEL_MIN_FRAMES);
+		f.lateAnswer("applied");
 		await f.advance(0);
 		expect(f.calls).toEqual(["begin", "refresh:hdmi", "end"]);
 		expect(f.state.spent).toBe(0);
 		expect(f.timers()).toBe(0);
+	});
+
+	test("queued frames, then the engine's late failed rollback, then Idle: spent", async () => {
+		const f = fixture();
+		f.state.results = ["rollback_failed"];
+		f.state.savedIsRunning = false;
+		f.state.rollbackEnds = false;
+		f.state.released = false;
+		f.sourceReturns();
+		await f.advance(SETTLE_MS);
+		f.levels(LEVEL_MIN_FRAMES);
+		f.lateAnswer("rollback_failed");
+		expect(f.logs.some((l) => l.event === "restoration kept")).toBe(false);
+		expect(f.state.spent).toBe(0);
+		f.session("idle");
+		expect(f.state.spent).toBe(1);
+		expect(f.observers()).toBe(0);
+	});
+
+	for (const result of ["rejected", "reverted", "applied"] as const)
+		test(`a ${result} verdict before the session commits Idle keeps the restoration`, async () => {
+			// The session acts on the verdict before the refresh hears its answer.
+			const f = fixture();
+			const answer = Promise.withResolvers<RefreshResult>();
+			f.state.results = [answer.promise];
+			f.state.savedIsRunning = false;
+			f.state.duringRefresh = (observe) => {
+				queueMicrotask(() => {
+					observe.onVerdict({ result });
+					f.session("idle");
+					answer.resolve(result);
+				});
+			};
+			f.sourceReturns();
+			await f.advance(SETTLE_MS);
+			expect(await answer.promise).toBe(result);
+			await f.advance(0);
+			expect(f.state.spent).toBe(0);
+			expect(f.observers()).toBe(0);
+		});
+
+	test("a failed rollback's verdict before Idle still spends the restoration at Idle", async () => {
+		const f = fixture();
+		const answer = Promise.withResolvers<RefreshResult>();
+		f.state.results = [answer.promise];
+		f.state.savedIsRunning = false;
+		f.state.rollbackEnds = false;
+		f.state.duringRefresh = (observe) => {
+			queueMicrotask(() => {
+				observe.onVerdict({ result: "rollback_failed" });
+				f.session("idle");
+				answer.resolve("rollback_failed");
+			});
+		};
+		f.sourceReturns();
+		await f.advance(SETTLE_MS);
+		await f.advance(0);
+		expect(f.state.spent).toBe(1);
 	});
 
 	test("a failed rollback whose stream ends late spends its restoration when the saved settings differ", async () => {
@@ -966,7 +1037,7 @@ describe("which audio a refresh is for", () => {
 
 describe("a failed rollback's restoration follows the session's outcome", () => {
 	/** The session, its engine and the armed-stream marker, on the same boot. */
-	const session = async (origin: "engine" | "local") => {
+	const session = async (origin: "engine" | "local" | "refused") => {
 		let saved: string | undefined;
 		const io = {
 			markerPath: "memory",
@@ -1030,6 +1101,8 @@ describe("a failed rollback's restoration follows the session's outcome", () => 
 			changeRuntimeConfig: async () => {
 				// The engine's own verdict, or a reply lost on the way.
 				if (origin === "local") throw new Error("control socket closed");
+				if (origin === "refused")
+					return { phase: "rejected", reason: "not_streaming" };
 				return { phase: "rollback_failed", reason: "teardown_timeout" };
 			},
 		});
@@ -1051,8 +1124,10 @@ describe("a failed rollback's restoration follows the session's outcome", () => 
 		f.state.rollbackEnds = false;
 		const change =
 			Promise.withResolvers<Awaited<ReturnType<typeof s.changeConfig>>>();
-		f.state.duringRefresh = () => {
-			change.resolve(now().changeConfig({ pipeline: "hdmi" }));
+		f.state.duringRefresh = (observe) => {
+			change.resolve(
+				now().changeConfig({ pipeline: "hdmi" }, undefined, observe),
+			);
 		};
 		f.state.results = [change.promise.then((answer) => answer.result)];
 		/** What a backend restart on this boot would do with the marker. */
@@ -1085,6 +1160,12 @@ describe("a failed rollback's restoration follows the session's outcome", () => 
 			controls,
 			drops,
 			answer: () => change.promise,
+			/** The engine's own phase for the change, after its local verdict. */
+			lateAnswer: async (phase: "applied" | "reverted" | "rollback_failed") => {
+				const answer = await change.promise;
+				if (!("attemptId" in answer)) throw new Error("no attempt");
+				now().noteConfigChangePhase({ attemptId: answer.attemptId, phase });
+			},
 		};
 	};
 
@@ -1133,7 +1214,10 @@ describe("a failed rollback's restoration follows the session's outcome", () => 
 		await t.s.reconcile();
 		await t.f.advance(MOMENT_MS * 2);
 		expect(t.s.snapshot().state).toBe("streaming");
+		// Program frames carry no attempt: they confirm nothing.
 		t.f.levels(LEVEL_MIN_FRAMES);
+		expect(t.f.logs.some((l) => l.event === "restoration kept")).toBe(false);
+		await t.lateAnswer("applied");
 		expect(t.f.logs.some((l) => l.event === "restoration kept")).toBe(true);
 		expect(t.restoration()).toBe("restore");
 	});
@@ -1173,7 +1257,7 @@ describe("a failed rollback's restoration follows the session's outcome", () => 
 			await t.s.reconcile();
 			expect(t.s.snapshot().state).toBe("streaming");
 			expect(t.s.snapshot().generation).toBe(t.f.state.generation);
-			t.f.levels(LEVEL_MIN_FRAMES);
+			await t.lateAnswer("applied");
 			expect(t.f.observers()).toBe(0);
 			await t.f.advance(liveMs);
 			expect(t.restoration()).toBe("restore");
@@ -1199,7 +1283,7 @@ describe("a failed rollback's restoration follows the session's outcome", () => 
 		await t.s.reconcile();
 		expect(t.s.snapshot().state).toBe("streaming");
 		expect(t.f.state.generation).toBeUndefined();
-		t.f.levels(LEVEL_MIN_FRAMES);
+		await t.lateAnswer("applied");
 		// Only this process launches here: a live session it adopts after
 		// retiring its own is that same stream, so the restoration stays.
 		expect(
@@ -1218,6 +1302,44 @@ describe("a failed rollback's restoration follows the session's outcome", () => 
 		for (let n = 0; n < 6; n++) await t.f.advance(MOMENT_MS);
 		expect(t.s.snapshot().state).toBe("idle");
 		expect(t.restoration()).toBe("restore");
+	});
+
+	test("queued frames, then the engine's late failed rollback, then Idle: spent", async () => {
+		const t = await session("local");
+		t.engine.unproven = true;
+		t.engine.state = "streaming";
+		t.f.sourceReturns();
+		await t.f.advance(SETTLE_MS);
+		expect((await t.answer()).result).toBe("rollback_failed");
+		await t.f.advance(MOMENT_MS);
+		expect(t.s.snapshot().state).toBe("streaming");
+		// Frames queued from before the change, then the engine's own answer.
+		t.f.levels(LEVEL_MIN_FRAMES);
+		await t.lateAnswer("rollback_failed");
+		expect(t.f.logs.some((l) => l.event === "restoration kept")).toBe(false);
+		await t.s.retireLostSession();
+		t.engine.unproven = false;
+		t.engine.state = "idle";
+		t.released.resolve();
+		await t.s.reconcile();
+		for (let n = 0; n < 6; n++) await t.f.advance(MOMENT_MS);
+		expect(t.s.snapshot().state).toBe("idle");
+		expect(t.restoration()).toBe("blocked");
+		expect(t.f.observers()).toBe(0);
+	});
+
+	test("a refusal that the session follows with Idle keeps the restoration", async () => {
+		const t = await session("refused");
+		// The stream was lost on its own while the change was refused.
+		t.engine.state = "idle";
+		t.released.resolve();
+		t.f.sourceReturns();
+		await t.f.advance(SETTLE_MS);
+		expect((await t.answer()).result).toBe("rejected");
+		for (let n = 0; n < 6; n++) await t.f.advance(MOMENT_MS);
+		expect(t.s.snapshot().state).toBe("idle");
+		expect(t.restoration()).toBe("restore");
+		expect(t.f.observers()).toBe(0);
 	});
 
 	test("read live from a sample older than the change, then Idle with no new level frame: spent", async () => {

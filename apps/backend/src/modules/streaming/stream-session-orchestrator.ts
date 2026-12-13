@@ -214,6 +214,19 @@ export type ConfigChangePhaseEvent = {
 	readonly legacyEpoch?: number;
 };
 
+/**
+ * Optional listeners for one config change. `onVerdict` hears the verdict
+ * before the session acts on it (commits, reconcile). `onLateAnswer` hears
+ * the engine's own terminal phase for this attempt when it arrives after a
+ * local deadline or a lost reply already closed the transaction.
+ */
+export type ConfigChangeObserver = {
+	readonly onVerdict?: (verdict: ConfigChangeResult) => void;
+	readonly onLateAnswer?: (
+		phase: Exclude<ConfigChangePhase, "applying">,
+	) => void;
+};
+
 export type { StartRetryDiagnostic } from "./stream-start-retry.ts";
 
 export type StreamSessionOrchestratorDeps = {
@@ -536,6 +549,7 @@ export type StreamSessionOrchestrator = {
 	readonly changeConfig: (
 		delta: StreamConfigChangeDelta,
 		stageId?: string,
+		observe?: ConfigChangeObserver,
 	) => Promise<ConfigChangeResult>;
 	/**
 	 * Terminal-phase events observed on the ENGINE EVENT BUS, fed in so a
@@ -582,6 +596,13 @@ export function createStreamSessionOrchestrator(
 	const readEnded = new Set<() => void>();
 	let currentObservation: (() => boolean) | undefined;
 	let activeChange: ActiveConfigChange | undefined;
+	/** The last change a local verdict closed, for the engine's late answer. */
+	let lateChange:
+		| {
+				readonly attemptId: string;
+				readonly listener: NonNullable<ConfigChangeObserver["onLateAnswer"]>;
+		  }
+		| undefined;
 	type LiveStream = {
 		readonly startedAt?: number;
 		readonly binding?: Pick<BoundStream, "instance" | "id"> | undefined;
@@ -2552,7 +2573,15 @@ export function createStreamSessionOrchestrator(
 		const change = activeChange;
 		// Fence on attempt id: a phase from a superseded transaction must never
 		// settle the current one.
-		if (change === undefined || change.attemptId !== event.attemptId) return;
+		if (change === undefined || change.attemptId !== event.attemptId) {
+			// The engine's answer to a change a local verdict closed: told once.
+			const late = lateChange;
+			if (event.phase === "applying" || late?.attemptId !== event.attemptId)
+				return;
+			lateChange = undefined;
+			late.listener(event.phase);
+			return;
+		}
 		if (event.phase === "applying") {
 			if (!change.admitted && !change.settled) {
 				change.admitted = true;
@@ -2612,6 +2641,7 @@ export function createStreamSessionOrchestrator(
 	const changeConfig = async (
 		delta: StreamConfigChangeDelta,
 		stageId?: string,
+		observe?: ConfigChangeObserver,
 	): Promise<ConfigChangeResult> => {
 		const runChange = deps.changeRuntimeConfig;
 		if (runChange === undefined)
@@ -2651,6 +2681,7 @@ export function createStreamSessionOrchestrator(
 			},
 		};
 		activeChange = change;
+		lateChange = undefined;
 
 		let timer: ReturnType<typeof globalThis.setTimeout> | number | undefined;
 		type Settlement = EngineConfigChangeOutcome & { readonly local?: true };
@@ -2734,6 +2765,14 @@ export function createStreamSessionOrchestrator(
 					return { result: "rollback_failed", attemptId, ...reason };
 			}
 		})();
+		if (
+			outcome.local === true &&
+			outcome.phase === "rollback_failed" &&
+			observe?.onLateAnswer !== undefined
+		)
+			lateChange = { attemptId, listener: observe.onLateAnswer };
+		// Before the session commits anything for this verdict.
+		observe?.onVerdict?.(verdict);
 		if (!ownership.owns(owner)) {
 			// A Stop owns the lifecycle now; the change still has the engine's verdict.
 			publishVerdict();
@@ -2915,8 +2954,9 @@ export function streamLiveness(): "streaming" | "idle" | "unknown" {
 export function changeStreamSessionConfig(
 	delta: StreamConfigChangeDelta,
 	stageId?: string,
+	observe?: ConfigChangeObserver,
 ): Promise<ConfigChangeResult> {
-	return productionOrchestrator.changeConfig(delta, stageId);
+	return productionOrchestrator.changeConfig(delta, stageId, observe);
 }
 
 export function noteStreamSessionConfigChangePhase(
