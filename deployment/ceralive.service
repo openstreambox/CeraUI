@@ -17,6 +17,8 @@ RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
 Environment=NODE_ENV=production
 WorkingDirectory=/opt/ceralive/
+# This separate root-only socket may remain after a forced stop.
+ExecStartPre=-/usr/bin/unlink /run/ceralive/legacy-os-recovery.sock
 ExecStart=/usr/local/bin/ceralive
 KillMode=mixed
 Restart=always
