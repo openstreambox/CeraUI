@@ -198,6 +198,9 @@ test.skipIf(!process.env.SRT_FORWARD_LOOPBACK)(
 			b.writeUInt32BE(seq, 0);
 			return b;
 		};
+		let sending = false;
+		// Settles with the pump's write error, if any, so it is never unhandled.
+		let pumped: Promise<unknown> = Promise.resolve(undefined);
 		try {
 			const relay = spawn([
 				tool,
@@ -227,10 +230,10 @@ test.skipIf(!process.env.SRT_FORWARD_LOOPBACK)(
 			);
 			const sentAt: number[] = [];
 			let seq = 0;
-			let sending = true;
+			sending = true;
 			// A steady 250 packets/s through the whole transition, with no quiet gap a
 			// short replay buffer could expire in.
-			const pump = (async () => {
+			pumped = (async () => {
 				while (sending) {
 					for (let i = 0; i < 5; i++) {
 						sentAt[seq] = performance.now();
@@ -239,7 +242,10 @@ test.skipIf(!process.env.SRT_FORWARD_LOOPBACK)(
 					await pub.stdin.flush();
 					await Bun.sleep(20);
 				}
-			})();
+			})().then(
+				() => undefined,
+				(error: unknown) => error ?? new Error("pump failed"),
+			);
 			// No output yet: this input reached the relay and has nowhere to go.
 			await until(() => relayIngress() >= 150, "relay ingress before output");
 			expect(relayLog.text).not.toContain("SRT target connected");
@@ -270,7 +276,7 @@ test.skipIf(!process.env.SRT_FORWARD_LOOPBACK)(
 			const connected = seq;
 			await until(() => seq >= connected + 150, "post-connect input sent");
 			sending = false;
-			await pump;
+			expect(await pumped).toBeUndefined();
 			// The publisher's input reader buffers a short tail, so repeat the marker
 			// until it arrives: everything sent before it has arrived by then.
 			const marking = setInterval(() => {
@@ -291,6 +297,9 @@ test.skipIf(!process.env.SRT_FORWARD_LOOPBACK)(
 				new Set(frames.filter((s) => s >= connected)).size,
 			).toBeGreaterThanOrEqual(140);
 		} finally {
+			// Stop the pump before its publisher goes, on every exit path.
+			sending = false;
+			await pumped;
 			for (const p of procs) if (p.exitCode === null) p.kill("SIGKILL");
 			await Promise.all(procs.map((p) => p.exited));
 			await rm(dir, { recursive: true, force: true });
