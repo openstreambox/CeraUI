@@ -16,25 +16,34 @@
   `no_signal`. After a return, once no capture event arrived for SETTLE_MS,
   the running pipeline is re-sent.
 
-  ONLY WHERE IT HELPS. The stream's audio must come from the HDMI card (the
-  launched pick, or what Auto resolved to). When the program level shows
-  audio flowing (enough real frames, none of them silent) nothing happens, so
-  an engine that keeps its audio across a return is left alone while its
-  level meter reports. Without level frames the refresh runs.
+  ONLY WHERE IT HELPS. The stream's audio must come from the HDMI card: the
+  pick on air (live switches included, or what Auto resolved to) or a leg of
+  the mix, and the operator has not silenced it live. When the program level
+  shows audio flowing (at least LEVEL_MIN_FRAMES frames in the window, every
+  one at or above LEVEL_LIVE_DB) nothing happens, so an engine that keeps its
+  audio across a return is left alone while its level meter reports. A mix
+  whose other leg still carries sound reads as flowing. Without level frames
+  the refresh runs.
 
   BOUNDED. At most SESSION_REFRESH_CAP refreshes per stream session, and at
   least REFRESH_FLOOR_MS between two of them; a return during the floor waits
-  for it. One refresh runs at a time.
+  for both the floor and its own settle time. One refresh runs at a time; a
+  return seen meanwhile is kept for after it. An engine busy with another
+  change is asked again up to BUSY_RETRIES times, each time only while the
+  same stream, pipeline and audio still call for it and no loss came since.
 
-  WHEN THE REFRESH FAILS. A refused or reverted change leaves the stream as it
-  was, still silent: one supervised connection restart (Stop, then Start),
-  when the saved settings would launch the stream that runs. A change whose
-  rollback failed ended the stream: a supervised Start from the saved
-  settings, then the reconnect window.
+  WHEN THE REFRESH FAILS. Both fallbacks start from the saved settings, so
+  they run only when those would launch the stream that runs, audio included,
+  both before the refresh and after it. A refused or reverted change leaves
+  the stream as it was, still silent: one supervised connection restart (Stop,
+  then Start). A change whose rollback failed ended the stream: once the
+  engine confirmed the release, a supervised Start, then the reconnect window
+  when it failed. An engine cancellation is final.
 
-  THE PAGE. The refresh raises the connection-restarting flag: while live the
-  page keeps showing the stream as live, and an operator Stop during the
-  refresh still reaches the device.
+  THE PAGE. The refresh and its recovery raise the connection-restarting flag:
+  while live the page keeps showing the stream as live, and an operator Stop
+  still reaches the device. The flag is down while the refresh waits on
+  another change, whose own banner then shows.
 */
 
 /** Quiet time after the last capture event of a return before refreshing. */
@@ -49,8 +58,12 @@ export const LEVEL_WINDOW_MS = 1_500;
 export const LEVEL_LIVE_DB = -60;
 /** Frames the window needs before it can show audio flowing. */
 export const LEVEL_MIN_FRAMES = 5;
-/** How often a refresh the engine was too busy for is asked again. */
+/** How often a refresh or a Start the engine was too busy for is asked again. */
 export const BUSY_RETRIES = 3;
+/** How long a failed rollback may take to release the session. */
+export const RELEASE_WAIT_MS = 20_000;
+/** How often the release is looked at. */
+export const RELEASE_POLL_MS = 250;
 
 /** The capture causes the engine names; others pass through. */
 const CAUSE_RETURN = "source-changed";
@@ -71,13 +84,13 @@ export type CaptureReturnRefreshDeps = {
 	readonly isStreaming: () => boolean;
 	readonly generation: () => number | undefined;
 	/**
-	 * The pipeline to re-send: the running stream's, when its audio comes from
-	 * the HDMI card; `undefined` otherwise.
+	 * The pipeline to re-send: the running stream's, when its audio on air
+	 * comes from the HDMI card; `undefined` otherwise, or when silenced live.
 	 */
 	readonly target: () => string | undefined;
 	/** Re-sends the pipeline as a live change. */
 	readonly refresh: (pipeline: string) => Promise<RefreshResult>;
-	/** Would a Start from the saved settings launch the stream that runs? */
+	/** Would a Start from the saved settings launch the stream that runs, audio included? */
 	readonly savedIsRunning: () => boolean;
 	/** One supervised Stop and Start of this session. */
 	readonly restart: (
@@ -85,8 +98,12 @@ export type CaptureReturnRefreshDeps = {
 	) => "restarting" | "held" | "not_current";
 	/** The operator's Stop intent as it is now: false once they stopped. */
 	readonly captureStopIntent: () => () => boolean;
-	/** The refresh ended the stream: start it again. Never rejects. */
+	/** Has the engine released the session a failed rollback ended? */
+	readonly released: () => boolean;
+	/** A supervised Start from the saved settings. Never rejects. */
 	readonly startAgain: (stillWanted: () => boolean) => Promise<string>;
+	/** The reconnect window after a failed Start. Never rejects. */
+	readonly reconnect: (stillWanted: () => boolean) => Promise<void>;
 	/** Raises the connection-restarting flag; returns its end. */
 	readonly begin: () => () => void;
 	readonly log: (event: string, meta: Record<string, unknown>) => void;
@@ -95,8 +112,12 @@ export type CaptureReturnRefreshDeps = {
 export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 	/** The session a return was seen for, until it is acted on or lost. */
 	let armed: number | undefined;
+	/** The last capture event of the armed return. */
+	let lastEventAt = Number.NEGATIVE_INFINITY;
 	let timer: unknown;
 	let running = false;
+	/** Counts losses, so a refresh asked again knows one came meanwhile. */
+	let losses = 0;
 	let lastRefreshAt = Number.NEGATIVE_INFINITY;
 	let counted: number | undefined;
 	let count = 0;
@@ -116,11 +137,24 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 
 	const schedule = (ms: number) => {
 		cancel();
-		timer = deps.setTimer(() => {
-			timer = undefined;
-			fire();
-		}, ms);
+		timer = deps.setTimer(
+			() => {
+				timer = undefined;
+				fire();
+			},
+			Math.max(0, ms),
+		);
 	};
+
+	/** Both the return's settle time and the floor must have passed. */
+	const dueIn = () =>
+		Math.max(lastEventAt + SETTLE_MS, lastRefreshAt + REFRESH_FLOOR_MS) -
+		deps.now();
+
+	const sleep = (ms: number) =>
+		new Promise<void>((resolve) => {
+			deps.setTimer(resolve, ms);
+		});
 
 	const pruneLevels = () => {
 		const since = deps.now() - LEVEL_WINDOW_MS;
@@ -136,18 +170,65 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 		);
 	};
 
+	/** The stream a failed rollback ended: wait for its release, then start it. */
+	const startEnded = async (generation: number, stillWanted: () => boolean) => {
+		const deadline = deps.now() + RELEASE_WAIT_MS;
+		while (!deps.released()) {
+			if (!stillWanted()) return;
+			// Someone else started a stream meanwhile.
+			if (deps.isStreaming() && deps.generation() !== generation) return;
+			if (deps.now() >= deadline) {
+				deps.log("release not confirmed", { generation });
+				return;
+			}
+			await sleep(RELEASE_POLL_MS);
+		}
+		let started = "cancelled";
+		for (let attempt = 0; attempt <= BUSY_RETRIES; attempt++) {
+			if (!stillWanted()) return;
+			started = await deps.startAgain(stillWanted);
+			if (started !== "busy") break;
+			if (attempt < BUSY_RETRIES) await sleep(SETTLE_MS);
+		}
+		deps.log("started again", { generation, result: started });
+		if (started === "started" || started === "cancelled" || started === "busy")
+			return;
+		if (stillWanted()) await deps.reconnect(stillWanted);
+	};
+
 	const run = async (generation: number, pipeline: string) => {
 		running = true;
-		const end = deps.begin();
 		const stillWanted = deps.captureStopIntent();
+		const loss = losses;
+		// Read before the refresh: a failed rollback leaves no stream to compare.
+		const relaunchable = deps.savedIsRunning();
 		const startedAt = deps.now();
+		let end = deps.begin();
 		try {
 			let result = await deps.refresh(pipeline);
 			for (let retry = 0; result === "busy" && retry < BUSY_RETRIES; retry++) {
-				await new Promise<void>((resolve) => {
-					deps.setTimer(resolve, SETTLE_MS);
-				});
-				if (!stillWanted() || deps.generation() !== generation) return;
+				// Another change holds the engine: its banner, not ours.
+				end();
+				end = () => {
+					// Lowered already; raised again before the next try.
+				};
+				await sleep(SETTLE_MS);
+				const why = !stillWanted()
+					? "stopped"
+					: !deps.isStreaming() || deps.generation() !== generation
+						? "stream changed"
+						: losses !== loss
+							? "source lost"
+							: deps.target() !== pipeline
+								? "pipeline or audio changed"
+								: audioFlowing()
+									? "audio flowing"
+									: undefined;
+				if (why !== undefined) {
+					deps.log("not asked again", { generation, why });
+					return;
+				}
+				end = deps.begin();
 				result = await deps.refresh(pipeline);
 			}
 			deps.log("refreshed", {
@@ -159,13 +240,18 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 			if (result === "applied" || result === "busy") return;
 			if (result === "rollback_failed") {
 				if (!stillWanted()) return;
-				const started = await deps.startAgain(stillWanted);
-				deps.log("started again", { generation, result: started });
+				if (!relaunchable) {
+					deps.log("saved settings differ from the stream that ran", {
+						generation,
+					});
+					return;
+				}
+				await startEnded(generation, stillWanted);
 				return;
 			}
 			// Refused or reverted: the stream runs as it was, still silent.
 			if (!deps.isStreaming() || deps.generation() !== generation) return;
-			if (!deps.savedIsRunning()) {
+			if (!relaunchable || !deps.savedIsRunning()) {
 				deps.log("saved settings differ from the running stream", {
 					generation,
 				});
@@ -177,18 +263,30 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 		} finally {
 			end();
 			running = false;
+			// A return seen while this one ran.
+			if (armed !== undefined) schedule(dueIn());
 		}
 	};
 
 	function fire(): void {
 		const generation = deps.isStreaming() ? deps.generation() : undefined;
-		if (generation === undefined || generation !== armed || running) {
+		if (generation === undefined || generation !== armed) {
 			disarm();
+			return;
+		}
+		// Kept for after the running refresh.
+		if (running) return;
+		const wait = dueIn();
+		if (wait > 0) {
+			schedule(wait);
 			return;
 		}
 		const pipeline = deps.target();
 		if (pipeline === undefined) {
-			deps.log("skipped", { generation, why: "audio not from the HDMI card" });
+			deps.log("skipped", {
+				generation,
+				why: "audio not from the HDMI card, or silenced",
+			});
 			disarm();
 			return;
 		}
@@ -208,11 +306,6 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 			disarm();
 			return;
 		}
-		const wait = lastRefreshAt + REFRESH_FLOOR_MS - deps.now();
-		if (wait > 0) {
-			schedule(wait);
-			return;
-		}
 		disarm();
 		count++;
 		lastRefreshAt = deps.now();
@@ -224,6 +317,7 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 		captureError(cause: string | undefined): void {
 			const generation = deps.isStreaming() ? deps.generation() : undefined;
 			if (generation === undefined || cause === CAUSE_LOSS) {
+				losses++;
 				disarm();
 				return;
 			}
@@ -233,8 +327,8 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 			}
 			if (armed !== generation) return;
 			// Wait out the return: each capture event of it moves the refresh on.
-			if (lastRefreshAt + REFRESH_FLOOR_MS <= deps.now() || timer === undefined)
-				schedule(SETTLE_MS);
+			lastEventAt = deps.now();
+			if (!running) schedule(dueIn());
 		},
 		/** A program audio level; `undefined` for an unavailable frame. */
 		audioLevel(rmsDb: number | undefined): void {
@@ -274,22 +368,84 @@ export function noteProgramAudioLevel(
 	instance?.audioLevel(unavailable ? undefined : loudest(rmsDb));
 }
 
+/** The audio a running stream carries, as its launch recorded it and live changes moved it. */
+export type RunningAudio = {
+	readonly asrc?: string | undefined;
+	readonly audio_inputs?: readonly { readonly id: string }[] | null | undefined;
+	readonly audio_silenced?: boolean | undefined;
+};
+
+/**
+ * Does the HDMI card's audio go on air? Not once silenced live. A mix counts
+ * its legs; an embedded-audio input does not use the single pick.
+ */
+export function hdmiAudioOnAir(
+	running: RunningAudio | undefined,
+	{
+		embedded,
+		resolvedAuto,
+		isHdmi,
+		auto,
+	}: {
+		readonly embedded: boolean;
+		readonly resolvedAuto: string | undefined;
+		readonly isHdmi: (key: string | undefined) => boolean;
+		readonly auto: string;
+	},
+): boolean {
+	if (running === undefined || running.audio_silenced === true) return false;
+	if (running.audio_inputs?.some(({ id }) => isHdmi(id)) === true) return true;
+	if (embedded) return false;
+	return isHdmi(running.asrc === auto ? resolvedAuto : running.asrc);
+}
+
+/** The saved settings that decide which audio a Start sends. */
+const RELAUNCH_AUDIO_KEYS = [
+	"asrc",
+	"audio_inputs",
+	"acodec",
+	"audio_backend",
+] as const;
+
+const audioValue = (value: unknown) =>
+	JSON.stringify(
+		value === undefined || (Array.isArray(value) && value.length === 0)
+			? null
+			: value,
+	);
+
+/**
+ * Would a Start from the saved settings send the audio that runs? Never for a
+ * stream silenced live, nor one with nothing recorded to compare.
+ */
+export function savedAudioIsRunning(
+	running: (RunningAudio & Readonly<Record<string, unknown>>) | undefined,
+	saved: Readonly<Record<string, unknown>>,
+): boolean {
+	if (running === undefined || running.audio_silenced === true) return false;
+	return RELAUNCH_AUDIO_KEYS.every(
+		(key) => audioValue(running[key]) === audioValue(saved[key]),
+	);
+}
+
 async function build(): Promise<CaptureReturnRefresh | undefined> {
 	const [
 		{ logger },
 		{ shouldUseMocks },
 		{ getIsStreaming },
 		{ currentSessionGeneration },
-		{ pinnedLaunchedAudio, pinnedLaunchedCapture },
+		{ pinnedLaunchedAudio, pinnedLaunchedCapture, readArmedStreamMarker },
 		{ getResolvedAsrc },
 		{ isHdmiAudioCardKey },
 		{ getAudioDevices },
-		{ changeStreamSessionConfig },
+		{ changeStreamSessionConfig, getStreamSessionSnapshot, streamLiveness },
 		{ savedSettingsMatchActiveStream },
 		{ autoRestart, connectionRestartDeps, restartStart },
 		{ captureOperatorStopIntent },
 		{ beginConnectionRestart },
 		{ reconnectAfterRestartFailure },
+		{ isEmbeddedAudioPipeline },
+		{ getConfig },
 		{ AUDIO_SOURCE_AUTO },
 	] = await Promise.all([
 		import("../../helpers/logger.ts"),
@@ -306,6 +462,8 @@ async function build(): Promise<CaptureReturnRefresh | undefined> {
 		import("./operator-stop-intent.ts"),
 		import("./connection-restarting.ts"),
 		import("./stream-reconnect-wiring.ts"),
+		import("./embedded-audio.ts"),
+		import("../config.ts"),
 		import("@ceraui/rpc/schemas"),
 	]);
 	if (shouldUseMocks()) return undefined;
@@ -324,19 +482,27 @@ async function build(): Promise<CaptureReturnRefresh | undefined> {
 		generation: currentSessionGeneration,
 		target: () => {
 			const pipeline = pinnedLaunchedCapture()?.pipeline;
-			const picked = pinnedLaunchedAudio()?.asrc;
-			const asrc =
-				picked === AUDIO_SOURCE_AUTO
-					? (getResolvedAsrc() ?? undefined)
-					: picked;
-			return pipeline !== undefined &&
-				isHdmiAudioCardKey(asrc, getAudioDevices())
+			if (pipeline === undefined) return undefined;
+			const devices = getAudioDevices();
+			return hdmiAudioOnAir(pinnedLaunchedAudio(), {
+				embedded: isEmbeddedAudioPipeline(pipeline),
+				resolvedAuto: getResolvedAsrc() ?? undefined,
+				isHdmi: (key) => isHdmiAudioCardKey(key, devices),
+				auto: AUDIO_SOURCE_AUTO,
+			})
 				? pipeline
 				: undefined;
 		},
 		refresh: async (pipeline) =>
 			(await changeStreamSessionConfig({ pipeline })).result,
-		savedIsRunning: savedSettingsMatchActiveStream,
+		savedIsRunning: () =>
+			savedSettingsMatchActiveStream() &&
+			savedAudioIsRunning(
+				pinnedLaunchedAudio()?.audio_silenced === true
+					? { audio_silenced: true }
+					: (readArmedStreamMarker()?.config ?? pinnedLaunchedAudio()),
+				getConfig(),
+			),
 		restart: (generation) => {
 			const asked = autoRestart.request(generation, restartDeps, {
 				inputReturned: true,
@@ -345,15 +511,17 @@ async function build(): Promise<CaptureReturnRefresh | undefined> {
 			return asked.result;
 		},
 		captureStopIntent: captureOperatorStopIntent,
-		startAgain: async (stillWanted) => {
-			const started = await restartStart(stillWanted, "link-recovery");
-			if (started.result !== "started" && stillWanted())
-				await reconnectAfterRestartFailure(
-					{ totalLoss: false, inputReturned: true },
-					stillWanted,
-				);
-			return started.result;
-		},
+		released: () =>
+			!getIsStreaming() &&
+			getStreamSessionSnapshot().state === "idle" &&
+			streamLiveness() === "idle",
+		startAgain: async (stillWanted) =>
+			(await restartStart(stillWanted, "link-recovery")).result,
+		reconnect: (stillWanted) =>
+			reconnectAfterRestartFailure(
+				{ totalLoss: false, inputReturned: true },
+				stillWanted,
+			),
 		begin: () => beginConnectionRestart(),
 		log,
 	});

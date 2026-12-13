@@ -3,11 +3,15 @@ import { describe, expect, test } from "bun:test";
 import {
 	BUSY_RETRIES,
 	createCaptureReturnRefresh,
+	hdmiAudioOnAir,
 	LEVEL_MIN_FRAMES,
 	REFRESH_FLOOR_MS,
+	RELEASE_POLL_MS,
+	RELEASE_WAIT_MS,
 	type RefreshResult,
 	SESSION_REFRESH_CAP,
 	SETTLE_MS,
+	savedAudioIsRunning,
 } from "../modules/streaming/capture-return-refresh.ts";
 
 /** A clock with timers, a stream and an engine, all set by the test. */
@@ -17,11 +21,15 @@ function fixture() {
 		streaming: true,
 		generation: 1 as number | undefined,
 		target: "hdmi" as string | undefined,
-		results: [] as RefreshResult[],
+		results: [] as (RefreshResult | Promise<RefreshResult>)[],
 		savedIsRunning: true,
 		restartResult: "restarting" as "restarting" | "held" | "not_current",
-		stopped: false,
-		startResult: "started",
+		/** Operator Stops so far, compared as the production intent does. */
+		stops: 0,
+		released: true,
+		startResults: [] as string[],
+		/** Runs inside each refresh call, as the engine works. */
+		duringRefresh: () => {},
 	};
 	const timers = new Map<number, { at: number; fn: () => void }>();
 	let nextTimer = 0;
@@ -43,6 +51,7 @@ function fixture() {
 		target: () => state.target,
 		refresh: async (pipeline) => {
 			calls.push(`refresh:${pipeline}`);
+			state.duringRefresh();
 			return state.results.shift() ?? "applied";
 		},
 		savedIsRunning: () => state.savedIsRunning,
@@ -50,10 +59,17 @@ function fixture() {
 			calls.push(`restart:${generation}`);
 			return state.restartResult;
 		},
-		captureStopIntent: () => () => !state.stopped,
+		captureStopIntent: () => {
+			const captured = state.stops;
+			return () => state.stops === captured;
+		},
+		released: () => state.released,
 		startAgain: async (stillWanted) => {
 			calls.push(`start:${stillWanted()}`);
-			return state.startResult;
+			return state.startResults.shift() ?? "started";
+		},
+		reconnect: async () => {
+			calls.push("reconnect");
 		},
 		begin: () => {
 			restarting++;
@@ -251,23 +267,249 @@ describe("capture return refresh", () => {
 		expect(f.calls).toEqual(["begin", "refresh:hdmi", "end"]);
 	});
 
-	test("a change whose rollback failed starts the stream again", async () => {
+	test("a change whose rollback failed starts the stream once it is released", async () => {
 		const f = fixture();
 		f.state.results = ["rollback_failed"];
-		f.state.streaming = true;
+		f.state.released = false;
 		f.sourceReturns();
 		await f.advance(SETTLE_MS);
+		expect(f.calls).toEqual(["begin", "refresh:hdmi"]);
+		// The engine still releases the session: no Start that would be busy.
+		await f.advance(RELEASE_POLL_MS * 4);
+		expect(f.calls).toEqual(["begin", "refresh:hdmi"]);
+		expect(f.restarting()).toBe(1);
+		f.state.released = true;
+		f.state.streaming = false;
+		await f.advance(RELEASE_POLL_MS);
 		expect(f.calls).toEqual(["begin", "refresh:hdmi", "start:true", "end"]);
 	});
 
-	test("an operator Stop during the refresh is not overtaken", async () => {
+	test("a release that never comes starts nothing", async () => {
 		const f = fixture();
 		f.state.results = ["rollback_failed"];
+		f.state.released = false;
 		f.sourceReturns();
-		await f.advance(SETTLE_MS - 1);
-		f.state.stopped = true;
-		await f.advance(1);
-		// The intent is captured when the refresh starts, after the Stop.
+		await f.advance(SETTLE_MS + RELEASE_WAIT_MS + RELEASE_POLL_MS);
 		expect(f.calls).toEqual(["begin", "refresh:hdmi", "end"]);
+		expect(f.logs.some((l) => l.event === "release not confirmed")).toBe(true);
+	});
+
+	test("a busy Start is asked again; a cancelled one is final", async () => {
+		const f = fixture();
+		f.state.results = ["rollback_failed"];
+		f.state.startResults = ["busy", "cancelled"];
+		f.sourceReturns();
+		await f.advance(SETTLE_MS * 4);
+		expect(f.calls).toEqual([
+			"begin",
+			"refresh:hdmi",
+			"start:true",
+			"start:true",
+			"end",
+		]);
+	});
+
+	test("a failed Start opens the reconnect window", async () => {
+		const f = fixture();
+		f.state.results = ["rollback_failed"];
+		f.state.startResults = ["failed"];
+		f.sourceReturns();
+		await f.advance(SETTLE_MS);
+		expect(f.calls).toEqual([
+			"begin",
+			"refresh:hdmi",
+			"start:true",
+			"reconnect",
+			"end",
+		]);
+	});
+
+	test("no Start after a failed rollback when the saved settings differ", async () => {
+		const f = fixture();
+		f.state.results = ["rollback_failed"];
+		f.state.savedIsRunning = false;
+		f.sourceReturns();
+		await f.advance(SETTLE_MS);
+		expect(f.calls).toEqual(["begin", "refresh:hdmi", "end"]);
+	});
+
+	test("an operator Stop while the refresh is outstanding is not overtaken", async () => {
+		const f = fixture();
+		let answer: (result: RefreshResult) => void = () => {};
+		f.state.results = [
+			new Promise<RefreshResult>((resolve) => {
+				answer = resolve;
+			}),
+		];
+		f.sourceReturns();
+		await f.advance(SETTLE_MS);
+		expect(f.calls).toEqual(["begin", "refresh:hdmi"]);
+		f.state.stops++;
+		answer("rollback_failed");
+		await f.advance(SETTLE_MS * 4);
+		expect(f.calls).toEqual(["begin", "refresh:hdmi", "end"]);
+	});
+
+	test("a mute during a refused refresh keeps the saved audio off air", async () => {
+		const f = fixture();
+		f.state.results = ["rejected"];
+		f.state.duringRefresh = () => {
+			f.state.savedIsRunning = false;
+		};
+		f.sourceReturns();
+		await f.advance(SETTLE_MS);
+		expect(f.calls).toEqual(["begin", "refresh:hdmi", "end"]);
+	});
+
+	test("the flag is down while the refresh waits on another change", async () => {
+		const f = fixture();
+		f.state.results = ["busy"];
+		f.sourceReturns();
+		await f.advance(SETTLE_MS);
+		expect(f.restarting()).toBe(0);
+		await f.advance(SETTLE_MS);
+		expect(f.calls).toEqual([
+			"begin",
+			"refresh:hdmi",
+			"end",
+			"begin",
+			"refresh:hdmi",
+			"end",
+		]);
+	});
+
+	test("a busy refresh is not asked again once the target or the signal changed", async () => {
+		const changes: [string, (f: ReturnType<typeof fixture>) => void][] = [
+			[
+				"pipeline or audio changed",
+				(f) => {
+					f.state.target = "hdmi-other";
+				},
+			],
+			["source lost", (f) => f.refresh.captureError("no_signal")],
+			[
+				"stopped",
+				(f) => {
+					f.state.stops++;
+				},
+			],
+		];
+		for (const [why, change] of changes) {
+			const f = fixture();
+			f.state.results = ["busy"];
+			f.sourceReturns();
+			await f.advance(SETTLE_MS);
+			change(f);
+			await f.advance(SETTLE_MS);
+			expect(f.calls).toEqual(["begin", "refresh:hdmi", "end"]);
+			expect(f.logs.find((l) => l.event === "not asked again")?.meta.why).toBe(
+				why,
+			);
+		}
+	});
+
+	test("a return late in the floor still gets its settle time", async () => {
+		const f = fixture();
+		f.sourceReturns();
+		await f.advance(SETTLE_MS);
+		await f.advance(REFRESH_FLOOR_MS - 100);
+		f.sourceReturns();
+		// The floor ends 100 ms from now, the return's settle time later.
+		await f.advance(SETTLE_MS - 1);
+		expect(f.calls.filter((c) => c.startsWith("refresh"))).toHaveLength(1);
+		await f.advance(1);
+		expect(f.calls.filter((c) => c.startsWith("refresh"))).toHaveLength(2);
+	});
+
+	test("a return seen while a refresh runs is kept for after it", async () => {
+		const f = fixture();
+		let answer: (result: RefreshResult) => void = () => {};
+		f.state.results = [
+			new Promise<RefreshResult>((resolve) => {
+				answer = resolve;
+			}),
+		];
+		f.sourceReturns();
+		await f.advance(SETTLE_MS);
+		f.sourceReturns();
+		await f.advance(SETTLE_MS * 2);
+		answer("applied");
+		await f.advance(0);
+		// The floor runs from the first refresh, two settle periods before now.
+		await f.advance(REFRESH_FLOOR_MS - SETTLE_MS * 2 - 1);
+		expect(f.calls.filter((c) => c.startsWith("refresh"))).toHaveLength(1);
+		await f.advance(1);
+		expect(f.calls.filter((c) => c.startsWith("refresh"))).toHaveLength(2);
+	});
+});
+
+describe("which audio a refresh is for", () => {
+	const isHdmi = (key: string | undefined) => key === "hdmi-card";
+	const options = {
+		embedded: false,
+		resolvedAuto: undefined,
+		isHdmi,
+		auto: "auto",
+	};
+
+	test("the pick on air, or what Auto resolved to", () => {
+		expect(hdmiAudioOnAir({ asrc: "hdmi-card" }, options)).toBe(true);
+		expect(hdmiAudioOnAir({ asrc: "usb-mic" }, options)).toBe(false);
+		expect(
+			hdmiAudioOnAir(
+				{ asrc: "auto" },
+				{ ...options, resolvedAuto: "hdmi-card" },
+			),
+		).toBe(true);
+		expect(hdmiAudioOnAir(undefined, options)).toBe(false);
+	});
+
+	test("never once silenced live", () => {
+		expect(
+			hdmiAudioOnAir({ asrc: "hdmi-card", audio_silenced: true }, options),
+		).toBe(false);
+	});
+
+	test("a mix counts its legs; an embedded input ignores the pick", () => {
+		expect(
+			hdmiAudioOnAir(
+				{
+					asrc: "usb-mic",
+					audio_inputs: [{ id: "usb-mic" }, { id: "hdmi-card" }],
+				},
+				options,
+			),
+		).toBe(true);
+		expect(
+			hdmiAudioOnAir({ asrc: "hdmi-card" }, { ...options, embedded: true }),
+		).toBe(false);
+		expect(
+			hdmiAudioOnAir(
+				{ asrc: "hdmi-card", audio_inputs: [{ id: "hdmi-card" }] },
+				{ ...options, embedded: true },
+			),
+		).toBe(true);
+	});
+
+	test("a Start sends the running audio only when the saved audio matches", () => {
+		const running = { asrc: "hdmi-card", acodec: "opus", audio_inputs: null };
+		expect(
+			savedAudioIsRunning(running, {
+				asrc: "hdmi-card",
+				acodec: "opus",
+				audio_inputs: [],
+			}),
+		).toBe(true);
+		// A different microphone saved for the next Start.
+		expect(
+			savedAudioIsRunning(running, { asrc: "usb-mic", acodec: "opus" }),
+		).toBe(false);
+		expect(
+			savedAudioIsRunning(
+				{ ...running, audio_silenced: true },
+				{ asrc: "hdmi-card", acodec: "opus" },
+			),
+		).toBe(false);
+		expect(savedAudioIsRunning(undefined, { asrc: "hdmi-card" })).toBe(false);
 	});
 });
