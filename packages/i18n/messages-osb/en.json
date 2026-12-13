@@ -474,6 +474,8 @@
 	"carrying.idle": "No client traffic through this box",
 	"settings.updates.system.boardNotOffered": "Updates aren't offered on this board yet.",
 	"settings.updates.channel.address": "Image channel address",
+	"settings.updates.channel.showAddress": "Show update address",
+	"settings.updates.channel.hideAddress": "Hide update address",
 	"settings.updates.channel.saveAddress": "Save address",
 	"live.phone.home": "Home",
 	"live.phone.active": "Upload seen through the box",
