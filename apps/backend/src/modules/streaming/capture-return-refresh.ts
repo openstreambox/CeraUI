@@ -42,9 +42,12 @@
   change whose rollback failed ended the stream: once the engine confirmed the
   release, a supervised Start, then the reconnect window when it failed. When
   the saved settings would launch another stream, nothing starts and the ended
-  stream's restoration marker is spent once the release confirms it ended; a
-  failed Start after the launch changed spends it too. An engine cancellation
-  is final.
+  stream's restoration marker is spent once the release confirms it ended,
+  however long the session takes to settle; it stays when the same stream is
+  confirmed live again or another stream took over. A Start the release came
+  too late for is not sent, and the marker follows the same outcome. A failed
+  Start after the launch changed spends it too. An engine cancellation is
+  final.
 
   The launch check (operator Stop, saved launch, live mute) goes with each
   Start these fallbacks cause: it is read before the fallback asks, after the
@@ -210,9 +213,23 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 	};
 
 	/**
-	 * True once the engine released the session a failed rollback reported.
-	 * A local deadline or a lost reply reads as a failed rollback too, while
-	 * the stream may still run: only the release confirms that it ended.
+	 * Has another stream taken over from this one? A missing generation is
+	 * not one: cleanup clears it while the old session still ends.
+	 */
+	const replaced = (generation: number): boolean => {
+		const current = deps.generation();
+		return (
+			current !== undefined &&
+			current !== generation &&
+			(deps.isStreaming() || deps.sessionLive())
+		);
+	};
+
+	/**
+	 * True once the engine released the session a failed rollback reported,
+	 * within the time a Start may wait for it. A local deadline or a lost
+	 * reply reads as a failed rollback too, while the stream may still run:
+	 * only the release confirms that it ended.
 	 */
 	const awaitRelease = async (
 		generation: number,
@@ -221,9 +238,7 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 		const deadline = deps.now() + RELEASE_WAIT_MS;
 		while (!deps.released()) {
 			if (!stillWanted()) return false;
-			// Someone else started a stream meanwhile, or the session is back.
-			if (deps.isStreaming() && deps.generation() !== generation) return false;
-			if (deps.sessionLive()) return false;
+			if (replaced(generation) || deps.sessionLive()) return false;
 			if (deps.now() >= deadline) {
 				deps.log("release not confirmed", { generation });
 				return false;
@@ -231,6 +246,39 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 			await sleep(RELEASE_POLL_MS);
 		}
 		return true;
+	};
+
+	/**
+	 * Settles a failed rollback's restoration by the session's outcome,
+	 * however long the reconcile takes: spent once the release confirms the
+	 * stream ended, kept once the same stream is confirmed live again or
+	 * another stream took over. An operator Stop clears it on its own path.
+	 * Runs on its own, so the refresh's banner does not wait for it.
+	 */
+	const settleRestoration = (
+		generation: number,
+		stillWanted: () => boolean,
+		spendRestoration: () => void,
+	) => {
+		void (async () => {
+			for (;;) {
+				if (!stillWanted()) return;
+				if (deps.released()) {
+					spendRestoration();
+					deps.log("restoration spent", { generation });
+					return;
+				}
+				if (deps.sessionLive() && deps.generation() === generation) {
+					deps.log("restoration kept", { generation, why: "live" });
+					return;
+				}
+				if (replaced(generation)) {
+					deps.log("restoration kept", { generation, why: "replaced" });
+					return;
+				}
+				await sleep(RELEASE_POLL_MS);
+			}
+		})();
 	};
 
 	/** The stream a failed rollback ended: wait for its release, then start it. */
@@ -244,7 +292,11 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 		// spends it, so no later heal brings back a stream the launch check
 		// kept off.
 		const spendRestoration = deps.holdRestoration();
-		if (!(await awaitRelease(generation, stillWanted))) return;
+		if (!(await awaitRelease(generation, stillWanted))) {
+			// No Start now, but the restoration still follows the outcome.
+			settleRestoration(generation, stillWanted, spendRestoration);
+			return;
+		}
 		// The Start and the window ask both, up to the launch itself.
 		const launchWanted = () => stillWanted() && unchanged();
 		let started = "cancelled";
@@ -338,7 +390,7 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 					deps.log("saved settings differ from the stream that ran", {
 						generation,
 					});
-					if (await awaitRelease(generation, stillWanted)) spendRestoration();
+					settleRestoration(generation, stillWanted, spendRestoration);
 					return;
 				}
 				await startEnded(generation, stillWanted, unchanged);
