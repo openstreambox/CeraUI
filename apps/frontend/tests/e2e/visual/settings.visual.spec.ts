@@ -38,7 +38,7 @@ test.describe('@visual Settings destination snapshots', () => {
  *     `package_count > 0` — including for a platform-layer or kept-back set the
  *     device positively refuses to install. It now maps a known reason to keyed
  *     copy, files platform/kept-back entries into ONE quiet band with NO action
- *     control, and states the reachability verdict as one muted line.
+ *     control, and states a single-family answer as one muted line under Update connection.
  *
  * Three viewports, matching the C4 capture convention: 1280×900 desktop,
  * 1024×600 in `?mode=touch` applied at NAVIGATION (the modem-ux precedent — a
@@ -190,11 +190,12 @@ for (const condition of CONDITIONS) {
 				await expect(band).toContainText('ceralive-device');
 				expect(await band.locator('button, a[href], input, select').count()).toBe(0);
 
-				// The reachability verdict is ONE muted line, and it says which family
-				// answered rather than leaving the operator to infer it.
-				await expect(dialog.getByTestId('update-reachability')).toContainText(
-					'IPv4',
-				);
+				// Which family answered is a connection detail: one muted line in the
+				// Update connection section, and nothing in the result above.
+				await expect(dialog.getByTestId('update-reachability')).toHaveCount(0);
+				await expect(
+					dialog.getByTestId('updates-connection').getByTestId('update-connection-reached-over'),
+				).toContainText('IPv4');
 
 				// Install is gated on the ACTIONABLE count, so the single app package is
 				// offered and the two the device refuses are not counted into it.

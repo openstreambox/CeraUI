@@ -540,3 +540,38 @@ describe("GPU", () => {
 		expect(screen.getByTestId("device-stat-gpu").textContent).not.toMatch(/Hz/);
 	});
 });
+
+// Every sub-section of the card is separated the same way: the full-width
+// tiles (CPU Frequency, Encoder) carry the same edge-to-edge rule the Swap and
+// Network rows below them sit under, with room above; a glance tile does not.
+describe("sub-section separators", () => {
+	it("rules off CPU Frequency and Encoder edge to edge, and no glance tile", () => {
+		subs.deviceStats = statsWithLoad(1.0, {
+			socTemp: 48,
+			cpuFreq: [{ id: "policy0", curKhz: 1_008_000, maxKhz: 1_800_000 }],
+		});
+		render(DeviceStatsSection);
+
+		for (const key of ["cpuFreq", "encoder"]) {
+			const classes = screen.getByTestId(`device-stat-${key}`).classList;
+			expect(classes).toContain("border-t");
+			expect(classes).toContain("-mx-4");
+			expect(classes).toContain("pt-4");
+		}
+		expect(screen.getByTestId("device-stat-socTemp").classList).not.toContain(
+			"border-t",
+		);
+	});
+
+	it("names an SD card as SD", () => {
+		subs.deviceStats = statsWithLoad(1.0, {
+			disk: { used: 4 * GIB, total: 32 * GIB, type: "SD" },
+		});
+		render(DeviceStatsSection);
+
+		expect(screen.getByTestId("device-stat-disk").textContent).toContain("SD");
+		expect(screen.getByTestId("device-stat-disk").textContent).not.toContain(
+			"eMMC",
+		);
+	});
+});

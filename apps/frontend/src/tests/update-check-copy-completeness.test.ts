@@ -21,7 +21,7 @@
  * ────────────────────────────────────────────────────────────────────────────
  *
  * `REASON_COPY_KEY` is `satisfies Record<UpdateCheckFailureReason, string>`, so
- * a fifth reason added to the wire removes a required key and fails `tsc`
+ * a new reason added to the wire removes a required key and fails `tsc`
  * BEFORE this gate even runs. It is a TABLE rather than an interpolated
  * namespace for the reason `apps/frontend/docs/agents/every-refusal-an-operator-can-trigger-has-its-own-message.md` gives: interpolation is
  * what renders a raw dotted key the moment a wire enum grows, and the four
@@ -44,6 +44,7 @@ const REASON_COPY_KEY = {
 	discovery_failed: "general.updateCheckReasonDiscoveryFailed",
 	repos_unreachable: "settings.updates.checkFailed.repos_unreachable",
 	captive_portal: "settings.updates.checkFailed.captive_portal",
+	dpkg_interrupted: "settings.updates.checkFailed.dpkg_interrupted",
 } satisfies Record<UpdateCheckFailureReason, string>;
 
 /**
@@ -120,12 +121,12 @@ function withoutKey(catalog: unknown, key: string): unknown {
 
 describe("the required list is derived from the wire enum", () => {
 	it("asks for one sentence per reason, plus the reachability/layer surface", () => {
-		expect(UPDATE_CHECK_FAILURE_REASONS.length).toBe(4);
+		expect(UPDATE_CHECK_FAILURE_REASONS.length).toBe(5);
 		expect(Object.keys(REASON_COPY_KEY).sort()).toEqual(
 			[...UPDATE_CHECK_FAILURE_REASONS].sort(),
 		);
 		expect(new Set(REQUIRED_KEYS).size).toBe(
-			4 + SURFACE_KEYS.length + Object.keys(TEMPLATE_KEYS).length,
+			5 + SURFACE_KEYS.length + Object.keys(TEMPLATE_KEYS).length,
 		);
 	});
 
