@@ -760,9 +760,13 @@ const kernelRuntime = createKernelRuntime({
 				unit: "ceralive-rauc-arm@now.service",
 				decision: () => getDisruptiveActionDecision({ powerAction: "reboot" }),
 				shutdownAction: "reboot",
+				// As for the forced OS activation: a timed-out call that systemd
+				// later confirms still leaves Start waiting for the restart.
+				onCompleted: () => {
+					activationAwaitsRestart = true;
+					publishWireState();
+				},
 			});
-			activationAwaitsRestart = true;
-			publishWireState();
 		} else await action();
 		return true;
 	},
