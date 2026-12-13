@@ -206,6 +206,34 @@ test("bundle masks credentials before the journal text cutoff and keeps adjacent
 	]);
 });
 
+test("bundle masks a credential the read leaves alone before the cutoff of a long record", async () => {
+	source.journalBoots = [bootId];
+	source.secrets = [];
+	const input = record(1, {
+		MESSAGE: JSON.stringify({
+			ts: "2026-01-01T00:00:00Z",
+			msg: "status",
+			meta: {
+				srt_passphrase: "synthetic-cutoff-passphrase",
+				description: "x".repeat(17_000),
+			},
+		}),
+	});
+	expect(input.truncated).toBe(true);
+	fixture.scan.mockImplementation(journal([input]));
+
+	const { lines } = await unpack(await download());
+	const entry = lines.find((line) => line.section === "journal")?.entry;
+	expect(entry).toMatchObject({
+		cursor: input.cursor,
+		truncated: true,
+		message: expect.stringContaining(
+			'status {"srt_passphrase":"[REDACTED:passphrase]","description":"xxx',
+		),
+	});
+	expect(JSON.stringify(entry)).not.toContain("synthetic-cutoff-passphrase");
+});
+
 test("bundle withholds the old WebSocket payload preview while keeping diagnostic counts", async () => {
 	source.journalBoots = [bootId];
 	source.secrets = [];
