@@ -544,6 +544,48 @@ test("a Stop the engine confirms after its deadline, while its cleanup runs, set
 	expect(f.session.snapshot().state).toBe("streaming");
 });
 
+test("a successor's Idle that hands admission back after the Stop's deadline grants no restart and restarts no engine", async () => {
+	let late = true;
+	const f = fixture({
+		stopDeadlineMs: 40,
+		stopRuntime: async (_generation, _confirm, request) => {
+			if (request?.facts !== undefined)
+				request.facts.legacy = { instance: undefined };
+			if (!late) return;
+			late = false;
+			// The legacy Stop's admission check finds a replacement's Idle, which
+			// hands admission back, only after the caller's deadline.
+			await new Promise((resolve) => setTimeout(resolve, 120));
+			request?.noteAdmissionHandback?.();
+		},
+	});
+	await f.startLive();
+	const link = await f.linkRestart();
+	expect(await link.done).toBe("stop_failed");
+	expect(f.probes).toEqual([]);
+	expect(f.restarts()).toBe(0);
+	expect(f.origins()).toEqual(["ui"]);
+	// As before the deadline: the handback reopens admission, nothing restarts.
+	expect(f.session.snapshot().state).toBe("idle");
+	expect(f.live()).toBe(false);
+});
+
+test("a successor's Idle that hands admission back before the Stop's deadline grants no restart either", async () => {
+	const f = fixture({
+		stopRuntime: async (_generation, _confirm, request) => {
+			if (request?.facts !== undefined)
+				request.facts.legacy = { instance: undefined };
+			request?.noteAdmissionHandback?.();
+		},
+	});
+	await f.startLive();
+	const link = await f.linkRestart();
+	expect(await link.done).toBe("stop_failed");
+	expect(f.restarts()).toBe(0);
+	expect(f.origins()).toEqual(["ui"]);
+	expect(f.session.snapshot().state).toBe("idle");
+});
+
 test("a background release check still running when the hold-off ends delays the wedge, it does not drop it", async () => {
 	let wedged = true;
 	let ended = 0;

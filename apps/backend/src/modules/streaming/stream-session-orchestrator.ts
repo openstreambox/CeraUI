@@ -2540,7 +2540,9 @@ export function createStreamSessionOrchestrator(
 			);
 		};
 		const wedgedBesideCleanup = () =>
-			heldBesideCleanup() && !cleanup.releasedUnder(record.facts);
+			heldBesideCleanup() &&
+			!cleanup.releasedUnder(record.facts) &&
+			!cleanup.handedBackUnder(record.facts);
 		const wedged = () => wedgedBesideCleanup() && !cleanup.pending;
 		// The Stop's own cleanup confirmed it after its deadline: the engine is
 		// idle, and nothing else ends this Stop.
@@ -2573,7 +2575,27 @@ export function createStreamSessionOrchestrator(
 			const observing = record.observing;
 			if (observing !== undefined) await withinWait(observing);
 		};
+		// A successor's Idle handed admission back after the Stop's deadline:
+		// the engine answered, so nothing is wedged, and the Stop's own stream
+		// was never proved released. As before the deadline, the handback only
+		// reopens admission and grants no restart.
+		const handedBack = (): boolean => {
+			if (
+				record.probing ||
+				cleanup.pending ||
+				!heldBesideCleanup() ||
+				!cleanup.handedBackUnder(record.facts)
+			)
+				return false;
+			logger.info(
+				"cerastream not restarted after a timed-out connection-restart Stop",
+				{ generation, verdict: "handed_back" },
+			);
+			commitStopHandback(record, owner);
+			return true;
+		};
 		await afterObservation();
+		if (handedBack()) return;
 		if (releasedInCleanup()) return settleReleased("settled_in_cleanup");
 		if (record.probing || !wedgedBesideCleanup()) {
 			if (record.probing)
@@ -2589,6 +2611,7 @@ export function createStreamSessionOrchestrator(
 			// cleanup that confirms the Stop after it proves no wedge.
 			await withinWait(cleaning);
 			await afterObservation();
+			if (handedBack()) return;
 			if (releasedInCleanup()) return settleReleased("settled_in_cleanup");
 			if (record.probing || !wedged()) {
 				logger.info(
@@ -2621,6 +2644,7 @@ export function createStreamSessionOrchestrator(
 				scheduleTimeout(resolve, holdOffMs);
 			});
 			await afterObservation();
+			if (handedBack()) return;
 			if (record.probing || !wedged()) {
 				logger.info(
 					"cerastream not restarted after a timed-out connection-restart Stop",
