@@ -33,6 +33,7 @@ import * as orchestrator from "../modules/streaming/stream-session-orchestrator.
 import {
 	createStreamSessionOrchestrator,
 	type StreamSessionOrchestratorDeps,
+	WEDGE_CLEANUP_WAIT_MS,
 	WEDGE_RELEASED_LATE,
 	WEDGE_RESTART_BUDGET,
 	WEDGE_RESTART_BUDGET_WINDOW_MS,
@@ -469,6 +470,42 @@ test("a restart called off before the engine is touched, because the engine prov
 	expect(await (await f.linkRestart()).done).toBe("started");
 	expect(ended).toBe(1);
 	expect(f.probes).toHaveLength(WEDGE_RESTART_BUDGET + 1);
+});
+
+test("a successor's Idle that hands admission back after the wedge recovery gave up reopens admission", async () => {
+	const handback = Promise.withResolvers<void>();
+	let first = true;
+	const f = fixture({
+		stopDeadlineMs: 40,
+		// The recovery's wait for the Stop's cleanup ends at once.
+		scheduleTimeout: (callback, delayMs) =>
+			globalThis.setTimeout(
+				callback,
+				delayMs === WEDGE_CLEANUP_WAIT_MS ? 0 : delayMs,
+			),
+		stopRuntime: async (_generation, _confirm, request) => {
+			if (request?.facts !== undefined)
+				request.facts.legacy = { instance: undefined };
+			if (!first) return;
+			first = false;
+			// The legacy Stop's admission check finds a replacement's Idle only
+			// after the recovery stopped waiting for the cleanup.
+			await handback.promise;
+			request?.noteAdmissionHandback?.();
+		},
+	});
+	await f.startLive();
+	const link = await f.linkRestart();
+	expect(await link.done).toBe("stop_failed");
+	expect(f.session.snapshot().state).toBe("stop_failed");
+
+	handback.resolve();
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	// As before the deadline: the handback reopens admission, nothing restarts.
+	expect(f.session.snapshot().state).toBe("idle");
+	expect(f.probes).toEqual([]);
+	expect(f.restarts()).toBe(0);
+	expect(f.origins()).toEqual(["ui"]);
 });
 
 test("an operator Stop that times out never restarts the engine", async () => {

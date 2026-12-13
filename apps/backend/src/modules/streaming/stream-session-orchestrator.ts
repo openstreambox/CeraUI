@@ -785,7 +785,10 @@ export function createStreamSessionOrchestrator(
 		schedule: scheduleTimeout,
 		cancel: cancelTimeout,
 		deadlineMs: stopDeadlineMs,
-		onRetired: () => reconcileAfterStop(),
+		onRetired: () => {
+			commitLateHandback();
+			reconcileAfterStop();
+		},
 		now,
 	});
 	const applyEnds = createFailedApplyEnds(
@@ -2549,15 +2552,15 @@ export function createStreamSessionOrchestrator(
 	 * Stop, an authority peer, a restart already under way, the budget spent),
 	 * or the restart did not prove a new engine.
 	 */
-	const recoverWedgedStop = async (
+	const examineWedgedStop = async (
 		record: StopRecord,
 		admittedAtMs: number,
 		intent: () => boolean,
+		owner: SessionOwner,
 	): Promise<SessionOwner | undefined> => {
 		const probe = deps.probeWedgedStop;
 		const restart = deps.restartWedgedEngine;
 		if (probe === undefined || restart === undefined) return;
-		const owner = ownership.capture();
 		const generation = ownership.generation;
 		// The restart's own Stop, still held and failed, with nothing else under way.
 		const heldBesideCleanup = () => {
@@ -2784,6 +2787,56 @@ export function createStreamSessionOrchestrator(
 		} finally {
 			delete record.probing;
 		}
+	};
+
+	/**
+	 * A wedge recovery that gave up while the Stop's cleanup still ran: should
+	 * that cleanup end on a successor's Idle, the handback reopens admission,
+	 * as it would have before the Stop's deadline, while the owner holds.
+	 */
+	let lateHandback: { record: StopRecord; owner: SessionOwner } | undefined;
+	const commitLateHandback = (): void => {
+		const pending = lateHandback;
+		if (pending === undefined) return;
+		const { record, owner } = pending;
+		if (stopRecord !== record || !ownership.owns(owner)) {
+			lateHandback = undefined;
+			return;
+		}
+		if (
+			cleanup.pending ||
+			record.probing ||
+			record.flight !== undefined ||
+			lossRetirement() !== undefined ||
+			ownership.launchPending ||
+			!cleanup.handedBackUnder(record.facts)
+		)
+			return;
+		lateHandback = undefined;
+		logger.info(
+			"cerastream not restarted after a timed-out connection-restart Stop",
+			{ generation: owner.generation, verdict: "handed_back" },
+		);
+		commitStopHandback(record, owner);
+	};
+	const recoverWedgedStop = async (
+		record: StopRecord,
+		admittedAtMs: number,
+		intent: () => boolean,
+	): Promise<SessionOwner | undefined> => {
+		const owner = ownership.capture();
+		const settled = await examineWedgedStop(
+			record,
+			admittedAtMs,
+			intent,
+			owner,
+		);
+		if (settled === undefined && stopRecord === record) {
+			lateHandback = { record, owner };
+			// The cleanup may already have ended while the engine was examined.
+			commitLateHandback();
+		}
+		return settled;
 	};
 
 	/** One owner observes an engine-ended stream until its release is proved. */
