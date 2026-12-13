@@ -91,9 +91,13 @@ yields `foreign_qdisc` for that interface with zero tc mutations on it, also whe
 it replaced a tree the controller installed earlier. The prior default is recorded
 per interface; removing an interface from the steering-owned set or stopping the
 module releases it. Release deletes the root only while the live root is still the
-owned `ca00:`, then puts the recorded kind back if the kernel did not reattach it
-by itself. A root that is no longer owned is left alone and only the record is
-dropped. Backend restart recovery recognizes `ca00:` as already owned and keeps it
+owned `ca00:`, then puts the recorded kind back only over a recognized kernel
+default, never over a foreign root that appeared in the meantime. The record is
+kept until that restore succeeds, so a refused restore is retried on the next
+release. A root that is no longer owned is left alone and only the record is
+dropped. When the CAKE attempt fails and the controller falls back to HTB, every
+interface is inventoried again first, so one whose first read failed is recorded
+before HTB changes it. Backend restart recovery recognizes `ca00:` as already owned and keeps it
 when its structure matches the plan (see Transitions). The recorded default is
 persisted at `/run/ceralive/uplink-shaper-roots.json`, so backend restart and the
 future systemd ExecStop backstop share one restoration input rather than relying
@@ -120,7 +124,9 @@ backstop and is intentionally not authored in this repository.
   idle → streaming → idle, cap changes, a filter refused halfway (rollback), CAKE
   refusal with HTB fallback, restart over a stale owned root, a changed client
   mark, an externally removed child, a foreign root that replaced an owned tree,
-  a refusal on one of two interfaces, and teardown of recorded and inherited roots.
+  a refusal on one of two interfaces, an interface first read by the HTB fallback,
+a foreign root that appears during release, a refused restore that is retried, and
+teardown of recorded and inherited roots.
 - `uplink-shaper-failure-report.test.ts` pins the warn rate over an hour of failing
   ticks, the retry backoff, immediate retry on a new intent, recovery logging, and
   one warning for a failure whose rate changes every tick.

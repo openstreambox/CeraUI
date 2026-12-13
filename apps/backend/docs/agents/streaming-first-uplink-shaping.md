@@ -29,7 +29,8 @@ while streaming) and compares its structure with the plan. Because the kernel re
 a kind change at one handle, a mismatch (idle ↔ streaming, CAKE ↔ HTB, mark change,
 externally removed child) deletes the owned root before installing the new tree, a
 failed install removes the partial tree, and matching ticks run only the commands
-that changed. Release deletes only a live owned root. Tick failures are logged through
+that changed. Release deletes only a live owned root, restores the recorded kind
+only over a recognized default and keeps the record until that succeeds. Tick failures are logged through
 `UplinkShaperFailureReporter`: once per change, a reminder at most every 5 minutes,
 and retry backoff after repeated identical failures. Removed interfaces
 and module shutdown restore their recorded roots. The persistent `uplink-shaper`

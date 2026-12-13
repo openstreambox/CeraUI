@@ -346,4 +346,103 @@ describe("uplink shaper tree transitions against kernel qdisc rules", () => {
 		});
 		expect(kernel.tree("eth0")).toEqual(["qdisc fq_codel 0: root"]);
 	});
+
+	test("an interface first read by the HTB fallback is recorded before it is changed", async () => {
+		const kernel = new FakeTcKernel({ wan0: "fq_codel", wan1: "fq_codel" });
+		const written: Record<string, unknown>[] = [];
+		let wan0Reads = 0;
+		const applier = new UplinkShaperApplier({
+			readQdiscs: async (ifname) => {
+				if (ifname === "wan0" && wan0Reads++ === 0)
+					throw new Error("Command failed: tc: busy");
+				return await kernel.readQdiscs(ifname);
+			},
+			readFilters: kernel.readFilters,
+			runTc: kernel.runTc,
+			readBacklog: async () => 0,
+			writeRecordedRoots: async (roots) => {
+				written.push(roots);
+			},
+		});
+		kernel.refuse((line) =>
+			line.startsWith("qdisc replace dev wan1 parent ca00:2 handle ca20: cake")
+				? "Error: Unknown qdisc cake."
+				: undefined,
+		);
+
+		await applier.apply({
+			mode: "streaming",
+			uplinks: [
+				{ ifname: "wan0", mark, capBps: 4_000_000 },
+				{ ifname: "wan1", mark: stableUplinkMark("cell"), capBps: 4_000_000 },
+			],
+		});
+		expect(kernel.tree("wan0")[0]).toBe("qdisc prio ca00: root");
+		expect(Object.keys(written.at(-1) ?? {})).toEqual(["wan0", "wan1"]);
+
+		await applier.teardown();
+		expect(kernel.tree("wan0")).toEqual(["qdisc fq_codel 0: root"]);
+		expect(kernel.tree("wan1")).toEqual(["qdisc fq_codel 0: root"]);
+	});
+
+	test("a foreign root that appears after the owned root is deleted is left alone", async () => {
+		const kernel = new FakeTcKernel({ eth0: "mq" });
+		const applier = new UplinkShaperApplier({
+			readQdiscs: kernel.readQdiscs,
+			readFilters: kernel.readFilters,
+			runTc: async (argv) => {
+				await kernel.runTc(argv);
+				if (argv.join(" ") === DELETE_ROOT)
+					await kernel.runTc([
+						"qdisc",
+						"replace",
+						"dev",
+						"eth0",
+						"root",
+						"handle",
+						"1:",
+						"tbf",
+					]);
+			},
+			readBacklog: async () => 0,
+		});
+		await kernel.runTc(["qdisc", "replace", "dev", "eth0", "root", "fq_codel"]);
+		await applier.apply(idle);
+		kernel.commands.length = 0;
+
+		await applier.teardown();
+		expect(kernel.commands).toEqual([
+			DELETE_ROOT,
+			"qdisc replace dev eth0 root handle 1: tbf",
+		]);
+		expect(kernel.tree("eth0")).toEqual(["qdisc tbf 1: root"]);
+		expect(applier.recordedRoots()).toEqual({});
+	});
+
+	test("a refused restore keeps the record and the next release retries it", async () => {
+		const kernel = new FakeTcKernel({ eth0: "pfifo_fast" });
+		const applier = applierFor(kernel);
+		await kernel.runTc(["qdisc", "replace", "dev", "eth0", "root", "fq_codel"]);
+		await applier.apply(idle);
+		kernel.refuse((line) =>
+			line === "qdisc replace dev eth0 root fq_codel"
+				? "Error: busy."
+				: undefined,
+		);
+
+		await expect(
+			applier.apply({ mode: "idle", uplinks: [] }),
+		).rejects.toThrow();
+		expect(kernel.tree("eth0")).toEqual(["qdisc pfifo_fast 0: root"]);
+		expect(applier.recordedRoots()).toEqual({
+			eth0: { kind: "fq_codel", handle: "0:" },
+		});
+		await expect(applier.teardown()).rejects.toThrow();
+		expect(applier.recordedRoots()).toHaveProperty("eth0");
+
+		kernel.refuse(undefined);
+		await applier.teardown();
+		expect(kernel.tree("eth0")).toEqual(["qdisc fq_codel 0: root"]);
+		expect(applier.recordedRoots()).toEqual({});
+	});
 });

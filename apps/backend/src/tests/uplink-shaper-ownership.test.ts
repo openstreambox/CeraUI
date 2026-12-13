@@ -68,10 +68,23 @@ describe("qdisc ownership", () => {
 	});
 
 	test("backend restart reloads the recorded default before reconciling its owned handle", async () => {
-		const log: string[] = [];
+		// Deleting the owned root reattaches the device default, as the kernel
+		// does; release then puts the recorded kind back over it.
+		const kernel = new FakeTcKernel({ wwan0: "pfifo_fast" });
+		await kernel.runTc([
+			"qdisc",
+			"replace",
+			"dev",
+			"wwan0",
+			"root",
+			"handle",
+			"ca00:",
+			"prio",
+		]);
 		const applier = new UplinkShaperApplier({
-			...rootOnlyTc("prio", "ca00:"),
-			runTc: async (argv) => log.push(argv.join(" ")),
+			readQdiscs: kernel.readQdiscs,
+			readFilters: kernel.readFilters,
+			runTc: kernel.runTc,
 			readBacklog: async () => 0,
 			readRecordedRoots: async () => ({ wwan0: { kind: "mq", handle: "0:" } }),
 		});
@@ -80,7 +93,7 @@ describe("qdisc ownership", () => {
 			wwan0: { kind: "mq", handle: "0:" },
 		});
 		await applier.teardown();
-		expect(log.at(-1)).toBe("qdisc replace dev wwan0 root mq");
+		expect(kernel.commands.at(-1)).toBe("qdisc replace dev wwan0 root mq");
 	});
 
 	test("refuses an unrecognized custom root before any tc mutation", async () => {

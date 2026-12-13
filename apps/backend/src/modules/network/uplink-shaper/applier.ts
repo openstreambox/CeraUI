@@ -92,8 +92,14 @@ export class UplinkShaperApplier {
 				throwAny([...restoreErrors, ...cakeErrors]);
 				return this.#algorithm;
 			}
-			// The fallback reads every interface again: the CAKE attempt changed them.
-			const htbErrors = await this.#installAll(request, "htb");
+			// The fallback inventories every interface again: the CAKE attempt
+			// changed them, and one whose first read failed must be recorded
+			// before HTB touches it.
+			const htbErrors = await this.#installAll(
+				request,
+				"htb",
+				await this.#inventory(ifnames),
+			);
 			const htbFailures = htbErrors.filter((error) => !isStateFailure(error));
 			if (htbFailures.length > 0) {
 				throw new ShaperUnavailableError(
@@ -222,21 +228,24 @@ export class UplinkShaperApplier {
 	 * Give one interface back to the root recorded for it, then drop the record.
 	 *
 	 * Only a live owned root is removed. Deleting it makes the kernel reattach
-	 * the device default; a recorded root of another kind is put back after
-	 * that. A live root the shaper does not own (the rollback already left the
-	 * default, or someone else replaced the root since) is left alone. A failure
-	 * keeps the record so the next attempt retries.
+	 * the device default; when that default (or the one an earlier rollback
+	 * left) is a recognized default of another kind than the recorded root, the
+	 * recorded root is put back. A root the shaper does not recognize (someone
+	 * else replaced it) is left alone. A failure keeps the record so the next
+	 * release retries.
 	 */
 	async #release(ifname: string, recorded: RootQdisc): Promise<void> {
 		this.#installed.delete(ifname);
-		if (
-			(await this.#readTree(ifname)).root.handle === SHAPER_CONFIG.rootHandle
-		) {
+		if ((await this.#readTree(ifname)).root.handle === SHAPER_CONFIG.rootHandle)
 			await this.#deps.runTc(deleteOwnedRootArgv(ifname));
+		if (
+			recorded.handle !== SHAPER_CONFIG.rootHandle &&
+			recorded.kind !== "noqueue"
+		) {
+			const live = await this.#liveRootKind(ifname);
 			if (
-				recorded.handle !== SHAPER_CONFIG.rootHandle &&
-				recorded.kind !== "noqueue" &&
-				(await this.#defaultKind(ifname)) !== recorded.kind
+				live !== recorded.kind &&
+				(live === undefined || RECOGNIZED_DEFAULTS.has(live))
 			) {
 				await this.#deps.runTc([
 					"qdisc",
@@ -252,11 +261,10 @@ export class UplinkShaperApplier {
 	}
 
 	/**
-	 * The root the kernel attached after the owned one was deleted. A device
-	 * that is down keeps noop_qdisc, which tc does not list; that reads as
-	 * undefined and the recorded root is put back.
+	 * The live root's kind. A device that is down keeps noop_qdisc, which tc
+	 * does not list; that reads as undefined and the recorded root is put back.
 	 */
-	async #defaultKind(ifname: string): Promise<string | undefined> {
+	async #liveRootKind(ifname: string): Promise<string | undefined> {
 		try {
 			return (await this.#deps.readQdiscs(ifname)).root.kind;
 		} catch {
@@ -296,7 +304,7 @@ export class UplinkShaperApplier {
 	async #installAll(
 		request: ShaperApplyRequest,
 		variant: TreeVariant,
-		trees?: ReadonlyMap<string, QdiscTree | Error>,
+		trees: ReadonlyMap<string, QdiscTree | Error>,
 	): Promise<unknown[]> {
 		const errors: unknown[] = [];
 		for (const uplink of [...request.uplinks].sort((left, right) =>
@@ -308,20 +316,10 @@ export class UplinkShaperApplier {
 				uplinks: [uplink],
 			}).map((command) => command.argv);
 			try {
-				let tree = trees?.get(uplink.ifname);
+				const tree = trees.get(uplink.ifname);
 				if (tree instanceof Error) throw tree;
-				if (tree === undefined) {
-					tree = await this.#readTree(uplink.ifname);
-					if (
-						tree.root.handle !== SHAPER_CONFIG.rootHandle &&
-						!RECOGNIZED_DEFAULTS.has(tree.root.kind)
-					) {
-						throw new ShaperUnavailableError(
-							"foreign_qdisc",
-							`${uplink.ifname} owns custom root ${tree.root.kind} ${tree.root.handle}`,
-						);
-					}
-				}
+				// The inventory covers every requested interface.
+				if (tree === undefined) continue;
 				await this.#installTree(uplink.ifname, variant, plan, tree);
 			} catch (error) {
 				this.#installed.delete(uplink.ifname);
