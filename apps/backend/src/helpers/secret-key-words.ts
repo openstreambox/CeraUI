@@ -100,3 +100,32 @@ export function isSecretWordKey(key: string, parentKey?: string): boolean {
 		keyWords(parentKey).some((word) => KEY_MATERIAL_QUALIFIERS.has(word))
 	);
 }
+
+/**
+ * The kind a credential marker names, `[REDACTED:<kind>]`, from the key and
+ * any parent keys: `ssh_pass` gives ssh, `{ remote: { key } }` gives remote_key.
+ */
+export function credentialKind(...keys: readonly string[]): string {
+	const words = keys.flatMap((key) => keyWords(key));
+	if (words.slice(-3).join("_") === "relay_streamid_override") return "relay";
+	if (words.includes("ssh")) return "ssh";
+	if (words.includes("remote")) return "remote_key";
+	if (words.includes("pairing")) return "pairing";
+	if (words.includes("passphrase")) return "passphrase";
+	if (words.some((word) => word.startsWith("pass") || word === "pwd"))
+		return "password";
+	return "credential";
+}
+
+/**
+ * The labelled marker for a value under a credential word key
+ * (`ssh_pass` gives `[REDACTED:ssh]`), or undefined for any other key.
+ */
+export function credentialWordMarker(
+	key: string,
+	parentKey?: string,
+): string | undefined {
+	return isSecretWordKey(key, parentKey)
+		? `[REDACTED:${credentialKind(parentKey ?? "", key)}]`
+		: undefined;
+}
