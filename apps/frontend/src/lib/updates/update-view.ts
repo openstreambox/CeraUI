@@ -242,8 +242,16 @@ const ACTION_REFUSAL_KEYS: ReadonlyMap<string, string> = new Map([
 	["busy", "settings.updates.refusal.busy"],
 	["not_available", "settings.updates.refusal.notAvailable"],
 	["stream_active", "settings.updates.refusal.streamActive"],
+	// The package updater's own start refusals (`UpdateStartRefusal`), which a
+	// legacy Update press hears verbatim. The toast says what the Packages band
+	// says (`PackagesSection.svelte`, `startRefusalCopy`).
+	["updates_disabled", "general.updateReasonDisabled"],
+	["streaming", "general.updateReasonClientTraffic"],
+	["already_updating", "general.updateReasonAlreadyUpdating"],
+	["check_unavailable", "general.updateReasonCheckUnavailable"],
 	["booted_version_unknown", "settings.updates.refusal.bootedVersionUnknown"],
 	["not_connected", "settings.updates.refusal.notConnected"],
+	["os_recovery_unproven", "settings.updates.refusal.osRecoveryUnproven"],
 ]);
 
 /** A known refusal token resolves to its own sentence; anything else is generic. */

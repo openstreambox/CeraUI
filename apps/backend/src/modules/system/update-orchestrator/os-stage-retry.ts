@@ -16,7 +16,9 @@
 
 import type { OsStageRecovery } from "@ceraui/rpc/schemas";
 import { sha256Hex } from "../../../helpers/crypto.ts";
-import type { OsChannelManifest } from "./os-manifest.ts";
+import type { OsAttemptOrigin } from "./os-attempt-origin.ts";
+import { OS_VERSION_PATTERN, type OsChannelManifest } from "./os-manifest.ts";
+import type { RaucStageSnapshot } from "./os-stage-recovery.ts";
 import type { RootSlotStatus } from "./slot-status.ts";
 
 export const OS_STAGE_AUTOMATIC_ROUNDS = 3;
@@ -167,4 +169,184 @@ export function osStageFailureSettledSafely(
 		others[0]?.state === "inactive" &&
 		others[0]?.bootStatus === "bad"
 	);
+}
+
+/**
+ * Why a settled `unsafe` record cannot be proven yet, or null when it can.
+ * Order matters only for the reported reason: the first fact that blocks.
+ */
+export type OsStageUnsafeBlocker =
+	| "install-live"
+	| "staged-receipt"
+	| "activation-armed"
+	| "boot-unproven"
+	| "slots-unexpected"
+	| "other-slot-next-boot"
+	| "other-slot-holds-candidate"
+	| "attempt-intent"
+	| "origin-unknown"
+	| "booted-slot-changed"
+	| "candidate-unknown";
+
+/**
+ * One CeraUI start this device recorded: its boot and RAUC's booted bootname.
+ * A null `bootId` stands for a stored entry that could not be read.
+ */
+export type OsRecordedBoot = {
+	readonly bootId: string | null;
+	readonly bootname: string | null;
+};
+
+/**
+ * What a settled `unsafe` record is re-proven from. `snapshot` is RAUC's
+ * answer once no writer is left (`observeOsWriter` read `quiet`); `rootSlots`
+ * is the slot document read after it; `origin` is what the attempt recorded
+ * about the slots right before RAUC could touch the target.
+ */
+export type OsStageUnsafeEvidence = {
+	readonly snapshot: RaucStageSnapshot;
+	readonly rootSlots: readonly RootSlotStatus[];
+	readonly stagedReceiptPresent: boolean;
+	readonly activationArmed: boolean;
+	readonly intentPresent: boolean;
+	readonly origin: OsAttemptOrigin | null | "unreadable";
+	/** This device's own boot history, oldest first. */
+	readonly recordedBoots: readonly OsRecordedBoot[];
+};
+
+/** A boot ID as the kernel (with dashes) and the journal (without) spell it. */
+function sameBoot(left: string, right: string): boolean {
+	const plain = (id: string) => id.replaceAll("-", "").toLowerCase();
+	return plain(left) === plain(right);
+}
+
+/**
+ * Whether the origin's boot is this device's: the boot running now, or one
+ * this device recorded. A boot since then that ran from another slot means
+ * the layout only looks unchanged. A boot ID the device never recorded proves
+ * nothing, so the record stays; so does any entry since the origin that could
+ * not be read or names no slot, since it may have been a boot from the other.
+ */
+function originBootBlocker(
+	evidence: OsStageUnsafeEvidence,
+	origin: OsAttemptOrigin,
+): OsStageUnsafeBlocker | null {
+	if (sameBoot(origin.bootId, evidence.snapshot.bootId)) return null;
+	const boots = evidence.recordedBoots;
+	const first = boots.findIndex(
+		(boot) => boot.bootId !== null && sameBoot(boot.bootId, origin.bootId),
+	);
+	if (first < 0) return "origin-unknown";
+	const bootname = evidence.rootSlots.find(
+		(slot) => slot.name === origin.bootedSlot,
+	)?.bootname;
+	if (!bootname) return "origin-unknown";
+	const since = boots.slice(first);
+	if (
+		since.some((boot) => boot.bootname !== null && boot.bootname !== bootname)
+	)
+		return "booted-slot-changed";
+	// The origin names its own slot and the snapshot names this boot's.
+	return since.some(
+		({ bootId, bootname }) =>
+			bootId === null ||
+			(bootname === null &&
+				!sameBoot(bootId, origin.bootId) &&
+				!sameBoot(bootId, evidence.snapshot.bootId)),
+	)
+		? "origin-unknown"
+		: null;
+}
+
+/**
+ * Whether the slot document and the RAUC snapshot describe the same layout:
+ * the same booted and other slot and the same boot primary. Two reads that
+ * disagree prove nothing, so the caller treats them as unreadable.
+ */
+export function osUnsafeEvidenceConsistent(
+	snapshot: RaucStageSnapshot,
+	rootSlots: readonly RootSlotStatus[],
+): boolean {
+	const booted = rootSlots.filter((slot) => slot.state === "booted");
+	const others = rootSlots.filter((slot) => slot.state !== "booted");
+	const [current] = booted;
+	const [other] = others;
+	if (rootSlots.length !== 2 || !current || !other || booted.length !== 1)
+		return false;
+	return (
+		current.name === snapshot.bootedSlot &&
+		other.name === snapshot.targetSlot &&
+		current.primary === (snapshot.bootPrimary === current.name) &&
+		other.primary === (snapshot.bootPrimary === other.name)
+	);
+}
+
+/**
+ * The re-proof for a settled `unsafe` record (no attempt live, no writer
+ * left). Every image's system.conf sets `activate-installed=false`, and RAUC
+ * marks the target non-bootable before it writes the first byte and leaves it
+ * so after the install; only `mark-active other` (the activation hook, which
+ * also makes it primary) or slot sync's final `mark-good other` (a mirror of
+ * the booted image, never staged while an OS record is failed) marks it good
+ * again. So once the booted slot is RAUC's boot primary and is the slot the
+ * attempt started from, the other slot is either `bad` (the attempt began
+ * writing it; it cannot boot) or `good` (the attempt never got that far, as
+ * when the download drops while the bundle is still being mounted). A good
+ * other slot must also carry a known version that is not the candidate's,
+ * so a completed stage under any other configuration still stays unsafe.
+ *
+ * Without an origin for this very attempt, taken on a boot this device knows,
+ * the record stays: the slot it started from cannot be shown, and a restart
+ * into the other slot in between would otherwise look like an untouched
+ * layout. A good other slot under a candidate key without a manifest
+ * version stays too: nothing shows it holds something else.
+ */
+export function osStageUnsafeRecordBlocker(
+	evidence: OsStageUnsafeEvidence,
+	record: { readonly attemptId?: string | undefined },
+	candidateVersion: string,
+): OsStageUnsafeBlocker | null {
+	const { snapshot, origin } = evidence;
+	if (evidence.intentPresent) return "attempt-intent";
+	if (evidence.stagedReceiptPresent) return "staged-receipt";
+	if (evidence.activationArmed || snapshot.activationArmed)
+		return "activation-armed";
+	if (!snapshot.bootedHealthy) return "boot-unproven";
+	if (snapshot.bootPrimary !== snapshot.bootedSlot)
+		return "other-slot-next-boot";
+	if (
+		origin === null ||
+		origin === "unreadable" ||
+		record.attemptId === undefined ||
+		origin.attemptId !== record.attemptId
+	)
+		return "origin-unknown";
+	if (
+		origin.bootedSlot !== snapshot.bootedSlot ||
+		origin.targetSlot !== snapshot.targetSlot
+	)
+		return "booted-slot-changed";
+	const bootBlocker = originBootBlocker(evidence, origin);
+	if (bootBlocker) return bootBlocker;
+	const rootfs = evidence.rootSlots;
+	const booted = rootfs.filter((slot) => slot.state === "booted");
+	const others = rootfs.filter((slot) => slot.state !== "booted");
+	const [current] = booted;
+	const [other] = others;
+	if (
+		rootfs.length !== 2 ||
+		booted.length !== 1 ||
+		others.length !== 1 ||
+		current?.bootStatus !== "good" ||
+		other?.state !== "inactive" ||
+		!snapshot.targetInactive
+	)
+		return "slots-unexpected";
+	if (other.bootStatus === "bad") return null;
+	if (other.bootStatus !== "good" || !other.version) return "slots-unexpected";
+	// Without the candidate's own version a good other slot cannot be shown
+	// to hold something else.
+	if (!OS_VERSION_PATTERN.test(candidateVersion)) return "candidate-unknown";
+	if (other.version === candidateVersion) return "other-slot-holds-candidate";
+	return null;
 }
