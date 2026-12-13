@@ -6,6 +6,7 @@ import {
 	UplinkShaperApplier,
 } from "../modules/network/uplink-shaper/index.ts";
 import { stableUplinkMark } from "../modules/network/uplink-steering/ruleset.ts";
+import { FakeTcKernel, rootOnlyTc } from "./helpers/fake-tc-kernel.ts";
 
 const request: ShaperApplyRequest = {
 	mode: "streaming",
@@ -20,7 +21,7 @@ describe("qdisc ownership", () => {
 		async (kind) => {
 			const log: string[] = [];
 			const applier = new UplinkShaperApplier({
-				readRoot: async () => ({ kind, handle: "0:" }),
+				...rootOnlyTc(kind),
 				runTc: async (argv) => log.push(argv.join(" ")),
 				readBacklog: async () => 0,
 			});
@@ -34,27 +35,56 @@ describe("qdisc ownership", () => {
 		},
 	);
 
-	test("reapplies an already-owned root idempotently by reserved handle", async () => {
-		const log: string[] = [];
+	test("rebuilds an inherited owned root once, then reapplies without tc mutations", async () => {
+		const kernel = new FakeTcKernel({ wwan0: "fq_codel" });
+		await kernel.runTc([
+			"qdisc",
+			"replace",
+			"dev",
+			"wwan0",
+			"root",
+			"handle",
+			"ca00:",
+			"prio",
+		]);
+		const log = kernel.commands;
+		log.length = 0;
 		const applier = new UplinkShaperApplier({
-			readRoot: async () => ({ kind: "prio", handle: "ca00:" }),
-			runTc: async (argv) => log.push(argv.join(" ")),
+			readQdiscs: kernel.readQdiscs,
+			readFilters: kernel.readFilters,
+			runTc: kernel.runTc,
 			readBacklog: async () => 0,
 		});
 		await applier.apply(request);
+		const firstApply = [...log];
 		await applier.apply(request);
+		expect(firstApply[0]).toBe("qdisc del dev wwan0 root handle ca00:");
 		expect(
-			log.filter((line) =>
+			firstApply.filter((line) =>
 				line.includes("qdisc replace dev wwan0 root handle ca00:"),
 			),
-		).toHaveLength(2);
+		).toHaveLength(1);
+		expect(log).toEqual(firstApply);
 	});
 
 	test("backend restart reloads the recorded default before reconciling its owned handle", async () => {
-		const log: string[] = [];
+		// Deleting the owned root reattaches the device default, as the kernel
+		// does; release then puts the recorded kind back over it.
+		const kernel = new FakeTcKernel({ wwan0: "pfifo_fast" });
+		await kernel.runTc([
+			"qdisc",
+			"replace",
+			"dev",
+			"wwan0",
+			"root",
+			"handle",
+			"ca00:",
+			"prio",
+		]);
 		const applier = new UplinkShaperApplier({
-			readRoot: async () => ({ kind: "prio", handle: "ca00:" }),
-			runTc: async (argv) => log.push(argv.join(" ")),
+			readQdiscs: kernel.readQdiscs,
+			readFilters: kernel.readFilters,
+			runTc: kernel.runTc,
 			readBacklog: async () => 0,
 			readRecordedRoots: async () => ({ wwan0: { kind: "mq", handle: "0:" } }),
 		});
@@ -63,13 +93,15 @@ describe("qdisc ownership", () => {
 			wwan0: { kind: "mq", handle: "0:" },
 		});
 		await applier.teardown();
-		expect(log.at(-1)).toBe("qdisc replace dev wwan0 root mq");
+		expect(kernel.commands.at(-1)).toBe(
+			"qdisc add dev wwan0 root handle ca0f: mq",
+		);
 	});
 
 	test("refuses an unrecognized custom root before any tc mutation", async () => {
 		const log: string[] = [];
 		const applier = new UplinkShaperApplier({
-			readRoot: async () => ({ kind: "tbf", handle: "1:" }),
+			...rootOnlyTc("tbf", "1:"),
 			runTc: async (argv) => log.push(argv.join(" ")),
 			readBacklog: async () => 0,
 		});
@@ -82,7 +114,7 @@ describe("qdisc ownership", () => {
 
 	test("tc failures become typed shaper_unavailable after the automatic fallback", async () => {
 		const applier = new UplinkShaperApplier({
-			readRoot: async () => ({ kind: "fq_codel", handle: "0:" }),
+			...rootOnlyTc("fq_codel"),
 			runTc: async () => {
 				throw new Error("tc refused");
 			},
@@ -97,7 +129,7 @@ describe("qdisc ownership", () => {
 	test("a failed CAKE child probe automatically reports the HTB fallback", async () => {
 		const log: string[] = [];
 		const applier = new UplinkShaperApplier({
-			readRoot: async () => ({ kind: "fq_codel", handle: "0:" }),
+			...rootOnlyTc("fq_codel"),
 			runTc: async (argv) => {
 				const line = argv.join(" ");
 				log.push(line);
@@ -111,13 +143,12 @@ describe("qdisc ownership", () => {
 	});
 
 	test("teardown restores every recorded root in sequence", async () => {
-		const log: string[] = [];
+		const kernel = new FakeTcKernel({ eth0: "mq", wwan0: "fq_codel" });
+		const log = kernel.commands;
 		const applier = new UplinkShaperApplier({
-			readRoot: async (ifname) => ({
-				kind: ifname === "wwan0" ? "fq_codel" : "mq",
-				handle: "0:",
-			}),
-			runTc: async (argv) => log.push(argv.join(" ")),
+			readQdiscs: kernel.readQdiscs,
+			readFilters: kernel.readFilters,
+			runTc: kernel.runTc,
 			readBacklog: async () => 0,
 		});
 		await applier.apply({
@@ -129,9 +160,12 @@ describe("qdisc ownership", () => {
 		});
 		log.length = 0;
 		await applier.teardown();
+		// Deleting each owned root reattaches the default that was recorded.
 		expect(log).toEqual([
-			"qdisc replace dev eth0 root mq",
-			"qdisc replace dev wwan0 root fq_codel",
+			"qdisc del dev eth0 root handle ca00:",
+			"qdisc del dev wwan0 root handle ca00:",
 		]);
+		expect(kernel.tree("eth0")).toEqual(["qdisc mq 0: root"]);
+		expect(kernel.tree("wwan0")).toEqual(["qdisc fq_codel 0: root"]);
 	});
 });

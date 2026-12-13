@@ -16,6 +16,7 @@ import {
 	setAddonProcedureDeps,
 } from "../rpc/procedures/addons.procedure.ts";
 import type { RPCContext } from "../rpc/types.ts";
+import { rootOnlyTc } from "./helpers/fake-tc-kernel.ts";
 
 let root: string;
 const restores: (() => void)[] = [];
@@ -147,7 +148,7 @@ test("a failed ownership read is not cached as loaded teardown authority", async
 		readRecordedRoots: async () => {
 			throw new Error("unreadable");
 		},
-		readRoot: async () => ({ kind: "fq_codel", handle: "0:" }),
+		...rootOnlyTc("fq_codel"),
 		readBacklog: async () => 0,
 		runTc: async () => {
 			commands++;
