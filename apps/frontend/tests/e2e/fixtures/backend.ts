@@ -1,7 +1,9 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
+import { openStoredStateDirectory } from "../../../../backend/src/modules/system/update-orchestrator/stored-state-file.ts";
 import { leaseBackendPort } from "./backend-port.js";
 
 /**
@@ -26,7 +28,7 @@ const BACKEND_ENTRY = path.join(import.meta.dirname, "backend-entry.ts");
 const STATE_FILES = ["config.json", "auth_tokens.json"] as const;
 
 /** Preferred slot; local leases skip occupied slots without changing parallelism. */
-const BASE_PORT = 3100;
+const BASE_PORT = Number(process.env.E2E_WORKER_BASE_PORT ?? 3100);
 const READY_TIMEOUT_MS = 60_000;
 const STOP_GRACE_MS = 4_000;
 
@@ -248,6 +250,7 @@ function stopChild(child: ChildProcess): Promise<void> {
 export interface StartWorkerBackendOptions {
 	/** MOCK_SCENARIO to boot this worker's backend with (default multi-modem-wifi). */
 	scenario?: string;
+	usbCalmNotice?: boolean;
 	port?: number;
 }
 
@@ -279,6 +282,17 @@ export async function startWorkerBackend(
 async function spawnWorkerBackend(
 	options: StartWorkerBackendOptions & { port: number },
 ): Promise<WorkerBackend> {
+	const tempRoot = tmpdir();
+	let privateRoot: string;
+	try {
+		privateRoot = fs.realpathSync(tempRoot);
+		fs.closeSync(openStoredStateDirectory(privateRoot, true));
+	} catch (cause) {
+		throw new Error(
+			`Browser backend requires private TMPDIR ancestry: ${tempRoot}. Use a root-owned sticky temp directory such as /tmp, or a private tree with trusted owners and no group- or world-writable parents.`,
+			{ cause },
+		);
+	}
 	const scenario = options.scenario ?? DEFAULT_SCENARIO;
 	const port = options.port;
 	const proxySecret = randomBytes(32).toString("hex");
@@ -286,6 +300,8 @@ async function spawnWorkerBackend(
 	const stateDir = fs.mkdtempSync(path.join(STATE_ROOT, `${port}-`));
 	seedStateDir(stateDir);
 	const streamingMarkerPath = path.join(stateDir, "streaming");
+	// Durable authority uses the same ancestry check as the runner root above.
+	const dataDir = fs.mkdtempSync(path.join(privateRoot, "ceraui-e2e-data-"));
 
 	const logPath = path.join(stateDir, "backend.log");
 	const logFd = fs.openSync(logPath, "w");
@@ -293,10 +309,18 @@ async function spawnWorkerBackend(
 		...process.env,
 		NODE_ENV: "development",
 		MOCK_SCENARIO: scenario,
+		CERAUI_MOCK_USB_CALM: options.usbCalmNotice ? "1" : "0",
 		PORT: String(port),
 		PREVIEW_PORT: "0",
 		// The host and sibling devices must never share this worker's OTA guard.
 		CERALIVE_STREAMING_MARKER: streamingMarkerPath,
+		CERALIVE_DATA_DIR: dataDir,
+		// A fresh mock device has no legacy slots to migrate from the host.
+		CERALIVE_AUTOMATIC_CARRIER_STATE_DIR: path.join(dataDir, "carrier-intent"),
+		CERALIVE_APN_PROVENANCE_STATE_DIR: path.join(dataDir, "apn-provenance"),
+		CERALIVE_CELLULAR_PREPARATION_STATE_DIR: path.join(dataDir, "cellular-preparation"),
+		CERALIVE_CELLULAR_INTERNAL_CONTEXT_STATE_DIR: path.join(dataDir, "cellular-context"),
+		CERALIVE_CELLULAR_INTERNAL_OWNER_STATE_DIR: path.join(dataDir, "cellular-owner"),
 		// Events from an earlier run or another worker must not reach this backend's Events tab.
 		CERALIVE_EVENTS_DIR: path.join(stateDir, "events"),
 	};
@@ -311,6 +335,13 @@ async function spawnWorkerBackend(
 		stdio: ["ignore", logFd, logFd, "ipc"],
 	});
 	fs.closeSync(logFd);
+	const stop = async () => {
+		try {
+			await stopChild(child);
+		} finally {
+			fs.rmSync(dataDir, { recursive: true, force: true });
+		}
+	};
 
 	try {
 		const ready = await waitUntilReady(child, port, logPath);
@@ -319,10 +350,10 @@ async function spawnWorkerBackend(
 			proxySecret,
 			streamingMarkerPath,
 			mockEngine: () => readMockEngine(child),
-			stop: () => stopChild(child),
+			stop,
 		};
 	} catch (error) {
-		await stopChild(child);
+		await stop();
 		throw error;
 	}
 }

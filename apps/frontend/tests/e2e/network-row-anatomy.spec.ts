@@ -168,7 +168,7 @@ async function openNetwork(page: Page, locale: string, throughput = 0, collision
 	await expect(page.getByTestId('bluetooth-device')).toBeVisible();
 	await expect(page.getByText(HOTSPOT_SSID).first()).toBeVisible();
 	await expect(page.getByTestId('sharing-uplinks')).toBeVisible();
-	await expect(page.getByText(UPLINK_NAME)).toBeVisible();
+	await expect(page.getByTestId('sharing-uplinks').getByText(UPLINK_NAME)).toBeVisible();
 	await page.evaluate(() => document.fonts.ready.then(() => undefined));
 }
 
@@ -180,7 +180,8 @@ async function atWidth(page: Page, width: number, height = 800): Promise<void> {
 		await Promise.all(
 			document
 				.getAnimations()
-				.filter((a) => a instanceof CSSTransition)
+				// A transition inside a closed <details> never runs: Chromium skips rendering there.
+				.filter((a) => a instanceof CSSTransition && (a.effect as KeyframeEffect | null)?.target?.checkVisibility() !== false)
 				.map((a) => a.finished.catch(() => undefined)),
 		);
 	});
