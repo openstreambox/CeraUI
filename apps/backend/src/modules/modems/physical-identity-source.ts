@@ -26,6 +26,7 @@
 
 import { getUsbPhysicalDescriptor } from "../network/router-cellular-scan.ts";
 
+import { modemUnitTagForIfname } from "./modem-unit-key.ts";
 import {
 	describePhysicalBondKeys,
 	type PhysicalBondKeys,
@@ -58,7 +59,16 @@ export function describeModemBondKeys(ifname: string): PhysicalBondKeys {
 		legacyLinkId: descriptor?.legacyLinkId,
 		serial: descriptor?.serial,
 		idPath: descriptor?.idPath,
+		modemUnitTag: modemUnitTagForIfname(ifname),
 	});
+}
+
+/**
+ * The modem's own key behind an interface, for settings that stay with a modem
+ * whose link id comes from its USB port. `undefined` for every other device.
+ */
+export function modemDeviceLinkId(ifname: string): string | undefined {
+	return describeModemBondKeys(ifname).deviceLinkId;
 }
 
 function observeModemIdentity(
@@ -66,8 +76,10 @@ function observeModemIdentity(
 	extra: Omit<PhysicalObservation, "ifname"> = {},
 ): PhysicalObservation {
 	const descriptor = getUsbPhysicalDescriptor(ifname);
+	const modemUnitTag = modemUnitTagForIfname(ifname);
 	return {
 		ifname,
+		...(modemUnitTag !== undefined ? { modemUnitTag } : {}),
 		...(descriptor !== undefined
 			? {
 					vid: descriptor.vid,
