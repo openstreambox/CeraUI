@@ -1,7 +1,7 @@
 import { open, rename, unlink } from "node:fs/promises";
 
 import { logger } from "../../helpers/logger.ts";
-import { run } from "../../helpers/run.ts";
+import { type RunOpts, run } from "../../helpers/run.ts";
 import {
 	effectFailure,
 	type InterfaceCheck,
@@ -192,8 +192,11 @@ export async function setIpForwarding(
 export async function applyTrafficControl(
 	argv: readonly string[],
 	deps: Pick<UplinkSharingDeps, "run"> = defaultDeps,
+	opts?: Pick<RunOpts, "quiet">,
 ): Promise<string> {
-	return await deps.run("tc", [...argv]);
+	return opts === undefined
+		? await deps.run("tc", [...argv])
+		: await deps.run("tc", [...argv], opts);
 }
 
 function hexMark(mark: number): string {
