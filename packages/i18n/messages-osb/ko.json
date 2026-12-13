@@ -844,5 +844,6 @@
 	"advanced.sshKeys.error.storeFull": "이 기기의 키 파일이 가득 차서 이 키를 저장하지 않았습니다. 더 이상 쓰지 않는 키를 제거하거나 SSH로 ~/.ssh/authorized_keys에서 오래된 줄을 삭제하세요.",
 	"advanced.sshKeys.error.notFound": "이 키는 더 이상 목록에 없습니다.",
 	"advanced.sshKeys.error.storeUnavailable": "이 기기에서 키 목록을 읽을 수 없습니다. 아무것도 변경되지 않았습니다.",
-	"advanced.sshKeys.error.writeFailed": "키 목록을 저장하지 못했습니다. 아무것도 변경되지 않았습니다."
+	"advanced.sshKeys.error.writeFailed": "키 목록을 저장하지 못했습니다. 아무것도 변경되지 않았습니다.",
+	"settings.updates.slots.backupUnavailable": "백업 시스템 슬롯을 사용할 수 없습니다. 이 기기는 정상적으로 작동하고 있습니다. 백업 슬롯이 복구되거나 시스템 업데이트가 성공할 때까지 이전 버전으로 되돌릴 수 없습니다."
 }
