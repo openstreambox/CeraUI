@@ -6,19 +6,23 @@ import {
 	describe,
 	expect,
 	mock,
+	spyOn,
 	test,
 } from "bun:test";
 
 import { call } from "@orpc/server";
 
 import { getConfig } from "../../modules/config.ts";
+import * as events from "../../modules/events/emit.ts";
 import { noteOperatorStopIntent } from "../../modules/streaming/operator-stop-intent.ts";
 import {
 	StreamStartFailure,
 	typedStartFailure,
 } from "../../modules/streaming/start-failure-taxonomy.ts";
+import { getStreamLifecycleState } from "../../modules/streaming/stream-lifecycle-status.ts";
 import { noteStreamSessionEngineStatus } from "../../modules/streaming/stream-session-orchestrator.ts";
 import { updateStatus } from "../../modules/streaming/streaming.ts";
+import * as notifications from "../../modules/ui/notifications.ts";
 import type { AppWebSocket, RPCContext } from "../types.ts";
 import {
 	setStreamingProcedureDepsForTest,
@@ -170,7 +174,15 @@ describe("streaming.start with nothing publishing to the network input", () => {
 	const waited = mock(
 		async (): Promise<"rtmp" | "srt" | undefined> => undefined,
 	);
-	const removed = mock((_name: string) => {});
+	/** What happened, in order: the input was asked about, a notice went out. */
+	let order: string[] = [];
+	let raised: ReturnType<
+		typeof spyOn<typeof notifications, "notificationBroadcast">
+	>;
+	let recorded: ReturnType<typeof spyOn<typeof events, "emitEvent">>;
+	/** The reconnect window is switched on: this failure may become a wait. */
+	const mayWait = (failure: { phase: string; class: string }) =>
+		failure.phase === "start-rpc" && failure.class === "engine_internal";
 
 	/** A launch the engine refuses the way it does when its input is empty. */
 	const refusedBy = (
@@ -206,9 +218,20 @@ describe("streaming.start with nothing publishing to the network input", () => {
 		updateStatus(false);
 		priorPipeline = getConfig().pipeline;
 		getConfig().pipeline = undefined;
+		order = [];
 		waited.mockReset();
-		waited.mockImplementation(async () => undefined);
-		removed.mockClear();
+		waited.mockImplementation(async () => {
+			order.push("asked");
+			return undefined;
+		});
+		const broadcast = notifications.notificationBroadcast;
+		raised = spyOn(notifications, "notificationBroadcast").mockImplementation(
+			(...args) => {
+				order.push(`notice:${args[0]}`);
+				return broadcast(...args);
+			},
+		);
+		recorded = spyOn(events, "emitEvent").mockImplementation(() => {});
 	});
 
 	/** The engine reports idle, so the failed launch's cleanup can finish. */
@@ -226,14 +249,22 @@ describe("streaming.start with nothing publishing to the network input", () => {
 		getConfig().pipeline = priorPipeline;
 		await settle();
 		setStreamingProcedureDepsForTest(null);
+		raised.mockRestore();
+		recorded.mockRestore();
 	});
 
-	test("the Start is taken and waits for the camera; no failure notice stays", async () => {
-		waited.mockImplementation(async () => "rtmp");
+	const startFailedEvents = () =>
+		recorded.mock.calls.filter(([code]) => code === "stream_start_failed");
+
+	test("the Start is taken and waits for the camera; no failure notice goes out, not even for a moment", async () => {
+		waited.mockImplementation(async () => {
+			order.push("asked");
+			return "rtmp";
+		});
 		setStreamingProcedureDepsForTest({
 			startStream: refusedBy("start-rpc", "engine_internal"),
 			waitForNetworkInput: waited,
-			removeNotice: removed,
+			mayWaitForNetworkInput: mayWait,
 		});
 
 		const result = await call(
@@ -249,15 +280,16 @@ describe("streaming.start with nothing publishing to the network input", () => {
 			is_streaming: false,
 		});
 		expect(result).not.toHaveProperty("error");
-		expect(waited).toHaveBeenCalledTimes(1);
-		expect(removed.mock.calls).toEqual([["stream_start_failed"]]);
+		expect(order).toEqual(["asked"]);
+		// The device log keeps the failed start, as before.
+		expect(startFailedEvents()).toHaveLength(1);
 	});
 
-	test("the failure stands when the input is not known to be empty", async () => {
+	test("the failure stands when the input is not known to be empty, and its notice follows the check", async () => {
 		setStreamingProcedureDepsForTest({
 			startStream: refusedBy("start-rpc", "engine_internal"),
 			waitForNetworkInput: waited,
-			removeNotice: removed,
+			mayWaitForNetworkInput: mayWait,
 		});
 
 		const result = await call(
@@ -267,8 +299,163 @@ describe("streaming.start with nothing publishing to the network input", () => {
 		);
 
 		expect(result).toMatchObject({ result: "failed", success: false });
-		expect(waited).toHaveBeenCalledTimes(1);
-		expect(removed).not.toHaveBeenCalled();
+		expect(order).toEqual(["asked", "notice:stream_start_failed"]);
+		expect(startFailedEvents()).toHaveLength(1);
+	});
+
+	test("with the reconnect window switched off the notice goes out as before, at once", async () => {
+		setStreamingProcedureDepsForTest({
+			startStream: refusedBy("start-rpc", "engine_internal"),
+			waitForNetworkInput: waited,
+			mayWaitForNetworkInput: () => false,
+		});
+
+		const result = await call(
+			streamingStartProcedure,
+			{},
+			{ context: makeContext() },
+		);
+
+		expect(result).toMatchObject({ result: "failed", success: false });
+		// Raised by the start itself, and once. Nothing is asked after it.
+		expect(order).toEqual(["notice:stream_start_failed"]);
+		expect(startFailedEvents()).toHaveLength(1);
+	});
+
+	test("a reconnect window switched on after the notice went out adds no wait to it", async () => {
+		// The window was off when the Start failed, and would open by now.
+		waited.mockImplementation(async () => {
+			order.push("asked");
+			return "rtmp";
+		});
+		setStreamingProcedureDepsForTest({
+			startStream: refusedBy("start-rpc", "engine_internal"),
+			waitForNetworkInput: waited,
+			mayWaitForNetworkInput: () => false,
+		});
+
+		const result = await call(
+			streamingStartProcedure,
+			{},
+			{ context: makeContext() },
+		);
+
+		expect(result).toMatchObject({ result: "failed", success: false });
+		expect(order).toEqual(["notice:stream_start_failed"]);
+		expect(waited).not.toHaveBeenCalled();
+	});
+
+	test("a Stop while the input is looked at keeps the held notice from every page", async () => {
+		waited.mockImplementation(async () => {
+			order.push("asked");
+			noteOperatorStopIntent();
+			return undefined;
+		});
+		setStreamingProcedureDepsForTest({
+			startStream: refusedBy("start-rpc", "engine_internal"),
+			waitForNetworkInput: waited,
+			mayWaitForNetworkInput: mayWait,
+		});
+
+		const result = await call(
+			streamingStartProcedure,
+			{},
+			{ context: makeContext() },
+		);
+
+		// The caller still learns how its Start ended.
+		expect(result).toMatchObject({ result: "failed", success: false });
+		expect(order).toEqual(["asked"]);
+		expect(startFailedEvents()).toHaveLength(1);
+	});
+
+	test("a stream that runs by the time the input was looked at gets no failure notice", async () => {
+		waited.mockImplementation(async () => {
+			order.push("asked");
+			updateStatus(true);
+			return undefined;
+		});
+		setStreamingProcedureDepsForTest({
+			startStream: refusedBy("start-rpc", "engine_internal"),
+			waitForNetworkInput: waited,
+			mayWaitForNetworkInput: mayWait,
+		});
+
+		try {
+			const result = await call(
+				streamingStartProcedure,
+				{},
+				{ context: makeContext() },
+			);
+			expect(result).toMatchObject({ result: "failed", success: false });
+			expect(order).toEqual(["asked"]);
+		} finally {
+			updateStatus(false);
+		}
+	});
+
+	test("a later Start still on its way keeps the earlier Start's held notice from every page", async () => {
+		const refused = refusedBy("start-rpc", "engine_internal") as (
+			...args: unknown[]
+		) => Promise<never>;
+		let releaseLater!: () => void;
+		const laterHeld = new Promise<void>((resolve) => {
+			releaseLater = resolve;
+		});
+		let launches = 0;
+		let later: Promise<unknown> | undefined;
+		waited.mockImplementation(async () => {
+			order.push("asked");
+			if (later !== undefined) return undefined;
+			// While the first Start's input is looked at, the engine reports
+			// idle, so the failed launch is cleaned up. Somebody presses Start
+			// again, and that launch is still running.
+			noteStreamSessionEngineStatus({
+				type: "status",
+				seq: 1,
+				state: "idle",
+				streaming: false,
+			});
+			for (let i = 0; i < 50 && getStreamLifecycleState() !== "idle"; i += 1)
+				await new Promise((resolve) => setTimeout(resolve, 0));
+			later = call(streamingStartProcedure, {}, { context: makeContext() });
+			for (let i = 0; i < 50 && launches < 2; i += 1)
+				await new Promise((resolve) => setTimeout(resolve, 0));
+			return undefined;
+		});
+		setStreamingProcedureDepsForTest({
+			startStream: (async (...args: unknown[]) => {
+				launches += 1;
+				if (launches > 1) await laterHeld;
+				return refused(...args);
+			}) as never,
+			waitForNetworkInput: waited,
+			mayWaitForNetworkInput: mayWait,
+		});
+
+		const result = await call(
+			streamingStartProcedure,
+			{},
+			{ context: makeContext() },
+		);
+
+		try {
+			expect(launches).toBe(2);
+			expect(getStreamLifecycleState()).toBe("starting");
+			// The first caller learns how its Start ended; no page is told.
+			expect(result).toMatchObject({ result: "failed", success: false });
+			expect(order).toEqual(["asked"]);
+		} finally {
+			// Also when a line above failed: a launch left open would run
+			// into the next case.
+			releaseLater();
+			await later;
+		}
+
+		// The later Start fails too, and tells its own ending once.
+		expect(await later).toMatchObject({ result: "failed", success: false });
+		expect(order).toEqual(["asked", "asked", "notice:stream_start_failed"]);
+		expect(startFailedEvents()).toHaveLength(2);
 	});
 
 	test("the failure stands when the check itself fails", async () => {
@@ -278,7 +465,7 @@ describe("streaming.start with nothing publishing to the network input", () => {
 		setStreamingProcedureDepsForTest({
 			startStream: refusedBy("start-rpc", "engine_internal"),
 			waitForNetworkInput: waited,
-			removeNotice: removed,
+			mayWaitForNetworkInput: mayWait,
 		});
 
 		const result = await call(
@@ -288,6 +475,7 @@ describe("streaming.start with nothing publishing to the network input", () => {
 		);
 
 		expect(result).toMatchObject({ result: "failed", success: false });
+		expect(order).toEqual(["notice:stream_start_failed"]);
 	});
 
 	test("the wait gets this Start's own intent, which a later Stop ends", async () => {
@@ -298,7 +486,7 @@ describe("streaming.start with nothing publishing to the network input", () => {
 				fences.push(current);
 				return "rtmp";
 			},
-			removeNotice: removed,
+			mayWaitForNetworkInput: mayWait,
 		});
 
 		const result = await call(
@@ -320,10 +508,11 @@ describe("streaming.start with nothing publishing to the network input", () => {
 			["start-rpc", "start_invalid"],
 			["connect", "engine_internal"],
 		] as const) {
+			order = [];
 			setStreamingProcedureDepsForTest({
 				startStream: refusedBy(phase, cls),
 				waitForNetworkInput: waited,
-				removeNotice: removed,
+				mayWaitForNetworkInput: mayWait,
 			});
 			const result = await call(
 				streamingStartProcedure,
@@ -331,6 +520,10 @@ describe("streaming.start with nothing publishing to the network input", () => {
 				{ context: makeContext() },
 			);
 			expect(result).toMatchObject({ result: "failed", success: false });
+			// Its notice is its own: raised by the start, never held.
+			expect(order.filter((step) => step.startsWith("notice:"))).toEqual([
+				"notice:stream_start_failed",
+			]);
 			await settle();
 		}
 		expect(waited).not.toHaveBeenCalled();

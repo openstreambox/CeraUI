@@ -237,6 +237,56 @@ describe("stream session orchestrator", () => {
 		expect(retries).toEqual([{ notify: false }, { notify: undefined }]);
 	});
 
+	test("a caller that holds the terminal notice gets the failure recorded without it, and raises it later itself", async () => {
+		// A Start from the page whose failure may turn into a wait for its
+		// camera: the notice must not show before that is known.
+		for (const held of [true, false, undefined]) {
+			const reported: Array<{ notify: boolean | undefined }> = [];
+			const raised: StartRetryDiagnostic[] = [];
+			const asked: StartRetryDiagnostic[] = [];
+			let raise: (() => void) | undefined;
+			const orchestrator = createStreamSessionOrchestrator({
+				createAttemptId: attemptIds(),
+				setStreamingStatus: () => {},
+				stopRuntime: async () => {},
+				queryRuntime: async () => "idle",
+				now: () => 0,
+				reportTerminalFailure: (_diagnostic, options) =>
+					reported.push({ notify: options?.notify }),
+				raiseTerminalNotice: (diagnostic) => raised.push(diagnostic),
+			});
+			const result = await orchestrator.start({
+				origin: "ui",
+				...(held === undefined
+					? {}
+					: {
+							holdTerminalNotice: (failure, raiseIt) => {
+								asked.push(failure);
+								raise = raiseIt;
+								return held;
+							},
+						}),
+				launch: async ({ attemptId }) => {
+					// What the engine answers for a pipeline with an empty input.
+					throw new StreamStartFailure({
+						attemptId,
+						phase: "start-rpc",
+						class: "engine_internal",
+						retriable: false,
+					});
+				},
+			});
+			expect(result.result).toBe("failed");
+			// Recorded once either way; only a held notice is left out.
+			expect(reported).toEqual([{ notify: held === true ? false : undefined }]);
+			expect(asked).toHaveLength(held === undefined ? 0 : 1);
+			expect(raised).toEqual([]);
+			// The caller found that the failure stands: the same notice, late.
+			raise?.();
+			expect(raised).toEqual(asked);
+		}
+	});
+
 	test("budget exhaustion reports one terminal diagnostic with the attempt count", async () => {
 		// Given a three-attempt policy and an engine that remains unavailable.
 		const retryCallbacks: Array<() => void> = [];

@@ -31,7 +31,10 @@ import {
 	whileModemLinksWait,
 } from "../../network/modem-listing-hold.ts";
 import { isUpdating } from "../../system/software-updates.ts";
-import { notificationBroadcast } from "../../ui/notifications.ts";
+import {
+	type NotificationOptions,
+	notificationBroadcast,
+} from "../../ui/notifications.ts";
 import { closeAdapterLeases } from "../adapter-leases.ts";
 import { RESTORATION_BOUND_MS } from "../armed-stream-marker.ts";
 import { captureOperatorStopIntent } from "../operator-stop-intent.ts";
@@ -112,16 +115,14 @@ export async function autostartWaitsForInput(
 	bootInput?: BootInputCheck,
 ): Promise<"rtmp" | "srt" | undefined> {
 	if (!current()) return undefined;
-	// The Start at boot raised no start notice of its own (it is quiet), so
-	// the wait has none to take back: one that stands is another Start's.
 	const input = await waits(
 		result,
 		{
-			removeNotice: () => undefined,
-			waitForNetworkInput: (current) =>
-				reconnectAfterStartWithoutInput(current, bootInput),
+			waitForNetworkInput: (current, by) =>
+				reconnectAfterStartWithoutInput(current, by, bootInput),
 		},
 		current,
+		"boot",
 	);
 	if (input !== undefined)
 		logger.info("autostart waits for the network input", { input });
@@ -191,12 +192,17 @@ function tellAutostartFailed(ending: {
 	readonly message: string;
 	readonly key: string;
 	readonly params: Record<string, unknown>;
+	/** What the notice offers to do, if anything. */
+	readonly action?: NonNullable<NotificationOptions["action"]>;
+	/** The ending is in the device log already: only the notice changes. */
+	readonly recorded?: true;
 }): void {
-	try {
-		emitEvent("stream_autostart_failed", { reason: ending.reason });
-	} catch {
-		// Event history must not alter stream control.
-	}
+	if (ending.recorded !== true)
+		try {
+			emitEvent("stream_autostart_failed", { reason: ending.reason });
+		} catch {
+			// Event history must not alter stream control.
+		}
 	if (getIsStreaming()) return;
 	notificationBroadcast(
 		AUTOSTART_FAILED_NOTICE,
@@ -208,7 +214,50 @@ function tellAutostartFailed(ending: {
 		true,
 		ending.key,
 		ending.params,
+		ending.action !== undefined ? { action: ending.action } : undefined,
 	);
+}
+
+/** What the device log keeps for each way the wait for the camera ran out. */
+const WAIT_ENDED = {
+	no_link: { reason: "wait_ended_no_link" },
+	start_failed: { reason: "wait_ended_start_failed" },
+	no_input: { reason: "wait_ended_no_input" },
+} as const;
+
+/**
+ * The Start at boot found the network input empty, and the reconnect window
+ * waited for the camera (start-without-input.ts). Now the window has run out
+ * without a stream. That is this Start's ending: it is told like the others,
+ * in place of the window's own notice and not beside it.
+ *
+ * `recorded`: this Start's ending is in the device log already, and only
+ * the notice changes. Either it said the stream starts when the camera
+ * sends and that no longer holds, or the camera came, the wait opened again
+ * and ran out a second time.
+ */
+export function tellAutostartWaitEnded(ending: {
+	readonly missing: keyof typeof WAIT_ENDED;
+	/** The window's own sentence, in English. */
+	readonly message: string;
+	/** With a missing input: the input, as the source list names it. */
+	readonly protocol?: string;
+	readonly resumes: boolean;
+	readonly recorded: boolean;
+	readonly action: NonNullable<NotificationOptions["action"]>;
+}): void {
+	tellAutostartFailed({
+		...WAIT_ENDED[ending.missing],
+		message: `Automatic stream start failed. ${ending.message}`,
+		key: "notifications.streamAutostartFailed",
+		params: {
+			wait: ending.missing,
+			...(ending.protocol !== undefined ? { protocol: ending.protocol } : {}),
+			...(ending.resumes ? { resumes: true } : {}),
+		},
+		action: ending.action,
+		...(ending.recorded ? { recorded: true as const } : {}),
+	});
 }
 
 export async function autoStartStream(
