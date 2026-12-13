@@ -222,6 +222,11 @@ export function lastModemDialAt(key: string): number | undefined {
 export function noteModemDial(key: string): void {
 	stampDial(key);
 }
+/** The dial last noted for this modem ended with its connection up. */
+export function noteModemDialConnected(key: string): void {
+	const stamp = lastDispatch.get(key);
+	if (stamp) stamp.connected = true;
+}
 export function modemDialClock(): number {
 	return deps.now();
 }
