@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import type { LifecycleState } from "@ceraui/rpc/schemas";
 import {
 	decideStreamRestoration,
 	holdArmedStreamMarker,
@@ -13,7 +14,6 @@ import {
 	hdmiAudioOnAir,
 	LEVEL_MIN_FRAMES,
 	REFRESH_FLOOR_MS,
-	RELEASE_POLL_MS,
 	RELEASE_WAIT_MS,
 	type RefreshResult,
 	SESSION_REFRESH_CAP,
@@ -21,6 +21,9 @@ import {
 	savedAudioIsRunning,
 } from "../modules/streaming/capture-return-refresh.ts";
 import { createStreamSessionOrchestrator } from "../modules/streaming/stream-session-orchestrator.ts";
+
+/** Time passing while the session settles. */
+const MOMENT_MS = 250;
 
 /** A clock with timers, a stream and an engine, all set by the test. */
 function fixture(overrides: Partial<CaptureReturnRefreshDeps> = {}) {
@@ -60,6 +63,11 @@ function fixture(overrides: Partial<CaptureReturnRefreshDeps> = {}) {
 	const calls: string[] = [];
 	const logs: { event: string; meta: Record<string, unknown> }[] = [];
 	let restarting = 0;
+	const transitions = new Set<(next: LifecycleState) => void>();
+	/** A lifecycle transition, as the session publishes it. */
+	const publish = (next: LifecycleState) => {
+		for (const listener of [...transitions]) listener(next);
+	};
 	const refresh = createCaptureReturnRefresh({
 		now: () => state.now,
 		setTimer: (fn, ms) => {
@@ -94,6 +102,12 @@ function fixture(overrides: Partial<CaptureReturnRefreshDeps> = {}) {
 		},
 		released: () => state.released,
 		sessionLive: () => state.live ?? state.streaming,
+		onSessionTransition: (listener) => {
+			transitions.add(listener);
+			return () => {
+				transitions.delete(listener);
+			};
+		},
 		startAgain: async (stillWanted) => {
 			calls.push(`start:${stillWanted()}`);
 			// As the session does: the modem wait, then admission asks again.
@@ -153,6 +167,13 @@ function fixture(overrides: Partial<CaptureReturnRefreshDeps> = {}) {
 		refresh.captureError(undefined); // rejoined
 		refresh.captureError(undefined); // restored
 	};
+	/** The session settles into `next`: its flags follow, then the transition. */
+	const session = (next: "idle" | "streaming") => {
+		state.streaming = next === "streaming";
+		state.live = next === "streaming";
+		state.released = next === "idle";
+		publish(next);
+	};
 	return {
 		state,
 		refresh,
@@ -160,6 +181,12 @@ function fixture(overrides: Partial<CaptureReturnRefreshDeps> = {}) {
 		logs,
 		advance,
 		sourceReturns,
+		publish,
+		session,
+		/** Lifecycle observers still waiting for an outcome. */
+		observers: () => transitions.size,
+		/** Timers the refresh still holds. */
+		timers: () => timers.size,
 		restarting: () => restarting,
 	};
 }
@@ -318,12 +345,11 @@ describe("capture return refresh", () => {
 		await f.advance(SETTLE_MS);
 		expect(f.calls).toEqual(["begin", "refresh:hdmi"]);
 		// The engine still releases the session: no Start that would be busy.
-		await f.advance(RELEASE_POLL_MS * 4);
+		await f.advance(MOMENT_MS * 4);
 		expect(f.calls).toEqual(["begin", "refresh:hdmi"]);
 		expect(f.restarting()).toBe(1);
-		f.state.released = true;
-		f.state.streaming = false;
-		await f.advance(RELEASE_POLL_MS);
+		f.session("idle");
+		await f.advance(0);
 		expect(f.calls).toEqual(["begin", "refresh:hdmi", "start:true", "end"]);
 	});
 
@@ -332,7 +358,7 @@ describe("capture return refresh", () => {
 		f.state.results = ["rollback_failed"];
 		f.state.released = false;
 		f.sourceReturns();
-		await f.advance(SETTLE_MS + RELEASE_WAIT_MS + RELEASE_POLL_MS);
+		await f.advance(SETTLE_MS + RELEASE_WAIT_MS + MOMENT_MS);
 		expect(f.calls).toEqual(["begin", "refresh:hdmi", "end"]);
 		expect(f.logs.some((l) => l.event === "release not confirmed")).toBe(true);
 	});
@@ -394,9 +420,8 @@ describe("capture return refresh", () => {
 		expect(f.calls).toEqual(["begin", "refresh:hdmi", "end"]);
 		expect(f.restarting()).toBe(0);
 		expect(f.state.spent).toBe(0);
-		f.state.streaming = false;
-		f.state.released = true;
-		await f.advance(RELEASE_POLL_MS);
+		f.session("idle");
+		await f.advance(0);
 		expect(f.state.spent).toBe(1);
 		expect(f.logs.some((l) => l.event === "restoration spent")).toBe(true);
 	});
@@ -410,14 +435,12 @@ describe("capture return refresh", () => {
 		f.state.released = false;
 		f.sourceReturns();
 		await f.advance(SETTLE_MS + RELEASE_WAIT_MS * 2);
-		f.state.live = true;
-		await f.advance(RELEASE_POLL_MS);
+		f.session("streaming");
+		await f.advance(0);
 		expect(f.logs.some((l) => l.event === "restoration kept")).toBe(true);
 		// A loss that ends it later is not the rollback's end.
-		f.state.live = false;
-		f.state.streaming = false;
-		f.state.released = true;
-		await f.advance(RELEASE_POLL_MS * 4);
+		f.session("idle");
+		await f.advance(0);
 		expect(f.state.spent).toBe(0);
 	});
 
@@ -431,13 +454,12 @@ describe("capture return refresh", () => {
 		f.state.live = false;
 		f.state.released = false;
 		f.sourceReturns();
-		await f.advance(SETTLE_MS + RELEASE_POLL_MS);
+		await f.advance(SETTLE_MS + MOMENT_MS);
 		f.state.generation = undefined;
-		await f.advance(RELEASE_POLL_MS * 4);
+		await f.advance(MOMENT_MS * 4);
 		expect(f.state.spent).toBe(0);
-		f.state.streaming = false;
-		f.state.released = true;
-		await f.advance(RELEASE_POLL_MS);
+		f.session("idle");
+		await f.advance(0);
 		expect(f.state.spent).toBe(1);
 	});
 
@@ -449,10 +471,10 @@ describe("capture return refresh", () => {
 		f.state.live = false;
 		f.state.released = false;
 		f.sourceReturns();
-		await f.advance(SETTLE_MS + RELEASE_POLL_MS);
+		await f.advance(SETTLE_MS + MOMENT_MS);
 		f.state.generation = 2;
-		f.state.live = true;
-		await f.advance(RELEASE_POLL_MS);
+		f.session("streaming");
+		await f.advance(0);
 		expect(
 			f.logs.some(
 				(l) => l.event === "restoration kept" && l.meta.why === "replaced",
@@ -468,13 +490,12 @@ describe("capture return refresh", () => {
 		f.state.live = false;
 		f.state.released = false;
 		f.sourceReturns();
-		await f.advance(SETTLE_MS + RELEASE_WAIT_MS + RELEASE_POLL_MS);
+		await f.advance(SETTLE_MS + RELEASE_WAIT_MS + MOMENT_MS);
 		expect(f.logs.some((l) => l.event === "release not confirmed")).toBe(true);
 		expect(f.calls).toEqual(["begin", "refresh:hdmi", "end"]);
 		expect(f.state.spent).toBe(0);
-		f.state.streaming = false;
-		f.state.released = true;
-		await f.advance(RELEASE_POLL_MS);
+		f.session("idle");
+		await f.advance(0);
 		expect(f.calls).toEqual(["begin", "refresh:hdmi", "end"]);
 		expect(f.state.spent).toBe(1);
 	});
@@ -497,7 +518,7 @@ describe("capture return refresh", () => {
 		).toBe(true);
 		// A loss that ends it later is not the rollback's end.
 		f.state.streaming = false;
-		await f.advance(RELEASE_WAIT_MS + RELEASE_POLL_MS);
+		await f.advance(RELEASE_WAIT_MS + MOMENT_MS);
 		expect(f.state.spent).toBe(0);
 	});
 
@@ -509,11 +530,10 @@ describe("capture return refresh", () => {
 		f.state.live = false;
 		f.state.released = false;
 		f.sourceReturns();
-		await f.advance(SETTLE_MS + RELEASE_POLL_MS * 2);
+		await f.advance(SETTLE_MS + MOMENT_MS * 2);
 		expect(f.calls).toEqual(["begin", "refresh:hdmi"]);
-		f.state.streaming = false;
-		f.state.released = true;
-		await f.advance(RELEASE_POLL_MS);
+		f.session("idle");
+		await f.advance(0);
 		expect(f.calls).toEqual(["begin", "refresh:hdmi", "start:true", "end"]);
 	});
 
@@ -525,11 +545,10 @@ describe("capture return refresh", () => {
 		f.state.live = false;
 		f.state.released = false;
 		f.sourceReturns();
-		await f.advance(SETTLE_MS + RELEASE_POLL_MS * 2);
+		await f.advance(SETTLE_MS + MOMENT_MS * 2);
 		expect(f.state.spent).toBe(0);
-		f.state.streaming = false;
-		f.state.released = true;
-		await f.advance(RELEASE_POLL_MS);
+		f.session("idle");
+		await f.advance(0);
 		expect(f.state.spent).toBe(1);
 	});
 
@@ -549,11 +568,10 @@ describe("capture return refresh", () => {
 		f.state.savedIsRunning = false;
 		f.state.released = false;
 		f.sourceReturns();
-		await f.advance(SETTLE_MS + RELEASE_POLL_MS * 2);
+		await f.advance(SETTLE_MS + MOMENT_MS * 2);
 		expect(f.state.spent).toBe(0);
-		f.state.released = true;
-		f.state.streaming = false;
-		await f.advance(RELEASE_POLL_MS);
+		f.session("idle");
+		await f.advance(0);
 		expect(f.calls).toEqual(["begin", "refresh:hdmi", "end"]);
 		expect(f.state.spent).toBe(1);
 	});
@@ -699,11 +717,10 @@ describe("capture return refresh", () => {
 		f.state.results = ["rollback_failed"];
 		f.state.released = false;
 		f.sourceReturns();
-		await f.advance(SETTLE_MS + RELEASE_POLL_MS * 2);
+		await f.advance(SETTLE_MS + MOMENT_MS * 2);
 		f.state.intent = "saved-b";
-		f.state.released = true;
-		f.state.streaming = false;
-		await f.advance(RELEASE_POLL_MS);
+		f.session("idle");
+		await f.advance(0);
 		expect(f.calls).toEqual(["begin", "refresh:hdmi", "end"]);
 	});
 
@@ -757,8 +774,8 @@ describe("capture return refresh", () => {
 		f.sourceReturns();
 		await f.advance(SETTLE_MS);
 		f.state.intent = "saved-usb-mic";
-		f.state.released = true;
-		await f.advance(RELEASE_POLL_MS);
+		f.session("idle");
+		await f.advance(0);
 		expect(f.calls).toEqual(["begin", "refresh:hdmi", "end"]);
 		expect(f.state.spent).toBe(1);
 
@@ -956,6 +973,7 @@ describe("a failed rollback's restoration follows the session's outcome", () => 
 			},
 			onStreamStopped: (cause) => noteStreamStopped(cause, io),
 			holdRestoration: () => holdArmedStreamMarker(io),
+			setLifecycleState: (state) => f.publish(state),
 			changeRuntimeConfig: async () => {
 				// The engine's own verdict, or a reply lost on the way.
 				if (origin === "local") throw new Error("control socket closed");
@@ -999,7 +1017,7 @@ describe("a failed rollback's restoration follows the session's outcome", () => 
 			f.sourceReturns();
 			await f.advance(SETTLE_MS);
 			expect((await change.promise).result).toBe("rollback_failed");
-			await f.advance(RELEASE_POLL_MS * 2);
+			await f.advance(MOMENT_MS * 2);
 			expect(now().snapshot().state).toBe("reconciling");
 			expect(f.state.streaming).toBe(true);
 			expect(f.calls).toEqual(["begin", "refresh:hdmi", "end"]);
@@ -1023,7 +1041,7 @@ describe("a failed rollback's restoration follows the session's outcome", () => 
 					streaming: false,
 					vacant: true,
 				});
-			for (let n = 0; n < 4; n++) await t.f.advance(RELEASE_POLL_MS);
+			for (let n = 0; n < 4; n++) await t.f.advance(MOMENT_MS);
 			expect(t.s.snapshot().state).toBe("idle");
 			expect(t.restoration()).toBe("blocked");
 		});
@@ -1033,11 +1051,11 @@ describe("a failed rollback's restoration follows the session's outcome", () => 
 			await t.failRollback();
 			// Cleanup clears the generation before the sender has exited.
 			t.f.state.generation = undefined;
-			await t.f.advance(RELEASE_POLL_MS * 2);
+			await t.f.advance(MOMENT_MS * 2);
 			t.engine.state = "idle";
 			t.released.resolve();
 			if (origin === "local") await t.s.reconcile();
-			for (let n = 0; n < 4; n++) await t.f.advance(RELEASE_POLL_MS);
+			for (let n = 0; n < 4; n++) await t.f.advance(MOMENT_MS);
 			expect(t.s.snapshot().state).toBe("idle");
 			expect(t.restoration()).toBe("blocked");
 		});
@@ -1050,9 +1068,89 @@ describe("a failed rollback's restoration follows the session's outcome", () => 
 		await t.f.advance(RELEASE_WAIT_MS);
 		t.engine.state = "streaming";
 		await t.s.reconcile();
-		await t.f.advance(RELEASE_POLL_MS * 2);
+		await t.f.advance(MOMENT_MS * 2);
 		expect(t.s.snapshot().state).toBe("streaming");
 		expect(t.f.logs.some((l) => l.event === "restoration kept")).toBe(true);
+		expect(t.restoration()).toBe("restore");
+	});
+
+	test("nothing polls while the session reconciles", async () => {
+		const t = await session("local");
+		await t.failRollback();
+		expect(t.f.timers()).toBe(0);
+		expect(t.f.observers()).toBe(1);
+	});
+
+	for (const origin of ["engine", "local"] as const)
+		test(`spent with the Idle commit, before any timer runs (${origin} verdict)`, async () => {
+			const t = await session(origin);
+			await t.failRollback();
+			await t.f.advance(RELEASE_WAIT_MS * 2);
+			expect(t.restoration()).toBe("restore");
+			t.engine.state = "idle";
+			t.released.resolve();
+			if (origin === "local") await t.s.reconcile();
+			for (let n = 0; n < 6; n++) await t.f.advance(1);
+			expect(t.s.snapshot().state).toBe("idle");
+			expect(t.s.streamLiveness()).toBe("idle");
+			expect(t.f.state.streaming).toBe(false);
+			// A backend exit right after the commit finds nothing to restore.
+			expect(t.restoration()).toBe("blocked");
+			expect(t.f.observers()).toBe(0);
+		});
+
+	for (const liveMs of [50, 500])
+		test(`confirmed live again for ${liveMs} ms, then an independent engine loss: kept`, async () => {
+			const t = await session("local");
+			t.engine.unproven = true;
+			await t.failRollback();
+			await t.f.advance(RELEASE_WAIT_MS * 2);
+			t.engine.state = "streaming";
+			await t.s.reconcile();
+			expect(t.s.snapshot().state).toBe("streaming");
+			expect(t.s.snapshot().generation).toBe(t.f.state.generation);
+			expect(t.f.observers()).toBe(0);
+			await t.f.advance(liveMs);
+			expect(t.restoration()).toBe("restore");
+			// The recovered stream is lost on its own: its restoration stands.
+			await t.s.retireLostSession();
+			t.f.state.generation = undefined;
+			t.engine.unproven = false;
+			t.engine.state = "idle";
+			t.released.resolve();
+			await t.s.reconcile();
+			for (let n = 0; n < 6; n++) await t.f.advance(MOMENT_MS);
+			expect(t.s.snapshot().state).toBe("idle");
+			expect(t.restoration()).toBe("restore");
+		});
+
+	test("confirmed live with no local generation after retirement: kept, and the observer ends", async () => {
+		const t = await session("local");
+		t.engine.unproven = true;
+		await t.failRollback();
+		await t.s.retireLostSession();
+		t.f.state.generation = undefined;
+		t.engine.state = "streaming";
+		await t.s.reconcile();
+		expect(t.s.snapshot().state).toBe("streaming");
+		expect(t.f.state.generation).toBeUndefined();
+		// Only this process launches here: a live session it adopts after
+		// retiring its own is that same stream, so the restoration stays.
+		expect(
+			t.f.logs.some(
+				(l) => l.event === "restoration kept" && l.meta.why === "live",
+			),
+		).toBe(true);
+		expect(t.f.observers()).toBe(0);
+		expect(t.restoration()).toBe("restore");
+		// A later loss of it is not the rollback's end.
+		await t.s.retireLostSession();
+		t.engine.unproven = false;
+		t.engine.state = "idle";
+		t.released.resolve();
+		await t.s.reconcile();
+		for (let n = 0; n < 6; n++) await t.f.advance(MOMENT_MS);
+		expect(t.s.snapshot().state).toBe("idle");
 		expect(t.restoration()).toBe("restore");
 	});
 });
