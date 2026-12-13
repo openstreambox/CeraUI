@@ -24,6 +24,7 @@ const state = vi.hoisted(() => ({
 	optimismState: "idle" as "idle" | "starting" | "stopping",
 	lifecycle: undefined as LifecycleState | undefined,
 	change: undefined as ConfigChangeView,
+	restarting: undefined as boolean | undefined,
 }));
 
 // LiveView statically imports `navElements` from `$lib/config`, which transitively
@@ -50,7 +51,10 @@ vi.mock("$lib/rpc/subscriptions.svelte", () => ({
 	getNetif: () => ({}),
 	getRelays: () => undefined,
 	getManagedIngestAccounts: () => [],
-	getStatus: () => ({ stream_lifecycle: state.lifecycle }),
+	getStatus: () => ({
+		stream_lifecycle: state.lifecycle,
+		connection_restarting: state.restarting,
+	}),
 	getPipelines: () => ({ pipelines: {} }),
 	getSources: () => undefined,
 }));
@@ -104,6 +108,7 @@ beforeEach(() => {
 	state.optimismState = "idle";
 	state.lifecycle = undefined;
 	state.change = undefined;
+	state.restarting = undefined;
 });
 
 describe("LiveView Apply progress", () => {
@@ -126,6 +131,15 @@ describe("LiveView Apply progress", () => {
 			"status",
 		);
 		expect(queryByTestId("config-change-pending")).toBeNull();
+	});
+
+	it("shows no settings banner while the device refreshes its own capture", () => {
+		state.isStreaming = true;
+		state.lifecycle = "reconfiguring";
+		state.restarting = true;
+		const { queryByTestId } = render(LiveView);
+		expect(queryByTestId("config-change-pending")).toBeNull();
+		expect(queryByTestId("config-change-applying")).toBeNull();
 	});
 });
 
