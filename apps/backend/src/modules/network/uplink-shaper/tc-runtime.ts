@@ -5,7 +5,10 @@ import { SHAPER_CONFIG, ShaperUnavailableError } from "./contracts.ts";
 export async function readRootQdisc(ifname: string): Promise<RootQdisc> {
 	try {
 		return parseRootQdisc(
-			await applyTrafficControl(["qdisc", "show", "dev", ifname]),
+			// Read on every shaper tick: keep it out of the per-call debug trace.
+			await applyTrafficControl(["qdisc", "show", "dev", ifname], undefined, {
+				quiet: true,
+			}),
 		);
 	} catch (error) {
 		throw new ShaperUnavailableError(
@@ -27,15 +30,19 @@ export function parseRootQdisc(output: string): RootQdisc {
 }
 
 export async function readClientBacklog(ifname: string): Promise<number> {
-	const output = await applyTrafficControl([
-		"-s",
-		"qdisc",
-		"show",
-		"dev",
-		ifname,
-		"parent",
-		`${SHAPER_CONFIG.rootHandle}2`,
-	]);
+	const output = await applyTrafficControl(
+		[
+			"-s",
+			"qdisc",
+			"show",
+			"dev",
+			ifname,
+			"parent",
+			`${SHAPER_CONFIG.rootHandle}2`,
+		],
+		undefined,
+		{ quiet: true },
+	);
 	return parseBacklogBytes(output);
 }
 

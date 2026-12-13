@@ -34,7 +34,7 @@ describe("qdisc ownership", () => {
 		},
 	);
 
-	test("reapplies an already-owned root idempotently by reserved handle", async () => {
+	test("rebuilds an inherited owned root once, then reapplies without tc mutations", async () => {
 		const log: string[] = [];
 		const applier = new UplinkShaperApplier({
 			readRoot: async () => ({ kind: "prio", handle: "ca00:" }),
@@ -42,12 +42,15 @@ describe("qdisc ownership", () => {
 			readBacklog: async () => 0,
 		});
 		await applier.apply(request);
+		const firstApply = [...log];
 		await applier.apply(request);
+		expect(firstApply[0]).toBe("qdisc del dev wwan0 root handle ca00:");
 		expect(
-			log.filter((line) =>
+			firstApply.filter((line) =>
 				line.includes("qdisc replace dev wwan0 root handle ca00:"),
 			),
-		).toHaveLength(2);
+		).toHaveLength(1);
+		expect(log).toEqual(firstApply);
 	});
 
 	test("backend restart reloads the recorded default before reconciling its owned handle", async () => {

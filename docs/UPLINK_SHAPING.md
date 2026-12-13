@@ -23,6 +23,39 @@ realized `algorithm` (`cake` or `htb-fq_codel`). A failed inventory/apply publis
 `shaper_unavailable` with `priorityDegraded: true`; hotspot/shared-LAN forwarding
 continues, honestly unshaped. This failure path never disables todo 9's steering/NAT.
 
+## Transitions
+
+The kernel refuses `tc qdisc replace` when the new qdisc kind differs from the one
+already at that handle ("Invalid qdisc name: must match existing qdisc"). The idle
+root (`fq_codel`) and the streaming root (`prio`) share `ca00:`, and the CAKE and HTB
+client children share `ca20:`, so a plain replace cannot move between them. The
+applier remembers the tree it installed on each interface:
+
+- Same tree shape (a cap change, or an unchanged tick): only the tc commands that
+  differ from the installed plan run. An unchanged tick issues no tc mutation.
+- Different shape (idle ↔ streaming, CAKE ↔ HTB), or an owned `ca00:` root the
+  applier did not install itself (backend restart): it runs
+  `tc qdisc del dev <if> root handle ca00:` first, then the full plan. Deleting the
+  root frees its classes, children and filters, so no filter is left behind. nft
+  marks belong to steering and are untouched.
+- If a command fails after the old root was removed, the partial `ca00:` tree is
+  deleted again so the interface falls back to the kernel default rather than a
+  half-built hierarchy, and the next attempt starts from that clean state.
+
+When CAKE is refused and HTB succeeds, HTB stays in use for the rest of that stream
+instead of rebuilding the tree on every tick; the next stream probes CAKE again.
+
+## Failure reporting
+
+`tickUplinkShaper` runs every 5 s, so a persistent failure must not log every tick.
+`UplinkShaperFailureReporter` (`SHAPER_FAILURE_POLICY`) warns once when a failure
+starts or its reason/message changes, then at most every 5 minutes with the failure
+and suppressed-tick counts. After 3 identical failures it backs off retries
+exponentially (10 s doubling to 5 minutes). A change of intent (stream edge or shared
+uplink set) retries at once. Recovery logs `uplink shaper available again` once.
+Root inventory and backlog reads skip the per-call debug trace because they run on
+every tick.
+
 ## Adaptive cap
 
 All policy constants live in `SHAPER_CONFIG`. A stream edge starts every shared
@@ -42,7 +75,8 @@ over only kernel defaults (`mq`, `fq_codel`, `noqueue`, `pfifo_fast`) or its own
 reserved `ca00:` handle. A foreign custom qdisc yields `foreign_qdisc` with zero tc
 mutations. The prior default is recorded per interface; removing an interface from
 the steering-owned set or stopping the module restores it. Backend restart recovery
-recognizes `ca00:` as already owned and uses `replace`. The recorded default is
+recognizes `ca00:` as already owned, deletes that inherited tree once and rebuilds it
+(see Transitions). The recorded default is
 persisted at `/run/ceralive/uplink-shaper-roots.json`, so backend restart and the
 future systemd ExecStop backstop share one restoration input rather than relying
 on process memory.
@@ -63,6 +97,14 @@ backstop and is intentionally not authored in this repository.
 - Table tests cover AIMD clamps, congestion inputs, starvation resistance, and stale hold.
 - Ownership tests cover all recognized defaults, module-owned restart recovery,
   foreign-root refusal, fallback, and restoration order.
+- `uplink-shaper-transitions.test.ts` runs the applier against a fake tc kernel that
+  enforces the kind-change refusal and pins the exact command list for
+  idle → streaming → idle, cap changes, a filter refused halfway (rollback), CAKE
+  refusal with HTB fallback, restart over a stale owned root, and teardown.
+- `uplink-shaper-failure-report.test.ts` pins the warn rate over an hour of failing
+  ticks, the retry backoff, immediate retry on a new intent, and recovery logging.
+- `uplink-shaper-transitions-netns.test.ts` drives the applier against a real veth
+  under `unshare -rn` through idle → streaming → idle → streaming and teardown.
 - `uplink-shaper-netns.test.ts` issues the generated nft/tc commands under
   `unshare -rn`; forwarded marked traffic increments the capped client leaf while
   unmarked local traffic increments the uncapped local leaf.

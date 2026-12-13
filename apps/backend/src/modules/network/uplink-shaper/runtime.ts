@@ -8,6 +8,7 @@ import { readDesiredSteeringState } from "../uplink-steering/state-builder.ts";
 import { type RootQdisc, UplinkShaperApplier } from "./applier.ts";
 import { SHAPER_OWNERSHIP_PATH } from "./contracts.ts";
 import { UplinkShaperCoordinator } from "./coordinator.ts";
+import { shaperIntent, UplinkShaperFailureReporter } from "./failure-report.ts";
 import { readShaperOwnership } from "./ownership-authority.ts";
 import { publishShaperAvailable, publishShaperUnavailable } from "./status.ts";
 import { readClientBacklog, readRootQdisc } from "./tc-runtime.ts";
@@ -20,6 +21,11 @@ const applier = new UplinkShaperApplier({
 	readBacklog: readClientBacklog,
 	readRecordedRoots,
 	writeRecordedRoots,
+});
+
+const failures = new UplinkShaperFailureReporter({
+	now: () => performance.now(),
+	logger,
 });
 
 let enabled = false;
@@ -41,11 +47,13 @@ export async function initUplinkShaper(): Promise<void> {
 
 export async function tickUplinkShaper(): Promise<void> {
 	if (!enabled) return;
+	// Steering read failures are reported (rate-limited) under their own intent.
+	let intent = "steering";
 	try {
 		const steering = await readDesiredSteeringState();
 		if ("pending" in steering) return;
 		const telemetry = buildLinkTelemetry()?.links ?? [];
-		await coordinator.update({
+		const update = {
 			streaming: getStreamLifecycleState() === "streaming",
 			sharedUplinks: steering.uplinks.map((uplink) => ({
 				identity: uplink.identity,
@@ -58,12 +66,14 @@ export async function tickUplinkShaper(): Promise<void> {
 				nakCount: sample.nak_count,
 				stale: sample.stale,
 			})),
-		});
+		};
+		intent = shaperIntent(update);
+		if (!failures.shouldAttempt(intent)) return;
+		await coordinator.update(update);
+		failures.recordSuccess();
 	} catch (error) {
 		publishShaperUnavailable(error);
-		logger.warn("uplink shaper unavailable; client sharing remains unshaped", {
-			err: error,
-		});
+		failures.recordFailure(intent, error);
 	}
 }
 
