@@ -205,6 +205,8 @@ describe("OPI-D1 through the runtime", () => {
 			runPackageCheck: async () => null,
 			readSlotSyncEvidence: async () => evidenceFor(receipt),
 			readRootSlots: async () => raucSlots("B"),
+			// No RAUC install waits for activation: the host is never asked.
+			readStagedActivation: async () => "consumed" as const,
 			startSlotSync: async () => {
 				starts++;
 			},
