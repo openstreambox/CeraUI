@@ -40,8 +40,9 @@
   mute changed since. A refused or reverted change leaves the stream as it
   was, still silent: one supervised connection restart (Stop, then Start). A
   change whose rollback failed ended the stream: once the engine confirmed the
-  release, a supervised Start, then the reconnect window when it failed. An
-  engine cancellation is final.
+  release, a supervised Start, then the reconnect window when it failed. When
+  the saved settings would launch another stream, nothing starts and the ended
+  stream's restoration marker is spent. An engine cancellation is final.
 
   The launch check (operator Stop, saved launch, live mute) goes with each
   Start these fallbacks cause: it is read before the fallback asks, after the
@@ -250,6 +251,9 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 		const relaunchable = deps.savedIsRunning();
 		const intent = deps.relaunchIntent();
 		const unchanged = () => deps.relaunchIntent() === intent;
+		// The marker of the stream this refresh may end: spent when a failed
+		// rollback ends it and nothing here starts it again.
+		const spendRestoration = deps.holdRestoration();
 		const startedAt = deps.now();
 		/** The floor runs from a change the engine took; a busy one leaves it. */
 		const dispatch = async () => {
@@ -300,6 +304,7 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 					deps.log("saved settings differ from the stream that ran", {
 						generation,
 					});
+					spendRestoration();
 					return;
 				}
 				await startEnded(generation, stillWanted, unchanged);

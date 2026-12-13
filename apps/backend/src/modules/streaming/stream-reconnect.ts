@@ -451,7 +451,15 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		ep.spendRestoration = deps.holdRestoration();
 	};
 	const refreshSavedRestoration = (ep: Episode) => {
-		if (ep.start === deps.start && !automaticOff(ep)) rearm(ep);
+		if (ep.start !== deps.start || automaticOff(ep)) return;
+		if (ep.launchCurrent?.() === false) {
+			// The restart caller's check keeps the saved settings off air until
+			// Keep trying: restoration may bring back neither them nor the
+			// stream the window held.
+			ep.spendRestoration();
+			return;
+		}
+		rearm(ep);
 	};
 
 	const nextDue = (ep: Episode): number => {
@@ -569,7 +577,13 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		// Read live: Keep trying makes an attempt already on its way the
 		// streamer's own, so the restart's check stops applying to it.
 		const launchCurrent = ep.launchCurrent;
-		const launchWanted = () => ep.launchCurrent?.() ?? true;
+		/** The restart's check said no to this attempt. */
+		let refused = false;
+		const launchWanted = () => {
+			const wanted = ep.launchCurrent?.() ?? true;
+			if (!wanted) refused = true;
+			return wanted;
+		};
 		void ep
 			.start(
 				() => episode === ep && ep.phase === "reconnecting" && launchWanted(),
@@ -589,10 +603,10 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 				}
 				if (
 					CANCELLED_RESULTS.has(result) &&
+					refused &&
 					launchCurrent !== undefined &&
 					ep.launchCurrent !== launchCurrent &&
-					ep.phase === "reconnecting" &&
-					!launchCurrent()
+					ep.phase === "reconnecting"
 				) {
 					// The restart's check refused this attempt just before Keep trying
 					// made the window the streamer's own: that window tries again.

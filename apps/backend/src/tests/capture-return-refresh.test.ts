@@ -346,13 +346,16 @@ describe("capture return refresh", () => {
 		]);
 	});
 
-	test("no Start after a failed rollback when the saved settings differ", async () => {
+	test("no Start after a failed rollback when the saved settings differ, and the ended stream's restoration is spent", async () => {
 		const f = fixture();
 		f.state.results = ["rollback_failed"];
 		f.state.savedIsRunning = false;
 		f.sourceReturns();
 		await f.advance(SETTLE_MS);
 		expect(f.calls).toEqual(["begin", "refresh:hdmi", "end"]);
+		// The rollback ended the stream and nothing starts it again: a backend
+		// restart on the same boot must not bring it back either.
+		expect(f.state.spent).toBe(1);
 	});
 
 	test("an operator Stop while the refresh is outstanding is not overtaken", async () => {
