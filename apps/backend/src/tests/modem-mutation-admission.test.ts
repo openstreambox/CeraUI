@@ -116,25 +116,23 @@ describe("INTERNAL origins AWAIT instead of failing", () => {
 			beginRecoveryBarrier();
 			let launched = 0;
 			let settled: StartResult | undefined;
-			void orchestrator()
-				.start({
-					origin,
-					launch: async () => {
-						launched += 1;
-					},
-				})
-				.then((result) => {
-					settled = result;
-				});
+			const starting = orchestrator().start({
+				origin,
+				launch: async () => {
+					launched += 1;
+				},
+			});
+			void starting.then((result) => {
+				settled = result;
+			});
 
 			await settleMicrotasks();
 			expect(launched).toBe(0);
 			expect(settled).toBeUndefined();
 
 			completeRecoveryBarrier();
-			await settleMicrotasks();
+			expect((await starting).result).toBe("started");
 			expect(launched).toBe(1);
-			expect(settled?.result).toBe("started");
 		});
 	}
 });

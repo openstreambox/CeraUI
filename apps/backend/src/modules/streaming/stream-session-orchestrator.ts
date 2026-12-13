@@ -53,7 +53,9 @@ import {
 import {
 	captureOperatorStopIntent,
 	noteOperatorStopIntent,
+	onOperatorStopIntent,
 } from "./operator-stop-intent.ts";
+import { onRecoveryBarrierRaised } from "./recovery-barrier.ts";
 import {
 	classifyStartFailure,
 	type RetryPolicy,
@@ -65,6 +67,8 @@ import {
 	ENGINE_TRANSITION_STOP_DEADLINE_MS,
 	LOSS_HANDOFF_BOUND_MS,
 	RECONFIGURE_DEADLINE_MS,
+	RESTORATION_START_DEADLINE_MARGIN_MS,
+	RESTORATION_START_DEADLINE_MS,
 	STOP_DEADLINE_MS,
 } from "./start-lifecycle-timing.ts";
 import { retirementState, retirementStep } from "./stop-retirement-state.ts";
@@ -340,15 +344,13 @@ export type StreamSessionOrchestratorDeps = {
 	 */
 	readonly admitLifecycle?: () => LifecycleAdmission;
 	/**
-	 * A dead-bearer reconnect's link teardown (`lifecycle-admission.ts`). Every
-	 * origin waits it out rather than failing, because no start origin retries
-	 * a refusal; the hold is bounded and no new one begins while a Start waits.
-	 * After `budgetMs` the Start goes on to admission, which refuses it with
-	 * `modem_transition_active` if the interlock is somehow still held.
+	 * Every origin waits for dead-bearer teardown. Restoration also waits for
+	 * active per-device mutations, within the same budget. Admission still
+	 * refuses with `modem_transition_active` if a hold outlasts the budget.
 	 */
-	readonly linkTeardown?: {
-		/** Resolves when the current teardown releases; undefined when none holds. */
-		readonly settled: () => Promise<void> | undefined;
+	readonly modemAdmissionWait?: {
+		readonly held: (origin: StreamLaunchOrigin) => boolean;
+		readonly onRelease: (listener: () => void) => () => void;
 		/** Blocks new teardowns until the returned function runs. */
 		readonly beginWait: () => () => void;
 		readonly budgetMs: number;
@@ -379,7 +381,9 @@ export type StreamSessionOrchestratorDeps = {
 	 * A modem whose failed rollback holds GLOBAL stream autostart. Fail-closed:
 	 * the device cannot say what state that modem is in, so it does not bond it.
 	 */
-	readonly blockingMutation?: () => { readonly stableKey: string } | undefined;
+	readonly blockingMutation?: (
+		deferActiveMutation?: boolean,
+	) => { readonly stableKey: string } | undefined;
 	/**
 	 * The update orchestrator's D8 admission check (Todo 37), consulted once
 	 * every prior admission gate above has already passed — see the ordering
@@ -388,6 +392,8 @@ export type StreamSessionOrchestratorDeps = {
 	 * on this type.
 	 */
 	readonly admitUpdate?: () => Promise<StreamStartUpdateAdmission>;
+	/** Discard preparation for a timed-out Start that still owns admission. */
+	readonly onUpdateAdmissionTimeout?: () => void;
 	/**
 	 * Sets/clears `/run/ceralive/streaming` — the same sentinel the image-side
 	 * `ceralive-rauc-activate.sh` (Todo 28) checks before staging an OTA
@@ -529,13 +535,23 @@ export type StreamSessionOrchestrator = {
 	) => void;
 };
 
-/** `promise`, or `ms` elapsing, whichever comes first; the timer never outlives it. */
-function settledWithin(promise: Promise<void>, ms: number): Promise<void> {
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	const elapsed = new Promise<void>((resolve) => {
-		timer = setTimeout(resolve, Math.max(0, ms));
+const START_DEADLINE_ELAPSED = Symbol("start deadline elapsed");
+
+function waitForModemHoldChange(
+	onRelease: (listener: () => void) => () => void,
+	ms: number,
+): Promise<void> {
+	const { promise, resolve } = Promise.withResolvers<void>();
+	const removeRelease = onRelease(resolve);
+	const removeStop = onOperatorStopIntent(resolve);
+	const removeRecovery = onRecoveryBarrierRaised(resolve);
+	const timer = setTimeout(resolve, ms);
+	return promise.finally(() => {
+		clearTimeout(timer);
+		removeRecovery();
+		removeStop();
+		removeRelease();
 	});
-	return Promise.race([promise, elapsed]).finally(() => clearTimeout(timer));
 }
 
 export function createStreamSessionOrchestrator(
@@ -655,6 +671,20 @@ export function createStreamSessionOrchestrator(
 		deps.cancelLaunchDeadline ??
 		((timer: ReturnType<typeof globalThis.setTimeout> | number) =>
 			globalThis.clearTimeout(timer));
+	const beforeStartDeadline = <T>(
+		work: Promise<T>,
+		deadline: number | undefined,
+	): Promise<T | typeof START_DEADLINE_ELAPSED> => {
+		if (deadline === undefined) return work;
+		const expiry = Promise.withResolvers<typeof START_DEADLINE_ELAPSED>();
+		const timer = scheduleLaunchDeadline(
+			() => expiry.resolve(START_DEADLINE_ELAPSED),
+			Math.max(0, deadline - now()),
+		);
+		return Promise.race([work, expiry.promise])
+			.then((result) => (now() >= deadline ? START_DEADLINE_ELAPSED : result))
+			.finally(() => cancelLaunchDeadline(timer));
+	};
 
 	const cleanup = createSessionCleanup(deps, {
 		schedule: scheduleTimeout,
@@ -906,13 +936,30 @@ export function createStreamSessionOrchestrator(
 	): Promise<SessionStartResult> => {
 		const currentIntent = captureOperatorStopIntent();
 		const attemptId = deps.createAttemptId();
+		const restoration = request.origin === "restoration";
+		const launchDeadlineAt = restoration
+			? now() +
+				RESTORATION_START_DEADLINE_MS -
+				stopDeadlineMs -
+				RESTORATION_START_DEADLINE_MARGIN_MS
+			: undefined;
+		const admissionTimedOut = () =>
+			currentIntent()
+				? refuseStart(attemptId, "start_timeout", "start_admission_deadline")
+				: ({ result: "cancelled", attemptId, stopCause: "operator" } as const);
 
 		// The barrier is consulted BEFORE the duplicate-start check, because it is
-		// the only gate whose internal answer is to WAIT: awaiting first means an
+		// an internal origin waits for replay to finish: awaiting first means an
 		// internal origin is judged against the state replay left behind rather
 		// than the one it raced.
 		if (INTERNAL_LAUNCH_ORIGINS.has(request.origin)) {
-			await deps.awaitRecovery?.();
+			const recovery = deps.awaitRecovery?.();
+			if (
+				recovery !== undefined &&
+				(await beforeStartDeadline(recovery, launchDeadlineAt)) ===
+					START_DEADLINE_ELAPSED
+			)
+				return admissionTimedOut();
 		} else if (deps.recoveryPending?.() === true) {
 			return refuseStart(attemptId, "recovery_pending", "recovery_pending");
 		}
@@ -935,7 +982,7 @@ export function createStreamSessionOrchestrator(
 		// Only an operator Stop moves this intent.
 		if (!currentIntent())
 			return { result: "cancelled", attemptId, stopCause: "operator" };
-		const blocked = deps.blockingMutation?.();
+		const blocked = deps.blockingMutation?.(restoration);
 		if (blocked !== undefined) {
 			return refuseStart(attemptId, "mutation_blocked", blocked.stableKey);
 		}
@@ -945,31 +992,50 @@ export function createStreamSessionOrchestrator(
 			runtimeObservations === 0 &&
 			!cleanup.pending &&
 			flight() === undefined
-		)
-			await reconcile();
+		) {
+			if (
+				(await beforeStartDeadline(reconcile(), launchDeadlineAt)) ===
+				START_DEADLINE_ELAPSED
+			)
+				return admissionTimedOut();
+		}
 		if (
 			!cleanup.pending &&
 			flight() === undefined &&
 			!ownership.launchPending &&
 			ownership.state === "streaming" &&
 			deps.getStreamingStatus?.() === false
-		)
-			await reconcile();
+		) {
+			if (
+				(await beforeStartDeadline(reconcile(), launchDeadlineAt)) ===
+				START_DEADLINE_ELAPSED
+			)
+				return admissionTimedOut();
+		}
 		// A Stop can leave a cut change's verdict owed, whichever path idled. A Start
 		// that carries a person's values (Go Live, a dashboard Start, their retries)
 		// is refused until it settles, never merged with it; an internal start sends
-		// no values and reads the settled config after waiting.
+		// no values and reads the settled config after waiting. A restoration waits
+		// only within its launch deadline.
 		const changeSettled = stagedChangeSettled();
 		if (changeSettled !== undefined && ownership.state === "idle") {
 			if (request.origin === "ui" || request.origin === "remote-control")
 				return { result: "busy", attemptId, reason: "change_settling" };
-			await changeSettled;
+			if (
+				(await beforeStartDeadline(changeSettled, launchDeadlineAt)) ===
+				START_DEADLINE_ELAPSED
+			)
+				return admissionTimedOut();
 		}
 		if (captureRecoveryPending()) {
-			const verdict = await import("./config-change-reconcile-wiring.ts").then(
-				({ runInflightConfigChangeReconciliation }) =>
-					runInflightConfigChangeReconciliation(),
+			const verdict = await beforeStartDeadline(
+				import("./config-change-reconcile-wiring.ts").then(
+					({ runInflightConfigChangeReconciliation }) =>
+						runInflightConfigChangeReconciliation(),
+				),
+				launchDeadlineAt,
 			);
+			if (verdict === START_DEADLINE_ELAPSED) return admissionTimedOut();
 			// A proved install can supersede the values a caller already
 			// submitted. Only permanent uncertainty leaves that intent intact.
 			if (
@@ -980,22 +1046,27 @@ export function createStreamSessionOrchestrator(
 				return { result: "busy", attemptId, reason: "change_settling" };
 		}
 
-		// A link teardown is waited out within its budget. Asked again after
+		// Modem holds share one wait budget. Check again after
 		// every wake; the loop's last ask, the end of the wait and the admission
 		// below run with no await between them, so a new teardown cannot slip in.
-		// No teardown: no await at all.
-		const teardown = deps.linkTeardown;
-		if (teardown?.settled() !== undefined) {
-			const endWait = teardown.beginWait();
+		// With no eligible hold there is no await.
+		const wait = deps.modemAdmissionWait;
+		const firstHold = wait?.held(request.origin) === true;
+		if (wait !== undefined && firstHold) {
+			const endWait = wait.beginWait();
 			// Monotonic: an NTP step at boot must not end the wait early.
-			const deadline = performance.now() + teardown.budgetMs;
+			const deadline = Math.min(
+				now() + wait.budgetMs,
+				launchDeadlineAt ?? Infinity,
+			);
 			try {
-				for (
-					let pending = teardown.settled();
-					pending !== undefined && performance.now() < deadline;
-					pending = teardown.settled()
+				while (
+					currentIntent() &&
+					deps.recoveryPending?.() !== true &&
+					now() < deadline &&
+					wait.held(request.origin)
 				)
-					await settledWithin(pending, deadline - performance.now());
+					await waitForModemHoldChange(wait.onRelease, deadline - now());
 			} finally {
 				endWait();
 			}
@@ -1010,6 +1081,16 @@ export function createStreamSessionOrchestrator(
 			return { result: "cancelled", attemptId };
 		if (request.stillWanted?.() === false)
 			return { result: "cancelled", attemptId };
+		if (firstHold || restoration) {
+			// Settlement may have raised the replay barrier or published a block.
+			if (deps.recoveryPending?.() === true)
+				return refuseStart(attemptId, "recovery_pending", "recovery_pending");
+			const blocked = deps.blockingMutation?.();
+			if (blocked !== undefined)
+				return refuseStart(attemptId, "mutation_blocked", blocked.stableKey);
+		}
+		if (launchDeadlineAt !== undefined && now() >= launchDeadlineAt)
+			return admissionTimedOut();
 		if (
 			ownership.state !== "idle" ||
 			ownership.streamLiveness() !== "idle" ||
@@ -1026,38 +1107,42 @@ export function createStreamSessionOrchestrator(
 		// lease-busy answer) and before the attempt goes in-flight below, because
 		// a modem re-enumeration admitted alongside it would tear a bond link out
 		// from under a launch that has already spawned the sender.
-		const admitLifecycle = deps.admitLifecycle;
-		// A cut Start retires once its lease is free; a profile restart waits for that.
-		const retirement = Promise.withResolvers<void>();
-		const ticket = { attemptId, retired: retirement.promise };
-		const admittedOrRefused = async (): Promise<SessionStartResult> =>
-			refuseUnownedSender(attemptId) ??
-			(await admittedStart(ticket, request, currentIntent));
-		if (admitLifecycle === undefined)
-			return await admittedOrRefused().finally(retirement.resolve);
-
-		const admission = admitLifecycle();
-		if (!admission.admitted) {
+		const admission = deps.admitLifecycle?.();
+		if (admission?.admitted === false) {
 			// `start_invalid` renders as "check your settings", which is wrong
 			// advice for a modem that is re-enumerating — nothing is misconfigured.
 			const failureClass =
 				admission.refusal === MODEM_TRANSITION_ACTIVE
 					? "modem_transition_active"
 					: "start_invalid";
-			return {
-				result: "failed",
-				attemptId,
-				failure: typedStartFailure(
-					attemptId,
-					"params",
-					failureClass,
-					admission.refusal,
-				),
-			};
+			return refuseStart(attemptId, failureClass, admission.refusal);
 		}
-		return await releasingLease(admission.lease, admittedOrRefused).finally(
-			retirement.resolve,
-		);
+		// A cut Start retires once its lease is free; a profile restart waits for that.
+		const retirement = Promise.withResolvers<void>();
+		const ticket = { attemptId, retired: retirement.promise };
+		// An answer given at the deadline does not end the Start: the lease and the
+		// retirement stay with it until it settles.
+		const earlyResponse =
+			launchDeadlineAt === undefined
+				? undefined
+				: Promise.withResolvers<SessionStartResult>();
+		const admittedOrRefused = async (): Promise<SessionStartResult> =>
+			refuseUnownedSender(attemptId) ??
+			(await admittedStart(
+				ticket,
+				request,
+				currentIntent,
+				launchDeadlineAt,
+				earlyResponse?.resolve,
+			));
+		const completion = (
+			admission === undefined
+				? admittedOrRefused()
+				: releasingLease(admission.lease, admittedOrRefused)
+		).finally(retirement.resolve);
+		return await (earlyResponse === undefined
+			? completion
+			: Promise.race([completion, earlyResponse.promise]));
 	};
 
 	/**
@@ -1094,6 +1179,8 @@ export function createStreamSessionOrchestrator(
 		}: { readonly attemptId: string; readonly retired: Promise<void> },
 		request: StreamStartRequest,
 		currentIntent: () => boolean,
+		launchDeadlineAt: number | undefined,
+		answerBeforeSettlement: ((result: StartResult) => void) | undefined,
 	): Promise<SessionStartResult> => {
 		const owner = ownership.begin();
 		stopRecord = undefined;
@@ -1115,10 +1202,28 @@ export function createStreamSessionOrchestrator(
 		// D8 may yield even on an idle device. Stop must own this generation
 		// before that await, and a cancelled admission must never mark or launch.
 		try {
+			const pendingUpdate = deps.admitUpdate?.();
 			const updateAdmission =
-				deps.admitUpdate === undefined ? undefined : await deps.admitUpdate();
-			if (attempt.cancelled || active !== attempt || !ownership.owns(owner))
-				return cancelledStart(attempt);
+				pendingUpdate === undefined
+					? undefined
+					: await beforeStartDeadline(pendingUpdate, launchDeadlineAt);
+			const cancelled =
+				attempt.cancelled || active !== attempt || !ownership.owns(owner);
+			if (updateAdmission === START_DEADLINE_ELAPSED) {
+				const result: StartResult = cancelled
+					? cancelledStart(attempt)
+					: refuseStart(attemptId, "start_timeout", "start_admission_deadline");
+				answerBeforeSettlement?.(result);
+				// D8 may already be terminating or restarting RAUC. The deadline
+				// ends the caller's wait. Only D8 settlement releases the lease.
+				try {
+					if (!cancelled) deps.onUpdateAdmissionTimeout?.();
+				} finally {
+					await pendingUpdate?.catch(() => undefined);
+				}
+				return result;
+			}
+			if (cancelled) return cancelledStart(attempt);
 			if (updateAdmission !== undefined && !updateAdmission.allowed) {
 				return {
 					result: "failed",
@@ -1140,10 +1245,21 @@ export function createStreamSessionOrchestrator(
 			);
 			const shutdownProtected =
 				typeof protectionResult === "object"
-					? await protectionResult
+					? await beforeStartDeadline(protectionResult, launchDeadlineAt)
 					: protectionResult;
 			if (attempt.cancelled || active !== attempt || !ownership.owns(owner))
 				return cancelledStart(attempt);
+			if (
+				shutdownProtected === START_DEADLINE_ELAPSED ||
+				(launchDeadlineAt !== undefined && now() >= launchDeadlineAt)
+			) {
+				attempt.shutdownAdmission.abort();
+				return refuseStart(
+					attemptId,
+					"start_timeout",
+					"start_admission_deadline",
+				);
+			}
 			if (shutdownProtected === false || deps.claimLaunchMarker?.() === false) {
 				// A refused marker claim gives back the owner this Start introduced.
 				if (shutdownProtected !== false) attempt.shutdownAdmission.abort();
@@ -1266,7 +1382,11 @@ export function createStreamSessionOrchestrator(
 			...(deps.retryPolicy !== undefined
 				? { retryPolicy: deps.retryPolicy }
 				: {}),
-			...(deps.now !== undefined ? { now: deps.now } : {}),
+			...(launchDeadlineAt !== undefined
+				? { launchDeadlineAt, now }
+				: deps.now !== undefined
+					? { now: deps.now }
+					: {}),
 			...(deps.suppressionContext !== undefined
 				? { suppressionContext: deps.suppressionContext }
 				: {}),
@@ -1298,11 +1418,21 @@ export function createStreamSessionOrchestrator(
 				: {}),
 		});
 		if (!currentIntent() || launchResult.result === "cancelled") {
-			return await finishCancelled(
-				attempt,
-				launchResult.result === "cancelled" ? launchResult.liveness : "unknown",
-				launchResult.result === "cancelled" && launchResult.byEngine === true,
+			const finished = await beforeStartDeadline(
+				finishCancelled(
+					attempt,
+					launchResult.result === "cancelled"
+						? launchResult.liveness
+						: "unknown",
+					launchResult.result === "cancelled" && launchResult.byEngine === true,
+				),
+				launchDeadlineAt === undefined
+					? undefined
+					: launchDeadlineAt + stopDeadlineMs,
 			);
+			return finished === START_DEADLINE_ELAPSED
+				? cancelledStart(attempt)
+				: finished;
 		}
 		if (launchResult.result === "failed") {
 			if (active !== attempt || !ownership.owns(owner))
