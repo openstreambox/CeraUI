@@ -20,10 +20,13 @@ type Mutation = {
 	readonly current: InterfaceCheck | undefined;
 };
 
+export type DefaultRouteAdmission = () => boolean;
+
 export async function applyPreference(
 	owned: readonly OwnedDefaultRoute[],
 	desired: DefaultRoute | undefined,
 	deps: GwDeps,
+	admit?: DefaultRouteAdmission,
 ): Promise<void> {
 	let invalidated: InterfaceReplacedError | undefined;
 	const usable = owned.filter((route) => {
@@ -50,9 +53,24 @@ export async function applyPreference(
 		break;
 	}
 	const undo: Mutation[] = [];
+	let admitted: boolean | undefined;
+	const admitOnce = () => {
+		if (admitted === undefined) {
+			try {
+				admitted = admit === undefined || admit() === true;
+			} catch {
+				admitted = false;
+			}
+		}
+		if (!admitted)
+			throw new GatewayRouteError(desired?.ifname ?? "", "apply-failed");
+	};
 	const addVerb = (route: DefaultRoute) => (route.prepend ? "prepend" : "add");
-	const mutate = ({ verb, route, current }: Mutation) =>
-		interfaceEffect(current, () =>
+	const mutate = ({ verb, route, current }: Mutation) => {
+		// Sample after every preflight await, at the first write only. Once admitted,
+		// the transaction and its rollback must finish even if the roster later changes.
+		admitOnce();
+		return interfaceEffect(current, () =>
 			deps.runner("ip", [
 				...(route.family === 6 ? ["-6"] : []),
 				"route",
@@ -60,6 +78,7 @@ export async function applyPreference(
 				...ownedRouteTokens(route),
 			]),
 		);
+	};
 	if (!desired || retained) {
 		const failures: unknown[] = [];
 		const legacy = new Set(usable.filter((route) => route.realm > 0));
@@ -101,6 +120,8 @@ export async function applyPreference(
 				[invalidated, ...failures],
 				"default-route retirement changed",
 			);
+		// A no-op must not report a stale election as current either.
+		admitOnce();
 		if (failures.length > 0)
 			throw new GatewayRouteError(
 				desired?.ifname ?? "",

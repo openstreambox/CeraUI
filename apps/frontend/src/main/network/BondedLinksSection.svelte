@@ -2,12 +2,15 @@
 import { m, resolveMessageKey } from '@ceraui/i18n/svelte';
 import type { LinkTelemetryEntry, LinkTelemetryMessage, Modem } from '@ceraui/rpc/schemas';
 import { Radio } from '@lucide/svelte';
-import Badge from '$lib/components/custom/Badge.svelte';
+import InfoPopover from '$lib/components/custom/InfoPopover.svelte';
 import LinkBadge from '$lib/components/custom/LinkBadge.svelte';
+import LinkCarryingNote from '$lib/components/custom/LinkCarryingNote.svelte';
+import LinkRates from '$lib/components/custom/LinkRates.svelte';
 import LinkTelemetry from '$lib/components/custom/LinkTelemetry.svelte';
-import { aggregateBondBandwidth, linkUpKbps } from '$lib/helpers/bond-bandwidth';
+import { aggregateBondBandwidth } from '$lib/helpers/bond-bandwidth';
 import { formatThroughput } from '$lib/helpers/network-speed';
 import { getStalenessState } from '$lib/helpers/staleness';
+import { linkSharePercent } from '$lib/streaming/link-standby';
 import type { LinkSignal } from '$lib/types/hud';
 import { cn } from '$lib/utils';
 import { signalLabelKey } from './cellular-row';
@@ -23,6 +26,8 @@ interface Props {
 	linkTelemetry?: LinkTelemetryMessage | null;
 	/** Known interfaces that carry no bonded traffic; stated, never listed here. */
 	unbondedCount?: number;
+	/** A stream is running, so per-link RTT / NAK / share / headroom have something to measure. */
+	streaming?: boolean;
 }
 
 const {
@@ -30,6 +35,7 @@ const {
 	modemEntries,
 	linkTelemetry = undefined,
 	unbondedCount = 0,
+	streaming = false,
 }: Props = $props();
 
 // The feed is `undefined` only before the first status push lands. Distinguish
@@ -37,16 +43,28 @@ const {
 // for this link) so cards show a skeleton on first paint instead of a "--" flicker.
 const telemetryLoading = $derived(linkTelemetry === undefined);
 
+// RTT / NAK / share / headroom measure srtla_send, which only runs while streaming. Idle,
+// every card carried three empty cells (skeletons before the first push, "--"
+// after), so they are left out until a stream runs or telemetry rows exist.
+// While streaming they stay mounted through a null feed, so a sender restart
+// never changes the card height.
+const showTelemetry = $derived(streaming || (linkTelemetry?.links.length ?? 0) > 0);
+
 // Index telemetry rows by their resolved interface name so each card can join
 // its own values. `link.id` is the kernel ifname, which the backend resolves per
 // link from the id the bind-map writer published (link-telemetry.ts) rather than
 // from the shared source address — twins share an IP, so an address-resolved
-// name pointed BOTH of their rows at one interface. No match -> "--".
-const telemetryByIface = $derived(
-	new Map<string, LinkTelemetryEntry>(
-		(linkTelemetry?.links ?? []).map((entry) => [entry.iface, entry]),
-	),
-);
+// name pointed BOTH of their rows at one interface. A CLAT translator's row
+// names its modem in `device_iface` and joins that card, unless the modem has
+// a native row of its own, which wins. No match -> "--".
+const telemetryByIface = $derived.by(() => {
+	const rows = new Map<string, LinkTelemetryEntry>();
+	for (const entry of linkTelemetry?.links ?? []) {
+		const id = entry.device_iface ?? entry.iface;
+		if (!rows.has(id) || !entry.device_iface) rows.set(id, entry);
+	}
+	return rows;
+});
 
 // Two units of one model render identical labels; only then is the extra
 // identity line worth its noise.
@@ -80,6 +98,17 @@ const totalStale = $derived(
 	<div class="mb-2 flex items-center gap-2">
 		<Radio aria-hidden="true" class="text-muted-foreground size-4 shrink-0" />
 		<h2 class="text-sm font-semibold tracking-tight">{m["network.view.bondedLinks"]()}</h2>
+		{#if showTelemetry}
+			<!-- One explanation for the whole list rather than a "?" on every card:
+			     Headroom is the sender's score, high on an idle link, and reads as
+			     the traffic split unless someone says otherwise. -->
+			<InfoPopover
+				class="-my-2 ms-auto sm:my-0"
+				testId="bonded-links-readings-info"
+				title={m["network.view.bondedLinks"]()}
+				body={m["network.view.linkReadingsBody"]()}
+			/>
+		{/if}
 	</div>
 
 	{#if links.length === 0}
@@ -116,6 +145,16 @@ const totalStale = $derived(
 					     about which glyph a link gets — which is exactly how a
 					     self-managed dongle came to draw a different one here. -->
 					<LinkBadge {link} typeLabel={linkTypeLabel(link)} {identity} {state} />
+					<!-- One card is one device: it reads the backend's per-device answer, so a
+					     CLAT translator's row counts for its modem and a sibling row that
+					     carries keeps the line away. Read after the name, drawn last. -->
+					<!-- A link on standby is connected and ready, so "No stream data" would
+					     read as a fault; the badge below says what it is doing instead. -->
+					<LinkCarryingNote
+						class="order-last w-full"
+						show={!link.isStandby && (linkTelemetry?.not_carrying_ifaces?.includes(link.id) ?? false)}
+						iface={link.id}
+					/>
 					<!-- The instruments travel as ONE unit so a wrap cannot strand the
 					     speed badge on a line away from the telemetry it belongs with, and
 					     so the group wraps whole rather than item by item. Every member is
@@ -152,22 +191,26 @@ const totalStale = $derived(
 								{m["network.view.noSimLink"]()}
 							</span>
 						{/if}
-						<!-- per-link throughput (Task 18) -->
-						<Badge
-							variant="speed"
-							class="min-w-[9ch] shrink-0 justify-end"
-							kbps={linkUpKbps(link)}
-							stale={link.isStale}
-						/>
+						<!-- per-link throughput (Task 18): the interface's own rate, then the
+						     stream's rate or Standby. A link kept in reserve can still carry
+						     other traffic (devices on the hotspot, a relay). -->
+						<LinkRates {link} />
 
-						<!-- per-link srtla telemetry: RTT / NAK / weight (Task 22) — rides
+						<!-- per-link srtla telemetry: RTT / NAK / share / headroom (Task 22) — rides
 						     the same row via a left divider, at reduced size (Task 19). -->
-						<div
-							class="min-w-0 border-s ps-2.5"
-							style="border-color: color-mix(in oklab, {color} 20%, transparent);"
-						>
-							<LinkTelemetry class="gap-x-2.5" {entry} loading={telemetryLoading} />
-						</div>
+						{#if showTelemetry}
+							<div
+								class="min-w-0 border-s ps-2.5"
+								style="border-color: color-mix(in oklab, {color} 20%, transparent);"
+							>
+								<LinkTelemetry
+									class="gap-x-2.5"
+									{entry}
+									share={entry ? linkSharePercent(entry, linkTelemetry) : null}
+									loading={telemetryLoading}
+								/>
+							</div>
+						{/if}
 					</div>
 				</div>
 			{/each}

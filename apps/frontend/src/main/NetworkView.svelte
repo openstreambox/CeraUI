@@ -1,7 +1,7 @@
 <script lang="ts">
 import { m } from '@ceraui/i18n/svelte';
 import type { Modem, NetifEntry, NetifMessage, WifiInterface, WifiStatus } from '@ceraui/rpc/schemas';
-import { Network as NetworkIcon } from '@lucide/svelte';
+import { ChevronRight, Network as NetworkIcon, Usb } from '@lucide/svelte';
 import { untrack } from 'svelte';
 import { LazyDialog, lazyDialog } from '$lib/components/dialogs';
 import { Skeleton } from '$lib/components/ui/skeleton';
@@ -12,6 +12,7 @@ import {
 	getCapabilities,
 	getConfig,
 	getIsConnected,
+	getIsStreaming,
 	getLinkTelemetry,
 	getModems,
 	getNetif,
@@ -28,16 +29,29 @@ import type { LinkSignal } from '$lib/types/hud';
 
 import BluetoothSection from './network/BluetoothSection.svelte';
 import BondedLinksSection from './network/BondedLinksSection.svelte';
+import CaptivePortal from './network/CaptivePortal.svelte';
 import CellularSection from './network/CellularSection.svelte';
 import CollisionBands from './network/CollisionBands.svelte';
 import { activeSimLock, isBlockingSimLock } from './network/cellular-row';
+import { deviceCountSentence } from './network/device-counts';
+import { devicesSummary } from './network/devices-model';
+import { openDevicesFrom } from './network/devices-open.svelte';
+
 import EthernetSection from './network/EthernetSection.svelte';
 import HotspotSection from './network/HotspotSection.svelte';
+import {
+	chooseHotspotRadio,
+	expireHotspotChoice,
+	type HotspotRadioChoice,
+	pickHotspotRadio,
+} from './network/hotspot-radio-target';
 import { MutationRecovery } from './network/mutation-recovery.svelte';
+import RemoteNetworkStatus from './network/RemoteNetworkStatus.svelte';
 import SharingSection from './network/SharingSection.svelte';
 import { isWiredSectionEntry, modemClaimedIfnames } from './network/section-assignment';
 import UnclaimedAdaptersBand from './network/UnclaimedAdaptersBand.svelte';
 import WifiSection from './network/WifiSection.svelte';
+import { wifiTokenWithheld } from './network/wifi-radio-binding';
 
 // None of these is on the path to first paint — each is its own chunk, fetched
 // on first open.
@@ -77,20 +91,67 @@ const isLoading = $derived(
 );
 
 // WiFi interfaces split so hotspot + station can be shown SIMULTANEOUSLY
-// (never one-or-the-other): a hotspot-mode interface carries a `hotspot` field.
+// (never one-or-the-other). Only a LIVE AP counts here: a radio that is off still
+// carries its saved `hotspot` setup, which is not a hotspot that is on.
 const wifiEntries = $derived(Object.entries(wifi ?? {}) as [string, WifiInterface][]);
-const hotspotInterfaces = $derived(wifiEntries.filter(([, iface]) => hotspotIsActive(iface)));
+const hotspotInterfaces = $derived(wifiEntries.filter(([id, iface]) => hotspotIsActive(iface)));
 
-// Hotspot target for the configurator dialog: prefer an already-active hotspot
-// interface, else the first hotspot-capable WiFi radio, else any WiFi radio.
-const hotspotTarget = $derived(
-	hotspotInterfaces[0] ??
-		wifiEntries.find(([, iface]) => iface.supports_hotspot) ??
-		wifiEntries[0],
-);
+// The hotspot radio pick is `[id, incarnation]` and expires with that radio
+// lifetime (backend restart, replug, degraded row). Several capable radios need
+// an explicit pick; an expired one never falls through to another radio.
+let hotspotRadioChoice = $state.raw<HotspotRadioChoice>({});
+$effect(() => {
+	const next = expireHotspotChoice(wifiEntries, hotspotRadioChoice);
+	if (next !== hotspotRadioChoice) hotspotRadioChoice = next;
+});
+const hotspotTarget = $derived(chooseHotspotRadio(wifiEntries, hotspotRadioChoice));
 
+// The dialog is bound to the `[id, incarnation]` it was opened for: a later or
+// expired pick never retargets it, and it is handed that row only while the
+// row still carries the same incarnation, or withholds its token during a
+// restart (the dialog then sees the transition and keeps its binding until the
+// token returns). Otherwise it gets no row, and the dialog closes itself with
+// a notice instead of following the replacement.
+let hotspotDialogTarget = $state.raw<readonly [string, string]>();
+const hotspotDialogIface = $derived.by(() => {
+	if (!hotspotDialogTarget) return undefined;
+	const [id, incarnation] = hotspotDialogTarget;
+	const row = wifi?.[id];
+	return row?.incarnation === incarnation || wifiTokenWithheld(row) ? row : undefined;
+});
 let hotspotDialogOpen = $state(false);
+
+function openHotspotDialog() {
+	const incarnation = hotspotTarget?.[1].incarnation;
+	if (!hotspotTarget || !incarnation) return;
+	// Opening confirms the target, so a preselected single radio expires the
+	// same way an explicit pick does.
+	hotspotRadioChoice = { selected: [hotspotTarget[0], incarnation] };
+	hotspotDialogTarget = [hotspotTarget[0], incarnation];
+	hotspotDialogOpen = true;
+}
 let wifiCountryOpen = $state(false);
+const deviceCounts = $derived(devicesSummary(getStatus()?.usb_devices, getStatus()?.device_calm));
+
+function entryCounts(): string {
+	const counts = deviceCounts;
+	if (counts === null) return m['network.devices.lede']();
+	return deviceCountSentence(counts);
+}
+
+function entrySub(): string {
+	const counts = deviceCounts;
+	if (counts === null) return m['network.devices.lede']();
+	const parts: string[] = [];
+	if (counts.resting > 0) {
+		parts.push(m['network.devices.entry.resting']({ count: counts.resting }));
+	}
+	if (counts.off > 0) parts.push(m['network.devices.entry.off']({ count: counts.off }));
+	if (counts.unresponsive > 0) {
+		parts.push(m['network.devices.entry.bad']({ count: counts.unresponsive }));
+	}
+	return parts.length > 0 ? parts.join(' · ') : m['network.devices.lede']();
+}
 
 const modemEntries = $derived(Object.entries(modems ?? {}) as [string, Modem][]);
 
@@ -222,6 +283,9 @@ function openModemConfig(id: string) {
 	}}
 />
 
+{#if getStatus()?.remote_status === true}
+<RemoteNetworkStatus {wifi} {modems} {netif} />
+{:else}
 <!--
 	`space-y-3`, not `space-y-5`. Every child below is a FRAMED card that already
 	carries its own border and 16px of internal padding, so 20px between them
@@ -248,6 +312,7 @@ function openModemConfig(id: string) {
 			{links}
 			{modemEntries}
 			{linkTelemetry}
+			streaming={getIsStreaming()}
 			unbondedCount={hud.unbondedLinkCount}
 		/>
 		<CollisionBands {netif} bondMapping={getStatus()?.bond_mapping ?? null} />
@@ -261,7 +326,9 @@ function openModemConfig(id: string) {
 			shaper={getUplinkShaper()}
 			{netif}
 			{hotspotInterfaces}
+			linkName={getLinkNames().label}
 		/>
+		{#if getConfig()?.captive_portal_enabled === true}<CaptivePortal />{/if}
 		<WifiSection
 			wifiRadios={wifiEntries}
 			linkName={getLinkNames().label}
@@ -289,8 +356,37 @@ function openModemConfig(id: string) {
 			{staleInterfaces}
 			onConfigure={configureNetif}
 		/>
-		<HotspotSection {hotspotInterfaces} {hotspotTarget} wifiRadioLabel={getLinkNames().wifiRadioLabel} onSetup={() => (hotspotDialogOpen = true)} />
+		<HotspotSection
+			{hotspotInterfaces}
+			{hotspotTarget}
+			wifiRadioLabel={getLinkNames().wifiRadioLabel}
+			radios={wifiEntries}
+			selectionLost={hotspotRadioChoice.lost === true}
+			onSelect={(id) => { hotspotRadioChoice = pickHotspotRadio(wifiEntries, id); }}
+			onSetup={openHotspotDialog}
+		/>
 		<BluetoothSection status={bluetooth} {audioBackend} />
+		<button
+			type="button"
+			data-testid="open-devices"
+			class="bg-card hover:bg-accent focus-visible:ring-ring flex min-h-11 w-full items-center gap-3 rounded-xl border p-4 text-left focus-visible:ring-2 focus-visible:outline-none"
+			onclick={() => void openDevicesFrom('network')}
+		>
+			<Usb aria-hidden="true" class="text-primary size-5 shrink-0" />
+			<span class="min-w-0 flex-1">
+				<span class="flex items-baseline justify-between gap-2">
+					<span class="text-sm font-semibold">{m['network.devices.open']()}</span>
+					{#if getStatus()?.usb_devices?.board === 'rock-5b-plus'}
+						<span class="text-muted-foreground text-xs">ROCK 5B+</span>
+					{/if}
+				</span>
+				<span class="text-muted-foreground block text-sm">{entryCounts()}</span>
+				{#if entrySub() !== m['network.devices.lede']()}
+					<span class="text-muted-foreground block text-sm">{entrySub()}</span>
+				{/if}
+			</span>
+			<ChevronRight aria-hidden="true" class="text-muted-foreground size-4 shrink-0" />
+		</button>
 	{/if}
 </div>
 
@@ -312,13 +408,15 @@ function openModemConfig(id: string) {
 	/>
 {/if}
 
-{#if hotspotTarget}
+{#if hotspotDialogTarget}
 	<LazyDialog
 		dialog={HotspotDialog}
 		bind:open={hotspotDialogOpen}
-		deviceId={hotspotTarget[0]}
-		iface={hotspotTarget[1]}
-		radioLabel={getLinkNames().wifiRadioLabel?.(hotspotTarget[1].ifname)}
+		deviceId={hotspotDialogTarget[0]}
+		iface={hotspotDialogIface}
+		openedIncarnation={hotspotDialogTarget[1]}
+		radioLabel={hotspotDialogIface ? getLinkNames().wifiRadioLabel?.(hotspotDialogIface.ifname) : undefined}
+		returnFocus={() => document.querySelector<HTMLElement>('[data-hotspot-setup]')}
 	/>
 {/if}
 
@@ -357,4 +455,6 @@ function openModemConfig(id: string) {
 		deviceId={unlockModemId}
 		modem={unlockModem}
 	/>
+{/if}
+
 {/if}

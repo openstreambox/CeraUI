@@ -35,6 +35,7 @@ import {
 	defaultResolveLink,
 	type NetdevBus,
 	readNetdevBus as readNetdevBusFromSysfs,
+	readUdevDeviceProperties as readUdevDevicePropertiesFromSysfs,
 	readUsbNetDevice as readUsbNetDeviceFromSysfs,
 } from "./usb-net-sysfs.ts";
 
@@ -45,20 +46,24 @@ export type {
 	UsbPhysicalDescriptor,
 } from "./usb-net-observation.ts";
 export {
+	confirmNonUsbReplacement,
 	getIdentityDeadlineAt,
 	getModemNetMarker,
 	getRouterCellularMarker,
 	getRouterCellularMarkers,
 	getUsbPhysicalDescriptor,
+	holdUsbReplacementIdentity,
 	IDENTITY_READINESS_DEADLINE_MS,
 	identityDeadlineExpired,
 	invalidateUsbNetReading,
+	isUsbReplacementPending,
 	notePublishedNetifSnapshot,
 	onUsbNetReadingInvalidated,
 	onUsbNetScanCommitted,
 	type RouterCellularScanDeps,
 	resetUsbNetMarkers,
 	usbNetScanCovers,
+	usbNetScanCoversCurrentPresence,
 } from "./usb-net-scan-state.ts";
 export type { LinkRead, NetdevBus } from "./usb-net-sysfs.ts";
 
@@ -85,6 +90,13 @@ export function readUsbNetDevice(
 	deps: RouterCellularScanDeps = defaultRouterCellularScanDeps,
 ): Promise<(UsbNetDevice & { usbParent: string }) | undefined> {
 	return readUsbNetDeviceFromSysfs(ifname, deps);
+}
+
+export function readUdevDeviceProperties(
+	deviceDir: string,
+	deps: RouterCellularScanDeps = defaultRouterCellularScanDeps,
+): ReturnType<typeof readUdevDevicePropertiesFromSysfs> {
+	return readUdevDevicePropertiesFromSysfs(deviceDir, deps);
 }
 
 export function readNetdevBus(
