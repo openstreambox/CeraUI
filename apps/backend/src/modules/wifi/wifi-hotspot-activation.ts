@@ -108,6 +108,7 @@ import {
 	adoptPendingStart,
 	beginHotspotTransition,
 	beginStartTerminal,
+	confirmPendingStart,
 	matchesHotspotActivation,
 	registerPendingConfirmation,
 	syncWifiStateCache,
@@ -1074,8 +1075,12 @@ export async function startHotspotLocked(
 	};
 	// An AP found up is still a Start: it takes a new ticket, so an older
 	// Start's wait publishes nothing, and an activation still awaiting NM
-	// confirmation hands its terminal over.
-	const acceptAlreadyUp = (mode: WifiAdapterMode): HotspotStartResult => {
+	// confirmation hands its terminal over. An AP this Start has just confirmed
+	// itself settles that activation at once instead of waiting for its NM event.
+	const acceptAlreadyUp = (
+		mode: WifiAdapterMode,
+		confirmedUp = false,
+	): HotspotStartResult => {
 		recordChosenMode(mode);
 		const uuid = wifiInterface.hotspot.conn;
 		const ticket = advanceHotspotOperation(wifiInterface);
@@ -1096,7 +1101,13 @@ export async function startHotspotLocked(
 			publication.publishOutcome?.("start", wifiInterface.id, {
 				success: true,
 			});
-		else if (!adoptPendingStart(wifiInterface, uuid, start))
+		else if (
+			!(confirmedUp ? confirmPendingStart : adoptPendingStart)(
+				wifiInterface,
+				uuid,
+				start,
+			)
+		)
 			beginStartTerminal(wifiInterface, uuid, start)();
 		return { success: true };
 	};
@@ -1144,7 +1155,7 @@ export async function startHotspotLocked(
 		const confirmed = uuid && (await confirmPlainParentHotspot(ifname, uuid));
 		if (!operation.current()) return wifiOperationChanged;
 		return confirmed && ownedPlainAp() === uuid
-			? acceptAlreadyUp("hotspot")
+			? acceptAlreadyUp("hotspot", true)
 			: {
 					success: false,
 					error: "activation-failed",
