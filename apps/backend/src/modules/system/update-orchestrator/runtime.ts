@@ -2888,20 +2888,30 @@ async function reconcileOsActivation(): Promise<void> {
 		const { getDisruptiveActionDecision } = await import(
 			"../disruptive-action-runtime.ts"
 		);
-		if (
-			!control.held() ||
-			deps.isStreamLive() ||
-			osForceActivated ||
-			state.phase !== "os-activation-armed" ||
-			!(deps.now() - receipt.stagedAt >= OS_FORCE_ACTIVATION_MS)
-		)
-			return;
-		if (!getDisruptiveActionDecision().allowed) return;
-		// RAUC already selected the staged slot (an earlier process ran this
-		// activation, or the owner did): running it again only fails in the
-		// image's activate script, every tick. The restart applies it.
-		if (await stagedActivationConsumed(receipt)) {
+		const stillDue = () =>
+			control.held() &&
+			!isDisruptiveActionPending() &&
+			!deps.isStreamLive() &&
+			!osForceActivated &&
+			state.phase === "os-activation-armed" &&
+			deps.now() - receipt.stagedAt >= OS_FORCE_ACTIVATION_MS &&
+			getDisruptiveActionDecision().allowed;
+		if (!stillDue()) return;
+		// The activation already ran (an earlier process or the owner ran it, or
+		// the bootloader fell back from the staged slot): running it again only
+		// fails in the image's activate script, every tick. The read is async, so
+		// everything above is checked again after it.
+		const consumed = await stagedActivationConsumed();
+		if (!stillDue()) return;
+		if (consumed) {
 			osForceActivated = true;
+			if (!consumedActivationWarned) {
+				consumedActivationWarned = true;
+				logger.info(
+					"update-orchestrator: staged slot activation already ran; not running it again",
+					{ version: receipt.version },
+				);
+			}
 			return;
 		}
 		try {
@@ -2915,15 +2925,20 @@ async function reconcileOsActivation(): Promise<void> {
 					decision: () =>
 						getDisruptiveActionDecision({ powerAction: "reboot" }),
 					shutdownAction: "reboot",
+					// Also when the call itself timed out and systemd confirms the
+					// unit later: the reboot reservation stays either way, so Start
+					// waits for a restart.
+					onCompleted: () => {
+						osForceActivated = true;
+						activationAwaitsRestart = true;
+						publishWireState();
+					},
 				},
 			);
 		} finally {
 			osActivationInFlight = false;
 		}
 		if (!control.held()) return;
-		osForceActivated = true;
-		activationAwaitsRestart = true;
-		publishWireState();
 		notifyUpdate({
 			kind: "os-activation-requested",
 			id: receipt.version,
@@ -2932,25 +2947,13 @@ async function reconcileOsActivation(): Promise<void> {
 	}
 }
 
-async function stagedActivationConsumed(
-	receipt: OsStageReceipt,
-): Promise<boolean> {
-	let activation: StagedActivation;
+async function stagedActivationConsumed(): Promise<boolean> {
 	try {
-		activation = await deps.readStagedActivation();
+		return (await deps.readStagedActivation()) === "consumed";
 	} catch {
 		// Unreadable: the activation runs, and its own checks decide.
 		return false;
 	}
-	if (activation !== "consumed") return false;
-	if (!consumedActivationWarned) {
-		consumedActivationWarned = true;
-		logger.info(
-			"update-orchestrator: staged slot already selected; the next restart applies it",
-			{ version: receipt.version },
-		);
-	}
-	return true;
 }
 
 // A new boot id alone does not mean the activation reboot happened: a crash,
