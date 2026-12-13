@@ -25,6 +25,7 @@ import type {
 	UpdateState,
 } from "@ceraui/rpc/schemas";
 import { OS_STAGE_CONFIRMABLE_UNSAFE_REASONS } from "@ceraui/rpc/schemas";
+import { redactRetainedAddressParts } from "../../../helpers/address-part-redaction.ts";
 import { awaitUpdatePhysicalReconciliation } from "../../../helpers/boot-guard.ts";
 import { logger } from "../../../helpers/logger.ts";
 import { shouldUseMocks } from "../../../mocks/mock-service.ts";
@@ -482,7 +483,9 @@ export async function checkOsManifestResult(
 		};
 	} catch (error) {
 		const reason =
-			error instanceof Error ? error.message : "manifest_check_failed";
+			error instanceof Error
+				? redactRetainedAddressParts(error.message)
+				: "manifest_check_failed";
 		return {
 			available: false,
 			rateLimited: reason === "rate_limited",
@@ -928,7 +931,10 @@ export function getOrchestratorWireState(): UpdateOrchestratorWireState {
 		schema: 1,
 		phase: state.phase,
 		progress: state.progress,
-		failure_reason: state.failureReason,
+		failure_reason:
+			state.failureReason === null
+				? null
+				: redactRetainedAddressParts(state.failureReason),
 		cellular_override_id: state.cellularOverrideId,
 		...(rollbackAttemptId === undefined ? {} : { rollbackAttemptId }),
 	};
