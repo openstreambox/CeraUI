@@ -19,6 +19,7 @@ import { idleProductionHarness } from "./helpers/stream-idle-production.ts";
 const savedMarker = process.env.CERALIVE_STREAMING_MARKER;
 let directory = "";
 let live: ReturnType<typeof spyOn<typeof streaming, "getIsStreaming">>;
+let restoreLeaf: (() => void) | undefined;
 
 beforeEach(() => {
 	directory = mkdtempSync(join(tmpdir(), "stream-leaf-adapter-"));
@@ -30,7 +31,8 @@ beforeEach(() => {
 });
 afterEach(() => {
 	live.mockRestore();
-	bindStreamLiveness(() => "unknown");
+	restoreLeaf?.();
+	restoreLeaf = undefined;
 	setStreamReconciliationCompletedForTest(true);
 	setStreamLivenessSourceForTest(null);
 	updateStreamLifecycleState("idle");
@@ -42,7 +44,7 @@ afterEach(() => {
 for (const evidence of ["idle", "streaming", "unknown"] as const) {
 	test(`adapter passes current leaf ${evidence} without an independent idle grant`, () => {
 		// Given current owner evidence beside the legacy false projection.
-		bindStreamLiveness(() => evidence);
+		restoreLeaf = bindStreamLiveness(() => evidence);
 		// When the system admission adapter reads it synchronously.
 		const actual = getStreamLiveness();
 		// Then the owner, not that projection, owns the answer.
@@ -52,7 +54,7 @@ for (const evidence of ["idle", "streaming", "unknown"] as const) {
 
 test("initial reconciliation latch refuses even an idle leaf", () => {
 	// Given an unprotected owner before boot reconciliation finishes.
-	bindStreamLiveness(() => "idle");
+	restoreLeaf = bindStreamLiveness(() => "idle");
 	setStreamReconciliationCompletedForTest(false);
 	// When update/disruptive consumers ask for permission.
 	const confirmed = isStreamConfirmedIdle();
@@ -74,7 +76,7 @@ for (const lifecycle of LIFECYCLE_STATES) {
 	if (lifecycle === "idle") continue;
 	test(`owner projection ${lifecycle} withholds an idle leaf`, () => {
 		// Given an idle leaf beside a literal non-idle owner publication.
-		bindStreamLiveness(() => "idle");
+		restoreLeaf = bindStreamLiveness(() => "idle");
 		updateStreamLifecycleState(lifecycle);
 		// When update admission reads both owner surfaces.
 		const actual = getStreamLiveness();
@@ -85,7 +87,7 @@ for (const lifecycle of LIFECYCLE_STATES) {
 
 test("an idle owner projection never grants idle against an unknown leaf", () => {
 	// Given the owner's idle publication but no affirmative leaf evidence.
-	bindStreamLiveness(() => "unknown");
+	restoreLeaf = bindStreamLiveness(() => "unknown");
 	updateStreamLifecycleState("idle");
 	// When the restrictive composition reads that disagreement.
 	const actual = getStreamLiveness();
@@ -95,7 +97,7 @@ test("an idle owner projection never grants idle against an unknown leaf", () =>
 
 test("legacy confirmed live can only narrow an idle leaf", () => {
 	// Given inconsistent owner and positive legacy live evidence.
-	bindStreamLiveness(() => "idle");
+	restoreLeaf = bindStreamLiveness(() => "idle");
 	live.mockReturnValue(true);
 	// When the adapter composes the refusal-only input.
 	const actual = getStreamLiveness();
@@ -113,7 +115,7 @@ test("retained sentinel beside an idle owner projection remains unknown", () => 
 		initialLiveness: initialOtaStreamLiveness,
 		setStreamingStatus: () => undefined,
 	});
-	bindStreamLiveness(owner.streamLiveness);
+	restoreLeaf = bindStreamLiveness(owner.streamLiveness);
 	mkdirSync(marker);
 	writeFileSync(join(marker, "retained"), "evidence");
 	// When the adapter reads the owner's current physical evidence.
@@ -125,7 +127,7 @@ test("retained sentinel beside an idle owner projection remains unknown", () => 
 test("fresh silent boot grants idle after first reconciliation without a sentinel", async () => {
 	// Given the production factory/backend paths with host engine/sender ports.
 	const harness = idleProductionHarness(directory);
-	bindStreamLiveness(harness.session.streamLiveness);
+	restoreLeaf = bindStreamLiveness(harness.session.streamLiveness);
 	setStreamReconciliationCompletedForTest(false);
 	try {
 		const observing = harness.session.reconcile();
