@@ -45,6 +45,7 @@ import {
 	getUsbHelper,
 } from "../devices/usb-devices-wire.ts";
 import { buildModemsWireMessage } from "../modems/modem-status.ts";
+import { linkLookingStatus } from "../network/link-discovery.ts";
 import { getNetworkIngestInfo } from "../network/network-ingest.ts";
 import { netIfBuildMsg } from "../network/network-interfaces.ts";
 import { getUnclaimedAdapters } from "../network/unclaimed-adapters.ts";
@@ -144,6 +145,8 @@ export type StatusResponseMessage = {
 	engine_bitrate?: EngineBitrate | null;
 	preview_encoder_realized?: PreviewEncoderRealized | null;
 	cellular_initializing?: boolean;
+	wifi_looking?: boolean;
+	modems_looking?: boolean;
 	connection_restarting?: boolean;
 	stream_reconnect?: StreamReconnectStatus | null;
 	// Explicitly `| undefined`: the field carries a THIRD state beyond present /
@@ -159,6 +162,8 @@ export function sendStatus(conn: WebSocket, buildWifi = wifiBuildMsg) {
 	void getSshStatus();
 	void getTailscaleStatus();
 	const usbHelper = getUsbHelper();
+	const wifi = buildWifi();
+	const modems = buildModemsWireMessage();
 	conn.send(
 		buildMsg("status", {
 			is_streaming: getIsStreaming(),
@@ -174,8 +179,8 @@ export function sendStatus(conn: WebSocket, buildWifi = wifiBuildMsg) {
 			update_orchestrator: getOrchestratorWireState(),
 			ssh: getCachedSshStatus(),
 			tailscale: getCachedTailscaleStatus(),
-			wifi: buildWifi(),
-			modems: buildModemsWireMessage(),
+			wifi,
+			modems,
 			asrcs: Object.keys(getAudioDevices()),
 			audio_sources: deriveAudioSources(),
 			resolved_asrc: getResolvedAsrc(),
@@ -193,6 +198,7 @@ export function sendStatus(conn: WebSocket, buildWifi = wifiBuildMsg) {
 			engine_bitrate: getEngineBitrateStatus(),
 			preview_encoder_realized: getPreviewEncoderRealizedStatus(),
 			cellular_initializing: !getCellularStack().ready,
+			...linkLookingStatus({ wifi, modems }),
 			connection_restarting: isConnectionRestarting(),
 			stream_reconnect: getStreamReconnectStatus(),
 			unclaimed_adapters: getUnclaimedAdapters(),
