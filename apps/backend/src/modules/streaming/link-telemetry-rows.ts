@@ -77,6 +77,12 @@ export interface LinkTelemetryEntry {
 	identity_state?: BondLinkIdentityState;
 	/** Human interface name — the sender's own, or the backend-owned IP list's. */
 	iface: string;
+	/**
+	 * The kernel interface whose counters carry this row, when `iface` names
+	 * something else: a CLAT translator's modem (`link-telemetry.ts`), or a
+	 * claimed dongle's `dg<N>h` behind its slot label.
+	 */
+	device_iface?: string;
 	/** Physical port this link's device sits in — what separates two twins. */
 	port_label?: string;
 	/** Present ONLY when the device reports one. The HiLink twins do not. */
@@ -106,6 +112,14 @@ export interface LinkTelemetryEntry {
 	 * SENDER reported none, which is UNKNOWN, never zero.
 	 */
 	bytes_sent_total?: number;
+	/**
+	 * Whether stream data is going out on this link (`link-progress.ts`): true
+	 * when it made progress recently, false when its byte counter stayed still
+	 * across distinct fresh snapshots for the dwell. Absent makes no claim (no
+	 * stream, stale or silent sender, a link seen too briefly, no counter, a
+	 * counter reset).
+	 */
+	carrying?: boolean;
 	/** True when the underlying snapshot is stale/absent but links are known. */
 	stale: boolean;
 }
@@ -127,6 +141,12 @@ export interface LinkTelemetryMessage {
 	 * Absent means the SENDER reported none: UNKNOWN, never zero.
 	 */
 	bytes_sent_total?: number;
+	/**
+	 * Device interfaces (CLAT translators folded into their modem) whose every
+	 * row is `carrying: false`, sorted. The per-device answer for a surface that
+	 * shows one card per device; absent when the snapshot is stale.
+	 */
+	not_carrying_ifaces?: string[];
 	/**
 	 * CeraUI-side wall-clock ms of the last SUCCESSFUL read — derived here, not
 	 * from the frozen srtla snapshot. Advances on a fresh tick, freezes when reads
@@ -204,7 +224,11 @@ export function ipForConnId(connId: string): string | undefined {
 
 // Interface-name resolver: IP -> human interface name. Injected so tests do not
 // need the full network-interfaces graph (mirrors health.ts's test override).
-type IfaceResolver = (ip: string) => string | undefined;
+// A resolution whose display name differs from the kernel interface (a claimed
+// dongle's slot label) carries the kernel name as `device`, which is what the
+// per-device views join on.
+type IfaceResolution = { iface: string; device?: string };
+type IfaceResolver = (ip: string) => string | IfaceResolution | undefined;
 
 let defaultIfaceResolver: IfaceResolver | null = null;
 
@@ -214,16 +238,28 @@ async function importDefaultResolver(): Promise<IfaceResolver> {
 		"../network/network-interfaces.ts"
 	);
 	const { dongleSlotLabel } = await import("../network/dongle-metadata.ts");
-	return (ip: string): string | undefined => {
+	return (ip: string): IfaceResolution | undefined => {
 		const netif = getNetworkInterfaces();
+		const wanted = ip.toLowerCase();
+		const matches: string[] = [];
 		for (const name in netif) {
-			if (netif[name]?.ip !== ip) continue;
-			// A claimed dongle's veth is named `dg<N>h`, which tells an operator
-			// nothing. Its own slot label does. Every other interface keeps the
-			// unchanged first-IP-match name.
-			return dongleSlotLabel(name) ?? name;
+			const entry = netif[name];
+			if (entry?.ip !== ip && entry?.ipv6?.toLowerCase() !== wanted) continue;
+			matches.push(name);
 		}
-		return undefined;
+		// An address on two interfaces (two router dongles on the same default
+		// subnet, say) says nothing about which one carried the row. No name
+		// then, rather than credit the first match: the row keeps its raw
+		// address and pairs with no link.
+		const name = matches.length === 1 ? matches[0] : undefined;
+		if (name === undefined) return undefined;
+		// A claimed dongle's veth is named `dg<N>h`, which tells an operator
+		// nothing. Its own slot label does, and the kernel name stays beside it
+		// as the device. Every other interface keeps its name.
+		const label = dongleSlotLabel(name);
+		return label === undefined || label === name
+			? { iface: name }
+			: { iface: label, device: name };
 	};
 }
 
@@ -295,12 +331,13 @@ export function hasIfaceResolverOverride(): boolean {
 	return ifaceResolverOverride !== null;
 }
 
-function legacyIface(connId: string): string {
+function legacyIface(connId: string): IfaceResolution {
 	const ip = ipForConnId(connId);
 	const resolver = ifaceResolverOverride ?? defaultIfaceResolver;
-	const name = ip && resolver ? resolver(ip) : undefined;
+	const resolved = ip && resolver ? resolver(ip) : undefined;
+	if (typeof resolved === "string") return { iface: resolved };
 	// Fall back to the raw IP, then the conn_id, so the field is never empty.
-	return name ?? ip ?? `link-${connId}`;
+	return resolved ?? { iface: ip ?? `link-${connId}` };
 }
 
 // ---------------------------------------------------------------------------
@@ -370,10 +407,9 @@ export function buildLinkRows(
 		const identity = resolveIdentity(conn.conn_id, conn, mappingActive);
 		const bytesSentTotal = conn.bytes_sent_total;
 		const bitrateBps = asMeasuredBps(conn.bitrate_bps);
-		const iface =
-			identity?.iface ??
-			readOptionalString(conn, "iface") ??
-			legacyIface(conn.conn_id);
+		const named = identity?.iface ?? readOptionalString(conn, "iface");
+		const { iface, device } =
+			named === undefined ? legacyIface(conn.conn_id) : { iface: named };
 		const identityState = identity?.identityState ?? unmappableByIface(iface);
 		const { wifi_incarnation, summary_kind, verified_kind } =
 			presentation(conn);
@@ -388,6 +424,7 @@ export function buildLinkRows(
 				? { identity_state: identityState }
 				: {}),
 			iface,
+			...(device === undefined ? {} : { device_iface: device }),
 			...(identity?.portLabel !== undefined
 				? { port_label: identity.portLabel }
 				: {}),
