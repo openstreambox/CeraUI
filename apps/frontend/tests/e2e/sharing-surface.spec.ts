@@ -22,6 +22,10 @@ import {
  */
 
 const CARD = '[data-testid="sharing-section"]';
+// The card's diagnostics carry no control. The operator's sharing policy
+// (SharingPolicyControl, data-testid="sharing-policy") is its one deliberate
+// control surface; this suffix excludes it from the no-control assertions.
+const OUTSIDE_POLICY = ':not([data-testid="sharing-policy"] *)';
 
 test.describe('Internet-Sharing surface', () => {
 	let wire: SharingWire;
@@ -201,7 +205,58 @@ test.describe('Internet-Sharing surface', () => {
 			);
 		}
 
-		await expect(page.locator(`${CARD} button`)).toHaveCount(0);
+		await expect(page.locator(`${CARD} button${OUTSIDE_POLICY}`)).toHaveCount(0);
+	});
+
+	test('operator policy: one closed line, then a mode and an order that apply', async ({
+		page,
+	}) => {
+		await wire.set(healthyThreeUplinks());
+		const policy = page.locator(CARD).getByTestId('sharing-policy');
+		const line = policy.getByTestId('sharing-policy-summary');
+
+		// Closed, it is one plain line; nothing to type a number into.
+		await expect(line).toHaveText('Automatic · all working links');
+		await expect(policy.locator('input[type="number"]')).toHaveCount(0);
+		await expect(policy.getByRole('radio', { name: 'Automatic' })).toBeHidden();
+
+		await policy.getByTestId('sharing-policy-toggle').click();
+		await expect(policy.getByRole('radio', { name: 'Automatic' })).toBeChecked();
+		// The order and the per-link switches wait behind Advanced.
+		await expect(policy.getByTestId('sharing-policy-order')).toBeHidden();
+
+		await policy.getByText('Advanced', { exact: true }).click();
+		const rows = policy.getByTestId('sharing-policy-order').locator('li[data-kind]');
+		await expect(rows).toHaveCount(3);
+		// All three start in one group; split Ethernet off as the one used first.
+		await expect(policy.getByTestId('sharing-policy-tier-0')).toContainText('Used together');
+		await policy.getByRole('button', { name: 'Split before Wi-Fi' }).click();
+		await expect(policy.getByTestId('sharing-policy-tier-1')).toContainText('Backup');
+		await policy.getByRole('button', { name: 'Move Cellular up' }).click();
+		await policy.getByRole('button', { name: 'Move Cellular up' }).click();
+		await expect(rows.first()).toHaveAttribute('data-kind', 'cellular');
+
+		await policy.getByRole('button', { name: 'Apply' }).click();
+		await expect(line).toHaveText('Automatic · Cellular first');
+		await expect(policy.getByRole('button', { name: 'Apply' })).toBeDisabled();
+
+		await policy.getByText('Ethernet only', { exact: true }).click();
+		// Links go by the names the rest of the app uses, the kernel name below.
+		const wlan = policy.getByTestId('sharing-policy-link-wlan0');
+		await expect(policy.locator('label[for]').filter({ hasText: 'wlan0' })).toContainText(
+			'Wi-Fi',
+		);
+		await wlan.click();
+		await policy.getByRole('button', { name: 'Apply' }).click();
+		await expect(line).toHaveText(/^Ethernet only · Wi-Fi.* off$/);
+
+		// The backend owns the applied policy: a reload reads the same back.
+		await policy.getByRole('button', { name: 'Refresh' }).click();
+		await expect(line).toHaveText(/^Ethernet only · Wi-Fi.* off$/);
+		await expect(wlan).toHaveAttribute(
+			'aria-checked',
+			'false',
+		);
 	});
 
 	test('carries ZERO controls — every signal it renders is diagnostic only', async ({
@@ -211,8 +266,10 @@ test.describe('Internet-Sharing surface', () => {
 		const card = page.locator(CARD);
 
 		for (const selector of ['button', 'input', 'select', 'a[href]', '[role="switch"]']) {
-			await expect(card.locator(selector)).toHaveCount(0);
+			await expect(card.locator(selector + OUTSIDE_POLICY)).toHaveCount(0);
 		}
+		// The operator policy is the card's one control surface, folded in one disclosure.
+		await expect(card.getByTestId('sharing-policy')).toHaveCount(1);
 		// Non-vacuity: the card really did render its degraded content.
 		await expect(page.getByTestId('sharing-band-no-healthy-uplink')).toBeVisible();
 	});
@@ -253,7 +310,12 @@ test.describe('Internet-Sharing surface — quiet when sharing is off', () => {
 		]) {
 			await expect(page.getByTestId(testid)).toHaveCount(0);
 		}
-		// Nothing is merely folded away: no disclosure is left to open.
-		await expect(card.locator('details')).toHaveCount(0);
+		// Nothing diagnostic is merely folded away: the operator policy (with its
+		// own Advanced section) is the only disclosure left to open.
+		await expect(card.locator(`details${OUTSIDE_POLICY}`)).toHaveCount(1);
+		await expect(card.locator(`details${OUTSIDE_POLICY}`)).toHaveAttribute(
+			'data-testid',
+			'sharing-policy',
+		);
 	});
 });

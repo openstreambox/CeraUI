@@ -33,7 +33,7 @@
  * recorded on `srt.gateway` (additive).
  *
  * Safety contract (mirrors policy-route-check.ts):
- *   - The systemctl spawn + config read are gated on `isRealDevice()`. On a
+ *   - The systemctl spawn + config read are gated on `canManageIngest()`. On a
  *     dev/emulated host they NEVER run; the mock provider drives the signals.
  *   - A protocol the board's capability source kinds exclude is reported `null`
  *     (an N100 profile without the `srt` source → `srt: null`).
@@ -57,7 +57,7 @@ import { resolveMockNetworkIngestSignals } from "../../mocks/providers/network-i
 import { getConfig } from "../config.ts";
 import { getLastCapabilities } from "../streaming/capabilities.ts";
 import type { GatewayProbe } from "../streaming/gateway-availability.ts";
-import { isRealDevice as defaultIsRealDevice } from "../system/device-detection.ts";
+import { hasCapability } from "../system/board-capabilities.ts";
 import { broadcastMsg } from "../ui/websocket-server.ts";
 import {
 	getRegisteredHybridBinding,
@@ -70,6 +70,7 @@ import {
 } from "../wifi/wifi-interface-creation.ts";
 import {
 	getNetworkInterfaces,
+	NETIF_ERR_DUPIPV4,
 	NETIF_ERR_HOTSPOT,
 } from "./network-interfaces.ts";
 
@@ -182,7 +183,7 @@ const LAN_PREFERRED_RE = /^(?:eth|en)/;
 // valid publish target: the ingress firewall drops WAN/modem paths, so
 // advertising one would be a lie. WiFi is handled separately (AP-mode included,
 // station excluded) so `wl` is deliberately absent here.
-const LAN_EXCLUDE_RE = /^(?:usb|ww|lo$|docker|veth|l4tbr|tun|tap)/;
+const LAN_EXCLUDE_RE = /^(?:usb|ww|lo$|docker|veth|l4tbr|tun|tap|tailscale)/;
 // The image's ingest firewall drops these names, so clients of a hotspot there cannot reach it.
 const HOTSPOT_FIREWALL_EXCLUDE_RE = /^(?:usb|enx|ww|ppp)/;
 
@@ -210,6 +211,8 @@ export function resolvePrimaryLanIp(
 	for (const name in netif) {
 		const entry = netif[name];
 		if (!entry?.ip) continue;
+		// A shared address can't name this device to a client.
+		if (((entry.error ?? 0) & NETIF_ERR_DUPIPV4) !== 0) continue;
 		if (isConcurrentApIfname(name)) {
 			if (isHotspotIface(entry) && getRegisteredHybridBinding(name)?.activeConn)
 				hotspot ??= entry.ip;
@@ -304,7 +307,7 @@ export function deriveNetworkIngestInfo(params: {
  * without hardware. Defaults talk to the real OS / live caches.
  */
 export type NetworkIngestDeps = {
-	isRealDevice: () => Promise<boolean>;
+	canManageIngest: () => Promise<boolean>;
 	shouldUseMocks: () => boolean;
 	resolveMockSignals: () => NetworkIngestGatewaySignals;
 	probeServiceActive: (unit: string) => Promise<boolean>;
@@ -343,7 +346,7 @@ function defaultOperatorDisabled(): OperatorDisabled {
 }
 
 export const defaultNetworkIngestDeps: NetworkIngestDeps = {
-	isRealDevice: () => defaultIsRealDevice(),
+	canManageIngest: () => hasCapability("network-ingest"),
 	shouldUseMocks: defaultShouldUseMocks,
 	resolveMockSignals: resolveMockNetworkIngestSignals,
 	probeServiceActive: systemctlIsActive,
@@ -388,7 +391,7 @@ async function computeNetworkIngestInfo(
 		});
 	}
 
-	if (!(await deps.isRealDevice())) {
+	if (!(await deps.canManageIngest())) {
 		return { rtmp: null, srt: null };
 	}
 
