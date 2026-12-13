@@ -1,5 +1,10 @@
+import { chmod, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import type { ConfigMessage, Modem, NotificationsMessage } from '@ceraui/rpc/schemas';
 
+import { startWorkerBackend, type WorkerBackend } from './fixtures/backend.js';
 import { expect, test } from './fixtures/index.js';
 import { ensureAuthenticated } from './helpers/index.js';
 
@@ -66,4 +71,26 @@ test.describe('backend isolation between tests', () => {
 		await page.getByTestId('notifications-bell').click();
 		await expect(page.getByTestId('notifications-empty')).toBeVisible();
 	});
+});
+
+test('rejects shared TMPDIR ancestry before starting a backend', { tag: '@desktop-only' }, async () => {
+	const previous = process.env.TMPDIR;
+	const root = await mkdtemp(join(tmpdir(), 'ceraui-shared-temp-'));
+	let backend: WorkerBackend | undefined;
+	try {
+		const shared = join(root, 'shared');
+		await mkdir(shared);
+		await chmod(shared, 0o775);
+		const leaf = join(shared, 'private');
+		await mkdir(leaf, { mode: 0o700 });
+		process.env.TMPDIR = leaf;
+		await expect(startWorkerBackend({ port: 0 }).then((started) => {
+			backend = started;
+		})).rejects.toThrow('Browser backend requires private TMPDIR ancestry');
+	} finally {
+		if (previous === undefined) delete process.env.TMPDIR;
+		else process.env.TMPDIR = previous;
+		await backend?.stop();
+		await rm(root, { recursive: true, force: true });
+	}
 });

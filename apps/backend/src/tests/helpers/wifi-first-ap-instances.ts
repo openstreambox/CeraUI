@@ -4,6 +4,7 @@ import {
 	nmcliParseSep,
 } from "../../modules/network/network-manager.ts";
 import { useImportReadyChild } from "./import-ready-child.ts";
+import { backendTestRunner } from "./run-test-command.ts";
 import { encodeProfile } from "./wifi-first-ap-keyfile-codec.ts";
 import { firstApKeyfiles } from "./wifi-first-ap-keyfiles.ts";
 
@@ -221,7 +222,7 @@ export async function useFirstApRestart(): Promise<
 > {
 	const run = await useImportReadyChild(
 		[
-			"test",
+			backendTestRunner,
 			"--timeout",
 			"15000",
 			"./apps/backend/src/tests/helpers/wifi-first-ap-restart.ts",
