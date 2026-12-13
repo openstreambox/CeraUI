@@ -29,6 +29,7 @@ import {
 	type ArmedStreamMarkerDeps,
 	clearArmedStreamMarker,
 	decideStreamRestoration,
+	holdArmedStreamMarker,
 	notePlannedShutdown,
 	noteStreamStopped,
 	RESTORATION_BOUND_MS,
@@ -38,7 +39,10 @@ import {
 } from "../modules/streaming/armed-stream-marker.ts";
 import { noteOperatorStopIntent } from "../modules/streaming/operator-stop-intent.ts";
 import * as srtla from "../modules/streaming/srtla.ts";
-import { StreamStartFailure } from "../modules/streaming/start-failure-taxonomy.ts";
+import {
+	StreamStartCancelled,
+	StreamStartFailure,
+} from "../modules/streaming/start-failure-taxonomy.ts";
 import {
 	armStreamRestoration,
 	type RestorationLaunchOutcome,
@@ -50,11 +54,13 @@ import {
 } from "../modules/streaming/stream-restoration.ts";
 import * as orchestrator from "../modules/streaming/stream-session-orchestrator.ts";
 import { createStreamSessionOrchestrator } from "../modules/streaming/stream-session-orchestrator.ts";
+import { reportStartTerminalFailure } from "../modules/streaming/stream-start-retry-reporting.ts";
 import * as streaming from "../modules/streaming/streaming.ts";
 import type { EngineRuntimeState } from "../modules/streaming/streaming-backend.ts";
 import * as session from "../modules/streaming/streamloop/session.ts";
 import * as preparation from "../modules/streaming/streamloop/srtla-ip-preparation.ts";
 import * as launch from "../modules/streaming/streamloop/start-stream.ts";
+import * as notifications from "../modules/ui/notifications.ts";
 
 const BOOT_A = "11111111-1111-4111-8111-111111111111";
 const BOOT_B = "22222222-2222-4222-8222-222222222222";
@@ -363,6 +369,147 @@ describe("a refused restoration releases the adapter holders", () => {
 			}
 		},
 	);
+});
+
+describe("a launch the engine cancelled after its deadline", () => {
+	test("it is a cancellation: the attempt is spent quietly and no window retries it", async () => {
+		plant();
+		let reconnects = 0;
+		const published: RestorationRunOutcome[] = [];
+		const spies = [
+			spyOn(streaming, "validateConfig").mockResolvedValue({
+				pipeline: {} as never,
+				srtlaAddr: "203.0.113.1",
+				srtlaPort: 5000,
+				streamid: "constructed",
+			}),
+			spyOn(preparation, "prepareSrtlaIpAddresses").mockResolvedValue(
+				undefined as never,
+			),
+			spyOn(orchestrator, "startStreamSession").mockImplementation(
+				async (request) => {
+					// The session keeps the deadline's failure and says the engine
+					// had ended the Start by the time the launch settled.
+					request.onEngineCancelled?.();
+					return {
+						result: "failed",
+						attemptId: "restore",
+						failure: {
+							attemptId: "restore",
+							phase: "connect",
+							class: "start_timeout",
+							code: "start_attempt_deadline",
+							retriable: false,
+						},
+					};
+				},
+			),
+		];
+		try {
+			const outcome = await runStreamRestoration({
+				marker: markerDeps(),
+				runtimeState: async () => "idle",
+				lifecycleState: () => "idle",
+				awaitRecovery: async () => {},
+				reconnect: async () => {
+					reconnects++;
+					return true;
+				},
+				reconnectWindowOpen: () => false,
+				publish: (result) => published.push(result),
+				now: () => 1_000,
+			});
+			expect(outcome).toEqual({ result: "blocked", reason: "start_cancelled" });
+			expect(reconnects).toBe(0);
+			expect(published).toEqual([]);
+			expect(onDisk()?.attempt).toMatchObject({ outcome: "cancelled" });
+		} finally {
+			for (const spy of spies) spy.mockRestore();
+		}
+	});
+
+	test("the session's terminal report raises no failure notice for it", async () => {
+		plant();
+		const deadline = Promise.withResolvers<() => void>();
+		const engineAnswer = Promise.withResolvers<void>();
+		const session = createStreamSessionOrchestrator({
+			createAttemptId: () => "restore",
+			initialLiveness: () => "idle",
+			setStreamingStatus: () => {},
+			queryRuntime: async () => "idle",
+			stopRuntime: async () => {},
+			reportTerminalFailure: reportStartTerminalFailure,
+			retryPolicy: {
+				maxAttempts: 1,
+				totalBudgetMs: 30_000,
+				baseDelayMs: 1,
+				maxDelayMs: 1,
+				attemptTimeoutMs: 10_000,
+			},
+			scheduleLaunchDeadline: (run, ms) => {
+				if (ms === 10_000) deadline.resolve(run);
+				return setTimeout(run, ms);
+			},
+		});
+		const broadcast = spyOn(
+			notifications,
+			"notificationBroadcast",
+		).mockImplementation(() => {});
+		const spies = [
+			broadcast,
+			spyOn(streaming, "validateConfig").mockResolvedValue({
+				pipeline: {} as never,
+				srtlaAddr: "203.0.113.1",
+				srtlaPort: 5000,
+				streamid: "constructed",
+			}),
+			spyOn(preparation, "prepareSrtlaIpAddresses").mockResolvedValue(
+				undefined as never,
+			),
+			spyOn(orchestrator, "startStreamSession").mockImplementation((request) =>
+				session.start({
+					...request,
+					// The engine's cancellation lands after the launch deadline.
+					launch: async ({ attemptId }) => {
+						await engineAnswer.promise;
+						throw new StreamStartCancelled(
+							{
+								attemptId,
+								phase: "start-rpc",
+								class: "engine_internal",
+								retriable: false,
+							},
+							"unknown",
+							true,
+						);
+					},
+				}),
+			),
+		];
+		try {
+			const restoring = runStreamRestoration({
+				marker: markerDeps(),
+				runtimeState: async () => "idle",
+				lifecycleState: () => "idle",
+				awaitRecovery: async () => {},
+				reconnectWindowOpen: () => false,
+				publish: () => {},
+				now: () => 1_000,
+			});
+			(await deadline.promise)();
+			engineAnswer.resolve();
+			expect(await restoring).toEqual({
+				result: "blocked",
+				reason: "start_cancelled",
+			});
+			expect(broadcast.mock.calls.map(([name]) => name)).not.toContain(
+				"stream_start_failed",
+			);
+		} finally {
+			engineAnswer.resolve();
+			for (const spy of spies) spy.mockRestore();
+		}
+	});
 });
 
 describe("a restored stream keeps following network changes", () => {
@@ -1292,21 +1439,45 @@ describe("a failed attempt goes on in the reconnect window", () => {
 		},
 	);
 
-	test.each(["start_busy", "start_cancelled"] as const)(
-		"a %s launch keeps the one-shot failure and opens no window",
-		async (reason) => {
-			plant();
-			const h = harness({
-				launchOutcome: { ok: false, reason },
-				reconnect: true,
-			});
-			const outcome = await runStreamRestoration(h.deps);
+	test("a start_busy launch keeps the one-shot failure and opens no window", async () => {
+		plant();
+		const h = harness({
+			launchOutcome: { ok: false, reason: "start_busy" },
+			reconnect: true,
+		});
+		const outcome = await runStreamRestoration(h.deps);
 
-			expect(outcome).toEqual({ result: "failed", reason, elapsedMs: 0 });
-			expect(h.handed).toHaveLength(0);
-			expect(h.published).toEqual([outcome]);
-		},
-	);
+		expect(outcome).toEqual({
+			result: "failed",
+			reason: "start_busy",
+			elapsedMs: 0,
+		});
+		expect(h.handed).toHaveLength(0);
+		expect(h.published).toEqual([outcome]);
+	});
+
+	test("a cancelled launch spends the attempt without a failure: nothing published, no window", async () => {
+		// A Stop, another Start, or the engine's own start_cancelled ended it.
+		plant();
+		const h = harness({
+			launchOutcome: { ok: false, reason: "start_cancelled" },
+			reconnect: true,
+		});
+		expect(await runStreamRestoration(h.deps)).toEqual({
+			result: "blocked",
+			reason: "start_cancelled",
+		});
+		expect(h.handed).toHaveLength(0);
+		expect(h.published).toEqual([]);
+		expect(onDisk()?.attempt).toMatchObject({ outcome: "cancelled" });
+		expect(onDisk()?.attempt?.reason).toBeUndefined();
+		// Still one-shot: a later trigger does not launch it again.
+		expect(await runStreamRestoration(h.deps)).toEqual({
+			result: "blocked",
+			reason: "already_attempted",
+		});
+		expect(h.launches).toHaveLength(1);
+	});
 
 	test("a window that does not take it over leaves the one-shot failure", async () => {
 		plant();
@@ -1533,6 +1704,38 @@ describe("todo 22's retention slot is untouched by a restoration", () => {
 		});
 		await orchestrator.start({ origin: "restoration", launch: async () => {} });
 		expect(commits).toEqual(["committed"]);
+	});
+});
+
+describe("holdArmedStreamMarker", () => {
+	test("spends the marker armed when it was taken", () => {
+		plant();
+		const spend = holdArmedStreamMarker(markerDeps());
+		spend();
+		expect(onDisk()).toBeUndefined();
+	});
+
+	test("keeps a newer session's marker", () => {
+		plant();
+		const spend = holdArmedStreamMarker(markerDeps());
+		plant({ armedAt: 2_000 });
+		spend();
+		expect(onDisk()?.armedAt).toBe(2_000);
+	});
+
+	test("keeps a marker that already records its attempt", () => {
+		plant({
+			attempt: { outcome: "failed", at: 1, elapsedMs: 1, withinBound: true },
+		});
+		holdArmedStreamMarker(markerDeps())();
+		expect(onDisk()?.attempt).toMatchObject({ outcome: "failed" });
+	});
+
+	test("arms nothing when no marker was armed", () => {
+		const spend = holdArmedStreamMarker(markerDeps());
+		plant();
+		spend();
+		expect(onDisk()?.armedAt).toBe(1_000);
 	});
 });
 
