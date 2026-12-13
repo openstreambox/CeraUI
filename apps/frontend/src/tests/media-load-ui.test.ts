@@ -347,3 +347,73 @@ describe("media load hint — the layout contract", () => {
 		expect(identities).not.toContain("fdba4000.jpegd");
 	});
 });
+
+describe("media load: the Live page keeps the encoder bars", () => {
+	const withLegacy: EncoderLoad = {
+		...reading,
+		source: "mpp-service",
+		cores: [
+			{ core: "rkvenc0", kind: "percent", percent: 45.53 },
+			{ core: "rkvenc1", kind: "percent", percent: 0 },
+		],
+	};
+
+	it("draws the two encoder bars, not the per-block table, and opens the table on request", async () => {
+		render(EncoderStatus, {
+			reading: withLegacy,
+			density: "inline",
+			encodersOnly: true,
+		});
+		expect(screen.queryByTestId("media-load-hint")).toBeNull();
+		const bars = screen.getByTestId("encoder-cores");
+		expect(bars.getAttribute("data-core-count")).toBe("2");
+		expect(bars.textContent).toContain("45.53");
+		expect(screen.queryByRole("dialog")).toBeNull();
+		await fireEvent.click(
+			screen.getByRole("button", { name: /media details/i }),
+		);
+		const dialog = await screen.findByRole("dialog", { name: /media load/i });
+		expect(dialog.textContent).toContain("145.53");
+	});
+
+	it("still shows the table when the legacy encoder view is not instrumented", () => {
+		render(EncoderStatus, { reading, density: "inline", encodersOnly: true });
+		expect(screen.getByTestId("media-load-hint")).toBeTruthy();
+		expect(screen.queryByTestId("encoder-bars-with-details")).toBeNull();
+	});
+
+	it("mutes aged bars and says the reading is not updating, like the table", () => {
+		render(EncoderStatus, {
+			reading: { ...withLegacy, simulated: false, updatedAt: 1234 - 7_000 },
+			density: "inline",
+			encodersOnly: true,
+		});
+		const wrapper = screen.getByTestId("encoder-bars-with-details");
+		expect(wrapper.getAttribute("data-stale")).toBe("true");
+		// Only the pips and rails dim; the labels keep their contrast.
+		expect(wrapper.innerHTML).not.toContain("opacity-60");
+		expect(wrapper.querySelector('[class*="data-marker=rail"]')).not.toBeNull();
+		expect(screen.getByTestId("encoder-bars-stale").textContent).toBe(
+			"Last reading · not updating",
+		);
+	});
+
+	it("shows no stale notice on a fresh device reading", () => {
+		render(EncoderStatus, {
+			reading: { ...withLegacy, simulated: false, updatedAt: 1234 },
+			density: "inline",
+			encodersOnly: true,
+		});
+		expect(
+			screen
+				.getByTestId("encoder-bars-with-details")
+				.getAttribute("data-stale"),
+		).toBe("false");
+		expect(screen.queryByTestId("encoder-bars-stale")).toBeNull();
+	});
+
+	it("leaves the other mount sites on the per-block table", () => {
+		render(EncoderStatus, { reading: withLegacy, density: "inline" });
+		expect(screen.getByTestId("media-load-hint")).toBeTruthy();
+	});
+});
