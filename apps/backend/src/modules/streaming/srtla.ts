@@ -763,6 +763,8 @@ export function getLastPublishedBond(): PublishedBond | undefined {
 
 export function resetPublishedBond(): void {
 	lastBond = undefined;
+	// A refusal's reread would otherwise read the host's interfaces later.
+	requestBondReread.cancel();
 }
 
 export async function setSrtlaIpList(

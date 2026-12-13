@@ -85,13 +85,19 @@ export function interfaceEffect<T>(
 export function coalesceInterfaceReread(
 	read: () => void | Promise<void>,
 	delayMs: number,
-): () => void {
+): (() => void) & { cancel: () => void } {
 	let pending: ReturnType<typeof setTimeout> | undefined;
-	return () => {
+	const request = () => {
 		if (pending) return;
 		pending = setTimeout(() => {
 			pending = undefined;
 			void read();
 		}, delayMs).unref();
 	};
+	// Drops a wake that has not fired yet; a read already running continues.
+	const cancel = () => {
+		clearTimeout(pending);
+		pending = undefined;
+	};
+	return Object.assign(request, { cancel });
 }
