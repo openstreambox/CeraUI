@@ -766,5 +766,7 @@
 	"network.view.wifiLooking": "Looking for Wi-Fi adapters",
 	"network.view.wifiLookingBody": "Still starting up. An adapter appears here as soon as it is found.",
 	"network.view.modemsLooking": "Looking for modems",
-	"network.view.modemsLookingBody": "Still starting up. A modem appears here as soon as it is found."
+	"network.view.modemsLookingBody": "Still starting up. A modem appears here as soon as it is found.",
+	"systemLogs.events.noPreviousBoot": "No earlier boot in the journal.",
+	"systemLogs.events.timeUnverified": "Time unverified"
 }
