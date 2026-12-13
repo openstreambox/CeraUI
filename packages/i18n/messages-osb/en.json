@@ -788,7 +788,8 @@
 	"network.view.modemsLookingBody": "Still starting up. A modem appears here as soon as it is found.",
 	"systemLogs.events.noPreviousBoot": "No earlier boot in the journal.",
 	"systemLogs.events.timeUnverified": "Time unverified",
-	"notifications.streamAutostartBusyFailed": "Automatic stream start failed: the device was still busy when it tried. Press Start Stream to go live. Open Settings → System Logs for details.",
+	"notifications.streamAutostartBusyFailed": "Automatic stream start failed because the device was busy. Try Start Stream when the device is ready. If it stays busy, open Settings → System Logs.",
 	"notifications.streamAutostartFailed": "Automatic stream start failed. {reason}",
-	"notifications.streamAutostartFailedGeneric": "Automatic stream start failed. Open Settings → System Logs for details."
+	"notifications.streamAutostartFailedGeneric": "Automatic stream start failed. Open Settings → System Logs for details.",
+	"notifications.streamAutostartNoInput": "Automatic stream start failed. No video arrived on the {protocol} input. Start your camera or encoder, then press Start Stream."
 }

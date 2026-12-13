@@ -46,7 +46,7 @@ vi.mock("$lib/stores/hud.svelte", async () => {
 		inputVoltage: null,
 		isSensorsStale: false,
 		isConnected: true,
-		isFullyStale: false,
+		isFullyStale: state.offline,
 		isUpdating: false,
 		lastUpdatedAt: { streaming: Date.now(), sensors: null, modems: null },
 	});
@@ -229,4 +229,39 @@ describe("the Live header during a supervised connection restart", () => {
 		expect(screen.queryByTestId("live-header-restarting")).toBeNull();
 		expect(screen.getByText(m["live.streamingActive"]())).toBeTruthy();
 	});
+});
+
+it("shows the camera wait from its status frame before the restart flag arrives", () => {
+	hudRestart.reconnect = {
+		state: "reconnecting",
+		remaining_ms: 30_000,
+		token: "camera-wait",
+		input: "rtmp",
+	};
+	render(HudBar);
+	expect(leadBadge()).toBe("Reconnecting");
+	expect(screen.queryByTestId("stream-health")).toBeNull();
+
+	hudRestart.reconnect = null;
+	flushSync();
+	expect(leadBadge()).toBe(m["hud.idle"]());
+});
+
+it("does not announce a stopped stream after losing the connection during a restart", async () => {
+	vi.useFakeTimers();
+	try {
+		hudRestart.streaming = true;
+		hudRestart.restarting = true;
+		render(HudBar);
+		flushSync();
+		hudRestart.offline = true;
+		flushSync();
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(leadBadge()).toBe(m["hud.offline"]());
+		expect(
+			screen.getByTestId("hud-transition-status").textContent?.trim(),
+		).toBe("");
+	} finally {
+		vi.useRealTimers();
+	}
 });

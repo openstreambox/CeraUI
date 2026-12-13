@@ -19,8 +19,10 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { logger } from "../helpers/logger.ts";
+import * as config from "../modules/config.ts";
 import * as events from "../modules/events/emit.ts";
 import { RESTORATION_BOUND_MS } from "../modules/streaming/armed-stream-marker.ts";
+import * as networkInput from "../modules/streaming/network-input-recovery.ts";
 import {
 	captureOperatorStopIntent,
 	noteOperatorStopIntent,
@@ -38,6 +40,10 @@ import {
 	typedStartFailure,
 } from "../modules/streaming/start-failure-taxonomy.ts";
 import * as cameraWait from "../modules/streaming/start-without-input.ts";
+import {
+	getStreamReconnectStatus,
+	resetStreamReconnectForTest,
+} from "../modules/streaming/stream-reconnect-wiring.ts";
 import {
 	runStreamRestoration,
 	settleStreamRestoration,
@@ -968,6 +974,132 @@ describe("a Start at boot whose start fails", () => {
 			waits.mockRestore();
 		}
 	});
+
+	test.each(["rtmp", "srt", undefined] as const)(
+		"reports only confirmed empty input with reconnect off (%s)",
+		async (input) => {
+			const box = await booted();
+			const saved = spyOn(config, "getConfig").mockReturnValue({
+				...config.getConfig(),
+				pipeline: input ?? "rtmp",
+				auto_reconnect: false,
+			});
+			const empty = spyOn(
+				networkInput,
+				"emptyNetworkInputAfterStart",
+			).mockResolvedValue(input);
+			box.launch.mockResolvedValueOnce({
+				success: false,
+				phase: "start-rpc",
+				failureClass: "engine_internal",
+				error: "engine diagnostic",
+			} as never);
+			try {
+				await box.autostart();
+
+				expect(empty).toHaveBeenCalledWith(input ?? "rtmp");
+				expect(getStreamReconnectStatus()).toBeNull();
+				expect(box.noticeNames()).toEqual(["stream_autostart_failed"]);
+				expect(box.events()).toEqual([
+					{
+						reason:
+							input === undefined ? "engine_internal" : "network_input_empty",
+					},
+				]);
+				if (input !== undefined) {
+					expect(box.notices()).toEqual([
+						{
+							...FAILED_NOTICE,
+							key: "notifications.streamAutostartNoInput",
+						},
+					]);
+					expect(box.noticeParams()).toEqual([
+						{ protocol: input.toUpperCase() },
+					]);
+				} else {
+					expect(box.notices()).toEqual([FAILED_NOTICE]);
+				}
+			} finally {
+				saved.mockRestore();
+				empty.mockRestore();
+				resetStreamReconnectForTest();
+			}
+		},
+	);
+
+	test.each([
+		["turns on", false, true, false],
+		["turns off", true, false, false],
+		["stays off and a Stop comes first", false, false, true],
+	] as const)(
+		"settles a boot camera check when reconnect %s during the read",
+		async (_case, before, after, stop) => {
+			const box = await booted();
+			const saved = config.getConfig();
+			let enabled = before;
+			const reading = Promise.withResolvers<void>();
+			const publisher = Promise.withResolvers<"rtmp">();
+			const spies = [
+				spyOn(config, "getConfig").mockImplementation(() => ({
+					...saved,
+					pipeline: "rtmp",
+					auto_reconnect: enabled,
+				})),
+				spyOn(networkInput, "networkInputOfPipeline").mockReturnValue("rtmp"),
+				spyOn(networkInput, "networkInputPublisherAway").mockReturnValue(
+					"empty",
+				),
+			];
+			const read = spyOn(
+				networkInput,
+				"emptyNetworkInputAfterStart",
+			).mockImplementation(() => {
+				reading.resolve();
+				return publisher.promise;
+			});
+			const diagnostic = spyOn(logger, "error").mockImplementation(() => {});
+			box.launch.mockResolvedValueOnce({
+				success: false,
+				phase: "start-rpc",
+				failureClass: "engine_internal",
+				error: "engine diagnostic",
+			} as never);
+			const boot = box.autostart();
+			try {
+				await Promise.race([reading.promise, boot]);
+				expect(read).toHaveBeenCalledTimes(1);
+				enabled = after;
+				if (stop) noteOperatorStopIntent();
+				publisher.resolve("rtmp");
+				await boot;
+
+				expect(diagnostic).toHaveBeenCalledWith(
+					"stream start failed",
+					expect.objectContaining({ code: "engine diagnostic" }),
+				);
+				if (after) {
+					expect(getStreamReconnectStatus()).toMatchObject({
+						state: "reconnecting",
+					});
+					expect(box.notices()).toEqual([]);
+					expect(box.events()).toEqual([]);
+				} else {
+					expect(getStreamReconnectStatus()).toBeNull();
+					expect(box.noticeParams()).toEqual(
+						stop ? [] : [{ protocol: "RTMP" }],
+					);
+					expect(box.events()).toEqual(
+						stop ? [] : [{ reason: "network_input_empty" }],
+					);
+				}
+			} finally {
+				publisher.resolve("rtmp");
+				await boot.catch(() => undefined);
+				resetStreamReconnectForTest();
+				for (const spy of [...spies, read, diagnostic]) spy.mockRestore();
+			}
+		},
+	);
 
 	test("a Start from the page that fails keeps its own notice, and leaves none of the boot's", async () => {
 		const box = await booted();
