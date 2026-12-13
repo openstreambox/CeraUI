@@ -66,6 +66,7 @@
 import { realpath } from "node:fs/promises";
 import { execFileP } from "../../helpers/exec.ts";
 import { logger } from "../../helpers/logger.ts";
+import { ROUTINE_READ_TRACE_INTERVAL_MS } from "../../helpers/run-trace.ts";
 import { ACTIVE_TO } from "../../helpers/shared.ts";
 import { getms } from "../../helpers/time.ts";
 import {
@@ -162,6 +163,8 @@ export type DeviceStatsDeps = CollectorFs & {
 export type DeviceStatsState = {
 	prevNetDev?: { time: number; ifaces: Map<string, NetDevCounters> };
 	bootedRaucSlots?: WeakMap<DeviceStatsDeps, string>;
+	/** The last logged signal summary and when, for the change-only tick trace. */
+	lastTickTrace?: { summary: string; at: number };
 };
 
 export function createDeviceStatsState(): DeviceStatsState {
@@ -651,11 +654,34 @@ export async function collectDeviceStats(
 		...ddr,
 		...gpu,
 	};
-	logger.debug("device-stats tick", { signals: summarizeSignals(payload) });
+	traceTick(state, summarizeSignals(payload), deps.now());
 	return payload;
 }
 
 type SignalState = "ok" | "null" | "unavailable";
+
+/**
+ * Log the tick's signal summary when it differs from the last one logged, and
+ * otherwise once per {@link ROUTINE_READ_TRACE_INTERVAL_MS} to show the loop
+ * runs. A degraded signal has its own WARN; this line only marks changes.
+ */
+function traceTick(
+	state: DeviceStatsState,
+	signals: Record<DeviceStatsSignal, SignalState>,
+	now: number,
+): void {
+	const summary = JSON.stringify(signals);
+	const last = state.lastTickTrace;
+	if (
+		last !== undefined &&
+		last.summary === summary &&
+		now - last.at < ROUTINE_READ_TRACE_INTERVAL_MS
+	) {
+		return;
+	}
+	state.lastTickTrace = { summary, at: now };
+	logger.debug("device-stats tick", { signals });
+}
 
 function summarizeSignals(
 	p: DeviceStatsPayload,

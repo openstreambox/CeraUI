@@ -1,4 +1,18 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import {
+	afterAll,
+	afterEach,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	spyOn,
+	test,
+} from "bun:test";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { logger } from "./logger.ts";
 
 import {
 	ALLOWED,
@@ -8,6 +22,7 @@ import {
 	run,
 	runWithStdin,
 } from "./run.ts";
+import { routineReadTraces } from "./run-trace.ts";
 
 // `sleep`/`bun` are NOT part of the production allowlist (which stays exactly the
 // 13 entries defined in run.ts). They are added for the lifetime of THIS suite
@@ -145,5 +160,75 @@ describe("allowlist enforcement (unchanged)", () => {
 		await expect(runWithStdin("cat", [], "x")).rejects.toThrow(
 			"binary not allowlisted: cat",
 		);
+	});
+});
+
+describe("run() trace lines for routine network reads", () => {
+	// A stand-in `ip` first on PATH: prints a rule table, or fails while the
+	// marker file exists. Tracing is decided from bin + argv, so the stand-in
+	// exercises the real classification and logging path.
+	let dir = "";
+	let failMarker = "";
+	let savedPath: string | undefined;
+	let debug: ReturnType<typeof spyOn>;
+
+	beforeEach(() => {
+		dir = mkdtempSync(join(tmpdir(), "run-trace-"));
+		failMarker = join(dir, "fail");
+		const ip = join(dir, "ip");
+		writeFileSync(
+			ip,
+			`#!/bin/sh\nif [ -e "${failMarker}" ]; then echo boom >&2; exit 2; fi\necho "0: from all lookup local"\n`,
+		);
+		chmodSync(ip, 0o755);
+		savedPath = process.env.PATH;
+		process.env.PATH = `${dir}:${savedPath ?? ""}`;
+		routineReadTraces.reset();
+		debug = spyOn(logger, "debug").mockImplementation(() => logger);
+	});
+
+	afterEach(() => {
+		debug.mockRestore();
+		process.env.PATH = savedPath;
+		routineReadTraces.reset();
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	const traces = (line: string) =>
+		debug.mock.calls.filter((c: unknown[]) => c[0] === line).length;
+
+	test("a polled read is traced on its first run only", async () => {
+		for (let i = 0; i < 5; i++) {
+			expect(await run("ip", ["rule", "show"])).toContain("lookup local");
+		}
+		expect(traces("run: ip rule show")).toBe(1);
+	});
+
+	test("a change is traced on every run", async () => {
+		for (let i = 0; i < 3; i++) {
+			await run("ip", ["rule", "add", "fwmark", "0x1", "table", "100"]);
+		}
+		expect(traces("run: ip rule add fwmark 0x1 table 100")).toBe(3);
+	});
+
+	test("a failing polled read is traced, and so is the next success", async () => {
+		await run("ip", ["rule", "show"]);
+		await run("ip", ["rule", "show"]);
+		expect(traces("run: ip rule show")).toBe(1);
+
+		writeFileSync(failMarker, "");
+		await expect(run("ip", ["rule", "show"])).rejects.toBeInstanceOf(Error);
+		expect(traces("run: ip rule show")).toBe(2);
+
+		rmSync(failMarker);
+		await run("ip", ["rule", "show"]);
+		expect(traces("run: ip rule show")).toBe(3);
+		await run("ip", ["rule", "show"]);
+		expect(traces("run: ip rule show")).toBe(3);
+	});
+
+	test("quiet still skips the trace entirely", async () => {
+		await run("ip", ["rule", "show"], { quiet: true });
+		expect(traces("run: ip rule show")).toBe(0);
 	});
 });
