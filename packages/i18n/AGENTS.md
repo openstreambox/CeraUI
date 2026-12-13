@@ -45,7 +45,7 @@ bunx biome check packages/i18n
 ## HARD RULES
 
 - Spanish strings are neutral LATAM (tú); docs.ceralive.tv quotes es.json verbatim, so a label change needs a docs update (Rule G)
-- messages/en.json is the hand-edited base locale; maintain identical key sets across all locales.
+- messages/ is an exact copy of upstream's catalogs: fork-only keys go in messages-osb/, fork wording of an upstream text goes in messages-osb/replacements.json; the merged catalogs (messages/en.json plus messages-osb/en.json as the base locale) keep identical key sets across all locales.
 - English-copy exceptions must name exact current locale/key/value matches; remove stale exceptions and debt as the gate directs.
 - Never hand-edit generated/ or src/paraglide/; generate:i18n runs before consumers, never as an install-time hook.
 - Never write tests/fixtures/*.rendered.json; deliberate copy changes re-freeze the immutable oracle in a separately reviewed PR.

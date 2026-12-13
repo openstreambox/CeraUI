@@ -1,17 +1,7 @@
-import ar from "../../../../packages/i18n/messages/ar.json" with { type: "json" };
-import de from "../../../../packages/i18n/messages/de.json" with { type: "json" };
-import en from "../../../../packages/i18n/messages/en.json" with { type: "json" };
-import es from "../../../../packages/i18n/messages/es.json" with { type: "json" };
-import fr from "../../../../packages/i18n/messages/fr.json" with { type: "json" };
-import hi from "../../../../packages/i18n/messages/hi.json" with { type: "json" };
-import ja from "../../../../packages/i18n/messages/ja.json" with { type: "json" };
-import ko from "../../../../packages/i18n/messages/ko.json" with { type: "json" };
-import ptBR from "../../../../packages/i18n/messages/pt-BR.json" with { type: "json" };
-import zh from "../../../../packages/i18n/messages/zh.json" with { type: "json" };
-
 import type { StatusResponse } from "@ceraui/rpc/schemas";
 import type { Page, WebSocketRoute } from "@playwright/test";
 
+import { CATALOG_LOCALES, readMergedCatalog } from "../../../../packages/i18n/scripts/catalog-overlay.js";
 import { expect, test } from "./fixtures/index.js";
 import { ensureAuthenticated, navigateTo, setLocale } from "./helpers/index.js";
 
@@ -24,7 +14,9 @@ import { ensureAuthenticated, navigateTo, setLocale } from "./helpers/index.js";
  * it does not have. Injected frames replace the backend's stream facts.
  */
 
-const COPY = { ar, de, en, es, fr, hi, ja, ko, "pt-BR": ptBR, zh };
+const COPY = Object.fromEntries(
+	CATALOG_LOCALES.map((locale) => [locale, readMergedCatalog(locale) as Record<string, string>]),
+);
 const VIEWPORTS = [
 	{ width: 320, height: 800 },
 	{ width: 390, height: 800 },
@@ -131,6 +123,6 @@ test.describe("Live after every link was lost", { tag: "@desktop-only" }, () => 
 		send(LIVE);
 		send(EXPIRED);
 		await page.getByTestId("live-reconnect-keep-trying").click();
-		await expect(page.getByText(en["notifications.keepTryingRefused"], { exact: true })).toBeVisible();
+		await expect(page.getByText(COPY.en["notifications.keepTryingRefused"], { exact: true })).toBeVisible();
 	});
 });
