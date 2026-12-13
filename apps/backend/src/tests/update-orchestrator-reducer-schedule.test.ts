@@ -88,16 +88,46 @@ describe("update-orchestrator reducer — pure state machine", () => {
 		});
 	});
 
-	test("a hard slot-sync failure remains failed without quarantining a version", () => {
+	test("a hard slot-sync failure leaves OTA admission idle and clears after verified OS boot", () => {
+		const recovery = {
+			candidateKey: "candidate",
+			activeAttemptId: null,
+			failedRounds: 1,
+			nextRetryAt: null,
+			mode: "operator" as const,
+			reason: "download interrupted",
+		};
 		const state = reduceOrchestrator(
 			{
 				...initialOrchestratorState(0),
 				phase: "syncing",
+				osStageRecovery: recovery,
 			},
-			{ type: "SYNC_FAILED", now: 1, reason: "slot-sync failed (exit 1)" },
+			{
+				type: "SYNC_FAILED",
+				now: 1,
+				reason: "slot-sync failed (exit 1)",
+				inactiveSlotUnavailable: true,
+			},
 		);
-		expect(state.phase).toBe("failed");
-		expect(state.failureReason).toBe("slot-sync failed (exit 1)");
+		expect(state).toMatchObject({
+			phase: "idle",
+			failureReason: null,
+			inactiveSlotFailure: { at: 1, reason: "slot-sync failed (exit 1)" },
+		});
+		expect(state.osStageRecovery).toBe(recovery);
+		const checking = reduceOrchestrator(state, {
+			type: "OS_CHECK_STARTED",
+			now: 2,
+		});
+		expect(checking.phase).toBe("checking");
+		expect(checking.inactiveSlotFailure).toBe(state.inactiveSlotFailure);
+		expect(
+			reduceOrchestrator(
+				{ ...state, phase: "os-verifying" },
+				{ type: "OS_VERIFIED", now: 3 },
+			).inactiveSlotFailure,
+		).toBeUndefined();
 	});
 
 	test("CHECK_SUCCEEDED_NONE returns to idle for both check kinds and updates only the matching clock", () => {

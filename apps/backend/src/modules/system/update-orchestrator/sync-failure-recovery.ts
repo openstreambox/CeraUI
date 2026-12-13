@@ -43,6 +43,13 @@ export function isRecordedSyncFailure(reason: string | null): boolean {
 	);
 }
 
+export function isRecordedInactiveSlotFailure(reason: string): boolean {
+	return (
+		reason === "slot-sync-incomplete" ||
+		/^slot-sync failed \(exit [1-9][0-9]{0,2}\)$/.test(reason)
+	);
+}
+
 export function syncUnitClean(probe: SlotSyncProbeState): boolean {
 	switch (probe.kind) {
 		case "inactive-clean":
@@ -72,6 +79,7 @@ export function laterSyncProven(input: {
 		? Date.parse(evidence.receiptCompletedAt)
 		: NaN;
 	const booted = slots.find((slot) => slot.state === "booted");
+	const target = slots.find((slot) => slot.state === "inactive");
 	return (
 		Number.isFinite(completed) &&
 		completed > input.failureAt &&
@@ -87,6 +95,8 @@ export function laterSyncProven(input: {
 		(evidence.healthyState.slot === booted?.name ||
 			evidence.healthyState.slot === booted?.bootname) &&
 		judgeMirrorTarget(slots, evidence.receiptTargetSlot) === "good" &&
+		(target?.installedAt === undefined ||
+			Date.parse(target.installedAt) < completed) &&
 		slots.every((slot) => slot.bootStatus === "good")
 	);
 }

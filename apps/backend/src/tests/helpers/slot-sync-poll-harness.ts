@@ -86,6 +86,7 @@ export function deps(
 			)[],
 		}),
 		isStreamLive: () => false,
+		runPackageCheck: async () => null,
 		readSlotSyncEvidence: async () => matching,
 		readRootSlots: async () => raucSlots("A"),
 		// No RAUC install waits for activation unless a case says so.
