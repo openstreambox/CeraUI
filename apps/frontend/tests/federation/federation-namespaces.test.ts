@@ -1,3 +1,4 @@
+import { messageKeys, readMergedCatalog } from "../../../../packages/i18n/scripts/catalog-overlay.js";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -13,11 +14,7 @@ const VERSION = (
 	}
 ).version;
 const OUTPUT = join(ROOT, "dist", "federation", VERSION);
-const CATALOG_KEYS = Object.keys(
-	JSON.parse(
-		readFileSync(join(ROOT, "packages", "i18n", "messages", "en.json"), "utf8"),
-	) as Record<string, string>,
-);
+const CATALOG_KEYS = messageKeys(readMergedCatalog("en"));
 const KEY_SET = new Set(CATALOG_KEYS);
 
 // A dotted literal, or the static head of a template or concatenated dynamic key.

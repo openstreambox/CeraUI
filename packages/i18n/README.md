@@ -200,28 +200,28 @@ message-format plugin reads.
 
 ### Add a key
 
-1. Add it to `messages/en.json` (`en` is the base locale; a key absent there does
-   not exist).
-2. Add the same key to the other nine files. The locale-parity gate fails on a
-   key set that differs between locales. The translation-quality gate rejects
-   new values copied from English (see [the ratchet](#translation-quality-ratchet)).
-3. `bun run --filter @ceraui/i18n generate:i18n`
-4. Use it: `m["your.new.key"]()`.
+1. Add shared keys to `messages/en.json` and fork-only keys to
+   `messages-osb/en.json`.
+2. Add the same key to the corresponding files for the other nine locales.
+   The locale-parity gate checks the merged key set. The translation-quality
+   gate rejects new values copied from English (see [the ratchet](#translation-quality-ratchet)).
+3. Run `bun run --filter @ceraui/i18n generate:i18n` after adding, renaming or
+   removing keys. This recompiles Paraglide and regenerates the registry.
+4. Use the key through `m["your.new.key"]()`.
 
 ### Add a locale
 
 1. Add the code to `locales` in `project.inlang/settings.json`.
 2. Add it to `LOCALES` in `src/locale-lifecycle.ts` (name + flag). If it is
    right-to-left, add it to `RTL_LANGUAGES` too.
-3. Create `messages/<locale>.json` with the full key set.
+3. Create `messages/<locale>.json` for shared keys and put fork-only keys in
+   `messages-osb/<locale>.json`.
 4. `bun run --filter @ceraui/i18n generate:i18n`
 
 ### Catalog source of truth
 
-**`messages/<locale>.json` IS the source of truth. Edit it by hand.** Nothing
-generates it, and nothing else holds a second copy of a translated string — the
-TypeScript locale dictionaries it was converted from, and the converter that read
-them, are both deleted.
+The hand-edited catalogs in `messages/` and `messages-osb/` are the source of
+truth. Each key belongs to one layer per locale.
 
 The only never-hand-edited i18n artifacts are the two build outputs Paraglide and
 the registry generator write, `src/paraglide/` and `generated/`. Both are
@@ -319,3 +319,16 @@ bun run --filter @ceraui/i18n generate:i18n
 cd packages/i18n
 bun test --timeout 30000 ./tests/translation-quality.test.ts
 ```
+
+## OpenStreamBox catalog overlay
+
+Generation and catalog tests read the union of `messages/<locale>.json` and
+the optional `messages-osb/<locale>.json`. Keep the same message key set in
+all ten merged catalogs. The overlay holds fork-only additions and omits the
+base file's `$schema` metadata. Duplicate JSON members and keys present in
+both layers fail generation.
+
+The compiler stages the merged catalogs in the root `.build-cache/i18n-catalog/`. It shares the
+plugin cache in `project.inlang/cache/` with the original project for offline
+builds. To read catalog entries in a test or build script, use
+`scripts/catalog-overlay.ts` or the test helper that wraps it.

@@ -5,7 +5,7 @@
  * through the legacy message runtime. Both are gone (plan todo 24), so the gates
  * read the two things that outlived them:
  *
- *   - `messages/<locale>.json` — the inlang catalogs, keyed by the VERBATIM
+ *   - the merged base and fork catalogs, keyed by the VERBATIM
  *     dotted key, and now the canonical hand-editable translation source;
  *   - `tests/fixtures/<locale>.rendered.json` — the IMMUTABLE rendered oracle
  *     frozen from the OLD implementation (plan todo 19). Comparing the new
@@ -19,6 +19,8 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { CATALOG_LOCALES, readMergedCatalog } from "../../scripts/catalog-overlay.js";
+import type { CatalogValue, ComplexMessage } from "../../scripts/catalog-overlay.js";
 import type { LocaleCode } from "../../src/locale-lifecycle.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -26,18 +28,7 @@ const PACKAGE_ROOT = join(HERE, "..", "..");
 const FIXTURES_DIR = join(PACKAGE_ROOT, "tests", "fixtures");
 
 /** The ten shipped locales, base locale first. */
-export const ALL_LOCALES: readonly LocaleCode[] = [
-	"en",
-	"ar",
-	"de",
-	"es",
-	"fr",
-	"hi",
-	"ja",
-	"ko",
-	"pt-BR",
-	"zh",
-] as const;
+export const ALL_LOCALES: readonly LocaleCode[] = CATALOG_LOCALES;
 
 /** Every locale except the base one. */
 export const NON_BASE_LOCALES: readonly LocaleCode[] = ALL_LOCALES.filter(
@@ -50,15 +41,7 @@ export const NON_BASE_LOCALES: readonly LocaleCode[] = ALL_LOCALES.filter(
  */
 export const PLURAL_COUNTS = [0, 1, 2, 5, 11, 100] as const;
 
-/** An inlang message-format v2 variant object (the `[0]` of a complex message). */
-export interface ComplexMessage {
-	declarations: string[];
-	selectors: string[];
-	match: Record<string, string>;
-}
-
-/** A catalog entry: a plain pattern, or a one-element array holding the variants. */
-export type CatalogValue = string | [ComplexMessage];
+export type { CatalogValue } from "../../scripts/catalog-overlay.js";
 
 /** A frozen oracle entry: a rendered string, or count -> rendered string. */
 export type RenderedValue = string | Record<string, string>;
@@ -67,11 +50,11 @@ function readJson<T>(path: string): T {
 	return JSON.parse(readFileSync(path, "utf8")) as T;
 }
 
-/** The raw `messages/<locale>.json`, `$schema` included. */
+/** The merged catalog, `$schema` included. */
 export function readCatalogFile(
 	locale: LocaleCode,
 ): Record<string, CatalogValue | string> {
-	return readJson(join(PACKAGE_ROOT, "messages", `${locale}.json`));
+	return readMergedCatalog(locale);
 }
 
 /** The catalog as messages only — `$schema` stripped. */

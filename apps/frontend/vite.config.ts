@@ -10,11 +10,14 @@ import { VitePWA } from "vite-plugin-pwa";
 import { BUILD_BRAND } from "./brand.config.ts";
 import { generateUniqueVersion, pwaConfig } from "./pwa.config.ts";
 import {
+	catalogOverlayPlugin,
+	STAGED_PARAGLIDE_PROJECT,
+} from "./vite.catalog-overlay.ts";
+import {
 	compactPlainMessages,
 	devOnlyI18nNamespacePlugin,
 	i18nManualChunk,
 	PARAGLIDE_OUTDIR,
-	PARAGLIDE_PROJECT,
 	PARAGLIDE_STRATEGY,
 } from "./vite.i18n.ts";
 import { PERSIST_RUNTIME_ALIAS } from "./vite.persist.ts";
@@ -83,11 +86,12 @@ export default defineConfig(({ mode }) => {
 		envDir: path.resolve(__dirname, "../.."),
 		plugins: [
 			previewUpgradeGuard(),
+			catalogOverlayPlugin(),
 			// `cleanOutdir: false` because `bun run generate:i18n` is the
 			// authoritative compile and runs first in every script chain; a plugin
 			// instance that wiped the outdir could race the federation build.
 			paraglideVitePlugin({
-				project: PARAGLIDE_PROJECT,
+				project: STAGED_PARAGLIDE_PROJECT,
 				outdir: PARAGLIDE_OUTDIR,
 				outputStructure: "message-modules",
 				cleanOutdir: false,
