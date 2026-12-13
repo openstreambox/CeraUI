@@ -69,6 +69,15 @@ export function currentProfileRestart(): StreamLaunchContext["profileRestart"] {
 	return launches.getStore()?.profileRestart;
 }
 
+/**
+ * The engine cancelled this launch's Start. Told where the Start RPC's error
+ * is classified, so the launch deadline knows it even while the rollback is
+ * still draining and the launch has not settled.
+ */
+export function noteStartCancelledByEngine(): void {
+	launches.getStore()?.noteEngineCancelled?.();
+}
+
 export function assertStreamLaunchOwnership(): void {
 	const context = launches.getStore();
 	if (context?.cancelled())
