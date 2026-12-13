@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+	NoRootQdiscError,
+	type QdiscTree,
 	SHAPER_CONFIG,
 	type ShaperApplyRequest,
 	UplinkShaperApplier,
@@ -425,7 +427,7 @@ describe("uplink shaper tree transitions against kernel qdisc rules", () => {
 		await kernel.runTc(["qdisc", "replace", "dev", "eth0", "root", "fq_codel"]);
 		await applier.apply(idle);
 		kernel.refuse((line) =>
-			line === "qdisc replace dev eth0 root fq_codel"
+			line === "qdisc add dev eth0 root handle ca0f: fq_codel"
 				? "Error: busy."
 				: undefined,
 		);
@@ -442,7 +444,212 @@ describe("uplink shaper tree transitions against kernel qdisc rules", () => {
 
 		kernel.refuse(undefined);
 		await applier.teardown();
-		expect(kernel.tree("eth0")).toEqual(["qdisc fq_codel 0: root"]);
+		expect(kernel.tree("eth0")).toEqual(["qdisc fq_codel ca0f: root"]);
 		expect(applier.recordedRoots()).toEqual({});
+	});
+
+	test("a failed read after the owned root is deleted keeps the record and never restores blind", async () => {
+		const kernel = new FakeTcKernel({ eth0: "pfifo_fast" });
+		let deleted = false;
+		let failReads = false;
+		const applier = new UplinkShaperApplier({
+			readQdiscs: async (ifname) => {
+				if (failReads) throw new Error("Command failed: tc: timed out");
+				return await kernel.readQdiscs(ifname);
+			},
+			readFilters: kernel.readFilters,
+			runTc: async (argv) => {
+				await kernel.runTc(argv);
+				if (argv.join(" ") === DELETE_ROOT && !deleted) {
+					deleted = true;
+					await kernel.runTc([
+						"qdisc",
+						"replace",
+						"dev",
+						"eth0",
+						"root",
+						"handle",
+						"1:",
+						"tbf",
+					]);
+					failReads = true;
+				}
+			},
+			readBacklog: async () => 0,
+		});
+		await kernel.runTc(["qdisc", "replace", "dev", "eth0", "root", "fq_codel"]);
+		await applier.apply(idle);
+		kernel.commands.length = 0;
+
+		await expect(applier.teardown()).rejects.toMatchObject({
+			reason: "qdisc_inventory_failed",
+		});
+		expect(kernel.tree("eth0")).toEqual(["qdisc tbf 1: root"]);
+		expect(applier.recordedRoots()).toEqual({
+			eth0: { kind: "fq_codel", handle: "0:" },
+		});
+
+		// Once the read works again the foreign root is seen and left alone.
+		failReads = false;
+		await applier.teardown();
+		expect(kernel.commands).toEqual([
+			DELETE_ROOT,
+			"qdisc replace dev eth0 root handle 1: tbf",
+		]);
+		expect(kernel.tree("eth0")).toEqual(["qdisc tbf 1: root"]);
+		expect(applier.recordedRoots()).toEqual({});
+	});
+
+	test("a read that fails once after the delete is retried before the restore", async () => {
+		const kernel = new FakeTcKernel({ eth0: "pfifo_fast" });
+		let failNext = false;
+		const applier = new UplinkShaperApplier({
+			readQdiscs: async (ifname) => {
+				if (failNext) {
+					failNext = false;
+					throw new Error("Command failed: tc: timed out");
+				}
+				return await kernel.readQdiscs(ifname);
+			},
+			readFilters: kernel.readFilters,
+			runTc: async (argv) => {
+				await kernel.runTc(argv);
+				if (argv.join(" ") === DELETE_ROOT) failNext = true;
+			},
+			readBacklog: async () => 0,
+		});
+		await kernel.runTc(["qdisc", "replace", "dev", "eth0", "root", "fq_codel"]);
+		await applier.apply(idle);
+
+		await applier.teardown();
+		expect(kernel.tree("eth0")).toEqual(["qdisc fq_codel ca0f: root"]);
+		expect(applier.recordedRoots()).toEqual({});
+	});
+
+	test("a device that lists no root after the delete gets the recorded root back", async () => {
+		const kernel = new FakeTcKernel({ eth0: "pfifo_fast" });
+		let down = false;
+		const applier = new UplinkShaperApplier({
+			readQdiscs: async (ifname): Promise<QdiscTree> => {
+				if (down) throw new NoRootQdiscError();
+				return await kernel.readQdiscs(ifname);
+			},
+			readFilters: kernel.readFilters,
+			runTc: async (argv) => {
+				await kernel.runTc(argv);
+				if (argv.join(" ") === DELETE_ROOT) down = true;
+			},
+			readBacklog: async () => 0,
+		});
+		await kernel.runTc(["qdisc", "replace", "dev", "eth0", "root", "fq_codel"]);
+		await applier.apply(idle);
+		kernel.commands.length = 0;
+
+		await applier.teardown();
+		expect(kernel.commands).toEqual([
+			DELETE_ROOT,
+			"qdisc add dev eth0 root handle ca0f: fq_codel",
+		]);
+		expect(applier.recordedRoots()).toEqual({});
+	});
+
+	test("a foreign root that appears just before the restore makes the kernel refuse it", async () => {
+		const kernel = new FakeTcKernel({ eth0: "pfifo_fast" });
+		let raced = false;
+		const applier = new UplinkShaperApplier({
+			readQdiscs: kernel.readQdiscs,
+			readFilters: kernel.readFilters,
+			runTc: async (argv) => {
+				if (
+					/^qdisc (add|replace) dev eth0 root (handle ca0f: )?fq_codel$/.test(
+						argv.join(" "),
+					) &&
+					!raced
+				) {
+					raced = true;
+					await kernel.runTc([
+						"qdisc",
+						"replace",
+						"dev",
+						"eth0",
+						"root",
+						"handle",
+						"1:",
+						"tbf",
+					]);
+				}
+				await kernel.runTc(argv);
+			},
+			readBacklog: async () => 0,
+		});
+		await kernel.runTc(["qdisc", "replace", "dev", "eth0", "root", "fq_codel"]);
+		await applier.apply(idle);
+
+		await expect(applier.teardown()).rejects.toThrow(
+			"NLM_F_REPLACE needed to override",
+		);
+		expect(kernel.tree("eth0")).toEqual(["qdisc tbf 1: root"]);
+		expect(applier.recordedRoots()).toHaveProperty("eth0");
+
+		kernel.commands.length = 0;
+		await applier.teardown();
+		expect(kernel.commands).toEqual([]);
+		expect(kernel.tree("eth0")).toEqual(["qdisc tbf 1: root"]);
+		expect(applier.recordedRoots()).toEqual({});
+	});
+
+	test("a CAKE refusal keeps the recorded root through the HTB fallback and teardown", async () => {
+		const kernel = new FakeTcKernel({ eth0: "pfifo_fast" });
+		const written: Record<string, unknown>[] = [];
+		const applier = new UplinkShaperApplier({
+			readQdiscs: kernel.readQdiscs,
+			readFilters: kernel.readFilters,
+			runTc: kernel.runTc,
+			readBacklog: async () => 0,
+			writeRecordedRoots: async (roots) => {
+				written.push(roots);
+			},
+		});
+		await kernel.runTc(["qdisc", "replace", "dev", "eth0", "root", "fq_codel"]);
+		await applier.apply(idle);
+		kernel.refuse((line) =>
+			line.startsWith("qdisc replace dev eth0 parent ca00:2 handle ca20: cake")
+				? "Error: Unknown qdisc cake."
+				: undefined,
+		);
+
+		await expect(applier.apply(streaming(4_000_000))).resolves.toBe(
+			"htb-fq_codel",
+		);
+		expect(kernel.tree("eth0")).toEqual(HTB_TREE);
+		const record = { eth0: { kind: "fq_codel", handle: "0:" } };
+		expect(applier.recordedRoots()).toEqual(record);
+		expect(written).toEqual([record]);
+
+		await applier.teardown();
+		expect(kernel.tree("eth0")).toEqual(["qdisc fq_codel ca0f: root"]);
+	});
+
+	test("a failed streaming apply and the next tick keep the recorded root", async () => {
+		const kernel = new FakeTcKernel({ eth0: "pfifo_fast" });
+		const applier = applierFor(kernel);
+		await kernel.runTc(["qdisc", "replace", "dev", "eth0", "root", "fq_codel"]);
+		await applier.apply(idle);
+		kernel.refuse((line) =>
+			line.startsWith("filter ") ? "Error: fw refused." : undefined,
+		);
+
+		await expect(applier.apply(streaming(4_000_000))).rejects.toMatchObject({
+			reason: "tc_apply_failed",
+		});
+		expect(kernel.tree("eth0")).toEqual(["qdisc pfifo_fast 0: root"]);
+		await expect(applier.apply(streaming(4_000_000))).rejects.toThrow();
+		expect(applier.recordedRoots()).toEqual({
+			eth0: { kind: "fq_codel", handle: "0:" },
+		});
+
+		kernel.refuse(undefined);
+		await applier.teardown();
+		expect(kernel.tree("eth0")).toEqual(["qdisc fq_codel ca0f: root"]);
 	});
 });

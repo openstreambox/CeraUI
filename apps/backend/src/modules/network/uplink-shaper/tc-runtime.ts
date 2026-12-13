@@ -5,7 +5,11 @@ import type {
 	RootQdisc,
 	ShaperFilter,
 } from "./applier.ts";
-import { SHAPER_CONFIG, ShaperUnavailableError } from "./contracts.ts";
+import {
+	NoRootQdiscError,
+	SHAPER_CONFIG,
+	ShaperUnavailableError,
+} from "./contracts.ts";
 
 export async function readQdiscTree(ifname: string): Promise<QdiscTree> {
 	try {
@@ -16,6 +20,7 @@ export async function readQdiscTree(ifname: string): Promise<QdiscTree> {
 			}),
 		);
 	} catch (error) {
+		if (error instanceof NoRootQdiscError) throw error;
 		throw new ShaperUnavailableError(
 			"qdisc_inventory_failed",
 			error instanceof Error ? error.message : String(error),
@@ -75,10 +80,7 @@ export function parseRootQdisc(output: string): RootQdisc {
 		const match = line.match(/^qdisc\s+(\S+)\s+(\S+)\s+root\b/);
 		if (match?.[1] && match[2]) return { kind: match[1], handle: match[2] };
 	}
-	throw new ShaperUnavailableError(
-		"qdisc_inventory_failed",
-		"tc reported no root qdisc",
-	);
+	throw new NoRootQdiscError();
 }
 
 export async function readClientBacklog(ifname: string): Promise<number> {

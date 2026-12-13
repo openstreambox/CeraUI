@@ -93,7 +93,9 @@ describe("qdisc ownership", () => {
 			wwan0: { kind: "mq", handle: "0:" },
 		});
 		await applier.teardown();
-		expect(kernel.commands.at(-1)).toBe("qdisc replace dev wwan0 root mq");
+		expect(kernel.commands.at(-1)).toBe(
+			"qdisc add dev wwan0 root handle ca0f: mq",
+		);
 	});
 
 	test("refuses an unrecognized custom root before any tc mutation", async () => {

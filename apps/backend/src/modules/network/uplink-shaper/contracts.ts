@@ -12,6 +12,8 @@ export const SHAPER_CONFIG = {
 	backlogThresholdBytes: 32_768,
 	backlogCongestedTicks: 2,
 	rootHandle: "ca00:",
+	/** Where release puts the recorded root back; see the applier's release. */
+	restoreHandle: "ca0f:",
 	clientHandle: "ca20:",
 	clientClassId: "ca20:1",
 	markMask: UPLINK_MARK_MASK,
@@ -65,5 +67,17 @@ export class ShaperUnavailableError extends Error {
 		super(detail ?? reason);
 		this.name = "ShaperUnavailableError";
 		this.reason = reason;
+	}
+}
+
+/**
+ * `tc qdisc show` listed no root. A device whose root was deleted while it was
+ * down (or that was never up) holds the kernel's noop qdisc, which tc omits.
+ * This is an answer about the device, not a failed read.
+ */
+export class NoRootQdiscError extends ShaperUnavailableError {
+	constructor() {
+		super("qdisc_inventory_failed", "tc reported no root qdisc");
+		this.name = "NoRootQdiscError";
 	}
 }

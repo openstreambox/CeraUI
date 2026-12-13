@@ -30,7 +30,10 @@ a kind change at one handle, a mismatch (idle ↔ streaming, CAKE ↔ HTB, mark 
 externally removed child) deletes the owned root before installing the new tree, a
 failed install removes the partial tree, and matching ticks run only the commands
 that changed. Release deletes only a live owned root, restores the recorded kind
-only over a recognized default and keeps the record until that succeeds. Tick failures are logged through
+with `tc qdisc add ... root handle ca0f:` only over the unnamed `0:` default or a
+device that lists no root (the kernel refuses that add over any named root), retries
+a failed read once and keeps the record until the restore succeeds. The first
+recorded root survives rollback and the HTB fallback. Tick failures are logged through
 `UplinkShaperFailureReporter`: once per change, a reminder at most every 5 minutes,
 and retry backoff after repeated identical failures. Removed interfaces
 and module shutdown restore their recorded roots. The persistent `uplink-shaper`

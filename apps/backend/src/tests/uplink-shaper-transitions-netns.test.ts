@@ -29,84 +29,104 @@ async function exec(argv: readonly string[]): Promise<string> {
 	return stdout;
 }
 
+/** A private network namespace with one veth `wan0`, its root set to fq_codel. */
+async function netnsFixture() {
+	const fixturePath = fileURLToPath(import.meta.url);
+	const privilege = await netnsPrivilegePrefix(fixturePath);
+	// `unshare` execs the holder in place, so its pid owns the namespace.
+	const holder = Bun.spawn(
+		[...privilege, "unshare", netnsUnshareFlag(privilege), "sleep", "30"],
+		{ stdout: "ignore", stderr: "ignore" },
+	);
+	const enter = [
+		...privilege,
+		"nsenter",
+		"-t",
+		String(holder.pid),
+		...(privilege.length === 0 ? ["-U", "--preserve-credentials"] : []),
+		"-n",
+	];
+	const close = async () => {
+		holder.kill();
+		await holder.exited;
+	};
+	try {
+		for (let attempt = 0; attempt < 50; attempt += 1) {
+			try {
+				await exec([...enter, "true"]);
+				break;
+			} catch {
+				await Bun.sleep(20);
+			}
+		}
+		await exec([
+			...enter,
+			"ip",
+			"link",
+			"add",
+			"wan0",
+			"type",
+			"veth",
+			"peer",
+			"name",
+			"wan_peer",
+		]);
+		await exec([
+			...enter,
+			"tc",
+			"qdisc",
+			"replace",
+			"dev",
+			"wan0",
+			"root",
+			"fq_codel",
+		]);
+	} catch (error) {
+		await close();
+		throw error;
+	}
+	const commands: string[] = [];
+	const deps = {
+		readQdiscs: async (ifname: string) =>
+			parseQdiscTree(
+				await exec([...enter, "tc", "qdisc", "show", "dev", ifname]),
+			),
+		readFilters: async (ifname: string) =>
+			parseShaperFilters(
+				await exec([
+					...enter,
+					"tc",
+					"filter",
+					"show",
+					"dev",
+					ifname,
+					"parent",
+					"ca00:",
+				]),
+			),
+		runTc: async (argv: readonly string[]) => {
+			commands.push(argv.join(" "));
+			await exec([...enter, "tc", ...argv]);
+		},
+		readBacklog: async () => 0,
+	};
+	const tree = () => exec([...enter, "tc", "qdisc", "show", "dev", "wan0"]);
+	return { enter, commands, deps, tree, close };
+}
+
 describe.skipIf(!NETNS_ISOLATED)(
 	"uplink shaper transitions — kernel netns semantics",
 	() => {
 		test("the kernel accepts idle -> streaming -> idle -> streaming without a stale tree", async () => {
-			const fixturePath = fileURLToPath(import.meta.url);
-			const privilege = await netnsPrivilegePrefix(fixturePath);
-			// `unshare` execs the holder in place, so its pid owns the namespace.
-			const holder = Bun.spawn(
-				[...privilege, "unshare", netnsUnshareFlag(privilege), "sleep", "30"],
-				{ stdout: "ignore", stderr: "ignore" },
-			);
-			const enter = [
-				...privilege,
-				"nsenter",
-				"-t",
-				String(holder.pid),
-				...(privilege.length === 0 ? ["-U", "--preserve-credentials"] : []),
-				"-n",
-			];
+			const {
+				enter,
+				commands,
+				deps: applierDeps,
+				tree,
+				close,
+			} = await netnsFixture();
 			try {
-				for (let attempt = 0; attempt < 50; attempt += 1) {
-					try {
-						await exec([...enter, "true"]);
-						break;
-					} catch {
-						await Bun.sleep(20);
-					}
-				}
-				await exec([
-					...enter,
-					"ip",
-					"link",
-					"add",
-					"wan0",
-					"type",
-					"veth",
-					"peer",
-					"name",
-					"wan_peer",
-				]);
-				await exec([
-					...enter,
-					"tc",
-					"qdisc",
-					"replace",
-					"dev",
-					"wan0",
-					"root",
-					"fq_codel",
-				]);
-				const commands: string[] = [];
-				const applierDeps = {
-					readQdiscs: async (ifname: string) =>
-						parseQdiscTree(
-							await exec([...enter, "tc", "qdisc", "show", "dev", ifname]),
-						),
-					readFilters: async (ifname: string) =>
-						parseShaperFilters(
-							await exec([
-								...enter,
-								"tc",
-								"filter",
-								"show",
-								"dev",
-								ifname,
-								"parent",
-								"ca00:",
-							]),
-						),
-					runTc: async (argv: readonly string[]) => {
-						commands.push(argv.join(" "));
-						await exec([...enter, "tc", ...argv]);
-					},
-					readBacklog: async () => 0,
-				};
 				const applier = new UplinkShaperApplier(applierDeps);
-				const tree = () =>
-					exec([...enter, "tc", "qdisc", "show", "dev", "wan0"]);
 				const uplinks = [
 					{
 						ifname: "wan0",
@@ -181,10 +201,70 @@ describe.skipIf(!NETNS_ISOLATED)(
 				expect(await tree()).toMatch(/^qdisc prio ca00: root/m);
 
 				await applier.teardown();
-				expect(await tree()).not.toMatch(/ ca00: /);
+				const restored = await tree();
+				expect(restored).not.toMatch(/ ca00: /);
+				// The veth was never up, so tc lists no root after the delete and
+				// the recorded fq_codel is added back.
+				expect(commands.at(-1)).toBe(
+					"qdisc add dev wan0 root handle ca0f: fq_codel",
+				);
+				expect(restored).toMatch(/^qdisc fq_codel \S+ root/m);
 			} finally {
-				holder.kill();
-				await holder.exited;
+				await close();
+			}
+		}, 20_000);
+
+		test("the kernel refuses the restore over a root installed after the delete", async () => {
+			const { enter, deps, tree, close } = await netnsFixture();
+			try {
+				const tbf = [
+					...enter,
+					"tc",
+					"qdisc",
+					"replace",
+					"dev",
+					"wan0",
+					"root",
+					"handle",
+					"1:",
+					"tbf",
+					"rate",
+					"1mbit",
+					"burst",
+					"32kbit",
+					"latency",
+					"400ms",
+				];
+				let raced = false;
+				const applier = new UplinkShaperApplier({
+					...deps,
+					runTc: async (argv) => {
+						if (argv[1] === "add" && !raced) {
+							raced = true;
+							await exec(tbf);
+						}
+						await deps.runTc(argv);
+					},
+				});
+				const uplinks = [
+					{
+						ifname: "wan0",
+						mark: stableUplinkMark("wan-a"),
+						capBps: 4_000_000,
+					},
+				];
+				await applier.apply({ mode: "streaming", uplinks });
+				expect(await tree()).toMatch(/^qdisc prio ca00: root/m);
+
+				await expect(applier.teardown()).rejects.toThrow();
+				expect(await tree()).toMatch(/^qdisc tbf 1: root/m);
+				expect(Object.keys(applier.recordedRoots())).toEqual(["wan0"]);
+
+				await applier.teardown();
+				expect(await tree()).toMatch(/^qdisc tbf 1: root/m);
+				expect(applier.recordedRoots()).toEqual({});
+			} finally {
+				await close();
 			}
 		}, 20_000);
 	},

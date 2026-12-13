@@ -9,6 +9,9 @@
  *   ("Invalid qdisc name: must match existing qdisc.", tc exit 2).
  * - `qdisc replace ... root <kind>` without a handle grafts a new root when the
  *   kind differs (or the root is the unnamed default) and drops the old tree.
+ * - `qdisc add ... root handle H <kind>` grafts only over the unnamed default;
+ *   over any named root the kernel refuses it ("NLM_F_REPLACE needed to
+ *   override."), whether the device is up or down.
  * - `qdisc del ... root handle H` needs H to be the current root ("Invalid
  *   handle."), and the kernel then reattaches the device default.
  * - `qdisc del ... parent P` frees the child at P; a prio band is then left
@@ -123,6 +126,8 @@ export class FakeTcKernel {
 		const device = this.#device(ifname);
 		if (object === "qdisc" && verb === "replace")
 			this.#replaceQdisc(device, rest, argv);
+		else if (object === "qdisc" && verb === "add")
+			this.#addRootQdisc(device, rest, argv);
 		else if (object === "qdisc" && verb === "del") this.#delQdisc(device, rest);
 		else if (object === "class" && verb === "replace")
 			this.#replaceClass(device, rest);
@@ -215,6 +220,23 @@ export class FakeTcKernel {
 		const displaced = device.children.find((child) => child.parent === parent);
 		if (displaced !== undefined) this.#freeQdisc(device, displaced.handle);
 		device.children.push({ kind, handle, parent, argv });
+	}
+
+	#addRootQdisc(
+		device: FakeDevice,
+		rest: readonly string[],
+		argv: readonly string[],
+	): void {
+		if (rest[0] !== "root" || rest[1] !== "handle" || rest.length !== 4)
+			throw new FakeTcError(`unsupported qdisc argv ${argv.join(" ")}`);
+		if (device.root.handle !== "0:")
+			throw new FakeTcError("Error: NLM_F_REPLACE needed to override.");
+		this.#graftRoot(device, {
+			kind: rest[3] ?? "",
+			handle: rest[2] ?? "",
+			parent: "root",
+			argv,
+		});
 	}
 
 	#delQdisc(device: FakeDevice, rest: readonly string[]): void {

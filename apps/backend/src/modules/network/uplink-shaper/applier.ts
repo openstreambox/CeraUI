@@ -1,4 +1,5 @@
 import {
+	NoRootQdiscError,
 	SHAPER_CONFIG,
 	type ShaperAlgorithm,
 	type ShaperApplyRequest,
@@ -41,6 +42,9 @@ export interface UplinkShaperApplierDeps {
 		roots: Record<string, RootQdisc>,
 	) => Promise<void>;
 }
+
+/** The handle tc prints for the root the kernel attached on its own. */
+const KERNEL_DEFAULT_HANDLE = "0:";
 
 const RECOGNIZED_DEFAULTS = new Set([
 	"mq",
@@ -162,12 +166,14 @@ export class UplinkShaperApplier {
 	 * Read each requested interface's live tree once and record what it should
 	 * go back to.
 	 *
-	 * A root the shaper does not own is recorded as it is now, so a root that
-	 * changed since an earlier tick is validated again and restored as found. An
-	 * owned root without a record (a lost or older ownership file) is recorded
-	 * by its owned handle, which restores by deleting it. A root that is neither
-	 * owned nor a recognized default fails that interface with `foreign_qdisc`
-	 * and is never touched.
+	 * A recognized default is recorded the first time the shaper sees the
+	 * interface. A record already held is kept: a default seen later can be the
+	 * one the kernel reattached after a rollback (CAKE refused, a failed tick),
+	 * and recording that would lose the root the interface had before. An owned
+	 * root without a record (a lost or older ownership file) is recorded by its
+	 * owned handle, which restores by deleting it; a default seen later replaces
+	 * such a record. A root that is neither owned nor a recognized default
+	 * fails that interface with `foreign_qdisc` and is never touched.
 	 */
 	async #inventory(
 		ifnames: readonly string[],
@@ -185,7 +191,9 @@ export class UplinkShaperApplier {
 			if (root.handle === SHAPER_CONFIG.rootHandle) {
 				if (!this.#recorded.has(ifname)) this.#recorded.set(ifname, root);
 			} else if (RECOGNIZED_DEFAULTS.has(root.kind)) {
-				this.#recorded.set(ifname, root);
+				const held = this.#recorded.get(ifname);
+				if (held === undefined || held.handle === SHAPER_CONFIG.rootHandle)
+					this.#recorded.set(ifname, root);
 			} else {
 				this.#installed.delete(ifname);
 				trees.set(
@@ -228,31 +236,42 @@ export class UplinkShaperApplier {
 	 * Give one interface back to the root recorded for it, then drop the record.
 	 *
 	 * Only a live owned root is removed. Deleting it makes the kernel reattach
-	 * the device default; when that default (or the one an earlier rollback
-	 * left) is a recognized default of another kind than the recorded root, the
-	 * recorded root is put back. A root the shaper does not recognize (someone
-	 * else replaced it) is left alone. A failure keeps the record so the next
-	 * release retries.
+	 * the device default. When the live root is then the kernel's unnamed
+	 * default (handle `0:`) of a recognized kind other than the recorded one, or
+	 * tc lists no root at all (a device that is down), the recorded root is put
+	 * back with `tc qdisc add ... root handle ca0f:`. The kernel refuses that
+	 * over any named root, on a device that is up or down, so a root someone
+	 * installs between the read and the restore is not replaced. (Without a
+	 * handle, `add` on a device that is down replaces whatever root it holds.)
+	 * Any other root (someone else installed it) is left alone.
+	 *
+	 * The restore never acts on a failed read: the read is tried twice, and if
+	 * both fail the record is kept and the release fails, so the next release
+	 * (a later tick or teardown) reads again. Any failure keeps the record.
 	 */
 	async #release(ifname: string, recorded: RootQdisc): Promise<void> {
 		this.#installed.delete(ifname);
-		if ((await this.#readTree(ifname)).root.handle === SHAPER_CONFIG.rootHandle)
+		if ((await this.#liveRoot(ifname))?.handle === SHAPER_CONFIG.rootHandle)
 			await this.#deps.runTc(deleteOwnedRootArgv(ifname));
 		if (
 			recorded.handle !== SHAPER_CONFIG.rootHandle &&
 			recorded.kind !== "noqueue"
 		) {
-			const live = await this.#liveRootKind(ifname);
+			const live = await this.#liveRoot(ifname);
 			if (
-				live !== recorded.kind &&
-				(live === undefined || RECOGNIZED_DEFAULTS.has(live))
+				live === undefined ||
+				(live.handle === KERNEL_DEFAULT_HANDLE &&
+					live.kind !== recorded.kind &&
+					RECOGNIZED_DEFAULTS.has(live.kind))
 			) {
 				await this.#deps.runTc([
 					"qdisc",
-					"replace",
+					"add",
 					"dev",
 					ifname,
 					"root",
+					"handle",
+					SHAPER_CONFIG.restoreHandle,
 					recorded.kind,
 				]);
 			}
@@ -261,15 +280,24 @@ export class UplinkShaperApplier {
 	}
 
 	/**
-	 * The live root's kind. A device that is down keeps noop_qdisc, which tc
-	 * does not list; that reads as undefined and the recorded root is put back.
+	 * The live root, or undefined when tc lists none: a device whose root was
+	 * deleted while it was down keeps the noop qdisc, which tc omits. A failed
+	 * read is tried once more and then fails with `qdisc_inventory_failed`.
 	 */
-	async #liveRootKind(ifname: string): Promise<string | undefined> {
-		try {
-			return (await this.#deps.readQdiscs(ifname)).root.kind;
-		} catch {
-			return undefined;
+	async #liveRoot(ifname: string): Promise<RootQdisc | undefined> {
+		let lastError: unknown;
+		for (let attempt = 0; attempt < 2; attempt++) {
+			try {
+				return (await this.#deps.readQdiscs(ifname)).root;
+			} catch (error) {
+				if (error instanceof NoRootQdiscError) return undefined;
+				lastError = error;
+			}
 		}
+		throw new ShaperUnavailableError(
+			"qdisc_inventory_failed",
+			messageOf(lastError),
+		);
 	}
 
 	async #loadRecordedRoots(): Promise<void> {
