@@ -766,5 +766,7 @@
 	"network.view.wifiLooking": "WLAN-Adapter werden gesucht",
 	"network.view.wifiLookingBody": "Der Start läuft noch. Ein Adapter erscheint hier, sobald er gefunden wurde.",
 	"network.view.modemsLooking": "Modems werden gesucht",
-	"network.view.modemsLookingBody": "Der Start läuft noch. Ein Modem erscheint hier, sobald es gefunden wurde."
+	"network.view.modemsLookingBody": "Der Start läuft noch. Ein Modem erscheint hier, sobald es gefunden wurde.",
+	"systemLogs.events.noPreviousBoot": "Kein früherer Systemstart im Journal.",
+	"systemLogs.events.timeUnverified": "Uhrzeit nicht bestätigt"
 }

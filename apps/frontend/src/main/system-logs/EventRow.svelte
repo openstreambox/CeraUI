@@ -47,6 +47,18 @@ const uid = $props.id();
 let diagnosticsOpen = $state(false);
 const copy = $derived(eventCopy(event, names));
 const time = $derived(eventTime(event.at, getLocale()));
+const timeProvisional = $derived(
+	(event.code === 'device_started' || event.code === 'previous_boot_unclean') &&
+		event.params.timeProvisional === true,
+);
+const detail = $derived(
+	event.code === 'device_started' && event.params.previousShutdown === 'not_retained'
+		? [
+				...(copy.detail ?? []),
+				{ text: `${copy.detail === null ? '' : ' '}${m['systemLogs.events.noPreviousBoot']()}`, param: false },
+			]
+		: copy.detail,
+);
 </script>
 
 <li
@@ -67,12 +79,12 @@ const time = $derived(eventTime(event.at, getLocale()));
 				{copy.title}
 			</p>
 			<time class="text-muted-foreground flex shrink-0 gap-2 text-xs tabular-nums" datetime={time.iso}
-				><span>{time.absolute}</span><span>{time.relative}</span></time
+				><span>{time.absolute}</span><span>{timeProvisional ? m['systemLogs.events.timeUnverified']() : time.relative}</span></time
 			>
 		</div>
-		{#if copy.detail !== null}
+		{#if detail !== null}
 			<p class="text-muted-foreground text-sm text-pretty [&:lang(zh)]:text-balance" data-testid="event-detail">
-				{#each copy.detail as part, i (i)}{#if part.param}<bdi>{part.text}</bdi>{:else}{part.text}{/if}{/each}
+				{#each detail as part, i (i)}{#if part.param}<bdi>{part.text}</bdi>{:else}{part.text}{/if}{/each}
 			</p>
 		{/if}
 		<div class="flex flex-wrap items-center gap-x-3 gap-y-2">
