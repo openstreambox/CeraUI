@@ -77,22 +77,20 @@ const failedWith = (
 });
 
 describe("transient slot-sync failure release", () => {
-	for (const reason of ["slot-sync-unit-absent", "slot-sync-incomplete"]) {
-		test(`${reason} is released to idle without a later receipt`, async () => {
-			const h = portFor(failedWith(reason));
-			expect(await recoverFailedUpdate(h.port)).toBe(true);
-			expect(h.effects).toHaveLength(1);
-			expect(h.snapshot()).toMatchObject({
-				phase: "idle",
-				failureReason: null,
-				slotSync: {
-					nextAttemptAt: 10_000_000 + 15 * MINUTE,
-					consecutiveRefusals: 1,
-				},
-			});
-			expect(h.snapshot().recoveredNotice).toBeUndefined();
+	test("an absent unit is released to idle without a later receipt", async () => {
+		const h = portFor(failedWith("slot-sync-unit-absent"));
+		expect(await recoverFailedUpdate(h.port)).toBe(true);
+		expect(h.effects).toHaveLength(1);
+		expect(h.snapshot()).toMatchObject({
+			phase: "idle",
+			failureReason: null,
+			slotSync: {
+				nextAttemptAt: 10_000_000 + 15 * MINUTE,
+				consecutiveRefusals: 1,
+			},
 		});
-	}
+		expect(h.snapshot().recoveredNotice).toBeUndefined();
+	});
 
 	test("an unreadable mirror proof does not hold a transient failure", async () => {
 		const h = portFor(failedWith("slot-sync-unit-absent"), {
@@ -146,6 +144,7 @@ describe("transient slot-sync failure release", () => {
 	});
 
 	test.each([
+		"slot-sync-incomplete",
 		"slot-sync failed (exit 1)",
 		"slot-sync refused (exit 75)",
 		"slot-sync-unit-absent\n",
