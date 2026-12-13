@@ -18,8 +18,7 @@
  * sysfs collector actually breaks.
  */
 import { describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import {
@@ -30,6 +29,7 @@ import {
 	parseDevfreqLoad,
 } from "../modules/system/collectors/ddr.ts";
 import { createCollectorFs } from "../modules/system/collectors/fs.ts";
+import { createTestTempDir } from "./helpers/test-temp-dir.ts";
 
 /** One devfreq device's fixture content; `undefined` means the node is absent. */
 type DevfreqFixture = {
@@ -47,7 +47,7 @@ type DevfreqFixture = {
 async function fixtureRoot(
 	devices?: readonly DevfreqFixture[],
 ): Promise<string> {
-	const root = await mkdtemp(join(tmpdir(), "ceraui-ddr-"));
+	const root = createTestTempDir("ceraui-ddr-");
 	if (devices === undefined) return root;
 	for (const device of devices) {
 		const dir = join(root, DEVFREQ_DIR, device.name);
