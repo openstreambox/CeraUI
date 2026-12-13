@@ -388,7 +388,7 @@ const faultStages = [
 	{
 		stage: "sync",
 		phase: "syncing",
-		terminal: "failed",
+		terminal: "idle",
 		reason: "slot-sync failed (exit 2)",
 	},
 	{
@@ -440,10 +440,15 @@ test.each(faultStages)(
 			(error: unknown) => error,
 		);
 		expect(failure).toBeUndefined();
+		const mirrorFailure = stage === "sync";
+		const failureReason = mirrorFailure ? null : reason;
 		expect(getOrchestratorState()).toMatchObject({
 			phase: terminal,
 			progress: null,
-			failureReason: reason,
+			failureReason,
+			...(mirrorFailure
+				? { inactiveSlotFailure: { at: 1_000_000, reason, syncStartedAt: 0 } }
+				: {}),
 		});
 		expect(persisted.filter((state) => state.phase === terminal)).toEqual([
 			getOrchestratorState(),
@@ -453,8 +458,9 @@ test.each(faultStages)(
 				schema: 1,
 				phase: terminal,
 				progress: null,
-				failure_reason: reason,
+				failure_reason: failureReason,
 				cellular_override_id: null,
+				...(mirrorFailure ? { inactiveSlotUnavailable: true } : {}),
 			},
 		]);
 		expect(
