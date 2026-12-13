@@ -49,6 +49,8 @@ export function createSessionCleanup(
 ) {
 	const now = clock.now ?? (() => performance.now());
 	let flight: CleanupFlight | undefined;
+	// Facts whose submitted Stop succeeded, even after its caller's deadline.
+	const released = new WeakSet<object>();
 	const run = (
 		generation: number,
 		options: SessionCleanupOptions = {},
@@ -108,8 +110,14 @@ export function createSessionCleanup(
 			done.resolve();
 			clock.onRetired?.();
 		};
+		const proves =
+			!current.mayWithhold &&
+			(options.request?.observeOnly !== true ||
+				options.request.requireRelease === true);
 		void raw.then(
 			() => {
+				if (proves && options.request?.facts !== undefined)
+					released.add(options.request.facts);
 				retire();
 				current.release();
 			},
@@ -182,6 +190,8 @@ export function createSessionCleanup(
 		},
 		/** Settles once the running cleanup frees the device; undefined when none runs. */
 		settled: (): Promise<void> | undefined => flight?.settled,
+		/** The engine confirmed a Stop under these facts, perhaps after its deadline. */
+		releasedUnder: (facts: object): boolean => released.has(facts),
 		run,
 	};
 }

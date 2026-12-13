@@ -485,3 +485,72 @@ test("a tap restart whose Stop wedges does not restart the engine", async () => 
 	await tapStop.stopped;
 	expect(f.restarts()).toBe(0);
 });
+
+test("a Stop the engine confirms after its deadline, while its cleanup runs, is not restarted", async () => {
+	let late = true;
+	const f = fixture({
+		stopDeadlineMs: 40,
+		stopRuntime: async (_generation, _confirm, request) => {
+			if (request?.facts !== undefined)
+				request.facts.legacy = { instance: undefined };
+			if (!late) return;
+			late = false;
+			// The legacy Stop verifies Idle only after the caller's deadline.
+			await new Promise((resolve) => setTimeout(resolve, 120));
+		},
+	});
+	await f.startLive();
+	const link = await f.linkRestart();
+	expect(await link.done).toBe("stop_failed");
+	expect(f.probes).toEqual([]);
+	expect(f.restarts()).toBe(0);
+	expect(f.origins()).toEqual(["ui"]);
+});
+
+test("a background release check still running when the hold-off ends delays the wedge, it does not drop it", async () => {
+	let wedged = true;
+	let ended = 0;
+	let observation: PromiseWithResolvers<void> | undefined;
+	const f = fixture({
+		stopRuntime: async (_generation, _confirm, request) => {
+			if (!wedged) return;
+			if (request?.facts !== undefined)
+				request.facts.legacy = { instance: undefined };
+			if (request?.observeOnly === true) {
+				observation = Promise.withResolvers<void>();
+				await observation.promise;
+				throw new Error("release_unproven");
+			}
+			throw new Error("stop_timeout");
+		},
+		restartWedgedEngine: async (stop) => {
+			if (!stop.current()) throw new Error("engine_restart_withdrawn");
+			ended++;
+			wedged = false;
+		},
+	});
+	const turns = async () => {
+		for (let turn = 0; turn < 20; turn++)
+			await new Promise((resolve) => setTimeout(resolve, 0));
+	};
+	await f.startLive();
+	expect(await (await f.linkRestart()).done).toBe("started");
+	expect(ended).toBe(1);
+
+	wedged = true;
+	const held = await f.linkRestart();
+	expect(await f.holdOffs()).toEqual([WEDGE_RESTART_HOLD_OFF_MS]);
+	// The engine monitor checks for a release just as the hold-off ends.
+	const reconciled = f.session.reconcileLostSession(() => true);
+	await turns();
+	if (observation === undefined) throw new Error("expected a release check");
+	f.endHoldOff();
+	await turns();
+	expect(ended).toBe(1);
+	observation.resolve();
+	expect(await held.done).toBe("started");
+	await reconciled;
+	expect(f.probes).toHaveLength(2);
+	expect(ended).toBe(2);
+	expect(f.session.snapshot().state).toBe("streaming");
+});

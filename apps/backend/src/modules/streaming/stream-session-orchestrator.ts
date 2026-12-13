@@ -681,6 +681,8 @@ export function createStreamSessionOrchestrator(
 		flight?: Promise<StopResult>;
 		held?: true;
 		probing?: true;
+		/** A background release check's probe, while it runs. */
+		observing?: Promise<void>;
 		reconcile?: true;
 	};
 	let stopRecord: StopRecord | undefined;
@@ -2420,6 +2422,8 @@ export function createStreamSessionOrchestrator(
 		const owner = ownership.capture();
 		let handback = false;
 		record.probing = true;
+		const observed = Promise.withResolvers<void>();
+		record.observing = observed.promise;
 		try {
 			await stopWithinDeadline(owner.generation, {
 				request: {
@@ -2436,6 +2440,8 @@ export function createStreamSessionOrchestrator(
 			return;
 		} finally {
 			delete record.probing;
+			delete record.observing;
+			observed.resolve();
 		}
 		if (
 			current() &&
@@ -2494,6 +2500,7 @@ export function createStreamSessionOrchestrator(
 				facts.legacy !== undefined &&
 				facts.legacy.retirement === undefined &&
 				facts.legacy.settlement === undefined &&
+				!cleanup.releasedUnder(facts) &&
 				!facts.quarantined &&
 				!facts.replacement &&
 				ownership.state === "stop_failed" &&
@@ -2503,25 +2510,48 @@ export function createStreamSessionOrchestrator(
 			);
 		};
 		const wedged = () => wedgedBesideCleanup() && !cleanup.pending;
-		if (record.probing || !wedgedBesideCleanup()) return;
-		const generation = ownership.generation;
-		const cleaning = cleanup.settled();
-		if (cleaning !== undefined) {
-			// The Stop's deadline can end before its sender cleanup does.
+		const withinWait = async (pending: Promise<void>): Promise<void> => {
 			let timer: ReturnType<typeof scheduleTimeout> | undefined;
 			await Promise.race([
-				cleaning,
+				pending,
 				new Promise<void>((resolve) => {
 					timer = scheduleTimeout(resolve, WEDGE_CLEANUP_WAIT_MS);
 				}),
 			]);
 			if (timer !== undefined) cancelTimeout(timer);
+		};
+		// A background release check holds the record while it probes: its
+		// answer comes first, then the wedge is examined afresh.
+		const afterObservation = async (): Promise<void> => {
+			const observing = record.observing;
+			if (observing !== undefined) await withinWait(observing);
+		};
+		const generation = ownership.generation;
+		await afterObservation();
+		if (record.probing || !wedgedBesideCleanup()) {
+			if (record.probing)
+				logger.info(
+					"cerastream not restarted after a timed-out connection-restart Stop",
+					{ generation, verdict: "observation_pending" },
+				);
+			return;
+		}
+		const cleaning = cleanup.settled();
+		if (cleaning !== undefined) {
+			// The Stop's deadline can end before its sender cleanup does, and a
+			// cleanup that confirms the Stop after it proves no wedge.
+			await withinWait(cleaning);
+			await afterObservation();
 			if (record.probing || !wedged()) {
 				logger.info(
 					"cerastream not restarted after a timed-out connection-restart Stop",
 					{
 						generation,
-						verdict: cleanup.pending ? "cleanup_pending" : "settled_in_cleanup",
+						verdict: record.probing
+							? "observation_pending"
+							: cleanup.pending
+								? "cleanup_pending"
+								: "settled_in_cleanup",
 					},
 				);
 				return;
@@ -2542,10 +2572,16 @@ export function createStreamSessionOrchestrator(
 			await new Promise<void>((resolve) => {
 				scheduleTimeout(resolve, holdOffMs);
 			});
+			await afterObservation();
 			if (record.probing || !wedged()) {
 				logger.info(
 					"cerastream not restarted after a timed-out connection-restart Stop",
-					{ generation, verdict: "settled_in_hold_off" },
+					{
+						generation,
+						verdict: record.probing
+							? "observation_pending"
+							: "settled_in_hold_off",
+					},
 				);
 				return;
 			}
