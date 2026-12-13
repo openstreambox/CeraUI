@@ -334,12 +334,21 @@ export function writeFileAtomicSync(
 				);
 			}
 		}
-	} finally {
+	} catch (error) {
 		try {
 			if (temporary !== undefined) fs.unlinkSync(temporary);
 		} finally {
 			fs.closeSync(parent);
 		}
+		throw error;
+	}
+	try {
+		fs.closeSync(parent);
+	} catch (err) {
+		// The rename already published the file; a throw would report it unsaved.
+		logger.error(
+			`Could not close ${directory} after replacing ${basename(file)}: ${err}`,
+		);
 	}
 }
 
