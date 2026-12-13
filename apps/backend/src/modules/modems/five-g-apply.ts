@@ -45,6 +45,7 @@ import {
 import { logger } from "../../helpers/logger.ts";
 import { IMPLEMENTED_MODEM_CAPABILITY_MODULES } from "./capability-evidence.ts";
 import { withCapabilityModuleMutation } from "./capability-mutation.ts";
+import { requestDataPathCheck } from "./data-path-check.ts";
 import {
 	buildFiveGPreferenceView,
 	fiveGPreferenceToModes,
@@ -222,6 +223,9 @@ async function applyFiveGPreferenceLocked(
 					detail: `mmcli did not confirm ${preference} on modem ${id}`,
 				};
 			}
+			// The same allowed-modes write as the network-type selector, so the
+			// data session after it is checked the same way.
+			requestDataPathCheck(stableKey, "network-type");
 			if (readback === undefined) {
 				return {
 					confirmed: false,
@@ -311,6 +315,9 @@ export function createFiveGRollbackHandler(deps: FiveGApplyDeps = activeDeps) {
 			const { wrote, readback } = await withNetworkModeWrite(() =>
 				writeModes(id, modes, deps),
 			);
+			// A restore is the same allowed-modes write as the change it undoes,
+			// so the data session after it is checked the same way.
+			if (wrote) requestDataPathCheck(stableKey, "network-type");
 			if (!wrote || readback === undefined) return "failed";
 
 			// The restore is proven exactly as the change was: by comparing the
