@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { updateCapabilityFileSchema } from "@ceraui/rpc/schemas";
 import type { AptRoutingEntry } from "../modules/system/apt-routing-journal.ts";
 import { createAptRoutingOwnership } from "../modules/system/apt-routing-ownership.ts";
@@ -7,6 +7,7 @@ import { withDeviceType } from "../modules/system/device-detection.ts";
 import * as updates from "../modules/system/software-updates.ts";
 import { rankTransports } from "../modules/system/update-transport/core.ts";
 import { createUpdatePinController } from "../modules/system/update-transport/pin.ts";
+import { notificationRemove } from "../modules/ui/notifications.ts";
 import { aptEntryHarness } from "./helpers/apt-transport-entry-harness.ts";
 import {
 	PINNED_CAPABILITIES,
@@ -17,6 +18,10 @@ import { useSessionOwnerForFile } from "./helpers/bind-session-owner.ts";
 useSessionOwnerForFile();
 const { install } = aptEntryHarness();
 const ranked = [sample("eth0", "ethernet", 4)];
+
+afterEach(() => {
+	notificationRemove("ceralive_update_failed");
+});
 
 test.each([
 	{ fault: "route-add", phase: "simulation", add: 5, save: 11 },
