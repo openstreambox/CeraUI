@@ -124,6 +124,26 @@ describe("loadConfig moves a stored adaptive to aimd once", () => {
 		expect(saved.password_hash).toBe(HASH);
 	});
 
+	test("the load-time write changes only the two balancer keys in the file", async () => {
+		// Fields a load normalizes in memory (a derived source, defaults, a
+		// clamped latency) and a key this version does not know must reach disk
+		// as they were read, so a rollback finds its own file.
+		const stored = {
+			balancer: "adaptive",
+			pipeline: "hdmi",
+			srt_latency: 1000,
+			future_setting: { kept: true },
+			password_hash: HASH,
+		};
+		writeFileSync(file, JSON.stringify(stored));
+		await loadConfig();
+		expect(onDisk()).toEqual({
+			...stored,
+			balancer: "aimd",
+			balancer_aimd_migrated: true,
+		});
+	});
+
 	test("adaptive chosen after the move survives a save and a reload", async () => {
 		writeFileSync(file, JSON.stringify({ balancer: "adaptive" }));
 		await loadConfig();

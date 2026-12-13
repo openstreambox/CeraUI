@@ -144,7 +144,8 @@ on.
 Loading `config.json` moves a stored `adaptive` to `aimd` once and sets
 `balancer_aimd_migrated: true`, because a stored `adaptive` cannot tell an
 operator's choice from the old default. A moved balancer is written back at
-load; otherwise the marker reaches disk with the next save. Once the marker is
+load, changing only those two keys in the file as read; otherwise the marker
+reaches disk with the next save. Once the marker is
 set, an `adaptive` chosen again is kept. `fixed` and `aimd` are never changed.
 Coverage: `balancer-default-aimd.test.ts`.
 

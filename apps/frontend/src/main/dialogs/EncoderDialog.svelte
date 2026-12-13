@@ -71,7 +71,8 @@ export interface EncoderConfig {
 	// automatic format (clears `video_codec`), `undefined` = untouched.
 	codec?: VideoCodec | null;
 	// The bitrate balancer, same in/out rule: OUT only when the operator flipped
-	// the adaptive switch (`adaptive` or `fixed`); a saved `aimd` is never rewritten.
+	// the adaptive switch (`aimd`, the device default, or `fixed`). A save that
+	// leaves the switch alone keeps a saved `adaptive` or `aimd` as it is.
 	balancer?: BalancerAlgorithm;
 	// The saved same-codec passthrough policy, IN only (a hosted mount's seed). The
 	// dialog never writes it on Save; its reset is a separate save.

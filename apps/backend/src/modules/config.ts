@@ -94,11 +94,25 @@ export async function loadConfig() {
 	config = migrateAdaptiveBalancer(loaded);
 	authorityFailure = undefined;
 	// Write a moved balancer back at once, so the file says what the device
-	// sends. The record still holds the file's own credentials here. Only the
-	// marker changed otherwise; that waits for the next ordinary save.
-	if (config.balancer !== loaded.balancer) {
+	// sends. Only the two balancer keys change in the file as it was read:
+	// defaults, derived fields and keys this version does not know stay as
+	// they are until an ordinary save. A marker-only change waits for that save.
+	if (
+		config.balancer !== loaded.balancer &&
+		raw !== null &&
+		typeof raw === "object" &&
+		!Array.isArray(raw)
+	) {
 		try {
-			writeFileAtomicSync(configFile, JSON.stringify(config), { mode: 0o600 });
+			writeFileAtomicSync(
+				configFile,
+				JSON.stringify({
+					...raw,
+					balancer: config.balancer,
+					balancer_aimd_migrated: true,
+				}),
+				{ mode: 0o600 },
+			);
 		} catch (err) {
 			logger.warn(
 				"config: could not save the balancer move to aimd; the next save writes it",
