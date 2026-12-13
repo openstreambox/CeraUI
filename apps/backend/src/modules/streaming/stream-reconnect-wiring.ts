@@ -253,15 +253,22 @@ export async function reconnectAfterRestorationFailure(
 	);
 }
 
+export type BootInputCheck = {
+	readonly pipeline: string | undefined;
+	readonly onReconnectDisabled: (input: NetworkInputKind) => void;
+};
+
 /**
  * A Start the streamer asked for just failed in the engine. When the saved
  * pipeline reads a network input and the gateway's log is sure nothing
  * publishes to it, the window opens and waits for the camera; the input it
  * waits for, or `undefined` when the Start's own failure stands. `current` is
- * that Start's fence, taken before it began.
+ * that Start's fence, taken before it began. The boot caller also receives a
+ * confirmed empty input when reconnect is disabled at the end of the read.
  */
 export async function reconnectAfterStartWithoutInput(
 	current?: () => boolean,
+	bootInput?: BootInputCheck,
 ): Promise<NetworkInputKind | undefined> {
 	// A Stop that came before this was called is one the listener below never
 	// hears; only the Start's own fence can still tell. It is asked in the same
@@ -278,10 +285,22 @@ export async function reconnectAfterStartWithoutInput(
 			import("../config.ts"),
 			import("./network-input-recovery.ts"),
 		]);
-		const input = await emptyNetworkInputAfterStart(getConfig().pipeline);
+		const pipeline =
+			bootInput === undefined ? getConfig().pipeline : bootInput.pipeline;
+		const input = await emptyNetworkInputAfterStart(pipeline);
 		if (input === undefined || stopped) return undefined;
 		const reconnect = await streamReconnect();
-		if (stopped) return undefined;
+		if (stopped || current?.() === false) return undefined;
+		if (bootInput !== undefined) {
+			// Decide from the same observation and the current settings. The
+			// settings can change while the gateway journal is being read.
+			const config = getConfig();
+			if (config.pipeline !== pipeline) return undefined;
+			if (!reconnectSettings(config).enabled) {
+				bootInput.onReconnectDisabled(input);
+				return undefined;
+			}
+		}
 		return reconnect.afterStartWithoutInput() ? input : undefined;
 	} finally {
 		removeStopListener();
