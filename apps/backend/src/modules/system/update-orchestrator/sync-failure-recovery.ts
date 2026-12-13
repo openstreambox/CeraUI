@@ -10,6 +10,31 @@ export function isRecordedSyncRefusal(reason: string | null): boolean {
 	return reason === "slot-sync refused (exit 75)";
 }
 
+/**
+ * Failures that say nothing about the mirror itself: the unit finished clean
+ * (or was never run in this boot) without this run's receipt, or its target
+ * read bad after a clean exit. A run started just before a reboot is the
+ * common case: its job and refusal die with the boot, and the next boot finds
+ * a clean unit and no receipt. A fresh run decides, so these are retried.
+ */
+export function isTransientSyncFailure(reason: string | null): boolean {
+	return (
+		reason === "slot-sync-unit-absent" || reason === "slot-sync-incomplete"
+	);
+}
+
+const SLOT_SYNC_FIRST_RETRY_MS = 15 * 60_000;
+const SLOT_SYNC_RETRY_CAP_MS = 6 * 60 * 60_000;
+
+/** The delay after `consecutive` mirror attempts that did not mirror. */
+export function slotSyncRetryDelayMs(consecutive: number): number {
+	// Five doublings already exceed the six-hour delay cap.
+	return Math.min(
+		SLOT_SYNC_FIRST_RETRY_MS * 2 ** Math.min(Math.max(consecutive, 0), 5),
+		SLOT_SYNC_RETRY_CAP_MS,
+	);
+}
+
 export function isRecordedSyncFailure(reason: string | null): boolean {
 	return (
 		reason === "slot-sync-incomplete" ||
