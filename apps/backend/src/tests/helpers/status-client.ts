@@ -11,6 +11,11 @@ export class StubRemoteSocket
 	readyState = 1;
 	bufferedAmount = 0;
 	readonly sent: string[] = [];
+	// The fixtures implement the socket operations these paths actually use.
+	asWebSocket(): WebSocket {
+		return this as unknown as WebSocket;
+	}
+
 	terminate(): void {
 		if (this.readyState === StubRemoteSocket.CLOSED) return;
 		this.readyState = StubRemoteSocket.CLOSED;

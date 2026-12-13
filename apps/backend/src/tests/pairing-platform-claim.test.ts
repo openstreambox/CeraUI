@@ -8,7 +8,6 @@ import {
 	spyOn,
 	test,
 } from "bun:test";
-
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { call } from "@orpc/server";
 import { getConfig } from "../modules/config.ts";
@@ -20,11 +19,10 @@ import {
 	type PlatformFetch,
 	platformClaimErrorForStatus,
 } from "../modules/pairing/platform-claim.ts";
-import { getRemoteWebSocket } from "../modules/remote/remote.ts";
 import { createContext } from "../rpc/context.ts";
 import { completePairingProcedure } from "../rpc/procedures/pairing.procedure.ts";
 import type { RPCContext, SocketData } from "../rpc/types.ts";
-import { disconnectRemote } from "./helpers/remote-privacy-socket.ts";
+import { disconnectRemote, useStubRemoteSocket } from "./helpers/remote-privacy-socket.ts";
 import { StubRemoteSocket } from "./helpers/status-client.ts";
 
 const SERIAL = "CERATESTSERIAL22";
@@ -77,6 +75,9 @@ afterAll(() => {
 	expect(getRemoteWebSocket()).toBeUndefined();
 });
 
+// A successful claim re-dials the remote endpoint.
+useStubRemoteSocket();
+
 beforeEach(() => {
 	savedPlatformUrl = process.env.PLATFORM_URL;
 	savedNodeEnv = process.env.NODE_ENV;
@@ -93,6 +94,7 @@ beforeEach(() => {
 
 afterEach(() => {
 	fetchSpy?.mockRestore();
+	mock.restore();
 	if (savedPlatformUrl === undefined) delete process.env.PLATFORM_URL;
 	else process.env.PLATFORM_URL = savedPlatformUrl;
 	if (savedNodeEnv === undefined) delete process.env.NODE_ENV;
