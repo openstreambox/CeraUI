@@ -314,6 +314,21 @@ export function dismissNotification(
 	return next;
 }
 
+/**
+ * Drop a notification the device removed. The device removes by name, and a
+ * start failure is kept here once per attempt ({@link activeNotificationId}),
+ * so every entry of that name goes, not only one keyed by the bare name.
+ */
+export function withdrawNotification(
+	active: ReadonlyMap<string, ActiveNotification>,
+	name: string,
+): Map<string, ActiveNotification> {
+	const next = new Map(active);
+	next.delete(name);
+	for (const [id, entry] of active) if (entry.name === name) next.delete(id);
+	return next;
+}
+
 // ============================================
 // Reactive store (runes — lazily created)
 // ============================================
@@ -322,6 +337,7 @@ interface NotificationStore {
 	push(notification: Notification): void;
 	replay(notification: Notification): void;
 	dismiss(name: string): void;
+	withdraw(name: string): void;
 	getActive(): ActiveNotification[];
 	getPersistent(): ActiveNotification[];
 	clear(): void;
@@ -360,6 +376,9 @@ function createNotificationStore(): NotificationStore {
 		},
 		dismiss: (name) => {
 			active = dismissNotification(active, name);
+		},
+		withdraw: (name) => {
+			active = withdrawNotification(active, name);
 		},
 		getActive: () => activeList,
 		getPersistent: () => persistentList,
@@ -416,6 +435,11 @@ export function pushReplayed(notification: Notification): void {
 /** Dismiss the active notification with the given `name`. */
 export function dismiss(name: string): void {
 	store().dismiss(name);
+}
+
+/** Drop every entry of a notification the device removed by name. */
+export function withdraw(name: string): void {
+	store().withdraw(name);
 }
 
 /** The current ordered list of active notifications. */
