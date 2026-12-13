@@ -67,6 +67,7 @@ function fixture(overrides: Partial<StreamSessionOrchestratorDeps> = {}) {
 	const origins: string[] = [];
 	const calls: string[] = [];
 	let restarts = 0;
+	let ended = 0;
 	const session = createStreamSessionOrchestrator({
 		createAttemptId: () => crypto.randomUUID(),
 		now: () => clock,
@@ -93,10 +94,13 @@ function fixture(overrides: Partial<StreamSessionOrchestratorDeps> = {}) {
 			onProbe?.();
 			return probe;
 		},
-		restartWedgedEngine: async () => {
+		restartWedgedEngine: async (stop) => {
 			restarts++;
 			await onRestart?.();
+			// As in production: the last unit read is followed by this check.
+			if (!stop.current()) throw new Error("engine_restart_withdrawn");
 			if (restartFails) throw new Error("engine_restart_unconfirmed");
+			ended++;
 			wedged = false;
 		},
 		wedgeSettleGraceMs: 0,
@@ -144,6 +148,7 @@ function fixture(overrides: Partial<StreamSessionOrchestratorDeps> = {}) {
 		probes,
 		origins: () => origins,
 		restarts: () => restarts,
+		ended: () => ended,
 		live: () => live,
 		advance: (ms: number) => {
 			clock += ms;
@@ -401,6 +406,54 @@ test("a Stop on an authority peer is never recovered by restarting the engine", 
 	await restart.stopped;
 	expect(await restart.recoverWedge?.()).not.toBe(true);
 	expect(f.restarts()).toBe(0);
+});
+
+test("a link-restart Stop parked behind a camera transition is still recovered once it runs", async () => {
+	const f = fixture();
+	await f.startLive();
+	f.suspend();
+	const link = await f.linkRestart();
+	expect(link.result).toBe("restarting");
+	f.resume();
+	expect(await link.done).toBe("started");
+	expect(f.probes).toHaveLength(1);
+	expect(f.ended()).toBe(1);
+	expect(f.session.snapshot().state).toBe("streaming");
+});
+
+test("an operator Stop while the restart reads the engine unit: no engine ended and no Start", async () => {
+	const f = fixture();
+	await f.startLive();
+	f.duringRestart(async () => {
+		void f.session.stop("operator");
+	});
+	const link = await f.linkRestart();
+	expect(await link.done).toBe("stop_failed");
+	expect(f.restarts()).toBe(1);
+	expect(f.ended()).toBe(0);
+	expect(f.origins()).toEqual(["ui"]);
+});
+
+test("a Stop whose sender cleanup outlives its deadline is examined once the cleanup ends", async () => {
+	let wedged = true;
+	const f = fixture({
+		stopDeadlineMs: 40,
+		stopRuntime: async (_generation, _confirm, request) => {
+			if (!wedged) return;
+			if (request?.facts !== undefined)
+				request.facts.legacy = { instance: undefined };
+			await new Promise((resolve) => setTimeout(resolve, 120));
+			throw new Error("stop_timeout");
+		},
+		restartWedgedEngine: async () => {
+			wedged = false;
+		},
+	});
+	await f.startLive();
+	const link = await f.linkRestart();
+	expect(await link.done).toBe("started");
+	expect(f.probes).toHaveLength(1);
+	expect(f.session.snapshot().state).toBe("streaming");
 });
 
 test("a link restart that joined another caller's grant does not recover its wedge", async () => {

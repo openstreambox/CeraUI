@@ -1753,9 +1753,13 @@ export class CerastreamBackend implements StreamingBackend {
 	 * a session? Bounded by `boundMs`: a connect or reply that does not arrive
 	 * in time is `no-reply`. Never binds, adopts or subscribes.
 	 */
-	async askEngineSessionOnce(boundMs: number): Promise<EngineSessionReply> {
+	async askEngineSessionOnce(
+		boundMs: number,
+		onLateReply?: (reply: EngineSessionReply) => void,
+	): Promise<EngineSessionReply> {
 		let client: CerastreamClient | undefined;
-		const asked = (async (): Promise<EngineSessionReply> => {
+		let expired = false;
+		const asked = (async (): Promise<EngineSessionReply | undefined> => {
 			try {
 				client = await this.deps.connect({
 					...this.deps.connectOptions,
@@ -1764,21 +1768,29 @@ export class CerastreamBackend implements StreamingBackend {
 			} catch {
 				return "no-reply";
 			}
+			// A connection that arrives after the bound asks nothing more.
+			if (expired) return undefined;
 			return askEngineSession(client);
 		})();
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		try {
 			return await Promise.race([
-				asked,
+				asked.then((reply) => reply ?? "no-reply"),
 				new Promise<EngineSessionReply>((resolve) => {
-					timer = this.deps.scheduleTimeout(() => resolve("no-reply"), boundMs);
+					timer = this.deps.scheduleTimeout(() => {
+						expired = true;
+						resolve("no-reply");
+					}, boundMs);
 				}),
 			]);
 		} finally {
 			if (timer !== undefined) this.deps.cancelTimeout(timer);
-			// A connection that arrives after the bound is closed all the same.
 			void asked
-				.then(() => client?.close())
+				.then((reply) => {
+					// An answer already out when the bound passed still counts.
+					if (expired && reply !== undefined) onLateReply?.(reply);
+					return client?.close();
+				})
 				.catch(() => {
 					// Closing a late client is best effort.
 				});

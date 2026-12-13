@@ -180,6 +180,8 @@ export function createSessionCleanup(
 		get pending() {
 			return flight !== undefined;
 		},
+		/** Settles once the running cleanup frees the device; undefined when none runs. */
+		settled: (): Promise<void> | undefined => flight?.settled,
 		run,
 	};
 }

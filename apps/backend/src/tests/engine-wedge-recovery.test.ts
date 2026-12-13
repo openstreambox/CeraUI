@@ -1,11 +1,19 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
+import type { CerastreamClient } from "@ceralive/cerastream";
 
+import {
+	CerastreamBackend,
+	type EngineSessionReply,
+} from "../modules/streaming/cerastream-backend.ts";
 import { ENGINE_RESTART_MARGIN_MS } from "../modules/streaming/engine-unit-state.ts";
-import { probeWedgedEngine } from "../modules/streaming/engine-wedge-recovery.ts";
+import {
+	createWedgeRecovery,
+	probeWedgedEngine,
+} from "../modules/streaming/engine-wedge-recovery.ts";
 
 const startedAtMs = 1_795_986_612_000;
 const admittedAtMs = startedAtMs + 60_000;
-const engine = { invocation: "a".repeat(32), startedAtMs };
+const engine = { invocation: "a".repeat(32), mainPid: 2164213, startedAtMs };
 
 function io(
 	reply: "none" | "session" | "no-report" | "no-reply" | Error,
@@ -59,7 +67,11 @@ test("an engine restart already in flight, or done since the Stop, is not raced"
 	// It was replaced while the question was out.
 	const replaced = io("no-reply", [
 		engine,
-		{ invocation: "b".repeat(32), startedAtMs: admittedAtMs + 5_000 },
+		{
+			...engine,
+			invocation: "b".repeat(32),
+			startedAtMs: admittedAtMs + 5_000,
+		},
 	]);
 	expect(await probeWedgedEngine(admittedAtMs, replaced.io)).toBe("replaced");
 	const gone = io("no-reply", [engine, undefined]);
@@ -70,4 +82,138 @@ test("an unreadable unit proves nothing", async () => {
 	const probe = io("session", [new Error("systemctl failed")]);
 	expect(await probeWedgedEngine(admittedAtMs, probe.io)).toBe("unknown");
 	expect(probe.steps).toEqual(["running"]);
+});
+
+describe("one wedge, one probed engine", () => {
+	const wedgedStop = (current = () => true) => ({ admittedAtMs, current });
+	function recoveryWith(reply: "session" | "no-reply") {
+		let late: ((reply: EngineSessionReply) => void) | undefined;
+		const restarts: Array<{ engine: typeof engine; current: boolean }> = [];
+		const recovery = createWedgeRecovery({
+			running: async () => engine,
+			ask: async (onLateReply) => {
+				late = onLateReply;
+				return reply;
+			},
+			restart: async (target, current) => {
+				restarts.push({ engine: target, current: current() });
+				if (!current()) throw new Error("engine_restart_withdrawn");
+			},
+		});
+		return { recovery, restarts, late: (r: EngineSessionReply) => late?.(r) };
+	}
+
+	test("the restart ends the engine the probe found wedged, and only that one", async () => {
+		const { recovery, restarts } = recoveryWith("session");
+		const stop = wedgedStop();
+		expect(await recovery.probe(stop)).toBe("wedged");
+		await recovery.restart(stop);
+		expect(restarts).toEqual([{ engine, current: true }]);
+		// One restart per probe: a second call has no wedged engine to end.
+		await expect(recovery.restart(stop)).rejects.toThrow(
+			"engine_restart_unconfirmed",
+		);
+		await expect(recovery.restart(wedgedStop())).rejects.toThrow(
+			"engine_restart_unconfirmed",
+		);
+	});
+
+	test("a release reported after the probe timed out vetoes the restart", async () => {
+		const { recovery, restarts, late } = recoveryWith("no-reply");
+		const stop = wedgedStop();
+		expect(await recovery.probe(stop)).toBe("wedged");
+		late("none");
+		await expect(recovery.restart(stop)).rejects.toThrow(
+			"engine_restart_withdrawn",
+		);
+		expect(restarts).toEqual([{ engine, current: false }]);
+	});
+
+	test("a late answer that still shows the session leaves the restart to go ahead", async () => {
+		const { recovery, restarts, late } = recoveryWith("no-reply");
+		const stop = wedgedStop();
+		expect(await recovery.probe(stop)).toBe("wedged");
+		late("session");
+		await recovery.restart(stop);
+		expect(restarts).toEqual([{ engine, current: true }]);
+	});
+
+	test("a Stop no longer current withdraws the restart", async () => {
+		let current = true;
+		const { recovery, restarts } = recoveryWith("session");
+		const stop = wedgedStop(() => current);
+		expect(await recovery.probe(stop)).toBe("wedged");
+		current = false;
+		await expect(recovery.restart(stop)).rejects.toThrow(
+			"engine_restart_withdrawn",
+		);
+		expect(restarts).toEqual([{ engine, current: false }]);
+	});
+});
+
+describe("asking a possibly wedged engine once", () => {
+	function backendWith(connect: () => Promise<CerastreamClient>): {
+		backend: CerastreamBackend;
+		expire: () => void;
+	} {
+		let fire: (() => void) | undefined;
+		const backend = new CerastreamBackend({
+			connect,
+			scheduleTimeout: (callback) => {
+				fire = callback;
+				return 0 as unknown as ReturnType<typeof setTimeout>;
+			},
+			cancelTimeout: () => {},
+		});
+		return { backend, expire: () => fire?.() };
+	}
+	const settle = async () => {
+		for (let i = 0; i < 10; i++) await Promise.resolve();
+	};
+
+	test("a client that connects after the bound is closed without a question", async () => {
+		const connected = Promise.withResolvers<CerastreamClient>();
+		let asked = 0;
+		let closed = 0;
+		const client = {
+			listSwitchTargets: async () => {
+				asked += 1;
+				return { switch_targets: [] };
+			},
+			close: async () => {
+				closed += 1;
+			},
+		} as unknown as CerastreamClient;
+		const { backend, expire } = backendWith(() => connected.promise);
+		const late: EngineSessionReply[] = [];
+		const reply = backend.askEngineSessionOnce(2_000, (r) => late.push(r));
+		expire();
+		expect(await reply).toBe("no-reply");
+		connected.resolve(client);
+		await settle();
+		expect(asked).toBe(0);
+		expect(closed).toBe(1);
+		expect(late).toEqual([]);
+	});
+
+	test("an answer that comes after the bound still reaches the caller", async () => {
+		const answer = Promise.withResolvers<{ switch_targets: [] }>();
+		let closed = 0;
+		const client = {
+			listSwitchTargets: () => answer.promise,
+			close: async () => {
+				closed += 1;
+			},
+		} as unknown as CerastreamClient;
+		const { backend, expire } = backendWith(async () => client);
+		const late: EngineSessionReply[] = [];
+		const reply = backend.askEngineSessionOnce(2_000, (r) => late.push(r));
+		await settle();
+		expire();
+		expect(await reply).toBe("no-reply");
+		answer.resolve({ switch_targets: [] });
+		await settle();
+		expect(late).toEqual(["none"]);
+		expect(closed).toBe(1);
+	});
 });

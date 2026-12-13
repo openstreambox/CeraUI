@@ -472,6 +472,12 @@ export type StreamSessionOrchestratorDeps = {
 export type WedgedStop = {
 	/** When the Stop was admitted, in epoch milliseconds. */
 	readonly admittedAtMs: number;
+	/**
+	 * Whether this is still the wedge to end: false once an operator Stop or
+	 * Start, an engine loss or a settle took over. Read right before the
+	 * engine process is ended.
+	 */
+	readonly current: () => boolean;
 };
 
 export type WedgeProbe = "wedged" | "released" | "replaced" | "unknown";
@@ -481,6 +487,12 @@ export type WedgeProbe = "wedged" | "released" | "replaced" | "unknown";
  * inside it waits for the window to end rather than staying off air.
  */
 export const WEDGE_RESTART_HOLD_OFF_MS = 60_000;
+
+/**
+ * A Stop whose sender cleanup still runs when its deadline ends is examined
+ * once the cleanup frees the device, within this long.
+ */
+export const WEDGE_CLEANUP_WAIT_MS = 10_000;
 
 /** A Stop that ended in its deadline gets this long to settle before the probe. */
 export const WEDGE_SETTLE_GRACE_MS = 2_000;
@@ -1862,7 +1874,12 @@ export function createStreamSessionOrchestrator(
 	const press = (
 		cause: StreamStopCause,
 		claimRestart?: ClaimRestart,
-	): { readonly flight: Promise<StopResult>; readonly authority: boolean } => {
+	): {
+		readonly flight: Promise<StopResult>;
+		readonly authority: boolean;
+		/** The facts this press admitted itself, absent when it joined a Stop. */
+		readonly admitted?: StopFacts;
+	} => {
 		const held = hold();
 		if (held?.quarantined)
 			return {
@@ -1893,7 +1910,11 @@ export function createStreamSessionOrchestrator(
 				authority: stopRecord?.facts.authority === true,
 			};
 		const facts = admitStop(cause);
-		return { flight: fly(facts, claimRestart), authority: facts.authority };
+		return {
+			flight: fly(facts, claimRestart),
+			authority: facts.authority,
+			admitted: facts,
+		};
 	};
 	const stop = (
 		cause: StreamStopCause,
@@ -2459,7 +2480,7 @@ export function createStreamSessionOrchestrator(
 		const restart = deps.restartWedgedEngine;
 		if (probe === undefined || restart === undefined) return;
 		const owner = ownership.capture();
-		const wedged = () => {
+		const wedgedBesideCleanup = () => {
 			const { facts } = record;
 			return (
 				intent() &&
@@ -2477,14 +2498,39 @@ export function createStreamSessionOrchestrator(
 				!facts.replacement &&
 				ownership.state === "stop_failed" &&
 				lossRetirement() === undefined &&
-				!cleanup.pending &&
 				!ownership.launchPending &&
 				deps.streamAuthority?.() !== true
 			);
 		};
-		if (record.probing || !wedged()) return;
-		const stop: WedgedStop = { admittedAtMs };
+		const wedged = () => wedgedBesideCleanup() && !cleanup.pending;
+		if (record.probing || !wedgedBesideCleanup()) return;
 		const generation = ownership.generation;
+		const cleaning = cleanup.settled();
+		if (cleaning !== undefined) {
+			// The Stop's deadline can end before its sender cleanup does.
+			let timer: ReturnType<typeof scheduleTimeout> | undefined;
+			await Promise.race([
+				cleaning,
+				new Promise<void>((resolve) => {
+					timer = scheduleTimeout(resolve, WEDGE_CLEANUP_WAIT_MS);
+				}),
+			]);
+			if (timer !== undefined) cancelTimeout(timer);
+			if (record.probing || !wedged()) {
+				logger.info(
+					"cerastream not restarted after a timed-out connection-restart Stop",
+					{
+						generation,
+						verdict: cleanup.pending ? "cleanup_pending" : "settled_in_cleanup",
+					},
+				);
+				return;
+			}
+		}
+		const stop: WedgedStop = {
+			admittedAtMs,
+			current: () => record.probing === true && wedged(),
+		};
 		const holdOffMs = nextWedgeRestartAt - now();
 		if (holdOffMs > 0) {
 			// Nothing is held meanwhile: an operator Stop or Start still acts, and
@@ -2961,14 +3007,16 @@ export function createStreamSessionOrchestrator(
 			let settledOwner: SessionOwner | undefined;
 			let settled = false;
 			let spent = false;
-			// Only a Stop this call admits itself may later be recovered as a wedge.
-			const joinsStop = flight() !== undefined || hold() !== undefined;
 			const admittedAtMs = wallNow();
 			// A joined Stop shares settlement, not the right to restart.
-			const profileStop = stop("reconfigure", (owner) => {
+			const pressed = press("reconfigure", (owner) => {
 				if (owner.generation === generation) settledOwner = owner;
 			});
-			const ownRecord = joinsStop ? undefined : stopRecord;
+			const profileStop = pressed.flight;
+			// Only a Stop this call admits itself may later be recovered as a
+			// wedge. Its facts outlive a park behind a capture transition or a
+			// config change, which dispatches them under a new record.
+			const ownFacts = pressed.admitted;
 			let recoveryAsked = false;
 			// A cut Start grants at its own Idle and frees its lease after that.
 			const stopped = Promise.all([profileStop, cut?.retired])
@@ -2994,8 +3042,10 @@ export function createStreamSessionOrchestrator(
 						if (recoveryAsked) return false;
 						recoveryAsked = true;
 						const result = await stopped;
+						const ownRecord = stopRecord;
 						if (
-							ownRecord === undefined ||
+							ownFacts === undefined ||
+							ownRecord?.facts !== ownFacts ||
 							spent ||
 							result.result !== "stop_failed" ||
 							result.reason !== "stop_timeout"

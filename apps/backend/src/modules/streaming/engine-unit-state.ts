@@ -37,9 +37,10 @@ function hasRunningMainProcess(rows: Map<string, string>): boolean {
 	);
 }
 
-/** The engine process running now: its systemd invocation and start time. */
+/** The engine process running now: its systemd invocation, PID and start time. */
 export type RunningEngine = {
 	readonly invocation: string;
+	readonly mainPid: number;
 	readonly startedAtMs: number | undefined;
 };
 
@@ -53,7 +54,11 @@ export function parseRunningEngine(stdout: string): RunningEngine | undefined {
 		!/^(?!0{32}$)[0-9a-f]{32}$/.test(invocation)
 	)
 		return undefined;
-	return { invocation, startedAtMs: parseEngineMainStartedAt(stdout) };
+	return {
+		invocation,
+		mainPid: Number(rows.get("MainPID")),
+		startedAtMs: parseEngineMainStartedAt(stdout),
+	};
 }
 
 export async function runningEngine(): Promise<RunningEngine | undefined> {
@@ -85,37 +90,47 @@ export function engineStartedBefore(
 	);
 }
 
+/** How long the ended process gets to leave the unit before it is started. */
+const WEDGED_EXIT_WAIT_MS = 3_000;
+const WEDGED_EXIT_POLL_MS = 100;
+
 /**
- * Recover a legacy engine whose teardown is blocked inside the process. With
- * `startedBeforeMs`, only an engine process that already ran then is
- * restarted: one that a restart already replaced is left alone.
+ * Recover a legacy engine whose teardown is blocked inside the process.
+ * Only `wedged`, the process a probe found holding the session, is ended,
+ * and only while `current()` holds after the last read of the unit: a
+ * process that systemd or the watchdog put in its place is never touched.
+ * The unit is then started, which leaves a replacement already running
+ * alone, and a new invocation must be running afterwards.
  */
 export async function restartWedgedEngine(
-	startedBeforeMs?: number,
+	wedged: RunningEngine,
+	current: () => boolean,
 ): Promise<void> {
-	const original = await runningEngine();
+	const running = await runningEngine();
 	if (
-		original === undefined ||
-		(startedBeforeMs !== undefined &&
-			!engineStartedBefore(original, startedBeforeMs))
+		running?.invocation !== wedged.invocation ||
+		running.mainPid !== wedged.mainPid
 	)
-		throw new Error("engine_restart_unconfirmed");
+		throw new Error("engine_restart_replaced");
+	if (!current()) throw new Error("engine_restart_withdrawn");
 	// An ordinary restart waits out the unit's SIGTERM grace period on a wedge.
-	// End the blocked main process before waiting for the replacement start job.
-	await run(
-		"systemctl",
-		["kill", "--signal=SIGKILL", "--kill-whom=main", ENGINE_UNIT],
-		{ timeout: 3_000, maxBuffer: 4096 },
-	);
-	await run("systemctl", ["restart", ENGINE_UNIT], {
+	process.kill(wedged.mainPid, "SIGKILL");
+	// Until systemd reaps it, the unit still reads as running and a start
+	// would do nothing.
+	for (
+		let waitedMs = 0;
+		waitedMs < WEDGED_EXIT_WAIT_MS &&
+		(await runningEngine().catch(() => wedged))?.invocation ===
+			wedged.invocation;
+		waitedMs += WEDGED_EXIT_POLL_MS
+	)
+		await new Promise((resolve) => setTimeout(resolve, WEDGED_EXIT_POLL_MS));
+	await run("systemctl", ["start", ENGINE_UNIT], {
 		timeout: 10_000,
 		maxBuffer: 4096,
 	});
 	const replacement = await runningEngine();
-	if (
-		replacement === undefined ||
-		replacement.invocation === original.invocation
-	)
+	if (replacement === undefined || replacement.invocation === wedged.invocation)
 		throw new Error("engine_restart_unconfirmed");
 }
 

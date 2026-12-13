@@ -28,7 +28,7 @@ import {
 	runningEngine,
 } from "./engine-unit-state.ts";
 import {
-	probeWedgedEngine,
+	createWedgeRecovery,
 	WEDGE_PROBE_ASK_MS,
 } from "./engine-wedge-recovery.ts";
 import {
@@ -79,6 +79,13 @@ import {
 	retireGenerationResources,
 	stopGeneration,
 } from "./streamloop/session.ts";
+
+const wedgeRecovery = createWedgeRecovery({
+	running: runningEngine,
+	ask: (onLateReply) =>
+		getStreamingBackend().askEngineSessionOnce(WEDGE_PROBE_ASK_MS, onLateReply),
+	restart: restartWedgedEngine,
+});
 
 function recordEvent(publish: () => void): void {
 	try {
@@ -280,20 +287,14 @@ export const streamSessionProductionDeps: StreamSessionOrchestratorDeps = {
 		return engineStartedAfterMarker(await engineMainStartedAt(), written);
 	},
 	engineStopped: () => engineUnitStopped(),
-	probeWedgedStop: async ({ admittedAtMs }) =>
-		shouldUseMocks()
-			? "unknown"
-			: probeWedgedEngine(admittedAtMs, {
-					running: runningEngine,
-					ask: () =>
-						getStreamingBackend().askEngineSessionOnce(WEDGE_PROBE_ASK_MS),
-				}),
-	restartWedgedEngine: async ({ admittedAtMs }) => {
+	probeWedgedStop: async (stop) =>
+		shouldUseMocks() ? "unknown" : wedgeRecovery.probe(stop),
+	restartWedgedEngine: async (stop) => {
 		if (shouldUseMocks()) throw new Error("engine_restart_unavailable");
 		// A sender left over would outlive the engine and hold the relay session.
 		if (ownedSessionProcessesRemain() || unownedSenderCensus() !== "absent")
 			throw new Error("sender_ownership_unproven");
-		await restartWedgedEngine(admittedAtMs);
+		await wedgeRecovery.restart(stop);
 	},
 	onStreamStopped: (cause) => {
 		noteStreamStopped(cause);
