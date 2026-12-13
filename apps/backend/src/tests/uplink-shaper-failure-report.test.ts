@@ -156,4 +156,22 @@ describe("uplink shaper failure reporting", () => {
 			}),
 		);
 	});
+
+	test("failures that differ only in the adaptive rate count as the same failure", () => {
+		const { reporter, lines, advance } = harness();
+		const atRate = (bps: number) =>
+			new ShaperUnavailableError(
+				"tc_apply_failed",
+				`HTB apply failed: Command failed: tc class replace dev eth0 parent ca20: classid ca20:1 htb rate ${bps}bit ceil ${bps}bit`,
+			);
+		for (let tick = 0; tick < 10; tick++) {
+			if (reporter.shouldAttempt(streamingIntent))
+				reporter.recordFailure(
+					streamingIntent,
+					atRate(4_000_000 + tick * 250_000),
+				);
+			advance(SHAPER_CONFIG.tickMs);
+		}
+		expect(lines.filter((line) => line.level === "warn")).toHaveLength(1);
+	});
 });

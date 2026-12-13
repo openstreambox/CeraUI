@@ -34,6 +34,7 @@ import {
 	isRecoveryPending,
 	resetRecoveryBarrier,
 } from "../modules/streaming/recovery-barrier.ts";
+import { rootOnlyTc } from "./helpers/fake-tc-kernel.ts";
 
 let root: string;
 beforeEach(() => {
@@ -138,7 +139,7 @@ test("the shaper coordinator reads repaired ownership after one rejected update"
 			reads++;
 			return readShaperOwnership(path);
 		},
-		readRoot: async () => ({ kind: "noqueue", handle: "0:" }),
+		...rootOnlyTc("prio", "ca00:"),
 		readBacklog: async () => 0,
 		runTc: async (argv) => {
 			commands.push([...argv]);
@@ -155,7 +156,9 @@ test("the shaper coordinator reads repaired ownership after one rejected update"
 	// Then the reader ran again and its recorded root was restored.
 	expect(second[0]?.status).toBe("fulfilled");
 	expect(reads).toBe(2);
-	expect(commands).toEqual([["qdisc", "del", "dev", "eth0", "root"]]);
+	expect(commands).toEqual([
+		["qdisc", "del", "dev", "eth0", "root", "handle", "ca00:"],
+	]);
 });
 
 async function freshFccStore(path: string) {

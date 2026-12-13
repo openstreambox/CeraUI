@@ -28,19 +28,27 @@ continues, honestly unshaped. This failure path never disables todo 9's steering
 The kernel refuses `tc qdisc replace` when the new qdisc kind differs from the one
 already at that handle ("Invalid qdisc name: must match existing qdisc"). The idle
 root (`fq_codel`) and the streaming root (`prio`) share `ca00:`, and the CAKE and HTB
-client children share `ca20:`, so a plain replace cannot move between them. The
-applier remembers the tree it installed on each interface:
+client children share `ca20:`, so a plain replace cannot move between them. On every
+apply the applier reads each interface's live tree once and compares its structure
+with the plan: the kind, handle and parent of the root and of every qdisc below
+`ca00:`, and, while streaming, the fwmark filters at `ca00:` (priority, mark/mask,
+flowid). Rates and other parameters are not part of the comparison.
 
-- Same tree shape (a cap change, or an unchanged tick): only the tc commands that
-  differ from the installed plan run. An unchanged tick issues no tc mutation.
-- Different shape (idle ↔ streaming, CAKE ↔ HTB), or an owned `ca00:` root the
-  applier did not install itself (backend restart): it runs
+- Live structure matches and the applier installed this variant (a cap change, or
+  an unchanged tick): only the tc commands that differ from the installed plan run.
+  An unchanged tick issues no tc mutation.
+- Live structure matches but the applier has no record of installing it (backend
+  restart): the full plan runs as replaces, without deleting the root first.
+- Live structure differs (idle ↔ streaming, CAKE ↔ HTB, a changed client mark, a
+  child or filter removed from outside): it runs
   `tc qdisc del dev <if> root handle ca00:` first, then the full plan. Deleting the
-  root frees its classes, children and filters, so no filter is left behind. nft
-  marks belong to steering and are untouched.
-- If a command fails after the old root was removed, the partial `ca00:` tree is
-  deleted again so the interface falls back to the kernel default rather than a
-  half-built hierarchy, and the next attempt starts from that clean state.
+  root frees its classes, children and filters, so no stale filter survives a mark
+  change. nft marks belong to steering and are untouched.
+- If a command fails after the old root was removed, the root is read again and an
+  owned `ca00:` is deleted, so the interface falls back to the kernel default rather
+  than a half-built hierarchy, and the next attempt starts from that clean state.
+- Each interface is applied on its own. A failure on one interface is reported
+  after the others have been brought to the requested state.
 
 When CAKE is refused and HTB succeeds, HTB stays in use for the rest of that stream
 instead of rebuilding the tree on every tick; the next stream probes CAKE again.
@@ -50,11 +58,17 @@ instead of rebuilding the tree on every tick; the next stream probes CAKE again.
 `tickUplinkShaper` runs every 5 s, so a persistent failure must not log every tick.
 `UplinkShaperFailureReporter` (`SHAPER_FAILURE_POLICY`) warns once when a failure
 starts or its reason/message changes, then at most every 5 minutes with the failure
-and suppressed-tick counts. After 3 identical failures it backs off retries
+and suppressed-tick counts. Rates in the message (`…bit`) are ignored when deciding
+whether the failure changed, so an adaptive cap that moves every tick does not
+produce a new warning each time. After 3 identical failures it backs off retries
 exponentially (10 s doubling to 5 minutes). A change of intent (stream edge or shared
-uplink set) retries at once. Recovery logs `uplink shaper available again` once.
-Root inventory and backlog reads skip the per-call debug trace because they run on
-every tick.
+uplink set) retries at once. Recovery logs `uplink shaper available again` once and
+publishes the available state again, even when the failing step was outside tc.
+
+The per-tick reads are one `tc qdisc show dev <if>` per interface, plus one
+`tc filter show dev <if> parent ca00:` while streaming when the qdiscs match, plus
+the client-child backlog read. They skip the per-call debug trace because they run
+on every tick.
 
 ## Adaptive cap
 
@@ -70,13 +84,17 @@ treated as a capacity estimate.
 
 ## Ownership and recovery
 
-Before the first mutation, every target root is inventoried. The controller may take
-over only kernel defaults (`mq`, `fq_codel`, `noqueue`, `pfifo_fast`) or its own
-reserved `ca00:` handle. A foreign custom qdisc yields `foreign_qdisc` with zero tc
-mutations. The prior default is recorded per interface; removing an interface from
-the steering-owned set or stopping the module restores it. Backend restart recovery
-recognizes `ca00:` as already owned, deletes that inherited tree once and rebuilds it
-(see Transitions). The recorded default is
+Before the first mutation, every target root is inventoried, and this check repeats
+on every apply. The controller may take over only kernel defaults (`mq`, `fq_codel`,
+`noqueue`, `pfifo_fast`) or its own reserved `ca00:` handle. A foreign custom qdisc
+yields `foreign_qdisc` for that interface with zero tc mutations on it, also when
+it replaced a tree the controller installed earlier. The prior default is recorded
+per interface; removing an interface from the steering-owned set or stopping the
+module releases it. Release deletes the root only while the live root is still the
+owned `ca00:`, then puts the recorded kind back if the kernel did not reattach it
+by itself. A root that is no longer owned is left alone and only the record is
+dropped. Backend restart recovery recognizes `ca00:` as already owned and keeps it
+when its structure matches the plan (see Transitions). The recorded default is
 persisted at `/run/ceralive/uplink-shaper-roots.json`, so backend restart and the
 future systemd ExecStop backstop share one restoration input rather than relying
 on process memory.
@@ -100,11 +118,15 @@ backstop and is intentionally not authored in this repository.
 - `uplink-shaper-transitions.test.ts` runs the applier against a fake tc kernel that
   enforces the kind-change refusal and pins the exact command list for
   idle → streaming → idle, cap changes, a filter refused halfway (rollback), CAKE
-  refusal with HTB fallback, restart over a stale owned root, and teardown.
+  refusal with HTB fallback, restart over a stale owned root, a changed client
+  mark, an externally removed child, a foreign root that replaced an owned tree,
+  a refusal on one of two interfaces, and teardown of recorded and inherited roots.
 - `uplink-shaper-failure-report.test.ts` pins the warn rate over an hour of failing
-  ticks, the retry backoff, immediate retry on a new intent, and recovery logging.
+  ticks, the retry backoff, immediate retry on a new intent, recovery logging, and
+  one warning for a failure whose rate changes every tick.
 - `uplink-shaper-transitions-netns.test.ts` drives the applier against a real veth
-  under `unshare -rn` through idle → streaming → idle → streaming and teardown.
+  under `unshare -rn` through idle → streaming → idle → streaming, a restarted
+  applier, a mark change, an externally deleted child, and teardown.
 - `uplink-shaper-netns.test.ts` issues the generated nft/tc commands under
   `unshare -rn`; forwarded marked traffic increments the capped client leaf while
   unmarked local traffic increments the uncapped local leaf.

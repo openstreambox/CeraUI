@@ -11,8 +11,17 @@
  *   kind differs (or the root is the unnamed default) and drops the old tree.
  * - `qdisc del ... root handle H` needs H to be the current root ("Invalid
  *   handle."), and the kernel then reattaches the device default.
+ * - `qdisc del ... parent P` frees the child at P; a prio band is then left
+ *   without a listed qdisc.
  * - Deleting or grafting over a qdisc frees its children, classes and filters.
+ * - An fw `filter replace` is keyed by parent, priority and handle: a new
+ *   handle adds a filter next to the old one instead of replacing it.
  */
+
+import type {
+	QdiscTree,
+	ShaperFilter,
+} from "../../modules/network/uplink-shaper/applier.ts";
 
 export interface FakeQdisc {
 	readonly kind: string;
@@ -26,7 +35,15 @@ interface FakeDevice {
 	root: FakeQdisc;
 	children: FakeQdisc[];
 	classes: { readonly classid: string; readonly parent: string }[];
-	filters: { readonly parent: string; readonly argv: readonly string[] }[];
+	filters: FakeFilter[];
+}
+
+interface FakeFilter {
+	readonly parent: string;
+	readonly pref: number;
+	readonly handle: string;
+	readonly flowid: string;
+	readonly argv: readonly string[];
 }
 
 export class FakeTcError extends Error {
@@ -40,6 +57,7 @@ export class FakeTcKernel {
 	readonly #devices = new Map<string, FakeDevice>();
 	readonly commands: string[] = [];
 	#refuse: ((line: string) => string | undefined) | undefined;
+	#failAfter: ((line: string) => string | undefined) | undefined;
 
 	constructor(defaults: Record<string, string>) {
 		for (const [ifname, kind] of Object.entries(defaults)) {
@@ -59,11 +77,33 @@ export class FakeTcKernel {
 		this.#refuse = predicate;
 	}
 
-	readRoot = async (
-		ifname: string,
-	): Promise<{ kind: string; handle: string }> => {
+	/**
+	 * Make matching commands take effect and then fail, as a tc call that times
+	 * out after the kernel already accepted the change.
+	 */
+	failAfter(
+		predicate: ((line: string) => string | undefined) | undefined,
+	): void {
+		this.#failAfter = predicate;
+	}
+
+	readQdiscs = async (ifname: string): Promise<QdiscTree> => {
 		const device = this.#device(ifname);
-		return { kind: device.root.kind, handle: device.root.handle };
+		return {
+			root: { kind: device.root.kind, handle: device.root.handle },
+			children: device.children.map(({ kind, handle, parent }) => ({
+				kind,
+				handle,
+				parent,
+			})),
+		};
+	};
+
+	readFilters = async (ifname: string): Promise<ShaperFilter[]> => {
+		const device = this.#device(ifname);
+		return device.filters
+			.filter((filter) => filter.parent === device.root.handle)
+			.map(({ pref, handle, flowid }) => ({ pref, handle, flowid }));
 	};
 
 	runTc = async (argv: readonly string[]): Promise<void> => {
@@ -71,20 +111,25 @@ export class FakeTcKernel {
 		this.commands.push(line);
 		const refused = this.#refuse?.(line);
 		if (refused !== undefined) throw new FakeTcError(refused);
+		this.#execute(argv, line);
+		const failed = this.#failAfter?.(line);
+		if (failed !== undefined) throw new FakeTcError(failed);
+	};
+
+	#execute(argv: readonly string[], line: string): void {
 		const [object, verb, devKeyword, ifname, ...rest] = argv;
 		if (devKeyword !== "dev" || ifname === undefined)
 			throw new FakeTcError(`unsupported argv ${line}`);
 		const device = this.#device(ifname);
 		if (object === "qdisc" && verb === "replace")
-			return this.#replaceQdisc(device, rest, argv);
-		if (object === "qdisc" && verb === "del")
-			return this.#delQdisc(device, rest);
-		if (object === "class" && verb === "replace")
-			return this.#replaceClass(device, rest);
-		if (object === "filter" && verb === "replace")
-			return this.#replaceFilter(device, rest, argv);
-		throw new FakeTcError(`unsupported argv ${line}`);
-	};
+			this.#replaceQdisc(device, rest, argv);
+		else if (object === "qdisc" && verb === "del") this.#delQdisc(device, rest);
+		else if (object === "class" && verb === "replace")
+			this.#replaceClass(device, rest);
+		else if (object === "filter" && verb === "replace")
+			this.#replaceFilter(device, rest, argv);
+		else throw new FakeTcError(`unsupported argv ${line}`);
+	}
 
 	/** The installed tree as stable lines: qdiscs, classes, then filters. */
 	tree(ifname: string): string[] {
@@ -97,7 +142,10 @@ export class FakeTcKernel {
 			...device.classes.map(
 				(entry) => `class ${entry.classid} parent ${entry.parent}`,
 			),
-			...device.filters.map((filter) => `filter parent ${filter.parent}`),
+			...device.filters.map(
+				(filter) =>
+					`filter parent ${filter.parent} pref ${filter.pref} handle ${filter.handle} flowid ${filter.flowid}`,
+			),
 		];
 	}
 
@@ -170,6 +218,15 @@ export class FakeTcKernel {
 	}
 
 	#delQdisc(device: FakeDevice, rest: readonly string[]): void {
+		if (rest[0] === "parent") {
+			const child = device.children.find((entry) => entry.parent === rest[1]);
+			if (child === undefined)
+				throw new FakeTcError(
+					"Error: Cannot find specified qdisc on specified device.",
+				);
+			this.#freeQdisc(device, child.handle);
+			return;
+		}
 		if (rest[0] !== "root")
 			throw new FakeTcError(`unsupported qdisc del ${rest.join(" ")}`);
 		if (rest[1] === "handle") {
@@ -202,12 +259,20 @@ export class FakeTcKernel {
 		rest: readonly string[],
 		argv: readonly string[],
 	): void {
+		// parent P protocol all priority N handle H fw flowid F
 		const parent = rest[1] ?? "";
+		const pref = Number(rest[rest.indexOf("priority") + 1]);
+		const handle = rest[rest.indexOf("handle") + 1] ?? "";
+		const flowid = rest[rest.indexOf("flowid") + 1] ?? "";
 		if (this.#qdisc(device, parent) === undefined)
 			throw new FakeTcError("Error: Parent Qdisc doesn't exists.");
+		const same = (filter: FakeFilter) =>
+			filter.parent === parent &&
+			filter.pref === pref &&
+			filter.handle === handle;
 		device.filters = [
-			...device.filters.filter((filter) => filter.parent !== parent),
-			{ parent, argv },
+			...device.filters.filter((filter) => !same(filter)),
+			{ parent, pref, handle, flowid, argv },
 		];
 	}
 
@@ -260,4 +325,18 @@ export class FakeTcKernel {
 			(filter) => !freed.has(`${filter.parent.split(":")[0]}:`),
 		);
 	}
+}
+
+/** Deps for an applier whose devices always report one root and nothing else. */
+export function rootOnlyTc(
+	kind: string,
+	handle = "0:",
+): {
+	readQdiscs: (ifname: string) => Promise<QdiscTree>;
+	readFilters: (ifname: string) => Promise<ShaperFilter[]>;
+} {
+	return {
+		readQdiscs: async () => ({ root: { kind, handle }, children: [] }),
+		readFilters: async () => [],
+	};
 }

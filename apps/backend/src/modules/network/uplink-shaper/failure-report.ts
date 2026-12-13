@@ -68,7 +68,12 @@ export class UplinkShaperFailureReporter {
 			error instanceof ShaperUnavailableError
 				? error.reason
 				: "tc_apply_failed";
-		const signature = `${reason}\n${messageOf(error)}`;
+		// The adaptive cap appears in tc's error for a refused class; a rate that
+		// moves between ticks is still the same failure.
+		const signature = `${reason}\n${messageOf(error).replace(
+			/\b\d+(?:\.\d+)?[KMG]?bit\b/g,
+			"<rate>bit",
+		)}`;
 		if (intent !== this.#intent || signature !== this.#signature) {
 			this.#intent = intent;
 			this.#signature = signature;

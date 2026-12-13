@@ -6,3 +6,4 @@ export * from "./failure-report.ts";
 export * from "./plan.ts";
 export * from "./status.ts";
 export * from "./tc-runtime.ts";
+export * from "./tick.ts";

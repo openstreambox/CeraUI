@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { UplinkShaperApplier } from "../modules/network/uplink-shaper/applier.ts";
 import { UplinkShaperCoordinator } from "../modules/network/uplink-shaper/coordinator.ts";
 import { readShaperOwnership } from "../modules/network/uplink-shaper/ownership-authority.ts";
+import { rootOnlyTc } from "./helpers/fake-tc-kernel.ts";
 
 test("failed shaper application retries empty idle intent and restores retained roots", async () => {
 	// Given retained ownership and a leaf read that fails until storage is repaired.
@@ -20,7 +21,7 @@ test("failed shaper application retries empty idle intent and restores retained 
 			if (!repaired) throw Object.assign(new Error("EIO"), { code: "EIO" });
 			return readShaperOwnership(path);
 		},
-		readRoot: async () => ({ kind: "noqueue", handle: "0:" }),
+		...rootOnlyTc("prio", "ca00:"),
 		readBacklog: async () => 0,
 		runTc: async (argv) => {
 			commands.push([...argv]);
@@ -47,7 +48,9 @@ test("failed shaper application retries empty idle intent and restores retained 
 		await coordinator.update(emptyIdle);
 		// Then repair is consumed without a streaming edge and successful work settles.
 		expect(reads).toBe(4);
-		expect(commands).toEqual([["qdisc", "del", "dev", "eth0", "root"]]);
+		expect(commands).toEqual([
+			["qdisc", "del", "dev", "eth0", "root", "handle", "ca00:"],
+		]);
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}
@@ -62,7 +65,7 @@ test("failed root persistence must succeed before a later shaper update mutates 
 	const commands: string[][] = [];
 	const applier = new UplinkShaperApplier({
 		readRecordedRoots: () => readShaperOwnership(path),
-		readRoot: async () => ({ kind: "noqueue", handle: "0:" }),
+		...rootOnlyTc("noqueue"),
 		readBacklog: async () => 0,
 		writeRecordedRoots: async (roots) => {
 			writes++;
@@ -94,4 +97,32 @@ test("failed root persistence must succeed before a later shaper update mutates 
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}
+});
+
+test("removing the last idle uplink applies the empty set once", async () => {
+	const requests: unknown[] = [];
+	const coordinator = new UplinkShaperCoordinator({
+		apply: async (request) => {
+			requests.push(request);
+		},
+	});
+	const idleWith = (ifnames: string[]) => ({
+		streaming: false,
+		sharedUplinks: ifnames.map((ifname) => ({
+			identity: ifname,
+			ifname,
+			mark: 1,
+		})),
+		telemetry: [],
+	});
+	await coordinator.update(idleWith(["eth0"]));
+	await coordinator.update(idleWith([]));
+	await coordinator.update(idleWith([]));
+	expect(requests).toEqual([
+		{
+			mode: "idle",
+			uplinks: [{ ifname: "eth0", mark: 1, capBps: expect.any(Number) }],
+		},
+		{ mode: "idle", uplinks: [] },
+	]);
 });

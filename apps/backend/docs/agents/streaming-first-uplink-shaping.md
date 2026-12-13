@@ -23,10 +23,13 @@ constants are in `SHAPER_CONFIG`; current `bitrate_bps` is never treated as capa
 
 Root ownership is fail-closed: recognized kernel defaults may be recorded and
 replaced under reserved handle `ca00:`; that handle is restart-idempotent; a custom
-foreign root produces `shaper_unavailable` before any mutation. Because the kernel
-refuses a kind change at one handle, idle ↔ streaming and CAKE ↔ HTB delete the owned
-root before installing the new tree, a failed install removes the partial tree, and
-same-shape ticks run only the commands that changed. Tick failures are logged through
+foreign root produces `shaper_unavailable` for that interface before any mutation on
+it, rechecked every apply. Each apply reads the live tree (qdiscs, plus fwmark filters
+while streaming) and compares its structure with the plan. Because the kernel refuses
+a kind change at one handle, a mismatch (idle ↔ streaming, CAKE ↔ HTB, mark change,
+externally removed child) deletes the owned root before installing the new tree, a
+failed install removes the partial tree, and matching ticks run only the commands
+that changed. Release deletes only a live owned root. Tick failures are logged through
 `UplinkShaperFailureReporter`: once per change, a reminder at most every 5 minutes,
 and retry backoff after repeated identical failures. Removed interfaces
 and module shutdown restore their recorded roots. The persistent `uplink-shaper`

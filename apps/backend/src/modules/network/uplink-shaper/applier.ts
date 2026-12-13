@@ -11,8 +11,29 @@ export interface RootQdisc {
 	readonly handle: string;
 }
 
+/** A qdisc below the root, as `tc qdisc show` lists it. */
+export interface ChildQdisc {
+	readonly kind: string;
+	readonly handle: string;
+	readonly parent: string;
+}
+
+/** One device's qdiscs from a single `tc qdisc show dev X`. */
+export interface QdiscTree {
+	readonly root: RootQdisc;
+	readonly children: readonly ChildQdisc[];
+}
+
+/** An fw filter attached to the owned root, as `tc filter show` lists it. */
+export interface ShaperFilter {
+	readonly pref: number;
+	readonly handle: string;
+	readonly flowid: string;
+}
+
 export interface UplinkShaperApplierDeps {
-	readonly readRoot: (ifname: string) => Promise<RootQdisc>;
+	readonly readQdiscs: (ifname: string) => Promise<QdiscTree>;
+	readonly readFilters: (ifname: string) => Promise<readonly ShaperFilter[]>;
 	readonly runTc: (argv: readonly string[]) => Promise<void>;
 	readonly readBacklog: (ifname: string) => Promise<number>;
 	readonly readRecordedRoots?: () => Promise<Record<string, RootQdisc>>;
@@ -35,57 +56,70 @@ export class UplinkShaperApplier {
 	#algorithm: ShaperAlgorithm = "cake";
 	#cakeRefused = false;
 	#ownershipLoaded = false;
+	/** The records as last written, so an unchanged tick writes nothing. */
+	#persisted: string | undefined;
 
 	constructor(deps: UplinkShaperApplierDeps) {
 		this.#deps = deps;
 	}
 
+	/**
+	 * Bring every requested interface to `request` and release the others.
+	 *
+	 * Each interface is read once per call and handled on its own: a foreign
+	 * root, a failed read or a refused command on one interface is reported but
+	 * does not stop the others from reaching the requested mode.
+	 */
 	async apply(request: ShaperApplyRequest): Promise<ShaperAlgorithm> {
 		await this.#loadRecordedRoots();
-		const ifnames = request.uplinks.map((uplink) => uplink.ifname);
-		await this.#inventory(ifnames);
-		await this.#restoreOmitted(ifnames);
+		const ifnames = [
+			...new Set(request.uplinks.map((uplink) => uplink.ifname)),
+		];
+		const trees = await this.#inventory(ifnames);
+		const restoreErrors = await this.#restoreOmitted(ifnames);
 		if (request.mode === "idle") {
 			// The next stream probes CAKE again.
 			this.#cakeRefused = false;
-			await this.#installAll(request, "idle");
+			const errors = await this.#installAll(request, "idle", trees);
+			throwAny([...restoreErrors, ...errors]);
 			return this.#algorithm;
 		}
 		if (!this.#cakeRefused) {
-			try {
-				await this.#installAll(request, "cake");
+			const cakeErrors = await this.#installAll(request, "cake", trees);
+			const cakeFailures = cakeErrors.filter((error) => !isStateFailure(error));
+			if (cakeFailures.length === 0) {
 				this.#algorithm = "cake";
-				return this.#algorithm;
-			} catch (cakeError) {
-				if (isInventoryFailure(cakeError)) throw cakeError;
-				try {
-					await this.#installAll(request, "htb");
-				} catch (fallbackError) {
-					if (isInventoryFailure(fallbackError)) throw fallbackError;
-					throw new ShaperUnavailableError(
-						"tc_apply_failed",
-						`CAKE probe failed: ${messageOf(cakeError)}; HTB fallback failed: ${messageOf(fallbackError)}`,
-					);
-				}
-				// Keep HTB for the rest of this stream rather than rebuilding the
-				// tree on every tick to probe CAKE again.
-				this.#cakeRefused = true;
-				this.#algorithm = "htb-fq_codel";
+				throwAny([...restoreErrors, ...cakeErrors]);
 				return this.#algorithm;
 			}
+			// The fallback reads every interface again: the CAKE attempt changed them.
+			const htbErrors = await this.#installAll(request, "htb");
+			const htbFailures = htbErrors.filter((error) => !isStateFailure(error));
+			if (htbFailures.length > 0) {
+				throw new ShaperUnavailableError(
+					"tc_apply_failed",
+					`CAKE probe failed: ${messagesOf(cakeFailures)}; HTB fallback failed: ${messagesOf(htbFailures)}`,
+				);
+			}
+			// Keep HTB for the rest of this stream rather than rebuilding the
+			// tree on every tick to probe CAKE again.
+			this.#cakeRefused = true;
+			this.#algorithm = "htb-fq_codel";
+			throwAny([...restoreErrors, ...htbErrors]);
+			return this.#algorithm;
 		}
-		try {
-			await this.#installAll(request, "htb");
-		} catch (error) {
+		const errors = await this.#installAll(request, "htb", trees);
+		const failures = errors.filter((error) => !isStateFailure(error));
+		if (failures.length > 0) {
 			// Probe both algorithms again on the next attempt.
 			this.#cakeRefused = false;
-			if (isInventoryFailure(error)) throw error;
 			throw new ShaperUnavailableError(
 				"tc_apply_failed",
-				`HTB apply failed: ${messageOf(error)}`,
+				`HTB apply failed: ${messagesOf(failures)}`,
 			);
 		}
 		this.#algorithm = "htb-fq_codel";
+		throwAny([...restoreErrors, ...errors]);
 		return this.#algorithm;
 	}
 
@@ -101,61 +135,133 @@ export class UplinkShaperApplier {
 		);
 	}
 
+	/** Release every recorded interface; one failure does not stop the rest. */
 	async teardown(): Promise<void> {
 		await this.#loadRecordedRoots();
+		const errors: unknown[] = [];
 		for (const [ifname, root] of [...this.#recorded.entries()].sort(
 			([left], [right]) => left.localeCompare(right),
 		)) {
-			this.#installed.delete(ifname);
-			await this.#deps.runTc(restoreRootArgv(ifname, root));
-		}
-		this.#recorded.clear();
-		await this.#persistRecordedRoots();
-	}
-
-	async #inventory(ifnames: readonly string[]): Promise<void> {
-		const unseen = [...new Set(ifnames)].filter(
-			(ifname) => !this.#recorded.has(ifname),
-		);
-		let roots: readonly (readonly [string, RootQdisc])[];
-		try {
-			roots = await Promise.all(
-				unseen.map(
-					async (ifname) =>
-						[ifname, await this.#deps.readRoot(ifname)] as const,
-				),
-			);
-		} catch (error) {
-			throw new ShaperUnavailableError(
-				"qdisc_inventory_failed",
-				messageOf(error),
-			);
-		}
-		for (const [ifname, root] of roots) {
-			if (root.handle === SHAPER_CONFIG.rootHandle) continue;
-			if (!RECOGNIZED_DEFAULTS.has(root.kind)) {
-				throw new ShaperUnavailableError(
-					"foreign_qdisc",
-					`${ifname} owns custom root ${root.kind} ${root.handle}`,
-				);
+			try {
+				await this.#release(ifname, root);
+			} catch (error) {
+				errors.push(error);
 			}
 		}
-		for (const [ifname, root] of roots) {
-			if (root.handle !== SHAPER_CONFIG.rootHandle)
-				this.#recorded.set(ifname, root);
-		}
-		if (roots.length > 0) await this.#persistRecordedRoots();
+		await this.#persistRecordedRoots();
+		throwAny(errors);
 	}
 
-	async #restoreOmitted(retainedIfnames: readonly string[]): Promise<void> {
+	/**
+	 * Read each requested interface's live tree once and record what it should
+	 * go back to.
+	 *
+	 * A root the shaper does not own is recorded as it is now, so a root that
+	 * changed since an earlier tick is validated again and restored as found. An
+	 * owned root without a record (a lost or older ownership file) is recorded
+	 * by its owned handle, which restores by deleting it. A root that is neither
+	 * owned nor a recognized default fails that interface with `foreign_qdisc`
+	 * and is never touched.
+	 */
+	async #inventory(
+		ifnames: readonly string[],
+	): Promise<Map<string, QdiscTree | Error>> {
+		const trees = new Map<string, QdiscTree | Error>();
+		for (const ifname of ifnames) {
+			let tree: QdiscTree;
+			try {
+				tree = await this.#readTree(ifname);
+			} catch (error) {
+				trees.set(ifname, asError(error));
+				continue;
+			}
+			const { root } = tree;
+			if (root.handle === SHAPER_CONFIG.rootHandle) {
+				if (!this.#recorded.has(ifname)) this.#recorded.set(ifname, root);
+			} else if (RECOGNIZED_DEFAULTS.has(root.kind)) {
+				this.#recorded.set(ifname, root);
+			} else {
+				this.#installed.delete(ifname);
+				trees.set(
+					ifname,
+					new ShaperUnavailableError(
+						"foreign_qdisc",
+						`${ifname} owns custom root ${root.kind} ${root.handle}`,
+					),
+				);
+				continue;
+			}
+			trees.set(ifname, tree);
+		}
+		// The records must be stored before any tc command changes a root.
+		await this.#persistRecordedRoots();
+		return trees;
+	}
+
+	async #restoreOmitted(
+		retainedIfnames: readonly string[],
+	): Promise<unknown[]> {
 		const retained = new Set(retainedIfnames);
-		for (const [ifname, root] of [...this.#recorded.entries()]) {
-			if (retained.has(ifname)) continue;
-			this.#installed.delete(ifname);
-			await this.#deps.runTc(restoreRootArgv(ifname, root));
-			this.#recorded.delete(ifname);
+		const omitted = [...this.#recorded.entries()].filter(
+			([ifname]) => !retained.has(ifname),
+		);
+		if (omitted.length === 0) return [];
+		const errors: unknown[] = [];
+		for (const [ifname, root] of omitted) {
+			try {
+				await this.#release(ifname, root);
+			} catch (error) {
+				errors.push(error);
+			}
 		}
 		await this.#persistRecordedRoots();
+		return errors;
+	}
+
+	/**
+	 * Give one interface back to the root recorded for it, then drop the record.
+	 *
+	 * Only a live owned root is removed. Deleting it makes the kernel reattach
+	 * the device default; a recorded root of another kind is put back after
+	 * that. A live root the shaper does not own (the rollback already left the
+	 * default, or someone else replaced the root since) is left alone. A failure
+	 * keeps the record so the next attempt retries.
+	 */
+	async #release(ifname: string, recorded: RootQdisc): Promise<void> {
+		this.#installed.delete(ifname);
+		if (
+			(await this.#readTree(ifname)).root.handle === SHAPER_CONFIG.rootHandle
+		) {
+			await this.#deps.runTc(deleteOwnedRootArgv(ifname));
+			if (
+				recorded.handle !== SHAPER_CONFIG.rootHandle &&
+				recorded.kind !== "noqueue" &&
+				(await this.#defaultKind(ifname)) !== recorded.kind
+			) {
+				await this.#deps.runTc([
+					"qdisc",
+					"replace",
+					"dev",
+					ifname,
+					"root",
+					recorded.kind,
+				]);
+			}
+		}
+		this.#recorded.delete(ifname);
+	}
+
+	/**
+	 * The root the kernel attached after the owned one was deleted. A device
+	 * that is down keeps noop_qdisc, which tc does not list; that reads as
+	 * undefined and the recorded root is put back.
+	 */
+	async #defaultKind(ifname: string): Promise<string | undefined> {
+		try {
+			return (await this.#deps.readQdiscs(ifname)).root.kind;
+		} catch {
+			return undefined;
+		}
 	}
 
 	async #loadRecordedRoots(): Promise<void> {
@@ -168,13 +274,31 @@ export class UplinkShaperApplier {
 	}
 
 	async #persistRecordedRoots(): Promise<void> {
-		await this.#deps.writeRecordedRoots?.(this.recordedRoots());
+		const roots = this.recordedRoots();
+		const key = JSON.stringify(roots);
+		if (key === this.#persisted) return;
+		await this.#deps.writeRecordedRoots?.(roots);
+		this.#persisted = key;
 	}
 
+	async #readTree(ifname: string): Promise<QdiscTree> {
+		try {
+			return await this.#deps.readQdiscs(ifname);
+		} catch (error) {
+			throw new ShaperUnavailableError(
+				"qdisc_inventory_failed",
+				messageOf(error),
+			);
+		}
+	}
+
+	/** Install `variant` on every requested interface and return each failure. */
 	async #installAll(
 		request: ShaperApplyRequest,
 		variant: TreeVariant,
-	): Promise<void> {
+		trees?: ReadonlyMap<string, QdiscTree | Error>,
+	): Promise<unknown[]> {
+		const errors: unknown[] = [];
 		for (const uplink of [...request.uplinks].sort((left, right) =>
 			left.ifname.localeCompare(right.ifname),
 		)) {
@@ -183,8 +307,28 @@ export class UplinkShaperApplier {
 				cakeAvailable: variant === "cake",
 				uplinks: [uplink],
 			}).map((command) => command.argv);
-			await this.#installTree(uplink.ifname, variant, plan);
+			try {
+				let tree = trees?.get(uplink.ifname);
+				if (tree instanceof Error) throw tree;
+				if (tree === undefined) {
+					tree = await this.#readTree(uplink.ifname);
+					if (
+						tree.root.handle !== SHAPER_CONFIG.rootHandle &&
+						!RECOGNIZED_DEFAULTS.has(tree.root.kind)
+					) {
+						throw new ShaperUnavailableError(
+							"foreign_qdisc",
+							`${uplink.ifname} owns custom root ${tree.root.kind} ${tree.root.handle}`,
+						);
+					}
+				}
+				await this.#installTree(uplink.ifname, variant, plan, tree);
+			} catch (error) {
+				this.#installed.delete(uplink.ifname);
+				errors.push(error);
+			}
 		}
+		return errors;
 	}
 
 	/**
@@ -192,48 +336,40 @@ export class UplinkShaperApplier {
 	 *
 	 * The kernel only changes parameters of an existing qdisc in place: a
 	 * `replace` naming the same handle with another kind is refused ("must match
-	 * existing qdisc"). So a change of tree (idle fq_codel, CAKE or HTB under
-	 * prio) first deletes the owned root, which also frees every child qdisc,
-	 * class and filter beneath it. The same tree only reissues the commands whose
-	 * arguments changed, and an unchanged tree issues none. A failure part way
-	 * deletes the partial tree, so the interface is left on its kernel default
-	 * rather than a stale or half-built tree, and the next attempt starts clean.
+	 * existing qdisc"), and an fw filter with a new handle is added next to the
+	 * old one. So the live tree is compared with the one `plan` builds: its
+	 * qdiscs by kind, handle and parent, and for a streaming tree its filters.
+	 * Any difference (another tree, a changed mark, a child removed outside the
+	 * shaper) first deletes the owned root, which frees every child qdisc, class
+	 * and filter beneath it. A matching tree only reissues the commands whose
+	 * arguments changed since the last install, and an unchanged one issues
+	 * none. A failure part way deletes whatever owned root the kernel holds
+	 * then, so the interface is left on its default rather than a stale or
+	 * half-built tree, and the next attempt starts clean.
 	 */
 	async #installTree(
 		ifname: string,
 		variant: TreeVariant,
 		plan: readonly (readonly string[])[],
+		live: QdiscTree,
 	): Promise<void> {
-		let root: RootQdisc;
-		try {
-			root = await this.#deps.readRoot(ifname);
-		} catch (error) {
-			if (isInventoryFailure(error)) throw error;
-			throw new ShaperUnavailableError(
-				"qdisc_inventory_failed",
-				messageOf(error),
-			);
-		}
-		const owned = root.handle === SHAPER_CONFIG.rootHandle;
+		const owned = live.root.handle === SHAPER_CONFIG.rootHandle;
+		const expected = expectedTree(plan);
+		const matches =
+			owned &&
+			sameQdiscs(live, expected) &&
+			(expected.filters.length === 0 ||
+				sameFilters(await this.#readFilters(ifname), expected.filters));
 		const known = this.#installed.get(ifname);
-		const prior =
-			owned && known !== undefined && ROOT_KIND[known.variant] === root.kind
-				? known
-				: undefined;
 		this.#installed.delete(ifname);
 		const commands: (readonly string[])[] = [];
-		if (prior?.variant === variant) {
+		if (matches && known?.variant === variant) {
 			plan.forEach((argv, index) => {
-				if (argv.join(" ") !== prior.plan[index]?.join(" "))
+				if (argv.join(" ") !== known.plan[index]?.join(" "))
 					commands.push(argv);
 			});
 		} else {
-			const reusable =
-				owned &&
-				prior === undefined &&
-				variant === "idle" &&
-				root.kind === ROOT_KIND.idle;
-			if (owned && !reusable) commands.push(deleteOwnedRootArgv(ifname));
+			if (owned && !matches) commands.push(deleteOwnedRootArgv(ifname));
 			commands.push(...plan);
 		}
 		let rootOwned = owned;
@@ -244,6 +380,15 @@ export class UplinkShaperApplier {
 				else if (argv.includes("root")) rootOwned = true;
 			}
 		} catch (error) {
+			// A command can fail after the kernel applied it (a timeout), so the
+			// live root decides; the command trace is only the fallback.
+			try {
+				rootOwned =
+					(await this.#deps.readQdiscs(ifname)).root.handle ===
+					SHAPER_CONFIG.rootHandle;
+			} catch {
+				// Keep the traced state.
+			}
 			if (rootOwned) {
 				try {
 					await this.#deps.runTc(deleteOwnedRootArgv(ifname));
@@ -257,6 +402,17 @@ export class UplinkShaperApplier {
 		}
 		this.#installed.set(ifname, { variant, plan });
 	}
+
+	async #readFilters(ifname: string): Promise<readonly ShaperFilter[]> {
+		try {
+			return await this.#deps.readFilters(ifname);
+		} catch (error) {
+			throw new ShaperUnavailableError(
+				"qdisc_inventory_failed",
+				messageOf(error),
+			);
+		}
+	}
 }
 
 type TreeVariant = "idle" | "cake" | "htb";
@@ -266,11 +422,99 @@ interface InstalledTree {
 	readonly plan: readonly (readonly string[])[];
 }
 
-const ROOT_KIND: Record<TreeVariant, string> = {
-	idle: "fq_codel",
-	cake: "prio",
-	htb: "prio",
-};
+interface ExpectedTree {
+	readonly root: RootQdisc;
+	readonly children: readonly ChildQdisc[];
+	readonly filters: readonly ShaperFilter[];
+}
+
+/** The qdiscs and filters a plan's commands leave on the device. */
+function expectedTree(plan: readonly (readonly string[])[]): ExpectedTree {
+	let root: RootQdisc = { kind: "", handle: SHAPER_CONFIG.rootHandle };
+	const children: ChildQdisc[] = [];
+	const filters: ShaperFilter[] = [];
+	for (const argv of plan) {
+		const [object, , , , position, at] = argv;
+		if (object === "qdisc") {
+			const handleAt = argv.indexOf("handle");
+			const handle = handleAt < 0 ? undefined : argv[handleAt + 1];
+			const kind = handleAt < 0 ? undefined : argv[handleAt + 2];
+			if (handle === undefined || kind === undefined) continue;
+			if (position === "root") root = { kind, handle };
+			else if (position === "parent" && at !== undefined)
+				children.push({ kind, handle, parent: at });
+		} else if (object === "filter") {
+			const pref = valueAfter(argv, "priority");
+			const handle = valueAfter(argv, "handle");
+			const flowid = valueAfter(argv, "flowid");
+			if (pref !== undefined && handle !== undefined && flowid !== undefined)
+				filters.push({ pref: Number(pref), handle, flowid });
+		}
+	}
+	return { root, children, filters };
+}
+
+function valueAfter(
+	argv: readonly string[],
+	keyword: string,
+): string | undefined {
+	const index = argv.indexOf(keyword);
+	return index < 0 ? undefined : argv[index + 1];
+}
+
+/** Whether the owned root and every qdisc beneath it match, ignoring parameters. */
+function sameQdiscs(live: QdiscTree, expected: ExpectedTree): boolean {
+	if (live.root.kind !== expected.root.kind) return false;
+	const majors = new Set([majorOf(live.root.handle)]);
+	const descendants: string[] = [];
+	let grew = true;
+	while (grew) {
+		grew = false;
+		for (const child of live.children) {
+			const key = qdiscKey(child);
+			if (descendants.includes(key) || !majors.has(majorOf(child.parent)))
+				continue;
+			descendants.push(key);
+			majors.add(majorOf(child.handle));
+			grew = true;
+		}
+	}
+	return sameSet(descendants, expected.children.map(qdiscKey));
+}
+
+function sameFilters(
+	live: readonly ShaperFilter[],
+	expected: readonly ShaperFilter[],
+): boolean {
+	return sameSet(live.map(filterKey), expected.map(filterKey));
+}
+
+function sameSet(left: readonly string[], right: readonly string[]): boolean {
+	return (
+		left.length === right.length &&
+		[...left].sort().join("\n") === [...right].sort().join("\n")
+	);
+}
+
+function qdiscKey(qdisc: ChildQdisc): string {
+	return `${qdisc.kind} ${qdisc.handle} ${qdisc.parent}`;
+}
+
+/** tc prints an fw handle as hex with the mask only when it is not all ones. */
+function filterKey(filter: ShaperFilter): string {
+	const [value = "", mask = "0xffffffff"] = filter.handle.split("/");
+	return `${filter.pref} ${hex32(value)}/${hex32(mask)} ${filter.flowid}`;
+}
+
+function hex32(text: string): string {
+	const value = Number(text);
+	if (!Number.isInteger(value)) return text;
+	return `0x${(value >>> 0).toString(16).padStart(8, "0")}`;
+}
+
+function majorOf(handle: string): string {
+	return handle.split(":")[0] ?? handle;
+}
 
 function deleteOwnedRootArgv(ifname: string): readonly string[] {
 	// Naming the handle makes the kernel refuse to delete a root it does not own.
@@ -285,16 +529,36 @@ function deleteOwnedRootArgv(ifname: string): readonly string[] {
 	];
 }
 
-function restoreRootArgv(ifname: string, root: RootQdisc): readonly string[] {
-	if (root.kind === "noqueue") return ["qdisc", "del", "dev", ifname, "root"];
-	return ["qdisc", "replace", "dev", ifname, "root", root.kind];
-}
-
-function isInventoryFailure(error: unknown): boolean {
+/** Interface state the shaper must not change, as opposed to a refused command. */
+function isStateFailure(error: unknown): boolean {
 	return (
 		error instanceof ShaperUnavailableError &&
-		error.reason === "qdisc_inventory_failed"
+		(error.reason === "qdisc_inventory_failed" ||
+			error.reason === "foreign_qdisc")
 	);
+}
+
+/**
+ * Throw the failures of one call as one error: a single failure as it is, and
+ * several under the reason of the first state failure, or as a refused command.
+ */
+function throwAny(errors: readonly unknown[]): void {
+	const [first] = errors;
+	if (first === undefined) return;
+	if (errors.length === 1) throw first;
+	const state = errors.find(isStateFailure);
+	throw new ShaperUnavailableError(
+		state instanceof ShaperUnavailableError ? state.reason : "tc_apply_failed",
+		messagesOf(errors),
+	);
+}
+
+function asError(error: unknown): Error {
+	return error instanceof Error ? error : new Error(String(error));
+}
+
+function messagesOf(errors: readonly unknown[]): string {
+	return errors.map(messageOf).join("; ");
 }
 
 function messageOf(error: unknown): string {

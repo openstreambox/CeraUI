@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { ShaperUnavailableError } from "../modules/network/uplink-shaper/contracts.ts";
+import { UplinkShaperFailureReporter } from "../modules/network/uplink-shaper/failure-report.ts";
 import {
 	getUplinkShaperStatus,
 	publishShaperAvailable,
@@ -10,6 +11,7 @@ import {
 	parseBacklogBytes,
 	parseRootQdisc,
 } from "../modules/network/uplink-shaper/tc-runtime.ts";
+import { runShaperTick } from "../modules/network/uplink-shaper/tick.ts";
 import { buildInitialStatus } from "../rpc/procedures/status.procedure.ts";
 
 afterEach(resetUplinkShaperStatusForTest);
@@ -42,6 +44,40 @@ describe("uplink shaper runtime boundaries", () => {
 			reason: "tc_apply_failed",
 			priorityDegraded: true,
 			detail: "tc refused",
+		});
+	});
+
+	test("a tick that succeeds after a failed steering read reports available again", async () => {
+		const failures = new UplinkShaperFailureReporter({
+			now: () => 0,
+			logger: { warn: () => undefined, info: () => undefined },
+		});
+		const emptyIdle = { streaming: false, sharedUplinks: [], telemetry: [] };
+		let applied = false;
+		const tick = (readUpdate: () => Promise<typeof emptyIdle>) =>
+			runShaperTick({
+				readUpdate,
+				update: async () => {
+					// The coordinator applies only the first, pending update.
+					if (applied) return;
+					applied = true;
+					publishShaperAvailable("idle", "cake");
+				},
+				failures,
+				publishAvailable: () => publishShaperAvailable("idle", "cake"),
+				publishUnavailable: publishShaperUnavailable,
+			});
+
+		await tick(async () => emptyIdle);
+		await tick(async () => {
+			throw new Error("steering read failed");
+		});
+		expect(getUplinkShaperStatus().state).toBe("shaper_unavailable");
+		await tick(async () => emptyIdle);
+		expect(getUplinkShaperStatus()).toEqual({
+			state: "available",
+			mode: "idle",
+			algorithm: "cake",
 		});
 	});
 });

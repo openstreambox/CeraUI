@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 
 import {
-	parseRootQdisc,
+	parseQdiscTree,
+	parseShaperFilters,
 	type ShaperApplyRequest,
 	UplinkShaperApplier,
 } from "../modules/network/uplink-shaper/index.ts";
@@ -79,17 +80,31 @@ describe.skipIf(!NETNS_ISOLATED)(
 					"fq_codel",
 				]);
 				const commands: string[] = [];
-				const applier = new UplinkShaperApplier({
-					readRoot: async (ifname) =>
-						parseRootQdisc(
+				const applierDeps = {
+					readQdiscs: async (ifname: string) =>
+						parseQdiscTree(
 							await exec([...enter, "tc", "qdisc", "show", "dev", ifname]),
 						),
-					runTc: async (argv) => {
+					readFilters: async (ifname: string) =>
+						parseShaperFilters(
+							await exec([
+								...enter,
+								"tc",
+								"filter",
+								"show",
+								"dev",
+								ifname,
+								"parent",
+								"ca00:",
+							]),
+						),
+					runTc: async (argv: readonly string[]) => {
 						commands.push(argv.join(" "));
 						await exec([...enter, "tc", ...argv]);
 					},
 					readBacklog: async () => 0,
-				});
+				};
+				const applier = new UplinkShaperApplier(applierDeps);
 				const tree = () =>
 					exec([...enter, "tc", "qdisc", "show", "dev", "wan0"]);
 				const uplinks = [
@@ -115,6 +130,47 @@ describe.skipIf(!NETNS_ISOLATED)(
 				const before = commands.length;
 				await applier.apply(streaming);
 				expect(commands.length).toBe(before);
+
+				// Real tc output matches the planned tree: a restart rebuilds nothing.
+				const restarted = new UplinkShaperApplier({
+					readQdiscs: applierDeps.readQdiscs,
+					readFilters: applierDeps.readFilters,
+					runTc: applierDeps.runTc,
+					readBacklog: async () => 0,
+				});
+				commands.length = 0;
+				await restarted.apply(streaming);
+				expect(commands).not.toContain("qdisc del dev wan0 root handle ca00:");
+
+				// A moved mark leaves one filter, and a child removed outside the
+				// shaper comes back.
+				const moved = [{ ...uplinks[0], mark: stableUplinkMark("wan-b") }];
+				await restarted.apply({ mode: "streaming", uplinks: moved });
+				const filters = parseShaperFilters(
+					await exec([
+						...enter,
+						"tc",
+						"filter",
+						"show",
+						"dev",
+						"wan0",
+						"parent",
+						"ca00:",
+					]),
+				);
+				expect(filters).toHaveLength(1);
+				await exec([
+					...enter,
+					"tc",
+					"qdisc",
+					"del",
+					"dev",
+					"wan0",
+					"parent",
+					"ca00:2",
+				]);
+				await restarted.apply({ mode: "streaming", uplinks: moved });
+				expect(await tree()).toMatch(/ ca20: parent ca00:2/m);
 
 				await applier.apply(idle);
 				const idleTree = await tree();

@@ -35,7 +35,7 @@ const CAKE_TREE = [
 	"qdisc prio ca00: root",
 	"qdisc fq_codel ca10: parent ca00:1",
 	"qdisc cake ca20: parent ca00:2",
-	"filter parent ca00:",
+	`filter parent ca00: pref 10 handle ${filterHandle} flowid ca00:2`,
 ];
 const HTB_TREE = [
 	"qdisc prio ca00: root",
@@ -43,12 +43,13 @@ const HTB_TREE = [
 	"qdisc htb ca20: parent ca00:2",
 	"qdisc fq_codel ca30: parent ca20:1",
 	"class ca20:1 parent ca20:",
-	"filter parent ca00:",
+	`filter parent ca00: pref 10 handle ${filterHandle} flowid ca00:2`,
 ];
 
 function applierFor(kernel: FakeTcKernel): UplinkShaperApplier {
 	return new UplinkShaperApplier({
-		readRoot: kernel.readRoot,
+		readQdiscs: kernel.readQdiscs,
+		readFilters: kernel.readFilters,
 		runTc: kernel.runTc,
 		readBacklog: async () => 0,
 	});
@@ -178,7 +179,8 @@ describe("uplink shaper tree transitions against kernel qdisc rules", () => {
 		kernel.commands.length = 0;
 
 		const restarted = new UplinkShaperApplier({
-			readRoot: kernel.readRoot,
+			readQdiscs: kernel.readQdiscs,
+			readFilters: kernel.readFilters,
 			runTc: kernel.runTc,
 			readBacklog: async () => 0,
 			readRecordedRoots: async () => ({
@@ -220,6 +222,128 @@ describe("uplink shaper tree transitions against kernel qdisc rules", () => {
 		await applier.apply(idle);
 		await applier.apply(streaming(4_000_000));
 		await applier.teardown();
+		expect(kernel.tree("eth0")).toEqual(["qdisc fq_codel 0: root"]);
+	});
+
+	test("a rollback on a noqueue device leaves nothing to restore and releases the record", async () => {
+		const kernel = new FakeTcKernel({ eth0: "noqueue" });
+		const applier = applierFor(kernel);
+		kernel.refuse((line) =>
+			line.startsWith("filter ") ? "Error: fw refused." : undefined,
+		);
+		await expect(applier.apply(streaming(4_000_000))).rejects.toMatchObject({
+			reason: "tc_apply_failed",
+		});
+		expect(kernel.tree("eth0")).toEqual(["qdisc noqueue 0: root"]);
+		kernel.refuse(undefined);
+
+		// Dropping the uplink and stopping both succeed on the untouched default.
+		await applier.apply({ mode: "idle", uplinks: [] });
+		expect(applier.recordedRoots()).toEqual({});
+		await applier.apply(streaming(4_000_000));
+		await expect(applier.teardown()).resolves.toBeUndefined();
+		expect(kernel.tree("eth0")).toEqual(["qdisc noqueue 0: root"]);
+		expect(applier.recordedRoots()).toEqual({});
+	});
+
+	test("a foreign root installed after the shaper recorded the device is never replaced", async () => {
+		const kernel = new FakeTcKernel({ eth0: "fq_codel" });
+		const applier = applierFor(kernel);
+		await applier.apply(idle);
+		await kernel.runTc([
+			"qdisc",
+			"replace",
+			"dev",
+			"eth0",
+			"root",
+			"handle",
+			"1:",
+			"tbf",
+		]);
+		kernel.commands.length = 0;
+
+		await expect(applier.apply(streaming(4_000_000))).rejects.toMatchObject({
+			reason: "foreign_qdisc",
+		});
+		expect(kernel.commands).toEqual([]);
+		await applier.teardown();
+		expect(kernel.commands).toEqual([]);
+		expect(kernel.tree("eth0")).toEqual(["qdisc tbf 1: root"]);
+	});
+
+	test("a changed uplink mark leaves exactly one client filter", async () => {
+		const kernel = new FakeTcKernel({ eth0: "fq_codel" });
+		const applier = applierFor(kernel);
+		await applier.apply(streaming(4_000_000));
+		const moved = stableUplinkMark("wired-moved");
+		await applier.apply({
+			mode: "streaming",
+			uplinks: [{ ifname: "eth0", mark: moved, capBps: 4_000_000 }],
+		});
+		expect(
+			kernel.tree("eth0").filter((line) => line.startsWith("filter ")),
+		).toEqual([
+			`filter parent ca00: pref 10 handle ${hexMark(moved)}/${hexMark(SHAPER_CONFIG.markMask)} flowid ca00:2`,
+		]);
+	});
+
+	test("a failure on one interface still brings the other interfaces to the new mode", async () => {
+		const kernel = new FakeTcKernel({ eth0: "fq_codel", wwan0: "fq_codel" });
+		const applier = applierFor(kernel);
+		const both = (mode: "idle" | "streaming"): ShaperApplyRequest => ({
+			mode,
+			uplinks: [
+				{ ifname: "eth0", mark, capBps: 4_000_000 },
+				{ ifname: "wwan0", mark: stableUplinkMark("cell"), capBps: 4_000_000 },
+			],
+		});
+		await applier.apply(both("streaming"));
+		kernel.refuse((line) =>
+			line.startsWith("qdisc del dev eth0 ") ? "Error: busy." : undefined,
+		);
+
+		await expect(applier.apply(both("idle"))).rejects.toThrow();
+		expect(kernel.tree("wwan0")).toEqual(["qdisc fq_codel ca00: root"]);
+	});
+
+	test("a client qdisc removed outside the shaper is rebuilt on the next tick", async () => {
+		const kernel = new FakeTcKernel({ eth0: "fq_codel" });
+		const applier = applierFor(kernel);
+		await applier.apply(streaming(4_000_000));
+		await kernel.runTc(["qdisc", "del", "dev", "eth0", "parent", "ca00:2"]);
+		expect(kernel.tree("eth0")).not.toContain("qdisc cake ca20: parent ca00:2");
+
+		expect(await applier.apply(streaming(4_000_000))).toBe("cake");
+		expect(kernel.tree("eth0")).toEqual(CAKE_TREE);
+	});
+
+	test("teardown releases an idle root and a tree inherited without a record", async () => {
+		const kernel = new FakeTcKernel({ eth0: "fq_codel" });
+		const idleOwner = applierFor(kernel);
+		await idleOwner.apply(idle);
+		await idleOwner.teardown();
+		expect(kernel.tree("eth0")).toEqual(["qdisc fq_codel 0: root"]);
+
+		// A restart that lost its record still removes the tree it finds.
+		await applierFor(kernel).apply(streaming(4_000_000));
+		const restarted = applierFor(kernel);
+		await restarted.apply(streaming(4_000_000));
+		await restarted.teardown();
+		expect(kernel.tree("eth0")).toEqual(["qdisc fq_codel 0: root"]);
+	});
+
+	test("a tc call that fails after the kernel accepted the root still removes it", async () => {
+		const kernel = new FakeTcKernel({ eth0: "fq_codel" });
+		const applier = applierFor(kernel);
+		kernel.failAfter((line) =>
+			line.startsWith("qdisc replace dev eth0 root handle ca00: prio")
+				? "timed out"
+				: undefined,
+		);
+
+		await expect(applier.apply(streaming(4_000_000))).rejects.toMatchObject({
+			reason: "tc_apply_failed",
+		});
 		expect(kernel.tree("eth0")).toEqual(["qdisc fq_codel 0: root"]);
 	});
 });
