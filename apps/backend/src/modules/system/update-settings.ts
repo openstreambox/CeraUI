@@ -69,6 +69,20 @@ function imageChannelPath(settingsPath: string): string {
 	);
 }
 
+/**
+ * The two files a channel address can be saved in, and a number that changes
+ * with every save, for a reader that keeps its own copy.
+ */
+export function updateSettingsFiles(): {
+	readonly paths: readonly [string, string];
+	readonly revision: number;
+} {
+	return {
+		paths: [updateSettingsFilePath, imageChannelPath(updateSettingsFilePath)],
+		revision: settingsRevision,
+	};
+}
+
 // No settings file is the factory state, and settings are re-read on every
 // orchestrator tick; the shared loader's missing-file warn would repeat every
 // 3 s for the life of the process. Say it once per path, at info.
