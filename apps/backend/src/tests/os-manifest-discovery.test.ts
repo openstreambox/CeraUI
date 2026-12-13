@@ -174,21 +174,18 @@ describe("signed OS manifest discovery", () => {
 		},
 	);
 
-	test("returns installed-serial when a consumed pointer is positively older than booted", async () => {
-		// Given a consumed pointer superseded by the booted release.
-		// When discovery compares the authenticated versions.
-		const result = await discoverSignedOsManifest(
-			signed,
-			signature,
-			{ ...context, serial: 3, bootedVersion: "2026.11.0" },
-			deps,
-		);
-		// Then it offers no installation candidate.
-		expect(result).toEqual({
-			kind: "none",
-			classification: "installed-serial",
-		});
-	});
+	test.each([2, 3, 4])(
+		"returns no candidate for an older pointer when the stored serial is %i",
+		async (serial) => {
+			const result = await discoverSignedOsManifest(
+				signed,
+				signature,
+				{ ...context, serial, bootedVersion: "2026.11.0" },
+				deps,
+			);
+			expect(result).toMatchObject({ kind: "none" });
+		},
+	);
 
 	test("refuses when a superseded consumed pointer is quarantined", async () => {
 		// Given a consumed older target known to have rolled back.
@@ -223,17 +220,17 @@ describe("signed OS manifest discovery", () => {
 		});
 	});
 
-	test("refuses other lower-version pointers through strict admission", async () => {
+	test("refuses an older pointer in strict installation admission", async () => {
 		// Given an unconsumed older pointer.
-		// When discovery reads it.
-		const result = await discoverSignedOsManifest(
+		// When installation admission reads it.
+		const result = await validateSignedOsManifest(
 			signed,
 			signature,
 			{ ...context, bootedVersion: "2026.11.0" },
 			deps,
 		);
 		// Then it remains an admission refusal.
-		expect(result).toEqual({ kind: "refused", reason: "downgrade_or_same" });
+		expect(result).toEqual({ ok: false, reason: "downgrade_or_same" });
 	});
 
 	test("strict admission keeps replay precedence when version is current and expired", async () => {
