@@ -36,6 +36,7 @@ vi.mock("$lib/rpc/subscriptions.svelte", async () => ({
 	getLinkTelemetry: () => null,
 	getAudioLevel: () => undefined,
 	getDevices: () => [],
+	getDeviceStopProgress: () => false,
 	getActiveInput: () => undefined,
 	getConnectionState: () => "connected",
 	getIsConnected: () => true,

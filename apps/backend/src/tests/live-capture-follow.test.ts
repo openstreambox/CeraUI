@@ -4,10 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+	ARMED_STREAM_MARKER_FILE,
 	type ArmedStreamConfig,
 	type ArmedStreamMarker,
 	type ArmedStreamMarkerDeps,
 	followLiveAudio,
+	followLiveVideo,
+	followReceiptedChange,
 	type LaunchedCapture,
 	launchedStreamToken,
 	noteStreamStopped,
@@ -15,6 +18,7 @@ import {
 	pinLaunchedCapture,
 	pinnedLaunchedCapture,
 	readArmedStreamMarker,
+	readSystemBootId,
 	writeArmedStreamMarker,
 } from "../modules/streaming/armed-stream-marker.ts";
 import { captureArmedStreamConfig } from "../modules/streaming/stream-restoration.ts";
@@ -230,4 +234,32 @@ test("a live change to a marker with the former list writes the change and drops
 	expect(written.config.resolution).toBe("720p");
 	expect(written.config).not.toHaveProperty("capture_unset");
 	expect(written.config).not.toHaveProperty("framerate");
+});
+
+// A receipted Apply follows the marker it was staged against, which the backend
+// keeps in its working directory under the running boot id.
+test("receipted 720p survives rearm from 1080p", () => {
+	const bootId = readSystemBootId();
+	if (bootId === undefined) throw new Error("no boot id on this host");
+	const cwd = process.cwd();
+	process.chdir(markerDir);
+	try {
+		const deps = { ...markerDeps(), markerPath: ARMED_STREAM_MARKER_FILE };
+		launch(CAPTURE);
+		writeArmedStreamMarker(
+			{ armedAt: 1_000, bootId, config: captureArmedStreamConfig() },
+			deps,
+		);
+
+		// What a receipted config change hands the live follow.
+		followLiveVideo({ resolution: "720p" }, undefined, (change) =>
+			followReceiptedChange(change, { armedAt: 1_000, bootId }),
+		);
+
+		expect(readArmedStreamMarker(deps)?.config.resolution).toBe("720p");
+		expect(pinnedLaunchedCapture()?.resolution).toBe("720p");
+		expect(captureArmedStreamConfig().resolution).toBe("720p");
+	} finally {
+		process.chdir(cwd);
+	}
 });

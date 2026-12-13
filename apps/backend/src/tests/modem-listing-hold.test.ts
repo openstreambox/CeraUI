@@ -108,10 +108,12 @@ import {
 	AUTOSTART_MAX_LINK_ATTEMPTS,
 	autoStartStream,
 } from "../modules/streaming/streamloop/autostart.ts";
+import * as streamloop from "../modules/streaming/streamloop/session.ts";
 import {
 	prepareSrtlaIpAddresses,
 	type SrtlaIpPreparationDeps,
 } from "../modules/streaming/streamloop/srtla-ip-preparation.ts";
+import * as launcher from "../modules/streaming/streamloop/start-stream.ts";
 import { addClient, broadcast, removeClient } from "../rpc/events.ts";
 import type { AppWebSocket } from "../rpc/types.ts";
 import {
@@ -1169,9 +1171,16 @@ describe("a modem's link waits for the modem list when it could be one that is s
 						sidecarPath: join(dirname(configPath), "bind-map.json"),
 					};
 				}),
-				spyOn(orchestrator, "startStreamSession").mockResolvedValue({
-					result: "started",
-				} as never),
+				spyOn(srtla, "resolveSrtla").mockResolvedValue(RECEIVER),
+				spyOn(launcher, "startStream").mockResolvedValue({ success: true }),
+				spyOn(streamloop, "followNetworkChanges").mockImplementation(() => {}),
+				// The admitted launch runs: it publishes the links for the sender.
+				spyOn(orchestrator, "startStreamSession").mockImplementation(
+					async (request) => {
+						await request.launch({ attemptId: "restore", generation: 1 });
+						return { result: "started" } as never;
+					},
+				),
 			];
 			try {
 				return await runStreamRestoration(

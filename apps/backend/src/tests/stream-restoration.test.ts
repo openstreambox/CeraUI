@@ -169,25 +169,46 @@ test("restoration refuses a failed publication and reports the cause", async () 
 	).mockImplementation(() => {});
 	const warn = spyOn(logger, "warn").mockImplementation(() => logger);
 	const released = spyOn(leases, "closeAdapterLeases");
-	const start = spyOn(orchestrator, "startStreamSession").mockResolvedValue({
-		result: "started",
-		attemptId: "restore",
+	const spawn = spyOn(launch, "startStream").mockResolvedValue({
+		success: true,
 	});
+	const prepare = spyOn(
+		preparation,
+		"prepareSrtlaIpAddresses",
+	).mockResolvedValue({
+		ok: false,
+		reason: "ips_write_failed",
+		changed: false,
+	});
+	// The admitted launch runs: the publication is the session's own step.
+	const start = spyOn(orchestrator, "startStreamSession").mockImplementation(
+		async (request) => {
+			const refusal = await request
+				.launch({ attemptId: "restore", generation: 92 } as never)
+				.then(
+					() => undefined,
+					(error: unknown) => error,
+				);
+			expect(refusal).toBeInstanceOf(StreamStartFailure);
+			return {
+				result: "failed",
+				attemptId: "restore",
+				failure: (refusal as StreamStartFailure).failure,
+			} as never;
+		},
+	);
 	const spies = [
 		broadcast,
 		warn,
 		released,
+		spawn,
+		prepare,
 		start,
 		spyOn(streaming, "validateConfig").mockResolvedValue({
 			pipeline: {} as never,
 			srtlaAddr: "203.0.113.1",
 			srtlaPort: 5000,
 			streamid: "constructed",
-		}),
-		spyOn(preparation, "prepareSrtlaIpAddresses").mockResolvedValue({
-			ok: false,
-			reason: "ips_write_failed",
-			changed: false,
 		}),
 	];
 	try {
@@ -205,7 +226,10 @@ test("restoration refuses a failed publication and reports the cause", async () 
 		});
 
 		expect(outcome).toMatchObject({ result: "failed", reason: "start_failed" });
-		expect(start).not.toHaveBeenCalled();
+		expect(start).toHaveBeenCalledTimes(1);
+		expect(prepare).toHaveBeenCalledWith("203.0.113.1");
+		// Refused before the sender is spawned.
+		expect(spawn).not.toHaveBeenCalled();
 		expect(released).toHaveBeenCalledTimes(1);
 		expect(reconnect).toHaveBeenCalledWith(
 			expect.anything(),
@@ -390,6 +414,28 @@ describe("a refused restoration releases the adapter holders", () => {
 				state = "starting";
 				await publish();
 			};
+			const prepare = spyOn(
+				preparation,
+				"prepareSrtlaIpAddresses",
+			).mockImplementation(async () => {
+				await publish();
+				if (stage === "launch") return PUBLISHED;
+				await replaced();
+				if (stage === "preparation") throw new Error("overtaken");
+				return PUBLISHED;
+			});
+			// At launch, the Stop and the newer Start come while the sender spawns.
+			const spawn = spyOn(launch, "startStream").mockImplementation(
+				async () => {
+					await replaced();
+					return {
+						success: false,
+						error: "stopped",
+						reason: "refused",
+						phase: "spawn-sender",
+					};
+				},
+			);
 			const spies = [
 				spyOn(orchestrator, "getStreamSessionSnapshot").mockImplementation(
 					() => ({ state }) as never,
@@ -400,18 +446,16 @@ describe("a refused restoration releases the adapter holders", () => {
 					srtlaPort: 5000,
 					streamid: "constructed",
 				}),
-				spyOn(preparation, "prepareSrtlaIpAddresses").mockImplementation(
-					async () => {
-						await publish();
-						if (stage === "launch") return PUBLISHED;
-						await replaced();
-						if (stage === "preparation") throw new Error("overtaken");
-						return PUBLISHED;
-					},
-				),
+				prepare,
+				spawn,
+				spyOn(srtla, "resolveSrtla").mockResolvedValue("203.0.113.1"),
+				spyOn(session, "followNetworkChanges").mockImplementation(() => {}),
+				// The admitted launch runs: publication is the session's own step.
 				spyOn(orchestrator, "startStreamSession").mockImplementation(
-					async () => {
-						await replaced();
+					async (request) => {
+						await request
+							.launch({ attemptId: "restore", generation: 93 } as never)
+							.catch(() => {});
 						return { result: "cancelled" } as never;
 					},
 				),
@@ -445,6 +489,9 @@ describe("a refused restoration releases the adapter holders", () => {
 				expect(leases.wireLinkPresentation(row, false).verified_kind).toBe(
 					"wifi",
 				);
+				expect(prepare).toHaveBeenCalledTimes(1);
+				// Overtaken before the sender, nothing is spawned.
+				expect(spawn).toHaveBeenCalledTimes(stage === "launch" ? 1 : 0);
 			} finally {
 				for (const spy of spies) spy.mockRestore();
 				leases.setAdapterKindResolverForTest(null);
@@ -667,7 +714,9 @@ describe("a restored stream keeps following network changes", () => {
 				);
 				expect(prepare.mock.calls[0]?.[0]).toBe("receiver.example");
 				expect(start.mock.calls[0]?.[1]).toBe("10.20.30.40");
-				expect(start.mock.calls[0]?.[9]).toBe("receiver.example");
+				// The bond was prepared for the saved receiver name, after the
+				// receiver selection argument.
+				expect(start.mock.calls[0]?.[10]).toBe("receiver.example");
 				if (outcome === "retired") {
 					await session.retireGenerationResources(91);
 				}
