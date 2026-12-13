@@ -147,6 +147,10 @@ modem.generic.ports.length : 1
 modem.generic.ports.value[1] : wwan${id} (net)`;
 			}
 			if (binary === "nmcli") {
+				if (args.join(" ") === "--get-values VERSION general status")
+					return "1.54.3\n";
+				if (args.join(" ") === "--version")
+					return "nmcli tool, version 1.54.3\n";
 				if (
 					args.join(" ") === "--terse --fields uuid,type,state connection show"
 				)
@@ -168,6 +172,7 @@ modem.generic.ports.value[1] : wwan${id} (net)`;
 						"gsm.device-id": "",
 						"gsm.sim-id": "",
 						"gsm.sim-operator-id": "",
+						"gsm.auto-config": "no",
 						"connection.autoconnect": fields.autoconnect ?? "",
 						"connection.timestamp": "0",
 						...fields,

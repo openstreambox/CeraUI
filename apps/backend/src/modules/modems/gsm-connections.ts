@@ -33,6 +33,7 @@ import {
 	readCarrierIntent,
 } from "./automatic-carrier-intent.ts";
 import {
+	probeGsmAutoconfigWithoutProfile,
 	recordGsmAutoconfigProbe,
 	resolveGsmAutoconfigSupport,
 } from "./gsm-autoconfig.ts";
@@ -147,9 +148,8 @@ async function readGsmConnections(): Promise<GsmConnections | undefined> {
 		if (!probed) {
 			probed = true;
 			// A read of a property NetworkManager does not know FAILS, so a value
-			// here is positive evidence that this build supports it — never a
-			// version guess, and never an inference from the value itself ("no" is
-			// a perfectly good answer from a supporting NM).
+			// here proves that this build supports it. "No" is a valid property
+			// value from a supporting NM.
 			const probe = await nmConnGetFields(uuid, ["gsm.auto-config"] as const);
 			recordGsmAutoconfigProbe(probe !== undefined && probe[0] !== undefined);
 		}
@@ -226,6 +226,8 @@ async function readGsmConnections(): Promise<GsmConnections | undefined> {
 				existing === undefined ? conn : preferGsmConnection(existing, conn);
 		}
 	}
+
+	if (!probed) await probeGsmAutoconfigWithoutProfile();
 
 	// Duplicates are not fatal — the selection above is deterministic and prefers
 	// the live profile — but they ARE the visible symptom of a defect that used
