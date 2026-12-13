@@ -70,6 +70,8 @@ function statusSignature(modem: Modem): string {
 		// Its status reads stopped (or started again) answering: the reading did
 		// not move, but the row's claim about it did.
 		not_responding: modem.not_responding,
+		// The bearer reads connected while nothing gets through (or answers again).
+		data_path_lost: modem.data_path_lost,
 		connection: status.connection,
 		signal: status.signal,
 		roaming: status.roaming,

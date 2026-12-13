@@ -76,6 +76,7 @@ import {
 	resolveCapabilityModuleState,
 	resolveModemCapabilityClaims,
 } from "./capability-gates.ts";
+import { dataPathLostOnPort } from "./data-path-check.ts";
 import { buildFiveGPreferenceView } from "./five-g-preference.ts";
 import { resolveGsmAutoconfigSupport } from "./gsm-autoconfig.ts";
 import { LostModemRows, realLostModemRestartDeps } from "./lost-modem-rows.ts";
@@ -309,6 +310,13 @@ export function withConnectionConfig(view: DbusModemView): DbusModemView {
 	const source = {
 		...view,
 		dataConnectionFailed: modem?.data_connection_failed === true,
+		// A modem back under a new id is listed here before its stored state
+		// has the answer: until then its port's last reading stands.
+		...(modem?.data_path_lost !== undefined
+			? { dataPathLost: modem.data_path_lost }
+			: dataPathLostOnPort(deriveModemStableKey(view.idPath))
+				? { dataPathLost: true }
+				: {}),
 		hasAddress: Boolean(getNetworkInterfaces()[view.ifname]?.ip),
 	};
 	if (view.config !== undefined) return source;
