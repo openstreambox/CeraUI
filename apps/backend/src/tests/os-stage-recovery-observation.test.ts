@@ -102,6 +102,7 @@ test("captures arbitrary RAUC resource identities while leaving foreign block de
 		["busctl", "get-property"],
 		["rauc", "status"],
 		["systemctl", "show"],
+		["busctl", "get-property"],
 	]);
 	reads.delete("/proc/659/stat");
 	expect(
