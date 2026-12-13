@@ -1,6 +1,6 @@
-import type { EventCode } from "@ceraui/rpc/events";
+import { EVENT_TEXT_LIMIT, type EventCode } from "@ceraui/rpc/events";
 import { redactRetainedAddressParts } from "../../../helpers/address-part-redaction.ts";
-import { logger } from "../../../helpers/logger.ts";
+import { logger, logRedact } from "../../../helpers/logger.ts";
 import { emitEvent } from "../../events/emit.ts";
 import {
 	type NotificationOptions,
@@ -205,6 +205,14 @@ export function notifyUpdate(
 				emitEvent(eventCodes[event.kind], {
 					id: event.id,
 					reasons: [...event.reasons],
+				});
+				break;
+			case "refused":
+				emitEvent(eventCodes.refused, {
+					id: event.id,
+					reason: String(
+						logRedact(redactRetainedAddressParts(event.reason)),
+					).slice(0, EVENT_TEXT_LIMIT),
 				});
 				break;
 			default: {
