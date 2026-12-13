@@ -151,9 +151,11 @@ choice and, unless the fence is present, migrates the current unit state
 without changing the unit on that boot. See the
 [SSH module contract](../apps/backend/docs/agents/dev-mock-seams.md#ssh-boot-persistence-is-a-second-axis-not-a-side-effect-exists).
 
-Streaming format settings keep their existing saved keys and defaults.
-`streaming.setConfig` accepts the producer's optional `balancer` and persists it
-for the next start. An explicit `video_codec: null` removes the saved override;
+Streaming format settings keep their existing saved keys and defaults, except
+the balancer: the default is `aimd`, and a stored `adaptive` moves to `aimd` once
+at load, recorded by `balancer_aimd_migrated` so a later `adaptive` choice is
+kept. `streaming.setConfig` accepts the producer's optional `balancer` and
+persists it for the next start. An explicit `video_codec: null` removes the saved override;
 an omitted codec leaves it unchanged. Null is an RPC directive, never a saved
 codec value. Existing passthrough selections and start-request assembly remain
 unchanged. See the [settings RPC contract](../apps/backend/docs/agents/streaming-rpc-procedures.md#format-settings-exists).

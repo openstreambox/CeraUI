@@ -504,3 +504,46 @@ describe("toReloadParams — general reload carries the signed delay", () => {
 		expect(audio?.delay_ms_signed).toBe(-2000);
 	});
 });
+
+// A config with no balancer gets the device default at every request site, not
+// the engine package's own default.
+describe("an unset balancer falls back to aimd at every engine request", () => {
+	const UNSET: RuntimeConfig = {
+		pipeline: "hdmi",
+		max_br: 8000,
+		srt_latency: 2000,
+	};
+	const balancerOf = (params: unknown) =>
+		(params as { bitrate?: { balancer?: string } } | undefined)?.bitrate
+			?.balancer;
+
+	test("start", async () => {
+		expect(balancerOf(await startParamsFor(UNSET))).toBe("aimd");
+	});
+
+	test("the persisted engine config", () => {
+		const path = join(
+			tmpdir(),
+			`cerastream-balancer-${process.pid}-${Date.now()}.json`,
+		);
+		const { backend } = makeBackend(UNSET, { configPath: path });
+		backend.writeConfig(UNSET);
+		expect(readCerastreamConfig(path).bitrate?.balancer).toBe("aimd");
+	});
+
+	test("reload", async () => {
+		const { backend, fake } = makeBackend(UNSET);
+		await backend.start(UNSET, RUN_OPTS);
+		await backend.settle();
+		backend.reloadConfig();
+		await backend.settle();
+		const reload = fake.calls.find((c) => c.op === "reload-config");
+		expect(balancerOf(reload?.params)).toBe("aimd");
+	});
+
+	test("an explicit balancer is sent as stored", async () => {
+		expect(
+			balancerOf(await startParamsFor({ ...UNSET, balancer: "adaptive" })),
+		).toBe("adaptive");
+	});
+});

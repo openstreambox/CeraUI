@@ -133,16 +133,29 @@ Unknown algorithms fail input validation before persistence. Remote
 
 `streaming.start` saves an explicit `balancer` during start configuration and
 sends it as `bitrate.balancer` in the engine's start request. When the request
-omits it, the engine request uses the saved balancer or the default if unset.
+omits it, the engine request uses the saved balancer, or `aimd` if none is
+saved. `aimd` is the device default (`DEVICE_DEFAULT_BALANCER` in
+`config-schemas.ts`) in runtime defaults and at every engine request: start,
+the persisted engine config and reload. It replaces the engine package's
+`DEFAULT_BALANCER` (`adaptive`), which can hold the bitrate at the floor after
+a link cut. The encoder dialog writes `aimd` when adaptive bitrate is switched
+on.
+
+Loading `config.json` moves a stored `adaptive` to `aimd` once and sets
+`balancer_aimd_migrated: true`, because a stored `adaptive` cannot tell an
+operator's choice from the old default. A moved balancer is written back at
+load; otherwise the marker reaches disk with the next save. Once the marker is
+set, an `adaptive` chosen again is kept. `fixed` and `aimd` are never changed.
+Coverage: `balancer-default-aimd.test.ts`.
 
 `video_codec: null` clears the saved codec; omission leaves the saved selection
 alone. Disk and config messages retain an optional, non-null codec. The next
 start therefore omits engine `codec` after a clear. Balancer saves and codec
 clears make no engine call while streaming, including a clear with `apply_now`.
 Explicit non-null codec choices retain the existing apply-now transaction.
-`video_passthrough` remains accepted, stored and forwarded unchanged. Loading
-saved settings does not rewrite values, and runtime defaults and start assembly
-are unchanged. Coverage: `streaming-format-settings.test.ts` and the unedited
+`video_passthrough` remains accepted, stored and forwarded unchanged. Apart
+from the one-time balancer move, loading saved settings does not rewrite
+values. Coverage: `streaming-format-settings.test.ts` and
 `on-air-baseline.test.ts`.
 
 `unset_only: ["resolution" | "framerate"]` with `encode_seen: { source,

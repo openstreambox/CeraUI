@@ -274,12 +274,13 @@ let seededCodec = $state<VideoCodec | undefined>(undefined);
 const manualOn = $derived(localCodec !== undefined);
 
 // Adaptive bitrate: on for a saved `adaptive`, `aimd` or nothing. Written only
-// when the operator flips it, so a saved `aimd` survives an unrelated save.
+// when the operator flips it, so a saved `adaptive` survives an unrelated save.
+// Switching it on writes `aimd`, the device default.
 let seededBalancer = $state<BalancerAlgorithm | undefined>(undefined);
 let localAdaptive = $state(true);
 const balancerChanged = $derived(localAdaptive !== (seededBalancer !== 'fixed'));
 const effectiveBalancer = $derived<BalancerAlgorithm | undefined>(
-	balancerChanged ? (localAdaptive ? 'adaptive' : 'fixed') : seededBalancer,
+	balancerChanged ? (localAdaptive ? 'aimd' : 'fixed') : seededBalancer,
 );
 
 // The saved same-codec passthrough policy. Never written on Save; the notice's
@@ -695,7 +696,7 @@ function handleSave() {
 		bitrate: bitrateChanged ? normalized : undefined,
 		bitrateOverlay: localOverlay !== seededOverlay ? localOverlay : undefined,
 		...(localCodec !== seededCodec ? { codec: localCodec ?? null } : {}),
-		...(balancerChanged ? { balancer: localAdaptive ? 'adaptive' : 'fixed' } : {}),
+		...(balancerChanged ? { balancer: localAdaptive ? 'aimd' : 'fixed' } : {}),
 		...(failoverPolicyOffered && localFailoverPolicy !== seededFailoverPolicy
 			? { failoverRatePolicy: localFailoverPolicy }
 			: {}),
