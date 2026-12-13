@@ -8,7 +8,9 @@
   settles idle under that Stop, and the restart starts the stream again.
 
   An operator Stop never restarts the engine. A Stop that settled late (the
-  engine reports no session) is not a wedge. A restart already in flight
+  engine proves idle, or the Stop's cleanup confirms it) is not a wedge: the
+  session settles idle under it and the restart goes on to its Start without
+  an engine restart. A restart already in flight
   (the engine process changed under the Stop) is not raced. One restart per
   wedge, and a hold-off between restarts: a wedge inside it waits for it.
 */
@@ -31,6 +33,7 @@ import * as orchestrator from "../modules/streaming/stream-session-orchestrator.
 import {
 	createStreamSessionOrchestrator,
 	type StreamSessionOrchestratorDeps,
+	WEDGE_RELEASED_LATE,
 	WEDGE_RESTART_HOLD_OFF_MS,
 	type WedgeProbe,
 } from "../modules/streaming/stream-session-orchestrator.ts";
@@ -345,13 +348,46 @@ test("an operator Stop during the wedge probe: no engine restart and no Start", 
 	expect(f.origins()).toEqual(["ui"]);
 });
 
-test("a Stop that settled late (the engine reports no session) is not a wedge", async () => {
+test("a Stop that settled late (the engine proves idle) settles idle and the restart starts the stream", async () => {
 	const f = fixture();
 	f.setProbe("released");
 	await f.startLive();
+	const generation = f.session.snapshot().generation;
 	const link = await f.linkRestart();
-	expect(await link.done).toBe("stop_failed");
+	expect(await link.done).toBe("started");
 	expect(f.probes).toHaveLength(1);
+	expect(f.restarts()).toBe(0);
+	expect(f.origins()).toEqual(["ui", "link-recovery"]);
+	expect(f.session.snapshot()).toEqual({
+		state: "streaming",
+		generation: generation + 1,
+	});
+	expect(f.calls).toEqual(["announce:new_address"]);
+});
+
+test("a release proved after the probe calls off the engine restart and the restart starts the stream", async () => {
+	const f = fixture({
+		restartWedgedEngine: async () => {
+			throw new Error(WEDGE_RELEASED_LATE);
+		},
+	});
+	await f.startLive();
+	const link = await f.linkRestart();
+	expect(await link.done).toBe("started");
+	expect(f.ended()).toBe(0);
+	expect(f.origins()).toEqual(["ui", "link-recovery"]);
+	expect(f.session.snapshot().state).toBe("streaming");
+});
+
+test("an operator Stop during a probe that finds the engine idle: no Start", async () => {
+	const f = fixture();
+	f.setProbe("released");
+	f.duringProbe(() => {
+		void f.session.stop("operator");
+	});
+	await f.startLive();
+	const link = await f.linkRestart();
+	expect(await link.done).not.toBe("started");
 	expect(f.restarts()).toBe(0);
 	expect(f.origins()).toEqual(["ui"]);
 });
@@ -486,7 +522,7 @@ test("a tap restart whose Stop wedges does not restart the engine", async () => 
 	expect(f.restarts()).toBe(0);
 });
 
-test("a Stop the engine confirms after its deadline, while its cleanup runs, is not restarted", async () => {
+test("a Stop the engine confirms after its deadline, while its cleanup runs, settles idle without an engine restart", async () => {
 	let late = true;
 	const f = fixture({
 		stopDeadlineMs: 40,
@@ -501,10 +537,11 @@ test("a Stop the engine confirms after its deadline, while its cleanup runs, is 
 	});
 	await f.startLive();
 	const link = await f.linkRestart();
-	expect(await link.done).toBe("stop_failed");
+	expect(await link.done).toBe("started");
 	expect(f.probes).toEqual([]);
 	expect(f.restarts()).toBe(0);
-	expect(f.origins()).toEqual(["ui"]);
+	expect(f.origins()).toEqual(["ui", "link-recovery"]);
+	expect(f.session.snapshot().state).toBe("streaming");
 });
 
 test("a background release check still running when the hold-off ends delays the wedge, it does not drop it", async () => {

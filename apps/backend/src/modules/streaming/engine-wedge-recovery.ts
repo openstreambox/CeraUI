@@ -21,7 +21,11 @@ import {
 	engineStartedBefore,
 	type RunningEngine,
 } from "./engine-unit-state.ts";
-import type { WedgedStop, WedgeProbe } from "./stream-session-orchestrator.ts";
+import {
+	WEDGE_RELEASED_LATE,
+	type WedgedStop,
+	type WedgeProbe,
+} from "./stream-session-orchestrator.ts";
 
 /** How long the probe waits for a fresh connection and its answer. */
 export const WEDGE_PROBE_ASK_MS = 2_000;
@@ -121,7 +125,16 @@ export function createWedgeRecovery(io: WedgeRecoveryIo): {
 			const wedge = found.get(stop);
 			found.delete(stop);
 			if (wedge === undefined) throw new Error("engine_restart_unconfirmed");
-			await io.restart(wedge.engine, () => !wedge.released() && stop.current());
+			try {
+				await io.restart(
+					wedge.engine,
+					() => !wedge.released() && stop.current(),
+				);
+			} catch (error) {
+				// Called off by an answer that proved the engine idle after all.
+				if (wedge.released()) throw new Error(WEDGE_RELEASED_LATE);
+				throw error;
+			}
 		},
 	};
 }

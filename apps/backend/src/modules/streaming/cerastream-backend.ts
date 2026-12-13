@@ -889,6 +889,26 @@ export async function askEngineSession(
 }
 
 /**
+ * Whether an engine whose snapshot shows no session is idle. A legacy engine
+ * that deadlocked while it drained its pipeline still answers that snapshot
+ * at once, with no session, but never answers a Stop. A no-target Stop that
+ * gets any answer proves the engine idle; one that gets none is the wedge.
+ */
+export async function confirmEngineIdle(
+	client: CerastreamClient,
+): Promise<EngineSessionReply> {
+	try {
+		await client.stop({});
+		return "none";
+	} catch (error) {
+		// An error reply still came from an engine that handles a Stop.
+		return error instanceof CerastreamRpcError || isZodLikeError(error)
+			? "none"
+			: "no-reply";
+	}
+}
+
+/**
  * Whether a silent window plus that reply shows no running session. A
  * snapshot without a session is enough on any schema, which also settles an
  * engine newer than the binding. A reply that reports nothing only counts
@@ -1750,8 +1770,9 @@ export class CerastreamBackend implements StreamingBackend {
 
 	/**
 	 * One question on a fresh control connection: does the engine still report
-	 * a session? Bounded by `boundMs`: a connect or reply that does not arrive
-	 * in time is `no-reply`. Never binds, adopts or subscribes.
+	 * a session? No session is confirmed with a no-target Stop (only a wedged
+	 * Stop's probe asks this). Bounded by `boundMs`: a connect or reply that
+	 * does not arrive in time is `no-reply`. Never binds, adopts or subscribes.
 	 */
 	async askEngineSessionOnce(
 		boundMs: number,
@@ -1770,7 +1791,8 @@ export class CerastreamBackend implements StreamingBackend {
 			}
 			// A connection that arrives after the bound asks nothing more.
 			if (expired) return undefined;
-			return askEngineSession(client);
+			const reply = await askEngineSession(client);
+			return reply === "none" ? confirmEngineIdle(client) : reply;
 		})();
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		try {

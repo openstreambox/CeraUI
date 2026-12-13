@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import type { CerastreamClient } from "@ceralive/cerastream";
+import {
+	type CerastreamClient,
+	CerastreamRpcError,
+} from "@ceralive/cerastream";
 
 import {
 	CerastreamBackend,
@@ -10,6 +13,7 @@ import {
 	createWedgeRecovery,
 	probeWedgedEngine,
 } from "../modules/streaming/engine-wedge-recovery.ts";
+import { WEDGE_RELEASED_LATE } from "../modules/streaming/stream-session-orchestrator.ts";
 
 const startedAtMs = 1_795_986_612_000;
 const admittedAtMs = startedAtMs + 60_000;
@@ -118,14 +122,12 @@ describe("one wedge, one probed engine", () => {
 		);
 	});
 
-	test("a release reported after the probe timed out vetoes the restart", async () => {
+	test("a release reported after the probe timed out vetoes the restart, and says so", async () => {
 		const { recovery, restarts, late } = recoveryWith("no-reply");
 		const stop = wedgedStop();
 		expect(await recovery.probe(stop)).toBe("wedged");
 		late("none");
-		await expect(recovery.restart(stop)).rejects.toThrow(
-			"engine_restart_withdrawn",
-		);
+		await expect(recovery.restart(stop)).rejects.toThrow(WEDGE_RELEASED_LATE);
 		expect(restarts).toEqual([{ engine, current: false }]);
 	});
 
@@ -201,6 +203,7 @@ describe("asking a possibly wedged engine once", () => {
 		let closed = 0;
 		const client = {
 			listSwitchTargets: () => answer.promise,
+			stop: async () => ({ state: "idle" }),
 			close: async () => {
 				closed += 1;
 			},
@@ -215,5 +218,62 @@ describe("asking a possibly wedged engine once", () => {
 		await settle();
 		expect(late).toEqual(["none"]);
 		expect(closed).toBe(1);
+	});
+
+	// A legacy engine wedged in its pipeline drain answers the snapshot at once
+	// with no session, and never answers a Stop.
+	function engineWith(stop: () => Promise<unknown>, session = false) {
+		const asked: string[] = [];
+		const client = {
+			listSwitchTargets: async () => {
+				asked.push("list-switch-targets");
+				return session
+					? { session_id: "s1", switch_targets: [] }
+					: { switch_targets: [] };
+			},
+			stop: (params: unknown) => {
+				asked.push(`stop ${JSON.stringify(params)}`);
+				return stop();
+			},
+			close: async () => {},
+		} as unknown as CerastreamClient;
+		return { client, asked };
+	}
+
+	test("no session is confirmed by a no-target Stop the engine answers", async () => {
+		const { client, asked } = engineWith(async () => ({ state: "idle" }));
+		const { backend } = backendWith(async () => client);
+		expect(await backend.askEngineSessionOnce(2_000)).toBe("none");
+		expect(asked).toEqual(["list-switch-targets", "stop {}"]);
+	});
+
+	test("an error reply to that Stop still comes from an engine that is not wedged", async () => {
+		const { client } = engineWith(async () => {
+			throw new CerastreamRpcError(-32000, "not streaming", undefined, 2);
+		});
+		const { backend } = backendWith(async () => client);
+		expect(await backend.askEngineSessionOnce(2_000)).toBe("none");
+	});
+
+	test("no session but no answer to the Stop is the wedge; a late answer still reaches the caller", async () => {
+		const stopped = Promise.withResolvers<unknown>();
+		const { client, asked } = engineWith(() => stopped.promise);
+		const { backend, expire } = backendWith(async () => client);
+		const late: EngineSessionReply[] = [];
+		const reply = backend.askEngineSessionOnce(2_000, (r) => late.push(r));
+		await settle();
+		expect(asked).toEqual(["list-switch-targets", "stop {}"]);
+		expire();
+		expect(await reply).toBe("no-reply");
+		stopped.resolve({ state: "idle" });
+		await settle();
+		expect(late).toEqual(["none"]);
+	});
+
+	test("a reported session is answered without a Stop", async () => {
+		const { client, asked } = engineWith(async () => ({ state: "idle" }), true);
+		const { backend } = backendWith(async () => client);
+		expect(await backend.askEngineSessionOnce(2_000)).toBe("session");
+		expect(asked).toEqual(["list-switch-targets"]);
 	});
 });

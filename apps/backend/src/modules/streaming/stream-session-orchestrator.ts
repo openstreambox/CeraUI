@@ -460,7 +460,10 @@ export type StreamSessionOrchestratorDeps = {
 	 * the Stop (`replaced`, a restart is under way or done), or could not tell.
 	 */
 	readonly probeWedgedStop?: (stop: WedgedStop) => Promise<WedgeProbe>;
-	/** Restarts that engine process; rejects unless a new one runs. */
+	/**
+	 * Restarts that engine process; rejects unless a new one runs, with
+	 * `WEDGE_RELEASED_LATE` when the engine proved idle before it was ended.
+	 */
 	readonly restartWedgedEngine?: (stop: WedgedStop) => Promise<void>;
 	/** How long a timed-out Stop may still settle before the probe asks. */
 	readonly wedgeSettleGraceMs?: number;
@@ -496,6 +499,9 @@ export const WEDGE_CLEANUP_WAIT_MS = 10_000;
 
 /** A Stop that ended in its deadline gets this long to settle before the probe. */
 export const WEDGE_SETTLE_GRACE_MS = 2_000;
+
+/** A restart called off because the engine proved idle after the probe. */
+export const WEDGE_RELEASED_LATE = "engine_released_late";
 
 /**
  * Separate engine queries, each silent or finding no engine process, that
@@ -2466,6 +2472,27 @@ export function createStreamSessionOrchestrator(
 		return undefined;
 	};
 
+	/** Idle under a timed-out Stop whose session is gone. False: not ours. */
+	const settleIdleUnder = (
+		record: StopRecord,
+		owner: SessionOwner,
+	): boolean => {
+		if (
+			stopRecord !== record ||
+			record.stream !== stream ||
+			!ownership.owns(owner) ||
+			!ownership.commit(owner, "idle", "idle") ||
+			ownership.streamLiveness() !== "idle"
+		)
+			return false;
+		stopRecord = undefined;
+		active = undefined;
+		reportStopRelease(record);
+		deps.onRuntimeObserved?.();
+		deps.setStopRestartRequired?.(false);
+		return true;
+	};
+
 	/** No engine restart for a wedged Stop before this time (`now`). */
 	let nextWedgeRestartAt = Number.NEGATIVE_INFINITY;
 	/**
@@ -2473,9 +2500,11 @@ export function createStreamSessionOrchestrator(
 	 * connection restart's own Stop does not release the session until its
 	 * process restarts. Restart it once, then settle idle under that Stop.
 	 * A wedge inside the hold-off waits for it to run out, then is examined
-	 * afresh. Returns the owner that settled it, or undefined: not that wedge
-	 * (an operator Stop, a late settle, an authority peer, a restart already
-	 * under way), or the restart did not prove a new engine.
+	 * afresh. A Stop the engine proves settled late (its cleanup confirms it,
+	 * the probe or a late answer finds the engine idle) settles idle without a
+	 * restart. Returns the owner that settled it, or undefined: not that wedge
+	 * (an operator Stop, an authority peer, a restart already under way), or
+	 * the restart did not prove a new engine.
 	 */
 	const recoverWedgedStop = async (
 		record: StopRecord,
@@ -2486,7 +2515,9 @@ export function createStreamSessionOrchestrator(
 		const restart = deps.restartWedgedEngine;
 		if (probe === undefined || restart === undefined) return;
 		const owner = ownership.capture();
-		const wedgedBesideCleanup = () => {
+		const generation = ownership.generation;
+		// The restart's own Stop, still held and failed, with nothing else under way.
+		const heldBesideCleanup = () => {
 			const { facts } = record;
 			return (
 				intent() &&
@@ -2500,7 +2531,6 @@ export function createStreamSessionOrchestrator(
 				facts.legacy !== undefined &&
 				facts.legacy.retirement === undefined &&
 				facts.legacy.settlement === undefined &&
-				!cleanup.releasedUnder(facts) &&
 				!facts.quarantined &&
 				!facts.replacement &&
 				ownership.state === "stop_failed" &&
@@ -2509,7 +2539,24 @@ export function createStreamSessionOrchestrator(
 				deps.streamAuthority?.() !== true
 			);
 		};
+		const wedgedBesideCleanup = () =>
+			heldBesideCleanup() && !cleanup.releasedUnder(record.facts);
 		const wedged = () => wedgedBesideCleanup() && !cleanup.pending;
+		// The Stop's own cleanup confirmed it after its deadline: the engine is
+		// idle, and nothing else ends this Stop.
+		const releasedInCleanup = () =>
+			!record.probing &&
+			heldBesideCleanup() &&
+			!cleanup.pending &&
+			cleanup.releasedUnder(record.facts);
+		// A late release ends the Stop idle, so the restart goes on to its Start.
+		const settleReleased = (verdict: string): SessionOwner | undefined => {
+			logger.info(
+				"cerastream not restarted after a timed-out connection-restart Stop",
+				{ generation, verdict },
+			);
+			return settleIdleUnder(record, owner) ? owner : undefined;
+		};
 		const withinWait = async (pending: Promise<void>): Promise<void> => {
 			let timer: ReturnType<typeof scheduleTimeout> | undefined;
 			await Promise.race([
@@ -2526,8 +2573,8 @@ export function createStreamSessionOrchestrator(
 			const observing = record.observing;
 			if (observing !== undefined) await withinWait(observing);
 		};
-		const generation = ownership.generation;
 		await afterObservation();
+		if (releasedInCleanup()) return settleReleased("settled_in_cleanup");
 		if (record.probing || !wedgedBesideCleanup()) {
 			if (record.probing)
 				logger.info(
@@ -2542,6 +2589,7 @@ export function createStreamSessionOrchestrator(
 			// cleanup that confirms the Stop after it proves no wedge.
 			await withinWait(cleaning);
 			await afterObservation();
+			if (releasedInCleanup()) return settleReleased("settled_in_cleanup");
 			if (record.probing || !wedged()) {
 				logger.info(
 					"cerastream not restarted after a timed-out connection-restart Stop",
@@ -2596,6 +2644,8 @@ export function createStreamSessionOrchestrator(
 				});
 			if (!wedged()) return;
 			const verdict = await probe(stop).catch((): WedgeProbe => "unknown");
+			// The engine released the session after the Stop's deadline: no wedge.
+			if (verdict === "released" && wedged()) return settleReleased(verdict);
 			if (verdict !== "wedged" || !wedged() || now() < nextWedgeRestartAt) {
 				logger.info(
 					"cerastream not restarted after a timed-out connection-restart Stop",
@@ -2614,6 +2664,12 @@ export function createStreamSessionOrchestrator(
 			try {
 				await restart(stop);
 			} catch (error) {
+				if (
+					error instanceof Error &&
+					error.message === WEDGE_RELEASED_LATE &&
+					wedged()
+				)
+					return settleReleased("released_late");
 				logger.warn("cerastream restart after a wedged Stop did not complete", {
 					generation,
 					reason: error instanceof Error ? error.message : String(error),
@@ -2621,19 +2677,7 @@ export function createStreamSessionOrchestrator(
 				return;
 			}
 			// The process that held the session is gone: Idle, whoever wants it.
-			if (
-				stopRecord !== record ||
-				record.stream !== stream ||
-				!ownership.owns(owner) ||
-				!ownership.commit(owner, "idle", "idle") ||
-				ownership.streamLiveness() !== "idle"
-			)
-				return;
-			stopRecord = undefined;
-			active = undefined;
-			reportStopRelease(record);
-			deps.onRuntimeObserved?.();
-			deps.setStopRestartRequired?.(false);
+			if (!settleIdleUnder(record, owner)) return;
 			logger.info(
 				"cerastream restarted after a wedged connection-restart Stop",
 				{
