@@ -424,6 +424,21 @@ export function amendLaunchedAudio(change: Partial<LaunchedAudio>): void {
 }
 
 /**
+ * The request pin and the capture pin follow a live change together, or a rearm
+ * would bring back the capture the Start dispatched.
+ */
+function followLaunchPins(change: Partial<LaunchedAudio>): void {
+	if (launchedAudio !== undefined)
+		launchedAudio = { ...launchedAudio, ...change };
+	const followed = LAUNCHED_CAPTURE_KEYS.filter((key) => key in change);
+	if (launchedCapture !== undefined && followed.length > 0) {
+		const capture: Record<string, unknown> = { ...launchedCapture };
+		for (const key of followed) capture[key] = change[key];
+		launchedCapture = capture as LaunchedCapture;
+	}
+}
+
+/**
  * A live change the engine acknowledged is part of the running stream, so a
  * restoration brings it back: the pin carries it into a marker still to be armed,
  * the marker carries it past a backend restart, after which the adopted stream has
@@ -434,16 +449,7 @@ export function followLiveAudio(
 	deps: ArmedStreamMarkerDeps = defaultArmedStreamMarkerDeps,
 ): void {
 	if (Object.keys(change).length === 0) return;
-	if (launchedAudio !== undefined)
-		launchedAudio = { ...launchedAudio, ...change };
-	// The capture pin follows too, or a rearm would bring back the capture the
-	// Start dispatched.
-	const followed = LAUNCHED_CAPTURE_KEYS.filter((key) => key in change);
-	if (launchedCapture !== undefined && followed.length > 0) {
-		const capture: Record<string, unknown> = { ...launchedCapture };
-		for (const key of followed) capture[key] = change[key];
-		launchedCapture = capture as LaunchedCapture;
-	}
+	followLaunchPins(change);
 	const marker = readArmedStreamMarker(deps);
 	if (marker === undefined) return;
 	writeArmedStreamMarker(
@@ -506,8 +512,7 @@ export function followReceiptedChange(
 			}),
 		),
 	);
-	if (launchedAudio !== undefined)
-		launchedAudio = { ...launchedAudio, ...change };
+	followLaunchPins(change);
 }
 
 export function clearArmedStreamMarker(

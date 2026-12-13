@@ -895,7 +895,10 @@ describe("a Start at boot whose start fails", () => {
 			logged.mockRestore();
 		}
 
-		expect(box.starts).toEqual([]);
+		// The check is the admitted Start's own: it is submitted, and fails
+		// before anything is launched.
+		expect(box.starts).toEqual(["failed"]);
+		expect(box.launch).not.toHaveBeenCalled();
 		expect(box.notices()).toEqual([FAILED_NOTICE]);
 		expect(box.noticeParams()).toEqual([
 			{ phase: "params", class: "start_invalid", retryState: "not_retriable" },
@@ -1026,6 +1029,49 @@ describe("a Start at boot whose start fails", () => {
 			}
 		},
 	);
+
+	test("Apply switches HDMI to empty RTMP during admission", async () => {
+		const box = await booted();
+		const saved = config.getConfig();
+		// HDMI while the boot decides to start; RTMP once the Start is
+		// submitted, before the session reads the settings it launches.
+		const spies = [
+			spyOn(config, "getConfig").mockImplementation(() => ({
+				...saved,
+				pipeline: box.submitted.mock.calls.length === 0 ? "hdmi" : "rtmp",
+				auto_reconnect: false,
+			})),
+		];
+		const empty = spyOn(
+			networkInput,
+			"emptyNetworkInputAfterStart",
+		).mockImplementation(async (pipeline) =>
+			pipeline === "rtmp" ? "rtmp" : undefined,
+		);
+		box.launch.mockResolvedValueOnce({
+			success: false,
+			phase: "start-rpc",
+			failureClass: "engine_internal",
+			error: "engine diagnostic",
+		} as never);
+		try {
+			await box.autostart();
+
+			// The camera read is the launched pipeline's, not the one seen
+			// before admission.
+			expect(empty).toHaveBeenCalledTimes(1);
+			expect(empty).toHaveBeenCalledWith("rtmp");
+			expect(box.events()).toEqual([{ reason: "network_input_empty" }]);
+			expect(box.notices()).toEqual([
+				{ ...FAILED_NOTICE, key: "notifications.streamAutostartNoInput" },
+			]);
+			expect(box.noticeParams()).toEqual([{ protocol: "RTMP" }]);
+		} finally {
+			for (const spy of spies) spy.mockRestore();
+			empty.mockRestore();
+			resetStreamReconnectForTest();
+		}
+	});
 
 	test.each([
 		["turns on", false, true, false],

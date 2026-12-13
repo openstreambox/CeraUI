@@ -35,6 +35,7 @@ import {
 } from "@ceralive/cerastream";
 import { ENGINE_STATE_RECONCILE_TIMEOUT } from "../helpers/timing-constants.ts";
 import { getConfigFilePath, setConfigFilePath } from "../modules/config.ts";
+import * as events from "../modules/events/emit.ts";
 import { defaultArmedStreamMarkerDeps } from "../modules/streaming/armed-stream-marker.ts";
 import { MINIMAL_SAFE_CAPABILITIES } from "../modules/streaming/capabilities.ts";
 import {
@@ -43,6 +44,7 @@ import {
 } from "../modules/streaming/cerastream-backend.ts";
 import * as engineUnit from "../modules/streaming/engine-unit-state.ts";
 import { otaStreamingMarkerPath } from "../modules/streaming/ota-streaming-marker.ts";
+import { STOP_DEADLINE_MS } from "../modules/streaming/start-lifecycle-timing.ts";
 import * as restoration from "../modules/streaming/stream-restoration.ts";
 import {
 	getStreamSessionSnapshot,
@@ -93,6 +95,11 @@ type Field = {
 	readonly restored: () => Promise<
 		Awaited<ReturnType<typeof restoration.runStreamRestoration>>
 	>;
+	/**
+	 * The engine answers again: it reports its state on every open subscription
+	 * and on each later one. Settles once each observer it answered hung up.
+	 */
+	readonly answers: () => Promise<void>;
 };
 
 async function liveStreamOnEngine(
@@ -116,17 +123,18 @@ async function liveStreamOnEngine(
 	let startedAt: number | undefined;
 	let breakControl: (() => Promise<void>) | undefined;
 	let sendStatus: () => void = () => {};
+	const subscribed = new Map<() => void, Promise<void>>();
 	const server = Bun.listen<{
 		buffer: string;
 		readonly engine: Engine;
-		readonly closed: () => void;
+		readonly closed: PromiseWithResolvers<void>;
+		readonly status: () => void;
 	}>({
 		unix: socketPath,
 		socket: {
 			open(peer) {
 				const closed = Promise.withResolvers<void>();
-				peer.data = { buffer: "", engine, closed: closed.resolve };
-				sendStatus = () => {
+				const status = () => {
 					const { streaming, silent } = peer.data.engine;
 					if (silent) return;
 					peer.write(
@@ -142,6 +150,8 @@ async function liveStreamOnEngine(
 						})}\n`,
 					);
 				};
+				peer.data = { buffer: "", engine, closed, status };
+				sendStatus = status;
 				if (breakControl === undefined)
 					breakControl = () => {
 						peer.end();
@@ -171,6 +181,7 @@ async function liveStreamOnEngine(
 							};
 							break;
 						case "subscribe-events":
+							subscribed.set(peer.data.status, peer.data.closed.promise);
 							result = { subscribed: ["status"] };
 							break;
 						case "get-capabilities":
@@ -230,7 +241,8 @@ async function liveStreamOnEngine(
 				}
 			},
 			close(peer) {
-				peer.data.closed();
+				subscribed.delete(peer.data.status);
+				peer.data.closed.resolve();
 			},
 		},
 	});
@@ -378,6 +390,12 @@ async function liveStreamOnEngine(
 			if (observed === undefined) throw new Error("No restoration started");
 			return observed.promise;
 		},
+		answers: async () => {
+			engine.silent = false;
+			const observers = [...subscribed];
+			for (const [status] of observers) status();
+			await Promise.all(observers.map(([, hungUp]) => hungUp));
+		},
 	};
 }
 
@@ -465,77 +483,122 @@ test("restoration that meets the silent engine in time makes its one attempt fro
 	expect(existsSync(otaStreamingMarkerPath())).toBe(false);
 });
 
-test("without proof the engine was restarted, a silent engine keeps the session protected", async () => {
-	const field = await liveStreamOnEngine();
-	// Same socket loss, but the unit's start cannot be read (or is older).
-	await field.restart({ streaming: false, silent: true }, undefined);
+/**
+ * Since main's Stop settlement (#823), idle after a handback is not proof of
+ * release. A silent engine never reports one, so the operator's Stop runs to
+ * the Stop deadline and reports it unconfirmed: the session stays
+ * reconciling, armed and marked, and no stream end is recorded. Only an
+ * engine that answers again releases it, as the next test needs.
+ */
+const UNCONFIRMED_STOP_TEST_MS = STOP_DEADLINE_MS + 5_000;
+async function expectUnconfirmedStop(field: Field): Promise<void> {
+	const emit = spyOn(events, "emitEvent");
+	try {
+		expect(await stopStreamSession("operator")).toEqual({
+			result: "stop_failed",
+			reason: "stop_timeout",
+		});
+		expect(getStreamSessionSnapshot().state).toBe("reconciling");
+		expect(getIsStreaming()).toBe(true);
+		expect(existsSync(otaStreamingMarkerPath())).toBe(true);
+		expect(
+			emit.mock.calls.filter(([code]) => code === "stream_stopped"),
+		).toEqual([]);
+	} finally {
+		emit.mockRestore();
+		// Its Idle ends the Stop's pending release check; the reconcile an
+		// engine reconnect runs then takes it as the admission handback.
+		await field.answers();
+		await reconcileStreamSession();
+	}
+	expect(getStreamSessionSnapshot().state).toBe("idle");
+}
 
-	expect(await field.restored()).toMatchObject({
-		result: "failed",
-		reason: "runtime_state_unknown",
-	});
-	await reconcileLostStreamSession(() => true);
+test(
+	"without proof the engine was restarted, a silent engine keeps the session protected",
+	async () => {
+		const field = await liveStreamOnEngine();
+		// Same socket loss, but the unit's start cannot be read (or is older).
+		await field.restart({ streaming: false, silent: true }, undefined);
 
-	expect(getStreamSessionSnapshot().state).toBe("reconciling");
-	expect(getIsStreaming()).toBe(true);
-	expect(existsSync(otaStreamingMarkerPath())).toBe(true);
-	expect(field.launches()).toBe(0);
+		expect(await field.restored()).toMatchObject({
+			result: "failed",
+			reason: "runtime_state_unknown",
+		});
+		await reconcileLostStreamSession(() => true);
 
-	// The band's Stop still settles it.
-	expect(await stopStreamSession("operator")).toEqual({ result: "stopped" });
-	expect(getIsStreaming()).toBe(false);
-	expect(existsSync(otaStreamingMarkerPath())).toBe(false);
-});
+		expect(getStreamSessionSnapshot().state).toBe("reconciling");
+		expect(getIsStreaming()).toBe(true);
+		expect(existsSync(otaStreamingMarkerPath())).toBe(true);
+		expect(field.launches()).toBe(0);
 
-test("an engine that names a session is never settled by its silence", async () => {
-	const field = await liveStreamOnEngine();
-	await field.restart(
-		{ streaming: true, silent: true, session: "cs-9" },
-		afterTheMarker(),
-		"unknown",
-	);
-	await field.restored();
-	await reconcileLostStreamSession(() => true);
+		// The band's Stop cannot confirm a release from a silent engine.
+		await expectUnconfirmedStop(field);
+	},
+	UNCONFIRMED_STOP_TEST_MS,
+);
 
-	expect(getStreamSessionSnapshot().state).toBe("reconciling");
-	expect(getIsStreaming()).toBe(true);
-	expect(existsSync(otaStreamingMarkerPath())).toBe(true);
-	expect(field.mutations).toEqual(["start"]);
-	expect(await stopStreamSession("operator")).toEqual({ result: "stopped" });
-});
+test(
+	"an engine that names a session is never settled by its silence",
+	async () => {
+		const field = await liveStreamOnEngine();
+		await field.restart(
+			{ streaming: true, silent: true, session: "cs-9" },
+			afterTheMarker(),
+			"unknown",
+		);
+		await field.restored();
+		await reconcileLostStreamSession(() => true);
 
-test("a sender this process does not own keeps the session protected", async () => {
-	const field = await liveStreamOnEngine();
-	const senderGone = foreignSender();
-	await field.restart(
-		{ streaming: false, silent: true },
-		afterTheMarker(),
-		"unknown",
-	);
-	await field.restored();
-	await reconcileLostStreamSession(() => true);
+		expect(getStreamSessionSnapshot().state).toBe("reconciling");
+		expect(getIsStreaming()).toBe(true);
+		expect(existsSync(otaStreamingMarkerPath())).toBe(true);
+		expect(field.mutations).toEqual(["start"]);
+		await expectUnconfirmedStop(field);
+	},
+	UNCONFIRMED_STOP_TEST_MS,
+);
 
-	expect(getStreamSessionSnapshot().state).not.toBe("idle");
-	expect(existsSync(otaStreamingMarkerPath())).toBe(true);
-	expect(field.launches()).toBe(0);
-	senderGone();
-	await stopStreamSession("operator");
-});
+test(
+	"a sender this process does not own keeps the session protected",
+	async () => {
+		const field = await liveStreamOnEngine();
+		const senderGone = foreignSender();
+		await field.restart(
+			{ streaming: false, silent: true },
+			afterTheMarker(),
+			"unknown",
+		);
+		await field.restored();
+		await reconcileLostStreamSession(() => true);
 
-test("a replaced engine that cannot report its session keeps the session protected", async () => {
-	const field = await liveStreamOnEngine();
-	await field.restart(
-		{ streaming: false, silent: true, noSnapshot: true },
-		afterTheMarker(),
-		"unknown",
-	);
-	await field.restored();
-	await reconcileLostStreamSession(() => true);
+		expect(getStreamSessionSnapshot().state).not.toBe("idle");
+		expect(existsSync(otaStreamingMarkerPath())).toBe(true);
+		expect(field.launches()).toBe(0);
+		senderGone();
+		await expectUnconfirmedStop(field);
+	},
+	UNCONFIRMED_STOP_TEST_MS,
+);
 
-	expect(getStreamSessionSnapshot().state).toBe("reconciling");
-	expect(existsSync(otaStreamingMarkerPath())).toBe(true);
-	expect(await stopStreamSession("operator")).toEqual({ result: "stopped" });
-});
+test(
+	"a replaced engine that cannot report its session keeps the session protected",
+	async () => {
+		const field = await liveStreamOnEngine();
+		await field.restart(
+			{ streaming: false, silent: true, noSnapshot: true },
+			afterTheMarker(),
+			"unknown",
+		);
+		await field.restored();
+		await reconcileLostStreamSession(() => true);
+
+		expect(getStreamSessionSnapshot().state).toBe("reconciling");
+		expect(existsSync(otaStreamingMarkerPath())).toBe(true);
+		await expectUnconfirmedStop(field);
+	},
+	UNCONFIRMED_STOP_TEST_MS,
+);
 
 /**
  * Review regression (spec r2 P1): admission dates the marker before the

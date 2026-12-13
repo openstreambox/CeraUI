@@ -134,7 +134,7 @@ function fixture(overrides: Partial<StreamSessionOrchestratorDeps> = {}) {
 				state: "idle",
 				streaming: false,
 			}),
-		linkRestart: async () => {
+		linkRestart: async (options: { readonly inputLost?: boolean } = {}) => {
 			const deps: ConnectionRestartDeps = {
 				...(await connectionRestartDeps("link-recovery")),
 				generation: () => session.snapshot().generation,
@@ -148,7 +148,11 @@ function fixture(overrides: Partial<StreamSessionOrchestratorDeps> = {}) {
 				holdRestoration: () => () => calls.push("spend-restoration"),
 				log: () => {},
 			};
-			return createAutoRestart().request(session.snapshot().generation, deps);
+			return createAutoRestart().request(
+				session.snapshot().generation,
+				deps,
+				options,
+			);
 		},
 	};
 }
@@ -183,6 +187,37 @@ test("a link restart that shares a profile push's parked Stop stands down; the p
 	expect(f.session.snapshot().state).toBe("streaming");
 	// Nothing to announce, no window to open, and the marker stays.
 	expect(f.calls).toEqual([]);
+});
+
+test("input loss joining parked profile Stop preserves profile grant", async () => {
+	// A modem hold keeps the profile push's Start in admission after the shared
+	// Stop settled, so the input-loss restart ends first.
+	let held = false;
+	const releases = new Set<() => void>();
+	const f = fixture({
+		modemAdmissionWait: {
+			held: () => held,
+			onRelease: (listener) => {
+				releases.add(listener);
+				return () => releases.delete(listener);
+			},
+			beginWait: () => () => {},
+			budgetMs: 60_000,
+		},
+	});
+	await f.startLive();
+	f.suspend();
+	const push = f.profilePush();
+	const link = await f.linkRestart({ inputLost: true });
+	expect(link.result).toBe("restarting");
+	held = true;
+	f.resume();
+	expect(await link.done).toBe("waiting_for_input");
+	held = false;
+	for (const release of releases) release();
+	expect(await push).toBe("started");
+	expect(f.origins()).toEqual(["ui", "set-profile"]);
+	expect(f.session.snapshot().state).toBe("streaming");
 });
 
 test("a link restart that shares a profile push's Stop after a failed config change does not start", async () => {

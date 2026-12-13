@@ -75,6 +75,9 @@ type StartOutcome = { readonly result: string };
 export type RestartStop = {
 	readonly stopped: Promise<StopOutcome>;
 	readonly current: () => boolean;
+	/** Spends the release once this restart has ended, whatever it did. Absent
+	 * when the restart joined a grant it did not open. */
+	readonly retire?: () => void;
 };
 
 export type ConnectionRestartDeps = {
@@ -169,42 +172,50 @@ function runRestart(
 	const spendRestoration = deps.holdRestoration();
 	return (async () => {
 		const restartStop = deps.stop();
-		const stopped = await restartStop.stopped;
-		if (stopped.result !== "stopped") {
-			deps.log("stop did not complete", { origin, stopped });
-			return "stop_failed";
+		try {
+			const stopped = await restartStop.stopped;
+			if (stopped.result !== "stopped") {
+				deps.log("stop did not complete", { origin, stopped });
+				return "stop_failed";
+			}
+			stoppedOld = true;
+			if (!intent()) {
+				deps.log("Stop during restart; not starting", { origin });
+				return "cancelled";
+			}
+			const standDown = (message: string): "stood_down" => {
+				deps.log(message, { origin, generation });
+				return "stood_down";
+			};
+			if (!restartStop.current())
+				return standDown(
+					"the session did not settle under this restart's Stop",
+				);
+			if (inputLost) {
+				deps.log("stopped for the empty input", { origin, generation });
+				return "waiting_for_input";
+			}
+			let claimLost = false;
+			const started = await deps.start(() => {
+				if (!intent()) return false;
+				if (restartStop.current()) return true;
+				claimLost = true;
+				return false;
+			});
+			deps.log("finished", { origin, generation, started: started.result });
+			// The claim went before admission (another Start, or a reconcile): the
+			// stream is no longer this restart's to bring back or to give up.
+			if (started.result === "cancelled" && claimLost)
+				return standDown("the restart lost its claim before its Start");
+			// A Stop, another Start or the engine ended the new Start: nothing may
+			// bring back the stream this restart stopped, a later heal included.
+			if (started.result === "cancelled") spendRestoration();
+			return started.result;
+		} finally {
+			// Whatever this restart did, its release is spent: a later profile
+			// switch decides afresh and never starts from it.
+			restartStop.retire?.();
 		}
-		stoppedOld = true;
-		if (!intent()) {
-			deps.log("Stop during restart; not starting", { origin });
-			return "cancelled";
-		}
-		const standDown = (message: string): "stood_down" => {
-			deps.log(message, { origin, generation });
-			return "stood_down";
-		};
-		if (!restartStop.current())
-			return standDown("the session did not settle under this restart's Stop");
-		if (inputLost) {
-			deps.log("stopped for the empty input", { origin, generation });
-			return "waiting_for_input";
-		}
-		let claimLost = false;
-		const started = await deps.start(() => {
-			if (!intent()) return false;
-			if (restartStop.current()) return true;
-			claimLost = true;
-			return false;
-		});
-		deps.log("finished", { origin, generation, started: started.result });
-		// The claim went before admission (another Start, or a reconcile): the
-		// stream is no longer this restart's to bring back or to give up.
-		if (started.result === "cancelled" && claimLost)
-			return standDown("the restart lost its claim before its Start");
-		// A Stop, another Start or the engine ended the new Start: nothing may
-		// bring back the stream this restart stopped, a later heal included.
-		if (started.result === "cancelled") spendRestoration();
-		return started.result;
 	})()
 		.catch((error: unknown) => {
 			deps.log("failed", { origin, error: String(error) });
@@ -379,7 +390,22 @@ export async function connectionRestartDeps(
 		beginRestart: () => beginConnectionRestart(),
 		// The profile push's restart claim: a `reconfigure` Stop that grants the
 		// right to start again only to the caller whose own Stop settled it.
-		stop: () => stopForProfileRestart(),
+		// Upstream answers without a Stop when nothing runs or the stop stayed
+		// unconfirmed; neither grants a restart.
+		stop: () => {
+			const restart = stopForProfileRestart();
+			if (typeof restart !== "object")
+				return {
+					stopped: Promise.resolve({ result: restart ?? "idle" }),
+					current: () => false,
+				};
+			// A joined grant stays its opener's to spend: this restart ending
+			// (an input-loss Stop never starts) must not retire a profile Start
+			// that still awaits admission on it.
+			return restart.joined === true
+				? { stopped: restart.stopped, current: restart.current }
+				: restart;
+		},
 		start: (stillWanted) => restartStart(stillWanted, origin),
 		announce: (kind) =>
 			kind === "reconnected"
