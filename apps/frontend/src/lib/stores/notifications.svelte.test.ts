@@ -36,6 +36,7 @@ import {
 	replayNotification,
 	resolveNotificationText,
 	toActiveNotification,
+	withdrawNotification,
 } from "./notifications.svelte";
 
 // ============================================
@@ -323,6 +324,50 @@ describe("a notice the device sends again", () => {
 		const active = pushNotification(new Map(), standing(1), translations, T0);
 
 		expect(active.get("jetson-undervoltage")?.arrivedLive).toBe(true);
+	});
+});
+
+// ============================================
+// withdrawNotification
+// ============================================
+
+describe("withdrawNotification", () => {
+	const failed = (attemptId: string) =>
+		makeNotification({ name: "stream_start_failed", params: { attemptId } });
+
+	it("removes every entry of the name, also those kept per attempt", () => {
+		let active: Map<string, ActiveNotification> = new Map();
+		for (const n of [failed("att_1"), failed("att_2")])
+			active = pushNotification(active, n, translations, T0);
+		active = pushNotification(
+			active,
+			makeNotification({ name: "other" }),
+			translations,
+			T0,
+		);
+		expect([...active.keys()]).toEqual([
+			"stream_start_failed:att_1",
+			"stream_start_failed:att_2",
+			"other",
+		]);
+		// A dismissal by the bare name finds neither attempt.
+		expect(dismissNotification(active, "stream_start_failed").size).toBe(3);
+
+		const next = withdrawNotification(active, "stream_start_failed");
+		expect([...next.keys()]).toEqual(["other"]);
+		expect(active.size).toBe(3);
+	});
+
+	it("removes a plainly named entry like a dismissal", () => {
+		let active: Map<string, ActiveNotification> = new Map();
+		active = pushNotification(
+			active,
+			makeNotification({ name: "a" }),
+			translations,
+			T0,
+		);
+		expect(withdrawNotification(active, "a").size).toBe(0);
+		expect(withdrawNotification(active, "missing").size).toBe(1);
 	});
 });
 
