@@ -578,12 +578,18 @@ gaps for overlap with the independent legacy launcher. Transition table from
 | `checking` | `CHECK_FAILED` | `idle` (clock backs off) |
 | `available` | `AWAIT_IDLE_FOR_INSTALL` | `awaiting-idle` |
 | `available` | `PACKAGE_CHECK_STARTED` | `checking` |
+| `available` | `OS_CHECK_STARTED` | `available` (image check runs in place; the offer stays) |
+| `available` | `CHECK_SUCCEEDED_OS` | `os-available` (the image replaces the package offer) |
+| `available` | `CHECK_SUCCEEDED_NONE` / `CHECK_FAILED` (`os`) | `available` (OS clock only) |
+| `awaiting-idle` | the same four image-check events | as for `available`; a found image drops the queued install |
 | `awaiting-idle` | `INSTALL_UNIT_STARTED` | `downloading` |
 | `downloading` | `DOWNLOAD_PROGRESS` | `downloading` |
 | `downloading` | `COMMIT_PHASE_ENTERED` | `committing` |
 | `downloading` | `DOWNLOAD_FAILED` | `failed` |
 | `downloading` | `DOWNLOAD_ABORTED_FOR_STREAM` | `available` |
 | `downloading` | `DOWNLOAD_RESUME_UNIT_ABSENT` | `idle` with the package check due now (resume only, when a probe proved the install unit gone) |
+| `downloading` | `DOWNLOAD_FAILED` with `package_install_refused` | `failed` with the package check due now (image apt source only: the install ended before its apt unit launched) |
+| `failed` (`package_install_refused` only) | `PACKAGE_CHECK_STARTED` / `OS_CHECK_STARTED` | `checking`, as from `idle` |
 | `committing` | `COMMIT_PROGRESS` | `committing` |
 | `committing` | `COMMIT_SUCCEEDED` | `restarting-services` |
 | `committing` | `COMMIT_FAILED` | `quarantined` |
@@ -1407,6 +1413,186 @@ Package checks held by the cellular policy record an in-memory deferral.
 `checks.*.consecutiveFailures`; OS deferral is always null. A due deferred
 package check falls through to the due OS check in the same idle tick; a
 package check that actually ran retains priority for that tick.
+
+A package offer does not hide a system image. While the phase is `available`
+or `awaiting-idle` (an install queued but not launched), each tick runs the OS
+check when it is due, in place; Check now also runs it from `available`
+(`awaiting-idle` answers Check now with `busy`, as before). A found
+image moves the phase to `os-available`: the A/B image carries its own packages,
+so the Packages section shows "Install the system update first" instead of an
+Update button while any system-image phase holds. No image, or a failed image
+check, leaves the package offer as it was and only moves the OS clock. A package
+install that starts while that check is in flight wins: the late result is
+dropped, and the image is checked again after the install settles. Automatic
+packages are queued only on the switch as it reads after the image check. RAUC staging
+and the apt unit also share `/run/lock/ceralive-update.lock`.
+
+On a capable image, package discovery never offers a package the image ships
+as its own reviewed build. The names come from the image's
+`/etc/apt/preferences.d/ceralive-local-override` (one `Package`/`Pin`/`Pin-Priority`
+stanza per local override, `Pin: release a=now` or `Pin: version <v>` (a version
+`dpkg --validate-version --` accepts) with a
+priority above the origin pin's 990 and within APT's 32767). An image without that file, or with one that does not
+parse, falls back to `ceralive-device`, `libmm-glib0` and `modemmanager`.
+Withheld rows still count for the CeraLive update notice: its verdict stays
+unknown unless every first-party row of the plan is either checked or withheld.
+Other packages are offered as before. The unit's download stage still fetches
+every upgradable archive, so a withheld package's archive can be downloaded
+without being installed.
+
+An image can instead ship its own signed apt source and record it in
+`/usr/lib/ceralive/image-apt-source.json` (schema 1: the deb822 `sourcesFile`
+under `/etc/apt/sources.list.d/`, its `host`, `origin` and `label`
+`OpenStreamBox`, and the suites `<board>-<YYYY.M.N>` and the same plus
+`-emergency`). `image-apt-source.ts` reads the record and that one file
+strictly. With a valid record:
+
+- CeraUI never writes `ceralive.sources`. The source file is parsed once, by
+  the record's validator (`image-apt-source.ts`), and everything that probes
+  the source uses that parsed result: the unbound reachability probe, the
+  per-uplink transport probe and selection, and the pinned transport built
+  on it. No second parser reads the file in this mode, so a shape the
+  validator accepts (folded values, comment lines, trailing whitespace)
+  cannot be read differently by a probe. Images without the record parse
+  their sources as before. The first-party archive's own probe (the client certificate,
+  `/__tls-probe`) is never used, also when the image's source lives on
+  `apt.ceralive.tv`: its host is probed at its `InRelease` like any image
+  host. A repository HTTP error from that host over verified TLS reads as
+  unreachable, never as a captive portal.
+- Every package-update apt run (refresh, `apt-cache policy`, simulations, the
+  space probe, the download and the detached unit's download and install
+  stages) carries `-o Dir::Etc::SourceList=<sourcesFile> -o
+  Dir::Etc::SourceParts=/dev/null`, whatever the ambient apt configuration
+  says. The unit's launch and adoption checks accept exactly that pair, in that
+  place, and only on such an image.
+- Only that URI, host and the two suites released as OpenStreamBox are an
+  installable origin. Image-owned names from it are offered: that source carries
+  only what the image's maker put there. From anywhere else they stay withheld.
+- The CeraLive update notice stays silent. A stored offer is withdrawn at
+  startup and on every check, whether or not discovery can run.
+- The URI's first path segment is an access token of at least 20 characters;
+  a source with a shorter one is refused as invalid, since a short token
+  could not be told from ordinary text when apt echoes it. Every bare copy
+  of the token is removed wherever apt's text is published. Transport findings, the
+  update state, the `updating.result` status frame, refusal diagnostics and
+  logged apt output show the source by host only. The reachability and
+  transport probes never put the URL on curl's command line, where any local
+  process could read it: curl reads it from a config file only the backend's
+  user can read (mode 0600, in the service's own 0700 directory), removed by
+  its exact path as soon as curl has exited. The detached unit's output is
+  redacted line by line as the backend reads it; apt itself still writes it to
+  the root-only `/run/ceralive/software-update.{stdout,stderr}` spool. That
+  spool outlasts the unit's cleanup (a restarted backend re-reads it to
+  reattach) and is kept until the next install recreates it, or a reboot
+  clears `/run`.
+- Package checks wait until the image's clock gate wrote
+  `/run/ceralive/clock-gate-open`: apt refuses a Release signed in the box
+  clock's future, which a cold boot without RTC is. Until then the check has not
+  run, which is no failure, and the image check still runs.
+- A check needs a refresh that fetched or hit both suites' Release files with no
+  failed index. apt exits 0 when it keeps old lists after a failed fetch; that
+  is `refresh_failed`, and discovery never reads cached lists. A captive portal
+  is still reported as one.
+- While dpkg's journal (`/var/lib/dpkg/updates`) holds an unfinished run, checks
+  and installs are refused (`dpkg_interrupted`). The operator repairs it with
+  `dpkg --configure -a`; CeraUI does not run it, because maintainer scripts may
+  restart the backend. The next check after the repair runs normally.
+- Installs are manual only, whatever `packagesAuto` says. A plan persisted
+  from an earlier process is not a request: at startup it goes back to `idle`
+  with the package check due. In this mode the unit is never launched without
+  the source pair, and the legacy roster upgrade is refused.
+- `system.getUpdateCapabilities` answers `packageInstallsManual: true` on
+  such an image (also when its record is there but does not validate, where
+  package checks are refused). `packagesAuto` still turns the scheduled
+  package check and its notice on or off there, so the Updates dialog keeps
+  the switch and saves it as everywhere else, but names it "Check for package
+  updates automatically", with the hint "Package updates on this device are
+  installed by hand." Either name needs a successful reply on the current
+  connection: while that reply is pending, failed or from before a reconnect,
+  the switch reads "Automatic package updates", still saving `packagesAuto`.
+  Everywhere else the field is `false` (older backends omit it, which means
+  the same) and the switch keeps "Install package updates automatically".
+- An install that ends before its apt unit launched (clock, dpkg, refresh,
+  unreachable or captive repository, discovery, nothing installable, pinned
+  recheck, space preflight, failed download, any stream before launch, a start
+  systemd refused outright) shows "Update failed" with its reason, once. The
+  orchestrator records it as `failed` with `package_install_refused` and makes
+  the package check due at once. The scheduled tick runs that check (still
+  under the cellular rule) and the image check from it, and Check now starts
+  from it as from `idle`. A successful discovery clears the failure, so the
+  offer comes back at the next check; no offer is restored in place. The
+  pending package list stays until that check clears it (nothing reached
+  dpkg; quarantine records only a failed commit). An uncertain `systemd-run`
+  (client error or timeout) is not a refusal: the fixed unit is inspected and,
+  if it exists or cannot be read, observed as launched. Any stream before the
+  unit launched (stream admission, the pinned transfer's own abort, a delayed
+  start) cancels the install the same way; only a stream after launch stops
+  the unit and returns to the offer as before. The legacy periodic loop does
+  not run on these images, and the unpinned reachability probe reads an HTTP
+  error from the image host as unreachable. The path table is in
+  [the update-system contract](agents/the-device-update-system.md#image-apt-source-every-way-an-install-ends-before-launch).
+- "Launched" is decided in one place, the launch fence
+  (`install-launch-fence.ts`). The launcher submits the unit inside one
+  serialized section; a stream start and the "updates still on" recheck pass
+  through the same section, for an install started through the orchestrator
+  or through the start RPC alike. Whoever enters first decides: a stream
+  before `systemd-run` was called ends the install as a refusal and nothing
+  is submitted afterwards, a stream that arrives while `systemd-run` is in
+  flight waits for its result and then meets a launched unit, and updates
+  turned off before the submission end the install too. Nothing sees an
+  install between "can still be cancelled" and "submitted". An install the
+  Packages card starts through the start RPC (it does so whenever the
+  orchestrator is not holding the package offer, as after the card's own
+  check) is not one the orchestrator started: when it ends before launch the
+  card shows the failure and the orchestrator keeps its phase, until the next
+  package check clears the failure and brings the two back in line: Check
+  now, or the scheduled package check when the orchestrator is idle and
+  automatic package updates are on. No tick checks packages only because the
+  two disagree, and image checks keep their schedule meanwhile. Once such a
+  unit launched, a stream stops it exactly as it stops one the orchestrator
+  started.
+- Before launch, everything an install does it does as the pending attempt,
+  and that is enforced where the work leaves the process
+  (`helpers/effect-owner.ts`): both command runners refuse to start a
+  command for an install that has ended, and the files and published state
+  written for it (the unit's output files, a probe's private files, the
+  routing journal, the published transport selection, the reachability
+  cache) refuse likewise. A command already running is not killed; it
+  finishes and its result goes nowhere. An ended install may only take down
+  what it set up: the routing rule and routes of a pinned run, their journal
+  entries, a private file. It logs nothing more. Until its last wait has
+  returned, the updater is not free: a new install is refused and a check
+  waits.
+- Updates turned off and a stream are looked at right before each of those
+  effects, so the install ends there rather than at its next checkpoint.
+- No install on these images asks for the host's gateway election: changing
+  the device's default route is the network module's business. A pinned run
+  uses its own routing table, and an unbound one goes by a fresh probe of
+  the route as it is and is refused when that finds nothing. A package check
+  with no install behind it asks for the repair as on every image.
+- Where an install's work fans out (probes per uplink, per address family),
+  every branch that was started is waited for before the updater is free
+  again, also when one of them is refused first.
+- A probe's private curl config is written only in the service's own
+  directory (`/run/ceralive/curl-private`, 0700) and removed by its exact
+  path when the probe ends. A removal that fails is logged as a security
+  line, whoever the probe was for. That one directory is wiped when the
+  backend starts, by the process that actually holds the single-instance
+  lock at that moment. An instance without that lock keeps its configs in a
+  directory of its own instead, removed when that process exits.
+- While a stream is live a scheduled package check waits on these images
+  instead of being refused as busy: no failed check is counted, and the
+  image check that is due runs on that tick. One look decides, after the
+  check's own waits and right before it is dispatched, and it defers for
+  an ended install that still drains as it does for a stream.
+- A failure before launch is published when it is known: a failed download
+  under the pin before its routing is taken down, and before any archive
+  cleanup, which the next install's preflight does. A start that is refused
+  afterwards leaves that failure showing; the offer returns with a check.
+
+A record that is present but does not validate refuses package checks and
+installs (`discovery_failed`), and never falls back to the first-party
+archive. Without the record nothing above applies.
 The dialog states the waiting reason, shows overdue checks as "as soon as
 possible", and hides the next-check line when automation is off. An open row
 wakes at its future deadline to replace the timestamp without waiting
@@ -2120,3 +2306,44 @@ Not proven, and not claimed:
   That CLI exists in source packaging but has not shipped in a released `.deb` or
   image, and its root/systemd/APT board proof remains outstanding. Never delete
   `agent.json` to clear a failure.
+
+### Image-owned update identity and channel address
+
+The release record's `BOARD`, `FAMILY` and `CAPABILITIES` remain the board
+capability authority. Updates additionally require `os-updates`, `UPDATE_BOARD`
+(the channel slug), `UPDATE_COMPATIBLE` (the exact RAUC compatible) and
+`KERNEL_ARCH` (`arm64` or `amd64`). The compatible must match RAUC configuration.
+An incomplete or unsupported record yields “Updates aren't offered on this board
+yet.” Missing legacy identity retains the two existing compatible mappings.
+Kernel discovery selects `linux-image-X.Y.Z-ceralive-<FAMILY>` and the recorded
+architecture, retaining RK3588/arm64 defaults only for legacy images.
+
+The authenticated update settings accept optional `channelUrl`; omission uses
+`https://images.ceralive.tv`. The dialog exposes the address beside stable/beta.
+HTTPS is required; credentials, queries and fragments are refused. Manifest
+pointers and kernel sidecars use this base; signed artifact addresses must remain
+under its `/releases/` path. Changing the base never changes signature keys,
+signer admission, board matching, anti-replay or downgrade protection. The APT
+package repository remains separately configured. Family boot/recovery adapters
+and qualification are independent; these settings grant no recovery permission.
+
+En español: la dirección del canal se puede guardar en Actualizaciones. Se
+requiere HTTPS y se conservan todas las verificaciones de firma y placa. Si la
+imagen no declara compatibilidad, se indica que todavía no se ofrecen
+actualizaciones para esa placa.
+
+
+Explicit update admission also checks the release record independently of the
+hardware/mock capability selector. An empty grant or malformed identity,
+including whitespace around identity assignments, denies package checks and
+installation, scheduled update ticks, kernel installation, OS staging and
+activation before submission. A denied capability never chooses the legacy
+unguarded transport path. Recordless legacy images keep their compatibility
+behavior. This admission supplements the shared board-capability and
+authentication gates.
+
+The raw image-record admission fence shares the capability parser's fail-closed
+verdict, including malformed branding-only and lowercase records. It remains
+independent of development mode and device-type overrides: those modes cannot
+turn an explicit image update denial into update effects. Production capability
+fences also remain in place at submission, discovery, startup and staging.

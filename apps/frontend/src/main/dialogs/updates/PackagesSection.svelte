@@ -27,9 +27,10 @@ import { Progress } from '$lib/components/ui/progress';
 import { confirmOperation, getOperationPhase } from '$lib/rpc/async-operation.svelte';
 import { rpc } from '$lib/rpc/client';
 import { NotSentError } from '$lib/rpc/rpc-error';
-import { getUpdateState } from '$lib/rpc/subscriptions.svelte';
+import { getUpdateOrchestratorState, getUpdateState } from '$lib/rpc/subscriptions.svelte';
 import { actionableCountOf, availableOf, checkedAtOf } from '$lib/updates/legacy-packages';
 import { CONNECTION_DROPPED, createLiveProgress } from '$lib/updates/live-progress';
+import { SYSTEM_IMAGE_PHASES } from '$lib/updates/update-dialog-view';
 import type { UpdateSurface } from '$lib/updates/update-surface.svelte';
 
 import ActionOutcomeBand from './ActionOutcomeBand.svelte';
@@ -40,13 +41,24 @@ interface Props {
 	clock?: UpdateCheckClockSummary;
 	autoEnabled?: boolean;
 	aptTransport?: UpdateTransportSummary;
+	/**
+	 * The System section's check is shown too. It runs this package check before
+	 * the system image check, so this button says it checks packages only.
+	 */
+	systemCheck?: boolean;
 	wifiRadioLabel?: ((ifname: string) => string | undefined) | undefined;
 }
 
-let { surface, clock, autoEnabled, aptTransport, wifiRadioLabel }: Props = $props();
+let { surface, clock, autoEnabled, aptTransport, systemCheck = false, wifiRadioLabel }: Props = $props();
 
 const updateState = $derived(getUpdateState());
 const actionableCount = $derived(actionableCountOf(availableOf(updateState)));
+// An offered or installing system image comes first: it carries its own
+// packages, and the device runs one install at a time.
+const systemFirst = $derived.by(() => {
+	const phase = getUpdateOrchestratorState()?.phase;
+	return actionableCount > 0 && phase !== undefined && SYSTEM_IMAGE_PHASES.includes(phase);
+});
 const failed = $derived(updateState?.kind === 'failed');
 const succeeded = $derived(updateState?.kind === 'success');
 const preflightFailed = $derived(updateState?.kind === 'update_preflight_failed');
@@ -107,7 +119,7 @@ function startRefusalCopy(reason: string | undefined): string {
 		case 'updates_disabled':
 			return m["general.updateReasonDisabled"]();
 		case 'streaming':
-			return m["general.updateReasonStreamingUnconfirmed"]();
+			return m["general.updateReasonClientTraffic"]();
 		case 'already_updating':
 			return m["general.updateReasonAlreadyUpdating"]();
 		case 'check_unavailable':
@@ -136,6 +148,8 @@ const checkRefusalMessage = $derived.by(() => {
 			return m["general.updateReasonDisabled"]();
 		case 'check_unavailable':
 			return m["general.updateCheckReasonBusy"]();
+		case 'restart_hold':
+			return m["notifications.clientCarryingRestartHold"]();
 		case 'not_connected':
 			return m["settings.updates.refusal.notConnected"]();
 		default:
@@ -277,7 +291,11 @@ $effect(() => () => clearTimeout(checkTimeout));
 				{m["general.retryUpdateCheck"]()}
 			</Button>
 		{:else}
-			{#if actionableCount > 0}
+			{#if systemFirst}
+				<p class="text-muted-foreground text-sm" data-testid="update-packages-system-first">
+					{m['settings.updates.packages.systemFirst']()}
+				</p>
+			{:else if actionableCount > 0}
 				<Button class="w-full gap-2" data-testid="update-install" disabled={!surface.packagesReady} onclick={() => (confirmOpen = true)} variant={surface.packagesReady ? 'default' : 'secondary'}>
 					<Download class="size-4" />
 					{m["general.updateButton"]()}
@@ -288,9 +306,13 @@ $effect(() => () => clearTimeout(checkTimeout));
 					</span>
 				</Button>
 			{/if}
-			<Button aria-busy={checking} class="w-full gap-2" disabled={checking} onclick={doCheck} variant="outline">
+			<Button aria-busy={checking} class="w-full gap-2" data-testid="update-packages-check" disabled={checking} onclick={doCheck} variant="outline">
 				<RefreshCw class="size-4 {checking ? 'motion-safe:animate-spin' : ''}" />
-				{checking ? m["general.checkingForUpdates"]() : m["general.checkForUpdates"]()}
+				{checking
+					? m["general.checkingForUpdates"]()
+					: systemCheck
+						? m['settings.updates.packages.checkOnly']()
+						: m["general.checkForUpdates"]()}
 			</Button>
 		{/if}
 	{/if}
