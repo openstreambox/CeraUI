@@ -1,6 +1,6 @@
 <script lang="ts">
 import { m, resolveMessageKey } from '@ceraui/i18n/svelte';
-import type { NetifMessage, WifiInterface } from '@ceraui/rpc/schemas';
+import type { NetifMessage, WifiAdapterMode, WifiInterface } from '@ceraui/rpc/schemas';
 import {
 	Ban,
 	Check,
@@ -13,6 +13,8 @@ import {
 	TriangleAlert,
 	Wifi,
 } from '@lucide/svelte';
+import { untrack } from 'svelte';
+import { toast } from 'svelte-sonner';
 import Badge from '$lib/components/custom/Badge.svelte';
 import BondToggle from '$lib/components/custom/BondToggle.svelte';
 import WifiInterfaceDetails from '$lib/components/custom/WifiInterfaceDetails.svelte';
@@ -37,6 +39,7 @@ import NetworkRow from './NetworkRow.svelte';
 import WifiModeBadge from './WifiModeBadge.svelte';
 import WifiModeErrorBand from './WifiModeErrorBand.svelte';
 import WifiModeSelector from './WifiModeSelector.svelte';
+import WifiSavedHybridBand from './WifiSavedHybridBand.svelte';
 import { deriveWifiAdapterModeView, wifiModeFrom, wifiModeTarget } from './wifi-adapter-mode-view';
 import {
 	blockIsOperatorActionable,
@@ -44,6 +47,7 @@ import {
 	deriveWifiLinkView,
 	wpa3ChipKey,
 } from './wifi-capability-view';
+import { wifiTokenWithheld } from './wifi-radio-binding';
 import {
 	deriveWifiStationLock,
 	wifiHotspotOpKey,
@@ -83,16 +87,57 @@ function activeWifiNetwork(iface: WifiInterface) {
 // reported `INEFFECTIVE_DYNAMIC_IMPORT` and fused it back into the entry chunk.
 const HotspotDialog = lazyDialog(() => import('../dialogs/HotspotDialog.svelte'));
 
+// The dialog is bound to the row it was opened for and stays mounted while that
+// pick lasts. It gets the row only while the row still carries the incarnation
+// it was opened with, or withholds its token during a restart: a lost or
+// replaced radio leaves it without one, so it
+// closes with a notice (a Start already sent still reports), and the same id
+// under a new incarnation needs a fresh pick instead of reopening. A tokenless
+// row (identity not yet proven, or a degraded radio) opens read-only: live
+// details, Copy and Stop, no guarded edits. The dialog cannot tell its absence
+// from its presence, so this section closes that pick itself.
 let hotspotDialogOpen = $state(false);
-let hotspotDeviceId = $state('');
-const hotspotIface = $derived(wifiRadios.find(([id]) => id === hotspotDeviceId)?.[1]);
+let hotspotDialogTarget = $state.raw<{ readonly id: string; readonly incarnation?: string }>();
+const hotspotIface = $derived.by(() => {
+	if (!hotspotDialogTarget) return undefined;
+	const { id: target, incarnation } = hotspotDialogTarget;
+	const row = wifiRadios.find(([id]) => id === target)?.[1];
+	return row?.incarnation === incarnation || wifiTokenWithheld(row) ? row : undefined;
+});
 
 function openHotspotSetup(id: string) {
-	hotspotDeviceId = id;
+	const row = wifiRadios.find(([rowId]) => rowId === id)?.[1];
+	if (!row) return;
+	hotspotDialogTarget = row.incarnation ? { id, incarnation: row.incarnation } : { id };
 	hotspotDialogOpen = true;
 }
 
+$effect(() => {
+	if (!hotspotDialogOpen || !hotspotDialogTarget || hotspotDialogTarget.incarnation) return;
+	if (hotspotIface) return;
+	untrack(() => {
+		hotspotDialogOpen = false;
+		toast.warning(m['network.view.hotspotRadioLost']());
+	});
+});
+
 // ── The per-adapter mode offering (station / hotspot / hybrid) ──
+// The row hosts the saved-hybrid band (the popover may be closed), so its
+// switch reopens the selector with the mode to request: the selector's own
+// activation gate stays the only path to an access point.
+const modeOpen = $state<Record<string, boolean>>({});
+const modeRequest = $state<Record<string, WifiAdapterMode | undefined>>({});
+
+function setModeOpen(id: string, open: boolean) {
+	modeOpen[id] = open;
+	if (!open) delete modeRequest[id];
+}
+
+function requestModeSwitch(id: string, mode: WifiAdapterMode) {
+	modeRequest[id] = mode;
+	modeOpen[id] = true;
+}
+
 // The offering is a PULL, so it is re-read whenever the set of radios changes —
 // a newly-plugged adapter has no entry until we ask for one. `refresh` is
 // self-serialising, so a re-render cannot stack duplicate reads.
@@ -320,6 +365,15 @@ $effect(() => {
 						     the row keeps its terminal failure instead: an outcome nobody can
 						     see is an outcome that did not happen. `WifiModeSelector` withholds
 						     its own copy (`errorPlacement="host"`) so this fact renders once. -->
+						{#if modeView.savedHybridRefused && !degradedReasonKey}
+							<WifiSavedHybridBand
+								device={id}
+								onSwitch={modeView.options.some((option) => option.mode === 'hotspot' && option.available)
+									? () => requestModeSwitch(id, 'hotspot')
+									: undefined}
+								switchDisabled={isSwitching}
+							/>
+						{/if}
 						{#if modeView.errorKey}
 							<WifiModeErrorBand device={id} error={modeView.error} errorKey={modeView.errorKey} />
 						{/if}
@@ -364,7 +418,7 @@ $effect(() => {
 						     under the row. Its TERMINAL FAILURE deliberately does NOT come
 						     with it: a dismissed popover cannot report an outcome, so the row
 						     hosts that band itself (see the secondary region below). -->
-							<Popover.Root>
+							<Popover.Root bind:open={() => modeOpen[id] ?? false, (open) => setModeOpen(id, open)}>
 							<Popover.Trigger
 								class="focus-visible:ring-ring text-muted-foreground hover:bg-accent/50 hover:text-foreground inline-flex h-8 min-h-[var(--touch-target-min)] items-center gap-1.5 rounded-md px-2.5 text-sm font-medium transition-colors outline-hidden focus-visible:ring-2"
 								data-testid="open-wifi-mode"
@@ -391,6 +445,7 @@ $effect(() => {
 										hotspotLive: hotspotIsActive(iface),
 									}}
 									errorPlacement="host"
+									initialRequest={modeRequest[id]}
 									lockedReason={stationLockReason}
 								/>
 							</Popover.Content>
@@ -558,12 +613,13 @@ $effect(() => {
 </section>
 
 <!-- Per-radio hotspot configurator -->
-{#if hotspotIface}
+{#if hotspotDialogTarget}
 	<LazyDialog
 		dialog={HotspotDialog}
 		bind:open={hotspotDialogOpen}
-		deviceId={hotspotDeviceId}
+		deviceId={hotspotDialogTarget.id}
 		iface={hotspotIface}
-		radioLabel={radioLabels.get(hotspotIface.ifname)}
+		openedIncarnation={hotspotDialogTarget.incarnation}
+		radioLabel={hotspotIface ? radioLabels.get(hotspotIface.ifname) : undefined}
 	/>
 {/if}

@@ -55,6 +55,7 @@ import {
 } from "./wifi-hotspot-clients.ts";
 import {
 	canHotspot,
+	hotspotApIfname,
 	isApMode,
 	isConcurrentHotspot,
 } from "./wifi-hotspot-types.ts";
@@ -205,13 +206,31 @@ function wifiSyncState(): boolean {
 export function wifiStateInit(
 	monitor?: IMonitorEmitter,
 	hotspotTimers?: HotspotClientsTimers,
+	opts?: {
+		/**
+		 * Told on every roster poll tick whether any hotspot is up. Production
+		 * passes the nl80211 station-event watcher (`wifi-hotspot-station-events.ts`);
+		 * tests leave it out, so a driven poll never spawns `iw event`.
+		 */
+		readonly stationEvents?: (anyApUp: boolean) => void;
+	},
 ): IMonitorEmitter {
 	onWifiChange(() => {
 		diffBroadcastFired = true;
 		broadcastWifiState();
 	});
 	setHotspotClientsChangeListener(() => broadcastWifiState());
-	startHotspotClientsPoll(currentHotspotApIfnames, hotspotTimers);
+	const stationEvents = opts?.stationEvents;
+	startHotspotClientsPoll(
+		stationEvents === undefined
+			? currentHotspotApIfnames
+			: () => {
+					const ifnames = currentHotspotApIfnames();
+					stationEvents(ifnames.length > 0);
+					return ifnames;
+				},
+		hotspotTimers,
+	);
 
 	const emitter =
 		monitor ??
@@ -412,6 +431,8 @@ function handleDeviceStateEvent(device: string, state: string): void {
 
 type ParsedWifiScanRow = {
 	active: boolean;
+	/** The radio that reported the row; absent in rows without the field. */
+	device?: string;
 	bssid: string;
 	ssid: string;
 	signal: number;
@@ -422,20 +443,31 @@ type ParsedWifiScanRow = {
 // Parse one nmcli `device wifi list` terse row. A malformed row would otherwise
 // store NaN signal/chan — a wrong value silently broadcast to the UI; instead we
 // log only the parse failure and return null so callers skip the private row.
-// Format: IN-USE:BSSID:SSID:MODE:CHAN:RATE:SIGNAL:BARS:SECURITY
+// Format: IN-USE:BSSID:SSID:MODE:CHAN:RATE:SIGNAL:BARS:SECURITY[:DEVICE]
 export function parseWifiScanRow(raw: string): ParsedWifiScanRow | null {
-	const [active, bssid, ssid, _mode, chan, _rate, signal, _bars, security] =
-		nmcliParseSep(raw) as [
-			string,
-			string,
-			string,
-			string,
-			string,
-			string,
-			string,
-			string,
-			string,
-		];
+	const [
+		active,
+		bssid,
+		ssid,
+		_mode,
+		chan,
+		_rate,
+		signal,
+		_bars,
+		security,
+		device,
+	] = nmcliParseSep(raw) as [
+		string,
+		string,
+		string,
+		string,
+		string,
+		string,
+		string,
+		string,
+		string,
+		string | undefined,
+	];
 
 	// An empty SSID is a hidden network, not a parse failure — skip it quietly.
 	if (ssid == null || ssid === "") return null;
@@ -454,6 +486,7 @@ export function parseWifiScanRow(raw: string): ParsedWifiScanRow | null {
 		signal: signalValue,
 		security: security ?? "unknown",
 		chan: chanValue,
+		...(device ? { device } : {}),
 	};
 }
 
@@ -465,7 +498,9 @@ export async function wifiUpdateScanResult(
 	// Retry transient nmcli scan/list failures with exponential backoff (T7).
 	const wifiNetworks = await pollWithBackoff(
 		() =>
-			nmScanResults("IN-USE,BSSID,SSID,MODE,CHAN,RATE,SIGNAL,BARS,SECURITY"),
+			nmScanResults(
+				"IN-USE,BSSID,SSID,MODE,CHAN,RATE,SIGNAL,BARS,SECURITY,DEVICE",
+			),
 		{
 			signal,
 			maxAttempts: 3,
@@ -488,23 +523,47 @@ export async function wifiUpdateScanResult(
 	for (const wifiInterface of Object.values(wifiInterfacesByMacAddress)) {
 		wifiInterface.available = new Map();
 	}
+	const ownAps = new Set(
+		Object.values(wifiInterfacesByMacAddress).flatMap((wifiInterface) => {
+			const ifname = wifiInterface && hotspotApIfname(wifiInterface);
+			return ifname ? [ifname] : [];
+		}),
+	);
+
+	// SSIDs each radio has reported itself. Another radio's row is only a
+	// stand-in until then: an open join verifies the chosen access point on the
+	// selected radio, so the BSSID offered there must be one that radio heard.
+	const heardBy = new Map<WifiInterface, Set<string>>();
 
 	for (const wifiNetwork of wifiNetworks) {
 		const parsed = parseWifiScanRow(wifiNetwork);
 		if (!parsed) continue;
-		const { active, ssid, signal, security, chan } = parsed;
+		const { active, ssid, signal, security, chan, device } = parsed;
 		const bssid = wifiStationAllowsBlankPassword(security)
 			? normalizeMacAddress(parsed.bssid)
 			: undefined;
 
-		// All wifi interfaces see the same scan results. Add this network to every
-		// interface; the active flag indicates which interface is connected.
+		// Every radio is offered every network a station radio heard, but IN-USE
+		// belongs to the radio that reported the row: another radio's venue
+		// Wi-Fi is a candidate here, not this radio's connection. Rows from the
+		// box's own access points (a radio running the hotspot, or its
+		// concurrent AP interface) are the hotspot itself, which NetworkManager
+		// reports as that interface's in-use network; no other radio is offered
+		// it. Copying those flags labelled a station link with the hotspot's SSID.
 		for (const wifiInterface of Object.values(wifiInterfacesByMacAddress)) {
-			if (!wifiInterface || (!active && wifiInterface.available.has(ssid)))
+			if (!wifiInterface) continue;
+			const own = device === undefined || device === wifiInterface.ifname;
+			if (!own && device !== undefined && ownAps.has(device)) continue;
+			const inUse = active && own;
+			const heard = heardBy.get(wifiInterface) ?? new Set<string>();
+			heardBy.set(wifiInterface, heard);
+			const shown = wifiInterface.available.get(ssid);
+			if (!inUse && shown && (shown.active || !own || heard.has(ssid)))
 				continue;
+			if (own) heard.add(ssid);
 
 			wifiInterface.available.set(ssid, {
-				active,
+				active: inUse,
 				ssid,
 				...(bssid ? { bssid } : {}),
 				signal,

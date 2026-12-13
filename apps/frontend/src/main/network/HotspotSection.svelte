@@ -20,17 +20,25 @@
   WiFi row's selector reads. It used to say "WiFi + AP" or "Active" off a local
   `supports_ap_sta_concurrency` read — a second vocabulary for a fact the other
   card was already naming, and the one the operator had to reconcile by eye.
+
+  The radio is chosen in Set up, not on the card: with several radios (or after
+  a pick expired) Set up opens a menu of radios and the pick opens the dialog
+  bound to that radio. With one radio Set up opens it directly.
 -->
 <script lang="ts">
 import { m } from '@ceraui/i18n/svelte';
 import type { WifiInterface } from '@ceraui/rpc/schemas';
-import { ChevronRight, Router, Users } from '@lucide/svelte';
+import { Check, ChevronRight, CircleOff, Router, Users } from '@lucide/svelte';
+import InfoPopover from '$lib/components/custom/InfoPopover.svelte';
 import WifiInterfaceDetails from '$lib/components/custom/WifiInterfaceDetails.svelte';
 import { Button } from '$lib/components/ui/button';
+import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
 import { signalTextClass } from '$lib/helpers/signal';
 import { getOperationPhase, getOperationTarget } from '$lib/rpc/async-operation.svelte';
+import { hotspotIsActive } from '$lib/rpc/os-toggle-predicates';
 import { getWifiAdapterModeEntry } from '$lib/rpc/wifi-adapter-modes.svelte';
 import { deriveHotspotClientsView, formatClientRatePair } from './hotspot-clients-view';
+import { hotspotCapableRadios, hotspotRadioLabel } from './hotspot-radio-target';
 import NetworkRow from './NetworkRow.svelte';
 import WifiModeBadge from './WifiModeBadge.svelte';
 import { deriveWifiAdapterModeView, wifiModeFrom, wifiModeTarget } from './wifi-adapter-mode-view';
@@ -41,9 +49,29 @@ interface Props {
 	hotspotTarget: [string, WifiInterface] | undefined;
 	wifiRadioLabel?: ((ifname: string) => string | undefined) | undefined;
 	onSetup: () => void;
+	radios?: [string, WifiInterface][];
+	onSelect?: (id: string) => void;
+	/** The operator's earlier pick expired (restart, replug, changed radio). */
+	selectionLost?: boolean;
 }
 
-const { hotspotInterfaces, hotspotTarget, wifiRadioLabel, onSetup }: Props = $props();
+const {
+	hotspotInterfaces,
+	hotspotTarget,
+	wifiRadioLabel,
+	onSetup,
+	radios = [],
+	onSelect,
+	selectionLost = false,
+}: Props = $props();
+
+const capableRadios = $derived(hotspotCapableRadios(radios));
+// Set up asks for the radio whenever there is a choice to make (several radios,
+// or the only one after its pick expired). The pick is made at the click, so
+// the dialog binds to the radio the operator just named.
+const askRadio = $derived(
+	capableRadios.length > 1 || (capableRadios.length === 1 && !hotspotTarget && selectionLost),
+);
 
 /**
  * A representative percent inside each of `getSignalCategory`'s bands.
@@ -62,23 +90,69 @@ const CATEGORY_PROBE_PERCENT = { excellent: 80, good: 60, fair: 40, weak: 10 } a
 	<div class="flex items-center gap-2 border-b px-4 py-2">
 		<Router aria-hidden="true" class="text-muted-foreground size-4 shrink-0" />
 		<h2 class="text-sm font-semibold tracking-tight">{m["network.view.hotspot"]()}</h2>
-		<Button
-			class="ms-auto h-8 gap-1 px-2.5"
-			data-testid="open-hotspot-dialog"
-			size="sm"
-			variant="ghost"
-			disabled={!hotspotTarget}
-			onclick={onSetup}
-		>
-			{m["network.view.setup"]()}
-			<ChevronRight class="size-3.5 rtl:rotate-180" />
-		</Button>
+		{#if askRadio}
+			<DropdownMenu.Root>
+				<DropdownMenu.Trigger>
+					{#snippet child({ props })}
+						<Button {...props} class="ms-auto h-8 gap-1 px-2.5" data-hotspot-setup data-testid="open-hotspot-dialog" size="sm" variant="ghost">
+							{m["network.view.setup"]()}
+							<ChevronRight class="size-3.5 rtl:rotate-180" />
+						</Button>
+					{/snippet}
+				</DropdownMenu.Trigger>
+				<DropdownMenu.Content align="end" aria-label={m["network.view.hotspotRadio"]()} class="min-w-48">
+					<!-- Plain items with a check, not RadioItem/Label: those would add
+					     menu parts nothing else in the app loads to the shared chunks.
+					     The menu carries the name; the visible heading is decoration. -->
+					<div aria-hidden="true" class="text-muted-foreground px-1.5 py-1 text-xs font-medium">{m["network.view.hotspotRadio"]()}</div>
+					{#each capableRadios as [id, radio] (id)}
+						{const checked = hotspotTarget?.[0] === id}
+						<DropdownMenu.Item
+							aria-current={checked ? 'true' : undefined}
+							class="min-h-11 sm:min-h-8"
+							data-testid="hotspot-radio-{id}"
+							disabled={!radio.incarnation}
+							onSelect={() => { onSelect?.(id); onSetup(); }}
+						>
+							<span class="flex min-w-0 flex-1 flex-col">
+								<span class="truncate">{hotspotRadioLabel(radio)}</span>
+								{#if hotspotIsActive(radio)}
+									<!-- The card row's words for this AP, under the name so a long
+									     translation never squeezes the radio out. -->
+									<span class="text-muted-foreground text-xs">{radio.transition === "activating" ? m["network.hotspot.steeringPending"]() : m["network.view.active"]()}</span>
+								{/if}
+							</span>
+							<Check aria-hidden="true" class={checked ? 'size-4' : 'invisible size-4'} />
+						</DropdownMenu.Item>
+					{/each}
+				</DropdownMenu.Content>
+			</DropdownMenu.Root>
+		{:else}
+			<Button
+				class="ms-auto h-8 gap-1 px-2.5"
+				data-hotspot-setup
+				data-testid="open-hotspot-dialog"
+				size="sm"
+				variant="ghost"
+				disabled={!hotspotTarget}
+				onclick={onSetup}
+			>
+				{m["network.view.setup"]()}
+				<ChevronRight class="size-3.5 rtl:rotate-180" />
+			</Button>
+		{/if}
 	</div>
+	{#if selectionLost && !hotspotTarget}
+		<p class="text-muted-foreground border-b px-4 py-2 text-xs" role="status" data-testid="hotspot-radio-lost">
+			{m["network.view.hotspotRadioLost"]()}
+		</p>
+	{/if}
 	<div class="divide-y">
 		{#if hotspotInterfaces.length === 0}
-			<div class="px-4 py-4 text-center">
-				<p class="text-sm font-medium">{m["network.view.hotspotOff"]()}</p>
-				<p class="text-muted-foreground mt-0.5 text-xs">{m["network.view.hotspotOffHint"]()}</p>
+			<div class="text-muted-foreground flex items-center gap-1.5 px-4 py-2 text-sm" data-testid="hotspot-off">
+				<CircleOff aria-hidden="true" class="size-3.5 shrink-0" />
+				<span role="status">{m["network.view.hotspotOff"]()}</span>
+				<InfoPopover body={m["network.view.hotspotOffHint"]()} testId="hotspot-off-info" title={m["network.view.hotspot"]()} />
 			</div>
 		{:else}
 			{#each hotspotInterfaces as [id, iface] (id)}
@@ -96,7 +170,7 @@ const CATEGORY_PROBE_PERCENT = { excellent: 80, good: 60, fair: 40, weak: 10 } a
 					{#snippet heading()}{iface.hotspot?.name || radioLabel}{/snippet}
 					{#snippet identity()}<WifiModeBadge device={id} mode={modeView.modeKnown ? modeView.displayMode : undefined} />{/snippet}
 					{#snippet status()}
-						<span class="wrap-anywhere">{m["network.view.active"]()} · {radioLabel}</span>
+						<span class="wrap-anywhere">{iface.transition === "activating" ? m["network.hotspot.steeringPending"]() : m["network.view.active"]()} · {radioLabel}</span>
 					{/snippet}
 					{#snippet details()}
 					<div class="ps-5"><WifiInterfaceDetails ifname={iface.ifname} /></div>
