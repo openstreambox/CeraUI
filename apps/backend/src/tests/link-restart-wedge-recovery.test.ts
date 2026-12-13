@@ -423,6 +423,54 @@ test("restarts older than the window no longer lengthen the hold-off", async () 
 	expect(f.restarts()).toBe(4);
 });
 
+test("a hold-off that is waiting shortens once the oldest restart leaves the window", async () => {
+	const f = fixture();
+	await f.startLive();
+	expect(await (await f.linkRestart()).done).toBe("started");
+	f.wedge();
+	f.advance(WEDGE_RESTART_BUDGET_WINDOW_MS - 25_000);
+	expect(await (await f.linkRestart()).done).toBe("started");
+
+	// Two restarts in the window call for the long hold-off, but the first
+	// leaves the window 15 s from now, and the short one has run out by then.
+	f.wedge();
+	f.advance(10_000);
+	const held = await f.linkRestart();
+	expect(await f.holdOffs()).toEqual([15_000]);
+	f.endHoldOff();
+	expect(await held.done).toBe("started");
+	expect(f.restarts()).toBe(3);
+	expect(f.session.snapshot().state).toBe("streaming");
+});
+
+test("a restart called off before the engine is touched, because the engine proved idle, keeps no place in the budget", async () => {
+	let calledOff = 0;
+	let ended = 0;
+	const f = fixture({
+		restartWedgedEngine: async () => {
+			if (calledOff < WEDGE_RESTART_BUDGET) {
+				calledOff++;
+				throw new Error(WEDGE_RELEASED_LATE);
+			}
+			ended++;
+		},
+	});
+	await f.startLive();
+	for (let wedge = 0; wedge < WEDGE_RESTART_BUDGET; wedge++) {
+		expect(await (await f.linkRestart()).done).toBe("started");
+		f.advance(WEDGE_RESTART_HOLD_OFF_MS + 15_000);
+	}
+	expect({ calledOff, ended }).toEqual({
+		calledOff: WEDGE_RESTART_BUDGET,
+		ended: 0,
+	});
+
+	// The first wedge that needs an engine restart still gets one at once.
+	expect(await (await f.linkRestart()).done).toBe("started");
+	expect(ended).toBe(1);
+	expect(f.probes).toHaveLength(WEDGE_RESTART_BUDGET + 1);
+});
+
 test("an operator Stop that times out never restarts the engine", async () => {
 	const f = fixture();
 	await f.startLive();

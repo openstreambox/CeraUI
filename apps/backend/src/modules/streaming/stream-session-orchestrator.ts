@@ -462,7 +462,8 @@ export type StreamSessionOrchestratorDeps = {
 	readonly probeWedgedStop?: (stop: WedgedStop) => Promise<WedgeProbe>;
 	/**
 	 * Restarts that engine process; rejects unless a new one runs, with
-	 * `WEDGE_RELEASED_LATE` when the engine proved idle before it was ended.
+	 * `WEDGE_RELEASED_LATE` when the engine proved idle before it was ended,
+	 * which then was not touched.
 	 */
 	readonly restartWedgedEngine?: (stop: WedgedStop) => Promise<void>;
 	/** How long a timed-out Stop may still settle before the probe asks. */
@@ -2688,17 +2689,25 @@ export function createStreamSessionOrchestrator(
 			);
 			return true;
 		};
-		if (budgetSpent()) return;
-		const holdOffMs = (nextWedgeRestartAt() ?? 0) - now();
-		if (holdOffMs > 0) {
+		for (;;) {
+			if (budgetSpent()) return;
+			const holdOffMs = (nextWedgeRestartAt() ?? 0) - now();
+			if (holdOffMs <= 0) break;
+			// The oldest restart leaving the window can shorten the hold-off:
+			// wait no longer than that, then work it out again.
+			const oldest = wedgeRestarts[0];
+			const waitMs =
+				wedgeRestarts.length > 1 && oldest !== undefined
+					? Math.min(holdOffMs, oldest + WEDGE_RESTART_BUDGET_WINDOW_MS - now())
+					: holdOffMs;
 			// Nothing is held meanwhile: an operator Stop or Start still acts, and
 			// the check below then finds the wedge gone.
 			logger.warn(
 				"cerastream restart after a timed-out connection-restart Stop waits for its hold-off",
-				{ generation, waitMs: holdOffMs },
+				{ generation, waitMs },
 			);
 			await new Promise<void>((resolve) => {
-				scheduleTimeout(resolve, holdOffMs);
+				scheduleTimeout(resolve, waitMs);
 			});
 			await afterObservation();
 			if (handedBack()) return;
@@ -2740,7 +2749,8 @@ export function createStreamSessionOrchestrator(
 				return;
 			}
 			// Counted before the restart, so a failed one cannot be retried in a loop.
-			wedgeRestarts.push(now());
+			const restartedAt = now();
+			wedgeRestarts.push(restartedAt);
 			logger.warn(
 				"restarting cerastream after a wedged connection-restart Stop",
 				{
@@ -2750,12 +2760,12 @@ export function createStreamSessionOrchestrator(
 			try {
 				await restart(stop);
 			} catch (error) {
-				if (
-					error instanceof Error &&
-					error.message === WEDGE_RELEASED_LATE &&
-					wedged()
-				)
-					return settleReleased("released_late");
+				if (error instanceof Error && error.message === WEDGE_RELEASED_LATE) {
+					// Called off before the engine was touched: no restart to count.
+					const counted = wedgeRestarts.lastIndexOf(restartedAt);
+					if (counted >= 0) wedgeRestarts.splice(counted, 1);
+					if (wedged()) return settleReleased("released_late");
+				}
 				logger.warn("cerastream restart after a wedged Stop did not complete", {
 					generation,
 					reason: error instanceof Error ? error.message : String(error),

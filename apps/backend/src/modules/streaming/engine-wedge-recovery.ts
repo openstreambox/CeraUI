@@ -132,14 +132,16 @@ export function createWedgeRecovery(io: WedgeRecoveryIo): {
 			const wedge = found.get(stop);
 			found.delete(stop);
 			if (wedge === undefined) throw new Error("engine_restart_unconfirmed");
+			// Set when an answer that proved the engine idle after all called the
+			// restart off. The restart reads it only before it ends the engine.
+			let calledOff = false;
 			try {
-				await io.restart(
-					wedge.engine,
-					() => !wedge.released() && stop.current(),
-				);
+				await io.restart(wedge.engine, () => {
+					if (wedge.released()) calledOff = true;
+					return !calledOff && stop.current();
+				});
 			} catch (error) {
-				// Called off by an answer that proved the engine idle after all.
-				if (wedge.released()) throw new Error(WEDGE_RELEASED_LATE);
+				if (calledOff) throw new Error(WEDGE_RELEASED_LATE);
 				throw error;
 			}
 		},

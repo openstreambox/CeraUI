@@ -132,6 +132,28 @@ describe("one wedge, one probed engine", () => {
 		expect(restarts).toEqual([{ engine, current: false }]);
 	});
 
+	test("a release reported after the engine was ended does not call the restart off", async () => {
+		let late: ((reply: EngineSessionReply) => void) | undefined;
+		const recovery = createWedgeRecovery({
+			running: async () => engine,
+			ask: async (onLateReply) => {
+				late = onLateReply;
+				return "no-reply";
+			},
+			restart: async (_target, current) => {
+				if (!current()) throw new Error("engine_restart_withdrawn");
+				// The engine is ended; its last answer comes in while the unit restarts.
+				late?.("none");
+				throw new Error("engine_restart_unconfirmed");
+			},
+		});
+		const stop = wedgedStop();
+		expect(await recovery.probe(stop)).toBe("wedged");
+		await expect(recovery.restart(stop)).rejects.toThrow(
+			"engine_restart_unconfirmed",
+		);
+	});
+
 	test("a late answer that still shows the session leaves the restart to go ahead", async () => {
 		const { recovery, restarts, late } = recoveryWith("no-reply");
 		const stop = wedgedStop();
