@@ -476,8 +476,11 @@ export type WedgedStop = {
 
 export type WedgeProbe = "wedged" | "released" | "replaced" | "unknown";
 
-/** At most one engine restart for a wedged Stop within this window. */
-export const WEDGE_RESTART_HOLD_OFF_MS = 5 * 60_000;
+/**
+ * At most one engine restart for a wedged Stop within this window. A wedge
+ * inside it waits for the window to end rather than staying off air.
+ */
+export const WEDGE_RESTART_HOLD_OFF_MS = 60_000;
 
 /** A Stop that ended in its deadline gets this long to settle before the probe. */
 export const WEDGE_SETTLE_GRACE_MS = 2_000;
@@ -542,7 +545,8 @@ export type ProfileRestart = {
 	/**
 	 * After this call's own Stop timed out on a wedged legacy engine: restart
 	 * the engine once and settle idle under this Stop, so `current` holds.
-	 * Absent on a joined grant; once per grant, and never inside the hold-off.
+	 * Absent on a joined grant; once per grant, and inside the hold-off only
+	 * once it has run out.
 	 */
 	readonly recoverWedge?: () => Promise<boolean>;
 };
@@ -2441,9 +2445,10 @@ export function createStreamSessionOrchestrator(
 	 * A legacy engine that deadlocked while it drained the pipeline under a
 	 * connection restart's own Stop does not release the session until its
 	 * process restarts. Restart it once, then settle idle under that Stop.
-	 * Returns the owner that settled it, or undefined: not that wedge (an
-	 * operator Stop, a late settle, an authority peer, a restart already under
-	 * way), inside the hold-off, or the restart did not prove a new engine.
+	 * A wedge inside the hold-off waits for it to run out, then is examined
+	 * afresh. Returns the owner that settled it, or undefined: not that wedge
+	 * (an operator Stop, a late settle, an authority peer, a restart already
+	 * under way), or the restart did not prove a new engine.
 	 */
 	const recoverWedgedStop = async (
 		record: StopRecord,
@@ -2480,12 +2485,24 @@ export function createStreamSessionOrchestrator(
 		if (record.probing || !wedged()) return;
 		const stop: WedgedStop = { admittedAtMs };
 		const generation = ownership.generation;
-		if (now() < nextWedgeRestartAt) {
+		const holdOffMs = nextWedgeRestartAt - now();
+		if (holdOffMs > 0) {
+			// Nothing is held meanwhile: an operator Stop or Start still acts, and
+			// the check below then finds the wedge gone.
 			logger.warn(
-				"cerastream not restarted after a timed-out connection-restart Stop",
-				{ generation, verdict: "hold_off" },
+				"cerastream restart after a timed-out connection-restart Stop waits for its hold-off",
+				{ generation, waitMs: holdOffMs },
 			);
-			return;
+			await new Promise<void>((resolve) => {
+				scheduleTimeout(resolve, holdOffMs);
+			});
+			if (record.probing || !wedged()) {
+				logger.info(
+					"cerastream not restarted after a timed-out connection-restart Stop",
+					{ generation, verdict: "settled_in_hold_off" },
+				);
+				return;
+			}
 		}
 		// Presses, reconciliation and Stops wait while the engine is examined.
 		record.probing = true;

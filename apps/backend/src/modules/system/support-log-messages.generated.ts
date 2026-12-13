@@ -766,6 +766,9 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	["cellular stack: dbus init failed, falling back to mmcli (", ")"],
 	["cellular transport preparation deferred"],
 	["cerastream not restarted after a timed-out connection-restart Stop"],
+	[
+		"cerastream restart after a timed-out connection-restart Stop waits for its hold-off",
+	],
 	["cerastream restart after a wedged Stop did not complete"],
 	["cerastream restarted after a wedged connection-restart Stop"],
 	["cerastream: ", " failed"],

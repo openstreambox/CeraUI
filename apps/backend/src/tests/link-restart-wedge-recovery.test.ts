@@ -10,7 +10,7 @@
   An operator Stop never restarts the engine. A Stop that settled late (the
   engine reports no session) is not a wedge. A restart already in flight
   (the engine process changed under the Stop) is not raced. One restart per
-  wedge, and a hold-off between restarts.
+  wedge, and a hold-off between restarts: a wedge inside it waits for it.
 */
 
 import {
@@ -60,6 +60,8 @@ function fixture(overrides: Partial<StreamSessionOrchestratorDeps> = {}) {
 	let restartFails = false;
 	let onProbe: (() => void) | undefined;
 	let onRestart: (() => Promise<void>) | undefined;
+	// Hold-off waits: kept here so a test runs them, every other timer is real.
+	const holdOffs: Array<{ readonly ms: number; readonly run: () => void }> = [];
 	const stops: Array<string | undefined> = [];
 	const probes: number[] = [];
 	const origins: string[] = [];
@@ -68,6 +70,12 @@ function fixture(overrides: Partial<StreamSessionOrchestratorDeps> = {}) {
 	const session = createStreamSessionOrchestrator({
 		createAttemptId: () => crypto.randomUUID(),
 		now: () => clock,
+		scheduleTimeout: (callback, delayMs) => {
+			if (delayMs < 30_000 || delayMs > WEDGE_RESTART_HOLD_OFF_MS)
+				return globalThis.setTimeout(callback, delayMs);
+			holdOffs.push({ ms: delayMs, run: callback });
+			return 0;
+		},
 		setStreamingStatus: (value) => {
 			live = value;
 		},
@@ -139,6 +147,17 @@ function fixture(overrides: Partial<StreamSessionOrchestratorDeps> = {}) {
 		live: () => live,
 		advance: (ms: number) => {
 			clock += ms;
+		},
+		holdOffs: async () => {
+			for (let turn = 0; turn < 50 && holdOffs.length === 0; turn++)
+				await new Promise((resolve) => setTimeout(resolve, 0));
+			return holdOffs.map(({ ms }) => ms);
+		},
+		endHoldOff: () => {
+			const next = holdOffs.shift();
+			if (next === undefined) throw new Error("no hold-off wait");
+			clock += next.ms;
+			next.run();
 		},
 		wedge: () => {
 			wedged = true;
@@ -244,20 +263,45 @@ test("the restart claim recovers a wedge once; the session reads idle under it",
 	expect(f.restarts()).toBe(1);
 });
 
-test("a second wedge inside the hold-off is not restarted; after the hold-off it is", async () => {
+test("a second wedge inside the hold-off waits for it to end, then is restarted", async () => {
 	const f = fixture();
 	await f.startLive();
 	expect(await (await f.linkRestart()).done).toBe("started");
 	expect(f.restarts()).toBe(1);
 
-	// The engine wedges again a minute later.
+	// The engine wedges again 20 s later.
 	f.wedge();
-	f.advance(60_000);
+	f.advance(20_000);
 	const held = await f.linkRestart();
-	expect(await held.done).toBe("stop_failed");
+	expect(await f.holdOffs()).toEqual([WEDGE_RESTART_HOLD_OFF_MS - 20_000]);
 	expect(f.restarts()).toBe(1);
 	expect(f.session.snapshot().state).toBe("stop_failed");
-	expect(f.calls).toContain("failed:stop");
+	// Nothing is examined or restarted before the hold-off ends.
+	expect(f.probes).toHaveLength(1);
+
+	f.endHoldOff();
+	expect(await held.done).toBe("started");
+	expect(f.restarts()).toBe(2);
+	expect(f.probes).toHaveLength(2);
+	expect(f.session.snapshot().state).toBe("streaming");
+	expect(f.calls).not.toContain("failed:stop");
+});
+
+test("an operator Stop while a wedge waits out the hold-off: no engine restart and no Start", async () => {
+	const f = fixture();
+	await f.startLive();
+	expect(await (await f.linkRestart()).done).toBe("started");
+	f.wedge();
+	const held = await f.linkRestart();
+	expect(await f.holdOffs()).toEqual([WEDGE_RESTART_HOLD_OFF_MS]);
+	const origins = f.origins().length;
+
+	void f.session.stop("operator");
+	f.endHoldOff();
+	expect(await held.done).toBe("stop_failed");
+	expect(f.restarts()).toBe(1);
+	expect(f.probes).toHaveLength(1);
+	expect(f.origins()).toHaveLength(origins);
 });
 
 test("after the hold-off a new wedge is restarted again", async () => {

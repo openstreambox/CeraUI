@@ -62,8 +62,8 @@
   (`recoverWedge`), takes the claim from the Idle that follows, and starts the
   stream itself: the engine restart closes the session no restoration would
   bring back. A tap, a joined Stop, an operator Stop, a Stop that settled late
-  and an engine a restart already replaced never restart it, and the session
-  allows one such restart per hold-off.
+  and an engine a restart already replaced never restart it. The session
+  allows one such restart per hold-off; a wedge inside it waits for it to end.
 */
 
 import type { RestartConnectionOutput } from "@ceraui/rpc/schemas";
