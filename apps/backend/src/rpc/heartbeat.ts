@@ -14,6 +14,7 @@
  */
 import type { Ping } from "@ceraui/rpc/schemas";
 import { logger } from "../helpers/logger.ts";
+import { ROUTINE_READ_TRACE_INTERVAL_MS } from "../helpers/run-trace.ts";
 import { applyJitter } from "../modules/streaming/constants.ts";
 import { broadcast, pruneStaleClients } from "./events.ts";
 
@@ -37,6 +38,13 @@ let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
 
 /** Monotonic tick counter for the debug-level cadence trace. */
 let heartbeatTickCount = 0;
+
+/**
+ * When the cadence trace was last logged, or null for "on the next tick". The
+ * trace proves the loop runs: once at start and then every
+ * {@link ROUTINE_READ_TRACE_INTERVAL_MS}, not on every 5 s tick.
+ */
+let heartbeatTraceAt: number | null = null;
 
 /**
  * Extra work to run on each heartbeat tick (e.g. stream-health broadcast), kept
@@ -70,8 +78,17 @@ export function startHeartbeat(
 	if (heartbeatTimer !== null) {
 		return;
 	}
+	heartbeatTraceAt = null;
 	const tick = (): void => {
-		logger.debug("heartbeat tick", { tick: ++heartbeatTickCount });
+		heartbeatTickCount++;
+		const now = Date.now();
+		if (
+			heartbeatTraceAt === null ||
+			now - heartbeatTraceAt >= ROUTINE_READ_TRACE_INTERVAL_MS
+		) {
+			heartbeatTraceAt = now;
+			logger.debug("heartbeat tick", { tick: heartbeatTickCount });
+		}
 		emitHeartbeat();
 		// A half-open client never advances lastActive; ~3 missed pings (the
 		// client's own staleness window) means the link is gone — drop it so the
