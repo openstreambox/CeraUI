@@ -11,16 +11,12 @@ export function isRecordedSyncRefusal(reason: string | null): boolean {
 }
 
 /**
- * Failures that say nothing about the mirror itself: the unit finished clean
- * (or was never run in this boot) without this run's receipt, or its target
- * read bad after a clean exit. A run started just before a reboot is the
- * common case: its job and refusal die with the boot, and the next boot finds
- * a clean unit and no receipt. A fresh run decides, so these are retried.
+ * A missing unit says nothing about the mirror itself. At startup a clean
+ * unit with no newer receipt can retry after backoff. An incomplete mirror
+ * records a bad target and uses the inactive-slot warning instead.
  */
 export function isTransientSyncFailure(reason: string | null): boolean {
-	return (
-		reason === "slot-sync-unit-absent" || reason === "slot-sync-incomplete"
-	);
+	return reason === "slot-sync-unit-absent";
 }
 
 const SLOT_SYNC_FIRST_RETRY_MS = 15 * 60_000;
