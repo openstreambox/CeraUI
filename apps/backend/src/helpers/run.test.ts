@@ -232,6 +232,17 @@ describe("run() trace lines for routine network reads", () => {
 		expect(traces("run: ip rule show")).toBe(2);
 	});
 
+	test("a read cancelled before it started leaves its first real run traced", async () => {
+		const cancelled = new AbortController();
+		cancelled.abort();
+		await expect(
+			run("ip", ["rule", "show"], { signal: cancelled.signal }),
+		).rejects.toBeInstanceOf(Error);
+		const before = traces("run: ip rule show");
+		await run("ip", ["rule", "show"]);
+		expect(traces("run: ip rule show")).toBe(before + 1);
+	});
+
 	test("quiet still skips the trace entirely", async () => {
 		await run("ip", ["rule", "show"], { quiet: true });
 		expect(traces("run: ip rule show")).toBe(0);

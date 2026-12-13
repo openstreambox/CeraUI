@@ -351,6 +351,8 @@ export async function run(
 	if (traced) logger.debug(`run: ${redacted}`);
 
 	if (opts?.signal?.aborted) {
+		// It never ran: its first real run is still traced.
+		if (routine) routineReadTraces.failed(redacted);
 		throw new RunAbortError(redacted);
 	}
 

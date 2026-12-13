@@ -23,8 +23,8 @@
  * dump`, `nmcli … device status`, `mmcli -K -m N` and so on. A trace line per
  * poll was most of a streaming device's journal while saying nothing new.
  *
- * A routine read (a read-only shape of ip, tc, nft, iw, ifconfig, nmcli or
- * mmcli, classified from its argv alone) is traced the first time it runs,
+ * A routine read (a complete, known read-only form of ip, tc, nft, iw,
+ * ifconfig, nmcli or mmcli, classified from its argv alone) is traced the first time it runs,
  * again on the run after it failed, and otherwise at most once per
  * {@link ROUTINE_READ_TRACE_INTERVAL_MS}. Every other command, and every
  * change, is traced on every run as before. The classification is
@@ -40,28 +40,76 @@ export const ROUTINE_READ_TRACE_INTERVAL_MS = 15 * 60_000;
 export const ROUTINE_READ_TRACE_MAX_KEYS = 256;
 
 const IP_TC_READ_VERBS = new Set(["show", "list", "lst", "get"]);
-// Options that point the command at another namespace or a batch of commands:
-// what runs is no longer the argv we can see, so it is never routine.
-const IP_TC_OPAQUE_OPTIONS = new Set([
-	"-n",
-	"-netns",
-	"-b",
-	"-batch",
-	"-force",
+// Only options that change the output format. Anything else (another
+// namespace, a batch file, `-force`, an option this list does not know) means
+// what runs is not the plain read we can see, so it keeps its line.
+const IP_FORMAT_OPTIONS = new Set([
+	"-4",
+	"-6",
+	"-j",
+	"-json",
+	"-p",
+	"-pretty",
+	"-d",
+	"-details",
+	"-s",
+	"-stats",
+	"-statistics",
+	"-o",
+	"-oneline",
+	"-br",
+	"-brief",
+	"-N",
+	"-Numeric",
 ]);
-const IP_TC_VALUE_OPTIONS = new Set(["-f", "-family", "-rc", "-rcvbuf"]);
+const TC_FORMAT_OPTIONS = new Set([
+	"-s",
+	"-stats",
+	"-statistics",
+	"-d",
+	"-details",
+	"-j",
+	"-json",
+	"-p",
+	"-pretty",
+	"-g",
+	"-graph",
+	"-iec",
+]);
+const IP_VALUE_OPTIONS = new Set(["-f", "-family"]);
+const IP_OBJECTS = new Set([
+	"link",
+	"address",
+	"addr",
+	"route",
+	"rule",
+	"neighbour",
+	"neighbor",
+	"neigh",
+]);
+const TC_OBJECTS = new Set(["qdisc", "class", "filter"]);
 
-/** ip / tc: `[options] OBJECT show|list|get …`. */
-function isIpTcRead(args: readonly string[]): boolean {
-	let i = 0;
-	while (i < args.length && (args[i] ?? "").startsWith("-")) {
-		const opt = args[i] ?? "";
-		if (IP_TC_OPAQUE_OPTIONS.has(opt)) return false;
-		i += IP_TC_VALUE_OPTIONS.has(opt) ? 2 : 1;
-	}
-	const verb = args[i + 1];
-	return verb !== undefined && IP_TC_READ_VERBS.has(verb);
+/** ip / tc: `[format options] OBJECT show|list|get …` for a known object. */
+function ipTcRead(
+	formatOptions: ReadonlySet<string>,
+	valueOptions: ReadonlySet<string>,
+	objects: ReadonlySet<string>,
+) {
+	return (args: readonly string[]): boolean => {
+		let i = 0;
+		while (i < args.length && (args[i] ?? "").startsWith("-")) {
+			const opt = args[i] ?? "";
+			if (valueOptions.has(opt)) i += 2;
+			else if (formatOptions.has(opt)) i += 1;
+			else return false;
+		}
+		return (
+			objects.has(args[i] ?? "") && IP_TC_READ_VERBS.has(args[i + 1] ?? "")
+		);
+	};
 }
+const isIpRead = ipTcRead(IP_FORMAT_OPTIONS, IP_VALUE_OPTIONS, IP_OBJECTS);
+const isTcRead = ipTcRead(TC_FORMAT_OPTIONS, new Set(), TC_OBJECTS);
 
 // nft options that only change output format. `-f`, `-i`, `-c` and the rest
 // read commands from elsewhere or check a ruleset, so they are not routine.
@@ -81,25 +129,67 @@ const NFT_FORMAT_OPTIONS = new Set([
 	"-y",
 	"--numeric-priority",
 ]);
+// What `list` may name, and how many words may follow it: the family, table
+// and object names. nft joins its argv and parses it as a script, so a longer
+// command could carry a second one.
+const NFT_LIST_FORMS: Record<string, number> = {
+	ruleset: 1,
+	tables: 1,
+	table: 2,
+	chains: 1,
+	chain: 3,
+	sets: 1,
+	set: 3,
+	maps: 1,
+	map: 3,
+	counters: 1,
+	counter: 3,
+	quotas: 1,
+	quota: 3,
+	flowtables: 1,
+	flowtable: 3,
+};
+// A plain name: no separator, newline, brace, quote or space nft would parse.
+const NFT_NAME = /^[A-Za-z0-9_.:-]+$/;
 
-/** nft: `[format options] list …`. */
+/** nft: `[format options] list OBJECT [family] [names]`, one command only. */
 function isNftRead(args: readonly string[]): boolean {
 	let i = 0;
 	while (i < args.length && (args[i] ?? "").startsWith("-")) {
 		if (!NFT_FORMAT_OPTIONS.has(args[i] ?? "")) return false;
 		i++;
 	}
-	return args[i] === "list";
+	if (args[i] !== "list") return false;
+	const rest = args.slice(i + 2);
+	const most = NFT_LIST_FORMS[args[i + 1] ?? ""];
+	return (
+		most !== undefined &&
+		rest.length <= most &&
+		rest.every((word) => NFT_NAME.test(word))
+	);
 }
 
-const IW_READ_TAILS = new Set(["dump", "info", "link", "get"]);
-const IW_READ_ALONE = new Set(["dev", "phy", "list"]);
-
-/** iw: a bare `dev`/`phy`/`list`, or a command ending in dump/info/link/get. */
+/**
+ * iw: the complete read forms only. A read word anywhere else may be the
+ * value of a change (`iw dev wlan0 connect link`, where `link` is an SSID).
+ */
 function isIwRead(args: readonly string[]): boolean {
-	if (args.length === 1) return IW_READ_ALONE.has(args[0] ?? "");
-	const last = args[args.length - 1];
-	return last !== undefined && IW_READ_TAILS.has(last);
+	const [first, second, ...tail] = args;
+	if (args.length === 1)
+		return first === "dev" || first === "phy" || first === "list";
+	if (args.length === 2) return first === "reg" && second === "get";
+	if (first === "phy" || first === "wdev")
+		return tail.length === 1 && tail[0] === "info";
+	if (first !== "dev") return false;
+	const read = tail.join(" ");
+	return (
+		read === "info" ||
+		read === "link" ||
+		read === "station dump" ||
+		read === "survey dump" ||
+		read === "scan dump" ||
+		(tail.length === 3 && tail[0] === "station" && tail[1] === "get")
+	);
 }
 
 /** ifconfig: only the full listing. */
@@ -193,8 +283,8 @@ const ROUTINE_READ_SHAPES: Record<
 	string,
 	(args: readonly string[]) => boolean
 > = {
-	ip: isIpTcRead,
-	tc: isIpTcRead,
+	ip: isIpRead,
+	tc: isTcRead,
 	nft: isNftRead,
 	iw: isIwRead,
 	ifconfig: isIfconfigRead,
