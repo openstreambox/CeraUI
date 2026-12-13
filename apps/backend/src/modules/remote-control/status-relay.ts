@@ -15,11 +15,11 @@
  * injected-channel contract. Disconnection does not block local broadcast.
  */
 
+import { strictParseFrame } from "@ceralive/control-protocol/parse";
+import { logger } from "../../helpers/logger.ts";
 import { advanceSeq } from "../../rpc/events.ts";
-import {
-	projectRemoteConfig,
-	projectRemoteStatus,
-} from "../remote/remote-status.ts";
+import { projectPhoneFrame } from "../remote/remote-status.ts";
+import { setup } from "../setup.ts";
 import { isConnected, sendFrame } from "./channel.ts";
 import {
 	ACTIVE_PROFILE_STATUS,
@@ -49,16 +49,18 @@ export interface ControlChannel {
  * detect per-device profile drift. It carries only the four non-secret
  * StreamConfig fields (presetId/latencyMs/fecEnabled/recoveryMode), never a key or
  * token — unlike `telemetry`, which is emitted directly (not via `broadcastMsg`)
- * and so is deliberately absent here.
+ * and is explicitly projected here.
  */
+// Notifications use the dedicated notification-only snapshot relay, never this
+// generic bridge: producer text/params require a stricter projection.
 export const RELAYABLE_TYPES = [
+	"telemetry",
 	"status",
 	"config",
 	"sensors",
 	"netif",
 	"modems",
 	"device-stats",
-	"notifications",
 	"device.activeProfile",
 ] as const;
 export type RelayableType = (typeof RELAYABLE_TYPES)[number];
@@ -76,6 +78,7 @@ export function isRelayable(type: string): boolean {
  */
 let channel: ControlChannel | null = null;
 const activeProfileChannel = { isConnected, sendFrame };
+let warnedInvalidFrame = false;
 
 /** Wire (or clear) the control channel. Task 13 calls this once the WS is up. */
 export function setControlChannel(next: ControlChannel | null): void {
@@ -124,10 +127,11 @@ export function relayStatusToGateway(
 		return false;
 	}
 
-	const remotePayload =
-		type === "config"
-			? projectRemoteConfig(payload)
-			: projectRemoteStatus(payload);
+	if (!isRelayable(type)) return false;
+	const phoneBox = setup.engine === "none";
+	const remotePayload = projectPhoneFrame(type, payload, phoneBox, "cloud");
+	if (remotePayload === undefined && (phoneBox || payload !== undefined))
+		return false;
 	const frame: Status = {
 		v: PROTOCOL_VERSION,
 		kind: "status",
@@ -139,6 +143,15 @@ export function relayStatusToGateway(
 			: { payload: remotePayload as Record<string, unknown> }),
 	};
 
+	try {
+		strictParseFrame(frame);
+	} catch {
+		if (!warnedInvalidFrame) {
+			warnedInvalidFrame = true;
+			logger.warn("remote status frame rejected by protocol schema");
+		}
+		return false;
+	}
 	return target === activeProfileChannel
 		? sendFrame(frame)
 		: target.sendFrame(frame) === true;

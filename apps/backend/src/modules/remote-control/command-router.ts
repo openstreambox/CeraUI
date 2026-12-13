@@ -24,13 +24,14 @@
  */
 
 import { logger } from "../../helpers/logger.ts";
+import { redactStreamIdText } from "../../helpers/stream-id-secret.ts";
 import type { RPCContext } from "../../rpc/types.ts";
-import { projectRemoteConfig } from "../remote/remote-status.ts";
 import { sendFrame } from "./channel.ts";
 import {
 	getSharedSeenCidStore,
 	type SeenCidStore,
 } from "./command-idempotency.ts";
+import { projectCommandResult } from "./command-result-dto.ts";
 import { buildControlContext } from "./control-context.ts";
 import { routeInternalCommand } from "./internal-command-router.ts";
 import {
@@ -179,7 +180,7 @@ function buildResult(frame: Command, payload: ResultPayload): Result {
 		type: frame.type,
 		cid: frame.cid,
 		...(frame.role !== undefined ? { role: frame.role } : {}),
-		payload: { ...payload, applied: projectRemoteConfig(payload.applied) },
+		payload: projectCommandResult(frame.type, payload),
 	};
 }
 
@@ -280,7 +281,9 @@ export async function routeCommand(
 		const result = await dispatcher(frame, deps.context);
 		emit(deps, frame, toResultPayload(result));
 	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
+		const message = redactStreamIdText(
+			err instanceof Error ? err.message : String(err),
+		);
 		logger.warn(`control-command: ${frame.type} failed: ${message}`);
 		emit(deps, frame, { ok: false, applied: null, error: message });
 	}
