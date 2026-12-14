@@ -25,6 +25,7 @@ import * as runner from "../helpers/run.ts";
 import * as nmSecrets from "../modules/network/network-manager-secret.ts";
 import {
 	getHotspotCredentials,
+	hotspotCredentialsStore,
 	initHotspotCredentials,
 	PREVIOUS_CONNS_LIMIT,
 	rememberHotspotCredentials,
@@ -43,6 +44,7 @@ import {
 	prepareHotspotForInterface,
 	startHotspotForInterface,
 } from "../modules/wifi/wifi-hotspot-activation.ts";
+import { autoSelectionForProfile } from "../modules/wifi/wifi-hotspot-auto-channel.ts";
 import {
 	findHotspotConnForAdapter,
 	type HotspotProfileDeps,
@@ -343,6 +345,339 @@ describe("hotspot start — identity reuse", () => {
 			"up:orphan-uuid",
 			"autoconnect:orphan-uuid",
 		]);
+	});
+
+	test("a saved Auto profile comes up on the scanned 2.4 GHz channel and returns to Auto", async () => {
+		const order: string[] = [];
+		const rec = makeRecorder({
+			findHotspotConn: async () => ({
+				uuid: "auto-uuid",
+				ssid: "CERALIVE_9ca7",
+				password: "old-secret",
+				channel: "auto",
+			}),
+			readChannelScan: async () => [
+				{ chan: 1, signal: 90 },
+				{ chan: 6, signal: 85 },
+			],
+			nmConnSetFields: async (uuid, fields) => {
+				const band = fields["802-11-wireless.band"];
+				if (band !== undefined)
+					order.push(
+						`channel:${uuid}:${band}/${fields["802-11-wireless.channel"]}`,
+					);
+				return true;
+			},
+			nmConnect: async (uuid) => {
+				order.push(`up:${uuid}`);
+				return true;
+			},
+		});
+		rec.store.set(PERM_MAC, {
+			conn: "auto-uuid",
+			ssid: "CERALIVE_9ca7",
+			password: "old-secret",
+		});
+		const iface = makeHotspotIface();
+		iface.hotspot.derivedChannels = [1, 6, 11].map((channel) => ({
+			channel,
+			freqMhz: 2407 + channel * 5,
+			band: "bg" as const,
+		}));
+		iface.hotspot.availableChannels = [
+			"auto",
+			"auto_24",
+			"ch_1",
+			"ch_6",
+			"ch_11",
+		];
+		await startHotspotForInterface(PERM_MAC, iface, rec.deps);
+
+		expect(order).toEqual([
+			"channel:auto-uuid:bg/11",
+			"up:auto-uuid",
+			"channel:auto-uuid:/",
+		]);
+		expect(iface.hotspot.channel).toBe("auto");
+		expect(rec.store.get(PERM_MAC)).toMatchObject({ channel: "auto" });
+	});
+
+	describe("a saved Auto profile on the real store", () => {
+		const AUTO_SSID = "CERALIVE_9ca7";
+		const AUTO_PSK = "auto-secret-1";
+		const derived24 = [1, 6, 11].map((channel) => ({
+			channel,
+			freqMhz: 2407 + channel * 5,
+			band: "bg" as const,
+		}));
+
+		/** A start against `auto-uuid` whose writes and Up follow `over`. */
+		function autoStart(
+			over: {
+				up?: boolean;
+				restore?: boolean;
+				bind?: boolean;
+				scan?: { chan: number; signal: number }[];
+				onRefresh?: (iface: WifiInterfaceWithHotspot) => void;
+				onScan?: (iface: WifiInterfaceWithHotspot) => void;
+				/** Runs inside the binding write, before it answers. */
+				onBind?: () => void;
+			} = {},
+		) {
+			const order: string[] = [];
+			const iface = makeHotspotIface();
+			iface.hotspot.channel = "auto";
+			iface.hotspot.derivedChannels = derived24;
+			iface.hotspot.availableChannels = [
+				"auto",
+				"auto_24",
+				"ch_1",
+				"ch_6",
+				"ch_11",
+			];
+			rememberHotspotCredentials(PERM_MAC, {
+				conn: "auto-uuid",
+				ssid: AUTO_SSID,
+				password: AUTO_PSK,
+				channel: "auto",
+			});
+			const rec = makeRecorder({
+				credentials: hotspotCredentialsStore,
+				findHotspotConn: async () => ({
+					uuid: "auto-uuid",
+					ssid: AUTO_SSID,
+					password: AUTO_PSK,
+					channel: "auto",
+				}),
+				wifiUpdateSavedConns: async () => over.onRefresh?.(iface),
+				readChannelScan: async () => {
+					order.push("scan");
+					over.onScan?.(iface);
+					return (
+						over.scan ?? [
+							{ chan: 1, signal: 90 },
+							{ chan: 6, signal: 85 },
+						]
+					);
+				},
+				nmConnSetFields: async (uuid, fields) => {
+					const band = fields["802-11-wireless.band"];
+					if (band === undefined) return true;
+					order.push(
+						`channel:${uuid}:${band}/${fields["802-11-wireless.channel"]}`,
+					);
+					if (band !== "") over.onBind?.();
+					return band === "" ? over.restore !== false : over.bind !== false;
+				},
+				nmConnect: async (uuid) => {
+					order.push(`up:${uuid}`);
+					return over.up !== false;
+				},
+			});
+			return { order, iface, rec };
+		}
+
+		/** Discovery reading `auto-uuid` back from NetworkManager as `band`/`channel`. */
+		async function rediscover(band: string, channel: string) {
+			const read = spyOn(runner, "run").mockImplementation(
+				async (_bin, args) => {
+					const fields: Record<string, string> = {
+						"connection.autoconnect-priority": "999",
+						"802-11-wireless.ssid": AUTO_SSID,
+						"802-11-wireless-security.psk": AUTO_PSK,
+						"802-11-wireless.band": band,
+						"802-11-wireless.channel": channel,
+						"802-11-wireless.hidden": "no",
+						"802-11-wireless-security.key-mgmt": "wpa-psk",
+						"802-11-wireless-security.pairwise": "ccmp",
+						"802-11-wireless-security.group": "ccmp",
+						"802-11-wireless-security.proto": "rsn",
+						"802-11-wireless-security.pmf": "1",
+						"connection.interface-name": "",
+						"802-11-wireless.mac-address": PERM_MAC,
+						"connection.id": "Hotspot",
+						"802-11-wireless.mode": "ap",
+					};
+					return nmcliFieldOutput(args, (field) => fields[field] ?? "");
+				},
+			);
+			try {
+				await handleHotspotConn(PERM_MAC, "auto-uuid", { active: true });
+			} finally {
+				read.mockRestore();
+			}
+		}
+
+		test("a failed Up puts the profile back on Auto before the start answers", async () => {
+			const { order, iface, rec } = autoStart({ up: false });
+			addWifiInterface(PERM_MAC, iface);
+			expect(
+				(await startHotspotForInterface(PERM_MAC, iface, rec.deps)).success,
+			).toBe(false);
+			expect(order.filter((o) => o.startsWith("channel:"))).toEqual([
+				"channel:auto-uuid:bg/11",
+				"channel:auto-uuid:/",
+			]);
+			expect(getHotspotCredentials(PERM_MAC)?.autoChannel).toBeUndefined();
+		});
+
+		test("a failed Up whose restore also fails keeps Auto through rediscovery", async () => {
+			const { iface, rec } = autoStart({ up: false, restore: false });
+			addWifiInterface(PERM_MAC, iface);
+			await startHotspotForInterface(PERM_MAC, iface, rec.deps);
+			expect(getHotspotCredentials(PERM_MAC)?.autoChannel).toEqual({
+				conn: "auto-uuid",
+				channel: "11",
+			});
+			await rediscover("bg", "11");
+			expect(iface.hotspot.channel).toBe("auto");
+			expect(getHotspotCredentials(PERM_MAC)?.channel).toBe("auto");
+		});
+
+		describe("a later start whose binding write is refused", () => {
+			/** Leaves `auto-uuid` on 11 with its marker, then starts again toward 6. */
+			async function retry(restore: boolean, onBind?: () => void) {
+				const first = autoStart({ up: false, restore: false });
+				addWifiInterface(PERM_MAC, first.iface);
+				await startHotspotForInterface(PERM_MAC, first.iface, first.rec.deps);
+				const again = autoStart({
+					bind: false,
+					restore,
+					onBind,
+					scan: [
+						{ chan: 1, signal: 90 },
+						{ chan: 11, signal: 85 },
+					],
+				});
+				addWifiInterface(PERM_MAC, again.iface);
+				expect(
+					(
+						await startHotspotForInterface(
+							PERM_MAC,
+							again.iface,
+							again.rec.deps,
+						)
+					).success,
+				).toBe(false);
+				return again;
+			}
+
+			test("keeps the earlier marker, so rediscovery still keeps Auto", async () => {
+				const { iface } = await retry(false);
+				expect(getHotspotCredentials(PERM_MAC)?.autoChannel).toEqual({
+					conn: "auto-uuid",
+					channel: "11",
+				});
+				await rediscover("bg", "11");
+				expect(iface.hotspot.channel).toBe("auto");
+			});
+
+			test("a crash during that write still keeps Auto on the next discovery", async () => {
+				// The store as a restart would find it if the box died mid-write.
+				let atWrite: ReturnType<typeof getHotspotCredentials>;
+				await retry(false, () => {
+					atWrite = structuredClone(getHotspotCredentials(PERM_MAC));
+				});
+				expect(atWrite?.autoChannel).toMatchObject({
+					conn: "auto-uuid",
+					channel: "6",
+					pending: true,
+					previous: "11",
+				});
+				// Profile still on 11 (write not applied) or already on 6 (applied).
+				for (const channel of ["11", "6"])
+					expect(
+						autoSelectionForProfile(atWrite, "auto-uuid", "bg", channel),
+					).toBe("auto");
+			});
+
+			test("still puts the profile back on Auto before the start answers", async () => {
+				const { order } = await retry(true);
+				expect(order.filter((o) => o.startsWith("channel:"))).toEqual([
+					"channel:auto-uuid:bg/6",
+					"channel:auto-uuid:/",
+				]);
+				expect(getHotspotCredentials(PERM_MAC)?.autoChannel).toBeUndefined();
+			});
+		});
+
+		test("a refused restore after a good Up keeps Auto through rediscovery", async () => {
+			const { order, iface, rec } = autoStart({ restore: false });
+			addWifiInterface(PERM_MAC, iface);
+			expect(await startHotspotForInterface(PERM_MAC, iface, rec.deps)).toEqual(
+				{ success: true },
+			);
+			expect(order).toContain("up:auto-uuid");
+			await rediscover("bg", "11");
+			expect(iface.hotspot.channel).toBe("auto");
+			expect(getHotspotCredentials(PERM_MAC)?.channel).toBe("auto");
+			// An edit to another channel is the operator's, and it is adopted.
+			await rediscover("bg", "1");
+			expect(iface.hotspot.channel).toBe("ch_1");
+			expect(getHotspotCredentials(PERM_MAC)?.autoChannel).toBeUndefined();
+		});
+
+		test("an external edit read by the saved-profile refresh is not overwritten", async () => {
+			const { order, iface, rec } = autoStart({
+				onRefresh: (row) => {
+					row.hotspot.channel = "ch_1";
+				},
+			});
+			await startHotspotForInterface(PERM_MAC, iface, rec.deps);
+			expect(order).not.toContain("scan");
+			// Only the operator's channel is written, never Auto or a scanned one.
+			expect(order.filter((o) => o.startsWith("channel:"))).toEqual([
+				"channel:auto-uuid:bg/1",
+			]);
+			expect(iface.hotspot.channel).toBe("ch_1");
+		});
+
+		test("a selection changed during the scan read refuses the stale binding", async () => {
+			const { order, iface, rec } = autoStart({
+				onScan: (row) => {
+					row.hotspot.channel = "ch_1";
+				},
+			});
+			await startHotspotForInterface(PERM_MAC, iface, rec.deps);
+			expect(order.filter((o) => o.startsWith("channel:"))).toEqual([]);
+			expect(order).not.toContain("up:auto-uuid");
+			expect(iface.hotspot.channel).toBe("ch_1");
+		});
+	});
+
+	test("a 5 GHz-only adapter's Auto never inherits another radio's 2.4 GHz channels", async () => {
+		const bands: string[] = [];
+		const rec = makeRecorder({
+			findHotspotConn: async () => ({
+				uuid: "auto-uuid",
+				ssid: "CERALIVE_9ca7",
+				password: "old-secret",
+				channel: "auto",
+			}),
+			readChannelScan: async () => [],
+			nmConnSetFields: async (_uuid, fields) => {
+				const band = fields["802-11-wireless.band"];
+				if (band !== undefined) bands.push(band);
+				return true;
+			},
+		});
+		rec.store.set(PERM_MAC, {
+			conn: "auto-uuid",
+			ssid: "CERALIVE_9ca7",
+			password: "old-secret",
+		});
+		const iface = makeHotspotIface();
+		iface.hotspot.channel = "auto";
+		iface.hotspot.bandCapability = ["auto", "auto_50"];
+		iface.hotspot.availableChannels = ["auto", "auto_50", "ch_36", "ch_40"];
+		iface.hotspot.derivedChannels = [
+			{ channel: 6, freqMhz: 2437, band: "bg" },
+			{ channel: 36, freqMhz: 5180, band: "a" },
+			{ channel: 40, freqMhz: 5200, band: "a" },
+		];
+		await startHotspotForInterface(PERM_MAC, iface, rec.deps);
+		expect(bands).not.toContain("bg");
+		expect(rec.activated).toEqual(["auto-uuid"]);
 	});
 
 	test("autoconnect is never armed on a profile that failed to come up", async () => {
