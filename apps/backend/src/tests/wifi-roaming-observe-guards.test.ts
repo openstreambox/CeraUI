@@ -29,6 +29,7 @@ const EXPECTED = [
 	"runtime.ts",
 	"sender-links.ts",
 	"sender-port.ts",
+	"stall-watch.ts",
 	"steer-candidates.ts",
 	"steer-policy.ts",
 	"steer-receipt.ts",
@@ -181,6 +182,7 @@ const ALLOWED_IMPORTS = new Set([
 	"./radio-port.ts",
 	"./sender-links.ts",
 	"./sender-port.ts",
+	"./stall-watch.ts",
 	"./steer-candidates.ts",
 	"./steer-policy.ts",
 	"./steer-receipt.ts",
@@ -331,6 +333,7 @@ describe("the roaming observer acts on nothing", () => {
 		const TYPES_ONLY = new Set([
 			"../roaming-move-mark.ts",
 			"./nm-actuator.ts",
+			"./stall-watch.ts",
 			"./steer-coordinator.ts",
 			"@ceraui/srtla-send/control",
 		]);
@@ -433,9 +436,11 @@ describe("the roaming observer acts on nothing", () => {
 				"./observer.ts": ["ObserverStatus"],
 				"./radio-port.ts": ["apOnPhyOf", "parseIwDev"],
 				"./sender-port.ts": ["startTimeOf"],
+				"./stall-watch.ts": ["StallFire"],
 				"./steer-coordinator.ts": ["SteerCoordinator"],
 				"./steer-loop.ts": ["SteerLoop", "SteerMarkPoll"],
 				"./steer-mark-first.ts": ["MarkPort"],
+				"./steer-policy.ts": ["SteerMode"],
 				"./steer-receipt.ts": ["MovePath"],
 				"./steer-retire.ts": ["FLAG_OFF_MS", "ownedLeft"],
 				"./steer-sender.ts": ["StreamView"],
@@ -540,9 +545,20 @@ describe("the roaming observer acts on nothing", () => {
 				"runtime.ts: run",
 				"runtime.ts: run",
 				"runtime.ts: run",
+				// The stall watch: the run helper imported, and the one station
+				// dump of one radio through it.
+				"stall-watch.ts: run",
+				"stall-watch.ts: run",
+				"stall-watch.ts: run",
 			].sort(),
 		);
 		expect(code(read("radio-port.ts"))).toContain('deps.run("iw", args, {');
+		// The stall watch's one call: iw's station dump of one named radio.
+		const stall = code(read("stall-watch.ts")).replace(/\s+/g, " ");
+		expect(stall.match(/\brun\(/g)).toEqual(["run("]);
+		expect(stall).toContain(
+			'run( "iw", ["dev", argMatch(ID_RE, ifname), "station", "dump"], {',
+		);
 		// The wrapper is never aliased, passed on or called with a computed
 		// argument: its name appears exactly at its definition and its two reads.
 		const refs = sources.flatMap((file) =>

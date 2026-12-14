@@ -79,6 +79,35 @@ describe("the rescue level", () => {
 		});
 	});
 
+	test("a fire named by the observer's radio id is matched by its interface", async () => {
+		const b = await streaming({ now: true });
+		const worlds = worldsOf(b);
+		b.co.stalled({ ...fireOf(b), radio: "02:11:22:33:44:55/1:1:p" });
+		await b.round();
+		expect(worlds[0]?.radios.find((r) => r.id === ID0)?.stalled).toEqual({
+			origin: O,
+			at: b.nm.now,
+		});
+		const real = b.act.lastScan;
+		b.act.lastScan = async () => b.nm.now - 500;
+		expect(await b.co.hold("02:11:22:33:44:55/1:1:p", "wlan0")).toBe(
+			"scanning",
+		);
+		b.act.lastScan = real;
+	});
+
+	test("a fire on an interface the box does not list is dropped", async () => {
+		const b = await streaming({ now: true });
+		const worlds = worldsOf(b);
+		b.co.stalled({ ...fireOf(b), radio: "x/9", ifname: "wlan9" });
+		await b.round();
+		expect(worlds[0]?.radios.every((r) => r.stalled === null)).toBe(true);
+		expect(b.lines.find((l) => l.event === "steer-stall")).toMatchObject({
+			ifname: "wlan9",
+			dropped: "unknown-radio",
+		});
+	});
+
 	test("a fire that no longer stands is dropped", async () => {
 		const current = { now: true };
 		const b = await streaming(current);
@@ -98,7 +127,7 @@ describe("the rescue level", () => {
 		expect(await b.co.hold(ID0, "wlan0")).toBeNull();
 		const real = b.act.lastScan;
 		b.act.lastScan = async () => b.nm.now - 500;
-		expect(await b.co.hold(ID0, "wlan0")).toBe("scan");
+		expect(await b.co.hold(ID0, "wlan0")).toBe("scanning");
 		b.act.lastScan = real;
 		b.work = { quiet: true, generation: 1 };
 		expect(await b.co.hold(ID0, "wlan0")).toBe("wifi-busy");

@@ -380,10 +380,20 @@ export class SteerCoordinator {
 
 	/**
 	 * The stall watch fired: the AP it stalled on is held, and a round runs
-	 * now on it.
+	 * now on it. The watch names radios as the observer does, so the fire is
+	 * matched to this box's radio by its interface.
 	 */
 	stalled(fire: StallFire): void {
-		this.stalls.set(fire.radio, fire);
+		const row = this.known.find((r) => r.identity.ifname === fire.ifname);
+		if (row === undefined) {
+			this.deps.journal({
+				event: "steer-stall",
+				...fire,
+				dropped: "unknown-radio",
+			});
+			return;
+		}
+		this.stalls.set(row.id, fire);
 		const at = this.settled.get(fire.ifname);
 		const now = this.deps.boottimeMs();
 		if (at !== undefined && at.bssid === fire.origin && now !== undefined)
@@ -401,13 +411,11 @@ export class SteerCoordinator {
 	 * Why the stall watch should not fire on the radio now, or null: it
 	 * scans or just did, somebody works on Wi-Fi, or an operation is open.
 	 */
-	async hold(radio: string, ifname: string): Promise<string | null> {
+	async hold(_radio: string, ifname: string): Promise<string | null> {
 		const { actuator } = this.deps;
 		if (this.runner.busy) return "operation-open";
 		if (this.deps.wifiWork().quiet) return "wifi-busy";
-		const row = this.known.find(
-			(r) => r.id === radio && r.identity.ifname === ifname,
-		);
+		const row = this.known.find((r) => r.identity.ifname === ifname);
 		if (row === undefined) return null;
 		const bound = await actuator.bind(row.identity);
 		if (!bound.ok) return null;
@@ -416,13 +424,13 @@ export class SteerCoordinator {
 			actuator.client(bound.value),
 		]);
 		const boot = this.deps.boottimeMs();
-		if (client.ok && client.value.scanning === true) return "scan";
+		if (client.ok && client.value.scanning === true) return "scanning";
 		if (
 			scanned !== null &&
 			boot !== undefined &&
 			boot - scanned < STALL_SCAN_TAIL_MS
 		)
-			return "scan";
+			return "scanning";
 		return null;
 	}
 

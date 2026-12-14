@@ -17,6 +17,7 @@ import type { SupplicantStateSink } from "../wifi-supplicant-state.ts";
 import type { ObserverStatus } from "./observer.ts";
 import type { RadioRead, RadioView } from "./radio-port.ts";
 import { createObserverRuntime, sweepLeftovers } from "./runtime.ts";
+import type { StallFire } from "./stall-watch.ts";
 import type { SteerLine } from "./steer-coordinator.ts";
 import { SteerLoop } from "./steer-loop.ts";
 import { ownedLeft } from "./steer-retire.ts";
@@ -689,6 +690,81 @@ describe("the level steer, put together", () => {
 		expect(b.fault).toBeNull();
 	});
 });
+
+describe("the level rescue, put together", () => {
+	const fireOn = (b: TestBox): StallFire => ({
+		radio: view("wlan0").id,
+		ifname: "wlan0",
+		origin: O,
+		path: "mintx",
+		stalledMs: 420,
+		inactiveMs: 430,
+		txDuring: 9,
+		at: b.nm.now,
+	});
+	function rescuing(b: TestBox, current: { now: boolean }) {
+		const s = createSteering(b.io, {
+			movePath: "in-bond",
+			mode: "rescue",
+			stallCurrent: () => current.now,
+			stream: () => b.stream,
+			poll: async () => {
+				b.polls += 1;
+			},
+			journal: (l) => b.lines.push(l),
+		});
+		const rounds = async (ms: number) => {
+			for (let t = 0; t < ms; t += 100) {
+				if (t % 1_000 === 0) {
+					if (b.stream?.state === "streaming") s.reply(stats(b.nm.now));
+					s.round(READ, null);
+				}
+				await b.step(100);
+			}
+		};
+		return { s, rounds };
+	}
+
+	test("moves nothing on its own; a fire of the stall watch moves its radio off that AP", async () => {
+		const b = make();
+		const { s, rounds } = rescuing(b, { now: true });
+		await rounds(8_000);
+		b.stream = { state: "streaming", generation: 1 };
+		await rounds(30_000);
+		expect(sent(b)).toEqual([]);
+		expect(locks(b)).toEqual([null, null]);
+		expect(await s.hold(view("wlan0").id, "wlan0")).toBeNull();
+		s.stalled(fireOn(b));
+		await rounds(5_000);
+		expect(b.lines.find((l) => l.event === "steer-stall")).toMatchObject({
+			ifname: "wlan0",
+			origin: O,
+		});
+		expect(sent(b)).toContain("stall move");
+		expect(b.nm.position(b.r0)).not.toBe(O);
+		const stop = s.stop("stop");
+		for (let i = 0; i < 20; i++) await b.step(100);
+		await stop;
+	});
+
+	test("after the stop a fire changes nothing and the watch is held", async () => {
+		const b = make();
+		const { s, rounds } = rescuing(b, { now: true });
+		await rounds(8_000);
+		b.stream = { state: "streaming", generation: 1 };
+		await rounds(10_000);
+		const stop = s.stop("stop");
+		for (let i = 0; i < 20; i++) await b.step(100);
+		await stop;
+		const lines = b.lines.length;
+		s.stalled(fireOn(b));
+		for (let i = 0; i < 50; i++) await b.step(100);
+		expect(b.lines.length).toBe(lines);
+		expect(sent(b)).toEqual([]);
+		expect(await s.hold(view("wlan0").id, "wlan0")).toBe("stopped");
+	});
+});
+
 
 describe("a link that is taken out first", () => {
 	const weak = {
