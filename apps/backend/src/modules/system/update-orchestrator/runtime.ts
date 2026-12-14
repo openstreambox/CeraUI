@@ -2483,8 +2483,23 @@ async function maybeStartOsStage(
 		return;
 	}
 	const onlyMetered = await deps.onlyMeteredCandidateExists();
-	if (deps.isOsStageReady && !(await deps.isOsStageReady()))
-		return bypassIdle ? await deps.explainOsStageNotReady?.() : undefined;
+	if (deps.isOsStageReady && !(await deps.isOsStageReady())) {
+		if (!bypassIdle) return;
+		// The explanation is only true for the offer and owners seen here: a
+		// withdrawn offer reads as absent and a new blocker as busy, both before
+		// the observation starts and after it resolves.
+		const superseded = (): "busy" | "stale" | undefined => {
+			if (osCandidate !== candidate) return "stale";
+			if (osStageBlocked()) return "busy";
+			return state.osStageRecovery !== recovery ? "stale" : undefined;
+		};
+		const before = superseded();
+		if (before) return before === "busy" ? "busy" : undefined;
+		const reason = await deps.explainOsStageNotReady?.();
+		const after = superseded();
+		if (after) return after === "busy" ? "busy" : undefined;
+		return reason;
+	}
 	await using controlLease = await acquireRuntimeOsStageControl();
 	if (!controlLease.held()) return;
 	const persisted = await (deps.readPersistedState ?? loadOrchestratorState)();

@@ -3,13 +3,17 @@ import { rmSync } from "node:fs";
 import { OsStageError } from "../modules/system/update-orchestrator/os-stage-error.ts";
 import {
 	admitAndPrepareStreamStart,
+	checkUpdatesNow,
 	getOrchestratorState,
 	installUpdatesNow,
 	resetOrchestratorRuntimeForTest,
 	runOrchestratorTick,
 } from "../modules/system/update-orchestrator/runtime.ts";
 import { quarantineDirs } from "./helpers/orchestrator-runtime-harness.ts";
-import { harness } from "./helpers/orchestrator-runtime-os-scheduler.ts";
+import {
+	harness,
+	manifest,
+} from "./helpers/orchestrator-runtime-os-scheduler.ts";
 
 afterEach(() => {
 	resetOrchestratorRuntimeForTest();
@@ -178,6 +182,58 @@ test("Install names an unproven running slot instead of not_available", async ()
 	const reply = await installUpdatesNow();
 	// Then the refusal says why, and nothing stages.
 	expect(reply).toEqual({ started: false, reason: "slot_health_pending" });
+	expect(h.calls.stages).toBe(0);
+});
+
+test("Install drops the slot health reason when a Check removes the offer meanwhile", async () => {
+	// Given an unproven running slot and an offer that a concurrent Check
+	// will withdraw while the explanation is still observing.
+	let offered = true;
+	const h = harness([], {
+		isUpdateAdmissionReady: async () => true,
+		isOsStageReady: async () => false,
+		checkOsManifest: async () =>
+			offered
+				? {
+						available: true,
+						rateLimited: false,
+						failed: false,
+						reason: "",
+						manifest,
+					}
+				: { available: false, rateLimited: false, failed: false, reason: "" },
+		explainOsStageNotReady: async () => {
+			offered = false;
+			await checkUpdatesNow();
+			return "slot_health_pending";
+		},
+	});
+	// When the explanation resolves after the offer is gone.
+	const reply = await installUpdatesNow();
+	// Then Install reports the absent offer, not a stale slot health wait.
+	expect(offered).toBe(false);
+	expect(getOrchestratorState().phase).not.toBe("os-available");
+	expect(reply).toEqual({ started: false, reason: "not_available" });
+	expect(h.calls.stages).toBe(0);
+});
+
+test("Install reports busy when a stage blocker appears during the slot health explanation", async () => {
+	// Given an unproven running slot and a stream that starts while the
+	// explanation is still observing.
+	let live = false;
+	const h = harness([], {
+		isUpdateAdmissionReady: async () => true,
+		isStreamLive: () => live,
+		isOsStageReady: async () => false,
+		explainOsStageNotReady: async () => {
+			live = true;
+			return "slot_health_pending";
+		},
+	});
+	// When the explanation resolves.
+	const reply = await installUpdatesNow();
+	// Then the blocker outranks the explanation.
+	expect(reply).toEqual({ started: false, reason: "busy" });
 	expect(h.calls.stages).toBe(0);
 });
 
