@@ -541,6 +541,35 @@ describe("a refused check is said on the page, not only in the dialog", () => {
 		);
 	});
 
+	it("says why Install found nothing to start while the running system is unconfirmed", async () => {
+		// Given a device that has not yet confirmed the system it booted.
+		const surface = await openSurface();
+		const install = surface.installNow();
+		await settle();
+
+		// When Install is refused for that reason.
+		answer("system.installUpdatesNow", {
+			success: false,
+			error: "slot_health_pending",
+		});
+		await settle();
+		answer("system.getUpdateDetails", OFFERED);
+		await install;
+
+		// Then the toast names the wait, not "nothing to install".
+		expect(surface.refusal).toEqual({
+			action: "install",
+			reason: "slot_health_pending",
+		});
+		expect(toast.warning).toHaveBeenCalledWith(
+			en.settings.updates.refusal.title,
+			{ description: en.settings.updates.refusal.slotHealthPending },
+		);
+		expect(en.settings.updates.refusal.slotHealthPending).not.toBe(
+			en.settings.updates.refusal.notAvailable,
+		);
+	});
+
 	it("a refused package update says the same reason as the Packages band", async () => {
 		// Given a legacy device whose package updater cannot start, when
 		// Update is pressed.

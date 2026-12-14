@@ -1457,6 +1457,7 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	["update-orchestrator: OS recovery evidence unreadable"],
 	["update-orchestrator: OS stage admission refused"],
 	["update-orchestrator: OS stage proof decision"],
+	["update-orchestrator: OS stage refusal unexplained"],
 	["update-orchestrator: OS staging attempt settled"],
 	["update-orchestrator: OS writer quiescence unproven"],
 	["update-orchestrator: OS writer state unreadable"],

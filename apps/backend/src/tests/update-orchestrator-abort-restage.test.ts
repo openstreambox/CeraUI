@@ -166,6 +166,21 @@ test("Install keeps not_available for a readiness refusal with no stage blocker"
 	expect(h.calls.stages).toBe(0);
 });
 
+test("Install names an unproven running slot instead of not_available", async () => {
+	// Given an OS offer whose stage readiness fails only because this boot has
+	// not yet proven the running slot healthy.
+	const h = harness([], {
+		isUpdateAdmissionReady: async () => true,
+		isOsStageReady: async () => false,
+		explainOsStageNotReady: async () => "slot_health_pending",
+	});
+	// When an operator asks to install.
+	const reply = await installUpdatesNow();
+	// Then the refusal says why, and nothing stages.
+	expect(reply).toEqual({ started: false, reason: "slot_health_pending" });
+	expect(h.calls.stages).toBe(0);
+});
+
 test("Install keeps not_available when CONTROL is lost during the persisted-state read", async () => {
 	// Given an available OS offer and a lease that is initially held.
 	let held = true;

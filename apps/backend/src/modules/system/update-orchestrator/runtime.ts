@@ -183,6 +183,7 @@ import {
 } from "./os-runtime-control.ts";
 import { readRuntimeOsSettlementEvidence } from "./os-runtime-evidence.ts";
 import { OsSettlementPersistence } from "./os-settlement-persistence.ts";
+import type { OsStageOperatorRefusal } from "./os-stage-admission-diagnostics.ts";
 import type {
 	acquireOsStageControlLease,
 	OsStageControlLease,
@@ -215,6 +216,7 @@ import {
 } from "./os-stage-retry.ts";
 import {
 	ensureOsUpdateAdmissionReady,
+	explainOsStageNotReady,
 	isOsStageReady,
 	type OsStartupDeps,
 	type OsWriterObservation,
@@ -415,6 +417,10 @@ export interface OrchestratorRuntimeDeps {
 	/** This device's recorded boots, oldest first; defaults to the event store. */
 	readonly readRecordedBoots?: () => readonly OsRecordedBoot[];
 	readonly isOsStageReady?: () => Promise<boolean>;
+	/** Read only after a manual Install found stage readiness false. */
+	readonly explainOsStageNotReady?: () => Promise<
+		OsStageOperatorRefusal | undefined
+	>;
 	readonly isUpdateAdmissionReady?: () => Promise<boolean>;
 	readonly readOsStageJob?: typeof readOsStageJob;
 	readonly osStageStartupDeps?: Partial<OsStartupDeps>;
@@ -545,6 +551,7 @@ export const defaultOrchestratorRuntimeDeps: OrchestratorRuntimeDeps = {
 			isBoardCapabilityDenied("os-updates") || !boardUpdateAdmissionAllowed()
 		) &&
 		(!(await hasCapability("os-updates")) || (await isOsStageReady())),
+	explainOsStageNotReady: () => explainOsStageNotReady(),
 	isUpdateAdmissionReady: async () => {
 		if (isBoardCapabilityDenied("os-updates") || !boardUpdateAdmissionAllowed())
 			return false;
@@ -1138,7 +1145,8 @@ export type ManualInstallOutcome =
 				| "busy"
 				| "not_available"
 				| "stream_active"
-				| "booted_version_unknown";
+				| "booted_version_unknown"
+				| OsStageOperatorRefusal;
 	  };
 
 const PACKAGE_PIPELINE_BUSY_PHASES: readonly OrchestratorState["phase"][] = [
@@ -2438,7 +2446,7 @@ function osStageBlocked(): boolean {
 
 async function maybeStartOsStage(
 	bypassIdle: boolean,
-): Promise<"busy" | undefined> {
+): Promise<"busy" | OsStageOperatorRefusal | undefined> {
 	if (osSettlementPersistence.pending) return "busy";
 	if (osStageBlocked()) return "busy";
 	if (!osCandidate) {
@@ -2475,7 +2483,8 @@ async function maybeStartOsStage(
 		return;
 	}
 	const onlyMetered = await deps.onlyMeteredCandidateExists();
-	if (deps.isOsStageReady && !(await deps.isOsStageReady())) return;
+	if (deps.isOsStageReady && !(await deps.isOsStageReady()))
+		return bypassIdle ? await deps.explainOsStageNotReady?.() : undefined;
 	await using controlLease = await acquireRuntimeOsStageControl();
 	if (!controlLease.held()) return;
 	const persisted = await (deps.readPersistedState ?? loadOrchestratorState)();
