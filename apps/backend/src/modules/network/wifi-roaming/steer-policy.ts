@@ -43,14 +43,32 @@ export const RESCUE_CLEAR_MS = 10_000;
 export const STALL_SIGHTING_MS = 600_000;
 /** A scan that ended this recently can still look like a stall, or meet a move. */
 export const STALL_SCAN_TAIL_MS = 1_000;
+/**
+ * At the rescue level, while the stream runs, a radio whose best other AP was
+ * last heard this long ago (or that has none listed) asks for a scan, at most
+ * once per this time: a fire then finds its target listed and need not wait
+ * on a scan. It is under STALL_SIGHTING_MS, so a sighting is refreshed before
+ * it lapses.
+ */
+export const STALL_REFRESH_MS = 480_000;
+/** Two radios' refresh scans start at least this far apart. */
+export const STALL_REFRESH_GAP_MS = 30_000;
 
 /**
  * NetworkManager heard the AP within STALL_SIGHTING_MS of `now` (boottime
  * ms). LastSeen -1 (never) or a time after `now` is no age at all.
  */
 export function listedFor(ap: { lastSeenS: number }, now: number): boolean {
+	return heardWithin(ap, now, STALL_SIGHTING_MS);
+}
+
+function heardWithin(
+	ap: { lastSeenS: number },
+	now: number,
+	ms: number,
+): boolean {
 	const at = ap.lastSeenS * 1000;
-	return ap.lastSeenS > 0 && at <= now && now - at <= STALL_SIGHTING_MS;
+	return ap.lastSeenS > 0 && at <= now && now - at <= ms;
 }
 
 /**
@@ -222,6 +240,9 @@ export class SteerPolicy {
 	/** The other radio of the last pair each radio was in. */
 	private readonly pairOf = new Map<string, string>();
 	readonly mode: SteerMode;
+	/** The rescue level's last refresh scan, per radio and of any radio. */
+	private readonly refreshed = new Map<string, number>();
+	private lastRefresh = Number.NEGATIVE_INFINITY;
 
 	constructor(options: Readonly<{ mode?: SteerMode }> = {}) {
 		this.mode = options.mode ?? "steer";
@@ -518,7 +539,37 @@ export class SteerPolicy {
 			if (!this.spacing.allows(r.id, "urgent", w.now)) continue;
 			return intentOf("stall", "move", r, target.bssid, r, partner);
 		}
+		this.refresh(w, scans);
 		return null;
+	}
+
+	/**
+	 * One radio per STALL_REFRESH_GAP_MS whose best other AP is about to lapse
+	 * from the list asks for a scan (STALL_REFRESH_MS), unless a scan is asked
+	 * for already.
+	 */
+	private refresh(w: SteerWorld, scans: string[]): void {
+		if (!w.agesReadable || scans.length > 0) return;
+		if (w.now - this.lastRefresh < STALL_REFRESH_GAP_MS) return;
+		for (const r of w.radios) {
+			if (!r.steerable || r.lock === "fixed" || r.at === null) continue;
+			const asked = this.refreshed.get(r.id);
+			if (asked !== undefined && w.now - asked < STALL_REFRESH_MS) continue;
+			const want: ApWants = {
+				network: r.network,
+				own: r.at,
+				partner: null,
+				allowPartner: true,
+			};
+			const heard = r.aps.some(
+				(ap) => fits(ap, want) && heardWithin(ap, w.now, STALL_REFRESH_MS),
+			);
+			if (heard) continue;
+			this.refreshed.set(r.id, w.now);
+			this.lastRefresh = w.now;
+			scans.push(r.id);
+			return;
+		}
 	}
 
 	private rescue(

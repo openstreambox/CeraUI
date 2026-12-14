@@ -1492,6 +1492,61 @@ describe("stall: the fast loss detector's move", () => {
 		}
 	});
 
+	test("a target heard over 8 min ago is refreshed by a scan before its 10 min lapse, with no fire", () => {
+		const aps = (ageS: number) => [
+			...seen(NOW, { [X]: 80 }),
+			...seen(NOW - ageS * 1000, { [Y]: 70 }),
+		];
+		const fresh = new SteerPolicy({ mode: "rescue" });
+		const young = fresh.decide(world([radio("a", X, { aps: aps(470) })]));
+		expect(young).toMatchObject({ intent: null, scans: [] });
+		const p = new SteerPolicy({ mode: "rescue" });
+		const r = radio("a", X, { aps: aps(481) });
+		expect(p.decide(world([r]))).toMatchObject({ intent: null, scans: ["a"] });
+		// Not again while that scan runs, nor before 8 min have passed.
+		expect(p.decide(world([r], { now: NOW + 1_000 })).scans).toEqual([]);
+		expect(p.decide(world([r], { now: NOW + 479_000 })).scans).toEqual([]);
+		expect(p.decide(world([r], { now: NOW + 480_000 })).scans).toEqual(["a"]);
+		// No other AP of the network listed at all: the same 8 min pace.
+		const alone = new SteerPolicy({ mode: "rescue" });
+		const one = radio("a", X, { aps: seen(NOW, { [X]: 80 }) });
+		expect(alone.decide(world([one])).scans).toEqual(["a"]);
+		expect(alone.decide(world([one], { now: NOW + 60_000 })).scans).toEqual([]);
+	});
+
+	test("refresh scans of two radios start 30 s apart", () => {
+		const aps = [
+			...seen(NOW, { [X]: 80 }),
+			...seen(NOW - 500_000, { [Y]: 70 }),
+		];
+		const p = new SteerPolicy({ mode: "rescue" });
+		const pair = [radio("a", X, { aps }), radio("b", X, { aps })];
+		expect(p.decide(world(pair)).scans).toEqual(["a"]);
+		expect(p.decide(world(pair, { now: NOW + 29_000 })).scans).toEqual([]);
+		expect(p.decide(world(pair, { now: NOW + 30_000 })).scans).toEqual(["b"]);
+	});
+
+	test("no refresh scan without a stream, at the steer level, while Wi-Fi is busy, or on a fixed radio", () => {
+		const aps = [
+			...seen(NOW, { [X]: 80 }),
+			...seen(NOW - 500_000, { [Y]: 70 }),
+		];
+		const r = radio("a", X, { aps });
+		const scans = (
+			p: SteerPolicy,
+			over: Partial<SteerWorld> = {},
+			rr: SteerRadio = r,
+		) => p.decide(world([rr], over)).scans;
+		const rescue = () => new SteerPolicy({ mode: "rescue" });
+		expect(scans(rescue(), { stream: "idle" })).toEqual([]);
+		expect(scans(new SteerPolicy())).toEqual([]);
+		expect(scans(rescue(), { wifiBusy: true })).toEqual([]);
+		expect(scans(rescue(), { agesReadable: false })).toEqual([]);
+		expect(scans(rescue(), {}, { ...r, lock: "fixed" })).toEqual([]);
+		expect(scans(rescue(), {}, { ...r, steerable: false })).toEqual([]);
+		expect(scans(rescue(), {}, { ...r, at: null })).toEqual([]);
+	});
+
 	test("rescue mode: only the stall rule moves, and its lock comes off after 10 s", () => {
 		const pair = [radio("a", X, { dead: null }), radio("b", X)];
 		const steer = new SteerPolicy();
