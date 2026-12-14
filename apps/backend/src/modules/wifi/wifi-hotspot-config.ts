@@ -32,7 +32,11 @@ import {
 } from "../network/network-manager-profile-instance.ts";
 import type { MessageSocket } from "../ui/message-socket.ts";
 import { buildMsg, getSocketSenderId } from "../ui/websocket-server.ts";
-import { rememberHotspotCredentials } from "./hotspot-credentials.ts";
+import {
+	clearHotspotAutoChannel,
+	recordHotspotAutoChannel,
+	rememberHotspotCredentials,
+} from "./hotspot-credentials.ts";
 import { broadcastWifiState, wifiUpdateSavedConns } from "./wifi.ts";
 import {
 	awaitWifiStopHandoff,
@@ -84,6 +88,12 @@ import {
 	nmDisconnectActivation,
 	observeHotspotActivation,
 } from "./wifi-hotspot-activity.ts";
+import {
+	autoChannelRestoreFields,
+	type ChannelScanSample,
+	readChannelScan,
+	resolveAutoHotspotChannel,
+} from "./wifi-hotspot-auto-channel.ts";
 import {
 	hotspotOwnershipGuard,
 	isObservedForeignHotspot,
@@ -367,6 +377,12 @@ export type HotspotConfigDeps = {
 	confirmHybridActivation?: typeof confirmHybridActivation;
 	nmDisconnect?: typeof nmDisconnect;
 	readHybridTargetIdentity?: typeof readHybridTargetIdentity;
+	/** Heard networks for a 2.4 GHz Auto restart; absent leaves Auto to NetworkManager. */
+	readChannelScan?: (
+		exclude: ReadonlySet<string>,
+	) => Promise<readonly ChannelScanSample[] | undefined>;
+	recordAutoChannel?: typeof recordHotspotAutoChannel;
+	clearAutoChannel?: typeof clearHotspotAutoChannel;
 };
 
 export const defaultHotspotConfigDeps: HotspotConfigDeps = {
@@ -380,6 +396,9 @@ export const defaultHotspotConfigDeps: HotspotConfigDeps = {
 	confirmHybridActivation,
 	nmDisconnect,
 	readHybridTargetIdentity,
+	readChannelScan,
+	recordAutoChannel: recordHotspotAutoChannel,
+	clearAutoChannel: clearHotspotAutoChannel,
 };
 
 function offeredSecurityFor(
@@ -399,6 +418,8 @@ function nmConnSetHotspotFields(
 	offeredSecurity: readonly HotspotSecurityId[],
 	write: HotspotConfigDeps["nmConnSetFields"],
 	hybridFields?: Record<string, string>,
+	/** A scanned channel standing in for Auto for this one activation. */
+	resolved?: { nmBand: string; nmChannel: string },
 ) {
 	// An underived channel has no band/number mapping BY CONSTRUCTION, so an
 	// illegal channel can never reach nmcli even if validation were bypassed.
@@ -407,7 +428,7 @@ function nmConnSetHotspotFields(
 				nmBand: hybridFields["802-11-wireless.band"] ?? "",
 				nmChannel: hybridFields["802-11-wireless.channel"] ?? "",
 			}
-		: nmSettingsForChannel(channel, derived);
+		: (resolved ?? nmSettingsForChannel(channel, derived));
 	if (!nmSettings) return;
 	// Same rule for security: an unoffered mode resolves to no field set at all.
 	const securityFields = nmSettingsForSecurity(security, offeredSecurity);
@@ -877,6 +898,23 @@ async function reconfigureHotspotLocked(
 		channel: hotspot.channel,
 	};
 
+	// A live change to Auto, or a restart of an Auto AP after a country change,
+	// comes up on a scanned 2.4 GHz channel like a start does; NetworkManager
+	// would otherwise hash the SSID onto a channel without scanning.
+	const autoChannel =
+		selected && !virtual && deps.readChannelScan
+			? await resolveAutoHotspotChannel(
+					channel,
+					derived,
+					() =>
+						deps.readChannelScan?.(new Set([macAddress.toLowerCase()])) ??
+						Promise.resolve(undefined),
+					hotspot.availableChannels,
+				)
+			: undefined;
+	if (autoChannel && selected)
+		deps.recordAutoChannel?.(owner, selected, autoChannel.nmChannel);
+
 	// Update the NM connection
 	const wrote =
 		!selected ||
@@ -890,6 +928,7 @@ async function reconfigureHotspotLocked(
 			offeredSecurity,
 			write,
 			hybridChannel?.sameChannelOnly ? hybridChannel.fields : undefined,
+			autoChannel,
 		));
 	if (binding && (!(await admitted()) || !operation.current()))
 		return interrupted();
@@ -1046,6 +1085,8 @@ async function reconfigureHotspotLocked(
 			if (binding && !restored) {
 				return "activating";
 			}
+			if (restored && autoChannel && selected)
+				deps.clearAutoChannel?.(owner, selected);
 			if (!owned()) {
 				return "saving";
 			}
@@ -1082,6 +1123,27 @@ async function reconfigureHotspotLocked(
 			syncWifiStateCache(macAddress, wifiInterface);
 			return "activating";
 		}
+	}
+
+	// Up on the scanned channel: the profile goes back to Auto before the reload
+	// reads it, so the saved selection stays Auto.
+	if (autoChannel && selected) {
+		const restored = (
+			await runHotspotProfileOperation({
+				uuid: selected,
+				kind: "modify",
+				fields: autoChannelRestoreFields(autoChannel.auto),
+				run: (fields) => write(selected, fields),
+			})
+		).success;
+		if (binding && (!(await admitted()) || !operation.current()))
+			return await interruptedRestart();
+		if (restored) deps.clearAutoChannel?.(owner, selected);
+		else
+			logger.warn(
+				`hotspot on ${wifiInterface.ifname} stays on channel ${autoChannel.channel} ` +
+					"until its profile can be returned to Auto",
+			);
 	}
 
 	// Successfully brought up the hotspot with the new settings, reload the conn.

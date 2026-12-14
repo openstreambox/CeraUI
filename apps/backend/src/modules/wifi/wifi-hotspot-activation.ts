@@ -1348,6 +1348,15 @@ export async function startHotspotLocked(
 	let acceptedAllocation = false;
 	const hotspot = wifiInterface.hotspot;
 	let createdUuid: string | undefined;
+	/** The channel a 2.4 GHz Auto selection resolved to for this start. */
+	let autoChannel: ResolvedAutoChannel | undefined;
+	/** A resolved channel written on a kept profile and not yet put back to Auto. */
+	let autoRestorePending:
+		| { uuid: string; permit: () => Promise<ProfileWriteAdmission> }
+		| undefined;
+	let restoreAutoChannel:
+		| ((permit?: () => Promise<ProfileWriteAdmission>) => Promise<void>)
+		| undefined;
 	let profileInstance: NmProfileInstance | null | undefined;
 	const writeProfile = async (
 		operation: HotspotProfileOperation,
@@ -1596,59 +1605,97 @@ export async function startHotspotLocked(
 				if (field.startsWith("802-11-wireless-security."))
 					delete bindingFields[field];
 		}
-		const exclusiveChannel =
-			!concurrentInterface && wifiInterface.hotspot.channel
+		// A hybrid profile carries an effective SCC channel, not the saved hotspot-only
+		// choice. Re-derived after each refresh, so an edit read there is not overwritten.
+		const applySelectedChannel = () => {
+			if (concurrentInterface) return;
+			delete bindingFields["802-11-wireless.band"];
+			delete bindingFields["802-11-wireless.channel"];
+			const exclusiveChannel = wifiInterface.hotspot.channel
 				? nmSettingsForChannel(
 						wifiInterface.hotspot.channel,
 						wifiInterface.hotspot.derivedChannels ?? [],
 					)
 				: undefined;
-		// A hybrid profile carries an effective SCC channel, not the saved hotspot-only choice.
-		if (
-			exclusiveChannel &&
-			(identity.profileMac === "" ||
-				(!conn && exclusiveChannel.nmChannel !== ""))
-		)
-			Object.assign(bindingFields, {
-				"802-11-wireless.band": exclusiveChannel.nmBand,
-				"802-11-wireless.channel": exclusiveChannel.nmChannel,
-			});
+			if (
+				exclusiveChannel &&
+				(identity.profileMac === "" ||
+					(!conn && exclusiveChannel.nmChannel !== ""))
+			)
+				Object.assign(bindingFields, {
+					"802-11-wireless.band": exclusiveChannel.nmBand,
+					"802-11-wireless.channel": exclusiveChannel.nmChannel,
+				});
+		};
+		applySelectedChannel();
 		// NetworkManager would hash the SSID onto 1/6/11/13 without scanning, so a
 		// 2.4 GHz Auto start gets a scanned channel for this activation only; the
-		// profile goes back to Auto once the AP is up.
-		const autoChannel =
-			!concurrentInterface && deps.readChannelScan
-				? await resolveAutoHotspotChannel(
-						wifiInterface.hotspot.channel,
-						wifiInterface.hotspot.derivedChannels ?? [],
-						() =>
-							deps.readChannelScan?.(new Set([physicalMac.toLowerCase()])) ??
-							Promise.resolve(undefined),
-					)
-				: undefined;
-		if (autoChannel)
-			Object.assign(bindingFields, {
-				"802-11-wireless.band": autoChannel.nmBand,
-				"802-11-wireless.channel": autoChannel.nmChannel,
-			});
-		let autoChannelWritten = false;
-		const restoreAutoChannel = async (
-			uuid: string,
-			resolved: ResolvedAutoChannel,
-			permit: () => Promise<ProfileWriteAdmission>,
-		): Promise<void> => {
+		// profile goes back to Auto once the AP is up. Each path resolves after its
+		// last refresh of the saved selection, never from an older copy.
+		const resolveAutoChannel = async (): Promise<void> => {
+			applySelectedChannel();
+			autoChannel =
+				!concurrentInterface && deps.readChannelScan
+					? await resolveAutoHotspotChannel(
+							wifiInterface.hotspot.channel,
+							wifiInterface.hotspot.derivedChannels ?? [],
+							() =>
+								deps.readChannelScan?.(new Set([physicalMac.toLowerCase()])) ??
+								Promise.resolve(undefined),
+							wifiInterface.hotspot.availableChannels,
+						)
+					: undefined;
+			if (autoChannel)
+				Object.assign(bindingFields, {
+					"802-11-wireless.band": autoChannel.nmBand,
+					"802-11-wireless.channel": autoChannel.nmChannel,
+				});
+		};
+		/** The saved selection is still the Auto entry the channel was resolved for. */
+		const autoSelectionCurrent = () =>
+			!autoChannel || wifiInterface.hotspot.channel === autoChannel.auto;
+		const recordAutoChannel = (uuid: string) => {
+			if (autoChannel)
+				deps.credentials.recordAutoChannel?.(
+					owner,
+					uuid,
+					autoChannel.nmChannel,
+				);
+		};
+		restoreAutoChannel = async (permit) => {
+			const pending = autoRestorePending;
+			const resolved = autoChannel;
+			if (!pending || !resolved) return;
+			const { uuid } = pending;
 			const restored = await writeProfile({
 				uuid,
 				kind: "modify",
 				fields: autoChannelRestoreFields(resolved.auto),
 				run: (fields) =>
-					writeHotspotProfileFields(deps.nmConnSetFields, uuid, fields, permit),
+					writeHotspotProfileFields(
+						deps.nmConnSetFields,
+						uuid,
+						fields,
+						async () => {
+							// An operator or external edit since the binding wins over Auto.
+							if (!autoSelectionCurrent()) return false;
+							const admission = await (permit ?? pending.permit)();
+							if (!admission) return false;
+							return () =>
+								autoSelectionCurrent() &&
+								(typeof admission === "function" ? admission() : admission);
+						},
+					),
 			});
-			if (restored) wifiInterface.hotspot.channel = resolved.auto;
-			else
-				logger.warn(
-					`hotspot on ${ifname} stays on channel ${resolved.channel}: its profile could not be returned to Auto`,
-				);
+			if (restored || !autoSelectionCurrent()) {
+				autoRestorePending = undefined;
+				if (restored) deps.credentials.clearAutoChannel?.(owner, uuid);
+				return;
+			}
+			// The persisted marker keeps the Auto selection through rediscovery.
+			logger.warn(
+				`hotspot on ${ifname} stays on channel ${resolved.channel} until its profile can be returned to Auto`,
+			);
 		};
 		const ready = async (): Promise<boolean> => {
 			if (!owned(conn, identity.profileMac)) return false;
@@ -1763,6 +1810,7 @@ export async function startHotspotLocked(
 			const permitExistingWrite = async (
 				stage: "binding" | "discovery" | "policy",
 			) => {
+				if (stage === "binding" && !autoSelectionCurrent()) return false;
 				const admission = canWriteSavedHotspotPins(await readSavedPins());
 				if (!admission) return false;
 				if (stage === "binding" && profileMatches) {
@@ -1776,7 +1824,14 @@ export async function startHotspotLocked(
 				return () =>
 					operation.current() &&
 					stillOwned() &&
-					profileAdmissionCurrent(admission);
+					profileAdmissionCurrent(admission) &&
+					(stage !== "binding" || autoSelectionCurrent());
+			};
+			// Restoring Auto on a failed exit needs only the profile to stay ours.
+			const permitExitRestore = async (): Promise<ProfileWriteAdmission> => {
+				const admission = canWriteSavedHotspotPins(await readSavedPins());
+				if (!admission) return false;
+				return () => stillOwned() && profileAdmissionCurrent(admission);
 			};
 			// Boot already follows discovery; it must not run a second saved-profile sweep.
 			if (!activateOnly && !binding?.bootRestore) {
@@ -1788,6 +1843,7 @@ export async function startHotspotLocked(
 				if (binding && !(await operation.permit())) return rollback();
 				if (!owned(conn, identity.profileMac)) return rollback();
 			}
+			if (!activateOnly) await resolveAutoChannel();
 			profileInstance = await deps.readProfileInstance(conn);
 			if (!activateOnly) {
 				// Matching pins need no roster-dependent autoconnect policy change.
@@ -1795,6 +1851,8 @@ export async function startHotspotLocked(
 					"connection.autoconnect": _autoconnect,
 					...withoutAutoconnect
 				} = bindingFields;
+				// Recorded before the write, so no crash can leave the channel unexplained.
+				recordAutoChannel(existingUuid);
 				const rebound = await writeProfile({
 					uuid: existingUuid,
 					kind: "modify",
@@ -1807,8 +1865,12 @@ export async function startHotspotLocked(
 							() => permitExistingWrite("binding"),
 						),
 				});
+				if (autoChannel && rebound)
+					autoRestorePending = {
+						uuid: existingUuid,
+						permit: permitExitRestore,
+					};
 				if (!owned(conn, identity.profileMac) || !rebound) return rollback();
-				autoChannelWritten = autoChannel !== undefined;
 			}
 			if (binding && !(await operation.permit())) return rollback();
 			if (!activateOnly && !idleFallback) prune(conn);
@@ -1864,10 +1926,7 @@ export async function startHotspotLocked(
 			if (!owned(conn, identity.profileMac)) return rollback();
 			if (!activateOnly && !keepPolicy)
 				await applyAutoconnect(conn, () => permitExistingWrite("policy"));
-			if (autoChannel && autoChannelWritten)
-				await restoreAutoChannel(conn, autoChannel, () =>
-					permitExistingWrite("policy"),
-				);
+			await restoreAutoChannel(() => permitExistingWrite("policy"));
 			if (binding && !(await operation.permit())) return await changedAfterUp();
 			if (!owned(conn, identity.profileMac)) return rollback();
 			rememberIdentity(
@@ -1895,6 +1954,7 @@ export async function startHotspotLocked(
 			let creationRecorded = false;
 			if (!(await leg())) return rollback();
 			if (binding && !(await operation.permit())) return rollback();
+			await resolveAutoChannel();
 			try {
 				uuid = await deps.nmApConnAdd(
 					activationIfname,
@@ -1921,7 +1981,6 @@ export async function startHotspotLocked(
 			}
 			if (!uuid) return rollback();
 			createdUuid = uuid;
-			autoChannelWritten = autoChannel !== undefined;
 			// shortcut: an exact clone before checked add readback needs an authoritative add-object receipt to distinguish it.
 			if (!owned(uuid)) return rollback();
 			if (
@@ -1967,8 +2026,18 @@ export async function startHotspotLocked(
 				}))
 			)
 				return rollback();
-			if (autoChannel && autoChannelWritten)
-				await restoreAutoChannel(uuid, autoChannel, async () => {
+			if (autoChannel) {
+				autoRestorePending = {
+					uuid,
+					permit: async () => {
+						const admission = canWriteSavedHotspotPins(
+							await admitSavedPins(uuid),
+						);
+						if (!admission) return false;
+						return () => owned(uuid) && profileAdmissionCurrent(admission);
+					},
+				};
+				await restoreAutoChannel(async () => {
 					const admission = canWriteSavedHotspotPins(
 						await admitSavedPins(uuid),
 					);
@@ -1978,11 +2047,14 @@ export async function startHotspotLocked(
 						owned(uuid) &&
 						profileAdmissionCurrent(admission);
 				});
+			}
 			if (binding && !(await operation.permit())) return rollback();
 			if (!owned(uuid)) return rollback();
 			conn = uuid;
 			wifiInterface.hotspot.conn ??= uuid;
 			rememberIdentity(owner, wifiInterface, deps, uuid, undefined, portAlias);
+			// Now that the store holds this profile, a channel not yet put back is noted.
+			if (autoRestorePending) recordAutoChannel(uuid);
 			rememberHotspotProfilePin(
 				wifiInterface.hotspot,
 				uuid,
@@ -2017,6 +2089,16 @@ export async function startHotspotLocked(
 		acceptedAllocation = true;
 		return { success: true };
 	} finally {
+		// Every exit puts a kept profile back on Auto while it is still ours; a
+		// failed start's created profile is deleted below instead.
+		if (autoRestorePending && !(createdUuid && !acceptedAllocation))
+			try {
+				await restoreAutoChannel?.();
+			} catch (restoreError) {
+				logger.warn("hotspot Auto channel restore failed", {
+					error: restoreError instanceof Error ? restoreError.name : "unknown",
+				});
+			}
 		if (!acceptedAllocation && createdUuid) {
 			cleanupConfirmed = await cleanupCreatedHotspotProfile(
 				owner,

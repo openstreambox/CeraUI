@@ -89,6 +89,13 @@ export type HotspotCredentials = {
 	 * passed to {@link rememberHotspotCredentials} is ignored.
 	 */
 	previousConns?: readonly string[];
+	/**
+	 * READ-ONLY here, like `previousConns`: the concrete channel a scanned Auto
+	 * start wrote on profile `conn` and could not yet put back to Auto. While it
+	 * matches the profile, discovery keeps the Auto selection instead of adopting
+	 * that channel (see {@link recordHotspotAutoChannel}).
+	 */
+	autoChannel?: { conn: string; channel: string };
 };
 
 const entrySchema = z.object({
@@ -97,6 +104,9 @@ const entrySchema = z.object({
 	conn: z.string().min(1).optional(),
 	channel: z.string().min(1).optional(),
 	previousConns: z.array(z.string().min(1)).optional(),
+	autoChannel: z
+		.object({ conn: z.string().min(1), channel: z.string().min(1) })
+		.optional(),
 	pendingCreation: z.string().min(1).optional(),
 	pendingCreationInstance: z
 		.object({
@@ -146,6 +156,7 @@ function toCredentials(entry: StoredEntry): HotspotCredentials {
 			? { channel: entry.channel }
 			: {}),
 		previousConns: entry.previousConns ?? [],
+		...(entry.autoChannel ? { autoChannel: { ...entry.autoChannel } } : {}),
 	};
 }
 
@@ -324,6 +335,12 @@ function nextCredentialEntry(
 			? { channel: credentials.channel }
 			: {}),
 		previousConns: nextHistory(previous, credentials.conn),
+		// The marker lasts only while the same profile keeps a scanned Auto selection.
+		...(previous?.autoChannel &&
+		previous.autoChannel.conn === (credentials.conn ?? previous.conn) &&
+		(credentials.channel === "auto" || credentials.channel === "auto_24")
+			? { autoChannel: previous.autoChannel }
+			: {}),
 		...(previous?.pendingCreation
 			? { pendingCreation: previous.pendingCreation }
 			: {}),
@@ -337,7 +354,8 @@ function nextCredentialEntry(
 		previous.ssid === next.ssid &&
 		previous.password === next.password &&
 		previous.conn === next.conn &&
-		previous.channel === next.channel
+		previous.channel === next.channel &&
+		previous.autoChannel === next.autoChannel
 	);
 	return { key, next: changed || !previous ? next : previous, changed };
 }
@@ -487,6 +505,37 @@ export function clearHotspotProfileCreation(owner: string, uuid: string): void {
 	persist();
 }
 
+/**
+ * Note that profile `uuid` now carries `channel` only because a scanned Auto
+ * start resolved it, before that channel is written. Persisted, so a box that
+ * restarts before the profile is put back to Auto still keeps the selection.
+ * Refused unless the entry holds that profile with a scanned Auto selection.
+ */
+export function recordHotspotAutoChannel(
+	owner: string,
+	uuid: string,
+	channel: string,
+): boolean {
+	const entry = entries[keyFor(owner) ?? ""];
+	if (
+		!entry ||
+		entry.conn !== uuid ||
+		(entry.channel !== "auto" && entry.channel !== "auto_24")
+	)
+		return false;
+	entry.autoChannel = { conn: uuid, channel };
+	persist();
+	return true;
+}
+
+/** Retire the marker once profile `uuid` is back on its Auto selection. */
+export function clearHotspotAutoChannel(owner: string, uuid: string): void {
+	const entry = entries[keyFor(owner) ?? ""];
+	if (entry?.autoChannel?.conn !== uuid) return;
+	delete entry.autoChannel;
+	persist();
+}
+
 /** Injectable view of the store used by the hotspot activation flow. */
 export type HotspotCredentialsStore = {
 	get(macAddress: string): HotspotCredentials | undefined;
@@ -503,6 +552,9 @@ export type HotspotCredentialsStore = {
 		instance?: NmProfileInstance,
 	): boolean;
 	clearCreation?(owner: string, uuid: string): void;
+	/** See {@link recordHotspotAutoChannel}; absent records nothing. */
+	recordAutoChannel?(owner: string, uuid: string, channel: string): boolean;
+	clearAutoChannel?(owner: string, uuid: string): void;
 };
 
 export const hotspotCredentialsStore: HotspotCredentialsStore = {
@@ -511,6 +563,8 @@ export const hotspotCredentialsStore: HotspotCredentialsStore = {
 	rememberChecked: rememberHotspotCredentialsChecked,
 	recordCreation: recordHotspotProfileCreation,
 	clearCreation: clearHotspotProfileCreation,
+	recordAutoChannel: recordHotspotAutoChannel,
+	clearAutoChannel: clearHotspotAutoChannel,
 };
 
 /** Test seam: drop all in-memory state and disarm persistence. */

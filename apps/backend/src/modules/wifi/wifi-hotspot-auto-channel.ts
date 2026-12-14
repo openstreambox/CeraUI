@@ -34,7 +34,9 @@ import {
 	AUTO_WIFI_CHANNELS,
 	type AutoWifiChannel,
 	type DerivedApChannel,
+	explicitChannelId,
 	isAutoWifiChannelName,
+	type WifiChannel,
 } from "./wifi-channels.ts";
 
 /** One network a radio heard: its channel and nmcli signal quality (0-100). */
@@ -60,14 +62,14 @@ export function isScanResolvedAuto(
 }
 
 /**
- * How much a network on `heard` disturbs an AP on `candidate`: 1 on the same
- * channel, falling linearly to 0 five channel numbers away.
+ * How much a network on `heard` disturbs an AP on `candidate`, in fifths: 5 on
+ * the same channel, falling by one per channel number to 0 five numbers away.
+ * Integer weights keep equal occupancy exactly equal, so ties follow the
+ * preference order instead of floating-point rounding.
  */
 export function channelOverlap(heard: number, candidate: number): number {
 	const distance = Math.abs(heard - candidate);
-	return distance >= OVERLAP_SPAN
-		? 0
-		: (OVERLAP_SPAN - distance) / OVERLAP_SPAN;
+	return distance >= OVERLAP_SPAN ? 0 : OVERLAP_SPAN - distance;
 }
 
 /**
@@ -105,7 +107,7 @@ export function pickAutoHotspotChannel(
 	for (const candidate of candidates) {
 		let score = 0;
 		for (const sample of heard) {
-			const weight = Math.min(Math.max(sample.signal, 1), 100) / 100;
+			const weight = Math.min(Math.max(Math.round(sample.signal), 1), 100);
 			score += weight * channelOverlap(sample.chan, candidate);
 		}
 		// Strictly lower only, so equal scores keep the preference order.
@@ -170,9 +172,22 @@ export async function resolveAutoHotspotChannel(
 	selection: string | undefined,
 	derived: readonly DerivedApChannel[],
 	readScan: () => Promise<readonly ChannelScanSample[] | undefined>,
+	/**
+	 * The adapter's own offered channels. The derivation is shared by every
+	 * radio, so a 5 GHz-only adapter must not inherit another radio's 2.4 GHz
+	 * channels from it.
+	 */
+	offered?: readonly WifiChannel[],
 ): Promise<ResolvedAutoChannel | undefined> {
 	if (!isScanResolvedAuto(selection)) return undefined;
-	const usable = derived.filter((c) => c.band === "bg").map((c) => c.channel);
+	const usable = derived
+		.filter(
+			(c) =>
+				c.band === "bg" &&
+				(offered === undefined ||
+					offered.includes(explicitChannelId(c.channel))),
+		)
+		.map((c) => c.channel);
 	// Nothing to choose from (no 2.4 GHz rules read yet): no scan read either.
 	if (pickAutoHotspotChannel([], usable) === undefined) return undefined;
 	let scan: readonly ChannelScanSample[] | undefined;
@@ -203,4 +218,33 @@ export function autoChannelRestoreFields(
 		"802-11-wireless.band": AUTO_WIFI_CHANNELS[auto].nmBand,
 		"802-11-wireless.channel": AUTO_WIFI_CHANNELS[auto].nmChannel,
 	};
+}
+
+/**
+ * The selection discovery should keep for profile `uuid` when it reads `band`
+ * and `channel` from it: the stored scanned Auto selection while the profile
+ * still carries exactly the channel an Auto start wrote and could not put back
+ * (see `recordHotspotAutoChannel`), otherwise `undefined`, and the profile's
+ * own channel is adopted as before.
+ */
+export function autoSelectionForProfile(
+	stored:
+		| {
+				channel?: WifiChannel;
+				autoChannel?: { conn: string; channel: string };
+		  }
+		| undefined,
+	uuid: string,
+	band: string | undefined,
+	channel: string | undefined,
+): Extract<AutoWifiChannel, "auto" | "auto_24"> | undefined {
+	if (
+		!stored?.autoChannel ||
+		stored.autoChannel.conn !== uuid ||
+		!isScanResolvedAuto(stored.channel) ||
+		band !== "bg" ||
+		channel !== stored.autoChannel.channel
+	)
+		return undefined;
+	return stored.channel;
 }

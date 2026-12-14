@@ -2,12 +2,18 @@ import { describe, expect, test } from "bun:test";
 import type { DerivedApChannel } from "../modules/wifi/wifi-channels.ts";
 import {
 	autoChannelRestoreFields,
+	autoSelectionForProfile,
 	type ChannelScanSample,
 	parseChannelScan,
 	pickAutoHotspotChannel,
 	resolveAutoHotspotChannel,
 } from "../modules/wifi/wifi-hotspot-auto-channel.ts";
-import { firstAp } from "./helpers/wifi-first-ap-fixture.ts";
+import {
+	defaultHotspotConfigDeps,
+	reconfigureHotspotForRegdomain,
+} from "../modules/wifi/wifi-hotspot-config.ts";
+import { settlePending } from "../modules/wifi/wifi-hotspot-monitor.ts";
+import { firstAp, MAC } from "./helpers/wifi-first-ap-fixture.ts";
 
 const ETSI_24 = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
 
@@ -107,6 +113,132 @@ describe("pickAutoHotspotChannel", () => {
 	});
 });
 
+describe("a live restart on Auto", () => {
+	// The live config change and the country restart share this reconfigure path.
+	test.each(["an Auto AP", "a channel 1 AP switched to Auto"] as const)(
+		"%s comes up on the scanned channel, then returns the profile to Auto",
+		async (path) => {
+			const f = await firstAp();
+			f.row.hotspot.channel = path === "an Auto AP" ? "auto" : "ch_1";
+			f.row.hotspot.derivedChannels = DERIVED;
+			f.row.hotspot.availableChannels = [
+				"auto",
+				...ETSI_24.map((c) => `ch_${c}` as const),
+			];
+			try {
+				expect(await f.start()).toEqual({ success: true });
+				settlePending(f.row.ifname, true);
+				const uuid = f.created() ?? "";
+				const atUp: string[] = [];
+				let scans = 0;
+				const deps: typeof defaultHotspotConfigDeps = {
+					...defaultHotspotConfigDeps,
+					broadcastState: () => undefined,
+					readChannelScan: async () => {
+						scans++;
+						return [
+							{ chan: 1, signal: 90 },
+							{ chan: 6, signal: 85 },
+						];
+					},
+					nmConnect: async (...args) => {
+						const saved = f.settings.get(uuid);
+						atUp.push(
+							`${saved?.["802-11-wireless.band"]}/${saved?.["802-11-wireless.channel"]}`,
+						);
+						return defaultHotspotConfigDeps.nmConnect(...args);
+					},
+				};
+				expect(
+					await reconfigureHotspotForRegdomain(MAC, f.row, "auto", deps),
+				).toBe(true);
+				expect(scans).toBe(1);
+				expect(atUp).toEqual(["bg/11"]);
+				const saved = f.settings.get(uuid);
+				expect(saved?.["802-11-wireless.band"]).toBe("");
+				expect(saved?.["802-11-wireless.channel"]).toBe("");
+				expect(f.row.hotspot.channel).toBe("auto");
+			} finally {
+				await f.restore();
+			}
+		},
+	);
+});
+
+describe("equal occupancy is exact", () => {
+	test("40+20 on 6 ties 60 on 11, and the tie goes to 6", () => {
+		expect(
+			pickAutoHotspotChannel(
+				[
+					{ chan: 6, signal: 40 },
+					{ chan: 6, signal: 20 },
+					{ chan: 11, signal: 60 },
+					{ chan: 1, signal: 90 },
+				],
+				[1, 6, 11],
+			),
+		).toBe(6);
+	});
+});
+
+describe("offered channels", () => {
+	test("a radio offering no 2.4 GHz channel leaves Auto to NetworkManager", async () => {
+		let reads = 0;
+		const counted = async () => {
+			reads++;
+			return [];
+		};
+		expect(
+			await resolveAutoHotspotChannel("auto", DERIVED, counted, [
+				"auto",
+				"auto_50",
+				"ch_36",
+				"ch_40",
+			]),
+		).toBeUndefined();
+		expect(reads).toBe(0);
+	});
+
+	test("only the radio's own 2.4 GHz channels are candidates", async () => {
+		expect(
+			(
+				await resolveAutoHotspotChannel(
+					"auto",
+					DERIVED,
+					async () => [{ chan: 11, signal: 90 }],
+					["auto", "auto_24", "ch_1", "ch_11"],
+				)
+			)?.channel,
+		).toBe(1);
+	});
+});
+
+describe("autoSelectionForProfile", () => {
+	const stored = {
+		channel: "auto" as const,
+		autoChannel: { conn: "p1", channel: "11" },
+	};
+	test("keeps Auto while the profile carries the channel the start wrote", () => {
+		expect(autoSelectionForProfile(stored, "p1", "bg", "11")).toBe("auto");
+	});
+	test("adopts anything else", () => {
+		expect(autoSelectionForProfile(stored, "p1", "bg", "1")).toBeUndefined();
+		expect(autoSelectionForProfile(stored, "p2", "bg", "11")).toBeUndefined();
+		expect(autoSelectionForProfile(stored, "p1", "a", "11")).toBeUndefined();
+		expect(
+			autoSelectionForProfile(
+				{ channel: "ch_11", autoChannel: stored.autoChannel },
+				"p1",
+				"bg",
+				"11",
+			),
+		).toBeUndefined();
+		expect(
+			autoSelectionForProfile({ channel: "auto" }, "p1", "bg", "11"),
+		).toBeUndefined();
+	});
+});
+
 describe("parseChannelScan", () => {
 	test("reads BSSID, channel and signal, counting each network once", () => {
 		const rows = [
@@ -194,6 +326,10 @@ describe("hotspot start with Auto", () => {
 		const f = await firstAp();
 		f.row.hotspot.channel = "auto";
 		f.row.hotspot.derivedChannels = DERIVED;
+		f.row.hotspot.availableChannels = [
+			"auto",
+			...ETSI_24.map((c) => `ch_${c}` as const),
+		];
 		const excluded: string[][] = [];
 		f.deps.readChannelScan = async (exclude) => {
 			excluded.push([...exclude]);
