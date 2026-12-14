@@ -323,12 +323,14 @@ sees no flow and cannot confirm.
 Only a report sampled after the radio's current association began counts,
 for this stall and for a hold on that AP: a report from before a roam says
 nothing of the new AP. Before the move is sent, the newest report is read
-again, and a link that delivers by then is not moved.
+again, and a link that delivers by then is not moved. Neither is a radio
+that has associated again since the stall was seen, even to the same AP.
 
 One stall, from its first sign until the radio's link has delivered again
 for 15 s, moves the radio at most twice (`STALL_MOVES_MAX`) and asks for at
 most two scans for a target, 30 s apart (`STALL_SCANS_MAX`,
-`STALL_SCAN_GAP_MS`). Those scans count as the radio's refresh scan. A link
+`STALL_SCAN_GAP_MS`). Those scans count as the radio's refresh scan. A new
+activation of the radio's connection does not start a new stall. A link
 the sender keeps drained can look dead on every AP it is sent to.
 
 A confirmed stall is a fire. The rule `stall` then moves the radio to the

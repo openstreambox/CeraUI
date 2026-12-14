@@ -180,7 +180,10 @@ export interface SteerRunnerDeps {
 	readonly reserved: (radios: readonly RunnerRadio[]) => Promise<boolean>;
 	readonly sightings: (s: Station) => Promise<readonly ApSighting[] | null>;
 	/** The stall watch's fire on the radio still stands: nothing came in. */
-	readonly stallCurrent?: (radio: string) => boolean;
+	readonly stallCurrent?: (
+		radio: string,
+		at?: Readonly<{ bssid: string; t: number }>,
+	) => boolean;
 	readonly journal: (e: RunnerEvent) => void;
 	/** Only writes a line: nothing is decided on it, and no timer moves. */
 	readonly looked: (l: LookLine) => void;
@@ -725,8 +728,13 @@ export class SteerRunner {
 		if (mine.position === null) return "not-settled";
 		if (mine.position.bssid !== intent.origin) return "origin-moved";
 		// A stall move asks nothing of the other radio, at the rescue level only.
-		if (intent.rule === "stall")
-			return this.deps.policy.mode === "rescue" ? null : "not-rescue";
+		if (intent.rule === "stall") {
+			if (this.deps.policy.mode !== "rescue") return "not-rescue";
+			// The stall is about the association it was seen in, and no later one.
+			return this.deps.stallCurrent?.(intent.radio, mine.position) === false
+				? "recovered"
+				: null;
+		}
 		if (r === null) return "radio-gone";
 		const theirs = classify(r.partnerSample);
 		if (theirs.position === null) return "partner-not-settled";

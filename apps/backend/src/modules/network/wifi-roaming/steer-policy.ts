@@ -392,6 +392,8 @@ export class SteerPolicy {
 	): void {
 		let rec = this.records.get(r.id);
 		if (rec === undefined || rec.conn !== r.conn) {
+			// A stall episode outlives a new activation: only delivery ends it.
+			const stall = rec?.stall ?? null;
 			rec = {
 				conn: r.conn,
 				weakSince: null,
@@ -403,7 +405,7 @@ export class SteerPolicy {
 				// The tries outlive an activation, the delivery does not.
 				revive: rec?.revive ? { ...rec.revive, aliveSince: null } : null,
 				faultSeen: null,
-				stall: null,
+				stall,
 			};
 			this.records.set(r.id, rec);
 		}

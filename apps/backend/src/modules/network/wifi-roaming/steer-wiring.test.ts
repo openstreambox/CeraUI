@@ -882,6 +882,44 @@ describe("the level rescue, put together", () => {
 		await stop();
 	});
 
+	test("a sender stall from an association that has since begun again moves nothing", async () => {
+		const { b, at, go, stop } = await streaming();
+		let again = 0;
+		// As the stall is journalled, wlan0 associates to O afresh, before the
+		// move reads it; the only dead report is from the association before.
+		const push = b.lines.push.bind(b.lines);
+		b.lines.push = (...ls) => {
+			const n = push(...ls);
+			if (again === 0 && ls.some((l) => l.event === "steer-stall")) {
+				again = b.nm.now;
+				at.drained = null;
+				at.rounds = false;
+				b.nm.selfRoam(b.r0, O);
+			}
+			return n;
+		};
+		at.drained = b.nm.now;
+		await go(10_000);
+		expect(stallLines(b)).toHaveLength(1);
+		expect(again).toBeGreaterThan(0);
+		expect(stallMoves(b)).toBe(0);
+		expect(b.nm.position(b.r0)).toBe(O);
+		await stop();
+	});
+
+	test("a drained link keeps its stall budget when its connection is activated again", async () => {
+		const { b, at, go, stop } = await streaming();
+		at.drained = b.nm.now;
+		await go(35_000);
+		const first = stallMoves(b);
+		expect(first).toBeGreaterThanOrEqual(1);
+		const ap = b.nm.position(b.r0);
+		b.nm.reactivate(b.r0, ap === null ? O : ap);
+		await go(35_000);
+		expect(stallMoves(b)).toBeLessThanOrEqual(2);
+		await stop();
+	});
+
 	test("a link that stays drained is moved at most twice, however long it lasts", async () => {
 		const { b, at, go, stop } = await streaming();
 		at.drained = b.nm.now;

@@ -319,8 +319,8 @@ export class SteerCoordinator {
 			wifiWork: deps.wifiWork,
 			reserved: deps.reserved,
 			sightings: (s) => this.sightings(s),
-			stallCurrent: (radio) =>
-				this.stallOf(radio) !== null || this.senderStallStands(radio),
+			stallCurrent: (radio, at) =>
+				this.stallOf(radio) !== null || this.senderStallStands(radio, at),
 			journal: (e) => this.note(e),
 			looked: (l) => deps.record({ event: "steer-look", ...l }),
 			changed: deps.again,
@@ -484,9 +484,13 @@ export class SteerCoordinator {
 	/**
 	 * The sender's stall on `radio` still stands this instant: it streams, and
 	 * its newest report, sampled after the association the stall was seen in
-	 * began, still reads the link as dead.
+	 * began, still reads the link as dead. Given the radio's fresh position,
+	 * that association must still be the one it is in.
 	 */
-	private senderStallStands(radio: string): boolean {
+	private senderStallStands(
+		radio: string,
+		at?: Readonly<{ bssid: string; t: number }>,
+	): boolean {
 		const s = this.senderStalls.get(radio);
 		if (s === undefined) return false;
 		const now = this.deps.boottimeMs();
@@ -496,6 +500,7 @@ export class SteerCoordinator {
 			this.sender.state() === "streaming" &&
 			now !== undefined &&
 			mono !== undefined &&
+			(at === undefined || (at.bssid === s.origin && at.t === s.t)) &&
 			this.sampledSince(s.t, now, mono) &&
 			deadWhileAssociated(this.sender.history, s.iface, mono) !== null;
 		if (!stands) this.senderStalls.delete(radio);
