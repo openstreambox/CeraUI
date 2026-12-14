@@ -314,7 +314,10 @@ bond. The rules and thresholds are those of the bench detector:
 A confirmed stall is a fire. The rule `stall` then moves the radio to the
 strongest other access point of its network that is not held. The fire must
 still stand when the move is sent: a packet received since then ends it
-(`recovered`), and it expires 2 s after it was raised. It belongs to the
+(`recovered`), and it expires 10 s after it was raised, when the watch
+could fire again. Until then it stands through a scan its move waits on, also
+when the sender drains the stalled link to a trickle and the watch reads it as
+not flowing (`no-flow`). It belongs to the
 stream session it fired in: when that stream stops or is replaced, a stall
 being confirmed is held (`stream-changed`), a fire not yet taken is dropped,
 and the move is not sent (`stream-changed`). Right before the send the runner

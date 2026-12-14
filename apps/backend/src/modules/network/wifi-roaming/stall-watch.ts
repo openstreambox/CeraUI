@@ -48,8 +48,13 @@ export const CONFIRM_MS = 300;
 export const KEEP_MS = 3_000;
 export const TXWAIT_MS = 400;
 export const MARGIN_MS = 10;
-/** A fire the steering code has not acted on by then is stale. */
-export const FIRE_VALID_MS = 2_000;
+/**
+ * A fire stands this long while nothing comes in on its radio: the move may
+ * wait on a scan for its target, and the sender may drain the stalled link to
+ * a trickle meanwhile (no-flow), which must not cancel the move. It is the
+ * hold after a fire, so a fire stands until the watch could fire again.
+ */
+export const FIRE_VALID_MS = HOLD_MS;
 /** Sent intervals kept for the unacked rule. */
 const MAX_INTERVALS = 64;
 /** Fires that may wait for the runtime; older ones are dropped. */

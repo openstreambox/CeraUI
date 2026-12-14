@@ -215,6 +215,39 @@ describe("stall watch (gate rev 6)", () => {
 		expect(w.current(fire)).toBe(false);
 	});
 
+	test("a fire stands through the scan it waits on while the sender drains the link", async () => {
+		// The bench case: the target AP was not listed, so the move waited on a
+		// scan; meanwhile the sender drained the stalled link to a trickle, the
+		// watch went to no-flow, and the fire lapsed before the scan ended.
+		const { w, run, flow, s } = sim();
+		await run(HOLD_MS + 1_000, flow);
+		let n = 0;
+		const drained = () => {
+			n += 1;
+			// One unacked keepalive every 500 ms; the stream goes the other way.
+			if (n % 25 === 0) {
+				s.tx += 1;
+				s.txb += 100;
+			}
+			s.pb += 10_000;
+		};
+		await run(STALL_MS + 100, () => {
+			s.tx += 1;
+			s.txb += 1_250;
+			s.pb += 5_000;
+		});
+		const [fire] = w.drain().fires;
+		if (fire === undefined) throw new Error("no fire");
+		await run(3_000, drained);
+		expect(w.drain().held.map((h) => h.why)).toContain("no-flow");
+		expect(w.status("r1")?.flowing).toBe(false);
+		expect(w.current(fire)).toBe(true);
+		await run(fire.at + HOLD_MS - 100 - s.t, drained);
+		expect(w.current(fire)).toBe(true);
+		await run(200, drained);
+		expect(w.current(fire)).toBe(false);
+	});
+
 	test("a confirmation under way does not survive a new stream", async () => {
 		const { w, run, flow, stall, s } = sim();
 		await run(HOLD_MS + 1_000, flow);
