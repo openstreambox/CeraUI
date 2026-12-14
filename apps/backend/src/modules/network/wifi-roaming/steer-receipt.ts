@@ -174,8 +174,27 @@ export function deliversNow(
 	iface: string,
 	now: number,
 ): boolean {
+	return deliversSince(r, iface, now, Number.NEGATIVE_INFINITY);
+}
+
+/**
+ * As `deliversNow`, with that original confirmed after `since` (the report's
+ * clock): a radio just reassociated may still show what it sent before.
+ */
+export function deliversSince(
+	r: SteerReport | undefined,
+	iface: string,
+	now: number,
+	since: number,
+): boolean {
 	if (!reportUsable(r, now)) return false;
-	return linksOn(r, iface).some((l) => delivers(l, now - r.sampledMs));
+	const age = now - r.sampledMs;
+	return linksOn(r, iface).some(
+		(l) =>
+			delivers(l, age) &&
+			l.ackAgeMs !== null &&
+			r.sampledMs - l.ackAgeMs > since,
+	);
 }
 
 /**
