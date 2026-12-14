@@ -538,9 +538,22 @@ export function setRegdomainRunner(next: RegdomainRunner | null): void {
 	runner = next ?? defaultRegdomainRunner;
 }
 
+/** How long a country change may take to show in `iw reg get`. */
+const DEFAULT_READBACK = { attempts: 5, intervalMs: 200 };
+let readback = { ...DEFAULT_READBACK };
+
+/** Test seam: shorten the readback poll. */
+export function setRegdomainReadbackForTest(next: {
+	attempts: number;
+	intervalMs: number;
+}): void {
+	readback = { ...next };
+}
+
 /** Test seam: drop the derived cache and restore the real runner. */
 export function resetRegdomainStateForTest(): void {
 	runner = defaultRegdomainRunner;
+	readback = { ...DEFAULT_READBACK };
 	derivedChannels = [];
 	apInitiationBands = PERMIT_ALL_AP_BANDS;
 }
@@ -608,6 +621,41 @@ export async function readRegulatoryDomain(): Promise<string | undefined> {
 		logger.debug(`failed to read regulatory domain: ${err}`);
 		return undefined;
 	}
+}
+
+/**
+ * Read the kernel's country after an `iw reg set` until it reports `target`.
+ * The kernel applies the request asynchronously, and silently keeps its old
+ * domain when it cannot load the rules (an unsigned or missing regulatory
+ * database), so the command's success says nothing about the result. Returns
+ * the last country read, or `undefined` when it could not be read at all.
+ */
+export async function readBackRegulatoryDomain(
+	target: string,
+): Promise<string | undefined> {
+	const wanted = normalizeCountry(target);
+	let effective: string | undefined;
+	for (let attempt = 0; attempt < Math.max(readback.attempts, 1); attempt++) {
+		if (attempt > 0)
+			await new Promise((resolve) => setTimeout(resolve, readback.intervalMs));
+		effective = (await readRegulatoryDomain()) ?? effective;
+		if (effective !== undefined && effective === wanted) return effective;
+	}
+	return effective;
+}
+
+/**
+ * Whether the kernel ended up on the requested country. An unreadable domain
+ * is not a mismatch: there is nothing to compare.
+ */
+export function regulatoryDomainMatches(
+	target: string,
+	effective: string | undefined,
+): boolean {
+	return (
+		effective === undefined ||
+		effective.toUpperCase() === normalizeCountry(target)
+	);
 }
 
 /**
@@ -734,7 +782,14 @@ export async function applyPersistedCountry(
 		);
 	}
 
-	await applyRegulatoryDomain(target);
+	if (await applyRegulatoryDomain(target)) {
+		const effective = await readBackRegulatoryDomain(target);
+		if (!regulatoryDomainMatches(target, effective))
+			logger.warn(
+				`the kernel kept regulatory domain ${effective} instead of ${target}; ` +
+					"hotspot channels follow the domain it reports",
+			);
+	}
 	await refreshDerivedApChannels();
 }
 

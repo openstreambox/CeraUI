@@ -4,8 +4,10 @@
  * "Current setting · United States (US)", above the search, never as a muted
  * footnote under the Apply button.
  */
-import { cleanup, render, screen } from "@testing-library/svelte";
+import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+
+import { osCommand } from "$lib/rpc/async-operation.svelte";
 
 import WifiCountryDialog from "./WifiCountryDialog.svelte";
 
@@ -69,5 +71,37 @@ describe("WifiCountryDialog: the current setting", () => {
 		expect(screen.getByTestId("wifi-country-saved").textContent?.trim()).toBe(
 			"Worldwide (most restrictive)",
 		);
+	});
+});
+
+describe("WifiCountryDialog: a change the radio did not take", () => {
+	it("shows the domain mismatch alone, not a second generic failure", async () => {
+		vi.mocked(osCommand).mockResolvedValueOnce({
+			success: false,
+			applied: "ES",
+			effective: "00",
+			error: "apply_failed",
+		});
+		render(WifiCountryDialog, { open: true });
+		await fireEvent.click(screen.getByTestId("wifi-country-option-ES"));
+		await fireEvent.click(screen.getByTestId("wifi-country-apply"));
+		expect(await screen.findByTestId("wifi-country-mismatch")).toBeTruthy();
+		expect(screen.queryByTestId("wifi-country-failed")).toBeNull();
+		expect(screen.getByTestId("wifi-country-effective").textContent).toContain(
+			"00",
+		);
+	});
+
+	it("still reports a failure that came with no domain readback", async () => {
+		vi.mocked(osCommand).mockResolvedValueOnce({
+			success: false,
+			applied: "ES",
+			error: "apply_failed",
+		});
+		render(WifiCountryDialog, { open: true });
+		await fireEvent.click(screen.getByTestId("wifi-country-option-ES"));
+		await fireEvent.click(screen.getByTestId("wifi-country-apply"));
+		expect(await screen.findByTestId("wifi-country-failed")).toBeTruthy();
+		expect(screen.queryByTestId("wifi-country-mismatch")).toBeNull();
 	});
 });

@@ -122,7 +122,8 @@ async function apply() {
 			</div>
 		{/if}
 
-		{#if failed}
+		<!-- A domain the kernel kept is the specific reason; the generic failure would only repeat it. -->
+		{#if failed && !mismatch}
 			<div
 				class="border-status-warning/30 bg-status-warning/10 rounded-lg border px-4 py-3 text-sm"
 				data-testid="wifi-country-failed"

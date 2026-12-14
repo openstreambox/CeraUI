@@ -34,9 +34,11 @@ import {
 	applyRegulatoryDomain,
 	getDerivedApChannels,
 	planHotspotRegdomainChange,
+	readBackRegulatoryDomain,
 	readRegulatoryDomain,
 	refreshDerivedApChannels,
 	refreshHotspotChannels,
+	regulatoryDomainMatches,
 } from "./regdomain.ts";
 import { broadcastWifiState } from "./wifi.ts";
 import { getWifiInterfacesByMacAddress } from "./wifi-connections.ts";
@@ -127,17 +129,38 @@ export async function setWifiCountry(
 
 	const target = country ?? WORLD_REGULATORY_DOMAIN;
 	const applied = await applyRegulatoryDomain(target);
+	// Wait for the kernel to report the new domain before deriving channels from it.
+	if (applied) await readBackRegulatoryDomain(target);
 
 	await refreshDerivedApChannels();
 	await reconcileHotspotChannels();
 	broadcastWifiState();
 
 	const effective = await readRegulatoryDomain();
+	return wifiCountryOutcome(country, applied, effective);
+}
 
+/**
+ * The answer to a country change. `iw reg set` succeeding is not enough: when
+ * the kernel still reports another domain the change did not take, and the
+ * reply says so instead of claiming success.
+ */
+export function wifiCountryOutcome(
+	country: string | undefined,
+	applied: boolean,
+	effective: string | undefined,
+): SetWifiCountryOutput {
+	const target = country ?? WORLD_REGULATORY_DOMAIN;
+	const matches = regulatoryDomainMatches(target, effective);
+	if (applied && !matches)
+		logger.warn(
+			`regulatory domain ${target} was requested but the kernel reports ${effective}`,
+		);
+	const success = applied && matches;
 	return {
-		success: applied,
+		success,
 		...(country !== undefined ? { applied: country } : {}),
 		...(effective !== undefined ? { effective } : {}),
-		...(applied ? {} : { error: "apply_failed" as const }),
+		...(success ? {} : { error: "apply_failed" as const }),
 	};
 }
