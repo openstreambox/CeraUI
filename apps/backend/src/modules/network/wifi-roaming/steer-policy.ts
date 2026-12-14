@@ -12,7 +12,7 @@
  * is CLOCK_BOOTTIME in ms.
  */
 
-import { normalizeBssid } from "./actuator-rules.ts";
+import { normalizeBssid } from "./policy.ts";
 import {
 	type ApSighting,
 	type ApWants,
