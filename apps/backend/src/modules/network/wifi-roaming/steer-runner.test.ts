@@ -1960,6 +1960,72 @@ describe("what a request stands on", () => {
 		expect(own.marks.log.at(-1)).toBe("cancel wlan0");
 	});
 
+	test("a rush goes on when the lost partner's lock is cleared beside it", async () => {
+		const r = new Rig(O, O);
+		await r.locked("wlan1", "split");
+		r.round();
+		r.stream = { state: "streaming", epoch: 1 };
+		r.receipt = { ok: false, reason: "share" };
+		r.markReceipt = { ok: false, reason: "delivery" };
+		r.marks.onSet = () => r.marks.withdraw();
+		await r.offer(moveOf(r, "split"));
+		await r.run(600);
+		r.marks.current = { state: "ended", reason: "survivor-lost" };
+		// The shared AP is gone for the partner first: its link-loss clear runs
+		// while the rushed move is on its way.
+		r.onRefresh = () => {
+			r.onRefresh = () => undefined;
+			r.nm.linkLoss(r.r1);
+			void r.look("wlan1");
+		};
+		await r.run(2_000);
+		expect(r.last("rush")).toMatchObject({ why: "survivor-lost" });
+		expect(r.why()).toEqual([]);
+		expect(r.writes("wlan1").at(-1)).toBeNull();
+		expect(r.writes("wlan0")[0]).toBe(X);
+	});
+
+	test("a rushed mover that lost the shared AP itself lets go of its lock at once", async () => {
+		const r = new Rig(O, O);
+		await r.locked("wlan0", "split");
+		await r.locked("wlan1", "split");
+		r.round();
+		r.stream = { state: "streaming", epoch: 1 };
+		r.receipt = { ok: false, reason: "share" };
+		r.markReceipt = { ok: false, reason: "delivery" };
+		r.marks.onSet = () => r.marks.withdraw();
+		await r.offer(moveOf(r, "split"));
+		await r.run(600);
+		r.marks.current = { state: "ended", reason: "survivor-lost" };
+		r.onRefresh = () => {
+			r.onRefresh = () => undefined;
+			r.nm.linkLoss(r.r0);
+			r.nm.linkLoss(r.r1);
+		};
+		await r.run(2_000);
+		expect(r.last("rush")).toMatchObject({ why: "released" });
+		expect(r.why()).toEqual([]);
+		expect(r.writes("wlan0")).toEqual([O, null]);
+		// A mover without a lock of ours has nothing to let go of.
+		const free = new Rig(O, O);
+		await free.locked("wlan1", "split");
+		free.round();
+		free.stream = { state: "streaming", epoch: 1 };
+		free.receipt = { ok: false, reason: "share" };
+		free.markReceipt = { ok: false, reason: "delivery" };
+		free.marks.onSet = () => free.marks.withdraw();
+		await free.offer(moveOf(free, "split"));
+		await free.run(600);
+		free.marks.current = { state: "ended", reason: "survivor-lost" };
+		free.onRefresh = () => {
+			free.onRefresh = () => undefined;
+			free.nm.linkLoss(free.r0);
+		};
+		await free.run(2_000);
+		expect(free.why()).toEqual(["not-settled"]);
+		expect(free.writes("wlan0")).toEqual([]);
+	});
+
 	test("idle: no receipt, and the stream must not start", async () => {
 		const r = await readyToMove();
 		r.receipt = { ok: false, reason: "no-report" };

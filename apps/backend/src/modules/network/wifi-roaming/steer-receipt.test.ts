@@ -555,6 +555,47 @@ describe("dead while associated (G16a)", () => {
 			]),
 		).toBeNull();
 	});
+	test("held back for any reason with nothing sent or confirmed for 5 s", () => {
+		const held = (
+			n: number,
+			gateAge: number,
+			ackAge: number | null,
+			sent = 0,
+		) =>
+			deadWhileAssociated(
+				history(
+					series(n, END, [
+						{
+							iface: "wlanA",
+							sent,
+							gate: "latched",
+							reason: "",
+							gateAge,
+							ackAge,
+						},
+						{ iface: "wlanB", sent: 100 },
+					]),
+				),
+				"wlanA",
+				END,
+			);
+		expect(held(7, 6_000, 6_000)).not.toBeNull();
+		expect(held(7, 6_000, null)).not.toBeNull();
+		expect(held(7, 5_000, 5_000)).not.toBeNull();
+		// Held for less than 5 s, confirmed lately, or still sending.
+		expect(held(7, 4_000, 6_000)).toBeNull();
+		expect(held(7, 6_000, 1_000)).toBeNull();
+		expect(held(7, 6_000, 6_000, 1)).toBeNull();
+		// Fewer than 5 s of reports say nothing about the last 5 s.
+		expect(held(3, 6_000, 6_000)).toBeNull();
+		// An open gate with frozen counters is idle, not held back.
+		expect(
+			dead([
+				{ iface: "wlanA", sent: 0, gate: "open", ackAge: 6_000 },
+				{ iface: "wlanB", sent: 100 },
+			]),
+		).toBeNull();
+	});
 	test("one acked original among many sent is not dead", () => {
 		expect(
 			dead([
