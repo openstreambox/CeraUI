@@ -1514,6 +1514,26 @@ describe("stall: the fast loss detector's move", () => {
 		expect(alone.decide(world([one], { now: NOW + 60_000 })).scans).toEqual([]);
 	});
 
+	test("a stall with no target listed asks for two scans 30 s apart, then waits for delivery", () => {
+		const p = new SteerPolicy({ mode: "rescue" });
+		const aps = seen(NOW, { [X]: 80 });
+		const at = (dt: number, over = {}) =>
+			p.decide(
+				world([radio("a", X, { stalled: stalled(NOW + dt), aps, ...over })], {
+					now: NOW + dt,
+				}),
+			).scans;
+		expect(at(0)).toEqual(["a"]);
+		expect(at(1_000)).toEqual([]);
+		expect(at(29_000)).toEqual([]);
+		expect(at(30_000)).toEqual(["a"]);
+		for (const dt of [60_000, 90_000, 300_000]) expect(at(dt)).toEqual([]);
+		// 15 s of delivery end that stall; the next one may scan again.
+		for (const dt of [301_000, 316_000])
+			expect(at(dt, { stalled: null })).toEqual([]);
+		expect(at(317_000)).toEqual(["a"]);
+	});
+
 	test("refresh scans of two radios start 30 s apart", () => {
 		const aps = [
 			...seen(NOW, { [X]: 80 }),

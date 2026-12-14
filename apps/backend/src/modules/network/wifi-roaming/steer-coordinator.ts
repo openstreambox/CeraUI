@@ -239,9 +239,13 @@ export class SteerCoordinator {
 	private readonly stalls = new Map<string, StallFire>();
 	/**
 	 * At `rescue`, the radios whose link the sender reads as dead, with the AP
-	 * they are on: a second way to confirm a stall (`deadWhileAssociated`).
+	 * they are on and since when: a second way to confirm a stall
+	 * (`deadWhileAssociated`). It is read again before a move is sent.
 	 */
-	private readonly senderStalls = new Map<string, string>();
+	private readonly senderStalls = new Map<
+		string,
+		Readonly<{ iface: string; origin: string; t: number }>
+	>();
 	private readonly security = new Map<
 		string,
 		{ conn: string; security: ApSecurity | null }
@@ -316,7 +320,7 @@ export class SteerCoordinator {
 			reserved: deps.reserved,
 			sightings: (s) => this.sightings(s),
 			stallCurrent: (radio) =>
-				this.stallOf(radio) !== null || this.senderStalls.has(radio),
+				this.stallOf(radio) !== null || this.senderStallStands(radio),
 			journal: (e) => this.note(e),
 			looked: (l) => deps.record({ event: "steer-look", ...l }),
 			changed: deps.again,
@@ -446,33 +450,67 @@ export class SteerCoordinator {
 
 	/**
 	 * The stall the rule `stall` acts on: the watch's fire while it stands,
-	 * else at `rescue` the sender's dead trigger on the AP the radio is on.
-	 * The sender sees a link it has drained, which the watch no longer can.
+	 * else at `rescue` the sender's dead trigger on the AP the radio is on,
+	 * read from a report sampled in this association. The sender sees a link
+	 * it has drained, which the watch no longer can.
 	 */
 	private stalledOn(
 		id: string,
 		ifname: string,
-		deadAt: string | null,
+		dead: Readonly<{ origin: string; t: number }> | null,
 		now: number,
 	): Readonly<{ origin: string; at: number }> | null {
 		const fire = this.stallOf(id);
 		if (fire !== null) return { origin: fire.origin, at: fire.at };
-		if (this.policy.mode !== "rescue" || deadAt === null) {
+		if (this.policy.mode !== "rescue" || dead === null) {
 			this.senderStalls.delete(id);
 			return null;
 		}
-		if (this.senderStalls.get(id) !== deadAt) {
-			this.senderStalls.set(id, deadAt);
+		const known = this.senderStalls.get(id);
+		if (known?.origin !== dead.origin || known.t !== dead.t) {
+			this.senderStalls.set(id, { iface: ifname, ...dead });
 			this.deps.journal({
 				event: "steer-stall",
 				radio: id,
 				ifname,
-				origin: deadAt,
+				origin: dead.origin,
 				path: "sender",
 				at: now,
 			});
 		}
-		return { origin: deadAt, at: now };
+		return { origin: dead.origin, at: now };
+	}
+
+	/**
+	 * The sender's stall on `radio` still stands this instant: it streams, and
+	 * its newest report, sampled after the association the stall was seen in
+	 * began, still reads the link as dead.
+	 */
+	private senderStallStands(radio: string): boolean {
+		const s = this.senderStalls.get(radio);
+		if (s === undefined) return false;
+		const now = this.deps.boottimeMs();
+		const mono = this.deps.monotonicMs();
+		const stands =
+			this.policy.mode === "rescue" &&
+			this.sender.state() === "streaming" &&
+			now !== undefined &&
+			mono !== undefined &&
+			this.sampledSince(s.t, now, mono) &&
+			deadWhileAssociated(this.sender.history, s.iface, mono) !== null;
+		if (!stands) this.senderStalls.delete(radio);
+		return stands;
+	}
+
+	/**
+	 * The sender's newest report was sampled after `t` (boottime ms), the
+	 * start of an association: what it says is about that association.
+	 */
+	private sampledSince(t: number, now: number, mono: number): boolean {
+		const sampled = this.sender.history.newest?.sampledMs;
+		return (
+			sampled !== undefined && sampled <= mono && now - (mono - sampled) > t
+		);
 	}
 
 	/** The radio's fire, while it stands. */
@@ -758,6 +796,9 @@ export class SteerCoordinator {
 		const wifiBusy = deps.wifiWork().quiet;
 		const agesReadable = !this.health.unreadable(now);
 		const ifaces = new Set(radios.map((r) => r.iface));
+		// A radio gone from the box takes its sender stall with it.
+		for (const id of this.senderStalls.keys())
+			if (!radios.some((r) => r.id === id)) this.senderStalls.delete(id);
 		const newest = sender.history.newest;
 		const closed = this.closed();
 		const missing = omitted.length > 0 || seen.length < rows.length;
@@ -919,18 +960,21 @@ export class SteerCoordinator {
 		const net = settingsWifi(sample.a2.settings);
 		const admitted = viewOf(view, s);
 		let dead: SteerRadio["dead"] = null;
+		let ofThis: Readonly<{ origin: string; t: number }> | null = null;
 		if (c.position !== null && mono !== undefined) {
 			const { bssid, t } = c.position;
 			if (sender.state() === "streaming")
 				dead = deadWhileAssociated(sender.history, iface, mono);
-			if (dead !== null)
+			// A report sampled before this association began says nothing of it.
+			if (dead !== null && this.sampledSince(t, now, mono)) {
+				ofThis = { origin: bssid, t };
 				policy.holds.evidence(
 					row.ssid,
 					bssid,
 					{ association: `${bssid} ${t}`, kind: "dead" },
 					now,
 				);
-			else {
+			} else if (dead === null) {
 				const ago = deliveredAgo(sender.history.newest, iface, mono);
 				if (ago !== null && now - t >= Math.max(ASSOCIATED_MS, ago))
 					policy.holds.delivered(row.ssid, bssid, now);
@@ -969,7 +1013,7 @@ export class SteerCoordinator {
 			dead,
 			delivers: mono !== undefined && this.delivers(iface, mono),
 			fault: this.faults.get(iface) ?? null,
-			stalled: this.stalledOn(id, iface, dead === null ? null : at, now),
+			stalled: this.stalledOn(id, iface, ofThis, now),
 		};
 	}
 

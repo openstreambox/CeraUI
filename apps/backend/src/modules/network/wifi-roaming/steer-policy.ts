@@ -53,6 +53,16 @@ export const STALL_SCAN_TAIL_MS = 1_000;
 export const STALL_REFRESH_MS = 480_000;
 /** Two radios' refresh scans start at least this far apart. */
 export const STALL_REFRESH_GAP_MS = 30_000;
+/**
+ * One stall, from its first sign until the radio's link delivers again for
+ * REVIVE_RESET_MS, moves the radio at most this often: a link the sender has
+ * drained can look dead on every AP it is sent to.
+ */
+export const STALL_MOVES_MAX = 2;
+/** It asks for at most this many scans for a target, ... */
+export const STALL_SCANS_MAX = 2;
+/** ... at least this far apart. */
+export const STALL_SCAN_GAP_MS = 30_000;
 
 /**
  * NetworkManager heard the AP within STALL_SIGHTING_MS of `now` (boottime
@@ -222,6 +232,15 @@ type RadioRecord = {
 	revive: Revive | null;
 	/** The last driver fault it was reassociated for. */
 	faultSeen: number | null;
+	/** The stall it is in, at the rescue level, until it delivers again. */
+	stall: StallEpisode | null;
+};
+
+type StallEpisode = {
+	moves: number;
+	scans: number;
+	scanAt: number;
+	aliveSince: number | null;
 };
 
 type Revive = {
@@ -302,6 +321,10 @@ export class SteerPolicy {
 			const rv = this.records.get(intent.mover)?.revive;
 			if (rv != null) rv.tries += 1;
 		}
+		if (intent.rule === "stall" && intent.op === "move") {
+			const ep = this.records.get(intent.radio)?.stall;
+			if (ep != null) ep.moves += 1;
+		}
 		if (intent.op === "move") this.spacing.moved(intent.radio, now);
 		else this.spacing.sent(now);
 		if (intent.rule === "probe" && intent.op === "move")
@@ -380,6 +403,7 @@ export class SteerPolicy {
 				// The tries outlive an activation, the delivery does not.
 				revive: rec?.revive ? { ...rec.revive, aliveSince: null } : null,
 				faultSeen: null,
+				stall: null,
 			};
 			this.records.set(r.id, rec);
 		}
@@ -416,6 +440,22 @@ export class SteerPolicy {
 		}
 		if (r.lock !== "owned") rec.ownedSince = null;
 		else rec.ownedSince ??= now;
+		if (r.stalled != null)
+			rec.stall ??= {
+				moves: 0,
+				scans: 0,
+				scanAt: Number.NEGATIVE_INFINITY,
+				aliveSince: null,
+			};
+		const ep = rec.stall;
+		if (ep !== null) {
+			// Only delivery ends it, as for a revive.
+			if (!r.delivers || r.dead !== null || r.stalled != null)
+				ep.aliveSince = null;
+			else ep.aliveSince ??= now;
+			if (ep.aliveSince !== null && now - ep.aliveSince >= REVIVE_RESET_MS)
+				rec.stall = null;
+		}
 	}
 
 	private record(r: SteerRadio): RadioRecord | undefined {
@@ -514,6 +554,8 @@ export class SteerPolicy {
 			if (s == null || !r.steerable || r.lock === "fixed") continue;
 			if (r.at === null || normalizeBssid(r.at) !== normalizeBssid(s.origin))
 				continue;
+			const ep = this.record(r)?.stall ?? null;
+			if (ep !== null && ep.moves >= STALL_MOVES_MAX) continue;
 			const pair = pairs.find((p) => p.one.id === r.id || p.two.id === r.id);
 			const partner =
 				pair === undefined ? null : pair.one.id === r.id ? pair.two : pair.one;
@@ -533,7 +575,19 @@ export class SteerPolicy {
 				)
 				.sort((a, b) => b.strength - a.strength)[0];
 			if (target === undefined) {
-				scans.push(r.id);
+				if (
+					ep === null ||
+					(ep.scans < STALL_SCANS_MAX && w.now - ep.scanAt >= STALL_SCAN_GAP_MS)
+				) {
+					if (ep !== null) {
+						ep.scans += 1;
+						ep.scanAt = w.now;
+					}
+					// It counts as the radio's refresh scan, too.
+					this.refreshed.set(r.id, w.now);
+					this.lastRefresh = w.now;
+					scans.push(r.id);
+				}
 				continue;
 			}
 			if (!this.spacing.allows(r.id, "urgent", w.now)) continue;
