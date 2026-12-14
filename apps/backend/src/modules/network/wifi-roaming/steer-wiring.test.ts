@@ -764,8 +764,66 @@ describe("the level rescue, put together", () => {
 		expect(sent(b)).toEqual([]);
 		expect(await s.hold(view("wlan0").id, "wlan0")).toBe("stopped");
 	});
+
+	test("a link the sender has drained moves off its AP without a fire, within 10 s", async () => {
+		const b = make();
+		const { s } = rescuing(b, { now: false });
+		const go = async (ms: number, drainedAt: number | null) => {
+			for (let t = 0; t < ms; t += 100) {
+				if (b.nm.now % 1_000 === 0) {
+					if (b.stream?.state === "streaming") {
+						const r = stats(b.nm.now);
+						if (drainedAt !== null) drain(r, "wlan0", drainedAt, b.nm.now);
+						s.reply(r);
+					}
+					s.round(READ, null);
+				}
+				await b.step(100);
+			}
+		};
+		await go(8_000, null);
+		b.stream = { state: "streaming", generation: 1 };
+		await go(30_000, null);
+		expect(sent(b)).toEqual([]);
+		const from = b.nm.now;
+		let moved: number | null = null;
+		for (let i = 0; i < 200 && moved === null; i++) {
+			await go(100, from);
+			if (sent(b).includes("stall move")) moved = b.nm.now - from;
+		}
+		expect(moved).not.toBeNull();
+		expect(moved as number).toBeLessThan(10_000);
+		// The move done, the link delivers again.
+		await go(5_000, null);
+		expect(b.lines.find((l) => l.event === "steer-stall")).toMatchObject({
+			ifname: "wlan0",
+			origin: O,
+			path: "sender",
+		});
+		expect(b.nm.position(b.r0)).not.toBe(O);
+		const stop = s.stop("stop");
+		for (let i = 0; i < 20; i++) await b.step(100);
+		await stop;
+	});
 });
 
+/** The sender holds `iface` back from `fromMs` on: nothing sent or confirmed. */
+function drain(r: SenderStats, iface: string, fromMs: number, atMs: number) {
+	const l = (r.links as unknown as Record<string, unknown>[]).find(
+		(x) => x.iface === iface,
+	);
+	if (l === undefined) return;
+	const n = Math.floor((fromMs * 20) / 1000);
+	Object.assign(l, {
+		originals_sent_total: n,
+		originals_acked_total: n,
+		originals_settled_total: n,
+		last_original_ack_age_ms: atMs - fromMs + 20,
+		payload_gate: "pulled",
+		payload_gate_reason: "unacked",
+		payload_gate_age_ms: atMs - fromMs,
+	});
+}
 
 describe("a link that is taken out first", () => {
 	const weak = {

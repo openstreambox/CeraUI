@@ -237,6 +237,11 @@ export class SteerCoordinator {
 	private readonly probe: SteerProbe;
 	/** The stall watch's last fire on each radio, while it stands. */
 	private readonly stalls = new Map<string, StallFire>();
+	/**
+	 * At `rescue`, the radios whose link the sender reads as dead, with the AP
+	 * they are on: a second way to confirm a stall (`deadWhileAssociated`).
+	 */
+	private readonly senderStalls = new Map<string, string>();
 	private readonly security = new Map<
 		string,
 		{ conn: string; security: ApSecurity | null }
@@ -310,7 +315,8 @@ export class SteerCoordinator {
 			wifiWork: deps.wifiWork,
 			reserved: deps.reserved,
 			sightings: (s) => this.sightings(s),
-			stallCurrent: (radio) => this.stallOf(radio) !== null,
+			stallCurrent: (radio) =>
+				this.stallOf(radio) !== null || this.senderStalls.has(radio),
 			journal: (e) => this.note(e),
 			looked: (l) => deps.record({ event: "steer-look", ...l }),
 			changed: deps.again,
@@ -436,6 +442,37 @@ export class SteerCoordinator {
 		)
 			return "scanning";
 		return null;
+	}
+
+	/**
+	 * The stall the rule `stall` acts on: the watch's fire while it stands,
+	 * else at `rescue` the sender's dead trigger on the AP the radio is on.
+	 * The sender sees a link it has drained, which the watch no longer can.
+	 */
+	private stalledOn(
+		id: string,
+		ifname: string,
+		deadAt: string | null,
+		now: number,
+	): Readonly<{ origin: string; at: number }> | null {
+		const fire = this.stallOf(id);
+		if (fire !== null) return { origin: fire.origin, at: fire.at };
+		if (this.policy.mode !== "rescue" || deadAt === null) {
+			this.senderStalls.delete(id);
+			return null;
+		}
+		if (this.senderStalls.get(id) !== deadAt) {
+			this.senderStalls.set(id, deadAt);
+			this.deps.journal({
+				event: "steer-stall",
+				radio: id,
+				ifname,
+				origin: deadAt,
+				path: "sender",
+				at: now,
+			});
+		}
+		return { origin: deadAt, at: now };
 	}
 
 	/** The radio's fire, while it stands. */
@@ -932,9 +969,7 @@ export class SteerCoordinator {
 			dead,
 			delivers: mono !== undefined && this.delivers(iface, mono),
 			fault: this.faults.get(iface) ?? null,
-			stalled: ((f) => (f === null ? null : { origin: f.origin, at: f.at }))(
-				this.stallOf(id),
-			),
+			stalled: this.stalledOn(id, iface, dead === null ? null : at, now),
 		};
 	}
 

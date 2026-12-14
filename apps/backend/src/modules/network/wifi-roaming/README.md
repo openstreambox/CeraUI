@@ -311,6 +311,16 @@ bond. The rules and thresholds are those of the bench detector:
 - a stall that began while armed keeps the radio armed for 3 s after the last
   packet received; in that window only `unacked` counts.
 
+The sender confirms a stall too, from its own reports. At `rescue`, a radio
+that is still associated and whose link the sender reads as dead
+(`deadWhileAssociated` in `steer-receipt.ts`, the input of the dead-radio
+rule: every link on it is held for silence, sent and got nothing back, was
+held back for 5 s with nothing sent or confirmed, or was given up, while
+another link delivers) counts as stalled on the AP it is on. It is journalled
+as `steer-stall` with the path `sender`, and stands while the trigger does.
+This reading holds after the sender has drained the link, when the watch
+sees no flow and cannot confirm.
+
 A confirmed stall is a fire. The rule `stall` then moves the radio to the
 strongest other access point of its network that is not held. The fire must
 still stand when the move is sent: a packet received since then ends it
