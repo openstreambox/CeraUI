@@ -45,6 +45,7 @@ import { SteerProbe } from "./steer-probe.ts";
 import {
 	deadWhileAssociated,
 	deliveredAgo,
+	deliversNow,
 	type ListState,
 	type MovePath,
 	nothingDelivers,
@@ -240,6 +241,8 @@ export class SteerCoordinator {
 	private scans = 0;
 	/** Interface → when its driver last reported a firmware error. */
 	private readonly faults = new Map<string, number>();
+	/** The radio being reassociated, until its outcome is back. */
+	private reattaching: string | null = null;
 	/** Radio → whether it was given up on at the last round. */
 	private readonly givenUp = new Map<string, boolean>();
 	private lastNotes = "[]";
@@ -701,31 +704,54 @@ export class SteerCoordinator {
 		for (const id of decision.revive) this.reattach(id, seen);
 	}
 
-	/** Reassociate a radio where it is; what came of it goes to the journal. */
+	/**
+	 * Reassociate a radio where it is; what came of it goes to the journal. One
+	 * at a time, and only while another link delivers, read again here: the
+	 * policy decided on the report the round started with.
+	 */
 	private reattach(id: string, seen: readonly Seen[]): void {
+		if (this.reattaching !== null) return;
 		const s = seen.find((x) => x.row.id === id);
-		if (s === undefined) return;
+		const mono = this.deps.monotonicMs();
+		if (s === undefined || mono === undefined) return;
 		const ifname = s.row.identity.ifname;
-		void this.deps.actuator.reattach(s.station).then((outcome) =>
-			this.deps.journal({
-				event: "steer-reattach",
-				radio: id,
-				ifname,
-				outcome,
-			}),
+		const newest = this.sender.history.newest;
+		const others = seen.some(
+			(x) =>
+				x.row.identity.ifname !== ifname &&
+				deliversNow(newest, x.row.identity.ifname, mono),
 		);
+		if (!others) {
+			this.deps.journal({ event: "steer-reattach-held", radio: id, ifname });
+			return;
+		}
+		this.reattaching = id;
+		void this.deps.actuator
+			.reattach(s.station)
+			.then((outcome) =>
+				this.deps.journal({
+					event: "steer-reattach",
+					radio: id,
+					ifname,
+					outcome,
+				}),
+			)
+			.finally(() => {
+				this.reattaching = null;
+			});
 	}
 
 	/**
 	 * A driver reported a firmware error on this interface. The lines of one
 	 * error come together: the first of them is the fault.
 	 */
-	fault(ifname: string, device: string): void {
+	fault(ifname: string, device: string, ageMs = 0): void {
 		const now = this.deps.boottimeMs();
 		if (now === undefined) return;
+		const at = now - ageMs;
 		const last = this.faults.get(ifname);
-		if (last !== undefined && now - last < FAULT_BURST_MS) return;
-		this.faults.set(ifname, now);
+		if (last !== undefined && at - last < FAULT_BURST_MS) return;
+		this.faults.set(ifname, at);
 		this.deps.journal({ event: "steer-driver-fault", ifname, device });
 		this.deps.again();
 	}
@@ -806,6 +832,8 @@ export class SteerCoordinator {
 			fading: (admitted?.slopeDbPerS ?? 0) <= FADING_DB_PER_S,
 			sent: sentOn(sender.history, iface),
 			dead,
+			delivers:
+				mono !== undefined && deliversNow(sender.history.newest, iface, mono),
 			fault: this.faults.get(iface) ?? null,
 		};
 	}

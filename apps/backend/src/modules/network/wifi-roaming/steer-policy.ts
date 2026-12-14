@@ -52,7 +52,7 @@ export const REVIVE_SPACING_MS = 10_000;
 export const REVIVE_MOVE_MS = 8_000;
 /** Reassociations, locks and moves for one dead stretch, then it is given up. */
 export const REVIVE_TRIES = 4;
-/** Not dead this long ends the stretch, given up or not. */
+/** Delivering this long ends the stretch, given up or not. */
 export const REVIVE_RESET_MS = 15_000;
 /** A driver fault this recent gets the radio reassociated once. */
 export const FAULT_FRESH_MS = 30_000;
@@ -91,6 +91,8 @@ export type SteerRadio = Readonly<{
 	sent: number;
 	/** Associated, but its link delivers nothing while another one does. */
 	dead: DeadTrigger | null;
+	/** Its link delivered in the newest usable sender report. */
+	delivers: boolean;
 	/** When its driver last reported a firmware error, or null. */
 	fault: number | null;
 }>;
@@ -344,7 +346,8 @@ export class SteerPolicy {
 		else rec.deadSince ??= now;
 		const rv = rec.revive;
 		if (rv !== null) {
-			if (r.dead !== null) rv.aliveSince = null;
+			// Only delivery ends it: a missing report or a total outage does not.
+			if (!r.delivers || r.dead !== null) rv.aliveSince = null;
 			else rv.aliveSince ??= now;
 			if (rv.aliveSince !== null && now - rv.aliveSince >= REVIVE_RESET_MS)
 				rec.revive = null;
@@ -432,15 +435,19 @@ export class SteerPolicy {
 			[one, two],
 			[two, one],
 		] as const) {
-			// The partner carries alone: nothing else would bring this one back.
+			// The partner carries alone, and both locks are free: nothing else
+			// would bring this one back.
 			const alone =
 				!w.thirdLinkDelivers &&
 				partner.at !== null &&
+				partner.delivers &&
 				partner.dead === null &&
-				partner.lock !== "owned";
+				partner.lock !== "owned" &&
+				r.lock !== "owned";
 			if (r.dead === null) {
-				const carried = partner.at !== null && partner.dead === null;
-				if (carried && this.faulted(r, w.now)) revive.push(r.id);
+				// One reassociation at a time, and only while the partner delivers.
+				if (revive.length === 0 && partner.delivers && this.faulted(r, w.now))
+					revive.push(r.id);
 				continue;
 			}
 			if (r.at === null) continue;
@@ -448,10 +455,18 @@ export class SteerPolicy {
 				r.lock === "owned" && w.repairsOpen
 					? intentOf("rescue", "clear", r, null, r, partner)
 					: null;
-			const target = this.pick(r, partner, w.now, true);
+			const rv = this.record(r)?.revive ?? null;
+			// A revived radio leaves the AP its partner carries on, too.
+			const target = this.pick(r, partner, w.now, rv === null && !alone);
 			const stage = alone
 				? this.revive(r, w.now, target !== null, revive)
-				: null;
+				: rv !== null && !this.budgetLeft(rv)
+					? "given-up"
+					: null;
+			if (stage === "given-up") {
+				clear ??= off;
+				continue;
+			}
 			if (target === null) {
 				scans.push(r.id);
 				if (this.clearsDead(r, partner, w.now)) clear ??= off;
@@ -463,8 +478,7 @@ export class SteerPolicy {
 				return intentOf("rescue", "move", r, target, r, partner);
 			if (w.thirdLinkDelivers) return setupLock("rescue", r, partner, null);
 			// The lock in place keeps the partner where it is; the move follows.
-			if (off === null && stage === "move")
-				return setupLock("rescue", r, partner, null);
+			if (stage === "move") return setupLock("rescue", r, partner, null);
 			clear ??= off;
 		}
 		// Only when neither radio can be moved or locked now: the other one's
@@ -484,7 +498,7 @@ export class SteerPolicy {
 		now: number,
 		canMove: boolean,
 		out: string[],
-	): "move" | null {
+	): "move" | "given-up" | null {
 		const rec = this.record(r);
 		if (rec === undefined) return null;
 		rec.revive ??= {
@@ -495,19 +509,24 @@ export class SteerPolicy {
 			aliveSince: null,
 		};
 		const rv = rec.revive;
-		if (rv.gaveUp) return null;
-		if (rv.tries >= REVIVE_TRIES) {
-			rv.gaveUp = true;
-			return null;
-		}
+		if (!this.budgetLeft(rv)) return "given-up";
 		if (rv.tries > 0 && now - rv.firstAt >= REVIVE_MOVE_MS && canMove)
 			return "move";
-		if (now - rv.lastAt >= REVIVE_SPACING_MS) {
+		if (now - rv.lastAt >= REVIVE_SPACING_MS && out.length === 0) {
 			out.push(r.id);
 			rv.tries += 1;
 			rv.lastAt = now;
 		}
 		return null;
+	}
+
+	/**
+	 * Reassociations, locks and moves all count against one budget, so a
+	 * stretch ends given up however many APs come into view.
+	 */
+	private budgetLeft(rv: Revive): boolean {
+		if (rv.tries >= REVIVE_TRIES) rv.gaveUp = true;
+		return !rv.gaveUp;
 	}
 
 	/**

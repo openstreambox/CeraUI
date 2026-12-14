@@ -193,15 +193,23 @@ out only if a second look, just before it is sent, still agrees.
   moves a locked radio that fades to a clearly better access point; `split` and
   `hold` put two radios of one network on two access points and lock each one
   where it is.
-- **A radio that stops sending** while its partner carries the stream alone,
-  with both locks free and no third link: the radio is reassociated where it
-  is (the Wi-Fi client's `Reattach`) at most every 10 s, and if it is still
-  dead 8 s after the first try, the partner is locked in place and the radio
-  moved to an access point the partner is not on. After four tries it is
-  given up (`revive` in the status) until it has delivered again for 15 s.
+- **A radio that stops sending** while its partner carries the stream alone
+  (the partner's link shows delivery in the sender's newest report), with both
+  locks free and no third link: the radio is reassociated where it is (the
+  Wi-Fi client's `Reattach`) at most every 10 s, and if it is still dead 8 s
+  after the first try, the partner is locked in place and the radio moved to an
+  access point the partner is not on. Reassociations, locks and moves share
+  four tries; then it is given up (`revive` in the status) until its own link
+  has delivered for 15 s. One radio is reassociated at a time, and only while
+  another link delivers, read again just before the request.
 - **Driver faults** (`kernel-faults.ts`): an rtw89 `SER catches error` line in
-  the kernel log (`/dev/kmsg`, nothing from before the start) has that radio
-  reassociated once, even before its link is seen dead.
+  the kernel log (`/dev/kmsg`, nothing from before the start and nothing older
+  than 30 s when read) has that radio reassociated once, even before its link
+  is seen dead, if its partner delivers.
+- **Split move without its receipt**: when the partner of a split falls silent
+  while the radio being split off is out of the bond, the move is sent at once,
+  unless the partner or the radio itself delivers again by then; a radio that
+  delivers where it is stays there.
 - **Which access points** (`steer-candidates.ts`): seen lately in
   NetworkManager's list, same network and security, strong enough, and not held
   after a failure there.

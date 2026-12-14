@@ -112,7 +112,9 @@ export type SteerIo = Readonly<{
 	monotonicMs(): number | undefined;
 	timers: LoopTimers;
 	/** Driver faults from the kernel log, until the returned stop. */
-	kernelFaults(onFault: (ifname: string, device: string) => void): () => void;
+	kernelFaults(
+		onFault: (ifname: string, device: string, ageMs: number) => void,
+	): () => void;
 }>;
 
 export type SteerOptions = Readonly<{
@@ -282,8 +284,8 @@ export function createSteering(io: SteerIo, options: SteerOptions): SteerPort {
 		cancel();
 	};
 	feed.start();
-	const offFaults = io.kernelFaults((ifname, device) =>
-		coordinator.fault(ifname, device),
+	const offFaults = io.kernelFaults((ifname, device, ageMs) =>
+		coordinator.fault(ifname, device, ageMs),
 	);
 	return {
 		round(read, status) {

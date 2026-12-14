@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
 	ifnamesOfDevice,
 	type KernelLog,
+	KMSG_FRESH_MS,
 	KMSG_REOPEN_MS,
 	parseKmsgRecord,
 	serFaultDevice,
@@ -46,6 +47,8 @@ function rig(startMs: number | null = 10_000) {
 		opens: 0,
 		closes: 0,
 		faults: [] as string[],
+		ages: [] as number[],
+		clock: startMs,
 		failures: 0,
 		timers: [] as { ms: number; go: () => void }[],
 		sinks,
@@ -62,8 +65,11 @@ function rig(startMs: number | null = 10_000) {
 	const stop = watchKernelFaults({
 		log,
 		ifnamesOf: (d) => (d === "0002:21:00.0" ? ["wlan0"] : []),
-		onFault: (ifname, device) => r.faults.push(`${ifname} ${device}`),
-		monotonicMs: () => startMs ?? undefined,
+		onFault: (ifname, device, ageMs) => {
+			r.faults.push(`${ifname} ${device}`);
+			r.ages.push(ageMs);
+		},
+		monotonicMs: () => r.clock ?? undefined,
 		after: (ms, go) => {
 			const t = { ms, go };
 			r.timers.push(t);
@@ -108,6 +114,19 @@ describe("the kernel fault watch", () => {
 		expect(r.faults).toEqual(["wlan0 0002:21:00.0", "wlan0 0002:21:00.0"]);
 		stop();
 		expect(r.closes).toBe(2);
+	});
+
+	test("a reader opened again after a long failure skips errors too old to act on, and gives the age of the rest", () => {
+		const { r, sink } = rig();
+		sink().error(new Error("EACCES"));
+		r.clock = 100_000;
+		r.timers[0]?.go();
+		// The ring from its start: an error from 80 s ago, one from 5 s ago.
+		sink().record(rec(7, 20_000, SER));
+		sink().record(rec(8, 95_000, SER));
+		expect(r.faults).toEqual(["wlan0 0002:21:00.0"]);
+		expect(r.ages).toEqual([5_000]);
+		expect(KMSG_FRESH_MS).toBe(30_000);
 	});
 
 	test("a stop closes the reader and ends a reopen that waits", () => {

@@ -14,6 +14,12 @@ import { basename } from "node:path";
 
 /** A reader that failed is opened again this much later. */
 export const KMSG_REOPEN_MS = 5_000;
+/**
+ * A record older than this when it is read is skipped. A reader opened again
+ * after a long failure reads the ring from its start: an error from then is
+ * not acted on now.
+ */
+export const KMSG_FRESH_MS = 30_000;
 
 const SER =
 	/^rtw89\S*\s+([0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-9a-f]):\s+SER catches error\b/i;
@@ -53,7 +59,8 @@ export type KernelFaultDeps = Readonly<{
 	log: KernelLog;
 	/** The interfaces of a bus device: a station and a hotspot may share one. */
 	ifnamesOf(device: string): readonly string[];
-	onFault(ifname: string, device: string): void;
+	/** `ageMs`: how long before it was read the error was logged. */
+	onFault(ifname: string, device: string, ageMs: number): void;
 	/** CLOCK_MONOTONIC in ms, the clock of the log's timestamps. */
 	monotonicMs(): number | undefined;
 	after(ms: number, go: () => void): () => void;
@@ -77,7 +84,12 @@ export function watchKernelFaults(deps: KernelFaultDeps): () => void {
 		if (r.usec < fromUsec) return;
 		const device = serFaultDevice(r.text);
 		if (device === null) return;
-		for (const ifname of deps.ifnamesOf(device)) deps.onFault(ifname, device);
+		const nowMs = deps.monotonicMs();
+		if (nowMs === undefined) return;
+		const ageMs = Math.max(0, nowMs - r.usec / 1000);
+		if (ageMs > KMSG_FRESH_MS) return;
+		for (const ifname of deps.ifnamesOf(device))
+			deps.onFault(ifname, device, ageMs);
 	};
 	const open = () => {
 		cancelReopen = null;
@@ -87,6 +99,8 @@ export function watchKernelFaults(deps: KernelFaultDeps): () => void {
 			record,
 			error: (error) => {
 				// Overrun (EPIPE) or a closed reader: open again, skip what was seen.
+				// The reader blocks for the next record, so no EAGAIN comes; a
+				// record logged while it was closed is still in the ring then.
 				if (stopped || failed) return;
 				failed = true;
 				close?.();

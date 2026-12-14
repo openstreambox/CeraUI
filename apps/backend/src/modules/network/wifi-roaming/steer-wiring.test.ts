@@ -73,7 +73,9 @@ function box(over: Partial<SteerIo> = {}) {
 		jobs: [] as { at: number; every: number | null; run: () => void }[],
 		marks: new FakeMarks(),
 		readmissions: [] as { ifname: string; slow: boolean }[],
-		fault: null as ((ifname: string, device: string) => void) | null,
+		fault: null as
+			| ((ifname: string, device: string, ageMs: number) => void)
+			| null,
 	};
 	const iw = (types: [string, string][]) =>
 		types
@@ -654,8 +656,8 @@ describe("the level steer, put together", () => {
 		await go(5_000);
 		expect(b.nm.reattaches).toEqual([]);
 		// One error comes as several lines.
-		b.fault?.("wlan0", "0002:21:00.0");
-		b.fault?.("wlan0", "0002:21:00.0");
+		b.fault?.("wlan0", "0002:21:00.0", 0);
+		b.fault?.("wlan0", "0002:21:00.0", 0);
 		await go(15_000);
 		expect(b.lines.filter((l) => l.event === "steer-driver-fault")).toEqual([
 			{ event: "steer-driver-fault", ifname: "wlan0", device: "0002:21:00.0" },

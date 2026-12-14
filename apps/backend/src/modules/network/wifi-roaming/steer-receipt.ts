@@ -500,7 +500,8 @@ export type FenceRefusal =
 	| "no-other-link"
 	| "recovered"
 	| "outage-over"
-	| "survivor-back";
+	| "survivor-back"
+	| "mover-carries";
 
 function commonFence(
 	base: Readonly<{ session: string; membership: Membership }>,
@@ -638,8 +639,10 @@ export function setupLockFence(
 }
 
 /**
- * A rushed move may be sent now: no link other than the mover's delivers. A
- * survivor that delivers again makes it an ordinary planned move once more.
+ * A rushed move may be sent now: no link delivers, the mover's included. A
+ * survivor that delivers again makes it an ordinary planned move once more; a
+ * mover that delivers again where it is shows that AP still carries, so it
+ * stays there and no move goes.
  */
 export function rushFence(
 	mover: string,
@@ -649,9 +652,9 @@ export function rushFence(
 	if (r === undefined) return "no-report";
 	if (!reportUsable(r, now)) return "report-stale";
 	const age = now - r.sampledMs;
-	return r.links.some((l) => l.iface !== mover && delivers(l, age))
-		? "survivor-back"
-		: null;
+	if (r.links.some((l) => l.iface !== mover && delivers(l, age)))
+		return "survivor-back";
+	return deliversNow(r, mover, now) ? "mover-carries" : null;
 }
 
 /** Nothing sent in the last 3 s was confirmed on any link. */

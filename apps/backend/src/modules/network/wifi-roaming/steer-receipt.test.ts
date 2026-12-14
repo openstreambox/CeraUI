@@ -15,6 +15,7 @@ import {
 	ReportHistory,
 	receiptReportOf,
 	rescueFence,
+	rushFence,
 	type SteerLink,
 	type SteerReport,
 	sentOn,
@@ -1134,5 +1135,29 @@ describe("the send fence, rescue and probe (G10a)", () => {
 		expect(probeFence(t, "wlanA", still, END + 1000, lists)).toBe(
 			"outage-over",
 		);
+	});
+});
+
+describe("rush fence", () => {
+	const silentLink = { sent: 50, settled: 0, acked: 0, ackAge: null };
+	const newest = (links: Rate[]) => series(1, END, links)[0];
+	test("only while nothing delivers: a survivor or the mover that carries again keeps it in place", () => {
+		const none = [
+			{ iface: "wlanA", ...silentLink },
+			{ iface: "wlanB", ...silentLink },
+		];
+		expect(rushFence("wlanA", newest(none), END + 500)).toBeNull();
+		const survivor = [
+			{ iface: "wlanA", ...silentLink },
+			{ iface: "wlanB", sent: 100 },
+		];
+		expect(rushFence("wlanA", newest(survivor), END + 500)).toBe(
+			"survivor-back",
+		);
+		const mover = [
+			{ iface: "wlanA", sent: 100 },
+			{ iface: "wlanB", ...silentLink },
+		];
+		expect(rushFence("wlanA", newest(mover), END + 500)).toBe("mover-carries");
 	});
 });
