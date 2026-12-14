@@ -44,6 +44,7 @@ import {
 	prepareHotspotForInterface,
 	startHotspotForInterface,
 } from "../modules/wifi/wifi-hotspot-activation.ts";
+import { autoSelectionForProfile } from "../modules/wifi/wifi-hotspot-auto-channel.ts";
 import {
 	findHotspotConnForAdapter,
 	type HotspotProfileDeps,
@@ -419,6 +420,8 @@ describe("hotspot start — identity reuse", () => {
 				scan?: { chan: number; signal: number }[];
 				onRefresh?: (iface: WifiInterfaceWithHotspot) => void;
 				onScan?: (iface: WifiInterfaceWithHotspot) => void;
+				/** Runs inside the binding write, before it answers. */
+				onBind?: () => void;
 			} = {},
 		) {
 			const order: string[] = [];
@@ -463,6 +466,7 @@ describe("hotspot start — identity reuse", () => {
 					order.push(
 						`channel:${uuid}:${band}/${fields["802-11-wireless.channel"]}`,
 					);
+					if (band !== "") over.onBind?.();
 					return band === "" ? over.restore !== false : over.bind !== false;
 				},
 				nmConnect: async (uuid) => {
@@ -532,13 +536,14 @@ describe("hotspot start — identity reuse", () => {
 
 		describe("a later start whose binding write is refused", () => {
 			/** Leaves `auto-uuid` on 11 with its marker, then starts again toward 6. */
-			async function retry(restore: boolean) {
+			async function retry(restore: boolean, onBind?: () => void) {
 				const first = autoStart({ up: false, restore: false });
 				addWifiInterface(PERM_MAC, first.iface);
 				await startHotspotForInterface(PERM_MAC, first.iface, first.rec.deps);
 				const again = autoStart({
 					bind: false,
 					restore,
+					onBind,
 					scan: [
 						{ chan: 1, signal: 90 },
 						{ chan: 11, signal: 85 },
@@ -565,6 +570,25 @@ describe("hotspot start — identity reuse", () => {
 				});
 				await rediscover("bg", "11");
 				expect(iface.hotspot.channel).toBe("auto");
+			});
+
+			test("a crash during that write still keeps Auto on the next discovery", async () => {
+				// The store as a restart would find it if the box died mid-write.
+				let atWrite: ReturnType<typeof getHotspotCredentials>;
+				await retry(false, () => {
+					atWrite = structuredClone(getHotspotCredentials(PERM_MAC));
+				});
+				expect(atWrite?.autoChannel).toMatchObject({
+					conn: "auto-uuid",
+					channel: "6",
+					pending: true,
+					previous: "11",
+				});
+				// Profile still on 11 (write not applied) or already on 6 (applied).
+				for (const channel of ["11", "6"])
+					expect(
+						autoSelectionForProfile(atWrite, "auto-uuid", "bg", channel),
+					).toBe("auto");
 			});
 
 			test("still puts the profile back on Auto before the start answers", async () => {

@@ -1859,12 +1859,15 @@ export async function startHotspotLocked(
 					"connection.autoconnect": _autoconnect,
 					...withoutAutoconnect
 				} = bindingFields;
-				// Recorded before the write, so no crash can leave the channel unexplained;
-				// a refused write puts back the marker of an earlier start (see below).
-				const priorMarker = autoChannel
-					? deps.credentials.get(owner)?.autoChannel
-					: undefined;
-				recordAutoChannel(existingUuid);
+				// Two-phase marker: the channel is noted as pending before the write, so
+				// no crash can leave it unexplained, and settled by the write's outcome.
+				// A refused write puts back the marker of an earlier start.
+				const begin =
+					deps.credentials.beginAutoChannel ??
+					deps.credentials.recordAutoChannel;
+				const pendingMarker =
+					autoChannel &&
+					begin?.(owner, existingUuid, autoChannel.nmChannel) === true;
 				const rebound = await writeProfile({
 					uuid: existingUuid,
 					kind: "modify",
@@ -1877,18 +1880,18 @@ export async function startHotspotLocked(
 							() => permitExistingWrite("binding"),
 						),
 				});
-				// An earlier start's channel may still be on the profile: keep its marker
-				// and still try to put the profile back on Auto on the way out.
-				const earlier =
-					!rebound && priorMarker?.conn === existingUuid
-						? priorMarker
-						: undefined;
-				if (autoChannel && earlier)
-					deps.credentials.recordAutoChannel?.(
+				if (autoChannel && pendingMarker)
+					deps.credentials.settleAutoChannel?.(
 						owner,
 						existingUuid,
-						earlier.channel,
+						autoChannel.nmChannel,
+						rebound,
 					);
+				// An earlier start's channel may still be on the profile: its marker is
+				// back, and the profile still goes back to Auto on the way out.
+				const earlier =
+					!rebound &&
+					deps.credentials.get(owner)?.autoChannel?.conn === existingUuid;
 				if (autoChannel && (rebound || earlier))
 					autoRestorePending = {
 						uuid: existingUuid,

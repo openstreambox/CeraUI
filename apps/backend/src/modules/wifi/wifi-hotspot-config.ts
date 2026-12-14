@@ -33,9 +33,11 @@ import {
 import type { MessageSocket } from "../ui/message-socket.ts";
 import { buildMsg, getSocketSenderId } from "../ui/websocket-server.ts";
 import {
+	beginHotspotAutoChannel,
 	clearHotspotAutoChannel,
 	recordHotspotAutoChannel,
 	rememberHotspotCredentials,
+	settleHotspotAutoChannel,
 } from "./hotspot-credentials.ts";
 import { broadcastWifiState, wifiUpdateSavedConns } from "./wifi.ts";
 import {
@@ -382,6 +384,8 @@ export type HotspotConfigDeps = {
 		exclude: ReadonlySet<string>,
 	) => Promise<readonly ChannelScanSample[] | undefined>;
 	recordAutoChannel?: typeof recordHotspotAutoChannel;
+	beginAutoChannel?: typeof beginHotspotAutoChannel;
+	settleAutoChannel?: typeof settleHotspotAutoChannel;
 	clearAutoChannel?: typeof clearHotspotAutoChannel;
 };
 
@@ -398,6 +402,8 @@ export const defaultHotspotConfigDeps: HotspotConfigDeps = {
 	readHybridTargetIdentity,
 	readChannelScan,
 	recordAutoChannel: recordHotspotAutoChannel,
+	beginAutoChannel: beginHotspotAutoChannel,
+	settleAutoChannel: settleHotspotAutoChannel,
 	clearAutoChannel: clearHotspotAutoChannel,
 };
 
@@ -912,12 +918,14 @@ async function reconfigureHotspotLocked(
 					hotspot.availableChannels,
 				)
 			: undefined;
+	// Two-phase marker, as on start: noted as pending before the write and
+	// settled by its outcome, so a refused write keeps an earlier marker.
 	// Refused while the saved selection is still an explicit channel; see the
 	// restore below.
+	const beginMarker = deps.beginAutoChannel ?? deps.recordAutoChannel;
 	let autoMarked =
 		autoChannel && selected
-			? (deps.recordAutoChannel?.(owner, selected, autoChannel.nmChannel) ??
-				false)
+			? (beginMarker?.(owner, selected, autoChannel.nmChannel) ?? false)
 			: false;
 
 	// Update the NM connection
@@ -935,6 +943,13 @@ async function reconfigureHotspotLocked(
 			hybridChannel?.sameChannelOnly ? hybridChannel.fields : undefined,
 			autoChannel,
 		));
+	if (autoMarked && autoChannel && selected)
+		deps.settleAutoChannel?.(
+			owner,
+			selected,
+			autoChannel.nmChannel,
+			wrote === true,
+		);
 	if (binding && (!(await admitted()) || !operation.current()))
 		return interrupted();
 	if (!wrote) return "saving";

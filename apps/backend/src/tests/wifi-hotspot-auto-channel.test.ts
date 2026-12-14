@@ -244,6 +244,91 @@ describe("a live switch to Auto with a refused restore", () => {
 	});
 });
 
+describe("a country restart after a refused restore", () => {
+	/**
+	 * The reviewer's sequence: a live switch to Auto leaves the profile on 11
+	 * with its marker (restore refused), then a country restart scans toward 6
+	 * and its write of 6 is refused. `onWrite` runs inside that write.
+	 */
+	async function refusedRestartTo6(f: FirstAp, onWrite?: () => void) {
+		f.row.hotspot.channel = "ch_1";
+		f.row.hotspot.derivedChannels = DERIVED;
+		f.row.hotspot.availableChannels = [
+			"auto",
+			...ETSI_24.map((c) => `ch_${c}` as const),
+		];
+		expect(await f.start()).toEqual({ success: true });
+		settlePending(f.row.ifname, true);
+		const uuid = f.created() ?? "";
+		const base: typeof defaultHotspotConfigDeps = {
+			...defaultHotspotConfigDeps,
+			broadcastState: () => undefined,
+			readChannelScan: async () => [
+				{ chan: 1, signal: 90 },
+				{ chan: 6, signal: 85 },
+			],
+			nmConnSetFields: async (target, fields, ...rest) =>
+				fields["802-11-wireless.channel"] === "" &&
+				fields["802-11-wireless.band"] === ""
+					? false
+					: defaultHotspotConfigDeps.nmConnSetFields(target, fields, ...rest),
+		};
+		await reconfigureHotspotForRegdomain(MAC, f.row, "auto", base);
+		expect(getHotspotCredentials(MAC)?.autoChannel).toEqual({
+			conn: uuid,
+			channel: "11",
+		});
+		await reconfigureHotspotForRegdomain(MAC, f.row, "auto", {
+			...base,
+			readChannelScan: async () => [
+				{ chan: 1, signal: 90 },
+				{ chan: 11, signal: 85 },
+			],
+			nmConnSetFields: async (target, fields, ...rest) => {
+				if (fields["802-11-wireless.channel"] !== "6")
+					return base.nmConnSetFields(target, fields, ...rest);
+				onWrite?.();
+				return false;
+			},
+		});
+		return uuid;
+	}
+
+	test("keeps the earlier marker when the write of the new channel is refused", async () => {
+		const f = await firstAp();
+		try {
+			const uuid = await refusedRestartTo6(f);
+			expect(f.settings.get(uuid)?.["802-11-wireless.channel"]).toBe("11");
+			expect(getHotspotCredentials(MAC)?.autoChannel).toEqual({
+				conn: uuid,
+				channel: "11",
+			});
+			await defaultHotspotConfigDeps.wifiUpdateSavedConns();
+			expect(f.row.hotspot.channel).toBe("auto");
+			expect(getHotspotCredentials(MAC)?.channel).toBe("auto");
+		} finally {
+			await f.restore();
+		}
+	});
+
+	test("a pending marker left by a crash during that write keeps Auto, never the profile's channel", async () => {
+		const f = await firstAp();
+		try {
+			// The store as a restart would find it if the box died mid-write.
+			let atWrite: ReturnType<typeof getHotspotCredentials>;
+			const uuid = await refusedRestartTo6(f, () => {
+				atWrite = structuredClone(getHotspotCredentials(MAC));
+			});
+			for (const channel of ["11", "6", "1"])
+				expect(autoSelectionForProfile(atWrite, uuid, "bg", channel)).toBe(
+					"auto",
+				);
+		} finally {
+			await f.restore();
+		}
+	});
+});
+
 describe("equal occupancy is exact", () => {
 	test("40+20 on 6 ties 60 on 11, and the tie goes to 6", () => {
 		expect(

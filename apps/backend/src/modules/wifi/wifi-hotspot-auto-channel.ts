@@ -225,19 +225,32 @@ export function autoChannelRestoreFields(
  * and `channel` from it: the stored scanned Auto selection while the profile
  * still carries exactly the channel an Auto start wrote and could not put back
  * (see `recordHotspotAutoChannel`), otherwise `undefined`, and the profile's
- * own channel is adopted as before.
+ * own channel is adopted as before. A pending marker (a crash between noting
+ * a channel and learning its write outcome) leaves the profile's channel
+ * unexplained either way, so Auto is kept and the next start scans again;
+ * the profile's fixed channel is never adopted from that state.
  */
 export function autoSelectionForProfile(
 	stored:
 		| {
 				channel?: WifiChannel;
-				autoChannel?: { conn: string; channel: string };
+				autoChannel?: {
+					conn: string;
+					channel: string;
+					pending?: true | undefined;
+				};
 		  }
 		| undefined,
 	uuid: string,
 	band: string | undefined,
 	channel: string | undefined,
 ): Extract<AutoWifiChannel, "auto" | "auto_24"> | undefined {
+	if (
+		stored?.autoChannel?.pending &&
+		stored.autoChannel.conn === uuid &&
+		isScanResolvedAuto(stored.channel)
+	)
+		return stored.channel;
 	if (
 		!stored?.autoChannel ||
 		stored.autoChannel.conn !== uuid ||
