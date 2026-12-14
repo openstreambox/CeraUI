@@ -538,16 +538,40 @@ export function setRegdomainRunner(next: RegdomainRunner | null): void {
 	runner = next ?? defaultRegdomainRunner;
 }
 
-/** How long a country change may take to show in `iw reg get`. */
-const DEFAULT_READBACK = { attempts: 5, intervalMs: 200 };
+/**
+ * How long a country change may take to show in `iw reg get`. `deadlineMs`
+ * bounds the whole poll, reads included, so a stalled `iw` cannot hold boot or
+ * the country RPC for the runner's per-command timeout on every attempt.
+ */
+const DEFAULT_READBACK = { attempts: 5, intervalMs: 200, deadlineMs: 2_000 };
 let readback = { ...DEFAULT_READBACK };
 
 /** Test seam: shorten the readback poll. */
 export function setRegdomainReadbackForTest(next: {
 	attempts: number;
 	intervalMs: number;
+	deadlineMs?: number;
 }): void {
-	readback = { ...next };
+	readback = { ...DEFAULT_READBACK, ...next };
+}
+
+/** `work`'s answer, or `undefined` once `ms` have passed without one. */
+async function withinDeadline<T>(
+	work: Promise<T>,
+	ms: number,
+): Promise<T | undefined> {
+	if (ms <= 0) return undefined;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			work,
+			new Promise<undefined>((resolve) => {
+				timer = setTimeout(() => resolve(undefined), ms);
+			}),
+		]);
+	} finally {
+		clearTimeout(timer);
+	}
 }
 
 /** Test seam: drop the derived cache and restore the real runner. */
@@ -634,12 +658,21 @@ export async function readBackRegulatoryDomain(
 	target: string,
 ): Promise<string | undefined> {
 	const wanted = normalizeCountry(target);
+	const deadline = Date.now() + readback.deadlineMs;
 	let effective: string | undefined;
 	for (let attempt = 0; attempt < Math.max(readback.attempts, 1); attempt++) {
-		if (attempt > 0)
-			await new Promise((resolve) => setTimeout(resolve, readback.intervalMs));
-		effective = (await readRegulatoryDomain()) ?? effective;
+		if (attempt > 0) {
+			const pause = Math.min(readback.intervalMs, deadline - Date.now());
+			if (pause <= 0) break;
+			await new Promise((resolve) => setTimeout(resolve, pause));
+		}
+		const read = await withinDeadline(
+			readRegulatoryDomain(),
+			deadline - Date.now(),
+		);
+		effective = read ?? effective;
 		if (effective !== undefined && effective === wanted) return effective;
+		if (Date.now() >= deadline) break;
 	}
 	return effective;
 }

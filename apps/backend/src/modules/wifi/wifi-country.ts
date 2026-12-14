@@ -130,13 +130,14 @@ export async function setWifiCountry(
 	const target = country ?? WORLD_REGULATORY_DOMAIN;
 	const applied = await applyRegulatoryDomain(target);
 	// Wait for the kernel to report the new domain before deriving channels from it.
-	if (applied) await readBackRegulatoryDomain(target);
+	const readBack = applied ? await readBackRegulatoryDomain(target) : undefined;
 
 	await refreshDerivedApChannels();
 	await reconcileHotspotChannels();
 	broadcastWifiState();
 
-	const effective = await readRegulatoryDomain();
+	// A failed final read must not erase what the readback already saw.
+	const effective = (await readRegulatoryDomain()) ?? readBack;
 	return wifiCountryOutcome(country, applied, effective);
 }
 

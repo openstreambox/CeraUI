@@ -75,6 +75,8 @@ async function apply() {
 	const next = active === WORLD_REGULATORY_DOMAIN ? undefined : active;
 	unavailable = false;
 	failed = false;
+	// An earlier attempt's readback is no evidence about this one.
+	effective = undefined;
 
 	const result = await osCommand({
 		key: OPERATION_KEY,

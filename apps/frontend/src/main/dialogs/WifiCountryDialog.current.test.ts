@@ -104,4 +104,23 @@ describe("WifiCountryDialog: a change the radio did not take", () => {
 		expect(await screen.findByTestId("wifi-country-failed")).toBeTruthy();
 		expect(screen.queryByTestId("wifi-country-mismatch")).toBeNull();
 	});
+
+	it("drops an earlier attempt's domain when a retry's answer is lost", async () => {
+		vi.mocked(osCommand)
+			.mockResolvedValueOnce({
+				success: false,
+				applied: "ES",
+				effective: "00",
+				error: "apply_failed",
+			})
+			.mockResolvedValueOnce(undefined);
+		render(WifiCountryDialog, { open: true });
+		await fireEvent.click(screen.getByTestId("wifi-country-option-ES"));
+		await fireEvent.click(screen.getByTestId("wifi-country-apply"));
+		expect(await screen.findByTestId("wifi-country-mismatch")).toBeTruthy();
+		await fireEvent.click(screen.getByTestId("wifi-country-apply"));
+		expect(await screen.findByTestId("wifi-country-failed")).toBeTruthy();
+		expect(screen.queryByTestId("wifi-country-mismatch")).toBeNull();
+		expect(screen.queryByTestId("wifi-country-effective")).toBeNull();
+	});
 });

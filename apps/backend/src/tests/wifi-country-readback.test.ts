@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { logger } from "../helpers/logger.ts";
+import * as configModule from "../modules/config.ts";
 import {
 	applyPersistedCountry,
 	readBackRegulatoryDomain,
@@ -11,7 +12,12 @@ import {
 	setRegdomainReadbackForTest,
 	setRegdomainRunner,
 } from "../modules/wifi/regdomain.ts";
-import { wifiCountryOutcome } from "../modules/wifi/wifi-country.ts";
+import * as wifiModule from "../modules/wifi/wifi.ts";
+import {
+	setWifiCountry,
+	wifiCountryOutcome,
+} from "../modules/wifi/wifi-country.ts";
+import * as configBroadcast from "../rpc/config-broadcast.ts";
 
 const FIXTURES = join(import.meta.dir, "fixtures", "wifi");
 const IW_REG_GET_ES = readFileSync(join(FIXTURES, "iw-reg-get-es.txt"), "utf8");
@@ -63,6 +69,18 @@ describe("reading the regulatory domain back after `iw reg set`", () => {
 		});
 		expect(await readBackRegulatoryDomain("ES")).toBeUndefined();
 	});
+
+	test("a stalled `iw reg get` cannot hold the poll past its deadline", async () => {
+		setRegdomainReadbackForTest({ attempts: 5, intervalMs: 1, deadlineMs: 40 });
+		setRegdomainRunner(async (_bin, args) =>
+			args[0] === "reg" && args[1] === "get"
+				? new Promise<string>(() => {})
+				: "",
+		);
+		const started = Date.now();
+		expect(await readBackRegulatoryDomain("ES")).toBeUndefined();
+		expect(Date.now() - started).toBeLessThan(1_000);
+	}, 3_000);
 
 	test("matching ignores case and treats an unreadable domain as no mismatch", () => {
 		expect(regulatoryDomainMatches("es", "ES")).toBe(true);
@@ -136,6 +154,34 @@ describe("boot apply of the persisted country", () => {
 			).toBe(false);
 		} finally {
 			warn.mockRestore();
+		}
+	});
+});
+
+describe("the country setter", () => {
+	test("a final read that fails still reports the domain the readback saw", async () => {
+		const spies = [
+			spyOn(configModule, "saveConfig").mockImplementation(() => {}),
+			spyOn(configBroadcast, "broadcastConfig").mockImplementation(() => {}),
+			spyOn(wifiModule, "broadcastWifiState").mockImplementation(() => {}),
+		];
+		let reads = 0;
+		setRegdomainRunner(async (_bin, args) => {
+			if (args[0] !== "reg" || args[1] !== "get") return "";
+			reads++;
+			// The readback sees the kept world domain; the last read fails.
+			if (reads > 4) throw new Error("nl80211 busy");
+			return IW_REG_GET_WORLD;
+		});
+		try {
+			expect(await setWifiCountry("ES")).toEqual({
+				success: false,
+				applied: "ES",
+				effective: "00",
+				error: "apply_failed",
+			});
+		} finally {
+			for (const spy of spies) spy.mockRestore();
 		}
 	});
 });
