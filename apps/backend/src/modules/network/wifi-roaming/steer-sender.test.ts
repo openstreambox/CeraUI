@@ -175,14 +175,14 @@ describe("the send fence by kind", () => {
 		const trigger = deadWhileAssociated(sender.history, "wlanA", 5_100);
 		if (trigger === null) throw new Error("no trigger");
 		expect(sender.fence({ kind: "rescue", epoch: 4, trigger })).toBeNull();
-		// The partner is the only link that delivers: it is not locked.
+		// The partner is the only link that delivers: locked where it is.
 		const setup2 = {
 			kind: "rescue-setup",
 			epoch: 4,
 			trigger,
 			partner: "wlanB",
 		} as const;
-		expect(sender.fence(setup2)).toBe("no-other-link");
+		expect(sender.fence(setup2)).toBeNull();
 		feed(6, 9, CARRY);
 		expect(sender.fence({ kind: "rescue", epoch: 4, trigger })).toBe(
 			"recovered",

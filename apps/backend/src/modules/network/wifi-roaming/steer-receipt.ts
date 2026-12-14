@@ -499,7 +499,8 @@ export type FenceRefusal =
 	| "stayer-stale"
 	| "no-other-link"
 	| "recovered"
-	| "outage-over";
+	| "outage-over"
+	| "survivor-back";
 
 function commonFence(
 	base: Readonly<{ session: string; membership: Membership }>,
@@ -612,7 +613,9 @@ export function rescueFence(
 
 /**
  * A rescue may first lock the free `partner` in place: some link other than
- * both radios delivers, so the lock cannot move the only carrier.
+ * both radios delivers, or the partner does. A lock written where the partner
+ * already is does not reassociate it, so it cannot cut the only carrier; the
+ * dead radio's move waits for that lock.
  */
 export function setupLockFence(
 	trigger: DeadTrigger,
@@ -623,6 +626,7 @@ export function setupLockFence(
 ): FenceRefusal | null {
 	const refused = rescueFence(trigger, history, now, lists);
 	if (refused !== null) return refused;
+	if (deliversNow(history.newest, partner, now)) return null;
 	for (const { iface } of trigger.membership.values())
 		if (
 			iface !== trigger.iface &&
@@ -631,6 +635,23 @@ export function setupLockFence(
 		)
 			return null;
 	return "no-other-link";
+}
+
+/**
+ * A rushed move may be sent now: no link other than the mover's delivers. A
+ * survivor that delivers again makes it an ordinary planned move once more.
+ */
+export function rushFence(
+	mover: string,
+	r: SteerReport | undefined,
+	now: number,
+): FenceRefusal | null {
+	if (r === undefined) return "no-report";
+	if (!reportUsable(r, now)) return "report-stale";
+	const age = now - r.sampledMs;
+	return r.links.some((l) => l.iface !== mover && delivers(l, age))
+		? "survivor-back"
+		: null;
 }
 
 /** Nothing sent in the last 3 s was confirmed on any link. */

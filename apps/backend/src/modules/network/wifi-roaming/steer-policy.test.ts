@@ -67,6 +67,7 @@ const radio = (
 	fading: false,
 	sent: 100,
 	dead: null,
+	fault: null,
 	...over,
 });
 const locked = (id: string, at: string, over: Partial<SteerRadio> = {}) =>
@@ -810,6 +811,80 @@ describe("rescue (G16a, G48)", () => {
 		expect(
 			decide([dead(radio("a", X, { aps: APS })), radio("b", Y)]),
 		).toBeNull();
+	});
+	test("both locks free and no third link: reassociated where it is, then moved after the partner is locked", () => {
+		const p = new SteerPolicy();
+		const at = (radios: SteerRadio[], s: number) =>
+			p.decide(world(later(radios, NOW + s * 1000), { now: NOW + s * 1000 }));
+		const free = [dead(radio("a", X, { aps: APS })), radio("b", X)];
+		expect(at(free, 0)).toMatchObject({ intent: null, revive: ["a"] });
+		expect(p.revived("a")).toBe("trying");
+		for (let s = 1; s < 8; s++)
+			expect(at(free, s)).toMatchObject({ intent: null, revive: [] });
+		const lock = at(free, 8).intent;
+		expect(lock).toMatchObject({
+			rule: "rescue",
+			op: "lock",
+			radio: "b",
+			target: X,
+			mover: "a",
+		});
+		if (lock === null) throw new Error("no lock");
+		p.sent(lock, NOW + 8_000);
+		const held = [dead(radio("a", X, { aps: APS })), locked("b", X)];
+		let move: SteerIntent | null = null;
+		for (let s = 9; s <= 20 && move === null; s++) move = at(held, s).intent;
+		expect(move).toMatchObject({
+			rule: "rescue",
+			op: "move",
+			radio: "a",
+			target: Y,
+		});
+	});
+	test("a dead radio that cannot be moved is reassociated a few times, then given up until it delivers again", () => {
+		const p = new SteerPolicy();
+		const at = (radios: SteerRadio[], s: number) =>
+			p.decide(world(later(radios, NOW + s * 1000), { now: NOW + s * 1000 }));
+		const stuck = [
+			dead(radio("a", X, { aps: seen(NOW, { [X]: 80 }) })),
+			radio("b", Y),
+		];
+		const asked: number[] = [];
+		for (let s = 0; s <= 60; s++)
+			if (at(stuck, s).revive.includes("a")) asked.push(s);
+		expect(asked).toEqual([0, 10, 20, 30]);
+		expect(p.revived("a")).toBe("given-up");
+		// A blip of delivery changes nothing; delivering for a while does.
+		const alive = stuck.map((r) => ({ ...r, dead: null }));
+		at(alive, 61);
+		expect(at(stuck, 62).revive).toEqual([]);
+		for (let s = 63; s <= 78; s++) at(alive, s);
+		expect(p.revived("a")).toBeNull();
+		expect(at(stuck, 79).revive).toEqual(["a"]);
+	});
+	test("a third link or a locked partner leaves it to the rescue: no reassociation", () => {
+		for (const [b, over] of [
+			[radio("b", Y), { thirdLinkDelivers: true }],
+			[locked("b", Y), {}],
+		] as const) {
+			const p = new SteerPolicy();
+			const d = p.decide(world([dead(radio("a", X, { aps: APS })), b], over));
+			expect(d.revive).toEqual([]);
+			expect(p.revived("a")).toBeNull();
+		}
+	});
+	test("a driver fault gets a carried radio reassociated once, before its silence shows", () => {
+		const p = new SteerPolicy();
+		const pair = [radio("a", X, { fault: NOW - 1_000 }), locked("b", Y)];
+		expect(p.decide(world(pair)).revive).toEqual(["a"]);
+		expect(p.decide(world(pair, { now: NOW + 1_000 })).revive).toEqual([]);
+		const again = [radio("a", X, { fault: NOW + 1_500 }), locked("b", Y)];
+		expect(p.decide(world(again, { now: NOW + 2_000 })).revive).toEqual(["a"]);
+		// Too old, or nobody else carries: left alone.
+		const old = [radio("a", X, { fault: NOW - 31_000 }), locked("b", Y)];
+		expect(new SteerPolicy().decide(world(old)).revive).toEqual([]);
+		const alone = [radio("a", X, { fault: NOW }), radio("b", null)];
+		expect(new SteerPolicy().decide(world(alone)).revive).toEqual([]);
 	});
 	test("a partner that is not settled, or fixed, stops the move", () => {
 		for (const b of [

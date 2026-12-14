@@ -96,6 +96,7 @@ export type RunnerEvent =
 	  }>
 	| Readonly<{ event: "not-sent"; intent: SteerIntent; why: string }>
 	| Readonly<{ event: "superseded"; intent: SteerIntent }>
+	| Readonly<{ event: "rush"; radio: string; why: string }>
 	| Readonly<{ event: "watching"; radio: string; lock: string | null }>
 	| Readonly<{ event: "proven"; radio: string; op: WriteKind; replyMs: number }>
 	| Readonly<{ event: "fence"; radio: string; count: number }>
@@ -183,6 +184,8 @@ type Prep = {
 	readonly generation: number;
 	dropped: string | null;
 	marked: boolean;
+	/** The mark ended with the AP it shared presumed down: no receipt. */
+	rushed: boolean;
 	/** The target as it was last seen. */
 	seen: ApSighting | null;
 };
@@ -381,6 +384,7 @@ export class SteerRunner {
 			generation: this.deps.wifiWork().generation,
 			dropped: null,
 			marked: false,
+			rushed: false,
 			seen: null,
 		};
 		this.prep = p;
@@ -414,10 +418,19 @@ export class SteerRunner {
 		const other =
 			intent.partner === null ? undefined : this.radios.get(intent.partner);
 		if (radio === undefined || other === undefined) return "radio-gone";
-		const basis = await this.basis(p, radio);
+		let basis = await this.basis(p, radio);
 		if (typeof basis === "string") return basis;
 		if (intent.op === "move") {
-			const why = await this.targetCurrent(p, radio);
+			let why = await this.targetCurrent(p, radio);
+			// The survivor can be lost while the target is looked for, too.
+			const rushed =
+				why !== null && basis.kind === "planned"
+					? this.rush(p, why, basis.epoch)
+					: null;
+			if (rushed !== null) {
+				basis = rushed;
+				why = await this.targetCurrent(p, radio);
+			}
 			if (why !== null) return why;
 		}
 		const fresh = basis.kind === "idle" || (await sender.refresh());
@@ -589,7 +602,25 @@ export class SteerRunner {
 			radio.identity.ifindex,
 			() => this.gone(p),
 		);
-		return r.ok ? { kind: "planned", epoch, baseline: r.baseline } : r.why;
+		if (r.ok) return { kind: "planned", epoch, baseline: r.baseline };
+		return this.rush(p, r.why, epoch) ?? r.why;
+	}
+
+	/**
+	 * A split's partner shares the mover's AP. When that partner stops
+	 * delivering while the mover is out of the bond, the AP is taken to carry
+	 * nothing any more: putting the mover back there would only wait out the
+	 * same silence, so the move goes now without a receipt. A move off an AP the
+	 * partner is not on is given up as before, and the link goes back.
+	 */
+	private rush(p: Prep, why: string, epoch: number): FenceBasis | null {
+		const { intent } = p;
+		if (why !== "survivor-lost" || intent.rule !== "split") return null;
+		if (intent.op !== "move" || p.rushed) return null;
+		p.marked = false;
+		p.rushed = true;
+		this.deps.journal({ event: "rush", radio: intent.radio, why });
+		return { kind: "rush", epoch, mover: intent.iface };
 	}
 
 	/** The target was just seen, if need be after the one scan. */

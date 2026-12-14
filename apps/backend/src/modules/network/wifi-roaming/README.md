@@ -193,13 +193,25 @@ out only if a second look, just before it is sent, still agrees.
   moves a locked radio that fades to a clearly better access point; `split` and
   `hold` put two radios of one network on two access points and lock each one
   where it is.
+- **A radio that stops sending** while its partner carries the stream alone,
+  with both locks free and no third link: the radio is reassociated where it
+  is (the Wi-Fi client's `Reattach`) at most every 10 s, and if it is still
+  dead 8 s after the first try, the partner is locked in place and the radio
+  moved to an access point the partner is not on. After four tries it is
+  given up (`revive` in the status) until it has delivered again for 15 s.
+- **Driver faults** (`kernel-faults.ts`): an rtw89 `SER catches error` line in
+  the kernel log (`/dev/kmsg`, nothing from before the start) has that radio
+  reassociated once, even before its link is seen dead.
 - **Which access points** (`steer-candidates.ts`): seen lately in
   NetworkManager's list, same network and security, strong enough, and not held
   after a failure there.
 - **What must be true first** (`steer-receipt.ts`, `steer-sender.ts`): for a
   planned change the other links must just have carried the stream by the
   sender's own counters. Where they cannot show that with the radio in the bond,
-  its link is taken out first (`steer-mark-first.ts`).
+  its link is taken out first (`steer-mark-first.ts`). When the link of a split
+  falls silent while the radio being split off is out, that radio is moved
+  without waiting for the receipt: both share the access point that went
+  silent, and the move is sent once no other link is seen delivering again.
 - **Carrying it out** (`steer-runner.ts`, `steer-operation.ts`): one change at a
   time, over only when a live read of the radio says so, never because a timer
   ran out.
@@ -233,7 +245,7 @@ or locked.
 | | the box: `lock-mismatch`, `pin-changing`, `set-rejected`, `roam-pending`, `restart`, `start-sweep`, `radios-unreadable`, `admission`, `ap-age-unreadable` |
 | | the moment: `wifi-busy`, `no-report`, `operation-open`, `stopped` |
 | `stream` | `streaming`, `idle` or `unavailable` |
-| `radios` | per radio: `lock` (`free`, `owned`, or `fixed` for one that is not ours or not clear), `lockBssid`, `at`, `unsteerable` (`eap`, `hotspot`, `hotspot-mode`, `hotspot-unknown`, `not-admitted`, `twin`, `excluded`) and `gate` |
+| `radios` | per radio: `lock` (`free`, `owned`, or `fixed` for one that is not ours or not clear), `lockBssid`, `at`, `unsteerable` (`eap`, `hotspot`, `hotspot-mode`, `hotspot-unknown`, `not-admitted`, `twin`, `excluded`), `gate` and `revive` (`trying`, `given-up`, or null) |
 | `omitted` | radios whose admission is not known this round; they stop moves and locks |
 | `notes` | per network: `single`, `one-bss`, `extra-radio` |
 | `holds` | access points kept off after a failure, and for how long |
@@ -254,6 +266,9 @@ sender has not shown that it uses the current link list) and `first-minute` (too
 few reports since the stream began). `steer-notes` is written when the notes
 change, `steer-restart` during a start, `stale-sighting` when a move to an
 access point heard less than 18 s ago did not end there.
+`steer-rush` is a split move sent without its receipt. `steer-driver-fault` is
+a fault from the kernel log, `steer-reattach` a reassociation and its outcome
+(`requested`, `spacing`, `refused`), `steer-revive-given-up` a radio given up.
 `steer-look` is one line for each request that was looked at after its tick: which
 rule or repair (`path`), what it asked for (`op`), `sent` or why not (`outcome`)
 and how long the look took (`ms`, at most 100 for a request that went out). It is
@@ -300,9 +315,9 @@ actuator is two files:
   name, so a call meant for a restarted daemon fails at the bus),
   NetworkManager's `GetDevices`, property reads, `GetAppliedConnection(0)`
   (no secrets), `RequestScan` with one SSID at most every 8 s per radio and
-  `Reapply`; the Wi-Fi client's properties only (to bind: `Interfaces`,
+  `Reapply`; the Wi-Fi client's properties (to bind: `Interfaces`,
   `Ifname`, `Networks`, `CurrentNetwork`; then `State`, `Scanning` and a
-  network's `Properties`); and `iw dev <radio> station dump`, held to those
+  network's `Properties`) and its `Reattach`, at most every 8 s per radio; and `iw dev <radio> station dump`, held to those
   exact arguments by the actuator's own guard test. It binds one activation
   by sysfs ifindex, permanent MAC, active connection and the client's one
   network, which must be its current network or, after a link loss under a

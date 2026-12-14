@@ -73,6 +73,7 @@ function box(over: Partial<SteerIo> = {}) {
 		jobs: [] as { at: number; every: number | null; run: () => void }[],
 		marks: new FakeMarks(),
 		readmissions: [] as { ifname: string; slow: boolean }[],
+		fault: null as ((ifname: string, device: string) => void) | null,
 	};
 	const iw = (types: [string, string][]) =>
 		types
@@ -175,6 +176,12 @@ function box(over: Partial<SteerIo> = {}) {
 			after: (ms, run) => add(ms, null, run),
 			every: (ms, run) => add(ms, ms, run),
 		},
+		kernelFaults: (onFault) => {
+			b.fault = onFault;
+			return () => {
+				b.fault = null;
+			};
+		},
 		...over,
 	};
 	const step = async (ms: number) => {
@@ -243,6 +250,33 @@ afterEach(() => {
 	open = [];
 	resetWifiMutationTokensForTests();
 });
+
+/** A sender with two Wi-Fi links and a modem, all delivering. */
+const stats = (atMs: number) =>
+	({
+		mode: "enhanced",
+		delivery_report: 1,
+		sender_session_id: "session-1",
+		snapshot_mono_ms: atMs,
+		snapshot_clock: "monotonic",
+		links: ["wlan0", "wlan1", "usb0"].map((iface, i) => {
+			const n = Math.floor((atMs * (iface === "usb0" ? 300 : 20)) / 1000);
+			return {
+				ip: `192.0.2.1${i}`,
+				iface,
+				connected: true,
+				timed_out: false,
+				incarnation: 1,
+				originals_sent_total: n,
+				originals_acked_total: n,
+				originals_settled_total: n,
+				last_original_ack_age_ms: 20,
+				payload_gate: "open",
+				payload_gate_reason: "",
+				payload_gate_age_ms: 600_000,
+			};
+		}),
+	}) as unknown as SenderStats;
 
 describe("the level steer, put together", () => {
 	test("rounds, reads and ends run by themselves; a stop leaves nothing", async () => {
@@ -604,36 +638,40 @@ describe("the level steer, put together", () => {
 		s.reply(null);
 		expect(b.reports).toEqual([stats]);
 	});
+
+	test("a driver fault in the kernel log has the radio reassociated once, until the stop", async () => {
+		const b = make();
+		const { s, rounds } = steering(b);
+		await rounds(8_000);
+		expect(locks(b)).toEqual([O, X]);
+		b.stream = { state: "streaming", generation: 1 };
+		const go = async (ms: number) => {
+			for (let t = 0; t < ms; t += 1_000) {
+				s.reply(stats(b.nm.now));
+				await rounds(1_000);
+			}
+		};
+		await go(5_000);
+		expect(b.nm.reattaches).toEqual([]);
+		// One error comes as several lines.
+		b.fault?.("wlan0", "0002:21:00.0");
+		b.fault?.("wlan0", "0002:21:00.0");
+		await go(15_000);
+		expect(b.lines.filter((l) => l.event === "steer-driver-fault")).toEqual([
+			{ event: "steer-driver-fault", ifname: "wlan0", device: "0002:21:00.0" },
+		]);
+		expect(b.nm.reattaches).toHaveLength(1);
+		expect(
+			b.lines.filter((l) => l.event === "steer-reattach").map((l) => l.outcome),
+		).toEqual(["requested"]);
+		const stop = s.stop("stop");
+		for (let i = 0; i < 20; i++) await b.step(100);
+		await stop;
+		expect(b.fault).toBeNull();
+	});
 });
 
 describe("a link that is taken out first", () => {
-	/** A sender with two Wi-Fi links and a modem, all delivering. */
-	const stats = (atMs: number) =>
-		({
-			mode: "enhanced",
-			delivery_report: 1,
-			sender_session_id: "session-1",
-			snapshot_mono_ms: atMs,
-			snapshot_clock: "monotonic",
-			links: ["wlan0", "wlan1", "usb0"].map((iface, i) => {
-				const n = Math.floor((atMs * (iface === "usb0" ? 300 : 20)) / 1000);
-				return {
-					ip: `192.0.2.1${i}`,
-					iface,
-					connected: true,
-					timed_out: false,
-					incarnation: 1,
-					originals_sent_total: n,
-					originals_acked_total: n,
-					originals_settled_total: n,
-					last_original_ack_age_ms: 20,
-					payload_gate: "open",
-					payload_gate_reason: "",
-					payload_gate_age_ms: 600_000,
-				};
-			}),
-		}) as unknown as SenderStats;
-
 	const weak = {
 		radios: [{ id: view("wlan1").id, signalDbm: -80, slopeDbPerS: -0.2 }],
 	} as unknown as ObserverStatus;

@@ -1017,11 +1017,12 @@ describe("the send fence, rescue and probe (G10a)", () => {
 		const h = history(series(6, END + 1000, deadA, OTHER));
 		expect(rescueFence(trigger(), h, END + 1000, lists)).toBe("session");
 	});
-	test("a rescue's setup lock needs a link other than both radios", () => {
+	test("a rescue's setup lock needs a link that delivers: the partner, or one besides both radios", () => {
+		// The partner carries alone: a lock where it is cannot cut it.
 		const two = history(series(6, END + 1000, deadA));
-		expect(setupLockFence(trigger(), "wlanB", two, END + 1000, lists)).toBe(
-			"no-other-link",
-		);
+		expect(
+			setupLockFence(trigger(), "wlanB", two, END + 1000, lists),
+		).toBeNull();
 		const withModem = [...deadA, { iface: "modem", sent: 40 }];
 		const t = deadWhileAssociated(
 			history(series(5, END, withModem)),

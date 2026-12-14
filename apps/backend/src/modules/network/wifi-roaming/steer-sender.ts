@@ -20,6 +20,7 @@ import {
 	ReportHistory,
 	receiptReportOf,
 	rescueFence,
+	rushFence,
 	type SteerReport,
 	type StreamState,
 	setupLockFence,
@@ -53,6 +54,12 @@ export type FenceBasis =
 			trigger: DeadTrigger;
 			/** The interface of the radio to lock. */
 			partner: string;
+	  }>
+	| Readonly<{
+			kind: "rush";
+			epoch: number;
+			/** The interface of the radio the move takes off a silent AP. */
+			mover: string;
 	  }>
 	| Readonly<{
 			kind: "probe";
@@ -176,6 +183,8 @@ export class SteerSender {
 					now,
 					lists,
 				);
+			case "rush":
+				return rushFence(basis.mover, newest, now);
 			case "probe":
 				return probeFence(basis.outage, basis.mover, this.history, now, lists);
 		}

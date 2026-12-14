@@ -38,6 +38,7 @@ import {
 	type SteerIntent,
 	SteerPolicy,
 	type SteerRadio,
+	type SteerRevive,
 	type SteerWorld,
 } from "./steer-policy.ts";
 import { SteerProbe } from "./steer-probe.ts";
@@ -72,6 +73,8 @@ export const QUALIFY_MS = 10_000;
 export const STALE_SIGHTING_MS = SCAN_HEARD_MS + 3_000;
 /** An ACK at most 1 s old belongs to an association at least this old. */
 const ASSOCIATED_MS = 1_000;
+/** Driver error lines this close together are one fault. */
+export const FAULT_BURST_MS = 2_000;
 
 /** An admitted radio as the observer read it this round. */
 export type AdmittedRadio = Readonly<{
@@ -135,6 +138,8 @@ export type SteerRadioStatus = Readonly<{
 	at: string | null;
 	unsteerable: UnsteerableWhy | null;
 	gate: GateWhy | null;
+	/** Its link died where it is: being brought back, or given up on. */
+	revive: SteerRevive | null;
 }>;
 
 export type SteerStatus = Readonly<{
@@ -233,6 +238,10 @@ export class SteerCoordinator {
 	private readonly notSentBy = new Map<string, string>();
 	private notSent: SteerStatus["notSent"] = null;
 	private scans = 0;
+	/** Interface → when its driver last reported a firmware error. */
+	private readonly faults = new Map<string, number>();
+	/** Radio → whether it was given up on at the last round. */
+	private readonly givenUp = new Map<string, boolean>();
 	private lastNotes = "[]";
 	private leftover: readonly Leftover[] = [];
 	private stopped = false;
@@ -612,6 +621,7 @@ export class SteerCoordinator {
 				at: r.at,
 				unsteerable: why,
 				gate: this.gate.why(r.id),
+				revive: null,
 			});
 		}
 		this.ownedIds = radios.filter((r) => r.lock === "owned").map((r) => r.id);
@@ -676,8 +686,48 @@ export class SteerCoordinator {
 			this.lastNotes = notes;
 			deps.journal({ event: "steer-notes", notes: decision.notes });
 		}
+		this.view = {
+			...this.view,
+			radios: statuses.map((st) => {
+				const revive = policy.revived(st.id);
+				if (revive === "given-up" && this.givenUp.get(st.id) !== true)
+					deps.journal({ event: "steer-revive-given-up", radio: st.id });
+				this.givenUp.set(st.id, revive === "given-up");
+				return { ...st, revive };
+			}),
+		};
 		runner.offer(decision.intent);
 		for (const id of decision.scans) this.ask(id, seen);
+		for (const id of decision.revive) this.reattach(id, seen);
+	}
+
+	/** Reassociate a radio where it is; what came of it goes to the journal. */
+	private reattach(id: string, seen: readonly Seen[]): void {
+		const s = seen.find((x) => x.row.id === id);
+		if (s === undefined) return;
+		const ifname = s.row.identity.ifname;
+		void this.deps.actuator.reattach(s.station).then((outcome) =>
+			this.deps.journal({
+				event: "steer-reattach",
+				radio: id,
+				ifname,
+				outcome,
+			}),
+		);
+	}
+
+	/**
+	 * A driver reported a firmware error on this interface. The lines of one
+	 * error come together: the first of them is the fault.
+	 */
+	fault(ifname: string, device: string): void {
+		const now = this.deps.boottimeMs();
+		if (now === undefined) return;
+		const last = this.faults.get(ifname);
+		if (last !== undefined && now - last < FAULT_BURST_MS) return;
+		this.faults.set(ifname, now);
+		this.deps.journal({ event: "steer-driver-fault", ifname, device });
+		this.deps.again();
 	}
 
 	private ask(id: string, seen: readonly Seen[]): void {
@@ -756,6 +806,7 @@ export class SteerCoordinator {
 			fading: (admitted?.slopeDbPerS ?? 0) <= FADING_DB_PER_S,
 			sent: sentOn(sender.history, iface),
 			dead,
+			fault: this.faults.get(iface) ?? null,
 		};
 	}
 

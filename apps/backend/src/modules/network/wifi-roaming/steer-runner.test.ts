@@ -1926,6 +1926,40 @@ describe("what a request stands on", () => {
 		return r;
 	};
 
+	test("mark first on a split: the shared AP falling silent sends the move without a receipt", async () => {
+		const marked = async (at1: string, rule: "split" | "let-go") => {
+			const r = new Rig(O, at1);
+			await r.locked("wlan1", rule === "split" ? "split" : "hold");
+			r.round();
+			r.stream = { state: "streaming", epoch: 1 };
+			r.receipt = { ok: false, reason: "share" };
+			r.markReceipt = { ok: false, reason: "delivery" };
+			r.marks.onSet = () => r.marks.withdraw();
+			await r.offer(moveOf(r, rule));
+			await r.run(600);
+			r.marks.current = { state: "ended", reason: "survivor-lost" };
+			return r;
+		};
+		const r = await marked(O, "split");
+		await r.run(1_000);
+		expect(r.last("rush")).toMatchObject({ why: "survivor-lost" });
+		expect(r.fences.at(-1)).toEqual({ kind: "rush", epoch: 1, mover: "wlan0" });
+		expect(r.writes("wlan0")).toEqual([X]);
+		// A survivor that delivers again by the send: nothing is rushed.
+		const back = await marked(O, "split");
+		back.fence = (b) => (b.kind === "rush" ? "survivor-back" : null);
+		await back.run(1_000);
+		expect(back.why()).toEqual(["survivor-back"]);
+		expect(back.writes("wlan0")).toEqual([]);
+		// Off an AP the partner is not on: the link goes back where it carries.
+		const own = await marked(Y, "let-go");
+		await own.run(1_000);
+		expect(own.last("rush")).toBeUndefined();
+		expect(own.why()).toEqual(["survivor-lost"]);
+		expect(own.writes("wlan0")).toEqual([]);
+		expect(own.marks.log.at(-1)).toBe("cancel wlan0");
+	});
+
 	test("idle: no receipt, and the stream must not start", async () => {
 		const r = await readyToMove();
 		r.receipt = { ok: false, reason: "no-report" };
