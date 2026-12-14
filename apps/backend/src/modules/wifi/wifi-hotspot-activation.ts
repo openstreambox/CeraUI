@@ -93,6 +93,12 @@ import {
 	nmDisconnectActivation,
 	observeHotspotActivation,
 } from "./wifi-hotspot-activity.ts";
+import {
+	autoChannelRestoreFields,
+	type ResolvedAutoChannel,
+	readChannelScan,
+	resolveAutoHotspotChannel,
+} from "./wifi-hotspot-auto-channel.ts";
 import { cleanupCreatedHotspotProfile } from "./wifi-hotspot-cleanup.ts";
 import {
 	findHotspotConnForAdapter,
@@ -199,6 +205,7 @@ export const defaultHotspotDeps: HotspotActivationDeps = {
 		restore: (...args) => wifiAdapterModeRecorder.restore(...args),
 	},
 	readCapabilities: getWifiCapabilitiesForInterface,
+	readChannelScan,
 	nmConnect,
 	nmConnSetFields,
 	nmApConnAdd,
@@ -1606,6 +1613,43 @@ export async function startHotspotLocked(
 				"802-11-wireless.band": exclusiveChannel.nmBand,
 				"802-11-wireless.channel": exclusiveChannel.nmChannel,
 			});
+		// NetworkManager would hash the SSID onto 1/6/11/13 without scanning, so a
+		// 2.4 GHz Auto start gets a scanned channel for this activation only; the
+		// profile goes back to Auto once the AP is up.
+		const autoChannel =
+			!concurrentInterface && deps.readChannelScan
+				? await resolveAutoHotspotChannel(
+						wifiInterface.hotspot.channel,
+						wifiInterface.hotspot.derivedChannels ?? [],
+						() =>
+							deps.readChannelScan?.(new Set([physicalMac.toLowerCase()])) ??
+							Promise.resolve(undefined),
+					)
+				: undefined;
+		if (autoChannel)
+			Object.assign(bindingFields, {
+				"802-11-wireless.band": autoChannel.nmBand,
+				"802-11-wireless.channel": autoChannel.nmChannel,
+			});
+		let autoChannelWritten = false;
+		const restoreAutoChannel = async (
+			uuid: string,
+			resolved: ResolvedAutoChannel,
+			permit: () => Promise<ProfileWriteAdmission>,
+		): Promise<void> => {
+			const restored = await writeProfile({
+				uuid,
+				kind: "modify",
+				fields: autoChannelRestoreFields(resolved.auto),
+				run: (fields) =>
+					writeHotspotProfileFields(deps.nmConnSetFields, uuid, fields, permit),
+			});
+			if (restored) wifiInterface.hotspot.channel = resolved.auto;
+			else
+				logger.warn(
+					`hotspot on ${ifname} stays on channel ${resolved.channel}: its profile could not be returned to Auto`,
+				);
+		};
 		const ready = async (): Promise<boolean> => {
 			if (!owned(conn, identity.profileMac)) return false;
 			if (!idleFallback && !binding?.bootRestore && !(await stationCurrent())) {
@@ -1764,6 +1808,7 @@ export async function startHotspotLocked(
 						),
 				});
 				if (!owned(conn, identity.profileMac) || !rebound) return rollback();
+				autoChannelWritten = autoChannel !== undefined;
 			}
 			if (binding && !(await operation.permit())) return rollback();
 			if (!activateOnly && !idleFallback) prune(conn);
@@ -1819,6 +1864,10 @@ export async function startHotspotLocked(
 			if (!owned(conn, identity.profileMac)) return rollback();
 			if (!activateOnly && !keepPolicy)
 				await applyAutoconnect(conn, () => permitExistingWrite("policy"));
+			if (autoChannel && autoChannelWritten)
+				await restoreAutoChannel(conn, autoChannel, () =>
+					permitExistingWrite("policy"),
+				);
 			if (binding && !(await operation.permit())) return await changedAfterUp();
 			if (!owned(conn, identity.profileMac)) return rollback();
 			rememberIdentity(
@@ -1872,6 +1921,7 @@ export async function startHotspotLocked(
 			}
 			if (!uuid) return rollback();
 			createdUuid = uuid;
+			autoChannelWritten = autoChannel !== undefined;
 			// shortcut: an exact clone before checked add readback needs an authoritative add-object receipt to distinguish it.
 			if (!owned(uuid)) return rollback();
 			if (
@@ -1917,6 +1967,17 @@ export async function startHotspotLocked(
 				}))
 			)
 				return rollback();
+			if (autoChannel && autoChannelWritten)
+				await restoreAutoChannel(uuid, autoChannel, async () => {
+					const admission = canWriteSavedHotspotPins(
+						await admitSavedPins(uuid),
+					);
+					if (!admission || !(await permitLiveWrite(true))) return false;
+					return () =>
+						operation.current() &&
+						owned(uuid) &&
+						profileAdmissionCurrent(admission);
+				});
 			if (binding && !(await operation.permit())) return rollback();
 			if (!owned(uuid)) return rollback();
 			conn = uuid;
