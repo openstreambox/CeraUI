@@ -1534,6 +1534,31 @@ describe("stall: the fast loss detector's move", () => {
 		expect(at(317_000)).toEqual(["a"]);
 	});
 
+	test("time away from the list or a new activation does not count as delivery for a stall", () => {
+		for (const back of [{}, { conn: "/conn/a2" }]) {
+			const p = new SteerPolicy({ mode: "rescue" });
+			const aps = seen(NOW, { [X]: 80 });
+			const at = (dt: number, over = {}) =>
+				p.decide(
+					world([radio("a", X, { stalled: stalled(NOW + dt), aps, ...over })], {
+						now: NOW + dt,
+					}),
+				).scans;
+			expect(at(0)).toEqual(["a"]);
+			expect(at(30_000)).toEqual(["a"]);
+			// 2 s of delivery, then 20 s gone from the list.
+			expect(at(31_000, { stalled: null })).toEqual([]);
+			expect(at(33_000, { stalled: null })).toEqual([]);
+			for (const dt of [34_000, 44_000, 53_000])
+				expect(p.decide(world([], { now: NOW + dt })).scans).toEqual([]);
+			// Back for 2 s of delivery: the stall's budget still stands.
+			expect(at(53_000, { stalled: null, ...back })).toEqual([]);
+			expect(at(55_000, { stalled: null, ...back })).toEqual([]);
+			expect(at(56_000, back)).toEqual([]);
+			expect(at(90_000, back)).toEqual([]);
+		}
+	});
+
 	test("refresh scans of two radios start 30 s apart", () => {
 		const aps = [
 			...seen(NOW, { [X]: 80 }),

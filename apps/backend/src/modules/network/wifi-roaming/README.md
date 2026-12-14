@@ -330,7 +330,8 @@ One stall, from its first sign until the radio's link has delivered again
 for 15 s, moves the radio at most twice (`STALL_MOVES_MAX`) and asks for at
 most two scans for a target, 30 s apart (`STALL_SCANS_MAX`,
 `STALL_SCAN_GAP_MS`). Those scans count as the radio's refresh scan. A new
-activation of the radio's connection does not start a new stall. A link
+activation of the radio's connection does not start a new stall, and the
+15 s count starts again after a new activation or time off the radio list. A link
 the sender keeps drained can look dead on every AP it is sent to.
 
 A confirmed stall is a fire. The rule `stall` then moves the radio to the

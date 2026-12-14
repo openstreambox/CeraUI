@@ -274,6 +274,10 @@ export class SteerPolicy {
 		const notes: SteerNote[] = [];
 		const nets = [...new Set(radios.map((r) => r.net))].sort();
 		this.unread(radios.map((r) => r.id));
+		// Time off the list is no delivery: a stall's recovery starts again.
+		const listed = new Set(radios.map((r) => r.id));
+		for (const [id, rec] of this.records)
+			if (!listed.has(id) && rec.stall !== null) rec.stall.aliveSince = null;
 		for (const r of radios) this.follow(r, radios, now, !world.repairsOpen);
 		// A hold ends at the sighting, whether or not a move is ready just then:
 		// by the time one is, the sighting may be too old.
@@ -392,8 +396,8 @@ export class SteerPolicy {
 	): void {
 		let rec = this.records.get(r.id);
 		if (rec === undefined || rec.conn !== r.conn) {
-			// A stall episode outlives a new activation: only delivery ends it.
-			const stall = rec?.stall ?? null;
+			// A stall episode outlives a new activation: only delivery on it ends it.
+			const stall = rec?.stall ? { ...rec.stall, aliveSince: null } : null;
 			rec = {
 				conn: r.conn,
 				weakSince: null,
