@@ -52,7 +52,9 @@ type Link = {
 	ackedAt: number;
 };
 
-type Hooks = Partial<Pick<SteerCoordinatorDeps, "movePath">>;
+type Hooks = Partial<
+	Pick<SteerCoordinatorDeps, "movePath" | "mode" | "stallCurrent">
+>;
 
 export class Box {
 	readonly nm: NmV1Model;
@@ -162,6 +164,8 @@ export class Box {
 			actuator: this.act,
 			marks: this.marks,
 			movePath: hooks.movePath ?? "in-bond",
+			mode: hooks.mode ?? "steer",
+			stallCurrent: hooks.stallCurrent ?? (() => true),
 			poll: async () => this.reply(),
 			stream: () => this.stream,
 			lists: () => this.lists,
@@ -243,7 +247,12 @@ export class Box {
 			this.bad(`${d.iface}: changed a foreign lock`);
 		if (here === null || there === null)
 			this.bad("moved beside an unsettled one");
-		if (move && (settingBssid(other.applied ?? []) !== there || !owned(other)))
+		// The rescue level moves a stalled radio on its own.
+		if (
+			move &&
+			this.co.policy.mode !== "rescue" &&
+			(settingBssid(other.applied ?? []) !== there || !owned(other))
+		)
 			this.bad("moved beside a partner that is not locked");
 		if (this.nm.now - this.lastSentAt < 2_000) this.bad("two within 2 s");
 		if (this.stream.state !== "idle") {

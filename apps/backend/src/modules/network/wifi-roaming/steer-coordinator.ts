@@ -24,6 +24,7 @@ import {
 	settingsWifi,
 } from "./actuator-rules.ts";
 import type { NmActuator, Station } from "./nm-actuator.ts";
+import type { StallFire } from "./stall-watch.ts";
 import {
 	type ApSecurity,
 	type ApSighting,
@@ -36,6 +37,7 @@ import type { MarkPort } from "./steer-mark-first.ts";
 import {
 	type SteerDecision,
 	type SteerIntent,
+	type SteerMode,
 	SteerPolicy,
 	type SteerRadio,
 	type SteerRevive,
@@ -199,7 +201,14 @@ export interface SteerCoordinatorDeps {
 	readonly record: (line: SteerLine) => void;
 	/** Something ended: run a round now. */
 	readonly again: () => void;
+	/** `rescue`: only the stall watch's moves. Default `steer`. */
+	readonly mode?: SteerMode;
+	/** The stall watch's fire still stands: nothing came in since. */
+	readonly stallCurrent?: (fire: StallFire) => boolean;
 }
+
+/** A scan that ended this recently still holds the stall watch. */
+export const STALL_SCAN_TAIL_MS = 1_000;
 
 /** A radio as read this round. */
 type Seen = Readonly<{
@@ -213,7 +222,7 @@ type Seen = Readonly<{
 type Settled = Readonly<{ net: string; bssid: string; association: string }>;
 
 export class SteerCoordinator {
-	readonly policy = new SteerPolicy();
+	readonly policy: SteerPolicy;
 	readonly gate = new SteerGate();
 	readonly sender: SteerSender;
 	readonly runner: SteerRunner;
@@ -226,6 +235,8 @@ export class SteerCoordinator {
 	private blocker: SteerBlocker | null = "no-actuator";
 	private qualified: { nm: string; atMs: number } | null = null;
 	private readonly probe: SteerProbe;
+	/** The stall watch's last fire on each radio, while it stands. */
+	private readonly stalls = new Map<string, StallFire>();
 	private readonly security = new Map<
 		string,
 		{ conn: string; security: ApSecurity | null }
@@ -268,6 +279,7 @@ export class SteerCoordinator {
 
 	constructor(private readonly deps: SteerCoordinatorDeps) {
 		const { actuator, now } = deps;
+		this.policy = new SteerPolicy({ mode: deps.mode ?? "steer" });
 		this.sender = new SteerSender({
 			now: deps.monotonicMs,
 			poll: deps.poll,
@@ -298,6 +310,7 @@ export class SteerCoordinator {
 			wifiWork: deps.wifiWork,
 			reserved: deps.reserved,
 			sightings: (s) => this.sightings(s),
+			stallCurrent: (radio) => this.stallOf(radio) !== null,
 			journal: (e) => this.note(e),
 			looked: (l) => deps.record({ event: "steer-look", ...l }),
 			changed: deps.again,
@@ -361,6 +374,65 @@ export class SteerCoordinator {
 
 	clientReset(): void {
 		this.settled.clear();
+	}
+
+	// ── The stall watch ─────────────────────────────────────────────────────
+
+	/**
+	 * The stall watch fired: the AP it stalled on is held, and a round runs
+	 * now on it.
+	 */
+	stalled(fire: StallFire): void {
+		this.stalls.set(fire.radio, fire);
+		const at = this.settled.get(fire.ifname);
+		const now = this.deps.boottimeMs();
+		if (at !== undefined && at.bssid === fire.origin && now !== undefined)
+			this.policy.holds.evidence(
+				at.net,
+				at.bssid,
+				{ association: at.association, kind: "dead" },
+				now,
+			);
+		this.deps.journal({ event: "steer-stall", ...fire });
+		this.deps.again();
+	}
+
+	/**
+	 * Why the stall watch should not fire on the radio now, or null: it
+	 * scans or just did, somebody works on Wi-Fi, or an operation is open.
+	 */
+	async hold(radio: string, ifname: string): Promise<string | null> {
+		const { actuator } = this.deps;
+		if (this.runner.busy) return "operation-open";
+		if (this.deps.wifiWork().quiet) return "wifi-busy";
+		const row = this.known.find(
+			(r) => r.id === radio && r.identity.ifname === ifname,
+		);
+		if (row === undefined) return null;
+		const bound = await actuator.bind(row.identity);
+		if (!bound.ok) return null;
+		const [scanned, client] = await Promise.all([
+			actuator.lastScan(bound.value),
+			actuator.client(bound.value),
+		]);
+		const boot = this.deps.boottimeMs();
+		if (client.ok && client.value.scanning === true) return "scan";
+		if (
+			scanned !== null &&
+			boot !== undefined &&
+			boot - scanned < STALL_SCAN_TAIL_MS
+		)
+			return "scan";
+		return null;
+	}
+
+	/** The radio's fire, while it stands. */
+	private stallOf(radio: string): StallFire | null {
+		const fire = this.stalls.get(radio);
+		if (fire === undefined) return null;
+		if (this.deps.stallCurrent?.(fire) === true) return fire;
+		this.stalls.delete(radio);
+		return null;
 	}
 
 	/** A reply of the owned sender, or null when it is gone. */
@@ -848,6 +920,9 @@ export class SteerCoordinator {
 			dead,
 			delivers: mono !== undefined && this.delivers(iface, mono),
 			fault: this.faults.get(iface) ?? null,
+			stalled: ((f) => (f === null ? null : { origin: f.origin, at: f.at }))(
+				this.stallOf(id),
+			),
 		};
 	}
 

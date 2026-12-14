@@ -99,6 +99,7 @@ export class Rig {
 	mismatched = new Set<string>();
 	work = { quiet: false, generation: 0 };
 	reserved: () => Promise<boolean> = async () => false;
+	stallCurrent: (radio: string) => boolean = () => true;
 	path: "in-bond" | "mark-first" | "auto" = "auto";
 	changes = 0;
 	marks = new FakeMarks();
@@ -208,6 +209,7 @@ export class Rig {
 			},
 			wifiWork: () => this.work,
 			reserved: () => this.reserved(),
+			stallCurrent: (radio) => this.stallCurrent(radio),
 			sightings: async () => this.sightings(),
 			journal: (e) => void this.events.push(e),
 			looked: (l) => {
