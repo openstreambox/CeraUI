@@ -146,7 +146,7 @@ export class SteerSender {
 	fence(basis: FenceBasis): SendRefusal | null {
 		const stream = this.deps.stream();
 		if (basis.kind === "stall")
-			return stream.state === "idle" || stream.epoch !== basis.epoch
+			return stream.state !== "streaming" || stream.epoch !== basis.epoch
 				? "stream-changed"
 				: null;
 		const now = this.deps.now();

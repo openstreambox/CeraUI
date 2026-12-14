@@ -1394,11 +1394,17 @@ describe("probe (G18)", () => {
 
 describe("stall: the fast loss detector's move", () => {
 	const stalled = (at: number = NOW) => ({ origin: X, at });
+	// The stall rule runs at the rescue level only.
+	const rdecide = (
+		radios: Parameters<typeof decide>[0],
+		over: Parameters<typeof decide>[1] = {},
+		p: SteerPolicy = new SteerPolicy({ mode: "rescue" }),
+	) => decide(radios, over, p);
 
 	test("a stalled single radio moves to the best other access point, no partner", () => {
 		const r = radio("a", X, { stalled: stalled() });
-		expect(decide([radio("a", X)])).toBeNull();
-		expect(decide([r])).toMatchObject({
+		expect(rdecide([radio("a", X)])).toBeNull();
+		expect(rdecide([r])).toMatchObject({
 			rule: "stall",
 			op: "move",
 			radio: "a",
@@ -1410,7 +1416,7 @@ describe("stall: the fast loss detector's move", () => {
 
 	test("in a pair it names the partner, and goes before the pair rules", () => {
 		const a = radio("a", X, { stalled: stalled() });
-		expect(decide([a, radio("b", Y)])).toMatchObject({
+		expect(rdecide([a, radio("b", Y)])).toMatchObject({
 			rule: "stall",
 			radio: "a",
 			target: Y,
@@ -1424,9 +1430,9 @@ describe("stall: the fast loss detector's move", () => {
 			...seen(NOW - ageS * 1000, { [Y]: 70 }),
 		];
 		expect(
-			decide([radio("a", X, { stalled: stalled(), aps: aps(30) })]),
+			rdecide([radio("a", X, { stalled: stalled(), aps: aps(30) })]),
 		).toMatchObject({ rule: "stall", target: Y });
-		const p = new SteerPolicy();
+		const p = new SteerPolicy({ mode: "rescue" });
 		const d = p.decide(
 			world([radio("a", X, { stalled: stalled(), aps: aps(601) })]),
 		);
@@ -1435,33 +1441,55 @@ describe("stall: the fast loss detector's move", () => {
 	});
 
 	test("not when the radio already left the access point it stalled on", () => {
-		expect(decide([radio("a", Y, { stalled: stalled() })])).toBeNull();
+		expect(rdecide([radio("a", Y, { stalled: stalled() })])).toBeNull();
 	});
 
 	test("not on a held access point, nor a fixed lock, nor without a stream", () => {
-		const p = new SteerPolicy();
+		const p = new SteerPolicy({ mode: "rescue" });
 		p.holds.evidence(
 			ssidKey(NET.ssid),
 			Y,
 			{ association: `${Y} 1`, kind: "failed-move" },
 			NOW,
 		);
-		expect(decide([radio("a", X, { stalled: stalled() })], {}, p)).toBeNull();
+		expect(rdecide([radio("a", X, { stalled: stalled() })], {}, p)).toBeNull();
 		expect(
-			decide([radio("a", X, { stalled: stalled(), lock: "fixed" })]),
+			rdecide([radio("a", X, { stalled: stalled(), lock: "fixed" })]),
 		).toBeNull();
 		expect(
-			decide([radio("a", X, { stalled: stalled() })], { stream: "idle" }),
+			rdecide([radio("a", X, { stalled: stalled() })], { stream: "idle" }),
 		).toBeNull();
 	});
 
 	test("urgent spacing: not again within 10 s of a move", () => {
-		const p = new SteerPolicy();
+		const p = new SteerPolicy({ mode: "rescue" });
 		const r = radio("a", X, { stalled: stalled() });
-		const first = decide([r], {}, p);
+		const first = rdecide([r], {}, p);
 		if (first === null) throw new Error("no move");
 		p.sent(first, NOW);
-		expect(decide([r], { now: NOW + 5_000 }, p)).toBeNull();
+		expect(rdecide([r], { now: NOW + 5_000 }, p)).toBeNull();
+	});
+
+	test("steer mode: a stall is left to the steer rules and their partner checks", () => {
+		const a = radio("a", X, { stalled: stalled() });
+		expect(decide([a])).toBeNull();
+		expect(decide([a, radio("b", Y)])?.rule).not.toBe("stall");
+	});
+
+	test("a sighting of unknown or future age does not count: a scan is asked for", () => {
+		// LastSeen -1 at 138 s after boot is no sighting 139 s old.
+		const now = 138_000;
+		for (const lastSeenS of [-1, (now + 5_000) / 1000]) {
+			const aps = [
+				...seen(now, { [X]: 80 }),
+				...seen(now, { [Y]: 70 }).map((ap) => ({ ...ap, lastSeenS })),
+			];
+			const p = new SteerPolicy({ mode: "rescue" });
+			const r = radio("a", X, { stalled: stalled(now), aps });
+			const d = p.decide(world([r], { now }));
+			expect(d.intent).toBeNull();
+			expect(d.scans).toEqual(["a"]);
+		}
 	});
 
 	test("rescue mode: only the stall rule moves, and its lock comes off after 10 s", () => {

@@ -35,6 +35,7 @@ const fireOf = (b: Box): StallFire => ({
 	inactiveMs: 430,
 	txDuring: 12,
 	at: b.nm.now,
+	generation: 1,
 });
 function worldsOf(b: Box): SteerWorld[] {
 	const worlds: SteerWorld[] = [];

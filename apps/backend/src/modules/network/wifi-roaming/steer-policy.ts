@@ -40,6 +40,17 @@ export const PARTNER_GONE_MS = 30_000;
 export const RESCUE_CLEAR_MS = 10_000;
 /** A stall move may take an AP NetworkManager last heard up to this long ago. */
 export const STALL_SIGHTING_MS = 600_000;
+/** A scan that ended this recently can still look like a stall, or meet a move. */
+export const STALL_SCAN_TAIL_MS = 1_000;
+
+/**
+ * NetworkManager heard the AP within STALL_SIGHTING_MS of `now` (boottime
+ * ms). LastSeen -1 (never) or a time after `now` is no age at all.
+ */
+export function listedFor(ap: { lastSeenS: number }, now: number): boolean {
+	const at = ap.lastSeenS * 1000;
+	return ap.lastSeenS > 0 && at <= now && now - at <= STALL_SIGHTING_MS;
+}
 
 /**
  * `steer`: every rule. `rescue`: only the stall move, and its lock comes off
@@ -474,7 +485,8 @@ export class SteerPolicy {
 		pairs: readonly Pair[],
 		scans: string[],
 	): SteerIntent | null {
-		if (w.stream !== "streaming") return null;
+		// At the steer level the pair rules keep their partner checks.
+		if (this.mode !== "rescue" || w.stream !== "streaming") return null;
 		for (const r of w.radios) {
 			const s = r.stalled;
 			if (s == null || !r.steerable || r.lock === "fixed") continue;
@@ -493,7 +505,7 @@ export class SteerPolicy {
 				.filter(
 					(ap) =>
 						fits(ap, want) &&
-						w.now - ap.lastSeenS * 1000 <= STALL_SIGHTING_MS &&
+						listedFor(ap, w.now) &&
 						!this.holds.held(net, ap, w.now),
 				)
 				.sort((a, b) => b.strength - a.strength)[0];

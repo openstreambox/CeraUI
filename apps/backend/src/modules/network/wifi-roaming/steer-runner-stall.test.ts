@@ -5,7 +5,7 @@ afterEach(checkModels);
 
 /** wlan0 on O stalled while streaming; its partner is not locked. */
 function stalled(): Rig {
-	const r = new Rig(O, Y);
+	const r = new Rig(O, Y, null, "rescue");
 	r.stream = { state: "streaming", epoch: 3 };
 	return r;
 }
@@ -27,9 +27,10 @@ describe("a stall move", () => {
 		expect(r.last("ended")).toMatchObject({ ending: "settled", at: X });
 	});
 
-	test("takes a target NetworkManager last heard minutes ago, without a scan", async () => {
+	test("takes a target NetworkManager last heard a while ago, without a scan", async () => {
 		const r = stalled();
-		r.aps.set(X, 300_000);
+		// 90 s: well past a current sighting, and after the boot 100 s ago.
+		r.aps.set(X, 90_000);
 		await r.offer(stallOf(r));
 		expect(r.writes("wlan0")).toEqual([X]);
 	});
@@ -39,6 +40,49 @@ describe("a stall move", () => {
 		r.stream = { state: "idle", epoch: 3 };
 		await r.offer(stallOf(r));
 		expect(r.why()).toEqual(["stream-changed"]);
+		expect(r.writes("wlan0")).toEqual([]);
+	});
+
+	test("is not sent while the stream stops or starts", async () => {
+		const r = stalled();
+		r.stream = { state: "starting", epoch: 3 };
+		await r.offer(stallOf(r));
+		expect(r.why()).toEqual(["stream-changed"]);
+		expect(r.writes("wlan0")).toEqual([]);
+	});
+
+	test("is not sent while the radio scans, nor just after a scan", async () => {
+		const scanning = stalled();
+		scanning.nm.clientOf(scanning.r0).scanning = true;
+		await scanning.offer(stallOf(scanning));
+		expect(scanning.why()).toEqual(["scanning"]);
+		expect(scanning.writes("wlan0")).toEqual([]);
+
+		const tail = stalled();
+		tail.r0.lastScan = BigInt(tail.nm.now - 200);
+		await tail.offer(stallOf(tail));
+		expect(tail.why()).toEqual(["scanning"]);
+		expect(tail.writes("wlan0")).toEqual([]);
+
+		const before = stalled();
+		before.r0.lastScan = BigInt(before.nm.now - 5_000);
+		await before.offer(stallOf(before));
+		expect(before.writes("wlan0")).toEqual([X]);
+	});
+
+	test("does not take a target whose last sighting has an unknown age", async () => {
+		const r = stalled();
+		// LastSeen -1: the sighting's age reads as one second in the future.
+		r.aps.set(X, r.nm.now + 1_000);
+		await r.offer(stallOf(r));
+		expect(r.writes("wlan0")).toEqual([]);
+	});
+
+	test("is refused at the steer level, where partner checks apply", async () => {
+		const r = new Rig(O, Y);
+		r.stream = { state: "streaming", epoch: 3 };
+		await r.offer(stallOf(r));
+		expect(r.why()).toEqual(["not-rescue"]);
 		expect(r.writes("wlan0")).toEqual([]);
 	});
 

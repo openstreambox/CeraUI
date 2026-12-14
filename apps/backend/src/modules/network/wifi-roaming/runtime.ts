@@ -646,7 +646,8 @@ export async function initWifiRoaming(
 				journal: (line) => runtime.note(line),
 			})
 		: undefined;
-	if (steer !== undefined)
+	// The rescue level only: at steer the pair rules keep their partner checks.
+	if (steer !== undefined && level === "rescue")
 		stall = new StallWatch(
 			defaultStallWatchDeps(
 				() => stallStreamOf(session()),

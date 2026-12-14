@@ -23,6 +23,7 @@ import {
 import type { MarkPort } from "../../modules/network/wifi-roaming/steer-mark-first.ts";
 import {
 	type SteerIntent,
+	type SteerMode,
 	SteerPolicy,
 	type SteerRule,
 } from "../../modules/network/wifi-roaming/steer-policy.ts";
@@ -77,7 +78,7 @@ export class Rig {
 	readonly counter: ModelDevice;
 	readonly r0: ModelDevice;
 	readonly r1: ModelDevice;
-	readonly policy = new SteerPolicy();
+	readonly policy: SteerPolicy;
 	readonly events: RunnerEvent[] = [];
 	readonly looks: LookLine[] = [];
 	onLook: (l: LookLine) => void = () => undefined;
@@ -117,7 +118,13 @@ export class Rig {
 	private agenda: { at: number; run: () => void }[] = [];
 
 	/** `before`: the backend that ran on this box until now. */
-	constructor(at0 = O, at1 = X, before: Rig | null = null) {
+	constructor(
+		at0 = O,
+		at1 = X,
+		before: Rig | null = null,
+		mode: SteerMode = "steer",
+	) {
+		this.policy = new SteerPolicy({ mode });
 		this.nm = before?.nm ?? new NmV1Model();
 		models.push(this.nm);
 		this.counter = before?.counter ?? this.nm.addCounter();

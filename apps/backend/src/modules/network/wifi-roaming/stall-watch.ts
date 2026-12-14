@@ -71,6 +71,8 @@ export type StallFire = Readonly<{
 	txDuring: number;
 	/** Monotonic ms. */
 	at: number;
+	/** The stream session it fired in; the move stands on that one only. */
+	generation: number;
 }>;
 
 /** Why a stall was not fired on, for the journal. */
@@ -220,6 +222,8 @@ export class StallWatch {
 		if (s === undefined || s.fired === null || s.fired.at !== fire.at)
 			return false;
 		if (this.deps.now() - fire.at > FIRE_VALID_MS) return false;
+		const stream = this.deps.stream();
+		if (!stream.on || stream.generation !== fire.generation) return false;
 		return s.seenRx === s.fired.rx;
 	}
 
@@ -274,6 +278,8 @@ export class StallWatch {
 			s.generation = stream.generation;
 			s.steadySince = null;
 			s.armedAtRx = false;
+			if (s.pending !== null) this.holdNow(id, s, "stream-changed", now);
+			this.unfire(id, s);
 		}
 		const gap = s.prevSample !== null && now - s.prevSample > POLL_GAP_MS;
 		if (gap && s.lastRx !== null) {
@@ -318,7 +324,16 @@ export class StallWatch {
 			s.armedAtRx = false;
 			s.steadySince = null;
 			keep = false;
-		}
+			this.unfire(id, s);
+		} else if (
+			s.steadySince === null &&
+			s.flowing &&
+			s.pending === null &&
+			s.held === null &&
+			!keep
+		)
+			// Flow that never stopped is steady from when the stream runs.
+			s.steadySince = now;
 		if (s.pending !== null && reason !== null) {
 			s.held = reason;
 			s.pending = null;
@@ -362,6 +377,12 @@ export class StallWatch {
 			}
 		}
 		if (path === null || station === null) return;
+		// The station is on another access point than the one watched.
+		if (s.bssid !== null && station.bssid !== s.bssid) {
+			s.assocAt = Math.max(s.assocAt, readEnd);
+			this.holdNow(id, s, "hold-assoc", now);
+			return;
+		}
 		// The association: a change the round did not see yet.
 		if (station.connectedS !== null && station.connectedS * 1000 < HOLD_MS) {
 			s.assocAt = Math.max(s.assocAt, readEnd - station.connectedS * 1000);
@@ -383,6 +404,7 @@ export class StallWatch {
 			inactiveMs: inactive,
 			txDuring,
 			at: now,
+			generation: s.generation,
 		};
 		this.fires.push(fire);
 		if (this.fires.length > STALL_MAX_PENDING) {
@@ -397,6 +419,13 @@ export class StallWatch {
 		s.armedAtRx = false;
 		s.lastRx = null;
 		s.prevSample = null;
+	}
+
+	/** A fire of a stream that stopped or changed: dropped, and no longer current. */
+	private unfire(id: string, s: State): void {
+		s.fired = null;
+		const kept = this.fires.filter((f) => f.radio !== id);
+		this.fires.splice(0, this.fires.length, ...kept);
 	}
 
 	private holdNow(id: string, s: State, why: string, now: number): void {

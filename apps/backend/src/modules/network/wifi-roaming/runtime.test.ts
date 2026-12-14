@@ -452,6 +452,7 @@ describe("the stall watch", () => {
 		inactiveMs: 500,
 		txDuring: 2,
 		at: 77,
+		generation: 1,
 	};
 	function rig() {
 		const f = fakeDeps();

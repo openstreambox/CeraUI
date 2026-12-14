@@ -27,6 +27,7 @@ function sim() {
 		generation: 1,
 		why: null as string | null,
 		connectedS: 100 as number | null,
+		stationBssid: AP,
 		stationReads: 0,
 	};
 	const deps: StallWatchDeps = {
@@ -41,7 +42,11 @@ function sim() {
 		station: async () => {
 			s.stationReads += 1;
 			return s.carrier
-				? { bssid: AP, inactiveMs: s.t - s.lastAck, connectedS: s.connectedS }
+				? {
+						bssid: s.stationBssid,
+						inactiveMs: s.t - s.lastAck,
+						connectedS: s.connectedS,
+					}
 				: null;
 		},
 		stream: () => ({ on: s.on, generation: s.generation }),
@@ -201,6 +206,66 @@ describe("stall watch (gate rev 6)", () => {
 		expect(w.current(fire)).toBe(true);
 		await run(20, flow);
 		expect(w.current(fire)).toBe(false);
+	});
+
+	test("a confirmation under way does not survive a new stream", async () => {
+		const { w, run, flow, stall, s } = sim();
+		await run(HOLD_MS + 1_000, flow);
+		// Acked frames: the stall is read, but not confirmed.
+		await run(STALL_MS + 100, stall(1, true));
+		expect(w.drain().fires).toEqual([]);
+		s.generation = 2;
+		await run(1_000, stall(1));
+		const out = w.drain();
+		expect(out.fires).toEqual([]);
+		expect(out.held.map((h) => h.why)).toContain("stream-changed");
+	});
+
+	test("a fire is dropped, and no longer current, once its stream stops or changes", async () => {
+		const { w, run, flow, stall, s } = sim();
+		await run(HOLD_MS + 1_000, flow);
+		await run(STALL_MS + 100, stall(1));
+		const [fire] = w.drain().fires;
+		expect(fire?.generation).toBe(1);
+		expect(fire && w.current(fire)).toBe(true);
+		s.generation = 2;
+		expect(fire && w.current(fire)).toBe(false);
+		s.generation = 1;
+		s.on = false;
+		expect(fire && w.current(fire)).toBe(false);
+
+		const two = sim();
+		await two.run(HOLD_MS + 1_000, two.flow);
+		await two.run(STALL_MS + 100, two.stall(1));
+		two.s.on = false;
+		await two.run(20, two.stall(0));
+		expect(two.w.drain().fires).toEqual([]);
+	});
+
+	test("steady flow arms once the stream runs, also when it never stopped flowing", async () => {
+		const { w, run, flow, s } = sim();
+		s.on = false;
+		await run(HOLD_MS + 1_000, flow);
+		expect(w.status("r1")?.armed).toBe(false);
+		s.on = true;
+		await run(ARM_MS + 500, flow);
+		expect(w.status("r1")?.armed).toBe(true);
+		s.generation = 2;
+		await run(ARM_MS - 500, flow);
+		expect(w.status("r1")?.armed).toBe(false);
+		await run(1_000, flow);
+		expect(w.status("r1")?.armed).toBe(true);
+	});
+
+	test("a station on another access point than the watched one is an association change", async () => {
+		const { w, run, flow, stall, s } = sim();
+		await run(HOLD_MS + 1_000, flow);
+		s.connectedS = null;
+		s.stationBssid = "aa:bb:cc:00:00:02";
+		await run(STALL_MS + 300, stall(1));
+		const out = w.drain();
+		expect(out.fires).toEqual([]);
+		expect(out.held.map((h) => h.why)).toEqual(["hold-assoc"]);
 	});
 
 	test("the carrier going down ends a stall without a fire", async () => {

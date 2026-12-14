@@ -701,6 +701,7 @@ describe("the level rescue, put together", () => {
 		inactiveMs: 430,
 		txDuring: 9,
 		at: b.nm.now,
+		generation: 1,
 	});
 	function rescuing(b: TestBox, current: { now: boolean }) {
 		const s = createSteering(b.io, {

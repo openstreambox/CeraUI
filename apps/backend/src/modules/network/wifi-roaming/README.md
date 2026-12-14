@@ -289,8 +289,9 @@ coordinator, runner and actuator, and keeps the same waits, holds and person
 first rules. A radio moves only on a fire of the stall watch
 (`stall-watch.ts`), and its lock is cleared once it has held for 10 s, so
 nothing stays pinned. It never calls the Wi-Fi client to roam; the move goes
-through the actuator like any other. The stall watch also runs at `steer`,
-where its fire comes before every other rule.
+through the actuator like any other. Because a stall move leaves out the
+partner checks of the pair rules, the stall watch runs at `rescue` only;
+`steer` neither builds it nor takes a stall move.
 
 **The stall watch** reads, every 20 ms, each client radio's carrier and
 packet counters from sysfs and the sent bytes of the other interfaces in the
@@ -305,15 +306,22 @@ bond. The rules and thresholds are those of the bench detector:
 - confirmed by one `iw dev <radio> station dump`: the access point has been
   inactive for at least 300 ms, and either 5 frames went out during the stall
   (`mintx`) or one went out after the access point's last activity and is at
-  least 400 ms old without an ack (`unacked`);
+  least 400 ms old without an ack (`unacked`); a station on another access
+  point than the one watched is an association change, not a fire;
 - a stall that began while armed keeps the radio armed for 3 s after the last
   packet received; in that window only `unacked` counts.
 
 A confirmed stall is a fire. The rule `stall` then moves the radio to the
 strongest other access point of its network that is not held. The fire must
 still stand when the move is sent: a packet received since then ends it
-(`recovered`). A fire on an interface the coordinator does not know is
-journalled and dropped.
+(`recovered`), and it expires 2 s after it was raised. It belongs to the
+stream session it fired in: when that stream stops or is replaced, a stall
+being confirmed is held (`stream-changed`), a fire not yet taken is dropped,
+and the move is not sent (`stream-changed`). Right before the send the runner
+reads the radio's scan state once more: a scan under way, one that ended
+within 1 s (but the one the move asked for), or a state it cannot read holds
+the move (`scanning`, `scan-unknown`). A fire on an interface the coordinator
+does not know is journalled and dropped.
 
 **Where it differs from the bench detector:**
 
@@ -322,12 +330,14 @@ journalled and dropped.
 - The access points that failed a move are held by the same holds as `steer`
   (`holds` in the status), in place of the bench's ban list.
 - There is no seed scan. An access point NetworkManager listed up to 10 min
-  ago counts as a target. The move asks for one scan only when the target is
+  ago counts as a target; a `LastSeen` of -1 or one after the current boot
+  time is no age and does not count. The move asks for one scan only when the target is
   older than that.
 - An association change is seen from the BSSID, the carrier and the
   station's connected time, in place of the client's event stream.
 - The hold check (a scan running or just ended, other Wi-Fi work, a change
-  in progress) is asked only at confirmation, right before a fire. A held
+  in progress) is asked at confirmation, right before a fire; the runner
+  rechecks the scan right before the send. A held
   stall is journalled, and the radio does not fire again before it receives.
 - The bench's neighbour re-check after a reconnect (an ARP request for every
   incomplete next hop) is not part of this level.
@@ -336,7 +346,8 @@ journalled and dropped.
 radio has `stall` (`armed`, `flowing`, `share`, `lastFire`). **Journal:**
 `steer-stall` for each fire (with `dropped` when the radio is not known),
 `stall-held` for a stall that was held, with the reason (for example
-`scanning`, `wifi-busy`, `operation-open`, `hold-assoc`, `not-armed`).
+`scanning`, `wifi-busy`, `operation-open`, `hold-assoc`, `not-armed`,
+`stream-changed`).
 
 ## The actuator
 

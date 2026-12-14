@@ -112,10 +112,10 @@ describe("boot and shutdown", () => {
 		expect(runtime).toContain(
 			'const moving = config?.level === "steer" || config?.level === "rescue";',
 		);
-		// The stall watch only beside steering.
+		// The stall watch only beside steering, at the rescue level.
 		expect(runtime.match(/\bnew StallWatch\(/g)).toHaveLength(1);
 		expect(runtime).toContain(
-			"if (steer !== undefined) stall = new StallWatch(",
+			'if (steer !== undefined && level === "rescue") stall = new StallWatch(',
 		);
 		// The sender's replies go nowhere else below it.
 		expect(runtime).toContain(
@@ -307,16 +307,21 @@ describe("boot and shutdown", () => {
 						inactiveMs: 400,
 						txDuring: 5,
 						at: 1,
+						generation: 3,
 					}),
 				).toBe(false);
 				expect(intervals.mock.calls.map(([, ms]) => ms)).toContain(
 					stallWatch.STALL_TICK_MS,
 				);
 				await stopWifiRoaming();
-				// Steer runs the same watch.
+				// Steer runs no stall watch: its pair rules keep their partner checks.
+				intervals.mockClear();
 				await start({ level: "steer" });
 				expect(built[1]?.mode).toBe("steer");
-				expect(deps).toHaveBeenCalledTimes(2);
+				expect(deps).toHaveBeenCalledTimes(1);
+				expect(intervals.mock.calls.map(([, ms]) => ms)).not.toContain(
+					stallWatch.STALL_TICK_MS,
+				);
 			} finally {
 				deps.mockRestore();
 				intervals.mockRestore();

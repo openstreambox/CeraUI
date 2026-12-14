@@ -35,6 +35,7 @@ import {
 import { type GateWhy, SteerGate } from "./steer-gate.ts";
 import type { MarkPort } from "./steer-mark-first.ts";
 import {
+	STALL_SCAN_TAIL_MS,
 	type SteerDecision,
 	type SteerIntent,
 	type SteerMode,
@@ -208,7 +209,6 @@ export interface SteerCoordinatorDeps {
 }
 
 /** A scan that ended this recently still holds the stall watch. */
-export const STALL_SCAN_TAIL_MS = 1_000;
 
 /** A radio as read this round. */
 type Seen = Readonly<{

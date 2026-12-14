@@ -42,7 +42,8 @@ import {
 	waitsFor,
 } from "./steer-operation.ts";
 import {
-	STALL_SIGHTING_MS,
+	listedFor,
+	STALL_SCAN_TAIL_MS,
 	type SteerIntent,
 	type SteerPolicy,
 	type SteerRule,
@@ -136,6 +137,7 @@ type Actuator = Pick<
 	NmActuator,
 	| "applied"
 	| "bind"
+	| "client"
 	| "clientBox"
 	| "clientStates"
 	| "commit"
@@ -144,6 +146,7 @@ type Actuator = Pick<
 	| "fence"
 	| "forget"
 	| "held"
+	| "lastScan"
 	| "owned"
 	| "prove"
 	| "record"
@@ -193,6 +196,8 @@ type Prep = {
 	marked: boolean;
 	/** The target as it was last seen. */
 	seen: ApSighting | null;
+	/** The operation asked for a scan of its own before the move. */
+	scanAsked?: boolean;
 };
 
 /** An operation from its request (or the lost link) on. */
@@ -489,6 +494,7 @@ export class SteerRunner {
 		// All of it again after the tick: that is what the request stands on.
 		let partner: Result<Sample> | null = { ok: false, reason: "unreadable" };
 		let reserved = true;
+		let scan: string | null = "scan-unknown";
 		let refused: string | null = null;
 		const sent = await actuator.write(
 			mine.value,
@@ -506,15 +512,17 @@ export class SteerRunner {
 					return refused === null;
 				},
 				look: async () => {
-					[partner, reserved] = await Promise.all([
+					[partner, reserved, scan] = await Promise.all([
 						sampleOther(),
 						this.deps.reserved(pair),
+						this.scanBusy(p, mine.value),
 					]);
 				},
 				send: (now) => {
 					refused =
 						fits(now, partner) ??
 						(reserved ? "reserved" : null) ??
+						scan ??
 						this.refusal(p, basis, clears);
 					if (refused !== null) return false;
 					this.sending.add(radio.id);
@@ -572,6 +580,10 @@ export class SteerRunner {
 		}
 		const { iface } = intent;
 		if (intent.rule === "stall") {
+			// Partner checks are left out at the rescue level only.
+			if (this.deps.policy.mode !== "rescue") return "not-rescue";
+			// The stream the stall fired in, and no other, while it streams.
+			if (state !== "streaming") return "stream-changed";
 			if (this.deps.stallCurrent?.(intent.radio) === false) return "recovered";
 			return { kind: "stall", epoch };
 		}
@@ -647,9 +659,7 @@ export class SteerRunner {
 			// The stall watch's move takes what NetworkManager still lists, as
 			// the supplicant would: a scan first costs the time it is there to save.
 			const listed =
-				ap !== undefined &&
-				p.intent.rule === "stall" &&
-				boot - ap.lastSeenS * 1000 <= STALL_SIGHTING_MS;
+				ap !== undefined && p.intent.rule === "stall" && listedFor(ap, boot);
 			if (ap !== undefined && (listed || currentSighting(ap, boot))) {
 				p.seen = ap;
 				return null;
@@ -659,11 +669,32 @@ export class SteerRunner {
 				const ssid = ap?.ssid ?? own?.ssid;
 				if (ssid === undefined) return "target-gone";
 				asked = (await actuator.requestScan(bound.value, ssid)) === "requested";
+				if (asked) p.scanAsked = true;
 			}
 			if (this.deps.now() - start >= TARGET_WAIT_MS) return "target-stale";
 			if (p.marked) marks.renew(p.intent.iface);
 			await this.deps.wait(TARGET_READ_MS);
 		}
+	}
+
+	/**
+	 * A stall move does not meet a scan: none under way, none ended within
+	 * STALL_SCAN_TAIL_MS but the one it asked for itself, and none it cannot
+	 * rule out. Other moves: null.
+	 */
+	private async scanBusy(p: Prep, station: Station): Promise<string | null> {
+		if (p.intent.rule !== "stall") return null;
+		const { actuator } = this.deps;
+		const [client, ended] = await Promise.all([
+			actuator.client(station),
+			actuator.lastScan(station),
+		]);
+		if (!client.ok) return "scan-unknown";
+		if (client.value.scanning) return "scanning";
+		if (p.scanAsked === true) return null;
+		const boot = this.deps.boottimeMs();
+		if (ended === null || boot === undefined) return "scan-unknown";
+		return ended >= 0 && boot - ended < STALL_SCAN_TAIL_MS ? "scanning" : null;
 	}
 
 	private markLost(p: Prep): string | null {
@@ -689,8 +720,9 @@ export class SteerRunner {
 		// A position is read only on a settled radio.
 		if (mine.position === null) return "not-settled";
 		if (mine.position.bssid !== intent.origin) return "origin-moved";
-		// A stall move asks nothing of the other radio.
-		if (intent.rule === "stall") return null;
+		// A stall move asks nothing of the other radio, at the rescue level only.
+		if (intent.rule === "stall")
+			return this.deps.policy.mode === "rescue" ? null : "not-rescue";
 		if (r === null) return "radio-gone";
 		const theirs = classify(r.partnerSample);
 		if (theirs.position === null) return "partner-not-settled";
