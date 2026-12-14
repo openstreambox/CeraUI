@@ -1985,6 +1985,26 @@ describe("what a request stands on", () => {
 		expect(r.writes("wlan0")[0]).toBe(X);
 	});
 
+	test("a partner clear between the mark's end and its next poll leaves the rush due", async () => {
+		const r = new Rig(O, O);
+		await r.locked("wlan1", "split");
+		r.round();
+		r.stream = { state: "streaming", epoch: 1 };
+		r.receipt = { ok: false, reason: "share" };
+		r.markReceipt = { ok: false, reason: "delivery" };
+		r.marks.onSet = () => r.marks.withdraw();
+		await r.offer(moveOf(r, "split"));
+		await r.run(600);
+		r.marks.current = { state: "ended", reason: "survivor-lost" };
+		r.nm.linkLoss(r.r1);
+		await r.look("wlan1");
+		await r.run(2_000);
+		expect(r.last("rush")).toMatchObject({ why: "survivor-lost" });
+		expect(r.why()).toEqual([]);
+		expect(r.writes("wlan1").at(-1)).toBeNull();
+		expect(r.writes("wlan0")[0]).toBe(X);
+	});
+
 	test("a rushed mover that lost the shared AP itself lets go of its lock at once", async () => {
 		const r = new Rig(O, O);
 		await r.locked("wlan0", "split");

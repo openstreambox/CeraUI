@@ -743,9 +743,20 @@ export class SteerRunner {
 		this.clearsOn.set(radio, (this.clearsOn.get(radio) ?? 0) + 1);
 		const p = this.prep;
 		const i = p?.intent;
-		// A rushed move does not stand on its partner's lock.
-		if (i?.radio === radio || (i?.partner === radio && !p?.rushed))
+		// A rushed move does not stand on its partner's lock, nor does one whose
+		// mark already ended with the partner lost: its rush is due.
+		const partnerOnly = p != null && (p.rushed || this.rushDue(p));
+		if (i?.radio === radio || (i?.partner === radio && !partnerOnly))
 			this.drop("lock-cleared");
+	}
+
+	/** The mark ended with the survivor lost; the rush follows on its next read. */
+	private rushDue(p: Prep): boolean {
+		const { intent } = p;
+		if (!p.marked || intent.rule !== "split" || intent.op !== "move")
+			return false;
+		const m = this.deps.marks.state(intent.iface);
+		return m?.state === "ended" && m.reason === "survivor-lost";
 	}
 
 	/** The clears a preparation stands on: a rush, only its mover's. */
