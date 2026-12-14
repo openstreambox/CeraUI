@@ -912,8 +912,13 @@ async function reconfigureHotspotLocked(
 					hotspot.availableChannels,
 				)
 			: undefined;
-	if (autoChannel && selected)
-		deps.recordAutoChannel?.(owner, selected, autoChannel.nmChannel);
+	// Refused while the saved selection is still an explicit channel; see the
+	// restore below.
+	let autoMarked =
+		autoChannel && selected
+			? (deps.recordAutoChannel?.(owner, selected, autoChannel.nmChannel) ??
+				false)
+			: false;
 
 	// Update the NM connection
 	const wrote =
@@ -1139,11 +1144,27 @@ async function reconfigureHotspotLocked(
 		if (binding && (!(await admitted()) || !operation.current()))
 			return await interruptedRestart();
 		if (restored) deps.clearAutoChannel?.(owner, selected);
-		else
+		else {
+			// A switch from an explicit channel has no marker yet. The profile already
+			// carries the requested identity, so it is saved now with Auto and the
+			// marker; otherwise the reload below would adopt the scanned channel.
+			if (!autoMarked && isWifiChannelName(channel) && owned()) {
+				deps.rememberCredentials(
+					owner,
+					{ ssid: name, password, channel, conn: selected },
+					soleWifiPortAlias(binding),
+				);
+				autoMarked =
+					deps.recordAutoChannel?.(owner, selected, autoChannel.nmChannel) ??
+					false;
+			}
+			// Without the marker the channel would be pinned: report it, not ok.
+			if (!autoMarked) return "saving";
 			logger.warn(
 				`hotspot on ${wifiInterface.ifname} stays on channel ${autoChannel.channel} ` +
 					"until its profile can be returned to Auto",
 			);
+		}
 	}
 
 	// Successfully brought up the hotspot with the new settings, reload the conn.

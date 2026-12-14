@@ -1827,11 +1827,19 @@ export async function startHotspotLocked(
 					profileAdmissionCurrent(admission) &&
 					(stage !== "binding" || autoSelectionCurrent());
 			};
-			// Restoring Auto on a failed exit needs only the profile to stay ours.
+			let upIssued = false;
+			// Restoring Auto on an exit needs the same current radio proof as Up; a
+			// refusal keeps the marker, which holds the Auto selection until a later start.
 			const permitExitRestore = async (): Promise<ProfileWriteAdmission> => {
 				const admission = canWriteSavedHotspotPins(await readSavedPins());
 				if (!admission) return false;
-				return () => stillOwned() && profileAdmissionCurrent(admission);
+				if (profileMatches && !(await profileMatches(existingUuid, false)))
+					return false;
+				if (!(await leg()) || !(await permitLiveWrite(upIssued))) return false;
+				return () =>
+					operation.current() &&
+					stillOwned() &&
+					profileAdmissionCurrent(admission);
 			};
 			// Boot already follows discovery; it must not run a second saved-profile sweep.
 			if (!activateOnly && !binding?.bootRestore) {
@@ -1851,7 +1859,11 @@ export async function startHotspotLocked(
 					"connection.autoconnect": _autoconnect,
 					...withoutAutoconnect
 				} = bindingFields;
-				// Recorded before the write, so no crash can leave the channel unexplained.
+				// Recorded before the write, so no crash can leave the channel unexplained;
+				// a refused write puts back the marker of an earlier start (see below).
+				const priorMarker = autoChannel
+					? deps.credentials.get(owner)?.autoChannel
+					: undefined;
 				recordAutoChannel(existingUuid);
 				const rebound = await writeProfile({
 					uuid: existingUuid,
@@ -1865,7 +1877,19 @@ export async function startHotspotLocked(
 							() => permitExistingWrite("binding"),
 						),
 				});
-				if (autoChannel && rebound)
+				// An earlier start's channel may still be on the profile: keep its marker
+				// and still try to put the profile back on Auto on the way out.
+				const earlier =
+					!rebound && priorMarker?.conn === existingUuid
+						? priorMarker
+						: undefined;
+				if (autoChannel && earlier)
+					deps.credentials.recordAutoChannel?.(
+						owner,
+						existingUuid,
+						earlier.channel,
+					);
+				if (autoChannel && (rebound || earlier))
 					autoRestorePending = {
 						uuid: existingUuid,
 						permit: permitExitRestore,
@@ -1912,9 +1936,9 @@ export async function startHotspotLocked(
 						return false;
 					// The marker is read last, immediately before NetworkManager.
 					if (heldAtDispatch()) return false;
+					upIssued = stillOwned();
 					return (
-						stillOwned() &&
-						connect(existingUuid, before, provenActivationIfname)
+						upIssued && connect(existingUuid, before, provenActivationIfname)
 					);
 				},
 			});
@@ -1990,6 +2014,9 @@ export async function startHotspotLocked(
 			)
 				return rollback();
 			if (creationRecorded) clearWifiAdapterReconcile(owner, "authority");
+			// Noted before this profile's own discovery, which would otherwise adopt
+			// the resolved channel as an explicit selection.
+			recordAutoChannel(uuid);
 			await deps.wifiUpdateSavedConns(undefined, undefined, async () => false);
 			if (binding && !(await operation.permit())) return rollback();
 			if (!owned(uuid)) return rollback();
@@ -2027,26 +2054,21 @@ export async function startHotspotLocked(
 			)
 				return rollback();
 			if (autoChannel) {
-				autoRestorePending = {
-					uuid,
-					permit: async () => {
+				const created = uuid;
+				// The exit retry admits like this restore: current radio proof, not pins alone.
+				const permitCreatedRestore =
+					async (): Promise<ProfileWriteAdmission> => {
 						const admission = canWriteSavedHotspotPins(
-							await admitSavedPins(uuid),
+							await admitSavedPins(created),
 						);
-						if (!admission) return false;
-						return () => owned(uuid) && profileAdmissionCurrent(admission);
-					},
-				};
-				await restoreAutoChannel(async () => {
-					const admission = canWriteSavedHotspotPins(
-						await admitSavedPins(uuid),
-					);
-					if (!admission || !(await permitLiveWrite(true))) return false;
-					return () =>
-						operation.current() &&
-						owned(uuid) &&
-						profileAdmissionCurrent(admission);
-				});
+						if (!admission || !(await permitLiveWrite(true))) return false;
+						return () =>
+							operation.current() &&
+							owned(created) &&
+							profileAdmissionCurrent(admission);
+					};
+				autoRestorePending = { uuid, permit: permitCreatedRestore };
+				await restoreAutoChannel(permitCreatedRestore);
 			}
 			if (binding && !(await operation.permit())) return rollback();
 			if (!owned(uuid)) return rollback();

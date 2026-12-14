@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import {
+	getHotspotCredentials,
+	rememberHotspotCredentials,
+} from "../modules/wifi/hotspot-credentials.ts";
 import type { DerivedApChannel } from "../modules/wifi/wifi-channels.ts";
+import { channelFromNM } from "../modules/wifi/wifi-channels.ts";
 import {
 	autoChannelRestoreFields,
 	autoSelectionForProfile,
@@ -14,6 +19,36 @@ import {
 } from "../modules/wifi/wifi-hotspot-config.ts";
 import { settlePending } from "../modules/wifi/wifi-hotspot-monitor.ts";
 import { firstAp, MAC } from "./helpers/wifi-first-ap-fixture.ts";
+
+type FirstAp = Awaited<ReturnType<typeof firstAp>>;
+
+/**
+ * Saved-profile discovery as production runs it: the row and the store adopt
+ * the created profile's channel unless the Auto marker explains it.
+ */
+function adoptLikeDiscovery(f: FirstAp): void {
+	f.deps.wifiUpdateSavedConns = async () => {
+		const uuid = f.created();
+		const saved = uuid ? f.settings.get(uuid) : undefined;
+		if (!uuid || !saved) return;
+		const band = saved["802-11-wireless.band"] ?? "";
+		const channel = saved["802-11-wireless.channel"] ?? "";
+		f.row.hotspot.conn = uuid;
+		f.row.hotspot.channel =
+			autoSelectionForProfile(
+				getHotspotCredentials(MAC),
+				uuid,
+				band,
+				channel,
+			) ?? channelFromNM(band, channel);
+		rememberHotspotCredentials(MAC, {
+			ssid: f.row.hotspot.name ?? "",
+			password: f.row.hotspot.password ?? "",
+			conn: uuid,
+			channel: f.row.hotspot.channel,
+		});
+	};
+}
 
 const ETSI_24 = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
 
@@ -163,6 +198,50 @@ describe("a live restart on Auto", () => {
 			}
 		},
 	);
+});
+
+describe("a live switch to Auto with a refused restore", () => {
+	test("keeps the Auto selection through the reload instead of pinning the scanned channel", async () => {
+		const f = await firstAp();
+		f.row.hotspot.channel = "ch_1";
+		f.row.hotspot.derivedChannels = DERIVED;
+		f.row.hotspot.availableChannels = [
+			"auto",
+			...ETSI_24.map((c) => `ch_${c}` as const),
+		];
+		try {
+			expect(await f.start()).toEqual({ success: true });
+			settlePending(f.row.ifname, true);
+			const uuid = f.created() ?? "";
+			const deps: typeof defaultHotspotConfigDeps = {
+				...defaultHotspotConfigDeps,
+				broadcastState: () => undefined,
+				readChannelScan: async () => [
+					{ chan: 1, signal: 90 },
+					{ chan: 6, signal: 85 },
+				],
+				// The write that would put the profile back to Auto is refused.
+				nmConnSetFields: async (target, fields, ...rest) =>
+					fields["802-11-wireless.channel"] === "" &&
+					fields["802-11-wireless.band"] === ""
+						? false
+						: defaultHotspotConfigDeps.nmConnSetFields(target, fields, ...rest),
+			};
+			await reconfigureHotspotForRegdomain(MAC, f.row, "auto", deps);
+			expect(f.settings.get(uuid)?.["802-11-wireless.channel"]).toBe("11");
+			expect(f.row.hotspot.channel).toBe("auto");
+			expect(getHotspotCredentials(MAC)?.channel).toBe("auto");
+			expect(getHotspotCredentials(MAC)?.autoChannel).toEqual({
+				conn: uuid,
+				channel: "11",
+			});
+			// A later rediscovery still explains the channel by the marker.
+			await defaultHotspotConfigDeps.wifiUpdateSavedConns();
+			expect(f.row.hotspot.channel).toBe("auto");
+		} finally {
+			await f.restore();
+		}
+	});
 });
 
 describe("equal occupancy is exact", () => {
@@ -347,6 +426,33 @@ describe("hotspot start with Auto", () => {
 			expect(saved?.["802-11-wireless.band"]).toBe("");
 			expect(saved?.["802-11-wireless.channel"]).toBe("");
 			expect(f.row.hotspot.channel).toBe("auto");
+		} finally {
+			await f.restore();
+		}
+	});
+
+	test("a first profile keeps Auto through its own saved-profile discovery", async () => {
+		const f = await firstAp();
+		f.row.hotspot.channel = "auto";
+		f.row.hotspot.derivedChannels = DERIVED;
+		f.row.hotspot.availableChannels = [
+			"auto",
+			...ETSI_24.map((c) => `ch_${c}` as const),
+		];
+		f.deps.readChannelScan = async () => [
+			{ chan: 1, signal: 90 },
+			{ chan: 6, signal: 85 },
+		];
+		adoptLikeDiscovery(f);
+		try {
+			expect(await f.start()).toEqual({ success: true });
+			expect(f.fields()["802-11-wireless.channel"]).toBe("11");
+			const saved = f.settings.get(f.created() ?? "");
+			expect(saved?.["802-11-wireless.band"]).toBe("");
+			expect(saved?.["802-11-wireless.channel"]).toBe("");
+			expect(f.row.hotspot.channel).toBe("auto");
+			expect(getHotspotCredentials(MAC)?.channel).toBe("auto");
+			expect(getHotspotCredentials(MAC)?.autoChannel).toBeUndefined();
 		} finally {
 			await f.restore();
 		}

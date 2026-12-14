@@ -415,6 +415,8 @@ describe("hotspot start — identity reuse", () => {
 			over: {
 				up?: boolean;
 				restore?: boolean;
+				bind?: boolean;
+				scan?: { chan: number; signal: number }[];
 				onRefresh?: (iface: WifiInterfaceWithHotspot) => void;
 				onScan?: (iface: WifiInterfaceWithHotspot) => void;
 			} = {},
@@ -448,10 +450,12 @@ describe("hotspot start — identity reuse", () => {
 				readChannelScan: async () => {
 					order.push("scan");
 					over.onScan?.(iface);
-					return [
-						{ chan: 1, signal: 90 },
-						{ chan: 6, signal: 85 },
-					];
+					return (
+						over.scan ?? [
+							{ chan: 1, signal: 90 },
+							{ chan: 6, signal: 85 },
+						]
+					);
 				},
 				nmConnSetFields: async (uuid, fields) => {
 					const band = fields["802-11-wireless.band"];
@@ -459,7 +463,7 @@ describe("hotspot start — identity reuse", () => {
 					order.push(
 						`channel:${uuid}:${band}/${fields["802-11-wireless.channel"]}`,
 					);
-					return band !== "" || over.restore !== false;
+					return band === "" ? over.restore !== false : over.bind !== false;
 				},
 				nmConnect: async (uuid) => {
 					order.push(`up:${uuid}`);
@@ -524,6 +528,53 @@ describe("hotspot start — identity reuse", () => {
 			await rediscover("bg", "11");
 			expect(iface.hotspot.channel).toBe("auto");
 			expect(getHotspotCredentials(PERM_MAC)?.channel).toBe("auto");
+		});
+
+		describe("a later start whose binding write is refused", () => {
+			/** Leaves `auto-uuid` on 11 with its marker, then starts again toward 6. */
+			async function retry(restore: boolean) {
+				const first = autoStart({ up: false, restore: false });
+				addWifiInterface(PERM_MAC, first.iface);
+				await startHotspotForInterface(PERM_MAC, first.iface, first.rec.deps);
+				const again = autoStart({
+					bind: false,
+					restore,
+					scan: [
+						{ chan: 1, signal: 90 },
+						{ chan: 11, signal: 85 },
+					],
+				});
+				addWifiInterface(PERM_MAC, again.iface);
+				expect(
+					(
+						await startHotspotForInterface(
+							PERM_MAC,
+							again.iface,
+							again.rec.deps,
+						)
+					).success,
+				).toBe(false);
+				return again;
+			}
+
+			test("keeps the earlier marker, so rediscovery still keeps Auto", async () => {
+				const { iface } = await retry(false);
+				expect(getHotspotCredentials(PERM_MAC)?.autoChannel).toEqual({
+					conn: "auto-uuid",
+					channel: "11",
+				});
+				await rediscover("bg", "11");
+				expect(iface.hotspot.channel).toBe("auto");
+			});
+
+			test("still puts the profile back on Auto before the start answers", async () => {
+				const { order } = await retry(true);
+				expect(order.filter((o) => o.startsWith("channel:"))).toEqual([
+					"channel:auto-uuid:bg/6",
+					"channel:auto-uuid:/",
+				]);
+				expect(getHotspotCredentials(PERM_MAC)?.autoChannel).toBeUndefined();
+			});
 		});
 
 		test("a refused restore after a good Up keeps Auto through rediscovery", async () => {

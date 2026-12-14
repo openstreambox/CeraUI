@@ -509,7 +509,9 @@ export function clearHotspotProfileCreation(owner: string, uuid: string): void {
  * Note that profile `uuid` now carries `channel` only because a scanned Auto
  * start resolved it, before that channel is written. Persisted, so a box that
  * restarts before the profile is put back to Auto still keeps the selection.
- * Refused unless the entry holds that profile with a scanned Auto selection.
+ * Refused unless the entry holds a scanned Auto selection for that profile, or
+ * for a first profile it records as pending creation (noted before that
+ * profile's own discovery, which would otherwise adopt the channel).
  */
 export function recordHotspotAutoChannel(
 	owner: string,
@@ -519,7 +521,7 @@ export function recordHotspotAutoChannel(
 	const entry = entries[keyFor(owner) ?? ""];
 	if (
 		!entry ||
-		entry.conn !== uuid ||
+		(entry.conn !== uuid && entry.pendingCreation !== uuid) ||
 		(entry.channel !== "auto" && entry.channel !== "auto_24")
 	)
 		return false;

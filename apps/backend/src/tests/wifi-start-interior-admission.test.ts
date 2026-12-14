@@ -95,6 +95,50 @@ test.each(["ifindex", "macaddress"] as const)(
 	},
 );
 
+test("an Auto start refused for a changed radio does not restore the profile afterwards", async () => {
+	const fixture = await startFixture();
+	fixture.row.hotspot.channel = "auto";
+	fixture.row.hotspot.derivedChannels = [1, 6, 11].map((channel) => ({
+		channel,
+		freqMhz: 2407 + channel * 5,
+		band: "bg" as const,
+	}));
+	fixture.row.hotspot.availableChannels = ["auto", "ch_1", "ch_6", "ch_11"];
+	spyOn(defaultHotspotDeps, "readChannelScan").mockResolvedValue([
+		{ chan: 1, signal: 90 },
+		{ chan: 6, signal: 85 },
+	]);
+	const writes: string[] = [];
+	spyOn(defaultHotspotDeps, "nmConnSetFields").mockImplementation(
+		async (_uuid, fields) => {
+			const band = fields["802-11-wireless.band"];
+			if (band !== undefined)
+				writes.push(`${band}/${fields["802-11-wireless.channel"]}`);
+			// The radio is replaced once the binding lands.
+			spyOn(radioIdentityReaders, "readText").mockImplementation(
+				async (path) =>
+					path.endsWith("/ifindex")
+						? "20"
+						: path.endsWith("/index")
+							? "1"
+							: "dc:a6:32:aa:bb:c0",
+			);
+			return true;
+		},
+	);
+	try {
+		expect(await request("start", fixture.context, fixture.before)).toEqual({
+			success: false,
+			error: "radio-changed",
+		});
+		expect(fixture.up).not.toHaveBeenCalled();
+		// Only the binding: the exit restore needs the same radio proof as Up.
+		expect(writes).toEqual(["bg/11"]);
+	} finally {
+		await fixture.restore();
+	}
+});
+
 test.each(["stopped", "failed", "new-active-path", "new-profile"] as const)(
 	"existing Start reconciles a change during successful Up: %s",
 	async (scenario) => {
