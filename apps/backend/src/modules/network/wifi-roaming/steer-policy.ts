@@ -16,6 +16,7 @@ import {
 	type ApSighting,
 	type ApWants,
 	BssHolds,
+	fits,
 	MoveSpacing,
 	pickAp,
 	type SteerNetwork,
@@ -37,6 +38,14 @@ export const RELOCK_MS = 60_000;
 export const PARTNER_GONE_MS = 30_000;
 /** A dead radio with no candidate this long after its scan loses its lock. */
 export const RESCUE_CLEAR_MS = 10_000;
+/** A stall move may take an AP NetworkManager last heard up to this long ago. */
+export const STALL_SIGHTING_MS = 600_000;
+
+/**
+ * `steer`: every rule. `rescue`: only the stall move, and its lock comes off
+ * again once it held RESCUE_CLEAR_MS, so nothing stays pinned.
+ */
+export type SteerMode = "steer" | "rescue";
 /**
  * A fresh lock with both radios dead on its access point is kept this long.
  * After the lock a move waits for the spacing, and by then a sighting from a
@@ -93,6 +102,11 @@ export type SteerRadio = Readonly<{
 	delivers: boolean;
 	/** When its driver last reported a firmware error, or null. */
 	fault: number | null;
+	/**
+	 * The stall watch saw its frames go unacknowledged on `origin` and the
+	 * stall is still current: nothing came in since.
+	 */
+	stalled?: Readonly<{ origin: string; at: number }> | null;
 }>;
 
 /** A dead radio being reassociated or moved, or given up on. */
@@ -122,6 +136,7 @@ export type SteerRule =
 	| "sweep"
 	| "partner-gone"
 	| "rescue"
+	| "stall"
 	| "probe"
 	| "let-go"
 	| "split"
@@ -194,6 +209,11 @@ export class SteerPolicy {
 	private readonly records = new Map<string, RadioRecord>();
 	/** The other radio of the last pair each radio was in. */
 	private readonly pairOf = new Map<string, string>();
+	readonly mode: SteerMode;
+
+	constructor(options: Readonly<{ mode?: SteerMode }> = {}) {
+		this.mode = options.mode ?? "steer";
+	}
 
 	decide(world: SteerWorld): SteerDecision {
 		const { radios, now } = world;
@@ -386,7 +406,15 @@ export class SteerPolicy {
 				? null
 				: intentOf(rule, "clear", r, null, r, other ?? null);
 		};
+		const rescue =
+			this.mode === "rescue"
+				? clear("stall", (r) => {
+						const at = this.record(r)?.ownedSince;
+						return at != null && w.now - at >= RESCUE_CLEAR_MS;
+					})
+				: null;
 		return (
+			rescue ??
 			clear("lifetime", (r) => {
 				const at = this.record(r)?.fadedAt;
 				return at != null && w.now - at >= LIFETIME_MS;
@@ -413,6 +441,9 @@ export class SteerPolicy {
 		if (!w.steeringOpen || w.wifiBusy) return null;
 		// While one radio's link is dead the other one may be all there is:
 		// nothing is planned on that pair, a lock in place included.
+		const stall = this.stall(w, pairs, scans);
+		if (stall !== null) return w.agesReadable ? stall : null;
+		if (this.mode === "rescue") return null;
 		const whole = pairs.filter(
 			(p) => p.one.dead === null && p.two.dead === null,
 		);
@@ -429,6 +460,50 @@ export class SteerPolicy {
 				// The scans asked for so far may make the ages readable again.
 				return w.agesReadable ? intent : null;
 			}
+		return null;
+	}
+
+	/**
+	 * The stall watch's move: a radio whose frames went unacknowledged moves to
+	 * the strongest other AP of its network that is not held. A sighting from
+	 * NetworkManager's list up to STALL_SIGHTING_MS old will do; the runner
+	 * asks for one scan before the move when the AP is not current.
+	 */
+	private stall(
+		w: SteerWorld,
+		pairs: readonly Pair[],
+		scans: string[],
+	): SteerIntent | null {
+		if (w.stream !== "streaming") return null;
+		for (const r of w.radios) {
+			const s = r.stalled;
+			if (s == null || !r.steerable || r.lock === "fixed") continue;
+			if (r.at === null || r.at !== s.origin) continue;
+			const pair = pairs.find((p) => p.one.id === r.id || p.two.id === r.id);
+			const partner =
+				pair === undefined ? null : pair.one.id === r.id ? pair.two : pair.one;
+			const net = ssidKey(r.network.ssid);
+			const want: ApWants = {
+				network: r.network,
+				own: r.at,
+				partner: partner?.at ?? null,
+				allowPartner: true,
+			};
+			const target = r.aps
+				.filter(
+					(ap) =>
+						fits(ap, want) &&
+						w.now - ap.lastSeenS * 1000 <= STALL_SIGHTING_MS &&
+						!this.holds.held(net, ap, w.now),
+				)
+				.sort((a, b) => b.strength - a.strength)[0];
+			if (target === undefined) {
+				scans.push(r.id);
+				continue;
+			}
+			if (!this.spacing.allows(r.id, "urgent", w.now)) continue;
+			return intentOf("stall", "move", r, target.bssid, r, partner);
+		}
 		return null;
 	}
 

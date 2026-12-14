@@ -1391,3 +1391,95 @@ describe("probe (G18)", () => {
 		).toMatchObject({ rule: "probe" });
 	});
 });
+
+describe("stall: the fast loss detector's move", () => {
+	const stalled = (at: number = NOW) => ({ origin: X, at });
+
+	test("a stalled single radio moves to the best other access point, no partner", () => {
+		const r = radio("a", X, { stalled: stalled() });
+		expect(decide([radio("a", X)])).toBeNull();
+		expect(decide([r])).toMatchObject({
+			rule: "stall",
+			op: "move",
+			radio: "a",
+			origin: X,
+			target: Y,
+			partner: null,
+		});
+	});
+
+	test("in a pair it names the partner, and goes before the pair rules", () => {
+		const a = radio("a", X, { stalled: stalled() });
+		expect(decide([a, radio("b", Y)])).toMatchObject({
+			rule: "stall",
+			radio: "a",
+			target: Y,
+			partner: "b",
+		});
+	});
+
+	test("a sighting up to 600 s old will do, an older one is asked for again", () => {
+		const aps = (ageS: number) => [
+			...seen(NOW, { [X]: 80 }),
+			...seen(NOW - ageS * 1000, { [Y]: 70 }),
+		];
+		expect(
+			decide([radio("a", X, { stalled: stalled(), aps: aps(30) })]),
+		).toMatchObject({ rule: "stall", target: Y });
+		const p = new SteerPolicy();
+		const d = p.decide(
+			world([radio("a", X, { stalled: stalled(), aps: aps(601) })]),
+		);
+		expect(d.intent).toBeNull();
+		expect(d.scans).toEqual(["a"]);
+	});
+
+	test("not when the radio already left the access point it stalled on", () => {
+		expect(decide([radio("a", Y, { stalled: stalled() })])).toBeNull();
+	});
+
+	test("not on a held access point, nor a fixed lock, nor without a stream", () => {
+		const p = new SteerPolicy();
+		p.holds.evidence(
+			ssidKey(NET.ssid),
+			Y,
+			{ association: `${Y} 1`, kind: "failed-move" },
+			NOW,
+		);
+		expect(decide([radio("a", X, { stalled: stalled() })], {}, p)).toBeNull();
+		expect(
+			decide([radio("a", X, { stalled: stalled(), lock: "fixed" })]),
+		).toBeNull();
+		expect(
+			decide([radio("a", X, { stalled: stalled() })], { stream: "idle" }),
+		).toBeNull();
+	});
+
+	test("urgent spacing: not again within 10 s of a move", () => {
+		const p = new SteerPolicy();
+		const r = radio("a", X, { stalled: stalled() });
+		const first = decide([r], {}, p);
+		if (first === null) throw new Error("no move");
+		p.sent(first, NOW);
+		expect(decide([r], { now: NOW + 5_000 }, p)).toBeNull();
+	});
+
+	test("rescue mode: only the stall rule moves, and its lock comes off after 10 s", () => {
+		const pair = [radio("a", X, { dead: null }), radio("b", X)];
+		const steer = new SteerPolicy();
+		const rescue = new SteerPolicy({ mode: "rescue" });
+		const both = (p: SteerPolicy) =>
+			[0, 1, 2, 3, 4, 5, 6].map((s) => run(p, pair, s));
+		expect(both(steer).some((i) => i !== null)).toBe(true);
+		expect(both(rescue).every((i) => i === null)).toBe(true);
+		expect(
+			decide([radio("a", X, { stalled: stalled() })], {}, rescue),
+		).toMatchObject({ rule: "stall", op: "move" });
+		const p = new SteerPolicy({ mode: "rescue" });
+		const moved = [locked("a", Y), radio("b", X)];
+		expect(p.decide(world(moved)).intent).toBeNull();
+		expect(
+			p.decide(world(later(moved, NOW + 10_000), { now: NOW + 10_000 })).intent,
+		).toMatchObject({ rule: "stall", op: "clear", radio: "a" });
+	});
+});

@@ -1,0 +1,230 @@
+import { describe, expect, test } from "bun:test";
+import {
+	ARM_MS,
+	CONFIRM_MS,
+	HOLD_MS,
+	parseStallStation,
+	STALL_MS,
+	StallWatch,
+	type StallWatchDeps,
+	TXWAIT_MS,
+} from "./stall-watch.ts";
+
+const AP = "aa:bb:cc:00:00:01";
+
+/** A radio's counters and clock, stepped 20 ms at a time. */
+function sim() {
+	const s = {
+		t: 1_000,
+		rx: 0,
+		tx: 0,
+		txb: 0,
+		pb: 0,
+		carrier: true,
+		/** The access point's last activity: an rx or an acked tx. */
+		lastAck: 1_000,
+		on: true,
+		generation: 1,
+		why: null as string | null,
+		connectedS: 100 as number | null,
+		stationReads: 0,
+	};
+	const deps: StallWatchDeps = {
+		now: () => s.t,
+		counters: async () => ({
+			carrier: s.carrier,
+			rx: s.rx,
+			tx: s.tx,
+			txBytes: s.txb,
+		}),
+		peerBytes: async () => s.pb,
+		station: async () => {
+			s.stationReads += 1;
+			return s.carrier
+				? { bssid: AP, inactiveMs: s.t - s.lastAck, connectedS: s.connectedS }
+				: null;
+		},
+		stream: () => ({ on: s.on, generation: s.generation }),
+		hold: async () => s.why,
+	};
+	const w = new StallWatch(deps);
+	w.watch([{ id: "r1", ifname: "wlan0", bssid: AP }]);
+	const run = async (ms: number, f: () => void, step = 20) => {
+		for (let e = 0; e < ms; e += step) {
+			s.t += step;
+			f();
+			await w.tick();
+		}
+	};
+	/** 2 Mbit/s out on this radio and as much on the others, 100 packets/s back. */
+	const flow = () => {
+		s.rx += 2;
+		s.tx += 4;
+		s.txb += 5_000;
+		s.pb += 5_000;
+		s.lastAck = s.t;
+	};
+	/** Nothing received; `n` frames sent per tick, none acked unless `acked`. */
+	const stall =
+		(n: number, acked = false) =>
+		() => {
+			s.tx += n;
+			s.txb += n * 1_250;
+			s.pb += 5_000;
+			if (acked && n > 0) s.lastAck = s.t;
+		};
+	return { s, w, run, flow, stall };
+}
+
+describe("stall watch (gate rev 6)", () => {
+	test("an armed radio that stops receiving while it sends is fired on, path mintx", async () => {
+		const { w, run, flow, stall, s } = sim();
+		await run(HOLD_MS + 1_000, flow);
+		expect(w.status("r1")?.armed).toBe(true);
+		const start = s.t;
+		await run(STALL_MS - 40, stall(1));
+		expect(w.drain().fires).toEqual([]);
+		await run(200, stall(1));
+		const { fires } = w.drain();
+		expect(fires).toHaveLength(1);
+		const [fire] = fires;
+		expect(fire).toMatchObject({
+			radio: "r1",
+			ifname: "wlan0",
+			origin: AP,
+			path: "mintx",
+		});
+		expect(fire?.stalledMs).toBeGreaterThanOrEqual(STALL_MS);
+		expect(fire?.inactiveMs).toBeGreaterThanOrEqual(CONFIRM_MS);
+		expect((fire?.at ?? 0) - start).toBeLessThan(STALL_MS + 60);
+	});
+
+	test("frames the access point acks are no stall: nothing fires", async () => {
+		const { w, run, flow, stall } = sim();
+		await run(HOLD_MS + 1_000, flow);
+		await run(2_000, stall(1, true));
+		expect(w.drain().fires).toEqual([]);
+	});
+
+	test("a drained stall: two frames, one sent after the last activity and unacked for 400 ms", async () => {
+		const { w, run, flow, stall, s } = sim();
+		await run(HOLD_MS + 1_000, flow);
+		const last = s.lastAck;
+		await run(40, stall(1));
+		await run(TXWAIT_MS - 40, stall(0));
+		expect(w.drain().fires).toEqual([]);
+		await run(100, stall(0));
+		const { fires } = w.drain();
+		expect(fires.map((f) => f.path)).toEqual(["unacked"]);
+		// The second frame's interval ends 40 ms after the last activity.
+		expect(fires[0]?.at).toBeGreaterThanOrEqual(last + 40 + TXWAIT_MS);
+	});
+
+	test("one frame sent within the margin of the last activity proves nothing", async () => {
+		const { w, run, flow, stall } = sim();
+		await run(HOLD_MS + 1_000, flow);
+		await run(20, stall(1));
+		await run(1_500, stall(0));
+		expect(w.drain().fires).toEqual([]);
+	});
+
+	test("not armed before the hold after the start, nor without steady flow", async () => {
+		const { w, run, flow, stall } = sim();
+		await run(ARM_MS + 1_000, flow);
+		await run(800, stall(1));
+		const out = w.drain();
+		expect(out.fires).toEqual([]);
+		expect(out.held.map((h) => h.why)).toEqual(["hold-assoc"]);
+	});
+
+	test("no stream, no fire", async () => {
+		const { w, run, flow, stall, s } = sim();
+		s.on = false;
+		await run(HOLD_MS + 1_000, flow);
+		expect(w.status("r1")?.armed).toBe(false);
+		await run(800, stall(1));
+		expect(w.drain().fires).toEqual([]);
+	});
+
+	test("a sample gap of more than 100 ms restarts the stall clock", async () => {
+		const { w, run, flow, stall } = sim();
+		await run(HOLD_MS + 1_000, flow);
+		await run(300, stall(1));
+		await run(150, stall(1), 150);
+		await run(200, stall(1));
+		expect(w.drain().fires).toEqual([]);
+		await run(260, stall(1));
+		expect(w.drain().fires).toHaveLength(1);
+	});
+
+	test("after a fire the radio is held for 10 s", async () => {
+		const { w, run, flow, stall } = sim();
+		await run(HOLD_MS + 1_000, flow);
+		await run(600, stall(1));
+		expect(w.drain().fires).toHaveLength(1);
+		await run(ARM_MS + 1_000, flow);
+		await run(800, stall(1));
+		expect(w.drain().fires).toEqual([]);
+		await run(HOLD_MS, flow);
+		await run(800, stall(1));
+		expect(w.drain().fires).toHaveLength(1);
+	});
+
+	test("a hold (scan, Wi-Fi work) at the confirmation holds the stall", async () => {
+		const { w, run, flow, stall, s } = sim();
+		await run(HOLD_MS + 1_000, flow);
+		s.why = "busy";
+		await run(800, stall(1));
+		const out = w.drain();
+		expect(out.fires).toEqual([]);
+		expect(out.held.map((h) => h.why)).toEqual(["busy"]);
+	});
+
+	test("a young association read at the confirmation holds the stall", async () => {
+		const { w, run, flow, stall, s } = sim();
+		await run(HOLD_MS + 1_000, flow);
+		s.connectedS = 3;
+		await run(800, stall(1));
+		const out = w.drain();
+		expect(out.fires).toEqual([]);
+		expect(out.held.map((h) => h.why)).toEqual(["hold-assoc"]);
+	});
+
+	test("a fire is current until something is received or it ages", async () => {
+		const { w, run, flow, stall } = sim();
+		await run(HOLD_MS + 1_000, flow);
+		await run(600, stall(1));
+		const [fire] = w.drain().fires;
+		if (fire === undefined) throw new Error("no fire");
+		expect(w.current(fire)).toBe(true);
+		await run(40, stall(1));
+		expect(w.current(fire)).toBe(true);
+		await run(20, flow);
+		expect(w.current(fire)).toBe(false);
+	});
+
+	test("the carrier going down ends a stall without a fire", async () => {
+		const { w, run, flow, stall, s } = sim();
+		await run(HOLD_MS + 1_000, flow);
+		await run(200, stall(1));
+		s.carrier = false;
+		await run(400, stall(1));
+		expect(w.drain().fires).toEqual([]);
+		expect(w.status("r1")?.armed).toBe(false);
+	});
+
+	test("the station table: the access point, its inactive and connected time", () => {
+		const out = [
+			"Station AA:BB:CC:00:00:01 (on wlan0)",
+			"\tinactive time:\t412 ms",
+			"\trx bytes:\t1000",
+			"\tconnected time:\t37 seconds",
+		].join("\n");
+		expect(parseStallStation(out)).toEqual({
+			bssid: AP,
+			inactiveMs: 412,
+			connectedS: 37,
+		});
+		expect(parseStallStation("")).toBeNull();
+	});
+});
