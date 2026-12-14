@@ -624,14 +624,15 @@ describe("a carrier mark that changes after the list was judged", () => {
 /*
   NOT A PROMISE: WHAT THE LIST DOES AFTER A REFUSED WRITE, AS IT IS TODAY.
 
-  A list whose rename was refused leaves the row ages in doubt, and the next
-  list that reaches disk starts every age over (`bond-row-age.ts`). Until the
-  rows are 2.5 s old again nothing counts as a carrier backup, so a refresh in
-  that window lists a radio without carrier again. This case records that
-  behaviour so that a change to it is seen; it does not say it is wanted.
+  A list refused at the check before its rename never reached disk: the
+  sender still reads the list before it, which the writer knows exactly. The
+  refusal puts no row in doubt, so the next list that lands keeps every row's
+  age (`bond-row-age.ts`), the backup still counts, and the radio without
+  carrier stays out. This case records that behaviour so that a change to it
+  is seen; it does not say it is wanted.
 */
 describe("after a refused write, as it is today", () => {
-	test("a radio without carrier is listed again until the rows are 2.5 s old", async () => {
+	test("a radio without carrier stays out: the rows keep their age", async () => {
 		const b = await settledBox();
 		b.losesCarrier(A);
 		expect(await b.refresh()).toEqual(["wlan1", "wwan0"]);
@@ -643,7 +644,7 @@ describe("after a refused write, as it is today", () => {
 		});
 		expect(await b.refresh()).toEqual(["wlan1", "wwan0"]);
 		tickRoamingMoveMarks();
-		// The list that repairs the refused one restarts every row's age.
+		// The list after the refused one finds every row's age where it was.
 		const repaired = now;
 		expect(await b.refresh()).toEqual(["wlan1", "wwan0"]);
 		const lists: string[][] = [];
@@ -653,10 +654,10 @@ describe("after a refused write, as it is today", () => {
 			lists.push(await b.refresh());
 		}
 		expect(lists).toEqual([
-			["wlan0", "wlan1", "wwan0"],
-			["wlan0", "wlan1", "wwan0"],
-			["wlan0", "wlan1", "wwan0"],
-			["wlan0", "wlan1", "wwan0"],
+			["wlan1", "wwan0"],
+			["wlan1", "wwan0"],
+			["wlan1", "wwan0"],
+			["wlan1", "wwan0"],
 			["wlan1", "wwan0"],
 		]);
 	});

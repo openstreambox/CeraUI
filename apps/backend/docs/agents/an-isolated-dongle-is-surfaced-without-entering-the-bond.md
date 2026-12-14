@@ -1516,9 +1516,9 @@ the mark itself at the judgement, before the rename and on every tick and
 sender report, so a mark set during the write refuses that list and a cleared
 one counts again without a new list. The move gives way because it is this
 process's own choice and can wait; a radio without carrier carries nothing.
-After a refused rename the row ages start over, so for 2.5 s nothing backs a
-radio without carrier and it is listed again; that is recorded as a case, not
-promised. Coverage: `tests/carrier-and-move-rules-one-list.test.ts`,
+A list refused before its rename never reached disk, so it puts no row age in
+doubt: the backup still counts and the radio without carrier stays out; that
+is recorded as a case, not promised. Coverage: `tests/carrier-and-move-rules-one-list.test.ts`,
 `network/roaming-move-mark.test.ts`.
 
 **The supplicant tells a loss from a roam.** `network/wifi-supplicant-state.ts`
