@@ -66,7 +66,10 @@ their original route while only new flows see the new weights.
 Conntrack mark restore also matches `ct state new`: a client flow that never gets
 a reply (one-way UDP) stays new after its first packet, and without the restore it
 would leave unmarked on the main route and in the uncapped stream band. The first
-packet of a flow has no conntrack mark, so selection still decides it.
+packet of a flow has no conntrack mark, so selection still decides it. While no
+uplink is selectable, such a flow still meets the all-down forward drop even with
+its mark restored, because that drop matches every new client flow; answered
+flows are established and keep their route.
 
 Wi-Fi marks use the coherently sampled permanent address bound to the current
 registry object, independently of its verified/limited classification key.

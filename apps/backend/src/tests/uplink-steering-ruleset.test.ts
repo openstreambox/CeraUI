@@ -346,6 +346,16 @@ table inet ceralive_share {
 		expect(ruleset).toContain(
 			`ct mark & 0xffffff00 == ${hexMark(retainedMark)} oifname "wwan0" masquerade`,
 		);
+		// A retained flow still gets its mark back, but one that never saw a
+		// reply stays new and so still meets the all-down drop.
+		const restore = ruleset
+			.split("\n")
+			.find((line) => line.includes("restore client flow"));
+		expect(restore).toContain("ct state new,established,related");
+		expect(restore).toContain(hexMark(retainedMark));
+		expect(ruleset).toContain(
+			'iifname "eth1" ip saddr 10.43.0.0/24 ct state new meta mark != 0xcb000100 drop',
+		);
 	});
 });
 

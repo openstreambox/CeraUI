@@ -18,6 +18,8 @@ ip link set client_peer netns "$client_pid"
 ip link set wan_peer netns "$wan_pid"
 ip addr add 10.42.0.1/24 dev client0
 ip addr add 192.0.2.1/24 dev wan0
+# IPv6 neighbour and router traffic would add stray packets to the band counters.
+sysctl -qw net.ipv6.conf.wan0.disable_ipv6=1 2>/dev/null || true
 ip link set client0 up
 ip link set wan0 up
 nsenter -t "$client_pid" -n ip link set lo up
