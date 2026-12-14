@@ -12,6 +12,7 @@
  * is CLOCK_BOOTTIME in ms.
  */
 
+import { normalizeBssid } from "./actuator-rules.ts";
 import {
 	type ApSighting,
 	type ApWants,
@@ -490,7 +491,8 @@ export class SteerPolicy {
 		for (const r of w.radios) {
 			const s = r.stalled;
 			if (s == null || !r.steerable || r.lock === "fixed") continue;
-			if (r.at === null || r.at !== s.origin) continue;
+			if (r.at === null || normalizeBssid(r.at) !== normalizeBssid(s.origin))
+				continue;
 			const pair = pairs.find((p) => p.one.id === r.id || p.two.id === r.id);
 			const partner =
 				pair === undefined ? null : pair.one.id === r.id ? pair.two : pair.one;

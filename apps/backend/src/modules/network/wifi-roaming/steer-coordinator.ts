@@ -396,7 +396,11 @@ export class SteerCoordinator {
 		this.stalls.set(row.id, fire);
 		const at = this.settled.get(fire.ifname);
 		const now = this.deps.boottimeMs();
-		if (at !== undefined && at.bssid === fire.origin && now !== undefined)
+		if (
+			at !== undefined &&
+			normalizeBssid(at.bssid) === normalizeBssid(fire.origin) &&
+			now !== undefined
+		)
 			this.policy.holds.evidence(
 				at.net,
 				at.bssid,

@@ -80,6 +80,24 @@ describe("the rescue level", () => {
 		});
 	});
 
+	test("a fire whose origin comes from the station dump in lower case still moves the radio", async () => {
+		// The watch reads the AP from `iw station dump` and lowercases it; the
+		// round sees the same AP from NetworkManager in upper case.
+		const b = await streaming({ now: true });
+		b.co.stalled({ ...fireOf(b), origin: O.toLowerCase() });
+		expect(b.co.status().holds).toEqual([
+			expect.objectContaining({ bssid: O }),
+		]);
+		await b.round();
+		await b.run(5_000);
+		expect(b.nm.position(b.r0)).not.toBe(O);
+		expect(b.lines.find((l) => l.event === "steer-sent")).toMatchObject({
+			radio: ID0,
+			rule: "stall",
+			op: "move",
+		});
+	});
+
 	test("a fire named by the observer's radio id is matched by its interface", async () => {
 		const b = await streaming({ now: true });
 		const worlds = worldsOf(b);
