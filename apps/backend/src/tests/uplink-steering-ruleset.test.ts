@@ -199,7 +199,7 @@ table inet ceralive_share {
 		expect(ruleset).toContain(
 			`meta mark set (meta mark & 0x000000ff) | ${hexMark(wwanMark)}`,
 		);
-		expect(ruleset).toContain("ct state established,related");
+		expect(ruleset).toContain("ct state new,established,related");
 		expect(ruleset).toContain(
 			`ct mark set (ct mark & 0x000000ff) | ${hexMark(wifiMark)}`,
 		);
@@ -211,6 +211,9 @@ table inet ceralive_share {
 			if (line.includes('comment "restore client flow"')) {
 				expect(line).toContain("iifname");
 				expect(line).toContain("ip saddr");
+				// A flow that never gets a reply stays in state new after its
+				// first packet; it must keep its uplink and client mark.
+				expect(line).toContain("ct state new,established,related");
 			}
 			if (line.includes('comment "select client uplink"')) {
 				expect(line).toContain("iifname");

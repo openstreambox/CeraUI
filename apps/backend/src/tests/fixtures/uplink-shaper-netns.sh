@@ -54,11 +54,37 @@ PY
 nsenter -t "$client_pid" -n python3 -c "$SEND" 10.42.0.2
 python3 -c "$SEND" 192.0.2.1
 
-tc -s qdisc show dev wan0 | python3 -c '
-import json, re, sys
-text = sys.stdin.read()
+read -r -d '' COUNT <<'PY' || true
+import json, re, subprocess
+text = subprocess.run(["tc", "-s", "qdisc", "show", "dev", "wan0"], check=True, capture_output=True, text=True).stdout
 def packets(handle):
     match = re.search(r"qdisc \S+ " + re.escape(handle) + r"[^\n]*\n Sent \d+ bytes (\d+) pkt", text)
     return int(match.group(1)) if match else 0
-print(json.dumps({"localPackets": packets("ca10:"), "clientPackets": packets("ca30:")}))
-'
+print(json.dumps({"stream": packets("ca10:"), "client": packets("ca30:")}))
+PY
+before=$(python3 -c "$COUNT")
+
+# One client flow that never gets a reply: the uplink namespace neither owns
+# 203.0.113.10 nor forwards, so conntrack keeps the flow unreplied (state new)
+# for every packet after the first.
+read -r -d '' SEND_UNANSWERED <<'PY' || true
+import socket
+sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+sock.bind(("10.42.0.2", 39500))
+for _ in range(20):
+    sock.sendto(bytes(512), ("203.0.113.10", 9500))
+sock.close()
+PY
+nsenter -t "$client_pid" -n python3 -c "$SEND_UNANSWERED"
+after=$(python3 -c "$COUNT")
+
+python3 - "$before" "$after" <<'PY'
+import json, sys
+before, after = (json.loads(value) for value in sys.argv[1:])
+print(json.dumps({
+    "localPackets": before["stream"],
+    "clientPackets": before["client"],
+    "unansweredClientPackets": after["client"] - before["client"],
+    "unansweredStreamPackets": after["stream"] - before["stream"],
+}))
+PY
