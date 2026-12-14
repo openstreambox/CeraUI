@@ -45,7 +45,7 @@ import { SteerProbe } from "./steer-probe.ts";
 import {
 	deadWhileAssociated,
 	deliveredAgo,
-	deliversNow,
+	deliversSince,
 	type ListState,
 	type MovePath,
 	nothingDelivers,
@@ -243,6 +243,8 @@ export class SteerCoordinator {
 	private readonly faults = new Map<string, number>();
 	/** The radio being reassociated, until its outcome is back. */
 	private reattaching: string | null = null;
+	/** When each interface was last asked to reassociate (monotonic). */
+	private readonly reattachedAt = new Map<string, number>();
 	/** Radio → whether it was given up on at the last round. */
 	private readonly givenUp = new Map<string, boolean>();
 	private lastNotes = "[]";
@@ -715,17 +717,17 @@ export class SteerCoordinator {
 		const mono = this.deps.monotonicMs();
 		if (s === undefined || mono === undefined) return;
 		const ifname = s.row.identity.ifname;
-		const newest = this.sender.history.newest;
 		const others = seen.some(
 			(x) =>
 				x.row.identity.ifname !== ifname &&
-				deliversNow(newest, x.row.identity.ifname, mono),
+				this.delivers(x.row.identity.ifname, mono),
 		);
 		if (!others) {
 			this.deps.journal({ event: "steer-reattach-held", radio: id, ifname });
 			return;
 		}
 		this.reattaching = id;
+		this.reattachedAt.set(ifname, mono);
 		void this.deps.actuator
 			.reattach(s.station)
 			.then((outcome) =>
@@ -739,6 +741,16 @@ export class SteerCoordinator {
 			.finally(() => {
 				this.reattaching = null;
 			});
+	}
+
+	/** Delivers now, counting only what was confirmed after its last reassociation. */
+	private delivers(ifname: string, mono: number): boolean {
+		return deliversSince(
+			this.sender.history.newest,
+			ifname,
+			mono,
+			this.reattachedAt.get(ifname) ?? Number.NEGATIVE_INFINITY,
+		);
 	}
 
 	/**
@@ -832,8 +844,7 @@ export class SteerCoordinator {
 			fading: (admitted?.slopeDbPerS ?? 0) <= FADING_DB_PER_S,
 			sent: sentOn(sender.history, iface),
 			dead,
-			delivers:
-				mono !== undefined && deliversNow(sender.history.newest, iface, mono),
+			delivers: mono !== undefined && this.delivers(iface, mono),
 			fault: this.faults.get(iface) ?? null,
 		};
 	}

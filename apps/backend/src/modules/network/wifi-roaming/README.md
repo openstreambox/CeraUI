@@ -201,11 +201,12 @@ out only if a second look, just before it is sent, still agrees.
   access point the partner is not on. Reassociations, locks and moves share
   four tries; then it is given up (`revive` in the status) until its own link
   has delivered for 15 s. One radio is reassociated at a time, and only while
-  another link delivers, read again just before the request.
+  another link delivers, read again just before the request; a radio just
+  reassociated counts only with what was confirmed after its reassociation.
 - **Driver faults** (`kernel-faults.ts`): an rtw89 `SER catches error` line in
   the kernel log (`/dev/kmsg`, nothing from before the start and nothing older
   than 30 s when read) has that radio reassociated once, even before its link
-  is seen dead, if its partner delivers.
+  is seen dead, if its partner is settled on an access point and delivers.
 - **Split move without its receipt**: when the partner of a split falls silent
   while the radio being split off is out of the bond, the move is sent at once,
   unless the partner or the radio itself delivers again by then; a radio that

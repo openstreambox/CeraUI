@@ -445,8 +445,11 @@ export class SteerPolicy {
 				partner.lock !== "owned" &&
 				r.lock !== "owned";
 			if (r.dead === null) {
-				// One reassociation at a time, and only while the partner delivers.
-				if (revive.length === 0 && partner.delivers && this.faulted(r, w.now))
+				// One reassociation at a time, and only while the partner is
+				// settled where it is and delivers.
+				const settled =
+					partner.at !== null && partner.dead === null && partner.delivers;
+				if (revive.length === 0 && settled && this.faulted(r, w.now))
 					revive.push(r.id);
 				continue;
 			}

@@ -666,6 +666,23 @@ describe("the level steer, put together", () => {
 		expect(
 			b.lines.filter((l) => l.event === "steer-reattach").map((l) => l.outcome),
 		).toEqual(["requested"]);
+		// It faults again; the other radio faults within the same report
+		// interval. The one just reassociated shows only what it sent before,
+		// so it does not count as carrying.
+		s.reply(stats(b.nm.now));
+		b.fault?.("wlan0", "0002:21:00.0", 0);
+		s.round(READ, null);
+		await b.step(100);
+		expect(b.nm.reattaches).toHaveLength(2);
+		b.fault?.("wlan1", "0003:31:00.0", 0);
+		s.round(READ, null);
+		await b.step(100);
+		expect(b.nm.reattaches).toHaveLength(2);
+		// Confirmed again after its reassociation: now the other one may go.
+		s.reply(stats(b.nm.now));
+		s.round(READ, null);
+		await b.step(100);
+		expect(b.nm.reattaches).toHaveLength(3);
 		const stop = s.stop("stop");
 		for (let i = 0; i < 20; i++) await b.step(100);
 		await stop;

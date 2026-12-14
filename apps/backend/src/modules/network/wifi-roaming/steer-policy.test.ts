@@ -935,6 +935,12 @@ describe("rescue (G16a, G48)", () => {
 			radio("b", Y, { delivers: false }),
 		];
 		expect(new SteerPolicy().decide(world(unshown)).revive).toEqual([]);
+		// Shown delivering while it reconnects (no position): not settled.
+		const moving = [
+			radio("a", X, { fault: NOW }),
+			radio("b", null, { delivers: true }),
+		];
+		expect(new SteerPolicy().decide(world(moving)).revive).toEqual([]);
 		// Both faulted at once: one at a time, the other next round.
 		const both = [radio("a", X, { fault: NOW }), radio("b", Y, { fault: NOW })];
 		const q = new SteerPolicy();
