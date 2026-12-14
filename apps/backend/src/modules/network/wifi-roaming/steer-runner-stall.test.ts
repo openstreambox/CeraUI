@@ -70,6 +70,49 @@ describe("a stall move", () => {
 		expect(before.writes("wlan0")).toEqual([X]);
 	});
 
+	// The target is missing at first, so the runner asks a scan of its own,
+	// and is back for the retry.
+	const missing = (r: Rig) => {
+		r.aps.delete(X);
+		r.at(300, () => r.aps.set(X, 0));
+	};
+
+	test("asked a scan: is not sent on an unreadable scan time", async () => {
+		const unread = stalled();
+		missing(unread);
+		unread.act.lastScan = async () => null;
+		await unread.offer(stallOf(unread));
+		await unread.run(1_500);
+		expect(unread.nm.scans.length).toBeGreaterThan(0);
+		expect(unread.why()).toEqual(["scan-unknown"]);
+		expect(unread.writes("wlan0")).toEqual([]);
+	});
+
+	test("asked a scan: is not sent just after a scan that ended before it asked", async () => {
+		// A scan that ended 50 ms before the runner asked for its own.
+		const earlier = stalled();
+		missing(earlier);
+		earlier.r0.lastScan = BigInt(earlier.nm.now - 50);
+		await earlier.offer(stallOf(earlier));
+		await earlier.run(1_500);
+		expect(earlier.nm.scans.length).toBeGreaterThan(0);
+		expect(earlier.why()).toEqual(["scanning"]);
+		expect(earlier.writes("wlan0")).toEqual([]);
+	});
+
+	test("asked a scan: is sent after its own scan ends", async () => {
+		const r = stalled();
+		r.aps.delete(X);
+		r.at(300, () => {
+			r.r0.lastScan = BigInt(r.nm.now);
+			r.aps.set(X, 0);
+		});
+		await r.offer(stallOf(r));
+		await r.run(1_500);
+		expect(r.nm.scans.length).toBeGreaterThan(0);
+		expect(r.writes("wlan0")[0]).toBe(X);
+	});
+
 	test("does not take a target whose last sighting has an unknown age", async () => {
 		const r = stalled();
 		// LastSeen -1: the sighting's age reads as one second in the future.

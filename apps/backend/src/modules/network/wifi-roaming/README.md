@@ -318,9 +318,12 @@ still stand when the move is sent: a packet received since then ends it
 stream session it fired in: when that stream stops or is replaced, a stall
 being confirmed is held (`stream-changed`), a fire not yet taken is dropped,
 and the move is not sent (`stream-changed`). Right before the send the runner
-reads the radio's scan state once more: a scan under way, one that ended
-within 1 s (but the one the move asked for), or a state it cannot read holds
-the move (`scanning`, `scan-unknown`). A fire on an interface the coordinator
+reads the radio's scan state once more: a scan under way, a state it cannot
+read, or a scan that ended within 1 s holds the move (`scanning`,
+`scan-unknown`). Only a scan that ended after the move asked for its own is
+exempt from that second. An association change the round sees while the
+confirmation waits on the station read or the hold ask holds the stall
+(`hold-assoc`). A fire on an interface the coordinator
 does not know is journalled and dropped.
 
 **Where it differs from the bench detector:**

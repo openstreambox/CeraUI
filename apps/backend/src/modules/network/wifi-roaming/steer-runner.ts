@@ -196,8 +196,11 @@ type Prep = {
 	marked: boolean;
 	/** The target as it was last seen. */
 	seen: ApSighting | null;
-	/** The operation asked for a scan of its own before the move. */
-	scanAsked?: boolean;
+	/**
+	 * CLOCK_BOOTTIME ms at which the operation asked for a scan of its own
+	 * before the move.
+	 */
+	scanAskedAt?: number;
 };
 
 /** An operation from its request (or the lost link) on. */
@@ -669,7 +672,7 @@ export class SteerRunner {
 				const ssid = ap?.ssid ?? own?.ssid;
 				if (ssid === undefined) return "target-gone";
 				asked = (await actuator.requestScan(bound.value, ssid)) === "requested";
-				if (asked) p.scanAsked = true;
+				if (asked) p.scanAskedAt = boot;
 			}
 			if (this.deps.now() - start >= TARGET_WAIT_MS) return "target-stale";
 			if (p.marked) marks.renew(p.intent.iface);
@@ -678,9 +681,9 @@ export class SteerRunner {
 	}
 
 	/**
-	 * A stall move does not meet a scan: none under way, none ended within
-	 * STALL_SCAN_TAIL_MS but the one it asked for itself, and none it cannot
-	 * rule out. Other moves: null.
+	 * A stall move does not meet a scan: none under way, none it cannot rule
+	 * out, and none ended within STALL_SCAN_TAIL_MS but one that ended after
+	 * it asked for its own. Other moves: null.
 	 */
 	private async scanBusy(p: Prep, station: Station): Promise<string | null> {
 		if (p.intent.rule !== "stall") return null;
@@ -691,9 +694,10 @@ export class SteerRunner {
 		]);
 		if (!client.ok) return "scan-unknown";
 		if (client.value.scanning) return "scanning";
-		if (p.scanAsked === true) return null;
 		const boot = this.deps.boottimeMs();
 		if (ended === null || boot === undefined) return "scan-unknown";
+		// Only a scan that ended after the request can be the one it asked for.
+		if (p.scanAskedAt !== undefined && ended >= p.scanAskedAt) return null;
 		return ended >= 0 && boot - ended < STALL_SCAN_TAIL_MS ? "scanning" : null;
 	}
 

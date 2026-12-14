@@ -29,6 +29,9 @@ function sim() {
 		connectedS: 100 as number | null,
 		stationBssid: AP,
 		stationReads: 0,
+		/** Runs while a station read or a hold ask is awaited. */
+		duringStation: null as (() => void) | null,
+		duringHold: null as (() => void) | null,
 	};
 	const deps: StallWatchDeps = {
 		now: () => s.t,
@@ -41,6 +44,7 @@ function sim() {
 		peerBytes: async () => s.pb,
 		station: async () => {
 			s.stationReads += 1;
+			s.duringStation?.();
 			return s.carrier
 				? {
 						bssid: s.stationBssid,
@@ -50,7 +54,10 @@ function sim() {
 				: null;
 		},
 		stream: () => ({ on: s.on, generation: s.generation }),
-		hold: async () => s.why,
+		hold: async () => {
+			s.duringHold?.();
+			return s.why;
+		},
 	};
 	const w = new StallWatch(deps);
 	w.watch([{ id: "r1", ifname: "wlan0", bssid: AP }]);
@@ -262,6 +269,37 @@ describe("stall watch (gate rev 6)", () => {
 		await run(HOLD_MS + 1_000, flow);
 		s.connectedS = null;
 		s.stationBssid = "aa:bb:cc:00:00:02";
+		await run(STALL_MS + 300, stall(1));
+		const out = w.drain();
+		expect(out.fires).toEqual([]);
+		expect(out.held.map((h) => h.why)).toEqual(["hold-assoc"]);
+	});
+
+	test("an association change during the station read holds the stall", async () => {
+		const { w, run, flow, stall, s } = sim();
+		await run(HOLD_MS + 1_000, flow);
+		const B = "aa:bb:cc:00:00:02";
+		// The round sees the move to B while the read is under way, and the
+		// read already answers from B, with no connected time.
+		s.duringStation = () => {
+			s.duringStation = null;
+			w.watch([{ id: "r1", ifname: "wlan0", bssid: B }]);
+			s.stationBssid = B;
+			s.connectedS = null;
+		};
+		await run(STALL_MS + 300, stall(1));
+		const out = w.drain();
+		expect(out.fires).toEqual([]);
+		expect(out.held.map((h) => h.why)).toEqual(["hold-assoc"]);
+	});
+
+	test("an association change during the hold ask holds the stall", async () => {
+		const { w, run, flow, stall, s } = sim();
+		await run(HOLD_MS + 1_000, flow);
+		s.duringHold = () => {
+			s.duringHold = null;
+			w.watch([{ id: "r1", ifname: "wlan0", bssid: "aa:bb:cc:00:00:02" }]);
+		};
 		await run(STALL_MS + 300, stall(1));
 		const out = w.drain();
 		expect(out.fires).toEqual([]);

@@ -354,9 +354,16 @@ export class StallWatch {
 			}
 			return;
 		}
+		// The association as it stands before each await: a change the round
+		// makes meanwhile ends the confirmation.
+		let assoc = { bssid: s.bssid, at: s.assocAt };
 		const station = await deps.station(s.ifname);
 		const readEnd = deps.now();
 		if (this.radios.get(id) !== s || s.prevSample !== now) return;
+		if (s.bssid !== assoc.bssid || s.assocAt !== assoc.at) {
+			this.holdNow(id, s, "hold-assoc", now);
+			return;
+		}
 		const inactive = station?.inactiveMs ?? -1;
 		s.pending ??= { reads: 0, maxInactive: -1, firstAt: now };
 		s.pending.reads += 1;
@@ -389,8 +396,13 @@ export class StallWatch {
 			this.holdNow(id, s, "hold-assoc", now);
 			return;
 		}
+		assoc = { bssid: s.bssid, at: s.assocAt };
 		const why = await deps.hold(id, s.ifname);
 		if (this.radios.get(id) !== s || s.prevSample !== now) return;
+		if (s.bssid !== assoc.bssid || s.assocAt !== assoc.at) {
+			this.holdNow(id, s, "hold-assoc", now);
+			return;
+		}
 		if (why !== null) {
 			this.holdNow(id, s, why, now);
 			return;
