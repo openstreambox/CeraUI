@@ -180,6 +180,11 @@ function exitStatusOf(err: unknown): number | "unknown" {
 	return typeof code === "number" ? code : "unknown";
 }
 
+// Counts every `passwd` run, also one that failed: it can have changed the
+// account all the same. A status refresh compares it to see whether the entry
+// it read is from before the last change.
+let sshAccountChanges = 0;
+
 /**
  * The one way a password reaches `passwd`. The account is looked at again at
  * this moment, not only when a step began: a step can wait in the queue, and
@@ -201,6 +206,8 @@ async function setAccountPassword(
 		throw Object.assign(new Error(`passwd failed with exit status ${code}`), {
 			code,
 		});
+	} finally {
+		sshAccountChanges++;
 	}
 }
 
@@ -357,8 +364,9 @@ async function probeSshUserHash(
 /**
  * Probe the SSH service + user password state and broadcast the result.
  *
- * Both probes run concurrently via `Promise.all`; the status object is built
- * once both have settled, and is broadcast EXACTLY ONCE (only when the complete
+ * The probes run concurrently via `Promise.all`; the status object is built
+ * once all have settled, with the account's entry read again when a password
+ * change ran meanwhile, and is broadcast EXACTLY ONCE (only when the complete
  * status actually changed). No shared-mutable-object callback race, and the
  * systemctl-error path yields `active: false` rather than dropping the update.
  *
@@ -390,11 +398,20 @@ async function refreshSshStatus(
 
 	const ssh_user = resolveSshUser();
 
-	const [active, enabled, hash] = await Promise.all([
+	let accountChanges = sshAccountChanges;
+	const [active, enabled, firstHash] = await Promise.all([
 		probeSshActive(systemctlIsActive),
 		observedEnabled ?? probeSshEnabled(systemctlIsEnabled),
 		probeSshUserHash(readShadow, ssh_user),
 	]);
+	// The probes can outlast a password change. The entry read before it must
+	// not be compared with the entry saved after it, so it is read again. Each
+	// further turn needs another whole `passwd` run during one read.
+	let hash = firstHash;
+	while (accountChanges !== sshAccountChanges) {
+		accountChanges = sshAccountChanges;
+		hash = await probeSshUserHash(readShadow, ssh_user);
+	}
 
 	const status: SshStatus = {
 		user: ssh_user,

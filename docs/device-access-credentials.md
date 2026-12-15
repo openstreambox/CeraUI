@@ -441,6 +441,8 @@ await guardNonCritical("ssh-password-sync", async () => {
   even while the account's entry cannot be read. Without such a failure an
   unreadable entry leaves the member out, as before, and the dialog offers the
   password as usual.
+  A status refresh that was still running when a password change finished reads
+  the account's entry again, so it never sends the state from before the change.
 
 This mirrors the same "restore, don't regenerate" pattern
 `image-building-pipeline`'s `ceralive-ssh-firstboot.sh::ensure_host_keys()`

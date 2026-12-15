@@ -904,6 +904,99 @@ describe("resetSshPassword: one after another", () => {
 	});
 });
 
+describe("resetSshPassword: a status refresh that began before it and ends after it", () => {
+	/**
+	 * Holds the first `is-active` probe of a refresh until a Reset is over, and
+	 * records each `user_pass` that clients are sent.
+	 */
+	async function overlap(options: {
+		passwdReportsFailure: boolean;
+		/** Runs while the late refresh reads the account once more. */
+		duringSecondRead?: (reset: () => Promise<unknown>) => Promise<unknown>;
+	}) {
+		const { state, deps } = device({ savedPassword: PREVIOUS });
+		const sent: Array<boolean | undefined> = [];
+		const probes = {
+			systemctlIsActive: async () => ({ stdout: "active\n", stderr: "" }),
+			systemctlIsEnabled: async () => ({ stdout: "enabled\n", stderr: "" }),
+			readShadow: deps.readShadow,
+			broadcast: (status: { user_pass?: boolean }) => {
+				sent.push(status.user_pass);
+			},
+		};
+		const reset = () =>
+			resetSshPassword(client([]), {
+				...deps,
+				applyPassword: async (user, given) => {
+					await deps.applyPassword(user, given);
+					if (options.passwdReportsFailure)
+						throw new Error("passwd exited with code 1");
+				},
+				refreshStatus: async () => {
+					await getSshStatus(probes);
+				},
+			});
+
+		// What clients know before: the account has the saved password.
+		expect((await getSshStatus(probes))?.user_pass).toBe(false);
+
+		const accountRead = Promise.withResolvers<void>();
+		const probe = Promise.withResolvers<void>();
+		let reads = 0;
+		const late = getSshStatus({
+			...probes,
+			systemctlIsActive: async () => {
+				await probe.promise;
+				return probes.systemctlIsActive();
+			},
+			readShadow: async () => {
+				const entry = await deps.readShadow();
+				reads++;
+				if (reads === 1) accountRead.resolve();
+				if (reads === 2) await options.duringSecondRead?.(reset);
+				return entry;
+			},
+		});
+		await accountRead.promise;
+		const password = await reset();
+		probe.resolve();
+		const status = await late;
+		return { state, sent, password, status, reads };
+	}
+
+	test("a Reset that worked: the new password stays shown as set", async () => {
+		const { password, status, sent } = await overlap({
+			passwdReportsFailure: false,
+		});
+
+		expect(password).toBeDefined();
+		expect(status?.user_pass).toBe(false);
+		expect(sent).toEqual([false]);
+	});
+
+	test("a passwd that reported a failure but changed the account: the old password stays shown as not set", async () => {
+		const { password, status, sent } = await overlap({
+			passwdReportsFailure: true,
+		});
+
+		expect(password).toBeUndefined();
+		expect(status?.user_pass).toBe(true);
+		expect(sent).toEqual([false, true]);
+	});
+
+	test("another Reset while the account is read again: it is read once more", async () => {
+		const { state, status, sent, reads } = await overlap({
+			passwdReportsFailure: false,
+			duringSecondRead: (reset) => reset(),
+		});
+
+		expect(state.applied).toHaveLength(2);
+		expect(reads).toBe(3);
+		expect(status?.user_pass).toBe(false);
+		expect(sent).toEqual([false]);
+	});
+});
+
 describe("resetSshPassword: settings that are not available", () => {
 	let dir: string;
 	let previousPath: string;
