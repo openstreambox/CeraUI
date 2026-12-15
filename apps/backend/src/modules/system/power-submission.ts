@@ -5,6 +5,7 @@ import { notePlannedShutdown } from "../streaming/armed-stream-marker.ts";
 import { notifyDisruptiveActionRefused } from "./disruptive-action-refusal.ts";
 import {
 	classifyPowerFailure,
+	type DisruptivePowerEvidence,
 	isPositiveDisruptiveFailure,
 	PowerSubmissionError,
 	reservePowerAction,
@@ -18,9 +19,10 @@ import {
 export function submitPowerCommand(
 	command: "reboot" | "poweroff",
 	runner: (command: "reboot" | "poweroff") => PowerRunnerOutcome | undefined,
+	powerEvidence: DisruptivePowerEvidence | null = null,
 ): { success: boolean; error?: string; failureReason?: PowerFailureReason } {
 	const admission = reservePowerAction(
-		getDisruptiveActionDecision({ powerAction: command }),
+		getDisruptiveActionDecision({ powerAction: command, powerEvidence }),
 		command,
 	);
 	if (!admission.allowed) {

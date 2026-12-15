@@ -380,6 +380,7 @@
 	"settings.updates.packages.systemFirst": "Installez d'abord la mise à jour du système. Elle apporte ses propres paquets ; ce qui est plus récent est proposé ensuite.",
 	"settings.updates.packages.checkOnly": "Vérifier uniquement les paquets",
 	"settings.updates.system.checkAll": "Vérifier le système et les paquets",
+	"settings.updates.refusal.osRecoveryUnproven": "Une mise à jour système a été interrompue et l'appareil ne peut pas encore prouver ce qu'elle a laissé sur l'autre copie du système, les mises à jour système restent donc suspendues. Vous pouvez continuer à diffuser. Vérifiez à nouveau plus tard. Si ce message persiste, contactez l'assistance en joignant le journal système.",
 	"settings.updates.automation.packagesCheck": "Rechercher automatiquement les mises à jour de paquets",
 	"settings.updates.automation.packagesNeutral": "Mises à jour automatiques des paquets",
 	"settings.updates.automation.packagesManualHint": "Sur cet appareil, les mises à jour de paquets s'installent manuellement.",
