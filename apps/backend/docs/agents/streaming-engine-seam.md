@@ -255,6 +255,34 @@ SDK `@ceralive/cerastream@2026.12.2` (schema `0.31.0`, registry `gitHead`
 `4506b1ff`). Coverage is
 limited to host tests against a fake engine; hardware remains unqualified.
 
+### Wedged engine after a connection-restart Stop [EXISTS]
+
+A legacy engine can deadlock in teardown when the Stop of the automatic connection
+restart arrives just after an input reattach. When that Stop ends in `stop_timeout`,
+the orchestrator asks `engine-wedge-recovery.ts` whether the engine is wedged. It is
+only when a fresh connection reports the session still held, or gets no answer within
+2 s, and systemd shows the same process (by invocation) that ran when the Stop was
+admitted. An empty session snapshot counts as a release only after a no-target Stop
+on that connection is answered too.
+
+Then the backend ends that one process, starts the unit, settles the session idle,
+and the connection restart goes on to its own Start. Stream restoration does not run
+for this case. If the engine proves idle after all, the session settles without an
+engine restart.
+
+Limits:
+
+- Only the automatic connection restart's Stop is covered. An operator Stop, a tap
+  restart, an engine that something else already replaced, and an authority peer get
+  no restart. An operator Stop during any wait wins.
+- The second restart waits until 20 s after the first, later ones until 60 s after
+  the last. At most five count within 10 minutes; a wedge past that stays a failed
+  Stop.
+- Restart times are kept in memory, so a backend restart starts a new budget.
+- If another stream's Idle hands the device back while the Stop is held, that only
+  reopens the device for a new Start. It restarts no engine, starts nothing, and the
+  displaced stream gives up its restoration marker.
+
 ### Engine status snapshot [EXISTS]
 
 Cerastream bindings `2026.11.4` (schema `0.26.0`) expose opt-in hydration.
