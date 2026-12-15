@@ -254,8 +254,8 @@ import {
 	assertStreamLaunchOwnership,
 	currentStreamLaunchOwner,
 	noteStartCancelledByEngine,
-	operatorSettlesCurrentLaunch,
 	registerLaunchRollback,
+	stopSettlesCurrentLaunch,
 } from "./stream-launch-ownership.ts";
 import type {
 	BackendErrorListener,
@@ -1142,7 +1142,7 @@ export class CerastreamBackend implements StreamingBackend {
 		this.boundStream = undefined;
 		this.clearRecoveredEngineError();
 		const ownsLaunch = currentStreamLaunchOwner();
-		const operatorSettlesLaunch = operatorSettlesCurrentLaunch();
+		const stopSettlesLaunch = stopSettlesCurrentLaunch();
 		let dispatched = false;
 		let refusedBeforeAdmission = false;
 		let engineCancelled = false;
@@ -1263,10 +1263,10 @@ export class CerastreamBackend implements StreamingBackend {
 						return;
 					}
 					if (!dispatched) return;
-					if (operatorSettlesLaunch()) {
+					if (stopSettlesLaunch()) {
 						// The phase deadline can end this launch while the Start request
 						// is in flight. Keep its socket open until the request settles,
-						// then the operator's Stop owns the cleanup.
+						// then the Stop that waits for it owns the cleanup.
 						await legacyStartSettled;
 						return;
 					}
@@ -1462,8 +1462,11 @@ export class CerastreamBackend implements StreamingBackend {
 								);
 						}
 						dispatched = true;
+						const answered = Promise.withResolvers<void>();
+						legacyStartSettled = answered.promise;
 						registerLaunchRollback({
 							kind: "legacy-dispatched",
+							answered: answered.promise,
 							timeoutStop: (stop, own) => {
 								timeoutStop = stop;
 								if (!own) return;
@@ -1482,9 +1485,9 @@ export class CerastreamBackend implements StreamingBackend {
 							recorded,
 							failed,
 						);
-						legacyStartSettled = request.then(
-							() => undefined,
-							() => undefined,
+						void request.then(
+							() => answered.resolve(),
+							() => answered.resolve(),
 						);
 						return request;
 					},
@@ -1515,8 +1518,8 @@ export class CerastreamBackend implements StreamingBackend {
 							: "start-rpc";
 					},
 				);
-				// The operator's Stop owns settlement as soon as the Start RPC answers.
-				if (operatorSettlesLaunch()) assertStreamLaunchOwnership();
+				// A Stop that waited owns settlement as soon as the Start RPC answers.
+				if (stopSettlesLaunch()) assertStreamLaunchOwnership();
 				await launchTransaction.runPhase("playing-wait", async () => {
 					const parsed = startResultSchema.parse(result);
 					if (parsed.state !== "streaming") await streamingStatus;

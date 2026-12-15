@@ -24,15 +24,17 @@ export function currentStreamLaunchOwner(): () => boolean {
 	return () => context === undefined || !context.cancelled();
 }
 
-/** Whether an operator Stop waits for this launch and settles what it leaves. */
-export function operatorSettlesCurrentLaunch(): () => boolean {
-	return launches.getStore()?.operatorSettlesLaunch ?? (() => false);
+/** Whether a Stop waits for this launch and settles what it leaves. */
+export function stopSettlesCurrentLaunch(): () => boolean {
+	return launches.getStore()?.stopSettlesLaunch ?? (() => false);
 }
 
 export type LaunchRollback =
 	| { readonly kind: "transaction"; readonly run: () => Promise<void> }
 	| {
 			readonly kind: "legacy-dispatched";
+			/** Settles once the Start request has its answer, or can get none. */
+			readonly answered?: Promise<void>;
 			/**
 			 * Told the Stop the launch deadline sends for this attempt, so the
 			 * launch's own rollback does not send a second one once it succeeded.
