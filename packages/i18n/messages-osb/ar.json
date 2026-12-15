@@ -474,6 +474,8 @@
 	"carrying.idle": "لا توجد حركة عملاء عبر هذا الجهاز",
 	"settings.updates.system.boardNotOffered": "لا يتم عرض التحديثات على هذا المنتدى حتى الآن.",
 	"settings.updates.channel.address": "عنوان قناة الصورة",
+	"settings.updates.channel.showAddress": "إظهار عنوان التحديث",
+	"settings.updates.channel.hideAddress": "إخفاء عنوان التحديث",
 	"settings.updates.channel.saveAddress": "حفظ العنوان",
 	"live.phone.home": "الرئيسية",
 	"live.phone.active": "رُصد رفع عبر الجهاز",

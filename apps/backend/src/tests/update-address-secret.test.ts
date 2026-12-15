@@ -90,7 +90,7 @@ describe("the update address that is held", () => {
 	])("is read from %s", (_label, name) => {
 		write(name, { channel: "stable", channelUrl: address(PART) });
 		expect(heldAddressSecrets()).toEqual([
-			{ kind: "update_address", host: HOST, part: PART },
+			{ kind: "update_address", host: HOST, part: PART, wholePath: true },
 		]);
 	});
 
@@ -102,7 +102,7 @@ describe("the update address that is held", () => {
 	test("is its place alone when the first path part is an ordinary word", () => {
 		write(UPDATE_IMAGE_CHANNEL_FILE, { channelUrl: address("stable") });
 		expect(heldAddressSecrets()).toEqual([
-			{ kind: "update_address", host: HOST, part: "" },
+			{ kind: "update_address", host: HOST, part: "", wholePath: true },
 		]);
 	});
 
@@ -112,18 +112,24 @@ describe("the update address that is held", () => {
 			kind: "update_address",
 			value: PART,
 			host: HOST,
+			wholePath: true,
 		});
 	});
 
 	test("is the new one at once after a save, and the earlier one stays held", () => {
 		saveUpdateSettings(settings(address(PART)));
 		expect(heldAddressSecrets()).toEqual([
-			{ kind: "update_address", host: HOST, part: PART },
+			{ kind: "update_address", host: HOST, part: PART, wholePath: true },
 		]);
 		saveUpdateSettings(settings(address(NEXT, "other.example.test")));
 		expect(heldAddressSecrets()).toEqual([
-			{ kind: "update_address", host: "other.example.test", part: NEXT },
-			{ kind: "update_address", host: HOST, part: PART },
+			{
+				kind: "update_address",
+				host: "other.example.test",
+				part: NEXT,
+				wholePath: true,
+			},
+			{ kind: "update_address", host: HOST, part: PART, wholePath: true },
 		]);
 		// Also once the address is taken out again.
 		saveUpdateSettings(settings());
@@ -169,8 +175,6 @@ describe("an address that cannot be read", () => {
 			"a saved address that is not text",
 			() => write("settings.json", { channelUrl: 7 }),
 		],
-		// Only an address the settings accept is known to carry nothing private
-		// outside its first path part.
 		[
 			"a saved address that is not an HTTPS address",
 			() =>
@@ -231,7 +235,7 @@ describe("an address that cannot be read", () => {
 		});
 		expect(() => heldAddressSecrets(0)).toThrow(HeldAddressUnreadableError);
 		expect(redactRetainedAddressParts(`a ${PART} b https://${HOST}/x/y`)).toBe(
-			`a [REDACTED] b https://${HOST}/[REDACTED]/y`,
+			`a [REDACTED] b https://${HOST}/[REDACTED]`,
 		);
 	});
 
@@ -241,7 +245,7 @@ describe("an address that cannot be read", () => {
 		write(UPDATE_IMAGE_CHANNEL_FILE, "{");
 		expect(() => heldAddressSecrets(3_000)).toThrow(HeldAddressUnreadableError);
 		expect(redactRetainedAddressParts(`a ${PART} b https://${HOST}/x/y`)).toBe(
-			`a [REDACTED] b https://${HOST}/[REDACTED]/y`,
+			`a [REDACTED] b https://${HOST}/[REDACTED]`,
 		);
 	});
 });

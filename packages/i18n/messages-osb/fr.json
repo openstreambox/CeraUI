@@ -474,6 +474,8 @@
 	"carrying.idle": "Aucun trafic client via ce boîtier",
 	"settings.updates.system.boardNotOffered": "Les mises à jour ne sont pas encore proposées sur ce forum.",
 	"settings.updates.channel.address": "Adresse du canal d'image",
+	"settings.updates.channel.showAddress": "Afficher l’adresse de mise à jour",
+	"settings.updates.channel.hideAddress": "Masquer l’adresse de mise à jour",
 	"settings.updates.channel.saveAddress": "Enregistrer l'adresse",
 	"live.phone.home": "Accueil",
 	"live.phone.active": "Envoi détecté par le boîtier",

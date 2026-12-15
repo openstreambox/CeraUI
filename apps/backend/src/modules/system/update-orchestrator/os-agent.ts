@@ -316,7 +316,7 @@ export async function fetchAsOta(
 ): Promise<boolean> {
 	const actualUid = await deps.readUid();
 	if (actualUid !== String(uid)) throw new OsAgentError("ota_uid_mismatch");
-	const result = await deps.run(
+	const request = deps.run(
 		[
 			"runuser",
 			"-u",
@@ -343,8 +343,12 @@ export async function fetchAsOta(
 			"%{http_code}",
 			url,
 		],
-		{ timeoutMs: 65_000 },
+		{ timeoutMs: 65_000, sensitiveArgs: [url] },
 	);
+	const result = await request.catch(() => {
+		// Emit a stable reason without the child error or its partial output.
+		throw new OsAgentError("manifest_fetch_failed");
+	});
 	if (
 		result.exitCode === 22 &&
 		(result.stdout === "404" || result.stdout === "410")
