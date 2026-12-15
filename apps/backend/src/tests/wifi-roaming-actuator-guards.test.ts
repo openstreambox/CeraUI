@@ -30,8 +30,18 @@ const ALLOWED_MEMBERS = [
 	"GetDevices",
 	"GetNameOwner",
 	"Reapply",
+	"Reattach",
 	"RequestScan",
 ];
+
+/**
+ * The one Wi-Fi client method, named once in the member table and called
+ * once, exactly as written here. Any other client call or name still fails.
+ */
+const CLIENT_METHOD_ROW =
+	'reattach: { iface: CLIENT_INTERFACE, member: "Reattach" },';
+const CLIENT_METHOD_CALL =
+	'call("reattach", s.client, s.clientInterface, "", [])';
 
 /** The Wi-Fi client properties it may read, each with `Get`. */
 const ALLOWED_CLIENT_PROPERTIES = [
@@ -194,8 +204,14 @@ function guardHits(text: string): string[] {
 	for (const name of FORBIDDEN) {
 		const esc = name.replace(/[.$]/g, (c) => `\\${c}`);
 		const re = new RegExp(`(^|[^\\w.-])${esc}(?![\\w-])`);
-		for (const lit of lits)
-			if (re.test(lit)) hits.push(`literal names ${name}: ${lit}`);
+		const named = lits.filter((lit) => re.test(lit));
+		const tableOnly =
+			name === "Reattach" &&
+			named.length === 1 &&
+			named[0] === "Reattach" &&
+			text.split(CLIENT_METHOD_ROW).length === 2;
+		if (!tableOnly)
+			for (const lit of named) hits.push(`literal names ${name}: ${lit}`);
 		if (/^[A-Za-z_][\w.]*\$?$/.test(name) && name.includes("."))
 			if (re.test(body)) hits.push(`code names ${name}`);
 	}
@@ -207,8 +223,11 @@ function guardHits(text: string): string[] {
 	const clientLits = lits.filter((l) => /fi[./]w1/.test(l)).sort();
 	if (JSON.stringify(clientLits) !== JSON.stringify(CLIENT_NAMES))
 		hits.push(`client names: ${clientLits.join(",")}`);
-	for (const c of calls(text, "call"))
-		if (isClient(c.arguments[1]))
+	const clientCalls = calls(text, "call").filter((c) =>
+		isClient(c.arguments[1]),
+	);
+	for (const c of clientCalls)
+		if (clientCalls.length !== 1 || c.getText() !== CLIENT_METHOD_CALL)
 			hits.push(`call to the client: ${c.getText()}`);
 	for (const f of ["get", "getAll", "sendReapply"])
 		for (const c of calls(text, f))

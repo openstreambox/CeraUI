@@ -30,6 +30,7 @@ import {
 	type NmActuator,
 	type OwnedStore,
 	ownedFileStore,
+	REATTACH_SPACING_MS,
 	randomNonce,
 	type SendGuard,
 	type Station,
@@ -214,6 +215,31 @@ describe("binding", () => {
 			ok: false,
 			reason: "teardown",
 		});
+	});
+});
+
+describe("reassociation", () => {
+	test("asks the bound radio's Wi-Fi client, at most once in its spacing", async () => {
+		const { act, nm } = setup();
+		const s = await bound(act);
+		expect(await act.reattach(s)).toBe("requested");
+		expect(await act.reattach(s)).toBe("spacing");
+		nm.now += REATTACH_SPACING_MS;
+		expect(await act.reattach(s)).toBe("requested");
+		expect(nm.reattaches).toEqual([s.clientInterface, s.clientInterface]);
+		expect(nm.reapplies).toEqual([]);
+	});
+
+	test("a binding that ended, or a client that is gone, is refused", async () => {
+		const { act, nm, radio } = setup();
+		const s = await bound(act);
+		nm.restartClientKeepingActivation(radio);
+		expect(await act.reattach(s)).toBe("refused");
+		nm.now += REATTACH_SPACING_MS;
+		const t = await bound(act);
+		nm.clientOwner = ":1.77";
+		expect(await act.reattach(t)).toBe("refused");
+		expect(nm.reattaches).toEqual([]);
 	});
 });
 
