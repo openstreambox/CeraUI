@@ -42,6 +42,11 @@ import type {
 } from "@ceraui/rpc/schemas";
 
 import {
+	AUTOSTART_FAILED_GENERIC_KEY,
+	AUTOSTART_FAILED_NOTICE_KEY,
+	autostartFailureReasonKey,
+} from "../streaming/autostart-failure-notice";
+import {
 	localizedStartFeatureList,
 	START_FEATURES_NOTICE_KEYS,
 } from "../streaming/start-feature-notice";
@@ -191,6 +196,24 @@ export function resolveNotificationText(
 		return features !== undefined && translate
 			? translate({ features })
 			: notification.msg;
+	}
+	// Hosted dialogs never subscribe to the device's boot notices.
+	if (
+		!import.meta.env.CERAUI_FEDERATION &&
+		notification.key === AUTOSTART_FAILED_NOTICE_KEY
+	) {
+		// The failure's own sentence, or the copy that points to the device log.
+		const reasonKey = autostartFailureReasonKey(notification.params);
+		const reason =
+			reasonKey === undefined
+				? undefined
+				: lookupTranslation(translations, reasonKey)?.();
+		return (
+			(reason === undefined
+				? lookupTranslation(translations, AUTOSTART_FAILED_GENERIC_KEY)?.()
+				: lookupTranslation(translations, notification.key)?.({ reason })) ??
+			notification.msg
+		);
 	}
 	if (notification.key) {
 		const translate = lookupTranslation(translations, notification.key);
