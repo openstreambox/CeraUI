@@ -7,9 +7,9 @@
  * socket push) is built through this projection, so a writer that echoes the
  * whole config cannot carry one of them to a browser.
  *
- * The rule is the log redactor's key rule ({@link isSensitiveKey}), applied at
- * every depth, so a new secret key is withheld here as soon as the logs
- * withhold it. A boolean under a matching key stays: it says whether a
+ * The rule is the log redactor's setting key rule ({@link isSettingSecretKey}),
+ * applied at every depth, so a new secret key is withheld here as soon as the
+ * logs withhold it. A boolean under a matching key stays: it says whether a
  * capability or secret is on (`modem_capabilities.ussd`, `*_configured`), never
  * what the secret is.
  *
@@ -28,7 +28,7 @@
  */
 import { isModemPointerKey } from "../modules/modems/modem-setting-keys.ts";
 
-import { isSensitiveKey } from "./logger.ts";
+import { isSettingSecretKey } from "./logger.ts";
 import { publicSrtConfig } from "./srt-secret-redaction.ts";
 import { publicStreamIds } from "./stream-id-secret.ts";
 
@@ -48,7 +48,7 @@ const MAX_DEPTH = 16;
 
 function withhold(key: string, value: unknown): boolean {
 	if (isModemPointerKey(key)) return true;
-	return isSensitiveKey(key) && typeof value !== "boolean";
+	return isSettingSecretKey(key) && typeof value !== "boolean";
 }
 
 function project(value: unknown, depth: number): unknown {
