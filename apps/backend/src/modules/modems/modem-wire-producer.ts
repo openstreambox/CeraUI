@@ -120,12 +120,11 @@ import {
 } from "./mutation-lease.ts";
 import type { PhysicalDeviceRecord } from "./physical-identity.ts";
 import { resetPhysicalIdentityRegistry } from "./physical-identity.ts";
-import { resolveModemPhysicalIdentity } from "./physical-identity-source.ts";
 import {
-	getCachedUsagePolicy,
-	isUsagePolicySupported,
-	usagePolicySlotKey,
-} from "./usage-policy.ts";
+	modemDeviceLinkId,
+	resolveModemPhysicalIdentity,
+} from "./physical-identity-source.ts";
+import { isUsagePolicySupported, readUsagePolicy } from "./usage-policy.ts";
 import { restartUsbModem } from "./usb-modem-restart.ts";
 
 /** Resolves `ifname → udev ID_PATH` for every enumerable modem-class device. */
@@ -843,7 +842,14 @@ function projectUsagePolicy(
 	legacyId: string,
 	stableKey?: string,
 ): ModemDataUsagePolicy {
-	const policy = getCachedUsagePolicy(usagePolicySlotKey(legacyId, stableKey));
+	// A ModemManager row's id is its registry index; any other row has no modem
+	// of its own behind it, and its port decides alone.
+	const ifname = getModem(Number(legacyId))?.ifname;
+	const policy = readUsagePolicy({
+		legacyId,
+		stableKey,
+		deviceKey: ifname === undefined ? undefined : modemDeviceLinkId(ifname),
+	});
 	return {
 		supported: isUsagePolicySupported(),
 		...(policy?.cycleDay !== undefined ? { cycle_day: policy.cycleDay } : {}),
