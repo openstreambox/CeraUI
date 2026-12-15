@@ -1559,6 +1559,27 @@ describe("stall: the fast loss detector's move", () => {
 		}
 	});
 
+	test("a new activation of a radio never off the list restarts a stall's delivery", () => {
+		const p = new SteerPolicy({ mode: "rescue" });
+		const aps = seen(NOW, { [X]: 80 });
+		const at = (s: number, over: Partial<SteerRadio>) =>
+			p.decide(
+				world([radio("a", X, { aps, ...over })], { now: NOW + s * 1000 }),
+			).scans;
+		const back = { conn: "/conn/a2" };
+		expect(at(0, { stalled: stalled() })).toEqual(["a"]);
+		expect(at(30, { stalled: stalled(NOW + 30_000) })).toEqual(["a"]);
+		for (let s = 31; s <= 44; s++) expect(at(s, {})).toEqual([]);
+		// 13 s before and 14 s after it: neither is the 15 s that ends the stall.
+		for (let s = 45; s <= 59; s++) expect(at(s, back)).toEqual([]);
+		const again = { ...back, stalled: stalled(NOW + 60_000) };
+		expect(at(60, again)).toEqual([]);
+		expect(at(95, again)).toEqual([]);
+		// 15 s on the new activation do end it.
+		for (let s = 96; s <= 111; s++) expect(at(s, back)).toEqual([]);
+		expect(at(142, again)).toEqual(["a"]);
+	});
+
 	test("refresh scans of two radios start 30 s apart", () => {
 		const aps = [
 			...seen(NOW, { [X]: 80 }),
