@@ -1,7 +1,8 @@
 /**
  * Boot wiring for the roaming observer (`wifi_roaming.level: observe`) and, on
- * top of it, the level that moves radios (`steer`). Off by default. Never next
- * to the two-radio coordinator.
+ * top of it, the levels that move radios (`steer`, and `rescue`, which moves a
+ * radio only when the stall watch finds it stalled). Off by default. Never
+ * next to the two-radio coordinator.
  *
  * Off and `observe` change nothing. They read one file at start: if it says
  * that an earlier backend on this box left locks of its own on a radio, those
@@ -13,13 +14,16 @@
  * directory (they name networks and radios), and are diagnostics only: nothing
  * reads them back for a decision, so a restart or a failed write loses nothing
  * that matters. At most 256 journal lines wait for the disk; past that new
- * events are dropped and counted in the status. At `steer` the coordinator
- * gets what was read and runs its own round beside the loop; its part is in
- * the same status and journal.
+ * events are dropped and counted in the status. At `steer` and `rescue` the
+ * coordinator gets what was read and runs its own round beside the loop; its
+ * part is in the same status and journal. There the stall watch also samples
+ * each client radio every 20 ms on its own timer and hands its fires to the
+ * coordinator, which asks the actuator for the move; stalls it held back are
+ * journal lines.
  *
  * `stop()` ends the loop and, within 2 s, waits for the round in flight,
  * closes the sender client, writes a final "stopped" status and drains the
- * journal. At `steer` it takes our locks off within that time, and the final
+ * journal. At `steer` and `rescue` it takes our locks off within that time, and the final
  * status names those that stayed. After that deadline nothing more is written.
  * Switched off at run time, the locks come off first, for up to 40 s; a
  * `stop()` meanwhile cuts that short.
@@ -58,6 +62,16 @@ import {
 	type SenderPort,
 } from "./sender-port.ts";
 import {
+	defaultStallWatchDeps,
+	STALL_TICK_MS,
+	type StallFire,
+	type StallHeld,
+	type StallRadio,
+	type StallStatus,
+	type StallStream,
+	StallWatch,
+} from "./stall-watch.ts";
+import {
 	createLeftoverSweep,
 	createSteering,
 	defaultSteerIo,
@@ -81,7 +95,7 @@ export const STATUS_REFRESH_MS = 10_000;
 export const JOURNAL_MAX_LINES = 2_000;
 
 export type WifiRoamingConfig = Readonly<{
-	level: "off" | "observe" | "steer";
+	level: "off" | "observe" | "steer" | "rescue";
 	exclude?: readonly string[] | undefined;
 	/** Whether a planned move may first take its link out of the bond. */
 	steer_move_path?: "in-bond" | "mark-first" | "auto" | undefined;
@@ -92,7 +106,12 @@ export function roamingBlocker(
 	config: WifiRoamingConfig | undefined,
 	twoRadioEnabled: boolean,
 ): "off" | "two-radio-coordinator-enabled" | null {
-	if (config?.level !== "observe" && config?.level !== "steer") return "off";
+	if (
+		config?.level !== "observe" &&
+		config?.level !== "steer" &&
+		config?.level !== "rescue"
+	)
+		return "off";
 	if (twoRadioEnabled) return "two-radio-coordinator-enabled";
 	return null;
 }
@@ -221,6 +240,17 @@ export type LossPort = Readonly<{
 	status(id: string): LossStatus | null;
 }>;
 
+/** The stall watch as the runtime drives it. */
+export type StallPort = Readonly<{
+	watch(radios: readonly StallRadio[]): void;
+	tick(): Promise<void>;
+	drain(): { fires: StallFire[]; held: StallHeld[]; dropped: number };
+	status(id: string): StallStatus | null;
+	close(): void;
+}>;
+
+export type RuntimeLevel = "observe" | "steer" | "rescue";
+
 export type RuntimeDeps = Readonly<{
 	now(): number;
 	sender: SenderPort;
@@ -229,6 +259,10 @@ export type RuntimeDeps = Readonly<{
 	io: RuntimeIo;
 	/** The level that moves radios; absent below it. */
 	steer?: SteerPort | undefined;
+	/** The stall watch, beside `steer`; its fires go to it. */
+	stall?: StallPort | undefined;
+	/** For the status; by default `steer` with a steer port, else `observe`. */
+	level?: RuntimeLevel | undefined;
 	setInterval(fn: () => void, ms: number): unknown;
 	clearInterval(handle: unknown): void;
 }>;
@@ -251,10 +285,12 @@ function statusDocument(
 	journalDropped: number,
 	lossDropped: number,
 	steer: SteerPort | undefined,
+	level: RuntimeLevel,
+	stallDropped: number | null,
 ): string {
-	const level = steer === undefined ? "observe" : "steer";
 	const part = steer === undefined ? {} : { steer: steer.status() };
-	return `${JSON.stringify({ level, state, startedAt, journalDropped, lossDropped, ...(status ?? {}), ...part }, null, 2)}\n`;
+	const stall = stallDropped === null ? {} : { stallDropped };
+	return `${JSON.stringify({ level, state, startedAt, journalDropped, lossDropped, ...stall, ...(status ?? {}), ...part }, null, 2)}\n`;
 }
 
 export function createObserverRuntime(deps: RuntimeDeps): ObserverRuntime {
@@ -271,6 +307,10 @@ export function createObserverRuntime(deps: RuntimeDeps): ObserverRuntime {
 	let journalPending = 0;
 	let journalDropped = 0;
 	let lastStatus: { body: string; at: number } | null = null;
+	const level: RuntimeLevel =
+		deps.level ?? (deps.steer === undefined ? "observe" : "steer");
+	/** Stall fires the watch dropped before the runtime took them. */
+	let stallDropped = 0;
 
 	/** The observer's status with each radio's dead-link record. */
 	const current = (): ObserverStatus | null => {
@@ -281,6 +321,9 @@ export function createObserverRuntime(deps: RuntimeDeps): ObserverRuntime {
 					radios: st.radios.map((r) => ({
 						...r,
 						loss: deps.loss.status(r.id),
+						...(deps.stall === undefined
+							? {}
+							: { stall: deps.stall.status(r.id) }),
 					})),
 				}
 			: null;
@@ -294,6 +337,8 @@ export function createObserverRuntime(deps: RuntimeDeps): ObserverRuntime {
 			journalDropped,
 			deps.loss.dropped(),
 			deps.steer,
+			level,
+			deps.stall === undefined ? null : stallDropped,
 		);
 
 	const writeStatus = async (state: "observing" | "stopped") => {
@@ -307,6 +352,8 @@ export function createObserverRuntime(deps: RuntimeDeps): ObserverRuntime {
 			journalDropped,
 			deps.loss.dropped(),
 			deps.steer,
+			level,
+			deps.stall === undefined ? null : stallDropped,
 		);
 		if (
 			state === "observing" &&
@@ -345,16 +392,22 @@ export function createObserverRuntime(deps: RuntimeDeps): ObserverRuntime {
 		if (stopped) return;
 		// Every admitted client radio, associated or not: a loss leaves it
 		// unassociated, and its record must stay.
+		const clients = read.radios.filter((r) => r.reserved === false);
 		deps.loss.watch(
-			read.radios
-				.filter((r) => r.reserved === false)
-				.map((r) => ({
-					id: r.id,
-					permanentMac: r.permanentMac,
-					ifname: r.ifname,
-					bssid: r.link ? r.link.bssid : null,
-					addresses: r.addresses,
-				})),
+			clients.map((r) => ({
+				id: r.id,
+				permanentMac: r.permanentMac,
+				ifname: r.ifname,
+				bssid: r.link ? r.link.bssid : null,
+				addresses: r.addresses,
+			})),
+		);
+		deps.stall?.watch(
+			clients.map((r) => ({
+				id: r.id,
+				ifname: r.ifname,
+				bssid: r.link ? r.link.bssid : null,
+			})),
 		);
 		const events = observer.round({
 			at: deps.now(),
@@ -392,6 +445,34 @@ export function createObserverRuntime(deps: RuntimeDeps): ObserverRuntime {
 			});
 	}, LOSS_TICK_MS);
 
+	/** Fires go to steering; stalls held back are journal lines. */
+	const stallTick = async (stall: StallPort) => {
+		await stall.tick();
+		if (stopped) return;
+		const { fires, held, dropped } = stall.drain();
+		stallDropped += dropped;
+		for (const fire of fires) deps.steer?.stalled(fire);
+		for (const { at, ...h } of held)
+			journal(
+				JSON.stringify({
+					at: deps.now(),
+					event: "stall-held",
+					...h,
+					stallAt: at,
+				}),
+			);
+	};
+	const { stall } = deps;
+	const stallHandle =
+		stall === undefined
+			? undefined
+			: deps.setInterval(() => {
+					if (!stopped)
+						stallTick(stall).catch((error: unknown) => {
+							logger.debug("wifi-roaming: stall watch failed", { error });
+						});
+				}, STALL_TICK_MS);
+
 	const retire = (why: "stop" | "flag-off") =>
 		deps.steer?.stop(why).catch((error: unknown) => {
 			logger.warn(`wifi-roaming: steering did not stop cleanly: ${error}`);
@@ -402,6 +483,8 @@ export function createObserverRuntime(deps: RuntimeDeps): ObserverRuntime {
 		const retired = retire("stop");
 		deps.clearInterval(handle);
 		deps.clearInterval(lossHandle);
+		if (stallHandle !== undefined) deps.clearInterval(stallHandle);
+		deps.stall?.close();
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		const deadline = new Promise<void>((resolve) => {
 			timer = setTimeout(resolve, STOP_DEADLINE_MS);
@@ -456,6 +539,11 @@ let sweep: ReturnType<typeof createLeftoverSweep> | null = null;
 /** A sweep being started: the file is still being read. */
 let sweepStart: Promise<void> | null = null;
 let session: () => StreamSession | undefined = () => undefined;
+
+/** The stall watch arms only on a stream that runs. */
+export function stallStreamOf(s: StreamSession | undefined): StallStream {
+	return { on: s?.state === "streaming", generation: s?.generation ?? 0 };
+}
 
 /** Where the level that moves radios learns whether a stream runs. */
 export function configureWifiRoaming(options: {
@@ -522,7 +610,8 @@ export async function initWifiRoaming(
 	if (current) return;
 	const blocker = roamingBlocker(config, twoRadioEnabled);
 	const before = switchOffs;
-	if (blocker !== null || config?.level !== "steer") await sweepLeftovers(dir);
+	const moving = config?.level === "steer" || config?.level === "rescue";
+	if (blocker !== null || !moving) await sweepLeftovers(dir);
 	// Switched off meanwhile: the switch-off found nothing running to end.
 	if (switchOffs !== before) return;
 	if (blocker === "off") return;
@@ -536,19 +625,35 @@ export async function initWifiRoaming(
 			.filter((mac): mac is string => mac !== undefined),
 	);
 	const now = () => Date.now();
-	const steering = config?.level === "steer";
+	const level =
+		config?.level === "rescue"
+			? "rescue"
+			: config?.level === "steer"
+				? "steer"
+				: "observe";
 	const sender: SenderPort = createSenderPort({
 		...defaultSenderPortDeps(now, SENDER_TIMEOUT_MS),
-		...(steering ? { reply: (stats) => steer?.reply(stats) } : {}),
+		...(moving ? { reply: (stats) => steer?.reply(stats) } : {}),
 	});
-	const steer = steering
+	let stall: StallWatch | undefined;
+	const steer = moving
 		? createSteering(defaultSteerIo(dir), {
 				movePath: config?.steer_move_path ?? "auto",
+				mode: level === "rescue" ? "rescue" : "steer",
+				stallCurrent: (fire) => stall?.current(fire) ?? false,
 				stream: () => session(),
 				poll: () => sender.poll(),
 				journal: (line) => runtime.note(line),
 			})
 		: undefined;
+	// The rescue level only: at steer the pair rules keep their partner checks.
+	if (steer !== undefined && level === "rescue")
+		stall = new StallWatch(
+			defaultStallWatchDeps(
+				() => stallStreamOf(session()),
+				(radio, ifname) => steer.hold(radio, ifname),
+			),
+		);
 	const runtime: ObserverRuntime = createObserverRuntime({
 		now,
 		sender,
@@ -556,15 +661,19 @@ export async function initWifiRoaming(
 		loss: new LossWatch(defaultLossWatchDeps(now)),
 		io: fileIo(dir),
 		steer,
+		stall,
+		level,
 		setInterval: (fn, ms) => setInterval(fn, ms),
 		clearInterval: (h) => clearInterval(h as ReturnType<typeof setInterval>),
 	});
 	current = runtime;
 	currentDir = dir;
 	logger.info(
-		steering
+		level === "steer"
 			? "wifi-roaming: started (level steer, moves and locks radios)"
-			: "wifi-roaming: observer started (level observe, acts on nothing)",
+			: level === "rescue"
+				? "wifi-roaming: started (level rescue, moves a radio only when it stalls)"
+				: "wifi-roaming: observer started (level observe, acts on nothing)",
 	);
 }
 

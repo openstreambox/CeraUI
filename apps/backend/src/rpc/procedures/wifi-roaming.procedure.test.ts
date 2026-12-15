@@ -41,7 +41,7 @@ afterEach(() => resetWifiMutationTokensForTests());
 
 describe("switching Wi-Fi roaming off", () => {
 	test("saves the level, keeps the rest, and then takes the locks off", async () => {
-		for (const level of ["steer", "observe"] as const) {
+		for (const level of ["steer", "rescue", "observe"] as const) {
 			const p = make({ level, exclude: ["02:00:00:00:00:0a"] });
 			expect(await p.run()).toEqual({ success: true });
 			expect(p.config.wifi_roaming).toEqual({

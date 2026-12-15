@@ -385,15 +385,16 @@ export const runtimeConfigSchema = z.object({
 
 	// Coordinated Wi-Fi roaming. `observe` reads the radios and the sender and
 	// records what a coordinator would do; it changes nothing on the box. `steer`
-	// also moves radios between access points and locks them there. `off` (or
-	// absence, which preserves serialized config bytes) only takes off locks that
-	// `steer` left behind.
+	// also moves radios between access points and locks them there. `rescue`
+	// moves a radio only when the stall watch finds it stalled on its access
+	// point. `off` (or absence, which preserves serialized config bytes) only
+	// takes off locks that `steer` or `rescue` left behind.
 	// `exclude`: permanent MACs of radios that are left out.
 	// `steer_move_path`: whether a planned move may first take its link out of
 	// the bond (`auto`: only when it has to).
 	wifi_roaming: z
 		.object({
-			level: z.enum(["off", "observe", "steer"]),
+			level: z.enum(["off", "observe", "steer", "rescue"]),
 			steer_move_path: z.enum(["in-bond", "mark-first", "auto"]).optional(),
 			exclude: z
 				.array(

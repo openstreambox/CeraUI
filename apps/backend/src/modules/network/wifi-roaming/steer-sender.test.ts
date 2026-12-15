@@ -323,3 +323,16 @@ describe("a new sample before the send", () => {
 		expect(world.polls).toBeGreaterThan(5);
 	});
 });
+
+describe("a stall move's fence", () => {
+	test("stands on the stream and its epoch, not on a report", () => {
+		const { world, sender } = setup();
+		world.now = undefined as unknown as number;
+		const basis = { kind: "stall", epoch: 4 } as const;
+		expect(sender.fence(basis)).toBeNull();
+		world.stream = { state: "streaming", epoch: 5 };
+		expect(sender.fence(basis)).toBe("stream-changed");
+		world.stream = { state: "idle", epoch: 4 };
+		expect(sender.fence(basis)).toBe("stream-changed");
+	});
+});
