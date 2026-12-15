@@ -142,3 +142,37 @@ describe("interface-name bound saved profiles", () => {
 		expect(interfaces[ONBOARD]?.saved[NETWORK]).toBe(FOR_ONBOARD);
 	});
 });
+
+describe("the active profile keeps its SSID", () => {
+	for (const order of ["active first", "active last"] as const) {
+		test(`an active unbound profile stays saved over an inactive bound one (${order})`, () => {
+			const onboard = makeInterface(0, "wlan0");
+			onboard.conn = UNBOUND;
+			const interfaces = { [ONBOARD]: onboard };
+			const register = {
+				unbound: () =>
+					registerSavedWifiConnection(interfaces, "", NETWORK, UNBOUND),
+				bound: () =>
+					registerSavedWifiConnection(
+						interfaces,
+						"",
+						NETWORK,
+						FOR_ONBOARD,
+						"wlan0",
+					),
+			};
+			if (order === "active first") {
+				register.unbound();
+				register.bound();
+			} else {
+				register.bound();
+				register.unbound();
+			}
+
+			expect(onboard.saved[NETWORK]).toBe(UNBOUND);
+			expect(onboard.savedAll[NETWORK]?.sort()).toEqual(
+				[FOR_ONBOARD, UNBOUND].sort(),
+			);
+		});
+	}
+});

@@ -657,13 +657,16 @@ setWifiRadioPublicationListener(() => {
   else ("interface names of the device and the connection didn't match"). It is
   recorded on that interface only, and on none when that interface is absent.
 
-  For one SSID, a MAC binding beats a name binding, which beats an unbound
-  profile, regardless of nmcli enumeration order. Within the same kind the first
-  profile listed keeps the SSID, except MAC bindings, where the last one wins.
+  For one SSID, the profile active on the interface keeps the SSID, so it can
+  still be disconnected. Otherwise a MAC binding beats a name binding, which
+  beats an unbound profile, regardless of nmcli enumeration order. Within the
+  same kind the first profile listed keeps the SSID, except MAC bindings, where
+  the last one wins.
 */
 const SAVED_UNBOUND = 0;
 const SAVED_BY_INTERFACE_NAME = 1;
 const SAVED_BY_MAC = 2;
+const SAVED_ACTIVE = 3;
 
 const savedBindings = new WeakMap<WifiInterface, Map<SSID, number>>();
 
@@ -690,15 +693,16 @@ export function registerSavedWifiConnection(
 			bindings = new Map();
 			savedBindings.set(wifiInterface, bindings);
 		}
+		const rank = uuid === wifiInterface.conn ? SAVED_ACTIVE : binding;
 		const held = bindings.get(ssid);
 		const claims =
 			wifiInterface.saved[ssid] === undefined ||
 			held === undefined ||
-			binding > held ||
-			(binding === SAVED_BY_MAC && held === SAVED_BY_MAC);
+			rank > held ||
+			(rank === SAVED_BY_MAC && held === SAVED_BY_MAC);
 		if (claims) {
 			wifiInterface.saved[ssid] = uuid;
-			bindings.set(ssid, binding);
+			bindings.set(ssid, rank);
 		}
 		rememberSavedUuid(wifiInterface, ssid, uuid);
 	}
@@ -743,8 +747,10 @@ export async function wifiUpdateSavedConns(
 			savedConnectionsRefresh === refresh &&
 			Object.keys(current).length === snapshots.length &&
 			snapshots.every(
-				({ macAddress, original }) =>
+				({ macAddress, original, shadow }) =>
 					current[macAddress] === original &&
+					// Profiles bound by interface name follow the name.
+					original.ifname === shadow.ifname &&
 					(incarnationCurrent?.(original.ifname) ?? true),
 			)
 		);

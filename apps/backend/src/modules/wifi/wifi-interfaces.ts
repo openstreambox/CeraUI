@@ -897,6 +897,7 @@ async function discoverWifiDevices() {
 	let newDevices = false;
 	let statusChange = false;
 	let unavailableDevices = false;
+	let renamedDevices = false;
 
 	const topologyGeneration = getNetifTopologyGeneration();
 	const lifetimes = new Map<string, NetdevCapture>();
@@ -1338,6 +1339,12 @@ async function discoverWifiDevices() {
 
 							if (ifname !== wifiInterface.ifname) {
 								wifiInterface.ifname = ifname;
+								// Saved profiles bound by interface name belong to the
+								// old name: withdraw them until the rebuild below.
+								wifiInterface.saved = {};
+								wifiInterface.savedAll = {};
+								wifiInterface.savedKeyMgmt = {};
+								renamedDevices = true;
 								statusChange = true;
 							}
 							if (conn !== wifiInterface.conn) {
@@ -1766,7 +1773,7 @@ async function discoverWifiDevices() {
 	}
 	withdrawStaleRows();
 
-	if (newDevices) {
+	if (newDevices || renamedDevices) {
 		await wifiUpdateSavedConns(
 			signal,
 			undefined,
