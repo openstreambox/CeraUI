@@ -264,6 +264,17 @@ test("a wedged link-restart Stop restarts the engine once and the restart brings
 	expect(f.calls).toEqual(["announce:new_address"]);
 });
 
+test("the idle under a recovered wedge resumes no deferred restoration: the restart is the one Start", async () => {
+	let resumed = 0;
+	const f = fixture({ onReconciledIdle: () => resumed++ });
+	await f.startLive();
+	const link = await f.linkRestart();
+	expect(await link.done).toBe("started");
+	expect(f.restarts()).toBe(1);
+	expect(f.origins()).toEqual(["ui", "link-recovery"]);
+	expect(resumed).toBe(0);
+});
+
 test("the restart claim recovers a wedge once; the session reads idle under it", async () => {
 	const f = fixture();
 	await f.startLive();

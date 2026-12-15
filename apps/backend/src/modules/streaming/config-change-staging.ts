@@ -230,6 +230,13 @@ export function captureWritePending(deps = defaultStagingDeps): boolean {
 	return switching || staged !== undefined || captureRecoveryPending(deps);
 }
 
+let inputSwitchEnded: (() => void) | undefined;
+
+/** One listener for the end of every input switch, whatever its result. */
+export function onInputSwitchEnd(listener: () => void): void {
+	inputSwitchEnded = listener;
+}
+
 export async function duringInputSwitch<T>(
 	run: () => Promise<T>,
 ): Promise<T | undefined> {
@@ -239,6 +246,7 @@ export async function duringInputSwitch<T>(
 		return await run();
 	} finally {
 		switching = false;
+		inputSwitchEnded?.();
 	}
 }
 

@@ -20360,7 +20360,7 @@
 	],
 	"dependencies": {
 		"apps/backend/src/helpers/config-schemas.ts": "2bc43c89693d5c68dc85427cf7f7547cc9f800d8ff1b98595e48c23475563a6a",
-		"apps/backend/src/main.ts": "7beedb3d7c716698ba42adbb3238314a2f899b9909296198cb3fc5135d865b37",
+		"apps/backend/src/main.ts": "deb7d46f1d13278c952429a2aa54880d6b4f638ba2063427f5ae8e2b79fef4aa",
 		"apps/backend/src/mocks/mock-service.ts": "6ae24e1466c4a9807583b680224b70b1151fee6e2109665fa3588a19b3f97ffd",
 		"apps/backend/src/mocks/providers/streaming.ts": "75b66fd2f9522b848218dba5f0338473434c0837c5878bab5d3747c12177c925",
 		"apps/backend/src/mocks/scenario-control.ts": "3eb585b206dc2ed1a2db94313deb3deb0dda251addfc332e9327bcd147c31893",

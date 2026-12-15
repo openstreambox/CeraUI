@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { newBoundStream } from "../modules/streaming/authority-stop.ts";
 import { StreamStartFailure } from "../modules/streaming/start-failure-taxonomy.ts";
 import {
 	createStreamSessionOrchestrator,
@@ -40,6 +41,79 @@ async function settleMicrotasks(): Promise<void> {
 }
 
 describe("stream session orchestrator", () => {
+	test("passive authority release notifies when an unconfirmed session becomes idle", async () => {
+		const released = Promise.withResolvers<void>();
+		let resumption = 0;
+		const orchestrator = createStreamSessionOrchestrator({
+			initialLiveness: "unknown",
+			createAttemptId: attemptIds(),
+			setStreamingStatus: () => {},
+			streamAuthority: () => true,
+			stopRuntime: async (_generation, _confirm, request) => {
+				expect(request?.observeOnly).toBe(true);
+				await released.promise;
+			},
+			queryRuntime: async () => "unknown",
+			onReconciledIdle: () => {
+				resumption++;
+			},
+		});
+		orchestrator.noteEngineStatus({
+			type: "status",
+			seq: 1,
+			state: "idle",
+			streaming: false,
+			vacant: true,
+		});
+		expect(orchestrator.streamLiveness()).toBe("unknown");
+		expect(resumption).toBe(0);
+
+		released.resolve();
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		expect(orchestrator.streamLiveness()).toBe("idle");
+		expect(resumption).toBe(1);
+	});
+
+	for (const handback of [false, true]) {
+		test(`a retirement held past its release bound notifies on the later idle (${handback ? "another engine" : "the same engine"})`, async () => {
+			let resumption = 0;
+			let released = false;
+			const orchestrator = createStreamSessionOrchestrator({
+				initialLiveness: "unknown",
+				createAttemptId: attemptIds(),
+				setStreamingStatus: () => {},
+				streamAuthority: () => true,
+				stopTarget: () => newBoundStream("instance-a", "stream-a", true),
+				stopRuntime: async (_generation, _confirm, request) => {
+					if (!released) throw new Error("release_deadline");
+					if (handback) request?.noteAdmissionHandback?.();
+				},
+				queryRuntime: async () => "unknown",
+				onReconciledIdle: () => {
+					expect(orchestrator.snapshot().state).toBe("idle");
+					resumption++;
+				},
+			});
+			const idle = {
+				type: "status",
+				seq: 1,
+				state: "idle",
+				streaming: false,
+				vacant: true,
+			} as const;
+			orchestrator.noteEngineStatus(idle);
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			expect(orchestrator.streamLiveness()).toBe("unknown");
+			expect(resumption).toBe(0);
+
+			released = true;
+			orchestrator.noteEngineStatus({ ...idle, seq: 2 });
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			expect(orchestrator.streamLiveness()).toBe("idle");
+			expect(resumption).toBe(1);
+		});
+	}
+
 	test("characterizes merged one-shot behavior for a retriable connect failure", async () => {
 		// Given merged Todo 27 behavior and a connect-phase engine outage.
 		let launches = 0;
