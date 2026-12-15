@@ -222,8 +222,7 @@ const DEFAULT_PROVIDER_ID: ProviderSelection = "ceralive";
 /**
  * Get the current provider endpoint configuration
  */
-function getCurrentProvider(): CloudProviderEndpoint {
-	const config = getConfig();
+function getCurrentProvider(config = getConfig()): CloudProviderEndpoint {
 	const providerId = config.remote_provider ?? DEFAULT_PROVIDER_ID;
 
 	// Handle custom provider
@@ -625,21 +624,13 @@ export async function setRemoteConfig(params: SetRemoteConfigParams) {
 	if (remoteKey === undefined) {
 		throw new Error("setRemoteConfig requires either remote_key or token");
 	}
+	const before = getCurrentProvider(config);
+	const keyChanged = config.remote_key !== remoteKey;
+
 	config.remote_key = remoteKey;
 	if (params.device_id !== undefined) {
 		config.device_id = params.device_id;
 	}
-	// The old relay's key and an address beside it go with the relay. A manual
-	// receiver saved on its own is the operator's and stays.
-	if (config.relay_server || !config.srtla_addr) {
-		config.srtla_addr = undefined;
-		config.srtla_port = undefined;
-		config.srt_streamid = undefined;
-		config.relay_streamid_override = undefined;
-		config.selected_ingest_endpoint = undefined;
-	}
-	config.relay_server = undefined;
-	config.relay_account = undefined;
 
 	// Update provider if specified
 	if (params.provider !== undefined) {
@@ -654,6 +645,28 @@ export async function setRemoteConfig(params: SetRemoteConfigParams) {
 		config.custom_provider = undefined;
 	}
 
+	const after = getCurrentProvider(config);
+	const ownerChanged =
+		keyChanged ||
+		before.id !== after.id ||
+		(setup.remote_endpoint_host === undefined && before.host !== after.host) ||
+		(setup.remote_endpoint_path === undefined && before.path !== after.path) ||
+		(setup.remote_endpoint_secure !== false && before.secure !== after.secure);
+
+	if (ownerChanged) {
+		// The old relay's key and an address beside it go with the relay. A manual
+		// receiver saved on its own is the operator's and stays.
+		if (config.relay_server || !config.srtla_addr) {
+			config.srtla_addr = undefined;
+			config.srtla_port = undefined;
+			config.srt_streamid = undefined;
+			config.relay_streamid_override = undefined;
+			config.selected_ingest_endpoint = undefined;
+		}
+		config.relay_server = undefined;
+		config.relay_account = undefined;
+	}
+
 	saveConfig();
 	broadcastConfig(config);
 
@@ -663,8 +676,9 @@ export async function setRemoteConfig(params: SetRemoteConfigParams) {
 	replaced?.terminate();
 	await remoteConnect();
 
-	// Clear the remote relays when switching to a different remote key/provider
-	if (await updateCachedRelays(undefined)) {
+	// Clear the remote relays when switching to a different remote key/provider.
+	// A kept relay cannot start without them.
+	if (ownerChanged && (await updateCachedRelays(undefined))) {
 		broadcastMsg("relays", buildRelaysMsg());
 	}
 }

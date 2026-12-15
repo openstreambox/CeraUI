@@ -294,6 +294,77 @@ for (const [name, receiver] of [
 	});
 }
 
+/** Saves the key and provider in use again; empty, so nothing is dialled. */
+async function saveSameKey(): Promise<void> {
+	Object.assign(getConfig(), { remote_key: "", remote_provider: "belabox" });
+	await setRemoteConfig({ remote_key: "", provider: "belabox" });
+}
+
+test("saving the same key again keeps a slot stored by its ID alone", async () => {
+	getConfig().selected_ingest_endpoint = "slot-a";
+
+	await saveSameKey();
+
+	expect(getConfig().selected_ingest_endpoint).toBe("slot-a");
+});
+
+test("saving the same key again keeps a chosen relay and its typed override", async () => {
+	const chosen = {
+		relay_server: "b",
+		relay_account: "two",
+		relay_streamid_override: "typed",
+	};
+	await save(chosen);
+
+	await saveSameKey();
+
+	expect(getConfig()).toMatchObject(chosen);
+	// Before the cloud has sent its relay list again.
+	expect(await updateConfig({})).toMatchObject({
+		srtlaAddr: "127.0.0.4",
+		srtlaPort: 7001,
+		streamid: "typed",
+	});
+});
+
+test("saving the same key again keeps a manual stream ID when the relay returns without accounts", async () => {
+	Object.assign(getConfig(), {
+		relay_server: "a",
+		srt_streamid: "live/own",
+		relay_streamid_override: "typed",
+	});
+
+	await saveSameKey();
+	getConfig().remote_key = "k";
+	await push({});
+
+	expect(getConfig().srt_streamid).toBe("live/own");
+	expect(await updateConfig({})).toMatchObject({
+		srtlaAddr: "127.0.0.3",
+		streamid: "typed",
+	});
+});
+
+test("another custom provider host with the same key drops the old relay and its list", async () => {
+	const custom_provider = { name: "Mine", host: "old.example" };
+	Object.assign(getConfig(), RELAY, {
+		remote_key: "",
+		remote_provider: "custom",
+		custom_provider,
+	});
+
+	await setRemoteConfig({
+		remote_key: "",
+		provider: "custom",
+		custom_provider: { ...custom_provider, host: "new.example" },
+	});
+
+	expect(getConfig().relay_server).toBeUndefined();
+	expect(getConfig().relay_account).toBeUndefined();
+	expect(getConfig().relay_streamid_override).toBeUndefined();
+	expect(getRelays()).toBeUndefined();
+});
+
 test("a left-over stream ID does not keep the account out when servers come first", async () => {
 	Object.assign(getConfig(), { remote_key: "k", srt_streamid: "left-over" });
 	setRelaysCacheMock(undefined);
