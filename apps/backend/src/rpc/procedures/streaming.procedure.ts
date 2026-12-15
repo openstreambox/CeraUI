@@ -1068,6 +1068,13 @@ function fillsPassSaveGates(
 	).supported;
 }
 
+/** Put back every key `before` held and drop the ones it did not. */
+function restoreConfig(config: RuntimeConfig, before: RuntimeConfig): void {
+	for (const key of Object.keys(config) as (keyof RuntimeConfig)[])
+		if (!(key in before)) delete config[key];
+	Object.assign(config, before);
+}
+
 export const setConfigProcedure = liveWriteProcedure
 	.input(streamingSetConfigInputSchema)
 	.output(streamingSetConfigOutputSchema)
@@ -1427,37 +1434,27 @@ export const setConfigProcedure = liveWriteProcedure
 		)
 			return { success: false, applied: {}, configChange: { result: "busy" } };
 
+		// Everything from here to the write is synchronous. If the write fails the
+		// live config goes back to this, so no Start, reconnect or later save acts
+		// on settings the caller was told were not saved.
+		const before = { ...config };
 		if (input.srt_latency !== undefined)
 			config.srt_latency = Math.max(input.srt_latency, SRTLA_MIN_LATENCY_MS);
 		if (input.fec_enabled !== undefined) config.fec_enabled = input.fec_enabled;
 		if (input.recovery_mode !== undefined)
 			config.recovery_mode = input.recovery_mode;
-		if (input.delay !== undefined) {
-			config.delay = input.delay;
-			noteAudioSaved("delay");
-		}
+		if (input.delay !== undefined) config.delay = input.delay;
 		if (input.pipeline !== undefined) config.pipeline = input.pipeline;
-		if (input.acodec !== undefined) {
-			config.acodec = input.acodec;
-			noteAudioSaved("acodec");
-		}
-		if (input.asrc !== undefined) {
-			config.asrc = input.asrc;
-			noteAudioSaved("asrc");
-		}
-		if (audioInputs !== undefined) {
+		if (input.acodec !== undefined) config.acodec = input.acodec;
+		if (input.asrc !== undefined) config.asrc = input.asrc;
+		if (audioInputs !== undefined)
 			config.audio_inputs = storedAudioInputs(audioInputs, audioConfig);
-			noteAudioSaved("audio_inputs");
-		}
 		// Never staged behind `apply_now`: the engine fixes its audio backend when
 		// it builds the graph and answers a live reload with `applies:
 		// "next-session"`, so this can only ever take effect at the next start.
 		if (input.audio_backend !== undefined)
 			config.audio_backend = input.audio_backend;
-		if (input.max_br !== undefined) {
-			noteBitratePreferenceWrite(config);
-			config.max_br = clampBitrate(input.max_br);
-		}
+		if (input.max_br !== undefined) config.max_br = clampBitrate(input.max_br);
 		if (input.balancer !== undefined) config.balancer = input.balancer;
 		if (input.resolution !== undefined) config.resolution = input.resolution;
 		if (input.framerate !== undefined) config.framerate = input.framerate;
@@ -1626,6 +1623,18 @@ export const setConfigProcedure = liveWriteProcedure
 			applied.pipeline = config.pipeline;
 		}
 
+		try {
+			saveConfig();
+		} catch (error) {
+			restoreConfig(config, before);
+			throw error;
+		}
+		// Only a save that reached the disk outranks a Start in progress.
+		if (input.delay !== undefined) noteAudioSaved("delay");
+		if (input.acodec !== undefined) noteAudioSaved("acodec");
+		if (input.asrc !== undefined) noteAudioSaved("asrc");
+		if (audioInputs !== undefined) noteAudioSaved("audio_inputs");
+		if (input.max_br !== undefined) noteBitratePreferenceWrite(config);
 		if (shouldUseMocks()) {
 			setMockEncoderConfig({
 				pipeline: applied.pipeline,
@@ -1635,8 +1644,6 @@ export const setConfigProcedure = liveWriteProcedure
 				max_br: applied.max_br,
 			});
 		}
-
-		saveConfig();
 		if (input.composition !== undefined)
 			noteCompositionWrite(config, compositionGrant);
 		broadcastConfig(config);
