@@ -502,6 +502,9 @@ export async function start(
 			error: typeof err === "string" ? err : "start_invalid",
 			reason: typeof err === "string" ? err : "start_invalid",
 			phase: "params",
+			// A string is a receiver name that did not resolve, which a retry may
+			// fix. Anything else is a setting or a save refused here.
+			...(typeof err === "string" ? {} : { local: true as const }),
 		};
 	}
 
