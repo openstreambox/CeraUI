@@ -360,8 +360,8 @@ export async function updateConfig(
 		config.relay_account = undefined;
 	}
 
-	if (params.relay_streamid_override !== undefined)
-		config.relay_streamid_override = params.relay_streamid_override;
+	// Also when empty: one saved meanwhile belongs to the destination replaced here.
+	config.relay_streamid_override = params.relay_streamid_override;
 
 	if (!params.relay_server || !params.relay_account) {
 		convertManualToRemoteRelay();

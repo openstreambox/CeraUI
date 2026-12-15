@@ -46,13 +46,16 @@ export function dropsStreamIdOverride(
 
 	if (requested.relay_server) {
 		if (!sameRelayId(saved.relay_server, requested.relay_server)) return true;
-	} else if (requested.srtla_addr) {
+	} else if (
+		requested.srtla_addr ||
+		// A save ignores a port without its address, a Start sends to it.
+		(by === "start" && requested.srtla_port !== undefined)
+	) {
 		if (
 			by === "save" ||
 			saved.relay_server ||
-			requested.srtla_addr !== saved.srtla_addr ||
-			(requested.srtla_port !== undefined &&
-				requested.srtla_port !== saved.srtla_port)
+			(requested.srtla_addr || saved.srtla_addr) !== saved.srtla_addr ||
+			(requested.srtla_port ?? saved.srtla_port) !== saved.srtla_port
 		)
 			return true;
 	}

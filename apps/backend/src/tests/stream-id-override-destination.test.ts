@@ -3,7 +3,7 @@
  * Start that moves the destination without naming one must not send the old
  * relay's key to the new receiver.
  */
-import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,6 +26,7 @@ import {
 	initPipelines,
 	setMockHardware,
 } from "../modules/streaming/pipelines.ts";
+import * as srtla from "../modules/streaming/srtla.ts";
 import { updateConfig } from "../modules/streaming/streaming.ts";
 import { setConfigProcedure } from "../rpc/procedures/streaming.procedure.ts";
 import { makeRpcContext } from "./helpers/bond-toggle-fixture.ts";
@@ -209,4 +210,53 @@ test("a Start that repeats the saved relay keeps a typed override", async () => 
 	const start = await updateConfig({ relay_server: "a", relay_account: "one" });
 	expect(start.streamid).toBe("old-relay-key");
 	expect((await ownStart()).slice(1)).toEqual([7000, "old-relay-key"]);
+});
+
+test("a Start that names only another port uses its own stream ID and saves that", async () => {
+	await save({ ...MANUAL, relay_streamid_override: "typed-key" });
+	// The saved port again is the saved destination.
+	expect((await updateConfig({ srtla_port: 6000 })).streamid).toBe("typed-key");
+
+	const start = await updateConfig({ srtla_port: 6001 });
+	const expected = ["127.0.0.2", 6001, "live/own"];
+	expect([start.srtlaAddr, start.srtlaPort, start.streamid]).toEqual(expected);
+	expect(await ownStart()).toEqual(expected);
+});
+
+test("a port alone names a manual receiver also while a relay is saved", async () => {
+	await save(RELAY);
+	// Older settings can hold a manual receiver next to the relay.
+	Object.assign(getConfig(), MANUAL);
+	expect((await updateConfig({ srtla_port: 6000 })).streamid).toBe("live/own");
+	expect(await ownStart()).toEqual(OWN);
+});
+
+test("saving a port without an address moves nothing and keeps the override", async () => {
+	await save({ ...MANUAL, relay_streamid_override: "typed-key" });
+	await save({ srtla_port: 6001 });
+	expect(await ownStart()).toEqual(["127.0.0.2", 6000, "typed-key"]);
+});
+
+test("a relay saved during a Start leaves no key behind for the Start's receiver", async () => {
+	await save(MANUAL);
+	const looking = Promise.withResolvers<void>();
+	const found = Promise.withResolvers<void>();
+	const lookup = spyOn(srtla, "resolveSrtla").mockImplementation(
+		async (address) => {
+			looking.resolve();
+			await found.promise;
+			return address;
+		},
+	);
+	try {
+		const start = updateConfig(MANUAL);
+		await looking.promise;
+		await save(RELAY);
+		found.resolve();
+		expect((await start).streamid).toBe("live/own");
+		expect(await ownStart()).toEqual(OWN);
+	} finally {
+		found.resolve();
+		lookup.mockRestore();
+	}
 });
