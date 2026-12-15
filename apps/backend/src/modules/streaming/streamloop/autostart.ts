@@ -181,6 +181,7 @@ export async function autoStartStream(
 				undefined,
 				startAudio,
 				config,
+				c.receiver,
 			);
 			if (!launched.success) {
 				throw new StreamStartFailure(
