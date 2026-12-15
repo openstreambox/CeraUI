@@ -918,6 +918,26 @@ describe("SourceSection — one option pattern (live design pass)", () => {
 		url: "srt://192.168.1.100:4001",
 	};
 
+	it.each([HDMI_CAPTURE, NET_SRT])(
+		"shows No audio on the selected $id source when audio is off",
+		(source) => {
+			const { container } = mount({
+				sources: sourcesMsg([source, netRtmp(true)]),
+				capabilities: CAPS,
+				config: { source: source.id, asrc: "No audio" },
+				selectedAudioSource: "No audio",
+			});
+			const row = container.querySelector(
+				`[data-testid="source-row-${source.id}"]`,
+			);
+			expect(row?.textContent).toContain("No audio");
+			expect(row?.textContent).not.toContain("Includes audio");
+			expect(
+				container.querySelector('[data-testid="source-row-rtmp"]')?.textContent,
+			).toContain("Includes audio");
+		},
+	);
+
 	it("summarises the selected source inside its own option, never repeating its name or its audio", () => {
 		const { container } = mount({
 			sources: sourcesMsg([RODE, netRtmp(true), NET_SRT, VIRTUAL_TEST]),
@@ -1798,9 +1818,11 @@ describe("SourceSection — Auto resolved preview (T6)", () => {
 				resolved_asrc_reason: "no-capture-audio",
 			},
 		});
-		expect(
-			container.querySelector('[data-testid="audio-no-capture"]'),
-		).not.toBeNull();
+		const band = container.querySelector('[data-testid="audio-no-capture"]');
+		expect(band?.textContent).toContain("A saved mix can still supply audio.");
+		expect(band?.textContent).not.toContain(
+			"Streaming continues without audio",
+		);
 		expect(
 			container.querySelector('[data-testid="audio-no-same-device"]'),
 		).toBeNull();
