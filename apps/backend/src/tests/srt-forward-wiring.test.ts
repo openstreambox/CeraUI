@@ -60,6 +60,7 @@ import {
 	tryAcquireModemMutation,
 } from "../modules/streaming/lifecycle-admission.ts";
 import * as srtla from "../modules/streaming/srtla.ts";
+import { srtlaSendExec } from "../modules/streaming/streamloop/exec-paths.ts";
 import {
 	getStreamingProcesses,
 	stopAll,
@@ -311,7 +312,10 @@ test.each([
 		}
 		while (!spawned) await Bun.sleep(1);
 		// Only the sender this attempt launched may confirm a held adapter.
-		expect(telemetryOptions).toMatchObject({ senderPid: 4242 });
+		expect(telemetryOptions).toMatchObject({
+			senderPid: 4242,
+			senderExecutable: srtlaSendExec,
+		});
 		expect(released).not.toHaveBeenCalled();
 		expect(getCarryingLiveness()).not.toBe("streaming");
 		expect(currentLifecycleHolder()).toBe("streaming");
