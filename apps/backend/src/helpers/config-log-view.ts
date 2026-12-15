@@ -38,6 +38,7 @@ export const LOGGABLE_CONFIG_FIELDS: ReadonlySet<keyof RuntimeConfig> = new Set<
 	"max_br",
 	"delay",
 	"balancer",
+	"balancer_aimd_migrated",
 	"resolution",
 	"framerate",
 	"video_codec",

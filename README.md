@@ -49,7 +49,9 @@ See the [harness contract](apps/backend/test-harness/journal-conformance/README.
 
 **Streaming settings RPC [EXISTS].** Settings clients can save the producer's
 balancer selection or clear a saved codec with `video_codec: null` for the next
-start. Saved keys, defaults and passthrough choices remain unchanged. See the
+start. The default balancer is `aimd`; a stored `adaptive` moves to `aimd` once
+at load and a later `adaptive` choice is kept. Passthrough choices remain
+unchanged. See the
 [settings contract](apps/backend/docs/agents/streaming-rpc-procedures.md#format-settings-exists).
 
 **Audio input backend [EXISTS; hardware qualification owed].** Capable engines
