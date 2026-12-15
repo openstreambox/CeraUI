@@ -274,10 +274,6 @@ export class SteerPolicy {
 		const notes: SteerNote[] = [];
 		const nets = [...new Set(radios.map((r) => r.net))].sort();
 		this.unread(radios.map((r) => r.id));
-		// Time off the list is no delivery: a stall's recovery starts again.
-		const listed = new Set(radios.map((r) => r.id));
-		for (const [id, rec] of this.records)
-			if (!listed.has(id) && rec.stall !== null) rec.stall.aliveSince = null;
 		for (const r of radios) this.follow(r, radios, now, !world.repairsOpen);
 		// A hold ends at the sighting, whether or not a move is ready just then:
 		// by the time one is, the sighting may be too old.
@@ -380,12 +376,15 @@ export class SteerPolicy {
 
 	/**
 	 * Radios nobody could read this round, all but `read`. What they delivered
-	 * until now proves nothing about the gap, so that starts over. The tries
-	 * stay: coming back is no recovery.
+	 * until now proves nothing about the gap, so that starts over, for a stall
+	 * too. The tries stay: coming back is no recovery.
 	 */
 	unread(read: readonly string[] = []): void {
-		for (const [id, { revive }] of this.records)
-			if (revive !== null && !read.includes(id)) revive.aliveSince = null;
+		for (const [id, { revive, stall }] of this.records) {
+			if (read.includes(id)) continue;
+			if (revive !== null) revive.aliveSince = null;
+			if (stall !== null) stall.aliveSince = null;
+		}
 	}
 
 	private follow(
