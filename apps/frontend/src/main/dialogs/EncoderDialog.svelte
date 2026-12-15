@@ -85,6 +85,16 @@ export interface EncoderConfig {
 	// mid-stream. Absent/false is the unchanged "apply on next start" default —
 	// a mid-broadcast restart is never implied by the save alone.
 	applyNow?: boolean;
+	// The axes on this draft the dialog filled in itself (a fallback for an axis
+	// the device stores nothing for), as opposed to ones the operator chose. They
+	// are written only while the device still stores none, and `encodeSeen` holds
+	// the encode axes the device stored when the dialog chose them.
+	automaticAxes?: readonly ('resolution' | 'framerate')[];
+	encodeSeen?: {
+		source: string | null;
+		resolution: Resolution | null;
+		framerate: Framerate | null;
+	};
 }
 </script>
 
@@ -121,6 +131,7 @@ import {
 	axisCeiling,
 	bitrateBoundsFromCaps,
 	clampBitrateToBounds,
+	deliversAutomaticMode,
 	type FramerateOption,
 	framerateOptionsForResolution,
 	offeredAxes,
@@ -333,6 +344,9 @@ function seedDraft(fromSaved: boolean): void {
 	}
 	seededResolution = localResolution;
 	seededFramerate = localFramerate;
+	// Every open decides its own apply timing: a choice made before a Cancel must
+	// never ride a later Save.
+	applyMode = 'nextStart';
 	seededBitrate = localBitrate;
 	seededOverlay = localOverlay;
 	seededFailoverPolicy = localFailoverPolicy;
@@ -468,27 +482,110 @@ function sourceIcon(source: StreamSource) {
 	return Video;
 }
 
-// Restart-required edits made mid-stream → "applies on next start" badges. The
-// edit test is against the open-time seed so an untouched field stays quiet.
-const resolutionAppliesNextStart = $derived(
-	appliesOnNextStart('resolution', isStreaming, localResolution !== seededResolution),
+// Resolution/framerate stay capability-gated against the active source's override
+// support; when no source is known (federated mount) they pass through and the
+// consumer re-gates on the pipeline.
+const allowResolution = $derived(activeSource?.supportsResolutionOverride ?? true);
+const allowFramerate = $derived(activeSource?.supportsFramerateOverride ?? true);
+// Whether the DEVICE stores each axis, read live. With nothing stored the dialog
+// shows a fallback the device never received, and the engine encodes its own
+// default, which need not match it, so Save must write the shown value. The bound
+// draft is not evidence (it keeps a value whose save was refused), and a value
+// another session saves while the dialog is open counts as soon as it arrives.
+const storedResolution = $derived(savedConfig?.resolution);
+const storedFramerate = $derived(savedConfig?.framerate);
+// The fallback rule needs a connected source: its override support and its modes
+// are then real, rather than the pass-through default above or the empty ladder
+// of an unplugged camera.
+const sourcePresent = $derived(activeSource?.available === true);
+const resolutionMoved = $derived(localResolution !== seededResolution);
+const framerateMoved = $derived(localFramerate !== seededFramerate);
+// The backend pairs a written axis with the companion the device keeps unless
+// that companion is written too. A fallback was picked against the companion the
+// dialog shows, so it is written only when the device will pair it with exactly
+// that one: otherwise (another session stored a different companion, or the
+// draft holds a refused one) it could ask for a mode the source does not offer.
+const resolutionPairsOnDevice = $derived(
+	storedFramerate === undefined ||
+		storedFramerate === localFramerate ||
+		(allowFramerate && framerateMoved),
 );
-const framerateAppliesNextStart = $derived(
-	appliesOnNextStart('framerate', isStreaming, localFramerate !== seededFramerate),
+const frameratePairsOnDevice = $derived(
+	storedResolution === undefined ||
+		storedResolution === localResolution ||
+		(allowResolution && resolutionMoved),
 );
-
+// A fallback Save would write: the device stores nothing for the axis, and the
+// fallback pairs with what the device keeps.
+const resolutionFallback = $derived(
+	allowResolution &&
+		!resolutionMoved &&
+		sourcePresent &&
+		storedResolution === undefined &&
+		resolutionPairsOnDevice,
+);
+const framerateFallback = $derived(
+	allowFramerate &&
+		!framerateMoved &&
+		sourcePresent &&
+		storedFramerate === undefined &&
+		frameratePairsOnDevice,
+);
+// A fallback the operator never chose must be a mode the source really delivers,
+// paired with the companion the device ends up with (`deliversAutomaticMode`):
+// the backend refuses the WHOLE save otherwise, taking the operator's own edit
+// down with it, and a camera negotiates only what it enumerates. Both fallbacks
+// together are tried first, then the resolution alone, so a deliverable
+// resolution is still written when the fallback framerate beside it is not.
+const acceptedFallbacks = $derived.by((): { resolution: boolean; framerate: boolean } => {
+	const attempts = [
+		{ resolution: resolutionFallback, framerate: framerateFallback },
+		{ resolution: resolutionFallback, framerate: false },
+	];
+	for (const attempt of attempts) {
+		if (!attempt.resolution && !attempt.framerate) continue;
+		const writesResolution = (allowResolution && resolutionMoved) || attempt.resolution;
+		const writesFramerate = (allowFramerate && framerateMoved) || attempt.framerate;
+		const target = {
+			resolution: writesResolution ? localResolution : storedResolution,
+			framerate: writesFramerate ? localFramerate : storedFramerate,
+		};
+		if (deliversAutomaticMode(activeSource, savedConfig?.input_mode, target)) return attempt;
+	}
+	return { resolution: false, framerate: false };
+});
 // A restart-requiring edit while live is the ONLY case that gets a choice. The
-// default stays 'nextStart' so a save can never surprise a live broadcast.
+// default stays 'nextStart' so a save can never surprise a live broadcast. A
+// filled-in axis never rides an apply-now save (the backend drops it there
+// too): its staged commit would land after a value another session may have
+// stored meanwhile. So only the operator's own moves offer the choice, and
+// choosing "now" leaves the fills for a later save.
 const choiceRequired = $derived(
 	restartChoiceRequired(isStreaming, [
-		...(localResolution !== seededResolution ? ['resolution'] : []),
-		...(localFramerate !== seededFramerate ? ['framerate'] : []),
+		...(allowResolution && resolutionMoved ? ['resolution'] : []),
+		...(allowFramerate && framerateMoved ? ['framerate'] : []),
 	]),
 );
 let applyMode = $state<'nextStart' | 'now'>('nextStart');
 $effect(() => {
 	if (!choiceRequired) applyMode = 'nextStart';
 });
+const applyNowChosen = $derived(choiceRequired && applyMode === 'now');
+const resolutionFilled = $derived(acceptedFallbacks.resolution && !applyNowChosen);
+const framerateFilled = $derived(acceptedFallbacks.framerate && !applyNowChosen);
+// What Save writes for each axis: the operator moved it, or a fill-in.
+const resolutionUnsaved = $derived(allowResolution && (resolutionMoved || resolutionFilled));
+const framerateUnsaved = $derived(allowFramerate && (framerateMoved || framerateFilled));
+
+// Restart-required edits made mid-stream → "applies on next start" badges. The
+// edit test is against the open-time seed so an untouched field stays quiet; an
+// axis with nothing stored is written on Save, so it is badged like an edit.
+const resolutionAppliesNextStart = $derived(
+	appliesOnNextStart('resolution', isStreaming, resolutionUnsaved),
+);
+const framerateAppliesNextStart = $derived(
+	appliesOnNextStart('framerate', isStreaming, framerateUnsaved),
+);
 
 // Capability-gated axes: platform ∩ active source ∩ that source's Tier-2 device
 // modes (source-keyed — T16). The StreamSource carries its own `modes`, so a
@@ -585,17 +682,16 @@ function handleSave() {
 
 	// Persist the encoding selection into the draft LiveView owns + feeds the start
 	// flow. This dialog is pure encoding: it NEVER writes `source`/`pipeline` (the
-	// Source section owns the active input). Resolution/framerate stay capability-
-	// gated against the active source's override support; when no source is known
-	// (federated mount) they pass through and the consumer re-gates on the pipeline.
-	const allowResolution = activeSource?.supportsResolutionOverride ?? true;
-	const allowFramerate = activeSource?.supportsFramerateOverride ?? true;
-	// Only what the operator changed in this session: an untouched Save carries
-	// nothing, so no saved value is rewritten.
+	// Source section owns the active input). Resolution/framerate are gated by
+	// `allowResolution`/`allowFramerate` inside the `*Unsaved` predicates.
+	// Only what the operator changed in this session, plus an axis with nothing
+	// stored yet (the dialog showed a fallback): an untouched Save over a fully
+	// stored config carries nothing, so no saved value is rewritten.
+	const fillResolution = resolutionFilled;
+	const fillFramerate = framerateFilled;
 	const next: EncoderConfig = {
-		resolution:
-			allowResolution && localResolution !== seededResolution ? localResolution : undefined,
-		framerate: allowFramerate && localFramerate !== seededFramerate ? localFramerate : undefined,
+		resolution: resolutionUnsaved ? localResolution : undefined,
+		framerate: framerateUnsaved ? localFramerate : undefined,
 		bitrate: bitrateChanged ? normalized : undefined,
 		bitrateOverlay: localOverlay !== seededOverlay ? localOverlay : undefined,
 		...(localCodec !== seededCodec ? { codec: localCodec ?? null } : {}),
@@ -603,9 +699,24 @@ function handleSave() {
 		...(failoverPolicyOffered && localFailoverPolicy !== seededFailoverPolicy
 			? { failoverRatePolicy: localFailoverPolicy }
 			: {}),
-		applyNow: choiceRequired && applyMode === 'now',
+		applyNow: applyNowChosen,
+		automaticAxes: [
+			...(fillResolution ? (['resolution'] as const) : []),
+			...(fillFramerate ? (['framerate'] as const) : []),
+		],
+		encodeSeen: {
+			source: savedConfig?.source ?? null,
+			resolution: storedResolution ?? null,
+			framerate: storedFramerate ?? null,
+		},
 	};
-	config = next;
+	// The bound draft keeps only what the operator chose: a filled-in value the
+	// server may decline must not seed the next open over the device's own.
+	config = {
+		...next,
+		...(fillResolution ? { resolution: undefined } : {}),
+		...(fillFramerate ? { framerate: undefined } : {}),
+	};
 
 	// Apply a changed bitrate live; no-op unless currently streaming.
 	if (bitrateChanged) updateMaxBitrate(normalized, isStreaming);
