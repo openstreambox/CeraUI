@@ -20419,7 +20419,7 @@
 		"apps/backend/src/modules/wifi/wifi-hotspot-config.ts": "cb9791e9993ca788eb0e1845ea5eb3bb9846dff9ecec1c0ebf887be9c06e91da",
 		"apps/backend/src/modules/wifi/wifi-hotspot-outcome.ts": "8e599c2a0b7b2fc1772892d89ef51346eb88b77371bf458074b8f1da6f96aea7",
 		"apps/backend/src/modules/wifi/wifi-hotspot-types.ts": "b7d3db6ad7d240419f4981f41419c26b271d4cd8fba51c80afa8ec09028846fb",
-		"apps/backend/src/modules/wifi/wifi-interfaces.ts": "013b0cd6647864ef9f117c7bc37ee316d6447cff6bbf811142de969de44bea95",
+		"apps/backend/src/modules/wifi/wifi-interfaces.ts": "d0dfb4b5479f114fc99172c9c355e2a9eb4c6e1b6fe55eda1bacd3aaec3a2785",
 		"apps/backend/src/modules/wifi/wifi.ts": "946b5ed17061042973150ffe099246c8c1aa8f5adae8702bb3fa0a3b2ab9e465",
 		"apps/backend/src/rpc/compat.ts": "72b36615b97ab0a66ff668280a088fcef088de4dbf9c4546bd8694bf0373969c",
 		"apps/backend/src/rpc/config-broadcast.ts": "9301d4256ee85dc5f0fe1a1d5af1f058ad39aa085bf4e9cccb007ecbf0f22e77",
