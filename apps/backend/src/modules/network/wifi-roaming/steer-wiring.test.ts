@@ -1116,6 +1116,22 @@ describe("what an earlier backend left", () => {
 });
 
 describe("the box's own parts", () => {
+	test("switching roaming off is no Wi-Fi work its own sweep waits for; anyone else's is", () => {
+		resetWifiMutationTokensForTests();
+		const { wifiWork } = defaultSteerIo();
+		const before = wifiWork();
+		expect(before.quiet).toBe(false);
+		const off = noteWifiMutation("roaming-off");
+		expect(wifiWork()).toEqual(before);
+		off();
+		expect(wifiWork()).toEqual(before);
+		noteWifiMutation("wifi-connect")();
+		expect(wifiWork()).toEqual({
+			quiet: true,
+			generation: before.generation + 1,
+		});
+	});
+
 	test("the process's own reads answer, and nothing is opened by building them", () => {
 		const io = defaultSteerIo();
 		expect(io.transport.isConnected()).toBe(false);

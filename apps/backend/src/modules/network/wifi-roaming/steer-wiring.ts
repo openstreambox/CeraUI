@@ -468,7 +468,9 @@ export function defaultSteerIo(dir?: string): SteerIo {
 			return { adoptedMs, pending: pending || !isBindMapWriterSettled() };
 		},
 		wifiWork: () => {
-			const { outstanding, generation, lastReleaseMs } = wifiMutationSnapshot();
+			// Our own switch-off does not hold back the sweep that comes after it.
+			const { outstanding, generation, lastReleaseMs } =
+				wifiMutationSnapshot("roaming-off");
 			return {
 				quiet:
 					outstanding.length > 0 ||

@@ -1,6 +1,7 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { call } from "@orpc/server";
 import type { RuntimeConfig } from "../../helpers/config-schemas.ts";
+import { resetWifiMutationTokensForTests } from "../../modules/wifi/wifi-mutation-tokens.ts";
 import type { RPCContext } from "../types.ts";
 import { createTurnOffWifiRoamingProcedure } from "./wifi-roaming.procedure.ts";
 
@@ -34,6 +35,9 @@ function make(wifi_roaming: RuntimeConfig["wifi_roaming"], fails = false) {
 		run: (c = context()) => call(procedure, undefined, { context: c }),
 	};
 }
+
+// The cleanup here never ends, and neither would its token.
+afterEach(() => resetWifiMutationTokensForTests());
 
 describe("switching Wi-Fi roaming off", () => {
 	test("saves the level, keeps the rest, and then takes the locks off", async () => {

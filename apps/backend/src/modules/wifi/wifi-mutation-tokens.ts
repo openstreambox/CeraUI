@@ -30,7 +30,8 @@
 
   A token is released when the work it covers has settled, not when the RPC
   handler returns: a join that the handler answered early holds its token until
-  the join's NetworkManager work has ended.
+  the join's NetworkManager work has ended. Switching Wi-Fi roaming off holds
+  one until its locks are off the radios.
 
   Nothing here changes what a command does, and nothing refuses or delays one.
   The tokens are read by code that must not act on a radio while a person or
@@ -58,7 +59,8 @@ export type WifiMutationSource =
 	| "diversity-mark"
 	| "hotspot-reconcile"
 	| "mode-restore"
-	| "hotspot-activation";
+	| "hotspot-activation"
+	| "roaming-off";
 
 /** Ends one token. Idempotent: a second call does nothing. */
 export type WifiMutationRelease = () => void;
@@ -84,16 +86,18 @@ export type WifiMutationSnapshot = {
 export class WifiMutationTokens {
 	private readonly open = new Map<number, WifiMutationToken>();
 	private taken = 0;
-	private lastRelease: number | undefined;
+	private readonly takenBy = new Map<WifiMutationSource, number>();
+	private readonly lastReleaseOf = new Map<WifiMutationSource, number>();
 
 	constructor(private readonly now: () => number = getms) {}
 
 	note(source: WifiMutationSource): WifiMutationRelease {
 		const id = ++this.taken;
+		this.takenBy.set(source, (this.takenBy.get(source) ?? 0) + 1);
 		this.open.set(id, { source, sinceMs: this.now() });
 		return () => {
 			if (!this.open.delete(id)) return;
-			this.lastRelease = this.now();
+			this.lastReleaseOf.set(source, this.now());
 		};
 	}
 
@@ -113,11 +117,16 @@ export class WifiMutationTokens {
 		Promise.resolve(work).then(release, release);
 	}
 
-	snapshot(): WifiMutationSnapshot {
+	/** `except`: a reader's own source, which it does not have to wait for. */
+	snapshot(except?: WifiMutationSource): WifiMutationSnapshot {
+		const own = except === undefined ? 0 : (this.takenBy.get(except) ?? 0);
+		const ended = [...this.lastReleaseOf].flatMap(([source, ms]) =>
+			source === except ? [] : [ms],
+		);
 		return {
-			outstanding: [...this.open.values()],
-			generation: this.taken,
-			lastReleaseMs: this.lastRelease,
+			outstanding: [...this.open.values()].filter((t) => t.source !== except),
+			generation: this.taken - own,
+			lastReleaseMs: ended.length === 0 ? undefined : Math.max(...ended),
 		};
 	}
 }
@@ -143,8 +152,10 @@ export function noteWifiMutationUntil(
 	live.until(source, work);
 }
 
-export function wifiMutationSnapshot(): WifiMutationSnapshot {
-	return live.snapshot();
+export function wifiMutationSnapshot(
+	except?: WifiMutationSource,
+): WifiMutationSnapshot {
+	return live.snapshot(except);
 }
 
 /** Tests only: a fresh registry, optionally on a fake clock. */
