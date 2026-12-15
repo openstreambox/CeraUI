@@ -40,7 +40,7 @@
  * the attempt (to `idle`, check due, plan left on disk); a skipped or failed probe
  * keeps `downloading` and is re-asked on later ticks.
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
 import { rmSync } from "node:fs";
 import type { UpdateState } from "@ceraui/rpc/schemas";
 import {
@@ -52,10 +52,15 @@ import {
 	admitAndPrepareStreamStart,
 	getOrchestratorState,
 	installUpdatesNow,
+	type OrchestratorRuntimeDeps,
 	resetOrchestratorRuntimeForTest,
 	runOrchestratorTick,
 } from "../modules/system/update-orchestrator/runtime.ts";
-import { boot, dirs } from "./helpers/orchestrator-download-boot.ts";
+import type { OrchestratorState } from "../modules/system/update-orchestrator/types.ts";
+import {
+	boot as bootDownload,
+	dirs,
+} from "./helpers/orchestrator-download-boot.ts";
 import {
 	DRILL_ENTERED_AT,
 	DRILL_PENDING,
@@ -67,11 +72,64 @@ import {
 	scriptedProbe,
 } from "./helpers/orchestrator-download-probes.ts";
 
-afterEach(() => {
+function boot(
+	persisted: OrchestratorState,
+	overrides: Partial<OrchestratorRuntimeDeps>,
+) {
+	return bootDownload(persisted, {
+		// Package discovery and slot provenance are outside the download replay.
+		runPackageCheck: async () => null,
+		readPackageAttempt: async () => undefined,
+		...overrides,
+	});
+}
+
+let persistRecovery: Promise<void> | undefined;
+
+beforeEach(() => {
+	// Drive the scheduler through explicit ticks in this replay.
+	jest.useFakeTimers();
+});
+
+afterEach(async () => {
+	// Bun can time out the test while its recovery still owns the runtime.
+	await persistRecovery?.catch(() => undefined);
+	persistRecovery = undefined;
 	resetOrchestratorRuntimeForTest();
 	setOrchestratorStateFilePathForTest(null);
+	jest.useRealTimers();
 	for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true });
 });
+
+async function verifyPersistFailureRecovery(): Promise<void> {
+	const probe = scriptedProbe(["throws", "absent"]);
+	let failNextIdleWrite = true;
+	await boot(persistedDownloading, {
+		...probe.deps,
+		getPackageInstallWireState: () => ({ kind: "idle" }),
+		persist: (next) => {
+			if (next.phase === "idle" && failNextIdleWrite) {
+				failNextIdleWrite = false;
+				throw new Error("EIO: agent.json");
+			}
+			saveOrchestratorState(next);
+		},
+	});
+	await expect(runOrchestratorTick()).rejects.toThrow("EIO");
+	expect((await loadOrchestratorState())?.phase).toBe("downloading");
+
+	await runOrchestratorTick();
+	expect(getOrchestratorState().phase).not.toBe("downloading");
+
+	const onDisk = await loadOrchestratorState();
+	resetOrchestratorRuntimeForTest();
+	const again = scriptedProbe(["absent"]);
+	await boot(onDisk ?? persistedDownloading, {
+		...again.deps,
+		getPackageInstallWireState: () => ({ kind: "idle" }),
+	});
+	expect(getOrchestratorState().phase).not.toBe("downloading");
+}
 
 describe("round 18 — a stale deferred verdict never touches a newer attempt", () => {
 	test("probe slow while D8 aborts and a replacement install starts: the replacement and its plan survive", async () => {
@@ -151,34 +209,9 @@ describe("round 18 — a stale deferred verdict never touches a newer attempt", 
 		expect(b.persisted).not.toContain("idle");
 	});
 
-	test("a persist failure on the recovery leaves the obligation on disk and nothing wedged", async () => {
-		const probe = scriptedProbe(["throws", "absent"]);
-		let failNextIdleWrite = true;
-		await boot(persistedDownloading, {
-			...probe.deps,
-			getPackageInstallWireState: () => ({ kind: "idle" }),
-			persist: (next) => {
-				if (next.phase === "idle" && failNextIdleWrite) {
-					failNextIdleWrite = false;
-					throw new Error("EIO: agent.json");
-				}
-				saveOrchestratorState(next);
-			},
-		});
-		await expect(runOrchestratorTick()).rejects.toThrow("EIO");
-		expect((await loadOrchestratorState())?.phase).toBe("downloading");
-
-		await runOrchestratorTick();
-		expect(getOrchestratorState().phase).not.toBe("downloading");
-
-		const onDisk = await loadOrchestratorState();
-		resetOrchestratorRuntimeForTest();
-		const again = scriptedProbe(["absent"]);
-		await boot(onDisk ?? persistedDownloading, {
-			...again.deps,
-			getPackageInstallWireState: () => ({ kind: "idle" }),
-		});
-		expect(getOrchestratorState().phase).not.toBe("downloading");
+	test("a persist failure on the recovery leaves the obligation on disk and nothing wedged", () => {
+		persistRecovery = verifyPersistFailureRecovery();
+		return persistRecovery;
 	});
 
 	test("an install started from a non-available wire leaves the plan on disk as it was (a6b8210c behaviour)", async () => {
