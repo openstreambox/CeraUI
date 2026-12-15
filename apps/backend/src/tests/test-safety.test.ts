@@ -76,6 +76,40 @@ test("real Bun spawn boundary rejects even a swallowed name signal", () => {
 	expect(takeSafetyViolations()).toHaveLength(2);
 });
 
+test("a reused worker can remove and reinstall only its own PATH stubs", () => {
+	const safetyUrl = new URL(
+		"../../../../scripts/test-safety.ts",
+		import.meta.url,
+	);
+	const child = Bun.spawnSync([
+		process.execPath,
+		"--eval",
+		`
+		import assert from "node:assert/strict";
+		import { existsSync } from "node:fs";
+		import { delimiter } from "node:path";
+		import { installProcessSafetyGuard, removeProcessSafetyStubs } from ${JSON.stringify(safetyUrl.href)};
+		const originalPath = process.env.PATH;
+		const roots = new Set();
+		for (let file = 0; file < 2; file++) {
+			installProcessSafetyGuard();
+			const root = process.env.PATH.split(delimiter)[0];
+			assert.ok(existsSync(root + "/calls.log"));
+			roots.add(root);
+			removeProcessSafetyStubs();
+			removeProcessSafetyStubs();
+			assert.equal(existsSync(root), false);
+			assert.equal(process.env.PATH, originalPath);
+		}
+		assert.equal(roots.size, 2);
+		`,
+	]);
+	expect({ status: child.exitCode, error: child.stderr.toString() }).toEqual({
+		status: 0,
+		error: "",
+	});
+});
+
 test("development backend guard terminates even when an outbound rejection is caught", async () => {
 	const preload = new URL("../../../../scripts/dev-safety.ts", import.meta.url)
 		.pathname;
