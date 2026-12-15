@@ -8,10 +8,12 @@ import { ensureAuthenticated, navigateTo, setLocale } from "./helpers/index.js";
 /**
  * Live after every link was lost. While the device reconnects, the cockpit holds
  * the session with "Reconnecting the stream · m:ss left", Keep trying and Stop;
- * after the window ran out it says what was missing, still with Keep trying and
- * Stop. Both fit a phone in every locale (the header chip on one line, no
- * sideways scroll), and Keep trying reaches the device, which refuses a window
- * it does not have. Injected frames replace the backend's stream facts.
+ * while it waits for the camera on the network input it says so; after the
+ * window ran out it says what was missing (a link, or the camera on the network
+ * input) and whether anything still retries, still with Keep trying and Stop. All of them fit a phone
+ * in every locale (the header chip on one line, no sideways scroll), and Keep
+ * trying reaches the device, which refuses a window it does not have. Injected
+ * frames replace the backend's stream facts.
  */
 
 const COPY = Object.fromEntries(
@@ -34,6 +36,18 @@ const EXPIRED: StatusResponse = {
 	stream_lifecycle: "idle",
 	connection_restarting: false,
 	stream_reconnect: { state: "expired", reason: "no_link", token: "window-e2e" },
+};
+const WAITING_FOR_INPUT: StatusResponse = {
+	...RECONNECTING,
+	stream_reconnect: { state: "reconnecting", remaining_ms: 84_000, input: "rtmp", token: "window-e2e" },
+};
+const EXPIRED_NO_INPUT: StatusResponse = {
+	...EXPIRED,
+	stream_reconnect: { state: "expired", reason: "no_input", input: "rtmp", resumes: true, token: "window-e2e" },
+};
+const ENDED_NO_INPUT: StatusResponse = {
+	...EXPIRED,
+	stream_reconnect: { state: "expired", reason: "no_input", input: "rtmp", token: "window-e2e" },
 };
 const INJECTED = ["is_streaming", "stream_lifecycle", "connection_restarting", "stream_reconnect"] as const;
 
@@ -90,14 +104,20 @@ test.describe("Live after every link was lost", { tag: "@desktop-only" }, () => 
 			await expect(page.getByTestId("live-cockpit")).toBeVisible();
 			const header = page.locator("header", { has: page.getByRole("heading", { level: 1, name: copy["live.title"], exact: true }) });
 
-			for (const [name, status, chipText, title] of [
-				["reconnecting", RECONNECTING, copy["live.reconnectingChip"], copy["live.reconnectingTitle"]],
-				["expired", EXPIRED, copy["live.reconnectExpiredChip"], copy["live.reconnectExpiredNoLink"]],
+			const noInput = copy["live.reconnectExpiredNoInput"].replace("{protocol}", "RTMP");
+			const waiting = copy["live.reconnectingInputBody"].replace("{protocol}", "RTMP");
+			for (const [label, name, status, chipText, title, body] of [
+				["reconnecting", "reconnecting", RECONNECTING, copy["live.reconnectingChip"], copy["live.reconnectingTitle"], copy["live.reconnectingBody"]],
+				["waiting for video", "reconnecting", WAITING_FOR_INPUT, copy["live.reconnectingChip"], copy["live.reconnectingTitle"], waiting],
+				["expired", "expired", EXPIRED, copy["live.reconnectExpiredChip"], copy["live.reconnectExpiredNoLink"], copy["live.reconnectExpiredBody"]],
+				["empty input", "expired", EXPIRED_NO_INPUT, copy["live.reconnectExpiredChip"], noInput, copy["live.reconnectExpiredNoInputBody"]],
+				["empty input, ended", "expired", ENDED_NO_INPUT, copy["live.reconnectExpiredChip"], noInput, copy["live.reconnectExpiredNoInputEndedBody"]],
 			] as const) {
 				send(status);
 				const banner = page.getByTestId("live-reconnect-banner");
 				await expect(banner).toHaveAttribute("data-state", name);
 				await expect(banner).toContainText(title);
+				await expect(banner).toContainText(body);
 				await expect(header.getByTestId("live-header-restarting")).toHaveText(chipText);
 				await expect(header.getByText(copy["live.notStreaming"], { exact: true })).toHaveCount(0);
 				await expect(page.getByTestId("live-reconnect-keep-trying")).toHaveText(copy["notifications.keepTrying"]);
@@ -105,7 +125,7 @@ test.describe("Live after every link was lost", { tag: "@desktop-only" }, () => 
 				if (name === "reconnecting") await expect(page.getByTestId("live-reconnect-left")).toContainText("1:2");
 				for (const viewport of VIEWPORTS) {
 					await resize(page, viewport);
-					const where = `${locale} ${name} at ${viewport.width}px`;
+					const where = `${locale} ${label} at ${viewport.width}px`;
 					expect.soft(await pageOverflow(page), where).toBeLessThanOrEqual(0);
 					const chipLines = await header.getByTestId("live-header-restarting").evaluate((chip) => {
 						const rects = [...chip.getClientRects()];

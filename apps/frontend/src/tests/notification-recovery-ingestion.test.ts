@@ -29,6 +29,7 @@ vi.mock("$lib/rpc/client", () => ({
 import { initSubscriptions, resetState } from "$lib/rpc/subscriptions.svelte";
 import {
 	clearNotifications,
+	getActive,
 	getPersistent,
 } from "$lib/stores/notifications.svelte";
 
@@ -143,5 +144,50 @@ describe("persistent notifications are retractable", () => {
 		remove("hdmi_error", 3);
 
 		expect(persistentNames()).toEqual(["no_internet"]);
+	});
+});
+
+describe("a start failure the device takes back", () => {
+	beforeEach(() => {
+		resetState();
+		clearNotifications();
+		initSubscriptions();
+	});
+
+	const startFailed = (attemptId: string, revision: number) =>
+		handlers.message?.("notification", {
+			show: [
+				{
+					name: "stream_start_failed",
+					type: "error",
+					msg: "Stream failed to start.",
+					is_dismissable: true,
+					is_persistent: false,
+					duration: 0,
+					revision,
+					params: { attemptId },
+				},
+			],
+		});
+
+	it("is dropped although the page keeps it under its attempt", () => {
+		// The device sends the failure, then finds the Start waits for video on
+		// the network input and removes the notice by its name.
+		startFailed("att_1", 1);
+		expect(getActive().map((n) => n.name)).toEqual(["stream_start_failed"]);
+
+		remove("stream_start_failed", 2);
+
+		expect(getActive()).toEqual([]);
+	});
+
+	it("drops every attempt of that name and nothing else", () => {
+		startFailed("att_1", 1);
+		startFailed("att_2", 2);
+		show("hdmi_error", "No HDMI signal detected", 3);
+
+		remove("stream_start_failed", 4);
+
+		expect(getActive().map((n) => n.name)).toEqual(["hdmi_error"]);
 	});
 });
