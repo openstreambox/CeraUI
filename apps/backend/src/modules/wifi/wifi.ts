@@ -514,12 +514,15 @@ function buildWifiSnapshot(
 		}
 		if (!isApMode(wifiInterface)) {
 			entry.available = Array.from(wifiInterface.available.values());
-			entry.saved = wifiInterface.saved;
-			if (
-				wifiInterface.savedKeyMgmt &&
-				Object.keys(wifiInterface.savedKeyMgmt).length > 0
-			)
-				entry.saved_key_mgmt = wifiInterface.savedKeyMgmt;
+			const saved = savedWithActive(wifiInterface);
+			entry.saved = saved;
+			const keyMgmt = Object.fromEntries(
+				Object.values(saved).flatMap((uuid) => {
+					const value = wifiInterface.savedKeyMgmt?.[uuid];
+					return value === undefined ? [] : [[uuid, value]];
+				}),
+			);
+			if (Object.keys(keyMgmt).length > 0) entry.saved_key_mgmt = keyMgmt;
 			if (canHotspot(wifiInterface)) {
 				entry.supports_hotspot = true;
 			}
@@ -657,16 +660,15 @@ setWifiRadioPublicationListener(() => {
   else ("interface names of the device and the connection didn't match"). It is
   recorded on that interface only, and on none when that interface is absent.
 
-  For one SSID, the profile active on the interface keeps the SSID, so it can
-  still be disconnected. Otherwise a MAC binding beats a name binding, which
-  beats an unbound profile, regardless of nmcli enumeration order. Within the
-  same kind the first profile listed keeps the SSID, except MAC bindings, where
-  the last one wins.
+  For one SSID, a MAC binding beats a name binding, which beats an unbound
+  profile, regardless of nmcli enumeration order. Within the same kind the first
+  profile listed keeps the SSID, except MAC bindings, where the last one wins.
+  This is the Connect choice only; `savedWithActive` puts the active profile in
+  front of it while that profile is connected.
 */
 const SAVED_UNBOUND = 0;
 const SAVED_BY_INTERFACE_NAME = 1;
 const SAVED_BY_MAC = 2;
-const SAVED_ACTIVE = 3;
 
 const savedBindings = new WeakMap<WifiInterface, Map<SSID, number>>();
 
@@ -678,7 +680,7 @@ export function registerSavedWifiConnection(
 	interfaceName = "",
 ): void {
 	const boundInterface = macAddress ? interfaces[macAddress] : undefined;
-	const binding = boundInterface
+	const rank = boundInterface
 		? SAVED_BY_MAC
 		: interfaceName
 			? SAVED_BY_INTERFACE_NAME
@@ -693,7 +695,6 @@ export function registerSavedWifiConnection(
 			bindings = new Map();
 			savedBindings.set(wifiInterface, bindings);
 		}
-		const rank = uuid === wifiInterface.conn ? SAVED_ACTIVE : binding;
 		const held = bindings.get(ssid);
 		const claims =
 			wifiInterface.saved[ssid] === undefined ||
@@ -717,6 +718,23 @@ function rememberSavedUuid(
 	wifiInterface.savedAll[ssid] ??= [];
 	const all = wifiInterface.savedAll[ssid];
 	if (!all.includes(uuid)) all.push(uuid);
+}
+
+/*
+  The saved list as the operator sees it: the Connect choice per SSID, except
+  that the SSID of the active profile names that profile, so it can be
+  disconnected and forgotten. Read from `conn` each time, because a connection
+  change does not rebuild the saved lists.
+*/
+function savedWithActive(
+	wifiInterface: WifiInterface,
+): Record<SSID, ConnectionUUID> {
+	const { conn, saved, savedAll } = wifiInterface;
+	if (conn === null) return saved;
+	for (const ssid in savedAll) {
+		if (savedAll[ssid]?.includes(conn)) return { ...saved, [ssid]: conn };
+	}
+	return saved;
 }
 
 let savedConnectionsRefresh: symbol | undefined;
@@ -851,10 +869,12 @@ export async function wifiUpdateSavedConns(
 		original.saved = shadow.saved;
 		original.savedAll = shadow.savedAll;
 		original.savedKeyMgmt = Object.fromEntries(
-			Object.values(shadow.saved).flatMap((uuid) => {
-				const keyMgmt = savedKeyMgmt.get(uuid);
-				return keyMgmt === undefined ? [] : [[uuid, keyMgmt]];
-			}),
+			Object.values(shadow.savedAll)
+				.flat()
+				.flatMap((uuid) => {
+					const keyMgmt = savedKeyMgmt.get(uuid);
+					return keyMgmt === undefined ? [] : [[uuid, keyMgmt]];
+				}),
 		);
 	}
 	onCommitted?.();
@@ -881,7 +901,7 @@ export function wifiConnectRadio(
 		const radio = { deviceId: id, macAddress, ifname: wifiInterface.ifname };
 		if (
 			wifiInterface.conn === uuid &&
-			Object.values(wifiInterface.saved).includes(uuid)
+			Object.values(savedWithActive(wifiInterface)).includes(uuid)
 		)
 			return radio;
 		if (!first && Object.values(wifiInterface.saved).includes(uuid))
@@ -911,7 +931,8 @@ export function wifiForgetRadios(uuid: ConnectionUUID): MacAddress[] {
 
 export async function wifiDisconnect(uuid: ConnectionUUID) {
 	const candidates = Object.entries(getWifiInterfacesByMacAddress()).filter(
-		([, row]) => row.conn === uuid && Object.values(row.saved).includes(uuid),
+		([, row]) =>
+			row.conn === uuid && Object.values(savedWithActive(row)).includes(uuid),
 	);
 	const selected = candidates.length === 1 ? candidates[0] : undefined;
 	if (!selected) return { success: false, error: "generic" } as const;
@@ -947,8 +968,9 @@ export async function wifiDisconnect(uuid: ConnectionUUID) {
 export function wifiSiblingConnections(uuid: ConnectionUUID): ConnectionUUID[] {
 	const uuids = new Set<ConnectionUUID>([uuid]);
 	for (const wifiInterface of Object.values(getWifiInterfacesByMacAddress())) {
-		for (const ssid in wifiInterface.saved) {
-			if (wifiInterface.saved[ssid] !== uuid) continue;
+		const shown = savedWithActive(wifiInterface);
+		for (const ssid in wifiInterface.savedAll) {
+			if (shown[ssid] !== uuid && wifiInterface.saved[ssid] !== uuid) continue;
 			for (const sibling of wifiInterface.savedAll[ssid] ?? []) {
 				uuids.add(sibling);
 			}

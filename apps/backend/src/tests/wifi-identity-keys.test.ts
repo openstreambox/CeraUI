@@ -468,6 +468,60 @@ test("a same lifetime rename through unavailable preserves hotspot preparation",
 	});
 });
 
+for (const edge of ["unavailable", "operational MAC missing"] as const) {
+	test(`a radio that takes a departed radio's name while ${edge} gets the profiles bound to that name`, async () => {
+		const other = {
+			...radio,
+			ifname: "wlan1",
+			operational: "02:00:00:00:00:02",
+			permanent: OTHER_MAC,
+			ifindex: 4,
+			phy: 1,
+		};
+		const boundTo: Record<string, string> = {
+			"for-wlan0": "wlan0",
+			"for-wlan1": "wlan1",
+		};
+		spyOn(nm, "nmConnsGet").mockImplementation(async () =>
+			Object.keys(boundTo).map((uuid) => `${uuid}:802-11-wireless`),
+		);
+		spyOn(nm, "nmConnGetFields").mockImplementation((async (
+			uuid: string,
+			fields: readonly string[],
+		) =>
+			fields.map(
+				(field) =>
+					({
+						"802-11-wireless.mode": "infrastructure",
+						"802-11-wireless.ssid": "Fixture network",
+						"connection.interface-name": boundTo[uuid] ?? "",
+					})[field] ?? "",
+			)) as typeof nm.nmConnGetFields);
+		const saved = () =>
+			Object.fromEntries(
+				Object.entries(connections.getWifiInterfacesByMacAddress()).map(
+					([key, row]) => [key, [row.ifname, ...Object.values(row.saved)]],
+				),
+			);
+
+		await discover([radio, other]);
+		expect(saved()).toEqual({
+			[MAC]: ["wlan0", "for-wlan0"],
+			[OTHER_MAC]: ["wlan1", "for-wlan1"],
+		});
+
+		// The departed radio's row still holds the name when this one is read.
+		const renamed = { ...radio, ifname: "wlan1" };
+		await discover([
+			edge === "unavailable"
+				? { ...renamed, state: "unavailable" }
+				: { ...renamed, operational: undefined },
+		]);
+		await discover([renamed]);
+		expect(saved()).toEqual({ [MAC]: ["wlan1", "for-wlan1"] });
+	});
+}
+
 test("failed proof replacement still observes a live AP without fresh concurrency capability", async () => {
 	await discover([radio]);
 	const previous = connections.getWifiInterfacesByMacAddress()[MAC];

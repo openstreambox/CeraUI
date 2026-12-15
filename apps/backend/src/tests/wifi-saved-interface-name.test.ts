@@ -16,13 +16,25 @@
   them in, the same way a MAC binding does.
 */
 
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 
-import { registerSavedWifiConnection } from "../modules/wifi/wifi.ts";
-import type {
-	MacAddress,
-	SSID,
-	WifiInterface,
+import {
+	registerSavedWifiConnection,
+	wifiBuildMsg,
+	wifiConnectRadio,
+	wifiDisconnect,
+	wifiSiblingConnections,
+} from "../modules/wifi/wifi.ts";
+import {
+	addWifiInterface,
+	clearWifiInterfacesForTest,
+} from "../modules/wifi/wifi-connections.ts";
+import * as activity from "../modules/wifi/wifi-hotspot-activity.ts";
+import {
+	getWifiIdToMacAddress,
+	type MacAddress,
+	type SSID,
+	type WifiInterface,
 } from "../modules/wifi/wifi-interfaces.ts";
 
 const ONBOARD: MacAddress = "aa:bb:cc:dd:ee:01";
@@ -143,36 +155,61 @@ describe("interface-name bound saved profiles", () => {
 	});
 });
 
-describe("the active profile keeps its SSID", () => {
-	for (const order of ["active first", "active last"] as const) {
-		test(`an active unbound profile stays saved over an inactive bound one (${order})`, () => {
-			const onboard = makeInterface(0, "wlan0");
-			onboard.conn = UNBOUND;
-			const interfaces = { [ONBOARD]: onboard };
-			const register = {
-				unbound: () =>
-					registerSavedWifiConnection(interfaces, "", NETWORK, UNBOUND),
-				bound: () =>
-					registerSavedWifiConnection(
-						interfaces,
-						"",
-						NETWORK,
-						FOR_ONBOARD,
-						"wlan0",
-					),
-			};
-			if (order === "active first") {
-				register.unbound();
-				register.bound();
-			} else {
-				register.bound();
-				register.unbound();
-			}
+describe("an active profile that is not the Connect choice", () => {
+	const KEY_MGMT = { [UNBOUND]: "wpa-psk", [FOR_ONBOARD]: "sae" };
 
-			expect(onboard.saved[NETWORK]).toBe(UNBOUND);
-			expect(onboard.savedAll[NETWORK]?.sort()).toEqual(
-				[FOR_ONBOARD, UNBOUND].sort(),
-			);
-		});
+	function onboardRow(conn: string | null): WifiInterface {
+		const onboard = makeInterface(0, "wlan0");
+		onboard.conn = conn;
+		clearWifiInterfacesForTest();
+		addWifiInterface(ONBOARD, onboard);
+		getWifiIdToMacAddress()[0] = ONBOARD;
+		const interfaces = { [ONBOARD]: onboard };
+		registerSavedWifiConnection(interfaces, "", NETWORK, UNBOUND);
+		registerSavedWifiConnection(interfaces, "", NETWORK, FOR_ONBOARD, "wlan0");
+		onboard.savedKeyMgmt = KEY_MGMT;
+		return onboard;
 	}
+
+	afterEach(() => {
+		clearWifiInterfacesForTest();
+		delete getWifiIdToMacAddress()[0];
+		mock.restore();
+	});
+
+	test("Connect gets the bound profile back once the active one disconnects", () => {
+		const onboard = onboardRow(UNBOUND);
+		expect(wifiBuildMsg()["0"]).toMatchObject({
+			conn: UNBOUND,
+			saved: { [NETWORK]: UNBOUND },
+			saved_key_mgmt: { [UNBOUND]: "wpa-psk" },
+		});
+
+		// A connection change alone does not rebuild the saved list.
+		onboard.conn = null;
+		expect(wifiBuildMsg()["0"]).toMatchObject({
+			saved: { [NETWORK]: FOR_ONBOARD },
+			saved_key_mgmt: { [FOR_ONBOARD]: "sae" },
+		});
+		expect(wifiConnectRadio(FOR_ONBOARD)?.ifname).toBe("wlan0");
+	});
+
+	test("a profile activated after the list was built can be disconnected and forgotten", async () => {
+		const onboard = onboardRow(null);
+		expect(wifiBuildMsg()["0"]?.saved).toEqual({ [NETWORK]: FOR_ONBOARD });
+
+		onboard.conn = UNBOUND;
+		expect(wifiBuildMsg()["0"]?.saved).toEqual({ [NETWORK]: UNBOUND });
+		expect(wifiConnectRadio(UNBOUND)?.ifname).toBe("wlan0");
+		expect(wifiSiblingConnections(UNBOUND).sort()).toEqual(
+			[FOR_ONBOARD, UNBOUND].sort(),
+		);
+
+		spyOn(activity, "observeHotspotActivation").mockResolvedValue(undefined);
+		const down = spyOn(activity, "nmDisconnectActivation").mockResolvedValue(
+			false,
+		);
+		await wifiDisconnect(UNBOUND);
+		expect(down.mock.calls.map(([uuid]) => uuid)).toEqual([UNBOUND]);
+	});
 });
