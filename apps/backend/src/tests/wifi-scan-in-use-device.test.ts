@@ -71,7 +71,7 @@ test("the scan read asks nmcli which radio reported each row", async () => {
 	spies.push(scan);
 	await wifiUpdateScanResult();
 	expect(scan.mock.calls[0]?.[0]).toBe(
-		"IN-USE,BSSID,SSID,MODE,CHAN,RATE,SIGNAL,BARS,SECURITY,DEVICE",
+		"IN-USE,BSSID,SSID,MODE,FREQ,RATE,SIGNAL,BARS,SECURITY,DEVICE",
 	);
 });
 

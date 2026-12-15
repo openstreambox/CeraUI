@@ -2795,7 +2795,7 @@
 	"wifiSelector.error.authFailed": "Contraseña incorrecta",
 	"wifiSelector.error.authFailedDescription": "La contraseña que ingresaste es incorrecta. Verifícala e inténtalo de nuevo.",
 	"wifiSelector.error.connectionFailed": "Conexión WiFi Fallida",
-	"wifiSelector.error.connectionFailedDescription": "No se pudo conectar a la red WiFi. Verifica la contraseña e inténtalo de nuevo.",
+	"wifiSelector.error.connectionFailedDescription": "No se pudo conectar a la red Wi-Fi. Inténtalo de nuevo o elige otra red.",
 	"wifiSelector.error.openTargetUnverified": "El transmisor no pudo confirmar que haya un punto de acceso abierto para esta red. Vuelve a buscar redes o elige otra.",
 	"wifiSelector.hotspot.placeholderPassword": "********",
 	"wifiSelector.networks.found": "redes encontradas",
