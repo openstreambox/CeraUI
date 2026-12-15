@@ -54,6 +54,16 @@
   session is reconciling: its Stop would end the stream and could not start
   it again. An automatic restart is held then, so its caller asks again once
   the session settled; a tap is refused.
+
+  An engine can deadlock while it drains a pipeline whose input was just
+  reattached: the Stop never settles and ends in its deadline, and only a
+  restart of the engine process releases the session. When that happens to
+  the automatic restart's own Stop, the restart has the engine restarted once
+  (`recoverWedge`), takes the claim from the Idle that follows, and starts the
+  stream itself: the engine restart closes the session no restoration would
+  bring back. A tap, a joined Stop, an operator Stop, a Stop that settled late
+  and an engine a restart already replaced never restart it. The session
+  allows one such restart per hold-off; a wedge inside it waits for it to end.
 */
 
 import type { RestartConnectionOutput } from "@ceraui/rpc/schemas";
@@ -68,7 +78,7 @@ import { beginConnectionRestart } from "./connection-restarting.ts";
 import type { StaleLinkOffer } from "./stale-link-notice.ts";
 import type { StreamLaunchOrigin } from "./stream-session-contract.ts";
 
-type StopOutcome = { readonly result: string };
+type StopOutcome = { readonly result: string; readonly reason?: string };
 type StartOutcome = { readonly result: string };
 
 /** The restart's Stop and its claim: `current` only while its own Stop settled the session. */
@@ -78,6 +88,13 @@ export type RestartStop = {
 	/** Spends the release once this restart has ended, whatever it did. Absent
 	 * when the restart joined a grant it did not open. */
 	readonly retire?: () => void;
+	/**
+	 * After this restart's own Stop timed out on a wedged engine: restart the
+	 * engine once and settle under this Stop, so `current` holds. Resolves
+	 * false when it was not that wedge or the engine was not restarted. Absent
+	 * for a tap and on a joined grant.
+	 */
+	readonly recoverWedge?: () => Promise<boolean>;
 };
 
 export type ConnectionRestartDeps = {
@@ -174,10 +191,20 @@ function runRestart(
 		const restartStop = deps.stop();
 		try {
 			const stopped = await restartStop.stopped;
-			if (stopped.result !== "stopped") {
+			// A device restart whose own Stop wedged the engine brings it back
+			// itself: nothing else restores a session after the engine restarts.
+			const recovered =
+				stopped.result !== "stopped" &&
+				origin === "automatic" &&
+				stopped.result === "stop_failed" &&
+				stopped.reason === "stop_timeout" &&
+				restartStop.recoverWedge !== undefined &&
+				(await restartStop.recoverWedge());
+			if (stopped.result !== "stopped" && !recovered) {
 				deps.log("stop did not complete", { origin, stopped });
 				return "stop_failed";
 			}
+			if (recovered) deps.log("recovered a wedged engine", { origin });
 			stoppedOld = true;
 			if (!intent()) {
 				deps.log("Stop during restart; not starting", { origin });
@@ -402,9 +429,15 @@ export async function connectionRestartDeps(
 			// A joined grant stays its opener's to spend: this restart ending
 			// (an input-loss Stop never starts) must not retire a profile Start
 			// that still awaits admission on it.
-			return restart.joined === true
-				? { stopped: restart.stopped, current: restart.current }
-				: restart;
+			if (restart.joined === true)
+				return { stopped: restart.stopped, current: restart.current };
+			// Only the device's own restart restarts a wedged engine; a tap
+			// reports the failed Stop to the operator who asked for it.
+			if (origin === "ui") {
+				const { recoverWedge: _device, ...tap } = restart;
+				return tap;
+			}
+			return restart;
 		},
 		start: (stillWanted) => restartStart(stillWanted, origin),
 		announce: (kind) =>
