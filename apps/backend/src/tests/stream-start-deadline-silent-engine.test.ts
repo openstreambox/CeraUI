@@ -11,14 +11,16 @@
  * for a replaced engine. A Start that may have been written keeps the old rule.
  */
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { chmodSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { currentRuntimeObservationSilence } from "../modules/streaming/engine-runtime-observation.ts";
 import * as marker from "../modules/streaming/ota-streaming-marker.ts";
+import { StreamStartFailure } from "../modules/streaming/start-failure-taxonomy.ts";
 import { noteStartMayBeWritten } from "../modules/streaming/stream-launch-ownership.ts";
 import {
 	createStreamSessionOrchestrator,
 	type StreamLaunchContext,
+	type StreamSessionOrchestratorDeps,
 } from "../modules/streaming/stream-session-orchestrator.ts";
 import { streamSessionProductionDeps } from "../modules/streaming/stream-session-production.ts";
 import type { EngineRuntimeState } from "../modules/streaming/streaming-backend.ts";
@@ -52,7 +54,10 @@ type Engine = "unreachable" | "silent" | "silent-no-report";
 
 const ATTEMPT_DEADLINE_MS = 10;
 
-function sessionWithEngine(engine: () => Engine) {
+function sessionWithEngine(
+	engine: () => Engine,
+	overrides: Partial<StreamSessionOrchestratorDeps> = {},
+) {
 	const timers: Array<{ callback: () => void; delayMs: number }> = [];
 	let queries = 0;
 	const session = createStreamSessionOrchestrator({
@@ -104,6 +109,7 @@ function sessionWithEngine(engine: () => Engine) {
 			return timers.length;
 		},
 		cancelTimeout: () => undefined,
+		...overrides,
 	});
 	return {
 		session,
@@ -215,4 +221,89 @@ test("an answer that reports nothing does not settle a Start that never wrote", 
 	expect(await session.reconcile()).toBe("reconciling");
 	expect(queries()).toBeGreaterThan(before);
 	expect(session.streamLiveness()).toBe("unknown");
+});
+
+/**
+ * An operator Stop while the Start still connects to an engine that answers
+ * nothing: every Stop times out, then the launch fails without ever having
+ * written its Start. `presses` is how often the operator tries.
+ */
+async function stopStartWhileEngineHangs(writeStart: boolean, presses = 1) {
+	let engine: Engine = "unreachable";
+	let stops = 0;
+	const launched = Promise.withResolvers<void>();
+	const harness = sessionWithEngine(() => engine, {
+		stopRuntime: async () => {
+			stops++;
+			throw new Error("stop_timeout");
+		},
+	});
+	const start = harness.session.start({
+		origin: "ui",
+		launch: async () => {
+			if (writeStart) noteStartMayBeWritten();
+			await launched.promise;
+		},
+	});
+	await Bun.sleep(0);
+	for (let press = 0; press < presses; press++)
+		expect(await harness.session.stop("operator")).toMatchObject({
+			result: "stop_failed",
+			reason: "stop_timeout",
+		});
+	launched.reject(
+		new StreamStartFailure({
+			attemptId: "deadline",
+			phase: "connect",
+			class: "start_timeout",
+			retriable: false,
+		}),
+	);
+	expect(await start).toMatchObject({
+		result: "cancelled",
+		stopCause: "operator",
+	});
+	expect(harness.session.streamLiveness()).toBe("unknown");
+	expect(await harness.session.reconcile()).toBe("reconciling");
+	expect(
+		await harness.session.start({ origin: "ui", launch: async () => {} }),
+	).toMatchObject({ result: "busy" });
+	return {
+		...harness,
+		stops: () => stops,
+		answer: (next: Engine) => {
+			engine = next;
+		},
+	};
+}
+
+for (const presses of [1, 2])
+	test(`a stopped Start that never wrote settles idle after ${presses} timed-out Stop(s) once the same engine answers`, async () => {
+		const { session, answer, stops } = await stopStartWhileEngineHangs(
+			false,
+			presses,
+		);
+		expect(existsSync(marker.otaStreamingMarkerPath())).toBe(true);
+		const sent = stops();
+
+		answer("silent");
+		expect(await session.reconcile()).toBe("idle");
+		expect(session.streamLiveness()).toBe("idle");
+		expect(existsSync(marker.otaStreamingMarkerPath())).toBe(false);
+		expect(inhibitorHeld).toBe(false);
+		expect(stops()).toBe(sent);
+		expect(
+			await session.start({ origin: "ui", launch: async () => undefined }),
+		).toMatchObject({ result: "started" });
+	});
+
+test("a stopped Start that may have been written stays unconfirmed on an empty answer", async () => {
+	const { session, answer } = await stopStartWhileEngineHangs(true);
+	answer("silent");
+	expect(await session.reconcile()).toBe("reconciling");
+	expect(session.streamLiveness()).toBe("unknown");
+	expect(existsSync(marker.otaStreamingMarkerPath())).toBe(true);
+	expect(
+		await session.start({ origin: "ui", launch: async () => undefined }),
+	).toMatchObject({ result: "busy" });
 });

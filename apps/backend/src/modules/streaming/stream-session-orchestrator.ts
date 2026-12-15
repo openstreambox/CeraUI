@@ -2476,10 +2476,13 @@ export function createStreamSessionOrchestrator(
 		// A failed Start that never got as far as writing its Start to the engine
 		// (a deadline while connecting, say) left nothing there of its own. An
 		// engine that reports no status while idle would otherwise never let
-		// this state settle, and every disruptive action would stay refused.
+		// this state settle, and every disruptive action would stay refused. The
+		// same holds for a Start the operator stopped meanwhile: a Stop that timed
+		// out on that engine had no session of ours to end. Nothing observes here
+		// before the launch and its cleanup are over.
 		const failedBeforeStartWritten = (): boolean =>
 			unconfirmed &&
-			active?.failedUnresolved === true &&
+			(active?.failedUnresolved === true || active?.cancelled === true) &&
 			active.startMayBeWritten !== true &&
 			!superseded();
 		try {
