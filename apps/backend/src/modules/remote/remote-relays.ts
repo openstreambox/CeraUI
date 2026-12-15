@@ -323,6 +323,8 @@ export function computeSubscriptionPreload(
 		const serverId = pickPreferredServerId(relays);
 		if (serverId) {
 			config.relay_server = namespacedRelayId(providerId, serverId);
+			// Left over, it would pass for one chosen for this relay on the next list.
+			config.srt_streamid = undefined;
 			filled = true;
 		}
 	}

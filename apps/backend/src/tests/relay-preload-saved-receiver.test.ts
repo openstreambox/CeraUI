@@ -16,11 +16,13 @@ import {
 	getConfigFilePath,
 	setConfigFilePath,
 } from "../modules/config.ts";
+import { setRemoteConfig } from "../modules/remote/remote.ts";
 import {
 	autoPreloadSubscriptionRelays,
 	computeSubscriptionPreload,
 	convertManualToRemoteRelay,
 	getRelays,
+	handleRemoteRelays,
 	setRelaysCacheMock,
 } from "../modules/remote/remote-relays.ts";
 import { clearCapabilitiesCache } from "../modules/streaming/capabilities.ts";
@@ -59,6 +61,7 @@ const savedMockMode = process.env.MOCK_MODE;
 const previousConfig = structuredClone(getConfig());
 const previousRelays = structuredClone(getRelays());
 const previousPath = getConfigFilePath();
+const previousDirectory = process.cwd();
 const dir = mkdtempSync(join(tmpdir(), "ceraui-relay-preload-"));
 
 function replaceConfig(next: object): void {
@@ -77,12 +80,26 @@ function relayListChanged(): boolean {
 	return autoPreloadSubscriptionRelays() || converted;
 }
 
+/** The box is paired again; an empty key keeps it from dialling the cloud. */
+async function pairAgain(): Promise<void> {
+	await setRemoteConfig({ remote_key: "", provider: "belabox" });
+	getConfig().remote_key = "new-key";
+}
+
+/** A relay list as the cloud sends it. */
+const push = (accounts: RelaysCache["accounts"] = RELAYS.accounts) =>
+	handleRemoteRelays({ servers: RELAYS.servers, accounts } as Parameters<
+		typeof handleRemoteRelays
+	>[0]);
+
 const preload = (config: RuntimeConfig) =>
 	computeSubscriptionPreload(config, RELAYS, "ceralive");
 
 beforeAll(async () => {
 	process.env.MOCK_MODE = "true";
 	setConfigFilePath(join(dir, "config.json"));
+	// `relays_cache.json` is written to the working directory.
+	process.chdir(dir);
 	initMockService("caps-full");
 	setMockHardware("rk3588");
 	await initPipelines();
@@ -106,6 +123,7 @@ afterAll(async () => {
 	replaceConfig(previousConfig);
 	setRelaysCacheMock(previousRelays);
 	setConfigFilePath(previousPath);
+	process.chdir(previousDirectory);
 	rmSync(dir, { recursive: true, force: true });
 	stopMockService();
 	setMockHardware("rk3588");
@@ -226,4 +244,64 @@ test("a provider switch picks the new relay also next to old manual fields", () 
 		relay_server: "ceralive:a",
 		relay_account: "ceralive:one",
 	});
+});
+
+test("pairing again drops the old relay with its key and the address beside it", async () => {
+	// Older settings can hold a manual receiver next to the relay.
+	Object.assign(getConfig(), SLOT, RELAY);
+
+	await pairAgain();
+	await push();
+
+	expect(await updateConfig({})).toMatchObject({
+		srtlaAddr: "127.0.0.3",
+		srtlaPort: 7000,
+		streamid: "key-one",
+	});
+	expect(getConfig().selected_ingest_endpoint).toBeUndefined();
+});
+
+test("pairing again drops a key left without any receiver", async () => {
+	Object.assign(getConfig(), {
+		srt_streamid: "left-over",
+		relay_streamid_override: "old-relay-key",
+	});
+
+	await pairAgain();
+	// Servers first, so the account arrives at a relay that is already chosen.
+	await push({});
+	await push();
+
+	expect((await updateConfig({})).streamid).toBe("key-one");
+});
+
+for (const [name, receiver] of [
+	["manual receiver", { ...MANUAL, relay_streamid_override: "typed" }],
+	["managed slot", SLOT],
+] as const) {
+	test(`pairing again keeps a ${name} saved on its own`, async () => {
+		await save(receiver);
+
+		await pairAgain();
+		await push();
+
+		expect(getConfig()).toMatchObject(receiver);
+		expect(getConfig().relay_server).toBeUndefined();
+		expect(await updateConfig({})).toMatchObject({
+			srtlaAddr: MANUAL.srtla_addr,
+			srtlaPort: MANUAL.srtla_port,
+		});
+	});
+}
+
+test("a left-over stream ID does not keep the account out when servers come first", async () => {
+	Object.assign(getConfig(), { remote_key: "k", srt_streamid: "left-over" });
+	setRelaysCacheMock(undefined);
+
+	await push({});
+	expect(getConfig().relay_server).toBe("ceralive:a");
+	await push();
+
+	expect(getConfig().relay_account).toBe("ceralive:one");
+	expect((await updateConfig({})).streamid).toBe("key-one");
 });

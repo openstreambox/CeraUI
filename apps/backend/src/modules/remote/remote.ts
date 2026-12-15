@@ -629,6 +629,15 @@ export async function setRemoteConfig(params: SetRemoteConfigParams) {
 	if (params.device_id !== undefined) {
 		config.device_id = params.device_id;
 	}
+	// The old relay's key and an address beside it go with the relay. A manual
+	// receiver saved on its own is the operator's and stays.
+	if (config.relay_server || !config.srtla_addr) {
+		config.srtla_addr = undefined;
+		config.srtla_port = undefined;
+		config.srt_streamid = undefined;
+		config.relay_streamid_override = undefined;
+		config.selected_ingest_endpoint = undefined;
+	}
 	config.relay_server = undefined;
 	config.relay_account = undefined;
 
