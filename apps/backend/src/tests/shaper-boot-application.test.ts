@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { UplinkShaperApplier } from "../modules/network/uplink-shaper/applier.ts";
 import { UplinkShaperCoordinator } from "../modules/network/uplink-shaper/coordinator.ts";
 import { readShaperOwnership } from "../modules/network/uplink-shaper/ownership-authority.ts";
+import { ownedRootTc } from "./helpers/fake-tc-kernel.ts";
 
 test.each(["retained", "absent"] as const)(
 	"backend restart applies %s roots on the first idle tick only",
@@ -24,11 +25,8 @@ test.each(["retained", "absent"] as const)(
 			writeRecordedRoots: async (roots) => {
 				writeFileSync(path, JSON.stringify(roots));
 			},
-			readRoot: async () => ({ kind: "noqueue", handle: "0:" }),
+			...ownedRootTc(commands),
 			readBacklog: async () => 0,
-			runTc: async (argv) => {
-				commands.push([...argv]);
-			},
 		});
 		const coordinator = new UplinkShaperCoordinator({
 			apply: (request) => applier.apply(request),
@@ -43,7 +41,9 @@ test.each(["retained", "absent"] as const)(
 			// Then retained roots are restored and empty ownership incurs no tc command.
 			expect(reads).toBe(1);
 			expect(commands).toEqual(
-				state === "retained" ? [["qdisc", "del", "dev", "eth0", "root"]] : [],
+				state === "retained"
+					? [["qdisc", "del", "dev", "eth0", "root", "handle", "ca00:"]]
+					: [],
 			);
 			expect(readFileSync(path, "utf8")).toBe("{}");
 			await coordinator.update({
@@ -58,7 +58,9 @@ test.each(["retained", "absent"] as const)(
 			});
 			expect(reads).toBe(1);
 			expect(commands).toEqual(
-				state === "retained" ? [["qdisc", "del", "dev", "eth0", "root"]] : [],
+				state === "retained"
+					? [["qdisc", "del", "dev", "eth0", "root", "handle", "ca00:"]]
+					: [],
 			);
 		} finally {
 			rmSync(root, { recursive: true, force: true });
