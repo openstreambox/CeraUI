@@ -258,16 +258,27 @@ test.each([
  * and the launch deadline in the test's hands. `lose` makes the box give up on
  * the answer, as the client's own request timeout does.
  */
-async function heldStart(scenario: Scenario) {
+async function heldStart(
+	scenario: Scenario,
+	options: {
+		readonly deps?: Partial<StreamSessionOrchestratorDeps>;
+		/** Runs before the nth connection to the engine; the Start's own is 1. */
+		readonly beforeConnect?: (connection: number) => Promise<void>;
+		readonly transaction?: () => ReturnType<typeof createLaunchTransaction>;
+	} = {},
+) {
 	const peer = await scopedStartPeer(scenario);
 	const dispatched = Promise.withResolvers<void>();
 	const held = Promise.withResolvers<"send" | "lose">();
 	onTestFinished(() => held.resolve("lose"));
 	let firstClient = true;
+	let connections = 0;
 	let expire: (() => void) | undefined;
+	const launchOver = Promise.withResolvers<void>();
 	const backend = new CerastreamBackend({
-		connect: async (options) => {
-			const client = await connect({ ...options, socketPath: peer.path });
+		connect: async (connection) => {
+			await options.beforeConnect?.(++connections);
+			const client = await connect({ ...connection, socketPath: peer.path });
 			if (!firstClient) return client;
 			firstClient = false;
 			const hold = async <T>(send: () => Promise<T>): Promise<T> => {
@@ -313,15 +324,20 @@ async function heldStart(scenario: Scenario) {
 						.confirmStop(noteRetiring, facts, deadline)
 						.then(resolve, reject);
 			}),
+		...options.deps,
 	});
 	const starting = session.start({
 		origin: "ui",
-		launch: () => backend.start(config, target),
+		launch: () =>
+			backend
+				.start(config, target, options.transaction?.())
+				.finally(launchOver.resolve),
 	});
 	return {
 		peer,
 		session,
 		starting,
+		launchOver: launchOver.promise,
 		dispatched: dispatched.promise,
 		expire: () => expire?.(),
 		send: () => held.resolve("send"),
@@ -447,4 +463,122 @@ test("a settings change whose Stop failed on a hung Start says so at once", asyn
 
 	expect(verdict).toEqual({ result: "stop_failed", reason: "stop_timeout" });
 	expect(restart.current()).toBe(false);
+});
+
+test("a failed deadline cleanup sends no Stop once it has answered", async () => {
+	const secondStop = Promise.withResolvers<void>();
+	const connecting = Promise.withResolvers<void>();
+	const s = await heldStart("legacy-success", {
+		deps: { stopDeadlineMs: 90 },
+		beforeConnect: async (connection) => {
+			if (connection !== 3) return;
+			connecting.resolve();
+			await secondStop.promise;
+		},
+	});
+	await s.dispatched;
+	s.expire();
+	await Bun.sleep(20);
+	expect(s.peer.stops()).toHaveLength(1);
+	// The session opens, and the Stop that has to end it hangs on its connection.
+	s.send();
+	await connecting.promise;
+	expect(await s.starting).toMatchObject({ result: "failed" });
+	await s.launchOver;
+	secondStop.resolve();
+	await Bun.sleep(20);
+
+	expect(s.peer.stops()).toHaveLength(1);
+	expect(s.session.snapshot().state).not.toBe("idle");
+});
+
+for (const deadline of [true, false])
+	test(`the engine is observed once a launch whose answer was lost ${deadline ? "at the launch deadline" : "on its own timeout"} is over`, async () => {
+		let reads = 0;
+		const s = await heldStart("legacy-success", {
+			deps: {
+				queryRuntime: async () => {
+					reads++;
+					return "idle";
+				},
+			},
+		});
+		await s.dispatched;
+		if (deadline) s.expire();
+		await Bun.sleep(5);
+		s.lose();
+		expect(await s.starting).toMatchObject({ result: "failed" });
+		await s.launchOver;
+		await Bun.sleep(20);
+
+		expect(reads).toBe(1);
+		expect(s.session.snapshot().state).toBe("idle");
+	});
+
+for (const bound of ["launch deadline", "Start's own phase deadline"] as const)
+	test(`one Stop ends a session that opened before the Stop of the ${bound} was written`, async () => {
+		const connecting = Promise.withResolvers<void>();
+		const connected = Promise.withResolvers<void>();
+		let expirePhase: (() => void) | undefined;
+		const s = await heldStart("legacy-success", {
+			beforeConnect: async (connection) => {
+				if (connection !== 2) return;
+				connecting.resolve();
+				await connected.promise;
+			},
+			transaction: () =>
+				createLaunchTransaction("held-start", {
+					timers: {
+						schedule: (callback) => {
+							expirePhase = callback;
+							return 0;
+						},
+						cancel: () => {},
+					},
+				}),
+		});
+		await s.dispatched;
+		if (bound === "launch deadline") s.expire();
+		else expirePhase?.();
+		await connecting.promise;
+		s.send();
+		await s.peer.entered;
+		await Bun.sleep(10);
+		expect(s.peer.physical()).toBe("ours");
+		expect(s.peer.stops()).toHaveLength(0);
+		connected.resolve();
+
+		expect(await s.starting).toMatchObject({ result: "failed" });
+		expect(s.peer.stops()).toHaveLength(1);
+		expect(s.peer.physical()).toBe("idle");
+	});
+
+test("recovery never takes a Stop whose Start lost its answer for a release", async () => {
+	let probes = 0;
+	let restarts = 0;
+	const s = await heldStart("legacy-success", {
+		deps: {
+			probeWedgedStop: async () => {
+				probes++;
+				return "wedged";
+			},
+			restartWedgedEngine: async () => {
+				restarts++;
+			},
+		},
+	});
+	await s.dispatched;
+	const restart = restartOf(s.session);
+	await Bun.sleep(5);
+	s.lose();
+
+	expect(await restart.stopped).toMatchObject({ result: "stop_failed" });
+	await s.starting;
+	expect(await restart.recoverWedge()).toBe(false);
+	expect(s.peer.stops()).toHaveLength(1);
+	expect(s.session.snapshot().state).not.toBe("idle");
+	// The engine answered that Stop, so it is not wedged either.
+	expect([probes, restarts]).toEqual([0, 0]);
+	expect(await s.session.stop("operator")).toEqual({ result: "stopped" });
+	expect(s.session.snapshot().state).toBe("idle");
 });

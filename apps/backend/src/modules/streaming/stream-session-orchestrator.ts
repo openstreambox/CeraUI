@@ -122,7 +122,10 @@ export type StreamLaunchContext = {
 	readonly stopSettlesLaunch?: () => boolean;
 	readonly registerRollback?: (rollback: LaunchRollback) => void;
 	/** The Start request is on the wire; `ended` settles as it ends. */
-	readonly noteStartSent?: (ended: Promise<StartRequestEnd>) => void;
+	readonly noteStartSent?: (
+		ended: Promise<StartRequestEnd>,
+		stopPreceded: () => boolean,
+	) => void;
 	readonly confirmSource?: (source: ConfirmedLaunchSource) => void;
 	readonly acceptProfile?: (profile: StreamProfile) => void;
 	/** Shared by every launch retry of an admitted profile restart. */
@@ -1441,6 +1444,8 @@ export function createStreamSessionOrchestrator(
 		let launchRollback: LaunchRollback | undefined;
 		let startRequest: Promise<StartRequestEnd> | undefined;
 		let startEnd: StartRequestEnd | undefined;
+		let stopPrecededAnswer = () => false;
+		let launchRetired: Promise<void> = Promise.resolve();
 		let confirmedSource: ConfirmedLaunchSource | undefined;
 		let acceptedProfile: StreamProfile | undefined;
 		const profileRestart: StreamLaunchContext["profileRestart"] =
@@ -1452,6 +1457,7 @@ export function createStreamSessionOrchestrator(
 				launchRollback = undefined;
 				startRequest = undefined;
 				startEnd = undefined;
+				stopPrecededAnswer = () => false;
 				confirmedSource = undefined;
 				acceptedProfile = undefined;
 				const settled = Promise.withResolvers<StartRequestEnd>();
@@ -1477,9 +1483,10 @@ export function createStreamSessionOrchestrator(
 						if (rollback.kind === "legacy-dispatched")
 							attempt.unansweredStart = settled.promise;
 					},
-					noteStartSent: (ended) => {
+					noteStartSent: (ended, stopPreceded) => {
 						attempt.unansweredStart = settled.promise;
 						startRequest = ended;
+						stopPrecededAnswer = stopPreceded;
 						void ended.then((end) => {
 							requestEnd = end;
 							if (startRequest === ended) startEnd = end;
@@ -1507,7 +1514,7 @@ export function createStreamSessionOrchestrator(
 					answered();
 					settled.resolve(requestEnd);
 				};
-				void launching.then(retire, retire);
+				launchRetired = launching.then(retire, retire);
 				return launching;
 			},
 			classifyUnknown: (error) =>
@@ -1531,9 +1538,8 @@ export function createStreamSessionOrchestrator(
 							// joined is someone else's Stop.
 							const own = !cleanup.pending;
 							const request = startRequest;
+							const deadline = cleanupDeadline(stopDeadlineMs, now);
 							const stopAndSettle = async (): Promise<void> => {
-								const from = now();
-								const endedBefore = startEnd;
 								await stopWithinDeadline(attempt.generation, {
 									mayWithhold: true,
 								});
@@ -1541,16 +1547,11 @@ export function createStreamSessionOrchestrator(
 								// of a Start it has not answered. Only that answer settles
 								// this Stop, within the one bound the cleanup has.
 								if (request === undefined || startEnd === "refused") return;
-								const deadline = () =>
-									cleanupDeadline(
-										Math.max(0, stopDeadlineMs - (now() - from)),
-										now,
-									);
 								const end =
 									startEnd ??
 									(await Promise.race([
 										request,
-										settledWithin(request, deadline().remainingMs()).then(
+										settledWithin(request, deadline.remainingMs()).then(
 											() => undefined,
 										),
 									]));
@@ -1558,15 +1559,15 @@ export function createStreamSessionOrchestrator(
 								if (attempt.stopSettlesLaunch || active !== attempt) return;
 								if (end === undefined || end === "lost")
 									throw new Error("start_answer_lost");
-								if (end === "opened" && endedBefore === undefined)
+								if (end === "opened" && stopPrecededAnswer())
 									await stopWithinDeadline(
 										attempt.generation,
 										{ mayWithhold: true },
-										deadline(),
+										deadline,
 									);
 							};
 							const stopping = stopAndSettle();
-							rollback.timeoutStop?.(stopping, own);
+							rollback.timeoutStop?.(stopping, own, deadline);
 							await stopping;
 							break;
 						}
@@ -1664,8 +1665,16 @@ export function createStreamSessionOrchestrator(
 				if (
 					ownership.commit(owner, "reconciling", "unknown") &&
 					launchResult.observeRuntime
-				)
-					void reconcile(currentIntent);
+				) {
+					const observe = () => void reconcile(currentIntent);
+					// The launch's own cleanup can outlast this answer, and nothing
+					// observes the engine before that is over.
+					if (ownership.launchPending)
+						void launchRetired.then(() => {
+							if (active === attempt && ownership.owns(owner)) observe();
+						});
+					else observe();
+				}
 			} else if (ownership.commit(owner, "idle", "idle")) active = undefined;
 			if (launchResult.engineCancelled === true) {
 				try {
@@ -2230,9 +2239,9 @@ export function createStreamSessionOrchestrator(
 		 * When the box gave up on the answer, the Stop is still sent, but its
 		 * "idle" proves nothing and `assertStartAnswered` fails it.
 		 */
-		let startAnswerLost = false;
+		delete facts.startAnswerLost;
 		const assertStartAnswered = () => {
-			if (startAnswerLost) throw new Error("stop_timeout");
+			if (facts.startAnswerLost === true) throw new Error("stop_timeout");
 		};
 		const unansweredStartSettled = (): Promise<CleanupDeadline> | undefined => {
 			const launch = facts.authority ? undefined : active?.unansweredStart;
@@ -2240,7 +2249,7 @@ export function createStreamSessionOrchestrator(
 			active.stopSettlesLaunch = true;
 			const admittedAt = now();
 			const ended = launch.then((end) => {
-				startAnswerLost = end === "lost";
+				if (end === "lost") facts.startAnswerLost = true;
 			});
 			const settle = async (): Promise<CleanupDeadline> => {
 				for (;;) {
@@ -2348,7 +2357,7 @@ export function createStreamSessionOrchestrator(
 			);
 			if (cancellingStart && active !== undefined)
 				active.cancelStop = stopping.then(
-					() => !handback && !startAnswerLost,
+					() => !handback && facts.startAnswerLost !== true,
 					() => false,
 				);
 			await stopping;
@@ -2782,6 +2791,7 @@ export function createStreamSessionOrchestrator(
 			!record.probing &&
 			heldBesideCleanup() &&
 			!cleanup.pending &&
+			record.facts.startAnswerLost !== true &&
 			cleanup.releasedUnder(record.facts);
 		// A late release ends the Stop idle, so the restart goes on to its Start.
 		const settleReleased = (verdict: string): SessionOwner | undefined => {

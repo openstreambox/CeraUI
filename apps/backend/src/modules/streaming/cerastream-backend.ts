@@ -1167,9 +1167,11 @@ export class CerastreamBackend implements StreamingBackend {
 		let clientReleased = false;
 		// The launch deadline's Stop for this attempt, when it sent one.
 		let timeoutStop: Promise<void> | undefined;
+		// What that Stop's cleanup has left; a rollback Stop gets no more.
+		let timeoutStopDeadline: StopRequestDeadline | undefined;
 		// Settles with the dispatched legacy Start request, whatever its outcome.
 		let startRequest: Promise<StartRequestEnd> | undefined;
-		let startEnd: StartRequestEnd | undefined;
+		let startAnswerLost = false;
 		let stoppedByBox = () => false;
 		let acquiredClient: CerastreamClient | undefined;
 		let acquiredSubscription: Subscription | undefined;
@@ -1295,16 +1297,24 @@ export class CerastreamBackend implements StreamingBackend {
 						confirmedIdle = true;
 						return;
 					}
+					// That cleanup already answered: a Stop sent now could only end
+					// whatever runs by then.
+					if (timeoutStopDeadline?.expired() === true) return;
 					try {
-						const endedBefore = startEnd;
+						const stop = () =>
+							this.stopOnFreshConnection(
+								client,
+								undefined,
+								undefined,
+								timeoutStopDeadline,
+							);
 						// A session request can still occupy the engine connection.
-						await this.stopOnFreshConnection(client);
+						const preceded = await stop();
 						// An engine that has not answered the Start can call itself idle
 						// and still open the session, so its answer settles this too. The
 						// request's own timeout bounds that wait.
 						const end = await startRequest;
-						if (end === "opened" && endedBefore === undefined)
-							await this.stopOnFreshConnection(client);
+						if (end === "opened" && preceded) await stop();
 						confirmedIdle = end !== "lost";
 					} catch (error) {
 						this.deps.logger.debug(
@@ -1468,11 +1478,11 @@ export class CerastreamBackend implements StreamingBackend {
 							stoppedByBox = () => inFlight.stopSent === true;
 							this.startInFlight = inFlight;
 							void startRequest.then((end) => {
-								startEnd = end;
+								startAnswerLost = end === "lost";
 								if (this.startInFlight === inFlight)
 									this.startInFlight = undefined;
 							});
-							noteStartSent(startRequest);
+							noteStartSent(startRequest, stoppedByBox);
 							return request;
 						};
 						if (attempt !== undefined) {
@@ -1508,8 +1518,9 @@ export class CerastreamBackend implements StreamingBackend {
 						dispatched = true;
 						registerLaunchRollback({
 							kind: "legacy-dispatched",
-							timeoutStop: (stop, own) => {
+							timeoutStop: (stop, own, deadline) => {
 								timeoutStop = stop;
+								timeoutStopDeadline = deadline;
 								if (!own) return;
 								// The engine's cancellation may still arrive before this Stop
 								// is sent; a device-wide Stop then could only end a successor.
@@ -1616,7 +1627,7 @@ export class CerastreamBackend implements StreamingBackend {
 				negotiatingCapabilities ||
 					scoped ||
 					refusedBeforeAdmission ||
-					startEnd === "lost",
+					startAnswerLost,
 			);
 		} finally {
 			observeFrames?.();
@@ -1731,12 +1742,14 @@ export class CerastreamBackend implements StreamingBackend {
 		return Promise.resolve();
 	}
 
+	/** Resolves to whether the Stop was written before the Start's answer came. */
 	private async stopOnFreshConnection(
 		sessionClient: CerastreamClient | undefined,
 		noteRetiring?: () => void,
 		facts?: StopFacts,
 		caller?: StopRequestDeadline,
-	): Promise<void> {
+	): Promise<boolean> {
+		let precededAnswer = false;
 		let deadlineExpired = false;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		let stopClient: CerastreamClient | undefined;
@@ -1785,8 +1798,10 @@ export class CerastreamBackend implements StreamingBackend {
 			};
 			if (facts !== undefined) facts.legacy = legacy;
 			const confirmation = candidate.stop();
-			if (this.startInFlight?.client === sessionClient && this.startInFlight)
+			if (this.startInFlight?.client === sessionClient && this.startInFlight) {
 				this.startInFlight.stopSent = true;
+				precededAnswer = true;
+			}
 			sessionClose = this.closeSessionAfterStart(sessionClient);
 			try {
 				const reply = await confirmation;
@@ -1822,6 +1837,7 @@ export class CerastreamBackend implements StreamingBackend {
 
 		try {
 			await Promise.race([request, deadline]);
+			return precededAnswer;
 		} finally {
 			if (timer !== undefined) this.deps.cancelTimeout(timer);
 			const closeSession =
