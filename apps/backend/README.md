@@ -647,7 +647,21 @@ up to `auto_reconnect_max_s` (default 120 s; `auto_reconnect: false` turns it of
 on expiry, or at once for a restart that failed for another reason while links are up,
 the persistent `connection_restart_failed` notice offers "Keep trying"
 (`streaming.keepReconnecting`, another full window that runs even with the setting off
-and rearms restoration) and stream restoration is disarmed. When the stream reads the
+and rearms restoration) and stream restoration is disarmed. With
+`auto_reconnect_link_wait_s` set (absent or 0 is off; 60 s to 24 h), a window that ran
+out with no link up keeps listening for links, and the first one that comes back in that
+time starts a new window (`resumes` on the `no_link` end state). That time counts from
+the first such end, Keep trying gives a fresh one, and a Stop ends the wait as it ends
+the window. The resume belongs to the receiver, relay and stream ID that were streaming
+when the links went away, remembered when that stream went on air; after a backend restart
+the restoration marker names them, and without either nothing resumes. While the saved
+settings name another destination, `resumes` is absent and a returning link starts nothing.
+The same holds after a link reopened the window: between its attempts, during the address
+lookup of one, and while it waits for the camera. The streamer starts the new destination, or
+presses Keep trying, which launches the saved settings, with the key set also in a window that
+retries a restored stream. No setting writes the key, so a
+hand edit applies after a backend restart.
+When the stream reads the
 network input (pipeline `rtmp` or `srt`) and its camera or encoder goes away,
 `network-input-recovery.ts` stops the engine into this window as soon as the stream's
 frames stand still, the leg on air is the network input and the gateway's log shows

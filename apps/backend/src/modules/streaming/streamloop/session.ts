@@ -94,6 +94,7 @@ import {
 } from "../stream-launch-ownership.ts";
 import { reconnectSettings } from "../stream-reconnect.ts";
 import {
+	type AutomaticStart,
 	type ConfigParameters,
 	getIsStreaming,
 	type StartVideo,
@@ -460,6 +461,7 @@ export async function start(
 	attemptId = "legacy-start",
 	startAudio = acceptStartAudio(params),
 	video?: StartVideo,
+	automatic?: AutomaticStart,
 ): Promise<StartStreamResult> {
 	assertStreamLaunchOwnership();
 	if (getIsStreaming()) {
@@ -486,11 +488,13 @@ export async function start(
 
 	let c: Awaited<ReturnType<typeof updateConfig>>;
 	try {
-		c = await updateConfig(params, startAudio, video);
+		c = await updateConfig(params, startAudio, video, automatic);
 		assertStreamLaunchOwnership();
 	} catch (err) {
 		// A cut launch reports the cut, never the lookup or save it interrupted.
 		assertStreamLaunchOwnership();
+		// The automatic Start's own refusal: nothing failed here.
+		if (err instanceof StreamStartFailure) throw err;
 		if (typeof err === "string") {
 			startError(conn, err, senderId);
 		} else {

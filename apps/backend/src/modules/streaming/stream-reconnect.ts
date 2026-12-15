@@ -46,6 +46,37 @@
 
   A Stop ends all of it, as everywhere.
 
+  AFTER A `no_link` END, A LINK MAY RESUME IT (off unless set). With the wait
+  for a link set (`linkWaitMs`, config `auto_reconnect_link_wait_s`) and the
+  automatic window on, a window that ran out with no link up keeps listening
+  for links: the first edge that brings one runs a new automatic window, like
+  the camera's return above. It costs no attempts while it waits: no probe
+  runs, only the link listener and the bound. The bound runs from the first
+  `no_link` end of the episode, across windows it reopened, so a link that
+  flaps does not extend it; Keep trying gives a fresh one. The end state says
+  `resumes` while it holds. Restoration stays disarmed during the wait, as
+  after any end, so a reboot does not start the stream. A window that began
+  with a Start does not wait: the person who pressed it sees it fail. The
+  wait comes from the config loaded at backend start, and no setting writes
+  it, so a hand edit of the key applies after a restart. A Stop ends a
+  current wait.
+
+  The resume belongs to the destination (receiver, relay and stream ID) that
+  was streaming when the links went away: the one the launch that went on air
+  sent to, remembered when it committed (stream-destination.ts). After a backend
+  restart the restoration marker says it until the next commit. Without either,
+  the window promises and resumes nothing.
+
+  From its first wait for a link on, the episode is `bound`: it starts, arms and
+  promises only while its launch would dial that destination and the saved
+  settings name it too (`mayLaunch`). It asks before every attempt, when the
+  launch reads the settings, and after the address lookup, before anything is
+  written. A save of another destination therefore ends a window that a link
+  reopened, also while it waits for the camera, and takes back the promise of
+  one that still waits; saving the old one back within the wait restores that
+  promise. A person's Start, or Keep trying, launches the saved settings and
+  makes theirs the destination a later wait belongs to.
+
   It also opens when stream restoration's one attempt fails
   (stream-restoration.ts), links up or not: the streaming engine restarted
   under a running stream, most often because the receiver stopped taking data,
@@ -54,7 +85,9 @@
   exception, as above, but there restoration keeps its own failure notice.
   Such an episode runs restoration's own launch, judges links for the receiver
   that launch dials, and rearms restoration from the same snapshot, all from
-  the configuration the stream was running rather than the saved one. While
+  the configuration the stream was running rather than the saved one. With the
+  wait for a link set, Keep trying leaves the snapshot for the saved settings,
+  so that they, and not the snapshot, are what a later link resumes. While
   any window is open, restoration itself stands down: the window owns the
   retries. A window that retries from saved settings arms its next launch
   when it opens and follows saves until a stream is running again.
@@ -129,7 +162,8 @@ export type StreamReconnectStatus =
 			readonly input?: NetworkInputKind;
 			/**
 			 * With `no_input`: the stream starts again on its own when the
-			 * publisher returns. Absent when nothing retries.
+			 * publisher returns. With `no_link`: when a link returns (off unless
+			 * set). Absent when nothing retries.
 			 */
 			readonly resumes?: true;
 			/** The window began with a Start, and no stream ran before it. */
@@ -159,12 +193,17 @@ export type NetworkInputKind = "rtmp" | "srt";
 export type StreamReconnectSettings = {
 	readonly enabled: boolean;
 	readonly maxMs: number;
+	/** After a `no_link` end, how long a returning link still resumes; 0 or absent is off. */
+	readonly linkWaitMs?: number;
 };
 
 /** The default maximum retry time, and the bounds a setting may take. */
 export const RECONNECT_DEFAULT_MAX_S = 120;
 export const RECONNECT_MIN_MAX_S = 30;
 export const RECONNECT_MAX_MAX_S = 3600;
+/** The bounds a wait for a link after a `no_link` end may take; 0 is off. */
+export const LINK_WAIT_MIN_S = 60;
+export const LINK_WAIT_MAX_S = 24 * 3600;
 
 export const EDGE_SPACING_MS = 2_000;
 export const BACKOFF_MIN_MS = 2_000;
@@ -208,12 +247,14 @@ export type StreamReconnectDeps = {
 	 * A full, supervised Start of the session that stopped. It checks
 	 * `stillWanted` after its last await, before the supervisor takes it, and
 	 * does not start when it says no. `launchWanted`, when given, is asked
-	 * again right before the launch. Never rejects. `local`: it failed for a
-	 * cause on the box, which no automatic retry fixes.
+	 * again right before the launch, and `sendWanted` after its address
+	 * lookup, before it saves anything. Never rejects. `local`: it failed for
+	 * a cause on the box, which no automatic retry fixes.
 	 */
 	readonly start: (
 		stillWanted: () => boolean,
 		launchWanted?: () => boolean,
+		sendWanted?: () => boolean,
 	) => Promise<{ readonly result: string; readonly local?: boolean }>;
 	readonly publish: (status: StreamReconnectStatus | null) => void;
 	readonly announceReconnected: (window: ReconnectWindowKind) => void;
@@ -248,6 +289,10 @@ export type StreamReconnectDeps = {
 	 * for. No attempt starts on it.
 	 */
 	readonly inputLikelyEmpty?: () => boolean;
+	/** Receiver, relay and stream ID of the saved settings, as one comparable text. */
+	readonly savedDestination?: () => string;
+	/** The same of the launch that went on air last; `undefined` when nothing recorded it. */
+	readonly streamedDestination?: () => string | undefined;
 	readonly clearExpired: () => void;
 	readonly disarmRestoration: () => void;
 	/** Arms the settings a connection retry would launch. */
@@ -298,10 +343,15 @@ export type RestorationEpisode = {
 	readonly start: ReconnectStart;
 	/** The links that launch would bond, for the receiver it dials. */
 	readonly linkSources: () => readonly string[];
-	/** "Keep trying" rearms restoration with that same snapshot. */
+	/**
+	 * Rearms restoration with that same snapshot, for this window's attempts
+	 * and, with no wait for a link set, for "Keep trying".
+	 */
 	readonly rearm: () => void;
 	/** The network input that launch reads, if it reads one. */
 	readonly networkInput?: () => NetworkInputKind | undefined;
+	/** Where that launch sends; unknown, it never resumes on a link. */
+	readonly destination?: () => string | undefined;
 };
 
 /** An attempt's Start, with the contract of `StreamReconnectDeps.start`. */
@@ -339,8 +389,28 @@ type Episode = {
 	reason: StreamReconnectExpiry;
 	/** With `no_input`: which input. */
 	input: NetworkInputKind | undefined;
-	/** After a `no_input` end: until when the publisher's return resumes. */
+	/**
+	 * After a `no_input` end: until when the publisher's return resumes. After
+	 * a `no_link` end: until when a returning link does.
+	 */
 	resumeUntil: number | undefined;
+	/** The bound of the wait for a link, set at the first `no_link` end. */
+	linkWaitUntil: number | undefined;
+	/**
+	 * Where the stream that ran was launched to, `undefined` when nothing
+	 * recorded it; a person's Start or Keep trying sets it to what is saved.
+	 */
+	destination: string | undefined;
+	/** Where an attempt would send now. */
+	launchDestination: () => string | undefined;
+	/**
+	 * The episode has waited for a link, so every automatic Start of it, after
+	 * that wait or a later one, launches `destination` only. Nothing but a
+	 * person's Start or Keep trying lifts this.
+	 */
+	bound: boolean;
+	/** The last end state said that a return resumes. */
+	resumeTold: boolean;
 	cancelResume: (() => void) | undefined;
 	deadline: number;
 	/** The deadline passed during an attempt: no new attempt starts. */
@@ -407,12 +477,28 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		if (ep.inputPending && away(ep) !== undefined) ep.inputPending = false;
 		return ep.inputPending;
 	};
-	/** After a `no_input` end: does the publisher's return still resume? */
+	const linkWaitMs = (): number => deps.settings().linkWaitMs ?? 0;
+	/**
+	 * The one check every automatic Start, every promise of one and every rearm
+	 * for one answers to. The restart caller's own check must hold. Once the
+	 * episode has waited for a link, the stream that ran, the launch an attempt
+	 * would make and the saved settings must also all name one destination.
+	 */
+	const mayLaunch = (ep: Episode): boolean =>
+		ep.launchCurrent?.() !== false &&
+		(!ep.bound ||
+			(ep.destination !== undefined &&
+				ep.launchDestination() === ep.destination &&
+				deps.savedDestination?.() === ep.destination));
+	/** After a `no_input` or `no_link` end: does a return still resume? */
 	const resumes = (ep: Episode): boolean =>
 		ep.phase === "expired" &&
 		ep.resumeUntil !== undefined &&
 		deps.now() < ep.resumeUntil &&
-		deps.settings().enabled;
+		deps.settings().enabled &&
+		(ep.reason !== "no_link" || linkWaitMs() > 0) &&
+		// The attempt would be refused, so the end state must not promise it.
+		mayLaunch(ep);
 	const publish = () => deps.publish(status());
 
 	/** Cancels both timers and the link listener; the restarting flag stays. */
@@ -451,15 +537,16 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		ep.spendRestoration = deps.holdRestoration();
 	};
 	const refreshSavedRestoration = (ep: Episode) => {
-		if (ep.start !== deps.start) return;
-		if (ep.launchCurrent?.() === false) {
-			// The restart caller's check keeps the saved settings off air until
-			// Keep trying: restoration may bring back neither them nor the
-			// stream the window held, whether automatic reconnect is on or off.
+		if (!mayLaunch(ep)) {
+			// Until a Start or Keep trying, a reboot may bring back neither the
+			// saved settings nor the stream the window held, whether automatic
+			// reconnect is on or off.
 			ep.spendRestoration();
 			return;
 		}
-		if (automaticOff(ep)) return;
+		// A snapshot does not follow saves. Once bound it is armed again all the
+		// same: the old destination saved back undoes the disarming above.
+		if ((ep.start !== deps.start && !ep.bound) || automaticOff(ep)) return;
 		rearm(ep);
 	};
 
@@ -505,46 +592,69 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		stopTrying(ep);
 		ep.inputPending = false;
 		// The camera's return resumes only with the automatic window on, and not
-		// for ever.
-		ep.resumeUntil =
-			ep.reason === "no_input" && deps.settings().enabled
-				? deps.now() + INPUT_WAIT_MAX_MS
-				: undefined;
-		if (ep.resumeUntil !== undefined)
+		// for ever; a returning link only with its wait set, and not for ever.
+		ep.resumeUntil = undefined;
+		if (ep.reason === "no_input" && deps.settings().enabled)
+			ep.resumeUntil = deps.now() + INPUT_WAIT_MAX_MS;
+		if (
+			ep.reason === "no_link" &&
+			deps.settings().enabled &&
+			linkWaitMs() > 0 &&
+			!ep.firstStart
+		) {
+			ep.bound = true;
+			ep.linkWaitUntil ??= deps.now() + linkWaitMs();
+			// Without a record of where the stream went, no link resumes it.
+			if (ep.destination !== undefined && deps.now() < ep.linkWaitUntil)
+				ep.resumeUntil = ep.linkWaitUntil;
+		}
+		if (ep.resumeUntil !== undefined) {
 			ep.cancelResume = deps.schedule(
 				() => endResume(ep, "waited long enough"),
-				INPUT_WAIT_MAX_MS,
+				Math.max(0, ep.resumeUntil - deps.now()),
 			);
+			if (ep.reason === "no_link")
+				ep.removeLinkListener = deps.onLinkChange(() => onLink(ep));
+		}
+		// Nothing retries now, a reboot included; for a missing input, only the
+		// publisher coming back (`inputReturned`), and for a missing link, only
+		// a link coming back, while `resumes` says so.
+		deps.disarmRestoration();
+		// Read after the disarm: the restart's check may look at that marker.
 		deps.log("window ran out", {
 			attempts: ep.attempts,
 			reason: ep.reason,
 			...(input !== undefined ? { input } : {}),
-			resumes: ep.resumeUntil !== undefined,
+			resumes: resumes(ep),
 		});
-		// Nothing retries now, a reboot included; for a missing input, only the
-		// publisher coming back (`inputReturned`), while `resumes` says so.
-		deps.disarmRestoration();
-		deps.announceExpired(
-			ep.reason,
-			ep.token,
-			input,
-			ep.resumeUntil !== undefined,
-			{ firstStart: ep.firstStart, atBoot: ep.atBoot, toldBefore: ep.endTold },
-		);
+		ep.resumeTold = resumes(ep);
+		deps.announceExpired(ep.reason, ep.token, input, ep.resumeTold, {
+			firstStart: ep.firstStart,
+			atBoot: ep.atBoot,
+			toldBefore: ep.endTold,
+		});
 		ep.endTold = true;
 		// The end state first, then the restarting flag: the session stays held.
 		publish();
 		endRestart(ep);
 	};
 
-	/** The wait for the publisher is over: the end state promises nothing now. */
+	/** The wait for the publisher or a link is over: the end state promises nothing now. */
 	const endResume = (ep: Episode, why: string) => {
 		if (episode !== ep || ep.phase !== "expired") return;
 		if (ep.resumeUntil === undefined) return;
 		ep.resumeUntil = undefined;
 		ep.cancelResume?.();
 		ep.cancelResume = undefined;
-		deps.log("no longer waiting for the input", { why });
+		ep.removeLinkListener?.();
+		ep.removeLinkListener = undefined;
+		ep.resumeTold = false;
+		deps.log(
+			ep.reason === "no_link"
+				? "no longer waiting for a link"
+				: "no longer waiting for the input",
+			{ why },
+		);
 		deps.announceExpired(ep.reason, ep.token, ep.input, false, {
 			firstStart: ep.firstStart,
 			atBoot: ep.atBoot,
@@ -576,20 +686,19 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		ep.attempts++;
 		deps.log("attempt", { attempt: ep.attempts, links: sources.length });
 		// Read live: Keep trying makes an attempt already on its way the
-		// streamer's own, so the restart's check stops applying to it.
-		const launchCurrent = ep.launchCurrent;
-		/** The restart's check said no to this attempt. */
+		// streamer's own, so the checks of the window it had no longer apply. An
+		// attempt of a launch Keep trying replaced does not go out any more.
+		const { start, launchCurrent, bound } = ep;
 		let refused = false;
 		const launchWanted = () => {
-			const wanted = ep.launchCurrent?.() ?? true;
-			if (!wanted) refused = true;
-			return wanted;
+			refused = ep.start !== start || !mayLaunch(ep);
+			return !refused;
 		};
-		void ep
-			.start(
-				() => episode === ep && ep.phase === "reconnecting" && launchWanted(),
-				launchCurrent === undefined ? undefined : launchWanted,
-			)
+		void start(
+			() => episode === ep && ep.phase === "reconnecting" && launchWanted(),
+			launchCurrent === undefined && !bound ? undefined : launchWanted,
+			bound ? launchWanted : undefined,
+		)
 			.then(
 				(outcome) => outcome,
 				() => ({ result: "failed" }) as { result: string; local?: boolean },
@@ -602,19 +711,23 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 					succeed(ep);
 					return;
 				}
+				const takenOver =
+					ep.start !== start || ep.launchCurrent !== launchCurrent;
 				if (
 					CANCELLED_RESULTS.has(result) &&
 					refused &&
-					launchCurrent !== undefined &&
-					ep.launchCurrent !== launchCurrent &&
+					(ep.bound || bound || takenOver) &&
 					ep.phase === "reconnecting"
 				) {
-					// The restart's check refused this attempt just before Keep trying
-					// made the window the streamer's own: that window tries again.
-					deps.log("attempt refused by a check Keep trying dropped", {
+					// Nobody ended the stream: a save ended what a link resumed, and
+					// the end state offers Keep trying. When that was pressed already,
+					// or the old destination saved back, the window tries again.
+					deps.log("attempt refused by the launch check", {
 						attempt: ep.attempts,
+						takenOver,
 					});
-					arm(ep);
+					if (!mayLaunch(ep) || ep.closing || overdue(ep)) expire(ep);
+					else arm(ep);
 					return;
 				}
 				if (CANCELLED_RESULTS.has(result)) {
@@ -634,7 +747,11 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 				ep.nextAt = deps.now() + backoff;
 				deps.log("attempt failed", { attempt: ep.attempts, result, backoff });
 				if (ep.phase !== "reconnecting") return;
-				if (automaticOff(ep) || (local === true && !ep.manual)) {
+				if (
+					automaticOff(ep) ||
+					(ep.bound && !mayLaunch(ep)) ||
+					(local === true && !ep.manual)
+				) {
 					expire(ep);
 					return;
 				}
@@ -686,6 +803,10 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 	const mayAttempt = (ep: Episode): boolean => {
 		if (episode !== ep || ep.phase !== "reconnecting" || ep.closing)
 			return false;
+		if (ep.bound && !mayLaunch(ep)) {
+			if (!ep.inFlight) expire(ep);
+			return false;
+		}
 		if (overdue(ep) || automaticOff(ep)) {
 			if (!ep.inFlight && !(overdue(ep) && lastChance(ep))) expire(ep);
 			return false;
@@ -719,6 +840,41 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		}
 		attempt(ep);
 		return true;
+	};
+
+	/**
+	 * Reopens an ended window as a new automatic one, trying at once: for the
+	 * publisher's return after a `no_input` end, or a link's after `no_link`.
+	 */
+	const reopen = (ep: Episode, what: string) => {
+		deps.clearExpired();
+		if (ep.start !== deps.start) rearm(ep);
+		ep.failures = 0;
+		ep.lastSources = new Set();
+		ep.nextAt = deps.now();
+		ep.input = undefined;
+		ep.manual = false;
+		ep.token = deps.token();
+		deps.log(`${what} returned, window reopened`, {});
+		run(ep, { immediately: true });
+	};
+
+	/** A link edge after a `no_link` end, while the wait for a link holds. */
+	const onLinkReturn = (ep: Episode) => {
+		if (episode !== ep || ep.phase !== "expired" || ep.reason !== "no_link")
+			return;
+		if (ep.linkSources().length === 0 || deps.isStreaming()) return;
+		if (!resumes(ep)) {
+			deps.log("link returned, not reconnecting", { reason: ep.reason });
+			endResume(ep, "not resuming");
+			return;
+		}
+		reopen(ep, "link");
+	};
+
+	const onLink = (ep: Episode) => {
+		if (ep.phase === "reconnecting") onEdge(ep);
+		else onLinkReturn(ep);
 	};
 
 	/** A returning publisher: an attempt without waiting for a new link. */
@@ -795,9 +951,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		// short, would say that a connection is restarting.
 		if (ep.firstStart && ep.endRestart === undefined) publish();
 		ep.endRestart ??= deps.beginRestart();
-		ep.removeLinkListener ??= deps.onLinkChange(() => {
-			onEdge(ep);
-		});
+		ep.removeLinkListener ??= deps.onLinkChange(() => onLink(ep));
 		ep.cancelDeadline?.();
 		ep.cancelDeadline = deps.schedule(
 			() => onDeadline(ep),
@@ -815,25 +969,57 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		else arm(ep);
 	};
 
+	/** What a window launches: restoration's snapshot, or the saved settings. */
+	const launchOf = (restoration?: RestorationEpisode) =>
+		restoration === undefined
+			? {
+					start: deps.start,
+					linkSources: deps.linkSources,
+					rearm: deps.rearmRestoration,
+					networkInput: deps.networkInput ?? (() => undefined),
+					launchDestination: deps.savedDestination ?? (() => undefined),
+				}
+			: {
+					start: restoration.start,
+					linkSources: restoration.linkSources,
+					rearm: restoration.rearm,
+					networkInput:
+						restoration.networkInput ?? deps.networkInput ?? (() => undefined),
+					launchDestination: restoration.destination ?? (() => undefined),
+				};
+
+	/**
+	 * A Start or Keep trying takes the window over: what it launches is the
+	 * streamer's choice, so the checks for the stream that ran end, and a later
+	 * wait for a link gets a full bound and belongs to what is saved now.
+	 */
+	const takeOver = (ep: Episode) => {
+		ep.launchCurrent = undefined;
+		ep.destination = deps.savedDestination?.();
+		ep.bound = false;
+		ep.linkWaitUntil = undefined;
+		ep.endTold = false;
+	};
+
 	const open = (restoration?: RestorationEpisode): Episode => {
-		const linkSources = restoration?.linkSources ?? deps.linkSources;
+		const launch = launchOf(restoration);
 		const ep: Episode = {
+			...launch,
 			token: deps.token(),
 			phase: "reconnecting",
 			manual: false,
 			firstStart: false,
 			atBoot: false,
 			endTold: false,
-			start: restoration?.start ?? deps.start,
 			launchCurrent: undefined,
-			linkSources,
-			rearm: restoration?.rearm ?? deps.rearmRestoration,
 			spendRestoration: deps.holdRestoration(),
-			networkInput:
-				restoration?.networkInput ?? deps.networkInput ?? (() => undefined),
 			reason: "no_link",
 			input: undefined,
 			resumeUntil: undefined,
+			linkWaitUntil: undefined,
+			destination: deps.streamedDestination?.(),
+			bound: false,
+			resumeTold: false,
 			cancelResume: undefined,
 			deadline: deps.now(),
 			closing: false,
@@ -844,7 +1030,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			edgePending: false,
 			inputPending: false,
 			lastChanceUsed: false,
-			lastSources: new Set(linkSources()),
+			lastSources: new Set(launch.linkSources()),
 			lastAttemptStartedAt: deps.now(),
 			lastAttemptEndedAt: deps.now(),
 			nextAt: deps.now() + BACKOFF_MIN_MS,
@@ -927,11 +1113,8 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 				// its receiver) retries this Start's from here on, and never the
 				// older one again.
 				const replaced = current.start !== deps.start;
-				current.start = deps.start;
-				current.launchCurrent = undefined;
-				current.linkSources = deps.linkSources;
-				current.rearm = deps.rearmRestoration;
-				current.networkInput = deps.networkInput ?? (() => undefined);
+				Object.assign(current, launchOf());
+				takeOver(current);
 				current.lastSources = new Set(current.linkSources());
 				current.inputPending = false;
 				current.edgePending = false;
@@ -942,7 +1125,6 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 				// stream's, also when the box's own Start joins it: its page says
 				// "Reconnecting", and so does its ending.
 				current.atBoot = by === "boot" && current.firstStart;
-				current.endTold = false;
 				if (expired) {
 					current.failures = 0;
 					current.lastSources = new Set(current.linkSources());
@@ -1019,6 +1201,14 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 				return "refused";
 			}
 			const expired = ep.phase === "expired";
+			// With the wait for a link set, a restored snapshot gives way to the
+			// saved settings. Without it, this asks for the same snapshot again.
+			if (ep.start !== deps.start && linkWaitMs() > 0) {
+				Object.assign(ep, launchOf());
+				ep.inputPending = false;
+				ep.edgePending = false;
+			}
+			takeOver(ep);
 			if (expired) {
 				deps.clearExpired();
 				if (ep.start !== deps.start) rearm(ep);
@@ -1027,11 +1217,8 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 				ep.nextAt = deps.now();
 			}
 			ep.manual = true;
-			// The streamer's own Start now: a restart caller's check no longer applies.
-			ep.launchCurrent = undefined;
 			// A person asked for this window: it is no longer the box's own.
 			ep.atBoot = false;
-			ep.endTold = false;
 			ep.token = deps.token();
 			deps.log("keep trying", { expired });
 			run(ep, { immediately: expired });
@@ -1053,6 +1240,11 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 				deps.log("input returned", { result, attempt: ep.attempts });
 				return result;
 			}
+			if (ep.reason === "no_link" && resumes(ep)) {
+				// It waits for a link, not for the camera.
+				deps.log("input returned, waiting for a link", {});
+				return "ignored";
+			}
 			if (!resumes(ep)) {
 				deps.log("input returned, not reconnecting", { reason: ep.reason });
 				// The switch went off, or the wait ran out, since the end state said
@@ -1060,16 +1252,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 				endResume(ep, "not resuming");
 				return "ignored";
 			}
-			deps.clearExpired();
-			if (ep.start !== deps.start) rearm(ep);
-			ep.failures = 0;
-			ep.lastSources = new Set();
-			ep.nextAt = deps.now();
-			ep.input = undefined;
-			ep.manual = false;
-			ep.token = deps.token();
-			deps.log("input returned, window reopened", {});
-			run(ep, { immediately: true });
+			reopen(ep, "input");
 			return "reopened";
 		},
 
@@ -1080,26 +1263,52 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		networkInput(): NetworkInputKind | undefined {
 			const ep = episode;
 			if (ep === undefined) return undefined;
-			if (ep.phase === "expired" && !resumes(ep)) return undefined;
+			if (ep.phase === "expired" && (!resumes(ep) || ep.reason !== "no_input"))
+				return undefined;
 			return ep.networkInput();
 		},
 
 		/** A successful save updates the next launch of a saved-settings window. */
 		savedLaunchChanged(): void {
 			const ep = episode;
-			if (ep?.phase === "reconnecting") refreshSavedRestoration(ep);
+			if (ep === undefined) return;
+			if (ep.phase === "reconnecting") {
+				refreshSavedRestoration(ep);
+				if (ep.bound && !mayLaunch(ep) && !ep.inFlight) expire(ep);
+				return;
+			}
+			// A wait, for a link or the camera, holds for what the restart's check
+			// allows and, in a bound episode, for one destination: say at the save
+			// whether it still does, either way. Switches are `settingsChanged`'s.
+			if (ep.resumeUntil === undefined || !deps.settings().enabled) return;
+			if (ep.reason === "no_link" && linkWaitMs() === 0) return;
+			if (resumes(ep) === ep.resumeTold) return;
+			ep.resumeTold = !ep.resumeTold;
+			deps.log("the saved settings changed the resume", {
+				resumes: ep.resumeTold,
+			});
+			deps.announceExpired(ep.reason, ep.token, ep.input, ep.resumeTold, {
+				firstStart: ep.firstStart,
+				atBoot: ep.atBoot,
+				toldBefore: true,
+			});
+			publish();
 		},
 
 		/**
 		 * The settings were saved. An end state that said the stream starts
-		 * again with the camera no longer holds once the automatic window is
-		 * switched off: say so now, not when the camera returns.
+		 * again with the camera or a link no longer holds once the automatic
+		 * window, or the wait for a link, is switched off: say so now, not when
+		 * the camera or the link returns.
 		 */
 		settingsChanged(): void {
 			const ep = episode;
 			if (ep === undefined || ep.phase !== "expired") return;
-			if (ep.resumeUntil !== undefined && !deps.settings().enabled)
+			if (ep.resumeUntil === undefined) return;
+			if (!deps.settings().enabled)
 				endResume(ep, "automatic reconnect switched off");
+			else if (ep.reason === "no_link" && linkWaitMs() === 0)
+				endResume(ep, "link wait switched off");
 		},
 
 		/** The publisher's answer changed: publish what the window says now. */
@@ -1132,10 +1341,11 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 
 export type StreamReconnect = ReturnType<typeof createStreamReconnect>;
 
-/** Reads the box's two settings, with the defaults for a config without them. */
+/** Reads the box's settings, with the defaults for a config without them. */
 export function reconnectSettings(config: {
 	readonly auto_reconnect?: boolean | undefined;
 	readonly auto_reconnect_max_s?: number | undefined;
+	readonly auto_reconnect_link_wait_s?: number | undefined;
 }): StreamReconnectSettings {
 	const seconds = config.auto_reconnect_max_s ?? RECONNECT_DEFAULT_MAX_S;
 	const bounded = Math.min(
@@ -1146,5 +1356,16 @@ export function reconnectSettings(config: {
 		enabled: config.auto_reconnect !== false,
 		maxMs:
 			(Number.isFinite(bounded) ? bounded : RECONNECT_DEFAULT_MAX_S) * 1000,
+		linkWaitMs: linkWaitSeconds(config.auto_reconnect_link_wait_s) * 1000,
 	};
+}
+
+/** The wait for a link in seconds: 0 when absent, not positive or not a number. */
+function linkWaitSeconds(seconds: number | undefined): number {
+	if (seconds === undefined || !Number.isFinite(seconds) || seconds <= 0)
+		return 0;
+	return Math.min(
+		LINK_WAIT_MAX_S,
+		Math.max(LINK_WAIT_MIN_S, Math.round(seconds)),
+	);
 }

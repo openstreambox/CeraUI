@@ -288,6 +288,7 @@ export async function updateConfig(
 	requestedParams: ConfigParameters,
 	startAudio: StartAudio = acceptStartAudio(requestedParams),
 	video?: StartVideo,
+	automatic?: AutomaticStart,
 ) {
 	// Every start is a partial update over the persisted stream config. Keep the
 	// merge at this shared seam: UI starts arrive through session.start, while a
@@ -321,6 +322,7 @@ export async function updateConfig(
 		await video.commitBootstrap();
 		assertStreamLaunchOwnership();
 	}
+	automatic?.confirm();
 	const config = getConfig();
 	// Save the updated config
 	if (config.max_br === saved.max_br) {
@@ -338,33 +340,37 @@ export async function updateConfig(
 	if (pipeline.supportsAudio && acodec) config.acodec = acodec;
 	if (pipeline.supportsAudio && asrc) config.asrc = asrc;
 
-	if (params.relay_server) {
-		config.relay_server = params.relay_server;
-		config.srtla_addr = undefined;
-		config.srtla_port = undefined;
-	} else {
-		if (params.srtla_addr && params.srtla_port) {
-			config.srtla_addr = params.srtla_addr;
-			config.srtla_port = params.srtla_port;
+	// The box's own Start dials the saved destination, so it has none to save:
+	// one saved during the address lookup is the next Start's and stays.
+	if (automatic === undefined) {
+		if (params.relay_server) {
+			config.relay_server = params.relay_server;
+			config.srtla_addr = undefined;
+			config.srtla_port = undefined;
+		} else {
+			if (params.srtla_addr && params.srtla_port) {
+				config.srtla_addr = params.srtla_addr;
+				config.srtla_port = params.srtla_port;
+			}
+			config.relay_server = undefined;
 		}
-		config.relay_server = undefined;
-	}
 
-	if (params.relay_account) {
-		config.relay_account = params.relay_account;
-		config.srt_streamid = undefined;
-	} else {
-		if (params.srt_streamid !== undefined) {
-			config.srt_streamid = params.srt_streamid;
+		if (params.relay_account) {
+			config.relay_account = params.relay_account;
+			config.srt_streamid = undefined;
+		} else {
+			if (params.srt_streamid !== undefined) {
+				config.srt_streamid = params.srt_streamid;
+			}
+			config.relay_account = undefined;
 		}
-		config.relay_account = undefined;
-	}
 
-	if (params.relay_streamid_override !== undefined)
-		config.relay_streamid_override = params.relay_streamid_override;
+		if (params.relay_streamid_override !== undefined)
+			config.relay_streamid_override = params.relay_streamid_override;
+	}
 
 	if (!params.relay_server || !params.relay_account) {
-		convertManualToRemoteRelay();
+		if (automatic === undefined) convertManualToRemoteRelay();
 		// Record the equivalent relay selection even when the sender was
 		// resolved from its manual fields.
 		convertManualToRemoteRelay(receiver);
@@ -379,6 +385,12 @@ export async function updateConfig(
 		video_codec: params.video_codec ?? undefined,
 	};
 	return { pipeline, srtlaAddr, srtlaPort, streamid, snapshot, receiver };
+}
+
+/** A Start the box makes on its own, from the saved settings. */
+export interface AutomaticStart {
+	/** Asked after the last wait, before anything is written; throws to refuse. */
+	readonly confirm: () => void;
 }
 
 export interface StartVideo {

@@ -544,12 +544,15 @@ const restartSocket = {
  * turn and captures the Stop intent as it is now. It is asked again at
  * admission. `launchWanted`, when given, is asked right before the launch
  * reads the saved settings, where a no ends the Start as `cancelled` without
- * launching. Never rejects.
+ * launching. `sendWanted`, when given, is the same question after the address
+ * lookup, before the Start writes anything. A "link-recovery" Start leaves the
+ * saved destination alone. Never rejects.
  */
 export async function restartStart(
 	stillWanted: () => boolean,
 	origin: ConnectionRestartOrigin,
 	launchWanted?: () => boolean,
+	sendWanted?: () => boolean,
 ): Promise<StartOutcome> {
 	const [
 		{ startStreamSession },
@@ -565,7 +568,7 @@ export async function restartStart(
 	// the deadline's failure, but for the restart and the window it is a
 	// cancellation, which nothing retries.
 	let engineCancelled = false;
-	// `launchWanted` said no right before the launch: nothing went on air.
+	// `launchWanted` or `sendWanted` said no: nothing went on air.
 	let launchRefused = false;
 	try {
 		const started = await startStreamSession({
@@ -577,10 +580,9 @@ export async function restartStart(
 				engineCancelled = true;
 			},
 			launch: async ({ attemptId, generation }) => {
-				// The last turn before the start reads the saved settings: a save or
-				// a live mute since admission (a caller's `launchWanted`) keeps this
-				// launch off air. A params failure is idle and never retried.
-				if (launchWanted !== undefined && !launchWanted()) {
+				// A params failure is idle and never retried.
+				const refuseUnless = (wanted: (() => boolean) | undefined) => {
+					if (wanted === undefined || wanted()) return;
 					launchRefused = true;
 					throw new StreamStartFailure({
 						attemptId,
@@ -589,7 +591,11 @@ export async function restartStart(
 						code: "cancelled_launch",
 						retriable: false,
 					});
-				}
+				};
+				// The last turn before the start reads the saved settings: a save or
+				// a live mute since admission (a caller's `launchWanted`) keeps this
+				// launch off air.
+				refuseUnless(launchWanted);
 				// Empty params: the start reads the persisted config of the session
 				// that just stopped.
 				const result = await startStream(
@@ -597,6 +603,11 @@ export async function restartStart(
 					{},
 					generation,
 					attemptId,
+					undefined,
+					undefined,
+					origin === "link-recovery"
+						? { confirm: () => refuseUnless(sendWanted) }
+						: undefined,
 				);
 				if (!result.success) {
 					throw new StreamStartFailure(

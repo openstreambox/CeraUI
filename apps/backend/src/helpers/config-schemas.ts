@@ -349,6 +349,10 @@ export const runtimeConfigSchema = z.object({
 	// `auto_reconnect_max_s` (stream-reconnect.ts). Absent = on, 120 s.
 	auto_reconnect: z.boolean().optional(),
 	auto_reconnect_max_s: z.number().int().min(30).max(3600).optional(),
+	// After a window that ran out with no link up: how long a returning link
+	// still starts the stream again (stream-reconnect.ts). Absent or 0 = off.
+	// No setting writes it; a hand edit applies after a backend restart.
+	auto_reconnect_link_wait_s: z.number().int().min(0).max(86_400).optional(),
 
 	// Remote/cloud settings
 	remote_key: z.string().optional(),

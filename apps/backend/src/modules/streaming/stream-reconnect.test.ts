@@ -6,6 +6,8 @@ import {
 	EDGE_SPACING_MS,
 	INPUT_PROBE_MS,
 	INPUT_WAIT_MAX_MS,
+	LINK_WAIT_MAX_S,
+	LINK_WAIT_MIN_S,
 	type NetworkInputKind,
 	NO_LINK_PROBE_MS,
 	reconnectSettings,
@@ -20,6 +22,7 @@ function fixture(
 	options: {
 		readonly enabled?: boolean;
 		readonly maxMs?: number;
+		readonly linkWaitMs?: number;
 		readonly links?: string[];
 		readonly start?: () => Promise<StartResult>;
 		readonly newestTimerFirst?: boolean;
@@ -31,7 +34,11 @@ function fixture(
 	let timers: Array<{ at: number; run: () => void; live: boolean }> = [];
 	let links = [...(options.links ?? [])];
 	let enabled = options.enabled ?? true;
+	let linkWaitMs = options.linkWaitMs ?? 0;
 	let streaming = false;
+	/** Where the saved settings send, and where the stopped stream sent. */
+	let savedDestination = "a";
+	let streamedDestination: string | undefined = "a";
 	let networkInput: NetworkInputKind | undefined;
 	let away: "empty" | "unsure" | undefined;
 	let likelyEmpty = false;
@@ -59,7 +66,11 @@ function fixture(
 			};
 		},
 		token: () => `tok-${++tokens}`,
-		settings: () => ({ enabled, maxMs: options.maxMs ?? 120_000 }),
+		settings: () => ({
+			enabled,
+			maxMs: options.maxMs ?? 120_000,
+			linkWaitMs,
+		}),
 		linkSources: () => links,
 		onLinkChange: (listener) => {
 			linkListeners.add(listener);
@@ -102,6 +113,8 @@ function fixture(
 				`announce:expired:${reason}:${token}${input ? `:${input}` : ""}${resumes ? ":resumes" : ""}`,
 			);
 		},
+		savedDestination: () => savedDestination,
+		streamedDestination: () => streamedDestination,
 		networkInput: () => networkInput,
 		publisherAway: () => away,
 		inputLikelyEmpty: () => likelyEmpty,
@@ -176,6 +189,17 @@ function fixture(
 		},
 		setEnabled: (on: boolean) => {
 			enabled = on;
+		},
+		setLinkWait: (ms: number) => {
+			linkWaitMs = ms;
+		},
+		/** Saves settings that send to `destination`. */
+		saveDestination: (destination: string) => {
+			savedDestination = destination;
+			reconnect.savedLaunchChanged();
+		},
+		setStreamedDestination: (destination: string) => {
+			streamedDestination = destination;
 		},
 		/** The saved pipeline reads `input`, and nothing publishes to it. */
 		setMissingInput: (input: NetworkInputKind | undefined) => {
@@ -1233,10 +1257,15 @@ describe("the reconnect window after a failed stream restoration", () => {
 
 describe("reconnect settings", () => {
 	test("default on, two minutes, and bounded", () => {
-		expect(reconnectSettings({})).toEqual({ enabled: true, maxMs: 120_000 });
+		expect(reconnectSettings({})).toEqual({
+			enabled: true,
+			maxMs: 120_000,
+			linkWaitMs: 0,
+		});
 		expect(reconnectSettings({ auto_reconnect: false })).toEqual({
 			enabled: false,
 			maxMs: 120_000,
+			linkWaitMs: 0,
 		});
 		expect(reconnectSettings({ auto_reconnect_max_s: 300 }).maxMs).toBe(
 			300_000,
@@ -1248,6 +1277,27 @@ describe("reconnect settings", () => {
 		expect(reconnectSettings({ auto_reconnect_max_s: Number.NaN }).maxMs).toBe(
 			120_000,
 		);
+	});
+
+	test("the wait for a link after a no-link end is off unless set, and bounded", () => {
+		expect(
+			reconnectSettings({ auto_reconnect_link_wait_s: 0 }).linkWaitMs,
+		).toBe(0);
+		expect(
+			reconnectSettings({ auto_reconnect_link_wait_s: 1800 }).linkWaitMs,
+		).toBe(1_800_000);
+		expect(
+			reconnectSettings({ auto_reconnect_link_wait_s: 5 }).linkWaitMs,
+		).toBe(LINK_WAIT_MIN_S * 1000);
+		expect(
+			reconnectSettings({ auto_reconnect_link_wait_s: 10_000_000 }).linkWaitMs,
+		).toBe(LINK_WAIT_MAX_S * 1000);
+		expect(
+			reconnectSettings({ auto_reconnect_link_wait_s: Number.NaN }).linkWaitMs,
+		).toBe(0);
+		expect(
+			reconnectSettings({ auto_reconnect_link_wait_s: -1 }).linkWaitMs,
+		).toBe(0);
 	});
 });
 
@@ -2314,5 +2364,543 @@ describe("the window a Start at boot opened", () => {
 		expect(f.reconnect.afterStartWithoutInput("boot")).toBe(true);
 		await f.advance(120_000);
 		expect(f.endedWindows.at(-1)).toEqual({ ...BOOT, toldBefore: false });
+	});
+});
+
+describe("the wait for a link after a window that ran out with no link", () => {
+	const WAIT_MS = 30 * 60_000;
+	/** A window after every link was lost that ran out with none back. */
+	const ranOut = async (
+		options: { linkWaitMs?: number; maxMs?: number } = {},
+	) => {
+		const f = fixture({
+			links: [],
+			maxMs: options.maxMs ?? 120_000,
+			linkWaitMs: options.linkWaitMs ?? WAIT_MS,
+		});
+		f.lose();
+		await f.advance(options.maxMs ?? 120_000);
+		return f;
+	};
+
+	test("the end state promises a resume, restoration stays disarmed, and only a link listener is left", async () => {
+		const f = await ranOut();
+		expect(f.reconnect.status()).toEqual({
+			state: "expired",
+			reason: "no_link",
+			resumes: true,
+			token: "tok-1",
+		});
+		expect(f.calls.slice(-4)).toEqual([
+			"disarm-restoration",
+			"announce:expired:no_link:tok-1:resumes",
+			"publish:expired",
+			"restarted",
+		]);
+		expect(f.markers.armed).toBeUndefined();
+		expect(f.restarting()).toBe(0);
+		expect(f.linkListeners()).toBe(1);
+		// The bound is the only timer: no probe runs while it waits.
+		expect(f.liveTimers()).toBe(1);
+		const attempts = f.attempts();
+		await f.advance(10 * 60_000);
+		expect(f.attempts()).toBe(attempts);
+	});
+
+	test("a link coming back reopens an automatic window under a new token and the stream comes back", async () => {
+		const f = await ranOut();
+		const attempts = f.attempts();
+		f.nextStart(async () => ({ result: "started" }));
+		await f.advance(5 * 60_000);
+		const before = f.calls.length;
+		await f.setLinks(["10.0.0.2"]);
+		const after = f.calls.slice(before);
+		expect(after).toContain("clear-expired");
+		expect(after).toContain("rearm-restoration");
+		expect(after.indexOf("rearm-restoration")).toBeLessThan(
+			after.indexOf("start"),
+		);
+		expect(f.attempts()).toBe(attempts + 1);
+		expect(f.calls.at(-1)).toBe("announce:reconnected");
+		expect(f.backWindows).toEqual([{ firstStart: false, atBoot: false }]);
+		expect(f.reconnect.status()).toBeNull();
+		expect(f.restarting()).toBe(0);
+		expect(f.linkListeners()).toBe(0);
+		expect(f.liveTimers()).toBe(0);
+	});
+
+	test("the reopened window retries like any other, and says reconnecting while it does", async () => {
+		const f = await ranOut();
+		await f.setLinks(["10.0.0.2"]);
+		expect(f.reconnect.status()).toEqual({
+			state: "reconnecting",
+			remaining_ms: 120_000,
+			token: "tok-2",
+		});
+		expect(f.restarting()).toBe(1);
+		expect(f.linkListeners()).toBe(1);
+		// The first Start failed with the link up: the backoff runs.
+		const attempts = f.attempts();
+		f.nextStart(async () => ({ result: "started" }));
+		await f.advance(BACKOFF_MAX_MS);
+		expect(f.attempts()).toBeGreaterThan(attempts);
+		expect(f.reconnect.status()).toBeNull();
+		expect(f.calls.at(-1)).toBe("announce:reconnected");
+	});
+
+	test("an edge that brings no link changes nothing", async () => {
+		const f = await ranOut();
+		const calls = f.calls.length;
+		await f.setLinks([]);
+		expect(f.calls.length).toBe(calls);
+		expect(f.reconnect.status()).toMatchObject({ resumes: true });
+	});
+
+	test("off by default: the end state promises nothing and a returning link starts nothing", async () => {
+		const f = await ranOut({ linkWaitMs: 0 });
+		expect(f.reconnect.status()).toEqual({
+			state: "expired",
+			reason: "no_link",
+			token: "tok-1",
+		});
+		expect(f.linkListeners()).toBe(0);
+		expect(f.liveTimers()).toBe(0);
+		const attempts = f.attempts();
+		await f.setLinks(["10.0.0.2"]);
+		await f.advance(600_000);
+		expect(f.attempts()).toBe(attempts);
+	});
+
+	test("a Stop ends the wait, and a returning link starts nothing", async () => {
+		const f = await ranOut();
+		await f.operatorStop();
+		expect(f.reconnect.status()).toBeNull();
+		expect(f.calls).toContain("clear-expired");
+		expect(f.linkListeners()).toBe(0);
+		expect(f.liveTimers()).toBe(0);
+		const attempts = f.attempts();
+		await f.setLinks(["10.0.0.2"]);
+		await f.advance(600_000);
+		expect(f.attempts()).toBe(attempts);
+		expect(f.calls).not.toContain("announce:reconnected");
+	});
+
+	test("the wait is bounded: after it, the end state promises nothing and a link starts nothing", async () => {
+		const f = await ranOut();
+		await f.advance(WAIT_MS - 1);
+		expect(f.reconnect.status()).toMatchObject({ resumes: true });
+		await f.advance(1);
+		expect(f.reconnect.status()).toEqual({
+			state: "expired",
+			reason: "no_link",
+			token: "tok-1",
+		});
+		expect(f.calls.at(-2)).toBe("announce:expired:no_link:tok-1");
+		expect(f.calls.at(-1)).toBe("publish:expired");
+		expect(f.linkListeners()).toBe(0);
+		expect(f.liveTimers()).toBe(0);
+		const attempts = f.attempts();
+		await f.setLinks(["10.0.0.2"]);
+		expect(f.attempts()).toBe(attempts);
+	});
+
+	test("the bound runs from the first no-link end, across a window it reopened", async () => {
+		const f = await ranOut();
+		await f.advance(10 * 60_000);
+		// A link comes back for a moment and goes again before the stream starts.
+		await f.setLinks(["10.0.0.2"]);
+		expect(f.reconnect.status()?.state).toBe("reconnecting");
+		await f.setLinks([]);
+		await f.advance(120_000);
+		expect(f.reconnect.status()).toEqual({
+			state: "expired",
+			reason: "no_link",
+			resumes: true,
+			token: "tok-2",
+		});
+		expect(f.calls).toContain("announce:expired:no_link:tok-2:resumes");
+		// 30 min after the first end, not after the second.
+		await f.advance(WAIT_MS - 10 * 60_000 - 120_000);
+		expect(f.reconnect.status()).not.toHaveProperty("resumes");
+		const attempts = f.attempts();
+		await f.setLinks(["10.0.0.3"]);
+		expect(f.attempts()).toBe(attempts);
+	});
+
+	test("a second no-link end after the bound promises nothing", async () => {
+		const f = await ranOut({ linkWaitMs: 60_000 * 3 });
+		await f.advance(60_000 * 2);
+		await f.setLinks(["10.0.0.2"]);
+		await f.setLinks([]);
+		await f.advance(120_000);
+		expect(f.reconnect.status()).toEqual({
+			state: "expired",
+			reason: "no_link",
+			token: "tok-2",
+		});
+		expect(f.calls.at(-3)).toBe("announce:expired:no_link:tok-2");
+		expect(f.linkListeners()).toBe(0);
+	});
+
+	test("switching the wait off, or the automatic window, ends the promise when saved", async () => {
+		for (const off of ["wait", "window"] as const) {
+			const f = await ranOut();
+			if (off === "wait") f.setLinkWait(0);
+			else f.setEnabled(false);
+			f.reconnect.settingsChanged();
+			expect(f.reconnect.status()).toEqual({
+				state: "expired",
+				reason: "no_link",
+				token: "tok-1",
+			});
+			expect(f.calls.at(-2)).toBe("announce:expired:no_link:tok-1");
+			expect(f.linkListeners()).toBe(0);
+			expect(f.liveTimers()).toBe(0);
+			const attempts = f.attempts();
+			await f.setLinks(["10.0.0.2"]);
+			expect(f.attempts()).toBe(attempts);
+		}
+	});
+
+	test("a link back after the automatic window went off without a settings hook starts nothing and corrects the end state", async () => {
+		const f = await ranOut();
+		f.setEnabled(false);
+		const attempts = f.attempts();
+		await f.setLinks(["10.0.0.2"]);
+		expect(f.attempts()).toBe(attempts);
+		expect(f.reconnect.status()).not.toHaveProperty("resumes");
+		expect(f.calls).toContain("announce:expired:no_link:tok-1");
+	});
+
+	test("a stream started any other way during the wait ends it, without saying reconnected", async () => {
+		const f = await ranOut();
+		f.setStreaming(true);
+		f.reconnect.noteStreamStarted();
+		expect(f.reconnect.status()).toBeNull();
+		expect(f.calls).not.toContain("announce:reconnected");
+		expect(f.linkListeners()).toBe(0);
+		expect(f.liveTimers()).toBe(0);
+	});
+
+	test("a link that comes back while a stream runs starts nothing", async () => {
+		const f = await ranOut();
+		f.setStreaming(true);
+		const attempts = f.attempts();
+		await f.setLinks(["10.0.0.2"]);
+		expect(f.attempts()).toBe(attempts);
+	});
+
+	test("Keep trying during the wait opens a full window, and a later no-link end waits a full bound again", async () => {
+		const f = await ranOut();
+		await f.advance(20 * 60_000);
+		expect(f.reconnect.keepTrying("tok-1")).toBe("reconnecting");
+		expect(f.linkListeners()).toBe(1);
+		await f.advance(120_000);
+		expect(f.reconnect.status()).toMatchObject({
+			state: "expired",
+			reason: "no_link",
+			resumes: true,
+		});
+		await f.advance(WAIT_MS - 1);
+		expect(f.reconnect.status()).toMatchObject({ resumes: true });
+		await f.advance(1);
+		expect(f.reconnect.status()).not.toHaveProperty("resumes");
+	});
+
+	test("a camera returning is not the link it waits for, and nobody watches the input meanwhile", async () => {
+		const f = await ranOut();
+		f.setNetworkInput("rtmp");
+		expect(f.reconnect.networkInput()).toBeUndefined();
+		const attempts = f.attempts();
+		expect(f.reconnect.inputReturned()).toBe("ignored");
+		await f.flush();
+		expect(f.attempts()).toBe(attempts);
+		expect(f.reconnect.status()).toMatchObject({ resumes: true });
+	});
+
+	test("an end with links up waits for nothing", async () => {
+		const f = fixture({ links: ["10.0.0.2"], linkWaitMs: WAIT_MS });
+		f.lose();
+		await f.advance(120_000);
+		expect(f.reconnect.status()).toEqual({
+			state: "expired",
+			reason: "start_failed",
+			token: "tok-1",
+		});
+		expect(f.linkListeners()).toBe(0);
+	});
+
+	test("a window that began with a Start does not wait for a link", async () => {
+		const f = fixture({ links: ["10.0.0.2"], linkWaitMs: WAIT_MS });
+		f.setMissingInput("rtmp");
+		expect(f.reconnect.afterStartWithoutInput()).toBe(true);
+		await f.setLinks([]);
+		await f.advance(120_000);
+		expect(f.reconnect.status()).toEqual({
+			state: "expired",
+			reason: "no_link",
+			first_start: true,
+			token: "tok-1",
+		});
+		expect(f.linkListeners()).toBe(0);
+		const attempts = f.attempts();
+		await f.setLinks(["10.0.0.3"]);
+		expect(f.attempts()).toBe(attempts);
+	});
+
+	test("with the automatic window off, a restart that found no link promises nothing", () => {
+		const f = fixture({ links: [], linkWaitMs: WAIT_MS, enabled: false });
+		f.lose();
+		expect(f.reconnect.status()).toEqual({
+			state: "expired",
+			reason: "no_link",
+			token: "tok-1",
+		});
+		expect(f.linkListeners()).toBe(0);
+	});
+
+	describe("belongs to the destination that was streaming", () => {
+		test("a destination saved during the wait is not started by a returning link", async () => {
+			const f = await ranOut();
+			const attempts = f.attempts();
+			f.saveDestination("b");
+			// The page stops promising the resume at the save.
+			expect(f.calls.slice(-2)).toEqual([
+				"announce:expired:no_link:tok-1",
+				"publish:expired",
+			]);
+			const before = f.calls.length;
+			await f.setLinks(["10.0.0.2"]);
+			await f.advance(WAIT_MS);
+			expect(f.attempts()).toBe(attempts);
+			expect(f.calls.slice(before)).not.toContain("rearm-restoration");
+			expect(f.markers.armed).toBeUndefined();
+			expect(f.reconnect.status()).toEqual({
+				state: "expired",
+				reason: "no_link",
+				token: "tok-1",
+			});
+			expect(f.linkListeners()).toBe(0);
+			expect(f.liveTimers()).toBe(0);
+		});
+
+		test("Keep trying still starts the saved destination, and a later wait belongs to it", async () => {
+			const f = await ranOut();
+			f.saveDestination("b");
+			const attempts = f.attempts();
+			expect(f.reconnect.keepTrying("tok-1")).toBe("reconnecting");
+			await f.advance(120_000);
+			expect(f.reconnect.status()).toMatchObject({
+				reason: "no_link",
+				resumes: true,
+			});
+			const tried = f.attempts();
+			expect(tried).toBeGreaterThanOrEqual(attempts);
+			await f.setLinks(["10.0.0.2"]);
+			expect(f.attempts()).toBe(tried + 1);
+		});
+
+		test("saving the old destination back before a link returns resumes it", async () => {
+			const f = await ranOut();
+			const attempts = f.attempts();
+			f.saveDestination("b");
+			f.saveDestination("a");
+			expect(f.reconnect.status()).toMatchObject({ resumes: true });
+			await f.setLinks(["10.0.0.2"]);
+			expect(f.attempts()).toBe(attempts + 1);
+		});
+
+		test("a destination saved before the window ended promises nothing", async () => {
+			const f = fixture({ links: [], linkWaitMs: WAIT_MS });
+			f.lose();
+			await f.advance(60_000);
+			f.saveDestination("b");
+			await f.advance(60_000);
+			expect(f.reconnect.status()).toEqual({
+				state: "expired",
+				reason: "no_link",
+				token: "tok-1",
+			});
+			const attempts = f.attempts();
+			await f.setLinks(["10.0.0.2"]);
+			expect(f.attempts()).toBe(attempts);
+		});
+
+		test("a destination saved while the stream ran is not the one that streamed", async () => {
+			const f = fixture({ links: [], linkWaitMs: WAIT_MS });
+			f.setStreamedDestination("before");
+			f.lose();
+			await f.advance(120_000);
+			const attempts = f.attempts();
+			await f.setLinks(["10.0.0.2"]);
+			expect(f.attempts()).toBe(attempts);
+		});
+
+		test("a save between two attempts of the reopened window ends it with Keep trying", async () => {
+			const f = await ranOut();
+			await f.setLinks(["10.0.0.2"]);
+			const attempts = f.attempts();
+			f.saveDestination("b");
+			await f.advance(120_000);
+			expect(f.attempts()).toBe(attempts);
+			expect(f.markers.armed).toBeUndefined();
+			expect(f.reconnect.status()).toEqual({
+				state: "expired",
+				reason: "start_failed",
+				token: "tok-2",
+			});
+			expect(f.restarting()).toBe(0);
+			expect(f.reconnect.keepTrying("tok-2")).toBe("reconnecting");
+			expect(f.attempts()).toBe(attempts + 1);
+		});
+
+		test("a save while the reopened window's attempt is on its way refuses that Start", async () => {
+			const f = await ranOut();
+			let settle: (value: StartResult) => void = () => {};
+			f.nextStart(
+				() =>
+					new Promise((resolve) => {
+						settle = resolve;
+					}),
+			);
+			await f.setLinks(["10.0.0.2"]);
+			const wanted = f.wanted.at(-1);
+			expect(wanted?.()).toBe(true);
+			f.saveDestination("b");
+			expect(wanted?.()).toBe(false);
+			expect(f.markers.armed).toBeUndefined();
+			settle({ result: "cancelled" });
+			await f.flush();
+			expect(f.reconnect.status()).toMatchObject({
+				state: "expired",
+				token: "tok-2",
+			});
+			expect(f.reconnect.status()).not.toHaveProperty("resumes");
+		});
+
+		test("Keep trying takes over an attempt that the save had refused", async () => {
+			const f = await ranOut();
+			let settle: (value: StartResult) => void = () => {};
+			f.nextStart(
+				() =>
+					new Promise((resolve) => {
+						settle = resolve;
+					}),
+			);
+			await f.setLinks(["10.0.0.2"]);
+			const attempts = f.attempts();
+			f.saveDestination("b");
+			expect(f.wanted.at(-1)?.()).toBe(false);
+			expect(f.reconnect.keepTrying("tok-2")).toBe("reconnecting");
+			settle({ result: "cancelled" });
+			await f.flush();
+			await f.advance(10_000);
+			expect(f.attempts()).toBeGreaterThan(attempts);
+		});
+
+		// A returned link, a retry that failed, and then the camera went away.
+		const cameraLeft = async () => {
+			const f = await ranOut();
+			f.setNetworkInput("rtmp");
+			await f.setLinks(["10.0.0.2"]);
+			f.setAway("empty");
+			f.reconnect.republish();
+			return f;
+		};
+		const cameraReturns = async (f: ReturnType<typeof fixture>) => {
+			f.setAway(undefined);
+			const result = f.reconnect.inputReturned();
+			await f.flush();
+			return result;
+		};
+
+		test("a save between attempts ends the wait for the camera too", async () => {
+			const f = await cameraLeft();
+			const attempts = f.attempts();
+			f.saveDestination("b");
+			expect(f.reconnect.status()).toEqual({
+				state: "expired",
+				reason: "no_input",
+				input: "rtmp",
+				token: "tok-2",
+			});
+			// The input watch asks this: nothing waits for the camera now.
+			expect(f.reconnect.networkInput()).toBeUndefined();
+			expect(await cameraReturns(f)).toBe("ignored");
+			await f.advance(INPUT_WAIT_MAX_MS);
+			expect(f.attempts()).toBe(attempts);
+			expect(f.markers.armed).toBeUndefined();
+		});
+
+		test("a save after the wait for the camera began withdraws its promise", async () => {
+			const f = await cameraLeft();
+			await f.advance(120_000);
+			expect(f.reconnect.status()).toMatchObject({
+				reason: "no_input",
+				resumes: true,
+			});
+			const attempts = f.attempts();
+			f.saveDestination("b");
+			expect(f.calls.slice(-2)).toEqual([
+				"announce:expired:no_input:tok-2:rtmp",
+				"publish:expired",
+			]);
+			expect(await cameraReturns(f)).toBe("ignored");
+			await f.advance(INPUT_WAIT_MAX_MS);
+			expect(f.attempts()).toBe(attempts);
+			expect(f.markers.armed).toBeUndefined();
+			expect(f.reconnect.status()).not.toHaveProperty("resumes");
+		});
+
+		test("a save in a window the camera reopened ends that window", async () => {
+			const f = await cameraLeft();
+			await f.advance(120_000);
+			expect(await cameraReturns(f)).toBe("reopened");
+			const attempts = f.attempts();
+			f.saveDestination("b");
+			await f.advance(120_000);
+			expect(f.attempts()).toBe(attempts);
+			expect(f.markers.armed).toBeUndefined();
+			expect(f.reconnect.status()).toMatchObject({ state: "expired" });
+		});
+
+		test.each(["between attempts", "after the window ended"])(
+			"saving the old destination back resumes it with the camera: saved %s",
+			async (when) => {
+				const f = await cameraLeft();
+				if (when !== "between attempts") await f.advance(120_000);
+				f.saveDestination("b");
+				f.saveDestination("a");
+				expect(f.reconnect.status()).toMatchObject({
+					reason: "no_input",
+					resumes: true,
+				});
+				expect(f.reconnect.networkInput()).toBe("rtmp");
+				const attempts = f.attempts();
+				expect(await cameraReturns(f)).toBe("reopened");
+				expect(f.attempts()).toBe(attempts + 1);
+			},
+		);
+
+		test("Keep trying in the wait for the camera takes the saved destination over", async () => {
+			const f = await cameraLeft();
+			f.saveDestination("b");
+			expect(f.reconnect.keepTrying("tok-2")).toBe("reconnecting");
+			expect(f.markers.armed).toBeDefined();
+			const attempts = f.attempts();
+			await f.advance(EDGE_SPACING_MS);
+			expect(await cameraReturns(f)).toBe("attempt");
+			expect(f.attempts()).toBe(attempts + 1);
+		});
+
+		test("a Start in the wait for the camera takes the saved destination over", async () => {
+			const f = await cameraLeft();
+			f.saveDestination("b");
+			expect(f.reconnect.afterStartWithoutInput()).toBe(true);
+			const attempts = f.attempts();
+			await f.advance(EDGE_SPACING_MS);
+			expect(await cameraReturns(f)).toBe("attempt");
+			expect(f.attempts()).toBe(attempts + 1);
+		});
 	});
 });

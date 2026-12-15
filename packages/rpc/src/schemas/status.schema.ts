@@ -28,7 +28,11 @@ export const streamReconnectStatusSchema = z
 			reason: z.enum(['no_link', 'start_failed', 'no_input']),
 			/** With `no_input`, always: the network input nothing published to. */
 			input: networkInputSchema.optional(),
-			/** With `no_input`: the stream starts again by itself when the publisher returns. */
+			/**
+			 * With `no_input`: the stream starts again by itself when the publisher
+			 * returns. With `no_link`: when a link returns (a device setting, off
+			 * unless set).
+			 */
 			resumes: z.literal(true).optional(),
 			/** As above: the window that ran out began with a Start. */
 			first_start: z.literal(true).optional(),

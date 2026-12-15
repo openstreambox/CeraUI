@@ -8,7 +8,8 @@
  * a network link, or video on the network input the stream reads. After the
  * window ran out it says what was missing (no link, nothing arriving on that
  * input, or a start that failed), and promises the stream back only while the
- * device says it resumes on its own. "Keep trying" is offered again; Stop stays
+ * device says it resumes on its own: when the camera returns, or when a link
+ * does if the device is set to wait for one. "Keep trying" is offered again; Stop stays
  * in the Live bar in both states and always wins. It never says "not live" or "offline":
  * the receiver shows its BRB scene while the box reconnects.
  *
@@ -86,6 +87,9 @@ const body = $derived.by(() => {
 				: m['live.reconnectingInputBody']({ protocol: inputLabel });
 		return firstStart ? m['live.startRetryBody']() : m['live.reconnectingBody']();
 	}
+	// After no link came back, the device may wait for one (a device setting).
+	if (reconnect.reason === 'no_link' && reconnect.resumes === true && !firstStart)
+		return m['live.reconnectExpiredNoLinkBody']();
 	if (reconnect.reason !== 'no_input' || inputLabel === undefined)
 		return firstStart ? m['live.startWaitExpiredBody']() : m['live.reconnectExpiredBody']();
 	if (reconnect.resumes === true)

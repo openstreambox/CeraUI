@@ -112,6 +112,7 @@ import {
 } from "./armed-stream-marker.ts";
 import { captureOperatorStopIntent } from "./operator-stop-intent.ts";
 import { awaitRecoveryBarrier } from "./recovery-barrier.ts";
+import { destinationOf } from "./stream-destination.ts";
 import type { RestorationFailure } from "./stream-reconnect.ts";
 import {
 	getStreamReconnectStatus,
@@ -410,8 +411,8 @@ async function defaultLaunch(
 		},
 		...(options.quiet === true ? { quietTerminalFailure: true } : {}),
 		launch: async ({ attemptId, generation }) => {
-			const admittedConfig = current() ? readEligibleConfig() : undefined;
-			if (admittedConfig === undefined) {
+			const refuseUnless: (wanted: boolean) => asserts wanted = (wanted) => {
+				if (wanted) return;
 				cancelled = true;
 				throw new StreamStartFailure(
 					typedStartFailure(
@@ -422,7 +423,9 @@ async function defaultLaunch(
 					),
 					"idle",
 				);
-			}
+			};
+			const admittedConfig = current() ? readEligibleConfig() : undefined;
+			refuseUnless(admittedConfig !== undefined);
 			const startAudio = restoredStartAudio(admittedConfig);
 			const unset = Object.fromEntries(
 				ARMED_STREAM_FIELDS.map((field) => [field, undefined]),
@@ -480,24 +483,15 @@ async function defaultLaunch(
 					);
 				preparedAddress = resolved.srtlaAddr;
 			}
-			if (!current() || readEligibleConfig() === undefined) {
-				cancelled = true;
-				throw new StreamStartFailure(
-					typedStartFailure(
-						attemptId,
-						"params",
-						"start_invalid",
-						"start_cancelled",
-					),
-					"idle",
-				);
-			}
+			refuseUnless(current() && readEligibleConfig() !== undefined);
 			return startAudio.whileInFlight(
 				(async () => {
 					// A refused attempt rolls link telemetry back, releasing the holders.
 					// Reopened without rewriting the map: labels must not risk the bond.
 					await recaptureAdapterLeases();
 					const srtlaAddr = await resolveSrtla(resolved.srtlaAddr);
+					// A save or a Stop during the lookup counts as well.
+					refuseUnless(current());
 					// Without this a restored stream never adds a network plugged in later.
 					// It follows the endpoint the sender is given, as Start's follower does.
 					followNetworkChanges(srtlaAddr, generation);
@@ -813,7 +807,9 @@ async function handToReconnect(
 				start,
 				receiver: () => dialled,
 				pipeline: () => config.pipeline,
-				// "Keep trying" asks for this stream again: the same snapshot.
+				destination: () => destinationOf(config),
+				// Its retries, and "Keep trying" unless a wait for a link is set,
+				// ask for this stream again: the same snapshot.
 				rearm: () => {
 					armStreamRestoration({
 						marker: deps.marker,
