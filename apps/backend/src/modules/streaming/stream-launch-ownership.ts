@@ -29,12 +29,26 @@ export function stopSettlesCurrentLaunch(): () => boolean {
 	return launches.getStore()?.stopSettlesLaunch ?? (() => false);
 }
 
+/**
+ * How a Start request on the wire ended. `opened`: the engine accepted it.
+ * `refused`: the engine failed it, or its connection is gone, so nothing opens
+ * any more. `lost`: the box gave up on the answer, and the engine may still
+ * open the session.
+ */
+export type StartRequestEnd = "opened" | "refused" | "lost";
+
+/**
+ * A Start request is on the wire. Whatever this launch's rollback looks like, a
+ * Stop that cannot name the attempt has to let this request end first.
+ */
+export function noteStartSent(ended: Promise<StartRequestEnd>): void {
+	launches.getStore()?.noteStartSent?.(ended);
+}
+
 export type LaunchRollback =
 	| { readonly kind: "transaction"; readonly run: () => Promise<void> }
 	| {
 			readonly kind: "legacy-dispatched";
-			/** Settles once the Start request has its answer, or can get none. */
-			readonly answered?: Promise<void>;
 			/**
 			 * Told the Stop the launch deadline sends for this attempt, so the
 			 * launch's own rollback does not send a second one once it succeeded.

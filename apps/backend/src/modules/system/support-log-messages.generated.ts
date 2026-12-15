@@ -2360,6 +2360,7 @@ export const SUPPORT_ERROR_TEMPLATES: readonly (readonly string[])[] = [
 	["srt-live-transmit exited during startup"],
 	["srt-live-transmit process missing output streams"],
 	["staged_receipt_invalid"],
+	["start_answer_lost"],
 	["stat_failed"],
 	["statfs_failed"],
 	["steering mark collision: ", " and ", ""],

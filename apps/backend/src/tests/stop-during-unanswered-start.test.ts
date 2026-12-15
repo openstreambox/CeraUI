@@ -8,7 +8,7 @@
 */
 
 import { expect, onTestFinished, test } from "bun:test";
-import { connect } from "@ceralive/cerastream";
+import { CerastreamTimeoutError, connect } from "@ceralive/cerastream";
 import { CerastreamBackend } from "../modules/streaming/cerastream-backend.ts";
 import { createLaunchTransaction } from "../modules/streaming/launch-transaction.ts";
 import { asRawRequestClient } from "../modules/streaming/raw-request.ts";
@@ -17,7 +17,7 @@ import {
 	createStreamSessionOrchestrator,
 	type StreamSessionOrchestratorDeps,
 } from "../modules/streaming/stream-session-orchestrator.ts";
-import { scopedStartPeer } from "./helpers/scoped-start-peer.ts";
+import { type Scenario, scopedStartPeer } from "./helpers/scoped-start-peer.ts";
 
 const config = {
 	max_br: 8000,
@@ -252,3 +252,199 @@ test.each([
 		expect(session.snapshot().state).toBe("idle");
 	},
 );
+
+/**
+ * The real backend on a peer, with its Start request held before it is written
+ * and the launch deadline in the test's hands. `lose` makes the box give up on
+ * the answer, as the client's own request timeout does.
+ */
+async function heldStart(scenario: Scenario) {
+	const peer = await scopedStartPeer(scenario);
+	const dispatched = Promise.withResolvers<void>();
+	const held = Promise.withResolvers<"send" | "lose">();
+	onTestFinished(() => held.resolve("lose"));
+	let firstClient = true;
+	let expire: (() => void) | undefined;
+	const backend = new CerastreamBackend({
+		connect: async (options) => {
+			const client = await connect({ ...options, socketPath: peer.path });
+			if (!firstClient) return client;
+			firstClient = false;
+			const hold = async <T>(send: () => Promise<T>): Promise<T> => {
+				dispatched.resolve();
+				if ((await held.promise) === "lose")
+					throw new CerastreamTimeoutError("start", 10_000);
+				return send();
+			};
+			const raw = asRawRequestClient(client, "held-start");
+			const request = raw.rawRequest.bind(raw);
+			raw.rawRequest = (method, params) =>
+				method === "start"
+					? hold(() => request(method, params))
+					: request(method, params);
+			return client;
+		},
+		getConfig: () => config,
+		touchStreamMarker: () => {},
+	});
+	const session = createStreamSessionOrchestrator({
+		createAttemptId: () => "held-start",
+		setStreamingStatus: () => {},
+		queryRuntime: () => backend.reconcileRuntimeState(),
+		streamAuthority: () => backend.authorityPeer(),
+		stopTarget: () => backend.stopTarget(),
+		retryPolicy: {
+			maxAttempts: 1,
+			attemptTimeoutMs: 10_000,
+			totalBudgetMs: 10_000,
+			baseDelayMs: 1,
+			maxDelayMs: 1,
+		},
+		scheduleLaunchDeadline: (callback) => {
+			expire ??= callback;
+			return 0;
+		},
+		cancelLaunchDeadline: () => {},
+		stopRuntime: (_generation, _confirmUnknown, request = {}, deadline) =>
+			new Promise<void>((resolve, reject) => {
+				const { noteRetiring, facts } = request;
+				if (!backend.stop(resolve, reject, noteRetiring, facts, deadline))
+					void backend
+						.confirmStop(noteRetiring, facts, deadline)
+						.then(resolve, reject);
+			}),
+	});
+	const starting = session.start({
+		origin: "ui",
+		launch: () => backend.start(config, target),
+	});
+	return {
+		peer,
+		session,
+		starting,
+		dispatched: dispatched.promise,
+		expire: () => expire?.(),
+		send: () => held.resolve("send"),
+		lose: () => held.resolve("lose"),
+	};
+}
+
+test("the launch deadline stops the session that opens after its first Stop", async () => {
+	const s = await heldStart("legacy-success");
+	await s.dispatched;
+	s.expire();
+	let ended = false;
+	void s.starting.then(() => {
+		ended = true;
+	});
+	await Bun.sleep(30);
+	// The engine answered that Stop "idle", which proves nothing yet.
+	expect(s.peer.stops()).toHaveLength(1);
+	expect(ended).toBe(false);
+	expect(s.session.snapshot().state).not.toBe("idle");
+	s.send();
+
+	expect(await s.starting).toMatchObject({
+		result: "failed",
+		failure: { code: "start_attempt_deadline" },
+	});
+	expect(s.peer.stops()).toHaveLength(2);
+	expect(s.peer.physical()).toBe("idle");
+	expect(s.session.snapshot().state).toBe("idle");
+});
+
+test("an operator Stop while the launch deadline waits for the answer ends the late session", async () => {
+	const s = await heldStart("legacy-success");
+	await s.dispatched;
+	s.expire();
+	await Bun.sleep(30);
+	const stopping = s.session.stop("operator");
+	await Bun.sleep(30);
+	const stopsWhileUnanswered = s.peer.stops().length;
+	s.send();
+
+	expect(await stopping).toEqual({ result: "stopped" });
+	await s.starting;
+	// The deadline's own, sent before the press; the press adds one after the answer.
+	expect(stopsWhileUnanswered).toBe(1);
+	expect(s.peer.stops()).toHaveLength(2);
+	expect(s.peer.physical()).toBe("idle");
+	expect(s.session.snapshot().state).toBe("idle");
+});
+
+for (const deadline of [true, false])
+	test(`a Start whose answer was lost ${deadline ? "at the launch deadline" : "on its own timeout"} is never called idle`, async () => {
+		const s = await heldStart("legacy-success");
+		await s.dispatched;
+		if (deadline) s.expire();
+		await Bun.sleep(5);
+		s.lose();
+
+		expect(await s.starting).toMatchObject({ result: "failed" });
+		// The engine is stopped all the same, but its "idle" proves nothing.
+		expect(s.peer.stops().length).toBeGreaterThan(0);
+		expect(s.session.snapshot().state).toBe("reconciling");
+		// Once that launch is over, the next press ends whatever did open.
+		await Bun.sleep(30);
+		expect(await s.session.stop("operator")).toEqual({ result: "stopped" });
+		expect(s.session.snapshot().state).toBe("idle");
+	});
+
+test("a Stop whose Start lost its answer reports a failure, and the next press works", async () => {
+	const s = await heldStart("legacy-success");
+	await s.dispatched;
+	const stopping = s.session.stop("operator");
+	await Bun.sleep(5);
+	s.lose();
+
+	expect(await stopping).toEqual({
+		result: "stop_failed",
+		reason: "stop_timeout",
+	});
+	await s.starting;
+	expect(s.peer.stops()).toHaveLength(1);
+	expect(s.session.snapshot().state).not.toBe("idle");
+	expect(await s.session.stop("operator")).toEqual({ result: "stopped" });
+	expect(s.session.snapshot().state).toBe("idle");
+});
+
+for (const cause of [
+	"operator",
+	"reconfigure",
+	"engine_loss",
+	undefined,
+] as const)
+	test(`a ${cause ?? "plain"} Stop waits for a scoped Start on an engine whose Stop names no attempt`, async () => {
+		const s = await heldStart("success");
+		s.send();
+		const reply = await s.peer.replyStart;
+		const stopping = s.session.stop(cause);
+		await Bun.sleep(30);
+		const stopsWhileUnanswered = s.peer.stops().length;
+		const stateWhileUnanswered = s.session.snapshot().state;
+		reply();
+
+		expect(await stopping).toEqual({ result: "stopped" });
+		expect(await s.starting).toMatchObject({ result: "cancelled" });
+		expect(stopsWhileUnanswered).toBe(0);
+		expect(stateWhileUnanswered).toBe("stopping");
+		expect(s.peer.stops()).toHaveLength(1);
+		expect(s.peer.physical()).toBe("idle");
+		expect(s.session.snapshot().state).toBe("idle");
+	});
+
+test("a settings change whose Stop failed on a hung Start says so at once", async () => {
+	const e = legacyEngine("ui", { stopDeadlineMs: 25 });
+	await e.dispatched;
+	const restart = restartOf(e.session);
+	const verdict = await Promise.race([
+		restart.stopped,
+		Bun.sleep(500).then(() => "still waiting"),
+	]);
+	e.answerStart("fails");
+	e.answerFirstStop();
+	await e.starting;
+
+	expect(verdict).toEqual({ result: "stop_failed", reason: "stop_timeout" });
+	expect(restart.current()).toBe(false);
+});
