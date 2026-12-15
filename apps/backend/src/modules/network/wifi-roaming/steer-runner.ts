@@ -96,6 +96,7 @@ export type RunnerEvent =
 	  }>
 	| Readonly<{ event: "not-sent"; intent: SteerIntent; why: string }>
 	| Readonly<{ event: "superseded"; intent: SteerIntent }>
+	| Readonly<{ event: "rush"; radio: string; why: string }>
 	| Readonly<{ event: "watching"; radio: string; lock: string | null }>
 	| Readonly<{ event: "proven"; radio: string; op: WriteKind; replyMs: number }>
 	| Readonly<{ event: "fence"; radio: string; count: number }>
@@ -183,6 +184,8 @@ type Prep = {
 	readonly generation: number;
 	dropped: string | null;
 	marked: boolean;
+	/** The mark ended with the AP it shared presumed down: no receipt. */
+	rushed: boolean;
 	/** The target as it was last seen. */
 	seen: ApSighting | null;
 };
@@ -234,8 +237,9 @@ export class SteerRunner {
 	private readonly sending = new Set<string>();
 	/** The last decision made for each radio while something was open. */
 	private readonly slots = new Map<string, SteerIntent>();
-	/** Counts clears let through. */
+	/** Counts clears let through, on the box and on each radio. */
 	private clears = 0;
+	private readonly clearsOn = new Map<string, number>();
 	private clearing = false;
 	private stopped: string | null = null;
 	private sealed: string | null = null;
@@ -381,6 +385,7 @@ export class SteerRunner {
 			generation: this.deps.wifiWork().generation,
 			dropped: null,
 			marked: false,
+			rushed: false,
 			seen: null,
 		};
 		this.prep = p;
@@ -414,10 +419,19 @@ export class SteerRunner {
 		const other =
 			intent.partner === null ? undefined : this.radios.get(intent.partner);
 		if (radio === undefined || other === undefined) return "radio-gone";
-		const basis = await this.basis(p, radio);
+		let basis = await this.basis(p, radio);
 		if (typeof basis === "string") return basis;
 		if (intent.op === "move") {
-			const why = await this.targetCurrent(p, radio);
+			let why = await this.targetCurrent(p, radio);
+			// The survivor can be lost while the target is looked for, too.
+			const rushed =
+				why !== null && basis.kind === "planned"
+					? this.rush(p, why, basis.epoch)
+					: null;
+			if (rushed !== null) {
+				basis = rushed;
+				why = await this.targetCurrent(p, radio);
+			}
 			if (why !== null) return why;
 		}
 		const fresh = basis.kind === "idle" || (await sender.refresh());
@@ -425,7 +439,7 @@ export class SteerRunner {
 		if (gone !== null) return gone;
 		if (!fresh) return "report-old";
 
-		const clears = this.clears;
+		const clears = this.clearCount(p);
 		const box = await actuator.clientBox();
 		if (box === null) return "client-unreadable";
 		const [mine, theirs] = await Promise.all([
@@ -457,6 +471,8 @@ export class SteerRunner {
 			});
 		};
 		const unfit = fits({ sample: s.value, states }, o);
+		if (unfit === "not-settled" && basis.kind === "rush")
+			return this.release(radio, mine.value, s.value);
 		if (unfit !== null) return unfit;
 		if (await this.deps.reserved([radio, other])) return "reserved";
 		// All of it again after the tick: that is what the request stands on.
@@ -589,7 +605,25 @@ export class SteerRunner {
 			radio.identity.ifindex,
 			() => this.gone(p),
 		);
-		return r.ok ? { kind: "planned", epoch, baseline: r.baseline } : r.why;
+		if (r.ok) return { kind: "planned", epoch, baseline: r.baseline };
+		return this.rush(p, r.why, epoch) ?? r.why;
+	}
+
+	/**
+	 * A split's partner shares the mover's AP. When that partner stops
+	 * delivering while the mover is out of the bond, the AP is taken to carry
+	 * nothing any more: putting the mover back there would only wait out the
+	 * same silence, so the move goes now without a receipt. A move off an AP the
+	 * partner is not on is given up as before, and the link goes back.
+	 */
+	private rush(p: Prep, why: string, epoch: number): FenceBasis | null {
+		const { intent } = p;
+		if (why !== "survivor-lost" || intent.rule !== "split") return null;
+		if (intent.op !== "move" || p.rushed) return null;
+		p.marked = false;
+		p.rushed = true;
+		this.deps.journal({ event: "rush", radio: intent.radio, why });
+		return { kind: "rush", epoch, mover: intent.iface };
 	}
 
 	/** The target was just seen, if need be after the one scan. */
@@ -653,6 +687,8 @@ export class SteerRunner {
 		// A position is read only on a settled radio.
 		if (mine.position === null) return "not-settled";
 		if (mine.position.bssid !== intent.origin) return "origin-moved";
+		// A rush stands on the mover alone: the partner is the one that was lost.
+		if (basis.kind === "rush") return null;
 		if (theirs.position === null) return "partner-not-settled";
 		const shared = theirs.position.bssid === intent.origin;
 		if (intent.rule === "split" && !shared) return "not-shared";
@@ -677,10 +713,10 @@ export class SteerRunner {
 		const { intent } = p;
 		const gone = this.gone(p);
 		if (gone !== null) return gone;
-		if (this.busy) return "operation-open";
+		if (this.busyFor(p)) return "operation-open";
 		const closed = this.deps.gate.closed();
 		if (closed !== null) return closed.why;
-		if (this.clears !== clears) return "cleared-meanwhile";
+		if (this.clearCount(p) !== clears) return "cleared-meanwhile";
 		const boot = this.deps.boottimeMs();
 		if (boot === undefined) return "clock";
 		if (policy.clearDue(intent.radio, boot)) return "clear-due";
@@ -688,7 +724,8 @@ export class SteerRunner {
 			return "cut-off";
 		const kind =
 			intent.op === "lock" ? "lock" : urgent(intent) ? "urgent" : "planned";
-		if (!policy.spacing.allows(intent.radio, kind, boot)) return "spacing";
+		if (!policy.spacing.allows(intent.radio, kind, boot, !p.rushed))
+			return "spacing";
 		const net = this.radios.get(intent.radio)?.ssid ?? "";
 		if (p.seen !== null && policy.holds.held(net, p.seen, boot))
 			return "target-held";
@@ -703,8 +740,40 @@ export class SteerRunner {
 	/** A clear goes before whatever relies on that lock and is not sent yet. */
 	private admitClear(radio: string): void {
 		this.clears += 1;
-		const i = this.prep?.intent;
-		if (i?.radio === radio || i?.partner === radio) this.drop("lock-cleared");
+		this.clearsOn.set(radio, (this.clearsOn.get(radio) ?? 0) + 1);
+		const p = this.prep;
+		const i = p?.intent;
+		// A rushed move does not stand on its partner's lock, nor does one whose
+		// mark already ended with the partner lost: its rush is due.
+		const partnerOnly = p != null && (p.rushed || this.rushDue(p));
+		if (i?.radio === radio || (i?.partner === radio && !partnerOnly))
+			this.drop("lock-cleared");
+	}
+
+	/** The mark ended with the survivor lost; the rush follows on its next read. */
+	private rushDue(p: Prep): boolean {
+		const { intent } = p;
+		if (!p.marked || intent.rule !== "split" || intent.op !== "move")
+			return false;
+		const m = this.deps.marks.state(intent.iface);
+		return m?.state === "ended" && m.reason === "survivor-lost";
+	}
+
+	/** The clears a preparation stands on: a rush, only its mover's. */
+	private clearCount(p: Prep): number {
+		return p.rushed ? (this.clearsOn.get(p.intent.radio) ?? 0) : this.clears;
+	}
+
+	/**
+	 * Something else is on its way or open. Beside a rush, a link-loss operation
+	 * on another radio is not: that is the partner it was rushed for.
+	 */
+	private busyFor(p: Prep): boolean {
+		if (!p.rushed) return this.busy;
+		if (this.sending.size > 0) return true;
+		for (const [id, op] of this.ops)
+			if (op.rule !== "link-loss" || id === p.intent.radio) return true;
+		return false;
 	}
 
 	/** A clear nothing open asked for. */
@@ -827,8 +896,32 @@ export class SteerRunner {
 		station: Station,
 		s: Sample,
 	): Promise<void> {
+		await this.releaseLost(radio, station, s);
+	}
+
+	/**
+	 * A rushed mover that lost the shared AP itself cannot be moved: the
+	 * patched NetworkManager retargets only a completed client. Its own lock on
+	 * that AP goes at once instead, and the client, free, reconnects where an
+	 * AP still carries; nothing is left to move.
+	 */
+	private async release(
+		radio: RunnerRadio,
+		station: Station,
+		s: Sample,
+	): Promise<string | null> {
+		if (this.lostOf(radio, station, s) !== "clear") return "not-settled";
+		this.deps.journal({ event: "rush", radio: radio.id, why: "released" });
+		return this.releaseLost(radio, station, s);
+	}
+
+	private releaseLost(
+		radio: RunnerRadio,
+		station: Station,
+		s: Sample,
+	): Promise<string | null> {
 		// Its own operation, beside any other: only this radio's counts.
-		await this.writeClear(radio, station, s, "link-loss", {
+		return this.writeClear(radio, station, s, "link-loss", {
 			on: decidedOn(s),
 			blocked: () =>
 				this.ops.has(radio.id) || this.sending.has(radio.id)

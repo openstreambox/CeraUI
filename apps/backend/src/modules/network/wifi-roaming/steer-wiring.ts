@@ -44,6 +44,11 @@ import {
 	WifiSupplicantStateFeed,
 } from "../wifi-supplicant-state.ts";
 import {
+	devKmsg,
+	ifnamesOfDevice,
+	watchKernelFaults,
+} from "./kernel-faults.ts";
+import {
 	type ActuatorDeps,
 	createNmActuator,
 	installedNmVersion,
@@ -106,6 +111,10 @@ export type SteerIo = Readonly<{
 	now(): number;
 	monotonicMs(): number | undefined;
 	timers: LoopTimers;
+	/** Driver faults from the kernel log, until the returned stop. */
+	kernelFaults(
+		onFault: (ifname: string, device: string, ageMs: number) => void,
+	): () => void;
 }>;
 
 export type SteerOptions = Readonly<{
@@ -275,6 +284,9 @@ export function createSteering(io: SteerIo, options: SteerOptions): SteerPort {
 		cancel();
 	};
 	feed.start();
+	const offFaults = io.kernelFaults((ifname, device, ageMs) =>
+		coordinator.fault(ifname, device, ageMs),
+	);
 	return {
 		round(read, status) {
 			void loop.round(viewOf(io, read, status));
@@ -294,6 +306,7 @@ export function createSteering(io: SteerIo, options: SteerOptions): SteerPort {
 				stopping = true;
 				io.marks.clear(why);
 				offChange();
+				offFaults();
 				poll.stop();
 				// The bus closes below: a round still reading ends with it.
 				void loop.stop();
@@ -493,6 +506,20 @@ export function defaultSteerIo(dir?: string): SteerIo {
 		settled: isStreamReconcileHoldReleased,
 		now: () => performance.now(),
 		monotonicMs: () => orUndefined(monotonicMs),
+		kernelFaults: (onFault) =>
+			watchKernelFaults({
+				log: devKmsg,
+				ifnamesOf: (device) => ifnamesOfDevice(device),
+				onFault,
+				monotonicMs: () => orUndefined(monotonicMs),
+				after: (ms, go) => {
+					const timer = setTimeout(go, ms);
+					return () => clearTimeout(timer);
+				},
+				failed: (error) => {
+					logger.debug("wifi-roaming: kernel log not read", { error });
+				},
+			}),
 		timers: {
 			after: (ms, go) => {
 				const timer = setTimeout(go, ms);

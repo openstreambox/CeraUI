@@ -324,12 +324,18 @@ export class MoveSpacing {
 		this.probedAt.set(net, nowMs);
 	}
 
+	/**
+	 * `gap`: keep the box-wide gap after any request. A rushed move leaves it
+	 * out: it goes when no link delivers, so there is nothing left for the gap
+	 * to keep from a second reassociation.
+	 */
 	allows(
 		radio: string,
 		kind: "planned" | "urgent" | "lock",
 		nowMs: number,
+		gap = true,
 	): boolean {
-		if (this.sentAt !== null && nowMs - this.sentAt < SPACING_ANY_MS)
+		if (gap && this.sentAt !== null && nowMs - this.sentAt < SPACING_ANY_MS)
 			return false;
 		if (kind === "lock") return true;
 		const last = this.movedAt.get(radio);

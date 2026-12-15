@@ -15,6 +15,7 @@ import {
 	ReportHistory,
 	receiptReportOf,
 	rescueFence,
+	rushFence,
 	type SteerLink,
 	type SteerReport,
 	sentOn,
@@ -554,6 +555,47 @@ describe("dead while associated (G16a)", () => {
 			]),
 		).toBeNull();
 	});
+	test("held back for any reason with nothing sent or confirmed for 5 s", () => {
+		const held = (
+			n: number,
+			gateAge: number,
+			ackAge: number | null,
+			sent = 0,
+		) =>
+			deadWhileAssociated(
+				history(
+					series(n, END, [
+						{
+							iface: "wlanA",
+							sent,
+							gate: "latched",
+							reason: "",
+							gateAge,
+							ackAge,
+						},
+						{ iface: "wlanB", sent: 100 },
+					]),
+				),
+				"wlanA",
+				END,
+			);
+		expect(held(7, 6_000, 6_000)).not.toBeNull();
+		expect(held(7, 6_000, null)).not.toBeNull();
+		expect(held(7, 5_000, 5_000)).not.toBeNull();
+		// Held for less than 5 s, confirmed lately, or still sending.
+		expect(held(7, 4_000, 6_000)).toBeNull();
+		expect(held(7, 6_000, 1_000)).toBeNull();
+		expect(held(7, 6_000, 6_000, 1)).toBeNull();
+		// Fewer than 5 s of reports say nothing about the last 5 s.
+		expect(held(3, 6_000, 6_000)).toBeNull();
+		// An open gate with frozen counters is idle, not held back.
+		expect(
+			dead([
+				{ iface: "wlanA", sent: 0, gate: "open", ackAge: 6_000 },
+				{ iface: "wlanB", sent: 100 },
+			]),
+		).toBeNull();
+	});
 	test("one acked original among many sent is not dead", () => {
 		expect(
 			dead([
@@ -1017,11 +1059,12 @@ describe("the send fence, rescue and probe (G10a)", () => {
 		const h = history(series(6, END + 1000, deadA, OTHER));
 		expect(rescueFence(trigger(), h, END + 1000, lists)).toBe("session");
 	});
-	test("a rescue's setup lock needs a link other than both radios", () => {
+	test("a rescue's setup lock needs a link that delivers: the partner, or one besides both radios", () => {
+		// The partner carries alone: a lock where it is cannot cut it.
 		const two = history(series(6, END + 1000, deadA));
-		expect(setupLockFence(trigger(), "wlanB", two, END + 1000, lists)).toBe(
-			"no-other-link",
-		);
+		expect(
+			setupLockFence(trigger(), "wlanB", two, END + 1000, lists),
+		).toBeNull();
 		const withModem = [...deadA, { iface: "modem", sent: 40 }];
 		const t = deadWhileAssociated(
 			history(series(5, END, withModem)),
@@ -1133,5 +1176,29 @@ describe("the send fence, rescue and probe (G10a)", () => {
 		expect(probeFence(t, "wlanA", still, END + 1000, lists)).toBe(
 			"outage-over",
 		);
+	});
+});
+
+describe("rush fence", () => {
+	const silentLink = { sent: 50, settled: 0, acked: 0, ackAge: null };
+	const newest = (links: Rate[]) => series(1, END, links)[0];
+	test("only while nothing delivers: a survivor or the mover that carries again keeps it in place", () => {
+		const none = [
+			{ iface: "wlanA", ...silentLink },
+			{ iface: "wlanB", ...silentLink },
+		];
+		expect(rushFence("wlanA", newest(none), END + 500)).toBeNull();
+		const survivor = [
+			{ iface: "wlanA", ...silentLink },
+			{ iface: "wlanB", sent: 100 },
+		];
+		expect(rushFence("wlanA", newest(survivor), END + 500)).toBe(
+			"survivor-back",
+		);
+		const mover = [
+			{ iface: "wlanA", sent: 100 },
+			{ iface: "wlanB", ...silentLink },
+		];
+		expect(rushFence("wlanA", newest(mover), END + 500)).toBe("mover-carries");
 	});
 });

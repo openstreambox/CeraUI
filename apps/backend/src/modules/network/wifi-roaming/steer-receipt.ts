@@ -32,6 +32,13 @@ export const DEAD_SENT = 10;
 /** A link new to the report has this long to register for the first time. */
 export const REGISTER_MS = 10_000;
 export const OUTAGE_MS = 3_000;
+/**
+ * A link held back for a reason other than silence, with nothing sent or
+ * confirmed on it for this long, delivers nothing: the sender may latch its
+ * gate within a second of the loss and stop counting, so the 2 s rules above
+ * never see it.
+ */
+export const STALL_MS = 5_000;
 export const OUTAGE_SENT = 30;
 /** The sender samples once a second; a span may miss its length by this. */
 const SAMPLE_JITTER_MS = 100;
@@ -174,8 +181,27 @@ export function deliversNow(
 	iface: string,
 	now: number,
 ): boolean {
+	return deliversSince(r, iface, now, Number.NEGATIVE_INFINITY);
+}
+
+/**
+ * As `deliversNow`, with that original confirmed after `since` (the report's
+ * clock): a radio just reassociated may still show what it sent before.
+ */
+export function deliversSince(
+	r: SteerReport | undefined,
+	iface: string,
+	now: number,
+	since: number,
+): boolean {
 	if (!reportUsable(r, now)) return false;
-	return linksOn(r, iface).some((l) => delivers(l, now - r.sampledMs));
+	const age = now - r.sampledMs;
+	return linksOn(r, iface).some(
+		(l) =>
+			delivers(l, age) &&
+			l.ackAgeMs !== null &&
+			r.sampledMs - l.ackAgeMs > since,
+	);
 }
 
 /**
@@ -276,6 +302,15 @@ export class ReportHistory {
 		const start = this.before(DEAD_MS);
 		const d = start && deltaOn(start, l);
 		return d != null && d.sent >= DEAD_SENT && d.acked === 0;
+	}
+
+	/** Held back for 5 s, with nothing sent or confirmed on it in that time. */
+	stalled(l: SteerLink): boolean {
+		if (l.gate === "open" || l.gateAgeMs < STALL_MS) return false;
+		if (l.ackAgeMs !== null && l.ackAgeMs < STALL_MS) return false;
+		const start = this.before(STALL_MS);
+		const d = start && deltaOn(start, l);
+		return d != null && d.sent === 0 && d.acked === 0;
 	}
 
 	/**
@@ -499,7 +534,9 @@ export type FenceRefusal =
 	| "stayer-stale"
 	| "no-other-link"
 	| "recovered"
-	| "outage-over";
+	| "outage-over"
+	| "survivor-back"
+	| "mover-carries";
 
 function commonFence(
 	base: Readonly<{ session: string; membership: Membership }>,
@@ -559,14 +596,20 @@ function triggerOf(r: SteerReport, membership: Membership): Trigger {
 }
 
 /**
- * Every link on `iface` is held for silence, sent and got nothing back, or
- * cannot be registered any more.
+ * Every link on `iface` is held for silence, sent and got nothing back, is
+ * held back with its counters still, or cannot be registered any more.
  */
 function deadOn(history: ReportHistory, end: SteerReport, iface: string) {
 	const links = linksOn(end, iface);
 	return (
 		links.length > 0 &&
-		links.every((l) => silent(l) || history.unanswered(l) || history.givenUp(l))
+		links.every(
+			(l) =>
+				silent(l) ||
+				history.unanswered(l) ||
+				history.stalled(l) ||
+				history.givenUp(l),
+		)
 	);
 }
 
@@ -612,7 +655,9 @@ export function rescueFence(
 
 /**
  * A rescue may first lock the free `partner` in place: some link other than
- * both radios delivers, so the lock cannot move the only carrier.
+ * both radios delivers, or the partner does. A lock written where the partner
+ * already is does not reassociate it, so it cannot cut the only carrier; the
+ * dead radio's move waits for that lock.
  */
 export function setupLockFence(
 	trigger: DeadTrigger,
@@ -623,6 +668,7 @@ export function setupLockFence(
 ): FenceRefusal | null {
 	const refused = rescueFence(trigger, history, now, lists);
 	if (refused !== null) return refused;
+	if (deliversNow(history.newest, partner, now)) return null;
 	for (const { iface } of trigger.membership.values())
 		if (
 			iface !== trigger.iface &&
@@ -631,6 +677,25 @@ export function setupLockFence(
 		)
 			return null;
 	return "no-other-link";
+}
+
+/**
+ * A rushed move may be sent now: no link delivers, the mover's included. A
+ * survivor that delivers again makes it an ordinary planned move once more; a
+ * mover that delivers again where it is shows that AP still carries, so it
+ * stays there and no move goes.
+ */
+export function rushFence(
+	mover: string,
+	r: SteerReport | undefined,
+	now: number,
+): FenceRefusal | null {
+	if (r === undefined) return "no-report";
+	if (!reportUsable(r, now)) return "report-stale";
+	const age = now - r.sampledMs;
+	if (r.links.some((l) => l.iface !== mover && delivers(l, age)))
+		return "survivor-back";
+	return deliversNow(r, mover, now) ? "mover-carries" : null;
 }
 
 /** Nothing sent in the last 3 s was confirmed on any link. */

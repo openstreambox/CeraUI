@@ -20,6 +20,7 @@ const DIR = join(SRC, "modules/network/wifi-roaming");
 
 /** The observer's files. A new file must be added here, and so pass the guards. */
 const EXPECTED = [
+	"kernel-faults.ts",
 	"loss-watch.ts",
 	"observer.ts",
 	"policy.ts",
@@ -158,7 +159,9 @@ const FORBIDDEN_NAMES = [
 
 /** Imports the observer may use: reads, the pure modules and its own files. */
 const ALLOWED_IMPORTS = new Set([
+	"node:fs",
 	"node:fs/promises",
+	"node:path",
 	"@ceraui/srtla-send/control",
 	"../../../helpers/logger.ts",
 	"../../../helpers/run.ts",
@@ -170,6 +173,7 @@ const ALLOWED_IMPORTS = new Set([
 	"../../wifi/wifi-interfaces.ts",
 	"../../wifi/wifi-permanent-mac.ts",
 	"../network-interfaces.ts",
+	"./kernel-faults.ts",
 	"./loss-watch.ts",
 	"./observer.ts",
 	"./policy.ts",
@@ -212,6 +216,9 @@ const ALLOWED_SYMBOLS: Record<string, string[]> = {
 		"SenderStats",
 		"createControlClient",
 	],
+	// The kernel-log follower: read the log, list devices, resolve links.
+	"node:fs": ["createReadStream", "readdirSync", "readlinkSync"],
+	"node:path": ["basename"],
 	"node:fs/promises": [
 		"appendFile",
 		"chmod",
@@ -411,6 +418,11 @@ describe("the roaming observer acts on nothing", () => {
 				"../wifi-supplicant-state.ts": [
 					"CALL_TIMEOUT_MS",
 					"WifiSupplicantStateFeed",
+				],
+				"./kernel-faults.ts": [
+					"devKmsg",
+					"ifnamesOfDevice",
+					"watchKernelFaults",
 				],
 				"./nm-actuator.ts": [
 					"createNmActuator",
@@ -631,6 +643,10 @@ describe("the one NetworkManager read", () => {
 	});
 });
 
+const VOCABULARY = "modules/system/support-log-messages.generated.ts";
+const VOCABULARY_ENTRY =
+	/^\t(["'])src\/modules\/network\/wifi-roaming\/[\w-]+\.ts: [^\n]*\1,$/gm;
+
 describe("what the observer leaves untouched", () => {
 	test("the diversity check, the rescan path, bond admission and the sender lists know nothing of roaming", () => {
 		for (const file of [
@@ -654,8 +670,12 @@ describe("what the observer leaves untouched", () => {
 				if (statSync(path).isDirectory()) {
 					if (path !== DIR && name !== "tests") scan(path);
 				} else if (/\.ts$/.test(name) && !/\.test\.ts$/.test(name)) {
-					if (readFileSync(path, "utf8").includes("wifi-roaming/"))
-						hits.push(relative(SRC, path));
+					let text = readFileSync(path, "utf8");
+					// The generated support vocabulary names a file only as the
+					// source of a log line; that entry is text, not a reach.
+					if (relative(SRC, path) === VOCABULARY)
+						text = text.replace(VOCABULARY_ENTRY, "");
+					if (text.includes("wifi-roaming/")) hits.push(relative(SRC, path));
 				}
 			}
 		};
