@@ -728,6 +728,8 @@ export function createStreamSessionOrchestrator(
 		/** A background release check's probe, while it runs. */
 		observing?: Promise<void>;
 		reconcile?: true;
+		/** When a person first joined this flight, which another Stop admitted. */
+		operatorJoinedAt?: number;
 	};
 	let stopRecord: StopRecord | undefined;
 	const flight = () => stopRecord?.flight;
@@ -955,6 +957,8 @@ export function createStreamSessionOrchestrator(
 
 	/** A cut Start's Idle is release proof: a profile switch's own Stop may restart from it. */
 	const idleCancelled = (attempt: ActiveAttempt, owner: SessionOwner): void => {
+		// An operator who joined the cutting Stop still settles this launch.
+		if (attempt.operatorSettlesReconnect) return;
 		if (active !== attempt || !ownership.commit(owner, "idle", "idle")) return;
 		active = undefined;
 		newStream();
@@ -1945,8 +1949,10 @@ export function createStreamSessionOrchestrator(
 		cause: StreamStopCause | undefined,
 	): Promise<StopResult> => {
 		// The joining press is a new caller: its write runs on its own deadline.
-		if (cause === "operator")
+		if (cause === "operator") {
+			if (stopRecord !== undefined) stopRecord.operatorJoinedAt ??= now();
 			deps.upgradeStop?.(stopRequestDeadline(STOP_CALLER_WAIT_MS));
+		}
 		return flight;
 	};
 
@@ -2152,13 +2158,17 @@ export function createStreamSessionOrchestrator(
 		/**
 		 * A device-wide Stop sent while an automatic Start is unanswered can be
 		 * told "idle" before the session exists. An operator's Stop therefore lets
-		 * the Start it cut settle on its own socket first, then runs with what
-		 * remains of its own budget, which this returns. An authority peer's Stop
-		 * names the attempt and needs no such wait. Undefined when there is nothing
-		 * to wait for, so that Stop is sent in the same turn.
+		 * the Start settle on its own socket first, whether it cut that Start or the
+		 * Start had already failed on its deadline, then runs with what remains of
+		 * its own budget, which this returns. An authority peer's Stop names the
+		 * attempt and needs no such wait. Undefined when there is nothing to wait
+		 * for, so that Stop is sent in the same turn.
 		 */
 		const reconnectStartSettled = (): Promise<CleanupDeadline> | undefined => {
-			const launch = active?.cancelled ? active.reconnectLaunch : undefined;
+			const launch =
+				active?.cancelled || ownership.launchPending
+					? active?.reconnectLaunch
+					: undefined;
 			if (
 				active === undefined ||
 				launch === undefined ||
@@ -2167,13 +2177,36 @@ export function createStreamSessionOrchestrator(
 			)
 				return undefined;
 			active.operatorSettlesReconnect = true;
-			const deadline = cleanupDeadline(stopDeadlineMs, now);
-			return settledWithin(launch, stopDeadlineMs).then(() => {
+			const joinedAt = record.operatorJoinedAt;
+			const budgetMs =
+				joinedAt === undefined
+					? stopDeadlineMs
+					: Math.max(0, stopDeadlineMs - (now() - joinedAt));
+			const deadline = cleanupDeadline(budgetMs, now);
+			return settledWithin(launch, budgetMs).then(() => {
 				if (ownsRun() && (ownership.launchPending || deadline.expired()))
 					throw new Error("stop_timeout");
 				return deadline;
 			});
 		};
+		/**
+		 * An operator can join a machine's Stop that was already sent without that
+		 * wait. The joined press answers only once the Start has settled and a Stop
+		 * after it has reached the engine. Undefined when nobody joined.
+		 */
+		const operatorJoinSettled = (
+			generation: number,
+		): Promise<void> | undefined =>
+			record.operatorJoinedAt === undefined
+				? undefined
+				: reconnectStartSettled()?.then(async (deadline) => {
+						if (!ownsRun()) return;
+						await stopWithinDeadline(
+							generation,
+							{ confirmUnknown: true, explicit: true, request: stopRequest },
+							deadline,
+						);
+					});
 		if (ownership.state === "reconciling") {
 			reconciliationEpoch += 1;
 			const owner = ownership.invalidate();
@@ -2191,6 +2224,9 @@ export function createStreamSessionOrchestrator(
 					},
 					deadline,
 				);
+				if (!ownsRun()) return unconfirmed;
+				if (!handback && deadline === undefined)
+					await operatorJoinSettled(active?.generation ?? owner.generation);
 			} catch (error) {
 				if (!ownsRun()) return unconfirmed;
 				retainStopEvidence(facts, error);
@@ -2264,10 +2300,16 @@ export function createStreamSessionOrchestrator(
 				);
 			await stopping;
 			if (!ownsRun()) return unconfirmed;
+			const joined =
+				handback || deadline !== undefined
+					? undefined
+					: operatorJoinSettled(stoppedGeneration);
+			if (joined !== undefined) await joined;
+			if (!ownsRun()) return unconfirmed;
 			if (handback) return settleHandback(owner);
 			delete record.held;
 			if (
-				(!cancellingStart || deadline !== undefined) &&
+				(!cancellingStart || deadline !== undefined || joined !== undefined) &&
 				ownership.commit(owner, "idle", "idle")
 			) {
 				active = undefined;
