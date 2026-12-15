@@ -2396,7 +2396,17 @@ export class CerastreamBackend implements StreamingBackend {
 					if (ownsSession()) this.handleEvent(event, ownsSession);
 					return;
 				}
-				if (!acceptingEvents || !ownsProbe() || event.type !== "status") return;
+				if (!ownsProbe() || event.type !== "status") return;
+				if (!acceptingEvents) {
+					// Too late to answer this read, but still another session's status.
+					if (
+						!authority &&
+						latestStatus === undefined &&
+						(event.state !== "idle" || event.streaming)
+					)
+						uncertainStatus();
+					return;
+				}
 				if (authority && this.boundStream === target)
 					noteBoundStreamOwner(target, event);
 				// A later frame in the same read can withdraw the first proof.
@@ -2500,6 +2510,7 @@ export class CerastreamBackend implements StreamingBackend {
 					stillSilent()
 				)
 					silent(reply === "none" ? "empty_snapshot" : "no_report");
+				else if (reply === "session" && ownsProbe()) uncertainStatus();
 			}
 			// A Stop settling a binding keeps it: a probe never adopts over it.
 			const settling = this.boundFlight !== undefined;

@@ -14,6 +14,13 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import {
+	type CerastreamClient,
+	type EventParams,
+	listSwitchTargetsResultSchema,
+	statusEventSchema,
+} from "@ceralive/cerastream";
+import { CerastreamBackend } from "../modules/streaming/cerastream-backend.ts";
+import {
 	currentRuntimeObservationSilence,
 	currentRuntimeObservationUncertainty,
 } from "../modules/streaming/engine-runtime-observation.ts";
@@ -409,3 +416,68 @@ test("the engine monitor settles a stopped Start whose second Stop met its clean
 		await session.start({ origin: "ui", launch: async () => undefined }),
 	).toMatchObject({ result: "started" });
 });
+
+for (const seen of [
+	"status in time",
+	"status during the snapshot request",
+	"snapshot naming a session",
+	"nothing",
+] as const)
+	test(`the engine read records another client's session: ${seen}`, async () => {
+		let connections = 0;
+		let onEvent: (event: EventParams) => void = () => undefined;
+		const starting = () =>
+			onEvent(
+				statusEventSchema.parse({
+					type: "status",
+					seq: 1,
+					state: "starting",
+					streaming: false,
+				}),
+			);
+		const backend = new CerastreamBackend({
+			connect: async () => {
+				const first = ++connections === 1;
+				return {
+					hello: { schema_version: "0.24.0" },
+					close: async () => undefined,
+					getCapabilities: async () => ({ features: [] }),
+					subscribeEvents: async (
+						_params: unknown,
+						callback: typeof onEvent,
+					) => {
+						onEvent = callback;
+						if (first && seen === "status in time") starting();
+						return { close: () => undefined };
+					},
+					listSwitchTargets: async () => {
+						if (first && seen === "status during the snapshot request")
+							starting();
+						return listSwitchTargetsResultSchema.parse({
+							switch_targets: [],
+							...(first && seen === "snapshot naming a session"
+								? { session_id: "other" }
+								: {}),
+						});
+					},
+				} as unknown as CerastreamClient;
+			},
+			scheduleTimeout: (callback) => setTimeout(callback, 1),
+		});
+		let answers = false;
+		const { session } = await stopStartWhileEngineHangs(false, 1, {
+			queryRuntime: async () =>
+				answers ? backend.reconcileRuntimeState() : "unknown",
+		});
+		answers = true;
+		if (seen === "nothing") {
+			expect(await session.reconcile()).toBe("idle");
+			return;
+		}
+		expect(await session.reconcile()).toBe("reconciling");
+		// Later reads find neither a status nor a session.
+		expect(await session.reconcile()).toBe("reconciling");
+		expect(connections).toBeGreaterThan(1);
+		expect(session.streamLiveness()).toBe("unknown");
+		expect(existsSync(marker.otaStreamingMarkerPath())).toBe(true);
+	});
