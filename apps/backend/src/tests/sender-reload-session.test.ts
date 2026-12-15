@@ -239,9 +239,12 @@ beforeEach(() => {
 		removed.push(name);
 		return { remove: [] };
 	});
-	spyOn(preparation, "prepareSrtlaIpAddresses").mockResolvedValue(
-		undefined as never,
-	);
+	spyOn(preparation, "prepareSrtlaIpAddresses").mockResolvedValue({
+		ok: true,
+		generation: 1,
+		changed: false,
+		sidecarPath: "bind-map.json",
+	});
 });
 
 afterEach(async () => {

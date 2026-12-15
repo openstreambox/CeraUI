@@ -159,6 +159,35 @@ for (const refusal of ["returned", "thrown", "unprepared"] as const) {
 	});
 }
 
+test("the Start button refuses a failed publication instead of using an old IP list", async () => {
+	const eth9 = firstSightIfconfig("eth9", "192.0.2.2");
+	firstSightScan(eth9);
+	await refreshUsbNetMarkers(["eth9"]);
+	processIfconfigOutput(eth9);
+	await startLive();
+	await session.retireGenerationResources(GENERATION);
+	spyOn(streaming, "getIsStreaming").mockReturnValue(false);
+	const sender = spyOn(launch, "startStream").mockClear();
+	const released = spyOn(leases, "closeAdapterLeases");
+	spyOn(preparation, "prepareSrtlaIpAddresses").mockResolvedValue({
+		ok: false,
+		reason: "ips_write_failed",
+		changed: false,
+	});
+
+	await expect(
+		session.start(WebSocket.prototype, {}, GENERATION),
+	).rejects.toMatchObject({
+		failure: {
+			phase: "params",
+			code: "ip_list_write_failed",
+			retriable: false,
+		},
+	});
+	expect(sender).not.toHaveBeenCalled();
+	expect(released).toHaveBeenCalledTimes(1);
+});
+
 test("local retirement detaches only the network refresh owned by its generation", async () => {
 	const eth9 = firstSightIfconfig("eth9", "192.0.2.2");
 	firstSightScan(eth9);
