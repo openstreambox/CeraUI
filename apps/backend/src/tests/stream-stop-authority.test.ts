@@ -328,7 +328,7 @@ async function stage(
 			: { onFailedApplyStreamEnd: options.onFailedApplyStreamEnd }),
 		streamAuthority: () => backend.authorityPeer(),
 		stopTarget: () => backend.stopTarget(),
-		upgradeStop: () => backend.upgradeBoundStop(),
+		upgradeStop: (deadline) => backend.upgradeBoundStop(deadline),
 		changeRuntimeConfig: changeEngineRuntimeConfig,
 		publishConfigChangePhase: (event) => {
 			broadcastConfigChangePhase(event);
