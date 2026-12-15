@@ -277,8 +277,12 @@ export function admissionDecision(
 
 export type BoundFlight = {
 	readonly settled: Promise<void>;
-	/** Record the person's intent and deliver it if the initial writer has passed. */
-	readonly upgrade: () => void;
+	/**
+	 * Record the person's intent and deliver it if the initial writer has
+	 * passed. The press is its own caller, so its write runs on `deadline`
+	 * rather than on the first caller's.
+	 */
+	readonly upgrade: (deadline?: StopRequestDeadline) => void;
 };
 
 /** Only admission can trust legacy Idle; the old Stop is never confirmed here. */
@@ -306,7 +310,12 @@ export function settleBound(
 	io: AuthorityIo,
 	facts: StopFacts,
 	observeOnly: boolean,
-	sweep: () => Promise<void>,
+	/**
+	 * Local cleanup. `released` is true only when the engine itself released the
+	 * stream; on quarantine, replacement or lost authority the sweep must not
+	 * treat the sender as ended.
+	 */
+	sweep: (released: boolean) => Promise<void>,
 	request: Pick<
 		StopRequest,
 		| "requireRelease"
@@ -339,6 +348,8 @@ export function settleBound(
 	let swept: "no" | "running" | "done" = "no";
 	let sweeping: Promise<void> | undefined;
 	let after: Outcome | undefined;
+	/** The deadline of the person's press that joined this flight, if any. */
+	let operatorDeadline: StopRequestDeadline | undefined;
 	// Read at write time, so a press that joins before the write makes it the person's.
 	const readOnlyRecovery =
 		checkingHandback ||
@@ -442,14 +453,14 @@ export function settleBound(
 			finish({ kind: "unconfirmed", reason: "retirement_unconfirmed" });
 		}, RETIREMENT_OBSERVER_LIMIT_MS);
 	};
-	const startSweep = () => {
+	const startSweep = (released: boolean) => {
 		if (deadline === undefined) {
 			phase = undefined;
 			arm("B");
 		}
 		swept = "running";
 		try {
-			sweeping = facts.swept ? Promise.resolve() : sweep();
+			sweeping = facts.swept ? Promise.resolve() : sweep(released);
 		} catch (error) {
 			sweeping = Promise.reject(error);
 		}
@@ -477,7 +488,7 @@ export function settleBound(
 	const settleAfterSweep = (outcome: Outcome) => {
 		after = outcome;
 		if (swept === "done") finish(outcome);
-		else if (swept === "no") startSweep();
+		else if (swept === "no") startSweep(false);
 	};
 	const quarantine = () => {
 		facts.quarantined = true;
@@ -533,7 +544,7 @@ export function settleBound(
 				if (!sameAuthority && !sameLegacyRelease && !sameLegacyReply)
 					request.noteAdmissionHandback?.();
 				finish({ kind: "released" });
-			} else if (step === "sweep" && swept === "no") startSweep();
+			} else if (step === "sweep" && swept === "no") startSweep(true);
 			return;
 		}
 		if (authority) noteBoundStreamOwner(target, frame);
@@ -578,7 +589,7 @@ export function settleBound(
 				if (!fenced()) return;
 				const next =
 					retirementStep[swept === "done" ? "swept" : "waiting"].matching;
-				if (next === "sweep" && swept === "no") startSweep();
+				if (next === "sweep" && swept === "no") startSweep(true);
 				else if (next === "release" && afterSweep) finish({ kind: "released" });
 			}
 		}
@@ -698,10 +709,15 @@ export function settleBound(
 			if (!initialWritePassed) {
 				initialWritePassed = true;
 				const cause = facts.cause;
+				// A queued Stop whose caller already got stop_timeout writes nothing
+				// new. A person's press is judged on its own deadline, not the first
+				// caller's.
+				const writeDeadline =
+					cause === "operator"
+						? (operatorDeadline ?? callerDeadline)
+						: callerDeadline;
 				if (
-					// A queued Stop whose caller already got stop_timeout writes
-					// nothing new.
-					callerDeadline?.expired() !== true &&
+					writeDeadline?.expired() !== true &&
 					(!observeOnly || cause === "operator") &&
 					(await writeStop(next, engineStopCause(cause))) === "lost"
 				) {
@@ -734,7 +750,8 @@ export function settleBound(
 			if (client === next) retry();
 		}
 	};
-	const upgrade = () => {
+	const upgrade = (pressDeadline?: StopRequestDeadline) => {
+		if (pressDeadline !== undefined) operatorDeadline = pressDeadline;
 		if (writableTarget() === undefined) return;
 		facts.cause = "operator";
 		if (!initialWritePassed || operatorWrite !== "unsent" || upgrading) return;
@@ -743,6 +760,9 @@ export function settleBound(
 			const next = await io.connect();
 			upgradeClient = next;
 			try {
+				// Ownership at dispatch: a flight that settled, or a press whose
+				// caller already got its answer, writes nothing.
+				if (done || operatorDeadline?.expired() === true) return;
 				await writeStop(next, "operator");
 			} finally {
 				if (upgradeClient === next) {
