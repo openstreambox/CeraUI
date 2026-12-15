@@ -28,6 +28,12 @@
  * change latency — the engine reload-config has no latency arm). A newer switch
  * takes over that one restart; a person's Stop or an unproven release leaves the
  * saved config for the next Start, and an idle device only saves.
+ *
+ * When that one restart fails between the box and the receiver, the reconnect
+ * window (streaming/stream-reconnect.ts) keeps trying with the saved profile.
+ * The push does not wait for it: it answers `saved_for_next_start` at once, as
+ * the profile is saved and the next Start that succeeds runs it. A cause on the
+ * box, or automatic reconnect switched off, is a failed restart as before.
  */
 
 import {
@@ -40,6 +46,7 @@ import { getConfig, saveConfig } from "../config.ts";
 import { getLastCapabilities } from "../streaming/capabilities.ts";
 import { captureOperatorStopIntent } from "../streaming/operator-stop-intent.ts";
 import { acceptStartAudio, type StartAudio } from "../streaming/start-audio.ts";
+import { isLocalStartFailure } from "../streaming/start-failure-cause.ts";
 import {
 	classifyStartFailure,
 	StreamStartFailure,
@@ -78,8 +85,11 @@ function projectCaps(): SetProfileCaps {
 
 /** Each switch's turn: only the newest may restart; the rest are superseded. */
 let turns = 0;
+type Started = Awaited<ReturnType<typeof startStreamSession>>;
+/** `reconnecting`: the Start failed and the reconnect window took the stream. */
+type RestartOutcome = Started | { readonly result: "reconnecting" };
 type RestartFlight = {
-	readonly raw: ReturnType<typeof startStreamSession>;
+	readonly raw: Promise<RestartOutcome>;
 	readonly operatorIntent: () => boolean;
 	readonly launched: () => boolean;
 };
@@ -134,8 +144,7 @@ async function restartOnSavedProfile(
 		return "restart_unconfirmed";
 	}
 	if (!restart.current()) return "saved_for_next_start";
-	const outcome =
-		Promise.withResolvers<Awaited<ReturnType<typeof startStreamSession>>>();
+	const outcome = Promise.withResolvers<RestartOutcome>();
 	// The control channel has no UI socket; a no-op stub satisfies the session's
 	// status/error sends. Empty params → the start reads the just-persisted config.
 	const stubConn = {
@@ -145,6 +154,10 @@ async function restartOnSavedProfile(
 		data: { isAuthenticated: true, lastActive: Date.now() },
 	} as unknown as import("ws").default;
 	let launched = false;
+	// The engine ended this Start itself: nothing retries it.
+	let engineCancelled = false;
+	// The start notice, held until it is known whether the window takes over.
+	let raiseHeldNotice: (() => void) | undefined;
 	const flight: RestartFlight = {
 		raw: outcome.promise,
 		operatorIntent: captureOperatorStopIntent(),
@@ -155,6 +168,14 @@ async function restartOnSavedProfile(
 		admissionCurrent: () => latest() && restart.current(),
 		onAdmitted: () => {
 			admittedRestart = flight;
+		},
+		onEngineCancelled: () => {
+			engineCancelled = true;
+		},
+		holdTerminalNotice: (_failure, raise) => {
+			if (getConfig().auto_reconnect === false) return false;
+			raiseHeldNotice = raise;
+			return true;
 		},
 		launch: async ({ attemptId, generation }) => {
 			launched = true;
@@ -187,16 +208,48 @@ async function restartOnSavedProfile(
 		} else if (latest()) restart.retire();
 	};
 	void starting.then(
-		(started) => {
+		async (started) => {
 			retireRaw();
+			// Decided once for the Start, whichever switch answers for it: a newer
+			// one that finds the box idle meanwhile must not drop the stream.
+			if (
+				started.result === "failed" &&
+				!engineCancelled &&
+				(await handToReconnect(started.failure, flight.operatorIntent))
+			) {
+				outcome.resolve({ result: "reconnecting" });
+				return;
+			}
+			// An operator Stop meanwhile leaves nothing to report.
+			if (flight.operatorIntent()) raiseHeldNotice?.();
 			outcome.resolve(started);
 		},
 		(error: unknown) => {
 			retireRaw();
+			if (flight.operatorIntent()) raiseHeldNotice?.();
 			outcome.reject(error);
 		},
 	);
 	return startAudio.whileInFlight(answerRestart(flight, { latest, expected }));
+}
+
+/** Never rejects: a window that could not open leaves the failed restart. */
+async function handToReconnect(
+	failure: StartFailure,
+	stillWanted: () => boolean,
+): Promise<boolean> {
+	try {
+		const { reconnectAfterProfileFailure } = await import(
+			"../streaming/stream-reconnect-wiring.ts"
+		);
+		return await reconnectAfterProfileFailure(
+			{ local: isLocalStartFailure(failure) },
+			stillWanted,
+		);
+	} catch (error) {
+		logger.warn("set-profile: reconnect failed to open", { error });
+		return false;
+	}
 }
 
 function answerRestart(
@@ -217,6 +270,7 @@ function answerRestart(
 						sameStreamProfile(started.acceptedProfile, expected)
 						? "restarted"
 						: "saved_for_next_start";
+				case "reconnecting":
 				case "cancelled":
 					return "saved_for_next_start";
 				case "busy":

@@ -163,8 +163,12 @@ async function build(): Promise<StreamReconnect> {
 		onOperatorStop: onOperatorStopIntent,
 		isStreaming: getIsStreaming,
 		beginRestart: () => beginConnectionRestart(),
-		start: (stillWanted, launchWanted) =>
-			restartStart(stillWanted, "link-recovery", launchWanted),
+		// Without `local`: a window that is open rides through a cause on the box
+		// (a modem switching mode while the links are away) until its deadline.
+		start: async (stillWanted, launchWanted) => ({
+			result: (await restartStart(stillWanted, "link-recovery", launchWanted))
+				.result,
+		}),
 		publish: (status) => broadcastMsg("status", { stream_reconnect: status }),
 		// A window that began with a Start reconnected nothing: it started.
 		announceReconnected: ({ firstStart }) =>
@@ -273,6 +277,18 @@ export async function reconnectAfterRestartFailure(
 	const reconnect = await streamReconnect();
 	// An operator Stop while the window was being built: nothing opens.
 	if (stillWanted()) reconnect.afterRestartStartFailed(failure);
+}
+
+/**
+ * A profile push's Start failed after its Stop. True when the window keeps
+ * trying; false leaves the failure to the push.
+ */
+export async function reconnectAfterProfileFailure(
+	failure: { readonly local: boolean },
+	stillWanted: () => boolean,
+): Promise<boolean> {
+	const reconnect = await streamReconnect();
+	return stillWanted() && reconnect.afterProfileStartFailed(failure);
 }
 
 /** What restoration hands the window: its launch and its snapshot's receiver. */

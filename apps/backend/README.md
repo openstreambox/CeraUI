@@ -634,17 +634,18 @@ waits for the modem replay barrier like autostart) cannot launch parallel engine
 sessions. While a supervised connection restart runs, `status.connection_restarting`
 is `true`, so the gap between its Stop and Start reads as a restart, not as a stop. A restart
 whose Start does not start the new session hands it to the reconnect window
-(`stream-reconnect.ts`) before that flag drops. Stream restoration hands it a failed
-attempt the same way, links up or not, unless the cause is on the box; the window then
+(`stream-reconnect.ts`) before that flag drops, and so does a profile push whose Start
+fails; the push answers `profile_saved_for_next_start` without waiting for it. Stream
+restoration hands it a failed attempt the same way; the window then
 retries restoration's launch with the snapshot the stream was running, and restoration
-stands down while any window is open. After every link was lost (a total-loss
-restart, or no link left), until an operator Stop, it starts the
+stands down while any window is open. Links up or not, unless the cause is on the box
+(`start-failure-cause.ts`) and a link is left, until an operator Stop, it starts the
 stream again when a link source appears (netif `sourcesChange`, which a Wi-Fi carrier
 mark clearing and a modem bearer getting its address raise, or a committed USB-net scan),
 with a bounded backoff while links are up and a quiet probe every 30 s without one, for
 up to `auto_reconnect_max_s` (default 120 s; `auto_reconnect: false` turns it off).
 `status.stream_reconnect` publishes `reconnecting` with the time left, or `expired`;
-on expiry, or at once for a restart that failed for another reason while links are up,
+on expiry, or at once for a connection restart that failed for a cause on the box,
 the persistent `connection_restart_failed` notice offers "Keep trying"
 (`streaming.keepReconnecting`, another full window that runs even with the setting off
 and rearms restoration) and stream restoration is disarmed. When the stream reads the

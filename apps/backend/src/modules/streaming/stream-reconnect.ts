@@ -9,11 +9,16 @@
   minutes, `auto_reconnect_max_s`), and says "Stream reconnected" when it is
   back. The setting `auto_reconnect: false` turns the automatic window off.
 
-  WHEN IT OPENS. Only after every link was lost: the restart was for a total
-  loss, or no link source is left when its Start fails. A restart that failed
-  for another reason while links are up (a capture device gone, say) does not
-  retry on its own; it goes straight to the end state below, where the streamer
-  can still choose "Keep trying".
+  WHEN IT OPENS. When the box stopped a running stream to start it again and
+  that Start failed, links up or not: the streamer still wants the stream, and
+  a receiver that did not answer one Start often answers the next. That holds
+  for a connection restart and for a profile push alike
+  (`afterProfileStartFailed`). The exception is a cause on the box itself (a
+  capture device gone, a modem switching mode), which no retry between the box
+  and the receiver can fix: a connection restart then goes straight to the end
+  state below, where the streamer can still choose "Keep trying", and a profile
+  push keeps its own failure notice. A total loss and a restart left without a
+  link always open it, since a returning link fixes those.
 
   A NETWORK INPUT THAT IS EMPTY. When the video comes from the network input
   (a camera or encoder publishing RTMP or SRT to the box) and nothing publishes
@@ -50,8 +55,8 @@
   (stream-restoration.ts), links up or not: the streaming engine restarted
   under a running stream, most often because the receiver stopped taking data,
   so the stream stays wanted until the receiver or a link comes back. A cause
-  on the box itself (a capture input gone, a modem switching mode) is the
-  exception, as above, but there restoration keeps its own failure notice.
+  on the box itself is the exception, as above, and there restoration keeps
+  its own failure notice.
   Such an episode runs restoration's own launch, judges links for the receiver
   that launch dials, and rearms restoration from the same snapshot, all from
   the configuration the stream was running rather than the saved one. While
@@ -276,6 +281,8 @@ export type RestartFailure = {
 	readonly inputReturned?: boolean;
 	/** The stream was stopped because its network input is empty; no Start ran. */
 	readonly inputLost?: boolean;
+	/** The Start failed for a cause on the box itself, which no retry fixes. */
+	readonly local?: boolean;
 	/**
 	 * The restart caller's own launch check, asked with every attempt's Start
 	 * until the streamer takes the window over (Keep trying, or a Start).
@@ -865,10 +872,10 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 	return {
 		/**
 		 * A connection restart stopped the stream and its Start did not start it
-		 * again. After every link was lost, or for a returning publisher on the
-		 * network input, with the window on, it opens; for any
-		 * other failure, or with it off, the end state (the notice with "Keep
-		 * trying") stands at once and nothing retries.
+		 * again. With the window on, it opens, unless the cause is on the box
+		 * (`local`) and neither a link nor the network input's publisher coming
+		 * back could fix it. Then, or with it off, the end state (the notice with
+		 * "Keep trying") stands at once and nothing retries.
 		 */
 		afterRestartStartFailed(failure: RestartFailure): void {
 			if (episode !== undefined || deps.isStreaming()) return;
@@ -877,11 +884,12 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			const noLink = deps.linkSources().length === 0;
 			const input =
 				failure.inputReturned === true || failure.inputLost === true;
-			if (!deps.settings().enabled || !(failure.totalLoss || noLink || input)) {
+			const local =
+				failure.local === true && !(failure.totalLoss || noLink || input);
+			if (!deps.settings().enabled || local) {
 				deps.log("not reconnecting on its own", {
 					enabled: deps.settings().enabled,
-					totalLoss: failure.totalLoss,
-					noLink,
+					local,
 				});
 				expire(ep);
 				return;
@@ -891,6 +899,38 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 				...(failure.inputLost === true ? { inputLost: true } : {}),
 			});
 			run(ep);
+		},
+
+		/**
+		 * A profile push stopped the stream and its Start did not start it again.
+		 * The window opens by the same rule as after a connection restart, but
+		 * where it does not, nothing opens and this is false: the push then
+		 * reports the failure itself. A window already reconnecting counts as
+		 * taken. One that had run out belongs to an earlier stream and gives way.
+		 */
+		afterProfileStartFailed(failure: { readonly local: boolean }): boolean {
+			if (deps.isStreaming()) return false;
+			if (episode?.phase === "reconnecting") return true;
+			const enabled = deps.settings().enabled;
+			if (!enabled || (failure.local && deps.linkSources().length > 0)) {
+				deps.log("not reconnecting on its own", {
+					enabled,
+					local: failure.local,
+					profile: true,
+				});
+				return false;
+			}
+			if (episode !== undefined) {
+				deps.clearExpired();
+				end(episode, "replaced by a profile push");
+			}
+			const ep = open();
+			deps.log("window opened", {
+				maxMs: deps.settings().maxMs,
+				profile: true,
+			});
+			run(ep);
+			return true;
 		},
 
 		/**

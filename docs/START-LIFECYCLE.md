@@ -185,6 +185,10 @@ The control reply is `applied` only for a confirmed idle save or a committed
 restart on the requested settings, otherwise `{ ok:false, applied:null, error }` with
 `profile_superseded`, `profile_saved_for_next_start`,
 `profile_restart_unconfirmed` or `profile_restart_failed`.
+A restart whose Start the receiver did not answer is
+`profile_saved_for_next_start`: the reconnect window keeps trying with the saved
+profile and the reply does not wait for it. `profile_restart_failed` means that
+nothing retries.
 After a lost control socket, local retirement holds a Stop back
 at most `LOSS_HANDOFF_BOUND_MS` (11 s). Status carries `stop_authority: true` for
 such a device. For the whole life of a Stop that saw it, the browser watchdog

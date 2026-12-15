@@ -1303,6 +1303,7 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	["sensors: HDMI raise scope unreadable — raising"],
 	["session input switch failed"],
 	["set-profile: dropped malformed device.setProfile payload"],
+	["set-profile: reconnect failed to open"],
 	["set-profile: restart failed after saving ", ": ", ""],
 	["set-profile: restart failed after saving custom: ", ""],
 	["set-profile: stream restart did not complete"],
