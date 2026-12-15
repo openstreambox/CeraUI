@@ -35,6 +35,7 @@ import {
 } from '$lib/rpc/wifi-adapter-modes.svelte';
 import { cn } from '$lib/utils';
 
+import LookingNotice from './LookingNotice.svelte';
 import NetworkRow from './NetworkRow.svelte';
 import WifiModeBadge from './WifiModeBadge.svelte';
 import WifiModeErrorBand from './WifiModeErrorBand.svelte';
@@ -57,6 +58,11 @@ import {
 interface Props {
 	/** Every WiFi radio (record key → interface) — both station and hotspot mode. */
 	wifiRadios: [string, WifiInterface][];
+	/**
+	 * The device is still starting and has not listed a radio yet, so an empty
+	 * list is not final. Default `false` keeps every existing mount unchanged.
+	 */
+	looking?: boolean;
 	linkName?: (ifname: string) => string;
 	/** Per-interface telemetry: bond membership (`enabled`), static `ip`. */
 	netif: NetifMessage | undefined;
@@ -73,8 +79,16 @@ interface Props {
 	onOpenCountry: () => void;
 }
 
-const { wifiRadios, linkName, netif, isFullyStale, staleInterfaces, onConnect, onOpenCountry }: Props =
-	$props();
+const {
+	wifiRadios,
+	looking = false,
+	linkName,
+	netif,
+	isFullyStale,
+	staleInterfaces,
+	onConnect,
+	onOpenCountry,
+}: Props = $props();
 const radioLabels = $derived(wifiLinkNames(wifiRadios.map(([, iface]) => iface)).radios);
 
 function activeWifiNetwork(iface: WifiInterface) {
@@ -156,15 +170,34 @@ $effect(() => {
 	</div>
 	<div class="divide-y">
 		{#if wifiRadios.length === 0}
-			<!-- Zero radios is a REAL board state, not a loading gap: some boards ship
-			     without one, and on others the radio needs a driver the image does not
-			     carry yet (the band above names that second case when it applies). It
-			     says so rather than leaving an unexplained blank section. -->
-			<div class="px-4 py-4 text-center" data-testid="wifi-no-adapter" role="status">
-				<p class="text-sm font-medium">{m["network.view.noWifi"]()}</p>
-				<p class="text-muted-foreground mx-auto mt-1 max-w-prose text-sm">
-					{m["network.wifiCapability.noAdapterBody"]()}
-				</p>
+			<!-- One status region stays mounted for as long as the list is empty, so
+			     the change from "looking" to "none found", which happens by itself,
+			     is announced. It is the empty statement's node as well: the id that
+			     names "no adapter" is on it only while that is what it says. -->
+			<div data-testid={looking ? undefined : "wifi-no-adapter"} role="status">
+				{#if looking}
+					<!-- Early in a start the list is empty because the radio has not been
+					     listed yet. "None found" would be a wrong answer that corrects
+					     itself seconds later, so the section says it is looking for as
+					     long as the device reports that. -->
+					<LookingNotice
+						title={m["network.view.wifiLooking"]()}
+						body={m["network.view.wifiLookingBody"]()}
+						testid="wifi-looking"
+					/>
+				{:else}
+					<!-- Zero radios is a REAL board state once the device has stopped
+					     looking: some boards ship without one, and on others the radio
+					     needs a driver the image does not carry yet (the band above names
+					     that second case when it applies). It says so rather than leaving
+					     an unexplained blank section. -->
+					<div class="px-4 py-4 text-center">
+						<p class="text-sm font-medium">{m["network.view.noWifi"]()}</p>
+						<p class="text-muted-foreground mx-auto mt-1 max-w-prose text-sm">
+							{m["network.wifiCapability.noAdapterBody"]()}
+						</p>
+					</div>
+				{/if}
 			</div>
 		{:else}
 			{#each wifiRadios as [id, iface] (id)}
