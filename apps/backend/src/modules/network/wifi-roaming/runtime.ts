@@ -510,6 +510,9 @@ async function startSweep(
 	});
 }
 
+/** How often roaming was switched off. A start that waited reads it again. */
+let switchOffs = 0;
+
 /** Start the observer when the runtime config asks for it. */
 export async function initWifiRoaming(
 	config: WifiRoamingConfig | undefined,
@@ -518,7 +521,10 @@ export async function initWifiRoaming(
 ): Promise<void> {
 	if (current) return;
 	const blocker = roamingBlocker(config, twoRadioEnabled);
+	const before = switchOffs;
 	if (blocker !== null || config?.level !== "steer") await sweepLeftovers(dir);
+	// Switched off meanwhile: the switch-off found nothing running to end.
+	if (switchOffs !== before) return;
 	if (blocker === "off") return;
 	if (blocker !== null) {
 		logger.warn(`wifi-roaming: observer not started: ${blocker}`);
@@ -575,6 +581,7 @@ export async function initWifiRoaming(
  * began and did not wait for: until then our locks may still be on a radio.
  */
 export async function turnOffWifiRoaming(): Promise<void> {
+	switchOffs++;
 	const runtime = current;
 	if (runtime !== null) {
 		logger.info("wifi-roaming: switched off");
