@@ -232,9 +232,14 @@ export type AuthorityIo = {
 	readonly warn: (message: string, meta: Record<string, unknown>) => void;
 	/**
 	 * Whether the peer's own session read on this connection reports no
-	 * running session. Only read where the peer never re-sends its Idle.
+	 * running session, and the peer still answers a Stop. Only read where the
+	 * peer never re-sends its Idle. `stillAsking` turns false once the check
+	 * settled or moved to another connection: no Stop is sent after that.
 	 */
-	readonly showsNoSession: (client: CerastreamClient) => Promise<boolean>;
+	readonly showsNoSession: (
+		client: CerastreamClient,
+		stillAsking: () => boolean,
+	) => Promise<boolean>;
 };
 
 export function engineStopCause(cause: StreamStopCause | undefined): StopCause {
@@ -762,8 +767,13 @@ export function settleBound(
 				// A peer without status snapshots sends status only on a change, so
 				// an Idle that settled before this subscription never arrives. Its
 				// reply here follows every status it sent before, and no session in
-				// it is that Idle.
-				const idle = await io.showsNoSession(next);
+				// it is that Idle, once a no-target Stop also gets an answer: a peer
+				// that deadlocked while it drained shows no session and never
+				// answers one.
+				const idle = await io.showsNoSession(
+					next,
+					() => !done && client === next,
+				);
 				if (done || client !== next) return;
 				if (!idle) {
 					finish({ kind: "unconfirmed", reason: "release_unproven" });

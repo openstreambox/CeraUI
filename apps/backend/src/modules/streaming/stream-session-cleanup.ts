@@ -49,6 +49,11 @@ export function createSessionCleanup(
 ) {
 	const now = clock.now ?? (() => performance.now());
 	let flight: CleanupFlight | undefined;
+	// Facts whose submitted Stop succeeded, even after its caller's deadline.
+	const released = new WeakSet<object>();
+	// Facts whose Stop ended on a successor's Idle, which hands admission back
+	// and never proves the Stop's own stream released.
+	const handedBack = new WeakSet<object>();
 	const run = (
 		generation: number,
 		options: SessionCleanupOptions = {},
@@ -85,6 +90,11 @@ export function createSessionCleanup(
 					engineRetiring = true;
 					options.request?.noteRetiring?.();
 				},
+				noteAdmissionHandback: () => {
+					const facts = options.request?.facts;
+					if (facts !== undefined) handedBack.add(facts);
+					options.request?.noteAdmissionHandback?.();
+				},
 			};
 			raw =
 				caller === undefined
@@ -108,8 +118,15 @@ export function createSessionCleanup(
 			done.resolve();
 			clock.onRetired?.();
 		};
+		const proves =
+			!current.mayWithhold &&
+			(options.request?.observeOnly !== true ||
+				options.request.requireRelease === true);
 		void raw.then(
 			() => {
+				const facts = options.request?.facts;
+				if (proves && facts !== undefined && !handedBack.has(facts))
+					released.add(facts);
 				retire();
 				current.release();
 			},
@@ -180,6 +197,12 @@ export function createSessionCleanup(
 		get pending() {
 			return flight !== undefined;
 		},
+		/** Settles once the running cleanup frees the device; undefined when none runs. */
+		settled: (): Promise<void> | undefined => flight?.settled,
+		/** The engine confirmed a Stop under these facts, perhaps after its deadline. */
+		releasedUnder: (facts: object): boolean => released.has(facts),
+		/** A successor's Idle handed admission back under these facts. */
+		handedBackUnder: (facts: object): boolean => handedBack.has(facts),
 		run,
 	};
 }
