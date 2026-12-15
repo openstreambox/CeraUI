@@ -1477,7 +1477,7 @@
 	"wifiSelector.error.authFailed": "パスワードが正しくありません",
 	"wifiSelector.error.authFailedDescription": "入力したパスワードが正しくありません。確認して再試行してください。",
 	"wifiSelector.error.connectionFailed": "WiFi接続に失敗",
-	"wifiSelector.error.connectionFailedDescription": "WiFiネットワークに接続できません。パスワードを確認して再試行してください。",
+	"wifiSelector.error.connectionFailedDescription": "Wi-Fiネットワークに接続できません。もう一度試すか、別のネットワークを選んでください。",
 	"wifiSelector.hotspot.placeholderPassword": "********",
 	"wifiSelector.networks.found": "ネットワークが見つかりました",
 	"wifiSelector.scanError.description": "近くのWiFiネットワークを更新できませんでした。自動的に再試行します。",

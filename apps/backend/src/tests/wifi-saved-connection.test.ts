@@ -297,6 +297,7 @@ describe("wifiUpdateSavedConns publication ownership", () => {
 				"802-11-wireless.ssid",
 				"802-11-wireless.mac-address",
 				"802-11-wireless-security.key-mgmt",
+				"connection.interface-name",
 			],
 			undefined,
 			false,
