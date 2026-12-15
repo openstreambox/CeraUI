@@ -61,6 +61,14 @@ The Audio card shows a strip per input on such engines. See the
 [audio input contract](apps/backend/docs/agents/streaming-rpc-procedures.md#audio-inputs-exists)
 and the [mixer contract](docs/agents/live-screen.md#the-audio-cards-mixer-exists).
 
+**HDMI audio after a source return [EXISTS].** When the HDMI source drops out and
+returns under a running stream, the backend re-sends the running pipeline once as
+a live change, so the program audio comes back with the picture. If that change
+ends the stream, one Start follows after the engine confirms that it is idle. The
+wait for that confirmation lives in the backend process only: a backend restart
+during it drops the fallback Start. See the
+[engine seam](apps/backend/docs/agents/streaming-engine-seam.md#hdmi-refresh-after-a-source-return-exists).
+
 **Destination navigation [EXISTS].** The desktop rail and mobile dock accept
 successive destinations without a wall-clock throttle, including in e-ink mode.
 The navigation store still ignores the current destination and blocks active
