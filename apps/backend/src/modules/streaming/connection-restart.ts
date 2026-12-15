@@ -234,6 +234,20 @@ function runRestart(
 			// A Stop, another Start or the engine ended the new Start: nothing may
 			// bring back the stream this restart stopped, a later heal included.
 			if (started.result === "cancelled") spendRestoration();
+			// The launch changed after the Start had read it: a window would only
+			// retry what nobody wants any more.
+			if (
+				!ENDS_QUIETLY.has(started.result) &&
+				launchCurrent &&
+				!launchCurrent()
+			) {
+				deps.log("the launch changed during the restart; not reconnecting", {
+					origin,
+					generation,
+				});
+				spendRestoration();
+				return "cancelled";
+			}
 			return started.result;
 		} finally {
 			// Whatever this restart did, its release is spent: a later profile

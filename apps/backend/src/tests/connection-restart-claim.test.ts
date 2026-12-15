@@ -473,3 +473,26 @@ test("a restart whose launch is still current starts, and a failed Start hands t
 	current = false;
 	expect(handed?.()).toBe(false);
 });
+
+test("a save after the restart's launch went out, then a failed Start, opens no reconnect window", async () => {
+	let current = true;
+	const f = fixture();
+	await f.startLive();
+	(runtime.start as Mock<typeof runtime.start>).mockImplementation(async () => {
+		// The launch has read the saved settings; a save lands before it fails.
+		current = false;
+		return {
+			success: false,
+			error: "receiver unreachable",
+			phase: "connect",
+		};
+	});
+	const link = await f.linkRestart({
+		inputReturned: true,
+		launchCurrent: () => current,
+	});
+	expect(await link.done).toBe("cancelled");
+	expect(f.savedLaunches()).toBe(1);
+	expect(f.calls).toEqual(["spend-restoration"]);
+	expect(f.session.snapshot().state).toBe("idle");
+});
