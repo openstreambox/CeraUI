@@ -437,17 +437,20 @@ describe("boot and shutdown", () => {
 			expect(wifiRoamingRunning()).toBe(true);
 		});
 
-		test("steer runs before its start waits for anything, so a switch-off finds it", async () => {
-			const starting = start({ level: "steer" });
-			expect(wifiRoamingRunning()).toBe(true);
-			const done = turnOffWifiRoaming();
-			off.resolve();
-			await starting;
-			if (!isStreamReconcileHoldReleased()) sweeps[0]?.done();
-			await done;
-			expect(stops[0]).toBe("flag-off");
-			expect(wifiRoamingRunning()).toBe(false);
-		});
+		test.each(["steer", "rescue"] as const)(
+			"%s runs before its start waits for anything, so a switch-off finds it",
+			async (level) => {
+				const starting = start({ level });
+				expect(wifiRoamingRunning()).toBe(true);
+				const done = turnOffWifiRoaming();
+				off.resolve();
+				await starting;
+				if (!isStreamReconcileHoldReleased()) sweeps[0]?.done();
+				await done;
+				expect(stops[0]).toBe("flag-off");
+				expect(wifiRoamingRunning()).toBe(false);
+			},
+		);
 
 		for (const [name, config, twoRadio, released] of [
 			["steer before boot has asked the engine", "steer", false, false],
