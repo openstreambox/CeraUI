@@ -41,7 +41,13 @@ import {
 	type Undo,
 	waitsFor,
 } from "./steer-operation.ts";
-import type { SteerIntent, SteerPolicy, SteerRule } from "./steer-policy.ts";
+import {
+	listedFor,
+	STALL_SCAN_TAIL_MS,
+	type SteerIntent,
+	type SteerPolicy,
+	type SteerRule,
+} from "./steer-policy.ts";
 import type { MovePath, ReceiptRefusal } from "./steer-receipt.ts";
 import type { FenceBasis, SteerSender } from "./steer-sender.ts";
 
@@ -57,6 +63,7 @@ const ROUND_CLEARS: ReadonlySet<RunnerRule> = new Set([
 	"lifetime",
 	"partner-gone",
 	"rescue",
+	"stall",
 	"sweep",
 ]);
 
@@ -130,6 +137,7 @@ type Actuator = Pick<
 	NmActuator,
 	| "applied"
 	| "bind"
+	| "client"
 	| "clientBox"
 	| "clientStates"
 	| "commit"
@@ -138,6 +146,7 @@ type Actuator = Pick<
 	| "fence"
 	| "forget"
 	| "held"
+	| "lastScan"
 	| "owned"
 	| "prove"
 	| "record"
@@ -170,6 +179,11 @@ export interface SteerRunnerDeps {
 	/** A fresh look: one of them shares its phy with a hotspot, or may. */
 	readonly reserved: (radios: readonly RunnerRadio[]) => Promise<boolean>;
 	readonly sightings: (s: Station) => Promise<readonly ApSighting[] | null>;
+	/** The stall watch's fire on the radio still stands: nothing came in. */
+	readonly stallCurrent?: (
+		radio: string,
+		at?: Readonly<{ bssid: string; t: number }>,
+	) => boolean;
 	readonly journal: (e: RunnerEvent) => void;
 	/** Only writes a line: nothing is decided on it, and no timer moves. */
 	readonly looked: (l: LookLine) => void;
@@ -185,6 +199,11 @@ type Prep = {
 	marked: boolean;
 	/** The target as it was last seen. */
 	seen: ApSighting | null;
+	/**
+	 * CLOCK_BOOTTIME ms at which the operation asked for a scan of its own
+	 * before the move.
+	 */
+	scanAskedAt?: number;
 };
 
 /** An operation from its request (or the lost link) on. */
@@ -216,7 +235,8 @@ type Op = {
 	reading: boolean;
 };
 
-const urgent = (i: SteerIntent) => i.rule === "rescue" || i.rule === "probe";
+const urgent = (i: SteerIntent) =>
+	i.rule === "rescue" || i.rule === "probe" || i.rule === "stall";
 
 const same = (a: SteerIntent, b: SteerIntent) =>
 	a.rule === b.rule &&
@@ -411,16 +431,25 @@ export class SteerRunner {
 		const { actuator, sender } = this.deps;
 		const { intent } = p;
 		const radio = this.radios.get(intent.radio);
+		// A stall move stands on its own radio: a partner is not needed.
 		const other =
-			intent.partner === null ? undefined : this.radios.get(intent.partner);
+			intent.partner === null
+				? intent.rule === "stall"
+					? null
+					: undefined
+				: this.radios.get(intent.partner);
 		if (radio === undefined || other === undefined) return "radio-gone";
+		const pair = other === null ? [radio] : [radio, other];
 		const basis = await this.basis(p, radio);
 		if (typeof basis === "string") return basis;
 		if (intent.op === "move") {
 			const why = await this.targetCurrent(p, radio);
 			if (why !== null) return why;
 		}
-		const fresh = basis.kind === "idle" || (await sender.refresh());
+		const fresh =
+			basis.kind === "idle" ||
+			basis.kind === "stall" ||
+			(await sender.refresh());
 		const gone = this.gone(p);
 		if (gone !== null) return gone;
 		if (!fresh) return "report-old";
@@ -430,38 +459,48 @@ export class SteerRunner {
 		if (box === null) return "client-unreadable";
 		const [mine, theirs] = await Promise.all([
 			actuator.bind(radio.identity),
-			actuator.bind(other.identity),
+			other === null ? null : actuator.bind(other.identity),
 		]);
 		if (!mine.ok) return mine.reason;
-		if (!theirs.ok) return theirs.reason;
+		if (theirs !== null && !theirs.ok) return theirs.reason;
 		if (
 			mine.value.activeConnection !== intent.conn ||
-			theirs.value.activeConnection !== other.conn
+			(theirs !== null && theirs.value.activeConnection !== other?.conn)
 		)
 			return "activation-changed";
+		const station = theirs?.value ?? null;
+		const sampleOther = (): Promise<Result<Sample> | null> =>
+			station === null ? Promise.resolve(null) : actuator.sample(station);
 		const [s, o, states] = await Promise.all([
 			actuator.sample(mine.value),
-			actuator.sample(theirs.value),
+			sampleOther(),
 			actuator.clientStates(box),
 		]);
 		if (!s.ok) return s.reason;
 		if (states === null) return "client-unreadable";
-		const fits = (now: Fresh, o: Result<Sample>): string | null => {
-			if (!o.ok) return o.reason;
+		const fits = (now: Fresh, o: Result<Sample> | null): string | null => {
+			if (o !== null && !o.ok) return o.reason;
 			if (attempts(now)) return "attempt";
-			return this.unfit(intent, basis, {
-				sample: now.sample,
-				partner: theirs.value,
-				partnerSample: o.value,
-				partnerIface: other.identity.ifname,
-			});
+			return this.unfit(
+				intent,
+				basis,
+				now.sample,
+				o === null || station === null || other === null
+					? null
+					: {
+							partner: station,
+							partnerSample: o.value,
+							partnerIface: other.identity.ifname,
+						},
+			);
 		};
 		const unfit = fits({ sample: s.value, states }, o);
 		if (unfit !== null) return unfit;
-		if (await this.deps.reserved([radio, other])) return "reserved";
+		if (await this.deps.reserved(pair)) return "reserved";
 		// All of it again after the tick: that is what the request stands on.
-		let partner: Result<Sample> = { ok: false, reason: "unreadable" };
+		let partner: Result<Sample> | null = { ok: false, reason: "unreadable" };
 		let reserved = true;
+		let scan: string | null = "scan-unknown";
 		let refused: string | null = null;
 		const sent = await actuator.write(
 			mine.value,
@@ -479,15 +518,17 @@ export class SteerRunner {
 					return refused === null;
 				},
 				look: async () => {
-					[partner, reserved] = await Promise.all([
-						actuator.sample(theirs.value),
-						this.deps.reserved([radio, other]),
+					[partner, reserved, scan] = await Promise.all([
+						sampleOther(),
+						this.deps.reserved(pair),
+						this.scanBusy(p, mine.value),
 					]);
 				},
 				send: (now) => {
 					refused =
 						fits(now, partner) ??
 						(reserved ? "reserved" : null) ??
+						scan ??
 						this.refusal(p, basis, clears);
 					if (refused !== null) return false;
 					this.sending.add(radio.id);
@@ -544,6 +585,14 @@ export class SteerRunner {
 			return { kind: "idle", epoch };
 		}
 		const { iface } = intent;
+		if (intent.rule === "stall") {
+			// Partner checks are left out at the rescue level only.
+			if (this.deps.policy.mode !== "rescue") return "not-rescue";
+			// The stream the stall fired in, and no other, while it streams.
+			if (state !== "streaming") return "stream-changed";
+			if (this.deps.stallCurrent?.(intent.radio) === false) return "recovered";
+			return { kind: "stall", epoch };
+		}
 		if (intent.rule === "rescue") {
 			if (intent.dead === null) return "recovered";
 			return intent.op === "lock"
@@ -613,7 +662,11 @@ export class SteerRunner {
 			// It may have failed another radio since it was chosen.
 			if (ap !== undefined && this.deps.policy.holds.held(radio.ssid, ap, boot))
 				return "target-held";
-			if (ap !== undefined && currentSighting(ap, boot)) {
+			// The stall watch's move takes what NetworkManager still lists, as
+			// the supplicant would: a scan first costs the time it is there to save.
+			const listed =
+				ap !== undefined && p.intent.rule === "stall" && listedFor(ap, boot);
+			if (ap !== undefined && (listed || currentSighting(ap, boot))) {
 				p.seen = ap;
 				return null;
 			}
@@ -622,11 +675,33 @@ export class SteerRunner {
 				const ssid = ap?.ssid ?? own?.ssid;
 				if (ssid === undefined) return "target-gone";
 				asked = (await actuator.requestScan(bound.value, ssid)) === "requested";
+				if (asked) p.scanAskedAt = boot;
 			}
 			if (this.deps.now() - start >= TARGET_WAIT_MS) return "target-stale";
 			if (p.marked) marks.renew(p.intent.iface);
 			await this.deps.wait(TARGET_READ_MS);
 		}
+	}
+
+	/**
+	 * A stall move does not meet a scan: none under way, none it cannot rule
+	 * out, and none ended within STALL_SCAN_TAIL_MS but one that ended after
+	 * it asked for its own. Other moves: null.
+	 */
+	private async scanBusy(p: Prep, station: Station): Promise<string | null> {
+		if (p.intent.rule !== "stall") return null;
+		const { actuator } = this.deps;
+		const [client, ended] = await Promise.all([
+			actuator.client(station),
+			actuator.lastScan(station),
+		]);
+		if (!client.ok) return "scan-unknown";
+		if (client.value.scanning) return "scanning";
+		const boot = this.deps.boottimeMs();
+		if (ended === null || boot === undefined) return "scan-unknown";
+		// Only a scan that ended after the request can be the one it asked for.
+		if (p.scanAskedAt !== undefined && ended >= p.scanAskedAt) return null;
+		return ended >= 0 && boot - ended < STALL_SCAN_TAIL_MS ? "scanning" : null;
 	}
 
 	private markLost(p: Prep): string | null {
@@ -640,19 +715,28 @@ export class SteerRunner {
 	private unfit(
 		intent: SteerIntent,
 		basis: FenceBasis,
+		sample: Sample,
 		r: Readonly<{
-			sample: Sample;
 			partner: Station;
 			partnerSample: Sample;
 			partnerIface: string;
-		}>,
+		}> | null,
 	): string | null {
 		const { actuator } = this.deps;
-		const mine = classify(r.sample);
-		const theirs = classify(r.partnerSample);
+		const mine = classify(sample);
 		// A position is read only on a settled radio.
 		if (mine.position === null) return "not-settled";
 		if (mine.position.bssid !== intent.origin) return "origin-moved";
+		// A stall move asks nothing of the other radio, at the rescue level only.
+		if (intent.rule === "stall") {
+			if (this.deps.policy.mode !== "rescue") return "not-rescue";
+			// The stall is about the association it was seen in, and no later one.
+			return this.deps.stallCurrent?.(intent.radio, mine.position) === false
+				? "recovered"
+				: null;
+		}
+		if (r === null) return "radio-gone";
+		const theirs = classify(r.partnerSample);
 		if (theirs.position === null) return "partner-not-settled";
 		const shared = theirs.position.bssid === intent.origin;
 		if (intent.rule === "split" && !shared) return "not-shared";
@@ -684,8 +768,17 @@ export class SteerRunner {
 		const boot = this.deps.boottimeMs();
 		if (boot === undefined) return "clock";
 		if (policy.clearDue(intent.radio, boot)) return "clear-due";
-		if (intent.rule !== "rescue" && policy.cutOff(intent.radio, boot))
+		if (
+			intent.rule !== "rescue" &&
+			intent.rule !== "stall" &&
+			policy.cutOff(intent.radio, boot)
+		)
 			return "cut-off";
+		if (
+			intent.rule === "stall" &&
+			this.deps.stallCurrent?.(intent.radio) === false
+		)
+			return "recovered";
 		const kind =
 			intent.op === "lock" ? "lock" : urgent(intent) ? "urgent" : "planned";
 		if (!policy.spacing.allows(intent.radio, kind, boot)) return "spacing";

@@ -12,10 +12,12 @@
  * is CLOCK_BOOTTIME in ms.
  */
 
+import { normalizeBssid } from "./policy.ts";
 import {
 	type ApSighting,
 	type ApWants,
 	BssHolds,
+	fits,
 	MoveSpacing,
 	pickAp,
 	type SteerNetwork,
@@ -37,6 +39,53 @@ export const RELOCK_MS = 60_000;
 export const PARTNER_GONE_MS = 30_000;
 /** A dead radio with no candidate this long after its scan loses its lock. */
 export const RESCUE_CLEAR_MS = 10_000;
+/** A stall move may take an AP NetworkManager last heard up to this long ago. */
+export const STALL_SIGHTING_MS = 600_000;
+/** A scan that ended this recently can still look like a stall, or meet a move. */
+export const STALL_SCAN_TAIL_MS = 1_000;
+/**
+ * At the rescue level, while the stream runs, a radio whose best other AP was
+ * last heard this long ago (or that has none listed) asks for a scan, at most
+ * once per this time: a fire then finds its target listed and need not wait
+ * on a scan. It is under STALL_SIGHTING_MS, so a sighting is refreshed before
+ * it lapses.
+ */
+export const STALL_REFRESH_MS = 480_000;
+/** Two radios' refresh scans start at least this far apart. */
+export const STALL_REFRESH_GAP_MS = 30_000;
+/**
+ * One stall, from its first sign until the radio's link delivers again for
+ * REVIVE_RESET_MS, moves the radio at most this often: a link the sender has
+ * drained can look dead on every AP it is sent to.
+ */
+export const STALL_MOVES_MAX = 2;
+/** It asks for at most this many scans for a target, ... */
+export const STALL_SCANS_MAX = 2;
+/** ... at least this far apart. */
+export const STALL_SCAN_GAP_MS = 30_000;
+
+/**
+ * NetworkManager heard the AP within STALL_SIGHTING_MS of `now` (boottime
+ * ms). LastSeen -1 (never) or a time after `now` is no age at all.
+ */
+export function listedFor(ap: { lastSeenS: number }, now: number): boolean {
+	return heardWithin(ap, now, STALL_SIGHTING_MS);
+}
+
+function heardWithin(
+	ap: { lastSeenS: number },
+	now: number,
+	ms: number,
+): boolean {
+	const at = ap.lastSeenS * 1000;
+	return ap.lastSeenS > 0 && at <= now && now - at <= ms;
+}
+
+/**
+ * `steer`: every rule. `rescue`: only the stall move, and its lock comes off
+ * again once it held RESCUE_CLEAR_MS, so nothing stays pinned.
+ */
+export type SteerMode = "steer" | "rescue";
 /**
  * A fresh lock with both radios dead on its access point is kept this long.
  * After the lock a move waits for the spacing, and by then a sighting from a
@@ -93,6 +142,11 @@ export type SteerRadio = Readonly<{
 	delivers: boolean;
 	/** When its driver last reported a firmware error, or null. */
 	fault: number | null;
+	/**
+	 * The stall watch saw its frames go unacknowledged on `origin` and the
+	 * stall is still current: nothing came in since.
+	 */
+	stalled?: Readonly<{ origin: string; at: number }> | null;
 }>;
 
 /** A dead radio being reassociated or moved, or given up on. */
@@ -122,6 +176,7 @@ export type SteerRule =
 	| "sweep"
 	| "partner-gone"
 	| "rescue"
+	| "stall"
 	| "probe"
 	| "let-go"
 	| "split"
@@ -177,6 +232,15 @@ type RadioRecord = {
 	revive: Revive | null;
 	/** The last driver fault it was reassociated for. */
 	faultSeen: number | null;
+	/** The stall it is in, at the rescue level, until it delivers again. */
+	stall: StallEpisode | null;
+};
+
+type StallEpisode = {
+	moves: number;
+	scans: number;
+	scanAt: number;
+	aliveSince: number | null;
 };
 
 type Revive = {
@@ -194,6 +258,14 @@ export class SteerPolicy {
 	private readonly records = new Map<string, RadioRecord>();
 	/** The other radio of the last pair each radio was in. */
 	private readonly pairOf = new Map<string, string>();
+	readonly mode: SteerMode;
+	/** The rescue level's last refresh scan, per radio and of any radio. */
+	private readonly refreshed = new Map<string, number>();
+	private lastRefresh = Number.NEGATIVE_INFINITY;
+
+	constructor(options: Readonly<{ mode?: SteerMode }> = {}) {
+		this.mode = options.mode ?? "steer";
+	}
 
 	decide(world: SteerWorld): SteerDecision {
 		const { radios, now } = world;
@@ -249,6 +321,10 @@ export class SteerPolicy {
 			const rv = this.records.get(intent.mover)?.revive;
 			if (rv != null) rv.tries += 1;
 		}
+		if (intent.rule === "stall" && intent.op === "move") {
+			const ep = this.records.get(intent.radio)?.stall;
+			if (ep != null) ep.moves += 1;
+		}
 		if (intent.op === "move") this.spacing.moved(intent.radio, now);
 		else this.spacing.sent(now);
 		if (intent.rule === "probe" && intent.op === "move")
@@ -300,12 +376,15 @@ export class SteerPolicy {
 
 	/**
 	 * Radios nobody could read this round, all but `read`. What they delivered
-	 * until now proves nothing about the gap, so that starts over. The tries
-	 * stay: coming back is no recovery.
+	 * until now proves nothing about the gap, so that starts over, for a stall
+	 * too. The tries stay: coming back is no recovery.
 	 */
 	unread(read: readonly string[] = []): void {
-		for (const [id, { revive }] of this.records)
-			if (revive !== null && !read.includes(id)) revive.aliveSince = null;
+		for (const [id, { revive, stall }] of this.records) {
+			if (read.includes(id)) continue;
+			if (revive !== null) revive.aliveSince = null;
+			if (stall !== null) stall.aliveSince = null;
+		}
 	}
 
 	private follow(
@@ -316,6 +395,8 @@ export class SteerPolicy {
 	): void {
 		let rec = this.records.get(r.id);
 		if (rec === undefined || rec.conn !== r.conn) {
+			// A stall episode outlives a new activation: only delivery on it ends it.
+			const stall = rec?.stall ? { ...rec.stall, aliveSince: null } : null;
 			rec = {
 				conn: r.conn,
 				weakSince: null,
@@ -327,6 +408,7 @@ export class SteerPolicy {
 				// The tries outlive an activation, the delivery does not.
 				revive: rec?.revive ? { ...rec.revive, aliveSince: null } : null,
 				faultSeen: null,
+				stall,
 			};
 			this.records.set(r.id, rec);
 		}
@@ -363,6 +445,22 @@ export class SteerPolicy {
 		}
 		if (r.lock !== "owned") rec.ownedSince = null;
 		else rec.ownedSince ??= now;
+		if (r.stalled != null)
+			rec.stall ??= {
+				moves: 0,
+				scans: 0,
+				scanAt: Number.NEGATIVE_INFINITY,
+				aliveSince: null,
+			};
+		const ep = rec.stall;
+		if (ep !== null) {
+			// Only delivery ends it, as for a revive.
+			if (!r.delivers || r.dead !== null || r.stalled != null)
+				ep.aliveSince = null;
+			else ep.aliveSince ??= now;
+			if (ep.aliveSince !== null && now - ep.aliveSince >= REVIVE_RESET_MS)
+				rec.stall = null;
+		}
 	}
 
 	private record(r: SteerRadio): RadioRecord | undefined {
@@ -386,7 +484,15 @@ export class SteerPolicy {
 				? null
 				: intentOf(rule, "clear", r, null, r, other ?? null);
 		};
+		const rescue =
+			this.mode === "rescue"
+				? clear("stall", (r) => {
+						const at = this.record(r)?.ownedSince;
+						return at != null && w.now - at >= RESCUE_CLEAR_MS;
+					})
+				: null;
 		return (
+			rescue ??
 			clear("lifetime", (r) => {
 				const at = this.record(r)?.fadedAt;
 				return at != null && w.now - at >= LIFETIME_MS;
@@ -413,6 +519,9 @@ export class SteerPolicy {
 		if (!w.steeringOpen || w.wifiBusy) return null;
 		// While one radio's link is dead the other one may be all there is:
 		// nothing is planned on that pair, a lock in place included.
+		const stall = this.stall(w, pairs, scans);
+		if (stall !== null) return w.agesReadable ? stall : null;
+		if (this.mode === "rescue") return null;
 		const whole = pairs.filter(
 			(p) => p.one.dead === null && p.two.dead === null,
 		);
@@ -430,6 +539,96 @@ export class SteerPolicy {
 				return w.agesReadable ? intent : null;
 			}
 		return null;
+	}
+
+	/**
+	 * The stall watch's move: a radio whose frames went unacknowledged moves to
+	 * the strongest other AP of its network that is not held. A sighting from
+	 * NetworkManager's list up to STALL_SIGHTING_MS old will do; the runner
+	 * asks for one scan before the move when the AP is not current.
+	 */
+	private stall(
+		w: SteerWorld,
+		pairs: readonly Pair[],
+		scans: string[],
+	): SteerIntent | null {
+		// At the steer level the pair rules keep their partner checks.
+		if (this.mode !== "rescue" || w.stream !== "streaming") return null;
+		for (const r of w.radios) {
+			const s = r.stalled;
+			if (s == null || !r.steerable || r.lock === "fixed") continue;
+			if (r.at === null || normalizeBssid(r.at) !== normalizeBssid(s.origin))
+				continue;
+			const ep = this.record(r)?.stall ?? null;
+			if (ep !== null && ep.moves >= STALL_MOVES_MAX) continue;
+			const pair = pairs.find((p) => p.one.id === r.id || p.two.id === r.id);
+			const partner =
+				pair === undefined ? null : pair.one.id === r.id ? pair.two : pair.one;
+			const net = ssidKey(r.network.ssid);
+			const want: ApWants = {
+				network: r.network,
+				own: r.at,
+				partner: partner?.at ?? null,
+				allowPartner: true,
+			};
+			const target = r.aps
+				.filter(
+					(ap) =>
+						fits(ap, want) &&
+						listedFor(ap, w.now) &&
+						!this.holds.held(net, ap, w.now),
+				)
+				.sort((a, b) => b.strength - a.strength)[0];
+			if (target === undefined) {
+				if (
+					ep === null ||
+					(ep.scans < STALL_SCANS_MAX && w.now - ep.scanAt >= STALL_SCAN_GAP_MS)
+				) {
+					if (ep !== null) {
+						ep.scans += 1;
+						ep.scanAt = w.now;
+					}
+					// It counts as the radio's refresh scan, too.
+					this.refreshed.set(r.id, w.now);
+					this.lastRefresh = w.now;
+					scans.push(r.id);
+				}
+				continue;
+			}
+			if (!this.spacing.allows(r.id, "urgent", w.now)) continue;
+			return intentOf("stall", "move", r, target.bssid, r, partner);
+		}
+		this.refresh(w, scans);
+		return null;
+	}
+
+	/**
+	 * One radio per STALL_REFRESH_GAP_MS whose best other AP is about to lapse
+	 * from the list asks for a scan (STALL_REFRESH_MS), unless a scan is asked
+	 * for already.
+	 */
+	private refresh(w: SteerWorld, scans: string[]): void {
+		if (!w.agesReadable || scans.length > 0) return;
+		if (w.now - this.lastRefresh < STALL_REFRESH_GAP_MS) return;
+		for (const r of w.radios) {
+			if (!r.steerable || r.lock === "fixed" || r.at === null) continue;
+			const asked = this.refreshed.get(r.id);
+			if (asked !== undefined && w.now - asked < STALL_REFRESH_MS) continue;
+			const want: ApWants = {
+				network: r.network,
+				own: r.at,
+				partner: null,
+				allowPartner: true,
+			};
+			const heard = r.aps.some(
+				(ap) => fits(ap, want) && heardWithin(ap, w.now, STALL_REFRESH_MS),
+			);
+			if (heard) continue;
+			this.refreshed.set(r.id, w.now);
+			this.lastRefresh = w.now;
+			scans.push(r.id);
+			return;
+		}
 	}
 
 	private rescue(

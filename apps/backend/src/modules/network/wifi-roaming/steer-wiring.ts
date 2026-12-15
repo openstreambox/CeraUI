@@ -3,8 +3,8 @@
  * bus for the actuator, sets the link marks, follows the Wi-Fi client and reads
  * the box's own state, and hands all of it to the coordinator.
  *
- * Built only for the level `steer`, or while locks of an earlier backend are
- * taken off; nothing here runs by being loaded.
+ * Built only for the levels `steer` and `rescue`, or while locks of an
+ * earlier backend are taken off; nothing here runs by being loaded.
  */
 
 import { readFileSync, readlinkSync } from "node:fs";
@@ -58,6 +58,7 @@ import {
 import type { ObserverStatus } from "./observer.ts";
 import { apOnPhyOf, parseIwDev, type RadioRead } from "./radio-port.ts";
 import { startTimeOf } from "./sender-port.ts";
+import type { StallFire } from "./stall-watch.ts";
 import {
 	SteerCoordinator,
 	type SteerCoordinatorDeps,
@@ -67,6 +68,7 @@ import {
 } from "./steer-coordinator.ts";
 import { type LoopTimers, SteerLoop, SteerMarkPoll } from "./steer-loop.ts";
 import type { MarkPort } from "./steer-mark-first.ts";
+import type { SteerMode } from "./steer-policy.ts";
 import type { MovePath } from "./steer-receipt.ts";
 import { FLAG_OFF_MS, ownedLeft, type RetireWhy } from "./steer-retire.ts";
 import type { StreamView } from "./steer-sender.ts";
@@ -119,6 +121,10 @@ export type SteerIo = Readonly<{
 
 export type SteerOptions = Readonly<{
 	movePath: MovePath | "auto";
+	/** `rescue`: only the stall watch's moves. Default `steer`. */
+	mode?: SteerMode | undefined;
+	/** The stall watch's fire still stands: nothing came in since. */
+	stallCurrent?: ((fire: StallFire) => boolean) | undefined;
 	stream(): StreamSession | undefined;
 	poll(): Promise<void>;
 	journal(line: SteerLine): void;
@@ -129,6 +135,10 @@ export type SteerPort = Readonly<{
 	round(read: RadioRead, status: ObserverStatus | null): void;
 	/** A reply of the owned sender, or null when it is gone. */
 	reply(stats: SenderStats | null): void;
+	/** The stall watch fired; nothing once the port is stopping. */
+	stalled(fire: StallFire): void;
+	/** Why the stall watch may not fire on a radio now, or null. */
+	hold(radio: string, ifname: string): Promise<string | null>;
 	/**
 	 * Take our locks off, for good. `flag-off`: an attempt in flight may end
 	 * first, and a link that was taken out must be seen back, or its stream be
@@ -209,6 +219,10 @@ function assemble(
 			readmissions: () => marks.readmissions(),
 		},
 		movePath: options.movePath,
+		...(options.mode === undefined ? {} : { mode: options.mode }),
+		...(options.stallCurrent === undefined
+			? {}
+			: { stallCurrent: options.stallCurrent }),
 		poll: options.poll,
 		stream,
 		lists: io.lists,
@@ -263,7 +277,7 @@ function assemble(
 /** After the end, how often links still out are looked for. */
 const LINK_READ_MS = 1_000;
 
-/** The level `steer`. */
+/** The levels `steer` and `rescue`. */
 export function createSteering(io: SteerIo, options: SteerOptions): SteerPort {
 	const s = assemble(io, options, (c, view) => c.round(view));
 	const { coordinator, loop, poll, feed } = s;
@@ -295,6 +309,11 @@ export function createSteering(io: SteerIo, options: SteerOptions): SteerPort {
 			if (stats !== null) io.marks.report(stats);
 			coordinator.senderReply(stats);
 		},
+		stalled(fire) {
+			if (!stopping) coordinator.stalled(fire);
+		},
+		hold: (radio, ifname) =>
+			stopping ? Promise.resolve("stopped") : coordinator.hold(radio, ifname),
 		status: () => coordinator.status(),
 		async stop(why) {
 			// Nothing new from here on; then the links, then the locks.
