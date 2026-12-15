@@ -1510,7 +1510,10 @@ export const setConfigProcedure = liveWriteProcedure
 		if (sourceRouting !== undefined) {
 			config.source = input.source;
 			config.selected_video_input = sourceRouting.selected_video_input;
-			noteSourceSelectionWrite(input.source, sourcesSnapshot);
+			config.source_stable_id =
+				input.source === undefined
+					? undefined
+					: resolveSelectionAnchor(input.source, sourcesSnapshot);
 		}
 		// Written even when it resolves to `undefined`: that is the CLEAR, and it is
 		// what stops a mode chosen for one camera governing the next one. A staged
@@ -1629,7 +1632,9 @@ export const setConfigProcedure = liveWriteProcedure
 			restoreConfig(config, before);
 			throw error;
 		}
-		// Only a save that reached the disk outranks a Start in progress.
+		// Only a save that reached the disk outranks a camera renumbering or a Start
+		// in progress. The camera's identity was written with the settings above.
+		if (sourceRouting !== undefined) noteSourceSelectionWrite();
 		if (input.delay !== undefined) noteAudioSaved("delay");
 		if (input.acodec !== undefined) noteAudioSaved("acodec");
 		if (input.asrc !== undefined) noteAudioSaved("asrc");

@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { StreamingConfigInput } from "@ceraui/rpc/schemas";
+import type { StreamingConfigInput, StreamSource } from "@ceraui/rpc/schemas";
 import { call } from "@orpc/server";
 
 import {
@@ -17,10 +17,18 @@ import {
 	setConfigFilePath,
 } from "../modules/config.ts";
 import { bitratePreferenceToken } from "../modules/streaming/encoder.ts";
+import {
+	getSourceSelectionTokens,
+	reconcileConfiguredSourceIdentity,
+	resetEngineDeviceCache,
+} from "../modules/streaming/sources.ts";
 import { acceptStartAudio } from "../modules/streaming/start-audio.ts";
 import { broadcastConfig } from "../rpc/config-broadcast.ts";
 import { addClient, removeClient } from "../rpc/events.ts";
-import { setConfigProcedure } from "../rpc/procedures/streaming.procedure.ts";
+import {
+	setConfigProcedure,
+	setStreamingProcedureDepsForTest,
+} from "../rpc/procedures/streaming.procedure.ts";
 import type { AppWebSocket, RPCContext } from "../rpc/types.ts";
 
 let dir: string;
@@ -166,5 +174,82 @@ describe("streaming.setConfig with a write that fails", () => {
 		expect(live()).toMatchObject(CHANGE);
 		expect(start.unsaved()).not.toHaveProperty("delay");
 		expect(bitratePreferenceToken(getConfig())).not.toBe(bitrate);
+	});
+
+	describe("that picks another camera", () => {
+		const camera = (
+			id: string,
+			pipelineId: string,
+			stableId: string,
+		): StreamSource =>
+			({
+				origin: "capture",
+				id,
+				pipelineId,
+				kind: pipelineId === "hdmi" ? "hdmi" : "mjpeg",
+				displayName: stableId,
+				devicePath: id,
+				stableId,
+				modes: [],
+				supportsAudio: true,
+				supportsResolutionOverride: true,
+				supportsFramerateOverride: true,
+				audioKind: "selectable",
+				available: true,
+			}) as StreamSource;
+		// The HDMI input was saved as video3 and has come back as video0.
+		const sources = [
+			camera("/dev/video0", "hdmi", "hdmi:stable"),
+			camera("/dev/video1", "usb_mjpeg", "usb:other"),
+		];
+
+		beforeEach(() => {
+			resetEngineDeviceCache();
+			setStreamingProcedureDepsForTest({
+				getSourcesMessage: () => ({ hardware: "rk3588", sources }),
+				validatePersistedPipeline: () => ({ valid: true }),
+			} as never);
+			Object.assign(live(), {
+				source: "/dev/video3",
+				selected_video_input: "/dev/video3",
+				source_stable_id: "hdmi:stable",
+				pipeline: "hdmi",
+			});
+			saveConfig();
+		});
+		afterEach(() => {
+			setStreamingProcedureDepsForTest(null);
+			resetEngineDeviceCache();
+		});
+
+		test("does not stop the saved camera from following its new number", async () => {
+			const before = getSourceSelectionTokens();
+
+			await failedSave({ source: "/dev/video1" });
+
+			expect(getSourceSelectionTokens()).toEqual(before);
+			expect(live().source_stable_id).toBe("hdmi:stable");
+			expect(reconcileConfiguredSourceIdentity(sources)).toBe(true);
+			expect(onDisk()).toMatchObject({
+				source: "/dev/video0",
+				selected_video_input: "/dev/video0",
+			});
+		});
+
+		test("counts once the same pick is on disk", async () => {
+			const before = getSourceSelectionTokens();
+			await failedSave({ source: "/dev/video1" });
+
+			await save({ source: "/dev/video1" });
+
+			expect(getSourceSelectionTokens()).toEqual({
+				...before,
+				selection: before.selection + 1,
+			});
+			expect(onDisk()).toMatchObject({
+				source: "/dev/video1",
+				source_stable_id: "usb:other",
+			});
+		});
 	});
 });
