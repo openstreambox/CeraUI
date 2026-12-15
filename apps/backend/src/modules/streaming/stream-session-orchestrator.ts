@@ -730,6 +730,8 @@ export function createStreamSessionOrchestrator(
 		reconcile?: true;
 		/** When a person first joined this flight, which another Stop admitted. */
 		operatorJoinedAt?: number;
+		/** The automatic Start that was unanswered when this Stop was dispatched. */
+		unansweredStart?: Promise<void>;
 	};
 	let stopRecord: StopRecord | undefined;
 	const flight = () => stopRecord?.flight;
@@ -1950,7 +1952,11 @@ export function createStreamSessionOrchestrator(
 	): Promise<StopResult> => {
 		// The joining press is a new caller: its write runs on its own deadline.
 		if (cause === "operator") {
-			if (stopRecord !== undefined) stopRecord.operatorJoinedAt ??= now();
+			if (stopRecord !== undefined) {
+				stopRecord.operatorJoinedAt ??= now();
+				if (stopRecord.unansweredStart !== undefined && active !== undefined)
+					active.operatorSettlesReconnect = true;
+			}
 			deps.upgradeStop?.(stopRequestDeadline(STOP_CALLER_WAIT_MS));
 		}
 		return flight;
@@ -2165,18 +2171,9 @@ export function createStreamSessionOrchestrator(
 		 * for, so that Stop is sent in the same turn.
 		 */
 		const reconnectStartSettled = (): Promise<CleanupDeadline> | undefined => {
-			const launch =
-				active?.cancelled || ownership.launchPending
-					? active?.reconnectLaunch
-					: undefined;
-			if (
-				active === undefined ||
-				launch === undefined ||
-				facts.cause !== "operator" ||
-				facts.authority
-			)
-				return undefined;
-			active.operatorSettlesReconnect = true;
+			const launch = record.unansweredStart;
+			if (launch === undefined || facts.cause !== "operator") return undefined;
+			if (active !== undefined) active.operatorSettlesReconnect = true;
 			const joinedAt = record.operatorJoinedAt;
 			const budgetMs =
 				joinedAt === undefined
@@ -2189,28 +2186,45 @@ export function createStreamSessionOrchestrator(
 				return deadline;
 			});
 		};
+		/** Read once, before this Stop is sent: the Start may settle while it runs. */
+		const noteUnansweredStart = (): void => {
+			const launch =
+				!facts.authority && (active?.cancelled || ownership.launchPending)
+					? active?.reconnectLaunch
+					: undefined;
+			if (launch === undefined) delete record.unansweredStart;
+			else record.unansweredStart = launch;
+		};
 		/**
 		 * An operator can join a machine's Stop that was already sent without that
 		 * wait. The joined press answers only once the Start has settled and a Stop
-		 * after it has reached the engine. Undefined when nobody joined.
+		 * after it has reached the engine. What the first Stop learned says nothing
+		 * about a session that opened after it, so the second starts without it.
+		 * Undefined when nobody joined.
 		 */
 		const operatorJoinSettled = (
 			generation: number,
-		): Promise<void> | undefined =>
-			record.operatorJoinedAt === undefined
-				? undefined
-				: reconnectStartSettled()?.then(async (deadline) => {
-						if (!ownsRun()) return;
-						await stopWithinDeadline(
-							generation,
-							{ confirmUnknown: true, explicit: true, request: stopRequest },
-							deadline,
-						);
-					});
+		): Promise<void> | undefined => {
+			if (record.operatorJoinedAt === undefined) return undefined;
+			const settling = reconnectStartSettled();
+			if (settling === undefined) return undefined;
+			cleanup.forgetRelease(facts);
+			delete facts.legacy;
+			delete facts.swept;
+			return settling.then(async (deadline) => {
+				if (!ownsRun()) return;
+				await stopWithinDeadline(
+					generation,
+					{ confirmUnknown: true, explicit: true, request: stopRequest },
+					deadline,
+				);
+			});
+		};
 		if (ownership.state === "reconciling") {
 			reconciliationEpoch += 1;
 			const owner = ownership.invalidate();
 			if (!facts.authority) finishLegacyApply(record.stream);
+			noteUnansweredStart();
 			try {
 				const settling = reconnectStartSettled();
 				const deadline = settling === undefined ? undefined : await settling;
@@ -2225,8 +2239,19 @@ export function createStreamSessionOrchestrator(
 					deadline,
 				);
 				if (!ownsRun()) return unconfirmed;
-				if (!handback && deadline === undefined)
-					await operatorJoinSettled(active?.generation ?? owner.generation);
+				const joined =
+					handback || deadline !== undefined
+						? undefined
+						: operatorJoinSettled(active?.generation ?? owner.generation);
+				if (joined !== undefined) await joined;
+				// The Start may have opened its session after this Stop's answer.
+				else if (
+					!handback &&
+					deadline === undefined &&
+					record.unansweredStart !== undefined &&
+					!ownership.launchPending
+				)
+					record.reconcile = true;
 			} catch (error) {
 				if (!ownsRun()) return unconfirmed;
 				retainStopEvidence(facts, error);
@@ -2243,7 +2268,11 @@ export function createStreamSessionOrchestrator(
 			if (!ownsRun()) return unconfirmed;
 			if (handback) return settleHandback(owner);
 			delete record.held;
-			if (!ownership.launchPending && ownership.commit(owner, "idle", "idle")) {
+			if (
+				!record.reconcile &&
+				!ownership.launchPending &&
+				ownership.commit(owner, "idle", "idle")
+			) {
 				active = undefined;
 				reportStopRelease(record);
 			}
@@ -2279,6 +2308,7 @@ export function createStreamSessionOrchestrator(
 
 		try {
 			if (!facts.authority) finishLegacyApply(record.stream);
+			noteUnansweredStart();
 			const settling = reconnectStartSettled();
 			const deadline = settling === undefined ? undefined : await settling;
 			if (!ownsRun()) return unconfirmed;

@@ -93,9 +93,6 @@ export function createSessionCleanup(
 			reject: answer.reject,
 		};
 		flight = current;
-		// A further Stop under the same facts has to prove the release itself.
-		const { facts } = options.request ?? {};
-		if (facts !== undefined) released.delete(facts);
 		let engineRetiring = false;
 		const timer = clock.schedule(
 			() => {
@@ -225,6 +222,10 @@ export function createSessionCleanup(
 		settled: (): Promise<void> | undefined => flight?.settled,
 		/** The engine confirmed a Stop under these facts, perhaps after its deadline. */
 		releasedUnder: (facts: object): boolean => released.has(facts),
+		/** A further Stop under these facts has to prove the release itself. */
+		forgetRelease: (facts: object): void => {
+			released.delete(facts);
+		},
 		/** A successor's Idle handed admission back under these facts. */
 		handedBackUnder: (facts: object): boolean => handedBack.has(facts),
 		run,

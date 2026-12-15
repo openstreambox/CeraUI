@@ -311,13 +311,15 @@ function lateAcceptingEngine(
 	const dispatched = Promise.withResolvers<void>();
 	const acceptStart = Promise.withResolvers<void>();
 	let engineStreaming = false;
+	let answersFirst = false;
 	let stops = 0;
 	const f = fixture({
 		...overrides,
 		stopRuntime: async (...args) => {
 			stops++;
+			if (answersFirst) engineStreaming = false;
 			await overrides.stopRuntime?.(...args);
-			engineStreaming = false;
+			if (!answersFirst) engineStreaming = false;
 		},
 	});
 	return {
@@ -325,6 +327,10 @@ function lateAcceptingEngine(
 		dispatched: dispatched.promise,
 		acceptStart: acceptStart.resolve,
 		engineStreaming: () => engineStreaming,
+		/** The engine answers a Stop at once; only what it leaves locally takes time. */
+		answerStopsFirst: () => {
+			answersFirst = true;
+		},
 		stops: () => stops,
 		reconnecting: f.session.start({
 			origin: "link-recovery",
@@ -476,6 +482,142 @@ test("an operator who joins another Stop after the reconnect Start failed waits 
 	expect(await stopping).toEqual({ result: "stopped" });
 	expect(await pushed).toEqual({ result: "stopped" });
 	expect(beforeStartSettles).toBe("pending");
+	expect(e.engineStreaming()).toBe(false);
+	expect(e.f.session.snapshot().state).toBe("idle");
+	await e.f.startLive();
+});
+
+/** A reconnect Start that failed on its launch deadline, its request still open. */
+async function failedReconnect(stopRuntime: () => Promise<void>) {
+	let expire: (() => void) | undefined;
+	let failCleanup = true;
+	const e = lateAcceptingEngine({
+		scheduleLaunchDeadline: (callback) => {
+			expire ??= callback;
+			return 0;
+		},
+		cancelLaunchDeadline: () => {},
+		stopRuntime: async () => {
+			if (failCleanup) throw new Error("connect failed");
+			await stopRuntime();
+		},
+	});
+	await e.dispatched;
+	expire?.();
+	expect(await e.reconnecting).toMatchObject({ result: "failed" });
+	expect(e.f.session.snapshot().state).toBe("reconciling");
+	failCleanup = false;
+	return e;
+}
+
+for (const joins of ["before", "after"] as const)
+	test(`an operator who joins ${joins} the failed reconnect Start opens its session stops that session`, async () => {
+		const answered = Promise.withResolvers<void>();
+		const closed = Promise.withResolvers<void>();
+		let first = true;
+		const e = await failedReconnect(async () => {
+			// The engine's "idle" is already read; only the local close is left.
+			if (!first) return;
+			first = false;
+			answered.resolve();
+			await closed.promise;
+		});
+		e.answerStopsFirst();
+		const pushed = e.f.session.stop("reconfigure");
+		await answered.promise;
+		const early = joins === "before" ? e.f.session.stop("operator") : undefined;
+		e.acceptStart();
+		await Bun.sleep(5);
+		expect(e.engineStreaming()).toBe(true);
+		const stopping = early ?? e.f.session.stop("operator");
+		closed.resolve();
+
+		expect(await stopping).toEqual({ result: "stopped" });
+		await pushed;
+		expect(e.engineStreaming()).toBe(false);
+		expect(e.f.session.snapshot().state).toBe("idle");
+		await e.f.startLive();
+	});
+
+test("a push's Stop that a failed reconnect Start overtook leaves the session to the next press", async () => {
+	const answered = Promise.withResolvers<void>();
+	const closed = Promise.withResolvers<void>();
+	const e = await failedReconnect(async () => {
+		answered.resolve();
+		await closed.promise;
+	});
+	e.answerStopsFirst();
+	const pushed = e.f.session.stop("reconfigure");
+	await answered.promise;
+	e.acceptStart();
+	await Bun.sleep(5);
+	closed.resolve();
+	await pushed;
+
+	expect(e.f.session.snapshot().state).not.toBe("idle");
+	expect(await e.f.session.stop("operator")).toEqual({ result: "stopped" });
+	expect(e.engineStreaming()).toBe(false);
+	expect(e.f.session.snapshot().state).toBe("idle");
+});
+
+test("the Stop a joined operator adds starts without what the first one learned", async () => {
+	const firstStop = Promise.withResolvers<void>();
+	const seen: { legacy: boolean; swept: boolean }[] = [];
+	const e = lateAcceptingEngine({
+		stopRuntime: async (_generation, _confirmUnknown, request) => {
+			const facts = request?.facts;
+			if (facts === undefined) throw new Error("expected Stop facts");
+			seen.push({
+				legacy: facts.legacy !== undefined,
+				swept: facts.swept === true,
+			});
+			facts.legacy = { instance: "engine-1" };
+			facts.swept = true;
+			await firstStop.promise;
+		},
+	});
+	await e.dispatched;
+	const pushed = e.f.session.stop("reconfigure");
+	const stopping = e.f.session.stop("operator");
+	firstStop.resolve();
+	e.acceptStart();
+	expect(await stopping).toEqual({ result: "stopped" });
+	await pushed;
+	expect(seen).toEqual([
+		{ legacy: false, swept: false },
+		{ legacy: false, swept: false },
+	]);
+});
+
+test("a joined Stop that ran out on the reconnect Start leaves the next press a Stop of its own", async () => {
+	const firstStop = Promise.withResolvers<void>();
+	const observed: boolean[] = [];
+	const e = lateAcceptingEngine({
+		stopDeadlineMs: 60,
+		stopRuntime: async (_generation, _confirmUnknown, request) => {
+			observed.push(request?.observeOnly === true);
+			if (request?.facts !== undefined)
+				request.facts.legacy = { instance: "engine-1" };
+			await firstStop.promise;
+		},
+	});
+	await e.dispatched;
+	const push = e.f.session.stopForProfileRestart();
+	if (push === undefined || push === "unconfirmed")
+		throw new Error("expected a profile restart");
+	const stopping = e.f.session.stop("operator");
+	firstStop.resolve();
+	expect(await stopping).toEqual({
+		result: "stop_failed",
+		reason: "stop_timeout",
+	});
+	e.acceptStart();
+	await e.reconnecting;
+	await push.stopped;
+	expect(e.engineStreaming()).toBe(true);
+
+	expect(await e.f.session.stop("operator")).toEqual({ result: "stopped" });
+	expect(observed).toEqual([false, false]);
 	expect(e.engineStreaming()).toBe(false);
 	expect(e.f.session.snapshot().state).toBe("idle");
 	await e.f.startLive();

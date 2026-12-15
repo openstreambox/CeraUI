@@ -23,8 +23,9 @@ test("a second Stop under the same facts is not released by the first one's proo
 	await first;
 	expect(cleanup.releasedUnder(facts)).toBe(true);
 
-	const second = cleanup.run(1, { request: { facts } });
+	cleanup.forgetRelease(facts);
 	expect(cleanup.releasedUnder(facts)).toBe(false);
+	const second = cleanup.run(1, { request: { facts } });
 	answers[1]?.reject(new Error("stop_timeout"));
 	await expect(second).rejects.toThrow("stop_timeout");
 	expect(cleanup.releasedUnder(facts)).toBe(false);
