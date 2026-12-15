@@ -130,6 +130,8 @@ const MEMBERS = {
 	applied: { iface: NM_DEVICE, member: "GetAppliedConnection" },
 	reapply: { iface: NM_DEVICE, member: "Reapply" },
 	scan: { iface: NM_WIRELESS, member: "RequestScan" },
+	// The one Wi-Fi client method: reassociate with the access point it is on.
+	reattach: { iface: CLIENT_INTERFACE, member: "Reattach" },
 } as const;
 type Member = keyof typeof MEMBERS;
 
@@ -152,6 +154,8 @@ export const DPKG_STATUS = "/var/lib/dpkg/status";
 
 /** NetworkManager's own limit on explicit scans while activated. */
 export const SCAN_SPACING_MS = 8_000;
+/** A radio is reassociated at most this often. */
+export const REATTACH_SPACING_MS = 8_000;
 /** How long a scan of ours may run before another one is asked for. */
 export const SCAN_RUNS_MS = 15_000;
 /** D-Bus's default timeout, after which a reapply's reply counts as lost. */
@@ -518,6 +522,11 @@ export interface NmActuator {
 		s: Station,
 		ssid: Uint8Array,
 	): Promise<"requested" | "spacing" | "refused">;
+	/**
+	 * Have the Wi-Fi client drop and remake its association with the access
+	 * point it is on. The activation stays; only the link is new.
+	 */
+	reattach(s: Station): Promise<"requested" | "spacing" | "refused">;
 	dispose(): void;
 }
 
@@ -540,6 +549,7 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 	const scannedAt = new Map<string, number>();
 	/** Of those, the last one NetworkManager took. */
 	const askedAt = new Map<string, number>();
+	const reattachedAt = new Map<string, number>();
 
 	// A new connection may reach a new daemon under the old unique name:
 	// every binding ends until the next bind reads the instance again.
@@ -1439,6 +1449,24 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 			: { askedMs, endedMs };
 	}
 
+	async function reattach(
+		s: Station,
+	): Promise<"requested" | "spacing" | "refused"> {
+		if (!stillBound(s)) return "refused";
+		const now = deps.boottimeMs();
+		if (now === undefined) return "refused";
+		const last = reattachedAt.get(s.device);
+		if (last !== undefined && now - last < REATTACH_SPACING_MS)
+			return "spacing";
+		reattachedAt.set(s.device, now);
+		try {
+			await call("reattach", s.client, s.clientInterface, "", []);
+			return "requested";
+		} catch {
+			return "refused";
+		}
+	}
+
 	async function requestScan(
 		s: Station,
 		ssid: Uint8Array,
@@ -1534,6 +1562,7 @@ export function createNmActuator(deps: ActuatorDeps): NmActuator {
 		wifiRadios,
 		ownScan,
 		requestScan,
+		reattach,
 		dispose() {
 			transport.off("disconnected", bump);
 			transport.off("reconnected", bump);
