@@ -36,7 +36,7 @@ import { push as pushNotification } from "$lib/stores/notifications.svelte";
 
 /**
  * The render-ready health indicator. `idle` is the non-streaming posture;
- * `unknown` means no verdict has arrived or bond observation has been lost.
+ * `unknown` means frame or bond activity has yet to be confirmed.
  */
 export type HealthIndicator =
 	| "healthy"
@@ -146,7 +146,10 @@ export function parseHealthRollup(data: unknown): HealthRollup | null {
 	const activityUnknown = bond.activity_unknown === true;
 	// An explicit neutral verdict is evidence, unlike a malformed event. Older
 	// producers may incorrectly call the same observation gap healthy.
-	if (state === "unknown" && (d.state !== "unknown" || !activityUnknown))
+	if (
+		state === "unknown" &&
+		(d.state !== "unknown" || (!activityUnknown && frames.advancing !== null))
+	)
 		return null;
 	const next = state === "healthy" && activityUnknown ? "unknown" : state;
 	const reason = parseHealthReason(d.reason);

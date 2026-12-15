@@ -19,15 +19,21 @@
  * stop, or a fresh start) clears the caches; a CONNECTION blip does not.
  */
 
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+	ATTEMPT_SCOPED_START_FEATURE,
+	type CerastreamClient,
+} from "@ceralive/cerastream";
 import type { SenderStats } from "@ceraui/srtla-send/control";
 import { z } from "zod";
 
 import { getConfig } from "../modules/config.ts";
+import { setup } from "../modules/setup.ts";
 import {
+	beginActiveEncodeLiveness,
 	getActiveEncodeLiveness,
 	getActivePassthrough,
 	ingestLivenessForTest,
@@ -37,6 +43,7 @@ import {
 	stopActivePassthroughBridge,
 } from "../modules/streaming/active-passthrough.ts";
 import { AudioProbeTimeoutError } from "../modules/streaming/audio.ts";
+import { CerastreamBackend } from "../modules/streaming/cerastream-backend.ts";
 import {
 	broadcastHealthIfChanged,
 	clearStreamProcessExit,
@@ -46,6 +53,7 @@ import {
 	reportStreamProcessExit,
 	resetHealthBroadcastState,
 	setHealthClockForTest,
+	setHealthMonotonicClockForTest,
 } from "../modules/streaming/health.ts";
 import {
 	type LinkTelemetryMessage,
@@ -56,12 +64,18 @@ import {
 	stopLinkTelemetry,
 } from "../modules/streaming/link-telemetry.ts";
 import type { Pipeline } from "../modules/streaming/pipelines.ts";
+import { setPreviewEncodeReplayTransport } from "../modules/streaming/preview-encode-replay.ts";
 import { acceptStartAudio } from "../modules/streaming/start-audio.ts";
+import { withStreamLaunchOwnership } from "../modules/streaming/stream-launch-ownership.ts";
 import { updateStatus } from "../modules/streaming/streaming.ts";
+import type { StreamingProcess } from "../modules/streaming/streamloop/process-runner.ts";
 import {
 	AUDIO_SOURCE_PROBE_FAILED,
+	setStartStreamDepsForTest,
 	startStream,
 } from "../modules/streaming/streamloop/start-stream.ts";
+import { addClient, removeClient } from "../rpc/events.ts";
+import type { AppWebSocket } from "../rpc/types.ts";
 
 type SocketHandlers = {
 	data: (socket: unknown, chunk: Buffer) => void;
@@ -82,7 +96,9 @@ type Bridge = {
  * Drive the REAL bridge over an injected socket, so the fix is exercised through
  * the production `onLine`/`close`/`error` handlers rather than a reimplementation.
  */
-async function startBridgeWithFakeSocket(): Promise<Bridge> {
+async function startBridgeWithFakeSocket(): Promise<
+	Bridge & { current: () => Bridge }
+> {
 	let handlers: SocketHandlers | undefined;
 	const socket = { write: () => {}, flush: () => {}, end: () => {} };
 	const connect = ((options: { socket: SocketHandlers }) => {
@@ -100,17 +116,31 @@ async function startBridgeWithFakeSocket(): Promise<Bridge> {
 	await Promise.resolve();
 	await Promise.resolve();
 
-	if (handlers === undefined) throw new Error("bridge never connected");
-	const live = handlers;
+	const current = (): Bridge => {
+		if (handlers === undefined) throw new Error("bridge never connected");
+		const live = handlers;
+		return {
+			deliver: (frame) =>
+				live.data(socket, Buffer.from(`${JSON.stringify(frame)}\n`, "utf8")),
+			drop: () => live.close(),
+			fail: () => live.error(),
+		};
+	};
 	return {
-		deliver: (frame) =>
-			live.data(socket, Buffer.from(`${JSON.stringify(frame)}\n`, "utf8")),
-		drop: () => live.close(),
-		fail: () => live.error(),
+		current,
+		deliver: (frame) => current().deliver(frame),
+		drop: () => current().drop(),
+		fail: () => current().fail(),
 	};
 }
 
-function statusFrame(activeEncode: unknown, streaming = true) {
+const FRAME_TEST_ATTEMPT = "40cc1000-7013-42ca-8994-6808596684eb";
+
+function statusFrame(
+	activeEncode: unknown,
+	streaming = true,
+	attemptId?: string,
+) {
 	return {
 		jsonrpc: "2.0",
 		method: "event",
@@ -120,6 +150,7 @@ function statusFrame(activeEncode: unknown, streaming = true) {
 			state: streaming ? "streaming" : "idle",
 			streaming,
 			active_encode: activeEncode,
+			attempt_id: attemptId,
 		},
 	};
 }
@@ -353,6 +384,8 @@ afterEach(() => {
 	stopActivePassthroughBridge();
 	setMockLinkTelemetryProvider(null);
 	setHealthClockForTest(null);
+	setHealthMonotonicClockForTest(null);
+	resetHealthBroadcastState();
 	clearStreamProcessExit();
 	resetActiveEncodeLiveness();
 	resetActivePassthrough();
@@ -519,7 +552,358 @@ describe("a genuine session boundary still clears the caches", () => {
 	});
 });
 
-describe("a genuine cold start still falls back to process liveness", () => {
+async function dispatchFrameTestStart({
+	schemaVersion = "0.24.0",
+	scoped = false,
+	onConnect = () => {},
+	onStart = () => {},
+}: {
+	schemaVersion?: string;
+	scoped?: boolean;
+	onConnect?: () => void;
+	onStart?: () => void;
+} = {}): Promise<number> {
+	updateStatus(false);
+	const dir = mkdtempSync(join(tmpdir(), "stream-frame-start-"));
+	const savedIps = setup.ips_file;
+	const ips = join(dir, "ips");
+	writeFileSync(ips, "192.0.2.20\n");
+	setup.ips_file = ips;
+	let dispatchedAt = 0;
+	const start = async () => {
+		dispatchedAt = performance.now();
+		onStart();
+		return { session_id: "frame-test", state: "streaming" };
+	};
+	const client = {
+		hello: { schema_version: schemaVersion },
+		getCapabilities: async () => ({
+			platform: {
+				supports_h265: false,
+				hardware_accelerated: false,
+				max_resolution: "1920x1080",
+			},
+			encoder: {
+				codecs: ["h264"],
+				bitrate_range: { min: 1, max: 8000, unit: "kbps" },
+			},
+			sources: [],
+			features: scoped ? [ATTEMPT_SCOPED_START_FEATURE] : [],
+		}),
+		subscribeEvents: async () => ({ close: () => {} }),
+		prepareStart: async () => ({ attempt_id: FRAME_TEST_ATTEMPT }),
+		cancelStart: async () => {},
+		rawRequest: async () => start(),
+		start,
+		close: async () => {},
+	} as unknown as CerastreamClient;
+	const backend = new CerastreamBackend({
+		connect: async () => {
+			onConnect();
+			return client;
+		},
+		touchStreamMarker: () => {},
+		beginFrameObservation: beginActiveEncodeLiveness,
+	});
+	setPreviewEncodeReplayTransport(async () => {});
+	setStartStreamDepsForTest({
+		getStreamingBackend: () => ({
+			setBitrate: () => {},
+			start: backend.start.bind(backend),
+		}),
+		spawnStreamingLoop: () => ({ proc: { pid: 123 } }) as StreamingProcess,
+		startLinkTelemetry: () => {},
+		stopLinkTelemetry: () => {},
+		stopProcessAndWait: async () => {},
+		recordSenderIntent: async () => undefined,
+	});
+	try {
+		const result = await startStream(
+			{
+				...audioPipeline,
+				source: "test",
+				supportsAudio: false,
+				audio_kind: "none",
+			},
+			"192.0.2.10",
+			5000,
+			"frames",
+			{},
+			undefined,
+			undefined,
+			acceptStartAudio(),
+		);
+		expect(result).toEqual({ success: true });
+		updateStatus(true);
+		return dispatchedAt;
+	} finally {
+		setStartStreamDepsForTest(null);
+		setPreviewEncodeReplayTransport(null);
+		setup.ips_file = savedIps;
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+describe("stream frame health at Start", () => {
+	test("scoped Start retains fresh matching output reported before a slow reply", async () => {
+		const bridge = await startBridgeWithFakeSocket();
+		let elapsed = 100;
+		let wallTime = Date.now();
+		const advance = (ms: number) => {
+			elapsed += ms;
+			wallTime += ms;
+		};
+		const monotonic = spyOn(performance, "now").mockImplementation(
+			() => elapsed,
+		);
+		const wall = spyOn(Date, "now").mockImplementation(() => wallTime);
+		setHealthClockForTest(() => wallTime);
+		try {
+			await dispatchFrameTestStart({
+				schemaVersion: "0.26.0",
+				scoped: true,
+				onStart: () => {
+					advance(5_500);
+					bridge.deliver(
+						statusFrame(
+							{ frames_emitted: 8, pipeline_playing: true },
+							true,
+							FRAME_TEST_ATTEMPT,
+						),
+					);
+					expect(getActiveEncodeLiveness()).toBeUndefined();
+					advance(500);
+					bridge.deliver(statusFrame(undefined, false));
+					bridge.deliver(
+						statusFrame(
+							{ frames_emitted: 90, pipeline_playing: true },
+							true,
+							"50cc1000-7013-42ca-8994-6808596684eb",
+						),
+					);
+				},
+			});
+			expect(broadcastHealthIfChanged()).toMatchObject({
+				state: "healthy",
+				frames: { advancing: true, count: 8 },
+			});
+			advance(FRAMES_FRESHNESS_MS - 500 + 1);
+			expect(broadcastHealthIfChanged()).toMatchObject({
+				state: "degraded",
+				frames: { advancing: false, count: 8 },
+			});
+		} finally {
+			wall.mockRestore();
+			monotonic.mockRestore();
+		}
+	});
+
+	test("a scoped Start that loses ownership discards its pending output", async () => {
+		const bridge = await startBridgeWithFakeSocket();
+		let cancelled = false;
+		const starting = withStreamLaunchOwnership(
+			{
+				attemptId: "frame-test",
+				generation: 1,
+				origin: "ui",
+				cancelled: () => cancelled,
+			},
+			async () => {
+				await dispatchFrameTestStart({
+					schemaVersion: "0.26.0",
+					scoped: true,
+					onStart: () => {
+						bridge.deliver(
+							statusFrame(
+								{ frames_emitted: 8, pipeline_playing: true },
+								true,
+								FRAME_TEST_ATTEMPT,
+							),
+						);
+						cancelled = true;
+					},
+				});
+			},
+		);
+		await expect(starting).rejects.toMatchObject({
+			failure: { code: "cancelled_launch" },
+		});
+		expect(getActiveEncodeLiveness()).toBeUndefined();
+	});
+
+	test("publishes the new session when both healthy verdicts fall on adjacent ticks", async () => {
+		const bridge = await startBridgeWithFakeSocket();
+		const frames: string[] = [];
+		const client = {
+			data: { isAuthenticated: true, lastActive: Date.now() },
+			send: (frame: string) => frames.push(frame),
+		} as unknown as AppWebSocket;
+		addClient(client);
+		try {
+			await dispatchFrameTestStart();
+			bridge.deliver(
+				statusFrame({ frames_emitted: 30, pipeline_playing: true }),
+			);
+			broadcastHealthIfChanged();
+			await dispatchFrameTestStart();
+			bridge.deliver(
+				statusFrame({ frames_emitted: 1, pipeline_playing: true }),
+			);
+			broadcastHealthIfChanged();
+			expect(
+				frames.flatMap((frame) => {
+					const message = JSON.parse(frame);
+					return message.health ? [message.health.frames.count] : [];
+				}),
+			).toEqual([30, 1]);
+		} finally {
+			removeClient(client);
+		}
+	});
+
+	test("old positive and idle status cannot settle a silent replacement Start", async () => {
+		const bridge = await startBridgeWithFakeSocket();
+		await dispatchFrameTestStart();
+		const old = bridge.current();
+		const positive = statusFrame({
+			frames_emitted: 30,
+			pipeline_playing: true,
+		});
+		old.deliver(positive);
+		expect(broadcastHealthIfChanged().state).toBe("healthy");
+
+		const dispatchedAt = await dispatchFrameTestStart({
+			onStart: () => old.deliver(positive),
+		});
+		old.deliver(positive);
+		old.deliver(statusFrame(undefined, false));
+		expect(broadcastHealthIfChanged().frames.advancing).toBeNull();
+		setHealthMonotonicClockForTest(() => dispatchedAt + 5_000);
+		expect(broadcastHealthIfChanged()).toMatchObject({
+			state: "degraded",
+			reason: { component: "frames", detail: "No frames advancing" },
+		});
+	});
+
+	test("scoped Start ignores another attempt on the fresh subscription", async () => {
+		const bridge = await startBridgeWithFakeSocket();
+		await dispatchFrameTestStart({ schemaVersion: "0.26.0", scoped: true });
+		const output = { frames_emitted: 1, pipeline_playing: true };
+		const foreign = "50cc1000-7013-42ca-8994-6808596684eb";
+
+		bridge.deliver(statusFrame(output, true, foreign));
+		expect(broadcastHealthIfChanged().frames.advancing).toBeNull();
+		bridge.deliver(statusFrame(output, true, FRAME_TEST_ATTEMPT));
+		bridge.deliver(statusFrame(undefined, false, foreign));
+		expect(broadcastHealthIfChanged().frames).toEqual({
+			advancing: true,
+			count: 1,
+		});
+	});
+
+	test.each(["legacy", "scoped"] as const)(
+		"%s Start starts the frame deadline at the RPC after slow connection setup",
+		async (kind) => {
+			let now = 100;
+			const clock = spyOn(performance, "now").mockImplementation(() => now);
+			try {
+				const bridge = await startBridgeWithFakeSocket();
+				await dispatchFrameTestStart({
+					schemaVersion: "0.26.0",
+					scoped: kind === "scoped",
+					onConnect: () => {
+						now += 6_000;
+					},
+				});
+				bridge.deliver(
+					statusFrame({ frames_emitted: 0, pipeline_playing: true }),
+				);
+				expect(broadcastHealthIfChanged().frames.advancing).toBeNull();
+				now += 4_999;
+				expect(broadcastHealthIfChanged().frames.advancing).toBeNull();
+				now += 1;
+				expect(broadcastHealthIfChanged().state).toBe("degraded");
+			} finally {
+				clock.mockRestore();
+			}
+		},
+	);
+
+	test("a pre-counter engine keeps process health after the frame deadline", async () => {
+		const bridge = await startBridgeWithFakeSocket();
+		const dispatchedAt = await dispatchFrameTestStart({
+			schemaVersion: "0.6.0",
+		});
+		bridge.deliver(statusFrame({ codec: "h265" }));
+		setHealthMonotonicClockForTest(() => dispatchedAt + 5_000);
+		expect(broadcastHealthIfChanged()).toMatchObject({
+			state: "healthy",
+			frames: { advancing: true, count: null },
+		});
+	});
+
+	test("first output ends settling and a subsequent stall degrades immediately", async () => {
+		const bridge = await startBridgeWithFakeSocket();
+		await dispatchFrameTestStart();
+		bridge.deliver(statusFrame({ frames_emitted: 0, pipeline_playing: false }));
+		const starting = broadcastHealthIfChanged();
+		expect(starting).toMatchObject({
+			state: "unknown",
+			frames: { advancing: null, count: 0 },
+		});
+		expect(starting.reason).toBeUndefined();
+		setMockLinkTelemetryProvider(() => ({ ...healthyBond(), active_links: 0 }));
+		expect(broadcastHealthIfChanged()).toMatchObject({
+			state: "degraded",
+			frames: { advancing: null },
+			reason: { component: "links" },
+		});
+		setMockLinkTelemetryProvider(healthyBond);
+
+		bridge.deliver(statusFrame({ frames_emitted: 1, pipeline_playing: true }));
+		expect(broadcastHealthIfChanged()).toMatchObject({
+			state: "healthy",
+			frames: { advancing: true, count: 1 },
+		});
+		bridge.deliver(statusFrame({ frames_emitted: 0, pipeline_playing: true }));
+		expect(broadcastHealthIfChanged()).toMatchObject({
+			state: "degraded",
+			reason: { component: "frames", detail: "No frames advancing" },
+		});
+
+		await dispatchFrameTestStart();
+		bridge.deliver(statusFrame({ frames_emitted: 0, pipeline_playing: false }));
+		expect(broadcastHealthIfChanged().frames.advancing).toBeNull();
+		reportStreamProcessExit();
+		expect(broadcastHealthIfChanged()).toMatchObject({
+			state: "dead",
+			reason: { component: "process" },
+		});
+	});
+
+	test.each(["silent", "PLAYING with zero output"] as const)(
+		"%s reaches degraded when the startup window expires",
+		async (kind) => {
+			const bridge = await startBridgeWithFakeSocket();
+			const dispatchedAt = await dispatchFrameTestStart();
+			if (kind === "PLAYING with zero output") {
+				bridge.deliver(
+					statusFrame({ frames_emitted: 0, pipeline_playing: true }),
+				);
+			}
+			setHealthMonotonicClockForTest(() => dispatchedAt + 4_000);
+			expect(broadcastHealthIfChanged().frames.advancing).toBeNull();
+			setHealthMonotonicClockForTest(() => dispatchedAt + 5_000);
+			expect(broadcastHealthIfChanged()).toMatchObject({
+				state: "degraded",
+				frames: { advancing: false },
+				reason: { component: "frames", detail: "No frames advancing" },
+			});
+		},
+	);
+});
+
+describe("streams without a locally dispatched Start", () => {
 	test("no telemetry ever received reports the process verdict, with no frame count", () => {
 		resetActiveEncodeLiveness();
 
