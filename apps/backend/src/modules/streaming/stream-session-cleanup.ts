@@ -93,6 +93,9 @@ export function createSessionCleanup(
 			reject: answer.reject,
 		};
 		flight = current;
+		// A further Stop under the same facts has to prove the release itself.
+		const { facts } = options.request ?? {};
+		if (facts !== undefined) released.delete(facts);
 		let engineRetiring = false;
 		const timer = clock.schedule(
 			() => {
