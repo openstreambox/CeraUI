@@ -606,11 +606,23 @@ describe("a restart whose one Start fails while the stream is still wanted", () 
 	});
 
 	test.each([
-		["the receiver", "reconnecting", NO_ANSWER, []],
-		["the box", "expired", CAMERA_GONE, ["connection_restart_failed"]],
+		[
+			"the receiver",
+			"reconnecting",
+			NO_ANSWER,
+			[],
+			"profile_saved_for_next_start",
+		],
+		[
+			"the box",
+			"expired",
+			CAMERA_GONE,
+			["connection_restart_failed"],
+			"profile_restart_failed",
+		],
 	] as const)(
 		"a second push that fails for a cause at %s leaves the window %s",
-		async (_where, state, answer, told) => {
+		async (_where, state, answer, told, reason) => {
 			b.answers(NO_ANSWER);
 			await b.push(2500);
 			b.answers(async () => {
@@ -628,7 +640,7 @@ describe("a restart whose one Start fails while the stream is still wanted", () 
 			b.answers(answer);
 			held.resolve();
 			await starting;
-			await second;
+			expect(await second).toMatchObject({ status: "unapplied", reason });
 			expect(b.window()).toMatchObject({ state });
 			expect(b.told).toEqual([...told]);
 		},
@@ -657,6 +669,104 @@ describe("a restart whose one Start fails while the stream is still wanted", () 
 		await pass(30_000);
 		expect(b.state()).toBe("streaming");
 		expect(b.launched.at(-1)).toBe(2200);
+	});
+
+	test("automatic reconnect switched off while a window waits: a push ends it at once", async () => {
+		b.answers(NO_ANSWER);
+		await b.push(2500);
+		expect(b.armed()).toBe(true);
+		getConfig().auto_reconnect = false;
+		const held = Promise.withResolvers<void>();
+		const starting = b.session.start({
+			origin: "ui",
+			launch: () => held.promise,
+		});
+		await settle();
+		const pushing = b.push(2200);
+		held.resolve();
+		await starting;
+		expect(await pushing).toMatchObject({
+			status: "unapplied",
+			reason: "profile_restart_failed",
+		});
+		// Nothing left for a restarted backend to bring back, before any timer.
+		expect(b.window()).toMatchObject({ state: "expired" });
+		expect(b.armed()).toBe(false);
+		expect(b.told).toEqual(["connection_restart_failed"]);
+		const tried = b.launched.length;
+		b.answers(ACCEPTED);
+		await pass(300_000);
+		expect(b.launched).toHaveLength(tried);
+	});
+
+	describe.each([
+		["before the push", false],
+		["while the push stops the attempt", true],
+	])("Keep trying pressed %s", (_when, late) => {
+		/** A window with automatic reconnect off, its own attempt on its way. */
+		async function cutAttempt(pushes: readonly number[]) {
+			b.answers(NO_ANSWER);
+			await b.push(2500);
+			const held = Promise.withResolvers<void>();
+			b.answers(async () => {
+				await held.promise;
+				return NO_ANSWER();
+			});
+			const press = async () => {
+				const window = b.window();
+				if (window?.state !== "reconnecting") throw new Error("no window");
+				expect(await b.keepTrying(window.token)).toBe("reconnecting");
+				getConfig().auto_reconnect = false;
+			};
+			if (!late) await press();
+			await pass(3_000);
+			expect(b.launched).toEqual([2500, 2500]);
+			const replies: Array<ReturnType<typeof b.push>> = [];
+			for (const latency of pushes) {
+				replies.push(b.push(latency));
+				if (late && replies.length === 1) await press();
+				await settle();
+			}
+			return { held, replies };
+		}
+
+		test.each([
+			["one push", [2200]],
+			["two pushes", [2300, 2200]],
+		])("outlives a refusal on the box after %s", async (_name, pushes) => {
+			const { held, replies } = await cutAttempt(pushes);
+			b.answers(CAMERA_GONE);
+			held.resolve();
+			const answers = await Promise.all(replies);
+			expect(answers.at(-1)).toMatchObject({
+				status: "unapplied",
+				reason: "profile_saved_for_next_start",
+			});
+			expect(b.window()).toMatchObject({ state: "reconnecting" });
+			expect(b.armed()).toBe(true);
+			expect(b.told).toEqual([]);
+			b.answers(ACCEPTED);
+			await pass(30_000);
+			expect(b.state()).toBe("streaming");
+			expect(b.launched.at(-1)).toBe(2200);
+		});
+
+		test("does not outlive an operator Stop or the next stream", async () => {
+			const { held, replies } = await cutAttempt([2200]);
+			noteOperatorStopIntent();
+			b.answers(CAMERA_GONE);
+			held.resolve();
+			await Promise.all(replies);
+			expect(b.window()).toBeNull();
+			await b.goLive();
+			expect(await b.push(2300)).toMatchObject({
+				reason: "profile_restart_failed",
+			});
+			expect(b.window()).toBeNull();
+			const tried = b.launched.length;
+			await pass(300_000);
+			expect(b.launched).toHaveLength(tried);
+		});
 	});
 
 	test("a push on a stream started after an earlier window ran out opens a fresh one", async () => {

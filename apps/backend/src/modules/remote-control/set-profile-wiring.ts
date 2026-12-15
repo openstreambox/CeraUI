@@ -33,7 +33,8 @@
  * window (streaming/stream-reconnect.ts) keeps trying with the saved profile.
  * The push does not wait for it: it answers `saved_for_next_start` at once, as
  * the profile is saved and the next Start that succeeds runs it. A cause on the
- * box, or automatic reconnect switched off, is a failed restart as before.
+ * box, or automatic reconnect switched off, is a failed restart as before,
+ * unless the streamer had pressed "Keep trying" in the window the push cut.
  */
 
 import {
@@ -56,6 +57,14 @@ import {
 	type StreamProfile,
 	sameStreamProfile,
 } from "../streaming/stream-profile.ts";
+import type {
+	ProfileStartFailure,
+	ProfileTakeover,
+} from "../streaming/stream-reconnect.ts";
+import {
+	captureKeepTrying,
+	reconnectAfterProfileFailure,
+} from "../streaming/stream-reconnect-wiring.ts";
 import {
 	type ProfileRestart,
 	startStreamSession,
@@ -86,22 +95,52 @@ function projectCaps(): SetProfileCaps {
 /** Each switch's turn: only the newest may restart; the rest are superseded. */
 let turns = 0;
 type Started = Awaited<ReturnType<typeof startStreamSession>>;
-/** `reconnecting`: the Start failed and the reconnect window took the stream. */
-type RestartOutcome = Started | { readonly result: "reconnecting" };
+/**
+ * The Start failed and the reconnect window took it: `reconnecting` keeps
+ * trying, `window_expired` ended the window, which told the streamer itself.
+ */
+type RestartOutcome =
+	| Started
+	| { readonly result: "reconnecting" | "window_expired" };
 type RestartFlight = {
 	readonly raw: Promise<RestartOutcome>;
 	readonly operatorIntent: () => boolean;
 	readonly launched: () => boolean;
 };
 let admittedRestart: RestartFlight | undefined;
+/**
+ * The streamer had asked the window to keep trying when a switch cut it. Kept
+ * over the switches that overtake each other until the newest has its answer.
+ */
+let keepTryingCut: (() => boolean) | undefined;
+/** Captures that for a new switch, with what the one it overtakes had cut. */
+function captureCutKeepTrying(): () => boolean {
+	const earlier = keepTryingCut;
+	const running = captureKeepTrying();
+	const operatorIntent = captureOperatorStopIntent();
+	keepTryingCut = () => earlier?.() === true || (operatorIntent() && running());
+	return keepTryingCut;
+}
 
 async function reconnect(expected: StreamProfile): Promise<ProfileReconnect> {
 	const turn = ++turns;
 	const latest = () => turn === turns;
+	try {
+		return await reconnectInTurn(latest, expected);
+	} finally {
+		if (latest()) keepTryingCut = undefined;
+	}
+}
+
+async function reconnectInTurn(
+	latest: () => boolean,
+	expected: StreamProfile,
+): Promise<ProfileReconnect> {
 	// Admission moves the lifecycle generation, not the dashboard's one restart.
 	if (admittedRestart !== undefined)
 		return answerRestart(admittedRestart, { latest, expected });
 	const startAudio = acceptStartAudio();
+	const keepTrying = captureCutKeepTrying();
 	const restart = stopForProfileRestart();
 	if (restart === undefined) {
 		if (!hasStreamRuntimeObservation()) return "restart_unconfirmed";
@@ -114,6 +153,7 @@ async function reconnect(expected: StreamProfile): Promise<ProfileReconnect> {
 			latest,
 			expected,
 			startAudio,
+			keepTrying,
 		});
 	} finally {
 		// Whatever the newest switch's restart did, the release is spent: a later
@@ -129,10 +169,12 @@ async function restartOnSavedProfile(
 		latest,
 		expected,
 		startAudio,
+		keepTrying,
 	}: {
 		readonly latest: () => boolean;
 		readonly expected: StreamProfile;
 		readonly startAudio: StartAudio;
+		readonly keepTrying: () => boolean;
 	},
 ): Promise<ProfileReconnect> {
 	const stopped = await restart.stopped;
@@ -214,16 +256,20 @@ async function restartOnSavedProfile(
 			retireRaw();
 			// Decided once for the Start, whichever switch answers for it: a newer
 			// one that finds the box idle meanwhile must not drop the stream.
-			if (
-				started.result === "failed" &&
-				!engineCancelled &&
-				(await handToReconnect(
-					refusedLocally || isLocalStartFailure(started.failure),
+			if (started.result === "failed" && !engineCancelled) {
+				const takeover = await handToReconnect(
+					{
+						local: refusedLocally || isLocalStartFailure(started.failure),
+						keepTrying: keepTrying(),
+					},
 					flight.operatorIntent,
-				))
-			) {
-				outcome.resolve({ result: "reconnecting" });
-				return;
+				);
+				if (takeover !== "not_taken") {
+					outcome.resolve({
+						result: takeover === "expired" ? "window_expired" : takeover,
+					});
+					return;
+				}
 			}
 			// An operator Stop meanwhile leaves nothing to report.
 			if (flight.operatorIntent()) raiseHeldNotice?.();
@@ -240,17 +286,14 @@ async function restartOnSavedProfile(
 
 /** Never rejects: a window that could not open leaves the failed restart. */
 async function handToReconnect(
-	local: boolean,
+	failure: ProfileStartFailure,
 	stillWanted: () => boolean,
-): Promise<boolean> {
+): Promise<ProfileTakeover> {
 	try {
-		const { reconnectAfterProfileFailure } = await import(
-			"../streaming/stream-reconnect-wiring.ts"
-		);
-		return await reconnectAfterProfileFailure({ local }, stillWanted);
+		return await reconnectAfterProfileFailure(failure, stillWanted);
 	} catch (error) {
 		logger.warn("set-profile: reconnect failed to open", { error });
-		return false;
+		return "not_taken";
 	}
 }
 
@@ -276,6 +319,7 @@ function answerRestart(
 				case "cancelled":
 					return "saved_for_next_start";
 				case "busy":
+				case "window_expired":
 					return "restart_failed";
 				case "failed":
 					logger.warn("set-profile: stream restart did not complete", {

@@ -16,6 +16,8 @@ import {
 	type InputReturnResult,
 	type KeepTryingResult,
 	type NetworkInputKind,
+	type ProfileStartFailure,
+	type ProfileTakeover,
 	type ReconnectStart,
 	type RestartFailure,
 	type RestorationFailure,
@@ -280,15 +282,25 @@ export async function reconnectAfterRestartFailure(
 }
 
 /**
- * A profile push's Start failed after its Stop. True when the window keeps
- * trying; false leaves the failure to the push.
+ * Taken before a profile push cuts the stream: did the streamer ask the window
+ * running then to keep trying?
+ */
+export function captureKeepTrying(): () => boolean {
+	return instance?.captureKeepTrying() ?? (() => false);
+}
+
+/**
+ * A profile push's Start failed after its Stop. `not_taken` leaves the failure
+ * to the push.
  */
 export async function reconnectAfterProfileFailure(
-	failure: { readonly local: boolean },
+	failure: ProfileStartFailure,
 	stillWanted: () => boolean,
-): Promise<boolean> {
+): Promise<ProfileTakeover> {
 	const reconnect = await streamReconnect();
-	return stillWanted() && reconnect.afterProfileStartFailed(failure);
+	return stillWanted()
+		? reconnect.afterProfileStartFailed(failure)
+		: "not_taken";
 }
 
 /** What restoration hands the window: its launch and its snapshot's receiver. */

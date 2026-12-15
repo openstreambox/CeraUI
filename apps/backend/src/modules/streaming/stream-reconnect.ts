@@ -20,7 +20,9 @@
   push keeps its own failure notice. A total loss and a connection restart left
   without a link always open it, since a returning link fixes those. A profile
   push whose Start fails while a window is open takes that window over: a full
-  length from now, with the pushed profile.
+  length from now, with the pushed profile. It ends that window instead when the
+  cause is on the box or automatic reconnect was switched off meanwhile. After
+  "Keep trying" it does neither, also when the push cut the window's own attempt.
 
   A NETWORK INPUT THAT IS EMPTY. When the video comes from the network input
   (a camera or encoder publishing RTMP or SRT to the box) and nothing publishes
@@ -187,6 +189,16 @@ export const NO_LINK_PROBE_MS = 30_000;
 export const INPUT_PROBE_MS = 30_000;
 /** How long after a `no_input` end the publisher's return still resumes. */
 export const INPUT_WAIT_MAX_MS = 30 * 60_000;
+
+/** A profile push's failed Start, as the window needs to know it. */
+export type ProfileStartFailure = {
+	/** The cause is on the box itself. */
+	readonly local: boolean;
+	/** The streamer had asked the window the push cut to keep trying. */
+	readonly keepTrying: boolean;
+};
+/** `expired`: a running window took the failure and ended, notice included. */
+export type ProfileTakeover = "reconnecting" | "expired" | "not_taken";
 
 /**
  * An attempt's Start results that mean someone else ended it: the session's
@@ -923,46 +935,64 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		},
 
 		/**
+		 * Whether the streamer asked the window running now to keep trying. Taken
+		 * before a profile push cuts that window's own attempt, which ends it, and
+		 * read when the push's Start has failed: a press in between counts too.
+		 */
+		captureKeepTrying(): () => boolean {
+			const ep = episode?.phase === "reconnecting" ? episode : undefined;
+			return () => ep?.phase === "reconnecting" && ep.manual;
+		},
+
+		/**
 		 * A profile push stopped the stream and its Start did not start it again.
 		 * The window opens by the same rule as after a connection restart, but
-		 * where it does not, nothing opens and this is false: the push then
+		 * where it does not, nothing opens and this is `not_taken`: the push then
 		 * reports the failure itself. A window already reconnecting takes the
 		 * push's Start: a full window from now with the pushed profile, or its end
-		 * state when the cause is on the box and nobody asked to keep trying. One
-		 * that had run out belongs to an earlier stream and gives way.
+		 * state (`expired`, with the window's own notice) when the cause is on the
+		 * box or automatic reconnect is off. Neither holds back a window the
+		 * streamer asked to keep trying, also one whose attempt the push cut
+		 * (`keepTrying`). One that had run out belongs to an earlier stream and
+		 * gives way.
 		 */
-		afterProfileStartFailed(failure: { readonly local: boolean }): boolean {
-			if (deps.isStreaming()) return false;
+		afterProfileStartFailed(failure: ProfileStartFailure): ProfileTakeover {
+			if (deps.isStreaming()) return "not_taken";
 			if (episode?.phase === "reconnecting") {
 				const replaced = takeSavedStart(episode);
 				deps.log("window takes a profile push", {
 					local: failure.local,
 					...(replaced ? { replacedLaunch: true } : {}),
 				});
-				if (failure.local && !episode.manual) expire(episode);
-				else run(episode, { afterFailedStart: true });
-				return true;
+				if (automaticOff(episode) || (failure.local && !episode.manual)) {
+					expire(episode);
+					return "expired";
+				}
+				run(episode, { afterFailedStart: true });
+				return "reconnecting";
 			}
 			const enabled = deps.settings().enabled;
-			if (!enabled || failure.local) {
+			if (!failure.keepTrying && (!enabled || failure.local)) {
 				deps.log("not reconnecting on its own", {
 					enabled,
 					local: failure.local,
 					profile: true,
 				});
-				return false;
+				return "not_taken";
 			}
 			if (episode !== undefined) {
 				deps.clearExpired();
 				end(episode, "replaced by a profile push");
 			}
 			const ep = open();
+			ep.manual = failure.keepTrying;
 			deps.log("window opened", {
 				maxMs: deps.settings().maxMs,
 				profile: true,
+				...(failure.keepTrying ? { keepTrying: true } : {}),
 			});
 			run(ep);
-			return true;
+			return "reconnecting";
 		},
 
 		/**
