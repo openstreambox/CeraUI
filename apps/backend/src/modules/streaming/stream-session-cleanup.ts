@@ -1,9 +1,14 @@
 import { retiringSweep, type StopRequest } from "./authority-stop.ts";
-import type { StopRequestDeadline } from "./stop-request-deadline.ts";
+import {
+	type StopRequestDeadline,
+	stopRequestDeadline,
+} from "./stop-request-deadline.ts";
 import type { StreamSessionOrchestratorDeps } from "./stream-session-orchestrator.ts";
 
 type Timer = ReturnType<typeof globalThis.setTimeout> | number;
-type CleanupDeadline = StopRequestDeadline & { readonly expire: () => void };
+export type CleanupDeadline = StopRequestDeadline & {
+	readonly expire: () => void;
+};
 type CleanupFlight = {
 	readonly result: Promise<void>;
 	/** Settles once the submitted cleanup itself has, whatever its outcome. */
@@ -34,6 +39,22 @@ export type SessionCleanupOptions = {
 	/** This flight's own deadline, when not the clock's (an authority backstop). */
 	readonly deadlineMs?: number;
 };
+
+/** One Stop's budget from now on, which its cleanup may also end early. */
+export function cleanupDeadline(
+	ms: number,
+	now: () => number,
+): CleanupDeadline {
+	const budget = stopRequestDeadline(ms, now);
+	let ended = false;
+	return {
+		expired: () => ended || budget.expired(),
+		remainingMs: budget.remainingMs,
+		expire: () => {
+			ended = true;
+		},
+	};
+}
 
 /** A deadline ends the caller's wait, not the ownership of submitted cleanup. */
 export function createSessionCleanup(
@@ -201,6 +222,10 @@ export function createSessionCleanup(
 		settled: (): Promise<void> | undefined => flight?.settled,
 		/** The engine confirmed a Stop under these facts, perhaps after its deadline. */
 		releasedUnder: (facts: object): boolean => released.has(facts),
+		/** A further Stop under these facts has to prove the release itself. */
+		forgetRelease: (facts: object): void => {
+			released.delete(facts);
+		},
 		/** A successor's Idle handed admission back under these facts. */
 		handedBackUnder: (facts: object): boolean => handedBack.has(facts),
 		run,
