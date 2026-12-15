@@ -73,13 +73,23 @@ quote is then read again as that string's content.
   that crosses a key's value is masked with it as one span.
 - The viewer (query, around, follow) projects with `toViewerEntry`, which runs
   the logger's text rules (`redactTextSecrets`); the logger writes with the
-  same function. Held values (SRT passphrases, stream IDs), labelled stream-ID
+  same function. Held values (SRT passphrases, stream IDs, the access part of
+  the update channel address and of the package source, by value and by its
+  position behind their host), labelled stream-ID
   lines with their continuations, and the lexer's secret-key values are all
   found on the original text and replaced as one set of spans: a held value
   with a space in it isn't cut, a held value that is the name of a key the
   lexer reads (`key=`, `"key":`) can't hide that key, and a line-ending opener
   (`streamid={`) still marks its continuation lines. The older SRT field
   patterns run after, on text the lexer already masked.
+- For the address cut ([device-log-export.md](device-log-export.md),
+  "Addresses") the viewer takes the addresses held now, or the last ones it
+  could read; it cannot refuse. Its limits: `unit` is not passed through the
+  rules, the search filter tests the stored message before the cut (a search
+  for a part still finds its line, shown cut), and a part the 16 KiB message
+  clip runs through keeps its head unless it stands behind the held host.
+  Events are cut when they are written (`logRedact` in `events/emit.ts`) and
+  again where stored ones are listed (`events.procedure.ts`).
 - The fragment pass starts when the text before the first unescaped quote holds
   an escaped quote, and follows up to 32 escaping levels. At a fragment's own
   level it reads JSON fields only, not `key=` assignments, so decoding text that

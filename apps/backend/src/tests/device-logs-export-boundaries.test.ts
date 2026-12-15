@@ -250,7 +250,9 @@ test("replacement markers cannot reintroduce a held value into an entry", async 
 		text.split("\n").find((line) => line.includes(" INFO ")),
 	).not.toContain("REDACTED");
 	expect(text).not.toContain("fixture-secret");
-	expect(text).toEndWith("# complete: 1 entries\n");
+	// The message is withheld with nothing shown in its place, and the file
+	// says so at its end.
+	expect(text).toEndWith("# incomplete: REDACTION_UNMARKED\n");
 });
 
 test.each([
