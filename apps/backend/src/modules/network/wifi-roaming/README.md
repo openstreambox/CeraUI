@@ -1,4 +1,8 @@
-# Wi-Fi roaming: the observer
+# Wi-Fi roaming
+
+Two levels, both off by default. `observe` watches and changes nothing.
+`steer` also moves radios between access points and locks them there
+(`Level steer`, below).
 
 Level `observe` watches the box's client radios and the SRTLA sender. It
 records, every second, whether a roaming coordinator would act on a radio,
@@ -15,8 +19,21 @@ Runtime config (`config.json`):
 { "wifi_roaming": { "level": "observe", "exclude": ["02:00:00:00:00:0a"] } }
 ```
 
-- `level`: `off` (the default, also when the key is absent) or `observe`.
-  `off` does no IO at all.
+- `level`: `off` (the default, also when the key is absent), `observe` or
+  `steer`. `off` and `observe` read one file at start
+  (`/run/ceralive/wifi-roaming/owned.json`). Only if it says that an earlier
+  backend on this box left locks of its own on a radio are those taken off.
+  Without that file nothing is opened and nothing is sent. A change of level
+  in the file needs a restart of the backend. The `network.turnOffWifiRoaming`
+  command needs none: it saves `off` and ends `steer` in the running backend,
+  taking its locks off.
+  At any level, nothing is locked, moved or taken off before boot has asked
+  the engine what the stream is.
+  Switched off before then, what an earlier backend left is taken off once
+  boot has asked, as at a start with level `off`.
+- `steer_move_path`: only for `steer`. `auto` (the default): a planned move
+  keeps its link in the bond where the sender's reports vouch for it, and takes
+  it out first otherwise. `in-bond` never takes it out, `mark-first` always.
 - `exclude`: permanent MACs of radios to leave out. There is no radio list:
   the client radios are the admitted radios that are not serving a hotspot.
 - It does not start next to `two_radio_enabled`.
@@ -41,6 +58,9 @@ directory or journal gets these modes back):
   the physical radio id.
   At most 2,000 lines; past that the newer half is kept. At most 256 lines
   wait for the disk; past that new events are dropped and counted.
+
+At `steer` the status has one more part (`steer`) and the journal more events;
+both are listed under `Level steer`.
 
 Nothing reads either file back for a decision. **What they keep:** SSIDs,
 BSSIDs and the radios' permanent MACs, with times. `/run` is a tmpfs: the
@@ -161,9 +181,92 @@ the file writes nothing), and a late sender connection is closed unread. A
 file operation the kernel already has can still complete after the deadline;
 nothing after it runs.
 
-## The actuator (not loaded yet)
+## Level steer
 
-The `steer` level will need one way to keep a radio on an access point. Stock
+Once a second, after the observer has read the radios, `steer` reads every
+Wi-Fi radio of the box, asks the rules for at most one change, and carries it
+out only if a second look, just before it is sent, still agrees.
+
+- **The rules** (`steer-policy.ts`), the first that fires: `drift`, `lifetime`,
+  `sweep`, `partner-gone` clear a lock this backend owns; `rescue` and `probe`
+  try another access point for a radio whose link delivers nothing; `let-go`
+  moves a locked radio that fades to a clearly better access point; `split` and
+  `hold` put two radios of one network on two access points and lock each one
+  where it is.
+- **Which access points** (`steer-candidates.ts`): seen lately in
+  NetworkManager's list, same network and security, strong enough, and not held
+  after a failure there.
+- **What must be true first** (`steer-receipt.ts`, `steer-sender.ts`): for a
+  planned change the other links must just have carried the stream by the
+  sender's own counters. Where they cannot show that with the radio in the bond,
+  its link is taken out first (`steer-mark-first.ts`).
+- **Carrying it out** (`steer-runner.ts`, `steer-operation.ts`): one change at a
+  time, over only when a live read of the radio says so, never because a timer
+  ran out.
+- **What closes the box** (`steer-gate.ts`): a radio whose Wi-Fi client holds
+  another lock than NetworkManager applied, or a roam of ours that may still
+  come.
+- **Starting and stopping** (`steer-restart.ts`, `steer-retire.ts`): a starting
+  backend first makes sure no request of the one before can still arrive, then
+  takes off what that one left. A stopping backend takes its own locks off
+  within 1.6 s.
+- **Putting it together** (`steer-coordinator.ts`, `steer-loop.ts`) and the only
+  file that knows the box (`steer-wiring.ts`).
+
+A person comes first. While Wi-Fi work by a person or another part of the box
+runs, and for a minute after it, nothing is moved or locked, and a change that
+is being prepared is dropped. No such work ever waits for this level.
+
+It does nothing but read unless the installed NetworkManager is the qualified
+one and answers as the patched build does, the counter connection is active, the
+sender reports all the fields the receipts need, and the Wi-Fi client's states
+arrive. `steer.waiting` says what is missing. A hotspot radio, one set up as a
+hotspot, one that may be one, and one with enterprise security are never moved
+or locked.
+
+### Status, `steer`
+
+| Field | Meaning |
+|---|---|
+| `waiting` | why nothing is moved or locked now, or null; `waitingFor` is the radio it comes from, where one does |
+| | setup: `no-actuator`, `nm-unqualified`, `no-counter`, `no-sender-receipts`, `no-supplicant-feed` |
+| | the box: `lock-mismatch`, `pin-changing`, `set-rejected`, `roam-pending`, `restart`, `start-sweep`, `radios-unreadable`, `admission`, `ap-age-unreadable` |
+| | the moment: `wifi-busy`, `no-report`, `operation-open`, `stopped` |
+| `stream` | `streaming`, `idle` or `unavailable` |
+| `radios` | per radio: `lock` (`free`, `owned`, or `fixed` for one that is not ours or not clear), `lockBssid`, `at`, `unsteerable` (`eap`, `hotspot`, `hotspot-mode`, `hotspot-unknown`, `not-admitted`, `twin`, `excluded`) and `gate` |
+| `omitted` | radios whose admission is not known this round; they stop moves and locks |
+| `notes` | per network: `single`, `one-bss`, `extra-radio` |
+| `holds` | access points kept off after a failure, and for how long |
+| `open`, `preparing` | radios with a change open, and the one being prepared |
+| `notSent` | the last decision that was not sent, and why |
+| `readmissions` | links that were taken out and how they come back |
+| `scans` | scans asked for since the start |
+| `leftover` | locks of ours that are still there after a stop or a start |
+
+### Journal, `steer`
+
+`steer-sent`, `steer-watching`, `steer-proven`, `steer-fence`, `steer-undo` and
+`steer-ended` follow one change; `steer-ended` has where the radio was and
+ended, NetworkManager's refusal if there was one, and how long it took.
+`steer-superseded` is a decision a newer one replaced. `steer-not-sent` names
+why a decision was dropped, once per reason: for example `list-unadopted` (the
+sender has not shown that it uses the current link list) and `first-minute` (too
+few reports since the stream began). `steer-notes` is written when the notes
+change, `steer-restart` during a start, `stale-sighting` when a move to an
+access point heard less than 18 s ago did not end there.
+`steer-look` is one line for each request that was looked at after its tick: which
+rule or repair (`path`), what it asked for (`op`), `sent` or why not (`outcome`)
+and how long the look took (`ms`, at most 100 for a request that went out). It is
+written after the request has gone or was refused, and nothing is decided on it.
+
+An access point counts as there when NetworkManager saw it at most 2 s ago. One
+heard in a scan this process asked for also counts for 4 s after that scan ended,
+but not once it was heard more than 15 s ago. If a full scan takes longer than
+that, too few access points count, and radios stay where they are.
+
+## The actuator
+
+It is how `steer` keeps a radio on an access point. Stock
 NetworkManager refuses a BSSID change on a live station; a patched build
 accepts one through stock `Reapply` and passes it to the Wi-Fi client. The
 actuator is two files:
@@ -242,8 +345,8 @@ radios waits for the patched packages.
 ## Guards
 
 `src/tests/wifi-roaming-observe-guards.test.ts` checks every file here but
-the actuator, nested ones and every script kind included, in every literal
-and import style:
+the actuator and the wiring of `steer`, nested ones and every script kind
+included, in every literal and import style:
 - no command word that changes a radio, a profile or the network;
 - no NetworkManager or Wi-Fi client member, sender control, exec or lock;
 - no secret;
@@ -252,6 +355,11 @@ and import style:
 - the sender client narrowed to its two reads;
 - `iw` with the interface list or one radio's link as the only command, at
   exactly the listed call sites.
+
+The wiring may load only the listed files and, from shared modules, only the
+listed symbols. `src/tests/wifi-roaming-observe-boot.test.ts` starts the backend
+part at each level and shows that by default, at `off`, at `observe` and beside
+the two-radio coordinator nothing that moves a radio is built.
 
 The diversity check, the rescan path, bond admission and the sender lists do
 not reference this module, and only `main.ts` loads it.
