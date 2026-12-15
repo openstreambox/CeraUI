@@ -41,6 +41,7 @@ const RECONNECT_WORDS = [
 	m["live.reconnectExpiredBody"](),
 	m["live.reconnectExpiredNoInputBody"](),
 	m["live.reconnectExpiredNoInputEndedBody"](),
+	m["live.reconnectExpiredNoLinkBody"](),
 	"Reconnect",
 	"reconnect",
 	"viewers",
@@ -217,5 +218,22 @@ describe("the band of a window after a running stream", () => {
 		);
 		expect(text).toContain(m["live.reconnectExpiredNoInputBody"]());
 		expect(text).not.toContain("No video arrived");
+	});
+
+	it("after no link came back, promises the stream back only while the device says it resumes", () => {
+		const waits = band({
+			state: "expired",
+			token: "w1",
+			reason: "no_link",
+			resumes: true,
+		});
+		expect(waits.text).toContain(m["live.reconnectExpiredNoLink"]());
+		expect(waits.text).toContain(m["live.reconnectExpiredNoLinkBody"]());
+		expect(waits.text).not.toContain(m["live.reconnectExpiredBody"]());
+		expect(waits.keepTrying).not.toBeNull();
+		document.body.innerHTML = "";
+		const ended = band({ state: "expired", token: "w1", reason: "no_link" });
+		expect(ended.text).toContain(m["live.reconnectExpiredBody"]());
+		expect(ended.text).not.toContain(m["live.reconnectExpiredNoLinkBody"]());
 	});
 });

@@ -371,9 +371,16 @@ a full window even with the setting off:
   no_input`, with `input: rtmp | srt`), or the links were up but the stream did
   not start) with "Keep trying" again. After `no_input` with `resumes: true`
   the body says the stream starts again when the camera or encoder sends to the
-  input, and the device opens a new window when the publisher returns. Without
-  `resumes` (automatic reconnect off, or the wait ran out) it says that nothing
-  is retrying. A status that names no input gets the general text, never a
+  input, and the device opens a new window when the publisher returns. After
+  `no_link` with `resumes: true` (the device setting `auto_reconnect_link_wait_s`,
+  off unless set) the body says the stream starts again when a network link
+  comes back, and the device opens a new window when one does. That holds only
+  for the receiver, relay and stream ID that were streaming: a save that names
+  another destination drops `resumes` at once, and saving the old one back
+  within the wait restores it. A window that a link reopened keeps to that
+  destination too, also when it ends as `no_input`: the returning publisher
+  then starts nothing else. Without `resumes` (automatic reconnect off, the
+  wait ran out, or another destination) it says that nothing is retrying. A status that names no input gets the general text, never a
   guessed input; the persistent `connection_restart_failed` notice
   offers the same `keep-reconnecting` command. The header chip says "Couldn't
   reconnect".

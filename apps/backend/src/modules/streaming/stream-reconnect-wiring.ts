@@ -12,6 +12,12 @@ import { logger } from "../../helpers/logger.ts";
 import { onConfigSaved } from "../config-save-listeners.ts";
 import { onOperatorStopIntent } from "./operator-stop-intent.ts";
 import {
+	destinationOf,
+	forgetStreamedDestinationForTest,
+	rememberStreamedDestination,
+	streamedDestination,
+} from "./stream-destination.ts";
+import {
 	createStreamReconnect,
 	type InputReturnResult,
 	type KeepTryingResult,
@@ -61,6 +67,12 @@ const EXPIRED_MESSAGES: Record<
 const EXPIRED_NO_INPUT_RESUMES = {
 	key: "notifications.reconnectExpiredNoInput",
 	msg: "Couldn't reconnect: no video is arriving on the {protocol} input. The stream starts again when your camera or encoder sends to it.",
+} as const;
+
+/** `no_link` while a returning link still starts the stream again (off unless set). */
+const EXPIRED_NO_LINK_RESUMES = {
+	key: "notifications.reconnectExpiredNoLinkResumes",
+	msg: "Couldn't reconnect: no network link came back. The stream starts again when a link returns.",
 } as const;
 
 /**
@@ -163,8 +175,8 @@ async function build(): Promise<StreamReconnect> {
 		onOperatorStop: onOperatorStopIntent,
 		isStreaming: getIsStreaming,
 		beginRestart: () => beginConnectionRestart(),
-		start: (stillWanted, launchWanted) =>
-			restartStart(stillWanted, "link-recovery", launchWanted),
+		start: (stillWanted, launchWanted, sendWanted) =>
+			restartStart(stillWanted, "link-recovery", launchWanted, sendWanted),
 		publish: (status) => broadcastMsg("status", { stream_reconnect: status }),
 		// A window that began with a Start reconnected nothing: it started.
 		announceReconnected: ({ firstStart }) =>
@@ -187,9 +199,11 @@ async function build(): Promise<StreamReconnect> {
 					? firstStart
 						? FIRST_START_NO_INPUT_RESUMES
 						: EXPIRED_NO_INPUT_RESUMES
-					: (firstStart ? FIRST_START_EXPIRED_MESSAGES : EXPIRED_MESSAGES)[
-							reason
-						];
+					: reason === "no_link" && resumes === true && !firstStart
+						? EXPIRED_NO_LINK_RESUMES
+						: (firstStart ? FIRST_START_EXPIRED_MESSAGES : EXPIRED_MESSAGES)[
+								reason
+							];
 			const protocol = input !== undefined ? INPUT_LABELS[input] : undefined;
 			const message =
 				protocol !== undefined ? msg.replace("{protocol}", protocol) : msg;
@@ -237,6 +251,8 @@ async function build(): Promise<StreamReconnect> {
 		networkInput: () => networkInputOfPipeline(getConfig().pipeline),
 		publisherAway: networkInputPublisherAway,
 		inputLikelyEmpty: networkInputLikelyEmpty,
+		savedDestination: () => destinationOf(getConfig()),
+		streamedDestination,
 		disarmRestoration: () => clearArmedStreamMarker(),
 		rearmRestoration: () => {
 			const marker = readArmedStreamMarker();
@@ -284,6 +300,8 @@ export type RestorationHandOver = {
 	readonly rearm: () => void;
 	/** The pipeline the snapshot launches. */
 	readonly pipeline?: () => string | undefined;
+	/** Where the snapshot sends (destinationOf); without it no link resumes it. */
+	readonly destination?: () => string;
 };
 
 /**
@@ -308,6 +326,9 @@ export async function reconnectAfterRestorationFailure(
 			start: handOver.start,
 			linkSources: () => linkSourcesFor(handOver.receiver()),
 			rearm: handOver.rearm,
+			...(handOver.destination !== undefined
+				? { destination: handOver.destination }
+				: {}),
 			...(pipeline !== undefined
 				? { networkInput: () => networkInputOfPipeline(pipeline()) }
 				: {}),
@@ -398,14 +419,19 @@ export function republishStreamReconnect(): void {
 	instance?.republish();
 }
 
-/** A session committed: a running window has done its job. */
+/**
+ * A session committed: its destination is the one a later window may resume,
+ * and a running window has done its job.
+ */
 export function noteStreamCommittedForReconnect(): void {
+	rememberStreamedDestination();
 	instance?.noteStreamStarted();
 }
 
 /** Tests only: drop the window and rebuild it with the current modules. */
 export function resetStreamReconnectForTest(): void {
 	endToldAsAutostart = false;
+	forgetStreamedDestinationForTest();
 	instance?.resetForTest();
 	instance = undefined;
 	building = undefined;

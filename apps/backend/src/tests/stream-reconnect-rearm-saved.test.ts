@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	jest,
+	spyOn,
+	test,
+} from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +17,7 @@ import {
 	saveConfig,
 	setConfigFilePath,
 } from "../modules/config.ts";
+import * as network from "../modules/network/network-interfaces.ts";
 import {
 	type ArmedStreamConfig,
 	defaultArmedStreamMarkerDeps,
@@ -54,7 +63,12 @@ const SAVED = {
 } as const;
 
 /** Every setting a case here saves: put back as it was, or taken away again. */
-const TOUCHED = [...Object.keys(SAVED), "composition"];
+const TOUCHED = [
+	...Object.keys(SAVED),
+	"composition",
+	"auto_reconnect_max_s",
+	"auto_reconnect_link_wait_s",
+];
 
 const CAPTURE: LaunchedCapture = {
 	pipeline: "hdmi",
@@ -388,3 +402,119 @@ test.each(["unchanged", "saved before playing", "saved after playing"])(
 		}
 	},
 );
+
+describe("the wait for a link holds for the stream that ran", () => {
+	const WAIT = {
+		auto_reconnect: true,
+		auto_reconnect_max_s: 30,
+		auto_reconnect_link_wait_s: 1800,
+	} as const;
+	/** The stream ran on A; every link was lost and none came back in time. */
+	async function waitForLink(savedWhileStreaming?: Saved) {
+		save(WAIT);
+		dispatch();
+		armStreamRestoration();
+		if (savedWhileStreaming !== undefined) save(savedWhileStreaming);
+		await wiring.streamReconnect();
+		jest.useFakeTimers();
+		await wiring.reconnectAfterRestartFailure({ totalLoss: true }, () => true);
+		jest.advanceTimersByTime(30_000);
+		for (let i = 0; i < 50; i++) await Promise.resolve();
+		// The probes of a window without a link may still be on their way.
+		jest.advanceTimersByTime(1);
+		return wiring.getStreamReconnectStatus();
+	}
+	let start: ReturnType<typeof spyOn>;
+	beforeEach(() => {
+		start = spyOn(connection, "restartStart").mockResolvedValue({
+			result: "failed",
+		} as never);
+	});
+	afterEach(() => {
+		start.mockRestore();
+		jest.useRealTimers();
+	});
+
+	test("unchanged settings, or another bitrate, keep the promise", async () => {
+		expect(await waitForLink()).toMatchObject({
+			reason: "no_link",
+			resumes: true,
+		});
+		save({ max_br: 4000 });
+		expect(wiring.getStreamReconnectStatus()).toHaveProperty("resumes", true);
+	});
+
+	for (const [what, saved] of [
+		["receiver", ENDPOINT_B],
+		["stream ID", { srt_streamid: "live/other" }],
+	] as const) {
+		test(`another ${what} saved during the wait ends the promise`, async () => {
+			expect(await waitForLink()).toHaveProperty("resumes", true);
+			save(saved);
+			expect(wiring.getStreamReconnectStatus()).not.toHaveProperty("resumes");
+			expect(readArmedStreamMarker()).toBeUndefined();
+		});
+
+		test(`another ${what} saved while the stream ran is not resumed`, async () => {
+			const status = await waitForLink(saved);
+			expect(status).toMatchObject({ state: "expired", reason: "no_link" });
+			expect(status).not.toHaveProperty("resumes");
+		});
+	}
+
+	test.each(["between attempts", "after the window ended"])(
+		"a receiver saved while the reopened window waits for the camera is not started or armed: saved %s",
+		async (when) => {
+			spies.push(
+				spyOn(recovery, "networkInputOfPipeline").mockReturnValue("rtmp"),
+			);
+			const away = spyOn(recovery, "networkInputPublisherAway").mockReturnValue(
+				undefined,
+			);
+			spies.push(away);
+			const flush = async () => {
+				for (let i = 0; i < 50; i++) await Promise.resolve();
+			};
+			let linkUp = () => {};
+			spies.push(
+				spyOn(network, "onNetworkInterfaceSourcesChange").mockImplementation(((
+					listener: () => void,
+				) => {
+					linkUp = listener;
+					return () => {};
+				}) as never),
+			);
+			expect(await waitForLink()).toHaveProperty("resumes", true);
+			linkSources.mockReturnValue(["192.0.2.2"]);
+			linkUp();
+			await flush();
+			expect(wiring.getStreamReconnectStatus()?.state).toBe("reconnecting");
+			expect(armed()).toMatchObject(ENDPOINT_A);
+			// The retry failed, and now nothing publishes to the input.
+			away.mockReturnValue("empty");
+			if (when === "after the window ended") {
+				jest.advanceTimersByTime(30_001);
+				await flush();
+				expect(wiring.getStreamReconnectStatus()).toMatchObject({
+					reason: "no_input",
+					resumes: true,
+				});
+			}
+			start.mockClear();
+
+			save(ENDPOINT_B);
+
+			expect(wiring.getStreamReconnectStatus()).toMatchObject({
+				state: "expired",
+				reason: "no_input",
+			});
+			expect(wiring.getStreamReconnectStatus()).not.toHaveProperty("resumes");
+			expect(wiring.getStreamReconnectInput()).toBeUndefined();
+			away.mockReturnValue(undefined);
+			expect(wiring.noteInputReturnedForReconnect()).toBe("ignored");
+			await flush();
+			expect(start).not.toHaveBeenCalled();
+			expect(readArmedStreamMarker()).toBeUndefined();
+		},
+	);
+});

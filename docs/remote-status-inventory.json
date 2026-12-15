@@ -12519,6 +12519,11 @@
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
+					"path": "auto_reconnect_link_wait_s",
+					"types": ["undefined", "number"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
 					"path": "remote_key",
 					"types": ["undefined", "string"],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
@@ -18673,6 +18678,11 @@
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
+					"path": "auto_reconnect_link_wait_s",
+					"types": ["undefined", "number"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
 					"path": "remote_key",
 					"types": ["undefined", "string"],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
@@ -20359,7 +20369,7 @@
 		}
 	],
 	"dependencies": {
-		"apps/backend/src/helpers/config-schemas.ts": "2bc43c89693d5c68dc85427cf7f7547cc9f800d8ff1b98595e48c23475563a6a",
+		"apps/backend/src/helpers/config-schemas.ts": "b9e2d00321f65cc8cd6dd849963f40d304350ba1122249aa48e1644587b387e1",
 		"apps/backend/src/main.ts": "7beedb3d7c716698ba42adbb3238314a2f899b9909296198cb3fc5135d865b37",
 		"apps/backend/src/mocks/mock-service.ts": "6ae24e1466c4a9807583b680224b70b1151fee6e2109665fa3588a19b3f97ffd",
 		"apps/backend/src/mocks/providers/streaming.ts": "75b66fd2f9522b848218dba5f0338473434c0837c5878bab5d3747c12177c925",
@@ -20401,8 +20411,8 @@
 		"apps/backend/src/modules/streaming/pipelines.ts": "1dc01044913ac2a1a1c297e13c6e4b362c434f1ba3e43595211b8588955bb74a",
 		"apps/backend/src/modules/streaming/sources.ts": "b81ef458c138c25f4eb675fea6c0627f723c9eb31afe8ebb3ee98f0cb8ee321d",
 		"apps/backend/src/modules/streaming/stream-lifecycle-status.ts": "840d13ffdce2e9bfc9fb5fa268cbbcb109986deb03b354c42bcf666a74bc789c",
-		"apps/backend/src/modules/streaming/stream-reconnect-wiring.ts": "212f8b6cfeab60ed38383326c956c6ee75c0291595d071c922d8d0dd193b7ec7",
-		"apps/backend/src/modules/streaming/stream-reconnect.ts": "3f16e4759847b610977f0c728bf1a27db1b37893e620091492b1cb9525fb86c8",
+		"apps/backend/src/modules/streaming/stream-reconnect-wiring.ts": "de81638b787fa082a636a5215fe00d0faec72bb270f114e9f8447b60c8c06bac",
+		"apps/backend/src/modules/streaming/stream-reconnect.ts": "dff68774a636758ac31696199034b9ce18e908d0e8a669c733ca76b9012b77d2",
 		"apps/backend/src/modules/streaming/streaming.ts": "f2ab04a8fcef743af9c3d75e56146999eafee646b897224469a4dc49e2b51005",
 		"apps/backend/src/modules/system/apt-progress.ts": "d7813bc7d07cef5c4e0c0c8199272a5e3ebe0d7c8f6a8c197c30a50b30dc7a8a",
 		"apps/backend/src/modules/system/carrying-runtime.ts": "6da838e79a881adfc3b6ed9415870802c48da5cefee6e665e4e94deda9d2b3da",
@@ -20451,7 +20461,7 @@
 		"packages/rpc/src/schemas/relay.schema.ts": "75c9b2c3e5fe91e86fc9a57280c597f9590e35ce2c1a6739c3af6ba4a22453f5",
 		"packages/rpc/src/schemas/sources-visibility.schema.ts": "254330ea41e6a19f57b8f1959e1bec7f996d7283dc7deb75f740fcbed4659313",
 		"packages/rpc/src/schemas/sources.schema.ts": "7ba666e38cfd64c5627aa8d5bbf7013bec162ae43f9c4dcdfb7cbe3c7f75eb88",
-		"packages/rpc/src/schemas/status.schema.ts": "1cca84ea5696a03f8f0927ab44d87ba9ba902ebb08c2dca3c0d6ad5301f27ef9",
+		"packages/rpc/src/schemas/status.schema.ts": "0b95c5abc940c085c266ee8fd414d2e57a0039b7092d6023a4e8256e9d644227",
 		"packages/rpc/src/schemas/streaming.schema.ts": "503f86935993ed6f9a9b260fc00a385c3096b1e055308d703b691782792a4f34",
 		"packages/rpc/src/schemas/system.schema.ts": "8578407a6b6647c678be7d19a977a3d795fc62f6767ba5cd1f91c0cb937085e9",
 		"packages/rpc/src/schemas/update-orchestrator.schema.ts": "b57b331176794f639fd24a5de409bef99cb161039aeb29486a2d7a0508b16a85",

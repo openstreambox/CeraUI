@@ -112,6 +112,7 @@ import {
 } from "./armed-stream-marker.ts";
 import { captureOperatorStopIntent } from "./operator-stop-intent.ts";
 import { awaitRecoveryBarrier } from "./recovery-barrier.ts";
+import { destinationOf } from "./stream-destination.ts";
 import type { RestorationFailure } from "./stream-reconnect.ts";
 import {
 	getStreamReconnectStatus,
@@ -806,7 +807,9 @@ async function handToReconnect(
 				start,
 				receiver: () => dialled,
 				pipeline: () => config.pipeline,
-				// "Keep trying" asks for this stream again: the same snapshot.
+				destination: () => destinationOf(config),
+				// Its retries, and "Keep trying" unless a wait for a link is set,
+				// ask for this stream again: the same snapshot.
 				rearm: () => {
 					armStreamRestoration({
 						marker: deps.marker,
