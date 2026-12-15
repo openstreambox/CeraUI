@@ -13,7 +13,10 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
-import { currentRuntimeObservationSilence } from "../modules/streaming/engine-runtime-observation.ts";
+import {
+	currentRuntimeObservationSilence,
+	currentRuntimeObservationUncertainty,
+} from "../modules/streaming/engine-runtime-observation.ts";
 import * as marker from "../modules/streaming/ota-streaming-marker.ts";
 import { StreamStartFailure } from "../modules/streaming/start-failure-taxonomy.ts";
 import { noteStartMayBeWritten } from "../modules/streaming/stream-launch-ownership.ts";
@@ -48,9 +51,15 @@ afterEach(resetOwners);
 /**
  * `unreachable` stands for an engine that does not answer; `silent` for one
  * that answers, names no session and sends no status; `silent-no-report` for
- * one that answers but reports nothing at all.
+ * one that answers but reports nothing at all; `starting` for one that reports
+ * a session another client is starting; `foreign` for one that streams it.
  */
-type Engine = "unreachable" | "silent" | "silent-no-report";
+type Engine =
+	| "unreachable"
+	| "silent"
+	| "silent-no-report"
+	| "starting"
+	| "foreign";
 
 const ATTEMPT_DEADLINE_MS = 10;
 
@@ -83,6 +92,8 @@ function sessionWithEngine(
 				currentRuntimeObservationSilence()("empty_snapshot");
 			else if (now === "silent-no-report")
 				currentRuntimeObservationSilence()("no_report");
+			else if (now === "starting") currentRuntimeObservationUncertainty()();
+			else if (now === "foreign") return "streaming";
 			return "unknown";
 		},
 		stopRuntime: async () => undefined,
@@ -148,10 +159,13 @@ function hangingLaunch(writeStart: boolean) {
 const refusesReboot = (streamLiveness: "idle" | "streaming" | "unknown") =>
 	!decideDisruptiveAction({ streamLiveness, updateBusy: [] }).allowed;
 
-async function failStartWhileEngineHangs(writeStart: boolean) {
+async function failStartWhileEngineHangs(
+	writeStart: boolean,
+	overrides: Partial<StreamSessionOrchestratorDeps> = {},
+) {
 	let engine: Engine = "unreachable";
 	const queued: Engine[] = [];
-	const harness = sessionWithEngine(() => queued.shift() ?? engine);
+	const harness = sessionWithEngine(() => queued.shift() ?? engine, overrides);
 	const start = harness.session.start({
 		origin: "ui",
 		launch: hangingLaunch(writeStart),
@@ -228,7 +242,11 @@ test("an answer that reports nothing does not settle a Start that never wrote", 
  * nothing: every Stop times out, then the launch fails without ever having
  * written its Start. `presses` is how often the operator tries.
  */
-async function stopStartWhileEngineHangs(writeStart: boolean, presses = 1) {
+async function stopStartWhileEngineHangs(
+	writeStart: boolean,
+	presses = 1,
+	overrides: Partial<StreamSessionOrchestratorDeps> = {},
+) {
 	let engine: Engine = "unreachable";
 	let stops = 0;
 	const launched = Promise.withResolvers<void>();
@@ -237,6 +255,7 @@ async function stopStartWhileEngineHangs(writeStart: boolean, presses = 1) {
 			stops++;
 			throw new Error("stop_timeout");
 		},
+		...overrides,
 	});
 	const start = harness.session.start({
 		origin: "ui",
@@ -306,4 +325,87 @@ test("a stopped Start that may have been written stays unconfirmed on an empty a
 	expect(
 		await session.start({ origin: "ui", launch: async () => undefined }),
 	).toMatchObject({ result: "busy" });
+});
+
+for (const seen of ["starting", "foreign"] as const)
+	test(`a session of another client (${seen}) ends what an empty answer may prove`, async () => {
+		for (const stopped of [true, false]) {
+			resetOwners();
+			const { session, answer } = stopped
+				? await stopStartWhileEngineHangs(false, 1, {
+						canReconcileStreaming: () => false,
+					})
+				: await failStartWhileEngineHangs(false, {
+						canReconcileStreaming: () => false,
+					});
+			answer(seen);
+			expect(await session.reconcile()).toBe("reconciling");
+			// Its Start still waits for an answer, so the engine names no session.
+			answer("silent");
+			expect(await session.reconcile()).toBe("reconciling");
+			expect(session.streamLiveness()).toBe("unknown");
+			expect(existsSync(marker.otaStreamingMarkerPath())).toBe(true);
+			expect(
+				await session.start({ origin: "ui", launch: async () => undefined }),
+			).toMatchObject({ result: "busy" });
+		}
+	});
+
+test("a session of another client reported between two reads counts too", async () => {
+	const { session, answer } = await stopStartWhileEngineHangs(false);
+	session.noteEngineStatus({
+		type: "status",
+		state: "starting",
+		streaming: false,
+	} as Parameters<typeof session.noteEngineStatus>[0]);
+	answer("silent");
+	expect(await session.reconcile()).toBe("reconciling");
+	expect(session.streamLiveness()).toBe("unknown");
+});
+
+test("the engine monitor settles a stopped Start whose second Stop met its cleanup", async () => {
+	let engine: Engine = "unreachable";
+	const launched = Promise.withResolvers<void>();
+	const cleanup = Promise.withResolvers<void>();
+	let stops = 0;
+	const { session, queries } = sessionWithEngine(() => engine, {
+		stopRuntime: async () => {
+			if (++stops > 1) await cleanup.promise;
+			throw new Error("stop_timeout");
+		},
+	});
+	const start = session.start({
+		origin: "ui",
+		launch: () => launched.promise,
+	});
+	await Bun.sleep(0);
+	expect(await session.stop("operator")).toMatchObject({
+		result: "stop_failed",
+	});
+	launched.reject(
+		new StreamStartFailure({
+			attemptId: "deadline",
+			phase: "connect",
+			class: "start_timeout",
+			retriable: false,
+		}),
+	);
+	// The launch's own cleanup is under way when the operator presses again.
+	while (stops < 2) await Bun.sleep(0);
+	const second = session.stop("operator");
+	await Bun.sleep(0);
+	cleanup.resolve();
+	expect(await second).toMatchObject({ result: "stop_failed" });
+	expect(await start).toMatchObject({ result: "cancelled" });
+	expect(session.snapshot().state).toBe("stop_failed");
+
+	engine = "silent";
+	const before = queries();
+	await session.reconcileLostSession(() => true);
+	expect(queries()).toBeGreaterThan(before);
+	expect(session.snapshot().state).toBe("idle");
+	expect(existsSync(marker.otaStreamingMarkerPath())).toBe(false);
+	expect(
+		await session.start({ origin: "ui", launch: async () => undefined }),
+	).toMatchObject({ result: "started" });
 });
