@@ -201,6 +201,7 @@ export class SteerPolicy {
 		const revive: string[] = [];
 		const notes: SteerNote[] = [];
 		const nets = [...new Set(radios.map((r) => r.net))].sort();
+		this.unread(radios.map((r) => r.id));
 		for (const r of radios) this.follow(r, radios, now, !world.repairsOpen);
 		// A hold ends at the sighting, whether or not a move is ready just then:
 		// by the time one is, the sighting may be too old.
@@ -297,6 +298,16 @@ export class SteerPolicy {
 		});
 	}
 
+	/**
+	 * Radios nobody could read this round, all but `read`. What they delivered
+	 * until now proves nothing about the gap, so that starts over. The tries
+	 * stay: coming back is no recovery.
+	 */
+	unread(read: readonly string[] = []): void {
+		for (const [id, { revive }] of this.records)
+			if (revive !== null && !read.includes(id)) revive.aliveSince = null;
+	}
+
 	private follow(
 		r: SteerRadio,
 		radios: readonly SteerRadio[],
@@ -313,7 +324,8 @@ export class SteerPolicy {
 				deadSince: null,
 				ownedSince: null,
 				clearedAt: null,
-				revive: null,
+				// The tries outlive an activation, the delivery does not.
+				revive: rec?.revive ? { ...rec.revive, aliveSince: null } : null,
 				faultSeen: null,
 			};
 			this.records.set(r.id, rec);

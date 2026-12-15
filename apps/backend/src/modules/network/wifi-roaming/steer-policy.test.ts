@@ -879,6 +879,32 @@ describe("rescue (G16a, G48)", () => {
 		expect(ops.length).toBe(REVIVE_TRIES);
 		expect(p.revived("a")).toBe("given-up");
 	});
+	describe("away in the middle of the delivery that ends it", () => {
+		const a = radio("a", X, { aps: seen(NOW, { [X]: 80 }) });
+		const b = radio("b", Y);
+		const again = { ...a, conn: "/conn/a2", on: { ...a.on, conn: "/conn/a2" } };
+		const ways: [string, SteerRadio, (p: SteerPolicy, s: number) => void][] = [
+			["out of the list", a, (p, s) => void at(p, [b], s)],
+			["activated anew, never out of the list", again, () => undefined],
+			["no radio could be read", a, (p) => p.unread()],
+		];
+		const at = (p: SteerPolicy, radios: SteerRadio[], s: number) =>
+			p.decide(world(later(radios, NOW + s * 1000), { now: NOW + s * 1000 }));
+
+		for (const [name, back, gap] of ways)
+			test(`${name}: the tries stay, and the delivery counts from its return`, () => {
+				const p = new SteerPolicy();
+				for (let s = 0; s <= 40; s++) at(p, [dead(a), b], s);
+				expect(p.revived("a")).toBe("given-up");
+				for (let s = 41; s <= 50; s++) at(p, [a, b], s);
+				gap(p, 51);
+				for (let s = 52; s <= 66; s++) at(p, [back, b], s);
+				expect(p.revived("a")).toBe("given-up");
+				expect(at(p, [dead(back), b], 67).revive).toEqual([]);
+				for (let s = 68; s <= 83; s++) at(p, [back, b], s);
+				expect(p.revived("a")).toBeNull();
+			});
+	});
 	test("a revived radio never moves onto the AP its partner carries on", () => {
 		const p = new SteerPolicy();
 		const at = (radios: SteerRadio[], s: number) =>

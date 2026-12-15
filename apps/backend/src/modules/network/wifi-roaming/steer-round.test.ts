@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 
 import { Box, O, X, Y } from "../../../tests/helpers/steer-box.ts";
-import type { SteerWorld } from "./steer-policy.ts";
+import type { SteerRadio, SteerWorld } from "./steer-policy.ts";
 import type { RunnerEvent } from "./steer-runner.ts";
 
 let boxes: Box[] = [];
@@ -52,6 +52,48 @@ describe("a radio that cannot be read", () => {
 		await b.round();
 		expect(unread.mock.calls).toEqual([[ID0], [ID1]]);
 	});
+
+	for (const [name, gap] of [
+		[
+			"no radio",
+			(b: Box) => {
+				b.act.wifiRadios = async () => null;
+			},
+		],
+		[
+			"no clock",
+			(b: Box) => {
+				spyOn(b.co["deps"], "boottimeMs").mockReturnValue(undefined);
+			},
+		],
+	] as const)
+		test(`${name} can be read: a reassociated radio's delivery starts over`, async () => {
+			const b = await carrying();
+			const w = await one(b);
+			const { policy } = b.co;
+			const at = (s: number, dead: boolean) =>
+				policy.decide({
+					...w,
+					now: w.now + s * 1000,
+					thirdLinkDelivers: false,
+					radios: w.radios.map((r) => ({
+						...r,
+						lock: "free",
+						lockBssid: null,
+						...(r.id === ID0 && dead
+							? { delivers: false, dead: {} as SteerRadio["dead"] }
+							: { delivers: true, dead: null }),
+					})),
+				});
+			expect(at(1, true).revive).toEqual([ID0]);
+			for (let s = 2; s <= 12; s++) at(s, false);
+			gap(b);
+			await b.round();
+			for (let s = 13; s <= 27; s++) at(s, false);
+			expect(policy.revived(ID0)).toBe("trying");
+			at(28, false);
+			expect(policy.revived(ID0)).toBeNull();
+		});
 
 	test("on another activation than the list says", async () => {
 		const b = await split();

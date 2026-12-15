@@ -375,6 +375,7 @@ export class SteerCoordinator {
 		const rows = await this.box();
 		if (rows === null) {
 			for (const { id } of this.known) this.gate.unread(id);
+			this.policy.unread();
 			this.wait("radios-unreadable");
 			return;
 		}
@@ -396,6 +397,7 @@ export class SteerCoordinator {
 		)
 			await this.sweep.step();
 		const now = this.deps.boottimeMs();
+		if (now === undefined) this.policy.unread();
 		if (now === undefined || this.stopped) return;
 		this.decide(view, rows, seen, now);
 	}
