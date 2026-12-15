@@ -217,6 +217,7 @@ const STATE_ICON = {
 	undriveable: CircleAlert,
 	'not-responding': CircleAlert,
 	restarting: Hourglass,
+	'no-data': CircleAlert,
 	disabled: CircleOff,
 	failed: CircleAlert,
 	locked: Lock,

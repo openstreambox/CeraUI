@@ -124,11 +124,14 @@ const totalStale = $derived(
 				{const hasSignal = $derived(link.signal !== null)}
 				{const identity = $derived(link.type === 'wifi' ? undefined : link.identity ?? linkDisambiguation(link, entry, ambiguousLabels))}
 				<!-- A searching modem usually still reports a signal reading, so the
-				     scanning state is named on its own rather than only in place of one. -->
+				     scanning state is named on its own rather than only in place of one.
+				     So is a modem that is on the network while no data gets through. -->
 				{const state = $derived(
 					link.type === 'modem' && link.connectionState === 'scanning'
 						? m["network.modem.scanning"]()
-						: undefined,
+						: link.noData
+							? m["network.cellular.state.noData"]()
+							: undefined,
 				)}
 				<div
 					data-testid="bonded-link-card"
