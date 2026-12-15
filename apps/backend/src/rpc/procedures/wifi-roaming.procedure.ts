@@ -15,8 +15,8 @@ interface RoamingDeps {
 
 /**
  * Off only. It answers once the setting is saved; a radio that is in the
- * middle of something keeps its lock for up to 40 s more, and the mutation
- * token is held until that has ended.
+ * middle of something keeps its lock for up to 40 s more, and what an earlier
+ * start left may still be swept. The mutation token is held until both ended.
  */
 export function createTurnOffWifiRoamingProcedure(deps: RoamingDeps) {
 	return os

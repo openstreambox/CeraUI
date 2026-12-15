@@ -23,6 +23,7 @@ import {
 	isStreamReconcileHoldReleased,
 	setStreamReconcileHoldReleasedForTest,
 } from "../modules/system/stream-reconciliation-latch.ts";
+import { wifiMutationSnapshot } from "../modules/wifi/wifi-mutation-tokens.ts";
 import { createTurnOffWifiRoamingProcedure } from "../rpc/procedures/wifi-roaming.procedure.ts";
 
 const SRC = join(import.meta.dir, "..");
@@ -212,6 +213,19 @@ describe("boot and shutdown", () => {
 		});
 		const start = (config: Parameters<typeof initWifiRoaming>[0]) =>
 			initWifiRoaming(config, false, dir);
+		/** The nth sweep built, once it is. */
+		const nextSweep = async (n: number) => {
+			for (let i = 0; i < 200; i++) {
+				const s = sweeps[n - 1];
+				if (s !== undefined) return s;
+				await Bun.sleep(5);
+			}
+			throw new Error("no sweep");
+		};
+		const tokens = () =>
+			wifiMutationSnapshot().outstanding.filter(
+				(t) => t.source === "roaming-off",
+			).length;
 
 		test("steer: the stream, the move path, the sender's replies, the journal", async () => {
 			const session = { state: "idle", generation: 7 } as never;
@@ -292,6 +306,7 @@ describe("boot and shutdown", () => {
 					await start({ level: "steer" });
 					const done = turnOffWifiRoaming();
 					off.resolve();
+					if (!released) (await nextSweep(1)).done();
 					await done;
 					expect(wifiRoamingRunning()).toBe(false);
 				}
@@ -302,6 +317,68 @@ describe("boot and shutdown", () => {
 				setStreamReconcileHoldReleasedForTest(held);
 			}
 		});
+
+		test("a switch-off while the start still reads the file waits for its sweep", async () => {
+			onFile = true;
+			const starting = initWifiRoaming({ level: "steer" }, true, dir);
+			let over = false;
+			const done = turnOffWifiRoaming().then(() => {
+				over = true;
+			});
+			await starting;
+			const running = await nextSweep(1);
+			await Bun.sleep(5);
+			expect([sweeps.length, over]).toEqual([1, false]);
+			running.done();
+			await done;
+		});
+
+		for (const [name, config, twoRadio, released] of [
+			["steer before boot has asked the engine", "steer", false, false],
+			[
+				"observe, with the sweep of its start still running",
+				"observe",
+				false,
+				true,
+			],
+			["nothing but the sweep of the start runs", "steer", true, true],
+		] as const)
+			test(`the switch-off holds its token until that sweep is over: ${name}`, async () => {
+				const held = isStreamReconcileHoldReleased();
+				try {
+					setStreamReconcileHoldReleasedForTest(released);
+					onFile = true;
+					// Boot does not wait for the sweep.
+					await initWifiRoaming({ level: config }, twoRadio, dir);
+					expect(wifiRoamingRunning()).toBe(!twoRadio);
+					const procedure = createTurnOffWifiRoamingProcedure({
+						settings: async () => ({
+							getConfig: () => ({ wifi_roaming: { level: config } }),
+							saveConfig: () => undefined,
+						}),
+						turnOff: turnOffWifiRoaming,
+					});
+					expect(
+						await call(procedure, undefined, {
+							context: {
+								isAuthenticated: () => true,
+								markActive: () => undefined,
+							} as never,
+						}),
+					).toEqual({ success: true });
+					off.resolve();
+					const running = await nextSweep(1);
+					await Bun.sleep(20);
+					expect(sweeps).toHaveLength(1);
+					expect(running.stopped).toBe(0);
+					expect(tokens()).toBe(1);
+					running.done();
+					await Bun.sleep(0);
+					expect(tokens()).toBe(0);
+				} finally {
+					setStreamReconcileHoldReleasedForTest(held);
+				}
+			});
 
 		test("steer itself takes care of what is left, so no sweep is built", async () => {
 			onFile = true;
