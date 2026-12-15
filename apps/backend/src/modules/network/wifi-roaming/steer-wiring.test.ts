@@ -1127,6 +1127,9 @@ describe("the box's own parts", () => {
 		expect(actuator.readProcessExe(0)).toBeNull();
 		expect(actuator.readIfindex("lo")).toBe(1);
 		expect(actuator.readIfindex("nosuch0")).toBeNull();
+		// The same file by a name no interface can have.
+		expect(actuator.readIfindex("../net/lo")).toBeNull();
+		expect(actuator.readIfindex("./lo")).toBeNull();
 		expect(actuator.readBootId()).toMatch(/^[0-9a-f-]{36}$/);
 		expect(actuator.boottimeMs()).toBeGreaterThan(0);
 		expect(io.monotonicMs()).toBeGreaterThan(0);

@@ -381,7 +381,7 @@ describe("the roaming observer acts on nothing", () => {
 				"@ceraui/srtla-send/control": ["SenderStats"],
 				"../../../helpers/logger.ts": ["logger"],
 				"../../../helpers/monotonic-clock.ts": ["monotonicMs"],
-				"../../../helpers/run.ts": ["run"],
+				"../../../helpers/run.ts": ["ID_RE", "argMatch", "run"],
 				"../../../helpers/time.ts": ["getms"],
 				"../../bluetooth/bluetooth-constants.ts": ["resolveSystemBusAddress"],
 				"../../streaming/bind-map-writer.ts": ["isBindMapWriterSettled"],

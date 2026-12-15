@@ -15,7 +15,7 @@ import {
 import type { SenderStats } from "@ceraui/srtla-send/control";
 import { logger } from "../../../helpers/logger.ts";
 import { monotonicMs } from "../../../helpers/monotonic-clock.ts";
-import { run } from "../../../helpers/run.ts";
+import { argMatch, ID_RE, run } from "../../../helpers/run.ts";
 import { getms } from "../../../helpers/time.ts";
 import { resolveSystemBusAddress } from "../../bluetooth/bluetooth-constants.ts";
 import { isBindMapWriterSettled } from "../../streaming/bind-map-writer.ts";
@@ -419,9 +419,10 @@ export function defaultSteerIo(dir?: string): SteerIo {
 				return s === undefined ? undefined : Math.round(s * 1000);
 			},
 			readIfindex: (ifname) => {
-				const n = Number(
-					text(`/sys/class/net/${ifname}/ifindex`) ?? Number.NaN,
-				);
+				// The name comes from the bus: it must not lead out of the directory.
+				const name = orUndefined(() => argMatch(ID_RE, ifname));
+				if (name === undefined) return null;
+				const n = Number(text(`/sys/class/net/${name}/ifindex`) ?? Number.NaN);
 				return Number.isInteger(n) && n > 0 ? n : null;
 			},
 			readProcessStart: (pid) => {
