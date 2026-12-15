@@ -160,7 +160,7 @@ beforeEach(async () => {
 		if (args.includes("uuid,type")) return "";
 		if (
 			args.includes(
-				"IN-USE,BSSID,SSID,MODE,CHAN,RATE,SIGNAL,BARS,SECURITY,DEVICE",
+				"IN-USE,BSSID,SSID,MODE,FREQ,RATE,SIGNAL,BARS,SECURITY,DEVICE",
 			)
 		)
 			return "";
