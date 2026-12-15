@@ -178,3 +178,111 @@ test("Down refuses inventory evidence invalidated during the active-object read"
 	expect(current).toBe(false);
 	expect(calls).toEqual([]);
 });
+
+test("a pending-only Down leaves an activation that has completed", async () => {
+	const calls: MethodCall[] = [];
+	mockActivationBus(
+		() => RUN_ID.split("/")[0] ?? "",
+		(call) => {
+			calls.push(call);
+		},
+		() => ({ uuid: "station", ifname: "wlan0", path: ACTIVE_PATH, state: 2 }),
+	);
+	expect(
+		await nmDisconnect("station", ACTIVE_PATH, RUN_ID, "wlan0", undefined, {
+			pendingOnly: true,
+		}),
+	).toBe(false);
+	expect(calls).toEqual([]);
+});
+
+test("a pending-only Down reads the state again before it asks, so a completion during the lookup is kept", async () => {
+	const calls: MethodCall[] = [];
+	// Every property read goes through this callback: Uuid, Devices and State
+	// together, then the device's Interface. The activation completes after
+	// that lookup, so only a State read right before Down can see it.
+	let reads = 0;
+	mockActivationBus(
+		() => RUN_ID.split("/")[0] ?? "",
+		(call) => {
+			calls.push(call);
+		},
+		() => ({
+			uuid: "station",
+			ifname: "wlan0",
+			path: ACTIVE_PATH,
+			state: reads++ < 4 ? 1 : 2,
+		}),
+	);
+	expect(
+		await nmDisconnect("station", ACTIVE_PATH, RUN_ID, "wlan0", undefined, {
+			pendingOnly: true,
+		}),
+	).toBe(false);
+	expect(calls).toEqual([]);
+});
+
+test("a pending-only Down still takes down an activation that is still activating", async () => {
+	const calls: MethodCall[] = [];
+	mockActivationBus(
+		() => RUN_ID.split("/")[0] ?? "",
+		(call) => {
+			calls.push(call);
+		},
+		() => ({ uuid: "station", ifname: "wlan0", path: ACTIVE_PATH, state: 1 }),
+	);
+	expect(
+		await nmDisconnect("station", ACTIVE_PATH, RUN_ID, "wlan0", undefined, {
+			pendingOnly: true,
+		}),
+	).toBe(true);
+	expect(calls.map((call) => call.member)).toEqual(["DeactivateConnection"]);
+});
+
+// The Wi-Fi mutation token opens at this hook: only a Down that is really
+// requested from NetworkManager may report a dispatch.
+test("Down reports its dispatch right before DeactivateConnection", async () => {
+	const events: string[] = [];
+	mockActivationBus(
+		() => "00000000000000000000000000000001",
+		(call) => {
+			events.push(call.member);
+		},
+	);
+	expect(
+		await nmDisconnect("policy-ap", ACTIVE_PATH, RUN_ID, "wlan0", undefined, {
+			onDispatch: () => events.push("dispatch"),
+		}),
+	).toBe(true);
+	expect(events).toEqual(["dispatch", "DeactivateConnection"]);
+});
+
+test.each(["different-uuid", "already-deactivated", "not-current"] as const)(
+	"Down that is never requested (%s) reports no dispatch",
+	async (reason) => {
+		const calls: MethodCall[] = [];
+		mockActivationBus(
+			() => RUN_ID.split("/")[0] ?? "",
+			(call) => {
+				calls.push(call);
+			},
+			() => ({
+				uuid: reason === "different-uuid" ? "foreign" : "policy-ap",
+				ifname: "wlan0",
+				path: ACTIVE_PATH,
+				state: reason === "already-deactivated" ? 4 : 2,
+			}),
+		);
+		let dispatched = 0;
+		await nmDisconnect(
+			"policy-ap",
+			ACTIVE_PATH,
+			RUN_ID,
+			"wlan0",
+			() => reason !== "not-current",
+			{ onDispatch: () => dispatched++ },
+		);
+		expect(calls).toEqual([]);
+		expect(dispatched).toBe(0);
+	},
+);

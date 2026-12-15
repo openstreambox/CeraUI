@@ -39,6 +39,15 @@ const MODE_LABEL_KEY: Record<WifiAdapterMode, string> = {
 	hybrid: "network.wifiMode.hybrid",
 };
 
+// What the PICKER calls each mode: an action ("Join Wi-Fi"), not the mode's
+// name. The name above stays the noun that badges and the "Switch to {mode}" /
+// "{mode} is unavailable" sentences interpolate.
+const MODE_OPTION_LABEL_KEY: Record<WifiAdapterMode, string> = {
+	station: "network.wifiMode.option.station",
+	hotspot: "network.wifiMode.option.hotspot",
+	hybrid: "network.wifiMode.option.hybrid",
+};
+
 const MODE_DESCRIPTION_KEY: Record<WifiAdapterMode, string> = {
 	station: "network.wifiMode.stationHint",
 	hotspot: "network.wifiMode.hotspotHint",
@@ -68,6 +77,11 @@ const ERROR_KEY: Record<string, string> = {
 /** i18n dot-path for the mode's own name. */
 export function wifiModeLabelKey(mode: WifiAdapterMode): string {
 	return MODE_LABEL_KEY[mode];
+}
+
+/** i18n dot-path for the mode as a choice in the picker. */
+export function wifiModeOptionLabelKey(mode: WifiAdapterMode): string {
+	return MODE_OPTION_LABEL_KEY[mode];
 }
 
 /**
@@ -251,6 +265,14 @@ export interface WifiAdapterModeView {
 	stationRow: boolean;
 	/** The persisted operator preference, when the device reported one. */
 	desiredMode?: WifiAdapterMode;
+	/**
+	 * Set when the persisted preference is `hybrid` but this radio cannot take it
+	 * and is not running it. The device keeps that preference and the hotspot
+	 * settings and stays a station, so the surface has to say so and offer the
+	 * explicit way out (an exclusive hotspot here, or another radio) instead of
+	 * silently showing a plain station.
+	 */
+	savedHybridRefused?: true;
 	/** All three modes, always, in {@link WIFI_ADAPTER_MODES} order. */
 	options: WifiAdapterModeOptionView[];
 	pending: boolean;
@@ -384,6 +406,17 @@ export function deriveWifiAdapterModeView(
 	});
 
 	const failed = input.phase === "failed" || input.phase === "timed_out";
+	const savedHybridRefused =
+		!pending &&
+		input.entry?.desired === "hybrid" &&
+		observedMode !== "hybrid" &&
+		byMode.get("hybrid")?.available !== true;
+	// The device publishes the same refusal as a `capability-unproven` terminal
+	// when restore declines the saved hybrid; the saved-hybrid band states it
+	// already, and one fact announced twice reads as two failures.
+	const reportsFailure =
+		failed &&
+		!(savedHybridRefused && input.failureReason === "capability-unproven");
 	return {
 		device: input.device,
 		...(input.iface.incarnation !== undefined
@@ -402,10 +435,11 @@ export function deriveWifiAdapterModeView(
 		...(input.entry?.desired !== undefined
 			? { desiredMode: input.entry.desired }
 			: {}),
+		...(savedHybridRefused ? { savedHybridRefused: true as const } : {}),
 		...(pending && input.target !== undefined
 			? { pendingTarget: input.target }
 			: {}),
-		...(failed
+		...(reportsFailure
 			? {
 					errorKey:
 						input.phase === "timed_out"
