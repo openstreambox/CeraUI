@@ -1,5 +1,6 @@
 import { type StopRequest, StreamStopUnconfirmed } from "../authority-stop.ts";
 import { queryEngineRuntimeStreaming } from "../engine-runtime-state.ts";
+import type { StopRequestDeadline } from "../stop-request-deadline.ts";
 import type { StreamingBackend } from "../streaming-backend.ts";
 import { getStreamingBackend } from "../streaming-engine.ts";
 export type StopEvidenceOutcome =
@@ -15,16 +16,17 @@ export function confirmUnownedEngineStop(
 	} = {
 		query: queryEngineRuntimeStreaming,
 		stop: (...args) => getStreamingBackend().stop(...args),
-		confirmStop: (noteRetiring, facts) => {
+		confirmStop: (noteRetiring, facts, deadline) => {
 			const backend = getStreamingBackend();
 			return backend.confirmStop === undefined
 				? Promise.reject(new Error("engine_stop_unknown"))
-				: backend.confirmStop(noteRetiring, facts);
+				: backend.confirmStop(noteRetiring, facts, deadline);
 		},
 	},
 	/** Read when the engine answers unknown: a person may have joined meanwhile. */
 	confirmUnknown: () => boolean = () => false,
 	request: Pick<StopRequest, "requireRelease" | "noteRetiring" | "facts"> = {},
+	deadline?: StopRequestDeadline,
 ): void {
 	const fail = (error: unknown) => {
 		void finish({ ok: false, error });
@@ -47,6 +49,7 @@ export function confirmUnownedEngineStop(
 						fail,
 						request.noteRetiring,
 						request.facts,
+						deadline,
 					)
 				)
 					fail(new Error("engine_stop_unknown"));
@@ -56,7 +59,7 @@ export function confirmUnownedEngineStop(
 					fail(new Error("engine_stop_unknown"));
 				else
 					void deps
-						.confirmStop(request.noteRetiring, request.facts)
+						.confirmStop(request.noteRetiring, request.facts, deadline)
 						.then(() => finish({ ok: true }), fail);
 				break;
 		}

@@ -1,8 +1,5 @@
 import { retiringSweep, type StopRequest } from "./authority-stop.ts";
-import {
-	type StopRequestDeadline,
-	withStopRequestDeadline,
-} from "./stop-request-deadline.ts";
+import type { StopRequestDeadline } from "./stop-request-deadline.ts";
 import type { StreamSessionOrchestratorDeps } from "./stream-session-orchestrator.ts";
 
 type Timer = ReturnType<typeof globalThis.setTimeout> | number;
@@ -75,15 +72,26 @@ export function createSessionCleanup(
 		}, caller?.remainingMs() ?? options.deadlineMs ?? clock.deadlineMs);
 		let raw: Promise<void>;
 		try {
-			raw = withStopRequestDeadline(caller, () =>
-				deps.stopRuntime(generation, options.confirmUnknown === true, {
-					...options.request,
-					noteRetiring: () => {
-						engineRetiring = true;
-						options.request?.noteRetiring?.();
-					},
-				}),
-			);
+			const request: StopRequest = {
+				...options.request,
+				noteRetiring: () => {
+					engineRetiring = true;
+					options.request?.noteRetiring?.();
+				},
+			};
+			raw =
+				caller === undefined
+					? deps.stopRuntime(
+							generation,
+							options.confirmUnknown === true,
+							request,
+						)
+					: deps.stopRuntime(
+							generation,
+							options.confirmUnknown === true,
+							request,
+							caller,
+						);
 		} catch (error) {
 			raw = Promise.reject(error);
 		}
