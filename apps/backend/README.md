@@ -639,7 +639,8 @@ fails; the push answers `profile_saved_for_next_start` without waiting for it. S
 restoration hands it a failed attempt the same way; the window then
 retries restoration's launch with the snapshot the stream was running, and restoration
 stands down while any window is open. Links up or not, unless the cause is on the box
-(`start-failure-cause.ts`) and a link is left, until an operator Stop, it starts the
+(`start-failure-cause.ts`; a missing link is not, and a connection restart left without
+one always keeps trying), until an operator Stop, it starts the
 stream again when a link source appears (netif `sourcesChange`, which a Wi-Fi carrier
 mark clearing and a modem bearer getting its address raise, or a committed USB-net scan),
 with a bounded backoff while links are up and a quiet probe every 30 s without one, for

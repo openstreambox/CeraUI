@@ -198,6 +198,12 @@ export type StartStreamResult =
 			 * opaque `error` string.
 			 */
 			failureClass?: StartFailureClass;
+			/**
+			 * The cause is on the box (a saved setting the Start refused), so a
+			 * restart does not retry it. Kept apart from `failureClass`, which
+			 * also decides what the streamer is told.
+			 */
+			local?: true;
 	  };
 
 export async function maybeProbeAudioSource(

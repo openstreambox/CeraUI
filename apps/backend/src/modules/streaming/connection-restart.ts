@@ -580,6 +580,8 @@ export async function restartStart(
 	let engineCancelled = false;
 	// `launchWanted` said no right before the launch: nothing went on air.
 	let launchRefused = false;
+	// The launch refused a saved setting, which its failure class does not say.
+	let refusedLocally = false;
 	try {
 		const started = await startStreamSession({
 			origin,
@@ -612,6 +614,7 @@ export async function restartStart(
 					attemptId,
 				);
 				if (!result.success) {
+					refusedLocally = result.local === true;
 					throw new StreamStartFailure(
 						result.failureClass !== undefined
 							? typedStartFailure(
@@ -629,7 +632,8 @@ export async function restartStart(
 		// Busy: another Start holds the session, so there is nothing to retry.
 		const local =
 			started.result === "busy" ||
-			(started.result === "failed" && isLocalStartFailure(started.failure));
+			(started.result === "failed" &&
+				(refusedLocally || isLocalStartFailure(started.failure)));
 		return { result: started.result, ...(local ? { local: true } : {}) };
 	} catch (error) {
 		logger.warn("connection restart start threw", { error });

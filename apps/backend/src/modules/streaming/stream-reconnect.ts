@@ -17,8 +17,10 @@
   capture device gone, a modem switching mode), which no retry between the box
   and the receiver can fix: a connection restart then goes straight to the end
   state below, where the streamer can still choose "Keep trying", and a profile
-  push keeps its own failure notice. A total loss and a restart left without a
-  link always open it, since a returning link fixes those.
+  push keeps its own failure notice. A total loss and a connection restart left
+  without a link always open it, since a returning link fixes those. A profile
+  push whose Start fails while a window is open takes that window over: a full
+  length from now, with the pushed profile.
 
   A NETWORK INPUT THAT IS EMPTY. When the video comes from the network input
   (a camera or encoder publishing RTMP or SRT to the box) and nothing publishes
@@ -777,7 +779,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 	/** Starts retrying in `ep`, for a full window from now. */
 	const run = (
 		ep: Episode,
-		{ immediately = false, afterStartWithoutInput = false } = {},
+		{ immediately = false, afterFailedStart = false } = {},
 	) => {
 		const { maxMs } = deps.settings();
 		ep.phase = "reconnecting";
@@ -788,7 +790,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		ep.cancelResume = undefined;
 		const beganAt = deps.now();
 		ep.deadline = beganAt + maxMs;
-		if (afterStartWithoutInput) {
+		if (afterFailedStart) {
 			// The failed Start counts as a try. Measure the next probe and the
 			// deadline from the same time so a minimum-length window cannot probe.
 			ep.lastAttemptStartedAt = beganAt;
@@ -820,6 +822,25 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		)
 			attempt(ep);
 		else arm(ep);
+	};
+
+	/**
+	 * A newer Start of the saved settings is the stream wanted now. A window that
+	 * retried another launch (restoration's, for the stream that ran before, with
+	 * its receiver) retries this Start's from here on, and never the older one
+	 * again. True when the launch changed.
+	 */
+	const takeSavedStart = (ep: Episode): boolean => {
+		const replaced = ep.start !== deps.start;
+		ep.start = deps.start;
+		ep.launchCurrent = undefined;
+		ep.linkSources = deps.linkSources;
+		ep.rearm = deps.rearmRestoration;
+		ep.networkInput = deps.networkInput ?? (() => undefined);
+		ep.lastSources = new Set(ep.linkSources());
+		ep.inputPending = false;
+		ep.edgePending = false;
+		return replaced;
 	};
 
 	const open = (restoration?: RestorationEpisode): Episode => {
@@ -905,14 +926,25 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		 * A profile push stopped the stream and its Start did not start it again.
 		 * The window opens by the same rule as after a connection restart, but
 		 * where it does not, nothing opens and this is false: the push then
-		 * reports the failure itself. A window already reconnecting counts as
-		 * taken. One that had run out belongs to an earlier stream and gives way.
+		 * reports the failure itself. A window already reconnecting takes the
+		 * push's Start: a full window from now with the pushed profile, or its end
+		 * state when the cause is on the box and nobody asked to keep trying. One
+		 * that had run out belongs to an earlier stream and gives way.
 		 */
 		afterProfileStartFailed(failure: { readonly local: boolean }): boolean {
 			if (deps.isStreaming()) return false;
-			if (episode?.phase === "reconnecting") return true;
+			if (episode?.phase === "reconnecting") {
+				const replaced = takeSavedStart(episode);
+				deps.log("window takes a profile push", {
+					local: failure.local,
+					...(replaced ? { replacedLaunch: true } : {}),
+				});
+				if (failure.local && !episode.manual) expire(episode);
+				else run(episode, { afterFailedStart: true });
+				return true;
+			}
 			const enabled = deps.settings().enabled;
-			if (!enabled || (failure.local && deps.linkSources().length > 0)) {
+			if (!enabled || failure.local) {
 				deps.log("not reconnecting on its own", {
 					enabled,
 					local: failure.local,
@@ -962,19 +994,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 					deps.publisherAway?.() !== "empty"
 				)
 					return false;
-				// The Start just pressed is the stream wanted now. A window that
-				// retried restoration's launch (the stream that ran before, with
-				// its receiver) retries this Start's from here on, and never the
-				// older one again.
-				const replaced = current.start !== deps.start;
-				current.start = deps.start;
-				current.launchCurrent = undefined;
-				current.linkSources = deps.linkSources;
-				current.rearm = deps.rearmRestoration;
-				current.networkInput = deps.networkInput ?? (() => undefined);
-				current.lastSources = new Set(current.linkSources());
-				current.inputPending = false;
-				current.edgePending = false;
+				const replaced = takeSavedStart(current);
 				const expired = current.phase === "expired";
 				if (expired) deps.clearExpired();
 				if (expired) current.firstStart = true;
@@ -993,7 +1013,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 					expired,
 					...(replaced ? { replacedLaunch: true } : {}),
 				});
-				run(current, { afterStartWithoutInput: true });
+				run(current, { afterFailedStart: true });
 				return true;
 			}
 			if (deps.networkInput?.() === undefined) return false;
@@ -1006,7 +1026,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 				startWithoutInput: true,
 				...(ep.atBoot ? { atBoot: true } : {}),
 			});
-			run(ep, { afterStartWithoutInput: true });
+			run(ep, { afterFailedStart: true });
 			return true;
 		},
 

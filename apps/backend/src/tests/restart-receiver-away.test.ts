@@ -47,6 +47,7 @@ import {
 import { noteOperatorStopIntent } from "../modules/streaming/operator-stop-intent.ts";
 import * as srtla from "../modules/streaming/srtla.ts";
 import {
+	classifyStartFailure,
 	StreamStartFailure,
 	typedStartFailure,
 } from "../modules/streaming/start-failure-taxonomy.ts";
@@ -79,9 +80,28 @@ const refused = (cls: StartFailureClass) => (): never => {
 		"idle",
 	);
 };
+/** What the link preparation throws when no link can reach the receiver. */
+const NO_LINK_LEFT = (): never => {
+	throw new StreamStartFailure(
+		classifyStartFailure(
+			"params",
+			new Error("no_available_network_connections"),
+			"attempt",
+		),
+	);
+};
 const ACCEPTED = (): Answer => ({ success: true });
 const NO_ANSWER = refused("receiver_unreachable");
 const CAMERA_GONE = refused("capture_source_unavailable");
+
+/** What `start()` answers when it refuses a saved setting. */
+const SETTING_REFUSED = (): Answer => ({
+	success: false,
+	error: "start_invalid",
+	reason: "start_invalid",
+	phase: "params",
+	local: true,
+});
 
 /** Lets what a timer started (lazy imports, the launch) settle. */
 async function settle(): Promise<void> {
@@ -481,10 +501,162 @@ describe("a restart whose one Start fails while the stream is still wanted", () 
 
 	test("a push that finds no link left waits for one", async () => {
 		b.setLinks([]);
-		b.answers(refused("start_invalid"));
+		b.answers(NO_LINK_LEFT);
 		await b.push(2500);
 		expect(b.window()).toMatchObject({ state: "reconnecting" });
 		expect(b.told).toEqual([]);
+	});
+
+	test.each(["a push", "a tap"])(
+		"%s that found no link is retried when the link is back before the window opens",
+		async (how) => {
+			b.setLinks([]);
+			b.answers(() => {
+				b.setLinks(["192.0.2.1"]);
+				return NO_LINK_LEFT();
+			});
+			if (how === "a push") await b.push(2500);
+			else await b.tap().done;
+			expect(b.window()).toMatchObject({ state: "reconnecting" });
+			expect(b.told).toEqual([]);
+			b.answers(ACCEPTED);
+			await pass(30_000);
+			expect(b.state()).toBe("streaming");
+		},
+	);
+
+	test("a push without a link whose camera is gone is not retried", async () => {
+		b.setLinks([]);
+		b.answers(CAMERA_GONE);
+		expect(await b.push(2500)).toMatchObject({
+			reason: "profile_restart_failed",
+		});
+		expect(b.window()).toBeNull();
+		expect(b.told).toEqual(["stream_start_failed"]);
+	});
+
+	test.each([
+		["a push", "a refused setting", SETTING_REFUSED],
+		["a tap", "a refused setting", SETTING_REFUSED],
+		["a push", "a full attempt table", refused("attempt_capacity")],
+		["a tap", "a full attempt table", refused("attempt_capacity")],
+	] as const)("%s that meets %s is not retried", async (how, _what, answer) => {
+		b.answers(answer);
+		if (how === "a push") await b.push(2500);
+		else await b.tap().done;
+		expect(b.window()?.state).toBe(how === "a push" ? undefined : "expired");
+		const tried = b.launched.length;
+		b.answers(ACCEPTED);
+		await pass(300_000);
+		expect(b.launched).toHaveLength(tried);
+	});
+
+	test.each(["a push", "a tap"])(
+		"%s whose receiver name did not resolve is retried",
+		async (how) => {
+			b.answers(() => ({
+				success: false,
+				error: "Failed to resolve SRTLA addr relay.example",
+				reason: "Failed to resolve SRTLA addr relay.example",
+				phase: "params",
+			}));
+			if (how === "a push") await b.push(2500);
+			else await b.tap().done;
+			expect(b.window()).toMatchObject({ state: "reconnecting" });
+		},
+	);
+
+	test("a push takes over a window that retried the stream that ran before", async () => {
+		// The engine restarted under the stream; restoration's one try failed.
+		await b.session.stop("reconfigure");
+		const older: string[] = [];
+		await reconnecting.reconnectAfterRestorationFailure(
+			{
+				start: async () => {
+					older.push("tried");
+					return { result: "failed" };
+				},
+				receiver: () => undefined,
+				rearm: () => {},
+			},
+			() => true,
+			{ cause: "remote" },
+		);
+		expect(b.window()).toMatchObject({ state: "reconnecting" });
+		// A Start the streamer pressed meanwhile, cut by the push.
+		const held = Promise.withResolvers<void>();
+		const starting = b.session.start({
+			origin: "ui",
+			launch: () => held.promise,
+		});
+		await settle();
+		b.answers(NO_ANSWER);
+		const pushing = b.push(2500);
+		held.resolve();
+		await starting;
+		await pushing;
+		expect(b.window()).toMatchObject({ state: "reconnecting" });
+		expect(b.armed()).toBe(true);
+		const before = older.length;
+		b.answers(ACCEPTED);
+		await pass(30_000);
+		expect(older).toHaveLength(before);
+		expect(b.state()).toBe("streaming");
+		expect(b.launched.at(-1)).toBe(2500);
+	});
+
+	test.each([
+		["the receiver", "reconnecting", NO_ANSWER, []],
+		["the box", "expired", CAMERA_GONE, ["connection_restart_failed"]],
+	] as const)(
+		"a second push that fails for a cause at %s leaves the window %s",
+		async (_where, state, answer, told) => {
+			b.answers(NO_ANSWER);
+			await b.push(2500);
+			b.answers(async () => {
+				await held.promise;
+				return NO_ANSWER();
+			});
+			const held = Promise.withResolvers<void>();
+			// The streamer's Start, cut by the second push.
+			const starting = b.session.start({
+				origin: "ui",
+				launch: () => held.promise,
+			});
+			await settle();
+			const second = b.push(2200);
+			b.answers(answer);
+			held.resolve();
+			await starting;
+			await second;
+			expect(b.window()).toMatchObject({ state });
+			expect(b.told).toEqual([...told]);
+		},
+	);
+
+	test("with automatic reconnect off, a push during Keep trying tells no failure", async () => {
+		b.answers(NO_ANSWER);
+		await b.push(2500);
+		const window = b.window();
+		if (window?.state !== "reconnecting") throw new Error("no window");
+		await b.keepTrying(window.token);
+		getConfig().auto_reconnect = false;
+		const held = Promise.withResolvers<void>();
+		const starting = b.session.start({
+			origin: "ui",
+			launch: () => held.promise,
+		});
+		await settle();
+		const pushing = b.push(2200);
+		held.resolve();
+		await starting;
+		await pushing;
+		expect(b.window()).toMatchObject({ state: "reconnecting" });
+		expect(b.told).toEqual([]);
+		b.answers(ACCEPTED);
+		await pass(30_000);
+		expect(b.state()).toBe("streaming");
+		expect(b.launched.at(-1)).toBe(2200);
 	});
 
 	test("a push on a stream started after an earlier window ran out opens a fresh one", async () => {
@@ -511,3 +683,34 @@ describe("a restart whose one Start fails while the stream is still wanted", () 
 		expect(b.launched.at(-1)).toBe(2500);
 	});
 });
+
+// The two refusals look alike to everyone above the Start but for `local`.
+test.each([
+	["a setting it cannot use", "no-such-pipeline", true],
+	["a receiver name it cannot resolve", undefined, undefined],
+])(
+	"a Start refused for %s says whose cause it is",
+	async (_name, pipeline, local) => {
+		const resolve = spyOn(srtla, "resolveSrtla").mockImplementation(
+			async () => {
+				throw "Failed to resolve SRTLA addr relay.example";
+			},
+		);
+		const settings = spyOn(streaming, "updateConfig");
+		if (pipeline === undefined)
+			settings.mockImplementation(
+				async () => (await srtla.resolveSrtla("relay.example")) as never,
+			);
+		try {
+			const answer = await runtime.start(
+				{ send: () => {}, data: {} } as never,
+				pipeline === undefined ? {} : { pipeline },
+			);
+			expect(answer).toMatchObject({ success: false, phase: "params" });
+			expect("local" in answer ? answer.local : undefined).toBe(local);
+		} finally {
+			settings.mockRestore();
+			resolve.mockRestore();
+		}
+	},
+);

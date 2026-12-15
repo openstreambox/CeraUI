@@ -341,8 +341,6 @@ async function profileCut(
 			session.stopForProfileRestart,
 		),
 		spyOn(owner, "startStreamSession").mockImplementation(session.start),
-		// A link is up: what keeps the restart from starting is on the box.
-		spyOn(srtla, "genSrtlaIpList").mockImplementation(() => ["192.0.2.1"]),
 		// The restart's own launch runs; only the stream start beneath it is fake.
 		spyOn(streamloop, "start").mockImplementation(
 			async (_conn, _params, _generation, attemptId = "restart") => {

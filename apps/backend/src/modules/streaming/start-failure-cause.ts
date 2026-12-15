@@ -15,6 +15,7 @@ const LOCAL_START_FAILURES: ReadonlySet<StartFailureClass> = new Set([
 	"mutation_blocked",
 	"modem_transition_active",
 	"recovery_pending",
+	"attempt_capacity",
 ]);
 
 /**
@@ -26,14 +27,22 @@ const LOCAL_START_FAILURES: ReadonlySet<StartFailureClass> = new Set([
 const PREVIEW_MODE_REFUSED = "preview_encode_replay_failed";
 
 /**
+ * The link preparation found no link (streamloop/srtla-ip-preparation.ts). It
+ * is reported as `start_invalid`, but a returning link fixes it, also when that
+ * link is back before anyone asks.
+ */
+const NO_LINK = "no_available_network_connections";
+
+/**
  * Whether a failed Start's cause is on the box. One rule for every stream the
  * box starts again itself: restoration, a connection restart, a profile push.
- * "No link left" is a `start_invalid` too, so a caller asks for links as well.
  */
 export function isLocalStartFailure(failure: {
 	readonly class?: StartFailureClass | undefined;
 	readonly code?: number | string | undefined;
+	readonly message?: string | undefined;
 }): boolean {
+	if (failure.message === NO_LINK) return false;
 	return (
 		// The same code also stands for an engine it could not reach, which a
 		// retry may well find back (`engine_unavailable`).

@@ -156,6 +156,8 @@ async function restartOnSavedProfile(
 	let launched = false;
 	// The engine ended this Start itself: nothing retries it.
 	let engineCancelled = false;
+	// The launch refused a saved setting, which its failure class does not say.
+	let refusedLocally = false;
 	// The start notice, held until it is known whether the window takes over.
 	let raiseHeldNotice: (() => void) | undefined;
 	const flight: RestartFlight = {
@@ -173,7 +175,6 @@ async function restartOnSavedProfile(
 			engineCancelled = true;
 		},
 		holdTerminalNotice: (_failure, raise) => {
-			if (getConfig().auto_reconnect === false) return false;
 			raiseHeldNotice = raise;
 			return true;
 		},
@@ -187,6 +188,7 @@ async function restartOnSavedProfile(
 				startAudio,
 			);
 			if (!result.success) {
+				refusedLocally = result.local === true;
 				throw new StreamStartFailure(
 					result.failureClass !== undefined
 						? typedStartFailure(
@@ -215,7 +217,10 @@ async function restartOnSavedProfile(
 			if (
 				started.result === "failed" &&
 				!engineCancelled &&
-				(await handToReconnect(started.failure, flight.operatorIntent))
+				(await handToReconnect(
+					refusedLocally || isLocalStartFailure(started.failure),
+					flight.operatorIntent,
+				))
 			) {
 				outcome.resolve({ result: "reconnecting" });
 				return;
@@ -235,17 +240,14 @@ async function restartOnSavedProfile(
 
 /** Never rejects: a window that could not open leaves the failed restart. */
 async function handToReconnect(
-	failure: StartFailure,
+	local: boolean,
 	stillWanted: () => boolean,
 ): Promise<boolean> {
 	try {
 		const { reconnectAfterProfileFailure } = await import(
 			"../streaming/stream-reconnect-wiring.ts"
 		);
-		return await reconnectAfterProfileFailure(
-			{ local: isLocalStartFailure(failure) },
-			stillWanted,
-		);
+		return await reconnectAfterProfileFailure({ local }, stillWanted);
 	} catch (error) {
 		logger.warn("set-profile: reconnect failed to open", { error });
 		return false;
