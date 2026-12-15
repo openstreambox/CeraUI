@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readMergedCatalog } from "../../../../packages/i18n/scripts/catalog-overlay.js";
 import type { Page, WebSocketRoute } from "@playwright/test";
 import { expect, test } from "./fixtures/index.js";
 import { ensureAuthenticated } from "./helpers/index.js";
@@ -351,9 +351,7 @@ for (const c of CASES) {
 	test(`HUD strip keeps its four facts apart at ${name}`, async ({ page }, info) => {
 		test.skip(info.project.name !== "desktop");
 		test.setTimeout(120_000);
-		const messages: Record<string, string> = JSON.parse(
-			readFileSync(new URL(`../../../../packages/i18n/messages/${c.locale}.json`, import.meta.url), "utf8"),
-		);
+		const messages = readMergedCatalog(c.locale) as Record<string, string>;
 		const trafficWord = (carrying: Carrying) =>
 			carrying === "streaming" ? messages["hud.active"] : carrying === "unknown" ? messages["hud.checking"] : undefined;
 		const feed: Feed = { form: "short", carrying: "absent", live: false };
