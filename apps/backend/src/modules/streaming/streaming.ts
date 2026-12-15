@@ -284,6 +284,16 @@ export async function validateConfig(
 	return { pipeline, ...endpoint, receiver };
 }
 
+/** The saved fields that name where a Start sends. */
+const DESTINATION_FIELDS = [
+	"relay_server",
+	"relay_account",
+	"srtla_addr",
+	"srtla_port",
+	"srt_streamid",
+	"relay_streamid_override",
+] as const;
+
 export async function updateConfig(
 	requestedParams: ConfigParameters,
 	startAudio: StartAudio = acceptStartAudio(requestedParams),
@@ -338,30 +348,37 @@ export async function updateConfig(
 	if (pipeline.supportsAudio && acodec) config.acodec = acodec;
 	if (pipeline.supportsAudio && asrc) config.asrc = asrc;
 
-	if (params.relay_server) {
-		config.relay_server = params.relay_server;
-		config.srtla_addr = undefined;
-		config.srtla_port = undefined;
-	} else {
-		if (params.srtla_addr && params.srtla_port) {
-			config.srtla_addr = params.srtla_addr;
-			config.srtla_port = params.srtla_port;
+	// A destination saved since this Start read the settings is the next Start's
+	// and stays, unless this Start's request names its own.
+	if (
+		DESTINATION_FIELDS.some((field) => requestedParams[field] !== undefined) ||
+		DESTINATION_FIELDS.every((field) => config[field] === saved[field])
+	) {
+		if (params.relay_server) {
+			config.relay_server = params.relay_server;
+			config.srtla_addr = undefined;
+			config.srtla_port = undefined;
+		} else {
+			if (params.srtla_addr && params.srtla_port) {
+				config.srtla_addr = params.srtla_addr;
+				config.srtla_port = params.srtla_port;
+			}
+			config.relay_server = undefined;
 		}
-		config.relay_server = undefined;
-	}
 
-	if (params.relay_account) {
-		config.relay_account = params.relay_account;
-		config.srt_streamid = undefined;
-	} else {
-		if (params.srt_streamid !== undefined) {
-			config.srt_streamid = params.srt_streamid;
+		if (params.relay_account) {
+			config.relay_account = params.relay_account;
+			config.srt_streamid = undefined;
+		} else {
+			if (params.srt_streamid !== undefined) {
+				config.srt_streamid = params.srt_streamid;
+			}
+			config.relay_account = undefined;
 		}
-		config.relay_account = undefined;
-	}
 
-	if (params.relay_streamid_override !== undefined)
-		config.relay_streamid_override = params.relay_streamid_override;
+		if (params.relay_streamid_override !== undefined)
+			config.relay_streamid_override = params.relay_streamid_override;
+	}
 
 	if (!params.relay_server || !params.relay_account) {
 		convertManualToRemoteRelay();
