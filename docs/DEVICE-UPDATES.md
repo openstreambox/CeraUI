@@ -619,13 +619,15 @@ gaps for overlap with the independent legacy launcher. Transition table from
 | `sync-eligible` | `SYNC_SKIPPED` | `idle` |
 | `syncing` | `SYNC_SUCCEEDED` | `synced` |
 | `syncing` | `SYNC_FAILED` | `failed` |
+| `syncing` resumed at startup, unit clean without this run's receipt | `SYNC_REFUSED` | `idle`, mirror due after the refusal back-off, `consecutiveRefusals` + 1, no `update_failed` |
 | `synced` | `SYNC_SETTLED` | `idle` |
 | `quarantined` | `RESET` | `idle` |
 | `quarantined` with exact `os_version_mismatch` | `OS_ROLLBACK_RECORDED`, matching staged receipt version in `quarantine.json` `os[]` | `idle`, failure cleared; startup/tick migration only, protection retained |
 | `failed` | `RESET` | `idle` |
 | `failed` with exact `commit_unit_absent_on_resume` | root-only `HISTORICAL_COMMIT_ADJUDICATED` after durable receipt and plan archive | `idle` |
 | `failed` with exact `commit_unit_absent_on_resume` and recorded attempt boot/slot | `COMMIT_RESUME_SETTLED_CONSISTENT`, fresh absence/process/lock/dpkg and reboot-or-fallback proof | `idle`, old pending plan cleared, package check due immediately, recovered notice |
-| `failed` with a recorded slot-sync failure | `SYNC_FAILURE_SUPERSEDED`, later matching receipt, clean unit and both rootfs slots good | `idle`, recovered notice, no mirror/cleanup replay |
+| `failed` with a recorded slot-sync failure | `SYNC_FAILURE_SUPERSEDED`, later matching receipt, clean unit and both rootfs slots good | `idle`, recovered notice, retry count reset, no mirror/cleanup replay |
+| `failed` with exact `slot-sync-unit-absent` or `slot-sync-incomplete`, no later proven mirror | `SYNC_FAILURE_RETRY_SCHEDULED`, clean unit on both probes, persisted state unchanged | `idle`, mirror due after the refusal back-off, `consecutiveRefusals` + 1 |
 | `failed` with a settled `unsafe` OS record (`activeAttemptId:null`), reason matching `failureReason` and exactly `rauc_recovery_unproven` or `os_stage_outcome_unknown_after_restart` | `OS_STAGE_RECOVERY_CONFIRMED` from a manual check, after positive OS evidence | `idle`, OS check due now, next round operator-only; notice cleared only on acceptance |
 | `failed` with exact `rauc_install_failed` and no recovery record (persisted by an older build) | `OS_STAGE_LEGACY_FAILURE_MIGRATED`, after positive OS evidence | `idle`, OS check due in 15 min |
 | `failed` with settled confirmable unsafe OS record and persisted attempt identity | `OS_UNLAUNCHED_STAGE_SETTLED`, exact current-boot/candidate/attempt witness plus fresh readiness | `os-available`, failed-round count unchanged, `rauc_install_failed` / operator-only; matching unresolved notice replaced |
@@ -1494,9 +1496,16 @@ strictly. With a valid record:
   failed index. apt exits 0 when it keeps old lists after a failed fetch; that
   is `refresh_failed`, and discovery never reads cached lists. A captive portal
   is still reported as one.
-- While dpkg's journal (`/var/lib/dpkg/updates`) holds an unfinished run, checks
-  and installs are refused (`dpkg_interrupted`). The operator repairs it with
-  `dpkg --configure -a`; CeraUI does not run it, because maintainer scripts may
+- While an earlier dpkg run is unfinished, checks and installs are refused
+  (`dpkg_interrupted`), and an offer an earlier check found is dropped. That is
+  an entry in dpkg's journal (`/var/lib/dpkg/updates`), or a package in dpkg's
+  status file in a state `dpkg --audit` reports (half-installed, unpacked,
+  half-configured, triggers pending or awaited, or flagged for reinstall). A
+  status file that exists but can't be read counts too. A run stopped after
+  unpacking, for example, leaves the journal empty and the package unpacked,
+  and apt's plan can then read as "nothing to upgrade".
+  The copy says to restart the device: the image's boot-time recovery runs
+  `dpkg --configure -a`. CeraUI does not run it, because maintainer scripts may
   restart the backend. The next check after the repair runs normally.
 - Installs are manual only, whatever `packagesAuto` says. A plan persisted
   from an earlier process is not a request: at startup it goes back to `idle`
@@ -1625,6 +1634,24 @@ other slot. `slotSyncGate()` is the pure pre-dispatch check. It answers
 | `already-synced` | the sync receipt records this dpkg SHA, names the current inactive rootfs slot, AND the bounded RAUC observation reports that target `good`, with the healthy booted slot's identity confirmed |
 | `slot-identity-unknown` | the matching receipt's slot identity cannot be resolved, or RAUC is unreadable/undecidable or disagrees with the current healthy booted-slot identity; skip and retry, with one warning per change rather than per tick |
 
+When `slotSyncGate()` allows the mirror, the runtime asks RAUC one more
+question before starting it (`activationPendingGate()`): whether the other
+rootfs slot holds an install that is still waiting for activation
+(`readStagedActivation()` reads `pending`). If so, the answer is
+`os-install-pending` as well. This covers an image installed and armed
+outside the updater, such as a support-assisted `rauc install` plus arm, which
+leaves the phase `idle`. The unit refuses that slot itself
+(`other-slot-pending-activation`), but a mirror started seconds before the
+activation reboot dies with that boot before its refusal is read. Only a
+positive `pending` refuses: a flashed image has no install stamps and reads
+`unknown`, and an unreadable RAUC is left to the unit as before. The
+`activation-armed` marker is not consulted, because the activation hook leaves
+it in place when nothing is pending. The read happens only when every other
+check passed, so a settled box does not pay for it. Both the eligibility and
+the start preflight ask, so an arm that lands between them still holds the
+mirror. An install that is never armed or activated keeps this skip for good;
+it is warned once per change, not per tick.
+
 `readSlotSyncEvidence()` reads the image-owned
 `/data/ceralive/update-state/healthy-state.json` and `sync-receipt.json`, and
 hashes the dpkg status file with `node:crypto`, byte for byte as the image's
@@ -1698,6 +1725,15 @@ unreadable or undecidable RAUC answer leaves the phase `syncing` with no
 verdict. Because RAUC names this boot's slots, a resumed `syncing` phase whose
 healthy record is still the previous boot's is judged by RAUC rather than
 failed for lack of an identity.
+A `syncing` phase this process resumed from `agent.json` instead of starting
+itself belongs to an earlier process, usually an earlier boot. A reboot within
+seconds of the start takes the unit's refusal or exit status with it, so a
+clean unit without that run's receipt says nothing about the mirror: when the
+re-probe after the grace reads `inactive-clean` and the receipt still does not
+match, the run is released to `idle` on the refusal back-off (`SYNC_REFUSED`)
+rather than failed as `slot-sync-unit-absent`. A retained `succeeded` still
+waits, and an `absent` probe still fails, for resumed runs as for any other. A
+run this process started keeps the failure verdict above.
 The parser's `running`, `failed` and `refused` verdicts are kept unchanged; a
 failed unit is retained and read from systemd.
 
@@ -1776,7 +1812,9 @@ a removal goes only live, to the tabs connected then, and only where no copy can
 of another pending offer. That happens when the update's own successful result step
 finds dpkg showing installed the offer this process shows (the same read
 `system.updateOutcome` uses, above), and when a complete check finds nothing
-pending (dpkg showing any stored offer installed) or exactly the dismissed set.
+pending (dpkg showing any stored offer installed, or apt's candidate for each
+offered instance not installed another version or none; a failed read, a
+warning, no output or a malformed answer keeps it) or exactly the dismissed set.
 Conclusive means the refresh hit or fetched every CeraLive source of the check's own
 inventory, and the discovery was clean and complete. Complete also means APT
 reports no package left unfinished (an interrupted or failed setup: `N not fully
@@ -2298,8 +2336,9 @@ Not proven, and not claimed:
   the narrowly evidenced historical-state migration above. An interrupted package
   commit with recorded boot/slot provenance, and a recorded slot-sync failure
   superseded by a later proven mirror, now return to idle by themselves under the
-  proof rules in the transition table above; anything those rules cannot prove
-  stays failed. Other exceptions are root-only
+  proof rules in the transition table above, and a transient slot-sync failure
+  (`slot-sync-unit-absent`, `slot-sync-incomplete`) returns to idle with a mirror
+  retry; anything those rules cannot prove stays failed. Other exceptions are root-only
   `commit_unit_absent_on_resume` adjudication through the local recovery CLI
   described above (it preserves a durable receipt and requires a fresh
   discovery) and the two OS staging exits above, which need positive OS
