@@ -183,6 +183,8 @@ export function projectRemoteStatus(v: unknown, transport = "legacy"): unknown {
 				"is_streaming",
 				"cellular_initializing",
 				"set_password",
+				"stop_restart_required",
+				"stop_restart_recovered",
 			]),
 		};
 	const lifecycle = choice(src.stream_lifecycle, [
