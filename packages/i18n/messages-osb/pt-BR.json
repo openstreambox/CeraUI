@@ -845,5 +845,6 @@
 	"advanced.sshKeys.error.notFound": "Esta chave não está mais na lista.",
 	"advanced.sshKeys.error.storeUnavailable": "Não é possível ler a lista de chaves neste dispositivo. Nada foi alterado.",
 	"advanced.sshKeys.error.writeFailed": "Não foi possível salvar a lista de chaves. Nada foi alterado.",
-	"settings.updates.slots.backupUnavailable": "O slot de reserva do sistema está indisponível. Este dispositivo está funcionando normalmente. Só será possível voltar à versão anterior depois que o slot de reserva for reparado ou uma atualização do sistema for concluída com sucesso."
+	"settings.updates.slots.backupUnavailable": "O slot de reserva do sistema está indisponível. Este dispositivo está funcionando normalmente. Só será possível voltar à versão anterior depois que o slot de reserva for reparado ou uma atualização do sistema for concluída com sucesso.",
+	"advanced.sshPasswordNotSet": "Esta senha ainda não está definida no dispositivo, por isso não serve para entrar. Redefina-a para obter uma nova."
 }

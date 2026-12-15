@@ -845,5 +845,6 @@
 	"advanced.sshKeys.error.notFound": "Dieser Schlüssel ist nicht mehr in der Liste.",
 	"advanced.sshKeys.error.storeUnavailable": "Die Schlüsselliste kann auf diesem Gerät nicht gelesen werden. Es wurde nichts geändert.",
 	"advanced.sshKeys.error.writeFailed": "Die Schlüsselliste konnte nicht gespeichert werden. Es wurde nichts geändert.",
-	"settings.updates.slots.backupUnavailable": "Der Ersatz-System-Slot ist nicht verfügbar. Dieses Gerät funktioniert normal. Eine Rückkehr zur vorherigen Version ist erst möglich, wenn der Ersatz-Slot repariert wurde oder ein Systemupdate erfolgreich war."
+	"settings.updates.slots.backupUnavailable": "Der Ersatz-System-Slot ist nicht verfügbar. Dieses Gerät funktioniert normal. Eine Rückkehr zur vorherigen Version ist erst möglich, wenn der Ersatz-Slot repariert wurde oder ein Systemupdate erfolgreich war.",
+	"advanced.sshPasswordNotSet": "Dieses Passwort ist auf dem Gerät noch nicht gesetzt, eine Anmeldung damit ist daher nicht möglich. Setzen Sie es zurück, um ein neues zu erhalten."
 }
