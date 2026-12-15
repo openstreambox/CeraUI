@@ -509,8 +509,12 @@ async function heldDeadlineStop<Early>(
 	const early = beforeDeadline?.(session);
 	// The deadline wins the race to the handler and starts (or joins) a Stop.
 	(await deadline.promise)();
-	await stopConnecting.promise;
+	// An earlier Stop still waits for the Start's answer and opens none yet.
+	if (beforeDeadline === undefined) await stopConnecting.promise;
+	else await new Promise((resolve) => setTimeout(resolve, 20));
+	const stopConnectionsWhileUnanswered = connections - 1;
 	return {
+		stopConnectionsWhileUnanswered,
 		peer,
 		session,
 		starting,
@@ -561,6 +565,7 @@ test("a deadline joining an operator Stop never withholds it", async () => {
 	const rig = await heldDeadlineStop(undefined, (session) =>
 		session.stop("operator"),
 	);
+	expect(rig.stopConnectionsWhileUnanswered).toBe(0);
 	await rig.cancel();
 	expect(await rig.early).toEqual({ result: "stopped" });
 	expect(rig.peer.stops()).toEqual([{ method: "stop", peer: 2 }]);
@@ -679,10 +684,11 @@ test("an operator Stop stays off the wire when the cleanup timer answers first",
 	await ownConnecting.promise;
 	await backendTimerArmed.promise;
 	timers.advance(remainingMs);
-	// The deadline flight and the waiting caller armed the first two timers.
+	// The deadline flight, the wait for the Start's answer and the waiting
+	// caller armed the first three timers.
 	// Only the timer around submitted cleanup fires before the connection opens.
-	expect(timers.stopTimers).toHaveLength(3);
-	timers.stopTimers[2]?.();
+	expect(timers.stopTimers).toHaveLength(4);
+	timers.stopTimers[3]?.();
 	expect(await stopping).toEqual({
 		result: "stop_failed",
 		reason: "stop_timeout",
@@ -773,8 +779,9 @@ test("an unrelated Stop started first inside an operator Stop's flight leaves th
 	await rig.cancel();
 	await unrelatedConnecting.promise;
 	await ownConnecting.promise;
-	// The operator's own deadline, armed after the deadline flight's.
-	timers.stopTimers[1]?.();
+	// The operator's own deadline, armed after the deadline flight's and the
+	// wait for the Start's answer.
+	timers.stopTimers[2]?.();
 	expect(await stopping).toEqual({
 		result: "stop_failed",
 		reason: "stop_timeout",
