@@ -34,6 +34,7 @@ import {
 } from "../modules/remote-control/set-profile.ts";
 import { wireSetProfile } from "../modules/remote-control/set-profile-wiring.ts";
 import * as marker from "../modules/streaming/armed-stream-marker.ts";
+import * as audio from "../modules/streaming/audio.ts";
 import {
 	type ConnectionRestartDeps,
 	connectionRestartDeps,
@@ -201,6 +202,11 @@ async function box() {
 		}),
 	];
 	let armed = false;
+	const refresh = spyOn(
+		audio,
+		"refreshBluetoothAudioDevices",
+	).mockResolvedValue(undefined);
+	spies.push(refresh as never);
 	reconnecting.resetStreamReconnectForTest();
 	wireSetProfile();
 	wireActiveProfileReporter();
@@ -222,6 +228,7 @@ async function box() {
 	jest.setSystemTime(1_000_000);
 	return {
 		session,
+		refresh,
 		launched,
 		told,
 		removed,
@@ -766,6 +773,64 @@ describe("a restart whose one Start fails while the stream is still wanted", () 
 			const tried = b.launched.length;
 			await pass(300_000);
 			expect(b.launched).toHaveLength(tried);
+		});
+
+		/** The cut attempt's push went live, and its cleanup is still waiting. */
+		async function liveInCleanup() {
+			const { held, replies } = await cutAttempt([2300]);
+			const cleanup = Promise.withResolvers<void>();
+			b.refresh.mockImplementation(() => cleanup.promise);
+			b.answers(() => {
+				// A save during the Start is what the cleanup refreshes for.
+				getConfig().audio_backend = "pipewire";
+				return ACCEPTED();
+			});
+			held.resolve();
+			await settle();
+			expect(b.state()).toBe("streaming");
+			expect(b.launched.at(-1)).toBe(2300);
+			expect(b.refresh).toHaveBeenCalledTimes(1);
+			return async () => {
+				cleanup.resolve();
+				await Promise.all(replies);
+			};
+		}
+		async function expectFailedPush(latency: number) {
+			expect(await b.push(latency)).toMatchObject({
+				status: "unapplied",
+				reason: "profile_restart_failed",
+			});
+			expect(b.window()).toBeNull();
+			expect(b.armed()).toBe(false);
+			const tried = b.launched.length;
+			b.answers(ACCEPTED);
+			await pass(300_000);
+			expect(b.launched).toHaveLength(tried);
+			expect(b.state()).toBe("idle");
+		}
+
+		test.each([
+			["no answer", NO_ANSWER],
+			["a refusal on the box", CAMERA_GONE],
+		])(
+			"ends when a push goes live, before its cleanup: then %s",
+			async (_name, failure) => {
+				const finish = await liveInCleanup();
+				b.answers(failure);
+				await expectFailedPush(2200);
+				await finish();
+			},
+		);
+
+		test("an operator Stop during that cleanup ends it too", async () => {
+			const finish = await liveInCleanup();
+			noteOperatorStopIntent();
+			await b.session.stop("operator");
+			expect(b.state()).toBe("idle");
+			await b.goLive();
+			b.answers(CAMERA_GONE);
+			await expectFailedPush(2200);
+			await finish();
 		});
 	});
 

@@ -254,6 +254,9 @@ async function restartOnSavedProfile(
 	void starting.then(
 		async (started) => {
 			retireRaw();
+			// The stream is back, which ends Keep trying: a switch that comes while
+			// this one still cleans up must not inherit it.
+			if (started.result === "started") keepTryingCut = undefined;
 			// Decided once for the Start, whichever switch answers for it: a newer
 			// one that finds the box idle meanwhile must not drop the stream.
 			if (started.result === "failed" && !engineCancelled) {
