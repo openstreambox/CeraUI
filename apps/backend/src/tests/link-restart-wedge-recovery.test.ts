@@ -1,5 +1,5 @@
 /*
-  A wedged engine under the automatic link restart's own Stop.
+  A wedged engine under an operator Stop or the automatic link restart's own Stop.
 
   The engine can deadlock while it drains a pipeline that just had an input
   reattached: the Stop never settles and ends in `stop_timeout`, and only a
@@ -7,7 +7,11 @@
   automatic link restart issued, the engine is restarted once, the session
   settles idle under that Stop, and the restart starts the stream again.
 
-  An operator Stop never restarts the engine. A Stop that settled late (the
+  An operator Stop that times out on the wedge itself gets the same recovery,
+  under the same hold-off and budget, and starts nothing afterwards. An operator
+  Stop that joins the link restart's Stop, or arrives during its recovery, takes
+  that recovery over: the same one engine restart, the answer once it is done,
+  and no Start. A Stop that settled late (the
   engine proves idle, or the Stop's cleanup confirms it) is not a wedge: the
   session settles idle under it and the restart goes on to its Start without
   an engine restart. A restart already in flight
@@ -25,6 +29,11 @@ import {
 } from "bun:test";
 
 import {
+	handleTerminationSignal,
+	isShuttingDown,
+	resetShutdownForTest,
+} from "../helpers/shutdown.ts";
+import {
 	type ArmedStreamMarkerDeps,
 	decideStreamRestoration,
 	holdArmedStreamMarker,
@@ -37,12 +46,14 @@ import {
 	connectionRestartDeps,
 	createAutoRestart,
 } from "../modules/streaming/connection-restart.ts";
+import { createWedgeRecovery } from "../modules/streaming/engine-wedge-recovery.ts";
 import * as orchestrator from "../modules/streaming/stream-session-orchestrator.ts";
 import {
 	createStreamSessionOrchestrator,
 	type StreamSessionOrchestratorDeps,
 	WEDGE_CLEANUP_WAIT_MS,
 	WEDGE_RELEASED_LATE,
+	WEDGE_RELEASED_SENDER_REMAINS,
 	WEDGE_RESTART_BUDGET,
 	WEDGE_RESTART_BUDGET_WINDOW_MS,
 	WEDGE_RESTART_HOLD_OFF_MS,
@@ -75,6 +86,7 @@ function fixture(overrides: Partial<StreamSessionOrchestratorDeps> = {}) {
 	let restartFails = false;
 	let onProbe: (() => void) | undefined;
 	let onRestart: (() => Promise<void>) | undefined;
+	let onStop: (() => void) | undefined;
 	// Hold-off waits (over 12 s, above the Stop deadline and the 10 s cleanup
 	// and reconcile waits): kept here so a test runs them, every other timer
 	// is real.
@@ -100,6 +112,7 @@ function fixture(overrides: Partial<StreamSessionOrchestratorDeps> = {}) {
 		// A legacy engine: Stop reaches it, and a wedged one never answers.
 		stopRuntime: async (_generation, _confirm, request) => {
 			stops.push(request?.facts?.cause);
+			onStop?.();
 			if (!wedged) return;
 			if (request?.facts !== undefined)
 				request.facts.legacy = { instance: undefined };
@@ -189,6 +202,9 @@ function fixture(overrides: Partial<StreamSessionOrchestratorDeps> = {}) {
 		},
 		failRestart: () => {
 			restartFails = true;
+		},
+		duringStop: (callback: () => void) => {
+			onStop = callback;
 		},
 		duringProbe: (callback: () => void) => {
 			onProbe = callback;
@@ -309,21 +325,31 @@ test("a second wedge soon after a restart waits only the short hold-off, then is
 	expect(f.calls).not.toContain("failed:stop");
 });
 
-test("an operator Stop while a wedge waits out the hold-off: no engine restart and no Start", async () => {
+test("an operator Stop while a wedge waits out the hold-off takes the recovery over: one engine restart and no Start", async () => {
 	const f = fixture();
 	await f.startLive();
 	expect(await (await f.linkRestart()).done).toBe("started");
+	f.calls.length = 0;
 	f.wedge();
 	const held = await f.linkRestart();
 	expect(await f.holdOffs()).toEqual([WEDGE_RESTART_SHORT_HOLD_OFF_MS]);
 	const origins = f.origins().length;
 
-	void f.session.stop("operator");
-	f.endHoldOff();
-	expect(await held.done).toBe("stop_failed");
+	const stop = f.session.stop("operator");
+	const again = f.session.stop("operator");
+	// The press neither shortens the hold-off nor adds one of its own.
+	expect(await f.holdOffs()).toHaveLength(1);
 	expect(f.restarts()).toBe(1);
-	expect(f.probes).toHaveLength(1);
+	f.endHoldOff();
+	expect(await stop).toEqual({ result: "stopped" });
+	expect(await again).toEqual({ result: "stopped" });
+	expect(await held.done).toBe("cancelled");
+	expect(f.restarts()).toBe(2);
+	expect(f.probes).toHaveLength(2);
+	expect(f.stops).toEqual(["reconfigure", "reconfigure"]);
 	expect(f.origins()).toHaveLength(origins);
+	expect(f.calls).toEqual([]);
+	expect(f.session.snapshot().state).toBe("idle");
 });
 
 test("after the short hold-off a new wedge is restarted at once", async () => {
@@ -480,6 +506,50 @@ test("a restart called off before the engine is touched, because the engine prov
 	expect(f.probes).toHaveLength(WEDGE_RESTART_BUDGET + 1);
 });
 
+test("a restart called off by a late release keeps no place in the budget while a sender remains", async () => {
+	let calledOff = false;
+	let ended = 0;
+	let senderRemains = false;
+	const f = fixture({
+		// Once the sender has cleared, the idle engine confirms the Stop.
+		stopRuntime: async (_generation, _confirm, request) => {
+			if (request?.observeOnly && !senderRemains) return;
+			if (request?.facts !== undefined)
+				request.facts.legacy ??= { instance: undefined };
+			throw new Error("stop_timeout");
+		},
+		restartWedgedEngine: async () => {
+			if (calledOff) {
+				senderRemains = true;
+				throw new Error(WEDGE_RELEASED_SENDER_REMAINS);
+			}
+			ended++;
+		},
+	});
+	for (let wedge = 1; wedge < WEDGE_RESTART_BUDGET; wedge++) {
+		await f.startLive();
+		expect((await f.session.stop("operator")).result).toBe("stopped");
+		f.advance(WEDGE_RESTART_HOLD_OFF_MS + 15_000);
+	}
+
+	calledOff = true;
+	await f.startLive();
+	// The idle engine was not ended, and the sender keeps the Stop failed.
+	expect((await f.session.stop("operator")).result).toBe("stop_failed");
+	expect(ended).toBe(WEDGE_RESTART_BUDGET - 1);
+
+	calledOff = false;
+	senderRemains = false;
+	await f.session.reconcile();
+	expect(f.session.snapshot().state).toBe("idle");
+	f.advance(WEDGE_RESTART_HOLD_OFF_MS + 15_000);
+
+	// The last place in the budget is still free for an engine that needs it.
+	await f.startLive();
+	expect((await f.session.stop("operator")).result).toBe("stopped");
+	expect(ended).toBe(WEDGE_RESTART_BUDGET);
+});
+
 test("a successor's Idle that hands admission back after the wedge recovery gave up reopens admission", async () => {
 	const handback = Promise.withResolvers<void>();
 	let first = true;
@@ -516,27 +586,459 @@ test("a successor's Idle that hands admission back after the wedge recovery gave
 	expect(f.origins()).toEqual(["ui"]);
 });
 
-test("an operator Stop that times out never restarts the engine", async () => {
+test("an operator Stop that times out on a wedged engine restarts it once, reports stopped and starts nothing", async () => {
 	const f = fixture();
 	await f.startLive();
-	expect(await f.session.stop("operator")).toMatchObject({
+	const generation = f.session.snapshot().generation;
+	expect(await f.session.stop("operator")).toEqual({ result: "stopped" });
+	expect(f.probes).toHaveLength(1);
+	expect(f.restarts()).toBe(1);
+	expect(f.stops).toEqual(["operator"]);
+	expect(f.session.snapshot()).toEqual({ state: "idle", generation });
+	expect(f.session.streamLiveness()).toBe("idle");
+	expect(f.live()).toBe(false);
+	expect(f.origins()).toEqual(["ui"]);
+
+	// The next manual Start runs.
+	await f.startLive();
+	expect(f.session.snapshot().state).toBe("streaming");
+});
+
+test("during an operator Stop's recovery a Start is refused and a second press shares the one restart", async () => {
+	const f = fixture();
+	const entered = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	f.duringRestart(async () => {
+		entered.resolve();
+		await release.promise;
+	});
+	await f.startLive();
+	const stop = f.session.stop("operator");
+	await entered.promise;
+	expect(
+		await f.session.start({ origin: "ui", launch: async () => {} }),
+	).toMatchObject({ result: "busy" });
+	const again = f.session.stop("operator");
+	release.resolve();
+	expect(await stop).toEqual({ result: "stopped" });
+	expect(await again).toEqual({ result: "stopped" });
+	expect(f.restarts()).toBe(1);
+	expect(f.stops).toEqual(["operator"]);
+});
+
+test("a link restart asked for during an operator Stop's recovery starts nothing", async () => {
+	const f = fixture();
+	const asked = Promise.withResolvers<void>();
+	let link: Awaited<ReturnType<typeof f.linkRestart>> | undefined;
+	f.duringRestart(async () => {
+		link = await f.linkRestart();
+		asked.resolve();
+	});
+	await f.startLive();
+	const stop = f.session.stop("operator");
+	await asked.promise;
+	expect(await stop).toEqual({ result: "stopped" });
+	if (link !== undefined) expect(await link.done).not.toBe("started");
+	expect(f.restarts()).toBe(1);
+	expect(f.origins()).toEqual(["ui"]);
+	expect(f.session.snapshot().state).toBe("idle");
+});
+
+test.each([
+	["replaced", false, 0],
+	["unknown", false, 0],
+	["wedged", true, 1],
+] as const)(
+	"an operator Stop stays failed when the probe says %s (restart fails: %s)",
+	async (probe, restartFails, restarts) => {
+		const f = fixture();
+		f.setProbe(probe);
+		if (restartFails) f.failRestart();
+		await f.startLive();
+		expect(await f.session.stop("operator")).toEqual({
+			result: "stop_failed",
+			reason: "stop_timeout",
+		});
+		expect(f.session.snapshot().state).toBe("stop_failed");
+		// A retry reads the unresolved Stop: it never restarts the engine again.
+		expect((await f.session.stop("operator")).result).toBe("stop_failed");
+		expect(f.restarts()).toBe(restarts);
+		expect(f.origins()).toEqual(["ui"]);
+	},
+);
+
+test("an operator Stop the engine settled late is stopped without an engine restart", async () => {
+	const f = fixture();
+	f.setProbe("released");
+	await f.startLive();
+	expect(await f.session.stop("operator")).toEqual({ result: "stopped" });
+	expect(f.restarts()).toBe(0);
+	expect(f.session.snapshot().state).toBe("idle");
+});
+
+test("an engine that settled late does not make an operator Stop stopped while a sender remains", async () => {
+	let cleared = true;
+	let ended = 0;
+	let unprotected = 0;
+	const recovery = createWedgeRecovery({
+		running: async () => ({
+			invocation: "a".repeat(32),
+			mainPid: 123,
+			startedAtMs: 2_000,
+		}),
+		ask: async () => "none",
+		restart: async () => {
+			ended++;
+		},
+		senderCleared: () => cleared,
+	});
+	const f = fixture({
+		probeWedgedStop: recovery.probe,
+		restartWedgedEngine: recovery.restart,
+		unmarkStreamingForOta: () => {
+			unprotected++;
+			return true;
+		},
+	});
+	await f.startLive();
+	cleared = false;
+	expect(await f.session.stop("operator")).toEqual({
 		result: "stop_failed",
 		reason: "stop_timeout",
 	});
-	expect(f.probes).toEqual([]);
-	expect(f.restarts()).toBe(0);
+	expect(f.session.snapshot().state).toBe("stop_failed");
+	expect({ ended, unprotected }).toEqual({ ended: 0, unprotected: 0 });
+});
+
+test("an operator Stop pressed while a reconcile reads the engine still recovers a wedge", async () => {
+	const read = Promise.withResolvers<"streaming">();
+	const f = fixture({ queryRuntime: () => read.promise });
+	await f.startLive();
+	const reconciled = f.session.reconcile();
+	expect(f.session.snapshot().state).toBe("reconciling");
+	const stop = f.session.stop("operator");
+	read.resolve("streaming");
+	await reconciled;
+	expect(await stop).toEqual({ result: "stopped" });
+	expect(f.stops).toEqual(["operator"]);
+	expect(f.probes).toHaveLength(1);
+	expect(f.restarts()).toBe(1);
+	expect(f.session.snapshot().state).toBe("idle");
+	expect(f.origins()).toEqual(["ui"]);
+});
+
+test.each(["operator", "link-recovery"] as const)(
+	"a backend that shuts down during the hold-off ends no engine (%s)",
+	async (cause) => {
+		const f = fixture({ shuttingDown: isShuttingDown });
+		await f.startLive();
+		expect(await f.session.stop("operator")).toEqual({ result: "stopped" });
+		await f.startLive();
+		f.wedge();
+		const stopped =
+			cause === "operator"
+				? f.session.stop("operator").then(({ result }) => result)
+				: (await f.linkRestart()).done;
+		expect(await f.holdOffs()).toHaveLength(1);
+		const drain = Promise.withResolvers<void>();
+		const exited = Promise.withResolvers<void>();
+		try {
+			handleTerminationSignal("SIGTERM", {
+				gracefulShutdown: async () => {},
+				stopSrtIngest: () => drain.promise,
+				stopDmesgWatchers: () => {},
+				exit: () => exited.resolve(),
+			});
+			f.endHoldOff();
+			expect(await stopped).toBe("stop_failed");
+			expect(f.probes).toHaveLength(1);
+			expect(f.ended()).toBe(1);
+		} finally {
+			drain.resolve();
+			await exited.promise;
+			resetShutdownForTest();
+		}
+	},
+);
+
+test("a shutdown that begins while the restart reads the engine unit withdraws it", async () => {
+	let shuttingDown = false;
+	const f = fixture({ shuttingDown: () => shuttingDown });
+	f.duringRestart(async () => {
+		shuttingDown = true;
+	});
+	await f.startLive();
+	expect((await f.session.stop("operator")).result).toBe("stop_failed");
+	expect(f.restarts()).toBe(1);
+	expect(f.ended()).toBe(0);
 	expect(f.session.snapshot().state).toBe("stop_failed");
 });
 
-test("an operator Stop during the wedge probe: no engine restart and no Start", async () => {
+test("an operator Stop on an authority peer never restarts the engine", async () => {
+	const f = fixture({ streamAuthority: () => true });
+	await f.startLive();
+	expect((await f.session.stop("operator")).result).toBe("stop_failed");
+	expect(f.probes).toEqual([]);
+	expect(f.restarts()).toBe(0);
+});
+
+test("an operator Stop shares the link restart's hold-off and waits it out", async () => {
 	const f = fixture();
 	await f.startLive();
+	expect(await (await f.linkRestart()).done).toBe("started");
+	f.wedge();
+	const stop = f.session.stop("operator");
+	expect(await f.holdOffs()).toEqual([WEDGE_RESTART_SHORT_HOLD_OFF_MS]);
+	expect(f.restarts()).toBe(1);
+	f.endHoldOff();
+	expect(await stop).toEqual({ result: "stopped" });
+	expect(f.restarts()).toBe(2);
+	expect(f.origins()).toEqual(["ui", "link-recovery"]);
+});
+
+test("a Stop released during its hold-off does not answer for the next stream's Stop", async () => {
+	let readable = false;
+	const stops: string[] = [];
+	const f = fixture({
+		stopRuntime: async (_generation, _confirm, request) => {
+			if (request?.observeOnly && readable) return;
+			stops.push(request?.observeOnly ? "read" : "stop");
+			if (request?.facts !== undefined)
+				request.facts.legacy ??= { instance: undefined };
+			throw new Error("stop_timeout");
+		},
+	});
+	await f.startLive();
+	expect(await f.session.stop("operator")).toEqual({ result: "stopped" });
+	await f.startLive();
+	const held = f.session.stop("operator");
+	expect(await f.holdOffs()).toHaveLength(1);
+	readable = true;
+	await f.session.reconcile();
+	expect(f.session.snapshot().state).toBe("idle");
+	await f.startLive();
+	const next = f.session.stop("operator");
+	await new Promise((resolve) => setTimeout(resolve, 5));
+	expect(stops.filter((kind) => kind === "stop")).toHaveLength(3);
+	f.endHoldOff();
+	expect(await held).toEqual({ result: "stopped" });
+	f.endHoldOff();
+	expect(await next).toEqual({ result: "stopped" });
+	expect(f.restarts()).toBe(2);
+});
+
+test("an operator Stop that joins the link restart's Stop before its timeout recovers the wedge once and starts nothing", async () => {
+	const f = fixture();
+	await f.startLive();
+	const generation = f.session.snapshot().generation;
+	let stop: ReturnType<typeof f.session.stop> | undefined;
+	f.duringStop(() => {
+		stop = f.session.stop("operator");
+	});
+	const link = await f.linkRestart();
+	expect(await link.done).toBe("cancelled");
+	expect(await stop).toEqual({ result: "stopped" });
+	expect(f.stops).toEqual(["reconfigure"]);
+	expect(f.probes).toHaveLength(1);
+	expect(f.ended()).toBe(1);
+	expect(f.session.snapshot()).toEqual({ state: "idle", generation });
+	expect(f.live()).toBe(false);
+	expect(f.origins()).toEqual(["ui"]);
+	// No failure notice for a session that stopped, and no reconnect window.
+	expect(f.calls).toEqual([]);
+});
+
+test("an operator Stop over a link-restart Stop parked behind a camera transition shares its recovery", async () => {
+	const f = fixture();
+	await f.startLive();
+	f.suspend();
+	const link = await f.linkRestart();
+	const stop = f.session.stop("operator");
+	f.resume();
+	expect(await stop).toEqual({ result: "stopped" });
+	expect(await link.done).toBe("cancelled");
+	expect(f.probes).toHaveLength(1);
+	expect(f.ended()).toBe(1);
+	expect(f.origins()).toEqual(["ui"]);
+});
+
+test("an operator Stop during the wedge probe takes the recovery over: one engine restart and no Start", async () => {
+	const f = fixture();
+	await f.startLive();
+	let stop: ReturnType<typeof f.session.stop> | undefined;
 	f.duringProbe(() => {
-		void f.session.stop("operator");
+		stop = f.session.stop("operator");
+	});
+	const link = await f.linkRestart();
+	expect(await link.done).toBe("cancelled");
+	expect(await stop).toEqual({ result: "stopped" });
+	expect(f.probes).toHaveLength(1);
+	expect(f.ended()).toBe(1);
+	expect(f.origins()).toEqual(["ui"]);
+	expect(f.calls).toEqual([]);
+});
+
+/** Ends the wedged Stop's wait on request; a release read afterwards runs `read`. */
+function heldStop(read: () => Promise<void>) {
+	const deadline = Promise.withResolvers<void>();
+	const stopRuntime: StreamSessionOrchestratorDeps["stopRuntime"] = async (
+		_generation,
+		_confirm,
+		request,
+	) => {
+		if (request?.observeOnly) return read();
+		if (request?.facts !== undefined)
+			request.facts.legacy = { instance: undefined };
+		await deadline.promise;
+		throw new Error("stop_timeout");
+	};
+	return { stopRuntime, timeOut: () => deadline.resolve() };
+}
+
+test("an operator Stop between the link restart's timed-out Stop and its recovery takes the recovery over", async () => {
+	let reads = 0;
+	const held = heldStop(async () => {
+		reads++;
+		throw new Error("release_unproven");
+	});
+	const f = fixture({ stopRuntime: held.stopRuntime });
+	await f.startLive();
+	const link = await f.linkRestart();
+	const joined = f.session.stopForProfileRestart();
+	if (typeof joined !== "object") throw new Error("expected the joined Stop");
+	// Runs as soon as the Stop settles, before the restart asks for the recovery.
+	const stop = joined.stopped.then(() => f.session.stop("operator"));
+	held.timeOut();
+	expect(await stop).toEqual({ result: "stopped" });
+	expect(await link.done).toBe("cancelled");
+	expect(reads).toBe(0);
+	expect(f.probes).toHaveLength(1);
+	expect(f.ended()).toBe(1);
+	expect(f.origins()).toEqual(["ui"]);
+	expect(f.session.snapshot().state).toBe("idle");
+});
+
+test.each(["link restart", "operator"] as const)(
+	"an operator Stop pressed while the %s's Stop reports its timeout shares the one recovery",
+	async (first) => {
+		let stop: ReturnType<typeof f.session.stop> | undefined;
+		const f = fixture({
+			onStopFailed: () => {
+				stop ??= f.session.stop("operator");
+			},
+		});
+		await f.startLive();
+		if (first === "operator")
+			expect(await f.session.stop("operator")).toEqual({ result: "stopped" });
+		else expect(await (await f.linkRestart()).done).toBe("cancelled");
+		expect(await stop).toEqual({ result: "stopped" });
+		expect(f.stops).toHaveLength(1);
+		expect(f.probes).toHaveLength(1);
+		expect(f.ended()).toBe(1);
+		expect(f.origins()).toEqual(["ui"]);
+	},
+);
+
+test("an operator Stop well after a timed-out Stop nobody recovers only reads the release", async () => {
+	let reads = 0;
+	const held = heldStop(async () => {
+		reads++;
+		throw new Error("release_unproven");
+	});
+	const f = fixture({ stopRuntime: held.stopRuntime });
+	await f.startLive();
+	// A profile push's Stop never asks for the recovery.
+	const push = f.profilePush();
+	held.timeOut();
+	expect(await push).toBe("no_claim");
+	await new Promise((resolve) => setTimeout(resolve, 5));
+	expect(await f.session.stop("operator")).toMatchObject({
+		result: "stop_failed",
+		reason: "release_unproven",
+	});
+	expect(reads).toBe(1);
+	expect(f.probes).toHaveLength(0);
+	expect(f.restarts()).toBe(0);
+});
+
+test("an operator Stop that took a recovery over uses one place in the budget", async () => {
+	const f = fixture();
+	await f.startLive();
+	let stop: ReturnType<typeof f.session.stop> | undefined;
+	f.duringStop(() => {
+		stop ??= f.session.stop("operator");
+	});
+	await (await f.linkRestart()).done;
+	expect(await stop).toEqual({ result: "stopped" });
+
+	// After one restart the next wedge waits the short hold-off, not the long.
+	await f.startLive();
+	f.wedge();
+	const next = f.session.stop("operator");
+	expect(await f.holdOffs()).toEqual([WEDGE_RESTART_SHORT_HOLD_OFF_MS]);
+	f.endHoldOff();
+	expect(await next).toEqual({ result: "stopped" });
+	expect(f.ended()).toBe(2);
+});
+
+test("an operator Stop that joins the link restart's Stop past the budget stays failed", async () => {
+	const f = fixture();
+	await restartAtBudget(f);
+	const probes = f.probes.length;
+	const origins = f.origins().length;
+	f.wedge();
+	f.advance(WEDGE_RESTART_HOLD_OFF_MS);
+	let stop: ReturnType<typeof f.session.stop> | undefined;
+	f.duringStop(() => {
+		stop = f.session.stop("operator");
 	});
 	const link = await f.linkRestart();
 	expect(await link.done).toBe("stop_failed");
-	expect(f.probes).toHaveLength(1);
+	expect(await stop).toEqual({
+		result: "stop_failed",
+		reason: "stop_timeout",
+	});
+	expect(f.restarts()).toBe(WEDGE_RESTART_BUDGET);
+	expect(f.probes).toHaveLength(probes);
+	expect(f.origins()).toHaveLength(origins);
+	expect(f.session.snapshot().state).toBe("stop_failed");
+});
+
+test.each(["duringStop", "duringProbe"] as const)(
+	"an operator Stop that took the recovery over (%s) stays failed when the engine restart fails, and it is not tried again",
+	async (when) => {
+		const f = fixture();
+		f.failRestart();
+		await f.startLive();
+		let stop: ReturnType<typeof f.session.stop> | undefined;
+		f[when](() => {
+			stop ??= f.session.stop("operator");
+		});
+		const link = await f.linkRestart();
+		expect(await link.done).toBe("stop_failed");
+		expect(await stop).toEqual({
+			result: "stop_failed",
+			reason: "stop_timeout",
+		});
+		expect((await f.session.stop("operator")).result).toBe("stop_failed");
+		expect(f.restarts()).toBe(1);
+		expect(f.probes).toHaveLength(1);
+		expect(f.origins()).toEqual(["ui"]);
+		expect(f.session.snapshot().state).toBe("stop_failed");
+	},
+);
+
+test("an operator Stop that joins a link restart's Stop the engine settles late is stopped without an engine restart", async () => {
+	const f = fixture();
+	f.setProbe("released");
+	await f.startLive();
+	let stop: ReturnType<typeof f.session.stop> | undefined;
+	f.duringStop(() => {
+		stop = f.session.stop("operator");
+	});
+	const link = await f.linkRestart();
+	expect(await link.done).toBe("cancelled");
+	expect(await stop).toEqual({ result: "stopped" });
 	expect(f.restarts()).toBe(0);
 	expect(f.origins()).toEqual(["ui"]);
 });
@@ -650,17 +1152,43 @@ test("a link-restart Stop parked behind a camera transition is still recovered o
 	expect(f.session.snapshot().state).toBe("streaming");
 });
 
-test("an operator Stop while the restart reads the engine unit: no engine ended and no Start", async () => {
-	const f = fixture();
+test("operator Stops during the link restart's engine restart wait for it: one engine ended and no Start", async () => {
+	const armed = memoryMarker();
+	const f = fixture({
+		onStreamStopped: (cause) => noteStreamStopped(cause, armed.marker),
+		holdRestoration: () => holdArmedStreamMarker(armed.marker),
+	});
 	await f.startLive();
+	armed.arm();
+	const entered = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
 	f.duringRestart(async () => {
-		void f.session.stop("operator");
+		entered.resolve();
+		await release.promise;
 	});
 	const link = await f.linkRestart();
-	expect(await link.done).toBe("stop_failed");
+	await entered.promise;
+	let answers = 0;
+	const presses = [1, 2].map(async () => {
+		const result = await f.session.stop("operator");
+		answers++;
+		return result;
+	});
+	// The press disarms restoration at once; its answer waits for the engine.
+	expect(armed.restoration()).toBe("blocked");
+	await new Promise((resolve) => setTimeout(resolve, 5));
+	expect(answers).toBe(0);
+	release.resolve();
+	expect(await Promise.all(presses)).toEqual([
+		{ result: "stopped" },
+		{ result: "stopped" },
+	]);
+	expect(await link.done).toBe("cancelled");
 	expect(f.restarts()).toBe(1);
-	expect(f.ended()).toBe(0);
+	expect(f.ended()).toBe(1);
+	expect(f.stops).toEqual(["reconfigure"]);
 	expect(f.origins()).toEqual(["ui"]);
+	expect(armed.restoration()).toBe("blocked");
 });
 
 test("a Stop whose sender cleanup outlives its deadline is examined once the cleanup ends", async () => {
@@ -814,6 +1342,26 @@ function memoryMarker() {
 			}).action,
 	};
 }
+
+test("an operator Stop has disarmed restoration before its recovery restarts the engine", async () => {
+	const armed = memoryMarker();
+	const seen: string[] = [];
+	const f = fixture({
+		onStreamStopped: (cause) => noteStreamStopped(cause, armed.marker),
+		holdRestoration: () => holdArmedStreamMarker(armed.marker),
+	});
+	f.duringRestart(async () => {
+		seen.push(armed.restoration());
+	});
+	await f.startLive();
+	armed.arm();
+	expect(armed.restoration()).toBe("restore");
+	expect(await f.session.stop("operator")).toEqual({ result: "stopped" });
+	expect(seen).toEqual(["blocked"]);
+	expect(armed.restoration()).toBe("blocked");
+	expect(readArmedStreamMarker(armed.marker)).toBeUndefined();
+	expect(f.origins()).toEqual(["ui"]);
+});
 
 for (const [when, delayMs] of [
 	["before", 0],

@@ -1,4 +1,5 @@
 import { logger } from "../../helpers/logger.ts";
+import { isShuttingDown } from "../../helpers/shutdown.ts";
 import { shouldUseMocks } from "../../mocks/mock-service.ts";
 import { emitEvent, emitEventOnce } from "../events/emit.ts";
 import { reportActiveProfile } from "../remote-control/active-profile-reporter.ts";
@@ -92,6 +93,8 @@ const wedgeRecovery = createWedgeRecovery({
 			current,
 		),
 	restart: restartWedgedEngine,
+	senderCleared: () =>
+		!ownedSessionProcessesRemain() && unownedSenderCensus() === "absent",
 });
 
 function recordEvent(publish: () => void): void {
@@ -294,13 +297,11 @@ export const streamSessionProductionDeps: StreamSessionOrchestratorDeps = {
 		return engineStartedAfterMarker(await engineMainStartedAt(), written);
 	},
 	engineStopped: () => engineUnitStopped(),
+	shuttingDown: isShuttingDown,
 	probeWedgedStop: async (stop) =>
 		shouldUseMocks() ? "unknown" : wedgeRecovery.probe(stop),
 	restartWedgedEngine: async (stop) => {
 		if (shouldUseMocks()) throw new Error("engine_restart_unavailable");
-		// A sender left over would outlive the engine and hold the relay session.
-		if (ownedSessionProcessesRemain() || unownedSenderCensus() !== "absent")
-			throw new Error("sender_ownership_unproven");
 		await wedgeRecovery.restart(stop);
 	},
 	onStreamStopped: (cause) => {
