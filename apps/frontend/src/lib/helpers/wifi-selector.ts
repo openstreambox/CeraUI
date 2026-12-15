@@ -47,11 +47,16 @@ export function wifiRowBlock(
 	};
 }
 
-/** Human band label for a channel frequency. */
-export function frequencyBand(freq: number): string {
-	if (freq >= 5000) return "5 GHz";
-	if (freq >= 2400) return "2.4 GHz";
-	return `${freq} MHz`;
+/**
+ * Band label for a scan row's centre frequency in MHz. Anything outside the
+ * Wi-Fi bands (an unknown frequency reads 0) has no label rather than a
+ * made-up one.
+ */
+export function frequencyBand(freq: number): string | undefined {
+	if (freq >= 5925 && freq <= 7125) return "6 GHz";
+	if (freq >= 4900 && freq < 5925) return "5 GHz";
+	if (freq >= 2400 && freq <= 2500) return "2.4 GHz";
+	return undefined;
 }
 
 /** Text colour token for a signal reading — matches NetworkView / SignalIndicator tiers. */

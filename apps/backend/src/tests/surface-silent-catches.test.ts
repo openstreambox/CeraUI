@@ -111,7 +111,7 @@ describe("parseWifiScanRow — surfaces a malformed scan row", () => {
 		expect(parseWifiScanRow(`${scan}:`)?.security).toBe("");
 	});
 
-	it("returns null and warns without logging the SSID when signal/chan do not parse", () => {
+	it("returns null and warns without logging the SSID when signal/freq do not parse", () => {
 		const warnSpy = spyOn(logger, "warn").mockImplementation(noop);
 		try {
 			expect(
@@ -129,7 +129,7 @@ describe("parseWifiScanRow — surfaces a malformed scan row", () => {
 	it("parses a well-formed row into typed fields", () => {
 		expect(
 			parseWifiScanRow(
-				"*:AA\\:BB\\:CC\\:DD\\:EE\\:01:MyNet:Infra:72:540 Mbit/s:96:▂▄▆█:WPA2",
+				"*:AA\\:BB\\:CC\\:DD\\:EE\\:01:MyNet:Infra:5360 MHz:540 Mbit/s:96:▂▄▆█:WPA2",
 			),
 		).toEqual({
 			active: true,
@@ -137,7 +137,7 @@ describe("parseWifiScanRow — surfaces a malformed scan row", () => {
 			ssid: "MyNet",
 			signal: 96,
 			security: "WPA2",
-			chan: 72,
+			freq: 5360,
 		});
 	});
 
