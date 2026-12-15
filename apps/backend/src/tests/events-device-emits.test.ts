@@ -12,6 +12,7 @@ import * as classified from "../modules/device-logs/classified-boots.ts";
 import * as emitter from "../modules/events/emit.ts";
 import * as store from "../modules/events/store.ts";
 import * as context from "../modules/system/version-context.ts";
+import { privateEventStore } from "./helpers/private-event-store.ts";
 
 const BOOT = "66d8d1808694489b8c3a3fb4795cab24";
 const PREVIOUS = "123456788694489b8c3a3fb4795cab24";
@@ -321,6 +322,7 @@ test("throwing disk consumers do not escape or replay an edge", async () => {
 });
 
 test("startup reaches the real typed registry, durable rings, journal and throwing subscriber", async () => {
+	using _store = privateEventStore();
 	keep(spyOn(context, "collectVersionContext")).mockResolvedValue(versions);
 	keep(spyOn(classified, "listBoots")).mockResolvedValue([previous]);
 	keep(spyOn(Date, "now")).mockReturnValue(2345);

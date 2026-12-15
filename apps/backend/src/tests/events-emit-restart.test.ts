@@ -74,6 +74,7 @@ test("default read dependency seeds on first use and after emitter reset", () =>
 	const log = spyOn(logger, "log").mockImplementation(() => logger);
 	process.env.CERALIVE_EVENTS_DIR = baseDir;
 	try {
+		resetEventEmitterForTest();
 		appendEvent(record({ bootId }), { baseDir, sync: false });
 		emitEvent("update_slots_current", { id: "installed" });
 		expect(readEvents({ baseDir })).toHaveLength(1);
