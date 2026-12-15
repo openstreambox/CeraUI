@@ -9,7 +9,7 @@ export function sanitizeModemConfigForNetworkManager(config: ModemConfig) {
 		normalizeModemConnectionFields(config, resolveGsmAutoconfigSupport()),
 	);
 
-	const fields: NetworkManagerConnectionModemConfig = {
+	const fields = {
 		"gsm.apn": config.apn,
 		"gsm.username": config.username,
 		"gsm.password": config.password,
@@ -17,7 +17,7 @@ export function sanitizeModemConfigForNetworkManager(config: ModemConfig) {
 		"gsm.home-only": config.roaming ? "no" : "yes",
 		"gsm.network-id": config.network,
 		"gsm.auto-config": config.autoconfig ? "yes" : "no",
-	};
+	} satisfies NetworkManagerConnectionModemConfig;
 
 	return fields;
 }
