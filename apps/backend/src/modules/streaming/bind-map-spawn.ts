@@ -63,7 +63,8 @@ export function defaultBindMapSpawnDeps(
 		probe: (execPath) => probeSrtlaSenderCapabilities(execPath),
 		announce: (cause, bond) => {
 			noteWriterBindMapReport(cause, bond?.entries ?? []);
-			announceBindMapReport();
+			// The watcher releases a legacy warning after the first sender report settles.
+			announceBindMapReport(undefined, true);
 		},
 	};
 }
