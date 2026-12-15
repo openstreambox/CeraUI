@@ -7,12 +7,15 @@
  *  - `"streaming"` — a stream is being ADMITTED. The lease is held only across
  *    the admission window (`stream-session-orchestrator.ts` `start()`, from the
  *    moment the attempt is admitted until the launch settles), because once the
- *    stream is live the LIVE guard (`getIsStreaming()`) takes over. It is
+ *    stream is live the LIVE guard (`getIsStreaming()`) takes over. For
+ *    engine-less forwarding, `isForwardActive()` supplies that live exclusion
+ *    after the admission lease ends at relay acceptance. It is
  *    released in that admission's `finally`, so a throw mid-launch can never
  *    strand it.
- *  - `"modem-transition"` — a USB-composition-mode switch (`modems.setUsbMode`)
- *    or a future, DEFAULT-DISABLED autonomous cellular recovery / USB-reset
- *    action. Both re-enumerate a modem, tearing its bond link down mid-flight.
+ *  - `"modem-transition"` — a USB-composition-mode switch (`modems.setUsbMode`),
+ *    a dead-bearer reconnect while it takes its link down
+ *    (`tryAcquireLinkTeardown`), or a future, DEFAULT-DISABLED USB-reset
+ *    action. Each tears a bond link down mid-flight.
  *
  * Letting either start while the other is mid-flight breaks the bond math — a
  * link vanishing during admission, or an admitted stream losing a link to a
@@ -25,7 +28,9 @@
  * wire value (`leaseRefusal` below is the one table both sides read, so the two
  * refusals can never drift apart). Release is idempotent, so an outer `finally`
  * may release after the body already did, and a stale lease can never free a
- * later holder.
+ * later holder. The one exception is outside this primitive: a Stream Start
+ * waits, for a bounded time, for a dead-bearer link teardown to release
+ * (`linkTeardownSettled`) before it asks.
  *
  * SCOPE: this module is the PRIMITIVE plus its streaming-side wiring, GENERALIZED
  * from the single `"modem-transition"` holder to a PER-PHYSICAL-DEVICE mutation
@@ -43,8 +48,12 @@ import type { ModemMutationRefusal } from "@ceraui/rpc/schemas";
 
 import { logger } from "../../helpers/logger.ts";
 import { noteStartLeaseEnded } from "../system/idle-state.ts";
+import { isForwardActive } from "./forward-activity.ts";
 
-import { isRecoveryPending } from "./recovery-barrier.ts";
+import {
+	isHelperRecoveryPending,
+	isRecoveryPending,
+} from "./recovery-barrier.ts";
 
 export const LIFECYCLE_HOLDERS = ["streaming", "modem-transition"] as const;
 export type LifecycleHolder = (typeof LIFECYCLE_HOLDERS)[number];
@@ -112,6 +121,15 @@ let nextToken = 0;
  * specific error instead of decaying into a generic lease-busy one.
  */
 export function tryAcquireLifecycle(who: LifecycleHolder): LifecycleAdmission {
+	if (isForwardActive())
+		return { admitted: false, heldBy: "streaming", refusal: STREAMING_ACTIVE };
+	if (isHelperRecoveryPending()) {
+		return {
+			admitted: false,
+			heldBy: "modem-transition",
+			refusal: leaseRefusal("modem-transition"),
+		};
+	}
 	// A per-device mutation lease is the SAME exclusion as the legacy
 	// `"modem-transition"` holder, so it has to refuse a requester here too —
 	// otherwise a stream admission could slip past a mutation that took the
@@ -148,6 +166,7 @@ export function tryAcquireLifecycle(who: LifecycleHolder): LifecycleAdmission {
 	nextToken += 1;
 	const token = nextToken;
 	held = { holder: who, token };
+	if (who === "streaming") streamingAdmissions += 1;
 	return {
 		admitted: true,
 		lease: {
@@ -190,6 +209,116 @@ export async function withLifecycleLock<T>(
 	}
 }
 
+/**
+ * Every `"streaming"` admission so far: Start, restoration and engine-less
+ * forwarding alike. The dead-bearer reconnect compares it with the value it
+ * saw when an outage began, so a stream that came and went between two polls
+ * still restarts the outage hold.
+ */
+let streamingAdmissions = 0;
+
+export function streamingAdmissionCount(): number {
+	return streamingAdmissions;
+}
+
+/**
+ * The longest a link teardown holds the interlock. A Stream Start waits for
+ * the hold rather than failing, so this plus the launch's 60 s retry budget
+ * has to stay inside the 75 s Start RPC deadline. A teardown that has not
+ * settled by then keeps its link out of the bond instead
+ * (`link-teardown-pending.ts`).
+ */
+export const LINK_TEARDOWN_MAX_HOLD_MS = 6_000;
+
+/**
+ * How long a Start waits for a link teardown before it is admitted or refused
+ * as usual. Longer than one hold, and no new teardown begins while a Start
+ * waits, so the wait ends because the hold ended.
+ */
+export const START_LINK_TEARDOWN_WAIT_MS = 8_000;
+
+/**
+ * A dead-bearer reconnect taking one modem's link down: the interlock held as
+ * `"modem-transition"` from just before the `down` until NetworkManager shows
+ * the device has left the connection, at most `maxHoldMs`, so neither a stream
+ * admission nor engine-less forwarding can begin while the link is being taken
+ * away. The reconnect itself runs under a journal-only key, which the count
+ * above deliberately ignores, so without this hold a Start admitted during its
+ * owner reads would launch onto a link that goes down a moment later.
+ *
+ * Undefined when the interlock is held (a Start is being admitted, another
+ * transition runs, an operator mutation holds a device), forwarding is active,
+ * or a Start is waiting for an earlier teardown: the reconnect then does not
+ * happen this poll. The hold releases itself at `maxHoldMs` whatever its
+ * holder is still awaiting.
+ */
+export function tryAcquireLinkTeardown(
+	maxHoldMs: number = LINK_TEARDOWN_MAX_HOLD_MS,
+): LifecycleLease | undefined {
+	if (startsWaiting > 0) return undefined;
+	const admission = tryAcquireLifecycle("modem-transition");
+	if (!admission.admitted) return undefined;
+	const current = Promise.withResolvers<void>();
+	linkTeardown = current;
+	const release = () => {
+		clearTimeout(expiry);
+		admission.lease.release();
+		if (linkTeardown !== current) return;
+		linkTeardown = undefined;
+		current.resolve();
+	};
+	const expiry = setTimeout(release, maxHoldMs);
+	teardownExpiry = expiry;
+	return { holder: "modem-transition", release };
+}
+
+/**
+ * Why `tryAcquireLinkTeardown` would refuse now: `"stream"` for a Start being
+ * admitted or waiting, or forwarding; `"transition"` for another modem change
+ * (a USB switch, an operator mutation, another modem's teardown); undefined
+ * when it would not refuse.
+ */
+export function linkTeardownRefusal(): "stream" | "transition" | undefined {
+	if (startsWaiting > 0 || isForwardActive() || held?.holder === "streaming")
+		return "stream";
+	if (
+		held !== undefined ||
+		[...activeMutations.values()].some((holder) => !holder.journalOnly)
+	)
+		return "transition";
+	return undefined;
+}
+
+let linkTeardown: ReturnType<typeof Promise.withResolvers<void>> | undefined;
+let teardownExpiry: ReturnType<typeof setTimeout> | undefined;
+let startsWaiting = 0;
+
+/**
+ * Resolves when the link teardown holding the interlock releases; undefined
+ * when none does. A Stream Start waits on this instead of failing with
+ * `modem_transition_active`, because none of the start origins retries that
+ * refusal (restoration would lose the stream it exists to bring back). The
+ * waiter holds nothing and must ask again after waking, synchronously before
+ * it admits.
+ */
+export function linkTeardownSettled(): Promise<void> | undefined {
+	return linkTeardown?.promise;
+}
+
+/**
+ * Mark a Start as waiting for a link teardown; no new teardown begins until
+ * the returned function runs. Idempotent, so a `finally` may call it twice.
+ */
+export function beginLinkTeardownWait(): () => void {
+	startsWaiting += 1;
+	let ended = false;
+	return () => {
+		if (ended) return;
+		ended = true;
+		startsWaiting = Math.max(0, startsWaiting - 1);
+	};
+}
+
 /** True while either lifecycle operation holds the interlock. */
 export function isLifecycleHeld(): boolean {
 	return held !== undefined;
@@ -207,6 +336,11 @@ export function currentLifecycleHolder(): LifecycleHolder | undefined {
  */
 export function resetLifecycleInterlock(): void {
 	held = undefined;
+	const teardown = linkTeardown;
+	linkTeardown = undefined;
+	startsWaiting = 0;
+	clearTimeout(teardownExpiry);
+	teardown?.resolve();
 	activeMutations.clear();
 	mutationBlocks.clear();
 	for (const key of [...releaseWaiters.keys()]) wakeReleaseWaiters(key);
@@ -218,6 +352,11 @@ export interface ModemMutationLease {
 	release(): void;
 }
 
+export interface ModemJournalLease extends ModemMutationLease {
+	/** Atomically exclude Start on this same token before a disruptive command. */
+	tryUpgrade(): boolean;
+}
+
 export type ModemMutationAdmission =
 	| { readonly admitted: true; readonly lease: ModemMutationLease }
 	| { readonly admitted: false; readonly refusal: ModemMutationRefusal };
@@ -225,6 +364,9 @@ export type ModemMutationAdmission =
 /** Why one physical identity is currently refusing mutations, from the journal. */
 export interface MutationBlock {
 	readonly stableKey: string;
+	readonly unitLinkId?: string;
+	readonly deviceVidPid?: string;
+	readonly matchUsbVendor?: true;
 	readonly refusal: ModemMutationRefusal;
 	/** Whether it ALSO holds global stream autostart (a decommission does not). */
 	readonly blocksStreaming: boolean;
@@ -247,41 +389,66 @@ let nextMutationToken = 0;
  * reciprocal streaming check. Reordering it would let a blocked device answer
  * "a stream is running" — true, but not the fact the operator has to act on.
  */
+function modemMutationRefusal(
+	stableKey: string,
+	ownToken?: number,
+): ModemMutationRefusal | undefined {
+	if (isRecoveryPending() || isHelperRecoveryPending())
+		return "recovery_pending";
+	const block = mutationBlocks.get(stableKey);
+	if (block) return block.refusal;
+	const owner = activeMutations.get(stableKey);
+	if (owner && owner.token !== ownToken) return "mutation_in_progress";
+	if (isForwardActive() || held?.holder === "streaming")
+		return "streaming_active";
+	if (held) return "mutation_in_progress";
+	return undefined;
+}
+
 export function tryAcquireModemMutation(
 	stableKey: string,
 ): ModemMutationAdmission {
-	if (isRecoveryPending()) {
-		return { admitted: false, refusal: "recovery_pending" };
-	}
-	const block = mutationBlocks.get(stableKey);
-	if (block !== undefined) {
-		return { admitted: false, refusal: block.refusal };
-	}
+	const refusal = modemMutationRefusal(stableKey);
+	if (refusal) return { admitted: false, refusal };
+	return { admitted: true, lease: grantKeyLease(stableKey, false) };
+}
+
+/**
+ * Reconstruct the lease for a helper job that systemd already owns.
+ * Fresh actions use tryAcquireModemMutation, which stays closed until
+ * ordinary recovery has finished. This path does not open that admission.
+ */
+export function tryAcquireHelperRecoveryLease(
+	stableKey: string,
+): ModemMutationAdmission {
 	if (activeMutations.has(stableKey)) {
 		return { admitted: false, refusal: "mutation_in_progress" };
 	}
-	if (held !== undefined) {
-		return {
-			admitted: false,
-			refusal:
-				held.holder === "streaming"
-					? "streaming_active"
-					: "mutation_in_progress",
-		};
+	if (isForwardActive() || held?.holder === "streaming") {
+		return { admitted: false, refusal: "streaming_active" };
 	}
-
+	if (held) return { admitted: false, refusal: "mutation_in_progress" };
 	return { admitted: true, lease: grantKeyLease(stableKey, false) };
 }
 
 function grantKeyLease(
 	stableKey: string,
 	journalOnly: boolean,
-): ModemMutationLease {
+): ModemJournalLease {
 	nextMutationToken += 1;
 	const token = nextMutationToken;
 	activeMutations.set(stableKey, { token, journalOnly });
 	return {
 		stableKey,
+		tryUpgrade: () => {
+			if (
+				activeMutations.get(stableKey)?.token !== token ||
+				modemMutationRefusal(stableKey, token)
+			)
+				return false;
+			activeMutations.set(stableKey, { token, journalOnly: false });
+			return true;
+		},
 		release: () => {
 			if (activeMutations.get(stableKey)?.token !== token) return;
 			activeMutations.delete(stableKey);
@@ -307,7 +474,7 @@ function wakeReleaseWaiters(stableKey: string): void {
  */
 export function tryAcquireModemJournalKey(
 	stableKey: string,
-): ModemMutationLease | undefined {
+): ModemJournalLease | undefined {
 	return activeMutations.has(stableKey)
 		? undefined
 		: grantKeyLease(stableKey, true);
@@ -357,18 +524,91 @@ export function heldModemMutations(): readonly string[] {
  * the same operation that stops recording it, so the two cannot disagree.
  */
 export function setMutationBlocks(blocks: readonly MutationBlock[]): void {
+	const changed =
+		blocks.length !== mutationBlocks.size ||
+		blocks.some((block) => {
+			const old = mutationBlocks.get(block.stableKey);
+			return (
+				!old ||
+				old.refusal !== block.refusal ||
+				old.unitLinkId !== block.unitLinkId ||
+				old.deviceVidPid !== block.deviceVidPid ||
+				old.matchUsbVendor !== block.matchUsbVendor ||
+				old.blocksStreaming !== block.blocksStreaming
+			);
+		});
 	mutationBlocks.clear();
 	for (const block of blocks) mutationBlocks.set(block.stableKey, block);
+	if (changed) for (const listener of mutationBlockListeners) listener();
+}
+
+const mutationBlockListeners = new Set<() => void>();
+
+/** Called after the block set changed; the bond re-derives its members. */
+export function onMutationBlocksChange(listener: () => void): () => void {
+	mutationBlockListeners.add(listener);
+	return () => mutationBlockListeners.delete(listener);
+}
+
+/** Whether this physical identity is blocked by the journal. */
+export function isModemKeyBlocked(stableKey: string): boolean {
+	return mutationBlocks.has(stableKey);
+}
+
+/** Keep the original port and verified unit held. Scope uncertainty by USB SKU. */
+export function modemBlockMatches(
+	block: MutationBlock,
+	port: string | undefined,
+	vidPid: string,
+	unit: string | undefined,
+): boolean {
+	if (
+		block.stableKey === port ||
+		(unit !== undefined && block.unitLinkId === unit)
+	)
+		return true;
+	if (block.deviceVidPid !== undefined) {
+		// A USB composition change can replace the product ID while keeping
+		// the same device. Unresolved returns can only be narrowed by vendor.
+		const matches = block.matchUsbVendor
+			? block.deviceVidPid.slice(0, 4) === vidPid.slice(0, 4)
+			: block.deviceVidPid === vidPid;
+		if (!matches) return false;
+	}
+	return (
+		port === undefined || (unit === undefined && block.unitLinkId !== undefined)
+	);
+}
+
+export function hasMutationBlocks(): boolean {
+	return mutationBlocks.size > 0;
 }
 
 export function getMutationBlocks(): readonly MutationBlock[] {
 	return [...mutationBlocks.values()];
 }
 
-/** The first block holding global stream autostart, if any. */
+/** The first block the journal says holds global stream autostart, if any. */
 export function streamingBlockingMutation(): MutationBlock | undefined {
 	for (const block of mutationBlocks.values()) {
 		if (block.blocksStreaming) return block;
+	}
+	return undefined;
+}
+
+/**
+ * The block that actually refuses a new stream, if any.
+ *
+ * A modem whose change failed or that went missing mid-change
+ * (`mutation_blocked`) is kept out of the bond by its stable key
+ * (`isBondCandidate`), so it can no longer reach a stream and does not hold the
+ * other links. A mutation still in flight (`mutation_in_progress`) keeps holding
+ * every start until it settles.
+ */
+export function globalStreamHold(): MutationBlock | undefined {
+	for (const block of mutationBlocks.values()) {
+		if (block.blocksStreaming && block.refusal !== "mutation_blocked")
+			return block;
 	}
 	return undefined;
 }

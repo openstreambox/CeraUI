@@ -113,12 +113,12 @@ let byIface = new Map<string, LinkIdentity>();
 export function registerBondIdentities(entries: readonly BondEntry[]): void {
 	identities = entries.map((entry) => {
 		const portLabel = portLabelFromIdPath(entry.idPath);
-		const serial = detailResolver(entry.iface)?.serial;
+		const serial = detailResolver(entry.parentIface ?? entry.iface)?.serial;
 		const unmappable = isUnmappableEntry(entry) || entry.linkId === undefined;
 		return {
 			identityState: unmappable ? "unmappable" : "resolved",
 			...(unmappable ? {} : { linkId: entry.linkId }),
-			iface: entry.iface,
+			iface: entry.parentIface ?? entry.iface,
 			ip: entry.ip,
 			...(entry.idPath !== undefined ? { idPath: entry.idPath } : {}),
 			...(portLabel !== undefined ? { portLabel } : {}),
@@ -133,7 +133,12 @@ export function registerBondIdentities(entries: readonly BondEntry[]): void {
 			identity.linkId === undefined ? [] : [[identity.linkId, identity]],
 		),
 	);
-	byIface = new Map(identities.map((identity) => [identity.iface, identity]));
+	byIface = new Map(
+		identities.flatMap((identity, i) => [
+			[identity.iface, identity],
+			[entries[i]?.iface ?? identity.iface, identity],
+		]),
+	);
 }
 
 /** Retire the registry — a stopped sender describes no bond. */
@@ -141,6 +146,16 @@ export function resetBondIdentities(): void {
 	identities = [];
 	byLinkId = new Map();
 	byIface = new Map();
+}
+
+/** Controller path and link id only. Interface names and serials stay here. */
+export function publishedLinkPaths(): { idPath: string; linkId: string }[] {
+	return identities.flatMap((identity) => {
+		if (identity.linkId === undefined || identity.idPath === undefined) {
+			return [];
+		}
+		return [{ idPath: identity.idPath, linkId: identity.linkId }];
+	});
 }
 
 /** The identity the writer minted for `linkId`, if it is still published. */
