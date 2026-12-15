@@ -20434,7 +20434,7 @@
 		"apps/backend/src/rpc/compat.ts": "72b36615b97ab0a66ff668280a088fcef088de4dbf9c4546bd8694bf0373969c",
 		"apps/backend/src/rpc/config-broadcast.ts": "9301d4256ee85dc5f0fe1a1d5af1f058ad39aa085bf4e9cccb007ecbf0f22e77",
 		"apps/backend/src/rpc/procedures/network.procedure.ts": "a44dfdcbe37ac32f9c65392671072332b072e50b841344e13dc467954d207640",
-		"apps/backend/src/rpc/procedures/streaming.procedure.ts": "7997c4acd9847986b20127747afd9e665a92f3faac568f4c7d1b2372ddce5193",
+		"apps/backend/src/rpc/procedures/streaming.procedure.ts": "12bc523a60a9c735bbe798152dbc44198b3a32ae51983f539823e70fea9d6acf",
 		"bun.lock": "916d8be76dbfdd751f7c9478cedf6694d1270da2f198a800801e9664f9eddfbc",
 		"packages/rpc/src/schemas/addons.schema.ts": "4d03862d5f9a8a2353a37ece742a96213d926e0e7ddc735b98329959dbb22ae6",
 		"packages/rpc/src/schemas/audio-level.schema.ts": "eb4bd01a1d605776e8f11eab8c8acb5f8333c6868e0bbab5802a4118f507a225",
