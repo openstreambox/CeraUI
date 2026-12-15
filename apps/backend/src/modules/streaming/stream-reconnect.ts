@@ -207,11 +207,13 @@ export type StreamReconnectDeps = {
 	/**
 	 * A full, supervised Start of the session that stopped. It checks
 	 * `stillWanted` after its last await, before the supervisor takes it, and
-	 * does not start when it says no. Never rejects. `local`: it failed for a
+	 * does not start when it says no. `launchWanted`, when given, is asked
+	 * again right before the launch. Never rejects. `local`: it failed for a
 	 * cause on the box, which no automatic retry fixes.
 	 */
 	readonly start: (
 		stillWanted: () => boolean,
+		launchWanted?: () => boolean,
 	) => Promise<{ readonly result: string; readonly local?: boolean }>;
 	readonly publish: (status: StreamReconnectStatus | null) => void;
 	readonly announceReconnected: (window: ReconnectWindowKind) => void;
@@ -274,6 +276,11 @@ export type RestartFailure = {
 	readonly inputReturned?: boolean;
 	/** The stream was stopped because its network input is empty; no Start ran. */
 	readonly inputLost?: boolean;
+	/**
+	 * The restart caller's own launch check, asked with every attempt's Start
+	 * until the streamer takes the window over (Keep trying, or a Start).
+	 */
+	readonly launchCurrent?: () => boolean;
 };
 
 export type RestorationFailure = {
@@ -317,6 +324,11 @@ type Episode = {
 	 * until a Start the streamer pressed takes the window over.
 	 */
 	start: ReconnectStart;
+	/**
+	 * The restart caller's launch check: an attempt launches only while it
+	 * holds. Dropped when the streamer takes the window over.
+	 */
+	launchCurrent: (() => boolean) | undefined;
 	linkSources: () => readonly string[];
 	rearm: () => void;
 	/** Spends the marker this window would restore, refreshed after a rearm. */
@@ -439,7 +451,16 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		ep.spendRestoration = deps.holdRestoration();
 	};
 	const refreshSavedRestoration = (ep: Episode) => {
-		if (ep.start === deps.start && !automaticOff(ep)) rearm(ep);
+		if (ep.start !== deps.start) return;
+		if (ep.launchCurrent?.() === false) {
+			// The restart caller's check keeps the saved settings off air until
+			// Keep trying: restoration may bring back neither them nor the
+			// stream the window held, whether automatic reconnect is on or off.
+			ep.spendRestoration();
+			return;
+		}
+		if (automaticOff(ep)) return;
+		rearm(ep);
 	};
 
 	const nextDue = (ep: Episode): number => {
@@ -554,8 +575,21 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		ep.lastAttemptStartedAt = deps.now();
 		ep.attempts++;
 		deps.log("attempt", { attempt: ep.attempts, links: sources.length });
+		// Read live: Keep trying makes an attempt already on its way the
+		// streamer's own, so the restart's check stops applying to it.
+		const launchCurrent = ep.launchCurrent;
+		/** The restart's check said no to this attempt. */
+		let refused = false;
+		const launchWanted = () => {
+			const wanted = ep.launchCurrent?.() ?? true;
+			if (!wanted) refused = true;
+			return wanted;
+		};
 		void ep
-			.start(() => episode === ep && ep.phase === "reconnecting")
+			.start(
+				() => episode === ep && ep.phase === "reconnecting" && launchWanted(),
+				launchCurrent === undefined ? undefined : launchWanted,
+			)
 			.then(
 				(outcome) => outcome,
 				() => ({ result: "failed" }) as { result: string; local?: boolean },
@@ -566,6 +600,21 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 				ep.lastAttemptEndedAt = deps.now();
 				if (result === "started") {
 					succeed(ep);
+					return;
+				}
+				if (
+					CANCELLED_RESULTS.has(result) &&
+					refused &&
+					launchCurrent !== undefined &&
+					ep.launchCurrent !== launchCurrent &&
+					ep.phase === "reconnecting"
+				) {
+					// The restart's check refused this attempt just before Keep trying
+					// made the window the streamer's own: that window tries again.
+					deps.log("attempt refused by a check Keep trying dropped", {
+						attempt: ep.attempts,
+					});
+					arm(ep);
 					return;
 				}
 				if (CANCELLED_RESULTS.has(result)) {
@@ -776,6 +825,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			atBoot: false,
 			endTold: false,
 			start: restoration?.start ?? deps.start,
+			launchCurrent: undefined,
 			linkSources,
 			rearm: restoration?.rearm ?? deps.rearmRestoration,
 			spendRestoration: deps.holdRestoration(),
@@ -823,6 +873,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		afterRestartStartFailed(failure: RestartFailure): void {
 			if (episode !== undefined || deps.isStreaming()) return;
 			const ep = open();
+			ep.launchCurrent = failure.launchCurrent;
 			const noLink = deps.linkSources().length === 0;
 			const input =
 				failure.inputReturned === true || failure.inputLost === true;
@@ -877,6 +928,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 				// older one again.
 				const replaced = current.start !== deps.start;
 				current.start = deps.start;
+				current.launchCurrent = undefined;
 				current.linkSources = deps.linkSources;
 				current.rearm = deps.rearmRestoration;
 				current.networkInput = deps.networkInput ?? (() => undefined);
@@ -975,6 +1027,8 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 				ep.nextAt = deps.now();
 			}
 			ep.manual = true;
+			// The streamer's own Start now: a restart caller's check no longer applies.
+			ep.launchCurrent = undefined;
 			// A person asked for this window: it is no longer the box's own.
 			ep.atBoot = false;
 			ep.endTold = false;
