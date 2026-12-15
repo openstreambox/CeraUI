@@ -92,3 +92,32 @@ test("legacy engine without the feature emits the byte-identical generic toast",
 		],
 	]);
 });
+
+test("every capture error of the current session reaches the refresh with its cause", async () => {
+	await advertise(["capture-standby"]);
+	const causes: (string | undefined)[] = [];
+	const backend = new CerastreamBackend({
+		bridge: {
+			notify: () => {},
+			notificationExists: () => false,
+			removeNotification: () => {},
+			broadcastStatus: () => {},
+			broadcastBuffering: () => {},
+		},
+		onCaptureError: (cause) => {
+			causes.push(cause);
+		},
+	});
+	backend.handleEvent(captureError);
+	backend.handleEvent({
+		...captureError,
+		seq: 2,
+		capture_cause: "source-changed",
+	});
+	backend.handleEvent(
+		{ ...captureError, seq: 3, capture_cause: "no_signal" },
+		() => false,
+	);
+	backend.handleEvent({ ...captureError, seq: 4, code: "capture_audio_error" });
+	expect(causes).toEqual([undefined, "source-changed"]);
+});

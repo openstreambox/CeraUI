@@ -9,6 +9,20 @@ let stopOutcome:
 	| { readonly phase: "held-handback" | "handback"; readonly id?: string }
 	| undefined;
 let liveProfile: StreamProfile | undefined;
+const lifecycleListeners = new Set<(state: LifecycleState) => void>();
+
+/**
+ * Calls `listener` with each lifecycle state the session commits, as it
+ * commits it. Returns its end.
+ */
+export function onStreamLifecycleState(
+	listener: (state: LifecycleState) => void,
+): () => void {
+	lifecycleListeners.add(listener);
+	return () => {
+		lifecycleListeners.delete(listener);
+	};
+}
 
 export function getStreamLifecycleState(): LifecycleState {
 	return lifecycleState;
@@ -91,4 +105,11 @@ export function updateStreamLifecycleState(
 		stream_lifecycle: state,
 		...(authority || changed ? { stop_authority: authority } : {}),
 	});
+	for (const listener of [...lifecycleListeners]) {
+		try {
+			listener(state);
+		} catch {
+			// A listener's fault stays its own.
+		}
+	}
 }
